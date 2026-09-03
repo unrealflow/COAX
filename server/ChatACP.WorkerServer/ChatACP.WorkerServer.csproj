@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>ChatACP.WorkerServer</RootNamespace>
+    <AssemblyName>ChatACP.WorkerServer</AssemblyName>
+    <StaticWebAssetsEnabled>true</StaticWebAssetsEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 面板产物：dotnet run / bin 输出也要携带 wwwroot（Web SDK 默认 CopyToOutputDirectory=Never） -->
+  <ItemGroup>
+    <None Include="wwwroot/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

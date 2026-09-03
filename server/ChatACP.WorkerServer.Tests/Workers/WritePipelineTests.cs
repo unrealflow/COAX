@@ -1,0 +1,209 @@
+using ChatACP.WorkerServer.Core;
+using Xunit;
+using ChatACP.WorkerServer.Core.Workers;
+
+namespace ChatACP.WorkerServer.Tests.Workers;
+
+// 5) WritePipeline：5 类错误各触发一次 + 成功路径回读校验 + EOL 归一 + stale-write 基线分叉拒绝。
+public class WritePipelineTests : IDisposable
+{
+    private readonly string _root;
+    private readonly FsSnapshotStore _store = new();
+
+    public WritePipelineTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), "chatacp-wp-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch { /* ignore */ }
+    }
+
+    private WritePipelineRequest Req(string duty, string filePath, string content,
+        string policy = "off",
+        Func<System.Text.Json.Nodes.JsonObject, Task<System.Text.Json.Nodes.JsonObject?>>? dirty = null,
+        Func<string, Task<bool>>? confirm = null,
+        bool hasClient = true)
+        => new()
+        {
+            WorkspaceId = "ws-test",
+            Duty = duty,
+            WorkspaceRoots = [_root],
+            Cwd = _root,
+            FilePath = filePath,
+            Content = content,
+            SnapshotStore = _store,
+            GuardEnabled = true,
+            PreserveEol = true,
+            DirtyFilePolicy = policy,
+            DirtyPathsQuery = dirty,
+            ConfirmAsync = confirm,
+            HasConfirmClient = hasClient,
+            ConfirmTimeoutMs = 300,
+        };
+
+    [Fact]
+    public async Task DutyGate_BlocksNonDeveloper()
+    {
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Designer, "a.md", "x")));
+        Assert.Equal(ErrorCodes.WriteForbidden, err.Code);
+
+        err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.DesignerReviewer, "a.md", "x")));
+        Assert.Equal(ErrorCodes.WriteForbidden, err.Code);
+    }
+
+    [Fact]
+    public async Task WorkspaceBoundary_BlocksOutside()
+    {
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, @"C:\Windows\evil.txt", "x")));
+        Assert.Equal(ErrorCodes.WriteOutsideWorkspace, err.Code);
+    }
+
+    [Fact]
+    public async Task DirtyPolicy_Block_Rejects()
+    {
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, "dirty.md", "x", policy: "block",
+                dirty: _ => Task.FromResult<System.Text.Json.Nodes.JsonObject?>(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["dirty"] = new System.Text.Json.Nodes.JsonArray(Path.Combine(_root, "dirty.md")),
+                }))));
+        Assert.Equal(ErrorCodes.DirtyFileConflict, err.Code);
+        Assert.Contains("pending Primary Keep/Undo edits: dirty.md", err.Message);
+    }
+
+    [Fact]
+    public async Task DirtyPolicy_Confirm_NoClient_Rejects()
+    {
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, "dirty.md", "x", policy: "confirm",
+                dirty: _ => Task.FromResult<System.Text.Json.Nodes.JsonObject?>(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["dirty"] = new System.Text.Json.Nodes.JsonArray(Path.Combine(_root, "dirty.md")),
+                }),
+                confirm: _ => Task.FromResult(true),
+                hasClient: false))); // 无 SSE 客户端 → 视为拒绝
+        Assert.Equal(ErrorCodes.DirtyFileConflict, err.Code);
+        Assert.Contains("User blocked worker write on dirty Primary path", err.Message);
+    }
+
+    [Fact]
+    public async Task DirtyPolicy_Confirm_Approved_Writes()
+    {
+        var confirmCalls = 0;
+        var abs = await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, "dirty.md", "approved", policy: "confirm",
+            dirty: _ => Task.FromResult<System.Text.Json.Nodes.JsonObject?>(new System.Text.Json.Nodes.JsonObject
+            {
+                ["dirty"] = new System.Text.Json.Nodes.JsonArray(Path.Combine(_root, "DIRTY.md")), // 大小写不同也能归一命中
+            }),
+            confirm: _ => { confirmCalls++; return Task.FromResult(true); },
+            hasClient: true));
+        Assert.Equal(1, confirmCalls);
+        Assert.Equal("approved", File.ReadAllText(abs));
+    }
+
+    [Fact]
+    public async Task DirtyPolicy_BridgeUnavailable_TreatedAsClean()
+    {
+        var abs = await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, "ok.md", "data", policy: "block",
+            dirty: _ => Task.FromResult<System.Text.Json.Nodes.JsonObject?>(null)));
+        Assert.Equal("data", File.ReadAllText(abs));
+    }
+
+    [Fact]
+    public async Task StaleWrite_BaselineDiverged_RejectedAndBaselineReset()
+    {
+        var rel = "code/app.cs";
+        var abs = Path.Combine(_root, "code", "app.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
+        // agent 读到的基线 v0
+        await File.WriteAllTextAsync(abs, "v0");
+        _store.Set(abs, "v0");
+        // 外部把磁盘改成 v1（agent 视图之外）
+        await File.WriteAllTextAsync(abs, "v1");
+
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "v2 from agent")));
+        Assert.Equal(ErrorCodes.StaleWrite, err.Code);
+        // 拒绝信息附当前行号开头
+        Assert.Contains("[stale-write]", err.Message);
+        Assert.Contains("1: v1", err.Message);
+        // 基线重设为磁盘当前（防重试死循环）→ 重读后原样写入放行
+        var abs2 = await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "v1"));
+        Assert.Equal("v1", File.ReadAllText(abs2));
+    }
+
+    [Fact]
+    public async Task WriteFailed_DirectoryConflict()
+    {
+        // 目标路径被同名目录占用 → WRITE_FAILED
+        Directory.CreateDirectory(Path.Combine(_root, "occupied"));
+        var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+            WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, "occupied", "x")));
+        Assert.Equal(ErrorCodes.WriteFailed, err.Code);
+    }
+
+    [Fact]
+    public async Task Success_CreatesParentDirsAndVerifies()
+    {
+        var written = new List<string>();
+        var abs = await WritePipeline.WriteAsync(new WritePipelineRequest
+        {
+            WorkspaceId = "ws",
+            Duty = WorkerDutyId.Developer,
+            WorkspaceRoots = [_root],
+            Cwd = _root,
+            FilePath = @"deep\nested\dir\out.txt",
+            Content = "payload",
+            SnapshotStore = _store,
+            DirtyFilePolicy = "off",
+            OnWritten = written.Add,
+        });
+        Assert.Equal(Path.Combine(_root, "deep", "nested", "dir", "out.txt"), abs);
+        Assert.Equal("payload", File.ReadAllText(abs));
+        Assert.Equal([abs], written);
+        // 写后播种快照
+        Assert.Equal("payload", _store.Get(abs));
+    }
+
+    [Fact]
+    public async Task PreserveEol_ConformsIncomingToCurrentFile()
+    {
+        var rel = "crlf.md";
+        var abs = Path.Combine(_root, rel);
+        await File.WriteAllTextAsync(abs, "line1\r\nline2\r\n");
+        _store.Set(abs, "line1\r\nline2\r\n");
+
+        // agent 以 LF 全量重写 → 写前规整到 CRLF
+        var result = await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "line1\nline2-edit\n"));
+        var raw = await File.ReadAllBytesAsync(abs);
+        var text = System.Text.Encoding.UTF8.GetString(raw);
+        Assert.Contains("line1\r\nline2-edit\r\n", text);
+        Assert.False(text.Contains("line2-edit\n") && !text.Contains("line2-edit\r\n"));
+
+        // BOM 保留：现有文件带 BOM → 新内容也带 BOM
+        var bomRel = "bom.md";
+        var bomAbs = Path.Combine(_root, bomRel);
+        await File.WriteAllBytesAsync(bomAbs, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("hello\r\n")).ToArray());
+        _store.Set(bomAbs, "\uFEFFhello\r\n");
+        await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, bomRel, "hello2\n"));
+        var bomRaw = await File.ReadAllBytesAsync(bomAbs);
+        Assert.Equal(0xEF, bomRaw[0]);
+        Assert.Equal(0xBB, bomRaw[1]);
+        Assert.Equal(0xBF, bomRaw[2]);
+    }
+
+    [Fact]
+    public void DirtyCompareKey_RelativeWhenUnderRoot()
+    {
+        var key = WritePipeline.DirtyCompareKey(Path.Combine(_root, "src", "A.cs"), _root);
+        Assert.Equal("src/a.cs", key);
+        var absKey = WritePipeline.DirtyCompareKey(@"C:\other\B.cs", _root);
+        Assert.Equal("c:/other/b.cs", absKey);
+    }
+}

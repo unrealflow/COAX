@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ChatACP.WorkerCli</RootNamespace>
+    <AssemblyName>chatacp-worker-cli</AssemblyName>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
+  </ItemGroup>
+
+</Project>

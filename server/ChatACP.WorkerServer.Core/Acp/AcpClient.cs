@@ -1,0 +1,490 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace ChatACP.WorkerServer.Core.Acp;
+
+/// <summary>agent 侧 JSON-RPC error（response.error 形态，附 code/data）。</summary>
+public sealed class AcpProtocolException : Exception
+{
+    public long? RpcCode { get; }
+    public string? RpcData { get; }
+
+    public AcpProtocolException(string message, long? code = null, string? data = null) : base(message)
+    {
+        RpcCode = code;
+        RpcData = data;
+    }
+}
+
+/// <summary>
+/// AcpClient 移植（src/acp-module/acp/client.ts）：spawn ACP agent + stdio 上
+/// NDJSON JSON-RPC 2.0 交换。stderr 全速排空（防 Windows ~64KB 管道满死锁）；
+/// pending 请求按 id 匹配；进程退出 → reject 全部 pending（`agent exited (code=N)`）。
+/// 不做 LSP Content-Length 分帧（ACP 是一行一个 JSON）。
+/// </summary>
+public sealed class AcpClient : IAsyncDisposable
+{
+    public sealed class SpawnOptions
+    {
+        public required string Command { get; init; }
+        public required IReadOnlyList<string> Args { get; init; }
+        public required string Cwd { get; init; }
+        /// <summary>叠加在 sanitize(process.env) 之上的 agent env。</summary>
+        public IDictionary<string, string>? Env { get; init; }
+        public string? SpawnMode { get; init; }
+        public Action<string>? Log { get; init; }
+    }
+
+    private const int StderrTailMaxChars = 8 * 1024;
+
+    private SpawnedAgent? _agent;
+    private StreamWriter? _stdin;
+    private long _nextId = 1;
+    private int _exitHandled;
+    private volatile bool _exited;
+    private int? _exitCode;
+
+    private readonly object _pendingLock = new();
+    private readonly object _writeLock = new();
+    private readonly Dictionary<string, PendingCall> _pending = new();
+    private readonly StringBuilder _stderrTail = new();
+
+    private sealed class PendingCall
+    {
+        public required string Method { get; init; }
+        public required TaskCompletionSource<JsonObject> Tcs { get; init; }
+        public CancellationTokenSource? TimeoutCts { get; set; }
+        public CancellationTokenRegistration TimeoutReg { get; set; }
+        public CancellationTokenRegistration ExternalReg { get; set; }
+    }
+
+    /// <summary>反向请求 handler（agent → client 的 JSON-RPC request）。</summary>
+    public Func<string, JsonObject, Task<object?>>? RequestHandler { get; set; }
+    /// <summary>通知 handler（agent → client 的 JSON-RPC notification）。</summary>
+    public Action<string, JsonObject>? NotificationHandler { get; set; }
+    /// <summary>进程退出（exit code；EOF 与退出监视双路径，幂等）。</summary>
+    public event Action<int?>? OnExited;
+    public event Action<Exception>? OnProcessError;
+
+    public bool IsAlive => !_exited && _agent is not null;
+    public int? Pid => _agent?.Pid;
+    public long ProcessStartTime => _agent?.StartTime ?? 0;
+    public int? ExitCode => _exitCode;
+    /// <summary>stderr 尾部（诊断用；全速排空不受此缓冲限制）。</summary>
+    public string StderrTail { get { lock (_stderrTail) return _stderrTail.ToString(); } }
+
+    /// <summary>spawn 进程（sanitize 继承 env → 叠加 agent env）。</summary>
+    public Task StartAsync(SpawnOptions opts, CancellationToken ct = default)
+    {
+        if (_agent is not null && !_exited)
+            throw new InvalidOperationException("AcpClient already started");
+        var envDict = EnvSanitize.Sanitize(EnvSanitize.CollectProcessEnv());
+        if (opts.Env is not null)
+        {
+            foreach (var kv in opts.Env) envDict[kv.Key] = kv.Value;
+        }
+        var spawned = AgentSpawn.Spawn(new AgentSpawnRequest
+        {
+            Command = opts.Command,
+            Args = opts.Args,
+            Cwd = opts.Cwd,
+            Env = envDict,
+            SpawnMode = opts.SpawnMode,
+            Log = opts.Log,
+        });
+        _agent = spawned;
+        _stdin = new StreamWriter(spawned.Stdin, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+        {
+            AutoFlush = false,
+            NewLine = "\n",
+        };
+        _ = Task.Run(() => DrainStderrAsync(spawned), CancellationToken.None);
+        _ = Task.Run(() => ReadStdoutAsync(spawned), CancellationToken.None);
+        _ = Task.Run(async () =>
+        {
+            int? code = null;
+            try { code = await spawned.WaitForExitAsync().ConfigureAwait(false); }
+            catch { /* disposed */ }
+            HandleProcessExit(code);
+        }, CancellationToken.None);
+        return Task.CompletedTask;
+    }
+
+    // ───────────────────────────── requests ─────────────────────────────
+
+    /// <summary>
+    /// 发送 JSON-RPC request。timeoutMs &lt;= 0 关闭超时（session/prompt 用——
+    /// agent 可能合法思考很久）。外部 ct 取消时本地移除 pending 并拒绝。
+    /// </summary>
+    public Task<JsonObject> RequestAsync(string method, JsonObject? parameters,
+        int timeoutMs = 60_000, CancellationToken ct = default)
+    {
+        if (!IsAlive)
+            return Task.FromException<JsonObject>(new WorkerServerException(ErrorCodes.Internal, "agent not running"));
+        var id = Interlocked.Increment(ref _nextId);
+        var request = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["method"] = method,
+            ["params"] = parameters?.DeepClone() ?? new JsonObject(),
+        };
+        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new PendingCall { Method = method, Tcs = tcs };
+
+        if (timeoutMs > 0)
+        {
+            var cts = new CancellationTokenSource();
+            cts.CancelAfter(timeoutMs);
+            pending.TimeoutCts = cts;
+            pending.TimeoutReg = cts.Token.Register(() =>
+            {
+                bool removed;
+                lock (_pendingLock) removed = _pending.Remove("n:" + id);
+                if (removed)
+                    tcs.TrySetException(new TimeoutException(
+                        $"request '{method}' timed out after {timeoutMs}ms"));
+                SettlePending(pending);
+            });
+        }
+
+        if (ct.CanBeCanceled)
+        {
+            pending.ExternalReg = ct.Register(() =>
+            {
+                bool removed;
+                lock (_pendingLock) removed = _pending.Remove("n:" + id);
+                if (removed)
+                {
+                    tcs.TrySetException(new WorkerServerException(ErrorCodes.Cancelled, $"request '{method}' cancelled"));
+                    SettlePending(pending);
+                }
+            });
+        }
+
+        lock (_pendingLock) _pending["n:" + id] = pending;
+        try { Write(request); }
+        catch (Exception ex)
+        {
+            lock (_pendingLock) _pending.Remove("n:" + id);
+            tcs.TrySetException(ex);
+            SettlePending(pending);
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>发送 JSON-RPC notification（未运行时静默丢弃，与 TS 一致）。</summary>
+    public void Notify(string method, JsonObject? parameters)
+    {
+        if (!IsAlive) return;
+        try
+        {
+            Write(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = method,
+                ["params"] = parameters?.DeepClone() ?? new JsonObject(),
+            });
+        }
+        catch
+        {
+            // 写失败等退出处理兜底。
+        }
+    }
+
+    /// <summary>强杀整树（Job terminate + taskkill /T /F；SpawnedAgent 内做 start-time 校验）。幂等。</summary>
+    public void KillTree(Action<string>? log = null)
+    {
+        var agent = _agent;
+        if (agent is null) return;
+        agent.KillTree(log);
+    }
+
+    /// <summary>
+    /// 拒绝所有 method 匹配的 pending（session/cancel 后强制解锁 session/prompt，
+    /// client.ts cancelPendingByMethod 语义）。
+    /// </summary>
+    public int CancelPendingByMethod(string method, Exception reason)
+    {
+        var toReject = new List<PendingCall>();
+        lock (_pendingLock)
+        {
+            foreach (var key in _pending.Keys.ToList())
+            {
+                if (_pending[key].Method != method) continue;
+                toReject.Add(_pending[key]);
+                _pending.Remove(key);
+            }
+        }
+        foreach (var p in toReject)
+        {
+            p.Tcs.TrySetException(reason);
+            SettlePending(p);
+        }
+        return toReject.Count;
+    }
+
+    private void RejectAllPending(Exception reason)
+    {
+        List<PendingCall> toReject;
+        lock (_pendingLock)
+        {
+            toReject = _pending.Values.ToList();
+            _pending.Clear();
+        }
+        foreach (var p in toReject)
+        {
+            p.Tcs.TrySetException(reason);
+            SettlePending(p);
+        }
+    }
+
+    private static void SettlePending(PendingCall pending)
+    {
+        pending.TimeoutReg.Dispose();
+        pending.ExternalReg.Dispose();
+        pending.TimeoutCts?.Dispose();
+        pending.TimeoutReg = default;
+        pending.ExternalReg = default;
+        pending.TimeoutCts = null;
+    }
+
+    // ───────────────────────────── IO loops ─────────────────────────────
+
+    private async Task ReadStdoutAsync(SpawnedAgent agent)
+    {
+        using var reader = new StreamReader(agent.Stdout, new UTF8Encoding(false),
+            detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+        var charBuf = new char[8192];
+        var lineBuf = new StringBuilder();
+        while (true)
+        {
+            int n;
+            try { n = await reader.ReadAsync(charBuf.AsMemory(0, charBuf.Length)).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                try { OnProcessError?.Invoke(ex); } catch { }
+                break;
+            }
+            if (n <= 0) break;
+            for (var i = 0; i < n; i++)
+            {
+                var c = charBuf[i];
+                if (c == '\n')
+                {
+                    var line = lineBuf.ToString();
+                    lineBuf.Clear();
+                    if (line.EndsWith("\r")) line = line[..^1];
+                    if (line.Length > 0) HandleLine(line);
+                }
+                else
+                {
+                    lineBuf.Append(c);
+                }
+            }
+        }
+        // stdout EOF：优先等真实退出码（上限 1500ms，等 exit 监视器先赢），
+        // 避免 reject 文案缺 code；管道被孙进程持有时兜底 reject。
+        if (lineBuf.Length > 0) HandleLine(lineBuf.ToString());
+        int? code = null;
+        try
+        {
+            var exitTask = agent.WaitForExitAsync();
+            var done = await Task.WhenAny(exitTask, Task.Delay(1500)).ConfigureAwait(false);
+            if (done == exitTask) code = await exitTask.ConfigureAwait(false);
+        }
+        catch { /* disposed */ }
+        HandleProcessExit(code ?? _exitCode);
+    }
+
+    /// <summary>stderr 全速排空（只保留尾部 ~8KiB 用于诊断）。</summary>
+    private async Task DrainStderrAsync(SpawnedAgent agent)
+    {
+        using var reader = new StreamReader(agent.Stderr, new UTF8Encoding(false),
+            detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+        var charBuf = new char[4096];
+        while (true)
+        {
+            int n;
+            try { n = await reader.ReadAsync(charBuf.AsMemory(0, charBuf.Length)).ConfigureAwait(false); }
+            catch { break; }
+            if (n <= 0) break;
+            lock (_stderrTail)
+            {
+                if (_stderrTail.Length + n > StderrTailMaxChars)
+                {
+                    var keep = StderrTailMaxChars - Math.Min(n, StderrTailMaxChars);
+                    _stderrTail.Remove(0, Math.Max(0, _stderrTail.Length - keep));
+                }
+                _stderrTail.Append(charBuf, 0, n);
+            }
+            // else: 静默排空保管道流动。
+        }
+    }
+
+    private void HandleLine(string line)
+    {
+        JsonObject? msg;
+        try { msg = JsonNode.Parse(line) as JsonObject; }
+        catch { return; } // 非 JSON-RPC；当 agent 日志忽略。
+        if (msg is null) return;
+
+        var idNode = msg["id"];
+        var hasId = idNode is not null;
+        var hasResult = msg.ContainsKey("result");
+        var hasError = msg.ContainsKey("error");
+
+        if (hasId && (hasResult || hasError))
+        {
+            var key = PendingKey(idNode!);
+            PendingCall? pending;
+            lock (_pendingLock)
+            {
+                if (_pending.TryGetValue(key, out pending)) _pending.Remove(key);
+            }
+            if (pending is null) return; // unknown id
+            if (msg["error"] is JsonObject err)
+            {
+                var message = err["message"]?.GetValue<string>() ?? "error";
+                var dataNode = err["data"];
+                var data = dataNode is JsonValue jv && jv.TryGetValue<string>(out var ds) ? ds :
+                           dataNode is not null && dataNode is not JsonValue ? dataNode.ToJsonString() : null;
+                var detail = data is not null ? $" ({data})" : "";
+                pending.Tcs.TrySetException(new AcpProtocolException(
+                    $"{pending.Method}: {message}{detail}", err["code"] is JsonValue c && c.TryGetValue<long>(out var lc) ? lc : null, data));
+                SettlePending(pending);
+            }
+            else
+            {
+                var result = msg["result"];
+                pending.Tcs.TrySetResult(result as JsonObject ?? new JsonObject());
+                SettlePending(pending);
+            }
+            return;
+        }
+
+        if (msg["method"] is JsonValue methodValue && methodValue.TryGetValue<string>(out var method))
+        {
+            var parameters = msg["params"] as JsonObject ?? new JsonObject();
+            if (hasId && idNode is not null)
+            {
+                // agent → client 的 request；后台处理不阻塞读循环。
+                var requestId = idNode.DeepClone();
+                _ = Task.Run(() => HandleServerRequestAsync(method, requestId, parameters));
+            }
+            else
+            {
+                try { NotificationHandler?.Invoke(method, parameters); }
+                catch { /* handler 异常不影响读循环 */ }
+            }
+        }
+    }
+
+    private async Task HandleServerRequestAsync(string method, JsonNode id, JsonObject parameters)
+    {
+        JsonObject response;
+        try
+        {
+            var handler = RequestHandler;
+            var result = handler is not null ? await handler(method, parameters).ConfigureAwait(false) : null;
+            response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = id.DeepClone(),
+                ["result"] = result switch
+                {
+                    null => null,
+                    JsonNode jn => jn.DeepClone(),
+                    bool b => JsonValue.Create(b),
+                    string s => JsonValue.Create(s),
+                    _ => JsonValue.Create(result.ToString()),
+                },
+            };
+        }
+        catch (Exception ex)
+        {
+            response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = id.DeepClone(),
+                ["error"] = new JsonObject
+                {
+                    ["code"] = -32603,
+                    ["message"] = ex.Message,
+                },
+            };
+        }
+        try { Write(response); } catch { /* 进程已死 */ }
+    }
+
+    private void HandleProcessExit(int? code)
+    {
+        if (Interlocked.Exchange(ref _exitHandled, 1) == 1) return;
+        _exitCode = code;
+        _exited = true;
+        RejectAllPending(new WorkerServerException(ErrorCodes.Internal,
+            $"agent exited (code={code?.ToString() ?? "null"})"));
+        try { OnExited?.Invoke(_exitCode); } catch { /* 事件回调兜底 */ }
+    }
+
+    // ───────────────────────────── write / stop ─────────────────────────────
+
+    private void Write(JsonObject msg)
+    {
+        var writer = _stdin;
+        if (writer is null || _exited) throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
+        lock (_writeLock)
+        {
+            writer.Write(msg.ToJsonString());
+            writer.Write("\n");
+            writer.Flush();
+        }
+    }
+
+    /// <summary>
+    /// 有意停止：stdin EOF → 宽限等待 → KillTree 兜底（client.ts stop 语义收敛）。
+    /// </summary>
+    public async Task StopAsync(int graceMs = 2000, Action<string>? log = null)
+    {
+        var agent = _agent;
+        if (agent is null || _exited) return;
+        try
+        {
+            lock (_writeLock) { _stdin?.Flush(); _stdin?.Dispose(); }
+        }
+        catch { /* already gone */ }
+        _stdin = null;
+        try
+        {
+            var exitTask = agent.WaitForExitAsync();
+            var finished = await Task.WhenAny(exitTask, Task.Delay(graceMs)).ConfigureAwait(false);
+            if (finished != exitTask)
+            {
+                log?.Invoke($"[acp] graceful stop timed out; killing pid {agent.Pid}");
+                agent.KillTree(log);
+                await Task.WhenAny(exitTask, Task.Delay(3000)).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[acp] stop error: {ex.Message}");
+        }
+        HandleProcessExit(_exitCode);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _agent?.Dispose();
+        _agent = null;
+    }
+
+    // ───────────────────────────── pending key ─────────────────────────────
+
+    private static string PendingKey(JsonNode id)
+    {
+        if (id is JsonValue v && v.TryGetValue<long>(out var l)) return "n:" + l;
+        if (id is JsonValue v2 && v2.TryGetValue<string>(out var s)) return "s:" + s;
+        return "s:" + id.ToJsonString();
+    }
+}

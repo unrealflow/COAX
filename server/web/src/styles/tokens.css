@@ -1,0 +1,236 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   三层 CSS token（身份：Cindy 壳 + dsh/ChatACP 对话几何）：
+   --wcs-static-*    原始色板常量（near-monochrome，dark / light 两套）
+   --wcs-alias-*     语义别名（bg / fg / line / accent …，两套主题共用定义）
+   --wcs-specific-*  组件级映射（sidebar / composer / bubble …）
+
+   冻结规则（组件禁止新 hex / 禁止白名单外字号字重）：
+   - 字号白名单 10/11/12/13/14/15/16/18/20/24（--wcs-text-*）
+   - 字重白名单 400/500/600（700 仅 markdown strong）
+   - 圆角四档 pill 9999 / card 12 / composer 22 / control 8（checkbox 微方 2）
+   - 默认阴影：页面内零阴影；菜单/弹窗浮层走 --wcs-alias-shadow-menu/-modal
+   - 玻璃（backdrop-filter）/ 壁纸：仅 html[data-pack] 主题包层启用
+   ───────────────────────────────────────────────────────────────────────────── */
+
+:root[data-theme='dark'] {
+  /* near-monochrome（Cindy Default Dark）：surface 平铺，色只给状态与发送圆 */
+  --wcs-static-bg-0: #1f1f1e; /* surface：全窗平铺底 */
+  --wcs-static-bg-1: #2c2c2a; /* card：白卡级浮起 */
+  --wcs-static-bg-2: #333330; /* raised */
+  --wcs-static-bg-3: #383836; /* hover */
+  --wcs-static-bg-4: #3e3e3c; /* active */
+  --wcs-static-fg-0: #d4d4d4;
+  --wcs-static-fg-1: #a3a3a3; /* muted */
+  --wcs-static-fg-2: #848484; /* dim */
+  --wcs-static-fg-3: #6c6c6c; /* faint */
+  --wcs-static-placeholder: #525252;
+  --wcs-static-chip: #3c3c3a; /* 选中填充 / user 气泡底 */
+  --wcs-static-line: #313130; /* 1px 发丝（不透明） */
+  --wcs-static-line-strong: #3c3c3a; /* board 描边 */
+  --wcs-static-cta-bg: #ffffff; /* CTA 反色：白底 */
+  --wcs-static-cta-fg: #1f1f1e; /* 黑字 */
+  --wcs-static-accent: #417cdd; /* 唯一品牌蓝：focus / 链接 / 发送圆 */
+  --wcs-static-accent-hover: #5b8ee6;
+  --wcs-static-accent-fg: #ffffff;
+  --wcs-static-ok: #3fb950;
+  --wcs-static-warn: #d29922;
+  --wcs-static-amber: #d29922; /* HUB / 待授权 */
+  --wcs-static-err: #f0554a;
+  --wcs-static-run: #d2922a;
+  --wcs-static-think: #ea6b17; /* streaming Think 标签（Cindy --warning-accent） */
+  --wcs-static-primary-inject: #a371f7;
+  --wcs-static-system: #8b949e;
+  --wcs-static-attention: #3fb950;
+  --wcs-static-shadow: rgba(0, 0, 0, 0.5);
+  /* 浮层阴影（仅菜单/弹窗/Popover，页面内禁止） */
+  --wcs-static-shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --wcs-static-shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --wcs-static-glass: #24242399;
+  --wcs-static-code-bg: #191918;
+  --wcs-static-selection: rgba(65, 124, 221, 0.32);
+  --wcs-static-diff-add: rgba(46, 160, 67, 0.16);
+  --wcs-static-diff-del: rgba(248, 81, 73, 0.16);
+}
+
+:root[data-theme='light'] {
+  /* 象牙 surface（Cindy Default Light #f8f8f6） */
+  --wcs-static-bg-0: #f8f8f6;
+  --wcs-static-bg-1: #ffffff;
+  --wcs-static-bg-2: #f0f0ee;
+  --wcs-static-bg-3: #e9e9e6;
+  --wcs-static-bg-4: #e2e2df;
+  --wcs-static-fg-0: #262626;
+  --wcs-static-fg-1: #737373;
+  --wcs-static-fg-2: #949494;
+  --wcs-static-fg-3: #adadad;
+  --wcs-static-placeholder: #c4c4c4;
+  --wcs-static-chip: #e5e5e5;
+  --wcs-static-line: #e7e7e4;
+  --wcs-static-line-strong: #d7d7d4;
+  --wcs-static-cta-bg: #000000; /* CTA 反色：黑底 */
+  --wcs-static-cta-fg: #ffffff; /* 白字 */
+  --wcs-static-accent: #417cdd;
+  --wcs-static-accent-hover: #3868c8;
+  --wcs-static-accent-fg: #ffffff;
+  --wcs-static-ok: #1a7f37;
+  --wcs-static-warn: #9a6700;
+  --wcs-static-amber: #b07c09;
+  --wcs-static-err: #cf222e;
+  --wcs-static-run: #9a6700;
+  --wcs-static-think: #ea6b17;
+  --wcs-static-primary-inject: #8250df;
+  --wcs-static-system: #6e7781;
+  --wcs-static-attention: #1a7f37;
+  --wcs-static-shadow: rgba(31, 35, 40, 0.14);
+  --wcs-static-shadow-menu: 0 4px 16px rgba(31, 35, 40, 0.12), 0 1px 3px rgba(31, 35, 40, 0.1);
+  --wcs-static-shadow-modal: 0 16px 40px rgba(31, 35, 40, 0.2);
+  --wcs-static-glass: #ffffffee;
+  --wcs-static-code-bg: #f0f0ee;
+  --wcs-static-selection: rgba(65, 124, 221, 0.22);
+  --wcs-static-diff-add: rgba(46, 160, 67, 0.14);
+  --wcs-static-diff-del: rgba(248, 81, 73, 0.12);
+}
+
+:root {
+  /* ── alias：语义层 ── */
+  --wcs-alias-bg: var(--wcs-static-bg-0);
+  --wcs-alias-panel: var(--wcs-static-bg-1);
+  --wcs-alias-raised: var(--wcs-static-bg-2);
+  --wcs-alias-hover: var(--wcs-static-bg-3);
+  --wcs-alias-active: var(--wcs-static-bg-4);
+  --wcs-alias-chip: var(--wcs-static-chip);
+  --wcs-alias-fg: var(--wcs-static-fg-0);
+  --wcs-alias-fg-muted: var(--wcs-static-fg-1);
+  --wcs-alias-fg-dim: var(--wcs-static-fg-2);
+  --wcs-alias-fg-faint: var(--wcs-static-fg-3);
+  --wcs-alias-fg-placeholder: var(--wcs-static-placeholder);
+  --wcs-alias-line: var(--wcs-static-line);
+  --wcs-alias-line-strong: var(--wcs-static-line-strong);
+  --wcs-alias-accent: var(--wcs-static-accent);
+  --wcs-alias-accent-hover: var(--wcs-static-accent-hover);
+  --wcs-alias-accent-fg: var(--wcs-static-accent-fg);
+  --wcs-alias-cta-bg: var(--wcs-static-cta-bg);
+  --wcs-alias-cta-fg: var(--wcs-static-cta-fg);
+  --wcs-alias-ok: var(--wcs-static-ok);
+  --wcs-alias-warn: var(--wcs-static-warn);
+  --wcs-alias-amber: var(--wcs-static-amber);
+  --wcs-alias-err: var(--wcs-static-err);
+  --wcs-alias-run: var(--wcs-static-run);
+  --wcs-alias-think: var(--wcs-static-think);
+  --wcs-alias-primary-inject: var(--wcs-static-primary-inject);
+  --wcs-alias-system: var(--wcs-static-system);
+  --wcs-alias-attention: var(--wcs-static-attention);
+  --wcs-alias-shadow: var(--wcs-static-shadow);
+  --wcs-alias-shadow-menu: var(--wcs-static-shadow-menu);
+  --wcs-alias-shadow-modal: var(--wcs-static-shadow-modal);
+  --wcs-alias-overlay: rgba(0, 0, 0, 0.4); /* 弹窗 scrim（不写死在组件里） */
+  --wcs-alias-code-bg: var(--wcs-static-code-bg);
+  --wcs-alias-selection: var(--wcs-static-selection);
+  --wcs-alias-diff-add: var(--wcs-static-diff-add);
+  --wcs-alias-diff-del: var(--wcs-static-diff-del);
+
+  /* ── 字号白名单（禁小数；组件样式只用这十档）── */
+  --wcs-text-10: 10px;
+  --wcs-text-11: 11px;
+  --wcs-text-12: 12px;
+  --wcs-text-13: 13px;
+  --wcs-text-14: 14px;
+  --wcs-text-15: 15px;
+  --wcs-text-16: 16px;
+  --wcs-text-18: 18px;
+  --wcs-text-20: 20px;
+  --wcs-text-24: 24px;
+
+  /* ── 几何 / 深度 / 焦点 / motion ── */
+  --wcs-alias-radius-pill: 9999px;      /* 一切按钮 / tab / 单行输入 / 徽章 / chip */
+  --wcs-alias-radius-card: 12px;        /* 侧栏卡片 / 代码块 / 弹窗 / 树行高亮外框 */
+  --wcs-alias-radius-composer: 22px;    /* 仅 composer 壳 / New Hub 输入卡（dsh InputBar.card / ChatACP --radius-card） */
+  --wcs-alias-radius-control: 8px;      /* textarea / 下拉行高亮 / 内嵌代码格 */
+  --wcs-alias-radius-chk: 2px;          /* checkbox 微方（≤8 状态格） */
+  --wcs-alias-focus-ring: #417cdd;      /* Cindy §15.13 焦点环双模式同值 */
+  --wcs-alias-focus-ring-soft: rgba(65, 124, 221, 0.5);
+  --wcs-alias-motion-fast: 150ms;
+  --wcs-alias-motion-base: 200ms;
+  --wcs-alias-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --wcs-alias-ease-move: cubic-bezier(0.4, 0, 0.2, 1);
+  --wcs-alias-glass-blur: 0px;          /* 玻璃仅 pack：默认 0（组件默认路径不引用） */
+  --wcs-alias-glass-saturate: 1;
+
+  /* ── specific：组件层（默认 = 无 pack 的 Cindy 壳）── */
+  --wcs-specific-sidebar-bg: var(--wcs-alias-bg);       /* 侧栏与主区同 Surface 平铺 */
+  --wcs-specific-sidebar-line: var(--wcs-alias-line);
+  --wcs-specific-header-bg: transparent;                /* 无 pack：header 不吃底色 */
+  --wcs-specific-composer-bg: var(--wcs-alias-panel);   /* composer = 白卡 */
+  --wcs-specific-composer-input-bg: transparent;
+  --wcs-specific-row-hover: var(--wcs-alias-hover);
+  --wcs-specific-row-active: var(--wcs-alias-active);
+  --wcs-specific-row-selected: var(--wcs-alias-chip);  /* Cindy 选中 = chip 填充 */
+  --wcs-specific-bubble-user-bg: var(--wcs-alias-chip);
+  --wcs-specific-bubble-assistant-bg: transparent;
+  --wcs-specific-tool-bg: var(--wcs-alias-panel);
+  --wcs-specific-btn-bg: transparent;
+  --wcs-specific-btn-hover: var(--wcs-alias-hover);
+  --wcs-specific-btn-primary-bg: var(--wcs-alias-cta-bg); /* 主 CTA = 反色黑/白 */
+  --wcs-specific-btn-primary-fg: var(--wcs-alias-cta-fg);
+  --wcs-specific-send-bg: var(--wcs-alias-accent);       /* 发送圆固定品牌蓝 #417CDD */
+  --wcs-specific-send-fg: #ffffff;
+  --wcs-specific-popover-bg: var(--wcs-alias-panel);
+  --wcs-specific-input-bg: var(--wcs-alias-panel);
+  --wcs-specific-modal-bg: var(--wcs-alias-panel);
+  --wcs-specific-donut-track: var(--wcs-alias-hover);
+  --wcs-specific-donut-ring: var(--wcs-alias-accent);
+  --wcs-specific-sweep: linear-gradient(90deg, transparent, var(--wcs-alias-run), transparent);
+
+  --wcs-specific-radius-btn: var(--wcs-alias-radius-pill);
+  --wcs-specific-radius-card: var(--wcs-alias-radius-card);
+  --wcs-specific-radius-control: var(--wcs-alias-radius-control);
+  --wcs-specific-focus-ring: var(--wcs-alias-focus-ring);
+  --wcs-specific-focus-ring-soft: var(--wcs-alias-focus-ring-soft);
+
+  /* 状态徽章语义底（22–26% 透明底 + 语义前景；busy/write/err 才上色） */
+  --wcs-specific-badge-busy-bg: color-mix(in srgb, var(--wcs-alias-run) 24%, transparent);
+  --wcs-specific-badge-busy-fg: var(--wcs-alias-run);
+  --wcs-specific-badge-ok-bg: color-mix(in srgb, var(--wcs-alias-ok) 20%, transparent);
+  --wcs-specific-badge-ok-fg: var(--wcs-alias-ok);
+  --wcs-specific-badge-err-bg: color-mix(in srgb, var(--wcs-alias-err) 22%, transparent);
+  --wcs-specific-badge-err-fg: var(--wcs-alias-err);
+  --wcs-specific-badge-warn-bg: color-mix(in srgb, var(--wcs-alias-warn) 22%, transparent);
+  --wcs-specific-badge-warn-fg: var(--wcs-alias-warn);
+  --wcs-specific-badge-pending-bg: color-mix(in srgb, var(--wcs-alias-fg-dim) 18%, transparent);
+  --wcs-specific-badge-pending-fg: var(--wcs-alias-fg-dim);
+  --wcs-specific-badge-accent-bg: color-mix(in srgb, var(--wcs-alias-accent) 20%, transparent);
+  --wcs-specific-badge-accent-fg: var(--wcs-alias-accent);
+}
+
+/* ── 主题包激活：CTA / 选中映射到 pack accent，玻璃参数就位 ── */
+html[data-pack] {
+  --wcs-specific-btn-primary-bg: var(--wcs-alias-accent);
+  --wcs-specific-btn-primary-fg: var(--wcs-alias-accent-fg);
+  --wcs-specific-send-bg: var(--wcs-alias-accent);
+  --wcs-specific-send-fg: var(--wcs-alias-accent-fg);
+  --wcs-alias-glass-blur: var(--chatacp-chrome-blur, 16px);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  /* Rhai 编辑器 token 色 */
+  --wcs-tok-kw: #c586c0;
+  --wcs-tok-builtin: #4fc1ff;
+  --wcs-tok-api: #dcdcaa;
+  --wcs-tok-fn: #9cdcfe;
+  --wcs-tok-str: #ce9178;
+  --wcs-tok-num: #b5cea8;
+  --wcs-tok-com: #6a9955;
+  --wcs-tok-var: #9cdcfe;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --wcs-tok-kw: #af00db;
+  --wcs-tok-builtin: #0000ff;
+  --wcs-tok-api: #795e26;
+  --wcs-tok-fn: #001080;
+  --wcs-tok-str: #a31515;
+  --wcs-tok-num: #098658;
+  --wcs-tok-com: #008000;
+  --wcs-tok-var: #001080;
+}

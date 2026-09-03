@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="ChatACP.WorkerServer.Core/ChatACP.WorkerServer.Core.csproj" />
+  <Project Path="ChatACP.WorkerServer.Tests/ChatACP.WorkerServer.Tests.csproj" />
+  <Project Path="ChatACP.WorkerServer/ChatACP.WorkerServer.csproj" />
+  <Project Path="ChatACP.WorkerCli/ChatACP.WorkerCli.csproj" />
+</Solution>
