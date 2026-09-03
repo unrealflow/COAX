@@ -214,7 +214,7 @@ async function submit(): Promise<void> {
   state.busy = true;
   state.error = '';
   try {
-    // 拉起后直接进入 hub 会话（fresh id → select 生效 + 视图回 chat）
+    // 拉起后直接进入 hub 会话（fresh id → select 生效 + 视回 chat）
     store.ui.mainView = 'chat';
     if (!store.workers.some((w) => w.workerId === wid)) await reload();
     selectWorker(wid);
@@ -304,12 +304,7 @@ function onKeydown(e: KeyboardEvent): void {
           <span v-if="state.error" class="nh-err">{{ state.error }}</span>
           <span v-else-if="state.busy" class="nh-busy">{{ hubWorkerId ? '拉起中…' : '正在拉起 Agent…' }}</span>
           <span v-else-if="composerDisabled" class="nh-hint">选择工作目录后可开始对话</span>
-          <!-- 附件占位（disabled）：避免以后再挤工具行 -->
-          <button type="button" class="nh-attach" disabled title="附件（即将支持）">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
+          <!-- 附件在会话 Composer 中提供（粘贴/拖拽/@）；新建页不放假 stub -->
           <span class="spacer"></span>
           <button
             type="button"
@@ -491,19 +486,6 @@ function onKeydown(e: KeyboardEvent): void {
 }
 .nh-err {
   color: var(--wcs-alias-err);
-}
-.nh-attach {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--wcs-specific-radius-btn);
-  color: var(--wcs-alias-fg-dim);
-}
-.nh-attach:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 /* 发送圆：34px 固定品牌蓝 */
 .nh-send {
