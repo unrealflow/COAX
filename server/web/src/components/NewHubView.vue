@@ -214,7 +214,7 @@ async function submit(): Promise<void> {
   state.busy = true;
   state.error = '';
   try {
-    // 拉起后直接进入 hub 会话（fresh id → select 生效 + 视回 chat）
+    // 拉起后直接进入 hub 会话（fresh id → select 生效 + 视图回 chat）
     store.ui.mainView = 'chat';
     if (!store.workers.some((w) => w.workerId === wid)) await reload();
     selectWorker(wid);
