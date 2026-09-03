@@ -101,10 +101,10 @@ watch(
 
 // gate CTA：复制启动命令
 async function copyLaunchCommand(): Promise<void> {
-  const cmd = 'ChatACP: Open Workers Panel (Server)';
+  const cmd = 'powershell -File scripts\\start-server.ps1';
   try {
     await navigator.clipboard.writeText(cmd);
-    toast('已复制命令，在 VS Code 命令面板中运行', 'ok');
+    toast('已复制启动命令，在仓库根目录运行即可', 'ok');
   } catch {
     toast(`启动命令：${cmd}`, 'info');
   }
@@ -142,14 +142,14 @@ onBeforeUnmount(() => {
         <span class="gate-word">COAX<i class="dot"></i></span>
       </div>
       <template v-if="!store.hasToken">
-        <p class="gate-line">缺少访问令牌 —— 请从 VS Code 打开本面板以自动完成鉴权。</p>
+        <p class="gate-line">缺少访问令牌 —— 请用启动脚本打开面板以自动完成鉴权。</p>
         <button type="button" class="wcs-btn primary cta" @click="copyLaunchCommand">
           复制启动命令
         </button>
         <p class="gate-dim">
+          推荐运行 <code>scripts\start-server.cmd</code>（或 <code>start-server.ps1</code>）启动 Server 并自动打开带令牌的面板。<br />
           令牌经 <code>#token=</code> 一次性传递，保存在
-          <code>~/.chatacp/worker-server/runtime.json</code>，仅限本机访问。<br />
-          也可直接运行仓库脚本 <code>scripts\start-server.cmd</code> 启动并自动打开面板。
+          <code>~/.chatacp/worker-server/runtime.json</code>，仅限本机访问。
         </p>
       </template>
       <template v-else>
@@ -160,8 +160,8 @@ onBeforeUnmount(() => {
           <button type="button" class="wcs-btn" @click="clearTokenAndRetry">清除令牌重新鉴权</button>
         </div>
         <p class="gate-dim">
-          已等待 15 秒仍未收到 server 快照；若反复出现，检查
-          <code>ChatACP: Open Workers Panel (Server)</code> 是否在运行。
+          已等待 15 秒仍未收到 server 快照。请确认 <code>scripts\start-server.cmd</code> 已启动，
+          或查看 <code>~/.chatacp/worker-server/server.log</code>。
         </p>
       </template>
     </div>
