@@ -1,0 +1,31 @@
+# ChatACP WCI (do not commit host bridge coords)
+.wci/
+
+# .NET build artifacts
+**/bin/
+**/obj/
+
+# Vue / npm
+node_modules/
+server/web/node_modules/
+server/web/dist/
+
+# Web panel build output (synced from web/dist by scripts/start-server.ps1)
+server/ChatACP.WorkerServer/wwwroot/
+
+# Playwright / local debugging state
+.playwright-cli/
+server/.playwright-cli/
+
+# AI worker session records (local dev process artifacts)
+.vscode/workers/
+
+# Exported chat sessions (may contain prompts / sensitive content)
+sessions-export/
+
+# Scratch / temp test space
+TestSpace/
+
+# IDE
+.vscode/
+*.user
