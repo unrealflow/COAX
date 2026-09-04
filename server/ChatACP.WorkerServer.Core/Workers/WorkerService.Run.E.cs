@@ -11,6 +11,18 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    private WorkerSession RequireSession(WorkerSlot slot, string? localId, string? sessionId) =>
+        ResolveSession(slot, localId, sessionId);
+
+    // ───────────────────────────── send ─────────────────────────────
+
+    /// <summary>
+    /// toolSend 移植：仅 idle（worker+session 双检查 WORKER_BUSY）；MCP 通道 wait 默认
+    /// true、面板通道（callerChannel=panel）默认 false；notify≠none 强制异步；
+    /// 超时 → WAIT_TIMEOUT 部分快照（timedOut:true + hint，非 throw）。
+    /// </summary>
+    public async Task<WorkerSendData> SendAsync(WorkersToolArgs args, ToolCallerContext caller)
     {
         var text = (args.Text ?? "").Trim();
         if (text.Length == 0) throw Err(ErrorCodes.MissingParam, "text is required");
