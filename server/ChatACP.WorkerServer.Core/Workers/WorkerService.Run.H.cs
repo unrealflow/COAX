@@ -11,6 +11,13 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    /// <summary>
+    /// On a matched recoverable ACP error, enqueue a continue prompt so the
+    /// post-turn FlushQueue drains it as the next turn. Returns true when armed.
+    /// Config: ~/.chatacp/auto-continue.json（fail-closed）。
+    /// </summary>
+    private bool ArmWorkerAutoContinue(WorkerSlot slot, WorkerSession sess, string errorMessage, int gen)
     {
         if (sess.Generation != gen) return false;
         var cfg = AutoContinueConfig.Load();
@@ -167,6 +174,4 @@ public sealed partial class WorkerService
         }
         FireWorkerChanged(slot);
     }
-
-    private void RecordWorkerWrite(WorkerSlot slot, WorkerSession sess, string absPath)
 }
