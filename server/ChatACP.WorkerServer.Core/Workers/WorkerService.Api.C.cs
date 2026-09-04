@@ -13,6 +13,14 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    // ───────────────────────────── mode=wait ─────────────────────────────
+
+    /// <summary>
+    /// toolWait 移植：阻塞至 idle；busy+notify（MCP primary 显式）→ 注册回调立即
+    /// 返回 WorkerWaitNotifyData（幂等 alreadyRegistered）；workflowId → 等待引擎。
+    /// </summary>
+    public async Task<object> WaitAsync(WorkersToolArgs args, ToolCallerContext caller)
     {
         var wid = (args.WorkflowId ?? "").Trim();
         if (wid.Length > 0)
@@ -90,7 +98,4 @@ public partial class WorkerService
             catch (OperationCanceledException) { return true; }
         }
     }
-
-    /// <summary>mode=wait snapshot（buildWaitResult 1546-1618 移植）。</summary>
-    private WorkerWaitData BuildWaitResult(WorkerSlot slot, WorkerSession sess, WorkersToolArgs args, bool timedOut)
 }
