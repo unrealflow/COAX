@@ -11,6 +11,7 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
     private string TimeoutHintFor(ToolCallerContext caller) =>
         caller.CallerChannel == "mcp" && caller.CallerRole == "primary"
             ? WaitAfterTimeoutMcpPrimaryHint
@@ -61,8 +62,4 @@ public sealed partial class WorkerService
         }
         await run.ConfigureAwait(false);
     }
-
-    // ───────────────────────────── runPrompt ─────────────────────────────
-
-    private async Task RunPromptAsync(WorkerSlot slot, WorkerSession sess, string text, string source, bool skipDutyCompose, bool autoContinue = false, JsonArray? images = null)
 }
