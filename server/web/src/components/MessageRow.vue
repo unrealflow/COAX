@@ -1,1 +1,1 @@
-LOAD_FROM_DISK_PLACEHOLDER_WILL_REPLACE
+@/workspace/r4-push/mcp-args/_MR_CONTENT.vue
