@@ -11,6 +11,16 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    /// <summary>
+    /// Reuse policy (workerService.ts ensureWorker 857-993 移植，workspace 池内匹配):
+    /// 1) Prefer idle worker with same duty (same agentName preferred)
+    /// 2) Same duty exists but all busy → WORKER_BUSY (never queue onto busy)
+    /// 3) Primary / worker MCP: no match → PRIMARY_CREATE_LOCKED (panel only may create)
+    /// 4) Panel: create if under maxWorkers (0 = unlimited)
+    /// 5) At max: recycle LRU idle non-matching duty, then create
+    /// </summary>
+    internal async Task<EnsureResult> EnsureWorkerAsync(EnsureOpts opts)
     {
         var duty = WorkerDuty.ResolveDuty(opts.Duty);
         var agentName = (opts.AgentName ?? "").Trim();
@@ -119,8 +129,4 @@ public sealed partial class WorkerService
             return false;
         }
     }
-
-    /// <summary>createWorker 移植（面板/ensureWorker 共用；callerRole=panel 才写 lastUsed）。</summary>
-    private async Task<(WorkerSlot Slot, WorkerSession Session)> CreateSlotAsync(
-        string workspaceId, string agentName, string duty, string? label, string? modelId, string callerRole)
 }
