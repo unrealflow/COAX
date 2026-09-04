@@ -5,7 +5,7 @@
 // B5：pin 图标 + 右键菜单（置顶切换/重命名/复制 WorkerId/新建对话/删除）。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { WorkerUiEntry } from '../api/types';
-import { dutyClass, dutyShort, fmtRelative, monogram, notifyBadgeText, notifyBadgeTitle, workerDotState } from '../util/format';
+import { dutyClass, dutyShort, fmtBytes, fmtRelative, monogram, notifyBadgeText, notifyBadgeTitle, workerDotState } from '../util/format';
 import {
   confirmModal,
   isWorkerPinned,
@@ -41,6 +41,15 @@ const rowTitle = computed(() => {
   if (w.busy) bits.push('运行中');
   if (notifyText.value) bits.push(notifyBadgeTitle(props.worker));
   if (w.modelId) bits.push(w.modelId);
+  // R4-P0-2：有 metrics 时附加 PID · CPU% · mem · 运行 Xs（无 metrics 保持安静）
+  const m = store.metrics[w.workerId];
+  if (m) {
+    if (m.pid != null) bits.push(`PID ${m.pid}`);
+    if (typeof m.cpuPercent === 'number') bits.push(`${m.cpuPercent.toFixed(m.cpuPercent < 10 ? 1 : 0)}%`);
+    const mem = fmtBytes(m.memBytes);
+    if (mem) bits.push(mem);
+    if (typeof m.uptime === 'number' && m.uptime >= 0) bits.push(`运行 ${Math.max(0, Math.floor(m.uptime))}s`);
+  }
   return bits.filter(Boolean).join(' · ');
 });
 
