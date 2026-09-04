@@ -145,7 +145,4 @@ public sealed partial class WorkerService
             return _ => GitDirtyPathsAsync(workspacePath);
         return null;
     }
-
-    /// <summary>git status --porcelain 探测工作区未提交修改（相对路径，'/' 化 + 小写）。</summary>
-    private static async Task<JsonObject?> GitDirtyPathsAsync(string workspacePath)
 }
