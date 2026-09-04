@@ -142,6 +142,16 @@ public sealed class WorkerMessageRecord
     public string? Variant { get; set; }
     /// <summary>primary = MCP/编排注入；panel = 面板输入；system = 宿主备注。</summary>
     public string? Source { get; set; }
+    /// <summary>用户消息附带图片（面板 send images；SSE/snapshot 持久缩略图）。</summary>
+    public List<WorkerMessageImage>? Images { get; set; }
+}
+
+/// <summary>用户消息图片载荷（ACP image block 子集；dataUrl 或 base64 data）。</summary>
+public sealed class WorkerMessageImage
+{
+    public string? MimeType { get; set; }
+    public string? DataUrl { get; set; }
+    public string? Data { get; set; }
 }
 
 public sealed class WorkerMessageDetailSection
