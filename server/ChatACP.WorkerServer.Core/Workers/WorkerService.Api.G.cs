@@ -13,6 +13,9 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>Export a session markdown to &lt;workspace&gt;/sessions-export/（注入 work_dir frontmatter）。</summary>
+    public string ExportSession(string workerId, string filename, string markdown)
     {
         var slot = RequireScopedWorker(workerId, null);
         if (string.IsNullOrWhiteSpace(filename))
@@ -138,17 +141,4 @@ public partial class WorkerService
         foreach (var e in elicitations) _sink.ElicitationRequested(e.Info.WorkspaceId, e.Info);
         foreach (var pl in plans) _sink.PlanRequested(pl.Info.WorkspaceId, pl.Info);
     }
-
-    /// <summary>allowAll 策略（auto/yolo/dontAsk）→ 直接返回首个 allow 选项。</summary>
-    private static bool IsAllowAllPolicy(string? approvalMode) =>
-        (approvalMode ?? "").Trim().ToLowerInvariant() is "auto" or "yolo" or "dontask";
-
-    /// <summary>
-    /// AgentReverseHandlers.RequestPermission 实现：allowAll → 首个选项；否则
-    /// pending 队列 + sink.PermissionRequested + 等 permissions.respond（
-    /// permissionTimeoutMs 0 = 不超时）。
-    /// </summary>
-    private async Task<string?> HandleRequestPermissionAsync(
-        WorkerSlot slot, WorkerSession sess, AgentEntry entry, string toolName, string description,
-        List<PermissionOptionInfo> options)
 }
