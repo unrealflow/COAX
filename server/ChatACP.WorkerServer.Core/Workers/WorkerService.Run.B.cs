@@ -11,6 +11,9 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    /// <summary>git status --porcelain 探测工作区未提交修改（相对路径，'/' 化 + 小写）。</summary>
+    private static async Task<JsonObject?> GitDirtyPathsAsync(string workspacePath)
     {
         var dirty = new JsonArray();
         try
@@ -69,14 +72,4 @@ public sealed partial class WorkerService
         public bool Reused { get; init; }
         public bool Recycled { get; init; }
     }
-
-    /// <summary>
-    /// Reuse policy (workerService.ts ensureWorker 857-993 移植，workspace 池内匹配):
-    /// 1) Prefer idle worker with same duty (same agentName preferred)
-    /// 2) Same duty exists but all busy → WORKER_BUSY (never queue onto busy)
-    /// 3) Primary / worker MCP: no match → PRIMARY_CREATE_LOCKED (panel only may create)
-    /// 4) Panel: create if under maxWorkers (0 = unlimited)
-    /// 5) At max: recycle LRU idle non-matching duty, then create
-    /// </summary>
-    internal async Task<EnsureResult> EnsureWorkerAsync(EnsureOpts opts)
 }
