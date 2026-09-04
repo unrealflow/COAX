@@ -75,7 +75,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
 <template>
   <div ref="root" class="history-pop">
     <div class="history-head">
-      <strong>Session history</strong>
+      <strong>会话历史</strong>
       <input v-model="query" type="search" placeholder="搜索标题…" class="history-search" />
       <button type="button" class="wcs-icon-btn" title="关闭" @click="emit('close')">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -84,8 +84,12 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
       </button>
     </div>
     <div class="history-list">
-      <div v-if="!filtered.length && !loading" class="wcs-empty">
-        {{ query ? '无匹配会话' : '当前 Agent 暂无历史会话' }}
+      <div v-if="!filtered.length && !loading" class="wcs-empty history-empty">
+        <template v-if="query">无匹配会话</template>
+        <template v-else>
+          <div>当前 Agent 暂无历史会话</div>
+          <div class="history-empty-hint">发送第一条消息后会出现在这里</div>
+        </template>
       </div>
       <button
         v-for="e in filtered"
@@ -175,5 +179,19 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
 .history-more {
   margin: 6px 10px;
   justify-content: center;
+}
+.history-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--wcs-alias-fg-dim);
+  font-size: var(--wcs-text-12);
+}
+.history-empty-hint {
+  color: var(--wcs-alias-fg-faint);
+  font-size: var(--wcs-text-11);
+  line-height: 1.4;
 }
 </style>
