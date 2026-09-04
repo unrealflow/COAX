@@ -19,7 +19,7 @@ export interface ShortcutDef {
 }
 
 export const SHORTCUTS: ShortcutDef[] = [
-  { id: 'cmdk', label: '命令面板', mac: '⌘K', win: 'Ctrl+K' },
+  { id: 'cmdk', label: '命令面板', mac: '⌘K / ⌘⇧O', win: 'Ctrl+K / Ctrl+Shift+O' },
   { id: 'new-hub', label: '新建 Hub', mac: '⌘N', win: 'Ctrl+N' },
   { id: 'toggle-sidebar', label: '折叠 / 展开侧栏', mac: '⌘\\', win: 'Ctrl+\\' },
   { id: 'stop-turn', label: '停止当前回合', mac: '⌘⇧W', win: 'Ctrl+Shift+W' },
@@ -36,12 +36,13 @@ function isMod(e: KeyboardEvent): boolean {
   return e.ctrlKey || e.metaKey;
 }
 
-/** 判定一次 keydown 是否命��注册表中的某个快捷键。 */
+/** 判定一次 keydown 是否命中注册表中的某个快捷键。 */
 export function matchShortcut(e: KeyboardEvent, id: ShortcutId): boolean {
   const k = e.key.toLowerCase();
   switch (id) {
     case 'cmdk':
-      return isMod(e) && !e.shiftKey && k === 'k';
+      // Cindy: mod+Shift+O；既有习惯: mod+K
+      return (isMod(e) && !e.shiftKey && k === 'k') || (isMod(e) && e.shiftKey && k === 'o');
     case 'new-hub':
       return isMod(e) && !e.shiftKey && k === 'n';
     case 'toggle-sidebar':
