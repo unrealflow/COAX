@@ -17,6 +17,7 @@ import {
   pinnedWorkerIds,
   reload,
   projectGroups,
+  selectSpectator,
   selectWorker,
   selectWorkflow,
   sortWorkersForSidebar,
@@ -28,7 +29,7 @@ import {
   workerMatchesQuery,
   type ProjectGroup,
 } from '../stores/store';
-import { fmtTime, monogram } from '../util/format';
+import { fmtRelative, fmtTime, monogram } from '../util/format';
 import type { WcsOption } from './WcsSelect.vue';
 
 const scriptOptions = computed<WcsOption[]>(() => {
@@ -283,6 +284,31 @@ function openScript(v: string): void {
             <WorkerRow v-for="w in g.workers" :key="w.workerId" :worker="w" />
           </div>
         </div>
+      </div>
+
+      <!-- T10：子代理（subagent spectators，只读观察；不占 Worker 数） -->
+      <div v-if="store.spectators.length" class="section-head">
+        <span class="section-title">子代理</span>
+        <span class="section-meta">{{ store.spectators.length }}</span>
+      </div>
+      <div class="spec-list">
+        <button
+          v-for="s in store.spectators"
+          :key="s.id"
+          type="button"
+          class="spec-row"
+          :class="{ active: store.ui.spectatorId === s.id }"
+          :title="`${s.label} · ${s.id}${s.messagesTruncated ? ' · 转录已截断' : ''}`"
+          @click="selectSpectator(s.id)"
+        >
+          <span class="spec-avatar">{{ (s.label || '?').slice(0, 1) }}</span>
+          <span class="spec-label">{{ s.label || s.id }}</span>
+          <span
+            class="wcs-dot spec-dot"
+            :class="String(s.status).toLowerCase() === 'running' || String(s.status).toLowerCase() === 'in_progress' ? 'running' : ''"
+          ></span>
+          <span class="spec-time">{{ fmtRelative(s.startedAt) }}</span>
+        </button>
       </div>
 
       <!-- 自动化（Workflows） -->
@@ -603,6 +629,71 @@ function openScript(v: string): void {
   max-height: 168px;
   overflow-y: auto;
   min-height: 20px;
+}
+/* ── T10：子代理段（spectator 只读观察行） ── */
+.spec-list {
+  flex: none;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 0 6px 2px;
+}
+.spec-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--wcs-specific-radius-control);
+  text-align: left;
+  background: transparent;
+  min-width: 0;
+  transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
+}
+.spec-row:hover {
+  background: var(--wcs-specific-row-hover);
+}
+.spec-row.active {
+  background: var(--wcs-specific-row-selected);
+}
+.spec-row:focus-visible {
+  outline: 2px solid var(--wcs-specific-focus-ring);
+  outline-offset: 2px;
+}
+.spec-avatar {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--wcs-alias-primary-inject) 14%, transparent);
+  color: var(--wcs-alias-primary-inject);
+  font-size: var(--wcs-text-10);
+  font-weight: 500;
+  user-select: none;
+}
+.spec-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--wcs-text-12);
+  color: var(--wcs-alias-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.spec-row.active .spec-label {
+  color: var(--wcs-alias-fg);
+}
+.spec-dot {
+  width: 6px;
+  height: 6px;
+}
+.spec-time {
+  flex: none;
+  font-size: var(--wcs-text-10);
+  color: var(--wcs-alias-fg-faint);
+  white-space: nowrap;
 }
 .wf-open-row {
   padding: 4px 10px 8px;

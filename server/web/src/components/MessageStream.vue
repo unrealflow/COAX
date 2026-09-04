@@ -285,6 +285,31 @@ const loading = computed(() => {
   return !!w && w.messagesOmitted === true;
 });
 
+// ── T12：加载骨架 200ms 延迟浮现（cindy 语义：快路径永不闪骨架） ─────────
+const loadingShown = ref(false);
+let loadingDelayTimer: number | null = null;
+watch(
+  loading,
+  (v) => {
+    if (loadingDelayTimer !== null) {
+      window.clearTimeout(loadingDelayTimer);
+      loadingDelayTimer = null;
+    }
+    if (v) {
+      loadingDelayTimer = window.setTimeout(() => {
+        loadingDelayTimer = null;
+        if (loading.value) loadingShown.value = true;
+      }, 200);
+    } else {
+      loadingShown.value = false;
+    }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (loadingDelayTimer !== null) window.clearTimeout(loadingDelayTimer);
+});
+
 function isStreaming(rec: WorkerMessageRecord): boolean {
   const t = store.tail;
   return t.workerId === store.selectedWorkerId && rec.id in t.records;
@@ -294,8 +319,24 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
 <template>
   <div class="stream-wrap" data-ds-part="thread">
     <div ref="scroller" class="stream" role="log" aria-live="polite" aria-relevant="additions" @scroll.passive="onScroll">
+      <!-- T12：加载骨架（200ms 延迟浮现；气泡轮廓 + 灰条 pulse；快路径不闪骨架） -->
+      <template v-if="loading">
+        <div v-if="loadingShown" class="stream-inner skel-transcript" aria-hidden="true">
+          <div class="skel-msg user">
+            <span class="skel-bubble"><span class="skel-line" style="width: 70%"></span></span>
+          </div>
+          <div class="skel-msg agent">
+            <span class="skel-line" style="width: 92%"></span>
+            <span class="skel-line" style="width: 84%"></span>
+            <span class="skel-line" style="width: 46%"></span>
+          </div>
+          <div class="skel-msg agent">
+            <span class="skel-line" style="width: 60%"></span>
+          </div>
+        </div>
+        <div v-else class="wcs-empty wcs-empty-loading" aria-busy="true">正在加载转录…</div>
+      </template>
       <!-- 空态：品牌 mark + 标题 + 副文 + 快捷键芯片（C1：按 hub / worker role 区分文案） -->
-      <div v-if="loading" class="wcs-empty">正在加载转录…</div>
       <div v-else-if="!transcript.length" class="stream-empty">
         <CoaxMark :size="64" tile class="empty-mark" />
         <h3 class="empty-title">{{ emptyTitle }}</h3>
@@ -343,11 +384,12 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
       </div>
       <div class="stream-pad"></div>
     </div>
-    <!-- B7：新消息 pill（上滚期间到达时显示，点击吸底） -->
+    <!-- B7：新消息 pill（上滚期间到达时显示，点击吸底；T13 aria-live 播报计数） -->
     <button
       v-if="newCount > 0"
       type="button"
       class="new-msg-pill"
+      aria-live="polite"
       @click="toBottom"
     >
       {{ newCount }} 条新消息
@@ -392,6 +434,46 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
 }
 .stream-pad {
   height: 12px;
+}
+
+/* ── T12：转录加载骨架（气泡轮廓 + 灰条 pulse；200ms 延迟浮现） ── */
+.skel-transcript {
+  padding-top: 8px;
+}
+.skel-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 2px;
+}
+.skel-msg.user {
+  align-items: flex-end;
+}
+.skel-bubble {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 38%;
+  min-width: 160px;
+  padding: 10px 14px;
+  border-radius: var(--wcs-specific-radius-card);
+  border-bottom-right-radius: 4px;
+  background: color-mix(in srgb, var(--wcs-alias-hover) 60%, transparent);
+}
+.skel-line {
+  height: 11px;
+  border-radius: var(--wcs-alias-radius-control);
+  background: var(--wcs-alias-hover);
+  animation: skel-transcript-pulse 1.6s ease-in-out infinite;
+}
+@keyframes skel-transcript-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 /* 空态 */

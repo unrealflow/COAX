@@ -175,6 +175,8 @@ interface StoreShape {
     sidebarWidth: number;
     /** 主区视图：chat（worker/workflow）| new-hub（新建 Hub 页面）。 */
     mainView: 'chat' | 'new-hub';
+    /** T10：当前观察的 subagent spectator id（只读视图；null = 未观察）。 */
+    spectatorId: string | null;
     /** B9：命令面板开关（App.vue 渲染，Composer `/` 斜杠亦触发）。 */
     cmdkOpen: boolean;
     /** B9：日志面板开关（footer LogsPanel 弹出，命令面板「打开日志」命令可触发）。 */
@@ -261,6 +263,7 @@ export const store = reactive<StoreShape>({
     sidebarCollapsed: lsGet(COLLAPSED_KEY) === '1',
     sidebarWidth: clampWidth(Number(lsGet(SIDEBAR_W_KEY)) || 260),
     mainView: 'chat',
+    spectatorId: null,
     cmdkOpen: false,
     logsOpen: false,
     prefill: null,
@@ -595,6 +598,10 @@ function applySnapshot(snap: WorkerUiSnapshot): void {
     store.workspaceFilter = '__all__';
   }
   store.spectators = snap.spectators || [];
+  // T10：快照合流后清理已消失的观察目标（防 stale id 留在只读视图）。
+  if (store.ui.spectatorId && !store.spectators.some((s) => s.id === store.ui.spectatorId)) {
+    store.ui.spectatorId = null;
+  }
   store.agentNames = snap.agentNames || [];
   store.duties = snap.duties || [];
   store.defaultDuty = snap.defaultDuty || 'designer';
@@ -998,9 +1005,15 @@ function applyFrame(frame: SseFrame): void {
       if (p) toast(`已导出：${p}`, 'ok');
       break;
     }
-    case 'spectator/changed':
-      store.spectators = (d?.spectators as SubagentSpectatorUi[]) || [];
+    case 'spectator/changed': {
+      const list = (d?.spectators as SubagentSpectatorUi[]) || [];
+      store.spectators = list;
+      // T10：被观察的 spectator 已结束 → 退出只读视图（不残留空页）。
+      if (store.ui.spectatorId && !list.some((s) => s.id === store.ui.spectatorId)) {
+        store.ui.spectatorId = null;
+      }
       break;
+    }
     case 'agents/changed':
       scheduleRefresh();
       break;
@@ -1241,6 +1254,7 @@ export function setWorkspaceFilter(id: string): void {
  * 等 server 推 worker/messages 整表后重建。
  */
 export function selectWorker(workerId: string | null): void {
+  store.ui.spectatorId = null; // T10：回到 worker 聊天即退出只读观察
   if (store.selectedWorkerId === workerId) return;
   store.selectedWorkerId = workerId;
   store.ui.mainView = 'chat'; // 选中行 = 回聊天主区（新建 Hub 页面自动退出）
@@ -1824,6 +1838,17 @@ export async function revealWorkflow(): Promise<void> {
 }
 
 // ── UI 状态 ───────────────────────────────────────────────────────────
+
+/** T10：观察 subagent spectator（只读转录，不占用 Worker 选择；再次点击退出）。 */
+export function selectSpectator(id: string | null): void {
+  store.ui.spectatorId = store.ui.spectatorId === id ? null : id;
+}
+
+/** T10：按 id 查找 spectator。 */
+export function findSpectator(id: string | null | undefined) {
+  if (!id) return null;
+  return store.spectators.find((s) => s.id === id) || null;
+}
 
 export function setSidebarWidth(w: number): void {
   store.ui.sidebarWidth = clampWidth(w);

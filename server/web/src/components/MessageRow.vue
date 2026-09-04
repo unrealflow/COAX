@@ -2,7 +2,7 @@
 import './MessageRow.styles.css';
 import { computed, onBeforeUnmount, nextTick, onMounted, ref, watch } from 'vue';
 import type { PendingPlanInfo, WorkerMessageRecord } from '../api/types';
-import { fmtTime, fmtTokens, pathBasename, roleLabel, statusBadgeClass, toolStatusText } from '../util/format';
+import { fmtFull, fmtRelative, fmtTokens, pathBasename, roleLabel, statusBadgeClass, toolKindClass, toolStatusText } from '../util/format';
 import { enhanceMarkdown, escapeHtml, renderMarkdown } from '../util/markdown';
 import {
   activeSessionOf,
@@ -25,6 +25,8 @@ const props = defineProps<{
   isLastUser?: boolean;
   /** 是否回合末最后一条 assistant 消息（B1：此处展示 usage 摘要）。 */
   isTurnEnd?: boolean;
+  /** T10：只读模式（subagent spectator 观察）——隐藏操作条与 plan 审批，防作用于错误目标。 */
+  readonly?: boolean;
 }>();
 
 const expanded = ref(false);
@@ -32,10 +34,38 @@ const mdRoot = ref<HTMLElement | null>(null);
 const planFeedback = ref(false);
 const planText = ref('');
 
+// ── T4：流式 markdown 100ms 节流（cindy 语义）──────────────────────────
+// 流式期间每个 chunk 文本都不同、渲染缓存无效，全量 re-parse 会卡长回复；
+// 节流到 100ms 一次，流式结束立即冲刷最终文本。
+const mdText = ref(props.record.text);
+let mdThrottleTimer: number | null = null;
+watch(
+  () => [props.record.text, props.streaming] as const,
+  ([text, streaming]) => {
+    if (!streaming) {
+      if (mdThrottleTimer !== null) {
+        window.clearTimeout(mdThrottleTimer);
+        mdThrottleTimer = null;
+      }
+      mdText.value = text;
+      return;
+    }
+    if (mdThrottleTimer !== null) return;
+    mdThrottleTimer = window.setTimeout(() => {
+      mdThrottleTimer = null;
+      mdText.value = props.record.text;
+    }, 100);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (mdThrottleTimer !== null) window.clearTimeout(mdThrottleTimer);
+});
+
 const mdHtml = computed(() => {
   if (props.record.kind === 'tool' || props.record.kind === 'error') return '';
   if (props.record.kind === 'thought') return '';
-  return renderMarkdown(props.record.text);
+  return renderMarkdown(mdText.value);
 });
 
 watch(
@@ -93,15 +123,19 @@ const toolState = computed(() => {
 const toolExpandable = computed(
   () => isTool.value && (!!props.record.detailSections?.length || !!props.record.detail),
 );
+/** T2：单动作行——无展开内容但有 path（read/list 点击开文件；write/edit 亦可打开定位）。 */
+const toolActionable = computed(() => isTool.value && !toolExpandable.value && !!props.record.path);
 const toolStatusCls = computed(() => statusBadgeClass(props.record.status));
+/** T1：toolKind 语义色（色缘 + 徽章前景）。 */
+const kindCls = computed(() => toolKindClass(props.record.toolKind));
 
 const sysLabel = computed(() => roleLabel(props.record));
 const isUser = computed(() => (props.record.role || 'assistant') === 'user');
 const isPrimaryInject = computed(() => props.record.source === 'primary');
 
-/** plan 审批：当前 worker 活动会话的 pending plan（无则 null）。 */
+/** plan 审批：当前 worker 活动会话的 pending plan（无则 null）。T10 只读模式下恒 null（防串到选中 worker 的 plan）。 */
 const planPending = computed<PendingPlanInfo | null>(() => {
-  if (props.record.kind !== 'plan') return null;
+  if (props.record.kind !== 'plan' || props.readonly) return null;
   const w = findWorker(store.selectedWorkerId);
   const localId = w?.activeLocalId ?? '';
   return (
@@ -167,15 +201,22 @@ function onOpenPath(): void {
   if (props.record.path) void openFile(props.record.path);
 }
 
-/** 消息级 copy（hover 显现，复制原始文本）。 */
+/** T6：消息级 copy（hover 显现；icon 即时切 ✓ 1.5s，安静无 toast）。 */
+const copied = ref(false);
+let copiedTimer: number | null = null;
 async function copyMessage(): Promise<void> {
   try {
     await navigator.clipboard.writeText(props.record.text || '');
-    toast('已复制', 'ok');
+    copied.value = true;
+    if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => (copied.value = false), 1500);
   } catch {
     /* clipboard 不可用时静默 */
   }
 }
+onBeforeUnmount(() => {
+  if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+});
 
 const moreOpen = ref(false);
 function closeMore(): void {
@@ -306,14 +347,24 @@ const turnUsageLine = computed<string | null>(() => {
 </script>
 
 <template>
-<!-- tool 单行卡（12px 容器档） -->
-  <div v-if="isTool" class="tool-row" :class="{ expanded, openable: toolExpandable }" :data-state="toolState">
-    <button type="button" class="tool-head" @click="toolExpandable && (expanded = !expanded)">
+  <!-- tool 单行卡（12px 容器档；T1 左缘 kind 色缘；T2 无详情且有 path = 单动作行点击打开） -->
+  <div
+    v-if="isTool"
+    class="tool-row wcs-kind"
+    :class="[kindCls, { expanded, openable: toolExpandable, actionable: toolActionable }]"
+    :data-state="toolState"
+  >
+    <button
+      type="button"
+      class="tool-head tool-kind-line"
+      :title="toolActionable ? `在编辑器打开：${record.path}` : undefined"
+      @click="toolExpandable ? (expanded = !expanded) : toolActionable ? onOpenPath() : undefined"
+    >
       <span class="tool-slot">
         <span v-if="toolState === 'running'" class="tool-sweep"><span class="tool-sweep-bar"></span></span>
         <span v-else class="tool-dot" :class="toolState"></span>
       </span>
-      <span v-if="record.toolKind" class="wcs-badge">{{ record.toolKind }}</span>
+      <span v-if="record.toolKind" class="wcs-badge tool-kind-badge">{{ record.toolKind }}</span>
       <span class="tool-label">{{ record.label || record.toolKind || 'tool' }}</span>
       <span
         v-if="record.path"
@@ -398,21 +449,25 @@ const turnUsageLine = computed<string | null>(() => {
     :class="[`role-${record.role || 'assistant'}`, `src-${record.source || 'panel'}`, { streaming }]"
     data-ds-part="message"
   >
-    <!-- meta 行：角色标 / Primary 标签 + 操作条（时间/Copy/Edit/Fork/More，hover 显现） -->
+    <!-- meta 行：角色标 / Primary 标签 + 操作条（时间/Copy/Edit/Fork/More，hover 显现；T10 只读隐藏） -->
     <div class="msg-meta" :class="{ right: isUser }">
       <span v-if="isUser && isPrimaryInject" class="msg-role inject">Primary</span>
       <span v-else-if="!isUser" class="msg-role">{{ sysLabel }}</span>
-      <span v-if="isUser && record.at" class="msg-time">{{ fmtTime(record.at) }}</span>
-      <div class="msg-actions" @click.stop>
-        <span v-if="!isUser && record.at && !streaming" class="msg-time">{{ fmtTime(record.at) }}</span>
+      <span v-if="isUser && record.at" class="msg-time" :title="fmtFull(record.at)">{{ fmtRelative(record.at) }}</span>
+      <div v-if="!readonly" class="msg-actions" @click.stop>
+        <span v-if="!isUser && record.at && !streaming" class="msg-time" :title="fmtFull(record.at)">{{ fmtRelative(record.at) }}</span>
         <button
           v-if="record.text"
           type="button"
           class="msg-act"
-          title="复制消息"
+          :class="{ copied }"
+          :title="copied ? '已复制' : '复制消息'"
           @click="copyMessage"
         >
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <svg v-if="copied" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
             <path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4" />
           </svg>
@@ -452,6 +507,12 @@ const turnUsageLine = computed<string | null>(() => {
           </div>
         </span>
       </div>
+      <!-- T10：只读模式无操作条，assistant 时间单独显示 -->
+      <span
+        v-else-if="!isUser && record.at && !streaming"
+        class="msg-time"
+        :title="fmtFull(record.at)"
+      >{{ fmtRelative(record.at) }}</span>
     </div>
     <div v-if="isUser" class="msg-bubble">
       <template v-if="editing">
@@ -484,13 +545,11 @@ const turnUsageLine = computed<string | null>(() => {
         </div>
         <div v-if="mdHtml" ref="mdRoot" class="wcs-md" v-html="mdHtml"></div>
         <pre v-else-if="record.text" class="msg-plain">{{ record.text }}</pre>
-        <span v-if="streaming" class="stream-caret" aria-hidden="true"></span>
       </template>
     </div>
     <div v-else class="msg-body">
       <div v-if="mdHtml" ref="mdRoot" class="wcs-md" v-html="mdHtml"></div>
       <pre v-else class="msg-plain">{{ record.text }}</pre>
-      <span v-if="streaming" class="stream-caret" aria-hidden="true"></span>
     </div>
     <div v-if="turnUsageLine" class="msg-turn-usage">{{ turnUsageLine }}</div>
     <Teleport to="body">

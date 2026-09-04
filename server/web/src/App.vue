@@ -81,7 +81,12 @@ function onKeydown(e: KeyboardEvent): void {
       toggleCommandPalette(false);
       return;
     }
-    if (store.modal) store.modal = null;
+    if (store.modal) {
+      store.modal = null;
+      return;
+    }
+    // T10：Esc 退出 subagent 只读观察（模态框优先关闭）
+    if (store.ui.spectatorId) store.ui.spectatorId = null;
   }
 }
 
