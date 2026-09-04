@@ -1,0 +1,24 @@
+.tool-row{
+ border:1px solid var(--wcs-alias-line);
+ border-radius:var(--wcs-specific-radius-card);
+ background:var(--wcs-specific-tool-bg);
+ overflow:hidden;
+}
+.tool-row.openable{
+ cursor:pointer;
+}
+.msg-img-strip{
+ display:flex;
+ flex-wrap:wrap;
+ gap:6px;
+ margin-bottom:6px;
+}
+.msg-img-thumb{
+ width:72px;
+ height:72px;
+ object-fit:cover;
+ border-radius:var(--wcs-specific-radius-btn);
+ border:1px solid var(--wcs-alias-line-strong);
+ cursor:zoom-in;
+ display:block;
+}
