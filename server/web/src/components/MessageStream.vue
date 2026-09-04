@@ -71,20 +71,49 @@ const transcript = computed<WorkerMessageRecord[]>(() => {
   return [...earlier.value, ...list.filter((m) => !earlierIds.has(m.id))];
 });
 
-/** D2：渲染分组——连续同 toolKind 的 tool 记录（≥2）合并为一个批组节点。 */
+/** R3：本地日标签（今天 / 昨天 / YYYY-MM-DD）。 */
+function dayKey(at?: number): string | null {
+  if (!at) return null;
+  const d = new Date(at < 1e12 ? at * 1000 : at);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = (v: number) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function dayLabel(key: string): string {
+  const now = new Date();
+  const p = (v: number) => String(v).padStart(2, '0');
+  const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  const yesterday = `${y.getFullYear()}-${p(y.getMonth() + 1)}-${p(y.getDate())}`;
+  if (key === today) return '今天';
+  if (key === yesterday) return '昨天';
+  return key;
+}
+
+/** D2：渲染分组——连续同 toolKind 的 tool 记录（≥2）合并为一个批组节点；R3 插入日期分隔。 */
 interface RenderNode {
   key: string;
-  kind: 'single' | 'group';
+  kind: 'single' | 'group' | 'day';
   record?: WorkerMessageRecord;
   records?: WorkerMessageRecord[];
+  dayLabel?: string;
 }
 const renderNodes = computed<RenderNode[]>(() => {
   const nodes: RenderNode[] = [];
   let i = 0;
   const list = transcript.value;
+  let lastDay: string | null = null;
+  const pushDayIfNeeded = (rec: WorkerMessageRecord) => {
+    const dk = dayKey(rec.at);
+    if (!dk || dk === lastDay) return;
+    lastDay = dk;
+    nodes.push({ key: `day:${dk}`, kind: 'day', dayLabel: dayLabel(dk) });
+  };
   while (i < list.length) {
     const rec = list[i];
     if (rec.kind !== 'tool' || !rec.toolKind) {
+      pushDayIfNeeded(rec);
       nodes.push({ key: rec.id, kind: 'single', record: rec });
       i += 1;
       continue;
@@ -92,6 +121,7 @@ const renderNodes = computed<RenderNode[]>(() => {
     let j = i + 1;
     while (j < list.length && list[j].kind === 'tool' && list[j].toolKind === rec.toolKind) j += 1;
     const group = list.slice(i, j);
+    pushDayIfNeeded(rec);
     if (group.length >= 2) {
       nodes.push({ key: `g:${rec.id}`, kind: 'group', records: group });
     } else {
@@ -142,8 +172,12 @@ const nowTick = ref(Date.now());
 let tickTimer: number | null = null;
 
 watch(
-  () => [worker.value?.busy, worker.value?.workerId] as const,
-  ([busy]) => {
+  () => [worker.value?.busy, worker.value?.workerId, worker.value?.activeLocalId] as const,
+  ([busy, wid, lid], prev) => {
+    const wasBusy = prev?.[0];
+    if (wasBusy && !busy && wid && lid && busySince.value != null) {
+      store.lastTurnElapsedMs[`${wid}:${lid}`] = Math.max(0, Date.now() - busySince.value);
+    }
     busySince.value = busy ? (busySince.value ?? Date.now()) : null;
   },
   { immediate: true },
@@ -285,8 +319,11 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
           </button>
         </div>
         <template v-for="node in renderNodes" :key="node.key">
+          <div v-if="node.kind === 'day'" class="day-sep" role="separator">
+            <span class="day-sep-label">{{ node.dayLabel }}</span>
+          </div>
           <ToolGroupRow
-            v-if="node.kind === 'group'"
+            v-else-if="node.kind === 'group'"
             :records="node.records!"
             :streaming="isStreamingIn(node.records!)"
           />
@@ -531,5 +568,27 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
 .load-earlier-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.day-sep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 8px;
+  color: var(--wcs-alias-fg-faint);
+  font-size: var(--wcs-text-11);
+  font-weight: 500;
+  user-select: none;
+}
+.day-sep::before,
+.day-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--wcs-alias-line);
+}
+.day-sep-label {
+  flex: none;
+  letter-spacing: 0.02em;
 }
 </style>

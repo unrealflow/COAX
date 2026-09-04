@@ -4,7 +4,7 @@
 // 不再截断（.slice(-12) 移除）——写入量由容器滚动承载。
 import { computed, ref } from 'vue';
 import type { FileDiffResult, WorkerUiEntry } from '../api/types';
-import { openDiff, openFile, revertFile } from '../stores/store';
+import { confirmModal, dismissWrites, openDiff, openFile, revertAllWrites, revertFile } from '../stores/store';
 import { pathBasename } from '../util/format';
 
 const props = defineProps<{ worker: WorkerUiEntry }>();
@@ -53,11 +53,39 @@ async function onCopy(f: { path: string }): Promise<void> {
     /* clipboard 不可用时静默 */
   }
 }
+
+/** R3-P0-3：全部保留 — 清 banner，磁盘改动保留。 */
+async function onKeepAll(): Promise<void> {
+  const ok = await dismissWrites(props.worker.workerId);
+  if (ok) diffs.value = {};
+}
+
+/** R3-P0-3：全部还原 — 确认后 revert_all。 */
+function onUndoAll(): void {
+  const n = (props.worker.writtenFiles || []).length;
+  confirmModal(
+    '全部还原',
+    `将还原本轮写入的 ${n} 个文件到改动前基线（新增文件会删除）。确定继续？`,
+    () => {
+      void (async () => {
+        const ok = await revertAllWrites(props.worker.workerId);
+        if (ok) diffs.value = {};
+      })();
+    },
+    { danger: true, confirmText: '全部还原' },
+  );
+}
 </script>
 
 <template>
   <div v-if="files.length" class="changes-bar">
-    <span class="changes-title">写入 {{ (worker.writtenFiles || []).length }} 个文件</span>
+    <div class="changes-head">
+      <span class="changes-title">写入 {{ (worker.writtenFiles || []).length }} 个文件</span>
+      <div class="changes-bulk">
+        <button type="button" class="change-act" title="保留全部改动并关闭列表" @click="onKeepAll">全部保留</button>
+        <button type="button" class="change-act danger" title="还原全部文件到改动前基线" @click="onUndoAll">全部还原</button>
+      </div>
+    </div>
     <div v-for="f in files" :key="f.path" class="change-card" :class="{ open: diffs[f.path] !== undefined }">
       <div class="change-head">
         <button type="button" class="change-name" :title="f.path" @click="toggleDiff(f)">
@@ -118,10 +146,23 @@ async function onCopy(f: { path: string }): Promise<void> {
   padding: 10px 0 0;
   min-height: 26px;
 }
+.changes-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .changes-title {
   font-size: var(--wcs-text-12);
   color: var(--wcs-alias-fg-muted);
   white-space: nowrap;
+  flex: none;
+}
+.changes-bulk {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
   flex: none;
 }
 .change-card {

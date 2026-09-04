@@ -131,7 +131,6 @@ let spawnPending = '';
 async function spawnHub(): Promise<void> {
   if (!state.workspaceId) return;
   if (state.busy) {
-    // 快速切换工作区：当前拉起进行中，排队记录最后一次选择，完成后补拉。
     spawnPending = state.workspaceId;
     return;
   }
@@ -142,18 +141,16 @@ async function spawnHub(): Promise<void> {
     const created = await createWorker({
       workspaceId: targetWs,
       agentName: state.agentName,
-      duty: 'designer' as WorkerDutyId, // 占位；hub 不参与 duty 池
+      duty: 'designer' as WorkerDutyId,
       role: 'hub',
       ...(state.modelId ? { modelId: state.modelId } : {}),
     });
-    // 拉起期间用户已切到别的工作区 → 本次结果不落地。
     if (state.workspaceId !== targetWs) return;
     const wid = created?.workerId
       || store.workers.find((w) => w.role === 'hub' && w.workspaceId === targetWs)?.workerId
       || '';
     hubWorkerId.value = wid;
     if (wid && !store.workers.some((w) => w.workerId === wid)) await reload();
-    // 模型默认值：拉起成功后取 agent 当前模型（availableModels 由 SSE 帧同步）。
     const hw = store.workers.find((w) => w.workerId === wid);
     if (hw?.modelId && !state.modelId) state.modelId = hw.modelId;
   } catch (e) {
@@ -165,7 +162,7 @@ async function spawnHub(): Promise<void> {
     const pending = spawnPending;
     spawnPending = '';
     if (pending && pending !== targetWs && state.workspaceId === pending) {
-      void spawnHub(); // 补拉排队的工作区
+      void spawnHub();
     }
   }
 }
@@ -189,7 +186,6 @@ function onModelChange(v: string): void {
 
 function onAgentChange(v: string): void {
   state.agentName = v;
-  // 已拉起后换 agent → 走 switch_agent（hub 复用，不重建）
   if (hubWorkerId.value && v) void switchAgent(v, hubWorkerId.value);
 }
 
@@ -204,7 +200,6 @@ async function submit(): Promise<void> {
     state.error = '请选择 Agent';
     return;
   }
-  // 未拉起则先拉起（例如工作区选择后立刻点发送）
   if (!hubWorkerId.value) await spawnHub();
   const wid = hubWorkerId.value;
   if (!wid) {
@@ -214,11 +209,9 @@ async function submit(): Promise<void> {
   state.busy = true;
   state.error = '';
   try {
-    // 拉起后直接进入 hub 会话（fresh id → select 生效 + 视图回 chat）
     store.ui.mainView = 'chat';
     if (!store.workers.some((w) => w.workerId === wid)) await reload();
     selectWorker(wid);
-    // 首条消息：send 即创建会话并发出第一条消息
     if (prompt) {
       state.prompt = '';
       await sendText(prompt);
@@ -232,7 +225,6 @@ async function submit(): Promise<void> {
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  // IME 组合中的 Enter 不发送
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -251,7 +243,6 @@ function onKeydown(e: KeyboardEvent): void {
 
       <div class="nh-composer" :class="{ ready: !!state.workspaceId, disabled: composerDisabled }" data-ds-part="composer">
         <div class="nh-pills">
-          <!-- dsh cardWorkspaceTrigger：未选 = dashed 22px 环，hover 才亮 accent -->
           <WcsSelect
             :model-value="state.workspaceId"
             :options="wsOptions"
@@ -277,7 +268,6 @@ function onKeydown(e: KeyboardEvent): void {
             title="选择 Agent"
             @change="onAgentChange"
           />
-          <!-- P0-1：模型选择（拉起后 availableModels 到齐才显示） -->
           <WcsSelect
             v-if="modelOptions.length"
             :model-value="state.modelId || modelOptions[0].value"
@@ -304,12 +294,7 @@ function onKeydown(e: KeyboardEvent): void {
           <span v-if="state.error" class="nh-err">{{ state.error }}</span>
           <span v-else-if="state.busy" class="nh-busy">{{ hubWorkerId ? '拉起中…' : '正在拉起 Agent…' }}</span>
           <span v-else-if="composerDisabled" class="nh-hint">选择工作目录后可开始对话</span>
-          <!-- 附件占位（disabled）：避免以后再挤工具行 -->
-          <button type="button" class="nh-attach" disabled title="附件（即将支持）">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
+          <!-- 附件在会话 Composer 中提供（粘贴/拖拽/@）；新建页不放假 stub -->
           <span class="spacer"></span>
           <button
             type="button"
@@ -378,21 +363,17 @@ function onKeydown(e: KeyboardEvent): void {
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-
-/* 22px 对话大容器（仅 composer 壳 / New Hub 输入卡） */
 .nh-composer {
   width: 100%;
   border: 1px solid var(--wcs-alias-line-strong);
   border-radius: var(--wcs-alias-radius-composer);
   background: var(--wcs-specific-composer-bg);
-  /* 无 pack：无阴影（Cindy 零阴影契约） */
   transition: border-color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
   text-align: left;
 }
 .nh-composer:focus-within {
   border-color: var(--wcs-alias-focus-ring);
 }
-/* P0-1：未选工作区 → 整卡禁用态（降透明度 + 取消聚焦高亮） */
 .nh-composer.disabled {
   opacity: 0.62;
 }
@@ -413,7 +394,6 @@ function onKeydown(e: KeyboardEvent): void {
   background: var(--wcs-alias-chip);
   height: 28px;
 }
-/* 未选工作区：dashed 环（dsh cardWorkspaceTrigger），hover 才亮 accent */
 .nh-pill.ws :deep(.wcs-select-trigger) {
   background: transparent;
   border: 1px dashed var(--wcs-alias-fg-faint);
@@ -492,20 +472,6 @@ function onKeydown(e: KeyboardEvent): void {
 .nh-err {
   color: var(--wcs-alias-err);
 }
-.nh-attach {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--wcs-specific-radius-btn);
-  color: var(--wcs-alias-fg-dim);
-}
-.nh-attach:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-/* 发送圆：34px 固定品牌蓝 */
 .nh-send {
   display: inline-flex;
   align-items: center;
@@ -527,8 +493,6 @@ function onKeydown(e: KeyboardEvent): void {
   opacity: 0.35;
   cursor: not-allowed;
 }
-
-/* 快速开始四卡（hover 仅描边加深，无阴影无位移） */
 .nh-quick-label {
   margin: 22px 0 8px;
   font-size: var(--wcs-text-12);
@@ -558,7 +522,6 @@ function onKeydown(e: KeyboardEvent): void {
 .nh-card:hover {
   border-color: var(--wcs-alias-fg-faint);
 }
-/* D15：hover 图标点亮 accent */
 .nh-card:hover .nh-card-icon {
   background: color-mix(in srgb, var(--wcs-alias-accent) 14%, transparent);
   color: var(--wcs-alias-accent);
@@ -588,8 +551,6 @@ function onKeydown(e: KeyboardEvent): void {
   color: var(--wcs-alias-fg-dim);
   line-height: 1.4;
 }
-
-/* 裸文字返回（无底、无块） */
 .nh-back {
   margin-top: 18px;
   font-size: var(--wcs-text-13);

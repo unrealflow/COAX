@@ -684,6 +684,44 @@ public partial class WorkerService
         FireWorkerChanged(slot);
     }
 
+    /// <summary>
+    /// workers.sessions.close：关闭一个会话 Tab 并释放其 agent 进程。
+    /// 最后一个 Tab 拒绝关闭（至少保留一个会话；前端 toast 提示）。
+    /// 关闭当前 Tab 时，选中右邻（否则左邻）作为新活动会话。
+    /// </summary>
+    public void CloseSession(string workerId, string localId)
+    {
+        var slot = RequireScopedWorker(workerId, null);
+        WorkerSession? sess = null;
+        lock (_stateLock)
+        {
+            if (!slot.Sessions.TryGetValue(localId, out sess)) return;
+            if (slot.Sessions.Count <= 1)
+                throw Err(ErrorCodes.InvalidParam, "至少保留一个会话，无法关闭最后一个 Tab");
+            var keys = slot.Sessions.Keys.ToList();
+            var idx = keys.IndexOf(localId);
+            slot.Sessions.Remove(localId);
+            if (slot.ActiveLocalId == localId)
+            {
+                string? next = null;
+                if (idx >= 0 && idx + 1 < keys.Count) next = keys[idx + 1];
+                else if (idx > 0) next = keys[idx - 1];
+                else next = slot.Sessions.Keys.FirstOrDefault();
+                // keys still holds removed id — prefer remaining
+                if (next == localId || next is null || !slot.Sessions.ContainsKey(next))
+                    next = slot.Sessions.Keys.FirstOrDefault();
+                slot.ActiveLocalId = next;
+            }
+            slot.LastActiveAt = Now;
+        }
+        if (sess is not null)
+        {
+            try { DisposeSessionRuntimeAsync(sess, slot).GetAwaiter().GetResult(); }
+            catch (Exception err) { _sink.Log("warn", $"[workers] closeSession dispose: {err.Message}"); }
+        }
+        FireWorkerChanged(slot);
+    }
+
     /// <summary>Export a session markdown to &lt;workspace&gt;/sessions-export/（注入 work_dir frontmatter）。</summary>
     public string ExportSession(string workerId, string filename, string markdown)
     {
@@ -1087,10 +1125,8 @@ public partial class WorkerService
     /// </summary>
     public JsonObject RevertFile(string workerId, string path)
     {
-        var slot = FindWorker(workerId);
-        var sess = slot is not null && slot.Sessions.TryGetValue(slot.ActiveLocalId ?? "", out var s)
-            ? s
-            : null;
+        var slot = RequireScopedWorker(workerId, null);
+        var sess = slot.Sessions.TryGetValue(slot.ActiveLocalId ?? "", out var s) ? s : null;
         if (sess is null)
             throw Err(ErrorCodes.WorkerNotFound, $"no active session for worker: {workerId}");
         var abs = WritePipeline.ResolveAbsolute(path, sess.Cwd);
@@ -1114,8 +1150,49 @@ public partial class WorkerService
         {
             sess.SnapshotStore.Set(abs, baseline);
             sess.FileOrigins.Remove(abs);
+            var key = FsSnapshotStore.NormalizePathKey(abs);
+            slot.WrittenFiles.RemoveAll(w => FsSnapshotStore.NormalizePathKey(w.Path) == key);
         }
+        FireWorkerChanged(slot);
         return new JsonObject { ["path"] = abs, ["reverted"] = true };
+    }
+
+    /// <summary>workers.dismiss_writes：Keep All — 仅清 banner，文件保留磁盘改动。</summary>
+    public JsonObject DismissWrites(string workerId)
+    {
+        var slot = RequireScopedWorker(workerId, null);
+        ResetWrittenFilesBanner(slot);
+        return new JsonObject { ["dismissed"] = true };
+    }
+
+    /// <summary>
+    /// workers.revert_all：Undo All — 逐文件还原到基线；成功项移出 banner，失败项保留并回报。
+    /// </summary>
+    public JsonObject RevertAll(string workerId)
+    {
+        var slot = RequireScopedWorker(workerId, null);
+        List<string> paths;
+        lock (_stateLock) paths = slot.WrittenFiles.Select(w => w.Path).ToList();
+        var reverted = new JsonArray();
+        var errors = new JsonArray();
+        foreach (var path in paths)
+        {
+            try
+            {
+                RevertFile(workerId, path);
+                reverted.Add(path);
+            }
+            catch (Exception err)
+            {
+                errors.Add(new JsonObject { ["path"] = path, ["error"] = err.Message });
+            }
+        }
+        return new JsonObject
+        {
+            ["reverted"] = reverted,
+            ["errors"] = errors,
+            ["ok"] = errors.Count == 0,
+        };
     }
 
     /// <summary>

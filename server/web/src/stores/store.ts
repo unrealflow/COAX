@@ -153,6 +153,8 @@ interface StoreShape {
   wfStartOverride: Record<string, number>;
   /** B14：workflow run 历史（workflowId → 最近 5 次终态摘要，本地累积）。 */
   wfRunHistory: Record<string, WfRunSummary[]>;
+  /** R3-P0-1：最近完成回合耗时（ms），key = `${workerId}:${localId}`。 */
+  lastTurnElapsedMs: Record<string, number>;
 
   tail: StreamTail;
   logs: LogItem[];
@@ -231,6 +233,7 @@ export const store = reactive<StoreShape>({
   attention: {},
   wfStartOverride: {},
   wfRunHistory: {},
+  lastTurnElapsedMs: {},
 
   tail: { workerId: null, revision: 0, records: {}, order: [] },
   logs: [],
@@ -1408,6 +1411,21 @@ export async function addSessionTab(): Promise<void> {
   }
 }
 
+/** R3-P0-2：关闭会话 Tab。最后一个 Tab 服务端拒绝；前端 toast。 */
+export async function closeSessionTab(localId: string): Promise<void> {
+  const w = selectedWorker();
+  if (!w || !localId) return;
+  if ((w.sessions || []).length <= 1) {
+    toast('至少保留一个会话', 'info');
+    return;
+  }
+  try {
+    await rpc('workers.sessions.close', { workerId: w.workerId, localId });
+  } catch (e) {
+    toastError(e, '关闭会话失败');
+  }
+}
+
 export async function loadHistorySession(sessionId: string): Promise<void> {
   const w = selectedWorker();
   if (!w || !sessionId) return;
@@ -1582,6 +1600,54 @@ export async function revertFile(workerId: string, path: string): Promise<boolea
   } catch (e) {
     toastError(e, '还原失败');
     return false;
+  }
+}
+
+/** R3-P0-3：Keep All — 仅清 writtenFiles banner（磁盘改动保留）。 */
+export async function dismissWrites(workerId: string): Promise<boolean> {
+  try {
+    await rpc('workers.dismiss_writes', { workerId });
+    toast('已全部保留', 'ok');
+    return true;
+  } catch (e) {
+    toastError(e, '保留失败');
+    return false;
+  }
+}
+
+/** R3-P0-3：Undo All — 优先 workers.revert_all；失败时回退逐文件还原。 */
+export async function revertAllWrites(workerId: string): Promise<boolean> {
+  try {
+    const res = await rpc<{
+      ok?: boolean;
+      reverted?: string[];
+      errors?: Array<{ path?: string; error?: string }>;
+    }>('workers.revert_all', { workerId });
+    const errs = res?.errors || [];
+    if (errs.length) {
+      for (const e of errs.slice(0, 3)) {
+        toast(`${e.path || '文件'}：${e.error || '还原失败'}`, 'error');
+      }
+      if (errs.length > 3) toast(`另有 ${errs.length - 3} 个文件还原失败`, 'error');
+    } else {
+      toast(`已全部还原（${(res?.reverted || []).length} 个文件）`, 'ok');
+    }
+    return errs.length === 0;
+  } catch (e) {
+    // 回退：顺序逐文件（老服务端无 revert_all 时）
+    const w = findWorker(workerId);
+    const files = [...(w?.writtenFiles || [])];
+    if (!files.length) {
+      toastError(e, '全部还原失败');
+      return false;
+    }
+    let failed = 0;
+    for (const f of files) {
+      const ok = await revertFile(workerId, f.path);
+      if (!ok) failed += 1;
+    }
+    if (failed === 0) toast('已全部还原', 'ok');
+    return failed === 0;
   }
 }
 
