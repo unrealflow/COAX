@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 权限请求卡片（Cindy 语义：composer 上的选择，不是染色横幅）：
-// 主区顶部 12px 卡片，左 锁标 + 工具名 13/500，右 Approve pill + Deny 描边；多条堆叠 gap 8。
+// 主区顶部 12px 卡片，左 锁标 + 工具名 13/500，右 批准 pill + 拒绝 描边；多条堆叠 gap 8。
 // B11：等待时长（每秒刷新）+ 提交中/失败重试态。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PendingPermissionInfo } from '../api/types';
@@ -68,6 +68,19 @@ async function respond(p: PendingPermissionInfo, optionId: string | null): Promi
   submitting.value.delete(p.requestId);
   submitting.value = new Set(submitting.value);
 }
+
+/** R3-P1-1：agent 可能下发英文 Allow/Deny/Approve — 显示层本地化。 */
+function optionLabel(label: string | undefined, id: string): string {
+  const raw = (label || id || '').trim();
+  const s = raw.toLowerCase().replace(/[_-]+/g, ' ');
+  if (s === 'approve' || s === 'allow' || s === 'allow once' || s === 'allow-once') return '批准';
+  if (s === 'deny' || s === 'reject' || s === 'cancel') return '拒绝';
+  if (s.includes('allow') && s.includes('always')) return '始终允许';
+  if (s.includes('allow') && s.includes('session')) return '本次会话允许';
+  if (s.startsWith('allow')) return '批准';
+  if (s.startsWith('deny') || s.startsWith('reject')) return '拒绝';
+  return raw || id;
+}
 </script>
 
 <template>
@@ -102,7 +115,7 @@ async function respond(p: PendingPermissionInfo, optionId: string | null): Promi
             :disabled="submitting.has(p.requestId)"
             @click="respond(p, opt.id)"
           >
-            {{ opt.label || opt.id }}
+            {{ optionLabel(opt.label, opt.id) }}
           </button>
           <button
             type="button"
