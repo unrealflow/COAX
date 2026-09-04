@@ -13,6 +13,10 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>B1：Fork —— 新建会话并把当前 transcript（到 messageId 为止，含）复制为新会话历史。
+    /// agent 侧为全新 ACP session（无法克隆其内部上下文），UI 保留完整历史。notify 重置 none。</summary>
+    public void ForkSession(string workerId, string? localId, string? messageId)
     {
         var slot = RequireScopedWorker(workerId, null);
         var sess = ResolveSession(slot, localId, null);
