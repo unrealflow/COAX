@@ -13,6 +13,8 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    public WorkerUiSnapshot BuildState(string? selectedWorkerId)
     {
         lock (_stateLock) _stateSeq++;
         var cfg = Cfg;
@@ -125,12 +127,4 @@ public partial class WorkerService
         }
         return [.. byName.Values];
     }
-
-    // ───────────────────────────── mode=wait ─────────────────────────────
-
-    /// <summary>
-    /// toolWait 移植：阻塞至 idle；busy+notify（MCP primary 显式）→ 注册回调立即
-    /// 返回 WorkerWaitNotifyData（幂等 alreadyRegistered）；workflowId → 等待引擎。
-    /// </summary>
-    public async Task<object> WaitAsync(WorkersToolArgs args, ToolCallerContext caller)
 }
