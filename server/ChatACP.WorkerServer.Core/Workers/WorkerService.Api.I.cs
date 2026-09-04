@@ -13,6 +13,12 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>
+    /// AgentReverseHandlers.Elicitation 实现：allowAll + form → 按 schema 默认值
+    /// accept；无面板连接 → decline（agent.ts 1922-1936 语义）。
+    /// </summary>
+    private async Task<JsonObject?> HandleElicitationAsync(WorkerSlot slot, WorkerSession sess, AgentEntry entry, ElicitationRequest req)
     {
         if (req.Mode == "form" && IsAllowAllPolicy(entry.ApprovalMode))
         {
@@ -154,9 +160,4 @@ public partial class WorkerService
         ResetWrittenFilesBanner(slot);
         return new JsonObject { ["dismissed"] = true };
     }
-
-    /// <summary>
-    /// workers.revert_all：Undo All — 逐文件还原到基线；成功项移出 banner，失败项保留并回报。
-    /// </summary>
-    public JsonObject RevertAll(string workerId)
 }
