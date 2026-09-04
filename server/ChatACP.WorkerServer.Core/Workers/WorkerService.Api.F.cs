@@ -13,6 +13,12 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>把会话状态回滚到 LoadSessionAsync 预置 Starting/Busy/清空之前的快照。</summary>
+    private static void RestoreSessionSnapshot(
+        WorkerSession sess,
+        List<WorkerMessageRecord> savedMessages, long savedRevision, List<QueuedPrompt> savedQueue,
+        string? savedLastError, bool savedPendingPermission)
     {
         sess.Replaying = false;
         sess.Busy = false;
@@ -170,7 +176,4 @@ public partial class WorkerService
         }
         FireWorkerChanged(slot);
     }
-
-    /// <summary>Export a session markdown to &lt;workspace&gt;/sessions-export/（注入 work_dir frontmatter）。</summary>
-    public string ExportSession(string workerId, string filename, string markdown)
 }
