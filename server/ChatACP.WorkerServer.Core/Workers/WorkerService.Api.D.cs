@@ -13,6 +13,9 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>mode=wait snapshot（buildWaitResult 1546-1618 移植）。</summary>
+    private WorkerWaitData BuildWaitResult(WorkerSlot slot, WorkerSession sess, WorkersToolArgs args, bool timedOut)
     {
         var modelId = CurrentModelId(sess) ?? slot.PreferredModelId;
         var info = sess.Manager.GetSessionInfo(sess.SessionId ?? "");
@@ -145,6 +148,4 @@ public partial class WorkerService
         PatchLastUsedSafe(slot.Duty, "", newLabel, null);
         FireWorkerChanged(slot);
     }
-
-    public void SetConfigOption(string workerId, string configId, JsonNode value, string? category)
 }
