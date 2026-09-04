@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // worker 聊天页：header + changes bar + 权限卡片 + 消息流 + composer。
 // 调试信息（workerId / model / cwd / busy 串）不进 UI（在 header tooltip）。
+// T10：spectator 观察态优先渲染只读视图（不与 worker 聊天页同时出现）。
 import { computed } from 'vue';
 import ChatHeader from './ChatHeader.vue';
 import MessageStream from './MessageStream.vue';
@@ -8,13 +9,16 @@ import ChangesBar from './ChangesBar.vue';
 import PermissionBanner from './PermissionBanner.vue';
 import Composer from './Composer.vue';
 import CoaxMark from './CoaxMark.vue';
-import { openNewHubView, selectedWorker, store } from '../stores/store';
+import SpectatorView from './SpectatorView.vue';
+import { findSpectator, openNewHubView, selectedWorker, store } from '../stores/store';
 
 const worker = computed(() => selectedWorker());
+const spectating = computed(() => !!findSpectator(store.ui.spectatorId));
 </script>
 
 <template>
-  <section v-if="!worker" class="page-empty">
+  <SpectatorView v-if="spectating" />
+  <section v-else-if="!worker" class="page-empty">
     <div class="page-empty-inner">
       <CoaxMark :size="48" tile />
       <h2>开始一段会话</h2>

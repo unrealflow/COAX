@@ -32,6 +32,7 @@ const ICONS = {
       :key="t.id"
       class="wcs-toast"
       :class="[t.kind, { expandable: t.text.length > 90, expanded: expanded.has(t.id) }]"
+      :role="t.kind === 'error' ? 'alert' : 'status'"
       @mouseenter="pauseToast(t.id)"
       @mouseleave="resumeToast(t.id)"
     >

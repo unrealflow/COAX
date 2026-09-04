@@ -5,6 +5,7 @@
 import { computed, ref } from 'vue';
 import MessageRow from './MessageRow.vue';
 import type { WorkerMessageRecord } from '../api/types';
+import { toolKindClass } from '../util/format';
 
 const props = defineProps<{
   records: WorkerMessageRecord[];
@@ -13,6 +14,8 @@ const props = defineProps<{
 }>();
 
 const expanded = ref(false);
+/** T1：批组 kind 语义色（取组首条 toolKind，与单条行同一套）。 */
+const kindCls = computed(() => toolKindClass(props.records[0]?.toolKind));
 
 function stateOf(rec: WorkerMessageRecord): 'running' | 'failed' | 'done' {
   const s = String(rec.status || '').toLowerCase();
@@ -39,13 +42,13 @@ const summaryText = computed(() => {
 </script>
 
 <template>
-  <div class="tool-group" :data-state="aggState">
-    <button type="button" class="tg-head" :aria-expanded="expanded" @click="expanded = !expanded">
+  <div class="tool-group wcs-kind" :class="kindCls" :data-state="aggState">
+    <button type="button" class="tg-head tool-kind-line" :aria-expanded="expanded" @click="expanded = !expanded">
       <span class="tg-slot">
         <span v-if="aggState === 'running'" class="tg-sweep"><span class="tg-sweep-bar"></span></span>
         <span v-else class="tg-dot" :class="aggState"></span>
       </span>
-      <span class="tg-kind wcs-badge">{{ kind }}</span>
+      <span class="tg-kind wcs-badge tool-kind-badge">{{ kind }}</span>
       <span class="tg-summary">{{ summaryText }}</span>
       <span class="tg-status" :class="aggState">
         {{ aggState === 'running' ? '运行中' : aggState === 'failed' ? '部分失败' : '完成' }}
@@ -159,6 +162,10 @@ const summaryText = computed(() => {
 }
 .tg-chev.up {
   transform: rotate(180deg);
+}
+/* T1：kind 徽章前景吃语义色 */
+.tool-kind-badge {
+  color: var(--wcs-kind-color, var(--wcs-alias-fg-muted));
 }
 /* 展开体：左 2px rail + 缩进（ChatACP 批组展开语义） */
 .tg-body {

@@ -15,6 +15,7 @@ import {
   listWorkspaceFiles,
   sendText,
   store,
+  toast,
   toggleCommandPalette,
 } from '../stores/store';
 import { updatePendingText } from '../stores/store.r4';
@@ -203,9 +204,23 @@ const lightbox = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const dragging = ref(false);
 
+/** T9：图片预检上限（dsh InputBar 预检语义：整批拒绝 + 明确文案）。 */
+const MAX_IMAGES = 8;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
 function addFiles(files: FileList | File[]): void {
-  for (const f of Array.from(files)) {
-    if (!f.type.startsWith('image/')) continue;
+  const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
+  if (!imgs.length) return;
+  if (images.value.length + imgs.length > MAX_IMAGES) {
+    toast(`最多同时附加 ${MAX_IMAGES} 张图片（已有 ${images.value.length} 张），本次已忽略`, 'error');
+    return;
+  }
+  const tooBig = imgs.filter((f) => f.size > MAX_IMAGE_BYTES);
+  if (tooBig.length) {
+    toast(`${tooBig.length} 张图片超过 8MB 上限，已忽略（可压缩后重试）`, 'error');
+    return;
+  }
+  for (const f of imgs) {
     const reader = new FileReader();
     reader.onload = () => {
       images.value.push({ dataUrl: String(reader.result), mimeType: f.type });
@@ -383,6 +398,21 @@ function onKeydown(e: KeyboardEvent): void {
     void send();
   }
 }
+
+/** T8：点 composer 卡片空白（非交互元素）不失焦——preventDefault + 焦点回输入框（cindy 语义）。 */
+function onShellMousedown(e: MouseEvent): void {
+  const target = e.target as HTMLElement;
+  if (target.closest('button, input, textarea, a, .at-picker, .attach-thumb')) return;
+  e.preventDefault();
+  ta.value?.focus();
+}
+
+/** T7：同槽按钮——busy 时点击停止，否则发送。 */
+function onSendClick(): void {
+  if (props.worker.busy) void cancelActive();
+  else void send();
+}
+const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
 </script>
 
 <template>
@@ -431,6 +461,7 @@ function onKeydown(e: KeyboardEvent): void {
       class="composer-shell"
       :class="{ dragging }"
       data-ds-part="composer"
+      @mousedown="onShellMousedown"
       @dragover="onDragOver"
       @dragleave="onDragLeave"
       @drop="onDrop"
@@ -506,29 +537,24 @@ function onKeydown(e: KeyboardEvent): void {
         </span>
         <span class="spacer"></span>
         <UsageDonut :worker="worker" />
-        <!-- Stop 与 Send 同一槽：busy 时替换 -->
+        <!-- T7：发送 ⇄ 停止同格交叉淡切（单按钮双 icon 叠放，150ms opacity+scale） -->
         <button
-          v-if="worker.busy"
-          type="button"
-          class="send-btn stop"
-          title="Stop（取消当前回合）· Ctrl+Shift+W"
-          @click="cancelActive"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
-          </svg>
-        </button>
-        <button
-          v-else
           type="button"
           class="send-btn"
-          :disabled="!text.trim() && !images.length"
-          title="发送（Enter / Ctrl+Enter）"
-          @click="send"
+          :class="{ busy: worker.busy }"
+          :disabled="!worker.busy && !canSend"
+          :title="worker.busy ? 'Stop（取消当前回合）· Ctrl+Shift+W' : '发送（Enter / Ctrl+Enter）'"
+          :aria-label="worker.busy ? '停止当前回合' : '发送消息'"
+          @click="onSendClick"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 12.75V3.25M4.5 6.75 8 3.25l3.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
+          <span class="send-icons" aria-hidden="true">
+            <svg class="icon-send" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M8 12.75V3.25M4.5 6.75 8 3.25l3.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <svg class="icon-stop" width="14" height="14" viewBox="0 0 16 16">
+              <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
+            </svg>
+          </span>
         </button>
       </div>
     </div>
@@ -732,7 +758,7 @@ function onKeydown(e: KeyboardEvent): void {
 .spacer {
   flex: 1;
 }
-/* 发送圆：34px 固定品牌蓝；Stop 同槽 */
+/* 发送圆：34px 固定品牌蓝；T7 发送⇄停止同格交叉淡切（双 icon 叠放 + 按压反馈） */
 .send-btn {
   display: inline-flex;
   align-items: center;
@@ -744,21 +770,55 @@ function onKeydown(e: KeyboardEvent): void {
   background: var(--wcs-specific-send-bg);
   color: var(--wcs-specific-send-fg);
   transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
+    opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
+    transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
 }
 .send-btn:hover:not(:disabled) {
   background: var(--wcs-alias-accent-hover);
+}
+.send-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 .send-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
-.send-btn.stop {
+/* busy：停止态（灰底），icon 交叉淡切 */
+.send-btn.busy {
   background: var(--wcs-alias-chip);
   color: var(--wcs-alias-fg);
 }
-.send-btn.stop:hover {
+.send-btn.busy:hover {
   background: var(--wcs-alias-active);
+}
+.send-icons {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.send-icons svg {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  transition: opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
+    transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
+}
+.send-icons .icon-send {
+  opacity: 1;
+  transform: scale(1);
+}
+.send-icons .icon-stop {
+  opacity: 0;
+  transform: scale(0.7);
+}
+.send-btn.busy .send-icons .icon-send {
+  opacity: 0;
+  transform: scale(0.7);
+}
+.send-btn.busy .send-icons .icon-stop {
+  opacity: 1;
+  transform: scale(1);
 }
 
 /* ── B3：附件缩略图条 ─────────────────────────────────────────────── */

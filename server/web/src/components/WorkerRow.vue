@@ -5,7 +5,7 @@
 // B5：pin 图标 + 右键菜单（置顶切换/重命名/复制 WorkerId/新建对话/删除）。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { WorkerUiEntry } from '../api/types';
-import { dutyClass, dutyShort, fmtBytes, fmtRelative, monogram, notifyBadgeText, notifyBadgeTitle, workerDotState } from '../util/format';
+import { dutyClass, dutyDotClass, dutyShort, fmtBytes, fmtRelative, monogram, notifyBadgeText, notifyBadgeTitle, workerDotState } from '../util/format';
 import {
   confirmModal,
   isWorkerPinned,
@@ -179,7 +179,10 @@ function remove(): void {
       <span class="row-line2">
         <span class="row-agent">{{ worker.agentName }}</span>
         <span v-if="worker.role === 'hub'" class="wcs-badge role-hub" title="Primary 会话">HUB</span>
-        <span v-else class="wcs-badge" :class="dutyClass(worker.duty)">{{ dutyShort(worker.duty) }}</span>
+        <span v-else class="wcs-badge" :class="dutyClass(worker.duty)" :title="worker.duty">
+          <!-- T14：duty 身份色点（克制锚点：designer 蓝 / developer 绿 / reviewer 紫 / d+r 琥珀） -->
+          <span class="duty-dot" :class="dutyDotClass(worker.duty)"></span>{{ dutyShort(worker.duty) }}
+        </span>
         <!-- B13：notify 徽章（P/N）渲染（原仅 tooltip） -->
         <span v-if="notifyText" class="wcs-badge notify" :title="notifyBadgeTitle(worker)">{{ notifyText }}</span>
         <!-- 行上最多一颗状态徽章：待授权优先于运行（busy 由左侧呼吸点表达） -->

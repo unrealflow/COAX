@@ -81,22 +81,34 @@ export function fmtTime(at: number | undefined | null): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** B13：相对时间（"刚刚 / 2 分钟前 / 3 小时前 / 昨天 / M月D日"），对齐 cindy sidebar 时间列。 */
+/** T5：完整时间（title / tooltip 用）：M月D日 HH:mm。 */
+export function fmtFull(at: number | undefined | null): string {
+  if (!at) return '';
+  const d = new Date(at);
+  const p = (v: number) => String(v).padStart(2, '0');
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** B13：相对时间（"刚刚 / 2 分钟前 / 14:30 / 昨天 / M月D日"），对齐 cindy sidebar 时间列。 */
 export function fmtRelative(at: number | undefined | null): string {
   if (!at) return '';
-  const diff = Date.now() - at;
+  const now = new Date();
+  const d = new Date(at);
+  const diff = now.getTime() - at;
   if (diff < 0) return '刚刚';
   const s = Math.floor(diff / 1000);
   if (s < 60) return '刚刚';
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} 分钟前`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} 小时前`;
-  const d = Math.floor(h / 24);
-  if (d === 1) return '昨天';
-  if (d < 7) return `${d} 天前`;
-  const date = new Date(at);
-  return `${date.getMonth() + 1}月${date.getDate()}日`;
+  const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
+  if (days === 0) {
+    const p = (v: number) => String(v).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  if (days === 1) return '昨天';
+  if (days < 7) return `${days} 天前`;
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 /** duty 徽章短名（行宽有限）。 */
@@ -127,6 +139,29 @@ export function dutyClass(duty: string | undefined | null): string {
     default:
       return '';
   }
+}
+
+/**
+ * T14：duty 身份色点（near-monochrome 契约下给 duty 一个克制的色彩锚点）。
+ * 返回 duty-dot 上的 class（色由 base.css 的 .duty-dot.* 定义）。
+ */
+export function dutyDotClass(duty: string | undefined | null): string {
+  return dutyClass(duty);
+}
+
+/**
+ * T1：toolKind 语义分组（ChatACP messages.css data-kind 色缘语义）：
+ * read/list 蓝 · search/fetch 紫 · edit/write 琥珀 · execute 绿 · subagent 琥珀脉冲 · 其它灰。
+ * 色缘与徽章前景共用一套 class（base.css 定义 --wcs-kind-color）。
+ */
+export function toolKindClass(kind: string | undefined | null): string {
+  const k = String(kind || '').toLowerCase();
+  if (/^(read|list|ls|glob|stat)$/.test(k)) return 'kind-read';
+  if (/^(search|grep|fetch|web|webfetch|websearch|query)$/.test(k)) return 'kind-search';
+  if (/^(edit|write|patch|multiedit|apply|create|delete|remove|rename|move)$/.test(k)) return 'kind-edit';
+  if (/^(exec|execute|bash|sh|shell|terminal|run|command|build|test)$/.test(k)) return 'kind-exec';
+  if (/^(task|subagent|agent|dispatch|spawn)$/.test(k)) return 'kind-sub';
+  return '';
 }
 
 /** worker 状态点分级（permission 琥珀优先、running 橙呼吸、error=ERR 药丸）。 */

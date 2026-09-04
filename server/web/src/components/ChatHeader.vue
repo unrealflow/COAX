@@ -26,7 +26,7 @@ import {
 } from '../stores/store';
 import { renameSessionTab } from '../stores/store.r4';
 import { buildExportFilename, buildSessionMarkdown } from '../util/exportMd';
-import { dutyClass, dutyShort, monogram, workerDotState } from '../util/format';
+import { dutyClass, dutyDotClass, dutyShort, monogram, workerDotState } from '../util/format';
 
 const props = defineProps<{ worker: WorkerUiEntry }>();
 
@@ -238,7 +238,10 @@ function onDelete(): void {
         class="wcs-badge hub"
         title="托管 Primary 会话：不进 duty 池、send 不注入提示词，可编排 workflow"
       >HUB</span>
-      <span v-else class="wcs-badge" :class="dutyClass(worker.duty)" :title="worker.duty">{{ dutyShort(worker.duty) }}</span>
+      <span v-else class="wcs-badge" :class="dutyClass(worker.duty)" :title="worker.duty">
+        <!-- T14：duty 身份色点（与侧栏行同一套） -->
+        <span class="duty-dot" :class="dutyDotClass(worker.duty)"></span>{{ dutyShort(worker.duty) }}
+      </span>
       <span class="spacer"></span>
 
       <WcsSelect

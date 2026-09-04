@@ -317,6 +317,49 @@ textarea::placeholder {
   background: var(--wcs-alias-chip);
   color: var(--wcs-alias-fg-muted);
 }
+/* T14：duty 徽章内的 6px 身份色点（克制的色彩锚点：designer 蓝 / developer 绿 / reviewer 紫 / d+r 琥珀） */
+.duty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--wcs-alias-fg-faint);
+}
+.duty-dot.duty-designer {
+  background: var(--wcs-alias-accent);
+}
+.duty-dot.duty-developer {
+  background: var(--wcs-alias-ok);
+}
+.duty-dot.duty-reviewer {
+  background: var(--wcs-alias-primary-inject);
+}
+.duty-dot.duty-merged {
+  background: var(--wcs-alias-amber);
+}
+/* T1：toolKind 语义色（ChatACP data-kind 色缘语义；色缘与徽章前景共用） */
+.wcs-kind {
+  --wcs-kind-color: var(--wcs-alias-fg-faint);
+}
+.wcs-kind.kind-read {
+  --wcs-kind-color: var(--wcs-alias-accent);
+}
+.wcs-kind.kind-search {
+  --wcs-kind-color: var(--wcs-alias-primary-inject);
+}
+.wcs-kind.kind-edit {
+  --wcs-kind-color: var(--wcs-alias-warn);
+}
+.wcs-kind.kind-exec {
+  --wcs-kind-color: var(--wcs-alias-ok);
+}
+.wcs-kind.kind-sub {
+  --wcs-kind-color: var(--wcs-alias-amber);
+}
+/* T1：工具行左缘 2px 色条（inset shadow，不吃布局；圆角下随容器裁切） */
+.tool-kind-line {
+  box-shadow: inset 2px 0 0 var(--wcs-kind-color, var(--wcs-alias-fg-faint));
+}
 .wcs-badge.wf-storage {
   background: transparent;
   color: var(--wcs-alias-fg-dim);
@@ -597,6 +640,47 @@ textarea::placeholder {
   overflow: auto;
   font-size: var(--wcs-text-12);
   line-height: 1.55;
+  /* T3：流式中代码块防跳高（首行到达即占住高度） */
+  min-height: 2.4em;
+}
+/* T3：长代码窗帘折叠（enhanceCodeBlocks 注入 is-tall/collapsed + 展开按钮） */
+.wcs-md pre.is-tall.collapsed {
+  max-height: 420px;
+  overflow: hidden;
+}
+.wcs-md pre.is-tall.collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 72px;
+  background: linear-gradient(transparent, var(--wcs-alias-code-bg));
+  pointer-events: none;
+}
+.wcs-expand-btn {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 12px;
+  font-size: var(--wcs-text-11);
+  font-family: inherit;
+  color: var(--wcs-alias-fg-muted);
+  background: var(--wcs-alias-panel);
+  border: 1px solid var(--wcs-alias-line-strong);
+  border-radius: var(--wcs-specific-radius-btn);
+  cursor: pointer;
+  z-index: 2;
+  transition: color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
+    border-color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
+}
+.wcs-expand-btn:hover {
+  color: var(--wcs-alias-fg);
+  border-color: var(--wcs-alias-fg-faint);
 }
 /* D6：语言标签（左上角 10px 大写；plaintext / 未标注不显示） */
 .wcs-md pre[data-lang]:not([data-lang='']):not([data-lang='plaintext']) {

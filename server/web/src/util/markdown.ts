@@ -136,35 +136,60 @@ export function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** 长代码窗帘折叠阈值（超过则默认折叠；ChatACP 500px 语义换成行数便于判断）。 */
+const TALL_CODE_LINES = 26;
+
 /**
- * 为容器内的代码块（pre）注入 copy 按钮（幂等）。
- * 流式重渲染后对同一容器重复调用安全。
+ * 为容器内的代码块（pre）注入 copy 按钮（幂等）+ T3 长代码窗帘折叠（仅非流式）。
+ * 流式重渲染后对同一容器重复调用安全；折叠状态随 DOM 重建重置（历史消息 DOM 稳定不重置）。
  */
-export function enhanceCodeBlocks(container: HTMLElement): void {
+export function enhanceCodeBlocks(container: HTMLElement, streaming = false): void {
   const pres = container.querySelectorAll('pre');
   for (const pre of pres) {
-    if (pre.querySelector('.wcs-copy-btn')) continue;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'wcs-copy-btn';
-    btn.title = '复制代码';
-    btn.setAttribute('aria-label', '复制代码');
-    btn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-      '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/>' +
-      '<path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4"/>' +
-      '</svg>';
-    btn.addEventListener('click', async () => {
-      const code = pre.querySelector('code')?.textContent ?? pre.textContent ?? '';
-      try {
-        await navigator.clipboard.writeText(code);
-        btn.classList.add('done');
-        window.setTimeout(() => btn.classList.remove('done'), 1200);
-      } catch {
-        /* clipboard 不可用（非安全上下文）时静默 */
+    if (!pre.querySelector('.wcs-copy-btn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wcs-copy-btn';
+      btn.title = '复制代码';
+      btn.setAttribute('aria-label', '复制代码');
+      btn.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+        '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/>' +
+        '<path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4"/>' +
+        '</svg>';
+      btn.addEventListener('click', async () => {
+        const code = pre.querySelector('code')?.textContent ?? pre.textContent ?? '';
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.classList.add('done');
+          window.setTimeout(() => btn.classList.remove('done'), 1200);
+        } catch {
+          /* clipboard 不可用（非安全上下文）时静默 */
+        }
+      });
+      pre.appendChild(btn);
+    }
+    // T3：长代码窗帘折叠（流式中不注入——代码还在长，重置折叠会打扰阅读）
+    if (!streaming && !pre.classList.contains('is-tall')) {
+      const lineCount = (pre.querySelector('code')?.textContent ?? pre.textContent ?? '').split('\n').length;
+      if (lineCount > TALL_CODE_LINES) {
+        pre.classList.add('is-tall', 'collapsed');
+        const exp = document.createElement('button');
+        exp.type = 'button';
+        exp.className = 'wcs-expand-btn';
+        const total = lineCount.toLocaleString();
+        const setText = (collapsed: boolean): void => {
+          exp.textContent = collapsed ? `展开全部 ${total} 行` : '收起';
+        };
+        setText(true);
+        exp.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const collapsed = pre.classList.toggle('collapsed');
+          setText(collapsed);
+        });
+        pre.appendChild(exp);
       }
-    });
-    pre.appendChild(btn);
+    }
   }
 }
 
@@ -246,7 +271,7 @@ async function typesetMath(container: HTMLElement): Promise<void> {
  * streaming 期间只做 copy 按钮（mermaid/mathjax 等回合结束再跑，避免流式中途出错）。
  */
 export async function enhanceMarkdown(container: HTMLElement, streaming: boolean): Promise<void> {
-  enhanceCodeBlocks(container);
+  enhanceCodeBlocks(container, streaming);
   if (streaming) return;
   const text = container.textContent || '';
   const tasks: Promise<void>[] = [];

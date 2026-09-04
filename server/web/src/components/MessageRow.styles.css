@@ -483,20 +483,6 @@
  white-space:pre-wrap;
  word-break:break-word;
 }
-.stream-caret{
- display:inline-block;
- width:2px;
- height:14px;
- vertical-align:text-bottom;
- background:var(--wcs-alias-fg-muted);
- animation:caret-blink 1s steps(1) infinite;
- margin-left:2px;
-}
-@keyframes caret-blink{
- 50%{
- opacity:0;
-}
-}
 .msg-edit{
  width:100%;
  box-sizing:border-box;
@@ -588,4 +574,21 @@
  max-height:90vh;
  border-radius:12px;
  box-shadow:0 16px 48px rgba(0,0,0,0.45);
+}
+/* T1：kind 徽章前景吃语义色（底保持灰 chip；色由 base.css .wcs-kind 定义） */
+.tool-kind-badge{
+ color:var(--wcs-kind-color,var(--wcs-alias-fg-muted));
+}
+/* T2：单动作行（无详情有 path）——整行点击打开文件，hover 标签下划线预告 */
+.tool-row.actionable{
+ cursor:pointer;
+}
+.tool-row.actionable .tool-head:hover .tool-label{
+ text-decoration:underline;
+ text-decoration-style:dotted;
+ text-underline-offset:3px;
+}
+/* T6：复制成功即时反馈（✓ 绿 1.5s） */
+.msg-act.copied{
+ color:var(--wcs-alias-ok);
 }
