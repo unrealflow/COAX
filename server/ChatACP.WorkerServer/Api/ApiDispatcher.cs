@@ -89,6 +89,7 @@ public sealed class ApiDispatcher
             case "workers.sessions.load": await _workers.LoadSessionAsync(Req(args, "workerId"), Req(args, "sessionId")).ConfigureAwait(false); return Ok();
             case "workers.sessions.new": Do(() => _workers.NewSession(Req(args, "workerId"))); return Ok();
             case "workers.sessions.add": Do(() => _workers.AddSession(Req(args, "workerId"))); return Ok();
+            case "workers.sessions.close": Do(() => _workers.CloseSession(Req(args, "workerId"), Req(args, "localId"))); return Ok();
             case "workers.sessions.fork": Do(() => _workers.ForkSession(Req(args, "workerId"), Opt(args, "localId"), Opt(args, "messageId"))); return Ok();
             case "workers.rewind": return await _workers.RewindAsync(Req(args, "workerId"), Opt(args, "localId"), Req(args, "messageId"), Req(args, "text")).ConfigureAwait(false);
             case "workers.message.delete": Do(() => _workers.DeleteMessage(Req(args, "workerId"), Opt(args, "localId"), Req(args, "messageId"))); return Ok();
@@ -149,6 +150,10 @@ public sealed class ApiDispatcher
             // ── 改动审阅 / 还原（A3：服务端真实 diff + revert_file）──
             case "workers.revert_file":
                 return RevertFile(args);
+            case "workers.dismiss_writes":
+                return _workers.DismissWrites(Req(args, "workerId"));
+            case "workers.revert_all":
+                return _workers.RevertAll(Req(args, "workerId"));
 
             // ── workflow ──
             case "workflow.select": return _workflow.Select(Workspace(args), Opt(args, "workflowId"));

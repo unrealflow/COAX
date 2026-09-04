@@ -808,8 +808,8 @@ public sealed class AgentManager : IAgentManager
         {
             rawOptions =
             [
-                new JsonObject { ["id"] = "allow", ["title"] = "Allow" },
-                new JsonObject { ["id"] = "deny", ["title"] = "Deny" },
+                new JsonObject { ["id"] = "allow", ["title"] = "批准" },
+                new JsonObject { ["id"] = "deny", ["title"] = "拒绝" },
             ];
         }
         var optionIdFormat = rawOptions.Count > 0 && rawOptions[0]?["optionId"] is not null;

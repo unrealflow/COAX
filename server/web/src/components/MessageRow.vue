@@ -251,12 +251,55 @@ function cancelEdit(): void {
   editText.value = '';
 }
 
-/** B1：回合末 usage 摘要（复用 activeSession 的 usageDisplay）。 */
-const turnOutputTokens = computed<number | null>(() => {
+/** B1 / R3-P0-1：回合末 status 行（时长 + 入/出 tok + tok/s + 缓存%）。 */
+const turnUsageLine = computed<string | null>(() => {
   if (!props.isTurnEnd || props.streaming) return null;
   const w = findWorker(store.selectedWorkerId);
-  const d = activeSessionOf(w)?.usageDisplay;
-  return typeof d?.turnOutputTokens === 'number' && d.turnOutputTokens > 0 ? d.turnOutputTokens : null;
+  const sess = activeSessionOf(w);
+  const d = sess?.usageDisplay;
+  const input = typeof d?.turnInputTokens === 'number' ? d.turnInputTokens : null;
+  const output = typeof d?.turnOutputTokens === 'number' ? d.turnOutputTokens : null;
+  if ((input == null || input <= 0) && (output == null || output <= 0)) return null;
+
+  const key = w && sess ? `${w.workerId}:${sess.localId}` : '';
+  let durationSec: number | null = null;
+  const storedMs = key ? store.lastTurnElapsedMs[key] : undefined;
+  if (typeof storedMs === 'number' && storedMs > 0) {
+    durationSec = Math.max(1, Math.round(storedMs / 1000));
+  } else if (props.record.at) {
+    // fallback：本回合最后一条 user 的 at → 本条 at（客户端接收时间）
+    const msgs = w?.messages || [];
+    const endIdx = msgs.findIndex((m) => m.id === props.record.id);
+    let userAt: number | undefined;
+    const from = endIdx >= 0 ? endIdx - 1 : msgs.length - 1;
+    for (let i = from; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === 'user') {
+        if (m.at) userAt = m.at;
+        break;
+      }
+    }
+    if (userAt && props.record.at > userAt) {
+      durationSec = Math.max(1, Math.round((props.record.at - userAt) / 1000));
+    }
+  }
+
+  const parts: string[] = [];
+  if (durationSec != null) parts.push(`运行 ${durationSec}s`);
+  const inTok = input != null && input > 0 ? fmtTokens(input) : null;
+  const outTok = output != null && output > 0 ? fmtTokens(output) : null;
+  if (inTok && outTok) parts.push(`入 ${inTok} / 出 ${outTok} tok`);
+  else if (outTok) parts.push(`出 ${outTok} tok`);
+  else if (inTok) parts.push(`入 ${inTok} tok`);
+
+  if (durationSec != null && output != null && output > 0) {
+    const rate = Math.round(output / durationSec);
+    if (rate > 0) parts.push(`${fmtTokens(rate)} tok/s`);
+  }
+  if (typeof d?.cacheReadRate === 'number' && d.cacheReadRate > 0) {
+    parts.push(`缓存 ${Math.round(d.cacheReadRate * 100)}%`);
+  }
+  return parts.length ? parts.join(' · ') : null;
 });
 </script>
 
@@ -314,7 +357,7 @@ const turnOutputTokens = computed<number | null>(() => {
     <pre class="error-body">{{ record.text }}</pre>
   </div>
 
-  <!-- plan 行：审批卡（requested → Approve/反馈/取消；approved/rejected/edited → 徽章） -->
+  <!-- plan 行：审批卡（requested → 批准/反馈/取消；approved/rejected/edited → 徽章） -->
   <div v-else-if="record.kind === 'plan'" class="plan-row" :class="`plan-${planState}`">
     <div class="plan-head">
       Plan
@@ -324,7 +367,7 @@ const turnOutputTokens = computed<number | null>(() => {
     </div>
     <div class="wcs-md plan-body" ref="mdRoot" v-html="renderMarkdown(record.text)"></div>
     <div v-if="planState === 'requested' && planPending" class="plan-actions">
-      <button type="button" class="plan-btn primary" @click="planApprove">Approve</button>
+      <button type="button" class="plan-btn primary" @click="planApprove">批准</button>
       <button type="button" class="plan-btn" @click="planFeedback = !planFeedback">
         {{ planFeedback ? '收起反馈' : '反馈 / 编辑' }}
       </button>
@@ -437,7 +480,7 @@ const turnOutputTokens = computed<number | null>(() => {
       <pre v-else class="msg-plain">{{ record.text }}</pre>
       <span v-if="streaming" class="stream-caret" aria-hidden="true"></span>
     </div>
-    <div v-if="turnOutputTokens" class="msg-turn-usage">输出 {{ fmtTokens(turnOutputTokens) }} tok</div>
+    <div v-if="turnUsageLine" class="msg-turn-usage">{{ turnUsageLine }}</div>
   </div>
 </template>
 
