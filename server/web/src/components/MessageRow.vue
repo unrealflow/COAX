@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// 消息行（kind 分支渲染）：
-//  - message：user = 右对齐 chip 气泡（12px 圆角，无色条）；assistant = 左对齐
-//    铺满阅读列无底 + 11px 角色标；Primary 注入 = 11px「Primary」标签
-//  - thought「Think」折叠行（streaming 用 --wcs-alias-think 字色，无橙边框）
-//  - tool 单行卡（12px 容器 / running sweep / patch 详情按 diff 红绿着色）
-//  - plan 实线卡 / error 浅红容器
+import './MessageRow.styles.css';
 import { computed, onBeforeUnmount, nextTick, onMounted, ref, watch } from 'vue';
 import type { PendingPlanInfo, WorkerMessageRecord } from '../api/types';
 import { fmtTime, fmtTokens, pathBasename, roleLabel, statusBadgeClass, toolStatusText } from '../util/format';
@@ -43,8 +38,6 @@ const mdHtml = computed(() => {
   return renderMarkdown(props.record.text);
 });
 
-// markdown 渲染后增强：copy 按钮 + mermaid/mathjax 懒加载（幂等，流式重渲染安全）。
-// 依赖 [mdHtml, streaming]：streaming 结束才跑 mermaid/mathjax，避免流式中途跑。
 watch(
   () => [mdHtml.value, props.streaming] as const,
   () => {
@@ -65,7 +58,6 @@ const thoughtPreview = computed(() => {
   return props.streaming ? lines[lines.length - 1] : lines[0];
 });
 
-// ── D5：think 流式计时（「思考中 · Xs」，≥3s 才显示） ──────────────────
 const nowTick = ref(Date.now());
 let tickTimer: number | null = null;
 watch(
@@ -185,8 +177,6 @@ async function copyMessage(): Promise<void> {
   }
 }
 
-// ── B1/B2：操作条（Copy / Fork / Edit-rewind / More-删除） ──
-
 const moreOpen = ref(false);
 function closeMore(): void {
   moreOpen.value = false;
@@ -228,6 +218,19 @@ function onDelete(): void {
 const editing = ref(false);
 const editText = ref('');
 const editBusy = ref(false);
+
+/** R4-P0-5：用户气泡图片缩略图 + lightbox。 */
+const imgLightbox = ref<string | null>(null);
+const recordImages = computed(() => {
+  const imgs = props.record.images;
+  if (!imgs?.length) return [] as { src: string }[];
+  return imgs
+    .map((im) => {
+      const src = im.dataUrl || (im.data && im.mimeType ? `data:${im.mimeType};base64,${im.data}` : im.data) || '';
+      return src ? { src } : null;
+    })
+    .filter((x): x is { src: string } => !!x);
+});
 function startEdit(): void {
   editText.value = props.record.text || '';
   editing.value = true;
@@ -267,7 +270,6 @@ const turnUsageLine = computed<string | null>(() => {
   if (typeof storedMs === 'number' && storedMs > 0) {
     durationSec = Math.max(1, Math.round(storedMs / 1000));
   } else if (props.record.at) {
-    // fallback：本回合最后一条 user 的 at → 本条 at（客户端接收时间）
     const msgs = w?.messages || [];
     const endIdx = msgs.findIndex((m) => m.id === props.record.id);
     let userAt: number | undefined;
@@ -304,7 +306,7 @@ const turnUsageLine = computed<string | null>(() => {
 </script>
 
 <template>
-  <!-- tool 单行卡（12px 容器档） -->
+<!-- tool 单行卡（12px 容器档） -->
   <div v-if="isTool" class="tool-row" :class="{ expanded, openable: toolExpandable }" :data-state="toolState">
     <button type="button" class="tool-head" @click="toolExpandable && (expanded = !expanded)">
       <span class="tool-slot">
@@ -470,8 +472,18 @@ const turnUsageLine = computed<string | null>(() => {
         </div>
       </template>
       <template v-else>
+        <div v-if="recordImages.length" class="msg-img-strip">
+          <img
+            v-for="(im, i) in recordImages"
+            :key="i"
+            :src="im.src"
+            class="msg-img-thumb"
+            alt="附件"
+            @click="imgLightbox = im.src"
+          />
+        </div>
         <div v-if="mdHtml" ref="mdRoot" class="wcs-md" v-html="mdHtml"></div>
-        <pre v-else class="msg-plain">{{ record.text }}</pre>
+        <pre v-else-if="record.text" class="msg-plain">{{ record.text }}</pre>
         <span v-if="streaming" class="stream-caret" aria-hidden="true"></span>
       </template>
     </div>
@@ -481,590 +493,10 @@ const turnUsageLine = computed<string | null>(() => {
       <span v-if="streaming" class="stream-caret" aria-hidden="true"></span>
     </div>
     <div v-if="turnUsageLine" class="msg-turn-usage">{{ turnUsageLine }}</div>
+    <Teleport to="body">
+      <div v-if="imgLightbox" class="msg-lightbox" @click.self="imgLightbox = null">
+        <img :src="imgLightbox" alt="图片预览" />
+      </div>
+    </Teleport>
   </div>
 </template>
-
-<style scoped>
-/* ── tool 行：12px 容器卡 ── */
-.tool-row {
-  border: 1px solid var(--wcs-alias-line);
-  border-radius: var(--wcs-specific-radius-card);
-  background: var(--wcs-specific-tool-bg);
-  overflow: hidden;
-}
-.tool-row.openable {
-  cursor: pointer;
-}
-.tool-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  text-align: left;
-  min-width: 0;
-}
-.tool-slot {
-  width: 24px;
-  flex: none;
-  display: flex;
-  align-items: center;
-}
-.tool-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--wcs-alias-fg-faint);
-}
-.tool-dot.done {
-  background: var(--wcs-alias-ok);
-}
-.tool-dot.failed {
-  background: var(--wcs-alias-err);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wcs-alias-err) 25%, transparent);
-}
-.tool-sweep {
-  width: 22px;
-  height: 4px;
-  border-radius: var(--wcs-specific-radius-btn);
-  background: var(--wcs-alias-hover);
-  overflow: hidden;
-  position: relative;
-}
-.tool-sweep-bar {
-  position: absolute;
-  inset: 0;
-  background: var(--wcs-specific-sweep);
-  animation: tool-sweep 1.1s linear infinite;
-}
-@keyframes tool-sweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
-}
-.tool-label {
-  font-size: var(--wcs-text-13);
-  color: var(--wcs-alias-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-.tool-path {
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-accent);
-  background: color-mix(in srgb, var(--wcs-alias-accent) 10%, transparent);
-  /* pill 档：文件路径 chip */
-  border-radius: var(--wcs-specific-radius-btn);
-  padding: 0 8px;
-  line-height: 18px;
-  cursor: pointer;
-  flex: none;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tool-status {
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-  flex: none;
-}
-.tool-status.done {
-  color: var(--wcs-alias-ok);
-}
-.tool-status.failed {
-  color: var(--wcs-alias-err);
-}
-.tool-chev {
-  flex: none;
-  color: var(--wcs-alias-fg-faint);
-  transition: transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.tool-chev.up {
-  transform: rotate(180deg);
-}
-.tool-detail {
-  border-top: 1px solid var(--wcs-alias-line);
-  padding: 8px 12px;
-  max-height: 240px;
-  overflow: auto;
-}
-.tool-detail-line {
-  font-size: var(--wcs-text-12);
-  color: var(--wcs-alias-fg-muted);
-  margin-bottom: 6px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.tool-section {
-  margin-bottom: 8px;
-}
-.tool-section:last-child {
-  margin-bottom: 0;
-}
-.tool-section-label {
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-  margin-bottom: 3px;
-}
-/* 展开区代码：12px 容器、单层 8px（不再 8 套 8） */
-.tool-section-body {
-  margin: 0;
-  padding: 8px 10px;
-  background: var(--wcs-alias-code-bg);
-  border: 1px solid var(--wcs-alias-line);
-  border-radius: var(--wcs-specific-radius-control);
-  font-size: var(--wcs-text-12);
-  line-height: 1.55;
-  max-height: 180px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-/* diff 行底（GitHub 红绿） */
-.tool-section-body.is-diff {
-  white-space: pre;
-}
-.tool-section-body.is-diff :deep(.dl-add) {
-  display: block;
-  background: var(--wcs-alias-diff-add);
-}
-.tool-section-body.is-diff :deep(.dl-del) {
-  display: block;
-  background: var(--wcs-alias-diff-del);
-}
-.tool-section-body.is-diff :deep(.dl-hunk) {
-  display: block;
-  color: var(--wcs-alias-accent);
-}
-
-/* ── thought 行：streaming 仅字色（think 橙），无整行橙边 ── */
-.thought-row {
-  margin: 0;
-}
-.thought-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 2px 4px;
-  text-align: left;
-  min-width: 0;
-}
-.thought-tag {
-  font-size: var(--wcs-text-11);
-  font-weight: 500;
-  color: var(--wcs-alias-fg-dim);
-  background: var(--wcs-alias-chip);
-  /* pill 档：标签胶囊 */
-  border-radius: var(--wcs-specific-radius-btn);
-  padding: 0 8px;
-  line-height: 18px;
-  flex: none;
-}
-.thought-row.streaming .thought-tag {
-  color: var(--wcs-alias-think);
-}
-/* D5：流式 think 计时（tabular-nums，think 色） */
-.think-timer {
-  flex: none;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-think);
-  font-variant-numeric: tabular-nums;
-}
-.thought-preview {
-  font-size: var(--wcs-text-12);
-  color: var(--wcs-alias-fg-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-.thought-ellipsis {
-  color: var(--wcs-alias-fg-faint);
-  flex: none;
-}
-/* 展开后 1px Board 左线 */
-.thought-body {
-  margin: 4px 0 4px 6px;
-  padding: 4px 0 4px 12px;
-  border-left: 1px solid var(--wcs-alias-line-strong);
-  font-size: var(--wcs-text-12);
-  line-height: 1.6;
-  color: var(--wcs-alias-fg-muted);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 280px;
-  overflow: auto;
-}
-
-/* ── error 行：12px 容器 + 浅红底，标签 11/500 ── */
-.error-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  padding: 8px 12px;
-  border-radius: var(--wcs-specific-radius-card);
-  background: color-mix(in srgb, var(--wcs-alias-err) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--wcs-alias-err) 38%, transparent);
-}
-.error-tag {
-  color: var(--wcs-alias-err);
-  font-size: var(--wcs-text-11);
-  font-weight: 500;
-  letter-spacing: 0.5px;
-  flex: none;
-  padding-top: 2px;
-}
-.error-body {
-  margin: 0;
-  font-size: var(--wcs-text-12);
-  line-height: 1.55;
-  color: var(--wcs-alias-err);
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-family: inherit;
-}
-
-/* ── plan 审批卡 ── */
-.plan-row {
-  border: 1px solid var(--wcs-alias-line-strong);
-  border-radius: var(--wcs-specific-radius-card);
-  padding: 8px 12px;
-}
-.plan-row.plan-requested {
-  border-color: var(--wcs-alias-accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--wcs-alias-accent) 35%, transparent);
-}
-.plan-row.plan-approved {
-  border-color: var(--wcs-alias-ok);
-}
-.plan-row.plan-rejected {
-  border-color: var(--wcs-alias-err);
-  opacity: 0.82;
-}
-.plan-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--wcs-text-11);
-  font-weight: 500;
-  color: var(--wcs-alias-accent);
-  margin-bottom: 4px;
-}
-.plan-badge {
-  font-size: var(--wcs-text-10);
-  font-weight: 600;
-  padding: 0 6px;
-  line-height: 16px;
-  border-radius: var(--wcs-specific-radius-btn);
-  background: color-mix(in srgb, var(--wcs-alias-accent) 14%, transparent);
-  color: var(--wcs-alias-accent);
-}
-.plan-badge-approved {
-  background: color-mix(in srgb, var(--wcs-alias-ok) 14%, transparent);
-  color: var(--wcs-alias-ok);
-}
-.plan-badge-rejected {
-  background: color-mix(in srgb, var(--wcs-alias-err) 14%, transparent);
-  color: var(--wcs-alias-err);
-}
-.plan-badge-edited {
-  background: color-mix(in srgb, var(--wcs-alias-warn) 14%, transparent);
-  color: var(--wcs-alias-warn);
-}
-.plan-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-.plan-btn {
-  font-size: var(--wcs-text-12);
-  line-height: 24px;
-  padding: 0 12px;
-  border-radius: var(--wcs-specific-radius-btn);
-  border: 1px solid var(--wcs-alias-line-strong);
-  background: var(--wcs-specific-tool-bg);
-  color: var(--wcs-alias-fg);
-  cursor: pointer;
-  transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    border-color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.plan-btn:hover:not(:disabled) {
-  background: var(--wcs-alias-hover);
-  border-color: var(--wcs-alias-line-strong);
-}
-.plan-btn.primary {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--wcs-alias-accent) 45%, transparent);
-  color: var(--wcs-alias-accent);
-  font-weight: 600;
-}
-.plan-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 22%, transparent);
-}
-.plan-btn.danger {
-  color: var(--wcs-alias-err);
-  border-color: color-mix(in srgb, var(--wcs-alias-err) 40%, transparent);
-}
-.plan-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.plan-feedback {
-  margin-top: 8px;
-  border-top: 1px dashed var(--wcs-alias-line);
-  padding-top: 8px;
-}
-.plan-feedback textarea {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  font-family: inherit;
-  font-size: var(--wcs-text-13);
-  line-height: 1.5;
-  padding: 6px 8px;
-  border-radius: var(--wcs-specific-radius-btn);
-  border: 1px solid var(--wcs-alias-line-strong);
-  background: var(--wcs-specific-tool-bg);
-  color: var(--wcs-alias-fg);
-}
-.plan-feedback textarea:focus {
-  outline: none;
-  border-color: var(--wcs-alias-accent);
-}
-.plan-feedback-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-/* ── message 气泡 ── */
-.msg {
-  min-width: 0;
-}
-/* D7：长列表渲染优化（屏外行跳过布局绘制；流式中的行除外，防高度变化跳动） */
-.msg:not(.streaming),
-.tool-row,
-.thought-row,
-.plan-row,
-.error-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
-.tool-row,
-.thought-row,
-.error-row {
-  contain-intrinsic-size: auto 40px;
-}
-/* B1 操作条：hover 显现（meta 行内，无溢出） */
-.msg-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.msg:hover .msg-actions,
-.msg:focus-within .msg-actions,
-.msg-actions:focus-within {
-  opacity: 1;
-}
-.msg-act {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 18px;
-  border-radius: var(--wcs-specific-radius-btn);
-  color: var(--wcs-alias-fg-dim);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.msg-act:hover {
-  background: var(--wcs-alias-hover);
-  color: var(--wcs-alias-fg);
-}
-.msg-more {
-  position: relative;
-  display: inline-flex;
-}
-.msg-more-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 30;
-  min-width: 96px;
-  padding: 4px;
-  border-radius: var(--wcs-specific-radius-control);
-  background: var(--wcs-alias-panel);
-  border: 1px solid var(--wcs-alias-line-strong);
-  box-shadow: var(--wcs-alias-shadow-menu);
-}
-.msg-more-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  font-size: var(--wcs-text-12);
-  line-height: 28px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--wcs-specific-radius-control);
-  background: transparent;
-  color: var(--wcs-alias-fg);
-  cursor: pointer;
-}
-.msg-more-item:hover {
-  background: var(--wcs-alias-hover);
-}
-.msg-more-item.danger {
-  color: var(--wcs-alias-err);
-}
-.msg-more-item.danger:hover {
-  background: color-mix(in srgb, var(--wcs-alias-err) 12%, transparent);
-}
-.msg-time {
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-faint);
-  margin-right: 2px;
-}
-.msg-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 3px;
-  min-height: 18px;
-}
-.msg-meta.right {
-  justify-content: flex-end;
-}
-.msg-role {
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-}
-.msg-role.inject {
-  color: var(--wcs-alias-primary-inject);
-}
-/* user：右对齐、max 640、chip 底、12px 圆角、无色条 */
-.msg.role-user {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-.msg-bubble {
-  max-width: 640px;
-  background: var(--wcs-specific-bubble-user-bg);
-  border-radius: var(--wcs-specific-radius-card);
-  /* D1：右下 4px 收角（对话感，ChatACP user 气泡同源） */
-  border-bottom-right-radius: 4px;
-  padding: 9px 14px;
-  min-width: 0;
-}
-/* assistant / system：铺满阅读列、无底 */
-.msg.role-system {
-  opacity: 0.85;
-}
-.msg.role-system .msg-body {
-  font-size: var(--wcs-text-13);
-  color: var(--wcs-alias-fg-muted);
-}
-.msg-body {
-  min-width: 0;
-}
-.msg-plain {
-  margin: 2px 0;
-  font-family: inherit;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-/* 流式 caret：2px 竖线 */
-.stream-caret {
-  display: inline-block;
-  width: 2px;
-  height: 14px;
-  vertical-align: text-bottom;
-  background: var(--wcs-alias-fg-muted);
-  animation: caret-blink 1s steps(1) infinite;
-  margin-left: 2px;
-}
-@keyframes caret-blink {
-  50% {
-    opacity: 0;
-  }
-}
-
-/* B2 编辑态：textarea + 回退提示 + 动作 */
-.msg-edit {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  font-family: inherit;
-  font-size: var(--wcs-text-13);
-  line-height: 1.5;
-  padding: 6px 8px;
-  border-radius: var(--wcs-specific-radius-btn);
-  border: 1px solid var(--wcs-alias-line-strong);
-  background: var(--wcs-specific-tool-bg);
-  color: var(--wcs-alias-fg);
-}
-.msg-edit:focus {
-  outline: none;
-  border-color: var(--wcs-alias-accent);
-}
-.msg-edit-hint {
-  margin-top: 6px;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-}
-.msg-edit-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
-}
-.msg-edit-btn {
-  font-size: var(--wcs-text-12);
-  line-height: 24px;
-  padding: 0 12px;
-  border-radius: var(--wcs-specific-radius-btn);
-  border: 1px solid var(--wcs-alias-line-strong);
-  background: var(--wcs-specific-tool-bg);
-  color: var(--wcs-alias-fg);
-  cursor: pointer;
-}
-.msg-edit-btn:hover:not(:disabled) {
-  background: var(--wcs-alias-hover);
-}
-.msg-edit-btn.primary {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--wcs-alias-accent) 45%, transparent);
-  color: var(--wcs-alias-accent);
-  font-weight: 600;
-}
-.msg-edit-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 22%, transparent);
-}
-.msg-edit-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* B1 回合末 usage：消息下方 11px 摘要 */
-.msg-turn-usage {
-  margin-top: 4px;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-faint);
-}
-.msg.role-user .msg-turn-usage {
-  text-align: right;
-}
-</style>

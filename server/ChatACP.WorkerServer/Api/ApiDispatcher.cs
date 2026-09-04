@@ -90,6 +90,7 @@ public sealed class ApiDispatcher
             case "workers.sessions.new": Do(() => _workers.NewSession(Req(args, "workerId"))); return Ok();
             case "workers.sessions.add": Do(() => _workers.AddSession(Req(args, "workerId"))); return Ok();
             case "workers.sessions.close": Do(() => _workers.CloseSession(Req(args, "workerId"), Req(args, "localId"))); return Ok();
+            case "workers.sessions.rename": Do(() => _workers.RenameSession(Req(args, "workerId"), Req(args, "localId"), Req(args, "title"))); return Ok();
             case "workers.sessions.fork": Do(() => _workers.ForkSession(Req(args, "workerId"), Opt(args, "localId"), Opt(args, "messageId"))); return Ok();
             case "workers.rewind": return await _workers.RewindAsync(Req(args, "workerId"), Opt(args, "localId"), Req(args, "messageId"), Req(args, "text")).ConfigureAwait(false);
             case "workers.message.delete": Do(() => _workers.DeleteMessage(Req(args, "workerId"), Opt(args, "localId"), Req(args, "messageId"))); return Ok();
@@ -143,11 +144,9 @@ public sealed class ApiDispatcher
             // ── 宿主动作（best-effort 经 bridge）──
             case "open_file":
                 return await OpenInEditorAsync(args, method).ConfigureAwait(false);
-            // open_diff：服务端真实行级 diff（A3），bridge 在线时顺带打开 diff 视图。
             case "open_diff":
                 return await OpenDiff(args).ConfigureAwait(false);
 
-            // ── 改动审阅 / 还原（A3：服务端真实 diff + revert_file）──
             case "workers.revert_file":
                 return RevertFile(args);
             case "workers.dismiss_writes":
@@ -190,8 +189,6 @@ public sealed class ApiDispatcher
                 throw new WorkerServerException(ErrorCodes.NotFound, $"unknown api method: {method}");
         }
     }
-
-    // ───────────────────────────── helpers ─────────────────────────────
 
     private static JsonObject Ok() => new();
 
@@ -262,8 +259,6 @@ public sealed class ApiDispatcher
         var selected = Opt(a, "selectedWorkerId") ?? _hub.GlobalSelection;
         var snap = _workers.BuildState(selected);
         snap.StateSeq = _hub.CurrentSeq;
-        // v3：state 聚合 workflow 运行态（§8.2 面板/CLI 轮询 runStatus）。
-        // List(workspaceId) 单活动项语义 → 跨 workspace 聚合。
         var workflows = new List<WorkflowListItem>();
         foreach (var ws in _registry.All())
             workflows.AddRange(_workflow.List(ws.WorkspaceId));
@@ -271,7 +266,6 @@ public sealed class ApiDispatcher
         return snap;
     }
 
-    /// <summary>设置弹窗 Server 区只读展示：config 目录/关键项（不暴露密钥）。</summary>
     private object ServerConfigInfo()
     {
         var cfg = _config;
@@ -295,7 +289,6 @@ public sealed class ApiDispatcher
         _hub.SetGlobalSelection(workerId);
         if (workerId is not null)
         {
-            // 立即推该 worker 的 messages 整表（§8.5：切选先清空再收整表）
             var snap = _workers.BuildState(workerId);
             snap.StateSeq = _hub.CurrentSeq;
             var entry = snap.Workers.FirstOrDefault(w => w.WorkerId == workerId);
@@ -331,7 +324,6 @@ public sealed class ApiDispatcher
         {
             WorkspacePath = Req(a, "workspacePath"),
             Name = Opt(a, "name"),
-            // v3：bridge 可选（独立模式不注册插件 bridge）
             BridgeUrl = Opt(a, "bridgeUrl") ?? "",
             BridgeToken = Opt(a, "bridgeToken") ?? "",
             PluginPid = Arg(a, "pluginPid") is JsonValue pv && pv.TryGetValue<int>(out var pid) ? pid : null,
@@ -346,10 +338,8 @@ public sealed class ApiDispatcher
             }).ToList() ?? [],
         };
         var info = _registry.Register(reg);
-        // 仅当显式提供 bridge 坐标才注册 bridge 端点（v3 独立模式缺省不注册）。
         if (!string.IsNullOrEmpty(reg.BridgeUrl))
             _bridge.Register(info.WorkspaceId, reg);
-        // persistent=true → 追加进 workspaces.json（重启常驻）。
         if (Arg(a, "persistent")?.GetValue<bool>() == true && _configDir is not null)
         {
             try
@@ -409,11 +399,6 @@ public sealed class ApiDispatcher
         return new JsonObject { ["acked"] = inbox.Ack(ws, seq), ["enabled"] = true };
     }
 
-    /// <summary>
-    /// themes.list：扫描 ThemePacksDir 一级子目录读 theme.json（Codex-Dream-Skin 包格式：
-    /// schemaVersion / id / name / image / appearance / art{focusX,focusY} / colors）。
-    /// 坏包跳过；css 与背景图经 /themes/&lt;pack&gt;/&lt;file&gt; 静态服务取用。
-    /// </summary>
     private object ThemesList()
     {
         var packs = new JsonArray();
@@ -442,21 +427,12 @@ public sealed class ApiDispatcher
                         ["focusY"] = art?["focusY"] is JsonValue fy && fy.TryGetValue<double>(out var fyv) ? fyv : 0.44,
                     });
                 }
-                catch
-                {
-                    // 坏包跳过（不阻塞列表）
-                }
+                catch { }
             }
         }
         return new JsonObject { ["packs"] = packs, ["dir"] = dir };
     }
 
-    /// <summary>
-    /// themes.prefs：透传 ~/.chatacp/agents.json 的 theme 块（与 ChatACP 仓库共用同一份配置）。
-    /// uiTheme 由面板 localStorage 包选择覆盖（面板自有）；其余键（imageWeight /
-    /// chromeOpacity / chromeBlur / workersUiTheme / themePackPath / legacy 别名）按
-    /// ChatACP agentConfig.ts ThemeAgentsJsonConfig 语义透传，前端 normalize 后一致应用。
-    /// </summary>
     private object ThemesPrefs()
     {
         var theme = _agentsConfig.GetTheme();
@@ -471,7 +447,6 @@ public sealed class ApiDispatcher
         return Ok();
     }
 
-    /// <summary>B3：工作区文件树（@ 引用数据源）——相对路径列表，跳过常见噪音目录。</summary>
     private object WorkspaceFiles(JsonObject a)
     {
         var id = Opt(a, "workspaceId");
@@ -512,10 +487,7 @@ public sealed class ApiDispatcher
             subdirs = Directory.EnumerateDirectories(dir);
             fileNames = Directory.EnumerateFiles(dir);
         }
-        catch
-        {
-            return; // 无权限目录跳过
-        }
+        catch { return; }
         foreach (var sub in subdirs)
         {
             var name = Path.GetFileName(sub);
@@ -534,7 +506,6 @@ public sealed class ApiDispatcher
     {
         var workspaceId = Workspace(a);
         var path = Req(a, "path");
-        // v3：bridge 在线 → best-effort 打开；离线 → 返回路径文本（面板展示+复制）。
         if (_bridge.IsOnline(workspaceId))
         {
             var res = await _bridge.CallAsync(workspaceId, method,
@@ -548,10 +519,6 @@ public sealed class ApiDispatcher
         return new JsonObject { ["opened"] = false, ["path"] = path, ["text"] = true };
     }
 
-    /// <summary>
-    /// open_diff（A3）：服务端真实行级 diff（磁盘 vs agent 改动前基线）。bridge 在线
-    /// 时顺带请求宿主打开 diff 视图（best-effort，不阻塞返回）。
-    /// </summary>
     private async Task<object> OpenDiff(JsonObject a)
     {
         var workspaceId = Workspace(a);
@@ -570,7 +537,6 @@ public sealed class ApiDispatcher
         return diff;
     }
 
-    /// <summary>workers.revert_file（A3）：写回 agent 改动前基线（新增文件 → 删除）。</summary>
     private object RevertFile(JsonObject a)
     {
         var workerId = Req(a, "workerId");
@@ -584,15 +550,14 @@ public sealed class ApiDispatcher
         {
             WorkflowId = Opt(a, "workflowId"),
             Input = Opt(a, "input"),
-            Wait = Arg(a, "wait") is JsonValue wv ? wv.GetValue<bool>() : false,   // 面板默认异步，SSE 驱动 UI
-            NotifyMode = WorkerNotifyMode.None,                                    // 面板 Run 不注入 Primary
+            Wait = Arg(a, "wait") is JsonValue wv ? wv.GetValue<bool>() : false,
+            NotifyMode = WorkerNotifyMode.None,
         };
         var caller = PanelCaller(a);
         var run = await _workflow.RunByPresetOrIdAsync(Workspace(a), args, caller, ct).ConfigureAwait(false);
         return RunJson(run);
     }
 
-    /// <summary>WorkflowRun → 扁平 JSON（合并 timedOut/hint envelope，§7 注意事项）。</summary>
     private JsonObject RunJson(WorkflowRun run)
     {
         var node = JsonSerializer.SerializeToNode(run, ApiJson.Options) as JsonObject ?? new JsonObject();
@@ -606,7 +571,6 @@ public sealed class ApiDispatcher
     }
 }
 
-/// <summary>API 层序列化统一 camelCase（含 WriteNull 动态对象）。</summary>
 public static class ApiJson
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
