@@ -13,6 +13,8 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    public void SetConfigOption(string workerId, string configId, JsonNode value, string? category)
     {
         var slot = RequireScopedWorker(workerId, null);
         var sess = ResolveSession(slot, null, null);
@@ -174,10 +176,4 @@ public partial class WorkerService
         FireWorkerChanged(slot);
         PushSessionMessages(slot, sess);
     }
-
-    /// <summary>把会话状态回滚到 LoadSessionAsync 预置 Starting/Busy/清空之前的快照。</summary>
-    private static void RestoreSessionSnapshot(
-        WorkerSession sess,
-        List<WorkerMessageRecord> savedMessages, long savedRevision, List<QueuedPrompt> savedQueue,
-        string? savedLastError, bool savedPendingPermission)
 }
