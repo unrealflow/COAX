@@ -63,6 +63,8 @@ public sealed class SessionListResult
     public string? ActiveId { get; set; }
     public bool HasMore { get; set; }
     public string? NextCursor { get; set; }
+    /// <summary>false = agent 无 SessionList 能力（非 grok/dsh 且能力位关闭）；true = 支持列表（可为空）。</summary>
+    public bool Supported { get; set; } = true;
 }
 
 /// <summary>session/update 原始事件（AgentManager → WorkerService，TS 版同构消费）。</summary>
@@ -250,6 +252,7 @@ public interface IWorkerService
     void NewSession(string workerId);
     void AddSession(string workerId);
     void CloseSession(string workerId, string localId);
+    void RenameSession(string workerId, string localId, string title);
     void FocusSession(string workerId, string localId);
     string ExportSession(string workerId, string filename, string markdown);
 

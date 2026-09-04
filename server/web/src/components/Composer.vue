@@ -17,6 +17,7 @@ import {
   store,
   toggleCommandPalette,
 } from '../stores/store';
+import { updatePendingText } from '../stores/store.r4';
 import { pathBasename } from '../util/format';
 import UsageDonut from './UsageDonut.vue';
 
@@ -27,6 +28,47 @@ const ta = ref<HTMLTextAreaElement | null>(null);
 
 const queued = computed(() => store.pendingQueue[props.worker.workerId] ?? []);
 const queuedCount = computed(() => queued.value.length);
+
+// R4-P0-1：排队消息 inline 编辑（Cindy QueueDock）
+const editingQueueId = ref<number | null>(null);
+const editingQueueText = ref('');
+
+function startQueueEdit(q: { id: number; text: string }): void {
+  editingQueueId.value = q.id;
+  editingQueueText.value = q.text;
+  void nextTick(() => {
+    const el = document.querySelector('.queue-item-edit') as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
+  });
+}
+
+function saveQueueEdit(): void {
+  const id = editingQueueId.value;
+  if (id == null) return;
+  const q = queued.value.find((x) => x.id === id);
+  const text = editingQueueText.value;
+  editingQueueId.value = null;
+  editingQueueText.value = '';
+  if (!q) return;
+  // 空文本仅当仍有图片时允许（由 store 校验）
+  updatePendingText(props.worker.workerId, id, text);
+}
+
+function cancelQueueEdit(): void {
+  editingQueueId.value = null;
+  editingQueueText.value = '';
+}
+
+function onQueueEditKey(e: KeyboardEvent): void {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveQueueEdit();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelQueueEdit();
+  }
+}
 
 function fit(): void {
   const el = ta.value;
@@ -357,13 +399,26 @@ function onKeydown(e: KeyboardEvent): void {
         </button>
       </div>
       <div class="queue-list">
-        <div v-for="q in queued" :key="q.id" class="queue-item">
-          <span class="queue-item-text" :title="q.text">{{ q.text || '（图片）' }}</span>
+        <div v-for="q in queued" :key="q.id" class="queue-item" :class="{ editing: editingQueueId === q.id }">
+          <input
+            v-if="editingQueueId === q.id"
+            v-model="editingQueueText"
+            type="text"
+            class="queue-item-edit"
+            @keydown="onQueueEditKey"
+            @blur="saveQueueEdit"
+          />
+          <span
+            v-else
+            class="queue-item-text"
+            :title="q.text || '（图片）· 点击编辑'"
+            @click="startQueueEdit(q)"
+          >{{ q.text || '（图片）' }}</span>
           <button
             type="button"
             class="queue-item-x"
             title="移除这条排队消息"
-            @click="cancelPendingText(props.worker.workerId, q.id)"
+            @click.stop="cancelPendingText(props.worker.workerId, q.id); cancelQueueEdit()"
           >
             <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
@@ -559,6 +614,29 @@ function onKeydown(e: KeyboardEvent): void {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: text;
+  border-radius: var(--wcs-specific-radius-control);
+  padding: 1px 4px;
+}
+.queue-item-text:hover {
+  background: color-mix(in srgb, var(--wcs-alias-accent) 10%, transparent);
+  color: var(--wcs-alias-fg);
+}
+.queue-item.editing {
+  background: color-mix(in srgb, var(--wcs-alias-accent) 12%, transparent);
+}
+.queue-item-edit {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  font-size: var(--wcs-text-12);
+  font-family: inherit;
+  color: var(--wcs-alias-fg);
+  background: var(--wcs-specific-composer-bg, var(--wcs-alias-bg));
+  border: 1px solid var(--wcs-alias-accent);
+  border-radius: var(--wcs-specific-radius-control);
+  padding: 0 6px;
+  outline: none;
 }
 .queue-item-x {
   flex: none;

@@ -4,7 +4,7 @@
 // ⋯ 菜单收纳：切换 Agent / 完成通知三态 / 会话历史 / 导出 MD / 新建对话 /
 // 新进程 / 删除。Session tabs 单独一行（pill，选中 chip；busy 用呼吸点）。
 // 调试信息（cwd / workerId / model 串）只进 tooltip。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { WorkerUiEntry, WorkerNotifyMode } from '../api/types';
 import type { WcsOption } from './WcsSelect.vue';
 import WcsSelect from './WcsSelect.vue';
@@ -17,12 +17,14 @@ import {
   focusSession,
   mergedMessagesOf,
   newSessionHere,
+  promptModal,
   setModel,
   setNotifyMode,
   stopWorker,
   store,
   switchAgent,
 } from '../stores/store';
+import { renameSessionTab } from '../stores/store.r4';
 import { buildExportFilename, buildSessionMarkdown } from '../util/exportMd';
 import { dutyClass, dutyShort, monogram, workerDotState } from '../util/format';
 
@@ -82,6 +84,61 @@ function onTabContext(s: { localId: string }, ev: MouseEvent): void {
   ev.preventDefault();
   ev.stopPropagation();
   tabCtx.value = { localId: s.localId, x: ev.clientX, y: ev.clientY };
+}
+
+/** R4-P0-3：双击 / 右键「重命名」会话 Tab。 */
+const renamingLocalId = ref<string | null>(null);
+const renameDraft = ref('');
+
+function onTabClick(s: { localId: string }): void {
+  if (renamingLocalId.value === s.localId) return;
+  focusSession(s.localId);
+}
+
+function beginInlineRename(s: { localId: string; title?: string }, ev?: Event): void {
+  ev?.stopPropagation();
+  tabCtx.value = null;
+  renamingLocalId.value = s.localId;
+  renameDraft.value = s.title || s.localId || '';
+  void nextTick(() => {
+    const el = document.querySelector('.tab-rename-input') as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
+  });
+}
+
+function commitInlineRename(): void {
+  const id = renamingLocalId.value;
+  if (!id) return;
+  const title = renameDraft.value.trim();
+  renamingLocalId.value = null;
+  renameDraft.value = '';
+  if (title) void renameSessionTab(id, title);
+}
+
+function cancelInlineRename(): void {
+  renamingLocalId.value = null;
+  renameDraft.value = '';
+}
+
+function onRenameKey(e: KeyboardEvent): void {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    commitInlineRename();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelInlineRename();
+  }
+}
+
+function renameViaPrompt(localId: string): void {
+  tabCtx.value = null;
+  const s = sessions.value.find((x) => x.localId === localId);
+  promptModal('重命名会话', (v) => void renameSessionTab(localId, v), {
+    label: '标题',
+    value: s?.title || localId,
+    placeholder: '输入新标题',
+  });
 }
 
 function onDocMousedown(e: MouseEvent): void {
@@ -277,13 +334,26 @@ function onDelete(): void {
         :key="s.localId"
         type="button"
         class="session-tab"
-        :class="{ active: s.localId === worker.activeLocalId }"
+        :class="{ active: s.localId === worker.activeLocalId, renaming: renamingLocalId === s.localId }"
         :title="`${s.title || s.localId} · ${s.localId}${s.pendingPermission ? ' · 待授权' : ''}${s.queueDepth ? ` · 排队 ${s.queueDepth}` : ''}`"
-        @click="focusSession(s.localId)"
+        @click="onTabClick(s)"
         @contextmenu="onTabContext(s, $event)"
       >
-        <span class="tab-label">{{ tabTitle(s) }}</span>
-        <span v-if="s.busy" class="wcs-dot running tab-busy"></span>
+        <input
+          v-if="renamingLocalId === s.localId"
+          v-model="renameDraft"
+          type="text"
+          class="tab-rename-input"
+          @click.stop
+          @keydown="onRenameKey"
+          @blur="commitInlineRename"
+        />
+        <span
+          v-else
+          class="tab-label"
+          @dblclick.stop="beginInlineRename(s, $event)"
+        >{{ tabTitle(s) }}</span>
+        <span v-if="s.busy && renamingLocalId !== s.localId" class="wcs-dot running tab-busy"></span>
         <span v-if="s.pendingPermission" class="tab-perm" title="待授权"></span>
         <span
           class="tab-close"
@@ -303,6 +373,7 @@ function onDelete(): void {
       role="menu"
       @mousedown.stop
     >
+      <button type="button" class="tab-ctx-item" role="menuitem" @click="renameViaPrompt(tabCtx.localId)">重命名</button>
       <button type="button" class="tab-ctx-item" role="menuitem" @click="onCloseTab(tabCtx.localId)">关闭</button>
     </div>
 
@@ -342,6 +413,8 @@ function onDelete(): void {
   display: grid;
   place-items: center;
   border-radius: 50%;
+  background: var(--wcs-alias-chip);
+  border: 1px solid transparent;
 }
 .ch-avatar.hub {
   border-color: color-mix(in srgb, var(--wcs-alias-amber) 45%, transparent);
@@ -382,6 +455,7 @@ function onDelete(): void {
 .spacer {
   flex: 1;
 }
+/* <1080：Model 收起（⋯ 菜单与标题常驻，防窄窗控件相撞） */
 @media (max-width: 1080px) {
   .ch-model {
     display: none;
@@ -390,6 +464,8 @@ function onDelete(): void {
 .ch-model :deep(.wcs-select-label) {
   max-width: 220px;
 }
+
+/* ⋯ 菜单 */
 .ch-menu-root {
   position: relative;
   flex: none;
@@ -461,6 +537,8 @@ function onDelete(): void {
   margin: 5px 6px;
   background: var(--wcs-alias-line);
 }
+
+/* session tabs：pill，选中 chip 底 */
 .ch-row2 {
   display: flex;
   align-items: center;
@@ -511,6 +589,22 @@ function onDelete(): void {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.tab-rename-input {
+  width: 96px;
+  max-width: 140px;
+  height: 20px;
+  font-size: var(--wcs-text-12);
+  font-family: inherit;
+  color: var(--wcs-alias-fg);
+  background: var(--wcs-alias-bg);
+  border: 1px solid var(--wcs-alias-accent);
+  border-radius: 3px;
+  padding: 0 4px;
+  outline: none;
+}
+.session-tab.renaming {
+  background: var(--wcs-alias-chip);
 }
 .tab-close {
   display: none;

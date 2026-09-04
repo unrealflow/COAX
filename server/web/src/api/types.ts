@@ -51,6 +51,15 @@ export interface WorkerMessageRecord {
   source?: 'primary' | 'panel' | 'system';
   /** 客户端接收时间（本地补齐，用于消息操作条时间显示）。 */
   at?: number;
+  /** R4-P0-5：用户消息附带图片（SSE/snapshot 缩略图）。 */
+  images?: WorkerMessageImage[];
+}
+
+/** R4-P0-5：用户消息图片载荷。 */
+export interface WorkerMessageImage {
+  mimeType?: string;
+  dataUrl?: string;
+  data?: string;
 }
 
 export interface WorkerSessionInfo {
@@ -414,6 +423,8 @@ export interface SessionListResult {
   activeId?: string;
   hasMore: boolean;
   nextCursor?: string;
+  /** false = agent 无会话列表能力；缺省/true = 支持（可为空）。 */
+  supported?: boolean;
 }
 
 /** send 的普通回执（panel 异步通道）。 */
