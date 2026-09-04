@@ -11,6 +11,9 @@ const activeId = ref('');
 const hasMore = ref(false);
 const nextCursor = ref<string | undefined>(undefined);
 const loading = ref(false);
+const loadFailed = ref(false);
+/** undefined = 未知；false = agent 不支持；true = 支持（可为空）。 */
+const supported = ref<boolean | undefined>(undefined);
 const query = ref('');
 const root = ref<HTMLElement | null>(null);
 
@@ -38,6 +41,7 @@ function timeOf(e: SessionListEntry): string {
 
 async function load(cursor?: string): Promise<void> {
   loading.value = true;
+  if (!cursor) loadFailed.value = false;
   try {
     const res = await listSessions(cursor);
     if (cursor) entries.value = [...entries.value, ...(res.entries || [])];
@@ -45,8 +49,16 @@ async function load(cursor?: string): Promise<void> {
     activeId.value = res.activeId || activeId.value;
     hasMore.value = !!res.hasMore;
     nextCursor.value = res.nextCursor;
+    // R4-P0-4：Supported=false → 不支持；缺省/true → 真空或有数据
+    if (typeof res.supported === 'boolean') supported.value = res.supported;
+    else if (!cursor) supported.value = true;
+    loadFailed.value = false;
   } catch (e) {
     toastError(e, '会话列表加载失败');
+    if (!cursor) {
+      loadFailed.value = true;
+      entries.value = [];
+    }
   } finally {
     loading.value = false;
   }
@@ -86,8 +98,14 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
     <div class="history-list">
       <div v-if="!filtered.length && !loading" class="wcs-empty history-empty">
         <template v-if="query">无匹配会话</template>
+        <template v-else-if="loadFailed">
+          <div>加载失败</div>
+        </template>
+        <template v-else-if="supported === false">
+          <div>当前 Agent 不支持会话历史</div>
+        </template>
         <template v-else>
-          <div>当前 Agent 暂无历史会话</div>
+          <div>暂无历史会话</div>
           <div class="history-empty-hint">发送第一条消息后会出现在这里</div>
         </template>
       </div>
