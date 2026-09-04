@@ -11,6 +11,8 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    private void RecordWorkerWrite(WorkerSlot slot, WorkerSession sess, string absPath)
     {
         WorkerMessageRecord record;
         lock (_stateLock)
