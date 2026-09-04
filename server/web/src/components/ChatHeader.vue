@@ -18,13 +18,13 @@ import {
   mergedMessagesOf,
   newSessionHere,
   promptModal,
-  renameSessionTab,
   setModel,
   setNotifyMode,
   stopWorker,
   store,
   switchAgent,
 } from '../stores/store';
+import { renameSessionTab } from '../stores/store.r4';
 import { buildExportFilename, buildSessionMarkdown } from '../util/exportMd';
 import { dutyClass, dutyShort, monogram, workerDotState } from '../util/format';
 
