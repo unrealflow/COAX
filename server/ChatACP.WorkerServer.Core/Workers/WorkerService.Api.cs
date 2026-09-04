@@ -82,6 +82,4 @@ public partial class WorkerService
             return _selections.TryGetValue(connectionId, out var v) ? v : null;
         }
     }
-
-    public WorkerUiSnapshot BuildState(string? selectedWorkerId)
 }
