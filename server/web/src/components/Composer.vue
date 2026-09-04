@@ -16,8 +16,8 @@ import {
   sendText,
   store,
   toggleCommandPalette,
-  updatePendingText,
 } from '../stores/store';
+import { updatePendingText } from '../stores/store.r4';
 import { pathBasename } from '../util/format';
 import UsageDonut from './UsageDonut.vue';
 
