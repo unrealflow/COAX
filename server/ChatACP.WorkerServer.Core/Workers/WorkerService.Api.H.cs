@@ -13,6 +13,19 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>allowAll 策略（auto/yolo/dontAsk）→ 直接返回首个 allow 选项。</summary>
+    private static bool IsAllowAllPolicy(string? approvalMode) =>
+        (approvalMode ?? "").Trim().ToLowerInvariant() is "auto" or "yolo" or "dontask";
+
+    /// <summary>
+    /// AgentReverseHandlers.RequestPermission 实现：allowAll → 首个选项；否则
+    /// pending 队列 + sink.PermissionRequested + 等 permissions.respond（
+    /// permissionTimeoutMs 0 = 不超时）。
+    /// </summary>
+    private async Task<string?> HandleRequestPermissionAsync(
+        WorkerSlot slot, WorkerSession sess, AgentEntry entry, string toolName, string description,
+        List<PermissionOptionInfo> options)
     {
         var cfg = Cfg;
         var approvalMode = entry.ApprovalMode ?? cfg.DefaultApprovalMode;
@@ -168,10 +181,4 @@ public partial class WorkerService
         _sink.PlanResolved(info.WorkspaceId, requestId);
         return true;
     }
-
-    /// <summary>
-    /// AgentReverseHandlers.Elicitation 实现：allowAll + form → 按 schema 默认值
-    /// accept；无面板连接 → decline（agent.ts 1922-1936 语义）。
-    /// </summary>
-    private async Task<JsonObject?> HandleElicitationAsync(WorkerSlot slot, WorkerSession sess, AgentEntry entry, ElicitationRequest req)
 }
