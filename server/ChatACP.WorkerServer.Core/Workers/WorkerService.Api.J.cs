@@ -13,6 +13,11 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public partial class WorkerService
 {
+
+    /// <summary>
+    /// workers.revert_all：Undo All — 逐文件还原到基线；成功项移出 banner，失败项保留并回报。
+    /// </summary>
+    public JsonObject RevertAll(string workerId)
     {
         var slot = RequireScopedWorker(workerId, null);
         List<string> paths;
@@ -137,8 +142,4 @@ public partial class WorkerService
         FireWorkerChanged(slot);
         PushSessionMessages(slot, sess);
     }
-
-    /// <summary>B1：Fork —— 新建会话并把当前 transcript（到 messageId 为止，含）复制为新会话历史。
-    /// agent 侧为全新 ACP session（无法克隆其内部上下文），UI 保留完整历史。notify 重置 none。</summary>
-    public void ForkSession(string workerId, string? localId, string? messageId)
 }
