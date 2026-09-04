@@ -11,6 +11,10 @@ namespace ChatACP.WorkerServer.Core.Workers;
 
 public sealed partial class WorkerService
 {
+
+    // ───────────────────────────── runPrompt ─────────────────────────────
+
+    private async Task RunPromptAsync(WorkerSlot slot, WorkerSession sess, string text, string source, bool skipDutyCompose, bool autoContinue = false, JsonArray? images = null)
     {
         // Workflow steps / hub 会话已含（或不需要）duty inject；hub 恒透传原始文本。
         var composed = (skipDutyCompose || slot.Role == WorkerSlot.RoleHub)
@@ -164,11 +168,4 @@ public sealed partial class WorkerService
         sess.Queue.RemoveAt(0);
         return next;
     }
-
-    /// <summary>
-    /// On a matched recoverable ACP error, enqueue a continue prompt so the
-    /// post-turn FlushQueue drains it as the next turn. Returns true when armed.
-    /// Config: ~/.chatacp/auto-continue.json（fail-closed）。
-    /// </summary>
-    private bool ArmWorkerAutoContinue(WorkerSlot slot, WorkerSession sess, string errorMessage, int gen)
 }
