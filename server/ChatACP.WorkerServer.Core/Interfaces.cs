@@ -249,6 +249,7 @@ public interface IWorkerService
     Task LoadSessionAsync(string workerId, string sessionId);
     void NewSession(string workerId);
     void AddSession(string workerId);
+    void CloseSession(string workerId, string localId);
     void FocusSession(string workerId, string localId);
     string ExportSession(string workerId, string filename, string markdown);
 

@@ -11,6 +11,7 @@ import WcsSelect from './WcsSelect.vue';
 import HistoryPopover from './HistoryPopover.vue';
 import {
   addSessionTab,
+  closeSessionTab,
   confirmModal,
   exportSession,
   focusSession,
@@ -64,12 +65,28 @@ const notifyOptions = computed<WcsOption[]>(() => [
 
 const sessions = computed(() => props.worker.sessions || []);
 
+/** R3-P0-2：session tab 右键菜单。 */
+const tabCtx = ref<{ localId: string; x: number; y: number } | null>(null);
+
 function tabTitle(s: { title?: string; localId: string }): string {
   return (s.title || s.localId || 'session').slice(0, 16);
 }
 
+function onCloseTab(localId: string, ev?: Event): void {
+  ev?.stopPropagation();
+  tabCtx.value = null;
+  void closeSessionTab(localId);
+}
+
+function onTabContext(s: { localId: string }, ev: MouseEvent): void {
+  ev.preventDefault();
+  ev.stopPropagation();
+  tabCtx.value = { localId: s.localId, x: ev.clientX, y: ev.clientY };
+}
+
 function onDocMousedown(e: MouseEvent): void {
   if (menuRoot.value && !menuRoot.value.contains(e.target as Node)) menuOpen.value = false;
+  tabCtx.value = null;
 }
 onMounted(() => document.addEventListener('mousedown', onDocMousedown));
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown));
@@ -263,11 +280,30 @@ function onDelete(): void {
         :class="{ active: s.localId === worker.activeLocalId }"
         :title="`${s.title || s.localId} · ${s.localId}${s.pendingPermission ? ' · 待授权' : ''}${s.queueDepth ? ` · 排队 ${s.queueDepth}` : ''}`"
         @click="focusSession(s.localId)"
+        @contextmenu="onTabContext(s, $event)"
       >
-        {{ tabTitle(s) }}
+        <span class="tab-label">{{ tabTitle(s) }}</span>
         <span v-if="s.busy" class="wcs-dot running tab-busy"></span>
         <span v-if="s.pendingPermission" class="tab-perm" title="待授权"></span>
+        <span
+          class="tab-close"
+          title="关闭"
+          role="button"
+          tabindex="-1"
+          @click="onCloseTab(s.localId, $event)"
+        >×</span>
       </button>
+    </div>
+
+    <!-- R3-P0-2：右键「关闭」 -->
+    <div
+      v-if="tabCtx"
+      class="tab-ctx"
+      :style="{ left: tabCtx.x + 'px', top: tabCtx.y + 'px' }"
+      role="menu"
+      @mousedown.stop
+    >
+      <button type="button" class="tab-ctx-item" role="menuitem" @click="onCloseTab(tabCtx.localId)">关闭</button>
     </div>
 
     <HistoryPopover v-if="historyOpen" @close="historyOpen = false" />
@@ -306,8 +342,6 @@ function onDelete(): void {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--wcs-alias-chip);
-  border: 1px solid transparent;
 }
 .ch-avatar.hub {
   border-color: color-mix(in srgb, var(--wcs-alias-amber) 45%, transparent);
@@ -348,7 +382,6 @@ function onDelete(): void {
 .spacer {
   flex: 1;
 }
-/* <1080：Model 收起（⋯ 菜单与标题常驻，防窄窗控件相撞） */
 @media (max-width: 1080px) {
   .ch-model {
     display: none;
@@ -357,8 +390,6 @@ function onDelete(): void {
 .ch-model :deep(.wcs-select-label) {
   max-width: 220px;
 }
-
-/* ⋯ 菜单 */
 .ch-menu-root {
   position: relative;
   flex: none;
@@ -430,8 +461,6 @@ function onDelete(): void {
   margin: 5px 6px;
   background: var(--wcs-alias-line);
 }
-
-/* session tabs：pill，选中 chip 底 */
 .ch-row2 {
   display: flex;
   align-items: center;
@@ -476,5 +505,56 @@ function onDelete(): void {
   height: 5px;
   border-radius: 50%;
   background: var(--wcs-alias-amber);
+}
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tab-close {
+  display: none;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  line-height: 12px;
+  text-align: center;
+  border-radius: 3px;
+  font-size: 12px;
+  color: var(--wcs-alias-fg-dim);
+  margin-left: 2px;
+}
+.session-tab:hover .tab-close,
+.session-tab.active .tab-close {
+  display: inline-block;
+}
+.tab-close:hover {
+  background: var(--wcs-alias-hover);
+  color: var(--wcs-alias-fg);
+}
+.tab-ctx {
+  position: fixed;
+  z-index: 200;
+  min-width: 120px;
+  padding: 4px;
+  background: var(--wcs-specific-popover-bg);
+  border: 1px solid var(--wcs-alias-line-strong);
+  border-radius: var(--wcs-specific-radius-card);
+  box-shadow: var(--wcs-alias-shadow-menu);
+}
+.tab-ctx-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: var(--wcs-specific-radius-control);
+  font-size: var(--wcs-text-12);
+  color: var(--wcs-alias-fg);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.tab-ctx-item:hover {
+  background: var(--wcs-specific-row-hover);
 }
 </style>
