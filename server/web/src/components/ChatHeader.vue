@@ -1,1 +1,1 @@
-PLACEHOLDER
+FILE:/workspace/coax-r5/ChatHeader.vue
