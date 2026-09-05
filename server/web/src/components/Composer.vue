@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// composer（对话产品的脸，dsh InputBar.card + ChatACP .composer-shell 几何）：
-// 22px 壳、34px 发送圆、15px 正文、最小高 52；无 pack 无阴影无玻璃；
-// Stop 方块在发送位替换（同一槽）；只读 = 锁图标；快捷键提示移至空态芯片。
-// B3：附件图片（粘贴/拖拽/选择 → 缩略图条 → 随 send 转发）；@ 文件引用 picker。
-// D9：per-worker 草稿持久化（切选/刷新不丢）；D10：↑ 输入历史（最多 50 条）；
-// D11：排队消息逐条可见可删；D14：空态建议提示词预填充。
+import './Composer.styles.css';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type { AttachImage, WorkerUiEntry } from '../api/types';
 import {
@@ -18,7 +13,7 @@ import {
   toast,
   toggleCommandPalette,
 } from '../stores/store';
-import { updatePendingText } from '../stores/store.r4';
+import { updatePendingText } from '../stores/storeHelpers';
 import { pathBasename } from '../util/format';
 import UsageDonut from './UsageDonut.vue';
 
@@ -52,7 +47,6 @@ function saveQueueEdit(): void {
   editingQueueId.value = null;
   editingQueueText.value = '';
   if (!q) return;
-  // 空文本仅当仍有图片时允许（由 store 校验）
   updatePendingText(props.worker.workerId, id, text);
 }
 
@@ -78,7 +72,6 @@ function fit(): void {
   el.style.height = `${Math.min(200, el.scrollHeight + 2)}px`;
 }
 
-// ── D9：per-worker 草稿持久化 ─────────────────────────────────────────
 const DRAFT_KEY = 'wcs_drafts';
 
 function draftKey(workerId: string): string {
@@ -102,7 +95,6 @@ function saveDraft(workerId: string, value: string): void {
   }
 }
 
-// 切 worker：保存旧草稿、恢复新草稿并退出历史浏览。
 watch(
   () => props.worker.workerId,
   (next, prev) => {
@@ -117,7 +109,6 @@ onMounted(() => {
   fit();
 });
 
-// ── D10：输入历史（↑ 光标在首回溯；↓ 走到底恢复草稿） ─────────────────
 const HISTORY_KEY = 'wcs_input_history';
 const HISTORY_MAX = 50;
 
@@ -156,7 +147,7 @@ function onHistoryNav(dir: 1 | -1): boolean {
     } else if (histIdx.value < list.length - 1) {
       histIdx.value += 1;
     } else {
-      return true; // 已到最旧一条：钉住
+      return true;
     }
   } else {
     if (histIdx.value > 0) {
@@ -177,7 +168,6 @@ function onHistoryNav(dir: 1 | -1): boolean {
   return true;
 }
 
-// D14：空态建议提示词预填充（seq 变化即触发；填入后聚焦并置光标到末尾）。
 watch(
   () => store.ui.prefill,
   (p) => {
@@ -197,14 +187,11 @@ watch(text, () => {
   void nextTick(fit);
 });
 
-// ── B3：附件图片 ──────────────────────────────────────────────────────
-
 const images = ref<AttachImage[]>([]);
 const lightbox = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const dragging = ref(false);
 
-/** T9：图片预检上限（dsh InputBar 预检语义：整批拒绝 + 明确文案）。 */
 const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -267,16 +254,13 @@ function removeImage(i: number): void {
   images.value.splice(i, 1);
 }
 
-// ── B3：@ 文件引用 picker ──────────────────────────────────────────────
-
 const atOpen = ref(false);
 const atQuery = ref('');
-const atPos = ref(-1); // text 中 @ 的位置（用于替换）
+const atPos = ref(-1);
 const atIndex = ref(0);
 const atFiles = ref<string[]>([]);
-let atAllFiles: string[] | null = null; // 全量文件列表缓存（本地一次）
+let atAllFiles: string[] | null = null;
 
-/** 光标前最后一个 @ 且其后无空白 → 打开 picker（空格/输入结束触发关闭）。 */
 function syncAtState(): void {
   const el = ta.value;
   const pos = el?.selectionStart ?? text.value.length;
@@ -325,8 +309,6 @@ function onAtPick(e: MouseEvent, path: string): void {
   insertAt(path);
 }
 
-// ── send / 键盘 ────────────────────────────────────────────────────────
-
 async function send(): Promise<void> {
   const body = text.value.trim();
   const imgs = images.value;
@@ -334,7 +316,6 @@ async function send(): Promise<void> {
   pushHistory(body);
   histIdx.value = -1;
   if (props.worker.busy) {
-    // A1：busy → 入队（busy→idle 自动 flush），不丢消息。
     enqueuePendingText(props.worker.workerId, body, imgs);
     text.value = '';
     images.value = [];
@@ -373,13 +354,11 @@ function onKeydown(e: KeyboardEvent): void {
     }
   }
   if (e.key !== 'Enter') {
-    // B9：输入框为空时 `/` 打开命令面板（cindy 语义：composer 内斜杠命令）
     if (e.key === '/' && !text.value) {
       e.preventDefault();
       toggleCommandPalette(true);
       return;
     }
-    // D10：↑（光标在首）/ ↓（浏览中）输入历史导航；非浏览态 ↓ 不拦截。
     if (e.key === 'ArrowUp' && (e.target as HTMLTextAreaElement).selectionStart === 0) {
       if (onHistoryNav(-1)) e.preventDefault();
       return;
@@ -390,16 +369,13 @@ function onKeydown(e: KeyboardEvent): void {
     }
     return;
   }
-  // IME 组合中的 Enter 不发送
   if (e.isComposing || e.keyCode === 229) return;
-  // Enter 发送；Shift+Enter 换行；Ctrl+Enter 备选发送（B10）
   if (!e.shiftKey || e.ctrlKey || e.metaKey) {
     e.preventDefault();
     void send();
   }
 }
 
-/** T8：点 composer 卡片空白（非交互元素）不失焦——preventDefault + 焦点回输入框（cindy 语义）。 */
 function onShellMousedown(e: MouseEvent): void {
   const target = e.target as HTMLElement;
   if (target.closest('button, input, textarea, a, .at-picker, .attach-thumb')) return;
@@ -407,7 +383,6 @@ function onShellMousedown(e: MouseEvent): void {
   ta.value?.focus();
 }
 
-/** T7：同槽按钮——busy 时点击停止，否则发送。 */
 function onSendClick(): void {
   if (props.worker.busy) void cancelActive();
   else void send();
@@ -564,387 +539,3 @@ const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
     </div>
   </div>
 </template>
-
-<style scoped>
-/* 底 8，左右随阅读列（800 居中） */
-.composer {
-  flex: none;
-  padding: 8px 0 12px;
-}
-/* D11：排队块（逐条可见；与 composer 同宽，accent 10% 底） */
-.queue-block {
-  width: min(100% - 48px, 800px);
-  margin: 0 auto 6px;
-  border: 1px solid color-mix(in srgb, var(--wcs-alias-accent) 28%, transparent);
-  border-radius: var(--wcs-specific-radius-card);
-  background: color-mix(in srgb, var(--wcs-alias-accent) 7%, transparent);
-  overflow: hidden;
-}
-.queue-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px 4px;
-}
-.queue-info {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--wcs-text-12);
-  color: var(--wcs-alias-accent);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.queue-act {
-  flex: none;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-  background: transparent;
-  border: none;
-  border-radius: var(--wcs-specific-radius-btn);
-  padding: 2px 8px;
-  cursor: pointer;
-}
-.queue-act:hover:not(:disabled) {
-  background: var(--wcs-alias-hover);
-  color: var(--wcs-alias-fg);
-}
-.queue-act:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.queue-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 128px;
-  overflow-y: auto;
-  padding: 0 6px 6px 10px;
-}
-.queue-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 2px 4px;
-  border-radius: var(--wcs-specific-radius-control);
-}
-.queue-item:hover {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 8%, transparent);
-}
-.queue-item-text {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--wcs-text-12);
-  color: var(--wcs-alias-fg-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: text;
-  border-radius: var(--wcs-specific-radius-control);
-  padding: 1px 4px;
-}
-.queue-item-text:hover {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 10%, transparent);
-  color: var(--wcs-alias-fg);
-}
-.queue-item.editing {
-  background: color-mix(in srgb, var(--wcs-alias-accent) 12%, transparent);
-}
-.queue-item-edit {
-  flex: 1;
-  min-width: 0;
-  height: 22px;
-  font-size: var(--wcs-text-12);
-  font-family: inherit;
-  color: var(--wcs-alias-fg);
-  background: var(--wcs-specific-composer-bg, var(--wcs-alias-bg));
-  border: 1px solid var(--wcs-alias-accent);
-  border-radius: var(--wcs-specific-radius-control);
-  padding: 0 6px;
-  outline: none;
-}
-.queue-item-x {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--wcs-alias-fg-dim);
-  cursor: pointer;
-}
-.queue-item-x:hover {
-  background: color-mix(in srgb, var(--wcs-alias-err) 16%, transparent);
-  color: var(--wcs-alias-err);
-}
-.composer-shell {
-  position: relative;
-  width: min(100% - 48px, 800px);
-  margin: 0 auto;
-  border: 1px solid var(--wcs-alias-line-strong);
-  /* 22px 对话大容器档（无 pack：无阴影、无玻璃；pack 层在 base.css） */
-  border-radius: var(--wcs-alias-radius-composer);
-  background: var(--wcs-specific-composer-bg);
-  transition: border-color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.composer-shell:focus-within {
-  /* 1px focus-ring，不加 2px 外光（P1-16） */
-  border-color: var(--wcs-alias-focus-ring);
-}
-.composer-shell.dragging {
-  border-color: var(--wcs-alias-accent);
-  border-style: dashed;
-}
-.composer-input {
-  display: block;
-  width: 100%;
-  border: none;
-  background: transparent;
-  padding: 13px 16px 4px;
-  min-height: 52px;
-  max-height: 200px;
-  outline: none;
-  box-shadow: none;
-  font-size: var(--wcs-text-15);
-  line-height: 1.55;
-}
-.composer-input:focus {
-  border: none;
-  box-shadow: none;
-}
-.composer-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px 10px;
-}
-.tool-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--wcs-specific-radius-btn);
-  color: var(--wcs-alias-fg-dim);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.tool-btn:hover {
-  background: var(--wcs-alias-hover);
-  color: var(--wcs-alias-fg);
-}
-.file-input {
-  display: none;
-}
-.readonly-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: var(--wcs-specific-radius-btn);
-  background: var(--wcs-alias-chip);
-  color: var(--wcs-alias-fg-muted);
-  font-size: var(--wcs-text-12);
-  font-weight: 500;
-}
-.spacer {
-  flex: 1;
-}
-/* 发送圆：34px 固定品牌蓝；T7 发送⇄停止同格交叉淡切（双 icon 叠放 + 按压反馈） */
-.send-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--wcs-specific-send-bg);
-  color: var(--wcs-specific-send-fg);
-  transition: background var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.send-btn:hover:not(:disabled) {
-  background: var(--wcs-alias-accent-hover);
-}
-.send-btn:active:not(:disabled) {
-  transform: scale(0.96);
-}
-.send-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-/* busy：停止态（灰底），icon 交叉淡切 */
-.send-btn.busy {
-  background: var(--wcs-alias-chip);
-  color: var(--wcs-alias-fg);
-}
-.send-btn.busy:hover {
-  background: var(--wcs-alias-active);
-}
-.send-icons {
-  position: relative;
-  width: 16px;
-  height: 16px;
-  display: block;
-}
-.send-icons svg {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  transition: opacity var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out),
-    transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.send-icons .icon-send {
-  opacity: 1;
-  transform: scale(1);
-}
-.send-icons .icon-stop {
-  opacity: 0;
-  transform: scale(0.7);
-}
-.send-btn.busy .send-icons .icon-send {
-  opacity: 0;
-  transform: scale(0.7);
-}
-.send-btn.busy .send-icons .icon-stop {
-  opacity: 1;
-  transform: scale(1);
-}
-
-/* ── B3：附件缩略图条 ─────────────────────────────────────────────── */
-.attach-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px 0;
-}
-.attach-thumb {
-  position: relative;
-  width: 56px;
-  height: 56px;
-  border: 1px solid var(--wcs-alias-line-strong);
-  border-radius: var(--wcs-specific-radius-btn);
-  overflow: hidden;
-}
-.attach-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  cursor: zoom-in;
-}
-.thumb-x {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  background: var(--wcs-alias-overlay);
-  color: var(--wcs-alias-fg);
-  cursor: pointer;
-  opacity: 0.9;
-}
-.thumb-x:hover {
-  background: var(--wcs-alias-err);
-  color: var(--wcs-alias-on-err, #fff);
-}
-.drop-hint {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 44px;
-  border: 1px dashed var(--wcs-alias-accent);
-  border-radius: var(--wcs-specific-radius-btn);
-  color: var(--wcs-alias-accent);
-  font-size: var(--wcs-text-12);
-}
-/* ── B3：@ picker ──────────────────────────────────────────────────── */
-.at-picker {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: calc(100% - 4px);
-  max-height: 260px;
-  overflow: auto;
-  background: var(--wcs-specific-modal-bg);
-  border: 1px solid var(--wcs-alias-line-strong);
-  border-radius: var(--wcs-specific-radius-card);
-  box-shadow: var(--wcs-alias-shadow-menu);
-  padding: 4px;
-  z-index: 20;
-}
-.at-empty {
-  padding: 10px 12px;
-  font-size: var(--wcs-text-12);
-  color: var(--wcs-alias-fg-muted);
-}
-.at-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  border: none;
-  border-radius: var(--wcs-specific-radius-btn);
-  background: transparent;
-  color: var(--wcs-alias-fg);
-  font-size: var(--wcs-text-12);
-  text-align: left;
-  cursor: pointer;
-}
-.at-item svg {
-  flex: none;
-  color: var(--wcs-alias-fg-dim);
-}
-.at-item:hover,
-.at-item.active {
-  background: var(--wcs-alias-hover);
-}
-.at-item.active {
-  color: var(--wcs-alias-accent);
-}
-.at-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.at-name {
-  flex: none;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-muted);
-}
-/* ── B3：lightbox ──────────────────────────────────────────────────── */
-.lightbox {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: var(--wcs-alias-overlay);
-  z-index: 240;
-  cursor: zoom-out;
-}
-.lightbox img {
-  max-width: min(90vw, 1200px);
-  max-height: 90vh;
-  border-radius: var(--wcs-specific-radius-card);
-  box-shadow: var(--wcs-alias-shadow-modal);
-}
-</style>
