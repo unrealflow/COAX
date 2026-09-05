@@ -1,9 +1,7 @@
 import { rpc } from '../api/rpc';
 import { store, selectedWorker, toastError } from './store';
 
-/**
- * R4-P0-1：更新排队消息文本（trim；空文本仅当仍有图片时允许）。
- */
+/** R5-P0-2：自 store.r4 迁入（实现体；store.ts 同 PR 再 export）。 */
 export function updatePendingText(workerId: string, id: number, text: string): void {
   const list = store.pendingQueue[workerId] ?? [];
   const idx = list.findIndex((x) => x.id === id);
@@ -16,7 +14,7 @@ export function updatePendingText(workerId: string, id: number, text: string): v
   store.pendingQueue = { ...store.pendingQueue, [workerId]: next };
 }
 
-/** R4-P0-3：重命名会话 Tab 标题。 */
+/** R5-P0-2：自 store.r4 迁入。 */
 export async function renameSessionTab(localId: string, title: string): Promise<void> {
   const w = selectedWorker();
   if (!w || !localId) return;
