@@ -22,7 +22,7 @@ R3/R4 已关闭绝大多数对标缺口；Round-5 聚焦「第一次打开」旅
 | ID | Item | Status | Files / behavior |
 |----|------|--------|------------------|
 | **R5-P0-1** | Thin empty sidebar + first-workspace journey | ✅ | `Sidebar.vue` + `Sidebar.styles.css`：`workspaces.length===0` 隐藏整块「自动化」；空卡「还没有工作区 · 添加后即可开始对话」，主按钮「添加第一个工作区」；次要提示「新建 Hub 需先有工作区」。`App.vue`：首次 boot 后零工作区且 `mainView==='chat'` → `openNewHubView()`，模块级 flag 防重复 |
-| **R5-P0-2** | Merge `store.r4.ts` | ✅ | `updatePendingText` / `renameSessionTab` → `storeHelpers.ts`；`Composer` / `ChatHeader` 从 `storeHelpers` 导入；删除 `store.r4.ts` |
+| **R5-P0-2** | Merge `store.r4.ts` | ✅ | `updatePendingText` / `renameSessionTab` → `storeHelpers.ts`；`Composer.setup.ts` + `ChatHeader.vue` 从 `storeHelpers` 导入；删除 `store.r4.ts`；`Composer.vue` 瘦包装 + `Composer.styles.css` |
 | **R5-P0-3** | Docs only for already-done items | ✅ | Markdown tables、PermissionBanner wait：**prior/verified PASS** |
 | **R5-P0-4** | Design doc | ✅ | 本文 |
 
