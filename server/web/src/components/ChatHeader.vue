@@ -1,1 +1,1 @@
-FILE:/workspace/coax-r5/ChatHeader.vue
+PLACEHOLDER_WILL_BE_REPLACED_BY_SCRIPT
