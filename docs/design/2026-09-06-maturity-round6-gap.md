@@ -18,13 +18,13 @@ R5 已关闭首开旅程；Round-6 只补历史管理与 elicitation 韧性，�
 
 | ID | Item | Status | Files / behavior |
 |----|------|--------|------------------|
-| **R6-P0-1** | History rename + delete | ✅ | `GrokSessionDisk` / `DshSessionDisk` 最小磁盘 mutate；`AgentManager` + `IWorkerService` + `ApiDispatcher`：`workers.sessions.history.rename` / `.delete`；`storeHelpers` + `HistoryPopover` 行内重命名（prompt）/ 删除（confirm），成功刷新列表 |
-| **R6-P0-2** | Elicitation fail→retry | ✅ | `Modals.vue`：`respondElicitation` 失败不设 `submitted`，显示错误并将主按钮改为「重试」；成功仍「已提交，等待 agent 继续…」 |
+| **R6-P0-1** | History rename + delete | ✅ | `GrokSessionDisk` / `DshHistoryMutations` 最小磁盘 mutate；`WorkerService.Api.F` + `Program.cs`：`workers.sessions.history.rename` / `.delete`；`storeHelpers` + `HistoryPopover` 行内重命名（prompt）/ 删除（confirm），成功刷新列表 |
+| **R6-P0-2** | Elicitation fail→retry | ✅ | `ElicitationDialog.vue`：`respondElicitation` 失败不设 `submitted`，显示「提交失败，请重试」并将主按钮改为「重试」；成功仍「已提交，等待 agent 继续…」。`Modals.vue` 因 MCP 体积限制拆出子组件（行为等价） |
 | **R6-P0-3** | Design doc | ✅ | 本文 |
 
 ## Unsupported-agent degrade
 
-- 非 Grok / 非 DSH：`SupportsDiskHistoryMutation()==false` → `HISTORY_UNSUPPORTED`，中文错误「当前 Agent 不支持磁盘历史重命名/删除（仅 Grok / DSH）」。
+- 非 Grok / 非 DSH → `HISTORY_UNSUPPORTED`，中文错误「当前 Agent 不支持磁盘历史重命名/删除（仅 Grok / DSH）」。
 - 找不到磁盘条目 → `SESSION_NOT_FOUND`。
 - 列表能力仍走既有 `Supported` 三态（R4）；本轮不改变非磁盘 agent 的 list/load 语义。
 
@@ -34,9 +34,11 @@ R5 已关闭首开旅程；Round-6 只补历史管理与 elicitation 韧性，�
 - WorkerService.Api·Run shard 再合并
 - 将 helpers paste 回巨型 `store.ts`
 - ACP 通用 session/rename·delete RPC（仅磁盘路径；非 grok/dsh 明确 unsupported）
+- ApiDispatcher 内嵌 history cases（本轮由 `Program.cs` `/api` 直连同名 method；可选 follow-up）
 
 ## Notes
 
 - Grok：改 `summary.json` 的 `session_summary` + `updated_at`；删除整会话目录。
 - DSH：best-effort 写 sidecar `title`；删除整会话目录（含 zstd 日志）。
 - 删除为破坏性操作：前端二次确认。
+- Modal 拆分（MCP size-split，非功能扩张）：`ElicitationDialog` / `CreateWorkerModal` / `ThemeModal` / `SettingsModal` / `WsModal`。
