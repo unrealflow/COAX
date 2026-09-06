@@ -2,7 +2,8 @@
 // Session history popover：客户端搜索过滤 + 「加载更多」游标 + 加载会话。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { SessionListEntry } from '../api/types';
-import { listSessions, loadHistorySession, toastError } from '../stores/store';
+import { listSessions, loadHistorySession, toastError, confirmModal, promptModal } from '../stores/store';
+import { renameHistorySession, deleteHistorySession } from '../stores/storeHelpers';
 
 const emit = defineEmits<{ (e: 'close'): void }>();
 
@@ -73,6 +74,31 @@ function choose(e: SessionListEntry): void {
   emit('close');
 }
 
+function onRename(e: SessionListEntry, ev: Event): void {
+  ev.stopPropagation();
+  promptModal(
+    '重命名历史会话',
+    async (v) => {
+      const ok = await renameHistorySession(e.sessionId, v);
+      if (ok) void load();
+    },
+    { label: '标题', value: e.title || '', placeholder: '输入新标题' },
+  );
+}
+
+function onDelete(e: SessionListEntry, ev: Event): void {
+  ev.stopPropagation();
+  confirmModal(
+    '删除历史会话',
+    `确定删除「${titleOf(e)}」？此操作不可恢复。`,
+    async () => {
+      const ok = await deleteHistorySession(e.sessionId);
+      if (ok) void load();
+    },
+    { danger: true, confirmText: '删除' },
+  );
+}
+
 function onDocMousedown(ev: MouseEvent): void {
   if (root.value && !root.value.contains(ev.target as Node)) emit('close');
 }
@@ -109,17 +135,29 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
           <div class="history-empty-hint">发送第一条消息后会出现在这里</div>
         </template>
       </div>
-      <button
+      <div
         v-for="e in filtered"
         :key="e.sessionId"
-        type="button"
         class="history-item"
         :class="{ active: e.sessionId === activeId }"
-        @click="choose(e)"
       >
-        <span class="hi-title">{{ titleOf(e) }}</span>
-        <span class="hi-time wcs-mono">{{ timeOf(e) }}</span>
-      </button>
+        <button type="button" class="hi-main" @click="choose(e)">
+          <span class="hi-title">{{ titleOf(e) }}</span>
+          <span class="hi-time wcs-mono">{{ timeOf(e) }}</span>
+        </button>
+        <span class="hi-actions">
+          <button type="button" class="wcs-icon-btn hi-act" title="重命名" @click="onRename(e, $event)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3 11.5V13h1.5L11 6.5 9.5 5 3 11.5zM12.1 5.4l1.5-1.5-1.5-1.5-1.5 1.5 1.5 1.5z" fill="currentColor" />
+            </svg>
+          </button>
+          <button type="button" class="wcs-icon-btn hi-act danger" title="删除" @click="onDelete(e, $event)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 5h8M6.5 5V4h3v1M5.5 5v7h5V5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </span>
+      </div>
     </div>
     <button v-if="hasMore" type="button" class="wcs-btn sm history-more" :disabled="loading" @click="loadMore">
       {{ loading ? '加载中…' : '加载更多' }}
@@ -169,17 +207,29 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
 .history-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
-  padding: 6px 10px;
+  padding: 2px 4px 2px 2px;
   border-radius: var(--wcs-specific-radius-control);
-  text-align: left;
 }
 .history-item:hover {
   background: var(--wcs-specific-row-hover);
 }
 .history-item.active {
   background: var(--wcs-alias-chip);
+}
+.hi-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
 }
 .hi-title {
   flex: 1;
@@ -193,6 +243,18 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
   font-size: var(--wcs-text-11);
   color: var(--wcs-alias-fg-faint);
   flex: none;
+}
+.hi-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  opacity: 0.55;
+}
+.history-item:hover .hi-actions {
+  opacity: 1;
+}
+.hi-act.danger {
+  color: var(--wcs-alias-err);
 }
 .history-more {
   margin: 6px 10px;
