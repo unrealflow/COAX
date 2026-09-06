@@ -66,6 +66,21 @@ export function connectSse(opts: SseClientOptions): SseClient {
     }, delayForRetry());
   }
 
+  // FE-27：页面重新可见 / 网络恢复时立即重连（笔记本唤醒不必等 EventSource 自行超时）。
+  function onWake(): void {
+    if (closed || es) return;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    void cycle();
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'visible') onWake();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('online', onWake);
+
   function handleRawEvent(ev: MessageEvent): void {
     let data: unknown = null;
     try {
@@ -103,6 +118,9 @@ export function connectSse(opts: SseClientOptions): SseClient {
       };
       // EventSource 对任意命名 event 都派发 message 兜底；显式监听具名事件。
       // 用 addEventListener('*') 不可行——逐个注册 §8.3 帧名。
+      // 注意：EventSource 的 onmessage 兜底只对【无 event: 字段】的帧触发，
+      // 服务端具名帧（plan/*、notification/*、config/*）必须逐一在此注册，
+      // 清单与 store.applyFrame 的 case 同源维护，漂移即静默失联。
       const EVENTS = [
         'hello',
         'workspace/changed',
@@ -119,6 +137,11 @@ export function connectSse(opts: SseClientOptions): SseClient {
         'confirm/resolved',
         'elicitation/requested',
         'elicitation/resolved',
+        'plan/requested',
+        'plan/resolved',
+        'notification/available',
+        'notification/consumed',
+        'config/changed',
         'workflow/changed',
         'workflow/script',
         'workflow/state',
@@ -184,6 +207,8 @@ export function connectSse(opts: SseClientOptions): SseClient {
     close(): void {
       closed = true;
       generation += 1;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onWake);
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
         retryTimer = null;

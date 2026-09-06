@@ -317,6 +317,22 @@
   font-size: var(--wcs-text-11);
   color: var(--wcs-alias-fg-muted);
 }
+/* 斜杠命令面板：命令名 accent 等宽 + 描述右置 */
+.slash-name {
+  flex: none;
+  font-family: var(--wcs-font-mono, inherit);
+  font-size: var(--wcs-text-12);
+  font-weight: 500;
+  color: var(--wcs-alias-accent);
+}
+.slash-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
 .lightbox {
   position: fixed;
   inset: 0;

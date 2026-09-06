@@ -71,6 +71,7 @@ function onTabContext(s: { localId: string }, ev: MouseEvent): void {
 }
 const renamingLocalId = ref<string | null>(null);
 const renameDraft = ref('');
+const renameEl = ref<HTMLInputElement | null>(null);
 function onTabClick(s: { localId: string }): void {
   if (renamingLocalId.value === s.localId) return;
   focusSession(s.localId);
@@ -81,9 +82,9 @@ function beginInlineRename(s: { localId: string; title?: string }, ev?: Event): 
   renamingLocalId.value = s.localId;
   renameDraft.value = s.title || s.localId || '';
   void nextTick(() => {
-    const el = document.querySelector('.tab-rename-input') as HTMLInputElement | null;
-    el?.focus();
-    el?.select();
+    // FE-19：模板 ref 定位（querySelector 在多实例下会命中错误节点）
+    renameEl.value?.focus();
+    renameEl.value?.select();
   });
 }
 function commitInlineRename(): void {
@@ -211,7 +212,7 @@ function onDelete(): void {
     </div>
     <div v-if="sessions.length" class="ch-row2">
       <button v-for="s in sessions" :key="s.localId" type="button" class="session-tab" :class="{ active: s.localId === worker.activeLocalId, renaming: renamingLocalId === s.localId }" :title="`${s.title || s.localId}`" @click="onTabClick(s)" @contextmenu="onTabContext(s, $event)">
-        <input v-if="renamingLocalId === s.localId" v-model="renameDraft" type="text" class="tab-rename-input" @click.stop @keydown="onRenameKey" @blur="commitInlineRename" />
+        <input v-if="renamingLocalId === s.localId" v-model="renameDraft" ref="renameEl" type="text" class="tab-rename-input" @click.stop @keydown="onRenameKey" @blur="commitInlineRename" />
         <span v-else class="tab-label" @dblclick.stop="beginInlineRename(s, $event)">{{ tabTitle(s) }}</span>
         <span v-if="s.busy && renamingLocalId !== s.localId" class="wcs-dot running tab-busy"></span>
         <span v-if="s.pendingPermission" class="tab-perm" title="待授权"></span>

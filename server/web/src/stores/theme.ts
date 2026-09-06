@@ -14,6 +14,7 @@
 // 不再依赖 VS Code 主题颜色（--vscode-* 全部不出现）。
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { ref } from 'vue';
 import { rpc } from '../api/rpc';
 
 const THEME_KEY = 'wcs_theme';
@@ -155,11 +156,15 @@ export interface ThemePackColors {
   line?: string;
 }
 
-let current: ThemeName = 'dark';
+/** FE-10：current 主题改为 ref —— 组件模板里的 getTheme() 随深浅色切换即时重渲染。 */
+const currentRef = ref<ThemeName>('dark');
 let currentPack: string | null = null;
 let themePrefs: ThemeVisualPrefs = { ...DEFAULT_THEME_VISUAL_PREFS };
-/** 基础色板快照（无 pack 覆盖时采集；applyPackDom 按 imageWeight 插值用）。 */
+/** 基座色板快照（无 pack 覆盖时采集；applyPackDom 按 imageWeight 插值用）。 */
 let baseStatic: Record<string, string> = {};
+// 热同步去重：上次应用的视觉参数 / 上次跟随的包名（undefined = 尚未初始化）
+let lastAppliedPrefsKey = '';
+let lastFollowedPackId: string | null | undefined;
 
 // ── 基础主题（dark / light）───────────────────────────────────────────────
 
@@ -183,7 +188,7 @@ export function initTheme(): ThemeName {
 }
 
 export function applyTheme(theme: ThemeName): void {
-  current = theme;
+  currentRef.value = theme;
   document.documentElement.dataset.theme = theme;
   try {
     localStorage.setItem(THEME_KEY, theme);
@@ -213,11 +218,11 @@ function snapshotBaseStatic(): void {
 }
 
 export function getTheme(): ThemeName {
-  return current;
+  return currentRef.value;
 }
 
 export function toggleTheme(): ThemeName {
-  const next: ThemeName = current === 'dark' ? 'light' : 'dark';
+  const next: ThemeName = currentRef.value === 'dark' ? 'light' : 'dark';
   applyTheme(next);
   return next;
 }
@@ -289,26 +294,70 @@ export function getThemePrefs(): ThemeVisualPrefs {
 }
 
 /**
- * 启动钩子：
- * 1) 拉 agents.json theme 块 → 注入 --chatacp-*（视觉权重与 ChatACP 共用同一份配置）；
- * 2) 包选择：面板自选（localStorage）优先；从未选过时按 ChatACP workers 面板语义
- *    跟随 agents.json 的 workersUiTheme ?? uiTheme（包 id 须在 theme-packs 中存在）。
+ * 同步 agents.json theme 块（与 ChatACP 共用同一份配置，ChatACP 侧修改后经
+ * config/changed SSE 触发本函数热同步）：
+ * 1) 视觉参数（imageWeight/chromeOpacity/chromeBlur）有变化 → 重注入 --chatacp-*，
+ *    且 pack 激活时按新权重重新插值；
+ * 2) 包名跟随：仅当用户从未自选（localStorage 无 PACK_KEY）时跟随
+ *    agents.json 的 workersUiTheme ?? uiTheme（主题包名称是 COAX 本地选择，不回写）。
+ * 失败静默保持现状。
+ */
+export async function syncThemeFromAgentsJson(): Promise<void> {
+  try {
+    const theme = await loadThemePrefs();
+    const prefs = normalizeThemeVisualPrefs(theme);
+    const prefsKey = JSON.stringify(prefs);
+    if (prefsKey !== lastAppliedPrefsKey) {
+      lastAppliedPrefsKey = prefsKey;
+      applyThemePrefsDom(prefs);
+      if (currentPack) await applyThemePack(currentPack);
+    }
+    // 自选包优先。localStorage 只存包 id —— 页面刷新后 DOM 无 pack 状态，
+    // 必须重新应用（否则刷新后回退基础主题）。
+    const saved = getSavedPackId();
+    if (saved) {
+      if (currentPack !== saved) {
+        const packs = await listThemePacks();
+        if (packs.some((p) => p.id === saved)) await applyThemePack(saved);
+        else clearThemePack(); // 包已不存在 → 清选择
+      }
+      return; // 用户自选包优先，不跟随 agents.json
+    }
+    const defaultId = (theme.workersUiTheme || theme.uiTheme || '').trim();
+    const target = defaultId.length > 0 ? defaultId : null;
+    if (target !== lastFollowedPackId) {
+      lastFollowedPackId = target;
+      if (target) {
+        const packs = await listThemePacks();
+        if (packs.some((p) => p.id === target)) await applyThemePack(target);
+        else lastFollowedPackId = null;
+      } else if (currentPack) {
+        clearThemePack();
+      }
+    }
+  } catch {
+    /* themes.prefs / themes.list 不可用 → 保持现状 */
+  }
+}
+
+let syncTimer: number | null = null;
+/** 防抖版（agents.json 的 lastUsed 等高频写回也会触发 OnChanged，避免抖动）。 */
+export function scheduleThemeSync(delayMs = 300): void {
+  if (syncTimer !== null) window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => {
+    syncTimer = null;
+    void syncThemeFromAgentsJson();
+  }, delayMs);
+}
+
+/**
+ * 启动钩子（等价一次强制 syncThemeFromAgentsJson）。
  * 失败静默降级为基础主题。
  */
 export async function initThemePack(): Promise<void> {
-  try {
-    const theme = await loadThemePrefs();
-    applyThemePrefsDom(normalizeThemeVisualPrefs(theme));
-    const saved = getSavedPackId();
-    const defaultId = (theme.workersUiTheme || theme.uiTheme || '').trim();
-    const target = saved || (defaultId.length > 0 ? defaultId : null);
-    if (!target) return;
-    const packs = await listThemePacks();
-    if (packs.some((p) => p.id === target)) await applyThemePack(target);
-    else if (saved) clearThemePack();
-  } catch {
-    /* themes.prefs / themes.list 不可用 → 基础主题 */
-  }
+  lastAppliedPrefsKey = '';
+  lastFollowedPackId = undefined;
+  await syncThemeFromAgentsJson();
 }
 
 /**

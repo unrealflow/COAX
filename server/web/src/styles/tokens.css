@@ -1,59 +1,61 @@
 /* ─────────────────────────────────────────────────────────────────────────────
-   三层 CSS token（身份：Cindy 壳 + dsh/ChatACP 对话几何）：
-   --wcs-static-*    原始色板常量（near-monochrome，dark / light 两套）
+   三层 CSS token（身份：ChatACP Workers 面板观感 + dsh/ChatACP 对话几何）：
+   --wcs-static-*    原始色板常量（dark = ChatACP panel.css --cp-* 同源；light = Cindy 象牙）
    --wcs-alias-*     语义别名（bg / fg / line / accent …，两套主题共用定义）
    --wcs-specific-*  组件级映射（sidebar / composer / bubble …）
 
    冻结规则（组件禁止新 hex / 禁止白名单外字号字重）：
    - 字号白名单 10/11/12/13/14/15/16/18/20/24（--wcs-text-*）
-   - 字重白名单 400/500/600（700 仅 markdown strong）
+   - 字重白名单 400/500/600（650 仅标题/品牌档；700 仅 markdown strong）
    - 圆角四档 pill 9999 / card 12 / composer 22 / control 8（checkbox 微方 2）
    - 默认阴影：页面内零阴影；菜单/弹窗浮层走 --wcs-alias-shadow-menu/-modal
    - 玻璃（backdrop-filter）/ 壁纸：仅 html[data-pack] 主题包层启用
    ───────────────────────────────────────────────────────────────────────────── */
 
 :root[data-theme='dark'] {
-  /* near-monochrome（Cindy Default Dark）：surface 平铺，色只给状态与发送圆 */
-  --wcs-static-bg-0: #1f1f1e; /* surface：全窗平铺底 */
-  --wcs-static-bg-1: #2c2c2a; /* card：白卡级浮起 */
-  --wcs-static-bg-2: #333330; /* raised */
-  --wcs-static-bg-3: #383836; /* hover */
-  --wcs-static-bg-4: #3e3e3c; /* active */
-  --wcs-static-fg-0: #d4d4d4;
-  --wcs-static-fg-1: #a3a3a3; /* muted */
-  --wcs-static-fg-2: #848484; /* dim */
-  --wcs-static-fg-3: #6c6c6c; /* faint */
-  --wcs-static-placeholder: #525252;
-  --wcs-static-chip: #3c3c3a; /* 选中填充 / user 气泡底 */
-  --wcs-static-line: #313130; /* 1px 发丝（不透明） */
-  --wcs-static-line-strong: #3c3c3a; /* board 描边 */
-  --wcs-static-cta-bg: #ffffff; /* CTA 反色：白底 */
-  --wcs-static-cta-fg: #1f1f1e; /* 黑字 */
-  --wcs-static-accent: #417cdd; /* 唯一品牌蓝：focus / 链接 / 发送圆 */
-  --wcs-static-accent-hover: #5b8ee6;
+  /* ChatACP Workers 面板色板（media/acp-workers/panel.css --cp-* 硬编码兜底同源）：
+     bg #1a1b1e / card #25262b / border #373a40 / fg #e9ecef / primary #228be6 */
+  --wcs-static-bg-0: #1a1b1e; /* surface：全窗平铺底（ChatACP --cp-bg） */
+  --wcs-static-bg-1: #25262b; /* card：白卡级浮起（ChatACP --cp-card） */
+  --wcs-static-bg-2: #2c2e33; /* raised（ChatACP card-hover 88% card + 12% accent） */
+  --wcs-static-bg-3: #31343a; /* hover */
+  --wcs-static-bg-4: #373a40; /* active（ChatACP --cp-border） */
+  --wcs-static-fg-0: #e9ecef;
+  --wcs-static-fg-1: #909296; /* muted（ChatACP --cp-muted） */
+  --wcs-static-fg-2: #74767b; /* dim */
+  --wcs-static-fg-3: #5c5e63; /* faint */
+  --wcs-static-placeholder: #4f5156;
+  --wcs-static-chip: #2f3238; /* 选中填充 */
+  --wcs-static-line: #2b2d31; /* 1px 发丝（不透明） */
+  --wcs-static-line-strong: #373a40; /* board 描边（ChatACP --cp-border） */
+  --wcs-static-cta-bg: #228be6; /* CTA = accent 实心（ChatACP 主按钮语义） */
+  --wcs-static-cta-fg: #ffffff;
+  --wcs-static-accent: #228be6; /* 品牌蓝（ChatACP --cp-primary） */
+  --wcs-static-accent-hover: #4a9df0; /* hover brightness(1.1) 近似 */
   --wcs-static-accent-fg: #ffffff;
-  --wcs-static-ok: #3fb950;
-  --wcs-static-warn: #d29922;
-  --wcs-static-amber: #d29922; /* HUB / 待授权 */
-  --wcs-static-err: #f0554a;
-  --wcs-static-run: #d2922a;
+  --wcs-static-ok: #40c057;
+  --wcs-static-warn: #fab005;
+  --wcs-static-amber: #fab005; /* HUB / 待授权 */
+  --wcs-static-err: #fa5252;
+  --wcs-static-run: #2f81f7; /* running（ChatACP --nx-running） */
   --wcs-static-think: #ea6b17; /* streaming Think 标签（Cindy --warning-accent） */
+  --wcs-static-link: #3794ff; /* 思考/链接（ChatACP --vscode-textLink-foreground） */
   --wcs-static-primary-inject: #a371f7;
   --wcs-static-system: #8b949e;
-  --wcs-static-attention: #3fb950;
+  --wcs-static-attention: #40c057;
   --wcs-static-shadow: rgba(0, 0, 0, 0.5);
-  /* 浮层阴影（仅菜单/弹窗/Popover，页面内禁止） */
-  --wcs-static-shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
-  --wcs-static-shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.5);
-  --wcs-static-glass: #24242399;
-  --wcs-static-code-bg: #191918;
-  --wcs-static-selection: rgba(65, 124, 221, 0.32);
-  --wcs-static-diff-add: rgba(46, 160, 67, 0.16);
-  --wcs-static-diff-del: rgba(248, 81, 73, 0.16);
+  /* 浮层阴影（ChatACP --shadow-pop 同源；仅菜单/弹窗/Popover，页面内禁止） */
+  --wcs-static-shadow-menu: 0 4px 12px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --wcs-static-shadow-modal: 0 4px 12px rgba(0, 0, 0, 0.18), 0 16px 40px rgba(0, 0, 0, 0.24);
+  --wcs-static-glass: #16171a99;
+  --wcs-static-code-bg: #1e1f23;
+  --wcs-static-selection: rgba(34, 139, 230, 0.3);
+  --wcs-static-diff-add: rgba(64, 192, 87, 0.16);
+  --wcs-static-diff-del: rgba(250, 82, 82, 0.16);
 }
 
 :root[data-theme='light'] {
-  /* 象牙 surface（Cindy Default Light #f8f8f6） */
+  /* 象牙 surface（Cindy Default Light #f8f8f6）；accent 对齐 ChatACP 亮色可读档 */
   --wcs-static-bg-0: #f8f8f6;
   --wcs-static-bg-1: #ffffff;
   --wcs-static-bg-2: #f0f0ee;
@@ -67,26 +69,27 @@
   --wcs-static-chip: #e5e5e5;
   --wcs-static-line: #e7e7e4;
   --wcs-static-line-strong: #d7d7d4;
-  --wcs-static-cta-bg: #000000; /* CTA 反色：黑底 */
-  --wcs-static-cta-fg: #ffffff; /* 白字 */
-  --wcs-static-accent: #417cdd;
-  --wcs-static-accent-hover: #3868c8;
+  --wcs-static-cta-bg: #1971c2; /* CTA = accent 实心（亮色可读档） */
+  --wcs-static-cta-fg: #ffffff;
+  --wcs-static-accent: #1971c2;
+  --wcs-static-accent-hover: #1c7ed6;
   --wcs-static-accent-fg: #ffffff;
   --wcs-static-ok: #1a7f37;
   --wcs-static-warn: #9a6700;
   --wcs-static-amber: #b07c09;
   --wcs-static-err: #cf222e;
-  --wcs-static-run: #9a6700;
+  --wcs-static-run: #1971c2;
   --wcs-static-think: #ea6b17;
+  --wcs-static-link: #006ab1; /* 思考/链接（VS Code light textLink） */
   --wcs-static-primary-inject: #8250df;
   --wcs-static-system: #6e7781;
   --wcs-static-attention: #1a7f37;
   --wcs-static-shadow: rgba(31, 35, 40, 0.14);
   --wcs-static-shadow-menu: 0 4px 16px rgba(31, 35, 40, 0.12), 0 1px 3px rgba(31, 35, 40, 0.1);
-  --wcs-static-shadow-modal: 0 16px 40px rgba(31, 35, 40, 0.2);
+  --wcs-static-shadow-modal: 0 4px 12px rgba(31, 35, 40, 0.12), 0 16px 40px rgba(31, 35, 40, 0.2);
   --wcs-static-glass: #ffffffee;
   --wcs-static-code-bg: #f0f0ee;
-  --wcs-static-selection: rgba(65, 124, 221, 0.22);
+  --wcs-static-selection: rgba(25, 113, 194, 0.22);
   --wcs-static-diff-add: rgba(46, 160, 67, 0.14);
   --wcs-static-diff-del: rgba(248, 81, 73, 0.12);
 }
@@ -117,6 +120,7 @@
   --wcs-alias-err: var(--wcs-static-err);
   --wcs-alias-run: var(--wcs-static-run);
   --wcs-alias-think: var(--wcs-static-think);
+  --wcs-alias-link: var(--wcs-static-link);
   --wcs-alias-primary-inject: var(--wcs-static-primary-inject);
   --wcs-alias-system: var(--wcs-static-system);
   --wcs-alias-attention: var(--wcs-static-attention);
@@ -141,17 +145,21 @@
   --wcs-text-20: 20px;
   --wcs-text-24: 24px;
 
-  /* ── 几何 / 深度 / 焦点 / motion ── */
+  /* 等宽栈（ChatACP messages.css :root --font-mono 同源） */
+  --wcs-font-mono: ui-monospace, "Cascadia Code", SFMono-Regular, Consolas, Menlo, monospace;
+
+  /* ── 几何 / 深度 / 焦点 / motion（对齐 ChatACP next.css / chat.css 词汇）── */
   --wcs-alias-radius-pill: 9999px;      /* 一切按钮 / tab / 单行输入 / 徽章 / chip */
   --wcs-alias-radius-card: 12px;        /* 侧栏卡片 / 代码块 / 弹窗 / 树行高亮外框 */
-  --wcs-alias-radius-composer: 22px;    /* 仅 composer 壳 / New Hub 输入卡（dsh InputBar.card / ChatACP --radius-card） */
+  --wcs-alias-radius-composer: 22px;    /* 仅 composer 壳 / New Hub 输入卡（ChatACP --radius-card） */
   --wcs-alias-radius-control: 8px;      /* textarea / 下拉行高亮 / 内嵌代码格 */
   --wcs-alias-radius-chk: 2px;          /* checkbox 微方（≤8 状态格） */
-  --wcs-alias-focus-ring: #417cdd;      /* Cindy §15.13 焦点环双模式同值 */
-  --wcs-alias-focus-ring-soft: rgba(65, 124, 221, 0.5);
-  --wcs-alias-motion-fast: 150ms;
-  --wcs-alias-motion-base: 200ms;
-  --wcs-alias-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --wcs-alias-focus-ring: var(--wcs-static-accent); /* ChatACP focusBorder 语义 */
+  --wcs-alias-focus-ring-soft: color-mix(in srgb, var(--wcs-static-accent) 45%, transparent);
+  --wcs-alias-motion-fast: 120ms;       /* ChatACP --dur-fast */
+  --wcs-alias-motion-base: 180ms;       /* ChatACP --dur-base */
+  --wcs-alias-ease: cubic-bezier(0.2, 0.8, 0.2, 1); /* ChatACP 状态切换曲线 */
+  --wcs-alias-ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* ChatACP 入场减速曲线 */
   --wcs-alias-ease-move: cubic-bezier(0.4, 0, 0.2, 1);
   --wcs-alias-glass-blur: 0px;          /* 玻璃仅 pack：默认 0（组件默认路径不引用） */
   --wcs-alias-glass-saturate: 1;
@@ -164,8 +172,9 @@
   --wcs-specific-composer-input-bg: transparent;
   --wcs-specific-row-hover: var(--wcs-alias-hover);
   --wcs-specific-row-active: var(--wcs-alias-active);
-  --wcs-specific-row-selected: var(--wcs-alias-chip);  /* Cindy 选中 = chip 填充 */
-  --wcs-specific-bubble-user-bg: var(--wcs-alias-chip);
+  --wcs-specific-row-selected: var(--wcs-alias-chip);  /* ChatACP 选中 = accent tint 填充 */
+  --wcs-specific-bubble-user-bg: color-mix(in srgb, var(--wcs-alias-accent) 26%, transparent); /* ChatACP user 气泡 = accent 28% */
+  --wcs-specific-bubble-user-line: color-mix(in srgb, var(--wcs-alias-accent) 45%, transparent);
   --wcs-specific-bubble-assistant-bg: transparent;
   --wcs-specific-tool-bg: var(--wcs-alias-panel);
   --wcs-specific-btn-bg: transparent;

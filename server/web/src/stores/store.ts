@@ -16,7 +16,7 @@ import {
 } from '../api/sse';
 import { rpc, rpcOk, isRpcError } from '../api/rpc';
 import { clearToken, resolveToken } from '../api/token';
-import { initThemePack } from './theme';
+import { initThemePack, scheduleThemeSync } from './theme';
 import type {
   AgentNameEntry,
   AttachImage,
@@ -65,6 +65,8 @@ export interface ToastItem {
 }
 
 export interface LogItem {
+  /** FE-15：自增 id（shift 滚动淘汰时保证 v-for key 稳定）。 */
+  id: number;
   at: number;
   level: string;
   message: string;
@@ -158,6 +160,8 @@ interface StoreShape {
 
   tail: StreamTail;
   logs: LogItem[];
+  /** FE-09：已 pin 的 workerId（reactive；localStorage 为持久化镜像）。 */
+  pinnedWorkers: string[];
   lastError: string;
   toasts: ToastItem[];
   modal: UiModal;
@@ -173,8 +177,8 @@ interface StoreShape {
   ui: {
     sidebarCollapsed: boolean;
     sidebarWidth: number;
-    /** 主区视图：chat（worker/workflow）| new-hub（新建 Hub 页面）。 */
-    mainView: 'chat' | 'new-hub';
+    /** 主区视图：chat（worker/workflow）| new-hub（新建 Hub 页面）| logs（运行轨迹大页）。 */
+    mainView: 'chat' | 'new-hub' | 'logs';
     /** T10：当前观察的 subagent spectator id（只读视图；null = 未观察）。 */
     spectatorId: string | null;
     /** B9：命令面板开关（App.vue 渲染，Composer `/` 斜杠亦触发）。 */
@@ -239,6 +243,8 @@ export const store = reactive<StoreShape>({
 
   tail: { workerId: null, revision: 0, records: {}, order: [] },
   logs: [],
+  /** FE-09：pin 集合（localStorage 镜像持久化，变更即时驱动排序/图标）。 */
+  pinnedWorkers: loadPinnedFromStorage(),
   lastError: '',
   toasts: [],
   modal: null,
@@ -300,7 +306,13 @@ export function toast(
 ): void {
   const item: ToastItem = { id: toastSeq++, kind, text, action, remainMs: TOAST_MS };
   store.toasts.push(item);
-  if (store.toasts.length > 4) store.toasts.shift();
+  if (store.toasts.length > 4) {
+    // FE-26：挤掉最旧的非 error（error 要留给人看）；被挤掉的 toast 计时器同步清掉
+    const evictIdx = store.toasts.findIndex((t) => t.kind !== 'error');
+    const idx = evictIdx >= 0 ? evictIdx : 0;
+    const evicted = store.toasts.splice(idx, 1)[0];
+    if (evicted?.timer !== undefined) window.clearTimeout(evicted.timer);
+  }
   armToast(item);
 }
 
@@ -327,10 +339,14 @@ export function resumeToast(id: number): void {
   if (item && item.timer === undefined) armToast(item);
 }
 
-/** C3：手动关闭 toast（自动消失定时器到点后 splice 是幂等的）。 */
+/** C3：手动关闭 toast（移除时同步清掉计时器）。 */
 export function dismissToast(id: number): void {
   const idx = store.toasts.findIndex((t) => t.id === id);
-  if (idx >= 0) store.toasts.splice(idx, 1);
+  if (idx >= 0) {
+    const item = store.toasts[idx];
+    if (item.timer !== undefined) window.clearTimeout(item.timer);
+    store.toasts.splice(idx, 1);
+  }
 }
 
 export function toastError(
@@ -343,9 +359,12 @@ export function toastError(
   toast(text, 'error', action);
 }
 
+let logSeq = 1;
+/** 运行轨迹页缓冲上限（dsh 轨迹页语义：整页视图承载更长回溯）。 */
+const LOG_MAX = 2000;
 export function pushLog(level: string, message: string): void {
-  store.logs.push({ at: Date.now(), level, message });
-  while (store.logs.length > 200) store.logs.shift();
+  store.logs.push({ id: logSeq++, at: Date.now(), level, message });
+  while (store.logs.length > LOG_MAX) store.logs.shift();
   if (level === 'error') {
     store.lastError = message;
     toast(message, 'error');
@@ -437,8 +456,7 @@ export function projectGroups(): ProjectGroup[] {
 // ── B5：侧栏 pin / 搜索 / 排序 ────────────────────────────────────────────
 const PIN_KEY = 'wcs_pinned_workers';
 
-/** 已 pin 的 workerId 列表（localStorage 持久化，对齐 cindy Pinned 段）。 */
-export function pinnedWorkerIds(): string[] {
+function loadPinnedFromStorage(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
@@ -447,13 +465,20 @@ export function pinnedWorkerIds(): string[] {
   }
 }
 
+/** FE-09：pin 集合进 reactive store（此前只写 localStorage，图标/排序不即时刷新）。 */
+export function pinnedWorkerIds(): string[] {
+  return store.pinnedWorkers;
+}
+
 export function isWorkerPinned(workerId: string): boolean {
-  return pinnedWorkerIds().includes(workerId);
+  return store.pinnedWorkers.includes(workerId);
 }
 
 export function toggleWorkerPin(workerId: string): void {
-  const ids = pinnedWorkerIds();
-  const next = ids.includes(workerId) ? ids.filter((x) => x !== workerId) : [...ids, workerId];
+  const next = store.pinnedWorkers.includes(workerId)
+    ? store.pinnedWorkers.filter((x) => x !== workerId)
+    : [...store.pinnedWorkers, workerId];
+  store.pinnedWorkers = next;
   try { localStorage.setItem(PIN_KEY, JSON.stringify(next)); } catch { /* ignore */ }
 }
 
@@ -467,7 +492,7 @@ export function workerMatchesQuery(w: WorkerUiEntry, q: string): boolean {
 
 /** B5 排序：pin 优先，其次最近活跃降序（lastActiveAt 由 ToListItem 下发）。 */
 export function sortWorkersForSidebar(list: WorkerUiEntry[]): WorkerUiEntry[] {
-  const pinned = new Set(pinnedWorkerIds());
+  const pinned = new Set(store.pinnedWorkers);
   return [...list].sort((a, b) => {
     const ap = pinned.has(a.workerId) ? 1 : 0;
     const bp = pinned.has(b.workerId) ? 1 : 0;
@@ -533,7 +558,8 @@ function noteBusyTransition(w: { workerId: string; busy?: boolean }): void {
 // ── A1：busy 排队 ────────────────────────────────────────────────────
 
 let queueSeq = 1;
-let flushTimer: number | null = null;
+/** FE-07：per-worker flush 计时（全局单 timer 会吞掉 300ms 内第二个 idle 的 flush）。 */
+const flushTimers = new Map<string, number>();
 
 /** 入队（busy 时 Composer 不丢消息；images 为 B3 附件图片）。 */
 export function enqueuePendingText(workerId: string, text: string, images?: AttachImage[]): void {
@@ -550,13 +576,15 @@ export function cancelPendingText(workerId: string, id: number): void {
   store.pendingQueue = { ...store.pendingQueue, [workerId]: list };
 }
 
-/** busy→idle 后 300ms 防风暴 flush（连续转换只触发一次）。 */
+/** busy→idle 后 300ms 防风暴 flush（连续转换只触发一次；per-worker 计时）。 */
 function scheduleQueueFlush(workerId: string): void {
-  if (flushTimer !== null) window.clearTimeout(flushTimer);
-  flushTimer = window.setTimeout(() => {
-    flushTimer = null;
+  const prev = flushTimers.get(workerId);
+  if (prev !== undefined) window.clearTimeout(prev);
+  const t = window.setTimeout(() => {
+    flushTimers.delete(workerId);
     void flushPendingQueue(workerId);
   }, 300);
+  flushTimers.set(workerId, t);
 }
 
 /** 依序发送排队消息（失败保留在队列头部，等下次 idle 重试）。 */
@@ -667,6 +695,8 @@ function mergeWorkerChanged(d: { workspaceId?: string; worker?: WorkerUiEntry })
     const entry = w as WorkerUiEntry;
     entry.sessions = entry.sessions || [];
     store.workers.push(entry);
+    // 轨迹投影：worker 创建（idx<0 = 首次出现在本面板）。
+    pushLog('info', `Worker「${entry.label || entry.agentName || entry.workerId}」已就绪`);
     return;
   }
   const prev = store.workers[idx];
@@ -689,6 +719,15 @@ function removeWorker(workerId: string | undefined): void {
   prevBusy.delete(workerId);
   delete store.attention[workerId];
   delete store.metrics[workerId];
+  // FE-08：随 worker 移除清理本地缓存，长会话不无限增长
+  if (store.pinnedWorkers.includes(workerId)) {
+    store.pinnedWorkers = store.pinnedWorkers.filter((x) => x !== workerId);
+    try { localStorage.setItem(PIN_KEY, JSON.stringify(store.pinnedWorkers)); } catch { /* ignore */ }
+  }
+  const q = { ...store.pendingQueue };
+  delete q[workerId];
+  store.pendingQueue = q;
+  delete store.lastTurnElapsedMs[workerId];
   store.workers = store.workers.filter((w) => w.workerId !== workerId);
   if (store.selectedWorkerId === workerId) {
     selectWorker(store.workers[0]?.workerId ?? null);
@@ -762,9 +801,18 @@ function applyWorkerStatus(d: {
   if (!d?.workerId) return;
   const entry = findWorker(d.workerId);
   if (!entry) return;
+  const prevStatus = entry.status;
   if (d.status) entry.status = d.status;
   if (d.busy !== undefined) entry.busy = d.busy;
   noteBusyTransition(entry);
+  // 轨迹投影：worker 状态迁移（仅真实变化，防帧重复刷屏）。
+  if (d.status && d.status !== prevStatus) {
+    const name = entry.label || entry.agentName || d.workerId;
+    const zh: Record<string, string> = {
+      starting: '启动中', idle: '空闲', running: '运行中', error: '出错', stopped: '已停止',
+    };
+    pushLog(d.status === 'error' ? 'error' : 'info', `Worker「${name}」→ ${zh[d.status] ?? d.status}`);
+  }
   if (d.localId) {
     const s = (entry.sessions || []).find((x) => x.localId === d.localId);
     if (s) {
@@ -772,6 +820,9 @@ function applyWorkerStatus(d: {
       if (d.busy !== undefined) s.busy = d.busy;
     }
   }
+  // 空闲即无流：busy→idle 清空该 worker 的 tail 流式覆盖（整表帧缺失/乱序时
+  // 兜底，否则最后一回合的行永远 streaming——计时器不冻结、复制按钮缺失）。
+  if (d.busy === false && store.tail.workerId === d.workerId) resetTail();
 }
 
 // ── workflow 帧 ───────────────────────────────────────────────────────
@@ -935,6 +986,7 @@ function applyFrame(frame: SseFrame): void {
       mergeWorkerChanged(d as { workspaceId?: string; worker?: WorkerUiEntry });
       break;
     case 'worker/removed':
+      pushLog('warn', `Worker「${findWorker(d?.workerId as string)?.label || d?.workerId}」已停止并移除`);
       removeWorker(d?.workerId as string | undefined);
       break;
     case 'worker/focus':
@@ -981,6 +1033,11 @@ function applyFrame(frame: SseFrame): void {
       break;
     case 'notification/consumed':
       onNotificationConsumed(d as { workspaceId?: string; seq?: number });
+      break;
+    case 'config/changed':
+      // 与 ChatACP 共享的 agents.json 被外部（ChatACP 侧）修改 → 热同步
+      // theme 视觉参数与包名跟随（theme 块为共享配置；包名选择仍 COAX 本地）
+      scheduleThemeSync();
       break;
     case 'workflow/changed':
       mergeWorkflows(d as { workspaceId?: string; workflows?: WorkflowListItem[] });
@@ -1219,6 +1276,10 @@ export function boot(): void {
     getState: refreshState,
     onFrame: applyFrame,
     onStatus: (s) => {
+      if (store.connection !== s) {
+        // 轨迹投影：连接状态迁移（dsh 轨迹页语义：连接事件可回溯）。
+        pushLog('info', `连接 → ${s === 'connected' ? '已连接' : s === 'reconnecting' ? '重连中' : '连接中'}`);
+      }
       store.connection = s;
     },
     onReady: () => {
@@ -1293,8 +1354,7 @@ export async function sendText(text: string, images?: AttachImage[]): Promise<vo
     });
   } catch (e) {
     // WORKER_BUSY（竞态：进入时 idle，服务端已被占）→ 入队重试。
-    const msg = (e as { message?: string })?.message ?? '';
-    if (msg.includes('WORKER_BUSY')) {
+    if (isRpcError(e, 'WORKER_BUSY')) {
       enqueuePendingText(w.workerId, body, images);
       return;
     }
@@ -1738,11 +1798,11 @@ export async function validateWorkflow(deep: boolean): Promise<void> {
   }
 }
 
-export async function runWorkflow(input: string): Promise<void> {
+export async function runWorkflow(input: string, notifyPrimary = false): Promise<void> {
   const wfId = store.selectedWorkflowId;
   if (!wfId) return;
   try {
-    await rpc('workflow.run', { workflowId: wfId, input, wait: false });
+    await rpc('workflow.run', { workflowId: wfId, input, wait: false, notifyPrimary });
   } catch (e) {
     toastError(e, '运行失败');
   }
@@ -1869,9 +1929,22 @@ export function toggleCommandPalette(open?: boolean): void {
   store.ui.cmdkOpen = open ?? !store.ui.cmdkOpen;
 }
 
-/** B9：日志面板开关（footer LogsPanel 弹出；命令面板「打开日志」命令）。 */
+/**
+ * 运行轨迹页开关（Round-7：日志从 footer 小弹层升级为独立大页；命令面板
+ * 「打开日志面板」/侧栏按钮/`Esc` 关闭同走这里）。打开 = mainView 切到 logs。
+ */
 export function toggleLogs(open?: boolean): void {
   store.ui.logsOpen = open ?? !store.ui.logsOpen;
+  if (store.ui.logsOpen) {
+    store.ui.mainView = 'logs';
+  } else if (store.ui.mainView === 'logs') {
+    store.ui.mainView = 'chat';
+  }
+}
+
+/** 运行轨迹页清空（仅本地缓冲，不影响 server 侧日志）。 */
+export function clearLogs(): void {
+  store.logs = [];
 }
 
 /** D14：预填充 composer（建议提示词点击；seq 递增保证同文本也能再次触发）。 */

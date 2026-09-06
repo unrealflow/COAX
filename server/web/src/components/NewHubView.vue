@@ -44,6 +44,13 @@ const wsOptions = computed<WcsOption[]>(() =>
 
 const hubWorker = computed(() => store.workers.find((w) => w.workerId === hubWorkerId.value) ?? null);
 
+/** 问候名：当前（或第一个）工作区名，无工作区回落品牌名。 */
+function wsName(): string {
+  const id = state.workspaceId || store.workspaces[0]?.workspaceId || '';
+  const ws = store.workspaces.find((w) => w.workspaceId === id);
+  return ws?.name || ws?.workspacePath?.split(/[\\/]/).filter(Boolean).pop() || 'COAX';
+}
+
 /** 模型选项：来自已拉起 hub 的 availableModels（spawn 完成后 SSE 同步）。 */
 const modelOptions = computed<WcsOption[]>(() =>
   (hubWorker.value?.availableModels ?? []).map((m) => ({
@@ -239,7 +246,7 @@ function onKeydown(e: KeyboardEvent): void {
       <div class="nh-lockup">
         <CoaxMark :size="36" tile class="nh-avatar" />
       </div>
-      <h1 class="nh-title">Hi COAX.</h1>
+      <h1 class="nh-title">Hi {{ wsName() }}<i class="nh-dot"></i></h1>
 
       <div class="nh-composer" :class="{ ready: !!state.workspaceId, disabled: composerDisabled }" data-ds-part="composer">
         <div class="nh-pills">
@@ -362,6 +369,15 @@ function onKeydown(e: KeyboardEvent): void {
   font-size: var(--wcs-text-20);
   font-weight: 500;
   letter-spacing: -0.01em;
+}
+.nh-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: #d29922;
+  vertical-align: baseline;
 }
 .nh-composer {
   width: 100%;

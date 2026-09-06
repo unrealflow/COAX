@@ -196,7 +196,10 @@ export function enhanceCodeBlocks(container: HTMLElement, streaming = false): vo
 // ── B4：mermaid / mathjax 懒加载 ─────────────────────────────────────
 
 function containsMath(text: string): boolean {
-  return /\$\$|\\\(|\\\[|\$(?:[^$\n]{1,200})\$/.test(text);
+  // FE-14：收紧误报——裸 `$…$` 要求定界符内侧非空白且不含换行（"价格 $5 与 $10"
+  // 不再触发 MathJax 动态加载）；$$…$$ / \(…\) / \[…\] 保持宽松。
+  if (/\\\[|\\\(|\$\$/.test(text)) return true;
+  return /(^|[^\w$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![\w$])/.test(text);
 }
 
 /** 懒加载 mermaid 并渲染容器内未处理的 .mermaid 节点（失败静默保留源码）。 */

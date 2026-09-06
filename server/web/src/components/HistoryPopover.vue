@@ -77,6 +77,24 @@ function onDocMousedown(ev: MouseEvent): void {
   if (root.value && !root.value.contains(ev.target as Node)) emit('close');
 }
 
+/** ↑↓ 键盘导航（ChatACP historyKeyNav 对齐）：输入框 ↓ 进列表，行 ↑ 回输入框。 */
+function onKeyNav(ev: KeyboardEvent): void {
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+  const rows = Array.from(root.value?.querySelectorAll<HTMLButtonElement>('.history-item') ?? []);
+  if (!rows.length) return;
+  const idx = rows.indexOf(document.activeElement as HTMLButtonElement);
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    rows[Math.min(rows.length - 1, Math.max(idx, -1) + 1)]?.focus();
+  } else if (idx === 0) {
+    ev.preventDefault();
+    root.value?.querySelector<HTMLInputElement>('.history-search')?.focus();
+  } else if (idx > 0) {
+    ev.preventDefault();
+    rows[idx - 1]?.focus();
+  }
+}
+
 onMounted(() => {
   document.addEventListener('mousedown', onDocMousedown);
   void load();
@@ -85,7 +103,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
 </script>
 
 <template>
-  <div ref="root" class="history-pop">
+  <div ref="root" class="history-pop" @keydown="onKeyNav">
     <div class="history-head">
       <strong>会话历史</strong>
       <input v-model="query" type="search" placeholder="搜索标题…" class="history-search" />

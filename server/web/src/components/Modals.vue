@@ -2,11 +2,18 @@
 // 弹窗集合（dsh Settings 成熟度：确认 400 / 表单 460 / 主题 560；标题 16/500）：
 // create（duty 三段 pill tab）、新建 workflow、confirm / prompt、dirty-file 确认、
 // elicitation（form schema / url）、主题（平涂预览 + 壁纸缩略）、工作区管理。
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import WcsSelect from './WcsSelect.vue';
 import type { WcsOption } from './WcsSelect.vue';
-import { rpc } from '../api/rpc';
-import type { ElicitationSchemaProperty, ServerConfigInfo, WorkflowStorage, WorkerDutyId } from '../api/types';
+import { isRpcError, rpc } from '../api/rpc';
+import type {
+  DirListEntry,
+  DirListResult,
+  ElicitationSchemaProperty,
+  ServerConfigInfo,
+  WorkflowStorage,
+  WorkerDutyId,
+} from '../api/types';
 import {
   boot,
   closeModal,
@@ -346,15 +353,117 @@ async function pickPack(id: string): Promise<void> {
 
 const wsOpen = computed(() => store.modal?.kind === 'ws-add');
 const wsState = reactive({ path: '', name: '', persistent: true, error: '', busy: false });
+const wsPicker = reactive({
+  open: false,
+  busy: false,
+  path: '',
+  parent: null as string | null,
+  isRoots: false,
+  entries: [] as DirListEntry[],
+  selected: '',
+  error: '',
+});
+const pickerCanConfirm = computed(
+  () => !!(wsPicker.selected || (!wsPicker.isRoots && wsPicker.path)),
+);
 
 watch(wsOpen, (open) => {
-  if (!open) return;
+  if (!open) {
+    wsPicker.open = false;
+    return;
+  }
   wsState.path = '';
   wsState.name = '';
   wsState.persistent = true;
   wsState.error = '';
   wsState.busy = false;
 });
+
+function folderNameFromPath(p: string): string {
+  const t = p.replace(/[\\/]+$/, '');
+  const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
+  return (i >= 0 ? t.slice(i + 1) : t) || t;
+}
+
+async function loadPicker(path?: string): Promise<void> {
+  wsPicker.busy = true;
+  wsPicker.error = '';
+  wsPicker.selected = '';
+  try {
+    const res = await rpc<DirListResult>('fs.list_dir', path ? { path } : {});
+    wsPicker.path = res.path ?? '';
+    wsPicker.parent = res.parent ?? null;
+    wsPicker.isRoots = !!res.isRoots;
+    wsPicker.entries = res.entries ?? [];
+  } catch (e) {
+    if (path && isRpcError(e, 'NOT_FOUND')) {
+      await loadPicker(undefined);
+      return;
+    }
+    wsPicker.error = (e as Error).message || '无法列出目录';
+    wsPicker.entries = [];
+  } finally {
+    wsPicker.busy = false;
+  }
+}
+
+async function browseWs(): Promise<void> {
+  wsPicker.open = true;
+  const start = wsState.path.trim();
+  await loadPicker(start || undefined);
+}
+
+function closePicker(): void {
+  wsPicker.open = false;
+}
+
+function onWsMask(): void {
+  if (wsPicker.open) return;
+  closeModal();
+}
+
+// FE-24：全局 Escape（App 派发）由本组件守卫关闭——ws-picker 打开时先关 picker，
+// 不再把父弹窗一并关掉；其余弹窗走统一 closeModal。
+function onGlobalModalClose(): void {
+  if (!store.modal) return;
+  if (wsPicker.open) {
+    wsPicker.open = false;
+    return;
+  }
+  closeModal();
+}
+window.addEventListener('coax:modal-close', onGlobalModalClose);
+onUnmounted(() => window.removeEventListener('coax:modal-close', onGlobalModalClose));
+
+async function pickerUp(): Promise<void> {
+  if (wsPicker.isRoots || wsPicker.busy) return;
+  if (wsPicker.parent) await loadPicker(wsPicker.parent);
+  else await loadPicker(undefined);
+}
+
+async function pickerEnter(entry: DirListEntry): Promise<void> {
+  if (wsPicker.busy) return;
+  await loadPicker(entry.path);
+}
+
+function pickerSelectRow(entry: DirListEntry): void {
+  wsPicker.selected = entry.path;
+}
+
+function confirmPicker(): void {
+  const p = wsPicker.selected || (!wsPicker.isRoots ? wsPicker.path : '');
+  if (!p) {
+    wsPicker.error = '请选择一个文件夹';
+    return;
+  }
+  const prevName = folderNameFromPath(wsState.path);
+  const nextName = folderNameFromPath(p);
+  wsState.path = p;
+  if (!wsState.name.trim() || wsState.name.trim() === prevName) {
+    if (nextName) wsState.name = nextName;
+  }
+  closePicker();
+}
 
 async function submitWs(): Promise<void> {
   const p = wsState.path.trim();
@@ -678,18 +787,27 @@ async function onReconnect(): Promise<void> {
   </div>
 
   <!-- 工作区管理（460） -->
-  <div v-else-if="wsOpen" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
+  <template v-else-if="wsOpen">
+  <div v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="onWsMask">
     <div class="wcs-modal-card wide">
       <h3>添加 / 管理工作区</h3>
       <label class="wcs-field">
         <span>工作区路径（绝对路径）</span>
-        <input
-          v-model="wsState.path"
-          type="text"
-          placeholder="D:\projects\my-app"
-          autofocus
-          @keydown.enter.prevent="submitWs"
-        />
+        <div class="ws-path-row">
+          <input
+            v-model="wsState.path"
+            type="text"
+            placeholder="D:\projects\my-app"
+            autofocus
+            @keydown.enter.prevent="submitWs"
+          />
+          <button
+            type="button"
+            class="wcs-btn"
+            title="打开文件夹选择窗口"
+            @click="browseWs"
+          >浏览…</button>
+        </div>
       </label>
       <label class="wcs-field">
         <span>显示名（可选）</span>
@@ -724,6 +842,61 @@ async function onReconnect(): Promise<void> {
       </div>
     </div>
   </div>
+  <div
+    v-if="wsPicker.open"
+    v-focus-trap
+    role="dialog"
+    aria-modal="true"
+    aria-label="选择工作区文件夹"
+    class="wcs-modal-mask ws-picker-mask"
+    @mousedown.self="closePicker"
+  >
+    <div class="wcs-modal-card wide ws-picker-card">
+      <h3>选择工作区文件夹</h3>
+      <div class="ws-picker-toolbar">
+        <button
+          type="button"
+          class="wcs-btn sm"
+          title="上一级"
+          :disabled="wsPicker.isRoots || wsPicker.busy"
+          @click="pickerUp"
+        >上一级</button>
+        <div class="ws-picker-cwd" :title="wsPicker.path || '此电脑'">{{ wsPicker.path || '此电脑' }}</div>
+      </div>
+      <div class="ws-picker-list" role="listbox" aria-label="文件夹列表">
+        <div v-if="wsPicker.busy" class="wcs-empty">读取中…</div>
+        <div v-else-if="!wsPicker.entries.length" class="wcs-empty">（空目录）</div>
+        <button
+          v-for="e in wsPicker.entries"
+          :key="e.path"
+          type="button"
+          class="ws-picker-row"
+          :class="{ active: wsPicker.selected === e.path }"
+          role="option"
+          :aria-selected="wsPicker.selected === e.path"
+          @click="pickerSelectRow(e)"
+          @dblclick.prevent="pickerEnter(e)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2 3.5h4.2l1.1 1.3H14v7.7H2V3.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+          </svg>
+          <span class="ws-picker-name">{{ e.name }}</span>
+        </button>
+      </div>
+      <p class="wcs-field-hint">单击选中，双击进入；再点「选择此文件夹」。</p>
+      <p v-if="wsPicker.error" class="wcs-field-danger">{{ wsPicker.error }}</p>
+      <div class="wcs-modal-actions">
+        <button type="button" class="wcs-btn" @click="closePicker">取消</button>
+        <button
+          type="button"
+          class="wcs-btn primary"
+          :disabled="!pickerCanConfirm || wsPicker.busy"
+          @click="confirmPicker"
+        >选择此文件夹</button>
+      </div>
+    </div>
+  </div>
+  </template>
 
   <!-- B15：设置（560：常规 / Server 只读 / 关于） -->
   <div v-else-if="settingsOpen" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
@@ -1126,6 +1299,91 @@ async function onReconnect(): Promise<void> {
 }
 
 /* ── 工作区管理 ── */
+.ws-path-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.wcs-field .ws-path-row input[type='text'] {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.ws-path-row .wcs-btn {
+  height: 32px;
+  flex: none;
+  padding: 0 12px;
+}
+.ws-picker-mask {
+  z-index: 210;
+}
+.ws-picker-card {
+  width: min(520px, calc(100vw - 48px));
+  max-height: min(640px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+}
+.ws-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ws-picker-cwd {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font-size: var(--wcs-text-12);
+  font-family: var(--wcs-font-mono, inherit);
+  color: var(--wcs-alias-fg-muted);
+  background: var(--wcs-specific-input-bg);
+  border: 1px solid var(--wcs-alias-line);
+  border-radius: var(--wcs-specific-radius-btn);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-picker-list {
+  margin-top: 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--wcs-alias-line);
+  border-radius: var(--wcs-specific-radius-control);
+  background: var(--wcs-specific-input-bg);
+}
+.ws-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--wcs-alias-fg);
+  font: inherit;
+  font-size: var(--wcs-text-13);
+  text-align: left;
+  cursor: pointer;
+}
+.ws-picker-row:hover {
+  background: var(--wcs-specific-row-hover);
+}
+.ws-picker-row.active {
+  background: color-mix(in srgb, var(--wcs-alias-accent) 16%, transparent);
+}
+.ws-picker-row svg {
+  flex: none;
+  color: var(--wcs-alias-fg-muted);
+}
+.ws-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-list {
   max-height: 180px;
   overflow-y: auto;

@@ -28,6 +28,7 @@ import {
 } from '../stores/store';
 
 const runInput = ref('');
+const notifyPrimary = ref(false);
 const now = ref(Date.now());
 let elapsedTimer: number | null = null;
 
@@ -328,7 +329,7 @@ function runOrResume(): void {
     return;
   }
   if (isRunning.value) return;
-  void runWorkflow(runInput.value);
+  void runWorkflow(runInput.value, notifyPrimary.value);
 }
 
 // ── 进度 / 事件 ───────────────────────────────────────────────────────
@@ -568,6 +569,10 @@ onMounted(() => document.addEventListener('mousedown', onDocMousedown));
           placeholder="本次运行的任务文本 → args.input（可留空）· Ctrl+Enter 运行"
           @keydown="onRunInputKeydown"
         ></textarea>
+        <label class="wf-notify" title="运行结束后把结果注入 Primary 侧栏（含 report 路径）">
+          <input v-model="notifyPrimary" type="checkbox" />
+          <span>注入 Primary</span>
+        </label>
       </div>
       <div class="wf-progress" :class="{ 'has-run': !!runStatus }">
         <template v-if="runStatus">
@@ -932,6 +937,19 @@ onMounted(() => document.addEventListener('mousedown', onDocMousedown));
   width: 100%;
   font-size: var(--wcs-text-13);
   min-height: 40px;
+}
+.wf-notify {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: var(--wcs-text-12);
+  color: var(--wcs-alias-fg-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.wf-notify:hover {
+  color: var(--wcs-alias-fg);
 }
 .wf-progress {
   display: flex;

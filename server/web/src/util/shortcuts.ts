@@ -8,7 +8,7 @@ export type ShortcutId =
   | 'cmdk'          // 命令面板（Ctrl+K / Ctrl+Shift+O）
   | 'new-hub'       // 新建 Hub（Ctrl+N）
   | 'toggle-sidebar'// 折叠/展开侧栏（Ctrl+\）
-  | 'stop-turn'     // 停止当前回合（Ctrl+Shift+W）
+  | 'stop-turn'     // 停止当前回合（Ctrl+Shift+X）
   | 'send-alt';     // 备选发送（Ctrl+Enter，composer 内）
 
 export interface ShortcutDef {
@@ -22,14 +22,21 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'cmdk', label: '命令面板', mac: '⌘K / ⌘⇧O', win: 'Ctrl+K / Ctrl+Shift+O' },
   { id: 'new-hub', label: '新建 Hub', mac: '⌘N', win: 'Ctrl+N' },
   { id: 'toggle-sidebar', label: '折叠 / 展开侧栏', mac: '⌘\\', win: 'Ctrl+\\' },
-  { id: 'stop-turn', label: '停止当前回合', mac: '⌘⇧W', win: 'Ctrl+Shift+W' },
+  { id: 'stop-turn', label: '停止当前回合', mac: '⌘⇧X', win: 'Ctrl+Shift+X' },
   { id: 'send-alt', label: '发送消息（备选）', mac: '⌘Enter', win: 'Ctrl+Enter' },
 ];
+
+/** FE-28：navigator.platform 已废弃；优先 userAgentData。 */
+function isMacPlatform(): boolean {
+  const uad = (navigator as { userAgentData?: { platform?: string } }).userAgentData;
+  const p = uad?.platform ?? navigator.platform ?? '';
+  return p.toLowerCase().includes('mac');
+}
 
 export function shortcutText(id: ShortcutId): string {
   const def = SHORTCUTS.find((s) => s.id === id);
   if (!def) return '';
-  return navigator.platform.toLowerCase().includes('mac') ? def.mac : def.win;
+  return isMacPlatform() ? def.mac : def.win;
 }
 
 function isMod(e: KeyboardEvent): boolean {
@@ -48,7 +55,8 @@ export function matchShortcut(e: KeyboardEvent, id: ShortcutId): boolean {
     case 'toggle-sidebar':
       return isMod(e) && !e.shiftKey && k === '\\';
     case 'stop-turn':
-      return isMod(e) && e.shiftKey && k === 'w';
+      // FE-28：Ctrl+Shift+W 是浏览器"关闭窗口"保留组合，页面无法拦截 → 改 X
+      return isMod(e) && e.shiftKey && k === 'x';
     case 'send-alt':
       return isMod(e) && !e.shiftKey && e.key === 'Enter';
   }
