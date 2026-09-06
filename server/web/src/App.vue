@@ -6,11 +6,12 @@ import Sidebar from './components/Sidebar.vue';
 import WorkersView from './components/WorkersView.vue';
 import WorkflowView from './components/WorkflowView.vue';
 import NewHubView from './components/NewHubView.vue';
+import LogsView from './components/LogsView.vue';
 import Modals from './components/Modals.vue';
 import Toasts from './components/Toasts.vue';
 import CoaxMark from './components/CoaxMark.vue';
 import CommandPalette from './components/CommandPalette.vue';
-import { boot, cancelActive, disposeConnection, openNewHubView, selectedWorkflow, setSidebarWidth, store, toggleCommandPalette, toggleSidebar, toast } from './stores/store';
+import { boot, cancelActive, disposeConnection, openNewHubView, selectedWorkflow, setSidebarWidth, store, toggleCommandPalette, toggleLogs, toggleSidebar, toast } from './stores/store';
 import { clearToken } from './api/token';
 import { matchShortcut } from './util/shortcuts';
 
@@ -81,7 +82,12 @@ function onKeydown(e: KeyboardEvent): void {
       return;
     }
     if (store.modal) {
-      store.modal = null;
+      // FE-24：由 Modals 守卫关闭（ws-picker 打开时先关 picker）
+      window.dispatchEvent(new Event('coax:modal-close'));
+      return;
+    }
+    if (store.ui.mainView === 'logs') {
+      toggleLogs(false);
       return;
     }
     if (store.ui.spectatorId) store.ui.spectatorId = null;
@@ -96,6 +102,7 @@ watch(
   () => [store.ui.mainView, selectedLabel.value] as const,
   ([view]) => {
     if (view === 'new-hub') document.title = 'COAX · 新建 Hub';
+    else if (view === 'logs') document.title = 'COAX · 运行轨迹';
     else document.title = selectedLabel.value ? `COAX · ${selectedLabel.value}` : 'COAX';
   },
   { immediate: true },
@@ -194,6 +201,7 @@ onBeforeUnmount(() => {
       <div v-if="!store.booted" class="boot-main" aria-hidden="true"><div class="boot-composer"></div></div>
       <template v-else>
         <NewHubView v-if="store.ui.mainView === 'new-hub'" />
+        <LogsView v-else-if="store.ui.mainView === 'logs'" />
         <WorkflowView v-else-if="showWorkflow" />
         <WorkersView v-else />
       </template>

@@ -31,6 +31,8 @@ export interface WorkerMessageDetailSection {
   kind?: string;
   label?: string;
   body?: string;
+  /** 结构化 key-value 字段行（ChatACP ToolDetailField 同形：Input/Terminal 参数等）。 */
+  fields?: Array<{ key: string; value: string; mono?: boolean }>;
 }
 
 /** 回合 transcript 记录。 */
@@ -88,6 +90,12 @@ export interface WorkerModelInfo {
   name?: string;
 }
 
+/** agent 斜杠命令（available_commands_update 捕获）。 */
+export interface AgentCommandInfo {
+  name: string;
+  description?: string;
+}
+
 export interface WorkerListItem {
   workerId: string;
   workspaceId: string;
@@ -107,6 +115,8 @@ export interface WorkerListItem {
   cwd?: string;
   modelId?: string;
   availableModels?: WorkerModelInfo[];
+  /** agent 斜杠命令（session/update available_commands_update 捕获）。 */
+  availableCommands?: AgentCommandInfo[];
   writtenFiles?: WorkerWriteRecord[];
   notifyMode?: WorkerNotifyMode;
   notifyEnabled?: boolean;
@@ -454,4 +464,18 @@ export interface WorkspaceFilesResult {
   workspaceId: string;
   root: string;
   files: string[];
+}
+
+/** fs.list_dir 返回（添加工作区「浏览」目录窗）。 */
+export interface DirListEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface DirListResult {
+  path: string;
+  parent: string | null;
+  isRoots: boolean;
+  entries: DirListEntry[];
 }

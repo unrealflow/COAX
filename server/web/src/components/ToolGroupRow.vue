@@ -2,10 +2,11 @@
 // D2：工具批组行（ChatACP batchConsecutive / cindy 动词聚合语义）——
 // 连续同 toolKind 的 tool 记录（≥2）合并为单行摘要「kind × N」，点击展开
 // 逐条 MessageRow。聚合状态：任一 running → running；否则任一 failed → failed；否则 done。
-import { computed, ref } from 'vue';
+import { computed, ref, type Component } from 'vue';
 import MessageRow from './MessageRow.vue';
 import type { WorkerMessageRecord } from '../api/types';
 import { toolKindClass } from '../util/format';
+import { CircleCheck, ChevronRight, CircleX, Layers, LoaderCircle } from '@lucide/vue';
 
 const props = defineProps<{
   records: WorkerMessageRecord[];
@@ -31,33 +32,46 @@ const aggState = computed<'running' | 'failed' | 'done'>(() => {
   return 'done';
 });
 
+/** 聚合状态图标（ChatACP ToolStatus：running 旋转弧 / failed ✗ / done ✓）。 */
+const aggStatusComp = computed<Component | null>(() => {
+  if (aggState.value === 'running') return LoaderCircle;
+  if (aggState.value === 'failed') return CircleX;
+  return CircleCheck;
+});
+const aggStatusCls = computed(() =>
+  aggState.value === 'running' ? 'run' : aggState.value === 'failed' ? 'err' : 'ok',
+);
+
 const failedCount = computed(() => props.records.filter((r) => stateOf(r) === 'failed').length);
 const kind = computed(() => props.records[0]?.toolKind || 'tool');
-const label = computed(() => props.records[0]?.label || kind.value);
+/** kind 动词聚合（ChatACP batchLabel 对齐）：read/list/search/fetch → 查看 N 个文件，
+ *  execute → 执行 N 条命令，其余 `首条 label × N`。 */
 const summaryText = computed(() => {
   const n = props.records.length;
+  const k = kind.value.toLowerCase();
   const tail = failedCount.value ? ` · ${failedCount.value} 失败` : '';
-  return `${label.value} × ${n}${tail}`;
+  if (/^(read|list|ls|glob|stat|search|grep|fetch|web|webfetch|websearch|query)$/.test(k)) {
+    return `查看 ${n} 个文件${tail}`;
+  }
+  if (/^(exec|execute|bash|sh|shell|terminal|run|command|build|test)$/.test(k)) {
+    return `执行 ${n} 条命令${tail}`;
+  }
+  const label = props.records[0]?.label || kind.value;
+  return `${label} × ${n}${tail}`;
 });
 </script>
 
 <template>
-  <div class="tool-group wcs-kind" :class="kindCls" :data-state="aggState">
-    <button type="button" class="tg-head tool-kind-line" :aria-expanded="expanded" @click="expanded = !expanded">
-      <span class="tg-slot">
-        <span v-if="aggState === 'running'" class="tg-sweep"><span class="tg-sweep-bar"></span></span>
-        <span v-else class="tg-dot" :class="aggState"></span>
+  <div class="tool-group tool-row wcs-kind" :class="[kindCls, { 'is-open': expanded }]" :data-status="aggState">
+    <button type="button" class="tg-head tool-summary" :aria-expanded="expanded" @click="expanded = !expanded">
+      <span class="tool-icon"><Layers :size="13" :stroke-width="1.9" /></span>
+      <span class="tool-label tg-summary">{{ summaryText }}</span>
+      <span class="tool-chevron"><ChevronRight :size="11" :stroke-width="2.2" /></span>
+      <span class="tool-status" :class="aggStatusCls">
+        <component :is="aggStatusComp" v-if="aggStatusComp" :size="13" :stroke-width="2.1" />
       </span>
-      <span class="tg-kind wcs-badge tool-kind-badge">{{ kind }}</span>
-      <span class="tg-summary">{{ summaryText }}</span>
-      <span class="tg-status" :class="aggState">
-        {{ aggState === 'running' ? '运行中' : aggState === 'failed' ? '部分失败' : '完成' }}
-      </span>
-      <svg class="tg-chev" :class="{ up: expanded }" width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
     </button>
-    <div v-if="expanded" class="tg-body">
+    <div v-if="expanded" class="tg-body tool-batch-list">
       <MessageRow
         v-for="(rec, i) in records"
         :key="rec.id"
@@ -69,111 +83,16 @@ const summaryText = computed(() => {
 </template>
 
 <style scoped>
-/* 与单条 tool-row 同族：12px 容器 + 头行同密度；展开体左 rail 缩进 */
+/* ChatACP .tool-row--batch 复刻：卡体/头行样式走全局 .tool-row 族（含 weight 600
+   摘要），此处只留批组特有项；内嵌行去边框规则在 MessageRow.styles.css 全局段。 */
 .tool-group {
   min-width: 0;
 }
-.tg-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  text-align: left;
-  border: 1px solid var(--wcs-alias-line);
-  border-radius: var(--wcs-specific-radius-card);
-  background: var(--wcs-specific-tool-bg);
-  cursor: pointer;
-  min-width: 0;
-  transition: border-color var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.tg-head:hover {
-  border-color: var(--wcs-alias-line-strong);
+.tg-summary {
+  font-weight: 600;
 }
 .tg-head:focus-visible {
   outline: 2px solid var(--wcs-specific-focus-ring);
-  outline-offset: 1px;
-}
-.tg-slot {
-  width: 24px;
-  flex: none;
-  display: flex;
-  align-items: center;
-}
-.tg-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--wcs-alias-fg-faint);
-}
-.tg-dot.done {
-  background: var(--wcs-alias-ok);
-}
-.tg-dot.failed {
-  background: var(--wcs-alias-err);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wcs-alias-err) 25%, transparent);
-}
-.tg-sweep {
-  width: 22px;
-  height: 4px;
-  border-radius: var(--wcs-specific-radius-btn);
-  background: var(--wcs-alias-hover);
-  overflow: hidden;
-  position: relative;
-}
-.tg-sweep-bar {
-  position: absolute;
-  inset: 0;
-  background: var(--wcs-specific-sweep);
-  animation: tg-sweep 1.1s linear infinite;
-}
-@keyframes tg-sweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
-}
-.tg-summary {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--wcs-text-13);
-  color: var(--wcs-alias-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tg-status {
-  flex: none;
-  font-size: var(--wcs-text-11);
-  color: var(--wcs-alias-fg-dim);
-}
-.tg-status.done {
-  color: var(--wcs-alias-ok);
-}
-.tg-status.failed {
-  color: var(--wcs-alias-err);
-}
-.tg-chev {
-  flex: none;
-  color: var(--wcs-alias-fg-faint);
-  transition: transform var(--wcs-alias-motion-fast) var(--wcs-alias-ease-out);
-}
-.tg-chev.up {
-  transform: rotate(180deg);
-}
-/* T1：kind 徽章前景吃语义色 */
-.tool-kind-badge {
-  color: var(--wcs-kind-color, var(--wcs-alias-fg-muted));
-}
-/* 展开体：左 2px rail + 缩进（ChatACP 批组展开语义） */
-.tg-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 4px 0 0 12px;
-  padding-left: 10px;
-  border-left: 2px solid var(--wcs-alias-line);
+  outline-offset: -2px;
 }
 </style>

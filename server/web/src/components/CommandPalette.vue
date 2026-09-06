@@ -97,7 +97,12 @@ const commands = computed<Cmd[]>(() => {
     { id: 'settings', label: '设置', group: '操作', run: () => openModal({ kind: 'settings' }) },
     { id: 'theme-toggle', label: '切换深色 / 浅色主题', group: '操作', run: () => toggleTheme() },
     { id: 'ws-add', label: '添加 / 管理工作区', group: '操作', run: () => openModal({ kind: 'ws-add' }) },
-    { id: 'logs', label: '打开日志面板', group: '操作', run: () => toggleLogs(true) },
+    {
+      id: 'logs',
+      label: store.ui.mainView === 'logs' ? '关闭运行轨迹' : '打开运行轨迹（日志）',
+      group: '操作',
+      run: () => toggleLogs(),
+    },
     { id: 'notifications', label: '查看通知', group: '操作', run: () => toggleNotifications() },
     {
       id: 'sidebar',

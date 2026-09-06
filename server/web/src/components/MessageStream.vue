@@ -149,6 +149,14 @@ const lastUserMessageId = computed(() => {
   return null;
 });
 
+/** error 重试：最后一条 user 消息文本（回填 composer，不自动发送）。 */
+const lastUserText = computed(() => {
+  for (let i = transcript.value.length - 1; i >= 0; i--) {
+    if (transcript.value[i].role === 'user') return transcript.value[i].text || '';
+  }
+  return '';
+});
+
 /** B1：回合末 = 最后一条 assistant 消息（message kind，非 thought/tool）。 */
 const turnEndId = computed(() => {
   for (let i = transcript.value.length - 1; i >= 0; i--) {
@@ -350,7 +358,7 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
             @click="onSuggestion(s)"
           >{{ s }}</button>
         </div>
-        <p class="empty-kbd">Enter 发送 · Shift+Enter 换行 · Ctrl+K 命令面板 · Ctrl+Shift+W 停止</p>
+        <p class="empty-kbd">Enter 发送 · Shift+Enter 换行 · Ctrl+K 命令面板 · Ctrl+Shift+X 停止</p>
       </div>
       <div v-else class="stream-inner">
         <!-- B8：较早消息截断 → 加载更早 -->
@@ -374,6 +382,7 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
             :streaming="isStreaming(node.record!)"
             :is-last-user="node.record!.id === lastUserMessageId"
             :is-turn-end="node.record!.id === turnEndId"
+            :retry-text="node.record!.kind === 'error' ? lastUserText : undefined"
           />
         </template>
         <!-- D4：运行指示行（busy；≥5s 显示耗时） -->

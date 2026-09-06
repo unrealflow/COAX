@@ -16,7 +16,6 @@ import {
   projectGroups,
   selectSpectator,
   selectWorker,
-  selectWorkflow,
   sortWorkersForSidebar,
   store,
   toastError,

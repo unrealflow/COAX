@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import './Composer.styles.css';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import type { AttachImage, WorkerUiEntry } from '../api/types';
+import type { AgentCommandInfo, AttachImage, WorkerUiEntry } from '../api/types';
 import {
   cancelPendingText,
   cancelActive,
@@ -28,14 +28,15 @@ const queuedCount = computed(() => queued.value.length);
 // R4-P0-1：排队消息 inline 编辑（Cindy QueueDock）
 const editingQueueId = ref<number | null>(null);
 const editingQueueText = ref('');
+const queueEditEl = ref<HTMLInputElement | null>(null);
 
 function startQueueEdit(q: { id: number; text: string }): void {
   editingQueueId.value = q.id;
   editingQueueText.value = q.text;
   void nextTick(() => {
-    const el = document.querySelector('.queue-item-edit') as HTMLInputElement | null;
-    el?.focus();
-    el?.select();
+    // FE-19：模板 ref 定位（querySelector 在多实例下会命中错误节点）
+    queueEditEl.value?.focus();
+    queueEditEl.value?.select();
   });
 }
 
@@ -198,16 +199,17 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 function addFiles(files: FileList | File[]): void {
   const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
   if (!imgs.length) return;
-  if (images.value.length + imgs.length > MAX_IMAGES) {
-    toast(`最多同时附加 ${MAX_IMAGES} 张图片（已有 ${images.value.length} 张），本次已忽略`, 'error');
-    return;
-  }
+  // 仅跳过超限的那几张，合法的照常读取（对齐 ChatACP：逐文件拒绝而非整体放弃）。
+  const fits = MAX_IMAGES - images.value.length;
   const tooBig = imgs.filter((f) => f.size > MAX_IMAGE_BYTES);
-  if (tooBig.length) {
-    toast(`${tooBig.length} 张图片超过 8MB 上限，已忽略（可压缩后重试）`, 'error');
-    return;
+  const okSize = imgs.filter((f) => f.size <= MAX_IMAGE_BYTES);
+  const accepted = okSize.slice(0, Math.max(0, fits));
+  if (imgs.length > okSize.length) {
+    toast(`${tooBig.length} 张图片超过 8MB 上限，已跳过（其余照常附加）`, 'error');
+  } else if (okSize.length > accepted.length) {
+    toast(`最多同时附加 ${MAX_IMAGES} 张图片（已有 ${images.value.length} 张），超出部分已忽略`, 'error');
   }
-  for (const f of imgs) {
+  for (const f of accepted) {
     const reader = new FileReader();
     reader.onload = () => {
       images.value.push({ dataUrl: String(reader.result), mimeType: f.type });
@@ -260,6 +262,40 @@ const atPos = ref(-1);
 const atIndex = ref(0);
 const atFiles = ref<string[]>([]);
 let atAllFiles: string[] | null = null;
+
+// ── 斜杠命令内联面板（ChatACP composer palette 对齐）──────────────────
+// 仅当 agent 汇报了 availableCommands（available_commands_update 捕获）时接管 '/'；
+// 无命令则维持旧行为（空草稿 '/' 打开全局命令面板）。
+const agentCommands = computed<AgentCommandInfo[]>(() => props.worker.availableCommands ?? []);
+const slashOpen = ref(false);
+const slashIdx = ref(0);
+const slashFiltered = computed<AgentCommandInfo[]>(() => {
+  if (!agentCommands.value.length) return [];
+  if (!text.value.startsWith('/') || text.value.includes('\n')) return [];
+  const q = text.value.trim().slice(1).toLowerCase();
+  if (!q) return agentCommands.value.slice(0, 20);
+  return agentCommands.value
+    .filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) || (c.description ?? '').toLowerCase().includes(q),
+    )
+    .slice(0, 20);
+});
+watch(slashFiltered, (list) => {
+  if (!list.length) slashOpen.value = false;
+  else slashOpen.value = true;
+  slashIdx.value = 0;
+});
+function applySlash(cmd: AgentCommandInfo): void {
+  text.value = `/${cmd.name} `;
+  slashOpen.value = false;
+  void nextTick(() => {
+    const el = ta.value;
+    el?.focus();
+    const len = el?.value.length ?? 0;
+    el?.setSelectionRange(len, len);
+  });
+}
 
 function syncAtState(): void {
   const el = ta.value;
@@ -327,6 +363,34 @@ async function send(): Promise<void> {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  // IME guard（dsh triple-guard 对齐）：确认输入法组合的任何按键都不进快捷路径
+  // （此前只挡 Enter，候选词 ↑↓ 会被历史导航劫持）。
+  if (e.isComposing || e.keyCode === 229) return;
+  // 斜杠命令面板：门控在「过滤后的可见列表」上——无匹配时 Enter 落回发送语义
+  // （对齐 ChatACP slash palette：↑↓ 边缘钳制不回绕，Enter/Tab 应用）。
+  if (slashOpen.value && slashFiltered.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      slashIdx.value = Math.min(slashFiltered.value.length - 1, slashIdx.value + 1);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      slashIdx.value = Math.max(0, slashIdx.value - 1);
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const c = slashFiltered.value[slashIdx.value];
+      if (c) applySlash(c);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      slashOpen.value = false;
+      return;
+    }
+  }
   if (atOpen.value) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -354,7 +418,9 @@ function onKeydown(e: KeyboardEvent): void {
     }
   }
   if (e.key !== 'Enter') {
-    if (e.key === '/' && !text.value) {
+    // '/' 打开命令面板：有 agent 命令时由内联斜杠面板接管（见 slashFiltered），
+    // 无命令时保持旧行为——空草稿 '/' 打开全局命令面板。
+    if (e.key === '/' && !text.value && !agentCommands.value.length) {
       e.preventDefault();
       toggleCommandPalette(true);
       return;
@@ -369,7 +435,6 @@ function onKeydown(e: KeyboardEvent): void {
     }
     return;
   }
-  if (e.isComposing || e.keyCode === 229) return;
   if (!e.shiftKey || e.ctrlKey || e.metaKey) {
     e.preventDefault();
     void send();
@@ -408,6 +473,7 @@ const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
           <input
             v-if="editingQueueId === q.id"
             v-model="editingQueueText"
+            ref="queueEditEl"
             type="text"
             class="queue-item-edit"
             @keydown="onQueueEditKey"
@@ -454,6 +520,22 @@ const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
       </div>
       <div v-else-if="dragging" class="attach-strip">
         <div class="drop-hint">松开以添加图片</div>
+      </div>
+      <!-- 斜杠命令面板（agent availableCommands；/ 前缀时出现） -->
+      <div v-if="slashOpen && slashFiltered.length" class="at-picker slash-picker" data-ds-part="slash-picker" role="listbox" aria-label="命令面板">
+        <button
+          v-for="(c, i) in slashFiltered"
+          :key="c.name"
+          type="button"
+          class="at-item slash-item"
+          role="option"
+          :aria-selected="i === slashIdx"
+          :class="{ active: i === slashIdx }"
+          @mousedown.prevent="applySlash(c)"
+        >
+          <span class="slash-name">/{{ c.name }}</span>
+          <span v-if="c.description" class="at-name slash-desc">{{ c.description }}</span>
+        </button>
       </div>
       <!-- B3：@ 文件引用 picker -->
       <div v-if="atOpen" class="at-picker" data-ds-part="at-picker">
@@ -518,7 +600,7 @@ const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
           class="send-btn"
           :class="{ busy: worker.busy }"
           :disabled="!worker.busy && !canSend"
-          :title="worker.busy ? 'Stop（取消当前回合）· Ctrl+Shift+W' : '发送（Enter / Ctrl+Enter）'"
+          :title="worker.busy ? 'Stop（取消当前回合）· Ctrl+Shift+X' : '发送（Enter / Ctrl+Enter）'"
           :aria-label="worker.busy ? '停止当前回合' : '发送消息'"
           @click="onSendClick"
         >

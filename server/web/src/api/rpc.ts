@@ -27,6 +27,11 @@ export function isRpcError(e: unknown, ...codes: string[]): e is RpcError {
   return codes.length === 0 || codes.includes(e.code);
 }
 
+/** FE-25：默认请求超时（网络挂起时 busy 状态永久 pending 的保护）。 */
+const RPC_TIMEOUT_MS = 20_000;
+/** 已知慢方法豁免（长轮询 / 大导出按需加入）。 */
+const NO_TIMEOUT_METHODS = new Set<string>([]);
+
 export async function rpc<T = unknown>(method: string, params?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -37,8 +42,12 @@ export async function rpc<T = unknown>(method: string, params?: unknown): Promis
         Authorization: `Bearer ${getToken()}`,
       },
       body: JSON.stringify(params ?? {}),
+      signal: NO_TIMEOUT_METHODS.has(method) ? undefined : AbortSignal.timeout(RPC_TIMEOUT_MS),
     });
   } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'TimeoutError') {
+      throw new RpcError('TIMEOUT', `请求超时（${RPC_TIMEOUT_MS / 1000}s）：/api/${method}`);
+    }
     throw new RpcError('NETWORK', `网络请求失败：${String(cause)}`);
   }
 

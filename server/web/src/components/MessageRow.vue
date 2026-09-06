@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import './MessageRow.styles.css';
-import { computed, onBeforeUnmount, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, nextTick, onMounted, ref, watch, watchEffect, type Component } from 'vue';
 import type { PendingPlanInfo, WorkerMessageRecord } from '../api/types';
-import { fmtFull, fmtRelative, fmtTokens, pathBasename, roleLabel, statusBadgeClass, toolKindClass, toolStatusText } from '../util/format';
+import { fmtFull, fmtRelative, fmtTokens, roleLabel, toolKindClass, toolStatusText } from '../util/format';
+import { toolStatusIconKey } from '../util/toolIcons';
 import { enhanceMarkdown, escapeHtml, renderMarkdown } from '../util/markdown';
+import ToolIcon from './ToolIcon.vue';
+import { Brain, ChevronRight, CircleCheck, CircleMinus, CircleX, LoaderCircle } from '@lucide/vue';
 import {
   activeSessionOf,
   confirmModal,
@@ -11,6 +14,7 @@ import {
   findWorker,
   forkSession,
   openFile,
+  prefillComposer,
   respondPlan,
   rewindMessage,
   sendText,
@@ -27,6 +31,8 @@ const props = defineProps<{
   isTurnEnd?: boolean;
   /** T10：只读模式（subagent spectator 观察）——隐藏操作条与 plan 审批，防作用于错误目标。 */
   readonly?: boolean;
+  /** error 行重试：上一条 user 消息文本（点击回填 composer，不自动发送）。 */
+  retryText?: string;
 }>();
 
 const expanded = ref(false);
@@ -62,11 +68,40 @@ onBeforeUnmount(() => {
   if (mdThrottleTimer !== null) window.clearTimeout(mdThrottleTimer);
 });
 
+/**
+ * duty 注入折叠（ChatACP UserRow dutyParts 对齐）：worker 发送的 prompt =
+ * 职责注入头 + \n\n---\n\n + 用户文本；把注入头折叠成 details 卡，气泡只显用户正文。
+ * 必须先于 mdHtml 定义（后者引用）。
+ */
+const dutyFold = computed<{ head: string; body: string } | null>(() => {
+  if ((props.record.role || 'assistant') !== 'user') return null;
+  const t = props.record.text || '';
+  const sep = '\n\n---\n\n';
+  const idx = t.indexOf(sep);
+  if (idx > 0 && t.startsWith('[ChatACP Worker')) {
+    return { head: t.slice(0, idx), body: t.slice(idx + sep.length) };
+  }
+  return null;
+});
+
 const mdHtml = computed(() => {
   if (props.record.kind === 'tool' || props.record.kind === 'error') return '';
   if (props.record.kind === 'thought') return '';
-  return renderMarkdown(mdText.value);
+  // duty 折叠时只渲染用户正文（注入头进 details 卡）。
+  const t = dutyFold.value ? dutyFold.value.body : mdText.value;
+  // 超长渲染截断（legacy MAX_RENDER_CHARS 语义）：仅历史（非流式）消息，
+  // 头部 120k + 提示条；完整文本仍可复制 / 导出。
+  if (!props.streaming && t.length > MAX_RENDER_CHARS) {
+    return (
+      renderMarkdown(t.slice(0, MAX_RENDER_CHARS)) +
+      '<div class="msg-truncated">… 内容过长已截断（复制按钮可获得完整内容）</div>'
+    );
+  }
+  return renderMarkdown(t);
 });
+
+/** legacy MAX_RENDER_CHARS：超出后仅渲染头部 + 截断提示。 */
+const MAX_RENDER_CHARS = 120_000;
 
 watch(
   () => [mdHtml.value, props.streaming] as const,
@@ -85,7 +120,57 @@ const thoughtPreview = computed(() => {
     .map((l) => l.trim())
     .filter(Boolean);
   if (!lines.length) return '';
-  return props.streaming ? lines[lines.length - 1] : lines[0];
+  // ChatACP latestThoughtPreview 语义：折叠预览取最新输出（末行）——
+  // 单行省略会截尾，取首行会把流式推进藏住。
+  const preview = lines[lines.length - 1];
+  return preview.length > 280 ? preview.slice(0, 280) : preview;
+});
+
+// ── thought 时长台账（ChatACP "Thought for Xs" 对齐）──────────────────
+// 流式首见记录起点，转非流式冻结终点；重放记录无时长（不伪造历史）。
+// 有界：超过 600 条丢弃最旧一半。
+
+/** 计算层模块作用域：跨实例共享台账（同 record id 只记一次）。 */
+const thoughtTimes = new Map<string, { start: number; end?: number }>();
+
+function thoughtDuration(id: string, streaming: boolean): number | undefined {
+  if (thoughtTimes.size > 600) {
+    let drop = 300;
+    for (const k of thoughtTimes.keys()) {
+      thoughtTimes.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  const now = Date.now();
+  let t = thoughtTimes.get(id);
+  if (streaming) {
+    if (!t) {
+      t = { start: now };
+      thoughtTimes.set(id, t);
+    }
+    return now - t.start;
+  }
+  if (t && t.end === undefined) t.end = now;
+  return t && t.end !== undefined ? t.end - t.start : undefined;
+}
+
+function fmtThinkDur(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m${s % 60 ? `${s % 60}s` : ''}`;
+}
+
+const frozenThinkDur = computed(() => {
+  if (props.record.kind !== 'thought') return '';
+  const dur = thoughtDuration(props.record.id, false);
+  return dur !== undefined && dur >= 3000 ? ` · ${fmtThinkDur(dur)}` : '';
+});
+
+// 台账登记必须独立于渲染（computed 惰性：流式期间三元短路不会碰 frozenThinkDur，
+// 台账永远记不到起点 → 结束后无冻结时长）。watchEffect 跟随 streaming 翻转幂等登记。
+watchEffect(() => {
+  if (props.record.kind !== 'thought') return;
+  thoughtDuration(props.record.id, !!props.streaming);
 });
 
 const nowTick = ref(Date.now());
@@ -113,20 +198,60 @@ const thinkElapsed = computed(() => {
 });
 
 const isTool = computed(() => props.record.kind === 'tool');
-const toolState = computed(() => {
-  const s = String(props.record.status || '').toLowerCase();
-  if (s === 'running' || s === 'in_progress' || s === 'pending') return 'running';
-  if (s === 'failed' || s === 'error' || s === 'cancelled') return 'failed';
-  if (s === 'completed' || s === 'success' || s === 'done') return 'done';
-  return s || 'idle';
-});
 const toolExpandable = computed(
   () => isTool.value && (!!props.record.detailSections?.length || !!props.record.detail),
 );
 /** T2：单动作行——无展开内容但有 path（read/list 点击开文件；write/edit 亦可打开定位）。 */
 const toolActionable = computed(() => isTool.value && !toolExpandable.value && !!props.record.path);
-const toolStatusCls = computed(() => statusBadgeClass(props.record.status));
-/** T1：toolKind 语义色（色缘 + 徽章前景）。 */
+const toolStatusCls = computed(() => {
+  const k = toolStatusIconKey(props.record.status);
+  return k === 'ok' ? 'ok' : k === 'err' ? 'err' : k === 'run' ? 'run' : '';
+});
+/** ChatACP statusAttr 词汇：completed / failed / running / cancelled（CSS 按 data-status 着色）。 */
+const chatStatusAttr = computed(() => {
+  const s = String(props.record.status || '').toLowerCase();
+  if (/^(completed|done|success|ok)$/.test(s)) return 'completed';
+  if (/^(error|failed)$/.test(s)) return 'failed';
+  if (/^(pending|running|in_progress)$/.test(s)) return 'running';
+  return undefined;
+});
+/** 状态图标（✓/✗/旋转弧/取消，ChatACP ToolStatus lucide 同款）；未知状态回退文字。 */
+const statusIconComp = computed<Component | null>(() => {
+  switch (toolStatusIconKey(props.record.status)) {
+    case 'ok': return CircleCheck;
+    case 'err': return CircleX;
+    case 'run': return LoaderCircle;
+    case 'cancelled': return CircleMinus;
+    default: return null;
+  }
+});
+
+/** 详情段 kind 语义（ChatACP tool-sec data-kind：input/output/content/diff/terminal/locations）。 */
+function secKind(sec: { label?: string; kind?: string }): string {
+  const k = String(sec.kind || sec.label || '').toLowerCase();
+  if (/input|参数|命令|command/.test(k)) return 'input';
+  if (/output|结果|result/.test(k)) return 'output';
+  if (/content|listing|内容/.test(k)) return 'content';
+  if (/diff|patch|差异/.test(k)) return 'diff';
+  if (/terminal|终端/.test(k)) return 'terminal';
+  if (/location|位置/.test(k)) return 'locations';
+  return '';
+}
+
+/** 详情体一键复制（ChatACP DetailPre 对齐；1.2s ✓ 反馈）。 */
+const copiedSec = ref<number | null>(null);
+let copiedSecTimer: number | null = null;
+async function copyDetail(text: string, index: number): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedSec.value = index;
+    if (copiedSecTimer !== null) window.clearTimeout(copiedSecTimer);
+    copiedSecTimer = window.setTimeout(() => (copiedSec.value = null), 1200);
+  } catch {
+    /* clipboard 不可用时静默 */
+  }
+}
+/** T1：toolKind 语义色（色缘 + 图标前景共用 --wcs-kind-color）。 */
 const kindCls = computed(() => toolKindClass(props.record.toolKind));
 
 const sysLabel = computed(() => roleLabel(props.record));
@@ -158,6 +283,53 @@ const planStateLabel = computed(
     ] ?? '',
 );
 
+// ── plan 清单解析：双词汇表对齐——
+//   ① ChatACP markdown 复选框：- [ ] / - [~] / - [x]（含 1. 有序变体）
+//   ② COAX 原生 plan 状态：[plan]/[pending] → 待办、[in_progress]/[running] → 进行、
+//      [completed]/[done] → 完成（服务端 HandlePlan 产出 `[status] content`）
+// 三态 checkbox 清单 + done/total 计数徽章；无清单语法则回落 markdown。
+interface PlanItem {
+  text: string;
+  state: 'todo' | 'doing' | 'done';
+}
+
+function planItemState(mark: string): 'todo' | 'doing' | 'done' {
+  const m = mark.trim().toLowerCase();
+  if (m === '~' || m === 'in_progress' || m === 'running' || m === 'in-progress') return 'doing';
+  if (['x', '✓', '✔', 'completed', 'done'].includes(m)) return 'done';
+  return 'todo';
+}
+
+const planItems = computed<PlanItem[] | null>(() => {
+  if (props.record.kind !== 'plan') return null;
+  const items: PlanItem[] = [];
+  for (const raw of String(props.record.text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^(?:[-*+]|\d+[.)])?\s*\[([^\[\]]{1,12})\]\s*(.+)$/);
+    if (m) {
+      items.push({ text: m[2].trim(), state: planItemState(m[1]) });
+    } else {
+      items.push({ text: line, state: 'todo' });
+    }
+  }
+  return items.length ? items : null;
+});
+
+const planCountLabel = computed(() => {
+  const items = planItems.value;
+  if (!items || !items.length) return '';
+  const done = items.filter((i) => i.state === 'done').length;
+  return `${done}/${items.length}`;
+});
+
+/** error 行重试：把上一条 user 消息回填 composer（不自动发送，同建议 chip）。 */
+function onRetry(): void {
+  const id = store.selectedWorkerId;
+  if (!id || !props.retryText) return;
+  prefillComposer(id, props.retryText);
+}
+
 async function planApprove(): Promise<void> {
   const p = planPending.value;
   if (!p) return;
@@ -182,19 +354,31 @@ async function planSubmitFeedback(): Promise<void> {
   toast('意见已发送给 agent', 'ok');
 }
 
-/** patch 类详情按 diff 行着色（+ 绿 / - 红 / @@ 青），其余纯文本转义。 */
+/**
+ * 工具详情段 v-html 内容：patch/diff 标签按行着色，其余一律 escapeHtml。
+ * 必须恒返回转义后的内容（而非空串让模板回退到原文）——工具输出（网页抓取、
+ * agent 回显）可能携带 `<img onerror>` 等，原样进 v-html 即存储型 XSS。
+ */
 function diffHtml(body: string, label: string): string {
-  if (!/patch|diff/i.test(label)) return '';
-  return body
-    .split('\n')
-    .map((line) => {
-      const esc = escapeHtml(line);
-      if (line.startsWith('+')) return `<span class="dl-add">${esc}</span>`;
-      if (line.startsWith('-')) return `<span class="dl-del">${esc}</span>`;
-      if (line.startsWith('@@')) return `<span class="dl-hunk">${esc}</span>`;
-      return esc;
-    })
-    .join('\n');
+  if (!body) return '';
+  const lines = body.split('\n');
+  if (/patch|diff/i.test(label)) {
+    return lines
+      .map((line) => {
+        const esc = escapeHtml(line);
+        if (line.startsWith('+')) return `<span class="dl-add">${esc}</span>`;
+        if (line.startsWith('-')) return `<span class="dl-del">${esc}</span>`;
+        if (line.startsWith('@@')) return `<span class="dl-hunk">${esc}</span>`;
+        return esc;
+      })
+      .join('\n');
+  }
+  return lines.map(escapeHtml).join('\n');
+}
+
+/** is-diff 类判定（与修复前的 diffHtml 非空语义一致：diff 标签且有内容）。 */
+function isDiffSection(sec: { body?: string; label?: string }): boolean {
+  return /patch|diff/i.test(sec.label || '') && !!(sec.body || '');
 }
 
 function onOpenPath(): void {
@@ -273,7 +457,8 @@ const recordImages = computed(() => {
     .filter((x): x is { src: string } => !!x);
 });
 function startEdit(): void {
-  editText.value = props.record.text || '';
+  // 编辑重放预填：剥离 duty 注入头（服务端 send 会重新注入，否则二次拼接）。
+  editText.value = dutyFold.value ? dutyFold.value.body : props.record.text || '';
   editing.value = true;
 }
 async function submitEdit(): Promise<void> {
@@ -347,45 +532,52 @@ const turnUsageLine = computed<string | null>(() => {
 </script>
 
 <template>
-  <!-- tool 单行卡（12px 容器档；T1 左缘 kind 色缘；T2 无详情且有 path = 单动作行点击打开） -->
+  <!-- tool 单行卡（ChatACP 卡片形态完整复刻：fg3.5% 卡体 + kind 图标 + label +
+       chevron + 状态图标锚右；kind 2px 色缘；单动作行无 chevron、hover 下划线） -->
   <div
     v-if="isTool"
     class="tool-row wcs-kind"
-    :class="[kindCls, { expanded, openable: toolExpandable, actionable: toolActionable }]"
-    :data-state="toolState"
+    :class="[kindCls, { 'is-open': expanded, openable: toolExpandable, 'tool-row--action': toolActionable }]"
+    :data-kind="record.toolKind || ''"
+    :data-status="chatStatusAttr"
   >
     <button
       type="button"
-      class="tool-head tool-kind-line"
-      :title="toolActionable ? `在编辑器打开：${record.path}` : undefined"
+      class="tool-summary tool-head"
+      :title="toolActionable ? `在编辑器打开：${record.path}` : (record.path || undefined)"
       @click="toolExpandable ? (expanded = !expanded) : toolActionable ? onOpenPath() : undefined"
     >
-      <span class="tool-slot">
-        <span v-if="toolState === 'running'" class="tool-sweep"><span class="tool-sweep-bar"></span></span>
-        <span v-else class="tool-dot" :class="toolState"></span>
-      </span>
-      <span v-if="record.toolKind" class="wcs-badge tool-kind-badge">{{ record.toolKind }}</span>
+      <span class="tool-icon"><ToolIcon :kind="record.toolKind" /></span>
       <span class="tool-label">{{ record.label || record.toolKind || 'tool' }}</span>
-      <span
-        v-if="record.path"
-        class="tool-path wcs-mono"
-        title="在编辑器打开（点击）"
-        @click.stop="onOpenPath"
-      >{{ pathBasename(record.path) }}</span>
-      <span v-if="toolStatusText(record.status)" class="tool-status" :class="toolStatusCls">{{ toolStatusText(record.status) }}</span>
-      <svg v-if="toolExpandable" class="tool-chev" :class="{ up: expanded }" width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
+      <span v-if="toolExpandable" class="tool-chevron"><ChevronRight :size="11" :stroke-width="2.2" /></span>
+      <span class="tool-status" :class="toolStatusCls" :title="record.status || undefined">
+        <component :is="statusIconComp" v-if="statusIconComp" :size="13" :stroke-width="2.1" class="tool-status-spin" />
+        <template v-else>{{ toolStatusText(record.status) }}</template>
+      </span>
     </button>
     <div v-if="expanded && toolExpandable" class="tool-detail">
-      <div v-if="record.detail" class="tool-detail-line">{{ record.detail }}</div>
-      <div v-for="(sec, i) in record.detailSections || []" :key="i" class="tool-section">
-        <div v-if="sec.label" class="tool-section-label">{{ sec.label }}</div>
-        <pre
-          class="tool-section-body wcs-mono"
-          :class="{ 'is-diff': !!diffHtml(sec.body || '', sec.label || '') }"
-          v-html="diffHtml(sec.body || '', sec.label || '') || (sec.body || '')"
-        ></pre>
+      <div v-if="record.detail && !(record.detailSections || []).length" class="tool-detail-line">{{ record.detail }}</div>
+      <div v-for="(sec, i) in record.detailSections || []" :key="i" class="tool-sec" :data-kind="secKind(sec)">
+        <div v-if="sec.label" class="tool-sec-label">{{ sec.label }}</div>
+        <!-- ChatACP detail-field：结构化 key-value 行（Input 参数 / exitCode / path…） -->
+        <div v-for="f in sec.fields || []" :key="f.key" class="detail-field">
+          <span class="field-key">{{ f.key }}</span>
+          <span class="field-val" :class="{ mono: f.mono }">{{ f.value }}</span>
+        </div>
+        <div v-if="sec.body" class="detail-body-wrap">
+          <pre class="tool-sec-body wcs-mono" :class="{ 'is-diff': isDiffSection(sec) }" v-html="diffHtml(sec.body, sec.label || '')"></pre>
+          <button
+            type="button"
+            class="detail-copy"
+            :class="{ copied: copiedSec === i }"
+            :title="copiedSec === i ? '已复制' : '复制输出'"
+            aria-label="复制输出"
+            @click="copyDetail(sec.body, i)"
+          >
+            <svg v-if="copiedSec === i" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4"/></svg>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -393,7 +585,9 @@ const turnUsageLine = computed<string | null>(() => {
   <!-- thought 折叠行 -->
   <div v-else-if="record.kind === 'thought'" class="thought-row" :class="{ streaming }">
     <button type="button" class="thought-head" @click="expanded = !expanded">
+      <Brain :size="12" :stroke-width="1.9" class="thought-brain" aria-hidden="true" />
       <span class="thought-tag" :class="{ live: streaming }">Think</span>
+      <span v-if="!streaming" class="thought-dur">{{ frozenThinkDur }}</span>
       <span v-if="!expanded" class="thought-preview">{{ thoughtPreview }}</span>
       <span v-if="streaming && !expanded && thinkElapsed >= 3" class="think-timer">{{ thinkElapsed }}s</span>
       <span v-if="streaming && !expanded && thinkElapsed < 3" class="thought-ellipsis">…</span>
@@ -404,21 +598,31 @@ const turnUsageLine = computed<string | null>(() => {
     <pre v-if="expanded" class="thought-body">{{ record.text }}</pre>
   </div>
 
-  <!-- error 行：12px 容器 + 浅红底 -->
+  <!-- error 行：12px 容器 + 浅红底 + 重试（回填上一条 user 消息，不自动发送） -->
   <div v-else-if="record.kind === 'error'" class="error-row">
     <span class="error-tag">ERROR</span>
     <pre class="error-body">{{ record.text }}</pre>
+    <button v-if="retryText && !readonly" type="button" class="error-retry" title="把上一条消息填回输入框（不自动发送）" @click="onRetry">
+      重试
+    </button>
   </div>
 
   <!-- plan 行：审批卡（requested → 批准/反馈/取消；approved/rejected/edited → 徽章） -->
   <div v-else-if="record.kind === 'plan'" class="plan-row" :class="`plan-${planState}`">
     <div class="plan-head">
       Plan
+      <span v-if="planCountLabel" class="plan-count">{{ planCountLabel }}</span>
       <span v-if="planState !== 'idle'" class="plan-badge" :class="`plan-badge-${planState}`">
         {{ planStateLabel }}
       </span>
     </div>
-    <div class="wcs-md plan-body" ref="mdRoot" v-html="renderMarkdown(record.text)"></div>
+    <ul v-if="planItems" class="plan-list">
+      <li v-for="(item, i) in planItems" :key="i" class="plan-item" :class="`plan-${item.state}`" :data-state="item.state">
+        <span class="plan-check" :class="`plan-check-${item.state}`" aria-hidden="true"></span>
+        <span class="plan-text">{{ item.text }}</span>
+      </li>
+    </ul>
+    <div v-else class="wcs-md plan-body" ref="mdRoot" v-html="renderMarkdown(record.text)"></div>
     <div v-if="planState === 'requested' && planPending" class="plan-actions">
       <button type="button" class="plan-btn primary" @click="planApprove">批准</button>
       <button type="button" class="plan-btn" @click="planFeedback = !planFeedback">
@@ -543,8 +747,12 @@ const turnUsageLine = computed<string | null>(() => {
             @click="imgLightbox = im.src"
           />
         </div>
+        <details v-if="dutyFold" class="duty-details">
+          <summary>职责注入 prompt（已发给 agent）</summary>
+          <pre>{{ dutyFold.head }}</pre>
+        </details>
         <div v-if="mdHtml" ref="mdRoot" class="wcs-md" v-html="mdHtml"></div>
-        <pre v-else-if="record.text" class="msg-plain">{{ record.text }}</pre>
+        <pre v-else-if="record.text" class="msg-plain">{{ dutyFold ? dutyFold.body : record.text }}</pre>
       </template>
     </div>
     <div v-else class="msg-body">
