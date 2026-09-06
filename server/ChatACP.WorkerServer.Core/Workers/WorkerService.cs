@@ -93,6 +93,8 @@ internal sealed class WorkerSession
     public string NotifyMode { get; set; } = WorkerNotifyMode.None;
     public (string Path, long ExportedAt)? LastExport { get; set; }
     public TurnUsage? Usage { get; set; }
+    /// <summary>agent 斜杠命令（available_commands_update 捕获；composer / 面板用）。</summary>
+    public List<AgentCommandInfo>? AvailableCommands { get; set; }
     public CancellationTokenSource? CancelSource { get; set; }
     public bool Replaying { get; set; }
     /// <summary>auto-continue 队列（send 仅 idle，无 poll 队列）。</summary>
@@ -197,6 +199,8 @@ public sealed partial class WorkerService : IWorkerService, IWorkflowWorkerDispa
     private readonly Dictionary<string, PendingPlanEntry> _pendingPlans = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> _selections = new(StringComparer.Ordinal);
     private readonly HashSet<string> _restoredWorkspaces = new(StringComparer.Ordinal);
+    /// <summary>首次 BuildState 才 restore lastUsed；之后新注册的工作区只标记、不拉起 worker。</summary>
+    private bool _initialRestorePassDone;
     private long _stateSeq;
     private int _idCounter;
     private int _workflowAgentSeq;
@@ -378,11 +382,14 @@ public sealed partial class WorkerService : IWorkerService, IWorkflowWorkerDispa
         WorkerSession? active;
         bool busy;
         bool pendingPermission;
+        WorkerSessionInfo[] sessions;
         lock (_stateLock)
         {
             active = s.ActiveLocalId != null && s.Sessions.TryGetValue(s.ActiveLocalId, out var a) ? a : null;
             busy = s.Sessions.Values.Any(x => x.Busy);
             pendingPermission = s.Sessions.Values.Any(x => x.PendingPermission);
+            // worker/changed 增量帧携带会话 tab（含自动标题），面板无需等下一次全量快照。
+            sessions = s.Sessions.Values.Select(ToSessionInfoLocked).ToArray();
         }
         var preset = WorkerDuty.GetPreset(s.Duty);
         var item = new WorkerListItem
@@ -407,12 +414,14 @@ public sealed partial class WorkerService : IWorkerService, IWorkflowWorkerDispa
             NotifyEnabled = active != null ? active.NotifyMode != WorkerNotifyMode.None : null,
             NotifyPending = active != null ? active.PendingPrimaryNotify != null : null,
             WrittenFiles = s.WrittenFiles.TakeLast(MaxWrittenFiles).ToList(),
+            Sessions = sessions.ToList(),
         };
         if (active != null)
         {
             var info = active.Manager.GetSessionInfo(active.SessionId ?? "");
             item.AvailableModels = info.Models;
             if (!string.IsNullOrEmpty(info.CurrentModelId)) item.ModelId = info.CurrentModelId;
+            item.AvailableCommands = active.AvailableCommands;
             item.Pid = active.Manager.Pid;                       // 进程监控行（§12 metrics）
             item.ProcessStartTime = active.Manager.ProcessStartTime;
         }

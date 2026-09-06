@@ -159,6 +159,16 @@ public sealed class WorkerMessageDetailSection
     public string? Kind { get; set; }
     public string? Label { get; set; }
     public string? Body { get; set; }
+    /// <summary>结构化 key-value 字段行（ChatACP ToolDetailField 对齐：Input/Terminal
+    /// 参数、路径、exitCode 等；展开面板渲染为网格行而非原始 JSON）。</summary>
+    public List<ToolDetailFieldInfo>? Fields { get; set; }
+}
+
+public sealed class ToolDetailFieldInfo
+{
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
+    public bool Mono { get; set; }
 }
 
 public sealed class WorkerSessionInfo
@@ -190,6 +200,13 @@ public sealed class WorkerModelInfo
     public string? Name { get; set; }
 }
 
+/// <summary>agent 会话斜杠命令（session/update available_commands_update 捕获）。</summary>
+public sealed class AgentCommandInfo
+{
+    public string Name { get; set; } = "";
+    public string? Description { get; set; }
+}
+
 public class WorkerListItem
 {
     public string WorkerId { get; set; } = "";
@@ -210,7 +227,10 @@ public class WorkerListItem
     public string? Cwd { get; set; }
     public string? ModelId { get; set; }
     public List<WorkerModelInfo>? AvailableModels { get; set; }
+    public List<AgentCommandInfo>? AvailableCommands { get; set; }
     public List<WorkerWriteRecord>? WrittenFiles { get; set; }
+    /// <summary>会话 tab（worker/changed 增量帧携带，避免面板等到下一次全量快照）。</summary>
+    public List<WorkerSessionInfo>? Sessions { get; set; }
     public string? NotifyMode { get; set; }
     public bool? NotifyEnabled { get; set; }
     public bool? NotifyPending { get; set; }

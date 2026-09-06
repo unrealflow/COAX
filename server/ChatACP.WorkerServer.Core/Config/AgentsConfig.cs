@@ -189,7 +189,7 @@ public sealed class AgentsConfig : IAgentsConfig, IAgentsConfigLastUsed, IDispos
             OutputBufferMaxChars = PositiveInt(raw, "outputBufferMaxChars", 262144),
             AllowWorkerSpawn = Bool(raw, "allowWorkerSpawn", false),
             WorkerMutations = Bool(raw, "workerMutations", false),
-            RestoreLastUsedOnOpen = Bool(raw, "restoreLastUsedOnOpen", true),
+            RestoreLastUsedOnOpen = Bool(raw, "restoreLastUsedOnOpen", false),
             McpToolName = (GetString(raw, "mcpToolName") ?? "workers").Trim() is { Length: > 0 } t ? t : "workers",
         };
         var inject = raw?["injectMcpToWorkers"];

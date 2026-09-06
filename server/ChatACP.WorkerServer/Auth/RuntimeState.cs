@@ -108,23 +108,52 @@ public sealed class RuntimeState : IDisposable
 }
 
 /// <summary>Bearer 鉴权：主 token（面板/插件）+ per-worker 派生 token（HMAC(secret, workerId)，§5.3）。</summary>
+public enum AuthCategory
+{
+    None,
+    /// <summary>主 token：面板 / CLI / e2e。</summary>
+    Master,
+    /// <summary>派生 token：agent 进程（worker 或 hub）。</summary>
+    Worker,
+}
+
+/// <summary>Bearer 鉴权：主 token（面板/插件）+ per-worker 派生 token（HMAC(secret, workerId)，§5.3）。</summary>
 public static class AuthCheck
 {
-    public static bool IsValid(string? authHeader, string masterToken, string secret, string? workerIdHeader, bool callerIsWorker = false)
+    public const string ItemCategory = "chatacp.auth.category";
+    public const string ItemWorkerId = "chatacp.auth.workerId";
+
+    public readonly record struct AuthResult(AuthCategory Category, string? WorkerId);
+
+    /// <summary>
+    /// 鉴权并返回调用方类别：token 类别是唯一权威身份来源。主 token → Master；
+    /// 其余 token 必须命中 workerIdHeader 的派生 HMAC → Worker(workerId)。
+    /// </summary>
+    public static AuthResult Authenticate(string? authHeader, string masterToken, string secret, string? workerIdHeader)
     {
         if (string.IsNullOrEmpty(authHeader) || !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            return false;
+            return default;
         var token = authHeader["Bearer ".Length..].Trim();
-        if (token.Length == 0) return false;
-        // worker caller 必须用派生 token（HMAC(secret, workerId)）——主 token 不放行，防 worker 提权（§5.3）
-        if (callerIsWorker || (!string.IsNullOrEmpty(workerIdHeader) && !string.IsNullOrEmpty(secret) &&
-            !string.Equals(token, masterToken, StringComparison.Ordinal)))
-        {
-            if (string.IsNullOrEmpty(workerIdHeader) || string.IsNullOrEmpty(secret)) return false;
-            var expected = ChatACP.WorkerServer.Core.Acp.WorkerToken.DeriveWorkerToken(secret, workerIdHeader);
-            return CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(expected));
-        }
-        return string.Equals(token, masterToken, StringComparison.Ordinal);
+        if (token.Length == 0) return default;
+
+        if (IsMasterToken(token, masterToken)) return new AuthResult(AuthCategory.Master, null);
+
+        // 非 master token：必须携带 workerId 且派生 HMAC 精确匹配（恒时比较，§5.3）
+        if (string.IsNullOrEmpty(workerIdHeader) || string.IsNullOrEmpty(secret))
+            return default;
+        var expected = ChatACP.WorkerServer.Core.Acp.WorkerToken.DeriveWorkerToken(secret, workerIdHeader);
+        var ok = CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(expected));
+        return ok ? new AuthResult(AuthCategory.Worker, workerIdHeader) : default;
     }
+
+    private static bool IsMasterToken(string token, string masterToken)
+    {
+        if (string.IsNullOrEmpty(masterToken) || token.Length != masterToken.Length) return false;
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(masterToken));
+    }
+
+    public static bool IsValid(string? authHeader, string masterToken, string secret, string? workerIdHeader, bool callerIsWorker = false)
+        => Authenticate(authHeader, masterToken, secret, workerIdHeader).Category != AuthCategory.None;
 }

@@ -96,7 +96,7 @@ public class AgentsConfigTests : IDisposable
         Assert.Equal("confirm", view.DirtyFilePolicy);
         Assert.Equal("readonly", view.InjectMcpToWorkers);
         Assert.True(view.InjectMcpToPrimary);
-        Assert.True(view.RestoreLastUsedOnOpen);
+        Assert.False(view.RestoreLastUsedOnOpen);
         Assert.Equal("workers", view.McpToolName);
     }
 

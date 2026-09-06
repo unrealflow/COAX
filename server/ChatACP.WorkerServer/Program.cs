@@ -120,6 +120,14 @@ foreach (var entry in serverConfig.Workspaces)
 inbox.OnAvailable += (ws, seq) => hub.NotificationAvailable(ws, seq);
 inbox.OnConsumed += (ws, seq) => hub.NotificationConsumed(ws, seq);
 
+// ── 与 ChatACP 共享的 agents.json 外部变更（ChatACP 侧编辑）→ SSE config/changed
+//    → 面板热同步（theme 视觉参数 / 包名跟随 / workers 上限视图）──
+app.Services.GetRequiredService<IAgentsConfig>().OnChanged += () =>
+{
+    try { hub.ConfigChanged(); }
+    catch { /* 广播失败不影响配置读取（Config 每次调用现读） */ }
+};
+
 // ── 启动后回填运行时坐标（runtime.json + WorkerServiceOptions）──
 app.Lifetime.ApplicationStarted.Register(() =>
 {

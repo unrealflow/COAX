@@ -126,19 +126,50 @@ public sealed class NotifyInbox : INotifyInbox, IDisposable
         return result;
     }
 
+    /// <summary>
+    /// 原子取出一条未消费通知（只取一条，不清空队列其余项）；workspaceId 为空 = 全部
+    /// 工作区，取 seq 最小的一条。取出即 MarkConsumed（与 poll/wait 默认 ack 语义一致）。
+    /// </summary>
+    private WorkerCompletionNotice? TryTakeFirst(string? workspaceId)
+    {
+        if (_disposed) return null;
+        lock (_lock)
+        {
+            if (workspaceId is not null)
+            {
+                if (!_queues.TryGetValue(workspaceId, out var q) || q.Count == 0) return null;
+                var n = q.Dequeue();
+                MarkConsumed(workspaceId, n.Seq);
+                return n;
+            }
+            string? bestWs = null;
+            Queue<WorkerCompletionNotice>? bestQ = null;
+            foreach (var (ws, q) in _queues)
+            {
+                if (q.Count == 0) continue;
+                if (bestQ is null || q.Peek().Seq < bestQ.Peek().Seq) (bestWs, bestQ) = (ws, q);
+            }
+            if (bestQ is null) return null;
+            var notice = bestQ.Dequeue();
+            MarkConsumed(bestWs!, notice.Seq);
+            return notice;
+        }
+    }
+
     public async Task<WorkerCompletionNotice?> WaitAsync(string? workspaceId, int timeoutMs, CancellationToken ct)
     {
         if (_disposed) return null;
-        // 快速路径：已有未消费通知直接返回。
-        var existing = Poll(workspaceId);
-        if (existing.Count > 0) return existing[0];
+        // 快速路径：已有未消费通知直接取一条（其余排队项保留给后续 wait/poll）。
+        var existing = TryTakeFirst(workspaceId);
+        if (existing is not null) return existing;
 
         var tcs = new TaskCompletionSource<WorkerCompletionNotice?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new Action<string, long>((ws, _) =>
         {
             if (workspaceId is null || ws == workspaceId)
             {
-                var n = Poll(ws).FirstOrDefault();
+                // 只取一条：Poll 会清空整个队列，并发到达的多个完成通知会被吞掉。
+                var n = TryTakeFirst(workspaceId ?? ws);
                 if (n is not null) tcs.TrySetResult(n);
             }
         });
@@ -146,8 +177,8 @@ public sealed class NotifyInbox : INotifyInbox, IDisposable
         try
         {
             // 注册后再次快速检查（避免注册间隙漏掉）。
-            var again = Poll(workspaceId);
-            if (again.Count > 0) return again[0];
+            var again = TryTakeFirst(workspaceId);
+            if (again is not null) return again;
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var delay = Task.Delay(Math.Clamp(timeoutMs, 1, 900_000), cts.Token);
             var done = await Task.WhenAny(tcs.Task, delay).ConfigureAwait(false);

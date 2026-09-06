@@ -176,4 +176,62 @@ public class TerminalManagerTests
             tm.Create(new JsonObject { ["sessionId"] = "s1" }));
         Assert.Equal(ErrorCodes.MissingParam, ex.Code);
     }
+
+    // ── BuildShellCommandText：逐段 shell 转义（防参数错位与注入）──
+
+    [Fact]
+    public void Pwsh_CleanSegmentsStayBare()
+    {
+        var text = TerminalManager.BuildShellCommandText("git", ["status", "--short"], isCmd: false);
+        Assert.Equal("git status --short", text);
+    }
+
+    [Fact]
+    public void Pwsh_QuotedArgKeepsSpacesTogether()
+    {
+        var text = TerminalManager.BuildShellCommandText("git", ["commit", "-m", "hello world"], isCmd: false);
+        Assert.Equal("git commit -m 'hello world'", text);
+    }
+
+    [Fact]
+    public void Pwsh_SemicolonInArgIsLiteral()
+    {
+        var text = TerminalManager.BuildShellCommandText("echo", ["a; b"], isCmd: false);
+        Assert.Equal("echo 'a; b'", text);
+    }
+
+    [Fact]
+    public void Pwsh_CommandWithSpacesUsesCallOperator()
+    {
+        var text = TerminalManager.BuildShellCommandText(@"C:\Program Files\tool.exe", ["-x"], isCmd: false);
+        Assert.Equal(@"& 'C:\Program Files\tool.exe' -x", text);
+    }
+
+    [Fact]
+    public void Pwsh_InnerQuoteDoubled()
+    {
+        var text = TerminalManager.BuildShellCommandText("echo", ["it's"], isCmd: false);
+        Assert.Equal("echo 'it''s'", text);
+    }
+
+    [Fact]
+    public void Cmd_CleanSegmentsStayBare()
+    {
+        var text = TerminalManager.BuildShellCommandText("git", ["status"], isCmd: true);
+        Assert.Equal("git status", text);
+    }
+
+    [Fact]
+    public void Cmd_SpaceEscapedWithCaret()
+    {
+        var text = TerminalManager.BuildShellCommandText("echo", ["a b"], isCmd: true);
+        Assert.Equal("echo a^ b", text);
+    }
+
+    [Fact]
+    public void Cmd_MetacharactersEscapedWithCaret()
+    {
+        var text = TerminalManager.BuildShellCommandText("echo", ["a&calc|b"], isCmd: true);
+        Assert.Equal("echo a^&calc^|b", text);
+    }
 }

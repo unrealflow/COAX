@@ -140,6 +140,10 @@ public static class RhaiLimits
     public const int MaxMapSize = 65_536;
     public const int MaxHostCalls = 10_000;
     public const int MaxParallel = 16;
+    // 表达式/语句嵌套与值嵌套深度上限：防深嵌套脚本把解析器/求值器/克隆打爆栈
+    public const int MaxEvalDepth = 256;
+    public const int MaxParseDepth = 256;
+    public const int MaxValueDepth = 256;
 }
 
 public sealed class EvalOptions
@@ -160,6 +164,7 @@ public sealed class InterpCtx
     public long MaxOps = RhaiLimits.MaxOps;
     public int CallLevel;
     public int HostCalls;
+    public int EvalDepth;
 }
 
 public static class Interp
@@ -471,7 +476,10 @@ public static class Interp
                 {
                     if (idx.I >= 0 && idx.I < obj.A.Count)
                     {
-                        obj.A[(int)idx.I] = stmt.Op == "+=" ? DoPlus(obj.A[(int)idx.I], val) : val;
+                        // 存入前 DeepClone：阻断 `a[0] = a` 自引用环
+                        obj.A[(int)idx.I] = stmt.Op == "+="
+                            ? DoPlus(obj.A[(int)idx.I], val)
+                            : RhaiValues.DeepClone(val);
                     }
                 }
                 else if (obj.Kind == RhaiKind.Map && idx.IsStringy)
@@ -479,11 +487,11 @@ public static class Interp
                     if (stmt.Op == "+=")
                     {
                         var cur = obj.M.Get(idx.S);
-                        obj.M.Set(idx.S, cur is not null ? DoPlus(cur, val) : val);
+                        obj.M.Set(idx.S, cur is not null ? DoPlus(cur, val) : RhaiValues.DeepClone(val));
                     }
                     else
                     {
-                        obj.M.Set(idx.S, val);
+                        obj.M.Set(idx.S, RhaiValues.DeepClone(val));
                     }
                 }
                 else if (obj.Kind == RhaiKind.Str && idx.Kind == RhaiKind.Int)
@@ -500,11 +508,11 @@ public static class Interp
                     if (stmt.Op == "+=")
                     {
                         var cur = obj.M.Get(field.Name);
-                        obj.M.Set(field.Name, cur is not null ? DoPlus(cur, val) : val);
+                        obj.M.Set(field.Name, cur is not null ? DoPlus(cur, val) : RhaiValues.DeepClone(val));
                     }
                     else
                     {
-                        obj.M.Set(field.Name, val);
+                        obj.M.Set(field.Name, RhaiValues.DeepClone(val));
                     }
                 }
                 return null;
@@ -558,6 +566,21 @@ public static class Interp
     private static async Task<RhaiValue> EvalExpr(InterpCtx ctx, RhaiValues.RhaiScope scope, Expr expr)
     {
         CheckOps(ctx);
+        // 深嵌套表达式（如超长左折叠二元链）会线性加深递归，必须与解析深度一样封顶
+        if (++ctx.EvalDepth > RhaiLimits.MaxEvalDepth)
+            throw new RhaiRuntimeException("exceeded maximum expression nesting depth");
+        try
+        {
+            return await EvalExprInner(ctx, scope, expr);
+        }
+        finally
+        {
+            ctx.EvalDepth--;
+        }
+    }
+
+    private static async Task<RhaiValue> EvalExprInner(InterpCtx ctx, RhaiValues.RhaiScope scope, Expr expr)
+    {
         switch (expr)
         {
             case UnitLitExpr: return RhaiValue.Unit;

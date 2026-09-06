@@ -139,4 +139,7 @@ public sealed class EventHub : IWorkerEventSink
 
     public void NotificationConsumed(string workspaceId, long seq) =>
         Emit(null, "notification/consumed", new { workspaceId, seq });
+
+    /// <summary>agents.json 变更（含 ChatACP 侧外部修改）→ 面板重拉 themes.prefs / 配置视图。</summary>
+    public void ConfigChanged() => Emit(null, "config/changed", new { });
 }

@@ -46,6 +46,7 @@ public partial class WorkerService
                         Cwd = baseItem.Cwd,
                         ModelId = baseItem.ModelId,
                         AvailableModels = baseItem.AvailableModels,
+                        AvailableCommands = baseItem.AvailableCommands,
                         WrittenFiles = baseItem.WrittenFiles,
                         NotifyMode = baseItem.NotifyMode,
                         NotifyEnabled = baseItem.NotifyEnabled,

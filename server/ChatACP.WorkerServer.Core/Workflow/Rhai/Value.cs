@@ -109,8 +109,10 @@ public static class RhaiValues
         _ => false,
     };
 
-    public static bool RhaiEquals(RhaiValue a, RhaiValue b)
+    public static bool RhaiEquals(RhaiValue a, RhaiValue b, int depth = 0)
     {
+        if (depth > RhaiLimits.MaxValueDepth)
+            throw new RhaiRuntimeException("value nesting exceeds maximum depth");
         if (a.Kind != b.Kind)
         {
             if (a.Kind is RhaiKind.Int or RhaiKind.Float && b.Kind is RhaiKind.Int or RhaiKind.Float)
@@ -127,7 +129,7 @@ public static class RhaiValues
             case RhaiKind.Array:
                 if (a.A.Count != b.A.Count) return false;
                 for (int i = 0; i < a.A.Count; i++)
-                    if (!RhaiEquals(a.A[i], b.A[i])) return false;
+                    if (!RhaiEquals(a.A[i], b.A[i], depth + 1)) return false;
                 return true;
             case RhaiKind.Map:
                 if (a.M.Count != b.M.Count) return false;
@@ -135,7 +137,7 @@ public static class RhaiValues
                 {
                     var bv = b.M.Get(k);
                     if (bv is null) return false;
-                    if (!RhaiEquals(a.M.Get(k)!, bv)) return false;
+                    if (!RhaiEquals(a.M.Get(k)!, bv, depth + 1)) return false;
                 }
                 return true;
             case RhaiKind.Fn: return ReferenceEquals(a.F, b.F);
@@ -143,17 +145,19 @@ public static class RhaiValues
         }
     }
 
-    public static RhaiValue DeepClone(RhaiValue v)
+    public static RhaiValue DeepClone(RhaiValue v, int depth = 0)
     {
+        if (depth > RhaiLimits.MaxValueDepth)
+            throw new RhaiRuntimeException("value nesting exceeds maximum depth");
         switch (v.Kind)
         {
             case RhaiKind.Array:
                 var list = new List<RhaiValue>(v.A.Count);
-                foreach (var el in v.A) list.Add(DeepClone(el));
+                foreach (var el in v.A) list.Add(DeepClone(el, depth + 1));
                 return RhaiValue.Arr(list);
             case RhaiKind.Map:
                 var nm = new RhaiMap();
-                foreach (var k in v.M.OrderedKeys) nm.Set(k, DeepClone(v.M.Get(k)!));
+                foreach (var k in v.M.OrderedKeys) nm.Set(k, DeepClone(v.M.Get(k)!, depth + 1));
                 return RhaiValue.Map(nm);
             case RhaiKind.Fn:
                 var cloned = new RhaiFn

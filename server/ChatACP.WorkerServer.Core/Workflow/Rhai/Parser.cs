@@ -32,6 +32,8 @@ public static class Parser
     {
         public List<Token> Tokens = tokens;
         public int Pos;
+        // 语句/表达式递归深度（防 `((((…`、`{{{…`、深嵌套字面量打爆栈）
+        public int Depth;
     }
 
     private static Token Peek(ParseCtx ctx, int off = 0) =>
@@ -66,6 +68,24 @@ public static class Parser
     // ── statements ─────────────────────────────────────────────
 
     private static Stmt ParseStmt(ParseCtx ctx)
+    {
+        // 块/控制流语句递归（ParseStmt↔ParseBlock）与表达式递归同用一计数器封顶
+        if (++ctx.Depth > RhaiLimits.MaxParseDepth)
+        {
+            var t0 = Peek(ctx);
+            throw new ParseException("exceeded maximum nesting depth", t0.Line, t0.Col);
+        }
+        try
+        {
+            return ParseStmtInner(ctx);
+        }
+        finally
+        {
+            ctx.Depth--;
+        }
+    }
+
+    private static Stmt ParseStmtInner(ParseCtx ctx)
     {
         var t = Peek(ctx);
 
@@ -281,7 +301,22 @@ public static class Parser
 
     // ── expressions ────────────────────────────────────────────
 
-    private static Expr ParseExpr(ParseCtx ctx) => ParseIfExpr(ctx);
+    private static Expr ParseExpr(ParseCtx ctx)
+    {
+        if (++ctx.Depth > RhaiLimits.MaxParseDepth)
+        {
+            var t0 = Peek(ctx);
+            throw new ParseException("exceeded maximum expression nesting depth", t0.Line, t0.Col);
+        }
+        try
+        {
+            return ParseIfExpr(ctx);
+        }
+        finally
+        {
+            ctx.Depth--;
+        }
+    }
 
     private static Expr ParseIfExpr(ParseCtx ctx)
     {

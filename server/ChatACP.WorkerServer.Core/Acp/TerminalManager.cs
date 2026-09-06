@@ -75,7 +75,7 @@ public sealed class TerminalManager : IDisposable
         };
         foreach (var a in shellArgs) psi.ArgumentList.Add(a);
         // cmd 走 /d /s /c；pwsh/powershell 走 -NoLogo -NoProfile -Command。
-        var commandText = BuildShellCommandText(command, argList);
+        var commandText = BuildShellCommandText(command, argList, IsCmd(shell));
         if (IsCmd(shell)) { psi.ArgumentList.Add("/d"); psi.ArgumentList.Add("/s"); psi.ArgumentList.Add("/c"); }
         else { psi.ArgumentList.Add("-NoLogo"); psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-Command"); }
         psi.ArgumentList.Add(commandText);
@@ -223,11 +223,53 @@ public sealed class TerminalManager : IDisposable
         return (File.Exists(cmd) ? cmd : "cmd.exe", []);
     }
 
-    internal static string BuildShellCommandText(string command, IReadOnlyList<string> args)
+    /// <summary>
+    /// command+args → 单串 shell 命令。必须按 shell 语义逐段转义：裸拼接会让含空格的
+    /// 参数错位（git commit -m "hello world" → hello / world 两段），含 `;`/`|`/`&`
+    /// 的参数升级为 shell 语法（agent 可经反向调用注入任意命令）。
+    /// PowerShell：干净词保持裸词（否则 'git' 在 -Command 里只被回显不执行）；含特殊
+    /// 字符的段用单引号字符串字面量（'' 转义内嵌引号），命令段被引号时加 &amp; 调用运算符。
+    /// cmd：引号外的 ^ 逐字符转义（ArgumentList 会给整段再包一层引号，内嵌双引号包裹
+    /// 方案会被 cmd /s 的去引号规则破坏）；%VAR% 展开为已知局限。
+    /// </summary>
+    internal static string BuildShellCommandText(string command, IReadOnlyList<string> args, bool isCmd)
     {
-        var parts = new List<string> { command };
-        parts.AddRange(args.Where(a => a is not null));
+        var parts = new List<string>();
+        if (isCmd)
+        {
+            parts.Add(CmdEscape(command));
+            parts.AddRange(args.Where(a => a is not null).Select(CmdEscape));
+        }
+        else
+        {
+            var cmdSeg = PwshQuote(command);
+            if (!ReferenceEquals(cmdSeg, command) && cmdSeg != command) cmdSeg = "& " + cmdSeg;
+            parts.Add(cmdSeg);
+            parts.AddRange(args.Where(a => a is not null).Select(PwshQuote));
+        }
         return string.Join(" ", parts);
+    }
+
+    private static string PwshQuote(string s)
+    {
+        if (s.Length == 0) return "''";
+        bool needQuote = s.Any(c => c is ' ' or '\t' or '\n' or '\r' or '"' or '\'' or '`' or '$'
+            or ';' or '&' or '|' or '(' or ')' or '{' or '}' or '<' or '>' or ',');
+        return needQuote ? "'" + s.Replace("'", "''") + "'" : s;
+    }
+
+    private static string CmdEscape(string s)
+    {
+        if (s.Length == 0) return "\"\"";
+        var sb = new System.Text.StringBuilder(s.Length + 8);
+        foreach (var c in s)
+        {
+            if (c is ' ' or '\t' or '&' or '|' or '<' or '>' or '(' or ')' or '^' or '"'
+                or '!' or ',' or ';' or '=')
+                sb.Append('^');
+            sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private async Task PumpOutputAsync(ManagedTerminal m)

@@ -83,6 +83,30 @@ public class SnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildState_SurfacesAvailableCommands_FromUpdate()
+    {
+        var w = _h.CreateWorker("echo", WorkerDutyId.Designer);
+        var manager = _h.ManagerForWorker(w.WorkerId);
+        manager.EmitCommands =
+        [
+            new AgentCommandInfo { Name = "compact", Description = "压缩上下文" },
+            new AgentCommandInfo { Name = "review" },
+        ];
+
+        await _h.Service.SendAsync(new WorkersToolArgs
+        {
+            Mode = "send", WorkerId = w.WorkerId, Text = "announce commands", Wait = true, NotifyMode = "none",
+        }, _h.McpPrimary());
+
+        var entry = _h.Service.BuildState(w.WorkerId).Workers.Single(x => x.WorkerId == w.WorkerId);
+        Assert.NotNull(entry.AvailableCommands);
+        Assert.Equal(2, entry.AvailableCommands!.Count);
+        Assert.Equal("compact", entry.AvailableCommands[0].Name);
+        Assert.Equal("压缩上下文", entry.AvailableCommands[0].Description);
+        Assert.Null(entry.AvailableCommands[1].Description);
+    }
+
+    [Fact]
     public void BuildState_ContainsWorkspacesConfigDutiesAndPending()
     {
         var state = _h.Service.BuildState(null);
@@ -156,22 +180,55 @@ public class SnapshotTests : IDisposable
     [Fact]
     public async Task RestoreLastUsed_OncePerWorkspace_OnlyWhenPoolEmpty()
     {
-        // 预置 lastUsed（模拟此前面板创建过）
-        _h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", "echo:designer", null);
+        using var h = NewRestoreHarness();
+        h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", "echo:designer", null);
 
         // 首次 BuildState → 触发 restore（fire-and-forget）→ designer worker 被拉起
-        _ = _h.Service.BuildState(null);
-        await TestUtil.UntilAsync(() => _h.Service.BuildState(null).Workers.Count == 1, what: "restored worker appears");
-        var restored = _h.Service.BuildState(null).Workers[0];
+        _ = h.Service.BuildState(null);
+        await TestUtil.UntilAsync(() => h.Service.BuildState(null).Workers.Count == 1, what: "restored worker appears");
+        var restored = h.Service.BuildState(null).Workers[0];
         Assert.Equal(WorkerDutyId.Designer, restored.Duty);
         Assert.Equal("echo", restored.AgentName);
         Assert.Equal("echo:designer", restored.Label);
 
         // 同一 workspace 生命周期内只 restore 一次（池非空后不再拉起）
-        _h.Service.Stop(restored.WorkerId, force: false);
-        await TestUtil.UntilAsync(() => _h.Service.BuildState(null).Workers.Count == 0, what: "pool empty after stop");
+        h.Service.Stop(restored.WorkerId, force: false);
+        await TestUtil.UntilAsync(() => h.Service.BuildState(null).Workers.Count == 0, what: "pool empty after stop");
         await Task.Delay(300);
+        Assert.Empty(h.Service.BuildState(null).Workers);
+    }
+
+    [Fact]
+    public async Task RestoreLastUsed_DoesNotSpawnOnLaterWorkspaceRegister()
+    {
+        using var h = NewRestoreHarness();
+        h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", "echo:designer", null);
+        _ = h.Service.BuildState(null);
+        await TestUtil.UntilAsync(() => h.Service.BuildState(null).Workers.Count == 1, what: "initial restore");
+
+        var extraPath = Path.Combine(h.TempDir, "ws2");
+        Directory.CreateDirectory(extraPath);
+        h.Registry.Register("ws-2", extraPath);
+        _ = h.Service.BuildState(null);
+        await Task.Delay(400);
+        Assert.DoesNotContain(h.Service.BuildState(null).Workers, w => w.WorkspaceId == "ws-2");
+    }
+
+    [Fact]
+    public async Task RestoreLastUsed_OffByDefault()
+    {
+        _h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", "echo:designer", null);
+        _ = _h.Service.BuildState(null);
+        await Task.Delay(400);
         Assert.Empty(_h.Service.BuildState(null).Workers);
+    }
+
+    private static TestHarness NewRestoreHarness()
+    {
+        var json = TestHarness.BaseAgentsJson.Replace(
+            "\"dirtyFilePolicy\": \"confirm\"",
+            "\"dirtyFilePolicy\": \"confirm\", \"restoreLastUsedOnOpen\": true");
+        return new TestHarness(json);
     }
 
     [Fact]

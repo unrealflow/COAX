@@ -349,7 +349,7 @@ public sealed class WorkersConfigView
     public bool AllowWorkerSpawn { get; set; }
     public bool WorkerMutations { get; set; }
     public string DirtyFilePolicy { get; set; } = "confirm";      // confirm | block | off
-    public bool RestoreLastUsedOnOpen { get; set; } = true;
+    public bool RestoreLastUsedOnOpen { get; set; } = false;
     public string WorkflowStorage { get; set; } = "auto";
     public string WorkflowWorkspacePath { get; set; } = ".wci/workflows";
     public bool WorkflowRestoreLastOnOpen { get; set; } = true;
