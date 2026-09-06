@@ -26,6 +26,9 @@ sessions-export/
 # Scratch / temp test space
 TestSpace/
 
+# Session scratch notes (ZCode .tmp)
+.tmp/
+
 # IDE
 .vscode/
 *.user
