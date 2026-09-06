@@ -47,6 +47,7 @@ public sealed class ApiDispatcher
             case "workspaces.register": return RegisterWorkspace(args);
             case "workspaces.unregister": return UnregisterWorkspace(args);
             case "workspaces.files": return WorkspaceFiles(args);
+            case "fs.list_dir": return ListDir(args);
             case "shutdown": return new JsonObject { ["ok"] = true };   // 实际停机由 Program 处理
 
             // ── v3：完成通知消费（设计文档 §10，NotifyInbox）──
@@ -447,6 +448,28 @@ public sealed class ApiDispatcher
         return Ok();
     }
 
+    private static object ListDir(JsonObject a)
+    {
+        var listing = DirBrowser.List(Opt(a, "path"));
+        var arr = new JsonArray();
+        foreach (var e in listing.Entries)
+        {
+            arr.Add(new JsonObject
+            {
+                ["name"] = e.Name,
+                ["path"] = e.Path,
+                ["isDir"] = e.IsDir,
+            });
+        }
+        return new JsonObject
+        {
+            ["path"] = listing.Path,
+            ["parent"] = listing.Parent,
+            ["isRoots"] = listing.IsRoots,
+            ["entries"] = arr,
+        };
+    }
+
     private object WorkspaceFiles(JsonObject a)
     {
         var id = Opt(a, "workspaceId");
@@ -546,12 +569,14 @@ public sealed class ApiDispatcher
 
     private async Task<object> WorkflowRunAsync(JsonObject a, CancellationToken ct)
     {
+        // notifyPrimary：运行结束后把结果注入 Primary 侧栏（ChatACP「注入 Primary」对齐）。
+        var notifyPrimary = Arg(a, "notifyPrimary") is JsonValue nv && nv.GetValue<bool>();
         var args = new WorkersToolArgs
         {
             WorkflowId = Opt(a, "workflowId"),
             Input = Opt(a, "input"),
             Wait = Arg(a, "wait") is JsonValue wv ? wv.GetValue<bool>() : false,
-            NotifyMode = WorkerNotifyMode.None,
+            NotifyMode = notifyPrimary ? WorkerNotifyMode.Primary : WorkerNotifyMode.None,
         };
         var caller = PanelCaller(a);
         var run = await _workflow.RunByPresetOrIdAsync(Workspace(a), args, caller, ct).ConfigureAwait(false);

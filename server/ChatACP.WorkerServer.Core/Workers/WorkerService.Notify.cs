@@ -94,10 +94,15 @@ public sealed partial class WorkerService
     /// </summary>
     private async Task FireCompletionNotifyAsync(WorkerSlot slot, WorkerSession sess, bool ok, string? lastError, string? exportPath)
     {
+        // 读取+清空必须单次锁内原子完成：拆成两段时 stop/dispose 路径与正常回合
+        // 结束并发都读到非空 → 同一 completion 注入两次。
         PendingPrimaryNotify? pending;
-        lock (_stateLock) pending = sess.PendingPrimaryNotify;
+        lock (_stateLock)
+        {
+            pending = sess.PendingPrimaryNotify;
+            sess.PendingPrimaryNotify = null;
+        }
         if (pending is null) return;
-        lock (_stateLock) sess.PendingPrimaryNotify = null;
         if (pending.Mode == WorkerNotifyMode.Next)
         {
             // Async chain hop. DispatchNextHopAsync never throws — every failure

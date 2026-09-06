@@ -37,6 +37,8 @@ public sealed class FakeAgentManager : IAgentManager
     public List<JsonObject>? EmitToolCalls { get; set; }
     /// <summary>PromptAsync 期间发出的 thought chunk。</summary>
     public string? EmitThought { get; set; }
+    /// <summary>PromptAsync 期间发出的 available_commands_update（斜杠命令捕获测试用）。</summary>
+    public List<AgentCommandInfo>? EmitCommands { get; set; }
     /// <summary>回复文本前缀（默认 echo）。</summary>
     public string ReplyPrefix { get; set; } = "echo:";
 
@@ -87,6 +89,28 @@ public sealed class FakeAgentManager : IAgentManager
                     {
                         ["sessionUpdate"] = "agent_thought_chunk",
                         ["content"] = new JsonObject { ["type"] = "text", ["text"] = thought },
+                    },
+                },
+            });
+        }
+        if (EmitCommands is not null)
+        {
+            OnUpdate?.Invoke(new AgentUpdateEvent
+            {
+                SessionId = sessionId,
+                Method = "session/update",
+                Params = new JsonObject
+                {
+                    ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "available_commands_update",
+                        ["availableCommands"] = new JsonArray(EmitCommands
+                            .Select(c => (JsonNode)new JsonObject
+                            {
+                                ["name"] = c.Name,
+                                ["description"] = c.Description,
+                            })
+                            .ToArray()),
                     },
                 },
             });

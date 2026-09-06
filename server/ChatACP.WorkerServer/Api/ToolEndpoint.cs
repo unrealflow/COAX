@@ -30,19 +30,34 @@ public sealed class ToolEndpoint
         }
 
         args ??= new WorkersToolArgs();
-        // caller 身份只信任请求头（永不信任 body）
-        var callerRole = ctx.Request.Headers["X-ChatACP-Caller"].ToString() is { Length: > 0 } r ? r : "primary";
-        var callerWorkerId = ctx.Request.Headers["X-ChatACP-Worker-Id"].ToString() is { Length: > 0 } w ? w : null;
-        // hub（专属 Primary 会话）经 workers MCP 的调用升级为 primary 语义：
-        // 派生 token 已由鉴权中间件校验（HMAC(secret, hubWorkerId)，仅 hub 进程持有），
-        // 这里只做角色翻转 —— run_workflow / full 工具面 / notify primary 对 hub 放行。
-        // workspace 取 hub 归属（MCP 脚本不带 X-ChatACP-Workspace）。
+        // caller 身份由 token 类别决定（鉴权中间件已把 AuthCategory/workerId 写入
+        // HttpContext.Items）。请求头只能作提示，缺省不再默认 primary —— 否则 worker
+        // 派生 token 的调用方省略 X-ChatACP-Caller 即可冒充 primary 提权。
+        var category = ctx.Items.TryGetValue(AuthCheck.ItemCategory, out var catObj) && catObj is AuthCategory c
+            ? c : AuthCategory.None;
+        var authWorkerId = ctx.Items.TryGetValue(AuthCheck.ItemWorkerId, out var widObj) ? widObj as string : null;
+        string callerRole;
+        string? callerWorkerId;
         string? hubWorkspace = null;
-        if (callerRole == "worker" &&
-            !string.IsNullOrEmpty(callerWorkerId) &&
-            _workers.RoleOfWork(callerWorkerId) == "hub")
+        if (category == AuthCategory.Worker && !string.IsNullOrEmpty(authWorkerId))
         {
-            hubWorkspace = _workers.WorkspaceIdOfWork(callerWorkerId);
+            callerWorkerId = authWorkerId;
+            if (_workers.RoleOfWork(authWorkerId) == "hub")
+            {
+                // hub（专属 Primary 会话）经 workers MCP 的调用升级为 primary 语义：
+                // run_workflow / full 工具面 / notify primary 对 hub 放行；
+                // workspace 取 hub 归属（MCP 脚本不带 X-ChatACP-Workspace）。
+                callerRole = "primary";
+                callerWorkerId = null;
+                hubWorkspace = _workers.WorkspaceIdOfWork(authWorkerId);
+            }
+            else
+            {
+                callerRole = "worker";
+            }
+        }
+        else
+        {
             callerRole = "primary";
             callerWorkerId = null;
         }
@@ -83,7 +98,10 @@ public sealed class ToolEndpoint
 
 public static class ToolEndpointExtensions
 {
-    /// <summary>鉴权中间件：/api/* 与 /tool 需要 Bearer（主 token 或 per-worker 派生 token）。</summary>
+    /// <summary>
+    /// 鉴权中间件：/api/* 与 /tool 需要 Bearer（主 token 或 per-worker 派生 token）。
+    /// 鉴权结果（AuthCategory + 绑定 workerId）写入 HttpContext.Items 供端点做角色判定。
+    /// </summary>
     public static void UseWorkerServerAuth(this IApplicationBuilder app, RuntimeState runtime)
     {
         app.Use(async (ctx, next) =>
@@ -97,19 +115,34 @@ public static class ToolEndpointExtensions
                 if (string.IsNullOrEmpty(authHeader) && !string.IsNullOrEmpty(tokenQuery))
                     authHeader = $"Bearer {tokenQuery}";
                 var workerId = ctx.Request.Headers["X-ChatACP-Worker-Id"].ToString();
-                var callerIsWorker = ctx.Request.Headers["X-ChatACP-Caller"].ToString() == "worker";
-                if (!AuthCheck.IsValid(authHeader, runtime.Token, runtime.Secret,
-                        string.IsNullOrEmpty(workerId) ? null : workerId, callerIsWorker))
+                var auth = AuthCheck.Authenticate(authHeader, runtime.Token, runtime.Secret,
+                    string.IsNullOrEmpty(workerId) ? null : workerId);
+                if (auth.Category == AuthCategory.None)
                 {
-                    ctx.Response.StatusCode = 401;
-                    ctx.Response.ContentType = "application/json";
-                    await ctx.Response.WriteAsync(
-                        JsonSerializer.Serialize(new { ok = false, error = new { code = ErrorCodes.Unauthorized, message = "bearer token required" } }))
-                        .ConfigureAwait(false);
+                    await Reject(ctx).ConfigureAwait(false);
                     return;
                 }
+                // 派生 token（agent 进程）只允许 /tool：/api/* 面向面板/CLI，其中
+                // shutdown / fs.list_dir / workspaces.register 等方法必须主 token 专属，
+                // 否则任意 agent 进程可关停服务、全盘枚举目录、持久化注册工作区。
+                if (auth.Category == AuthCategory.Worker && path.StartsWith("/api", StringComparison.Ordinal))
+                {
+                    await Reject(ctx, "derived worker token is not valid for /api").ConfigureAwait(false);
+                    return;
+                }
+                ctx.Items[AuthCheck.ItemCategory] = auth.Category;
+                ctx.Items[AuthCheck.ItemWorkerId] = auth.WorkerId;
             }
             await next().ConfigureAwait(false);
         });
+    }
+
+    private static async Task Reject(HttpContext ctx, string? message = null)
+    {
+        ctx.Response.StatusCode = 401;
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(
+            JsonSerializer.Serialize(new { ok = false, error = new { code = ErrorCodes.Unauthorized, message = message ?? "bearer token required" } }))
+            .ConfigureAwait(false);
     }
 }

@@ -36,11 +36,24 @@ public partial class WorkerService
     // ───────────────────────────── restore lastUsed ─────────────────────────────
 
     /// <summary>
-    /// restoreLastUsedOnOpen：server 生命周期内每个 workspace 首次 BuildState 且
-    /// 该池无存活 slot 时执行一次（幂等；多标签不重复拉起）。异步 fire-and-forget。
+    /// restoreLastUsedOnOpen：仅在首次 BuildState 时，对当时已登记且池为空的工作区
+    /// 各 restore 一次。之后面板新连接/注册的工作区只标记、不默认拉起 worker。
     /// </summary>
     private void MaybeRestoreLastUsed(IReadOnlyList<WorkspaceInfo> workspaces)
     {
+        bool firstPass;
+        lock (_stateLock)
+        {
+            firstPass = !_initialRestorePassDone;
+            _initialRestorePassDone = true;
+            if (!firstPass)
+            {
+                foreach (var w in workspaces)
+                    _restoredWorkspaces.Add(w.WorkspaceId);
+                return;
+            }
+        }
+
         foreach (var w in workspaces)
         {
             var workspaceId = w.WorkspaceId;

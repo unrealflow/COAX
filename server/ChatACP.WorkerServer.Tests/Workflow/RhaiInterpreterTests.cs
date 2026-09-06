@@ -357,6 +357,73 @@ public class RhaiInterpreterTests
         Assert.Contains("exceeded maximum call depth", result.Error);
     }
 
+    // ── 资源上限回归（pad / 自引用 / 深嵌套）─────────────────
+
+    [Fact]
+    public async Task String_pad_exceeds_max_length_fails()
+    {
+        var result = await RunAsync("\"a\".pad(2000000)");
+        Assert.Equal("failed", result.Kind);
+        Assert.Contains("string exceeds maximum length", result.Error);
+    }
+
+    [Fact]
+    public async Task Array_pad_exceeds_max_size_fails()
+    {
+        var result = await RunAsync("let a = [1]; a.pad(200000, 0);");
+        Assert.Equal("failed", result.Kind);
+        Assert.Contains("array exceeds maximum size", result.Error);
+    }
+
+    [Fact]
+    public async Task Pad_still_fills_within_limits()
+    {
+        var result = await RunAsync("let a = [1]; a.pad(3, 0); a.len()");
+        Assert.Equal("completed", result.Kind);
+        Assert.Equal(3, L(result));
+    }
+
+    [Fact]
+    public async Task Self_reference_push_does_not_stack_overflow()
+    {
+        // 修复前：a.push(a) 构成自引用，后续 DeepClone/ToStr 无限递归（不可捕获的栈溢出）
+        var result = await RunAsync("let a = []; a.push(a); a.to_string()");
+        Assert.Equal("completed", result.Kind);
+        Assert.Equal("[[]]", S(result));
+    }
+
+    [Fact]
+    public async Task Self_reference_index_assign_does_not_stack_overflow()
+    {
+        var result = await RunAsync("let a = #{}; a[\"self\"] = a; type_of(a[\"self\"])");
+        Assert.Equal("completed", result.Kind);
+        Assert.Equal("map", S(result));
+    }
+
+    [Fact]
+    public void Parser_rejects_deep_paren_nesting()
+    {
+        var src = new string('(', 300) + "1" + new string(')', 300);
+        Assert.Throws<ParseException>(() => Parser.Parse(src));
+    }
+
+    [Fact]
+    public void Parser_rejects_deep_block_nesting()
+    {
+        var src = new string('{', 300) + new string('}', 300);
+        Assert.Throws<ParseException>(() => Parser.Parse(src));
+    }
+
+    [Fact]
+    public async Task Eval_rejects_deep_binary_chain()
+    {
+        // 解析为迭代左折叠树（解析深度正常），求值递归深度由 EvalDepth 守卫封顶
+        var src = string.Join(" + ", Enumerable.Repeat("1", 3000)) + ";";
+        var result = await RunAsync(src);
+        Assert.Equal("failed", result.Kind);
+        Assert.Contains("exceeded maximum expression nesting depth", result.Error);
+    }
+
     // ── meta extraction ────────────────────────────────────────
 
     [Fact]

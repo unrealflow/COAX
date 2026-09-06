@@ -149,6 +149,9 @@ public partial class WorkerService
             case "user_message_chunk":
                 if (sess.Replaying) HandleReplayUserChunk(slot, sess, update);
                 break;
+            case "available_commands_update":
+                HandleAvailableCommands(sess, update);
+                break;
         }
 
         // usage 里程碑（_meta.totalTokens 变化合并，camel/snake 双形态）。
@@ -170,6 +173,33 @@ public partial class WorkerService
                     };
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// available_commands_update 捕获（agent 斜杠命令）：存会话，随快照下发 composer
+    /// 内联命令面板。空数组 = agent 撤销（清空）；字段缺省保持原值。
+    /// </summary>
+    private void HandleAvailableCommands(WorkerSession sess, JsonObject update)
+    {
+        if (update["availableCommands"] is not JsonArray arr && update["available_commands"] is not JsonArray)
+            return;
+        var raw = (JsonArray?)update["availableCommands"] ?? (JsonArray?)update["available_commands"];
+        var list = new List<AgentCommandInfo>();
+        foreach (var n in raw!)
+        {
+            if (n is not JsonObject o) continue;
+            var name = ExtractUpdateString(o, "name") ?? "";
+            if (name.Length == 0) continue;
+            list.Add(new AgentCommandInfo
+            {
+                Name = name,
+                Description = ExtractUpdateString(o, "description"),
+            });
+        }
+        lock (_stateLock)
+        {
+            sess.AvailableCommands = list;
         }
     }
 
@@ -252,18 +282,42 @@ public partial class WorkerService
             {
                 if (n is JsonObject so)
                 {
-                    sections.Add(new WorkerMessageDetailSection
+                    var sec = new WorkerMessageDetailSection
                     {
                         Kind = ExtractUpdateString(so, "kind"),
                         Label = ExtractUpdateString(so, "label", "title"),
                         Body = ExtractUpdateString(so, "body", "content", "text"),
-                    });
+                    };
+                    // agent 自带结构化字段行时透传（ChatACP ToolDetailField 同形）
+                    if (so["fields"] is JsonArray fa)
+                    {
+                        var fields = new List<ToolDetailFieldInfo>();
+                        foreach (var f in fa)
+                        {
+                            if (f is not JsonObject fo) continue;
+                            var fkey = ExtractUpdateString(fo, "key", "name") ?? "";
+                            if (fkey.Length == 0) continue;
+                            fields.Add(new ToolDetailFieldInfo
+                            {
+                                Key = fkey,
+                                Value = ExtractUpdateString(fo, "value", "text") ?? "",
+                                Mono = fo["mono"] is JsonValue mv && mv.TryGetValue<bool>(out var mb) && mb,
+                            });
+                        }
+                        if (fields.Count > 0) sec.Fields = fields;
+                    }
+                    sections.Add(sec);
                 }
             }
         }
-        if (update["rawInput"] is JsonObject ri && sections.Count == 0)
+        // agent 未携带结构化 sections → 本地构建（ChatACP buildToolDetailSections 移植）：
+        // rawInput → Input 字段行；locations → Locations；content[] → Content/Diff/Terminal；
+        // rawOutput → 人类优先剥离（returnDisplay/stdout/exitCode/FileContent/残余浅字段）。
+        // 面板展开显示 key-value 行而非原始 JSON。
+        if (sections.Count == 0)
         {
-            sections.Add(new WorkerMessageDetailSection { Kind = "input", Label = "Input", Body = ri.ToJsonString(JsonOpts) });
+            try { sections.AddRange(ToolDetailSections.Build(update, toolKind)); }
+            catch { /* 构建失败不吞工具行本身 */ }
         }
         var toolId = ExtractUpdateString(update, "toolCallId", "id", "callId") ?? NewId("t");
         WorkerMessageRecord record;
@@ -284,6 +338,11 @@ public partial class WorkerService
                 if (detail is not null) existing.Detail = detail;
                 if (sections.Count > 0)
                 {
+                    // rawInput 只随首个 tool_call 到达：后续 update 重建 sections 时
+                    // 保留已捕获的 Input 段（ChatACP 同语义：Input+Diff+Content 共存）。
+                    var prevInput = existing.DetailSections?.FirstOrDefault(s => s.Kind == "input");
+                    if (prevInput is not null && !sections.Any(s => s.Kind == "input"))
+                        sections.Insert(0, prevInput);
                     existing.DetailSections = sections;
                     existing.Detail = string.Join("\n", sections.Select(s => s.Body ?? ""));
                 }

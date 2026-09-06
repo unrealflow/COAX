@@ -9,7 +9,9 @@
  *   __read <path>          → 反向调用 fs/read_text_file 并把内容回声出来
  *   __permission           → 发起 request_permission（两选项），等待结果并回声
  *   __tool                 → 发送 tool_call + tool_call_update（read 工具卡模拟）
- *   __thought              → 发送 agent_thought_chunk
+ *   __tool2                → rawInput/content-diff/FileContent（结构化详情验证）
+ *   __thought              → 发送 agent_thought_chunk（__thought <ms> 分片流式）
+ *   __commands             → 发送 available_commands_update（3 条斜杠命令）
  *   __slow <ms>            → 延迟后结束（测 busy/cancel）
  *   __fail                 → 返回 JSON-RPC error（测可恢复错误/auto-continue 路径）
  *   __crash                → process.exit(1)（测进程崩溃隔离）
@@ -132,9 +134,41 @@ async function runPrompt(sessionId, promptText, promptId) {
       currentPromptAbort = null;
       return;
     }
+    if (dir?.cmd === '__tool2') {
+      // 结构化详情链路验证：rawInput 字段行 + content diff + FileContent rawOutput
+      notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_2', kind: 'read', title: 'Read src/App.vue', rawInput: { target_file: 'D:\\demo\\src\\App.vue', offset: 800, limit: 50, variant: 'ReadFile' } } });
+      await new Promise((r) => setTimeout(r, 120));
+      notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc_2', status: 'completed', content: [{ type: 'diff', path: 'D:\\demo\\src\\App.vue', oldText: 'const a = 1;', newText: 'const a = 2;' }], rawOutput: { FileContent: { absolute_path: 'D:\\demo\\src\\App.vue', total_lines: 128, content: 'line one\nline two\nline three' } } } });
+      chunks('echo: tool2 finished');
+      reply(promptId, { stopReason: 'end_turn' });
+      currentPromptAbort = null;
+      return;
+    }
     if (dir?.cmd === '__thought') {
-      notify('session/update', { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: textBlock('thinking hard about it...') } });
+      // __thought <ms>：默认瞬时；带时长则分片流式思考（冻结时长 "Think · Xs" 验证）。
+      const totalMs = Math.min(30000, parseInt(dir.arg || '0', 10) || 0);
+      if (totalMs > 0) {
+        const step = 400;
+        for (let el = 0; el < totalMs; el += step) {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: textBlock(`thinking... (${el}ms)\n`) } });
+          await new Promise((r) => setTimeout(r, step));
+          if (abort.cancelled) { reply(promptId, { stopReason: 'cancelled' }); currentPromptAbort = null; return; }
+        }
+      } else {
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: textBlock('thinking hard about it...') } });
+      }
       chunks('echo: thought done');
+      reply(promptId, { stopReason: 'end_turn' });
+      currentPromptAbort = null;
+      return;
+    }
+    if (dir?.cmd === '__commands') {
+      notify('session/update', { sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [
+        { name: 'compact', description: '压缩当前会话上下文' },
+        { name: 'review', description: '审查最近的改动' },
+        { name: 'explain', description: '解释选中的代码' },
+      ] } });
+      chunks('echo: 3 commands available');
       reply(promptId, { stopReason: 'end_turn' });
       currentPromptAbort = null;
       return;

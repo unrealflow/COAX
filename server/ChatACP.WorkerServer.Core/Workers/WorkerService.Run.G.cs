@@ -45,9 +45,10 @@ public sealed partial class WorkerService
             sess.LastError = null;
             slot.LastError = null;
             // P0-2：标题取首条用户消息（截断 ≤48 字符），作为本地会话历史展示。
+            // 剥离 duty 注入头——否则 Tab 标题显示 "[ChatACP Worker · …" 而非用户正文。
             if (string.IsNullOrWhiteSpace(sess.Title))
             {
-                var t = composed.ReplaceLineEndings(" ").Trim();
+                var t = WorkerDuty.StripDutyInjectPrefix(composed).ReplaceLineEndings(" ").Trim();
                 sess.Title = t.Length > 48 ? t[..48] + "…" : t;
             }
         }
@@ -114,6 +115,9 @@ public sealed partial class WorkerService
                     lastError = sess.LastError;
                 }
                 FireWorkerChanged(slot);
+                // 回合收尾整表推送：客户端以 revision >= tail 清空流式覆盖（否则
+                // 最后一回合的行永远挂着 streaming——计时器不冻结、复制按钮缺失）。
+                PushSessionMessages(slot, sess);
                 // Every completed turn writes a compact session export (best-effort,
                 // BEFORE the completion notify so the injected message can reference it).
                 ExportCompactSession(slot, sess);

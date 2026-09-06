@@ -28,8 +28,9 @@ public static class Stdlib
         _ => "()",
     };
 
-    public static string ToStr(RhaiValue v)
+    public static string ToStr(RhaiValue v, int depth = 0)
     {
+        if (depth > RhaiLimits.MaxValueDepth) return "…";
         switch (v.Kind)
         {
             case RhaiKind.Unit: return "()";
@@ -39,10 +40,10 @@ public static class Stdlib
             case RhaiKind.Str: return v.S;
             case RhaiKind.Char: return v.S;
             case RhaiKind.Array:
-                return "[" + string.Join(", ", v.A.Select(ToStr)) + "]";
+                return "[" + string.Join(", ", v.A.Select(el => ToStr(el, depth + 1))) + "]";
             case RhaiKind.Map:
             {
-                var entries = v.M.OrderedKeys.Select(k => $"{k}: {ToStr(v.M.Get(k)!)}");
+                var entries = v.M.OrderedKeys.Select(k => $"{k}: {ToStr(v.M.Get(k)!, depth + 1)}");
                 return "#{" + string.Join(", ", entries) + "}";
             }
             case RhaiKind.Fn: return v.F.Name is null ? "Fn" : $"Fn({v.F.Name})";
@@ -70,10 +71,12 @@ public static class Stdlib
     };
 
     public static string JsonEncode(RhaiValue v) =>
-        RhaiToJs(v).ToJsonString(new System.Text.Json.JsonSerializerOptions());
+        RhaiToJs(v)?.ToJsonString(new System.Text.Json.JsonSerializerOptions()) ?? "null";
 
-    public static JsonNode? RhaiToJs(RhaiValue v)
+    public static JsonNode? RhaiToJs(RhaiValue v, int depth = 0)
     {
+        if (depth > RhaiLimits.MaxValueDepth)
+            throw new RhaiRuntimeException("value nesting exceeds maximum depth");
         switch (v.Kind)
         {
             case RhaiKind.Unit: return null;
@@ -85,13 +88,13 @@ public static class Stdlib
             case RhaiKind.Array:
             {
                 var arr = new JsonArray();
-                foreach (var el in v.A) arr.Add(RhaiToJs(el));
+                foreach (var el in v.A) arr.Add(RhaiToJs(el, depth + 1));
                 return arr;
             }
             case RhaiKind.Map:
             {
                 var obj = new JsonObject();
-                foreach (var k in v.M.OrderedKeys) obj[k] = RhaiToJs(v.M.Get(k)!);
+                foreach (var k in v.M.OrderedKeys) obj[k] = RhaiToJs(v.M.Get(k)!, depth + 1);
                 return obj;
             }
             case RhaiKind.Fn: return null;
@@ -185,9 +188,10 @@ public static class Stdlib
             {
                 long n = args.Count > 0 && args[0].Kind == RhaiKind.Int ? args[0].I : 0;
                 char ch = args.Count > 1 && args[1].IsStringy && args[1].S.Length > 0 ? args[1].S[0] : ' ';
-                string padded = s;
-                while (padded.Length < n) padded += ch;
-                padded = padded.Length > s.Length ? padded[..Math.Max((int)n, s.Length)] : padded;
+                if (n > s.Length && n > RhaiLimits.MaxStringLen)
+                    throw new RhaiRuntimeException("string exceeds maximum length");
+                // n ≤ MaxStringLen 时 (int) 转换安全；PadRight 替代 O(n²) 的逐字符拼接
+                string padded = n > s.Length ? s.PadRight((int)n, ch) : s;
                 return new StdlibResult { Value = RhaiValue.Str(padded) };
             }
             default:
@@ -211,7 +215,10 @@ public static class Stdlib
         switch (name)
         {
             case "push":
-                foreach (var a in args) arr.Add(a);
+                if (arr.Count + args.Count > RhaiLimits.MaxArraySize)
+                    throw new RhaiRuntimeException("array exceeds maximum size");
+                // 存入前 DeepClone：阻断 `a.push(a)` 这类自引用（否则 DeepClone/ToStr 无限递归栈溢出）
+                foreach (var a in args) arr.Add(RhaiValues.DeepClone(a));
                 return new StdlibResult { Value = RhaiValue.Int(arr.Count) };
             case "pop":
             {
@@ -241,7 +248,8 @@ public static class Stdlib
             case "set":
             {
                 long i = args.Count > 0 && args[0].Kind == RhaiKind.Int ? args[0].I : -1;
-                if (i >= 0 && i < arr.Count) arr[(int)i] = args.Count > 1 ? args[1] : RhaiValue.Unit;
+                if (i >= 0 && i < arr.Count)
+                    arr[(int)i] = RhaiValues.DeepClone(args.Count > 1 ? args[1] : RhaiValue.Unit);
                 return new StdlibResult { Value = RhaiValue.Unit };
             }
             case "len": return new StdlibResult { Value = RhaiValue.Int(arr.Count) };
@@ -270,7 +278,11 @@ public static class Stdlib
             {
                 long n = args.Count > 0 && args[0].Kind == RhaiKind.Int ? args[0].I : 0;
                 var val = args.Count > 1 ? args[1] : RhaiValue.Unit;
-                while (arr.Count < n) arr.Add(val);
+                if (n > arr.Count && n > RhaiLimits.MaxArraySize)
+                    throw new RhaiRuntimeException("array exceeds maximum size");
+                // 先克隆一次再填充：val 为目标数组自身（a.pad(n, a)）时取有限快照，避免自引用
+                var fill = RhaiValues.DeepClone(val);
+                while (arr.Count < n) arr.Add(fill);
                 return new StdlibResult { Value = RhaiValue.Int(arr.Count) };
             }
             case "clear":

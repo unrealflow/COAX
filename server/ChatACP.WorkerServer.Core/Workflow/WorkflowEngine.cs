@@ -460,9 +460,14 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             s.PresetId == DefaultScripts.BuiltinDefaultChainPresetId && s.WorkspaceId == workspaceId);
         if (existing is not null)
         {
-            existing.Script = DefaultScripts.DefaultChainScript;
-            existing.Name = DefaultScripts.BuiltinDefaultChainName;
-            existing.UpdatedAt = NowMs();
+            // 仅在无未落盘编辑时刷新默认模板；dirty（200ms debounce 未 flush / 落盘
+            // 失败 / RestoreLast 路径）时保留用户内容，否则编辑被抹回默认 = 丢稿。
+            if (!existing.Dirty)
+            {
+                existing.Script = DefaultScripts.DefaultChainScript;
+                existing.Name = DefaultScripts.BuiltinDefaultChainName;
+                existing.UpdatedAt = NowMs();
+            }
             return existing;
         }
         // 内存槽：不落盘；storage 用于「内置首次编辑/另存为」决定目标库。

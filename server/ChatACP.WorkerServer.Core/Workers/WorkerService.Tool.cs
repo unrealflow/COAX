@@ -713,6 +713,7 @@ public partial class WorkerService
     private static JsonObject GitDiffSince(string since, string wsPath, CancellationToken ct)
     {
         var result = new JsonObject();
+        Process? process = null;
         try
         {
             var psi = new ProcessStartInfo
@@ -726,22 +727,46 @@ public partial class WorkerService
             };
             psi.ArgumentList.Add("diff");
             if (!string.IsNullOrWhiteSpace(since)) psi.ArgumentList.Add(since);
-            using var process = Process.Start(psi) ?? throw Err(ErrorCodes.Internal, "failed to start git");
+            process = Process.Start(psi) ?? throw Err(ErrorCodes.Internal, "failed to start git");
             var outTask = process.StandardOutput.ReadToEndAsync(ct);
             var errTask = process.StandardError.ReadToEndAsync(ct);
-            process.WaitForExit(60_000);
+            if (!process.WaitForExit(60_000))
+            {
+                // 超时必须杀进程树：否则 git 进程泄漏，且对活进程读 ExitCode 会抛
+                // InvalidOperationException。超大 diff 也一并截断，避免塞爆 Rhai 字符串。
+                TryKillTree(process);
+                result["exit_code"] = -1;
+                result["error"] = "git diff timed out after 60000ms";
+                result["diff"] = "";
+                DrainQuietly(outTask, errTask);
+                return result;
+            }
             result["exit_code"] = process.ExitCode;
-            result["diff"] = outTask.GetAwaiter().GetResult();
+            result["diff"] = CapRing(outTask.GetAwaiter().GetResult());
             var errOut = errTask.GetAwaiter().GetResult();
             if (errOut.Length > 0) result["stderr"] = errOut;
         }
         catch (Exception err)
         {
+            if (process is not null) TryKillTree(process);
             result["exit_code"] = -1;
             result["error"] = err.Message;
             result["diff"] = "";
         }
         return result;
+    }
+
+    private static void TryKillTree(Process p)
+    {
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+        catch { /* 已退出 / 已释放 */ }
+    }
+
+    /// <summary>观察读取任务（超时/取消路径），异常不外泄为 UnobservedTaskException。</summary>
+    private static void DrainQuietly(Task<string> a, Task<string> b)
+    {
+        try { Task.WaitAll([a, b], 1000); }
+        catch { /* 取消/中断的读取异常按设计忽略 */ }
     }
 }
 

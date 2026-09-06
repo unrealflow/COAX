@@ -132,6 +132,10 @@ public sealed class AcpClient : IAsyncDisposable
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingCall { Method = method, Tcs = tcs };
 
+        // 先注册进 _pending 再挂超时/取消回调：若顺序颠倒，CancelAfter 在注册完成前
+        // 触发时 removed=false → 不 TrySetException，请求照常发出且永无超时（CTS 泄漏）。
+        lock (_pendingLock) _pending["n:" + id] = pending;
+
         if (timeoutMs > 0)
         {
             var cts = new CancellationTokenSource();
@@ -162,7 +166,6 @@ public sealed class AcpClient : IAsyncDisposable
             });
         }
 
-        lock (_pendingLock) _pending["n:" + id] = pending;
         try { Write(request); }
         catch (Exception ex)
         {

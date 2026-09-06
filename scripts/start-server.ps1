@@ -13,9 +13,10 @@
 #   - start: skips if an instance is already healthy; spawns dotnet in background,
 #     waits for /health, prints panel URL with #token= (panel auto-login).
 #   - rebuild (P0-4): before starting, compares source mtimes vs built artifacts
-#     (server .cs/.csproj vs dll; web src/vite/tsconfig/package.json vs dist) and
-#     rebuilds what changed: dotnet build for the server, npm run build + sync to
-#     wwwroot (and bin\wwwroot) for the web UI. -Build forces a full rebuild.
+#     (server .cs/.csproj/.props vs dll; web src/vite/tsconfig/package.json vs dist)
+#     and rebuilds what changed: npm install if node_modules is missing, npm run
+#     build + sync to wwwroot (and bin\wwwroot) for the web UI, dotnet build for
+#     the server. -Build forces a full rebuild.
 #   - logs:  ~/.chatacp/worker-server/server.log / server.err.log
 #   - runtime: ~/.chatacp/worker-server/runtime.json (pid/port/url/token/secret)
 
@@ -34,7 +35,13 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Repo    = Split-Path -Parent $PSScriptRoot
-$BinDir  = Join-Path $Repo "server\ChatACP.WorkerServer\bin\$Configuration\net9.0"
+$Tfm     = 'net9.0'
+$propsFile = Join-Path $Repo 'server\Directory.Build.props'
+if (Test-Path $propsFile) {
+    $tfmMatch = Select-String -Path $propsFile -Pattern '<TargetFramework>([^<]+)</TargetFramework>' | Select-Object -First 1
+    if ($tfmMatch) { $Tfm = $tfmMatch.Matches[0].Groups[1].Value }
+}
+$BinDir  = Join-Path $Repo "server\ChatACP.WorkerServer\bin\$Configuration\$Tfm"
 $Dll     = Join-Path $BinDir 'ChatACP.WorkerServer.dll'
 $WsDir   = Join-Path $env:USERPROFILE '.chatacp\worker-server'
 $Runtime = Join-Path $WsDir 'runtime.json'
@@ -99,9 +106,50 @@ function Get-NewestWriteTime([string]$Path) {
     return $item.LastWriteTime
 }
 
+function Resolve-Npm {
+    $cmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $cmd = Get-Command npm -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Test-WebDeps {
+    $webDir = Join-Path $Repo 'server\web'
+    $tscCmd = Join-Path $webDir 'node_modules\.bin\tsc.cmd'
+    $viteCmd = Join-Path $webDir 'node_modules\.bin\vite.cmd'
+    return ((Test-Path $tscCmd) -and (Test-Path $viteCmd))
+}
+
+function Ensure-WebDeps {
+    if (Test-WebDeps) { return }
+    $webDir = Join-Path $Repo 'server\web'
+    $npm = Resolve-Npm
+    if (-not $npm) {
+        Write-Error 'npm not found in PATH. Install Node.js, then retry.'
+        exit 1
+    }
+    Write-Host "web node_modules missing - installing dependencies ..."
+    Push-Location $webDir
+    try {
+        $ok = $false
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & $npm install --no-audit --no-fund --registry https://registry.npmjs.org/
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "npm install failed (attempt $attempt/3)."
+            if ($attempt -lt 3) { Start-Sleep -Seconds 3 }
+        }
+        if (-not $ok) { Write-Error 'npm install failed'; exit 1 }
+    } finally { Pop-Location }
+    if (-not (Test-WebDeps)) {
+        Write-Error 'web dependencies still missing after npm install (tsc/vite not found).'
+        exit 1
+    }
+}
+
 function Test-ServerNeedsBuild {
     if (-not (Test-Path $Dll)) { return $true }
-    $latest = Get-ChildItem (Join-Path $Repo 'server') -Recurse -File -Include *.cs,*.csproj -ErrorAction SilentlyContinue |
+    $latest = Get-ChildItem (Join-Path $Repo 'server') -Recurse -File -Include *.cs,*.csproj,*.props -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $srcTime = if ($null -ne $latest) { $latest.LastWriteTime } else { [DateTime]::MinValue }
@@ -127,6 +175,7 @@ function Sync-WebToBin {
     $wwwroot = Join-Path $Repo 'server\ChatACP.WorkerServer\wwwroot'
     $binWwwroot = Join-Path $BinDir 'wwwroot'
     Write-Host "syncing web/dist -> wwwroot (+ bin\wwwroot) ..."
+    New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
     Remove-Item (Join-Path $wwwroot 'assets\*') -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $dist '*') $wwwroot -Recurse -Force
     if (Test-Path $binWwwroot) {
@@ -140,11 +189,13 @@ function Ensure-Build {
     $webNeeds = if ($Build) { $true } else { Test-WebNeedsBuild }
 
     if ($webNeeds) {
+        Ensure-WebDeps
         $webDir = Join-Path $Repo 'server\web'
+        $npm = Resolve-Npm
         Write-Host "web sources changed - building web UI ..."
         Push-Location $webDir
         try {
-            npm run build
+            & $npm run build
             if ($LASTEXITCODE -ne 0) { Write-Error 'web build failed'; exit 1 }
         } finally { Pop-Location }
         Sync-WebToBin
@@ -210,6 +261,8 @@ Ensure-Build
 
 New-Item -ItemType Directory -Force -Path $WsDir | Out-Null
 Write-Host "starting ChatACP.WorkerServer on port $Port ..."
+# Allow net9.0 builds to start on a newer shared framework when 9.0 is absent.
+if (-not $env:DOTNET_ROLL_FORWARD) { $env:DOTNET_ROLL_FORWARD = 'Major' }
 $proc = Start-Process -FilePath 'dotnet' `
     -ArgumentList "`"$Dll`" --port $Port" `
     -WorkingDirectory $BinDir `
