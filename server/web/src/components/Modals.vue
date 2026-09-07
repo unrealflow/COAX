@@ -1,1 +1,3 @@
-PLACEHOLDER_DO_NOT_USE
+<script setup lang="ts">
+// RESTORED_VIA_PUSH_FILES_NEXT
+</script>
