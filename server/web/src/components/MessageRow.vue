@@ -1,1 +1,4 @@
-__LOAD_FILE__/workspace/agent-tools/R7_B2_MessageRow.vue
+<script setup lang="ts">
+import './MessageRow.styles.css';
+PLACEHOLDER_REPLACE_WITH_FULL_CONTENT
+</script>
