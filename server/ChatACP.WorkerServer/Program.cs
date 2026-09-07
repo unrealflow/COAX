@@ -228,6 +228,22 @@ app.MapPost("/api/{**method}", async (HttpContext ctx, string method) =>
     }
     try
     {
+        // R6-P0-1 / R7：磁盘历史 rename/delete（Grok/DSH）— Program 接线，避免整文件改 ApiDispatcher。
+        if (method == "workers.sessions.history.rename")
+        {
+            var workerId = args?["workerId"]?.GetValue<string>() ?? throw new WorkerServerException(ErrorCodes.MissingParam, "workerId is required");
+            var sessionId = args?["sessionId"]?.GetValue<string>() ?? throw new WorkerServerException(ErrorCodes.MissingParam, "sessionId is required");
+            var title = args?["title"]?.GetValue<string>() ?? throw new WorkerServerException(ErrorCodes.MissingParam, "title is required");
+            workers.RenameHistorySession(workerId, sessionId, title);
+            return Results.Json(new { ok = true, result = new JsonObject() });
+        }
+        if (method == "workers.sessions.history.delete")
+        {
+            var workerId = args?["workerId"]?.GetValue<string>() ?? throw new WorkerServerException(ErrorCodes.MissingParam, "workerId is required");
+            var sessionId = args?["sessionId"]?.GetValue<string>() ?? throw new WorkerServerException(ErrorCodes.MissingParam, "sessionId is required");
+            workers.DeleteHistorySession(workerId, sessionId);
+            return Results.Json(new { ok = true, result = new JsonObject() });
+        }
         var result = await dispatcher.DispatchAsync(method, args, ctx.RequestAborted).ConfigureAwait(false);
         if (method == "shutdown")
         {
