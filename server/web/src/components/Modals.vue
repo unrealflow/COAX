@@ -1,45 +1,24 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import WcsSelect from './WcsSelect.vue';
 import type { WcsOption } from './WcsSelect.vue';
-import { isRpcError, rpc } from '../api/rpc';
 import type {
- DirListEntry,
- DirListResult,
  ElicitationSchemaProperty,
- ServerConfigInfo,
  WorkflowStorage,
  WorkerDutyId,
 } from '../api/types';
 import {
- boot,
  closeModal,
  createWorker,
  createWorkflow,
- disposeConnection,
  effectiveWorkspaceId,
  findWorker,
- registerWorkspace,
  respondConfirm,
  respondElicitation,
  store,
- toast,
- toastError,
- unregisterWorkspace,
 } from '../stores/store';
-import {
- applyDensity,
- applyTheme,
- applyThemePack,
- clearThemePack,
- getCurrentPackId,
- getDensity,
- getTheme,
- listThemePacks,
- type ThemeDensity,
- type ThemePackMeta,
-} from '../stores/theme';
 import { vFocusTrap } from '../util/focusTrap';
+import ModalsExtra from './ModalsExtra.vue';
 import './Modals.styles.css';
 
 const createState = reactive({
@@ -283,268 +262,10 @@ function openEliUrl(): void {
  if (url) window.open(url, '_blank', 'noopener');
 }
 
-const themeOpen = computed(() => store.modal?.kind === 'theme');
-const packs = ref<ThemePackMeta[]>([]);
-const packLoading = ref(false);
-const packError = ref('');
-const activePack = ref<string | null>(null);
-
-const density = ref<ThemeDensity>(getDensity());
-const DENSITIES: Array<{ id: ThemeDensity; label: string; desc: string }> = [
- { id: 'comfortable', label: '舒适', desc: '宽松间距' },
- { id: 'standard', label: '标准', desc: '默认' },
- { id: 'compact', label: '紧凑', desc: '高信息密度' },
-];
-
-function pickDensity(d: ThemeDensity): void {
- density.value = d;
- applyDensity(d);
-}
-
-watch(themeOpen, (open) => {
- if (!open) return;
- packError.value = '';
- activePack.value = getCurrentPackId();
- void loadPacks();
-});
-
-async function loadPacks(): Promise<void> {
- packLoading.value = true;
- try {
-  packs.value = await listThemePacks();
- } catch (e) {
-  packError.value = (e as Error).message || '读取主题包目录失败';
- } finally {
-  packLoading.value = false;
- }
-}
-
-async function pickBase(t: 'dark' | 'light'): Promise<void> {
- clearThemePack();
- applyTheme(t);
- activePack.value = null;
-}
-
-async function pickPack(id: string): Promise<void> {
- packError.value = '';
- try {
-  await applyThemePack(id);
-  activePack.value = id;
- } catch (e) {
-  packError.value = (e as Error).message || '应用主题包失败';
- }
-}
-
-const wsOpen = computed(() => store.modal?.kind === 'ws-add');
-const wsState = reactive({ path: '', name: '', persistent: true, error: '', busy: false });
-const wsPicker = reactive({
- open: false,
- busy: false,
- path: '',
- parent: null as string | null,
- isRoots: false,
- entries: [] as DirListEntry[],
- selected: '',
- error: '',
-});
-const pickerCanConfirm = computed(
- () => !!(wsPicker.selected || (!wsPicker.isRoots && wsPicker.path)),
-);
-
-watch(wsOpen, (open) => {
- if (!open) {
-  wsPicker.open = false;
-  return;
- }
- wsState.path = '';
- wsState.name = '';
- wsState.persistent = true;
- wsState.error = '';
- wsState.busy = false;
-});
-
-function folderNameFromPath(p: string): string {
- const t = p.replace(/[\\/]+$/, '');
- const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
- return (i >= 0 ? t.slice(i + 1) : t) || t;
-}
-
-async function loadPicker(path?: string): Promise<void> {
- wsPicker.busy = true;
- wsPicker.error = '';
- wsPicker.selected = '';
- try {
-  const res = await rpc<DirListResult>('fs.list_dir', path ? { path } : {});
-  wsPicker.path = res.path ?? '';
-  wsPicker.parent = res.parent ?? null;
-  wsPicker.isRoots = !!res.isRoots;
-  wsPicker.entries = res.entries ?? [];
- } catch (e) {
-  if (path && isRpcError(e, 'NOT_FOUND')) {
-   await loadPicker(undefined);
-   return;
-  }
-  wsPicker.error = (e as Error).message || '无法列出目录';
-  wsPicker.entries = [];
- } finally {
-  wsPicker.busy = false;
- }
-}
-
-async function browseWs(): Promise<void> {
- wsPicker.open = true;
- const start = wsState.path.trim();
- await loadPicker(start || undefined);
-}
-
-function closePicker(): void {
- wsPicker.open = false;
-}
-
-function onWsMask(): void {
- if (wsPicker.open) return;
- closeModal();
-}
-
-function onGlobalModalClose(): void {
- if (!store.modal) return;
- if (wsPicker.open) {
-  wsPicker.open = false;
-  return;
- }
- closeModal();
-}
-window.addEventListener('coax:modal-close', onGlobalModalClose);
-onUnmounted(() => window.removeEventListener('coax:modal-close', onGlobalModalClose));
-
-async function pickerUp(): Promise<void> {
- if (wsPicker.isRoots || wsPicker.busy) return;
- if (wsPicker.parent) await loadPicker(wsPicker.parent);
- else await loadPicker(undefined);
-}
-
-async function pickerEnter(entry: DirListEntry): Promise<void> {
- if (wsPicker.busy) return;
- await loadPicker(entry.path);
-}
-
-function pickerSelectRow(entry: DirListEntry): void {
- wsPicker.selected = entry.path;
-}
-
-function confirmPicker(): void {
- const p = wsPicker.selected || (!wsPicker.isRoots ? wsPicker.path : '');
- if (!p) {
-  wsPicker.error = '请选择一个文件夹';
-  return;
- }
- const prevName = folderNameFromPath(wsState.path);
- const nextName = folderNameFromPath(p);
- wsState.path = p;
- if (!wsState.name.trim() || wsState.name.trim() === prevName) {
-  if (nextName) wsState.name = nextName;
- }
- closePicker();
-}
-
-async function submitWs(): Promise<void> {
- const p = wsState.path.trim();
- if (!p) {
-  wsState.error = '请输入工作区绝对路径';
-  return;
- }
- wsState.busy = true;
- wsState.error = '';
- try {
-  await registerWorkspace(p, wsState.name || undefined, wsState.persistent);
-  closeModal();
- } catch (e) {
-  wsState.error = (e as Error).message || '注册失败';
- } finally {
-  wsState.busy = false;
- }
-}
-
-async function removeWs(workspaceId: string): Promise<void> {
- try {
-  await unregisterWorkspace(workspaceId);
- } catch (e) {
-  wsState.error = (e as Error).message || '移除失败';
- }
-}
-
-const settingsOpen = computed(() => store.modal?.kind === 'settings');
-const serverConfig = ref<ServerConfigInfo | null>(null);
-const configLoading = ref(false);
-const configError = ref('');
-
-watch(settingsOpen, (open) => {
- if (!open) return;
- serverConfig.value = null;
- configError.value = '';
- configLoading.value = true;
- rpc<ServerConfigInfo>('server.config')
-  .then((c) => {
-   serverConfig.value = c;
-  })
-  .catch((e) => {
-   configError.value = (e as Error).message || '读取 server 配置失败';
-  })
-  .finally(() => {
-   configLoading.value = false;
-  });
-});
-
-const connText = computed(() =>
- store.connection === 'connected' ? '已连接'
-  : store.connection === 'reconnecting' ? '重连中…'
-  : '连接中…',
-);
-const connKind = computed(() =>
- store.connection === 'connected' ? 'ok' : store.connection === 'reconnecting' ? 'warn' : 'info',
-);
-const hostName = window.location.host;
-
-function openThemeFromSettings(): void {
- closeModal();
- store.modal = { kind: 'theme' };
-}
-
-async function copyConfigDir(dir: string): Promise<void> {
- try {
-  await navigator.clipboard.writeText(dir + '\\config.json');
- } catch {
-
- }
-}
-
-async function copyRuntimeJson(path: string): Promise<void> {
- try {
-  await navigator.clipboard.writeText(path);
- } catch {
-
- }
-}
-
-const reconnecting = ref(false);
-async function onReconnect(): Promise<void> {
- if (reconnecting.value) return;
- reconnecting.value = true;
- try {
-  store.bootFailed = false;
-  store.booted = false;
-  disposeConnection();
-  boot();
-  toast('已重新连接', 'ok');
- } catch (e) {
-  toastError(e, '重新连接失败');
- } finally {
-  reconnecting.value = false;
- }
-}
 </script>
 
 <template>
+
 
 <div v-if="confirmModalState" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
 <div class="wcs-modal-card">
@@ -558,3 +279,178 @@ class="wcs-btn"
 :class="confirmModalState.danger ? 'danger' : 'primary'"
 @click="confirmModalState.onOk(); closeModal()"
 >
+{{ confirmModalState.confirmText || '确定' }}
+</button>
+</div>
+</div>
+</div>
+
+<div v-else-if="promptModalState" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
+<div class="wcs-modal-card wide">
+<h3>{{ promptModalState.title }}</h3>
+<label class="wcs-field">
+<span v-if="promptModalState.label">{{ promptModalState.label }}</span>
+<input
+v-model="promptValue"
+type="text"
+:placeholder="promptModalState.placeholder || ''"
+autofocus
+@keydown.enter.prevent="submitPrompt"
+/>
+</label>
+<div class="wcs-modal-actions">
+<button type="button" class="wcs-btn" @click="closeModal">取消</button>
+<button type="button" class="wcs-btn primary" @click="submitPrompt">确定</button>
+</div>
+</div>
+</div>
+
+<div v-else-if="createOpen" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
+<div class="wcs-modal-card wide">
+<h3 v-if="createAsHub">拉起 Hub</h3>
+<h3 v-else>新建 Worker</h3>
+<p class="wcs-modal-desc">
+{{ createAsHub
+? 'Hub 是托管 Primary 会话：与它对话，由它自主派活 / 编排。'
+: '同职责默认复用已有 Worker，不重复创建。' }}
+</p>
+<label class="wcs-field">
+<span>工作区</span>
+<WcsSelect v-model="createState.workspaceId" :options="workspaceOptions" block placeholder="无可用工作区" />
+</label>
+<label class="wcs-field">
+<span>Agent</span>
+<WcsSelect v-model="createState.agentName" :options="agentOptions" block />
+</label>
+<label v-if="createModelOptions.length" class="wcs-field">
+<span>模型</span>
+<WcsSelect v-model="createState.modelId" :options="createModelOptions" block placeholder="默认模型" />
+<p class="wcs-field-hint">模型为运行时能力；也可创建后在聊天页顶部切换。</p>
+</label>
+<div v-if="!createAsHub" class="wcs-field duty-field">
+<span>职责</span>
+<div class="duty-segs">
+<button
+v-for="seg in dutySegments"
+:key="seg.id"
+type="button"
+class="duty-seg"
+:class="{ active: createState.duty === seg.id }"
+:title="`${seg.label} · ${seg.summary}`"
+@click="createState.duty = seg.id"
+>
+{{ seg.short }}
+</button>
+</div>
+<p class="wcs-field-hint">{{ dutyHint }}</p>
+</div>
+<label class="wcs-field">
+<span>标签（可选）</span>
+<input v-model="createState.label" type="text" :placeholder="createAsHub ? '例如 主控' : '例如 plan-a'" @keydown.enter.prevent="submitCreate" />
+</label>
+<label v-if="!createAsHub" class="wcs-chk wcs-field">
+<input v-model="createState.forceNew" type="checkbox" />
+<span>强制新建（忽略复用）</span>
+</label>
+<p v-if="createState.error" class="wcs-field-danger">{{ createState.error }}</p>
+<div class="wcs-modal-actions">
+<button type="button" class="wcs-btn" @click="closeModal">取消</button>
+<button type="button" class="wcs-btn primary" @click="submitCreate">{{ createAsHub ? '拉起' : '创建' }}</button>
+</div>
+</div>
+</div>
+
+<div v-else-if="wfNewOpen" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask" @mousedown.self="closeModal">
+<div class="wcs-modal-card wide">
+<h3>新建工作流</h3>
+<label class="wcs-field">
+<span>名称</span>
+<input
+v-model="wfNewState.name"
+type="text"
+placeholder="例如 my-workflow"
+autofocus
+@keydown.enter.prevent="submitWfNew"
+/>
+</label>
+<label class="wcs-field">
+<span>保存位置</span>
+<WcsSelect v-model="wfNewState.storage" :options="wfNewStorageOptions" block />
+</label>
+<p v-if="wfNewState.error" class="wcs-field-danger">{{ wfNewState.error }}</p>
+<div class="wcs-modal-actions">
+<button type="button" class="wcs-btn" @click="closeModal">取消</button>
+<button type="button" class="wcs-btn primary" @click="submitWfNew">创建</button>
+</div>
+</div>
+</div>
+
+<div v-if="dirtyConfirm" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask">
+<div class="wcs-modal-card">
+<h3>脏文件写入确认</h3>
+<p class="wcs-modal-desc">
+Worker「{{ dirtyLabel() }}」想要写入一个在主会话中存在未保存更改的文件。批准可能覆盖你未保存的编辑。
+</p>
+<p class="dirty-path wcs-mono">{{ dirtyConfirm.path }}</p>
+<div class="wcs-modal-actions">
+<button type="button" class="wcs-btn danger" @click="respondConfirm(dirtyConfirm.requestId, false)">拒绝</button>
+<button type="button" class="wcs-btn primary" @click="respondConfirm(dirtyConfirm.requestId, true)">批准写入</button>
+</div>
+</div>
+</div>
+
+<div v-if="elicitation" v-focus-trap role="dialog" aria-modal="true" class="wcs-modal-mask">
+<div class="wcs-modal-card wide">
+<h3>Agent 请求输入</h3>
+<p v-if="elicitation.message" class="wcs-modal-desc eli-message">{{ elicitation.message }}</p>
+
+<template v-if="elicitation.mode === 'form'">
+<label v-for="f in eliFields" :key="f.key" class="wcs-field">
+<span>{{ f.prop.title || f.key }}{{ f.required ? ' *' : '' }}<template v-if="f.prop.description"> — {{ f.prop.description }}</template></span>
+<WcsSelect
+v-if="f.type === 'enum'"
+:model-value="String(eliValues[f.key] ?? '')"
+:options="eliEnumOptions(f.prop)"
+block
+@update:model-value="eliValues[f.key] = $event"
+/>
+<input
+v-else-if="f.type === 'number'"
+v-model="eliValues[f.key]"
+type="number"
+:min="f.prop.minimum"
+:max="f.prop.maximum"
+/>
+<WcsSelect
+v-else-if="f.type === 'boolean'"
+:model-value="eliValues[f.key] ? 'yes' : 'no'"
+:options="[{ value: 'yes', label: '是' }, { value: 'no', label: '否' }]"
+block
+@update:model-value="eliValues[f.key] = $event === 'yes'"
+/>
+<input v-else v-model="eliValues[f.key]" type="text" />
+</label>
+<p v-if="!eliFields.length && !eliError" class="wcs-field-hint">（该请求未携带可填写字段）</p>
+<p v-if="eliError" class="wcs-field-danger">{{ eliError }}</p>
+
+<p v-if="eliSubmitted" class="eli-submitted">
+<span class="wcs-dot running"></span> 已提交，等待 agent 继续…
+</p>
+<div v-if="!eliSubmitted" class="wcs-modal-actions">
+<button type="button" class="wcs-btn" @click="respondElicitation(elicitation.requestId, { cancelled: true })">取消</button>
+<button type="button" class="wcs-btn primary" @click="submitElicitation">{{ eliError && eliError.startsWith('提交失败') ? '重试' : '提交' }}</button>
+</div>
+</template>
+
+<template v-else>
+<p class="eli-url wcs-mono">{{ elicitation.url || '' }}</p>
+<div class="wcs-modal-actions">
+<button type="button" class="wcs-btn" @click="respondElicitation(elicitation.requestId, { cancelled: true })">取消请求</button>
+<button type="button" class="wcs-btn primary" @click="openEliUrl">在新标签页打开</button>
+</div>
+</template>
+</div>
+</div>
+
+<ModalsExtra />
+</template>
