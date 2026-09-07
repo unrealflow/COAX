@@ -33,6 +33,14 @@ const titleTooltip = computed(() => {
   const w = props.worker;
   return [w.workerId, w.cwd, w.modelId].filter(Boolean).join('\n');
 });
+/** R7：只读 cwd 芯片（展示用；禁止 mid-chat 切换）。 */
+const cwdChip = computed(() => {
+  const cwd = (props.worker.cwd || '').trim();
+  if (!cwd) return '';
+  const parts = cwd.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 2) return cwd;
+  return `…/${parts.slice(-2).join('/')}`;
+});
 const modelOptions = computed<WcsOption[]>(() =>
   (props.worker.availableModels || []).map((m) => ({
     value: m.modelId,
@@ -82,7 +90,6 @@ function beginInlineRename(s: { localId: string; title?: string }, ev?: Event): 
   renamingLocalId.value = s.localId;
   renameDraft.value = s.title || s.localId || '';
   void nextTick(() => {
-    // FE-19：模板 ref 定位（querySelector 在多实例下会命中错误节点）
     renameEl.value?.focus();
     renameEl.value?.select();
   });
@@ -191,6 +198,7 @@ function onDelete(): void {
       <span class="ch-title" :title="titleTooltip">{{ worker.label || worker.agentName }}</span>
       <span v-if="worker.role === 'hub'" class="wcs-badge hub" title="托管 Primary 会话">HUB</span>
       <span v-else class="wcs-badge" :class="dutyClass(worker.duty)" :title="worker.duty"><span class="duty-dot" :class="dutyDotClass(worker.duty)"></span>{{ dutyShort(worker.duty) }}</span>
+      <span v-if="cwdChip" class="ch-cwd wcs-mono" :title="worker.cwd || ''">{{ cwdChip }}</span>
       <span class="spacer"></span>
       <WcsSelect v-if="modelOptions.length > 0" :model-value="worker.modelId || ''" :options="modelOptions" small placeholder="模型" title="切换当前 Worker 模型" class="ch-model" @change="(v: string) => setModel(v)" />
       <div ref="menuRoot" class="ch-menu-root">
@@ -237,6 +245,7 @@ function onDelete(): void {
 .ch-avatar.hub .ch-avatar-txt { color: var(--wcs-alias-amber); }
 .ch-avatar-dot { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border: 2px solid var(--wcs-alias-bg); border-radius: 50%; box-sizing: content-box; }
 .ch-title { font-size: var(--wcs-text-14); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.ch-cwd { flex: none; max-width: 28%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--wcs-text-11); color: var(--wcs-alias-fg-faint); padding: 2px 8px; border: 1px solid var(--wcs-alias-line); border-radius: var(--wcs-specific-radius-btn); background: var(--wcs-alias-chip); }
 .wcs-badge.hub { color: var(--wcs-alias-amber); border: 1px solid color-mix(in srgb, var(--wcs-alias-amber) 45%, transparent); background: transparent; }
 .spacer { flex: 1; }
 @media (max-width: 1080px) { .ch-model { display: none; } }
