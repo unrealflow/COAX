@@ -1,1 +1,1 @@
-@file:/workspace/coax-r7/out/MessageRow.vue
+file:///workspace/agent-tools/R7_B2_MessageRow.vue
