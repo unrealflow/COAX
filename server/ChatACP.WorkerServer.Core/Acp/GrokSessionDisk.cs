@@ -5,12 +5,12 @@ using System.Text.Json.Nodes;
 namespace ChatACP.WorkerServer.Core.Acp;
 
 /// <summary>
-/// Grok CLI 的会话持久化在 ~/.grok/sessions/&lt;urlencoded-cwd&gt;/&lt;id&gt;/ 下。
+/// Grok CLI 的会话持久化在 ~/.grok/sessions/<urlencoded-cwd>/<id>/ 下。
 /// Grok 的 ACP session/list 在 Windows 上 cwd 过滤是大小写敏感的精确匹配，
 /// 即使工作区匹配也可能返回 0 行；因此列表历史从磁盘 summary.json 读取
 /// （grokSessionDisk.ts 的 C# 移植，语义同构）。
 /// </summary>
-public static class GrokSessionDisk
+public static partial class GrokSessionDisk
 {
     /// <summary>与 TS 版一致的 summary 文件列表缓存（目录 mtime 失效）。</summary>
     private static readonly Dictionary<string, (long MtimeMs, List<string> Files)> SummaryFileCache = new();
@@ -48,7 +48,7 @@ public static class GrokSessionDisk
 
     /// <summary>
     /// Grok 磁盘目录名编码是 escape()/%-风格（反斜杠 → %5C、冒号 → %3A、斜杠 → %2F）。
-    /// encodeURIComponent 不编码 `\`，与真实磁盘目录不匹配——必须逐字符编码。
+    /// encodeURIComponent 不编码 `\\`，与真实磁盘目录不匹配——必须逐字符编码。
     /// </summary>
     public static string GrokEncodeDirName(string s)
     {
@@ -73,7 +73,7 @@ public static class GrokSessionDisk
 
     /// <summary>
     /// 工作区 cwd 的 URL 编码目录名候选。Grok 存
-    /// `~/.grok/sessions/&lt;urlencoded-cwd&gt;/&lt;id&gt;/summary.json`；磁盘编码随 cwd
+    /// `~/.grok/sessions/<urlencoded-cwd>/<id>/summary.json`；磁盘编码随 cwd
     /// 传入 Grok 的方式变化（正/反斜杠、驱动字母大小写），列表/查找先探测这些
     /// 候选，命中为空再全量扫描回退。
     /// </summary>
