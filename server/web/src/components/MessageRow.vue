@@ -1,1 +1,1 @@
-file:///workspace/agent-tools/R7_B2_MessageRow.vue
+__LOAD_FILE__/workspace/agent-tools/R7_B2_MessageRow.vue
