@@ -20,6 +20,7 @@ public static class ErrorCodes
     public const string UnknownAgent = "UNKNOWN_AGENT";
     public const string WorkerNotFound = "WORKER_NOT_FOUND";
     public const string SessionNotFound = "SESSION_NOT_FOUND";
+    public const string HistoryUnsupported = "HISTORY_UNSUPPORTED";
     public const string WaitTimeout = "WAIT_TIMEOUT";
     public const string SetModelFailed = "SET_MODEL_FAILED";
     public const string SwitchWhileBusy = "SWITCH_WHILE_BUSY";
