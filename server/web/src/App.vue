@@ -46,6 +46,22 @@ function onDragStart(e: MouseEvent): void {
   e.preventDefault();
 }
 
+/** R8-4: splitter keyboard */
+function onSplitterKey(e: KeyboardEvent): void {
+  if (store.ui.sidebarCollapsed) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') {
+    e.preventDefault();
+    setSidebarWidth(store.ui.sidebarWidth - 16);
+  } else if (k === 'ArrowRight') {
+    e.preventDefault();
+    setSidebarWidth(store.ui.sidebarWidth + 16);
+  } else if (k === 'Enter' || k === ' ') {
+    e.preventDefault();
+    toggleSidebar();
+  }
+}
+
 const showWorkflow = computed(() => {
   const wf = selectedWorkflow();
   return !!store.selectedWorkflowId && !!wf;
@@ -184,7 +200,7 @@ onBeforeUnmount(() => {
       </div>
       <Sidebar v-else />
     </aside>
-    <div class="splitter" :class="{ active: dragging, hidden: store.ui.sidebarCollapsed }" title="拖拽调整宽度 · 双击折叠/展开" @mousedown="onDragStart" @dblclick="toggleSidebar"></div>
+    <div class="splitter" :class="{ active: dragging, hidden: store.ui.sidebarCollapsed }" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" tabindex="0" title="拖拽调整宽度 · 双击折叠/展开" @mousedown="onDragStart" @dblclick="toggleSidebar" @keydown="onSplitterKey"></div>
     <main class="main-pane" data-ds-part="main">
       <div v-if="store.lastError" class="err-banner">
         <span class="txt">{{ store.lastError }}</span>

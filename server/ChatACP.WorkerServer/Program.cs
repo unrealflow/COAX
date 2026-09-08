@@ -9,7 +9,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 
 var version = "0.1.0";
 
-// ── CLI 参数（§13：--port --host --mcp-dir --log-level --config）──
+// CLI args
 int port = 0;
 string host = "127.0.0.1";
 string? mcpDirOverride = null;
@@ -26,16 +26,14 @@ for (var i = 0; i < args.Length - 1; i++)
 }
 if (host is not ("127.0.0.1" or "localhost" or "::1"))
 {
-    Console.Error.WriteLine("refusing to bind non-loopback host (remote RCE guard, design §8.1): " + host);
+    Console.Error.WriteLine("refusing to bind non-loopback host: " + host);
     return 2;
 }
 
-// ── v3 独立模式配置（config.json + workspaces.json，设计文档 §13）──
 var serverConfig = ServerConfigLoader.Load(cliConfigPath: configPath);
 if (port > 0) serverConfig.Port = port;
 if (!string.IsNullOrEmpty(host)) serverConfig.Host = host;
 
-// ── 单实例锁（§8.1）：第二实例静默退出 ──
 var runtime = new RuntimeState();
 if (!runtime.TryAcquireLock())
 {
@@ -58,12 +56,7 @@ services.AddSingleton<IHostBridgeClient>(sp => sp.GetRequiredService<HostBridgeC
 services.AddSingleton<IAgentsConfig>(_ => new AgentsConfig(
     Environment.GetEnvironmentVariable("CHATACP_AGENTS_CONFIG")));
 services.AddSingleton<IAgentManagerFactory, AgentManagerFactory>();
-services.AddSingleton(sp => new WorkerServiceOptions
-{
-    ServerVersion = version,
-    // v3：NotifyInbox / dirtyFilePolicy / getErrors / 通知默认 mode 直接来自 ServerConfig。
-    // ServerBaseUrl/Token/Secret 在启动后回填（端口此时才确定）。
-});
+services.AddSingleton(sp => new WorkerServiceOptions { ServerVersion = version });
 services.AddSingleton<NotifyInbox>(sp =>
 {
     var reg = sp.GetRequiredService<WorkspaceRegistry>();
@@ -92,7 +85,6 @@ var dispatcher = app.Services.GetRequiredService<ApiDispatcher>();
 var toolEndpoint = app.Services.GetRequiredService<ToolEndpoint>();
 var inbox = app.Services.GetRequiredService<NotifyInbox>();
 
-// ── v3：工作区从 workspaces.json 加载（无插件注册、无心跳）──
 foreach (var entry in serverConfig.Workspaces)
 {
     try
@@ -105,8 +97,6 @@ foreach (var entry in serverConfig.Workspaces)
             Capabilities = [],
         };
         var info = registry.Register(reg);
-        // AgentNames 若配置了则写入 WorkflowAgentNames？目前 registry 不存 agentNames 白名单；
-        // contextWindow 已带。注册虚拟 agent 列表留空（v3 仅 agents.json）。
         _ = info;
         hub.Log("info", $"workspace loaded: {info.WorkspaceId} -> {entry.Path}");
     }
@@ -116,19 +106,15 @@ foreach (var entry in serverConfig.Workspaces)
     }
 }
 
-// ── v3：NotifyInbox 事件 → SSE 帧（notification/available|consumed，设计文档 §8.3）──
 inbox.OnAvailable += (ws, seq) => hub.NotificationAvailable(ws, seq);
 inbox.OnConsumed += (ws, seq) => hub.NotificationConsumed(ws, seq);
 
-// ── 与 ChatACP 共享的 agents.json 外部变更（ChatACP 侧编辑）→ SSE config/changed
-//    → 面板热同步（theme 视觉参数 / 包名跟随 / workers 上限视图）──
 app.Services.GetRequiredService<IAgentsConfig>().OnChanged += () =>
 {
     try { hub.ConfigChanged(); }
-    catch { /* 广播失败不影响配置读取（Config 每次调用现读） */ }
+    catch { }
 };
 
-// ── 启动后回填运行时坐标（runtime.json + WorkerServiceOptions）──
 app.Lifetime.ApplicationStarted.Register(() =>
 {
     try
@@ -156,7 +142,6 @@ app.Lifetime.ApplicationStarted.Register(() =>
     }
 });
 
-// ── workflow runners 接线（TS setWorkflowRunner/Wait/Stop 同构，无循环依赖）──
 static JsonObject RunToJson(WorkflowEngine engine, WorkflowRun run)
 {
     var node = System.Text.Json.JsonSerializer.SerializeToNode(run, ApiJson.Options) as JsonObject ?? new JsonObject();
@@ -197,18 +182,10 @@ workers.SetWorkflowWaitRunner(async (workflowId, timeoutMs) =>
 });
 workers.SetWorkflowStopRunner(workflowId =>
 {
-    try
-    {
-        engine.Stop(workflowId);
-        return true;
-    }
-    catch
-    {
-        return false;
-    }
+    try { engine.Stop(workflowId); return true; }
+    catch { return false; }
 });
 
-// ── 中间件与端点 ──
 app.UseWorkerServerAuth(runtime);
 
 app.MapGet("/health", () => Results.Json(new { ok = true, version }));
@@ -280,7 +257,6 @@ app.MapGet("/api/events", async (HttpContext ctx) =>
     try
     {
         var reader = conn.Outbound.Reader;
-        var heartbeatMs = 15000;
         while (!ctx.RequestAborted.IsCancellationRequested && await reader.WaitToReadAsync().ConfigureAwait(false))
         {
             while (reader.TryRead(out var frame))
@@ -289,20 +265,11 @@ app.MapGet("/api/events", async (HttpContext ctx) =>
                 await ctx.Response.Body.FlushAsync().ConfigureAwait(false);
             }
         }
-        // WaitToReadAsync false = hub 关闭该连接
-        _ = heartbeatMs;
     }
-    catch (OperationCanceledException)
-    {
-        // 客户端断开
-    }
-    finally
-    {
-        hub.Disconnect(conn.Id);
-    }
+    catch (OperationCanceledException) { }
+    finally { hub.Disconnect(conn.Id); }
 });
 
-// ── 静态面板（Vue dist）+ SPA fallback ──
 var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
 if (Directory.Exists(webRoot))
 {
@@ -320,8 +287,6 @@ else
         $"<p>v{version} — panel dist not built (see server/web).</p>", "text/html"));
 }
 
-// ── 主题包静态资源（~/.chatacp/theme-packs → /themes/<pack>/<file>；theme.css / 背景图）──
-// PhysicalFileProvider 自带路径穿越保护；资源不含敏感信息（loopback-only server）。
 if (Directory.Exists(serverConfig.ThemePacksDir))
 {
     app.UseStaticFiles(new StaticFileOptions
@@ -331,7 +296,6 @@ if (Directory.Exists(serverConfig.ThemePacksDir))
     });
 }
 
-// ── worker 进程监控（§12 metrics 行；2s 节流，仅选中 worker）──
 var lastCpu = new Dictionary<int, (TimeSpan cpu, DateTime at)>();
 _ = Task.Run(async () =>
 {
@@ -355,18 +319,11 @@ _ = Task.Run(async () =>
             hub.WorkerMetrics(entry.WorkspaceId, entry.WorkerId, pid, Math.Round(percent, 1), proc.WorkingSet64,
                 (now - proc.StartTime.ToUniversalTime()).TotalSeconds);
         }
-        catch
-        {
-            // 进程已退出 / 状态尚未就绪 — 静默
-        }
+        catch { }
     }
 });
 
-// ── 优雅停机（JobObject kill-on-close 保证 agent 全灭）──
-app.Lifetime.ApplicationStopping.Register(() =>
-{
-    // v3 独立模式无插件 bridge 心跳；NotifyInbox 持久化在退出前 flush（Dispose 由 DI 处理）。
-});
+app.Lifetime.ApplicationStopping.Register(() => { });
 
 app.Run();
 runtime.Dispose();
@@ -375,7 +332,6 @@ return 0;
 static string ResolveMcpDir(string? explicitDir)
 {
     if (!string.IsNullOrEmpty(explicitDir) && Directory.Exists(explicitDir)) return explicitDir;
-    // 向上找 <repo>/media/mcp；找不到退回 vendored thirdparty/mcp
     var dir = new DirectoryInfo(AppContext.BaseDirectory);
     for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
     {
