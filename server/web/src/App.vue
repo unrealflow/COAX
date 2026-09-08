@@ -12,6 +12,7 @@ import Toasts from './components/Toasts.vue';
 import CoaxMark from './components/CoaxMark.vue';
 import CommandPalette from './components/CommandPalette.vue';
 import { boot, cancelActive, disposeConnection, openNewHubView, selectedWorkflow, setSidebarWidth, store, toggleCommandPalette, toggleLogs, toggleSidebar, toast } from './stores/store';
+import { reconnectServer } from './stores/storeHelpers';
 import { clearToken } from './api/token';
 import { matchShortcut } from './util/shortcuts';
 
@@ -132,10 +133,7 @@ async function copyLaunchCommand(): Promise<void> {
 }
 
 function reloadApp(): void {
-  store.bootFailed = false;
-  store.booted = false;
-  disposeConnection();
-  boot();
+  reconnectServer();
 }
 
 function clearTokenAndRetry(): void {
@@ -197,6 +195,7 @@ onBeforeUnmount(() => {
       <div v-else-if="store.booted && store.connection !== 'connected'" class="conn-banner-main" role="status">
         <span class="wcs-dot running"></span>
         <span class="txt">{{ store.connection === 'reconnecting' ? '与服务器的连接已断开，正在重连…' : '正在建立连接…' }}</span>
+        <button type="button" class="wcs-btn sm conn-reconnect" @click="reconnectServer">重新连接</button>
       </div>
       <div v-if="!store.booted" class="boot-main" aria-hidden="true"><div class="boot-composer"></div></div>
       <template v-else>
@@ -225,6 +224,7 @@ onBeforeUnmount(() => {
 .err-banner .txt { flex: 1; word-break: break-all; }
 .conn-banner-main { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 12px; background: color-mix(in srgb, var(--wcs-alias-run) 10%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--wcs-alias-run) 40%, transparent); color: var(--wcs-alias-run); font-size: var(--wcs-text-13); z-index: 10; }
 .conn-banner-main .txt { flex: 1; }
+.conn-reconnect { flex: none; height: 24px; padding: 0 10px; font-size: var(--wcs-text-12); }
 .boot-skel { display: flex; flex-direction: column; gap: 10px; padding: 56px 14px 0; }
 .skel-bar { height: 12px; border-radius: var(--wcs-alias-radius-control); background: var(--wcs-alias-hover); animation: skel-pulse 1.6s ease-in-out infinite; }
 @keyframes skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }

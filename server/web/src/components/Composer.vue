@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import './Composer.styles.css';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { AgentCommandInfo, AttachImage, WorkerUiEntry } from '../api/types';
 import {
   cancelPendingText,
@@ -97,17 +97,24 @@ function saveDraft(workerId: string, value: string): void {
 }
 
 watch(
-  () => props.worker.workerId,
-  (next, prev) => {
-    if (prev) saveDraft(prev, text.value);
-    text.value = loadDraft(next);
-    histIdx.value = -1;
-    void nextTick(fit);
+  () => [props.worker.workerId, props.worker.activeLocalId] as const,
+  ([nextWid], prev) => {
+    const prevWid = prev?.[0];
+    if (prevWid && prevWid !== nextWid) saveDraft(prevWid, text.value);
+    if (!prev || prevWid !== nextWid) {
+      text.value = loadDraft(nextWid);
+      histIdx.value = -1;
+    }
+    void nextTick(() => {
+      fit();
+      ta.value?.focus();
+    });
   },
 );
 onMounted(() => {
   text.value = loadDraft(props.worker.workerId);
   fit();
+  ta.value?.focus();
 });
 
 const HISTORY_KEY = 'wcs_input_history';
@@ -190,6 +197,17 @@ watch(text, () => {
 
 const images = ref<AttachImage[]>([]);
 const lightbox = ref<string | null>(null);
+function onLightboxKey(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || !lightbox.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  lightbox.value = null;
+}
+watch(lightbox, (v) => {
+  if (v) document.addEventListener('keydown', onLightboxKey, true);
+  else document.removeEventListener('keydown', onLightboxKey, true);
+});
+onBeforeUnmount(() => document.removeEventListener('keydown', onLightboxKey, true));
 const fileInput = ref<HTMLInputElement | null>(null);
 const dragging = ref(false);
 
@@ -616,7 +634,7 @@ const canSend = computed(() => !!text.value.trim() || images.value.length > 0);
       </div>
     </div>
     <!-- B3：lightbox（点击遮罩关闭） -->
-    <div v-if="lightbox" class="lightbox" @click.self="lightbox = null">
+    <div v-if="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" @click.self="lightbox = null">
       <img :src="lightbox" alt="图片预览" />
     </div>
   </div>

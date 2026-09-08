@@ -21,6 +21,7 @@ import {
   toggleSidebar,
   visibleWorkers,
 } from '../stores/store';
+import { reconnectServer } from '../stores/storeHelpers';
 import { toggleTheme } from '../stores/theme';
 import { buildExportFilename, buildSessionMarkdown } from '../util/exportMd';
 import { vFocusTrap } from '../util/focusTrap';
@@ -45,7 +46,7 @@ function fuzzyScore(q: string, text: string): number {
   const query = q.trim().toLowerCase();
   const t = text.toLowerCase();
   if (!query) return 0;
-  if (t.includes(query)) return 100 + query.length;
+  if (t.includes(query)) return 100 + (query.length);
   let qi = 0;
   let score = 0;
   let streak = 0;
@@ -54,7 +55,7 @@ function fuzzyScore(q: string, text: string): number {
       qi++;
       streak = streak > 0 ? streak + 1 : 1;
       score += streak * 2;
-      if (i === 0) score += 5; // 前缀加分
+      if (i === 0) score += 5;
     } else {
       streak = 0;
     }
@@ -111,6 +112,12 @@ const commands = computed<Cmd[]>(() => {
       keys: shortcutText('toggle-sidebar'),
       run: () => toggleSidebar(),
     },
+    {
+      id: 'reconnect',
+      label: '重新连接服务器',
+      group: '操作',
+      run: () => reconnectServer(),
+    },
   ];
   for (const w of visibleWorkers()) {
     cmds.push({
@@ -120,7 +127,6 @@ const commands = computed<Cmd[]>(() => {
       group: 'Worker',
       run: () => selectWorker(w.workerId),
     });
-    // B9：每个 session tab 切换
     for (const s of w.sessions ?? []) {
       cmds.push({
         id: `session:${w.workerId}:${s.localId}`,
@@ -145,7 +151,6 @@ const commands = computed<Cmd[]>(() => {
   return cmds;
 });
 
-/** B9：fuzzy 过滤 + 排序（命中 label / hint / group）。 */
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
   if (!q) return commands.value;

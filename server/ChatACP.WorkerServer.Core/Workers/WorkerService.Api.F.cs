@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Config;
 
 namespace ChatACP.WorkerServer.Core.Workers;
@@ -175,5 +176,51 @@ public partial class WorkerService
             slot.LastActiveAt = Now;
         }
         FireWorkerChanged(slot);
+    }
+
+    /// <summary>
+    /// workers.sessions.history.rename：Grok/DSH 磁盘历史标题重命名。
+    /// 不支持的 agent → HISTORY_UNSUPPORTED；找不到 → SESSION_NOT_FOUND。
+    /// </summary>
+    public void RenameHistorySession(string workerId, string sessionId, string title)
+    {
+        var slot = RequireScopedWorker(workerId, null);
+        var sess = ResolveSession(slot, null, null);
+        var sid = (sessionId ?? "").Trim();
+        if (sid.Length == 0) throw Err(ErrorCodes.MissingParam, "sessionId is required");
+        var t = (title ?? "").Trim();
+        if (t.Length == 0) throw Err(ErrorCodes.MissingParam, "title is required");
+        var cwd = sess.Cwd ?? slot.WorkspacePath;
+        var agentType = AgentType.DetectAgentType(sess.Manager.Entry.Command);
+        bool ok;
+        if (agentType == AgentTypes.Grok)
+            ok = GrokSessionDisk.RenameSession(sid, t, cwd);
+        else if (sess.Manager.AgentName.Equals("dsh", StringComparison.OrdinalIgnoreCase))
+            ok = DshHistoryMutations.RenameSession(sid, t, cwd);
+        else
+            throw Err(ErrorCodes.HistoryUnsupported, "当前 Agent 不支持磁盘历史重命名（仅 Grok / DSH）");
+        if (!ok) throw Err(ErrorCodes.SessionNotFound, $"history session not found: {sid}");
+    }
+
+    /// <summary>
+    /// workers.sessions.history.delete：Grok/DSH 磁盘历史删除。
+    /// 不支持的 agent → HISTORY_UNSUPPORTED；找不到 → SESSION_NOT_FOUND。
+    /// </summary>
+    public void DeleteHistorySession(string workerId, string sessionId)
+    {
+        var slot = RequireScopedWorker(workerId, null);
+        var sess = ResolveSession(slot, null, null);
+        var sid = (sessionId ?? "").Trim();
+        if (sid.Length == 0) throw Err(ErrorCodes.MissingParam, "sessionId is required");
+        var cwd = sess.Cwd ?? slot.WorkspacePath;
+        var agentType = AgentType.DetectAgentType(sess.Manager.Entry.Command);
+        bool ok;
+        if (agentType == AgentTypes.Grok)
+            ok = GrokSessionDisk.DeleteSession(sid, cwd);
+        else if (sess.Manager.AgentName.Equals("dsh", StringComparison.OrdinalIgnoreCase))
+            ok = DshHistoryMutations.DeleteSession(sid, cwd);
+        else
+            throw Err(ErrorCodes.HistoryUnsupported, "当前 Agent 不支持磁盘历史删除（仅 Grok / DSH）");
+        if (!ok) throw Err(ErrorCodes.SessionNotFound, $"history session not found: {sid}");
     }
 }
