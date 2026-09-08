@@ -9,7 +9,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 namespace ChatACP.WorkerServer;
 
 /// <summary>
-/// unary RPC 分派（POST /api/&lt;method&gt;，设计文档 §8.2 方法表）。
+/// unary RPC 分派（POST /api/<method>，设计文档 §8.2 方法表）。
 /// 领域错误（WorkerServerException）→ {ok:false,error}；未知 method → NOT_FOUND。
 /// </summary>
 public sealed class ApiDispatcher
@@ -88,6 +88,8 @@ public sealed class ApiDispatcher
             case "workers.sessions": return _workers.Sessions(Req(args, "workerId"));
             case "workers.sessions.list": return _workers.ListSessions(Req(args, "workerId"), Opt(args, "cursor"));
             case "workers.sessions.load": await _workers.LoadSessionAsync(Req(args, "workerId"), Req(args, "sessionId")).ConfigureAwait(false); return Ok();
+            case "workers.sessions.history.rename": Do(() => _workers.RenameHistorySession(Req(args, "workerId"), Req(args, "sessionId"), Req(args, "title"))); return Ok();
+            case "workers.sessions.history.delete": Do(() => _workers.DeleteHistorySession(Req(args, "workerId"), Req(args, "sessionId"))); return Ok();
             case "workers.sessions.new": Do(() => _workers.NewSession(Req(args, "workerId"))); return Ok();
             case "workers.sessions.add": Do(() => _workers.AddSession(Req(args, "workerId"))); return Ok();
             case "workers.sessions.close": Do(() => _workers.CloseSession(Req(args, "workerId"), Req(args, "localId"))); return Ok();

@@ -326,7 +326,7 @@ function isStreaming(rec: WorkerMessageRecord): boolean {
 
 <template>
   <div class="stream-wrap" data-ds-part="thread">
-    <div ref="scroller" class="stream" role="log" aria-live="polite" aria-relevant="additions" @scroll.passive="onScroll">
+    <div ref="scroller" class="stream" role="log" @scroll.passive="onScroll">
       <!-- T12：加载骨架（200ms 延迟浮现；气泡轮廓 + 灰条 pulse；快路径不闪骨架） -->
       <template v-if="loading">
         <div v-if="loadingShown" class="stream-inner skel-transcript" aria-hidden="true">

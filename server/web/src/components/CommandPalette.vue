@@ -2,7 +2,7 @@
 // 命令面板（Ctrl/Cmd+K / Ctrl+Shift+O / composer `/`）：Cindy / ChatACP 同款商业表面。
 // B9：fuzzy 匹配（字符序列 + 前缀加分）、命令扩充（新建对话/导出/日志/通知/切 session）、
 // 快捷键列（util/shortcuts 注册表同源）。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   confirmModal,
   exportSession,
@@ -204,6 +204,11 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMousedown))
 function onInput(): void {
   activeIdx.value = 0;
 }
+
+watch(activeIdx, async () => {
+  await nextTick();
+  document.querySelector('#wcs-cmdk .cmdk-item.act')?.scrollIntoView({ block: 'nearest' });
+});
 </script>
 
 <template>

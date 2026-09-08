@@ -224,7 +224,7 @@ function onDelete(): void {
         <span v-else class="tab-label" @dblclick.stop="beginInlineRename(s, $event)">{{ tabTitle(s) }}</span>
         <span v-if="s.busy && renamingLocalId !== s.localId" class="wcs-dot running tab-busy"></span>
         <span v-if="s.pendingPermission" class="tab-perm" title="待授权"></span>
-        <span class="tab-close" title="关闭" role="button" tabindex="-1" @click="onCloseTab(s.localId, $event)">×</span>
+        <button type="button" class="tab-close" title="关闭" aria-label="关闭会话" @click="onCloseTab(s.localId, $event)">×</button>
       </button>
     </div>
     <div v-if="tabCtx" class="tab-ctx" :style="{ left: tabCtx.x + 'px', top: tabCtx.y + 'px' }" role="menu" @mousedown.stop>
@@ -267,7 +267,7 @@ function onDelete(): void {
 .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tab-rename-input { width: 96px; max-width: 140px; height: 20px; font-size: var(--wcs-text-12); font-family: inherit; color: var(--wcs-alias-fg); background: var(--wcs-alias-bg); border: 1px solid var(--wcs-alias-accent); border-radius: 3px; padding: 0 4px; outline: none; }
 .session-tab.renaming { background: var(--wcs-alias-chip); }
-.tab-close { display: none; flex: none; width: 14px; height: 14px; line-height: 12px; text-align: center; border-radius: 3px; font-size: 12px; color: var(--wcs-alias-fg-dim); margin-left: 2px; }
+.tab-close { display: none; flex: none; width: 14px; height: 14px; line-height: 12px; text-align: center; border-radius: 3px; font-size: 12px; color: var(--wcs-alias-fg-dim); margin-left: 2px; border: none; background: transparent; padding: 0; cursor: pointer; font: inherit; }
 .session-tab:hover .tab-close, .session-tab.active .tab-close { display: inline-block; }
 .tab-close:hover { background: var(--wcs-alias-hover); color: var(--wcs-alias-fg); }
 .tab-ctx { position: fixed; z-index: 200; min-width: 120px; padding: 4px; background: var(--wcs-specific-popover-bg); border: 1px solid var(--wcs-alias-line-strong); border-radius: var(--wcs-specific-radius-card); box-shadow: var(--wcs-alias-shadow-menu); }
