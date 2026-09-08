@@ -1,3 +1,1 @@
-<script setup lang="ts">
-// R8 restore probe — will replace with full file
-</script>
+@file:///workspace/coax-r8-edits/out/MessageStream.vue
