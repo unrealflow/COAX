@@ -44,14 +44,16 @@ const aggStatusCls = computed(() =>
 
 const failedCount = computed(() => props.records.filter((r) => stateOf(r) === 'failed').length);
 const kind = computed(() => props.records[0]?.toolKind || 'tool');
-/** kind 动词聚合（ChatACP batchLabel 对齐）：read/list/search/fetch → 查看 N 个文件，
- *  execute → 执行 N 条命令，其余 `首条 label × N`。 */
+/** kind 动词聚合（ChatACP batchLabel / 混合查看族对齐）：查看族 → 查看 N 个文件，
+ *  execute → 执行 N 条命令，其余 `首条 label × N`。查看族计数只数 read。 */
 const summaryText = computed(() => {
   const n = props.records.length;
   const k = kind.value.toLowerCase();
   const tail = failedCount.value ? ` · ${failedCount.value} 失败` : '';
-  if (/^(read|list|ls|glob|stat|search|grep|fetch|web|webfetch|websearch|query)$/.test(k)) {
-    return `查看 ${n} 个文件${tail}`;
+  if (/^(read|list|ls|glob|stat|search|grep|fetch|web|webfetch|websearch|query)$/.test(k) ||
+      props.records.some((r) => /^(read|list|ls|glob|stat|search|grep|fetch|web|webfetch|websearch|query)$/i.test(String(r.toolKind || '')))) {
+    const reads = props.records.filter((r) => /^read$/i.test(String(r.toolKind || ''))).length;
+    return `查看 ${reads > 0 ? reads : n} 个文件${tail}`;
   }
   if (/^(exec|execute|bash|sh|shell|terminal|run|command|build|test)$/.test(k)) {
     return `执行 ${n} 条命令${tail}`;
@@ -62,22 +64,35 @@ const summaryText = computed(() => {
 </script>
 
 <template>
-  <div class="tool-group tool-row wcs-kind" :class="[kindCls, { 'is-open': expanded }]" :data-status="aggState">
-    <button type="button" class="tg-head tool-summary" :aria-expanded="expanded" @click="expanded = !expanded">
-      <span class="tool-icon"><Layers :size="13" :stroke-width="1.9" /></span>
-      <span class="tool-label tg-summary">{{ summaryText }}</span>
-      <span class="tool-chevron"><ChevronRight :size="11" :stroke-width="2.2" /></span>
-      <span class="tool-status" :class="aggStatusCls">
-        <component :is="aggStatusComp" v-if="aggStatusComp" :size="13" :stroke-width="2.1" />
+  <div
+    class="tool-group tool-row wcs-kind spine-row tool-row--batch"
+    :class="[kindCls, { 'is-open': expanded }]"
+    :data-kind="records[0]?.toolKind || 'tool'"
+    :data-status="aggState"
+  >
+    <div class="spine-gut">
+      <span class="spine-bead">
+        <Layers :size="11" :stroke-width="1.9" aria-hidden="true" />
       </span>
-    </button>
-    <div v-if="expanded" class="tg-body tool-batch-list">
-      <MessageRow
-        v-for="(rec, i) in records"
-        :key="rec.id"
-        :record="rec"
-        :streaming="streaming && i === records.length - 1"
-      />
+    </div>
+    <div class="spine-main">
+      <button type="button" class="tg-head tool-summary" :aria-expanded="expanded" @click="expanded = !expanded">
+        <span class="tool-label tg-summary">{{ summaryText }}</span>
+        <span class="tool-chevron chev"><ChevronRight :size="11" :stroke-width="2.2" /></span>
+      </button>
+      <div v-if="expanded" class="tg-body tool-batch-list">
+        <MessageRow
+          v-for="(rec, i) in records"
+          :key="rec.id"
+          :record="rec"
+          :streaming="streaming && i === records.length - 1"
+        />
+      </div>
+    </div>
+    <div class="spine-status">
+      <span class="tool-status" :class="aggStatusCls">
+        <component :is="aggStatusComp" v-if="aggStatusComp" :size="12" :stroke-width="2.1" class="tool-status-spin" />
+      </span>
     </div>
   </div>
 </template>

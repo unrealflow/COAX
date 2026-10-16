@@ -144,6 +144,16 @@ public sealed class WorkerMessageRecord
     public string? Source { get; set; }
     /// <summary>用户消息附带图片（面板 send images；SSE/snapshot 持久缩略图）。</summary>
     public List<WorkerMessageImage>? Images { get; set; }
+    /// <summary>plan 记录的结构化清单（对齐 ACP plan entries；Text 另存原文）。</summary>
+    public List<WorkerPlanEntry>? PlanEntries { get; set; }
+}
+
+/// <summary>计划清单里的一条（ACP plan entry 的 content/status/priority 三元组）。</summary>
+public sealed class WorkerPlanEntry
+{
+    public string Content { get; set; } = "";
+    public string Status { get; set; } = "pending";
+    public string Priority { get; set; } = "medium";
 }
 
 /// <summary>用户消息图片载荷（ACP image block 子集；dataUrl 或 base64 data）。</summary>
@@ -421,7 +431,7 @@ public sealed class PendingElicitationInfo
     public string? Url { get; set; }
 }
 
-/// <summary>plan 审批（ExitPlanMode 语义）：agent 提出计划后等用户 approve/reject/edit。</summary>
+/// <summary>plan pending（仅 plan.respond 手动闭环；plan 更新不再自动挂审批）。</summary>
 public sealed class PendingPlanInfo
 {
     public string WorkspaceId { get; set; } = "";

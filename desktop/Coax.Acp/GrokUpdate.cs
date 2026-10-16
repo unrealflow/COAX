@@ -1,0 +1,160 @@
+using System.Text.Json.Nodes;
+
+namespace Coax.Acp;
+
+public enum GrokUpdateKind
+{
+    Unknown = 0,
+    AgentMessageChunk,
+    AgentThoughtChunk,
+    UserMessageChunk,
+    ToolCall,
+    ToolCallUpdate,
+    Plan,
+    AvailableCommandsUpdate,
+    UsageUpdate,
+    CurrentModeUpdate,
+    SessionInfoUpdate,
+}
+
+/// <summary>工具行（ChatACP 的 toolUi 依赖 <c>_meta["x.ai/tool"]</c> 做分类，实测该字段存在）。</summary>
+public sealed record GrokToolCall(
+    string? ToolCallId,
+    string? Title,
+    string? Kind,
+    string? Status,
+    string? ToolName,
+    string? InputJson,
+    JsonObject Raw);
+
+/// <summary>归一化后的 session/update 条目。</summary>
+public sealed record GrokUpdate(
+    GrokUpdateKind Kind,
+    string RawKind,
+    string? SessionId,
+    string? Text,
+    GrokToolCall? ToolCall,
+    IReadOnlyList<JsonObject> Commands,
+    JsonObject Payload,
+    JsonObject Meta)
+{
+    public static GrokUpdate Parse(JsonObject parameters)
+    {
+        var sessionId = Json.StrOf(parameters, "sessionId");
+        var update = Json.Obj(parameters["update"]) ?? new JsonObject();
+        var meta = Json.Obj(parameters["_meta"]) ?? new JsonObject();
+        var raw = Json.StrOf(update, "sessionUpdate") ?? "";
+
+        string? text = null;
+        if (Json.Obj(update["content"]) is { } content)
+        {
+            // content 可能是单块 {type:"text",text} 或块数组。
+            if (Json.StrOf(content, "type") == "text") text = Json.StrOf(content, "text");
+            else if (Json.Str(content["text"]) is { } t2) text = t2;
+        }
+        else if (Json.Str(update["text"]) is { } t3)
+        {
+            text = t3;
+        }
+
+        var commands = new List<JsonObject>();
+        if (Json.Arr(update["availableCommands"]) is { } cmdArr)
+        {
+            foreach (var item in cmdArr)
+            {
+                if (item is JsonObject c) commands.Add(c);
+            }
+        }
+
+        GrokToolCall? tool = null;
+        if (raw is GrokProtocol.UpdateKind.ToolCall or GrokProtocol.UpdateKind.ToolCallUpdate)
+        {
+            // 实测形状：tool_call 的分类在 update._meta["x.ai/tool"]（name/kind/label），
+            // 外层 _meta["x.ai/tool"] 是同一份来源。plan §4.1 的工具行分类依赖它。
+            var toolMeta = Json.Obj(Json.Obj(update["_meta"])?["x.ai/tool"])
+                ?? Json.Obj(meta["x.ai/tool"])
+                ?? Json.Obj(update["tool"])
+                ?? new JsonObject();
+            tool = new GrokToolCall(
+                Json.StrOf(update, "toolCallId"),
+                Json.StrOf(update, "title"),
+                Json.StrOf(update, "kind") ?? Json.StrOf(toolMeta, "kind"),
+                Json.StrOf(update, "status"),
+                Json.StrOf(toolMeta, "name") ?? Json.StrOf(toolMeta, "toolName") ?? Json.Str(toolMeta),
+                (update["rawInput"] ?? update["input"])?.ToJsonString(),
+                update);
+        }
+
+        return new GrokUpdate(ToKind(raw), raw, sessionId, text, tool, commands, update, meta);
+    }
+
+    public static GrokUpdateKind ToKind(string raw) => raw switch
+    {
+        GrokProtocol.UpdateKind.AgentMessageChunk => GrokUpdateKind.AgentMessageChunk,
+        GrokProtocol.UpdateKind.AgentThoughtChunk => GrokUpdateKind.AgentThoughtChunk,
+        GrokProtocol.UpdateKind.UserMessageChunk => GrokUpdateKind.UserMessageChunk,
+        GrokProtocol.UpdateKind.ToolCall => GrokUpdateKind.ToolCall,
+        GrokProtocol.UpdateKind.ToolCallUpdate => GrokUpdateKind.ToolCallUpdate,
+        GrokProtocol.UpdateKind.Plan => GrokUpdateKind.Plan,
+        GrokProtocol.UpdateKind.AvailableCommandsUpdate => GrokUpdateKind.AvailableCommandsUpdate,
+        GrokProtocol.UpdateKind.UsageUpdate => GrokUpdateKind.UsageUpdate,
+        GrokProtocol.UpdateKind.CurrentModeUpdate => GrokUpdateKind.CurrentModeUpdate,
+        GrokProtocol.UpdateKind.SessionInfoUpdate => GrokUpdateKind.SessionInfoUpdate,
+        _ => GrokUpdateKind.Unknown,
+    };
+}
+
+/// <summary><c>_x.ai/session_notification</c> 的归一化形态（回合生命周期、用量、模型切换）。</summary>
+public sealed record GrokSessionNotification(string Kind, string? SessionId, string? PromptId,
+    string? StopReason, GrokUsage? Usage, JsonObject Payload)
+{
+    public static GrokSessionNotification Parse(JsonObject parameters)
+    {
+        var sessionId = Json.StrOf(parameters, "sessionId");
+        var update = Json.Obj(parameters["update"]) ?? new JsonObject();
+        var kind = Json.StrOf(update, "sessionUpdate") ?? Json.StrOf(parameters, "sessionUpdate") ?? "";
+        return new GrokSessionNotification(
+            kind,
+            sessionId,
+            Json.StrOf(update, "prompt_id") ?? Json.StrOf(update, "promptId"),
+            Json.StrOf(update, "stop_reason") ?? Json.StrOf(update, "stopReason"),
+            GrokUsage.Parse(update["usage"]),
+            parameters);
+    }
+}
+
+/// <summary><c>_x.ai/sessions/changed</c> 的会话条目（会话列表的在线来源之一）。</summary>
+public sealed record GrokLiveSession(
+    string SessionId,
+    string? Title,
+    string? Cwd,
+    string? ModelId,
+    string? ReasoningEffort,
+    string? Activity,
+    bool Resident,
+    long? LastChangeUnixMs)
+{
+    public static IReadOnlyList<GrokLiveSession> ParseUpserted(JsonObject parameters)
+    {
+        var list = new List<GrokLiveSession>();
+        if (Json.Arr(parameters["upserted"]) is { } arr)
+        {
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject o) continue;
+                var id = Json.StrOf(o, "sessionId");
+                if (string.IsNullOrEmpty(id)) continue;
+                list.Add(new GrokLiveSession(
+                    id!,
+                    Json.StrOf(o, "title"),
+                    Json.StrOf(o, "cwd"),
+                    Json.StrOf(o, "modelId"),
+                    Json.StrOf(o, "reasoningEffort"),
+                    Json.StrOf(o, "activity"),
+                    Json.BoolOf(o, "resident") ?? false,
+                    Json.Long(o["lastChangeUnixMs"])));
+            }
+        }
+        return list;
+    }
+}

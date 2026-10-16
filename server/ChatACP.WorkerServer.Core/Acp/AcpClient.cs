@@ -62,6 +62,8 @@ public sealed class AcpClient : IAsyncDisposable
     public Func<string, JsonObject, Task<object?>>? RequestHandler { get; set; }
     /// <summary>通知 handler（agent → client 的 JSON-RPC notification）。</summary>
     public Action<string, JsonObject>? NotificationHandler { get; set; }
+    /// <summary>报文抓取钩子（direction = in/out，raw = 单行 JSON）。诊断与阶段 0 对照基线用。</summary>
+    public Action<string, string>? WireTap { get; set; }
     /// <summary>进程退出（exit code；EOF 与退出监视双路径，幂等）。</summary>
     public event Action<int?>? OnExited;
     public event Action<Exception>? OnProcessError;
@@ -327,6 +329,7 @@ public sealed class AcpClient : IAsyncDisposable
 
     private void HandleLine(string line)
     {
+        try { WireTap?.Invoke("in", line); } catch { /* 抓取失败不影响协议 */ }
         JsonObject? msg;
         try { msg = JsonNode.Parse(line) as JsonObject; }
         catch { return; } // 非 JSON-RPC；当 agent 日志忽略。
@@ -406,15 +409,22 @@ public sealed class AcpClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            // AcpProtocolException 自带 RPC 错误码与数据（例如未知反向方法 → -32601；
+            // 写盘被 stale-write 守卫拒绝 → -32603 + data 里的业务错误码）。
+            // 其它异常保持 -32603。
+            var rpcCode = ex is AcpProtocolException proto ? proto.RpcCode ?? -32603 : -32603;
+            var error = new JsonObject
+            {
+                ["code"] = rpcCode,
+                ["message"] = ex.Message,
+            };
+            if (ex is AcpProtocolException withData && withData.RpcData is not null)
+                error["data"] = withData.RpcData;
             response = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = id.DeepClone(),
-                ["error"] = new JsonObject
-                {
-                    ["code"] = -32603,
-                    ["message"] = ex.Message,
-                },
+                ["error"] = error,
             };
         }
         try { Write(response); } catch { /* 进程已死 */ }
@@ -436,9 +446,11 @@ public sealed class AcpClient : IAsyncDisposable
     {
         var writer = _stdin;
         if (writer is null || _exited) throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
+        var json = msg.ToJsonString();
+        try { WireTap?.Invoke("out", json); } catch { /* 抓取失败不影响协议 */ }
         lock (_writeLock)
         {
-            writer.Write(msg.ToJsonString());
+            writer.Write(json);
             writer.Write("\n");
             writer.Flush();
         }

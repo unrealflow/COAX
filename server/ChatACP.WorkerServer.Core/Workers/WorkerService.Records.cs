@@ -412,65 +412,12 @@ public partial class WorkerService
             {
                 existing.Text = planText;
             }
-            // plan 更新到达 → 视为待审批（approve/reject/edit）；已有审批结果（approved/
-            // rejected/edited）则保留原状态，仅刷新文本。
-            if (existing.Status is null or "requested" or "pending")
-            {
-                existing.Status = "requested";
-                RecordPlanApprovalRequest(slot, sess, planText);
-            }
+            // plan 只做进度展示（对齐 ChatACP planUpdate）：不把进度勾选当成 ExitPlanMode
+            // 审批，不挂 plan/requested pending。审批闭环仅保留 plan.respond API，供需要时手动触发。
             record = existing;
             BumpMessagesRevision(sess);
         }
         _sink.WorkerChunk(slot.WorkspaceId, slot.WorkerId, sess.LocalId, record, sess.MessagesRevision);
-    }
-
-    /// <summary>
-    /// plan 事件 → plan/requested pending（§A2 审批闭环）。无面板连接时直接 deny：
-    /// 不挂 pending，plan 状态落 rejected，审批权交给下一条面板消息。
-    /// </summary>
-    private void RecordPlanApprovalRequest(WorkerSlot slot, WorkerSession sess, string planText)
-    {
-        var planMsg = sess.Messages.FirstOrDefault(m => m.Kind == "plan" && m.Id == "plan");
-        if (!HasAnyClient())
-        {
-            if (planMsg is not null) planMsg.Status = "rejected";
-            return;
-        }
-        // 同一会话同一 plan 只挂一个 pending（新 plan 更新复用 requestId 刷新文本）。
-        PendingPlanEntry? active = null;
-        lock (_stateLock)
-        {
-            foreach (var p in _pendingPlans.Values)
-            {
-                if (p.Info.WorkerId == slot.WorkerId && p.Info.LocalId == sess.LocalId)
-                {
-                    active = p;
-                    break;
-                }
-            }
-        }
-        if (active is not null)
-        {
-            active.Info.PlanText = planText;
-            _sink.PlanRequested(slot.WorkspaceId, active.Info);
-            return;
-        }
-        var requestId = NewId("plan");
-        var info = new PendingPlanInfo
-        {
-            WorkspaceId = slot.WorkspaceId,
-            WorkerId = slot.WorkerId,
-            LocalId = sess.LocalId,
-            RequestId = requestId,
-            PlanText = planText,
-        };
-        lock (_stateLock) _pendingPlans[requestId] = new PendingPlanEntry
-        {
-            Info = info,
-            Tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        _sink.PlanRequested(slot.WorkspaceId, info);
     }
 
     private void HandleReplayUserChunk(WorkerSlot slot, WorkerSession sess, JsonObject update)

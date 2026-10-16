@@ -1,0 +1,877 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Coax.MockAgent;
+
+/// <summary>
+/// 模拟 ACP agent（零额度）：把一条完整回合的全部会话面演出来——流式文本与思考、
+/// 工具行（读/写/终端/删除）、计划、命令表、权限卡、提问表单、反向 fs 与 terminal
+/// 调用、vendor 通知与 <c>_x.ai/billing</c>。
+///
+/// 用途：UI 开发与回归不消耗真实 token。启动参数与 grok 一致（<c>agent … stdio</c>），
+/// 多余参数一律忽略，因此桌面端只需把可执行文件换成它即可。
+///
+/// 提示词关键字：<c>cancel</c> 长跑直到取消、<c>error</c> 工具失败、<c>slow</c> 放慢节奏。
+/// </summary>
+internal static class Program
+{
+    private const string FirstSessionId = "01a1mock-0000-7000-8000-000000000001";
+
+    /// <summary>本连接已创建的会话 id（ACP 允许一条 stdio 连接承载多会话）。</summary>
+    private static readonly List<string> SessionIds = [];
+
+    /// <summary>标注通知 / 反向请求用的当前会话 id：session/new、session/load 或收到 prompt 时刷新。</summary>
+    private static string SessionId = FirstSessionId;
+    private const string NotesFile = "mock-notes.md";
+
+    private static readonly object Gate = new();
+    private static readonly Dictionary<long, TaskCompletionSource<JsonNode?>> Waiting = new();
+
+    private static StreamWriter _out = null!;
+    private static long _nextId = 9000;
+    private static string _cwd = ".";
+    private static string _model = "grok-4.7";
+    private static CancellationTokenSource? _turnCts;
+    private static int _turns;
+
+    private static async Task<int> Main(string[] args)
+    {
+        _out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))
+        {
+            AutoFlush = true,
+            NewLine = "\n",
+        };
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        Log($"mock agent started pid={Environment.ProcessId} argv=[{string.Join(' ', args)}]");
+
+        while (true)
+        {
+            string? line;
+            try { line = await input.ReadLineAsync().ConfigureAwait(false); }
+            catch (Exception ex) { Log("stdin read failed: " + ex.Message); break; }
+            if (line is null) break;
+            if (line.Trim().Length == 0) continue;
+
+            JsonObject? msg;
+            try { msg = JsonNode.Parse(line) as JsonObject; }
+            catch (Exception ex) { Log("bad json line: " + ex.Message); continue; }
+            if (msg is null) continue;
+
+            try { Dispatch(msg); }
+            catch (Exception ex) { Log("dispatch failed: " + ex); }
+        }
+
+        Log("stdin closed; exiting");
+        return 0;
+    }
+
+    private static void Dispatch(JsonObject msg)
+    {
+        var method = Str(msg, "method");
+        var id = msg["id"];
+
+        if (method is null)
+        {
+            // 反向请求的应答。
+            if (id is not null && long.TryParse(id.ToString(), out var rid))
+            {
+                TaskCompletionSource<JsonNode?>? tcs;
+                lock (Gate) { Waiting.Remove(rid, out tcs); }
+                tcs?.TrySetResult(msg["result"]);
+            }
+            return;
+        }
+
+        var p = msg["params"] as JsonObject ?? new JsonObject();
+        if (id is null)
+        {
+            OnNotification(method, p);
+            return;
+        }
+
+        // 请求处理放后台：读循环必须继续，否则反向请求的应答进不来（会死锁）。
+        _ = Task.Run(() => OnRequestAsync(id, method, p));
+    }
+
+    private static void OnNotification(string method, JsonObject p)
+    {
+        switch (method)
+        {
+            case "session/cancel":
+                Log("session/cancel -> 中断当前回合");
+                _turnCts?.Cancel();
+                break;
+            default:
+                Log("notification " + method);
+                break;
+        }
+    }
+
+    private static async Task OnRequestAsync(JsonNode id, string method, JsonObject p)
+    {
+        try
+        {
+            switch (method)
+            {
+                case "initialize":
+                    Reply(id, InitializeResult());
+                    return;
+
+                case "session/new":
+                case "session/load":
+                    if (Str(p, "cwd") is { Length: > 0 } cwd) _cwd = cwd;
+                    Reply(id, SessionResult());
+                    _ = PostSessionSetupAsync();
+                    return;
+
+                case "session/list":
+                    Reply(id, new JsonObject { ["sessions"] = new JsonArray() });
+                    return;
+
+                case "session/set_model":
+                    Reply(id, new JsonObject());
+                    if (Str(p, "modelId") is { Length: > 0 } m) _model = m;
+                    await NotifyModelChangedAsync(_model).ConfigureAwait(false);
+                    return;
+
+                case "session/set_config_option":
+                    Reply(id, new JsonObject { ["configOptions"] = new JsonArray() });
+                    return;
+
+                case "_x.ai/billing":
+                    Reply(id, BillingResult());
+                    return;
+
+                case "session/prompt":
+                    await RunPromptAsync(id, p).ConfigureAwait(false);
+                    return;
+
+                default:
+                    ReplyError(id, -32601, "method not found: " + method);
+                    return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"{method} failed: {ex}");
+            ReplyError(id, -32603, ex.Message);
+        }
+    }
+
+    // ───────────────────────────── 握手与静态面 ─────────────────────────────
+
+    private static JsonObject InitializeResult() => new()
+    {
+        ["protocolVersion"] = 1,
+        ["agentCapabilities"] = new JsonObject
+        {
+            ["loadSession"] = true,
+            ["promptCapabilities"] = new JsonObject
+            {
+                ["image"] = true,
+                ["audio"] = false,
+                ["embeddedContext"] = true,
+            },
+            ["mcpCapabilities"] = new JsonObject { ["http"] = true, ["sse"] = false },
+            ["sessionCapabilities"] = new JsonObject
+            {
+                ["configOptions"] = new JsonObject(),
+                ["modes"] = new JsonObject(),
+            },
+            ["_meta"] = new JsonObject { ["x.ai/fs_notify"] = true },
+        },
+        ["authMethods"] = new JsonArray(),
+        ["_meta"] = new JsonObject
+        {
+            ["agentVersion"] = "mock-1.0.0",
+            ["currentWorkingDirectory"] = _cwd,
+            ["modelState"] = ModelState(),
+        },
+    };
+
+    private static JsonObject SessionResult()
+    {
+        // 第一次返回首个会话，之后每次新开一个 id：桌面端据此显示 worker 的会话标签页。
+        var id = SessionIds.Count == 0
+            ? FirstSessionId
+            : "01a1mock-" + SessionIds.Count.ToString("D4") + "-7000-8000-000000000001";
+        SessionIds.Add(id);
+        SessionId = id;
+        return new JsonObject
+        {
+            ["sessionId"] = id,
+            ["models"] = ModelState(),
+        };
+    }
+
+    private static JsonObject ModelState() => new()
+    {
+        ["currentModelId"] = _model,
+        ["availableModels"] = new JsonArray
+        {
+            Model("grok-4.7", "Grok 4.7", "默认高强度推理模型", 2_000_000),
+            Model("grok-4.7-build-fast", "Grok 4.7 Build Fast", "低延迟构建档", 512_000),
+            Model("grok-4.6", "Grok 4.6", "上一代通用档", 256_000),
+        },
+    };
+
+    private static JsonObject Model(string id, string name, string description, int contextTokens) => new()
+    {
+        ["modelId"] = id,
+        ["name"] = name,
+        ["description"] = description,
+        ["_meta"] = new JsonObject
+        {
+            ["totalContextTokens"] = contextTokens,
+            ["agentType"] = "grok_build",
+            ["supportsReasoningEffort"] = true,
+            ["reasoningEffort"] = "high",
+            ["reasoningEfforts"] = new JsonArray
+            {
+                new JsonObject { ["id"] = "low", ["label"] = "低" },
+                new JsonObject { ["id"] = "medium", ["label"] = "中" },
+                new JsonObject { ["id"] = "high", ["label"] = "高", ["default"] = true },
+            },
+            ["contextWindows"] = new JsonArray { 128_000, contextTokens },
+        },
+    };
+
+    /// <summary><c>_x.ai/billing</c> 的实测形状（额度百分比 + 周期 + 档位）。</summary>
+    private static JsonObject BillingResult()
+    {
+        var start = DateTimeOffset.UtcNow.AddDays(-3).ToString("o");
+        var end = DateTimeOffset.UtcNow.AddDays(4).ToString("o");
+        return new JsonObject
+        {
+            ["config"] = new JsonObject
+            {
+                ["creditUsagePercent"] = 9.0,
+                ["currentPeriod"] = new JsonObject
+                {
+                    ["type"] = "USAGE_PERIOD_TYPE_WEEKLY",
+                    ["start"] = start,
+                    ["end"] = end,
+                },
+                ["onDemandCap"] = new JsonObject { ["val"] = 0 },
+                ["onDemandUsed"] = new JsonObject { ["val"] = 0 },
+                ["prepaidBalance"] = new JsonObject { ["val"] = 0 },
+                ["isUnifiedBillingUser"] = true,
+                ["billingPeriodStart"] = start,
+                ["billingPeriodEnd"] = end,
+            },
+            ["subscription_tier"] = "SuperGrok",
+        };
+    }
+
+    private static async Task PostSessionSetupAsync()
+    {
+        await NotifyAsync("_x.ai/session/setup", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["cwd"] = _cwd,
+            ["modelId"] = _model,
+        }).ConfigureAwait(false);
+        await NotifyAsync("_x.ai/models/update", ModelState()).ConfigureAwait(false);
+        await NotifyAsync("_x.ai/sessions/changed", new JsonObject
+        {
+            ["upserted"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["sessionId"] = SessionId,
+                    ["title"] = "模拟会话 · UI 对标",
+                    ["cwd"] = _cwd,
+                    ["modelId"] = _model,
+                    ["activity"] = "idle",
+                    ["resident"] = true,
+                    ["lastChangeUnixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                },
+            },
+        }).ConfigureAwait(false);
+    }
+
+    private static Task NotifyModelChangedAsync(string modelId) =>
+        NotifyAsync("_x.ai/session_notification", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject { ["sessionUpdate"] = "model_changed", ["model_id"] = modelId },
+        });
+
+    // ───────────────────────────── 回合剧本 ─────────────────────────────
+
+    private static async Task RunPromptAsync(JsonNode id, JsonObject p)
+    {
+        var text = string.Join("\n", (p["prompt"] as JsonArray ?? new JsonArray())
+            .OfType<JsonObject>()
+            .Where(b => Str(b, "type") == "text")
+            .Select(b => Str(b, "text") ?? ""));
+
+        // 回合归属的会话：多会话 connection 下由 prompt 的 sessionId 决定通知标注。
+        if (Str(p, "sessionId") is { Length: > 0 } promptSession && promptSession != SessionId)
+        {
+            SessionId = promptSession;
+        }
+
+        var promptId = Guid.NewGuid().ToString();
+        _turnCts = new CancellationTokenSource();
+        var ct = _turnCts.Token;
+        _turns++;
+
+        var slow = text.Contains("slow", StringComparison.OrdinalIgnoreCase);
+        var fail = text.Contains("error", StringComparison.OrdinalIgnoreCase);
+        var hang = text.Contains("cancel", StringComparison.OrdinalIgnoreCase);
+        var unit = slow ? 320 : 70;
+        var totalTokens = 24_000 + _turns * 41;
+        var started = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await CommandsAsync(ct).ConfigureAwait(false);
+
+            // 思考流
+            var thought = "用户要的是" + (text.Length > 60 ? text[..60] + "…" : text) +
+                          "。先看工作目录里有什么，把要改的文件读出来，再决定改动点。";
+            foreach (var chunk in Chunk(thought, 6))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_thought_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
+
+            await UpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "session_info_update",
+                ["title"] = "模拟回合 · " + FirstLine(text),
+            }, unit, ct).ConfigureAwait(false);
+
+            // 计划（ChatACP 右上角 Plan 气泡的数据源）
+            await UpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "plan",
+                ["entries"] = new JsonArray
+                {
+                    PlanEntry("读取 mock-notes.md", "completed", "high"),
+                    PlanEntry("写回补充说明", "in_progress", "high"),
+                    PlanEntry("跑一次终端验证", "pending", "medium"),
+                    PlanEntry("汇总改动与风险", "pending", "low"),
+                },
+            }, unit, ct).ConfigureAwait(false);
+
+            // 1) 读文件（反向 fs）
+            await ToolAsync("call_read_1", "read_file", "read", "Read", true,
+                new JsonObject { ["target_file"] = NotesFile }, unit, ct).ConfigureAwait(false);
+            var read = await ReverseAsync("fs/read_text_file", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["path"] = Absolute(NotesFile),
+            }, ct).ConfigureAwait(false);
+            var existing = read is null ? null : Str(read, "content");
+            await ToolDoneAsync("call_read_1", "read", "read_file",
+                existing is null ? "读取 " + NotesFile + "（文件不存在，按新建处理）"
+                                 : $"读取 {NotesFile}（{existing.Length} 字符）",
+                existing is null ? "文件不存在" : Truncate(existing, 800), "completed", unit, ct).ConfigureAwait(false);
+
+            // 2) 写文件（反向 fs → 变更条 + Keep/Undo）
+            var next = (existing is null ? "# mock-notes\n" : existing.TrimEnd() + "\n\n") +
+                       "## 模拟 agent 追加（" + DateTimeOffset.Now.ToString("HH:mm:ss") + "）\n" +
+                       "- 写入通道：fs/write_text_file 反向桥\n" +
+                       "- 写守卫：stale-write + EOL/BOM 保真\n";
+            await ToolAsync("call_write_2", "write_file", "edit", "Write", false,
+                new JsonObject { ["file_path"] = NotesFile, ["variant"] = "WriteFile" }, unit, ct).ConfigureAwait(false);
+            var written = await ReverseAsync("fs/write_text_file", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["path"] = Absolute(NotesFile),
+                ["content"] = next,
+            }, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_write_2", "edit", "write_file",
+                written is null ? "写入失败：" + NotesFile : $"写入 {NotesFile}（{next.Length} 字符）",
+                written is null ? "反向写请求失败" : next, written is null ? "failed" : "completed", unit, ct)
+                .ConfigureAwait(false);
+
+            // 2b) 工具批（nx `.tool-row--batch`）：连发三个 read，让会话流里出现「查看 3 个文件」批。
+            var batchReads = new[]
+            {
+                "docs/design/2026-10-14-nx-to-coax-ui-map.md",
+                "desktop/Coax.Desktop/ViewModels/Rows.cs",
+                "desktop/Coax.Desktop/Views/MainWindow.axaml",
+            };
+            for (var i = 0; i < batchReads.Length; i++)
+            {
+                var batchId = "call_read_batch_" + (i + 1);
+                await ToolAsync(batchId, "read_file", "read", "Read", false,
+                    new JsonObject { ["target_file"] = batchReads[i] }, unit, ct).ConfigureAwait(false);
+                await ToolDoneAsync(batchId, "read", "read_file",
+                    $"读取 {batchReads[i]}（批内第 {i + 1} 条）", "模拟批读取", "completed", unit, ct)
+                    .ConfigureAwait(false);
+            }
+
+            // 3) 终端（反向 terminal）
+            await ToolAsync("call_term_3", "run_terminal", "execute", "Run", false,
+                new JsonObject { ["command"] = "echo COAX-MOCK-TERMINAL-OK" }, unit, ct).ConfigureAwait(false);
+            var termOut = await RunTerminalAsync(ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_term_3", "execute", "run_terminal",
+                "终端输出 " + Truncate(termOut.Replace('\n', ' ').Trim(), 60),
+                termOut, "completed", unit, ct).ConfigureAwait(false);
+
+            // 4) 权限卡（默认自动批准，UI 仍留审计行）
+            var permitted = await PermissionAsync(ct).ConfigureAwait(false);
+            await ToolAsync("call_delete_4", "delete_file", "delete", "Delete", false,
+                new JsonObject { ["target_file"] = "mock-obsolete.log" }, unit, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_delete_4", "delete", "delete_file",
+                permitted ? "已删除 mock-obsolete.log（用户已批准）" : "用户拒绝，跳过删除",
+                permitted ? "removed mock-obsolete.log" : "permission denied",
+                permitted ? "completed" : "failed", unit, ct).ConfigureAwait(false);
+
+            // 4b) 第二个工具批：两条 execute，驱动「执行 2 条命令」批。
+            for (var i = 1; i <= 2; i++)
+            {
+                var batchId = "call_exec_batch_" + i;
+                await ToolAsync(batchId, "run_terminal", "execute", "Run", false,
+                    new JsonObject { ["command"] = $"echo COAX-BATCH-{i}" }, unit, ct).ConfigureAwait(false);
+                await ToolDoneAsync(batchId, "execute", "run_terminal",
+                    $"终端输出 COAX-BATCH-{i}", "COAX-BATCH-" + i, "completed", unit, ct).ConfigureAwait(false);
+            }
+
+            // 5) 提问表单
+            var answer = await ElicitAsync(ct).ConfigureAwait(false);
+
+            // 6) 助手正文（流式 markdown）
+            var body = BuildAnswer(next, termOut, answer, fail);
+            foreach (var chunk in Chunk(body, 8))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
+
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "response_completed",
+                    ["usage"] = new JsonObject
+                    {
+                        ["input_tokens"] = totalTokens - 120,
+                        ["output_tokens"] = 118,
+                        ["reasoning_tokens"] = 34,
+                    },
+                },
+            }).ConfigureAwait(false);
+
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "turn_completed",
+                    ["prompt_id"] = promptId,
+                    ["stop_reason"] = "end_turn",
+                    ["elapsed_ms"] = (long)(DateTimeOffset.UtcNow - started).TotalMilliseconds,
+                    ["usage"] = new JsonObject
+                    {
+                        ["inputTokens"] = totalTokens - 120,
+                        ["outputTokens"] = 118,
+                        ["totalTokens"] = totalTokens,
+                        ["cachedReadTokens"] = 0,
+                        ["reasoningTokens"] = 34,
+                        ["modelCalls"] = 1,
+                        ["numTurns"] = 1,
+                    },
+                },
+            }).ConfigureAwait(false);
+
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "session_summary_generated",
+                    ["session_summary"] = FirstLine(text),
+                },
+            }).ConfigureAwait(false);
+
+            await NotifyAsync("_x.ai/session/prompt_complete", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["promptId"] = promptId,
+            }).ConfigureAwait(false);
+
+            Reply(id, PromptResult(promptId, "end_turn", totalTokens));
+        }
+        catch (OperationCanceledException)
+        {
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject { ["sessionUpdate"] = "turn_completed", ["stop_reason"] = "cancelled" },
+            }).ConfigureAwait(false);
+            Reply(id, PromptResult(promptId, "cancelled", totalTokens));
+        }
+        catch (Exception ex)
+        {
+            Log("turn failed: " + ex);
+            ReplyError(id, -32603, ex.Message);
+        }
+        finally
+        {
+            _turnCts = null;
+        }
+    }
+
+    private static JsonObject PromptResult(string promptId, string stopReason, int totalTokens) => new()
+    {
+        ["stopReason"] = stopReason,
+        ["_meta"] = new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["requestId"] = Guid.NewGuid().ToString(),
+            ["promptId"] = promptId,
+            ["modelId"] = _model,
+            ["usage"] = new JsonObject
+            {
+                ["inputTokens"] = totalTokens - 120,
+                ["outputTokens"] = 118,
+                ["totalTokens"] = totalTokens,
+                ["reasoningTokens"] = 34,
+                ["modelCalls"] = 1,
+                ["numTurns"] = 1,
+            },
+        },
+    };
+
+    private static JsonObject PlanEntry(string content, string status, string priority) => new()
+    {
+        ["content"] = content,
+        ["status"] = status,
+        ["priority"] = priority,
+    };
+
+    private static async Task CommandsAsync(CancellationToken ct)
+    {
+        string[][] commands =
+        [
+            ["compact", "压缩会话历史以节省上下文窗口"],
+            ["always-approve", "切换自动批准（跳过全部权限确认）"],
+            ["flush", "立刻把会话记忆落盘"],
+            ["dream", "整理记忆笔记"],
+            ["memory", "浏览与管理记忆"],
+            ["context", "查看上下文占用与会话统计"],
+            ["session-info", "查看会话详情"],
+            ["model", "切换模型"],
+            ["usage", "查看用量与额度"],
+            ["export", "导出会话为 Markdown"],
+            ["rules", "查看当前生效的规则"],
+            ["skills", "列出可用 skill"],
+            ["mcp", "查看 MCP 服务状态"],
+            ["agents", "查看 agent 配置"],
+            ["diff", "查看本轮文件改动"],
+            ["keep", "保留本轮改动"],
+            ["undo", "撤销本轮改动"],
+            ["help", "列出全部命令"],
+        ];
+
+        var arr = new JsonArray();
+        foreach (var c in commands)
+        {
+            arr.Add(new JsonObject { ["name"] = c[0], ["description"] = c[1], ["input"] = null });
+        }
+
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "available_commands_update",
+            ["availableCommands"] = arr,
+        }, 0, ct).ConfigureAwait(false);
+    }
+
+    private static async Task ToolAsync(string callId, string name, string kind, string label, bool readOnly,
+        JsonObject input, int unit, CancellationToken ct)
+    {
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call",
+            ["toolCallId"] = callId,
+            ["title"] = name,
+            ["rawInput"] = input.DeepClone(),
+            ["_meta"] = new JsonObject { ["x.ai/tool"] = ToolMeta(name, kind, label, readOnly) },
+        }, unit, ct).ConfigureAwait(false);
+
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = callId,
+            ["kind"] = kind,
+            ["title"] = label + " `" + (Str(input, "target_file") ?? Str(input, "file_path") ?? "") + "`",
+            ["status"] = "in_progress",
+            ["rawInput"] = input.DeepClone(),
+            ["_meta"] = new JsonObject { ["x.ai/tool"] = ToolMeta(name, kind, label, readOnly) },
+        }, unit, ct).ConfigureAwait(false);
+    }
+
+    private static async Task ToolDoneAsync(string callId, string kind, string name, string title,
+        string output, string status, int unit, CancellationToken ct)
+    {
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = callId,
+            ["kind"] = kind,
+            ["title"] = title,
+            ["status"] = status,
+            ["content"] = new JsonArray
+            {
+                new JsonObject { ["type"] = "text", ["text"] = output },
+            },
+            ["_meta"] = new JsonObject { ["x.ai/tool"] = ToolMeta(name, kind, name, false) },
+        }, unit, ct).ConfigureAwait(false);
+    }
+
+    private static JsonObject ToolMeta(string name, string kind, string label, bool readOnly) => new()
+    {
+        ["version"] = 1,
+        ["name"] = name,
+        ["kind"] = kind,
+        ["namespace"] = "grok_build",
+        ["label"] = label,
+        ["read_only"] = readOnly,
+    };
+
+    private static async Task<string> RunTerminalAsync(CancellationToken ct)
+    {
+        var created = await ReverseAsync("terminal/create", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["command"] = "echo COAX-MOCK-TERMINAL-OK",
+            ["env"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "GROK_SESSION_ID", ["value"] = SessionId },
+                new JsonObject { ["name"] = "CI", ["value"] = "true" },
+            },
+        }, ct).ConfigureAwait(false);
+
+        var terminalId = created is null ? null : Str(created, "terminalId");
+        if (terminalId is null) return "(终端创建失败)";
+
+        await ReverseAsync("terminal/wait_for_exit", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["terminalId"] = terminalId,
+        }, ct).ConfigureAwait(false);
+
+        var output = await ReverseAsync("terminal/output", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["terminalId"] = terminalId,
+        }, ct).ConfigureAwait(false);
+
+        await ReverseAsync("terminal/release", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["terminalId"] = terminalId,
+        }, ct).ConfigureAwait(false);
+
+        return output is null ? "(无输出)" : Str(output, "output") ?? "(无输出)";
+    }
+
+    private static async Task<bool> PermissionAsync(CancellationToken ct)
+    {
+        var result = await ReverseAsync("session/request_permission", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["toolCall"] = new JsonObject
+            {
+                ["toolCallId"] = "call_delete_4",
+                ["title"] = "删除过期的 mock-obsolete.log",
+                ["kind"] = "delete",
+                ["status"] = "pending",
+            },
+            ["options"] = new JsonArray
+            {
+                new JsonObject { ["optionId"] = "allow_once", ["name"] = "本次允许", ["kind"] = "allow_once" },
+                new JsonObject { ["optionId"] = "allow_always", ["name"] = "始终允许", ["kind"] = "allow_always" },
+                new JsonObject { ["optionId"] = "reject_once", ["name"] = "拒绝", ["kind"] = "reject_once" },
+            },
+        }, ct).ConfigureAwait(false);
+
+        var outcome = result?["outcome"];
+        var kind = outcome is null ? null : Str(outcome, "outcome");
+        return kind == "selected";
+    }
+
+    private static async Task<string> ElicitAsync(CancellationToken ct)
+    {
+        var result = await ReverseAsync("elicitation/create", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["message"] = "补充说明要写进 mock-notes.md，请确认两处：",
+            ["mode"] = "form",
+            ["requestedSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["detail"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["title"] = "写进笔记的要点",
+                        ["description"] = "任意文本，会作为一行追加",
+                    },
+                    ["scope"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["title"] = "适用范围",
+                        ["oneOf"] = new JsonArray
+                        {
+                            new JsonObject { ["const"] = "ui", ["title"] = "仅界面", ["description"] = "只改渲染层" },
+                            new JsonObject { ["const"] = "core", ["title"] = "含内核", ["description"] = "会话与桥一起改" },
+                            new JsonObject { ["const"] = "all", ["title"] = "全量", ["description"] = "含打包与验收" },
+                        },
+                    },
+                },
+                ["required"] = new JsonArray { "detail" },
+            },
+        }, ct).ConfigureAwait(false);
+
+        var action = result is null ? "cancel" : Str(result, "action") ?? "cancel";
+        if (action != "accept") return "（提问未作答：" + action + "）";
+        var content = result?["content"] as JsonObject;
+        var detail = content is null ? "" : Str(content, "detail") ?? "";
+        var scope = content is null ? "" : Str(content, "scope") ?? "";
+        return $"要点「{detail}」，范围 {scope}";
+    }
+
+    private static string BuildAnswer(string written, string terminal, string answer, bool fail)
+    {
+        var sb = new StringBuilder();
+        sb.Append("**模拟回合完成。** 本轮把会话面逐项走了一遍：\n\n");
+        sb.Append("1. 反向读 `fs/read_text_file` → 工具行 `read_file`\n");
+        sb.Append("2. 反向写 `fs/write_text_file` → 变更条出现一条待 Keep/Undo 的记录\n");
+        sb.Append("3. 反向终端 `terminal/create` → `wait_for_exit` → `output` → `release`\n");
+        sb.Append("4. `session/request_permission` → 权限卡（自动批准档位下记录结果）\n");
+        sb.Append("5. `elicitation/create` → 提问表单，答案：" + answer + "\n\n");
+        sb.Append("终端回显：\n\n```text\n").Append(terminal.Trim()).Append("\n```\n\n");
+        sb.Append("写入 `").Append(NotesFile).Append("` 的内容：\n\n```markdown\n");
+        sb.Append(Truncate(written, 320)).Append("\n```\n");
+        if (fail)
+        {
+            sb.Append("\n> 本回合按关键字 `error` 触发失败分支：终端工具返回码非 0，已标红。\n");
+        }
+        sb.Append("\n未验证项：真实 grok 的字段漂移需在最终阶段跑一次真机对照。");
+        return sb.ToString();
+    }
+
+    // ───────────────────────────── 传输原语 ─────────────────────────────
+
+    private static void Send(JsonObject message)
+    {
+        lock (Gate)
+        {
+            _out.Write(message.ToJsonString());
+            _out.Write('\n');
+            _out.Flush();
+        }
+    }
+
+    private static void Reply(JsonNode id, JsonObject result) => Send(new JsonObject
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = id.DeepClone(),
+        ["result"] = result,
+    });
+
+    private static void ReplyError(JsonNode id, int code, string message) => Send(new JsonObject
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = id.DeepClone(),
+        ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+    });
+
+    private static Task NotifyAsync(string method, JsonObject p)
+    {
+        Send(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method, ["params"] = p });
+        return Task.CompletedTask;
+    }
+
+    private static async Task UpdateAsync(JsonObject update, int delayMs, CancellationToken ct)
+    {
+        if (delayMs > 0) await Task.Delay(delayMs, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        Send(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "session/update",
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = update,
+                ["_meta"] = new JsonObject
+                {
+                    ["totalTokens"] = 24_000 + _turns * 41,
+                    ["updateType"] = Str(update, "sessionUpdate") ?? "",
+                    ["promptId"] = "",
+                },
+            },
+        });
+    }
+
+    private static async Task<JsonNode?> ReverseAsync(string method, JsonObject p, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long id;
+        lock (Gate) { id = ++_nextId; Waiting[id] = tcs; }
+
+        Send(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = p });
+
+        using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+        var timeout = Task.Delay(TimeSpan.FromSeconds(60), ct);
+        var done = await Task.WhenAny(tcs.Task, timeout).ConfigureAwait(false);
+        if (done != tcs.Task)
+        {
+            lock (Gate) { Waiting.Remove(id); }
+            Log($"reverse timeout: {method}");
+            return null;
+        }
+        return await tcs.Task.ConfigureAwait(false);
+    }
+
+    // ───────────────────────────── 小工具 ─────────────────────────────
+
+    private static IEnumerable<string> Chunk(string text, int parts)
+    {
+        if (text.Length == 0) yield break;
+        var size = Math.Max(1, (int)Math.Ceiling(text.Length / (double)Math.Max(1, parts)));
+        for (var i = 0; i < text.Length; i += size)
+        {
+            yield return text.Substring(i, Math.Min(size, text.Length - i));
+        }
+    }
+
+    private static string Absolute(string relative) =>
+        Path.IsPathRooted(relative) ? relative : Path.GetFullPath(Path.Combine(_cwd, relative));
+
+    private static string Truncate(string text, int max) =>
+        text.Length <= max ? text : text[..max] + "…";
+
+    private static string FirstLine(string text)
+    {
+        var line = text.Split('\n')[0].Trim();
+        return line.Length == 0 ? "(空提示)" : Truncate(line, 48);
+    }
+
+    private static string? Str(JsonNode? node, string key)
+    {
+        if (node is JsonObject o && o[key] is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        return null;
+    }
+
+    private static void Log(string message)
+    {
+        try { Console.Error.WriteLine("[mock] " + message); }
+        catch { /* stderr 已关闭 */ }
+    }
+}

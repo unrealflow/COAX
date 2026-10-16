@@ -1,0 +1,368 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:svc="using:Coax.Desktop.Services"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             x:Class="Coax.Desktop.App"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Coax.Desktop/Themes/CoaxControls.axaml" />
+  </Application.Styles>
+
+  <Application.DataTemplates>
+
+    <!-- 你 -->
+    <DataTemplate x:DataType="vm:UserRow">
+      <Border Classes="bubble user">
+        <Grid>
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+              <Ellipse Width="6" Height="6" Fill="{DynamicResource CoaxUserLabel}"
+                       VerticalAlignment="Center" />
+              <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
+            </StackPanel>
+            <TextBlock Classes="body" Text="{Binding Text}" />
+          </StackPanel>
+          <!-- nx `.msg-copy{position:absolute;top:3px;right:6px}` 相对边框盒；
+               内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。 -->
+          <Button Classes="msgCopy" Classes.copied="{Binding Copied}" Content="&#xE8C8;"
+                  HorizontalAlignment="Right" VerticalAlignment="Top"
+                  Margin="0,-7,-9,0" ToolTip.Tip="复制"
+                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
+                  CommandParameter="{Binding}" />
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <!-- Grok -->
+    <DataTemplate x:DataType="vm:AssistantRow">
+      <Border Classes="bubble agent">
+        <Grid>
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+              <Ellipse Width="6" Height="6" Fill="{DynamicResource CoaxLink}"
+                       VerticalAlignment="Center" />
+              <TextBlock Classes="bubbleLabel" Text="GROK" Margin="0" />
+            </StackPanel>
+            <ctl:MarkdownBlock Text="{Binding Text}" />
+          </StackPanel>
+          <Button Classes="msgCopy" Classes.copied="{Binding Copied}" Content="&#xE8C8;"
+                  HorizontalAlignment="Right" VerticalAlignment="Top"
+                  Margin="0,-7,-9,0" ToolTip.Tip="复制"
+                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
+                  CommandParameter="{Binding}" />
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <!-- 思考（spine 行 + 可折叠正文） -->
+    <DataTemplate x:DataType="vm:ThoughtRow">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+        <Grid Grid.Column="0">
+          <Border Classes="rail" />
+          <Border Classes="bead" Classes.read="{Binding IsRunning}">
+            <TextBlock Text="&#xE82F;" />
+          </Border>
+        </Grid>
+        <StackPanel Grid.Column="1">
+          <Button Classes="thoughtToggle" Command="{Binding ToggleCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="7">
+              <TextBlock Classes="thoughtHead" Text="›" />
+              <TextBlock Classes="thoughtHead" Text="{Binding HeadText}" />
+              <TextBlock Classes="thoughtPreview" Text="{Binding Preview}" MaxWidth="620" />
+            </StackPanel>
+          </Button>
+          <Border Classes="thoughtBody" IsVisible="{Binding IsExpanded}">
+            <TextBlock Classes="thoughtText" Text="{Binding Text}" />
+          </Border>
+        </StackPanel>
+        <TextBlock Grid.Column="2" Classes="statusLane" Text="{Binding HeadText}" />
+      </Grid>
+    </DataTemplate>
+
+    <!-- 工具行：扁平 spine 行（珠 + mono 摘要 + 右侧状态），与 nx 一致 -->
+    <!-- 工具批（nx：折叠成一行摘要，展开后按批内紧凑行逐条列出） -->
+    <DataTemplate x:DataType="vm:ToolBatchRow">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+        <Grid Grid.Column="0">
+          <Border Classes="rail" />
+          <Border Classes="bead"
+                  Classes.read="{Binding BeadRead}"
+                  Classes.search="{Binding BeadSearch}"
+                  Classes.write="{Binding BeadWrite}"
+                  Classes.execute="{Binding BeadExecute}">
+            <TextBlock Text="{Binding Glyph}" />
+          </Border>
+        </Grid>
+        <StackPanel Grid.Column="1">
+          <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Classes="toolLabel" Text="{Binding Label}" />
+              <TextBlock Classes="batchChevron" Text="{Binding Chevron}" />
+            </StackPanel>
+          </Button>
+          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Items}"
+                        IsVisible="{Binding IsOpen}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ToolRow">
+                <Grid Classes="toolBatchItem" ColumnDefinitions="16,*,40" ColumnSpacing="8">
+                  <Border Grid.Column="0" Classes="bead batchBead"
+                          Classes.read="{Binding BeadRead}"
+                          Classes.search="{Binding BeadSearch}"
+                          Classes.write="{Binding BeadWrite}"
+                          Classes.execute="{Binding BeadExecute}">
+                    <TextBlock Text="{Binding Glyph}" />
+                  </Border>
+                  <StackPanel Grid.Column="1">
+                    <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
+                      <TextBlock Classes="toolLabel batchLabel" Text="{Binding Title}" />
+                    </Button>
+                    <Border Classes="toolDetail batchDetail" IsVisible="{Binding IsExpanded}">
+                      <ItemsControl ItemsSource="{Binding Sections}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ToolSection">
+                            <StackPanel Margin="0,0,0,8">
+                              <TextBlock Classes="sectionLabel" Text="{Binding Label}" />
+                              <TextBlock Classes="mono" Text="{Binding Body}" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </Border>
+                  </StackPanel>
+                  <TextBlock Grid.Column="2" Classes="statusLane"
+                             Classes.ok="{Binding IsCompleted}"
+                             Classes.err="{Binding IsFailed}"
+                             Classes.run="{Binding IsRunning}"
+                             Text="{Binding StatusGlyph}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+        <TextBlock Grid.Column="2" Classes="statusLane"
+                   Classes.ok="{Binding IsCompleted}"
+                   Classes.err="{Binding IsFailed}"
+                   Classes.run="{Binding IsRunning}"
+                   Text="{Binding StatusGlyph}" />
+      </Grid>
+    </DataTemplate>
+
+    <DataTemplate x:DataType="vm:ToolRow">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+        <Grid Grid.Column="0">
+          <Border Classes="rail" />
+          <Border Classes="bead"
+                  Classes.read="{Binding BeadRead}"
+                  Classes.search="{Binding BeadSearch}"
+                  Classes.write="{Binding BeadWrite}"
+                  Classes.execute="{Binding BeadExecute}">
+            <TextBlock Text="{Binding Glyph}" />
+          </Border>
+        </Grid>
+        <StackPanel Grid.Column="1">
+          <Button Classes="toolSummary" Command="{Binding ToggleCommand}">
+            <TextBlock Classes="toolLabel" Text="{Binding Title}" />
+          </Button>
+          <Border Classes="toolDetail" IsVisible="{Binding IsExpanded}">
+            <ItemsControl ItemsSource="{Binding Sections}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ToolSection">
+                  <StackPanel Margin="0,0,0,8">
+                    <TextBlock Classes="sectionLabel" Text="{Binding Label}" />
+                    <TextBlock Classes="mono" Text="{Binding Body}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+        </StackPanel>
+        <TextBlock Grid.Column="2" Classes="statusLane"
+                   Classes.ok="{Binding IsCompleted}"
+                   Classes.err="{Binding IsFailed}"
+                   Classes.run="{Binding IsRunning}"
+                   Text="{Binding StatusGlyph}" />
+      </Grid>
+    </DataTemplate>
+
+    <!-- 待办清单（nx `.plan-row`：1px purple 32% 全边 + 左侧 3px purple 85% 轨） -->
+    <DataTemplate x:DataType="vm:PlanRow">
+      <Border Classes="planRow">
+        <Grid ColumnDefinitions="3,*">
+          <Border Grid.Column="0" Classes="planRail" />
+          <StackPanel Grid.Column="1" Margin="12,8,12,10">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Grid.Column="0" Classes="planTitle" Text="◈ 计划" />
+              <Border Grid.Column="2" Classes="planCount">
+                <TextBlock Classes="fieldDesc" Text="{Binding CountText}" />
+              </Border>
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Entries}" Margin="0,7,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:PlanEntryViewModel">
+                  <Grid ColumnDefinitions="Auto,*" Margin="0,1">
+                    <Border Grid.Column="0" Classes="planBox"
+                            Classes.doing="{Binding IsActive}"
+                            Classes.done="{Binding IsDone}">
+                      <TextBlock Text="{Binding Check}" />
+                    </Border>
+                    <TextBlock Grid.Column="1" Classes="body planText" Classes.done="{Binding IsDone}"
+                               Margin="8,0,0,0" Text="{Binding Content}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <!-- 权限卡 -->
+    <DataTemplate x:DataType="vm:PermissionCardRow">
+      <Border Classes="card">
+        <StackPanel Spacing="6">
+          <TextBlock Classes="cardTitle" Text="{Binding Title}" />
+          <TextBlock Classes="cardDesc" Text="{Binding Description}" />
+          <TextBlock Classes="cardPath" Text="{Binding PathText}" IsVisible="{Binding HasPath}" />
+          <TextBlock Classes="cardDesc" Text="{Binding ResolvedText}" IsVisible="{Binding IsResolved}" />
+          <ItemsControl ItemsSource="{Binding Options}" IsVisible="{Binding !IsResolved}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:PermissionOptionViewModel">
+                <Button Classes="optionBtn" Classes.reject="{Binding IsReject}"
+                        Content="{Binding Name}"
+                        Command="{Binding $parent[ItemsControl].((vm:PermissionCardRow)DataContext).ChooseCommand}"
+                        CommandParameter="{Binding}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+
+    <!-- 提问表单（nx `.card.elicitation-card`：标题行 + 进度胶囊 + 题号点 + 单题表单 + 导航/动作） -->
+    <DataTemplate x:DataType="vm:ElicitationCardRow">
+      <Border Classes="card elicitationCard" AutomationProperties.Name="Agent 追问">
+        <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+            <TextBlock Grid.Column="0" Classes="cardTitle" Text="{Binding HeaderTitle}" />
+            <Border Grid.Column="1" Classes="elicProgress" HorizontalAlignment="Right"
+                    IsVisible="{Binding IsMultiQuestion}">
+              <TextBlock Classes="elicProgressText" Text="{Binding ProgressText}" />
+            </Border>
+          </Grid>
+          <TextBlock Classes="cardDesc" Text="{Binding Message}" />
+
+          <ItemsControl Classes="elicDots" ItemsSource="{Binding Dots}"
+                        IsVisible="{Binding IsMultiQuestion}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ElicitationDotViewModel">
+                <Border Classes="elicDotRing" Margin="0,0,4,4"
+                        Classes.elicDotRingCurrent="{Binding IsCurrent}">
+                  <Button Classes="elicDot" Classes.elicDotAnswered="{Binding IsAnswered}"
+                          Classes.elicDotCurrent="{Binding IsCurrent}" Content="{Binding Ordinal}"
+                          ToolTip.Tip="{Binding Tooltip}"
+                          Command="{Binding $parent[ItemsControl].((vm:ElicitationCardRow)DataContext).GoToCommand}"
+                          CommandParameter="{Binding Index}" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <ScrollViewer Classes="elicBody" IsVisible="{Binding !IsResolved}">
+            <ContentControl Content="{Binding CurrentField}">
+              <ContentControl.ContentTemplate>
+                <DataTemplate x:DataType="vm:ElicitationFieldViewModel">
+                  <StackPanel Classes="elicField">
+                    <TextBlock Classes="elicLabel" Text="{Binding LabelText}" />
+                    <TextBlock Classes="elicDesc" Text="{Binding Description}"
+                               IsVisible="{Binding HasDescription}" />
+                    <TextBox Classes="elicInput" Text="{Binding TextValue}" IsVisible="{Binding IsText}" />
+                    <CheckBox Classes="elicCheck" Content="{Binding Title}" IsChecked="{Binding BoolValue}"
+                              IsVisible="{Binding IsBoolean}" />
+                    <ItemsControl Classes="elicOptions" ItemsSource="{Binding Options}"
+                                  IsVisible="{Binding IsChoice}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <StackPanel Orientation="Vertical" Spacing="4" />
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ElicitationOptionViewModel">
+                          <Border Classes="elicOptionRing" Classes.elicOptionRingActive="{Binding IsActive}">
+                            <Grid>
+                              <Button Classes="elicOption"
+                                      Command="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).ChooseCommand}"
+                                      CommandParameter="{Binding}">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                  <Border Grid.Column="0" Classes="elicMarker" />
+                                  <StackPanel Grid.Column="1" Classes="elicOptionBody">
+                                    <TextBlock Classes="elicOptionLabel" Text="{Binding Title}" />
+                                    <TextBlock Classes="elicOptionDesc" Text="{Binding Description}"
+                                               IsVisible="{Binding HasDescription}" />
+                                  </StackPanel>
+                                </Grid>
+                              </Button>
+                              <Border Classes="elicStrip" Classes.elicStripActive="{Binding IsActive}"
+                                      IsHitTestVisible="False" />
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </DataTemplate>
+              </ContentControl.ContentTemplate>
+            </ContentControl>
+          </ScrollViewer>
+
+          <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding !IsResolved}">
+            <StackPanel Grid.Column="0" Classes="elicNav" Orientation="Horizontal" Spacing="6"
+                        IsVisible="{Binding IsMultiQuestion}">
+              <Button Classes="optionBtn elicNavBtn" Content="上一题"
+                      Command="{Binding PrevCommand}" IsEnabled="{Binding HasPrev}" />
+              <Button Classes="optionBtn elicNavBtn" Content="下一题"
+                      Command="{Binding NextCommand}" IsEnabled="{Binding HasNext}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Classes="elicActions" Orientation="Horizontal" Spacing="6"
+                        HorizontalAlignment="Right">
+              <Button Classes="optionBtn primary" Content="提交" Command="{Binding SubmitCommand}" />
+              <Button Classes="optionBtn reject" Content="拒绝" Command="{Binding DeclineCommand}" />
+            </StackPanel>
+          </Grid>
+
+          <TextBlock Classes="cardDesc" Text="{Binding ResolvedText}" IsVisible="{Binding IsResolved}" />
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+
+    <!-- 系统 / 事件 / 错误 -->
+    <DataTemplate x:DataType="vm:SystemRow">
+      <TextBlock Classes="usageText" Text="{Binding Text}" Margin="4,0" />
+    </DataTemplate>
+
+    <DataTemplate x:DataType="vm:LogRow">
+      <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0">
+        <TextBlock Classes="toolKind" Text="{Binding Category}" />
+        <TextBlock Classes="usageText" Text="{Binding Text}" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate x:DataType="vm:ErrorRow">
+      <Border Classes="card">
+        <TextBlock Classes="cardDesc" Text="{Binding Text}" Foreground="{DynamicResource CoaxErr}" />
+      </Border>
+    </DataTemplate>
+
+  </Application.DataTemplates>
+</Application>

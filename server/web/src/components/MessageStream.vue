@@ -91,7 +91,19 @@ function dayLabel(key: string): string {
   return key;
 }
 
-/** D2：渲染分组——连续同 toolKind 的 tool 记录（≥2）合并为一个批组节点；R3 插入日期分隔。 */
+/** ChatACP 混合批组：查看族 read/list/search/fetch 可连续混组；execute 仅与自身连续。 */
+function isViewFamily(kind: string): boolean {
+  return /^(read|list|ls|glob|stat|search|grep|query|fetch|web|webfetch|websearch)$/i.test(kind);
+}
+function isExecuteFamily(kind: string): boolean {
+  return /^(exec|execute|bash|sh|shell|terminal|run|command|build|test)$/i.test(kind);
+}
+function sameBatchFamily(a: string, b: string): boolean {
+  if (isViewFamily(a) && isViewFamily(b)) return true;
+  return a.toLowerCase() === b.toLowerCase() && (isExecuteFamily(a) || !isViewFamily(a));
+}
+
+/** D2：渲染分组——连续同族 tool 记录（≥2）合并批组；R3 插入日期分隔。 */
 interface RenderNode {
   key: string;
   kind: 'single' | 'group' | 'day';
@@ -119,7 +131,14 @@ const renderNodes = computed<RenderNode[]>(() => {
       continue;
     }
     let j = i + 1;
-    while (j < list.length && list[j].kind === 'tool' && list[j].toolKind === rec.toolKind) j += 1;
+    while (
+      j < list.length &&
+      list[j].kind === 'tool' &&
+      list[j].toolKind &&
+      sameBatchFamily(rec.toolKind!, list[j].toolKind!)
+    ) {
+      j += 1;
+    }
     const group = list.slice(i, j);
     pushDayIfNeeded(rec);
     if (group.length >= 2) {

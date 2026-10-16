@@ -1,3 +1,280 @@
+/* ══════════════════════════════════════════════════════════════════════════
+   ChatACP webview-next Spine（2026-09-10）—— Thinking / tool 行双轴：
+   axis1 左轨 26px：连续 1px 导轨 + kind 珠；axis2 右状态列 40px 纵向对齐。
+   珠载 kind，右列载 state；状态不再给图标染色。
+   ══════════════════════════════════════════════════════════════════════════ */
+.spine-row{
+ display:grid;
+ grid-template-columns:26px minmax(0,1fr) 40px;
+ column-gap:9px;
+ align-items:start;
+ align-self:stretch;
+ max-width:100%;
+ margin:0;
+ padding:1px 0;
+ border:none;
+ border-radius:0;
+ background:transparent;
+ overflow:visible;
+ box-shadow:none;
+}
+.row.spine-row.tool-row,
+.tool-group.spine-row.tool-row{
+ border:none;
+ border-left:none;
+ border-radius:0;
+ background:transparent;
+ overflow:visible;
+}
+.spine-gut{
+ position:relative;
+ display:flex;
+ justify-content:center;
+ align-self:stretch;
+ min-height:22px;
+}
+.spine-gut::before,
+.spine-gut::after{
+ content:'';
+ position:absolute;
+ left:50%;
+ width:1px;
+ margin-left:-.5px;
+ background:color-mix(in srgb,var(--wcs-alias-line-strong) 85%,transparent);
+}
+.spine-gut::before{ top:-8px; height:9px; }
+.spine-gut::after{ top:21px; bottom:-8px; }
+.spine-bead{
+ position:relative;
+ z-index:1;
+ width:20px;
+ height:20px;
+ margin-top:1px;
+ border-radius:50%;
+ display:grid;
+ place-items:center;
+ flex:none;
+ background:color-mix(in srgb,var(--wcs-alias-fg) 5%,transparent);
+ border:1px solid color-mix(in srgb,var(--wcs-alias-line-strong) 70%,transparent);
+ color:var(--wcs-alias-fg-muted);
+}
+.spine-bead svg{
+ width:11px;
+ height:11px;
+ display:block;
+}
+/* kind → 珠色（ChatACP bead 语义；与旧 2px 色缘同族） */
+.spine-row.kind-read .spine-bead,
+.spine-row[data-kind="read"] .spine-bead,
+.spine-row[data-kind="list"] .spine-bead{
+ color:var(--wcs-alias-run);
+ border-color:color-mix(in srgb,var(--wcs-alias-run) 45%,transparent);
+}
+.spine-row.kind-search .spine-bead,
+.spine-row[data-kind="search"] .spine-bead,
+.spine-row[data-kind="fetch"] .spine-bead{
+ color:var(--wcs-alias-primary-inject);
+ border-color:color-mix(in srgb,var(--wcs-alias-primary-inject) 45%,transparent);
+}
+.spine-row.kind-edit .spine-bead,
+.spine-row[data-kind="write"] .spine-bead,
+.spine-row[data-kind="edit"] .spine-bead{
+ color:var(--wcs-alias-warn);
+ border-color:color-mix(in srgb,var(--wcs-alias-warn) 45%,transparent);
+}
+.spine-row.kind-exec .spine-bead,
+.spine-row[data-kind="execute"] .spine-bead,
+.spine-row[data-kind="delete"] .spine-bead{
+ color:var(--wcs-alias-ok);
+ border-color:color-mix(in srgb,var(--wcs-alias-ok) 42%,transparent);
+}
+.spine-row[data-variant="subagent"] .spine-bead,
+.spine-row.kind-sub .spine-bead{
+ color:var(--wcs-alias-primary-inject);
+ border-color:color-mix(in srgb,var(--wcs-alias-primary-inject) 50%,transparent);
+}
+.spine-row.thought .spine-bead{ color:var(--wcs-alias-fg-muted); }
+.spine-row.thought .spine-bead.is-run{
+ color:var(--wcs-alias-run);
+ border-color:color-mix(in srgb,var(--wcs-alias-run) 45%,transparent);
+}
+.spine-row[data-status="running"] .spine-bead svg{
+ animation:nx-pulse-dot 1.4s var(--wcs-alias-ease) infinite;
+}
+@keyframes nx-pulse-dot{
+ 0%,100%{ opacity:1; }
+ 50%{ opacity:0.4; }
+}
+@media (prefers-reduced-motion: reduce){
+ .spine-row[data-status="running"] .spine-bead svg{ animation:none; opacity:0.7; }
+}
+/* 状态不再染图标 —— 右列独占 state */
+.spine-row[data-status] .tool-icon,
+.spine-row .spine-bead svg{ color:inherit; }
+.spine-status{
+ justify-self:end;
+ align-self:start;
+ min-width:0;
+ padding-top:4px;
+ padding-right:3px;
+ text-align:right;
+}
+.spine-status .tool-status{
+ margin-left:0;
+ justify-content:flex-end;
+}
+/* 日志行排版：等宽元数据 + 统一 hover 形 */
+.spine-row .tool-summary,
+.spine-row .thought-head{
+ display:flex;
+ align-items:center;
+ gap:7px;
+ width:100%;
+ min-width:0;
+ min-height:20px;
+ padding:2px 6px 2px 0;
+ margin:0;
+ border:none;
+ background:transparent;
+ border-radius:var(--wcs-alias-radius-row);
+ text-align:left;
+ font-family:var(--wcs-font-mono);
+ font-size:10.5px;
+ font-weight:500;
+ letter-spacing:.03em;
+ color:var(--wcs-alias-fg-muted);
+}
+.spine-row .tool-summary:hover,
+.spine-row .thought-head:hover{
+ background:color-mix(in srgb,var(--wcs-alias-fg) 6%,transparent);
+}
+.spine-row .tool-summary:focus-visible,
+.spine-row .thought-head:focus-visible{
+ outline:2px solid var(--wcs-alias-focus-ring);
+ outline-offset:-2px;
+}
+.spine-row .tool-label{
+ flex:0 1 auto;
+ min-width:0;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ white-space:nowrap;
+ font-size:11.5px;
+ font-variant-numeric:tabular-nums;
+ color:var(--wcs-alias-fg);
+ opacity:1;
+}
+.spine-row .tool-chevron.chev,
+.spine-row .tool-chevron{
+ margin-left:auto;
+}
+.spine-row.thought .thought-title{
+ flex:none;
+ color:color-mix(in srgb,var(--wcs-alias-fg-muted) 95%,var(--wcs-alias-fg));
+}
+.spine-row .thought-preview{
+ flex:1 1 auto;
+ min-width:0;
+ font-family:var(--wcs-font-mono);
+ font-size:10.5px;
+ font-weight:400;
+ letter-spacing:.02em;
+ color:color-mix(in srgb,var(--wcs-alias-fg-muted) 65%,transparent);
+ white-space:pre-wrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ line-height:1.35;
+ max-height:2.7em;
+}
+.spine-row .chev{ color:color-mix(in srgb,var(--wcs-alias-fg-muted) 70%,transparent); }
+/* 展开内容：主列内卡片 */
+.spine-row .tool-detail{
+ margin:4px 0 3px;
+ padding:7px 9px;
+ border:1px solid color-mix(in srgb,var(--wcs-alias-line-strong) 55%,transparent);
+ border-radius:8px;
+ background:color-mix(in srgb,var(--wcs-alias-fg) 4%,transparent);
+ font-size:11.5px;
+ line-height:1.5;
+ max-height:min(72vh,720px);
+}
+.spine-row .thought-body{
+ margin:3px 0 3px;
+ padding:7px 9px;
+ border:1px solid color-mix(in srgb,var(--wcs-alias-line-strong) 45%,transparent);
+ border-radius:8px;
+ background:color-mix(in srgb,var(--wcs-alias-fg) 3.5%,transparent);
+ font-family:inherit;
+ font-size:11.5px;
+ line-height:1.5;
+ color:var(--wcs-alias-fg-muted);
+ white-space:pre-wrap;
+ word-break:break-word;
+ max-height:none;
+ overflow:visible;
+}
+/* 批组：同 grid 头 + 紧凑子行；子行状态列与父级右缘对齐 */
+.spine-row.tool-row--batch .tg-body,
+.spine-row.tool-row--batch .tool-batch-list{
+ margin:2px 0 3px;
+ margin-right:-49px;
+ border-top:none;
+ display:flex;
+ flex-direction:column;
+ background:transparent;
+}
+.spine-row.tool-row--batch:not(.is-open) .tg-body,
+.spine-row.tool-row--batch:not(.is-open) .tool-batch-list{ display:none; }
+.spine-row.tool-row--batch .spine-row{
+ grid-template-columns:16px minmax(0,1fr) 40px;
+ column-gap:8px;
+ padding:0;
+}
+.spine-row.tool-row--batch .spine-gut{
+ justify-content:flex-start;
+ padding-left:2px;
+ min-height:18px;
+}
+.spine-row.tool-row--batch .spine-gut::before,
+.spine-row.tool-row--batch .spine-gut::after{ display:none; }
+.spine-row.tool-row--batch .spine-bead{
+ width:15px;
+ height:15px;
+ margin-top:2px;
+ border:none;
+ background:transparent;
+}
+.spine-row.tool-row--batch .spine-bead svg{ width:10px; height:10px; }
+.spine-row.tool-row--batch .tool-summary{
+ padding-left:0;
+ padding-right:0;
+ margin:0;
+ font-weight:400;
+}
+.spine-row.tool-row--batch .tool-label{
+ font-size:11px;
+ color:var(--wcs-alias-fg-muted);
+}
+.spine-row.tool-row--batch .tool-detail{ margin-left:0; }
+/* thought 脊柱：去掉旧左缘蓝条 / 旧内边距 */
+.thought-row.spine-row{
+ border-left:none !important;
+ border-radius:0 !important;
+ padding:1px 0 !important;
+ background:transparent !important;
+}
+.thought-row.spine-row .thought-head{
+ background:none;
+ border:none;
+ color:var(--wcs-alias-fg-muted);
+}
+/* 单动作行：无 chevron，hover 虚线下划线 */
+.spine-row.tool-row--action .tool-chevron{ display:none; }
+.spine-row.tool-row--action .tool-summary:hover .tool-label{
+ text-decoration:underline dotted;
+ text-underline-offset:2px;
+}
+
 /* ── 批组行（ChatACP .tool-row--batch）：卡体同族 + weight 600 摘要；
    内嵌单行去边框、发丝分隔、22px 缩进，保留各自展开/打开行为 ── */
 .tool-group > .tool-summary{
@@ -20,7 +297,10 @@
 .tg-body .tool-summary{
  padding-left:22px;
 }
-/* ── 工具行卡片（ChatACP messages.css .tool-row 完整复刻）────────────── */
+.spine-row.tool-group .tg-body .tool-summary{
+ padding-left:0;
+}
+/* ── 工具行卡片（ChatACP messages.css .tool-row 完整复刻；spine 行覆盖见上）── */
 .tool-row{
  border:1px solid color-mix(in srgb,var(--wcs-alias-fg) 8%,transparent);
  border-radius:6px;
@@ -32,6 +312,17 @@
 }
 .tool-row.is-open{
  border-color:color-mix(in srgb,var(--wcs-alias-fg) 14%,transparent);
+}
+/* spine 覆盖：无卡片描边/底色/圆角（必须排在 .tool-row 卡片规则之后） */
+.tool-row.spine-row,
+.tool-group.spine-row,
+.thought-row.spine-row{
+ border:none !important;
+ border-left:none !important;
+ border-radius:0 !important;
+ background:transparent !important;
+ overflow:visible !important;
+ box-shadow:none !important;
 }
 .tool-summary{
  display:flex;
@@ -694,6 +985,19 @@
 .thought-row,
 .error-row{
  contain-intrinsic-size:auto 40px;
+}
+/* spine 行高度随详情/思考体真实增长，禁用占位高度 */
+.spine-row{
+ content-visibility:visible;
+ contain-intrinsic-size:none;
+}
+/* ChatACP next assistant 半透明卡（meta 在卡内） */
+.msg:not(.role-user):not(.role-system){
+ background:var(--wcs-specific-bubble-assistant-bg);
+ border:1px solid color-mix(in srgb,var(--wcs-alias-line-strong) 70%,transparent);
+ border-radius:var(--wcs-specific-radius-card);
+ border-bottom-left-radius:4px;
+ padding:9px 14px;
 }
 .msg-actions{
  display:inline-flex;

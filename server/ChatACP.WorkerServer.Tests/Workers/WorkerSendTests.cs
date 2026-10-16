@@ -240,6 +240,41 @@ public class WorkerSendTests : IDisposable
     }
 
     [Fact]
+    public async Task Send_PlanUpdate_IsProgressOnly_NoApprovalPending()
+    {
+        var w = _h.CreateWorker();
+        var manager = _h.ManagerForWorker(w.WorkerId);
+        manager.EmitToolCalls =
+        [
+            new JsonObject
+            {
+                ["sessionUpdate"] = "plan",
+                ["entries"] = new JsonArray(
+                    new JsonObject { ["content"] = "step one", ["status"] = "pending" },
+                    new JsonObject { ["content"] = "step two", ["status"] = "completed" }),
+            },
+        ];
+        await _h.Service.SendAsync(new WorkersToolArgs
+        {
+            Mode = "send",
+            WorkerId = w.WorkerId,
+            Text = "go",
+            Wait = true,
+            NotifyMode = "none",
+        }, _h.McpPrimary());
+        await TestUtil.UntilAsync(() => !_h.Service.Sessions(w.WorkerId).Single().Busy, what: "idle");
+
+        var state = _h.Service.BuildState(w.WorkerId);
+        var plan = state.Workers.Single(x => x.WorkerId == w.WorkerId).Messages!.Single(m => m.Kind == "plan");
+        // plan 只做进度展示：文本有内容，但不挂 requested 审批、不发 plan/requested。
+        Assert.Contains("step one", plan.Text);
+        Assert.Contains("step two", plan.Text);
+        Assert.Null(plan.Status);
+        Assert.Empty(_h.Sink.PlanRequestedEvents);
+        manager.EmitToolCalls = null;
+    }
+
+    [Fact]
     public async Task Send_TurnError_SetsLastErrorAndExport()
     {
         var w = _h.CreateWorker();
