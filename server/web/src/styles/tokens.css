@@ -153,6 +153,8 @@
   --wcs-alias-radius-card: 12px;        /* 侧栏卡片 / 代码块 / 弹窗 / 树行高亮外框 */
   --wcs-alias-radius-composer: 22px;    /* 仅 composer 壳 / New Hub 输入卡（ChatACP --radius-card） */
   --wcs-alias-radius-control: 8px;      /* textarea / 下拉行高亮 / 内嵌代码格 */
+  --wcs-alias-radius-menu: 12px;        /* ChatACP 浮层族容器 */
+  --wcs-alias-radius-row: 7px;          /* ChatACP 浮层行 / spine hover 行 */
   --wcs-alias-radius-chk: 2px;          /* checkbox 微方（≤8 状态格） */
   --wcs-alias-focus-ring: var(--wcs-static-accent); /* ChatACP focusBorder 语义 */
   --wcs-alias-focus-ring-soft: color-mix(in srgb, var(--wcs-static-accent) 45%, transparent);
@@ -173,9 +175,9 @@
   --wcs-specific-row-hover: var(--wcs-alias-hover);
   --wcs-specific-row-active: var(--wcs-alias-active);
   --wcs-specific-row-selected: var(--wcs-alias-chip);  /* ChatACP 选中 = accent tint 填充 */
-  --wcs-specific-bubble-user-bg: color-mix(in srgb, var(--wcs-alias-accent) 26%, transparent); /* ChatACP user 气泡 = accent 28% */
-  --wcs-specific-bubble-user-line: color-mix(in srgb, var(--wcs-alias-accent) 45%, transparent);
-  --wcs-specific-bubble-assistant-bg: transparent;
+  --wcs-specific-bubble-user-bg: color-mix(in srgb, var(--wcs-alias-ok) 24%, transparent); /* ChatACP next user 气泡 = ok 24% 绿 */
+  --wcs-specific-bubble-user-line: color-mix(in srgb, var(--wcs-alias-ok) 40%, transparent);
+  --wcs-specific-bubble-assistant-bg: color-mix(in srgb, var(--wcs-alias-raised) 42%, transparent);
   --wcs-specific-tool-bg: var(--wcs-alias-panel);
   --wcs-specific-btn-bg: transparent;
   --wcs-specific-btn-hover: var(--wcs-alias-hover);

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="Coax.Acp/Coax.Acp.csproj" />
+  <Project Path="Coax.Desktop/Coax.Desktop.csproj" />
+  <Project Path="Coax.Spike/Coax.Spike.csproj" />
+  <Project Path="Coax.MockAgent/Coax.MockAgent.csproj" />
+  <Project Path="../server/ChatACP.WorkerServer.Core/ChatACP.WorkerServer.Core.csproj" />
+</Solution>

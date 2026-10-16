@@ -14,22 +14,12 @@ const props = defineProps<{
 
 const {
   expanded,
-  mdRoot,
   planFeedback,
   planText,
-  mdText,
-  mdThrottleTimer,
   dutyFold,
   mdHtml,
-  MAX_RENDER_CHARS,
+  thoughtTitle,
   thoughtPreview,
-  thoughtTimes,
-  thoughtDuration,
-  fmtThinkDur,
-  frozenThinkDur,
-  nowTick,
-  tickTimer,
-  thinkElapsed,
   isTool,
   toolExpandable,
   toolActionable,
@@ -38,7 +28,6 @@ const {
   statusIconComp,
   secKind,
   copiedSec,
-  copiedSecTimer,
   kindCls,
   sysLabel,
   isUser,
@@ -46,7 +35,6 @@ const {
   planPending,
   planState,
   planStateLabel,
-  planItemState,
   planItems,
   planCountLabel,
   onRetry,
@@ -54,11 +42,8 @@ const {
   isDiffSection,
   onOpenPath,
   copied,
-  copiedTimer,
   moreOpen,
-  closeMore,
   onMoreClick,
-  closeMoreOutside,
   onFork,
   onDelete,
   editing,
@@ -72,7 +57,6 @@ const {
   quoteSel,
   onMsgMouseUp,
   applyQuote,
-  clearQuoteSel,
   ToolIcon,
   Brain,
   ChevronRight,
@@ -91,70 +75,82 @@ const {
 
 
 <template>
-  <!-- tool 单行卡（ChatACP 卡片形态完整复刻：fg3.5% 卡体 + kind 图标 + label +
-       chevron + 状态图标锚右；kind 2px 色缘；单动作行无 chevron、hover 下划线） -->
+  <!-- tool 脊柱行（ChatACP webview-next spine：26px 轨+珠 / 主列 / 40px 状态列） -->
   <div
     v-if="isTool"
-    class="tool-row wcs-kind"
+    class="tool-row wcs-kind spine-row"
     :class="[kindCls, { 'is-open': expanded, openable: toolExpandable, 'tool-row--action': toolActionable }]"
     :data-kind="record.toolKind || ''"
     :data-status="chatStatusAttr"
   >
-    <button
-      type="button"
-      class="tool-summary tool-head"
-      :title="toolActionable ? `在编辑器打开：${record.path}` : (record.path || undefined)"
-      @click="toolExpandable ? (expanded = !expanded) : toolActionable ? onOpenPath() : undefined"
-    >
-      <span class="tool-icon"><ToolIcon :kind="record.toolKind" /></span>
-      <span class="tool-label">{{ record.label || record.toolKind || 'tool' }}</span>
-      <span v-if="toolExpandable" class="tool-chevron"><ChevronRight :size="11" :stroke-width="2.2" /></span>
-      <span class="tool-status" :class="toolStatusCls" :title="record.status || undefined">
-        <component :is="statusIconComp" v-if="statusIconComp" :size="13" :stroke-width="2.1" class="tool-status-spin" />
-        <template v-else>{{ toolStatusText(record.status) }}</template>
+    <div class="spine-gut">
+      <span class="spine-bead">
+        <ToolIcon :kind="record.toolKind" />
       </span>
-    </button>
-    <div v-if="expanded && toolExpandable" class="tool-detail">
-      <div v-if="record.detail && !(record.detailSections || []).length" class="tool-detail-line">{{ record.detail }}</div>
-      <div v-for="(sec, i) in record.detailSections || []" :key="i" class="tool-sec" :data-kind="secKind(sec)">
-        <div v-if="sec.label" class="tool-sec-label">{{ sec.label }}</div>
-        <!-- ChatACP detail-field：结构化 key-value 行（Input 参数 / exitCode / path…） -->
-        <div v-for="f in sec.fields || []" :key="f.key" class="detail-field">
-          <span class="field-key">{{ f.key }}</span>
-          <span class="field-val" :class="{ mono: f.mono }">{{ f.value }}</span>
-        </div>
-        <div v-if="sec.body" class="detail-body-wrap">
-          <pre class="tool-sec-body wcs-mono" :class="{ 'is-diff': isDiffSection(sec) }" v-html="diffHtml(sec.body, sec.label || '')"></pre>
-          <button
-            type="button"
-            class="detail-copy"
-            :class="{ copied: copiedSec === i }"
-            :title="copiedSec === i ? '已复制' : '复制输出'"
-            aria-label="复制输出"
-            @click="copyDetail(sec.body, i)"
-          >
-            <svg v-if="copiedSec === i" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4"/></svg>
-          </button>
+    </div>
+    <div class="spine-main">
+      <button
+        type="button"
+        class="tool-summary tool-head"
+        :title="toolActionable ? `在编辑器打开：${record.path}` : (record.path || undefined)"
+        @click="toolExpandable ? (expanded = !expanded) : toolActionable ? onOpenPath() : undefined"
+      >
+        <span class="tool-label">{{ record.label || record.toolKind || 'tool' }}</span>
+        <span v-if="toolExpandable" class="tool-chevron chev" aria-hidden="true">
+          <ChevronRight :size="11" :stroke-width="2.2" />
+        </span>
+      </button>
+      <div v-if="expanded && toolExpandable" class="tool-detail">
+        <div v-if="record.detail && !(record.detailSections || []).length" class="tool-detail-line">{{ record.detail }}</div>
+        <div v-for="(sec, i) in record.detailSections || []" :key="i" class="tool-sec" :data-kind="secKind(sec)">
+          <div v-if="sec.label" class="tool-sec-label">{{ sec.label }}</div>
+          <div v-for="f in sec.fields || []" :key="f.key" class="detail-field">
+            <span class="field-key">{{ f.key }}</span>
+            <span class="field-val" :class="{ mono: f.mono }">{{ f.value }}</span>
+          </div>
+          <div v-if="sec.body" class="detail-body-wrap">
+            <pre class="tool-sec-body wcs-mono" :class="{ 'is-diff': isDiffSection(sec) }" v-html="diffHtml(sec.body, sec.label || '')"></pre>
+            <button
+              type="button"
+              class="detail-copy"
+              :class="{ copied: copiedSec === i }"
+              :title="copiedSec === i ? '已复制' : '复制输出'"
+              aria-label="复制输出"
+              @click="copyDetail(sec.body, i)"
+            >
+              <svg v-if="copiedSec === i" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" stroke="currentColor" stroke-width="1.4"/></svg>
+            </button>
+          </div>
         </div>
       </div>
     </div>
+    <div class="spine-status">
+      <span class="tool-status" :class="toolStatusCls" :title="record.status || undefined">
+        <component :is="statusIconComp" v-if="statusIconComp" :size="12" :stroke-width="2.1" class="tool-status-spin" />
+        <template v-else>{{ toolStatusText(record.status) }}</template>
+      </span>
+    </div>
   </div>
 
-  <!-- thought 折叠行 -->
-  <div v-else-if="record.kind === 'thought'" class="thought-row" :class="{ streaming }">
-    <button type="button" class="thought-head" @click="expanded = !expanded">
-      <Brain :size="12" :stroke-width="1.9" class="thought-brain" aria-hidden="true" />
-      <span class="thought-tag" :class="{ live: streaming }">Think</span>
-      <span v-if="!streaming" class="thought-dur">{{ frozenThinkDur }}</span>
-      <span v-if="!expanded" class="thought-preview">{{ thoughtPreview }}</span>
-      <span v-if="streaming && !expanded && thinkElapsed >= 3" class="think-timer">{{ thinkElapsed }}s</span>
-      <span v-if="streaming && !expanded && thinkElapsed < 3" class="thought-ellipsis">…</span>
-      <svg class="tool-chev" :class="{ up: expanded }" width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    </button>
-    <pre v-if="expanded" class="thought-body">{{ record.text }}</pre>
+  <!-- thought 脊柱行（ChatACP ThoughtRow：Thinking/Thought for · mono 预览） -->
+  <div v-else-if="record.kind === 'thought'" class="thought-row spine-row" :class="{ streaming }">
+    <div class="spine-gut">
+      <span class="spine-bead" :class="{ 'is-run': streaming }">
+        <Brain :size="11" :stroke-width="1.9" aria-hidden="true" />
+      </span>
+    </div>
+    <div class="spine-main">
+      <button type="button" class="thought-head" :aria-expanded="expanded" @click="expanded = !expanded">
+        <span class="thought-title">{{ thoughtTitle }}</span>
+        <span v-if="!expanded" class="thought-preview">{{ thoughtPreview }}</span>
+        <span class="tool-chevron chev" aria-hidden="true">
+          <ChevronRight :size="11" :stroke-width="2.2" />
+        </span>
+      </button>
+      <div v-if="expanded" class="thought-body">{{ record.text }}</div>
+    </div>
+    <div class="spine-status" />
   </div>
 
   <!-- error 行：12px 容器 + 浅红底 + 重试（回填上一条 user 消息，不自动发送） -->
@@ -166,7 +162,7 @@ const {
     </button>
   </div>
 
-  <!-- plan 行：审批卡（requested → 批准/反馈/取消；approved/rejected/edited → 徽章） -->
+  <!-- plan 行：进度清单（对齐 ChatACP planUpdate）；审批按钮仅在存在 plan/requested pending 时出现 -->
   <div v-else-if="record.kind === 'plan'" class="plan-row" :class="`plan-${planState}`">
     <div class="plan-head">
       Plan

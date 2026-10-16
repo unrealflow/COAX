@@ -11,7 +11,7 @@ import Modals from './components/Modals.vue';
 import Toasts from './components/Toasts.vue';
 import CoaxMark from './components/CoaxMark.vue';
 import CommandPalette from './components/CommandPalette.vue';
-import { boot, cancelActive, disposeConnection, openNewHubView, selectedWorkflow, setSidebarWidth, store, toggleCommandPalette, toggleLogs, toggleSidebar, toast } from './stores/store';
+import { cancelActive, disposeConnection, openNewHubView, selectedWorkflow, setSidebarWidth, store, toggleCommandPalette, toggleLogs, toggleSidebar, toast } from './stores/store';
 import { reconnectServer } from './stores/storeHelpers';
 import { clearToken } from './api/token';
 import { matchShortcut } from './util/shortcuts';

@@ -1,0 +1,223 @@
+using System.Text;
+using Coax.Acp;
+
+// Coax 阶段 0/1 验证器：对真实 grok.exe 跑 ACP 内核（GrokSession），
+// 场景覆盖 一轮对话 / 反向 fs+terminal 桥 / 额度查询。
+// 用法: Coax.Spike [basic|bridge|billing|all] [cwd]
+
+Console.OutputEncoding = new UTF8Encoding(false);
+
+var scenario = args.Length > 0 ? args[0] : "all";
+var cwd = args.Length > 1
+    ? args[1]
+    : Path.Combine(FindRepoRoot(), "TestSpace");
+
+Directory.CreateDirectory(cwd);
+Console.WriteLine($"cwd        : {cwd}");
+Console.WriteLine($"grok       : {GrokLocation.ResolveExecutable()}");
+Console.WriteLine($"grok ver   : {GrokLocation.TryGetVersion(GrokLocation.ResolveExecutable())}");
+Console.WriteLine($"scenario   : {scenario}");
+Console.WriteLine();
+
+var failures = new List<string>();
+
+// 原始报文归档：第三个参数为输出目录（阶段 0 对照基线 / §4.13 Inspector 的前身）。
+var wireDir = args.Length > 2 ? args[2] : null;
+StreamWriter? wireSink = null;
+if (!string.IsNullOrWhiteSpace(wireDir))
+{
+    Directory.CreateDirectory(wireDir!);
+    var wirePath = Path.Combine(wireDir!, $"wire-{scenario}.ndjson");
+    wireSink = new StreamWriter(new FileStream(wirePath, FileMode.Create, FileAccess.Write, FileShare.Read), new UTF8Encoding(false))
+    { AutoFlush = true, NewLine = "\n" };
+    Console.WriteLine($"wire log   : {wirePath}");
+    Console.WriteLine();
+}
+
+if (scenario is "all" or "basic")
+{
+    await RunBasicAsync(cwd, failures);
+}
+
+if (scenario is "all" or "bridge")
+{
+    await RunBridgeAsync(cwd, failures);
+}
+
+if (scenario is "all" or "billing")
+{
+    await RunBillingAsync(cwd, failures);
+}
+
+wireSink?.Flush();
+wireSink?.Dispose();
+
+Console.WriteLine();
+if (failures.Count == 0)
+{
+    Console.WriteLine("RESULT: PASS");
+    return 0;
+}
+
+Console.WriteLine("RESULT: FAIL");
+foreach (var f in failures) Console.WriteLine(" - " + f);
+return 1;
+
+// ───────────────────────────── 场景 ─────────────────────────────
+
+// 非 static：需要捕获 wireSink 供报文归档。
+GrokSession CreateSession(string cwd, bool fs, bool terminal)
+{
+    var session = new GrokSession(new GrokSessionOptions
+    {
+        Cwd = cwd,
+        FsBridgeEnabled = fs,
+        TerminalBridgeEnabled = terminal,
+        Log = msg => Console.WriteLine("  [session] " + msg),
+    });
+    var sink = wireSink;
+    if (sink is not null)
+    {
+        session.WireTap = (dir, raw) => sink.WriteLine("{\"dir\":\"" + dir + "\",\"obj\":" + raw + "}");
+    }
+    return session;
+}
+
+static void Wire(GrokSession session)
+{
+    session.Update += u =>
+    {
+        var detail = u.Text is null ? "" : " text=" + Compact(u.Text, 120);
+        var tool = u.ToolCall is null ? "" : $" tool={u.ToolCall.ToolName ?? u.ToolCall.Title} status={u.ToolCall.Status}";
+        Console.WriteLine($"  [update] {u.RawKind}{tool}{detail}");
+    };
+    session.SessionNotification += n =>
+        Console.WriteLine($"  [note]   {n.Kind} stop={n.StopReason} tokens={n.Usage?.TotalTokens}");
+    session.VendorNotification += (m, _) => Console.WriteLine($"  [vendor] {m}");
+    session.FileWritten += w => Console.WriteLine($"  [write]  {w.AbsolutePath}");
+    session.ProcessExited += c => Console.WriteLine($"  [exit]   code={c}");
+}
+
+async Task RunBasicAsync(string cwd, List<string> failures)
+{
+    Console.WriteLine("=== 场景 basic：一轮真实对话 ===");
+    await using var session = CreateSession(cwd, fs: false, terminal: false);
+    Wire(session);
+
+    var sb = new StringBuilder();
+    session.Update += u =>
+    {
+        if (u.Kind == GrokUpdateKind.AgentMessageChunk && u.Text is not null) sb.Append(u.Text);
+    };
+
+    await session.StartAsync();
+    await session.NewSessionAsync();
+    var result = await session.PromptAsync("Reply with exactly: COAX-BASIC-OK");
+
+    var text = sb.ToString();
+    Console.WriteLine($"  -> stopReason={result.StopReason} text={Compact(text, 200)}");
+
+    if (result.StopReason != "end_turn") failures.Add($"basic: stopReason={result.StopReason} (expected end_turn)");
+    if (!text.Contains("COAX-BASIC-OK", StringComparison.Ordinal))
+        failures.Add($"basic: assistant text did not contain COAX-BASIC-OK (got: {Compact(text, 200)})");
+    if (string.IsNullOrEmpty(session.SessionId)) failures.Add("basic: no sessionId");
+
+    await session.StopAsync();
+    Console.WriteLine();
+}
+
+async Task RunBridgeAsync(string cwd, List<string> failures)
+{
+    Console.WriteLine("=== 场景 bridge：反向 fs 与 terminal ===");
+    var target = Path.Combine(cwd, "coax-spike-target.txt");
+    var echo = Path.Combine(cwd, "coax-spike-echo.txt");
+    if (File.Exists(echo)) File.Delete(echo);
+    File.WriteAllText(target, "COAX-BRIDGE-CONTENT-42\nsecond line\n");
+
+    await using var session = CreateSession(cwd, fs: true, terminal: true);
+    Wire(session);
+
+    var sb = new StringBuilder();
+    session.Update += u =>
+    {
+        if (u.Kind == GrokUpdateKind.AgentMessageChunk && u.Text is not null) sb.Append(u.Text);
+    };
+
+    await session.StartAsync();
+    await session.NewSessionAsync();
+
+    var prompt =
+        "Do exactly these three steps using your tools, then reply with a one-line summary.\n" +
+        "1. Read the file coax-spike-target.txt using your file reading tool.\n" +
+        "2. Write a new file named coax-spike-echo.txt whose content is exactly the text you read.\n" +
+        "3. Run this exact shell command using your terminal tool: echo COAX-TERMINAL-OK";
+
+    var result = await session.PromptAsync(prompt);
+    Console.WriteLine($"  -> stopReason={result.StopReason}");
+    Console.WriteLine($"  -> assistant: {Compact(sb.ToString(), 300)}");
+
+    Console.WriteLine("  -> reverse request counts:");
+    foreach (var kv in session.ReverseRequestCounts.OrderBy(k => k.Key, StringComparer.Ordinal))
+        Console.WriteLine($"       {kv.Key} = {kv.Value}");
+
+    var fsRead = session.ReverseRequestCounts.GetValueOrDefault(GrokProtocol.FsReadTextFile);
+    var fsWrite = session.ReverseRequestCounts.GetValueOrDefault(GrokProtocol.FsWriteTextFile);
+    var termCreate = session.ReverseRequestCounts.GetValueOrDefault(GrokProtocol.TerminalCreate);
+
+    if (fsRead == 0) failures.Add("bridge: agent never called fs/read_text_file");
+    if (fsWrite == 0) failures.Add("bridge: agent never called fs/write_text_file");
+    if (termCreate == 0) failures.Add("bridge: agent never called terminal/create");
+    if (!File.Exists(echo)) failures.Add($"bridge: {echo} was not created by the agent's write");
+    else
+    {
+        var written = File.ReadAllText(echo);
+        Console.WriteLine($"  -> echo file content: {Compact(written, 200)}");
+        if (!written.Contains("COAX-BRIDGE-CONTENT-42", StringComparison.Ordinal))
+            failures.Add("bridge: written file does not contain the read content (write path broken)");
+    }
+
+    await session.StopAsync();
+    Console.WriteLine();
+}
+
+async Task RunBillingAsync(string cwd, List<string> failures)
+{
+    Console.WriteLine("=== 场景 billing：额度快照 ===");
+    await using var session = CreateSession(cwd, fs: false, terminal: false);
+    Wire(session);
+    await session.StartAsync();
+
+    try
+    {
+        var billing = await session.GetBillingAsync();
+        Console.WriteLine("  -> billing: " + Compact(billing.Raw.ToJsonString(), 400));
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  -> billing unavailable: {ex.GetType().Name}: {ex.Message}");
+        failures.Add("billing: request failed: " + ex.Message);
+    }
+
+    await session.StopAsync();
+    Console.WriteLine();
+}
+
+// ───────────────────────────── 工具 ─────────────────────────────
+
+static string Compact(string s, int max)
+{
+    var flat = s.Replace('\r', ' ').Replace('\n', ' ');
+    return flat.Length <= max ? flat : flat[..max] + "…";
+}
+
+static string FindRepoRoot()
+{
+    var dir = AppContext.BaseDirectory;
+    for (var i = 0; i < 12 && dir is not null; i++)
+    {
+        if (Directory.Exists(Path.Combine(dir, "docs")) && Directory.Exists(Path.Combine(dir, "server")))
+            return dir;
+        dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
+    }
+    return Directory.GetCurrentDirectory();
+}

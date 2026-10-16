@@ -1,0 +1,127 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>
+/// 与 ChatACP 共用的配置来源（决策 §11-8）：直接读写 <c>~/.chatacp</c> 下的
+/// <c>agents.json</c> / <c>auto-continue.json</c>，不另建平行配置。
+///
+/// 写入口径：只改自己拥有的键，未识别的字段原样保留；写前备份一份
+/// <c>*.bak</c>，避免两边互相覆盖时无法回退（风险 §9-13）。
+/// </summary>
+public sealed class SharedConfig
+{
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+
+    private SharedConfig(string path, JsonObject root)
+    {
+        FilePath = path;
+        Root = root;
+    }
+
+    public string FilePath { get; }
+
+    public JsonObject Root { get; }
+
+    public static string Home => ThemePackService.ChatAcpHome;
+
+    public static SharedConfig Load(string fileName)
+    {
+        var path = Path.Combine(Home, fileName);
+        JsonObject root;
+        if (File.Exists(path))
+        {
+            try { root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject(); }
+            catch { root = new JsonObject(); }
+        }
+        else
+        {
+            root = new JsonObject();
+        }
+        return new SharedConfig(path, root);
+    }
+
+    public static SharedConfig Agents => Load("agents.json");
+
+    public static SharedConfig AutoContinue => Load("auto-continue.json");
+
+    /// <summary>按路径读字符串（<c>Get("theme","pack")</c> → <c>theme.pack</c>）。</summary>
+    public string? GetString(params string[] path)
+    {
+        var node = Walk(path);
+        if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        return null;
+    }
+
+    public bool? GetBool(params string[] path)
+    {
+        var node = Walk(path);
+        if (node is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        return null;
+    }
+
+    public int? GetInt(params string[] path)
+    {
+        var node = Walk(path);
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return (int)l;
+        }
+        return null;
+    }
+
+    public string[] GetStrings(params string[] path)
+    {
+        var node = Walk(path);
+        if (node is JsonArray arr)
+        {
+            return arr.OfType<JsonValue>()
+                .Select(v => v.TryGetValue<string>(out var s) ? s : null)
+                .Where(s => s is not null)
+                .Select(s => s!)
+                .ToArray();
+        }
+        return [];
+    }
+
+    /// <summary>只写自己拥有的键：中间对象缺失时补齐，其余原样保留。</summary>
+    public void Set(JsonNode? value, params string[] path)
+    {
+        if (path.Length == 0) return;
+        var node = Root;
+        for (var i = 0; i < path.Length - 1; i++)
+        {
+            if (node[path[i]] is not JsonObject next)
+            {
+                next = new JsonObject();
+                node[path[i]] = next;
+            }
+            node = next;
+        }
+        node[path[^1]] = value;
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Home);
+        if (File.Exists(FilePath))
+        {
+            try { File.Copy(FilePath, FilePath + ".bak", overwrite: true); }
+            catch { /* 备份失败不阻塞写入 */ }
+        }
+        File.WriteAllText(FilePath, Root.ToJsonString(WriteOptions));
+    }
+
+    private JsonNode? Walk(string[] path)
+    {
+        JsonNode? node = Root;
+        foreach (var key in path)
+        {
+            if (node is not JsonObject o) return null;
+            node = o[key];
+        }
+        return node;
+    }
+}

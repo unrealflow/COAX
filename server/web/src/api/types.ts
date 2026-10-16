@@ -324,7 +324,7 @@ export interface PendingElicitationInfo {
   url?: string;
 }
 
-/** plan 审批（ExitPlanMode 语义）：agent 提出计划后等用户 approve/reject/edit。 */
+/** plan pending（仅 plan.respond 手动闭环；plan 更新不再自动挂审批）。 */
 export interface PendingPlanInfo {
   workspaceId: string;
   workerId: string;

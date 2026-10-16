@@ -1,0 +1,314 @@
+using System.Collections.ObjectModel;
+using System.Text.Json.Nodes;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>cron 作业行（对齐 ChatACP cronConfig 的作业形状）。</summary>
+public sealed class CronJobRow
+{
+    public CronJobRow(CronJob job)
+    {
+        Id = job.Id;
+        Cron = job.Cron;
+        Prompt = job.Prompt;
+        Enabled = job.Enabled;
+        NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
+        LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
+    }
+
+    public string Id { get; }
+
+    public string Cron { get; }
+
+    public string Prompt { get; }
+
+    public bool Enabled { get; }
+
+    public string NextText { get; }
+
+    public string LastText { get; }
+
+    public string EnabledText => Enabled ? "启用" : "停用";
+
+    public string MetaText => $"{Cron} · {EnabledText} · 下次={NextText} · 上次={LastText}";
+}
+
+/// <summary>tasks.json 任务行。</summary>
+public sealed class TaskRow
+{
+    public TaskRow(TaskDefinition definition)
+    {
+        Label = definition.Label;
+        Type = definition.Type;
+        CommandText = BuildCommand(definition);
+        Group = definition.Group ?? "(默认组)";
+    }
+
+    public string Label { get; }
+
+    public string Type { get; }
+
+    public string CommandText { get; }
+
+    public string Group { get; }
+
+    public string MetaText => $"{Type} · {Group} · {CommandText}";
+
+    private static string BuildCommand(TaskDefinition definition)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(definition.Command)) parts.Add(definition.Command!);
+        parts.AddRange(definition.Args);
+        return parts.Count == 0 ? "(无 command)" : string.Join(' ', parts);
+    }
+}
+
+/// <summary>
+/// 自动化面板（plan §4.9）：cron 作业增删启停、tasks.json 任务执行、随手命令、
+/// git 快照、上下文构建、文件建议、诊断占位、飞书推送、auto-continue 开关。
+/// 全部走 <see cref="AutomationService"/>，面板只做展示与触发。
+/// </summary>
+public sealed partial class AutomationPanelViewModel : ObservableObject
+{
+    private readonly AutomationService _service;
+    private readonly string _cwd;
+    private readonly Func<bool>? _getAutoContinue;
+    private readonly Action<bool>? _setAutoContinue;
+
+    public AutomationPanelViewModel(AutomationService service, string cwd,
+        Func<bool>? autoContinueEnabled = null, Action<bool>? setAutoContinue = null)
+    {
+        _service = service;
+        _cwd = cwd;
+        _getAutoContinue = autoContinueEnabled;
+        _setAutoContinue = setAutoContinue;
+        _service.Changed += () => RefreshJobs();
+        RefreshJobs();
+        ReloadTasks();
+        RefreshAutoContinue();
+    }
+
+    public ObservableCollection<CronJobRow> Jobs { get; } = [];
+
+    public ObservableCollection<TaskRow> Tasks { get; } = [];
+
+    [ObservableProperty]
+    private CronJobRow? _selectedJob;
+
+    [ObservableProperty]
+    private TaskRow? _selectedTask;
+
+    [ObservableProperty]
+    private string _newJobId = "";
+
+    [ObservableProperty]
+    private string _newJobCron = "*/30 * * * *";
+
+    [ObservableProperty]
+    private string _newJobPrompt = "";
+
+    [ObservableProperty]
+    private string _commandText = "git status --porcelain";
+
+    [ObservableProperty]
+    private string _suggestQuery = "";
+
+    [ObservableProperty]
+    private string _statusText = "cron 调度器运行中";
+
+    [ObservableProperty]
+    private string _gitText = "（未取快照）";
+
+    [ObservableProperty]
+    private string _contextText = "（未构建）";
+
+    [ObservableProperty]
+    private string _suggestText = "（未查询）";
+
+    [ObservableProperty]
+    private string _diagnosticsText = "";
+
+    [ObservableProperty]
+    private string _taskOutputText = "（未执行）";
+
+    [ObservableProperty]
+    private string _autoContinueText = "";
+
+    [ObservableProperty]
+    private bool _autoContinueEnabled;
+
+    public string CronPath => Path.Combine(SharedConfig.Home, "cron.json");
+
+    public string TasksPath => Path.Combine(_cwd, ".vscode", "tasks.json");
+
+    public string FeishuText
+    {
+        get
+        {
+            var agents = SharedConfig.Agents;
+            var webhook = agents.GetString("automation", "feishuWebhook") ?? agents.GetString("feishu", "webhook");
+            return string.IsNullOrWhiteSpace(webhook) ? "未配置（agents.json）" : "已配置";
+        }
+    }
+
+    [RelayCommand]
+    private void RefreshJobs()
+    {
+        var selectedId = SelectedJob?.Id;
+        Jobs.Clear();
+        foreach (var job in _service.Jobs) Jobs.Add(new CronJobRow(job));
+        if (selectedId is not null) SelectedJob = Jobs.FirstOrDefault(j => j.Id == selectedId) ?? Jobs.FirstOrDefault();
+        StatusText = $"cron 作业 {Jobs.Count} 个（{Jobs.Count(j => j.Enabled)} 启用） · {CronPath}";
+    }
+
+    [RelayCommand]
+    private void AddJob()
+    {
+        if (string.IsNullOrWhiteSpace(NewJobId) || string.IsNullOrWhiteSpace(NewJobCron))
+        {
+            StatusText = "新增作业需要 id 与 cron 表达式";
+            return;
+        }
+        if (!CronExpression.TryParse(NewJobCron, out _, out var error))
+        {
+            StatusText = "cron 表达式无效：" + error;
+            return;
+        }
+        var job = _service.AddJob(NewJobId.Trim(), NewJobCron.Trim(), NewJobPrompt.Trim());
+        SelectedJob = Jobs.FirstOrDefault(j => j.Id == job.Id);
+        StatusText = $"作业 {job.Id} 已写入（下次运行 {job.NextRun?.ToLocalTime():MM-dd HH:mm:ss}）";
+        NewJobId = "";
+        NewJobPrompt = "";
+    }
+
+    [RelayCommand]
+    private void RemoveJob()
+    {
+        if (SelectedJob is null) return;
+        var id = SelectedJob.Id;
+        StatusText = _service.RemoveJob(id) ? $"作业 {id} 已删除" : $"作业 {id} 不存在";
+    }
+
+    [RelayCommand]
+    private void ToggleJob()
+    {
+        if (SelectedJob is null) return;
+        _service.SetJobEnabled(SelectedJob.Id, !SelectedJob.Enabled);
+        StatusText = $"作业 {SelectedJob.Id} 已{(SelectedJob.Enabled ? "停用" : "启用")}";
+    }
+
+    [RelayCommand]
+    private void ReloadTasks()
+    {
+        var selected = SelectedTask?.Label;
+        Tasks.Clear();
+        foreach (var task in _service.Tasks.List()) Tasks.Add(new TaskRow(task));
+        if (selected is not null) SelectedTask = Tasks.FirstOrDefault(t => t.Label == selected);
+        SelectedTask ??= Tasks.FirstOrDefault();
+    }
+
+    [RelayCommand]
+    private async Task RunTaskAsync()
+    {
+        if (SelectedTask is null)
+        {
+            TaskOutputText = "（没有可执行任务：需要 .vscode/tasks.json）";
+            return;
+        }
+        TaskOutputText = $"执行中… {SelectedTask.Label}";
+        var result = await _service.Tasks.RunAsync(SelectedTask.Label).ConfigureAwait(true);
+        TaskOutputText =
+            $"任务={SelectedTask.Label} · ok={result.Ok} · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms\n" +
+            (string.IsNullOrEmpty(result.Error) ? "" : "error: " + result.Error + "\n") +
+            Truncate(result.Output, 4000);
+    }
+
+    [RelayCommand]
+    private async Task RunCommandAsync()
+    {
+        if (string.IsNullOrWhiteSpace(CommandText))
+        {
+            TaskOutputText = "命令为空";
+            return;
+        }
+        TaskOutputText = "执行中… " + CommandText;
+        var result = await _service.Tasks.RunCommandAsync(CommandText).ConfigureAwait(true);
+        TaskOutputText =
+            $"cmd={CommandText} · ok={result.Ok} · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms\n" +
+            (string.IsNullOrEmpty(result.Error) ? "" : "error: " + result.Error + "\n") +
+            Truncate(result.Output, 4000);
+    }
+
+    [RelayCommand]
+    private async Task GitSnapshotAsync()
+    {
+        GitText = "取快照…";
+        var snapshot = await _service.CaptureGitSnapshotAsync().ConfigureAwait(true);
+        GitText = snapshot.Available
+            ? $"head={snapshot.Head} · branch={snapshot.Branch} · 变更 {snapshot.ChangedFiles} 个文件\n" +
+              Truncate(snapshot.DiffStat ?? "", 1200)
+            : "不可用：" + snapshot.Error;
+    }
+
+    [RelayCommand]
+    private void BuildContext()
+    {
+        var context = _service.BuildContext(string.IsNullOrWhiteSpace(SuggestQuery) ? null : SuggestQuery);
+        ContextText = context.ToJsonString();
+    }
+
+    [RelayCommand]
+    private void SuggestFiles()
+    {
+        var files = _service.SuggestFiles(SuggestQuery ?? "", 12);
+        SuggestText = files.Count == 0 ? "（无命中）" : string.Join('\n', files);
+    }
+
+    [RelayCommand]
+    private void CollectDiagnostics()
+    {
+        DiagnosticsText = _service.CollectDiagnostics().ToJsonString();
+    }
+
+    [RelayCommand]
+    private async Task PushFeishuAsync()
+    {
+        StatusText = "飞书推送中…";
+        var ok = await _service.PushFeishuAsync("Coax 自动化面板", $"cwd={_cwd} · 作业 {Jobs.Count} 个").ConfigureAwait(true);
+        StatusText = ok ? "飞书推送成功" : "飞书推送未执行（未配置 webhook 或请求失败，详见日志）";
+    }
+
+    [RelayCommand]
+    private void ToggleAutoContinue()
+    {
+        if (_setAutoContinue is null)
+        {
+            StatusText = "auto-continue 开关未接入（面板只读）";
+            return;
+        }
+        _setAutoContinue(!AutoContinueEnabled);
+        RefreshAutoContinue();
+        StatusText = $"auto-continue {(AutoContinueEnabled ? "开" : "关")}";
+    }
+
+    /// <summary>从共用配置刷新 auto-continue 状态与说明（含 maxConsecutive / patterns）。</summary>
+    public void RefreshAutoContinue()
+    {
+        var cfg = SharedConfig.AutoContinue;
+        AutoContinueEnabled = _getAutoContinue?.Invoke() ?? (cfg.GetBool("enabled") ?? false);
+        var max = cfg.GetInt("maxConsecutive");
+        var patterns = cfg.GetStrings("patterns");
+        var prompt = cfg.GetString("prompt");
+        AutoContinueText =
+            $"enabled={AutoContinueEnabled} · maxConsecutive={max?.ToString() ?? "-"} · " +
+            $"patterns=[{string.Join(", ", patterns)}] · prompt={prompt ?? "-"} · {cfg.FilePath}";
+        OnPropertyChanged(nameof(FeishuText));
+    }
+
+    private static string Truncate(string text, int max) =>
+        text.Length <= max ? text : text[..max] + "…";
+}

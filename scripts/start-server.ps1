@@ -95,6 +95,25 @@ function Open-Panel($rt) {
 
 # ── 构建辅助（P0-4：源码变更检测 + 编译 server/web + 同步 wwwroot）────────
 
+function Ensure-NuGetEnv {
+    # NuGet XPlatMachineWideSetting does Path.Combine(ProgramFiles, ...) and
+    # throws ArgumentNullException when ProgramFiles* env vars are missing.
+    $map = @{
+        'ProgramFiles'    = 'C:\Program Files'
+        'ProgramW6432'    = 'C:\Program Files'
+        'ProgramFiles(x86)' = 'C:\Program Files (x86)'
+    }
+    foreach ($name in $map.Keys) {
+        if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name))) {
+            $envVal = $map[$name]
+            if (Test-Path $envVal) {
+                [Environment]::SetEnvironmentVariable($name, $envVal, 'Process')
+                Write-Host "nuget env: set $name=$envVal (was empty)"
+            }
+        }
+    }
+}
+
 function Get-NewestWriteTime([string]$Path) {
     if (-not (Test-Path $Path)) { return [DateTime]::MinValue }
     $item = Get-Item $Path
@@ -116,9 +135,28 @@ function Resolve-Npm {
 
 function Test-WebDeps {
     $webDir = Join-Path $Repo 'server\web'
-    $tscCmd = Join-Path $webDir 'node_modules\.bin\tsc.cmd'
-    $viteCmd = Join-Path $webDir 'node_modules\.bin\vite.cmd'
-    return ((Test-Path $tscCmd) -and (Test-Path $viteCmd))
+    $pkgFile = Join-Path $webDir 'package.json'
+    $nmDir = Join-Path $webDir 'node_modules'
+    if (-not (Test-Path $pkgFile)) { return $false }
+    try { $pkg = Get-Content $pkgFile -Raw | ConvertFrom-Json } catch { return $false }
+    $declared = @()
+    if ($pkg.PSObject.Properties.Name -contains 'dependencies') {
+        $declared += $pkg.dependencies.PSObject.Properties.Name
+    }
+    if ($pkg.PSObject.Properties.Name -contains 'devDependencies') {
+        $declared += $pkg.devDependencies.PSObject.Properties.Name
+    }
+    if ($declared.Count -eq 0) { return $false }
+    # every declared package must exist under node_modules (catches partial installs)
+    foreach ($name in $declared) {
+        if (-not (Test-Path (Join-Path $nmDir $name))) { return $false }
+    }
+    # also require the CLIs invoked by "npm run build"
+    $binDir = Join-Path $nmDir '.bin'
+    foreach ($cli in @('vue-tsc.cmd', 'vite.cmd')) {
+        if (-not (Test-Path (Join-Path $binDir $cli))) { return $false }
+    }
+    return $true
 }
 
 function Ensure-WebDeps {
@@ -185,6 +223,7 @@ function Sync-WebToBin {
 }
 
 function Ensure-Build {
+    Ensure-NuGetEnv
     $serverNeeds = if ($Build) { $true } else { Test-ServerNeedsBuild }
     $webNeeds = if ($Build) { $true } else { Test-WebNeedsBuild }
 

@@ -301,6 +301,7 @@ public sealed class FakeSink : IWorkerEventSink
     public List<(string WorkerId, int Count, long Revision)> MessageEvents { get; } = [];
     public List<PendingPermissionInfo> PermissionRequestedEvents { get; } = [];
     public List<PendingConfirmInfo> ConfirmRequestedEvents { get; } = [];
+    public List<PendingPlanInfo> PlanRequestedEvents { get; } = [];
     public List<string> Logs { get; } = [];
 
     public void WorkspaceChanged(IReadOnlyList<WorkspaceInfo> workspaces) { }
@@ -319,7 +320,7 @@ public sealed class FakeSink : IWorkerEventSink
     public void ConfirmResolved(string workspaceId, string requestId) { }
     public void ElicitationRequested(string workspaceId, PendingElicitationInfo info) { }
     public void ElicitationResolved(string workspaceId, string requestId) { }
-    public void PlanRequested(string workspaceId, PendingPlanInfo info) { }
+    public void PlanRequested(string workspaceId, PendingPlanInfo info) => PlanRequestedEvents.Add(info);
     public void PlanResolved(string workspaceId, string requestId) { }
     public void WorkflowChanged(string workspaceId, IReadOnlyList<WorkflowListItem> workflows) { }
     public void WorkflowScript(string workflowId, string script, WorkflowDiagnostics? diagnostics, string? metaName, string? metaDescription, string? filePath, string? storage) { }

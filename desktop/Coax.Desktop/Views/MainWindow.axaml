@@ -1,0 +1,1070 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Coax.Desktop.ViewModels"
+        xmlns:views="using:Coax.Desktop.Views"
+        xmlns:svc="using:Coax.Desktop.Services"
+        xmlns:ctl="using:Coax.Desktop.Controls"
+        xmlns:system="using:System"
+        x:Class="Coax.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Coax · Grok Build 桌面版"
+        Width="1180" Height="820"
+        MinWidth="760" MinHeight="540"
+        WindowStartupLocation="CenterScreen">
+
+  <Grid RowDefinitions="Auto,*,Auto,Auto,Auto">
+
+    <!-- 壁纸 + 主题洗色（主题包背景图，权重可调） -->
+    <Image Grid.RowSpan="5" Source="{Binding Wallpaper}" Stretch="UniformToFill"
+           Opacity="{Binding WallpaperOpacity}" IsHitTestVisible="False" />
+    <Border Grid.RowSpan="5" Background="{DynamicResource CoaxWashBrush}" IsHitTestVisible="False" />
+
+    <!-- ══════════ 页头 ══════════ -->
+    <Border Grid.Row="0" Classes="header">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+          <Ellipse Width="24" Height="24">
+            <Ellipse.Fill>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Color="{DynamicResource CoaxAccentColor}" Offset="0" />
+                <GradientStop Color="{DynamicResource CoaxPurpleColor}" Offset="1" />
+              </LinearGradientBrush>
+            </Ellipse.Fill>
+          </Ellipse>
+          <StackPanel VerticalAlignment="Center" Spacing="1" MaxWidth="260">
+            <TextBlock Classes="brandTitle" Text="{Binding ThemeTitle}"
+                       TextTrimming="CharacterEllipsis" />
+            <TextBlock Classes="brandSubtitle" Text="{Binding ThemeSubtitle}"
+                       TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <TextBlock Classes="agentLabel" Text="{Binding AgentText}" Margin="6,0,0,0" VerticalAlignment="Center" />
+          <Border Classes="statusPill" Classes.running="{Binding IsBusy}" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Width="7" Height="7" Fill="{DynamicResource CoaxOk}" VerticalAlignment="Center" />
+              <!-- nx `.status-pill{max-width:220px}`（内层 `.status-text` 省略号收尾）。 -->
+              <TextBlock Classes="statusText" Text="{Binding StatusText}" MaxWidth="220"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="{Binding ModelText}" Classes="usageText" Margin="0,0,8,0" />
+          <Button Classes="iconBtn" Content="⌘" ToolTip.Tip="命令面板 (Ctrl+K)"
+                  Command="{Binding TogglePaletteCommand}" />
+          <Button Classes="iconBtn" Content="⏱" ToolTip.Tip="会话历史 (Ctrl+H)"
+                  Command="{Binding ToggleHistoryCommand}" />
+          <Button Classes="iconBtn" Content="⇩" ToolTip.Tip="导出 Markdown"
+                  Command="{Binding ExportCommand}" />
+          <Button Classes="iconBtn" Content="⌗" ToolTip.Tip="报文检查器 (Ctrl+I)"
+                  Command="{Binding ToggleInspectorCommand}" />
+          <Button Classes="iconBtn" Content="⚒" ToolTip.Tip="工作台：Workers / Workflow / WCI / 旁观 / VPN / 自动化 (Ctrl+W)"
+                  Command="{Binding ToggleWorkbenchCommand}" />
+          <Button Classes="iconBtn" Content="◧" ToolTip.Tip="主题包"
+                  Command="{Binding ToggleThemeMenuCommand}" />
+          <Button Classes="iconBtn" Content="⚙" ToolTip.Tip="设置 (Ctrl+,)"
+                  Command="{Binding ToggleSettingsCommand}" />
+          <Button Classes="iconBtn" Content="＋" ToolTip.Tip="新会话 (Ctrl+N)"
+                  Command="{Binding NewSessionCommand}" />
+          <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="重启 agent (Ctrl+R)"
+                  Command="{Binding RestartCommand}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ══════════ 会话流 ══════════ -->
+    <Grid Grid.Row="1">
+      <!-- nx `.transcript` 无水平内边距（气泡满宽），但用 `scrollbar-gutter:stable` 常留滚动条槽位；
+           Avalonia 的滚动条是叠加在内容之上的，所以右侧固定留 16px 等价于该槽位。 -->
+      <ScrollViewer x:Name="TranscriptScroll" Padding="0,14,16,18"
+                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <DockPanel>
+          <!-- nx `.load-earlier{width:calc(100% - 24px);margin:8px 12px 4px;padding:6px 10px;
+               border-radius:8px;border:1px dashed line 90%;background:panel 55%}`：
+               Avalonia 的 Border 无虚线属性，虚线由同尺寸 Rectangle 的 StrokeDashArray 承担。 -->
+          <Grid DockPanel.Dock="Top" Margin="12,8,12,4" IsVisible="{Binding HasEarlier}">
+            <Rectangle Classes="dashed" />
+            <Button Classes="loadEarlier" Content="加载更早的消息"
+                    Command="{Binding LoadEarlierCommand}" />
+          </Grid>
+        <ItemsControl ItemsSource="{Binding DisplayRows}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="12" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+        </ItemsControl>
+        </DockPanel>
+      </ScrollViewer>
+
+      <!-- nx `.empty-state`：max-width 360、padding 28/16/40、art 156×156（内含 92×92 标记）。 -->
+      <StackPanel Classes="emptyState" IsVisible="{Binding IsTranscriptEmpty}">
+        <Border Classes="emptyArt">
+          <Border Classes="emptyMark">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Color="{DynamicResource CoaxAccentColor}" Offset="0" />
+                <GradientStop Color="{DynamicResource CoaxPurpleColor}" Offset="1" />
+              </LinearGradientBrush>
+            </Border.Background>
+          </Border>
+        </Border>
+        <TextBlock Classes="emptyTitle" Text="开始一段会话" />
+        <TextBlock Classes="emptyHint"
+                   Text="在下方输入需求，或用 / 打开命令面板；agent 的工具调用会以 ChatACP 的脊柱行呈现。" />
+      </StackPanel>
+
+      <!-- nx `.jump-bottom{right:14px;bottom:16px;width:30px;height:30px;border-radius:50%}`；
+           有未读时切到 `.has-unread`（自适应宽 + 计数）。 -->
+      <Border Classes="jumpWrap" IsVisible="{Binding ShowJumpBottom}">
+        <Panel>
+          <Button Classes="jumpBottom" Content="↓"
+                  IsVisible="{Binding !HasUnread}"
+                  Command="{Binding JumpToBottomCommand}" />
+          <Button Classes="jumpBottom hasUnread" Content="{Binding JumpBottomText}"
+                  IsVisible="{Binding HasUnread}"
+                  Command="{Binding JumpToBottomCommand}" />
+        </Panel>
+      </Border>
+
+      <!-- 计划胶囊（右上角悬浮，nx `.plan-bubble-wrap` top 12 / right 14） -->
+      <Border Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
+              Margin="0,12,14,0" IsVisible="{Binding HasPlan}">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <TextBlock Classes="planPill" Text="◈" />
+          <TextBlock Classes="planPill" Text="{Binding PlanSummary}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- ══════════ 变更条（Keep/Undo）══════════ -->
+    <Border Grid.Row="2" Classes="changes" IsVisible="{Binding HasChanges}">
+      <StackPanel Spacing="6">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+            <Border Classes="changesIcon">
+              <TextBlock Text="±" />
+            </Border>
+            <TextBlock Classes="changesTitle" Text="{Binding ChangeTitle}" />
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+            <Button Classes="miniBtn keep" Content="全部保留" Command="{Binding KeepAllCommand}" />
+            <Button Classes="miniBtn undo" Content="全部撤销" Command="{Binding UndoAllCommand}" />
+          </StackPanel>
+        </Grid>
+        <!-- nx `.changes{max-height:180px}`：扣掉容器上下 padding(8×2)、标题行(24) 与 Spacing(6) 后列表上限 134。 -->
+        <ScrollViewer MaxHeight="134" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding Changes}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="svc:ChangeEntry">
+                <Border Classes="changeRow" Margin="0,0,0,4">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                    <Border Grid.Column="0" Classes="fileBadge" Classes.isNew="{Binding IsNew}">
+                      <TextBlock Text="{Binding Badge}" />
+                    </Border>
+                    <Button Grid.Column="1" Classes="pathBtn" Content="{Binding FileName}"
+                            Margin="8,0" ToolTip.Tip="{Binding Path}"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowDiffCommand}"
+                            CommandParameter="{Binding}" />
+                    <TextBlock Grid.Column="2" Classes="delta" Text="{Binding DeltaText}" Margin="8,0" />
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                      <Button Classes="miniBtn keep" Content="保留"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).KeepChangeCommand}"
+                              CommandParameter="{Binding}" />
+                      <Button Classes="miniBtn undo" Content="撤销"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UndoChangeCommand}"
+                              CommandParameter="{Binding}" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </StackPanel>
+    </Border>
+
+    <!-- ══════════ 用量 / 额度条（nx `.usage-strip`：140×5 条 + 11px 文本）══════════ -->
+    <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" Margin="12,4,12,6">
+      <Border Grid.Column="0" Classes="usageBar">
+        <Border Classes="usageFill" Width="{Binding QuotaBarWidth}" />
+      </Border>
+      <!-- nx `.usage-pill{height:28px;padding:0 8px;font-size:11px;border:1px solid line 90%;radius 8}`。 -->
+      <Border Grid.Column="1" Classes="usagePill" Margin="8,0,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <Ellipse Classes="usageDot" Fill="{DynamicResource CoaxRunning}" />
+          <TextBlock Text="{Binding QuotaText}" />
+        </StackPanel>
+      </Border>
+      <TextBlock Grid.Column="3" Classes="usageText" Text="{Binding UsageText}" />
+    </Grid>
+
+    <!-- ══════════ 输入卡（nx `.composer` padding 4/16/18 + `.input-wrap` padding 6/10/2 + 22px 圆角玻璃壳）══════════ -->
+    <Border Grid.Row="4" Classes="composerShell" Margin="16,4,16,18">
+      <DockPanel>
+      <!-- nx `.composer-toolbar{padding:2px 10px 8px;justify-content:space-between;gap:8px}`，
+           内含 `select.header-select{height:28px;font-size:11.5px}`。 -->
+      <Border DockPanel.Dock="Bottom" Classes="composerToolbar">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <ComboBox Grid.Column="0" Classes="headerSelect" ItemsSource="{Binding Models}"
+                    SelectedItem="{Binding SelectedModel}" PlaceholderText="模型"
+                    ToolTip.Tip="切换会话模型（ACP session/set_model）" />
+          <TextBlock Grid.Column="2" Classes="usageText" Text="{Binding SessionText}"
+                     TextTrimming="CharacterEllipsis" MaxWidth="220" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+      <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
+        <TextBox Grid.Column="0" x:Name="ComposerInput" Classes="composerInput"
+                 Text="{Binding InputText}"
+                 AcceptsReturn="True" TextWrapping="Wrap"
+                 PlaceholderText="给 Grok 发消息…（Ctrl+Enter 发送，/ 打开命令）" />
+        <Button Grid.Column="1" Classes="sendBtn" Content="➤" Margin="8,0,0,0"
+                Command="{Binding SendCommand}" IsVisible="{Binding !IsBusy}" />
+        <Button Grid.Column="1" Classes="sendBtn cancel" Content="■" Margin="8,0,0,0"
+                Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}" />
+      </Grid>
+      </DockPanel>
+    </Border>
+
+    <!-- ══════════ 覆盖层 ══════════ -->
+    <!-- nx `.modal{background:#000 48% + blur(10px)}`：Avalonia 侧取 48% 黑（0x7A），不做模糊。 -->
+    <Border Grid.RowSpan="5" Background="#0000007A" IsVisible="{Binding AnyOverlayOpen}"
+            PointerPressed="OnScrimPressed" ZIndex="20" />
+
+    <!-- 命令面板 -->
+    <Border Grid.RowSpan="5" Classes="overlayCard" Width="620" MaxHeight="440"
+            HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,90,0,0"
+            IsVisible="{Binding PaletteOpen}" ZIndex="21">
+      <DockPanel>
+        <TextBox DockPanel.Dock="Top" Classes="field" Text="{Binding PaletteQuery}"
+                 PlaceholderText="搜索命令…" Margin="0,0,0,8" />
+        <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="命令（agent 与应用的同一入口）"
+                   Margin="2,0,0,8" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding PaletteHits}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:CommandItem">
+                <Button Classes="rowBtn"
+                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UseCommandCommand}"
+                        CommandParameter="{Binding}">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Grid.Column="0" Text="/" Foreground="{DynamicResource CoaxMuted}" />
+                    <StackPanel Grid.Column="1" Margin="4,0,0,0">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12" />
+                      <TextBlock Classes="fieldDesc" Text="{Binding Description}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Classes="toolKind" Text="{Binding Meta}" />
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- 会话历史 -->
+    <!-- nx `.history-popover{top:calc(100% + 4px);right:8px;width:min(480px,100% - 16px);
+         max-height:60vh;border-radius:12px;padding:10px}`：锚在页头下方右侧，宽度上限 480。 -->
+    <Border Grid.RowSpan="5" Classes="overlayCard" Width="480" MaxHeight="492"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,52,8,0"
+            IsVisible="{Binding HistoryOpen}" ZIndex="21">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="会话历史（~/.grok/sessions）" />
+          <Button Grid.Column="1" Classes="iconBtn" Content="⟲"
+                  Command="{Binding RefreshHistoryCommand}" />
+        </Grid>
+        <TextBlock DockPanel.Dock="Bottom" Classes="fieldDesc"
+                   Text="读磁盘摘要（与 ChatACP 同源）；点条目用 session/load 载入。" Margin="2,8,0,0" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding Sessions}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SessionListItem">
+                <!-- nx `.history-row{border-radius:8px}` + `.history-dot{7×7;fg 18%}`；
+                     active = accent 14% 底 + ok 点（3px ok 16% 光环）。 -->
+                <Grid ColumnDefinitions="Auto,*">
+                  <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsActive}" />
+                  <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LoadSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
+                      <TextBlock Classes="toolKind" Text="{Binding SessionId}" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- ══════════ Inspector 报文检查器（nx `#ins-root` / `.ins-app`：整屏 app，230px 左导航 + 详情）══════════
+         nx 侧 Inspector 挂在独立根 `#ins-root`，占满宿主面板，所以这里也整屏方角；
+         通道列表 = 主会话 / 各 worker（WorkerPool.Wire 出来的真实报文）/ 运行日志。 -->
+    <Border Grid.RowSpan="5" Classes="overlayCard insApp" CornerRadius="0"
+            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+            IsVisible="{Binding InspectorOpen}" ZIndex="21">
+      <DockPanel>
+        <!-- `.ins-header`：gap 10 + padding 8/12 + 底边 1px line + bg panel。 -->
+        <Border DockPanel.Dock="Top" Classes="insHeader">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="10">
+            <TextBlock Grid.Column="0" Classes="insTitle" Text="Inspector" />
+            <!-- `.ins-pill[data-state]`：radius 999 + `.ins-dot{7×7}`。 -->
+            <Border Grid.Column="1" Classes="insPill"
+                    Classes.stateOk="{Binding InsStateOk}"
+                    Classes.stateRunning="{Binding InsStateRunning}"
+                    Classes.stateError="{Binding InsStateError}">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Classes="insDot" />
+                <TextBlock Text="{Binding InsStateText}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Grid.Column="2" Classes="insCounts" Text="{Binding InsCountsText}" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
+              <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="刷新通道列表与报文"
+                      Command="{Binding RefreshInspectorCommand}" />
+              <Button Classes="iconBtn" Content="✕" ToolTip.Tip="关闭 (Ctrl+I)"
+                      Command="{Binding CloseOverlaysCommand}" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- `.ins-layout{grid-template-columns:230px 1fr}` -->
+        <Grid ColumnDefinitions="230,*">
+          <!-- `.ins-nav`：右边线 line 82% + panel 82% 底 + padding 8 + 行距 2。 -->
+          <Border Grid.Column="0" Classes="insNav">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel>
+                <TextBlock Classes="insNavSection" Text="报文通道" />
+                <ItemsControl ItemsSource="{Binding InsChannels}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:InsChannelRow">
+                      <!-- `.ins-nav-item`：padding 7/9、radius 7；选中 = accent 12% 底 + accent 32% 边。 -->
+                      <Button Classes="insNavItem" Classes.selected="{Binding IsSelected}"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectInsChannelCommand}"
+                              CommandParameter="{Binding}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                          <Ellipse Grid.Column="0" Classes="insStatusDot"
+                                   Classes.starting="{Binding DotStarting}"
+                                   Classes.running="{Binding DotRunning}"
+                                   Classes.done="{Binding DotDone}"
+                                   Classes.paused="{Binding DotPerm}"
+                                   Classes.err="{Binding DotErr}" />
+                          <StackPanel Grid.Column="1" Classes="insNavItemMain">
+                            <TextBlock Classes="insNavItemTitle" Text="{Binding Title}" />
+                            <TextBlock Classes="insNavItemSub" Text="{Binding Sub}" />
+                          </StackPanel>
+                          <Border Grid.Column="2" Classes="insBadge"
+                                  Classes.badgePerm="{Binding PendingPermission}">
+                            <TextBlock Text="{Binding BadgeText}" />
+                          </Border>
+                        </Grid>
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+
+          <!-- `.ins-main`：没选通道时居中放 `.ins-empty`。 -->
+          <Panel Grid.Column="1">
+            <StackPanel Classes="insEmpty" IsVisible="{Binding NoInsSelection}">
+              <TextBlock Classes="insEmptyTitle" Text="Inspector" />
+              <TextBlock Classes="insEmptyHint"
+                         Text="左侧选一路报文通道：ACP 主会话、各 worker、运行日志。&#10;报文同时按 NDJSON 归档到磁盘，Ctrl+I 可随时关掉面板。" />
+            </StackPanel>
+
+            <DockPanel Classes="insRunView" IsVisible="{Binding HasInsSelection}">
+              <!-- `.ins-footer`：上边线 + padding-top 8 + gap 10。 -->
+              <Border DockPanel.Dock="Bottom" Classes="insFooter">
+                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+                  <Button Grid.Column="0" Classes="insFooterBtn" Content="清空"
+                          Command="{Binding ClearInsChannelCommand}" ToolTip.Tip="清空当前通道的报文" />
+                  <Button Grid.Column="1" Classes="insFooterBtn" Content="复制时间线"
+                          Command="{Binding CopyInsTimelineCommand}" ToolTip.Tip="复制为 TSV（时间 / 方向 / 方法 / 报文）" />
+                  <Button Grid.Column="2" Classes="insFooterBtn" Content="打开归档"
+                          Command="{Binding OpenInsArchiveCommand}" ToolTip.Tip="用系统默认程序打开 NDJSON 归档" />
+                  <TextBlock Grid.Column="4" Classes="insFooterNote" Text="{Binding InsFooterNote}" />
+                </Grid>
+              </Border>
+
+              <!-- `.ins-run-header`：名称 650 + 元信息 12px muted。 -->
+              <StackPanel DockPanel.Dock="Top" Classes="insRunHeader">
+                <TextBlock Classes="insRunName" Text="{Binding InsRunName}" />
+                <TextBlock Classes="insRunMeta" Text="{Binding InsRunMeta}" />
+              </StackPanel>
+
+              <!-- `.ins-card`：1px line 85% 边 + radius 10 + panel-alt 55% 底 + padding 8/12。 -->
+              <Border DockPanel.Dock="Top" Classes="insCard">
+                <StackPanel>
+                  <TextBlock Classes="insListTitle" Text="通道概况" />
+                  <ItemsControl ItemsSource="{Binding InsKv}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:InsKvRow">
+                        <Grid Classes="insKv" ColumnDefinitions="84,*" ColumnSpacing="10">
+                          <TextBlock Grid.Column="0" Classes="insKvKey" Text="{Binding Key}" />
+                          <TextBlock Grid.Column="1" Classes="insKvVal" Text="{Binding Value}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+
+              <!-- `.ins-usage`：`.ins-usage-bar{flex:1;height:6;radius 999;bg fg 9%}` + running 填充。 -->
+              <Grid DockPanel.Dock="Top" Classes="insUsage" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <TextBlock Grid.Column="0" Classes="insKvKey" Text="额度用量" VerticalAlignment="Center" />
+                <Border Grid.Column="1" x:Name="InsUsageBar" Classes="insUsageBar">
+                  <Border Classes="insUsageFill" Classes.unknown="{Binding InsUsageUnknown}"
+                          Width="{Binding InsUsageFillWidth}" />
+                </Border>
+                <TextBlock Grid.Column="2" Classes="insKvVal" Text="{Binding QuotaText}" />
+              </Grid>
+
+              <!-- `.ins-steps{flex-wrap;gap:6px}`：方法族胶囊（前缀点 7×7）。 -->
+              <ItemsControl DockPanel.Dock="Top" Classes="insSteps" ItemsSource="{Binding InsSteps}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:InsStepRow">
+                    <Border Classes="insStepPill" Classes.running="{Binding DotRunning}"
+                            Classes.err="{Binding DotErr}" Classes.waiting="{Binding DotWaiting}"
+                            Margin="0,0,6,6">
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse Classes="insStepDot" Classes.running="{Binding DotRunning}"
+                                 Classes.err="{Binding DotErr}" Classes.waiting="{Binding DotWaiting}" />
+                        <TextBlock Text="{Binding Label}" />
+                        <TextBlock Classes="insStepCount" Text="{Binding CountText}" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <!-- `.ins-timeline{flex:1;min-height:120;radius 10;1px line 85%}`。 -->
+              <Border Classes="insTimeline">
+                <Grid RowDefinitions="*,Auto">
+                  <!-- `.ins-timeline-empty`：居中 + 1px 虚线 fg 14%。 -->
+                  <Grid Grid.Row="0" IsVisible="{Binding InsTimelineEmpty}" Margin="10">
+                    <Rectangle Classes="insDashed" />
+                    <TextBlock Classes="insTimelineEmpty" Text="该通道还没有报文" />
+                  </Grid>
+                  <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto"
+                                HorizontalScrollBarVisibility="Disabled"
+                                IsVisible="{Binding HasInsEvents}">
+                    <ItemsControl ItemsSource="{Binding WireLines}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WireLine">
+                          <!-- `.ins-event-row{gap:8;padding:3px 10px}`：时间 mono + 徽标 + 正文。 -->
+                          <Grid Classes="insEventRow" Classes.error="{Binding IsError}"
+                                Classes.phase="{Binding IsPhase}" ColumnDefinitions="Auto,Auto,*"
+                                ColumnSpacing="8">
+                            <TextBlock Grid.Column="0" Classes="insEventTime" Text="{Binding Time}" />
+                            <Border Grid.Column="1" Classes="insEventBadge">
+                              <TextBlock Text="{Binding Badge}" />
+                            </Border>
+                            <TextBlock Grid.Column="2" Classes="insEventMsg" Text="{Binding Text}" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                  <!-- `.ins-timeline-more{border-top:1px solid line 80%}`（Border 才能画边线）。 -->
+                  <Border Grid.Row="1" Classes="insTimelineMore" IsVisible="{Binding HasInsTimelineMore}">
+                    <TextBlock Text="已截断：只保留最近 400 条报文，完整记录见归档文件" />
+                  </Border>
+                </Grid>
+              </Border>
+            </DockPanel>
+          </Panel>
+        </Grid>
+      </DockPanel>
+    </Border>
+
+    <!-- 工作台：Workers / Workflow · WCI 视图 · 旁观 · VPN（plan §4.7–§4.10、§4.15）
+         nx 侧是整屏两栏 app（DOM 根 `next-app workers-app`、`.workers-layout{248px 1fr}`），
+         所以这里也占满窗口且方角；WCI / 旁观 / VPN / 自动化四个页签是 nx bundle 里没有的 Coax 聚合视图。 -->
+    <Border Grid.RowSpan="5" Classes="overlayCard" CornerRadius="0"
+            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+            IsVisible="{Binding WorkbenchOpen}" ZIndex="21">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <TextBlock Grid.Column="0" Classes="overlayTitle"
+                     Text="工作台（MCP 四端点 · worker 池 · workflow · WCI · 旁观 · VPN）" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+            <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="刷新 workers / workflow"
+                    Command="{Binding RefreshWorkersCommand}" />
+            <Button Classes="iconBtn" Content="⌗" ToolTip.Tip="刷新 workflow"
+                    Command="{Binding RefreshWorkflowsCommand}" />
+            <Button Classes="iconBtn" Content="✕" Command="{Binding CloseOverlaysCommand}" />
+          </StackPanel>
+        </Grid>
+        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding McpEndpointText}"
+                   Margin="0,0,0,4" TextTrimming="CharacterEllipsis" />
+        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding WorkerSummaryText}"
+                   Margin="0,0,0,8" />
+
+        <TabControl x:Name="WorkbenchTabs" SelectedIndex="{Binding WorkbenchTab}">
+          <!-- ── Workers / Workflow ── -->
+          <TabItem Header="Workers / Workflow">
+            <!-- nx `.workers-layout{grid-template-columns:248px 1fr}` + `.workers-nav`
+                 （panel 82% 底、line 82% 右边线、8/8/12 内边距）：左栏固定 248，右栏自适应；
+                 窄栏里的表单改纵向与换行排布，避免横向溢出。 -->
+            <Grid ColumnDefinitions="248,*" Margin="0,8,0,0">
+              <Border Grid.Column="0" Classes="workbenchNav">
+                <DockPanel>
+                  <!-- `.nav-title`：11px/650 + 前缀色轨（3×10 accent 55%）。 -->
+                  <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+                    <Border Classes="navRail" />
+                    <TextBlock Classes="navTitle" Text="WORKER 池" />
+                  </StackPanel>
+
+                  <!-- `.duty-pill`：height 28 / radius 999 / 选中 = accent 实心。 -->
+                  <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding DutyOptions}" Margin="0,0,0,6">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DutyPillRow">
+                        <Button Classes="dutyPill" Content="{Binding Label}" Margin="0,0,6,6"
+                                Classes.selected="{Binding IsSelected}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickDutyCommand}"
+                                CommandParameter="{Binding Id}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
+                  <TextBox DockPanel.Dock="Bottom" Classes="configInput" Text="{Binding WorkerLabel}"
+                           Watermark="标签（可空）" Margin="0,6,0,0" />
+                  <TextBox DockPanel.Dock="Bottom" Classes="field" Text="{Binding WorkerPrompt}" AcceptsReturn="True"
+                           TextWrapping="Wrap" Height="64" Watermark="给选中 worker 的提示…" Margin="0,6,0,0" />
+                  <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="6" Margin="0,6,0,0">
+                    <Button Classes="optionBtn primary" Content="创建" Command="{Binding CreateWorkerCommand}" />
+                    <Button Classes="optionBtn" Content="发送" Command="{Binding SendWorkerCommand}" />
+                    <Button Classes="optionBtn" Content="等待 30s" Command="{Binding WaitWorkerCommand}" />
+                    <Button Classes="optionBtn" Content="停止" Command="{Binding StopWorkerCommand}" />
+                  </StackPanel>
+
+                  <!-- `.nav-item.worker-row`：min-height 44 / padding 8 10 / radius 8 / gap 10；
+                       选中 = duty 色 14% 底 + 左侧 2.5px duty 色轨；头像 28 圆 + 8px 状态珠。 -->
+                  <!-- nx `.section-head`（`Workers` + `.section-count`，计数仅在非空时显示）
+                       + `.nav-empty`（列表为空时的原文提示）。 -->
+                  <Grid DockPanel.Dock="Top" Classes="sectionHead" ColumnDefinitions="Auto,Auto,*">
+                    <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workers" />
+                    <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding WorkerSectionCount}" />
+                    <TextBlock Grid.Column="2" Classes="sectionHint" Text="仅 developer 可写" />
+                  </Grid>
+                  <TextBlock DockPanel.Dock="Top" Classes="navEmpty" TextWrapping="Wrap"
+                             Text="暂无 Worker（Primary create/send 会自动创建或复用）"
+                             IsVisible="{Binding !HasWorkers}" />
+
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
+                    <ItemsControl ItemsSource="{Binding Workers}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkerRow">
+                          <!-- 选中色轨（`inset 2.5px 0 0`）要贴满 44px 的按钮高度，而按钮内边距会
+                               限制子元素高度，所以轨与按钮同放在一个 Grid 里、由轨单独贴左边缘。 -->
+                          <Grid Margin="0,0,0,4">
+                          <Button Classes="rowBtn navRow" HorizontalAlignment="Stretch"
+                                  Classes.selected="{Binding IsSelected}"
+                                  Classes.dutyDesigner="{Binding IsDesigner}"
+                                  Classes.dutyDeveloper="{Binding IsDeveloper}"
+                                  Classes.dutyReviewer="{Binding IsReviewer}"
+                                  Classes.dutyAuto="{Binding IsAuto}"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkerCommand}"
+                                  CommandParameter="{Binding}">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                              <Border Grid.Column="0" Classes="rowAvatar">
+                                <TextBlock Text="{Binding AvatarText}" />
+                              </Border>
+                              <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Classes="toolKind" Text="{Binding DetailText}"
+                                           TextTrimming="CharacterEllipsis" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Border Classes="dutyBadge"
+                                        Classes.designer="{Binding IsDesigner}"
+                                        Classes.developer="{Binding IsDeveloper}"
+                                        Classes.reviewer="{Binding IsReviewer}"
+                                        Classes.auto="{Binding IsAuto}">
+                                  <TextBlock Text="{Binding DutyBadgeText}" />
+                                </Border>
+                                <Ellipse Classes="rowDot"
+                                         Classes.starting="{Binding DotStarting}"
+                                         Classes.running="{Binding DotRunning}"
+                                         Classes.perm="{Binding DotPerm}"
+                                         Classes.err="{Binding DotErr}"
+                                         Classes.done="{Binding DotDone}" />
+                              </StackPanel>
+                            </Grid>
+                          </Button>
+                          <Border Classes="dutyRail"
+                                  Classes.designer="{Binding IsDesigner}"
+                                  Classes.developer="{Binding IsDeveloper}"
+                                  Classes.reviewer="{Binding IsReviewer}"
+                                  Classes.auto="{Binding IsAuto}"
+                                  IsVisible="{Binding IsSelected}" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+
+              <Grid Grid.Column="1" Margin="12,0,0,0">
+
+                <!-- ── worker 会话视图（nx `.worker-view`：flex 列 = 头 → 会话标签 → transcript → composer）──
+                     与 workflow 编辑器互斥，等价 nx 的 `setMainMode("editor")` 切换。 -->
+                <Grid Classes="workerView" RowDefinitions="Auto,*,Auto" Margin="0,10,0,0" IsVisible="{Binding WorkerViewVisible}">
+                <!-- worker 头 + 会话标签页（nx `.worker-head` / `.ch-row2` / `.session-tab`）：
+                     选中 worker 时列出它的 ACP 会话，点标签切焦点（focusSession）。 -->
+                <Border Grid.Row="0" Classes="workerHead" IsVisible="{Binding WorkerHeadVisible}">
+                  <StackPanel Classes="workerHeadBody">
+                  <Grid Classes="chRow1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+                    <Border Grid.Column="0" Classes="rowAvatar">
+                      <TextBlock Text="{Binding SelectedWorkerAvatar}" />
+                    </Border>
+                    <TextBlock Grid.Column="1" Classes="runName" Text="{Binding SelectedWorkerLabel}" />
+                    <Border Grid.Column="2" Classes="dutyBadge"
+                            Classes.designer="{Binding SelectedWorkerIsDesigner}"
+                            Classes.developer="{Binding SelectedWorkerIsDeveloper}"
+                            Classes.reviewer="{Binding SelectedWorkerIsReviewer}"
+                            Classes.auto="{Binding SelectedWorkerIsAuto}">
+                      <TextBlock Text="{Binding SelectedWorkerDutyBadge}" />
+                    </Border>
+                    <TextBlock Grid.Column="3" Classes="runMeta" Text="{Binding SelectedWorkerSessionText}"
+                               HorizontalAlignment="Left" />
+                    <ComboBox Grid.Column="4" Classes="chSelect" IsVisible="{Binding HasWorkerModels}"
+                              ItemsSource="{Binding WorkerModelOptions}"
+                              SelectedItem="{Binding SelectedWorkerModel}"
+                              ToolTip.Tip="切换该 worker 会话的模型（ACP session/set_model）" />
+                    <Button Grid.Column="5" Classes="miniBtn" Content="新会话"
+                            ToolTip.Tip="在同一个 worker 进程上再开一个 ACP 会话"
+                            Command="{Binding NewWorkerSessionCommand}" />
+                  </Grid>
+                  <ItemsControl Classes="sessionTabs chRow2" ItemsSource="{Binding WorkerSessionTabs}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:WorkerSessionTabRow">
+                        <Button Classes="sessionTab" Classes.active="{Binding IsActive}" Margin="0,0,6,4"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).FocusWorkerSessionCommand}"
+                                CommandParameter="{Binding}"
+                                ToolTip.Tip="{Binding StatusText}">
+                          <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Ellipse Classes="tabBusyDot" IsVisible="{Binding Busy}" />
+                            <TextBlock Classes="tabPermMark" Text="⚿" IsVisible="{Binding PendingPermission}" />
+                            <TextBlock Classes="sessionTabLabel" Text="{Binding Label}" />
+                          </StackPanel>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  </StackPanel>
+                </Border>
+
+                <!-- `.transcript-wrap > .transcript`：撑满剩余高度、自滚动；行模板与主会话共用
+                     （App.axaml 的 Application.DataTemplates）。 -->
+                <Border Grid.Row="1" Margin="14,0,14,0" Classes="workerTranscript">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                Padding="0,4,8,10">
+                    <ItemsControl ItemsSource="{Binding WorkerTranscript}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <StackPanel Spacing="12" />
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                  </ScrollViewer>
+                </Border>
+
+                <!-- `.empty-state` 的 worker 变体：未选 worker 或该会话为空时的居中文案。 -->
+                <StackPanel Grid.Row="1" Classes="workerEmpty" IsVisible="{Binding !HasWorkerTranscript}">
+                  <TextBlock Classes="workerEmptyTitle" Text="{Binding WorkerTranscriptEmptyText}" />
+                </StackPanel>
+
+                <!-- `.composer{padding:8px 10px 14px}` + `.composer-shell`（数值同主输入卡）。 -->
+                <Border Grid.Row="2" Padding="10,8,10,14">
+                  <Border Classes="composerShell">
+                    <DockPanel>
+                      <Border DockPanel.Dock="Bottom" Classes="composerToolbar">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0" Classes="usageText" Text="{Binding SelectedWorkerSessionText}"
+                                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                          <Button Grid.Column="1" Classes="sendBtn" Content="➤"
+                                  Command="{Binding SendWorkerCommand}" />
+                        </Grid>
+                      </Border>
+                      <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
+                        <TextBox Grid.Column="0" Classes="composerInput"
+                                 Text="{Binding WorkerPrompt}"
+                                 AcceptsReturn="True" TextWrapping="Wrap"
+                                 PlaceholderText="给选中 worker 的焦点会话发消息…" />
+                      </Grid>
+                    </DockPanel>
+                  </Border>
+                </Border>
+                </Grid>
+
+                <!-- ── workflow 编辑器（nx `setMainMode("editor")`）── -->
+                <StackPanel Classes="workflowView" Spacing="6" IsVisible="{Binding WorkflowMainMode}">
+                <StackPanel Orientation="Horizontal">
+                  <Border Classes="navRail" />
+                  <TextBlock Classes="navTitle" Text="WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告" />
+                </StackPanel>
+
+                <!-- `.wf-status-chip` + `.wf-phase-pill`：运行状态与当前阶段。 -->
+                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasWorkflowRun}">
+                  <Border Classes="wfChip"
+                          Classes.running="{Binding IsRunRunning}"
+                          Classes.paused="{Binding IsRunPaused}"
+                          Classes.done="{Binding IsRunDone}"
+                          Classes.error="{Binding IsRunError}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Ellipse Classes="wfChipDot" />
+                      <TextBlock Text="{Binding RunStatusText}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="wfPhasePill" IsVisible="{Binding HasPhase}">
+                    <TextBlock Text="{Binding PhaseText}" />
+                  </Border>
+                </StackPanel>
+
+                <!-- 操作反馈单独一行：放在 `HasWorkflowRun` 容器里会把「选中失败 / 运行失败」一起藏掉。 -->
+                <TextBlock Classes="usageText" Text="{Binding WorkflowStatusText}" TextWrapping="Wrap" />
+
+                <!-- nx `.section-head`（`Workflows` + `.section-count`，列表为空时不显示计数）。 -->
+                <Grid Classes="sectionHead" ColumnDefinitions="Auto,Auto,*">
+                  <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workflows" />
+                  <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding WorkflowSectionCount}" />
+                </Grid>
+
+                <!-- `.history-row`：workflow 列表（选中 = accent 14% 底 + ok 光环点）。 -->
+                <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                  <ItemsControl ItemsSource="{Binding Workflows}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:WorkflowRow">
+                        <Button Classes="rowBtn historyRow" HorizontalAlignment="Stretch"
+                                Classes.active="{Binding IsSelected}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkflowCommand}"
+                                CommandParameter="{Binding}">
+                          <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsSelected}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12" />
+                              <TextBlock Classes="toolKind" Text="{Binding MetaText}" />
+                            </StackPanel>
+                            <Border Grid.Column="2" Classes="wfChip"
+                                    Classes.running="{Binding ChipRunning}"
+                                    Classes.paused="{Binding ChipPaused}"
+                                    Classes.done="{Binding ChipDone}"
+                                    Classes.error="{Binding ChipError}">
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Ellipse Classes="wfChipDot" />
+                                <TextBlock Text="{Binding RunStatus}" />
+                              </StackPanel>
+                            </Border>
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+
+                <!-- `.wf-step-badge`：每个 DAG 步一枚徽标（点 + `id · duty`）。 -->
+                <ItemsControl ItemsSource="{Binding WorkflowSteps}" IsVisible="{Binding HasWorkflowSteps}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <WrapPanel />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:WorkflowStepRow">
+                      <Border Classes="wfStepBadge" Margin="0,0,6,4"
+                              Classes.busy="{Binding IsBusy}"
+                              Classes.done="{Binding IsDone}"
+                              Classes.failed="{Binding IsFailed}"
+                              Classes.paused="{Binding IsPaused}"
+                              Classes.skipped="{Binding IsSkipped}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <Ellipse Classes="wfStepDot" />
+                          <TextBlock Text="{Binding Text}" />
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- `.wf-editor`：44px 行号槽 + mono 脚本正文；槽高固定 130，超出由 ClipToBounds 裁掉。 -->
+                <Border Classes="wfEditor">
+                  <Grid ColumnDefinitions="Auto,*" Height="130">
+                    <Border Grid.Column="0" Classes="wfGutter" ClipToBounds="True">
+                      <TextBlock Classes="wfGutterText" Text="{Binding ScriptGutterText}" MaxLines="6" />
+                    </Border>
+                    <TextBox Grid.Column="1" Text="{Binding WorkflowScriptText}"
+                             AcceptsReturn="True" TextWrapping="NoWrap"
+                             FontFamily="Cascadia Mono,Consolas,ui-monospace,monospace" FontSize="12"
+                             Background="Transparent" BorderThickness="0" CornerRadius="0"
+                             Padding="8,10" VerticalContentAlignment="Top"
+                             Watermark="脚本内容（选中 workflow 后载入）" />
+                  </Grid>
+                </Border>
+
+                <!-- `.wf-run-input`（虚线边由同尺寸 Rectangle 承担）+ `.wf-run-btn`。 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <Grid Grid.Column="0">
+                    <Rectangle Classes="dashed" />
+                    <TextBox Classes="wfRunInput" Text="{Binding WorkflowInput}"
+                             AcceptsReturn="True" TextWrapping="Wrap"
+                             Watermark="run 输入（input）" />
+                  </Grid>
+                  <Border Grid.Column="1" Classes="wfRunWrap" VerticalAlignment="Center">
+                    <Button Classes="wfRunBtn" Classes.isResume="{Binding IsRunPaused}"
+                            Content="{Binding RunButtonText}" Command="{Binding RunWorkflowCommand}" />
+                  </Border>
+                </Grid>
+
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Classes="optionBtn" Content="等待" Command="{Binding WaitWorkflowCommand}" />
+                  <Button Classes="optionBtn" Content="停止" Command="{Binding StopWorkflowCommand}" />
+                  <Button Classes="optionBtn" Content="校验" Command="{Binding ValidateWorkflowCommand}" />
+                  <Button Classes="optionBtn" Content="保存脚本" Command="{Binding SaveWorkflowScriptCommand}" />
+                </StackPanel>
+
+                <!-- `.wf-log`：mono 11 / 行高 18 / max-height 170；空态为 italic 提示。 -->
+                <Border Classes="wfLog">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <Grid>
+                      <TextBlock Classes="wfLogEmpty" Text="运行后此处显示事件日志"
+                                 IsVisible="{Binding !HasWorkflowEvents}" />
+                      <ItemsControl ItemsSource="{Binding WorkflowEvents}" IsVisible="{Binding HasWorkflowEvents}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:WorkflowEventRow">
+                            <TextBlock Classes="wfLogLine" Text="{Binding Line}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </Grid>
+                  </ScrollViewer>
+                </Border>
+
+                <!-- `.wf-result-box`。 -->
+                <Border Classes="wfResult" IsVisible="{Binding HasWorkflowResult}">
+                  <TextBlock Text="{Binding WorkflowResultText}" />
+                </Border>
+                </StackPanel>
+              </Grid>
+            </Grid>
+          </TabItem>
+
+          <!-- ── WCI 视图 ── -->
+          <TabItem Header="WCI 视图">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12" Margin="0,8,0,0">
+              <StackPanel Grid.Column="0" Spacing="6">
+                <TextBlock Classes="fieldLabel" Text="wci_search（discover：路径/文件名/符号打分）" />
+                <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <TextBox Classes="field" Text="{Binding WciQuery}" PlaceholderText="关键词，如 GrokSession"
+                           MinWidth="220" Margin="0,0,6,6" />
+                  <Button Classes="optionBtn" Content="搜索" Margin="0,0,6,6" Command="{Binding WciSearchCommand}" />
+                  <Button Classes="optionBtn" Content="outline" Margin="0,0,6,6" Command="{Binding WciOutlineCommand}" />
+                  <Button Classes="optionBtn" Content="symbols" Margin="0,0,6,6" Command="{Binding WciSymbolsCommand}" />
+                  <Button Classes="optionBtn" Content="keywords" Margin="0,0,6,6" Command="{Binding WciKeywordsCommand}" />
+                  <Button Classes="optionBtn" Content="related" Margin="0,0,6,6" Command="{Binding WciRelatedCommand}" />
+                  <Button Classes="optionBtn" Content="stats" Margin="0,0,6,6" Command="{Binding WciStatsCommand}" />
+                  <Button Classes="optionBtn" Content="flush" Margin="0,0,6,6" Command="{Binding WciFlushCommand}" />
+                </WrapPanel>
+                <TextBlock Classes="fieldDesc" Text="{Binding WciStatusText}" />
+                <ScrollViewer MaxHeight="330" VerticalScrollBarVisibility="Auto">
+                  <ItemsControl ItemsSource="{Binding WciHits}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:WciHitRow">
+                        <StackPanel Margin="0,2">
+                          <TextBlock Classes="mono" FontSize="11" Text="{Binding Path}" TextWrapping="Wrap" />
+                          <TextBlock Classes="toolKind" Text="{Binding MetaText}" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="6">
+                <TextBlock Classes="fieldLabel" Text="wci_extract / wci_related 输出" />
+                <!-- 关闭横向滚动：否则 TextBlock 拿到无限宽，TextWrapping 不生效导致 JSON 溢出面板 -->
+                <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <TextBlock Classes="mono" FontSize="10.5" Text="{Binding WciExtractText}" TextWrapping="Wrap" />
+                </ScrollViewer>
+              </StackPanel>
+            </Grid>
+          </TabItem>
+
+          <!-- ── 旁观 ── -->
+          <TabItem Header="旁观">
+            <StackPanel Spacing="6" Margin="0,8,0,0">
+              <TextBlock Classes="fieldLabel" Text="子代理只读旁观（worker 回合的流式镜像）" />
+              <TextBlock Classes="fieldDesc" Text="SpectatorStore 对应实现：只读、不参与写盘与审批。" />
+              <ScrollViewer MaxHeight="400" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding Spectators}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SpectatorRow">
+                      <Border Classes="changeRow" Margin="0,0,0,4">
+                        <StackPanel>
+                          <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
+                          <ItemsControl ItemsSource="{Binding Messages}">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="system:String">
+                                <TextBlock Classes="mono" FontSize="10.5" Text="{Binding}"
+                                           TextWrapping="Wrap" Margin="0,1" />
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </StackPanel>
+          </TabItem>
+
+          <!-- ── VPN / mihomo（plan §4.10）── -->
+          <TabItem Header="VPN">
+            <views:VpnPanel DataContext="{Binding VpnPanel}" Margin="0,8,0,0" />
+          </TabItem>
+
+          <!-- ── 自动化（plan §4.9）── -->
+          <TabItem Header="自动化">
+            <views:AutomationPanel DataContext="{Binding AutomationPanel}" Margin="0,8,0,0" />
+          </TabItem>
+        </TabControl>
+      </DockPanel>
+    </Border>
+
+    <!-- 设置 -->
+    <Border Grid.RowSpan="5" Classes="overlayCard" Width="640" MaxHeight="560"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            IsVisible="{Binding SettingsOpen}" ZIndex="21">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="设置与共用配置（~/.chatacp）" />
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,8,0,8">
+          <Button Classes="optionBtn" Content="切换批准档位" Command="{Binding ToggleApprovalModeCommand}" />
+          <Button Classes="optionBtn" Content="切换写守卫" Command="{Binding ToggleWriteGuardCommand}" />
+          <Button Classes="optionBtn" Content="切换 auto-continue" Command="{Binding ToggleAutoContinueCommand}" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+          <TextBlock Classes="fieldLabel" Text="背景图权重" />
+          <Slider Minimum="0.05" Maximum="0.9" Value="{Binding ImageWeight}" Width="280"
+                  HorizontalAlignment="Left" />
+          <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
+                  Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
+        </StackPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <TextBlock Classes="fieldDesc" Text="主题包（点选即应用并写回 theme.uiTheme）" />
+        </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="4">
+            <ItemsControl ItemsSource="{Binding SettingsFacts}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ToolSection">
+                  <Grid ColumnDefinitions="200,*" Margin="0,1">
+                    <!-- nx `.config-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.5}`。 -->
+                    <TextBlock Grid.Column="0" Classes="configLabel" Text="{Binding Label}" />
+                    <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Body}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding ThemePacks}" Margin="0,6,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="system:String">
+                  <Button Classes="rowBtn" Content="{Binding}"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
+                          CommandParameter="{Binding}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- diff -->
+    <Border Grid.RowSpan="5" Classes="overlayCard" Width="900" MaxHeight="620"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            IsVisible="{Binding DiffOpen}" ZIndex="21">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding DiffTitle}" />
+          <Button Grid.Column="1" Classes="iconBtn" Content="✕" Command="{Binding CloseOverlaysCommand}" />
+        </Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding DiffLines}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="svc:DiffLine">
+                <TextBlock Classes="diffLine"
+                           Classes.add="{Binding IsAdd}"
+                           Classes.del="{Binding IsDel}"
+                           Classes.gap="{Binding IsGap}"
+                           Text="{Binding Text}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- 主题菜单 -->
+    <Border Grid.RowSpan="5" Classes="menuPop" MinWidth="190" MaxHeight="440"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,52,16,0"
+            IsVisible="{Binding ThemeMenuOpen}" ZIndex="22">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding ThemePacks}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="system:String">
+              <Button Classes="menuItem" Content="{Binding}"
+                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
+                      CommandParameter="{Binding}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Border>
+
+    <!-- nx `.toast-host{position:fixed;right:12px;bottom:12px;z-index:70;gap:6px}`；
+         这里抬到 96 以避开输入卡（Coax 的输入卡常驻底部）。 -->
+    <ItemsControl Grid.RowSpan="5" ItemsSource="{Binding Toasts}"
+                  HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                  Margin="0,0,12,96" IsHitTestVisible="False" ZIndex="30">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <StackPanel Spacing="6" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:ToastViewModel">
+          <Border Classes="toastItem">
+            <TextBlock Text="{Binding Text}" />
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+  </Grid>
+</Window>

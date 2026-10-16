@@ -1,0 +1,92 @@
+namespace Coax.Acp;
+
+/// <summary>
+/// ACP 方法名与 session/update 类型常量。
+/// 实测来源：<c>docs/evidence/2026-10-14-grok-acp-spike/spike-wire.ndjson</c>（grok 1.0.52）。
+/// </summary>
+public static class GrokProtocol
+{
+    public const int ProtocolVersion = 1;
+
+    // 客户端 → agent
+    public const string Initialize = "initialize";
+    public const string SessionNew = "session/new";
+    public const string SessionLoad = "session/load";
+    public const string SessionList = "session/list";
+    public const string SessionPrompt = "session/prompt";
+    public const string SessionCancel = "session/cancel";
+    public const string SessionClose = "session/close";
+    public const string SessionSetModel = "session/set_model";
+    public const string SessionSetConfigOption = "session/set_config_option";
+
+    /// <summary>线上名带下划线前缀（客户端方法名 <c>x.ai/billing</c>）。</summary>
+    public const string Billing = "_x.ai/billing";
+    public const int BillingTimeoutMs = 15_000;
+
+    // agent → 客户端（反向请求）
+    public const string FsReadTextFile = "fs/read_text_file";
+    public const string FsWriteTextFile = "fs/write_text_file";
+    public const string SessionRequestPermission = "session/request_permission";
+    public const string ElicitationCreate = "elicitation/create";
+    public const string TerminalCreate = "terminal/create";
+    public const string TerminalOutput = "terminal/output";
+    public const string TerminalWaitForExit = "terminal/wait_for_exit";
+    public const string TerminalKill = "terminal/kill";
+    public const string TerminalRelease = "terminal/release";
+
+    // agent → 客户端（通知）
+    public const string SessionUpdate = "session/update";
+    public const string SessionNotification = "_x.ai/session_notification";
+
+    public static class Vendor
+    {
+        public const string SessionSetup = "_x.ai/session/setup";
+        public const string McpServersUpdated = "_x.ai/mcp/servers_updated";
+        public const string McpInitialized = "_x.ai/mcp_initialized";
+        public const string ModelsUpdate = "_x.ai/models/update";
+        public const string SettingsUpdate = "_x.ai/settings/update";
+        public const string AnnouncementsUpdate = "_x.ai/announcements/update";
+        public const string SessionsChanged = "_x.ai/sessions/changed";
+        public const string QueueChanged = "_x.ai/queue/changed";
+        public const string PromptComplete = "_x.ai/session/prompt_complete";
+        public const string TaskBackgrounded = "x.ai/task_backgrounded";
+        public const string TaskCompleted = "x.ai/task_completed";
+        public const string AskUserQuestion = "x.ai/ask_user_question";
+    }
+
+    /// <summary>session/update 的 <c>sessionUpdate</c> 取值。</summary>
+    public static class UpdateKind
+    {
+        public const string AgentMessageChunk = "agent_message_chunk";
+        public const string AgentThoughtChunk = "agent_thought_chunk";
+        public const string UserMessageChunk = "user_message_chunk";
+        public const string ToolCall = "tool_call";
+        public const string ToolCallUpdate = "tool_call_update";
+        public const string Plan = "plan";
+        public const string AvailableCommandsUpdate = "available_commands_update";
+        public const string UsageUpdate = "usage_update";
+        public const string CurrentModeUpdate = "current_mode_update";
+        /// <summary>实测出现：会话元信息刷新（模型、上下文、标题等）。</summary>
+        public const string SessionInfoUpdate = "session_info_update";
+    }
+
+    /// <summary><c>_x.ai/session_notification</c> 内的 <c>update.sessionUpdate</c> 取值（实测）。</summary>
+    public static class NotificationKind
+    {
+        public const string TurnCompleted = "turn_completed";
+        public const string ResponseCompleted = "response_completed";
+        public const string ModelChanged = "model_changed";
+        public const string ToolCallDeltaChunk = "tool_call_delta_chunk";
+        public const string PendingInteraction = "pending_interaction";
+        public const string InteractionResolved = "interaction_resolved";
+        public const string SessionSummaryGenerated = "session_summary_generated";
+    }
+
+    /// <summary>
+    /// 未知 vendor 方法一律软 ack（返回空结果），避免 agent 因未实现扩展方法报错。
+    /// 实测 Grok 会发 12 种 <c>_x.ai/*</c> 通知，全部走这条规则。
+    /// </summary>
+    public static bool IsVendorExtensionMethod(string method) =>
+        method.StartsWith("x.ai/", StringComparison.Ordinal)
+        || method.StartsWith("_x.ai/", StringComparison.Ordinal);
+}

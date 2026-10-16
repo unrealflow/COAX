@@ -99,14 +99,17 @@ export function useMessageRow(props: MessageRowProps) {
     { immediate: true },
   );
 
+  /** ChatACP latestThoughtPreview：最新两条非空行、最新在前（单行 ellipsis 下仍可见当前输出）。 */
   const thoughtPreview = computed(() => {
-    const lines = String(props.record.text || '')
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (!lines.length) return '';
-    const preview = lines[lines.length - 1];
-    return preview.length > 280 ? preview.slice(0, 280) : preview;
+    const text = String(props.record.text || '').replace(/\s+$/u, '');
+    if (!text) return '';
+    const kept: string[] = [];
+    const lines = text.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0 && kept.length < 2; i--) {
+      if (lines[i].trim()) kept.push(lines[i].trimEnd());
+    }
+    const out = kept.join('\n');
+    return out.length > 280 ? out.slice(0, 280) : out;
   });
 
     const thoughtTimes = new Map<string, { start: number; end?: number }>();
@@ -141,7 +144,7 @@ export function useMessageRow(props: MessageRowProps) {
   const frozenThinkDur = computed(() => {
     if (props.record.kind !== 'thought') return '';
     const dur = thoughtDuration(props.record.id, false);
-    return dur !== undefined && dur >= 3000 ? ` · ${fmtThinkDur(dur)}` : '';
+    return dur !== undefined && dur >= 3000 ? fmtThinkDur(dur) : '';
   });
 
   watchEffect(() => {
@@ -171,6 +174,16 @@ export function useMessageRow(props: MessageRowProps) {
   const thinkElapsed = computed(() => {
     if (!props.streaming || !props.record.at) return 0;
     return Math.max(0, Math.floor((nowTick.value - props.record.at) / 1000));
+  });
+
+  /** ChatACP ThoughtRow 标题：流式 Thinking·Xs / 结束 Thought for Xs / 无时长 Thinking。 */
+  const thoughtTitle = computed(() => {
+    if (props.record.kind !== 'thought') return 'Thinking';
+    if (props.streaming) {
+      const s = thinkElapsed.value;
+      return s > 0 ? `Thinking · ${s}s` : 'Thinking';
+    }
+    return frozenThinkDur.value ? `Thought for ${frozenThinkDur.value}` : 'Thinking';
   });
 
   const isTool = computed(() => props.record.kind === 'tool');
@@ -492,6 +505,7 @@ export function useMessageRow(props: MessageRowProps) {
     dutyFold,
     mdHtml,
     MAX_RENDER_CHARS,
+    thoughtTitle,
     thoughtPreview,
     thoughtTimes,
     thoughtDuration,

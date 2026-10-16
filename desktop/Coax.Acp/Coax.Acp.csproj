@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Coax.Acp</RootNamespace>
+    <AssemblyName>Coax.Acp</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 决策 §11-5：复用现有 C# 资产（AcpClient / EnvSanitize / AgentSpawn / 写管线 / 快照 / 会话磁盘）。 -->
+    <ProjectReference Include="..\..\server\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
+  </ItemGroup>
+
+</Project>
