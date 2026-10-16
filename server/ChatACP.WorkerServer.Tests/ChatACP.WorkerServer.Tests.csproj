@@ -13,8 +13,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
-    <!-- 宿主工程引用：AuthCheck / ApiDispatcher 等宿主层可单测（此前结构性不可测） -->
-    <ProjectReference Include="..\ChatACP.WorkerServer\ChatACP.WorkerServer.csproj" />
   </ItemGroup>
 
 </Project>
