@@ -7,11 +7,6 @@
 
 # Vue / npm
 node_modules/
-server/web/node_modules/
-server/web/dist/
-
-# Web panel build output (synced from web/dist by scripts/start-server.ps1)
-server/ChatACP.WorkerServer/wwwroot/
 
 # Playwright / local debugging state
 .playwright-cli/
