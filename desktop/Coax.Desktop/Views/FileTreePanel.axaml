@@ -1,0 +1,116 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:conv="using:Coax.Desktop.Converters"
+             x:Class="Coax.Desktop.Views.FileTreePanel"
+             x:DataType="vm:FileTreeViewModel">
+
+  <DockPanel>
+    <!-- Top: root path + collapse-all + refresh (VS Code explorer toolbar shape) -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+      <TextBlock Grid.Column="0" Classes="paneTitle" Text="{Binding StatusLine}"
+                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <Button x:Name="FtCollapseAll" Classes="miniBtn" Content="收起全部" ToolTip.Tip="收起所有目录"
+                Command="{Binding CollapseAllCommand}" />
+        <Button x:Name="FtRefresh" Classes="iconBtn" ToolTip.Tip="刷新文件树与 Git 状态"
+                Command="{Binding RefreshCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- 筛选框（VS Code explorer 的 filter）：输入即筛，清空回到展开树。 -->
+    <TextBox x:Name="FtFilter" DockPanel.Dock="Top" Classes="ftFilter" Margin="0,0,0,4"
+             Text="{Binding Filter, Mode=TwoWay}" Watermark="筛选文件（文件名 / 相对路径）" />
+
+    <!-- Breadcrumb (VS Code explorer style): root → selected node chain, click to navigate. -->
+    <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding Crumbs}" Margin="0,0,0,4">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <StackPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:FileTreeCrumb">
+          <StackPanel Orientation="Horizontal">
+            <Button Classes="crumbBtn" Content="{Binding Name}" Command="{Binding NavigateCommand}"
+                    Classes.btnLast="{Binding IsLast}" IsEnabled="{Binding !IsLast}" />
+            <ctl:CoaxIcon Data="{StaticResource IconChevronRight}" Classes="crumbChevron"
+                          IsVisible="{Binding !IsLast}" />
+          </StackPanel>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <Panel>
+        <ItemsControl x:Name="FtTree" ItemsSource="{Binding Rows}" IsVisible="{Binding Loaded}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:FileTreeNode">
+              <Button Classes="ftRow" Classes.dir="{Binding IsDir}"
+                      Classes.hasStatus="{Binding HasStatus}"
+                      Command="{Binding $parent[UserControl].((vm:FileTreeViewModel)DataContext).ActivateCommand}"
+                      CommandParameter="{Binding}">
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="新建文件" Command="{Binding MenuNewFileCommand}" />
+                    <MenuItem Header="新建文件夹" Command="{Binding MenuNewFolderCommand}" />
+                    <Separator />
+                    <MenuItem Header="重命名" Command="{Binding MenuRenameCommand}" />
+                    <MenuItem Header="删除到回收站" Command="{Binding MenuDeleteCommand}" />
+                    <Separator />
+                    <MenuItem Header="复制路径" Command="{Binding MenuCopyPathCommand}" />
+                    <MenuItem Header="复制相对路径" Command="{Binding MenuCopyRelCommand}" />
+                    <MenuItem Header="在资源管理器中显示" Command="{Binding MenuExplorerCommand}" />
+                  </ContextMenu>
+                </Button.ContextMenu>
+                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+                  <Border Grid.Column="0" Width="{Binding Indent}" />
+                  <!-- Chevron for dirs only; icon column per VS Code-like category colors. -->
+                  <Panel Grid.Column="1" Width="16" HorizontalAlignment="Left">
+                    <ctl:CoaxIcon Classes="ftArrow"
+                                  Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
+                                  IsVisible="{Binding IsDir}" />
+                  </Panel>
+                  <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon"
+                                Classes.icoCode="{Binding IsIconCode}"
+                                Classes.icoCfg="{Binding IsIconCfg}"
+                                Classes.icoScript="{Binding IsIconScript}"
+                                Classes.icoDoc="{Binding IsIconDoc}"
+                                Classes.icoImg="{Binding IsIconImg}"
+                                Classes.icoProj="{Binding IsIconProj}"
+                                Data="{Binding IsDir, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolder|IconFile}" />
+                  <Panel Grid.Column="3" VerticalAlignment="Center">
+                    <TextBlock Classes="ftName" Text="{Binding Name}"
+                               IsVisible="{Binding !IsEditing}"
+                               TextTrimming="CharacterEllipsis" />
+                    <!-- Inline editor row (create/rename), styled like VS Code tree input. -->
+                    <TextBox Classes="ftEditBox" IsVisible="{Binding IsEditing}"
+                             Text="{Binding EditName}"
+                             LostFocus="OnEditLostFocus" />
+                  </Panel>
+                  <Border Grid.Column="4" Classes="gitBadge" IsVisible="{Binding HasStatus}"
+                          Margin="6,0,0,0">
+                    <TextBlock Classes="gitBadgeText" Text="{Binding StatusText}" />
+                  </Border>
+                </Grid>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <StackPanel IsVisible="{Binding !Loaded}" Spacing="6" Margin="0,10,0,0">
+          <TextBlock Classes="fieldDesc" Text="文件树未加载" />
+          <Button Classes="miniBtn" Content="加载" Command="{Binding RefreshCommand}" />
+        </StackPanel>
+      </Panel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

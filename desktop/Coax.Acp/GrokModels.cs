@@ -110,6 +110,9 @@ public sealed record GrokModelInfo(
 
 public sealed record GrokAuthMethod(string Id, string? Name, string? Description);
 
+/// <summary>ACP <c>authenticate</c> 的结果；<see cref="Ok"/> 为 false 时带错误文本。</summary>
+public sealed record GrokAuthResult(bool Ok, string? Error);
+
 public sealed record GrokModelState(string? CurrentModelId, IReadOnlyList<GrokModelInfo> AvailableModels,
     JsonObject Raw)
 {
@@ -120,6 +123,83 @@ public sealed record GrokModelState(string? CurrentModelId, IReadOnlyList<GrokMo
             Json.StrOf(o, "currentModelId"),
             GrokModelInfo.ParseList(o["availableModels"]),
             o);
+    }
+}
+
+/// <summary>ACP <c>session/new</c> 上报的会话模式（nx `Mh` 的 MODE 下拉数据源）。</summary>
+public sealed record GrokSessionMode(string ModeId, string? Name, string? Description);
+
+public sealed record GrokModeState(IReadOnlyList<GrokSessionMode> AvailableModes, string? CurrentModeId)
+{
+    public static readonly GrokModeState Empty = new([], null);
+
+    public static GrokModeState Parse(JsonNode? node)
+    {
+        var o = Json.Obj(node);
+        if (o is null) return Empty;
+        var modes = new List<GrokSessionMode>();
+        if (Json.Arr(o["availableModes"]) is { } arr)
+        {
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject m) continue;
+                var id = Json.StrOf(m, "id") ?? Json.StrOf(m, "modeId") ?? "";
+                if (id.Length == 0) continue;
+                modes.Add(new GrokSessionMode(id, Json.StrOf(m, "name"), Json.StrOf(m, "description")));
+            }
+        }
+        return new GrokModeState(modes, Json.StrOf(o, "currentModeId"));
+    }
+}
+
+/// <summary>会话级配置项的一个取值（<c>options[]</c> 可以是对象，也可以是裸字符串）。</summary>
+public sealed record GrokConfigOptionValue(string Value, string? Name);
+
+/// <summary>
+/// ACP 的会话配置项（nx `Mh` 的 config 下拉数据源）：<c>session/new</c> 的
+/// <c>configOptions</c>、<c>session/update:config_option_update</c> 与
+/// <c>session/set_config_option</c> 的响应都是这个形状。
+/// </summary>
+public sealed record GrokConfigOption(
+    string Id,
+    string? Name,
+    string? Category,
+    string? Type,
+    string? CurrentValue,
+    IReadOnlyList<GrokConfigOptionValue> Options)
+{
+    public static IReadOnlyList<GrokConfigOption> ParseList(JsonNode? node)
+    {
+        var list = new List<GrokConfigOption>();
+        if (Json.Arr(node) is not { } arr) return list;
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject o) continue;
+            var values = new List<GrokConfigOptionValue>();
+            if (Json.Arr(o["options"]) is { } opts)
+            {
+                foreach (var opt in opts)
+                {
+                    if (opt is JsonObject vo)
+                    {
+                        var value = Json.StrOf(vo, "value") ?? Json.StrOf(vo, "id") ?? "";
+                        if (value.Length > 0) values.Add(new GrokConfigOptionValue(value, Json.StrOf(vo, "name")));
+                    }
+                    else if (Json.Str(opt) is { Length: > 0 } bare)
+                    {
+                        values.Add(new GrokConfigOptionValue(bare, null));
+                    }
+                }
+            }
+            list.Add(new GrokConfigOption(
+                Json.StrOf(o, "id") ?? "",
+                Json.StrOf(o, "name"),
+                Json.StrOf(o, "category"),
+                Json.StrOf(o, "type"),
+                Json.StrOf(o, "currentValue"),
+                values));
+        }
+        return list;
     }
 }
 
@@ -180,11 +260,18 @@ public sealed record GrokInitializeResult(
     }
 }
 
-public sealed record GrokSessionCreated(string SessionId, GrokModelState Models, JsonObject Raw)
+public sealed record GrokSessionCreated(
+    string SessionId,
+    GrokModelState Models,
+    GrokModeState Modes,
+    IReadOnlyList<GrokConfigOption> ConfigOptions,
+    JsonObject Raw)
 {
     public static GrokSessionCreated Parse(JsonObject result) => new(
         Json.StrOf(result, "sessionId") ?? "",
         GrokModelState.Parse(result["models"]),
+        GrokModeState.Parse(result["modes"]),
+        GrokConfigOption.ParseList(result["configOptions"]),
         result);
 }
 

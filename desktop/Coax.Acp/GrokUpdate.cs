@@ -14,10 +14,13 @@ public enum GrokUpdateKind
     AvailableCommandsUpdate,
     UsageUpdate,
     CurrentModeUpdate,
+    ConfigOptionUpdate,
     SessionInfoUpdate,
 }
 
-/// <summary>工具行（ChatACP 的 toolUi 依赖 <c>_meta["x.ai/tool"]</c> 做分类，实测该字段存在）。</summary>
+/// <summary>工具行（ChatACP 的 toolUi 依赖 <c>_meta["x.ai/tool"]</c> 做分类，实测该字段存在）。
+/// <see cref="Path"/> 是 nx <c>Lue()</c> 的结果：有它且未失败的工具行在 nx 里整行是按钮
+/// （点击开文件 / Diff），没有它就退回可展开行。</summary>
 public sealed record GrokToolCall(
     string? ToolCallId,
     string? Title,
@@ -25,6 +28,7 @@ public sealed record GrokToolCall(
     string? Status,
     string? ToolName,
     string? InputJson,
+    string? Path,
     JsonObject Raw);
 
 /// <summary>归一化后的 session/update 条目。</summary>
@@ -82,6 +86,7 @@ public sealed record GrokUpdate(
                 Json.StrOf(update, "status"),
                 Json.StrOf(toolMeta, "name") ?? Json.StrOf(toolMeta, "toolName") ?? Json.Str(toolMeta),
                 (update["rawInput"] ?? update["input"])?.ToJsonString(),
+                ToolPath.Of(update),
                 update);
         }
 
@@ -99,6 +104,7 @@ public sealed record GrokUpdate(
         GrokProtocol.UpdateKind.AvailableCommandsUpdate => GrokUpdateKind.AvailableCommandsUpdate,
         GrokProtocol.UpdateKind.UsageUpdate => GrokUpdateKind.UsageUpdate,
         GrokProtocol.UpdateKind.CurrentModeUpdate => GrokUpdateKind.CurrentModeUpdate,
+        GrokProtocol.UpdateKind.ConfigOptionUpdate => GrokUpdateKind.ConfigOptionUpdate,
         GrokProtocol.UpdateKind.SessionInfoUpdate => GrokUpdateKind.SessionInfoUpdate,
         _ => GrokUpdateKind.Unknown,
     };

@@ -3,8 +3,7 @@
              xmlns:vm="using:Coax.Desktop.ViewModels"
              x:Class="Coax.Desktop.Views.VpnPanel"
              x:DataType="vm:VpnPanelViewModel"
-             MinWidth="560" MinHeight="430"
-             Background="#1F2428">
+             MinHeight="430">
 
   <!--
     对齐 ChatACP vpnPanel 的信息架构：标题 + 状态徽标 / 配置只读表 / 操作行 /
@@ -12,17 +11,19 @@
     面板自带深色底（#1F2428），不依赖外层主题包资源键。
   -->
   <UserControl.Styles>
+    <!-- 面板不自带底色：与文件树 / 终端同一层玻璃底，壁纸与洗色才连成一片。
+         色值一律取 CoaxPalette 的运行时资源（Coax*），与聊天栏、worker 视图同一套语言。 -->
     <Style Selector="TextBlock">
-      <Setter Property="Foreground" Value="#E6EDF3" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     </Style>
     <Style Selector="TextBlock.title">
-      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontSize" Value="13" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.label">
       <Setter Property="FontSize" Value="11" />
-      <Setter Property="Foreground" Value="#8B949E" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.value">
@@ -34,66 +35,81 @@
     <Style Selector="TextBlock.mono">
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     </Style>
 
+    <!-- 卡片与主题 `Border.card` 同形（同一个 card 底 + 14% 边 + 10 圆角 + 软阴影）。 -->
     <Style Selector="Border.card">
-      <Setter Property="Background" Value="#232A30" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Padding" Value="12,10" />
+      <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
     </Style>
 
+    <!-- 状态徽标 = 主题 `.pill` 家族：ok / error 两档只改边框与文字色。 -->
     <Style Selector="Border.badge">
-      <Setter Property="Background" Value="#2D333B" />
-      <Setter Property="BorderBrush" Value="#444C56" />
+      <Setter Property="Background" Value="{DynamicResource CoaxPillBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxPillBorder}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="999" />
-      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Padding" Value="10,2" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <!-- 错误态会带核心路径/退出码，限宽 + 省略号防止顶出面板右边界 -->
       <Setter Property="MaxWidth" Value="430" />
     </Style>
-    <!-- 运行中=绿；错误=红（同屏时后声明的 error 覆盖 running） -->
     <Style Selector="Border.badge.running">
-      <Setter Property="Background" Value="#1B4721" />
-      <Setter Property="BorderBrush" Value="#2EA043" />
+      <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
+    </Style>
+    <Style Selector="Border.badge.running TextBlock.badgeText">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
     </Style>
     <Style Selector="Border.badge.error">
-      <Setter Property="Background" Value="#4B1E1E" />
-      <Setter Property="BorderBrush" Value="#F85149" />
+      <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+    </Style>
+    <Style Selector="Border.badge.error TextBlock.badgeText">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
     </Style>
     <Style Selector="TextBlock.badgeText">
-      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontSize" Value="10.5" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
+    <!-- 操作键取主题 `.miniBtn` 的几何；主操作键用 accent 实底（同工作流 Run / worker 新建）。 -->
     <Style Selector="Button.act">
-      <Setter Property="Height" Value="28" />
-      <Setter Property="Padding" Value="12,0" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="CornerRadius" Value="13" />
       <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#E6EDF3" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.act.primary">
-      <Setter Property="BorderBrush" Value="#2F81F7" />
-      <Setter Property="Foreground" Value="#2F81F7" />
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
     </Style>
     <Style Selector="Button.act:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+    <Style Selector="Button.act.primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
     </Style>
 
     <Style Selector="TextBox.url">
-      <Setter Property="Background" Value="#161B22" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="FontSize" Value="11.5" />
-      <Setter Property="Padding" Value="8,4" />
-      <Setter Property="Foreground" Value="#E6EDF3" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     </Style>
     <Style Selector="ComboBox.pick">
       <Setter Property="MinHeight" Value="26" />
@@ -160,24 +176,33 @@
     <!-- ══════════ 代理组 ══════════ -->
     <Border Grid.Row="4" Classes="card" Margin="0,10,0,0">
       <Grid RowDefinitions="Auto,*">
-        <TextBlock Grid.Row="0" Classes="label" Text="代理组（选中即切换当前节点）" />
-        <ScrollViewer Grid.Row="1" Margin="0,6,0,0" MinHeight="90" VerticalScrollBarVisibility="Auto">
-          <ItemsControl ItemsSource="{Binding Groups}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:VpnGroupRow">
-                <Grid ColumnDefinitions="150,*,200" Margin="0,2">
-                  <TextBlock Grid.Column="0" Classes="value" Text="{Binding Name}"
-                             ToolTip.Tip="{Binding Type}" />
-                  <TextBlock Grid.Column="1" Classes="label" Text="{Binding Now}" Margin="0,0,8,0"
-                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                  <ComboBox Grid.Column="2" Classes="pick"
-                            ItemsSource="{Binding All}"
-                            SelectedItem="{Binding Selected, Mode=TwoWay}" />
-                </Grid>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="label" Text="代理组（选中即切换当前节点）" />
+          <TextBlock Grid.Column="1" Classes="label" Text="{Binding Groups.Count, StringFormat='{}{0} 组'}" />
+        </Grid>
+        <Panel Grid.Row="1" Margin="0,6,0,0">
+          <ScrollViewer MinHeight="90" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Groups}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:VpnGroupRow">
+                  <Grid ColumnDefinitions="150,*,200" Margin="0,2">
+                    <TextBlock Grid.Column="0" Classes="value" Text="{Binding Name}"
+                               ToolTip.Tip="{Binding Type}" />
+                    <TextBlock Grid.Column="1" Classes="label" Text="{Binding Now}" Margin="0,0,8,0"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="2" Classes="pick"
+                              ItemsSource="{Binding All}"
+                              SelectedItem="{Binding Selected, Mode=TwoWay}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <!-- 空集提示：没有代理组时这块不再留一片空底（与 `.wf-log` 的空态同一语气）。 -->
+          <TextBlock Classes="label" IsVisible="{Binding !Groups.Count}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                     Text="（没有代理组 · 启动核心后点「刷新」）" />
+        </Panel>
       </Grid>
     </Border>
 
@@ -189,7 +214,7 @@
           <TextBlock Grid.Column="1" Classes="label" FontSize="10" Text="{Binding SubscriptionUpdatedAtText}" />
         </Grid>
         <ScrollViewer Grid.Row="1" Margin="0,6,0,0" Height="130" VerticalScrollBarVisibility="Auto">
-          <TextBlock Classes="mono" Foreground="#8B949E" TextWrapping="Wrap" Text="{Binding LogText}" />
+          <TextBlock Classes="mono" Foreground="{DynamicResource CoaxMuted}" TextWrapping="Wrap" Text="{Binding LogText}" />
         </ScrollViewer>
       </Grid>
     </Border>

@@ -1,0 +1,417 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>
+/// 内嵌终端宿主（ConPTY 版）：CreatePseudoConsole + PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 启动无窗口
+/// pwsh（回退 powershell.exe / cmd）。子进程以为自己连着真终端，光标定位/清屏/256 色 VT 全量可达；
+/// 原始 VT 流从 conpty 输出管道泵出（DataReceived），输入原样写回 conpty 输入管道（SendAsync）。
+/// VT 解析与网格渲染在 <see cref="ViewModels.TerminalViewModel"/>（Pseudoconsole API 顺序按微软官方样例：
+/// CreatePipe 可继承 → SetHandleInformation 清父端继承位 → CreatePseudoConsole → 属性表挂 0x00020016 →
+/// CreateProcessW EXTENDED_STARTUPINFO_PRESENT + bInheritHandles=false + 不挂 std handle）。
+/// </summary>
+public sealed class TerminalHost : IDisposable
+{
+    private readonly object _gate = new();
+    private IntPtr _hPc;                       // HPCON
+    private FileStream? _input;                // conpty 输入写的父端
+    private FileStream? _output;               // conpty 输出读的父端
+    private IntPtr _hProcess;
+    private bool _alive;
+    private bool _disposed;
+
+    /// <summary>一段终端输出（原始 VT 流，未分行，由渲染层解析）。</summary>
+    public event Action<string>? DataReceived;
+
+    /// <summary>进程退出（退出码）。</summary>
+    public event Action<int>? Exited;
+
+    /// <summary>初始网格尺寸（Resize 可改）。</summary>
+    public int Columns { get; private set; } = 120;
+    public int RowsCount { get; private set; } = 30;
+
+    public bool IsRunning
+    {
+        get { lock (_gate) return _alive; }
+    }
+
+    public string ShellName { get; private set; } = "pwsh";
+
+    /// <summary>子进程 pid（启动后有效；诊断/Stop 用）。</summary>
+    public int ChildPid { get; private set; }
+
+    /// <summary>最近一次输入写入的失败原因（诊断用，null=成功）。</summary>
+    public string? LastWriteError { get; private set; }
+
+    /// <summary>启动终端（幂等保护由调用方 VM 承担）。shellOverride 仅诊断用（如 cmd.exe）。启动失败抛异常由 UI 提示。</summary>
+    public void Start(string cwd, string? shellOverride = null)
+    {
+        var shellPath = shellOverride ?? ResolveShell();
+        var isCmd = string.Equals(Path.GetFileNameWithoutExtension(shellPath), "cmd", StringComparison.OrdinalIgnoreCase);
+        var args = isCmd ? "/k" : "-NoLogo -NoProfile -NoExit";
+        var cmdLine = "\"" + shellPath + "\" " + args;
+        var size = new ConPty.COORD((short)Columns, (short)RowsCount);
+        Trace($"start cmd='{cmdLine}' cwd='{cwd}' size={Columns}x{RowsCount}");
+
+        // ―― 1) 管道（可继承，父端稍后清位）――
+        var sa = new ConPty.SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf<ConPty.SECURITY_ATTRIBUTES>(), bInheritHandle = true };
+        if (!ConPty.CreatePipe(out var inRead, out var inWrite, ref sa, 0))
+            throw CreateFail("CreatePipe(in)");
+        if (!ConPty.CreatePipe(out var outRead, out var outWrite, ref sa, 0))
+        {
+            ConPty.CloseHandle(inRead); ConPty.CloseHandle(inWrite);
+            throw CreateFail("CreatePipe(out)");
+        }
+        // 父端自用的两把端点清继承位（conhost 只拿对端）。
+        ConPty.SetHandleInformation(inRead, ConPty.HANDLE_FLAG_INHERIT, 0);
+        ConPty.SetHandleInformation(outWrite, ConPty.HANDLE_FLAG_INHERIT, 0);
+
+        // ―― 2) 伪控制台 ――
+        var hpc = IntPtr.Zero;
+        var ok = ConPty.CreatePseudoConsole(size, inRead, outWrite, 0, out hpc) == 0;
+        // conhost 已占用对端，父端立刻关掉（避免句柄泄漏）。
+        ConPty.CloseHandle(inRead);
+        ConPty.CloseHandle(outWrite);
+        if (!ok)
+        {
+            ConPty.CloseHandle(inWrite); ConPty.CloseHandle(outRead);
+            throw CreateFail("CreatePseudoConsole");
+        }
+        _hPc = hpc;
+        Trace($"pipes in(r/w)={inRead}/{inWrite} out(r/w)={outRead}/{outWrite} hpc=0x{hpc.ToInt64():X}");
+
+        // ―― 3) 属性表：一个槽挂 PSEUDOCONSOLE ――
+        var attrSize = IntPtr.Zero;
+        ConPty.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+        var attrList = Marshal.AllocHGlobal((int)attrSize);
+        try
+        {
+            if (!ConPty.InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
+                throw CreateFail("InitializeProcThreadAttributeList");
+            if (!ConPty.UpdateProcThreadAttribute(attrList, 0, (IntPtr)ConPty.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                throw CreateFail("UpdateProcThreadAttribute");
+
+            // ―― 4) env 块（继承父 env + TERM/COLORTERM）+ 进程（bInheritHandles=false，不挂 std handle）――
+            var envPtr = BuildEnvironmentBlock();
+            try
+            {
+                var siex = new ConPty.STARTUPINFOEX();
+                siex.StartupInfo.cb = Marshal.SizeOf<ConPty.STARTUPINFOEX>();
+                // 宿主自身 stdout 常被重定向（IDE/agent shell）。显式声明「std 句柄由伪控制台接管」，
+                // 否则子进程会沿用父控制台的句柄：提示符打到父终端，输入也读不到 PTY。
+                siex.StartupInfo.dwFlags = ConPty.STARTF_USESTDHANDLES;
+                siex.StartupInfo.hStdInput = IntPtr.Zero;
+                siex.StartupInfo.hStdOutput = IntPtr.Zero;
+                siex.StartupInfo.hStdError = IntPtr.Zero;
+                siex.lpAttributeList = attrList;
+                var flags = ConPty.EXTENDED_STARTUPINFO_PRESENT | ConPty.CREATE_UNICODE_ENVIRONMENT;
+                if (!ConPty.CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags,
+                        envPtr, string.IsNullOrWhiteSpace(cwd) ? null : cwd, ref siex, out var pi))
+                    throw CreateFail("CreateProcessW");
+                _hProcess = pi.hProcess;
+                _alive = true;
+                ChildPid = pi.dwProcessId;
+                ConPty.CloseHandle(pi.hThread); // 主线程句柄立即可关
+                Trace($"spawned pid={pi.dwProcessId} hProcess=0x{pi.hProcess.ToInt64():X}");
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(envPtr);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(attrList);
+        }
+
+        // ―― 5) 父端 IO：输入写端 / 输出读端包成 FileStream（SafeFileHandle 持有并负责关闭）――
+        _input = new FileStream(new SafeFileHandle(inWrite, ownsHandle: true), FileAccess.Write, bufferSize: 4096, isAsync: false);
+        _output = new FileStream(new SafeFileHandle(outRead, ownsHandle: true), FileAccess.Read, bufferSize: 8192, isAsync: false);
+
+        ShellName = Path.GetFileNameWithoutExtension(shellPath);
+        _ = PumpOutputAsync();
+        _ = WatchExitAsync();
+        Trace("pump+watch started");
+    }
+
+    private static InvalidOperationException CreateFail(string what)
+    {
+        var err = Marshal.GetLastWin32Error();
+        return new InvalidOperationException($"{what} 失败（Win32Error {err}）");
+    }
+
+    // 诊断口：设 COAX_TERMHOST_TRACE=<文件路径> 时把管道/进程事件按行追加，用于排查「ConPTY 无输出」。
+    private static readonly string? TracePath = Environment.GetEnvironmentVariable("COAX_TERMHOST_TRACE");
+
+    private static void Trace(string message)
+    {
+        if (string.IsNullOrEmpty(TracePath)) return;
+        try
+        {
+            lock (typeof(TerminalHost))
+                File.AppendAllText(TracePath, $"{DateTime.Now:HH:mm:ss.fff} [{Environment.ProcessId}] {message}{Environment.NewLine}");
+        }
+        catch { /* 诊断失败不影响终端 */ }
+    }
+
+    /// <summary>写终端输入。进程未启动时忽略。文本按原样写入（回车由调用方带上 "\r"）。</summary>
+    public Task SendAsync(string text)
+    {
+        lock (_gate)
+        {
+            if (_input is null) return Task.CompletedTask;
+            try
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                _input.Write(bytes, 0, bytes.Length);
+                _input.Flush();
+                LastWriteError = null;
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                LastWriteError = ex.GetType().Name + ": " + ex.Message;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>调整伪控制台网格（后续输出按新尺寸回绘）。</summary>
+    public void Resize(int columns, int rows)
+    {
+        if (columns <= 0 || rows <= 0 || columns > 500 || rows > 300) return;
+        Columns = columns;
+        RowsCount = rows;
+        lock (_gate)
+        {
+            if (_hPc != IntPtr.Zero)
+            {
+                var size = new ConPty.COORD((short)columns, (short)rows);
+                ConPty.ResizePseudoConsole(_hPc, ref size);
+            }
+        }
+    }
+
+    public void Stop()
+    {
+        IntPtr h;
+        lock (_gate)
+        {
+            h = _hProcess;
+            _alive = false;
+            _input = null;
+        }
+        if (h != IntPtr.Zero)
+        {
+            try { ConPty.TerminateProcess(h, 1); } catch { /* 已退出 */ }
+        }
+    }
+
+    private static string ResolveShell()
+    {
+        foreach (var candidate in new[] { "pwsh.exe", "powershell.exe", "cmd.exe" })
+        {
+            var found = FindOnPath(candidate);
+            if (found is not null) return found;
+        }
+        return "cmd.exe";
+    }
+
+    private static string? FindOnPath(string fileName)
+    {
+        var pathExts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE").Split(';', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Directory.Exists(dir)) continue;
+            var full = Path.Combine(dir, fileName);
+            if (File.Exists(full)) return full;
+            foreach (var ext in pathExts)
+            {
+                var withExt = Path.Combine(dir, fileName + ext.ToLowerInvariant());
+                if (File.Exists(withExt)) return withExt;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>继承父 env + TERM/COLORTERM；返回双 NUL 结尾的 UTF-16 环境块指针（调用方负责 FreeHGlobal）。</summary>
+    private static IntPtr BuildEnvironmentBlock()
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry de in Environment.GetEnvironmentVariables())
+        {
+            if (de.Key is string k && de.Value is string v) env[k] = v;
+        }
+        env["TERM"] = "xterm-256color";
+        env["COLORTERM"] = "truecolor";
+
+        var sb = new StringBuilder();
+        foreach (var kv in env) sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
+        sb.Append('\0');
+        var chars = sb.ToString().ToCharArray();
+        var ptr = Marshal.AllocHGlobal(chars.Length * 2);
+        Marshal.Copy(chars, 0, ptr, chars.Length);
+        return ptr;
+    }
+
+    private async Task PumpOutputAsync()
+    {
+        var stream = _output;
+        if (stream is null) return;
+        var buf = new byte[8192];
+        var chars = new char[8192];
+        var decoder = Encoding.UTF8.GetDecoder();
+        Trace($"pump enter handle0x{stream.SafeFileHandle.DangerousGetHandle().ToInt64():X}");
+        try
+        {
+            while (true)
+            {
+                var n = await stream.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
+                Trace($"pump read n={n}");
+                if (n <= 0) break;
+                var cc = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
+                if (cc > 0) DataReceived?.Invoke(new string(chars, 0, cc));
+            }
+        }
+        catch (IOException ex) { Trace("pump IOException " + ex.Message); /* conhost 关闭 */ }
+        catch (ObjectDisposedException) { Trace("pump disposed"); /* 已释放 */ }
+        catch (Exception ex) { Trace("pump " + ex.GetType().Name + ": " + ex.Message); throw; }
+        Trace("pump exit");
+    }
+
+    private Task WatchExitAsync()
+    {
+        var h = _hProcess;
+        return Task.Run(() =>
+        {
+            if (h == IntPtr.Zero) return;
+            ConPty.WaitForSingleObject(h, 0xFFFFFFFFu);
+            var exit = 0;
+            ConPty.GetExitCodeProcess(h, out exit);
+            ConPty.CloseHandle(h);
+            lock (_gate)
+            {
+                _hProcess = IntPtr.Zero;
+                _alive = false;
+            }
+            try { _input?.Close(); _output?.Close(); } catch { }
+            if (_hPc != IntPtr.Zero)
+            {
+                ConPty.ClosePseudoConsole(_hPc);
+                _hPc = IntPtr.Zero;
+            }
+            Exited?.Invoke(exit);
+        });
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop();
+        try { _input?.Dispose(); _output?.Dispose(); } catch { }
+    }
+}
+
+/// <summary>ConPTY / 进程启动所需 kernel32 P/Invoke（仅 TerminalHost 使用）。</summary>
+internal static class ConPty
+{
+    public const int HANDLE_FLAG_INHERIT = 0x1;
+    public const int STARTF_USESTDHANDLES = 0x00000100;
+    public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+    public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    public const long PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct COORD
+    {
+        public short X;
+        public short Y;
+        public COORD(short x, short y) { X = x; Y = y; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO
+    {
+        public int cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFOEX
+    {
+        public STARTUPINFO StartupInfo;
+        public IntPtr lpAttributeList;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CreatePipe(out IntPtr hReadPipe, out IntPtr hWritePipe, ref SECURITY_ATTRIBUTES lpPipeAttributes, uint nSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetHandleInformation(IntPtr hObject, int dwMask, int dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern int CreatePseudoConsole(COORD size, IntPtr hInput, IntPtr hOutput, uint dwFlags, out IntPtr phPC);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern int ResizePseudoConsole(IntPtr hPC, ref COORD size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern int ClosePseudoConsole(IntPtr hPC);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr lpAttribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPrevValue, IntPtr lpReturnSize);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool CreateProcessW(string? lpApplicationName, string lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string? lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetExitCodeProcess(IntPtr hProcess, out int lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+}

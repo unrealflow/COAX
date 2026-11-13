@@ -10,6 +10,8 @@ public static class GrokProtocol
 
     // 客户端 → agent
     public const string Initialize = "initialize";
+    /// <summary>ACP 登录 / 鉴权（参数 <c>{methodId}</c>）；登出在 ACP 协议里没有对应方法。</summary>
+    public const string Authenticate = "authenticate";
     public const string SessionNew = "session/new";
     public const string SessionLoad = "session/load";
     public const string SessionList = "session/list";
@@ -17,6 +19,7 @@ public static class GrokProtocol
     public const string SessionCancel = "session/cancel";
     public const string SessionClose = "session/close";
     public const string SessionSetModel = "session/set_model";
+    public const string SessionSetMode = "session/set_mode";
     public const string SessionSetConfigOption = "session/set_config_option";
 
     /// <summary>线上名带下划线前缀（客户端方法名 <c>x.ai/billing</c>）。</summary>
@@ -66,6 +69,8 @@ public static class GrokProtocol
         public const string AvailableCommandsUpdate = "available_commands_update";
         public const string UsageUpdate = "usage_update";
         public const string CurrentModeUpdate = "current_mode_update";
+        /// <summary>会话配置项（reasoning_effort 等）更新后的完整列表。</summary>
+        public const string ConfigOptionUpdate = "config_option_update";
         /// <summary>实测出现：会话元信息刷新（模型、上下文、标题等）。</summary>
         public const string SessionInfoUpdate = "session_info_update";
     }

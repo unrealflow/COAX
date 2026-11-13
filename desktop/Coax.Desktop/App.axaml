@@ -3,8 +3,48 @@
              xmlns:vm="using:Coax.Desktop.ViewModels"
              xmlns:svc="using:Coax.Desktop.Services"
              xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:conv="using:Coax.Desktop.Converters"
+             xmlns:sys="using:System"
              x:Class="Coax.Desktop.App"
              RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <!-- 字体默认值：MainWindowViewModel.ApplyFonts 会在启动时按 agents.json 的 ui 段覆盖。 -->
+      <FontFamily x:Key="CoaxFontUi">Inter,Segoe UI,system-ui,sans-serif</FontFamily>
+      <sys:Double x:Key="CoaxFsChatLine">20.8</sys:Double>
+      <sys:Double x:Key="CoaxFsChat">13</sys:Double>
+      <sys:Double x:Key="CoaxFsInput">13</sys:Double>
+      <sys:Double x:Key="CoaxFsChrome">12</sys:Double>
+      <sys:Double x:Key="CoaxFsMono">12</sys:Double>
+      <ResourceDictionary.MergedDictionaries>
+        <!-- lucide 图标几何（生成物，与 ChatACP 图标同源）。 -->
+        <ResourceInclude Source="avares://Coax.Desktop/Themes/CoaxIcons.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+
+      <!-- nx `.icon-btn` 的 28px 图标钮与脊柱珠共用这套绘制参数：
+           24 视框 + stroke 1.9 + 圆头圆角，尺寸由 Viewbox 缩放。 -->
+      <ControlTheme x:Key="{x:Type ctl:CoaxIcon}" TargetType="ctl:CoaxIcon">
+        <Setter Property="Width" Value="14" />
+        <Setter Property="Height" Value="14" />
+        <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Viewbox Stretch="Uniform" StretchDirection="Both">
+              <Path Width="24" Height="24" Stretch="None"
+                    Data="{TemplateBinding Data}"
+                    Fill="{TemplateBinding Fill}"
+                    Stroke="{TemplateBinding Foreground}"
+                    StrokeThickness="{TemplateBinding StrokeThickness}"
+                    StrokeLineCap="Round" StrokeJoin="Round" />
+            </Viewbox>
+          </ControlTemplate>
+        </Setter>
+      </ControlTheme>
+    </ResourceDictionary>
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme />
     <StyleInclude Source="avares://Coax.Desktop/Themes/CoaxControls.axaml" />
@@ -22,87 +62,104 @@
                        VerticalAlignment="Center" />
               <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
             </StackPanel>
-            <TextBlock Classes="body" Text="{Binding Text}" />
+            <!-- nx 的用户行正文同样走 markdown 渲染器（`l.jsx(vh,{text:a})`），
+                 行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版。 -->
+            <ctl:MarkdownBlock Text="{Binding Text}" />
           </StackPanel>
           <!-- nx `.msg-copy{position:absolute;top:3px;right:6px}` 相对边框盒；
-               内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。 -->
-          <Button Classes="msgCopy" Classes.copied="{Binding Copied}" Content="&#xE8C8;"
-                  HorizontalAlignment="Right" VerticalAlignment="Top"
-                  Margin="0,-7,-9,0" ToolTip.Tip="复制"
-                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
-                  CommandParameter="{Binding}" />
+               内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。
+               C5：用户行动作条 = 编辑（载入输入框）/ 重放 / 复制。 -->
+          <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
+                      Orientation="Horizontal" Spacing="2" Margin="0,-7,-9,0">
+            <Button Classes="msgCopy" ToolTip.Tip="编辑并重发（载入输入框）"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).EditMessageCommand}"
+                    CommandParameter="{Binding}">
+              <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2" Data="{StaticResource IconFilePen}" />
+            </Button>
+            <Button Classes="msgCopy" ToolTip.Tip="原样重发这条消息"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ReplayMessageCommand}"
+                    CommandParameter="{Binding}">
+              <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2" Data="{StaticResource IconRotateCcw}" />
+            </Button>
+            <Button Classes="msgCopy" Classes.copied="{Binding Copied}" ToolTip.Tip="复制"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
+                    CommandParameter="{Binding}">
+              <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
+                            Data="{Binding Copied, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconCheck|IconCopy}" />
+            </Button>
+          </StackPanel>
         </Grid>
       </Border>
     </DataTemplate>
 
     <!-- Grok -->
     <DataTemplate x:DataType="vm:AssistantRow">
+      <!-- nx 的 assistant 行不渲染 `.label`（只有 user 行有 `You`），卡片本身就是身份。 -->
       <Border Classes="bubble agent">
         <Grid>
-          <StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
-              <Ellipse Width="6" Height="6" Fill="{DynamicResource CoaxLink}"
-                       VerticalAlignment="Center" />
-              <TextBlock Classes="bubbleLabel" Text="GROK" Margin="0" />
-            </StackPanel>
-            <ctl:MarkdownBlock Text="{Binding Text}" />
-          </StackPanel>
-          <Button Classes="msgCopy" Classes.copied="{Binding Copied}" Content="&#xE8C8;"
+          <ctl:MarkdownBlock Text="{Binding Text}" />
+
+          <Button Classes="msgCopy" Classes.copied="{Binding Copied}"
                   HorizontalAlignment="Right" VerticalAlignment="Top"
                   Margin="0,-7,-9,0" ToolTip.Tip="复制"
                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
-                  CommandParameter="{Binding}" />
+                  CommandParameter="{Binding}">
+            <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
+                          Data="{Binding Copied, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconCheck|IconCopy}" />
+          </Button>
         </Grid>
       </Border>
     </DataTemplate>
 
     <!-- 思考（spine 行 + 可折叠正文） -->
     <DataTemplate x:DataType="vm:ThoughtRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
-          <Border Classes="bead" Classes.read="{Binding IsRunning}">
-            <TextBlock Text="&#xE82F;" />
+          <Border Classes="bead think" Classes.thinkRun="{Binding IsRunning}">
+            <ctl:CoaxIcon Data="{StaticResource IconBrain}" />
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="thoughtToggle" Command="{Binding ToggleCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="7">
-              <TextBlock Classes="thoughtHead" Text="›" />
-              <TextBlock Classes="thoughtHead" Text="{Binding HeadText}" />
-              <TextBlock Classes="thoughtPreview" Text="{Binding Preview}" MaxWidth="620" />
-            </StackPanel>
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7">
+              <TextBlock Grid.Column="0" Classes="thoughtHead" Text="{Binding HeadText}" />
+              <TextBlock Grid.Column="1" Classes="thoughtPreview" Text="{Binding Preview}" />
+              <ctl:CoaxIcon Grid.Column="2" Classes="chev"
+                            Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+            </Grid>
           </Button>
           <Border Classes="thoughtBody" IsVisible="{Binding IsExpanded}">
             <TextBlock Classes="thoughtText" Text="{Binding Text}" />
           </Border>
         </StackPanel>
-        <TextBlock Grid.Column="2" Classes="statusLane" Text="{Binding HeadText}" />
+        <!-- nx 的思考行右栏是空的 `.spine-status`（没有状态图标）：进行中的提示由珠子的
+             is-run 配色和标题的「思考中」承担。 -->
+        <Border Grid.Column="2" Classes="statusLane" />
       </Grid>
     </DataTemplate>
 
-    <!-- 工具行：扁平 spine 行（珠 + mono 摘要 + 右侧状态），与 nx 一致 -->
+    <!-- 工具行：扁平 spine 行（珠 + mono 摘要 + 右侧状态），与 nx 一致。
+         右栏（nx `.spine-status` 40px）是 nx 的 ToolStatus：完成绿圆勾、失败红圆叉、运行旋转 loader、
+         取消弱化圆减号；折叠箭头在摘要按钮内部、紧贴标签右侧（nx 不旋转它）。 -->
     <!-- 工具批（nx：折叠成一行摘要，展开后按批内紧凑行逐条列出） -->
     <DataTemplate x:DataType="vm:ToolBatchRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
-          <Border Classes="bead"
-                  Classes.read="{Binding BeadRead}"
-                  Classes.search="{Binding BeadSearch}"
-                  Classes.write="{Binding BeadWrite}"
-                  Classes.execute="{Binding BeadExecute}">
-            <TextBlock Text="{Binding Glyph}" />
+          <Border Classes="bead">
+            <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <TextBlock Classes="toolLabel" Text="{Binding Label}" />
-              <TextBlock Classes="batchChevron" Text="{Binding Chevron}" />
-            </StackPanel>
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
+              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Label}"
+                         MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=18}" />
+              <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}" />
+            </Grid>
           </Button>
-          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Items}"
+          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Items}" Margin="0,2,-49,3"
                         IsVisible="{Binding IsOpen}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:ToolRow">
@@ -111,12 +168,18 @@
                           Classes.read="{Binding BeadRead}"
                           Classes.search="{Binding BeadSearch}"
                           Classes.write="{Binding BeadWrite}"
-                          Classes.execute="{Binding BeadExecute}">
-                    <TextBlock Text="{Binding Glyph}" />
+                          Classes.execute="{Binding BeadExecute}"
+                          Classes.running="{Binding IsRunning}">
+                    <ctl:CoaxIcon Data="{Binding KindTag, Converter={x:Static conv:ToolKindIconConverter.Instance}}" />
                   </Border>
                   <StackPanel Grid.Column="1">
                     <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-                      <TextBlock Classes="toolLabel batchLabel" Text="{Binding Title}" />
+                      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
+                        <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}"
+                                   MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=18}" />
+                        <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
+                                      IsVisible="{Binding ShowsChevron}" />
+                      </Grid>
                     </Button>
                     <Border Classes="toolDetail batchDetail" IsVisible="{Binding IsExpanded}">
                       <ItemsControl ItemsSource="{Binding Sections}">
@@ -131,39 +194,59 @@
                       </ItemsControl>
                     </Border>
                   </StackPanel>
-                  <TextBlock Grid.Column="2" Classes="statusLane"
-                             Classes.ok="{Binding IsCompleted}"
-                             Classes.err="{Binding IsFailed}"
-                             Classes.run="{Binding IsRunning}"
-                             Text="{Binding StatusGlyph}" />
+                  <Border Grid.Column="2" Classes="statusLane">
+                    <Panel>
+                      <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
+                                    IsVisible="{Binding IsCompleted}" />
+                      <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
+                                    IsVisible="{Binding IsFailed}" />
+                      <ctl:CoaxIcon Classes="status" Data="{StaticResource IconCircleMinus}"
+                                    IsVisible="{Binding IsCancelled}" />
+                      <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
+                                    Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+                      <TextBlock Classes="statusRaw" Text="{Binding Status}"
+                                    IsVisible="{Binding IsUnknownStatus}" />
+                    </Panel>
+                  </Border>
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </StackPanel>
-        <TextBlock Grid.Column="2" Classes="statusLane"
-                   Classes.ok="{Binding IsCompleted}"
-                   Classes.err="{Binding IsFailed}"
-                   Classes.run="{Binding IsRunning}"
-                   Text="{Binding StatusGlyph}" />
+        <Border Grid.Column="2" Classes="statusLane">
+          <Panel>
+            <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
+                          IsVisible="{Binding IsCompleted}" />
+            <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
+                          IsVisible="{Binding IsFailed}" />
+            <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
+                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+          </Panel>
+        </Border>
       </Grid>
     </DataTemplate>
 
     <DataTemplate x:DataType="vm:ToolRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="9" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead"
                   Classes.read="{Binding BeadRead}"
                   Classes.search="{Binding BeadSearch}"
                   Classes.write="{Binding BeadWrite}"
-                  Classes.execute="{Binding BeadExecute}">
-            <TextBlock Text="{Binding Glyph}" />
+                  Classes.execute="{Binding BeadExecute}"
+                  Classes.running="{Binding IsRunning}">
+            <ctl:CoaxIcon Data="{Binding KindTag, Converter={x:Static conv:ToolKindIconConverter.Instance}}" />
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="toolSummary" Command="{Binding ToggleCommand}">
-            <TextBlock Classes="toolLabel" Text="{Binding Title}" />
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
+              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}"
+                         MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=24}" />
+              <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
+                            IsVisible="{Binding ShowsChevron}" />
+            </Grid>
           </Button>
           <Border Classes="toolDetail" IsVisible="{Binding IsExpanded}">
             <ItemsControl ItemsSource="{Binding Sections}">
@@ -178,11 +261,20 @@
             </ItemsControl>
           </Border>
         </StackPanel>
-        <TextBlock Grid.Column="2" Classes="statusLane"
-                   Classes.ok="{Binding IsCompleted}"
-                   Classes.err="{Binding IsFailed}"
-                   Classes.run="{Binding IsRunning}"
-                   Text="{Binding StatusGlyph}" />
+        <Border Grid.Column="2" Classes="statusLane">
+          <Panel>
+            <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
+                          IsVisible="{Binding IsCompleted}" />
+            <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
+                          IsVisible="{Binding IsFailed}" />
+            <ctl:CoaxIcon Classes="status" Data="{StaticResource IconCircleMinus}"
+                          IsVisible="{Binding IsCancelled}" />
+            <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
+                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+            <TextBlock Classes="statusRaw" Text="{Binding Status}"
+                          IsVisible="{Binding IsUnknownStatus}" />
+          </Panel>
+        </Border>
       </Grid>
     </DataTemplate>
 
@@ -193,9 +285,14 @@
           <Border Grid.Column="0" Classes="planRail" />
           <StackPanel Grid.Column="1" Margin="12,8,12,10">
             <Grid ColumnDefinitions="Auto,*,Auto">
-              <TextBlock Grid.Column="0" Classes="planTitle" Text="◈ 计划" />
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+                <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
+                              Foreground="{DynamicResource CoaxPurple80}"
+                              Data="{StaticResource IconListChecks}" />
+                <TextBlock Classes="planTitle" Text="计划" />
+              </StackPanel>
               <Border Grid.Column="2" Classes="planCount">
-                <TextBlock Classes="fieldDesc" Text="{Binding CountText}" />
+                <TextBlock Classes="planCountText" Text="{Binding CountText}" />
               </Border>
             </Grid>
             <ItemsControl ItemsSource="{Binding Entries}" Margin="0,7,0,0">
@@ -205,7 +302,10 @@
                     <Border Grid.Column="0" Classes="planBox"
                             Classes.doing="{Binding IsActive}"
                             Classes.done="{Binding IsDone}">
-                      <TextBlock Text="{Binding Check}" />
+                      <Panel>
+                        <ctl:CoaxIcon Data="{StaticResource IconCheck}" IsVisible="{Binding IsDone}" />
+                        <Border Classes="planDot" IsVisible="{Binding IsActive}" />
+                      </Panel>
                     </Border>
                     <TextBlock Grid.Column="1" Classes="body planText" Classes.done="{Binding IsDone}"
                                Margin="8,0,0,0" Text="{Binding Content}" />
@@ -213,6 +313,17 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <!-- C2 plan 审批条（cindy PlanReviewBubble 语义）：批准/反馈/取消；处置后收起为徽标。 -->
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,8,0,0"
+                        IsVisible="{Binding ReviewVisible}">
+              <Button Classes="miniBtn" Content="批准" Command="{Binding ApprovePlanCommand}"
+                      ToolTip.Tip="批准该计划并回发执行指令（busy 时自动排队）" />
+              <Button Classes="miniBtn" Content="反馈" Command="{Binding StartFeedbackCommand}"
+                      ToolTip.Tip="写反馈后发送，agent 留在计划模式继续改方案" />
+              <Button Classes="miniBtn undo" Content="取消" Command="{Binding CancelPlanReviewCommand}" />
+            </StackPanel>
+            <TextBlock Classes="planReviewBadge" Text="{Binding ReviewStateText}"
+                       IsVisible="{Binding ReviewSettled}" />
           </StackPanel>
         </Grid>
       </Border>

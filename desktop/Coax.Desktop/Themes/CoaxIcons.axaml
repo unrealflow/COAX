@@ -1,0 +1,101 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- 生成自 lucide-static v0.544.0（ISC 许可）——ChatACP 的图标同源。
+       坐标保持 lucide 的 24×24 视框；绘制参数（stroke 1.9、圆头圆角、24 视框）
+       由 ctl:CoaxIcon 的 ControlTheme 给出，配合 Viewbox 缩放到目标尺寸，
+       所以不同图标的光学粗细一致。改动请改生成脚本，不要手改本文件。 -->
+
+  <StreamGeometry x:Key="IconActivity">M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25.25 0 0 1 -.48 0L9.24 2.18a.25.25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2</StreamGeometry>
+  <StreamGeometry x:Key="IconArrowDown">M12 5v14 M19 12 l -7 7 -7 -7</StreamGeometry>
+  <StreamGeometry x:Key="IconArrowLeft">M12 19 l -7 -7 7 -7 M19 12H5</StreamGeometry>
+  <StreamGeometry x:Key="IconArrowUp">M5 12 l 7 -7 7 7 M12 19V5</StreamGeometry>
+  <StreamGeometry x:Key="IconBookOpen">M12 7v14 M3 18a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1h5a4 4 0 0 1 4 4 4 4 0 0 1 4 -4h5a1 1 0 0 1 1 1v13a1 1 0 0 1 -1 1h-6a3 3 0 0 0 -3 3 3 3 0 0 0 -3 -3z</StreamGeometry>
+  <StreamGeometry x:Key="IconBot">M12 8V4H8 M 6,8 H 18 A 2,2 0 0 1 20,10 V 18 A 2,2 0 0 1 18,20 H 6 A 2,2 0 0 1 4,18 V 10 A 2,2 0 0 1 6,8 Z M2 14h2 M20 14h2 M15 13v2 M9 13v2</StreamGeometry>
+  <StreamGeometry x:Key="IconBrain">M12 18V5 M15 13a4.17 4.17 0 0 1 -3 -4 4.17 4.17 0 0 1 -3 4 M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0 -5.598 1.5 M17.997 5.125a4 4 0 0 1 2.526 5.77 M18 18a4 4 0 0 0 2 -7.464 M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1 -7.967 -.517 M6 18a4 4 0 0 1 -2 -7.464 M6.003 5.125a4 4 0 0 0 -2.526 5.77</StreamGeometry>
+  <StreamGeometry x:Key="IconCheck">M20 6 9 17l-5 -5</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronDown">M6 9 l 6 6 6 -6</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronRight">M9 18 l 6 -6 -6 -6</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronUp">M18 15 l -6 -6 -6 6</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronsRight">M6 17 l 5 -5 -5 -5 M13 17 l 5 -5 -5 -5</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronsLeft">M18 17 l -5 -5 5 -5 M11 17 l -5 -5 5 -5</StreamGeometry>
+  <StreamGeometry x:Key="IconCircleCheck">M 2,12 A 10,10 0 1 0 22,12 A 10,10 0 1 0 2,12 Z M9 12 l 2 2 4 -4</StreamGeometry>
+  <StreamGeometry x:Key="IconCircleX">M 2,12 A 10,10 0 1 0 22,12 A 10,10 0 1 0 2,12 Z M15 9 l -6 6 M9 9 l 6 6</StreamGeometry>
+  <StreamGeometry x:Key="IconCircle">M 2,12 A 10,10 0 1 0 22,12 A 10,10 0 1 0 2,12 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconCode">M16 18 l 6 -6 -6 -6 M8 6 l -6 6 6 6</StreamGeometry>
+  <StreamGeometry x:Key="IconCommand">M15 6v12a3 3 0 1 0 3 -3H6a3 3 0 1 0 3 3V6a3 3 0 1 0 -3 3h12a3 3 0 1 0 -3 -3</StreamGeometry>
+  <StreamGeometry x:Key="IconCopy">M 10,8 H 20 A 2,2 0 0 1 22,10 V 20 A 2,2 0 0 1 20,22 H 10 A 2,2 0 0 1 8,20 V 10 A 2,2 0 0 1 10,8 Z M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1.9 -2 2 -2h10c1.1 0 2 .9 2 2</StreamGeometry>
+  <StreamGeometry x:Key="IconCornerDownLeft">M20 4v7a4 4 0 0 1 -4 4H4 M9 10 l -5 5 5 5</StreamGeometry>
+  <!-- lucide `diff`（`M12 3v14 M5 10h14 M5 21h14`）在 12px 时竖直杆与下方横线连成一片，读起来像「士」。
+       这里把加号与减号错到对角（左上 + / 右下 −），小尺寸下形状可辨。 -->
+  <StreamGeometry x:Key="IconDiff">M8 3v8 M4 7h8 M13 17h8</StreamGeometry>
+  <StreamGeometry x:Key="IconDot">M 11.1,12.1 A 1,1 0 1 0 13.1,12.1 A 1,1 0 1 0 11.1,12.1 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconDownload">M12 15V3 M21 15v4a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2v-4 M7 10 l 5 5 5 -5</StreamGeometry>
+  <StreamGeometry x:Key="IconEllipsis">M 11,12 A 1,1 0 1 0 13,12 A 1,1 0 1 0 11,12 Z M 18,12 A 1,1 0 1 0 20,12 A 1,1 0 1 0 18,12 Z M 4,12 A 1,1 0 1 0 6,12 A 1,1 0 1 0 4,12 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconEraser">M21 21H8a2 2 0 0 1 -1.42 -.587l-3.994 -3.999a2 2 0 0 1 0 -2.828l10 -10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21 M5.082 11.09 l 8.828 8.828</StreamGeometry>
+  <StreamGeometry x:Key="IconExternalLink">M15 3h6v6 M10 14 21 3 M18 13v6a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V8a2 2 0 0 1 2 -2h6</StreamGeometry>
+  <StreamGeometry x:Key="IconEye">M2.062 12.348a1 1 0 0 1 0 -.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1 -19.876 0 M 9,12 A 3,3 0 1 0 15,12 A 3,3 0 1 0 9,12 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconFileCode">M10 12.5 8 15l2 2.5 M14 12.5 l 2 2.5 -2 2.5 M14 2v4a2 2 0 0 0 2 2h4 M15 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V7z</StreamGeometry>
+  <StreamGeometry x:Key="IconFileImage">M15 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V7Z M14 2v4a2 2 0 0 0 2 2h4 M 8,12 A 2,2 0 1 0 12,12 A 2,2 0 1 0 8,12 Z M20 17 l -1.296 -1.296a2.41 2.41 0 0 0 -3.408 0L9 22</StreamGeometry>
+  <StreamGeometry x:Key="IconFilePen">M12.5 22H18a2 2 0 0 0 2 -2V7l-5 -5H6a2 2 0 0 0 -2 2v9.5 M14 2v4a2 2 0 0 0 2 2h4 M13.378 15.626a1 1 0 1 0 -3.004 -3.004l-5.01 5.012a2 2 0 0 0 -.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87 -.837a2 2 0 0 0 .854 -.506z</StreamGeometry>
+  <StreamGeometry x:Key="IconFilePlus">M15 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V7Z M14 2v4a2 2 0 0 0 2 2h4 M9 15h6 M12 18v-6</StreamGeometry>
+  <StreamGeometry x:Key="IconFileText">M15 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V7Z M14 2v4a2 2 0 0 0 2 2h4 M10 9H8 M16 13H8 M16 17H8</StreamGeometry>
+  <StreamGeometry x:Key="IconFile">M15 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V7Z M14 2v4a2 2 0 0 0 2 2h4</StreamGeometry>
+  <StreamGeometry x:Key="IconFiles">M15 2a2 2 0 0 1 1.414.586l4 4A2 2 0 0 1 21 8v7a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2z M15 2v4a2 2 0 0 0 2 2h4 M5 7a2 2 0 0 0 -2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732 -1</StreamGeometry>
+  <StreamGeometry x:Key="IconFolderOpen">M6 14 l 1.5 -2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1 -1.95 1.5H4a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2</StreamGeometry>
+  <StreamGeometry x:Key="IconFolderTree">M20 10a1 1 0 0 0 1 -1V6a1 1 0 0 0 -1 -1h-2.5a1 1 0 0 1 -.8 -.4l-.9 -1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0 -1 1v5a1 1 0 0 0 1 1Z M20 21a1 1 0 0 0 1 -1v-3a1 1 0 0 0 -1 -1h-2.9a1 1 0 0 1 -.88 -.55l-.42 -.85a1 1 0 0 0 -.92 -.6H13a1 1 0 0 0 -1 1v5a1 1 0 0 0 1 1Z M3 5a2 2 0 0 0 2 2h3 M3 3v13a2 2 0 0 0 2 2h3</StreamGeometry>
+  <StreamGeometry x:Key="IconFolder">M20 20a2 2 0 0 0 2 -2V8a2 2 0 0 0 -2 -2h-7.9a2 2 0 0 1 -1.69 -.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0 -2 2v13a2 2 0 0 0 2 2Z</StreamGeometry>
+  <StreamGeometry x:Key="IconGitBranch">M 6 3 L 6 15 M 15,6 A 3,3 0 1 0 21,6 A 3,3 0 1 0 15,6 Z M 3,18 A 3,3 0 1 0 9,18 A 3,3 0 1 0 3,18 Z M18 9a9 9 0 0 1 -9 9</StreamGeometry>
+  <StreamGeometry x:Key="IconGlobe">M 2,12 A 10,10 0 1 0 22,12 A 10,10 0 1 0 2,12 Z M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0 -20 M2 12h20</StreamGeometry>
+  <StreamGeometry x:Key="IconHash">M 4 9 L 20 9 M 4 15 L 20 15 M 10 3 L 8 21 M 16 3 L 14 21</StreamGeometry>
+  <StreamGeometry x:Key="IconHistory">M3 12a9 9 0 1 0 9 -9 9.75 9.75 0 0 0 -6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2</StreamGeometry>
+  <StreamGeometry x:Key="IconImage">M 5,3 H 19 A 2,2 0 0 1 21,5 V 19 A 2,2 0 0 1 19,21 H 5 A 2,2 0 0 1 3,19 V 5 A 2,2 0 0 1 5,3 Z M 7,9 A 2,2 0 1 0 11,9 A 2,2 0 1 0 7,9 Z M21 15 l -3.086 -3.086a2 2 0 0 0 -2.828 0L6 21</StreamGeometry>
+  <StreamGeometry x:Key="IconLayers">M12.83 2.18a2 2 0 0 0 -1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58 -3.9a1 1 0 0 0 0 -1.83z M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58 -3.9A1 1 0 0 0 22 12 M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58 -3.9A1 1 0 0 0 22 17</StreamGeometry>
+  <StreamGeometry x:Key="IconListChecks">M13 5h8 M13 12h8 M13 19h8 M3 17 l 2 2 4 -4 M3 7 l 2 2 4 -4</StreamGeometry>
+  <StreamGeometry x:Key="IconLoaderCircle">M21 12a9 9 0 1 1 -6.219 -8.56</StreamGeometry>
+  <StreamGeometry x:Key="IconMaximize2">M15 3h6v6 M21 3 l -7 7 M3 21 l 7 -7 M9 21H3v-6</StreamGeometry>
+  <StreamGeometry x:Key="IconMessageSquarePlus">M22 17 a2 2 0 0 1 -2 2 H6.828 a2 2 0 0 0 -1.414 .586 l-2.202 2.202 A.71 .71 0 0 1 2 21.286 V5 a2 2 0 0 1 2 -2 h16 a2 2 0 0 1 2 2 z M12 8 v6 M9 11 h6</StreamGeometry>
+  <StreamGeometry x:Key="IconMinimize2">M14 10 l 7 -7 M20 10h-6V4 M3 21 l 7 -7 M4 14h6v6</StreamGeometry>
+  <StreamGeometry x:Key="IconMoon">M20.985 12.486a9 9 0 1 1 -9.473 -9.472c.405 -.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344 -.215.825 -.004.803.401</StreamGeometry>
+  <StreamGeometry x:Key="IconMoreHorizontal">M 11,12 A 1,1 0 1 0 13,12 A 1,1 0 1 0 11,12 Z M 18,12 A 1,1 0 1 0 20,12 A 1,1 0 1 0 18,12 Z M 4,12 A 1,1 0 1 0 6,12 A 1,1 0 1 0 4,12 Z</StreamGeometry>
+  <!-- Lucide `more-vertical`（worker 头菜单触发，nx `MoreVertical size=15 strokeWidth=1.9`）。 -->
+  <StreamGeometry x:Key="IconMoreVertical">M 11,5 A 1,1 0 1 0 13,5 A 1,1 0 1 0 11,5 Z M 11,12 A 1,1 0 1 0 13,12 A 1,1 0 1 0 11,12 Z M 11,19 A 1,1 0 1 0 13,19 A 1,1 0 1 0 11,19 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconPalette">M12 22a1 1 0 0 1 0 -20 10 9 0 0 1 10 9 5 5 0 0 1 -5 5h-2.25a1.75 1.75 0 0 0 -1.4 2.8l.3.4a1.75 1.75 0 0 1 -1.4 2.8z M 13,6.5 A 0.5,0.5 0 1 0 14,6.5 A 0.5,0.5 0 1 0 13,6.5 Z M 17,10.5 A 0.5,0.5 0 1 0 18,10.5 A 0.5,0.5 0 1 0 17,10.5 Z M 6,12.5 A 0.5,0.5 0 1 0 7,12.5 A 0.5,0.5 0 1 0 6,12.5 Z M 8,7.5 A 0.5,0.5 0 1 0 9,7.5 A 0.5,0.5 0 1 0 8,7.5 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconPanelBottom">M 5,3 H 19 A 2,2 0 0 1 21,5 V 19 A 2,2 0 0 1 19,21 H 5 A 2,2 0 0 1 3,19 V 5 A 2,2 0 0 1 5,3 Z M3 15h18</StreamGeometry>
+  <StreamGeometry x:Key="IconPanelRight">M 5,3 H 19 A 2,2 0 0 1 21,5 V 19 A 2,2 0 0 1 19,21 H 5 A 2,2 0 0 1 3,19 V 5 A 2,2 0 0 1 5,3 Z M15 3v18</StreamGeometry>
+  <StreamGeometry x:Key="IconPanelTopOpen">M 5,3 H 19 A 2,2 0 0 1 21,5 V 19 A 2,2 0 0 1 19,21 H 5 A 2,2 0 0 1 3,19 V 5 A 2,2 0 0 1 5,3 Z M3 9h18 M15 14 L12 17 L9 14</StreamGeometry>
+  <StreamGeometry x:Key="IconPaperclip">M21.44 11.05 l -9.19 9.19 a6 6 0 0 1 -8.49 -8.49 l 8.57 -8.57 A4 4 0 1 1 18 8.84 l -8.59 8.57 a2 2 0 0 1 -2.83 -2.83 l 8.49 -8.48</StreamGeometry>
+  <StreamGeometry x:Key="IconPlay">M5 5a2 2 0 0 1 3.008 -1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z</StreamGeometry>
+  <StreamGeometry x:Key="IconPlug">M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z</StreamGeometry>
+  <StreamGeometry x:Key="IconPlus">M5 12h14 M12 5v14</StreamGeometry>
+  <StreamGeometry x:Key="IconRadioTower">M4.9 16.1C1 12.2 1 5.8 4.9 1.9 M7.8 4.7a6.14 6.14 0 0 0 -.8 7.5 M 10,9 A 2,2 0 1 0 14,9 A 2,2 0 1 0 10,9 Z M16.2 4.8c2 2 2.26 5.11.8 7.47 M19.1 1.9a9.96 9.96 0 0 1 0 14.1 M9.5 18h5 M8 22 l 4 -11 4 11</StreamGeometry>
+  <StreamGeometry x:Key="IconRefreshCw">M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16 M8 16H3v5</StreamGeometry>
+  <StreamGeometry x:Key="IconRotateCcw">M3 12a9 9 0 1 0 9 -9 9.75 9.75 0 0 0 -6.74 2.74L3 8 M3 3v5h5</StreamGeometry>
+  <StreamGeometry x:Key="IconScrollText">M15 12h-5 M15 8h-5 M19 17V5a2 2 0 0 0 -2 -2H4 M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3</StreamGeometry>
+  <StreamGeometry x:Key="IconSearch">M21 21 l -4.34 -4.34 M 3,11 A 8,8 0 1 0 19,11 A 8,8 0 1 0 3,11 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconSettings">M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1 -2.33 4.033 2.34 2.34 0 0 0 -3.319 1.915 2.34 2.34 0 0 1 -4.659 0 2.34 2.34 0 0 0 -3.32 -1.915 2.34 2.34 0 0 1 -2.33 -4.033 2.34 2.34 0 0 0 0 -3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319 -1.915 M 9,12 A 3,3 0 1 0 15,12 A 3,3 0 1 0 9,12 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconShieldCheck">M20 13c0 5 -3.5 7.5 -7.66 8.95a1 1 0 0 1 -.67 -.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1 -1c2 0 4.5 -1.2 6.24 -2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z M9 12 l 2 2 4 -4</StreamGeometry>
+  <StreamGeometry x:Key="IconSlidersHorizontal">M10 5H3 M12 19H3 M14 3v4 M16 17v4 M21 12h-9 M21 19h-5 M21 5h-7 M8 10v4 M8 12H3</StreamGeometry>
+  <StreamGeometry x:Key="IconSparkles">M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0 -1.594 1.594l-1.051 5.558a1 1 0 0 1 -1.966 0l-1.051 -5.558a2 2 0 0 0 -1.594 -1.594l-5.558 -1.051a1 1 0 0 1 0 -1.966l5.558 -1.051a2 2 0 0 0 1.594 -1.594z M20 2v4 M22 4h-4 M 2,20 A 2,2 0 1 0 6,20 A 2,2 0 1 0 2,20 Z</StreamGeometry>
+  <StreamGeometry x:Key="IconSquare">M 5,3 H 19 A 2,2 0 0 1 21,5 V 19 A 2,2 0 0 1 19,21 H 5 A 2,2 0 0 1 3,19 V 5 A 2,2 0 0 1 5,3 Z</StreamGeometry>
+<StreamGeometry x:Key="IconMinus">M5 12h14</StreamGeometry>
+  <StreamGeometry x:Key="IconSun">M 8,12 A 4,4 0 1 0 16,12 A 4,4 0 1 0 8,12 Z M12 2v2 M12 20v2 M4.93 4.93 l 1.41 1.41 M17.66 17.66 l 1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66 l -1.41 1.41 M19.07 4.93 l -1.41 1.41</StreamGeometry>
+  <StreamGeometry x:Key="IconTerminal">M12 19h8 M4 17 l 6 -6 -6 -6</StreamGeometry>
+  <StreamGeometry x:Key="IconTrash2">M10 11v6 M14 11v6 M19 6v14a2 2 0 0 1 -2 2H7a2 2 0 0 1 -2 -2V6 M3 6h18 M8 6V4a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v2</StreamGeometry>
+  <StreamGeometry x:Key="IconWrench">M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106 -3.105c.32 -.322.863 -.22.983.218a6 6 0 0 1 -8.259 7.057l-7.91 7.91a1 1 0 0 1 -2.999 -3l7.91 -7.91a6 6 0 0 1 7.057 -8.259c.438.12.54.662.219.984z</StreamGeometry>
+  <StreamGeometry x:Key="IconX">M18 6 6 18 M6 6 l 12 12</StreamGeometry>
+  <StreamGeometry x:Key="IconZap">M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z</StreamGeometry>
+
+  <!-- 品牌形（ChatACP AcpMark.tsx 的路径原文，fill 而非描边；用 currentColor /
+       三停渐变 #a5f3fc → #c4b5fd → #f5d0fe 上色）。 -->
+  <StreamGeometry x:Key="IconAcpMark">M7.219 3.703 L7.781 4.594 L7.828 9.328 L8.016 9.656 L8.297 9.703 L9.328 10.594 L9.328 12.938 L8.484 13.828 L7.781 14.203 L7.781 23.250 L7.969 22.641 L8.719 22.031 L8.531 21.891 L8.766 21.609 L8.578 21.562 L9.047 21.469 L9.281 21.234 L9.328 21.000 L9.141 21.234 L9.094 21.000 L9.469 20.531 L9.141 20.391 L8.906 19.266 L9.047 19.406 L9.188 19.266 L9.047 18.891 L9.281 18.375 L9.609 19.172 L9.422 19.453 L9.844 19.641 L10.078 20.109 L10.125 14.156 L12.234 11.062 L12.234 10.547 L13.078 9.562 L9.469 12.938 L9.469 10.500 L11.109 11.203 L10.172 10.406 L10.172 6.000 L7.828 4.031 Z M16.781 0.750 L16.688 0.750 L13.312 3.656 L13.312 3.797 L14.203 3.047 L14.391 3.094 L14.297 8.766 L13.406 9.984 L12.047 11.578 L11.906 11.906 L12.469 11.344 L12.891 11.109 L16.781 7.734 Z M12.375 11.672 L12.844 12.141 L14.297 13.266 L14.203 13.312 L14.344 13.406 L14.391 20.484 L14.672 20.531 L14.906 20.672 L14.953 20.578 L14.766 20.297 L14.906 20.016 L15.188 19.922 L15.188 19.453 L15.281 19.453 L15.234 18.984 L15.141 18.891 L15.281 18.797 L15.703 19.875 L15.984 20.156 L16.172 20.156 L16.219 19.969 L16.406 20.156 L16.359 20.344 L16.219 20.297 L16.172 20.484 L16.359 20.766 L16.734 21.000 L16.781 19.500 L16.688 19.406 L16.781 19.312 L16.781 17.250 L16.641 17.016 L16.781 16.922 L16.734 14.156 Z M13.781 5.297 L13.688 5.297 L12.375 6.656 L12.328 6.797 L12.141 6.984 L12.094 7.078 L12.094 7.219 L12.234 7.125 L13.312 5.953 Z M13.922 13.828 L13.781 13.875 L12.609 15.188 L12.375 15.609 L12.375 15.703 L12.516 15.609 L13.359 14.625 Z M12.188 18.328 L12.047 18.328 L10.547 19.641 L10.500 19.828 L11.766 18.844 L12.188 18.422 Z M12.281 4.969 L12.188 4.969 L10.594 6.188 L10.547 6.328 L10.828 6.188 L10.969 6.047 L11.250 5.906 L11.719 5.578 L11.906 5.391 L12.094 5.297 L12.281 5.109 Z M12.000 7.125 L11.906 7.125 L11.016 8.016 L10.594 8.578 L10.594 8.672 L11.906 7.406 L12.000 7.219 Z M12.094 15.891 L11.906 16.031 L11.203 16.875 L10.969 17.203 L10.922 17.344 L10.641 17.672 L10.641 17.812 L11.109 17.203 L11.484 16.828 L11.906 16.312 L12.094 15.984 Z M13.781 16.875 L13.688 16.875 L12.797 17.719 L12.469 17.953 L12.328 18.094 L12.281 18.188 L12.281 18.328 L12.516 18.188 L13.078 17.672 Z M13.922 3.703 L13.078 4.359 L12.891 4.453 L12.516 4.734 L12.375 4.875 L12.375 5.062 L13.078 4.547 L13.500 4.172 Z M16.359 17.672 L16.312 18.094 L16.125 18.141 L16.125 17.766 L16.172 17.672 Z M15.609 18.469 L15.797 18.703 L15.750 19.031 L15.656 18.938 L15.609 18.703 L15.516 18.609 Z M15.375 16.406 L15.328 16.641 L15.281 17.578 L15.188 17.484 L15.188 17.250 L15.281 17.016 L15.281 16.734 L15.234 16.688 Z</StreamGeometry>
+
+  <!-- lucide circle-minus（ChatACP 取消态工具状态图标）。 -->
+  <StreamGeometry x:Key="IconCircleMinus">M 2,12 A 10,10 0 1 0 22,12 A 10,10 0 1 0 2,12 Z M8 12h8</StreamGeometry>
+
+  <!-- nx select-chevron 的原始几何（12 视框：M3 4.5 L6 7.5 L9 4.5，stroke #81858C、宽 1.5、圆头圆角）。
+       上面的 lucide 图标走 24 视框并由 Viewbox 缩放，这条保持 12 视框、配 Stretch=None 直接落位，
+       与 nx 的 `background-size:12px 12px` 是同一张图同一个尺寸。 -->
+  <StreamGeometry x:Key="GeoSelectChevron">M3,4.5 L6,7.5 L9,4.5</StreamGeometry>
+
+</ResourceDictionary>

@@ -146,6 +146,25 @@ public class GrokSessionDiskTests : IDisposable
     }
 
     [Fact]
+    public void DeleteSession_RemovesSessionDirectory_AndDisappearsFromList()
+    {
+        var cwd = @"D:\SDK\COAX";
+        WriteSummary(cwd, "doomed", "delete me", "2026-09-01T00:00:00Z", "2026-09-01T00:00:00Z");
+        WriteSummary(cwd, "keep", "keep me", "2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z");
+        var dir = Path.Combine(_root, GrokSessionDisk.GrokEncodeDirName(cwd), "doomed");
+        Assert.True(Directory.Exists(dir));
+
+        Assert.True(GrokSessionDisk.DeleteSession("doomed", cwd, _home));
+        Assert.False(Directory.Exists(dir));
+
+        GrokSessionDisk.ResetCacheForTests();
+        var after = GrokSessionDisk.ListSessions(cwd, null, _home);
+        Assert.Single(after.Sessions);
+        Assert.Equal("keep", after.Sessions[0].SessionId);
+        Assert.False(GrokSessionDisk.DeleteSession("doomed", cwd, _home));
+    }
+
+    [Fact]
     public void ListSessions_SummaryFileCache_InvalidatesOnDirMtimeChange()
     {
         var cwd = @"D:\SDK\COAX";

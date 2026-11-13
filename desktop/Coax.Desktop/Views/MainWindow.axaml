@@ -4,236 +4,1092 @@
         xmlns:views="using:Coax.Desktop.Views"
         xmlns:svc="using:Coax.Desktop.Services"
         xmlns:ctl="using:Coax.Desktop.Controls"
+        xmlns:conv="using:Avalonia.Data.Converters"
         xmlns:system="using:System"
         x:Class="Coax.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Coax · Grok Build 桌面版"
-        Width="1180" Height="820"
-        MinWidth="760" MinHeight="540"
-        WindowStartupLocation="CenterScreen">
+        Width="1440" Height="900"
+        MinWidth="1080" MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        WindowDecorations="None"
+        ExtendClientAreaTitleBarHeightHint="42">
 
-  <Grid RowDefinitions="Auto,*,Auto,Auto,Auto">
+  <!-- ══════════ 三栏面板样式（左导航 rail / SidePane / 终端 / 文件树 / 文件查看器 / Diff / @提及）══════════ -->
+  <Window.Styles>
+    <!-- 左导航 rail -->
+    <Style Selector="Border.leftRail">
+      <Setter Property="Background" Value="{DynamicResource CoaxNavBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+      <Setter Property="BorderThickness" Value="0,0,1,0" />
+      <Setter Property="Padding" Value="1,0" />
+    </Style>
+    <Style Selector="Button.railBtn">
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="9" />
+    </Style>
+    <Style Selector="Button.railBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+    </Style>
+    <Style Selector="Button.railBtn.active">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    </Style>
+    <Style Selector="Button.railBtn.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    </Style>
+
+
+    <!-- 自绘标题栏的窗口控制钮（VS Code 式）：整条页头是拖拽区，这三颗是唯一的窗口动作。 -->
+    <Style Selector="Button.capBtn">
+      <Setter Property="Width" Value="42" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.capBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+    </Style>
+    <Style Selector="Button.capBtn.capClose:pointerover">
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.capBtn.capClose:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#E81123" />
+    </Style>
+    <!-- 右侧 SidePane -->
+    <!-- 主区面板底色：nx 里主区是编辑器区。Inspector / 工作台吃 nx 的 bg 变量，文件 / 终端吃 panel 变量。
+         原先这两类控件是整屏 `overlayCard`（卡片边框 + 16px 圆角 + 投影），进主区后这些都去掉。 -->
+    <!-- nx 的内容层一律透明：body 只画一层次外壳底色，它上面的 `#app` / `.next-app` / `.workers-app`
+         全无底色，壁纸（挂 body 的伪元素，不透明度 = imageWeight）从内容底下透出来。面板自己涂底色
+         就会把壁纸盖死，所以主区两个容器只做布局、不画底。 -->
+    <Style Selector="Border.paneApp">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.paneMain">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <!-- 主区竖线 / 文件栏内竖线：1px 同色。 -->
+    <Style Selector="Border.panelSep">
+      <Setter Property="Background" Value="{DynamicResource CoaxLine82}" />
+    </Style>
+    <Style Selector="TabControl.paneTabs">
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <!-- Fluent 的 TabItem 默认字号会盖过面板头的层次，这里压到 12px 并用下划线表示选中。 -->
+    <Style Selector="TabControl.paneTabs > TabItem">
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Padding" Value="0,0,14,0" />
+      <!-- 首个页签与面板左缘对齐内容列（TabControl 的 Padding 会一并缩进内容区，故用 Margin）。 -->
+      <Setter Property="Margin" Value="11,0,0,0" />
+      <Setter Property="FontWeight" Value="Normal" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    </Style>
+    <Style Selector="TabControl.paneTabs > TabItem:selected">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.paneTitle">
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="Border.terminalBody">
+      <Setter Property="Background" Value="{DynamicResource CoaxTermBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine55}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="8,6" />
+    </Style>
+    <!-- 终端行状态：拖选高亮 / 搜索命中高亮（行级）。 -->
+    <Style Selector="Border.termRow.selected">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
+    </Style>
+    <Style Selector="Border.termRow.match">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    </Style>
+    <Style Selector="Border.termRow.match.selected">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent32}" />
+    </Style>
+    <Style Selector="TextBox.terminalInput">
+      <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
+      <Setter Property="Margin" Value="0,4,0,0" />
+    </Style>
+    <Style Selector="TextBlock.terminalStatus">
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    </Style>
+
+    <!-- 文件树面包屑（VS Code explorer breadcrumb 形态：12.5px、muted、末节选中高亮经 .btnBg 加重） -->
+    <Style Selector="Button.crumbBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="4,2" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="MinHeight" Value="22" />
+    </Style>
+    <Style Selector="Button.crumbBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+    <Style Selector="Button.crumbBtn:disabled /template/ ContentPresenter">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.crumbBtn.btnLast">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.crumbChevron">
+      <Setter Property="Width" Value="11" />
+      <Setter Property="Height" Value="11" />
+      <Setter Property="StrokeThickness" Value="2" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <!-- busy 排队条（dsh queue 形态：chip + 编辑/取消） -->
+    <Style Selector="Border.queuedChip">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="Margin" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="TextBlock.queuedText">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="FontSize" Value="12.5" />
+    </Style>
+    <Style Selector="TextBox.queuedEdit">
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Padding" Value="4,1" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="MaxHeight" Value="64" />
+    </Style>
+    <!-- 文件树行 -->
+    <Style Selector="Button.ftRow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="3,4" />
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    </Style>
+    <Style Selector="Button.ftRow:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+    <Style Selector="Button.ftRow.dir">
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftArrow">
+      <Setter Property="Width" Value="12" />
+      <Setter Property="Height" Value="12" />
+      <Setter Property="StrokeThickness" Value="2.2" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="StrokeThickness" Value="1.7" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.ftName">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <!-- 文件树内联编辑框（VS Code 树编辑形态：与行同高的紧凑输入框）。 -->
+    <Style Selector="TextBox.ftEditBox">
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="4,1" />
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="MinWidth" Value="90" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="MaxWidth" Value="380" />
+    </Style>
+    <!-- Seti 风格类别色板（固定色，与主题解耦，避免三套主题各配一次）。 -->
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
+      <Setter Property="Foreground" Value="#FFD19A5B" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoCfg">
+      <Setter Property="Foreground" Value="#FF8FBC8F" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoScript">
+      <Setter Property="Foreground" Value="#FF9F80C9" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoDoc">
+      <Setter Property="Foreground" Value="#FF7DA8DF" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoImg">
+      <Setter Property="Foreground" Value="#FF87B98A" />
+    </Style>
+    <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
+      <Setter Property="Foreground" Value="#FFC586C0" />
+    </Style>
+    <Style Selector="Border.gitBadge">
+      <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="999" />
+      <Setter Property="Padding" Value="5,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.gitBadgeText">
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+    </Style>
+
+    <!-- 文件查看器 -->
+    <Style Selector="TextBlock.crumb">
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.crumb.file">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    </Style>
+    <Style Selector="TextBlock.crumbSep">
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+      <Setter Property="Margin" Value="4,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- 资源管理器筛选框：VS Code filter 的紧凑形态（11.5px / 26 高 / 6 圆角）。 -->
+    <Style Selector="TextBox.ftFilter">
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Padding" Value="8,3" />
+      <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="TextBlock.codeLineNo">
+      <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="Margin" Value="0,0,10,0" />
+      <Setter Property="MinWidth" Value="30" />
+      <Setter Property="TextAlignment" Value="Right" />
+    </Style>
+    <Style Selector="Border.editorTab">
+      <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6,6,0,0" />
+      <Setter Property="Padding" Value="6,2" />
+    </Style>
+    <Style Selector="Border.editorTab.active">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+    </Style>
+    <Style Selector="Button.editorTabLabel">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="2,0" />
+      <Setter Property="FontSize" Value="11.5" />
+    </Style>
+    <Style Selector="Button.editorTabLabel:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource CoaxAccent}" />
+    </Style>
+    <Style Selector="Border.viewerLine">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.viewerLine.match">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
+    </Style>
+    <Style Selector="Run.mdLink">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    </Style>
+    <!-- 代码 token 配色：类名必须与 FileViewerPanel 的 `Classes.keyword|string|comment|number|symbol`
+         一致（曾因写成 tokKeyword 而整体不生效，token 退化成默认前景色）。 -->
+    <Style Selector="TextBlock.keyword">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxTokKeyword}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.string">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxTokString}" />
+    </Style>
+    <Style Selector="TextBlock.comment">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxTokComment}" />
+    </Style>
+    <Style Selector="TextBlock.number">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxTokNumber}" />
+    </Style>
+    <Style Selector="TextBlock.symbol">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxTokSymbol}" />
+    </Style>
+    <!-- 文件查看器空态：与工作台空态（`StackPanel.workerEmpty`）同一套尺度——
+         共享的 72px 艺术图 + 15px/650 标题 + 12px/1.6 提示，垂直居中、max-width 360。 -->
+    <Style Selector="StackPanel.viewerEmpty">
+      <Setter Property="Margin" Value="16,36" />
+      <Setter Property="Spacing" Value="8" />
+      <Setter Property="MaxWidth" Value="360" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.viewerEmptyTitle">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.viewerEmptyHint">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="LineHeight" Value="19.2" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="MaxWidth" Value="360" />
+      <Setter Property="TextAlignment" Value="Center" />
+    </Style>
+
+    <!-- @ 文件提及浮层 -->
+    <Style Selector="Border.mentionPop">
+      <Setter Property="Background" Value="{DynamicResource CoaxMenuBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="5" />
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
+    </Style>
+    <Style Selector="TextBlock.mentionPath">
+      <Setter Property="FontSize" Value="11.5" />
+    </Style>
+
+    <!-- Diff 面板：左文件列表 -->
+    <Style Selector="Border.diffNav">
+      <Setter Property="Background" Value="{DynamicResource CoaxNavBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+      <Setter Property="BorderThickness" Value="0,0,1,0" />
+      <Setter Property="Padding" Value="8,8,6,8" />
+    </Style>
+    <Style Selector="Button.diffNavItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="8,7" />
+      <Setter Property="Margin" Value="0,0,0,4" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.diffNavItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+    <!-- nx `.ins-nav-item.selected`：accent 12% 底 + accent 32% 边。 -->
+    <Style Selector="Button.diffNavItem.selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
+    </Style>
+  </Window.Styles>
+
+  <!-- 两栏壳：rail(56) │ 会话栏(568) │ 1px 竖线 │ 主区(*)。
+       对标参考截图里的 ChatACP：会话是编辑器侧栏、主区是编辑器区（`ChatACP Workers` / 终端都是页签）。
+       两行：页头横跨全宽（左段 = 会话栏的品牌 / AGENT / 状态，主区列上挂主区页签），第二行是内容。
+       主区四个面板互斥（Show*Panel 见 MainWindowViewModel）。
+       568 的来历：nx 输入栏的横向内缩是 `.composer{padding:4px 16px 18px}` 加
+       `.composer-toolbar{padding:2px 10px 8px}`，合计 52px，工具行可用宽 = 列宽 − 52。
+       列宽 500 时可用 448，而这一排的自然需求实测 469（附件 26 + 6 + MODEL 标签 36 + 6 + 模型下拉
+       103 + 6 + REASONING EFFORT 标签 99 + 6 + 强度下拉 85 + 右簇 donut 24+6+送审 26+6+发送 34），
+       于是强度下拉被压到 64px、文字整段消失。参考截图里同一个会话栏是 612 CSS，这一排富余 91px。
+       568 让长模型名（参考里量到 144px 的 MyFlicker Deepseek）也留 6px 余量，同时把主区那侧的
+       worker 工具行（自然需求约 517）留在 555px 可用宽之内，两边都不再裁控件。
+       Row 0 = 页头带（42 = 页头 Border 的实测高）；主区面板在 Row 1、从页头带下方开始，
+       否则面板（Border.paneApp 自第 3 列起整高）会把页头带右半边的「主区页签条 + 额度胶囊」
+       一起盖住，而参考截图里这两块是常驻可见的。 -->
+  <Grid x:Name="RootShell" RowDefinitions="42,*" ColumnDefinitions="56,568,4,*">
 
     <!-- 壁纸 + 主题洗色（主题包背景图，权重可调） -->
-    <Image Grid.RowSpan="5" Source="{Binding Wallpaper}" Stretch="UniformToFill"
-           Opacity="{Binding WallpaperOpacity}" IsHitTestVisible="False" />
-    <Border Grid.RowSpan="5" Background="{DynamicResource CoaxWashBrush}" IsHitTestVisible="False" />
+    <!-- 画刷由 VM 的 UpdateWallpaperGeometry 按 nx 的 cover + `background-position:focusX% focusY%`
+         生成（SourceRect = 覆盖视口时可见的源图矩形），随窗口尺寸重算。 -->
 
-    <!-- ══════════ 页头 ══════════ -->
-    <Border Grid.Row="0" Classes="header">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-          <Ellipse Width="24" Height="24">
-            <Ellipse.Fill>
-              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
-                <GradientStop Color="{DynamicResource CoaxAccentColor}" Offset="0" />
-                <GradientStop Color="{DynamicResource CoaxPurpleColor}" Offset="1" />
-              </LinearGradientBrush>
-            </Ellipse.Fill>
-          </Ellipse>
-          <StackPanel VerticalAlignment="Center" Spacing="1" MaxWidth="260">
-            <TextBlock Classes="brandTitle" Text="{Binding ThemeTitle}"
-                       TextTrimming="CharacterEllipsis" />
-            <TextBlock Classes="brandSubtitle" Text="{Binding ThemeSubtitle}"
-                       TextTrimming="CharacterEllipsis" />
+    <!-- Chat 面板壁纸：theme.uiTheme 的背景图，cover 摆位对齐 Chat 列（页头左段 + 会话流 + 输入卡）。
+         对标 ChatACP 原版：侧栏 webview 的 body 独立挂壁纸，不溢出到编辑器区。 -->
+    <Border x:Name="ChatWallpaperLayer" Grid.RowSpan="2" Grid.Column="1"
+            Background="{Binding WallpaperBrush}"
+            Opacity="{Binding WallpaperOpacity}" IsHitTestVisible="False" />
+    <Border Grid.RowSpan="2" Grid.Column="1" Background="{DynamicResource CoaxWashBrush}"
+            Opacity="{Binding WallpaperWashOpacity}" IsHitTestVisible="False" />
+
+    <!-- 主区壁纸：theme.workersUiTheme 的背景图，cover 摆位对齐主区列。
+         右侧所有页面（文件 / 终端 / 检查器 / 工作台）共用这一张背景图与同一套主题包；
+         先铺 workers 包的不透明底色，把窗口级（侧栏包）的底色挡住。 -->
+    <Border Grid.RowSpan="2" Grid.Column="3" Background="{Binding WorkersBgBrush}"
+            IsHitTestVisible="False" />
+    <Border x:Name="MainWallpaperLayer" Grid.RowSpan="2" Grid.Column="3"
+            Background="{Binding WorkersWallpaperBrush}"
+            Opacity="{Binding WorkersWallpaperOpacity}" IsHitTestVisible="False" />
+    <Border Grid.RowSpan="2" Grid.Column="3" Background="{Binding WorkersWashBrush}"
+            Opacity="{Binding WorkersWallpaperWashOpacity}" IsHitTestVisible="False" />
+
+    <!-- ══════════ 页头（横跨全宽）：左段 = 会话栏的品牌 / AGENT / 状态，中段 = 主区页签，
+         右段 = 额度 + 会话动作 ══════════
+         列宽与下方两栏对齐（56 / 500 / 1 / 主区），`Padding="0,6"` 抹掉样式里的水平 12，
+         由左右两段各自留白，这样页头里的品牌能压在会话栏的左缘上。
+         参考截图的顶层读作「会话栏 │ 编辑器页签 …… 额度 + 一排图标钮」，这里同构：
+         左段是品牌 → AGENT → 状态胶囊，主区列上挂主区页签（原 `Border.paneTabBar` 让出的一条横条）。
+         图标只留会话级五颗（复核循环 / 历史 / 导出 / 新会话 / 重启），与参考截图那一排同序同数；
+         应用级入口（命令面板 / 主题包 / 设置）归左栏，不在这里重复。 -->
+    <!-- nx `.header{backdrop-filter:blur(var(chatacp-chrome-blur,16px)) saturate(1.15)}`：
+         chromeOpacity 0 时页头底色整块透明，这条背景模糊就是页头与四周唯一的区别。
+         与页头同为根栅格 Row 0 / ColumnSpan 4，因此摊到的矩形与页头逐像素相同。 -->
+    <!-- nx `.modal{backdrop-filter:blur(10px) saturate(1.05)}`：任一覆盖层打开时，遮罩之下的
+         整块内容（页头 + 两栏）挂一个 `BlurEffect`，与 nx 的背板磨砂同效（saturate 无对应量，略）。
+         壁纸与洗色留在这层之外：它们是平滑场，模糊与不模糊看不出差别。 -->
+    <Panel x:Name="AppContent" Grid.RowSpan="2" Grid.ColumnSpan="4">
+      <Grid x:Name="AppShell" RowDefinitions="Auto,*">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="56" />
+          <!-- Chat 列：初始 568，拖动中缝改宽；下限保证输入卡与工具行不裁控件。 -->
+          <ColumnDefinition Width="568" MinWidth="360" MaxWidth="900" />
+          <ColumnDefinition Width="4" />
+          <ColumnDefinition Width="*" MinWidth="420" />
+        </Grid.ColumnDefinitions>
+
+    <ctl:BackdropGlass Classes="backdropGlass" Grid.Row="0" Grid.Column="1"
+                       LayerName="ChatWallpaperLayer" Image="{Binding Wallpaper}"
+                       MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
+                       ArtOpacity="{Binding WallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
+    <ctl:BackdropGlass Classes="backdropGlass" Grid.Row="0" Grid.Column="3"
+                       LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
+                       MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{Binding WorkersBgBrush}"
+                       ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
+    <Border Grid.Row="0" Grid.ColumnSpan="4" Classes="header" Padding="0,6"
+            PointerPressed="OnHeaderPointerPressed" PointerMoved="OnHeaderPointerMoved"
+            PointerReleased="OnHeaderPointerReleased"
+            DoubleTapped="OnHeaderDoubleTapped">
+      <Grid x:Name="HeaderGrid" ColumnDefinitions="56,568,4,*,Auto">
+        <!-- nx：`.header-left{gap:8px}` → `.brand{gap:10px}` / `.agent-wrap{gap:6px}`；
+             `.status-pill{max-width:220px}` 落在吃剩余宽度的 `*` 列，而横向 StackPanel
+             会按内容无限量测，胶囊就会越过 568px 的会话栏压到主区页签条上，所以这里用栅格。
+             胶囊文案只给状态词（VM 的 `StatusPill`），版本 / pid / token 数走悬停提示。 -->
+        <!-- 品牌压在窗口左缘：跨 0/1 两列从 x=10 起排，不再缩在 56px 导航列之后留一条空带。
+             列序：品牌 → 文件菜单 → AGENT → 状态胶囊（吃剩余宽度）→ 会话动作（贴聊天栏右缘）。 -->
+        <Grid Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8"
+              VerticalAlignment="Center" Margin="10,0,0,0">
+          <!-- 品牌块：AcpMark 填充路径 + 应用名 + `AGENT CLIENT` 微标签（与参考截图同构）。 -->
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <ctl:CoaxIcon Width="24" Height="24" StrokeThickness="0"
+                          Fill="{DynamicResource CoaxBrandBrush}"
+                          Data="{StaticResource IconAcpMark}" />
+            <StackPanel VerticalAlignment="Center" Spacing="0" MaxWidth="220">
+              <TextBlock Classes="brandTitle" Text="Coax" />
+              <TextBlock Classes="brandSubtitle" Text="AGENT CLIENT" />
+            </StackPanel>
           </StackPanel>
-          <TextBlock Classes="agentLabel" Text="{Binding AgentText}" Margin="6,0,0,0" VerticalAlignment="Center" />
-          <Border Classes="statusPill" Classes.running="{Binding IsBusy}" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <Ellipse Width="7" Height="7" Fill="{DynamicResource CoaxOk}" VerticalAlignment="Center" />
+          <!-- 文件菜单（对标 VS Code 菜单栏的 File）：打开工作区（目录选择器）+ 最近工作区。
+               工作区 = 启动目录（`cwd` 参数）；选中后在新窗口打开，与 VS Code 的 Open Folder 同形。 -->
+          <Button Grid.Column="1" Classes="fileMenuBtn" VerticalAlignment="Center"
+                  ToolTip.Tip="文件：打开工作区 / 最近工作区">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                <MenuItem Header="打开工作区…" Click="OnOpenWorkspaceClick">
+                  <MenuItem.Icon>
+                    <ctl:CoaxIcon Data="{StaticResource IconFolderOpen}" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="最近工作区" SubmenuOpened="OnRecentSubmenuOpened">
+                  <MenuItem.Icon>
+                    <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
+                  </MenuItem.Icon>
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="退出 Coax" Click="OnCloseClick">
+                  <MenuItem.Icon>
+                    <ctl:CoaxIcon Data="{StaticResource IconX}" />
+                  </MenuItem.Icon>
+                </MenuItem>
+              </MenuFlyout>
+            </Button.Flyout>
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="文件" />
+              <ctl:CoaxIcon Width="10" Height="10" StrokeThickness="1.7"
+                            Data="{StaticResource IconChevronDown}" />
+            </StackPanel>
+          </Button>
+          <!-- nx `label.agent-wrap{display:inline-flex;align-items:center;gap:6px}`：
+               `AGENT` 微标签后跟真下拉——参考实现里它就是
+               `select#agentSelect.header-select`（候选 displayName ?? name，切换即重启，
+               回合进行中 disabled），所以这里与 composer 的 MODEL 下拉同一套几何与箭头。 -->
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBlock Classes="agentLabel" Text="AGENT" VerticalAlignment="Center" />
+            <Panel VerticalAlignment="Center">
+              <ComboBox Classes="headerSelect" ItemsSource="{Binding AgentOptions}"
+                        SelectedItem="{Binding SelectedAgent}" PlaceholderText="未配置 agent"
+                        IsEnabled="{Binding HasAgents}"
+                        ToolTip.Tip="切换 agent 客户端（预设取自 ~/.chatacp/agents.json，切换会重启会话）" />
+              <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+            </Panel>
+          </StackPanel>
+          <Border Grid.Column="3" Classes="statusPill" Classes.running="{Binding StatusRunning}"
+                  Classes.error="{Binding StatusError}" HorizontalAlignment="Left"
+                  VerticalAlignment="Center"
+                  ToolTip.Tip="{Binding StatusText}">
+            <!-- nx 的胶囊是 flex 行：光晕固定、文字吃剩余宽度。这里用 `Auto,*` 两列给出同形的
+                 有界量测——`*` 列让 TextBlock 拿到有限宽度，才会走省略号而不是溢出。 -->
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+              <!-- nx `.status-pill[data-state] .status-dot{box-shadow:0 0 0 3px <state> 18–20%}`：
+                   Avalonia 的 Ellipse 无 BoxShadow，用 13px 光晕底（可动画）+ 7px 实心点复刻；
+                   各状态的取色与脉冲见 CoaxControls 的 `Border.statusPill` 样式组。 -->
+              <Border Grid.Column="0" Classes="statusHalo">
+                <Ellipse Classes="statusDot" />
+              </Border>
               <!-- nx `.status-pill{max-width:220px}`（内层 `.status-text` 省略号收尾）。 -->
-              <TextBlock Classes="statusText" Text="{Binding StatusText}" MaxWidth="220"
+              <TextBlock Grid.Column="1" Classes="statusText" Text="{Binding StatusPill}"
                          TextTrimming="CharacterEllipsis" />
+            </Grid>
+          </Border>
+          <!-- 参考截图里这一排键（zap / history / export / plus / restart）贴在聊天栏右缘
+               （CSS 452..608，仍在聊天页签栏内），不是窗口右上角：所以落在本簇末列、靠右对齐。
+               旧落点是窗口第 4 列，主区面板一打开就被盖住 —— 参考图里这排键在最常见的
+               「Workers 视图已打开」状态下完全看不见。
+               键径 28（`.icon-btn`）+ 间距 4（nx `.header-actions{gap:4px}`）：五颗键共 156px。 -->
+          <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4"
+                      HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Classes="iconBtn hdrIcon automationBtn" Classes.isActive="{Binding ShowAutomationTab}"
+                    ToolTip.Tip="Automation / 验证（工作台「自动化」视图）"
+                    Command="{Binding OpenAutomationCommand}">
+              <ctl:CoaxIcon Data="{StaticResource IconZap}" />
+            </Button>
+            <Button Classes="iconBtn hdrIcon" ToolTip.Tip="会话历史 (Ctrl+H)"
+                    Command="{Binding ToggleHistoryCommand}">
+              <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
+            </Button>
+            <Button Classes="iconBtn hdrIcon" ToolTip.Tip="导出 Markdown"
+                    Command="{Binding ExportCommand}">
+              <ctl:CoaxIcon Data="{StaticResource IconDownload}" />
+            </Button>
+            <Button Classes="iconBtn hdrIcon" ToolTip.Tip="新会话 (Ctrl+N)"
+                    Command="{Binding NewSessionCommand}">
+              <ctl:CoaxIcon Data="{StaticResource IconPlus}" />
+            </Button>
+            <Button Classes="iconBtn hdrIcon" ToolTip.Tip="重启 agent (Ctrl+R)"
+                    Command="{Binding RestartCommand}">
+              <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" />
+            </Button>
+          </StackPanel>
+        </Grid>
+
+        <!-- 主区页签条：参考实现里主区是编辑器区（截图最上一行的 `ChatACP Workers` / 终端页签就是它），
+             页签栏在编辑器区顶缘、与页头同排。这里把主区四个互斥面板做成同构页签落在页头的主区列：
+             一者给出「当前主区是哪个面板」的定位，二者在四个面板全关时留下一条回到主区的路。 -->
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" Margin="10,0,0,0"
+                    HorizontalAlignment="Left" VerticalAlignment="Center">
+          <Button Classes="paneTab" Command="{Binding ToggleWorkbenchCommand}"
+                  Classes.active="{Binding ShowWorkbenchPanel}"
+                  ToolTip.Tip="Workers / Workflow / WCI / 旁观 / VPN / 自动化 (Ctrl+W)">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
+              <TextBlock Text="工作台" />
+            </StackPanel>
+          </Button>
+          <Button Classes="paneTab" Command="{Binding ToggleSidePaneCommand}"
+                  Classes.active="{Binding ShowFilesPanel}"
+                  ToolTip.Tip="资源管理器 + 文件查看器 (Ctrl+B)">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <ctl:CoaxIcon Data="{StaticResource IconFolderTree}" />
+              <TextBlock Text="文件" />
+            </StackPanel>
+          </Button>
+          <Button Classes="paneTab" Command="{Binding ToggleTerminalCommand}"
+                  Classes.active="{Binding ShowTerminalPanel}"
+                  ToolTip.Tip="内嵌终端 (Ctrl+`)">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <ctl:CoaxIcon Data="{StaticResource IconTerminal}" />
+              <TextBlock Text="终端" />
+            </StackPanel>
+          </Button>
+          <Button Classes="paneTab" Command="{Binding ToggleInspectorCommand}"
+                  Classes.active="{Binding ShowInspectorPanel}"
+                  ToolTip.Tip="ACP 报文检查器 (Ctrl+I)">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <ctl:CoaxIcon Data="{StaticResource IconActivity}" />
+              <TextBlock Text="检查器" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                    Margin="0,0,12,0">
+          <!-- 额度（`_x.ai/billing`）放在页头右侧状态位：`ready · session resumed` 同排的次要元信息。
+               本回合上下文用量在 composer 的 ContextDonut，明细文案走 ToolTip。 -->
+          <Border x:Name="UsagePill" Classes="usagePill" Margin="0,0,4,0" ToolTip.Tip="{Binding QuotaTooltip}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Classes="usageDot" Fill="{DynamicResource CoaxRunning}" />
+              <TextBlock Text="{Binding QuotaText}" />
             </StackPanel>
           </Border>
+          <!-- 页头最右端的常驻元信息：本回合额度胶囊（nx 无对应元素，Coax 的功能位）。
+               五颗动作键属于聊天栏自己的页头（nx Chrome.tsx 的 .header-actions），
+
+               落点在聊天栏右缘 —— 见页头第 1 列簇末列的那排键。 -->
+          <!-- 自绘标题栏的最小化 / 最大化 / 关闭（原生 chrome 已由 ExtendClientArea 去掉）。 -->
+          <StackPanel Orientation="Horizontal" Spacing="0" VerticalAlignment="Center" Margin="8,0,0,0">
+            <Button Classes="capBtn" ToolTip.Tip="最小化" Click="OnMinimizeClick">
+              <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconMinus}" />
+            </Button>
+            <Button Classes="capBtn" ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
+              <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
+            </Button>
+            <Button Classes="capBtn capClose" ToolTip.Tip="关闭" Click="OnCloseClick">
+              <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
+            </Button>
+          </StackPanel>
         </StackPanel>
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-          <TextBlock Text="{Binding ModelText}" Classes="usageText" Margin="0,0,8,0" />
-          <Button Classes="iconBtn" Content="⌘" ToolTip.Tip="命令面板 (Ctrl+K)"
-                  Command="{Binding TogglePaletteCommand}" />
-          <Button Classes="iconBtn" Content="⏱" ToolTip.Tip="会话历史 (Ctrl+H)"
-                  Command="{Binding ToggleHistoryCommand}" />
-          <Button Classes="iconBtn" Content="⇩" ToolTip.Tip="导出 Markdown"
-                  Command="{Binding ExportCommand}" />
-          <Button Classes="iconBtn" Content="⌗" ToolTip.Tip="报文检查器 (Ctrl+I)"
-                  Command="{Binding ToggleInspectorCommand}" />
-          <Button Classes="iconBtn" Content="⚒" ToolTip.Tip="工作台：Workers / Workflow / WCI / 旁观 / VPN / 自动化 (Ctrl+W)"
-                  Command="{Binding ToggleWorkbenchCommand}" />
-          <Button Classes="iconBtn" Content="◧" ToolTip.Tip="主题包"
-                  Command="{Binding ToggleThemeMenuCommand}" />
-          <Button Classes="iconBtn" Content="⚙" ToolTip.Tip="设置 (Ctrl+,)"
-                  Command="{Binding ToggleSettingsCommand}" />
-          <Button Classes="iconBtn" Content="＋" ToolTip.Tip="新会话 (Ctrl+N)"
-                  Command="{Binding NewSessionCommand}" />
-          <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="重启 agent (Ctrl+R)"
-                  Command="{Binding RestartCommand}" />
-        </StackPanel>
       </Grid>
     </Border>
 
-    <!-- ══════════ 会话流 ══════════ -->
-    <Grid Grid.Row="1">
-      <!-- nx `.transcript` 无水平内边距（气泡满宽），但用 `scrollbar-gutter:stable` 常留滚动条槽位；
-           Avalonia 的滚动条是叠加在内容之上的，所以右侧固定留 16px 等价于该槽位。 -->
-      <ScrollViewer x:Name="TranscriptScroll" Padding="0,14,16,18"
-                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <DockPanel>
-          <!-- nx `.load-earlier{width:calc(100% - 24px);margin:8px 12px 4px;padding:6px 10px;
-               border-radius:8px;border:1px dashed line 90%;background:panel 55%}`：
-               Avalonia 的 Border 无虚线属性，虚线由同尺寸 Rectangle 的 StrokeDashArray 承担。 -->
-          <Grid DockPanel.Dock="Top" Margin="12,8,12,4" IsVisible="{Binding HasEarlier}">
-            <Rectangle Classes="dashed" />
-            <Button Classes="loadEarlier" Content="加载更早的消息"
-                    Command="{Binding LoadEarlierCommand}" />
-          </Grid>
-        <ItemsControl ItemsSource="{Binding DisplayRows}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <StackPanel Spacing="12" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-        </ItemsControl>
-        </DockPanel>
-      </ScrollViewer>
+    <!-- ══════════ 会话栏（rail · 会话流 · 变更条 · 输入卡）与主区（四选一面板）══════════ -->
 
-      <!-- nx `.empty-state`：max-width 360、padding 28/16/40、art 156×156（内含 92×92 标记）。 -->
-      <StackPanel Classes="emptyState" IsVisible="{Binding IsTranscriptEmpty}">
-        <Border Classes="emptyArt">
-          <Border Classes="emptyMark">
-            <Border.Background>
-              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
-                <GradientStop Color="{DynamicResource CoaxAccentColor}" Offset="0" />
-                <GradientStop Color="{DynamicResource CoaxPurpleColor}" Offset="1" />
-              </LinearGradientBrush>
-            </Border.Background>
-          </Border>
-        </Border>
-        <TextBlock Classes="emptyTitle" Text="开始一段会话" />
-        <TextBlock Classes="emptyHint"
-                   Text="在下方输入需求，或用 / 打开命令面板；agent 的工具调用会以 ChatACP 的脊柱行呈现。" />
+    <!-- 左导航 rail：对标 ChatGPT/ZCode 左栏（命令面板 / 文件 / 终端 / 工作台 / 主题 / 设置）。
+         会话级动作（复核循环 / 历史 / 导出 / 新会话 / 重启）归页头，与参考截图的分工一致。 -->
+    <Border Grid.Row="1" Grid.Column="0" Classes="leftRail">
+      <StackPanel Margin="0,6" HorizontalAlignment="Center" Spacing="6">
+        <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
+                Command="{Binding TogglePaletteCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
+        </Button>
+        <Button Classes="railBtn" ToolTip.Tip="资源管理器 / 文件查看器 (Ctrl+B)"
+                Classes.active="{Binding SidePaneOpen}" Command="{Binding ToggleSidePaneCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconFolderTree}" />
+        </Button>
+        <Button Classes="railBtn" ToolTip.Tip="内嵌终端 (Ctrl+`)"
+                Classes.active="{Binding TerminalOpen}" Command="{Binding ToggleTerminalCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconTerminal}" />
+        </Button>
+        <Button Classes="railBtn" ToolTip.Tip="工作台：Workers / Workflow / WCI / VPN / 自动化 (Ctrl+W)"
+                Classes.active="{Binding ShowWorkbenchPanel}"
+                Command="{Binding ToggleWorkbenchCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
+        </Button>
+        <Button Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
+                Command="{Binding ToggleThemeMenuCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
+        </Button>
+        <Button Classes="railBtn" ToolTip.Tip="设置 (Ctrl+,)"
+                Command="{Binding ToggleSettingsCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
+        </Button>
       </StackPanel>
+    </Border>
 
-      <!-- nx `.jump-bottom{right:14px;bottom:16px;width:30px;height:30px;border-radius:50%}`；
-           有未读时切到 `.has-unread`（自适应宽 + 计数）。 -->
-      <Border Classes="jumpWrap" IsVisible="{Binding ShowJumpBottom}">
-        <Panel>
-          <Button Classes="jumpBottom" Content="↓"
-                  IsVisible="{Binding !HasUnread}"
-                  Command="{Binding JumpToBottomCommand}" />
-          <Button Classes="jumpBottom hasUnread" Content="{Binding JumpBottomText}"
-                  IsVisible="{Binding HasUnread}"
-                  Command="{Binding JumpToBottomCommand}" />
-        </Panel>
-      </Border>
+    <!-- 会话栏：会话流 / 变更条 / 输入卡三行（对标 nx `.transcript` + `.changes` + `.composer` 的纵向堆叠） -->
+    <Grid Grid.Row="1" Grid.Column="1" RowDefinitions="*,Auto,Auto">
+      <Grid Grid.Row="0">
+    <!-- 左 12px 是 nx legacy `.messages` 的容器内边距（next.css 自身不带 padding，
+         但它与 `.messages` 同元素；实测参考截图里脊柱轨距面板左缘 25px = 12 + 轨道中心 13）。
+         nx 用 `scrollbar-gutter:stable` 常留滚动条槽位，Avalonia 的滚动条叠加在内容之上，
+         所以右侧固定留 16px 等价于该槽位。 -->
+    <ScrollViewer x:Name="TranscriptScroll" Padding="12,14,16,18"
+                  Background="{DynamicResource CoaxTranscriptGlow}"
+                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <DockPanel>
+        <!-- nx `.load-earlier{width:calc(100% - 24px);margin:8px 12px 4px;padding:6px 10px;
+             border-radius:8px;border:1px dashed line 90%;background:panel 55%}`：
+             Avalonia 的 Border 无虚线属性，虚线由同尺寸 Rectangle 的 StrokeDashArray 承担。 -->
+        <Grid DockPanel.Dock="Top" Margin="12,8,12,4" IsVisible="{Binding HasEarlier}">
+          <Rectangle Classes="dashed" />
+          <Button Classes="loadEarlier" Content="加载更早的消息"
+                  Command="{Binding LoadEarlierCommand}" />
+        </Grid>
+      <ItemsControl ItemsSource="{Binding DisplayRows}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="12" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+      </ItemsControl>
+      </DockPanel>
+    </ScrollViewer>
 
-      <!-- 计划胶囊（右上角悬浮，nx `.plan-bubble-wrap` top 12 / right 14） -->
-      <Border Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
-              Margin="0,12,14,0" IsVisible="{Binding HasPlan}">
-        <StackPanel Orientation="Horizontal" Spacing="5">
-          <TextBlock Classes="planPill" Text="◈" />
-          <TextBlock Classes="planPill" Text="{Binding PlanSummary}" />
+    <!-- nx `@20869 .transcript.messages.virtuoso-host{-webkit-mask-image:linear-gradient(
+         to bottom,#000 0,#000 calc(100% - 20px),transparent 100%)}`：会话流末尾 20px 淡出。
+         Avalonia 12 的 `OpacityMask` 只作用于控件自身绘制——实测挂在 ScrollViewer 上时
+         只有滚动条随蒙版变化，`ScrollContentPresenter` 里的滚动内容完全不受影响，
+         所以这里改用同尺寸、同位置的叠加层：由透明渐到页底色的 94%，
+         既盖住滚到边界的内容，又不会在深色底上留下一道硬边。
+         叠在会话流之上、空态与「回到最新」浮标之下，与 nx 里 `.jump-bottom` 不被蒙版覆盖一致。 -->
+    <Border Height="20" VerticalAlignment="Bottom" IsHitTestVisible="False"
+            Background="{DynamicResource CoaxTranscriptVeilBrush}" />
+
+    <!-- nx `.empty-state`：max-width 360、padding 28/16/40；art 156×156 = 辉光 + 虚线环 + 92×92 标记。 -->
+    <StackPanel Classes="emptyState" IsVisible="{Binding IsTranscriptEmpty}">
+      <Panel Classes="emptyArt">
+        <Ellipse Classes="emptyGlow" />
+        <Ellipse Classes="emptyRing" />
+        <ctl:CoaxIcon Classes="brandMark" Data="{StaticResource IconAcpMark}" />
+      </Panel>
+      <TextBlock Classes="emptyTitle" Text="开始一段会话" />
+      <!-- nx 的 `.empty-body` 是英文句子，CJK 下靠自动换行会在「工/具」这种词中折断；
+           两行都在 360 的 max-width 内，按从句边界硬换行。 -->
+      <TextBlock Classes="emptyBody"
+                 Text="在下方描述需求：/ 打开命令面板，@ 提及文件。&#10;agent 的工具调用会以 ChatACP 的脊柱行呈现。" />
+      <ItemsControl Classes="suggestionChips" ItemsSource="{Binding EmptySuggestions}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="7" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="system:String">
+            <Button Classes="suggestionChip" Content="{Binding}"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UseSuggestionCommand}"
+                    CommandParameter="{Binding}" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+
+    <!-- nx `.jump-bottom{right:14px;bottom:16px;width:30px;height:30px;border-radius:50%}`；
+         有未读时切到 `.has-unread`（自适应宽 + 计数）。 -->
+    <Border Classes="jumpWrap" IsVisible="{Binding ShowJumpBottom}">
+      <Panel>
+        <Button Classes="jumpBottom"
+                IsVisible="{Binding !HasUnread}"
+                Command="{Binding JumpToBottomCommand}"
+                ToolTip.Tip="回到最新">
+          <ctl:CoaxIcon Data="{StaticResource IconArrowDown}" />
+        </Button>
+        <Button Classes="jumpBottom hasUnread" Content="{Binding JumpBottomText}"
+                IsVisible="{Binding HasUnread}"
+                Command="{Binding JumpToBottomCommand}" />
+      </Panel>
+    </Border>
+
+    <!-- 计划胶囊（右上角悬浮，nx `.plan-bubble-wrap` top 12 / right 14） -->
+    <Border Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
+            Margin="0,12,14,0" IsVisible="{Binding HasPlan}">
+      <StackPanel Orientation="Horizontal" Spacing="5">
+        <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.1"
+                      Foreground="{DynamicResource CoaxPurple82}"
+                      Data="{StaticResource IconListChecks}" />
+        <TextBlock Classes="planPill" Text="{Binding PlanSummary}" />
+      </StackPanel>
+    </Border>
+      </Grid>
+      <!-- ══════════ 变更条（Keep/Undo）══════════ -->
+      <Border Grid.Row="1" Classes="changes" IsVisible="{Binding HasChanges}">
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+              <Border Classes="changesIcon">
+                <ctl:CoaxIcon Data="{StaticResource IconDiff}" />
+              </Border>
+              <TextBlock Classes="changesTitle" Text="{Binding ChangeTitle}" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+              <Button Classes="miniBtn keep" Content="全部保留" Command="{Binding KeepAllCommand}" />
+              <Button Classes="miniBtn undo" Content="全部撤销" Command="{Binding UndoAllCommand}" />
+            </StackPanel>
+          </Grid>
+          <!-- nx `.changes{max-height:180px}`：扣掉容器上下 padding(8×2)、标题行(24) 与 Spacing(6) 后列表上限 134。 -->
+          <ScrollViewer MaxHeight="134" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Changes}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="svc:ChangeEntry">
+                  <Border Classes="changeRow" Margin="0,0,0,4">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                      <Border Grid.Column="0" Classes="fileBadge" Classes.isNew="{Binding IsNew}">
+                        <TextBlock Text="{Binding Badge}" />
+                      </Border>
+                      <Button Grid.Column="1" Classes="pathBtn" Content="{Binding FileName}"
+                              Margin="8,0" ToolTip.Tip="{Binding Path}"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowDiffCommand}"
+                              CommandParameter="{Binding}" />
+                      <TextBlock Grid.Column="2" Classes="delta" Text="{Binding DeltaText}" Margin="8,0" />
+                      <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                        <Button Classes="miniBtn keep" Content="保留"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).KeepChangeCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Classes="miniBtn undo" Content="撤销"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UndoChangeCommand}"
+                                CommandParameter="{Binding}" />
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
         </StackPanel>
       </Border>
-    </Grid>
-
-    <!-- ══════════ 变更条（Keep/Undo）══════════ -->
-    <Border Grid.Row="2" Classes="changes" IsVisible="{Binding HasChanges}">
-      <StackPanel Spacing="6">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-            <Border Classes="changesIcon">
-              <TextBlock Text="±" />
-            </Border>
-            <TextBlock Classes="changesTitle" Text="{Binding ChangeTitle}" />
+      <!-- ══════════ 输入卡（nx `.composer` padding 4/16/18 + `.input-wrap` padding 6/10/2 + 22px 圆角玻璃壳）══════════ -->
+      <!-- nx `.composer-shell{backdrop-filter:blur(var(chatacp-chrome-blur,12px)) saturate(1.2)}`。
+           与玻璃壳同格同外边距，因此矩形与 22px 圆角都与壳一致。 -->
+      <ctl:BackdropGlass Classes="backdropGlass" Grid.Row="2" CornerRadius="22" Margin="16,4,16,18"
+                         LayerName="ChatWallpaperLayer" Image="{Binding Wallpaper}"
+                         MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
+                         ArtOpacity="{Binding WallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
+      <Border Grid.Row="2" x:Name="ComposerShell" Classes="composerShell" Margin="16,4,16,18">
+        <DockPanel>
+        <!-- nx `.composer-toolbar{padding:2px 10px 8px;justify-content:space-between;gap:8px}`，
+             内含 `select.header-select{height:28px;font-size:11.5px}`。 -->
+        <!-- nx DOM：`.composer-toolbar` > `.toolbar-left`(attach-btn + SessionPickers) / `.toolbar-right`
+             (ContextDonut + review-loop + cancel + send)。发送与停止在这一排，输入行只留 textarea。 -->
+        <Border DockPanel.Dock="Bottom" Classes="composerToolbar">
+          <Grid ColumnDefinitions="*,Auto">
+            <!-- nx `.toolbar-left{gap:6px}` 里再套一层 `.toolbar-pickers{gap:8px}`：
+                 附件按钮与选择器之间 6，选择器彼此之间 8。 -->
+            <!-- nx `.toolbar-left{flex:1 1 auto;min-width:0}`：左簇整体吃剩余宽度。
+                 外面这层要用 Grid —— StackPanel 在堆叠方向给子元素**无限宽**，里层那个 `*` 列会按内容
+                 量到 85 而压不下来，右簇多一颗键时两边就叠在一起（实测溢到 donut 下面 21px）。 -->
+            <Grid Grid.Column="0" ColumnDefinitions="Auto,6,*" VerticalAlignment="Center">
+              <!-- 26×26：这一排要装「附件 + MODEL 下拉 + REASONING 下拉 + 右侧三键
+                   （donut / 送审 / 停止⇄发送）」，nx 的 28px 附件键会把这排顶到 448px 之外。 -->
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4">
+                <Button Classes="iconBtn" Width="26" Height="26"
+                        ToolTip.Tip="添加附件（把文件以 @路径 插入输入）"
+                        Command="{Binding AttachCommand}">
+                  <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.9"
+                                Data="{StaticResource IconPaperclip}" />
+                </Button>
+                <Button Classes="iconBtn" Width="26" Height="26"
+                        ToolTip.Tip="附加图片（PNG/JPEG/GIF/WebP，走 ACP image 块直传）"
+                        Command="{Binding AttachImageCommand}">
+                  <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.9"
+                                Data="{StaticResource IconImage}" />
+                </Button>
+              </StackPanel>
+              <!-- nx `.toolbar-left{flex:1 1 auto;min-width:0;overflow:hidden}` 对 `.toolbar-right{flex-shrink:0}`：
+                   右簇按内容取宽、左簇吸收溢出（nx 原文注释即 selectors can clip）。同构落地：父列 `*,Auto`，
+                   左簇内部再按 `Auto,6,Auto,6,Auto,6,*` 摊开，最后一格（强度下拉）吃剩余宽度 ——
+                   右簇多一颗键时先压这一格，不会顶到按钮底下。
+                   不要给这两个下拉设 MaxWidth：Avalonia 的 ComboBox 模板里 Popup 也参与测量，MaxWidth
+                   只夹外框、不夹内容，内容会被压窄把文字截成「Grok 4」。 -->
+              <Grid Grid.Column="2" ColumnDefinitions="Auto,6,Auto,6,Auto,6,*"
+                    VerticalAlignment="Center" ClipToBounds="True">
+                <TextBlock Grid.Column="0" Classes="microLabel" Text="MODEL" VerticalAlignment="Center" />
+                <!-- 下拉用 Panel 套一层叠加箭头：模板自带的箭头占位会撑开「文字—箭头」间距，
+                     这里让模板箭头塌陷、由 nx 几何的 12×12 Path 贴右缘绘制（样式见 CoaxControls）。 -->
+                <Panel Grid.Column="2">
+                  <ComboBox Classes="headerSelect" ItemsSource="{Binding Models}"
+                            SelectedItem="{Binding SelectedModel}" PlaceholderText="模型"
+                            ToolTip.Tip="切换会话模型（ACP session/set_model）" />
+                  <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                </Panel>
+                <!-- nx `.model-label{font-size:10px;letter-spacing:.05em}`：与左邻 MODEL 同一号字，量到 99px。 -->
+                <TextBlock Grid.Column="4" Classes="microLabel" Text="REASONING EFFORT"
+                           VerticalAlignment="Center" IsVisible="{Binding HasReasoningEffort}" />
+                <!-- 吃剩余宽度的是这一列，但 ComboBox 不会长过自然宽（实测列 132 时下拉仍是 85），
+                     叠加箭头若按 Panel 右缘落位就会飘到空白里（实测偏出 47px）。让 Panel 贴左按内容取宽，
+                     箭头才贴着下拉右缘；富余的宽度留在这列里，与 nx 把空白留在最后一个选择器之后同形。 -->
+                <Panel Grid.Column="6" MinWidth="56" HorizontalAlignment="Left"
+                       IsVisible="{Binding HasReasoningEffort}">
+                  <ComboBox Classes="headerSelect" ItemsSource="{Binding ReasoningEfforts}"
+                            SelectedItem="{Binding SelectedReasoningEffort}" PlaceholderText="强度"
+                            ToolTip.Tip="推理强度（ACP session/set_config_option: reasoning_effort）" />
+                  <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                </Panel>
+              </Grid>
+            </Grid>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <!-- nx `.context-donut{height:26px;border-radius:8px;padding:0 6px;color:muted}`：
+                   16×16 视框、r=6、stroke 3、rotate(-90) 的环画在 26px 高圆角热区里，
+                   hover 时给 fg 10% 底（`.context-donut:hover`）。 -->
+              <Border Classes="donutHit" Width="24" ToolTip.Tip="{Binding ContextDonutTitle}">
+                <Canvas Width="16" Height="16" VerticalAlignment="Center">
+                  <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
+                  <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutOk}" />
+                  <Path Classes="donutArc warn" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutWarn}" />
+                  <Path Classes="donutArc err" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutError}" />
+                </Canvas>
+              </Border>
+              <!-- nx `#review-loop`：Composer 工具条 `.toolbar-right` 里排在 donut 之后、
+                   停止/发送之前，ShieldCheck 14/2.2，`.icon-btn.review-loop`。
+                   宿主侧没有 reviewer 载体时 nx 是**禁用**而不是隐藏（design
+                   2026-09-18-review-loop-extension-native §9.4：不能暗示一个做不到的复核），
+                   所以这里同样只做禁用态（`.icon-btn.review-loop:disabled{opacity:.35}`），
+                   等 Primary ↔ Reviewer 回路在 Coax 落地后把 ReviewLoopAvailable 打开即可。 -->
+              <Button Classes="iconBtn reviewBtn" Width="26" Height="26"
+                      IsEnabled="{Binding ReviewLoopAvailable}"
+                      ToolTip.Tip="送审：启动 Primary ↔ Reviewer 复核回路（当前没有 reviewer 载体）">
+                <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="2.2"
+                              Data="{StaticResource IconShieldCheck}" />
+              </Button>
+              <Button Classes="sendBtn cancel" IsVisible="{Binding IsBusy}"
+                      Command="{Binding CancelCommand}" ToolTip.Tip="停止">
+                <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.2"
+                              Data="{StaticResource IconSquare}" />
+              </Button>
+              <!-- nx 的发送光环是按钮外的 box-shadow，Avalonia 的 Button 无此属性，由本层 Border 承载。
+                   与 nx 的已知差异：nx 忙时停止键与发送键**并存**（发送键仍可点，宿主按 FIFO 排队下一回合，
+                   Composer.tsx 原文：Send stays clickable so typing queues the next turn）；
+                   Coax 的 session 侧没有排队队列（`CanSend => !IsBusy && 非空`），所以这一格忙时整颗
+                   让给停止键 —— 摆一颗点了会落空的发送键比少一颗键更糟。 -->
+              <Border Classes="sendRing" Classes.active="{Binding CanSend}">
+                <Button Classes="sendBtn"
+                        Command="{Binding SendCommand}" ToolTip.Tip="{Binding SendTip}">
+                  <ctl:CoaxIcon Width="15" Height="15" StrokeThickness="2.2"
+                                Data="{StaticResource IconArrowUp}" />
+                </Button>
+              </Border>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="10,6,10,2">
+          <!-- busy 排队条：dsh 排队消息形态（标签 + 可编辑 chip + 取消），队列空时整块隐藏 -->
+          <StackPanel Grid.Row="0" Spacing="3" IsVisible="{Binding QueuedVisible}" Margin="0,0,0,2">
+            <TextBlock Classes="toolKind" Text="{Binding QueuedCountText}" />
+            <ItemsControl ItemsSource="{Binding QueuedMessages}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="3" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:QueuedMessage">
+                  <Border Classes="queuedChip">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                      <Panel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Classes="queuedText" Text="{Binding Preview}" IsVisible="{Binding !Editing}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBox Classes="queuedEdit" Text="{Binding Text}" IsVisible="{Binding Editing}"
+                                 TextWrapping="Wrap" MinWidth="320" />
+                      </Panel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                        <Button Classes="miniBtn" Content="{Binding ToggleText}" Command="{Binding ToggleEditCommand}" />
+                        <Button Classes="miniBtn undo" Content="取消" Command="{Binding RemoveCommand}" />
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </StackPanel>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
-            <Button Classes="miniBtn keep" Content="全部保留" Command="{Binding KeepAllCommand}" />
-            <Button Classes="miniBtn undo" Content="全部撤销" Command="{Binding UndoAllCommand}" />
-          </StackPanel>
-        </Grid>
-        <!-- nx `.changes{max-height:180px}`：扣掉容器上下 padding(8×2)、标题行(24) 与 Spacing(6) 后列表上限 134。 -->
-        <ScrollViewer MaxHeight="134" VerticalScrollBarVisibility="Auto">
-          <ItemsControl ItemsSource="{Binding Changes}">
+          <!-- @ 文件提及浮层（对标 ZCode composer 的 @文件/技能提及） -->
+          <Border Grid.Row="1" Classes="mentionPop" MaxHeight="260" Margin="0,0,0,4"
+                  IsVisible="{Binding MentionOpen}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding MentionHits}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MentionHit">
+                    <Button Classes="rowBtn"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApplyMentionCommand}"
+                            CommandParameter="{Binding}">
+                      <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Grid.Column="0" Classes="toolKind" Text="{Binding KindText}" />
+                        <TextBlock Grid.Column="1" Classes="mentionPath" Text="{Binding Path}"
+                                   Margin="8,0,0,0" FontFamily="Cascadia Mono,Consolas,monospace"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+          <!-- 图片附件：发送前可见、可单张移除；发送时转成 ACP image content block。 -->
+          <ItemsControl Grid.Row="2" ItemsSource="{Binding PendingImages}" Margin="0,0,0,4"
+                        IsVisible="{Binding HasPendingImages}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="svc:ChangeEntry">
-                <Border Classes="changeRow" Margin="0,0,0,4">
-                  <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                    <Border Grid.Column="0" Classes="fileBadge" Classes.isNew="{Binding IsNew}">
-                      <TextBlock Text="{Binding Badge}" />
-                    </Border>
-                    <Button Grid.Column="1" Classes="pathBtn" Content="{Binding FileName}"
-                            Margin="8,0" ToolTip.Tip="{Binding Path}"
-                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowDiffCommand}"
+              <DataTemplate x:DataType="vm:ImageAttachment">
+                <Border Classes="card" Padding="6,3" Margin="0,0,6,4">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
+                            ToolTip.Tip="点击预览大图" Click="OnPendingImageClick"
+                            IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
+                      <Image Source="{Binding Thumb}" Width="26" Height="26" Stretch="UniformToFill" />
+                    </Button>
+                    <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
+                    <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Classes="toolKind" Text="{Binding MetaText}" VerticalAlignment="Center" />
+                    <Button Classes="miniBtn" Content="移除"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveImageCommand}"
                             CommandParameter="{Binding}" />
-                    <TextBlock Grid.Column="2" Classes="delta" Text="{Binding DeltaText}" Margin="8,0" />
-                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
-                      <Button Classes="miniBtn keep" Content="保留"
-                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).KeepChangeCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="miniBtn undo" Content="撤销"
-                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UndoChangeCommand}"
-                              CommandParameter="{Binding}" />
-                    </StackPanel>
-                  </Grid>
+                  </StackPanel>
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-        </ScrollViewer>
-      </StackPanel>
-    </Border>
-
-    <!-- ══════════ 用量 / 额度条（nx `.usage-strip`：140×5 条 + 11px 文本）══════════ -->
-    <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" Margin="12,4,12,6">
-      <Border Grid.Column="0" Classes="usageBar">
-        <Border Classes="usageFill" Width="{Binding QuotaBarWidth}" />
+          <TextBox Grid.Row="3" x:Name="ComposerInput" Classes="composerInput"
+                   Text="{Binding InputText}"
+                   GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
+                   AcceptsReturn="True" TextWrapping="Wrap"
+                   PlaceholderText="给 Grok 发消息…（Ctrl+Enter 发送，/ 命令，@ 提及文件）" />
+        </Grid>
+        </DockPanel>
       </Border>
-      <!-- nx `.usage-pill{height:28px;padding:0 8px;font-size:11px;border:1px solid line 90%;radius 8}`。 -->
-      <Border Grid.Column="1" Classes="usagePill" Margin="8,0,0,0">
-        <StackPanel Orientation="Horizontal" Spacing="5">
-          <Ellipse Classes="usageDot" Fill="{DynamicResource CoaxRunning}" />
-          <TextBlock Text="{Binding QuotaText}" />
-        </StackPanel>
-      </Border>
-      <TextBlock Grid.Column="3" Classes="usageText" Text="{Binding UsageText}" />
     </Grid>
 
-    <!-- ══════════ 输入卡（nx `.composer` padding 4/16/18 + `.input-wrap` padding 6/10/2 + 22px 圆角玻璃壳）══════════ -->
-    <Border Grid.Row="4" Classes="composerShell" Margin="16,4,16,18">
-      <DockPanel>
-      <!-- nx `.composer-toolbar{padding:2px 10px 8px;justify-content:space-between;gap:8px}`，
-           内含 `select.header-select{height:28px;font-size:11.5px}`。 -->
-      <Border DockPanel.Dock="Bottom" Classes="composerToolbar">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <ComboBox Grid.Column="0" Classes="headerSelect" ItemsSource="{Binding Models}"
-                    SelectedItem="{Binding SelectedModel}" PlaceholderText="模型"
-                    ToolTip.Tip="切换会话模型（ACP session/set_model）" />
-          <TextBlock Grid.Column="2" Classes="usageText" Text="{Binding SessionText}"
-                     TextTrimming="CharacterEllipsis" MaxWidth="220" VerticalAlignment="Center" />
-        </Grid>
-      </Border>
-      <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
-        <TextBox Grid.Column="0" x:Name="ComposerInput" Classes="composerInput"
-                 Text="{Binding InputText}"
-                 AcceptsReturn="True" TextWrapping="Wrap"
-                 PlaceholderText="给 Grok 发消息…（Ctrl+Enter 发送，/ 打开命令）" />
-        <Button Grid.Column="1" Classes="sendBtn" Content="➤" Margin="8,0,0,0"
-                Command="{Binding SendCommand}" IsVisible="{Binding !IsBusy}" />
-        <Button Grid.Column="1" Classes="sendBtn cancel" Content="■" Margin="8,0,0,0"
-                Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}" />
+    <!-- 主区竖线（会话栏 / 主区 的边界）：1px 视觉线 + 4px 拖动热区。 -->
+    <Border Grid.Row="1" Grid.RowSpan="2" Grid.Column="2" Classes="panelSep"
+            Width="1" HorizontalAlignment="Center" IsHitTestVisible="False" />
+    <GridSplitter x:Name="ChatSplitter" Grid.Row="1" Grid.RowSpan="2" Grid.Column="2"
+                  ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                  Background="Transparent" Cursor="SizeWestEast" />
+
+    <!-- 文件：对标参考截图编辑器区的「资源管理器 + 编辑器」两栏（树 280 + 竖线 + 查看器）。 -->
+    <Border Grid.Row="1" Grid.Column="3" Classes="paneMain" x:Name="FilesPane" IsVisible="{Binding ShowFilesPanel}">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <!-- 资源管理器列可拖动（下限 180 / 上限 560），编辑器列保底 240。 -->
+          <ColumnDefinition Width="280" MinWidth="180" MaxWidth="560" />
+          <ColumnDefinition Width="4" />
+          <ColumnDefinition Width="*" MinWidth="240" />
+        </Grid.ColumnDefinitions>
+        <views:FileTreePanel Grid.Column="0" DataContext="{Binding FileTree}" Margin="10,8,8,8" />
+        <Border Grid.Column="1" Classes="panelSep" Width="1" HorizontalAlignment="Center"
+                IsHitTestVisible="False" />
+        <GridSplitter Grid.Column="1" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                      Background="Transparent" Cursor="SizeWestEast" />
+        <views:FileViewerPanel Grid.Column="2" DataContext="{Binding FileViewer}" Margin="10,8,10,8" />
       </Grid>
-      </DockPanel>
     </Border>
 
+    <!-- 终端：主区面板之一（对标参考截图编辑器区的 TERMINAL 页签）。 -->
+    <Border Grid.Row="1" Grid.Column="3" Classes="paneMain" x:Name="TerminalPane" IsVisible="{Binding ShowTerminalPanel}">
+      <views:TerminalPanel DataContext="{Binding Terminal}" Margin="10,8" />
+    </Border>
+
+      </Grid>
+    </Panel>
+
     <!-- ══════════ 覆盖层 ══════════ -->
-    <!-- nx `.modal{background:#000 48% + blur(10px)}`：Avalonia 侧取 48% 黑（0x7A），不做模糊。 -->
-    <Border Grid.RowSpan="5" Background="#0000007A" IsVisible="{Binding AnyOverlayOpen}"
+    <!-- nx `.modal{background:#000 48% + blur(10px) saturate(1.05)}`：遮罩取 48% 黑（0x7A），
+         背板的毛玻璃由 `AppContent` 的 `BlurEffect` 承担（见 code-behind 的 AnyOverlayOpen）。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Background="#0000007A" IsVisible="{Binding AnyOverlayOpen}"
             PointerPressed="OnScrimPressed" ZIndex="20" />
 
     <!-- 命令面板 -->
-    <Border Grid.RowSpan="5" Classes="overlayCard" Width="620" MaxHeight="440"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard menu" Width="620" MaxHeight="440"
             HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,90,0,0"
+            Classes.shown="{Binding PaletteOpen}"
             IsVisible="{Binding PaletteOpen}" ZIndex="21">
       <DockPanel>
         <TextBox DockPanel.Dock="Top" Classes="field" Text="{Binding PaletteQuery}"
@@ -266,15 +1122,50 @@
     <!-- 会话历史 -->
     <!-- nx `.history-popover{top:calc(100% + 4px);right:8px;width:min(480px,100% - 16px);
          max-height:60vh;border-radius:12px;padding:10px}`：锚在页头下方右侧，宽度上限 480。 -->
-    <Border Grid.RowSpan="5" Classes="overlayCard" Width="480" MaxHeight="492"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard menu" Width="480" MaxHeight="492"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,52,8,0"
+            Classes.shown="{Binding HistoryOpen}"
             IsVisible="{Binding HistoryOpen}" ZIndex="21">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="会话历史（~/.grok/sessions）" />
-          <Button Grid.Column="1" Classes="iconBtn" Content="⟲"
-                  Command="{Binding RefreshHistoryCommand}" />
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding HistoryTitle}" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="刷新会话历史"
+                  Command="{Binding RefreshHistoryCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+          </Button>
         </Grid>
+        <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,6">
+          <TextBlock Classes="fieldDesc" IsVisible="{Binding IsWorkerHistory}"
+                     Text="{Binding HistoryScopeText}" TextWrapping="Wrap" />
+          <TextBox Classes="field" Text="{Binding SessionFilter}"
+                   PlaceholderText="搜索标题 / sessionId" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding SessionCountText}"
+                       VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="optionBtn" Content="加载更多"
+                    IsVisible="{Binding HasMoreSessions}" Command="{Binding LoadMoreSessionsCommand}" />
+          </Grid>
+          <Border Classes="card" IsVisible="{Binding HasRenamingSession}" Padding="8,6">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <TextBox Grid.Column="0" Classes="field" Text="{Binding RenameSessionTitle}"
+                       PlaceholderText="新的会话标题" />
+              <Button Grid.Column="1" Classes="optionBtn" Content="保存"
+                      Command="{Binding ConfirmRenameSessionCommand}" />
+              <Button Grid.Column="2" Classes="optionBtn" Content="取消"
+                      Command="{Binding CancelRenameSessionCommand}" />
+            </Grid>
+          </Border>
+          <Border Classes="card" IsVisible="{Binding HasPendingDeleteSession}" Padding="8,6">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding PendingDeleteText}"
+                         TextWrapping="Wrap" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="optionBtn" Content="删除"
+                      Command="{Binding ConfirmDeleteSessionCommand}" />
+              <Button Grid.Column="2" Classes="optionBtn" Content="取消"
+                      Command="{Binding CancelDeleteSessionCommand}" />
+            </Grid>
+          </Border>
+        </StackPanel>
         <TextBlock DockPanel.Dock="Bottom" Classes="fieldDesc"
                    Text="读磁盘摘要（与 ChatACP 同源）；点条目用 session/load 载入。" Margin="2,8,0,0" />
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -283,7 +1174,7 @@
               <DataTemplate x:DataType="vm:SessionListItem">
                 <!-- nx `.history-row{border-radius:8px}` + `.history-dot{7×7;fg 18%}`；
                      active = accent 14% 底 + ok 点（3px ok 16% 光环）。 -->
-                <Grid ColumnDefinitions="Auto,*">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                   <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsActive}" />
                   <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LoadSessionCommand}"
@@ -295,6 +1186,21 @@
                       <TextBlock Classes="toolKind" Text="{Binding SessionId}" />
                     </StackPanel>
                   </Button>
+                  <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="{Binding PinTip}"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).TogglePinSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <TextBlock Text="{Binding PinGlyph}" FontSize="13" />
+                  </Button>
+                  <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="重命名会话"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestRenameSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <ctl:CoaxIcon Data="{StaticResource IconFilePen}" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="4" Classes="iconBtn" ToolTip.Tip="删除会话"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestDeleteSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <ctl:CoaxIcon Data="{StaticResource IconTrash2}" Width="13" Height="13" />
+                  </Button>
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
@@ -303,12 +1209,33 @@
       </DockPanel>
     </Border>
 
+    <!-- R2 / C16：快捷键一览（Ctrl+/；Esc 或再按一次收起）。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" Width="430" MaxHeight="520"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding ShortcutsOpen}" IsVisible="{Binding ShortcutsOpen}" ZIndex="21">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="快捷键（Ctrl+/ 关闭）" />
+        <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding ShortcutList}" Margin="0,10,0,0">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ShortcutRow">
+              <Grid ColumnDefinitions="150,*" Margin="0,2,0,2">
+                <TextBlock Grid.Column="0" Classes="value" Text="{Binding Keys}" />
+                <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Action}" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock DockPanel.Dock="Bottom" Classes="fieldDesc" Margin="0,8,0,0"
+                   Text="按键处理集中在 MainWindow.OnKeyDown（隧道段）；文件查看器的 Ctrl+F 只在查看器有焦点时生效。" />
+      </DockPanel>
+    </Border>
+
     <!-- ══════════ Inspector 报文检查器（nx `#ins-root` / `.ins-app`：整屏 app，230px 左导航 + 详情）══════════
          nx 侧 Inspector 挂在独立根 `#ins-root`，占满宿主面板，所以这里也整屏方角；
          通道列表 = 主会话 / 各 worker（WorkerPool.Wire 出来的真实报文）/ 运行日志。 -->
-    <Border Grid.RowSpan="5" Classes="overlayCard insApp" CornerRadius="0"
+    <Border Grid.Row="1" Grid.Column="3" Classes="paneApp" x:Name="InspectorPane"
             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-            IsVisible="{Binding InspectorOpen}" ZIndex="21">
+            IsVisible="{Binding ShowInspectorPanel}">
       <DockPanel>
         <!-- `.ins-header`：gap 10 + padding 8/12 + 底边 1px line + bg panel。 -->
         <Border DockPanel.Dock="Top" Classes="insHeader">
@@ -326,10 +1253,14 @@
             </Border>
             <TextBlock Grid.Column="2" Classes="insCounts" Text="{Binding InsCountsText}" />
             <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
-              <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="刷新通道列表与报文"
-                      Command="{Binding RefreshInspectorCommand}" />
-              <Button Classes="iconBtn" Content="✕" ToolTip.Tip="关闭 (Ctrl+I)"
-                      Command="{Binding CloseOverlaysCommand}" />
+              <Button Classes="iconBtn" ToolTip.Tip="刷新通道列表与报文"
+                      Command="{Binding RefreshInspectorCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+              </Button>
+              <Button Classes="iconBtn" ToolTip.Tip="关闭 (Ctrl+I)"
+                      Command="{Binding CloseOverlaysCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconX}" />
+              </Button>
             </StackPanel>
           </Grid>
         </Border>
@@ -337,6 +1268,11 @@
         <!-- `.ins-layout{grid-template-columns:230px 1fr}` -->
         <Grid ColumnDefinitions="230,*">
           <!-- `.ins-nav`：右边线 line 82% + panel 82% 底 + padding 8 + 行距 2。 -->
+          <!-- nx `.ins-nav{background:panel var(chatacp-chrome-opacity-pct,82%);backdrop-filter:blur(var(chatacp-chrome-blur,16px)) saturate(1.08)}`。 -->
+          <ctl:BackdropGlass Classes="backdropGlass" Grid.Column="0"
+                             LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
+                             MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
+                             ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
           <Border Grid.Column="0" Classes="insNav">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel>
@@ -493,136 +1429,231 @@
     <!-- 工作台：Workers / Workflow · WCI 视图 · 旁观 · VPN（plan §4.7–§4.10、§4.15）
          nx 侧是整屏两栏 app（DOM 根 `next-app workers-app`、`.workers-layout{248px 1fr}`），
          所以这里也占满窗口且方角；WCI / 旁观 / VPN / 自动化四个页签是 nx bundle 里没有的 Coax 聚合视图。 -->
-    <Border Grid.RowSpan="5" Classes="overlayCard" CornerRadius="0"
+    <Border Grid.Row="1" Grid.Column="3" Classes="paneApp" x:Name="WorkbenchPane"
             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-            IsVisible="{Binding WorkbenchOpen}" ZIndex="21">
-      <DockPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-          <TextBlock Grid.Column="0" Classes="overlayTitle"
-                     Text="工作台（MCP 四端点 · worker 池 · workflow · WCI · 旁观 · VPN）" />
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-            <Button Classes="iconBtn" Content="⟲" ToolTip.Tip="刷新 workers / workflow"
-                    Command="{Binding RefreshWorkersCommand}" />
-            <Button Classes="iconBtn" Content="⌗" ToolTip.Tip="刷新 workflow"
-                    Command="{Binding RefreshWorkflowsCommand}" />
-            <Button Classes="iconBtn" Content="✕" Command="{Binding CloseOverlaysCommand}" />
-          </StackPanel>
-        </Grid>
-        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding McpEndpointText}"
-                   Margin="0,0,0,4" TextTrimming="CharacterEllipsis" />
-        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding WorkerSummaryText}"
-                   Margin="0,0,0,8" />
-
-        <TabControl x:Name="WorkbenchTabs" SelectedIndex="{Binding WorkbenchTab}">
+            IsVisible="{Binding ShowWorkbenchPanel}">
+      <Panel>
+        <!-- 主区壁纸已上移到根栅格（MainWallpaperLayer）：文件 / 终端 / 检查器 / 工作台
+             共用同一张 workersUiTheme 背景图，这里不再单独铺底色与壁纸。 -->
+        <DockPanel>
+        <!-- nx `.workers-app` 里页签条下面直接就是 `.workers-layout`，没有元信息行。
+             原先那行（MCP 状态丸 + worker 计数 + 两枚刷新键）已拆掉，各自归位：
+             MCP 概要与端点清单进左栏 `.nav-brand-row` 的 `.status-dot-btn`（`navStatusDotBtn`
+             + 它内部的 8×8 `navBrandDot`，点一下即刷新 worker 列表），worker / 旁观计数进
+             `Workers` 节头与其 ToolTip；参考里 `Workers` 段头没有动作键，动作键只剩
+             `Workflows` 段头右端那一枚 `.mini-btn`。 -->
+        <TabControl Classes="paneTabs" x:Name="WorkbenchTabs" SelectedIndex="{Binding WorkbenchTab}">
           <!-- ── Workers / Workflow ── -->
           <TabItem Header="Workers / Workflow">
             <!-- nx `.workers-layout{grid-template-columns:248px 1fr}` + `.workers-nav`
                  （panel 82% 底、line 82% 右边线、8/8/12 内边距）：左栏固定 248，右栏自适应；
                  窄栏里的表单改纵向与换行排布，避免横向溢出。 -->
-            <Grid ColumnDefinitions="248,*" Margin="0,8,0,0">
-              <Border Grid.Column="0" Classes="workbenchNav">
+            <Grid ColumnDefinitions="Auto,*" Margin="0,8,0,0">
+              <!-- 收起态的 56px 窄轨（nx `.workers-app.is-nav-collapsed`）：新建键 + 头像 + 展开键。 -->
+              <Border Grid.Column="0" Classes="navRailBar" IsVisible="{Binding WorkbenchNavCollapsed}">
                 <DockPanel>
-                  <!-- `.nav-title`：11px/650 + 前缀色轨（3×10 accent 55%）。 -->
-                  <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
-                    <Border Classes="navRail" />
-                    <TextBlock Classes="navTitle" Text="WORKER 池" />
-                  </StackPanel>
-
-                  <!-- `.duty-pill`：height 28 / radius 999 / 选中 = accent 实心。 -->
-                  <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding DutyOptions}" Margin="0,0,0,6">
-                    <ItemsControl.ItemsPanel>
-                      <ItemsPanelTemplate>
-                        <WrapPanel />
-                      </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="vm:DutyPillRow">
-                        <Button Classes="dutyPill" Content="{Binding Label}" Margin="0,0,6,6"
-                                Classes.selected="{Binding IsSelected}"
-                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickDutyCommand}"
-                                CommandParameter="{Binding Id}" />
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-
-                  <TextBox DockPanel.Dock="Bottom" Classes="configInput" Text="{Binding WorkerLabel}"
-                           Watermark="标签（可空）" Margin="0,6,0,0" />
-                  <TextBox DockPanel.Dock="Bottom" Classes="field" Text="{Binding WorkerPrompt}" AcceptsReturn="True"
-                           TextWrapping="Wrap" Height="64" Watermark="给选中 worker 的提示…" Margin="0,6,0,0" />
-                  <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="6" Margin="0,6,0,0">
-                    <Button Classes="optionBtn primary" Content="创建" Command="{Binding CreateWorkerCommand}" />
-                    <Button Classes="optionBtn" Content="发送" Command="{Binding SendWorkerCommand}" />
-                    <Button Classes="optionBtn" Content="等待 30s" Command="{Binding WaitWorkerCommand}" />
-                    <Button Classes="optionBtn" Content="停止" Command="{Binding StopWorkerCommand}" />
-                  </StackPanel>
-
-                  <!-- `.nav-item.worker-row`：min-height 44 / padding 8 10 / radius 8 / gap 10；
-                       选中 = duty 色 14% 底 + 左侧 2.5px duty 色轨；头像 28 圆 + 8px 状态珠。 -->
-                  <!-- nx `.section-head`（`Workers` + `.section-count`，计数仅在非空时显示）
-                       + `.nav-empty`（列表为空时的原文提示）。 -->
-                  <Grid DockPanel.Dock="Top" Classes="sectionHead" ColumnDefinitions="Auto,Auto,*">
-                    <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workers" />
-                    <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding WorkerSectionCount}" />
-                    <TextBlock Grid.Column="2" Classes="sectionHint" Text="仅 developer 可写" />
-                  </Grid>
-                  <TextBlock DockPanel.Dock="Top" Classes="navEmpty" TextWrapping="Wrap"
-                             Text="暂无 Worker（Primary create/send 会自动创建或复用）"
-                             IsVisible="{Binding !HasWorkers}" />
-
-                  <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
+                  <Button x:Name="RailNewButton" DockPanel.Dock="Top" Classes="railAdd" Margin="0,0,0,10" ToolTip.Tip="新建 Worker"
+                          Command="{Binding CreateWorkerCommand}">
+                    <ctl:CoaxIcon Width="16" Height="16" StrokeThickness="2.2" Data="{StaticResource IconPlus}" />
+                  </Button>
+                  <Button DockPanel.Dock="Bottom" Classes="railBtn" ToolTip.Tip="展开导航"
+                          Command="{Binding ToggleWorkbenchNavCommand}">
+                    <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="2" Data="{StaticResource IconChevronsRight}" />
+                  </Button>
+                  <ScrollViewer VerticalScrollBarVisibility="Hidden">
                     <ItemsControl ItemsSource="{Binding Workers}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:WorkerRow">
-                          <!-- 选中色轨（`inset 2.5px 0 0`）要贴满 44px 的按钮高度，而按钮内边距会
-                               限制子元素高度，所以轨与按钮同放在一个 Grid 里、由轨单独贴左边缘。 -->
-                          <Grid Margin="0,0,0,4">
-                          <Button Classes="rowBtn navRow" HorizontalAlignment="Stretch"
+                          <Button Classes="railWorker" Margin="0,0,0,6"
                                   Classes.selected="{Binding IsSelected}"
-                                  Classes.dutyDesigner="{Binding IsDesigner}"
-                                  Classes.dutyDeveloper="{Binding IsDeveloper}"
-                                  Classes.dutyReviewer="{Binding IsReviewer}"
-                                  Classes.dutyAuto="{Binding IsAuto}"
+                                  ToolTip.Tip="{Binding Label}"
                                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkerCommand}"
                                   CommandParameter="{Binding}">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                              <Border Grid.Column="0" Classes="rowAvatar">
-                                <TextBlock Text="{Binding AvatarText}" />
-                              </Border>
-                              <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock Classes="toolKind" Text="{Binding DetailText}"
-                                           TextTrimming="CharacterEllipsis" />
-                              </StackPanel>
-                              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <Border Classes="dutyBadge"
-                                        Classes.designer="{Binding IsDesigner}"
-                                        Classes.developer="{Binding IsDeveloper}"
-                                        Classes.reviewer="{Binding IsReviewer}"
-                                        Classes.auto="{Binding IsAuto}">
-                                  <TextBlock Text="{Binding DutyBadgeText}" />
-                                </Border>
-                                <Ellipse Classes="rowDot"
-                                         Classes.starting="{Binding DotStarting}"
-                                         Classes.running="{Binding DotRunning}"
-                                         Classes.perm="{Binding DotPerm}"
-                                         Classes.err="{Binding DotErr}"
-                                         Classes.done="{Binding DotDone}" />
-                              </StackPanel>
-                            </Grid>
+                            <TextBlock Text="{Binding AvatarText}" />
                           </Button>
-                          <Border Classes="dutyRail"
-                                  Classes.designer="{Binding IsDesigner}"
-                                  Classes.developer="{Binding IsDeveloper}"
-                                  Classes.reviewer="{Binding IsReviewer}"
-                                  Classes.auto="{Binding IsAuto}"
-                                  IsVisible="{Binding IsSelected}" />
-                          </Grid>
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
                   </ScrollViewer>
                 </DockPanel>
+              </Border>
+
+              <!-- nx `.workers-nav{backdrop-filter:blur(var(chatacp-chrome-blur,16px)) saturate(1.08)}`：
+                   取工作台自己的主题包壁纸层，收起态随导航一起隐藏。 -->
+              <ctl:BackdropGlass Classes="backdropGlass" Grid.Column="0"
+                                 IsVisible="{Binding !WorkbenchNavCollapsed}"
+                                 LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
+                                 MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
+                                 ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
+              <Border Grid.Column="0" Classes="workbenchNav" IsVisible="{Binding !WorkbenchNavCollapsed}">
+                <!-- 导航内容（品牌行 / 新建键 / 搜索 / 列表）在本栏一块；「新建 Worker」弹层搬到根栅格浮层带（见文件末尾）。 -->
+                <Panel>
+                <DockPanel>
+                  <!-- `.nav-brand-row`：品牌标 20 + 「Workers」14/500 + 状态珠 + 收起键；
+                       负外边距让它贴着导航顶部与左右边缘全宽出血，底边线横贯整栏。 -->
+                  <Border DockPanel.Dock="Top" Classes="navBrandRow" Margin="-8,-8,-8,8">
+                    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="0">
+                      <ctl:CoaxIcon Grid.Column="0" Classes="navBrandMark" Data="{StaticResource IconAcpMark}" />
+                      <TextBlock Grid.Column="1" Classes="navBrandTitle" Text="Workers"
+                                 ToolTip.Tip="{Binding McpSummaryText}" />
+                      <!-- nx `.nav-brand-row` 的状态珠：概要挂在标题上，珠上给完整端点清单。 -->
+                                            <!-- nx `.status-dot-btn`：28×28 圆钮，内嵌 8×8 `.status-dot`；参考里刷新入口在这枚钮上，
+                           Workers 段头不挂动作键（`.section-head` 只有标题 + 计数）。 -->
+                      <Button Grid.Column="3" Classes="navStatusDotBtn" ToolTip.Tip="{Binding McpRefreshTip}"
+                              Command="{Binding RefreshWorkersCommand}">
+                        <Border Classes="navBrandDot" Classes.isOk="{Binding McpRunning}" />
+                      </Button>
+                      <Button Grid.Column="4" Classes="navCollapse" ToolTip.Tip="收起导航"
+                              Command="{Binding ToggleWorkbenchNavCommand}">
+                        <ctl:CoaxIcon Data="{StaticResource IconChevronsLeft}" />
+                      </Button>
+                    </Grid>
+                  </Border>
+
+                  <!-- nx `.top-actions{padding:2px 0 8px}` + `.top-btn.primary`：全宽 accent 主键，
+                       点开 `Gs` 弹层（职责药丸、标签、强制新建都在弹层里，nx 的导航栏没有这一行）。 -->
+                  <Button x:Name="NewWorkerButton" DockPanel.Dock="Top" Classes="newWorker" Margin="0,2,0,8"
+                          ToolTip.Tip="新建 / 复用 Worker"
+                          Command="{Binding ToggleCreateWorkerCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="2.2" Data="{StaticResource IconPlus}" />
+                      <TextBlock Text="新建 Worker" />
+                    </StackPanel>
+                  </Button>
+
+                  <!-- `.search-row`：30 高 / radius 999 / 边 line 90% / 底 panel-alt 60%；
+                       nx 用同一个搜索框同时过滤 worker 与 workflow 列表。 -->
+                  <Border DockPanel.Dock="Top" Classes="searchRow" Margin="0,0,0,6">
+                    <DockPanel>
+                      <ctl:CoaxIcon DockPanel.Dock="Left" Classes="searchGlyph" Data="{StaticResource IconSearch}" />
+                      <TextBox Classes="navSearch" Text="{Binding WorkerFilter}"
+                               PlaceholderText="搜索 worker / 脚本…" />
+                    </DockPanel>
+                  </Border>
+
+                  <!-- 两个列表共用一个滚动区（与参考一致）：Workers 段在上、Workflows 段在下。 -->
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
+                    <StackPanel>
+                    <!-- nx `.section-head`（`Workers` + `.section-count`，计数仅在非空时显示）
+                         + `.nav-empty`（列表为空时的提示行）。 -->
+                    <!-- nx `.workers-app .section-head` 只有标题 + 计数；刷新入口在品牌行的 `.status-dot-btn`。 -->
+                    <Grid Classes="sectionHead" ColumnDefinitions="Auto,Auto,*">
+                      <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workers"
+                                 ToolTip.Tip="{Binding WorkerSummaryText}" />
+                      <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding WorkerSectionCount}" />
+                    </Grid>
+                    <TextBlock Classes="navEmpty" TextWrapping="Wrap"
+                               Text="{Binding WorkerEmptyText}"
+                               IsVisible="{Binding !HasWorkers}" />
+
+                    <ItemsControl ItemsSource="{Binding Workers}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkerRow">
+                          <!-- nx `.nav-item-sub`：`row-agent`（agent 名）→ `duty-badge` → `rel-time`（右对齐）。
+                               `.row-dot` 是头像右下角的外挂角标（`right:-2px;bottom:-2px`），故用 Panel 叠放。 -->
+                          <!-- nx 的 `.nav-item-wrap` 之间没有外边距（next.js 里 `nav-section` 直接 map 出 wrap），
+                               行与行贴合；行高由 padding 8 + 标题 18 + gap 4 + 副行 18 撑到 56。 -->
+                          <Grid>
+                          <Button Classes="rowBtn navRow" HorizontalAlignment="Stretch"
+                                  Classes.selected="{Binding IsSelected}"
+                                  ToolTip.Tip="{Binding DetailText}"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkerCommand}"
+                                  CommandParameter="{Binding}">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                              <Panel Grid.Column="0" Width="30" Height="30" VerticalAlignment="Center">
+                                <Border Classes="rowAvatar" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                  <TextBlock Text="{Binding AvatarText}" />
+                                </Border>
+                                <Ellipse Classes="rowDot"
+                                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                         Classes.starting="{Binding DotStarting}"
+                                         Classes.running="{Binding DotRunning}"
+                                         Classes.perm="{Binding DotPerm}"
+                                         Classes.err="{Binding DotErr}"
+                                         Classes.done="{Binding DotDone}" />
+                              </Panel>
+                              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                <!-- nx bundle 的 nav 行结构（next.js offset 455653）：
+                                     `.nav-item-title` = 标签 + 可选的 `.ins-badge.badge-perm` 待授权；
+                                     `.nav-item-sub` = `row-agent` + `duty-badge` + 通知角标（P/N）
+                                     + `rel-time`。参考截图里职责徽标就在副行
+                                     （`myflicker  d+r  ……  刚刚`）。 -->
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                  <TextBlock Classes="rowName" Text="{Binding Label}" />
+                                  <Border Classes="insBadge badgePerm" VerticalAlignment="Center"
+                                          IsVisible="{Binding PendingPermission}">
+                                    <TextBlock Text="待授权" />
+                                  </Border>
+                                </StackPanel>
+                                <!-- nx `.workers-app .nav-item-sub{display:flex;align-items:center;gap:4px}`：
+                                     未占用的 `*` 列把 `.rel-time`（`margin-left:auto`）推到卡片右缘。 -->
+                                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="4">
+                                  <TextBlock Grid.Column="0" Classes="rowAgent" Text="{Binding AgentName}" />
+                                  <Border Grid.Column="1" Classes="dutyBadge"
+                                          Classes.designer="{Binding IsDesigner}"
+                                          Classes.developer="{Binding IsDeveloper}"
+                                          Classes.reviewer="{Binding IsReviewer}"
+                                          Classes.auto="{Binding IsAuto}">
+                                    <TextBlock Text="{Binding DutyBadgeText}" />
+                                  </Border>
+                                  <Border Grid.Column="2" Classes="insBadge" HorizontalAlignment="Left"
+                                          IsVisible="{Binding HasNotifyBadge}"
+                                          ToolTip.Tip="{Binding NotifyTooltip}">
+                                    <TextBlock Text="{Binding NotifyBadgeText}" />
+                                  </Border>
+                                  <TextBlock Grid.Column="4" Classes="relTime" Text="{Binding RelTime}" />
+                                </Grid>
+                              </StackPanel>
+                            </Grid>
+                          </Button>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- nx `.section-head`：`Workflows` + 计数 + 右端一枚刷新键。 -->
+                    <Grid Classes="sectionHead" ColumnDefinitions="Auto,Auto,*,Auto" Margin="8,10,8,7">
+                      <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workflows" />
+                      <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding WorkflowSectionCount}" />
+                      <Button Grid.Column="3" Classes="headIconBtn" ToolTip.Tip="重新扫描 workflow 脚本（global / workspace）"
+                              Command="{Binding RefreshWorkflowsCommand}">
+                        <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="2" Data="{StaticResource IconRefreshCw}" />
+                      </Button>
+                    </Grid>
+                    <TextBlock Classes="navEmpty" TextWrapping="Wrap"
+                               Text="{Binding WorkflowEmptyText}"
+                               IsVisible="{Binding !HasWorkflows}" />
+
+                    <ItemsControl ItemsSource="{Binding Workflows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkflowRow">
+                          <Grid>
+                            <!-- nx 里 workflow 行用通用 `.nav-item`（min-height 56、padding 12/14、
+                                 radius 10），worker 行才用 `.nav-item.worker-row`（44、8/10、radius 8）。 -->
+                            <Button Classes="rowBtn navItem" HorizontalAlignment="Stretch"
+                                    Classes.selected="{Binding IsSelected}"
+                                    ToolTip.Tip="{Binding MetaText}"
+                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkflowCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="32,*" ColumnSpacing="10">
+                                <Border Grid.Column="0" Classes="rowGlyph">
+                                  <ctl:CoaxIcon Data="{StaticResource IconScrollText}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                  <TextBlock Classes="rowName" Text="{Binding Name}" />
+                                  <!-- nx 的 workflow 行副文本是 `.row-agent`（状态 / idle），始终 muted。 -->
+                                  <TextBlock Classes="rowSub" Text="{Binding RunStatus}" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    </StackPanel>
+                  </ScrollViewer>
+                </DockPanel>
+                </Panel>
               </Border>
 
               <Grid Grid.Column="1" Margin="12,0,0,0">
@@ -632,10 +1663,10 @@
                 <Grid Classes="workerView" RowDefinitions="Auto,*,Auto" Margin="0,10,0,0" IsVisible="{Binding WorkerViewVisible}">
                 <!-- worker 头 + 会话标签页（nx `.worker-head` / `.ch-row2` / `.session-tab`）：
                      选中 worker 时列出它的 ACP 会话，点标签切焦点（focusSession）。 -->
-                <Border Grid.Row="0" Classes="workerHead" IsVisible="{Binding WorkerHeadVisible}">
+                <Border Grid.Row="0" Classes="workerHead" IsVisible="{Binding WorkerHeadVisible}" ZIndex="30">
                   <StackPanel Classes="workerHeadBody">
-                  <Grid Classes="chRow1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto">
-                    <Border Grid.Column="0" Classes="rowAvatar">
+                  <Grid Classes="chRow1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto">
+                    <Border Grid.Column="0" Classes="rowAvatar headAvatar">
                       <TextBlock Text="{Binding SelectedWorkerAvatar}" />
                     </Border>
                     <TextBlock Grid.Column="1" Classes="runName" Text="{Binding SelectedWorkerLabel}" />
@@ -646,17 +1677,52 @@
                             Classes.auto="{Binding SelectedWorkerIsAuto}">
                       <TextBlock Text="{Binding SelectedWorkerDutyBadge}" />
                     </Border>
-                    <TextBlock Grid.Column="3" Classes="runMeta" Text="{Binding SelectedWorkerSessionText}"
-                               HorizontalAlignment="Left" />
-                    <ComboBox Grid.Column="4" Classes="chSelect" IsVisible="{Binding HasWorkerModels}"
-                              ItemsSource="{Binding WorkerModelOptions}"
-                              SelectedItem="{Binding SelectedWorkerModel}"
-                              ToolTip.Tip="切换该 worker 会话的模型（ACP session/set_model）" />
-                    <Button Grid.Column="5" Classes="miniBtn" Content="新会话"
-                            ToolTip.Tip="在同一个 worker 进程上再开一个 ACP 会话"
-                            Command="{Binding NewWorkerSessionCommand}" />
+                    <!-- 第 3 列是 `.head-spacer`（flex:1），把右侧三件套推到行尾。 -->                    <!-- 只读/可写徽章在这一列的行首（紧跟职责徽章）：输入栏那一排要放
+                         MODE/MODEL/THINKING 三组下拉，555px 宽的 worker 栏放不下它（差 42px）。 -->
+                    <Border Grid.Column="3" Classes="rwBadge" HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            Classes.readOnly="{Binding !WorkerCanWrite}"
+                            Classes.canWrite="{Binding WorkerCanWrite}"
+                            ToolTip.Tip="该 worker 职责是否允许写文件（只读职责只回报、不改文件）">
+                      <TextBlock Text="{Binding WorkerWriteBadgeText}" />
+                    </Border>
+                    <Panel Grid.Column="4" IsVisible="{Binding HasAgents}">
+                      <ComboBox Classes="chSelect" ItemsSource="{Binding AgentOptions}"
+                                SelectedItem="{Binding SelectedWorkerAgent}"
+                                ToolTip.Tip="切换 Agent（会重起这个 worker 的进程，旧会话作废）" />
+                      <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                    </Panel>
+                    <Panel Grid.Column="5">
+                      <ComboBox Classes="chSelect" ItemsSource="{Binding WorkerNotifyOptions}"
+                                SelectedItem="{Binding SelectedWorkerNotify}"
+                                ToolTip.Tip="回合结束通知模式：Primary 注入侧栏 / Next 链式传递 / 关闭">
+                        <ComboBox.ItemContainerTheme>
+                          <ControlTheme x:DataType="vm:WorkerNotifyOption" TargetType="ComboBoxItem"
+                                        BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+                            <Setter Property="IsEnabled" Value="{Binding Enabled}" />
+                          </ControlTheme>
+                        </ComboBox.ItemContainerTheme>
+                      </ComboBox>
+                      <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                    </Panel>
+                    <Panel Grid.Column="6">
+                      <Button Classes="iconBtn" ToolTip.Tip="该 worker 的磁盘会话历史（C4）"
+                              Command="{Binding OpenWorkerHistoryCommand}">
+                        <ctl:CoaxIcon Width="15" Height="15" Data="{StaticResource IconHistory}" />
+                      </Button>
+                    </Panel>
+                    <Panel Grid.Column="7">
+                      <Button x:Name="WorkerMoreButton" Classes="iconBtn"
+                              Classes.isActive="{Binding IsWorkerMenuOpen}"
+                              Command="{Binding ToggleWorkerMenuCommand}"
+                              ToolTip.Tip="更多操作">
+                        <ctl:CoaxIcon Width="15" Height="15" StrokeThickness="1.9"
+                                      Data="{StaticResource IconMoreVertical}" />
+                      </Button>
+                    </Panel>
                   </Grid>
-                  <ItemsControl Classes="sessionTabs chRow2" ItemsSource="{Binding WorkerSessionTabs}">
+                  <ItemsControl Classes="sessionTabs chRow2" ItemsSource="{Binding WorkerSessionTabs}"
+                                ToolTip.Tip="{Binding SelectedWorkerSessionText}">
                     <ItemsControl.ItemsPanel>
                       <ItemsPanelTemplate>
                         <WrapPanel Orientation="Horizontal" />
@@ -670,7 +1736,8 @@
                                 ToolTip.Tip="{Binding StatusText}">
                           <StackPanel Orientation="Horizontal" Spacing="5">
                             <Ellipse Classes="tabBusyDot" IsVisible="{Binding Busy}" />
-                            <TextBlock Classes="tabPermMark" Text="⚿" IsVisible="{Binding PendingPermission}" />
+                            <ctl:CoaxIcon Classes="tabPermMark" Data="{StaticResource IconShieldCheck}"
+                                          IsVisible="{Binding PendingPermission}" />
                             <TextBlock Classes="sessionTabLabel" Text="{Binding Label}" />
                           </StackPanel>
                         </Button>
@@ -695,21 +1762,126 @@
                   </ScrollViewer>
                 </Border>
 
-                <!-- `.empty-state` 的 worker 变体：未选 worker 或该会话为空时的居中文案。 -->
+                <!-- 空态分两种（nx 同形）：没选 worker = `.empty-state` 的 workers 变体（72px 艺术图 + 标题 + 提示）；
+                     选了但没消息 = `.worker-empty`（标题 + 正文 + 建议 chip + 快捷键行）。 -->
                 <StackPanel Grid.Row="1" Classes="workerEmpty" IsVisible="{Binding !HasWorkerTranscript}">
+                  <Panel Classes="emptyMark" IsVisible="{Binding !WorkerHeadVisible}">
+                    <Ellipse Classes="emptyMarkGlow" />
+                    <Ellipse Classes="emptyMarkRing" />
+                    <ctl:CoaxIcon Classes="emptyMarkGlyph" Data="{StaticResource IconAcpMark}" />
+                  </Panel>
                   <TextBlock Classes="workerEmptyTitle" Text="{Binding WorkerTranscriptEmptyText}" />
+                  <TextBlock Classes="workerEmptyBody" Text="{Binding WorkerEmptyBody}" />
+                  <ItemsControl Classes="workerSuggestionChips" ItemsSource="{Binding WorkerEmptySuggestions}"
+                                IsVisible="{Binding WorkerHeadVisible}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Spacing="8" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="system:String">
+                        <Button Classes="workerSuggestionChip" Content="{Binding}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UseWorkerSuggestionCommand}"
+                                CommandParameter="{Binding}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <StackPanel Classes="emptyKeys" Orientation="Horizontal" Spacing="4"
+                              IsVisible="{Binding WorkerHeadVisible}">
+                    <Border Classes="emptyKbd"><TextBlock Text="Ctrl+Enter" /></Border>
+                    <TextBlock Classes="emptyKeyHint" Text="发送 ·" />
+                    <Border Classes="emptyKbd"><TextBlock Text="Enter" /></Border>
+                    <TextBlock Classes="emptyKeyHint" Text="换行" />
+                  </StackPanel>
                 </StackPanel>
 
                 <!-- `.composer{padding:8px 10px 14px}` + `.composer-shell`（数值同主输入卡）。 -->
+                <!-- nx 工作台一侧同一个 `.composer-shell`（blur 12px saturate 1.2），外距取外层 10/8/10/14。 -->
+                <ctl:BackdropGlass Classes="backdropGlass" Grid.Row="2" CornerRadius="22" Margin="10,8,10,14"
+                                   LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
+                                   MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
+                                   ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
                 <Border Grid.Row="2" Padding="10,8,10,14">
                   <Border Classes="composerShell">
                     <DockPanel>
+                      <!-- nx `.composer-toolbar`：左 = `.rw-badge`（可写/只读）+ `Mh` 的
+                           MODE / MODEL / THINKING 三组下拉（label 10px 大写 + `header-select` 28 高），
+                           右 = 回合进行中的停止键 + 发送键。 -->
                       <Border DockPanel.Dock="Bottom" Classes="composerToolbar">
                         <Grid ColumnDefinitions="*,Auto">
-                          <TextBlock Grid.Column="0" Classes="usageText" Text="{Binding SelectedWorkerSessionText}"
-                                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                          <Button Grid.Column="1" Classes="sendBtn" Content="➤"
-                                  Command="{Binding SendWorkerCommand}" />
+                          <!-- nx 工作台同一套 `.toolbar-left{flex:1 1 auto;min-width:0;overflow:hidden}`
+                               对 `.toolbar-right{flex-shrink:0}`：左簇吃剩余宽度、右簇按内容取宽。
+                               这一簇必须用 Grid：横向 StackPanel 会给子元素无限宽，下拉量到自然宽后
+                               超出的部分直接顶到发送键底下（主输入栏之前就是这么叠上去 21px 的）。
+                               三组下拉一律放 Auto 列：Fluent 的 ComboBox 模板是
+                               `ColumnDefinitions="*,32"`（右 32px 固定给箭头）再叠 Padding 8/20，
+                               合计 60px 固定开销 —— 字段被压到「选中文字 + 60」以下时 `*` 列归零，
+                               选中值整块不可见（THINKING 之前在 `*` 列只拿到 58px，实测内容列 58-60 -> 0）。
+                               只读/可写徽章已挪到 worker 头部。 -->
+                          <Grid Grid.Column="0" ColumnDefinitions="Auto,8,Auto,8,Auto"
+                                VerticalAlignment="Center" ClipToBounds="True">
+                            <!-- nx `.toolbar-pickers{gap:8px}`：三组「LABEL + 下拉」之间 8，
+                                 组内 label 与下拉之间 6。 -->
+                            <Grid Grid.Column="2" ColumnDefinitions="Auto,6,Auto" VerticalAlignment="Center"
+                                  IsVisible="{Binding HasWorkerModes}">
+                              <TextBlock Grid.Column="0" Classes="microLabel" Text="MODE" />
+                              <Panel Grid.Column="2">
+                                <ComboBox Classes="headerSelect" ItemsSource="{Binding WorkerModeOptions}"
+                                          SelectedItem="{Binding SelectedWorkerMode}"
+                                          ToolTip.Tip="切换该 worker 会话的模式（ACP session/set_mode）" />
+                                <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                              </Panel>
+                            </Grid>
+                            <Grid Grid.Column="2" ColumnDefinitions="Auto,6,Auto" VerticalAlignment="Center"
+                                  IsVisible="{Binding HasWorkerModels}">
+                              <TextBlock Grid.Column="0" Classes="microLabel" Text="MODEL" />
+                              <Panel Grid.Column="2">
+                                <ComboBox Classes="headerSelect" ItemsSource="{Binding WorkerModelOptions}"
+                                          SelectedItem="{Binding SelectedWorkerModel}"
+                                          ToolTip.Tip="切换该 worker 会话的模型（ACP session/set_model）" />
+                                <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                              </Panel>
+                            </Grid>
+                            <Grid Grid.Column="4" ColumnDefinitions="Auto,6,Auto" VerticalAlignment="Center"
+                                  IsVisible="{Binding HasWorkerEffort}">
+                              <TextBlock Grid.Column="0" Classes="microLabel" Text="THINKING" />
+                              <Panel Grid.Column="2" HorizontalAlignment="Left">
+                                <ComboBox Classes="headerSelect slim" ItemsSource="{Binding WorkerEffortOptions}"
+                                          SelectedItem="{Binding SelectedWorkerEffort}"
+                                          ToolTip.Tip="该 worker 会话的推理强度（ACP session/set_config_option: reasoning_effort）" />
+                                <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+                              </Panel>
+                            </Grid>
+                          </Grid>
+                          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                      VerticalAlignment="Center">
+                            <!-- nx `WorkersApp.tsx` 的 `.toolbar-right`：ContextDonut 排在停止/发送之前，
+                                 取的是这个 worker 焦点会话的 usage（与主输入栏共用一套环几何）。 -->
+                            <Border Classes="donutHit" Width="24" ToolTip.Tip="{Binding WorkerDonutTitle}">
+                              <Canvas Width="16" Height="16" VerticalAlignment="Center">
+                                <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
+                                <Path Classes="donutArc ok" Data="{Binding WorkerDonutArc}"
+                                      IsVisible="{Binding WorkerDonutOk}" />
+                                <Path Classes="donutArc warn" Data="{Binding WorkerDonutArc}"
+                                      IsVisible="{Binding WorkerDonutWarn}" />
+                                <Path Classes="donutArc err" Data="{Binding WorkerDonutArc}"
+                                      IsVisible="{Binding WorkerDonutError}" />
+                              </Canvas>
+                            </Border>
+                            <Button Classes="sendBtn cancel" IsVisible="{Binding SelectedWorkerBusy}"
+                                    Command="{Binding StopWorkerCommand}" ToolTip.Tip="停止这个 worker 进程">
+                              <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.2"
+                                            Data="{StaticResource IconSquare}" />
+                            </Button>
+                            <Border Classes="sendRing" Classes.active="{Binding CanSendWorker}">
+                              <Button Classes="sendBtn" IsEnabled="{Binding CanSendWorker}"
+                                      Command="{Binding SendWorkerCommand}" ToolTip.Tip="发送（Ctrl+Enter）">
+                                <ctl:CoaxIcon Width="15" Height="15" StrokeThickness="2.2"
+                                              Data="{StaticResource IconArrowUp}" />
+                              </Button>
+                            </Border>
+                          </StackPanel>
                         </Grid>
                       </Border>
                       <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
@@ -724,7 +1896,9 @@
                 </Grid>
 
                 <!-- ── workflow 编辑器（nx `setMainMode("editor")`）── -->
-                <StackPanel Classes="workflowView" Spacing="6" IsVisible="{Binding WorkflowMainMode}">
+                <!-- 与 worker 视图同栏同槽位：nx 的 `.worker-view > :not(.composer){padding:0 14px}`
+                     也管住这里的脚本框 / 运行行 / 日志，让两块视图的左右边距逐像素对齐。 -->
+                <StackPanel Classes="workflowView" Spacing="6" IsVisible="{Binding WorkflowMainMode}" Margin="14,0">
                 <StackPanel Orientation="Horizontal">
                   <Border Classes="navRail" />
                   <TextBlock Classes="navTitle" Text="WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告" />
@@ -823,7 +1997,7 @@
                              FontFamily="Cascadia Mono,Consolas,ui-monospace,monospace" FontSize="12"
                              Background="Transparent" BorderThickness="0" CornerRadius="0"
                              Padding="8,10" VerticalContentAlignment="Top"
-                             Watermark="脚本内容（选中 workflow 后载入）" />
+                             PlaceholderText="脚本内容（选中 workflow 后载入）" />
                   </Grid>
                 </Border>
 
@@ -833,7 +2007,7 @@
                     <Rectangle Classes="dashed" />
                     <TextBox Classes="wfRunInput" Text="{Binding WorkflowInput}"
                              AcceptsReturn="True" TextWrapping="Wrap"
-                             Watermark="run 输入（input）" />
+                             PlaceholderText="run 输入（input）" />
                   </Grid>
                   <Border Grid.Column="1" Classes="wfRunWrap" VerticalAlignment="Center">
                     <Button Classes="wfRunBtn" Classes.isResume="{Binding IsRunPaused}"
@@ -847,6 +2021,41 @@
                   <Button Classes="optionBtn" Content="校验" Command="{Binding ValidateWorkflowCommand}" />
                   <Button Classes="optionBtn" Content="保存脚本" Command="{Binding SaveWorkflowScriptCommand}" />
                 </StackPanel>
+
+                <!-- 库操作：新建 / 另存为 / 重命名 / 移动 / 导入 / 导出 / 定位 / 删除。
+                     name = 目标 stem，storage = 目标库，path = 导入源（留空则弹文件选择器）。 -->
+                <Border Classes="card" Padding="8,6">
+                  <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <TextBox Grid.Column="0" Classes="field" Text="{Binding WorkflowNameInput}"
+                               PlaceholderText="脚本名（stem，新建/另存为/重命名用）" />
+                      <ComboBox Grid.Column="1" Width="112" SelectedItem="{Binding WorkflowStorageInput}">
+                        <ComboBoxItem Content="workspace" />
+                        <ComboBoxItem Content="global" />
+                      </ComboBox>
+                    </Grid>
+                    <TextBox Classes="field" Text="{Binding WorkflowPathInput}"
+                             PlaceholderText="导入 .rhai 源路径（留空 = 弹文件选择器）" />
+                    <WrapPanel Orientation="Horizontal">
+                      <Button Classes="optionBtn" Content="新建" Margin="0,0,6,6"
+                              Command="{Binding CreateWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="另存为" Margin="0,0,6,6"
+                              Command="{Binding SaveAsWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="重命名" Margin="0,0,6,6"
+                              Command="{Binding RenameWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="移动" Margin="0,0,6,6"
+                              Command="{Binding MoveWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="导入" Margin="0,0,6,6"
+                              Command="{Binding ImportWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="导出" Margin="0,0,6,6"
+                              Command="{Binding ExportWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="定位" Margin="0,0,6,6"
+                              Command="{Binding RevealWorkflowCommand}" />
+                      <Button Classes="optionBtn" Content="删除" Margin="0,0,6,6"
+                              Command="{Binding DeleteWorkflowCommand}" />
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
 
                 <!-- `.wf-log`：mono 11 / 行高 18 / max-height 170；空态为 italic 提示。 -->
                 <Border Classes="wfLog">
@@ -876,50 +2085,73 @@
 
           <!-- ── WCI 视图 ── -->
           <TabItem Header="WCI 视图">
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="12" Margin="0,8,0,0">
-              <StackPanel Grid.Column="0" Spacing="6">
-                <TextBlock Classes="fieldLabel" Text="wci_search（discover：路径/文件名/符号打分）" />
-                <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
-                  <TextBox Classes="field" Text="{Binding WciQuery}" PlaceholderText="关键词，如 GrokSession"
-                           MinWidth="220" Margin="0,0,6,6" />
-                  <Button Classes="optionBtn" Content="搜索" Margin="0,0,6,6" Command="{Binding WciSearchCommand}" />
-                  <Button Classes="optionBtn" Content="outline" Margin="0,0,6,6" Command="{Binding WciOutlineCommand}" />
-                  <Button Classes="optionBtn" Content="symbols" Margin="0,0,6,6" Command="{Binding WciSymbolsCommand}" />
-                  <Button Classes="optionBtn" Content="keywords" Margin="0,0,6,6" Command="{Binding WciKeywordsCommand}" />
-                  <Button Classes="optionBtn" Content="related" Margin="0,0,6,6" Command="{Binding WciRelatedCommand}" />
-                  <Button Classes="optionBtn" Content="stats" Margin="0,0,6,6" Command="{Binding WciStatsCommand}" />
-                  <Button Classes="optionBtn" Content="flush" Margin="0,0,6,6" Command="{Binding WciFlushCommand}" />
-                </WrapPanel>
-                <TextBlock Classes="fieldDesc" Text="{Binding WciStatusText}" />
-                <ScrollViewer MaxHeight="330" VerticalScrollBarVisibility="Auto">
-                  <ItemsControl ItemsSource="{Binding WciHits}">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="vm:WciHitRow">
-                        <StackPanel Margin="0,2">
-                          <TextBlock Classes="mono" FontSize="11" Text="{Binding Path}" TextWrapping="Wrap" />
-                          <TextBlock Classes="toolKind" Text="{Binding MetaText}" />
-                        </StackPanel>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </ScrollViewer>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="6">
-                <TextBlock Classes="fieldLabel" Text="wci_extract / wci_related 输出" />
-                <!-- 关闭横向滚动：否则 TextBlock 拿到无限宽，TextWrapping 不生效导致 JSON 溢出面板 -->
-                <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                  <TextBlock Classes="mono" FontSize="10.5" Text="{Binding WciExtractText}" TextWrapping="Wrap" />
-                </ScrollViewer>
-              </StackPanel>
+            <Grid RowDefinitions="Auto,*" Margin="0,8,0,0">
+              <!-- 查询卡：与 VPN / 自动化 同一支 `.card`（底 / 边 / 圆角 / 投影全取主题）。 -->
+              <Border Grid.Row="0" Classes="card">
+                <Grid RowDefinitions="Auto,Auto,Auto">
+                  <TextBlock Grid.Row="0" Classes="fieldLabel" Text="wci_search（discover：路径/文件名/符号打分）" />
+                  <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
+                    <TextBox Classes="field" Text="{Binding WciQuery}" PlaceholderText="关键词，如 GrokSession"
+                             MinWidth="220" Margin="0,0,6,6" />
+                    <Button Classes="optionBtn" Content="搜索" Margin="0,0,6,6" Command="{Binding WciSearchCommand}" />
+                    <Button Classes="optionBtn" Content="outline" Margin="0,0,6,6" Command="{Binding WciOutlineCommand}" />
+                    <Button Classes="optionBtn" Content="symbols" Margin="0,0,6,6" Command="{Binding WciSymbolsCommand}" />
+                    <Button Classes="optionBtn" Content="keywords" Margin="0,0,6,6" Command="{Binding WciKeywordsCommand}" />
+                    <Button Classes="optionBtn" Content="related" Margin="0,0,6,6" Command="{Binding WciRelatedCommand}" />
+                    <Button Classes="optionBtn" Content="stats" Margin="0,0,6,6" Command="{Binding WciStatsCommand}" />
+                    <Button Classes="optionBtn" Content="flush" Margin="0,0,6,6" Command="{Binding WciFlushCommand}" />
+                  </WrapPanel>
+                  <TextBlock Grid.Row="2" Classes="fieldDesc" Text="{Binding WciStatusText}" Margin="0,2,0,0" />
+                </Grid>
+              </Border>
+              <!-- 结果区：左右两张同高卡，各自内部滚动。JSON 落到主题卡片上之后，
+                   壁纸不再从字缝里透出来；两块随面板高度铺满，底部不再留一段空壁纸。 -->
+              <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="12" Margin="0,10,0,0">
+                <Border Grid.Column="0" Classes="card">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Grid.Row="0" Classes="fieldLabel"
+                               Text="{Binding WciHits.Count, StringFormat='命中 {0} 条'}" />
+                    <Panel Grid.Row="1" Margin="0,6,0,0">
+                      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding WciHits}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WciHitRow">
+                              <StackPanel Margin="0,2">
+                                <TextBlock Classes="mono" FontSize="11" Text="{Binding Path}" TextWrapping="Wrap" />
+                                <TextBlock Classes="toolKind" Text="{Binding MetaText}" />
+                              </StackPanel>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                      <TextBlock Classes="wfLogEmpty" IsVisible="{Binding !WciHits.Count}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Text="（还没有命中 · 输入关键词后点「搜索」）" />
+                    </Panel>
+                  </Grid>
+                </Border>
+                <Border Grid.Column="1" Classes="card">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Grid.Row="0" Classes="fieldLabel" Text="wci_extract / wci_related 输出" />
+                    <!-- 关闭横向滚动：否则 TextBlock 拿到无限宽，TextWrapping 不生效导致 JSON 溢出面板。 -->
+                    <ScrollViewer Grid.Row="1" Margin="0,6,0,0" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                      <TextBlock Classes="mono" FontSize="10.5" Text="{Binding WciExtractText}" TextWrapping="Wrap" />
+                    </ScrollViewer>
+                  </Grid>
+                </Border>
+              </Grid>
             </Grid>
           </TabItem>
 
           <!-- ── 旁观 ── -->
           <TabItem Header="旁观">
-            <StackPanel Spacing="6" Margin="0,8,0,0">
-              <TextBlock Classes="fieldLabel" Text="子代理只读旁观（worker 回合的流式镜像）" />
-              <TextBlock Classes="fieldDesc" Text="SpectatorStore 对应实现：只读、不参与写盘与审批。" />
-              <ScrollViewer MaxHeight="400" VerticalScrollBarVisibility="Auto">
+            <Grid RowDefinitions="Auto,Auto,*" Margin="0,8,0,0">
+              <TextBlock Grid.Row="0" Classes="fieldLabel" Text="子代理只读旁观（worker 回合的流式镜像）" />
+              <TextBlock Grid.Row="1" Classes="fieldDesc" Margin="0,4,0,0"
+                         Text="SpectatorStore 对应实现：只读、不参与写盘与审批。" />
+              <!-- 滚动区随面板高度铺满（原先固定 400 高，卡片下方留一段空壁纸）。 -->
+              <ScrollViewer Grid.Row="2" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding Spectators}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SpectatorRow">
@@ -941,7 +2173,40 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </ScrollViewer>
-            </StackPanel>
+            </Grid>
+          </TabItem>
+
+          <!-- ── C13 轨迹：工具调用时间线（时刻 / 标题 / 类别 / 状态 / 目标）── -->
+          <TabItem Header="轨迹">
+            <Grid RowDefinitions="Auto,Auto,*" Margin="0,8,0,0">
+              <TextBlock Grid.Row="0" Classes="fieldLabel" Text="{Binding TrajectoryCountText}" />
+              <TextBlock Grid.Row="1" Classes="fieldDesc" Margin="0,4,0,0"
+                         Text="按会话流顺序列出每次工具调用；路径类调用可直接在 diff / 文件视图里继续查看。" />
+              <Panel Grid.Row="2" Margin="0,8,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasTrajectory}">
+                  <ItemsControl ItemsSource="{Binding Trajectory}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:TrajectoryRow">
+                        <Border Classes="changeRow" Margin="0,0,0,4">
+                          <StackPanel Spacing="2">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                              <TextBlock Grid.Column="0" Classes="mono" Text="{Binding Time}" />
+                              <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
+                                         FontSize="12" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                            <TextBlock Classes="fieldDesc" Text="{Binding MetaText}"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+                <TextBlock Classes="wfLogEmpty" IsVisible="{Binding !HasTrajectory}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Text="（本会话还没有工具调用）" />
+              </Panel>
+            </Grid>
           </TabItem>
 
           <!-- ── VPN / mihomo（plan §4.10）── -->
@@ -954,12 +2219,14 @@
             <views:AutomationPanel DataContext="{Binding AutomationPanel}" Margin="0,8,0,0" />
           </TabItem>
         </TabControl>
-      </DockPanel>
+        </DockPanel>
+      </Panel>
     </Border>
 
     <!-- 设置 -->
-    <Border Grid.RowSpan="5" Classes="overlayCard" Width="640" MaxHeight="560"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" Width="640" MaxHeight="560"
             HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding SettingsOpen}"
             IsVisible="{Binding SettingsOpen}" ZIndex="21">
       <DockPanel>
         <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="设置与共用配置（~/.chatacp）" />
@@ -967,14 +2234,71 @@
           <Button Classes="optionBtn" Content="切换批准档位" Command="{Binding ToggleApprovalModeCommand}" />
           <Button Classes="optionBtn" Content="切换写守卫" Command="{Binding ToggleWriteGuardCommand}" />
           <Button Classes="optionBtn" Content="切换 auto-continue" Command="{Binding ToggleAutoContinueCommand}" />
+          <Button Classes="optionBtn" Content="Agent 配置…" Command="{Binding ToggleAgentConfigCommand}" />
+          <Button Classes="optionBtn" Content="切换 primary 创建锁"
+                  Command="{Binding TogglePrimaryCreateLockCommand}" ToolTip.Tip="{Binding PrimaryCreateLockText}" />
+        </StackPanel>
+        <!-- A19 登录 / 鉴权：initialize 的 authMethods → ACP authenticate；登出 ACP 未定义。 -->
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+          <TextBlock Classes="fieldLabel" Text="登录 / 鉴权（ACP authenticate）" />
+          <ItemsControl ItemsSource="{Binding AuthMethods}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:AuthMethodRow">
+                <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+                  <StackPanel Grid.Column="0" Spacing="1">
+                    <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
+                    <TextBlock Classes="fieldDesc" Text="{Binding Detail}" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Classes="optionBtn" Content="登录"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AuthenticateCommand}"
+                          CommandParameter="{Binding}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Classes="fieldDesc" Text="{Binding AuthStatus}" />
+          <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                     Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
           <TextBlock Classes="fieldLabel" Text="背景图权重" />
-          <Slider Minimum="0.05" Maximum="0.9" Value="{Binding ImageWeight}" Width="280"
+          <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
                   HorizontalAlignment="Left" />
           <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
                   Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
         </StackPanel>
+        <!-- 字体设置：全局字体 + 各区域字号（ui 段，ApplyFontsWithSave 写回 agents.json）。 -->
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,8,0,8">
+          <TextBlock Classes="fieldLabel" Text="字体" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
+            <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
+                      SelectedItem="{Binding UiFont}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
+            <Slider Minimum="9" Maximum="24" Width="200" Value="{Binding ChatFontSize}" />
+            <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
+            <Slider Minimum="9" Maximum="24" Width="200" Value="{Binding InputFontSize}" />
+            <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
+            <Slider Minimum="9" Maximum="20" Width="200" Value="{Binding ChromeFontSize}" />
+            <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
+            <Slider Minimum="9" Maximum="20" Width="200" Value="{Binding MonoFontSize}" />
+            <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
+          </StackPanel>
+          <Button Classes="optionBtn" Content="应用字体并写回 agents.json"
+                  Command="{Binding ApplyFontsWithSaveCommand}" HorizontalAlignment="Left" />
+        </StackPanel>
+
         <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
           <TextBlock Classes="fieldDesc" Text="主题包（点选即应用并写回 theme.uiTheme）" />
         </DockPanel>
@@ -1005,34 +2329,189 @@
       </DockPanel>
     </Border>
 
-    <!-- diff -->
-    <Border Grid.RowSpan="5" Classes="overlayCard" Width="900" MaxHeight="620"
+    <!-- agent 配置编辑器：agents.json 的 env / args / approvalMode / mcpServers 等键可视编辑。
+         语义与 ChatACP 共用同一份文件：保存只覆盖编辑器管理的键，其余字段原样保留。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" Width="880" MaxHeight="620"
             HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding AgentConfigOpen}"
+            IsVisible="{Binding AgentConfigOpen}" ZIndex="22">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="Agent 配置（~/.chatacp/agents.json）" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="关闭"
+                  Command="{Binding ToggleAgentConfigCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding AgentConfigStatus}"
+                   Margin="0,4,0,8" />
+        <Grid ColumnDefinitions="230,1,*" ColumnSpacing="10">
+          <Grid Grid.Column="0" RowDefinitions="*,Auto">
+            <ScrollViewer Grid.Row="0">
+              <ItemsControl ItemsSource="{Binding AgentConfigs}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:AgentConfigRow">
+                    <Button Classes="rowBtn historyRow" HorizontalAlignment="Stretch"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectAgentConfigCommand}"
+                            CommandParameter="{Binding}">
+                      <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding Id}" FontWeight="SemiBold" FontSize="12" />
+                        <TextBlock Classes="toolKind" Text="{Binding MetaText}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+            <Button Grid.Row="1" Classes="optionBtn" Content="新建 agent" Margin="0,6,0,0"
+                    HorizontalAlignment="Left" Command="{Binding NewAgentConfigCommand}" />
+          </Grid>
+          <Border Grid.Column="1" Classes="panelSep" Width="1" IsHitTestVisible="False" />
+          <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="fieldLabel" Text="ID（agents 段的键）" />
+              <TextBox Classes="field" Text="{Binding AcAgentId}" />
+              <TextBlock Classes="fieldLabel" Text="command" />
+              <TextBox Classes="field" Text="{Binding AcCommand}" />
+              <TextBlock Classes="fieldLabel" Text="args（每行一个）" />
+              <TextBox Classes="field" Text="{Binding AcArgs}" AcceptsReturn="True"
+                       TextWrapping="NoWrap" MinHeight="54"
+                       FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11.5" />
+              <TextBlock Classes="fieldLabel" Text="env（每行 KEY=VALUE）" />
+              <TextBox Classes="field" Text="{Binding AcEnv}" AcceptsReturn="True"
+                       TextWrapping="NoWrap" MinHeight="54"
+                       FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11.5" />
+              <TextBlock Classes="fieldLabel" Text="mcpServers（每行一个名字）" />
+              <TextBox Classes="field" Text="{Binding AcMcpServers}" AcceptsReturn="True"
+                       TextWrapping="NoWrap" MinHeight="42"
+                       FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11.5" />
+              <Grid ColumnDefinitions="Auto,8,Auto,8,Auto" ColumnSpacing="0">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Classes="fieldLabel" Text="approvalMode" />
+                  <ComboBox Width="132" ItemsSource="{Binding ApprovalModeOptions}"
+                            SelectedItem="{Binding AcApprovalMode}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="4">
+                  <TextBlock Classes="fieldLabel" Text="spawnMode" />
+                  <ComboBox Width="120" ItemsSource="{Binding SpawnModeOptions}"
+                            SelectedItem="{Binding AcSpawnMode}" />
+                </StackPanel>
+                <StackPanel Grid.Column="4" Spacing="4">
+                  <TextBlock Classes="fieldLabel" Text="defaultModel" />
+                  <TextBox Classes="field" Text="{Binding AcDefaultModel}" Width="180" />
+                </StackPanel>
+              </Grid>
+              <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+                <Button Classes="optionBtn" Content="保存" Command="{Binding SaveAgentConfigCommand}" />
+                <Button Classes="optionBtn" Content="删除" Command="{Binding DeleteAgentConfigCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </DockPanel>
+    </Border>
+
+    <!-- diff：左 = 变更文件列表，右 = 统一 diff（对标 ZCode DiffViewer 文件列表 + 逐文件展开）。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" Width="980" MaxHeight="640"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding DiffOpen}"
             IsVisible="{Binding DiffOpen}" ZIndex="21">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding DiffTitle}" />
-          <Button Grid.Column="1" Classes="iconBtn" Content="✕" Command="{Binding CloseOverlaysCommand}" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="关闭"
+                  Command="{Binding CloseOverlaysCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
         </Grid>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-          <ItemsControl ItemsSource="{Binding DiffLines}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="svc:DiffLine">
-                <TextBlock Classes="diffLine"
-                           Classes.add="{Binding IsAdd}"
-                           Classes.del="{Binding IsDel}"
-                           Classes.gap="{Binding IsGap}"
-                           Text="{Binding Text}" />
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+        <Grid ColumnDefinitions="252,*">
+          <Border Grid.Column="0" Classes="diffNav">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding DiffFiles}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="svc:ChangeEntry">
+                    <Button Classes="diffNavItem" Classes.selected="{Binding IsSelected}"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectDiffFileCommand}"
+                            CommandParameter="{Binding}">
+                      <StackPanel Spacing="3">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <Border Classes="fileBadge" Classes.isNew="{Binding IsNew}">
+                            <TextBlock Text="{Binding Badge}" />
+                          </Border>
+                          <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="12"
+                                     TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Classes="fieldDesc" Text="{Binding DeltaText}" />
+                      </StackPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+          <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+            <Panel>
+              <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。 -->
+              <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding HasDiffHunks}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="svc:HunkRow">
+                    <Border Classes="hunkCard" Margin="0,0,0,8" Padding="8,6">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
+                          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding Header}"
+                                     VerticalAlignment="Center"
+                                     FontFamily="Cascadia Mono,Consolas,monospace" />
+                          <Button Grid.Column="1" Classes="miniBtn" Content="接受"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).StageDiffHunkCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="2" Classes="miniBtn" Content="取消接受"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UnstageDiffHunkCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="3" Classes="miniBtn undo" Content="还原"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RevertDiffHunkCommand}"
+                                  CommandParameter="{Binding}" />
+                        </Grid>
+                        <TextBlock Classes="fieldDesc" Text="{Binding StatusText}"
+                                   IsVisible="{Binding HasStatus}" />
+                        <ItemsControl ItemsSource="{Binding Lines}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="svc:DiffLine">
+                              <TextBlock Classes="diffLine"
+                                         Classes.add="{Binding IsAdd}"
+                                         Classes.del="{Binding IsDel}"
+                                         Classes.gap="{Binding IsGap}"
+                                         Text="{Binding Text}" />
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <!-- 无 hunk（内容无行级差异）时退回扁平列表。 -->
+              <ItemsControl ItemsSource="{Binding DiffLines}" IsVisible="{Binding !HasDiffHunks}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="svc:DiffLine">
+                    <TextBlock Classes="diffLine"
+                               Classes.add="{Binding IsAdd}"
+                               Classes.del="{Binding IsDel}"
+                               Classes.gap="{Binding IsGap}"
+                               Text="{Binding Text}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Panel>
+          </ScrollViewer>
+        </Grid>
       </DockPanel>
     </Border>
 
     <!-- 主题菜单 -->
-    <Border Grid.RowSpan="5" Classes="menuPop" MinWidth="190" MaxHeight="440"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="menuPop" MinWidth="190" MaxHeight="440"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,52,16,0"
+            Classes.shown="{Binding ThemeMenuOpen}"
             IsVisible="{Binding ThemeMenuOpen}" ZIndex="22">
       <ScrollViewer VerticalScrollBarVisibility="Auto">
         <ItemsControl ItemsSource="{Binding ThemePacks}">
@@ -1047,9 +2526,124 @@
       </ScrollViewer>
     </Border>
 
+
+    <!-- ══════════ 锚定浮层（nx 里是 portal 到 body 的 `position:fixed` 浮层）══════════
+         nx 的 `NavPopover` 挂到 body：注释写明「`.workers-nav` 带 backdrop-filter，留在里面的 `fixed`
+         子元素会被裁切」；`.ch-menu` 则在 `.ch-menu-wrap`（`position:relative` 的行内元素）里做绝对定位。
+         留在布局流里实测出两种毛病：① 新建弹层右对齐到 231 宽的导航栏 ⇒ 左缘 −49，被导航裁掉 49px
+         （标签与文本左半边整段缺失）；② ⋮ 菜单的 210px 宽度进了 Auto 列，把该列撑宽 182px ⇒ 按钮被
+         推离右缘、菜单右缘溢出窗口 10px。
+         这里放进根栅格的浮层带；位置由 code-behind 的 `PlaceFlyouts` 按锚点算：
+         `left = clamp(锚点 right − 宽, 4, 视口 − 宽 − 4)`、`top = 锚点 bottom + 6`，
+         即 nx `Gs` 的式子，与 `.ch-menu{right:0}` 的右缘对齐等效。 -->
+    <!-- `Canvas` 是这里唯一合适的浮层带：它的期望尺寸恒为 0（子元素按无限约束量测、不反过来影响
+         父级），子元素用 `Canvas.Left/Top` 定位。曾把两枚浮层直接当根栅格的子元素 —— 它们默认落在
+         Row 0（`Auto`），可见时把该行撑到「上边距 + 高度」（实测 132 + 365 = 497），Row 1 只剩 403：
+         主区面板被压成半屏并贴底（同一面板在无浮层那拍是满高 900）。更要紧的是对位改的是 Margin，
+         每改一次就再撑一次 Row 0 ⇒ 锚点坐标随之变化 ⇒ Avalonia 直接抛 `Infinite layout loop detected`。
+         放进 Canvas 后，浮层既不参与任何单元格尺寸计算，定位也不再反馈到锚点坐标上。 -->
+    <Canvas x:Name="FlyoutLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
+    <Border x:Name="CreateWorkerPopover" Classes="navPopover" IsVisible="{Binding IsCreateWorkerOpen}"
+            Classes.shown="{Binding IsCreateWorkerOpen}"
+            Width="280">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="navPopoverTitle" Text="新建 Worker" />
+        <TextBlock Classes="popHint"
+                   Text="同职责默认复用已有 Worker，不重复创建。Primary / MCP 只能复用，仅本面板可新建。" />
+        <StackPanel Classes="popField">
+          <TextBlock Classes="fieldCaption" Text="Agent" />
+          <Panel>
+            <ComboBox Classes="popSelect" ItemsSource="{Binding AgentOptions}"
+                      SelectedItem="{Binding SelectedAgent}" IsEnabled="False"
+                      ToolTip.Tip="Coax 的 worker 进程绑定同一个 agent 可执行文件（换 agent 用顶部 AGENT 下拉，会重启会话）" />
+            <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
+          </Panel>
+        </StackPanel>
+        <StackPanel Classes="popField">
+          <TextBlock Classes="fieldCaption" Text="职责 Duty" />
+          <ItemsControl Classes="dutyPills" ItemsSource="{Binding DutyOptions}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Rows="1" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:DutyPillRow">
+                <Button Classes="dutyPill" Content="{Binding Label}" Margin="0,0,6,0"
+                        Classes.selected="{Binding IsSelected}"
+                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickDutyCommand}"
+                        CommandParameter="{Binding Id}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+        <TextBlock Classes="popHint" Text="{Binding DutyHintText}" />
+        <StackPanel Classes="popField">
+          <TextBlock Classes="fieldCaption" Text="标签（可选）" />
+          <TextBox Classes="popInput" Text="{Binding WorkerLabel}" PlaceholderText="例如 plan-a" />
+        </StackPanel>
+        <CheckBox Classes="popCheck" Content="强制新建（忽略复用）"
+                  IsChecked="{Binding CreateForceNew}" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+          <Button Classes="miniBtn" Content="取消" Command="{Binding CloseCreateWorkerCommand}" />
+          <!-- nx 的创建键是 `.mini-btn.btn-create`：accent 实心。 -->
+          <Button Classes="miniBtn create" Content="创建" Command="{Binding ConfirmCreateWorkerCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <Border x:Name="WorkerHeadMenu" Classes="chMenu" IsVisible="{Binding IsWorkerMenuOpen}"
+            Classes.shown="{Binding IsWorkerMenuOpen}">
+      <StackPanel Spacing="2">
+        <Button Classes="chMenuItem" Command="{Binding WorkerHistoryCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconHistory}" />
+            <TextBlock Text="会话历史" />
+          </StackPanel>
+        </Button>
+        <Button Classes="chMenuItem" Command="{Binding WorkerExportCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconDownload}" />
+            <TextBlock Text="导出 Markdown" />
+          </StackPanel>
+        </Button>
+        <Button Classes="chMenuItem" Command="{Binding NewWorkerDialogCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconMessageSquarePlus}" />
+            <TextBlock Text="新建对话" />
+          </StackPanel>
+        </Button>
+        <Button Classes="chMenuItem" Command="{Binding NewWorkerProcessTabCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconPanelTopOpen}" />
+            <TextBlock Text="新进程 Tab" />
+          </StackPanel>
+        </Button>
+        <Button Classes="chMenuItem" Command="{Binding WorkerCopyCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconCopy}" />
+            <TextBlock Text="复制当前会话" />
+          </StackPanel>
+        </Button>
+        <Border Classes="chMenuSep" />
+        <Button Classes="chMenuItem danger" Command="{Binding WorkerDeleteCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
+                          Data="{StaticResource IconTrash2}" />
+            <TextBlock Text="删除 Worker" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Border>
+    </Canvas>
     <!-- nx `.toast-host{position:fixed;right:12px;bottom:12px;z-index:70;gap:6px}`；
          这里抬到 96 以避开输入卡（Coax 的输入卡常驻底部）。 -->
-    <ItemsControl Grid.RowSpan="5" ItemsSource="{Binding Toasts}"
+    <ItemsControl Grid.RowSpan="2" Grid.ColumnSpan="4" ItemsSource="{Binding Toasts}"
                   HorizontalAlignment="Right" VerticalAlignment="Bottom"
                   Margin="0,0,12,96" IsHitTestVisible="False" ZIndex="30">
       <ItemsControl.ItemsPanel>
@@ -1066,5 +2660,28 @@
       </ItemsControl.ItemTemplate>
     </ItemsControl>
 
+    <!-- 自定义窗口缩放边：WindowDecorations="None" 时 Win32 不加 WS_THICKFRAME，
+         窗口没有原生缩放边。这里在四边/四角放透明命中条，按下直接 BeginResizeDrag；
+         角排在边之后，XAML 后者在上，角落优先命中。最大化时由代码整体禁用。 -->
+    <Panel x:Name="ResizeHandles" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
+      <Border Height="5" VerticalAlignment="Top" Background="Transparent"
+              Cursor="SizeNorthSouth" Tag="North" PointerPressed="OnResizePressed" />
+      <Border Height="5" VerticalAlignment="Bottom" Background="Transparent"
+              Cursor="SizeNorthSouth" Tag="South" PointerPressed="OnResizePressed" />
+      <Border Width="5" HorizontalAlignment="Left" Background="Transparent"
+              Cursor="SizeWestEast" Tag="West" PointerPressed="OnResizePressed" />
+      <Border Width="5" HorizontalAlignment="Right" Background="Transparent"
+              Cursor="SizeWestEast" Tag="East" PointerPressed="OnResizePressed" />
+      <Border Width="10" Height="10" HorizontalAlignment="Left" VerticalAlignment="Top"
+              Background="Transparent" Cursor="TopLeftCorner" Tag="NorthWest" PointerPressed="OnResizePressed" />
+      <Border Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Top"
+              Background="Transparent" Cursor="TopRightCorner" Tag="NorthEast" PointerPressed="OnResizePressed" />
+      <Border Width="10" Height="10" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+              Background="Transparent" Cursor="BottomLeftCorner" Tag="SouthWest" PointerPressed="OnResizePressed" />
+      <Border Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+              Background="Transparent" Cursor="BottomRightCorner" Tag="SouthEast" PointerPressed="OnResizePressed" />
+    </Panel>
+
   </Grid>
 </Window>
+

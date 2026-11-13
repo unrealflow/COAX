@@ -1,5 +1,6 @@
 using System.Text;
 using Coax.Acp;
+using Coax.Spike;
 
 // Coax 阶段 0/1 验证器：对真实 grok.exe 跑 ACP 内核（GrokSession），
 // 场景覆盖 一轮对话 / 反向 fs+terminal 桥 / 额度查询。
@@ -47,6 +48,28 @@ if (scenario is "all" or "bridge")
 if (scenario is "all" or "billing")
 {
     await RunBillingAsync(cwd, failures);
+}
+
+if (scenario is "t1")
+{
+    await T1Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "t2")
+{
+    await T2Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "t1t2")
+{
+    await T1Scenario.RunAsync(cwd, failures);
+    await T2Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "t2t1")
+{
+    await T2Scenario.RunAsync(cwd, failures);
+    await T1Scenario.RunAsync(cwd, failures);
 }
 
 wireSink?.Flush();

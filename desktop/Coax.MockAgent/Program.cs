@@ -31,6 +31,11 @@ internal static class Program
     private static long _nextId = 9000;
     private static string _cwd = ".";
     private static string _model = "grok-4.7";
+
+    /// <summary>最近一次 <c>authenticate</c> 的 methodId（登录链路演练）。</summary>
+    public static string AuthMethodId { get; private set; } = "";
+    private static string _effort = "high";
+    private static string _mode = "default";
     private static CancellationTokenSource? _turnCts;
     private static int _turns;
 
@@ -117,10 +122,23 @@ internal static class Program
                     Reply(id, InitializeResult());
                     return;
 
+                case "authenticate":
+                    // 登录演练：记下 methodId 并成功返回（AuthMethodId 供测试断言）。
+                    AuthMethodId = Str(p, "methodId") ?? "";
+                    Reply(id, new JsonObject());
+                    return;
+
                 case "session/new":
-                case "session/load":
                     if (Str(p, "cwd") is { Length: > 0 } cwd) _cwd = cwd;
                     Reply(id, SessionResult());
+                    _ = PostSessionSetupAsync();
+                    return;
+
+                case "session/load":
+                    if (Str(p, "cwd") is { Length: > 0 } loadCwd) _cwd = loadCwd;
+                    // 挂回磁盘会话：返回请求里的 sessionId（真实 agent 同构），
+                    // 桌面端据此把历史会话 id 关联到 worker 的已知集合。
+                    Reply(id, SessionResult(Str(p, "sessionId")));
                     _ = PostSessionSetupAsync();
                     return;
 
@@ -134,9 +152,26 @@ internal static class Program
                     await NotifyModelChangedAsync(_model).ConfigureAwait(false);
                     return;
 
-                case "session/set_config_option":
-                    Reply(id, new JsonObject { ["configOptions"] = new JsonArray() });
+                case "session/set_mode":
+                    Reply(id, new JsonObject());
+                    if (Str(p, "modeId") is { Length: > 0 } mode) _mode = mode;
+                    await NotifyModeChangedAsync(_mode).ConfigureAwait(false);
                     return;
+
+                case "session/set_config_option":
+                    {
+                        // 文档口径：`value` 是对象 `{value:"<id>"}`（同时兼容裸字符串）。
+                        var optionId = Str(p, "configId") ?? "";
+                        var optionValue = OptionValue(p["value"]);
+                        if (optionValue.Length > 0)
+                        {
+                            if (optionId == "model") _model = optionValue;
+                            else if (optionId == "reasoning_effort") _effort = optionValue;
+                        }
+                        Reply(id, ConfigOptionsResult());
+                        await NotifyConfigOptionUpdatedAsync().ConfigureAwait(false);
+                        return;
+                    }
 
                 case "_x.ai/billing":
                     Reply(id, BillingResult());
@@ -180,7 +215,15 @@ internal static class Program
             },
             ["_meta"] = new JsonObject { ["x.ai/fs_notify"] = true },
         },
-        ["authMethods"] = new JsonArray(),
+        ["authMethods"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["id"] = "mock-login",
+                ["name"] = "Mock 登录",
+                ["description"] = "零额度登录演练：authenticate 直接返回成功",
+            },
+        },
         ["_meta"] = new JsonObject
         {
             ["agentVersion"] = "mock-1.0.0",
@@ -189,20 +232,39 @@ internal static class Program
         },
     };
 
-    private static JsonObject SessionResult()
+    private static JsonObject SessionResult(string? loadedSessionId = null)
     {
         // 第一次返回首个会话，之后每次新开一个 id：桌面端据此显示 worker 的会话标签页。
-        var id = SessionIds.Count == 0
-            ? FirstSessionId
-            : "01a1mock-" + SessionIds.Count.ToString("D4") + "-7000-8000-000000000001";
-        SessionIds.Add(id);
+        // session/load 直接沿用磁盘上的 sessionId。
+        var id = loadedSessionId is { Length: > 0 } loaded
+            ? loaded
+            : SessionIds.Count == 0
+                ? FirstSessionId
+                : "01a1mock-" + SessionIds.Count.ToString("D4") + "-7000-8000-000000000001";
+        if (!SessionIds.Contains(id)) SessionIds.Add(id);
         SessionId = id;
         return new JsonObject
         {
             ["sessionId"] = id,
             ["models"] = ModelState(),
+            ["modes"] = ModesResult(),
+            ["configOptions"] = ConfigOptions(),
         };
     }
+
+    /// <summary><c>session/new</c> 的 <c>modes</c>：nx `Mh` 的 MODE 下拉数据源（≥2 才显示）。</summary>
+    private static JsonObject ModesResult() => new()
+    {
+        ["availableModes"] = new JsonArray
+        {
+            Mode("default", "Default"),
+            Mode("plan", "Plan"),
+            Mode("auto", "Auto"),
+        },
+        ["currentModeId"] = _mode,
+    };
+
+    private static JsonObject Mode(string id, string name) => new() { ["id"] = id, ["name"] = name };
 
     private static JsonObject ModelState() => new()
     {
@@ -226,11 +288,15 @@ internal static class Program
             ["agentType"] = "grok_build",
             ["supportsReasoningEffort"] = true,
             ["reasoningEffort"] = "high",
+            // 取值域按 grok 文档的 `reasoning_effort` 字符串 id
+            // （minimal / low / medium / high / xhigh，见 docs/user-guide 的 15-agent-mode）。
             ["reasoningEfforts"] = new JsonArray
             {
-                new JsonObject { ["id"] = "low", ["label"] = "低" },
-                new JsonObject { ["id"] = "medium", ["label"] = "中" },
-                new JsonObject { ["id"] = "high", ["label"] = "高", ["default"] = true },
+                new JsonObject { ["id"] = "minimal", ["label"] = "Minimal" },
+                new JsonObject { ["id"] = "low", ["label"] = "Low" },
+                new JsonObject { ["id"] = "medium", ["label"] = "Medium" },
+                new JsonObject { ["id"] = "high", ["label"] = "High", ["default"] = true },
+                new JsonObject { ["id"] = "xhigh", ["label"] = "xHigh" },
             },
             ["contextWindows"] = new JsonArray { 128_000, contextTokens },
         },
@@ -297,6 +363,62 @@ internal static class Program
             ["update"] = new JsonObject { ["sessionUpdate"] = "model_changed", ["model_id"] = modelId },
         });
 
+    private static Task NotifyModeChangedAsync(string modeId) =>
+        NotifyAsync("session/update", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "current_mode_update",
+                ["currentModeId"] = modeId,
+            },
+        });
+
+    /// <summary><c>session/set_config_option</c> 的 value：对象 <c>{value:"id"}</c> 或裸字符串。</summary>
+    private static string OptionValue(JsonNode? value) => value switch
+    {
+        JsonObject o => Str(o, "value") ?? "",
+        JsonValue v => v.TryGetValue<string>(out var s) ? s : "",
+        _ => "",
+    };
+
+    /// <summary>文档口径：响应是完整、更新后的 configOptions 列表。</summary>
+    private static JsonObject ConfigOptionsResult() => new() { ["configOptions"] = ConfigOptions() };
+
+    private static JsonArray ConfigOptions() => new()
+    {
+        new JsonObject
+        {
+            ["id"] = "model",
+            ["name"] = "Model",
+            ["category"] = "model",
+            ["type"] = "select",
+            ["currentValue"] = _model,
+            ["options"] = new JsonArray { "grok-4.7", "grok-4.7-build-fast", "grok-4.6" },
+        },
+        new JsonObject
+        {
+            ["id"] = "reasoning_effort",
+            ["name"] = "Reasoning effort",
+            ["category"] = "thought_level",
+            ["type"] = "select",
+            ["currentValue"] = _effort,
+            ["options"] = new JsonArray { "minimal", "low", "medium", "high", "xhigh" },
+        },
+    };
+
+    /// <summary>文档口径：`config_option_update` 把完整选项列表镜像给每个订阅端。</summary>
+    private static Task NotifyConfigOptionUpdatedAsync() =>
+        NotifyAsync("session/update", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "config_option_update",
+                ["configOptions"] = ConfigOptions(),
+            },
+        });
+
     // ───────────────────────────── 回合剧本 ─────────────────────────────
 
     private static async Task RunPromptAsync(JsonNode id, JsonObject p)
@@ -358,6 +480,9 @@ internal static class Program
                     PlanEntry("汇总改动与风险", "pending", "low"),
                 },
             }, unit, ct).ConfigureAwait(false);
+
+            // 本轮上下文用量的滚动上报：nx ContextDonut 读的就是 `usage_update` 的 totalTokens。
+            await UsageAsync(totalTokens / 3, ct).ConfigureAwait(false);
 
             // 1) 读文件（反向 fs）
             await ToolAsync("call_read_1", "read_file", "read", "Read", true,
@@ -435,6 +560,8 @@ internal static class Program
                     $"终端输出 COAX-BATCH-{i}", "COAX-BATCH-" + i, "completed", unit, ct).ConfigureAwait(false);
             }
 
+            await UsageAsync(totalTokens * 2 / 3, ct).ConfigureAwait(false);
+
             // 5) 提问表单
             var answer = await ElicitAsync(ct).ConfigureAwait(false);
 
@@ -448,6 +575,8 @@ internal static class Program
                     ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
                 }, unit, ct).ConfigureAwait(false);
             }
+
+            await UsageAsync(totalTokens, ct).ConfigureAwait(false);
 
             await NotifyAsync("_x.ai/session_notification", new JsonObject
             {
@@ -796,6 +925,18 @@ internal static class Program
         Send(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method, ["params"] = p });
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// 一轮的累计 token 上报。形状对齐别的 `session/update`：<c>{sessionUpdate:"usage_update",totalTokens}</c>。
+    /// </summary>
+    private static Task UsageAsync(int total, CancellationToken ct) =>
+        UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "usage_update",
+            ["totalTokens"] = total,
+            ["inputTokens"] = Math.Max(0, total - 120),
+            ["outputTokens"] = 118,
+        }, 0, ct);
 
     private static async Task UpdateAsync(JsonObject update, int delayMs, CancellationToken ct)
     {

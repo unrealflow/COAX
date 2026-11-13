@@ -90,7 +90,11 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         RefreshJobs();
         ReloadTasks();
         RefreshAutoContinue();
+        LoadValidation();
     }
+
+    /// <summary>Validation 源下拉：脚本直跑 / tasks.json 任务。</summary>
+    public IReadOnlyList<string> ValidationSources { get; } = ["script", "task"];
 
     public ObservableCollection<CronJobRow> Jobs { get; } = [];
 
@@ -116,6 +120,28 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
 
     [ObservableProperty]
     private string _suggestQuery = "";
+
+    /// <summary>Validation 配置（G1）：enabled/source/task/script/timeout/maxLog + 最近一次输出。</summary>
+    [ObservableProperty]
+    private bool _validationEnabled;
+
+    [ObservableProperty]
+    private string _validationSource = "script";
+
+    [ObservableProperty]
+    private string _validationTask = "";
+
+    [ObservableProperty]
+    private string _validationScript = "dotnet test";
+
+    [ObservableProperty]
+    private int _validationTimeoutMs = 600_000;
+
+    [ObservableProperty]
+    private int _validationMaxLogBytes = 65_536;
+
+    [ObservableProperty]
+    private string _validationOutput = "";
 
     [ObservableProperty]
     private string _statusText = "cron 调度器运行中";
@@ -199,6 +225,53 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         if (SelectedJob is null) return;
         _service.SetJobEnabled(SelectedJob.Id, !SelectedJob.Enabled);
         StatusText = $"作业 {SelectedJob.Id} 已{(SelectedJob.Enabled ? "停用" : "启用")}";
+    }
+
+    private void LoadValidation()
+    {
+        var settings = _service.LoadValidation();
+        ValidationEnabled = settings.Enabled;
+        ValidationSource = settings.Source;
+        ValidationTask = settings.Task;
+        ValidationScript = settings.Script;
+        ValidationTimeoutMs = settings.TimeoutMs;
+        ValidationMaxLogBytes = settings.MaxLogBytes;
+        ValidationOutput = $"enabled={settings.Enabled} · source={settings.Source} · task='{settings.Task}' · " +
+                           $"script='{settings.Script}' · timeoutMs={settings.TimeoutMs} · maxLogBytes={settings.MaxLogBytes}";
+    }
+
+    private ValidationSettings CurrentValidation() => new(
+        ValidationEnabled,
+        ValidationSource == "task" ? "task" : "script",
+        ValidationTask.Trim(),
+        ValidationScript.Trim(),
+        Math.Max(1000, ValidationTimeoutMs),
+        Math.Max(0, ValidationMaxLogBytes));
+
+    [RelayCommand]
+    private void SaveValidation()
+    {
+        var settings = CurrentValidation();
+        _service.SaveValidation(settings);
+        ValidationOutput = "已保存到 agents.json：" + settings;
+    }
+
+    [RelayCommand]
+    private void UseSelectedTask()
+    {
+        if (SelectedTask is null) return;
+        ValidationTask = SelectedTask.Label;
+        ValidationSource = "task";
+        ValidationOutput = $"已选任务 {SelectedTask.Label}（记得保存）";
+    }
+
+    [RelayCommand]
+    private async Task RunValidationAsync()
+    {
+        var settings = CurrentValidation();
+        ValidationOutput = $"执行中… source={settings.Source}";
+        var result = await _service.RunValidationAsync(settings).ConfigureAwait(true);
+        ValidationOutput = result.Detail + "\n" + Truncate(result.Output, 4000);
     }
 
     [RelayCommand]

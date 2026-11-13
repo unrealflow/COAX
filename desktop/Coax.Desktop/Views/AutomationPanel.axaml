@@ -3,8 +3,7 @@
              xmlns:vm="using:Coax.Desktop.ViewModels"
              x:Class="Coax.Desktop.Views.AutomationPanel"
              x:DataType="vm:AutomationPanelViewModel"
-             MinWidth="560" MinHeight="430"
-             Background="#1F2428">
+             MinHeight="430">
 
   <!--
     自动化面板（plan §4.9）：cron 作业 / tasks.json 任务执行 / 随手命令 /
@@ -12,17 +11,19 @@
     自带深色底，不依赖外层主题包资源键。
   -->
   <UserControl.Styles>
+    <!-- 面板不自带底色：与文件树 / 终端同一层玻璃底，壁纸与洗色才连成一片；
+         色值一律取 CoaxPalette 的运行时资源（Coax*），与聊天栏、worker 视图同一套语言。 -->
     <Style Selector="TextBlock">
-      <Setter Property="Foreground" Value="#E6EDF3" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     </Style>
     <Style Selector="TextBlock.title">
-      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontSize" Value="13" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.label">
       <Setter Property="FontSize" Value="11" />
-      <Setter Property="Foreground" Value="#8B949E" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.value">
@@ -34,77 +35,116 @@
     <Style Selector="TextBlock.mono">
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    </Style>
+    <!-- 列表空集提示（无 cron 作业 / tasks.json 无任务）。 -->
+    <Style Selector="TextBlock.emptyHint">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontStyle" Value="Italic" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
+    <!-- 卡片与主题 `Border.card` 同形（同一个 card 底 + 14% 边 + 10 圆角 + 软阴影）。 -->
     <Style Selector="Border.card">
-      <Setter Property="Background" Value="#232A30" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Padding" Value="12,10" />
+      <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
     </Style>
 
+    <!-- 只读输出块取工作流日志（`.wf-log`）的成像：fg 3% 底 + line 80% 边 + radius 6。 -->
+    <Style Selector="Border.logBox">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="8,5" />
+    </Style>
+
+    <!-- 状态徽标 = 主题 `.pill` 家族。 -->
     <Style Selector="Border.badge">
-      <Setter Property="Background" Value="#2D333B" />
-      <Setter Property="BorderBrush" Value="#444C56" />
+      <Setter Property="Background" Value="{DynamicResource CoaxPillBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxPillBorder}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="999" />
-      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Padding" Value="10,2" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <!-- 状态文本含路径时会很长，限宽 + 省略号，避免顶出面板右边界 -->
       <Setter Property="MaxWidth" Value="430" />
     </Style>
     <Style Selector="Border.badge.on">
-      <Setter Property="Background" Value="#1B4721" />
-      <Setter Property="BorderBrush" Value="#2EA043" />
+      <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
+    </Style>
+    <Style Selector="Border.badge.on TextBlock.badgeText">
+      <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
     </Style>
     <Style Selector="TextBlock.badgeText">
-      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontSize" Value="10.5" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
+    <!-- 操作键取主题 `.miniBtn` 的几何；主操作键用 accent 实底（同工作流 Run / worker 新建）。 -->
     <Style Selector="Button.act">
-      <Setter Property="Height" Value="28" />
-      <Setter Property="Padding" Value="12,0" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="CornerRadius" Value="13" />
       <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#E6EDF3" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.act.primary">
-      <Setter Property="BorderBrush" Value="#2F81F7" />
-      <Setter Property="Foreground" Value="#2F81F7" />
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
     </Style>
     <Style Selector="Button.act:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+    <Style Selector="Button.act.primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
     </Style>
 
     <Style Selector="TextBox.in">
-      <Setter Property="Background" Value="#161B22" />
-      <Setter Property="BorderBrush" Value="#30363D" />
+      <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="FontSize" Value="11.5" />
-      <Setter Property="Padding" Value="8,4" />
-      <Setter Property="Foreground" Value="#E6EDF3" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     </Style>
 
+    <!-- 列表：透明底 + 选中行取 accent 16% 洗色（同侧栏的选中行）。 -->
     <Style Selector="ListBox">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
     </Style>
     <Style Selector="ListBoxItem">
       <Setter Property="Padding" Value="6,3" />
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
     </Style>
   </UserControl.Styles>
 
   <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <Grid Margin="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <Grid Margin="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
 
       <!-- ══════════ 标题 + 状态 ══════════ -->
       <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
@@ -128,16 +168,20 @@
             <Button Grid.Column="3" Classes="act primary" Content="新增" Command="{Binding AddJobCommand}" />
           </Grid>
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
-            <ListBox Grid.Column="0" ItemsSource="{Binding Jobs}" SelectedItem="{Binding SelectedJob}" Height="104">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:CronJobRow">
-                  <StackPanel Orientation="Horizontal" Spacing="10">
-                    <TextBlock Classes="value" Text="{Binding Id}" MinWidth="90" />
-                    <TextBlock Classes="label" Text="{Binding MetaText}" />
-                  </StackPanel>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
+            <Panel Grid.Column="0">
+              <ListBox ItemsSource="{Binding Jobs}" SelectedItem="{Binding SelectedJob}" Height="104">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:CronJobRow">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Classes="value" Text="{Binding Id}" MinWidth="90" />
+                      <TextBlock Classes="label" Text="{Binding MetaText}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Classes="emptyHint" IsVisible="{Binding !Jobs.Count}"
+                         Text="（无 cron 作业 · 填 id / cron / 提示后点「新增」）" />
+            </Panel>
             <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0">
               <Button Classes="act" Content="启用/停用" Command="{Binding ToggleJobCommand}" />
               <Button Classes="act" Content="删除" Command="{Binding RemoveJobCommand}" />
@@ -147,21 +191,59 @@
         </Grid>
       </Border>
 
-      <!-- ══════════ 任务（tasks.json） ══════════ -->
+      <!-- ══════════ Validation（chatacp.validation.*） ══════════ -->
       <Border Grid.Row="2" Classes="card" Margin="0,10,0,0">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto">
+          <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto">
+            <CheckBox Grid.Column="0" Content="启用 Validation" IsChecked="{Binding ValidationEnabled}" />
+            <TextBlock Grid.Column="1" Classes="label" Margin="10,0,0,0"
+                       Text="source=task 走 tasks.json（dependsOn / env / ${workspaceFolder}）；source=script 直跑命令" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+              <Button Classes="act primary" Content="运行验证" Command="{Binding RunValidationCommand}" />
+              <Button Classes="act" Content="保存" Command="{Binding SaveValidationCommand}" />
+            </StackPanel>
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,120,*,Auto" Margin="0,8,0,0">
+            <TextBlock Grid.Column="0" Classes="label" Text="source" />
+            <ComboBox Grid.Column="1" Margin="6,0,10,0" ItemsSource="{Binding ValidationSources}"
+                      SelectedItem="{Binding ValidationSource}" />
+            <TextBox Grid.Column="2" Classes="in" Text="{Binding ValidationTask}"
+                     PlaceholderText="tasks.json 的 label（source=task）" />
+            <Button Grid.Column="3" Classes="act" Content="用选中任务" Margin="6,0,0,0"
+                    Command="{Binding UseSelectedTaskCommand}" />
+          </Grid>
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,80,Auto,90" Margin="0,6,0,0">
+            <TextBlock Grid.Column="0" Classes="label" Text="script" />
+            <TextBox Grid.Column="1" Classes="in" Margin="6,0,10,0" Text="{Binding ValidationScript}"
+                     PlaceholderText="source=script 时执行的命令" />
+            <TextBlock Grid.Column="2" Classes="label" Text="timeoutMs" Margin="0,0,4,0" />
+            <TextBox Grid.Column="3" Classes="in" Text="{Binding ValidationTimeoutMs}" />
+            <TextBlock Grid.Column="4" Classes="label" Text="maxLog" Margin="10,0,4,0" />
+            <TextBox Grid.Column="5" Classes="in" Text="{Binding ValidationMaxLogBytes}" />
+          </Grid>
+          <Border Grid.Row="3" Classes="logBox" Margin="0,8,0,0">
+            <TextBlock Classes="mono" Text="{Binding ValidationOutput}" TextWrapping="Wrap" MaxHeight="120" />
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- ══════════ 任务（tasks.json） ══════════ -->
+      <Border Grid.Row="3" Classes="card" Margin="0,10,0,0">
         <Grid RowDefinitions="Auto,Auto,Auto">
           <TextBlock Grid.Row="0" Classes="label" Text="{Binding TasksPath, StringFormat='任务（{0}）'}" />
-          <ListBox Grid.Row="1" Margin="0,8,0,0" Height="92" ItemsSource="{Binding Tasks}"
-                   SelectedItem="{Binding SelectedTask}">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:TaskRow">
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <TextBlock Classes="value" Text="{Binding Label}" MinWidth="140" />
-                  <TextBlock Classes="label" Text="{Binding MetaText}" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <Panel Grid.Row="1" Margin="0,8,0,0">
+            <ListBox Height="92" ItemsSource="{Binding Tasks}" SelectedItem="{Binding SelectedTask}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:TaskRow">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock Classes="value" Text="{Binding Label}" MinWidth="140" />
+                    <TextBlock Classes="label" Text="{Binding MetaText}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Classes="emptyHint" IsVisible="{Binding !Tasks.Count}" Text="（tasks.json 里没有任务）" />
+          </Panel>
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
             <TextBox Grid.Column="0" Classes="in" Text="{Binding CommandText}" PlaceholderText="直接执行的 shell 命令" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
@@ -174,7 +256,7 @@
       </Border>
 
       <!-- ══════════ 快照 / 上下文 / 建议 / 诊断 ══════════ -->
-      <Border Grid.Row="3" Classes="card" Margin="0,10,0,0">
+      <Border Grid.Row="4" Classes="card" Margin="0,10,0,0">
         <Grid RowDefinitions="Auto,Auto">
           <WrapPanel Grid.Row="0" Orientation="Horizontal">
             <Button Classes="act" Content="git 快照" Margin="0,0,6,6" Command="{Binding GitSnapshotCommand}" />
@@ -192,45 +274,52 @@
       </Border>
 
       <!-- ══════════ auto-continue ══════════ -->
-      <Border Grid.Row="4" Classes="card" Margin="0,10,0,0">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <Button Grid.Column="0" Classes="act" Content="切换 auto-continue" Command="{Binding ToggleAutoContinueCommand}" />
-          <TextBlock Grid.Column="1" Classes="label" Margin="10,0" TextWrapping="Wrap" Text="{Binding AutoContinueText}" />
-          <TextBlock Grid.Column="2" Classes="label" Text="{Binding AutoContinueEnabled, StringFormat='当前={0}'}" />
+      <Border Grid.Row="5" Classes="card" Margin="0,10,0,0">
+        <Grid RowDefinitions="Auto,Auto">
+          <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto">
+            <Button Grid.Column="0" Classes="act" Content="切换 auto-continue" Command="{Binding ToggleAutoContinueCommand}" />
+            <TextBlock Grid.Column="2" Classes="label" Text="{Binding AutoContinueEnabled, StringFormat='当前={0}'}" />
+          </Grid>
+          <!-- 状态串里带 agent 报的原始错误（可能很长）：放进有界滚动块，别把卡片撑开。 -->
+          <Border Grid.Row="1" Classes="logBox" Margin="0,8,0,0">
+            <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto">
+              <TextBlock Classes="mono" TextWrapping="Wrap" Text="{Binding AutoContinueText}" />
+            </ScrollViewer>
+          </Border>
         </Grid>
       </Border>
 
       <!-- ══════════ 输出 ══════════ -->
-      <Border Grid.Row="5" Classes="card" Margin="0,10,0,0">
+      <Border Grid.Row="6" Classes="card" Margin="0,10,0,0">
         <Grid RowDefinitions="Auto,*">
           <TextBlock Grid.Row="0" Classes="label" Text="任务 / 命令输出" />
           <TextBox Grid.Row="1" Classes="mono" Margin="0,6,0,0" Height="120" IsReadOnly="True"
                    AcceptsReturn="True" TextWrapping="NoWrap"
-                   Background="#161B22" Foreground="#8B949E"
+                   Background="{DynamicResource CoaxFg03}" Foreground="{DynamicResource CoaxMuted}"
                    Text="{Binding TaskOutputText}" />
         </Grid>
       </Border>
 
-      <Border Grid.Row="6" Classes="card" Margin="0,10,0,0">
+      <Border Grid.Row="7" Classes="card" Margin="0,10,0,0">
         <Grid RowDefinitions="Auto,*">
           <TextBlock Grid.Row="0" Classes="label" Text="git 快照" />
           <TextBox Grid.Row="1" Classes="mono" Margin="0,6,0,0" Height="90" IsReadOnly="True"
                    AcceptsReturn="True" TextWrapping="NoWrap"
-                   Background="#161B22" Foreground="#8B949E"
+                   Background="{DynamicResource CoaxFg03}" Foreground="{DynamicResource CoaxMuted}"
                    Text="{Binding GitText}" />
         </Grid>
       </Border>
 
-      <Border Grid.Row="7" Classes="card" Margin="0,10,0,10">
+      <Border Grid.Row="8" Classes="card" Margin="0,10,0,10">
         <Grid RowDefinitions="Auto,Auto,Auto">
           <TextBlock Grid.Row="0" Classes="label" Text="文件建议" />
-          <TextBlock Grid.Row="1" Classes="mono" Margin="0,4,0,0" Foreground="#8B949E"
+          <TextBlock Grid.Row="1" Classes="mono" Margin="0,4,0,0" Foreground="{DynamicResource CoaxMuted}"
                      TextWrapping="Wrap" Text="{Binding SuggestText}" />
           <StackPanel Grid.Row="2" Margin="0,8,0,0">
             <TextBlock Classes="label" Text="上下文（contextBuilder）/ 诊断（§11-2 空集）" />
-            <TextBlock Classes="mono" Margin="0,4,0,0" Foreground="#8B949E"
+            <TextBlock Classes="mono" Margin="0,4,0,0" Foreground="{DynamicResource CoaxMuted}"
                        TextWrapping="Wrap" Text="{Binding ContextText}" />
-            <TextBlock Classes="mono" Margin="0,4,0,0" Foreground="#8B949E"
+            <TextBlock Classes="mono" Margin="0,4,0,0" Foreground="{DynamicResource CoaxMuted}"
                        TextWrapping="Wrap" Text="{Binding DiagnosticsText}" />
           </StackPanel>
         </Grid>

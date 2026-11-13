@@ -39,7 +39,7 @@
 | 珠 `.spine-bead` | `20px × 20px`；`border-radius:50%`；`margin-top:1px`；bg `fg 5%`；border `line 70%` | `Controls:158` `Border.bead` | `Width=20`、`Height=20`、`CornerRadius=10`、`Margin="0,1,0,0"`、`CoaxFg05`、`CoaxLine70` | 一致 | — |
 | 珠内图标 `.spine-bead .tool-icon svg` | `11px × 11px`；`.spine-bead .tool-icon{font-size:11px}` | `Controls:170`；`Main:119-121` | `FontSize=11`（图标字体 Segoe MDL2） | 一致 | 字形不同（Coax 用 Segoe 图标字），尺寸一致 |
 | 珠按 kind 着色 `.spine-row[data-kind=…] .spine-bead` | read/list=running 45%；search/fetch=purple 45%；write/edit=warn 45%；execute/delete=ok 42%；think=muted 45%；subagent=purple 50% | `Controls:178-201`；`Palette:143-146` | `.bead.read/search/write/execute` + `CoaxRunningBorder/WarnBorder/OkBorder` | 有差异 | Coax 只实现 read/search/write/execute 四类，缺 list/fetch/edit/delete/think/subagent 变体 |
-| 批量工具行 `.spine-row.tool-row--batch` | 内层 grid `16px minmax(0,1fr) 40px`，gap 8；珠 `15×15`；未展开时 `display:none` | 无 | — | 未对标 | Coax 无工具批分组 |
+| 批量工具行 `.spine-row.tool-row--batch` | 内层 grid `16px minmax(0,1fr) 40px`，gap 8；珠 `15×15`；未展开时 `display:none` | `App.axaml:147-153`；`Controls:565` `Border.bead.batchBead`；`Controls:578` 珠内图标 | 珠 15×15、无描边无底、上外边距 2（逐值同 nx） | 已对标 | 2026-10-19 复核：`00g-tool-batch` / `00h-tool-batch-open` 两拍 |
 | 行状态列 `.spine-status` | `justify-self:end; align-self:start; padding-top:4px; padding-right:3px; text-align:right` | `Controls:204` `TextBlock.statusLane`；`Main:169` | `Margin="0,4,3,0"`；`HorizontalAlignment=Right`；`VerticalAlignment=Top` | 一致 | — |
 | 工具摘要行 `.spine-row .tool-summary` | mono `10.5px`/500；`letter-spacing:.03em`；`min-height:20px`；`padding:2px 6px 2px 0`；`border-radius:7px` | `Controls:295` `Button.toolSummary` | `Padding="0,2,6,2"`；`MinHeight=20`；`CornerRadius=7`；mono 10.5 | 一致 | 2026-10-14 第二轮：左内边距 2 → 0。缺 `letter-spacing`（Avalonia 的 `LetterSpacing` 为像素值，此处未设） |
 | 思考摘要行 `.spine-row .thought-head` | 同 `.tool-summary` 规则块（mono 10.5/500、min-height 20、radius 7、`padding:2px 6px 2px 0`） | `Controls:255` `Button.thoughtToggle`；`Controls:231` `thoughtHead` | `Padding="0,2,6,2"`；`MinHeight=20`；`CornerRadius=7`；mono 10.5 | 一致 | 同上（左内边距已改 0） |
@@ -52,7 +52,7 @@
 | 气泡正文行高 `.next-app .md-body` / `.next-app .msg` | `line-height:1.6`（md-body）；`1.55`（msg） | `Controls:561` `mdText`；`Controls:142` `body` | `LineHeight=21`（mdText）；`LineHeight=20`（body） | 一致 | 1.6×13≈20.8→21；1.55×13≈20.15→20 |
 | 气泡标签 `.label` | 无基础字号/间距规则（继承 13px）；仅 `.msg.user.from-primary .label{color:accent}` | `Controls:131` `bubbleLabel`；`Controls:138` | `FontSize=10`；`Bold`；`Margin="0,0,0,6"`；user 下 `CoaxUserLabel` | 有差异 | nx 的 `.label` 无字体/间距规则，Coax 自定 10px 粗体 + 6px 下边距 |
 | 气泡复制按钮 `.msg-copy` | `20×20`；`border-radius:6px`；hover 才显形（opacity .55→1） | `Controls` `Button.msgCopy`（+ `.copied`）；`Main:112` | `Width/Height=20`；`CornerRadius=6`；默认 `Opacity=0`，`.bubble:pointerover` → 0.55、自身 `:hover` → 1；`Margin="0,-7,-9,0"` 近似 nx 的 `top:3;right:6` | 已对标 | 实测 `Button.msgCopy [1123,-7 20x20]`，换算到气泡边框盒即 top 3 / right 6；`.copied` 变体在 00b 生效 |
-| 页头 `.header` | grid `minmax(0,1fr) auto`；`column-gap:8px`；`padding:6px 12px`；`min-height:42px`；渐变 `180deg, panel 92%+accent 8% → panel`；`backdrop-filter:blur(16px)` | `Controls:21` `Border.header`；`Main:24`；`Palette:149` `CoaxHeaderBrush` | `MinHeight=42`；`Padding="12,6"`；`BorderThickness="0,0,0,1"`；渐变 `(0.5,0)→(0.5,1)`，`Mix(Panel,Accent,0.08)→Panel` | 一致 | Coax 没有 `backdrop-filter` 模糊，页头为不透明渐变 |
+| 页头 `.header` | grid `minmax(0,1fr) auto`；`column-gap:8px`；`padding:6px 12px`；`min-height:42px`；渐变 `180deg, panel 92%+accent 8% → panel`；`backdrop-filter:blur(16px)` | `Controls:21` `Border.header`；`Main:24`；`Palette:149` `CoaxHeaderBrush` | `MinHeight=42`；`Padding="12,6"`；`BorderThickness="0,0,0,1"`；渐变 `(0.5,0)→(0.5,1)`，`Mix(Panel,Accent,0.08)→Panel` | 一致 | 2026-10-20 更正：页头走 `ctl:BackdropGlass`（`Controls/BackdropGlass.cs`：底层主题艺术 + `BlurEffect` 冻结层），取证探针 `frost=…`（`MainWindow.axaml.cs:622`）。早前「Avalonia 无 backdrop-filter，页头为不透明渐变」作废 |
 | 品牌标 `.brand-mark` | `24px × 24px` | `Main:26` | `Ellipse Width="24" Height="24"`（accent→purple 渐变） | 一致 | 2026-10-14 第二轮：26 → 24 |
 | 标题 `.brand-text .title` | `font-weight:650`（继承 body `13px`）；`letter-spacing:.01em` | `Controls:29` `brandTitle`；`Main:35` | `FontSize=13`；`FontWeight=SemiBold`；`LetterSpacing=0.13` | 一致 | 2026-10-14 第二轮：字号 14 → 13 并补字距（0.01em×13px）。字重取 SemiBold(600) 近似 nx 的 650 |
 | 副标题 `.brand-text .subtitle` | `10px`；`text-transform:uppercase`；`letter-spacing:.06em` | `Controls:36` `brandSubtitle`；`Main:37` | `FontSize=10`；`LetterSpacing=0.6` | 一致 | 补了字距；`uppercase` 对中文无效果，未设 |
@@ -65,11 +65,14 @@
 | 输入壳 `.composer-shell` | `border-radius:22px`（`--radius-card`）；bg `panel-alt 92%`；`box-shadow: 0 1px #fff 5% inset, 0 1px 2px #00000038, 0 6px 20px #00000047, 0 16px 40px #0000002e` | `Controls:559`；`Palette:124` | `CornerRadius=22`；`CoaxComposerBg`(panel-alt 92%)；`BoxShadow="inset 0 1 0 0 #0DFFFFFF, 0 1 2 #00000038, 0 6 20 #00000047, 0 16 40 #0000002e"` | 一致 | 2026-10-14 第二轮：补上 nx 的 `inset 0 1px #fff 5%` 顶部高光（#0D ≈ 5%） |
 | 输入行 `.input-wrap` | `padding:6px 10px 2px`；`gap:8px` | `Main:361` | `Grid Margin="10,6,10,2"`；发送按钮 `Margin="8,0,0,0"`（即 gap 8） | 一致 | 2026-10-14 修正：原为 `Margin="14,8,10,8"` |
 | 输入框 `.composer-input` | `min-height:34px`；`max-height:200px`；`line-height:1.45`；`padding:4px 2px` | `Controls:554` `composerInput`；`Main:362` | `MinHeight=34`；`MaxHeight=200`；`Padding="2,4"` | 一致 | 2026-10-14 修正：原为 `MinHeight=26` / `MaxHeight=180` / `Padding="0"` |
-| 发送按钮 `.send-btn` | `34×34`（`--send-size`）；`border-radius:999px`；bg `accent`；禁用 `opacity:.45` | `Controls:514` `sendBtn`；`Main:366` | `Width/Height=34`；`CornerRadius=17`；`CoaxAccent` | 一致 | — |
-| composer 工具条 `.composer-toolbar` | `padding:2px 10px 8px`；内含模型/配置选择 `select.header-select`（`height:28`、`max-width:170px`） | `Main:51`（仅 header 内 `ModelText`） | `TextBlock Classes="usageText"` | 未对标 | Coax 无输入框内工具条；模型名只在页头 |
-| 额度条 `.usage-bar` / `.usage-fill` | `140px × 5px`；`border-radius:999px`；bg `fg 16%` + `inset 0 0 0 1px fg 8%`；fill 渐变 `accent 70%×running → accent` | `Controls:534` `usageBar`；`Controls:541` `usageFill`；`Palette:185` | `Width=140`；`Height=5`；`CornerRadius=999`；`CoaxFg16`；`BoxShadow=CoaxUsageBarShadow`（按主题算的 `inset 0 0 0 1 fg 8%`）；`CoaxUsageBrush`=`Mix(Running,Accent,0.7)→Accent` | 一致 | 2026-10-14 第二轮：补上 inset 描边（色值在 `Palette` 的 `CoaxUsageBarShadow` 里按主题预计算） |
+| 发送按钮 `.send-btn` | `34×34`（`--send-size`）；`border-radius:999px`；bg `accent`；禁用 `opacity:.45` | `Controls:514` `sendBtn`；`Main:366` | `Width/Height=34`；`CornerRadius=999`；`CoaxAccent`；禁用 `Opacity=0.45` | 一致 | 2026-10-19：`17` → `999`，补 `:disabled` 0.45 与 `:pointerover` 的 `CoaxSendHover`（accent 84% + #fff） |
+| composer 工具条 `.composer-toolbar` | `padding:2px 10px 8px`；`justify-content:space-between`；`gap:8px`；内含附件钮 + `select.header-select` + ContextDonut + 复核盾牌 + 发送/停止 | `Controls:1516` `composerToolbar`；`Main:522` | `Padding="10,2,10,8"`；`Grid ColumnDefinitions="*,Auto"`；两段 `StackPanel Spacing=8` | 一致 | 2026-10-19：工具条落地（此前无）；发送/停止从输入行右侧移入本排 |
+| composer 下拉箭头 `--select-chevron` | `background-image` 12×12 内联 SVG：`M3 4.5 L6 7.5 L9 4.5`、stroke `#81858C`、宽 1.5、圆头圆角；`background-position:right 4px center` | `Controls:1577` `selectChevron`；`CoaxIcons.axaml` `GeoSelectChevron`；`Main:537,545,1049` | `Width/Height=12`；`Stretch=None`；`Stroke=CoaxSelectChevron(#81858C)`；`StrokeThickness=1.5`；`StrokeLineCap/Join=Round`；`Margin="0,0,5,0"`（= 4px + 1px 边框） | 一致 | 2026-10-19：Fluent 模板箭头 `PathIcon#DropDownGlyph` 实测 `[0,0 0x0] hidden`；选中/内容对齐、`pad=8,0,20,0` 与 nx 相同 |
+| 下拉字段宽度 | `select.header-select{max-width:170px}`，无 `min-width`（原生 select 按最宽选项定宽） | `Controls:1520` `headerSelect`；`Controls:666` `chSelect` | `MinWidth=0`；`MaxWidth=170`（`chSelect` 120） | 一致 | 2026-10-19：去掉固定 `MinWidth=104/86`；实测 `headerSelect 103x28`、`chSelect 101x26`（同一组选项、不同字号） |
+| 按下反馈 `.icon-btn:active` / `.send-btn:active` | `transform:scale(.94)` | `Controls:1499` / `Controls:1506` | `RenderTransform = ScaleTransform(0.94)`；`RenderTransformOrigin="50%,50%"` | 有差异 | 无头取证触发不了 `:pressed`，只验证到「XAML 编译期解析通过」 |
+| 额度条 `.usage-bar` / `.usage-fill` | `140px × 5px`；`border-radius:999px`；bg `fg 16%` + `inset 0 0 0 1px fg 8%`；fill 渐变 `accent 70%×running → accent` | `Controls:534` `usageBar`；`Controls:541` `usageFill`；`Palette:185` | `Width=140`；`Height=5`；`CornerRadius=999`；`CoaxFg16`；`BoxShadow=CoaxUsageBarShadow`（按主题算的 `inset 0 0 0 1 fg 8%`）；`CoaxUsageBrush`=`Mix(Running,Accent,0.7)→Accent` | 已删除 | 2026-10-19：参考截图的 composer 里没有进度条，Coax 也不再画（`Border.usageBar` / `usageFill` / `CoaxUsageBrush` / `CoaxUsageBarShadow` 全仓无残留），额度改走页头 `.usage-pill` 胶囊 |
 | 额度区 `.usage-strip` | `padding:4px 12px 6px`；`gap:8px`；`font-size:11px`；`font-variant-numeric:tabular-nums` | `Main:351`；`Controls:491` `usageText` | `Grid Margin="12,4,12,6"`；`FontSize=11` | 一致 | — |
-| 额度胶囊 `.usage-pill` | `height:28px`（`--control-h`）；`padding:0 8px`；`border-radius:8px`；`font-size:11`；`.`usage-fill-dot` `7×7` | 无 | — | 未对标 | Coax 无额度胶囊 |
+| 额度胶囊 `.usage-pill` | `height:28px`（`--control-h`）；`padding:0 8px`；`border-radius:8px`；`font-size:11`；`.`usage-fill-dot` `7×7` | `Controls:1412` `usagePill`；`Main:294` | `Height=28`；`CornerRadius=8`；`FontSize=11`；`Ellipse.usageDot 7×7`（running 色） | 一致 | 2026-10-19：额度胶囊落到页头右侧（`_x.ai/billing` 的周额度 + 重置倒计时），与参考截图的次要元信息同排 |
 | 计划胶囊 `.plan-bubble` | `height:28px`；`padding:0 10px`；`border-radius:999px`；border `purple 45%`；bg `purple 12%`；`font-size:11`/600 | `Controls:636` `planPill`；`Controls:646` | `Height=28`；`Padding="10,0"`；`CornerRadius=999`；`CoaxPurpleBorder`(45%)；`CoaxPurple13`(13%)；FontSize=11/SemiBold | 一致 | 底色 13% vs 12%；Coax 无 8px backdrop 模糊 |
 | 计划胶囊锚点 `.plan-bubble-wrap` | `top:12px`；`right:14px`；`left:14px`；`align-items:flex-end` | `Main:295` | `Margin="0,12,14,0"`；`HA=Right`；`VA=Top` | 一致 | nx 的 `.below-earlier{top:52px}` 变体 Coax 未实现 |
 | 计划清单 `.plan-row` | `padding:8px 12px 10px`；`border-radius:6px`；border `purple 32%` + **左边 3px purple 85%**；bg 渐变 `purple 7% → transparent 46%` 叠 `fg 3%` | `Controls:718` `planRow`；`Controls:730` `planRail`；`Main:179`；`Palette:173` | `Padding=0`（内容层 `Margin="12,8,12,10"`）；`CornerRadius=6`；`BorderThickness="0,1,1,1"` + `CoaxPurpleBorder32`；`Grid ColumnDefinitions="3,*"` 内 `Border.planRail`（`CoaxPurple85`，`CornerRadius="5,0,0,5"`）；`CoaxPlanBrush` | 一致 | 2026-10-14 第二轮：补齐左侧 3px 紫轨（原来四边均 1px）。实测 `Border.planRow [0,1 1164x135]` + `Border.planRail [0,0 3x133]` |
@@ -90,36 +93,36 @@
 | 命令面板 `.suggest-palette` / `.start-menu` | 输入框上方 `bottom:calc(100%+6px)`；`max-height:240px`；`border-radius:12px`；项 `padding:6px 10px`（start-menu 5px 8px）/`radius:7px` | `Main:378`；`Controls:546` | 居中覆盖 `Width=620`、`MaxHeight=440`、`Margin="0,90,0,0"`；项 `rowBtn` `Padding="8,6"`、`CornerRadius=7` | 有差异 | 形态：输入框上方抽屉 vs 居中覆盖；尺寸 620×440 对应 nx 无固定值 |
 | 会话历史 `.history-popover` | `top:calc(100%+4px)`；`right:8px`；`width:min(480px, 100%-16px)`；`max-height:60vh`；`border-radius:12px`；`padding:10px` | `Main:410`；`Controls:532` | 居中覆盖 `Width=560`、`MaxHeight=520`；`overlayCard` `CornerRadius=12`、`Padding=12` | 有差异 | 宽 560 vs 480；锚点：右上 popover vs 居中 |
 | 历史行 `.history-main` / `.history-row` | 行 `border-radius:8px`；主按钮 `padding:6px 8px`；标题 12.5px；副行 11px | `Main:425`；`Controls:546` | `rowBtn` `Padding="8,6"`、`CornerRadius=7` | 有差异 | 内边距 8,6 vs 6,8；圆角 7 vs 8 |
-| 历史行状态点 `.history-dot` | `7×7`；active=`ok` + 3px ok 16% 光环 | 无 | — | 未对标 | Coax 会话列表无状态点 |
-| 会话标签页 `.session-tab` | `padding:2px 8px`；`border-radius:999px`；`font-size:12`；`max-width:160px` | 无 | — | 未对标 | nx 有顶部会话标签；Coax 只有历史弹窗 |
+| 历史行状态点 `.history-dot` | `7×7`；active=`ok` + 3px ok 16% 光环 | `Controls:2986` `Ellipse.historyDot`（`.active` 在 `Controls:2994`）；`Main:759`（历史弹窗）、`Main:1549`（会话标签） | 7×7；选中态走 `Classes.active` 两处接线 | 已对标 | 2026-10-19 复核 |
+| 会话标签页 `.session-tab` | `padding:2px 8px`；`border-radius:999px`；`font-size:12`；`max-width:160px` | `Controls:2562` 起 `ItemsControl.sessionTabs`；`Main` 的 `.chRow2` | 见第七轮快照的 `00j`–`00o` 五拍 | 已对标 | 2026-10-19 复核：worker 头下方的会话标签行 |
 | 设置面板 `.config-drawer` | 输入框上方 `bottom:calc(100%+6px)`；grid `repeat(auto-fill,minmax(160px,1fr))`；`gap:6px 12px`；`padding:10px 12px`；`max-height:260px`；`border-radius:12px` | `Main:656` | 居中覆盖 `Width=640`、`MaxHeight=560` | 有差异 | 形态不同；Coax 设置项无 160px 网格布局 |
 | 设置项标签 `.config-label` | `font-size:10px`；uppercase；`letter-spacing:.05em`；`opacity:.5` | `Controls:380` `fieldLabel`；`Main:667,682` | `FontSize=12` | 有差异 | 12 vs 10 |
 | 设置输入/下拉 `.config-input` / `select.header-select` | `height:28px`（`--control-h`）；`border-radius:8px`；`font-size:11px`；`max-width:110/170px` | `Controls:391` `TextBox.field`；`Main:668` | `CornerRadius=8`；`FontSize=12`；`Padding="8,5"`；`Slider Width=280` | 有差异 | 字号 12 vs 11；无统一 28px 高 |
 | 模态卡 `.modal-card` | `width:min(420px, 100%)`；`border-radius:16px`；`padding:18px`；`.modal` 背景 `#000 48%` + blur 10px | `Controls:592` `overlayCard`；`Main:377`（遮罩） | `CornerRadius=16`；`Padding=18`；遮罩 `#0000007A`（48%） | 有差异 | 2026-10-14 第二轮：圆角 12 → 16、内边距 12 → 18、遮罩 45% → 48%。剩余：各面板宽度按内容自定（420 不适用），遮罩无模糊 |
 | 权限/提问卡 `.permission-card` / `.elicitation-card` | `.elicitation-card` border `line 85%`，bg `panel` × `--chatacp-chrome-opacity-pct` 88%，backdrop blur 12 | `Controls:333` `card`；`Main:208`、`Main:235` | `CornerRadius=10`；`Padding="12,10"`；`Margin="12,2"`；`CoaxCardBg`(bg+accent 8%)/`CoaxCardBorder`(fg 14%)；`BoxShadow` | 有差异 | 底色配方不同（Coax 叠 accent 8%，nx 用 panel 88% + 页头玻璃） |
 | 卡片选项按钮 `.option-btn` | `height:26px`；`padding:0 12px`；`border-radius:14px`；`font-size:12`/550；`border-color:fg 16%`；hover `fg 28%` | `Controls:372` `optionBtn`；`Main:222,265,266` | `Height=26`；`Padding="12,0"`；`CornerRadius=14`；`FontSize=12`；`BorderBrush=CoaxFg16` | 一致 | 2026-10-14 第二轮：高 28 → 26，边框色改为 fg 16% |
-| 多步提问导航 `.elic-dots` / `.elic-progress` / `.elic-marker` | dot `18×18`；marker `15×15`；`.elic-body{max-height:min(46vh,420px)}`；progress 胶囊 | 无 | — | 未对标 | Coax 提问卡无步骤导航/进度 |
+| 多步提问导航 `.elic-dots` / `.elic-progress` / `.elic-marker` | dot `18×18`；marker `15×15`；`.elic-body{max-height:min(46vh,420px)}`；progress 胶囊 | `Controls:3500` `Border.elicProgress`、`Controls:3515` `ItemsControl.elicDots`、`Controls:3530` `Button.elicDot`、`Controls:3663` `Border.elicMarker`；`App.axaml:334-353`、`App.axaml:388` | dot 环 `Border.elicDotRing`；状态变体 `elicDotAnswered` / `elicDotCurrent`；progress 用 `elicProgressText` | 已对标 | 2026-10-19 复核：`00c`–`00f` 四拍覆盖两步提问与作答 |
 | 工作台容器 `.workers-layout` | `grid-template-columns:248px 1fr`，整屏 app（DOM 侧 `.next-app.workers-app`）；折叠 `56px 1fr`；≤720px `200px 1fr` | `Main:485`（整屏壳）；`Main:511`（`Grid ColumnDefinitions="248,*"`） | 整屏：`CornerRadius=0` + `HorizontalAlignment/VerticalAlignment=Stretch`（无 `Width`/`MaxHeight`）；Workers 页签左栏固定 248、右栏自适应 | 一致 | 2026-10-14 修正：原为 `Width=880`、`MaxHeight=620`、居中弹窗。折叠态（56px）与 720px 断点未实现；页签内容区仍多一层 `TabControl`（nx 用左导航切换 worker 会话）。WCI / 旁观 / VPN / 自动化 四页签为 nx 无对标源的 Coax 聚合视图 |
 | 工作台左侧导航 `.workers-nav` | `padding:8px 8px 12px`；`border-right:1px solid line 82%`；bg `panel 82%`（+ backdrop 模糊）；品牌行高 48px | `Main:512`（`Border.workbenchNav`）；`Controls:601-613`；`Palette:134-135` | `Padding="8,8,8,12"`；`BorderThickness="0,0,1,0"`；`CoaxLine82`；`CoaxNavBg`（panel 82% 叠页面底色） | 一致 | 2026-10-14 新增。Avalonia 无 `backdrop-filter`，用预混色近似 nx 的 `chrome-opacity-pct` 82% 毛玻璃 |
 | 工作台导航项 `.nav-item` | `min-height:56px`；`padding:12px 14px`；`border-radius:10px`；选中左 2.5px duty 色轨 | `Main:518,546`；`Controls:546` | `rowBtn` `Padding="8,6"`；`CornerRadius=7` | 有差异 | 行高 56 vs 自适应；圆角 10 vs 7；无 duty 色轨 |
 | 导航标题 `.nav-title` | `font-size:11px`/650；uppercase；`letter-spacing:.05em` | `Controls:380` `fieldLabel`；`Main:507` | `FontSize=12`；`SemiBold` | 有差异 | 12 vs 11 |
-| worker 头像 `.row-avatar` / 状态点 `.row-dot` | `28×28`；dot `8×8`（starting/running/perm/err/done 五态） | 无 | — | 未对标 | Coax worker 列表为纯文本行 |
-| 折叠 rail `.rail-new` / `.rail-worker` / `.rail-avatar` / `.rail-dot` | `36` / `36` / `28` / `8`（px） | 无 | — | 未对标 | Coax 无折叠 rail |
-| duty 徽标/胶囊 `.duty-badge` / `.duty-pill` | badge `padding:0 6px`、`radius:999px`、`font-size:10`/600；pill `height:28px`、`radius:999px`、`font-size:12` | `Main:509` | `ComboBox ItemsSource="{Binding DutyOptions}"` | 未对标 | Coax 用下拉选 duty，无徽标/胶囊 |
+| worker 头像 `.row-avatar` / 状态点 `.row-dot` | `28×28`；dot `8×8`（starting/running/perm/err/done 五态） | `Controls:2562` `Border.rowAvatar`、`Controls:2591` `Ellipse.rowDot`；`Main:1103`、`Main:1106`；头部头像 `Main:1260` `rowAvatar headAvatar` | 头像 28×28 + dot 8×8；五态类 `rowDot.starting/running/perm/err/done`（`Controls:2598-2618`） | 已对标 | 2026-10-19 复核：worker 导航行与 worker 头两处 |
+| 折叠 rail `.rail-new` / `.rail-worker` / `.rail-avatar` / `.rail-dot` | `36` / `36` / `28` / `8`（px） | `Controls:1401` `Button.railAdd`、`Controls:1437` `Button.railWorker`、`Controls:1458` 选中态；`Main:999`、`Main:1011`；折叠开关 `WorkbenchNavCollapsed` | 折叠态为 56px 轨（`Button.railAdd` 36 高全宽 + `Button.railWorker` 行） | 已对标 | 2026-10-19 复核：折叠轨与其两枚按钮均存在；720px 断点仍未实现，见「有意替代与未生效台账」 |
+| duty 徽标/胶囊 `.duty-badge` / `.duty-pill` | badge `padding:0 6px`、`radius:999px`、`font-size:10`/600；pill `height:28px`、`radius:999px`、`font-size:12` | `Controls:2621-2666` `Border.dutyBadge`；`Main:1131`（导航行）、`Main:1264`（worker 头） | badge：`Padding="6,0"`、`CornerRadius=999`、FontSize 10 / SemiBold；四变体 `designer` / `developer` / `reviewer` / `auto` | 已对标 | 2026-10-19 复核：徽标落在导航行第二行与 worker 头；duty 下拉保留用于改派 |
 | 创建 worker 按钮 `.btn-create` | 全宽 accent 填充、`font-weight:600` | `Main:512`；`Controls:361` | `Button.optionBtn Content="创建"` | 有差异 | Coax 用描边 `optionBtn`，非 accent 实心主按钮 |
-| workflow 编辑器 `.wf-editor` / `.wf-gutter` | editor `min-height:200px`、`radius:10px`；gutter `flex:0 0 44px`、mono 12、`line-height:1.55` | `Main:560` | `TextBox.mono Height="110"` | 未对标 | Coax 无行号 gutter / 编辑器外框 |
-| workflow 运行输入 `.wf-run-input` | `min-height:38px`；`max-height:120px`；虚线边；`radius:8px` | `Main:559` | `TextBox.field`（PlaceholderText=run 输入） | 有差异 | Coax 无虚线/高度约束 |
-| workflow 运行按钮 `.wf-run-btn` | `height:26px`；`padding:0 14px`；`border-radius:14px`；bg accent；`.is-resume`=warn | `Main:563` | `optionBtn Content="运行"`（28 高、描边） | 有差异 | 高 28 vs 26；Coax 无 accent 实心/恢复态 |
-| workflow 状态徽标 `.wf-status-chip` / `.wf-phase-pill` / `.wf-step-badge` | chip `padding:2px 10px`、`radius:999px`、11px/600；phase pill `radius:12px`、11px/600；step badge `radius:999px`、10.5px、dot 6×6 | `Main:569` | `TextBlock Classes="fieldDesc" Text="{Binding WorkflowStatusText}"` | 未对标 | Coax 只有一行文本状态，无状态 chip/阶段 pill/步骤徽标 |
-| workflow 日志/结果 `.wf-log` / `.wf-result-box` | log：mono 11、`line-height:1.6`、`max-height:170px`、`min-height:34px`、`radius:6px`；result：`radius:6px`、`padding:6px 10px` | 无 | — | 未对标 | Coax 无 workflow 事件日志与结果框 |
+| workflow 编辑器 `.wf-editor` / `.wf-gutter` | editor `min-height:200px`、`radius:10px`；gutter `flex:0 0 44px`、mono 12、`line-height:1.55` | `Main:1596` `Border.wfEditor`、`Main:1598` `Border.wfGutter` + `wfGutterText` | 编辑器外框 + 44px 行号槽（`ScriptGutterText`） | 已对标 | 2026-10-19 复核 |
+| workflow 运行输入 `.wf-run-input` | `min-height:38px`；`max-height:120px`；虚线边；`radius:8px` | `Main:1614` `TextBox.wfRunInput` | 高 38 / 上限 120 / 虚线边 / 圆角 8 | 已对标 | 2026-10-19 复核：`01b-wf-running` / `01c-wf-stopped` 两拍 |
+| workflow 运行按钮 `.wf-run-btn` | `height:26px`；`padding:0 14px`；`border-radius:14px`；bg accent；`.is-resume`=warn | `Main:1618` `Border.wfRunWrap` + `Main:1619` `Button.wfRunBtn` | 26 高、accent 实心、圆角 14；`Classes.isResume` 走 warn（绑 `IsRunPaused`） | 已对标 | 2026-10-19 复核 |
+| workflow 状态徽标 `.wf-status-chip` / `.wf-phase-pill` / `.wf-step-badge` | chip `padding:2px 10px`、`radius:999px`、11px/600；phase pill `radius:12px`、11px/600；step badge `radius:999px`、10.5px、dot 6×6 | `Main:1515` `Border.wfChip` + `wfChipDot`；`Main:1525` `Border.wfPhasePill`；`Main:1580` `Border.wfStepBadge` + `wfStepDot` | chip 圆角 999 / 11px-600；phase pill 圆角 12；step badge 999 + 6×6 dot | 已对标 | 2026-10-19 复核 |
+| workflow 日志/结果 `.wf-log` / `.wf-result-box` | log：mono 11、`line-height:1.6`、`max-height:170px`、`min-height:34px`、`radius:6px`；result：`radius:6px`、`padding:6px 10px` | `Main:1632` `Border.wfLog` + `wfLogEmpty` / `wfLogLine`；`Main:1649` `Border.wfResult` | log：mono 11 / 行高 1.6 / min 34 / max 170 / 圆角 6；result：圆角 6、内边距 `6,10` | 已对标 | 2026-10-19 复核 |
 | WCI 视图 | nx 无 WCI 界面；样式表中仅出现路径字符串 `.wci/workflows`（workflow 保存位置选项） | `Main:575` | `TabItem Header="WCI 视图"`（wci_search/outline/extract/related 输出） | 未对标 | Coax 独有视图，nx 无对标源 |
 | 旁观 | nx 无旁观界面；最接近的是 `.spine-row[data-variant=subagent] .spine-bead{color:purple;border 50%}` | `Main:613` | `TabItem Header="旁观"`（`SpectatorRow` 只读镜像列表） | 未对标 | Coax 独有，nx 无对标源 |
 | VPN | nx 样式表中 `vpn`/`VPN`/`proxy`/`mihomo`/`tunnel` 全为 0 命中 | `Main:643`；`Views/VpnPanel.axaml` | `TabItem Header="VPN"`（`VpnStatusText`/`AutomationText`） | 未对标 | Coax 独有，nx 无对标源 |
 | Inspector `.ins-*`（`#ins-root`） | `.ins-header{gap:10;padding:8px 12px;border-bottom:1px line;bg panel}`；`.ins-layout{230px 1fr}`；`.ins-nav{右边线 1px line 82%;padding:8px;gap:2px}`；`.ins-nav-item{padding:7px 9px;radius:7px;选中 = accent 12% 底 + accent 32% 边}`；`.ins-card{padding:8px 12px;radius:10px;bg panel-alt 55%}`；`.ins-usage-bar{flex:1;height:6px;radius:999;bg fg 9%}`；`.ins-status-dot{8×8}`；`.ins-timeline{min-height:120px;radius:10px}`；`.ins-step-pill{padding:2px 10px;radius:999}`；标题 "Inspector" | `Main:535`（整屏壳）、`Main:649`（用量条）；`Controls:1634-1999`（ins 样式）；`VM:2171` / `VM:2277`（通道与详情）；`VM:22`（WireLine）、`VM:817`（OnWire） | 整屏 `CornerRadius=0` + Stretch；`Grid ColumnDefinitions="230,*"`；左导航（状态点 + 标题 + 副标题 + 计数徽标）+ 详情（run-header / KV 卡 / 用量条 / 步骤胶囊 / 时间线 / footer / 空状态） | 已对标 | 2026-10-15 第四轮：由「居中覆盖 760×560 + 报文明细流 + 诊断日志两段」重构为 nx `#ins-root` 结构。通道 = 主会话 / 各 worker / 运行日志（`.ins-nav-item`）；剩余差异见「有意替代与未生效台账」 |
-| 滚动到底 `.jump-bottom` | `30×30`；`border-radius:50%`；`right:14px`；`bottom:16px`；未读变体 `.has-unread` | 无 | — | 未对标 | Coax 无滚动到底/未读按钮 |
+| 滚动到底 `.jump-bottom` | `30×30`；`border-radius:50%`；`right:14px`；`bottom:16px`；未读变体 `.has-unread` | `Controls:2221` `Button.jumpBottom`、`Controls:2253` `.hasUnread`；`Main:499-510` `Border.jumpWrap`；`VM:609` / `VM:615` | 30×30、圆角 15、`CoaxPanel78` 底 + 1px `CoaxLine90` 边；未读变体带 `JumpBottomText` | 已对标 | 2026-10-19 复核：`ShowJumpBottom` = 未到底 或 有未读 |
 | 加载更早 `.load-earlier` | `padding:6px 10px`；`border-radius:8px`；`border:1px dashed line 90%`；`background:panel 55%` | `Controls` `Button.loadEarlier`；`Main:85`（外层 `Grid` + `Rectangle.dashed`） | `Padding="10,6"`；`CornerRadius=8`；`BorderThickness=0`（虚线由同尺寸 `Rectangle` 承担）；`CoaxPanel55` 底；`HorizontalAlignment=Stretch` + 内容居中 | 已对标 | 实测 `Button.loadEarlier [0,0 1140x29] r=8`（29 = 6 + 17 + 6）|
-| 空状态 `.empty-state` / `.empty-art` | `max-width:360px`；`padding:28px 16px 40px`；art `156×156`；logo `.acp-mark{92×92}` | 无 | — | 未对标 | Coax 无空状态视图（无会话时列表为空） |
-| 提示条 `.toast-item` | `padding:7px 12px`；`border-radius:8px`；`max-width:260px` | 无 | — | 未对标 | Coax 无 toast |
+| 空状态 `.empty-state` / `.empty-art` | `max-width:360px`；`padding:28px 16px 40px`；art `156×156`；logo `.acp-mark{92×92}` | `Controls:684` `StackPanel.workerEmpty`、`Controls:696` `Panel.emptyMark`（`emptyMarkGlow` / `emptyMarkRing` / `emptyMarkGlyph`）；`Main:194` `StackPanel.viewerEmpty` | 空态族共用：72px 盒（环 70×70、1.5px 虚线、`CoaxFg30`；辉光 72×69 带 3.2s 呼吸）+ 品牌 mark；标题 15px SemiBold、说明 12px / 行高 19.2 / 最大宽 300 | 已对标 | 2026-10-19 复核：worker 空态（`00q`）、文件查看器空态（`11-filetree`） |
+| 提示条 `.toast-item` | `padding:7px 12px`；`border-radius:8px`；`max-width:260px` | `Controls:2201` `Border.toastItem`；`Main:1860` `ItemsControl`（`Toasts`） | `Padding="12,7"`、圆角 8、`CoaxPanel92` 底 + `CoaxLine80` 边 + 投影、MaxWidth 260 | 已对标 | 2026-10-19 复核：`00b-copy-toast` 一拍 |
 | 滚动条 `::-webkit-scrollbar` | `10px`；thumb `radius:8px`、`border:2px transparent` | `Main:76`（未定制样式） | Avalonia 默认滚动条 | 未对标 | Coax 未定制滚动条外观 |
 | Markdown 代码块 `.code-block` / `.code-header` | `.code-block{border-radius:8px}`；`.code-header{padding:5px 10px}` | `Controls:588` `mdCode`；`Controls:596` `mdCodeLang` | `CornerRadius=8`；`Padding="10,8"`；lang `FontSize=10` | 有差异 | code-header 内边距 5,10 vs 块整体 10,8 |
 
@@ -297,6 +300,105 @@ worker 多会话标签页 —— 一条 stdio 连接上跑多个 `session/new`�
 数据面：`WorkerPool.Models(workerId)` / `ActiveSessionModelId(workerId)` 读会话上报的模型；
 `GrokSession.CurrentModelId` 在 initialize / session/new / session/load / set_model / 厂商 models 更新时更新。
 
+### 第八轮取证快照（2026-10-19/20，零额度 mock；批次 5b）
+
+本轮两件事：修正参考源的量测口径，把主区页签条从页头里挪出来。
+
+#### 口径修正（本轮实测；被修正的旧结论作废）
+
+- **DPI**：参考截图 2491×1316 真实像素 = **1.25 真实像素 / CSS 像素**（125% 缩放），CSS 取景框 **1993×1053**。
+  验证方式：对真实像素做列扫描找 `.workers-nav` 的右边线，最强边在真实 x 1073–1075（= CSS 858.4–860.0），
+  左边线真实 766（= CSS 612.8），宽 **247.6 CSS ≈ nx 的 `248px`**；按 1.2727 反算得 243，与 nx 不符。
+  复现方式：读入参考截图，对 x∈[560,1160]、y∈[120,900) 逐列求 x 与 x+2 的通道差之和，取最大者。
+- **主区导航区间**：正确为 **CSS 612.8..860.4**。早前记的「CSS 936..1248」作废（把抓图坐标当 CSS 用）。
+- **会话流行距**：参考实测 36.0–36.4 CSS（珠间距），Coax 36.00，一致。早前「Coax 行高比参考多 25–30%」
+  的结论是量测错误，作废。
+- **页头里的竖分隔线**：参考截图页头那一小段竖线在本版 `next.css` 里**没有**对应选择器（检索
+  `brand-divider` / `header-sep` 均 0 命中），它是 VS Code 自己的界面元素，不属 webview 页头。
+
+#### 页头 / 主区页签条
+
+参考实现的页头只有四段：品牌块 → `AGENT` + 下拉 → 状态胶囊 → 一排无描边图标钮。参考截图最上一行的页签
+（`ChatACP Workers ✕`）是 VS Code 自己的编辑器页签栏，位置在页头**之上**、页头之外，不是页头的一部分。
+Coax 原先把四个主区页签塞进页头同一行，页头因此变成「品牌 → AGENT → 状态 → 页签 → 额度 → 图标」六段，
+是本轮之前页头最显眼的一处不对标。
+
+改动：
+
+- 根栅格 `RowDefinitions="Auto,*"` → `"Auto,Auto,*"`。第二行只占主区那一列，放新建的
+  `Border.paneTabBar`；会话栏与左 rail 改 `Grid.RowSpan="2"`（因此仍与主区同高），四个主区面板落到第三行，
+  壁纸洗色与覆盖层的 `RowSpan` 2 / 4 → 3。
+- `Button.paneTab` 重做：由「`MinHeight 30` / `Padding 12,0` / `CornerRadius 0` / `Stretch` / 选中画 2px accent 顶线」
+  改为「`MinHeight 24` / `Padding 10,0` / `CornerRadius 7` / 居中 / 选中 = accent 12% 底 + accent 32% 边 + SemiBold」。
+  选中配方与 nx `.ins-nav-item` 的选中态同源，配色仍取 `CoaxAccent12` / `CoaxAccent32`。
+- 页头删掉两枚与页签重复的图标钮（`IconActivity` 报文检查器、`IconLayers` 工作台）：两者都已有常驻入口
+  （页签条 + 左 rail）与快捷键（Ctrl+I / Ctrl+W）。页头图标钮 10 → 8 枚。
+- 页头额度胶囊文案收短：`SuperGrok · 已用 9% · 周额度 · 4.0 天后重置`（242px，比参考自己的
+  `ready · session resumed` 胶囊还宽）→ `SuperGrok · 已用 9% · 4.0 天后重置`，周期词（周 / 月额度）移入
+  新增的 `QuotaTooltip`。原先这枚胶囊的 `ToolTip` 绑的是 `UsageText`（上下文 token 数），与胶囊说的不是
+  一回事，一并改正。
+
+| 项 | 证据 | 实测值 |
+|---|---|---|
+| 页头三段 | `coax-shot63/00-main.tree.txt` | 左簇 `Grid [68,0 488x28]`（品牌 → `AGENT` → select → 状态胶囊）止于 555；主区列上的四枚 `Button.paneTab` 567..787；右簇 `StackPanel [1063,0 365x28]`（额度胶囊 + 5 枚 28×28 图标钮）止于 1428；中段空档 276 |
+| 页签条已删 | 全仓检索 + `coax-shot63/00-main.tree.txt` | `Border.paneTabBar` 0 命中；页签改在页头主区列（`StackPanel [567,2 220x24]`） |
+| 会话栏 / 竖线与主区同高 | `coax-shot63/00-main.tree.txt` | `Border.leftRail [0,42 56x858]`、`Border.panelSep [556,42 1x858]` |
+| 四枚页签常驻页头 | `coax-shot63/00-main.tree.txt` | `Button.paneTab` 四枚（58 / 46 / 46 / 58，高 24，间距 4）恒在页头主区列上，选中项随面板切换 |
+| 页头图标钮枚数 | `coax-shot63/00-main.tree.txt` | 右簇 5 枚 `Button.iconBtn`（28×28，步长 32），与 nx `.header-actions` 的五个槽位同数（上一批次记的 8 枚作废） |
+| 额度胶囊宽度 | `coax-shot57/00-main.tree.txt` | `Border.usagePill [0,0 201x28]`（改前 242） |
+
+> 一条误读的更正：`TestSpace/cmp56/worker-ab.png` 里参考 worker 头第二行那枚胶囊，先前被读成运行计时
+> 「`⏱ 3d34s`」。把该区裁到 3 倍（`TestSpace/cmp57/ref-worker-head-3x.png`）后确认它是会话标签
+> `s_34a3e6b9`（nx `.session-tab`），**参考的 worker 头没有运行计时**。据此两侧 worker 头同构：
+> `GD` 头像 → `run-name` → duty 徽标 `d+r` → `.head-spacer` → 两枚 `select.ch-select` + menu，
+> 与 nx bundle 偏移 464525 的 DOM 逐项对应（`head-avatar` / `run-name` / `duty-badge` / `head-spacer` /
+> `agent-select` / `notify-select` / `ch-menu-wrap`）；Coax 侧见 `MainWindow.axaml:1258-1272`
+> （`rowAvatar headAvatar` / `runName` / `dutyBadge` 四变体）。`d+r` 徽标在两侧都取琥珀 warn。
+
+### 第九轮取证快照（2026-10-20，零额度 mock；批次 63/64）
+
+本轮两件事：**更正第八轮「把主区页签条挪出页头」的结论**，以及把左栏导航的刷新入口对齐参考。
+
+#### 更正：主区页签回到页头（第八轮结论作废）
+
+第八轮把四枚主区页签从页头里挪出去、独立成行（根栅格 `Auto,*` → `Auto,Auto,*`），理由是参考截图最上一行
+的 `ChatACP Workers ✕` 是 VS Code 自己的编辑器页签栏。这条理由只对了一半：
+
+- 参考的**宿主**页签栏确实在 webview 之外（`ChatACP Workers ✕` 是 VS Code 的编辑器页签）；
+- 参考 webview **内部**并没有第二条横条：`.workers-nav` 顶端紧贴 webview 顶边，品牌行就是网页的第一行。
+  第八轮的做法在 Coax 里凭空多出一条 34px 的横条，主区被压短一档，页头中段还空出 ~500px。
+
+第九轮把根栅格改回两行，四枚 `Button.paneTab` 放进页头的**主区列**（x ≥ 557，即参考里主区页签所处的那一层），
+`Border.paneTabBar` 删除。实测：
+
+| 项 | 证据 | 实测值 |
+|---|---|---|
+| 页头三段 | `coax-shot63/00-main.tree.txt` | 左簇止于 555；页签 567..787；右簇 1063..1428；中段空档 276（改前 ~500） |
+| 页签在主区列 | 同上 | `StackPanel [567,2 220x24]` 内四枚 `Button.paneTab`，高 24、间距 4、宽 58 / 46 / 46 / 58 |
+| 页签条已删 | 全仓检索 | `Border.paneTabBar` 0 命中 |
+| 主区收回高度 | `coax-shot57/00-main.tree.txt` vs `coax-shot63` | `Border.workbenchNav` 790 → 824 高；主区内容起于绝对 y 110 → 76 |
+| 左栏与主区同高 | `coax-shot63/00-main.tree.txt` | `Border.leftRail [0,42 56x858]`、`Border.panelSep [556,42 1x858]` |
+
+#### 左栏导航：刷新入口归位
+
+nx `next.css` L3252-3263 的 `.workers-app .status-dot-btn{width:28px;height:28px;border-radius:50%}`
+（hover `fg 8%`）+ `.status-dot-btn .status-dot{8×8}` + `.is-ok{ok 底 + 3px ok 18% 环}`，配
+`WorkersApp.tsx` L357-376：刷新入口在品牌行，**`Workers` 段头（L584-588）没有任何动作键**。
+
+| 项 | 证据 | 实测值 |
+|---|---|---|
+| 品牌行刷新钮 | `coax-shot64/01-Workers---Workflow.tree.txt` | `Button.navStatusDotBtn [173,10 28x28]`，内嵌 `Border.navBrandDot.isOk [10,10 8x8]` |
+| ok 态配方 | 同拍 `.style.txt` | `bg=#FF73C991`（参考实测 `#7EC88E`）、`sh=0,0,0,3 #2E00A44A`（nx ok 18%） |
+| 与收起键的间距 | 同拍 `.tree.txt` | `Button.navCollapse [205,10 26x26]`：173+28 → 205，间距 4（nx `.nav-brand-actions{gap:4px}`） |
+| Workers 节头无动作键 | 同拍 `.tree.txt` | `Grid.sectionHead [8,6 215x18]` 内只有 `sectionHeadTitle` / `sectionCount`（改前多一枚 `headIconBtn [182,0 33x24]`） |
+| Workflows 节头保留动作键 | 同拍 `.tree.txt` | `Grid.sectionHead [8,151 215x24]` + `Button.headIconBtn [182,0 33x24]` |
+| CTA / 搜索胶囊底色 | 参考截图 vs `coax-shot64` 同区取中位数 | `#3C4857` vs `#3B4856`；`#1E2128` vs `#1F2229` |
+| 节头字号 | 墨迹包围盒（参考 ÷ 1.25） | `Workers` 参考 59.2 CSS 宽 vs Coax 59 —— 同号字 |
+| worker 卡高 | 同上 | 参考 56.3 CSS vs Coax 55 |
+
+> 一条量测教训：把参考截图按 1.25 → 1 归一后再放大做目视对比，会把字体「看起来更粗更大」。
+> 字号类结论一律走原生真实像素的墨迹包围盒，再除 1.25。
+
 ### 有意替代与未生效台账
 
 | 项 | nx | Coax | 理由 |
@@ -316,7 +418,7 @@ worker 多会话标签页 —— 一条 stdio 连接上跑多个 `session/new`�
 | Inspector 下拉选择器 | `.ins-select-trigger` / `.ins-select-content` / `.ins-select-item` | 未实现 | nx 用它切通道，Coax 用左侧 `.ins-nav` 列表完成同一动作 |
 | Inspector 文件/步骤行 | `.ins-file-row` / `.ins-step-row` / `.ins-step-list` | 未实现（`.ins-steps` 胶囊已实现） | Coax 的 inspector 只呈现报文与诊断，未接文件清单数据源 |
 | Inspector 待批准徽标 | `.ins-badge.badge-perm`（warn 字色 / warn 45% 边 / warn 8% 底） | 已接线到 `WorkerListItem.PendingPermission` | mock worker 恒自动批准，该分支本轮取证未触发 |
-| Inspector 导航玻璃底 | `.ins-nav{background:panel 82%;backdrop-filter:blur(16px)}` | `CoaxNavBg`（panel 82% 叠页面底色） | Avalonia 无 `backdrop-filter` |
+| Inspector 导航玻璃底 | `.ins-nav{background:panel 82%;backdrop-filter:blur(16px)}` | `CoaxNavBg`（panel 82% 叠页面底色） | 2026-10-20 更正：早前写「Avalonia 无 backdrop-filter」不准确——同效毛玻璃由 `ctl:BackdropGlass` 承担（`BlurEffect` 冻结层，用于页头与两处 composer），导航条此处只差底色的就地合成 |
 | 提问卡 dots 双环 | `.elic-dot{box-shadow:0 0 0 2px panel,0 0 0 4px line}` | `Border.elicDotRing`（22×22、2px 边框）外包 18×18 的 `Button.elicDot` | Avalonia 无 `box-shadow` |
 | 提问选项左侧竖条 | `.elic-option--active{box-shadow:inset 3px 0 accent}` | `Border.elicStrip`（3×44、radius 10,0,0,10）覆在选项左缘 | `Border` 无 inset 阴影 |
 | 提问卡正文上限 | `.elic-body{max-height:46vh}` | `MaxHeight=420` | Avalonia 无 vh 单位，按 913px 窗口高取整 |

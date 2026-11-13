@@ -15,6 +15,13 @@ public sealed class GrokSessionOptions
     public bool AlwaysApprove { get; init; } = true;
 
     public IReadOnlyList<string> ExtraArgs { get; init; } = [];
+
+    /// <summary>逐字命令行（agent 预设）：非空时按原样 spawn，不再拼 grok 的开关组合。</summary>
+    public string? CommandOverride { get; init; }
+
+    /// <summary><see cref="CommandOverride"/> 生效时的完整参数表。</summary>
+    public IReadOnlyList<string> ArgsOverride { get; init; } = [];
+
     public int MaxMcpOutputBytes { get; init; } = 10 * 1024 * 1024;
     public IReadOnlyDictionary<string, string> ExtraEnv { get; init; } = new Dictionary<string, string>();
 
@@ -92,6 +99,15 @@ public sealed class GrokSession : IAsyncDisposable
     /// <summary>当前模型 id（initialize / session/new / set_model / 厂商 models 更新上报）。</summary>
     public string? CurrentModelId { get; private set; }
 
+    /// <summary>会话模式（<c>session/new</c> 的 <c>modes</c>；nx 的 MODE 下拉数据源）。</summary>
+    public IReadOnlyList<GrokSessionMode> Modes { get; private set; } = [];
+
+    /// <summary>当前模式 id（<c>current_mode_update</c> 通知会改写）。</summary>
+    public string? CurrentModeId { get; private set; }
+
+    /// <summary>会话级配置项（<c>configOptions</c>：reasoning_effort 等的当前值）。</summary>
+    public IReadOnlyList<GrokConfigOption> ConfigOptions { get; private set; } = [];
+
     public string? SessionId { get; private set; }
 
     private readonly List<string> _sessionIds = [];
@@ -158,6 +174,9 @@ public sealed class GrokSession : IAsyncDisposable
     /// <summary>模型列表变化（<c>_x.ai/models/update</c>）。</summary>
     public event Action<IReadOnlyList<GrokModelInfo>>? ModelsChanged;
 
+    /// <summary>模式或会话配置项变化（<c>current_mode_update</c> / <c>config_option_update</c>）。</summary>
+    public event Action? SessionConfigChanged;
+
     /// <summary>在线会话列表变化（<c>_x.ai/sessions/changed</c>）。</summary>
     public event Action<IReadOnlyList<GrokLiveSession>>? LiveSessionsChanged;
 
@@ -206,6 +225,8 @@ public sealed class GrokSession : IAsyncDisposable
             ReasoningEffort = _options.ReasoningEffort,
             AlwaysApprove = _options.AlwaysApprove,
             ExtraArgs = _options.ExtraArgs,
+            CommandOverride = _options.CommandOverride,
+            ArgsOverride = _options.ArgsOverride,
             MaxMcpOutputBytes = _options.MaxMcpOutputBytes,
             ExtraEnv = _options.ExtraEnv,
             Log = _options.Log,
@@ -269,6 +290,26 @@ public sealed class GrokSession : IAsyncDisposable
         };
     }
 
+    /// <summary>
+    /// 调用 ACP <c>authenticate</c>（initialize 返回的 authMethods 之一）。
+    /// 登出在 ACP 里没有对应方法，凭据由 agent 自己持有。
+    /// </summary>
+    public async Task<GrokAuthResult> AuthenticateAsync(string methodId, CancellationToken ct = default)
+    {
+        try
+        {
+            await _client.RequestAsync(GrokProtocol.Authenticate, new JsonObject { ["methodId"] = methodId },
+                _options.NewSessionTimeoutMs, ct).ConfigureAwait(false);
+            Emit($"authenticate({methodId}) -> ok");
+            return new GrokAuthResult(true, null);
+        }
+        catch (Exception ex)
+        {
+            Emit($"authenticate({methodId}) -> failed: {ex.Message}");
+            return new GrokAuthResult(false, ex.Message);
+        }
+    }
+
     public async Task<GrokSessionCreated> NewSessionAsync(
         IReadOnlyList<JsonObject>? mcpServers = null, CancellationToken ct = default)
     {
@@ -296,7 +337,17 @@ public sealed class GrokSession : IAsyncDisposable
 
         Models = created.Models.AvailableModels;
         CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
-        Emit($"session/new -> {created.SessionId} (models={Models.Count}, mcpServers={servers.Count})");
+        Modes = created.Modes.AvailableModes;
+        CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
+        if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+        // 证据口径：数量 + 实际下发的服务器名，便于核对「预设声明的 MCP 是否真的带上了」。
+        var serverNames = string.Join(",", servers.Select(s =>
+            s is JsonObject o && o["name"] is { } n &&
+            n.GetValueKind() == System.Text.Json.JsonValueKind.String
+                ? n.GetValue<string>()
+                : "?"));
+        Emit($"session/new -> {created.SessionId} (models={Models.Count}, modes={Modes.Count}, " +
+             $"mcpServers={servers.Count}[{serverNames}])");
         return created;
     }
 
@@ -319,7 +370,10 @@ public sealed class GrokSession : IAsyncDisposable
 
         Models = created.Models.AvailableModels;
         CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
-        Emit($"session/load -> {SessionId}");
+        Modes = created.Modes.AvailableModes;
+        CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
+        if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+        Emit($"session/load -> {SessionId} (modes={Modes.Count})");
         return created;
     }
 
@@ -400,21 +454,45 @@ public sealed class GrokSession : IAsyncDisposable
         Emit($"session/set_model -> {modelId}");
     }
 
-    public Task SetConfigOptionAsync(string configId, string value, CancellationToken ct = default) =>
+    /// <summary>切会话模式（ACP <c>session/set_mode</c>）。</summary>
+    public Task SetModeAsync(string modeId, CancellationToken ct = default) =>
+        SetModeAsync(modeId, null, ct);
+
+    public async Task SetModeAsync(string modeId, string? sessionId, CancellationToken ct = default)
+    {
+        var target = sessionId ?? SessionId;
+        if (target is null) throw new InvalidOperationException("session not created");
+        await _client.RequestAsync(GrokProtocol.SessionSetMode, new JsonObject
+        {
+            ["sessionId"] = target,
+            ["modeId"] = modeId,
+        }, 30_000, ct).ConfigureAwait(false);
+        CurrentModeId = modeId;
+        Emit($"session/set_mode -> {modeId}");
+        Safe(() => SessionConfigChanged?.Invoke(), "SessionConfigChanged");
+    }
+
+    public Task<JsonObject> SetConfigOptionAsync(string configId, string value, CancellationToken ct = default) =>
         SetConfigOptionAsync(configId, value, null, ct);
 
-    public async Task SetConfigOptionAsync(string configId, string value, string? sessionId,
+    /// <summary>
+    /// 改一个会话级选项。文档口径的载荷是 <c>{sessionId,configId,value:{value:"&lt;id&gt;"}}</c>
+    /// （grok 的 <c>value</c> 是对象而非裸字符串，见 docs/user-guide 的 17-sessions 示例与
+    /// 15-agent-mode 的取值形状表）；响应是完整更新后的 configOptions 列表。
+    /// </summary>
+    public async Task<JsonObject> SetConfigOptionAsync(string configId, string value, string? sessionId,
         CancellationToken ct = default)
     {
         var target = sessionId ?? SessionId;
         if (target is null) throw new InvalidOperationException("session not created");
-        await _client.RequestAsync(GrokProtocol.SessionSetConfigOption, new JsonObject
+        var result = await _client.RequestAsync(GrokProtocol.SessionSetConfigOption, new JsonObject
         {
             ["sessionId"] = target,
             ["configId"] = configId,
-            ["value"] = value,
+            ["value"] = new JsonObject { ["value"] = value },
         }, 30_000, ct).ConfigureAwait(false);
         Emit($"session/set_config_option {configId}={value}");
+        return result;
     }
 
     /// <summary>额度查询（<c>_x.ai/billing</c>，15s 超时）。</summary>
@@ -445,6 +523,7 @@ public sealed class GrokSession : IAsyncDisposable
             {
                 var update = GrokUpdate.Parse(parameters);
                 _transcript.AddUpdate(update);
+                TrackSessionConfig(update);
                 Safe(() => Update?.Invoke(update), "Update");
                 return;
             }
@@ -476,6 +555,36 @@ public sealed class GrokSession : IAsyncDisposable
                 // 未识别的 vendor 方法一律软处理（实测共 12 种 _x.ai/* 通知）。
                 Safe(() => VendorNotification?.Invoke(method, parameters), "VendorNotification");
                 return;
+        }
+    }
+
+    /// <summary>
+    /// 会话模式与配置项随通知漂移：<c>current_mode_update</c> 带新模式 id，
+    /// <c>config_option_update</c> 带完整 configOptions（nx 的 `sessionConfig` 同源）。
+    /// </summary>
+    private void TrackSessionConfig(GrokUpdate update)
+    {
+        switch (update.Kind)
+        {
+            case GrokUpdateKind.CurrentModeUpdate:
+            {
+                var modeId = Json.StrOf(update.Payload, "currentModeId") ?? Json.StrOf(update.Payload, "modeId");
+                if (modeId is { Length: > 0 } && !string.Equals(CurrentModeId, modeId, StringComparison.Ordinal))
+                {
+                    CurrentModeId = modeId;
+                    Safe(() => SessionConfigChanged?.Invoke(), "SessionConfigChanged");
+                }
+                return;
+            }
+
+            case GrokUpdateKind.ConfigOptionUpdate:
+            {
+                var options = GrokConfigOption.ParseList(update.Payload["configOptions"]);
+                if (options.Count == 0) return;
+                ConfigOptions = options;
+                Safe(() => SessionConfigChanged?.Invoke(), "SessionConfigChanged");
+                return;
+            }
         }
     }
 
