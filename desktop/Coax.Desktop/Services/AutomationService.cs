@@ -52,6 +52,15 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>任务执行器（<c>.vscode/tasks.json</c> 的 shell/process 任务；面板直接驱动）。</summary>
     public TaskRunner Tasks => _tasks;
 
+    /// <summary>Validation 配置（读写 <c>agents.json</c> 的 <c>validation</c> 段）。</summary>
+    public ValidationSettings LoadValidation() => ValidationSettings.Load();
+
+    public void SaveValidation(ValidationSettings settings) => settings.Save();
+
+    /// <summary>按当前配置跑一次 Validation（source=task → tasks.json；source=script → 直接命令）。</summary>
+    public Task<ValidationResult> RunValidationAsync(ValidationSettings settings) =>
+        settings.RunAsync(_cwd, _log);
+
     public event Action? Changed;
 
     /// <summary>到点事件：谁订阅谁负责真正跑，服务本身只负责计时与重算 NextRun。</summary>

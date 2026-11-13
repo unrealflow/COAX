@@ -17,8 +17,10 @@ public static class ThemePackService
 {
     public static string PacksRoot => Path.Combine(ChatAcpHome, "theme-packs");
 
-    public static string ChatAcpHome => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp");
+    /// <summary>ChatACP 配置根：<c>CHATACP_HOME</c> 可重定向（取证运行用独立 home，避免污染用户配置）。</summary>
+    public static string ChatAcpHome => Environment.GetEnvironmentVariable("CHATACP_HOME") is { Length: > 0 } custom
+        ? custom
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp");
 
     public static IReadOnlyList<ThemePack> List()
     {
@@ -50,13 +52,25 @@ public static class ThemePackService
         return packs.OrderBy(p => p.Name, StringComparer.CurrentCulture).ToList();
     }
 
-    /// <summary>读一个包：颜色令牌 + 图片 + css 覆盖值，合成可直接应用的色板。</summary>
-    public static CoaxPalette Load(ThemePack pack)
+    /// <summary>
+    /// 读一个包：颜色令牌 + 图片 + css 覆盖值，合成可直接应用的色板。
+    /// <paramref name="weight"/> 是 ChatACP 的 <c>imageWeight</c>（0–1）：先按它把包色与经典
+    /// 基线插值（对齐 <c>apply.ts::packClassicMixCss</c> 的 <c>color-mix(pack N%, classic)</c>），
+    /// 因此 0 得经典外观、1 得包原色。
+    /// </summary>
+    /// <param name="classic">
+    /// 「经典」基线：由 <see cref="VSCodeThemeService"/> 读到的宿主主题令牌构造，
+    /// 缺省用内置兜底色板。包色与它按 <paramref name="weight"/> 插值。
+    /// </param>
+    public static CoaxPalette Load(ThemePack pack, double weight = 1.0,
+                                   double chromeOpacity = 0.55, int chromeBlurPx = 16,
+                                   CoaxPalette? classic = null)
     {
-        var fallback = CoaxPalette.Fallback;
+        var fallback = classic ?? CoaxPalette.Fallback;
         var o = JsonNode.Parse(File.ReadAllText(Path.Combine(pack.Directory, "theme.json"))) as JsonObject
                 ?? new JsonObject();
         var colors = o["colors"] as JsonObject ?? new JsonObject();
+        var art = o["art"] as JsonObject;
 
         var palette = new CoaxPalette(
             pack.Id,
@@ -73,9 +87,58 @@ public static class ThemePackService
             Col(colors, "text", fallback.Text),
             Col(colors, "muted", fallback.Muted),
             Col(colors, "line", fallback.Line),
-            pack.ImagePath);
+            pack.ImagePath,
+            chromeOpacity,
+            chromeBlurPx,
+            Fraction(art?["focusX"], 0.62),
+            Fraction(art?["focusY"], 0.45),
+            // 语义色/选中底不是包的颜色，跟随宿主机线走（Blend 只插值包定义的那 11 个键）。
+            SelectionInactive: fallback.SelectionInactive,
+            OkColor: fallback.OkColor,
+            WarnColor: fallback.WarnColor,
+            ErrColor: fallback.ErrColor,
+            RunningColor: fallback.RunningColor,
+            PurpleColor: fallback.PurpleColor,
+            HostSource: fallback.HostSource);
 
-        return ApplyCssParts(palette, Path.Combine(pack.Directory, "theme.css"));
+        var resolved = ApplyCssParts(palette, Path.Combine(pack.Directory, "theme.css"));
+        return Blend(resolved, fallback, Math.Clamp(weight, 0, 1));
+    }
+
+    /// <summary>
+    /// nx `apply.ts`：包 `art.focusX/focusY` 小于等于 1 视为比例，大于 1 视为百分比。
+    /// </summary>
+    private static double Fraction(JsonNode? node, double fallback)
+    {
+        if (node is not JsonValue value || !value.TryGetValue<double>(out var d) || double.IsNaN(d))
+            return fallback;
+        if (d > 1) d /= 100;
+        return Math.Clamp(d, 0, 1);
+    }
+
+    /// <summary>
+    /// 把包色叠到经典基线上：<c>classic*(1-w) + pack*w</c>。
+    /// 文案与背景图取自包自身，不参与插值。
+    /// </summary>
+    private static CoaxPalette Blend(CoaxPalette pack, CoaxPalette classic, double weight)
+    {
+        if (weight >= 1) return pack;
+        Avalonia.Media.Color M(Avalonia.Media.Color classicColor, Avalonia.Media.Color packColor) =>
+            CoaxPalette.Mix(classicColor, packColor, weight);
+
+        return pack with
+        {
+            Background = M(classic.Background, pack.Background),
+            Panel = M(classic.Panel, pack.Panel),
+            PanelAlt = M(classic.PanelAlt, pack.PanelAlt),
+            Accent = M(classic.Accent, pack.Accent),
+            AccentAlt = M(classic.AccentAlt, pack.AccentAlt),
+            Secondary = M(classic.Secondary, pack.Secondary),
+            Highlight = M(classic.Highlight, pack.Highlight),
+            Text = M(classic.Text, pack.Text),
+            Muted = M(classic.Muted, pack.Muted),
+            Line = M(classic.Line, pack.Line),
+        };
     }
 
     /// <summary>

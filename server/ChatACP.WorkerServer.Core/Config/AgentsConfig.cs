@@ -341,10 +341,24 @@ public sealed class AgentsConfig : IAgentsConfig, IAgentsConfigLastUsed, IDispos
         {
             (DateTimeOffset MtimeUtc, long Size)? before;
             JsonObject root;
+            var readable = false;
             lock (_lock)
             {
                 before = Stat(_filePath);
-                root = LoadRootUnlocked(_filePath, before);
+                readable = TryLoadRootUnlocked(_filePath, before, out root);
+            }
+            if (!readable)
+            {
+                // 文件存在但读不出合法 JSON：外部进程整写中的截断态（File.WriteAllText
+                // 先截断后写入，中间是 0 字节/半截内容）。此时按空配置 patch 会把
+                // wci.llm.apiKey、agents、theme 等未参与 patch 的键整文件抹掉，
+                // 只能当作 CAS 冲突重读重试。
+                lock (_lock) { CasConflicts++; }
+                if (attempt >= maxAttempts)
+                    throw new WorkerServerException(ErrorCodes.Busy,
+                        "agents.json unreadable while concurrently rewritten: gave up after retries");
+                Thread.Sleep(5 * attempt); // 让外部整写先落地，再重读
+                continue;
             }
             var changed = mutate(root);
             if (!changed) return;
@@ -390,17 +404,24 @@ public sealed class AgentsConfig : IAgentsConfig, IAgentsConfigLastUsed, IDispos
         }
     }
 
-    private JsonObject LoadRootUnlocked(string path, (DateTimeOffset MtimeUtc, long Size)? stat)
+    /// <summary>
+    /// patch 专用读取：文件缺失 → 空对象（可从零创建）；文件存在但解析失败 → false。
+    /// 写回路径不能把「读不出来」当成「空配置」，否则并发整写期间会丢未知键。
+    /// </summary>
+    private static bool TryLoadRootUnlocked(
+        string path, (DateTimeOffset MtimeUtc, long Size)? stat, out JsonObject root)
     {
-        if (stat is null) return new JsonObject();
+        root = new JsonObject();
+        if (stat is null) return true;
         try
         {
-            var node = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
-            return node ?? new JsonObject();
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject node) return false;
+            root = node;
+            return true;
         }
         catch
         {
-            return new JsonObject();
+            return false;
         }
     }
 

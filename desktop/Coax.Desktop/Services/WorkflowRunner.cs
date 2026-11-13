@@ -261,6 +261,26 @@ public sealed class WorkflowRunner : IAsyncDisposable
 
     public string Export(string workflowId) => _engine.Export(_registry.All()[0].WorkspaceId, workflowId);
 
+    /// <summary>库内新建（label 作为 stem，storage=workspace/global/auto）。</summary>
+    public WorkflowScriptResult CreateIn(string label, string storage) =>
+        _engine.Create(_registry.All()[0].WorkspaceId, label, storage);
+
+    /// <summary>另存为新脚本（复制当前编辑槽内容到新 stem）。</summary>
+    public WorkflowScriptResult SaveAs(string workflowId, string name) => _engine.SaveAs(workflowId, name);
+
+    /// <summary>重命名脚本文件（stem 变更，扩展名保持 .rhai）。</summary>
+    public WorkflowScriptResult Rename(string workflowId, string currentStem, string newStem) =>
+        _engine.Rename(workflowId, currentStem, newStem);
+
+    /// <summary>在 workspace / global 两个库根之间移动脚本。</summary>
+    public WorkflowScriptResult MoveTo(string workflowId, string storage) => _engine.MoveTo(workflowId, storage);
+
+    /// <summary>删除库内脚本（内置槽受引擎保护，会抛 WorkerServerException）。</summary>
+    public void Delete(string workflowId) => _engine.Delete(_registry.All()[0].WorkspaceId, workflowId);
+
+    /// <summary>在资源管理器里选中脚本文件（返回路径与是否调用成功）。</summary>
+    public (string Path, bool Shown) Reveal(string workflowId) => _engine.ShowInExplorer(workflowId);
+
     public void Stop(string workflowId) => _engine.Stop(workflowId);
 
     public WorkflowRun? Run(string workflowId) => _sink.Run(workflowId);

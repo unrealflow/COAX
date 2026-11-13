@@ -173,6 +173,21 @@ public class AgentsConfigTests : IDisposable
     }
 
     [Fact]
+    public void Patch_OnTruncatedExternalWrite_DoesNotClobberUnknownKeys()
+    {
+        // 模拟外部整写的截断窗口：文件此刻不是合法 JSON（含密钥的原文被截掉一半）。
+        // patch 必须以 Busy 失败；若按空对象落盘，wci.llm.apiKey 会被整文件抹掉。
+        var full = File.ReadAllText(_h.ConfigPath);
+        var truncated = full[..(full.Length / 2)];
+        File.WriteAllText(_h.ConfigPath, truncated);
+
+        var err = Assert.Throws<WorkerServerException>(() =>
+            _h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", "cas-label", null));
+        Assert.Equal(ErrorCodes.Busy, err.Code);
+        Assert.Equal(truncated, File.ReadAllText(_h.ConfigPath));
+    }
+
+    [Fact]
     public async Task OnChanged_FiresAfterExternalWrite()
     {
         var fired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

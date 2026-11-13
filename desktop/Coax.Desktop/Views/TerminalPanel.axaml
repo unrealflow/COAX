@@ -1,0 +1,96 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             x:Class="Coax.Desktop.Views.TerminalPanel"
+             x:DataType="vm:TerminalViewModel">
+
+  <DockPanel>
+    <!-- 顶栏 -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,4">
+      <TextBlock Grid.Column="0" Classes="paneTitle" Text="终端" VerticalAlignment="Center" />
+      <TextBlock Grid.Column="1" Classes="terminalStatus" Text="{Binding StatusText}"
+                 Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      <TextBlock Grid.Column="2" Classes="fieldDesc" VerticalAlignment="Center" Margin="10,0,8,0"
+                 Text="拖选复制 · Ctrl+C 中断/复制 · Tab 补全 · Ctrl+Shift+F 搜索" />
+      <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+        <Button Classes="iconBtn" ToolTip.Tip="在输出中搜索（Ctrl+Shift+F）" Click="OnToggleSearch">
+          <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="复制选中（无选中时复制全部输出）"
+                Click="OnCopySelection">
+          <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="清屏"
+                Command="{Binding ClearCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconEraser}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="重启终端进程"
+                Command="{Binding RestartCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- 终端内搜索条（Ctrl+Shift+F；命中行高亮，Enter 下一个 / Shift+Enter 上一个）。 -->
+    <Grid x:Name="TermSearchBar" DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto"
+          ColumnSpacing="6" Margin="0,0,0,6" IsVisible="False">
+      <TextBox Grid.Column="0" x:Name="TermSearchBox" Classes="ftFilter"
+               Text="{Binding SearchText, Mode=TwoWay}" Watermark="在终端输出中搜索（含回滚历史）"
+               KeyDown="OnSearchKeyDown" />
+      <TextBlock Grid.Column="1" Classes="fieldDesc" VerticalAlignment="Center"
+                 Text="{Binding MatchCount, StringFormat='命中 {0}'}" />
+      <Button Grid.Column="2" Classes="miniBtn" Content="上一个" Click="OnSearchPrev" />
+      <Button Grid.Column="3" Classes="miniBtn" Content="下一个" Click="OnSearchNext" />
+      <Button Grid.Column="4" Classes="iconBtn" ToolTip.Tip="关闭搜索" Click="OnToggleSearch">
+        <ctl:CoaxIcon Data="{StaticResource IconX}" />
+      </Button>
+    </Grid>
+
+    <!-- 输入：终端正文直接收键（WT 式）。透明 1×1 输入框只承担 IME / TextInput 载体。 -->
+    <Border Classes="terminalBody" x:Name="TermBody" PointerPressed="OnTermBodyPressed">
+      <Panel>
+        <!-- 空态：与文件树「文件树未加载」同一句式与灰阶（fieldDesc、居中）。 -->
+        <TextBlock Classes="fieldDesc" Text="终端未启动" IsVisible="{Binding !HasOutput}"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <ScrollViewer x:Name="TermScroller" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Padding="4">
+          <ItemsControl x:Name="TermItems" ItemsSource="{Binding Lines}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:TerminalRow">
+                <Border Classes="termRow" Classes.selected="{Binding IsSelected}"
+                        Classes.match="{Binding IsMatch}" Background="Transparent">
+                  <ItemsControl ItemsSource="{Binding Line}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:TerminalSegment">
+                        <TextBlock Text="{Binding Text}" Foreground="{Binding Fg}"
+                                   Background="{Binding Bg}" FontWeight="{Binding Weight}"
+                                   FontFamily="Cascadia Mono,Consolas,monospace"
+                                   FontSize="{DynamicResource CoaxFsMono}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <!-- 键盘落点：1×1 透明输入框（可聚焦、接受 IME 提交的 TextInput）。 -->
+        <TextBox x:Name="TermKeySink" Width="1" Height="1" Opacity="0" Padding="0"
+                 MinWidth="0" MinHeight="0" BorderThickness="0" Background="Transparent"
+                 AcceptsReturn="True" CaretBrush="Transparent"
+                 KeyDown="OnTermKeyDown" TextInput="OnTermTextInput" />
+      </Panel>
+    </Border>
+  </DockPanel>
+</UserControl>

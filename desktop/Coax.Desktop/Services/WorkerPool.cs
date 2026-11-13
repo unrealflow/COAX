@@ -63,6 +63,12 @@ public sealed class WorkerPool : IAsyncDisposable
         public string? ModelId;
         public string? SessionId;
 
+        /// <summary>
+        /// 这个 worker 选用的 agent 预设（nx 头部 `.ch-select.agent-select`）；null = 用池级
+        /// <see cref="WorkerPoolOptions.AgentName"/>（grok 系）。
+        /// </summary>
+        public AgentPreset? Agent;
+
         /// <summary>当前焦点会话的本地 id（nx 的 session-tab active）。</summary>
         public string ActiveLocalId = "";
         public GrokSession? Session;
@@ -71,6 +77,9 @@ public sealed class WorkerPool : IAsyncDisposable
         public long LastActiveAt;
         public int Pid;
         public readonly List<WorkerMessageRecord> Messages = [];
+        /// <summary>工具记录表：ACP toolCallId -> 该工具的消息记录（tool_call / tool_call_update
+        /// 落同一条，供后续 update 就地改标题、状态与输出）。</summary>
+        public readonly Dictionary<string, WorkerMessageRecord> ToolRecords = new(StringComparer.Ordinal);
         /// <summary>按会话本地 id 分开的 transcript（右栏 worker 视图只看焦点会话）。</summary>
         public readonly Dictionary<string, List<WorkerMessageRecord>> MessagesBySession = new(StringComparer.Ordinal);
         public readonly List<WorkerSessionInfo> Sessions = [];
@@ -166,6 +175,42 @@ public sealed class WorkerPool : IAsyncDisposable
         lock (slot) return slot.Session?.CurrentModelId ?? slot.ModelId;
     }
 
+    /// <summary>worker 会话上报的模式（nx `Mh` 的 MODE 下拉选项源；不足 2 个时 UI 隐藏该组）。</summary>
+    public IReadOnlyList<GrokSessionMode> Modes(string workerId)
+    {
+        var slot = Require(workerId);
+        lock (slot) return slot.Session?.Modes is { Count: > 0 } modes ? [.. modes] : [];
+    }
+
+    /// <summary>焦点会话当前模式 id（下拉的选中项）。</summary>
+    public string? ActiveSessionModeId(string? workerId)
+    {
+        if (string.IsNullOrEmpty(workerId) || !_slots.TryGetValue(workerId, out var slot)) return null;
+        lock (slot) return slot.Session?.CurrentModeId;
+    }
+
+    /// <summary>焦点会话的配置项（nx `Mh` 的 config 组：reasoning_effort 等的当前值）。</summary>
+    public IReadOnlyList<GrokConfigOption> ConfigOptions(string workerId)
+    {
+        var slot = Require(workerId);
+        lock (slot) return slot.Session?.ConfigOptions is { Count: > 0 } opts ? [.. opts] : [];
+    }
+
+    /// <summary>该 worker 选用的 agent 预设 id（nx 头部 `agent-select` 的选中项）。</summary>
+    public string? AgentId(string? workerId)
+    {
+        if (string.IsNullOrEmpty(workerId) || !_slots.TryGetValue(workerId, out var slot)) return null;
+        lock (slot) return slot.Agent?.Id ?? _options.AgentName;
+    }
+
+    /// <summary>该 worker 的完成通知模式（nx 头部 `notify-select` 的选中项）。</summary>
+    public string NotifyModeOf(string? workerId)
+    {
+        if (string.IsNullOrEmpty(workerId) || !_slots.TryGetValue(workerId, out var slot))
+            return WorkerNotifyMode.Primary;
+        lock (slot) return slot.NotifyMode;
+    }
+
     /// <summary>某个会话的 transcript 快照（localId 为空时取焦点会话）。</summary>
     public List<WorkerMessageRecord> Messages(string workerId, string? localId = null)
     {
@@ -202,12 +247,20 @@ public sealed class WorkerPool : IAsyncDisposable
 
     // ───────────────────────────── 生命周期 ─────────────────────────────
 
+    /// <summary>primary 侧的创建锁（C1 <c>setPrimaryCreateLock</c>）：true 时拒绝任何新建 worker。</summary>
+    public bool PrimaryCreateLock { get; set; }
+
     /// <summary>创建（或按 duty 复用）一个 worker。forceNew=true 时总是新建。</summary>
+    /// <param name="agent">
+    /// agent 预设（nx 头部 `agent-select` 的候选项）；null = 池级默认 agent。
+    /// grok 系走 grok 的参数面，其余 `agents.json` 预设按原样命令行 spawn。
+    /// </param>
     public async Task<WorkerListItem> CreateAsync(
         string duty, string? label = null, string? modelId = null, bool forceNew = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default, AgentPreset? agent = null)
     {
         if (!_options.Enabled) throw new InvalidOperationException("workers 已在配置中关闭（workers.enabled=false）");
+        if (PrimaryCreateLock) throw new InvalidOperationException("primary 创建已锁定（setPrimaryCreateLock=true）");
         duty = WorkerDuty.ResolveDuty(duty);
 
         if (!forceNew)
@@ -228,6 +281,7 @@ public sealed class WorkerPool : IAsyncDisposable
             Duty = duty,
             Label = label ?? $"{preset.LabelZh}-{id}",
             ModelId = modelId,
+            Agent = agent,
         };
         slot.Sessions.Add(new WorkerSessionInfo
         {
@@ -239,26 +293,43 @@ public sealed class WorkerPool : IAsyncDisposable
         _slots[id] = slot;
         Changed?.Invoke(id);
 
+        await LaunchAsync(slot, modelId, ct).ConfigureAwait(false);
+
+        Changed?.Invoke(id);
+        return ToListItem(slot);
+    }
+
+    /// <summary>
+    /// 起一个 worker 会话（进程 + 首个 ACP 会话）。agent 预设按 nx `switchAgent` 的口径：
+    /// grok 系走 grok 的参数面，其余 <c>agents.json</c> 预设按原样命令行 spawn。
+    /// </summary>
+    private async Task LaunchAsync(Slot slot, string? modelId, CancellationToken ct)
+    {
+        var agent = slot.Agent;
+        var verbatim = agent is not null
+            && !string.Equals(agent.Id, _options.AgentName, StringComparison.Ordinal)
+            && !string.Equals(agent.Id, "grok", StringComparison.Ordinal);
+        var executable = _options.ExecutablePath;
+        if (!verbatim && executable is null) executable = agent?.Command;
+
         try
         {
             var session = new GrokSession(new GrokSessionOptions
             {
                 Cwd = _options.Cwd,
-                ExecutablePath = _options.ExecutablePath,
+                ExecutablePath = verbatim ? null : executable,
+                CommandOverride = verbatim ? agent!.Command : null,
+                ArgsOverride = verbatim ? agent!.Args : [],
                 Model = modelId,
                 AlwaysApprove = _options.AlwaysApprove,
                 // worker 的写身份：duty 门闩在 Core WritePipeline 内执行（designer/reviewer 只读）。
                 FsRole = "worker",
-                FsDuty = duty,
+                FsDuty = slot.Duty,
                 ClientName = "coax-worker",
-                Log = message => _log?.Invoke($"[{id}] {message}"),
-                ExtraEnv = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["CHATACP_WORKER_ID"] = id,
-                    ["CHATACP_DUTY"] = duty,
-                },
+                Log = message => _log?.Invoke($"[{slot.Id}] {message}"),
+                ExtraEnv = BuildWorkerEnv(slot, verbatim ? agent!.Env : null),
             });
-            Hook(id, slot, session);
+            Hook(slot.Id, slot, session);
             await session.StartAsync(ct).ConfigureAwait(false);
 
             var role = _options.AllowWorkerSpawn && _options.InjectMcpToWorkers == "full"
@@ -280,7 +351,7 @@ public sealed class WorkerPool : IAsyncDisposable
                 slot.Sessions[0].Status = WorkerSlotStatus.Idle;
             }
 
-            _log?.Invoke($"worker {id} 就绪 duty={duty} pid={slot.Pid} session={created.SessionId}");
+            _log?.Invoke($"worker {slot.Id} 就绪 duty={slot.Duty} pid={slot.Pid} session={created.SessionId}");
         }
         catch (Exception ex)
         {
@@ -289,11 +360,21 @@ public sealed class WorkerPool : IAsyncDisposable
                 slot.Status = WorkerSlotStatus.Error;
                 slot.LastError = ex.Message;
             }
-            _log?.Invoke($"worker {id} 启动失败：{ex.Message}");
+            _log?.Invoke($"worker {slot.Id} 启动失败：{ex.Message}");
         }
+    }
 
-        Changed?.Invoke(id);
-        return ToListItem(slot);
+    /// <summary>worker 进程的环境：duty 身份 + agent 预设自带 env（Agy 的 Gemini 端点等）。</summary>
+    private static Dictionary<string, string> BuildWorkerEnv(Slot slot, IReadOnlyDictionary<string, string>? extra)
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (extra is not null)
+        {
+            foreach (var kv in extra) env[kv.Key] = kv.Value;
+        }
+        env["CHATACP_WORKER_ID"] = slot.Id;
+        env["CHATACP_DUTY"] = slot.Duty;
+        return env;
     }
 
     /// <summary>发一轮提示。返回 <c>{workerId, duty, status, ok, assistantText, writtenFiles}</c>。</summary>
@@ -486,6 +567,16 @@ public sealed class WorkerPool : IAsyncDisposable
         slot.Sessions.FirstOrDefault(s => s.LocalId == slot.ActiveLocalId) ?? slot.Sessions.FirstOrDefault();
 
     /// <summary>
+    /// 焦点会话的本回合用量（工作台输入栏那颗 ContextDonut 的数据源，nx 取的是
+    /// `activeSession.usage`）。会话未上报 usage 时返回 null，环上不画弧。
+    /// </summary>
+    public TurnUsage? ActiveSessionUsage(string workerId)
+    {
+        var slot = Require(workerId);
+        lock (slot) return ActiveSession(slot)?.Usage;
+    }
+
+    /// <summary>
     /// 在 worker 的同一个 agent 进程上再开一个 ACP 会话（nx 的「新进程标签页 / addSession」），
     /// 并把焦点切到新会话。
     /// </summary>
@@ -518,6 +609,114 @@ public sealed class WorkerPool : IAsyncDisposable
         _log?.Invoke($"worker {workerId} 新增会话 session={created.SessionId}（共 {Sessions(workerId).Length} 个）");
         Changed?.Invoke(workerId);
         return Sessions(workerId).FirstOrDefault(s => s.LocalId == info.LocalId);
+    }
+
+    /// <summary>
+    /// 把磁盘上的历史会话挂回该 worker 的进程（ACP <c>session/load</c>），
+    /// 作为新标签页加入并切换焦点（C4 worker 会话历史）。
+    /// </summary>
+    public async Task<WorkerSessionInfo?> LoadSessionAsync(string workerId, string sessionId,
+        CancellationToken ct = default)
+    {
+        var slot = Require(workerId);
+        if (slot.Session is null) throw new InvalidOperationException("worker 未启动");
+
+        var created = await slot.Session.LoadSessionAsync(sessionId, ct).ConfigureAwait(false);
+
+        WorkerSessionInfo? reused = null;
+        lock (slot)
+        {
+            var existing = slot.Sessions.FirstOrDefault(s =>
+                string.Equals(s.SessionId, created.SessionId, StringComparison.Ordinal));
+            if (existing is not null)
+            {
+                slot.ActiveLocalId = existing.LocalId;
+                slot.SessionId = existing.SessionId;
+                slot.LastActiveAt = Now();
+                reused = Clone(existing);
+            }
+            else
+            {
+                var localId = _sessionLocalId + "-" + (slot.Sessions.Count + 1);
+                slot.Sessions.Add(new WorkerSessionInfo
+                {
+                    LocalId = localId,
+                    SessionId = created.SessionId,
+                    Title = null,
+                    Status = WorkerSlotStatus.Idle,
+                    NotifyMode = slot.NotifyMode,
+                });
+                slot.ActiveLocalId = localId;
+                slot.SessionId = created.SessionId;
+                slot.LastActiveAt = Now();
+            }
+        }
+
+        if (reused is not null)
+        {
+            Changed?.Invoke(workerId);
+            return reused;
+        }
+
+        _log?.Invoke($"worker {workerId} 载入历史会话 session={created.SessionId}");
+        Changed?.Invoke(workerId);
+        return Sessions(workerId).FirstOrDefault(s =>
+            string.Equals(s.SessionId, created.SessionId, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// nx `newWorkerSession`（⋮ 菜单的「新建对话」）：清空焦点会话的消息列表，进程与本地标签都保留 ——
+    /// 在本进程上另起一条 ACP 会话，`localId` 不变，故 `.session-tabs` 标签数不涨。
+    /// </summary>
+    public async Task<WorkerSessionInfo?> ResetSessionAsync(string workerId, CancellationToken ct = default)
+    {
+        var slot = Require(workerId);
+        if (slot.Session is null) throw new InvalidOperationException("worker 未启动");
+
+        var role = _options.AllowWorkerSpawn && _options.InjectMcpToWorkers == "full" ? "worker-full" : "worker-readonly";
+        var servers = _options.InjectMcpToWorkers == "false" ? null : _options.McpServers?.Invoke(role);
+        var created = await slot.Session.NewSessionAsync(servers, ct).ConfigureAwait(false);
+
+        string localId;
+        lock (slot)
+        {
+            var info = ActiveSession(slot);
+            if (info is null)
+            {
+                localId = _sessionLocalId + "-" + (slot.Sessions.Count + 1);
+                info = new WorkerSessionInfo
+                {
+                    LocalId = localId,
+                    SessionId = created.SessionId,
+                    Status = WorkerSlotStatus.Idle,
+                    NotifyMode = slot.NotifyMode,
+                };
+                slot.Sessions.Add(info);
+            }
+            else
+            {
+                localId = info.LocalId;
+                info.SessionId = created.SessionId;
+                info.Status = WorkerSlotStatus.Idle;
+                info.Busy = false;
+            }
+
+            slot.ActiveLocalId = localId;
+            slot.SessionId = created.SessionId;
+            slot.Status = WorkerSlotStatus.Idle;
+            slot.Busy = false;
+            slot.LastActiveAt = Now();
+            if (slot.MessagesBySession.TryGetValue(localId, out var list))
+            {
+                // 同一条记录同时挂在聚合列表（通知摘要）与分会话列表上，两处都要清。
+                foreach (var message in list) slot.Messages.Remove(message);
+                list.Clear();
+            }
+        }
+
+        _log?.Invoke($"worker {workerId} 新对话 session={created.SessionId}（保留标签 {localId}）");
+        Changed?.Invoke(workerId);
+        return Sessions(workerId).FirstOrDefault(s => s.LocalId == localId);
     }
 
     /// <summary>某 worker 的当前焦点会话本地 id（会话标签页的 active 判定）。</summary>
@@ -571,6 +770,130 @@ public sealed class WorkerPool : IAsyncDisposable
                 _log?.Invoke($"[{workerId}] set_model 失败：{ex.Message}");
             }
         });
+        Changed?.Invoke(workerId);
+    }
+
+    /// <summary>切模式（ACP <c>session/set_mode</c>），与 <see cref="SetModel"/> 同为「异步下发、失败只记日志」。</summary>
+    public void SetMode(string workerId, string modeId)
+    {
+        var slot = Require(workerId);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var target = ActiveSession(slot);
+                if (slot.Session is not null)
+                {
+                    await slot.Session.SetModeAsync(modeId, target?.SessionId).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[{workerId}] set_mode 失败：{ex.Message}");
+            }
+        });
+        Changed?.Invoke(workerId);
+    }
+
+    /// <summary>改一个会话级配置项（nx `Mh` 的 config 下拉，例如 <c>reasoning_effort</c>）。</summary>
+    public void SetConfigOption(string workerId, string configId, string value)
+    {
+        var slot = Require(workerId);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var target = ActiveSession(slot);
+                if (slot.Session is not null)
+                {
+                    await slot.Session.SetConfigOptionAsync(configId, value, target?.SessionId).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[{workerId}] set_config_option({configId}) 失败：{ex.Message}");
+            }
+        });
+        Changed?.Invoke(workerId);
+    }
+
+    /// <summary>
+    /// 换 agent（nx 头部 `agent-select` 的 switchAgent）：停掉旧进程、按新预设重起。
+    /// 旧进程的 ACP 会话随进程一起作废，故会话表重置为一枚新会话。
+    /// </summary>
+    public async Task SwitchAgentAsync(string workerId, AgentPreset agent, CancellationToken ct = default)
+    {
+        var slot = Require(workerId);
+        var current = slot.Agent?.Id ?? _options.AgentName;
+        if (string.Equals(current, agent.Id, StringComparison.Ordinal)) return;
+
+        var old = slot.Session;
+        if (old is not null)
+        {
+            try
+            {
+                await old.StopAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[{workerId}] 换 agent 时停旧进程失败：{ex.Message}");
+            }
+        }
+
+        lock (slot)
+        {
+            slot.Agent = agent;
+            slot.Session = null;
+            slot.SessionId = null;
+            slot.Pid = 0;
+            slot.Status = WorkerSlotStatus.Starting;
+            slot.Busy = false;
+            slot.Messages.Clear();
+            slot.MessagesBySession.Clear();
+            slot.WrittenFiles.Clear();
+            slot.Sessions.Clear();
+            slot.Sessions.Add(new WorkerSessionInfo
+            {
+                LocalId = _sessionLocalId,
+                Status = WorkerSlotStatus.Starting,
+                NotifyMode = slot.NotifyMode,
+            });
+            slot.ActiveLocalId = _sessionLocalId;
+        }
+
+        Changed?.Invoke(workerId);
+        await LaunchAsync(slot, slot.ModelId, ct).ConfigureAwait(false);
+        _log?.Invoke($"worker {workerId} 已切到 agent {agent.Id}");
+        Changed?.Invoke(workerId);
+    }
+
+    /// <summary>
+    /// 改完成通知模式（nx 头部 `notify-select`）：<c>next</c> 在 merged duty（designer+reviewer）下
+    /// 不支持 —— 与服务端 <c>WorkerService.SetNotify</c> 同一条规则，返回 false 表示被拒。
+    /// </summary>
+    public bool SetNotifyMode(string workerId, string mode)
+    {
+        if (!WorkerNotifyMode.IsValid(mode)) return false;
+        var slot = Require(workerId);
+        if (mode == WorkerNotifyMode.Next && slot.Duty == WorkerDutyId.DesignerReviewer) return false;
+
+        lock (slot)
+        {
+            slot.NotifyMode = mode;
+            var active = ActiveSession(slot);
+            if (active is not null) active.NotifyMode = mode;
+        }
+        Changed?.Invoke(workerId);
+        return true;
+    }
+
+    /// <summary>停掉并移除这个 worker（nx ⋮ 菜单的「删除 Worker」）。</summary>
+    public void Remove(string workerId)
+    {
+        if (!_slots.ContainsKey(workerId)) return;
+        Stop(workerId);
+        _slots.Remove(workerId, out _);
+        _log?.Invoke($"worker {workerId} 已停止并删除");
         Changed?.Invoke(workerId);
     }
 
@@ -656,20 +979,10 @@ public sealed class WorkerPool : IAsyncDisposable
                     AppendText(slot, routed?.LocalId, "assistant", "thought", update.Text);
                     break;
                 case GrokUpdateKind.ToolCall:
+                case GrokUpdateKind.ToolCallUpdate:
                     if (update.ToolCall is { } call)
                     {
-                        AddMessage(slot, routed?.LocalId, new WorkerMessageRecord
-                        {
-                            Id = "m" + (slot.Messages.Count + 1),
-                            Role = "assistant",
-                            Kind = "tool",
-                            Label = call.Title,
-                            ToolKind = call.Kind,
-                            Status = call.Status,
-                            Text = call.Title ?? call.ToolName ?? "",
-                            Detail = call.InputJson,
-                            Path = Json.StrOf(call.Raw, "path"),
-                        });
+                        ApplyTool(slot, routed?.LocalId, call, update.Kind == GrokUpdateKind.ToolCallUpdate);
                     }
                     break;
                 case GrokUpdateKind.Plan:
@@ -683,7 +996,22 @@ public sealed class WorkerPool : IAsyncDisposable
                     });
                     break;
                 case GrokUpdateKind.UsageUpdate:
+                    // 用量在线上有两种形态：x.ai 的会话通知把字段嵌在 usage 对象里（上面两个 Parse 取的就是它），
+                    // 而 MockAgent 与主会话通路把 totalTokens / inputTokens / outputTokens 直接挂在 payload 上
+                    // （MainWindowViewModel 的同一 case 就是按扁平字段读的）。两种都要认：只认嵌套形态时
+                    // worker 侧永远拿不到用量，worker composer 的 ContextDonut 弧会恒为空。
                     var usage = GrokUsage.Parse(update.Payload["usage"]) ?? GrokUsage.Parse(update.Meta["usage"]);
+                    if (usage is null && Json.Long(update.Payload["totalTokens"]) is { } flatTotal)
+                    {
+                        usage = new GrokUsage(
+                            Json.Long(update.Payload["inputTokens"]),
+                            Json.Long(update.Payload["outputTokens"]),
+                            flatTotal,
+                            null,
+                            null,
+                            null,
+                            null);
+                    }
                     if (usage is not null && routed is not null)
                     {
                         routed.Usage = new TurnUsage
@@ -717,18 +1045,91 @@ public sealed class WorkerPool : IAsyncDisposable
                     {
                         GrokUpdateKind.AgentMessageChunk => "message",
                         GrokUpdateKind.AgentThoughtChunk => "thought",
-                        GrokUpdateKind.ToolCall => "tool",
+                        GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate => "tool",
                         GrokUpdateKind.Plan => "plan",
                         _ => "system",
                     },
-                    Text = update.Kind == GrokUpdateKind.ToolCall
-                        ? update.ToolCall?.Title ?? ""
-                        : update.Text ?? "",
+                    Text = update.ToolCall?.Title ?? update.Text ?? "",
                     Status = update.ToolCall?.Status,
                 });
             }
         }
         Changed?.Invoke(id);
+    }
+
+    /// <summary>
+    /// ACP tool_call / tool_call_update -> 同一条工具记录。
+    /// </summary>
+    /// <remarks>
+    /// 首帧 <c>tool_call</c> 的 title 就是工具名（`read_file`），人类可读标题、状态与输出都在后到的
+    /// <c>tool_call_update</c> 里。就地改记录对象即可两侧同步：<see cref="AddMessage"/> 把同一对象
+    /// 同时放进聚合列表与会话列表（见其注释）。
+    /// </remarks>
+    private static void ApplyTool(Slot slot, string? localId, GrokToolCall call, bool isUpdate)
+    {
+        var key = call.ToolCallId is { Length: > 0 } id ? id : "m" + (slot.Messages.Count + 1);
+        if (!slot.ToolRecords.TryGetValue(key, out var record))
+        {
+            record = new WorkerMessageRecord
+            {
+                Id = key,
+                Role = "assistant",
+                Kind = "tool",
+                Label = call.Title,
+                ToolKind = call.Kind,
+                Status = call.Status,
+                Text = call.Title ?? call.ToolName ?? "",
+                Path = ToolPath.Of(call.Raw),
+            };
+            slot.ToolRecords[key] = record;
+            AddMessage(slot, localId, record);
+        }
+        else
+        {
+            // update 才带人类可读标题；空标题不覆盖首帧已有的值。
+            if (isUpdate && call.Title is { Length: > 0 } title)
+            {
+                record.Label = title;
+                record.Text = title;
+            }
+            if (call.Kind is { Length: > 0 } kind) record.ToolKind = kind;
+            if (call.Status is { Length: > 0 } status) record.Status = status;
+        }
+
+        if (ToolPath.Of(call.Raw) is { Length: > 0 } path) record.Path = path;
+        if (call.InputJson is { Length: > 0 } input) record.Detail = input;
+        if (ToolOutputOf(call.Raw) is { Length: > 0 } output)
+        {
+            var sections = new List<WorkerMessageDetailSection>();
+            if (record.Detail is { Length: > 0 } inputJson)
+            {
+                sections.Add(new WorkerMessageDetailSection { Kind = "input", Label = "输入", Body = inputJson });
+            }
+            sections.Add(new WorkerMessageDetailSection { Kind = "output", Label = "输出", Body = output });
+            record.DetailSections = sections;
+        }
+    }
+
+    /// <summary>
+    /// tool_call_update 的 `content` 文本。实测两种形状：mock agent 是
+    /// `[{type:"text",text}]`，grok 的 ACP 是 `[{type:"content",content:{type:"text",text}}]`。
+    /// </summary>
+    private static string ToolOutputOf(JsonObject raw)
+    {
+        if (Json.Arr(raw["content"]) is not { } blocks) return "";
+        var parts = new List<string>();
+        foreach (var block in blocks.OfType<JsonObject>())
+        {
+            if (Json.Obj(block["content"]) is { } inner && Json.StrOf(inner, "text") is { Length: > 0 } nested)
+            {
+                parts.Add(nested);
+            }
+            else if (Json.StrOf(block, "text") is { Length: > 0 } text)
+            {
+                parts.Add(text);
+            }
+        }
+        return string.Join("\n", parts);
     }
 
     /// <summary>解析 ACP plan 更新的 entries（与主会话 ApplyPlan 同一形状）。</summary>
@@ -861,7 +1262,7 @@ public sealed class WorkerPool : IAsyncDisposable
                 WorkerId = slot.Id,
                 WorkspaceId = WorkspaceId,
                 Label = slot.Label,
-                AgentName = _options.AgentName,
+                AgentName = slot.Agent?.Id ?? _options.AgentName,
                 Duty = slot.Duty,
                 Role = "worker",
                 CanWrite = WorkerDuty.CanWrite(slot.Duty),

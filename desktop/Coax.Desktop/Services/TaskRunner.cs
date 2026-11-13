@@ -5,10 +5,25 @@ using System.Text.Json.Nodes;
 namespace Coax.Desktop.Services;
 
 /// <summary>一条来自 <c>.vscode/tasks.json</c> 的任务定义（对齐 VS Code Task 的常用字段）。</summary>
-public sealed record TaskDefinition(string Label, string Type, string? Command, IReadOnlyList<string> Args, string? Cwd, string? Group);
+public sealed record TaskDefinition(
+    string Label,
+    string Type,
+    string? Command,
+    IReadOnlyList<string> Args,
+    string? Cwd,
+    string? Group,
+    IReadOnlyDictionary<string, string> Env,
+    IReadOnlyList<string> DependsOn,
+    string? ShellExecutable);
 
 /// <summary>任务执行结果；<see cref="Output"/> 已合并 stdout 与 stderr。</summary>
 public sealed record TaskRunResult(bool Ok, int? ExitCode, string Output, string? Error, long DurationMs);
+
+/// <summary>一次执行的预算：超时与日志上限（Alignment：<c>chatacp.validation.timeoutMs/maxLogBytes</c>）。</summary>
+public sealed record TaskRunOptions(int TimeoutMs = 600_000, int MaxLogBytes = 0)
+{
+    public static TaskRunOptions Default { get; } = new();
+}
 
 /// <summary>
 /// <c>.vscode/tasks.json</c> 解析与执行（替代 <c>vscode.tasks.fetchTasks</c>）。
@@ -16,8 +31,6 @@ public sealed record TaskRunResult(bool Ok, int? ExitCode, string Output, string
 /// </summary>
 public sealed class TaskRunner
 {
-    private const int TimeoutMs = 10 * 60 * 1000;
-
     private readonly string _root;
     private readonly Action<string>? _log;
 
@@ -57,16 +70,46 @@ public sealed class TaskRunner
             result.Add(new TaskDefinition(
                 label,
                 Str(o, "type") ?? "shell",
-                Str(o, "command"),
+                CommandOf(o["command"]),
                 StringArray(o["args"]),
                 options is null ? null : Str(options, "cwd"),
-                GroupOf(o["group"])));
+                GroupOf(o["group"]),
+                EnvOf(options?["env"]),
+                StringArray(o["dependsOn"]),
+                (options?["shell"] as JsonObject) is { } shell ? Str(shell, "executable") : null));
         }
         return result;
     }
 
+    /// <summary>VS Code 允许 <c>command</c> 写成 <c>{"value":"…","quoting":"…"}</c>。</summary>
+    private static string? CommandOf(JsonNode? node) => node switch
+    {
+        JsonValue v when v.TryGetValue<string>(out var s) => s,
+        JsonObject o => Str(o, "value"),
+        _ => null,
+    };
+
+    private static IReadOnlyDictionary<string, string> EnvOf(JsonNode? node)
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (node is JsonObject map)
+        {
+            foreach (var kv in map)
+                if (kv.Value is JsonValue v && v.TryGetValue<string>(out var s)) env[kv.Key] = s;
+        }
+        return env;
+    }
+
     /// <summary>按 label 执行；未找到或类型不支持时返回 <c>Ok=false</c>。</summary>
-    public async Task<TaskRunResult> RunAsync(string label, CancellationToken ct = default)
+    public Task<TaskRunResult> RunAsync(string label, CancellationToken ct = default) =>
+        RunAsync(label, TaskRunOptions.Default, ct);
+
+    /// <summary>带预算执行：<paramref name="options"/> 控制超时与日志上限。</summary>
+    public Task<TaskRunResult> RunAsync(string label, TaskRunOptions options, CancellationToken ct = default) =>
+        RunAsync(label, options, new HashSet<string>(StringComparer.OrdinalIgnoreCase), ct);
+
+    private async Task<TaskRunResult> RunAsync(string label, TaskRunOptions options, HashSet<string> chain,
+        CancellationToken ct)
     {
         var all = List();
         var def = all.FirstOrDefault(t => string.Equals(t.Label, label, StringComparison.Ordinal))
@@ -74,12 +117,26 @@ public sealed class TaskRunner
         if (def is null)
             return new TaskRunResult(false, null, "", $"未找到任务：{label}", 0);
 
+        // VS Code dependsOn：按声明顺序先跑前置任务；前置失败即中止，环由 chain 截断。
+        foreach (var dependency in def.DependsOn)
+        {
+            if (!chain.Add(dependency)) continue;
+            var prior = await RunAsync(dependency, options, chain, ct).ConfigureAwait(false);
+            if (!prior.Ok)
+                return new TaskRunResult(false, prior.ExitCode, prior.Output,
+                    $"前置任务 {dependency} 失败：{prior.Error}", prior.DurationMs);
+        }
+
         var type = def.Type.ToLowerInvariant();
         if (type is "shell" or "process")
         {
             if (string.IsNullOrWhiteSpace(def.Command))
                 return new TaskRunResult(false, null, "", $"任务 {label} 缺少 command", 0);
-            return await ExecuteAsync(def.Command!, def.Args, def.Cwd, type == "shell", ct).ConfigureAwait(false);
+            var command = Expand(def.Command!, def.Env);
+            var args = def.Args.Select(a => Expand(a, def.Env)).ToList();
+            var cwd = def.Cwd is null ? null : Expand(def.Cwd, def.Env);
+            return await ExecuteAsync(command, args, cwd, type == "shell", def.Env, def.ShellExecutable,
+                options, ct).ConfigureAwait(false);
         }
 
         return new TaskRunResult(false, null, "", $"不支持的任务类型：{def.Type}（仅支持 shell / process）", 0);
@@ -87,15 +144,22 @@ public sealed class TaskRunner
 
     /// <summary>直接执行一条 shell 命令（不查 tasks.json）。</summary>
     public Task<TaskRunResult> RunCommandAsync(string command, string? cwd = null, CancellationToken ct = default) =>
-        ExecuteAsync(command, [], cwd, useShell: true, ct);
+        ExecuteAsync(command, [], cwd, useShell: true, null, null, TaskRunOptions.Default, ct);
+
+    /// <summary>直接执行命令并带预算（Validation 的 <c>source=script</c> 走这里）。</summary>
+    public Task<TaskRunResult> RunCommandAsync(string command, TaskRunOptions options, string? cwd = null,
+        CancellationToken ct = default) =>
+        ExecuteAsync(command, [], cwd, useShell: true, null, null, options, ct);
 
     private async Task<TaskRunResult> ExecuteAsync(string command, IReadOnlyList<string> args, string? cwd,
-        bool useShell, CancellationToken ct)
+        bool useShell, IReadOnlyDictionary<string, string>? env, string? shellExecutable,
+        TaskRunOptions options, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         if (string.IsNullOrWhiteSpace(command))
             return new TaskRunResult(false, null, "", "command 为空", 0);
 
+        var timeoutMs = options.TimeoutMs > 0 ? options.TimeoutMs : TaskRunOptions.Default.TimeoutMs;
         var workDir = ResolveCwd(cwd);
         var psi = new ProcessStartInfo
         {
@@ -107,20 +171,23 @@ public sealed class TaskRunner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        if (env is not null)
+        {
+            foreach (var kv in env) psi.Environment[kv.Key] = Expand(kv.Value, env);
+        }
 
         if (useShell)
         {
-            psi.FileName = OperatingSystem.IsWindows()
-                ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe"
-                : "/bin/sh";
+            psi.FileName = shellExecutable
+                ?? (OperatingSystem.IsWindows()
+                    ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe"
+                    : "/bin/sh");
             var line = ComposeCommandLine(command, args);
             if (OperatingSystem.IsWindows())
             {
-                // ArgumentList 让 CreateProcess 负责转义，整条命令行作为 /c 的单个参数。
-                psi.ArgumentList.Add("/d");
-                psi.ArgumentList.Add("/s");
-                psi.ArgumentList.Add("/c");
-                psi.ArgumentList.Add(line);
+                // cmd 的 /s + 外层引号：整条命令行原样交给 cmd，由它剥掉首尾引号。
+                // 不能用 ArgumentList（CreateProcess 会把内层 " 转义成 \"，cmd 就认不出路径）。
+                psi.Arguments = "/d /s /c \"" + line + "\"";
             }
             else
             {
@@ -149,7 +216,7 @@ public sealed class TaskRunner
         var outTask = process.StandardOutput.ReadToEndAsync();
         var errTask = process.StandardError.ReadToEndAsync();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeoutMs);
+        cts.CancelAfter(timeoutMs);
 
         var timedOut = false;
         try
@@ -164,12 +231,12 @@ public sealed class TaskRunner
 
         var stdout = await SafeAsync(outTask).ConfigureAwait(false);
         var stderr = await SafeAsync(errTask).ConfigureAwait(false);
-        var merged = Merge(stdout, stderr);
+        var merged = Truncate(Merge(stdout, stderr), options.MaxLogBytes);
         sw.Stop();
 
         if (timedOut)
         {
-            var reason = ct.IsCancellationRequested ? "已取消" : $"任务超时（{TimeoutMs / 60000} 分钟）";
+            var reason = ct.IsCancellationRequested ? "已取消" : $"任务超时（{timeoutMs / 1000.0:0.#} 秒）";
             _log?.Invoke($"[tasks] {reason}：{command}");
             return new TaskRunResult(false, null, merged, reason, sw.ElapsedMilliseconds);
         }
@@ -177,6 +244,29 @@ public sealed class TaskRunner
         var code = process.ExitCode;
         _log?.Invoke($"[tasks] exit={code} ({sw.ElapsedMilliseconds}ms)：{command}");
         return new TaskRunResult(code == 0, code, merged, null, sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>VS Code 变量展开：<c>${workspaceFolder}</c>、<c>${workspaceRoot}</c>、<c>${env:NAME}</c>。</summary>
+    private string Expand(string value, IReadOnlyDictionary<string, string>? env)
+    {
+        if (value.Length == 0 || !value.Contains("${", StringComparison.Ordinal)) return value;
+        var expanded = value
+            .Replace("${workspaceFolder}", _root, StringComparison.OrdinalIgnoreCase)
+            .Replace("${workspaceRoot}", _root, StringComparison.OrdinalIgnoreCase);
+        return System.Text.RegularExpressions.Regex.Replace(expanded, @"\$\{env:([^}]+)\}", match =>
+        {
+            var name = match.Groups[1].Value;
+            if (env is not null && env.TryGetValue(name, out var local)) return local;
+            return Environment.GetEnvironmentVariable(name) ?? "";
+        }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>日志上限：保留尾部（最近的输出）并标注丢弃量。</summary>
+    private static string Truncate(string text, int maxBytes)
+    {
+        if (maxBytes <= 0 || text.Length <= maxBytes) return text;
+        var dropped = text.Length - maxBytes;
+        return $"…（已截断前 {dropped} 字符）\n" + text[^maxBytes..];
     }
 
     private string ResolveCwd(string? cwd)

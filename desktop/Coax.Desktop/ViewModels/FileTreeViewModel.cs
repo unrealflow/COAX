@@ -1,0 +1,825 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>文件树的一行（扁平化模型，Depth 负责缩进，展开/折叠重排可见行）。</summary>
+public partial class FileTreeNode : ObservableObject
+{
+    public FileTreeNode(string name, string fullPath, bool isDir, int depth, bool isRoot = false)
+    {
+        Name = name;
+        FullPath = fullPath;
+        IsDir = isDir;
+        Depth = depth;
+        IsRoot = isRoot;
+    }
+
+    public string Name { get; private set; }
+
+    public string FullPath { get; private set; }
+
+    /// <summary>Back reference used by node-scoped commands (right-click menu wiring).</summary>
+    public FileTreeViewModel? Owner { get; set; }
+
+    /// <summary>Rename on disk done: update display pair and icon categories.</summary>
+    public void CommitName(string newFullPath, string newName)
+    {
+        FullPath = newFullPath;
+        Name = newName;
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(FullPath));
+        NotifyIconCategory();
+    }
+
+    /// <summary>VS Code 开新文件/文件夹时，在行名处内联输入；占位提交后才落盘。</summary>
+    [ObservableProperty]
+    private bool _isEditing;
+
+    [ObservableProperty]
+    private string _editName = "";
+
+    /// <summary>编辑语义：keyword-create-dir / keyword-create-file / rename。</summary>
+    public string EditMode { get; set; } = "rename";
+
+    public bool IsPlaceholder => EditMode is "create-dir" or "create-file";
+
+    public bool IsDir { get; }
+
+    public int Depth { get; }
+
+    public bool IsRoot { get; }
+
+    /// <summary>懒加载的子项（目录展开时填充；文件恒为空）。</summary>
+    public ObservableCollection<FileTreeNode> Children { get; } = [];
+
+    /// <summary>相对工作区根（Git 状态查询用）。</summary>
+    public string? RelPath { get; set; }
+
+    /// <summary>Git 状态双字符码，如 M / ?? / A；空串表示无变化。</summary>
+    public string GitCode { get; set; } = "";
+
+    [ObservableProperty]
+    private bool _isExpanded;
+
+    [ObservableProperty]
+    private bool _isLoading;
+
+    [ObservableProperty]
+    private bool _childrenLoaded;
+
+    public bool HasStatus => GitCode.Length > 0;
+
+    public string StatusText => GitCode switch
+    {
+        "??" => "新",
+        "M" or "MM" => "改",
+        "A" => "增",
+        "D" or "DD" => "删",
+        "R" => "移",
+        "U" or "UU" or "AA" or "DD" => "冲",
+        "AM" => "增改",
+        "AD" => "增删",
+        "MD" => "改删",
+        _ when GitCode.Length > 0 => GitCode,
+        _ => "",
+    };
+
+    public bool IsFile => !IsDir;
+
+    // VS Code Seti 风格的类别图标（先用类别布尔属性 + 样式着色，避免引入 per-file 图标资产）。
+    private static readonly HashSet<string> CodeExts = new(StringComparer.Ordinal)
+    {
+        ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".go", ".java", ".kt", ".cpp", ".cc", ".cxx",
+        ".h", ".hpp", ".c", ".m", ".swift", ".php", ".rb", ".lua", ".pl", ".r", ".sql", ".hs", ".ex", ".zig",
+    };
+    private static readonly HashSet<string> CfgExts = new(StringComparer.Ordinal)
+    {
+        ".json", ".json5", ".jsonc", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg", ".conf", ".env", ".props", ".editorconfig",
+    };
+    private static readonly HashSet<string> ScriptExts = new(StringComparer.Ordinal)
+    { ".ps1", ".psm1", ".bat", ".cmd", ".sh", ".bash", ".zsh", ".fish", ".nu" };
+    private static readonly HashSet<string> DocExts = new(StringComparer.Ordinal)
+    { ".md", ".mdx", ".txt", ".rtf", ".rst", ".adoc" };
+    private static readonly HashSet<string> ImgExts = new(StringComparer.Ordinal)
+    { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".tiff" };
+    private static readonly HashSet<string> ProjExts = new(StringComparer.Ordinal)
+    { ".sln", ".slnx", ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".uproject", ".props", ".targets", ".cake" };
+
+    public string Ext => System.IO.Path.GetExtension(Name).ToLowerInvariant();
+    public bool IsIconCode => CodeExts.Contains(Ext);
+    public bool IsIconCfg => CfgExts.Contains(Ext);
+    public bool IsIconScript => ScriptExts.Contains(Ext);
+    public bool IsIconDoc => DocExts.Contains(Ext);
+    public bool IsIconImg => ImgExts.Contains(Ext);
+    public bool IsIconProj => ProjExts.Contains(Ext) && !IsIconCfg;
+
+    private void NotifyIconCategory()
+    {
+        OnPropertyChanged(nameof(Ext));
+        OnPropertyChanged(nameof(IsIconCode));
+        OnPropertyChanged(nameof(IsIconCfg));
+        OnPropertyChanged(nameof(IsIconScript));
+        OnPropertyChanged(nameof(IsIconDoc));
+        OnPropertyChanged(nameof(IsIconImg));
+        OnPropertyChanged(nameof(IsIconProj));
+    }
+
+    /// <summary>缩进宽度（Depth × 14px）。</summary>
+    public double Indent => Depth * 14.0;
+
+    /// <summary>Physical parent row for rescans after create/rename/delete.</summary>
+    public FileTreeNode? Parent { get; set; }
+
+    [RelayCommand]
+    private void MenuNewFile() { Owner?.BeginNew(this, "create-file"); }
+    [RelayCommand]
+    private void MenuNewFolder() { Owner?.BeginNew(this, "create-dir"); }
+    [RelayCommand]
+    private void MenuRename() { Owner?.BeginRename(this); }
+    [RelayCommand]
+    private void MenuDelete() { Owner?.DeleteRecycle(this); }
+    [RelayCommand]
+    private void MenuCopyPath() { Owner?.CopyPathOf(this); }
+    [RelayCommand]
+    private void MenuCopyRel() { Owner?.CopyRelPathOf(this); }
+    [RelayCommand]
+    private void MenuExplorer() { Owner?.RevealInExplorerOf(this); }
+    [RelayCommand]
+    private void EditCommit() { Owner?.CommitEdit(this); }
+    [RelayCommand]
+    private void EditCancel() { Owner?.CancelEdit(this); }
+}
+
+/// <summary>
+/// 资源管理器：工作区根下的懒加载文件树，行带 Git 状态标记（对标 ZCode workspace-file-tree）。
+/// 展开/折叠维护一个扁平 <see cref="Rows"/>，可用单个 ItemsControl 渲染，缩进由 Depth 决定。
+/// </summary>
+public partial class FileTreeViewModel : ObservableObject
+{
+    /// <summary>忽略的目录名（Node 工作区惯例 + .git 等）。</summary>
+    private static readonly HashSet<string> IgnoreDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".hg", ".svn", ".vscode", ".idea", ".vs", ".wci", ".tmp", ".playwright-cli",
+        "node_modules", "bin", "obj", "artifacts", ".grok", "sessions-export", ".mcp.json-cache",
+    };
+
+    /// <summary>忽略的文件名。</summary>
+    private static readonly HashSet<string> IgnoreFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".DS_Store", "Thumbs.db", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+    };
+
+    private readonly string _root;
+
+    public FileTreeViewModel(string root)
+    {
+        _root = root;
+        Rows = [];
+    }
+
+    public ObservableCollection<FileTreeNode> Rows { get; }
+
+    public string Root => _root;
+
+    /// <summary>双击文件打开（发给 FileViewer）。</summary>
+    public event Action<string>? FileOpened;
+
+    /// <summary>刷新后由宿主刷新 Git 状态。</summary>
+    public event Action? Refreshed;
+
+    [ObservableProperty]
+    private bool _loaded;
+
+    [ObservableProperty]
+    private string _statusLine = "";
+
+    /// <summary>
+    /// 资源管理器筛选框（VS Code explorer 的 filter）：非空时把树换成扁平的文件命中列表，
+    /// 匹配范围为相对路径；清空后回到展开树。搜索在后台线程跑，代数号丢弃过期结果。
+    /// </summary>
+    [ObservableProperty]
+    private string _filter = "";
+
+    /// <summary>当前处于筛选结果态（此时 Rows 是扁平列表而非树）。</summary>
+    [ObservableProperty]
+    private bool _filtering;
+
+    private int _filterGeneration;
+
+    partial void OnFilterChanged(string value) => ApplyFilter();
+
+    private async void ApplyFilter()
+    {
+        var query = (Filter ?? "").Trim();
+        var generation = ++_filterGeneration;
+        if (query.Length == 0)
+        {
+            Filtering = false;
+            RebuildVisible();
+            return;
+        }
+
+        Filtering = true;
+        var root = _root;
+        List<(string Path, string Rel)> hits;
+        try
+        {
+            hits = await Task.Run(() => SearchFiles(root, query)).ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            hits = [];
+        }
+        if (generation != _filterGeneration) return;
+
+        Rows.Clear();
+        foreach (var (path, rel) in hits)
+        {
+            var node = new FileTreeNode(Path.GetFileName(path), path, false, 0) { RelPath = rel, Owner = this };
+            node.Parent = null;
+            Rows.Add(node);
+        }
+        Crumbs.Clear();
+        SelectedNode = null;
+        Loaded = true;
+        StatusLine = hits.Count == 0 ? $"无匹配：{query}" : $"筛选 {hits.Count} 个文件（{query}）";
+    }
+
+    /// <summary>按相对路径包含匹配文件；跳过忽略目录，扫描与命中都设上限。</summary>
+    private static List<(string Path, string Rel)> SearchFiles(string root, string query)
+    {
+        const int maxScan = 20000;
+        const int maxHits = 300;
+        var hits = new List<(string, string)>();
+        var stack = new Stack<string>();
+        stack.Push(root);
+        var scanned = 0;
+        while (stack.Count > 0 && hits.Count < maxHits && scanned < maxScan)
+        {
+            var dir = stack.Pop();
+            IEnumerable<string> subDirs;
+            IEnumerable<string> files;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dir);
+                files = Directory.EnumerateFiles(dir);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+            foreach (var file in files)
+            {
+                scanned++;
+                var name = Path.GetFileName(file);
+                if (IgnoreFiles.Contains(name)) continue;
+                var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+                if (rel.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    hits.Add((file, rel));
+                    if (hits.Count >= maxHits) break;
+                }
+            }
+            foreach (var sub in subDirs)
+            {
+                var name = Path.GetFileName(sub);
+                if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
+                    continue;
+                stack.Push(sub);
+            }
+        }
+        hits.Sort((a, b) => string.Compare(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase));
+        return hits;
+    }
+
+    /// <summary>Keyboard target for F2 / Delete / Shift+F10; set when a row is clicked or toggled.</summary>
+    [ObservableProperty]
+    private FileTreeNode? _selectedNode;
+
+    partial void OnSelectedNodeChanged(FileTreeNode? value) => UpdateCrumbs();
+
+    /// <summary>树顶面包屑（根 → 选中节点链），由 <see cref="OnSelectedNodeChanged"/> 与 RebuildVisible 维护。</summary>
+    public ObservableCollection<FileTreeCrumb> Crumbs { get; } = [];
+
+    [RelayCommand]
+    private void Refresh()
+    {
+        LoadRoots();
+        Refreshed?.Invoke();
+    }
+
+    public void LoadRoots()
+    {
+        Rows.Clear();
+        if (!Directory.Exists(_root))
+        {
+            StatusLine = "工作区目录不存在";
+            return;
+        }
+        var rootNode = new FileTreeNode(Path.GetFileName(_root), _root, true, 0, isRoot: true)
+        {
+            RelPath = "",
+            Owner = this,
+        };
+        Rows.Add(rootNode);
+        Expand(rootNode);
+        StatusLine = Path.GetFullPath(_root);
+        Loaded = true;
+        RefreshGitStatusAsync();
+        UpdateCrumbs();
+        if (Filter.Length > 0) ApplyFilter();
+    }
+
+    /// <summary>
+    /// git status 移出 UI 线程：<see cref="GitStatusService.Read"/> 最多等 4 秒，
+    /// 在 UI 线程上跑会卡住整窗（打开文件面板时的顿挫来源之一）。带代数号丢弃过期结果。
+    /// </summary>
+    public async void RefreshGitStatusAsync()
+    {
+        var generation = ++_gitGeneration;
+        var root = _root;
+        var map = await Task.Run(() => GitStatusService.Read(root)).ConfigureAwait(true);
+        if (generation != _gitGeneration) return;
+        ApplyGitStatus(map);
+    }
+
+    private int _gitGeneration;
+
+    [RelayCommand]
+    private void Activate(FileTreeNode? node)
+    {
+        if (node is null) return;
+        SelectedNode = node;
+        if (node.IsDir) ToggleExpand(node);
+        else OpenPath(node);
+    }
+
+    [RelayCommand]
+    private void ToggleExpand(FileTreeNode? node)
+    {
+        if (node is null || !node.IsDir) return;
+        SelectedNode = node;
+        if (node.IsExpanded)
+        {
+            node.IsExpanded = false;
+            RebuildVisible();
+        }
+        else
+        {
+            Expand(node);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenPath(FileTreeNode? node)
+    {
+        if (node is null || node.IsDir) return;
+        FileOpened?.Invoke(node.FullPath);
+    }
+
+    /// <summary>展开节点（懒加载子目录），并保持展开态重排可见行。</summary>
+    private void Expand(FileTreeNode node)
+    {
+        if (node.IsLoading) return;
+        node.IsLoading = true;
+        try
+        {
+            if (!node.ChildrenLoaded)
+            {
+                LoadChildren(node);
+                node.ChildrenLoaded = true;
+            }
+            node.IsExpanded = true;
+            RebuildVisible();
+        }
+        finally
+        {
+            node.IsLoading = false;
+        }
+    }
+
+    private void LoadChildren(FileTreeNode node)
+    {
+        try
+        {
+            var dirs = new List<string>();
+            var files = new List<string>();
+            foreach (var dir in Directory.EnumerateDirectories(node.FullPath))
+            {
+                var name = Path.GetFileName(dir);
+                if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
+                    continue;
+                dirs.Add(dir);
+            }
+            foreach (var file in Directory.EnumerateFiles(node.FullPath))
+            {
+                var name = Path.GetFileName(file);
+                if (IgnoreFiles.Contains(name)) continue;
+                var fi = new FileInfo(file);
+                if ((fi.Attributes & FileAttributes.Hidden) != 0) continue;
+                files.Add(file);
+            }
+
+            dirs.Sort(StringComparer.OrdinalIgnoreCase);
+            files.Sort(StringComparer.OrdinalIgnoreCase);
+
+            node.Children.Clear();
+            foreach (var dir in dirs)
+            {
+                var child = new FileTreeNode(Path.GetFileName(dir), dir, true, node.Depth + 1) { RelPath = RelOf(dir) };
+                child.Owner = this;
+                child.Parent = node;
+                node.Children.Add(child);
+            }
+            foreach (var file in files)
+            {
+                var child = new FileTreeNode(Path.GetFileName(file), file, false, node.Depth + 1) { RelPath = RelOf(file) };
+                child.Owner = this;
+                child.Parent = node;
+                node.Children.Add(child);
+            }
+        }
+        catch (Exception ex)
+        {
+            node.Children.Add(new FileTreeNode("(读取失败: " + ex.Message + ")", node.FullPath, false, node.Depth + 1));
+        }
+    }
+
+    private static bool IsRelevantDotDir(string name) =>
+        name is ".config" or ".docker" or ".github" or ".wslconfig" or ".grok-sessions";
+
+    private string RelOf(string path)
+    {
+        var rel = Path.GetRelativePath(_root, path).Replace('\\', '/');
+        return rel == "." ? "" : rel;
+    }
+
+    /// <summary>按「根 → 展开目录 → 文件」DFS 重建可见行；同时上溯给目录聚合 Git 状态。</summary>
+    private void RebuildVisible()
+    {
+        if (Rows.Count == 0)
+        {
+            Crumbs.Clear();
+            return;
+        }
+        var root = Rows[0];
+        var next = new List<FileTreeNode>();
+        Walk(root, next);
+        // 原地替换（保持绑定集合引用）。
+        Rows.Clear();
+        foreach (var row in next) Rows.Add(row);
+        UpdateCrumbs();
+    }
+
+    /// <summary>重算 Crumbs：SelectedNode 的 Parent 链；删除/折叠后裁到仍可见的前缀。</summary>
+    public void UpdateCrumbs()
+    {
+        if (Filtering) return; // 筛选结果是扁平列表，没有可展示的目录链
+        var chain = new List<FileTreeNode>();
+        var n = SelectedNode;
+        while (n is not null)
+        {
+            chain.Insert(0, n);
+            n = n.Parent;
+        }
+        if (Rows.Count > 0)
+        {
+            var root = Rows[0];
+            var visible = new HashSet<FileTreeNode>(Rows);
+            chain = chain.Where(c => c == root || visible.Contains(c)).ToList();
+            if (chain.Count == 0 || chain[0] != root) chain.Insert(0, root);
+        }
+        else
+        {
+            chain.Clear();
+        }
+        Crumbs.Clear();
+        for (var i = 0; i < chain.Count; i++)
+        {
+            Crumbs.Add(new FileTreeCrumb(chain[i].Name, chain[i].FullPath, chain[i].IsDir, i == chain.Count - 1)
+            {
+                OwnerRef = this,
+            });
+        }
+    }
+
+    [RelayCommand]
+    private void NavigateCrumb(FileTreeCrumb? crumb)
+    {
+        if (crumb is not null) NavigateTo(crumb.FullPath);
+    }
+
+    /// <summary>单击面包屑：定位该目录/文件行并展开其父链（VS Code explorer breadcrumb 行为）。</summary>
+    public void NavigateTo(string fullPath)
+    {
+        var node = Rows.FirstOrDefault(r => string.Equals(r.FullPath, fullPath, StringComparison.OrdinalIgnoreCase));
+        if (node is null)
+        {
+            Reveal(RelOf(fullPath), selectFile: false);
+            node = Rows.FirstOrDefault(r => string.Equals(r.FullPath, fullPath, StringComparison.OrdinalIgnoreCase));
+        }
+        if (node is null) return;
+        SelectedNode = node;
+        if (node.IsDir && !node.IsExpanded) Expand(node);
+    }
+
+    private void Walk(FileTreeNode node, List<FileTreeNode> output)
+    {
+        output.Add(node);
+        if (!node.IsDir || !node.IsExpanded) return;
+        foreach (var child in node.Children)
+        {
+            if (child.IsDir && child.IsExpanded)
+            {
+                Walk(child, output);
+            }
+            else
+            {
+                output.Add(child);
+            }
+        }
+    }
+
+    /// <summary>把 git status 结果刷到行上：文件行按相对路径匹配，目录行聚合子孙状态。</summary>
+    public void ApplyGitStatus(IReadOnlyDictionary<string, string> statusByPath)
+    {
+        foreach (var row in Rows)
+        {
+            if (row.RelPath is null) continue;
+            row.GitCode = statusByPath.TryGetValue(row.RelPath, out var code) ? code : "";
+        }
+        // 目录聚合：任一可见子行有状态则目录行也显示。
+        foreach (var dir in Rows.Where(r => r.IsDir && !r.IsRoot).ToList())
+        {
+            var prefix = dir.RelPath + "/";
+            if (Rows.Any(r => r != dir && (r.RelPath ?? "").StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                              && r.HasStatus))
+            {
+                dir.GitCode = "M";
+            }
+            else if (!dir.HasStatus)
+            {
+                dir.GitCode = "";
+            }
+        }
+    }
+
+    // ===== VS Code 化的树内创建/重命名/删除/复制（S1 批次） =====
+    public event Action<string>? RequestClipboardText;
+
+    /// <summary>占位/重命名进入内联编辑后触发，宿主据此 focus 编辑框并全选。</summary>
+    public event Action<FileTreeNode>? InlineEditRequested;
+
+    /// <summary>在 anchor（目录用其自身，文件用其父目录）下创建占位节点并进入内联编辑。</summary>
+    public void BeginNew(FileTreeNode? anchor, string mode)
+    {
+        if (anchor is null || Rows.Count == 0) return;
+        CancelAnyEdit();
+        var parent = anchor.IsDir ? anchor : (anchor.Parent ?? Rows[0]);
+        if (!parent.IsRoot) parent.IsExpanded = true;
+        if (!parent.ChildrenLoaded) LoadChildren(parent);
+        parent.ChildrenLoaded = true;
+        parent.IsExpanded = true;
+        var ph = new FileTreeNode("~", Path.Combine(parent.FullPath, "~"), mode == "create-dir", parent.Depth + 1)
+        {
+            Owner = this,
+            Parent = parent,
+            EditMode = mode,
+            EditName = "",
+            IsEditing = true,
+        };
+        var firstNonDir = parent.Children.FirstOrDefault(c => !c.IsDir);
+        int insertAt = mode == "create-dir" && firstNonDir is not null
+            ? parent.Children.IndexOf(firstNonDir)
+            : parent.Children.Count;
+        parent.Children.Insert(insertAt, ph);
+        RebuildVisible();
+        InlineEditRequested?.Invoke(ph);
+    }
+
+    public void BeginRename(FileTreeNode? node)
+    {
+        if (node is null || node.IsRoot || node.IsPlaceholder) return;
+        CancelAnyEdit();
+        node.EditMode = "rename";
+        node.EditName = node.Name;
+        node.IsEditing = true;
+        RebuildVisible();
+        InlineEditRequested?.Invoke(node);
+    }
+
+    public void CommitEdit(FileTreeNode? node)
+    {
+        if (node is null) return;
+        var name = node.EditName.Trim();
+        if (name.Length == 0) { CancelEdit(node); return; }
+        if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) { StatusLine = "名称不能包含路径分隔符"; return; }
+        var parent = node.Parent ?? Rows.FirstOrDefault(r => r.IsRoot);
+        if (parent is null) return;
+
+        try
+        {
+            if (node.IsPlaceholder)
+            {
+                var path = Path.Combine(parent.FullPath, name);
+                if (Directory.Exists(path) || File.Exists(path)) { StatusLine = "同名文件/文件夹已存在"; return; }
+                if (node.IsDir) Directory.CreateDirectory(path);
+                else { using var _ = File.Create(path); }
+                node.CommitName(path, name);
+                node.IsEditing = false;
+                if (node.IsDir)
+                {
+                    node.ChildrenLoaded = true;
+                    LoadChildren(node);
+                    node.IsExpanded = true;
+                }
+                else
+                {
+                    FileOpened?.Invoke(path);
+                }
+            }
+            else
+            {
+                var dir = Path.GetDirectoryName(node.FullPath) ?? _root;
+                var dst = Path.Combine(dir, name);
+                if (string.Equals(dst, node.FullPath, StringComparison.OrdinalIgnoreCase)) { node.IsEditing = false; return; }
+                if (Directory.Exists(dst) || File.Exists(dst)) { StatusLine = "同名文件/文件夹已存在"; return; }
+                if (node.IsDir) Directory.Move(node.FullPath, dst);
+                else File.Move(node.FullPath, dst);
+                node.CommitName(dst, name);
+                node.IsEditing = false;
+            }
+            node.EditName = "";
+        }
+        catch (Exception ex)
+        {
+            StatusLine = "操作失败: " + ex.Message;
+        }
+        Rescan(parent);
+    }
+
+    public void CancelEdit(FileTreeNode? node)
+    {
+        if (node is null) return;
+        node.IsEditing = false;
+        node.EditName = "";
+        if (node.IsPlaceholder)
+        {
+            node.Parent?.Children.Remove(node);
+            RebuildVisible();
+        }
+    }
+
+    private void CancelAnyEdit()
+    {
+        foreach (var row in Rows)
+        {
+            if (row.IsEditing) CancelEdit(row);
+        }
+    }
+
+    private void Rescan(FileTreeNode parent)
+    {
+        parent.ChildrenLoaded = false;
+        LoadChildren(parent);
+        parent.ChildrenLoaded = true;
+        RebuildVisible();
+        RefreshGitStatusAsync();
+    }
+
+    /// <summary>删除到回收站（shell32 SHFileOperation FOF_ALLOWUNDO），不做撕參式硬删。</summary>
+    public void DeleteRecycle(FileTreeNode? node)
+    {
+        if (node is null || node.IsRoot) return;
+        var parent = node.Parent ?? Rows.FirstOrDefault(r => r.IsRoot);
+        try
+        {
+            RecycleBin.DeleteToRecycleBin(node.FullPath, node.IsDir);
+            if (node.IsEditing) CancelEdit(node);
+        }
+        catch (Exception ex)
+        {
+            StatusLine = "删除失败: " + ex.Message;
+            return;
+        }
+        if (parent is not null) Rescan(parent);
+    }
+
+    public void CopyPathOf(FileTreeNode? node) { if (node is not null) RequestClipboardText?.Invoke(node.FullPath); }
+    public void CopyRelPathOf(FileTreeNode? node)
+    {
+        if (node is null) return;
+        var rel = RelOf(node.FullPath);
+        RequestClipboardText?.Invoke(rel.Length == 0 ? node.Name : rel.Replace('/', '\\'));
+    }
+    public void RevealInExplorerOf(FileTreeNode? node)
+    {
+        if (node is null || !Directory.Exists(node.FullPath) && !File.Exists(node.FullPath)) return;
+        Process.Start(new ProcessStartInfo("explorer.exe", "/select, \"" + node.FullPath + "\"") { UseShellExecute = true });
+    }
+
+    [RelayCommand]
+    private void CollapseAll()
+    {
+        CancelAnyEdit();
+        foreach (var row in Rows.Where(r => r.IsDir).ToList())
+        {
+            row.IsExpanded = false;
+        }
+        RebuildVisible();
+    }
+
+    /// <summary>浅层展开到指定相对路径的父目录（@ 提及/文件打开后定位用）。</summary>    /// <summary>浅层展开到指定相对路径的父目录（@ 提及/文件打开后定位用）。</summary>
+    public void Reveal(string relativePath, bool selectFile = false)
+    {
+        if (Rows.Count == 0) LoadRoots();
+        var parts = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = Rows.FirstOrDefault(r => r.IsRoot);
+        if (current is null) return;
+        foreach (var part in parts.Take(parts.Length - (selectFile ? 1 : 0)))
+        {
+            var child = current.Children.FirstOrDefault(c => c.IsDir && string.Equals(c.Name, part, StringComparison.OrdinalIgnoreCase));
+            if (child is null) break;
+            if (!child.ChildrenLoaded) LoadChildren(child);
+            child.ChildrenLoaded = true;
+            child.IsExpanded = true;
+            current = child;
+        }
+        RebuildVisible();
+    }
+}
+
+/// <summary>树顶面包屑的一节（根 → 选中节点链）；点击定位并展开该目录（VS Code explorer breadcrumb）。</summary>
+public sealed partial class FileTreeCrumb : ObservableObject
+{
+    public string Name { get; }
+    public string FullPath { get; }
+    public bool IsDir { get; }
+    public bool IsLast { get; }
+    public FileTreeViewModel? OwnerRef { get; init; }
+
+    public FileTreeCrumb(string name, string fullPath, bool isDir, bool isLast)
+    {
+        Name = name;
+        FullPath = fullPath;
+        IsDir = isDir;
+        IsLast = isLast;
+    }
+
+    [RelayCommand]
+    private void Navigate() => OwnerRef?.NavigateTo(FullPath);
+}
+
+/// <summary>解析 `git status --porcelain -z`，相对路径（/ 分隔）→ 双字符状态码。</summary>
+public static class GitStatusService
+{
+    public static IReadOnlyDictionary<string, string> Read(string root, int timeoutMs = 4000)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!Directory.Exists(Path.Combine(root, ".git"))) return map;
+            var psi = new ProcessStartInfo
+            {
+                FileName = "git",
+                Arguments = "status --porcelain -z --no-renames",
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return map;
+            using var reader = proc.StandardOutput;
+            var task = reader.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs)) { proc.Kill(entireProcessTree: true); return map; }
+            proc.WaitForExit(); // 让 ReadToEnd 闭合
+            var output = task.Result;
+            var fields = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            // --porcelain -z：一条记录 = X/Y 两字符 + 空格 + path（可能再用 \0 分隔后续字段）
+            foreach (var rec in fields)
+            {
+                var line = rec;
+                var idx = line.IndexOf(' ');
+                if (idx != 1) continue; // 首字符 XY，第2位空格
+                var code = line[..1];
+                var path = line[(idx + 1)..];
+                map[path.Trim()] = code switch
+                {
+                    " " => map.TryGetValue(path.Trim(), out var old) ? old : "U",
+                    _ => (code + (line.Length > 1 && line[1] != ' ' ? line[1].ToString() : "")),
+                };
+            }
+        }
+        catch (Exception)
+        {
+            // git 不可用/目录非仓库 → 空状态
+        }
+        return map;
+    }
+}

@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.Acp\Coax.Acp.csproj" />
+    <!-- t1 场景：ConPTY TerminalHost + VtScreen 网格验收（绕过 UI 层，直接用 Services） -->
+    <ProjectReference Include="..\Coax.Desktop\Coax.Desktop.csproj" />
   </ItemGroup>
 
 </Project>

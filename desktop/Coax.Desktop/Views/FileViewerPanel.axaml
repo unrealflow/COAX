@@ -1,0 +1,161 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             x:Class="Coax.Desktop.Views.FileViewerPanel"
+             x:DataType="vm:FileViewerViewModel">
+
+  <DockPanel>
+    <!-- 编辑器页签组：多文件、活动态、磁盘更新点、单页签关闭、全部关闭。 -->
+    <ScrollViewer DockPanel.Dock="Top" HorizontalScrollBarVisibility="Auto"
+                  VerticalScrollBarVisibility="Disabled" IsVisible="{Binding HasTabs}"
+                  Margin="0,0,0,4">
+      <StackPanel Orientation="Horizontal" Spacing="2">
+        <ItemsControl ItemsSource="{Binding Tabs}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Horizontal" Spacing="2" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:EditorTab">
+              <Border Classes="editorTab" Classes.active="{Binding IsActive}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <Button Classes="editorTabLabel" Content="{Binding Name}"
+                          ToolTip.Tip="{Binding Tooltip}"
+                          Command="{Binding $parent[UserControl].((vm:FileViewerViewModel)DataContext).SelectTabCommand}"
+                          CommandParameter="{Binding}" />
+                  <Ellipse Width="5" Height="5" Fill="{DynamicResource CoaxAccent}"
+                           IsVisible="{Binding IsDirty}" VerticalAlignment="Center" />
+                  <Button Classes="miniBtn" Content="×" Padding="4,0"
+                          Command="{Binding $parent[UserControl].((vm:FileViewerViewModel)DataContext).CloseTabCommand}"
+                          CommandParameter="{Binding}" />
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Button Classes="miniBtn" Content="全部关闭" Margin="4,0,0,0"
+                Command="{Binding CloseAllTabsCommand}" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- 面包屑 + 关闭 -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+      <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                    VerticalScrollBarVisibility="Disabled">
+        <ItemsControl ItemsSource="{Binding Breadcrumbs}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Horizontal" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:CrumbItem">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Classes="crumb" Classes.file="{Binding IsFile}" Text="{Binding Label}" />
+                <TextBlock Classes="crumbSep" Text="/" />
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+        <Button Classes="iconBtn" ToolTip.Tip="在文件中查找 (Ctrl+F)"
+                Command="{Binding ToggleFindCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="关闭预览"
+                Command="{Binding CloseCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconX}" />
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- 文件内查找：命中行高亮 + 计数 + 上/下一个（回车 = 下一个，Shift+回车 = 上一个）。 -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6"
+          Margin="0,0,0,6" IsVisible="{Binding FindOpen}">
+      <TextBox Grid.Column="0" x:Name="FindBox" Classes="field" Text="{Binding FindText}"
+               PlaceholderText="在文件中查找（区分大小写关闭）" KeyDown="OnFindKeyDown" />
+      <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding MatchText}"
+                 VerticalAlignment="Center" MinWidth="48" />
+      <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="上一个 (Shift+Enter)"
+              Click="OnFindPrevClick">
+        <ctl:CoaxIcon Data="{StaticResource IconChevronUp}" />
+      </Button>
+      <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="下一个 (Enter)"
+              Click="OnFindNextClick">
+        <ctl:CoaxIcon Data="{StaticResource IconChevronDown}" />
+      </Button>
+      <Button Grid.Column="4" Classes="iconBtn" ToolTip.Tip="关闭查找"
+              Command="{Binding ToggleFindCommand}">
+        <ctl:CoaxIcon Data="{StaticResource IconX}" />
+      </Button>
+    </Grid>
+
+    <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding ErrorText}"
+               IsVisible="{Binding HasError}" Margin="0,0,0,4" TextWrapping="Wrap" />
+
+    <!-- 内容区：三种预览互斥（ShowText / ShowMarkdown / ShowImage），
+         空态与它们同格叠放，才能像工作台空态那样在整格里垂直居中。 -->
+    <Panel>
+      <!-- 文本 / 代码：行号 + 高亮行 -->
+      <ScrollViewer IsVisible="{Binding ShowText}" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Auto">
+        <ItemsControl x:Name="LineList" ItemsSource="{Binding Lines}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ViewerLine">
+              <Border Classes="viewerLine" Classes.match="{Binding IsMatch}">
+              <Grid ColumnDefinitions="Auto,*">
+                <TextBlock Grid.Column="0" Classes="codeLineNo" Text="{Binding LineNo}" />
+                <ItemsControl Grid.Column="1" ItemsSource="{Binding Tokens}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:CodeToken">
+                      <TextBlock Text="{Binding Text}" FontFamily="Cascadia Mono,Consolas,monospace"
+                                 FontSize="{DynamicResource CoaxFsMono}"
+                                 Classes.keyword="{Binding IsKeyword}"
+                                 Classes.string="{Binding IsString}"
+                                 Classes.comment="{Binding IsComment}"
+                                 Classes.number="{Binding IsNumber}"
+                                 Classes.symbol="{Binding IsSymbol}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+
+      <!-- Markdown 预览（复用 md 渲染） -->
+      <ScrollViewer x:Name="MarkdownScroll" IsVisible="{Binding ShowMarkdown}" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled">
+        <ctl:MarkdownBlock Text="{Binding MarkdownText}" BasePath="{Binding MarkdownBasePath}" />
+      </ScrollViewer>
+
+      <!-- 图片预览 -->
+      <ScrollViewer IsVisible="{Binding ShowImage}" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Auto">
+        <Image Source="{Binding PreviewBitmap}" Stretch="Uniform" />
+      </ScrollViewer>
+
+      <!-- 空态：与工作台空态共用 `emptyMark*` 艺术图族（品牌标 + 虚线环 + 呼吸辉光）。 -->
+      <StackPanel Classes="viewerEmpty" IsVisible="{Binding ShowEmpty}">
+        <Panel Classes="emptyMark">
+          <Ellipse Classes="emptyMarkGlow" />
+          <Ellipse Classes="emptyMarkRing" />
+          <ctl:CoaxIcon Classes="emptyMarkGlyph" Data="{StaticResource IconAcpMark}" />
+        </Panel>
+        <TextBlock Classes="viewerEmptyTitle" Text="文件查看器" />
+        <TextBlock Classes="viewerEmptyHint"
+                   Text="在资源管理器里双击文件，这里预览代码 / Markdown / 图片。" />
+      </StackPanel>
+    </Panel>
+  </DockPanel>
+</UserControl>

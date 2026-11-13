@@ -135,21 +135,43 @@ public sealed partial class ToolRow : TranscriptRow
     [ObservableProperty]
     private bool _isExpanded;
 
+    /// <summary>
+    /// 工具调用的目标路径（nx <c>Lue</c>：<c>locations[0]</c> 优先，其次 rawInput 的
+    /// path/file_path/target_file…）。拿到路径且未失败的行在 nx 里是
+    /// <c>tool-row--action</c>：整行是按钮，不展开、不画箭头。
+    /// </summary>
+    [ObservableProperty]
+    private string _path = "";
+
     public ObservableCollection<ToolSection> Sections { get; } = [];
+
+    /// <summary>工具调用首次出现的时刻（trajectory 时间线）。</summary>
+    public DateTime StartedAt { get; } = DateTime.Now;
 
     public override string ToString() => Title;
 
     // ── 状态栏（ChatACP 的 .spine-status 固定右列）──
 
+    // nx ToolStatus（Transcript.tsx 的 `Yw`）按状态原文分派：
+    //   completed|done|success|ok → 绿圆勾；error|failed → 红圆叉；
+    //   pending|running|in_progress → 旋转 loader；cancelled|canceled|aborted → 弱化圆减号；
+    //   其余非空状态直接把原文当文本显示；空状态整栏不画。
     public bool IsRunning => Status is "in_progress" or "pending" or "";
 
-    public bool IsCompleted => Status is "completed";
+    public bool IsCompleted => Status is "completed" or "done" or "success" or "ok";
 
-    public bool IsFailed => Status is "failed" or "error" or "cancelled";
+    public bool IsFailed => Status is "failed" or "error";
 
-    public string StatusGlyph => IsRunning ? "●" : IsFailed ? "✗" : "✓";
+    public bool IsCancelled => Status is "cancelled" or "canceled" or "aborted";
 
-    public string StatusText => IsRunning ? "运行中" : IsFailed ? "失败" : "完成";
+    public bool IsUnknownStatus =>
+        !string.IsNullOrEmpty(Status) && !IsRunning && !IsCompleted && !IsFailed && !IsCancelled;
+
+    public string StatusText => IsRunning ? "运行中"
+        : IsFailed ? "失败"
+        : IsCancelled ? "已取消"
+        : IsCompleted ? "完成"
+        : Status;
 
     public bool HasSections => Sections.Count > 0;
 
@@ -159,33 +181,35 @@ public sealed partial class ToolRow : TranscriptRow
     public bool BeadWrite => KindTag is "edit" or "write";
     public bool BeadExecute => KindTag is "execute" or "delete" or "run";
 
-    // 字形取自 Segoe MDL2 Assets（Windows 自带图标字体），避免几何符号缺字。
-    public string Glyph => KindTag switch
-    {
-        "read" or "list" => "\uE7C3",   // Page
-        "search" or "fetch" => "\uE721", // Search
-        "edit" or "write" => "\uE70F",   // Edit
-        "execute" or "run" => "\uE756",  // CommandPrompt
-        "delete" => "\uE74D",            // Delete
-        "think" => "\uE82F",             // Lightbulb
-        _ => "\uE9AE",                   // Unknown
-    };
-
     partial void OnKindTagChanged(string value)
     {
         OnPropertyChanged(nameof(BeadRead));
         OnPropertyChanged(nameof(BeadSearch));
         OnPropertyChanged(nameof(BeadWrite));
         OnPropertyChanged(nameof(BeadExecute));
-        OnPropertyChanged(nameof(Glyph));
         OnPropertyChanged(nameof(Kind));
     }
 
     public string SummaryLine => $"{KindTag} · {Title}";
 
+    /// <summary>路径行（见 <see cref="Path"/>）：nx 的条件是 <c>path && status!=="failed"</c>。</summary>
+    public bool IsPathAction => Path.Length > 0 && !IsFailed;
+
+    /// <summary>nx 只在可展开的工具行上画 chevron；路径行整行是按钮，没有箭头。</summary>
+    public bool ShowsChevron => !IsPathAction;
+
+    /// <summary>路径行被点击（nx 的 <c>Re.openFile</c> / <c>Re.openDiff</c>），由宿主决定开哪个面。</summary>
+    public event Action<ToolRow>? Activated;
+
     [RelayCommand]
     private void Toggle()
     {
+        // nx：带路径且未失败 → tool-row--action，点击直接开文件 / Diff，没有展开态。
+        if (IsPathAction)
+        {
+            Activated?.Invoke(this);
+            return;
+        }
         if (HasSections) IsExpanded = !IsExpanded;
     }
 
@@ -194,8 +218,19 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(IsRunning));
         OnPropertyChanged(nameof(IsCompleted));
         OnPropertyChanged(nameof(IsFailed));
-        OnPropertyChanged(nameof(StatusGlyph));
+        OnPropertyChanged(nameof(IsCancelled));
+        OnPropertyChanged(nameof(IsUnknownStatus));
         OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(IsPathAction));
+        OnPropertyChanged(nameof(ShowsChevron));
+    }
+
+    partial void OnPathChanged(string value)
+    {
+        // 路径行没有展开态（nx 直接 return 掉 detail 分支），路径后到时收回已展开的面板。
+        if (IsPathAction) IsExpanded = false;
+        OnPropertyChanged(nameof(IsPathAction));
+        OnPropertyChanged(nameof(ShowsChevron));
     }
 }
 
@@ -244,10 +279,8 @@ public sealed partial class ToolBatchRow : TranscriptRow
         }
     }
 
-    /// <summary>折叠态的箭头（nx 的 `.tool-chevron` 会随展开旋转 90°）。</summary>
-    public string Chevron => IsOpen ? "\u25BE" : "\u25B8";
-
-    public string Glyph => Items.Count > 0 ? Items[0].Glyph : "\uE9AE";
+    /// <summary>批内首条的 kind：批行珠子与折叠箭头都按它取图标。</summary>
+    public string KindTag => Items.Count > 0 ? Items[0].KindTag : "other";
 
     public bool BeadRead => Items.Count > 0 && Items[0].BeadRead;
 
@@ -263,8 +296,6 @@ public sealed partial class ToolBatchRow : TranscriptRow
     public bool IsRunning => !IsFailed && Items.Any(i => i.IsRunning);
 
     public bool IsCompleted => !IsFailed && !IsRunning && Items.Count > 0 && Items.All(i => i.IsCompleted);
-
-    public string StatusGlyph => IsFailed ? "\u2717" : IsRunning ? "\u25CF" : IsCompleted ? "\u2713" : "";
 
     public string StatusText => IsFailed ? "失败" : IsRunning ? "运行中" : IsCompleted ? "完成" : "";
 
@@ -289,8 +320,6 @@ public sealed partial class ToolBatchRow : TranscriptRow
         return true;
     }
 
-    partial void OnIsOpenChanged(bool value) => OnPropertyChanged(nameof(Chevron));
-
     [RelayCommand]
     private void Toggle() => IsOpen = !IsOpen;
 
@@ -304,7 +333,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private void Refresh()
     {
         OnPropertyChanged(nameof(Label));
-        OnPropertyChanged(nameof(Glyph));
+        OnPropertyChanged(nameof(KindTag));
         OnPropertyChanged(nameof(BeadRead));
         OnPropertyChanged(nameof(BeadSearch));
         OnPropertyChanged(nameof(BeadWrite));
@@ -312,7 +341,6 @@ public sealed partial class ToolBatchRow : TranscriptRow
         OnPropertyChanged(nameof(IsFailed));
         OnPropertyChanged(nameof(IsRunning));
         OnPropertyChanged(nameof(IsCompleted));
-        OnPropertyChanged(nameof(StatusGlyph));
         OnPropertyChanged(nameof(StatusText));
     }
 }
@@ -691,10 +719,6 @@ public sealed partial class PlanEntryViewModel : ObservableObject
 
     public bool IsActive => string.Equals(Status, "in_progress", StringComparison.OrdinalIgnoreCase);
 
-    public string Mark => IsDone ? "✔" : IsActive ? "▸" : "○";
-
-    /// <summary>done 态方框里的对勾（nx `.plan-item[data-state=done] .plan-box:after`）。</summary>
-    public string Check => IsDone ? "✓" : "";
 }
 
 public sealed partial class PlanRow : TranscriptRow
@@ -716,4 +740,61 @@ public sealed partial class PlanRow : TranscriptRow
 
     /// <summary>清单标题右侧的计数胶囊（nx `.plan-count`）。</summary>
     public string CountText => $"{DoneCount}/{TotalCount}";
+
+    // ── C2 计划审批（cindy PlanReviewBubble 语义：Approve/Feedback/Cancel + 过期痕迹） ──
+    // ACP 协议没有 agent 发起的 plan-review 请求，审批条由用户在最新一处 plan 行上触发：
+    // 批准 → 回发确认指令；反馈 → 预填输入框；取消 → 仅收起（agent 留在计划模式）。
+    public const string ReviewPending = "pending";
+
+    /// <summary>审批状态：pending / approved / feedback / cancelled / expired。worker 转写里的 plan 行无 Owner，不出审批条。</summary>
+    [ObservableProperty] private string _reviewState = ReviewPending;
+
+    /// <summary>挂了 Owner 的才是主会话 plan 行（worker 转写共用此模板但不挂）。</summary>
+    public MainWindowViewModel? Owner { get; set; }
+
+    public bool ReviewVisible => Owner is not null && ReviewState == ReviewPending;
+
+    public bool ReviewSettled => Owner is not null && ReviewState != ReviewPending;
+
+    public string ReviewStateText => ReviewState switch
+    {
+        "approved" => "已批准 · 按此计划执行",
+        "feedback" => "已反馈 · 在下方输入框继续补充",
+        "expired" => "已过期 · 新计划已就绪",
+        "cancelled" => "已取消审批",
+        _ => "",
+    };
+
+    partial void OnReviewStateChanged(string value)
+    {
+        OnPropertyChanged(nameof(ReviewVisible));
+        OnPropertyChanged(nameof(ReviewSettled));
+        OnPropertyChanged(nameof(ReviewStateText));
+    }
+
+    [RelayCommand] private void ApprovePlan() => Owner?.ApprovePlan(this);
+
+    [RelayCommand] private void StartFeedback() => Owner?.FeedbackPlan(this);
+
+    [RelayCommand] private void CancelPlanReview() => Owner?.CancelPlanReview(this);
+}
+
+/// <summary>ACP initialize 返回的一条 <c>authMethods</c>（A19 登录入口）。</summary>
+public sealed class AuthMethodRow(string id, string? name, string? description)
+{
+    public string Id { get; } = id;
+
+    public string Label { get; } = string.IsNullOrWhiteSpace(name) ? id : $"{name}（{id}）";
+
+    public string Description { get; } = description ?? "";
+
+    public string Detail => Description.Length > 0 ? Description : "ACP authenticate";
+}
+
+/// <summary>快捷键一览的一行（R2 / C16）。</summary>
+public sealed class ShortcutRow(string keys, string action)
+{
+    public string Keys { get; } = keys;
+
+    public string Action { get; } = action;
 }

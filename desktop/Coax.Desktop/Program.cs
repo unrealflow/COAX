@@ -16,8 +16,14 @@ internal static class Program
     /// <summary>agent 可执行文件：<c>--agent-path &lt;exe&gt;</c>（替换 grok）。</summary>
     public static string? AgentPath { get; private set; }
 
+    /// <summary>agent 预设：<c>--agent &lt;id&gt;</c>（对应 <c>~/.chatacp/agents.json</c> 的 agents 键）。</summary>
+    public static string? AgentId { get; private set; }
+
     /// <summary><c>--mock</c>：改用 Coax.MockAgent（零额度，供 UI 开发与回归）。</summary>
     public static bool UseMockAgent { get; private set; }
+
+    /// <summary><c>--attach &lt;path&gt;</c>：取证钩子，按「附件按钮选中了该文件」走同一条插入路径。</summary>
+    public static string? AttachPath { get; private set; }
 
     /// <summary><c>--auto-elicit &lt;秒&gt;</c>：取证时让提问表单可见若干秒后自动提交，避免回合挂起。</summary>
     public static int AutoElicitSeconds { get; private set; }
@@ -53,8 +59,14 @@ internal static class Program
                 case "--agent-path" when i + 1 < args.Length:
                     AgentPath = args[++i];
                     break;
+                case "--agent" when i + 1 < args.Length:
+                    AgentId = args[++i];
+                    break;
                 case "--mock":
                     UseMockAgent = true;
+                    break;
+                case "--attach" when i + 1 < args.Length:
+                    AttachPath = args[++i];
                     break;
                 case "--auto-elicit" when i + 1 < args.Length:
                     AutoElicitSeconds = int.TryParse(args[++i], out var seconds) ? seconds : 0;
@@ -119,7 +131,12 @@ internal static class Program
             dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
         }
 
-        return candidates.FirstOrDefault(File.Exists);
+        // 同一仓库里 Debug / Release 都可能是旧产物：取最新写入的那份，
+        // 避免陈旧的 Debug 副本盖过刚编出的 Release mock。
+        return candidates
+            .Where(File.Exists)
+            .OrderByDescending(path => File.GetLastWriteTimeUtc(path))
+            .FirstOrDefault();
     }
 
     public static AppBuilder BuildAvaloniaApp() =>

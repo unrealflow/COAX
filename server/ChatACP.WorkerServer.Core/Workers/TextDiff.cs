@@ -9,11 +9,17 @@ public static class TextDiff
 {
     public sealed record Line(string Type, string Text);
 
+    /// <summary>一个 hunk 在旧/新文本中的行范围（1 基，供 hunk 级回滚用）。</summary>
+    public sealed record HunkSpan(int Start, int End, int OldStart, int OldCount, int NewStart, int NewCount);
+
     public sealed class Result
     {
         public int Added { get; set; }
         public int Removed { get; set; }
         public List<List<Line>> Hunks { get; } = [];
+
+        /// <summary>与 <see cref="Hunks"/> 一一对应的位置信息（OldStart/NewStart 为 1 基行号）。</summary>
+        public List<HunkSpan> HunkSpans { get; } = [];
     }
 
     private const int Ctx = 3;          // hunk 上下文行数
@@ -40,7 +46,33 @@ public static class TextDiff
 
         res.Added = ops.Count(l => l.Type == "add");
         res.Removed = ops.Count(l => l.Type == "del");
-        res.Hunks.AddRange(GroupHunks(ops));
+        var spans = GroupHunkRanges(ops);
+        foreach (var (start, end) in spans)
+        {
+            var hunk = new List<Line>(end - start + 1);
+            for (var idx = start; idx <= end; idx++) hunk.Add(ops[idx]);
+            res.Hunks.Add(hunk);
+        }
+        // 旧/新行号：按 ops 顺序累加（del 占旧行、add 占新行、ctx 两边都占）。
+        var oldLine = 1;
+        var newLine = 1;
+        var cursor = 0;
+        foreach (var (start, end) in spans)
+        {
+            for (; cursor < start; cursor++)
+            {
+                if (ops[cursor].Type != "add") oldLine++;
+                if (ops[cursor].Type != "del") newLine++;
+            }
+            var oldCount = 0;
+            var newCount = 0;
+            for (var idx = start; idx <= end; idx++)
+            {
+                if (ops[idx].Type != "add") oldCount++;
+                if (ops[idx].Type != "del") newCount++;
+            }
+            res.HunkSpans.Add(new HunkSpan(start, end, oldLine, oldCount, newLine, newCount));
+        }
         return res;
     }
 
@@ -123,7 +155,7 @@ public static class TextDiff
     }
 
     /// <summary>操作序列 → hunks（unified 风格：变更块 + 前后 ctx 行，间隔 &lt; 2×Ctx 合并）。</summary>
-    private static List<List<Line>> GroupHunks(List<Line> ops)
+    private static List<(int Start, int End)> GroupHunkRanges(List<Line> ops)
     {
         var n = ops.Count;
         // 1) 提取变更块：非 ctx 行的连续区段（含各自前后 Ctx 行上下文）。
@@ -150,14 +182,6 @@ public static class TextDiff
             else
                 merged.Add(blocks[k]);
         }
-        // 3) 切片成行。
-        var hunks = new List<List<Line>>();
-        foreach (var (start, end) in merged)
-        {
-            var hunk = new List<Line>(end - start + 1);
-            for (var idx = start; idx <= end; idx++) hunk.Add(ops[idx]);
-            hunks.Add(hunk);
-        }
-        return hunks;
+        return merged;
     }
 }

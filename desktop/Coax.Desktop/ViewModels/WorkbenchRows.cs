@@ -1,22 +1,41 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using ChatACP.WorkerServer.Core;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
 
+/// <summary>
+/// nx 头部 `notify-select` 的一项：Primary（注入侧栏）/ Next（链式传递）/ 关闭。
+/// merged duty 下 Next 置灰（<see cref="Enabled"/> 绑到 ComboBoxItem 的 IsEnabled）。
+/// </summary>
+public sealed record WorkerNotifyOption(string Value, string Label, bool Enabled)
+{
+    /// <summary>没有 ItemTemplate 时 Avalonia 取 ToString。</summary>
+    public override string ToString() => Label;
+}
+
 /// <summary>Workers 面板的一行（对齐 ChatACP worker 列表：职责 + 状态 + 写权限 + pid）。</summary>
 public sealed partial class WorkerRow : ObservableObject
 {
-    public WorkerRow(string id, string label, string duty, string status, string canWrite, string pid, string model,
-        bool busy, bool pendingPermission)
+    public WorkerRow(WorkerListItem item)
     {
-        Id = id;
-        Label = label;
-        Duty = duty;
-        Status = status;
-        CanWriteText = canWrite;
-        PidText = pid;
-        ModelText = model;
-        Busy = busy;
-        PendingPermission = pendingPermission;
+        Id = item.WorkerId;
+        Label = item.Label;
+        Duty = item.Duty;
+        AgentName = item.AgentName;
+        Status = item.Status;
+        CanWrite = item.CanWrite;
+        PidText = item.Pid?.ToString() ?? "-";
+        ModelText = string.IsNullOrWhiteSpace(item.ModelId) ? "默认" : item.ModelId;
+        Cwd = item.Cwd ?? "";
+        LastActiveAt = item.LastActiveAt ?? 0;
+        SessionCount = item.SessionCount;
+        NotifyMode = item.NotifyMode ?? "";
+        NotifyEnabled = item.NotifyEnabled == true;
+        NotifyPending = item.NotifyPending == true;
+        Busy = item.Busy;
+        PendingPermission = item.PendingPermission;
     }
 
     public string Id { get; }
@@ -25,13 +44,30 @@ public sealed partial class WorkerRow : ObservableObject
 
     public string Duty { get; }
 
+    /// <summary>agent 客户端名（nx `.nav-item-sub > .row-agent` 槽）。</summary>
+    public string AgentName { get; }
+
     public string Status { get; }
 
-    public string CanWriteText { get; }
+    public bool CanWrite { get; }
 
     public string PidText { get; }
 
     public string ModelText { get; }
+
+    /// <summary>worker 进程的工作目录（nx `em` 工具提示的 `cwd …` 段）。</summary>
+    public string Cwd { get; }
+
+    public string NotifyMode { get; }
+
+    public bool NotifyEnabled { get; }
+
+    public bool NotifyPending { get; }
+
+    /// <summary>最后一次活动的 unix 毫秒（nx `.rel-time` 的来源）。</summary>
+    public long LastActiveAt { get; }
+
+    public int SessionCount { get; }
 
     public bool Busy { get; }
 
@@ -43,7 +79,40 @@ public sealed partial class WorkerRow : ObservableObject
 
     public string MetaText => $"{Duty} · {Status}{(Busy ? " · 忙" : "")}";
 
-    public string DetailText => $"写权限：{CanWriteText} · pid={PidText} · 模型={ModelText}";
+    /// <summary>
+    /// merged duty（designer+reviewer）固定 Primary 通知，nx 的 notify-select 里 Next 置灰。
+    /// </summary>
+    public bool IsMergedDuty => string.Equals(Duty, WorkerDutyId.DesignerReviewer, StringComparison.Ordinal);
+
+    /// <summary>nx：`option next disabled={q}`，`q = duty === "designer+reviewer"`。</summary>
+    public bool CanNotifyNext => !IsMergedDuty;
+
+    /// <summary>行工具提示（nx `em(worker)`：id · 状态 · model · N 会话 · 写权限）。</summary>
+    public string DetailText => string.Join(" · ", new[]
+    {
+        Id,
+        Status,
+        $"model {ModelText}",
+        $"{SessionCount} 会话",
+        Cwd.Length > 0 ? $"cwd {Cwd}" : "",
+    }.Where(part => part.Length > 0));
+
+    /// <summary>这行 worker 能不能写文件（composer 的 `.rw-badge` 用「可写 / 只读」）。</summary>
+    public string WriteText => CanWrite ? "可写" : "只读";
+
+    /// <summary>nx `Li(status,busy,perm)` 之外的通知归类：`next` / `primary` / `none`。</summary>
+    private string NotifyKind => NotifyMode.Length > 0 ? NotifyMode : NotifyEnabled ? "primary" : "none";
+
+    /// <summary>nx：`g!=="none"` 或 `notifyPending` 时副行多一枚 `.ins-badge`（`P` / `N`）。</summary>
+    public bool HasNotifyBadge => NotifyKind != "none" || NotifyPending;
+
+    public string NotifyBadgeText => NotifyKind == "next" ? "N" : "P";
+
+    /// <summary>nx 的 badge title：`Next 链式通知` / `Primary 通知` + 可选的 ` · 已注册完成回调`。</summary>
+    public string NotifyTooltip => NotifyPending && !NotifyEnabled
+        ? "已注册完成回调"
+        : (NotifyKind == "next" ? "Next 链式通知" : "Primary 通知")
+          + (NotifyPending ? " · 已注册完成回调" : "");
 
     /// <summary>duty 色键（nx：designer=charts-blue、developer=ok、reviewer/subagent=purple、designer+reviewer=warn）。</summary>
     public string DutyKey => Duty switch
@@ -67,24 +136,62 @@ public sealed partial class WorkerRow : ObservableObject
 
     public bool IsAuto => DutyKey == "auto";
 
+    /// <summary>`.duty-badge` 的文本（nx `Zh(duty)`：design / develop / review / d+r）。</summary>
     public string DutyBadgeText => DutyKey switch
     {
-        "auto" => "designer+reviewer",
-        _ => DutyKey,
+        "designer" => "design",
+        "developer" => "develop",
+        "reviewer" => "review",
+        "auto" => "d+r",
+        _ => Duty,
     };
 
-    /// <summary>`.row-avatar` 里的单字母缩写。</summary>
-    public string AvatarText
+    /// <summary>`.row-avatar` 的缩写（nx `Ec(label, agentName)`：按分隔符切词取首字母，最多两枚）。
+    /// nx 的切词只认 ASCII 字母数字（`grok:designer+reviewer` → `GD`），中文标签会退化成空串；
+    /// 这里补一条中日韩分支：有拉丁词时按 nx 取（两个拉丁词取首字母、单个拉丁词取前两位），
+    /// 全是中文时取前两个汉字。</summary>
+    public string AvatarText => Initials(Label, AgentName);
+
+    public static string Initials(string label, string agentName)
     {
-        get
+        var source = label.Length > 0 ? label : agentName;
+        var latin = new List<string>();
+        var cjk = new List<char>();
+        foreach (Match token in Regex.Matches(source, @"[A-Za-z0-9]+|[\u3400-\u9fff]+"))
         {
-            var source = Label.Length > 0 ? Label : Duty;
-            foreach (var ch in source)
+            if (char.IsAsciiLetterOrDigit(token.Value[0]))
             {
-                if (char.IsLetterOrDigit(ch)) return char.ToUpperInvariant(ch).ToString();
+                latin.Add(token.Value);
             }
-            return "?";
+            else
+            {
+                foreach (var ch in token.Value) cjk.Add(ch);
+            }
         }
+        if (latin.Count >= 2)
+        {
+            return $"{char.ToUpperInvariant(latin[0][0])}{char.ToUpperInvariant(latin[1][0])}";
+        }
+        if (latin.Count == 1)
+        {
+            return (latin[0].Length >= 2 ? latin[0][..2] : latin[0]).ToUpperInvariant();
+        }
+        return cjk.Count > 0 ? string.Concat(cjk.Take(2)) : "?";
+    }
+
+    /// <summary>`.rel-time`（nx `Jb(lastActiveAt)`）：刚刚 / N 分钟前 / N 小时前 / N 天前 / YYYY-MM-DD。</summary>
+    public string RelTime => FormatRelTime(LastActiveAt);
+
+    public static string FormatRelTime(long epochMs)
+    {
+        if (epochMs <= 0) return "";
+        var delta = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - epochMs;
+        if (delta < 60_000) return "刚刚";
+        if (delta < 3_600_000) return $"{delta / 60_000} 分钟前";
+        if (delta < 86_400_000) return $"{delta / 3_600_000} 小时前";
+        if (delta < 7 * 86_400_000L) return $"{delta / 86_400_000} 天前";
+        return DateTimeOffset.FromUnixTimeMilliseconds(epochMs).ToLocalTime()
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 
     /// <summary>`.row-dot` 色键：等待授权 &gt; 错误 &gt; 运行 &gt; 启动 &gt; 就绪。</summary>
@@ -106,15 +213,35 @@ public sealed partial class WorkerRow : ObservableObject
     public bool DotDone => DotKey == "done";
 }
 
-/// <summary>duty 选择药丸（`.duty-pill`：height 28、radius 999、选中 = accent 实心）。</summary>
-public sealed partial class DutyPillRow(string id) : ObservableObject
+/// <summary>duty 选择药丸（nx `.duty-pill`：height 28、radius 999、选中 = accent 实心）。
+/// 它只出现在「新建 Worker」弹层里（nx `Gs`），文案取 nx `nk` 的短表：设计 / 开发 / 审查 / 设+审。</summary>
+public sealed partial class DutyPillRow(WorkerDutyInfo duty) : ObservableObject
 {
-    public string Id { get; } = id;
+    public string Id { get; } = duty.Id;
 
-    public string Label { get; } = id;
+    public string Label { get; } = ShortLabel(duty);
+
+    /// <summary>弹层里药丸下方那行 `.field-hint` 的前半（`只读` / `可写`）。</summary>
+    public string Summary { get; } = duty.Summary;
+
+    public bool CanWrite { get; } = duty.CanWrite;
+
+    public bool IsDefault { get; } = duty.IsDefault;
 
     [ObservableProperty]
     private bool _isSelected;
+
+    /// <summary>nx：`${summary}${id==="developer" ? " · 全局最多 1 个" : " · 同职责默认复用"}`。</summary>
+    public string Hint => Summary + (Id == "developer" ? " · 全局最多 1 个" : " · 同职责默认复用");
+
+    private static string ShortLabel(WorkerDutyInfo d) => d.Id switch
+    {
+        "designer" => "设计",
+        "developer" => "开发",
+        "reviewer" => "审查",
+        "designer+reviewer" => "设+审",
+        _ => d.LabelZh.Length > 0 ? d.LabelZh : d.Id,
+    };
 }
 
 /// <summary>Workflow 面板的一行。</summary>

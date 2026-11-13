@@ -72,6 +72,22 @@ public sealed class SharedConfig
         return null;
     }
 
+    /// <summary>
+    /// 读小数（<code>imageWeight</code> 这类 0–1 权重在 agents.json 里是 double，
+    /// 用 <see cref="GetInt"/> 会读不到）。JSON 里写成整数也接受。
+    /// </summary>
+    public double? GetDouble(params string[] path)
+    {
+        var node = Walk(path);
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d)) return d;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return l;
+        }
+        return null;
+    }
+
     public string[] GetStrings(params string[] path)
     {
         var node = Walk(path);
