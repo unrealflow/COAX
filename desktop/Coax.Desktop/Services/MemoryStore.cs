@@ -9,6 +9,10 @@ public sealed record MemoryEntry(string Id, string Summary, string At, string Se
 /// <summary>
 /// 会话记忆存储（plan §4.6：<c>host_context</c> 的 memory_search / memory_checkpoint）。
 /// ChatACP 把它放在工作区 <c>.vscode/.wci/memory/store.json</c>；桌面版读写同一文件以保持互换。
+/// <para>
+/// 共享文件的两条约束：读取按磁盘时间戳 / 长度判新鲜（其他写入者追加的条目立即可见）；
+/// 写入走「先合并磁盘条目、再原子替换」，进程中断不会留下半截 JSON，损坏文件移出隔离而不是被空表覆盖。
+/// </para>
 /// </summary>
 public sealed class MemoryStore
 {
@@ -17,6 +21,8 @@ public sealed class MemoryStore
     private readonly string _path;
     private readonly object _gate = new();
     private List<MemoryEntry>? _cache;
+    private DateTime _stampUtc;
+    private long _length = -1;
 
     public MemoryStore(string cwd)
     {
@@ -25,12 +31,15 @@ public sealed class MemoryStore
 
     public string Path0 => _path;
 
+    /// <summary>最近一次因无法解析而被隔离的文件（没有则为空）。</summary>
+    public string? QuarantinedPath { get; private set; }
+
     public IReadOnlyList<MemoryEntry> All()
     {
         lock (_gate)
         {
-            _cache ??= Load();
-            return _cache;
+            EnsureFresh();
+            return _cache!.ToArray();
         }
     }
 
@@ -53,7 +62,7 @@ public sealed class MemoryStore
     {
         lock (_gate)
         {
-            _cache ??= Load();
+            EnsureFresh();
             var entry = new MemoryEntry(
                 Guid.NewGuid().ToString("n")[..12],
                 summary,
@@ -61,61 +70,172 @@ public sealed class MemoryStore
                 sessionId,
                 [.. next],
                 [.. blocked]);
-            _cache.Add(entry);
-            if (_cache.Count > MaxEntries) _cache.RemoveRange(0, _cache.Count - MaxEntries);
-            Save(_cache);
+            _cache!.Add(entry);
+            try
+            {
+                Save(_cache);
+            }
+            catch (Exception)
+            {
+                // 写盘失败（锁超时 / IO）：内存表回滚，避免下次保存把一条没落盘的条目带上。
+                _cache.Remove(entry);
+                throw;
+            }
             return entry;
         }
     }
 
-    private List<MemoryEntry> Load()
+    /// <summary>磁盘时间戳 / 长度变了就重读：其他进程（ChatACP 扩展）的追加不再不可见。</summary>
+    private void EnsureFresh()
     {
+        var info = new FileInfo(_path);
+        if (_cache is null)
+        {
+            _cache = ReadOrQuarantine();
+            Remember(info);
+            return;
+        }
+        if (!info.Exists)
+        {
+            if (_cache.Count > 0) _cache = [];
+            _length = -1;
+            return;
+        }
+        if (info.LastWriteTimeUtc == _stampUtc && info.Length == _length) return;
+        _cache = ReadOrQuarantine();
+        Remember(info);
+    }
+
+    private void Remember(FileInfo info)
+    {
+        _stampUtc = info.Exists ? info.LastWriteTimeUtc : default;
+        _length = info.Exists ? info.Length : -1;
+    }
+
+    private List<MemoryEntry> ReadOrQuarantine()
+    {
+        if (!File.Exists(_path)) return [];
         try
         {
-            if (!File.Exists(_path)) return [];
-            var node = JsonNode.Parse(File.ReadAllText(_path));
-            var array = node is JsonArray arr ? arr : (node as JsonObject)?["entries"] as JsonArray;
-            if (array is null) return [];
-            var list = new List<MemoryEntry>();
-            foreach (var item in array)
-            {
-                if (item is not JsonObject o) continue;
-                list.Add(new MemoryEntry(
-                    Str(o, "id") ?? "",
-                    Str(o, "summary") ?? "",
-                    Str(o, "at") ?? "",
-                    Str(o, "sessionId") ?? "",
-                    Strings(o["next"]),
-                    Strings(o["blocked"])));
-            }
-            return list;
+            var text = File.ReadAllText(_path);
+            _rev = ReadRev(text);
+            return ReadEntries(text);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 损坏的记忆文件不应影响会话：当作空库，后续写入会覆盖。
+            // 保留损坏证据：原文件改名隔离，后续写入落到新文件，不覆盖原始字节。
+            QuarantinedPath = AtomicFile.TryQuarantine(_path) ?? QuarantinedPath;
+            StartTrace.Mark($"memory.corrupt quarantine='{QuarantinedPath}' err={ex.GetType().Name}");
             return [];
         }
     }
 
+    private static List<MemoryEntry> ReadEntries(string text)
+    {
+        var list = new List<MemoryEntry>();
+        var node = JsonNode.Parse(text);
+        var array = node is JsonArray arr ? arr : (node as JsonObject)?["entries"] as JsonArray;
+        if (array is null) return list;
+        foreach (var item in array)
+        {
+            if (item is not JsonObject o) continue;
+            list.Add(new MemoryEntry(
+                Str(o, "id") ?? "",
+                Str(o, "summary") ?? "",
+                Str(o, "at") ?? "",
+                Str(o, "sessionId") ?? "",
+                Strings(o["next"]),
+                Strings(o["blocked"])));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 写入前先合并磁盘上的条目：另一个写入者新增的条目不会因整表覆盖而丢失。
+    /// «读盘 → 合并 → 原子替换» 整段持有跨进程写锁（ChatACP 扩展也写这个文件），
+    /// 拿不到锁就放弃本次写入；换名后再读版次，被非协作写入者覆盖时重新合并重试。
+    /// </summary>
     private void Save(List<MemoryEntry> entries)
     {
-        var array = new JsonArray();
-        foreach (var e in entries)
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
         {
-            array.Add(new JsonObject
+            using var gate = AtomicFile.Acquire(_path, TimeSpan.FromSeconds(2));
+            var byId = new Dictionary<string, MemoryEntry>(StringComparer.Ordinal);
+            long diskRev = 0;
+            try
             {
-                ["id"] = e.Id,
-                ["summary"] = e.Summary,
-                ["at"] = e.At,
-                ["sessionId"] = e.SessionId,
-                ["next"] = new JsonArray([.. e.Next.Select(n => (JsonNode?)n)]),
-                ["blocked"] = new JsonArray([.. e.Blocked.Select(b => (JsonNode?)b)]),
-            });
+                if (File.Exists(_path))
+                {
+                    var text = File.ReadAllText(_path);
+                    foreach (var e in ReadEntries(text)) byId[e.Id] = e;
+                    diskRev = ReadRev(text);
+                }
+            }
+            catch (Exception)
+            {
+                // 磁盘内容不可读：本次写入以内存表为准（损坏证据已在 EnsureFresh 里隔离过）。
+            }
+            if (diskRev != _rev) StartTrace.Mark($"memory.concurrent diskRev={diskRev} seen={_rev}");
+            foreach (var e in entries) byId[e.Id] = e;
+
+            var merged = byId.Values
+                .OrderBy(e => e.At, StringComparer.Ordinal)
+                .ToList();
+            if (merged.Count > MaxEntries) merged = merged.Skip(merged.Count - MaxEntries).ToList();
+
+            var array = new JsonArray();
+            foreach (var e in merged)
+            {
+                array.Add(new JsonObject
+                {
+                    ["id"] = e.Id,
+                    ["summary"] = e.Summary,
+                    ["at"] = e.At,
+                    ["sessionId"] = e.SessionId,
+                    ["next"] = new JsonArray([.. e.Next.Select(n => (JsonNode?)n)]),
+                    ["blocked"] = new JsonArray([.. e.Blocked.Select(b => (JsonNode?)b)]),
+                });
+            }
+            var rev = Math.Max(diskRev, _rev) + 1;
+            AtomicFile.WriteAllText(_path, new JsonObject { ["version"] = 1, ["rev"] = rev, ["entries"] = array }
+                .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            _rev = rev;
+            _cache = merged;
+            Remember(new FileInfo(_path));
+
+            // 换名完成后再读一次盘：非协作写入者覆盖成无 rev / 删除文件也算冲突，重新合并。
+            var after = ReadDiskRevOrNull();
+            if (after == rev) return;
+            if (attempt >= maxAttempts)
+            {
+                StartTrace.Mark($"memory.conflict diskRev={after?.ToString() ?? "missing"} expected={rev}");
+                return;
+            }
+            StartTrace.Mark($"memory.retry attempt={attempt} diskRev={after?.ToString() ?? "missing"} expected={rev}");
         }
-        var dir = Path.GetDirectoryName(_path)!;
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(_path, new JsonObject { ["version"] = 1, ["entries"] = array }
-            .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private long? ReadDiskRevOrNull()
+    {
+        try { return File.Exists(_path) ? ReadRev(File.ReadAllText(_path)) : null; }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>共享文件的版次（每次写入 +1）；用于判断「读盘之后是否被别的进程改过」。</summary>
+    private long _rev;
+
+    private static long ReadRev(string text)
+    {
+        try
+        {
+            if (JsonNode.Parse(text) is not JsonObject o) return 0;
+            return o["rev"] is JsonValue value && value.TryGetValue<long>(out var rev) ? rev : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
     }
 
     private static string? Str(JsonObject o, string key) =>

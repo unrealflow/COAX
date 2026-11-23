@@ -21,6 +21,13 @@ public partial class FileViewerPanel : UserControl
 
     private FileViewerViewModel? Vm => DataContext as FileViewerViewModel;
 
+    private void OnImageViewportSized(object? sender, SizeChangedEventArgs e)
+    {
+        if (Vm is not { } vm) return;
+        var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+        vm.SetImageViewport(e.NewSize.Width, scale);
+    }
+
     private void OnPanelKeyDown(object? sender, KeyEventArgs e)
     {
         if (Vm is not { } vm) return;

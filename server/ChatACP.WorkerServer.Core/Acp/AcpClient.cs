@@ -477,7 +477,8 @@ public sealed class AcpClient : IAsyncDisposable
             {
                 log?.Invoke($"[acp] graceful stop timed out; killing pid {agent.Pid}");
                 agent.KillTree(log);
-                await Task.WhenAny(exitTask, Task.Delay(3000)).ConfigureAwait(false);
+                // taskkill /T /F 返回时进程树已经结束；这里是等待上限，不是固定等待。
+                await Task.WhenAny(exitTask, Task.Delay(1500)).ConfigureAwait(false);
             }
         }
         catch (Exception ex)

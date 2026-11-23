@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Avalonia;
@@ -8,6 +9,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Acp;
+using ChatACP.WorkerServer.Core.Text;
 using ChatACP.WorkerServer.Core.Workers;
 using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
@@ -115,8 +117,17 @@ public sealed record InsStepRow(string Label, string DotKey, int Count)
     public bool DotWaiting => DotKey == "waiting";
 }
 
+/// <summary>跨工作区搜索命中：来自其它工作区的磁盘会话摘要；点选后先切工作区再载入。</summary>
+public sealed record CrossWorkspaceHit(
+    string WorkspacePath, string WorkspaceName, string SessionId, string Title, string UpdatedAt)
+{
+    public string MetaText => $"{WorkspaceName} · {UpdatedAt}";
+
+    public string Tip => $"{WorkspacePath}\n{SessionId}";
+}
+
 /// <summary>会话历史条目（读 <c>~/.grok/sessions</c> 磁盘摘要，与 ChatACP 同源）。</summary>
-public sealed record SessionListItem(string SessionId, string Title, string UpdatedAt, int? Messages, string? ModelId)
+public sealed record SessionListItem(string SessionId, string Title, string UpdatedAt, int? Messages, string? ModelId, string? AgentName = null)
 {
     /// <summary>是否为当前已载入的会话（nx `.history-row.active` 的判定）。</summary>
     public bool IsActive { get; set; }
@@ -128,32 +139,165 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
 
     public string PinTip => IsPinned ? "取消置顶" : "置顶";
 
-    public string MetaText => $"{UpdatedAt} · {Messages?.ToString() ?? "?"} 条消息" +
-                              (string.IsNullOrWhiteSpace(ModelId) ? "" : " · " + ModelId);
+    /// <summary>副标题：消息数 · 模型 · agent 预设 · 时间（ChatACP historyList 的同序摘要）。</summary>
+    public string MetaText => string.Join(" · ", new[]
+    {
+        Messages is { } count ? $"{count} 条" : "? 条",
+        ModelId ?? "",
+        AgentName ?? "",
+        UpdatedAt,
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
+}
+
+/// <summary>
+/// 左栏「工作区 → agent」树的一行。行下列的是该工作区**当前启动的 agent**（每个 agent 一条会话），
+/// 默认空；双击工作区行才起新 agent，具体历史会话由用户自己从「会话历史」里点开（见 §5.7.1）。
+/// </summary>
+public sealed partial class WorkspaceRow : ObservableObject
+{
+    public WorkspaceRow(string path, string displayName, bool isCurrent)
+    {
+        Path = path;
+        PathTail = TailOf(path);
+        RailGlyph = string.IsNullOrWhiteSpace(displayName)
+            ? "?"
+            : char.ToUpperInvariant(displayName.Trim()[0]).ToString();
+        _displayName = displayName;
+        _isCurrent = isCurrent;
+    }
+
+    public string Path { get; }
+
+    /// <summary>左栏副标题里的路径尾段（一级目录名）：同名工作区靠它区分。</summary>
+    public string PathTail { get; }
+
+    /// <summary>折叠成 56px rail 时的单字符图标（工作区名首字）。</summary>
+    public string RailGlyph { get; }
+
+    [ObservableProperty]
+    private string _displayName;
+
+    [ObservableProperty]
+    private bool _isCurrent;
+
+    /// <summary>目录已被移走 / 删除：条目保留并标灰，只影响提示文案。</summary>
+    [ObservableProperty]
+    private bool _isMissing;
+
+    /// <summary>该工作区当前启动的 agent（由宿主就地刷新，行的滚动位置与手势状态保持不动）。</summary>
+    public ObservableCollection<SessionTabRow> Agents { get; } = [];
+
+    public bool HasAgents => Agents.Count > 0;
+
+    /// <summary>该工作区有 agent 正在跑（左栏行尾的绿点）。</summary>
+    public bool HasRunning => Agents.Any(a => a.IsBusy);
+
+    public int RunningCount => Agents.Count(a => a.IsBusy);
+
+    public string AgentCountText => Agents.Count == 0 ? "双击启动 agent" : $"{Agents.Count} 个 agent";
+
+    /// <summary>副标题：路径尾段 + agent 数 + 运行中标记；空的非当前工作区也要把「双击启动」写出来。</summary>
+    public string MetaText => IsMissing
+        ? "目录不存在 · " + Path
+        : $"{PathTail} · {AgentCountText}" +
+          (RunningCount > 0 ? $" · {RunningCount} 运行中" : "") +
+          (IsCurrent ? " · 当前工作区" : "");
+
+    public string Tip => IsCurrent ? "当前工作区 · " + Path : Path;
+
+    /// <summary>就地替换 agent 列表：行本身不重建，左栏的滚动位置与双击状态都留在原处。</summary>
+    public void SetAgents(IEnumerable<SessionTabRow> agents)
+    {
+        foreach (var previous in Agents) previous.PropertyChanged -= OnAgentPropertyChanged;
+        Agents.Clear();
+        foreach (var agent in agents)
+        {
+            agent.PropertyChanged += OnAgentPropertyChanged;
+            Agents.Add(agent);
+        }
+        OnPropertyChanged(nameof(HasAgents));
+        OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(AgentCountText));
+        OnPropertyChanged(nameof(MetaText));
+    }
+
+    private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(SessionTabRow.IsBusy) or nameof(SessionTabRow.Unread))) return;
+        OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(AgentCountText));
+        OnPropertyChanged(nameof(MetaText));
+    }
+
+    private static string TailOf(string path)
+    {
+        var trimmed = path.TrimEnd('\\', '/');
+        var name = System.IO.Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(name) ? path : name;
+    }
+
+    partial void OnIsCurrentChanged(bool value)
+    {
+        OnPropertyChanged(nameof(MetaText));
+        OnPropertyChanged(nameof(Tip));
+    }
+
+    partial void OnIsMissingChanged(bool value) => OnPropertyChanged(nameof(MetaText));
 }
 
 /// <summary>
 /// 待发送的图片附件：ACP prompt content block 的 <c>{type:"image",mimeType,data}</c>，
 /// data 为原始字节的 base64（不写盘、不做二次压缩）。
 /// </summary>
-public sealed record ImageAttachment(string FilePath, string MimeType, string Base64, long Bytes)
+public sealed class ImageAttachment : System.ComponentModel.INotifyPropertyChanged
 {
+    public ImageAttachment(string filePath, string mimeType, string base64, long bytes)
+    {
+        FilePath = filePath;
+        MimeType = mimeType;
+        Base64 = base64;
+        Bytes = bytes;
+    }
+
+    public string FilePath { get; }
+    public string MimeType { get; }
+    public string Base64 { get; }
+    public long Bytes { get; }
+
     public string Label => System.IO.Path.GetFileName(FilePath);
 
     public string MetaText => $"{MimeType} · {Bytes / 1024.0:0.#} KB";
 
-    /// <summary>待发送区的缩略图；解码失败时为 null（条目仍保留文本信息）。</summary>
-    public Avalonia.Media.Imaging.Bitmap? Thumb { get; } = LoadThumb(FilePath);
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
-    private static Avalonia.Media.Imaging.Bitmap? LoadThumb(string path)
+    private Avalonia.Media.Imaging.Bitmap? _thumb;
+
+    /// <summary>待发送区的缩略图：后台按 320 宽解码，完成后通知绑定；失败时为 null。</summary>
+    public Avalonia.Media.Imaging.Bitmap? Thumb
+    {
+        get => _thumb;
+        private set
+        {
+            _thumb = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Thumb)));
+        }
+    }
+
+    /// <summary>开始后台解码（构造期不再同步解码整图）。</summary>
+    public void BeginLoadThumb() => _ = LoadThumbAsync();
+
+    private async Task LoadThumbAsync()
     {
         try
         {
-            return new Avalonia.Media.Imaging.Bitmap(path);
+            var bitmap = await ImageDecoder.DecodeToWidthAsync(FilePath, 320).ConfigureAwait(true);
+            if (bitmap is not null) Thumb = bitmap;
         }
         catch (Exception)
         {
-            return null;
+            // 解码失败：条目仍保留文本信息。
         }
     }
 
@@ -198,7 +342,7 @@ public sealed record CommandItem(string Name, string Description, string Source)
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject
+public partial class MainWindowViewModel : ObservableObject, ISessionControllerHost
 {
     private const int WireLineLimit = 400;
 
@@ -209,33 +353,89 @@ public partial class MainWindowViewModel : ObservableObject
 
     private const string InsAppChannelId = "app";
 
-    private readonly ChangeTracker _changes;
+    private ChangeTracker _changes => Runtime.Changes;
     private GrokSession? _session;
     private WireLogRecorder? _wireLog;
     private TranscriptRecorder? _recorder;
-    private AssistantRow? _assistantRow;
+
+    /// <summary>当前渲染目标（Apply 期间可能是后台会话）；会话流字段都转发到它。</summary>
+    private SessionRuntime? RenderState => _renderTarget ?? _activeSession;
+
+    private static readonly Dictionary<string, ToolRow> EmptyToolRows = new(StringComparer.Ordinal);
+
+    private AssistantRow? _assistantRow
+    {
+        get => RenderState?.AssistantRow;
+        set { if (RenderState is { } state) state.AssistantRow = value; }
+    }
+
+    /// <summary>正在追加的思考行；碰到正文 / 工具调用就断开，下一次思考另起一行。</summary>
+    private ThoughtRow? _thoughtRow
+    {
+        get => RenderState?.ThoughtRow;
+        set { if (RenderState is { } state) state.ThoughtRow = value; }
+    }
+
+    /// <summary>历史重放里的用户消息分片：连续的分片并到同一行（碰到其它 kind 断开）。</summary>
+    private UserRow? _userRow
+    {
+        get => RenderState?.UserRow;
+        set { if (RenderState is { } state) state.UserRow = value; }
+    }
 
     /// <summary>本回合累积的助手文本（auto-continue 判定输入；跨 await 读，字符串赋值是原子操作）。</summary>
-    private string _turnAssistantText = "";
+    private string _turnAssistantText
+    {
+        get => RenderState?.TurnAssistantText ?? "";
+        set { if (RenderState is { } state) state.TurnAssistantText = value; }
+    }
 
-    /// <summary>本轮已连续 auto-continue 的次数（用户发起的回合会重置）。</summary>
-    private int _autoContinueCount;
-    private readonly Dictionary<string, ToolRow> _toolRows = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TaskCompletionSource<string?>> _pendingPermissions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TaskCompletionSource<JsonObject>> _pendingElicitations = new(StringComparer.Ordinal);
+    private Dictionary<string, ToolRow> _toolRows => RenderState?.ToolRows ?? EmptyToolRows;
+    private Dictionary<string, TaskCompletionSource<string?>> _pendingPermissions => _state.PendingPermissions;
+    private Dictionary<string, TaskCompletionSource<JsonObject>> _pendingElicitations => _state.PendingElicitations;
     private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
+    private DispatcherTimer? _idleReclaimTimer;
     private readonly SharedConfig _autoContinueConfig = SharedConfig.AutoContinue;
-    private readonly HostToolBridge _bridge;
-    private readonly MemoryStore _memory;
-    private readonly WciIndex _wci;
-    private readonly WorkerPool _workers;
-    private readonly WorkflowRunner _workflows;
-    private readonly McpToolSurface _surface;
-    private readonly McpHost _mcp;
-    private readonly ViewImageService _viewImage;
-    private readonly BrowserCdp _browser;
-    private readonly AutomationService _automation;
-    private readonly VpnService _vpn;
+    /// <summary>
+    /// 工作区运行时（PTY / WCI / worker 池 / MCP / 宿主工具桥）。空工作区不建：
+    /// 切过去只换视图与布局（§九 X1），首个 agent、首条终端请求或服务请求才走到 <see cref="BuildRuntime"/>。
+    /// </summary>
+    /// <summary>当前显示的工作区状态（服务 / 会话 / 右栏状态）。切工作区只换这一份引用。</summary>
+    private WorkspaceState _state;
+
+    /// <summary>窗口挂接的工作区状态（宿主收尾与诊断用）。</summary>
+    public WorkspaceState State => _state;
+
+    private WorkspaceRuntime Runtime => _state.Runtime ??= BuildRuntime();
+
+    /// <summary>取证 / 诊断入口：确保当前工作区运行时已建（宿主工具桥与终端快照委托都在里面）。</summary>
+    public WorkspaceRuntime EnsureRuntimeForProbe() => Runtime;
+
+
+    /// <summary>
+    /// 窗口级 agent 终端注册表（设计文档 §4.2）：与页签无关，所有工作区与 worker 共享；
+    /// 切工作区只换可见投影，不重建也不清空条目。
+    /// </summary>
+    public AgentTerminals AgentTerminals { get; } = new(action => Post(action));
+
+
+    // 运行时里的服务一律走属性转发：字段声明不会触发构建，读属性才会（由调用点决定是否有 agent）。
+    private HostToolBridge _bridge => Runtime.Bridge;
+    private MemoryStore _memory => Runtime.Memory;
+    private WciIndex _wci => Runtime.Wci;
+    private WorkerPool _workers => Runtime.Workers;
+    private WorkflowRunner _workflows => Runtime.Workflows;
+    private McpToolSurface _surface => Runtime.Surface;
+    private McpHost _mcp => Runtime.Mcp;
+    private ViewImageService _viewImage => Runtime.ViewImage;
+    private BrowserCdp _browser => Runtime.Browser;
+
+    /// <summary>复核回路：送给 reviewer 的那条链需要 worker 池，因此按需建（见 <see cref="CreateReviewLoop"/>）。</summary>
+    private ReviewLoopService ReviewLoop => _state.ReviewLoop ??= CreateReviewLoop();
+
+    private AutomationService _automation => _state.Automation;
+    private VpnService _vpn => _state.Vpn;
+    private string _workspaceId => _state.WorkspaceId;
     private readonly ConfirmPolicy _confirmPolicy;
 
     /// <summary>最近一次 session/new 实际下发的 MCP 服务器名（取证与诊断用）。</summary>
@@ -269,104 +469,52 @@ public partial class MainWindowViewModel : ObservableObject
 
     public MainWindowViewModel(string? cwd = null, string? autoRunPrompt = null)
     {
-        Cwd = string.IsNullOrWhiteSpace(cwd) ? DefaultCwd() : cwd!;
+        // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
+        var ctorClock = Stopwatch.StartNew();
+        // --cwd 指目录；不可用（被删 / 传了文件）时回退默认，恢复工作区也走这里。
+        var startupCwd = WorkspaceLauncher.Normalize(cwd) ?? DefaultCwd();
+        // 窗口级 VM 只建一份；工作区状态放在 WorkspaceState 里，切工作区只换这一份引用（§九 S4）。
+        _state = CreateWorkspaceState(startupCwd);
+        // 回放浮条的一秒一跳：状态恢复会读它，先建好。
+        _replayTicker = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
+            (_, _) => UpdateReplayBanner());
+        _replayTicker.Stop();
+        ApplyWorkspaceState();
         LoadPins();
+        LoadWorkspaces();
         // ChatACP 的全局审批策略：confirmPolicy = 默认档，confirmPatterns = 规则表。
         _confirmPolicy = ConfirmPolicy.Parse(
             _agentsConfig.GetString("confirmPolicy"), _agentsConfig.Root["confirmPatterns"]);
-        FileTree = new FileTreeViewModel(Cwd);
-        FileViewer = new FileViewerViewModel(Cwd);
-        Terminal = new TerminalViewModel(Cwd, action => Post(action));
-        FileTree.FileOpened += path => Post(() =>
+
+        // 锁与自动续跑这类开关是设置页的可见状态，开工时就按配置落位（运行时等有 agent 再建）。
+        PrimaryCreateLock = _agentsConfig.GetBool("workers", "primaryCreateLock") ?? false;
+        InitTerminalTabs();
+
+        // worker / workflow 列表与 cron 调度不挡首帧：StartDeferredStartup 在窗口打开后统一刷新。
+        // 运行时的订阅放在 <see cref="BuildRuntime"/>：没有 agent 的工作区一直不建，列表也就是空的。
+
+        StartTrace.Mark("vm.wiring.done");
+        // 主题是进程级对象：它变化时要转成这个 VM 的绑定通知（XAML 绑的是 VM 上的转发属性）。
+        Theme.PropertyChanged += (_, e) =>
         {
-            FileViewer.Open(path);
-            SidePaneTab = 1;
-            SidePaneOpen = true;
-        });
-        // git status 已在 FileTreeViewModel 内部走后台线程（RefreshGitStatusAsync），
-        // 这里不再在 UI 线程重复同步读一遍。
-        // E3：保留改动要写决策记忆，ChangeTracker 与 MCP 的 host_context 共用同一份 MemoryStore。
-        _memory = new MemoryStore(Cwd);
-        _changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore(), _memory);
-        _changes.Resolved += (_, note) => Post(() => AddLog(note, "churn"));
-
-        // 宿主工具桥：agent 侧工具（文件 7 + 终端 6）经 loopback HTTP + token 回到本进程，
-        // 与 ACP 反向桥共用同一 FsBridge/TerminalBridge，写路径因此共用同一套守卫与快照。
-        _bridge = new HostToolBridge(() => _session, Cwd, message => Post(() => AddLog(message, "bridge")));
-        _bridge.Start();
-
-        // MCP 宿主（plan §4.6）：四个端点 /mcp/tools|context|wci|workers，
-        // 与宿主工具桥并列，作为 agent 侧（含 worker）的工具面。
-        _wci = new WciIndex(Cwd, message => Post(() => AddLog(message, "wci")));
-        _workers = new WorkerPool(new WorkerPoolOptions
-        {
-            Cwd = Cwd,
-            ExecutablePath = Program.AgentPath ?? (Program.UseMockAgent ? Program.ResolveMockAgent() : null),
-            MaxWorkers = _agentsConfig.GetInt("workers", "maxWorkers") ?? 0,
-            Enabled = _agentsConfig.GetBool("workers", "enabled") ?? true,
-            AllowWorkerSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false,
-            InjectMcpToWorkers = _agentsConfig.GetString("workers", "injectMcpToWorkers") ?? "readonly",
-            McpServers = role => BuildSessionMcpServers(role),
-        }, message => Post(() => AddLog(message, "worker")));
-        // C1 setPrimaryCreateLock：来自 agents.json workers.primaryCreateLock（缺失=不锁）。
-        _primaryCreateLock = _agentsConfig.GetBool("workers", "primaryCreateLock") ?? false;
-        _workers.PrimaryCreateLock = _primaryCreateLock;
-        _workflows = new WorkflowRunner(Cwd, "coax-primary", _workers, _bridge.DispatchAsync,
-            message => Post(() => AddLog(message, "workflow")));
-        _viewImage = new ViewImageService(Cwd, message => Post(() => AddLog(message, "view")));
-        _browser = new BrowserCdp(Cwd, message => Post(() => AddLog(message, "browser")));
-        _surface = new McpToolSurface(new McpToolSurfaceOptions
-        {
-            Cwd = Cwd,
-            Wci = _wci,
-            Memory = _memory,
-            Workers = _workers,
-            Workflows = _workflows,
-            ViewImage = _viewImage,
-            Browser = _browser,
-            AskUser = AskUserFromMcpAsync,
-            AppSnapshot = BuildAppSnapshot,
-            ChangeSnapshot = ChangeSnapshotFromMcpAsync,
-            InjectMcpToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true,
-            AllowWorkerSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false,
-        }, message => Post(() => AddLog(message, "mcp")));
-        _mcp = new McpHost(Cwd, NewMcpToken(),
-            _surface.ToolsAsync, _surface.ContextAsync, _surface.WciAsync, _surface.WorkersAsync,
-            message => Post(() => AddLog(message, "mcp")));
-        _mcp.Start();
-
-        // intelligence / 自动化（plan §4.9）：cron 调度到点触发，其余能力按需调用。
-        _automation = new AutomationService(Cwd, message => Post(() => AddLog(message, "automation")));
-        _automation.JobFired += job => Post(() => OnCronFired(job));
-        _automation.StartScheduler();
-
-        // VPN / mihomo（plan §4.10）：VpnService 只读共用配置，面板负责启动/停止/选节点。
-        _vpn = new VpnService(Cwd, message => Post(() => AddLog(message, "vpn")));
-        VpnPanel = new VpnPanelViewModel(_vpn);
-        AutomationPanel = new AutomationPanelViewModel(_automation, Cwd,
-            () => AutoContinueEnabled, value => SetAutoContinueEnabled(value));
-
-        _workers.Changed += _ => Post(RefreshWorkers);
-        // worker 通道：报文进 Inspector，状态变化轻量刷新通道行（AppendInsEvent 里做时间线）。
-        _workers.Wire += (id, direction, raw) => OnWire(InsWorkerPrefix + id, direction, raw);
-        _workers.Changed += _ => Post(RefreshInsChannelsLight);
-        _workers.Completed += notice => Post(() => OnWorkerCompleted(notice));
-        _workflows.Changed += () => Post(RefreshWorkflows);
-
-        RefreshWorkers();
-        RefreshWorkflows();
-
+            if (e.PropertyName is { } name) OnPropertyChanged(name);
+        };
         ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"));
+        StartTrace.Mark($"vm.theme.done {ctorClock.Elapsed.TotalMilliseconds:0.0}");
         LoadFonts();
+        LoadLogLevel();
         LoadAutoContinue();
+        // agent 终端条带：注册表是窗口级单例，条目变化只刷新窗口级计数 / 摘要。
+        AgentTerminals.Changed += OnAgentTerminalsChanged;
+        TerminalSnapshotEnabled = _agentsConfig.GetBool("terminal", "snapshot") ?? true;
+        ShellIntegrationEnabled = _agentsConfig.GetBool("terminal", "history") ?? false;
 
-        // 默认页 = 文件游览器（资源管理器 + 文件查看器）：主区四选一中文件面板默认打开，
-        // worker 工作台只在用户点击页签 / rail 时才出现。
-        SidePaneOpen = true;
-        FileTree.LoadRoots();
-        AutomationPanel.RefreshAutoContinue();
+        // 默认页 = 文件游览器（资源管理器 + 文件查看器）：details 首个页签，
+        // 工作台 / 终端 / 检查器都作为同类页签按需切换。
+        DetailsOpen = true;
+        DetailsTab = 1;
 
-        NewSessionCommand = new AsyncRelayCommand(() => RestartAsync(null));
+        NewSessionCommand = new AsyncRelayCommand(() => CreateSessionAsync(null));
         RestartCommand = new AsyncRelayCommand(() => RestartAsync(null));
         ExportCommand = new AsyncRelayCommand(ExportAsync);
         RefreshHistoryCommand = new AsyncRelayCommand(() => RefreshSessionsAsync());
@@ -375,32 +523,1312 @@ public partial class MainWindowViewModel : ObservableObject
         // 否则首轮会按旧值启动、随后再被重启一次。
         InitAgents();
 
-        Rows.CollectionChanged += OnRowsChanged;
-        _ = StartAsync(autoRunPrompt);
+        // 启动时不恢复上次会话：每个工作区都以空态打开，agent 只在显式动作
+        //（发送消息 / 双击工作区 / 会话动作）或命令行取证开关下才启动。
+        // 默认不启动任何 agent：工作区默认是「空工作区」，双击工作区行或发出首条消息才起 agent。
+        // `--autorun` 仍按命令行语义直接起一轮（无人值守取证脚本依赖这条）。
+        if (!string.IsNullOrWhiteSpace(autoRunPrompt))
+        {
+            StartTrace.Mark("session.autostart.autorun");
+            _ = StartAsync(autoRunPrompt);
+        }
+        else if (!string.IsNullOrWhiteSpace(Program.LoadSessionId))
+        {
+            StartTrace.Mark("session.autostart.load-session");
+            // 取证开关：启动即按指定历史会话 session/load，复现「点历史条目载入」的耗时与卡顿。
+            _ = StartAsync(null, Program.LoadSessionId);
+        }
+        // E1：空闲回收不只在「新建会话」时触发；后台驻留的会话也要按空闲阈值定期释放。
+        _idleReclaimTimer = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background,
+            (_, _) => _ = EnforceSessionCapAsync());
+        _idleReclaimTimer.Start();
+        StartTrace.Mark($"vm.ctor.end {ctorClock.Elapsed.TotalMilliseconds:0.0}");
+    }
+
+    // ─────────────── 2026-11-18 r22 backlog 取证入口（仅 --shot 探针） ───────────────
+
+    internal IReadOnlyList<string> ProbeSessions() => _sessionRuntimes.Select(r =>
+        $"{r.LocalId} id='{r.SessionId}' pid={(r.Session.ProcessId?.ToString() ?? "-")} " +
+        $"busy={r.Busy} rows={r.Rows.Count} " +
+        $"unread={r.Unread} reclaimed={r.Reclaimed} state='{r.StatusState}' title='{r.TrajectoryTitle}'").ToList();
+
+    internal int ProbeLiveAgentCount => _sessionRuntimes.Count(r => !r.Reclaimed);
+
+    /// <summary>R4：客户端级进程额度（跨工作区 primary + worker 观测值）。</summary>
+    internal string ProbeProcessBudget => ProcessBudget.Shared.Describe();
+
+    /// <summary>R4：全部驻留工作区里的未回收会话（额度口径）。</summary>
+    internal IReadOnlyList<string> ProbeLiveSessions() =>
+        LiveSessions().Select(x => $"{Path.GetFileName(x.State.Cwd)}:{x.Runtime.LocalId}").ToList();
+
+    internal Task ProbeNewSessionAsync() => CreateSessionAsync(null);
+
+    internal Task ProbeSendAsync(string text) => SendTextAsync(text);
+
+    internal Task ProbeReclaimIdleAsync() => EnforceSessionCapAsync(TimeSpan.Zero);
+
+    internal Task ProbeCapAsync() => EnforceSessionCapAsync();
+
+    internal bool ProbeActivate(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return false;
+        ActivateSession(runtime);
+        return true;
+    }
+
+    internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
+        $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();
+
+    internal Task ProbeRefreshSessionsAsync() => RefreshSessionsAsync();
+
+    internal Task ProbeOpenSessionByIdAsync(string sessionId) => OpenSessionByIdAsync(sessionId);
+
+    internal string ProbeAgentsHash => SharedConfig.AgentsHash;
+
+    internal int ProbeSettingsRevision => SharedConfig.Revision;
+
+    internal Task ProbeWaitReadyAsync(int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        return Task.Run(async () =>
+        {
+            while (Environment.TickCount64 < deadline)
+            {
+                var done = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    done = _activeSession is { Replaying: false } r &&
+                           r.StatusState is "ready" or "error");
+                if (done) return;
+                await Task.Delay(100);
+            }
+        });
+    }
+
+    /// <summary>W5：每个驻留工作区的运行时边界（cwd / 索引根 / 变更台账 / 工作区库）。</summary>
+    internal IReadOnlyList<string> ProbeWorkspaceScopes()
+    {
+        var list = new List<string>();
+        if (_host is null) return ["host=<null>"];
+        foreach (var (path, state) in _host.Residents)
+        {
+            var rt = state.Runtime;
+            if (rt is null) { list.Add($"{path} runtime=<null>"); continue; }
+            var paths = rt.Changes.Entries.Select(e => e.Path).ToList();
+            var underRoot = paths.Count(p => p.StartsWith(path, StringComparison.OrdinalIgnoreCase));
+            list.Add($"{path} runtime={rt.WorkspaceId} wci='{rt.Wci.Root}' changes={paths.Count}/{underRoot} " +
+                     $"workers='{rt.Workers.WorkspaceId}' wf='{rt.Workflows.WorkspaceId}@{rt.Workflows.Cwd}' " +
+                     $"sessions={state.Sessions.Count}");
+        }
+        return list;
+    }
+
+    internal void ProbeSeedChange(string path) =>
+        SeedChangeForEvidence(new GrokFileWriteEvent(path, "# 旧\n", "# 新\n", DateTimeOffset.UtcNow));
+
+    internal string ProbeActiveLocalId => _activeSession?.LocalId ?? "";
+
+    /// <summary>E1：第一个已回收的会话（按本地 id）。</summary>
+    internal string ProbeFirstReclaimed =>
+        _sessionRuntimes.FirstOrDefault(r => r.Reclaimed)?.LocalId ?? "";
+
+    /// <summary>会话的 ACP 会话 id（回收 / 复原前后比对用）。</summary>
+    internal string ProbeSessionIdOf(string localId) =>
+        _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.SessionId ?? "";
+
+    internal IReadOnlyList<string> ProbeTabIds => SessionTabs.Select(t => t.LocalId).ToList();
+
+    internal int ProbeRowCount(string localId) =>
+        _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Rows.Count ?? -1;
+
+    /// <summary>V2.5：分页窗口状态（总行数 / 可见行数 / 是否还有更早 / 当前窗口）。</summary>
+    internal string ProbeWindowState() =>
+        $"rows={Rows.Count} shown={DisplayRows.Count} earlier={HasEarlier} window={_rowWindow} " +
+        $"first={(DisplayRows.Count > 0 ? RowsIndexOf(DisplayRows[0]) : -1)}";
+
+    /// <summary>G4：当前会话因行上限被丢弃的行数（取证用）。</summary>
+    internal int ProbeTrimmedRows => _activeSession?.TrimmedRows ?? -1;
+
+    /// <summary>§5 流式压力探针：当前会话的积压字节、队列年龄、行数与背压次数。</summary>
+    internal (long Bytes, double AgeMs, int Rows, int Shown, long Stalls) ProbeStreamNumbers()
+    {
+        var rt = _activeSession;
+        if (rt is null) return (0, 0, 0, 0, 0);
+        return (rt.PendingUpdates.Bytes, rt.PendingUpdates.Age.TotalMilliseconds,
+            rt.Rows.Count, rt.DisplayRows.Count, rt.PendingUpdates.Stalls);
+    }
+
+    /// <summary>V4.1：灌入 worker 转录行（真实数据来自 worker 报文），并刷新空态可见性。</summary>
+    internal void ProbeSeedWorkerTranscript(int rows)
+    {
+        WorkerTranscript.Clear();
+        for (var i = 0; i < rows; i++)
+            WorkerTranscript.Add(new AssistantRow($"worker 转录第 {i} 行：贴底对照。"));
+        OnPropertyChanged(nameof(HasWorkerTranscript));
+    }
+
+    /// <summary>V4.1：造一个「忙碌」worker 页签，观察转录是否压住忙碌三点。</summary>
+    internal void ProbeSeedBusyWorkerTab() =>
+        WorkerSessionTabs.Insert(0, new WorkerSessionTabRow("probe-worker", "probe-worker", "running", true, false, true));
+
+    internal int ProbeUnread(string localId) =>
+        _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Unread ?? -1;
+
+    /// <summary>
+    /// S8：把当前会话写成一份 summary.json（真实 agent 会自己写；mock agent 不落盘）。
+    /// 落点服从 <see cref="GrokSessionDisk.HomeOverride"/>，只在隔离目录里动手。
+    /// </summary>
+    internal string ProbeSaveActiveSummary(string title = "r22-restore")
+    {
+        var id = _activeSession?.SessionId;
+        if (string.IsNullOrEmpty(id)) return "no-active";
+        var body = new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = id, ["cwd"] = Cwd },
+            ["session_summary"] = title,
+            ["created_at"] = DateTimeOffset.UtcNow.ToString("o"),
+            ["updated_at"] = DateTimeOffset.UtcNow.ToString("o"),
+            ["current_model_id"] = "grok-4.7",
+            ["num_chat_messages"] = 9,
+        };
+        foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(Cwd))
+        {
+            var target = Path.Combine(GrokSessionDisk.GetGrokSessionsRoot(), dir, id);
+            try
+            {
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(target, "summary.json"), body.ToJsonString());
+                return target;
+            }
+            catch
+            {
+                // 换下一个目录名候选。
+            }
+        }
+        return "unreachable";
+    }
+
+    /// <summary>S5 取证：直接写一条历史摘要（真实 agent 的 summary.json 同构）。</summary>
+    internal string ProbeSeedSummary(string id, string title, int minutesAgo, int messages = 12)
+    {
+        var stamp = DateTimeOffset.UtcNow.AddMinutes(-minutesAgo).ToString("o");
+        var body = new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = id, ["cwd"] = Cwd },
+            ["session_summary"] = title,
+            ["created_at"] = stamp,
+            ["updated_at"] = stamp,
+            ["current_model_id"] = "grok-4.7",
+            ["num_chat_messages"] = messages,
+        };
+        foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(Cwd))
+        {
+            var target = Path.Combine(GrokSessionDisk.GetGrokSessionsRoot(), dir, id);
+            try
+            {
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(target, "summary.json"), body.ToJsonString());
+                return id;
+            }
+            catch
+            {
+                // 换下一个目录名候选。
+            }
+        }
+        return "unreachable";
+    }
+
+    /// <summary>S2 / S4：页签数与列表条数的快照（探针断言用）。</summary>
+    internal string ProbeSessionCounts() =>
+        $"runtimes={_sessionRuntimes.Count} tabs={SessionTabs.Count} listed={Sessions.Count} " +
+        $"live={_sessionRuntimes.Count(r => !r.Reclaimed)}";
+
+    /// <summary>S5：置顶 / 取消置顶（走同一条命令路径，含持久化与重排）。</summary>
+    internal string ProbeTogglePin(string sessionId)
+    {
+        var item = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+        if (item is null) return "missing";
+        TogglePinSession(item);
+        return $"pinned={item.IsPinned} first={Sessions.FirstOrDefault()?.SessionId}";
+    }
+
+    /// <summary>S5：重命名（写 summary.json），返回磁盘上的标题。</summary>
+    internal string ProbeRename(string sessionId, string title)
+    {
+        var item = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+        if (item is null) return "missing";
+        RequestRenameSession(item);
+        RenameSessionTitle = title;
+        ConfirmRenameSession();
+        var disk = GrokSessionDisk.ListSessions(Cwd, null).Sessions
+            .FirstOrDefault(s => s.SessionId == sessionId);
+        return $"title='{disk?.Title}' pending={HasPendingDeleteSession}";
+    }
+
+    /// <summary>S6：删除会话（两步确认的第二拍），附带磁盘目录是否还在。</summary>
+    internal string ProbeDelete(string sessionId)
+    {
+        var item = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+        if (item is null) return "missing";
+        var dir = ProbeSessionDir(sessionId);
+        var dirBefore = Directory.Exists(dir);
+        RequestDeleteSession(item);
+        var confirmText = PendingDeleteText;
+        ConfirmDeleteSession();
+        return $"confirmLen={confirmText.Length} dir={dirBefore}->{Directory.Exists(dir)}";
+    }
+
+    /// <summary>磁盘上该会话的目录（不依赖产品内部结构，按公开的编码规则拼）。</summary>
+    internal string ProbeSessionDir(string sessionId)
+    {
+        var root = GrokSessionDisk.GetGrokSessionsRoot();
+        foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(Cwd))
+        {
+            var candidate = Path.Combine(root, dir, sessionId);
+            if (Directory.Exists(candidate)) return candidate;
+        }
+        return Path.Combine(root, "(not-found)", sessionId);
+    }
+
+    /// <summary>S6：按本地 id 关掉会话页签（右键「关闭」的同一条路径）。</summary>
+    internal bool ProbeCloseSession(string localId)
+    {
+        var tab = SessionTabs.FirstOrDefault(t => t.LocalId == localId);
+        if (tab is null) return false;
+        _ = CloseSessionTabAsync(tab);
+        return true;
+    }
+
+    /// <summary>S1 / E1：某会话的 agent 进程是否还活着。</summary>
+    internal bool ProbePidAlive(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null || runtime.Session.ProcessId is not > 0) return false;
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(runtime.Session.ProcessId!.Value);
+            return !proc.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>S3：整段会话流的正文字符总数（后台回合继续产出时它单调增长）。</summary>
+    internal int ProbeTextTotal(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return -1;
+        var total = 0;
+        foreach (var row in runtime.Rows)
+        {
+            total += row switch
+            {
+                AssistantRow a => a.Text?.Length ?? 0,
+                ThoughtRow th => th.Text?.Length ?? 0,
+                _ => 0,
+            };
+        }
+        return total;
+    }
+
+    /// <summary>S3：会话流里最后一条朗读正文的字符数（后台继续产出时它在增长）。</summary>
+    internal int ProbeStreamLength(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return -1;
+        for (var i = runtime.Rows.Count - 1; i >= 0; i--)
+        {
+            switch (runtime.Rows[i])
+            {
+                case AssistantRow a: return a.Text?.Length ?? 0;
+                case ThoughtRow th: return th.Text?.Length ?? 0;
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>S3：某会话当前的末行摘要（切走 / 切回比对连续性）。</summary>
+    internal string ProbeLastRow(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null || runtime.Rows.Count == 0) return "<empty>";
+        var last = runtime.Rows[^1];
+        return $"{runtime.Rows.Count}|{last.GetType().Name}|streaming={last is IStreamingRow}";
+    }
+
+    /// <summary>S3：会话头部的状态行（「正在载入历史会话」占位不该留在流里）。</summary>
+    internal bool ProbeHasReplayNotice(string localId) =>
+        _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Rows
+            .OfType<SystemRow>().Any(r => r.Text.Contains("正在载入历史会话")) ?? false;
+
+    /// <summary>S2：页头 / 侧栏显示的会话数与当前 id。</summary>
+    internal string ProbeActiveSessionInfo() =>
+        $"active={_activeSession?.LocalId} id='{_activeSession?.SessionId}' " +
+        $"count={_sessionRuntimes.Count} live={_sessionRuntimes.Count(r => !r.Reclaimed)} " +
+        $"tabs={string.Join(",", SessionTabs.Select(t => t.LocalId))} sessionText='{SessionText}'";
+
+    internal IReadOnlyList<string> ProbeWorkspaces() => Workspaces.Select(w =>
+        $"{w.DisplayName} path='{w.Path}' current={w.IsCurrent} missing={w.IsMissing} " +
+        $"agents={w.Agents.Count} running={w.RunningCount}").ToList();
+    /// <summary>
+    /// 建一个工作区的状态与轻量服务（文件树 / 文件查看器 / 自动化与 VPN 面板）。
+    /// 运行时不在这里建：首个 agent、终端或服务请求才走 <see cref="BuildRuntime"/>（§九 X1）。
+    /// </summary>
+    private WorkspaceState CreateWorkspaceState(string path)
+    {
+        var automation = new AutomationService(path, message => AddLog(message, "automation"));
+        var vpn = VpnService.Shared(path, message => AddLog(message, "vpn"));
+        // 面板的「填入输入框」回调要按工作区判定是不是当前视图；state 还没构造完，用托管变量承接。
+        WorkspaceState? panelOwner = null;
+        var state = new WorkspaceState
+        {
+            Cwd = path,
+            WorkspaceId = WorkspaceIdOf(path),
+            Automation = automation,
+            Vpn = vpn,
+            FileTree = new FileTreeViewModel(path),
+            FileViewer = new FileViewerViewModel(path),
+            VpnPanel = new VpnPanelViewModel(vpn),
+            AutomationPanel = new AutomationPanelViewModel(automation, path,
+                () => AutoContinueEnabled, value => SetAutoContinueEnabled(value),
+                prompt => Post(() =>
+                {
+                    // 「填入输入框」是用户显式动作：这里覆盖草稿是预期行为。
+                    if (panelOwner is null || !ReferenceEquals(panelOwner, _state)) return;
+                    InputText = prompt;
+                    ComposerFocusRequested?.Invoke();
+                })),
+        };
+        panelOwner = state;
+        // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
+        state.FileTree.FileOpened += file => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            FileViewer.Open(file);
+            OpenFilesTab();
+        });
+        // cron 到点：逐条记进本工作区的提醒列表；当前工作区顺手处理（输入框为空才填），
+        // 后台工作区只入列，切回来时逐条展示。
+        state.Automation.JobFired += job => Post(() =>
+        {
+            state.AutomationPanel.AddReminder(job);
+            if (ReferenceEquals(state, _state)) OnCronFired(job);
+        });
+        return state;
+    }
+
+    /// <summary>
+    /// 切工作区：把当前字段写回旧状态，再取目标工作区的字段与镜像。
+    /// 窗口的 <c>DataContext</c> 与可视化树都不动（§九 S4），只发属性变更通知。
+    /// </summary>
+    public void AttachWorkspace(WorkspaceState state)
+    {
+        if (ReferenceEquals(state, _state)) return;
+        SaveWorkspaceState();
+        _state = state;
+        ApplyWorkspaceState();
+        // 后台工作区的 cron 提醒已经逐条记进它的面板列表；切回来时按列表补放：
+        // 每一条都落在「自动化 → cron 提醒」里可见，输入框仅在为空时取最后一条，草稿不动。
+        var delivery = CronReminderDelivery.Build(_state.AutomationPanel.Reminders, InputText);
+        foreach (var reminder in delivery.Delivered)
+        {
+            reminder.Delivered = true;
+            Post(() => AddAction($"cron 提醒 {reminder.Title} → {Truncate(reminder.Prompt, 80)}",
+                "automation", $"cron {reminder.JobId} 提醒"));
+        }
+        if (delivery.Fill is { } fill)
+        {
+            fill.Applied = true;
+            InputText = fill.Prompt;
+        }
+        else if (delivery.PreservedCount > 0)
+            Post(() => ShowToast($"该工作区有 {delivery.PreservedCount} 条 cron 提醒，草稿已保留"));
+    }
+
+    /// <summary>把当前的右栏 / 草稿 / 会话画面状态写回 <see cref="_state"/>。</summary>
+    private void SaveWorkspaceState()
+    {
+        if (_state is null) return;
+        var s = _state;
+        s.Runtime = _state.Runtime;
+        s.ReviewLoop = _state.ReviewLoop;
+        s.DetailsOpen = DetailsOpen;
+        s.DetailsMaximized = DetailsMaximized;
+        s.DetailsTab = DetailsTab;
+        s.WorkbenchTabOpen = WorkbenchTabOpen;
+        s.FilesTabOpen = FilesTabOpen;
+        s.InspectorTabOpen = InspectorTabOpen;
+        s.WorkbenchTab = WorkbenchTab;
+        s.SidePaneOpen = SidePaneOpen;
+        s.SidePaneTab = SidePaneTab;
+        s.TerminalOpen = TerminalOpen;
+        s.WorkbenchNavCollapsed = WorkbenchNavCollapsed;
+        s.InputText = InputText;
+        s.SelectedModel = SelectedModel;
+        s.SelectedReasoningEffort = SelectedReasoningEffort;
+        s.SelectedAgent = SelectedAgent;
+        s.SessionAgent = _sessionAgent;
+        s.ComposerCompact = ComposerCompact;
+        s.MentionOpen = MentionOpen;
+        s.MentionSeq = _mentionSeq;
+        s.SessionFilter = SessionFilter;
+        s.HasMoreSessions = HasMoreSessions;
+        s.SessionCursor = _sessionCursor;
+        s.SessionsLoading = _sessionsLoading;
+        s.SessionLoadError = _sessionLoadError;
+        s.ReplayActive = ReplayActive;
+        s.ReplayText = ReplayText;
+        s.SuppressReplayFor = _suppressReplayFor;
+        s.WorkflowScriptText = WorkflowScriptText;
+        s.WorkflowNameInput = WorkflowNameInput;
+        s.WorkflowStorageInput = WorkflowStorageInput;
+        s.WorkflowPathInput = WorkflowPathInput;
+        s.WorkflowInput = WorkflowInput;
+        s.WorkflowStatusText = WorkflowStatusText;
+        s.WciQuery = WciQuery;
+        s.WciStatusText = WciStatusText;
+        s.WciExtractText = WciExtractText;
+        s.WorkerFilter = WorkerFilter;
+        s.SelectedWorker = SelectedWorker;
+        s.SelectedWorkflow = SelectedWorkflow;
+        s.WorkflowMainMode = WorkflowMainMode;
+        s.CreateForceNew = CreateForceNew;
+        s.WorkerPrompt = WorkerPrompt;
+        s.UnreadCount = UnreadCount;
+        s.AtBottom = AtBottom;
+        s.ShowTrajectoryView = ShowTrajectoryView;
+        s.TurnTokens = _turnTokens;
+    }
+
+    /// <summary>
+    /// 启动后空闲时把状态投影空跑一遍：首刀切换不再付 JIT 与首次绑定求值的钱。
+    /// 投影本身幂等（值都来自当前 <see cref="_state"/>），副作用由 `RestoringState` 兜住。
+    /// </summary>
+    public void PrewarmStateProjection()
+    {
+        var clock = Stopwatch.StartNew();
+        ApplyWorkspaceState();
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.prewarm {clock.Elapsed.TotalMilliseconds:0.0}");
+    }
+
+    /// <summary>把 <see cref="_state"/> 的值装进字段并发出绑定通知；随后按活动会话补一次镜像。</summary>
+#pragma warning disable MVVMTK0034 // 恢复状态必须直写后备字段：走属性 setter 会触发对 agent 的写操作
+    private void ApplyWorkspaceState()
+    {
+        var s = _state;
+        var stateClock = Stopwatch.StartNew();
+        RestoringState = true;
+        // 恢复期间抑制下拉的程序化赋值：不能因为换工作区给 agent 发一次 set_config_option。
+        _applyingState = true;
+        try
+        {
+            _detailsOpen = s.DetailsOpen;
+            _detailsMaximized = s.DetailsMaximized;
+            _workbenchTabOpen = s.WorkbenchTabOpen;
+            _filesTabOpen = s.FilesTabOpen;
+            _inspectorTabOpen = s.InspectorTabOpen;
+            _sidePaneOpen = s.SidePaneOpen;
+            _terminalOpen = s.TerminalOpen;
+            _workbenchNavCollapsed = s.WorkbenchNavCollapsed;
+            _workbenchTab = s.WorkbenchTab;
+            _sidePaneTab = s.SidePaneTab;
+            // 页签恢复不能触发「设页签即放回条上」的副作用：条上的集合由布局清单决定。
+            _suppressTabAutoOpen = true;
+            try { _detailsTab = s.DetailsTab; }
+            finally { _suppressTabAutoOpen = false; }
+            _inputText = s.InputText;
+            _selectedModel = s.SelectedModel;
+            _selectedReasoningEffort = s.SelectedReasoningEffort;
+            _effortId = s.EffortId;
+            _sessionAgent = s.SessionAgent;
+            _selectedAgent = s.SelectedAgent;
+            _composerCompact = s.ComposerCompact;
+            _mentionOpen = s.MentionOpen;
+            _mentionSeq = s.MentionSeq;
+            _sessionFilter = s.SessionFilter;
+            _hasMoreSessions = s.HasMoreSessions;
+            _sessionCursor = s.SessionCursor;
+            _sessionsLoading = s.SessionsLoading;
+            _sessionLoadError = s.SessionLoadError;
+            _replayActive = s.ReplayActive;
+            _replayText = s.ReplayText;
+            _suppressReplayFor = s.SuppressReplayFor;
+            _workflowScriptText = s.WorkflowScriptText;
+            _workflowNameInput = s.WorkflowNameInput;
+            _workflowStorageInput = s.WorkflowStorageInput;
+            _workflowPathInput = s.WorkflowPathInput;
+            _workflowInput = s.WorkflowInput;
+            _workflowStatusText = s.WorkflowStatusText;
+            _wciQuery = s.WciQuery;
+            _wciStatusText = s.WciStatusText;
+            _wciExtractText = s.WciExtractText;
+            _workerFilter = s.WorkerFilter;
+            _selectedWorker = s.SelectedWorker;
+            _selectedWorkflow = s.SelectedWorkflow;
+            _workflowMainMode = s.WorkflowMainMode;
+            _createForceNew = s.CreateForceNew;
+            _workerPrompt = s.WorkerPrompt;
+            _unreadCount = s.UnreadCount;
+            _atBottom = s.AtBottom;
+            _showTrajectoryView = s.ShowTrajectoryView;
+            _turnTokens = s.TurnTokens;
+        }
+        finally { _applyingState = false; }
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.scalars {stateClock.Elapsed.TotalMilliseconds:0.0}");
+
+        OnPropertyChanged(nameof(DetailsOpen));
+        OnPropertyChanged(nameof(DetailsMaximized));
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g0a {stateClock.Elapsed.TotalMilliseconds:0.0}");
+        OnPropertyChanged(nameof(DetailsTab));
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g0b {stateClock.Elapsed.TotalMilliseconds:0.0}");
+        OnPropertyChanged(nameof(WorkbenchTabOpen));
+        OnPropertyChanged(nameof(FilesTabOpen));
+        OnPropertyChanged(nameof(InspectorTabOpen));
+        OnPropertyChanged(nameof(WorkbenchTab));
+        OnPropertyChanged(nameof(SidePaneOpen));
+        OnPropertyChanged(nameof(SidePaneTab));
+        OnPropertyChanged(nameof(TerminalOpen));
+        OnPropertyChanged(nameof(WorkbenchNavCollapsed));
+        // 切工作区时这一组是直接写字段再补通知，派生属性要跟着补一次（否则窄轨态停在上一份布局）。
+        OnPropertyChanged(nameof(WorkbenchNavRailShown));
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g0 {stateClock.Elapsed.TotalMilliseconds:0.0}");
+        OnPropertyChanged(nameof(InputText));
+        OnPropertyChanged(nameof(SelectedModel));
+        OnPropertyChanged(nameof(SelectedReasoningEffort));
+        OnPropertyChanged(nameof(SelectedAgent));
+        OnPropertyChanged(nameof(AgentText));
+        OnPropertyChanged(nameof(ComposerCompact));
+        OnPropertyChanged(nameof(MentionOpen));
+        OnPropertyChanged(nameof(SessionFilter));
+        OnPropertyChanged(nameof(HasMoreSessions));
+        OnPropertyChanged(nameof(SessionLoadError));
+        OnPropertyChanged(nameof(ReplayActive));
+        OnPropertyChanged(nameof(ReplayText));
+        OnPropertyChanged(nameof(WorkflowScriptText));
+        OnPropertyChanged(nameof(ScriptGutterText));
+        OnPropertyChanged(nameof(WorkflowNameInput));
+        OnPropertyChanged(nameof(WorkflowStorageInput));
+        OnPropertyChanged(nameof(WorkflowPathInput));
+        OnPropertyChanged(nameof(WorkflowInput));
+        OnPropertyChanged(nameof(WorkflowStatusText));
+        OnPropertyChanged(nameof(WciQuery));
+        OnPropertyChanged(nameof(WciStatusText));
+        OnPropertyChanged(nameof(WciExtractText));
+        OnPropertyChanged(nameof(WorkerFilter));
+        OnPropertyChanged(nameof(SelectedWorker));
+        OnPropertyChanged(nameof(SelectedWorkflow));
+        OnPropertyChanged(nameof(WorkflowMainMode));
+        OnPropertyChanged(nameof(WorkerViewVisible));
+        OnPropertyChanged(nameof(CreateForceNew));
+        OnPropertyChanged(nameof(WorkerPrompt));
+        OnPropertyChanged(nameof(CanSendWorker));
+        OnPropertyChanged(nameof(UnreadCount));
+        OnPropertyChanged(nameof(AtBottom));
+        OnPropertyChanged(nameof(ShowTrajectoryView));
+        OnPropertyChanged(nameof(ShowChatView));
+        NotifyMainPanels();
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g1 {stateClock.Elapsed.TotalMilliseconds:0.0}");
+
+        OnPropertyChanged(nameof(Cwd));
+        OnPropertyChanged(nameof(WorkspaceName));
+        OnPropertyChanged(nameof(FileTree));
+        OnPropertyChanged(nameof(FileViewer));
+        OnPropertyChanged(nameof(VpnPanel));
+        OnPropertyChanged(nameof(AutomationPanel));
+        OnPropertyChanged(nameof(Changes));
+        OnPropertyChanged(nameof(HasChanges));
+        OnPropertyChanged(nameof(Terminals));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(HasTerminalTab));
+        OnPropertyChanged(nameof(SessionTabs));
+        OnPropertyChanged(nameof(HasSessionTabs));
+        OnPropertyChanged(nameof(Sessions));
+        OnPropertyChanged(nameof(Rows));
+        OnPropertyChanged(nameof(DisplayRows));
+        OnPropertyChanged(nameof(HasSession));
+        OnPropertyChanged(nameof(IsTranscriptEmpty));
+        OnPropertyChanged(nameof(HasEarlier));
+        OnPropertyChanged(nameof(HasPlan));
+        OnPropertyChanged(nameof(ShellTitle));
+        OnPropertyChanged(nameof(BridgeEndpointText));
+        OnPropertyChanged(nameof(McpRunning));
+        OnPropertyChanged(nameof(McpEndpointText));
+        OnPropertyChanged(nameof(McpSummaryText));
+        OnPropertyChanged(nameof(StatusTip));
+        OnPropertyChanged(nameof(ReviewLoopAvailable));
+        OnPropertyChanged(nameof(ReviewLoopTip));
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g2 {stateClock.Elapsed.TotalMilliseconds:0.0}");
+        RefreshDetailsTabs();
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.tabs {stateClock.Elapsed.TotalMilliseconds:0.0}");
+        RestoreSessionSurface();
+        RestoringState = false;
+        if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.surface {stateClock.Elapsed.TotalMilliseconds:0.0}");
+    }
+#pragma warning restore MVVMTK0034
+
+    /// <summary>切工作区后把页头 / 输入卡 / 会话流的镜像指回该工作区自己的活动会话。</summary>
+    private void RestoreSessionSurface()
+    {
+        _session = _activeSession?.Session;
+        _recorder = _activeSession?.Session.Transcript;
+        var runtime = _activeSession;
+        if (runtime is null)
+        {
+            SetIdleStatus();
+            SessionText = "";
+            ActiveSessionTitle = "";
+            QueuedMessages = [];
+            PlanEntries = [];
+            PlanSummary = "";
+            Models.Clear();
+            ModelText = "";
+            RefreshSessionTabs();
+            RefreshTrajectory();
+            UpdateReplayBanner();
+            return;
+        }
+        QueuedMessages = runtime.Queue;
+        RefreshQueued();
+        PlanEntries = runtime.PlanEntries;
+        PlanSummary = runtime.PlanSummary;
+        SessionText = string.IsNullOrEmpty(runtime.SessionId) ? runtime.LocalId : runtime.SessionId;
+        ActiveSessionTitle = runtime.Title;
+        ApplyRuntimeStatus(runtime);
+        Models.Clear();
+        foreach (var m in runtime.Session.Models)
+        {
+            var name = m.Name ?? m.ModelId;
+            if (!Models.Contains(name)) Models.Add(name);
+        }
+        if (runtime.ModelName.Length > 0) ModelText = runtime.ModelName;
+        SyncModelMeta();
+        RefreshSessionTabs();
+        RefreshTrajectory();
+        UpdateReplayBanner();
+    }
+
+    /// <summary>
+    /// 建该工作区的运行时（终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP / 记忆与变更台账）。
+    /// 只有真的起 agent、开终端或发服务请求时才走到这里；空工作区切过去只换视图与布局（§九 X1）。
+    /// </summary>
+    private WorkspaceRuntime BuildRuntime()
+    {
+        var clock = Stopwatch.StartNew();
+        // 运行时归工作区：闭包必须捕获这份状态，后台工作区的服务不能读「当前」工作区的会话。
+        var state = _state;
+        var runtime = new WorkspaceRuntime(new WorkspaceRuntimeOptions
+        {
+            Cwd = state.Cwd,
+            WorkspaceId = state.WorkspaceId,
+            Session = () => state.ActiveSession?.Session,
+            Post = Post,
+            Log = AddLog,
+            McpServersForRole = role => BuildSessionMcpServers(role),
+            AskUser = AskUserFromMcpAsync,
+            AppSnapshot = BuildAppSnapshot,
+            ChangeSnapshot = ChangeSnapshotFromMcpAsync,
+            ExecutablePath = Program.AgentPath ?? (Program.UseMockAgent ? Program.ResolveMockAgent() : null),
+            MaxWorkers = _agentsConfig.GetInt("workers", "maxWorkers") ?? 0,
+            WorkersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true,
+            AllowWorkerSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false,
+            InjectMcpToWorkers = _agentsConfig.GetString("workers", "injectMcpToWorkers") ?? "readonly",
+            InjectMcpToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true,
+            PrimaryCreateLock = PrimaryCreateLock,
+            Terminals = AgentTerminals,
+            State = state,
+            TerminalSnapshotEnabled = TerminalSnapshotEnabled,
+            TerminalHistoryEnabled = ShellIntegrationEnabled,
+            ShellIntegration = ShellIntegrationEnabled,
+        });
+        _state.Runtime = runtime;
+        StartTrace.Mark($"vm.runtime.built {clock.Elapsed.TotalMilliseconds:0.0}");
+        // 改动台账的集合从占位空表换成运行时那份；不通知的话右栏会一直显示空列表。
+        OnPropertyChanged(nameof(Changes));
+        OnPropertyChanged(nameof(HasChanges));
+        if (StartTrace.Enabled && Environment.GetEnvironmentVariable("COAX_LAZY_TRACE") is { Length: > 0 })
+        {
+            var frames = Environment.StackTrace.Split('\n')
+                .Where(line => line.Contains("Coax.Desktop", StringComparison.Ordinal))
+                .Take(8).Select(line => line.Trim());
+            StartTrace.Mark("vm.runtime.built.stack " + string.Join(" <- ", frames));
+        }
+
+        // E3：保留改动要写决策记忆，ChangeTracker 与 MCP 的 host_context 共用同一份 MemoryStore。
+        runtime.Changes.Resolved += (_, note) => Post(() => AddLog(note, "churn"));
+        // 界面刷新只对该工作区是当前视图时执行：后台工作区的变化由切回去时的镜像补上。
+        runtime.Workers.Changed += _ =>
+        {
+            if (ReferenceEquals(state, _state)) Post(RefreshWorkers);
+        };
+        // worker 通道：报文进 Inspector，状态变化轻量刷新通道行（AppendInsEvent 里做时间线）。
+        runtime.Workers.Wire += (id, direction, raw) => OnWire(InsWorkerPrefix + id, direction, raw);
+        runtime.Workers.Changed += _ =>
+        {
+            if (ReferenceEquals(state, _state)) Post(RefreshInsChannelsLight);
+        };
+        runtime.Workers.Completed += notice =>
+        {
+            if (ReferenceEquals(state, _state)) Post(() => OnWorkerCompleted(notice));
+        };
+        runtime.Workflows.Changed += () =>
+        {
+            if (ReferenceEquals(state, _state)) Post(RefreshWorkflows);
+        };
+
+        // 空工作区阶段跳过 worker / workflow 预热（那时还没有运行时）；建好后补一次列表。
+        if (state.DeferredStartupDone && ReferenceEquals(state, _state))
+        {
+            Post(() =>
+            {
+                RefreshWorkers();
+                RefreshWorkflows();
+            });
+        }
+        return runtime;
+    }
+
+    /// <summary>
+    /// 复核回路（§4.2-2）：送审 → reviewer 出 JSON 裁决 → FAIL 把意见文件注回主会话再进入下一轮。
+    /// 送审需要 worker 池，所以按需建（空工作区连页头按钮都不放行）。
+    /// 目标工厂在点击时被调用一次：之后的捕获与返工都绑定那个会话。
+    /// </summary>
+    private ReviewLoopService CreateReviewLoop()
+    {
+        var loop = new ReviewLoopService(
+            _workers,
+            action => Post(action),
+            (message, channel) => Post(() => AddLog(message, channel)),
+            Cwd,
+            () => _activeSession is { } runtime ? CreateReviewTarget(runtime) : null);
+        loop.Changed += state => Post(() => ApplyReviewLoopState(state));
+        return loop;
+    }
+
+    /// <summary>把会话固定成复核目标：快照在会话自己的 UI 线程生成，返工显式投递给它。</summary>
+    private ReviewTarget CreateReviewTarget(SessionRuntime runtime) => new(
+        runtime.LocalId,
+        runtime.TurnSeq,
+        () => new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime)),
+        () => LastUserText(runtime),
+        text => SendTextAsync(text, target: runtime));
+
+    private static string? LastUserText(SessionRuntime runtime) =>
+        runtime.Rows.OfType<UserRow>().LastOrDefault()?.Text;
+
+    /// <summary>
+    /// 会话回合结束：只有该会话所属工作区的复核回路在等它时才捕获。
+    /// 后台工作区 / 后台会话完成后照样触发，不依赖当前视图选中了谁。
+    /// 每次结束推进会话自己的回合序号，复核回路按「武装时序号之后的那一回合」判定归属。
+    /// </summary>
+    private void OnSessionTurnEnd(SessionRuntime runtime)
+    {
+        var turn = ++runtime.TurnSeq;
+        var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime)) ?? _state;
+        if (owner.ReviewLoop is not { } loop || !loop.WantsTurnEnd(runtime.LocalId, turn)) return;
+        var snapshot = new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime));
+        loop.OnTurnEnd(runtime.LocalId, turn, snapshot);
+    }
+
+    /// <summary>
+    /// 首帧之后的启动预热：cron 调度、worker / workflow 列表、文件树根、自动续跑状态。
+    /// 这些都不参与首帧布局，放到 Background 优先级可把窗口出现时间提前。
+    /// </summary>
+    public void StartDeferredStartup()
+    {
+        if (_deferredStartupDone) return;
+        _deferredStartupDone = true;
+        StartTrace.Mark("startup.deferred.begin");
+        try
+        {
+            // loopback 服务（宿主工具桥 + MCP）只在真正起 agent 时才绑端口（EnsureServicesStarted）：
+            // 空工作区只需要界面，切过去不该顺手起两个监听。运行时也是按需建的，没建就跳过列表预热。
+            _automation.StartScheduler();
+            if (_state.Runtime is not null)
+            {
+                RefreshWorkers();
+                RefreshWorkflows();
+            }
+            FileTree.LoadRoots();
+            AutomationPanel.RefreshAutoContinue();
+        }
+        catch (Exception ex)
+        {
+            AddLog("启动预热失败：" + ex.Message, "startup");
+        }
+        StartTrace.Mark("startup.deferred.end");
+    }
+
+    private bool _servicesStarted
+    {
+        get => _state.ServicesStarted;
+        set => _state.ServicesStarted = value;
+    }
+
+    /// <summary>
+    /// 启动本工作区的 loopback 服务（宿主工具桥 / MCP / VPN 调度）。幂等。
+    /// 由首个 agent 或 workflow / worker 调用触发；没有 agent 的工作区一直不启动。
+    /// </summary>
+    private void EnsureServicesStarted()
+    {
+        if (_servicesStarted) return;
+        _servicesStarted = true;
+        StartTrace.Mark("services.start.begin");
+        try
+        {
+            Runtime.StartDeferredServices();
+            // VPN 客户端挂在 VM 上（不随运行时建），自动连接同样等首个 agent。
+            _vpn.StartDeferred();
+        }
+        catch (Exception ex)
+        {
+            AddLog("服务启动失败：" + ex.Message, "startup");
+        }
+        _servicesReady.TrySetResult();
+        StartTrace.Mark("services.start.end");
+    }
+
+    /// <summary>
+    /// 该工作区最后一个 agent 关闭后停掉两个 loopback 监听（端口 + 清单一起释放）。
+    /// 再起 agent 时 <see cref="EnsureServicesStarted"/> 会重新绑端口。
+    /// </summary>
+    private async Task StopServicesIfIdleAsync()
+    {
+        if (!_servicesStarted || _sessionRuntimes.Count > 0) return;
+        _servicesStarted = false;
+        StartTrace.Mark("services.stop.begin");
+        try
+        {
+            if (_state.Runtime is { } runtime) await runtime.StopLoopbackServicesAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex) { AddLog("服务停止失败：" + ex.Message, "startup"); }
+        StartTrace.Mark("services.stop.end");
+    }
+
+    /// <summary>首帧后的服务就绪门槛：会话创建要等 MCP 端口分配完成才能构造 mcpServers。</summary>
+    private TaskCompletionSource _servicesReady => _state.ServicesReady;
+
+    private bool _deferredStartupDone
+    {
+        get => _state.DeferredStartupDone;
+        set => _state.DeferredStartupDone = value;
     }
 
     // ───────────────────────────── 基础状态 ─────────────────────────────
 
-    public string Cwd { get; }
-
-    public ObservableCollection<TranscriptRow> Rows { get; } = [];
+    /// <summary>当前工作区目录（规范化的绝对路径）。切工作区只改这份状态的引用。</summary>
+    public string Cwd => _state.Cwd;
 
     /// <summary>
-    /// 会话流的分页视图：只保留最近 <see cref="_rowWindow"/> 行，更早的内容由「加载更早」逐步放量
+    /// 当前工作区的显示名（注册表自定义名优先，否则末级目录名）。
+    /// 多个工作区末级名相同时补一级父目录，标题档里仍能区分。
+    /// </summary>
+    public string WorkspaceName
+    {
+        get
+        {
+            var name = WorkspaceLauncher.DisplayName(Cwd);
+            var folder = Path.GetFileName(Cwd.TrimEnd(Path.DirectorySeparatorChar));
+            var duplicates = WorkspaceLauncher.List().Count(entry =>
+                string.Equals(Path.GetFileName(entry.Path.TrimEnd(Path.DirectorySeparatorChar)), folder,
+                    StringComparison.OrdinalIgnoreCase));
+            if (duplicates < 2) return name;
+            var parent = Path.GetFileName(Path.GetDirectoryName(Cwd.TrimEnd(Path.DirectorySeparatorChar)));
+            return string.IsNullOrEmpty(parent) ? name : parent + "/" + name;
+        }
+    }
+
+    /// <summary>今日会话标题：由 session/load 或 SessionInfoUpdate 回填。</summary>
+    [ObservableProperty]
+    private string _activeSessionTitle = "";
+
+    /// <summary>标题档 / 窗口标题：「&lt;工作区&gt; · &lt;会话标题&gt;」，无会话时只给工作区。</summary>
+    public string ShellTitle => string.IsNullOrWhiteSpace(ActiveSessionTitle)
+        ? WorkspaceName
+        : WorkspaceName + " · " + ActiveSessionTitle;
+
+    partial void OnActiveSessionTitleChanged(string value) => OnPropertyChanged(nameof(ShellTitle));
+
+    /// <summary>打开的会话（每个会话一条独立 ACP 连接）；ActiveSession 只切视图。</summary>
+    private List<SessionRuntime> _sessionRuntimes => _state.Sessions;
+
+    /// <summary>
+    /// 会话标签的固定顺序：本地 id 的字面序（`session-2` 在 `session-10` 前）。
+    /// 不按最近使用 / 用户点击重排 —— 点会话只换视图，列表位置不动。
+    /// </summary>
+    private sealed class SessionLocalIdComparer : IComparer<string>
+    {
+        public static readonly SessionLocalIdComparer Instance = new();
+
+        public int Compare(string? x, string? y)
+        {
+            var (prefixX, numberX) = Split(x);
+            var (prefixY, numberY) = Split(y);
+            var byPrefix = StringComparer.OrdinalIgnoreCase.Compare(prefixX, prefixY);
+            if (byPrefix != 0) return byPrefix;
+            if (numberX is { } nx && numberY is { } ny)
+            {
+                var byNumber = nx.CompareTo(ny);
+                if (byNumber != 0) return byNumber;
+            }
+            else if (numberX is not null) return -1;
+            else if (numberY is not null) return 1;
+            return StringComparer.OrdinalIgnoreCase.Compare(x, y);
+        }
+
+        private static (string Prefix, int? Number) Split(string? localId)
+        {
+            var id = localId ?? "";
+            var dash = id.LastIndexOf('-');
+            return dash >= 0 && int.TryParse(id[(dash + 1)..], out var number)
+                ? (id[..dash], number)
+                : (id, null);
+        }
+    }
+
+    private SessionRuntime? _activeSession
+    {
+        get => _state.ActiveSession;
+        set => _state.ActiveSession = value;
+    }
+
+    /// <summary>当前活动会话的 agent 侧 sessionId（无会话 / 未就绪时为空）；L8 持久化用。</summary>
+    public string? ActiveSessionId => _activeSession?.SessionId is { Length: > 0 } id ? id : null;
+
+    /// <summary>
+    /// 是否有活动会话。中栏页头据此在空态 40 与会话态 76 之间切换，
+    /// 并决定 Chat / Trajectory 页签是否出现（dsh 的空会话页头同样只有一行标题）。
+    /// </summary>
+    public bool HasSession => _activeSession is not null;
+
+    /// <summary>Apply 期间指向被更新的会话：后台会话的流写进自己的集合。</summary>
+    private SessionRuntime? _renderTarget;
+
+    private static readonly ObservableCollection<TranscriptRow> EmptyRows = [];
+    private static readonly ObservableCollection<TranscriptRow> EmptyDisplayRows = [];
+
+    /// <summary>当前会话的全量行（绑定的是分页视图 <see cref="DisplayRows"/>）。</summary>
+    public ObservableCollection<TranscriptRow> Rows => _activeSession?.Rows ?? EmptyRows;
+
+    /// <summary>写入目标的全量行：Apply 处理后台会话时不能落到当前视图的集合。</summary>
+    private ObservableCollection<TranscriptRow> CurrentRows => RenderState?.Rows ?? EmptyRows;
+
+    /// <summary>回放期刷新分片的间隔采样（StartTrace 打开的诊断用；控制层持有，不再在视图模型里）。</summary>
+
+    /// <summary>
+    /// 会话流的分页视图：只保留最近 <see cref="SessionRuntime.RowWindow"/> 行，更早的内容由「加载更早」逐步放量
     /// （对标 nx `.load-earlier`）。所有写入仍进 <see cref="Rows"/> 全量集合，由集合事件同步到这里。
     /// </summary>
-    public ObservableCollection<TranscriptRow> DisplayRows { get; } = [];
+    public ObservableCollection<TranscriptRow> DisplayRows => _activeSession?.DisplayRows ?? EmptyDisplayRows;
+
+    /// <summary>左栏「打开的会话」列表（按工作区各一份，随状态切换）。</summary>
+    public ObservableCollection<SessionTabRow> SessionTabs => _state.SessionTabs;
+
+    public bool HasSessionTabs => SessionTabs.Count > 0;
 
     /// <summary>toast 栈（nx `.toast-host{right:12;bottom:12;gap:6}`）。</summary>
     public ObservableCollection<ToastViewModel> Toasts { get; } = [];
 
-    public ObservableCollection<ChangeEntry> Changes => _changes.Entries;
+    /// <summary>改动台账的可见集合；空工作区还没有运行时，先用一份空表占位。</summary>
+    private static readonly ObservableCollection<ChangeEntry> NoChanges = [];
+
+    public ObservableCollection<ChangeEntry> Changes => _state.Runtime?.Changes.Entries ?? NoChanges;
 
     public ObservableCollection<CommandItem> Commands { get; } = [];
 
     public ObservableCollection<CommandItem> PaletteHits { get; } = [];
 
-    public ObservableCollection<SessionListItem> Sessions { get; } = [];
+    public ObservableCollection<SessionListItem> Sessions => _state.SessionList;
+
+    /// <summary>
+    /// 左栏「工作区 → agent」树：最近使用 + 当前目录 + 已驻留工作区，每行挂该工作区当前启动的 agent。
+    /// </summary>
+    public ObservableCollection<WorkspaceRow> Workspaces { get; } = [];
+
+    /// <summary>工作区切换请求：宿主把整个窗口切到该目录的运行时（进程内，不开新进程）。</summary>
+    public event Action<string>? WorkspaceOpenRequested;
+
+    /// <summary>双击工作区行：在该工作区起一个新 agent（宿主先切过去，再调 <see cref="StartNewAgent"/>）。</summary>
+    public event Action<string>? AgentLaunchRequested;
+
+    /// <summary>点开别的工作区的 agent：宿主先切工作区，再按 LocalId 激活。</summary>
+    public event Action<string, string>? AgentOpenRequested;
+
+    /// <summary>关闭别的工作区的 agent：宿主先切工作区，再按 LocalId 关闭。</summary>
+    public event Action<string, string>? AgentCloseRequested;
+
+    /// <summary>本工作区的 agent 列表变了：宿主据此刷新左栏树（多工作区同屏）。</summary>
+    public event Action? AgentsChanged;
+
+    private WorkspaceHost? _host;
+
+    /// <summary>宿主的多工作区注册表；设置后左栏树会把所有驻留工作区的 agent 一起列出来。</summary>
+    public WorkspaceHost? Host
+    {
+        get => _host;
+        set
+        {
+            if (ReferenceEquals(_host, value)) return;
+            if (_host is not null) _host.Changed -= OnHostChanged;
+            _host = value;
+            if (_host is not null)
+            {
+                _host.StateFactory = CreateWorkspaceState;
+                _host.Changed += OnHostChanged;
+            }
+            LoadWorkspaces();
+        }
+    }
+
+    private void OnHostChanged() => Post(LoadWorkspaces);
+
+    /// <summary>宿主侧目录选择器（左栏「添加工作区」用）。</summary>
+    public Func<Task<string?>>? WorkspacePicker { get; set; }
+
+    /// <summary>正在重命名的工作区（左栏内联卡片）；null 表示卡片关闭。</summary>
+    [ObservableProperty]
+    private WorkspaceRow? _renamingWorkspace;
+
+    [ObservableProperty]
+    private string _renameWorkspaceName = "";
+
+    public bool HasRenamingWorkspace => RenamingWorkspace is not null;
+
+    partial void OnRenamingWorkspaceChanged(WorkspaceRow? value) =>
+        OnPropertyChanged(nameof(HasRenamingWorkspace));
+
+    [RelayCommand]
+    private void OpenWorkspace(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        // 目录被删 / 盘符不在：给可见反馈，不再静默返回。
+        if (row.IsMissing)
+        {
+            ReportWorkspaceProblem($"工作区目录不存在：{row.Path}");
+            return;
+        }
+        if (row.IsCurrent) return;
+        StartTrace.Mark($"workspace.open {row.Path}");
+        WorkspaceLauncher.Remember(row.Path);
+        WorkspaceOpenRequested?.Invoke(row.Path);
+    }
+
+    /// <summary>工作区入口的可见反馈（路径不存在 / 建立失败）；宿主侧也调它。</summary>
+    public void ReportWorkspaceProblem(string message) => AddAction(message, "workspace", message);
+
+    /// <summary>Ctrl+Shift+] / Ctrl+Shift+[：按最近使用顺序在未缺失的工作区之间循环。</summary>
+    [RelayCommand]
+    private void NextWorkspace() => CycleWorkspace(1);
+
+    [RelayCommand]
+    private void PreviousWorkspace() => CycleWorkspace(-1);
+
+    private void CycleWorkspace(int delta)
+    {
+        var rows = Workspaces.Where(w => !w.IsMissing).ToList();
+        if (rows.Count < 2) return;
+        var index = rows.FindIndex(w => w.IsCurrent);
+        if (index < 0) index = 0;
+        OpenWorkspace(rows[(index + delta + rows.Count) % rows.Count]);
+    }
+
+    [RelayCommand]
+    private async Task AddWorkspaceAsync()
+    {
+        if (WorkspacePicker is null) return;
+        var path = await WorkspacePicker().ConfigureAwait(true);
+        if (string.IsNullOrWhiteSpace(path)) return;
+        WorkspaceLauncher.Remember(path);
+        WorkspaceOpenRequested?.Invoke(path);
+    }
+
+    [RelayCommand]
+    private void RenameWorkspace(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        RenameWorkspaceName = row.DisplayName;
+        RenamingWorkspace = row;
+    }
+
+    [RelayCommand]
+    private void CancelRenameWorkspace()
+    {
+        RenamingWorkspace = null;
+        RenameWorkspaceName = "";
+    }
+
+    [RelayCommand]
+    private void ConfirmRenameWorkspace()
+    {
+        if (RenamingWorkspace is not { } row) return;
+        WorkspaceLauncher.Rename(row.Path, RenameWorkspaceName);
+        RenamingWorkspace = null;
+        RenameWorkspaceName = "";
+        LoadWorkspaces();
+        OnPropertyChanged(nameof(WorkspaceName));
+        OnPropertyChanged(nameof(ShellTitle));
+    }
+
+    /// <summary>只删注册项、不动磁盘目录；移除当前工作区时先切到邻居。</summary>
+    [RelayCommand]
+    private void RemoveWorkspace(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        var fallback = Workspaces.FirstOrDefault(w => !w.IsMissing && w.Path != row.Path);
+        WorkspaceLauncher.Forget(row.Path);
+        if (row.IsCurrent)
+        {
+            WorkspaceOpenRequested?.Invoke(fallback?.Path ?? DefaultCwd());
+        }
+        LoadWorkspaces();
+    }
+
+    [RelayCommand]
+    private void RefreshWorkspaces() => LoadWorkspaces();
+
+    /// <summary>
+    /// 宿主切回某个驻留工作区时调用：只刷新「当前工作区」标记与各行的 agent 列表。
+    /// 切换是热路径，这里不回读 <c>coax-workspaces.json</c>；集合真变了（外部改文件、
+    /// 新驻留工作区不在表里）才退回完整刷新。
+    /// </summary>
+    public void SyncWorkspaceSelection()
+    {
+        var current = WorkspaceLauncher.Normalize(Cwd);
+        if (Host is not null)
+        {
+            foreach (var path in Host.Residents.Keys)
+            {
+                if (!Workspaces.Any(row => string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
+                {
+                    LoadWorkspaces();
+                    return;
+                }
+            }
+        }
+        foreach (var row in Workspaces)
+        {
+            row.IsCurrent = current is not null &&
+                            string.Equals(row.Path, current, StringComparison.OrdinalIgnoreCase);
+            if (Host is not null && Host.Residents.TryGetValue(row.Path, out var resident))
+                row.SetAgents(resident.SessionTabs);
+        }
+        OnPropertyChanged(nameof(HasAnyAgents));
+    }
+
+    private void LoadWorkspaces()
+    {
+        var current = WorkspaceLauncher.Normalize(Cwd);
+        var paths = new List<string>();
+        if (current is not null) paths.Add(current);
+        paths.AddRange(WorkspaceLauncher.List().Select(entry => entry.Path));
+        // 已驻留但不在「最近工作区」里的目录也要出现，否则切过去以后列表会丢掉它。
+        if (Host is not null) paths.AddRange(Host.Residents.Keys);
+
+        // 行序只按显示名字母序（同名回退到路径）：打开 / 切换工作区、点击会话都不挪动任何一行。
+        var present = paths
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(WorkspaceLauncher.DisplayName, WorkspaceLauncher.NameComparer)
+            .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // 就地合并（不清空集合）：agent 每次增删 / 状态变化都会走到这里，整棵树重建会丢
+        // 左栏的滚动位置，也会让双击的第二次按下落到新控件上。这里只更新现有行的标记、
+        // agent 列表与行位次，行对象本身留在原处。
+        for (var i = Workspaces.Count - 1; i >= 0; i--)
+        {
+            if (!present.Contains(Workspaces[i].Path, StringComparer.OrdinalIgnoreCase))
+                Workspaces.RemoveAt(i);
+        }
+        for (var i = 0; i < present.Count; i++)
+        {
+            var path = present[i];
+            var row = Workspaces.FirstOrDefault(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (row is null)
+            {
+                row = new WorkspaceRow(path, WorkspaceLauncher.DisplayName(path), false);
+                Workspaces.Insert(Math.Min(i, Workspaces.Count), row);
+            }
+            var at = Workspaces.IndexOf(row);
+            if (at != i) Workspaces.Move(at, i);
+            row.DisplayName = WorkspaceLauncher.DisplayName(path);
+            row.IsMissing = !Directory.Exists(path);
+            row.IsCurrent = string.Equals(path, current, StringComparison.OrdinalIgnoreCase);
+            // 驻留工作区把它的会话标签原样搬过来；未驻留（还没切过去）的工作区是空行，
+            // 双击才起 agent。
+            if (Host is not null && Host.Residents.TryGetValue(path, out var resident))
+                row.SetAgents(resident.SessionTabs);
+            else
+                row.SetAgents(Array.Empty<SessionTabRow>());
+        }
+        OnPropertyChanged(nameof(HasAnyAgents));
+    }
+
+
+    /// <summary>树里是否有任何工作区起了 agent（空态提示用）。</summary>
+    public bool HasAnyAgents => Workspaces.Any(w => w.HasAgents);
+
+    /// <summary>双击工作区行：在该工作区起一个新 agent；宿主负责先切过去。</summary>
+    [RelayCommand]
+    private void LaunchAgent(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        if (row.IsMissing)
+        {
+            ReportWorkspaceProblem($"工作区目录不存在：{row.Path}");
+            return;
+        }
+        WorkspaceLauncher.Remember(row.Path);
+        StartTrace.Mark($"agent.launch {row.Path}");
+        AgentLaunchRequested?.Invoke(row.Path);
+    }
+
+    /// <summary>起一个新 agent（新会话）。宿主在切到目标工作区之后调用。</summary>
+    public void StartNewAgent() { StartTrace.Mark("session.start.new-agent"); _ = CreateSessionAsync(null); }
+
+    /// <summary>点开某个 agent（会话）：同工作区直接换视图，别的工作区交给宿主切过去再激活。</summary>
+    [RelayCommand]
+    private void OpenAgent(SessionTabRow? agent)
+    {
+        if (agent is null) return;
+        StartTrace.Mark($"agent.open {agent.LocalId} ws={agent.WorkspacePath}");
+        if (string.IsNullOrEmpty(agent.WorkspacePath)
+            || string.Equals(agent.WorkspacePath, Cwd, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateAgent(agent.LocalId);
+            return;
+        }
+        AgentOpenRequested?.Invoke(agent.WorkspacePath, agent.LocalId);
+    }
+
+    /// <summary>关闭某个 agent：同工作区直接关；别的工作区的交给宿主切过去再关。</summary>
+    [RelayCommand]
+    private void CloseAgent(SessionTabRow? agent)
+    {
+        if (agent is null) return;
+        if (string.IsNullOrEmpty(agent.WorkspacePath)
+            || string.Equals(agent.WorkspacePath, Cwd, StringComparison.OrdinalIgnoreCase))
+        {
+            _ = CloseAgentAsync(agent.LocalId);
+            return;
+        }
+        AgentCloseRequested?.Invoke(agent.WorkspacePath, agent.LocalId);
+    }
+
+    /// <summary>按 LocalId 激活 agent（宿主跨工作区打开时用）。</summary>
+    public void ActivateAgent(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r =>
+            string.Equals(r.LocalId, localId, StringComparison.Ordinal));
+        if (runtime is not null) ActivateSession(runtime);
+    }
+
+    /// <summary>按 LocalId 关闭 agent（宿主跨工作区关闭时用）。</summary>
+    public Task CloseAgentAsync(string localId)
+    {
+        var row = SessionTabs.FirstOrDefault(t => string.Equals(t.LocalId, localId, StringComparison.Ordinal));
+        return row is null ? Task.CompletedTask : CloseSessionTabAsync(row);
+    }
 
     /// <summary>Inspector 时间线：当前选中通道的报文（最新在上）。</summary>
     public ObservableCollection<WireLine> WireLines { get; } = [];
@@ -420,7 +1848,8 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>进程/报文/厂商通知等诊断日志：只在 inspector 里呈现，避免污染会话流。</summary>
     public ObservableCollection<LogRow> Diagnostics { get; } = [];
 
-    public ObservableCollection<string> ThemePacks { get; } = [];
+    /// <summary>可选主题包（进程级对象上的集合，切工作区不重建）。</summary>
+    public ObservableCollection<string> ThemePacks => Theme.ThemePacks;
 
     public ObservableCollection<string> Models { get; } = [];
 
@@ -435,7 +1864,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     public ObservableCollection<DiffLine> DiffLines { get; } = [];
 
-    /// <summary>hunk 级视图：每块可单独 Stage/Unstage/Revert。</summary>
+    /// <summary>hunk 级视图：每块可单独接受 / 取消接受 / 还原（审核标记，不改 Git index）。</summary>
     public ObservableCollection<HunkRow> DiffHunks { get; } = [];
 
     public bool HasDiffHunks => DiffHunks.Count > 0;
@@ -443,11 +1872,16 @@ public partial class MainWindowViewModel : ObservableObject
     public ObservableCollection<ToolSection> SettingsFacts { get; } = [];
 
     // ── 三栏布局：左导航 rail · 右侧 SidePane（资源管理器 + 文件查看器）· 底部终端 ──
-    public FileTreeViewModel FileTree { get; }
+    public FileTreeViewModel FileTree => _state.FileTree;
 
-    public FileViewerViewModel FileViewer { get; }
+    public FileViewerViewModel FileViewer => _state.FileViewer;
 
-    public TerminalViewModel Terminal { get; }
+    /// <summary>
+    /// 当前终端页签的视图模型。终端是唯一可多实例的右栏 kind，每个页签一份独立 PTY；
+    /// 未选中任何终端页签时回落到工作区自带的那个（详情见 <see cref="TerminalTabs"/>）。
+    /// </summary>
+    public TerminalViewModel Terminal =>
+        _terminals.FirstOrDefault(t => t.Id == _activeTerminalId)?.Terminal ?? Runtime.Terminal;
 
     [ObservableProperty]
     private bool _sidePaneOpen;
@@ -463,21 +1897,639 @@ public partial class MainWindowViewModel : ObservableObject
     /// 文件 / 终端 / 检查器一旦打开就顶掉它。改造前这四者是可叠加的整屏覆盖层，
     /// 现在是主区里互斥的面板，页头的页签条与各面板的 IsVisible 都吃这四个谓词。
     /// </summary>
-    public bool ShowWorkbenchPanel => !SidePaneOpen && !TerminalOpen && !InspectorOpen;
-
-    public bool ShowFilesPanel => SidePaneOpen;
-
-    public bool ShowTerminalPanel => TerminalOpen;
-
-    public bool ShowInspectorPanel => InspectorOpen;
+    /// <summary>左侧栏是否收起为 56 图标 rail（由宿主同步列宽）。</summary>
+    [ObservableProperty]
+    private bool _sidebarCollapsed;
 
     /// <summary>
-    /// nx 的「送审」键（Composer `#review-loop`）是否可用：宿主侧 Primary ↔ Reviewer 复核回路有载体
-    /// 才放行（nx `disabled={!reviewLoop?.hasCarrier}`，design 2026-09-18-review-loop-extension-native
-    /// §9.4「不能暗示一个做不到的复核」）。Coax 还没有这套回路，所以恒为 false —— 键按 nx 的禁用态
-    /// 呈现，不假装能送审。
+    /// 实际生效的折叠态（宿主在 <c>ApplyLayoutColumns</c> 里写）：窄窗自动收起时
+    /// <see cref="SidebarCollapsed"/> 仍是用户的展开偏好，rail 与内容区的切换要跟这一位走。
     /// </summary>
-    public bool ReviewLoopAvailable => false;
+    [ObservableProperty]
+    private bool _sidebarRailShown;
+
+    [RelayCommand]
+    private void ToggleSidebar() => SidebarCollapsed = !SidebarCollapsed;
+
+    /// <summary>收起 / 展开 details 列（Ctrl+Alt+B）；展开时回到上一个页签。</summary>
+    [RelayCommand]
+    private void ToggleDetails() => DetailsOpen = !DetailsOpen;
+
+    /// <summary>
+    /// 右侧 details 是一组可切换的页签（工作台 / 文件 / 终端 / 检查器）：切 tab 只换可见面板，
+    /// 其余面板保持挂载（终端 PTY、文件页签、检查器时间线都不重建）。关闭 details 时宽度归零、
+    /// 子树仍留在树上，再打开时恢复到上一个 tab。
+    /// </summary>
+    [ObservableProperty]
+    private bool _detailsOpen;
+
+    /// <summary>右栏最大化：临时占满主区，center 收成 0 宽（右栏页签条仍可点回）。</summary>
+    [ObservableProperty]
+    private bool _detailsMaximized;
+
+    [RelayCommand]
+    private void ToggleDetailsMaximized()
+    {
+        if (!DetailsOpen) return;
+        DetailsMaximized = !DetailsMaximized;
+    }
+
+    /// <summary>details 的活动页签：0 工作台 / 1 文件 / 2 终端 / 3 检查器。</summary>
+    [ObservableProperty]
+    private int _detailsTab = 1;
+
+    /// <summary>
+    /// 「新建页签」入口页：与页签全关时的空态是同一份按钮组。
+    /// 打开时压住所有面板（页签条保持原样），选一个面板后自动收起。
+    /// </summary>
+    [ObservableProperty]
+    private bool _detailsPickerOpen;
+
+    public bool ShowDetailsEmpty => !HasAnyDetailsTab || DetailsPickerOpen;
+
+    public bool ShowWorkbenchPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 0 && WorkbenchTabOpen;
+
+    public bool ShowFilesPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 1 && FilesTabOpen;
+
+    public bool ShowTerminalPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 2 && HasTerminalTab;
+
+    public bool ShowInspectorPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 3 && InspectorTabOpen;
+
+    // 单例 kind 的「页签还在条上」：关闭只收页签，面板实例与状态保持挂载（见 §2.5）。
+    [ObservableProperty]
+    private bool _workbenchTabOpen = true;
+
+    [ObservableProperty]
+    private bool _filesTabOpen = true;
+
+    [ObservableProperty]
+    private bool _inspectorTabOpen;
+
+    partial void OnWorkbenchTabOpenChanged(bool value) => RefreshDetailsTabs();
+
+    partial void OnFilesTabOpenChanged(bool value) => RefreshDetailsTabs();
+
+    partial void OnInspectorTabOpenChanged(bool value) => RefreshDetailsTabs();
+
+    // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY） ──
+    private List<TerminalTabRow> _terminals => _state.Terminals;
+    private string _activeTerminalId
+    {
+        get => _state.ActiveTerminalId;
+        set => _state.ActiveTerminalId = value;
+    }
+    private int _terminalSeq
+    {
+        get => _state.TerminalSeq;
+        set => _state.TerminalSeq = value;
+    }
+    /// <summary>页签条是否已经从布局清单恢复过（每个工作区只恢复一次，之后以用户操作为准）。</summary>
+    private bool _paneStateApplied
+    {
+        get => _state.PaneStateApplied;
+        set => _state.PaneStateApplied = value;
+    }
+
+    /// <summary>打开的终端页签（按打开顺序）；关闭时先停掉该页签的 PTY 再移出。</summary>
+    public IReadOnlyList<TerminalTabRow> Terminals => _terminals;
+
+    /// <summary>当前选中的终端页签 id；没有终端页签时为空。</summary>
+    public string ActiveTerminalId => _activeTerminalId;
+
+    public bool HasTerminalTab => _terminals.Count > 0;
+
+    /// <summary>
+    /// details 页签条的数据源（顺序：工作台 → 文件 → 终端 × N → 检查器）。集合就地增删、
+    /// 页签对象可观察，切换只改 <see cref="DetailsTabRow.IsActive"/>，页签条不整条重建。
+    /// </summary>
+    public ObservableCollection<DetailsTabRow> DetailsTabs
+    {
+        get => _detailsTabs;
+        private set => SetProperty(ref _detailsTabs, value);
+    }
+    private ObservableCollection<DetailsTabRow> _detailsTabs = [];
+
+    /// <summary>右栏里还有任何页签（空态按钮组的反面）。</summary>
+    public bool HasAnyDetailsTab => WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen;
+
+    /// <summary>页签条上的 kind（0..3）当前是否在条上；终端按「有没有终端页签」判定。</summary>
+    public bool IsPaneTabOpen(int kind) => kind switch
+    {
+        0 => WorkbenchTabOpen,
+        1 => FilesTabOpen,
+        2 => HasTerminalTab,
+        3 => InspectorTabOpen,
+        _ => false,
+    };
+
+    private void SetPaneTabOpen(int kind, bool open)
+    {
+        switch (kind)
+        {
+            case 0: WorkbenchTabOpen = open; break;
+            case 1: FilesTabOpen = open; break;
+            case 3: InspectorTabOpen = open; break;
+            case 2:
+                // 终端没有单一开关：收起这个 kind 等于关掉本工作区的全部终端页签。
+                if (!open) CloseAllTerminalTabs();
+                break;
+            default: return;
+        }
+        RefreshDetailsTabs();
+        NotifyMainPanels();
+    }
+
+    /// <summary>新建一条终端页签并聚焦（终端是唯一可多实例的 kind）。</summary>
+    [RelayCommand]
+    private void NewTerminalTab()
+    {
+        var row = CreateTerminalTab();
+        DetailsPickerOpen = false;
+        DetailsTab = 2;
+        DetailsOpen = true;
+        TerminalOpen = true;
+        row.Terminal.EnsureStarted();
+    }
+
+    private TerminalTabRow CreateTerminalTab()
+    {
+        _terminalSeq++;
+        var row = new TerminalTabRow
+        {
+            Id = "term-" + _terminalSeq,
+            Title = "终端 " + _terminalSeq,
+            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled),
+        };
+        _terminals.Add(row);
+        _activeTerminalId = row.Id;
+        OnPropertyChanged(nameof(Terminals));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+        RefreshDetailsTabs();
+        return row;
+    }
+
+    /// <summary>关闭一条终端页签：结束该 PTY；关的是当前页签时切到剩下的页签。</summary>
+    [RelayCommand]
+    private void CloseTerminalTab(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is null) return;
+        _terminals.Remove(row);
+        row.Terminal.Shutdown();
+        if (string.Equals(_activeTerminalId, row.Id, StringComparison.Ordinal))
+            _activeTerminalId = _terminals.LastOrDefault()?.Id ?? "";
+        OnPropertyChanged(nameof(Terminals));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+        if (DetailsTab == 2)
+        {
+            if (_terminals.FirstOrDefault(t => string.Equals(t.Id, _activeTerminalId, StringComparison.Ordinal))
+                is { } next) next.Terminal.EnsureStarted();
+            else FocusNextOpenTab(2);
+        }
+        RefreshDetailsTabs();
+    }
+
+    private void CloseAllTerminalTabs()
+    {
+        if (_terminals.Count == 0) return;
+        foreach (var row in _terminals) row.Terminal.Shutdown();
+        _terminals.Clear();
+        _activeTerminalId = "";
+        OnPropertyChanged(nameof(Terminals));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+    }
+
+    // ── agent 终端条带（P1/P2：宿主 run_terminal + ACP terminal_* 的统一投影） ──
+
+    /// <summary>跨工作区跳转到某条运行记录（宿主负责先切工作区，再调 <see cref="FocusAgentTerminals"/>）。</summary>
+    public event Action<string, string?>? AgentTerminalFocusRequested;
+
+    /// <summary>条目输出抽屉刚展开：宿主据此把抽屉滚到底（逐条滚动条不在窗口 namescope 里）。</summary>
+    public event Action<AgentTerminalEntry>? AgentTerminalDrawerOpened;
+
+    public ObservableCollection<AgentTerminalEntry> AgentTerminalRuns => AgentTerminals.Entries;
+
+    public int AgentTerminalRunningCount => AgentTerminals.RunningCount;
+
+    public bool HasAgentTerminals => AgentTerminals.Count > 0;
+
+    /// <summary>页头 chip 的可见性（只在有运行项时出现）。</summary>
+    public bool AgentTerminalsRunning => AgentTerminalRunningCount > 0;
+
+    /// <summary>收起态的摘要：运行数 + 最近一条命令；无运行项时退化成记录数。</summary>
+    public string AgentTerminalSummary
+    {
+        get
+        {
+            var running = AgentTerminalRunningCount;
+            var latest = AgentTerminals.Entries.FirstOrDefault();
+            if (running > 0)
+                return latest is null
+                    ? $"{running} 个 agent 命令运行中"
+                    : $"{running} 个 agent 命令运行中 · 最近 {latest.CommandDisplay}";
+            return $"agent 运行记录（{AgentTerminals.Count}）";
+        }
+    }
+
+    public string AgentTerminalExpandedGlyph => AgentTerminalExpanded ? "▴" : "▾";
+
+    [ObservableProperty]
+    private bool _agentTerminalExpanded;
+
+    partial void OnAgentTerminalExpandedChanged(bool value) =>
+        OnPropertyChanged(nameof(AgentTerminalExpandedGlyph));
+
+    private void OnAgentTerminalsChanged()
+    {
+        OnPropertyChanged(nameof(AgentTerminalRunningCount));
+        OnPropertyChanged(nameof(HasAgentTerminals));
+        OnPropertyChanged(nameof(AgentTerminalsRunning));
+        OnPropertyChanged(nameof(AgentTerminalSummary));
+    }
+
+    [RelayCommand]
+    private void ToggleAgentTerminals() => AgentTerminalExpanded = !AgentTerminalExpanded;
+
+    /// <summary>页头 chip：定位最近一条运行记录（后台工作区先切过去）。</summary>
+    [RelayCommand]
+    private void OpenAgentTerminals()
+    {
+        var entry = AgentTerminals.Entries.FirstOrDefault(e => e.IsRunning)
+                    ?? AgentTerminals.Entries.FirstOrDefault();
+        if (entry?.WorkspaceId is { Length: > 0 } workspaceId &&
+            !string.Equals(workspaceId, _workspaceId, StringComparison.Ordinal))
+        {
+            var path = Host?.Residents.Values
+                .FirstOrDefault(s => string.Equals(s.WorkspaceId, workspaceId, StringComparison.Ordinal))?.Cwd;
+            if (path is not null)
+            {
+                AgentTerminalFocusRequested?.Invoke(path, entry.Id);
+                return;
+            }
+        }
+        FocusAgentTerminals(entry?.Id);
+    }
+
+    /// <summary>切到右栏终端页并展开条带；<paramref name="entryId"/> 非空时同时展开该条输出。</summary>
+    public void FocusAgentTerminals(string? entryId)
+    {
+        AgentTerminalExpanded = true;
+        if (entryId is not null)
+        {
+            var entry = AgentTerminals.Entries.FirstOrDefault(e =>
+                string.Equals(e.Id, entryId, StringComparison.Ordinal));
+            if (entry is not null)
+            {
+                entry.IsExpanded = true;
+                AgentTerminalDrawerOpened?.Invoke(entry);
+            }
+        }
+        if (!HasTerminalTab)
+        {
+            var row = CreateTerminalTab();
+            row.Terminal.EnsureStarted();
+        }
+        DetailsPickerOpen = false;
+        DetailsOpen = true;
+        DetailsTab = 2;
+        TerminalOpen = true;
+        RefreshDetailsTabs();
+        OnPropertyChanged(nameof(AgentTerminalSummary));
+    }
+
+    [RelayCommand]
+    private void StopAgentTerminal(AgentTerminalEntry? entry)
+    {
+        if (entry is null) return;
+        AgentTerminals.Stop(entry.Id);
+    }
+
+    [RelayCommand]
+    private void ToggleAgentTerminalOutput(AgentTerminalEntry? entry)
+    {
+        if (entry is null) return;
+        entry.IsExpanded = !entry.IsExpanded;
+        if (entry.IsExpanded) AgentTerminalDrawerOpened?.Invoke(entry);
+    }
+
+    [RelayCommand]
+    private void ClearCompletedAgentTerminals() => AgentTerminals.ClearCompleted();
+
+    /// <summary>点页签条：key 是单例 kind 的编号，或终端页签的实例 id。</summary>
+    [RelayCommand]
+    private void SelectDetailsTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        DetailsPickerOpen = false;
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= 3)
+        {
+            ShowPaneTab(kind);
+            return;
+        }
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
+        if (row is null) return;
+        _activeTerminalId = row.Id;
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+        // 已经停在终端 kind 时 DetailsTab 不会变，高亮由这里手动刷新。
+        DetailsTab = 2;
+        DetailsOpen = true;
+        TerminalOpen = true;
+        row.Terminal.EnsureStarted();
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>页签条上的关闭键：单例 kind 收起该页签，终端页签结束该 PTY。</summary>
+    [RelayCommand]
+    private void CloseDetailsTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= 3)
+        {
+            if (kind == 2)
+            {
+                CloseAllTerminalTabs();
+                FocusNextOpenTab(2);
+                RefreshDetailsTabs();
+                return;
+            }
+            ClosePaneTabAt(kind);
+            return;
+        }
+        CloseTerminalTab(key);
+    }
+
+    /// <summary>右键「关闭其他页签」：保留当前页签，其余按单例 kind / 终端实例逐个关闭。</summary>
+    [RelayCommand]
+    private void CloseOtherDetailsTabs(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        foreach (var row in DetailsTabs.ToList())
+        {
+            if (string.Equals(row.Key, key, StringComparison.Ordinal)) continue;
+            CloseDetailsTab(row.Key);
+        }
+        SelectDetailsTab(key);
+    }
+
+    /// <summary>右键「全部关闭」：页签全收起（终端实例结束 PTY），右栏留在空态入口。</summary>
+    [RelayCommand]
+    private void CloseAllDetailsTabs()
+    {
+        foreach (var row in DetailsTabs.ToList()) CloseDetailsTab(row.Key);
+    }
+
+    private void ClosePaneTabAt(int kind)
+    {
+        if (kind is < 0 or > 3) return;
+        SetPaneTabOpen(kind, false);
+        FocusNextOpenTab(kind);
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>
+    /// 收掉某类页签后，把焦点交给剩下的第一个。一个都不剩时右栏保持打开：空态给四个
+    /// 打开入口（§2.5），而不是把整列收掉、让用户再去找右栏开关。
+    /// </summary>
+    private void FocusNextOpenTab(int closingKind)
+    {
+        if (DetailsTab != closingKind) return;
+        var next = Enumerable.Range(0, 4).FirstOrDefault(IsPaneTabOpen, -1);
+        if (next >= 0) DetailsTab = next;
+    }
+
+    /// <summary>打开某页签（页头按钮 / 快捷键 / 空态按钮）：顺手把它放回页签条。</summary>
+    private void ShowPaneTab(int index)
+    {
+        DetailsPickerOpen = false;
+        if (index == 2 && !HasTerminalTab) CreateTerminalTab();
+        SetPaneTabOpen(index, true);
+        DetailsTab = index;
+        DetailsOpen = true;
+        if (index == 2)
+        {
+            TerminalOpen = true;
+            Terminal.EnsureStarted();
+        }
+    }
+
+    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器）。</summary>
+    [RelayCommand]
+    private void OpenDetailsTab(string? kind)
+    {
+        if (!int.TryParse(kind, out var value) || value is < 0 or > 3) return;
+        ShowPaneTab(value);
+    }
+
+    /// <summary>
+    /// 页签条上的 + 号：打开与「页签全关」相同的入口页，由用户选择要打开的面板。
+    /// 以前这里是「新建终端」，已有页签时无法回到工作台 / 文件 / 检查器的入口。
+    /// </summary>
+    [RelayCommand]
+    private void OpenDetailsPicker()
+    {
+        DetailsPickerOpen = true;
+        DetailsOpen = true;
+        NotifyMainPanels();
+    }
+
+    partial void OnDetailsPickerOpenChanged(bool value)
+    {
+        RefreshDetailsTabs();
+        NotifyMainPanels();
+    }
+
+    /// <summary>刷新页签条：就地合并集合、更新标题与高亮，并通知所有由它派生的可见性。</summary>
+    private void RefreshDetailsTabs()
+    {
+        var desired = new List<DetailsTabRow>();
+        if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "工作台", "IconLayers"));
+        if (FilesTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Files, "文件", "IconFolderTree"));
+        foreach (var t in _terminals)
+        {
+            desired.Add(new DetailsTabRow
+            {
+                Kind = DetailsTabKind.Terminal,
+                TerminalId = t.Id,
+                Terminal = t.Terminal,
+                Title = t.Title,
+                Icon = ResolveIcon("IconTerminal"),
+            });
+        }
+        if (InspectorTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Inspector, "检查器", "IconActivity"));
+
+        foreach (var row in desired) row.IsActive = IsDetailsTabActive(row);
+
+        // 页签条整表替换（单次 Reset），不逐条 Remove / Insert / Move：多次集合变更会在
+        // ItemsControl 容器生成器处理通知期间再次改动集合（右栏宽度归零再展开时实测
+        // 撞出过 Collection was modified）。键序不变（只是切高亮）时保留原实例就地更新，
+        // 免得每次点页签都重建页签按钮。
+        var sameKeys = desired.Count == DetailsTabs.Count;
+        for (var i = 0; sameKeys && i < desired.Count; i++)
+            sameKeys = string.Equals(desired[i].Key, DetailsTabs[i].Key, StringComparison.Ordinal);
+        if (sameKeys)
+        {
+            for (var i = 0; i < desired.Count; i++)
+            {
+                DetailsTabs[i].Title = desired[i].Title;
+                DetailsTabs[i].Icon = desired[i].Icon;
+                DetailsTabs[i].IsActive = desired[i].IsActive;
+            }
+        }
+        else
+        {
+            DetailsTabs = new ObservableCollection<DetailsTabRow>(desired);
+        }
+
+        OnPropertyChanged(nameof(HasAnyDetailsTab));
+        OnPropertyChanged(nameof(ShowDetailsEmpty));
+        OnPropertyChanged(nameof(HasTerminalTab));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        NotifyMainPanels();
+    }
+
+    private bool IsDetailsTabActive(DetailsTabRow row) => !DetailsPickerOpen && (row.Kind switch
+    {
+        DetailsTabKind.Workbench => DetailsTab == 0,
+        DetailsTabKind.Files => DetailsTab == 1,
+        DetailsTabKind.Inspector => DetailsTab == 3,
+        _ => DetailsTab == 2 && string.Equals(row.TerminalId, _activeTerminalId, StringComparison.Ordinal),
+    });
+
+    private static DetailsTabRow MakeDetailsTab(DetailsTabKind kind, string title, string iconKey) => new()
+    {
+        Kind = kind,
+        Title = title,
+        Icon = ResolveIcon(iconKey),
+    };
+
+    /// <summary>页签图标取自应用资源（Themes/CoaxIcons.axaml）；没有 Application 时返回 null。</summary>
+    private static Geometry? ResolveIcon(string key) =>
+        Application.Current is { } app && app.Resources.TryGetResource(key, null, out var value)
+            ? value as Geometry
+            : null;
+
+    /// <summary>构造期先摆出页签条；PTY 不在这里启动，等终端页签第一次可见时再 EnsureStarted。</summary>
+    private void InitTerminalTabs() => RefreshDetailsTabs();
+
+    /// <summary>
+    /// 从布局清单恢复页签条（宿主在切换到某工作区的第一次恢复时调用；之后用户怎么改都不再覆盖）。
+    /// 缺字段（旧布局文件）保留「工作台 + 文件」的默认条，显式空列表恢复成空态；终端页签只恢复
+    /// 条数与顺序，PTY 仍然等页签第一次可见时才起。
+    /// </summary>
+    public void ApplyPaneState(IReadOnlyList<int>? kinds)
+    {
+        if (_paneStateApplied) return;
+        _paneStateApplied = true;
+        if (kinds is null) return;
+        WorkbenchTabOpen = kinds.Contains(0);
+        FilesTabOpen = kinds.Contains(1);
+        InspectorTabOpen = kinds.Contains(3);
+        var terminals = kinds.Count(k => k == 2);
+        for (var i = 0; i < terminals; i++) CreateTerminalTab();
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>
+    /// 按布局清单一次性恢复右栏：页签集合与活动页签一起落位。单独设 <see cref="DetailsTab"/>
+    /// 会把该 kind 又放回页签条，显式空列表就恢复不出空态。
+    /// </summary>
+    public void ApplyPaneLayoutState(IReadOnlyList<int>? kinds, int tab, bool open)
+    {
+        ApplyPaneState(kinds);
+        DetailsPickerOpen = false;
+        _suppressTabAutoOpen = true;
+        try
+        {
+            var target = Math.Clamp(tab, 0, 3);
+            // 旧布局文件没有页签集合：目标 kind 不在条上就退到条上的第一个，
+            // 否则四个面板全隐藏、空态又被「有条」挡住，右栏会读作一块空白。
+            if (!IsPaneTabOpen(target))
+            {
+                var first = Enumerable.Range(0, 4).FirstOrDefault(IsPaneTabOpen, -1);
+                if (first >= 0) target = first;
+            }
+            DetailsTab = target;
+        }
+        finally
+        {
+            _suppressTabAutoOpen = false;
+        }
+        DetailsOpen = open;
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>布局恢复期间抑制「设 DetailsTab 即打开该页签」的副作用。</summary>
+    private bool _suppressTabAutoOpen;
+
+    /// <summary>切工作区恢复状态期间为 true：程序化赋值不触发对 agent 的写操作。</summary>
+    private bool _applyingState;
+
+    /// <summary>
+    /// 正在把某个工作区的状态装进字段（<see cref="ApplyWorkspaceState"/> 全程）。
+    /// 视图据此把「通知 → 重排列」推迟到装完后一次做完。
+    /// </summary>
+    public bool RestoringState { get; private set; }
+
+    /// <summary>页签条状态（条上顺序，终端按条数重复 2）；宿主写回布局清单。</summary>
+    public IReadOnlyList<int> PaneStateSnapshot()
+    {
+        var kinds = new List<int>();
+        if (WorkbenchTabOpen) kinds.Add(0);
+        if (FilesTabOpen) kinds.Add(1);
+        for (var i = 0; i < _terminals.Count; i++) kinds.Add(2);
+        if (InspectorTabOpen) kinds.Add(3);
+        return kinds;
+    }
+
+    /// <summary>
+    /// nx 的「送审」键（Composer `#review-loop`）：现场有 reviewer / designer+reviewer 职责的 worker
+    /// 才放行（nx `disabled={!reviewLoop?.hasCarrier}`）；回路正在跑时按钮切到「停止复核」。
+    /// </summary>
+    public bool ReviewLoopAvailable => _state.Runtime is not null && ReviewLoop.HasCarrier();
+
+    /// <summary>复核回路当前是否在跑（页头按钮的 active 态）。</summary>
+    [ObservableProperty]
+    private bool _reviewLoopActive;
+
+    /// <summary>复核状态文案（送审 / 等待交付 / reviewer 出意见 / 第 N 轮）。</summary>
+    [ObservableProperty]
+    private string _reviewLoopStatus = "送审：当前没有 reviewer 载体";
+
+    public string ReviewLoopTip => _state.Runtime is null
+        ? "送审：当前没有 reviewer 载体"
+        : ReviewLoop.Snapshot().Title;
+
+    [RelayCommand]
+    private void ToggleReviewLoop()
+    {
+        ReviewLoop.Toggle();
+        ApplyReviewLoopState(ReviewLoop.Snapshot());
+    }
+
+    private void ApplyReviewLoopState(ReviewLoopState state)
+    {
+        ReviewLoopActive = state.Active;
+        ReviewLoopStatus = state.Title;
+        OnPropertyChanged(nameof(ReviewLoopAvailable));
+        OnPropertyChanged(nameof(ReviewLoopTip));
+    }
+
+    /// <summary>
+    /// 某个会话流的 Markdown（复核回路的待审对象与导出共用同一套版面）。
+    /// 显式接收会话：后台复核拿的是目标会话的行，不读窗口当前选中的那份。
+    /// </summary>
+    public string BuildTranscriptMarkdown(SessionRuntime? runtime = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append("# Coax session\n\n");
+        AppendTranscriptMarkdown(sb, runtime?.Rows ?? Rows);
+        return sb.ToString();
+    }
 
     /// <summary>工作台页签里「自动化」那一个的下标（`TabControl#WorkbenchTabs` 的第 5 个 TabItem）。</summary>
     private const int AutomationTabIndex = 4;
@@ -489,8 +2541,39 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnTerminalOpenChanged(bool value) => NotifyMainPanels();
 
+    partial void OnDetailsOpenChanged(bool value)
+    {
+        if (!value)
+        {
+            DetailsMaximized = false;
+            // 右栏收起后下次打开回到上次的页签，不停在入口页。
+            DetailsPickerOpen = false;
+        }
+        NotifyMainPanels();
+        // 重新打开右栏即可能重新露出「轨迹」页签：补一次隐藏期间记账的重建。
+        FlushTrajectoryIfDirty();
+    }
+
+    partial void OnDetailsTabChanged(int value)
+    {
+        // 切到某页签即把它放回页签条：× / 快捷键收起的页签，用页头按钮还能叫回来。
+        // 按布局恢复时跳过（ApplyPaneLayoutState）：显式空页签列表要留在空态。
+        if (!_suppressTabAutoOpen && value is >= 0 and <= 3)
+        {
+            // 布局恢复可能直接停在终端页签：没有终端页签时补一条（PTY 在页签可见时才启动）。
+            if (value == 2 && !HasTerminalTab) CreateTerminalTab();
+            SetPaneTabOpen(value, true);
+            DetailsPickerOpen = false;
+        }
+        RefreshDetailsTabs();
+        NotifyMainPanels();
+        // 右栏切到工作台时「轨迹」页签可能重新可见：把隐藏期间记账的那次重建补上。
+        FlushTrajectoryIfDirty();
+    }
+
     private void NotifyMainPanels()
     {
+        OnPropertyChanged(nameof(ShowDetailsEmpty));
         OnPropertyChanged(nameof(ShowWorkbenchPanel));
         OnPropertyChanged(nameof(ShowFilesPanel));
         OnPropertyChanged(nameof(ShowTerminalPanel));
@@ -498,13 +2581,11 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowAutomationTab));
     }
 
-    /// <summary>收起另三个主区面板：打开某一个之前调，保证「四选一」。</summary>
+    /// <summary>收起 details 列（宽度归零、子树保持挂载）；再打开时回到上一个 tab。</summary>
     private void CloseMainPanels()
     {
         WorkbenchOpen = false;
-        SidePaneOpen = false;
-        TerminalOpen = false;
-        InspectorOpen = false;
+        DetailsOpen = false;
     }
 
     [ObservableProperty]
@@ -531,7 +2612,32 @@ public partial class MainWindowViewModel : ObservableObject
     private string _inputText = "";
 
     [ObservableProperty]
-    private string _statusText = "启动中";
+    private string _statusText = "没有打开的会话";
+
+    /// <summary>
+    /// 状态胶囊悬停：会话状态 + MCP 服务清单（nx `statusBarTooltip.ts` 的
+    /// 「MCP 服务（N）」行）。状态词本身留在胶囊上，长清单只进 tooltip。
+    /// </summary>
+    public string StatusTip
+    {
+        get
+        {
+            if (_state.Runtime is not { Mcp.Running: true } runtime)
+                return StatusText + Environment.NewLine + "MCP 服务（0）：未启动";
+            var names = runtime.Mcp.Endpoints.Select((_, i) => i switch
+            {
+                0 => "chatacp-tools",
+                1 => "chatacp-context",
+                2 => "chatacp-wci",
+                3 => "chatacp-workers",
+                _ => "mcp",
+            });
+            return StatusText + Environment.NewLine
+                + $"MCP 服务（{runtime.Mcp.Endpoints.Count}）：" + string.Join("、", names);
+        }
+    }
+
+    partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(StatusTip));
 
     /// <summary>
     /// 胶囊可见文案，对应 nx `Chrome.tsx` 的 `pillText`：只给状态词（就绪 / 工作中 / 错误 /
@@ -540,7 +2646,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// 只有短文案在任何窗口宽度下都不会被省略号截断。
     /// </summary>
     [ObservableProperty]
-    private string _statusPill = "启动中";
+    private string _statusPill = "就绪";
 
     /// <summary>状态药丸状态：ready / running / error。</summary>
     [ObservableProperty]
@@ -552,131 +2658,72 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _modelText = "";
 
-    [ObservableProperty]
-    private string _themeTitle = "Coax";
+    // ── 主题：全进程一份（ShellTheme），VM 上只留绑定转发 ──
+    // 窗口级外观属于进程，不属于某个工作区：切工作区 / 切 agent 只换这些转发的读取者，
+    // 主题对象本身不重建、不重解析、不重解码（§九 X3）。
 
-    [ObservableProperty]
-    private string _themeSubtitle = "Grok Build 桌面版";
+    public ShellTheme Theme { get; } = ShellTheme.Shared;
 
-    [ObservableProperty]
-    private string? _wallpaperPath;
+    public string ThemeTitle => Theme.ThemeTitle;
+
+    public string ThemeSubtitle => Theme.ThemeSubtitle;
+
+    public string? WallpaperPath => Theme.WallpaperPath;
 
     /// <summary>主题包背景图（Avalonia 位图；无包时为 null）。</summary>
-    [ObservableProperty]
-    private Bitmap? _wallpaper;
+    public Bitmap? Wallpaper => Theme.Wallpaper;
 
-    [ObservableProperty]
-    private double _wallpaperOpacity = 0.35;
+    public double WallpaperOpacity => Theme.WallpaperOpacity;
 
     /// <summary>壁纸画刷：nx 的 `background-size:cover` + `background-position:focusX% focusY%`。</summary>
-    [ObservableProperty]
-    private ImageBrush? _wallpaperBrush;
+    public ImageBrush? WallpaperBrush => Theme.WallpaperBrush;
 
-    private Size _wallpaperViewport;
-    private double _wallpaperFocusX = 0.62;
-    private double _wallpaperFocusY = 0.45;
+    public double WallpaperWashOpacity => Theme.WallpaperWashOpacity;
 
     /// <summary>
     /// 工作台的独立资源字典（nx <c>theme.workersUiTheme</c>）：宿主把它挂到工作台面板的
     /// <c>Resources</c> 上，该子树里的 <c>Coax*</c> 令牌整体改从工作台主题包解析。
     /// </summary>
-    [ObservableProperty]
-    private IResourceDictionary? _workersResources;
+    public IResourceDictionary? WorkersResources => Theme.WorkersResources;
 
     /// <summary>工作台主题包的背景图（与整窗壁纸各自独立）。</summary>
-    [ObservableProperty]
-    private Bitmap? _workersWallpaper;
+    public Bitmap? WorkersWallpaper => Theme.WorkersWallpaper;
 
-    [ObservableProperty]
-    private ImageBrush? _workersWallpaperBrush;
+    public ImageBrush? WorkersWallpaperBrush => Theme.WorkersWallpaperBrush;
 
-    [ObservableProperty]
-    private double _workersWallpaperOpacity;
+    public double WorkersWallpaperOpacity => Theme.WorkersWallpaperOpacity;
 
-    [ObservableProperty]
-    private double _workersWallpaperWashOpacity;
+    public double WorkersWallpaperWashOpacity => Theme.WorkersWallpaperWashOpacity;
 
     /// <summary>
     /// 主区壁纸层下的不透明底：取主区主题包（workersUiTheme）的底色，把窗口级（侧栏主题包）
     /// 的底色挡住 —— 右侧所有页面共用这套底，与 nx 编辑器 webview 独立取 workersUiTheme 同构。
     /// </summary>
-    [ObservableProperty]
-    private IBrush? _workersBgBrush;
+    public IBrush? WorkersBgBrush => Theme.WorkersBgBrush;
 
     /// <summary>
     /// 主区洗色画刷：与 <c>CoaxWashBrush</c> 同一配方，但取主区主题包（workersUiTheme）的底色 ——
-    /// 主区壁纸层在公共资源树之外，DynamicResource 拿不到工作台包的画刷，由 VM 直接构造。
+    /// 主区壁纸层在公共资源树之外，DynamicResource 拿不到工作台包的画刷，由主题对象直接构造。
     /// </summary>
-    [ObservableProperty]
-    private IBrush? _workersWashBrush;
+    public IBrush? WorkersWashBrush => Theme.WorkersWashBrush;
 
-    private Size _workersViewport;
-    private double _workersFocusX = 0.62;
-    private double _workersFocusY = 0.45;
-
-    /// <summary>
-    /// 复刻 nx 的壁纸摆位。Avalonia 没有 background-position，等价做法是先算出「覆盖视口时
-    /// 真正可见的那块源图矩形」（宽高比与视口一致），交给 <see cref="ImageBrush.SourceRect"/>，
-    /// 再用 Fill 拉满视口；可见矩形左上角的溢出分配比例即 CSS 的 focusX/focusY。
-    /// 视口变化（窗口缩放）要重算，故由宿主在 SizeChanged 里回调。
-    /// </summary>
-    public void UpdateChatWallpaperGeometry(Size viewport)
+    public double ImageWeight
     {
-        if (viewport.Width > 0 && viewport.Height > 0) _wallpaperViewport = viewport;
-        WallpaperBrush = CoverBrush(Wallpaper, _wallpaperViewport, _wallpaperFocusX, _wallpaperFocusY);
+        get => Theme.ImageWeight;
+        set => Theme.ImageWeight = value;
     }
 
-    /// <summary>
-    /// 主区（编辑器区）壁纸的视口：右侧所有面板（文件 / 终端 / 检查器 / 工作台）共用一张
-    /// <c>theme.workersUiTheme</c> 背景图，cover 摆位对齐主区矩形 —— 对标 ChatACP 原版里
-    /// 编辑器 webview 独立挂壁纸、侧栏 webview 独立挂壁纸的规则。
-    /// </summary>
-    public void UpdateMainWallpaperGeometry(Size viewport)
+    public double ChromeBlur
     {
-        if (viewport.Width > 0 && viewport.Height > 0) _workersViewport = viewport;
-        WorkersWallpaperBrush = CoverBrush(WorkersWallpaper, _workersViewport, _workersFocusX, _workersFocusY);
+        get => Theme.ChromeBlur;
+        set => Theme.ChromeBlur = value;
     }
 
-    /// <summary>
-    /// 与 <c>CoaxWashBrush</c> 同一配方（apply.ts::backgroundLayerCss 的 body::before 洗色），
-    /// 供主区壁纸层取工作台主题包的底色。
-    /// </summary>
-    private static LinearGradientBrush WashGradient(Avalonia.Media.Color bg)
-    {
-        Avalonia.Media.Color WithAlpha(double a) =>
-            Avalonia.Media.Color.FromArgb((byte)Math.Round(255 * Math.Clamp(a, 0, 1)), bg.R, bg.G, bg.B);
-        return new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(WithAlpha(0.45), 0),
-                new GradientStop(WithAlpha(0.12), 0.45),
-                new GradientStop(WithAlpha(0.0), 1),
-            },
-        };
-    }
+    /// <summary>壁纸摆位重算（窗口缩放 / 右栏尺寸变化时由视图回调）。</summary>
+    public void UpdateChatWallpaperGeometry(Size viewport) => Theme.UpdateChatWallpaperGeometry(viewport);
 
-    private static ImageBrush? CoverBrush(Bitmap? bitmap, Size viewport, double focusX, double focusY)
-    {
-        if (bitmap is null || viewport.Width <= 0 || viewport.Height <= 0) return null;
-        double iw = bitmap.PixelSize.Width, ih = bitmap.PixelSize.Height;
-        if (iw <= 0 || ih <= 0) return null;
-
-        var scale = Math.Max(viewport.Width / iw, viewport.Height / ih);
-        var sw = Math.Clamp(viewport.Width / (iw * scale), 0.0001, 1);
-        var sh = Math.Clamp(viewport.Height / (ih * scale), 0.0001, 1);
-        var sx = Math.Clamp(focusX * (1 - sw), 0, 1 - sw);
-        var sy = Math.Clamp(focusY * (1 - sh), 0, 1 - sh);
-
-        return new ImageBrush(bitmap)
-        {
-            Stretch = Stretch.Fill,
-            SourceRect = new RelativeRect(sx, sy, sw, sh, RelativeUnit.Relative),
-            DestinationRect = new RelativeRect(0, 0, 1, 1, RelativeUnit.Relative),
-        };
-    }
+    /// <summary>主区壁纸视口重算（右侧面板共用一张 workersUiTheme 背景图）。</summary>
+    public void UpdateMainWallpaperGeometry(Size viewport) => Theme.UpdateMainWallpaperGeometry(viewport);
 
     [ObservableProperty]
     private string _usageText = "";
@@ -720,12 +2767,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _hasInsTimelineMore;
 
     [ObservableProperty]
-    private string _quotaText = "额度读取中…";
+    private string _quotaText = "未连接";
 
     /// <summary>额度胶囊的悬停说明：胶囊只留「档位 · 已用 % · 重置倒计时」，
     /// 计费周期类型（周 / 月 / 日额度）这类细节放这里，避免页头出现第二枚长胶囊。</summary>
     [ObservableProperty]
-    private string _quotaTooltip = "订阅额度：读取中…";
+    private string _quotaTooltip = "订阅额度：agent 启动后读取";
 
     [ObservableProperty]
     private double _quotaPercent;
@@ -756,27 +2803,20 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>首屏保留的行数；每点一次「加载更早」翻一倍（nx 的 `.load-earlier` 语义）。</summary>
     private const int RowsPageSize = 60;
 
-    private int _rowWindow = RowsPageSize;
+    /// <summary>历史回放的渲染窗口：载入完成时把首屏放大到这里（更早的部分仍可「加载更早」）。</summary>
 
-    /// <summary>是否还有更早的行未显示。</summary>
-    public bool HasEarlier => Rows.Count > 0 && DisplayRows.Count > 0 && CoverageEnd < Rows.Count;
-
-    /// <summary>渲染窗口在 <see cref="Rows"/> 里覆盖到的末尾下标（批行取批内最后一行的下标）。</summary>
-    private int CoverageEnd
+    private int _rowWindow
     {
-        get
-        {
-            if (DisplayRows.Count == 0) return 0;
-            var last = DisplayRows[^1];
-            var underlying = last is ToolBatchRow batch && batch.Items.Count > 0 ? batch.Items[^1] : last;
-            var index = Rows.IndexOf(underlying);
-            // 兜底：找不到来源行时按「已覆盖全部」处理，避免出现点不动的「加载更早」。
-            return index < 0 ? Rows.Count : index + 1;
-        }
+        get => RenderState?.RowWindow ?? RowsPageSize;
+        set { if (RenderState is { } state) state.RowWindow = value; }
     }
 
+    /// <summary>是否还有更早的行未显示（窗口显示的是尾部，所以看窗口起点是否在 0 之后）。</summary>
+    public bool HasEarlier => Rows.Count > 0 && DisplayRows.Count > 0 && RowsIndexOf(DisplayRows[0]) > 0;
+
+
     /// <summary>会话流是否为空（显示 nx `.empty-state`）。</summary>
-    public bool IsTranscriptEmpty => DisplayRows.Count == 0;
+    public bool IsTranscriptEmpty => DisplayRows.Count == 0 && !ReplayActive;
 
     /// <summary>会话流是否已滚到底（由视图的 ScrollChanged 回读）。</summary>
     [ObservableProperty]
@@ -796,9 +2836,25 @@ public partial class MainWindowViewModel : ObservableObject
 
     public void ReportAtBottom(bool atBottom) => AtBottom = atBottom;
 
+    /// <summary>正在流式增长的那一行。离开底部后每条新行只计一次未读，
+    /// 后续分片继续往同一行追加时不再重复计数（ChatACP 按「条消息」计）。</summary>
+    private TranscriptRow? _unreadStreamRow;
+
+    private void NoteStreamedText(TranscriptRow? row)
+    {
+        if (row is null || AtBottom) return;
+        if (ReferenceEquals(_unreadStreamRow, row)) return;
+        _unreadStreamRow = row;
+        UnreadCount++;
+    }
+
     partial void OnAtBottomChanged(bool value)
     {
-        if (value) UnreadCount = 0;
+        if (value)
+        {
+            UnreadCount = 0;
+            _unreadStreamRow = null;
+        }
         OnPropertyChanged(nameof(ShowJumpBottom));
     }
 
@@ -814,12 +2870,23 @@ public partial class MainWindowViewModel : ObservableObject
     /// 写入可能来自 ACP 读线程（<c>AddSystem</c>/<c>AddLog</c> 里有直接调用），
     /// 所以这里先回到 UI 线程再动 ObservableCollection，避免跨线程枚举/变更崩溃。
     /// </summary>
-    private void OnRowsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    private void OnRowsChanged(SessionRuntime runtime, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
             var args = e;
-            Dispatcher.UIThread.Post(() => OnRowsChanged(sender, args));
+            Dispatcher.UIThread.Post(() => OnRowsChanged(runtime, args));
+            return;
+        }
+
+        var display = runtime.DisplayRows;
+        var active = ReferenceEquals(runtime, _activeSession);
+
+        // 回放期冻结渲染窗口：逐条 Add 会逐条触发布局与渲染，这是首屏回放的主要耗时。
+        // 收尾由 FinishReplay 的 RebuildDisplayWindow 一次重建（行数据照常进 Rows）。
+        if (runtime.Replaying
+            && e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add)
+        {
             return;
         }
 
@@ -827,21 +2894,35 @@ public partial class MainWindowViewModel : ObservableObject
         {
             case System.Collections.Specialized.NotifyCollectionChangedAction.Add
                 when e.NewItems is { } added:
-                foreach (var item in added.OfType<TranscriptRow>()) AppendDisplayRow(item);
-                while (DisplayRows.Count > _rowWindow) DisplayRows.RemoveAt(0);
-                if (!AtBottom) UnreadCount += added.Count;
+                foreach (var item in added.OfType<TranscriptRow>()) AppendDisplayRow(runtime, item);
+                // 窗口头冻结（V2.6）：流式新增不从头部裁剪，只在用户输入时把窗口收回 RowWindow；
+                // 另设 3 倍硬上限，避免长回合把整个窗口无限放大。
+                var userInput = added.OfType<UserRow>().Any();
+                var cap = userInput ? runtime.RowWindow : runtime.RowWindow * 3;
+                var trimmed = 0;
+                while (display.Count > cap) { display.RemoveAt(0); trimmed++; }
+                // 取证（V2.6）：流式追加触发的裁剪记账；用户输入时的正常回收不记。
+                if (!userInput && trimmed > 0)
+                    Coax.Desktop.Services.StartTrace.Mark(
+                        $"rows.trim cap={cap} trimmed={trimmed} count={display.Count}");
+                if (active && !AtBottom)
+                {
+                    UnreadCount += added.Count;
+                    _unreadStreamRow = added.OfType<TranscriptRow>().LastOrDefault();
+                }
                 break;
             case System.Collections.Specialized.NotifyCollectionChangedAction.Remove
                 when e.OldItems is { } removed:
-                foreach (var item in removed.OfType<TranscriptRow>()) RemoveDisplayRow(item);
+                foreach (var item in removed.OfType<TranscriptRow>()) RemoveDisplayRow(runtime, item);
                 break;
             case System.Collections.Specialized.NotifyCollectionChangedAction.Reset:
-                DisplayRows.Clear();
-                _rowWindow = RowsPageSize;
-                UnreadCount = 0;
+                display.Clear();
+                runtime.RowWindow = RowsPageSize;
+                if (active) UnreadCount = 0;
                 break;
         }
 
+        if (!active) return;
         OnPropertyChanged(nameof(HasEarlier));
         OnPropertyChanged(nameof(IsTranscriptEmpty));
     }
@@ -850,11 +2931,12 @@ public partial class MainWindowViewModel : ObservableObject
     /// 追加一行到渲染窗口。连续同类工具行按 nx 的批规则合并成一行
     /// （`.tool-row--batch`：read|list|search|fetch 一批、execute 一批，单行不成批）。
     /// </summary>
-    private void AppendDisplayRow(TranscriptRow row)
+    private static void AppendDisplayRow(SessionRuntime runtime, TranscriptRow row)
     {
-        if (row is ToolRow tool && ToolBatchRow.FamilyOf(tool.KindTag) is { } family && DisplayRows.Count > 0)
+        var display = runtime.DisplayRows;
+        if (row is ToolRow tool && ToolBatchRow.FamilyOf(tool.KindTag) is { } family && display.Count > 0)
         {
-            switch (DisplayRows[^1])
+            switch (display[^1])
             {
                 case ToolBatchRow batch when batch.Family == family:
                     batch.Add(tool);
@@ -864,22 +2946,23 @@ public partial class MainWindowViewModel : ObservableObject
                     var merged = new ToolBatchRow(family);
                     merged.Add(previous);
                     merged.Add(tool);
-                    DisplayRows[DisplayRows.Count - 1] = merged;
+                    display[display.Count - 1] = merged;
                     return;
                 }
             }
         }
 
-        DisplayRows.Add(row);
+        display.Add(row);
     }
 
     /// <summary>行被移出全集时，同步从渲染窗口移除（批行里的成员要从批里摘掉）。</summary>
-    private void RemoveDisplayRow(TranscriptRow row)
+    private static void RemoveDisplayRow(SessionRuntime runtime, TranscriptRow row)
     {
-        if (DisplayRows.Remove(row)) return;
-        foreach (var batch in DisplayRows.OfType<ToolBatchRow>().ToList())
+        var display = runtime.DisplayRows;
+        if (display.Remove(row)) return;
+        foreach (var batch in display.OfType<ToolBatchRow>().ToList())
         {
-            if (batch.Remove(row) && batch.Items.Count == 0) DisplayRows.Remove(batch);
+            if (batch.Remove(row) && batch.Items.Count == 0) display.Remove(batch);
         }
     }
 
@@ -922,11 +3005,20 @@ public partial class MainWindowViewModel : ObservableObject
         return Rows.IndexOf(row);
     }
 
+    /// <summary>按当前 RowWindow 重建渲染窗口（载入历史后把首屏放大到回放行数）。</summary>
+    void ISessionControllerHost.RebuildDisplayWindow(SessionRuntime runtime)
+    {
+        var take = Math.Min(runtime.RowWindow, runtime.Rows.Count);
+        var groups = GroupToolRows(runtime.Rows.Skip(runtime.Rows.Count - take).ToList());
+        runtime.DisplayRows.Clear();
+        foreach (var row in groups) runtime.DisplayRows.Add(row);
+    }
     [RelayCommand]
     private void LoadEarlier()
     {
         if (!HasEarlier) return;
-        _rowWindow += RowsPageSize;
+        // 「加载更早」按页翻倍：每点一次窗口翻番（至少加一页），长历史不必点几十次。
+        _rowWindow = Math.Min(Rows.Count, Math.Max(_rowWindow * 2, _rowWindow + RowsPageSize));
         var first = RowsIndexOf(DisplayRows[0]);
         if (first <= 0)
         {
@@ -934,8 +3026,15 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var take = Math.Min(RowsPageSize, first);
-        var groups = GroupToolRows(Rows.Skip(first - take).Take(take).ToList());
+        // 翻倍后的窗口从前端多吃的行数（窗口口径是 Rows 行数，不是分组后的 DisplayRows 条数）。
+        var targetFirst = Math.Max(0, Rows.Count - _rowWindow);
+        var take = Math.Max(0, first - targetFirst);
+        if (take == 0)
+        {
+            OnPropertyChanged(nameof(HasEarlier));
+            return;
+        }
+        var groups = GroupToolRows(Rows.Skip(targetFirst).Take(take).ToList());
         for (var i = groups.Count - 1; i >= 0; i--) DisplayRows.Insert(0, groups[i]);
 
         // 窗口头部正好切在一个同类工具组中间时，把散行并回紧随其后的批。
@@ -1008,6 +3107,15 @@ public partial class MainWindowViewModel : ObservableObject
         _ = Task.Delay(TimeSpan.FromSeconds(3.2)).ContinueWith(_ => Post(() => Toasts.Remove(toast)));
     });
 
+    /// <summary>工具详情的 JSON 卡（V2.10）：单图标复制原始 JSON，不做格式化。</summary>
+    [RelayCommand]
+    private void CopyToolSection(ToolSection? section)
+    {
+        if (section is null || !section.IsJson) return;
+        CopyRequested?.Invoke(section.Body);
+        ShowToast("已复制 JSON");
+    }
+
     /// <summary>空态建议（nx `.suggestion-chip`：点一下把文本填进输入框，由用户决定是否发送）。</summary>
     public IReadOnlyList<string> EmptySuggestions { get; } =
     [
@@ -1030,7 +3138,65 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>当前模型是否声明了推理强度取值域（决定 composer 上 REASONING EFFORT 那组是否显示）。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
+    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldEffort))]
+    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
     private bool _hasReasoningEffort;
+
+    /// <summary>
+    /// 中栏窄到放不下两个微标签时收起标签，只留下拉（dsh 的工具条本来就只有下拉）。
+    /// 由 MainWindow 按输入卡实际宽度设置；默认 false，宽栏保持 MODEL / REASONING EFFORT 文案。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowModelLabel))]
+    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
+    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
+    private bool _composerCompact;
+
+    // ── 主输入卡的选择器退让（与 worker 卡同一套 `.config-more-btn` / `.config-drawer` 语义）──
+    // 中栏 436 宽时两个下拉连微标签都排不下一行：先收标签，再把尾部的组折进卡片内的「更多」抽屉，
+    // 不让 ComboBox 被压成只剩一个箭头。
+
+    /// <summary>MODEL 组是否直接排在工具条上；false 时它只在「更多」抽屉里出现。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowModelLabel))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldModel))]
+    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
+    private bool _composerModelInline = true;
+
+    /// <summary>REASONING EFFORT 组是否直接排在工具条上；false 时它只在「更多」抽屉里出现。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
+    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldEffort))]
+    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
+    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
+    private bool _composerEffortInline = true;
+
+    /// <summary>卡片内的「更多配置」抽屉是否展开（nx `.config-drawer`，不是系统弹出层）。</summary>
+    [ObservableProperty]
+    private bool _composerConfigDrawerOpen;
+
+    /// <summary>窄中栏下隐藏 MODEL 标签（下拉本身仍在）。</summary>
+    public bool ShowModelLabel => !ComposerCompact && ComposerModelInline;
+
+    /// <summary>窄中栏下隐藏 REASONING EFFORT 标签：模型没给取值域时整组都不显示。</summary>
+    public bool ShowEffortLabel => HasReasoningEffort && ComposerEffortInline && !ComposerCompact;
+
+    public bool ComposerShowEffortGroup => HasReasoningEffort && ComposerEffortInline;
+
+    public bool ComposerFoldModel => !ComposerModelInline;
+
+    public bool ComposerFoldEffort => HasReasoningEffort && !ComposerEffortInline;
+
+    /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
+    public bool HasComposerFoldedConfig => ComposerFoldModel || ComposerFoldEffort;
+
+    /// <summary>抽屉按钮上的计数（nx `.config-more-count`）。</summary>
+    public int ComposerFoldedConfigCount => (ComposerFoldModel ? 1 : 0) + (ComposerFoldEffort ? 1 : 0);
 
     /// <summary>选中的推理强度标签；实际发给 agent 的是它对应的字符串 id。</summary>
     [ObservableProperty]
@@ -1042,9 +3208,17 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>抑制下拉的程序化赋值（同步取值域时不应触发一次 set_config_option）。</summary>
     private bool _effortSync;
 
-    partial void OnSelectedReasoningEffortChanged(string? value) => _ = ApplyReasoningEffortAsync(value);
+    partial void OnSelectedReasoningEffortChanged(string? value)
+    {
+        if (_applyingState) return;
+        _ = ApplyReasoningEffortAsync(value);
+    }
 
-    partial void OnSelectedModelChanged(string? value) => _ = ApplyModelAsync(value);
+    partial void OnSelectedModelChanged(string? value)
+    {
+        if (_applyingState) return;
+        _ = ApplyModelAsync(value);
+    }
 
     private async Task ApplyModelAsync(string? name)
     {
@@ -1089,6 +3263,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _agentInit;
 
     /// <summary>
+    /// 当前会话所用的 agent 预设（空工作区为待启动时的选中项）。视图重新绑定下拉时，
+    /// SelectedAgent 会被同一项再选一次 —— 那不是用户切换，不能重启会话。
+    /// </summary>
+    private AgentPreset? _sessionAgent;
+
+    /// <summary>
     /// 切换 agent 客户端即整会话重启：不同 agent 的参数面、模型集与能力声明都不同，
     /// 沿用旧会话只会留下半截状态（与 ChatACP 侧 select 同一处理）。
     /// 回合进行中下拉是禁用的（对齐 nx `select#agentSelect` 的 disabled），这里不必再判 IsBusy。
@@ -1097,6 +3277,15 @@ public partial class MainWindowViewModel : ObservableObject
     {
         if (_agentInit || value is null) return;
         AgentText = value.DisplayName;
+        // 切工作区 / 重建面板会让 ComboBox 把当前项重新选一遍：与在跑的会话同一个 agent，
+        // 只同步显示文本，不重启（否则点一次工作区或会话就多出一个新会话）。
+        if (ReferenceEquals(value, _sessionAgent) ||
+            (value.Id is { Length: > 0 } id &&
+             string.Equals(id, _sessionAgent?.Id, StringComparison.Ordinal)))
+        {
+            return;
+        }
+        _sessionAgent = value;
         AddLog($"切换 agent → {value.DisplayName}（{value.Command}）", "agent");
         ShowToast($"agent 已切换为 {value.DisplayName}，正在重启会话");
         _ = RestartAsync(null);
@@ -1130,6 +3319,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (local is not null && ReferenceEquals(active, local)) AgentOptions.Add(local);
         foreach (var p in presets) AgentOptions.Add(p);
         SelectedAgent = active;
+        _sessionAgent = active;
         AgentText = active?.DisplayName ?? "无 agent 预设";
         _agentInit = false;
         OnPropertyChanged(nameof(HasAgents));
@@ -1276,7 +3466,9 @@ public partial class MainWindowViewModel : ObservableObject
             if (info.Length > MaxImageBytes) { AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return; }
             if (PendingImages.Count >= MaxImages) { AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
             var bytes = File.ReadAllBytes(path);
-            PendingImages.Add(new ImageAttachment(path, mime, Convert.ToBase64String(bytes), bytes.LongLength));
+            var attachment = new ImageAttachment(path, mime, Convert.ToBase64String(bytes), bytes.LongLength);
+            PendingImages.Add(attachment);
+            attachment.BeginLoadThumb();
             OnPropertyChanged(nameof(HasPendingImages));
             OnPropertyChanged(nameof(ImageCountText));
             OnPropertyChanged(nameof(CanSend));
@@ -1370,9 +3562,44 @@ public partial class MainWindowViewModel : ObservableObject
 
     public bool HasPlan => PlanEntries.Count > 0;
 
-    /// <summary>是否任一覆盖层打开（遮罩可见性）。</summary>
+    /// <summary>
+    /// V3.7：Goal 文本。ACP 的 <c>session/update</c> 只发 plan，没有 Goal 字段或 Goal 命令，
+    /// 因此按「计划首条」推导；胶囊同时显示 Goal 与 Plan 进度。
+    /// </summary>
+    public string GoalText => PlanEntries.Count > 0 ? PlanEntries[0].Content : "";
+
+    /// <summary>Goal 被本地置为 cancelled 时胶囊压暗。</summary>
+    public bool GoalCancelled => PlanEntries.Count > 0 && PlanEntries[0].IsCancelled;
+
+    /// <summary>Goal / Plan 浮层是否展开（点胶囊切换）。</summary>
+    [ObservableProperty]
+    private bool _goalOpen;
+
+    partial void OnPlanEntriesChanged(ObservableCollection<PlanEntryViewModel> value)
+    {
+        OnPropertyChanged(nameof(HasPlan));
+        OnPropertyChanged(nameof(GoalText));
+        OnPropertyChanged(nameof(GoalCancelled));
+    }
+
+    /// <summary>V3.7：Goal 行点击即开关；会话流里的同序计划条目一起切换（气泡同步灰化）。</summary>
+    [RelayCommand]
+    private void ToggleGoalEntry(PlanEntryViewModel? entry)
+    {
+        if (entry is null) return;
+        entry.ToggleCancelled();
+        var index = PlanEntries.IndexOf(entry);
+        if (index >= 0 && CurrentRows.LastOrDefault(r => r is PlanRow) is PlanRow plan &&
+            index < plan.Entries.Count && !ReferenceEquals(plan.Entries[index], entry))
+        {
+            plan.Entries[index].ToggleCancelled();
+        }
+        OnPropertyChanged(nameof(GoalCancelled));
+    }
+
+    /// <summary>是否任一模态浮层打开（遮罩可见性）。details 页签是常驻面板，不算模态层。</summary>
     public bool AnyOverlayOpen =>
-        PaletteOpen || HistoryOpen || InspectorOpen || SettingsOpen || DiffOpen || AgentConfigOpen || ShortcutsOpen;
+        PaletteOpen || HistoryOpen || SettingsOpen || DiffOpen || AgentConfigOpen || ShortcutsOpen || ThemeMenuOpen;
 
     /// <summary>状态胶囊档位开关（nx `.status-pill[data-state]`）：running / error，其余按就绪渲染。</summary>
     public bool StatusRunning => StatusState == "running";
@@ -1570,24 +3797,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _writeGuardEnabled = true;
 
     [ObservableProperty]
-    private double _imageWeight = 0.75;
-
-    /// <summary>nx `theme.chromeBlur`：chrome 面的 backdrop 模糊半径（px，0 关闭）。</summary>
-    [ObservableProperty]
-    private double _chromeBlur = 16;
-
-    /// <summary>
-    /// 壁纸上方的洗色层强度：ChatACP 的 <c>opacity: calc(image-weight * 0.55)</c>。
-    /// 没有背景图时置 0（经典外观不加任何额外图层）。
-    /// </summary>
-    [ObservableProperty]
-    private double _wallpaperWashOpacity;
-
-    [ObservableProperty]
     private string _reverseRequestText = "";
 
     /// <summary>回合进行中提交的消息进队列，回合结束自动逐条发送（对标 dsh 排队消息 Edit/Remove、ChatACP dequeueSend）。</summary>
-    public ObservableCollection<QueuedMessage> QueuedMessages { get; } = [];
+    /// <summary>当前会话的排队消息（每会话一份，切会话时换成目标会话的队列）。</summary>
+    [ObservableProperty]
+    private ObservableCollection<QueuedMessage> _queuedMessages = [];
 
     [ObservableProperty]
     private bool _queuedVisible;
@@ -1603,14 +3818,42 @@ public partial class MainWindowViewModel : ObservableObject
 
     public void RemoveQueued(QueuedMessage message)
     {
-        if (QueuedMessages.Remove(message)) RefreshQueued();
+        if (QueuedMessages.Remove(message))
+        {
+            RefreshQueued();
+            return;
+        }
+        // 排队条只显示当前会话的队列；其它会话的条目也从自己的队列里删掉（防御绑定串台）。
+        foreach (var runtime in _sessionRuntimes)
+        {
+            if (runtime.Queue.Remove(message) && ReferenceEquals(runtime, _activeSession)) RefreshQueued();
+        }
     }
 
     /// <summary>视图订阅：请求滚动到底部。</summary>
+    /// <summary>用户主动跳到底（点浮标 / 发送消息后）：视图执行一次追帧滚动。</summary>
     public event Action? ScrollRequested;
+
+    /// <summary>流式追加后的「跟到底」请求：只在用户仍停在底部时生效（ChatACP 的 following 态）。</summary>
+    public event Action? FollowRequested;
 
     /// <summary>C2 反馈：视图订阅后把焦点交回 composer 输入框。</summary>
     public event Action? ComposerFocusRequested;
+
+    /// <summary>
+    /// 后台会话需要用户注意（回合完成 / 失败 / 进程退出）。宿主在窗口失焦时闪任务栏；
+    /// 由 <c>agents.json</c> 的 <c>ui.flashTaskbar</c>（缺省 true）控制开关。
+    /// </summary>
+    public event Action<SessionRuntime, string>? SessionAttention;
+
+    /// <summary>是否允许任务栏闪烁（S7）。</summary>
+    public bool FlashTaskbarEnabled => _agentsConfig.GetBool("ui", "flashTaskbar") ?? true;
+
+    private void NotifyAttention(SessionRuntime runtime, string kind)
+    {
+        if (ReferenceEquals(runtime, _activeSession)) return;
+        SessionAttention?.Invoke(runtime, kind);
+    }
 
     // ── C2 计划审批（PlanRow.Owner 入口，四态见 PlanRow.ReviewState） ──
 
@@ -1651,7 +3894,11 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnPaletteOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
 
-    partial void OnHistoryOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
+    partial void OnHistoryOpenChanged(bool value)
+    {
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(AnyOverlayOpen));
+    }
 
     partial void OnShortcutsOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
 
@@ -1662,7 +3909,14 @@ public partial class MainWindowViewModel : ObservableObject
         if (value) RefreshInsChannels();
     }
 
-    partial void OnSettingsOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
+    partial void OnSettingsOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(AnyOverlayOpen));
+        if (!value) return;
+        // 开关状态与只读事实表只在打开时取一次：点击「切换」不重复读盘 / 重建列表。
+        LoadAutoContinue();
+        RefreshSettingsFacts();
+    }
 
     partial void OnDiffOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
 
@@ -1832,100 +4086,434 @@ public partial class MainWindowViewModel : ObservableObject
 
     // ───────────────────────────── 生命周期 ─────────────────────────────
 
-    private async Task StartAsync(string? autoRunPrompt)
+    /// <summary>
+    /// 启动时的唯一建会话入口：<paramref name="loadSessionId"/> 只由 <c>--load-session</c> 取证开关给出。
+    /// 普通启动不传它，因此不会自动恢复上次会话。
+    /// </summary>
+    private Task StartAsync(string? autoRunPrompt, string? loadSessionId = null)
+        => CreateSessionAsync(loadSessionId, null, autoRunPrompt);
+
+    /// <summary>
+    /// 建会话的编排在控制层（<see cref="SessionController.CreateAsync"/>）：额度、启动、new / load、回放收尾。
+    /// 视图模型只提供界面钩子；启动、取证与恢复路径都从这里进。
+    /// </summary>
+    private Task<bool> CreateSessionAsync(string? loadSessionId, string? title = null,
+        string? autoRunPrompt = null, SessionRuntime? replacing = null)
+        => SessionController.CreateAsync(this, loadSessionId, title, autoRunPrompt, replacing);
+
+    /// <summary>恢复失败：把旧会话项放回原来的位置，保留它的排队消息、会话流与标签。</summary>
+    private void RestoreReclaimedRuntime(SessionRuntime old, int index, Exception error)
     {
-        try
+        old.Rehydrating = false;
+        if (!_sessionRuntimes.Contains(old))
         {
-            Post(() =>
-            {
-                StatusPill = "启动中";
-                StatusText = "启动 agent…";
-                StatusState = "running";
-            });
+            _sessionRuntimes.Insert(Math.Clamp(index, 0, _sessionRuntimes.Count), old);
+        }
+        old.StatusState = "error";
+        old.StatusPill = "错误";
+        old.StatusText = "恢复失败（本地会话项与排队消息已保留）：" + error.Message;
+        // 视图回到旧项：会话流仍在它自己的集合里，用户看到的是失败原因而不是空白页。
+        _activeSession = old;
+        _session = old.Session;
+        Post(() =>
+        {
+            OnPropertyChanged(nameof(Rows));
+            OnPropertyChanged(nameof(DisplayRows));
+            OnPropertyChanged(nameof(HasSession));
+            ApplyRuntimeStatus(old);
+            RefreshSessionTabs();
+            AddLog($"会话恢复失败，保留原项 {old.TrajectoryTitle}：{error.Message}", "agent");
+            ShowToast("会话恢复失败，本地状态已保留");
+        });
+    }
 
-            var profile = BuildProfile();
-            var session = new GrokSession(profile);
-            _recorder = session.Transcript;
-            _session = session;
-
-            // 归档器必须在 Hook 之前建好：Hook 里的报文分发按 `_wireLog` 是否就绪决定要不要同时落盘。
-            // 原来是先 Hook 再建归档、随后整段覆盖 WireTap，结果设了 --wire-log 就没有 inspector 报文。
-            if (!string.IsNullOrWhiteSpace(Program.WireLogDirectory))
+    /// <summary>恢复成功：旧进程收尾、排队消息与续跑计数迁入新会话。</summary>
+    private async Task RetireReplacedRuntimeAsync(SessionRuntime old, SessionRuntime fresh)
+    {
+        // 队列与计数是 UI 状态：迁移统一在 UI 线程做，避免与排空 / 回合结束交叉。
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            foreach (var message in old.Queue.ToList())
             {
-                _wireLog = new WireLogRecorder(WireLogRecorder.DefaultPath(Program.WireLogDirectory!, "ui"));
-                Post(() => AddLog("报文归档 " + _wireLog.Path, "wire"));
+                old.Queue.Remove(message);
+                fresh.Queue.Add(message);
             }
+            fresh.AutoContinues = old.AutoContinues;
+            old.Rehydrating = false;
+        });
+        old.ProcessLease?.Dispose();
+        old.ProcessLease = null;
+        try { await old.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await old.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        Post(() =>
+        {
+            RefreshQueued();
+            RefreshSessionTabs();
+            AddLog($"会话已恢复（原 agent 配置）：{fresh.TrajectoryTitle}", "agent");
+        });
+    }
 
-            Hook(session);
+    /// <summary>
+    /// E1：会话进程上限与空闲回收。额度是客户端级的：所有驻留工作区的会话一起计数，
+    /// 超过 <c>sessions.maxSessions</c>（缺省 6）或空闲超过 <c>sessions.idleMinutes</c>（缺省 30 分钟）
+    /// 的会话按最近使用顺序释放（窗口当前会话除外）。会话项保留（<see cref="SessionRuntime.Reclaimed"/>），
+    /// 再激活走 <c>session/load</c>。
+    /// <para>需要腾位置但已无可回收会话时返回 false：这是硬上限，调用方据此拒绝起进程。</para>
+    /// <param name="idleOverride"/> 只给取证用（把空闲阈值压到 0）。
+    /// </summary>
+    private async Task<bool> EnforceSessionCapAsync(TimeSpan? idleOverride = null, bool needSlot = false)
+    {
+        var cap = Math.Max(1, _agentsConfig.GetInt("sessions", "maxSessions")
+            ?? _agentsConfig.GetInt("workers", "maxAgentProcesses") ?? 6);
+        ProcessBudget.Shared.Limit = cap;
+        // worker 侧同一条流程：全客户端的 worker 进程一起算 workers.maxWorkers（0 = 不限）。
+        ProcessBudget.Shared.WorkerLimit = Math.Max(0, _agentsConfig.GetInt("workers", "maxWorkers") ?? 0);
+        var idle = idleOverride ??
+                   TimeSpan.FromMinutes(Math.Max(1, _agentsConfig.GetInt("sessions", "idleMinutes") ?? 30));
+        while (true)
+        {
+            var live = LiveAgentCount();
+            // 新建会话前要腾出一个位置（live == cap 就得回收）；周期巡检只在真正超额时动手，
+            // 否则驻留会话会被每分钟一次的空转回收掉。
+            var overCap = needSlot ? live >= cap : live > cap;
+            var idleCutoff = DateTimeOffset.UtcNow - idle;
+            var candidates = LiveSessions()
+                .Where(x => !x.Runtime.Busy && !x.Runtime.Rehydrating
+                            // 窗口当前显示的会话不回收：其余工作区 / 后台会话都可以让位。
+                            && !(ReferenceEquals(x.State, _state) && ReferenceEquals(x.Runtime, _activeSession)))
+                .OrderBy(x => x.Runtime.LastUsedAt)
+                .ToList();
+            var victim = overCap
+                ? candidates.FirstOrDefault()
+                : candidates.FirstOrDefault(x => x.Runtime.LastUsedAt < idleCutoff);
+            if (victim.Runtime is null)
+            {
+                // 空位够了就放行；要位置却没有可回收对象就是满额。
+                return !needSlot || live < cap;
+            }
+            await ReclaimAsync(victim.State, victim.Runtime);
+        }
+    }
 
-            await session.StartAsync().ConfigureAwait(false);
-            // session/new 带上四个 HTTP MCP 端点（primary 全量；gate 见 McpToolSurface.FilterServers），
-            // 再并入 agents.json 预设自己声明的服务器（同名以内置为准）。
-            var mcpServers = BuildSessionMcpServers("primary");
-            McpSessionSummary = string.Join(",", mcpServers.Select(s => Json.StrOf(s, "name") ?? "?")) +
-                                $" (builtin+preset={mcpServers.Count})";
-            await session.NewSessionAsync(mcpServers).ConfigureAwait(false);
+    /// <summary>所有驻留工作区里的未回收会话（客户端级额度的统计口径）。</summary>
+    private IEnumerable<(WorkspaceState State, SessionRuntime Runtime)> LiveSessions()
+    {
+        var states = _host?.Residents.Values.ToList() ?? [];
+        if (!states.Contains(_state)) states.Add(_state);
+        foreach (var state in states)
+        {
+            foreach (var runtime in state.Sessions)
+            {
+                if (!runtime.Reclaimed) yield return (state, runtime);
+            }
+        }
+    }
 
-            var version = session.InitializeResult?.AgentVersion ?? "?";
+    private int LiveAgentCount() => LiveSessions().Count();
+
+    /// <summary>回收一个会话进程：保留会话项，释放进程额度，标签与日志同步更新。</summary>
+    private async Task ReclaimAsync(WorkspaceState state, SessionRuntime victim)
+    {
+        victim.Reclaimed = true;
+        victim.Busy = false;
+        victim.StatusPill = "已回收";
+        victim.StatusText = "空闲回收：激活时按 session/load 恢复";
+        victim.StatusState = "idle";
+        // 回路绑的就是这条运行时：先中止，免得返工入口往已经停掉的进程里注入。
+        state.ReviewLoop?.AbortIfSession(victim.LocalId, "会话已回收，复核回路中止");
+        victim.ProcessLease?.Dispose();
+        victim.ProcessLease = null;
+        try { await victim.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await victim.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        var label = victim.TrajectoryTitle;
+        Post(() =>
+        {
+            if (ReferenceEquals(state, _state))
+            {
+                RefreshSessionTabs();
+            }
+            else
+            {
+                // 后台工作区的标签集合也要刷：它不在屏幕上，但切换回来时要看到「已回收」。
+                RefreshSessionTabsFor(state);
+                Host?.NotifyChanged();
+            }
+            AddLog($"会话已回收（进程上限 / 空闲）：{label}", "agent");
+        });
+    }
+
+    /// <summary>E1：激活一个已回收的会话 → 以同一 sessionId、原 agent 配置重新起 agent 并 session/load。</summary>
+    private async Task RehydrateSessionAsync(SessionRuntime runtime)
+    {
+        if (runtime.Rehydrating || !runtime.Reclaimed) return;
+        runtime.Rehydrating = true;
+        StartTrace.Mark($"session.rehydrate.begin {runtime.LocalId} id={runtime.SessionId}");
+        var loadId = runtime.SessionId;
+        if (string.IsNullOrEmpty(loadId))
+        {
+            // 没有 ACP 会话 id 就没有可靠恢复路径：保持本地项，明确提示而不是悄悄新建一个空会话。
+            runtime.Rehydrating = false;
+            runtime.StatusPill = "已回收";
+            runtime.StatusText = "无法自动恢复：会话没有可载入的 sessionId（本地状态已保留）";
+            runtime.StatusState = "error";
+            StartTrace.Mark($"session.rehydrate.skip {runtime.LocalId} no-id");
             Post(() =>
             {
-                // AgentText 由页头 AGENT 下拉的选中项给出（InitAgents 定），这里不再按 exe 名覆盖。
-                ModelText = session.Models.FirstOrDefault()?.Name ?? "?";
-                SessionText = session.SessionId ?? "";
-                foreach (var m in session.Models)
+                RefreshSessionTabs();
+                AddLog($"会话 {runtime.TrajectoryTitle} 无法自动恢复（缺少 sessionId），本地状态已保留", "agent");
+                ShowToast("该会话缺少可载入的 sessionId，已保留本地项");
+            });
+            return;
+        }
+        await CreateSessionAsync(loadId, runtime.Title, replacing: runtime).ConfigureAwait(true);
+        StartTrace.Mark($"session.rehydrate.end {runtime.LocalId}");
+    }
+
+    /// <summary>会话标签的本地 id：取现有最大后缀 + 1（会话会被关闭，不能按 Count 推算）。</summary>
+    private string NextSessionLocalId()
+    {
+        var max = 0;
+        foreach (var runtime in _sessionRuntimes)
+        {
+            var dash = runtime.LocalId.LastIndexOf('-');
+            if (dash >= 0 && int.TryParse(runtime.LocalId[(dash + 1)..], out var n) && n > max) max = n;
+        }
+        return "session-" + (max + 1);
+    }
+
+    /// <summary>把一个新运行时接进列表：订阅它的行集合、激活并刷新左栏标签。</summary>
+    private void RegisterRuntime(SessionRuntime runtime)
+    {
+        runtime.Rows.CollectionChanged += (_, e) => OnRowsChanged(runtime, e);
+        _sessionRuntimes.Add(runtime);
+        ActivateSession(runtime);
+        RefreshSessionTabs();
+    }
+
+
+    /// <summary>切到某个会话：只换视图，连接与会话流留在原处继续收流。</summary>
+    public void ActivateSession(SessionRuntime runtime)
+    {
+        if (!_sessionRuntimes.Contains(runtime)) return;
+        if (runtime.Reclaimed)
+        {
+            _ = RehydrateSessionAsync(runtime);
+            return;
+        }
+        StartTrace.Mark($"session.activate {runtime.LocalId} title={runtime.TrajectoryTitle}");
+        if (ReferenceEquals(runtime, _activeSession))
+        {
+            RefreshSessionTabs();
+            return;
+        }
+
+        if (_activeSession is { } old)
+        {
+            old.StatusPill = StatusPill;
+            old.StatusText = StatusText;
+            old.StatusState = StatusState;
+            old.UsageText = UsageText;
+            old.Busy = IsBusy;
+            old.Title = ActiveSessionTitle;
+            // id 以 ACP 连接返回的为准；页头文本可能已被 agent 推来的标题替换。
+            if (old.Session.SessionId is { Length: > 0 } oldSessionId) old.SessionId = oldSessionId;
+        }
+
+        _activeSession = runtime;
+        _session = runtime.Session;
+        OnPropertyChanged(nameof(HasSession));
+        _recorder = runtime.Session.Transcript;
+        // 输入队列按会话分开：切会话时输入框下的排队条换成目标会话自己的队列。
+        QueuedMessages = runtime.Queue;
+        RefreshQueued();
+        runtime.LastUsedAt = DateTimeOffset.UtcNow;
+        PlanEntries = runtime.PlanEntries;
+        PlanSummary = runtime.PlanSummary;
+        OnPropertyChanged(nameof(Rows));
+        OnPropertyChanged(nameof(DisplayRows));
+        OnPropertyChanged(nameof(IsTranscriptEmpty));
+        OnPropertyChanged(nameof(HasEarlier));
+        OnPropertyChanged(nameof(HasPlan));
+        SessionText = string.IsNullOrEmpty(runtime.SessionId) ? runtime.LocalId : runtime.SessionId;
+        ActiveSessionTitle = runtime.Title;
+        ApplyRuntimeStatus(runtime);
+
+        Models.Clear();
+        foreach (var m in runtime.Session.Models)
+        {
+            var name = m.Name ?? m.ModelId;
+            if (!Models.Contains(name)) Models.Add(name);
+        }
+        if (runtime.ModelName.Length > 0) ModelText = runtime.ModelName;
+        SyncModelMeta();
+        EnsureModelSelected();
+
+        RefreshTrajectory();
+        runtime.Unread = 0;
+        UnreadCount = 0;
+        RefreshSessionTabs();
+        // 切到 / 切离一个正在回放的会话：浮条跟着当前会话走。
+        UpdateReplayBanner();
+    }
+
+    /// <summary>
+    /// 没有活动会话时的页头状态：冷启动（空工作区，未起过 agent）与关闭最后一个会话共用这一份文案，
+    /// 避免页头长期停在「启动中」、额度胶囊长期停在「额度读取中…」。
+    /// </summary>
+    private void SetIdleStatus()
+    {
+        StatusPill = "就绪";
+        StatusText = "没有打开的会话";
+        StatusState = "ready";
+        QuotaText = "未连接";
+        QuotaTooltip = "订阅额度：agent 启动后读取";
+    }
+
+    /// <summary>把运行时的状态档映射到页头（只对当前会话调用）。</summary>
+    private void ApplyRuntimeStatus(SessionRuntime runtime)
+    {
+        if (!ReferenceEquals(runtime, _activeSession)) return;
+        StatusPill = runtime.StatusPill;
+        StatusText = runtime.StatusText;
+        StatusState = runtime.StatusState;
+        UsageText = runtime.UsageText;
+        IsBusy = runtime.Busy;
+    }
+
+    /// <summary>
+    /// 左栏「打开的会话」标签：标题 / 运行态 / 未读。行序是本地 id 的字母序
+    /// （`session-2` 在 `session-10` 前），点击会话只换视图，列表位置不动。
+    /// </summary>
+    private void RefreshSessionTabs()
+    {
+        RefreshSessionTabsFor(_state);
+        RefreshAgentAvailability();
+        OnPropertyChanged(nameof(HasSessionTabs));
+        // 多工作区同屏：agent 列表一变，宿主刷新左栏的「工作区 → agent」树。
+        Host?.NotifyChanged();
+    }
+
+    /// <summary>重建某个工作区的会话标签行；后台工作区的变化写它自己那份集合。</summary>
+    private static void RefreshSessionTabsFor(WorkspaceState state)
+    {
+        var tabs = state.SessionTabs;
+        tabs.Clear();
+        var ordered = state.Sessions
+            .OrderBy(r => r.LocalId, SessionLocalIdComparer.Instance)
+            .ToList();
+        foreach (var runtime in ordered)
+        {
+            var row = new SessionTabRow(runtime.LocalId, runtime.TrajectoryTitle)
+            {
+                WorkspacePath = state.Cwd,
+                IsActive = ReferenceEquals(runtime, state.ActiveSession),
+                IsBusy = runtime.Busy,
+                Unread = runtime.Unread,
+                Status = runtime.Reclaimed
+                    ? "已回收"
+                    : runtime.Busy ? "运行中" : runtime.StatusState == "error" ? "错误" : "空闲",
+            };
+            row.Tip = runtime.SessionId.Length > 0
+                ? $"{runtime.LocalId} · {runtime.SessionId}"
+                : runtime.LocalId;
+            tabs.Add(row);
+        }
+    }
+
+    /// <summary>只刷新一条会话标签（后台流式更新时不重建整个列表）。</summary>
+    private void UpdateSessionTab(SessionRuntime runtime)
+    {
+        if (!_state.Sessions.Contains(runtime))
+        {
+            // 后台工作区的会话：本地 id 在各工作区会重名，按 id 查会命中当前工作区的行。
+            var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime));
+            if (owner is not null) RefreshSessionTabsFor(owner);
+            return;
+        }
+        var row = SessionTabs.FirstOrDefault(t => t.LocalId == runtime.LocalId);
+        if (row is null)
+        {
+            RefreshSessionTabs();
+            return;
+        }
+        row.Title = runtime.TrajectoryTitle;
+        row.IsActive = ReferenceEquals(runtime, _activeSession);
+        row.IsBusy = runtime.Busy;
+        row.Unread = runtime.Unread;
+        row.Status = runtime.Busy ? "运行中" : runtime.StatusState == "error" ? "错误" : "空闲";
+    }
+
+    /// <summary>左栏点会话标签：切视图（后台会话继续收流）。</summary>
+    [RelayCommand]
+    private void ActivateSessionTab(SessionTabRow? tab)
+    {
+        if (tab is null) return;
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == tab.LocalId);
+        if (runtime is not null) ActivateSession(runtime);
+    }
+
+    /// <summary>关闭一个会话：终止它的 ACP 进程并释放运行时；活动会话关闭后选邻居。</summary>
+    [RelayCommand]
+    private async Task CloseSessionTabAsync(SessionTabRow? tab)
+    {
+        if (tab is null) return;
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == tab.LocalId);
+        if (runtime is null) return;
+
+        var index = _sessionRuntimes.IndexOf(runtime);
+        _sessionRuntimes.Remove(runtime);
+        // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停。
+        _state.ReviewLoop?.AbortIfSession(runtime.LocalId, "会话已关闭，复核回路中止");
+        runtime.ProcessLease?.Dispose();
+        runtime.ProcessLease = null;
+        try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
+        runtime.ClearPendingUpdates();
+        await StopServicesIfIdleAsync().ConfigureAwait(true);
+
+        Post(() =>
+        {
+            if (ReferenceEquals(runtime, _activeSession))
+            {
+                var next = _sessionRuntimes.Count == 0
+                    ? null
+                    : _sessionRuntimes[Math.Clamp(index, 0, _sessionRuntimes.Count - 1)];
+                if (next is not null)
                 {
-                    var name = m.Name ?? m.ModelId;
-                    if (!Models.Contains(name)) Models.Add(name);
+                    _activeSession = null;
+                    ActivateSession(next);
                 }
-                // SelectedItem 必须落在已填充的 ItemsSource 里，否则 ComboBox 选不中（表现为占位文案）。
-                SyncModelMeta();
-                EnsureModelSelected();
-                AuthMethods.Clear();
-                foreach (var m in session.InitializeResult?.AuthMethods ?? [])
-                    AuthMethods.Add(new AuthMethodRow(m.Id, m.Name, m.Description));
-                AuthStatus = AuthMethods.Count == 0
-                    ? "该 agent 未声明 authMethods（无需登录）"
-                    : "选择一种方式登录（ACP authenticate）";
-                StatusPill = "就绪";
-                StatusText = $"就绪 · agent {version} · {session.Models.Count} 个模型 · pid {session.ProcessId}";
-                StatusState = "ready";
-                AddLog($"会话 {session.SessionId} 已建立（{Cwd}）", "agent");
-            });
-
-            await RefreshBillingAsync(session).ConfigureAwait(false);
-            await RefreshSessionsAsync().ConfigureAwait(false);
-
-            // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
-            if (Program.AttachPath is { Length: > 0 } attachPath)
-            {
-                Post(() => InsertMention(attachPath));
+                else
+                {
+                    _activeSession = null;
+                    _session = null;
+                    OnPropertyChanged(nameof(Rows));
+                    OnPropertyChanged(nameof(DisplayRows));
+                    OnPropertyChanged(nameof(HasSession));
+                    SessionText = "";
+                    ActiveSessionTitle = "";
+                    SetIdleStatus();
+                }
             }
-
-            if (!string.IsNullOrWhiteSpace(autoRunPrompt))
-            {
-                await SendTextAsync(autoRunPrompt!.Trim()).ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex)
-        {
-            Post(() =>
-            {
-                StatusPill = "错误";
-                StatusText = "启动失败：" + ex.Message;
-                StatusState = "error";
-                Rows.Add(new ErrorRow(ex.ToString()));
-            });
-        }
+            RefreshSessionTabs();
+            AddAction("已关闭会话 " + runtime.TrajectoryTitle, "agent", "已关闭会话");
+        });
     }
 
     /// <summary>
     /// session/new 的 MCP 列表：内置端点按角色过滤后在前，预设 <c>mcpServers</c> 追加在后，
     /// 同名（忽略大小写）以内置为准，避免 agent 侧出现两个同名服务器。
     /// </summary>
-    private IReadOnlyList<JsonObject> BuildSessionMcpServers(string role)
+    /// <param name="role">primary | worker-readonly | worker-full。</param>
+    /// <param name="agent">按哪个预设过滤（恢复已回收会话时传原预设，不读页头当前选择）。</param>
+    private IReadOnlyList<JsonObject> BuildSessionMcpServers(string role, AgentPreset? agent = null)
     {
-        var servers = _surface.FilterServers(_mcp.BuildMcpServers(), role);
-        var preset = SelectedAgent?.McpServers;
+        agent ??= SelectedAgent;
+        var servers = _surface.FilterServers(_mcp.BuildMcpServers(WantedMcpNames()), role)
+            .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
+            .ToList();
+        var preset = agent?.McpServers;
         if (preset is null || preset.Count == 0) return servers;
 
         var merged = new List<JsonObject>(servers);
@@ -1941,7 +4529,38 @@ public partial class MainWindowViewModel : ObservableObject
         return merged;
     }
 
-    private GrokSessionOptions BuildProfile()
+    /// <summary>
+    /// 本次会话真正要下发的内置端点：关掉的索引 / 关掉或不可派的 worker 池不再挂空端点。
+    /// agent 与 role 的过滤仍由 <see cref="McpToolSurface.FilterServers"/> 与 per-agent 白名单负责。
+    /// </summary>
+    private IReadOnlyList<string> WantedMcpNames()
+    {
+        var names = new List<string> { "chatacp-tools", "chatacp-context" };
+        if (_wci.Config.Enabled) names.Add("chatacp-wci");
+        var workersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true;
+        var injectToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true;
+        var allowSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false;
+        if (workersEnabled && (injectToPrimary || allowSpawn)) names.Add("chatacp-workers");
+        return names;
+    }
+
+    /// <summary>
+    /// per-agent 的内置 MCP 白名单：<c>mcpTools</c> 管 chatacp-tools，<c>wci</c> 管 chatacp-wci，
+    /// <c>mcpWorkers</c> 管 chatacp-workers；未写（null）时沿用全局注入规则。
+    /// </summary>
+    private static bool AllowedForAgent(string? name, AgentPreset? agent)
+    {
+        if (agent is null || string.IsNullOrEmpty(name)) return true;
+        return name switch
+        {
+            "chatacp-tools" => agent.McpTools ?? true,
+            "chatacp-wci" => agent.Wci ?? true,
+            "chatacp-workers" => agent.McpWorkers ?? true,
+            _ => true,
+        };
+    }
+
+    private GrokSessionOptions BuildProfile(AgentPreset? agentOverride = null)
     {
         // 本地覆盖项：`--agent-path` 替换 grok 可执行文件，`--mock` 换成 Coax.MockAgent
         // （零额度回归）；两者都沿用 grok 系的参数面。
@@ -1950,11 +4569,14 @@ public partial class MainWindowViewModel : ObservableObject
 
         // 页头选中的预设：grok 系走 grok 的参数面（含决策 §11-6 的 --no-leader 与模型/强度开关），
         // 其余按 agents.json 的原样命令行启动（`kimi acp`、`codex-acp`、`agy_acp_server.exe`）。
-        var preset = SelectedAgent;
+        // 恢复旧会话时由调用方传入原预设，不跟随当前下拉。
+        var preset = agentOverride ?? SelectedAgent;
         var verbatim = preset is not null
             && !string.Equals(preset.Id, LocalAgentId, StringComparison.Ordinal)
             && !string.Equals(preset.Id, "grok", StringComparison.Ordinal);
         if (!verbatim && executable is null) executable = preset?.Command;
+
+        var fs = preset?.FsBridgeCaps ?? (Read: true, Write: true);
 
         return new GrokSessionOptions
         {
@@ -1964,22 +4586,33 @@ public partial class MainWindowViewModel : ObservableObject
             ArgsOverride = verbatim ? preset!.Args : [],
             // 预设自带的 env（Agy 的 Gemini 端点等）；grok 的那份由 grok 分支自己设。
             ExtraEnv = verbatim ? preset!.Env : new Dictionary<string, string>(),
+            // per-agent 的 acpFsBridge：never / readOnly / writeOnly / always 直接落到能力位。
+            FsBridgeEnabled = fs is not (false, false),
+            FsBridgeRead = fs.Read,
+            FsBridgeWrite = fs.Write,
             // 设置里切回确认模式时必须同步去掉 --always-approve（附录 B-5）。
             AlwaysApprove = !ApprovalAskMode,
             WriteGuardEnabled = WriteGuardEnabled,
             // 重启后沿用用户在 composer 里选的强度（会话级选项本身不跨进程保留）。
             ReasoningEffort = _effortId,
+            TerminalSink = AgentTerminals,
+            TerminalWorkspaceId = _workspaceId,
+            TerminalWorkspaceName = WorkspaceRuntime.WorkspaceLabel(Cwd),
             Log = message => Post(() => AddLog(message, "agent")),
         };
     }
 
-    private void Hook(GrokSession session)
+    private void Hook(SessionRuntime runtime)
     {
-        session.Update += update => Post(() => Apply(update));
-        session.SessionNotification += note => Post(() => ApplyNotification(note));
+        var session = runtime.Session;
+        // 更新先入队再按批应用：历史回放一次推上万条，逐条 Post 会占满 Normal 优先级的
+        // Dispatcher 队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
+        session.Update += update => runtime.Controller.Enqueue(update);
+        session.SessionNotification += note => Post(() => ApplyNotification(note, runtime));
         session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
         session.ModelsChanged += models => Post(() =>
         {
+            if (!ReferenceEquals(runtime, _activeSession)) return;
             Models.Clear();
             foreach (var m in models)
             {
@@ -1997,13 +4630,33 @@ public partial class MainWindowViewModel : ObservableObject
             OnPropertyChanged(nameof(ChangeTitle));
             AddLog($"写盘 {entry.FileName} (+{entry.Added} -{entry.Removed})", "write");
         });
-        session.PermissionRequested += request => Post(() => ShowPermissionCard(request));
+        session.PermissionRequested += request => Post(() =>
+        {
+            // 后台会话要审批时切到它，审批卡永远对应当前可见会话。
+            if (!ReferenceEquals(runtime, _activeSession)) ActivateSession(runtime);
+            ShowPermissionCard(request);
+        });
         session.ProcessExited += code => Post(() =>
         {
-            StatusPill = "错误";
-            StatusText = $"agent 进程已退出 (code={code?.ToString() ?? "null"})";
-            StatusState = "error";
-            IsBusy = false;
+            runtime.Busy = false;
+            // E1：空闲 / 超额回收是我们自己停的进程，不能把它记成错误状态。
+            if (runtime.Reclaimed)
+            {
+                RefreshSessionTabs();
+                return;
+            }
+            runtime.StatusPill = "错误";
+            runtime.StatusText = $"agent 进程已退出 (code={code?.ToString() ?? "null"})";
+            runtime.StatusState = "error";
+            if (ReferenceEquals(runtime, _activeSession))
+            {
+                StatusPill = runtime.StatusPill;
+                StatusText = runtime.StatusText;
+                StatusState = runtime.StatusState;
+                IsBusy = false;
+            }
+            RefreshSessionTabs();
+            NotifyAttention(runtime, "error");
         });
 
         session.PermissionSelector = RequestPermissionAsync;
@@ -2073,34 +4726,56 @@ public partial class MainWindowViewModel : ObservableObject
 
     private async Task RestartAsync(string? prompt)
     {
-        var old = _session;
+        // 重启只作用于当前会话：释放它的连接与行集合，再建一个新的运行时。
+        var old = _activeSession;
         if (old is not null)
         {
-            try { await old.StopAsync().ConfigureAwait(false); }
+            _sessionRuntimes.Remove(old);
+            if (ReferenceEquals(_activeSession, old)) _activeSession = null;
+            try { await old.Session.StopAsync().ConfigureAwait(false); }
             catch { /* 进程可能已退出 */ }
-            try { await old.DisposeAsync().ConfigureAwait(false); }
+            try { await old.Session.DisposeAsync().ConfigureAwait(false); }
             catch { /* 同上 */ }
         }
         Post(() =>
         {
-            Rows.Clear();
+            OnPropertyChanged(nameof(Rows));
+            OnPropertyChanged(nameof(DisplayRows));
             _toolRows.Clear();
             _assistantRow = null;
+            _thoughtRow = null;
+            _userRow = null;
+            PlanEntries = [];
+            PlanSummary = "";
             Changes.Clear();
             AddAction("已重启会话", "agent", "已重启会话");
+            RefreshSessionTabs();
         });
-        await StartAsync(prompt).ConfigureAwait(false);
+        StartTrace.Mark("session.restart");
+        await CreateSessionAsync(null, null, prompt).ConfigureAwait(false);
     }
 
     // ───────────────────────────── 发送与更新 ─────────────────────────────
 
     [RelayCommand(CanExecute = nameof(CanSend))]
-    private Task SendAsync()
+    private async Task SendAsync()
     {
         var images = PendingImages.ToList();
         var text = InputText?.Trim() ?? "";
         if (images.Count > 0) ClearPendingImages();
-        return SendTextAsync(text, images: images);
+        // 空工作区（默认不启动 agent）：首条消息就地起一个 agent，再把这一轮发出去。
+        // 顺序与 dsh 的 blank session 一致——先建会话（session/new），再送 prompt。
+        if (_activeSession is null)
+        {
+            StartTrace.Mark("session.send.autocreate");
+            await CreateSessionAsync(null).ConfigureAwait(true);
+            if (_activeSession is null)
+            {
+                ShowToast("agent 启动失败，消息未发送");
+                return;
+            }
+        }
+        await SendTextAsync(text, images: images).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -2117,112 +4792,500 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 发送一轮。文本由调用方传入，不从刚在 UI 线程写入的绑定属性回读（存在竞态）。
-    /// 回合进行中（busy）则进队列，本轮结束后逐条自动发送（C10 busy 队列）。
+    /// 发送入口：目标会话在调用时解析（显式 target 或当前会话），回合编排归 <see cref="SessionController.SendAsync"/>。
     /// </summary>
-    private async Task SendTextAsync(string text, bool autoContinue = false,
-        IReadOnlyList<ImageAttachment>? images = null)
+    private Task SendTextAsync(string text, bool autoContinue = false,
+        IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null)
     {
-        images ??= [];
-        if (text.Length == 0 && images.Count == 0) return;
-        if (IsBusy && !autoContinue)
-        {
-            Post(() =>
-            {
-                QueuedMessages.Add(new QueuedMessage(text) { Owner = this, Images = images });
-                RefreshQueued();
-                InputText = "";
-                AddLog($"消息已排队（当前回合结束后自动发送）：{Truncate(text, 40)}", "chat");
-            });
-            ScrollRequested?.Invoke();
-            return;
-        }
-        var session = _session;
-        if (session is null) return;
-        // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
-        if (!autoContinue) _autoContinueCount = 0;
+        var runtime = target ?? _activeSession;
+        return runtime is null ? Task.CompletedTask : runtime.Controller.SendAsync(text, autoContinue, images);
+    }
 
+    /// <summary>控制层的渲染钩子：把一条更新应用到它自己的会话。</summary>
+    void ISessionControllerHost.ApplyUpdate(SessionRuntime runtime, GrokUpdate update) => Apply(update, runtime);
+
+    /// <summary>控制层的界面钩子：回放收尾后的轨迹重算、滚动与空态刷新（仅活动会话）。</summary>
+    void ISessionControllerHost.AfterReplay(SessionRuntime runtime)
+    {
+        if (!ReferenceEquals(runtime, _activeSession)) return;
+        // 工具行状态刚被改写，轨迹面板要跟着重算。
+        RefreshTrajectory();
+        OnPropertyChanged(nameof(HasEarlier));
+        OnPropertyChanged(nameof(IsTranscriptEmpty));
+        // 回放期间没有逐条滚动：这里一次性落到最新一行。
+        ScrollRequested?.Invoke();
+    }
+
+    void ISessionControllerHost.RefreshQueued() => RefreshQueued();
+
+    async Task ISessionControllerHost.SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
+        await SendTextAsync(message.Text, images: message.Images, target: runtime).ConfigureAwait(false);
+
+    /// <summary>排空异常的错误入口：记录会话与类型，门闩由控制器的 finally 释放。</summary>
+    void ISessionControllerHost.LogUpdateFlushError(SessionRuntime runtime, Exception ex)
+    {
+        StartTrace.Mark($"update.flush.error {runtime.LocalId} {ex.GetType().Name}");
+        AddLog($"会话更新应用失败（{runtime.LocalId}）：{ex.GetType().Name}: {ex.Message}", "error");
+    }
+
+    void ISessionControllerHost.LogBacklog(SessionRuntime runtime) =>
+        AddLog($"会话积压过深（{runtime.LocalId}）：{runtime.PendingUpdates.Describe()}", "error");
+
+    bool ISessionControllerHost.IsActive(SessionRuntime runtime) => ReferenceEquals(runtime, _activeSession);
+
+    // ── 控制层的创建钩子：建会话的编排在 SessionController.CreateAsync，这里只做界面动作 ──
+
+    AgentPreset? ISessionControllerHost.CurrentAgentPreset => SelectedAgent;
+
+    string ISessionControllerHost.AgentText => AgentText;
+
+    void ISessionControllerHost.PostAgentLog(string message) => Post(() => AddLog(message, "agent"));
+
+    void ISessionControllerHost.OnSessionCapReached(bool showToast) => Post(() =>
+    {
+        AddLog($"进程额度已满（{ProcessBudget.Shared.Describe()}），未启动新会话", "agent");
+        if (showToast) ShowToast("会话进程额度已满，请先关闭或等待空闲会话");
+    });
+
+    Task<bool> ISessionControllerHost.EnforceSessionCapAsync(bool needSlot) => EnforceSessionCapAsync(needSlot: needSlot);
+
+    GrokSessionOptions ISessionControllerHost.BuildLaunchProfile(AgentPreset? preset) => BuildProfile(preset);
+
+    string ISessionControllerHost.NextSessionLocalId() => NextSessionLocalId();
+
+    void ISessionControllerHost.RememberAgentPreset(AgentPreset? preset) => _sessionAgent = preset;
+
+    int ISessionControllerHost.DetachReplacingRuntime(SessionRuntime replacing)
+    {
+        var replaceIndex = _sessionRuntimes.IndexOf(replacing);
+        if (replaceIndex >= 0) _sessionRuntimes.RemoveAt(replaceIndex);
+        if (ReferenceEquals(_activeSession, replacing))
+        {
+            _activeSession = null;
+            _session = null;
+        }
+        return replaceIndex;
+    }
+
+    void ISessionControllerHost.RegisterRuntime(SessionRuntime runtime) => RegisterRuntime(runtime);
+
+    void ISessionControllerHost.OnSessionStarting(SessionRuntime runtime, SystemRow? replayNotice) => Post(() =>
+    {
+        runtime.StatusPill = "启动中";
+        runtime.StatusText = runtime.LoadingSessionId.Length == 0 ? "启动 agent…" : "装载历史会话…";
+        runtime.StatusState = "running";
+        if (replayNotice is not null) runtime.Rows.Add(replayNotice);
+        if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+    });
+
+    void ISessionControllerHost.BeginReplayBanner(SessionRuntime runtime)
+    {
+        ReplayActive = true;
+        ReplayText = $"{runtime.ReplayLabel}… 0s";
+        _replayTicker.Start();
+    }
+
+    void ISessionControllerHost.EnsureWireLog()
+    {
+        if (string.IsNullOrWhiteSpace(Program.WireLogDirectory)) return;
+        _wireLog ??= new WireLogRecorder(WireLogRecorder.DefaultPath(Program.WireLogDirectory!, "ui"));
+        Post(() => AddLog("报文归档 " + _wireLog.Path, "wire"));
+    }
+
+    void ISessionControllerHost.HookSession(SessionRuntime runtime) => Hook(runtime);
+
+    void ISessionControllerHost.QueueAgentAvailabilityRefresh() => Post(RefreshAgentAvailability);
+
+    Task ISessionControllerHost.EnsureServicesAsync()
+    {
+        EnsureServicesStarted();
+        return _servicesReady.Task;
+    }
+
+    IReadOnlyList<JsonObject> ISessionControllerHost.BuildSessionMcpServers(string role, AgentPreset? preset)
+        => BuildSessionMcpServers(role, preset);
+
+    void ISessionControllerHost.SetMcpSessionSummary(IReadOnlyList<JsonObject> servers) =>
+        McpSessionSummary = string.Join(",", servers.Select(s => Json.StrOf(s, "name") ?? "?")) +
+                            $" (builtin+preset={servers.Count})";
+
+    /// <summary>会话就绪：模型 / 状态 / 回放排空与收尾 / 页头，全部在 UI 线程完成。</summary>
+    async Task ISessionControllerHost.ApplySessionReadyAsync(SessionRuntime runtime, string? loadSessionId,
+        string? loadFallback, string version, SystemRow? replayNotice)
+    {
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            runtime.ModelName = runtime.Session.Models.FirstOrDefault()?.Name ?? "?";
+            runtime.StatusPill = "就绪";
+            runtime.StatusState = "ready";
+            runtime.StatusText = loadFallback is null
+                ? $"就绪 · agent {version} · {runtime.Session.Models.Count} 个模型 · pid {runtime.Session.ProcessId}"
+                : $"就绪（历史载入失败，已新建会话：{loadFallback}） · agent {version} · pid {runtime.Session.ProcessId}";
+            // 回放的 session/update 在 load 响应之前就已全部到达读线程（这里在 UI 线程），
+            // 先一次排空再收尾：既让 FinishReplay 看到完整行集，也不让队列里的更新晚于收尾应用。
+            StartTrace.Mark($"replay.drain.begin pending={runtime.PendingUpdates.PendingCount} " +
+                            $"bytes={runtime.PendingBytes} age={runtime.PendingAge.TotalMilliseconds:0}ms " +
+                            $"queue={runtime.PendingUpdates.Describe()}");
+            await runtime.Controller.DrainAsync();
+            StartTrace.Mark($"replay.drain.end rows={runtime.Rows.Count} {UiWorkScheduler.Ui.Describe()} " +
+                            $"bytes={runtime.PendingBytes} queue={runtime.PendingUpdates.Describe()}");
+            // 先撤掉「正在载入」提示：回放收尾要把会话流按窗口重建，不能把提示留在里面。
+            if (replayNotice is not null) runtime.Rows.Remove(replayNotice);
+            if (loadFallback is not null) runtime.Replaying = false;
+            if (loadFallback is not null)
+            {
+                runtime.Rows.Add(new SystemRow(
+                    $"历史会话 {loadSessionId} 载入失败（{loadFallback}），已改为新建会话。"));
+                AddLog($"session/load 回退 session/new：{loadFallback}", "agent");
+                // 失败可见化：主区错误行之外再弹一次 toast（只对当前会话提示，后台工作区的失败不串到前台）。
+                if (ReferenceEquals(runtime, _activeSession)) ShowToast("历史会话载入失败，已改为新会话");
+            }
+            else if (loadSessionId is not null)
+            {
+                runtime.Controller.FinishReplay();
+                StartTrace.Mark("replay.finished");
+            }
+            if (loadSessionId is not null) UpdateReplayBanner();
+            if (ReferenceEquals(runtime, _activeSession))
+            {
+                // AgentText 由页头 AGENT 下拉的选中项给出（InitAgents 定），这里不再按 exe 名覆盖。
+                ModelText = runtime.ModelName;
+                SessionText = runtime.SessionId;
+                ActiveSessionTitle = runtime.Title;
+                foreach (var m in runtime.Session.Models)
+                {
+                    var name = m.Name ?? m.ModelId;
+                    if (!Models.Contains(name)) Models.Add(name);
+                }
+                // SelectedItem 必须落在已填充的 ItemsSource 里，否则 ComboBox 选不中（表现为占位文案）。
+                SyncModelMeta();
+                EnsureModelSelected();
+                AuthMethods.Clear();
+                foreach (var m in runtime.Session.InitializeResult?.AuthMethods ?? [])
+                    AuthMethods.Add(new AuthMethodRow(m.Id, m.Name, m.Description));
+                AuthStatus = AuthMethods.Count == 0
+                    ? "该 agent 未声明 authMethods（无需登录）"
+                    : "选择一种方式登录（ACP authenticate）";
+                ApplyRuntimeStatus(runtime);
+            }
+            RefreshSessionTabs();
+            AddLog($"会话 {runtime.SessionId} 已建立（{Cwd}）", "agent");
+        });
+    }
+
+    Task ISessionControllerHost.DetachFailedRuntimeAsync(SessionRuntime runtime) =>
+        Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (ReferenceEquals(_activeSession, runtime))
+            {
+                _activeSession = null;
+                _session = null;
+            }
+            _sessionRuntimes.Remove(runtime);
+        }).GetTask();
+
+    Task ISessionControllerHost.RestoreReclaimedRuntimeAsync(SessionRuntime old, int index, Exception error) =>
+        Dispatcher.UIThread.InvokeAsync(() => RestoreReclaimedRuntime(old, index, error)).GetTask();
+
+    void ISessionControllerHost.OnSessionStartFailed(SessionRuntime runtime, Exception ex, SystemRow? replayNotice) => Post(() =>
+    {
+        // 启动失败：解除回放态并丢弃尚未应用的更新，避免状态栏一直停在「装载历史会话…」。
+        runtime.LoadingSessionId = "";
+        runtime.Replaying = false;
+        runtime.ClearPendingUpdates();
+        if (replayNotice is not null) runtime.Rows.Remove(replayNotice);
+        runtime.StatusPill = "错误";
+        runtime.StatusText = "启动失败：" + ex.Message;
+        runtime.StatusState = "error";
+        runtime.Rows.Add(new ErrorRow(ex.ToString()));
+        if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+        RefreshSessionTabs();
+    });
+
+    Task ISessionControllerHost.RetireReplacedRuntimeAsync(SessionRuntime old, SessionRuntime fresh) =>
+        RetireReplacedRuntimeAsync(old, fresh);
+
+    Task ISessionControllerHost.RefreshBillingAsync(GrokSession session) => RefreshBillingAsync(session);
+
+    async Task ISessionControllerHost.RefreshHistoryIfOpenAsync()
+    {
+        if (HistoryOpen) await RefreshSessionsAsync().ConfigureAwait(false);
+    }
+
+    void ISessionControllerHost.InsertAttachedPathIfRequested()
+    {
+        // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
+        if (Program.AttachPath is { Length: > 0 } attachPath) Post(() => InsertMention(attachPath));
+    }
+
+    // ── 控制层的发送钩子：回合编排在 SessionController.SendAsync ──
+
+    void ISessionControllerHost.OnMessageQueued(SessionRuntime runtime, string text,
+        IReadOnlyList<ImageAttachment> images) => Post(() =>
+    {
+        // 进该会话自己的队列：后台会话完成时排空的是它自己的消息。
+        runtime.Queue.Add(new QueuedMessage(text) { Owner = this, Images = images });
+        if (ReferenceEquals(runtime, _activeSession))
+        {
+            RefreshQueued();
+            InputText = "";
+        }
+        AddLog($"消息已排队（当前回合结束后自动发送）：{Truncate(text, 40)}", "chat");
+        ScrollRequested?.Invoke();
+    });
+
+    void ISessionControllerHost.OnSendBegin(SessionRuntime runtime, string text,
+        IReadOnlyList<ImageAttachment> images)
+    {
         PaletteOpen = false;
+        runtime.Busy = true;
         Post(() =>
         {
             InputText = "";
-            IsBusy = true;
-            StatusPill = "工作中";
-            StatusText = "工作中";
-            StatusState = "running";
-            var shown = text.Length > 0 ? text : "（图片）";
-            if (images.Count > 0) shown += $" ［{images.Count} 张图片］";
-            Rows.Add(new UserRow(shown));
-            _assistantRow = null;
-            _toolRows.Clear();
-            _turnAssistantText = "";
+            runtime.StatusPill = "工作中";
+            runtime.StatusText = "工作中";
+            runtime.StatusState = "running";
+            if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+            var shown = text;
+            runtime.AssistantRow?.FinalizeStreaming();
+            runtime.Rows.Add(new UserRow(shown, images));
+            runtime.AssistantRow = null;
+            runtime.ThoughtRow = null;
+            runtime.ToolRows.Clear();
+            runtime.TurnAssistantText = "";
+            runtime.TurnAssistant.Clear();
+            RefreshSessionTabs();
         });
+        // 发送即重新钉底（ChatACP 在发送时把 following 重新拉起来），上一次浏览位置不再保留。
+        AtBottom = true;
         ScrollRequested?.Invoke();
+    }
 
-        AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+    void ISessionControllerHost.OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => Post(() =>
+    {
+        runtime.Busy = false;
+        runtime.StatusPill = "就绪";
+        runtime.StatusText = $"回合结束 ({result.StopReason}) · {result.Usage?.TotalTokens ?? 0} tokens";
+        runtime.StatusState = "ready";
+        if (runtime.AssistantRow is null)
+            runtime.Rows.Add(new SystemRow("(本回合无文本输出)"));
+        if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+        RefreshSessionTabs();
+        NotifyAttention(runtime, "done");
+    });
+
+    bool ISessionControllerHost.AutoContinueEnabled => AutoContinueEnabled;
+
+    AutoContinueDecision ISessionControllerHost.DecideAutoContinue(SessionRuntime runtime, string? stopReason)
+        => _automation.EvaluateAutoContinue(runtime.TurnAssistantText, stopReason, runtime.AutoContinues);
+
+    void ISessionControllerHost.LogAutoContinue(AutoContinueDecision decision) =>
+        Post(() => AddLog("auto-continue：" + decision.Reason, "automation"));
+
+    void ISessionControllerHost.OnTurnFailed(SessionRuntime runtime, Exception ex) => Post(() =>
+    {
+        runtime.Rows.Add(new ErrorRow(ex.Message));
+        runtime.StatusState = "error";
+        runtime.StatusPill = "错误";
+        runtime.StatusText = "回合失败：" + ex.Message;
+        runtime.Busy = false;
+        if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+        RefreshSessionTabs();
+        NotifyAttention(runtime, "error");
+    });
+
+    void ISessionControllerHost.OnTurnEnded(SessionRuntime runtime) => Post(() =>
+    {
+        // 回合结束：尾部未封口正文并入气泡（同一容器定稿，V2.7）。
+        runtime.AssistantRow?.FinalizeStreaming();
+        if (ReferenceEquals(runtime, _activeSession)) IsBusy = false;
+    });
+
+    void ISessionControllerHost.OnTurnIdle(SessionRuntime runtime)
+    {
+        // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
+        //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
+        Post(() => OnSessionTurnEnd(runtime));
+        // 无续跑才排空队列（排空发生在 finally 的 IsBusy=false 之后；IsBusy 保护防止与续跑并发）。
+        Post(() => _ = runtime.Controller.DrainQueueAsync());
+    }
+
+    void ISessionControllerHost.LogAutoContinueAttempt(int count, string prompt) =>
+        Post(() => AddLog($"auto-continue 第 {count} 次续跑：{Truncate(prompt, 60)}", "automation"));
+
+    // ── 控制层的载入钩子：换会话编排在 SessionController.LoadAsync ──
+
+    void ISessionControllerHost.OnLoadRejectedBusy() =>
+        ShowToast("当前会话正在运行，先停止再载入历史会话");
+
+    void ISessionControllerHost.PrepareLoadState(SessionRuntime runtime)
+    {
+        // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
+        runtime.Rows.Clear();
+        runtime.ToolRows.Clear();
+        runtime.PlanEntries.Clear();
+        runtime.PlanSummary = "";
+        runtime.AssistantRow = null;
+        runtime.ThoughtRow = null;
+        runtime.UserRow = null;
+        runtime.TurnAssistantText = "";
+        runtime.TurnAssistant.Clear();
+        runtime.RowWindow = RowsPageSize;
+        runtime.Unread = 0;
+        runtime.Queue.Clear();
+    }
+
+    void ISessionControllerHost.SuppressReplay(SessionRuntime? runtime) => _suppressReplayFor = runtime;
+
+    void ISessionControllerHost.UpdateReplayBanner() => UpdateReplayBanner();
+
+    void ISessionControllerHost.ApplyRuntimeStatus(SessionRuntime runtime) => ApplyRuntimeStatus(runtime);
+
+    /// <summary>载入成功：先排空回放队列再解除抑制，状态 / 标题 / 提示按结果收尾。</summary>
+    async Task ISessionControllerHost.ApplyLoadCompletedAsync(SessionRuntime runtime, string sessionId,
+        string title, bool replay, SystemRow notice)
+    {
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            // 先排空队列再解除抑制：更新是批量排空的，若在 await 之后立刻清标志，
+            // 还没应用的旧回放行会在之后漏进会话流。
+            await runtime.Controller.DrainAsync();
+            _suppressReplayFor = null;
+            runtime.Rows.Remove(notice);
+            runtime.LoadingSessionId = "";
+            runtime.ReplayCount = 0;
+            runtime.Replaying = false;
+            // 以返回 id 为准（Grok 的 load 顶层为空，真值在 _meta.sessionId）。
+            runtime.SessionId = runtime.Session.SessionId ?? sessionId;
+            // 跨工作区交接只带 sessionId，标题由回放里的 SessionInfoUpdate 给。
+            if (!string.IsNullOrWhiteSpace(title)) runtime.Title = title;
+            runtime.Unread = 0;
+            runtime.LastUsedAt = DateTimeOffset.UtcNow;
+            StartTrace.Mark($"session.load.in-agent.done local={runtime.LocalId} id={runtime.SessionId} {UiWorkScheduler.Ui.Describe()}");
+
+            var fallback = runtime.Session.LastLoadFellBack ? runtime.Session.LastLoadError : null;
+            if (fallback is not null)
+            {
+                // agent 不支持 / 会话不存在：GrokSession 已回退 session/new，这条运行时现在是一条新会话。
+                runtime.Rows.Add(new SystemRow(
+                    $"历史会话 {sessionId} 载入失败（{fallback}），agent 已改为新建会话。"));
+                runtime.StatusPill = "就绪";
+                runtime.StatusState = "ready";
+                runtime.StatusText = $"就绪（历史载入失败，已新建会话：{fallback}） · {runtime.SessionId}";
+                AddLog($"session/load 回退 session/new：{fallback}", "agent");
+                if (ReferenceEquals(runtime, _activeSession))
+                {
+                    SessionText = runtime.SessionId;
+                    ActiveSessionTitle = runtime.Title;
+                    ApplyRuntimeStatus(runtime);
+                    ShowToast("历史会话载入失败，已改为新会话");
+                }
+            }
+            else
+            {
+                if (replay) runtime.Controller.FinishReplay();
+                else runtime.Rows.Add(new SystemRow("已续接历史会话，上下文已装载，未重放历史消息。"));
+                runtime.StatusPill = "就绪";
+                runtime.StatusState = "ready";
+                runtime.StatusText = (replay ? "已载入历史会话" : "已续接历史会话（未重放）") + " · " + runtime.SessionId;
+                if (ReferenceEquals(runtime, _activeSession))
+                {
+                    SessionText = runtime.SessionId;
+                    ActiveSessionTitle = runtime.Title;
+                    ApplyRuntimeStatus(runtime);
+                    var label = runtime.Title.Length > 0 ? runtime.Title : runtime.SessionId;
+                    ShowToast(replay ? $"已载入会话：{label}" : $"已续接会话：{label}");
+                }
+            }
+            UpdateReplayBanner();
+            RefreshSessionTabs();
+        });
+    }
+
+    /// <summary>载入失败：先把已到的回放应用掉，再恢复状态并给出错误行。</summary>
+    async Task ISessionControllerHost.ApplyLoadFailedAsync(SessionRuntime runtime, Exception ex, SystemRow notice)
+    {
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            await runtime.Controller.DrainAsync();
+            _suppressReplayFor = null;
+            runtime.Replaying = false;
+            runtime.ReplayCount = 0;
+            runtime.LoadingSessionId = "";
+            runtime.Rows.Remove(notice);
+            UpdateReplayBanner();
+            runtime.Rows.Add(new ErrorRow("载入历史会话失败：" + ex.Message));
+            if (ReferenceEquals(runtime, _activeSession))
+            {
+                runtime.StatusPill = "错误";
+                runtime.StatusState = "error";
+                runtime.StatusText = "载入失败：" + ex.Message;
+                ApplyRuntimeStatus(runtime);
+            }
+            RefreshSessionTabs();
+        });
+    }
+
+
+    /// <summary>路由一条 ACP 更新：<paramref name="target"/> 非当前会话时只累积它自己的流与未读。</summary>
+    private void Apply(GrokUpdate update, SessionRuntime? target = null)
+    {
+        var previous = _renderTarget;
+        _renderTarget = target;
         try
         {
-            // ACP content blocks：文本 + 每张图一个 {type:"image",mimeType,data}。
-            var blocks = new List<System.Text.Json.Nodes.JsonObject>();
-            if (text.Length > 0) blocks.Add(new System.Text.Json.Nodes.JsonObject { ["type"] = "text", ["text"] = text });
-            foreach (var image in images) blocks.Add(image.ToBlock());
-            var result = await session.PromptAsync(blocks).ConfigureAwait(false);
-            Post(() =>
+            var before = target?.Rows.Count ?? 0;
+            ApplyCore(update);
+            if (target is not null && target.Replaying)
             {
-                StatusPill = "就绪";
-                StatusText = $"回合结束 ({result.StopReason}) · {result.Usage?.TotalTokens ?? 0} tokens";
-                StatusState = "ready";
-                if (_assistantRow is null) AddSystem("(本回合无文本输出)");
-            });
-            // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
-            decision = AutoContinueEnabled
-                ? _automation.EvaluateAutoContinue(_turnAssistantText, result.StopReason, _autoContinueCount)
-                : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
-            Post(() => AddLog("auto-continue：" + decision.Reason, "automation"));
-        }
-        catch (Exception ex)
-        {
-            Post(() =>
+                target.ReplayCount++;
+                // 状态栏给出可见进度：回放 1 万多条时，「装载历史会话…」长时间不动会被当成卡死。
+                if (target.ReplayCount % 250 == 0)
+                {
+                    target.StatusText = $"装载历史会话… 已回放 {target.ReplayCount} 条";
+                    if (ReferenceEquals(target, _activeSession))
+                    {
+                        ApplyRuntimeStatus(target);
+                        UpdateReplayBanner();
+                    }
+                }
+            }
+            if (target is not null && !ReferenceEquals(target, _activeSession))
             {
-                Rows.Add(new ErrorRow(ex.Message));
-                StatusState = "error";
-                StatusPill = "错误";
-                StatusText = "回合失败：" + ex.Message;
-            });
+                var added = target.Rows.Count - before;
+                if (added > 0 && update.Kind is GrokUpdateKind.UserMessageChunk
+                    or GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
+                    or GrokUpdateKind.ToolCall)
+                {
+                    target.Unread += added;
+                }
+                UpdateSessionTab(target);
+            }
         }
         finally
         {
-            Post(() => IsBusy = false);
-            await RefreshBillingAsync(session).ConfigureAwait(false);
-        }
-
-        if (decision.Continue && decision.Prompt is { Length: > 0 } prompt)
-        {
-            _autoContinueCount++;
-            Post(() => AddLog($"auto-continue 第 {_autoContinueCount} 次续跑：{Truncate(prompt, 60)}", "automation"));
-            await SendTextAsync(prompt, autoContinue: true).ConfigureAwait(false);
-        }
-        else
-        {
-            // 无续跑才排空队列（排空发生在 finally 的 IsBusy=false 之后；IsBusy 保护防止与续跑并发）。
-            Post(() => _ = DrainQueueAsync());
+            _renderTarget = previous;
         }
     }
 
-    /// <summary>在 UI 线程排空排队消息：逐条按原发送路径发送（Post FIFO 串行，IsBusy 防并发）。</summary>
-    private async Task DrainQueueAsync()
+    private void ApplyCore(GrokUpdate update)
     {
-        if (IsBusy || QueuedMessages.Count == 0) return;
-        var next = QueuedMessages[0];
-        QueuedMessages.RemoveAt(0);
-        RefreshQueued();
-        await SendTextAsync(next.Text, images: next.Images).ConfigureAwait(false);
-    }
+        // 「免重放续会」：session/load 的回放行直接丢弃，只保留 agent 侧上下文。
+        if (_suppressReplayFor is { } suppressed
+            && ReferenceEquals(_renderTarget ?? _activeSession, suppressed)
+            && update.Kind is GrokUpdateKind.UserMessageChunk
+                or GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
+                or GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate or GrokUpdateKind.Plan)
+        {
+            return;
+        }
 
-    private void Apply(GrokUpdate update)
-    {
         switch (update.Kind)
         {
+            case GrokUpdateKind.UserMessageChunk:
+                AppendUser(update.Text ?? "");
+                break;
+
             case GrokUpdateKind.AgentMessageChunk:
                 AppendAssistant(update.Text ?? "");
                 break;
@@ -2244,14 +5307,18 @@ public partial class MainWindowViewModel : ObservableObject
                 break;
 
             case GrokUpdateKind.AvailableCommandsUpdate:
-                ApplyCommands(update.Commands);
+                if (TargetIsActive) ApplyCommands(update.Commands);
                 break;
 
             case GrokUpdateKind.UsageUpdate:
                 if (Json.Long(update.Payload["totalTokens"]) is { } tokens)
                 {
-                    UsageText = $"{tokens} tokens";
-                    SetTurnTokens(tokens);
+                    if (RenderState is { } usageState) usageState.UsageText = $"{tokens} tokens";
+                    if (TargetIsActive)
+                    {
+                        UsageText = $"{tokens} tokens";
+                        SetTurnTokens(tokens);
+                    }
                 }
                 break;
 
@@ -2259,7 +5326,14 @@ public partial class MainWindowViewModel : ObservableObject
                 // 标题变化只在状态栏体现，不进会话流（与 ChatACP 一致：不刷屏）。
                 if (Json.StrOf(update.Payload, "title") is { Length: > 0 } title)
                 {
-                    SessionText = title;
+                    if (RenderState is { } titleState) titleState.Title = title;
+                    if (TargetIsActive)
+                    {
+                        // 标题只进标题栏。SessionText 是 ACP 会话 id：切走时按它回写运行时，
+                        // 把标题写进去会让会话 id 变成一句话（恢复 / 去重都跟着错）。
+                        ActiveSessionTitle = title;
+                        RefreshSessionTabs();
+                    }
                 }
                 break;
 
@@ -2269,58 +5343,132 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    private void ApplyNotification(GrokSessionNotification note)
+    private void ApplyNotification(GrokSessionNotification note, SessionRuntime? target = null)
     {
+        var state = target ?? _activeSession;
+        var active = target is null || ReferenceEquals(state, _activeSession);
         switch (note.Kind)
         {
             case GrokProtocol.NotificationKind.TurnCompleted:
                 if (note.Usage?.TotalTokens is { } total)
                 {
-                    UsageText = $"{total:N0} tokens（本回合）";
-                    SetTurnTokens(total);
+                    if (state is not null) state.UsageText = $"{total:N0} tokens（本回合）";
+                    if (active)
+                    {
+                        UsageText = state?.UsageText ?? $"{total:N0} tokens（本回合）";
+                        SetTurnTokens(total);
+                    }
                 }
                 break;
             case "model_changed":
                 if (Json.StrOf(note.Payload["update"] as JsonObject ?? note.Payload, "model_id") is { } id)
                 {
-                    ModelText = _session?.Models.FirstOrDefault(m => m.ModelId == id)?.Name ?? id;
-                    SyncModelMeta();
+                    var name = state?.Session.Models.FirstOrDefault(m => m.ModelId == id)?.Name ?? id;
+                    if (state is not null) state.ModelName = name;
+                    if (active)
+                    {
+                        ModelText = name;
+                        SyncModelMeta();
+                    }
                 }
                 break;
         }
     }
 
-    private void AppendAssistant(string chunk)
+    private void AppendUser(string chunk)
     {
-        if (chunk.Length == 0 || _assistantRow is null && chunk.Trim().Length == 0) return;
-        _turnAssistantText += chunk;
-        if (_assistantRow is null)
+        if (chunk.Length == 0) return;
+        var rows = CurrentRows;
+        // 新一条用户消息：上一条流式段到此结束，后续正文另起气泡（与 ChatACP 的分段一致）。
+        FinalizeAssistantTail();
+        CloseThought();
+        _assistantRow = null;
+        if (_userRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _userRow))
         {
-            _assistantRow = new AssistantRow(chunk);
-            Rows.Add(_assistantRow);
+            _userRow.AppendStreaming(chunk);
         }
         else
         {
-            _assistantRow.Text += chunk;
+            _userRow = new UserRow(chunk);
+            rows.Add(_userRow);
         }
-        ScrollRequested?.Invoke();
+        NoteStreamedText(_userRow);
+        if (TargetIsActive && !TargetReplaying) FollowRequested?.Invoke();
+    }
+
+    private void AppendAssistant(string chunk)
+    {
+        if (chunk.Length == 0 || _assistantRow is null && chunk.Trim().Length == 0) return;
+        var rows = CurrentRows;
+        RenderState?.TurnAssistant.Append(chunk);
+        // 正文开始即结束思考段；上一条正文若已被工具行隔开，也不再续写。
+        CloseThought();
+        if (_assistantRow is null || rows.Count == 0 || !ReferenceEquals(rows[^1], _assistantRow))
+        {
+            _assistantRow = new AssistantRow(chunk);
+            rows.Add(_assistantRow);
+        }
+        else
+        {
+            _assistantRow.AppendStreaming(chunk);
+        }
+        NoteStreamedText(_assistantRow);
+        if (TargetIsActive && !TargetReplaying) FollowRequested?.Invoke();
     }
 
     private void AppendThought(string chunk)
     {
         if (chunk.Length == 0) return;
-        var last = Rows.Count > 0 ? Rows[^1] as ThoughtRow : null;
+        FinalizeAssistantTail();
+        var rows = CurrentRows;
+        // 思考开始即结束正文段：思考→正文→思考 会形成多个气泡，而不是全并进首条。
+        _assistantRow = null;
+        var last = _thoughtRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _thoughtRow)
+            ? _thoughtRow
+            : null;
         if (last is { IsRunning: true })
         {
-            last.Text += chunk;
+            last.AppendStreaming(chunk);
         }
         else
         {
-            if (last is not null) last.IsRunning = false;
-            Rows.Add(new ThoughtRow(chunk));
+            if (_thoughtRow is { } previous) previous.MarkDone();
+            // 回放不补造时长：历史行没有起止台账（V2.3）。
+            _thoughtRow = new ThoughtRow(chunk, timed: !TargetReplaying);
+            rows.Add(_thoughtRow);
         }
-        ScrollRequested?.Invoke();
+        NoteStreamedText(_thoughtRow);
+        if (TargetIsActive && !TargetReplaying) FollowRequested?.Invoke();
     }
+
+    /// <summary>结束当前思考段（思考正文留在原行，后续 thought 分片另起一行）。</summary>
+    private void CloseThought()
+    {
+        if (_thoughtRow is { } thought)
+        {
+            thought.FlushStreaming(); // 收尾读 Text 前先落盘缓冲（G4）
+            thought.MarkDone();
+        }
+        _thoughtRow = null;
+    }
+
+    /// <summary>
+    /// 正文段收尾：尾部未封口文本并入正文（同一个气泡容器里一次性定稿，V2.7）。
+    /// 在「正文 → 思考 / 工具 / 用户消息 / 回合结束」这些边界调用。
+    /// </summary>
+    private void FinalizeAssistantTail()
+    {
+        if (_assistantRow is not { } row) return;
+        row.FlushStreaming(); // 收尾读 Text 前先落盘缓冲（G4）
+        row.FinalizeStreaming();
+        _assistantRow = null;
+    }
+
+    /// <summary>Apply 的目标就是当前视图（决定是否触发滚动 / 全局状态）。</summary>
+    private bool TargetIsActive => _renderTarget is null || ReferenceEquals(_renderTarget, _activeSession);
+
+    /// <summary>历史回放期间：滚动与轨迹重建都留到 <c>FinishReplay</c> 收尾，避免逐条 O(n²)。</summary>
+    private bool TargetReplaying => (_renderTarget ?? _activeSession)?.Replaying == true;
 
     private void UpsertTool(GrokUpdate update, bool isUpdate)
     {
@@ -2328,14 +5476,30 @@ public partial class MainWindowViewModel : ObservableObject
         if (call is null) return;
         var id = call.ToolCallId ?? Guid.NewGuid().ToString();
 
+        // 工具调用打断流式段：正文与思考都到此收束，工具行之后的分片另起气泡
+        // （ChatACP 在 tool_call / tool_call_update 上都把两个 stream id 置空）。
+        // 例外：对已有工具行的 patch 更新不切段（V2.1，ChatACP `e441936`）。
+        var isPatch = isUpdate && _toolRows.ContainsKey(id);
+        if (!isPatch)
+        {
+            FinalizeAssistantTail();
+            _assistantRow = null;
+            CloseThought();
+        }
+        else
+        {
+            // 取证（V2.1）：patch 更新确实没有再切段。
+            Coax.Desktop.Services.StartTrace.Mark($"tool.patch noclose id={id} kind={call.Kind}");
+        }
+
         if (!_toolRows.TryGetValue(id, out var row))
         {
             var name = call.ToolName ?? call.Title ?? "tool";
             row = new ToolRow(id, name, call.Kind ?? "other", call.Title ?? name);
-            row.Sections.Add(new ToolSection("输入", "input", call.InputJson ?? "{}"));
+            row.Sections.Add(new ToolSection("输入", "input", CapToolBody(call.InputJson ?? "{}")));
             HookToolRow(row, Cwd);
             _toolRows[id] = row;
-            Rows.Add(row);
+            CurrentRows.Add(row);
         }
 
         if (call.ToolName is { Length: > 0 } toolName && row.Name == row.Title) { /* 名称已就绪 */ }
@@ -2344,9 +5508,17 @@ public partial class MainWindowViewModel : ObservableObject
         if (call.Kind is { Length: > 0 } kind) row.KindTag = kind;
         if (call.Title is { Length: > 0 } title && isUpdate) row.Title = title;
 
+        // 图片产物（view_image / 截图工具）：路径是本地图片时在详情里出一段缩略图（V3.6）。
+        if (row.Path is { Length: > 0 } imagePath
+            && ToolSection.LooksLikeImage(imagePath)
+            && row.Sections.All(s => s.Kind != "image"))
+        {
+            row.Sections.Add(new ToolSection("图片", "image", "", imagePath));
+        }
+
         if (isUpdate)
         {
-            var output = TextOf(update.Payload["content"]);
+            var output = CapToolBody(TextOf(update.Payload["content"]));
             if (output.Length > 0 && row.Sections.All(s => s.Kind != "output"))
             {
                 row.Sections.Add(new ToolSection("输出", "output", output));
@@ -2359,20 +5531,67 @@ public partial class MainWindowViewModel : ObservableObject
             if (Json.StrOf(update.Payload, "status") == "completed") row.IsExpanded = false;
         }
 
-        RefreshTrajectory();
-        ScrollRequested?.Invoke();
+        // 回放期间不逐条重建轨迹：RefreshTrajectory 每次都遍历全部行，1 万多次工具更新
+        // 乘上不断增长的行数就是 O(n²)，正是载入时 UI 卡死的来源。收尾时统一重建一次。
+        if (TargetIsActive && !TargetReplaying)
+        {
+            RefreshTrajectory();
+            FollowRequested?.Invoke();
+        }
     }
 
     // ── C13：工具调用轨迹（按会话流顺序列出每次工具调用的时刻/类别/状态/目标）──
 
+    /// <summary>工具正文超限截断：单行上限之外再给工具输入 / 输出一个可见的字符上限。</summary>
+    private static string CapToolBody(string text) =>
+        text.Length <= SessionRuntime.MaxToolBodyChars
+            ? text
+            : text[..SessionRuntime.MaxToolBodyChars] + "\n\n…（已截断：工具正文超过字符上限）";
+
     public ObservableCollection<TrajectoryRow> Trajectory { get; } = [];
+
+    /// <summary>
+    /// 中栏页头第二个页签：工具调用时间线（dsh 会话头的 Chat / Trajectory）。页面本身复用
+    /// <see cref="Trajectory"/> 的投影，不另建一份数据。
+    /// </summary>
+    [ObservableProperty]
+    private bool _showTrajectoryView;
+
+    public bool ShowChatView => !ShowTrajectoryView;
+
+    partial void OnShowTrajectoryViewChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowChatView));
+        // 打开时补一次重建：隐藏期间的更新只记账（_trajectoryDirty），列表停在旧快照上。
+        if (value) FlushTrajectoryIfDirty();
+    }
+
+    [RelayCommand]
+    private void ShowChatTab() => ShowTrajectoryView = false;
+
+    [RelayCommand]
+    private void ShowTrajectoryTab() => ShowTrajectoryView = true;
+
 
     public bool HasTrajectory => Trajectory.Count > 0;
 
     public string TrajectoryCountText => $"{Trajectory.Count} 次工具调用";
 
-    public void RefreshTrajectory()
+    /// <summary>轨迹列表当前是否有人看：中栏 Trajectory 页签，或右栏工作台里的那枚「轨迹」页签。</summary>
+    private bool TrajectoryOnScreen => ShowTrajectoryView || ShowWorkbenchPanel;
+
+    /// <summary>视图不可见期间来过工具更新：切回轨迹时补一次重建，避免看到旧快照。</summary>
+    private bool _trajectoryDirty;
+
+    public void RefreshTrajectory(bool force = false)
     {
+        // 看不见的轨迹不值得每来一条工具更新就清表重填：回放外的大会话里这就是 O(n²) 的来源。
+        if (!force && !TrajectoryOnScreen)
+        {
+            _trajectoryDirty = true;
+            return;
+        }
+        _trajectoryDirty = false;
         Trajectory.Clear();
         foreach (var tool in Rows.OfType<ToolRow>())
         {
@@ -2387,6 +5606,12 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(TrajectoryCountText));
     }
 
+    /// <summary>轨迹重新可见时补一次强制重建；隐藏期间没来过更新、或现在还看不见，都先不动。</summary>
+    private void FlushTrajectoryIfDirty()
+    {
+        if (_trajectoryDirty && TrajectoryOnScreen) RefreshTrajectory(force: true);
+    }
+
     private void ApplyPlan(JsonObject payload)
     {
         if (payload["entries"] is not JsonArray entries) return;
@@ -2398,18 +5623,31 @@ public partial class MainWindowViewModel : ObservableObject
                 Json.StrOf(item, "status") ?? "pending",
                 Json.StrOf(item, "priority") ?? "medium"));
         }
-        PlanEntries = new ObservableCollection<PlanEntryViewModel>(list);
-        PlanSummary = $"计划 {list.Count(e => e.IsDone)}/{list.Count}";
-        OnPropertyChanged(nameof(HasPlan));
-
+        var state = RenderState;
+        if (state is null) return;
         // 会话流里也留一份清单：ChatACP 同时有 .plan-row 与右上角悬浮胶囊两种呈现。
-        // C2：旧 plan 行若还在待审批，标为过期（cindy expired 语义）；新行挂 Owner 出审批条。
-        if (Rows.LastOrDefault(r => r is PlanRow) is { } existing)
+        // agent 连发 planUpdate 时原地刷新同一行（V3.8，ChatACP `1171876`）：位置与高度都不抖。
+        // 胶囊与计划行共用同一批条目对象，Goal 行的 cancelled 切换因此直接反映到气泡（V3.7）。
+        PlanRow target;
+        if (CurrentRows.LastOrDefault(r => r is PlanRow) is PlanRow existing)
         {
-            if (((PlanRow)existing).ReviewState == PlanRow.ReviewPending) ((PlanRow)existing).ReviewState = "expired";
-            Rows.Remove(existing);
+            existing.Update(list);
+            target = existing;
         }
-        Rows.Add(new PlanRow(list) { Owner = this });
+        else
+        {
+            target = new PlanRow(list) { Owner = this };
+            CurrentRows.Add(target);
+        }
+
+        state.PlanEntries = target.Entries;
+        state.PlanSummary = $"计划 {target.DoneCount}/{target.TotalCount}";
+        if (TargetIsActive)
+        {
+            PlanEntries = state.PlanEntries;
+            PlanSummary = state.PlanSummary;
+            OnPropertyChanged(nameof(HasPlan));
+        }
     }
 
     private void ApplyCommands(IReadOnlyList<JsonObject> commands)
@@ -2593,8 +5831,17 @@ public partial class MainWindowViewModel : ObservableObject
         foreach (var kv in props)
         {
             if (kv.Value is not JsonObject prop) continue;
+            var fieldType = Json.StrOf(prop, "type") ?? "string";
+            // JSON Schema 的 array + items.enum 就是多选；items.oneOf 同理（V3.3）。
+            JsonObject choiceHost = prop;
+            if (fieldType == "array" && prop["items"] is JsonObject items)
+            {
+                choiceHost = items;
+                fieldType = "multiselect";
+            }
+
             var choices = new List<ElicitationOptionViewModel>();
-            if (prop["oneOf"] is JsonArray oneOf)
+            if (choiceHost["oneOf"] is JsonArray oneOf)
             {
                 foreach (var o in oneOf.OfType<JsonObject>())
                 {
@@ -2604,7 +5851,7 @@ public partial class MainWindowViewModel : ObservableObject
                         Json.StrOf(o, "description") ?? ""));
                 }
             }
-            else if (prop["enum"] is JsonArray en)
+            else if (choiceHost["enum"] is JsonArray en)
             {
                 foreach (var v in en)
                 {
@@ -2623,7 +5870,7 @@ public partial class MainWindowViewModel : ObservableObject
                 kv.Key,
                 Json.StrOf(prop, "title") ?? kv.Key,
                 Json.StrOf(prop, "description"),
-                Json.StrOf(prop, "type") ?? "string",
+                fieldType,
                 required.Contains(kv.Key),
                 choices,
                 initial));
@@ -2642,6 +5889,10 @@ public partial class MainWindowViewModel : ObservableObject
                 bool b => JsonValue.Create(b),
                 string s => JsonValue.Create(s),
                 int i => JsonValue.Create(i),
+                long l => JsonValue.Create(l),
+                double d => JsonValue.Create(d),
+                // 多选按数组回传（V3.3）。
+                IReadOnlyList<string> many => new JsonArray([.. many.Select(v => (JsonNode?)JsonValue.Create(v))]),
                 _ => JsonValue.Create(kv.Value.ToString()),
             };
         }
@@ -2730,8 +5981,15 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         FileViewer.Open(path);
-        SidePaneTab = 1;
+        OpenFilesTab();
+    }
+
+    /// <summary>切到 details 的文件页签（保持其它页签挂载）。</summary>
+    private void OpenFilesTab()
+    {
+        ShowPaneTab(1);
         SidePaneOpen = true;
+        FileTree.LoadRoots();
     }
 
     /// <summary>把工具路径变成绝对路径：<c>file://</c> 形式的 locations 先取 LocalPath，其余相对 basePath 解析。</summary>
@@ -2758,39 +6016,42 @@ public partial class MainWindowViewModel : ObservableObject
         DiffOpen = true;
     }
 
-    /// <summary>开/关右侧 SidePane（rail 按钮 + Ctrl+B）。</summary>
+    /// <summary>开/关 details 的文件页签（侧栏按钮 + Ctrl+Shift+E）。</summary>
     [RelayCommand]
     private void ToggleSidePane()
     {
-        var open = !SidePaneOpen;
-        if (open) CloseMainPanels();
-        SidePaneOpen = open;
-        if (open) FileTree.LoadRoots();
+        if (DetailsOpen && DetailsTab == 1 && FilesTabOpen)
+        {
+            DetailsOpen = false;
+            return;
+        }
+        ShowPaneTab(1);
+        SidePaneOpen = true;
+        FileTree.LoadRoots();
     }
 
-    /// <summary>C16：Ctrl+Shift+F 打开文件面板并聚焦筛选框（宿主侧负责真正 set focus）。</summary>
+    /// <summary>C16：Ctrl+Shift+F 打开文件页签并聚焦筛选框（宿主侧负责真正 set focus）。</summary>
     public event Action? FileTreeSearchFocusRequested;
 
     [RelayCommand]
     private void FocusFileTreeSearch()
     {
-        if (!SidePaneOpen)
-        {
-            CloseMainPanels();
-            SidePaneOpen = true;
-        }
+        ShowPaneTab(1);
+        SidePaneOpen = true;
         FileTree.LoadRoots();
         FileTreeSearchFocusRequested?.Invoke();
     }
 
-    /// <summary>开/关底部终端面板（rail 按钮 + Ctrl+`）；打开时首启 pwsh。</summary>
+    /// <summary>开/关 details 的终端页签（Ctrl+`）：打开时聚焦当前终端页签，没有就新建一条。</summary>
     [RelayCommand]
     private void ToggleTerminal()
     {
-        var open = !TerminalOpen;
-        if (open) CloseMainPanels();
-        TerminalOpen = open;
-        if (open) Terminal.EnsureStarted();
+        if (DetailsOpen && DetailsTab == 2 && HasTerminalTab)
+        {
+            DetailsOpen = false;
+            return;
+        }
+        ShowPaneTab(2);
     }
 
     partial void OnSelectedDiffFileChanged(ChangeEntry? value)
@@ -2813,17 +6074,17 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void StageDiffHunk(HunkRow? hunk)
+    private void AcceptDiffHunk(HunkRow? hunk)
     {
         if (hunk is null) return;
-        hunk.IsStaged = true;
+        hunk.IsAccepted = true;
     }
 
     [RelayCommand]
-    private void UnstageDiffHunk(HunkRow? hunk)
+    private void UnacceptDiffHunk(HunkRow? hunk)
     {
         if (hunk is null) return;
-        hunk.IsStaged = false;
+        hunk.IsAccepted = false;
     }
 
     [RelayCommand]
@@ -2893,6 +6154,15 @@ public partial class MainWindowViewModel : ObservableObject
 
     private string? _sessionCursor;
     private bool _sessionsLoading;
+
+    /// <summary>历史列表读取失败的原因（空表示正常）；面板据此在列表上方给出可读提示。</summary>
+    [ObservableProperty]
+    private string? _sessionLoadError;
+
+    public bool HasSessionLoadError => !string.IsNullOrEmpty(SessionLoadError);
+
+    partial void OnSessionLoadErrorChanged(string? value) =>
+        OnPropertyChanged(nameof(HasSessionLoadError));
 
     /// <summary>置顶会话 id（R2）；持久化到 <c>~/.chatacp/pinned-sessions.json</c>。</summary>
     private readonly HashSet<string> _pinnedSessions = new(StringComparer.Ordinal);
@@ -2967,6 +6237,9 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnHistoryWorkerIdChanged(string? value)
     {
+        LoadSessionCommand.NotifyCanExecuteChanged();
+        ResumeSessionCommand.NotifyCanExecuteChanged();
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(IsWorkerHistory));
         OnPropertyChanged(nameof(HistoryTitle));
         OnPropertyChanged(nameof(HistoryScopeText));
@@ -2991,7 +6264,147 @@ public partial class MainWindowViewModel : ObservableObject
         ? "0 个会话"
         : $"{Sessions.Count} 个会话" + (HasMoreSessions ? "（可加载更多）" : "");
 
-    partial void OnSessionFilterChanged(string value) => ApplySessionFilter();
+    partial void OnSessionFilterChanged(string value)
+    {
+        ApplySessionFilter();
+        if (SearchAllWorkspaces) QueueCrossWorkspaceSearch();
+    }
+
+    // ── 跨工作区搜索（P2）：会话历史浮层里可选，扫其它已注册工作区的磁盘摘要 ──
+
+    /// <summary>是否同时搜索其它工作区（只读磁盘摘要，不启动它们的运行时）。</summary>
+    [ObservableProperty]
+    private bool _searchAllWorkspaces;
+
+    public ObservableCollection<CrossWorkspaceHit> CrossWorkspaceHits { get; } = [];
+
+    public bool HasCrossWorkspaceHits => CrossWorkspaceHits.Count > 0;
+
+    /// <summary>跨工作区打开会话：宿主先切工作区，再按 sessionId 载入。</summary>
+    public event Action<string, string>? CrossWorkspaceSessionRequested;
+
+    private CancellationTokenSource? _crossSearchCts;
+
+    partial void OnSearchAllWorkspacesChanged(bool value) => QueueCrossWorkspaceSearch();
+
+    [RelayCommand]
+    private void OpenCrossWorkspaceHit(CrossWorkspaceHit? hit)
+    {
+        if (hit is null) return;
+        HistoryOpen = false;
+        CrossWorkspaceSessionRequested?.Invoke(hit.WorkspacePath, hit.SessionId);
+    }
+
+    /// <summary>按 sessionId 打开一条历史会话（跨工作区搜索的交接入口）。</summary>
+    public Task OpenSessionByIdAsync(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return Task.CompletedTask;
+        // 同一会话已经打开（或正在载入）时只切视图：再建一个运行时等于同一条历史重放多遍。
+        if (RuntimeWithSession(sessionId) is { } existing)
+        {
+            ActivateSession(existing);
+            return Task.CompletedTask;
+        }
+        // 本工作区已有活着的 agent 时复用连接：同一个进程 session/load，不额外起进程。
+        // 只有切换到「空工作区」再打开历史时才需要新建运行时来承载 session/load。
+        if (_activeSession is { } live && live.Session.IsAlive)
+        {
+            return LoadIntoAgentAsync(live, sessionId, null, replay: true);
+        }
+
+        if (!_loadingSessions.Add(sessionId)) return Task.CompletedTask;
+        return OpenLoadedAsync(sessionId);
+
+        async Task OpenLoadedAsync(string id)
+        {
+            try
+            {
+                await CreateSessionAsync(id, null).ConfigureAwait(false);
+            }
+            finally
+            {
+                _loadingSessions.Remove(id);
+            }
+        }
+    }
+
+    private async void QueueCrossWorkspaceSearch()
+    {
+        _crossSearchCts?.Cancel();
+        var needle = (SessionFilter ?? "").Trim();
+        if (!SearchAllWorkspaces || needle.Length < 2)
+        {
+            CrossWorkspaceHits.Clear();
+            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _crossSearchCts = cts;
+        var own = Cwd;
+        var workspaces = WorkspaceLauncher.List()
+            .Where(w => Directory.Exists(w.Path))
+            .Where(w => !string.Equals(w.Path, own, StringComparison.OrdinalIgnoreCase))
+            .Take(8)
+            .Select(w => (w.Path, Name: WorkspaceLauncher.DisplayName(w.Path)))
+            .ToArray();
+        if (workspaces.Length == 0)
+        {
+            CrossWorkspaceHits.Clear();
+            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+            return;
+        }
+
+        List<CrossWorkspaceHit> hits;
+        try
+        {
+            hits = await Task.Run(() => SearchAcrossWorkspaces(workspaces, needle, cts.Token), cts.Token)
+                .ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            return;
+        }
+        if (cts.IsCancellationRequested) return;
+        CrossWorkspaceHits.Clear();
+        foreach (var hit in hits) CrossWorkspaceHits.Add(hit);
+        OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+    }
+
+    private static List<CrossWorkspaceHit> SearchAcrossWorkspaces(
+        (string Path, string Name)[] workspaces, string needle, CancellationToken ct)
+    {
+        var hits = new List<CrossWorkspaceHit>();
+        foreach (var (path, name) in workspaces)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                // 每个工作区只看第一页（100 条），避免为搜索把整盘摘要扫一遍。
+                foreach (var s in GrokSessionDisk.ListSessions(path, null).Sessions)
+                {
+                    var title = string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!;
+                    if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        s.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+                    hits.Add(new CrossWorkspaceHit(path, name, s.SessionId, title,
+                        Short(s.UpdatedAt ?? s.CreatedAt)));
+                    if (hits.Count >= 30) return hits;
+                }
+            }
+            catch
+            {
+                // 单个工作区读不了（权限 / 目录被删）不影响其它工作区。
+            }
+        }
+        return hits;
+    }
 
     partial void OnHasMoreSessionsChanged(bool value) => OnPropertyChanged(nameof(SessionCountText));
 
@@ -3025,13 +6438,15 @@ public partial class MainWindowViewModel : ObservableObject
         _sessionsLoading = true;
         var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
         var pinned = new HashSet<string>(_pinnedSessions, StringComparer.Ordinal);
+        var cwd = Cwd;
         return Task.Run(() =>
         {
             List<SessionListItem> items = [];
             string? next = null;
+            string? error = null;
             try
             {
-                var result = GrokSessionDisk.ListSessions(Cwd, cursor);
+                var result = GrokSessionDisk.ListSessions(cwd, cursor);
                 next = result.NextCursor;
                 items = result.Sessions
                     .Where(s => scopeIds is null || scopeIds.Contains(s.SessionId))
@@ -3040,30 +6455,45 @@ public partial class MainWindowViewModel : ObservableObject
                         string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!,
                         Short(s.UpdatedAt ?? s.CreatedAt),
                         s.NumMessages,
-                        s.ModelId) { IsPinned = pinned.Contains(s.SessionId) })
+                        s.ModelId,
+                        SelectedAgent?.DisplayName) { IsPinned = pinned.Contains(s.SessionId) })
                     .OrderByDescending(i => i.IsPinned)
                     .ToList();
             }
-            catch
+            catch (Exception ex)
             {
-                // 磁盘不可读时保留旧页，仅结束加载态。
+                // 磁盘不可读 / 目录被删：保留旧页，把原因暴露到面板上方而不是静默空列表。
+                error = ex.Message;
             }
 
             Post(() =>
             {
-                _sessionsLoading = false;
-                if (!append) _sessionPage.Clear();
-                _sessionPage.AddRange(items);
-                _sessionCursor = next;
-                HasMoreSessions = next is not null;
-                ApplySessionFilter();
+                try
+                {
+                    if (error is null)
+                    {
+                        if (!append) _sessionPage.Clear();
+                        _sessionPage.AddRange(items);
+                        _sessionCursor = next;
+                        HasMoreSessions = next is not null;
+                    }
+                    SessionLoadError = error;
+                    ApplySessionFilter();
+                }
+                finally
+                {
+                    // 无论读取成败都要结束加载态，否则列表会永远停在「加载中」。
+                    _sessionsLoading = false;
+                }
             });
         });
     }
-
     [RelayCommand]
     private Task LoadMoreSessionsAsync() =>
         HasMoreSessions ? LoadSessionPageAsync(_sessionCursor, append: true) : Task.CompletedTask;
+
+    /// <summary>会话历史默认过滤的阈值，与 ChatACP <c>historyList.tsx</c> 的 <c>numMessages &gt;= 5</c> 同源。</summary>
+    private const int MinHistoryMessages = 5;
 
     private void ApplySessionFilter()
     {
@@ -3074,6 +6504,8 @@ public partial class MainWindowViewModel : ObservableObject
         foreach (var item in _sessionPage.OrderByDescending(i => i.IsPinned))
         {
             if (scopeIds is not null && !scopeIds.Contains(item.SessionId)) continue;
+            // ChatACP 的默认过滤：磁盘没记消息数（null）视为可见，显式少于 5 条的会话不进列表。
+            if (item.Messages is int messages && messages < MinHistoryMessages) continue;
             item.IsPinned = _pinnedSessions.Contains(item.SessionId);
             if (needle.Length > 0
                 && item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0
@@ -3148,7 +6580,11 @@ public partial class MainWindowViewModel : ObservableObject
         new("Ctrl+K", "命令面板"),
         new("Ctrl+H", "会话历史"),
         new("Ctrl+N", "新建会话"),
-        new("Ctrl+B", "文件侧栏"),
+        new("Ctrl+B", "折叠 / 展开左侧栏"),
+        new("Ctrl+Shift+E", "文件面板（资源管理器 + 查看器）"),
+        new("Ctrl+1..9", "切换打开的会话"),
+        new("Ctrl+Shift+[ / ]", "切换工作区"),
+        new("Ctrl+Alt+B", "折叠 / 展开右侧栏"),
         new("Ctrl+W", "工作台面板"),
         new("Ctrl+I", "Inspector 报文检查器"),
         new("Ctrl+`", "终端面板"),
@@ -3156,7 +6592,7 @@ public partial class MainWindowViewModel : ObservableObject
         new("Ctrl+/", "快捷键一览"),
         new("Ctrl+F", "文件内查找（文件查看器）"),
         new("Ctrl+Shift+F", "文件树搜索"),
-        new("Esc", "关闭浮层 / 侧栏 / 终端"),
+        new("Esc", "关闭浮层 / 右侧栏当前页签"),
     ];
 
     /// <summary>第二步：真正删除磁盘会话目录，并刷新列表。</summary>
@@ -3178,7 +6614,7 @@ public partial class MainWindowViewModel : ObservableObject
         return when.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanLoadSession))]
     private async Task LoadSessionAsync(SessionListItem? item)
     {
         if (item is null) return;
@@ -3205,27 +6641,125 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        if (_session is null) return;
+        if (RuntimeWithSession(item.SessionId) is { } existing)
+        {
+            HistoryOpen = false;
+            ActivateSession(existing);
+            return;
+        }
+
+        // session/load 只能发给已建立的连接：本工作区没有在跑的 agent 就载不进来。入口此时是灰的
+        //（CanOpenHistory / CanLoadSession）；这里再兜一次，覆盖快捷键 / 代码调用。
+        var runtime = _activeSession;
+        if (runtime is null || !runtime.Session.IsAlive)
+        {
+            HistoryOpen = false;
+            ShowToast("当前工作区没有运行中的 agent，无法载入会话");
+            return;
+        }
+
         HistoryOpen = false;
-        try
-        {
-            await _session.LoadSessionAsync(item.SessionId).ConfigureAwait(false);
-            Post(() =>
-            {
-                Rows.Clear();
-                SessionText = item.SessionId;
-                AddSystem($"已加载会话 {item.SessionId}（{item.Title}）");
-                StatusPill = "就绪";
-                StatusText = "已加载历史会话 · " + item.SessionId;
-                ShowToast($"已载入会话：{item.Title}");
-            });
-        }
-        catch (Exception ex)
-        {
-            Post(() => Rows.Add(new ErrorRow("加载会话失败：" + ex.Message)));
-        }
+        // 复用当前 agent 连接：在同一个进程上发 session/load 换掉这条连接的当前会话，
+        // 不再为一条历史新起 agent（旧实现走 CreateSessionAsync，每点一次都多一个进程）。
+        // 载入在飞时 LoadingSessionId 会让 RuntimeWithSession 命中，重复点击只切视图。
+        await LoadIntoAgentAsync(runtime, item.SessionId, item.Title, replay: true).ConfigureAwait(false);
     }
 
+    /// <summary>正在载入（session/load 在飞）的会话 id，防止同一历史条目被重复点开。</summary>
+    private readonly HashSet<string> _loadingSessions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 回放进度浮条：session/load 期间整段历史由 agent 逐条推回，会话流几十秒是空的，
+    /// 一条不会变的「正在载入」提示会被当成卡死。浮条每秒刷新条数与秒数，让「还在动」可见。
+    /// </summary>
+    [ObservableProperty]
+    private bool _replayActive;
+
+    // 回放期渲染窗口冻结、会话流是空的：空态要跟着回放开关收起，避免「开始对话」叠在进度浮条上。
+    partial void OnReplayActiveChanged(bool value) => OnPropertyChanged(nameof(IsTranscriptEmpty));
+
+    [ObservableProperty]
+    private string _replayText = "";
+
+    private readonly DispatcherTimer _replayTicker;
+
+    /// <summary>回放浮条：有回放会话时每秒重算；条数为 0 也走秒数，避免「看着像卡死」。</summary>
+    private void UpdateReplayBanner()
+    {
+        var target = _activeSession;
+        if (target is null || !target.Replaying)
+        {
+            ReplayActive = false;
+            _replayTicker.Stop();
+            return;
+        }
+
+        var seconds = Math.Max(0, (int)(DateTimeOffset.UtcNow - target.ReplayStartedAt).TotalSeconds);
+        var count = target.ReplayCount > 0 ? $"已接收 {target.ReplayCount:N0} 条 · " : "";
+        ReplayActive = true;
+        ReplayText = $"{target.ReplayLabel}… {count}{seconds}s";
+        if (!_replayTicker.IsEnabled) _replayTicker.Start();
+    }
+
+    /// <summary>按 ACP sessionId 找已打开的会话（历史列表去重用）。</summary>
+    /// <summary>按 agent 侧 sessionId 找运行时；`session/load` 在飞的会话靠 <see cref="SessionRuntime.LoadingSessionId"/> 命中。</summary>
+    private SessionRuntime? RuntimeWithSession(string sessionId)
+        => string.IsNullOrEmpty(sessionId)
+            ? null
+            : _sessionRuntimes.FirstOrDefault(r =>
+                string.Equals(r.SessionId, sessionId, StringComparison.Ordinal) ||
+                string.Equals(r.LoadingSessionId, sessionId, StringComparison.Ordinal));
+
+    /// <summary>免重放续会期间丢弃 session/load 的回放行（只装上下文，不重建历史）。</summary>
+    private SessionRuntime? _suppressReplayFor;
+
+    /// <summary>
+    /// 免重放续会：与 <see cref="LoadSessionAsync"/> 同样装上下文，但丢掉回放行，续会后会话流为空。
+    /// 对齐 ChatACP 历史列表的 resume 行内动作。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanLoadSession))]
+    private async Task ResumeSessionAsync(SessionListItem? item)
+    {
+        if (item is null) return;
+        // worker 作用域的续会仍走 worker 标签页（其历史本就不进主会话流）。
+        if (HistoryWorkerId is not null)
+        {
+            await LoadSessionAsync(item).ConfigureAwait(false);
+            return;
+        }
+        // 与载入同一条门槛：session/load 只能发给已建立的连接。
+        if (_activeSession is not { } runtime || !runtime.Session.IsAlive)
+        {
+            HistoryOpen = false;
+            ShowToast("当前工作区没有运行中的 agent，无法续接会话");
+            return;
+        }
+        HistoryOpen = false;
+        await LoadIntoAgentAsync(runtime, item.SessionId, item.Title, replay: false).ConfigureAwait(false);
+    }
+
+    /// <summary>当前工作区是否有在跑的 agent：主会话的 session/load 只作用于已建立的连接。</summary>
+    [ObservableProperty]
+    private bool _hasLiveAgent;
+
+    /// <summary>历史条目的「载入」能否点：worker 作用域挂回 worker 进程，主会话要求本工作区有 agent。</summary>
+    private bool CanLoadSession() => HistoryWorkerId is not null || HasLiveAgent;
+
+    /// <summary>按 agent 进程存活性刷新载入入口（建会话 / 进程退出 / 关会话都要过一遍）。</summary>
+    private void RefreshAgentAvailability()
+    {
+        var live = _sessionRuntimes.Any(r => r.Session.IsAlive);
+        if (live == HasLiveAgent) return;
+        HasLiveAgent = live;
+        LoadSessionCommand.NotifyCanExecuteChanged();
+        ResumeSessionCommand.NotifyCanExecuteChanged();
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
+        if (!live && HistoryWorkerId is null) HistoryOpen = false;
+    }
+
+    /// <summary>在已启动的连接上换会话：清空会话流与重放收尾编排归 <see cref="SessionController.LoadAsync"/>。</summary>
+    private Task LoadIntoAgentAsync(SessionRuntime runtime, string sessionId, string title, bool replay)
+        => runtime.Controller.LoadAsync(sessionId, title, replay);
     // ───────────────────────────── 导出 ─────────────────────────────
 
     private async Task ExportAsync()
@@ -3235,11 +6769,13 @@ public partial class MainWindowViewModel : ObservableObject
         var path = Path.Combine(dir, $"coax-{DateTime.Now:yyyyMMdd-HHmmss}.md");
 
         var sb = new StringBuilder();
-        sb.Append("# Coax 会话导出\n\n");
-        sb.Append("- 工作目录: `").Append(Cwd).Append("`\n");
-        sb.Append("- 会话: `").Append(SessionText).Append("`\n");
-        sb.Append("- 模型: ").Append(ModelText).Append("\n");
-        sb.Append("- 导出时间: ").Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz")).Append("\n\n---\n\n");
+        // 头部字段与 ChatACP buildSessionExportMarkdown 同构（agent / session_id / title / exportedAt）；
+        // 会话流部分由 AppendTranscriptMarkdown 冻结成同一套标记。
+        sb.Append("# Coax session export\n\n");
+        sb.Append("- agent: ").Append(AgentText).Append('\n');
+        if (SessionText.Length > 0) sb.Append("- session_id: ").Append(SessionText).Append('\n');
+        if (ActiveSessionTitle.Length > 0) sb.Append("- title: ").Append(ActiveSessionTitle).Append('\n');
+        sb.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append("\n\n");
 
         AppendTranscriptMarkdown(sb, Rows);
 
@@ -3247,7 +6783,11 @@ public partial class MainWindowViewModel : ObservableObject
         Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));
     }
 
-    /// <summary>会话流行 → Markdown（主会话导出与 worker 导出共用一套渲染）。</summary>
+    /// <summary>
+    /// 会话流 → Markdown，版面冻结成与 ChatACP <c>shared/sessionExportMarkdown.ts</c> 相同的形状：
+    /// <c>## 👤 user</c> / <c>## 🤖 assistant</c> / <c>&gt; 💭 thought:</c> / <c>- 🔧 [status]</c> /
+    /// <c>### 📋 plan</c> / <c>&gt; ⚠️ error:</c>。工具行只留标签与状态（与基准 golden 一致）。
+    /// </summary>
     private static void AppendTranscriptMarkdown(StringBuilder sb, IEnumerable<TranscriptRow> rows)
     {
         foreach (var row in rows)
@@ -3255,129 +6795,65 @@ public partial class MainWindowViewModel : ObservableObject
             switch (row)
             {
                 case UserRow u:
-                    sb.Append("## 你\n\n").Append(u.Text).Append("\n\n");
+                    sb.Append("## 👤 user\n\n").Append(u.Text).Append("\n\n");
                     break;
                 case AssistantRow a:
-                    sb.Append("## Grok\n\n").Append(a.Text).Append("\n\n");
+                    sb.Append("## 🤖 assistant\n\n").Append(a.Text).Append("\n\n");
                     break;
                 case ThoughtRow t:
-                    sb.Append("<details><summary>思考</summary>\n\n").Append(t.Text).Append("\n\n</details>\n\n");
+                    var first = t.Text.Length == 0 ? "" : t.Text.Split('\n')[0];
+                    sb.Append("> 💭 thought: ").Append(first).Append("\n\n");
                     break;
                 case ToolRow tool:
-                    sb.Append("### 工具 · ").Append(tool.KindTag).Append(" · ").Append(tool.Title)
-                      .Append(" [").Append(tool.Status).Append("]\n\n");
-                    foreach (var section in tool.Sections)
+                    sb.Append("- 🔧 [").Append(StatusSlug(tool.Status)).Append("] ")
+                      .Append(ToolLabel(tool)).Append('\n');
+                    break;
+                case PlanRow plan:
+                    sb.Append("\n### 📋 plan\n\n");
+                    foreach (var entry in plan.Entries)
                     {
-                        sb.Append("**").Append(section.Label).Append("**\n\n```text\n")
-                          .Append(section.Body).Append("\n```\n\n");
+                        sb.Append("- [").Append(entry.IsDone ? 'x' : ' ').Append("] ")
+                          .Append(entry.Content).Append('\n');
                     }
-                    break;
-                case LogRow l:
-                    sb.Append("- `").Append(l.Category).Append("` ").Append(l.Text).Append('\n');
-                    break;
-                case SystemRow s:
-                    sb.Append("> ").Append(s.Text).Append("\n\n");
+                    sb.Append('\n');
                     break;
                 case ErrorRow e:
-                    sb.Append("> 错误：").Append(e.Text).Append("\n\n");
+                    sb.Append("> ⚠️ error: ").Append(e.Text).Append("\n\n");
+                    break;
+                case SystemRow s:
+                    sb.Append("> ⚠️ error: ").Append(s.Text).Append("\n\n");
                     break;
             }
         }
     }
 
+    /// <summary>工具状态归一成基准的短词（ok / run / error / pending）。</summary>
+    private static string StatusSlug(string? status) => status?.ToLowerInvariant() switch
+    {
+        "completed" or "complete" or "success" or "ok" => "ok",
+        "failed" or "error" => "error",
+        "pending" or "waiting" => "pending",
+        _ => "run",
+    };
+
+    /// <summary>工具行标签：标题里已经带路径时不重复拼（对齐 ChatACP 的 <c>Edit src/x.ts</c>）。</summary>
+    private static string ToolLabel(ToolRow tool)
+    {
+        if (string.IsNullOrWhiteSpace(tool.Path)) return tool.Title;
+        return tool.Title.Contains(tool.Path, StringComparison.Ordinal)
+            ? tool.Title
+            : tool.Title + " " + tool.Path;
+    }
+
+
     // ───────────────────────────── 主题包 ─────────────────────────────
+    // 主题解析 / 壁纸解码都在 ShellTheme（进程级一份）；这里只保留配置写回与命令。
 
-    private void LoadThemePacks()
-    {
-        ThemePacks.Clear();
-        foreach (var pack in ThemePackService.List()) ThemePacks.Add(pack.Name);
-    }
+    private void LoadThemePacks() => Theme.ReloadPacks();
 
-    public void ApplyThemeByName(string? name)
-    {
-        LoadThemePacks();
-        var packs = ThemePackService.List();
-        ThemePack? pack = null;
-        if (!string.IsNullOrWhiteSpace(name))
-        {
-            pack = packs.FirstOrDefault(p => string.Equals(p.Id, name, StringComparison.OrdinalIgnoreCase))
-                   ?? packs.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        }
-
-        // ChatACP 的 imageWeight 是 0–1 小数（themePrefs.ts 缺省 0.75）：它同时决定
-        // 壁纸透明度与「包色 ⇄ 经典色」的插值比例（apply.ts::packClassicMixCss）。
-        var weight = Math.Clamp(_agentsConfig.GetDouble("theme", "imageWeight") ?? 0.75, 0, 1);
-
-        // nx `themePrefs.ts` 缺省 chromeOpacity .55 / chromeBlurPx 16（blur 取整、夹到 0–40）。
-        var chromeOpacity = Math.Clamp(_agentsConfig.GetDouble("theme", "chromeOpacity") ?? 0.55, 0, 1);
-        var chromeBlur = (int)Math.Round(Math.Clamp(_agentsConfig.GetDouble("theme", "chromeBlur") ?? 16, 0, 40));
-
-        // 宿主（VSCode）主题令牌：nx 的 `--nx-*` 全部取自宿主主题，主题包只在其上叠一层 tint。
-        // 读不到（没装 VSCode / 主题不可解析）时退回内置经典色板。
-        var host = VSCodeThemeService.Detect();
-        var classic = host is null ? CoaxPalette.Fallback : CoaxPalette.FromHost(host);
-
-        CoaxPalette palette;
-        try { palette = pack is null ? classic : ThemePackService.Load(pack, weight, chromeOpacity, chromeBlur, classic); }
-        catch { palette = classic; }
-
-        // nx `theme.workersUiTheme`：Workers webview 用另一个主题包（颜色与背景图都与侧栏独立），
-        // 未配置时回退 `theme.uiTheme`（apply.ts 侧同样回退）。
-        var workersName = _agentsConfig.GetString("theme", "workersUiTheme");
-        if (string.IsNullOrWhiteSpace(workersName)) workersName = pack?.Id;
-        ThemePack? workersPack = null;
-        if (!string.IsNullOrWhiteSpace(workersName))
-        {
-            workersPack = packs.FirstOrDefault(p => string.Equals(p.Id, workersName, StringComparison.OrdinalIgnoreCase))
-                          ?? packs.FirstOrDefault(p => string.Equals(p.Name, workersName, StringComparison.OrdinalIgnoreCase));
-        }
-
-        CoaxPalette workersPalette;
-        try { workersPalette = workersPack is null ? palette : ThemePackService.Load(workersPack, weight, chromeOpacity, chromeBlur, classic); }
-        catch { workersPalette = palette; }
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (Application.Current is { } app) palette.Apply(app);
-            // 工作台子树整体改用工作台主题包：宿主把它挂到工作台面板的 Resources 上。
-            var workersRes = new ResourceDictionary();
-            workersPalette.Apply(workersRes);
-            WorkersResources = workersRes;
-            ThemeTitle = palette.Title;
-            ThemeSubtitle = palette.SubtitleText;
-            WallpaperPath = palette.ImagePath;
-            _wallpaperFocusX = palette.WallpaperFocusX;
-            _wallpaperFocusY = palette.WallpaperFocusY;
-            Wallpaper = LoadBitmap(palette.ImagePath);
-            UpdateChatWallpaperGeometry(_wallpaperViewport);
-            ImageWeight = weight;
-            ChromeBlur = chromeBlur;
-            WallpaperOpacity = palette.ImagePath is null ? 0.0 : weight;
-            WallpaperWashOpacity = palette.ImagePath is null ? 0.0 : weight * 0.55;
-            WorkersWallpaper = LoadBitmap(workersPalette.ImagePath);
-            _workersFocusX = workersPalette.WallpaperFocusX;
-            _workersFocusY = workersPalette.WallpaperFocusY;
-            WorkersWallpaperOpacity = workersPalette.ImagePath is null ? 0.0 : weight;
-            WorkersWallpaperWashOpacity = workersPalette.ImagePath is null ? 0.0 : weight * 0.55;
-            UpdateMainWallpaperGeometry(_workersViewport);
-            WorkersWashBrush = WashGradient(workersPalette.Background);
-            WorkersBgBrush = new Avalonia.Media.SolidColorBrush(workersPalette.Background);
-            var themeLog = pack is null
-                ? "主题包：默认外观（未选包）"
-                : $"主题包：{palette.Name}（权重 {weight:0.00}，chrome {chromeOpacity:0.00}/{chromeBlur}px）";
-            if (pack is not null)
-                themeLog += classic.HostSource is null
-                ? "，宿主主题：未检测到（用内置经典色）"
-                : $"（宿主 {classic.Name}：{classic.HostSource}）";
-            themeLog += palette.ImagePath is null
-                    ? "，无背景图"
-                    : $"，含背景图，壁纸焦点 {palette.WallpaperFocusX:0.00}/{palette.WallpaperFocusY:0.00}";
-            themeLog += workersPack is null
-                    ? "，工作台跟随侧栏主题包"
-                    : $"，工作台包 {workersPalette.Name}（workersUiTheme）";
-            AddAction(themeLog, "theme", "主题包已应用");
-        });
-    }
+    /// <summary>应用主题：全进程一份，切工作区命中已应用状态时什么都不做（§九 X3）。</summary>
+    public void ApplyThemeByName(string? name, bool force = false, bool announce = false) =>
+        Theme.Apply(name, force, announce ? message => AddAction(message, "theme", "主题包已应用") : null);
 
     /// <summary>切换主题包并写回 <c>agents.json</c> 的 <c>theme.uiTheme</c>（决策 §11-8）。</summary>
     [RelayCommand]
@@ -3391,11 +6867,44 @@ public partial class MainWindowViewModel : ObservableObject
         if (pack is null) return;
         _agentsConfig.Set(JsonValue.Create(pack.Id), "theme", "uiTheme");
         _agentsConfig.Save();
-        ApplyThemeByName(pack.Id);
+        // 用户明确选包：同名也要重读一次（磁盘上的包可能刚被替换）。
+        ApplyThemeByName(pack.Id, force: true, announce: true);
     }
 
     [RelayCommand]
     private void ToggleThemeMenu() => ThemeMenuOpen = !ThemeMenuOpen;
+
+    /// <summary>宿主侧文件选择器：主题包 zip。</summary>
+    public Func<Task<string?>>? ThemeZipPicker { get; set; }
+
+    /// <summary>宿主侧目录选择器：未打包的主题包目录。</summary>
+    public Func<Task<string?>>? ThemeFolderPicker { get; set; }
+
+    [RelayCommand]
+    private Task ImportThemePackAsync() => ImportThemeAsync(zip: true);
+
+    [RelayCommand]
+    private Task ImportThemeFolderAsync() => ImportThemeAsync(zip: false);
+
+    private async Task ImportThemeAsync(bool zip)
+    {
+        var picker = zip ? ThemeZipPicker : ThemeFolderPicker;
+        if (picker is null) return;
+        try
+        {
+            var path = await picker().ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var pack = ThemePackService.Import(path);
+            LoadThemePacks();
+            ApplyThemeByName(pack.Id, force: true, announce: true);
+            AddAction("已导入主题包：" + pack.Name, "theme", "主题包已导入：" + pack.Name);
+        }
+        catch (Exception ex)
+        {
+            AddLog("导入主题包失败：" + ex.Message, "theme");
+            AddAction("导入主题包失败", "theme", "导入失败：" + ex.Message);
+        }
+    }
 
     // ───────────────────────── agent 配置编辑器（agents.json）─────────────────────────
 
@@ -3465,6 +6974,7 @@ public partial class MainWindowViewModel : ObservableObject
             }
         }
         SelectedAgentConfig = AgentConfigs.FirstOrDefault();
+        OnPropertyChanged(nameof(AgentConfigSummary));
         AgentConfigStatus = AgentConfigs.Count == 0
             ? $"agents.json 里没有预设：{_agentsConfig.FilePath}"
             : $"{AgentConfigs.Count} 条预设 · {_agentsConfig.FilePath}";
@@ -3586,9 +7096,17 @@ public partial class MainWindowViewModel : ObservableObject
 
     // ── 字体设置（~/.chatacp/agents.json 的 ui 段）：全局字体 + 各区域字号 ──
     // 资源键由 CoaxControls.axaml 的样式 DynamicResource 引用，ApplyFonts 改键即全局生效。
+    /// <summary>默认全局字体：霞鹜文楷（本机族名 LXGW WenKai），缺字回退 Cascadia Mono。</summary>
+    private const string DefaultUiFont = "LXGW WenKai,Cascadia Mono";
+
+    /// <summary>旧默认值；旧配置里存的是它时按「未选过」处理，跟随新默认。</summary>
+    private const string LegacyDefaultUiFont = "Inter,Segoe UI,system-ui,sans-serif";
+
     public ObservableCollection<string> FontOptions { get; } = new()
     {
-        "Inter,Segoe UI,system-ui,sans-serif",
+        DefaultUiFont,
+        "LXGW WenKai",
+        "Cascadia Mono",
         "Segoe UI",
         "Microsoft YaHei UI",
         "Microsoft YaHei",
@@ -3596,7 +7114,7 @@ public partial class MainWindowViewModel : ObservableObject
     };
 
     [ObservableProperty]
-    private string _uiFont = "Inter,Segoe UI,system-ui,sans-serif";
+    private string _uiFont = DefaultUiFont;
 
     [ObservableProperty]
     private double _chatFontSize = 13;
@@ -3610,20 +7128,73 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private double _monoFontSize = 12;
 
+    /// <summary>思考正文（spine 思考行的展开体）字号，独立于会话正文。</summary>
+    [ObservableProperty]
+    private double _thoughtFontSize = 12;
+
     partial void OnUiFontChanged(string value) => ApplyFonts();
     partial void OnChatFontSizeChanged(double value) => ApplyFonts();
     partial void OnInputFontSizeChanged(double value) => ApplyFonts();
     partial void OnChromeFontSizeChanged(double value) => ApplyFonts();
     partial void OnMonoFontSizeChanged(double value) => ApplyFonts();
+    partial void OnThoughtFontSizeChanged(double value) => ApplyFonts();
+
+    // ───────────────────────────── 日志级别（对齐 chatacp.logLevel） ─────────────────────────────
+
+    /// <summary>级别从低到高；配置的级别之外的行不再进运行日志（报文通道不在此过滤）。</summary>
+    public static readonly string[] LogLevelOrder = ["error", "warn", "info", "debug", "trace"];
+
+    private string _logLevel = "info";
+
+    /// <summary>运行日志过滤级别；写回 agents.json 的 <c>log.level</c>。</summary>
+    public string LogLevel
+    {
+        get => _logLevel;
+        set
+        {
+            var normalized = LogLevelOrder.Contains(value) ? value : "info";
+            if (_logLevel == normalized) return;
+            _logLevel = normalized;
+            OnPropertyChanged();
+            _agentsConfig.Set(JsonValue.Create(normalized), "log", "level");
+            try { _agentsConfig.Save(); } catch (Exception) { /* 只读配置目录时保持内存态 */ }
+        }
+    }
+
+    private void LoadLogLevel()
+    {
+        var level = _agentsConfig.GetString("log", "level") ?? _agentsConfig.GetString("logLevel");
+        if (!string.IsNullOrWhiteSpace(level) && LogLevelOrder.Contains(level.ToLowerInvariant()))
+            _logLevel = level.ToLowerInvariant();
+    }
+
+    /// <summary>类别 → 级别：报文/更新是 trace，视图类 debug，权限与 vendor 告警是 warn。</summary>
+    private static string LevelOfCategory(string category) => category switch
+    {
+        "wire" or "update" or "traffic" => "trace",
+        "ui" or "view" or "shot" or "layout" => "debug",
+        "vendor" or "permission" or "error" => "warn",
+        _ => "info",
+    };
+
+    private bool LogVisible(string category)
+        => Array.IndexOf(LogLevelOrder, LevelOfCategory(category)) <= Array.IndexOf(LogLevelOrder, _logLevel);
 
     /// <summary>启动时读回字体设置（缺省与 XAML 内的默认值一致）。</summary>
     private void LoadFonts()
     {
-        UiFont = _agentsConfig.GetString("ui", "fontFamily") ?? FontOptions[0];
+        var configuredFont = _agentsConfig.GetString("ui", "fontFamily");
+        // 旧版本把默认值一并写回了配置；这一档按「没选过」处理，否则新默认对老配置不生效。
+        UiFont = string.IsNullOrWhiteSpace(configuredFont) || configuredFont == LegacyDefaultUiFont
+            ? DefaultUiFont
+            : configuredFont;
         ChatFontSize = Math.Clamp(_agentsConfig.GetDouble("ui", "chatFontSize") ?? 13, 9, 28);
         InputFontSize = Math.Clamp(_agentsConfig.GetDouble("ui", "inputFontSize") ?? 13, 9, 28);
         ChromeFontSize = Math.Clamp(_agentsConfig.GetDouble("ui", "chromeFontSize") ?? 12, 9, 28);
         MonoFontSize = Math.Clamp(_agentsConfig.GetDouble("ui", "monoFontSize") ?? 12, 9, 28);
+        ThoughtFontSize = Math.Clamp(_agentsConfig.GetDouble("ui", "thoughtFontSize") ?? 12, 9, 28);
+        // 属性值与默认相同时不会触发 OnChanged，这里补一次：系统文字缩放（G6）必须在首帧生效。
+        ApplyFonts();
     }
 
     /// <summary>把字体设置写进 Application.Resources（DynamicResource 引用即时生效）。</summary>
@@ -3632,10 +7203,36 @@ public partial class MainWindowViewModel : ObservableObject
         if (Application.Current is not { } app) return;
         var res = app.Resources;
         res["CoaxFontUi"] = new Avalonia.Media.FontFamily(UiFont);
-        res["CoaxFsChat"] = ChatFontSize;
-        res["CoaxFsInput"] = InputFontSize;
-        res["CoaxFsChrome"] = ChromeFontSize;
-        res["CoaxFsMono"] = MonoFontSize;
+        // G6：设置页存的是「100% 下的逻辑字号」，实际字号再乘系统文字缩放；
+        // 派生档位一律按放大后的正文算，免得 200% 时标题与正文挤到一起。
+        var chat = TextScale.Point(ChatFontSize);
+        var thought = TextScale.Point(ThoughtFontSize);
+        var mono = TextScale.Point(MonoFontSize);
+        res["CoaxFsChat"] = chat;
+        res["CoaxFsInput"] = TextScale.Point(InputFontSize);
+        res["CoaxFsChrome"] = TextScale.Point(ChromeFontSize);
+        res["CoaxFsMono"] = mono;
+        // 派生档位跟着主字号缩放：行高 1.6 / 思考 1.55 / 代码与行内 0.87–0.92em /
+        // 标题 1.31·1.15·1.04em（ChatACP 的 `.md-body` 用 em 相对正文，代码块上与代码区字号联动）。
+        res["CoaxFsChatLine"] = Math.Round(chat * 1.6, 1);
+        res["CoaxFsThought"] = thought;
+        res["CoaxFsThoughtLine"] = Math.Round(thought * 1.55, 1);
+        res["CoaxFsThoughtMeta"] = Math.Round(Math.Max(10, thought * 0.88), 1);
+        res["CoaxFsCode"] = mono;
+        res["CoaxFsInlineCode"] = Math.Round(chat * 0.92, 1);
+        res["CoaxFsH1"] = Math.Round(chat * 1.31, 1);
+        res["CoaxFsH2"] = Math.Round(chat * 1.15, 1);
+        res["CoaxFsH3"] = Math.Round(chat * 1.04, 1);
+        // 浮层宽度按同一倍率放大；上限由窗口宽度在 SizeChanged 里更新。
+        res["CoaxTextScale"] = TextScale.Factor;
+        res["CoaxOverlayW620"] = TextScale.Point(620);
+        res["CoaxOverlayW430"] = TextScale.Point(430);
+        res["CoaxOverlayW640"] = TextScale.Point(640);
+        res["CoaxOverlayW880"] = TextScale.Point(880);
+        res["CoaxOverlayW980"] = TextScale.Point(980);
+
+        // 浮层上限先给一个保守值；窗口起来后由 MainWindow 的 SizeChanged 按实际宽度更新。
+        if (!res.ContainsKey("CoaxOverlayMaxW")) res["CoaxOverlayMaxW"] = 1200.0;
     }
 
     [RelayCommand]
@@ -3647,27 +7244,84 @@ public partial class MainWindowViewModel : ObservableObject
         _agentsConfig.Set(JsonValue.Create(InputFontSize), "ui", "inputFontSize");
         _agentsConfig.Set(JsonValue.Create(ChromeFontSize), "ui", "chromeFontSize");
         _agentsConfig.Set(JsonValue.Create(MonoFontSize), "ui", "monoFontSize");
+        _agentsConfig.Set(JsonValue.Create(ThoughtFontSize), "ui", "thoughtFontSize");
         _agentsConfig.Save();
         AddAction("字体已应用并写回 agents.json（ui 段）", "setting", "字体设置已保存");
     }
 
+    /// <summary>设置页顶部开关行的「当前值」文案：状态在按钮旁边直接可读，不必滚到事实表。</summary>
+    public string ApprovalModeText => ApprovalAskMode ? "每次询问" : "自动批准（--always-approve）";
+
+    public string WriteGuardText => WriteGuardEnabled ? "开启（stale-write 拒绝）" : "关闭";
+
+    /// <summary>界面动效（G5）：跟随系统「显示动画」；关掉后过渡落终态，装饰循环动效不再启动。</summary>
+    [ObservableProperty]
+    private bool _motionEnabled = MotionPolicy.Enabled;
+
+    public string MotionText => MotionPolicy.SystemAllows
+        ? (MotionEnabled ? "开（跟随系统）" : "关")
+        : "关（系统已关闭动画）";
+
+    /// <summary>给窗口的 noMotion 类：样式层据此取消过渡。</summary>
+    public bool MotionOff => !MotionEnabled;
+
+    partial void OnMotionEnabledChanged(bool value)
+    {
+        MotionPolicy.UserOverride = value;
+        OnPropertyChanged(nameof(MotionText));
+        OnPropertyChanged(nameof(MotionOff));
+    }
+
+    [RelayCommand]
+    private void ToggleMotion() => MotionEnabled = !MotionEnabled;
+
+    public string AutoContinueText
+    {
+        get
+        {
+            if (!AutoContinueEnabled) return "关";
+            var max = _autoContinueConfig.GetInt("maxConsecutive");
+            var prompt = _autoContinueConfig.GetString("prompt");
+            return $"开 · maxConsecutive={max?.ToString() ?? "-"} · prompt={prompt ?? "-"}";
+        }
+    }
+
+    public string ImageWeightText => Theme.ImageWeightText;
+
+    public string AgentConfigSummary =>
+        AgentConfigs.Count == 0 ? "未配置自定义 agent" : $"{AgentConfigs.Count} 个自定义 agent";
+
+    partial void OnApprovalAskModeChanged(bool value) => OnPropertyChanged(nameof(ApprovalModeText));
+
+    partial void OnWriteGuardEnabledChanged(bool value) => OnPropertyChanged(nameof(WriteGuardText));
+
+    partial void OnAutoContinueEnabledChanged(bool value) => OnPropertyChanged(nameof(AutoContinueText));
+
+    /// <summary>
+    /// 读 auto-continue 的开关状态（内存里的配置对象，不碰磁盘）。
+    /// 开关行自己显示当前值，所以点击「切换」只需要更新文本，不必重建整张事实表。
+    /// </summary>
     private void LoadAutoContinue()
     {
         AutoContinueEnabled = _autoContinueConfig.GetBool("enabled") ?? false;
+    }
+
+    /// <summary>
+    /// 设置页的只读事实表。构建包含读取 agents.json、扫描主题包目录（逐个解析 theme.json）与
+    /// 桥清单，属于打开面板的一次性工作；点击「切换」不重建（2026-11-19 反馈里的卡顿来源）。
+    /// </summary>
+    private void RefreshSettingsFacts()
+    {
         SettingsFacts.Clear();
-        SettingsFacts.Add(new ToolSection("批准档位", "setting",
-            ApprovalAskMode ? "每次询问" : "自动批准（--always-approve）"));
-        SettingsFacts.Add(new ToolSection("写守卫", "setting", WriteGuardEnabled ? "开启（stale-write 拒绝）" : "关闭"));
+        // 批准档位 / 写守卫 / auto-continue / primary 创建锁的当前值由设置页顶部的
+        // 开关行直接显示（ApprovalModeText 等），这里不再重复列一遍。
         SettingsFacts.Add(new ToolSection("EOL/BOM", "setting", "保真（复用 Core WritePipeline）"));
         SettingsFacts.Add(new ToolSection("配置共用", "setting", _agentsConfig.FilePath));
-        SettingsFacts.Add(new ToolSection("auto-continue", "setting",
-            $"{(_autoContinueConfig.GetBool("enabled") ?? false ? "开" : "关")} · maxConsecutive=" +
-            $"{_autoContinueConfig.GetInt("maxConsecutive")?.ToString() ?? "-"} · prompt=" +
-            $"{_autoContinueConfig.GetString("prompt") ?? "-"}"));
         var vpnEnabled = _agentsConfig.GetBool("vpn", "enabled");
         SettingsFacts.Add(new ToolSection("VPN（vpn.enabled）", "setting", vpnEnabled is null ? "未配置" : vpnEnabled.Value ? "开" : "关"));
         var maxWorkers = _agentsConfig.GetInt("workers", "maxWorkers");
         SettingsFacts.Add(new ToolSection("workers.maxWorkers", "setting", maxWorkers?.ToString() ?? "未配置"));
+        SettingsFacts.Add(new ToolSection("会话进程（客户端级）", "setting", ProcessBudget.Shared.Describe()));
         var inject = _agentsConfig.GetBool("workers", "injectMcpToPrimary");
         SettingsFacts.Add(new ToolSection("workers.injectMcpToPrimary", "setting", inject?.ToString() ?? "未配置"));
         SettingsFacts.Add(new ToolSection("wci.llm", "setting",
@@ -3676,10 +7330,23 @@ public partial class MainWindowViewModel : ObservableObject
                 : "未配置"));
         SettingsFacts.Add(new ToolSection("主题包目录", "setting", ThemePackService.PacksRoot));
         SettingsFacts.Add(new ToolSection("主题包数量", "setting", ThemePackService.List().Count.ToString()));
+        // 桥可能还没起（空工作区没 agent）：报「未启动」与默认清单路径，不为了设置页一行文案去建运行时。
+        var bridge = _state.Runtime?.Bridge;
         SettingsFacts.Add(new ToolSection("宿主工具桥", "setting",
-            _bridge.Running ? $"{_bridge.Url}（{HostToolBridge.ToolNames.Count} 个工具）" : "未启动"));
-        SettingsFacts.Add(new ToolSection("桥契约清单", "setting", _bridge.ConfigPath));
-        SettingsFacts.Add(new ToolSection("桥工具白名单", "setting", string.Join(" / ", HostToolBridge.ToolNames)));
+            bridge is { Running: true }
+                ? $"{bridge.Url}（{bridge.EffectiveToolNames.Count} 个工具）"
+                : "未启动"));
+        SettingsFacts.Add(new ToolSection("桥契约清单", "setting", bridge?.ConfigPath ?? HostToolBridge.SharedConfigPath));
+        SettingsFacts.Add(new ToolSection("桥工具白名单", "setting", string.Join(" / ",
+            bridge?.EffectiveToolNames ?? HostToolBridge.ToolNames)));
+        SettingsFacts.Add(new ToolSection("agent 终端条目", "setting",
+            $"{AgentTerminals.Count} 条（运行 {AgentTerminalRunningCount}）"));
+
+        SettingsFacts.Add(new ToolSection("日志级别（log.level）", "setting",
+            $"{_logLevel}（命令面板可切换）"));
+        // 宿主专用键：VS Code 扩展会消费，桌面端不读取；显式标出来，避免被当成漏读。
+        SettingsFacts.Add(new ToolSection("宿主专用键", "setting",
+            "logTraffic / debugAgent / detachedSpawn / inspector.refreshMs / statusBar.showBilling（桌面端不适用）"));
     }
 
     [RelayCommand]
@@ -3687,7 +7354,7 @@ public partial class MainWindowViewModel : ObservableObject
     {
         ApprovalAskMode = !ApprovalAskMode;
         LoadAutoContinue();
-        _ = RestartAsync(null);
+        RestartLiveAgent();
     }
 
     [RelayCommand]
@@ -3695,11 +7362,86 @@ public partial class MainWindowViewModel : ObservableObject
     {
         WriteGuardEnabled = !WriteGuardEnabled;
         LoadAutoContinue();
-        _ = RestartAsync(null);
+        RestartLiveAgent();
+    }
+
+    /// <summary>
+    /// 写回配置后重启当前会话；空工作区没有 agent 可重启，不该因为点一个开关就拉起进程。
+    /// </summary>
+    private void RestartLiveAgent()
+    {
+        if (_activeSession is { Session.IsAlive: true }) _ = RestartAsync(null);
     }
 
     [RelayCommand]
     private void ToggleAutoContinue() => SetAutoContinueEnabled(!AutoContinueEnabled);
+
+    // ───────────────────────────── agent 终端可见性（设计文档 §8 / §9） ─────────────────────────────
+
+    /// <summary>agent 可读取当前终端（P3，默认开）。关闭后宿主桥不广告也不接受 terminal_snapshot。</summary>
+    [ObservableProperty]
+    private bool _terminalSnapshotEnabled = true;
+
+    /// <summary>OSC 133 shell 集成与 terminal_history（P4，默认关；新终端页签生效）。</summary>
+    [ObservableProperty]
+    private bool _shellIntegrationEnabled;
+
+    public string TerminalSnapshotText => TerminalSnapshotEnabled
+        ? "开启（agent 可读取当前终端）"
+        : "关闭（terminal_snapshot 不可用）";
+
+    public string ShellIntegrationText => ShellIntegrationEnabled
+        ? "开启（OSC 133 命令历史，新页签生效）"
+        : "关闭";
+
+    partial void OnTerminalSnapshotEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(TerminalSnapshotText));
+        ApplyTerminalSettings();
+    }
+
+    partial void OnShellIntegrationEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShellIntegrationText));
+        ApplyTerminalSettings();
+    }
+
+    [RelayCommand]
+    private void ToggleTerminalSnapshot()
+    {
+        TerminalSnapshotEnabled = !TerminalSnapshotEnabled;
+        _agentsConfig.Set(JsonValue.Create(TerminalSnapshotEnabled), "terminal", "snapshot");
+        _agentsConfig.Save();
+        AddAction($"agent 可读取当前终端：{TerminalSnapshotText}（已写回 agents.json）", "setting",
+            $"terminal.snapshot={TerminalSnapshotEnabled}");
+    }
+
+    [RelayCommand]
+    private void ToggleShellIntegration()
+    {
+        ShellIntegrationEnabled = !ShellIntegrationEnabled;
+        _agentsConfig.Set(JsonValue.Create(ShellIntegrationEnabled), "terminal", "history");
+        _agentsConfig.Save();
+        AddAction($"OSC 133 命令历史：{ShellIntegrationText}（已写回 agents.json）", "setting",
+            $"terminal.history={ShellIntegrationEnabled}");
+    }
+
+    /// <summary>设置变化同步到所有驻留工作区的宿主桥（/health、白名单与分发必须同一口径）。</summary>
+    private void ApplyTerminalSettings()
+    {
+        if (_state.Runtime is { } current) ApplyTerminalSettings(current);
+        if (Host is null) return;
+        foreach (var state in Host.Residents.Values)
+            if (state.Runtime is { } runtime && !ReferenceEquals(runtime, _state.Runtime))
+                ApplyTerminalSettings(runtime);
+    }
+
+    private void ApplyTerminalSettings(WorkspaceRuntime runtime)
+    {
+        runtime.TerminalSnapshotEnabled = TerminalSnapshotEnabled;
+        runtime.TerminalHistoryEnabled = ShellIntegrationEnabled;
+    }
+
 
     /// <summary>auto-continue 开关的唯一写入口（设置面板与自动化面板共用，写回共用配置）。</summary>
     private void SetAutoContinueEnabled(bool enabled)
@@ -3720,7 +7462,7 @@ public partial class MainWindowViewModel : ObservableObject
         _agentsConfig.Save();
         AddAction($"背景图权重 {ImageWeight:0.00}（已写回 agents.json）", "setting", $"背景图权重 {ImageWeight:0.00}");
         // 权重同时决定配色插值，因此写回后重新应用一次主题。
-        ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"));
+        ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"), announce: true);
     }
 
     // ───────────────────────────── 覆盖层与快捷键 ─────────────────────────────
@@ -3740,9 +7482,16 @@ public partial class MainWindowViewModel : ObservableObject
         else OpenPalette();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanOpenHistory))]
     private void ToggleHistory()
     {
+        // 没有在跑的 agent 时，历史条目一个也载入不了：入口直接不可用，
+        // 不让面板打开成「里面全是灰的」。
+        if (!HistoryOpen && HistoryWorkerId is null && !HasLiveAgent)
+        {
+            ShowToast("先启动 agent 再打开会话历史");
+            return;
+        }
         HistoryOpen = !HistoryOpen;
         if (HistoryOpen)
         {
@@ -3750,6 +7499,12 @@ public partial class MainWindowViewModel : ObservableObject
             _ = RefreshSessionsAsync();
         }
     }
+
+    /// <summary>
+    /// 会话历史入口能否点：关着的时候要求本工作区有活的 agent（或正在看某个 worker 的历史）；
+    /// 已经打开时始终允许，保证还能把它关掉。
+    /// </summary>
+    private bool CanOpenHistory() => HistoryOpen || HistoryWorkerId is not null || HasLiveAgent;
 
     /// <summary>C4：打开选中 worker 的磁盘会话历史（只列该 worker 的 sessionId）。</summary>
     [RelayCommand]
@@ -3764,17 +7519,44 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ToggleInspector()
     {
-        var open = !InspectorOpen;
-        if (open) CloseMainPanels();
-        InspectorOpen = open;
+        if (DetailsOpen && DetailsTab == 3 && InspectorTabOpen)
+        {
+            DetailsOpen = false;
+            return;
+        }
+        ShowPaneTab(3);
+        InspectorOpen = true;
+    }
+
+    /// <summary>只关检查器页签；右栏与其它页签保持不动（VS Code 的页签关闭语义）。</summary>
+    [RelayCommand]
+    private void CloseInspector()
+    {
+        ClosePaneTabAt(3);
+        InspectorOpen = false;
+    }
+
+    /// <summary>showLog 对位：打开检查器并切到应用日志通道。</summary>
+    private void ShowLog()
+    {
+        if (!(DetailsOpen && DetailsTab == 3)) ShowPaneTab(3);
+        InspectorOpen = true;
+        RefreshInspector();
+        SelectInsChannel(InsChannels.FirstOrDefault(row => row.Id == InsAppChannelId));
+    }
+
+    /// <summary>命令面板的「日志级别」：按 error→warn→info→debug→trace 循环，写回 agents.json。</summary>
+    private void CycleLogLevel()
+    {
+        var index = Array.IndexOf(LogLevelOrder, _logLevel);
+        var next = LogLevelOrder[(index + 1 + LogLevelOrder.Length) % LogLevelOrder.Length];
+        LogLevel = next;
+        ShowToast("日志级别：" + next);
+        if (SettingsOpen) RefreshSettingsFacts();
     }
 
     [RelayCommand]
-    private void ToggleSettings()
-    {
-        SettingsOpen = !SettingsOpen;
-        if (SettingsOpen) LoadAutoContinue();
-    }
+    private void ToggleSettings() => SettingsOpen = !SettingsOpen;
 
     [RelayCommand]
     private void CloseOverlays()
@@ -3826,6 +7608,8 @@ public partial class MainWindowViewModel : ObservableObject
         yield return new CommandItem("会话历史", "读取 ~/.grok/sessions 的历史会话", "app");
         yield return new CommandItem("导出 Markdown", "把当前会话流导出为 Markdown", "app");
         yield return new CommandItem("报文检查器", "查看上下行 JSON-RPC 报文", "app");
+        yield return new CommandItem("输出日志", "检查器的 app 通道：界面 / MCP / 桥的日志", "app");
+        yield return new CommandItem("日志级别", "切换运行日志过滤：error / warn / info / debug / trace", "app");
         yield return new CommandItem("设置", "批准档位 / 主题包 / 写守卫 / auto-continue", "app");
         yield return new CommandItem("取消回合", "发送 session/cancel", "app");
         foreach (var c in Commands) yield return c;
@@ -3840,6 +7624,8 @@ public partial class MainWindowViewModel : ObservableObject
             case "会话历史": ToggleHistory(); break;
             case "导出 Markdown": _ = ExportAsync(); break;
             case "报文检查器": ToggleInspector(); break;
+            case "输出日志": ShowLog(); break;
+            case "日志级别": CycleLogLevel(); break;
             case "设置": ToggleSettings(); break;
             case "取消回合": _ = CancelAsync(); break;
         }
@@ -3870,7 +7656,12 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private int _workbenchTab;
 
-    partial void OnWorkbenchTabChanged(int value) => OnPropertyChanged(nameof(ShowAutomationTab));
+    partial void OnWorkbenchTabChanged(int value)
+    {
+        OnPropertyChanged(nameof(ShowAutomationTab));
+        // 工作台内部切页签也可能切到「轨迹」：把隐藏期间记账的那次重建补上。
+        FlushTrajectoryIfDirty();
+    }
 
     [ObservableProperty]
     private string _workerDuty = "designer";
@@ -3894,7 +7685,8 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnPrimaryCreateLockChanged(bool value)
     {
-        if (_workers is not null) _workers.PrimaryCreateLock = value;
+        // 运行时可能是按需建的（空工作区还没有）：没有运行时就不必往下传，建的时候会带上这个值。
+        if (_state.Runtime is { } runtime) runtime.Workers.PrimaryCreateLock = value;
         OnPropertyChanged(nameof(PrimaryCreateLockText));
     }
 
@@ -3944,30 +7736,33 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _automationText = "未启动";
 
-    public string McpEndpointText => _mcp.Running
-        ? string.Join("  ", _mcp.Endpoints.Select(e => _mcp.Url + e))
+    public string McpEndpointText => _state.Runtime is { Mcp.Running: true } runtime
+        ? string.Join("  ", runtime.Mcp.Endpoints.Select(e => runtime.Mcp.Url + e))
         : "未启动";
 
     /// <summary>页头那颗 MCP 状态丸的文案；完整端点清单留在 <see cref="McpEndpointText"/> 里作 ToolTip。</summary>
-    public string McpSummaryText => _mcp.Running ? $"MCP {_mcp.Endpoints.Count} 路已就绪" : "MCP 未启动";
+    public string McpSummaryText => _state.Runtime is { Mcp.Running: true } runtime
+        ? $"MCP {runtime.Mcp.Endpoints.Count} 路已就绪"
+        : "MCP 未启动";
 
     /// <summary>工作台 VPN 页签的面板（plan §4.10）。</summary>
-    public VpnPanelViewModel VpnPanel { get; }
+    public VpnPanelViewModel VpnPanel => _state.VpnPanel;
 
     /// <summary>工作台自动化页签的面板（plan §4.9）。</summary>
-    public AutomationPanelViewModel AutomationPanel { get; }
+    public AutomationPanelViewModel AutomationPanel => _state.AutomationPanel;
 
-    public string BridgeEndpointText => _bridge.Running ? _bridge.Url : "未启动";
+    /// <summary>空工作区没有运行时：状态一律读作「未启动」，不为了画这颗珠子去建运行时。</summary>
+    public string BridgeEndpointText => _state.Runtime is { Bridge.Running: true } runtime ? runtime.Bridge.Url : "未启动";
 
     /// <summary>左导航品牌行的状态珠（nx `.brand-dot`）：MCP 桥在跑才亮。</summary>
-    public bool McpRunning => _mcp.Running;
+    public bool McpRunning => _state.Runtime is { Mcp.Running: true };
 
     /// <summary>nx `.status-dot-btn` 的 title：状态 + 忙碌数 + 刷新提示，端点清单续行。</summary>
     public string McpRefreshTip
     {
         get
         {
-            var busy = _workers.List().Count(w => w.Busy);
+            var busy = _state.Runtime is null ? 0 : _workers.List().Count(w => w.Busy);
             return (McpRunning ? "已启用" : "未启动")
                 + (busy > 0 ? $" · {busy} 忙碌" : "")
                 + " · 点击刷新" + Environment.NewLine + McpEndpointText;
@@ -4066,6 +7861,61 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _hasWorkerEffort;
 
     private bool _syncingWorkerEffort;
+
+    // ── worker 工具条在窄卡里的折叠（nx `Mh` 的 `config-more-btn` 语义）──────────────
+    // nx 的 `.toolbar-pickers{overflow:hidden}` 会把放不下的组裁掉，被裁的是半个下拉；
+    // 它给出的正式出路是 `.config-more-btn` + `.config-drawer`：把尾部的 config 组折进浮层。
+    // 右栏的 worker 输入卡实测只有 228 宽，三组下拉连微标签都排不下一行，所以这里按
+    // 实测自然宽逐级退让：全带标签 → 去标签 → 折 THINKING → 折 MODEL，谁都不许被裁。
+
+    /// <summary>卡宽放不下微标签时整组隐藏标签（nx `@media(max-width:480px)` 的 `.mode-label{display:none}`）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkerShowModeLabel))]
+    [NotifyPropertyChangedFor(nameof(WorkerShowModelLabel))]
+    [NotifyPropertyChangedFor(nameof(WorkerShowEffortLabel))]
+    private bool _workerToolbarCompact;
+
+    /// <summary>MODEL 组是否直接排在这一排；false 时它只在「更多」浮层里出现。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkerModelGroupVisible))]
+    [NotifyPropertyChangedFor(nameof(WorkerFoldModel))]
+    [NotifyPropertyChangedFor(nameof(WorkerShowModelLabel))]
+    [NotifyPropertyChangedFor(nameof(HasWorkerFoldedConfig))]
+    [NotifyPropertyChangedFor(nameof(WorkerFoldedConfigCount))]
+    private bool _workerModelInline = true;
+
+    /// <summary>THINKING 组是否直接排在这一排；false 时它只在「更多」浮层里出现。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkerEffortGroupVisible))]
+    [NotifyPropertyChangedFor(nameof(WorkerFoldEffort))]
+    [NotifyPropertyChangedFor(nameof(WorkerShowEffortLabel))]
+    [NotifyPropertyChangedFor(nameof(HasWorkerFoldedConfig))]
+    [NotifyPropertyChangedFor(nameof(WorkerFoldedConfigCount))]
+    private bool _workerEffortInline = true;
+
+    public bool WorkerShowModeLabel => !WorkerToolbarCompact;
+
+    public bool WorkerShowModelLabel => !WorkerToolbarCompact && WorkerModelInline;
+
+    public bool WorkerShowEffortLabel => !WorkerToolbarCompact && WorkerEffortInline;
+
+    public bool WorkerModelGroupVisible => HasWorkerModels && WorkerModelInline;
+
+    public bool WorkerEffortGroupVisible => HasWorkerEffort && WorkerEffortInline;
+
+    public bool WorkerFoldModel => HasWorkerModels && !WorkerModelInline;
+
+    public bool WorkerFoldEffort => HasWorkerEffort && !WorkerEffortInline;
+
+    /// <summary>有组被折进浮层时，工具条上出一枚「更多配置」按钮。</summary>
+    public bool HasWorkerFoldedConfig => WorkerFoldModel || WorkerFoldEffort;
+
+    /// <summary>浮层按钮上的计数（nx `.config-more-count`）。</summary>
+    public int WorkerFoldedConfigCount => (WorkerFoldModel ? 1 : 0) + (WorkerFoldEffort ? 1 : 0);
+
+    /// <summary>卡片内的「更多配置」抽屉是否展开（nx `.config-drawer`，不是系统弹出层）。</summary>
+    [ObservableProperty]
+    private bool _workerConfigDrawerOpen;
 
     /// <summary>`rw-badge` 的文案（nx `.rw-badge.can-write|.read-only`：可写 / 只读）。</summary>
     public string WorkerWriteBadgeText => SelectedWorker?.WriteText ?? "只读";
@@ -4292,12 +8142,12 @@ public partial class MainWindowViewModel : ObservableObject
         var path = Path.Combine(dir, $"{slug}-export-session_-{DateTime.Now:yyyyMMdd-HHmmss}.md");
 
         var sb = new StringBuilder();
-        sb.Append("# Coax worker 会话导出\n\n");
-        sb.Append("- worker: `").Append(worker.Id).Append("`（").Append(worker.Label).Append("）\n");
-        sb.Append("- 职责: ").Append(worker.Duty).Append('\n');
+        sb.Append("# Coax session export\n\n");
         sb.Append("- agent: ").Append(worker.AgentName).Append('\n');
-        sb.Append("- 工作目录: `").Append(worker.Cwd).Append("`\n");
-        sb.Append("- 导出时间: ").Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz")).Append("\n\n---\n\n");
+        sb.Append("- title: ").Append(worker.Label).Append('\n');
+        sb.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append('\n');
+        sb.Append("- worker: ").Append(worker.Id).Append(" (").Append(worker.Duty).Append(")\n");
+        sb.Append("- cwd: ").Append(worker.Cwd).Append("\n\n");
         AppendTranscriptMarkdown(sb, WorkerTranscript);
 
         await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
@@ -4616,6 +8466,12 @@ public partial class MainWindowViewModel : ObservableObject
             _syncingWorkerEffort = false;
         }
         OnPropertyChanged(nameof(HasWorkerModels));
+        OnPropertyChanged(nameof(WorkerModelGroupVisible));
+        OnPropertyChanged(nameof(WorkerFoldModel));
+        OnPropertyChanged(nameof(WorkerEffortGroupVisible));
+        OnPropertyChanged(nameof(WorkerFoldEffort));
+        OnPropertyChanged(nameof(HasWorkerFoldedConfig));
+        OnPropertyChanged(nameof(WorkerFoldedConfigCount));
         OnPropertyChanged(nameof(WorkerWriteBadgeText));
         OnPropertyChanged(nameof(WorkerCanWrite));
         OnPropertyChanged(nameof(SelectedWorkerBusy));
@@ -4788,27 +8644,25 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ToggleWorkbench()
     {
-        // 工作台是主区的 home：点它等于「收起其余三个面板，回到 home」。
-        // 再点一次时 `WorkbenchOpen` 归 false，主区仍然显示工作台（ShowWorkbenchPanel 成立），
-        // 所以这里不把它当成可关闭的面板。
-        var wasOpen = WorkbenchOpen;
-        CloseMainPanels();
-        WorkbenchOpen = !wasOpen;
-        if (WorkbenchOpen)
+        if (DetailsOpen && DetailsTab == 0 && WorkbenchTabOpen)
         {
-            RefreshWorkers();
-            RefreshWorkflows();
+            DetailsOpen = false;
+            return;
         }
+        ShowPaneTab(0);
+        WorkbenchOpen = true;
+        RefreshWorkers();
+        RefreshWorkflows();
     }
 
     /// <summary>
     /// 页头的 Automation 键：nx 侧它打开会话级 `.validation-panel`（Automation · 验证）；
-    /// Coax 的同一块功能面是工作台里的「自动化」页签，所以这里把主区切过去（已经停在那一页就保持）。
+    /// Coax 的同一块功能面是工作台里的「自动化」页签，所以这里把 details 切过去（已经停在那一页就保持）。
     /// </summary>
     [RelayCommand]
     private void OpenAutomation()
     {
-        CloseMainPanels();
+        ShowPaneTab(0);
         WorkbenchOpen = true;
         WorkbenchTab = AutomationTabIndex;
     }
@@ -4824,6 +8678,8 @@ public partial class MainWindowViewModel : ObservableObject
         }
         try
         {
+            // worker 也是 agent：注入的宿主 MCP 工具要求本工作区服务已绑端口。
+            EnsureServicesStarted();
             var item = await _workers.CreateAsync(WorkerDuty, string.IsNullOrWhiteSpace(WorkerLabel) ? null : WorkerLabel,
                 null, CreateForceNew);
             // nx 的弹层在创建后清掉标签与「强制新建」，职责与 Agent 留着。
@@ -4897,7 +8753,19 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>左导航收起态（nx `.workers-app.is-nav-collapsed`）：收起后只剩 56px 窄轨。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkbenchNavRailShown))]
     private bool _workbenchNavCollapsed;
+
+    /// <summary>
+    /// 右栏窄时工作台导航自动收成 rail：details &lt; 640 时检查器只剩不到 200 宽，头部与输入卡都被剪。
+    /// 与用户的收起偏好分开存，窗口变宽后自动还原。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkbenchNavRailShown))]
+    private bool _workbenchNavAutoCollapsed;
+
+    /// <summary>实际显示的形态：手动收起或自动收起任一成立就只画 56px 窄轨。</summary>
+    public bool WorkbenchNavRailShown => WorkbenchNavCollapsed || WorkbenchNavAutoCollapsed;
 
     [RelayCommand]
     private void ToggleWorkbenchNav() => WorkbenchNavCollapsed = !WorkbenchNavCollapsed;
@@ -5105,6 +8973,7 @@ public partial class MainWindowViewModel : ObservableObject
     private void RefreshWorkers()
     {
         RefreshDutyPills();
+        // 进程总览由 ProcessBudget 自己计数：primary 与所有工作区的 worker 都按租约统计。
         var selectedId = SelectedWorker?.Id;
         var all = _workers.List().ToList();
         _workerTotal = all.Count;
@@ -5131,6 +9000,9 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(WorkerSectionCount));
         OnPropertyChanged(nameof(HasWorkers));
         OnPropertyChanged(nameof(WorkerEmptyText));
+        // 送审键的可用性跟着 reviewer 载体走：新建/回收 worker 后要重算。
+        OnPropertyChanged(nameof(ReviewLoopAvailable));
+        OnPropertyChanged(nameof(ReviewLoopTip));
         OnPropertyChanged(nameof(McpRunning));
         OnPropertyChanged(nameof(McpRefreshTip));
         RefreshWorkerSessionTabs();
@@ -5413,6 +9285,8 @@ public partial class MainWindowViewModel : ObservableObject
     private async Task RunWorkflowAsync()
     {
         if (SelectedWorkflow is null) return;
+        // workflow 会拉起 agent：先确保宿主工具桥 / MCP 已在本工作区绑好端口。
+        EnsureServicesStarted();
         WorkflowStatusText = "运行中…";
         // 还没建过活动槽（用户没点过脚本）时先 Select：run_workflow 按 workflowId 命中库内脚本，
         // 脚本文件引用（`storage:stem`）会落到 preset 分支而找不到。
@@ -5721,6 +9595,26 @@ public partial class MainWindowViewModel : ObservableObject
                         $"移除 {Json.IntOf(result, "removed") ?? 0} · 落盘={(Json.BoolOf(result, "storeWritten") == true ? "成功" : "失败")}";
     }
 
+    /// <summary>WCI clearCache：删掉落盘索引与共读图，内存索引在下次查询时重建。</summary>
+    [RelayCommand]
+    private void WciClearCache()
+    {
+        var result = _wci.ClearCache();
+        WciExtractText = result.ToJsonString();
+        var count = Json.Arr(result["removed"])?.Count ?? 0;
+        WciStatusText = $"clearCache：删除 {count} 个索引文件；下次查询重建";
+    }
+
+    /// <summary>WCI seedIndex：强制重新读取落盘索引（元数据未变则零扫描复用）。</summary>
+    [RelayCommand]
+    private void WciSeedIndex()
+    {
+        var result = _wci.SeedIndex();
+        WciExtractText = result.ToJsonString();
+        WciStatusText = $"seedIndex：{(Json.BoolOf(result, "seeded") == true ? "命中落盘缓存" : "需要重建")} · " +
+                        $"{Json.IntOf(result, "files") ?? 0} 文件 / {Json.IntOf(result, "segments") ?? 0} 作用域";
+    }
+
     /// <summary>WCI related：静态邻居 + 历史共读图。</summary>
     [RelayCommand]
     private void WciRelated()
@@ -5745,8 +9639,18 @@ public partial class MainWindowViewModel : ObservableObject
     private void OnCronFired(CronJob job)
     {
         AddAction($"cron 到点：{job.Id} → {Truncate(job.Prompt, 80)}", "automation", $"cron {job.Id} 到点");
-        // 到点提示词走正常发送路径（回合结束由既有流程收尾）。
-        if (string.IsNullOrWhiteSpace(InputText)) InputText = job.Prompt;
+        // 提醒语义：输入框为空时填入提示词并标记该条已处理；已有草稿时保留草稿，
+        // 提醒本身留在「自动化 → cron 提醒」列表里逐条可见。
+        var row = _state.AutomationPanel.Reminders.LastOrDefault(r => r.JobId == job.Id && !r.Applied);
+        if (string.IsNullOrWhiteSpace(InputText))
+        {
+            InputText = job.Prompt;
+            if (row is not null) row.Applied = true;
+        }
+        else
+        {
+            ShowToast($"cron 到点：{job.Id}（草稿已保留，提醒已记入自动化面板）");
+        }
     }
 
     /// <summary>worker 回合完成：通知注入回 primary（对齐 ChatACP 的 notify 注入语义）。</summary>
@@ -5877,7 +9781,8 @@ public partial class MainWindowViewModel : ObservableObject
                 ["description"] = Json.StrOf(item, "description"),
                 ["type"] = type switch
                 {
-                    "select" or "multiselect" => "string",
+                    "select" => "string",
+                    "multiselect" => "multiselect",
                     "number" => "number",
                     "boolean" => "boolean",
                     _ => "string",
@@ -5988,22 +9893,56 @@ public partial class MainWindowViewModel : ObservableObject
         return flat.Length <= max ? flat : flat[..max] + "…";
     }
 
-    /// <summary>退出收尾：停 MCP 宿主（并清掉端点清单）/ worker 池 / workflow 引擎 / 浏览器 / 自动化 / VPN / 桥。</summary>
-    public async Task ShutdownAsync()
+    /// <summary>
+    /// 退出收尾：停该工作区的终端 PTY / 会话进程 / 运行时服务 / 自动化调度。
+    /// 只按传入的状态收尾（窗口收尾时每个驻留工作区各来一次），不读「当前」字段。
+    /// </summary>
+    public async Task ShutdownWorkspaceAsync(WorkspaceState state)
     {
-        try
-        {
-            Terminal.Shutdown();
-        }
+        ExitTrace.Mark($"ws.shutdown.begin {state.Cwd}");
+        _idleReclaimTimer?.Stop();
+        // 该工作区的 agent 命令先请求停止（窗口级注册表保留条目；别的工作区不受影响）。
+        AgentTerminals.StopWorkspace(state.WorkspaceId);
+
+        // 每个终端页签各持一个 PTY：同步终止是毫秒级，先统一停掉。
+        foreach (var row in state.Terminals.ToList()) row.Terminal.Shutdown();
+        state.Terminals.Clear();
+        state.ActiveTerminalId = "";
+
+        // 工作区级服务与各个会话彼此独立：并行停，总时长取决于最慢的一项，而不是累加。
+        var sessions = state.Sessions.ToList();
+        // 复核回路绑在当前会话上：工作区收尾时一并中止，免得返工入口往已停的进程里注入。
+        foreach (var runtime in sessions)
+            state.ReviewLoop?.AbortIfSession(runtime.LocalId, "工作区已关闭，复核回路中止");
+        state.Sessions.Clear();
+        state.ActiveSession = null;
+        var sessionStops = sessions.Select(StopSessionAsync).ToArray();
+        var runtimeStop = StopRuntimeAsync(state.Runtime);
+        // 自动化调度挂在状态上（不随运行时建），收尾也要停：定时器比工作区活得久会重复触发 cron。
+        var automationStop = StopAsync(state.Automation.DisposeAsync);
+        await Task.WhenAll(sessionStops.Append(runtimeStop).Append(automationStop)).ConfigureAwait(false);
+        state.Runtime = null;
+        ExitTrace.Mark($"ws.shutdown.done {state.Cwd}");
+    }
+
+    private static async Task StopAsync(Func<ValueTask> stop)
+    {
+        try { await stop().ConfigureAwait(false); }
         catch (Exception) { /* 退出期竞态 */ }
-        try { await _mcp.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
-        try { await _workers.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { await _workflows.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { await _browser.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { await _automation.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { await _vpn.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { await _bridge.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        try { if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+    }
+
+    /// <summary>先发 <c>session/cancel</c> 解锁在途回合，再停进程（stdin EOF → 收紧后的宽限 → 强杀兜底）。</summary>
+    private static async Task StopSessionAsync(SessionRuntime runtime)
+    {
+        try { await runtime.Session.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
+        try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+    }
+
+    private static async Task StopRuntimeAsync(WorkspaceRuntime? runtime)
+    {
+        if (runtime is null) return;
+        try { await runtime.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
     }
 
     private static string NewMcpToken() =>
@@ -6016,6 +9955,18 @@ public partial class MainWindowViewModel : ObservableObject
     private void AddLog(string text, string category)
     {
         if (text.Length == 0) return;
+        // 后台服务（MCP / worker / 宿主桥）也会直接调日志；Diagnostics 与检查器通道只在 UI 线程改，
+        // 否则与 GroupBy 枚举并发时可能读到 List 插入途中的空槽（实测 NullReferenceException）。
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => AddLog(text, category));
+            return;
+        }
+        // agent / 工具输出可能带 ANSI 控制序列：应用日志与检查器都是纯文本，先剥掉再入列。
+        text = AnsiText.Strip(text);
+        if (text.Length == 0) return;
+        // 运行日志受 log.level 过滤（对齐 chatacp.logLevel）；报文通道由 WireTap 单独写入，不受影响。
+        if (!LogVisible(category)) return;
         // 会话流只放 ACP 内容（nx transcript 只渲染消息 / 思考 / 工具 / 计划 / 卡片）；
         // 进程、桥、VPN、主题、工人工会话这类宿主日志统一进 Inspector「运行日志」通道。
         Diagnostics.Insert(0, new LogRow(text, category));
@@ -6043,7 +9994,14 @@ public partial class MainWindowViewModel : ObservableObject
         var parts = new List<string>();
         foreach (var item in arr.OfType<JsonObject>())
         {
-            if (Json.StrOf(item, "text") is { Length: > 0 } text) parts.Add(text);
+            if (Json.StrOf(item, "text") is { Length: > 0 } text) { parts.Add(text); continue; }
+            // V3.6：MCP 结构化图片块（{type:"image",data,mimeType}）转成 data URI 正文，
+            // ToolSection 的图片解析据此出缩略图，而不是只剩一行 JSON。
+            if (Json.StrOf(item, "type") == "image" && Json.StrOf(item, "data") is { Length: > 0 } data)
+            {
+                var mime = Json.StrOf(item, "mimeType") ?? Json.StrOf(item, "mime") ?? "image/png";
+                parts.Add($"data:{mime};base64,{data}");
+            }
         }
         return string.Join("\n", parts);
     }
@@ -6052,27 +10010,6 @@ public partial class MainWindowViewModel : ObservableObject
     {
         var json = payload.ToJsonString();
         return json.Length > 160 ? json[..160] + "…" : json;
-    }
-
-    /// <summary>
-    /// 读背景图。nx 的 `backdrop-filter` 只模糊页头/输入壳**自己的背板**，页面壁纸本身是清晰的；
-    /// 早前版本把整张图预缩到 160px 宽当「全局柔化」，等于把页面壁纸也糊掉了
-    /// （参考侧栏透出的壁纸有明确纹理，1/9 宽放大后只剩色块）。这里按窗口量级解码，
-    /// 摆位交给 <see cref="UpdateWallpaperGeometry"/>。
-    /// </summary>
-    private static Bitmap? LoadBitmap(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-        try
-        {
-            using var stream = File.OpenRead(path);
-            return Bitmap.DecodeToWidth(stream, 1440);
-        }
-        catch
-        {
-            try { return new Bitmap(path); }
-            catch { return null; }
-        }
     }
 
     private static void Post(Action action)
@@ -6092,6 +10029,14 @@ public partial class MainWindowViewModel : ObservableObject
             dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
         }
         return Directory.GetCurrentDirectory();
+    }
+
+    /// <summary>工作区运行时 id：同一目录稳定复现，不同工作区的 worker / workflow 库互不串。</summary>
+    private static string WorkspaceIdOf(string path)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(path.ToLowerInvariant());
+        var hash = System.Security.Cryptography.SHA1.HashData(bytes);
+        return "ws-" + Convert.ToHexString(hash)[..10].ToLowerInvariant();
     }
 }
 

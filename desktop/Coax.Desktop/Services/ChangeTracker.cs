@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Workers;
 using Coax.Acp;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -11,6 +12,9 @@ public enum ChangeStatus
     Kept,
     Undone,
     Failed,
+
+    /// <summary>磁盘内容在写入后又被改过：回滚未执行，等待人工确认。</summary>
+    Conflict,
 }
 
 /// <summary>变更条的一行（对齐 ChatACP <c>.change-row</c>：文件徽章 + 路径 + ±行数 + 操作）。</summary>
@@ -84,6 +88,11 @@ public partial class ChangeEntry : ObservableObject
     [ObservableProperty]
     private string? _note;
 
+    /// <summary>审核结论 / 冲突原因是否可显示（变更条与 diff 导航共用）。</summary>
+    public bool HasNote => !string.IsNullOrWhiteSpace(Note);
+
+    partial void OnNoteChanged(string? value) => OnPropertyChanged(nameof(HasNote));
+
     /// <summary>Diff 面板里是否选中（文件列表高亮）。</summary>
     [ObservableProperty]
     private bool _isSelected;
@@ -94,6 +103,12 @@ public partial class ChangeEntry : ObservableObject
 
     /// <summary>撤销：新文件删除，已有文件写回写前内容（走 Core 写管线，保 EOL/BOM）。</summary>
     public string? BeforeText => _before;
+
+    /// <summary>
+    /// 台账基线里已经吸收了外部修改（hunk 还原时把磁盘现值带回了整份文件）。
+    /// 这种条目不再允许整文件撤销：写回写前内容会覆盖那些不属于本次写入的修改。
+    /// </summary>
+    public bool ExternalEditsAbsorbed { get; init; }
 
     private static IReadOnlyList<DiffLine> BuildLines(TextDiff.Result diff)
     {
@@ -121,7 +136,8 @@ public sealed record DiffLine(string Kind, string Text)
 
 /// <summary>
 /// 一个 diff hunk：头部范围 + 行 + 行级操作状态。
-/// Stage/Unstage 只改审核标记（本地文件已落盘）；Revert 把这一块改回写前内容。
+/// 接受 / 取消接受只改审核标记（本地文件已落盘，不触碰 Git index）；
+/// 还原把这一块改回写前内容（只动这一块，检查磁盘上的当前位置是否仍是这一块的写入结果）。
 /// </summary>
 public sealed partial class HunkRow : ObservableObject
 {
@@ -142,18 +158,24 @@ public sealed partial class HunkRow : ObservableObject
     public TextDiff.HunkSpan Span { get; }
 
     [ObservableProperty]
-    private bool _isStaged;
+    private bool _isAccepted;
 
     [ObservableProperty]
     private bool _isReverted;
 
-    public string StatusText => IsReverted ? "已还原" : IsStaged ? "已接受" : "";
+    /// <summary>还原失败原因（磁盘内容已变 / 位置已变），显示在 hunk 行下方。</summary>
+    [ObservableProperty]
+    private string? _note;
+
+    public string StatusText => IsReverted ? "已还原" : Note ?? (IsAccepted ? "已接受" : "");
 
     public bool HasStatus => StatusText.Length > 0;
 
-    partial void OnIsStagedChanged(bool value) => NotifyStatus();
+    partial void OnIsAcceptedChanged(bool value) => NotifyStatus();
 
     partial void OnIsRevertedChanged(bool value) => NotifyStatus();
+
+    partial void OnNoteChanged(string? value) => NotifyStatus();
 
     private void NotifyStatus()
     {
@@ -171,6 +193,9 @@ public sealed class ChangeTracker
     private readonly string _cwd;
     private readonly FsSnapshotStore _snapshots;
     private readonly MemoryStore? _memory;
+
+    /// <summary>变更台账的根目录（W5：只含本工作区的文件）。</summary>
+    public string Cwd => _cwd;
 
     public ChangeTracker(string cwd, FsSnapshotStore snapshots, MemoryStore? memory = null)
     {
@@ -215,7 +240,9 @@ public sealed class ChangeTracker
         var summary = $"保留改动 {entry.FileName}（+{entry.Added} -{entry.Removed}）";
         if (_memory is not null && !_memory.All().Any(m => string.Equals(m.Summary, summary, StringComparison.Ordinal)))
         {
-            _memory.Append(summary, "primary", [], []);
+            // 记忆是决策的旁路证据：共享文件被别的进程占着写锁时不让「保留」失败。
+            try { _memory.Append(summary, "primary", [], []); }
+            catch (Exception ex) { StartTrace.Mark($"memory.append-skipped {ex.GetType().Name}"); }
         }
 
         await Task.CompletedTask.ConfigureAwait(false);
@@ -226,27 +253,78 @@ public sealed class ChangeTracker
     {
         try
         {
+            var disk = ReadDisk(entry.Path);
+            if (disk.Error is not null)
+            {
+                Conflict(entry, "读取磁盘失败：" + disk.Error);
+                return;
+            }
+            if (entry.ExternalEditsAbsorbed)
+            {
+                Conflict(entry, "文件含外部修改（hunk 还原时已吸收），整文件撤销未执行（请逐块还原或人工合并）");
+                return;
+            }
+
             if (entry.BeforeText is null)
             {
-                if (File.Exists(entry.Path)) File.Delete(entry.Path);
+                if (!disk.Exists)
+                {
+                    entry.Status = ChangeStatus.Undone;
+                    entry.Note = "文件已不存在";
+                    Resolved?.Invoke(entry, $"撤销改动 {entry.FileName}（文件已不存在）");
+                    return;
+                }
+                // 新文件删除同样要确认磁盘上还是本次写入的内容：被继续编辑的文件不能直接删掉。
+                if (!SameLines(disk.Text, entry.After))
+                {
+                    Conflict(entry, "文件在写入后被外部修改，未删除");
+                    return;
+                }
+                // 删除前紧邻地再读一次：File.Delete 没有写管线那样的守卫，窗口只能这样收窄。
+                var again = ReadDisk(entry.Path);
+                if (again.Error is not null || !again.Exists || !SameLines(again.Text, entry.After))
+                {
+                    Conflict(entry, "文件在核对后又被修改，未删除");
+                    return;
+                }
+                File.Delete(entry.Path);
             }
             else
             {
-                await WritePipeline.WriteAsync(new WritePipelineRequest
+                if (!disk.Exists)
                 {
-                    WorkspaceId = "primary",
-                    Duty = "developer",
-                    WorkspaceRoots = [_cwd],
-                    Cwd = _cwd,
-                    Role = "hub",
-                    FilePath = entry.Path,
-                    Content = entry.BeforeText,
-                    SnapshotStore = _snapshots,
-                    // Undo 是用户显式操作，必须绕过 stale-write 守卫，否则回滚会被自己的守卫挡住。
-                    GuardEnabled = false,
-                    PreserveEol = true,
-                    DirtyFilePolicy = "off",
-                }).ConfigureAwait(false);
+                    Conflict(entry, "文件已被外部删除，撤销未执行（不凭旧内容重建）");
+                    return;
+                }
+                if (!SameLines(disk.Text, entry.After))
+                {
+                    Conflict(entry, "文件在写入后被外部修改，撤销未执行（请人工合并）");
+                    return;
+                }
+                // 用刚核对过的磁盘内容当守卫基线：写管线会自己再读一次磁盘并比对，
+                // 核对与写入之间又被改过时以 STALE_WRITE 拒绝，撤销不会覆盖那份修改。
+                _snapshots.Set(entry.Path, disk.Text);                try
+                {
+                    await WritePipeline.WriteAsync(new WritePipelineRequest
+                    {
+                        WorkspaceId = "primary",
+                        Duty = "developer",
+                        WorkspaceRoots = [_cwd],
+                        Cwd = _cwd,
+                        Role = "hub",
+                        FilePath = entry.Path,
+                        Content = entry.BeforeText,
+                        SnapshotStore = _snapshots,
+                        GuardEnabled = true,
+                        PreserveEol = true,
+                        DirtyFilePolicy = "off",
+                    }).ConfigureAwait(false);
+                }
+                catch (WorkerServerException ex) when (ex.Code == ErrorCodes.StaleWrite)
+                {
+                    Conflict(entry, "文件在核对后又被修改，撤销未执行（请重试或人工合并）");
+                    return;
+                }
             }
 
             entry.Status = ChangeStatus.Undone;
@@ -262,7 +340,8 @@ public sealed class ChangeTracker
     }
 
     /// <summary>
-    /// hunk 级还原：用写前内容的对应行替换这一块的新内容，其余块保持现状。
+    /// hunk 级还原：只在当前磁盘内容仍包含这一块写入结果时，把它替换回写前内容的对应行，
+    /// 其余块与文件其他位置的后续修改都保持现状。块内被改过或位置已变则记为冲突，不覆盖。
     /// 成功后用新内容重建台账条目（返回新条目，供 UI 重新绑定）。
     /// </summary>
     public async Task<ChangeEntry?> RevertHunkAsync(ChangeEntry entry, HunkRow hunk)
@@ -270,38 +349,112 @@ public sealed class ChangeTracker
         if (entry.Status != ChangeStatus.Pending || hunk.IsReverted) return entry;
         try
         {
-            var before = ChangeEntry.SplitLines(entry.BeforeText ?? "");
-            var after = ChangeEntry.SplitLines(entry.After);
-            var span = hunk.Span;
-
-            var oldStart = Math.Clamp(span.OldStart - 1, 0, before.Count);
-            var oldEnd = Math.Clamp(oldStart + span.OldCount, oldStart, before.Count);
-            var newStart = Math.Clamp(span.NewStart - 1, 0, after.Count);
-            var newEnd = Math.Clamp(newStart + span.NewCount, newStart, after.Count);
-
-            var updated = new List<string>(after.Count + span.OldCount);
-            updated.AddRange(after.Take(newStart));
-            updated.AddRange(before.Skip(oldStart).Take(oldEnd - oldStart));
-            updated.AddRange(after.Skip(newEnd));
-            var text = string.Join("\n", updated);
-
-            await WritePipeline.WriteAsync(new WritePipelineRequest
+            var disk = ReadDisk(entry.Path);
+            if (disk.Error is not null)
             {
-                WorkspaceId = "primary",
-                Duty = "developer",
-                WorkspaceRoots = [_cwd],
-                Cwd = _cwd,
-                Role = "hub",
-                FilePath = entry.Path,
-                Content = text,
-                SnapshotStore = _snapshots,
-                GuardEnabled = false,
-                PreserveEol = true,
-                DirtyFilePolicy = "off",
-            }).ConfigureAwait(false);
+                hunk.Note = "读取磁盘失败：" + disk.Error;
+                return entry;
+            }
+            if (!disk.Exists)
+            {
+                hunk.Note = "文件已被外部删除，还原未执行";
+                return entry;
+            }
+
+            var current = ChangeEntry.SplitLines(disk.Text);
+            var span = hunk.Span;
+            // 磁盘内容与台账基线不一致 = 块外/上下文里有外部修改；还原只动这一块，但整份基线
+            // 从此不再代表「我们写下的内容」，整文件撤销必须转冲突。
+            var externalEdits = !SameLines(disk.Text, entry.After);
+
+            // 只按这一块重建：新增行必须仍按原样出现在原位置；上下文行取磁盘现值（保留块外 / 上下文里的外部修改）。
+            var cursor = Math.Clamp(span.NewStart - 1, 0, current.Count);
+            var updated = new List<string>(current.Count + 8);
+            updated.AddRange(current.Take(cursor));
+            var ctxSeen = 0;
+            var ctxMatched = 0;
+            var addSeen = 0;
+            foreach (var line in hunk.Lines)
+            {
+                var text = line.Text.Length > 0 ? line.Text[1..] : "";
+                switch (line.Kind)
+                {
+                    case "del":
+                        updated.Add(text);
+                        break;
+                    case "add":
+                        addSeen++;
+                        if (cursor >= current.Count || !string.Equals(current[cursor], text, StringComparison.Ordinal))
+                        {
+                            hunk.Note = "这一块在写入后被外部修改或位置已变，还原未执行";
+                            return entry;
+                        }
+                        cursor++;
+                        break;
+                    default:
+                        if (cursor >= current.Count)
+                        {
+                            hunk.Note = "文件内容比台账记录短，还原未执行（请人工核对）";
+                            return entry;
+                        }
+                        // 纯删除块在磁盘上没有可核对的新增行，位置只能靠上下文确认。
+                        ctxSeen++;
+                        if (string.Equals(current[cursor], text, StringComparison.Ordinal)) ctxMatched++;
+                        updated.Add(current[cursor]);
+                        cursor++;
+                        break;
+                }
+            }
+            // 有新增行的块已逐行核对过内容；纯删除块没有新增行，位置只能靠上下文：
+            // 要求每一条上下文都对得上（重复上下文下「任意一条匹配」不足以定位），
+            // 一条上下文都没有（整段文件内容被删）时要求磁盘仍与台账记录一致。
+            if (addSeen == 0)
+            {
+                if (ctxSeen > 0 && ctxMatched != ctxSeen)
+                {
+                    hunk.Note = $"这一块的位置已变（上下文 {ctxMatched}/{ctxSeen} 条对得上），还原未执行";
+                    return entry;
+                }
+                if (ctxSeen == 0 && externalEdits)
+                {
+                    hunk.Note = "这一块没有可核对的上下文，且文件已被外部修改，还原未执行";
+                    return entry;
+                }
+            }
+            updated.AddRange(current.Skip(cursor));
+            var text2 = string.Join("\n", updated);
+
+            // 同一份守卫基线语义：管线再读一次磁盘，核对与写入之间被改过就拒绝。
+            _snapshots.Set(entry.Path, disk.Text);
+            try
+            {
+                await WritePipeline.WriteAsync(new WritePipelineRequest
+                {
+                    WorkspaceId = "primary",
+                    Duty = "developer",
+                    WorkspaceRoots = [_cwd],
+                    Cwd = _cwd,
+                    Role = "hub",
+                    FilePath = entry.Path,
+                    Content = text2,
+                    SnapshotStore = _snapshots,
+                    GuardEnabled = true,
+                    PreserveEol = true,
+                    DirtyFilePolicy = "off",
+                }).ConfigureAwait(false);
+            }
+            catch (WorkerServerException ex) when (ex.Code == ErrorCodes.StaleWrite)
+            {
+                hunk.Note = "这一块的文件在核对后又被修改，还原未执行（请重试）";
+                return entry;
+            }
 
             hunk.IsReverted = true;
-            var fresh = new ChangeEntry(entry.Path, entry.BeforeText, text);
+            hunk.Note = null;
+            var fresh = new ChangeEntry(entry.Path, entry.BeforeText, text2)
+            {
+                ExternalEditsAbsorbed = externalEdits || entry.ExternalEditsAbsorbed,
+            };
             if (fresh.Added == 0 && fresh.Removed == 0)
             {
                 fresh.Status = ChangeStatus.Undone;
@@ -314,10 +467,47 @@ public sealed class ChangeTracker
         }
         catch (Exception ex)
         {
-            entry.Note = "hunk 还原失败: " + ex.Message;
+            hunk.Note = "hunk 还原失败: " + ex.Message;
             Resolved?.Invoke(entry, $"还原 {entry.FileName} 的 hunk 失败: {ex.Message}");
             return entry;
         }
+    }
+
+    /// <summary>
+    /// 磁盘当前内容；读取失败与「文件不存在」分开，前者按冲突处理。
+    /// 解码与写管线共用 <see cref="DiskText"/>：守卫基线拿这份内容时才能与管线自己的读盘结果逐字相等。
+    /// </summary>
+    private readonly record struct DiskState(bool Exists, string Text, string? Error);
+
+    private static DiskState ReadDisk(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return new DiskState(false, "", null);
+            var text = DiskText.ReadOrNull(path);
+            return text is null
+                ? new DiskState(false, "", "无法解码文件内容")
+                : new DiskState(true, text, null);
+        }
+        catch (Exception ex)
+        {
+            return new DiskState(false, "", ex.Message);
+        }
+    }
+
+    /// <summary>按行比较（忽略 EOL 写法与末尾换行）：写管线会保 EOL，磁盘上的 CRLF 与 LF 应视为同一内容。</summary>
+    private static bool SameLines(string a, string b)
+    {
+        var left = ChangeEntry.SplitLines(a);
+        var right = ChangeEntry.SplitLines(b);
+        return left.Count == right.Count && left.SequenceEqual(right, StringComparer.Ordinal);
+    }
+
+    private void Conflict(ChangeEntry entry, string reason)
+    {
+        entry.Status = ChangeStatus.Conflict;
+        entry.Note = "冲突：" + reason;
+        Resolved?.Invoke(entry, $"撤销 {entry.FileName} 未执行：{reason}");
     }
 
     public async Task KeepAllAsync()
@@ -336,10 +526,13 @@ public sealed class ChangeTracker
         }
     }
 
-    /// <summary>已处理的记录移出待审区（与 ChatACP 的变更条一致：审核完即消失）。</summary>
+    /// <summary>
+    /// 已处理的记录移出待审区（与 ChatACP 的变更条一致：审核完即消失）。
+    /// 冲突项保留：它是待确认状态，移出会让「未覆盖的外部修改」失去可见落点。
+    /// </summary>
     public void PruneResolved()
     {
-        foreach (var entry in Entries.Where(e => e.Status != ChangeStatus.Pending).ToList())
+        foreach (var entry in Entries.Where(e => e.Status is not (ChangeStatus.Pending or ChangeStatus.Conflict)).ToList())
         {
             Entries.Remove(entry);
         }

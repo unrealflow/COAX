@@ -1,0 +1,246 @@
+using System.Text.Json.Nodes;
+using Coax.Acp;
+using Coax.Desktop.ViewModels;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>WorkspaceRuntime 的依赖与配置（由 MainWindowViewModel 在构造时一次性给定）。</summary>
+public sealed class WorkspaceRuntimeOptions
+{
+    public required string Cwd { get; init; }
+    public required string WorkspaceId { get; init; }
+    public required Func<GrokSession?> Session { get; init; }
+    public required Action<Action> Post { get; init; }
+    public required Action<string, string> Log { get; init; }
+    public required Func<string, IReadOnlyList<JsonObject>?> McpServersForRole { get; init; }
+    public required Func<JsonObject, CancellationToken, Task<JsonObject>> AskUser { get; init; }
+    public required Func<JsonObject> AppSnapshot { get; init; }
+    public required Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; init; }
+
+    public string? ExecutablePath { get; init; }
+    public int MaxWorkers { get; init; }
+    public bool WorkersEnabled { get; init; } = true;
+    public bool AllowWorkerSpawn { get; init; }
+    public string InjectMcpToWorkers { get; init; } = "readonly";
+    public bool InjectMcpToPrimary { get; init; } = true;
+    public bool PrimaryCreateLock { get; init; }
+
+    /// <summary>窗口级 agent 终端注册表（P1/P2）：两条终端路径都往它报事件。</summary>
+    public AgentTerminals? Terminals { get; init; }
+
+    /// <summary>
+    /// 终端快照 / 历史的归属状态。读取委托必须闭包绑定这份状态：
+    /// 后台工作区的 agent 不能读到前台工作区的终端（设计文档 §8.2）。
+    /// </summary>
+    public required WorkspaceState State { get; init; }
+
+    /// <summary>agent 可读取当前终端（P3，默认开）。</summary>
+    public bool TerminalSnapshotEnabled { get; init; } = true;
+
+    /// <summary>OSC 133 命令历史（P4，默认关）。</summary>
+    public bool TerminalHistoryEnabled { get; init; }
+
+    /// <summary>新终端页签是否注入 shell 集成（P4）。</summary>
+    public bool ShellIntegration { get; init; }
+}
+
+/// <summary>
+/// 单个工作区的服务容器（§5 P0-1）：一切按 <c>Cwd</c> 构造、随工作区走的重资源都在这里
+/// （终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP 宿主 / 记忆与变更台账）。
+/// 文件树与文件查看器是视图层状态，自动化调度与 VPN 客户端是进程内对象，都不进这里。
+/// 空工作区不建本对象：<see cref="MainWindowViewModel"/> 在首个 agent / 终端请求时才构造它（§九 X1）。
+/// </summary>
+public sealed class WorkspaceRuntime : IAsyncDisposable
+{
+    private readonly AgentTerminals? _terminals;
+    private readonly Action<Action> _post;
+    private readonly CancellationTokenSource _shutdown = new();
+
+    public WorkspaceRuntime(WorkspaceRuntimeOptions options)
+    {
+        Cwd = options.Cwd;
+        WorkspaceId = options.WorkspaceId;
+        _terminals = options.Terminals;
+        _post = options.Post;
+
+        Terminal = new TerminalViewModel(Cwd, action => options.Post(action), options.ShellIntegration);
+
+        var log = options.Log;
+        Memory = new MemoryStore(Cwd);
+        Changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore(), Memory);
+        var terminalState = options.State;
+        var workspaceName = WorkspaceLabel(Cwd);
+        Bridge = new HostToolBridge(options.Session, Cwd, message => log(message, "bridge"),
+            options.Terminals, WorkspaceId, workspaceName,
+            (tabId, maxLines, includeScrollback, ct) =>
+                ReadTerminalAsync(options.Post, terminalState, tabId, maxLines, includeScrollback, ct),
+            (tabId, maxCommands, ct) =>
+                ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct))
+        {
+            TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
+            TerminalHistoryEnabled = options.TerminalHistoryEnabled,
+        };
+        Wci = new WciIndex(Cwd, message => log(message, "wci"));
+
+        Workers = new WorkerPool(new WorkerPoolOptions
+        {
+            Cwd = Cwd,
+            WorkspaceId = WorkspaceId,
+            WorkspaceName = workspaceName,
+            TerminalSink = options.Terminals,
+            ExecutablePath = options.ExecutablePath,
+            MaxWorkers = options.MaxWorkers,
+            Enabled = options.WorkersEnabled,
+            AllowWorkerSpawn = options.AllowWorkerSpawn,
+            InjectMcpToWorkers = options.InjectMcpToWorkers,
+            McpServers = role => options.McpServersForRole(role),
+        }, message => log(message, "worker"));
+        PrimaryCreateLock = options.PrimaryCreateLock;
+        Workers.PrimaryCreateLock = PrimaryCreateLock;
+
+        Workflows = new WorkflowRunner(Cwd, WorkspaceId, Workers, Bridge.DispatchAsync,
+            message => log(message, "workflow"));
+        ViewImage = new ViewImageService(Cwd, message => log(message, "view"));
+        Browser = new BrowserCdp(Cwd, message => log(message, "browser"));
+        Surface = new McpToolSurface(new McpToolSurfaceOptions
+        {
+            Cwd = Cwd,
+            Wci = Wci,
+            Memory = Memory,
+            Workers = Workers,
+            Workflows = Workflows,
+            ViewImage = ViewImage,
+            Browser = Browser,
+            AskUser = options.AskUser,
+            AppSnapshot = options.AppSnapshot,
+            ChangeSnapshot = options.ChangeSnapshot,
+            InjectMcpToPrimary = options.InjectMcpToPrimary,
+            AllowWorkerSpawn = options.AllowWorkerSpawn,
+        }, message => log(message, "mcp"));
+
+        Mcp = new McpHost(Cwd, NewToken(),
+            Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,
+            message => log(message, "mcp"));
+        // 监听绑定放到首帧后（MainWindowViewModel.EnsureServicesStarted），避免占用窗口出现前的 UI 线程。
+    }
+
+    public string Cwd { get; }
+
+    public string WorkspaceId { get; }
+
+    public TerminalViewModel Terminal { get; }
+
+    public MemoryStore Memory { get; }
+
+    public ChangeTracker Changes { get; }
+
+    public HostToolBridge Bridge { get; }
+
+    public WciIndex Wci { get; }
+
+    public WorkerPool Workers { get; }
+
+    public WorkflowRunner Workflows { get; }
+
+    public ViewImageService ViewImage { get; }
+
+    public BrowserCdp Browser { get; }
+
+    public McpToolSurface Surface { get; }
+
+    public McpHost Mcp { get; }
+
+    public bool PrimaryCreateLock { get; }
+
+    /// <summary>设置页切换「agent 可读取当前终端」时立即作用于已启动的桥（/health 与分发同一口径）。</summary>
+    public bool TerminalSnapshotEnabled
+    {
+        get => Bridge.TerminalSnapshotEnabled;
+        set => Bridge.TerminalSnapshotEnabled = value;
+    }
+
+    /// <summary>P4 命令历史的运行时开关（注入行为在页签启动时生效，这里只管工具面）。</summary>
+    public bool TerminalHistoryEnabled
+    {
+        get => Bridge.TerminalHistoryEnabled;
+        set => Bridge.TerminalHistoryEnabled = value;
+    }
+
+    /// <summary>该工作区首个 agent 起来后启动两个 loopback 监听（宿主工具桥 + MCP）。</summary>
+    public void StartDeferredServices()
+    {
+        Bridge.Start();
+        Mcp.Start();
+    }
+
+    /// <summary>
+    /// 该工作区没有 agent 时停掉两个 loopback 监听：端口与清单一起释放。
+    /// 再起 agent 时 <see cref="StartDeferredServices"/> 会重新绑端口（两个服务都支持重启）。
+    /// </summary>
+    public async Task StopLoopbackServicesAsync()
+    {
+        try { await Bridge.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 已停止 */ }
+        try { await Mcp.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 已停止 */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // 先掐掉所有等待中的快照读取：UI 线程随后会停，闭包可能永远不执行。
+        try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
+        // 工作区关闭只停该工作区的运行项：窗口级注册表与其它工作区的条目保留。
+        try { _terminals?.StopWorkspace(WorkspaceId); } catch (Exception) { /* 退出期竞态 */ }
+        try { Terminal.Shutdown(); } catch (Exception) { /* 退出期竞态 */ }
+        try { await Mcp.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
+        try { await Workers.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await Workflows.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await Browser.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await Bridge.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+    }
+
+    private static string NewToken() =>
+        Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+
+    /// <summary>工作区别名（条带里标注来源）：目录名，取不到时退回完整 cwd。</summary>
+    public static string WorkspaceLabel(string cwd)
+    {
+        var trimmed = cwd.TrimEnd('\\', '/');
+        if (trimmed.Length == 0) return cwd;
+        var name = Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(name) ? trimmed : name;
+    }
+
+    /// <summary>
+    /// 快照读侧：封送到 UI 线程，闭包只认创建本运行时的工作区状态。
+    /// 桥在后台 HTTP 线程调用，因此这里必须异步返回，不能阻塞等待 UI 线程。
+    /// </summary>
+    private Task<JsonObject> ReadTerminalAsync(Action<Action> post, WorkspaceState state,
+        string? tabId, int maxLines, bool includeScrollback, CancellationToken ct) =>
+        ReadOnUiAsync(post, () => TerminalSnapshots.Capture(state, tabId, maxLines, includeScrollback), ct);
+
+    private Task<JsonObject> ReadTerminalHistoryAsync(Action<Action> post, WorkspaceState state,
+        string? tabId, int maxCommands, CancellationToken ct) =>
+        ReadOnUiAsync(post, () => TerminalSnapshots.History(state, tabId, maxCommands), ct);
+
+    /// <summary>
+    /// 快照读侧：闭包封送到 UI 线程执行；调用方取消（HTTP 断开）或工作区关停时立刻结束等待，
+    /// 不把一个永不执行的 UI 闭包留在 TCS 上。
+    /// </summary>
+    private Task<JsonObject> ReadOnUiAsync(Action<Action> post, Func<JsonObject> read, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<JsonObject>(ct);
+        if (_shutdown.IsCancellationRequested)
+            return Task.FromCanceled<JsonObject>(new CancellationToken(canceled: true));
+        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var byRequest = ct.Register(static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
+        var byShutdown = _shutdown.Token.Register(
+            static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
+        post(() =>
+        {
+            try { tcs.TrySetResult(read()); }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        });
+        _ = tcs.Task.ContinueWith(_ => { byRequest.Dispose(); byShutdown.Dispose(); },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return tcs.Task;
+    }
+}

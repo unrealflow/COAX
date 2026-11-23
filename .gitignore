@@ -34,7 +34,7 @@ docs/evidence/
 mock-notes.md
 
 # Zombie-locked build dir (renamed bin/ when locked by a stale process)
-**/bin-zombie-locked/
+**/bin-zombie-*/
 
 # IDE
 .vscode/

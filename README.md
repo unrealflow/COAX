@@ -1,7 +1,7 @@
 # COAX — ChatACP 独立桌面版（Avalonia）
 
 不依赖 VS Code、不依赖原版 ChatACP 扩展包的独立桌面实现。目标基准为
-ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `f6e7111`，0.24.6），
+ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 各功能逻辑以 ChatACP 为唯一基准，通过「差异台账 + ACP 流量回放 + 磁盘产物对照」维持一致性。
 
 ## 结构
@@ -22,12 +22,24 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `f6e7111`，0.24.6），
 
 | 脚本 | 作用 | 常用调用 |
 |---|---|---|
-| `build.ps1` | 编译，默认 `Release` / `desktop/Coax.slnx`（含 `Coax.MockAgent`） | `pwsh -File build.ps1`；`-Configuration Debug` 切 Debug；`-Fast` 只编桌面工程；`-Kill` 先结束运行中的实例；`-Tests` 追加 server 单测；`-Publish` 追加发布单包；`-Detailed` 详细日志 |
-| `run.ps1` | 启动，默认 `Release` + `--mock`（零额度）+ 工作目录=仓库根 | `pwsh -File run.ps1`；`-Configuration Debug` 用 Debug 产物；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
+| `build.ps1` | 默认发布**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）+ 编出 `Coax.MockAgent`；源码与参数未变时直接跳过 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Tests` 追跑 server 单测；`-Detailed` 详细日志 |
+| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net9.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
 
-`build.ps1` 检测到运行中的 `Coax.Desktop`（它会锁住 `bin\<cfg>\net9.0` 下的 dll）时打印
-`BUILD-BLOCKED running-pid=…` 并以退出码 3 结束，加 `-Kill` 才强制执行。
-`run.ps1` 发现 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的 `.cs`/`.axaml` 比编译产物新时自动调用
+`desktop/publish.ps1` 是发布实现：目录形态默认，发布后递归删除 `*.pdb`（SkiaSharp/HarfBuzzSharp 会带入
+约 100 MiB 原生 PDB），并统计整包体积，残留 PDB 或超过 `-MaxSizeMB`（默认 200）即 `exit 1`。
+实测默认产物：`FORM folder  runtime=win-x64  self-contained`、`SIZE 106.0 MiB  FILES 223  PDB 0`、`ELAPSED 7.0s`。
+
+`build.ps1` 在编译/发布前检查产物的占用情况：以「读写方式独占打开」判断 `bin\<cfg>\net9.0` 下的
+`Coax.Desktop.exe` / `Coax.MockAgent.exe` 与 `artifacts\win-x64` 里的 `*.exe` / `*.dll`，被实例锁住时
+自动结束对应实例（打印 `STOPPED pid=…`），再等到文件可写才开始（打印 `UNLOCKED waited=…s`），
+20 s 内未解锁则打印 `BUILD-BLOCKED locked=…` 并以退出码 3 结束。`-NoKill` 关闭自动结束，
+`-NoElevate` 关闭「普通权限结束不掉时提权 taskkill」这一兜底，`-Kill` 无条件结束 `Coax.Desktop` / `Coax.MockAgent`。
+
+`build.ps1` 还带增量跳过：把 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的源文件内容（排除 `bin` / `obj`）、
+脚本自身、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`、`-SingleFile`、`-Compress`）算成指纹，
+成功后写到 `artifacts\.build-stamp-<变体>`。下一次指纹一致且产物齐备就打印
+`SKIP unchanged variant=…` 直接返回 0（实测 0.9 s 对 3.9 s）；要强制重编加 `-Force`。
+`run.ps1` 发现 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的 `.cs`/`.axaml` 比所用产物新时自动调用
 `build.ps1`；默认后台启动并打印 `STARTED pid=…`，加 `-Wait` 前台等待且退出码即应用退出码。
 `run.ps1 -Shot <dir> -ShotExit -Wait` 末行给出取证判据 `SHOT <dir>  png=36  err-bytes=0`（配合 `exit=0`）。
 
@@ -35,7 +47,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `f6e7111`，0.24.6），
 
 ```powershell
 cd D:\SDK\COAX
-pwsh -File build.ps1                                 # 等价于下面的 desktop 手工命令，并顺带编出 MockAgent
+pwsh -File build.ps1 -Dev                            # 等价于下面的 desktop 手工命令（开发编译，保留 PDB）
 cd desktop
 dotnet build Coax.slnx -c Debug
 dotnet run --project Coax.Spike -c Debug -- all      # 三个场景，末行输出 RESULT: PASS/FAIL
@@ -56,11 +68,15 @@ dotnet test
 
 ## 运行
 
-零额度启动（默认）：`pwsh -File run.ps1`；指定工作目录并自动发一轮：`pwsh -File run.ps1 -Cwd <dir> -AutoRun "<文本>"`；
+零额度启动（默认，走合规包）：`pwsh -File run.ps1`；开发改动后免发布：`pwsh -File run.ps1 -Dev`；
+指定工作目录并自动发一轮：`pwsh -File run.ps1 -Cwd <dir> -AutoRun "<文本>"`；
 实发 agent（消耗额度）：`pwsh -File run.ps1 -Live`。
 
-发布单包：`pwsh -File desktop/publish.ps1` → `artifacts/win-x64/Coax.Desktop.exe`（约 98 MB，自包含，
-不含 VS Code / node 依赖）。
+发布合规包：`pwsh -File build.ps1`（或单独 `pwsh -File desktop/publish.ps1`）→ `artifacts/win-x64/Coax.Desktop.exe`
+（目录形态，win-x64 自包含、无 PDB、106 MiB，不含 VS Code / node 依赖）。单文件形态加 `-SingleFile`
+（换包后首次启动约多 3.5 s 解压），再加 `-Compress` 约 47 MiB。
+
+包体口径、启动耗实测与待修问题清单见 `docs/design/2026-11-14-coax-open-issues-and-startup.md`。
 
 零额度开发通道（最终阶段才实发 agent）：`Coax.Desktop.exe --mock --cwd <dir> --autorun "<文本>" --wire <outdir>`
 ——`--mock` 下 worker 也用 `Coax.MockAgent`，建 worker / 跑 workflow 均不消耗额度。

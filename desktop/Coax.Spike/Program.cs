@@ -66,6 +66,46 @@ if (scenario is "t1t2")
     await T2Scenario.RunAsync(cwd, failures);
 }
 
+if (scenario is "r1")
+{
+    await R1Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "r2")
+{
+    await R2Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "r1r2")
+{
+    await R1Scenario.RunAsync(cwd, failures);
+    await R2Scenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "recovery")
+{
+    await RecoveryScenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "recovery-real")
+{
+    // 真实模型动额度、耗时不可控：轮数、尝试次数与获准模型可用环境变量收敛。
+    var turns = int.TryParse(Environment.GetEnvironmentVariable("COAX_REAL_TURNS"), out var t) ? t : 6;
+    var attempts = int.TryParse(Environment.GetEnvironmentVariable("COAX_REAL_ATTEMPTS"), out var a) ? a : 2;
+    var model = Environment.GetEnvironmentVariable("COAX_REAL_MODEL");
+    await RecoveryScenario.RunRealAsync(cwd, failures, turns, attempts, model);
+}
+
+if (scenario is "pressure")
+{
+    PressureScenario.Run(failures);
+}
+
+if (scenario is "agent-terminal" or "at")
+{
+    await AgentTerminalScenario.RunAsync(cwd, failures);
+}
+
 if (scenario is "t2t1")
 {
     await T2Scenario.RunAsync(cwd, failures);

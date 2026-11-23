@@ -25,9 +25,10 @@ public sealed class McpHost : IAsyncDisposable
     private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _wci;
     private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _workers;
     private readonly Action<string>? _log;
-    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource _cts = new();
     private HttpListener? _listener;
     private Task? _loop;
+    private bool _exitHooked;
 
     public McpHost(
         string cwd,
@@ -60,6 +61,12 @@ public sealed class McpHost : IAsyncDisposable
     public void Start()
     {
         if (Running) return;
+        // 关掉最后一个 agent 会停监听；再次起 agent 时换一个新的取消源，循环才能重新跑。
+        if (_cts.IsCancellationRequested)
+        {
+            _cts.Dispose();
+            _cts = new CancellationTokenSource();
+        }
         var port = FreePort();
         Url = $"http://127.0.0.1:{port}";
         _listener = new HttpListener();
@@ -68,6 +75,8 @@ public sealed class McpHost : IAsyncDisposable
         _loop = Task.Run(() => AcceptLoopAsync(_cts.Token));
         WriteManifest();
         _log?.Invoke($"MCP 宿主 {Url}{string.Join("|", Endpoints)} 就绪");
+        if (_exitHooked) return;
+        _exitHooked = true;
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             try { _listener?.Stop(); } catch (Exception) { /* 退出期竞态 */ }
@@ -111,16 +120,27 @@ public sealed class McpHost : IAsyncDisposable
     }
 
     /// <summary>构造 session/new 的 mcpServers 数组（type=http + Bearer 头）。</summary>
-    public IReadOnlyList<JsonObject> BuildMcpServers()
+    /// <param name="names">
+    /// 只下发这些端点（顺序不变）；null = 全量。调用方按「该 agent 真会用」过滤：
+    /// 关掉的 WCI 索引、关掉或不可派的 worker 池不再挂空端点，少几项 agent 侧 initialize 探活。
+    /// </param>
+    public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null)
     {
-        string[] names = ["chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers"];
         var list = new List<JsonObject>();
-        for (var i = 0; i < names.Length; i++)
+        for (var i = 0; i < Endpoints.Count; i++)
         {
+            var name = i switch
+            {
+                0 => "chatacp-tools",
+                1 => "chatacp-context",
+                2 => "chatacp-wci",
+                _ => "chatacp-workers",
+            };
+            if (names is not null && !names.Contains(name, StringComparer.Ordinal)) continue;
             list.Add(new JsonObject
             {
                 ["type"] = "http",
-                ["name"] = names[i],
+                ["name"] = name,
                 ["url"] = Url + Endpoints[i],
                 ["headers"] = new JsonArray
                 {
@@ -135,6 +155,8 @@ public sealed class McpHost : IAsyncDisposable
     {
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _listener?.Stop(); } catch (Exception) { /* 已停止 */ }
+        // http.sys 的前缀注册随 Close() 释放：只 Stop 会留下一个「能连上但不响应」的端口。
+        try { _listener?.Close(); } catch (Exception) { /* 已释放 */ }
         _listener = null;
         RemoveManifestIfOurs();
         if (_loop is not null) await Task.WhenAny(_loop, Task.Delay(800)).ConfigureAwait(false);
@@ -286,12 +308,16 @@ public sealed class McpHost : IAsyncDisposable
                 try
                 {
                     var output = await handler(name, arguments, ct).ConfigureAwait(false);
+                    var content = new JsonArray
+                    {
+                        new JsonObject { ["type"] = "text", ["text"] = output.ToJsonString() },
+                    };
+                    // V3.6：view_image 一类工具的结果带 dataUri；按 MCP 语义补一个 image 内容块，
+                    // 客户端因此能直接渲染图片，而不是解析整段 JSON。
+                    if (ImageBlockOf(output) is { } image) content.Add(image);
                     return Result(id, new JsonObject
                     {
-                        ["content"] = new JsonArray
-                        {
-                            new JsonObject { ["type"] = "text", ["text"] = output.ToJsonString() },
-                        },
+                        ["content"] = content,
                         ["isError"] = output["error"] is not null,
                         ["structuredContent"] = output,
                     });
@@ -352,8 +378,8 @@ public sealed class McpHost : IAsyncDisposable
                  true)))),
 
         "chatacp-wci" => Defs(
-            ("wci_search", "工作区索引检索：discover（找候选文件）/ outline（列可提取作用域）/ symbols（符号命中）/ keywords（文件词频）/ stats（索引统计）/ flush（增量重扫并落盘）。", Schema(
-                ("mode", "string", "discover（默认）| outline | symbols | keywords | stats | flush", true),
+            ("wci_search", "工作区索引检索：discover（找候选文件）/ outline（列可提取作用域）/ symbols（符号命中）/ keywords（文件词频）/ stats（索引统计）/ flush（增量重扫并落盘）/ seedIndex（强制读落盘缓存）/ clearCache（删缓存，下次查询重建）。", Schema(
+                ("mode", "string", "discover（默认）| outline | symbols | keywords | stats | flush | seedIndex | clearCache", true),
                 ("query", "string", "discover / symbols 的关键词", false),
                 ("queries", "array", "discover 批量关键词（≤12）", false),
                 ("path", "string", "outline / keywords 的文件", false),
@@ -435,6 +461,23 @@ public sealed class McpHost : IAsyncDisposable
         return schema;
     }
 
+    /// <summary>把输出里的 data URI 拆成 MCP <c>image</c> 内容块（mimeType + 纯 base64）。</summary>
+    private static JsonObject? ImageBlockOf(JsonObject output)
+    {
+        if (Json.StrOf(output, "dataUri") is not { Length: > 7 } uri) return null;
+        if (!uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return null;
+        var comma = uri.IndexOf(',');
+        if (comma <= 5 || comma == uri.Length - 1) return null;
+        var mime = uri[5..comma].Split(';')[0];
+        if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return null;
+        return new JsonObject
+        {
+            ["type"] = "image",
+            ["data"] = uri[(comma + 1)..],
+            ["mimeType"] = mime,
+        };
+    }
+
     private static JsonObject Result(JsonNode? id, JsonObject result) => new()
     {
         ["jsonrpc"] = "2.0",
@@ -455,7 +498,7 @@ public sealed class McpHost : IAsyncDisposable
         if (string.IsNullOrEmpty(header)) return false;
         const string prefix = "Bearer ";
         return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(header[prefix.Length..].Trim(), _token, StringComparison.Ordinal);
+               TokenGuard.Matches(header[prefix.Length..].Trim(), _token);
     }
 
     private static bool WantsSse(HttpListenerRequest request)

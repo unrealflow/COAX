@@ -1,3 +1,5 @@
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -67,7 +69,28 @@ internal static class Program
         }
 
         Log("stdin closed; exiting");
+        // 取证夹具：exe 旁放 mock-stubborn-ms.txt（内容为毫秒），EOF 后先拖这么久再退出。
+        // 用来复现真实 agent 在流式回合里对 stdin EOF 反应慢，验证关窗的「宽限 → 强杀」兜底。
+        if (TryStubbornDelay(out var stubbornMs))
+        {
+            Log($"mock stubborn {stubbornMs}ms after eof");
+            await Task.Delay(stubbornMs).ConfigureAwait(false);
+        }
         return 0;
+    }
+
+    private static bool TryStubbornDelay(out int ms)
+    {
+        ms = 0;
+        try
+        {
+            var marker = Path.Combine(AppContext.BaseDirectory, "mock-stubborn-ms.txt");
+            return File.Exists(marker) && int.TryParse(File.ReadAllText(marker).Trim(), out ms) && ms > 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void Dispatch(JsonObject msg)
@@ -138,6 +161,9 @@ internal static class Program
                     if (Str(p, "cwd") is { Length: > 0 } loadCwd) _cwd = loadCwd;
                     // 挂回磁盘会话：返回请求里的 sessionId（真实 agent 同构），
                     // 桌面端据此把历史会话 id 关联到 worker 的已知集合。
+                    SessionResult(Str(p, "sessionId"));
+                    // 真实 agent 在 load 期间把整段历史逐条推回来；这里给五条，让重放路径可断言。
+                    await ReplayHistoryAsync().ConfigureAwait(false);
                     Reply(id, SessionResult(Str(p, "sessionId")));
                     _ = PostSessionSetupAsync();
                     return;
@@ -234,13 +260,13 @@ internal static class Program
 
     private static JsonObject SessionResult(string? loadedSessionId = null)
     {
-        // 第一次返回首个会话，之后每次新开一个 id：桌面端据此显示 worker 的会话标签页。
+        // 每个 agent 进程的 id 必须互不相同：桌面端的会话池按 sessionId 去重，
+        // 多条连接各返回同一个常量会把「两个会话」判成同一条。pid 打前缀，进程内再按计数递增。
         // session/load 直接沿用磁盘上的 sessionId。
+        var pid = Environment.ProcessId.ToString("x4");
         var id = loadedSessionId is { Length: > 0 } loaded
             ? loaded
-            : SessionIds.Count == 0
-                ? FirstSessionId
-                : "01a1mock-" + SessionIds.Count.ToString("D4") + "-7000-8000-000000000001";
+            : "01a1mock-" + pid + "-7000-8000-" + SessionIds.Count.ToString("x12");
         if (!SessionIds.Contains(id)) SessionIds.Add(id);
         SessionId = id;
         return new JsonObject
@@ -484,6 +510,16 @@ internal static class Program
             // 本轮上下文用量的滚动上报：nx ContextDonut 读的就是 `usage_update` 的 totalTokens。
             await UsageAsync(totalTokens / 3, ct).ConfigureAwait(false);
 
+            // 正文先于工具：会话流里应出现「思考 → 正文 → 工具」的分段。
+            foreach (var chunk in Chunk("先读现有笔记，确认写入通道与守卫状态。", 8))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
+
             // 1) 读文件（反向 fs）
             await ToolAsync("call_read_1", "read_file", "read", "Read", true,
                 new JsonObject { ["target_file"] = NotesFile }, unit, ct).ConfigureAwait(false);
@@ -541,7 +577,28 @@ internal static class Program
                 "终端输出 " + Truncate(termOut.Replace('\n', ' ').Trim(), 60),
                 termOut, "completed", unit, ct).ConfigureAwait(false);
 
+            // 3b) 宿主工具 terminal_snapshot（P3）：走 ~/.chatacp/host-bridge*.json 的 loopback
+            // 契约（与真实 agent 同一条通道）。终端页签未开时返回结构化错误，工具行仍可见。
+            await ToolAsync("call_snap_3b", "terminal_snapshot", "read", "Snapshot", true,
+                new JsonObject { ["maxLines"] = 80 }, unit, ct).ConfigureAwait(false);
+            var snapshotJson = await HostToolAsync("terminal_snapshot",
+                new JsonObject { ["maxLines"] = 80 }, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_snap_3b", "read", "terminal_snapshot",
+                snapshotJson is null ? "宿主工具桥不可用（未起 agent 时属预期）" : "终端快照",
+                snapshotJson?.ToJsonString() ?? "{\"error\":\"host bridge unavailable\"}",
+                snapshotJson is null ? "failed" : "completed", unit, ct).ConfigureAwait(false);
+
+
             // 4) 权限卡（默认自动批准，UI 仍留审计行）
+            // 工具之后再补一句：这一条必须另起气泡，不能续写进工具前的那条正文。
+            foreach (var chunk in Chunk("终端回显正常，接着处理权限与批量命令。", 8))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
             var permitted = await PermissionAsync(ct).ConfigureAwait(false);
             await ToolAsync("call_delete_4", "delete_file", "delete", "Delete", false,
                 new JsonObject { ["target_file"] = "mock-obsolete.log" }, unit, ct).ConfigureAwait(false);
@@ -559,6 +616,33 @@ internal static class Program
                 await ToolDoneAsync(batchId, "execute", "run_terminal",
                     $"终端输出 COAX-BATCH-{i}", "COAX-BATCH-" + i, "completed", unit, ct).ConfigureAwait(false);
             }
+
+            // 4c) JSON 结果（V2.10）：输出是一段完整 JSON 时，详情按 YAML 形状树渲染，
+            // 键 / 字符串 / 数字 / true / null 各走 token 色，右上角只有一枚复制图标。
+            var statusJson = new JsonObject
+            {
+                ["servers"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["name"] = "chatacp-context", ["tools"] = 4, ["running"] = true,
+                    },
+                    new JsonObject
+                    {
+                        ["name"] = "chatacp-wci", ["tools"] = 3, ["running"] = true,
+                    },
+                },
+                ["workspace"] = new JsonObject
+                {
+                    ["path"] = "D:\\SDK\\COAX", ["dirty"] = false, ["pending"] = 0,
+                },
+                ["lastError"] = null,
+                ["protocol"] = "2025-06-18",
+            }.ToJsonString();
+            await ToolAsync("call_json_5", "mcp__chatacp__status", "other", "Status", true,
+                new JsonObject { ["target_file"] = "mcp/status.json" }, unit, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_json_5", "other", "mcp__chatacp__status",
+                "MCP 状态", statusJson, "completed", unit, ct).ConfigureAwait(false);
 
             await UsageAsync(totalTokens * 2 / 3, ct).ConfigureAwait(false);
 
@@ -807,6 +891,49 @@ internal static class Program
         return output is null ? "(无输出)" : Str(output, "output") ?? "(无输出)";
     }
 
+    /// <summary>
+    /// 调宿主工具桥（<c>POST /call</c>，Bearer token）。配置优先取环境变量
+    /// <c>COAX_HOST_BRIDGE</c>，否则按 <c>host-bridge.coax.json</c> → <c>host-bridge.json</c> 找。
+    /// 桥没起（空工作区 / 未建运行时）时返回 null，模拟 agent 不因此失败。
+    /// </summary>
+    private static async Task<JsonObject?> HostToolAsync(string name, JsonObject arguments, CancellationToken ct)
+    {
+        try
+        {
+            var configPath = Environment.GetEnvironmentVariable("COAX_HOST_BRIDGE");
+            if (string.IsNullOrEmpty(configPath))
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                foreach (var candidate in new[]
+                {
+                    Path.Combine(home, ".chatacp", "host-bridge.coax.json"),
+                    Path.Combine(home, ".chatacp", "host-bridge.json"),
+                })
+                {
+                    if (File.Exists(candidate)) { configPath = candidate; break; }
+                }
+            }
+            if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath)) return null;
+            var config = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject;
+            var url = config?["url"]?.GetValue<string>();
+            var token = config?["token"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(token)) return null;
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            using var request = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + "/call");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = new StringContent(
+                new JsonObject { ["name"] = name, ["arguments"] = arguments }.ToJsonString(),
+                Encoding.UTF8, "application/json");
+            var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return JsonNode.Parse(body) as JsonObject;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static async Task<bool> PermissionAsync(CancellationToken ct)
     {
         var result = await ReverseAsync("session/request_permission", new JsonObject
@@ -886,6 +1013,10 @@ internal static class Program
         sb.Append("终端回显：\n\n```text\n").Append(terminal.Trim()).Append("\n```\n\n");
         sb.Append("写入 `").Append(NotesFile).Append("` 的内容：\n\n```markdown\n");
         sb.Append(Truncate(written, 320)).Append("\n```\n");
+        // 已知语言的围栏用于取证气泡内的 token 配色（关键字 / 字符串 / 注释 / 数字各取一个）。
+        sb.Append("\n重试握手（TypeScript）：\n\n```ts\n");
+        sb.Append("// 会话重连：最多 3 次，间隔递增\nexport const retryDelays = [200, 400, 800];\n");
+        sb.Append("function replay(id: string): Promise<void> { return connect(id, retryDelays.length); }\n```\n");
         if (fail)
         {
             sb.Append("\n> 本回合按关键字 `error` 触发失败分支：终端工具返回码非 0，已标红。\n");
@@ -937,6 +1068,57 @@ internal static class Program
             ["inputTokens"] = Math.Max(0, total - 120),
             ["outputTokens"] = 118,
         }, 0, ct);
+
+    /// <summary>
+    /// session/load 的历史回放：一条提问、一条思考、三段正文。
+    /// 真实 agent 会按原顺序把历史 update 推回来，桌面端的回放 / 收尾 / 行数断言都依赖这条路径。
+    /// </summary>
+    private static async Task ReplayHistoryAsync()
+    {
+        var ct = CancellationToken.None;
+        // V2.5 取证：COAX_MOCK_HISTORY=N（或会话 id 以 000000000225 结尾）时回放 N 轮长历史，
+        // 用来验证首屏分页窗口与「加载更早」的翻倍行为。ACP agent 的环境是服务端裁剪过的，
+        // 所以探针同时支持按会话 id 触发。
+        var longTurns = int.TryParse(Environment.GetEnvironmentVariable("COAX_MOCK_HISTORY"), out var envTurns)
+            ? envTurns
+            : 0;
+        if (longTurns <= 0 && SessionId.EndsWith("000000000225", StringComparison.Ordinal)) longTurns = 3000;
+        if (longTurns > 0)
+        {
+            for (var t = 0; t < longTurns; t++)
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "user_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史长会话：第 {t + 1} 轮提问" },
+                }, 0, ct).ConfigureAwait(false);
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史长会话第 {t + 1} 轮回答。" },
+                }, 0, ct).ConfigureAwait(false);
+            }
+            return;
+        }
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "user_message_chunk",
+            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "历史回放：上一轮的提问" },
+        }, 0, ct).ConfigureAwait(false);
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "agent_thought_chunk",
+            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "历史回放：先看一眼上下文。" },
+        }, 20, ct).ConfigureAwait(false);
+        for (var i = 1; i <= 3; i++)
+        {
+            await UpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "agent_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史回放第 {i} 段。" },
+            }, 20, ct).ConfigureAwait(false);
+        }
+    }
 
     private static async Task UpdateAsync(JsonObject update, int delayMs, CancellationToken ct)
     {

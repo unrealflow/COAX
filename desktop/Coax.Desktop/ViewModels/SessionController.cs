@@ -1,0 +1,600 @@
+using System.Text.Json.Nodes;
+using Coax.Acp;
+using Coax.Desktop.Services;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// 会话的控制层：创建 / 载入 / 发送三段编排，加上每个会话自己的更新入队与时间片排空、回放收尾、输入队列续跑。
+/// <para>
+/// 视图模型只负责「把一条更新渲染成行」和界面钩子；「什么时候起进程、按什么顺序 new / load、
+/// 什么时候发送、何时让出 UI、何时收尾」都在这里，会话切换不影响这个归属。
+/// 排空门闩与积压告警的状态也归控制器所有，不再散落在视图模型与运行时对象上。
+/// </para>
+/// </summary>
+public sealed class SessionController
+{
+    /// <summary>历史回放收尾后的首屏窗口（行）：一次回放通常不超过这个量级。</summary>
+    public const int ReplayRowWindow = 2000;
+
+    private readonly ISessionControllerHost _host;
+    private int _flushScheduled;
+    private bool _backlogWarned;
+    private long _lastFlushTick;
+
+    public SessionController(SessionRuntime runtime, ISessionControllerHost host)
+    {
+        Runtime = runtime;
+        _host = host;
+    }
+
+    public SessionRuntime Runtime { get; }
+
+    // ───────────────────────────── 创建 ─────────────────────────────
+
+    /// <summary>
+    /// 新建一个会话运行时并激活它。<paramref name="loadSessionId"/> 非空时走 session/load：
+    /// 历史会话以新会话项打开，重放行落在它自己的集合里，不覆盖当前会话流。
+    /// <para>
+    /// <paramref name="replacing"/> 是同一会话的恢复（回收后再激活）：沿用原 agent 预设与本地标签，
+    /// 新连接成功后才把它换出列表；失败时新运行时撤掉，旧项与它的排队消息保持原样。
+    /// 返回 false 表示没有起进程（进程额度已满 / 启动失败），调用方据此保持原状态。
+    /// </para>
+    /// </summary>
+    public static async Task<bool> CreateAsync(ISessionControllerHost host, string? loadSessionId,
+        string? title = null, string? autoRunPrompt = null, SessionRuntime? replacing = null)
+    {
+        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"}");
+        // 客户端级硬上限：所有驻留工作区的会话一起算，先回收空闲会话，仍无位置就不起进程。
+        // 不在这里 ConfigureAwait(false)：紧接着要改会话列表与活动会话，必须留在 UI 线程。
+        if (!await host.EnforceSessionCapAsync(needSlot: true))
+        {
+            if (replacing is not null) replacing.Rehydrating = false;
+            host.OnSessionCapReached(showToast: true);
+            return false;
+        }
+        if (!ProcessBudget.Shared.TryAcquire(out var lease))
+        {
+            if (replacing is not null) replacing.Rehydrating = false;
+            host.OnSessionCapReached(showToast: false);
+            return false;
+        }
+
+        var preset = replacing?.AgentPreset ?? host.CurrentAgentPreset;
+        host.RememberAgentPreset(preset);
+        // 恢复沿用原启动配置（模型 / 强度 / 参数 / 环境 / 能力位）；只有新建会话才读当前界面。
+        var profile = replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
+                      ?? host.BuildLaunchProfile(preset);
+        var runtime = new SessionRuntime
+        {
+            LocalId = replacing?.LocalId ?? host.NextSessionLocalId(),
+            Session = new GrokSession(profile),
+            AgentName = preset?.DisplayName ?? host.AgentText,
+            SessionId = loadSessionId ?? "",
+            LoadingSessionId = loadSessionId ?? "",
+            Title = title ?? replacing?.Title ?? "",
+            AgentPreset = preset,
+            LaunchProfile = profile,
+            ProcessLease = lease,
+        };
+        runtime.Controller = new SessionController(runtime, host);
+        // 恢复路径：旧项先离开列表（对象保留到新连接成功），失败时按原位放回。
+        var replaceIndex = replacing is null ? -1 : host.DetachReplacingRuntime(replacing);
+        host.RegisterRuntime(runtime);
+        // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
+        // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
+        runtime.Replaying = loadSessionId is not null;
+        runtime.ReplayLabel = "正在载入历史会话";
+        // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
+        var replayNotice = loadSessionId is null ? null : new SystemRow("正在载入历史会话…（重放历史消息）");
+        host.OnSessionStarting(runtime, replayNotice);
+        // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
+        if (loadSessionId is not null) host.BeginReplayBanner(runtime);
+
+        try
+        {
+            // 归档器必须在 Hook 之前建好：Hook 里的报文分发按 `_wireLog` 是否就绪决定要不要同时落盘。
+            host.EnsureWireLog();
+
+            host.HookSession(runtime);
+            await runtime.Session.StartAsync().ConfigureAwait(false);
+            StartTrace.Mark("agent.started");
+            // 载入入口的门槛是「有在跑的 agent」：进程起来后要立刻重算一次。
+            host.QueueAgentAvailabilityRefresh();
+
+            // 真正起 agent 才启动 MCP 宿主并分配端口；mcpServers 的 URL 必须在它之后才构造。
+            await host.EnsureServicesAsync().ConfigureAwait(false);
+            StartTrace.Mark("services.ready");
+
+            // session/new 与 session/load 共用同一份 mcpServers：载入的会话也要带宿主 MCP 工具
+            //（primary 按角色过滤；gate 见 McpToolSurface.FilterServers）。
+            // 恢复时按原预设过滤，不跟随页头当前选择。
+            var mcpServers = host.BuildSessionMcpServers("primary", preset);
+            host.SetMcpSessionSummary(mcpServers);
+            if (loadSessionId is null)
+            {
+                await runtime.Session.NewSessionAsync(mcpServers).ConfigureAwait(false);
+                StartTrace.Mark("session.new.returned");
+            }
+            else
+            {
+                StartTrace.Mark("session.load.begin");
+                await runtime.Session.LoadSessionAsync(loadSessionId, mcpServers).ConfigureAwait(false);
+                StartTrace.Mark("session.load.returned");
+            }
+
+            // load 与 new 都以返回的 id 为准：Grok 的 load 顶层为空，真值在 _meta.sessionId。
+            runtime.SessionId = runtime.Session.SessionId ?? "";
+            // 载入已返回：之后按正式 sessionId 命中，载入中的临时键撤掉。
+            runtime.LoadingSessionId = "";
+            var loadFallback = runtime.Session.LastLoadFellBack ? runtime.Session.LastLoadError : null;
+
+            var version = runtime.Session.InitializeResult?.AgentVersion ?? "?";
+            await host.ApplySessionReadyAsync(runtime, loadSessionId, loadFallback, version, replayNotice);
+
+            await host.RefreshBillingAsync(runtime.Session).ConfigureAwait(false);
+            // 不在每次建会话后全量重扫磁盘：历史面板打开 / 刷新键 / LiveSessionsChanged 才扫。
+            await host.RefreshHistoryIfOpenAsync().ConfigureAwait(false);
+
+            // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
+            host.InsertAttachedPathIfRequested();
+
+            if (!string.IsNullOrWhiteSpace(autoRunPrompt) && host.IsActive(runtime))
+            {
+                await runtime.Controller.SendAsync(autoRunPrompt!.Trim()).ConfigureAwait(false);
+            }
+
+            // 恢复成功才退役旧项：新连接已经可用，排队消息与续跑计数迁到新会话。
+            if (replacing is not null)
+                await host.RetireReplacedRuntimeAsync(replacing, runtime).ConfigureAwait(true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // 启动失败：撤掉这条运行时并归还额度；恢复路径保持旧项、队列与状态不变。
+            runtime.ProcessLease?.Dispose();
+            runtime.ProcessLease = null;
+            if (replacing is not null)
+            {
+                // 新运行时可能已部分启动：先从列表移除并停掉，再把旧项按原位放回。
+                runtime.ClearPendingUpdates();
+                await host.DetachFailedRuntimeAsync(runtime).ConfigureAwait(false);
+                try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+                try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+                await host.RestoreReclaimedRuntimeAsync(replacing, replaceIndex, ex).ConfigureAwait(false);
+                return false;
+            }
+            host.OnSessionStartFailed(runtime, ex, replayNotice);
+            return false;
+        }
+    }
+
+    // ───────────────────────────── 载入 ─────────────────────────────
+
+    /// <summary>
+    /// 在已启动的 ACP 连接上发 <c>session/load</c>：同一个 agent 进程换一条会话。
+    /// 对齐 ChatACP <c>SessionController.loadSession</c>（复用当前 agent、先清空会话流再重放）；
+    /// 一个连接同时只有一条「当前会话」，所以载入会替换该运行时原先的会话。
+    /// <paramref name="replay"/> 为 false 时丢弃回放行，只装上下文（免重放续会）。
+    /// </summary>
+    public async Task LoadAsync(string sessionId, string title, bool replay)
+    {
+        var runtime = Runtime;
+        if (runtime.Busy)
+        {
+            _host.OnLoadRejectedBusy();
+            return;
+        }
+
+        // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
+        _host.PrepareLoadState(runtime);
+        // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
+        runtime.LoadingSessionId = sessionId;
+        _host.SuppressReplay(replay ? null : runtime);
+        // 回放期间挂起逐条滚动 / 轨迹重建；回放行先入队，收尾时一次排空。
+        runtime.Replaying = true;
+        runtime.ReplayCount = 0;
+        runtime.ReplayLabel = replay ? "正在载入历史会话" : "正在续接历史会话";
+        runtime.StatusPill = "启动中";
+        runtime.StatusState = "running";
+        runtime.StatusText = replay ? "装载历史会话…" : "续接历史会话…";
+        if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+        _host.UpdateReplayBanner();
+        // 回放期会话流是空的，先给一行可见提示，收尾时移除。
+        var notice = new SystemRow(replay
+            ? "正在载入历史会话…（重放历史消息）"
+            : "正在续接历史会话…（装载上下文）");
+        runtime.Rows.Add(notice);
+        StartTrace.Mark($"session.load.in-agent local={runtime.LocalId} target={sessionId} replay={(replay ? 1 : 0)}");
+
+        try
+        {
+            await runtime.Session.LoadSessionAsync(sessionId,
+                    _host.BuildSessionMcpServers("primary", runtime.AgentPreset))
+                .ConfigureAwait(false);
+            await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await _host.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
+        }
+    }
+
+    // ───────────────────────────── 发送 ─────────────────────────────
+
+    /// <summary>向本会话发一条消息：忙碌时进本会话自己的输入队列，空闲时直接开一个回合。</summary>
+    public async Task SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null)
+    {
+        images ??= [];
+        if (text.Length == 0 && images.Count == 0) return;
+        var runtime = Runtime;
+        var session = runtime.Session;
+        if (runtime.Busy && !autoContinue)
+        {
+            _host.OnMessageQueued(runtime, text, images);
+            return;
+        }
+        // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
+        // 计数挂在会话上：后台会话续跑、切标签、切工作区都不影响别的会话。
+        if (!autoContinue) runtime.AutoContinues = 0;
+
+        _host.OnSendBegin(runtime, text, images);
+        AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+        try
+        {
+            // ACP content blocks：文本 + 每张图一个 {type:"image",mimeType,data}。
+            var blocks = new List<JsonObject>();
+            if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+            foreach (var image in images) blocks.Add(image.ToBlock());
+            var result = await session.PromptAsync(blocks).ConfigureAwait(false);
+            _host.OnTurnCompleted(runtime, result);
+            // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
+            decision = _host.AutoContinueEnabled
+                ? _host.DecideAutoContinue(runtime, result.StopReason)
+                : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
+            _host.LogAutoContinue(decision);
+        }
+        catch (Exception ex)
+        {
+            _host.OnTurnFailed(runtime, ex);
+        }
+        finally
+        {
+            runtime.Busy = false;
+            _host.OnTurnEnded(runtime);
+            await _host.RefreshBillingAsync(session).ConfigureAwait(false);
+        }
+
+        if (decision.Continue && decision.Prompt is { Length: > 0 } prompt)
+        {
+            runtime.AutoContinues++;
+            _host.LogAutoContinueAttempt(runtime.AutoContinues, prompt);
+            // 续跑显式投递给原会话：后台完成的任务继续跑完自己的一串续跑，切视图不改变归属。
+            await SendAsync(prompt, autoContinue: true).ConfigureAwait(false);
+        }
+        else
+        {
+            _host.OnTurnIdle(runtime);
+        }
+    }
+
+    // ───────────────────────────── 更新与回放 ─────────────────────────────
+
+    /// <summary>ACP 读线程调用：入队并按需排一次应用时间片。</summary>
+    public void Enqueue(GrokUpdate update)
+    {
+        Runtime.PendingUpdates.Enqueue(update);
+        ScheduleFlush();
+    }
+
+    private void ScheduleFlush()
+    {
+        if (Interlocked.CompareExchange(ref _flushScheduled, 1, 0) != 0) return;
+        // 前台实时更新走「用户可见」档；回放与不可见会话都降到后台档，避免后台流与前台竞争。
+        var tier = Runtime.Replaying || !_host.IsActive(Runtime)
+            ? UiWorkTier.Background
+            : UiWorkTier.UserVisible;
+        UiWorkScheduler.Ui.Post(tier,
+            () =>
+            {
+                Flush();
+                return true;
+            },
+            onError: ex => _host.LogUpdateFlushError(Runtime, ex));
+    }
+
+    /// <summary>
+    /// 按时间片排空：每片最多 8 ms，超出就重新排队接力，不再按固定 200 条切（G1）。
+    /// 门闩在 finally 释放：Apply / 刷新抛错时后续更新仍能排进来，不会静默停流。
+    /// </summary>
+    private void Flush()
+    {
+        var slice = System.Diagnostics.Stopwatch.StartNew();
+        var now = Environment.TickCount64;
+        var prevFlush = Interlocked.Exchange(ref _lastFlushTick, now);
+        var since = prevFlush == 0 ? 0 : now - prevFlush;
+        var applied = 0;
+        try
+        {
+            while (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs)
+            {
+                if (!Runtime.PendingUpdates.TryDequeue(out var update)) break;
+                _host.ApplyUpdate(Runtime, update);
+                applied++;
+            }
+            FlushStreamingRows(Runtime);
+        }
+        finally
+        {
+            if (StartTrace.Enabled && Runtime.Replaying)
+            {
+                StartTrace.Mark($"update.flush.slice n={applied} dur={slice.Elapsed.TotalMilliseconds:0.0}ms " +
+                                $"since={since}ms q={Runtime.PendingUpdates.PendingCount} rows={Runtime.Rows.Count}");
+            }
+            Interlocked.Exchange(ref _flushScheduled, 0);
+            if (!Runtime.PendingUpdates.IsEmpty)
+            {
+                // 积压告警：超过阈值只记一次（含字节 / 年龄 / 溢出 / 背压次数），排空后重新武装。
+                if (!_backlogWarned && Runtime.PendingUpdates.Age > TimeSpan.FromSeconds(3))
+                {
+                    _backlogWarned = true;
+                    _host.LogBacklog(Runtime);
+                }
+                ScheduleFlush();
+            }
+            else
+            {
+                _backlogWarned = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 在 UI 线程上把队列排空（回放响应到达后、<see cref="FinishReplay"/> 之前调用）。
+    /// 同样按 8 ms 时间片推进，满一片就投到 Input 以下让出（G1）；上万条回放不会一次占满 UI 线程。
+    /// </summary>
+    public async Task DrainAsync()
+    {
+        var slice = System.Diagnostics.Stopwatch.StartNew();
+        var whole = System.Diagnostics.Stopwatch.StartNew();
+        var applyWatch = new System.Diagnostics.Stopwatch();
+        var flushWatch = new System.Diagnostics.Stopwatch();
+        var applied = 0;
+        while (Runtime.PendingUpdates.TryDequeue(out var update))
+        {
+            applyWatch.Start();
+            _host.ApplyUpdate(Runtime, update);
+            applyWatch.Stop();
+            applied++;
+            if (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
+            slice.Restart();
+            flushWatch.Start();
+            FlushStreamingRows(Runtime);
+            flushWatch.Stop();
+            await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+        }
+        FlushStreamingRows(Runtime);
+        if (StartTrace.Enabled)
+        {
+            StartTrace.Mark($"replay.drain.timing n={applied} total={whole.ElapsedMilliseconds}ms " +
+                            $"apply={applyWatch.ElapsedMilliseconds}ms flush={flushWatch.ElapsedMilliseconds}ms");
+        }
+    }
+
+    /// <summary>把流式行缓冲的文本按片写回（G4）：分片进 StringBuilder，片尾只赋值一次。</summary>
+    private static void FlushStreamingRows(SessionRuntime runtime)
+    {
+        (runtime.UserRow as IStreamingRow)?.FlushStreaming();
+        (runtime.AssistantRow as IStreamingRow)?.FlushStreaming();
+        (runtime.ThoughtRow as IStreamingRow)?.FlushStreaming();
+        if (runtime.TurnAssistant.Length > 0)
+        {
+            // auto-continue 在回合末读这个字段，片尾写回即可（跨 await 读到的是已定稿的一串）。
+            runtime.TurnAssistantText = runtime.TurnAssistant.ToString();
+        }
+    }
+
+    /// <summary>
+    /// 历史回放收尾：把渲染窗口提到本次回放的行数（首屏就能看到全部回放），
+    /// 并把没有 tool_call_update 的工具行标成「历史回放」。Grok 实测回放里
+    /// tool_call_update=0，不这步收尾工具行会一直转圈。
+    /// </summary>
+    public void FinishReplay()
+    {
+        // 回放结束：先解除逐条副作用抑制，再把整段回放一次性收尾。
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Runtime.Replaying = false;
+        Runtime.ReplayCount = 0;
+        Runtime.RowWindow = ReplayRowWindow;
+        foreach (var row in Runtime.ToolRows.Values)
+        {
+            if (row.IsRunning) row.Status = "历史回放";
+        }
+        StartTrace.Mark($"replay.finish.build.begin rows={Runtime.Rows.Count} shown={Runtime.DisplayRows.Count}");
+        _host.RebuildDisplayWindow(Runtime);
+        StartTrace.Mark($"replay.finish.build.end {clock.Elapsed.TotalMilliseconds:0.0}ms");
+        _host.AfterReplay(Runtime);
+    }
+
+    /// <summary>
+    /// 排空该会话自己的输入队列：只发它排队的消息，切换视图不会把别的会话消息串过去。
+    /// 一轮结束后继续排，直到队列空或该会话又进入忙碌（新消息由它自己的回合结束再次触发）。
+    /// </summary>
+    public async Task DrainQueueAsync()
+    {
+        while (!Runtime.Busy && Runtime.Queue.Count > 0)
+        {
+            var next = Runtime.Queue[0];
+            Runtime.Queue.RemoveAt(0);
+            if (_host.IsActive(Runtime)) _host.RefreshQueued();
+            await _host.SendQueuedAsync(Runtime, next).ConfigureAwait(false);
+        }
+    }
+}
+
+/// <summary>
+/// 控制器需要视图模型提供的渲染与界面钩子。控制决策在 <see cref="SessionController"/>，
+/// 渲染与宿主状态仍归视图模型，避免控制层直接依赖界面字段。
+/// </summary>
+public interface ISessionControllerHost
+{
+    /// <summary>把一条更新应用到该会话（渲染成行 / 更新状态）。</summary>
+    void ApplyUpdate(SessionRuntime runtime, GrokUpdate update);
+
+    /// <summary>按当前窗口重建会话流（回放收尾时一次完成）。</summary>
+    void RebuildDisplayWindow(SessionRuntime runtime);
+
+    /// <summary>回放收尾后的界面补做（轨迹重算 / 滚动到底 / 空态刷新），仅活动会话需要。</summary>
+    void AfterReplay(SessionRuntime runtime);
+
+    /// <summary>活动会话的排队消息列表有变化。</summary>
+    void RefreshQueued();
+
+    /// <summary>把一条排队消息发到它自己的会话。</summary>
+    Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message);
+
+    /// <summary>排空异常入口（日志 / 会话失败态）。</summary>
+    void LogUpdateFlushError(SessionRuntime runtime, Exception ex);
+
+    /// <summary>积压过深告警（每次积压只记一次）。</summary>
+    void LogBacklog(SessionRuntime runtime);
+
+    /// <summary>该会话是否正在前台显示。</summary>
+    bool IsActive(SessionRuntime runtime);
+
+    // ── 创建 ──
+
+    /// <summary>页头当前选中的 agent 预设（新建会话按它起进程）。</summary>
+    AgentPreset? CurrentAgentPreset { get; }
+
+    /// <summary>页头 agent 文案（没有预设时的显示名）。</summary>
+    string AgentText { get; }
+
+    /// <summary>进程额度满时的界面反馈。</summary>
+    void OnSessionCapReached(bool showToast);
+
+    /// <summary>客户端级会话上限：先回收空闲会话，仍无位置返回 false。</summary>
+    Task<bool> EnforceSessionCapAsync(bool needSlot);
+
+    /// <summary>按界面当前选择生成启动配置。</summary>
+    GrokSessionOptions BuildLaunchProfile(AgentPreset? preset);
+
+    /// <summary>本窗口内下一个会话标签 id。</summary>
+    string NextSessionLocalId();
+
+    /// <summary>记下本次建会话用的预设（恢复路径沿用它）。</summary>
+    void RememberAgentPreset(AgentPreset? preset);
+
+    /// <summary>恢复路径：旧项先离开列表，返回它原来的下标（失败时按原位放回）。</summary>
+    int DetachReplacingRuntime(SessionRuntime replacing);
+
+    /// <summary>把新运行时接进列表并激活。</summary>
+    void RegisterRuntime(SessionRuntime runtime);
+
+    /// <summary>建会话刚开始时的界面更新（状态栏 / 提示行 / 激活态）。</summary>
+    void OnSessionStarting(SessionRuntime runtime, SystemRow? replayNotice);
+
+    /// <summary>开始走回放进度浮条。</summary>
+    void BeginReplayBanner(SessionRuntime runtime);
+
+    /// <summary>按需建立报文归档器。</summary>
+    void EnsureWireLog();
+
+    /// <summary>挂接一个会话的 ACP 事件。</summary>
+    void HookSession(SessionRuntime runtime);
+
+    /// <summary>排队重算「载入入口是否可用」。</summary>
+    void QueueAgentAvailabilityRefresh();
+
+    /// <summary>确保 MCP 宿主等服务已启动。</summary>
+    Task EnsureServicesAsync();
+
+    /// <summary>按角色与预设生成 mcpServers。</summary>
+    IReadOnlyList<JsonObject> BuildSessionMcpServers(string role, AgentPreset? preset);
+
+    /// <summary>记录本次会话使用的 MCP 摘要。</summary>
+    void SetMcpSessionSummary(IReadOnlyList<JsonObject> servers);
+
+    /// <summary>会话就绪后的界面更新（模型 / 状态 / 回放收尾 / 页头）。</summary>
+    Task ApplySessionReadyAsync(SessionRuntime runtime, string? loadSessionId, string? loadFallback,
+        string version, SystemRow? replayNotice);
+
+    /// <summary>启动失败：把部分启动的运行时从列表摘掉。</summary>
+    Task DetachFailedRuntimeAsync(SessionRuntime runtime);
+
+    /// <summary>恢复失败：旧项按原位放回并保留排队消息。</summary>
+    Task RestoreReclaimedRuntimeAsync(SessionRuntime old, int index, Exception error);
+
+    /// <summary>新建会话失败的错误展示。</summary>
+    void OnSessionStartFailed(SessionRuntime runtime, Exception ex, SystemRow? replayNotice);
+
+    /// <summary>恢复成功：旧进程收尾、排队消息与续跑计数迁入新会话。</summary>
+    Task RetireReplacedRuntimeAsync(SessionRuntime old, SessionRuntime fresh);
+
+    /// <summary>刷新计费信息。</summary>
+    Task RefreshBillingAsync(GrokSession session);
+
+    /// <summary>历史面板开着时重扫磁盘。</summary>
+    Task RefreshHistoryIfOpenAsync();
+
+    /// <summary>取证钩子：把 <c>--attach</c> 指定的路径插进输入框。</summary>
+    void InsertAttachedPathIfRequested();
+
+    /// <summary>后台线程写日志的线程安全入口。</summary>
+    void PostAgentLog(string message);
+
+    // ── 发送 ──
+
+    /// <summary>忙碌时消息进本会话队列的界面反馈。</summary>
+    void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images);
+
+    /// <summary>回合开始：清输入框、定状态、落用户行。</summary>
+    void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images);
+
+    /// <summary>回合正常结束的界面更新。</summary>
+    void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result);
+
+    /// <summary>auto-continue 开关是否开启。</summary>
+    bool AutoContinueEnabled { get; }
+
+    /// <summary>按本会话的续跑计数与回合文本给出续跑决定。</summary>
+    AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason);
+
+    /// <summary>记录续跑判定原因。</summary>
+    void LogAutoContinue(AutoContinueDecision decision);
+
+    /// <summary>回合失败的界面更新。</summary>
+    void OnTurnFailed(SessionRuntime runtime, Exception ex);
+
+    /// <summary>回合收尾（封口正文 / 活动会话忙碌态）。</summary>
+    void OnTurnEnded(SessionRuntime runtime);
+
+    /// <summary>没有续跑时的收尾：触发复核捕获并排空本会话队列。</summary>
+    void OnTurnIdle(SessionRuntime runtime);
+
+    /// <summary>记录第 N 次续跑。</summary>
+    void LogAutoContinueAttempt(int count, string prompt);
+
+    // ── 载入 ──
+
+    /// <summary>忙碌时拒绝载入的提示。</summary>
+    void OnLoadRejectedBusy();
+
+    /// <summary>换会话前清空会话流与回合状态。</summary>
+    void PrepareLoadState(SessionRuntime runtime);
+
+    /// <summary>免重放续会期间丢弃该会话的回放行（null 表示恢复应用）。</summary>
+    void SuppressReplay(SessionRuntime? runtime);
+
+    /// <summary>重算回放进度浮条。</summary>
+    void UpdateReplayBanner();
+
+    /// <summary>把该会话的运行态写进页头（仅活动会话）。</summary>
+    void ApplyRuntimeStatus(SessionRuntime runtime);
+
+    /// <summary>载入成功后的界面收尾（排空队列、解除抑制、状态与标题）。</summary>
+    Task ApplyLoadCompletedAsync(SessionRuntime runtime, string sessionId, string title, bool replay, SystemRow notice);
+
+    /// <summary>载入失败后的界面收尾。</summary>
+    Task ApplyLoadFailedAsync(SessionRuntime runtime, Exception ex, SystemRow notice);
+}

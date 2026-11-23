@@ -13,8 +13,25 @@ public sealed record AgentPreset(
     string Command,
     IReadOnlyList<string> Args,
     IReadOnlyDictionary<string, string> Env,
-    IReadOnlyList<JsonObject> McpServers)
+    IReadOnlyList<JsonObject> McpServers,
+    string? FsBridge = null,
+    bool? McpTools = null,
+    bool? Wci = null,
+    bool? McpWorkers = null)
 {
+    /// <summary>
+    /// <c>acpFsBridge</c> 归一化成 ACP 的两个能力位（read/write）。
+    /// Grok 需要读写同时为真才会启用 AcpSessionFs，预设若写 writeOnly 由调用方自行承担。
+    /// </summary>
+    public (bool Read, bool Write) FsBridgeCaps => FsBridge?.ToLowerInvariant() switch
+    {
+        "never" => (false, false),
+        "readonly" or "read" => (true, false),
+        "writeonly" or "write" => (false, true),
+        "always" or "auto" => (true, true),
+        _ => (true, true),
+    };
+
     /// <summary>下拉没有 ItemTemplate 时 Avalonia 取 ToString（对齐 nx 的 `displayName ?? name`）。</summary>
     public override string ToString() => DisplayName;
 }
@@ -63,13 +80,23 @@ public static class AgentCatalog
             }
 
             var name = Str(preset, "displayName");
+            // per-agent 开关（ChatACP agents.json 同名字段）：fs 反向桥、内置 tools MCP、
+            // WCI、workers MCP。未写时保持全局默认（null = 继承）。
+            var fsBridge = Str(preset, "acpFsBridge") ?? Str(preset, "fsBridge");
             list.Add(new AgentPreset(kv.Key, string.IsNullOrWhiteSpace(name) ? kv.Key : name!,
                 command!, args, env,
-                ParseMcpServers(preset["mcpServers"], root["mcpServers"] as JsonObject)));
+                ParseMcpServers(preset["mcpServers"], root["mcpServers"] as JsonObject),
+                string.IsNullOrWhiteSpace(fsBridge) ? null : fsBridge,
+                Bool(preset, "mcpTools") ?? Bool(preset, "mcpViewImage"),
+                Bool(preset, "wci"),
+                Bool(preset, "mcpWorkers")));
         }
 
         return list;
     }
+
+    private static bool? Bool(JsonObject obj, string key)
+        => obj[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
 
     /// <summary>
     /// 预设里的 <c>mcpServers</c>（可被 session/new 直接消费的 ACP 形态）。

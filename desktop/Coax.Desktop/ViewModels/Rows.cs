@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using ChatACP.WorkerServer.Core.Text;
+using Coax.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -24,34 +26,241 @@ public abstract partial class TranscriptRow : ObservableObject
     /// <summary>复制反馈态（nx `.msg-copy.copied{opacity:.9;color:ok}`）。</summary>
     [ObservableProperty]
     private bool _copied;
+
+    /// <summary>行被会话流丢弃时释放部署在行上的图片（G4：此前没有释放路径）。</summary>
+    public virtual void Dispose()
+    {
+    }
 }
 
 // ───────────────────────────── 气泡行 ─────────────────────────────
 
-public sealed partial class UserRow : TranscriptRow
+/// <summary>
+/// 流式行：分片先攒进 StringBuilder，按时间片一次性写回 Text（G4）。
+/// 逐 chunk 做 `Text += chunk` 会每片复制整串，长回合退化成二次方拷贝。
+/// </summary>
+public interface IStreamingRow
 {
-    public UserRow(string text) => Text = text;
+    void AppendStreaming(string chunk);
 
-    public string Text { get; }
-
-    public override string Role => "user";
+    /// <summary>把攒下的分片写回 <c>Text</c>；文本长度没变时不动（不触发重建）。</summary>
+    void FlushStreaming();
 }
 
-public sealed partial class AssistantRow : TranscriptRow
+/// <summary>
+/// 单行字符上限：会话行数上限（20000 行）不约束单行字节数，一次巨大工具输出 / 循环打印
+/// 可以把一行做成几十 MB。超限只截断这一行并留可见标记，不丢整条消息。
+/// </summary>
+public static class StreamCap
 {
-    public AssistantRow(string text) => _text = text;
+    public const int MaxChars = SessionRuntime.MaxRowChars;
+
+    public const string Marker = "\n\n…（已截断：超过单行字符上限）";
+
+    public static void Append(System.Text.StringBuilder sink, string chunk, ref bool truncated)
+    {
+        if (truncated || chunk.Length == 0) return;
+        var room = MaxChars - sink.Length;
+        if (room <= 0)
+        {
+            truncated = true;
+            sink.Append(Marker);
+            return;
+        }
+        if (chunk.Length <= room)
+        {
+            sink.Append(chunk);
+            return;
+        }
+        sink.Append(chunk, 0, room);
+        truncated = true;
+        sink.Append(Marker);
+    }
+}
+
+public sealed partial class UserRow : TranscriptRow, IStreamingRow
+{
+    private readonly System.Text.StringBuilder _stream = new();
+    private bool _truncated;
+
+    public UserRow(string text, IReadOnlyList<ImageAttachment>? images = null)
+    {
+        text = AnsiText.Strip(text);
+        if (text.Length > StreamCap.MaxChars)
+        {
+            text = text[..StreamCap.MaxChars] + StreamCap.Marker;
+            _truncated = true;
+        }
+        _text = text;
+        _stream.Append(text);
+        Images = new ObservableCollection<ImageAttachment>(images ?? []);
+    }
+
+    /// <inheritdoc />
+    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+
+    /// <inheritdoc />
+    public void FlushStreaming()
+    {
+        var text = AnsiText.Strip(_stream.ToString());
+        if (text.Length == Text.Length) return;
+        Text = text;
+    }
+
+    [ObservableProperty]
+    private string _text;
+
+    /// <summary>这条消息带出去的附图：气泡里回显缩略图（V3.4）。</summary>
+    public ObservableCollection<ImageAttachment> Images { get; }
+
+    public bool HasImages => Images.Count > 0;
+
+    public bool HasText => Text.Length > 0;
+
+    public override string Role => "user";
+
+    partial void OnTextChanged(string value) => OnPropertyChanged(nameof(HasText));
+}
+
+public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
+{
+    private readonly System.Text.StringBuilder _stream = new();
+    private bool _truncated;
+
+    public AssistantRow(string text)
+    {
+        text = AnsiText.Strip(text);
+        if (text.Length > StreamCap.MaxChars)
+        {
+            text = text[..StreamCap.MaxChars] + StreamCap.Marker;
+            _truncated = true;
+        }
+        _text = text;
+        _stream.Append(text);
+        SplitStreaming();
+    }
+
+    /// <inheritdoc />
+    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+
+    /// <inheritdoc />
+    public void FlushStreaming()
+    {
+        var text = AnsiText.Strip(_stream.ToString());
+        if (text.Length == Text.Length) return;
+        Text = text;
+    }
 
     [ObservableProperty]
     private string _text;
 
     public override string Role => "agent";
+
+    /// <summary>已封口部分（以空行分段、不在代码围栏内）：流式期间这段文本不再变化，</summary>
+    /// <remarks>MarkdownBlock 因此不会重建已渲染的块（V2.7）。</remarks>
+    public string BodyText { get; private set; } = "";
+
+    /// <summary>尾部未封口部分：流式期间只走纯文本控件，不再每 chunk 重建 Markdown 树。</summary>
+    public string TailText { get; private set; } = "";
+
+    public bool HasTail => TailText.Length > 0;
+
+    partial void OnTextChanged(string value) => SplitStreaming();
+
+    private void SplitStreaming()
+    {
+        var (body, tail) = StreamingMarkdown.Split(Text);
+        if (body != BodyText)
+        {
+            BodyText = body;
+            OnPropertyChanged(nameof(BodyText));
+        }
+        if (tail == TailText) return;
+        TailText = tail;
+        OnPropertyChanged(nameof(TailText));
+        OnPropertyChanged(nameof(HasTail));
+        // 取证：流式期间尾部确实走纯文本支路（V2.7）；只记第一帧，避免每 chunk 写盘。
+        if (tail.Length > 0 && !_tailMarked)
+        {
+            _tailMarked = true;
+            Coax.Desktop.Services.StartTrace.Mark(
+                $"assistant.tail len={tail.Length} body={body.Length} text={Text.Length}");
+        }
+    }
+
+    private bool _tailMarked;
+
+    /// <summary>回合收尾：尾部并入正文，在同一个气泡容器里一次性定稿。</summary>
+    public void FinalizeStreaming()
+    {
+        if (TailText.Length == 0) return;
+        BodyText = Text;
+        TailText = "";
+        OnPropertyChanged(nameof(BodyText));
+        OnPropertyChanged(nameof(TailText));
+        OnPropertyChanged(nameof(HasTail));
+        Coax.Desktop.Services.StartTrace.Mark($"assistant.finalize len={Text.Length}");
+    }
+}
+
+/// <summary>
+/// 流式正文切分：在空行处分段，代码围栏（```）内部不切。
+/// 已封口段交给 MarkdownBlock（文本不变即不重建），尾部交给纯文本。
+/// </summary>
+public static class StreamingMarkdown
+{
+    public static (string Body, string Tail) Split(string text)
+    {
+        if (text.Length == 0) return ("", "");
+        var lines = text.Split('\n');
+        var inFence = false;
+        var lastClosed = -1;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].TrimStart();
+            if (trimmed.StartsWith("```", StringComparison.Ordinal)) inFence = !inFence;
+            if (!inFence && lines[i].Trim().Length == 0) lastClosed = i;
+        }
+        if (lastClosed < 0) return ("", text);
+        if (lastClosed >= lines.Length - 1) return (text, "");
+        var body = string.Join("\n", lines, 0, lastClosed + 1);
+        var tail = string.Join("\n", lines, lastClosed + 1, lines.Length - lastClosed - 1);
+        return (body, tail);
+    }
 }
 
 // ───────────────────────────── 思考行 ─────────────────────────────
 
-public sealed partial class ThoughtRow : TranscriptRow
+public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 {
-    public ThoughtRow(string text) => _text = text;
+    private readonly System.Text.StringBuilder _stream = new();
+    private bool _truncated;
+    private readonly DateTime? _startedAt;
+    private DateTime? _endedAt;
+
+    public ThoughtRow(string text, bool timed = true)
+    {
+        text = AnsiText.Strip(text);
+        if (text.Length > StreamCap.MaxChars)
+        {
+            text = text[..StreamCap.MaxChars] + StreamCap.Marker;
+            _truncated = true;
+        }
+        _text = text;
+        _stream.Append(text);
+        if (timed) _startedAt = DateTime.UtcNow;
+    }
+
+    /// <inheritdoc />
+    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+
+    /// <inheritdoc />
+    public void FlushStreaming()
+    {
+        var text = AnsiText.Strip(_stream.ToString());
+        if (text.Length == Text.Length) return;
+        Text = text;
+    }
 
     [ObservableProperty]
     private string _text;
@@ -68,17 +277,35 @@ public sealed partial class ThoughtRow : TranscriptRow
 
     public override string Role => "thought";
 
-    /// <summary>折叠态的预览：首行，过长截断（对应 <c>.thought-preview</c>）。</summary>
+    /// <summary>思考时长（秒）；回放的行没有起止台账，返回 null，不补造时长。</summary>
+    public double? DurationSeconds =>
+        _startedAt is { } start && _endedAt is { } end ? (end - start).TotalSeconds : null;
+
+    /// <summary>结束思考段（正文开始 / 工具调用 / 新一轮思考都会收束当前行）。</summary>
+    public void MarkDone()
+    {
+        if (_endedAt is not null) return;
+        _endedAt = DateTime.UtcNow;
+        IsRunning = false;
+        OnPropertyChanged(nameof(HeadText));
+    }
+
+    /// <summary>折叠态预览：流式中显示最新输出（尾部），结束后显示开头。</summary>
     public string Preview
     {
         get
         {
             var line = Text.Replace('\n', ' ').Trim();
-            return line.Length <= 72 ? line : line[..72] + "…";
+            if (!IsRunning && line.Length > 72) return line[..72] + "…";
+            return line.Length <= 72 ? line : "…" + line[^72..];
         }
     }
 
-    public string HeadText => IsRunning ? "思考中" : "思考过程";
+    public string HeadText => IsRunning
+        ? "思考中"
+        : DurationSeconds is { } seconds
+            ? $"思考 {seconds:0}s"
+            : "思考过程";
 
     [RelayCommand]
     private void Toggle() => IsExpanded = !IsExpanded;
@@ -91,16 +318,96 @@ public sealed partial class ThoughtRow : TranscriptRow
 
 public sealed partial class ToolSection : ObservableObject
 {
-    public ToolSection(string label, string kind, string body)
+    public ToolSection(string label, string kind, string body, string? imagePath = null)
     {
         Label = label;
         Kind = kind;
         Body = body;
+        IsJson = LooksLikeJson(body);
+        // 解码不占 UI 线程（G4）：先在后台按宽度缩放，完成后再换入缩略图。
+        _ = LoadImageAsync(imagePath, body);
     }
 
     public string Label { get; }
     public string Kind { get; }
     public string Body { get; }
+
+    /// <summary>正文是完整 JSON 对象 / 数组（V2.10）：详情改走缩进树，不再铺原始大括号文本。</summary>
+    public bool IsJson { get; }
+
+    public bool HasBody => Body.Length > 0;
+
+    /// <summary>非 JSON 正文才交给 <c>CodeText</c>；JSON 由 <c>JsonTree</c> 单独渲染。</summary>
+    public bool ShowRawBody => HasBody && !IsJson;
+
+    /// <summary>工具输出里的图片（V3.6）：先看本地文件，再看正文里的 data URI。</summary>
+    [ObservableProperty]
+    private Avalonia.Media.Imaging.Bitmap? _image;
+
+    public bool HasImage => Image is not null;
+
+    /// <summary>行被丢弃时释放解码后的缩略图。</summary>
+    public void DisposeImage()
+    {
+        var image = Image;
+        Image = null;
+        image?.Dispose();
+    }
+
+    /// <summary>工具行缩略图：走有界解码管道，失败只影响缩略图（G4 / G8）。</summary>
+    private async Task LoadImageAsync(string? path, string body)
+    {
+        try
+        {
+            if (path is { Length: > 0 } && File.Exists(path) && AgentContentPolicy.IsImageExtension(path))
+            {
+                if (!AgentContentPolicy.AllowImagePath(path, null, out var why))
+                {
+                    Coax.Desktop.Services.StartTrace.Mark($"tool.image.reject '{why}'");
+                    return;
+                }
+                var bitmap = await ImageDecoder.DecodeToWidthAsync(path).ConfigureAwait(true);
+                if (bitmap is not null) Image = bitmap;
+                return;
+            }
+
+            const string mark = "data:image/";
+            var at = body.IndexOf(mark, StringComparison.Ordinal);
+            // 超大正文（整段 base64）不在这里解码：缩略图收益小于一次性内存峰值。
+            if (at < 0 || body.Length > 8_000_000) return;
+            var comma = body.IndexOf(',', at);
+            if (comma < 0) return;
+            var rest = body[(comma + 1)..];
+            var end = rest.IndexOfAny(['"', ')', ']', ' ', '\n', '\r']);
+            var b64 = end > 0 ? rest[..end] : rest;
+            var decoded = await Task.Run(() => ImageDecoder.DecodeBase64(b64)).ConfigureAwait(true);
+            if (decoded is not null) Image = decoded;
+        }
+        catch (Exception)
+        {
+            // 图片解码失败只影响缩略图，正文照常显示。
+        }
+    }
+
+    /// <summary>只认完整对象 / 数组：散落的 token 集合不能当 JSON 卡渲染。</summary>
+    private static bool LooksLikeJson(string body)
+    {
+        var trimmed = body.AsSpan().TrimStart();
+        if (trimmed.Length < 2 || (trimmed[0] != '{' && trimmed[0] != '[')) return false;
+        if (body.Length > 256 * 1024) return false;
+        try
+        {
+            using var _ = System.Text.Json.JsonDocument.Parse(body);
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>工具行按路径补图片段的判定（V3.6）。</summary>
+    internal static bool LooksLikeImage(string path) => AgentContentPolicy.IsImageExtension(path);
 }
 
 public sealed partial class ToolRow : TranscriptRow
@@ -144,6 +451,12 @@ public sealed partial class ToolRow : TranscriptRow
     private string _path = "";
 
     public ObservableCollection<ToolSection> Sections { get; } = [];
+
+    public override void Dispose()
+    {
+        foreach (var section in Sections) section.DisposeImage();
+        base.Dispose();
+    }
 
     /// <summary>工具调用首次出现的时刻（trajectory 时间线）。</summary>
     public DateTime StartedAt { get; } = DateTime.Now;
@@ -486,6 +799,9 @@ public sealed partial class ElicitationOptionViewModel(string optionId, string t
 
 public sealed partial class ElicitationFieldViewModel : ObservableObject
 {
+    /// <summary>「Custom / Other」行的保留 id：选中后回传用户输入的自由文本（V3.2）。</summary>
+    public const string CustomOptionId = "__custom";
+
     public ElicitationFieldViewModel(string name, string title, string? description, string type,
         bool required, IReadOnlyList<ElicitationOptionViewModel> options, object? initial)
     {
@@ -495,6 +811,20 @@ public sealed partial class ElicitationFieldViewModel : ObservableObject
         FieldType = type;
         IsRequired = required;
         Options = new ObservableCollection<ElicitationOptionViewModel>(options);
+
+        // choice 字段统一追加「Custom / Other」行（ChatACP `askHandler.ts:129-131` 同语义）。
+        if (options.Count > 0)
+            Options.Add(new ElicitationOptionViewModel(CustomOptionId, "Custom / Other", "输入自定义答案"));
+
+        foreach (var option in Options)
+        {
+            option.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName != nameof(ElicitationOptionViewModel.IsActive)) return;
+                OnPropertyChanged(nameof(HasAnswer));
+                OnPropertyChanged(nameof(IsCustomActive));
+            };
+        }
 
         if (initial is bool b) BoolValue = b;
         else if (initial is not null) TextValue = initial.ToString() ?? "";
@@ -522,6 +852,11 @@ public sealed partial class ElicitationFieldViewModel : ObservableObject
 
     public bool IsChoice => Options.Count > 0;
 
+    /// <summary><c>multiselect</c>：选项渲染成 checkbox 组，答案按数组回传（V3.3）。</summary>
+    public bool IsMulti => IsChoice && string.Equals(FieldType, "multiselect", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSingleChoice => IsChoice && !IsMulti;
+
     public bool IsText => !IsBoolean && !IsChoice;
 
     public string LabelText => IsRequired ? Title + " *" : Title;
@@ -535,26 +870,85 @@ public sealed partial class ElicitationFieldViewModel : ObservableObject
     [ObservableProperty]
     private ElicitationOptionViewModel? _selectedOption;
 
+    /// <summary>「Custom / Other」被选中后填的自由文本。</summary>
+    [ObservableProperty]
+    private string _customValue = "";
+
     /// <summary>当前正在展示的题（nx 的表单一次只渲染 <c>x[N]</c> 一题）。</summary>
     [ObservableProperty]
     private bool _isCurrent;
 
-    public object? Value => IsBoolean ? BoolValue : IsChoice ? SelectedOption?.OptionId : TextValue;
+    private bool IsCustomOption(ElicitationOptionViewModel? option) =>
+        option is not null && option.OptionId == CustomOptionId;
+
+    /// <summary>当前题是否在等「Custom / Other」的自由文本：多选看该行的勾选态。</summary>
+    public bool IsCustomActive => IsMulti
+        ? Options.Any(o => o.IsActive && o.OptionId == CustomOptionId)
+        : IsCustomOption(SelectedOption);
+
+    public object? Value => IsBoolean
+        ? BoolValue
+        : IsMulti
+            ? MultiValues
+            : IsChoice
+                ? IsCustomActive ? CustomValue.Trim() : SelectedOption?.OptionId
+                : TextValue;
+
+    private IReadOnlyList<string> MultiValues
+    {
+        get
+        {
+            var list = Options
+                .Where(o => o.IsActive && o.OptionId != CustomOptionId)
+                .Select(o => o.OptionId)
+                .ToList();
+            if (Options.Any(o => o.IsActive && o.OptionId == CustomOptionId)
+                && CustomValue.Trim() is { Length: > 0 } custom)
+                list.Add(custom);
+            return list;
+        }
+    }
 
     /// <summary>作答判定，驱动 nx 已答题的题号点样式与进度胶囊里的「已答 N」。</summary>
     public bool HasAnswer => IsBoolean
         ? BoolValue
-        : IsChoice
-            ? SelectedOption is not null
-            : !string.IsNullOrWhiteSpace(TextValue);
+        : IsMulti
+            ? Options.Any(o => o.IsActive)
+                && (!Options.Any(o => o.IsActive && o.OptionId == CustomOptionId)
+                    || CustomValue.Trim().Length > 0)
+            : IsChoice
+                ? SelectedOption is not null
+                    && (!IsCustomActive || CustomValue.Trim().Length > 0)
+                : !string.IsNullOrWhiteSpace(TextValue);
 
     partial void OnSelectedOptionChanged(ElicitationOptionViewModel? value) => SyncActive();
 
+    partial void OnCustomValueChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasAnswer));
+        OnPropertyChanged(nameof(IsCustomActive));
+    }
+
+    partial void OnTextValueChanged(string value) => OnPropertyChanged(nameof(HasAnswer));
+
+    partial void OnBoolValueChanged(bool value) => OnPropertyChanged(nameof(HasAnswer));
+
     [RelayCommand]
-    private void Choose(ElicitationOptionViewModel? option) => SelectedOption = option;
+    private void Choose(ElicitationOptionViewModel? option)
+    {
+        if (option is null) return;
+        if (IsMulti)
+        {
+            // checkbox 语义：点一下切勾选，答案按数组回传。
+            option.IsActive = !option.IsActive;
+            return;
+        }
+        SelectedOption = option;
+    }
 
     private void SyncActive()
     {
+        if (IsMulti) return; // 多选时 IsActive 就是勾选态，由 Choose 切换。
         foreach (var option in Options) option.IsActive = ReferenceEquals(option, SelectedOption);
     }
 }
@@ -592,9 +986,7 @@ public sealed partial class ElicitationCardRow : TranscriptRow
         {
             field.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName is nameof(ElicitationFieldViewModel.TextValue)
-                    or nameof(ElicitationFieldViewModel.BoolValue)
-                    or nameof(ElicitationFieldViewModel.SelectedOption))
+                if (e.PropertyName == nameof(ElicitationFieldViewModel.HasAnswer))
                 {
                     SyncNavigation();
                 }
@@ -706,19 +1098,51 @@ public sealed partial class PlanEntryViewModel : ObservableObject
 {
     public PlanEntryViewModel(string content, string status, string priority)
     {
-        Content = content;
-        Status = status;
-        Priority = priority;
+        _content = content;
+        _status = status;
+        _priority = priority;
     }
 
-    public string Content { get; }
-    public string Status { get; }
-    public string Priority { get; }
+    [ObservableProperty]
+    private string _content;
+
+    [ObservableProperty]
+    private string _status;
+
+    [ObservableProperty]
+    private string _priority;
 
     public bool IsDone => string.Equals(Status, "completed", StringComparison.OrdinalIgnoreCase);
 
     public bool IsActive => string.Equals(Status, "in_progress", StringComparison.OrdinalIgnoreCase);
 
+    public bool IsCancelled => string.Equals(Status, "cancelled", StringComparison.OrdinalIgnoreCase);
+
+    private string? _restoreStatus;
+
+    /// <summary>
+    /// V3.7：Goal 行点击即开关。非 cancelled 状态先记下来再置 cancelled（灰色）；
+    /// 再点一次恢复原状态。Goal 没有独立协议字段，状态挂在计划条目上。
+    /// </summary>
+    public void ToggleCancelled()
+    {
+        if (IsCancelled)
+        {
+            Status = string.IsNullOrEmpty(_restoreStatus) ? "pending" : _restoreStatus;
+        }
+        else
+        {
+            _restoreStatus = Status;
+            Status = "cancelled";
+        }
+    }
+
+    partial void OnStatusChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsDone));
+        OnPropertyChanged(nameof(IsActive));
+        OnPropertyChanged(nameof(IsCancelled));
+    }
 }
 
 public sealed partial class PlanRow : TranscriptRow
@@ -740,6 +1164,33 @@ public sealed partial class PlanRow : TranscriptRow
 
     /// <summary>清单标题右侧的计数胶囊（nx `.plan-count`）。</summary>
     public string CountText => $"{DoneCount}/{TotalCount}";
+
+    /// <summary>
+    /// agent 连发 planUpdate 时原地刷新：按序复用已有条目、追加新增、裁掉多出的尾部，
+    /// 行位置与高度都不抖（V3.8，ChatACP `1171876`）。
+    /// </summary>
+    public void Update(IReadOnlyList<PlanEntryViewModel> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (i < Entries.Count)
+            {
+                Entries[i].Content = entries[i].Content;
+                Entries[i].Status = entries[i].Status;
+                Entries[i].Priority = entries[i].Priority;
+            }
+            else
+            {
+                Entries.Add(entries[i]);
+            }
+        }
+        while (Entries.Count > entries.Count) Entries.RemoveAt(Entries.Count - 1);
+
+        OnPropertyChanged(nameof(DoneCount));
+        OnPropertyChanged(nameof(TotalCount));
+        OnPropertyChanged(nameof(Summary));
+        OnPropertyChanged(nameof(CountText));
+    }
 
     // ── C2 计划审批（cindy PlanReviewBubble 语义：Approve/Feedback/Cancel + 过期痕迹） ──
     // ACP 协议没有 agent 发起的 plan-review 请求，审批条由用户在最新一处 plan 行上触发：

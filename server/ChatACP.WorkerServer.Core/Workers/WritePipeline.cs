@@ -56,8 +56,6 @@ public sealed class WritePipelineRequest
 
 public static class WritePipeline
 {
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     /// <summary>执行写管线。成功返回绝对路径；失败抛 WorkerServerException。</summary>
     public static async Task<string> WriteAsync(WritePipelineRequest req)
     {
@@ -133,8 +131,12 @@ public static class WritePipeline
             // parent may already exist; write will fail clearly if not
         }
 
-        // 6) 写盘。
-        var bytes = Utf8NoBom.GetBytes(toWrite);
+        // 6) 写盘。按磁盘原编码写回（GBK 文件仍写 GBK；无法表示新字符时退回 UTF-8），
+        //    否则 agent 全量重写会把整个文件的编码换掉。
+        byte[] originalBytes = [];
+        try { if (File.Exists(abs)) originalBytes = File.ReadAllBytes(abs); }
+        catch { /* 读不到原字节时按 UTF-8 新文件处理 */ }
+        var bytes = Text.TextCodec.EncodeLike(toWrite, originalBytes, out var usedEncoding);
         try
         {
             File.WriteAllBytes(abs, bytes);

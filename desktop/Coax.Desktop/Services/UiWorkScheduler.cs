@@ -1,0 +1,256 @@
+using System.Diagnostics;
+using Avalonia.Threading;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>UI 线程工作的三档优先级（G2）：交互最先，可见内容次之，后台回放 / 解析最后。</summary>
+public enum UiWorkTier
+{
+    /// <summary>交互相关（收尾、必须尽快完成的状态落位）。</summary>
+    UserBlocking = 0,
+
+    /// <summary>用户当前能看见的内容（实时流式更新、作品渲染）。</summary>
+    UserVisible = 1,
+
+    /// <summary>后台工作（历史回放、长文档解析），随时可被前两档抢占。</summary>
+    Background = 2,
+}
+
+/// <summary>
+/// UI 线程的时间片调度（G1 / G2）。
+/// <para>
+/// 每个时间片最多 <see cref="SliceBudgetMs"/>；时间片本身投到 <c>DispatcherPriority.Background</c>
+/// （Avalonia 12 实测数值：<c>Normal = 8</c>、<c>Input = -1</c>、<c>Background = -2</c>），
+/// 所以输入与渲染总能插到两片之间，而不是排在调度工作之后。队列按三档优先级取，低档不会跨片
+/// 占用高档的时间。排队项可取消，取消后既不执行、也不占一片预算。
+/// </para>
+/// <para>
+/// 公平性：严格优先级下低档可能长期等不到时间片，因此排队项带入队片号；
+/// 最低档等满 <see cref="StarvationSlices"/> 片后，下一次取用优先放行它一项。
+/// 单项异常不会卡住整条队列，也不会让调用方丢失完成通知（<c>onError</c> + 计数）。
+/// </para>
+/// <para>
+/// 消费方约定：<c>step</c> 返回 <c>false</c> 表示「还有活，下一片继续」，调度器把该项放回队尾；
+/// 返回 <c>true</c> 表示这一项结束。
+/// </para>
+/// </summary>
+public sealed class UiWorkScheduler
+{
+    /// <summary>进程级唯一实例：UI 线程只有一个，调度也只需要一份。</summary>
+    public static UiWorkScheduler Ui { get; } = new();
+
+    /// <summary>单片的毫秒预算。8 ms 留出一帧内给渲染与输入的余量。</summary>
+    public const int SliceBudgetMs = 8;
+
+    /// <summary>低档排队项最多连续等待的片数；超过后插一次队（老化）。</summary>
+    public const int StarvationSlices = 12;
+
+    private readonly Queue<Work>[] _queues = [new Queue<Work>(), new Queue<Work>(), new Queue<Work>()];
+
+    private int _pumpScheduled;
+    private long _slices;
+    private long _steps;
+    private long _cancelled;
+    private long _budgetHits;
+    private long _overSlice8;
+    private long _overSlice12;
+    private long _errors;
+    private double _lastSliceMs;
+    private double _maxSliceMs;
+
+    /// <summary>让出点：投到 Input 以下，输入事件因此可以插到后台工作之前。</summary>
+    public static Task YieldBelowInputAsync() =>
+        Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background).GetTask();
+
+    /// <summary>排队一项 UI 工作；非 UI 线程调用时先切到 UI 线程。</summary>
+    /// <param name="onError">该项抛异常时的处理入口（日志 / 会话失败态）；为空时只计数。</param>
+    public void Post(UiWorkTier tier, Func<bool> step, CancellationToken ct = default, Action<Exception>? onError = null)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => Post(tier, step, ct, onError), DispatcherPriority.Background);
+            return;
+        }
+        lock (_queues)
+        {
+            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices));
+        }
+        EnsurePump();
+    }
+
+    /// <summary>
+    /// 定向回归入口：直接入队并同步推一片，绕过 <c>Dispatcher</c>（控制台场景没有 UI 线程）。
+    /// 队列机制（优先级 / 老化 / 异常收口 / 门闩）与真实运行走同一份代码。
+    /// </summary>
+    internal void RunSliceForTest(params (UiWorkTier Tier, Func<bool> Step, Action<Exception>? OnError)[] items)
+    {
+        lock (_queues)
+        {
+            foreach (var item in items)
+                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices));
+        }
+        PumpForTest();
+    }
+
+    /// <summary>待办项数（回归断言用）。</summary>
+    internal int PendingCountForTest
+    {
+        get
+        {
+            lock (_queues) return _queues[0].Count + _queues[1].Count + _queues[2].Count;
+        }
+    }
+
+    /// <summary>同 <see cref="Pump"/>，但结束时不再投递下一片（控制台里没有 Dispatcher）。</summary>
+    private void PumpForTest()
+    {
+        // 返回 false 的项会被反复重排：回归路径限制片数，避免死循环。
+        for (var i = 0; i < 4 && PendingCountForTest > 0; i++) PumpCore(requeue: false);
+    }
+
+    /// <summary>
+    /// 各档待办数 / 最老等待片数与时间片统计。
+    /// <c>budgetHits</c> 是到 8 ms 时仍有工作、由本片主动让出的次数；
+    /// <c>over8</c> / <c>over12</c> 分别是片长超过 8 ms / 12 ms 的片数。
+    /// </summary>
+    public string Describe()
+    {
+        lock (_queues)
+        {
+            var oldest = OldestAgeSlices();
+            return $"blocking={_queues[0].Count} visible={_queues[1].Count} background={_queues[2].Count} " +
+                   $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} errors={_errors} " +
+                   $"budgetHits={_budgetHits} over8={_overSlice8} over12={_overSlice12} " +
+                   $"last={_lastSliceMs:0.0}ms max={_maxSliceMs:0.0}ms";
+        }
+    }
+
+    private long OldestAgeSlices()
+    {
+        var oldest = 0L;
+        foreach (var queue in _queues)
+        {
+            if (queue.Count == 0) continue;
+            oldest = Math.Max(oldest, _slices - queue.Peek().EnqueuedSlice);
+        }
+        return oldest;
+    }
+
+    private void EnsurePump()
+    {
+        if (Interlocked.CompareExchange(ref _pumpScheduled, 1, 0) != 0) return;
+        Dispatcher.UIThread.Post(Pump, DispatcherPriority.Background);
+    }
+
+    private void Pump() => PumpCore(requeue: true);
+
+    /// <summary>
+    /// 跑一片：<paramref name="requeue"/> 是真实路径（结束时按需投递下一片）；
+    /// 回归路径关掉它，控制台里没有 Dispatcher 可投。
+    /// </summary>
+    private void PumpCore(bool requeue)
+    {
+        var slice = Stopwatch.StartNew();
+        var ran = 0;
+        try
+        {
+            while (true)
+            {
+                if (slice.Elapsed.TotalMilliseconds >= SliceBudgetMs)
+                {
+                    // 到预算时仍有工作：这是设计的让出点（budgetHits），不算超预算。
+                    _budgetHits++;
+                    break;
+                }
+                if (!TryDequeue(out var work, out var tier)) break;
+                if (work.Ct.IsCancellationRequested)
+                {
+                    _cancelled++;
+                    continue;
+                }
+                ran++;
+                bool done;
+                try
+                {
+                    done = work.Step();
+                }
+                catch (Exception ex)
+                {
+                    // 单项失败不能卡住整条队列；把异常交给该项自己的错误入口（日志 / 会话失败态）。
+                    done = true;
+                    _errors++;
+                    try { work.OnError?.Invoke(ex); } catch (Exception) { /* 错误入口自身失败不递归 */ }
+                }
+                if (!done) Requeue(tier, work); // 队尾重排：同片内还能轮到，但不独占
+            }
+        }
+        finally
+        {
+            // 门闩必须在任何退出路径上释放：否则后续更新永远排不进来（表现为静默停流）。
+            _lastSliceMs = slice.Elapsed.TotalMilliseconds;
+            if (ran > 0) _slices++;
+            // 口径分三档，避免把「按预算让出」读成「没超预算」：
+            // budgetHits = 到 8 ms 时队列还有活、由本片主动让出；
+            // over8      = 片长实际超过 8 ms（含让出点本身与单片内不可中断的单步）；
+            // over12     = 片长超过 12 ms，即一帧的余量已被吃掉，属于真实卡顿。
+            if (_lastSliceMs > SliceBudgetMs) _overSlice8++;
+            if (_lastSliceMs > SliceBudgetMs * 1.5) _overSlice12++;
+            _maxSliceMs = Math.Max(_maxSliceMs, _lastSliceMs);
+            Interlocked.Exchange(ref _pumpScheduled, 0);
+            if (requeue && HasPending) EnsurePump();
+        }
+    }
+
+    private bool HasPending
+    {
+        get
+        {
+            lock (_queues)
+            {
+                return _queues[0].Count + _queues[1].Count + _queues[2].Count > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 按档位顺序取：高优先级档先于低档；但低档等满老化阈值时插一次队，
+    /// 避免后台回放 / 长解析在持续实时流下永远得不到时间片。
+    /// </summary>
+    private bool TryDequeue(out Work work, out UiWorkTier tier)
+    {
+        lock (_queues)
+        {
+            for (var i = _queues.Length - 1; i > 0; i--)
+            {
+                if (_queues[i].Count == 0) continue;
+                if (_slices - _queues[i].Peek().EnqueuedSlice < StarvationSlices) continue;
+                work = _queues[i].Dequeue();
+                tier = (UiWorkTier)i;
+                _steps++;
+                return true;
+            }
+            for (var i = 0; i < _queues.Length; i++)
+            {
+                if (_queues[i].Count == 0) continue;
+                work = _queues[i].Dequeue();
+                tier = (UiWorkTier)i;
+                _steps++;
+                return true;
+            }
+        }
+        work = default;
+        tier = UiWorkTier.Background;
+        return false;
+    }
+
+    private void Requeue(UiWorkTier tier, Work work)
+    {
+        lock (_queues)
+        {
+            // 重新入队视为新一项：老化从当前片重新计时，避免长任务长期霸占老化插队额度。
+            _queues[(int)tier].Enqueue(work with { EnqueuedSlice = _slices });
+        }
+    }
+
+    private readonly record struct Work(Func<bool> Step, CancellationToken Ct, Action<Exception>? OnError, long EnqueuedSlice);
+}

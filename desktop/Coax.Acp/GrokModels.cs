@@ -267,12 +267,24 @@ public sealed record GrokSessionCreated(
     IReadOnlyList<GrokConfigOption> ConfigOptions,
     JsonObject Raw)
 {
-    public static GrokSessionCreated Parse(JsonObject result) => new(
-        Json.StrOf(result, "sessionId") ?? "",
-        GrokModelState.Parse(result["models"]),
-        GrokModeState.Parse(result["modes"]),
-        GrokConfigOption.ParseList(result["configOptions"]),
-        result);
+    public static GrokSessionCreated Parse(JsonObject result)
+    {
+        // Grok 的 session/load 常省略顶层 sessionId：真值在 _meta.sessionId
+        // 或 _meta["x.ai/sessionDetail"].sessionId，三处依次取第一个非空。
+        var id = Json.StrOf(result, "sessionId");
+        if (string.IsNullOrEmpty(id) && Json.Obj(result["_meta"]) is { } meta)
+        {
+            id = Json.StrOf(meta, "sessionId");
+            if (string.IsNullOrEmpty(id) && Json.Obj(meta["x.ai/sessionDetail"]) is { } detail)
+                id = Json.StrOf(detail, "sessionId");
+        }
+        return new GrokSessionCreated(
+            id ?? "",
+            GrokModelState.Parse(result["models"]),
+            GrokModeState.Parse(result["modes"]),
+            GrokConfigOption.ParseList(result["configOptions"]),
+            result);
+    }
 }
 
 public sealed record GrokUsage(

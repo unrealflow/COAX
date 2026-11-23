@@ -159,7 +159,7 @@
 
       <!-- ══════════ cron 作业 ══════════ -->
       <Border Grid.Row="1" Classes="card" Margin="0,10,0,0">
-        <Grid RowDefinitions="Auto,Auto,Auto">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto">
           <TextBlock Grid.Row="0" Classes="label" Text="cron 作业（写入 ~/.chatacp/cron.json；调度器每 20s 检查）" />
           <Grid Grid.Row="1" ColumnDefinitions="120,120,*,Auto" Margin="0,8,0,0">
             <TextBox Grid.Column="0" Classes="in" Text="{Binding NewJobId}" PlaceholderText="id" Margin="0,0,6,0" />
@@ -186,6 +186,29 @@
               <Button Classes="act" Content="启用/停用" Command="{Binding ToggleJobCommand}" />
               <Button Classes="act" Content="删除" Command="{Binding RemoveJobCommand}" />
               <Button Classes="act" Content="刷新" Command="{Binding RefreshJobsCommand}" />
+            </StackPanel>
+          </Grid>
+          <!-- cron 提醒：到点逐条入列（后台工作区的也在这里），草稿不被覆盖；
+               点「填入输入框」才覆盖，草稿由用户自己决定。 -->
+          <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,10,0,0">
+            <Panel Grid.Column="0">
+              <ListBox ItemsSource="{Binding Reminders}" SelectedItem="{Binding SelectedReminder}" Height="96">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:CronReminderRow">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Classes="value" Text="{Binding Title}" MinWidth="150" />
+                      <TextBlock Classes="label" Text="{Binding Preview}" />
+                      <TextBlock Classes="label" Text="{Binding StateText}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Classes="emptyHint" IsVisible="{Binding !HasReminders}"
+                         Text="（暂无 cron 提醒 · 到点后逐条入列，切回工作区也不丢）" />
+            </Panel>
+            <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0">
+              <Button Classes="act primary" Content="填入输入框" Command="{Binding ApplyReminderCommand}" />
+              <Button Classes="act" Content="清空提醒" Command="{Binding ClearRemindersCommand}" />
             </StackPanel>
           </Grid>
         </Grid>

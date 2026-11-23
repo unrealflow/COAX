@@ -36,6 +36,7 @@ public sealed partial class WorkerRow : ObservableObject
         NotifyPending = item.NotifyPending == true;
         Busy = item.Busy;
         PendingPermission = item.PendingPermission;
+        WrittenFiles = item.WrittenFiles?.Select(f => f.Path).ToList() ?? [];
     }
 
     public string Id { get; }
@@ -72,6 +73,19 @@ public sealed partial class WorkerRow : ObservableObject
     public bool Busy { get; }
 
     public bool PendingPermission { get; }
+
+    /// <summary>这轮 worker 写过的文件（nx 的已写徽标 + 弹层，V4.2）。</summary>
+    public IReadOnlyList<string> WrittenFiles { get; }
+
+    public int WriteCount => WrittenFiles.Count;
+
+    public bool HasWrites => WriteCount > 0;
+
+    public string WritesHeader => $"已写 {WriteCount} 个文件";
+
+    /// <summary>徽标悬停：前 12 个路径，避免提示过长。</summary>
+    public string WritesTip => string.Join(Environment.NewLine, WrittenFiles.Take(12))
+        + (WriteCount > 12 ? Environment.NewLine + $"…另有 {WriteCount - 12} 个" : "");
 
     /// <summary>列表选中态（`.nav-item.worker-row.selected`）。</summary>
     [ObservableProperty]

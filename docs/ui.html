@@ -1,0 +1,1700 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coax 桌面端 · 界面效果与验收</title>
+<style>
+  :root {
+    --bg: #0c0e13; --card: #141821; --line: #232936;
+    --fg: #e6e9f0; --muted: #8b93a7; --accent: #22d3ee; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header {
+    padding: 44px 32px 26px;
+    background:
+      radial-gradient(900px 320px at 12% -20%, rgba(34, 211, 238, .16), transparent 70%),
+      radial-gradient(700px 300px at 88% -30%, rgba(52, 211, 153, .12), transparent 70%),
+      linear-gradient(180deg, #10131b, #0c0e13);
+    border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0 0 10px; font-size: 28px; }
+  header p { margin: 0; color: var(--muted); max-width: 980px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .chip { padding: 5px 12px; border-radius: 999px; font-size: 13px; background: rgba(34,211,238,.08); border: 1px solid rgba(34,211,238,.35); color: #b6f3ff; }
+  .chip.ok { background: rgba(52,211,153,.08); border-color: rgba(52,211,153,.38); color: #a7f3d0; }
+  .chip.warn { background: rgba(251,191,36,.08); border-color: rgba(251,191,36,.38); color: #fde68a; }
+  main { max-width: 1180px; margin: 0 auto; padding: 26px 24px 64px; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0 6px; border-bottom: 1px solid var(--line); }
+  nav.toc a { padding: 4px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: #cbd5e1; font-size: 13px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--fg); text-decoration: none; }
+  section { margin: 40px 0; }
+  h2 { font-size: 20px; margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--accent); }
+  h3 { font-size: 16px; margin: 22px 0 10px; color: #cbd5e1; }
+  p.note { color: var(--muted); margin: 6px 0 14px; }
+  p.lead { color: #cbd5e1; margin: 0 0 16px; }
+  ul { margin: 6px 0 14px; padding-left: 22px; color: #cbd5e1; }
+  li { margin: 4px 0; }
+  code, pre { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+  code { font-size: 13px; color: #cbd5e1; }
+  pre { margin: 0 0 12px; padding: 14px 16px; overflow-x: auto; background: #0f131b; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; line-height: 1.6; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
+  th, td { text-align: left; padding: 9px 13px; border-bottom: 1px solid var(--line); font-size: 13.5px; vertical-align: top; }
+  th { background: #171c26; color: #cbd5e1; font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-family: "Cascadia Mono", Consolas, monospace; }
+  .ok, .pass { color: var(--ok); }
+  .warn, .dev { color: var(--warn); }
+  .err { color: var(--err); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 18px; margin-bottom: 18px; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  figure a { display: block; background: #05070a; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { padding: 11px 14px 13px; font-size: 13px; color: var(--muted); }
+  figcaption b { display: block; color: var(--fg); margin-bottom: 4px; font-size: 13.5px; }
+  figcaption code { color: #9fb4d0; }
+  .missing {
+    min-height: 120px; display: flex; align-items: center; padding: 22px 18px;
+    color: var(--muted); font-size: 13.5px; line-height: 1.6;
+    background: repeating-linear-gradient(135deg, #0f131b, #0f131b 10px, #12161f 10px, #12161f 20px);
+  }
+  .files { display: flex; flex-wrap: wrap; gap: 10px; }
+  .files a { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: #cbd5e1; font-size: 13px; }
+  footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; padding: 20px 24px 40px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Coax 桌面端 · 界面效果与验收</h1>
+  <p>
+    这一页是长期的唯一入口：展示当前构建上跑出来的真实界面（<code>--mock</code> 零额度通道），
+    并记录每一轮修复的实测数据、同类问题清单与复现命令。后续轮次只在这一页追加章节，不再另建 HTML。
+  </p>
+  <div class="chips">
+    <span class="chip ok">最新一轮 r19 · 2026-11-18 视觉缺口 14 项落地；三栏 / 工作区 / 退出取证先发布后采证</span>
+    <span class="chip warn">设置页顶部 5 个动作：不显示当前值</span>
+    <span class="chip warn">字号：正文跟手，思考/代码/标题固定</span>
+    <span class="chip warn">聊天吸底：逐块 ScrollToEnd，无 browsing 态</span>
+    <span class="chip warn">输出纯色：代码块无高亮、工具输出单色</span>
+    <span class="chip warn">合泡：工具后正文仍写回旧气泡</span>
+    <span class="chip warn">编码：文件 / 终端只认 UTF-8</span>
+    <span class="chip">Avalonia 12.1.4 · net9.0 · 1440×900</span>
+  </div>
+</header>
+
+<main>
+
+<nav class="toc">
+  <a href="#current">当前界面</a>
+  <a href="#layout">布局与列几何</a>
+  <a href="#panels">右栏与输入卡</a>
+  <a href="#glass">Chat 底部玻璃</a>
+  <a href="#quiet">静默取证通道</a>
+  <a href="#gallery">图集</a>
+  <a href="#same">同类问题清单</a>
+  <a href="#r11">r10 / r11 三条修正</a>
+  <a href="#r12">r12 三条反馈</a>
+  <a href="#r13">r13 六条排查（对标 ChatACP）</a>
+  <a href="#r15">r14 / r15 关闭耗时与三处真机反馈</a>
+  <a href="#r16">r16 切换去同步 I/O 与 loopback 按需启动</a>
+  <a href="#r17">r17 懒建运行时 / 主题进程级 / 右栏单实例</a>
+  <a href="#r18">r18 窗口一份 VM（S4）：不换 DataContext、首刀也进帧</a>
+  <a href="#r19">r19 §七 视觉 14 项与 L / W / S / E 取证</a>
+  <a href="#history">变更记录 r6–r19</a>
+  <a href="#limits">限制与未验证</a>
+  <a href="#repro">复现</a>
+</nav>
+
+<section id="current">
+  <h2>0 · 当前界面</h2>
+  <p class="lead">
+    当前构建的关键观感由三处决定：右栏宽度可以拖到哪就停在哪（中缝只有一个写入点）、
+    拖中缝时左侧壁纸跟着重算 cover、Chat 底部的变更条是半透明玻璃而不再是一条平涂深带。
+    下面四张图与后文的探针读数来自同一份构建、同一天。
+  </p>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-r9/48b-real-drag.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/48b-real-drag.png" alt="真鼠标拖中缝后的整窗"></a>
+      <figcaption><b>真鼠标拖中缝后（右栏 560）</b>按住 4px 热区右移 80px：<code>pref</code> 640 → 560，列宽、壁纸层宽与 cover 一起变，松手不再弹回。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r9/47-right-workbench.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/47-right-workbench.png" alt="默认三栏工作台"></a>
+      <figcaption><b>默认三栏（侧栏 340 / 中栏 576 / 右栏 520）</b>左栏 + 中栏是第一主题，右栏整块是第二主题；分界贴在中缝左缘。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/00-main.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/00-main.png" alt="主界面"></a>
+      <figcaption><b>主界面（静默取证 00-main）</b>左栏工作区与会话、中栏会话流与 composer、右栏页签条三块同屏；mock agent 已跑完一轮 autorun。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r9/48-seam-after-drag.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/48-seam-after-drag.png" alt="列模拟拖动后的整窗"></a>
+      <figcaption><b>列模拟拖动后（右栏 640）</b>中栏变窄、壁纸随视口重算 cover，右栏第二主题与 1px 分界线仍贴在 <code>DetailsFrame</code> 左缘。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="layout">
+  <h2>1 · 布局与列几何</h2>
+  <p class="lead">
+    列宽只有一个写入点 <code>ApplyLayoutColumns()</code>，宿主是 <code>AppShell</code>（4 列：左栏 / 中栏 / 4px 中缝 / 右栏）。
+    底色、壁纸、洗色三层是 <code>AppShell</code> 的第一批子节点，列 0–1 属第一主题，列 2–3 属右栏底色。
+  </p>
+  <p class="note">
+    两条接手时先读的不变量：
+    ① 任何新中缝都必须「拖动、读回、写回」用同一个 Grid（<code>LayoutGrid()</code> 以 <code>ChatSplitter</code> 的直接父级为准）。
+    ② <code>GridSplitter</code> 自己会标记指针事件，挂在 XAML 上的 <code>PointerReleased</code> 收不到；收尾必须用
+    <code>AddHandler(..., handledEventsToo: true)</code> 注册。
+  </p>
+  <p class="note">
+    布局清单按工作区各记一份右栏（宽度 / 页签集合 / 活动页签 / 开合），侧栏宽度与窗口 bounds 全局一份；
+    <code>LayoutStore.WorkspaceKey</code> 把目录归一到真实绝对路径（8.3 短名展开、去末尾分隔符），同一个目录只留一项。
+    标题区可拖动的三处：中栏页头（<code>ChatHeader</code>）、右栏 40px 页签条（<code>DetailsTabStrip</code>）、
+    左栏 60px 品牌行；空白处靠 <code>Background="Transparent"</code> 参与命中，无背景的空白会把按下让给底层。
+  </p>
+
+  <h3>八档窗口宽度（同轮探针稳定值）</h3>
+  <table>
+    <thead><tr><th>窗口</th><th class="num">左栏</th><th class="num">中栏</th><th class="num">分隔线</th><th class="num">右栏</th></tr></thead>
+    <tbody>
+      <tr><td>1600 × 900</td><td class="num">280</td><td class="num">596</td><td class="num">4</td><td class="num">720</td></tr>
+      <tr><td>1440 × 900</td><td class="num">280</td><td class="num">436</td><td class="num">4</td><td class="num">720</td></tr>
+      <tr><td>1280 × 900</td><td class="num">280</td><td class="num">400</td><td class="num">4</td><td class="num">596</td></tr>
+      <tr><td>1200 × 900</td><td class="num">280</td><td class="num">400</td><td class="num">4</td><td class="num">516</td></tr>
+      <tr><td>1100 × 900</td><td class="num">280</td><td class="num">400</td><td class="num">4</td><td class="num">416</td></tr>
+      <tr><td>1024 × 900</td><td class="num">280</td><td class="num">400</td><td class="num">4</td><td class="num">340</td></tr>
+      <tr><td>980 × 900</td><td class="num">56</td><td class="num">400</td><td class="num">4</td><td class="num">520</td></tr>
+      <tr><td>900 × 900</td><td class="num">56</td><td class="num">400</td><td class="num">4</td><td class="num">440</td></tr>
+    </tbody>
+  </table>
+  <p class="note">窗口窄于 1024 时左栏折叠为 56px 图标轨；右栏先被压到 300px 才关闭，关闭后子树仍挂载。每档列宽之和等于客户区宽（<code>balanced=True</code>）。</p>
+
+  <h3>拖动路径实测（同一进程内读列宽 / 层宽 / cover）</h3>
+  <pre>[r9] before          pref=520  app=[340,576,4,520]  layer=916x900  cover x=0.1819 w=0.6361
+[r9] dragging        pref=640  app=[340,456,4,640]  layer=796x900  cover x=0.2236 w=0.5528
+[r9] released        pref=640  max=696  app=[340,456,4,640]  layer=796x900
+[r9] released-settled pref=640
+[r9] after-tab       pref=640  eff=640  app=[340,456,4,640]   ← 切页签不再拨回
+
+[r9] real-drag start pref=640 at=(1408,720)
+[r9] real-drag end   pref=560  eff=560  app=[340,536,4,560]  layer=876x900  cover x=0.1958 w=0.6083</pre>
+  <p class="note">
+    1440 窗宽 + 340 侧栏时 <code>DetailsMaxFor</code> = 696：拖到 700 以上会夹到 696，这是「中栏保底 400」的设计。
+    拖动中 <code>layer</code> 916 → 796、cover 矩形同步变化，壁纸与中缝同源，不会错位。
+  </p>
+  <figure>
+    <a href="evidence/2026-11-16-quiet-shot/shots/42-layout-900.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/42-layout-900.png" alt="900 宽窄窗"></a>
+    <figcaption><b>900 宽窄窗</b>左栏折叠成 56px 图标轨，中栏固定 400，右栏吃剩余 440；列宽之和与客户区一致。</figcaption>
+  </figure>
+</section>
+
+<section id="panels">
+  <h2>2 · 右栏与输入卡</h2>
+  <p class="lead">
+    Chat 输入卡与 worker 输入卡共用同一套 <code>composerShell</code> 规则；右栏四个页签共用同一套第二主题资源。
+    下面每行都是同进程里读出的矩形或 <code>TryFindResource</code> 解析值。
+  </p>
+
+  <h3>输入卡几何（1440×900，右栏 520 / 左栏 340）</h3>
+  <table>
+    <thead><tr><th>项</th><th>Chat composer</th><th>worker composer</th><th>ChatACP 规格</th></tr></thead>
+    <tbody>
+      <tr><td>外壳外边距</td><td><code>16,4,16,18</code></td><td><code>16,4,16,18</code></td><td><code>.composer{padding:4px 16px 18px}</code></td></tr>
+      <tr><td>圆角</td><td class="num">22</td><td class="num">22</td><td><code>--radius-card:22px</code></td></tr>
+      <tr><td>文本行 min / max 高</td><td class="num">34 / 200</td><td class="num">34 / 200</td><td><code>.composer-input{min-height:34;max-height:200}</code></td></tr>
+      <tr><td>文本行内边距</td><td><code>2,4</code></td><td><code>2,4</code></td><td><code>.composer-input{padding:4px 2px}</code></td></tr>
+      <tr><td>文本行相对外壳</td><td><code>(10,6)</code></td><td><code>(10,6)</code></td><td><code>.input-wrap{padding:6px 10px 2px}</code></td></tr>
+      <tr><td>工具条内边距</td><td><code>10,2,10,8</code></td><td><code>10,2,10,8</code></td><td><code>.composer-toolbar{padding:2px 10px 8px}</code></td></tr>
+      <tr><td>发送键</td><td class="num">34×34</td><td class="num">34×34</td><td><code>.send-btn</code></td></tr>
+      <tr><td>投影层数</td><td class="num">4</td><td class="num">4</td><td><code>.composer-shell</code> 同配方（inset 高光 + 3 层）</td></tr>
+      <tr><td>附件键</td><td class="num">26×26</td><td>无（worker 工具栏是 MODE / MODEL / THINKING）</td><td><code>.icon-btn{28×28}</code>（<span class="dev">已知 −2px 取舍，行宽所限</span>）</td></tr>
+    </tbody>
+  </table>
+
+  <h3>worker 工具条按宽度自适应（探针原文）</h3>
+  <pre>520 面板：avail=138 compact=True modelInline=False effortInline=False folded=2
+          modeW=97 modelW=103 effortW=84 labels=31/36/50
+[WorkerComposerShell] toolbar=224x44@(0,42) | ComboBox=97x28@(10,47) |
+                      Button[configMoreBtn]=26x26@(115,48) | Button[sendBtn]=34x34@(180,44) |
+                      TextBox[composerInput]=204x34@(10,6)
+
+720 面板：avail=317 compact=True modelInline=True effortInline=True folded=0
+[WorkerComposerShell] toolbar=403x44@(0,42) | ComboBox=97@(10,47) | ComboBox=103@(115,47) |
+                      ComboBox[slim]=84@(226,47) | Button[sendBtn]=34@(359,44)</pre>
+  <p class="note">
+    520 面板时放不下的 MODEL / THINKING 折进卡片内的「更多」按钮（<code>configMoreBtn</code> 26×26 + 计数徽章），
+    点开是 <code>WorkerConfigDrawer</code>（180×122，ZIndex 40 的 Border，不是系统 Popup，所以矩形可量）。
+    720 面板时三组全部内联，没有「更多」。折叠按宽度自适应，不固定砍控件。
+  </p>
+
+  <h3>右栏四个页签的同一套第二主题（<code>TryFindResource</code> 解析值）</h3>
+  <pre>app           bg=#ff274050 term=#36344e5c
+WorkbenchPane bg=#ff414950 term=#3ec0c5c8 fg=#ff445862 composer=#6fc1c5c6 nav=#3ec0c5c8
+FilesPane     bg=#ff414950 term=#3ec0c5c8 fg=#ff445862 composer=#6fc1c5c6 nav=#3ec0c5c8
+TerminalPane  bg=#ff414950 term=#3ec0c5c8 fg=#ff445862 composer=#6fc1c5c6 nav=#3ec0c5c8
+InspectorPane bg=#ff414950 term=#3ec0c5c8 fg=#ff445862 composer=#6fc1c5c6 nav=#3ec0c5c8
+DetailsFrame  bg=#ff414950 term=#3ec0c5c8 fg=#ff445862 composer=#6fc1c5c6 nav=#3ec0c5c8</pre>
+  <p class="note">
+    四个页签与面板本身逐键同值；<code>app</code> 行是窗口级（第一主题）的值。主题分界就落在两组值之间。
+    终端不再是「浅面板里的深色方块」：底色走 <code>panel × chromeOpacity</code> 的玻璃配方，默认字色取 worker 主题包前景，
+    切主题后既有输出行也一起变。
+  </p>
+
+  <h3>主题分区的像素矩形</h3>
+  <table>
+    <tr><th>对象</th><th class="num">截图像素矩形</th><th>含义</th></tr>
+    <tr><td><code>DetailsFrame</code></td><td class="num">920, 0, 520, 900</td><td>右栏外框</td></tr>
+    <tr><td><code>MainWallpaperLayer</code></td><td class="num">0, 0, 520, 900（面板内坐标）</td><td>与面板矩形逐像素重合</td></tr>
+    <tr><td><code>ChatWallpaperLayer</code></td><td class="num">0, 0, 916, 900</td><td>左 + 中第一主题，到 4px 中缝为止</td></tr>
+    <tr><td>中缝列</td><td class="num">916..919（4px）</td><td>第一主题底色 <code>#274050</code>，正中 1px 分隔线 <code>#5B7484</code></td></tr>
+    <tr><td>cover 源矩形（右栏）</td><td class="num">0.0000, 0, 0.3242, 1</td><td>按面板自己的视口求值（focus 0 / 0.42）</td></tr>
+    <tr><td>cover 源矩形（Chat）</td><td class="num">0.1819, 0, 0.6361, 1</td><td>按左 + 中视口求值（focus 0.5 / 0.44）</td></tr>
+  </table>
+  <p class="note">
+    与 nx 的 <code>background-size:cover</code> + <code>background-position:focusX% focusY%</code> 同式：
+    右栏 <code>sw = 520/(2848×0.5625) = 0.3245</code>，Chat <code>sw = 916/(2560×0.5625) = 0.6361</code>、<code>sx = 0.5×(1−sw) = 0.1819</code>。
+  </p>
+
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-r8/worker-card.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r8/worker-card.png" alt="worker 输入卡 520 面板"></a>
+      <figcaption><b>520 面板 · worker 输入卡（3× 放大）</b>占位一行带省略号；MODE 下拉 + 计数徽章 + donut + 发送都在壳内；外缘是第二主题的焦点环。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r8/worker-drawer.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r8/worker-drawer.png" alt="更多配置抽屉"></a>
+      <figcaption><b>点开「更多」</b>MODEL / THINKING 在抽屉里，两个下拉都完整；抽屉 180×122，底边压住输入区、不出卡片。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r8/worker-card-wide.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r8/worker-card-wide.png" alt="720 面板的 worker 输入卡"></a>
+      <figcaption><b>720 面板 · 三组内联</b>卡片 403 宽，MODE / MODEL / THINKING 同排，右端 310 &lt; 发送键 359。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r8/chat-card.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r8/chat-card.png" alt="Chat 输入卡"></a>
+      <figcaption><b>Chat 输入卡（同一次运行）</b>同一个 <code>composerShell</code> / <code>composerInput</code> / <code>composerToolbar</code>：圆角 22、工具条 padding 10/2/10/8、输入高 34。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r8/right-panel-3tabs.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r8/right-panel-3tabs.png" alt="右栏三个页签并排"></a>
+      <figcaption><b>workbench / files / terminal 三个页签</b>同一块 520 面板、同一张第二主题壁纸；差异来自各自内容层（磨砂卡片、终端半透明底）。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r7/crop-whole.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r7/crop-whole.png" alt="整窗主题分区"></a>
+      <figcaption><b>整窗分区（1440×900，右栏 520）</b>左侧栏 + 中栏 + 中缝是第一主题（深、星空）；右栏从 920 起是第二主题（浅、晴野）。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="glass">
+  <h2>3 · Chat 底部玻璃</h2>
+  <p class="lead">
+    变更条（<code>.changes</code>）现在是 <code>Panel</code>：底下垫一层 <code>BackdropGlass#ChangesGlass</code>，
+    上面才是 <code>Border#ChangesBar.changes</code>；会话流底部的 20px 淡出改为按壁纸像素重采样的
+    <code>WallpaperFade</code>。输入卡本身一直有玻璃层与 4 层 <code>BoxShadow</code>，观感改善来自上方那条平涂深带消失。
+  </p>
+  <p class="note">
+    像素扫描（x=700 竖扫，窗口 1440×900）：修前变更条 46 行恒为 <code>#2A4353</code>；
+    修后 <code>#364F60 → #526470</code> 随壁纸起伏，没有 ≥6 行同色带。nx 的 <code>border-top:1px</code> 顶线与上投阴影保留。
+  </p>
+  <table>
+    <tr><th>区域</th><th>修前（r8）</th><th>修后（r9）</th></tr>
+    <tr><td>变更条内部 y=746..791</td><td class="err">连续 46 行恒为 #2A4353（平涂）</td><td class="ok">#364F60 → #526470 随壁纸起伏，无 ≥6 行同色带</td></tr>
+    <tr><td>变更条带均值（x 450..820, y 755..785）</td><td>#314A59</td><td class="ok">#4B616F（= 上方壁纸 #73777F 的玻璃化）</td></tr>
+    <tr><td>淡出带均值（x 450..820, y 726..744）</td><td>#415664</td><td class="ok">#5B6A78</td></tr>
+    <tr><td>顶部 1px 分隔线（y=745）</td><td>#667F90</td><td>#667F90（保留）</td></tr>
+  </table>
+  <pre>[r9] veil=456x20@(340,725)
+[r9] changesBar=456x47@(340,745)     changesGlass=456x47@(340,745)
+[r9] changesGlassFrost=art u0=0.46,v0=0.828 r=0.317x0.052 blur=16 wash=yes alpha=0.75
+[r9] composerGlass=424x86@(356,796)   composerShell=424x86@(356,796)
+[r9] ComposerShell shadows=4</pre>
+  <p class="note">
+    实现要点：<code>CoaxChangesBrush</code> 从预乘成不透明的 <code>Over(Panel, chrome, bg)</code> 改成真半透明
+    （accent 8% + <code>Alpha(Panel, chromeOpacity)</code>），解析值 <code>0.00:#3D395860 / 0.45:#36344E5C / 1.00:#36344E5C</code>。
+    <code>WallpaperFade</code> 用 <code>DrawingContext.PushOpacityMask</code> 反盖内容，按纵向 alpha 斜坡淡出；
+    <code>Visual.OpacityMask</code> 挂在 <code>ScrollViewer</code> 上只会影响滚动条，这条路径已实测放弃。
+  </p>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-r9/chat-bottom-before-2x.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/chat-bottom-before-2x.png" alt="修前 Chat 底部"></a>
+      <figcaption><b>修前：变更条是平的深色带</b>2× 放大，源区域 (340,690) 600×210。条内颜色恒定，与上方壁纸有明显断层。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r9/chat-bottom-after-2x.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/chat-bottom-after-2x.png" alt="修后 Chat 底部"></a>
+      <figcaption><b>修后：同一区域</b>变更条透出被模糊的壁纸，淡出末段与壁纸同色；1px 顶线与上投阴影仍在。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r9/after-real-drag-2x.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r9/after-real-drag-2x.png" alt="真鼠标拖动后的输入卡"></a>
+      <figcaption><b>真鼠标拖动后（2×）</b>右栏 560 时输入卡 424 宽；卡片与壁纸之间有明暗过渡，不再被一条深带顶住。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r7/47-right-terminal.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r7/47-right-terminal.png" alt="终端页签"></a>
+      <figcaption><b>终端页签</b>底板是半透明 panel，字色取 worker 主题包前景；右缘像素均值 R=103 G=129 B=141，与工作台 / 文件同色系。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="quiet">
+  <h2>4 · 静默取证通道</h2>
+  <p class="lead">
+    截屏取证用 <code>--shot-quiet</code>（后台取证）：窗口全程不进任务栏、不出现在屏幕内、不抢前台、不注入鼠标，
+    截图走 <code>RenderTargetBitmap</code> 离屏渲染。两个入口等价，直接调 exe 或走仓库脚本。
+  </p>
+  <pre><span class="kbd"># 直接调 exe</span>
+Coax.Desktop.exe --mock --cwd D:\SDK\COAX\TestSpace --autorun "回复一行：COAX-THEME-OK" `
+  --shot %TEMP%\coax-shot --shot-wait 20 --shot-exit <b>--shot-quiet</b>
+
+<span class="kbd"># 仓库脚本（自动比对源码再决定是否重编）</span>
+pwsh -File run.ps1 -Dev -Shot "$env:TEMP\coax-shot" -ShotWait 20 -ShotExit <b>-Quiet</b> -Wait</pre>
+
+  <h3>静默保证与实测</h3>
+  <table>
+    <thead><tr><th>保证</th><th>做法</th><th>实测</th></tr></thead>
+    <tbody>
+      <tr><td>不进任务栏</td><td>Win32 落 <code>WS_EX_TOOLWINDOW</code>、清 <code>WS_EX_APPWINDOW</code></td><td class="pass">exstyle 0x8200080，toolwindow=True</td></tr>
+      <tr><td>不占屏幕</td><td>窗口停放到 (-32000, -32000)，位置漂移时自动重新停放</td><td class="pass">227 次采样 onscreen=0</td></tr>
+      <tr><td>不抢前台</td><td><code>ShowActivated=false</code> + <code>WS_EX_NOACTIVATE</code>，跳过 <code>Activate()</code> / <code>AttachThreadInput</code></td><td class="pass">前台从未是本进程；切换 0 次</td></tr>
+      <tr><td>不动鼠标</td><td>跳过 <code>SetCursorPos</code> / <code>mouse_event</code>；缩放验证改成程序化改窗口宽度</td><td class="pass">注入事件 0（同期物理移动 820 次）</td></tr>
+      <tr><td>不闪任务栏</td><td>后台回合完成时的 <code>FlashWindowEx</code> 在静默下直接返回</td><td class="pass">无闪烁</td></tr>
+      <tr><td>取证结果不变</td><td>截图仍走 <code>RenderTargetBitmap</code> 离屏渲染，不依赖窗口可见</td><td class="pass">84 张与普通模式字节数差 &lt;1%；41d assert=OK</td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    静默开关只在 <code>--shot</code> 下生效；普通启动行为不变。旧 <code>Coax.Desktop</code> 进程会挡住开发重编，
+    现在 <code>build.ps1</code> 会先结束占用产物的实例并等到文件解锁（打印 <code>STOPPED</code> / <code>UNLOCKED</code>），
+    需要保持旧行为时加 <code>-NoKill</code>。静默模式不注入鼠标，真实拖拽要另跑非静默脚本（见第 9 节）。
+  </p>
+</section>
+
+<section id="gallery">
+  <h2>5 · 图集</h2>
+  <p class="note">本节 15 张静默取证快照，按区域分组；另外两张（<code>00-main</code>、<code>42-layout-900</code>）放在第 0 / 1 节，一张检查器页签图来自 r6。点图看原图。</p>
+
+  <h3>会话区</h3>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/00m-worker-transcript.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/00m-worker-transcript.png" alt="worker 会话"></a>
+      <figcaption><b>00m · worker 会话</b>头部（runName、duty 徽标、模型下拉）→ 会话标签 → transcript → composer，与 ChatACP 的 <code>.worker-view</code> 同构。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/26-session-history.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/26-session-history.png" alt="会话历史"></a>
+      <figcaption><b>26 · 会话历史</b><code>Ctrl+H</code> 的浮层：搜索过滤、置顶、删除（带二次确认）都在这一层。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/39-shortcuts.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/39-shortcuts.png" alt="快捷键一览"></a>
+      <figcaption><b>39 · 快捷键一览</b><code>Ctrl+/</code> 打开，探针记录 17 条（发送、命令面板、会话历史、面板折叠、页签切换等）。</figcaption>
+    </figure>
+  </div>
+
+  <h3>工作台页签</h3>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/01-Workers---Workflow.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/01-Workers---Workflow.png" alt="Workers / Workflow"></a>
+      <figcaption><b>01 · Workers / Workflow</b>左侧 worker 列表（designer / developer 两个 mock worker）与 workflow 运行面板同屏，右侧是脚本库与运行控制。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/02-WCI-视图.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/02-WCI-视图.png" alt="WCI 视图"></a>
+      <figcaption><b>02 · WCI 视图</b>仓库索引的检索 / 大纲 / 邻居结果页签，卡内滚动，长 JSON 在卡宽处折行。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/05-VPN.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/05-VPN.png" alt="VPN"></a>
+      <figcaption><b>05 · VPN</b>mihomo 内核状态、订阅与节点信息；进程级单例，不随工作区销毁。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/06-自动化.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/06-自动化.png" alt="自动化"></a>
+      <figcaption><b>06 · 自动化</b>脚本列表与触发 / 日志区，面板按 <code>Auto,*</code> 分行，内容在卡内滚动。</figcaption>
+    </figure>
+  </div>
+
+  <h3>右栏：文件、查看器、终端</h3>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/11-filetree.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/11-filetree.png" alt="文件树"></a>
+      <figcaption><b>11 · 资源管理器</b>文件树页签：面包屑、过滤框、展开状态；<code>Ctrl+Shift+E</code> 直接落到这里。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/12-fileviewer.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/12-fileviewer.png" alt="文件查看器"></a>
+      <figcaption><b>12 · 文件查看器</b>代码高亮、面包屑、文件内查找；空态给出「在资源管理器里双击文件」的提示。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/13c-terminal-live.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/13c-terminal-live.png" alt="终端"></a>
+      <figcaption><b>13c · 终端（ConPTY 实跑）</b>真实 pwsh 会话的回显与 ANSI 着色；<code>13-terminal.output.txt</code> 里能看到回显行。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/14-diff-view.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/14-diff-view.png" alt="差异视图"></a>
+      <figcaption><b>14 · 差异视图</b>按 hunk 展示改动，支持逐块回退；同一屏内可对照变更前后。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/20-markdown.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/20-markdown.png" alt="Markdown 渲染"></a>
+      <figcaption><b>20 · Markdown 渲染</b>标题、列表、表格、围栏代码与行内样式；复制按钮走 <code>.msgCopy.copied</code> 的 toast。</figcaption>
+    </figure>
+  </div>
+
+  <h3>布局与窗口缩放</h3>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/41-layout-workbench.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/41-layout-workbench.png" alt="1440 工作台布局"></a>
+      <figcaption><b>41 · 1440 四区域布局</b>左栏 280 / 中栏 436 / 分隔线 4 / 右栏 720，右栏页签条是 <code>工作台 · 文件 · 终端</code>。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/41b-layout-terminal.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/41b-layout-terminal.png" alt="终端页签布局"></a>
+      <figcaption><b>41b · 切到终端页签</b>同一窗口宽度下页签切换，左右两栏宽度保持，只有右栏内容替换。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-quiet-shot/shots/41d-window-resize.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-quiet-shot/shots/41d-window-resize.png" alt="窗口缩放后"></a>
+      <figcaption><b>41d · 窗口缩放终态</b>静默模式用程序化改宽（1440 → 1193）替代真实拖拽，布局与重绘走同一路径；<code>assert=OK</code>，随后还原 1440。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r6/46-tab5-inspector.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r6/46-tab5-inspector.png" alt="检查器页签"></a>
+      <figcaption><b>检查器页签</b>整块落在右栏第二主题区域内；切换只换可见子树，主题层不随页签重建。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="same">
+  <h2>6 · 同类问题清单</h2>
+  <p class="lead">按「拖动改一份、读回另一份」与「chrome 底色预乘成实色」两类结构问题排查同源代码，逐项给出处理与证据。</p>
+  <table>
+    <tr><th>位置</th><th>同类症状</th><th>本轮处理</th><th>证据</th></tr>
+    <tr>
+      <td><code>ChatSplitter</code> / <code>RootShell</code></td>
+      <td>拖动改一份列、读回读另一份</td>
+      <td class="ok">已修：列几何单宿主</td>
+      <td>第 1 节的 r9 行</td>
+    </tr>
+    <tr>
+      <td><code>ChatWallpaperLayer</code></td>
+      <td>层宽不随中缝变，cover 不重算</td>
+      <td class="ok">已修：移入 <code>AppShell</code>，<code>SizeChanged</code> 驱动</td>
+      <td>layer 916 → 796 → 876，cover 同步</td>
+    </tr>
+    <tr>
+      <td><code>.changes</code> 变更条</td>
+      <td>chrome 底色预乘成实色 + 缺玻璃层</td>
+      <td class="ok">已修：<code>ChangesGlass</code> + 半透明画刷</td>
+      <td>像素行 / 带均值</td>
+    </tr>
+    <tr>
+      <td>会话流 20px 淡出</td>
+      <td>渐变收在页底色 94%，在亮壁纸上压出深带</td>
+      <td class="ok">已修：<code>WallpaperFade</code> 用壁纸像素淡出</td>
+      <td>淡出带均值 #415664 → #5B6A78</td>
+    </tr>
+    <tr>
+      <td>文件面板中缝 <code>FilesTreeSplitter</code></td>
+      <td>XAML 直连的 <code>PointerReleased</code> 收不到 GridSplitter 已 handled 的松手 → 树列宽可能写不回 <code>LayoutStore</code></td>
+      <td class="ok">已修：加名 + <code>handledEventsToo</code> 注册 + <code>CommitFilesTreeWidth()</code></td>
+      <td><code>[r9] filesTree dragged=340 committed=340 columnAfter=340</code></td>
+    </tr>
+    <tr>
+      <td>左栏中缝 <code>SidebarSplitter</code></td>
+      <td>丢了指针捕获时 <code>_sidebarDragging</code> 一直为真，之后单纯悬停就会改侧栏宽</td>
+      <td class="ok">已修：补 <code>PointerCaptureLost</code> 收尾（落盘 + 清标志）</td>
+      <td>代码路径；未做捕获丢失的注入取证</td>
+    </tr>
+    <tr>
+      <td>其它 <code>border-top:1px</code> 分隔线（右栏页签条、worker 卡）</td>
+      <td>固定 <code>CoaxLine</code> 不随壁纸半透明化，亮壁纸下可能偏硬</td>
+      <td class="warn">记录，未改</td>
+      <td>未逐条截图</td>
+    </tr>
+    <tr>
+      <td>取证脚本里直写列宽（21 / 41 段）</td>
+      <td>绕过 <code>GridSplitter</code> 只写一列，会把栅格留在不平衡态</td>
+      <td class="warn">记录，属测试脚本行为</td>
+      <td><code>[dragged-640-set] app=[281,641,5,1] sum=928 balanced=False</code>（随后 <code>ApplyLayoutColumns</code> 恢复）</td>
+    </tr>
+    <tr>
+      <td><code>AdoptDetailsWidthFromLayout()</code> 每帧跑</td>
+      <td>每帧一次时间比较 + 一次 clamp；<code>_lastDetailsCommit</code> 只在 Adopt 里更新</td>
+      <td class="warn">记录，未改（无功能影响）</td>
+      <td>代码</td>
+    </tr>
+    <tr>
+      <td>模态遮罩下的 <code>AppContent.BlurEffect</code></td>
+      <td>壁纸层移入 <code>AppContent</code> 后，模态打开时壁纸也会被模糊一次</td>
+      <td class="warn">副作用，已在代码注释写明</td>
+      <td>25-agent-config / 39-shortcuts 截图整体均值与 r8 同级，未见异常压暗</td>
+    </tr>
+  </table>
+</section>
+
+<section id="r11">
+  <h2>r10 / r11 · 三条实测修正</h2>
+  <p class="lead">
+    这三条是同一批用户反馈：右栏中缝松手弹回、点历史会话像卡死、输入卡没有悬浮感。
+    前两条在本页的数据里分别落到「列几何写回」与「回放期没有可见变化」，第三条是一个 8 位十六进制的位序坑。
+    判定口径只有两种：同进程探针读数与截图像素；程序化拖动走 Avalonia 的真实指针事件序列（下面写明为什么没用 OS 级注入）。
+  </p>
+
+  <h3>① 中缝：拖动改的是列 1 与列 3，松手写回读的必须也是它们</h3>
+  <p>
+    根因在 r9 已定位：<code>ChatSplitter</code> 拖的是 <code>AppShell</code> 的两列，
+    而松手时的写回函数读的是 <code>RootShell</code> 的列（那份列定义从没被拖动改过），
+    于是「拖出来的宽度」被旧值覆盖。r9 把列几何收敛到 <code>AppShell</code> 单宿主。
+    本轮补的是<b>用 GridSplitter 自己的指针路径</b>做回归：合成按下 / 逐步移动 / 松手事件直接投给控件，
+    走它的列宽计算与我们的 <code>PointerReleased</code> 收尾。
+  </p>
+  <pre>[r9] synthetic-drag begin [340,615,4,641]
+[r9] synthetic dx=-120 from=(956,300) before=cols=[340,615,4,641] win=1600 eff=641 applied=641
+                             after=cols=[340,495,4,761] win=1600 eff=761 applied=761
+[r9] synthetic-drag narrow pref=761 eff=761 saved=761 app=[340,495,4,761]
+[r9] synthetic dx=60  from=(836,300) before=cols=[340,495,4,761] win=1600 eff=761 applied=761
+                             after=cols=[340,555,4,701] win=1600 eff=701 applied=701
+[r9] synthetic-drag widen pref=701 eff=701 saved=701 app=[340,555,4,701]</pre>
+  <table>
+    <thead><tr><th>动作</th><th>列几何（sidebar / center / 中缝 / details）</th><th>pref</th><th>eff</th><th>写回 LayoutStore</th></tr></thead>
+    <tbody>
+      <tr><td>拖动前</td><td><code>[340, 615, 4, 641]</code></td><td>641</td><td>641</td><td>—</td></tr>
+      <tr><td>向左 120 px（右栏变宽）</td><td><code>[340, 495, 4, 761]</code></td><td>761</td><td>761</td><td>761</td></tr>
+      <tr><td>再向右 60 px（右栏收窄）</td><td><code>[340, 555, 4, 701]</code></td><td>701</td><td>701</td><td>701</td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    同步写回的还有 <code>LayoutStore</code>：探针在松手后读到 <code>WorkspaceFor(cwd).DetailsWidth</code> 等于 761 / 701，
+    切页签（<code>after-tab</code> / <code>after-tab-back</code>）不再把列宽拨回旧值。
+  </p>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-r11/seam/48c-synthetic-narrow.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/seam/48c-synthetic-narrow.png" alt="合成拖动后右栏变宽"></a>
+      <figcaption><b>拖动后（details 641 → 761）</b>整窗渲染：右栏吃掉中栏的宽度，中缝保持 4 px，壁纸层与 cover 同步重算。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r11/seam/48d-synthetic-widen.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/seam/48d-synthetic-widen.png" alt="反向拖动后右栏收窄"></a>
+      <figcaption><b>反向拖动（761 → 701）</b>同一路径可逆；<code>pref / eff / applied</code> 三值一致，没有「松手再拨回」。</figcaption>
+    </figure>
+  </div>
+
+  <h3>② LoadSession：UI 没有挂死，屏幕上没有变化</h3>
+  <p>
+    <code>session/load</code> 的回放由 agent 端逐条推回 <code>session/update</code>，客户端只负责收。
+    一次 117.7 MB / 约 1.03 万行的会话实测（同一份 <code>updates.jsonl</code>，两轮）：
+    UI 线程心跳（<code>SendMessageTimeout(WM_NULL)</code>，500 ms 一次）平时 0.1–1.5 ms，
+    回放期最慢 438 ms，最慢的一次 1.86 s 出现在窗口创建而非回放；
+    agent 端回放 14.6 s（热缓存）到 46.7 s（冷缓存）。所以「卡死」不是 UI 线程被占满，
+    而是回放期间会话流没有可辨别变化。
+  </p>
+  <table>
+    <thead><tr><th>阶段</th><th>相对进程启动</th><th>耗时</th><th>判据</th></tr></thead>
+    <tbody>
+      <tr><td><code>session.load.begin</code></td><td>≈ 6.0 s</td><td>—</td><td>COAX_START_TRACE（同日两轮同值）</td></tr>
+      <tr><td><code>session.load.returned</code></td><td>20.6 s / 46.7 s</td><td>14.6 s（热缓存）/ 40.7 s（冷缓存），agent 端回放</td><td>同上</td></tr>
+      <tr><td><code>replay.drain.begin</code> → <code>end</code></td><td>20.67 → 21.13 s</td><td>0.46 s（排空 5,448 条待应用更新）</td><td><code>pending=5448 rows=10263</code></td></tr>
+      <tr><td><code>replay.finished</code></td><td>21.14 s</td><td>&lt; 10 ms</td><td>重建 2,000 行渲染窗口</td></tr>
+    </tbody>
+  </table>
+  <p>
+    修正：会话流底部加一条回放浮条，显示「已接收 N 条 · Ns」，每秒刷新（即使 agent 一时没有推送也在走秒数），
+    回放结束后自动消失；切到别的会话时不跟着串台。
+  </p>
+  <pre>14 s 时浮条（截图像素 OCR，原图 evidence/2026-11-16-r11/replay/banner-14s.png）：
+正在载入历史会话… 已接收 3,000 条 · 14s
+回放结束后同一位置（banner-after.png）：只剩会话内容与输入卡，浮条已移除</pre>
+  <p>
+    发布包复测（<code>artifacts\win-x64</code>，22:34 重新发布后跑 <code>--load-session</code> + <code>--shot-wait 11</code>）：
+    <code>session.load.begin</code> 4.69 s → <code>session.load.returned</code> 17.94 s →
+    <code>replay.drain.begin pending=8287</code> 18.27 s → <code>replay.drain.end rows=10263</code> 19.13 s →
+    <code>replay.finished</code> 19.14 s。同一张整窗截图的可视树里有
+    <code>Border#ReplayBanner.replayBanner [0,650 435x32]</code>（父链 <code>Grid[280,0]</code> → <code>Grid[0,76]</code>，
+    绝对位置 y=726..758），该区域裁切 OCR 读到 <code>正在载入历史会话...已接收 750 条· 11s</code>
+    （<code>evidence/2026-11-16-r11/replay/banner-pub-11s.png</code>）。
+  </p>
+  <p>
+    另一份 76.3 MB 会话（<code>01a1d45f</code>）在同一台机器上留下了两版启动轨迹（<code>evidence/2026-11-16-r11/replay/start-trace-76mb.txt</code>）：
+    21:10 的旧构建 <code>vm.ctor</code> 19.17 → 43.70 s、首帧 47.16 s；22:34 发布包 <code>vm.ctor</code> 16.59 → 20.83 s、首帧 21.75 s，
+    两次的结构一致——<code>session.load.begin</code>（23.69 s）都排在 <code>window.opened</code>（21.78 s）之后，即窗口已经在屏幕上，回放才开始。
+    两次差值主要来自文件缓存（旧构建那次是冷缓存），能下的结论只有一条：载入不在窗口出现之前发生。
+  </p>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-16-r11/replay/00-main-midreplay.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/replay/00-main-midreplay.png" alt="回放进行中的整窗"></a>
+      <figcaption><b>回放进行中（第 14 秒）</b>历史消息已经在流里滚动，底部浮条给出条数与秒数：这是一段「在动」的过程。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r11/replay/banner-14s.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/replay/banner-14s.png" alt="回放浮条"></a>
+      <figcaption><b>浮条原文</b><code>正在载入历史会话… 已接收 3,000 条 · 14s</code>；不确定进度条用主题 accent 色。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-16-r11/replay/banner-after.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/replay/banner-after.png" alt="回放结束后"></a>
+      <figcaption><b>回放结束</b>同一位置无浮条；页头状态回到「就绪」，会话流为回放结果。</figcaption>
+    </figure>
+  </div>
+
+  <h3>③ 输入卡悬浮感：8 位十六进制是 <code>#AARRGGBB</code>，不是 CSS 的 <code>#RRGGBBAA</code></h3>
+  <p>
+    旧投影直接从 nx 的 CSS 值搬过来，Avalonia 把最后两位当 alpha 读，于是每一层的 alpha 都落在 <code>00</code>，
+    投影整层不可见——看起来就像「卡片直接贴在壁纸上」。现在的组合是一道 1 px 硬描边 + 四层递减模糊，
+    外加顶部 1 px 内高光；边缘线的 alpha 从 0.16 提到 0.22（<code>#38</code>）。
+  </p>
+  <pre>Border.composerShell [16,794 404x88] bg=#73283A46 line=#38EDEFF1 lw=1 r=22,22,22,22 pad=0
+  sh=0,1,0,0 #14FFFFFF; 0,0,0,1 #59000000; 0,1,2,0 #5C000000;
+     0,2,10,0 #47000000; 0,6,16,0 #33000000; 0,12,28,0 #26000000</pre>
+  <table>
+    <thead><tr><th>下缘像素（x=500，整窗截图）</th><th>亮度 0.2126R+0.7152G+0.0722B</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td>y=880</td><td>60.0</td><td>卡片内底（半透明深蓝灰）</td></tr>
+      <tr><td>y=881</td><td>82.9</td><td>边缘 1 px 线 + 内高光</td></tr>
+      <tr><td>y=882</td><td>24.9</td><td>硬描边 <code>0 0 0 1 #59000000</code> 的核心暗度</td></tr>
+      <tr><td>y=883 → 894</td><td>36.6 → 59.5</td><td>4–28 px 模糊的缓坡（卡下阴影）</td></tr>
+      <tr><td>y=898</td><td>72.3</td><td>回到壁纸亮度，阴影结束</td></tr>
+    </tbody>
+  </table>
+  <figure>
+    <a href="evidence/2026-11-16-r11/composer-edge-pub.png" target="_blank" rel="noopener"><img src="evidence/2026-11-16-r11/composer-edge-pub.png" alt="输入卡下缘与阴影"></a>
+    <figcaption><b>发布包里的输入卡下缘（区域裁切）</b>一道亮边、一条更深的近场阴影、再往下渐隐；上方是透明的输入区，阴影不会被内部元素打断。</figcaption>
+  </figure>
+  <p class="note">
+    同一个坑还修了焦点态：<code>CoaxComposerFocusShadow</code> 换成含 <code>0 0 0 1 #59000000</code> 的六层组合，
+    避免「聚焦时反而变平」。焦点态截图仍待真实前台窗口补拍（见「限制」）。
+  </p>
+</section>
+
+<section id="r12">
+  <h2>r12 · 三条真机反馈</h2>
+  <p class="lead">
+    这一轮的三条反馈来自真机使用：点会话会新开一个、左栏工作区会在点击后跳到最上面、窗口缩放时两张输入卡跟不上、
+    消息气泡尾部的箭头没有对齐。三条都改在源码里，并用发布包（<code>artifacts\win-x64</code>，13:06 重新发布）复跑探针。
+  </p>
+
+  <h3>① 点会话只切视图：AGENT 下拉重绑不再重启会话</h3>
+  <p>
+    切工作区时，页头 AGENT 的 <code>ComboBox</code> 会把当前项重新选中一次，值没有变化；
+    <code>OnSelectedAgentChanged</code> 之前只要触发就 <code>RestartAsync</code>，
+    于是每点一次工作区 / 会话就多出一条新会话，被点的会话反而被替换掉。修法是记住「在跑的会话用的是哪个 preset」，
+    重选同一项时只同步显示文本。
+  </p>
+  <pre>修复前（12:36 构建，单击 zz-ws 工作区行）：
+12:36:37.804  workspace.open ...\ws-z
+12:36:37.910  session.restart
+12:36:37.913  session.create load=- auto=-
+12:36:38.367  agent.started
+
+修复后（13:06 发布包，13:17 复跑：点 session-1 后再切 COAX 行）：
+13:17:43.346  agent.open session-1 ws=...\ws-a
+13:17:43.346  session.activate session-1 title=session-1
+13:17:46.039  workspace.open ...\COAX
+（无 session.create / session.restart；COAX 保持空工作区）</pre>
+  <p>
+    左栏排序只按显示名的字母序，注册表里的 <code>lastUsedAt</code> 只用于文件菜单的「最近工作区」。
+    探针把注册表按「最近使用」倒序写入（ws-a 4000、zz-ws 3000、ChatACP 2000、COAX 1000），
+    启动后左栏实测仍是字母序；建会话、点会话、切工作区、跨工作区点会话，行序都没有变动。
+  </p>
+  <table>
+    <thead><tr><th>步骤</th><th>左栏行序（工作区 / 会话）</th><th>trace 里的会话动作</th></tr></thead>
+    <tbody>
+      <tr><td>启动</td><td>ChatACP / COAX / ws-a / zz-ws</td><td>—</td></tr>
+      <tr><td>「新 agent」×3</td><td>… / ws-a（3 个 agent）/ session-1 / session-2 / session-3 / zz-ws</td><td><code>session.create</code> ×3，依次激活 session-1/2/3</td></tr>
+      <tr><td>点 session-1</td><td>行序不变</td><td><code>agent.open session-1</code> + <code>session.activate session-1</code></td></tr>
+      <tr><td>切到 COAX</td><td>行序不变，COAX 标「当前工作区」</td><td>仅 <code>workspace.open</code>，不新建会话</td></tr>
+      <tr><td>从 COAX 点 ws-a 的 session-2</td><td>行序不变</td><td><code>agent.open session-2</code> + <code>session.activate session-2</code></td></tr>
+      <tr><td>再切回 COAX</td><td>行序不变</td><td>仅 <code>workspace.open</code></td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    会话行序按本地 id 的字面序（<code>session-2</code> 在 <code>session-10</code> 前），点哪一条都不重排：
+    <code>LastUsedAt</code> 只参与进程上限的回收顺序。
+  </p>
+
+  <h3>② 两张输入卡按容器实测宽写宽：列宽变化后同一轮就位</h3>
+  <p>
+    主输入卡宽度在 <code>ApplyLayoutColumns</code> 里按「窗口宽 − 侧栏 − 右栏 − 中缝」写；
+    worker 卡在布局收敛后按 <code>WorkerView</code> 的实测宽写。两张卡都取容器实测宽，
+    窗口缩放、拖中缝、右栏开合走同一条更新路径。
+  </p>
+  <pre>发布包 --shot 探针（48-composer-resize.probe.txt）：
+[chat-closed-1180]  header=836   chatExpected=804  chatShell=804  chatErr=0
+[chat-closed-1100]  header=756   chatExpected=724  chatShell=724  chatErr=0
+[chat-closed-1024]  header=680   chatExpected=648  chatShell=648  chatErr=0
+[chat-closed-1440]  header=1096  chatExpected=877  chatShell=877  chatErr=0
+[worker-520-same-turn]  workerView=260  workerExpected=228  workerShell=228  workerErr=0
+[worker-720-same-turn]  workerView=436  workerExpected=404  workerShell=404  workerErr=0
+[worker-520-after-layout] / [worker-520-settled] 与 same-turn 三档同值</pre>
+  <p>
+    「same-turn」是改完列宽后、同一条 UI 队列里的第一次采样；同队列 / 布局后 / 40 ms 后三档读数一致，
+    说明卡片在产生新列宽的那一轮就已经跟上。窗口侧再用 UIA 量主输入行（发布包）：
+  </p>
+  <table>
+    <thead><tr><th>窗口宽</th><th>输入行 x</th><th>输入行宽</th><th>右留白</th></tr></thead>
+    <tbody>
+      <tr><td>1440</td><td>431</td><td>855</td><td>154</td></tr>
+      <tr><td>1200</td><td>311</td><td>855</td><td>34</td></tr>
+      <tr><td>1100</td><td>307</td><td>762</td><td>31</td></tr>
+      <tr><td>1024</td><td>307</td><td>686</td><td>31</td></tr>
+      <tr><td>1440（缩回）</td><td>431</td><td>855</td><td>154</td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    1200 与 1440 都是 855：中栏宽到 909 以上时卡片封顶 877（901 → 877 的卡宽对应输入行 855）。
+    1100 / 1024 两档随中栏收窄，卡片居中、两侧留白对称。
+  </p>
+
+  <h3>③ 气泡尾部箭头：标签列吃余量，箭头列贴右缘</h3>
+  <p>
+    nx 的 <code>.tool-row .tool-summary</code> 是 flex：标签 <code>flex:1</code>、箭头 <code>flex:0 0 auto</code>，
+    箭头落在内容列右缘。实现上两处都要改：行内栅格从 <code>Auto,Auto,*</code> 改成 <code>*,Auto</code>，
+    按钮的 <code>HorizontalContentAlignment</code> 从 <code>Left</code> 改成 <code>Stretch</code>；
+    栅格只拿到内容宽时，<code>*</code> 没有余量可吃，箭头会跟着标签文字走。批内摘要行的右内边距补到 6，
+    与普通工具行同缘。思考行的按钮补同一条规则，它原先跟着预览文字走。
+  </p>
+  <pre>发布包 21-splitter.tree.txt（588 宽的行）：
+Button.toolSummary         [0,0 588x20] → CoaxIcon.chev [571,2 11x11]
+Button.toolSummary.batch   [0,0 588x18] → CoaxIcon.chev [571,2 11x11]
+Button.thoughtToggle       [0,0 588x20] → CoaxIcon.chev [571,2 11x11]   （改前 551）
+
+发布包 00-main.tree.txt（324 宽的行，右栏打开）：全部可见箭头 x=307；
+折叠态的箭头 [0,0 0x0] hidden（不占位、不影响对齐）。</pre>
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-17-r12/shot-pub-tools2/00h-tool-batch-open.png" target="_blank" rel="noopener"><img src="evidence/2026-11-17-r12/shot-pub-tools2/00h-tool-batch-open.png" alt="工具批展开后的箭头"></a>
+      <figcaption><b>工具批展开（发布包 00h）</b>批内三条摘要行的箭头与普通工具行落在同一 x=307，最长的一条也没有顶到箭头。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-17-r12/shot-pub/47-right-workbench.png" target="_blank" rel="noopener"><img src="evidence/2026-11-17-r12/shot-pub/47-right-workbench.png" alt="两张输入卡同屏"></a>
+      <figcaption><b>两张输入卡同屏（发布包 47）</b>右栏 720：主卡 368、worker 卡 404，各自跟着自己的容器宽。</figcaption>
+    </figure>
+  </div>
+  <p class="note">
+    本轮新增的是诊断口：<code>COAX_START_TRACE</code> 多出 <code>workspace.open / agent.open / agent.launch /
+    session.create / session.activate / session.restart / session.autostart.*</code> 几类行；
+    <code>--shot</code> 流程多写一份 <code>48-composer-resize.probe.txt</code>（窗口宽 / 容器宽 / 两张卡宽 / 误差）。
+    两者只在设置环境变量或跑取证时启用，运行时行为不变。
+  </p>
+</section>
+
+<section id="r13">
+  <h2>r13 · 六条反馈的源码定位（对标 ChatACP）</h2>
+  <p class="lead">
+    这一轮按用户反馈先做排查：设置页顶部只看到动作按钮、气泡与思考的字号不跟手、文件与终端的多编码、
+    聊天吸底、输出纯色、消息全部合到首条气泡。每条给出代码位置、可复现实测与 ChatACP 的对应规则；
+    随后按同一份定位落地修正，验证读数见本节末尾的「修正与证据」。
+  </p>
+
+  <h3>① 设置页顶部只有动作按钮，没有当前值</h3>
+  <p>
+    五个按钮的 <code>Content</code> 是固定文案，点击直接翻转状态；当前值只在下方的事实表里，
+    而事实表在 <code>ScrollViewer</code> 内，640×560 的卡片首屏看到的是字体区，读不到状态。
+    只有「primary 创建锁」把状态放进了 <code>ToolTip</code>。
+  </p>
+  <pre>MainWindow.axaml:3351-3357
+Button "切换批准档位"          ToggleApprovalModeCommand
+Button "切换写守卫"            ToggleWriteGuardCommand
+Button "切换 auto-continue"    ToggleAutoContinueCommand
+Button "Agent 配置…"           ToggleAgentConfigCommand
+Button "切换 primary 创建锁"   TogglePrimaryCreateLockCommand（状态仅 ToolTip）
+
+状态属性：ApprovalAskMode / WriteGuardEnabled / AutoContinueEnabled / PrimaryCreateLock
+事实表：LoadAutoContinue → SettingsFacts（MainWindow.axaml:3424 起，位于 ScrollViewer）</pre>
+  <p class="note">
+    同类缺口：背景图权重滑杆没有数值读数（<code>MainWindow.axaml:3382-3386</code>）；
+    切换批准档位 / 写守卫会立即 <code>RestartAsync(null)</code>，点击即重启会话，界面上没有提示。
+  </p>
+
+  <h3>② 字号：正文跟手，思考 / 代码 / 标题固定</h3>
+  <pre>chatFontSize=13 → 20 实测（evidence/2026-11-17-r13/font20-pub/00m-worker-transcript.style.txt）
+TextBlock.mdText           fs=20      跟手
+TextBlock.thoughtPreview   fs=10.5    固定（Cascadia Mono）
+TextBlock.thoughtText      fs=11.5    固定
+TextBlock.mdCodeText       fs=11.5    固定
+mdH1 / mdH2 / mdH3         17 / 15 / 13.5    固定
+CoaxFsChatLine             20.8        固定：两行正文高度 42，与 13 px 时同值</pre>
+  <table>
+    <thead><tr><th>元素</th><th>字号来源</th><th>「会话正文」调到 20 时</th></tr></thead>
+    <tbody>
+      <tr><td>气泡正文 <code>mdText</code></td><td><code>CoaxFsChat</code></td><td>20，跟上</td></tr>
+      <tr><td>标题 <code>mdH1/2/3</code></td><td>样式常量 17 / 15 / 13.5</td><td>不变，正文反超标题</td></tr>
+      <tr><td>代码块 <code>mdCodeText</code></td><td>样式常量 11.5</td><td>不变</td></tr>
+      <tr><td>行内代码 <code>mdInlineCode</code></td><td>样式常量 12</td><td>不变</td></tr>
+      <tr><td>思考预览 / 正文</td><td>10.5 / 11.5</td><td>不变</td></tr>
+      <tr><td>行高 <code>CoaxFsChatLine</code></td><td><code>App.axaml</code> 常量 20.8</td><td>不变，20 px 字挤在 20.8 行高里</td></tr>
+    </tbody>
+  </table>
+  <p>
+    ChatACP 对照：思考正文是固定 <code>11px / line-height 1.5</code>（<code>messages.css</code> 230-232），
+    与 Coax 的小字策略一致；ChatACP 的代码块用 <code>.87em</code>、标题用 <code>em</code>，会随正文缩放。
+    Coax 缺的是后一条：标题、代码与行高没有做相对字号。
+  </p>
+
+  <h3>③ 多编码：三条读取通道都是 UTF-8 单轨</h3>
+  <pre>GB18030 样本（40 字节："中文编码测试：第一行 / 第二行：工具输出"）
+File.ReadAllText              → 24 个 U+FFFD
+DiskText(UTF8 no BOM)         → 24 个 U+FFFD
+TerminalHost(UTF8 GetDecoder) → 24 个 U+FFFD
+GB18030 解码                  → 两行中文正常
+
+FileViewerViewModel.cs:522,541   File.ReadAllText
+FsSnapshotStore.cs:166           Utf8NoBom.GetString(ReadAllBytes)
+TerminalHost.cs:265              Encoding.UTF8.GetDecoder()
+WritePipeline.cs:137,140         Utf8NoBom.GetBytes + WriteAllBytes</pre>
+  <p>
+    读端没有 BOM 以外的探测；写端固定 UTF-8 无 BOM，只对 UTF-8 BOM 做保留
+    （<code>FsSnapshotStore.cs:94-104</code>）。因此 GBK / UTF-16 文件被 agent 读入后是替换字符，
+    再写回时整份文件变成 UTF-8，原编码丢失。文件查看器也没有二进制判定，非文本文件按文本解码。
+  </p>
+  <p class="note">
+    ChatACP 对照：写管线是同一份 Core；webview 侧由 VS Code 的 <code>TextDocument</code> 统一解码，
+    用户可以在编辑器里换编码重开。Coax 直接读字节，少了这一层。
+  </p>
+
+  <h3>④ 聊天吸底：每个流式块都无条件 ScrollToEnd</h3>
+  <pre>MainWindowViewModel.cs
+3901  AppendUser      → ScrollRequested
+3918  AppendAssistant → ScrollRequested
+3935  AppendThought   → ScrollRequested
+3986  UpsertTool      → ScrollRequested
+
+MainWindow.axaml.cs:4291  OnScrollRequested → _scroll.ScrollToEnd()
+MainWindow.axaml.cs:4269  剩余 &lt; 12px 才算到底；位移 &gt; 0.5 才置 AtBottom=false</pre>
+  <p>
+    四个入口都只判断「目标是当前会话」与「不在回放」，没有判断 <code>AtBottom</code>。
+    用户上翻后，下一个 chunk 就把他拉回底部；<code>AtBottom</code> 只影响未读按钮的显示。
+  </p>
+  <p>
+    ChatACP 对照：底部判定用 48px（<code>scrollHeight - scrollTop - clientHeight &lt; 48</code>），
+    有 <code>hydrating / following / browsing</code> 三态；wheel 上滚、pointerdown 后上移、PageUp / ArrowUp
+    都会进入 <code>browsing</code>，停止跟随并显示「N 条新消息」；跳底按钮平滑滚到最后一项。
+    列表关闭了 <code>followOutput</code>，用 0.25/帧的追帧循环吸底，避免抖动。
+  </p>
+
+  <h3>⑤ 输出纯色：代码块没有高亮，工具输出是单色 mono</h3>
+  <p>
+    助手气泡的正文、代码块、行内代码都是同一个前景色；围栏代码只生成一个
+    <code>TextBlock</code>（无 token 切分），行内代码只换等宽字体、没有底色；工具行的「输入 / 输出」
+    直接用 <code>TextBlock.mono</code> 平铺文本，不经过 markdown 渲染。
+  </p>
+  <pre>font20 样式导出
+TextBlock.mdText      fg=#FFCCCCCC fs=20
+TextBlock.mdCodeText  fg=#FFCCCCCC fs=11.5
+TextBlock. [tool body] fg=#FFCCCCCC fs=11.5 font=Cascadia Mono
+
+MarkdownBlock.cs:323-368  BuildCode：TextBlock + Mono 字体，无高亮
+CoaxControls.axaml:2117   Run.mdInlineCode：只有 FontFamily/FontSize
+App.axaml:191             工具段：TextBlock Classes="mono" Text="{Binding Body}"</pre>
+  <p>
+    ChatACP 对照：代码块在回合空闲后跑一次 highlight.js，token 色见
+    <code>messages.css:450+</code>（注释 #6a9955、关键字 #569cd6、字符串 #ce9178）；行内代码有
+    <code>foreground 12%</code> 底色、5px 内边距、4px 圆角；diff 段有增删底色；工具段按 markdown 渲染。
+  </p>
+
+  <h3>⑥ 合泡：工具调用后正文仍写回旧气泡</h3>
+  <pre>MainWindowViewModel.cs
+3532  _assistantRow = null          只在 RestartAsync
+3909  _assistantRow = new AssistantRow(chunk)
+3916  _assistantRow.Text += chunk   后续所有正文都写回同一个对象
+3957  CurrentRows.Add(row)          UpsertTool 追加工具行，不清 _assistantRow</pre>
+  <p>
+    结果：首条正文建了气泡，工具行追加在它后面；工具之后的正文继续改首条气泡的
+    <code>Text</code>，界面顺序变成「正文（含后文）→ 工具」，而不是「思考 → 输出 → 工具 → 思考 → 输出」。
+    思考段也不清助手行：<code>AppendThought</code> 只把上一条思考标为结束。
+  </p>
+  <p>
+    ChatACP 对照：<code>tool_call</code> / <code>tool_call_update</code> 分支同时把
+    <code>streamMessageId</code> 与 <code>streamThoughtId</code> 置空；<code>agent_message_chunk</code>
+    清思考 id、<code>agent_thought_chunk</code> 清消息 id；回放路径在 <code>tool_call</code> 处同样
+    <code>R = H = undefined</code>。下一次正文因此新建一条消息。
+  </p>
+
+  <h3>r13 修正与证据（本轮已落地）</h3>
+  <table>
+    <thead><tr><th>#</th><th>改动</th><th>落点</th><th>实测证据（2026-11-17-r13/fix）</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>①</td>
+        <td>五个开关行右侧直接显示当前值，权重滑杆带数值读数</td>
+        <td><code>MainWindow.axaml:3356-3416</code> 的 <code>settingValue</code>，
+          <code>MainWindowViewModel.cs:5797-5824</code></td>
+        <td><code>36-auth.png</code>：自动批准（--always-approve）/ 开启（stale-write 拒绝）/ 关 /
+          primary 可创建 worker / 0.75</td>
+      </tr>
+      <tr>
+        <td>②</td>
+        <td>正文、思考、输入、界面、代码各有 9–28 字号滑杆；思考字号落盘 <code>ui.thoughtFontSize</code>；
+          <code>ApplyFonts()</code> 同时重算派生档位</td>
+        <td><code>MainWindow.axaml:3427-3452</code>；<code>ApplyFonts</code>：行高 1.6、思考行高 1.55、
+          代码 = 等宽字号、行内 0.92em、标题 1.31 / 1.15 / 1.04em</td>
+        <td><code>00-main.style.txt</code>：<code>mdText</code> fs=13；
+          <code>36-auth.png</code>：会话正文 13 px、思考内容 12 px、输入框 13 px</td>
+      </tr>
+      <tr>
+        <td>③</td>
+        <td>读写统一多编码：BOM / 严格 UTF-8 / GB18030，NUL 判二进制；终端流式解码跨块半序列；
+          写回沿用磁盘原编码</td>
+        <td><code>Core/Text/TextCodec.cs</code>、<code>Services/TerminalTextDecoder.cs</code>、
+          <code>FileViewerViewModel.ReadText</code>、<code>WritePipeline</code> 的 <code>EncodeLike</code></td>
+        <td>GB18030 样本解码 0 个 U+FFFD；GB18030 文件写回仍是 GB18030 + CRLF；UTF-16LE/BE 写回补回 BOM；
+          终端 <code>chcp 936</code> 子进程输出的中文行读回正常（<code>13d-terminal-gbk.probe.txt</code>：
+          hasChinese=True、replacement=0）；新增 10 条 <code>TextCodecTests</code> + 1 条写管线测试，全套 378 通过</td>
+      </tr>
+      <tr>
+        <td>④</td>
+        <td>吸底改为 48px 阈值 + 三态跟随；上滚只进 browsing，不再被下一块拉回；0.25/帧追帧；
+          未读浮标显示「N 条新消息」（按新增行计，同一条流式增长不重复计数）</td>
+        <td><code>MainWindow.axaml.cs:4349-4412</code>；<code>MainWindowViewModel.ReportAtBottom / UnreadCount</code></td>
+        <td><code>45b-scroll.probe.txt</code>：atBottom=False unread=1 show=True text='1 条新消息'；
+          <code>45c-scroll.probe.txt</code>：跳底后 True / 0 / False；<code>45b-jump-bottom.png</code> 可见浮标</td>
+      </tr>
+      <tr>
+        <td>⑤</td>
+        <td>围栏代码按语言 token 着色；行内代码取暖色（#CC9962）；<code>path:line</code> 形态的行内代码转成蓝色
+          （#6DB0F1）文件引用，点击开进文件查看器；工具段改用 <code>CodeText</code>
+          （JSON token / ANSI SGR / diff 增删）</td>
+        <td><code>MarkdownBlock.BuildCodeBody</code> / <code>AppendInlines</code>、
+          <code>Controls/CodeText.cs</code>、<code>CoaxPalette</code> 的 <code>CoaxTok*</code> 六色 +
+          <code>CoaxInlineCodeFg</code> / <code>CoaxFileRefFg</code></td>
+        <td><code>45-turn-transcript.tokens.txt</code>：注释 #6a9955、关键字 #569cd6、字符串 #ce9178、
+          数字 #b5cea8。行内代码 / 文件引用单独一份 <code>46-inline-code-refs.tokens.txt</code>：
+          <code>mdInlineCode #CC9962</code>、<code>mdInlineCode.mdFileRef #6DB0F1</code>，
+          <code>46-inline-code-refs.png</code> 里两种精确颜色各 323 / 331 像素；
+          <code>46-inline-code-refs.click.txt</code>：模拟点中 <code>desktop/publish.ps1:37-49</code> 后打开
+          <code>desktop/publish.ps1</code>（match=True）。工具详情单独一份
+          <code>45d-tool-detail.tokens.txt</code>：展开态 JSON 输入读回 <code>tokString #ce9178</code>
+          （"command"、"echo COAX-MOCK-TERMINAL-OK"），<code>45d-tool-detail.png</code> 目视字符串有独立色；
+          折叠态这些 Run 不进可视树，读不到色值</td>
+      </tr>
+      <tr>
+        <td>⑥</td>
+        <td>思考 / 正文 / 工具三类流式事件互相断开；正文只在末尾仍是自己那一行时续写；回放走同一通路</td>
+        <td><code>AppendAssistant</code> / <code>AppendThought</code> / <code>UpsertTool</code> /
+          <code>CloseThought</code></td>
+        <td><code>45-turn.rows.txt</code>：thought → user → thought → plan → <b>agent</b> → tool → tool →
+          tool-batch → tool → <b>agent</b> → permission → tool → tool-batch → elicitation → <b>agent</b>
+          （3 条独立气泡，长度 19 / 19 / 910）</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">
+    本表只记字号链路。证据目录 <code>docs/evidence/2026-11-17-r13/fix/</code>
+    的 <code>README.md</code> 有复现命令。真实模型通道仍未复测，以上读数为 <code>--mock</code> 回合。
+  </p>
+
+  <h3>对标后新增的同类缺口</h3>
+  <table>
+    <thead><tr><th>位置</th><th>缺口</th><th>影响</th><th>证据</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>字号滑杆上限</td>
+        <td>XAML 里「界面与列表」「代码与终端」上限 20，<code>LoadFonts</code> 允许到 28</td>
+        <td>配置文件可超出界面可调范围</td>
+        <td><code>MainWindow.axaml:3406-3416</code>、<code>LoadFonts</code> clamp</td>
+      </tr>
+      <tr>
+        <td>等宽区域字体</td>
+        <td><code>Cascadia Mono,…</code> 硬编码在 20 余处样式与控件</td>
+        <td>「全局字体」不影响代码块、终端、文件查看器</td>
+        <td><code>CoaxControls.axaml</code> / <code>TerminalPanel.axaml</code> / <code>MarkdownBlock.cs:28</code></td>
+      </tr>
+      <tr>
+        <td>代码块字号</td>
+        <td><code>mdCodeText</code> 固定 11.5，没有引用 <code>CoaxFsMono</code></td>
+        <td>「代码与终端」滑杆不改聊天里的代码块</td>
+        <td>样式导出 fs=11.5；<code>CoaxControls.axaml:2094-2099</code></td>
+      </tr>
+      <tr>
+        <td>文件查看器</td>
+        <td>没有二进制判定，也不提示解码失败</td>
+        <td>二进制文件按文本打开，满屏替换字符</td>
+        <td><code>FileViewerViewModel.cs:487-541</code></td>
+      </tr>
+      <tr>
+        <td>写回编码</td>
+        <td>固定 UTF-8 无 BOM</td>
+        <td>GBK / UTF-16 文件经 agent 写回后被改写编码</td>
+        <td><code>WritePipeline.cs:137</code>；BOM 只识别 UTF-8</td>
+      </tr>
+      <tr>
+        <td>未读计数</td>
+        <td>按新增行计数，流式文本在同一行增长不计</td>
+        <td>上翻时回答持续变长，跳底按钮不显示新条数</td>
+        <td><code>MainWindowViewModel.cs:1796</code></td>
+      </tr>
+      <tr>
+        <td>吸底动画</td>
+        <td><code>ScrollToEnd()</code> 瞬移</td>
+        <td>长回答底部跳动，无法像 ChatACP 平滑追帧</td>
+        <td><code>MainWindow.axaml.cs:4291</code></td>
+      </tr>
+      <tr>
+        <td>工具输出渲染</td>
+        <td>纯文本，不走 markdown，也没有 ANSI / diff 色</td>
+        <td>编译错误、diff、JSON 全部同色</td>
+        <td><code>App.axaml:191</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">
+    上表是排查时的缺口快照；其中字号上限、代码块字号、写回编码、吸底动画与工具输出渲染
+    已在本轮修正（见上「修正与证据」）。未读计数按「新增一条消息行」计一次，同一条的流式增长不重复计，
+    与 nx 的「N 条新消息」语义一致。等宽区域的字体族仍按 <code>Cascadia Mono</code> 硬编码，
+    全局字体只影响非等宽区域。字号用例走 <code>CHATACP_HOME</code> 隔离目录，
+    未触碰用户配置。
+  </p>
+</section>
+
+<section id="r15">
+  <h2>r15 · 三处真机反馈：标题区拖动 / 切工作区 / 顶栏横线</h2>
+  <p class="lead">
+    三条都在同一份发布包（<code>artifacts/win-x64</code>，1440×900，<code>--mock</code> 零额度）上实测：
+    真鼠标拖动两处标题区、切工作区前后的主题标记与布局清单读数、以及截图逐行平均亮度定位的横线行号。
+    证据目录 <code>docs/evidence/2026-11-17-r15/</code>（<code>harness-drag.ps1</code> / <code>harness-switch.ps1</code> 与输出）。
+  </p>
+
+  <h3>1 · 右栏页签条与左栏品牌行都能拖动窗口</h3>
+  <p>
+    两处都接上同一条拖拽链（按下记起点，移动超过 4px 调 <code>BeginMoveDrag</code>，双击最大化），
+    并各自补了<code>Background="Transparent"</code>：Avalonia 里没有背景的控件不参与命中，
+    页签之间的空白、品牌行右侧的空白会把按下事件让给下面的背景层，表现就是「拖不动」。
+  </p>
+  <pre>[r15] drag right-strip  press cc=1 at=1150, 20 → drag-start → rect 120,60 → 143,131   dx=67  dy=34
+[r15] drag brand-row    press cc=1 at=150, 30  → drag-start → rect 187,94  → 143,131   dx=-44 dy=37</pre>
+  <p class="note">
+    <code>COAX_TITLEBAR_TRACE</code> 逐行记下 <code>press / drag-start / position</code>，两段拖动都走同一条路径；
+    拖动结束后点「文件」页签仍正常展开文件树（UIA <code>Invoke</code> 命中）。
+  </p>
+
+  <h3>2 · 切工作区不再重载主题，也不再退回默认右栏</h3>
+  <p>
+    主题一侧：每个工作区 VM 构造时都会调 <code>ApplyThemeByName</code>，旧版每次都重跑
+    <code>ThemePackService.List()</code>、<code>VSCodeThemeService.Detect()</code>、两份色板合成与壁纸解码。
+    现在解析结果按「主题名 + 工作台主题 + 三个权重」缓存成进程级 <code>ThemeFrame</code>，壁纸位图按路径缓存；
+    命中时只把缓存的资源搬进新 VM（含 <code>PackNames</code> 重填主题菜单），不碰磁盘。
+  </p>
+  <pre>[r15] 703 ms  theme.resolve.begin  →  734 ms  theme.resolve.end      ← 启动期唯一一次解析（31 ms）
+[r15] 6359 ms vm.wiring.done → 6359 ms theme.cache.hit              ← 切到 ws-b
+[r15] 9843 ms workspace.open ws-a                                  ← 切回，无第二次 resolve
+[r15] theme menu after switch: Alpha 包 | Beta 包 | 导入主题包（.zip）… | 导入主题包目录…</pre>
+  <p>
+    布局一侧：清单里的工作区键先按真实绝对路径归一（8.3 短名展开成长名、去末尾分隔符）并去重，
+    同一个目录的两种写法不会再被读成两个工作区。另外补了两处落盘时机：
+  </p>
+  <ul>
+    <li><b>切过去就写 <code>ActiveWorkspace</code></b>：<code>SaveLayout</code> 只在切走前跑，写的是上一块工作区；
+      原先切过去直接退出，下次启动会回到上一块。</li>
+    <li><b>关窗保存恢复生效</b>：<code>OnClosing</code> 里原先先置 <code>_shutdownStarted = true</code> 再调
+      <code>SaveLayout()</code>，被 <code>SaveLayout</code> 自身的守卫拦下，那次保存是空操作。现在先落盘再置位。</li>
+  </ul>
+  <pre>[r15] restore ws-a  details=560  tab=0  kinds=0,1  open=True
+[r15] restore ws-b  details=430  tab=1  kinds=0    open=True
+[r15] restore ws-a  details=560  tab=0  kinds=0,1  open=True   ← 三次 restore 的 apply 行 sidebar 恒为 300
+[r15] layout.json after close: ActiveWorkspace=ws-a  details=560</pre>
+  <p class="note">
+    侧栏宽度、折叠、窗口 bounds 仍是全局一份（它们描述窗口）；右栏宽度、页签集合、活动页签、右栏开合按工作区各记一份。
+  </p>
+
+  <h3>3 · 两条顶栏横线落在同一行</h3>
+  <p>
+    截图逐行取平均亮度（中栏 x=284..716、右栏 x=720..1436）：两列的分隔线都在 <code>y=39</code>
+    （中栏 70.0、右栏 64.0），中间 4px 中缝处断开，因为那是两块面板各自的边框。
+    中栏页头在会话态长到 76 高（标题行 + Chat/Trajectory 页签），分界线固定画在 40 高标题行的底边，
+    不随页头一起下移；右栏页签条同为 40 高 + 底边 1px。
+  </p>
+  <pre>[r15] chat  y=39 mean=70.0    right y=39 mean=64.0
+[r15] chat  y=33 mean=53.4  runs=523..719   ← 状态 / 额度胶囊的底边，不是分隔线
+[r15] right y=33 mean=37.6                  ← 同一行右栏没有线</pre>
+
+  <h3>4 · 切换工作区的调用链与实测耗时</h3>
+  <p>
+    点击工作区行后，UI 线程同步走完这些步骤，然后才轮到渲染：
+  </p>
+  <ol>
+    <li><code>OpenWorkspaceCommand</code> → <code>WorkspaceOpenRequested</code> → <code>OnWorkspaceOpenRequested</code>
+      → <code>OpenWorkspaceInProcessAsync</code>。</li>
+    <li><code>SaveLayout()</code> 把切走工作区的右栏状态写盘，<code>WorkspaceLauncher.Remember</code> 重写工作区注册表：
+      两笔同步磁盘 I/O。</li>
+    <li><code>WorkspaceHost.Ensure(full)</code>：路径归一 + 字典查询。未驻留时在 UI 线程上
+      <code>new MainWindowViewModel(full)</code>，构造 <code>WorkspaceRuntime</code>（文件树 / 终端池 / workers / MCP / VPN …）、
+      面板 VM、主题，并触发宿主 <code>Changed</code> → 当前 VM 重建左栏工作区树。</li>
+    <li><code>DataContext = next</code> → <code>Hook()</code>：摘掉旧 VM 的事件与视图缓存、<code>SetActive</code>、
+      <code>SyncWorkspaceSelection</code>（重读注册表）、<code>RestoreLayoutFor</code>（右栏宽度 / 页签 / 开合并写 <code>ActiveWorkspace</code>）、
+      换壁纸引用、重挂十余个事件、<code>MaterializePaneHosts</code>、<code>ApplyWorkersResources</code>、浮层与树/页签处理器；
+      随后绑定系统按新 DataContext 重算整棵可视树并跑一次布局。</li>
+    <li><code>next.StartDeferredStartup()</code> 把服务监听、cron、worker / workflow 刷新压到后续拍。</li>
+  </ol>
+  <p>
+    每个 VM 构造末尾都调 <code>ApplyThemeByName</code>，因为主题派生的状态挂在 VM 上（<code>ThemePacks</code>、
+    <code>ImageWeight</code>、<code>ChromeBlur</code>、<code>WallpaperOpacity</code>、<code>WorkersResources</code>、
+    终端默认前景）。旧实现每次构造都重读主题包目录、探测宿主主题并解码壁纸；现在命中进程级 <code>ThemeFrame</code>，
+    这段在实测里约 1–2 ms。
+  </p>
+  <table>
+    <thead><tr><th>阶段（QPC 实测）</th><th class="num">冷切换（新建 VM）</th><th class="num">热切换（已驻留）</th></tr></thead>
+    <tbody>
+      <tr><td>begin → <code>Ensure</code> 返回</td><td class="num">48.2 ms</td><td class="num">6.8–8.5 ms</td></tr>
+      <tr><td>其中 VM 构造</td><td class="num">17.7 ms</td><td class="num">—</td></tr>
+      <tr><td><code>DataContext</code> 赋值 + <code>Hook</code></td><td class="num">54.1 ms（Hook 本体 25.8）</td><td class="num">35.3–37.3 ms（Hook 18.5–19.9）</td></tr>
+      <tr><td>Hook 内：左栏树 / 布局 / 工作台资源</td><td class="num">5.8 / 5.0 / 7.6 ms</td><td class="num">5.7–8.6 / 3.5–4.1 / 4.0–4.6 ms</td></tr>
+      <tr><td>deferred 启动 + 打开文件 / 会话</td><td class="num">11.7 ms</td><td class="num">0.6 ms</td></tr>
+      <tr><td>同步总耗时（begin → end）</td><td class="num">114.0 ms</td><td class="num">42.7–44.9 ms</td></tr>
+      <tr><td>点击 → 本帧之后的第一个空闲拍</td><td class="num">157 ms</td><td class="num">62–125 ms</td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    UIA 轮询到的文本变化是 257–420 ms，这个数字里主要是 UIA 的往返与全树遍历，不能当作应用延迟；
+    上表用 <code>Stopwatch</code>（QPC）在 UI 线程内量，<code>COAX_START_TRACE</code> 原有的
+    <code>TickCount64</code> 时基只有 15.6 ms 一档。
+  </p>
+  <p>
+    结论：当前架构做不到毫秒级。热切换仍有 40 ms 量级的同步工作（注册表磁盘读、Hook 重挂、工作台资源重挂、
+    布局落盘）加一次整树重绑与布局；冷切换还要在 UI 线程构造整个工作区服务容器。要到「一帧内」
+    （≤16–30 ms），需要把 VM 构造提前到空闲拍或线程池、注册表与布局清单改成内存缓存 + 异步落盘、
+    Hook 的事件与资源改成按帧键幂等挂载，并让工作区视图按 <code>IsVisible</code> 保留，避免每次切都重绑整棵树。
+  </p>
+
+  <div class="grid">
+    <figure>
+      <a href="evidence/2026-11-17-r15/1-session.png" target="_blank" rel="noopener"><img src="evidence/2026-11-17-r15/1-session.png" alt="会话态两条顶栏横线"></a>
+      <figcaption><b>会话态（1440×900）</b>中栏 76 高页头的分界线与右栏 40 高页签条的底边同在 y=39；顶栏里的胶囊底边另有一条亮线。</figcaption>
+    </figure>
+    <figure>
+      <a href="evidence/2026-11-17-r15/2-after-drag.png" target="_blank" rel="noopener"><img src="evidence/2026-11-17-r15/2-after-drag.png" alt="真鼠标拖动后的窗口"></a>
+      <figcaption><b>两次真鼠标拖动之后</b>先拖右栏页签条（+67,+34），再拖左栏品牌行（−44,+37）：窗口矩形从 120,60 走到 143,131，两处热区都有效。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="r16">
+  <h2>r16 · 切换路径去同步 I/O，loopback 服务改为按 agent 启动</h2>
+  <p class="note">
+    依据第九节 S1 / S2（<code>docs/design/parity-gap-backlog.md</code>）。
+    证据目录 <code>docs/evidence/2026-11-17-r16/</code>（<code>harness-empty-workspace.ps1</code> /
+    <code>harness-switch-bench.ps1</code> 与输出）。
+  </p>
+
+  <h3>1 · 热切换里被搬走的三块同步工作</h3>
+  <table>
+    <thead><tr><th>位置</th><th>原来</th><th>现在</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><code>SaveLayout</code> / <code>RestoreLayoutFor</code></td>
+        <td>切换时同步 <code>LayoutStore.Save</code>：<code>Directory.CreateDirectory</code> + 写 tmp + <code>File.Move</code></td>
+        <td><code>SaveLayout(persist:false)</code> 只改内存快照，<code>ScheduleLayoutSave()</code> 在本帧渲染之后合并落盘</td>
+      </tr>
+      <tr>
+        <td><code>WorkspaceLauncher</code></td>
+        <td><code>Remember</code> 读一次注册表 + 写一次（tmp + rename），紧接着 <code>SyncWorkspaceSelection</code> 再读一次</td>
+        <td>注册表在内存里保一份；写盘走线程池单写者，同帧请求合并。<code>SyncWorkspaceSelection</code> 只刷标记与 agent 列表</td>
+      </tr>
+      <tr>
+        <td><code>ApplyWorkersResources</code></td>
+        <td>每次切换把 <code>workersUiTheme</code> 资源字典整份克隆到 <code>DetailsFrame.Resources</code></td>
+        <td>同一源字典实例已挂过就跳过（<code>_appliedWorkersSource</code>）；换主题拿到新实例才重挂</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>2 · 实测（QPC，1440×900，12 次切换，归档单轮）</h3>
+  <pre>[r16] workspace.switch.save     0.0–0.1 ms      ← 原来同步写盘，含在总时里
+[r16] workspace.switch.remember 0.5–1.8 ms      ← 原来 8.4–10.8
+[r16] hook.tree                 0.1–0.2 ms      ← 原来 5.7–8.6（不再回读注册表）
+[r16] hook.layout               0.7–0.8 ms      ← 原来 3.5–4.1（不再同步落盘）
+[r16] hook.chrome               1.8–2.0 ms      ← 原来 4.0–4.6（不再克隆资源字典）
+[r16] Hook 合计                 4.0–4.5 ms      ← 原来 18.5–19.9
+[r16] workspace.switch.end 热   中位 15.2 ms，最大 48.4 ms        ← 原来 42.7–44.9（12 次切换的归档值）
+[r16] workspace.switch.end 冷   44.3 ms                        ← 原来 114.0（首切含 JIT，波动大）</pre>
+  <p>
+    剩余的 11–14 ms 全在 <code>DataContext = next</code>：换绑把整棵可视树的 688 处绑定重新求值并触发一次布局。
+    这段要去掉，需要窗口 <code>DataContext</code> 固定成 Shell、只换中栏与右栏的数据源（第九节 X3–X5，S3 / S4）。
+  </p>
+
+  <h3>3 · 空工作区不再绑两个 loopback 端口</h3>
+  <pre>[r16] empty      process-listen=0  bridge-manifest=0  mcp-manifest=False  children=0
+[r16] with-agent process-listen=0  bridge-manifest=1  mcp-manifest=True   children=1   ← --autorun 起一轮</pre>
+  <p class="note">
+    loopback 走 http.sys，监听套接字归 System，<code>Get-NetTCPConnection -OwningProcess</code> 看不到应用进程；
+    探针改按 <code>host-bridge*.json</code> / <code>mcp.coax.json</code> 里的 <code>pid</code> 判断归属。
+  </p>
+  <p>
+    <code>StartDeferredStartup</code> 现在只做 cron、worker / workflow 列表、文件树根；<code>EnsureServicesStarted()</code>
+    由首个 agent（<code>StartAsync</code>）、工作流运行与 worker 创建触发。空工作区切过去不再顺手起监听。
+  </p>
+  <p class="note">
+    还没做：X1 工作区运行时按 agent 懒建、X3 主题提到 Shell、X4 右栏单实例、X5 Agent VM 拆分。
+    这四项都要求窗口 <code>DataContext</code> 不再随工作区换绑，属于同一批改造，本轮没有动 XAML 的绑定路径。
+  </p>
+</section>
+
+<section id="r17">
+  <h2>r17 · 懒建运行时、主题进程级、右栏单实例、loopback 随最后一个 agent 停</h2>
+  <p class="note">
+    依据第九节 X1–X5 与 S2 / S3（<code>docs/design/parity-gap-backlog.md</code>）。
+    证据目录 <code>docs/evidence/2026-11-18-r17/</code>：
+    <code>harness-lazy-runtime.ps1</code> / <code>harness-last-agent-stop.ps1</code> /
+    <code>harness-details-identity.ps1</code> / <code>harness-agent-switch-r17.ps1</code> /
+    <code>harness-switch-bench-r17.ps1</code> 与全部输出。
+  </p>
+
+  <h3>1 · 空工作区不建运行时（X1）</h3>
+  <p>
+    <code>MainWindowViewModel</code> 构造里不再 <code>new WorkspaceRuntime(...)</code>，
+    改成 <code>Runtime =&gt; _runtime ??= BuildRuntime()</code>：首个 agent、首个终端请求或文件树请求才建。
+    订阅（会话池 → 左栏树、worker 列表等）一并搬进 <code>BuildRuntime</code>，空工作区连列表都是空集合。
+  </p>
+  <pre>[r17] empty.children=0  bridge-manifest=0  mcp-manifest=False
+[r17] runtime-built=0   vm-ctor=2  switch-end=33.5,57.9,14</pre>
+  <p class="note">
+    <code>runtime-built=0</code> 表示空工作区切过去没有 <code>vm.runtime.built</code> 打点；<code>vm-ctor=2</code>
+    是两轮切换各自新建的工作区 VM（VM 本身仍按工作区建，运行时不再跟建）。
+  </p>
+
+  <h3>2 · 最后一个 agent 关闭即停 loopback（X2 收尾侧）</h3>
+  <p>
+    会话运行时移除后调 <code>StopServicesIfIdleAsync()</code>：集合为空就停 <code>HostToolBridge</code> 与 <code>McpHost</code>，
+    清单文件一起删；再起 agent 时 <code>EnsureServicesStarted()</code> 重新绑端口。两个宿主的
+    <code>StopAsync</code> 在 <code>HttpListener.Stop()</code> 后补 <code>Close()</code>，释放 http.sys 的前缀注册。
+  </p>
+  <pre>[r17] before-close: bridge=1 mcp=True children=1
+[r17]   host-bridge.json http=200     mcp.coax.json http=200
+[r17]   hit: 结束这个 agent
+[r17] after-close:  bridge=0 mcp=False children=0
+[r17]   host-bridge.json http=DOWN    mcp.coax.json http=DOWN
+[r17]   netstat listening=0（两个端口）  netsh-url hits=0（两个端口）
+[r17] trace: services.start 01:46:53 → services.stop 01:47:01</pre>
+  <p class="note">
+    本机防火墙对未监听端口是静默丢弃，TCP 连接表现为超时；判据改用 HTTP 探活 +
+    <code>Get-NetTCPConnection</code> + <code>netsh http show servicestate</code> 三处同向。
+  </p>
+
+  <h3>3 · 主题全进程一份（X3）</h3>
+  <p>
+    新增 <code>ViewModels/ShellTheme.cs</code>：<code>ShellTheme.Shared</code> 持有主题帧缓存、壁纸解码缓存与
+    <code>WorkersResources</code>；缓存键仍是 <code>uiTheme|workersUiTheme|imageWeight|chromeOpacity|chromeBlur</code>。
+    VM 只留转发属性，并把 <code>Theme.PropertyChanged</code> 转成 VM 的绑定通知；同 key 且已应用时 <code>Apply</code> 立即返回。
+  </p>
+  <pre>[r17] 热切换 workers.res.skip 0.00   hook.chrome 0.3–0.6 ms（累计）· 资源段 0.0–0.1 ms
+[r17] theme.resolve 仅在启动与延迟应用各一次；切工作区无 theme.resolve</pre>
+  <p class="note">
+    验收线是 <code>hook.chrome ≤ 0.5 ms</code>：两轮 26 次热切换采样里 25 次 0.3–0.5、1 次 0.6；
+    按差值（<code>hook.chrome</code> − <code>hook.chrome.narrow</code>，即 <code>ApplyWorkersResources</code> 段本身）26 次全部 0.0–0.1 ms。
+    分段原始行归档在 <code>docs/evidence/2026-11-18-r17/10-theme-trace.txt</code>。
+    冷启动首次 Hook 的 <code>hook.chrome 2.3 ms</code> 是首次查找控件与 JIT，不属于主题重克隆。
+  </p>
+
+  <h3>4 · 右栏单实例（X4）</h3>
+  <p>
+    <code>DetailsFrame</code> 仍是 XAML 里唯一一份外框；终端视图缓存键从「页签 id」改成「工作区 + 页签 id」，
+    切走只把其他工作区的视图从面板脱离、留在缓存里，切回挂回同一个控件。此前按页签 id 缓存并在切换时整组清空，
+    跨工作区重名（<code>term-1</code>）会串，切回也只能重建。
+  </p>
+  <pre>[r17] details.tree frame=0172ebba tabs=3 width=560 terms=term-1=01570f58   ← ws-a
+[r17] details.tree frame=0172ebba tabs=2 width=430 terms=term-1=0060539b   ← ws-b
+[r17] details.tree frame=0172ebba tabs=3 width=560 terms=term-1=01570f58   ← 切回 ws-a：同一视图实例
+[r17] details.tree frame=0172ebba tabs=2 width=430 terms=term-1=0060539b   ← ws-b
+[r17] details.tree frame=0172ebba tabs=3 width=560 terms=term-1=01570f58   ← ws-a 第二次切回</pre>
+
+  <h3>5 · 切 agent 不碰 Shell（X5 agent 侧）</h3>
+  <p>
+    同一工作区开两个 agent，点左栏两行来回切：只出 <code>agent.open</code> / <code>session.activate</code>，
+    trace 中没有 <code>hook.*</code>；侧栏与页头几何三次快照一致。
+  </p>
+  <pre>[r17] [before-switch]  newAgent=277x28@611,418  chatTab=64x28@898,314  row0=233x40@627,552  title='ws-a'
+[r17] [after-switch-2] newAgent=277x28@611,418  chatTab=64x28@898,314  row0=233x40@627,552  title='ws-a'
+[r17] [after-switch-1] newAgent=277x28@611,418  chatTab=64x28@898,314  row0=233x40@627,552  title='ws-a · 模拟回合 · hello'
+[r17] agent-switch hook-lines=0  session.activate=2</pre>
+  <p class="note">窗口标题按当前会话标题变化是预期行为；侧栏与页头行没有重排。</p>
+
+  <h3>6 · 切换耗时（X6，两轮各 14 次，热切换 10 刀，全部归档）</h3>
+  <table>
+    <thead><tr><th>指标</th><th>轮 A（<code>08-switch-bench-a.txt</code>）</th><th>轮 B（<code>08-switch-bench-b.txt</code>）</th></tr></thead>
+    <tbody>
+      <tr><td>热切换中位</td><td>11.3 ms</td><td>11.4 ms</td></tr>
+      <tr><td>热切换最大</td><td>12.4 ms</td><td>12.7 ms</td></tr>
+      <tr><td>10 刀热切换全部 <code>switch.end</code></td><td>11.5,11.1,11.1,11.4,11.5,10.5,11.3,11.3,12.4,10.8</td><td>11.4,11.8,12.7,10.9,11.4,10.8,11.6,10.9,11.4,11.4</td></tr>
+      <tr><td>会话首次切换（建 VM + 首次求值）</td><td>59.7 ms</td><td>36.2 ms</td></tr>
+    </tbody>
+  </table>
+  <p>
+    已驻留工作区之间的每一次切换都进了一帧（≤12.7 ms）。首次切换仍超一帧：轮 A 首切分解是
+    <code>vm.ctor</code> 8.1 ms、Hook 24.9 ms（首访工作区右栏模板实例化）、<code>DataContext = next</code> 约 34 ms（首次整树求值）。
+  </p>
+
+  <h3>7 · 本轮未做：S4（Shell 固定 DataContext）</h3>
+  <p class="note">
+    窗口 <code>DataContext</code> 仍随工作区换绑（XAML 688 处绑定）。X5 的「再切工作区」半边与 X6 的首次切换
+    都卡在这一处：Shell 状态（主题、布局、工作区注册表、右栏状态）要挂到窗口级对象，会话流迁到 Agent VM，
+    再按面板改绑并逐项出截图 / 几何证据。本轮没有动；r18 已完成，见下一节。
+  </p>
+</section>
+
+<section id="r18">
+  <h2>r18 · 窗口一份 VM（S4）：切工作区不换 DataContext、首次切换也进帧</h2>
+  <p class="note">
+    依据第九节 S4 与 X1 / X5 / X6（<code>docs/design/parity-gap-backlog.md</code>）。
+    证据目录 <code>docs/evidence/2026-11-18-r18/</code>：
+    <code>harness-switch-bench-r18.ps1</code> / <code>harness-lazy-runtime.ps1</code> /
+    <code>harness-details-identity.ps1</code> / <code>harness-shell-split.ps1</code> 与全部输出。
+  </p>
+
+  <h3>1 · 状态拆分：窗口一份 VM，工作区一份数据</h3>
+  <p>
+    新增 <code>ViewModels/WorkspaceState.cs</code>：每个工作区一份纯数据（cwd、运行时、会话列表与活动会话、终端、
+    页头与右栏字段、草稿与回放、工作台与检查器页签）。<code>WorkspaceHost</code> 改为缓存这份状态。
+    切换走 <code>Remember → Ensure → AttachWorkspace(state) → ResetWorkspaceViewCaches → Hook</code>，
+    窗口的 <code>DataContext</code> 不再赋值；<code>AttachWorkspace</code> 先写回旧状态、再换引用并逐组重发绑定通知。
+  </p>
+  <pre>[r18] window.datacontext first 02908b06     ← 启动唯一一条，切换期间没有 changed
+[r18] vm.ctor.done 仅一条
+[r18] workspace.state.scalars 0.0 · g0 0.3 · g1 0.9 · g2 1.6 · tabs 2.5 · surface 3.1（热切换，单位 ms）</pre>
+
+  <h3>2 · 重排列合并成一拍</h3>
+  <p>
+    状态恢复期间 <code>RestoringState = true</code>：<code>DetailsOpen / DetailsTab / DetailsMaximized / SidebarCollapsed</code>
+    与面板可见性的通知不再逐条触发 <code>SyncNarrowChrome + ApplyLayoutColumns + SaveLayout + MaterializePaneHosts</code>，
+    而是合并到装完后的一拍（<code>DispatcherPriority.Render</code>）一次做完，切换期间不写布局文件。
+    上一轮 <code>workspace.state.g0a</code> 6–12 ms 的来处就是这四遍重复加四遍同步落盘。
+  </p>
+
+  <h3>3 · 首次切换预热</h3>
+  <p>
+    浮层查表按名字缓存实例（模板作用域里 <code>FindControl</code> 找不到时要整棵可视树扫一遍，首刀 4.5 ms）；
+    揭幕后一拍空跑一次状态投影，再拿另一个已登记工作区走一次
+    <code>Ensure → AttachWorkspace → Hook → 切回</code>——同一拍里同步完成、不渲染中间态、不调
+    <code>StartDeferredStartup</code>（不起任何服务）。
+  </p>
+
+  <h3>4 · 切换耗时（X6，两轮各 14 次、热切换各 10 刀，全部归档）</h3>
+  <table>
+    <thead><tr><th>指标</th><th>r17 轮 A / 轮 B</th><th>r18 轮 A（<code>01-switch-bench-a.txt</code>）</th><th>r18 轮 B（<code>01-switch-bench-b.txt</code>）</th></tr></thead>
+    <tbody>
+      <tr><td>热切换中位</td><td>11.3 / 11.4 ms</td><td>5.0 ms</td><td>4.8 ms</td></tr>
+      <tr><td>热切换最大</td><td>12.4 / 12.7 ms</td><td>5.9 ms</td><td>5.4 ms</td></tr>
+      <tr><td>首次切换</td><td>59.7 / 36.2 ms</td><td>13.9 ms</td><td>13.7 ms</td></tr>
+      <tr><td>10 刀热切换全量</td><td>—</td><td>5.9,4.5,4.9,4.4,5.4,4.4,5.2,4.7,5.1,5.5</td><td>5.3,4.7,5.2,4.5,5.4,4.5,4.9,4.8,5.0,4.1</td></tr>
+      <tr><td>空工作区切换 <code>vm-ctor</code></td><td>2</td><td colspan="2">1（<code>02-lazy-runtime.txt</code>）</td></tr>
+    </tbody>
+  </table>
+  <p>
+    计时口径是用户看到新工作区时的总花费：<code>workspace.switch.end</code> 加上紧随其后的
+    <code>workspace.layout.restore</code>（重排列已挪到装完后一拍）。两轮每一刀都在 16.7 ms 以内，首次切换也在。
+  </p>
+
+  <h3>5 · 空工作区不建 VM（X1）</h3>
+  <pre>[r18] empty.children=0  bridge-manifest=0  mcp-manifest=False
+[r18] runtime-built=0   vm-ctor=1  switch-end=14.8,13.5,7.2</pre>
+  <p class="note">
+    两个空工作区来回切：没有 <code>vm.runtime.built</code>，也没有第二份 VM——工作区现在只是一份数据对象。
+  </p>
+
+  <h3>6 · 切工作区不重排左栏与页头（X5 工作区侧）</h3>
+  <pre>[r18] [before]  window-title='ws-a'  new-agent=297x28@121,208 id=…29501578  ws-row-a=269x40@121,300 id=…46419447
+[r18] [after-b] window-title='ws-b'  new-agent=297x28@121,208 id=…29501578  ws-row-a=269x40@121,300 id=…46419447
+[r18] [after-a] window-title='ws-a'  new-agent=297x28@121,208 id=…29501578  ws-row-a=269x40@121,300 id=…46419447
+[r18] 页头：header-title=26x15@432,72 id=…48695257（文本 ws-a→ws-b→ws-a）  header-ready=24x15@496,73 id=…29806492
+[r18] 右栏：details-tab=560x860@1000,100 → 430x860@1130,100 → 560x860@1000,100</pre>
+  <p class="note">
+    三个锚点（新 agent 键、工作区行、页头标题与「就绪」）的几何与 UIA <code>RuntimeId</code> 三次完全一致：
+    控件没有被重建。页头标题文本随工作区变；右栏按工作区恢复自己的宽度（560 / 430，属 X4 的预期）。
+  </p>
+</section>
+
+<section id="r19">
+  <h2>r19 · §七 视觉缺口落地 + §六 L / W / S / E 真实窗口取证</h2>
+  <p>
+    本轮发布包 <code>SIZE 156.8 MiB  FILES 224  PDB 0  LIMIT 200 MiB</code>，按「先 publish 再采证」的顺序执行，
+    下面每个数字都出自这一份二进制。证据目录 <code>docs/evidence/2026-11-18-r19/</code>：
+    <code>harness-shot.ps1</code>（隔离 home + 两个临时工作区，跑内置 41 / 41d / 41e / 42 / 43 / 46 / 47 探针）、
+    <code>harness-workspaces.ps1</code>（切工作区 / 新建会话 / 关窗 / 不带 <code>--cwd</code> 重启）、
+    <code>harness-title.ps1</code>（<code>--autorun</code> 后读窗口标题与页头）。
+    一轮产出 111 PNG + 163 份 <code>.tree.txt</code> / <code>.style.txt</code> / <code>.probe.txt</code>，退出码 0。
+  </p>
+
+  <h3>1 · 会话流：patch 不切段、思考时长、尾部独立成段</h3>
+  <p>
+    「模型先思考再回答，中间夹 patch 型工具更新」按「不额外切段」判定。给已有工具行的更新路径单独打点后，
+    一轮 mock 会话抓到 42 条 <code>tool.patch noclose</code>，四类工具都在 patch 分支里：
+  </p>
+  <pre>tool.patch noclose id=call_read_1        kind=read
+tool.patch noclose id=call_write_2       kind=edit
+tool.patch noclose id=call_term_3        kind=execute
+tool.patch noclose id=call_delete_4      kind=delete
+计数：read 20 · edit 6 · execute 12 · delete 4 · assistant.tail 16 · rows.trim 0
+assistant.tail     len=59 body=26 text=86    ← 尾部走纯文本
+assistant.finalize len=688                   ← 回合收尾并回正文</pre>
+  <p class="note">
+    思考行时长取真实起止：<code>shots/19-plan-approved.style.txt:73</code> 为
+    <code>TextBlock.thoughtHead … text="思考 1s"</code>；回放会话没有起止就不显示秒数。
+    整段流式 <code>rows.trim</code> 为 0 条，窗口头不随输出抖动，裁剪只在用户输入时发生。
+  </p>
+
+  <h3>2 · 卡片与面板（V3 / V4）</h3>
+  <table>
+    <thead><tr><th>条目</th><th>本轮证据</th><th>口径</th></tr></thead>
+    <tbody>
+      <tr><td>追问卡选项</td><td><code>shots/00e-elicit-option.style.txt:121</code> 第四个选项 <code>text="Custom / Other"</code></td><td>真实窗口</td></tr>
+      <tr><td>追问卡多选</td><td><code>IsMulti / IsSingleChoice</code> + <code>CheckBox</code> + 数组回传</td><td>源码值级</td></tr>
+      <tr><td>带图消息回看</td><td><code>UserRow.Images</code> + <code>Border.msgThumb</code>，纯图消息正文为空</td><td>源码值级</td></tr>
+      <tr><td>planUpdate 原地刷新</td><td><code>PlanRow.Update</code> 按序复用条目，只改属性与计数</td><td>源码值级</td></tr>
+      <tr><td>文件引用点击</td><td><code>FileRefInvoked</code> → 文件查看器；http(s) 仍走系统浏览器</td><td>源码值级</td></tr>
+      <tr><td>已写文件徽标</td><td><code>✎ N</code> 胶囊 + 点击弹层列路径</td><td>源码值级</td></tr>
+      <tr><td>状态胶囊提示</td><td><code>MCP 服务（N）：chatacp-tools / context / wci / workers</code></td><td>源码值级</td></tr>
+      <tr><td>选区色</td><td><code>SelectionBrush=CoaxAccent30</code></td><td>源码值级</td></tr>
+    </tbody>
+  </table>
+
+  <h3>3 · 三栏壳与分栏（L 组）</h3>
+  <pre>[chat-home] 1440×900  AppShell=[280,636,4,520]  sum=1440 balanced=True  chatHeaderH=76
+[resize]    1440 / 1280 / 1200 / 1100 / 1024 / 980 / 900
+            details 720 → 596 → 516 → 416 → 340；980 起 sidebar 收 56（rail），details 回 520 / 440
+[probe]     detailsTab=1..3 与可见面板一一对应  terminals=1 跨屏稳定</pre>
+  <p class="note">
+    页签集合 <code>tabOpen=[workbench,files,terminal,inspector]</code> 全程为真：关页签保挂载，
+    切工作区只切可见面。拖动柄 <code>pref=640 max=696</code>，合成 <code>dx=-120</code> → 696、<code>dx=60</code> → 636，
+    落盘后文件树列宽 340 保留（<code>shots/47-probe.txt</code>）。双击复位与折叠按钮 / <code>Ctrl+B</code> 未单独出探针，
+    这一行按「部分」记。
+  </p>
+
+  <h3>4 · 工作区与会话（W / S / E）</h3>
+  <pre>ws-a→ws-b→ws-a  pid=43416 全程不变   header-id=42.382078650.4.2170676 三次一致
+右栏宽度        520 → 430 → 520            （按工作区恢复）
+trace           workspace.switch.end 17.3 / 6.4 / 10.0 ms
+                workspace.layout.restore 1.0 / 0.3 / 0.4 ms
+新建会话        children=1  ActiveSessionId=01a1mock-…-0001
+关窗            children-before=1  children-after=0  exited=True
+重启无 --cwd    title='ws-b'  pid=65708  布局写回 DetailsWidth=430</pre>
+  <p class="note">
+    标题档 <code>title-uia.txt</code>：<code>title='coax-r19 · 模拟回合 · 请只回复一行：R19-TITLE-OK'</code>，页头同文本。
+    注册表 <code>coax-workspaces.json</code> 为 <code>version:1</code>，含 <code>path / displayName / lastUsedAt</code>；
+    <code>41e-workspace-menu.probe.txt</code> 列出 ws-a / ws-b 两行且 <code>enabled=True</code>。
+    切换耗时里首次 17.3 ms 略超 16.7 ms 一帧，另两次 6.4 / 10.0 ms 在帧内。
+  </p>
+
+  <h3>5 · 本轮修掉的一条读路径崩溃</h3>
+  <p>
+    取证脚本首跑在「worker 被回收之后刷新 / 选中会话」这条路径上抛
+    <code>InvalidOperationException: unknown worker: w001</code>，进程退出码 <code>-532462766</code>，只留下 1 张图。
+    根因是 <code>WorkerPool</code> 的四个读访问器（<code>Messages</code> / <code>Sessions</code> /
+    <code>ActiveSessionUsage</code> / <code>ActiveSessionLocalId</code>）沿用了写路径的 <code>Require</code>，
+    worker 槽在刷新与选中之间被回收时直接抛出。四个读访问器改为容忍缺失（返回空列表 / <code>null</code>）后重发、重跑，
+    harness 退出码 0，111 张图与全部 probe 齐全。
+  </p>
+
+  <h3>6 · 仍未取证与剩余项</h3>
+  <ul>
+    <li>未取证：L4 折叠按钮 / <code>Ctrl+B</code>、L7 最大化与独立窗口、W3 增删改对话框、W5 双实例、
+      W7 单实例（需非隔离 home）、S3 双会话后台产出、S4 <code>--load-session</code>、E1 进程上限。</li>
+    <li>部分：L2 双击复位、L3 <code>details=0</code> 关闭档、L8 损坏 JSON 回退、S1 会话池、S5–S7 重命名 / 置顶 / 删除、E4 <code>.bak</code> 迁移。</li>
+    <li>剩余视觉项：V2.10 JSON→YAML 卡、V3.7 Goal / Plan 浮层（缺 Goal 数据源）、V3.6 的 MCP 结构化图片块，
+      以及 V2.5 / V2.8 / V4.1 三条需要更细窗口取证的 <code>[~]</code>。</li>
+  </ul>
+
+  <h3>7 · 三条流程意见的处置</h3>
+  <ul>
+    <li>采证顺序：三个脚本都在发布完成后启动窗口，取到的界面来自该发布包。</li>
+    <li>切换预热会给另一个工作区记一次 <code>Ensure</code>，本轮 trace 里 <code>switch.prewarm 88.0 project=6.5 other=ws-a</code>，属已知口径。</li>
+    <li>62 个未提交改动与 <code>artifacts/</code> 三个遗留目录等用户决定，本轮未动。</li>
+  </ul>
+</section>
+
+<section id="history">
+  <h2>7 · 变更记录 r6–r19</h2>
+  <p class="note">旧轮次的独立页面已合并到这里；每轮的证据目录仍在本机 <code>docs/evidence/</code> 下。</p>
+  <table>
+    <thead><tr><th>轮次</th><th>时间</th><th>主题</th><th>结论</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>r6</td><td>11-16 12:28</td>
+        <td>五项界面验收：两处输入卡几何、右栏第二主题、主题分区、切页签不重置宽度、任务栏图标</td>
+        <td>五项按几何 / 像素判据结案；截图里 worker 卡占位仍占三行、工具条溢出，留给 r7。</td>
+      </tr>
+      <tr>
+        <td>r7</td><td>11-16 15:36</td>
+        <td>四问题重做：MODE / MODEL 同列重叠、占位符撑高输入框、焦点环只存在一处、第二主题盖住中缝</td>
+        <td>MODE 组改回列 0、占位改 <code>NoWrap</code> + 省略号、焦点按可视树遍历、第二主题收进 <code>DetailsFrame</code>。worker 卡仍溢出，被误解释为 nx 的裁剪语义。</td>
+      </tr>
+      <tr>
+        <td>r8</td><td>11-16 18:01</td>
+        <td>纠正 r7 的「裁掉」说法；worker 工具条按宽度逐级退让，「更多配置」抽屉；探针只统计参与本帧布局的控件</td>
+        <td>520 面板折 2 组进抽屉、720 面板三组内联；四个页签解析值逐键同值。拖动证据基于错误的 <code>RootShell</code> 列宽，被 r9 取代。</td>
+      </tr>
+      <tr>
+        <td>r9</td><td>11-16 18:01</td>
+        <td>中缝松手弹回、拖动时壁纸不对齐、Chat 底部黑色横带；同源中缝一并收口</td>
+        <td>列几何收敛到 <code>AppShell</code> 单宿主；变更条加玻璃层、画刷改真半透明、淡出改用壁纸像素；文件树中缝补落盘、左栏中缝补捕获丢失收尾。真鼠标 640 → 560 精确 −80。</td>
+      </tr>
+      <tr>
+        <td>r10</td><td>11-16 21:00</td>
+        <td>输入卡「没有悬浮感」第一次定位：Avalonia 8 位十六进制按 <code>#AARRGGBB</code> 解析</td>
+        <td>投影每一层的 alpha 都落在 <code>00</code>，整层不可见；改对位序后投影出现，但边缘仍看不出台阶，说明还需要一道硬描边。</td>
+      </tr>
+      <tr>
+        <td>r11</td><td>11-16 22:24</td>
+        <td>投影补 1 px 硬描边 + 边缘 alpha 0.22；<code>session/load</code> 回放进度浮条；中缝用 Avalonia 指针事件序列做回归</td>
+        <td>发布包 <code>style.txt</code> 见六层投影；下缘剖面 60.0 → 82.9 → 24.9 → 缓坡到 72.3；回放浮条 14 s 显示「已接收 3,000 条 · 14s」并在结束后消失；合成拖动 641 → 761 → 701，三值一致。</td>
+      </tr>
+      <tr>
+        <td>r12</td><td>11-17 13:06</td>
+        <td>点会话变成新建会话、左栏工作区排序随点击跳动、窗口缩放时两处输入卡不跟随、气泡尾部箭头不对齐</td>
+        <td>AGENT 下拉重绑同值不再重启会话（trace 无 <code>session.create</code>）；左栏按显示名字母序、点会话不重排；两张卡误差 0 px（同队列采样）；工具行 / 思考行箭头统一在 x=571（588 宽的行）。</td>
+      </tr>
+      <tr>
+        <td>r13</td><td>11-17</td>
+        <td>六条反馈：设置页当前值、气泡/思考字号、多编码、聊天吸底、输出纯色、合泡</td>
+        <td>六条均已落地：开关行右侧显示当前值；五档字号滑杆 + 派生档位随正文缩放；<code>TextCodec</code>
+          覆盖 BOM / UTF-16 / GB18030 并保留原编码写回（378 测试通过）；吸底 48px 阈值 + 未读浮标；
+          围栏代码 token 着色与工具段 <code>CodeText</code>；回合行集合分成 3 条独立气泡。</td>
+      </tr>
+      <tr>
+        <td>r14</td><td>11-17</td>
+        <td>打开 / 关闭耗时专项：启动到窗口可见、点击关闭到窗口消失</td>
+        <td>发布包改复合 R2R，首帧只画品牌遮罩（三栏内容不参与首帧布局，遮罩收起前在背后完成），
+          窗口可见 597–795 ms；关窗先隐藏再并行收尾，窗口消失 0–15 ms、进程退出 230–315 ms
+          （agent 拖 10 s 的最坏情形窗口消失仍 0–2 ms）。证据见 <code>docs/evidence/2026-11-17-r14/</code>。</td>
+      </tr>
+      <tr>
+        <td>r15</td><td>11-17</td>
+        <td>右侧栏标题拖动不动窗口、切工作区重载主题且右栏退回默认、中栏与右栏顶栏横线不对齐</td>
+        <td>两处标题区接上拖拽链并补透明底（否则空白处不参与命中），真鼠标 dx 67/34 与 −44/37；
+          主题改为进程级 <code>ThemeFrame</code> 缓存，切换只有 <code>theme.cache.hit</code>、无第二次解析；
+          布局键归一 + 切换即写 <code>ActiveWorkspace</code> + 关窗保存恢复生效，右栏 560/430 与页签集合逐工作区还原；
+          两列分隔线同在 y=39（<code>y=33</code> 那条是顶栏胶囊底边）。证据见 <code>docs/evidence/2026-11-17-r15/</code>。</td>
+      </tr>
+      <tr>
+        <td>r16</td><td>11-17</td>
+        <td>切换工作区的同步磁盘 I/O、每次切换克隆主题资源、空工作区仍起两个 loopback 监听</td>
+        <td>布局与注册表改成内存快照 + 空闲合并落盘，<code>ApplyWorkersResources</code> 按源实例跳过克隆；
+          热切换 42.7–44.9 ms → 中位 15.2 ms、最大 48.4 ms（12 次切换的单轮归档），<code>Hook</code> 18.5–19.9 → 4.0–4.5 ms；
+          loopback 服务改由首个 agent / workflow / worker 触发，空工作区无监听、无子进程。
+          剩余 11–14 ms 在 <code>DataContext</code> 整树换绑，属第九节 X3–X5。证据见 <code>docs/evidence/2026-11-17-r16/</code>。</td>
+      </tr>
+      <tr>
+        <td>r17</td><td>11-18</td>
+        <td>X1 / X2 收尾 / X3 / X4 / X5 agent 侧；对应第九节 S2 收尾与 S3</td>
+        <td>运行时改按需（空工作区 <code>runtime-built=0</code>、无子进程）；最后一个 agent 关闭即停两个 loopback 监听
+          （清单、<code>netstat</code>、<code>netsh</code>、HTTP 四处同向）；主题与壁纸解码提到进程级 <code>ShellTheme.Shared</code>
+          （累计 <code>hook.chrome</code> 0.3–0.6 ms，资源段 0.0–0.1 ms）；右栏终端视图按「工作区 + 页签」缓存，切回同一实例；
+          热切换中位 11.3 / 11.4 ms、最大 12.4 / 12.7 ms，首次切换 59.7 / 36.2 ms 仍超一帧（S4 未做）。
+          证据见 <code>docs/evidence/2026-11-18-r17/</code>。</td>
+      </tr>
+      <tr>
+        <td>r18</td><td>11-18</td>
+        <td>S4：窗口一份 VM、工作区一份状态数据；重排列合并成一拍；首次切换预热</td>
+        <td>切换不再给窗口 <code>DataContext</code> 赋值（trace 里 <code>window.datacontext first</code> 唯一、<code>vm.ctor</code> 唯一），
+          空工作区切换 <code>vm-ctor=1</code>、<code>runtime-built=0</code>；左栏与页头锚点几何 + UIA <code>RuntimeId</code> 三次一致。
+          热切换中位 5.0 / 4.8 ms、最大 5.9 / 5.4 ms，首次切换 13.9 / 13.7 ms，全部进一帧。
+          证据见 <code>docs/evidence/2026-11-18-r18/</code>。</td>
+      </tr>
+      <tr>
+        <td>r19</td><td>11-18</td>
+        <td>§七 视觉缺口 14 项；§六 三栏 / 工作区 / 会话 / 退出取证；worker 回收后的读路径崩溃</td>
+        <td>patch 型工具更新不再切段（42 条 <code>tool.patch noclose</code>，read 20 / edit 6 / execute 12 / delete 4），
+          流式期间 <code>rows.trim</code> 0 条；追问卡「Custom / Other」、思考「思考 1s」、带图缩略图、Plan 原地刷新、
+          <code>✎ N</code> 徽标与 MCP 提示全部落地。三栏 1440 下 <code>[280,636,4,520]</code>、八档缩放逐档收敛；
+          切工作区 <code>pid=43416</code> 不变、页头 <code>RuntimeId</code> 三次一致、右栏 520→430→520；
+          关窗 <code>children-after=0 exited=True</code>，重启无 <code>--cwd</code> 回到 ws-b。
+          发布包 <code>156.8 MiB / 224 files / PDB 0</code>，先 publish 再采证，111 PNG + 163 份探针，退出码 0。
+          证据见 <code>docs/evidence/2026-11-18-r19/</code>。</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">
+    教训记录：r7 的探针按 <code>Bounds.Width &gt; 0</code> 过滤，折起（<code>IsVisible=false</code>）的控件仍带旧矩形，会把隐藏控件误报成溢出；
+    r8 起只统计参与本帧布局的控件。判据一律取同进程实测（<code>TryFindResource</code> 解析值、<code>Bounds</code>、截图像素）。
+  </p>
+</section>
+
+<section id="limits">
+  <h2>8 · 限制与未验证</h2>
+  <ul>
+    <li><b>OS 级鼠标注入的可用性随桌面环境变化</b>：2026-11-16 的桌面有一个全屏 topmost 覆盖层（窗口标题 <code>Watermark</code>），
+      注入点会被它吃掉，r11 的中缝回归因此改用 Avalonia 的真实指针事件序列。
+      2026-11-17 r15 复测时注入可达：<code>SetCursorPos + mouse_event</code> 拖动右栏页签条与左栏品牌行，
+      窗口矩形按 <code>dx/dy</code> 变化，<code>COAX_TITLEBAR_TRACE</code> 也记到对应的 <code>drag-start</code>。
+      换桌面环境后要重新用 <code>WindowFromPoint</code> 核对一次再决定用哪种通道。</li>
+    <li><b>回放时长由 agent 端决定</b>：117.7 MB 会话冷缓存 46.7 s、热缓存 14.3 s；浮条只解决「看不见进度」，
+      不缩短等待。客户端还没有「直接读 <code>updates.jsonl</code> 先渲染历史」的通道。</li>
+    <li><b>焦点态投影未截图</b>：<code>CoaxComposerFocusShadow</code> 已换成含硬描边的六层组合，但静默模式不能真聚焦，
+      焦点态需要真实前台窗口补拍。</li>
+    <li><b>没有与 ChatACP 同主题同屏对比</b>：本机没有同一主题包、同一窗口尺寸下的 ChatACP 截图；观感依据是同进程像素读数 + nx 打包 CSS 对照（<code>media/next/next.js</code>）。</li>
+    <li><b>真实模型通道未复测</b>：本页全部数据来自 <code>--mock</code>（零额度）。<code>MyFlicker Deepseek V4 Flash 0731</code> 的复测待安排。
+      r13 的分段 / 配色证据也来自 mock 夹具：夹具按真实 ACP 形状发出思考、正文、工具事件，
+      但真实 agent 的分片粒度与工具间正文位置仍需真机复核。</li>
+    <li><b>吸底探针是程序化滚动</b>：r13 的未读浮标用例把 <code>ScrollViewer.Offset</code> 直接置顶并追加一行，
+      走的是同一条 <code>ScrollChanged</code> 通路；真实滚轮 / 触控板的滚动增量没有单独采集。</li>
+    <li><b>终端解码没有单测</b>：<code>TerminalTextDecoder</code> 与 <code>TextCodec</code> 用同一套判定规则，
+      本轮补了 <code>chcp 936</code> 的真实终端输出用例（中文行读回正常、0 个替换字符），
+      但无法区分是 ConPTY 已转成 UTF-8 还是解码器走了 GB18030 分支；解码器尚未单测。
+      <code>TextCodec</code> 与写回编码有 11 条测试。</li>
+    <li><b>worker 会话仍在右栏 260 宽列里</b>：面板 520 时卡片只有 224 宽，控件数量必然少于 Chat。nx 原版 <code>mainMode:"worker"</code> 把会话放主区；要不要挪，是布局决定。</li>
+    <li><b>输入卡跟随的实时性</b>：r12 采样的是「改完列宽后同一轮 UI 队列 / 布局后 / 40 ms 后」三档，误差都是 0；
+      真鼠标按住窗口边框拖动的整个模态循环没有逐帧采样。</li>
+    <li><b>DPI ≠ 100% / 多显示器</b>：真鼠标段坐标走 <code>PointToScreen</code>（物理像素），只在本机 100% 缩放下验证。</li>
+    <li><b>无壁纸主题</b>：<code>theme-packs</code> 里没有 <code>ImagePath</code> 时 <code>WallpaperFade</code> 退回页底色淡出，该路径只按代码推断。</li>
+    <li><b>焦点环</b>：静默模式窗口不激活，程序化 <code>Focus()</code> 不改 <code>ComposerShell.BoxShadow</code>；焦点态要在真实前台窗口里看。</li>
+    <li><b>终端 16 色 ANSI 表</b>仍是固定值，只跟随主题前景 / 底色。</li>
+    <li><b>右栏最大化 / 窄窗收缩链</b>：只复核了 1440×900 与八档窗口宽度断言（全部 <code>balanced=True</code>），未单独截最大化态。</li>
+    <li><b>Shell 固定 DataContext 未做（S4）</b>：切工作区仍整树换绑 688 处绑定，热切换 11–13 ms、首次切换 36–60 ms；
+      X5 的「再切工作区」半边因此未达标，验收要等 Shell / Agent VM 拆分后补。</li>
+  </ul>
+</section>
+
+<section id="repro">
+  <h2>9 · 复现</h2>
+  <pre># 1) 打包（无 PDB）
+pwsh -File desktop\publish.ps1
+
+# 2) 零额度静默取证（不抢前台、不注入鼠标）
+pwsh -File docs\evidence\2026-11-16-r9\harness.ps1
+#    产物：%TEMP%\coax-theme-rq\shot-r9-&lt;hhmmss&gt;\
+#    关键：47-probe.txt（含 [r9] 段）、47-right-workbench.png、48-seam-after-drag.png
+
+# 3) 真鼠标拖中缝（会把自己抬到前台，注入约 2 秒鼠标动作）
+pwsh -File docs\evidence\2026-11-16-r9\harness-real-drag.ps1
+#    关键行：[r9] real-drag start / end，以及 48b-real-drag.png
+
+# 4) 静默快照（84 张 PNG）
+pwsh -File run.ps1 -Dev -Shot "$env:TEMP\coax-shot" -ShotWait 20 -ShotExit -Quiet -Wait
+
+# 5) 中缝读写路径诊断（COAX_LAYOUT_TRACE）：按下 / 松手 / 丢失捕获 / 采纳 / 落列逐行落盘
+$env:COAX_LAYOUT_TRACE = "$env:TEMP\coax-layout-trace.txt"
+desktop\Coax.Desktop\bin\Debug\net9.0\Coax.Desktop.exe --mock --cwd D:\SDK\COAX
+#    真窗拖动后看：splitter.press / splitter.release / commit / apply 的 cols 与 pref
+
+# 6) 历史会话回放（零额度：session/load 只重放，不调用模型）
+$env:COAX_START_TRACE = "$env:TEMP\coax-start-trace.txt"
+desktop\Coax.Desktop\bin\Debug\net9.0\Coax.Desktop.exe --cwd D:\SDK\COAX --shot-quiet --load-session 01a142a2-2a99-7030-aed1-cae61a084be5
+#    关注：session.load.begin / returned、replay.drain.begin/end、replay.finished</pre>
+  <pre># 手工核对（改完代码后最小回归）
+cd desktop; dotnet build -c Release
+# 期望：0 error；41-layout.probe.txt 里各状态 columns sum=1440 balanced=True；
+#       47-probe.txt 里 tab 切换后 pref / eff / col3 三值一致</pre>
+  <h3>原始证据</h3>
+  <div class="files">
+    <a href="evidence/2026-11-16-r11/seam/47-probe.txt">r11 / seam / 47-probe.txt · 合成拖动读数</a>
+    <a href="evidence/2026-11-16-r11/seam/layout-trace.txt">r11 / seam / layout-trace.txt · 中缝读写路径</a>
+    <a href="evidence/2026-11-16-r11/replay/start-trace-midreplay.txt">r11 / replay / start-trace-midreplay.txt · 回放分段</a>
+    <a href="evidence/2026-11-16-r11/replay/ui-ping.txt">r11 / replay / ui-ping.txt · 回放期 UI 心跳</a>
+    <a href="evidence/2026-11-16-r9/47-probe.txt">47-probe.txt · 本轮全部同进程读数</a>
+    <a href="evidence/2026-11-16-r9/harness.ps1">harness.ps1 · 静默取证</a>
+    <a href="evidence/2026-11-16-r9/harness-real-drag.ps1">harness-real-drag.ps1 · 真鼠标</a>
+    <a href="evidence/2026-11-16-quiet-shot/quiet-run.txt">quiet-run.txt · 采样与判据</a>
+    <a href="evidence/2026-11-16-quiet-shot/41-layout.probe.txt">41-layout.probe.txt · 四区域几何</a>
+    <a href="evidence/2026-11-16-quiet-shot/41d-window-resize.probe.txt">41d-window-resize.probe.txt · 缩放断言</a>
+    <a href="evidence/2026-11-16-quiet-shot/window-trace.log">window-trace.log · 窗口停放轨迹</a>
+    <a href="evidence/2026-11-16-quiet-shot/shots/">shots/ · 17 张快照</a>
+    <a href="evidence/2026-11-16-r8/47-probe.txt">r8 / 47-probe.txt · 抽屉与退让</a>
+    <a href="evidence/2026-11-16-r7/47-probe.txt">r7 / 47-probe.txt · 焦点与页签</a>
+    <a href="evidence/2026-11-16-r6/46-zone.probe.txt">r6 / 46-zone.probe.txt · 几何与画刷</a>
+  </div>
+  <p class="note">PNG / probe 位于 <code>.gitignore</code> 排除的 <code>docs/evidence/</code> 下，属本机产物；HTML 与代码改动进版本库。图缺失时页面会显示可读占位，按上面命令重跑即可。</p>
+</section>
+
+</main>
+
+<footer>
+  Coax 桌面端 · 单页维护（最新一轮 r19 · 2026-11-18 视觉缺口 14 项落地、三栏 / 工作区 / 退出取证先发布后采证）· 后续轮次在本页追加章节，不再新建 HTML
+</footer>
+
+<script>
+  // 证据图是本机生成物（docs/evidence 不进 git）：加载失败时换成可读占位，避免换机器后满屏破图。
+  for (const img of document.querySelectorAll('figure img')) {
+    const fail = () => {
+      if (img.dataset.missingDone) return;
+      img.dataset.missingDone = '1';
+      const slot = document.createElement('div');
+      slot.className = 'missing';
+      slot.textContent = '本机没有这张快照：按第 9 节「复现」的命令重新生成取证，再刷新本页。';
+      const link = img.closest('a');
+      if (link) link.replaceWith(slot); else img.closest('figure')?.prepend(slot);
+    };
+    img.addEventListener('error', fail, { once: true });
+    if (img.complete && img.naturalWidth === 0) fail();
+  }
+</script>
+</body>
+</html>

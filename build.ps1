@@ -2,22 +2,45 @@
 一键编译脚本（仓库根目录直接运行）。
 
 用法：
-    pwsh -File build.ps1                      # 默认 Release，编 desktop/Coax.slnx（含 Coax.MockAgent）
-    pwsh -File build.ps1 -Configuration Debug
-    pwsh -File build.ps1 -Fast                # 只编 Coax.Desktop.csproj，跳过 MockAgent
-    pwsh -File build.ps1 -Kill                # 先结束正在运行的 Coax.Desktop（它会锁住 bin 下的 dll）
-    pwsh -File build.ps1 -Tests               # 编译通过后跑 server 单测
-    pwsh -File build.ps1 -Publish             # 编译通过后追加发布单包
+    pwsh -File build.ps1                      # 默认：发布合规包（自包含 win-x64、无 PDB、<200 MiB）+ 编出 MockAgent
+    pwsh -File build.ps1 -SingleFile          # 单文件形态（1 个 exe；换包后首次启动多 ~3.5 s 解压）
+    pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
+    pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
+    pwsh -File build.ps1 -Dev -Fast           # 开发编译的最快路径：只编 Coax.Desktop.csproj
+    pwsh -File build.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent
+    pwsh -File build.ps1 -NoKill              # 不自动结束实例，产物被占用时以退出码 3 结束
+    pwsh -File build.ps1 -NoElevate           # 占用者需要提权才能结束时，不弹 UAC，直接退出码 3
+    pwsh -File build.ps1 -Force               # 忽略「源码未变」判断，强制重编 + 重发布
+    pwsh -File build.ps1 -Tests               # 编译/发布通过后跑 server 单测
     pwsh -File build.ps1 -Detailed            # 详细日志（-v n）
 
-退出码：0 成功；1 编译/单测/发布失败；2 缺少工程文件；3 检测到运行中的实例（加 -Kill 处理）。
+默认产物（run.ps1 默认消费）：
+    artifacts\win-x64\Coax.Desktop.exe        目录形态，自包含，无 PDB
+    desktop\Coax.MockAgent\bin\<cfg>\net9.0\  --mock 用的开发期辅助进程
+
+源码与构建参数都没变、产物齐备时直接跳过编译（打印 SKIP unchanged 并返回 0）：
+指纹覆盖 desktop/ 与 server/ChatACP.WorkerServer.Core/ 下的源文件内容（排除 bin/obj）、本脚本，
+以及 -Configuration / -Dev / -Fast / -SingleFile / -Compress 这些影响产物的参数；
+成功后写进 artifacts\.build-stamp-<变体>。要强制重编用 -Force。
+
+默认会自动结束占用产物的实例：运行中的 Coax.Desktop / Coax.MockAgent 会锁住自己那份
+bin 或 artifacts 下的 exe/dll，结束之后还要等句柄真正释放才开编（最多等 20 s）。
+普通权限结束不掉的高权限实例（早期测试留下的进程）会用提权 taskkill 再试一次。
+
+退出码：0 成功（含跳过）；1 编译/单测/发布失败；2 缺少工程文件；3 产物被占用且未能在 20 s 内解锁（-NoKill / -NoElevate 时可能提前返回）。
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
+    [switch]$Dev,
     [switch]$Fast,
     [switch]$Kill,
+    [switch]$NoKill,
+    [switch]$NoElevate,
+    [switch]$Force,
     [switch]$Tests,
     [switch]$Publish,
+    [switch]$SingleFile,
+    [switch]$Compress,
     [switch]$Detailed
 )
 
@@ -26,48 +49,267 @@ $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $repo 'desktop'
 $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
+$mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+$publishScript = Join-Path $desktop 'publish.ps1'
 $testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'
 
-$target = if ($Fast) { $fastProject } else { $solution }
-if (-not (Test-Path $target)) { Write-Output "MISSING-PROJECT $target"; exit 2 }
+$devMode = $Dev.IsPresent -or $Fast.IsPresent
+$packageMode = (-not $devMode) -or $Publish.IsPresent
 
-# 运行中的实例会锁住 bin\<cfg>\net9.0 下的 dll，编译会以 MSB3027/MSB3021 失败。
-$running = @(Get-Process -Name 'Coax.Desktop' -ErrorAction SilentlyContinue)
-if ($running.Count -gt 0) {
-    if (-not $Kill) {
-        $pids = ($running | ForEach-Object { $_.Id }) -join ','
-        Write-Output "BUILD-BLOCKED running-pid=$pids  （加 -Kill 结束实例后重编，或手动关窗）"
+if ($devMode -and -not (Test-Path $(if ($Fast) { $fastProject } else { $solution }))) {
+    Write-Output "MISSING-PROJECT $solution"; exit 2
+}
+if ($packageMode -and -not (Test-Path $publishScript)) { Write-Output "MISSING-PROJECT $publishScript"; exit 2 }
+
+# ── 增量跳过 ──────────────────────────────────────────────────────────────
+# 源码与构建参数都没变、产物齐备时直接返回，省掉 dotnet build / publish 的几秒。
+# 指纹 = desktop/ 与 server/ChatACP.WorkerServer.Core/ 下源文件内容 + 本脚本 + 变体参数；
+# 成功后才把指纹写进 artifacts\.build-stamp-<变体>，失败路径（exit 1）不会写。
+$variant = if ($devMode) {
+    # -Publish -Dev 同时要开发编译和发布，产物集合与纯 -Dev 不同，单独算一个变体。
+    "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' })
+}
+else {
+    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' })
+}
+$stampPath = Join-Path $repo "artifacts\.build-stamp-$variant.txt"
+
+$sourceExtensions = @('.cs', '.axaml', '.csproj', '.props', '.targets', '.slnx', '.json', '.resx', '.ico', '.png', '.svg', '.ttf', '.ps1')
+$sourceFiles = @()
+foreach ($root in @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))) {
+    if (Test-Path -LiteralPath $root) {
+        $sourceFiles += @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+                $_.FullName -notmatch '\\(bin|obj)[^\\]*\\' -and $sourceExtensions -contains $_.Extension
+            })
+    }
+}
+if ($MyInvocation.MyCommand.Path) { $sourceFiles += Get-Item -LiteralPath $MyInvocation.MyCommand.Path }
+$sourceFiles = @($sourceFiles | Sort-Object FullName -Unique)
+
+$requiredOutputs = @()
+if ($devMode) {
+    $requiredOutputs += Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
+    if (-not $Fast) { $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe" }
+}
+if ($packageMode) {
+    $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
+    $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.dll'
+    $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+}
+
+$fingerprint = ''
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $buffer = New-Object byte[] 65536
+    foreach ($file in $sourceFiles) {
+        $header = [Text.Encoding]::UTF8.GetBytes("$($file.FullName.Substring($repo.Length + 1))|$($file.Length)|")
+        [void]$sha.TransformBlock($header, 0, $header.Length, $null, 0)
+        $stream = [IO.File]::OpenRead($file.FullName)
+        try {
+            while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                [void]$sha.TransformBlock($buffer, 0, $read, $null, 0)
+            }
+        }
+        finally { $stream.Dispose() }
+    }
+    $tail = [Text.Encoding]::UTF8.GetBytes("|$variant|$Configuration|$devMode|$packageMode|$($SingleFile.IsPresent)|$($Compress.IsPresent)")
+    [void]$sha.TransformBlock($tail, 0, $tail.Length, $null, 0)
+    [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
+    $fingerprint = (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+finally { $sha.Dispose() }
+
+$missingOutputs = @($requiredOutputs | Where-Object { -not (Test-Path -LiteralPath $_) })
+$stampMatches = $false
+if ((-not $Force.IsPresent) -and (-not $Kill.IsPresent) -and (Test-Path -LiteralPath $stampPath)) {
+    $stampMatches = ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $fingerprint)
+}
+$skipBuild = $stampMatches -and ($missingOutputs.Count -eq 0)
+
+# 运行中的实例会锁住产物（开发编译锁 bin\<cfg>\net9.0，发布锁 artifacts\win-x64 整个目录）。
+# 产物被占用的判据是「以读写方式独占打开失败」，比按进程名判断更准：只有真正持有句柄的那份
+# 实例才会挡住编译。默认自动结束占用者，再等到文件可写才开编；-NoKill 保留旧的报错退出。
+function Test-OutputLocked {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $handle = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $handle.Dispose()
+        return $false
+    }
+    catch [System.UnauthorizedAccessException] {
+        # 只读 / 权限问题交给编译阶段报错，不当作「被实例占用」。
+        return $false
+    }
+    catch {
+        return $true
+    }
+}
+
+$targetFiles = @()
+$locked = @()
+if (-not $skipBuild) {
+    $targetFiles = @(
+        (Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe")
+        (Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe")
+    )
+    if ($packageMode) {
+        # 发布前会删掉整个输出目录：目录里任何一个 exe / dll 还被映射，Remove-Item 就会失败。
+        $publishOut = Join-Path $repo 'artifacts\win-x64'
+        if (Test-Path -LiteralPath $publishOut) {
+            $targetFiles += @(Get-ChildItem -LiteralPath $publishOut -File |
+                Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+        }
+    }
+    $targetFiles = @($targetFiles | Where-Object { Test-Path -LiteralPath $_ })
+    $locked = @($targetFiles | Where-Object { Test-OutputLocked $_ })
+}
+$allowElevate = -not $NoElevate.IsPresent
+
+function Stop-Instance {
+    param($Instance)
+    try {
+        Stop-Process -Id $Instance.Id -Force -ErrorAction Stop
+        Write-Output "STOPPED pid=$($Instance.Id) name=$($Instance.ProcessName)"
+        return
+    }
+    catch {
+        $firstError = $_.Exception.Message
+    }
+    # 提权启动的实例（早期 -Shot / 手工 run 的高权限进程）普通权限结束不掉：走 UAC 提权 taskkill。
+    if (-not $allowElevate) {
+        Write-Output "STOP-FAILED pid=$($Instance.Id) name=$($Instance.ProcessName) err=$firstError"
+        return
+    }
+    try {
+        $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+        $helper = Start-Process -FilePath $taskkill -Verb RunAs -PassThru -Wait -WindowStyle Hidden `
+            -ArgumentList '/F', '/PID', "$($Instance.Id)" -ErrorAction Stop
+        Write-Output "STOPPED-ELEVATED pid=$($Instance.Id) name=$($Instance.ProcessName) taskkill=$($helper.ExitCode)"
+    }
+    catch {
+        Write-Output "STOP-FAILED pid=$($Instance.Id) name=$($Instance.ProcessName) err=$firstError（提权失败：$($_.Exception.Message)）"
+    }
+}
+
+# 结束之后句柄还会短暂存活（渲染线程收尾、映射文件延迟释放）：以「产物可写」为判据重试。
+function Wait-OutputsUnlocked {
+    param([int]$Seconds)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        if (@($targetFiles | Where-Object { Test-OutputLocked $_ }).Count -eq 0) {
+            return $timer.Elapsed.TotalSeconds
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $Seconds) { return -1 }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Format-LockedList {
+    param([string[]]$Paths)
+    if ($Paths.Count -eq 0) { return '(none)' }
+    # 发布目录里一份实例会同时占住几十个 dll：只列前两个，其余给数量。
+    $head = ($Paths | Select-Object -First 2 | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
+    if ($Paths.Count -gt 2) { return "$head 等 $($Paths.Count) 个文件" }
+    return $head
+}
+
+if ($locked.Count -gt 0 -or $Kill) {
+    if ($NoKill) {
+        Write-Output ("BUILD-BLOCKED locked={0}  （-NoKill：不自动结束实例）" -f (Format-LockedList $locked))
         exit 3
     }
-    foreach ($proc in $running) {
-        Stop-Process -Id $proc.Id -Force
-        Write-Output "KILLED pid=$($proc.Id)"
+    # 先按镜像所在目录精确匹配；取不到 Path 的实例（旧构建残留、权限受限）留到兜底轮。
+    $lockedDirs = @($locked | ForEach-Object { Split-Path $_ -Parent } | Sort-Object -Unique)
+    $fallback = @()
+    foreach ($proc in @(Get-Process -Name 'Coax.Desktop', 'Coax.MockAgent' -ErrorAction SilentlyContinue)) {
+        $exe = $null
+        try { $exe = $proc.Path } catch { }
+        if (-not $exe) { $fallback += $proc; continue }
+        if ($Kill -or ($lockedDirs -contains (Split-Path $exe -Parent))) { Stop-Instance $proc }
     }
-    Start-Sleep -Milliseconds 500
+    $waited = Wait-OutputsUnlocked 8
+    if ($waited -lt 0) {
+        foreach ($proc in $fallback) { Stop-Instance $proc }
+        $waited = Wait-OutputsUnlocked 12
+    }
+    if ($waited -lt 0) {
+        $still = @($targetFiles | Where-Object { Test-OutputLocked $_ })
+        Write-Output ("BUILD-BLOCKED locked={0}  （20 s 内未解锁，可能被其它进程占用）" -f (Format-LockedList $still))
+        exit 3
+    }
+    Write-Output ("UNLOCKED waited={0:N1}s" -f $waited)
 }
 
 # UseSharedCompilation=false：不驻留 VBCSCompiler 节点，避免它长时间占用 bin 下的文件句柄。
 $verbosity = if ($Detailed) { 'n' } else { 'm' }
-$label = if ($Fast) { 'Coax.Desktop.csproj' } else { 'Coax.slnx' }
 $started = Get-Date
-Write-Output "BUILD $Configuration $label"
-dotnet build $target -c $Configuration -p:UseSharedCompilation=false -v $verbosity
-if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
-$outputs = [ordered]@{
-    'Coax.Desktop'   = Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
-    'Coax.MockAgent' = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+if ($devMode -and -not $skipBuild) {
+    $target = if ($Fast) { $fastProject } else { $solution }
+    $label = if ($Fast) { 'Coax.Desktop.csproj' } else { 'Coax.slnx' }
+    Write-Output "BUILD $Configuration $label"
+    dotnet build $target -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+    if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+
+    $outputs = [ordered]@{
+        'Coax.Desktop'   = Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
+        'Coax.MockAgent' = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+    }
+    foreach ($name in $outputs.Keys) {
+        $path = $outputs[$name]
+        if (Test-Path $path) {
+            $item = Get-Item $path
+            Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $path, ($item.Length / 1MB), $item.LastWriteTime)
+        }
+        else {
+            Write-Output "OUT-MISSING $path"
+        }
+    }
 }
-foreach ($name in $outputs.Keys) {
-    $path = $outputs[$name]
-    if (Test-Path $path) {
-        $item = Get-Item $path
-        Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $path, ($item.Length / 1MB), $item.LastWriteTime)
+
+if ($packageMode -and -not $skipBuild) {
+    # --mock 依赖 Coax.MockAgent.exe：发布包只有桌面进程，所以这条开发期辅助线单独编。
+    Write-Output "BUILD $Configuration Coax.MockAgent.csproj"
+    dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+    if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+
+    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent))"
+    $publishArgs = @{ Configuration = $Configuration; Runtime = 'win-x64' }
+    if ($SingleFile) { $publishArgs.SingleFile = $true }
+    if ($Compress) { $publishArgs.Compress = $true }
+    & $publishScript @publishArgs
+    if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+
+    $mockExe = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+    if (Test-Path $mockExe) {
+        $item = Get-Item $mockExe
+        Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $mockExe, ($item.Length / 1MB), $item.LastWriteTime)
     }
     else {
-        Write-Output "OUT-MISSING $path"
+        Write-Output "OUT-MISSING $mockExe"
     }
 }
+
+if ($skipBuild) {
+    Write-Output ("SKIP unchanged variant={0}  sources={1}  stamp={2}" -f $variant, $sourceFiles.Count, $fingerprint.Substring(0, 12))
+    foreach ($path in $requiredOutputs) {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path
+            Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $path, ($item.Length / 1MB), $item.LastWriteTime)
+        }
+        else {
+            Write-Output "OUT-MISSING $path"
+        }
+    }
+}
+else {
+    # 只有走到这里才代表构建成功（失败路径都已 exit 1），此时才更新指纹。
+    $stampDir = Split-Path $stampPath -Parent
+    if (-not (Test-Path -LiteralPath $stampDir)) { New-Item -ItemType Directory -Force -Path $stampDir | Out-Null }
+    Set-Content -LiteralPath $stampPath -Value $fingerprint -NoNewline -Encoding ascii
+}
+
 Write-Output ("ELAPSED {0:N1}s" -f ((Get-Date) - $started).TotalSeconds)
 
 if ($Tests) {
@@ -75,11 +317,6 @@ if ($Tests) {
     dotnet test $testProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
     if ($LASTEXITCODE -ne 0) { Write-Output "TEST-FAILED exit=$LASTEXITCODE"; exit 1 }
     Write-Output 'TESTS-OK'
-}
-
-if ($Publish) {
-    & (Join-Path $desktop 'publish.ps1') -Configuration $Configuration
-    if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 }
 
 exit 0

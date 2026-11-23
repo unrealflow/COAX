@@ -6,8 +6,14 @@ using System.Text.RegularExpressions;
 
 namespace Coax.Desktop.Services;
 
-/// <summary>一条 cron 作业（对齐 cronConfig.ts 的形状；持久化到 <c>~/.chatacp/cron.json</c>）。</summary>
-public sealed record CronJob(string Id, string Cron, string Prompt, bool Enabled, DateTimeOffset? NextRun, DateTimeOffset? LastRun);
+/// <summary>
+/// 一条 cron 作业（对齐 cronConfig.ts 的形状；持久化到 <c>~/.chatacp/cron.json</c>）。
+/// <see cref="Workspace"/> 是触发目标工作区：进程内只应有一个调度所有者，作业按它投递到所属工作区。
+/// 旧文件没有该字段（空串）时按第一个驻留工作区处理。
+/// </summary>
+public sealed record CronJob(
+    string Id, string Cron, string Prompt, bool Enabled,
+    DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "");
 
 /// <summary>auto-continue 判定结果；<see cref="Continue"/> 为 true 时 <see cref="Prompt"/> 是要重发的提示。</summary>
 public sealed record AutoContinueDecision(bool Continue, string? Prompt, string Reason);
@@ -20,6 +26,9 @@ public sealed record GitSnapshot(bool Available, string? Head, string? Branch, i
 ///
 /// 配置只读共用来源（§11-8）：auto-continue 读 <c>~/.chatacp/auto-continue.json</c>、
 /// webhook 读 <c>agents.json</c>；cron 作业写桌面版自己的 <c>~/.chatacp/cron.json</c>。
+///
+/// cron 的存储与计时器是进程级共享的：每个工作区一个服务实例只负责「显示自己的作业 + 接收到点事件」，
+/// 作业带工作区目标，由唯一调度所有者按目标投递。这样两个驻留工作区不会各触发一次、也不会互相覆盖配置。
 /// </summary>
 public sealed class AutomationService : IAsyncDisposable
 {
@@ -27,27 +36,53 @@ public sealed class AutomationService : IAsyncDisposable
     private const int SchedulerIntervalMs = 20_000;
     private const int GitTimeoutMs = 20_000;
 
+    // ── cron 共享存储（进程级唯一调度所有者）──
+    private static readonly object CronGate = new();
+    private static readonly List<CronJob> CronJobs = [];
+    private static readonly List<WeakReference<AutomationService>> CronOwners = [];
+    private static Timer? CronTimer;
+    private static bool CronLoaded;
+
     private readonly string _cwd;
     private readonly Action<string>? _log;
     private readonly TaskRunner _tasks;
-    private readonly string _cronPath;
-    private readonly object _gate = new();
-    private readonly List<CronJob> _jobs = [];
-    private Timer? _timer;
 
     public AutomationService(string cwd, Action<string>? log = null)
     {
         _cwd = cwd;
         _log = log;
         _tasks = new TaskRunner(cwd, log);
-        _cronPath = Path.Combine(SharedConfig.Home, "cron.json");
-        LoadJobs();
+        lock (CronGate)
+        {
+            CronOwners.RemoveAll(w =>
+            {
+                if (!w.TryGetTarget(out var target)) return true;
+                return ReferenceEquals(target, this);
+            });
+            CronOwners.Add(new WeakReference<AutomationService>(this));
+            EnsureCronLoadedLocked();
+        }
     }
+
+    /// <summary>共享 cron 文件（各工作区同一份）。</summary>
+    public static string CronPath => Path.Combine(SharedConfig.Home, "cron.json");
 
     public IReadOnlyList<CronJob> Jobs
     {
-        get { lock (_gate) return _jobs.ToList(); }
+        get
+        {
+            lock (CronGate)
+            {
+                EnsureCronLoadedLocked();
+                return CronJobs.Where(Owns).ToList();
+            }
+        }
     }
+
+    /// <summary>该实例是否负责这条作业（作业未标工作区时按「本工作区」显示）。</summary>
+    private bool Owns(CronJob job) =>
+        string.IsNullOrEmpty(job.Workspace)
+        || string.Equals(Normalize(job.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>任务执行器（<c>.vscode/tasks.json</c> 的 shell/process 任务；面板直接驱动）。</summary>
     public TaskRunner Tasks => _tasks;
@@ -71,115 +106,200 @@ public sealed class AutomationService : IAsyncDisposable
     public CronJob AddJob(string id, string cron, string prompt, bool enabled = true)
     {
         CronJob job;
-        lock (_gate)
+        lock (CronGate)
         {
-            var index = _jobs.FindIndex(j => j.Id == id);
-            var last = index >= 0 ? _jobs[index].LastRun : null;
-            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron) : null, last);
-            if (index >= 0) _jobs[index] = job;
-            else _jobs.Add(job);
+            EnsureCronLoadedLocked();
+            var index = CronJobs.FindIndex(j => j.Id == id
+                && string.Equals(Normalize(j.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase));
+            var last = index >= 0 ? CronJobs[index].LastRun : null;
+            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron, _log) : null, last, Normalize(_cwd));
+            if (index >= 0) CronJobs[index] = job;
+            else CronJobs.Add(job);
+            PersistLocked();
         }
-        Persist();
-        Changed?.Invoke();
+        NotifyOwners();
         return job;
     }
 
     public bool RemoveJob(string id)
     {
         bool removed;
-        lock (_gate) removed = _jobs.RemoveAll(j => j.Id == id) > 0;
-        if (!removed) return false;
-        Persist();
-        Changed?.Invoke();
-        return true;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            removed = CronJobs.RemoveAll(j => j.Id == id && Owns(j)) > 0;
+            if (removed) PersistLocked();
+        }
+        if (removed) NotifyOwners();
+        return removed;
     }
 
     public void SetJobEnabled(string id, bool enabled)
     {
-        lock (_gate)
+        lock (CronGate)
         {
-            var index = _jobs.FindIndex(j => j.Id == id);
+            EnsureCronLoadedLocked();
+            var index = CronJobs.FindIndex(j => j.Id == id && Owns(j));
             if (index < 0) return;
-            var job = _jobs[index];
-            _jobs[index] = job with { Enabled = enabled, NextRun = enabled ? NextOrNull(job.Cron) : null };
+            var job = CronJobs[index];
+            CronJobs[index] = job with
+            {
+                Enabled = enabled,
+                NextRun = enabled ? NextOrNull(job.Cron, _log) : null,
+                // 旧作业没有目标：启用时绑定到当前工作区，之后的触发不会再落到所有工作区。
+                Workspace = string.IsNullOrEmpty(job.Workspace) ? Normalize(_cwd) : job.Workspace,
+            };
+            PersistLocked();
         }
-        Persist();
-        Changed?.Invoke();
+        NotifyOwners();
     }
 
-    /// <summary>每 20s 检查一次（Timer）；到点触发 <see cref="JobFired"/> 并重算 NextRun。</summary>
+    /// <summary>启动进程级唯一调度（20s 一次）；重复调用无副作用。</summary>
     public void StartScheduler()
     {
-        lock (_gate)
+        lock (CronGate)
         {
-            _timer ??= new Timer(_ => Tick(), null, SchedulerIntervalMs, SchedulerIntervalMs);
+            EnsureCronLoadedLocked();
+            CronTimer ??= new Timer(_ => Tick(), null, SchedulerIntervalMs, SchedulerIntervalMs);
         }
     }
 
     public void StopScheduler()
     {
-        lock (_gate)
+        lock (CronGate)
         {
-            _timer?.Dispose();
-            _timer = null;
+            CronTimer?.Dispose();
+            CronTimer = null;
         }
     }
 
-    private void Tick()
+    private static void Tick()
     {
         List<CronJob> fired;
         try
         {
             var now = DateTimeOffset.Now;
             fired = [];
-            lock (_gate)
+            lock (CronGate)
             {
-                for (var i = 0; i < _jobs.Count; i++)
+                EnsureCronLoadedLocked();
+                for (var i = 0; i < CronJobs.Count; i++)
                 {
-                    var job = _jobs[i];
+                    var job = CronJobs[i];
                     if (!job.Enabled || job.NextRun is null || now < job.NextRun.Value) continue;
                     var updated = job with { LastRun = now, NextRun = NextOrNull(job.Cron) };
-                    _jobs[i] = updated;
+                    CronJobs[i] = updated;
                     fired.Add(updated);
                 }
+                if (fired.Count > 0) PersistLocked();
             }
         }
         catch (Exception ex)
         {
-            _log?.Invoke($"[automation] cron 检查异常：{ex.GetType().Name}");
+            LogOwners($"[automation] cron 检查异常：{ex.GetType().Name}");
             return;
         }
 
         if (fired.Count == 0) return;
-        Persist();
         // 事件在锁外触发，避免订阅方回调里再进锁造成死锁。
-        Changed?.Invoke();
+        NotifyOwners();
         foreach (var job in fired)
         {
-            try { JobFired?.Invoke(job); }
-            catch (Exception ex) { _log?.Invoke($"[automation] JobFired 处理异常：{ex.GetType().Name}"); }
+            var owner = OwnerFor(job);
+            if (owner is null)
+            {
+                LogOwners($"[automation] cron {job.Id} 到点，但目标工作区未驻留（{job.Workspace}）");
+                continue;
+            }
+            try { owner.JobFired?.Invoke(job); }
+            catch (Exception ex) { owner._log?.Invoke($"[automation] JobFired 处理异常：{ex.GetType().Name}"); }
         }
     }
 
-    private DateTimeOffset? NextOrNull(string cron)
+    /// <summary>到点作业的目标实例；旧作业（无工作区）交给第一个驻留工作区。</summary>
+    private static AutomationService? OwnerFor(CronJob job)
+    {
+        List<AutomationService> owners;
+        lock (CronGate)
+        {
+            owners = CronOwners
+                .Select(w => w.TryGetTarget(out var target) ? target : null)
+                .Where(o => o is not null)
+                .Select(o => o!)
+                .ToList();
+        }
+        if (owners.Count == 0) return null;
+        if (string.IsNullOrEmpty(job.Workspace)) return owners[0];
+        var target = Normalize(job.Workspace);
+        return owners.FirstOrDefault(o => string.Equals(Normalize(o._cwd), target, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void NotifyOwners()
+    {
+        List<AutomationService> owners;
+        lock (CronGate)
+        {
+            owners = CronOwners
+                .Select(w => w.TryGetTarget(out var target) ? target : null)
+                .Where(o => o is not null)
+                .Select(o => o!)
+                .ToList();
+        }
+        foreach (var owner in owners)
+        {
+            try { owner.Changed?.Invoke(); }
+            catch (Exception) { /* 单个面板回调失败不影响其他工作区 */ }
+        }
+    }
+
+    private static void LogOwners(string message)
+    {
+        lock (CronGate)
+        {
+            foreach (var reference in CronOwners)
+            {
+                if (reference.TryGetTarget(out var owner)) owner._log?.Invoke(message);
+            }
+        }
+    }
+
+    private static string Normalize(string path)
+    {
+        try { return Path.GetFullPath(path).TrimEnd('\\', '/'); }
+        catch (Exception) { return path.TrimEnd('\\', '/'); }
+    }
+
+    private static DateTimeOffset? NextOrNull(string cron, Action<string>? log = null)
     {
         if (!CronExpression.TryParse(cron, out var expr, out var error) || expr is null)
         {
-            _log?.Invoke($"[automation] cron 表达式无效（{cron}）：{error}");
+            log?.Invoke($"[automation] cron 表达式无效（{cron}）：{error}");
             return null;
         }
         var next = expr.Next(DateTimeOffset.Now);
         return next == DateTimeOffset.MaxValue ? null : next;
     }
 
-    private void LoadJobs()
+    /// <summary>首次访问时读一次共享文件；损坏文件移出隔离，不以空表覆盖原始字节。</summary>
+    private static void EnsureCronLoadedLocked()
     {
+        if (CronLoaded) return;
+        CronLoaded = true;
+        var jobs = ReadDiskJobsLocked();
+        CronRev = ReadDiskRevLocked();
+        CronJobs.Clear();
+        CronJobs.AddRange(jobs);
+    }
+
+    /// <summary>读共享文件；解析失败返回空集（隔离由 <see cref="EnsureCronLoadedLocked"/> 负责）。</summary>
+    private static List<CronJob> ReadDiskJobsLocked()
+    {
+        var list = new List<CronJob>();
+        if (!File.Exists(CronPath)) return list;
         try
         {
-            if (!File.Exists(_cronPath)) return;
-            if (JsonNode.Parse(File.ReadAllText(_cronPath)) is not JsonObject root) return;
-            if (root["jobs"] is not JsonArray array) return;
-
+            if (JsonNode.Parse(File.ReadAllText(CronPath)) is not JsonObject root) return list;
+            if (root["jobs"] is not JsonArray array) return list;
             foreach (var item in array)
             {
                 if (item is not JsonObject o) continue;
@@ -187,51 +307,104 @@ public sealed class AutomationService : IAsyncDisposable
                 var cron = Str(o, "cron");
                 if (id is null || cron is null) continue;
                 var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : true;
-                _jobs.Add(new CronJob(
+                list.Add(new CronJob(
                     id,
                     cron,
                     Str(o, "prompt") ?? "继续",
                     enabled,
                     enabled ? NextOrNull(cron) : null,
-                    ParseTime(o["lastRun"])));
+                    ParseTime(o["lastRun"]),
+                    Str(o, "workspace") ?? ""));
             }
+            return list;
         }
         catch (Exception ex)
         {
-            // 损坏的 cron.json 不应影响启动：当作空作业表，后续写入会覆盖。
-            _log?.Invoke($"[automation] cron.json 损坏，已忽略：{ex.GetType().Name}");
+            var quarantined = AtomicFile.TryQuarantine(CronPath);
+            LogOwners($"[automation] cron.json 损坏（{ex.GetType().Name}），已隔离：{quarantined ?? "未隔离"}");
+            return list;
         }
     }
 
-    private void Persist()
+    /// <summary>
+    /// 整表写回：先合并磁盘上的其他作业（含其他进程写入的），再原子替换。
+    /// «读盘 → 合并 → 原子替换» 整段持跨进程写锁，两个桌面实例同时改作业时不会互相覆盖；
+    /// 文件里的 <c>rev</c> 每次写入 +1，读到的版次比本地见过的更新说明有并发写入，按合并处理并记录。
+    /// </summary>
+    private static void PersistLocked()
     {
         try
         {
-            List<CronJob> snapshot;
-            lock (_gate) snapshot = _jobs.ToList();
-
-            var array = new JsonArray();
-            foreach (var job in snapshot)
+            using var gate = AtomicFile.Acquire(CronPath, TimeSpan.FromSeconds(2));
+            const int maxAttempts = 3;
+            for (var attempt = 1; ; attempt++)
             {
-                array.Add(new JsonObject
-                {
-                    ["id"] = job.Id,
-                    ["cron"] = job.Cron,
-                    ["prompt"] = job.Prompt,
-                    ["enabled"] = job.Enabled,
-                    ["lastRun"] = job.LastRun?.ToString("o"),
-                });
-            }
+                var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
+                foreach (var job in ReadDiskJobsLocked()) byKey[CronKey(job)] = job;
+                foreach (var job in CronJobs) byKey[CronKey(job)] = job;
 
-            Directory.CreateDirectory(SharedConfig.Home);
-            var payload = new JsonObject { ["version"] = 1, ["jobs"] = array };
-            File.WriteAllText(_cronPath, payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                var diskRev = ReadDiskRevLocked();
+                if (diskRev != CronRev) LogOwners($"[automation] cron.json 被其他进程写过（diskRev={diskRev} seen={CronRev}），已合并");
+                var rev = Math.Max(diskRev, CronRev) + 1;
+
+                var array = new JsonArray();
+                foreach (var job in byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    array.Add(new JsonObject
+                    {
+                        ["id"] = job.Id,
+                        ["cron"] = job.Cron,
+                        ["prompt"] = job.Prompt,
+                        ["enabled"] = job.Enabled,
+                        ["lastRun"] = job.LastRun?.ToString("o"),
+                        ["workspace"] = job.Workspace,
+                    });
+                }
+
+                var payload = new JsonObject { ["version"] = 1, ["rev"] = rev, ["jobs"] = array };
+                AtomicFile.WriteAllText(CronPath, payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                CronRev = rev;
+
+                // 换名后再读版次：无 rev 的覆盖、文件被删、读取失败都算冲突，重新合并。
+                var after = ReadDiskRevLocked();
+                if (after == rev) return;
+                if (attempt >= maxAttempts)
+                {
+                    LogOwners($"[automation] cron.json 写入后版次不一致（diskRev={after} expected={rev}），保留本次内容");
+                    return;
+                }
+                LogOwners($"[automation] cron.json 写入后被覆盖（diskRev={after} expected={rev}），重新合并");
+            }
+        }
+        catch (TimeoutException)
+        {
+            LogOwners("[automation] cron.json 写锁等待超时，本次未写入（避免无锁覆盖）");
         }
         catch (Exception ex)
         {
-            _log?.Invoke($"[automation] cron 持久化失败：{ex.GetType().Name}");
+            LogOwners($"[automation] cron 持久化失败：{ex.GetType().Name}");
         }
     }
+
+    /// <summary>共享 cron 文件的版次（本地最后读到 / 写下的值）。</summary>
+    private static long CronRev;
+
+    private static long ReadDiskRevLocked()
+    {
+        try
+        {
+            if (!File.Exists(CronPath)) return 0;
+            if (JsonNode.Parse(File.ReadAllText(CronPath)) is not JsonObject root) return 0;
+            return root["rev"] is JsonValue value && value.TryGetValue<long>(out var rev) ? rev : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private static string CronKey(CronJob job) =>
+        Normalize(job.Workspace) + "|" + job.Id;
 
     // ─────────────────────────── auto-continue（autoContinue.ts） ───────────────────────────
 

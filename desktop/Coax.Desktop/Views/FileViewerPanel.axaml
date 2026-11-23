@@ -61,6 +61,9 @@
         </ItemsControl>
       </ScrollViewer>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+        <!-- 编码角标：读盘时按 BOM / UTF-8 校验 / GB18030 检测，切换页签时由 VM 清空。 -->
+        <TextBlock Classes="fieldDesc" Text="{Binding EncodingLabel}" VerticalAlignment="Center"
+                   Margin="0,0,6,0" ToolTip.Tip="按字节检测到的文件编码" />
         <Button Classes="iconBtn" ToolTip.Tip="在文件中查找 (Ctrl+F)"
                 Command="{Binding ToggleFindCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
@@ -103,6 +106,12 @@
       <ScrollViewer IsVisible="{Binding ShowText}" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Auto">
         <ItemsControl x:Name="LineList" ItemsSource="{Binding Lines}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <!-- 只为落在视口里的行建控件：上万行的文件不再一次性实例化整棵行模板。 -->
+              <VirtualizingStackPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:ViewerLine">
               <Border Classes="viewerLine" Classes.match="{Binding IsMatch}">
@@ -139,11 +148,17 @@
         <ctl:MarkdownBlock Text="{Binding MarkdownText}" BasePath="{Binding MarkdownBasePath}" />
       </ScrollViewer>
 
-      <!-- 图片预览 -->
+      <!-- 图片预览：解码宽度按本 ScrollViewer 的视口回填（SetImageViewport），不整张原图解码。 -->
       <ScrollViewer IsVisible="{Binding ShowImage}" VerticalScrollBarVisibility="Auto"
-                    HorizontalScrollBarVisibility="Auto">
-        <Image Source="{Binding PreviewBitmap}" Stretch="Uniform" />
+                    HorizontalScrollBarVisibility="Auto" SizeChanged="OnImageViewportSized">
+        <Image x:Name="PreviewImage" Source="{Binding PreviewBitmap}" Stretch="Uniform" />
       </ScrollViewer>
+
+      <!-- 大文件：后台分词期间只给状态，不阻塞输入与页签切换。 -->
+      <StackPanel Classes="viewerEmpty" IsVisible="{Binding ShowLoading}">
+        <TextBlock Classes="viewerEmptyTitle" Text="正在载入" />
+        <TextBlock Classes="viewerEmptyHint" Text="{Binding LoadingText}" />
+      </StackPanel>
 
       <!-- 空态：与工作台空态共用 `emptyMark*` 艺术图族（品牌标 + 虚线环 + 呼吸辉光）。 -->
       <StackPanel Classes="viewerEmpty" IsVisible="{Binding ShowEmpty}">
@@ -151,6 +166,7 @@
           <Ellipse Classes="emptyMarkGlow" />
           <Ellipse Classes="emptyMarkRing" />
           <ctl:CoaxIcon Classes="emptyMarkGlyph" Data="{StaticResource IconAcpMark}" />
+        <ctl:CoaxIcon Classes="stillMark" Data="{StaticResource IconAcpMark}" />
         </Panel>
         <TextBlock Classes="viewerEmptyTitle" Text="文件查看器" />
         <TextBlock Classes="viewerEmptyHint"

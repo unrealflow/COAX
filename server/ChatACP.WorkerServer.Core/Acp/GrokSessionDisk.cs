@@ -17,8 +17,15 @@ public static partial class GrokSessionDisk
 
     public const int DefaultPage = 100;
 
+    /// <summary>
+    /// 会话根覆盖：取证把 <c>~/.grok/sessions</c> 指向隔离目录，避免探针在真实历史里
+    /// 重命名 / 删除条目。生产路径为 null。
+    /// </summary>
+    public static string? HomeOverride { get; set; }
+
     public static string GetGrokSessionsRoot(string? home = null)
     {
+        home ??= HomeOverride;
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return Path.Combine(home, ".grok", "sessions");
     }
@@ -284,6 +291,7 @@ public static partial class GrokSessionDisk
             {
                 SessionId = s.SessionId,
                 Cwd = s.Cwd,
+                LoadCwd = s.LoadCwd,
                 Title = s.Title,
                 CreatedAt = s.CreatedAt,
                 UpdatedAt = s.UpdatedAt,
@@ -298,16 +306,31 @@ public static partial class GrokSessionDisk
     public static GrokDiskSession? FindSession(string sessionId, string? cwd = null, string? home = null)
     {
         var root = GetGrokSessionsRoot(home);
-        List<string> files;
-        if (!string.IsNullOrEmpty(cwd))
-            files = SummaryFilesForCwd(root, cwd);
-        else
-            files = [];
-        if (files.Count == 0) files = CachedSummaryFiles(root) ?? [];
+        var files = !string.IsNullOrEmpty(cwd) ? SummaryFilesForCwd(root, cwd) : [];
+        if (FindInFiles(files, sessionId) is { } scoped) return scoped;
+        var all = CachedSummaryFiles(root);
+        if (all is null || ReferenceEquals(all, files)) return null;
+        return FindInFiles(all, sessionId);
+    }
+
+    /// <summary>
+    /// 在候选 summary 里找一条会话：目录名即会话 id（<c>sessions/&lt;cwd&gt;/&lt;id&gt;/summary.json</c>），
+    /// 先按路径命中，免去逐条读盘 + 反序列化全部 summary（本机上千条时这段要数秒）；
+    /// 非常规布局再逐条读内容比对。
+    /// </summary>
+    private static GrokDiskSession? FindInFiles(List<string> files, string sessionId)
+    {
         foreach (var f in files)
         {
-            var s = ReadSummary(f);
-            if (s?.SessionId == sessionId) return s;
+            if (!string.Equals(Path.GetFileName(Path.GetDirectoryName(f)), sessionId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (ReadSummary(f) is { } hit && string.Equals(hit.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))
+                return hit;
+        }
+        foreach (var f in files)
+        {
+            if (ReadSummary(f) is { } s && string.Equals(s.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))
+                return s;
         }
         return null;
     }
@@ -318,7 +341,8 @@ public static partial class GrokSessionDisk
     /// </summary>
     public static string ResolveLoadCwd(string sessionId, string fallbackCwd, string? home = null)
     {
-        var disk = FindSession(sessionId, home: home);
+        // 先用调用方 cwd 缩小范围，跨工作区（记录 cwd 不同）再落到全量查找。
+        var disk = FindSession(sessionId, fallbackCwd, home);
         if (!string.IsNullOrEmpty(disk?.LoadCwd)) return disk!.LoadCwd;
         if (OperatingSystem.IsWindows()) return Path.GetFullPath(fallbackCwd);
         return fallbackCwd;

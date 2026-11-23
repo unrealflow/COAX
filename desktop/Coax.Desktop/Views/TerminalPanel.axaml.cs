@@ -51,7 +51,8 @@ public partial class TerminalPanel : UserControl
                 _scroller.SizeChanged -= OnTermSized;
                 _scroller.SizeChanged += OnTermSized;
             }
-            _vm.EnsureStarted();
+            // PTY 等面板真正可见再起：右栏关着时恢复出来的终端页签不该在后台拉起 shell。
+            if (IsEffectivelyVisible) _vm.EnsureStarted();
             Dispatcher.UIThread.Post(() =>
             {
                 _sink?.Focus();
