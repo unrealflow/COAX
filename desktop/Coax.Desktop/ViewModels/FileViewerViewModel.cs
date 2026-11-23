@@ -21,22 +21,26 @@ public sealed record CodeToken(string Text, TokenKind Kind)
 /// <summary>代码查看器的一行：行号 + 高亮片段。</summary>
 public partial class ViewerLine : ObservableObject
 {
-    public ViewerLine(int lineNo, IReadOnlyList<CodeToken> tokens)
+    public ViewerLine(int lineNo, IReadOnlyList<CodeToken> tokens, string source = "")
     {
         LineNo = lineNo;
         Tokens = tokens;
+        Source = source;
     }
 
     public int LineNo { get; }
 
     public IReadOnlyList<CodeToken> Tokens { get; }
 
+    /// <summary>原始行文本：查找直接按它匹配，免去每次按键拼接 token。</summary>
+    public string Source { get; }
+
     /// <summary>命中查找词（Ctrl+F）；行级布尔驱动行底色，不改写高亮片段。</summary>
     [ObservableProperty]
     private bool _isMatch;
 }
 
-public enum PreviewKind { Empty, Text, Markdown, Image }
+public enum PreviewKind { Empty, Loading, Text, Markdown, Image }
 
 /// <summary>面包屑一项（目录段或文件名）。</summary>
 public sealed record CrumbItem(string Label, bool IsFile);
@@ -60,6 +64,25 @@ public sealed partial class EditorTab : ObservableObject
 
     [ObservableProperty]
     private bool _isDirty;
+
+    /// <summary>已分词的文本行（切回页签直接复用，只有首次打开或磁盘变更后才重算）。</summary>
+    public List<ViewerLine>? CachedLines { get; set; }
+
+    /// <summary>已读入的 Markdown 正文；与 <see cref="CachedLines"/> 互斥。</summary>
+    public string? CachedMarkdown { get; set; }
+
+    /// <summary>缓存对应的文件长度与写入时间；磁盘变更时据此失效。</summary>
+    public long CachedLength { get; set; }
+
+    public DateTime CachedWriteTime { get; set; }
+
+    public void Invalidate()
+    {
+        CachedLines = null;
+        CachedMarkdown = null;
+        CachedLength = 0;
+        CachedWriteTime = default;
+    }
 
     public string Tooltip => IsDirty ? Path + "（磁盘已更新）" : Path;
 }
@@ -108,14 +131,19 @@ public partial class FileViewerViewModel : ObservableObject
     {
         Root = root;
         Breadcrumbs = [];
-        Lines = [];
     }
 
     public string Root { get; }
 
     public ObservableCollection<CrumbItem> Breadcrumbs { get; }
 
-    public ObservableCollection<ViewerLine> Lines { get; }
+    /// <summary>当前可见的行；整体替换而不是逐行追加，上万行时只触发一次集合变更。</summary>
+    [ObservableProperty]
+    private ObservableCollection<ViewerLine> _lines = [];
+
+    /// <summary>大文件后台分词期间的状态文案。</summary>
+    [ObservableProperty]
+    private string _loadingText = "正在解析文件…";
 
     [ObservableProperty]
     private PreviewKind _kind;
@@ -133,6 +161,10 @@ public partial class FileViewerViewModel : ObservableObject
     [ObservableProperty]
     private string _markdownBasePath = "";
 
+    /// <summary>读盘时检测到的编码（BOM 优先，其次 UTF-8 严格校验，最后 GB18030）。</summary>
+    [ObservableProperty]
+    private string _encodingLabel = "";
+
     [ObservableProperty]
     private Bitmap? _previewBitmap;
 
@@ -140,6 +172,8 @@ public partial class FileViewerViewModel : ObservableObject
     private string? _errorText;
 
     public bool ShowEmpty => Kind == PreviewKind.Empty;
+
+    public bool ShowLoading => Kind == PreviewKind.Loading;
 
     public bool ShowText => Kind == PreviewKind.Text;
 
@@ -152,6 +186,7 @@ public partial class FileViewerViewModel : ObservableObject
     partial void OnKindChanged(PreviewKind value)
     {
         OnPropertyChanged(nameof(ShowEmpty));
+        OnPropertyChanged(nameof(ShowLoading));
         OnPropertyChanged(nameof(ShowText));
         OnPropertyChanged(nameof(ShowMarkdown));
         OnPropertyChanged(nameof(ShowImage));
@@ -175,13 +210,16 @@ public partial class FileViewerViewModel : ObservableObject
 
     private void CloseCore()
     {
+        _loadGeneration++;
         DetachWatcher();
+        ClearPreviewBitmap();
         Kind = PreviewKind.Empty;
         FilePath = "";
         ErrorText = null;
+        EncodingLabel = "";
         FindOpen = false;
         FindText = "";
-        Lines.Clear();
+        Lines = [];
         Breadcrumbs.Clear();
         ActiveTab = null;
     }
@@ -215,8 +253,7 @@ public partial class FileViewerViewModel : ObservableObject
         foreach (var line in Lines)
         {
             var hit = needle.Length > 0 &&
-                      string.Concat(line.Tokens.Select(t => t.Text))
-                          .Contains(needle, StringComparison.OrdinalIgnoreCase);
+                      line.Source.Contains(needle, StringComparison.OrdinalIgnoreCase);
             line.IsMatch = hit;
             if (hit) hits++;
         }
@@ -250,6 +287,9 @@ public partial class FileViewerViewModel : ObservableObject
     private FileSystemWatcher? _watcher;
     private string? _watchedPath;
     private System.Threading.Timer? _reloadTimer;
+
+    /// <summary>载入代号：切页签 / 再打开时旧的后台分词结果据此丢弃。</summary>
+    private int _loadGeneration;
 
     private void AttachWatcher(string fullPath)
     {
@@ -338,10 +378,55 @@ public partial class FileViewerViewModel : ObservableObject
 
     private void ActivateTab(EditorTab tab)
     {
+        // 切页签即作废上一份后台分词，避免旧结果盖到新页签的视图上。
+        _loadGeneration++;
         foreach (var other in Tabs) other.IsActive = ReferenceEquals(other, tab);
         ActiveTab = tab;
         tab.IsDirty = false;
+        if (TryRestoreTab(tab)) return;
         LoadFile(tab.Path);
+    }
+
+    /// <summary>页签已有与磁盘一致的缓存时直接换回视图，避免重读 + 重新分词 + 重建控件。</summary>
+    private bool TryRestoreTab(EditorTab tab)
+    {
+        if (tab.CachedLines is null && tab.CachedMarkdown is null) return false;
+        try
+        {
+            var info = new FileInfo(tab.Path);
+            if (!info.Exists || info.Length != tab.CachedLength || info.LastWriteTimeUtc != tab.CachedWriteTime)
+            {
+                tab.Invalidate();
+                return false;
+            }
+        }
+        catch
+        {
+            tab.Invalidate();
+            return false;
+        }
+
+        FilePath = tab.Path;
+        FileName = tab.Name;
+        ErrorText = null;
+        EncodingLabel = "";
+        BuildBreadcrumbs(FilePath);
+        AttachWatcher(FilePath);
+        if (tab.CachedMarkdown is { } markdown)
+        {
+            ClearPreviewBitmap();
+            MarkdownText = markdown;
+            MarkdownBasePath = Path.GetDirectoryName(FilePath) ?? Root;
+            Kind = PreviewKind.Markdown;
+        }
+        else
+        {
+            ClearPreviewBitmap();
+            Lines = new ObservableCollection<ViewerLine>(tab.CachedLines!);
+            Kind = PreviewKind.Text;
+            RefreshFind();
+        }
+        return true;
     }
 
     [RelayCommand]
@@ -382,8 +467,11 @@ public partial class FileViewerViewModel : ObservableObject
         ActivateTab(Tabs[(index + delta + Tabs.Count) % Tabs.Count]);
     }
 
-    /// <summary>载入单个文件：按扩展名路由到文本高亮 / Markdown / 图片预览。</summary>
-    private void LoadFile(string path)
+    /// <summary>
+    /// 载入单个文件：按扩展名路由到文本高亮 / Markdown / 图片预览。
+    /// 读盘、图片解码与分词都在后台线程；UI 线程只切状态、替换集合，代际号丢弃过期结果。
+    /// </summary>
+    private async void LoadFile(string path)
     {
         ErrorText = null;
         try
@@ -394,44 +482,209 @@ public partial class FileViewerViewModel : ObservableObject
                 Kind = PreviewKind.Empty;
                 return;
             }
-            FilePath = Path.GetFullPath(path);
-            FileName = Path.GetFileName(path);
-            BuildBreadcrumbs(FilePath);
-            AttachWatcher(FilePath);
-            var ext = Path.GetExtension(path).ToLowerInvariant();
+
+            _loadGeneration++;
+            var generation = _loadGeneration;
+            var full = Path.GetFullPath(path);
+            FilePath = full;
+            FileName = Path.GetFileName(full);
+            BuildBreadcrumbs(full);
+            AttachWatcher(full);
+            var ext = Path.GetExtension(full).ToLowerInvariant();
             var imageExts = new[] { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico" };
             if (imageExts.Contains(ext))
             {
-                var bitmap = new Bitmap(path);
-                PreviewBitmap?.Dispose();
+                // 按视口宽度解码（宿主回填 SetImageViewport），不为看一张图把原图整张解进内存。
+                LoadingText = "正在解码图片…";
+                Kind = PreviewKind.Loading;
+                var bitmap = await Task.Run(() => DecodeImage(full)).ConfigureAwait(true);
+                if (generation != _loadGeneration)
+                {
+                    bitmap?.Dispose();
+                    return;
+                }
+                ClearPreviewBitmap();
                 PreviewBitmap = bitmap;
-                Kind = PreviewKind.Image;
+                if (bitmap is null)
+                {
+                    ErrorText = "图片解码失败：\n" + full;
+                    Kind = PreviewKind.Empty;
+                }
+                else
+                {
+                    Kind = PreviewKind.Image;
+                }
                 return;
             }
+            var info = new FileInfo(full);
+            var length = info.Exists ? info.Length : 0;
+            var writeTime = info.Exists ? info.LastWriteTimeUtc : default;
+            var tab = TabFor(full);
+
             if (ext is ".md" or ".markdown")
             {
-                MarkdownText = File.ReadAllText(path);
-                MarkdownBasePath = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Root;
+                LoadingText = $"{FileName} 正在读取…";
+                Kind = PreviewKind.Loading;
+                var (markdown, encoding, isBinary) =
+                    await Task.Run(() => ReadText(full)).ConfigureAwait(true);
+                if (generation != _loadGeneration) return;
+                if (isBinary)
+                {
+                    ShowBinary(full);
+                    return;
+                }
+                EncodingLabel = LabelOf(encoding);
+                ClearPreviewBitmap();
+                MarkdownText = markdown;
+                MarkdownBasePath = Path.GetDirectoryName(full) ?? Root;
                 Kind = PreviewKind.Markdown;
+                if (tab is not null)
+                {
+                    tab.CachedMarkdown = markdown;
+                    tab.CachedLines = null;
+                    tab.CachedLength = length;
+                    tab.CachedWriteTime = writeTime;
+                }
                 return;
             }
-            var text = File.ReadAllText(path);
-            var lang = KindOf(path);
-            Lines.Clear();
-            var no = 0;
-            foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+
+            // 先给「正在读取」的反馈，再读盘：大文件读盘不再冻结帧。
+            LoadingText = $"{FileName} 正在读取…";
+            Kind = PreviewKind.Loading;
+            var (text, detectedEncoding, binary) = await Task.Run(() => ReadText(full)).ConfigureAwait(true);
+            if (generation != _loadGeneration) return;
+            if (binary)
             {
-                no++;
-                Lines.Add(new ViewerLine(no, Scan(raw, lang)));
+                ShowBinary(full);
+                return;
             }
-            Kind = PreviewKind.Text;
-            RefreshFind();
+            EncodingLabel = LabelOf(detectedEncoding);
+            // >2 MiB 的文本只按纯文本展示，不再跑语法高亮（大文件高亮是最贵的一段）。
+            var lang = text.Length > HighlightLimit ? PlainLang : KindOf(full);
+            if (text.Length <= InlineTokenLimit)
+            {
+                var lines = Tokenize(text, lang);
+                if (generation != _loadGeneration) return;
+                ApplyLines(lines, tab, length, writeTime);
+                return;
+            }
+
+            // 大文件：读盘已在后台完成，分词继续交给后台线程；切页签 / 重新打开会让这一代结果作废。
+            LoadingText = $"{FileName} 共 {text.Length / 1024} KB，正在解析…";
+            Kind = PreviewKind.Loading;
+            var token = generation;
+            _ = Task.Run(() =>
+            {
+                List<ViewerLine> lines;
+                try
+                {
+                    lines = Tokenize(text, lang);
+                }
+                catch (Exception ex)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        if (token != _loadGeneration) return;
+                        ErrorText = "解析失败：\n" + ex.Message;
+                        Kind = PreviewKind.Empty;
+                    });
+                    return;
+                }
+
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (token != _loadGeneration)
+                    {
+                        // 视图已切走，但页签还在：结果留在缓存里供切回时复用。
+                        if (tab is not null && Tabs.Contains(tab)) CacheLines(tab, lines, length, writeTime);
+                        return;
+                    }
+                    ApplyLines(lines, tab, length, writeTime);
+                });
+            });
         }
         catch (Exception ex)
         {
+            ClearPreviewBitmap();
             ErrorText = "打开失败：\n" + ex.Message;
             Kind = PreviewKind.Empty;
         }
+    }
+
+    /// <summary>图片预览的解码宽度（像素）：宿主按视口 × 渲染缩放回填，缺省 1440。</summary>
+    private int _imagePixelWidth = 1440;
+
+    /// <summary>宿主在图片视口尺寸变化时回填；下一次打开按这个宽度降采样解码。</summary>
+    public void SetImageViewport(double dipWidth, double renderScale)
+    {
+        if (!double.IsFinite(dipWidth) || dipWidth <= 0) return;
+        if (!double.IsFinite(renderScale) || renderScale <= 0) renderScale = 1.0;
+        var pixels = (int)Math.Round(Math.Clamp(dipWidth, 160, 4096) * renderScale);
+        if (pixels >= 160) _imagePixelWidth = pixels;
+    }
+
+    /// <summary>按视口宽度降采样解码；失败返回 null，由调用方落到错误空态。</summary>
+    private Bitmap? DecodeImage(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Bitmap.DecodeToWidth(stream, _imagePixelWidth, BitmapInterpolationMode.HighQuality);
+        }
+        catch
+        {
+            // 不再退回原尺寸解码：降采样失败的往往正是超大图，整张解进内存会把峰值顶到 GB 级，
+            // 而这条路径的用户看不到任何东西，只换来一次 OOM 风险。
+            return null;
+        }
+    }
+
+    /// <summary>超过此长度的文本转到后台分词，避免打开大文件时卡住 UI 线程。</summary>
+    private const int InlineTokenLimit = 256 * 1024;
+
+    /// <summary>超过此长度的文本只按纯文本展示，不再跑语法高亮（2 MiB 是首屏时延的分水岭）。</summary>
+    private const int HighlightLimit = 2 * 1024 * 1024;
+
+    /// <summary>无高亮的语言标记：<see cref="Scan"/> 见到它直接返回整行一个 Plain 片段。</summary>
+    private const string PlainLang = "plain";
+
+    private void ApplyLines(List<ViewerLine> lines, EditorTab? tab, long length, DateTime writeTime)
+    {
+        ClearPreviewBitmap();
+        Lines = new ObservableCollection<ViewerLine>(lines);
+        Kind = PreviewKind.Text;
+        RefreshFind();
+        if (tab is not null) CacheLines(tab, lines, length, writeTime);
+    }
+
+    private static void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime)
+    {
+        tab.CachedLines = lines;
+        tab.CachedMarkdown = null;
+        tab.CachedLength = length;
+        tab.CachedWriteTime = writeTime;
+    }
+
+    /// <summary>文本 / Markdown 顶替图片预览时释放位图（全尺寸解码的大图很占内存）。</summary>
+    private void ClearPreviewBitmap()
+    {
+        PreviewBitmap?.Dispose();
+        PreviewBitmap = null;
+    }
+
+    private EditorTab? TabFor(string full) =>
+        Tabs.FirstOrDefault(t => string.Equals(t.Path, full, StringComparison.OrdinalIgnoreCase));
+
+    private static List<ViewerLine> Tokenize(string text, string lang)
+    {
+        var lines = new List<ViewerLine>();
+        var no = 0;
+        foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            no++;
+            lines.Add(new ViewerLine(no, Scan(raw, lang), raw));
+        }
+        return lines;
     }
 
     private void BuildBreadcrumbs(string fullPath)
@@ -455,6 +708,35 @@ public partial class FileViewerViewModel : ObservableObject
         Breadcrumbs.Add(new CrumbItem(FileName, true));
     }
 
+    /// <summary>读盘并按检测到的编码解码（GB18030 / UTF-16 不再整段变成 U+FFFD）。</summary>
+    private static (string Text, string Encoding, bool IsBinary) ReadText(string fullPath)
+    {
+        var text = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(fullPath, out var encoding, out var binary);
+        // 测试 / 终端日志里带 ANSI 颜色与清行序列：查看器是纯文本视图，控制序列会显示成
+        // 「[1m[30m」这类噪声，按显示文本剥掉（磁盘内容不动）。
+        return (ChatACP.WorkerServer.Core.Text.AnsiText.Strip(text), encoding, binary);
+    }
+
+    /// <summary>编码名的展示写法（面包屑右侧的编码角标）。</summary>
+    private static string LabelOf(string encoding) => encoding switch
+    {
+        "utf-8-bom" => "UTF-8 BOM",
+        "gb18030" => "GB18030",
+        "utf-16le" => "UTF-16 LE",
+        "utf-16be" => "UTF-16 BE",
+        "binary" => "二进制",
+        _ => "UTF-8",
+    };
+
+    /// <summary>二进制文件不渲染（避免把 NUL 与编码噪声铺满面板），只给文件名与停止原因。</summary>
+    private void ShowBinary(string fullPath)
+    {
+        ClearPreviewBitmap();
+        EncodingLabel = "二进制";
+        ErrorText = "非文本文件，已停止预览：" + fullPath;
+        Kind = PreviewKind.Empty;
+    }
+
     private static string KindOf(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
@@ -470,9 +752,19 @@ public partial class FileViewerViewModel : ObservableObject
         };
     }
 
+    private static readonly Regex RxXmlComment = new("<!--.*$", RegexOptions.Compiled);
+    private static readonly Regex RxHashComment = new("#.*$", RegexOptions.Compiled);
+    private static readonly Regex RxSlashComment = new("//.*$", RegexOptions.Compiled);
+    private static readonly Regex RxQuoted = new("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'", RegexOptions.Compiled);
+    private static readonly Regex RxNumber = new("\\b\\d[\\d_]*(?:\\.\\d+)?[fFdDmMuUlL]?\\b", RegexOptions.Compiled);
+    private static readonly Regex RxIdentifier = new("[A-Za-z_$][A-Za-z0-9_$]*", RegexOptions.Compiled);
+
     /// <summary>轻量逐行高亮：正则命中（注释/字符串/数字/关键字）按区间合并，其余为 Plain。</summary>
     public static IReadOnlyList<CodeToken> Scan(string line, string lang)
     {
+        if (lang == PlainLang)
+            return line.Length == 0 ? [] : [new CodeToken(line, TokenKind.Plain)];
+
         var hits = new List<(int Start, int End, TokenKind Kind)>();
         var keywords = lang switch
         {
@@ -487,20 +779,20 @@ public partial class FileViewerViewModel : ObservableObject
 
         if (lang == "xml")
         {
-            patterns.Add((new Regex("<!--.*$"), TokenKind.Comment));
-            patterns.Add((new Regex("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'"), TokenKind.String));
+            patterns.Add((RxXmlComment, TokenKind.Comment));
+            patterns.Add((RxQuoted, TokenKind.String));
         }
         else if (lang == "py" || lang == "sh")
         {
-            patterns.Add((new Regex("#.*$"), TokenKind.Comment));
-            patterns.Add((new Regex("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'"), TokenKind.String));
+            patterns.Add((RxHashComment, TokenKind.Comment));
+            patterns.Add((RxQuoted, TokenKind.String));
         }
         else
         {
-            patterns.Add((new Regex("//.*$"), TokenKind.Comment));
-            patterns.Add((new Regex("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'"), TokenKind.String));
+            patterns.Add((RxSlashComment, TokenKind.Comment));
+            patterns.Add((RxQuoted, TokenKind.String));
         }
-        patterns.Add((new Regex("\\b\\d[\\d_]*(?:\\.\\d+)?[fFdDmMuUlL]?\\b"), TokenKind.Number));
+        patterns.Add((RxNumber, TokenKind.Number));
 
         foreach (var (rx, kind) in patterns)
         {
@@ -509,7 +801,7 @@ public partial class FileViewerViewModel : ObservableObject
 
         if (keywords is not null)
         {
-            foreach (Match m in Regex.Matches(line, "[A-Za-z_$][A-Za-z0-9_$]*"))
+            foreach (Match m in RxIdentifier.Matches(line))
             {
                 if (keywords.Contains(m.Value)) hits.Add((m.Index, m.Index + m.Length, TokenKind.Keyword));
             }

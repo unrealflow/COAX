@@ -1,9 +1,16 @@
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Avalonia;
+using Coax.Desktop.Services;
 
 namespace Coax.Desktop;
 
 internal static class Program
 {
+    /// <summary>第二个实例转发给已有窗口的参数（工作区 + 要打开的文件）。</summary>
+    public sealed record ForwardRequest(string? Cwd, string? File);
     /// <summary>验证钩子：<c>--autorun "文本"</c> 启动后自动发一轮（用于截图取证）。</summary>
     public static string? AutoRunPrompt { get; private set; }
 
@@ -40,9 +47,43 @@ internal static class Program
     /// <summary><c>--shot-exit</c>：取完图自动关窗（配合 <c>--shot</c> 做无人值守取证）。</summary>
     public static bool ShotExit { get; private set; }
 
+    /// <summary>
+    /// <c>--shot-quiet</c>：静默取证。窗口不进任务栏、不抢前台并挪到屏幕外，
+    /// 缩放验证改成程序化改尺寸（不注入鼠标），可在后台跑而不打扰正在使用机器的人。
+    /// </summary>
+    public static bool ShotQuiet { get; private set; }
+
+    /// <summary>取证流程当前步骤名，只用于把窗口动作与步骤对上号（静默取证排障）。</summary>
+    public static string ShotStage { get; set; } = "";
+
+    /// <summary>
+    /// <c>--load-session &lt;sessionId&gt;</c>：启动即按该历史会话走一次 <c>session/load</c>，
+    /// 用来在真窗口里复现「点历史条目载入」的耗时与卡顿（走同一条 <c>CreateSessionAsync</c> 路径）。
+    /// </summary>
+    public static string? LoadSessionId { get; private set; }
+
+    /// <summary>
+    /// <c>--grok-home &lt;dir&gt;</c>：把 grok 会话历史根指向隔离目录（取证用）。
+    /// 会话列表 / 重命名 / 删除都在该目录里发生，不碰真实 <c>~/.grok</c>。
+    /// </summary>
+    public static string? GrokHome { get; private set; }
+
+    /// <summary>启动时由「打开方式」带进来的文件（不带 <c>--</c> 的位置参数）。</summary>
+    public static string? StartupFile { get; private set; }
+
+    /// <summary>已有实例收到的转发请求（窗口订阅后切工作区 / 打开文件）。</summary>
+    public static event Action<ForwardRequest>? Forwarded;
+
+    private static Mutex? _instanceMutex;
+    private static string _pipeName = "coax-desktop-" + Environment.UserName.Replace('\\', '_');
+    private static string _mutexName = @"Local\" + _pipeName;
+    private static readonly object ForwardGate = new();
+    private static ForwardRequest? _pendingForward;
+
     [STAThread]
     public static void Main(string[] args)
     {
+        StartTrace.Mark("process.start");
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -68,6 +109,12 @@ internal static class Program
                 case "--attach" when i + 1 < args.Length:
                     AttachPath = args[++i];
                     break;
+                case "--load-session" when i + 1 < args.Length:
+                    LoadSessionId = args[++i];
+                    break;
+                case "--grok-home" when i + 1 < args.Length:
+                    GrokHome = args[++i];
+                    break;
                 case "--auto-elicit" when i + 1 < args.Length:
                     AutoElicitSeconds = int.TryParse(args[++i], out var seconds) ? seconds : 0;
                     break;
@@ -83,10 +130,154 @@ internal static class Program
                 case "--shot-exit":
                     ShotExit = true;
                     break;
+                case "--shot-quiet":
+                    ShotQuiet = true;
+                    break;
+                default:
+                    if (!args[i].StartsWith("--") && File.Exists(args[i]) &&
+                        (i == 0 || !TakesValue(args[i - 1])))
+                    {
+                        StartupFile = Path.GetFullPath(args[i]);
+                    }
+                    break;
             }
         }
 
+        // 取证：把 grok 会话历史根指向隔离目录（会话列表 / 重命名 / 删除都不碰真实 ~/.grok）。
+        if (!string.IsNullOrWhiteSpace(GrokHome))
+        {
+            ChatACP.WorkerServer.Core.Acp.GrokSessionDisk.HomeOverride = Path.GetFullPath(GrokHome);
+        }
+
+        // 单实例按配置组隔离：同一个 CHATACP_HOME（或同一个 --shot 目录）共享一个窗口，
+        // 不同组各自独立。取证运行可并行，而同一配置根下再启动仍走「转发 + 退出」。
+        var groupRoot = ShotDirectory ?? SharedConfig.Home;
+        var groupKey = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(groupRoot).ToLowerInvariant())))[..12];
+        _pipeName = "coax-desktop-" + Environment.UserName.Replace('\\', '_') + "-" + groupKey;
+        _mutexName = @"Local\" + _pipeName;
+
+        var openFile = StartupFile;
+        if (!TryBecomePrimary())
+        {
+            // 第二个实例：把工作区 / 文件交给已有窗口后退出。
+            if (TryForwardToRunningInstance(StartupCwd, openFile)) return;
+            // 管道不可用可能只是旧实例正在退出：等互斥体释放后接管。
+            for (var i = 0; i < 20 && !TryBecomePrimary(); i++) Thread.Sleep(100);
+            if (_instanceMutex is null) return;
+        }
+        StartPipeServer();
+
+        StartTrace.Mark("instance.ready");
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    }
+
+    /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>
+    private static bool TakesValue(string flag) => flag is
+        "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
+        or "--auto-elicit" or "--exit-after" or "--shot" or "--shot-wait" or "--load-session"
+        or "--grok-home";
+
+    /// <summary>
+    /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，
+    /// 不需要靠「探测管道失败」来推断，第一实例因此不付连接超时。
+    /// </summary>
+    private static bool TryBecomePrimary()
+    {
+        if (_instanceMutex is not null) return true;
+        try
+        {
+            var mutex = new Mutex(initiallyOwned: true, _mutexName, out var createdNew);
+            if (!createdNew)
+            {
+                // 已有实例持着同名互斥体；本进程不持有所有权，释放句柄即可。
+                mutex.Dispose();
+                return false;
+            }
+            _instanceMutex = mutex;
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>把启动参数转给已有窗口；连不上说明本进程是第一个实例。</summary>
+    private static bool TryForwardToRunningInstance(string? cwd, string? file)
+    {
+        var payload = JsonSerializer.Serialize(new ForwardRequest(cwd, file));
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out);
+                client.Connect(500);
+                using var writer = new StreamWriter(client) { AutoFlush = true };
+                writer.WriteLine(payload);
+                return true;
+            }
+            catch
+            {
+                Thread.Sleep(150);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>窗口还没订阅时先把请求留住，等 <see cref="MainWindow"/> 建好再取走。</summary>
+    private static void Deliver(ForwardRequest request)
+    {
+        var handler = Forwarded;
+        if (handler is not null)
+        {
+            handler(request);
+            return;
+        }
+        lock (ForwardGate) _pendingForward = request;
+    }
+
+    /// <summary>取走窗口创建前到达的转发请求；没有则返回 null。</summary>
+    public static ForwardRequest? TakePendingForward()
+    {
+        lock (ForwardGate)
+        {
+            var pending = _pendingForward;
+            _pendingForward = null;
+            return pending;
+        }
+    }
+
+    /// <summary>第一个实例开命名管道服务；收到的请求回到 UI 线程由窗口处理。</summary>
+    private static void StartPipeServer()
+    {
+        var thread = new Thread(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(
+                        _pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    server.WaitForConnection();
+                    using var reader = new StreamReader(server);
+                    var line = reader.ReadLine();
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    var request = JsonSerializer.Deserialize<ForwardRequest>(line);
+                    if (request is not null) Deliver(request);
+                }
+                catch
+                {
+                    // 管道被占用 / 对端断开：稍候重开，别让线程退出。
+                    Thread.Sleep(250);
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "coax-single-instance",
+        };
+        thread.Start();
     }
 
     /// <summary>以 <c>--authorun</c> 自动退出时用的计时器（无人值守取证）。</summary>
@@ -142,6 +333,7 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            .With(new Win32PlatformOptions { RenderingMode = new[] { Win32RenderingMode.Software } })
             .WithInterFont()
             .LogToTrace();
 }

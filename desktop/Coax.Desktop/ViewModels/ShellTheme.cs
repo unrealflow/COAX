@@ -1,0 +1,445 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Coax.Desktop.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// 窗口级主题（§九 X3）：主题包、壁纸与工作台资源字典在全进程只有这一份。
+/// 切工作区 / 切 agent 不重建、不重解析、不重解码 —— 各工作区 VM 只把绑定转发到这里。
+/// </summary>
+public sealed partial class ShellTheme : ObservableObject
+{
+    /// <summary>进程级唯一实例；窗口关闭也不释放（主题属于进程外观，不属于某个工作区）。</summary>
+    public static ShellTheme Shared { get; } = new();
+
+    private ShellTheme() { }
+
+    public ObservableCollection<string> ThemePacks { get; } = [];
+
+    [ObservableProperty]
+    private string _themeTitle = "Coax";
+
+    [ObservableProperty]
+    private string _themeSubtitle = "Grok Build 桌面版";
+
+    [ObservableProperty]
+    private string? _wallpaperPath;
+
+    /// <summary>主题包背景图（Avalonia 位图；无包时为 null）。</summary>
+    [ObservableProperty]
+    private Bitmap? _wallpaper;
+
+    [ObservableProperty]
+    private double _wallpaperOpacity = 0.35;
+
+    /// <summary>壁纸画刷：nx 的 `background-size:cover` + `background-position:focusX% focusY%`。</summary>
+    [ObservableProperty]
+    private ImageBrush? _wallpaperBrush;
+
+    /// <summary>
+    /// 壁纸上方的洗色层强度：ChatACP 的 <c>opacity: calc(image-weight * 0.55)</c>。
+    /// 没有背景图时置 0（经典外观不加任何额外图层）。
+    /// </summary>
+    [ObservableProperty]
+    private double _wallpaperWashOpacity;
+
+    /// <summary>
+    /// 工作台的独立资源字典（nx <c>theme.workersUiTheme</c>）：宿主把它挂到工作台面板的
+    /// <c>Resources</c> 上，该子树里的 <c>Coax*</c> 令牌整体改从工作台主题包解析。
+    /// </summary>
+    [ObservableProperty]
+    private IResourceDictionary? _workersResources;
+
+    /// <summary>工作台主题包的背景图（与整窗壁纸各自独立）。</summary>
+    [ObservableProperty]
+    private Bitmap? _workersWallpaper;
+
+    [ObservableProperty]
+    private ImageBrush? _workersWallpaperBrush;
+
+    [ObservableProperty]
+    private double _workersWallpaperOpacity;
+
+    [ObservableProperty]
+    private double _workersWallpaperWashOpacity;
+
+    /// <summary>
+    /// 主区壁纸层下的不透明底：取主区主题包（workersUiTheme）的底色，把窗口级（侧栏主题包）
+    /// 的底色挡住 —— 右侧所有页面共用这套底，与 nx 编辑器 webview 独立取 workersUiTheme 同构。
+    /// </summary>
+    [ObservableProperty]
+    private IBrush? _workersBgBrush;
+
+    /// <summary>
+    /// 主区洗色画刷：与 <c>CoaxWashBrush</c> 同一配方，但取主区主题包（workersUiTheme）的底色 ——
+    /// 主区壁纸层在公共资源树之外，DynamicResource 拿不到工作台包的画刷，由宿主直接构造。
+    /// </summary>
+    [ObservableProperty]
+    private IBrush? _workersWashBrush;
+
+    [ObservableProperty]
+    private double _imageWeight = 0.75;
+
+    /// <summary>nx `theme.chromeBlur`：chrome 面的 backdrop 模糊半径（px，0 关闭）。</summary>
+    [ObservableProperty]
+    private double _chromeBlur = 16;
+
+    public string ImageWeightText => $"{ImageWeight:0.00}（0–1）";
+
+    partial void OnImageWeightChanged(double value) => OnPropertyChanged(nameof(ImageWeightText));
+
+    private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
+    private Size _wallpaperViewport;
+    private double _wallpaperFocusX = 0.62;
+    private double _wallpaperFocusY = 0.45;
+    private Size _workersViewport;
+    private double _workersFocusX = 0.62;
+    private double _workersFocusY = 0.45;
+
+    /// <summary>
+    /// 一次主题解析的产物。主题属于窗口而不是工作区：配置没变时不该重新扫主题包、
+    /// 重解析 CSS、重解码壁纸——那会让切换像「主题被重新加载」。
+    /// </summary>
+    private sealed class ThemeFrame
+    {
+        public string Key = "";
+        public IReadOnlyList<string> PackNames = Array.Empty<string>();
+        public ThemePack? Pack;
+        public ThemePack? WorkersPack;
+        public CoaxPalette Palette = null!;
+        public CoaxPalette WorkersPalette = null!;
+        public double Weight;
+        public double ChromeOpacity;
+        public int ChromeBlur;
+        public IResourceDictionary? WorkersResources;
+        public IBrush? WorkersWashBrush;
+        public IBrush? WorkersBgBrush;
+        public string Log = "";
+        public bool AppliedToApp;
+        public bool Adopted;
+    }
+
+    private static ThemeFrame? _frame;
+
+    /// <summary>已解码的壁纸（按图片路径）：各工作区共用同一份位图，切过去不用再解码。</summary>
+    private static readonly Dictionary<string, Bitmap> WallpaperCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。
+    /// <paramref name="announce"/> 非空且本次真的重新应用时，把主题摘要交给它（宿主写日志 + toast）。
+    /// </summary>
+    public void Apply(string? name, bool force = false, Action<string>? announce = null)
+    {
+        // ChatACP 的 imageWeight 是 0–1 小数（themePrefs.ts 缺省 0.75）：它同时决定
+        // 壁纸透明度与「包色 ⇄ 经典色」的插值比例（apply.ts::packClassicMixCss）。
+        var weight = Math.Clamp(_agentsConfig.GetDouble("theme", "imageWeight") ?? 0.75, 0, 1);
+        // nx `themePrefs.ts` 缺省 chromeOpacity .55 / chromeBlurPx 16（blur 取整、夹到 0–40）。
+        var chromeOpacity = Math.Clamp(_agentsConfig.GetDouble("theme", "chromeOpacity") ?? 0.55, 0, 1);
+        var chromeBlur = (int)Math.Round(Math.Clamp(_agentsConfig.GetDouble("theme", "chromeBlur") ?? 16, 0, 40));
+        var workersName = _agentsConfig.GetString("theme", "workersUiTheme") ?? "";
+        var key = string.Join('\u001f', name ?? "", workersName,
+            weight.ToString("0.###"), chromeOpacity.ToString("0.###"), chromeBlur.ToString());
+
+        if (!force && _frame is { } cached && cached.Key == key)
+        {
+            // 已应用过就什么都不做：切工作区的新 VM 只是转发绑定，主题状态本来就在这份对象里。
+            if (cached.Adopted) return;
+            Adopt(cached, defer: false, announce: null);
+            return;
+        }
+
+        StartTrace.Mark("theme.resolve.begin");
+        var frame = Resolve(name, workersName, weight, chromeOpacity, chromeBlur);
+        StartTrace.Mark("theme.resolve.end");
+        frame.Key = key;
+        _frame = frame;
+        Adopt(frame, defer: true, announce: announce);
+    }
+
+    /// <summary>重新扫描主题包目录（导入 / 删除后刷新下拉）。</summary>
+    public void ReloadPacks()
+    {
+        ThemePacks.Clear();
+        foreach (var pack in ThemePackService.List()) ThemePacks.Add(pack.Name);
+    }
+
+    /// <summary>读主题包并合成色板：纯解析，不碰 Application 资源与可观察属性。</summary>
+    private ThemeFrame Resolve(string? name, string workersName, double weight,
+        double chromeOpacity, int chromeBlur)
+    {
+        var packs = ThemePackService.List();
+        if (!ThemePacks.SequenceEqual(packs.Select(p => p.Name)))
+        {
+            ThemePacks.Clear();
+            foreach (var each in packs) ThemePacks.Add(each.Name);
+        }
+
+        ThemePack? pack = null;
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            pack = packs.FirstOrDefault(p => string.Equals(p.Id, name, StringComparison.OrdinalIgnoreCase))
+                   ?? packs.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // 宿主（VSCode）主题令牌：nx 的 `--nx-*` 全部取自宿主主题，主题包只在其上叠一层 tint。
+        // 读不到（没装 VSCode / 主题不可解析）时退回内置经典色板。
+        var host = VSCodeThemeService.Detect();
+        var classic = host is null ? CoaxPalette.Fallback : CoaxPalette.FromHost(host);
+
+        CoaxPalette palette;
+        try { palette = pack is null ? classic : ThemePackService.Load(pack, weight, chromeOpacity, chromeBlur, classic); }
+        catch { palette = classic; }
+
+        // nx `theme.workersUiTheme`：Workers webview 用另一个主题包（颜色与背景图都与侧栏独立），
+        // 未配置时回退 `theme.uiTheme`（apply.ts 侧同样回退）。
+        var workersKey = string.IsNullOrWhiteSpace(workersName) ? pack?.Id : workersName;
+        ThemePack? workersPack = null;
+        if (!string.IsNullOrWhiteSpace(workersKey))
+        {
+            workersPack = packs.FirstOrDefault(p => string.Equals(p.Id, workersKey, StringComparison.OrdinalIgnoreCase))
+                          ?? packs.FirstOrDefault(p => string.Equals(p.Name, workersKey, StringComparison.OrdinalIgnoreCase));
+        }
+
+        CoaxPalette workersPalette;
+        try { workersPalette = workersPack is null ? palette : ThemePackService.Load(workersPack, weight, chromeOpacity, chromeBlur, classic); }
+        catch { workersPalette = palette; }
+
+        var themeLog = pack is null
+            ? "主题包：默认外观（未选包）"
+            : $"主题包：{palette.Name}（权重 {weight:0.00}，chrome {chromeOpacity:0.00}/{chromeBlur}px）";
+        if (pack is not null)
+            themeLog += classic.HostSource is null
+                ? "，宿主主题：未检测到（用内置经典色）"
+                : $"（宿主 {classic.Name}：{classic.HostSource}）";
+        themeLog += palette.ImagePath is null
+            ? "，无背景图"
+            : $"，含背景图，壁纸焦点 {palette.WallpaperFocusX:0.00}/{palette.WallpaperFocusY:0.00}";
+        themeLog += workersPack is null
+            ? "，工作台跟随侧栏主题包"
+            : $"，工作台包 {workersPalette.Name}（workersUiTheme）";
+
+        return new ThemeFrame
+        {
+            PackNames = packs.Select(p => p.Name).ToArray(),
+            Pack = pack,
+            WorkersPack = workersPack,
+            Palette = palette,
+            WorkersPalette = workersPalette,
+            Weight = weight,
+            ChromeOpacity = chromeOpacity,
+            ChromeBlur = chromeBlur,
+            WorkersWashBrush = WashGradient(workersPalette.Background),
+            WorkersBgBrush = new SolidColorBrush(workersPalette.Background),
+            Log = themeLog,
+        };
+    }
+
+    /// <summary>把解析结果灌进这份共享对象；应用级资源（Application.Current）整进程只写一次。</summary>
+    private void Adopt(ThemeFrame frame, bool defer, Action<string>? announce)
+    {
+        void Apply()
+        {
+            var themeClock = Stopwatch.StartNew();
+            if (!frame.AppliedToApp && Application.Current is { } app)
+            {
+                frame.Palette.Apply(app);
+                frame.AppliedToApp = true;
+            }
+            // 工作台子树整体改用工作台主题包：宿主把它挂到工作台面板的 Resources 上。
+            frame.WorkersResources ??= BuildWorkersResources(frame.WorkersPalette);
+            if (!ThemePacks.SequenceEqual(frame.PackNames))
+            {
+                ThemePacks.Clear();
+                foreach (var packName in frame.PackNames) ThemePacks.Add(packName);
+            }
+            WorkersResources = frame.WorkersResources;
+            ThemeTitle = frame.Palette.Title;
+            ThemeSubtitle = frame.Palette.SubtitleText;
+            WallpaperPath = frame.Palette.ImagePath;
+            _wallpaperFocusX = frame.Palette.WallpaperFocusX;
+            _wallpaperFocusY = frame.Palette.WallpaperFocusY;
+            StartTrace.Mark($"theme.apply.props {themeClock.Elapsed.TotalMilliseconds:0.00}");
+            ApplyChatWallpaper(frame.Palette.ImagePath);
+            UpdateChatWallpaperGeometry(_wallpaperViewport);
+            StartTrace.Mark($"theme.apply.chatwall {themeClock.Elapsed.TotalMilliseconds:0.00}");
+            ImageWeight = frame.Weight;
+            ChromeBlur = frame.ChromeBlur;
+            WallpaperOpacity = frame.Palette.ImagePath is null ? 0.0 : frame.Weight;
+            WallpaperWashOpacity = frame.Palette.ImagePath is null ? 0.0 : frame.Weight * 0.55;
+            ApplyWorkersWallpaper(frame.WorkersPalette.ImagePath);
+            _workersFocusX = frame.WorkersPalette.WallpaperFocusX;
+            _workersFocusY = frame.WorkersPalette.WallpaperFocusY;
+            WorkersWallpaperOpacity = frame.WorkersPalette.ImagePath is null ? 0.0 : frame.Weight;
+            WorkersWallpaperWashOpacity = frame.WorkersPalette.ImagePath is null ? 0.0 : frame.Weight * 0.55;
+            UpdateMainWallpaperGeometry(_workersViewport);
+            StartTrace.Mark($"theme.apply.workerswall {themeClock.Elapsed.TotalMilliseconds:0.00}");
+            WorkersWashBrush = frame.WorkersWashBrush;
+            WorkersBgBrush = frame.WorkersBgBrush;
+            // 终端只出现在右栏：默认字色跟工作台主题包（第二主题）的前景，而不是窗口级那份。
+            TerminalViewModel.SetDefaultForeground(frame.WorkersPalette.Text);
+            frame.Adopted = true;
+            announce?.Invoke(frame.Log);
+        }
+        if (defer) Dispatcher.UIThread.Post(Apply);
+        else Apply();
+    }
+
+    private static IResourceDictionary BuildWorkersResources(CoaxPalette workersPalette)
+    {
+        var workersRes = new ResourceDictionary();
+        workersPalette.Apply(workersRes);
+        return workersRes;
+    }
+
+    /// <summary>
+    /// 复刻 nx 的壁纸摆位。Avalonia 没有 background-position，等价做法是先算出「覆盖视口时
+    /// 真正可见的那块源图矩形」（宽高比与视口一致），交给 <see cref="ImageBrush.SourceRect"/>，
+    /// 再用 Fill 拉满视口；可见矩形左上角的溢出分配比例即 CSS 的 focusX/focusY。
+    /// 视口变化（窗口缩放）要重算，故由宿主在 SizeChanged 里回调。
+    /// </summary>
+    public void UpdateChatWallpaperGeometry(Size viewport)
+    {
+        if (viewport.Width > 0 && viewport.Height > 0) _wallpaperViewport = viewport;
+        WallpaperBrush = CoverBrush(Wallpaper, _wallpaperViewport, _wallpaperFocusX, _wallpaperFocusY);
+    }
+
+    /// <summary>
+    /// 主区（编辑器区）壁纸的视口：右侧所有面板（文件 / 终端 / 检查器 / 工作台）共用一张
+    /// <c>theme.workersUiTheme</c> 背景图，cover 摆位对齐主区矩形 —— 对标 ChatACP 原版里
+    /// 编辑器 webview 独立挂壁纸、侧栏 webview 独立挂壁纸的规则。
+    /// </summary>
+    public void UpdateMainWallpaperGeometry(Size viewport)
+    {
+        if (viewport.Width > 0 && viewport.Height > 0) _workersViewport = viewport;
+        WorkersWallpaperBrush = CoverBrush(WorkersWallpaper, _workersViewport, _workersFocusX, _workersFocusY);
+    }
+
+    /// <summary>
+    /// 与 <c>CoaxWashBrush</c> 同一配方（apply.ts::backgroundLayerCss 的 body::before 洗色），
+    /// 供主区壁纸层取工作台主题包的底色。
+    /// </summary>
+    private static LinearGradientBrush WashGradient(Color bg)
+    {
+        Color WithAlpha(double a) =>
+            Color.FromArgb((byte)Math.Round(255 * Math.Clamp(a, 0, 1)), bg.R, bg.G, bg.B);
+        return new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(WithAlpha(0.45), 0),
+                new GradientStop(WithAlpha(0.12), 0.45),
+                new GradientStop(WithAlpha(0.0), 1),
+            },
+        };
+    }
+
+    private static ImageBrush? CoverBrush(Bitmap? bitmap, Size viewport, double focusX, double focusY)
+    {
+        if (bitmap is null || viewport.Width <= 0 || viewport.Height <= 0) return null;
+        double iw = bitmap.PixelSize.Width, ih = bitmap.PixelSize.Height;
+        if (iw <= 0 || ih <= 0) return null;
+
+        var scale = Math.Max(viewport.Width / iw, viewport.Height / ih);
+        var sw = Math.Clamp(viewport.Width / (iw * scale), 0.0001, 1);
+        var sh = Math.Clamp(viewport.Height / (ih * scale), 0.0001, 1);
+        var sx = Math.Clamp(focusX * (1 - sw), 0, 1 - sw);
+        var sy = Math.Clamp(focusY * (1 - sh), 0, 1 - sh);
+
+        return new ImageBrush(bitmap)
+        {
+            Stretch = Stretch.Fill,
+            SourceRect = new RelativeRect(sx, sy, sw, sh, RelativeUnit.Relative),
+            DestinationRect = new RelativeRect(0, 0, 1, 1, RelativeUnit.Relative),
+        };
+    }
+
+    /// <summary>
+    /// 读背景图。nx 的 `backdrop-filter` 只模糊页头/输入壳**自己的背板**，页面壁纸本身是清晰的；
+    /// 早前版本把整张图预缩到 160px 宽当「全局柔化」，等于把页面壁纸也糊掉了
+    /// （参考侧栏透出的壁纸有明确纹理，1/9 宽放大后只剩色块）。这里按窗口量级解码，
+    /// 摆位交给 <see cref="UpdateChatWallpaperGeometry"/>。
+    /// </summary>
+    private static Bitmap? LoadBitmap(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Bitmap.DecodeToWidth(stream, 1440);
+        }
+        catch
+        {
+            try { return new Bitmap(path); }
+            catch { return null; }
+        }
+    }
+
+    // 壁纸解码移出 UI 线程：主题包图片可达数 MB，首帧不再等它；代际号丢掉过期结果。
+    // 解码结果按路径进进程级缓存：切工作区不新建主题对象，壁纸还是同一张图，不该再解一遍。
+    private int _chatWallpaperGeneration;
+    private int _workersWallpaperGeneration;
+
+    private void ApplyChatWallpaper(string? path)
+    {
+        var generation = ++_chatWallpaperGeneration;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            Wallpaper = null;
+            return;
+        }
+        if (WallpaperCache.TryGetValue(path, out var cached))
+        {
+            Wallpaper = cached;
+            UpdateChatWallpaperGeometry(_wallpaperViewport);
+            return;
+        }
+        _ = DecodeWallpaperAsync(path, bitmap =>
+        {
+            // 缓存位图整进程共用，这里不 Dispose；换主题时旧位图仍有别的窗口在引用。
+            if (bitmap is not null) WallpaperCache[path] = bitmap;
+            if (generation != _chatWallpaperGeneration) return;
+            Wallpaper = bitmap;
+            UpdateChatWallpaperGeometry(_wallpaperViewport);
+            StartTrace.Mark("wallpaper.chat.decoded");
+        });
+    }
+
+    private void ApplyWorkersWallpaper(string? path)
+    {
+        var generation = ++_workersWallpaperGeneration;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            WorkersWallpaper = null;
+            return;
+        }
+        if (WallpaperCache.TryGetValue(path, out var cached))
+        {
+            WorkersWallpaper = cached;
+            UpdateMainWallpaperGeometry(_workersViewport);
+            return;
+        }
+        _ = DecodeWallpaperAsync(path, bitmap =>
+        {
+            if (bitmap is not null) WallpaperCache[path] = bitmap;
+            if (generation != _workersWallpaperGeneration) return;
+            WorkersWallpaper = bitmap;
+            UpdateMainWallpaperGeometry(_workersViewport);
+            StartTrace.Mark("wallpaper.workers.decoded");
+        });
+    }
+
+    private static async Task DecodeWallpaperAsync(string path, Action<Bitmap?> apply)
+    {
+        var bitmap = await Task.Run(() => LoadBitmap(path)).ConfigureAwait(true);
+        apply(bitmap);
+    }
+}

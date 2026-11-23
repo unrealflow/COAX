@@ -199,6 +199,27 @@ public class WritePipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task PreserveEncoding_Gb18030FileStaysGb18030()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gb = System.Text.Encoding.GetEncoding(54936,
+            System.Text.EncoderFallback.ExceptionFallback, System.Text.DecoderFallback.ExceptionFallback);
+        var rel = "gbk.md";
+        var abs = Path.Combine(_root, rel);
+        var original = gb.GetBytes("第一行\r\n第二行\r\n");
+        await File.WriteAllBytesAsync(abs, original);
+        _store.Set(abs, ChatACP.WorkerServer.Core.Text.TextCodec.Decode(original).Text);
+
+        // agent 以 LF 提交全量内容 → 写回仍是 GB18030 + CRLF，而不是整份改成 UTF-8。
+        await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "第一行\n第二行（改）\n"));
+        var raw = await File.ReadAllBytesAsync(abs);
+        var text = gb.GetString(raw);
+        Assert.Contains("第二行（改）", text);
+        Assert.Contains("\r\n", text);
+        Assert.Contains('\uFFFD', System.Text.Encoding.UTF8.GetString(raw));
+    }
+
+    [Fact]
     public void DirtyCompareKey_RelativeWhenUnderRoot()
     {
         var key = WritePipeline.DirtyCompareKey(Path.Combine(_root, "src", "A.cs"), _root);

@@ -44,6 +44,9 @@ public sealed partial class TerminalRow : ObservableObject
     private bool _isMatch;
 }
 
+/// <summary>终端文本快照（<c>terminal_snapshot</c>）：字符网格尺寸 + 文本 + 是否被字符上限截断。</summary>
+public sealed record TerminalTextSnapshot(string Text, bool Truncated, int Cols, int Rows);
+
 /// <summary>
 /// 内嵌终端面板（对标 Windows Terminal / ZCode 底部 Terminal）：
 /// ConPTY 宿主（<see cref="TerminalHost"/>）+ VT 屏幕缓冲（<see cref="VtScreen"/>）网格渲染，
@@ -55,18 +58,21 @@ public partial class TerminalViewModel : ObservableObject
     private readonly VtScreen _screen = new(120, 30);
     private readonly Action<Action> _post;
     private readonly string _cwd;
+    private readonly Osc133Parser? _history;
 
     /// <summary>已经并入 <see cref="Lines"/> 的历史行数（回滚区的粘性索引）。</summary>
     private int _renderedScrollback;
 
-    public TerminalViewModel(string cwd, Action<Action> post)
+    public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false)
     {
         _cwd = cwd;
         _post = post;
+        if (shellIntegration) _history = new Osc133Parser();
         Lines.CollectionChanged += (_, __) => HasOutput = Lines.Count > 0;
         _host.DataReceived += raw => _post(() =>
         {
-            _screen.Feed(raw);
+            var feed = _history?.Push(raw) ?? raw;
+            if (feed.Length > 0) _screen.Feed(feed);
             RenderScreen();
         });
         _host.Exited += code => _post(() =>
@@ -77,6 +83,16 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     public string Cwd => _cwd;
+
+    /// <summary>P4：该页签是否注入了 OSC 133 shell 集成（单独一期、默认关闭）。</summary>
+    public bool ShellIntegrationEnabled => _history is not null;
+
+    /// <summary>结构化命令历史（OSC 133）；未启用集成时为空。</summary>
+    public IReadOnlyList<TerminalCommandRecord> History(int maxCommands) =>
+        _history?.Snapshot(maxCommands) ?? [];
+
+    /// <summary>提示符已完整渲染（测试/诊断用，避免在 prompt 未就绪时抢发下一条命令）。</summary>
+    public bool PromptReady => _history?.PromptReady ?? false;
 
     public ObservableCollection<TerminalRow> Lines { get; } = [];
 
@@ -101,13 +117,13 @@ public partial class TerminalViewModel : ObservableObject
 
     private string ShellNameText => char.ToUpperInvariant(_host.ShellName[0]) + _host.ShellName[1..];
 
-    /// <summary>挂载时按需启动（幂等）。</summary>
-    public void EnsureStarted()
+    /// <summary>挂载时按需启动（幂等）。<paramref name="shellOverride"/> 仅诊断/实测用（如 Windows PowerShell 5.1）。</summary>
+    public void EnsureStarted(string? shellOverride = null)
     {
         if (Running) return;
         try
         {
-            _host.Start(_cwd);
+            _host.Start(_cwd, shellOverride, _history is null ? null : ShellIntegration.Script);
             Running = true;
             StatusText = "已连接（ConPTY）";
             OnPropertyChanged(nameof(ShellText));
@@ -151,12 +167,42 @@ public partial class TerminalViewModel : ObservableObject
     /// <summary>全文（历史 + 当前屏），复制/取证用。</summary>
     public string PlainText => string.Join("\n", Lines.Select(line => line.Text).ToArray());
 
+    /// <summary>
+    /// 只读文本快照（<c>terminal_snapshot</c> 的数据源，设计文档 §8.1）：
+    /// <paramref name="includeScrollback"/> 为真取「历史 + 当前屏」，否则只取当前视口行；
+    /// 末尾截取最近 <paramref name="maxLines"/> 行，再按 <paramref name="maxChars"/> 从尾部截断
+    /// （保留结尾：用户与 agent 关心的都是最后发生了什么）。
+    /// </summary>
+    public TerminalTextSnapshot SnapshotText(bool includeScrollback, int maxLines, int maxChars)
+    {
+        IEnumerable<string> rows = includeScrollback
+            ? Lines.Select(line => line.Text)
+            : _screen.Render().Select(segs => string.Concat(segs.Select(s => s.Text)));
+        var list = rows.Select(TrimRow).ToList();
+        var lineTrimmed = list.Count > maxLines;
+        if (lineTrimmed) list = list[^Math.Max(0, maxLines)..];
+        var text = string.Join("\n", list);
+        var truncated = lineTrimmed;
+        if (text.Length > maxChars)
+        {
+            var start = text.Length - maxChars;
+            if (start > 0 && start < text.Length && char.IsLowSurrogate(text[start])) start++;
+            text = text[start..];
+            truncated = true;
+        }
+        return new TerminalTextSnapshot(text, truncated, _screen.Cols, _screen.Rows);
+
+        static string TrimRow(string row) => row.TrimEnd();
+    }
+
+
     /// <summary>重启宿主进程（先停后起，屏幕一并复位）。</summary>
     [RelayCommand]
     private void Restart()
     {
         _host.Stop();
         _screen.Reset();
+        _history?.Clear();
         _renderedScrollback = 0;
         Lines.Clear();
         Running = false;
@@ -320,15 +366,14 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 默认前景（同调色板里的 <c>CoaxTermFg</c>）。SGR 未着色或 0 复位时用它：
-    /// 这些片段绑在 <c>Foreground="{Binding Fg}"</c> 上，给 null 会让 TextBlock 回落到主题默认前景，
-    /// 实测在深底终端里只剩 ~#404040（coax-shot30/13-terminal.style.txt 里那些行是 fg=-）。
+    /// 默认前景（SGR 未着色或 0 复位）。终端只出现在右栏，所以字色跟
+    /// <c>theme.workersUiTheme</c> 的前景走，而不是启动时那份 Application 级调色板 ——
+    /// 早先在这里缓存死色值，浅色右栏一挂上就成了浅底浅字。
+    /// 用一个可变的共享画刷：主题切换后所有既有行跟着变，不必重建 transcript。
     /// </summary>
-    private static readonly IBrush DefaultFg = ResolveDefaultFg();
+    private static readonly SolidColorBrush DefaultFg =
+        new(Color.Parse("#d4d4d4"));
 
-    private static IBrush ResolveDefaultFg()
-    {
-        if (Application.Current?.TryFindResource("CoaxTermFg", out var found) == true && found is IBrush b) return b;
-        return new SolidColorBrush(Color.Parse("#d4d4d4"));
-    }
+    /// <summary>主题切换时由 <c>MainWindowViewModel.ApplyThemeByName</c> 调用。</summary>
+    public static void SetDefaultForeground(Color color) => DefaultFg.Color = color;
 }

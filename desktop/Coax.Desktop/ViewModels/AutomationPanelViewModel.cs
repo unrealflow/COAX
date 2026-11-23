@@ -37,6 +37,39 @@ public sealed class CronJobRow
     public string MetaText => $"{Cron} · {EnabledText} · 下次={NextText} · 上次={LastText}";
 }
 
+/// <summary>一条到点的 cron 提醒：逐条保存，草稿不被覆盖。</summary>
+public sealed partial class CronReminderRow : ObservableObject, ICronReminder
+{
+    public CronReminderRow(CronJob job, DateTimeOffset at)
+    {
+        JobId = job.Id;
+        Prompt = job.Prompt;
+        AtText = at.ToLocalTime().ToString("MM-dd HH:mm:ss");
+    }
+
+    public string JobId { get; }
+
+    public string Prompt { get; }
+
+    public string AtText { get; }
+
+    public string Title => $"{AtText} · {JobId}";
+
+    public string Preview => Prompt.Length > 90 ? Prompt[..90] + "…" : Prompt;
+
+    /// <summary>已经自动填进输入框（只在输入框为空时发生）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StateText))]
+    private bool _applied;
+
+    /// <summary>已经随切回工作区展示过；有草稿时保持待处理，但不再重复提醒。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StateText))]
+    private bool _delivered;
+
+    public string StateText => Applied ? "已填入输入框" : Delivered ? "待处理（草稿已保留）" : "待处理";
+}
+
 /// <summary>tasks.json 任务行。</summary>
 public sealed class TaskRow
 {
@@ -78,14 +111,17 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
     private readonly string _cwd;
     private readonly Func<bool>? _getAutoContinue;
     private readonly Action<bool>? _setAutoContinue;
+    private readonly Action<string>? _applyPrompt;
 
     public AutomationPanelViewModel(AutomationService service, string cwd,
-        Func<bool>? autoContinueEnabled = null, Action<bool>? setAutoContinue = null)
+        Func<bool>? autoContinueEnabled = null, Action<bool>? setAutoContinue = null,
+        Action<string>? applyPrompt = null)
     {
         _service = service;
         _cwd = cwd;
         _getAutoContinue = autoContinueEnabled;
         _setAutoContinue = setAutoContinue;
+        _applyPrompt = applyPrompt;
         _service.Changed += () => RefreshJobs();
         RefreshJobs();
         ReloadTasks();
@@ -97,6 +133,49 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
     public IReadOnlyList<string> ValidationSources { get; } = ["script", "task"];
 
     public ObservableCollection<CronJobRow> Jobs { get; } = [];
+
+    /// <summary>
+    /// 本工作区收到的 cron 提醒（逐条一行）。切回工作区时按这份列表逐条展示，
+    /// 不再「只留最后一条提示词、其余消失」。
+    /// </summary>
+    public ObservableCollection<CronReminderRow> Reminders { get; } = [];
+
+    [ObservableProperty]
+    private CronReminderRow? _selectedReminder;
+
+    public bool HasReminders => Reminders.Count > 0;
+
+    /// <summary>记一条到点提醒；返回新增的行（调用方据此决定要不要填输入框）。</summary>
+    public CronReminderRow AddReminder(CronJob job)
+    {
+        var row = new CronReminderRow(job, DateTimeOffset.Now);
+        Reminders.Add(row);
+        OnPropertyChanged(nameof(HasReminders));
+        StatusText = $"cron 到点 {Reminders.Count} 条待处理（{job.Id}）";
+        return row;
+    }
+
+    /// <summary>把选中的提醒显式填进输入框（用户点按钮时才会覆盖草稿）。</summary>
+    [RelayCommand]
+    private void ApplyReminder()
+    {
+        var row = SelectedReminder ?? Reminders.LastOrDefault();
+        if (row is null) return;
+        _applyPrompt?.Invoke(row.Prompt);
+        row.Applied = true;
+        row.Delivered = true;
+        SelectedReminder = row;
+        StatusText = $"已把 {row.JobId} 的提醒填进输入框";
+    }
+
+    [RelayCommand]
+    private void ClearReminders()
+    {
+        Reminders.Clear();
+        SelectedReminder = null;
+        OnPropertyChanged(nameof(HasReminders));
+        StatusText = "cron 提醒已清空";
+    }
 
     public ObservableCollection<TaskRow> Tasks { get; } = [];
 

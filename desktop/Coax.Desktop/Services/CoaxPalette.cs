@@ -142,11 +142,18 @@ public sealed record CoaxPalette(
             (byte)Math.Round(a.B + (b.B - a.B) * t));
     }
 
-    /// <summary>把半透明色叠在不透明底色上（等价 CSS 的 color-mix(..., transparent) 落到页面底色）。</summary>
+    /// <summary>
+    /// 把半透明色叠在不透明底色上（等价 CSS 的 <c>color-mix(C N%, 底色)</c> 落到页面底色）。
+    /// CSS 的百分比是乘在源色自身的 alpha 上：源色本来半透明（主题包里 <c>panel</c>/<c>line</c>
+    /// 常用 <c>#RRGGBBAA</c>）时，<c>color-mix(line 90%, transparent)</c> 的等效 alpha 是
+    /// <c>line.A × 0.90</c>，因此这里同样先乘源 alpha 再混色。
+    /// </summary>
     public Color Over(Color top, double alpha, Color backdrop) =>
-        Mix(backdrop, Color.FromArgb(255, top.R, top.G, top.B), alpha);
+        Mix(backdrop, Color.FromArgb(255, top.R, top.G, top.B), Math.Clamp(alpha * (top.A / 255.0), 0, 1));
 
-    public Color Alpha(Color c, double alpha) => Color.FromArgb((byte)Math.Round(255 * Math.Clamp(alpha, 0, 1)), c.R, c.G, c.B);
+    /// <summary>等价 <c>color-mix(in srgb, C N%, transparent)</c>：alpha = C 自身 alpha × N。</summary>
+    public Color Alpha(Color c, double alpha) =>
+        Color.FromArgb((byte)Math.Round(255 * Math.Clamp(alpha * (c.A / 255.0), 0, 1)), c.R, c.G, c.B);
 
     public double Luminance => (0.2126 * Text.R + 0.7152 * Text.G + 0.0722 * Text.B) / 255.0;
 
@@ -222,6 +229,10 @@ public sealed record CoaxPalette(
         // 玻璃壳是真半透明（chromeOpacity 0 时整壳透明，只剩 inset 高光与投影），
         // 不能预乘到页面底色上，否则用户设 0 也还是块不透明的板。
         B("CoaxComposerBg", Alpha(PanelAlt, ChromeOpacity));
+        // 输入卡的玻璃边缘：卡片四周只有 16 / 18px 的页边距，nx 的三层外投影大部分落在窗口之外被裁掉，
+        // 加上半透明底与壁纸混在一起时，卡片的轮廓完全读不出来（实测左缘 x=0..40 的亮度是一条平滑斜坡，
+        // 边界处没有台阶）。所以轮廓交给这一道 1px 亮边：主题前景色 16%，深色主题偏亮、浅色主题偏深。
+        B("CoaxComposerEdge", Alpha(Text, 0.22));
         B("CoaxRowHoverBg", Over(Text, 0.06, bg));
         B("CoaxMenuBg", Over(Mix(Panel, bg, 0.04), 1.0, bg));
         B("CoaxRailColor", Over(Line, 0.85, bg));
@@ -234,6 +245,9 @@ public sealed record CoaxPalette(
         // 底色同 chrome 玻璃（`color-mix(panel var(--chatacp-chrome-opacity-pct), transparent)`）。
         B("CoaxLine82", Over(Line, 0.82, bg));
         B("CoaxNavBg", Alpha(Panel, ChromeOpacity));
+        // 窄窗手动展开的侧栏盖在中栏上：半透明的 chrome 玻璃会让底下的聊天内容透上来，
+        // 覆盖层必须自己是不透光的板（99% panel，留 1% 接住壁纸色调）。
+        B("CoaxNavOverlayBg", Over(Panel, 0.99, bg));
 
         // next.css `.transcript{background:radial-gradient(ellipse 80% 40% at 50% -10%,accent 6%,transparent 70%)}`：
         // Avalonia 无 CSS 渐变函数，用径向画刷按同一圆心/半径复刻（渐隐到全透明）。
@@ -399,10 +413,11 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent45.A:X2}{accent45.R:X2}{accent45.G:X2}{accent45.B:X2}");
         // nx `.composer-shell:focus-within{box-shadow:0 0 0 3px color-mix(accent 14%,transparent),
         // 0 1px 2px #00000038, 0 6px 20px #00000047, 0 16px 40px #0000002e}`。
+        // 外投影收成能落在页边距里的三档（2 / 8 / 18），远层保留但只贡献边缘的过渡。
         var accent14 = Alpha(Accent, 0.14);
         res["CoaxComposerFocusShadow"] = BoxShadows.Parse(
             $"0 0 0 3 #{accent14.A:X2}{accent14.R:X2}{accent14.G:X2}{accent14.B:X2}, " +
-            "0 1 2 #00000038, 0 6 20 #00000047, 0 16 40 #0000002e");
+            "0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000");
         // nx `… #send:not(:disabled){box-shadow:0 0 0 1px accent 40%}` / `:hover` 62%。
         var accent40 = Alpha(Accent, 0.40);
         var accent62 = Alpha(Accent, 0.62);
@@ -412,11 +427,12 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent62.A:X2}{accent62.R:X2}{accent62.G:X2}{accent62.B:X2}");
 
         // ── 终端（内嵌 pwsh 面板）──
-        // 终端始终是深底浅字（VSCode/Windows Terminal 惯例）：底色取页面底再压暗一档，
-        // 不跟随面板色，避免深色主题里出现浅色块、浅色主题里终端反而发白。
-        B("CoaxTermBg", Mix(bg, Colors.Black, 0.45));
-        B("CoaxTermFg", Color.Parse("#d4d4d4"));
-        B("CoaxTermMuted", Color.Parse("#8a8f98"));
+        // 右栏四类页签（工作台 / 文件 / 终端 / 检查器）是同一块第二主题表面：
+        // 终端底走与 `.workers-nav` 同一支玻璃配方（panel × chromeOpacity 的半透明），
+        // 壁纸从底下透出来；字色跟随主题前景，浅色主题里不再出现「深底浅字」的黑框。
+        B("CoaxTermBg", Alpha(Panel, ChromeOpacity));
+        B("CoaxTermFg", Text);
+        B("CoaxTermMuted", Muted);
 
         // ── 代码高亮（VSCode Dark+ 亮色组；浅色主题下的深色值在深底上不可读）──
         B("CoaxTokKeyword", Color.Parse("#569cd6"));
@@ -424,6 +440,12 @@ public sealed record CoaxPalette(
         B("CoaxTokComment", Color.Parse("#6a9955"));
         B("CoaxTokNumber", Color.Parse("#b5cea8"));
         B("CoaxTokSymbol", Color.Parse("#dcdcaa"));
+        B("CoaxTokType", Color.Parse("#4ec9b0"));
+        // 行内代码前景：参考端（VS Code 的 textPreformat 语义）是暖色，实测取色 #CC9962，
+        // 与正文灰拉开距离；同族偏冷色在深底上读起来仍是"纯色"。
+        B("CoaxInlineCodeFg", Color.Parse("#cc9962"));
+        // 文件引用（`path:line` 形态的行内代码）在参考端会变成锚点，取链接蓝 #6DB0F1。
+        B("CoaxFileRefFg", Color.Parse("#6db0f1"));
 
         // ── 滚动条：nx `::-webkit-scrollbar{width:10px}`，thumb fg 22%
         //（2px 透明边把可见宽收成 6）、hover 34%。──
@@ -464,28 +486,19 @@ public sealed record CoaxPalette(
         // 原先那条 accent 8% 的纵向渐变随之失效 —— 参考截图里页头是平的，正是这条覆盖的结果。
         B("CoaxHeaderBrush", Alpha(Panel, ChromeOpacity));
         res["CoaxBgBrush"] = new SolidColorBrush(bg);
-        // nx `@20869` 的会话流底部淡出（见 MainWindow 里那条 20px 叠加层）：
-        // 由全透明渐到页底色的 94%，末段既盖住内容又留一点底纹，避免与下方面板形成硬边。
-        res["CoaxTranscriptVeilBrush"] = new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(Alpha(bg, 0.0), 0),
-                new GradientStop(Alpha(bg, 0.94), 1),
-            },
-        };
-        // `.changes` 的横向渐变：成功色 8% 自左向右淡出，叠在 chrome 玻璃底座上。
+        // `.changes` 的横向渐变：成功色 8% 自左向右淡出 + `color-mix(panel var(--chatacp-chrome-opacity-pct),
+        // transparent)` 的 chrome 底色。底色保持真半透明：玻璃（blur + saturate）由视图里的
+        // ChangesGlass 承担，这里若按页底色预乘成实色，这条带在亮壁纸上就是一块横贯中栏的深色平涂。
+        var changesBase = Alpha(Panel, ChromeOpacity);
         res["CoaxChangesBrush"] = new LinearGradientBrush
         {
             StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
             EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Over(OkValue, 0.08, Over(Panel, ChromeOpacity, bg)), 0),
-                new GradientStop(Over(Panel, ChromeOpacity, bg), 0.45),
-                new GradientStop(Over(Panel, ChromeOpacity, bg), 1),
+                new GradientStop(Alpha(Over(OkValue, 0.08, Panel), ChromeOpacity), 0),
+                new GradientStop(changesBase, 0.45),
+                new GradientStop(changesBase, 1),
             },
         };
         // `.plan-row` 的纵向渐变：紫色 7% 起，46% 处淡尽，下垫 fg 3%。
@@ -527,3 +540,5 @@ public sealed record CoaxPalette(
 
     private static double LuminanceOf(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
 }
+
+

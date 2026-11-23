@@ -382,7 +382,7 @@ public partial class FileTreeViewModel : ObservableObject
     }
 
     /// <summary>展开节点（懒加载子目录），并保持展开态重排可见行。</summary>
-    private void Expand(FileTreeNode node)
+    private async void Expand(FileTreeNode node)
     {
         if (node.IsLoading) return;
         node.IsLoading = true;
@@ -390,7 +390,17 @@ public partial class FileTreeViewModel : ObservableObject
         {
             if (!node.ChildrenLoaded)
             {
-                LoadChildren(node);
+                // 大目录（node_modules 级）的枚举与属性读挪到后台，回来再一次性建节点。
+                var path = node.FullPath;
+                try
+                {
+                    var entries = await Task.Run(() => ReadChildPaths(path)).ConfigureAwait(true);
+                    ApplyChildren(node, entries);
+                }
+                catch (Exception ex)
+                {
+                    node.Children.Add(new FileTreeNode("(读取失败: " + ex.Message + ")", path, false, node.Depth + 1));
+                }
                 node.ChildrenLoaded = true;
             }
             node.IsExpanded = true;
@@ -402,46 +412,57 @@ public partial class FileTreeViewModel : ObservableObject
         }
     }
 
+    private sealed record ChildEntries(string[] Dirs, string[] Files);
+
+    /// <summary>只读目录（可在后台线程调用）：名字过滤后的子目录与文件，均已排序。</summary>
+    private ChildEntries ReadChildPaths(string path)
+    {
+        var dirs = new List<string>();
+        var files = new List<string>();
+        foreach (var dir in Directory.EnumerateDirectories(path))
+        {
+            var name = Path.GetFileName(dir);
+            if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
+                continue;
+            dirs.Add(dir);
+        }
+        foreach (var info in new DirectoryInfo(path).EnumerateFiles())
+        {
+            if (IgnoreFiles.Contains(info.Name)) continue;
+            if ((info.Attributes & FileAttributes.Hidden) != 0) continue;
+            files.Add(info.FullName);
+        }
+
+        dirs.Sort(StringComparer.OrdinalIgnoreCase);
+        files.Sort(StringComparer.OrdinalIgnoreCase);
+        return new ChildEntries([.. dirs], [.. files]);
+    }
+
+    /// <summary>UI 线程：把枚举结果灌进节点集合（一次布局）。</summary>
+    private void ApplyChildren(FileTreeNode node, ChildEntries entries)
+    {
+        node.Children.Clear();
+        foreach (var dir in entries.Dirs)
+        {
+            var child = new FileTreeNode(Path.GetFileName(dir), dir, true, node.Depth + 1) { RelPath = RelOf(dir) };
+            child.Owner = this;
+            child.Parent = node;
+            node.Children.Add(child);
+        }
+        foreach (var file in entries.Files)
+        {
+            var child = new FileTreeNode(Path.GetFileName(file), file, false, node.Depth + 1) { RelPath = RelOf(file) };
+            child.Owner = this;
+            child.Parent = node;
+            node.Children.Add(child);
+        }
+    }
+
     private void LoadChildren(FileTreeNode node)
     {
         try
         {
-            var dirs = new List<string>();
-            var files = new List<string>();
-            foreach (var dir in Directory.EnumerateDirectories(node.FullPath))
-            {
-                var name = Path.GetFileName(dir);
-                if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
-                    continue;
-                dirs.Add(dir);
-            }
-            foreach (var file in Directory.EnumerateFiles(node.FullPath))
-            {
-                var name = Path.GetFileName(file);
-                if (IgnoreFiles.Contains(name)) continue;
-                var fi = new FileInfo(file);
-                if ((fi.Attributes & FileAttributes.Hidden) != 0) continue;
-                files.Add(file);
-            }
-
-            dirs.Sort(StringComparer.OrdinalIgnoreCase);
-            files.Sort(StringComparer.OrdinalIgnoreCase);
-
-            node.Children.Clear();
-            foreach (var dir in dirs)
-            {
-                var child = new FileTreeNode(Path.GetFileName(dir), dir, true, node.Depth + 1) { RelPath = RelOf(dir) };
-                child.Owner = this;
-                child.Parent = node;
-                node.Children.Add(child);
-            }
-            foreach (var file in files)
-            {
-                var child = new FileTreeNode(Path.GetFileName(file), file, false, node.Depth + 1) { RelPath = RelOf(file) };
-                child.Owner = this;
-                child.Parent = node;
-                node.Children.Add(child);
-            }
+            ApplyChildren(node, ReadChildPaths(node.FullPath));
         }
         catch (Exception ex)
         {
@@ -552,18 +573,25 @@ public partial class FileTreeViewModel : ObservableObject
             if (row.RelPath is null) continue;
             row.GitCode = statusByPath.TryGetValue(row.RelPath, out var code) ? code : "";
         }
-        // 目录聚合：任一可见子行有状态则目录行也显示。
-        foreach (var dir in Rows.Where(r => r.IsDir && !r.IsRoot).ToList())
+        // 目录聚合：任一可见子行有状态则目录行也显示。先建「相对路径 → 可见目录行」索引，
+        // 再让每个带状态的可见行沿父路径上溯一次 —— 否则每行一次 StartsWith 全表扫描，
+        // 2 万可见行 × 2 千变更文件就是乘积级。
+        var dirs = new Dictionary<string, FileTreeNode>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in Rows)
         {
-            var prefix = dir.RelPath + "/";
-            if (Rows.Any(r => r != dir && (r.RelPath ?? "").StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                              && r.HasStatus))
+            if (row.IsDir && !row.IsRoot && row.RelPath is { Length: > 0 } rel) dirs[rel] = row;
+        }
+        foreach (var row in Rows)
+        {
+            if (!row.HasStatus || row.RelPath is not { Length: > 0 } path) continue;
+            // 只认整段父路径：`src` 不会因 `src2/x` 被点亮（旧实现的 "src/" 前缀同理）。
+            var slash = path.LastIndexOf('/');
+            while (slash > 0)
             {
-                dir.GitCode = "M";
-            }
-            else if (!dir.HasStatus)
-            {
-                dir.GitCode = "";
+                var parent = path[..slash];
+                if (dirs.TryGetValue(parent, out var dir)) dir.GitCode = "M";
+                path = parent;
+                slash = path.LastIndexOf('/');
             }
         }
     }

@@ -6,7 +6,15 @@
     <AssemblyName>Coax.Desktop</AssemblyName>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- 任务栏 / 标题栏 / 资源管理器图标：与左栏品牌标同一个字形与渐变（Assets/app.ico 由
+         ChatACP 的 acp-mark.png 上色生成，含 16–256 多尺寸）。 -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Window.Icon 走 avares:// 读取，需要显式声明为 Avalonia 资源。 -->
+    <AvaloniaResource Include="Assets\app.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.4" />
@@ -18,6 +26,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.Acp\Coax.Acp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 定向回归（Coax.Spike）：调度器 / 复核回路需要驱动内部入口，不改公开面。 -->
+    <InternalsVisibleTo Include="Coax.Spike" />
   </ItemGroup>
 
 </Project>

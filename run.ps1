@@ -2,22 +2,25 @@
 一键启动脚本（仓库根目录直接运行）。
 
 用法：
-    pwsh -File run.ps1                                  # 零额度：--mock + 工作目录=<仓库根>（默认 Release）
-    pwsh -File run.ps1 -Configuration Debug             # 用 Debug 产物
+    pwsh -File run.ps1                                  # 默认：启动合规包（artifacts\win-x64）+ --mock（零额度）
     pwsh -File run.ps1 -Live                            # 实发 agent（消耗额度）
     pwsh -File run.ps1 -Live -Agent <id>                # 用 ~/.chatacp/agents.json 里的预设
     pwsh -File run.ps1 -AgentPath <exe>                 # 指定 agent 可执行文件（实发）
+    pwsh -File run.ps1 -Dev                             # 用开发编译产物（bin\<cfg>\net9.0），保留 PDB、免解压
+    pwsh -File run.ps1 -Dev -Configuration Debug         # 用 Debug 产物（自动按开发模式）
     pwsh -File run.ps1 -Cwd D:\some\project             # 指定工作目录
     pwsh -File run.ps1 -AutoRun "你好"                  # 启动后自动发一轮
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotWait 30 -ShotExit -Wait
-    pwsh -File run.ps1 -NoBuild                         # 跳过自动编译
+    pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotExit -Quiet -Wait   # 静默取证：不弹窗、不抢鼠标
+    pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
 
-源码（desktop/、server/ChatACP.WorkerServer.Core/ 下的 .cs/.axaml）比产物新时会自动调用 build.ps1。
+默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB 的合规包）；源码比包体新时会自动调用 build.ps1 重新发布。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
 取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt；判据为 exit=0、36 张 PNG、err.txt 0 字节。
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
+    [switch]$Dev,
     [switch]$Live,
     [string]$Agent,
     [string]$AgentPath,
@@ -30,14 +33,18 @@ param(
     [string]$Shot,
     [int]$ShotWait = 0,
     [switch]$ShotExit,
+    [switch]$Quiet,
     [switch]$NoBuild,
     [switch]$Wait
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
-$exe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
-$mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+$isDev = $Dev.IsPresent -or $Configuration -eq 'Debug'
+$pkgExe = Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
+$devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
+$exe = if ($isDev) { $devExe } else { $pkgExe }
+$mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\net9.0\Coax.MockAgent.exe"
 
 # --agent-path 优先于 --mock（见 Program.cs），因此显式给了 agent 就不再挂 mock。
 $useMock = (-not $Live) -and (-not $AgentPath)
@@ -52,11 +59,13 @@ if ($Shot) {
     New-Item -ItemType Directory -Force -Path $env:CHATACP_HOME | Out-Null
 }
 
-# --mock 依赖 Coax.MockAgent.exe：桌面工程并未引用它，靠整个解决方案一起编出来。
+# 默认走合规包：包体或 --mock 依赖缺失、源码比包体新时重新发布；-Dev 只比开发产物。
 $needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe))
 if ((-not $needBuild) -and (-not $NoBuild)) {
-    # 以 Coax.Desktop.dll 为准：增量编译会重写 dll，但不会重写 apphost exe。
-    $stamp = Get-Item $exe, (Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.dll") -ErrorAction SilentlyContinue |
+    # 增量编译会重写 dll，但不会重写 apphost exe；取两者里最新的那个当时间基线。
+    $stampCandidates = @($exe)
+    if ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.dll" }
+    $stamp = Get-Item $stampCandidates -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
     $newest = Get-ChildItem $roots -Recurse -File -ErrorAction SilentlyContinue |
@@ -68,10 +77,16 @@ if ((-not $needBuild) -and (-not $NoBuild)) {
     }
 }
 if ($needBuild -and (-not $NoBuild)) {
-    & (Join-Path $repo 'build.ps1') -Configuration $Configuration
+    # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
+    $buildArgs = @{ Configuration = $(if ($isDev) { $Configuration } else { 'Release' }) }
+    if ($isDev) { $buildArgs.Dev = $true }
+    & (Join-Path $repo 'build.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }
-if (-not (Test-Path $exe)) { Write-Output "MISSING-EXE $exe  （先跑 pwsh -File build.ps1）"; exit 2 }
+if (-not (Test-Path $exe)) {
+    Write-Output "MISSING-EXE $exe  （先跑 pwsh -File build.ps1；或加 -Dev 用开发产物）"
+    exit 2
+}
 
 # Start-Process 把 -ArgumentList 直接拼成命令行，含空格/引号的值要按 MSVCRT 规则自行转义。
 function Quote-Arg([string]$Value) {
@@ -97,6 +112,8 @@ if ($shotFull) {
     if ($ShotWait -gt 0) { $tokens.Add('--shot-wait'); $tokens.Add("$ShotWait") }
 }
 if ($ShotExit) { $tokens.Add('--shot-exit') }
+# 静默取证只在有 --shot 时有意义：窗口停放屏外、不进任务栏、不抢焦点、不注入鼠标。
+if ($Quiet -and $shotFull) { $tokens.Add('--shot-quiet') }
 $argLine = $tokens -join ' '
 
 $launch = @{
@@ -110,7 +127,8 @@ if ($shotFull) {
     $launch.RedirectStandardError = Join-Path $shotFull 'err.txt'
 }
 
-Write-Output ("MODE {0}  {1}" -f $(if ($useMock) { 'mock（零额度）' } else { 'live（实发 agent）' }), $exe)
+Write-Output ("MODE {0}  {1}  {2}" -f $(if ($useMock) { 'mock（零额度）' } else { 'live（实发 agent）' }),
+    $(if ($isDev) { 'dev' } else { 'package' }), $exe)
 Write-Output "ARGS $argLine"
 
 if ($Wait) {

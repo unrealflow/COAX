@@ -42,6 +42,12 @@ public sealed partial class WciIndex
     /// <summary>segmentId 的单调计数器：flush 重扫时不能复用 <c>_byId.Count</c>，否则新段会撞旧 id。</summary>
     private int _counter;
 
+    /// <summary>clearCache 标记：下一次 EnsureIndexed 丢掉内存索引并从磁盘缓存重建。</summary>
+    private bool _cacheInvalidated;
+
+    /// <summary>seedIndex 标记：即使已有内存索引也重新读一次落盘缓存。</summary>
+    private bool _forceSeed;
+
     public WciIndex(string root, Action<string>? log = null, WciConfig? config = null)
     {
         _root = root;
@@ -49,7 +55,7 @@ public sealed partial class WciIndex
         Config = config ?? WciConfig.FromSharedConfig();
         _ignoreGlobs.AddRange(LoadIgnoreGlobs(root));
         _ignoreGlobs.AddRange(Config.IgnoreGlobs);
-        LoadCooccurrence();
+        // 历史共读图（磁盘 JSON）不参与启动：第一次真正检索时再读，少一次窗口出现前的磁盘读。
     }
 
     public string Root => _root;
@@ -158,7 +164,7 @@ public sealed partial class WciIndex
             }
             // 活盘校验：文件被改过就拒绝用旧切片，避免把过期内容当现状返回。
             string current;
-            try { current = File.ReadAllText(seg.Path); }
+            try { current = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(seg.Path) ?? ""; }
             catch (Exception ex)
             {
                 items.Add(new JsonObject { ["segmentId"] = id, ["status"] = "stale", ["note"] = ex.Message });
@@ -269,7 +275,15 @@ public sealed partial class WciIndex
     {
         lock (_gate)
         {
-            if (_byPath is not null) return;
+            // clearCache 只打标记：正在读索引的调用不会看到 null，下一次查询在这里重建。
+            if (_cacheInvalidated)
+            {
+                _cacheInvalidated = false;
+                _byPath = null;
+                _byId = null;
+            }
+            if (_byPath is not null && !_forceSeed) return;
+            _forceSeed = false;
             // seedIndex：落盘索引的元数据全部未变时直接复用，避免每次启动全量重扫。
             if (TrySeedFromStore()) return;
 
@@ -285,7 +299,7 @@ public sealed partial class WciIndex
                 {
                     var info = new FileInfo(file);
                     if (info.Length > Config.MaxFileBytes) continue;
-                    text = File.ReadAllText(file);
+                    text = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(file) ?? "";
                     meta[file] = (info.Length, info.LastWriteTimeUtc);
                 }
                 catch (Exception) { continue; }
@@ -332,7 +346,8 @@ public sealed partial class WciIndex
             if (!File.Exists(path)) continue;
             try
             {
-                foreach (var raw in File.ReadAllLines(path))
+                foreach (var raw in (ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(path) ?? "")
+                             .Replace("\r\n", "\n").Split('\n'))
                 {
                     var line = raw.Trim();
                     if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;
@@ -352,7 +367,7 @@ public sealed partial class WciIndex
             if (_bodyCache.TryGetValue(absPath, out var cached)) return cached;
         }
         string text;
-        try { text = File.ReadAllText(absPath); }
+        try { text = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(absPath) ?? ""; }
         catch (Exception) { return ""; }
         lock (_gate)
         {
@@ -520,7 +535,7 @@ public sealed partial class WciIndex
     private IEnumerable<string> StaticRefs(string path)
     {
         string text;
-        try { text = File.ReadAllText(path); }
+        try { text = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(path) ?? ""; }
         catch (Exception) { yield break; }
 
         foreach (var name in Regex.Matches(text, @"^\s*(?:using|using static)\s+([A-Za-z_][A-Za-z0-9_\.]*)\s*;", RegexOptions.Multiline)

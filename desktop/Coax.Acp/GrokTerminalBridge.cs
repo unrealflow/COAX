@@ -8,7 +8,8 @@ namespace Coax.Acp;
 /// <summary>
 /// ACP 反向终端桥（meta <c>terminal/create|output|wait_for_exit|kill|release</c>）。
 /// 实测 Grok 的终端调用都是命令式（执行命令、取输出、取退出码），不需要 ConPTY。
-/// 输出按上限环形截断，退出码在进程结束后固定，<c>release</c> 之后该 id 失效。
+/// 输出保留头部直到上限（超限后只置 truncated 并继续排空），退出码在进程结束后固定，
+/// <c>release</c> 之后该 id 失效。
 /// </summary>
 public sealed class GrokTerminalBridge : IAsyncDisposable
 {
@@ -20,6 +21,16 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
     public int DefaultOutputLimitBytes { get; init; } = 1_000_000;
 
     public Action<string>? Log { get; init; }
+
+    /// <summary>窗口级终端注册表（可选；null 时行为与改造前一致）。</summary>
+    public IAgentTerminalSink? Sink { get; init; }
+
+    public string? WorkspaceId { get; init; }
+
+    public string? WorkspaceName { get; init; }
+
+    /// <summary>会话 id（<c>session/new</c> 之后才可知，由 <see cref="GrokSession"/> 回填）。</summary>
+    public string? SessionId { get; set; }
 
     public async Task<JsonObject> HandleAsync(string method, JsonObject p, CancellationToken ct)
     {
@@ -90,10 +101,42 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         var id = "term-" + Interlocked.Increment(ref _nextId);
         var term = new Terminal(id, command, args, cwd!, env, useShell, limit, Log);
         _terminals[id] = term;
-        term.Start();
+        // 注册表先于进程启动拿到条目：首块输出不会漏进 UI；启动失败要收尾成 Failed，
+        // 否则条带里会留下永久「运行中」。
+        var handle = Sink?.Begin(new AgentTerminalStartInfo
+        {
+            Origin = "terminal_create",
+            Command = BuildDisplayCommand(command, args),
+            Cwd = cwd!,
+            AcpTerminalId = id,
+            SessionId = SessionId,
+            WorkspaceId = WorkspaceId,
+            WorkspaceName = WorkspaceName,
+        });
+        if (handle is not null)
+        {
+            term.AttachHandle(handle);
+            // Kill() 的返回值现在直达注册表：杀不动时用户看到「停止失败」而不是「已中止」。
+            handle.SetStop(() => term.Kill());
+        }
+        try
+        {
+            term.Start();
+        }
+        catch (Exception ex)
+        {
+            _terminals.TryRemove(id, out _);
+            term.Dispose();
+            handle?.Complete(null, AgentTerminalOutcome.Failed);
+            Log?.Invoke($"[terminal] create {id} failed: {ex.Message}");
+            throw new AcpException("terminal/create 启动失败：" + ex.Message);
+        }
         Log?.Invoke($"[terminal] create {id}: {command} {string.Join(' ', args)} (cwd={cwd})");
         return new JsonObject { ["terminalId"] = id };
     }
+
+    private static string BuildDisplayCommand(string command, IReadOnlyList<string> args) =>
+        args.Count == 0 ? command : command + " " + string.Join(' ', args);
 
     private JsonObject Output(Terminal term)
     {
@@ -137,9 +180,10 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Action<string>? _log;
         private bool _truncated;
-        private bool _killed;
+        private volatile bool _killed;
         private int? _exitCode;
         private bool _disposed;
+        private IAgentTerminalHandle? _handle;
 
         public Terminal(string id, string command, IReadOnlyList<string> args, string cwd,
             Dictionary<string, string> env, bool useShell, int limit, Action<string>? log)
@@ -184,6 +228,9 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
 
         public string Id { get; }
 
+        /// <summary>接上窗口级注册表句柄（必须在 <see cref="Start"/> 之前调用）。</summary>
+        public void AttachHandle(IAgentTerminalHandle handle) => _handle = handle;
+
         private static string BuildCommandLine(string command, IReadOnlyList<string> args)
         {
             var sb = new StringBuilder();
@@ -206,7 +253,12 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             _process.Exited += (_, _) =>
             {
                 try { _exitCode = _process.ExitCode; } catch { _exitCode = null; }
+                // OutputDataReceived 的最后一块可能晚于 Exited：无参 WaitForExit() 会等异步输出
+                // 事件处理完再返回，保证 Complete 之后不再有 Append（注册表会丢弃过期输出）。
+                try { _process.WaitForExit(); } catch (Exception) { /* 已被 Dispose / 句柄已关 */ }
                 _exited.TrySetResult(_exitCode);
+                _handle?.Complete(_exitCode,
+                    _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
             };
             _process.Start();
             _process.BeginOutputReadLine();
@@ -216,6 +268,8 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         private void Append(string? line)
         {
             if (line is null) return;
+            // 注册表条目保原文按行累积（UI 侧另做 64 KB 保尾与 ANSI 清洗）。
+            _handle?.Append(line + "\n");
             lock (_gate)
             {
                 if (_buffer.Length >= _limit)
@@ -242,11 +296,18 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         }
 
         // 未退出时 exitCode 为 null（wait_for_exit 超时的语义），不谎报 0。
-        public JsonObject ExitStatusJson() => new()
+        // killed 只在确实由 `terminal/kill`（含用户停止）终止时为 true：agent 据此区分
+        // 「命令自己失败」和「被中止」，缺这个字段 UI 标了已中止 agent 也不知道。
+        public JsonObject ExitStatusJson()
         {
-            ["exitCode"] = _exitCode,
-            ["signal"] = null,
-        };
+            var o = new JsonObject
+            {
+                ["exitCode"] = _exitCode,
+                ["signal"] = null,
+            };
+            if (_killed && _exited.Task.IsCompleted) o["killed"] = true;
+            return o;
+        }
 
         public async Task WaitAsync(int timeoutMs, CancellationToken ct)
         {
@@ -269,12 +330,15 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             if (_exited.Task.IsCompleted) return false;
             try
             {
+                // 先声明「这条是我杀的」再下发 kill：进程可能在 Kill 返回前就触发 Exited，
+                // 那时 Exited 读到的 _killed 必须已经是 true，否则注册表会标成正常退出。
                 _killed = true;
                 _process.Kill(entireProcessTree: true);
                 return true;
             }
             catch (Exception ex)
             {
+                _killed = false;
                 _log?.Invoke($"[terminal] kill {Id} failed: {ex.Message}");
                 return false;
             }

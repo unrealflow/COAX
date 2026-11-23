@@ -152,22 +152,9 @@ public sealed class WriteGuardArgs
     public required bool PreserveEol { get; init; }
 }
 
-/// <summary>磁盘文本读取（保 BOM：与 TS Buffer.toString('utf8') 一致，不剥离 \uFEFF）。</summary>
+/// <summary>磁盘文本读取：按 BOM → UTF-8 → GB18030 判定编码（GBK 源文件不再整段变成 U+FFFD）；
+/// BOM 保留（与 TS Buffer.toString('utf8') 一致，不剥离 \uFEFF）。</summary>
 public static class DiskText
 {
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
-    public static string? ReadOrNull(string absPath)
-    {
-        try
-        {
-            if (!File.Exists(absPath)) return null;
-            // File.ReadAllText 会按 BOM 剥离 — 这里要与写路径字节级对称，手工解码。
-            return Utf8NoBom.GetString(File.ReadAllBytes(absPath));
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    public static string? ReadOrNull(string absPath) => Text.TextCodec.ReadOrNull(absPath);
 }

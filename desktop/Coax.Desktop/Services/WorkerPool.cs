@@ -14,6 +14,12 @@ public sealed class WorkerPoolOptions
     /// <summary>workspaceId：本桌面版单工作区，默认 <c>coax-primary</c>。</summary>
     public string WorkspaceId { get; init; } = "coax-primary";
 
+    /// <summary>条带里标注的工作区别名（目录名）。</summary>
+    public string? WorkspaceName { get; init; }
+
+    /// <summary>窗口级 agent 终端注册表：worker 会话的 terminal/create 也进同一条带。</summary>
+    public IAgentTerminalSink? TerminalSink { get; init; }
+
     public string AgentName { get; init; } = "grok";
 
     /// <summary>agent 可执行文件（null = 真实 grok；--mock 时为 Coax.MockAgent）。</summary>
@@ -76,6 +82,9 @@ public sealed class WorkerPool : IAsyncDisposable
         public int AutoContinues;
         public long LastActiveAt;
         public int Pid;
+
+        /// <summary>客户端级进程额度租约；进程停下 / 启动失败 / 删除时释放（幂等）。</summary>
+        public ProcessBudget.Lease? Lease;
         public readonly List<WorkerMessageRecord> Messages = [];
         /// <summary>工具记录表：ACP toolCallId -> 该工具的消息记录（tool_call / tool_call_update
         /// 落同一条，供后续 update 就地改标题、状态与输出）。</summary>
@@ -164,7 +173,8 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>worker 会话上报的可用模型（nx `.ch-select` 的选项源；未上报时为空）。</summary>
     public IReadOnlyList<GrokModelInfo> Models(string workerId)
     {
-        var slot = Require(workerId);
+        // 读路径：刷新与选中之间 worker 可能刚被回收（同 Messages），按「未上报」处理。
+        if (!_slots.TryGetValue(workerId, out var slot)) return [];
         lock (slot) return slot.Session?.Models is { Count: > 0 } models ? [.. models] : [];
     }
 
@@ -178,7 +188,8 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>worker 会话上报的模式（nx `Mh` 的 MODE 下拉选项源；不足 2 个时 UI 隐藏该组）。</summary>
     public IReadOnlyList<GrokSessionMode> Modes(string workerId)
     {
-        var slot = Require(workerId);
+        // 读路径：同上，worker 刚被回收时按「未上报」处理。
+        if (!_slots.TryGetValue(workerId, out var slot)) return [];
         lock (slot) return slot.Session?.Modes is { Count: > 0 } modes ? [.. modes] : [];
     }
 
@@ -192,7 +203,8 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>焦点会话的配置项（nx `Mh` 的 config 组：reasoning_effort 等的当前值）。</summary>
     public IReadOnlyList<GrokConfigOption> ConfigOptions(string workerId)
     {
-        var slot = Require(workerId);
+        // 读路径：同上，worker 刚被回收时按「无配置项」处理。
+        if (!_slots.TryGetValue(workerId, out var slot)) return [];
         lock (slot) return slot.Session?.ConfigOptions is { Count: > 0 } opts ? [.. opts] : [];
     }
 
@@ -214,7 +226,8 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>某个会话的 transcript 快照（localId 为空时取焦点会话）。</summary>
     public List<WorkerMessageRecord> Messages(string workerId, string? localId = null)
     {
-        var slot = Require(workerId);
+        // 读路径：刷新与选中之间 worker 可能刚被回收，按「暂无消息」处理。
+        if (!_slots.TryGetValue(workerId, out var slot)) return [];
         lock (slot)
         {
             var key = localId is { Length: > 0 } ? localId : slot.ActiveLocalId;
@@ -273,6 +286,11 @@ public sealed class WorkerPool : IAsyncDisposable
         if (_options.MaxWorkers > 0 && _slots.Count >= _options.MaxWorkers)
             throw new InvalidOperationException($"worker 数已达上限 maxWorkers={_options.MaxWorkers}");
 
+        // 客户端级硬额度：primary 与所有工作区的 worker 共用一份计数，满额直接拒绝起进程。
+        if (!ProcessBudget.Shared.TryAcquireWorker(_options.MaxWorkers, out var lease))
+            throw new InvalidOperationException(
+                $"客户端进程额度已满（{ProcessBudget.Shared.Describe()}），未启动 worker；先停掉空闲会话或 worker");
+
         var preset = WorkerDuty.GetPreset(duty);
         var id = "w" + Interlocked.Increment(ref _seq).ToString("D3");
         var slot = new Slot
@@ -282,6 +300,7 @@ public sealed class WorkerPool : IAsyncDisposable
             Label = label ?? $"{preset.LabelZh}-{id}",
             ModelId = modelId,
             Agent = agent,
+            Lease = lease,
         };
         slot.Sessions.Add(new WorkerSessionInfo
         {
@@ -326,6 +345,9 @@ public sealed class WorkerPool : IAsyncDisposable
                 FsRole = "worker",
                 FsDuty = slot.Duty,
                 ClientName = "coax-worker",
+                TerminalSink = _options.TerminalSink,
+                TerminalWorkspaceId = _options.WorkspaceId,
+                TerminalWorkspaceName = _options.WorkspaceName,
                 Log = message => _log?.Invoke($"[{slot.Id}] {message}"),
                 ExtraEnv = BuildWorkerEnv(slot, verbatim ? agent!.Env : null),
             });
@@ -355,6 +377,8 @@ public sealed class WorkerPool : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            // 进程没起来：把客户端额度当场还回去，别让一次失败永久占一个位置。
+            ReleaseLease(slot);
             lock (slot)
             {
                 slot.Status = WorkerSlotStatus.Error;
@@ -362,6 +386,18 @@ public sealed class WorkerPool : IAsyncDisposable
             }
             _log?.Invoke($"worker {slot.Id} 启动失败：{ex.Message}");
         }
+    }
+
+    /// <summary>归还这个 slot 的客户端进程额度（幂等；多次调用只减一次）。</summary>
+    private static void ReleaseLease(Slot slot)
+    {
+        ProcessBudget.Lease? lease;
+        lock (slot)
+        {
+            lease = slot.Lease;
+            slot.Lease = null;
+        }
+        lease?.Dispose();
     }
 
     /// <summary>worker 进程的环境：duty 身份 + agent 预设自带 env（Agy 的 Gemini 端点等）。</summary>
@@ -543,6 +579,7 @@ public sealed class WorkerPool : IAsyncDisposable
         {
             _log?.Invoke($"[{workerId}] 停止失败：{ex.Message}");
         }
+        ReleaseLease(slot);
         lock (slot)
         {
             slot.Status = WorkerSlotStatus.Stopped;
@@ -558,7 +595,8 @@ public sealed class WorkerPool : IAsyncDisposable
 
     public WorkerSessionInfo[] Sessions(string workerId)
     {
-        var slot = Require(workerId);
+        // 读路径：worker 已被回收时返回空列表，让刷新按「无会话」收尾而不是抛异常。
+        if (!_slots.TryGetValue(workerId, out var slot)) return [];
         lock (slot) return [.. slot.Sessions.Select(Clone)];
     }
 
@@ -572,7 +610,7 @@ public sealed class WorkerPool : IAsyncDisposable
     /// </summary>
     public TurnUsage? ActiveSessionUsage(string workerId)
     {
-        var slot = Require(workerId);
+        if (!_slots.TryGetValue(workerId, out var slot)) return null;
         lock (slot) return ActiveSession(slot)?.Usage;
     }
 
@@ -592,7 +630,7 @@ public sealed class WorkerPool : IAsyncDisposable
         WorkerSessionInfo info;
         lock (slot)
         {
-            var localId = _sessionLocalId + "-" + (slot.Sessions.Count + 1);
+            var localId = NextLocalId(slot);
             info = new WorkerSessionInfo
             {
                 LocalId = localId,
@@ -615,45 +653,122 @@ public sealed class WorkerPool : IAsyncDisposable
     /// 把磁盘上的历史会话挂回该 worker 的进程（ACP <c>session/load</c>），
     /// 作为新标签页加入并切换焦点（C4 worker 会话历史）。
     /// </summary>
+    /// <summary>会话标签的本地 id：取现有最大后缀 + 1（会话会被移除，不能按 Count 推算）。</summary>
+    private string NextLocalId(Slot slot)
+    {
+        var max = 0;
+        foreach (var session in slot.Sessions)
+        {
+            var dash = session.LocalId.LastIndexOf('-');
+            if (dash >= 0 && int.TryParse(session.LocalId[(dash + 1)..], out var n) && n > max) max = n;
+        }
+        return _sessionLocalId + "-" + (max + 1);
+    }
+
     public async Task<WorkerSessionInfo?> LoadSessionAsync(string workerId, string sessionId,
         CancellationToken ct = default)
     {
         var slot = Require(workerId);
         if (slot.Session is null) throw new InvalidOperationException("worker 未启动");
 
-        var created = await slot.Session.LoadSessionAsync(sessionId, ct).ConfigureAwait(false);
+        // 先登记目标会话（或清空已有同名会话的消息），再发 session/load：
+        // 重放报文按 update.SessionId 路由，占位项必须在第一帧之前就在列表里，
+        // 否则会被「找不到就用焦点会话」的兜底规则灌进旧标签页。
+        WorkerSessionInfo target;
+        var wasNew = false;
+        string prevActiveLocalId;
+        lock (slot)
+        {
+            prevActiveLocalId = slot.ActiveLocalId;
+            target = slot.Sessions.FirstOrDefault(s =>
+                string.Equals(s.SessionId, sessionId, StringComparison.Ordinal))!;
+            if (target is null)
+            {
+                wasNew = true;
+                target = new WorkerSessionInfo
+                {
+                    LocalId = NextLocalId(slot),
+                    SessionId = sessionId,
+                    Title = null,
+                    Status = WorkerSlotStatus.Starting,
+                    NotifyMode = slot.NotifyMode,
+                };
+                slot.Sessions.Add(target);
+            }
+            else if (slot.MessagesBySession.TryGetValue(target.LocalId, out var stale))
+            {
+                foreach (var message in stale) slot.Messages.Remove(message);
+                stale.Clear();
+            }
+
+            slot.ActiveLocalId = target.LocalId;
+            slot.SessionId = sessionId;
+            slot.Status = WorkerSlotStatus.Starting;
+            slot.Busy = true;
+            slot.LastActiveAt = Now();
+        }
+        Changed?.Invoke(workerId);
+
+        GrokSessionCreated created;
+        try
+        {
+            created = await slot.Session.LoadSessionAsync(sessionId, ct: ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (slot)
+            {
+                if (wasNew) slot.Sessions.Remove(target);
+                else
+                {
+                    // 载入失败时把标签从 Starting 状态放回，并恢复到失败前的焦点会话。
+                    target.Busy = false;
+                    target.Status = WorkerSlotStatus.Idle;
+                }
+                slot.Status = slot.Sessions.Count > 0 ? WorkerSlotStatus.Idle : WorkerSlotStatus.Error;
+                slot.Busy = false;
+                var restored = slot.Sessions.FirstOrDefault(s => s.LocalId == prevActiveLocalId)
+                    ?? slot.Sessions.FirstOrDefault();
+                slot.ActiveLocalId = restored?.LocalId ?? "";
+                slot.SessionId = restored?.SessionId;
+            }
+            Changed?.Invoke(workerId);
+            throw;
+        }
 
         WorkerSessionInfo? reused = null;
         lock (slot)
         {
-            var existing = slot.Sessions.FirstOrDefault(s =>
-                string.Equals(s.SessionId, created.SessionId, StringComparison.Ordinal));
-            if (existing is not null)
+            if (!string.Equals(target.SessionId, created.SessionId, StringComparison.Ordinal))
             {
-                slot.ActiveLocalId = existing.LocalId;
-                slot.SessionId = existing.SessionId;
-                slot.LastActiveAt = Now();
-                reused = Clone(existing);
-            }
-            else
-            {
-                var localId = _sessionLocalId + "-" + (slot.Sessions.Count + 1);
-                slot.Sessions.Add(new WorkerSessionInfo
+                var existing = slot.Sessions.FirstOrDefault(s =>
+                    !ReferenceEquals(s, target) &&
+                    string.Equals(s.SessionId, created.SessionId, StringComparison.Ordinal));
+                if (existing is not null)
                 {
-                    LocalId = localId,
-                    SessionId = created.SessionId,
-                    Title = null,
-                    Status = WorkerSlotStatus.Idle,
-                    NotifyMode = slot.NotifyMode,
-                });
-                slot.ActiveLocalId = localId;
-                slot.SessionId = created.SessionId;
-                slot.LastActiveAt = Now();
+                    // 磁盘会话已挂在另一个标签上：清掉占位，聚到已有标签。
+                    if (wasNew) slot.Sessions.Remove(target);
+                    slot.ActiveLocalId = existing.LocalId;
+                    slot.SessionId = created.SessionId;
+                    reused = Clone(existing);
+                }
+                else
+                {
+                    target.SessionId = created.SessionId;
+                    slot.SessionId = created.SessionId;
+                }
             }
+
+            target.Status = WorkerSlotStatus.Idle;
+            target.Busy = false;
+            slot.Status = WorkerSlotStatus.Idle;
+            slot.Busy = false;
+            slot.LastActiveAt = Now();
         }
 
         if (reused is not null)
         {
+            _log?.Invoke($"worker {workerId} 载入历史会话 session={created.SessionId}（复用已有标签）");
             Changed?.Invoke(workerId);
             return reused;
         }
@@ -722,7 +837,7 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>某 worker 的当前焦点会话本地 id（会话标签页的 active 判定）。</summary>
     public string? ActiveSessionLocalId(string workerId)
     {
-        var slot = Require(workerId);
+        if (!_slots.TryGetValue(workerId, out var slot)) return null;
         lock (slot) return ActiveSession(slot)?.LocalId;
     }
 
@@ -840,9 +955,24 @@ public sealed class WorkerPool : IAsyncDisposable
             }
         }
 
+        // 旧进程已退出：先还额度，再按同一份客户端上限重新申请（满额就停在错误态）。
+        ReleaseLease(slot);
+        if (!ProcessBudget.Shared.TryAcquireWorker(_options.MaxWorkers, out var lease))
+        {
+            lock (slot)
+            {
+                slot.Session = null;
+                slot.Status = WorkerSlotStatus.Error;
+                slot.LastError = "客户端进程额度已满，未重起 worker";
+            }
+            Changed?.Invoke(workerId);
+            return;
+        }
+
         lock (slot)
         {
             slot.Agent = agent;
+            slot.Lease = lease;
             slot.Session = null;
             slot.SessionId = null;
             slot.Pid = 0;
@@ -911,15 +1041,20 @@ public sealed class WorkerPool : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var slot in _slots.Values)
-        {
-            try
-            {
-                if (slot.Session is not null) await slot.Session.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception) { /* 退出期竞态 */ }
-        }
+        // 各 worker 进程彼此独立；串行停会让每个会话的宽限相加。
+        var slots = _slots.Values.ToArray();
+        await Task.WhenAll(slots.Select(StopSlotAsync)).ConfigureAwait(false);
         if (Inbox is IDisposable disposable) disposable.Dispose();
+    }
+
+    private static async Task StopSlotAsync(Slot slot)
+    {
+        try
+        {
+            if (slot.Session is not null) await slot.Session.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception) { /* 退出期竞态 */ }
+        ReleaseLease(slot);
     }
 
     // ───────────────────────────── 内部 ─────────────────────────────
@@ -1127,6 +1262,12 @@ public sealed class WorkerPool : IAsyncDisposable
             else if (Json.StrOf(block, "text") is { Length: > 0 } text)
             {
                 parts.Add(text);
+            }
+            else if (Json.StrOf(block, "type") == "image" && Json.StrOf(block, "data") is { Length: > 0 } data)
+            {
+                // V3.6：图片块转 data URI，详情区据此出缩略图。
+                var mime = Json.StrOf(block, "mimeType") ?? "image/png";
+                parts.Add($"data:{mime};base64,{data}");
             }
         }
         return string.Join("\n", parts);

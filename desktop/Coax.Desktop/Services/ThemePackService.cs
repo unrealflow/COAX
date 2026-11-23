@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace Coax.Desktop.Services;
@@ -53,6 +54,90 @@ public static class ThemePackService
     }
 
     /// <summary>
+    /// 导入主题包：<paramref name="sourcePath"/> 可以是包含 theme.json 的目录，也可以是 zip。
+    /// 同名 id 视为更新（覆盖同名文件）。zip 先解到临时目录再拷贝，坏包不会在 packs 根留下半截目录。
+    /// </summary>
+    public static ThemePack Import(string sourcePath)
+    {
+        var source = Path.GetFullPath(sourcePath);
+        string? temp = null;
+        try
+        {
+            string packDir;
+            if (Directory.Exists(source))
+            {
+                packDir = FindPackDir(source);
+            }
+            else if (File.Exists(source))
+            {
+                if (!string.Equals(Path.GetExtension(source), ".zip", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("只支持主题包目录或 .zip");
+                temp = Path.Combine(Path.GetTempPath(), "coax-theme-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(temp);
+                System.IO.Compression.ZipFile.ExtractToDirectory(source, temp, overwriteFiles: true);
+                packDir = FindPackDir(temp);
+            }
+            else
+            {
+                throw new FileNotFoundException("找不到主题包路径", source);
+            }
+
+            var json = JsonNode.Parse(File.ReadAllText(Path.Combine(packDir, "theme.json"))) as JsonObject
+                       ?? throw new InvalidDataException("theme.json 不是 JSON 对象");
+            var id = SafeId(Str(json, "id") ?? Path.GetFileName(packDir));
+            if (id.Length == 0) throw new InvalidDataException("主题包 id 为空");
+
+            Directory.CreateDirectory(PacksRoot);
+            var dest = Path.Combine(PacksRoot, id);
+            CopyTree(packDir, dest);
+            return List().FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
+                   ?? new ThemePack(id, Str(json, "name") ?? id, dest, null);
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { Directory.Delete(temp, recursive: true); }
+                catch { /* 临时目录清理失败不影响导入结果 */ }
+            }
+        }
+    }
+
+    /// <summary>包目录根或唯一子目录里找 theme.json（zip 常带一层顶层文件夹）。</summary>
+    private static string FindPackDir(string root)
+    {
+        if (File.Exists(Path.Combine(root, "theme.json"))) return root;
+        var candidates = Directory.EnumerateDirectories(root)
+            .Where(dir => File.Exists(Path.Combine(dir, "theme.json")))
+            .Take(2)
+            .ToArray();
+        if (candidates.Length == 1) return candidates[0];
+        throw new InvalidDataException("主题包缺少 theme.json（应在目录根或唯一子目录）");
+    }
+
+    /// <summary>目录名只留路径安全字符，避免 id 里的 ../ 跳出 packs 根。</summary>
+    private static string SafeId(string raw)
+    {
+        var chars = raw.Trim().Where(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.').ToArray();
+        return new string(chars).Trim('.', '-', '_');
+    }
+
+    private static void CopyTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.EnumerateFiles(from))
+        {
+            File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: true);
+        }
+        foreach (var dir in Directory.EnumerateDirectories(from))
+        {
+            var info = new DirectoryInfo(dir);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            CopyTree(dir, Path.Combine(to, info.Name));
+        }
+    }
+
+    /// <summary>
     /// 读一个包：颜色令牌 + 图片 + css 覆盖值，合成可直接应用的色板。
     /// <paramref name="weight"/> 是 ChatACP 的 <c>imageWeight</c>（0–1）：先按它把包色与经典
     /// 基线插值（对齐 <c>apply.ts::packClassicMixCss</c> 的 <c>color-mix(pack N%, classic)</c>），
@@ -102,7 +187,20 @@ public static class ThemePackService
             HostSource: fallback.HostSource);
 
         var resolved = ApplyCssParts(palette, Path.Combine(pack.Directory, "theme.css"));
-        return Blend(resolved, fallback, Math.Clamp(weight, 0, 1));
+        var blended = Blend(resolved, fallback, Math.Clamp(weight, 0, 1));
+        // nx 的页面底色是 `body{background:var(--nx-bg)}`，而 `--nx-bg` 是
+        // `color-mix(pack-bg N%, 宿主 sideBar-bg)`：宿主底色不透明，混合结果因此也不透明，
+        // 铺在 webview 默认背景上。Avalonia 的窗口 / 面板底色就是页面底色本身，
+        // 包底色带 alpha 时会直接透出下层（第二主题会漏出第一主题的窗口底色），
+        // 所以这里按 CSS 的等效规则把它合到经典底色上。
+        var bgAlpha = blended.Background.A / 255.0;
+        if (bgAlpha < 0.999)
+        {
+            var opaque = Avalonia.Media.Color.FromArgb(255, blended.Background.R,
+                blended.Background.G, blended.Background.B);
+            blended = blended with { Background = CoaxPalette.Mix(fallback.Background, opaque, bgAlpha) };
+        }
+        return blended;
     }
 
     /// <summary>
@@ -189,21 +287,47 @@ public static class ThemePackService
         var end = block.IndexOf(';', colon);
         if (end < 0) end = block.Length;
         var raw = block[(colon + 1)..end].Trim();
-        if (raw.Length == 0 || raw.StartsWith("rgba", StringComparison.OrdinalIgnoreCase)
-            || raw.StartsWith("hsl", StringComparison.OrdinalIgnoreCase)
-            || raw.StartsWith("var(", StringComparison.OrdinalIgnoreCase)
-            || raw.Contains("color-mix", StringComparison.OrdinalIgnoreCase))
-            return null;
-        try { return Avalonia.Media.Color.Parse(raw); }
-        catch { return null; }
+        if (raw.Length == 0) return null;
+        return TryParseCss(raw);
     }
 
     private static Avalonia.Media.Color Col(JsonObject colors, string key, Avalonia.Media.Color fallback)
     {
         var raw = Str(colors, key);
         if (raw is null) return fallback;
+        return TryParseCss(raw) ?? fallback;
+    }
+
+    /// <summary>
+    /// theme.json / theme.css 里写的是 CSS 颜色：主题包会用 <c>rgba(…)</c> 表达半透明面板与描边
+    /// （例如 <c>"panel": "#1e1e1e55"</c>、<c>"background": "rgba(205, 231, 242, 0)"</c>）。
+    /// Avalonia 的 <see cref="Avalonia.Media.Color.Parse"/> 只认十六进制与颜色名，
+    /// 直接抛异常会让整条色值退回经典值，这里补上 rgb()/rgba() 的解析。
+    /// </summary>
+    private static Avalonia.Media.Color? TryParseCss(string raw)
+    {
+        raw = raw.Trim();
+        if (raw.StartsWith("rgb", StringComparison.OrdinalIgnoreCase))
+        {
+            var open = raw.IndexOf('(');
+            var close = raw.LastIndexOf(')');
+            if (open < 0 || close <= open) return null;
+            var parts = raw[(open + 1)..close].Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length < 3) return null;
+            if (!byte.TryParse(parts[0], out var r)
+                || !byte.TryParse(parts[1], out var g)
+                || !byte.TryParse(parts[2], out var b)) return null;
+            var a = (byte)255;
+            if (parts.Length >= 4)
+            {
+                if (!double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var av))
+                    return null;
+                a = (byte)Math.Round(Math.Clamp(av, 0, 1) * 255);
+            }
+            return Avalonia.Media.Color.FromArgb(a, r, g, b);
+        }
         try { return Avalonia.Media.Color.Parse(raw); }
-        catch { return fallback; }
+        catch { return null; }
     }
 
     private static string? Str(JsonObject? o, string key)

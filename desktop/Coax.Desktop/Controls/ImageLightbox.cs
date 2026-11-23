@@ -1,9 +1,11 @@
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Coax.Desktop.Services;
 
 namespace Coax.Desktop.Controls;
 
@@ -43,8 +45,14 @@ public static class ImageLightbox
             Child = panel,
             Focusable = true,
             ZIndex = 200,
+            Tag = LightboxTag,
         };
-        void Hide() => layer.Children.Remove(overlay);
+        void Hide()
+        {
+            // 先隐藏再摘除，让 FocusTrap 收到 IsVisible 变化并把焦点还给打开前的元素。
+            overlay.IsVisible = false;
+            layer.Children.Remove(overlay);
+        }
         close.Click += (_, _) => Hide();
         overlay.PointerPressed += (_, e) =>
         {
@@ -57,7 +65,30 @@ public static class ImageLightbox
             Hide();
         };
         layer.Children.Add(overlay);
+        FocusTrap.Attach(overlay);
         overlay.Focus();
+        return true;
+    }
+
+    private const string LightboxTag = "coax-lightbox";
+
+    private static Border? TopOverlay(TopLevel? top) =>
+        top is null
+            ? null
+            : OverlayLayer.GetOverlayLayer(top)?.Children.OfType<Border>()
+                .LastOrDefault(b => b.Tag as string == LightboxTag);
+
+    /// <summary>顶层是否有打开的灯箱。</summary>
+    public static bool IsOpen(TopLevel? top) => TopOverlay(top) is not null;
+
+    /// <summary>
+    /// 关掉最上面的灯箱。窗口的 Esc 在隧道段先跑，这里给窗口一个入口，避免灯箱收不到 Esc。
+    /// </summary>
+    public static bool CloseTop(TopLevel? top)
+    {
+        if (TopOverlay(top) is not { } overlay) return false;
+        overlay.IsVisible = false;
+        OverlayLayer.GetOverlayLayer(top!)?.Children.Remove(overlay);
         return true;
     }
 }

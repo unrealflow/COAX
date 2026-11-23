@@ -9,13 +9,25 @@
              RequestedThemeVariant="Dark">
   <Application.Resources>
     <ResourceDictionary>
-      <!-- 字体默认值：MainWindowViewModel.ApplyFonts 会在启动时按 agents.json 的 ui 段覆盖。 -->
-      <FontFamily x:Key="CoaxFontUi">Inter,Segoe UI,system-ui,sans-serif</FontFamily>
+      <!-- 字体默认值：MainWindowViewModel.ApplyFonts 会在启动时按 agents.json 的 ui 段覆盖。
+           默认 霞鹜文楷（本机族名 LXGW WenKai），缺字回退 Cascadia Mono。 -->
+      <FontFamily x:Key="CoaxFontUi">LXGW WenKai,Cascadia Mono</FontFamily>
+      <!-- 代码 / 终端 / 行内代码的等宽族：全局字体缺字时也回退到这里。 -->
+      <FontFamily x:Key="CoaxFontMono">Cascadia Mono,Consolas,ui-monospace,monospace</FontFamily>
       <sys:Double x:Key="CoaxFsChatLine">20.8</sys:Double>
       <sys:Double x:Key="CoaxFsChat">13</sys:Double>
       <sys:Double x:Key="CoaxFsInput">13</sys:Double>
       <sys:Double x:Key="CoaxFsChrome">12</sys:Double>
       <sys:Double x:Key="CoaxFsMono">12</sys:Double>
+      <!-- 思考正文与 Markdown 派生档位：ApplyFonts 按正文/代码字号实时换算（ChatACP 的 em 档）。 -->
+      <sys:Double x:Key="CoaxFsThought">12</sys:Double>
+      <sys:Double x:Key="CoaxFsThoughtLine">18.6</sys:Double>
+      <sys:Double x:Key="CoaxFsThoughtMeta">10.5</sys:Double>
+      <sys:Double x:Key="CoaxFsCode">12</sys:Double>
+      <sys:Double x:Key="CoaxFsInlineCode">12</sys:Double>
+      <sys:Double x:Key="CoaxFsH1">17</sys:Double>
+      <sys:Double x:Key="CoaxFsH2">15</sys:Double>
+      <sys:Double x:Key="CoaxFsH3">13.5</sys:Double>
       <ResourceDictionary.MergedDictionaries>
         <!-- lucide 图标几何（生成物，与 ChatACP 图标同源）。 -->
         <ResourceInclude Source="avares://Coax.Desktop/Themes/CoaxIcons.axaml" />
@@ -48,6 +60,7 @@
   <Application.Styles>
     <FluentTheme />
     <StyleInclude Source="avares://Coax.Desktop/Themes/CoaxControls.axaml" />
+    <StyleInclude Source="avares://Coax.Desktop/Themes/MainWindowStyles.axaml" />
   </Application.Styles>
 
   <Application.DataTemplates>
@@ -62,9 +75,26 @@
                        VerticalAlignment="Center" />
               <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
             </StackPanel>
+            <!-- 附图回显：纯图片消息只出缩略图，不再出现「（图片）／N 张图片」占位（V3.4）。 -->
+            <ItemsControl ItemsSource="{Binding Images}" IsVisible="{Binding HasImages}"
+                          Margin="0,0,0,6">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ImageAttachment">
+                  <Border Classes="msgThumb" Margin="0,0,6,6" ToolTip.Tip="{Binding Label}">
+                    <Image Source="{Binding Thumb}" Width="132" Height="96"
+                           Stretch="UniformToFill" />
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
             <!-- nx 的用户行正文同样走 markdown 渲染器（`l.jsx(vh,{text:a})`），
                  行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版。 -->
-            <ctl:MarkdownBlock Text="{Binding Text}" />
+            <ctl:MarkdownBlock Text="{Binding Text}" IsVisible="{Binding HasText}" />
           </StackPanel>
           <!-- nx `.msg-copy{position:absolute;top:3px;right:6px}` 相对边框盒；
                内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。
@@ -97,7 +127,13 @@
       <!-- nx 的 assistant 行不渲染 `.label`（只有 user 行有 `You`），卡片本身就是身份。 -->
       <Border Classes="bubble agent">
         <Grid>
-          <ctl:MarkdownBlock Text="{Binding Text}" />
+          <StackPanel>
+            <!-- 已封口块：文本不变则 MarkdownBlock 不重建（V2.7）。 -->
+            <ctl:MarkdownBlock Text="{Binding BodyText}" />
+            <!-- 尾部未封口：流式期间走纯文本，回合结束由 FinalizeStreaming 并入上面同一容器。 -->
+            <TextBlock Classes="mdText" TextWrapping="Wrap" Text="{Binding TailText}"
+                       IsVisible="{Binding HasTail}" />
+          </StackPanel>
 
           <Button Classes="msgCopy" Classes.copied="{Binding Copied}"
                   HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -153,9 +189,10 @@
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
-              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Label}"
-                         MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=18}" />
+            <!-- nx `.tool-row .tool-summary` 是 flex：标签 `flex:1` 吃掉余量、箭头 `flex:0 0 auto`
+                 贴右缘。这里同样让标签占 `*`、箭头占 `Auto`，所有行的箭头落在同一 x。 -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="7" ClipToBounds="True">
+              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Label}" />
               <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}" />
             </Grid>
           </Button>
@@ -174,9 +211,8 @@
                   </Border>
                   <StackPanel Grid.Column="1">
                     <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-                      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
-                        <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}"
-                                   MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=18}" />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="7" ClipToBounds="True">
+                        <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}" />
                         <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
                                       IsVisible="{Binding ShowsChevron}" />
                       </Grid>
@@ -186,8 +222,21 @@
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:ToolSection">
                             <StackPanel Margin="0,0,0,8">
-                              <TextBlock Classes="sectionLabel" Text="{Binding Label}" />
-                              <TextBlock Classes="mono" Text="{Binding Body}" />
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
+                                <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                        Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                                        CommandParameter="{Binding}">
+                                  <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                                </Button>
+                              </Grid>
+                              <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                              <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
+                              <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
+                                <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
+                                       Stretch="Uniform" />
+                              </Border>
                             </StackPanel>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -241,9 +290,8 @@
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="toolSummary" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="7" ClipToBounds="True">
-              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}"
-                         MaxWidth="{Binding $parent[StackPanel].Bounds.Width, Converter={x:Static conv:WidthOffsetConverter.Instance}, ConverterParameter=24}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="7" ClipToBounds="True">
+              <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}" />
               <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
                             IsVisible="{Binding ShowsChevron}" />
             </Grid>
@@ -253,8 +301,21 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:ToolSection">
                   <StackPanel Margin="0,0,0,8">
-                    <TextBlock Classes="sectionLabel" Text="{Binding Label}" />
-                    <TextBlock Classes="mono" Text="{Binding Body}" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
+                      <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                              Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                              CommandParameter="{Binding}">
+                        <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                      </Button>
+                    </Grid>
+                    <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                    <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
+                    <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
+                      <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
+                             Stretch="Uniform" />
+                    </Border>
                   </StackPanel>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
@@ -308,6 +369,7 @@
                       </Panel>
                     </Border>
                     <TextBlock Grid.Column="1" Classes="body planText" Classes.done="{Binding IsDone}"
+                               Classes.cancelled="{Binding IsCancelled}"
                                Margin="8,0,0,0" Text="{Binding Content}" />
                   </Grid>
                 </DataTemplate>
@@ -413,6 +475,7 @@
                           <Border Classes="elicOptionRing" Classes.elicOptionRingActive="{Binding IsActive}">
                             <Grid>
                               <Button Classes="elicOption"
+                                      IsVisible="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).IsSingleChoice}"
                                       Command="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).ChooseCommand}"
                                       CommandParameter="{Binding}">
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
@@ -424,6 +487,16 @@
                                   </StackPanel>
                                 </Grid>
                               </Button>
+                              <!-- 多选：checkbox 组，勾选态即答案数组的成员（V3.3）。 -->
+                              <CheckBox Classes="elicCheck" Margin="10,7"
+                                        IsVisible="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).IsMulti}"
+                                        IsChecked="{Binding IsActive}">
+                                <StackPanel Classes="elicOptionBody">
+                                  <TextBlock Classes="elicOptionLabel" Text="{Binding Title}" />
+                                  <TextBlock Classes="elicOptionDesc" Text="{Binding Description}"
+                                             IsVisible="{Binding HasDescription}" />
+                                </StackPanel>
+                              </CheckBox>
                               <Border Classes="elicStrip" Classes.elicStripActive="{Binding IsActive}"
                                       IsHitTestVisible="False" />
                             </Grid>
@@ -431,6 +504,10 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <!-- 选中 Custom / Other 后回填自由文本（V3.2）。 -->
+                    <TextBox Classes="elicInput" Text="{Binding CustomValue}"
+                             IsVisible="{Binding IsCustomActive}"
+                             PlaceholderText="输入自定义答案" />
                   </StackPanel>
                 </DataTemplate>
               </ContentControl.ContentTemplate>

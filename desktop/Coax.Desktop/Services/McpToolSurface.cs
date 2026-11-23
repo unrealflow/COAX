@@ -361,11 +361,15 @@ public sealed class McpToolSurface
                 return _options.Wci.Stats();
             case "flush":
                 return _options.Wci.Flush();
+            case "seedindex":
+                return _options.Wci.SeedIndex();
+            case "clearcache":
+                return _options.Wci.ClearCache();
             case "discover":
                 break;
             default:
                 return Error("WCI_BAD_MODE",
-                    "未知 mode：" + mode + "（discover | outline | symbols | keywords | stats | flush）");
+                    "未知 mode：" + mode + "（discover | outline | symbols | keywords | stats | flush | seedIndex | clearCache）");
         }
 
         var queries = new List<string>();

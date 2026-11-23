@@ -30,6 +30,15 @@ public sealed class GrokSessionOptions
     /// <summary>关闭后 initialize 仍声明 fs 能力，但反向 fs 请求会被拒绝（用于对照实验）。</summary>
     public bool FsBridgeEnabled { get; init; } = true;
 
+    /// <summary>反向 fs 的读 / 写能力位；默认跟随 <see cref="FsBridgeEnabled"/>（per-agent 可单开一侧）。</summary>
+    public bool? FsBridgeRead { get; init; }
+
+    public bool? FsBridgeWrite { get; init; }
+
+    public bool FsReadEnabled => FsBridgeEnabled && (FsBridgeRead ?? true);
+
+    public bool FsWriteEnabled => FsBridgeEnabled && (FsBridgeWrite ?? true);
+
     /// <summary>fs 写身份：hub（主会话）| worker（受 duty 门闩）。</summary>
     public string FsRole { get; init; } = "hub";
 
@@ -37,18 +46,79 @@ public sealed class GrokSessionOptions
     public string FsDuty { get; init; } = "developer";
 
     public bool TerminalBridgeEnabled { get; init; } = true;
+
+    /// <summary>窗口级 agent 终端注册表；null 时 ACP 终端不产生任何 UI 条目（旧行为）。</summary>
+    public IAgentTerminalSink? TerminalSink { get; init; }
+
+    /// <summary>终端条目归属的工作区（窗口级注册表按它做分组与跳转）。</summary>
+    public string? TerminalWorkspaceId { get; init; }
+
+    public string? TerminalWorkspaceName { get; init; }
+
     public bool WriteGuardEnabled { get; init; } = true;
     public bool PreserveEol { get; init; } = true;
 
     public int InitializeTimeoutMs { get; init; } = 60_000;
     public int NewSessionTimeoutMs { get; init; } = 120_000;
-    public int StopGraceMs { get; init; } = 3_000;
+
+    /// <summary>
+    /// <c>session/load</c> 的等待上限（毫秒，&lt;=0 不放超时）。回放耗时与历史长度成正比：
+    /// 实测 80 MB / 1.6 万条的会话就要 ~50 s，24 万条级别的会话在这台机器上可以到分钟级。
+    /// 用建会话的 120 s 去卡 load，慢机器 / 大会话会在回放中途被判超时，随即回退 <c>session/new</c>，
+    /// 而回放更新还在继续到达 —— 用户看到的是「载入卡死」并且历史混进新会话。
+    /// 所以 load 默认不设上限：agent 退出会让 pending 请求失败，关窗也会结束它。
+    /// </summary>
+    public int LoadSessionTimeoutMs { get; init; }
+    /// <summary>
+    /// stdin EOF 之后等 agent 自己退出的宽限（毫秒）。超时即强杀整树，所以这个值直接决定
+    /// 关窗收尾的等待上限：800 ms 足够 agent 收尾一轮写盘，再慢的进程由 KillTree 兜底。
+    /// </summary>
+    public int StopGraceMs { get; init; } = 800;
 
     public string ClientName { get; init; } = "coax-desktop";
     public string ClientVersion { get; init; } = "0.1.0";
 
     public Action<string>? Log { get; init; }
     public TranscriptRecorder? Transcript { get; init; }
+
+    /// <summary>
+    /// 同一份启动配置换一条日志出口：会话被回收后按原配置恢复时复用（模型 / 强度 / 参数 / 环境 /
+    /// 能力位都保持原样），只把日志接回当前的输出面。
+    /// </summary>
+    public GrokSessionOptions WithLog(Action<string>? log) => new()
+    {
+        Cwd = Cwd,
+        ExecutablePath = ExecutablePath,
+        Model = Model,
+        ReasoningEffort = ReasoningEffort,
+        AlwaysApprove = AlwaysApprove,
+        ExtraArgs = ExtraArgs,
+        CommandOverride = CommandOverride,
+        ArgsOverride = ArgsOverride,
+        MaxMcpOutputBytes = MaxMcpOutputBytes,
+        ExtraEnv = ExtraEnv,
+        WorkspaceRoots = WorkspaceRoots,
+        FsBridgeEnabled = FsBridgeEnabled,
+        FsBridgeRead = FsBridgeRead,
+        FsBridgeWrite = FsBridgeWrite,
+        FsRole = FsRole,
+        FsDuty = FsDuty,
+        TerminalBridgeEnabled = TerminalBridgeEnabled,
+        TerminalSink = TerminalSink,
+        TerminalWorkspaceId = TerminalWorkspaceId,
+        TerminalWorkspaceName = TerminalWorkspaceName,
+
+        WriteGuardEnabled = WriteGuardEnabled,
+        PreserveEol = PreserveEol,
+        InitializeTimeoutMs = InitializeTimeoutMs,
+        NewSessionTimeoutMs = NewSessionTimeoutMs,
+        LoadSessionTimeoutMs = LoadSessionTimeoutMs,
+        StopGraceMs = StopGraceMs,
+        ClientName = ClientName,
+        ClientVersion = ClientVersion,
+        Log = log,
+        Transcript = Transcript,
+    };
 }
 
 /// <summary>
@@ -70,7 +140,7 @@ public sealed class GrokSession : IAsyncDisposable
         _options = options;
         _transcript = options.Transcript ?? new TranscriptRecorder();
 
-        if (options.FsBridgeEnabled)
+        if (options.FsReadEnabled || options.FsWriteEnabled)
         {
             _fs = new GrokFsBridge(options.Cwd)
             {
@@ -86,7 +156,15 @@ public sealed class GrokSession : IAsyncDisposable
 
         if (options.TerminalBridgeEnabled)
         {
-            _terminal = new GrokTerminalBridge { Cwd = options.Cwd, Log = options.Log };
+            _terminal = new GrokTerminalBridge
+            {
+                Cwd = options.Cwd,
+                Log = options.Log,
+                Sink = options.TerminalSink,
+                WorkspaceId = options.TerminalWorkspaceId,
+                WorkspaceName = options.TerminalWorkspaceName,
+            };
+
         }
     }
 
@@ -270,8 +348,8 @@ public sealed class GrokSession : IAsyncDisposable
             // Grok 只有在读与写都为 true 时才启用 AcpSessionFs（否则走 LocalFs，Keep/Undo 拿不到数据）。
             ["fs"] = new JsonObject
             {
-                ["readTextFile"] = _options.FsBridgeEnabled,
-                ["writeTextFile"] = _options.FsBridgeEnabled,
+                ["readTextFile"] = _options.FsReadEnabled,
+                ["writeTextFile"] = _options.FsWriteEnabled,
             },
             ["terminal"] = _options.TerminalBridgeEnabled,
             ["session"] = new JsonObject { ["configOptions"] = true },
@@ -327,6 +405,7 @@ public sealed class GrokSession : IAsyncDisposable
 
         var created = GrokSessionCreated.Parse(result);
         SessionId = created.SessionId;
+        if (_terminal is not null) _terminal.SessionId = SessionId;
         lock (_sessionIds)
         {
             if (created.SessionId.Length > 0 && !_sessionIds.Contains(created.SessionId))
@@ -351,32 +430,86 @@ public sealed class GrokSession : IAsyncDisposable
         return created;
     }
 
-    /// <summary>加载已有会话（Grok 声明 <c>loadSession=true</c>）。</summary>
-    public async Task<GrokSessionCreated> LoadSessionAsync(string sessionId, CancellationToken ct = default)
-    {
-        var result = await _client.RequestAsync(GrokProtocol.SessionLoad, new JsonObject
-        {
-            ["sessionId"] = sessionId,
-            ["cwd"] = _options.Cwd,
-            ["mcpServers"] = new JsonArray(),
-        }, _options.NewSessionTimeoutMs, ct).ConfigureAwait(false);
+    /// <summary>上一次 session/load 失败后回退到了 session/new（上层据此提示「载入失败，已新建会话」）。</summary>
+    public bool LastLoadFellBack { get; private set; }
 
-        var created = GrokSessionCreated.Parse(result);
-        SessionId = string.IsNullOrEmpty(created.SessionId) ? sessionId : created.SessionId;
-        lock (_sessionIds)
+    /// <summary>回退原因（RPC 失败原文 / 能力位声明）。</summary>
+    public string? LastLoadError { get; private set; }
+
+    /// <summary>
+    /// 加载已有会话（Grok 声明 <c>loadSession=true</c>）。对齐 ChatACP 基线
+    /// （<c>src/acp-module/acp/agent.ts:1911-2000</c>）：
+    /// 1) 能力位显式 <c>loadSession=false</c> 时不发注定失败的 RPC；
+    /// 2) <c>cwd</c> 用 summary.json 里记的形态（正斜杠会让 Grok 报 FS_NOT_FOUND）；
+    /// 3) <c>mcpServers</c> 与 session/new 同一份，载入的会话仍带宿主 MCP；
+    /// 4) Grok 常省略顶层 sessionId，真值在 <c>_meta.sessionId</c>（见 <see cref="GrokSessionCreated.Parse"/>）。
+    /// 失败时回退 session/new，避免用户停在「启动失败」。
+    /// </summary>
+    public async Task<GrokSessionCreated> LoadSessionAsync(
+        string sessionId,
+        IReadOnlyList<JsonObject>? mcpServers = null,
+        CancellationToken ct = default)
+    {
+        LastLoadFellBack = false;
+        LastLoadError = null;
+
+        // 只有 agent 显式声明 loadSession=false 才跳过；缺这个键按「未声明」处理、照常尝试，
+        // 否则会把支持 loadSession 的 agent 误判成不支持（Grok 1.0.77 声明为 true）。
+        if (InitializeResult is { } caps &&
+            caps.AgentCapabilities.ContainsKey("loadSession") &&
+            !caps.LoadSession)
         {
-            if (SessionId.Length > 0 && !_sessionIds.Contains(SessionId)) _sessionIds.Add(SessionId);
+            LastLoadFellBack = true;
+            LastLoadError = "agent 声明 loadSession=false";
+            Emit("session/load 跳过：agent 声明 loadSession=false，改为 session/new");
+            return await NewSessionAsync(mcpServers, ct).ConfigureAwait(false);
         }
 
-        Models = created.Models.AvailableModels;
-        CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
-        Modes = created.Modes.AvailableModes;
-        CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
-        if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
-        Emit($"session/load -> {SessionId} (modes={Modes.Count})");
-        return created;
-    }
+        // Grok 只认 summary.json 里记下的 cwd 形态：正斜杠 / 未规范化路径会 FS_NOT_FOUND。
+        // 查找会扫磁盘（首个会话时可能上千条 summary），放到线程池，避免卡住 UI 线程。
+        var loadCwd = await Task.Run(() => GrokSessionDisk.ResolveLoadCwd(sessionId, _options.Cwd), ct)
+            .ConfigureAwait(false);
+        var servers = new JsonArray();
+        if (mcpServers is not null)
+        {
+            // 与 session/new 同一份（DeepClone 避免 JsonNode 二主）。
+            foreach (var s in mcpServers) servers.Add(s.DeepClone());
+        }
 
+        try
+        {
+            var result = await _client.RequestAsync(GrokProtocol.SessionLoad, new JsonObject
+            {
+                ["sessionId"] = sessionId,
+                ["cwd"] = loadCwd,
+                ["mcpServers"] = servers,
+            }, _options.LoadSessionTimeoutMs, ct).ConfigureAwait(false);
+
+            var created = GrokSessionCreated.Parse(result);
+            SessionId = string.IsNullOrEmpty(created.SessionId) ? sessionId : created.SessionId;
+            if (_terminal is not null) _terminal.SessionId = SessionId;
+            lock (_sessionIds)
+            {
+                if (!_sessionIds.Contains(SessionId)) _sessionIds.Add(SessionId);
+            }
+
+            Models = created.Models.AvailableModels;
+            CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
+            Modes = created.Modes.AvailableModes;
+            CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
+            if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+            Emit($"session/load -> {SessionId} (cwd={loadCwd}, modes={Modes.Count}, mcpServers={servers.Count})");
+            return created;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // 会话已被删 / 版本不兼容 / cwd 形态不合：回退新会话，至少留下可用输入框。
+            LastLoadFellBack = true;
+            LastLoadError = ex.Message;
+            Emit($"session/load 失败（{sessionId}）：{ex.Message}；回退 session/new");
+            return await NewSessionAsync(mcpServers, ct).ConfigureAwait(false);
+        }
+    }
     public Task<GrokPromptResult> PromptAsync(string text, CancellationToken ct = default) =>
         PromptAsync([new JsonObject { ["type"] = "text", ["text"] = text }], ct);
 
@@ -503,7 +636,16 @@ public sealed class GrokSession : IAsyncDisposable
         return new GrokBillingSnapshot(result);
     }
 
-    public Task StopAsync() => _client.StopAsync(_options.StopGraceMs, _options.Log);
+    /// <summary>
+    /// 停进程：先发 <c>session/cancel</c> 让在途回合自己收尾（解锁挂起的 prompt），
+    /// 再关 stdin 并在 <see cref="GrokSessionOptions.StopGraceMs"/> 后强杀整树。
+    /// </summary>
+    public async Task StopAsync(int? graceMs = null)
+    {
+        try { await CancelAsync().ConfigureAwait(false); }
+        catch (Exception) { /* 连接可能已断开 */ }
+        await _client.StopAsync(graceMs ?? _options.StopGraceMs, _options.Log).ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -614,6 +756,10 @@ public sealed class GrokSession : IAsyncDisposable
             case GrokProtocol.FsWriteTextFile:
                 if (_fs is null)
                     throw new AcpException($"fs bridge disabled; cannot serve {method}");
+                if (method == GrokProtocol.FsReadTextFile && !_options.FsReadEnabled)
+                    throw new AcpException("fs read capability is disabled for this agent");
+                if (method == GrokProtocol.FsWriteTextFile && !_options.FsWriteEnabled)
+                    throw new AcpException("fs write capability is disabled for this agent");
                 return await Task.Run(() => _fs.Handle(method, p)).ConfigureAwait(false);
 
             case GrokProtocol.TerminalCreate:

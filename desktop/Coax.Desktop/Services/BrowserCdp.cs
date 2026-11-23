@@ -509,7 +509,8 @@ public sealed class BrowserCdp : IAsyncDisposable
         }
         if (_receive is not null)
         {
-            await Task.WhenAny(_receive, Task.Delay(1000)).ConfigureAwait(false);
+            // 收尾只需要给接收循环一个让出的机会：浏览器进程随后整树 Kill，不必等满 1 s。
+            await Task.WhenAny(_receive, Task.Delay(200)).ConfigureAwait(false);
             _receive = null;
         }
         cts?.Dispose();

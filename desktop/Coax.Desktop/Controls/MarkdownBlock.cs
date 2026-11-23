@@ -1,11 +1,16 @@
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using ChatACP.WorkerServer.Core.Text;
+using Coax.Desktop.Services;
 
 namespace Coax.Desktop.Controls;
 
@@ -27,10 +32,99 @@ public sealed class MarkdownBlock : ContentControl
 
     private static readonly FontFamily Mono = FontFamily.Parse("Cascadia Mono,Consolas,ui-monospace,monospace");
 
+    /// <summary>
+    /// 行内文件引用：`path/to/file.cs:12-18` 形态。参考端把这种行内代码转成可点的文件锚点，
+    /// 这里按同一形态识别（可带盘符与行号范围），命中就挂 <c>mdFileRef</c> 并记住原文。
+    /// </summary>
+    private static readonly Regex FileRefPattern = new(
+        @"^(?:[A-Za-z]:)?(?:[\w.@\-]+[\\/])*[\w.@\-]+\.(?:cs|csproj|sln|ts|tsx|js|jsx|mjs|cjs|json|jsonc|md|html?|css|scss|less|ps1|psm1|py|xml|axaml|xaml|cshtml|razor|yml|yaml|toml|go|rs|java|kt|kts|cpp|cc|c|h|hpp|txt|sh|bat|cmd|ini|cfg|conf|sql|proto|gradle|lock)(?::\d+(?:-\d+)?)?$",
+        RegexOptions.Compiled);
+
+    /// <summary>Run 本身没有 Tag：文件引用的原文挂在弱表上，控件释放后自动回收。</summary>
+    private static readonly ConditionalWeakTable<Run, string> FileRefs = new();
+
+    public static readonly RoutedEvent<FileRefEventArgs> FileRefInvokedEvent =
+        RoutedEvent.Register<MarkdownBlock, FileRefEventArgs>(nameof(FileRefInvoked), RoutingStrategies.Bubble);
+
+    /// <summary>超过这个行数就分块构建：整篇同步解析会把 UI 线程按在长文档上。</summary>
+    private const int ProgressiveLineLimit = 400;
+
+    private const int ProgressiveChunkLines = 240;
+
+    // 分块构建期间跨块保留的解析状态（围栏 / 公式 / 段落 / 表格）；同一时刻只有最新一代在写。
+    private StackPanel panel = new() { Orientation = Orientation.Vertical, Spacing = 6 };
+    private string? fence;
+    private readonly List<string> fenceBody = [];
+    private readonly List<string> paragraph = [];
+    private readonly List<string> table = [];
+    private List<string>? math;
+    private int _rebuildGeneration;
+    private CancellationTokenSource? _parseCts;
+    private string _builtText = "";
+    private bool _parseComplete;
+
+    /// <summary>整篇重解析次数（G3）——增量追加不增加这个数。</summary>
+    public int FullParses { get; private set; }
+
+    /// <summary>流式追加只解析新增块的次数（G3）。</summary>
+    public int AppendedParses { get; private set; }
+
     static MarkdownBlock()
     {
         TextProperty.Changed.AddClassHandler<MarkdownBlock>((c, _) => c.Rebuild());
         BasePathProperty.Changed.AddClassHandler<MarkdownBlock>((c, _) => c.Rebuild());
+    }
+
+    public MarkdownBlock()
+    {
+        // 文件引用的命中只能落在整块上：Run 没有自己的指针事件，
+        // 所以按点击位置做文本命中测试，再回查该 Run 是不是文件引用。
+        AddHandler(PointerPressedEvent, OnFileRefPressed, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    public event EventHandler<FileRefEventArgs>? FileRefInvoked
+    {
+        add => AddHandler(FileRefInvokedEvent, value);
+        remove => RemoveHandler(FileRefInvokedEvent, value);
+    }
+
+    private void OnFileRefPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is not TextBlock { Inlines: { } inlines, TextLayout: { } layout } tb) return;
+        var point = e.GetPosition(tb) - new Point(tb.Padding.Left, tb.Padding.Top);
+        var hit = layout.HitTestPoint(point);
+        if (!hit.IsInside) return;
+        if (FindFileRefAt(inlines, hit.TextPosition) is not { } reference) return;
+        RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = reference });
+        e.Handled = true;
+    }
+
+    /// <summary>按字符位置顺序回查行内元素；行内公式/图片占一个位置，与 TextLayout 的文本位置对齐。</summary>
+    private static string? FindFileRefAt(InlineCollection inlines, int position)
+    {
+        var offset = 0;
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case Run run:
+                    var length = run.Text?.Length ?? 0;
+                    if (position >= offset && position < offset + length
+                        && FileRefs.TryGetValue(run, out var reference))
+                    {
+                        return reference;
+                    }
+
+                    offset += length;
+                    break;
+                case InlineUIContainer:
+                    offset += 1;
+                    break;
+            }
+        }
+
+        return null;
     }
 
     public string? Text
@@ -53,17 +147,71 @@ public sealed class MarkdownBlock : ContentControl
 
     public void Rebuild()
     {
-        var panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6 };
-        var lines = (Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        _rebuildGeneration++;
+        var generation = _rebuildGeneration;
+        _parseCts?.Cancel();
+        _parseCts?.Dispose();
+        _parseCts = new CancellationTokenSource();
+        var parseToken = _parseCts.Token;
+        var text = AnsiText.Strip(Text).Replace("\r\n", "\n").Replace('\r', '\n');
 
-        string? fence = null;
-        var fenceBody = new List<string>();
-        var paragraph = new List<string>();
-        var table = new List<string>();
-        List<string>? math = null;
-
-        void FlushParagraph()
+        // G3：流式正文只会在块封口后追加（旧文本是新文本的前缀、且旧文本以空行收尾）。
+        // 这时复用已建好的面板，只解析新增的行；否则整篇重解析。
+        if (_parseComplete && _builtText.Length > 0 &&
+            text.Length > _builtText.Length &&
+            text.StartsWith(_builtText, StringComparison.Ordinal) &&
+            _builtText.EndsWith("\n\n", StringComparison.Ordinal) &&
+            Content is StackPanel existing && ReferenceEquals(existing, panel))
         {
+            _parseComplete = false;
+            var previousLength = _builtText.Length;
+            _builtText = text;
+            AppendedParses++;
+            ResetBuffers();
+            var added = text[previousLength..];
+            var addedLines = added.Split('\n');
+            if (addedLines.Length <= ProgressiveLineLimit)
+            {
+                ProcessLines(addedLines, 0, addedLines.Length);
+                Finish();
+            }
+            else
+            {
+                BuildProgressive(addedLines, generation, parseToken);
+            }
+            return;
+        }
+
+        FullParses++;
+        _parseComplete = false;
+        panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6 };
+        var lines = text.Split('\n');
+        ResetBuffers();
+
+        if (lines.Length <= ProgressiveLineLimit)
+        {
+            ProcessLines(lines, 0, lines.Length);
+            Finish();
+            Content = panel;
+            return;
+        }
+
+        // 大文档：先挂空面板，再按块填充，让首帧与滚动先跑起来。
+        Content = panel;
+        BuildProgressive(lines, generation, parseToken);
+    }
+
+    private void ResetBuffers()
+    {
+        fence = null;
+        fenceBody.Clear();
+        paragraph.Clear();
+        table.Clear();
+        math = null;
+    }
+
+    private void FlushParagraph()
+    {
             if (paragraph.Count == 0) return;
             // 整段只有一张图片时按块级图片渲染（`![alt](path)`）。
             if (paragraph.Count == 1 && TryParseImage(paragraph[0].Trim(), out var alt, out var src))
@@ -80,15 +228,18 @@ public sealed class MarkdownBlock : ContentControl
             paragraph.Clear();
         }
 
-        void FlushTable()
+    private void FlushTable()
         {
             if (table.Count == 0) return;
             panel.Children.Add(BuildTable(table));
             table.Clear();
         }
 
-        foreach (var raw in lines)
+    private void ProcessLines(IReadOnlyList<string> lines, int start, int end)
+    {
+        for (var lineIndex = start; lineIndex < end; lineIndex++)
         {
+            var raw = lines[lineIndex];
             var line = raw.TrimEnd();
 
             if (fence is not null)
@@ -217,13 +368,35 @@ public sealed class MarkdownBlock : ContentControl
 
             paragraph.Add(line);
         }
+    }
 
+    /// <summary>收尾：把最后一段围栏 / 公式 / 段落 / 表格落到面板（分块时只在最后一块后调用）。</summary>
+    private void Finish()
+    {
         if (fence is not null) panel.Children.Add(BuildFence(fence, fenceBody));
         if (math is not null) panel.Children.Add(BuildMathBlock(string.Join("\n", math)));
         FlushParagraph();
         FlushTable();
+        _parseComplete = true;
+        _builtText = (Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+    }
 
-        Content = panel;
+    /// <summary>
+    /// G1 / G2：长文档解析进 UI 工作调度器的 background 档，每片最多 8 ms，片间让给输入与渲染；
+    /// 文本重建时取消上一代（<see cref="_parseCts"/>），过期分块不再占用时间片。
+    /// </summary>
+    private void BuildProgressive(IReadOnlyList<string> lines, int generation, CancellationToken ct)
+    {
+        var index = 0;
+        UiWorkScheduler.Ui.Post(UiWorkTier.Background, () =>
+        {
+            if (ct.IsCancellationRequested || generation != _rebuildGeneration) return true;
+            ProcessLines(lines, index, Math.Min(lines.Count, index + ProgressiveChunkLines));
+            index += ProgressiveChunkLines;
+            if (index < lines.Count) return false;
+            Finish();
+            return true;
+        }, ct);
     }
 
     /// <summary>围栏分发：mermaid 画图、math/latex/tex 公式，其余按代码块渲染。</summary>
@@ -310,16 +483,64 @@ public sealed class MarkdownBlock : ContentControl
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = new TextBlock
-            {
-                Text = code,
-                FontFamily = Mono,
-                TextWrapping = TextWrapping.NoWrap,
-                Classes = { "mdCodeText" },
-            },
+            Content = BuildCodeBody(code, language),
         });
         return new Border { Classes = { "mdCode" }, Child = stack };
     }
+
+    /// <summary>
+    /// 代码围栏正文：按语言分词着色（复用文件查看器的高亮器），未知语言退回单色。
+    /// 逐行生成 Run：TextBlock 的 NoWrap 会把每行原样保留，横向滚动仍由外层 ScrollViewer 承担。
+    /// </summary>
+    private static TextBlock BuildCodeBody(string code, string language)
+    {
+        var block = new TextBlock
+        {
+            FontFamily = Mono,
+            TextWrapping = TextWrapping.NoWrap,
+            Classes = { "mdCodeText" },
+        };
+        var lang = TokenLang(language);
+        if (lang is null)
+        {
+            block.Text = code;
+            return block;
+        }
+
+        var lines = code.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) block.Inlines!.Add(new Run("\n"));
+            foreach (var token in ViewModels.FileViewerViewModel.Scan(lines[i], lang))
+            {
+                var run = new Run(token.Text);
+                var tokenClass = token.Kind switch
+                {
+                    ViewModels.TokenKind.Keyword => "tokKeyword",
+                    ViewModels.TokenKind.String => "tokString",
+                    ViewModels.TokenKind.Comment => "tokComment",
+                    ViewModels.TokenKind.Number => "tokNumber",
+                    ViewModels.TokenKind.Symbol => "tokSymbol",
+                    _ => null,
+                };
+                if (tokenClass is not null) run.Classes.Add(tokenClass);
+                block.Inlines!.Add(run);
+            }
+        }
+        return block;
+    }
+
+    /// <summary>围栏语言标签 → 查看器高亮器的语言键；不支持的语言返回 null（单色）。</summary>
+    private static string? TokenLang(string language) => language.Trim().ToLowerInvariant() switch
+    {
+        "cs" or "csharp" or "c#" or "dotnet" => "cs",
+        "ts" or "tsx" or "typescript" or "js" or "jsx" or "mjs" or "javascript" => "ts",
+        "json" or "jsonc" => "json",
+        "py" or "python" => "py",
+        "sh" or "bash" or "zsh" or "shell" or "console" or "ps1" or "powershell" or "pwsh" => "sh",
+        "xml" or "html" or "htm" or "axaml" or "xaml" or "csproj" or "svg" => "xml",
+        _ => null,
+    };
 
     /// <summary>
     /// 段落含 `[文本](链接)` 时整行可点：点开第一个链接。Avalonia 的 Inline 不接收指针事件，
@@ -362,11 +583,30 @@ public sealed class MarkdownBlock : ContentControl
                 return;
             }
 
-            var path = Path.IsPathRooted(url)
-                ? url
-                : Path.GetFullPath(Path.Combine(BasePath ?? Environment.CurrentDirectory, url));
-            if (File.Exists(path))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            var path = uri is { IsFile: true }
+                ? uri.LocalPath
+                : Path.IsPathRooted(url)
+                    ? url
+                    : Path.GetFullPath(Path.Combine(BasePath ?? Environment.CurrentDirectory, url));
+
+            // G8：UNC 一律拒绝——它既不是本地文件，File.Exists 还会挂在远端共享上。
+            if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                Coax.Desktop.Services.StartTrace.Mark("link.reject 'UNC'");
+                return;
+            }
+
+            // 应用内文件跳转（V3.9）：`[x](path:line)` 交给窗口的文件查看器，不落到外部程序。
+            var lineMatch = Regex.Match(path, @"^(?<p>.+?):\d+(?:-\d+)?$");
+            var bare = lineMatch.Success ? lineMatch.Groups["p"].Value : path;
+            if (File.Exists(bare))
+            {
+                RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent)
+                {
+                    Reference = lineMatch.Success ? path : bare,
+                });
+                return;
+            }
         }
         catch
         {
@@ -493,33 +733,51 @@ public sealed class MarkdownBlock : ContentControl
     private Control BuildImage(string alt, string source)
     {
         var path = ResolveLocalPath(source);
+        var why = "";
+        if (path is not null && Coax.Desktop.Services.AgentContentPolicy.AllowImagePath(path, BasePath, out why))
+        {
+            // 先给占位高度，滚动位置不跳；解码在后台按宽度缩放，完成后换入（G3 / G4 / G8）。
+            var image = new Image
+            {
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                MaxHeight = 420,
+                Height = 200,
+                Classes = { "mdImage" },
+            };
+            // R2：点开大图（OverlayLayer 全窗浮层，点背景或 Esc 关闭）。
+            image.Cursor = new Cursor(StandardCursorType.Hand);
+            image.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                if (image.Source is { } loaded) ShowLightbox(loaded);
+            };
+            _ = LoadBlockImageAsync(image, path);
+            return image;
+        }
         if (path is not null && File.Exists(path))
         {
-            try
-            {
-                var image = new Image
-                {
-                    Source = new Bitmap(path),
-                    Stretch = Stretch.Uniform,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    MaxHeight = 420,
-                    Classes = { "mdImage" },
-                };
-                // R2：点开大图（OverlayLayer 全窗浮层，点背景或 Esc 关闭）。
-                image.Cursor = new Cursor(StandardCursorType.Hand);
-                image.PointerPressed += (_, e) =>
-                {
-                    e.Handled = true;
-                    ShowLightbox(image.Source!);
-                };
-                return image;
-            }
-            catch (Exception)
-            {
-                // 图片格式不支持：落到 alt 文案，不打断整篇渲染。
-            }
+            Coax.Desktop.Services.StartTrace.Mark($"image.reject '{why}'");
         }
         return new TextBlock { Text = alt, TextWrapping = TextWrapping.Wrap, Classes = { "mdImageAlt" } };
+    }
+
+    /// <summary>占位 → 异步解码：解码成功才换入并撤掉占位高度；控件已被回收就只释放位图。</summary>
+    private static async Task LoadBlockImageAsync(Image image, string path)
+    {
+        var bitmap = await Coax.Desktop.Services.ImageDecoder.DecodeToWidthAsync(path).ConfigureAwait(true);
+        if (bitmap is null)
+        {
+            image.Height = double.NaN;
+            return;
+        }
+        if (image.Parent is null)
+        {
+            bitmap.Dispose();
+            return;
+        }
+        image.Source = bitmap;
+        image.Height = double.NaN;
     }
 
     /// <summary>灯箱：交给共享的 ImageLightbox（Markdown 图片与附件缩略图同一条路径）。</summary>
@@ -621,7 +879,15 @@ public sealed class MarkdownBlock : ContentControl
                 if (end > i)
                 {
                     Flush();
-                    target.Add(new Run(text[(i + 1)..end]) { FontFamily = Mono, Classes = { "mdInlineCode" } });
+                    var code = text[(i + 1)..end];
+                    var run = new Run(code) { FontFamily = Mono, Classes = { "mdInlineCode" } };
+                    if (FileRefPattern.IsMatch(code))
+                    {
+                        run.Classes.Add("mdFileRef");
+                        FileRefs.AddOrUpdate(run, code);
+                    }
+
+                    target.Add(run);
                     i = end;
                     continue;
                 }
@@ -720,4 +986,14 @@ public sealed class MarkdownBlock : ContentControl
         }
         return -1;
     }
+}
+
+/// <summary>正文里点中文件引用时抛出：<see cref="Reference"/> 是 `path:line[-line]` 原文。</summary>
+public sealed class FileRefEventArgs : RoutedEventArgs
+{
+    public FileRefEventArgs(RoutedEvent routedEvent) : base(routedEvent)
+    {
+    }
+
+    public string Reference { get; init; } = "";
 }

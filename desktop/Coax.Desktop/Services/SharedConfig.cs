@@ -44,6 +44,31 @@ public sealed class SharedConfig
 
     public static SharedConfig Agents => Load("agents.json");
 
+    private static int _revision;
+
+    /// <summary>配置写入代数：任何一处 Save 都自增，供切换工作区后核对「没有重读 / 重置」。</summary>
+    public static int Revision => System.Threading.Volatile.Read(ref _revision);
+
+    /// <summary>agents.json 的内容哈希（缺文件时为 missing）；同一进程内两个工作区应完全一致。</summary>
+    public static string AgentsHash
+    {
+        get
+        {
+            try
+            {
+                var path = Path.Combine(Home, "agents.json");
+                if (!File.Exists(path)) return "missing";
+                var bytes = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
+                return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
+            }
+            catch
+            {
+                return "unreadable";
+            }
+        }
+    }
+
+
     public static SharedConfig AutoContinue => Load("auto-continue.json");
 
     /// <summary>按路径读字符串（<c>Get("theme","pack")</c> → <c>theme.pack</c>）。</summary>
@@ -128,6 +153,7 @@ public sealed class SharedConfig
             catch { /* 备份失败不阻塞写入 */ }
         }
         File.WriteAllText(FilePath, Root.ToJsonString(WriteOptions));
+        System.Threading.Interlocked.Increment(ref _revision);
     }
 
     private JsonNode? Walk(string[] path)

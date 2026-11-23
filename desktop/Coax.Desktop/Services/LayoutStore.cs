@@ -1,0 +1,220 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>
+/// 全局一份的用户布局：列宽 / 折叠 / details 页签 / 窗口 bounds / 选中工作区。
+/// 与 cindy 的 <c>layout.v1.json</c> 同职责：第一帧就恢复用户布局，不允许先默认后跳变。
+/// </summary>
+public sealed class LayoutState
+{
+    public double SidebarWidth { get; set; } = 280;
+
+    public bool SidebarCollapsed { get; set; }
+
+    public double DetailsWidth { get; set; } = 720;
+
+    public bool DetailsOpen { get; set; } = true;
+
+    public int DetailsTab { get; set; } = 1;
+
+    public double WindowWidth { get; set; } = 1440;
+
+    public double WindowHeight { get; set; } = 900;
+
+    public int? WindowX { get; set; }
+
+    public int? WindowY { get; set; }
+
+    public bool Maximized { get; set; }
+
+    /// <summary>文件面板左列（资源管理器树）的宽度。</summary>
+    public double FileTreeWidth { get; set; } = 280;
+
+    public string? ActiveWorkspace { get; set; }
+
+    /// <summary>
+    /// 每个工作区自己的右栏页签（条上开着的 kind / 活动页签 / 上次选中的会话）。
+    /// 面板宽度与开合是窗口一份（<see cref="DetailsWidth"/> / <see cref="DetailsOpen"/>）：
+    /// 切工作区只换内容，列宽与开合不跟着换，否则用户读作「布局被重置」。
+    /// </summary>
+    public Dictionary<string, WorkspaceLayout> Workspaces { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>取某工作区的页签状态；首次访问按全局默认值建一项。</summary>
+    public WorkspaceLayout WorkspaceFor(string? cwd)
+    {
+        // 键必须与写回时同形：同一个目录用 8.3 短名 / 相对路径 / 末尾分隔符出现时，
+        // 文本比较会当成另一个工作区，右栏因此退回默认宽度与默认页签（读作「布局被重置」）。
+        var key = LayoutStore.WorkspaceKey(cwd);
+        if (!Workspaces.TryGetValue(key, out var state))
+        {
+            // 新工作区只补页签状态：宽度与开合取自窗口（不在工作区条目里复制一份）。
+            state = new WorkspaceLayout { DetailsTab = DetailsTab };
+            Workspaces[key] = state;
+        }
+        return state;
+    }
+}
+
+/// <summary>单个工作区在布局清单里的页签状态（工作区切换只换它，不动窗口的列宽）。</summary>
+public sealed class WorkspaceLayout
+{
+    /// <summary>
+    /// 旧文件的每工作区右栏宽度 / 开合：只为读旧文件保留，不再参与恢复（宽度与开合现在
+    /// 是窗口一份）。写回时也不再更新这两项，旧文件留着旧值即可。
+    /// </summary>
+    public double DetailsWidth { get; set; } = 720;
+
+    public bool DetailsOpen { get; set; } = true;
+
+    public int DetailsTab { get; set; } = 1;
+
+    /// <summary>
+    /// 右栏页签条上开着的 kind（按条上顺序；2 表示一条终端页签，可重复）。空列表代表
+    /// 「页签全关、右栏仍开着」，与缺字段（旧文件，回退默认的「工作台 + 文件」）区分。
+    /// </summary>
+    public List<int>? DetailsKinds { get; set; }
+}
+
+/// <summary>
+/// 布局清单：<c>~/.chatacp/coax-layout.json</c>。读取宽进（坏文件回退默认且不覆盖），
+/// 写入窄出（tmp + rename 原子替换），避免半截文件把下次启动的布局打回默认。
+/// </summary>
+public static class LayoutStore
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    public static string StorePath => Path.Combine(ThemePackService.ChatAcpHome, "coax-layout.json");
+
+    /// <summary>
+    /// 工作区键：归一到真实绝对路径（8.3 短名展开成长名、去掉末尾分隔符）。
+    /// 同一个目录的不同写法必须落进同一项，否则切过去时读不到自己的右栏状态。
+    /// </summary>
+    public static string WorkspaceKey(string? cwd)
+    {
+        if (string.IsNullOrWhiteSpace(cwd)) return "";
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
+        }
+        catch
+        {
+            return cwd.Trim();
+        }
+    }
+
+    /// <summary>上次读取时文件不可解析：本次运行按默认布局启动，并且不回写（保留原文件）。</summary>
+    public static bool WasCorrupt { get; private set; }
+
+    public static LayoutState Load()
+    {
+        WasCorrupt = false;
+        try
+        {
+            if (!File.Exists(StorePath)) return new LayoutState();
+            var state = JsonSerializer.Deserialize<LayoutState>(File.ReadAllText(StorePath), Json);
+            return Normalize(state ?? new LayoutState());
+        }
+        catch
+        {
+            // 坏文件只影响下一次启动的布局；保留原文件供用户/排查读取，本次运行不覆盖。
+            WasCorrupt = true;
+            return new LayoutState();
+        }
+    }
+
+    public static void Save(LayoutState state)
+    {
+        if (WasCorrupt) return;
+        try
+        {
+            var parent = Path.GetDirectoryName(StorePath);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            var tmp = StorePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(Normalize(state), Json));
+            File.Move(tmp, StorePath, overwrite: true);
+        }
+        catch
+        {
+            // 配置目录不可写时布局不持久化，运行不受影响。
+        }
+    }
+
+    private static LayoutState Normalize(LayoutState state)
+    {
+        // 字典的比较器不随 JSON 保留：读回来重建一次，路径大小写不敏感；键同时归一到真实
+        // 绝对路径，同一个目录的 8.3 短名写法与长名写法合并成一项（否则读作两个工作区）。
+        var canonical = new Dictionary<string, WorkspaceLayout>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawKey, workspace) in state.Workspaces
+                     ?? new Dictionary<string, WorkspaceLayout>())
+        {
+            var key = WorkspaceKey(rawKey);
+            if (!canonical.TryGetValue(key, out var existing))
+            {
+                canonical[key] = workspace;
+                continue;
+            }
+            // 重复项：页签集合更完整的一份胜出（缺字段的默认项不该盖掉用户调过的右栏）。
+            if (existing.DetailsKinds is null && workspace.DetailsKinds is not null)
+            {
+                existing.DetailsKinds = workspace.DetailsKinds;
+                existing.DetailsTab = workspace.DetailsTab;
+                existing.DetailsWidth = workspace.DetailsWidth;
+                existing.DetailsOpen = workspace.DetailsOpen;
+            }
+        }
+        state.Workspaces = canonical;
+        // 旧文件只有一份右栏状态：按上次的 ActiveWorkspace 迁成该工作区的一项。
+        if (state.Workspaces.Count == 0 && !string.IsNullOrWhiteSpace(state.ActiveWorkspace))
+        {
+            state.Workspaces[WorkspaceKey(state.ActiveWorkspace)] = new WorkspaceLayout
+            {
+                DetailsWidth = state.DetailsWidth,
+                DetailsOpen = state.DetailsOpen,
+                DetailsTab = state.DetailsTab,
+            };
+        }
+        // 每个工作区的右栏偏好也过一遍：字典里的值同样来自磁盘，坏值不能带到列宽和 PTY 数量上。
+        foreach (var workspace in state.Workspaces.Values)
+        {
+            workspace.DetailsWidth = ClampFinite(workspace.DetailsWidth, 240, 2400, 720);
+            workspace.DetailsTab = Math.Clamp(workspace.DetailsTab, 0, 3);
+            workspace.DetailsKinds = NormalizeKinds(workspace.DetailsKinds);
+        }
+
+        // 这里只挡住脏数据：真正的上下限按窗口宽度在 MainWindow.ApplyLayoutColumns 里求值，
+        // 宽屏允许把两侧拖得比旧的 420 / 520 更宽。侧栏列现在是内容宽（dsh 280，最小 264）。
+        state.SidebarWidth = ClampFinite(state.SidebarWidth, 264, 776, 280);
+        state.DetailsWidth = ClampFinite(state.DetailsWidth, 240, 2400, 720);
+        state.FileTreeWidth = ClampFinite(state.FileTreeWidth, 180, 560, 280);
+        state.DetailsTab = Math.Clamp(state.DetailsTab, 0, 3);
+        if (!double.IsFinite(state.WindowWidth) || state.WindowWidth < 960) state.WindowWidth = 1440;
+        if (!double.IsFinite(state.WindowHeight) || state.WindowHeight < 540) state.WindowHeight = 900;
+        return state;
+    }
+
+    /// <summary>页签集合只收已知 kind；终端页签最多 8 条（坏文件不该在下次启动开一堆 shell）。</summary>
+    private static List<int>? NormalizeKinds(List<int>? kinds)
+    {
+        if (kinds is null) return null;
+        var clean = new List<int>(kinds.Count);
+        var terminals = 0;
+        foreach (var kind in kinds)
+        {
+            if (kind is < 0 or > 3) continue;
+            if (kind == 2 && terminals++ >= 8) continue;
+            clean.Add(kind);
+        }
+        return clean;
+    }
+
+    private static double ClampFinite(double value, double min, double max, double fallback) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+}

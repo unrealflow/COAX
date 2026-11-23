@@ -45,12 +45,21 @@ public sealed class TerminalHost : IDisposable
     /// <summary>最近一次输入写入的失败原因（诊断用，null=成功）。</summary>
     public string? LastWriteError { get; private set; }
 
-    /// <summary>启动终端（幂等保护由调用方 VM 承担）。shellOverride 仅诊断用（如 cmd.exe）。启动失败抛异常由 UI 提示。</summary>
-    public void Start(string cwd, string? shellOverride = null)
+    /// <summary>
+    /// 启动终端（幂等保护由调用方 VM 承担）。shellOverride 仅诊断用（如 cmd.exe）。
+    /// <paramref name="initScript"/> 非空时以 <c>-EncodedCommand</c> 在交互会话启动时执行一次
+    /// （P4 shell 集成：包装 prompt 写 OSC 133 标记），随后照常进入交互；cmd.exe 忽略该参数。
+    /// </summary>
+    public void Start(string cwd, string? shellOverride = null, string? initScript = null)
     {
         var shellPath = shellOverride ?? ResolveShell();
         var isCmd = string.Equals(Path.GetFileNameWithoutExtension(shellPath), "cmd", StringComparison.OrdinalIgnoreCase);
-        var args = isCmd ? "/k" : "-NoLogo -NoProfile -NoExit";
+        var args = isCmd
+            ? "/k"
+            : string.IsNullOrEmpty(initScript)
+                ? "-NoLogo -NoProfile -NoExit"
+                : "-NoLogo -NoProfile -NoExit -EncodedCommand " +
+                  Convert.ToBase64String(Encoding.Unicode.GetBytes(initScript));
         var cmdLine = "\"" + shellPath + "\" " + args;
         var size = new ConPty.COORD((short)Columns, (short)RowsCount);
         Trace($"start cmd='{cmdLine}' cwd='{cwd}' size={Columns}x{RowsCount}");
@@ -261,8 +270,8 @@ public sealed class TerminalHost : IDisposable
         var stream = _output;
         if (stream is null) return;
         var buf = new byte[8192];
-        var chars = new char[8192];
-        var decoder = Encoding.UTF8.GetDecoder();
+        // ConPTY 输出不保证是 UTF-8（cmd 在 chcp 936 下吐 GBK）：首段按字节判定，之后流式续接。
+        var decoder = new TerminalTextDecoder();
         Trace($"pump enter handle0x{stream.SafeFileHandle.DangerousGetHandle().ToInt64():X}");
         try
         {
@@ -271,8 +280,8 @@ public sealed class TerminalHost : IDisposable
                 var n = await stream.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
                 Trace($"pump read n={n}");
                 if (n <= 0) break;
-                var cc = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
-                if (cc > 0) DataReceived?.Invoke(new string(chars, 0, cc));
+                var text = decoder.Push(buf.AsSpan(0, n));
+                if (text.Length > 0) DataReceived?.Invoke(text);
             }
         }
         catch (IOException ex) { Trace("pump IOException " + ex.Message); /* conhost 关闭 */ }

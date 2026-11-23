@@ -57,6 +57,7 @@ public sealed partial class WciIndex
     private readonly Dictionary<string, string> _bodyCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _bodyCacheOrder = new();
     private readonly Dictionary<string, Dictionary<string, int>> _cooccur = new(StringComparer.OrdinalIgnoreCase);
+    private bool _coocLoaded;
     private readonly List<string> _ignoreGlobs = [];
     private Dictionary<string, (long Size, DateTime Mtime)> _storedMeta = new(StringComparer.OrdinalIgnoreCase);
     private long _lastIndexedAt;
@@ -83,6 +84,7 @@ public sealed partial class WciIndex
     public JsonObject Stats()
     {
         EnsureIndexed();
+        EnsureCooccurrence();
         long bytes = 0;
         lock (_gate)
         {
@@ -184,6 +186,7 @@ public sealed partial class WciIndex
     public JsonObject Cooccurrence(string path, int limit)
     {
         EnsureIndexed();
+        EnsureCooccurrence();
         var abs = ResolveLoose(path);
         if (abs is null) return new JsonObject { ["status"] = "miss", ["path"] = path };
 
@@ -212,6 +215,7 @@ public sealed partial class WciIndex
     {
         var list = hits.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
         if (list.Count < 2) return;
+        EnsureCooccurrence();
         lock (_gate)
         {
             foreach (var a in list)
@@ -306,6 +310,57 @@ public sealed partial class WciIndex
     }
 
     /// <summary>
+    /// 清缓存（<c>wci.clearCache</c>）：删掉落盘索引与共读图，内存索引打标记，下次查询重建。
+    /// 返回 <c>{removed[], storePath, cooccurPath}</c>。
+    /// </summary>
+    public JsonObject ClearCache()
+    {
+        var removed = new JsonArray();
+        foreach (var path in new[] { StorePath, CooccurPath })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                File.Delete(path);
+                removed.Add(path);
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke("[wci] clearCache 删除失败：" + ex.Message);
+            }
+        }
+
+        lock (_gate)
+        {
+            _cacheInvalidated = true;
+            _storedMeta = new(StringComparer.OrdinalIgnoreCase);
+            _lastIndexedAt = 0;
+            _cacheHit = false;
+            _cooccur.Clear();
+            _bodyCache.Clear();
+            _bodyCacheOrder.Clear();
+        }
+
+        _log?.Invoke($"[wci] clearCache：删除 {removed.Count} 个索引文件，下次查询重建");
+        return new JsonObject
+        {
+            ["removed"] = removed,
+            ["storePath"] = StorePath,
+            ["cooccurPath"] = CooccurPath,
+        };
+    }
+
+    /// <summary>强制从落盘索引播种（<c>wci.seedIndex</c>）；返回统计。</summary>
+    public JsonObject SeedIndex()
+    {
+        lock (_gate) _forceSeed = true;
+        var stats = Stats();
+        stats["seeded"] = LoadedFromCache;
+        stats["storePath"] = StorePath;
+        return stats;
+    }
+
+    /// <summary>
     /// 增量重扫（<c>flush</c>）：只重扫 size/mtime 变了的文件，其余沿用现值；随后原子落盘。
     /// 返回 <c>{scanned, refreshed, removed, files, segments, storePath}</c>。
     /// </summary>
@@ -340,7 +395,7 @@ public sealed partial class WciIndex
                     continue;
 
                 string text;
-                try { text = File.ReadAllText(file); }
+                try { text = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(file) ?? ""; }
                 catch (Exception) { continue; }
 
                 if (_byPath.TryGetValue(file, out var old))
@@ -433,6 +488,18 @@ public sealed partial class WciIndex
         {
             _log?.Invoke("[wci] 索引落盘失败：" + ex.Message);
             return false;
+        }
+    }
+
+    /// <summary>第一次用到共读图时才读磁盘（启动路径不再等这次 JSON 解析）。</summary>
+    private void EnsureCooccurrence()
+    {
+        if (_coocLoaded) return;
+        lock (_gate)
+        {
+            if (_coocLoaded) return;
+            LoadCooccurrence();
+            _coocLoaded = true;
         }
     }
 

@@ -69,12 +69,19 @@ public static class T2Scenario
         host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
         await Task.Delay(300);
         host.SendAsync(TerminalKeys.Map(Key.Up, KeyModifiers.None)!);
+        // 断言跑在「去 ANSI 后的可见文本」上：PSReadLine 会按语法着色，把命令名与参数之间插入
+        // SGR（实测为 "<ESC>[93mecho<ESC>[m COAX-T2-MARK"），原始 VT 流里不存在连续的 echo 行文本。
         var recalled = WaitContains(got, t =>
         {
-            var idx = t.LastIndexOf("echo COAX-T2-MARK", StringComparison.Ordinal);
-            return idx > t.IndexOf("Get-ChildItem", StringComparison.Ordinal);
+            var plain = ChatACP.WorkerServer.Core.Text.AnsiText.Strip(t);
+            var idx = plain.LastIndexOf("echo COAX-T2-MARK", StringComparison.Ordinal);
+            var cancel = plain.LastIndexOf("^C", StringComparison.Ordinal);
+            return idx > plain.IndexOf("Get-ChildItem", StringComparison.Ordinal) && idx > cancel;
         }, TimeSpan.FromSeconds(10));
         Check(failures, "↑ 历史回呼上一行命令", recalled);
+        // COAX_SPIKE_T2_DUMP 显式指定时无论成败都落盘：复核要用原始流证明「SGR 插进 echo 与参数之间」。
+        if (!recalled || Environment.GetEnvironmentVariable("COAX_SPIKE_T2_DUMP") is not null)
+            DumpRaw(got, recalled ? "recall-ok" : "recall-failed");
 
         host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
         await Task.Delay(200);
@@ -109,6 +116,24 @@ public static class T2Scenario
         Check("PageUp", TerminalKeys.Map(Key.PageUp, KeyModifiers.None), "\x1b[5~");
         Check("F5", TerminalKeys.Map(Key.F5, KeyModifiers.None), "\x1b[15~");
         Check("普通字符交给 TextInput", TerminalKeys.Map(Key.A, KeyModifiers.None), null);
+    }
+
+    /// <summary>COAX_SPIKE_T2_DUMP=&lt;文件&gt; 时把原始 VT 流（ESC 可见化）落盘，用于排查历史回呼类断言。</summary>
+    private static void DumpRaw(StringBuilder got, string tag)
+    {
+        var path = Environment.GetEnvironmentVariable("COAX_SPIKE_T2_DUMP");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        string text;
+        lock (got) text = got.ToString();
+        var visible = text.Replace("\u001b", "<ESC>").Replace("\r", "<CR>");
+        visible = visible.Length > 20000 ? visible[^20000..] : visible;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            File.WriteAllText(path, tag + $"\nrawLen={text.Length}\n---TAIL---\n" + visible);
+            Console.WriteLine("  diag: 原始 VT 流已写入 " + path);
+        }
+        catch (Exception ex) { Console.WriteLine("  diag: 写 VT 流失败 " + ex.Message); }
     }
 
     private static string Escape(string? s) => s is null

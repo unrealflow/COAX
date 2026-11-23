@@ -57,6 +57,20 @@ public sealed class VpnService : IAsyncDisposable
     /// <param name="cwd">进程工作目录（无 mihomo 数据目录时回退到它）。</param>
     /// <param name="log">状态日志回调（面板与宿主共用）。</param>
     /// <param name="dataDir">数据目录覆盖（默认 <c>~/.chatacp/vpn</c>；测试/多实例时用）。</param>
+    private static VpnService? _shared;
+    private static readonly object SharedGate = new();
+
+    /// <summary>
+    /// 进程级单例（§5.7.5.7）：VPN 是全局代理，配置与 mihomo 数据目录都在 <c>~/.chatacp</c>，
+    /// 每个工作区各起一份会抢同一个 mixed-port。会话 / 终端仍按工作区各一份，VPN 不复制。
+    /// </summary>
+    public static VpnService Shared(string cwd, Action<string>? log = null)
+    {
+        lock (SharedGate)
+        {
+            return _shared ??= new VpnService(cwd, log);
+        }
+    }
     public VpnService(string cwd, Action<string>? log = null, string? dataDir = null)
     {
         _cwd = cwd ?? "";
@@ -66,9 +80,25 @@ public sealed class VpnService : IAsyncDisposable
         _status = Build(cfg, false, null, cfg.Mode, null);
         AppendLog($"数据目录 {_dataDir}（enabled={cfg.Enabled} autoStart={cfg.AutoStart} " +
                   $"mixed-port={cfg.MixedPort} core={(ResolveCore() ?? "缺失")}）");
-        EnsureTimer(cfg);
-        // 首次快照后按 autoStart 拉起：enabled 为假或核心缺失时只记日志，不联网
-        _ = AutoStartAsync(cfg);
+    }
+
+    /// <summary>
+    /// 首帧后再做联网相关的启动（§2-2）：周期刷新定时器与 autoStart 都不参与窗口出现前的关键路径。
+    /// 用户在此之前手动点 VPN 面板的启动仍走 <see cref="StartAsync"/>。
+    /// </summary>
+    public void StartDeferred()
+    {
+        try
+        {
+            var cfg = ReadConfig();
+            EnsureTimer(cfg);
+            // 首次快照后按 autoStart 拉起：enabled 为假或核心缺失时只记日志，不联网。
+            _ = AutoStartAsync(cfg);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("VPN 延迟启动失败：" + ex.Message);
+        }
     }
 
     /// <summary>状态栏一行文本。</summary>
@@ -503,6 +533,17 @@ public sealed class VpnService : IAsyncDisposable
         }
         proc.Dispose();
         await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 进程级收尾：应用退出时释放共享实例。工作区运行时的 Dispose 不碰 VPN——
+    /// 否则关掉任意一个工作区都会把其它工作区共用的 mihomo 一并停掉。
+    /// </summary>
+    public static async ValueTask DisposeSharedAsync()
+    {
+        var shared = _shared;
+        _shared = null;
+        if (shared is not null) await shared.DisposeAsync().ConfigureAwait(false);
     }
 
     // ───────────────────────────── 内部实现 ─────────────────────────────

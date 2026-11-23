@@ -219,6 +219,9 @@ public sealed class WorkflowEventSink : IWorkerEventSink
 /// </summary>
 public sealed class WorkflowRunner : IAsyncDisposable
 {
+    /// <summary>该工作区库根（W5：workflow.workspaceLib 必须指向本工作区目录）。</summary>
+    public string Cwd { get; }
+
     private readonly WorkerPool _pool;
     private readonly AgentsConfig _config;
     private readonly CoaxWorkspaceRegistry _registry;
@@ -234,6 +237,7 @@ public sealed class WorkflowRunner : IAsyncDisposable
         _pool = pool;
         _log = log;
         _config = new AgentsConfig();
+        Cwd = cwd;
         _registry = new CoaxWorkspaceRegistry(workspaceId, cwd);
         _sink = new WorkflowEventSink(log);
         _sink.Changed += () => Changed?.Invoke();
