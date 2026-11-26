@@ -15,8 +15,20 @@ namespace Coax.Spike;
 /// </summary>
 public static class R1Scenario
 {
+    /// <summary>本次 r1 的逐项结果（Check 写入；汇总行据此给出字面 12/12）。</summary>
+    private static readonly List<(string Tag, bool Ok)> Results = [];
+
+    /// <summary>最初设计的 12 项核心回归（history：.vscode/.wci/memory/store.md「12 项检查」）。</summary>
+    private static readonly string[] CoreChecks =
+    [
+        "R1-WHOLE-UNDO", "R1-WHOLE-CONFLICT", "R1-NEWFILE-CONFLICT", "R1-NEWFILE-UNDO",
+        "R1-HUNK-SCOPE", "R1-HUNK-THEN-UNDO-CONFLICT", "R9-MEMORY-APPEND", "R9-MEMORY-FRESHNESS",
+        "R9-MEMORY-CORRUPT", "R8-CRON-SCOPE", "R8-CRON-PERSIST", "R9-CRON-ATOMIC",
+    ];
+
     public static async Task RunAsync(string cwd, List<string> failures)
     {
+        lock (Results) Results.Clear();
         var root = Path.Combine(Path.GetTempPath(), "coax-r1-" + Guid.NewGuid().ToString("n")[..8]);
         Directory.CreateDirectory(root);
         try
@@ -39,6 +51,22 @@ public static class R1Scenario
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch (Exception) { /* 取证残留不致命 */ }
+            ReportSummary();
+        }
+    }
+
+    /// <summary>
+    /// 汇总口径：逐项断言 + 最初 12 项核心回归的字面 12/12（新增检查只会让总数变多）。
+    /// </summary>
+    private static void ReportSummary()
+    {
+        lock (Results)
+        {
+            var total = Results.Count;
+            var passed = Results.Count(r => r.Ok);
+            var corePassed = CoreChecks.Count(tag => Results.Any(r => r.Tag == tag && r.Ok));
+            Console.WriteLine($"  [R1-SUMMARY] {(passed == total ? "PASS" : "FAIL")} " +
+                              $"{passed}/{total} checks PASS; core 12/12 {(corePassed == 12 ? "PASS" : $"FAIL ({corePassed}/12)")}");
         }
     }
 
@@ -421,6 +449,7 @@ public static class R1Scenario
     {
         Console.WriteLine($"  [{tag}] {(ok ? "PASS" : "FAIL")} {detail}");
         if (!ok) failures.Add($"r1: {tag} — {detail}");
+        lock (Results) Results.Add((tag, ok));
     }
 
     private static string Compact(string text) =>

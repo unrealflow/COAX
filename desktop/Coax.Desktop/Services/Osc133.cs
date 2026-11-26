@@ -42,11 +42,34 @@ public sealed class Osc133Parser
     private string _promptBody = "";
     private string _currentCommand = "";
     private string _lastCommand = "";
+    private string _submittedCommand = "";
+    private string _pendingRaise = "";
+    private int _commandVersion;
+
+    /// <summary>
+    /// 最近一条已提交的命令行（E 提交 / D 结束携带）。终端条目的命名用它说明「这条终端
+    /// 在跑什么」，空串表示还不知道（未注入 shell 集成时永远是空串）。
+    /// </summary>
+    public string ForegroundCommand
+    {
+        get { lock (_gate) return _submittedCommand; }
+    }
+
+    /// <summary>命令变更计数（每拿到一条新命令行 +1），给调用方做变更判断。</summary>
+    public int CommandVersion
+    {
+        get { lock (_gate) return _commandVersion; }
+    }
+
+    /// <summary>命令变更：在 <see cref="Push"/> 返回前、锁外同步触发一次。</summary>
+    public event Action<string>? CommandChanged;
 
     /// <summary>喂一块原始 VT 文本，返回应当继续送进屏幕缓冲的文本（已去掉 OSC 133 序列）。</summary>
     public string Push(string chunk)
     {
         if (chunk.Length == 0) return "";
+        string result;
+        string changed;
         lock (_gate)
         {
             var s = _pending.Length == 0 ? chunk : _pending.ToString() + chunk;
@@ -91,8 +114,13 @@ public sealed class Osc133Parser
                 else _late.Append(c);
                 i++;
             }
-            return feed.ToString();
+            result = feed.ToString();
+            changed = _pendingRaise;
+            _pendingRaise = "";
         }
+        // 事件在锁外发：订阅方可能顺手读 ForegroundCommand / Snapshot，锁内回调会自锁。
+        if (changed.Length > 0) CommandChanged?.Invoke(changed);
+        return result;
     }
 
     public IReadOnlyList<TerminalCommandRecord> Snapshot(int maxCommands)
@@ -160,6 +188,7 @@ public sealed class Osc133Parser
                 if (command.Length == 0) break; // 空回车没有历史记录，不新开输出窗口
                 FlushLate(command);
                 _currentCommand = command;
+                SubmitCommand(command);
                 _eMode = true;
                 _inCommand = true;
                 _inPrompt = false;
@@ -169,7 +198,11 @@ public sealed class Osc133Parser
             case "D":
             {
                 int? exit = parts.Length >= 3 && int.TryParse(parts[2], out var code) ? code : null;
-                if (parts.Length >= 4 && parts[3].Length > 0) _lastCommand = Decode(parts[3]);
+                if (parts.Length >= 4 && parts[3].Length > 0)
+                {
+                    _lastCommand = Decode(parts[3]);
+                    SubmitCommand(_lastCommand);
+                }
                 if (_eMode && _currentCommand.Length > 0)
                 {
                     // E→D 之间只剩命令自己的输出（回显在 E 之前，提示符在 D 之后）。
@@ -199,6 +232,16 @@ public sealed class Osc133Parser
                 break;
             }
         }
+    }
+
+    /// <summary>记录「当前前台命令行」（E 提交 / D 结束），供终端条目命名。</summary>
+    private void SubmitCommand(string command)
+    {
+        var text = command.Trim();
+        if (text.Length == 0 || string.Equals(text, _submittedCommand, StringComparison.Ordinal)) return;
+        _submittedCommand = text;
+        _commandVersion++;
+        _pendingRaise = text;
     }
 
     private void AddRecord(string command, int? exit, string text, bool truncated)

@@ -11,7 +11,7 @@
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
       <TextBlock Grid.Column="0" Classes="paneTitle" Text="{Binding StatusLine}"
                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}" VerticalAlignment="Center">
         <Button x:Name="FtCollapseAll" Classes="miniBtn" Content="收起全部" ToolTip.Tip="收起所有目录"
                 Command="{Binding CollapseAllCommand}" />
         <Button x:Name="FtRefresh" Classes="iconBtn" ToolTip.Tip="刷新文件树与 Git 状态"
@@ -106,7 +106,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
 
-        <StackPanel IsVisible="{Binding !Loaded}" Spacing="6" Margin="0,10,0,0">
+        <StackPanel IsVisible="{Binding !Loaded}" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,10,0,0">
           <TextBlock Classes="fieldDesc" Text="文件树未加载" />
           <Button Classes="miniBtn" Content="加载" Command="{Binding RefreshCommand}" />
         </StackPanel>

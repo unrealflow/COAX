@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Avalonia;
@@ -49,7 +50,11 @@ public sealed class MarkdownBlock : ContentControl
     /// <summary>超过这个行数就分块构建：整篇同步解析会把 UI 线程按在长文档上。</summary>
     private const int ProgressiveLineLimit = 400;
 
-    private const int ProgressiveChunkLines = 240;
+    /// <summary>分块构建的推进粒度：一次 ProcessLines 只添二十来行，单片内可以多次让出。</summary>
+    private const int ProgressiveSubChunkLines = 20;
+
+    /// <summary>分块构建的单片上限（毫秒）：单块（代码围栏 / 表格）再大也不吃掉整帧余量。</summary>
+    private const int ProgressiveSliceMs = 5;
 
     // 分块构建期间跨块保留的解析状态（围栏 / 公式 / 段落 / 表格）；同一时刻只有最新一代在写。
     private StackPanel panel = new() { Orientation = Orientation.Vertical, Spacing = 6 };
@@ -60,6 +65,9 @@ public sealed class MarkdownBlock : ContentControl
     private List<string>? math;
     private int _rebuildGeneration;
     private CancellationTokenSource? _parseCts;
+
+    /// <summary>正文图片解码的代际：整篇重建会丢弃旧图片控件，旧一代解码随即取消。</summary>
+    private CancellationTokenSource _imageCts = new();
     private string _builtText = "";
     private bool _parseComplete;
 
@@ -72,7 +80,11 @@ public sealed class MarkdownBlock : ContentControl
     static MarkdownBlock()
     {
         TextProperty.Changed.AddClassHandler<MarkdownBlock>((c, _) => c.Rebuild());
-        BasePathProperty.Changed.AddClassHandler<MarkdownBlock>((c, _) => c.Rebuild());
+        // 基准目录只影响图片解析；Text 与 BasePath 常成对赋值，正文里没有图片时跳过整篇重解析。
+        BasePathProperty.Changed.AddClassHandler<MarkdownBlock>((c, _) =>
+        {
+            if (c.HasBlockImage()) c.Rebuild();
+        });
     }
 
     public MarkdownBlock()
@@ -184,6 +196,10 @@ public sealed class MarkdownBlock : ContentControl
 
         FullParses++;
         _parseComplete = false;
+        // 整篇重建会丢弃旧面板里的图片控件：取消上一代解码，把并发额度让给新出现的图。
+        _imageCts.Cancel();
+        _imageCts.Dispose();
+        _imageCts = new CancellationTokenSource();
         panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6 };
         var lines = text.Split('\n');
         ResetBuffers();
@@ -391,8 +407,16 @@ public sealed class MarkdownBlock : ContentControl
         UiWorkScheduler.Ui.Post(UiWorkTier.Background, () =>
         {
             if (ct.IsCancellationRequested || generation != _rebuildGeneration) return true;
-            ProcessLines(lines, index, Math.Min(lines.Count, index + ProgressiveChunkLines));
-            index += ProgressiveChunkLines;
+            // 按时间而不是固定块数推进：遇到超大围栏 / 表格时提前让出，不把一帧按在一段文本上。
+            var started = Stopwatch.GetTimestamp();
+            do
+            {
+                var end = Math.Min(lines.Count, index + ProgressiveSubChunkLines);
+                ProcessLines(lines, index, end);
+                index = end;
+            }
+            while (index < lines.Count &&
+                   Stopwatch.GetElapsedTime(started).TotalMilliseconds < ProgressiveSliceMs);
             if (index < lines.Count) return false;
             Finish();
             return true;
@@ -489,29 +513,42 @@ public sealed class MarkdownBlock : ContentControl
     }
 
     /// <summary>
-    /// 代码围栏正文：按语言分词着色（复用文件查看器的高亮器），未知语言退回单色。
-    /// 逐行生成 Run：TextBlock 的 NoWrap 会把每行原样保留，横向滚动仍由外层 ScrollViewer 承担。
+    /// 代码围栏正文：短围栏沿用轻量 TextBlock（少两层控件，逐行着色的成本本来就在微秒级）；
+    /// 长围栏交给 <see cref="CodeText"/>，由它分片着色、超上限退回纯文本。
     /// </summary>
-    private static TextBlock BuildCodeBody(string code, string language)
+    private static Control BuildCodeBody(string code, string language)
     {
-        var block = new TextBlock
-        {
-            FontFamily = Mono,
-            TextWrapping = TextWrapping.NoWrap,
-            Classes = { "mdCodeText" },
-        };
         var lang = TokenLang(language);
-        if (lang is null)
+        if (code.Length < CodeText.DeferredRebuildChars)
         {
-            block.Text = code;
+            var block = new TextBlock
+            {
+                FontFamily = Mono,
+                TextWrapping = TextWrapping.NoWrap,
+                Classes = { "mdCodeText" },
+            };
+            if (lang is null) block.Text = code;
+            else AppendTokens(block.Inlines!, code, lang);
             return block;
         }
 
+        return new CodeText
+        {
+            Text = code,
+            Language = lang,
+            Wrap = false,
+            TextClass = "mdCodeText",
+        };
+    }
+
+    /// <summary>按语言分词着色（短围栏的同步路径）。</summary>
+    private static void AppendTokens(InlineCollection target, string code, string language)
+    {
         var lines = code.Split('\n');
         for (var i = 0; i < lines.Length; i++)
         {
-            if (i > 0) block.Inlines!.Add(new Run("\n"));
-            foreach (var token in ViewModels.FileViewerViewModel.Scan(lines[i], lang))
+            if (i > 0) target.Add(new Run("\n"));
+            foreach (var token in ViewModels.FileViewerViewModel.Scan(lines[i], language))
             {
                 var run = new Run(token.Text);
                 var tokenClass = token.Kind switch
@@ -524,10 +561,9 @@ public sealed class MarkdownBlock : ContentControl
                     _ => null,
                 };
                 if (tokenClass is not null) run.Classes.Add(tokenClass);
-                block.Inlines!.Add(run);
+                target.Add(run);
             }
         }
-        return block;
     }
 
     /// <summary>围栏语言标签 → 查看器高亮器的语言键；不支持的语言返回 null（单色）。</summary>
@@ -736,13 +772,13 @@ public sealed class MarkdownBlock : ContentControl
         var why = "";
         if (path is not null && Coax.Desktop.Services.AgentContentPolicy.AllowImagePath(path, BasePath, out why))
         {
-            // 先给占位高度，滚动位置不跳；解码在后台按宽度缩放，完成后换入（G3 / G4 / G8）。
-            var image = new Image
+            // 占位尺寸按源图宽高比算（AspectImage）：解码在后台线程，固定 200 px 的盒子
+            // 会让宽图换入时把下面整段正文顶下去，滚动位置跟着跳。
+            var (pixelWidth, pixelHeight) = ProbePixelSize(path);
+            var image = new AspectImage(pixelWidth, pixelHeight)
             {
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                MaxHeight = 420,
-                Height = 200,
                 Classes = { "mdImage" },
             };
             // R2：点开大图（OverlayLayer 全窗浮层，点背景或 Esc 关闭）。
@@ -752,8 +788,12 @@ public sealed class MarkdownBlock : ContentControl
                 e.Handled = true;
                 if (image.Source is { } loaded) ShowLightbox(loaded);
             };
-            _ = LoadBlockImageAsync(image, path);
-            return image;
+            // 包一层 Panel 只为解码失败时能换回 alt 文案：只留空 Image 会塌成 0 高，
+            // 这段内容等于凭空消失。单个子元素时 Panel 的测量结果就等于图片本身。
+            var frame = new Panel { HorizontalAlignment = HorizontalAlignment.Left };
+            frame.Children.Add(image);
+            _ = LoadBlockImageAsync(frame, image, alt, path, _imageCts.Token);
+            return frame;
         }
         if (path is not null && File.Exists(path))
         {
@@ -762,23 +802,96 @@ public sealed class MarkdownBlock : ContentControl
         return new TextBlock { Text = alt, TextWrapping = TextWrapping.Wrap, Classes = { "mdImageAlt" } };
     }
 
-    /// <summary>占位 → 异步解码：解码成功才换入并撤掉占位高度；控件已被回收就只释放位图。</summary>
-    private static async Task LoadBlockImageAsync(Image image, string path)
+    /// <summary>
+    /// 从文件头读像素尺寸（PNG / JPEG / GIF / BMP）。只读固定上限的头部，代价与文件大小无关；
+    /// 读不出（WebP 等需要解容器的格式）返回 0，由 <see cref="AspectImage"/> 用默认比例占位。
+    /// </summary>
+    private static (int Width, int Height) ProbePixelSize(string path)
     {
-        var bitmap = await Coax.Desktop.Services.ImageDecoder.DecodeToWidthAsync(path).ConfigureAwait(true);
+        try
+        {
+            var head = new byte[32 * 1024];
+            using var stream = File.OpenRead(path);
+            var read = 0;
+            while (read < head.Length)
+            {
+                var n = stream.Read(head, read, head.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return Coax.Desktop.Services.AgentContentPolicy.TryReadPixelSize(
+                new ReadOnlySpan<byte>(head, 0, read), out var w, out var h)
+                ? (w, h) : (0, 0);
+        }
+        catch (Exception)
+        {
+            return (0, 0);
+        }
+    }
+
+    /// <summary>
+    /// 按源图宽高比撑高的图片：宽度交给布局（正文列宽），高度 = 宽度 × 高/宽，上下限 96 / 420 px。
+    /// 占位阶段用文件头读到的像素尺寸，解码完成换成位图的真实尺寸，两次算出的盒子一致，
+    /// 所以位图换入不会顶动下面的内容；窄图仍按自身宽度排，不会被拉满整列。
+    /// </summary>
+    private sealed class AspectImage(int pixelWidth, int pixelHeight) : Image
+    {
+        private const double MinBoxHeight = 96;
+        private const double MaxBoxHeight = 420;
+
+        private double _pixelWidth = pixelWidth;
+        private double _pixelHeight = pixelHeight;
+
+        /// <summary>解码完成后用位图尺寸校正比例。</summary>
+        public void SetPixelSize(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return;
+            _pixelWidth = width;
+            _pixelHeight = height;
+            InvalidateMeasure();
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var natural = _pixelWidth > 0 ? _pixelWidth : Coax.Desktop.Services.AgentContentPolicy.DecodeWidth;
+            var aspect = _pixelWidth > 0 && _pixelHeight > 0 ? _pixelHeight / _pixelWidth : 0.6;
+            var width = double.IsInfinity(availableSize.Width) ? natural : Math.Min(availableSize.Width, natural);
+            width = Math.Max(width, 1);
+            var height = Math.Max(width * aspect, MinBoxHeight);
+            if (height > MaxBoxHeight)
+            {
+                height = MaxBoxHeight;
+                width = Math.Min(width, MaxBoxHeight / aspect);
+            }
+            return new Size(width, height);
+        }
+    }
+
+    /// <summary>
+    /// 占位 → 异步解码：解码成功才换入位图；失败时换成 alt 文案。
+    /// 走共享缓存：同一张图在正文重渲染、会话切回、文件查看器里只解一次（返回位图只读，不 Dispose）。
+    /// </summary>
+    private static async Task LoadBlockImageAsync(
+        Panel frame, AspectImage image, string alt, string path, CancellationToken ct)
+    {
+        var bitmap = await Coax.Desktop.Services.ImageDecoder
+            .DecodeSharedToWidthAsync(path, Coax.Desktop.Services.AgentContentPolicy.DecodeWidth, ct)
+            .ConfigureAwait(true);
+        if (ct.IsCancellationRequested) return;
         if (bitmap is null)
         {
-            image.Height = double.NaN;
+            if (image.Parent is null) return;
+            frame.Children.Clear();
+            frame.Children.Add(new TextBlock { Text = alt, TextWrapping = TextWrapping.Wrap, Classes = { "mdImageAlt" } });
             return;
         }
-        if (image.Parent is null)
-        {
-            bitmap.Dispose();
-            return;
-        }
+        if (image.Parent is null) return;
+        image.SetPixelSize(bitmap.PixelSize.Width, bitmap.PixelSize.Height);
         image.Source = bitmap;
-        image.Height = double.NaN;
     }
+
+    /// <summary>正文里是否有块级图片（BasePath 变化只有这时才需要重解析）。</summary>
+    private bool HasBlockImage() => Text is { } text && text.Contains("![", StringComparison.Ordinal);
 
     /// <summary>灯箱：交给共享的 ImageLightbox（Markdown 图片与附件缩略图同一条路径）。</summary>
     private void ShowLightbox(IImage source) => ImageLightbox.Show(TopLevel.GetTopLevel(this), source);

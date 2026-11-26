@@ -16,6 +16,12 @@ public sealed class SessionRuntime
 
     public required GrokSession Session { get; init; }
 
+    /// <summary>
+    /// 本会话最近一次回合的上下文用量：切会话时圆环按它重新投影，
+    /// 避免把上一个会话的数字带到目标会话上。
+    /// </summary>
+    public ContextUsage? TurnUsage { get; set; }
+
     /// <summary>单会话保留的行上限；超出后从头部丢弃（G4：此前无上限）。</summary>
     public const int MaxRows = 20000;
 
@@ -56,14 +62,28 @@ public sealed class SessionRuntime
         _trimScheduled = false;
         var overflow = Rows.Count - MaxRows;
         if (overflow <= 0) return;
+        // 每次只裁本次真正溢出的行（通常 1 行）：ObservableCollection 的头部删除是整体搬移，
+        // 攒成一批再删反而会在 UI 线程上卡更久。
         for (var i = 0; i < overflow && Rows.Count > 0; i++)
         {
             var row = Rows[0];
-            DisplayRows.Remove(row);
+            RemoveFromDisplay(DisplayRows, row);
             if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
             Rows.RemoveAt(0);
             row.Dispose();
             TrimmedRows++;
+        }
+    }
+
+    /// <summary>从渲染窗口摘一行：批行里的成员要从批里摘掉，散行直接删。</summary>
+    private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
+    {
+        if (display.Remove(row)) return;
+        for (var i = 0; i < display.Count; i++)
+        {
+            if (display[i] is not ToolBatchRow batch || !batch.Remove(row)) continue;
+            if (batch.Items.Count == 0) display.Remove(batch);
+            return;
         }
     }
 
@@ -83,6 +103,24 @@ public sealed class SessionRuntime
 
     /// <summary>本回合助手文本的分片缓冲：按时间片写回 <see cref="TurnAssistantText"/>（G4）。</summary>
     public System.Text.StringBuilder TurnAssistant { get; } = new();
+
+    /// <summary>
+    /// 宿主回合隐藏正文：编排的规划 / 修正回合只在卡片上体现结果，计划 JSON 不铺进会话流。
+    /// 正文仍进 <see cref="TurnAssistant"/>，宿主结算时能读到。
+    /// </summary>
+    public bool SuppressAssistantOutput { get; set; }
+
+    /// <summary>leader 会话归属存储（登记时写入；释放按这份引用走，跨工作区收尾也不错位）。</summary>
+    public Services.LeaderSessionClaimStore? LeaderClaims { get; set; }
+
+    /// <summary>接管监听：别的窗口请求接管本会话时，先释放归属再中止本窗口的在途回合。</summary>
+    public IDisposable? LeaderClaimWatch { get; set; }
+
+    /// <summary>
+    /// 未决交互卡（toolCallId → 本地关闭动作）。leader 的 interaction_resolved / cancelAll
+    /// 据此关闭卡片并让宿主回合以「已取消」结算，不再发第二次 JSON-RPC。
+    /// </summary>
+    public Dictionary<string, Action> PendingInteractionCards { get; } = new(StringComparer.Ordinal);
 
     public int RowWindow { get; set; } = 60;
 

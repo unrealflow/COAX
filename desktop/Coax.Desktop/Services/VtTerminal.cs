@@ -35,12 +35,35 @@ public sealed class VtScreen
     private int _top, _bottom;
     private bool _wrap = true;
 
+    /// <summary>被数据块截断的 OSC 序列尾部（ESC ] 起），下一块拼接后再解析。</summary>
+    private readonly StringBuilder _oscPending = new();
+    private const int MaxOscPending = 8192;
+
     // 回滚历史（WT 的 scrollback）：主屏整屏上滚时把顶行存入，最多 MaxScrollback 行。
     private readonly List<Cell[]> _scrollback = [];
     private const int MaxScrollback = 5000;
 
     /// <summary>已滚出主屏顶部的历史行数（alternate screen 的滚动不计入）。</summary>
     public int ScrollbackCount => _scrollback.Count;
+
+    /// <summary>
+    /// 窗口标题：最近一次被 <c>ESC ] 0 ; …</c> / <c>ESC ] 2 ; …</c> 设置的非空值。
+    /// shell 与常驻程序（vim / ssh / 构建脚本）都靠它上报「现在在跑什么」，终端条目的命名
+    /// 优先级里排第一。<c>ESC ] 1 ; …</c>（图标名）与其余 OSC 一律不进这里。
+    /// </summary>
+    public string Title { get; private set; } = "";
+
+    /// <summary>标题变更（UI 线程上由 <see cref="Feed"/> 同步触发）。</summary>
+    public event Action<string>? TitleChanged;
+
+    /// <summary>
+    /// 工作目录：<c>OSC 7</c>（<c>file://host/path</c>）或 ConEmu 的 <c>OSC 9;9;path</c> 上报；
+    /// 宿主也可以在启动后直接赋值（ConPTY 的 cwd 是创建时给的）。空串表示未知。
+    /// </summary>
+    public string WorkingDirectory { get; set; } = "";
+
+    /// <summary>工作目录变更（由 OSC 7 / OSC 9;9 触发；宿主赋值不会触发，谁改谁通知）。</summary>
+    public event Action<string>? WorkingDirectoryChanged;
 
     private int _fg = -1;
     private int _bg = -1;
@@ -122,6 +145,8 @@ public sealed class VtScreen
         _buf = _main;
         _altOn = false;
         _scrollback.Clear();
+        // 只丢未拼完的 OSC；Title / WorkingDirectory 是 shell 状态，清屏不该把条目改名。
+        _oscPending.Clear();
         _x = _y = 0;
         _savedX = _savedY = _savedAltX = _savedAltY = -1;
         _top = 0;
@@ -137,6 +162,12 @@ public sealed class VtScreen
     /// <summary>喂一段 ConPTY 原始输出（UTF-8 解码后）。</summary>
     public void Feed(string data)
     {
+        if (_oscPending.Length > 0)
+        {
+            // 上一块末尾的半个 OSC 与本块拼起来再解析，否则标题会随分块边界随机丢失。
+            data = _oscPending.ToString() + data;
+            _oscPending.Clear();
+        }
         var i = 0;
         var n = data.Length;
         while (i < n)
@@ -146,7 +177,7 @@ public sealed class VtScreen
             {
                 var next = data[i + 1];
                 if (next == '[') { i = ParseCsi(data, i + 2); continue; }
-                if (next == ']') { i = SkipOsc(data, i + 2); continue; }
+                if (next == ']') { i = ParseOsc(data, i); continue; }
                 if (next == '(' || next == ')' || next == '*') { i += 3; continue; } // 字符集选择 + 1 字节
                 if (next == '7') { SaveCursor(); i += 2; continue; }
                 if (next == '8') { RestoreCursor(); i += 2; continue; }
@@ -474,18 +505,87 @@ public sealed class VtScreen
         }
     }
 
-    /// <summary>OSC 解析：入口在 ESC ] 之后，跳到 BEL 或 ST（ESC \）之后。</summary>
-    private static int SkipOsc(string s, int start)
+    /// <summary>
+    /// OSC 解析：入口在 <c>ESC</c>（即 <c>ESC ]</c> 的第一个字节），返回终止符之后的位置。
+    /// 只认三类负载：<c>0;标题</c> / <c>2;标题</c>（窗口标题）、<c>7;file://…</c> 与 ConEmu 的
+    /// <c>9;9;目录</c>（cwd）。其余 OSC（133 标记、8 超链接、4 调色板、1 图标名…）照旧丢弃，
+    /// 不进网格也不影响屏幕内容。找不到 BEL / ST 时把整段尾部留给下一块。
+    /// </summary>
+    private int ParseOsc(string s, int escIndex)
     {
+        var start = escIndex + 2; // 跳过 ESC ]
         var i = start;
         var n = s.Length;
         while (i < n)
         {
-            if (s[i] == '\x7') return i + 1;
-            if (s[i] == '\x1b' && i + 1 < n && s[i + 1] == '\\') return i + 2;
+            if (s[i] == '\x7') { HandleOsc(s[start..i]); return i + 1; }
+            if (s[i] == '\x1b')
+            {
+                if (i + 1 >= n) break;                 // ST 被拆到下一块：整段留给下一块
+                if (s[i + 1] == '\\') { HandleOsc(s[start..i]); return i + 2; }
+            }
             i++;
         }
+        // 未完：连同 ESC ] 一起存到下一块。超过上限直接丢（畸形流不占内存）。
+        if (_oscPending.Length + (n - escIndex) <= MaxOscPending)
+            _oscPending.Append(s, escIndex, n - escIndex);
         return n;
+    }
+
+    private void HandleOsc(string body)
+    {
+        var semi = body.IndexOf(';');
+        if (semi <= 0) return;
+        var code = body[..semi];
+        var payload = body[(semi + 1)..];
+        switch (code)
+        {
+            case "0":
+            case "2":
+                SetTitle(ChatACP.WorkerServer.Core.Text.AnsiText.Strip(payload).Trim());
+                break;
+            case "7":
+                if (TryFileUriPath(payload, out var dir7)) SetWorkingDirectory(dir7);
+                break;
+            case "9":
+                // ConEmu 约定：9;9;<路径>；其它 9;n 是通知，忽略。
+                if (payload.StartsWith("9;", StringComparison.Ordinal))
+                    SetWorkingDirectory(payload[2..].Trim());
+                break;
+        }
+    }
+
+    private void SetTitle(string title)
+    {
+        if (title.Length == 0 || string.Equals(title, Title, StringComparison.Ordinal)) return;
+        Title = title;
+        TitleChanged?.Invoke(title);
+    }
+
+    private void SetWorkingDirectory(string dir)
+    {
+        if (dir.Length == 0 || string.Equals(dir, WorkingDirectory, StringComparison.Ordinal)) return;
+        WorkingDirectory = dir;
+        WorkingDirectoryChanged?.Invoke(dir);
+    }
+
+    /// <summary><c>file://host/C:/dir</c> / <c>file:///home/x</c> → 本机路径（解码 %XX）。</summary>
+    private static bool TryFileUriPath(string uri, out string path)
+    {
+        path = "";
+        const string Scheme = "file://";
+        if (!uri.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = uri[Scheme.Length..];
+        var slash = rest.IndexOf('/');
+        if (slash < 0) return false;                       // 只有主机名，没有路径
+        string raw;
+        try { raw = Uri.UnescapeDataString(rest[slash..]); }
+        catch (UriFormatException) { return false; }
+        // Windows：file://host/C:/dir → /C:/dir → C:\dir；file:////server/share → \\server\share
+        if (raw.Length >= 3 && raw[0] == '/' && char.IsAsciiLetter(raw[1]) && raw[2] == ':') raw = raw[1..];
+        else if (raw.StartsWith("//", StringComparison.Ordinal)) raw = raw[1..];
+        path = raw.Replace('/', '\\');
+        return path.Length > 0;
     }
 
     // ================= 渲染 =================

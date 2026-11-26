@@ -1,0 +1,119 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             x:Class="Coax.Desktop.Views.AgentRunPageView"
+             x:DataType="vm:AgentRunPageViewModel"
+             x:CompileBindings="True">
+  <!-- Agent 运行记录：与文件 / 检查器 / 工作台同级的单例页面。
+       只承载 agent 通过宿主执行的命令（用户自己的 shell 在「终端」页签）。
+       视觉全部复用 Themes/MainWindowStyles.axaml 里的 agentTerm* 类，模板内不写死字号。 -->
+  <Border Classes="paneMain">
+    <Grid RowDefinitions="Auto,*">
+
+      <!-- 标题栏：标题 / 条数 · 运行数 / 会话与起止 / 用量 / 清除已完成 -->
+      <Border Grid.Row="0" Classes="agentTermStrip">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}"
+              Margin="12,7">
+          <TextBlock Grid.Column="0" Classes="agentTermIcon" Text="⚡" VerticalAlignment="Center" />
+
+          <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+            <TextBlock Classes="agentTermSummary" Text="{Binding HeaderTitle}"
+                       TextTrimming="CharacterEllipsis" />
+            <TextBlock Classes="agentTermCount" Text="{Binding HeaderSummary}"
+                       TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Spacing="1" VerticalAlignment="Center" MaxWidth="240">
+            <TextBlock Classes="agentTermState"
+                       Classes.ok="{Binding IsSessionRunning}"
+                       Classes.failed="{Binding IsSessionError}"
+                       Text="{Binding SessionLine}" TextTrimming="CharacterEllipsis"
+                       ToolTip.Tip="{Binding SessionStatusText}" />
+            <TextBlock Classes="agentTermMeta" Text="{Binding TimingText}"
+                       TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+
+          <TextBlock Grid.Column="3" Classes="agentTermMeta" Text="{Binding UsageText}"
+                     IsVisible="{Binding HasUsage}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" />
+
+          <Button Grid.Column="4" Classes="agentTermClear" Content="清除已完成"
+                  Command="{Binding ClearCompletedCommand}" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+
+      <Panel Grid.Row="1">
+        <ScrollViewer x:Name="TurnScroll" Classes="agentTermScroll"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <ItemsControl x:Name="TurnList" ItemsSource="{Binding Turns}" Margin="10,6">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <!-- 与文件行 / 检查器 / 会话流一致：只实现视口内的行，CacheLength=0.5 屏防回滚重建。 -->
+                <VirtualizingStackPanel CacheLength="0.5" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:AgentRunTurnRow">
+                <StackPanel>
+                  <Grid RowDefinitions="Auto,Auto,Auto" Margin="0,2">
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto"
+                          ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                      <TextBlock Grid.Column="0" Classes="agentTermGlyph"
+                                 Classes.ok="{Binding IsOk}" Classes.aborted="{Binding IsAborted}"
+                                 Classes.failed="{Binding IsFailed}" Classes.timedout="{Binding IsTimedOut}"
+                                 Text="{Binding Glyph}" VerticalAlignment="Center"
+                                 ToolTip.Tip="{Binding IndexText}" />
+                      <Button Grid.Column="1" Classes="agentTermCmd"
+                              Command="{Binding $parent[UserControl].((vm:AgentRunPageViewModel)DataContext).ToggleTurnCommand}"
+                              CommandParameter="{Binding}" ToolTip.Tip="{Binding Detail}">
+                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                      </Button>
+                      <TextBlock Grid.Column="2" Classes="agentTermState"
+                                 Classes.ok="{Binding IsOk}" Classes.aborted="{Binding IsAborted}"
+                                 Classes.failed="{Binding IsFailed}" Classes.timedout="{Binding IsTimedOut}"
+                                 Text="{Binding StateText}" VerticalAlignment="Center" />
+                      <Button Grid.Column="3" Classes="agentTermStop" Content="停止"
+                              IsVisible="{Binding IsRunning}" IsEnabled="{Binding CanStop}"
+                              Command="{Binding $parent[UserControl].((vm:AgentRunPageViewModel)DataContext).StopTurnCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+
+                    <!-- 每轮起止 / 耗时 / 产出字节 / 工作区 / 来源，一行合并显示 -->
+                    <TextBlock Grid.Row="1" Classes="agentTermMeta" Margin="16,1,0,0"
+                               Text="{Binding MetaText}" TextTrimming="CharacterEllipsis" />
+
+                    <!-- 产出摘要：输出里最后一行非空文本（去 ANSI 后 clamp）。 -->
+                    <TextBlock Grid.Row="2" Classes="agentTermMeta" Margin="16,0,0,0"
+                               IsVisible="{Binding HasOutputSummary}"
+                               Text="{Binding OutputSummary}" TextTrimming="CharacterEllipsis" />
+                  </Grid>
+
+                  <Border Classes="agentTermDrawer" IsVisible="{Binding IsExpanded}"
+                          Margin="18,2,0,8">
+                    <ScrollViewer Classes="agentTermDrawerScroll" MaxHeight="240"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                      <SelectableTextBlock Classes="agentTermOutput" Text="{Binding DrawerText}" />
+                    </ScrollViewer>
+                  </Border>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+
+        <!-- 空态与其它页面同形：说明这一页存在的意义，而不是一块空白。 -->
+        <Border Classes="detailsEmpty" IsVisible="{Binding IsEmpty}">
+          <StackPanel Spacing="{DynamicResource CoaxSpaceMd}" MaxWidth="320"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
+            <TextBlock Classes="emptyTitle" Text="{Binding EmptyTitle}"
+                       HorizontalAlignment="Center" />
+            <TextBlock Classes="fieldDesc" Text="{Binding EmptyHint}"
+                       TextAlignment="Center" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </Panel>
+    </Grid>
+  </Border>
+</UserControl>

@@ -43,7 +43,7 @@
       <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
       <Setter Property="Padding" Value="12,10" />
       <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
     </Style>
@@ -53,7 +53,7 @@
       <Setter Property="Background" Value="{DynamicResource CoaxPillBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxPillBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="999" />
+      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
       <Setter Property="Padding" Value="10,2" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <!-- 错误态会带核心路径/退出码，限宽 + 省略号防止顶出面板右边界 -->
@@ -85,7 +85,7 @@
       <Setter Property="Padding" Value="11,0" />
       <Setter Property="FontSize" Value="11.5" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="CornerRadius" Value="13" />
+      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
@@ -106,7 +106,7 @@
     <Style Selector="TextBox.url">
       <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
       <Setter Property="FontSize" Value="11.5" />
       <Setter Property="Padding" Value="8,5" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -122,7 +122,7 @@
 
     <!-- ══════════ 标题 + 状态徽标 ══════════ -->
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
         <TextBlock Classes="title" Text="VPN / mihomo" />
         <TextBlock Classes="label" Text="{Binding Status.ExternalController, StringFormat='external-controller {0}'}" />
       </StackPanel>

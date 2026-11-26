@@ -68,6 +68,18 @@ internal static class Program
     /// </summary>
     public static string? GrokHome { get; private set; }
 
+    /// <summary>
+    /// leader 共享后端默认开启（对齐 ChatACP 的 grok 预设）：会话优先接入已运行的
+    /// <c>grok agent leader</c>，失败回退本地 stdio；<c>--no-leader</c> 关闭。
+    /// </summary>
+    public static bool UseLeader { get; private set; } = true;
+
+    /// <summary><c>--leader-pipe</c>：显式 leader 管道名 / 路径。</summary>
+    public static string? LeaderPipe { get; private set; }
+
+    /// <summary><c>--leader-socket</c>：显式 leader socket 路径（默认 <c>~/.grok/leader.sock</c>）。</summary>
+    public static string? LeaderSocket { get; private set; }
+
     /// <summary>启动时由「打开方式」带进来的文件（不带 <c>--</c> 的位置参数）。</summary>
     public static string? StartupFile { get; private set; }
 
@@ -84,6 +96,18 @@ internal static class Program
     public static void Main(string[] args)
     {
         StartTrace.Mark("process.start");
+        // 取证模式：把 Avalonia 的日志（绑定错误走 Warning 级）落到文件。
+        // LogToTrace 在无调试器时没有监听者，err.txt 为 0 字节并不能证明没有绑定错误。
+        if (Environment.GetEnvironmentVariable("COAX_LOG_TRACE") is { Length: > 0 } logTrace)
+        {
+            try
+            {
+                System.Diagnostics.Trace.Listeners.Add(
+                    new System.Diagnostics.TextWriterTraceListener(logTrace));
+                System.Diagnostics.Trace.AutoFlush = true;
+            }
+            catch (Exception) { /* 取证辅助：写不了日志不拦启动 */ }
+        }
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -115,6 +139,20 @@ internal static class Program
                 case "--grok-home" when i + 1 < args.Length:
                     GrokHome = args[++i];
                     break;
+                case "--leader":
+                    UseLeader = true;
+                    break;
+                case "--no-leader":
+                    UseLeader = false;
+                    break;
+                case "--leader-pipe" when i + 1 < args.Length:
+                    LeaderPipe = args[++i];
+                    UseLeader = true;
+                    break;
+                case "--leader-socket" when i + 1 < args.Length:
+                    LeaderSocket = args[++i];
+                    UseLeader = true;
+                    break;
                 case "--auto-elicit" when i + 1 < args.Length:
                     AutoElicitSeconds = int.TryParse(args[++i], out var seconds) ? seconds : 0;
                     break;
@@ -141,6 +179,18 @@ internal static class Program
                     }
                     break;
             }
+        }
+
+        // 显式 --mock 但找不到模拟 agent 时不能静默回退到真实 agent：那会烧真实额度、产生真实副作用，
+        // 回归与取证会拿到不属于 mock 的数据。直接报错退出，让调用方看到缺件。
+        if (UseMockAgent && ResolveMockAgent() is null)
+        {
+            const string missing =
+                "MOCK-AGENT-MISSING：已指定 --mock，但应用目录与仓库构建输出里都没有 Coax.MockAgent.exe";
+            Console.Error.WriteLine(missing);
+            System.Diagnostics.Trace.WriteLine(missing);
+            Environment.ExitCode = 2;
+            return;
         }
 
         // 取证：把 grok 会话历史根指向隔离目录（会话列表 / 重命名 / 删除都不碰真实 ~/.grok）。

@@ -45,6 +45,9 @@ public static class GrokProtocol
     {
         public const string SessionSetup = "_x.ai/session/setup";
         public const string McpServersUpdated = "_x.ai/mcp/servers_updated";
+
+        /// <summary>重新下发当前会话的 MCP 列表（握手自愈）。</summary>
+        public const string McpServersUpdateMethod = "x.ai/session/update_mcp_servers";
         public const string McpInitialized = "_x.ai/mcp_initialized";
         public const string ModelsUpdate = "_x.ai/models/update";
         public const string SettingsUpdate = "_x.ai/settings/update";
@@ -55,6 +58,9 @@ public static class GrokProtocol
         public const string TaskBackgrounded = "x.ai/task_backgrounded";
         public const string TaskCompleted = "x.ai/task_completed";
         public const string AskUserQuestion = "x.ai/ask_user_question";
+
+        /// <summary>grok 退出计划模式的强类型反向请求（响应 <c>{outcome}</c> 三态）。</summary>
+        public const string ExitPlanMode = "_x.ai/exit_plan_mode";
     }
 
     /// <summary>session/update 的 <c>sessionUpdate</c> 取值。</summary>

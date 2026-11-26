@@ -130,6 +130,9 @@ public sealed partial class ShellTheme : ObservableObject
 
     /// <summary>已解码的壁纸（按图片路径）：各工作区共用同一份位图，切过去不用再解码。</summary>
     private static readonly Dictionary<string, Bitmap> WallpaperCache = new(StringComparer.OrdinalIgnoreCase);
+    // 键按最近使用排序：反复换主题时壁纸路径会越攒越多，进程级字典必须有界。
+    private static readonly List<string> WallpaperOrder = [];
+    private const int WallpaperCacheLimit = 8;
 
     /// <summary>
     /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。
@@ -396,7 +399,7 @@ public sealed partial class ShellTheme : ObservableObject
             Wallpaper = null;
             return;
         }
-        if (WallpaperCache.TryGetValue(path, out var cached))
+        if (CachedWallpaper(path) is { } cached)
         {
             Wallpaper = cached;
             UpdateChatWallpaperGeometry(_wallpaperViewport);
@@ -405,7 +408,7 @@ public sealed partial class ShellTheme : ObservableObject
         _ = DecodeWallpaperAsync(path, bitmap =>
         {
             // 缓存位图整进程共用，这里不 Dispose；换主题时旧位图仍有别的窗口在引用。
-            if (bitmap is not null) WallpaperCache[path] = bitmap;
+            if (bitmap is not null) CacheWallpaper(path, bitmap);
             if (generation != _chatWallpaperGeneration) return;
             Wallpaper = bitmap;
             UpdateChatWallpaperGeometry(_wallpaperViewport);
@@ -421,7 +424,7 @@ public sealed partial class ShellTheme : ObservableObject
             WorkersWallpaper = null;
             return;
         }
-        if (WallpaperCache.TryGetValue(path, out var cached))
+        if (CachedWallpaper(path) is { } cached)
         {
             WorkersWallpaper = cached;
             UpdateMainWallpaperGeometry(_workersViewport);
@@ -429,12 +432,38 @@ public sealed partial class ShellTheme : ObservableObject
         }
         _ = DecodeWallpaperAsync(path, bitmap =>
         {
-            if (bitmap is not null) WallpaperCache[path] = bitmap;
+            if (bitmap is not null) CacheWallpaper(path, bitmap);
             if (generation != _workersWallpaperGeneration) return;
             WorkersWallpaper = bitmap;
             UpdateMainWallpaperGeometry(_workersViewport);
             StartTrace.Mark("wallpaper.workers.decoded");
         });
+    }
+
+    /// <summary>缓存命中并把该路径提到最近使用。</summary>
+    private static Bitmap? CachedWallpaper(string path)
+    {
+        if (!WallpaperCache.TryGetValue(path, out var bitmap)) return null;
+        WallpaperOrder.Remove(path);
+        WallpaperOrder.Add(path);
+        return bitmap;
+    }
+
+    /// <summary>
+    /// 写入缓存并淘汰最久未用的条目。淘汰只摘引用、不 Dispose：当前主题或另一层壁纸
+    /// 可能还在画这张位图，释放交给进程退出与 GC。
+    /// </summary>
+    private static void CacheWallpaper(string path, Bitmap bitmap)
+    {
+        WallpaperCache[path] = bitmap;
+        WallpaperOrder.Remove(path);
+        WallpaperOrder.Add(path);
+        while (WallpaperOrder.Count > WallpaperCacheLimit)
+        {
+            var oldest = WallpaperOrder[0];
+            WallpaperOrder.RemoveAt(0);
+            WallpaperCache.Remove(oldest);
+        }
     }
 
     private static async Task DecodeWallpaperAsync(string path, Action<Bitmap?> apply)

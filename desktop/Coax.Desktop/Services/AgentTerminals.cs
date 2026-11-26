@@ -85,6 +85,28 @@ public sealed partial class AgentTerminalEntry : CommunityToolkit.Mvvm.Component
 
     public bool HasOutput => OutputTail.Length > 0;
 
+    /// <summary>
+    /// agent 给的「这条命令在做什么」一句话（ChatACP tool_call 的 <c>description</c>）。
+    /// 条目名优先用它，没有时退回程序名；见 <see cref="TerminalEntryNaming"/>。
+    /// </summary>
+    private string? _description;
+
+    public string? Description
+    {
+        get => _description;
+        set
+        {
+            if (!SetProperty(ref _description, value)) return;
+            OnPropertyChanged(nameof(EntryName));
+        }
+    }
+
+    /// <summary>
+    /// 条带 / 气泡上的条目名，口径与 ChatACP execute 类工具标签一致：
+    /// 有使用描述用 <c>Run: 说明</c>，否则用 <c>Run 程序名</c>（剥离前置 cd 段）。
+    /// </summary>
+    public string EntryName => TerminalEntryNaming.EntryName(Command, Description);
+
     /// <summary>命令显示成单行：多行命令在条带里折成一行，完整文本仍在工具行里。</summary>
     public string CommandDisplay
     {
@@ -247,7 +269,13 @@ public sealed class AgentTerminals : IAgentTerminalSink, IDisposable
         }
     }
 
-    public IAgentTerminalHandle? Begin(AgentTerminalStartInfo info)
+    public IAgentTerminalHandle? Begin(AgentTerminalStartInfo info) => Begin(info, info.Description);
+
+    /// <summary>
+    /// 开一条新的 agent 终端条目。每次都分配新的 id（<c>acp-N</c> / <c>run-N</c>），
+    /// 不复用已有条目；<paramref name="description"/> 是 agent 给的使用描述，用于条目名。
+    /// </summary>
+    public IAgentTerminalHandle? Begin(AgentTerminalStartInfo info, string? description)
     {
         if (_disposed) return null;
         var id = Interlocked.Increment(ref _seq);
@@ -265,11 +293,33 @@ public sealed class AgentTerminals : IAgentTerminalSink, IDisposable
             SessionId = info.SessionId,
             WorkspaceId = info.WorkspaceId,
             WorkspaceName = info.WorkspaceName,
+            Description = TerminalEntryNaming.Describe(description),
         };
         var handle = new Handle(this, entry);
         _handles[entry.Id] = handle;
         _post(() => AddEntry(handle));
         return handle;
+    }
+
+    /// <summary>
+    /// 回填使用描述：宿主桥只拿得到工具参数，描述有时只出现在工具调用的 <c>_meta</c>
+    /// （ChatACP 也是先读参数、再读 <c>_meta</c>）。只给同一条命令、仍在运行、还没有描述的
+    /// 条目补名；已结束的历史条目保持原样。
+    /// </summary>
+    public bool DescribeRunning(string? command, string? description)
+    {
+        var desc = TerminalEntryNaming.Describe(description);
+        if (desc is null || string.IsNullOrWhiteSpace(command)) return false;
+        var wanted = command.Trim();
+        for (var i = _entries.Count - 1; i >= 0; i--)
+        {
+            var entry = _entries[i];
+            if (!entry.IsRunning || entry.Description is not null) continue;
+            if (!string.Equals(entry.Command.Trim(), wanted, StringComparison.Ordinal)) continue;
+            entry.Description = desc;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>请求停止一条命令。只发一次停止回调；状态在采集端确认退出后才变「已中止」。</summary>

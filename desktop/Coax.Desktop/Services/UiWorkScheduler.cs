@@ -51,6 +51,7 @@ public sealed class UiWorkScheduler
     private long _slices;
     private long _steps;
     private long _cancelled;
+    private long _dropped;
     private long _budgetHits;
     private long _overSlice8;
     private long _overSlice12;
@@ -66,6 +67,13 @@ public sealed class UiWorkScheduler
     /// <param name="onError">该项抛异常时的处理入口（日志 / 会话失败态）；为空时只计数。</param>
     public void Post(UiWorkTier tier, Func<bool> step, CancellationToken ct = default, Action<Exception>? onError = null)
     {
+        // 入队前已取消：直接丢弃。文本重建 / 回放收尾这类高频调用方每次都会取消上一代，
+        // 排队等它们到出队再判死会白占队列与一片预算。
+        if (ct.IsCancellationRequested)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(() => Post(tier, step, ct, onError), DispatcherPriority.Background);
@@ -119,9 +127,34 @@ public sealed class UiWorkScheduler
         {
             var oldest = OldestAgeSlices();
             return $"blocking={_queues[0].Count} visible={_queues[1].Count} background={_queues[2].Count} " +
-                   $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} errors={_errors} " +
+                   $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} dropped={_dropped} errors={_errors} " +
                    $"budgetHits={_budgetHits} over8={_overSlice8} over12={_overSlice12} " +
                    $"last={_lastSliceMs:0.0}ms max={_maxSliceMs:0.0}ms";
+        }
+    }
+
+    /// <summary>待办项数（三档合计）。探针 / 状态栏可直接读。</summary>
+    public int PendingCount
+    {
+        get
+        {
+            lock (_queues) return _queues[0].Count + _queues[1].Count + _queues[2].Count;
+        }
+    }
+
+    /// <summary>
+    /// 时间片统计快照（取证 / 探针用）：<c>over12</c> 是吃掉一帧余量的片数，
+    /// 优化前后对比这一项最有意义；<c>dropped</c> 是入队即取消、未占预算的项。
+    /// </summary>
+    public UiWorkStats Stats
+    {
+        get
+        {
+            lock (_queues)
+            {
+                return new UiWorkStats(_slices, _steps, _cancelled, _dropped, _errors,
+                    _budgetHits, _overSlice8, _overSlice12, _lastSliceMs, _maxSliceMs);
+            }
         }
     }
 
@@ -253,4 +286,23 @@ public sealed class UiWorkScheduler
     }
 
     private readonly record struct Work(Func<bool> Step, CancellationToken Ct, Action<Exception>? OnError, long EnqueuedSlice);
+}
+
+/// <summary>调度器的累计统计（<see cref="UiWorkScheduler.Stats"/>）。</summary>
+public readonly record struct UiWorkStats(
+    long Slices,
+    long Steps,
+    long Cancelled,
+    long Dropped,
+    long Errors,
+    long BudgetHits,
+    long OverSlice8,
+    long OverSlice12,
+    double LastSliceMs,
+    double MaxSliceMs)
+{
+    public override string ToString() =>
+        $"slices={Slices} steps={Steps} dropped={Dropped} cancelled={Cancelled} errors={Errors} " +
+        $"budgetHits={BudgetHits} over8={OverSlice8} over12={OverSlice12} " +
+        $"last={LastSliceMs:0.0}ms max={MaxSliceMs:0.0}ms";
 }

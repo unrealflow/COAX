@@ -181,7 +181,8 @@ public sealed record CoaxPalette(
         B("CoaxAccentAlt", AccentAlt);
         B("CoaxSecondary", Secondary);
         B("CoaxHighlight", Highlight);
-        B("CoaxAccentFg", LuminanceOf(Accent) > 0.6 ? Color.Parse("#101216") : Colors.White);
+        var accentFg = LuminanceOf(Accent) > 0.6 ? Color.Parse("#101216") : Colors.White;
+        B("CoaxAccentFg", accentFg);
 
         B("CoaxOk", OkValue);
         B("CoaxErr", ErrValue);
@@ -271,11 +272,17 @@ public sealed record CoaxPalette(
         B("CoaxFg035", Over(Text, 0.035, bg));
         B("CoaxMuted65", Over(Muted, 0.65, bg));
         B("CoaxMuted70", Over(Muted, 0.70, bg));
+        // 正文级说明文字（空态描述、设置项说明、品牌副标题这类 10-12px 次级文案）需要比
+        // 装饰性 muted 更亮一档；65/45 只用于描边、圆珠与图标。
+        B("CoaxMutedBody", Mix(Muted, Text, 0.22));
         // nx `.spine-row[data-kind='think'] .spine-bead`：muted 45% 描边。
         B("CoaxMuted45", Over(Muted, 0.45, bg));
         // ── 微标签 / 胶囊 / 分段控件（页头的 AGENT·MODEL·MODE，composer 的下拉）──
         // nx 的 `[data-ds-part]` 微标签用 muted 弱化前景；胶囊 = fg 6% 底 + fg 11% 边。
-        B("CoaxMicroLabel", Over(Muted, 0.55, bg));
+        // 微标签（MODEL / REASONING EFFORT 这类 10px 大写字）此前压到 muted 的 55%，实测对比度约 3.2:1，
+        // 在深色面板上读不清。小字需要的对比度更高，不是更低：直接用 muted 本色（约 6:1），
+        // 层级靠字号与字距区分。
+        B("CoaxMicroLabel", Muted);
         B("CoaxMicroFg", Mix(Muted, Text, 0.30));
         B("CoaxPillBg", Over(Text, 0.06, bg));
         B("CoaxPillBorder", Over(Text, 0.11, bg));
@@ -425,6 +432,231 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent40.A:X2}{accent40.R:X2}{accent40.G:X2}{accent40.B:X2}");
         res["CoaxSendRingHover"] = BoxShadows.Parse(
             $"0 0 0 1 #{accent62.A:X2}{accent62.R:X2}{accent62.G:X2}{accent62.B:X2}");
+
+        // ── Fluent 控件基态：盖掉主题自带的半透明白 / 纯白 ──
+        // Avalonia.Themes.Fluent 的暗色 Button/ToggleButton/RepeatButton 把 hover 底写成
+        // #FFFFFFFF、按下 #66FFFFFF，CheckBox 按下也落 #66FFFFFF，Tab 选中文字是纯白。
+        // 没有单独声明状态的类（以及所有类的按下态）点击后就会留一块白。
+        // 下面直接覆盖各控件 ControlTheme 读取的资源键：应用资源先于主题字典命中，
+        // 控件自己的 `:pointerover` / `:pressed` 类样式仍然优先。
+        var btnBase = Over(Text, 0.06, bg);
+        var btnHover = Over(Text, 0.12, bg);
+        var btnPressed = Over(Text, 0.20, bg);
+        var btnDisabled = Over(Text, 0.03, bg);
+        var controlEdge = Over(Text, 0.35, bg);
+        var controlEdgeHover = Over(Accent, 0.70, bg);
+        var accentHover = Mix(bg, Accent, 0.88);
+        var accentPressed = Mix(bg, Accent, 0.80);
+        var accentDisabled = Over(Text, 0.12, bg);
+
+        // Button / ToggleButton / RepeatButton 共用同一套状态键（前缀不同）。
+        void ButtonStates(string prefix)
+        {
+            B(prefix + "Background", btnBase);
+            B(prefix + "BackgroundPointerOver", btnHover);
+            B(prefix + "BackgroundPressed", btnPressed);
+            B(prefix + "BackgroundDisabled", btnDisabled);
+            B(prefix + "BorderBrush", Colors.Transparent);
+            B(prefix + "BorderBrushPointerOver", Colors.Transparent);
+            B(prefix + "BorderBrushPressed", Colors.Transparent);
+            B(prefix + "BorderBrushDisabled", Colors.Transparent);
+            B(prefix + "Foreground", Text);
+            B(prefix + "ForegroundPointerOver", Text);
+            B(prefix + "ForegroundPressed", Text);
+            B(prefix + "ForegroundDisabled", Muted);
+        }
+
+        ButtonStates("Button");
+        ButtonStates("ToggleButton");
+        ButtonStates("RepeatButton");
+
+        // 切换态的选中 / 不确定：实心 accent，不用主题默认的 #0078D7。
+        B("ToggleButtonBackgroundChecked", Accent);
+        B("ToggleButtonBackgroundCheckedPointerOver", accentHover);
+        B("ToggleButtonBackgroundCheckedPressed", accentPressed);
+        B("ToggleButtonBackgroundCheckedDisabled", accentDisabled);
+        B("ToggleButtonBackgroundIndeterminate", Over(Accent, 0.30, bg));
+        B("ToggleButtonBackgroundIndeterminatePointerOver", Over(Accent, 0.38, bg));
+        B("ToggleButtonBackgroundIndeterminatePressed", Over(Accent, 0.46, bg));
+        B("ToggleButtonBackgroundIndeterminateDisabled", accentDisabled);
+        B("ToggleButtonBorderBrushChecked", Colors.Transparent);
+        B("ToggleButtonBorderBrushCheckedPointerOver", Colors.Transparent);
+        B("ToggleButtonBorderBrushCheckedPressed", Colors.Transparent);
+        B("ToggleButtonBorderBrushCheckedDisabled", Colors.Transparent);
+        B("ToggleButtonBorderBrushIndeterminate", Colors.Transparent);
+        B("ToggleButtonBorderBrushIndeterminatePointerOver", Colors.Transparent);
+        B("ToggleButtonBorderBrushIndeterminatePressed", Colors.Transparent);
+        B("ToggleButtonBorderBrushIndeterminateDisabled", Colors.Transparent);
+        B("ToggleButtonForegroundChecked", accentFg);
+        B("ToggleButtonForegroundCheckedPointerOver", accentFg);
+        B("ToggleButtonForegroundCheckedPressed", accentFg);
+        B("ToggleButtonForegroundCheckedDisabled", Muted);
+        B("ToggleButtonForegroundIndeterminate", Text);
+        B("ToggleButtonForegroundIndeterminatePointerOver", Text);
+        B("ToggleButtonForegroundIndeterminatePressed", Text);
+        B("ToggleButtonForegroundIndeterminateDisabled", Muted);
+
+        // `.accent` 按钮（Fluent 的 ControlTheme 分支）：与主题强调色同源。
+        B("AccentButtonBackground", Accent);
+        B("AccentButtonBackgroundPointerOver", accentHover);
+        B("AccentButtonBackgroundPressed", accentPressed);
+        B("AccentButtonBackgroundDisabled", accentDisabled);
+        B("AccentButtonBorderBrush", Colors.Transparent);
+        B("AccentButtonBorderBrushPointerOver", Colors.Transparent);
+        B("AccentButtonBorderBrushPressed", Colors.Transparent);
+        B("AccentButtonBorderBrushDisabled", Colors.Transparent);
+        B("AccentButtonForeground", accentFg);
+        B("AccentButtonForegroundPointerOver", accentFg);
+        B("AccentButtonForegroundPressed", accentFg);
+        B("AccentButtonForegroundDisabled", Muted);
+
+        // CheckBox：未选中的描边、按下时的方框底、选中 / 不确定态的填充都改走主题色。
+        B("CheckBoxBackgroundUnchecked", Colors.Transparent);
+        B("CheckBoxBackgroundUncheckedPointerOver", Colors.Transparent);
+        B("CheckBoxBackgroundUncheckedPressed", Over(Text, 0.06, bg));
+        B("CheckBoxBackgroundUncheckedDisabled", Colors.Transparent);
+        B("CheckBoxBorderBrushUnchecked", Colors.Transparent);
+        B("CheckBoxBorderBrushUncheckedPointerOver", Colors.Transparent);
+        B("CheckBoxBorderBrushUncheckedPressed", Colors.Transparent);
+        B("CheckBoxBorderBrushUncheckedDisabled", Colors.Transparent);
+        B("CheckBoxBackgroundChecked", Colors.Transparent);
+        B("CheckBoxBackgroundCheckedPointerOver", Colors.Transparent);
+        B("CheckBoxBackgroundCheckedPressed", Colors.Transparent);
+        B("CheckBoxBackgroundCheckedDisabled", Colors.Transparent);
+        B("CheckBoxBorderBrushChecked", Colors.Transparent);
+        B("CheckBoxBorderBrushCheckedPointerOver", Colors.Transparent);
+        B("CheckBoxBorderBrushCheckedPressed", Colors.Transparent);
+        B("CheckBoxBorderBrushCheckedDisabled", Colors.Transparent);
+        B("CheckBoxBackgroundIndeterminate", Colors.Transparent);
+        B("CheckBoxBackgroundIndeterminatePointerOver", Colors.Transparent);
+        B("CheckBoxBackgroundIndeterminatePressed", Colors.Transparent);
+        B("CheckBoxBackgroundIndeterminateDisabled", Colors.Transparent);
+        B("CheckBoxBorderBrushIndeterminate", Colors.Transparent);
+        B("CheckBoxBorderBrushIndeterminatePointerOver", Colors.Transparent);
+        B("CheckBoxBorderBrushIndeterminatePressed", Colors.Transparent);
+        B("CheckBoxBorderBrushIndeterminateDisabled", Colors.Transparent);
+        B("CheckBoxCheckBackgroundFillUnchecked", Colors.Transparent);
+        B("CheckBoxCheckBackgroundFillUncheckedPointerOver", Colors.Transparent);
+        B("CheckBoxCheckBackgroundFillUncheckedPressed", Over(Text, 0.12, bg));
+        B("CheckBoxCheckBackgroundFillUncheckedDisabled", Colors.Transparent);
+        B("CheckBoxCheckBackgroundStrokeUnchecked", controlEdge);
+        B("CheckBoxCheckBackgroundStrokeUncheckedPointerOver", controlEdgeHover);
+        B("CheckBoxCheckBackgroundStrokeUncheckedPressed", Accent);
+        B("CheckBoxCheckBackgroundStrokeUncheckedDisabled", Over(Text, 0.18, bg));
+        B("CheckBoxCheckBackgroundFillChecked", Accent);
+        B("CheckBoxCheckBackgroundFillCheckedPointerOver", accentHover);
+        B("CheckBoxCheckBackgroundFillCheckedPressed", accentPressed);
+        B("CheckBoxCheckBackgroundFillCheckedDisabled", accentDisabled);
+        B("CheckBoxCheckBackgroundStrokeChecked", Accent);
+        B("CheckBoxCheckBackgroundStrokeCheckedPointerOver", accentHover);
+        B("CheckBoxCheckBackgroundStrokeCheckedPressed", accentPressed);
+        B("CheckBoxCheckBackgroundStrokeCheckedDisabled", accentDisabled);
+        B("CheckBoxCheckBackgroundFillIndeterminate", Accent);
+        B("CheckBoxCheckBackgroundFillIndeterminatePointerOver", accentHover);
+        B("CheckBoxCheckBackgroundFillIndeterminatePressed", accentPressed);
+        B("CheckBoxCheckBackgroundFillIndeterminateDisabled", accentDisabled);
+        B("CheckBoxCheckBackgroundStrokeIndeterminate", Accent);
+        B("CheckBoxCheckBackgroundStrokeIndeterminatePointerOver", accentHover);
+        B("CheckBoxCheckBackgroundStrokeIndeterminatePressed", accentPressed);
+        B("CheckBoxCheckBackgroundStrokeIndeterminateDisabled", accentDisabled);
+        B("CheckBoxCheckGlyphForegroundUnchecked", Colors.Transparent);
+        B("CheckBoxCheckGlyphForegroundUncheckedPointerOver", Text);
+        B("CheckBoxCheckGlyphForegroundUncheckedPressed", Text);
+        B("CheckBoxCheckGlyphForegroundUncheckedDisabled", Colors.Transparent);
+        B("CheckBoxCheckGlyphForegroundChecked", accentFg);
+        B("CheckBoxCheckGlyphForegroundCheckedPointerOver", accentFg);
+        B("CheckBoxCheckGlyphForegroundCheckedPressed", accentFg);
+        B("CheckBoxCheckGlyphForegroundCheckedDisabled", Muted);
+        B("CheckBoxCheckGlyphForegroundIndeterminate", accentFg);
+        B("CheckBoxCheckGlyphForegroundIndeterminatePointerOver", accentFg);
+        B("CheckBoxCheckGlyphForegroundIndeterminatePressed", accentFg);
+        B("CheckBoxCheckGlyphForegroundIndeterminateDisabled", Muted);
+        B("CheckBoxForegroundUnchecked", Text);
+        B("CheckBoxForegroundUncheckedPointerOver", Text);
+        B("CheckBoxForegroundUncheckedPressed", Text);
+        B("CheckBoxForegroundUncheckedDisabled", Muted);
+        B("CheckBoxForegroundChecked", Text);
+        B("CheckBoxForegroundCheckedPointerOver", Text);
+        B("CheckBoxForegroundCheckedPressed", Text);
+        B("CheckBoxForegroundCheckedDisabled", Muted);
+        B("CheckBoxForegroundIndeterminate", Text);
+        B("CheckBoxForegroundIndeterminatePointerOver", Text);
+        B("CheckBoxForegroundIndeterminatePressed", Text);
+        B("CheckBoxForegroundIndeterminateDisabled", Muted);
+
+        // RadioButton：外圈描边与选中实心都走主题色，避免白描边与 #0078D7 默认强调色。
+        B("RadioButtonBackground", Colors.Transparent);
+        B("RadioButtonBackgroundPointerOver", Colors.Transparent);
+        B("RadioButtonBackgroundPressed", Over(Text, 0.06, bg));
+        B("RadioButtonBackgroundDisabled", Colors.Transparent);
+        B("RadioButtonBorderBrush", Colors.Transparent);
+        B("RadioButtonBorderBrushPointerOver", Colors.Transparent);
+        B("RadioButtonBorderBrushPressed", Colors.Transparent);
+        B("RadioButtonBorderBrushDisabled", Colors.Transparent);
+        B("RadioButtonOuterEllipseStroke", controlEdge);
+        B("RadioButtonOuterEllipseStrokePointerOver", controlEdgeHover);
+        B("RadioButtonOuterEllipseStrokePressed", Accent);
+        B("RadioButtonOuterEllipseStrokeDisabled", Over(Text, 0.18, bg));
+        B("RadioButtonOuterEllipseFill", Colors.Transparent);
+        B("RadioButtonOuterEllipseFillPointerOver", Colors.Transparent);
+        B("RadioButtonOuterEllipseFillPressed", Colors.Transparent);
+        B("RadioButtonOuterEllipseFillDisabled", Colors.Transparent);
+        B("RadioButtonOuterEllipseCheckedFill", Accent);
+        B("RadioButtonOuterEllipseCheckedFillPointerOver", accentHover);
+        B("RadioButtonOuterEllipseCheckedFillPressed", accentPressed);
+        B("RadioButtonOuterEllipseCheckedFillDisabled", accentDisabled);
+        B("RadioButtonOuterEllipseCheckedStroke", Accent);
+        B("RadioButtonOuterEllipseCheckedStrokePointerOver", accentHover);
+        B("RadioButtonOuterEllipseCheckedStrokePressed", accentPressed);
+        B("RadioButtonOuterEllipseCheckedStrokeDisabled", accentDisabled);
+        B("RadioButtonCheckGlyphFill", accentFg);
+        B("RadioButtonCheckGlyphFillPointerOver", accentFg);
+        B("RadioButtonCheckGlyphFillPressed", accentFg);
+        B("RadioButtonCheckGlyphFillDisabled", Muted);
+        B("RadioButtonCheckGlyphStroke", Colors.Transparent);
+        B("RadioButtonCheckGlyphStrokePointerOver", Colors.Transparent);
+        B("RadioButtonCheckGlyphStrokePressed", Colors.Transparent);
+        B("RadioButtonCheckGlyphStrokeDisabled", Colors.Transparent);
+        B("RadioButtonForeground", Text);
+        B("RadioButtonForegroundPointerOver", Text);
+        B("RadioButtonForegroundPressed", Text);
+        B("RadioButtonForegroundDisabled", Muted);
+
+        // TabItem：选中底 / 悬停底 / 指示条都走主题色，文字不再落到纯白。
+        B("TabItemHeaderBackgroundUnselected", Colors.Transparent);
+        B("TabItemHeaderBackgroundUnselectedPointerOver", Over(Text, 0.09, bg));
+        B("TabItemHeaderBackgroundUnselectedPressed", Over(Text, 0.14, bg));
+        B("TabItemHeaderBackgroundDisabled", Colors.Transparent);
+        B("TabItemHeaderBackgroundSelected", Over(Text, 0.06, bg));
+        B("TabItemHeaderBackgroundSelectedPointerOver", Over(Text, 0.10, bg));
+        B("TabItemHeaderBackgroundSelectedPressed", Over(Text, 0.14, bg));
+        B("TabItemHeaderForegroundUnselected", Muted);
+        B("TabItemHeaderForegroundUnselectedPointerOver", Text);
+        B("TabItemHeaderForegroundUnselectedPressed", Text);
+        B("TabItemHeaderForegroundDisabled", Muted);
+        B("TabItemHeaderForegroundSelected", Text);
+        B("TabItemHeaderForegroundSelectedPointerOver", Text);
+        B("TabItemHeaderForegroundSelectedPressed", Text);
+        B("TabItemHeaderSelectedPipeFill", Accent);
+
+        // MenuFlyoutItem（MenuItem 的浮层外观）：悬停 / 按下用主题前景混色，不用白色叠层。
+        B("MenuFlyoutItemBackground", Colors.Transparent);
+        B("MenuFlyoutItemBackgroundPointerOver", Over(Text, 0.08, bg));
+        B("MenuFlyoutItemBackgroundPressed", Over(Text, 0.14, bg));
+        B("MenuFlyoutItemBackgroundDisabled", Colors.Transparent);
+        B("MenuFlyoutItemForeground", Text);
+        B("MenuFlyoutItemForegroundPointerOver", Text);
+        B("MenuFlyoutItemForegroundPressed", Text);
+        B("MenuFlyoutItemForegroundDisabled", Muted);
+        B("MenuFlyoutItemKeyboardAcceleratorTextForeground", Muted);
+        B("MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", Muted);
+        B("MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed", Muted);
+        B("MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled", Over(Text, 0.30, bg));
+
+        // 键盘焦点环：Fluent 的 FocusAdornerTemplate 取这两支画刷（外 2px / 内 1px）。
+        // 主题默认是 #FFFFFFFF + #99000000，键盘 Tab 时就是一圈白框；换成强调色 + 页底护边。
+        B("SystemControlFocusVisualPrimaryBrush", Accent);
+        B("SystemControlFocusVisualSecondaryBrush", Over(bg, 0.92, bg));
 
         // ── 终端（内嵌 pwsh 面板）──
         // 右栏四类页签（工作台 / 文件 / 终端 / 检查器）是同一块第二主题表面：

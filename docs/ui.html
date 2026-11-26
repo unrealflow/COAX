@@ -1674,6 +1674,365 @@ cd desktop; dotnet build -c Release
   <p class="note">PNG / probe 位于 <code>.gitignore</code> 排除的 <code>docs/evidence/</code> 下，属本机产物；HTML 与代码改动进版本库。图缺失时页面会显示可读占位，按上面命令重跑即可。</p>
 </section>
 
+<section id="r26">
+  <h2>r26 · 九条缺陷收口：白框 / 回车发送 / 条目命名 / 拖动 / 打开文件 / 多终端 / Agent 运行独立页 / 上下文统计</h2>
+  <p>
+    发布包 <code>artifacts\win-x64\Coax.Desktop.exe</code>（2026-11-26 13:18:26，folder / self-contained win-x64 /
+    <code>SIZE 160.1 MiB  FILES 224  PDB 0  LIMIT 200 MiB</code>）。全部取证在发布之后采集，
+    证据目录 <code>docs/evidence/2026-11-26-r26/</code>，时间 13:19–13:30。
+    GUI 的启动与鼠标点击一律走 <code>lowlevel-computer-use-cheap.exe</code> 的 headless 桌面（后台点击 / 后台截图），
+    不弹前台窗口、不抢鼠标。
+  </p>
+
+  <h3>1 · 九条逐条</h3>
+  <table>
+    <thead><tr><th>条目</th><th>结论</th><th>证据</th></tr></thead>
+    <tbody>
+      <tr><td>按钮点击后残留白框</td><td>已修</td><td><code>buttons/57-buttons.probe.txt</code>（51 颗按钮 × 三态，外扩 4px 环纯白 0，<code>fails=0 total=51</code>）；<code>realmouse/realmouse.probe.txt</code>（真实后台点击 10 次，环上纯白 0）</td></tr>
+      <tr><td>Chat 回车直接发送</td><td>已修</td><td><code>composer/55-composer-keys.probe.txt</code>：Enter 发出并清空输入框；Shift+Enter 只换行；输入法组字期间不发送；空文本不发送；焦点在输入卡工具条上时按这张卡发送（回合进行中进队列）</td></tr>
+      <tr><td>terminal 气泡条目名 = ChatACP 使用描述</td><td>已修</td><td><code>agentterm/51-agent-terminals.probe.txt</code> <code>summary='1 个 agent 命令运行中 · 最近 Run powershell'</code>；口径在 <code>Services/TerminalEntryNaming.cs</code></td></tr>
+      <tr><td>拖动 Chat / 右栏分界线卡顿</td><td>已修</td><td><code>drag/54-drag.probe.txt</code> 与 <code>drag-baseline/54-drag.probe.txt</code>（同环境、同发布形态的 HEAD 对照，见第 2 节）</td></tr>
+      <tr><td>打开文件卡顿</td><td>已修（单文件）；多标签偶发尖峰待观察</td><td><code>fileopen/53-file-open.probe.txt</code>：单文件 956 KB 的 UI 线程 52.0 ms → 3.5 ms，绘制 182.1 ms → 6.2 ms</td></tr>
+      <tr><td>+ 号新建终端 / 多终端并存</td><td>已修</td><td><code>terminal/52-terminal-pages.probe.txt</code>：3 次点击 3 个独立 pid、active 跟随最新；<code>realmouse/06-new-terminal-3.png</code> 是真实鼠标点 3 次后的三个终端页签</td></tr>
+      <tr><td>agent 运行记录独立页</td><td>已修</td><td><code>agentterm/51-agent-terminals.probe.txt</code>：<code>page tab=4 agentRunsVisible=True terminalVisible=False</code>；行模板虚拟化；<code>[AT2c] alive=False confirmed=yes</code></td></tr>
+      <tr><td>上下文统计对标 ChatACP</td><td>已修</td><td><code>ctx/56-context.probe.txt</code>：<code>final used=138837 window=250000 pct=56</code>，实时值 45,421 → 18%，重复 / 过快 / 非白名单更新都不计数</td></tr>
+      <tr><td>其他影响体验的问题</td><td>已修 7 项，3 项待审，3 项未验证</td><td><code>docs/design/2026-11-26-coax-defect-audit-r26.md</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>2 · 拖动分界线：同环境前后对照</h3>
+  <p>
+    两次都是 self-contained folder + R2R 复合映像发布，都在 headless 桌面里跑同一条
+    <code>COAX_PROBE_DRAG</code>（GridSplitter 自己的指针序列拉 200 帧，量「派发 PointerMoved → 下一次 Render 回调」）。
+  </p>
+  <pre>HEAD 发布包   [DR1] mean=22.23 p50=16.61 p95=45.25 p99=47.70 gt16=119 gt33=75
+              [DR2] during saves=11 composerFits=280 workerFits=280 resizeHandleSyncs=0
+r26 终版     [DR1] mean=11.09 p50=14.42 p95=16.84 p99=29.15 gt16=15 gt33=1
+              [DR2] during saves=0 composerFits=0 workerFits=0 resizeHandleSyncs=0 applies=0
+r26 复跑 1/2 [DR1] mean=11.52/11.38 p95=16.87/17.00 gt33=1/1 · [DR2] 全 0
+              [DR3] 松手后才落盘：saves=1 applies=1 releaseCols=[280,576,4,580]</pre>
+  <p class="note">
+    HEAD 的 280 次输入卡重排（composerFits / workerFits）与 11 次布局落盘在拖动期逐帧发生，是长帧的来源；
+    现版本拖动期这三项都是 0，长帧（&gt;33 ms）从 75 帧降到 1 帧。headless 桌面的基准帧率本身在 10–15 ms 之间，
+    mean 只作参考，判定看 p95 与 &gt;33 ms 的帧数。
+  </p>
+
+  <h3>3 · 按钮白框：真实点击</h3>
+  <pre>[realmouse] hwnd=… window=1440x900 title='COAX'
+00-before                  wholeWhite=0
+01-files-tab               (844,19) ringWhite=0
+02-workbench-tab           (762,19) ringWhite=0
+03-files-tab-again         (844,19) ringWhite=0
+04/05/06-new-terminal-1..3 (1145,19) ringWhite=0（三个终端页签并存）
+07-files-tab-after         (844,19) ringWhite=0
+08-ft-refresh              (978,62) ringWhite=0
+09-ft-collapse             (930,62) ringWhite=0
+10-final                   wholeWhite=0</pre>
+  <p class="note">
+    环 = 点击框外扩 4 px（按钮自身边框之外）。02 的一次 <code>wholeWhite=9</code> 是工作台内容区的白色像素抽样，
+    不在按钮环上。三态覆盖由 <code>57-buttons.probe.txt</code> 补足：51 颗可见按钮逐个置 <code>:pointerover</code> /
+    <code>:pressed</code> / 焦点后整窗重绘，环上纯白为 0。
+  </p>
+
+  <h3>4 · 打开文件</h3>
+  <pre>[FO2] 956 KB Markdown  legacy ui=52.0 paint=182.1 saves=1 | new ui=3.5 paint=6.2 saves=0
+[FO3] 重复打开         new ui=1.0 paint=2.8 saves=0 applies=0
+[FO4] 深层目录 43 KB   ui=1.2 paint=13.2 saves=0
+[FO5] 连开 10 个标签   totalMs=204.6 / 170.3 / 169.9（三次）  旧路径 multiTabLegacy 118.7 / 119.9 / 114.9</pre>
+  <p class="note">
+    单文件与重复打开已经不再整表替换（<code>applies=0</code>），大文件在后台分词。连开 10 个标签时每次会有一个
+    60–98 ms 的绘制尖峰，位置在三次运行里落在不同文件上（run.ps1 / build.ps1），疑似 GC，根因未定位，记入
+    <code>docs/design/2026-11-26-coax-defect-audit-r26.md</code> §3 待观察。
+  </p>
+
+  <h3>5 · Agent 运行独立页与终端多实例</h3>
+  <pre>[AT1a] page tab=4 agentRunsVisible=True terminalVisible=False terminals=1
+[AT1b] entryExpanded=True drawerLines=3 rows=1
+[AT1d] workspaceLabel vm='COAX' origin='run' bound=True
+[AT1e] drawerScroll offset=0 bottom=0 follow=True
+[AT2c] os pid alive=False confirmed=yes
+[TP1] clicks=3 tabs=3 distinctAdds=3 activeIsNewest=True titles=[终端 1 | 终端 2 | 终端 3]
+[TP2] distinctPids=3/3   [TP3] 关中间页签后 active 正确   [TP5] 重启恢复 tabs=2/2</pre>
+  <p class="note">
+    这一页与文件 / 检查器 / 工作台同级（页签索引 4），终端页签只承载用户 shell。
+    页控件 <code>Views/AgentRunPageView.axaml</code> 用虚拟化面板，行按条目 id 原地更新。
+  </p>
+
+  <h3>6 · 上下文统计</h3>
+  <pre>[CTX1] final used=138837 window=250000 pct=56 title='上下文：本回合 138,837 / 250,000 tokens（56%）'
+[CTX2] liveAccepted=True used=45421 pct=18
+[CTX3] dup=False throttled=False later=True nonLive=False
+[CTX4] window=250000 finalUsed=138837 finalPct=56 ok=True</pre>
+
+  <h3>7 · 未验证</h3>
+  <ul>
+    <li>有壁纸（<code>BackdropGlass</code> 生效）时的拖动帧耗：本轮 fixture 是 <code>frost=off:no-master</code>，测不到玻璃重算。</li>
+    <li>连续打开 10 个标签时的 60–98 ms 绘制尖峰根因（三次位置不同，疑似 GC）。</li>
+    <li>200 条运行记录上限下的滚动帧耗（已虚拟化，未造满量夹具）。</li>
+    <li>多显示器 / 非 96 DPI 下的拖动与打开文件。</li>
+  </ul>
+</section>
+
+<section id="r27">
+  <h2>r27 · 按 designer 方案复核：补齐 developer 缺口（命名 / 打开文件 / 上下文隔离 / 生命周期）</h2>
+  <p>
+    发布包 <code>artifacts\win-x64\Coax.Desktop.exe</code>（2026-11-26 15:04:07 本地，folder / self-contained win-x64 /
+    <code>SIZE 160.1 MiB  FILES 224  PDB 0  LIMIT 200 MiB</code>；<code>Coax.Desktop.dll</code> 15:04:25）。
+    证据目录 <code>docs/evidence/2026-11-26-r27/</code>，全部文件时间晚于该发布。
+    GUI 的启动与截图一律走 <code>lowlevel-computer-use-cheap.exe</code> 的 headless 桌面，不弹前台窗口、不抢鼠标。
+  </p>
+
+  <h3>1 · 本轮复核出的缺口与修复</h3>
+  <table>
+    <thead><tr><th>缺口</th><th>原因</th><th>修法</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Chat 气泡写 <code>Run: 说明</code>，Agent 运行页仍写 <code>Run dir</code></td>
+        <td><code>run_terminal</code> 与 <code>terminal/create</code> 建注册条目时没把使用描述传进 DTO；运行页标题取 <code>EntryName</code>，只能退回程序名</td>
+        <td><code>AgentTerminalStartInfo.Description</code> + 两条 ACP 桥取值（<code>Coax.Acp/ToolDescription.cs</code>）+ <code>AgentTerminals.DescribeRunning</code> 在描述只出现在 <code>_meta</code> 时回填</td>
+      </tr>
+      <tr>
+        <td>文件树点击绕过合并落位入口</td>
+        <td>树点击在 VM 里直接 <code>FileViewer.Open + OpenFilesTab</code>，与 <code>OpenFileIn</code> 是两条链</td>
+        <td>新增 <code>FileOpenRequested</code> 事件，宿主接过去走 <code>OpenFileIn</code>；树点击同样只触发一次页签重排</td>
+      </tr>
+      <tr>
+        <td>≤32 KiB 文本仍在 UI 线程分词</td>
+        <td><code>FileViewerViewModel</code> 的小文件快路径同步 <code>Tokenize</code></td>
+        <td>分词一律进后台，UI 线程只接收 <code>ViewerLine</code> 结果</td>
+      </tr>
+      <tr>
+        <td>上下文圆环不随会话 / 工作区切换</td>
+        <td>圆环状态只有窗口级 <code>_turnUsage</code>，切换后仍显示上一个会话的数字</td>
+        <td><code>SessionRuntime.TurnUsage</code> 保存最近回合权威值；<code>ActivateSession</code> 与 <code>RestoreSessionSurface</code> 按目标会话重新投影并重置实时门控</td>
+      </tr>
+      <tr>
+        <td>批行清空漏 <code>Dispose</code> / 回显持有完整 Base64 / 壁纸缓存无上限</td>
+        <td>Reset、重建直接 <code>Clear()</code>；<code>UserRow</code> 常驻原图 base64；<code>WallpaperCache</code> 无淘汰</td>
+        <td>统一 <code>DisposeDisplayRows</code> 与空批释放；<code>ImageAttachment.ForEcho()</code> 去掉 base64；壁纸缓存改 8 项 LRU</td>
+      </tr>
+      <tr>
+        <td>显式 <code>--mock</code> 缺件时静默回退真实 agent</td>
+        <td><code>Program</code> 找不到 <code>Coax.MockAgent.exe</code> 也继续启动</td>
+        <td>直接以 <code>MOCK-AGENT-MISSING</code> 报错退出（退出码 2）；取证统一用 <code>--agent-path</code> 显式指定</td>
+      </tr>
+      <tr>
+        <td>窗口激活不重读系统动画设置</td>
+        <td><code>MotionPolicy.RefreshSystem()</code> 只有定义</td>
+        <td>窗口 <code>Activated</code> 时调用，生效值真的变化才通知</td>
+      </tr>
+      <tr>
+        <td>打开文件探针把 <code>Loading</code> 当完成</td>
+        <td><code>Kind != Empty</code> 即返回</td>
+        <td>等最终 Kind：正文有行、Markdown 有正文、位图已解码，再等一帧 Render</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>2 · 条目名：气泡与 Agent 运行页同口径</h3>
+  <pre>[AT1] running id=run-1 summary='1 个 agent 命令运行中 · 最近 Run powershell'
+[AT1a] page tab=4 agentRunsVisible=True terminalVisible=False
+[AT3b] entry='Run: 检查工作区文件与 git 状态' description='检查工作区文件与 git 状态'
+        pageTitle='Run: 检查工作区文件与 git 状态' summary='agent 运行记录（3）' match=True</pre>
+  <p class="note">
+    <code>[AT3b]</code> 是本轮新增探针：用带 <code>description</code> 的 <code>run_terminal</code> 调一轮，
+    要求注册表条目名、<code>Description</code>、运行页行标题三者逐字一致。证据
+    <code>agentterm/51-agent-terminals.probe.txt</code>、<code>agentterm/51c-agent-terminal-done.png</code>。
+  </p>
+
+  <h3>3 · 打开文件：计时口径修正后的真实值</h3>
+  <pre>[FO1] candidates=4000 biggestCode=desktop\Coax.Desktop\Views\MainWindow.axaml.cs (544 KB)
+[FO2] 544 KB C#  legacy ui=47.2 paint=624.7 saves=1 | new ui=4.0 paint=286.2 saves=0
+[FO3] 重复打开  new ui=18.5 paint=173.8 saves=0 applies=0 | legacy ui=18.7 paint=229.4 saves=0
+[FO4] 深层 1.8 KB  ui=3.2 paint=352.5 saves=0 applies=0
+[FO5] 连开 10 标签  totalMs=2199.4 avgMs=219.9 worstMs=353.4 saves=0 applies=1</pre>
+  <p class="note">
+    r26 的 <code>paint=6.2 ms</code> 是「第一帧」而不是「正文可见」：探针在 <code>Kind=Loading</code> 就停了。
+    修正探针后同一文件（544 KB）全链 286 ms，旧路径 625 ms；UI 线程段 47.2 → 4.0 ms，布局落盘 1 → 0。
+    Markdown 预览的富文本按时间片渐进填充，不计入「首屏可见」。
+  </p>
+
+  <h3>4 · 分界线拖动：三种窗口宽度</h3>
+  <pre>900 宽（真实配置）      [DR1] mean=0.82 p50=1.01 p95=1.60 p99=2.26 max=2.37 gt33=0
+1339 宽（真实主题）     [DR1] mean=15.38 p50=19.24 p95=26.33 gt33=9
+1440 宽（隔离配置）     [DR1] mean=20.44 p50=12.28 p95=49.01 gt33=64
+三次共同              [DR2] during applies=0 saves=0 tabRefreshes=0 resizeHandleSyncs=0 composerFits=0 workerFits=0</pre>
+  <p class="note">
+    拖动路径本身已没有整表刷新与布局落盘；剩余耗时随窗口宽度上升，headless 桌面是软件光栅，
+    背景 / 玻璃的整窗重绘按面积计费（<code>drag-realtheme</code> 另带一张壁纸）。宽窗下的卡顿在真实 GPU 桌面上未复测。
+    证据：<code>drag-realtheme/54-drag.probe.txt</code>、<code>drag-wide/54-drag.probe.txt</code>、<code>drag/54-drag.probe.txt</code>。
+  </p>
+
+  <h3>5 · 其余四项复测</h3>
+  <pre>[BT0] visibleButtons=167   [BT9] fails=0 total=167
+[CK1] enter handled=True userRows=0->1 composer=''   [CK3] imeComposing sent=False
+[TP1] clicks=3 tabs=3 activeIsNewest=True titles=[终端 1 | 终端 2 | 终端 3]  [TP2] distinctPids=3/3
+[TP5] restored tabs=2/2 titlesMatch=True
+[CTX1] used=138837 window=250000 pct=56   [CTX4] ok=True
+[G7] lightbox closed restored=True</pre>
+  <p class="note">
+    按钮三态覆盖从 r26 的 51 颗增加到 167 颗（当前窗口全部可见按钮），外扩 4 px 环纯白均为 0。
+    灯箱焦点归还的历史 <code>restored=False</code> 在本版未复现。
+  </p>
+
+  <h3>6 · 未验证 / 限制</h3>
+  <ul>
+    <li>会话 A/B 切换后的圆环数值：已按 <code>SessionRuntime.TurnUsage</code> 接线并通过编译，尚无运行时 A/B 探针。</li>
+    <li>宽窗口（&gt;1300 px）拖动在真实 GPU 桌面的帧耗：headless 是软件光栅，数值偏保守。</li>
+    <li>MockAgent 未实现 <code>terminal_snapshot</code>，<code>[AT6]</code> 的工具行状态为 <code>failed</code>；r26 用真实 agent 时该行通过。</li>
+    <li>发布包仍不带 <code>Coax.MockAgent.exe</code>：<code>--mock</code> 现在会明确失败，受控取证需 <code>--agent-path</code>。</li>
+  </ul>
+<section id="r28">
+  <h2>r28 · 右栏入口收成一个按钮，页签面板改成等宽宫格</h2>
+  <p>
+    发布包 <code>artifacts\win-x64\Coax.Desktop.exe</code>（2026-11-26 16:04:55 本地，folder / self-contained win-x64 /
+    <code>SIZE 160.1 MiB  FILES 224  PDB 0  LIMIT 200 MiB</code>；<code>Coax.Desktop.dll</code> 16:05:15）。
+    证据目录 <code>docs/evidence/2026-11-26-r28/</code>，五张截图的时间为 16:07–16:08，全部晚于该发布。
+    取证走 <code>lowlevel-computer-use-cheap.exe</code> 的 headless 桌面，配置重定向到临时 <code>CHATACP_HOME</code>。
+  </p>
+
+  <h3>1 · 页签条：<code>+</code> 与 <code>⌄</code> 合并为一个入口</h3>
+  <p>
+    上一版把「新建终端」与「打开面板」拆成两颗相邻的 <code>paneTab</code> 按钮（<code>NewTerminalButton</code> /
+    <code>DetailsPageMenuButton</code>），右栏顶栏因此出现两个入口。现在只保留 <code>DetailsPageMenuButton</code>，
+    图标写成 <code>+ ⌄</code>，命令改为 <code>ToggleDetailsPickerCommand</code>：
+    点击打开与「页签全关」相同的入口面板，再点一次收起并回到当前页签。面板里的「新建终端」是唯一的新建入口，
+    选择任一入口后面板自动收起（沿用原来的 <code>ShowPaneTab</code> 路径）。
+  </p>
+  <pre>[R28-1] 页签条只保留一颗 paneTab（+ 与 ⌄ 同一按钮内），NewTerminalButton 已移除
+[R28-2] 点击 +⌄ → ShowDetailsEmpty=True，面板列出五颗入口按钮
+[R28-3] 再点 +⌄ → 面板收起，文件页恢复（ShowFilesPanel=True）</pre>
+
+  <h3>2 · 入口面板：2×2 等宽宫格 + 整宽新建终端</h3>
+  <table>
+    <thead><tr><th>项</th><th>旧</th><th>新</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>列宽</td>
+        <td><code>ColumnDefinitions="Auto,Auto"</code>，宽度随按钮文字长短变化</td>
+        <td><code>ColumnDefinitions="*,*"</code>，两列等宽，按钮 <code>Stretch</code></td>
+      </tr>
+      <tr>
+        <td>排布</td>
+        <td>五颗按钮 2×3，末行跨列后左对齐，右侧留空</td>
+        <td>上两行 2×2（工作台 / 文件 / 检查器 / Agent 运行），末行跨两列整宽「新建终端」</td>
+      </tr>
+      <tr>
+        <td>尺寸</td>
+        <td><code>optionBtn</code> 高 26、无固定宽度、内容左对齐</td>
+        <td><code>panePick</code> 高 32、<code>Padding=10,0</code>、圆角 8、内容居中，图标 14</td>
+      </tr>
+      <tr>
+        <td>容器</td>
+        <td><code>MaxWidth=300</code> + <code>HorizontalAlignment=Center</code>（宽由内容决定）</td>
+        <td><code>MaxWidth=320</code> + <code>HorizontalAlignment=Stretch</code>，面板内居中且撑满可用宽度</td>
+      </tr>
+      <tr>
+        <td>视觉</td>
+        <td>透明底 + <code>CoaxFg16</code> 描边，五颗按钮无类型图标</td>
+        <td><code>CoaxFg05</code> 底 + <code>CoaxFg16</code> 描边；hover accent 12% 底 + accent 45% 边；
+            「新建终端」常驻 accent 12% 底 + accent 45% 边；每颗按钮带页签类型图标</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">
+    面板标题与说明改用 <code>emptyTitle</code> / <code>emptyBody</code>（与 Chat 空态同一套排版）；
+    说明按从句硬换行，两行都在 320 宽内。行距与列距统一取 <code>CoaxSpaceSm</code>（6 px），
+    外层与标题组之间取 <code>CoaxSpaceMd</code>（8 px）。
+  </p>
+
+  <h3>3 · 证据</h3>
+  <ul>
+    <li><code>01-initial.png</code>：修后首次启动的整窗（页签条已是一颗 <code>+ ⌄</code>）。</li>
+    <li><code>02-toolbar.png</code>：页签条右端裁图，确认 <code>+</code> 与小箭头同属一颗按钮。</li>
+    <li><code>03-picker-open.png</code>：点击入口后的整窗，右栏进入页签面板。</li>
+    <li><code>04-picker-panel.png</code>：面板裁图，四颗页签按钮等宽、两列对齐，新建终端整宽。</li>
+    <li><code>05-toggle-off.png</code>：再点一次入口后回到文件页，验证开关行为。</li>
+  </ul>
+
+  <h3>4 · 未验证 / 限制</h3>
+  <ul>
+    <li>「页签全关」的空态没有单独截到：取证配置写了 <code>DetailsKinds=[]</code>，冷启动后右栏仍显示「工作台」页签；
+        原因未定位（疑与恢复时 cwd 尚未落定有关）。入口面板与空态共用同一个 <code>detailsEmpty</code> 容器，
+        截到的就是这份渲染。</li>
+    <li>没有 hover / pressed 截图：后台鼠标只发点击，未合成 pointerover 序列；悬停配色由样式选择器静态复核。</li>
+    <li>headless 桌面是软件光栅，颜色与描边按实际渲染确认；真实 GPU 与多显示器未复测。</li>
+  </ul>
+<section id="r29">
+  <h2>r29 · Grok leader 默认开启：对齐审计 + 三项补齐</h2>
+  <p>
+    发布包 <code>artifacts\win-x64\Coax.Desktop.exe</code>（2026-11-26 16:25:36）与
+    <code>Coax.Desktop.dll</code>（16:25:55），<code>SIZE 160.1 MiB  FILES 224  PDB 0  LIMIT 200 MiB</code>。
+    GUI 证据在 <code>docs/evidence/2026-11-26-r29/</code>，四份文件时间 16:28–16:30，晚于该发布。
+  </p>
+
+  <h3>1 · 结论</h3>
+  <p>
+    leader 通道与 stdio 通道的 ACP 面完全同构：<code>initialize</code>、<code>session/new</code>、
+    <code>session/load</code>、<code>session/prompt</code>、<code>session/cancel</code>、
+    <code>session/set_model</code>、<code>session/set_mode</code>、<code>session/set_config_option</code>、
+    <code>_x.ai/billing</code>、<code>x.ai/session/update_mcp_servers</code> 都是客户端 → agent 的请求；
+    反向的 <code>fs/*</code>、<code>terminal/*</code>、<code>session/request_permission</code>、
+    <code>elicitation/create</code>、<code>_x.ai/exit_plan_mode</code> 由 <code>GrokSession</code> 在本机回答。
+    文件树、会话历史改名 / 删除读的是 <code>~/.grok</code> 磁盘，与传输无关。
+    因此默认切到 leader 后，任务能力与 stdio 一致；差异只在「谁来跑 agent 进程」。
+  </p>
+  <p>
+    审计中发现三处只在 stdio 成立的假设，已补齐后再翻默认开关：
+  </p>
+  <table>
+    <thead><tr><th>缺口</th><th>影响</th><th>处理</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>leader detached 拉起没有 <code>GROK_MAX_MCP_OUTPUT_BYTES</code></td>
+        <td>共享后端按 CLI 默认 20 KB 截断 <code>view_image</code> 的 data URI</td>
+        <td><code>GrokLaunchProfile.BuildAgentEnv</code> 抽成共用底板，stdio spawn 与 leader 拉起都用同一份</td>
+      </tr>
+      <tr>
+        <td><code>--reasoning-effort</code> 只存在于 spawn 参数</td>
+        <td>leader 下新建 / 载入会话不继承用户选的推理强度</td>
+        <td>会话创建或载入后，leader 通道再发一次 <code>set_config_option(reasoning_effort)</code>，失败只记日志</td>
+      </tr>
+      <tr>
+        <td>就绪文案固定拼 <code>pid {ProcessId}</code></td>
+        <td>leader 会话没有本地 pid，显示成空值</td>
+        <td>按 <code>LeaderAddress</code> 区分：本地进程显示 pid，共享后端显示「共享 leader」</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>2 · 开关</h3>
+  <p>
+    <code>Program.UseLeader</code> 默认 true；<code>--no-leader</code> 关闭，
+    <code>--leader</code> / <code>--leader-pipe</code> / <code>--leader-socket</code> 仍可显式打开。
+    stdio 回退路径继续恒定带 <code>--no-leader</code>，避免 CLI 自己再隐式接入一次共享后端。
+    <code>--mock</code> 与逐字命令行预设（kimi / codex 等）继续不参与 leader；worker 会话也保持独立进程
+    （与 ChatACP 的 worker 一致）。
+  </p>
+  <pre>[R29-1] 默认启动：Coax 无 grok 子进程，只有一个机器级 leader 进程；claim 文件写入本窗口 pid
+[R29-2] 默认启动 + --autorun：回合经 leader 完成，助手回复 OK
+[R29-3] --no-leader：本机出现 `grok agent --always-approve --no-leader stdio` 子进程，回合完成，回复 OK2</pre>
+
+  <h3>3 · 验证</h3>
+  <ul>
+    <li><code>r3</code>：新增 <code>R3-LEADER-ENV-MCP-CAP</code>、<code>R3-LEADER-ENV-EXTRA</code>、
+        <code>R3-STDIO-NO-LEADER</code>、<code>R3-LEADER-DEFAULT-ON</code> 四条断言，全部 PASS；其余 leader / 编排断言保持 PASS。</li>
+    <li><code>r1</code>：<code>[R1-SUMMARY] PASS 28/28 checks PASS; core 12/12 PASS</code>；<code>turn</code> 场景 PASS。</li>
+    <li><code>01-leader-turn.png</code>：默认启动后的真实回合（用户提示 + 助手回复 OK）。</li>
+    <li><code>02-stdio-turn.png</code>：<code>--no-leader</code> 下的同一回合（回复 OK2）。</li>
+    <li><code>03-leader-claim.json</code>：leader 会话归属文件，owner.pid 与 Coax 进程一致。</li>
+    <li><code>04-process-proof.txt</code>：两种启动方式的进程树与 claim 摘录。</li>
+  </ul>
+
+  <h3>4 · 未验证 / 限制</h3>
+  <ul>
+    <li>如果 leader 已由 ChatACP 或 CLI 启动，它的环境由启动方决定：Coax 的 10 MiB MCP 上限只在 Coax 自己拉起 leader 时生效。</li>
+    <li>跨应用接管仲裁只按 ChatACP 的 claim 格式实现，未与真实 ChatACP 窗口同时驱动同一会话做实测。</li>
+    <li>权限确认模式（非自动批准）下的 leader 回合未做图形化取证；register 携带 <code>yolo_mode=false</code>，权限卡走同一条反向请求。</li>
+    <li>旧版 grok（不支持 leader 协议）会走接入失败 → stdio 回退；这条回退路径用 <code>--no-leader</code> 覆盖，未用旧版二进制实测。</li>
+  </ul>
+</section>
+
 </main>
 
 <footer>

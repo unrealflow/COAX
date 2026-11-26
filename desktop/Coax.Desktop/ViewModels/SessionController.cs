@@ -13,8 +13,7 @@ namespace Coax.Desktop.ViewModels;
 /// </para>
 /// </summary>
 public sealed class SessionController
-{
-    /// <summary>历史回放收尾后的首屏窗口（行）：一次回放通常不超过这个量级。</summary>
+{    /// <summary>历史回放收尾后的首屏窗口（行）：一次回放通常不超过这个量级。</summary>
     public const int ReplayRowWindow = 2000;
 
     private readonly ISessionControllerHost _host;
@@ -125,6 +124,9 @@ public sealed class SessionController
 
             // load 与 new 都以返回的 id 为准：Grok 的 load 顶层为空，真值在 _meta.sessionId。
             runtime.SessionId = runtime.Session.SessionId ?? "";
+            // leader 共享后端：把本窗口登记为该会话的属主（跨进程仲裁在后台做，避免 3 s 接管等待挡住启动）。
+            if (runtime.Session.LeaderAddress is not null)
+                _ = Task.Run(() => host.ClaimLeaderSession(runtime));
             // 载入已返回：之后按正式 sessionId 命中，载入中的临时键撤掉。
             runtime.LoadingSessionId = "";
             var loadFallback = runtime.Session.LastLoadFellBack ? runtime.Session.LastLoadError : null;
@@ -213,6 +215,9 @@ public sealed class SessionController
                     _host.BuildSessionMcpServers("primary", runtime.AgentPreset))
                 .ConfigureAwait(false);
             await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
+            // leader 换会话后归属也随之换：新 sessionId 由返回结果覆盖。
+            if (runtime.Session.LeaderAddress is not null)
+                _ = Task.Run(() => _host.ClaimLeaderSession(runtime));
         }
         catch (Exception ex)
         {
@@ -229,7 +234,9 @@ public sealed class SessionController
         if (text.Length == 0 && images.Count == 0) return;
         var runtime = Runtime;
         var session = runtime.Session;
-        if (runtime.Busy && !autoContinue)
+        // 重连窗口也算忙碌：消息进队列，等 LeaderReconnected 后再排空，
+        // 不会把 prompt 打进退避 / session/load 期间的旧通道（ChatACP §5.6）。
+        if ((runtime.Busy || session.IsLeaderReconnecting) && !autoContinue)
         {
             _host.OnMessageQueued(runtime, text, images);
             return;
@@ -274,6 +281,87 @@ public sealed class SessionController
         }
         else
         {
+            _host.OnTurnIdle(runtime);
+        }
+    }
+
+    // ───────────────────────────── 宿主回合 ─────────────────────────────
+
+    /// <summary>
+    /// 宿主发起的回合（编排规划 / 主任务）：不落用户气泡，只加一条来源提示行。
+    /// 与普通发送共用忙碌检查与会话流状态，但不参与 auto-continue（编排回合不续跑）。
+    /// 必须在 UI 线程调用；取消走 <see cref="GrokSession.CancelAsync"/>。
+    /// </summary>
+    public async Task<HostTurnResult> SendHostAsync(string label, string text, bool hideOutput = false,
+        CancellationToken ct = default)
+    {
+        var runtime = Runtime;
+        // leader 重连拥有连接期间，宿主回合先等它收敛（ChatACP ensureReady）。
+        if (runtime.Session.LeaderUnavailable)
+            return new HostTurnResult(false, null, "leader 重连失败，会话不可用", false);
+        if (runtime.Session.IsLeaderReconnecting)
+        {
+            try { await runtime.Session.WaitForReconnectAsync(ct).ConfigureAwait(true); }
+            catch (OperationCanceledException) { return new HostTurnResult(false, null, "已取消", true); }
+            if (!runtime.Session.IsLeaderAttached || runtime.Session.LeaderUnavailable)
+                return new HostTurnResult(false, null, "leader 重连失败，会话不可用", false);
+        }
+        if (runtime.Busy) return new HostTurnResult(false, null, "PRIMARY_BUSY", false);
+
+        runtime.Busy = true;
+        runtime.AssistantRow?.FinalizeStreaming();
+        runtime.AssistantRow = null;
+        runtime.ThoughtRow = null;
+        runtime.ToolRows.Clear();
+        runtime.TurnAssistantText = "";
+        runtime.TurnAssistant.Clear();
+        runtime.SuppressAssistantOutput = hideOutput;
+        runtime.Rows.Add(new SystemRow(label));
+        runtime.StatusPill = "工作中";
+        runtime.StatusText = "工作中";
+        runtime.StatusState = "running";
+        if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+
+        using var cancel = ct.Register(() => _ = runtime.Session.CancelAsync());
+        try
+        {
+            var blocks = new List<JsonObject> { new() { ["type"] = "text", ["text"] = text } };
+            var result = await runtime.Session.PromptAsync(blocks).ConfigureAwait(true);
+            var reply = runtime.AssistantRow?.Text ?? runtime.TurnAssistant.ToString();
+            if (ct.IsCancellationRequested) return new HostTurnResult(false, reply, "已取消", true);
+            // 取消 / 报错的 stopReason 也是正常 RPC 返回：必须按终态结算，不能一律 Ok=true。
+            switch (TurnOutcome.Classify(result.StopReason))
+            {
+                case TurnOutcomeKind.Completed:
+                    return new HostTurnResult(true, reply, null, false);
+                case TurnOutcomeKind.Cancelled:
+                    return new HostTurnResult(false, reply, "已取消（" + (result.StopReason ?? "cancelled") + "）", true);
+                default:
+                    runtime.Rows.Add(new ErrorRow("回合失败：" + (result.StopReason ?? "error")));
+                    runtime.StatusState = "error";
+                    runtime.StatusPill = "错误";
+                    runtime.StatusText = "回合失败：" + (result.StopReason ?? "error");
+                    return new HostTurnResult(false, reply, result.StopReason ?? "error", false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return new HostTurnResult(false, null, "已取消", true);
+        }
+        catch (Exception ex)
+        {
+            runtime.Rows.Add(new ErrorRow(ex.Message));
+            runtime.StatusState = "error";
+            runtime.StatusPill = "错误";
+            runtime.StatusText = "回合失败：" + ex.Message;
+            return new HostTurnResult(false, null, ex.Message, false);
+        }
+        finally
+        {
+            runtime.SuppressAssistantOutput = false;
+            runtime.Busy = false;
+            _host.OnTurnEnded(runtime);
+            await _host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
             _host.OnTurnIdle(runtime);
         }
     }
@@ -424,6 +512,14 @@ public sealed class SessionController
     {
         while (!Runtime.Busy && Runtime.Queue.Count > 0)
         {
+            // 重连窗口里先等它收敛，再发排队的消息（LeaderReconnected 也会再触发一次排空）。
+            if (Runtime.Session.IsLeaderReconnecting)
+            {
+                try { await Runtime.Session.WaitForReconnectAsync().ConfigureAwait(false); }
+                catch (Exception) { return; }
+                if (Runtime.Session.LeaderUnavailable) return;
+                continue;
+            }
             var next = Runtime.Queue[0];
             Runtime.Queue.RemoveAt(0);
             if (_host.IsActive(Runtime)) _host.RefreshQueued();
@@ -431,6 +527,9 @@ public sealed class SessionController
         }
     }
 }
+
+/// <summary>宿主回合结算：ok=false 时 Error 说明原因，Cancelled 表示用户取消。</summary>
+public sealed record HostTurnResult(bool Ok, string? Text, string? Error, bool Cancelled);
 
 /// <summary>
 /// 控制器需要视图模型提供的渲染与界面钩子。控制决策在 <see cref="SessionController"/>，
@@ -461,6 +560,12 @@ public interface ISessionControllerHost
 
     /// <summary>该会话是否正在前台显示。</summary>
     bool IsActive(SessionRuntime runtime);
+
+    /// <summary>leader 共享后端：登记本窗口为该会话的属主（冲突时后台接管仲裁）。</summary>
+    void ClaimLeaderSession(SessionRuntime runtime);
+
+    /// <summary>leader 共享后端：释放本窗口的属主标记。</summary>
+    void ReleaseLeaderSession(SessionRuntime runtime);
 
     // ── 创建 ──
 

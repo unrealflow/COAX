@@ -16,6 +16,8 @@ public enum GrokUpdateKind
     CurrentModeUpdate,
     ConfigOptionUpdate,
     SessionInfoUpdate,
+    /// <summary>Leader 广播：这条 tool call 的交互已被别的订阅者应答（本地关闭卡片，不再回包）。</summary>
+    InteractionResolved,
 }
 
 /// <summary>工具行（ChatACP 的 toolUi 依赖 <c>_meta["x.ai/tool"]</c> 做分类，实测该字段存在）。
@@ -106,6 +108,7 @@ public sealed record GrokUpdate(
         GrokProtocol.UpdateKind.CurrentModeUpdate => GrokUpdateKind.CurrentModeUpdate,
         GrokProtocol.UpdateKind.ConfigOptionUpdate => GrokUpdateKind.ConfigOptionUpdate,
         GrokProtocol.UpdateKind.SessionInfoUpdate => GrokUpdateKind.SessionInfoUpdate,
+        GrokProtocol.NotificationKind.InteractionResolved => GrokUpdateKind.InteractionResolved,
         _ => GrokUpdateKind.Unknown,
     };
 }

@@ -85,6 +85,8 @@ public sealed class ReviewLoopService
     private string? _lastVerdict;
     private ReviewTarget? _target;
     private CancellationTokenSource? _cts;
+    private string? _reviewerId;
+    private bool _reviewerLeased;
 
     public ReviewLoopService(
         WorkerPool workers,
@@ -151,14 +153,14 @@ public sealed class ReviewLoopService
     /// 绑定一个目标并进入等待交付：只接受该会话在武装之后完成的回合。
     /// 同一个回合序号最多触发一次捕获（重复的回合结束通知、续跑与排空交错都不会二次送审）。
     /// </summary>
-    internal void Arm(ReviewTarget target)
+    internal void Arm(ReviewTarget target, string? goal = null)
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
         _round = 0;
         _target = target;
         _lastTurn = -1;
-        _goal = (target.LastUserText() ?? "").Trim();
+        _goal = (goal ?? target.LastUserText() ?? "").Trim();
         _lastVerdict = null;
         _reason = null;
         _phase = ReviewLoopPhase.Armed;
@@ -254,7 +256,9 @@ public sealed class ReviewLoopService
             Push();
 
             var prompt = BuildReviewerPrompt(subject);
-            var reply = await AskReviewerAsync(prompt, ct).ConfigureAwait(false);
+            var (reply, reviewerId, reviewerLeased) = await AskReviewerAsync(prompt, ct).ConfigureAwait(false);
+            _reviewerId = reviewerId;
+            _reviewerLeased = reviewerLeased;
             if (reply is null)
             {
                 Stop(ct.IsCancellationRequested ? "STOPPED" : "SEND_FAILED");
@@ -262,6 +266,17 @@ public sealed class ReviewLoopService
             }
 
             var verdict = ParseVerdict(reply);
+            if (verdict is null && reviewerId is not null)
+            {
+                // One explicit "JSON only" resend on the same reviewer session (ChatACP F-ORC-3).
+                var retry = await AskReviewerAsync(BuildVerdictRetryPrompt(subject), ct, reviewerId)
+                    .ConfigureAwait(false);
+                if (retry.Reply is not null)
+                {
+                    reply = retry.Reply;
+                    verdict = ParseVerdict(reply);
+                }
+            }
             var rejection = verdict is null ? null : PassRejection(verdict);
             if (verdict is null)
             {
@@ -323,22 +338,46 @@ public sealed class ReviewLoopService
             _log("复核回路异常：" + ex.Message, "review");
             Stop("ERROR");
         }
+        finally
+        {
+            // Lease release: the loop only removes the reviewer slot it created itself.
+            if (_reviewerLeased && _reviewerId is { Length: > 0 } leased)
+            {
+                try { _workers.Remove(leased); }
+                catch (Exception ex) { _log("复核 reviewer 释放失败：" + ex.Message, "review"); }
+            }
+            _reviewerId = null;
+            _reviewerLeased = false;
+        }
     }
 
-    private async Task<string?> AskReviewerAsync(string prompt, CancellationToken ct)
+    /// <summary>
+    /// 派发一次 reviewer 回合。首次按角色解析职责（合并 duty <c>designer+reviewer</c> 也服务 reviewer），
+    /// 同一次复核的 JSON-only 重试复用同一个 worker；只有本回路新建的槽位会在 finally 释放。
+    /// </summary>
+    private async Task<(string? Reply, string? WorkerId, bool Leased)> AskReviewerAsync(
+        string prompt, CancellationToken ct, string? workerId = null)
     {
+        var leased = false;
         try
         {
-            var worker = await _workers.CreateAsync(ReviewerDuty, "复核 reviewer", ct: ct).ConfigureAwait(false);
-            _carrierId = worker.WorkerId;
-            Push();
-            var result = await _workers.SendAsync(worker.WorkerId, prompt, ct: ct).ConfigureAwait(false);
+            if (workerId is null)
+            {
+                var duty = _workers.ResolveDutyForRole(ReviewerDuty);
+                var before = _workers.List().Select(w => w.WorkerId).ToHashSet(StringComparer.Ordinal);
+                var worker = await _workers.CreateAsync(duty, "复核 reviewer", ct: ct).ConfigureAwait(false);
+                workerId = worker.WorkerId;
+                leased = !before.Contains(workerId);
+                _carrierId = workerId;
+                Push();
+            }
+            var result = await _workers.SendAsync(workerId, prompt, ct: ct).ConfigureAwait(false);
             if (result["ok"]?.GetValue<bool>() != true)
             {
                 _log("reviewer 回合失败：" + (result["error"]?.GetValue<string>() ?? "unknown"), "review");
-                return null;
+                return (null, workerId, leased);
             }
-            return result["assistantText"]?.GetValue<string>() ?? "";
+            return (result["assistantText"]?.GetValue<string>() ?? "", workerId, leased);
         }
         catch (OperationCanceledException)
         {
@@ -347,9 +386,16 @@ public sealed class ReviewLoopService
         catch (Exception ex)
         {
             _log("reviewer 派遣失败：" + ex.Message, "review");
-            return null;
+            return (null, workerId, leased);
         }
     }
+
+    /// <summary>同一 reviewer 会话上的「只输出 JSON」重发（ChatACP <c>buildVerdictRetryPrompt</c>）。</summary>
+    private string BuildVerdictRetryPrompt(string subjectPath) => $"""
+        上一次回包没有可解析的复核结论。请只输出一个 JSON 对象（不要解释、不要代码围栏）：
+        {VerdictSchemaLine}
+        待审对象：{subjectPath}
+        """;
 
     private string WriteAdviceFile(string dir, ReviewVerdict verdict)
     {

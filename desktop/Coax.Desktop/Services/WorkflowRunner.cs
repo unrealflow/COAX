@@ -350,6 +350,49 @@ public sealed class WorkflowRunner : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 运行一段宿主生成的脚本（编排的次要任务通道）：建一个独立槽位、写入脚本、按本次超时运行。
+    /// <paramref name="runTimeoutMs"/> 为 0 表示本次 run 不限时；返回与 <see cref="RunAsync"/> 同形的运行快照。
+    /// </summary>
+    public async Task<JsonObject> RunScriptAsync(string script, string name, int runTimeoutMs, CancellationToken ct = default)
+    {
+        string? workflowId = null;
+        try
+        {
+            var created = Create(name);
+            if (string.IsNullOrEmpty(created.WorkflowId))
+                return new JsonObject { ["error"] = "WORKFLOW_CREATE_FAILED", ["message"] = "workflow 槽位创建失败" };
+            workflowId = created.WorkflowId;
+            var updated = UpdateScript(workflowId, script);
+            if (updated.Diagnostics is { Ok: false } diag)
+            {
+                return new JsonObject
+                {
+                    ["error"] = "WORKFLOW_VALIDATION",
+                    ["message"] = diag.Error ?? "脚本校验失败",
+                    ["workflowId"] = workflowId,
+                };
+            }
+            var run = await _engine.RunAsync(WorkspaceId, workflowId, "", notifyPrimary: false,
+                runTimeoutMs: runTimeoutMs, ct: ct).ConfigureAwait(false);
+            return Describe(run);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("编排 workflow 运行失败：" + ex.Message);
+            return new JsonObject { ["error"] = "WORKFLOW_RUN_FAILED", ["message"] = ex.Message };
+        }
+        finally
+        {
+            // The orchestrator slot is per run: success / validation failure / cancel all remove it.
+            if (!string.IsNullOrEmpty(workflowId))
+            {
+                try { Delete(workflowId); }
+                catch (Exception ex) { _log?.Invoke("编排 workflow 槽位清理失败：" + ex.Message); }
+            }
+        }
+    }
+
     public async Task<JsonObject> WaitAsync(string workflowId, int timeoutMs, CancellationToken ct = default)
     {
         try
@@ -402,6 +445,9 @@ public sealed class WorkflowRunner : IAsyncDisposable
                 // 脚本声明只读时，可写职责降级为 reviewer，避免 workflow 里意外写盘。
                 duty = WorkerDutyId.Reviewer;
             }
+
+            // 角色 → 具体职责：合并职责 designer+reviewer 在场时服务 designer / reviewer 请求。
+            duty = pool.ResolveDutyForRole(duty);
 
             var worker = await pool.CreateAsync(duty, label, null, false, ct).ConfigureAwait(false);
             var snapshot = pool.Snapshot(worker.WorkerId);
