@@ -460,6 +460,25 @@ internal static class Program
             SessionId = promptSession;
         }
 
+        // 终态回归：[mock-stop:end_turn|cancelled|error|fail] 直接按该 stopReason 结算，
+        // 不跑工具剧本。WorkerPool / SessionController 的终态结算用它逐档验证。
+        if (MockStopDirective(text) is { } forcedStop)
+        {
+            var forcedId = Guid.NewGuid().ToString();
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "turn_completed",
+                    ["prompt_id"] = forcedId,
+                    ["stop_reason"] = forcedStop,
+                },
+            }).ConfigureAwait(false);
+            Reply(id, PromptResult(forcedId, forcedStop, 1));
+            return;
+        }
+
         var promptId = Guid.NewGuid().ToString();
         _turnCts = new CancellationTokenSource();
         var ct = _turnCts.Token;
@@ -474,6 +493,18 @@ internal static class Program
 
         try
         {
+            // 实时回显回归：[mock-echo] 模拟 grok leader 在 advertise x.ai/userMessageEcho 后
+            // 把本端 prompt 以 user_message_chunk 推回来；客户端必须丢弃它，不能出现两个用户气泡。
+            if (text.Contains("[mock-echo]", StringComparison.OrdinalIgnoreCase))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "user_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = text },
+                    ["_meta"] = new JsonObject { ["hideFromScrollback"] = false },
+                }, 0, ct).ConfigureAwait(false);
+            }
+
             await CommandsAsync(ct).ConfigureAwait(false);
 
             // 思考流
@@ -735,6 +766,18 @@ internal static class Program
         {
             _turnCts = null;
         }
+    }
+
+    /// <summary>从 prompt 文本里提取 <c>[mock-stop:xxx]</c>；未知档位按原文返回，便于测试发现拼错。</summary>
+    private static string? MockStopDirective(string text)
+    {
+        const string marker = "[mock-stop:";
+        var at = text.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var end = text.IndexOf(']', at + marker.Length);
+        if (end < 0) return null;
+        var value = text[(at + marker.Length)..end].Trim();
+        return value.Length == 0 ? null : value;
     }
 
     private static JsonObject PromptResult(string promptId, string stopReason, int totalTokens) => new()

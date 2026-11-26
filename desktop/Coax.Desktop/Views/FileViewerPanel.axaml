@@ -10,17 +10,17 @@
     <ScrollViewer DockPanel.Dock="Top" HorizontalScrollBarVisibility="Auto"
                   VerticalScrollBarVisibility="Disabled" IsVisible="{Binding HasTabs}"
                   Margin="0,0,0,4">
-      <StackPanel Orientation="Horizontal" Spacing="2">
+      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}">
         <ItemsControl ItemsSource="{Binding Tabs}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
-              <StackPanel Orientation="Horizontal" Spacing="2" />
+              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}" />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:EditorTab">
               <Border Classes="editorTab" Classes.active="{Binding IsActive}">
-                <StackPanel Orientation="Horizontal" Spacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
                   <Button Classes="editorTabLabel" Content="{Binding Name}"
                           ToolTip.Tip="{Binding Tooltip}"
                           Command="{Binding $parent[UserControl].((vm:FileViewerViewModel)DataContext).SelectTabCommand}"
@@ -60,7 +60,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}">
         <!-- 编码角标：读盘时按 BOM / UTF-8 校验 / GB18030 检测，切换页签时由 VM 清空。 -->
         <TextBlock Classes="fieldDesc" Text="{Binding EncodingLabel}" VerticalAlignment="Center"
                    Margin="0,0,6,0" ToolTip.Tip="按字节检测到的文件编码" />
@@ -76,7 +76,7 @@
     </Grid>
 
     <!-- 文件内查找：命中行高亮 + 计数 + 上/下一个（回车 = 下一个，Shift+回车 = 上一个）。 -->
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6"
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}"
           Margin="0,0,0,6" IsVisible="{Binding FindOpen}">
       <TextBox Grid.Column="0" x:Name="FindBox" Classes="field" Text="{Binding FindText}"
                PlaceholderText="在文件中查找（区分大小写关闭）" KeyDown="OnFindKeyDown" />

@@ -31,6 +31,12 @@ public sealed class AgentTerminalStartInfo
     public string? WorkspaceId { get; init; }
 
     public string? WorkspaceName { get; init; }
+
+    /// <summary>
+    /// agent 对这条命令的「使用描述」（ChatACP 的 <c>description</c>）。条目名优先用它，
+    /// 没有时退回程序名，见 <c>TerminalEntryNaming</c>。
+    /// </summary>
+    public string? Description { get; init; }
 }
 
 /// <summary>

@@ -426,6 +426,8 @@ public sealed class HostToolBridge : IAsyncDisposable
             Cwd = cwd,
             WorkspaceId = _workspaceId,
             WorkspaceName = _workspaceName,
+            // 条目名优先用这条命令的使用描述（ChatACP execute 标签口径）。
+            Description = TerminalEntryNaming.DescriptionOf(a),
         });
 
         using var userStop = new CancellationTokenSource();

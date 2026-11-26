@@ -76,6 +76,23 @@ if (scenario is "r2")
     await R2Scenario.RunAsync(cwd, failures);
 }
 
+if (scenario is "r3")
+{
+    R3Scenario.Run(cwd, failures);
+}
+
+if (scenario is "turn")
+{
+    await TurnStopScenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "r1r2r3")
+{
+    await R1Scenario.RunAsync(cwd, failures);
+    await R2Scenario.RunAsync(cwd, failures);
+    R3Scenario.Run(cwd, failures);
+}
+
 if (scenario is "r1r2")
 {
     await R1Scenario.RunAsync(cwd, failures);
@@ -99,6 +116,31 @@ if (scenario is "recovery-real")
 if (scenario is "pressure")
 {
     PressureScenario.Run(failures);
+}
+
+if (scenario is "vm")
+{
+    VmScenario.Run(failures);
+}
+
+if (scenario is "palette")
+{
+    PaletteScenario.Run(failures);
+}
+
+if (scenario is "ctx" or "context-stats")
+{
+    ContextStatsScenario.Run(cwd, failures);
+}
+
+if (scenario is "termtitle" or "tt")
+{
+    TerminalTitleScenario.Run(failures);
+}
+
+if (scenario is "terminal-instances" or "ti")
+{
+    await TerminalInstancesScenario.RunAsync(failures);
 }
 
 if (scenario is "agent-terminal" or "at")

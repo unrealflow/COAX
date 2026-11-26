@@ -140,6 +140,52 @@ public sealed class WorkerPool : IAsyncDisposable
     public IReadOnlyList<WorkerListItem> List() =>
         _slots.Values.OrderBy(s => s.Id, StringComparer.Ordinal).Select(ToListItem).ToList();
 
+    // ───────────────────────────── 角色抽象（对齐 workerDuty.ts roleAvailability / dutyCanServe）──
+
+    /// <summary>具体职责能否承担某个编排角色：合并职责 designer+reviewer 同时服务 designer / reviewer。</summary>
+    public static bool DutyCanServe(string? duty, string? role) => role switch
+    {
+        "designer" => duty is WorkerDutyId.Designer or WorkerDutyId.DesignerReviewer,
+        "reviewer" => duty is WorkerDutyId.Reviewer or WorkerDutyId.DesignerReviewer,
+        "developer" => duty is WorkerDutyId.Developer,
+        _ => false,
+    };
+
+    /// <summary>按角色给出可用性。只有进程在场（starting / idle / running）的 worker 才算可见。</summary>
+    public IReadOnlyDictionary<string, bool> RoleAvailability()
+    {
+        var duties = _slots.Values
+            .Where(s => s.Session is not null && s.Status is WorkerSlotStatus.Starting
+                or WorkerSlotStatus.Idle or WorkerSlotStatus.Running)
+            .Select(s => s.Duty)
+            .ToHashSet(StringComparer.Ordinal);
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var role in new[] { "designer", "developer", "reviewer" })
+            result[role] = duties.Any(d => DutyCanServe(d, role));
+        return result;
+    }
+
+    public bool RoleAvailable(string role) => RoleAvailability().GetValueOrDefault(role);
+
+    /// <summary>
+    /// 派发时把角色落到具体职责：同名职责的 worker 在场就用它；否则用能服务该角色的合并职责；
+    /// 都没有时保持原 duty（由 CreateAsync 按需新建）。
+    /// </summary>
+    public string ResolveDutyForRole(string duty)
+    {
+        duty = WorkerDuty.ResolveDuty(duty);
+        var present = _slots.Values
+            .Where(s => s.Session is not null && s.Status is WorkerSlotStatus.Starting
+                or WorkerSlotStatus.Idle or WorkerSlotStatus.Running)
+            .Select(s => s.Duty)
+            .ToHashSet(StringComparer.Ordinal);
+        if (present.Contains(duty)) return duty;
+        if (duty is WorkerDutyId.Designer or WorkerDutyId.Reviewer
+            && present.Contains(WorkerDutyId.DesignerReviewer))
+            return WorkerDutyId.DesignerReviewer;
+        return duty;
+    }
+
     /// <summary>带 messages 的快照（面板/旁观视图读取）。</summary>
     public WorkerUiEntry? Snapshot(string workerId)
     {
@@ -458,7 +504,9 @@ public sealed class WorkerPool : IAsyncDisposable
             StartSpectator(slot);
 
             var result = await slot.Session.PromptAsync(promptSessionId, text, ct).ConfigureAwait(false);
-            var status = result.StopReason is null or "end_turn" ? WorkerSlotStatus.Idle : WorkerSlotStatus.Idle;
+            // 取消 / 报错的 stopReason 与 end_turn 一样是正常 RPC 返回：按终态结算。
+            var outcome = TurnOutcome.Classify(result.StopReason);
+            var status = outcome == TurnOutcomeKind.Failed ? WorkerSlotStatus.Error : WorkerSlotStatus.Idle;
             WorkerCompletionNotice notice;
             lock (slot)
             {
@@ -471,10 +519,9 @@ public sealed class WorkerPool : IAsyncDisposable
                     done.Busy = false;
                     done.Status = status;
                 }
-
                 notice = BuildNotice(slot, writesBefore, result.StopReason);
             }
-            EndSpectator(slot, "done");
+            EndSpectator(slot, outcome == TurnOutcomeKind.Cancelled ? "cancelled" : "done");
             Inbox.Enqueue(WorkspaceId, notice);
             try { Completed?.Invoke(notice); } catch (Exception ex) { _log?.Invoke("通知回调异常：" + ex.Message); }
             Changed?.Invoke(workerId);
@@ -484,10 +531,44 @@ public sealed class WorkerPool : IAsyncDisposable
                 ["workerId"] = workerId,
                 ["duty"] = slot.Duty,
                 ["status"] = slot.Status,
-                ["ok"] = true,
+                ["ok"] = outcome == TurnOutcomeKind.Completed,
+                ["cancelled"] = outcome == TurnOutcomeKind.Cancelled,
+                ["error"] = outcome == TurnOutcomeKind.Failed ? result.StopReason ?? "failed" : null,
                 ["stopReason"] = result.StopReason,
                 ["assistantText"] = notice.AssistantText,
                 ["writtenFiles"] = new JsonArray([.. notice.WrittenFiles.Select(f => (JsonNode?)f)]),
+            };
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested || ex is OperationCanceledException)
+        {
+            WorkerCompletionNotice notice;
+            lock (slot)
+            {
+                slot.Busy = false;
+                // 取消不是 worker 故障：回 Idle，保留可用性（对齐 ChatACP「Worker Cancel 不退出」）。
+                slot.Status = WorkerSlotStatus.Idle;
+                var cancelled = ActiveSession(slot);
+                if (cancelled is not null)
+                {
+                    cancelled.Busy = false;
+                    cancelled.Status = WorkerSlotStatus.Idle;
+                }
+                notice = BuildNotice(slot, writesBefore, "cancelled");
+                notice.Ok = false;
+                notice.Text = $"[ChatACP Worker 已取消] {slot.Label} · duty={slot.Duty}";
+            }
+            EndSpectator(slot, "cancelled");
+            Inbox.Enqueue(WorkspaceId, notice);
+            Changed?.Invoke(workerId);
+            return new JsonObject
+            {
+                ["workerId"] = workerId,
+                ["duty"] = slot.Duty,
+                ["status"] = "idle",
+                ["ok"] = false,
+                ["cancelled"] = true,
+                ["stopReason"] = "cancelled",
+                ["assistantText"] = notice.AssistantText,
             };
         }
         catch (Exception ex)
@@ -1255,11 +1336,22 @@ public sealed class WorkerPool : IAsyncDisposable
         var parts = new List<string>();
         foreach (var block in blocks.OfType<JsonObject>())
         {
-            if (Json.Obj(block["content"]) is { } inner && Json.StrOf(inner, "text") is { Length: > 0 } nested)
+            if (Json.Obj(block["content"]) is { } inner)
             {
-                parts.Add(nested);
+                // grok 的包装层：content.text 是文本，content.{type:"image",data} 是图片。
+                if (Json.StrOf(inner, "text") is { Length: > 0 } nested)
+                {
+                    parts.Add(nested);
+                    continue;
+                }
+                if (Json.StrOf(inner, "type") == "image" && Json.StrOf(inner, "data") is { Length: > 0 } imageData)
+                {
+                    var imageMime = Json.StrOf(inner, "mimeType") ?? "image/png";
+                    parts.Add($"data:{imageMime};base64,{imageData}");
+                    continue;
+                }
             }
-            else if (Json.StrOf(block, "text") is { Length: > 0 } text)
+            if (Json.StrOf(block, "text") is { Length: > 0 } text)
             {
                 parts.Add(text);
             }

@@ -112,6 +112,8 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             SessionId = SessionId,
             WorkspaceId = WorkspaceId,
             WorkspaceName = WorkspaceName,
+            // terminal/create 的参数里可能带使用描述：与 execute 标签同一条取值键序。
+            Description = ToolDescription.Of(p),
         });
         if (handle is not null)
         {

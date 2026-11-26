@@ -76,6 +76,15 @@ public sealed class WorkspaceLayout
     /// 「页签全关、右栏仍开着」，与缺字段（旧文件，回退默认的「工作台 + 文件」）区分。
     /// </summary>
     public List<int>? DetailsKinds { get; set; }
+
+    /// <summary>
+    /// 终端页签的标题（条上顺序）。重启后按它恢复「终端 3」这类编号，而不是重新从 1 数；
+    /// 旧文件没有这一项时按条数重新编号。
+    /// </summary>
+    public List<string>? DetailsTerminalTitles { get; set; }
+
+    /// <summary>活动终端在终端页签集合里的下标（-1 = 旧文件，回退到最后一条）。</summary>
+    public int DetailsActiveTerminal { get; set; } = -1;
 }
 
 /// <summary>
@@ -168,6 +177,8 @@ public static class LayoutStore
                 existing.DetailsTab = workspace.DetailsTab;
                 existing.DetailsWidth = workspace.DetailsWidth;
                 existing.DetailsOpen = workspace.DetailsOpen;
+                existing.DetailsTerminalTitles = workspace.DetailsTerminalTitles;
+                existing.DetailsActiveTerminal = workspace.DetailsActiveTerminal;
             }
         }
         state.Workspaces = canonical;
@@ -185,8 +196,13 @@ public static class LayoutStore
         foreach (var workspace in state.Workspaces.Values)
         {
             workspace.DetailsWidth = ClampFinite(workspace.DetailsWidth, 240, 2400, 720);
-            workspace.DetailsTab = Math.Clamp(workspace.DetailsTab, 0, 3);
+            workspace.DetailsTab = Math.Clamp(workspace.DetailsTab, 0, 4);
             workspace.DetailsKinds = NormalizeKinds(workspace.DetailsKinds);
+            workspace.DetailsTerminalTitles = NormalizeTitles(workspace.DetailsTerminalTitles);
+            var terminals = workspace.DetailsKinds?.Count(k => k == 2) ?? 0;
+            workspace.DetailsActiveTerminal = terminals == 0
+                ? -1
+                : Math.Clamp(workspace.DetailsActiveTerminal, -1, terminals - 1);
         }
 
         // 这里只挡住脏数据：真正的上下限按窗口宽度在 MainWindow.ApplyLayoutColumns 里求值，
@@ -194,13 +210,13 @@ public static class LayoutStore
         state.SidebarWidth = ClampFinite(state.SidebarWidth, 264, 776, 280);
         state.DetailsWidth = ClampFinite(state.DetailsWidth, 240, 2400, 720);
         state.FileTreeWidth = ClampFinite(state.FileTreeWidth, 180, 560, 280);
-        state.DetailsTab = Math.Clamp(state.DetailsTab, 0, 3);
+        state.DetailsTab = Math.Clamp(state.DetailsTab, 0, 4);
         if (!double.IsFinite(state.WindowWidth) || state.WindowWidth < 960) state.WindowWidth = 1440;
         if (!double.IsFinite(state.WindowHeight) || state.WindowHeight < 540) state.WindowHeight = 900;
         return state;
     }
 
-    /// <summary>页签集合只收已知 kind；终端页签最多 8 条（坏文件不该在下次启动开一堆 shell）。</summary>
+    /// <summary>页签集合只收已知 kind；终端页签最多 32 条（坏文件不该在下次启动开一堆 shell）。</summary>
     private static List<int>? NormalizeKinds(List<int>? kinds)
     {
         if (kinds is null) return null;
@@ -208,9 +224,25 @@ public static class LayoutStore
         var terminals = 0;
         foreach (var kind in kinds)
         {
-            if (kind is < 0 or > 3) continue;
-            if (kind == 2 && terminals++ >= 8) continue;
+            // 4 = agent 运行记录页（单例）：坏文件里重复的只收一条。
+            if (kind is < 0 or > 4) continue;
+            if (kind == 4 && clean.Contains(4)) continue;
+            if (kind == 2 && terminals++ >= 32) continue;
             clean.Add(kind);
+        }
+        return clean;
+    }
+
+    /// <summary>终端标题来自磁盘：只收能显示的短文本，脏项回退成空（恢复时按序号重新编号）。</summary>
+    private static List<string>? NormalizeTitles(List<string>? titles)
+    {
+        if (titles is null) return null;
+        var clean = new List<string>(titles.Count);
+        foreach (var title in titles)
+        {
+            var value = (title ?? "").Trim();
+            if (value.Length > 64) value = value[..64];
+            clean.Add(value);
         }
         return clean;
     }

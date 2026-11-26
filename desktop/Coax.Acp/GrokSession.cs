@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Workers;
+using Coax.Acp.Leader;
 
 namespace Coax.Acp;
 
@@ -78,6 +79,27 @@ public sealed class GrokSessionOptions
     public string ClientName { get; init; } = "coax-desktop";
     public string ClientVersion { get; init; } = "0.1.0";
 
+    /// <summary>
+    /// 尝试接入已运行的 Grok leader（共享 agent 后端），失败回退 stdio。
+    /// 会话归属仲裁由桌面端负责；这里只负责发现端点与接管通道。
+    /// </summary>
+    public bool LeaderEnabled { get; init; }
+
+    /// <summary>显式 leader 管道（<c>\\.\pipe\grok-leader-…</c> 或裸名）；null → 自动发现。</summary>
+    public string? LeaderPipe { get; init; }
+
+    /// <summary>显式 leader socket 路径（<c>~/.grok/leader.sock</c>）；null → 默认路径推导。</summary>
+    public string? LeaderSocket { get; init; }
+
+    /// <summary>leader 连接与握手的总预算；超时按「没有 leader」回退 stdio。</summary>
+    public int LeaderConnectTimeoutMs { get; init; } = 12_000;
+
+    /// <summary>没有可接入 leader 时 detached 拉起 <c>grok agent leader</c>（ChatACP leaderAutoStart）。</summary>
+    public bool LeaderAutoStart { get; init; } = true;
+
+    /// <summary>拉起 leader 后等端点可达的总预算（ChatACP leaderStartTimeoutMs，默认 120s）。</summary>
+    public int LeaderStartTimeoutMs { get; init; } = 120_000;
+
     public Action<string>? Log { get; init; }
     public TranscriptRecorder? Transcript { get; init; }
 
@@ -116,6 +138,12 @@ public sealed class GrokSessionOptions
         StopGraceMs = StopGraceMs,
         ClientName = ClientName,
         ClientVersion = ClientVersion,
+        LeaderEnabled = LeaderEnabled,
+        LeaderPipe = LeaderPipe,
+        LeaderSocket = LeaderSocket,
+        LeaderConnectTimeoutMs = LeaderConnectTimeoutMs,
+        LeaderAutoStart = LeaderAutoStart,
+        LeaderStartTimeoutMs = LeaderStartTimeoutMs,
         Log = log,
         Transcript = Transcript,
     };
@@ -130,10 +158,31 @@ public sealed class GrokSessionOptions
 public sealed class GrokSession : IAsyncDisposable
 {
     private readonly GrokSessionOptions _options;
-    private readonly AcpClient _client = new();
+    private AcpClient _client = new();
     private readonly GrokFsBridge? _fs;
     private readonly GrokTerminalBridge? _terminal;
     private readonly TranscriptRecorder _transcript;
+    private LeaderDuplex? _leaderDuplex;
+    private string? _leaderAddress;
+    private bool _leaderAttached;
+    private bool _leaderLost;
+    private volatile bool _intentionalStop;
+    private volatile bool _suppressReplayFrames;
+    private readonly object _reconnectGate = new();
+    private Task? _reconnectTask;
+    private CancellationTokenSource? _reconnectCts;
+
+    private sealed class PendingInteraction(string? toolCallId)
+    {
+        public string? ToolCallId { get; } = toolCallId;
+        public TaskCompletionSource<object?> Dismissed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<object?> Completion { get; set; } = Task.FromResult<object?>(null);
+    }
+
+    private readonly Dictionary<string, PendingInteraction> _pendingInteractions =
+        new(StringComparer.Ordinal);
+    private readonly object _interactionGate = new();
 
     public GrokSession(GrokSessionOptions options)
     {
@@ -219,6 +268,15 @@ public sealed class GrokSession : IAsyncDisposable
 
     public int? ProcessId => _client.Pid;
 
+    /// <summary>接入共享 leader 时为管道地址；本地 stdio 会话为 null。</summary>
+    public string? LeaderAddress => _leaderAddress;
+
+    /// <summary>当前是否由 leader 共享实例承载（断线走重连而非进程退出）。</summary>
+    public bool LeaderAttached => _leaderAttached;
+
+    /// <summary>leader 重连后的 session/load 重放窗口：重放帧只做日志，不再触达 UI 与回合结算。</summary>
+    public bool IsReplayingFrames => _suppressReplayFrames;
+
     public bool IsAlive => _client.IsAlive;
 
     public TranscriptRecorder Transcript => _transcript;
@@ -265,6 +323,47 @@ public sealed class GrokSession : IAsyncDisposable
 
     public event Action<int?>? ProcessExited;
 
+    /// <summary>
+    /// 交互已在别处解决（leader 的 <c>interaction_resolved</c>）：参数是该交互的 <c>toolCallId</c>。
+    /// 本地卡片据此关闭；对应的 JSON-RPC 回包已被吞掉（不会二次应答）。
+    /// </summary>
+    public event Action<string?>? InteractionResolved;
+
+    /// <summary>leader 断线，进入退避重连（重连期的新回合会在 <see cref="PromptAsync"/> 里等待）。</summary>
+    public event Action? LeaderReconnecting;
+
+    /// <summary>leader 断线后重连并完成 session/load 重放。</summary>
+    public event Action? LeaderReconnected;
+
+    /// <summary>leader 重连预算耗尽：会话按不可用结算（上层可提示 / 重启）。</summary>
+    public event Action? LeaderReconnectGaveUp;
+
+    /// <summary>当前是否处在 leader 退避重连窗口（含 session/load）。</summary>
+    public bool IsLeaderReconnecting
+    {
+        get
+        {
+            lock (_reconnectGate) return _reconnectTask is not null;
+        }
+    }
+
+    /// <summary>leader 通道当前是否可用（重连失败 / 已 detach 后为 false）。</summary>
+    public bool IsLeaderAttached => _leaderAttached;
+
+    /// <summary>leader 模式曾接入、但重连预算耗尽或已被接管：新回合应直接失败。</summary>
+    public bool LeaderUnavailable => _leaderLost;
+
+    /// <summary>
+    /// 等当前重连收敛（成功或放弃）；没有重连在进行时立即返回。
+    /// 对齐 ChatACP <c>ensureReady</c>：重连拥有连接期间，新回合必须等它结算。
+    /// </summary>
+    public Task WaitForReconnectAsync(CancellationToken ct = default)
+    {
+        Task? pending;
+        lock (_reconnectGate) pending = _reconnectTask;
+        return pending is null ? Task.CompletedTask : pending.WaitAsync(ct);
+    }
+
     public event Action<string>? Log;
 
     // ───────────────────────────── 可替换策略 ─────────────────────────────
@@ -274,6 +373,12 @@ public sealed class GrokSession : IAsyncDisposable
 
     /// <summary>elicitation 应答；默认拒绝（桌面版后续接表单 UI）。</summary>
     public Func<JsonObject, Task<JsonObject>>? ElicitationHandler { get; set; }
+
+    /// <summary>
+    /// grok <c>_x.ai/exit_plan_mode</c>：返回 <c>{outcome: approved|cancelled|abandoned, feedback?}</c>。
+    /// 未接线时回 <c>cancelled</c>，让工具拿到可反序列化的强类型结果（空对象会让工具失败）。
+    /// </summary>
+    public Func<JsonObject, Task<JsonObject>>? ExitPlanModeHandler { get; set; }
 
     /// <summary>
     /// 已识别的反向方法集合（用于诊断与测试断言）。
@@ -295,6 +400,14 @@ public sealed class GrokSession : IAsyncDisposable
 
     public async Task StartAsync(CancellationToken ct = default)
     {
+        _intentionalStop = false;
+        WireClient(_client);
+        if (_options.LeaderEnabled && await TryAttachLeaderAsync(ct).ConfigureAwait(false))
+        {
+            await InitializeAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
         LaunchProfile = GrokLaunchProfile.Create(new GrokLaunchOptions
         {
             Cwd = _options.Cwd,
@@ -310,15 +423,6 @@ public sealed class GrokSession : IAsyncDisposable
             Log = _options.Log,
         });
 
-        _client.NotificationHandler = OnNotification;
-        _client.RequestHandler = HandleReverseRequestAsync;
-        _client.OnExited += code =>
-        {
-            Emit($"agent exited (code={code?.ToString() ?? "null"})");
-            ProcessExited?.Invoke(code);
-        };
-        _client.OnProcessError += ex => Log?.Invoke($"[acp] process error: {ex.Message}");
-
         Emit($"spawn {LaunchProfile.Command} {LaunchProfile.ArgsForLog()} (cwd={_options.Cwd})");
 
         await _client.StartAsync(new AcpClient.SpawnOptions
@@ -330,7 +434,163 @@ public sealed class GrokSession : IAsyncDisposable
             Log = _options.Log,
         }, ct).ConfigureAwait(false);
 
-        var result = await _client.RequestAsync(GrokProtocol.Initialize, BuildInitializeParams(),
+        await InitializeAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 绑定一个 client 的通知 / 反向请求 / 退出事件。leader 通道断开时交给重连，
+    /// stdio 通道仍按进程退出收敛（ChatACP §5.6 的两种传输语义）。
+    /// </summary>
+    private void WireClient(AcpClient client)
+    {
+        client.NotificationHandler = OnNotification;
+        client.RequestHandler = HandleReverseRequestAsync;
+        client.OnExited += code =>
+        {
+            if (!ReferenceEquals(client, _client)) return;
+            Emit($"[acp] channel closed (code={code?.ToString() ?? "null"})");
+            if (_leaderAttached && !_intentionalStop)
+            {
+                _ = ReconnectLeaderAsync();
+                return;
+            }
+            if (_intentionalStop) return;
+            ProcessExited?.Invoke(code);
+        };
+        client.DuplexClosed += () =>
+        {
+            if (!ReferenceEquals(client, _client)) return;
+            Emit("[leader] duplex closed");
+            if (!_intentionalStop) _ = ReconnectLeaderAsync();
+        };
+        client.OnProcessError += ex => Log?.Invoke($"[acp] process error: {ex.Message}");
+    }
+
+    /// <summary>
+    /// leader 共享后端接入：发现端点 → register → 把 ACP 通道交给 AcpClient。
+    /// 任何失败都只记录并返回 false，由调用方回落本地 stdio（leader 不可用不应升级成会话失败）。
+    /// </summary>
+    private async Task<bool> TryAttachLeaderAsync(CancellationToken ct)
+    {
+        try
+        {
+            // 先逐个尝试已有候选端点；全都连不上且开了 autoStart 时，detached 拉起并
+            // 250ms 轮询同一组候选直到预算耗尽（ChatACP §5.4 step 5）。
+            var env = BuildLeaderEnv();
+            var candidates = await DiscoverLeaderEndpointsAsync(ct).ConfigureAwait(false);
+            foreach (var candidate in candidates)
+            {
+                if (await TryAttachEndpointAsync(candidate, ct).ConfigureAwait(false) == true) return true;
+            }
+            if (!CanAutoStartLeader(env))
+            {
+                Emit("[leader] 没有可用 leader，回退 stdio");
+                return false;
+            }
+
+            Emit("[leader] 没有可用 leader，按 autoStart detached 拉起并轮询端点");
+            var attached = await GrokLeaderDiscovery.SpawnAndWaitAsync(
+                LeaderExecutable, env, _options.Cwd,
+                async token =>
+                {
+                    foreach (var candidate in candidates)
+                    {
+                        if (await TryAttachEndpointAsync(candidate, token).ConfigureAwait(false) == true)
+                            return true;
+                    }
+                    return false;
+                },
+                TimeSpan.FromMilliseconds(Math.Max(1_000, _options.LeaderStartTimeoutMs)),
+                _options.Log, ct: ct).ConfigureAwait(false);
+            if (attached) return true;
+            Emit("[leader] 拉起后仍没有可用 leader，回退 stdio");
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Emit($"[leader] 接入失败，回退 stdio: {ex.Message}");
+            _leaderDuplex = null;
+            _leaderAddress = null;
+            _leaderAttached = false;
+            return false;
+        }
+    }
+
+    /// <summary>连一个候选端点；null 表示没有候选，false 表示连接/注册失败。</summary>
+    private async Task<bool?> TryAttachEndpointAsync(LeaderEndpointCandidate? endpoint, CancellationToken ct)
+    {
+        if (endpoint is null) return null;
+        try
+        {
+            var leaderClient = await GrokLeaderClient.ConnectAsync(
+                endpoint.Address, BuildLeaderCapabilities(), "coax",
+                connectTimeoutMs: _options.LeaderConnectTimeoutMs,
+                log: _options.Log, ct: ct).ConfigureAwait(false);
+
+            var duplex = new LeaderDuplex(leaderClient);
+            _leaderDuplex = duplex;
+            _leaderAddress = endpoint.Address;
+            _leaderAttached = true;
+            _leaderLost = false;
+            _client.HoldOnDuplexClose = true;
+            _client.AttachDuplex(duplex);
+            Emit($"[leader] attached {endpoint.Address} ({endpoint.Source})");
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Emit($"[leader] 接入失败 ({endpoint.Address}): {ex.Message}");
+            _leaderDuplex = null;
+            _leaderAddress = null;
+            _leaderAttached = false;
+            return false;
+        }
+    }
+
+    private LeaderCapabilities BuildLeaderCapabilities() => new(
+        YoloMode: _options.AlwaysApprove,
+        AutoMode: false,
+        DefaultModel: _options.Model,
+        ClientVersion: _options.ClientVersion,
+        CodeNavEnabled: false,
+        Terminal: _options.TerminalBridgeEnabled,
+        FsRead: _options.FsReadEnabled,
+        FsWrite: _options.FsWriteEnabled,
+        StatusLine: true,
+        UserMessageEcho: true);
+
+    private string LeaderExecutable => string.IsNullOrWhiteSpace(_options.ExecutablePath)
+        ? GrokLocation.ResolveExecutable()
+        : _options.ExecutablePath!;
+
+    private Dictionary<string, string> BuildLeaderEnv()
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string key && entry.Value is string value) env[key] = value;
+        }
+        // leader 是机器级进程，但它同样读 GROK_MAX_MCP_OUTPUT_BYTES；拉起时补上与 stdio 同一份底板。
+        foreach (var kv in GrokLaunchProfile.BuildAgentEnv(_options.MaxMcpOutputBytes, _options.ExtraEnv))
+            env[kv.Key] = kv.Value;
+        return env;
+    }
+
+    private Task<IReadOnlyList<LeaderEndpointCandidate>> DiscoverLeaderEndpointsAsync(CancellationToken ct) =>
+        GrokLeaderDiscovery.DiscoverEndpointsAsync(
+            LeaderExecutable, _options.LeaderPipe, _options.LeaderSocket, BuildLeaderEnv(),
+            TimeSpan.FromMilliseconds(Math.Max(500, _options.LeaderConnectTimeoutMs)), ct);
+
+    /// <summary>autoStart 拉起的前置条件：开关打开、没有显式命令覆盖、没有沙箱请求。</summary>
+    private bool CanAutoStartLeader(IReadOnlyDictionary<string, string>? env = null) =>
+        _options.LeaderAutoStart && _options.CommandOverride is null
+        && GrokLeaderDiscovery.RequestedSandboxProfile(env ?? BuildLeaderEnv()) is null;
+
+    private Task InitializeAsync(CancellationToken ct) => InitializeCoreAsync(_client, ct);
+
+    private async Task InitializeCoreAsync(AcpClient client, CancellationToken ct)
+    {
+        var result = await client.RequestAsync(GrokProtocol.Initialize, BuildInitializeParams(),
             _options.InitializeTimeoutMs, ct).ConfigureAwait(false);
 
         InitializeResult = GrokInitializeResult.Parse(result);
@@ -339,6 +599,191 @@ public sealed class GrokSession : IAsyncDisposable
         Emit($"initialized: protocol={InitializeResult.ProtocolVersion} agent={InitializeResult.AgentVersion} " +
              $"fs_notify={Json.BoolOf(Json.Obj(InitializeResult.AgentCapabilities["_meta"]) ?? new JsonObject(), "x.ai/fs_notify")} " +
              $"models={Models.Count}");
+    }
+
+    /// <summary>
+    /// leader 断线重连（ChatACP §5.6 / §8.4）：250ms → 5s 退避、60s 预算，
+    /// 成功路径必须依次完成 register、<c>initialize</c> 与 <c>session/load</c>；
+    /// 永不回退 <c>session/new</c>（否则会把用户的会话换成空会话）。
+    /// </summary>
+    private Task ReconnectLeaderAsync()
+    {
+        lock (_reconnectGate)
+        {
+            return _reconnectTask ??= Task.Run(DoReconnectLeaderAsync);
+        }
+    }
+
+    private async Task DoReconnectLeaderAsync()
+    {
+        var sessionId = SessionId;
+        var delays = new[] { 250, 500, 1_000, 2_000, 5_000 };
+        const int budgetMs = 60_000;
+        var started = Environment.TickCount64;
+        var deadline = started + budgetMs;
+        var attempt = 0;
+        var recovered = false;
+        var spawnTried = false;
+        var cts = new CancellationTokenSource();
+        _reconnectCts = cts;
+        _suppressReplayFrames = true;
+        Emit($"[leader] reconnect start (session={sessionId ?? "(none)"})");
+        Safe(() => LeaderReconnecting?.Invoke(), "LeaderReconnecting");
+        try
+        {
+            while (Environment.TickCount64 < deadline)
+            {
+                var delay = delays[Math.Min(attempt, delays.Length - 1)];
+                attempt++;
+                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+
+                try
+                {
+                    var candidates = await DiscoverLeaderEndpointsAsync(cts.Token).ConfigureAwait(false);
+                    var hit = await TryConnectCandidatesAsync(candidates, sessionId, cts.Token)
+                        .ConfigureAwait(false);
+                    if (hit is null && !spawnTried && CanAutoStartLeader())
+                    {
+                        // 一个候选都接不上（含 leader 进程已消失、发现不到端点）：
+                        // autoStart 下只拉起一次，并按 250ms 轮询同一组候选。
+                        // ChatACP 的重连复用 attachLeaderTransport，autoStart 缺口会在这里暴露。
+                        spawnTried = true;
+                        Emit("[leader] reconnect: 没有可连接端点，按 autoStart 拉起并轮询");
+                        var spawnBudget = TimeSpan.FromMilliseconds(Math.Max(1,
+                            Math.Min(_options.LeaderStartTimeoutMs, deadline - Environment.TickCount64)));
+                        hit = await GrokLeaderDiscovery.SpawnAndProbeAsync(
+                            LeaderExecutable, BuildLeaderEnv(), _options.Cwd,
+                            token => TryConnectCandidatesAsync(candidates, sessionId, token),
+                            spawnBudget, _options.Log, ct: cts.Token).ConfigureAwait(false);
+                    }
+                    if (hit is null) throw new InvalidOperationException("no reachable leader endpoint");
+
+                    var previous = _client;
+                    _client = hit.Client;
+                    _leaderDuplex = hit.Duplex;
+                    _leaderAddress = hit.Endpoint.Address;
+                    _leaderAttached = true;
+                    _leaderLost = false;
+                    _intentionalStop = true;
+                    try { await previous.DisposeAsync().ConfigureAwait(false); } catch { /* already gone */ }
+                    finally { _intentionalStop = false; }
+                    recovered = true;
+                    Emit($"[leader] reconnect succeeded after {attempt} attempt(s)");
+                    // LeaderReconnected 在 finally 清掉 _reconnectTask 之后触发：
+                    // 事件处理里排空队列时 IsLeaderReconnecting 必须已经是 false。
+                    return;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
+                {
+                    Emit($"[leader] reconnect attempt {attempt} failed: {ex.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            _suppressReplayFrames = false;
+            _reconnectCts = null;
+            if (!recovered)
+            {
+                _leaderAttached = false;
+                _leaderLost = true;
+                _leaderAddress = null;
+                _leaderDuplex = null;
+                Emit("[leader] reconnect gave up");
+            }
+            // 先清任务再发事件：事件处理里读 IsLeaderReconnecting 必须看到稳定的终态。
+            lock (_reconnectGate) _reconnectTask = null;
+            if (recovered)
+            {
+                if (LeaderReconnected is { } onReconnected)
+                    Safe(onReconnected, "LeaderReconnected");
+            }
+            else
+            {
+                if (LeaderReconnectGaveUp is { } onGaveUp) Safe(onGaveUp, "LeaderReconnectGaveUp");
+                ProcessExited?.Invoke(null);
+            }
+        }
+    }
+
+    /// <summary>重连成功的一对连接与端点。</summary>
+    private sealed record ReconnectHit(AcpClient Client, LeaderDuplex Duplex, LeaderEndpointCandidate Endpoint);
+
+    private async Task<ReconnectHit?> TryConnectCandidatesAsync(
+        IReadOnlyList<LeaderEndpointCandidate> candidates, string? sessionId, CancellationToken ct)
+    {
+        foreach (var endpoint in candidates)
+        {
+            var hit = await TryConnectCandidateAsync(endpoint, sessionId, ct).ConfigureAwait(false);
+            if (hit is not null) return hit;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 试一个候选端点：register → <c>initialize</c> → <c>session/load</c>，成功返回可接管的连接。
+    /// 失败只记录并返回 null，由调用方换下一个候选（ChatACP 的候选循环）。
+    /// </summary>
+    private async Task<ReconnectHit?> TryConnectCandidateAsync(
+        LeaderEndpointCandidate endpoint, string? sessionId, CancellationToken ct)
+    {
+        AcpClient? client = null;
+        try
+        {
+            var leaderClient = await GrokLeaderClient.ConnectAsync(
+                endpoint.Address, BuildLeaderCapabilities(), "coax",
+                connectTimeoutMs: _options.LeaderConnectTimeoutMs,
+                log: _options.Log, ct: ct).ConfigureAwait(false);
+
+            client = new AcpClient { HoldOnDuplexClose = true };
+            WireClient(client);
+            var duplex = new LeaderDuplex(leaderClient);
+            client.AttachDuplex(duplex);
+            await InitializeCoreAsync(client, ct).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(sessionId))
+                throw new InvalidOperationException("no session id to replay");
+            await LoadSessionCoreAsync(client, sessionId, null, allowFallback: false, ct).ConfigureAwait(false);
+            return new ReconnectHit(client, duplex, endpoint);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Emit($"[leader] reconnect candidate {endpoint.Address} ({endpoint.Source}) failed: {ex.Message}");
+            if (client is not null)
+            {
+                try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+            }
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            if (client is not null)
+            {
+                try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 别的窗口接管本会话：停止驱动这条 leader 连接（保留远端会话），不再自动重连。
+    /// 上层随后释放 claim，把驱动权交给新窗口（ChatACP §7.4）。
+    /// </summary>
+    public async Task DetachLeaderAsync(string reason)
+    {
+        _intentionalStop = true;
+        try { _reconnectCts?.Cancel(); } catch { /* disposed */ }
+        CancelInteractions();
+        _leaderAttached = false;
+        _leaderLost = true;
+        _leaderAddress = null;
+        _leaderDuplex = null;
+        Emit("[leader] detached: " + reason);
+        try { await _client.StopAsync(_options.StopGraceMs, _options.Log).ConfigureAwait(false); }
+        catch (Exception) { /* channel may already be gone */ }
     }
 
     private JsonObject BuildInitializeParams()
@@ -401,6 +846,7 @@ public sealed class GrokSession : IAsyncDisposable
         {
             ["cwd"] = _options.Cwd,
             ["mcpServers"] = servers,
+            ["_meta"] = BuildMcpConfigMeta(servers),
         }, _options.NewSessionTimeoutMs, ct).ConfigureAwait(false);
 
         var created = GrokSessionCreated.Parse(result);
@@ -427,6 +873,7 @@ public sealed class GrokSession : IAsyncDisposable
                 : "?"));
         Emit($"session/new -> {created.SessionId} (models={Models.Count}, modes={Modes.Count}, " +
              $"mcpServers={servers.Count}[{serverNames}])");
+        await ApplyLeaderSessionOptionsAsync(ct).ConfigureAwait(false);
         return created;
     }
 
@@ -450,6 +897,15 @@ public sealed class GrokSession : IAsyncDisposable
         IReadOnlyList<JsonObject>? mcpServers = null,
         CancellationToken ct = default)
     {
+        var created = await LoadSessionCoreAsync(_client, sessionId, mcpServers, allowFallback: true, ct)
+            .ConfigureAwait(false);
+        await ApplyLeaderSessionOptionsAsync(ct).ConfigureAwait(false);
+        return created;
+    }
+
+    private async Task<GrokSessionCreated> LoadSessionCoreAsync(AcpClient client, string sessionId,
+        IReadOnlyList<JsonObject>? mcpServers, bool allowFallback, CancellationToken ct)
+    {
         LastLoadFellBack = false;
         LastLoadError = null;
 
@@ -459,6 +915,8 @@ public sealed class GrokSession : IAsyncDisposable
             caps.AgentCapabilities.ContainsKey("loadSession") &&
             !caps.LoadSession)
         {
+            if (!allowFallback)
+                throw new InvalidOperationException("agent declared loadSession=false");
             LastLoadFellBack = true;
             LastLoadError = "agent 声明 loadSession=false";
             Emit("session/load 跳过：agent 声明 loadSession=false，改为 session/new");
@@ -478,11 +936,12 @@ public sealed class GrokSession : IAsyncDisposable
 
         try
         {
-            var result = await _client.RequestAsync(GrokProtocol.SessionLoad, new JsonObject
+            var result = await client.RequestAsync(GrokProtocol.SessionLoad, new JsonObject
             {
                 ["sessionId"] = sessionId,
                 ["cwd"] = loadCwd,
                 ["mcpServers"] = servers,
+                ["_meta"] = BuildMcpConfigMeta(servers),
             }, _options.LoadSessionTimeoutMs, ct).ConfigureAwait(false);
 
             var created = GrokSessionCreated.Parse(result);
@@ -504,12 +963,86 @@ public sealed class GrokSession : IAsyncDisposable
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // 会话已被删 / 版本不兼容 / cwd 形态不合：回退新会话，至少留下可用输入框。
+            // leader 重连路径禁止回退（allowFallback=false）：换新会话会丢用户的会话身份。
+            if (!allowFallback)
+                throw new InvalidOperationException("session/load failed: " + ex.Message, ex);
             LastLoadFellBack = true;
             LastLoadError = ex.Message;
             Emit($"session/load 失败（{sessionId}）：{ex.Message}；回退 session/new");
             return await NewSessionAsync(mcpServers, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// leader 通道没有「进程启动参数」：stdio 用 <c>--reasoning-effort</c> 下发的强度，
+    /// 这里在会话创建 / 载入后补一次 <c>set_config_option</c>。失败只记日志，不影响会话可用。
+    /// </summary>
+    private async Task ApplyLeaderSessionOptionsAsync(CancellationToken ct)
+    {
+        if (!_leaderAttached || string.IsNullOrWhiteSpace(_options.ReasoningEffort)) return;
+        try
+        {
+            await SetConfigOptionAsync("reasoning_effort", _options.ReasoningEffort, ct)
+                .ConfigureAwait(false);
+            Emit($"[leader] reasoning_effort={_options.ReasoningEffort}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Emit($"[leader] reasoning_effort 应用失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>内置 loopback MCP 的握手预算：吸收窗口启动期宿主抖动（grok 默认 30 s）。</summary>
+    public const int McpStartupTimeoutMs = 90_000;
+
+    /// <summary>
+    /// grok 从 <c>params._meta.mcpConfig.&lt;server&gt;.startupTimeoutMs</c> 读单条握手预算，
+    /// 优先于 config.toml 与 30 s 默认值（对齐 ChatACP <c>BUILTIN_MCP_STARTUP_TIMEOUT_MS</c>）。
+    /// </summary>
+    private static JsonObject BuildMcpConfigMeta(JsonArray? servers)
+    {
+        var config = new JsonObject();
+        if (servers is not null)
+        {
+            foreach (var node in servers)
+            {
+                if (node is not JsonObject server) continue;
+                var name = Json.StrOf(server, "name");
+                if (string.IsNullOrEmpty(name)) continue;
+                config[name] = new JsonObject { ["startupTimeoutMs"] = McpStartupTimeoutMs };
+            }
+        }
+        return new JsonObject { ["mcpConfig"] = config };
+    }
+
+    /// <summary>
+    /// 重新下发当前会话的 MCP 列表（<c>x.ai/session/update_mcp_servers</c>）。
+    /// 握手失败的端点由调用方筛出后重发；老壳回 -32601 时返回 false，不等同于会话失败。
+    /// </summary>
+    public async Task<bool> UpdateMcpServersAsync(
+        IReadOnlyList<JsonObject> servers, int timeoutMs = 20_000, CancellationToken ct = default)
+    {
+        var sessionId = SessionId;
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        var list = new JsonArray();
+        foreach (var server in servers) list.Add(server.DeepClone());
+        try
+        {
+            await _client.RequestAsync(GrokProtocol.Vendor.McpServersUpdateMethod, new JsonObject
+            {
+                ["sessionId"] = sessionId,
+                ["mcpServers"] = list,
+            }, timeoutMs, ct).ConfigureAwait(false);
+            Emit($"x.ai/session/update_mcp_servers -> ok ({list.Count})");
+            return true;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Emit($"x.ai/session/update_mcp_servers 失败：{ex.Message}");
+            return false;
+        }
+    }
+
     public Task<GrokPromptResult> PromptAsync(string text, CancellationToken ct = default) =>
         PromptAsync([new JsonObject { ["type"] = "text", ["text"] = text }], ct);
 
@@ -530,6 +1063,12 @@ public sealed class GrokSession : IAsyncDisposable
     public async Task<GrokPromptResult> PromptAsync(string? sessionId, IReadOnlyList<JsonObject> blocks,
         CancellationToken ct = default)
     {
+        // 重连拥有连接期间，新回合在这里等它收敛；放弃重连后明确失败，
+        // 避免把 prompt 打进已经断开的旧通道（ChatACP ensureReady §5.6）。
+        if (IsLeaderReconnecting) await WaitForReconnectAsync(ct).ConfigureAwait(false);
+        if (_leaderLost)
+            throw new InvalidOperationException("leader 重连失败，回合未发送（会话不可用）");
+
         var target = sessionId ?? SessionId;
         if (target is null) throw new InvalidOperationException("session not created");
 
@@ -567,6 +1106,8 @@ public sealed class GrokSession : IAsyncDisposable
         }
         var released = _client.CancelPendingByMethod(GrokProtocol.SessionPrompt,
             new OperationCanceledException("session cancelled by user"));
+        // A cancelled turn must not leave stale permission / elicitation cards behind.
+        CancelInteractions();
         Emit($"session/cancel (released {released} pending prompt)");
         return Task.CompletedTask;
     }
@@ -642,6 +1183,10 @@ public sealed class GrokSession : IAsyncDisposable
     /// </summary>
     public async Task StopAsync(int? graceMs = null)
     {
+        // 有意停止：leader 通道断开不再触发重连。
+        _intentionalStop = true;
+        try { _reconnectCts?.Cancel(); } catch (Exception) { /* disposed */ }
+        CancelInteractions();
         try { await CancelAsync().ConfigureAwait(false); }
         catch (Exception) { /* 连接可能已断开 */ }
         await _client.StopAsync(graceMs ?? _options.StopGraceMs, _options.Log).ConfigureAwait(false);
@@ -649,6 +1194,9 @@ public sealed class GrokSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _intentionalStop = true;
+        try { _reconnectCts?.Cancel(); } catch { /* disposed */ }
+        CancelInteractions();
         try { await _client.DisposeAsync().ConfigureAwait(false); }
         catch { /* 进程已退出 */ }
         if (_terminal is not null) await _terminal.DisposeAsync().ConfigureAwait(false);
@@ -664,6 +1212,24 @@ public sealed class GrokSession : IAsyncDisposable
             case GrokProtocol.SessionUpdate:
             {
                 var update = GrokUpdate.Parse(parameters);
+                // Leader broadcast resolution: another subscriber answered this tool call.
+                // Close the card locally and swallow the JSON-RPC reply (no second answer).
+                if (update.RawKind == GrokProtocol.NotificationKind.InteractionResolved)
+                {
+                    var toolCallId = Json.StrOf(update.Payload, "tool_call_id")
+                                     ?? Json.StrOf(update.Payload, "toolCallId");
+                    DismissInteraction(toolCallId);
+                    Emit($"[leader] interaction_resolved toolCallId={toolCallId ?? "(none)"}");
+                    Safe(() => InteractionResolved?.Invoke(toolCallId), "InteractionResolved");
+                    return;
+                }
+                if (_suppressReplayFrames)
+                {
+                    // Reconnect replay: the window already holds this history. Feeding it back
+                    // would duplicate rows and could re-trigger turn-level automation.
+                    Emit($"[leader] replay frame skipped: {update.RawKind}");
+                    return;
+                }
                 _transcript.AddUpdate(update);
                 TrackSessionConfig(update);
                 Safe(() => Update?.Invoke(update), "Update");
@@ -672,6 +1238,11 @@ public sealed class GrokSession : IAsyncDisposable
 
             case GrokProtocol.SessionNotification:
             {
+                if (_suppressReplayFrames)
+                {
+                    Emit($"[leader] replay notification skipped: {method}");
+                    return;
+                }
                 var note = GrokSessionNotification.Parse(parameters);
                 Safe(() => SessionNotification?.Invoke(note), "SessionNotification");
                 return;
@@ -730,6 +1301,95 @@ public sealed class GrokSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// One interaction (permission / elicitation / exit plan), one answer. A re-delivered request
+    /// for the same <c>toolCallId</c> joins the pending promise instead of stacking a second card
+    /// (ChatACP §6.5). A resolution from another leader subscriber returns
+    /// <see cref="AcpClient.SkipReply"/> so the JSON-RPC reply is swallowed.
+    /// </summary>
+    private Task<object?> RunInteractionAsync(string? toolCallId, Func<Task<object?>> respond)
+    {
+        lock (_interactionGate)
+        {
+            if (toolCallId is { Length: > 0 } &&
+                _pendingInteractions.TryGetValue(toolCallId, out var existing))
+            {
+                Emit($"[leader] duplicate interaction joined: {toolCallId}");
+                return existing.Completion;
+            }
+
+            var pending = new PendingInteraction(toolCallId);
+            pending.Completion = AwaitInteractionAsync(pending, respond);
+            if (toolCallId is { Length: > 0 }) _pendingInteractions[toolCallId] = pending;
+            _ = pending.Completion.ContinueWith(_ =>
+            {
+                lock (_interactionGate)
+                {
+                    if (toolCallId is { Length: > 0 } &&
+                        _pendingInteractions.TryGetValue(toolCallId, out var current) &&
+                        ReferenceEquals(current, pending))
+                    {
+                        _pendingInteractions.Remove(toolCallId);
+                    }
+                }
+            }, TaskScheduler.Default);
+            return pending.Completion;
+        }
+    }
+
+    private static async Task<object?> AwaitInteractionAsync(PendingInteraction pending, Func<Task<object?>> respond)
+    {
+        var answer = respond();
+        var winner = await Task.WhenAny(answer, pending.Dismissed.Task).ConfigureAwait(false);
+        return ReferenceEquals(winner, pending.Dismissed.Task)
+            ? await pending.Dismissed.Task.ConfigureAwait(false)
+            : await answer.ConfigureAwait(false);
+    }
+
+    /// <summary>Close one pending interaction locally; the ACP reply is already owed elsewhere.</summary>
+    private void DismissInteraction(string? toolCallId)
+    {
+        PendingInteraction? pending = null;
+        lock (_interactionGate)
+        {
+            if (toolCallId is { Length: > 0 } &&
+                _pendingInteractions.TryGetValue(toolCallId, out var found))
+            {
+                _pendingInteractions.Remove(toolCallId);
+                pending = found;
+            }
+        }
+        pending?.Dismissed.TrySetResult(AcpClient.SkipReply);
+    }
+
+    /// <summary>
+    /// Cancel every pending interaction (turn cancel / stop / detach): close the cards and
+    /// swallow the replies, mirroring ChatACP <c>cancelAll</c>.
+    /// </summary>
+    public void CancelInteractions()
+    {
+        List<PendingInteraction> pending;
+        lock (_interactionGate)
+        {
+            pending = _pendingInteractions.Values.ToList();
+            _pendingInteractions.Clear();
+        }
+        foreach (var item in pending)
+        {
+            item.Dismissed.TrySetResult(AcpClient.SkipReply);
+            var id = item.ToolCallId;
+            Safe(() => InteractionResolved?.Invoke(id), "InteractionResolved");
+        }
+    }
+
+    private static string? InteractionToolCallId(JsonObject parameters)
+    {
+        var inner = Json.Obj(parameters["params"]) ?? parameters;
+        return Json.StrOf(inner, "toolCallId")
+               ?? Json.StrOf(inner, "tool_call_id")
+               ?? Json.StrOf(Json.Obj(parameters["_meta"]) ?? new JsonObject(), "toolCallId");
+    }
+
     private async Task<object?> HandleReverseRequestAsync(string method, JsonObject p)
     {
         try
@@ -774,23 +1434,41 @@ public sealed class GrokSession : IAsyncDisposable
             case GrokProtocol.SessionRequestPermission:
             {
                 var request = GrokPermissionRequest.Parse(p);
-                Safe(() => PermissionRequested?.Invoke(request), "PermissionRequested");
-                var optionId = PermissionSelector is not null
-                    ? await PermissionSelector(request).ConfigureAwait(false)
-                    : DefaultPermissionChoice(request);
-                return new JsonObject
+                return await RunInteractionAsync(request.ToolCallId, async () =>
                 {
-                    ["outcome"] = optionId is null
-                        ? new JsonObject { ["outcome"] = "cancelled" }
-                        : new JsonObject { ["outcome"] = "selected", ["optionId"] = optionId },
-                };
+                    Safe(() => PermissionRequested?.Invoke(request), "PermissionRequested");
+                    var optionId = PermissionSelector is not null
+                        ? await PermissionSelector(request).ConfigureAwait(false)
+                        : DefaultPermissionChoice(request);
+                    return new JsonObject
+                    {
+                        ["outcome"] = optionId is null
+                            ? new JsonObject { ["outcome"] = "cancelled" }
+                            : new JsonObject { ["outcome"] = "selected", ["optionId"] = optionId },
+                    };
+                }).ConfigureAwait(false);
             }
 
             case GrokProtocol.ElicitationCreate:
             {
-                var handler = ElicitationHandler;
-                if (handler is null) return new JsonObject { ["action"] = "decline" };
-                return await handler(p).ConfigureAwait(false);
+                var toolCallId = InteractionToolCallId(p);
+                return await RunInteractionAsync(toolCallId, async () =>
+                {
+                    var handler = ElicitationHandler;
+                    if (handler is null) return new JsonObject { ["action"] = "decline" };
+                    return await handler(p).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+            }
+
+            case GrokProtocol.Vendor.ExitPlanMode:
+            {
+                var toolCallId = InteractionToolCallId(p);
+                return await RunInteractionAsync(toolCallId, async () =>
+                {
+                    var handler = ExitPlanModeHandler;
+                    if (handler is null) return new JsonObject { ["outcome"] = "cancelled" };
+                    return await handler(p).ConfigureAwait(false);
+                }).ConfigureAwait(false);
             }
 
             default:

@@ -1112,11 +1112,23 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         bool notifyPrimary, CancellationToken ct)
     {
         return RunCoreAsync(workspaceId, workflowId, input ?? "", notifyPrimary,
-            focus: false, onRunStart: null, ct: ct);
+            focus: false, onRunStart: null, runTimeoutMs: null, ct: ct);
+    }
+
+    /// <summary>
+    /// 单次运行覆盖超时：<paramref name="runTimeoutMs"/> 为 0 表示本次不限时（编排 run 用），
+    /// null 沿用 <c>workers.workflowRunTimeoutMs</c>。只覆盖本次 run，不改全局配置。
+    /// </summary>
+    public Task<WorkflowRun> RunAsync(string workspaceId, string workflowId, string? input,
+        bool notifyPrimary, int? runTimeoutMs, CancellationToken ct)
+    {
+        return RunCoreAsync(workspaceId, workflowId, input ?? "", notifyPrimary,
+            focus: false, onRunStart: null, runTimeoutMs: runTimeoutMs, ct: ct);
     }
 
     private async Task<WorkflowRun> RunCoreAsync(string workspaceId, string workflowId, string input,
-        bool notifyPrimary, bool focus, Action<WorkflowRun>? onRunStart, CancellationToken ct)
+        bool notifyPrimary, bool focus, Action<WorkflowRun>? onRunStart, int? runTimeoutMs,
+        CancellationToken ct)
     {
         WorkflowSlot slot;
         WorkflowRun run;
@@ -1187,7 +1199,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         FireChange(workspaceId);
 
         var handle = new RunHandle { Cts = new CancellationTokenSource(), Gate = new ResumeGateHolder() };
-        var timeoutMs = _config.Workers.WorkflowRunTimeoutMs;
+        var timeoutMs = runTimeoutMs ?? _config.Workers.WorkflowRunTimeoutMs;
         handle.TimeoutMs = timeoutMs is > 0 ? timeoutMs.Value : 0;
         lock (_gate)
         {
@@ -1576,7 +1588,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         WorkflowRun? started = null;
         var startTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var promise = RunCoreAsync(workspaceId, wid, args.Input ?? "", notifyPrimary,
-            focus: isMcp, onRunStart: r => { started = r; startTcs.TrySetResult(); }, ct: ct);
+            focus: isMcp, onRunStart: r => { started = r; startTcs.TrySetResult(); },
+            runTimeoutMs: null, ct: ct);
 
         if (!wait)
         {

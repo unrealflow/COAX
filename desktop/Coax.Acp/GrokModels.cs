@@ -41,6 +41,8 @@ public static class Json
 
     public static int? IntOf(JsonObject o, string key) => Int(o[key]);
 
+    public static long? LongOf(JsonObject o, string key) => Long(o[key]);
+
     public static bool? BoolOf(JsonObject o, string key) => Bool(o[key]);
 }
 

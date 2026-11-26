@@ -68,6 +68,11 @@ public partial class TerminalViewModel : ObservableObject
         _cwd = cwd;
         _post = post;
         if (shellIntegration) _history = new Osc133Parser();
+        // 条目名的三路输入（OSC 0/2 标题 / OSC 133 命令行 / OSC 7 的 cwd）任一变化都要重算标题，
+        // 订阅放在这里：Feed 与 Push 都在 UI 线程同步回调，转发不会跨线程。
+        _screen.TitleChanged += _ => TitleInputChanged?.Invoke();
+        _screen.WorkingDirectoryChanged += _ => TitleInputChanged?.Invoke();
+        if (_history is not null) _history.CommandChanged += _ => TitleInputChanged?.Invoke();
         Lines.CollectionChanged += (_, __) => HasOutput = Lines.Count > 0;
         _host.DataReceived += raw => _post(() =>
         {
@@ -83,6 +88,26 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     public string Cwd => _cwd;
+
+    /// <summary>
+    /// 终端条目名的第一路输入：OSC 0/2 设置的窗口标题（程序/ shell 自报「在干什么」）。
+    /// 空串表示没有设置过。<see cref="TerminalTitleFormatter"/> 会把通用默认标题也当作没有。
+    /// </summary>
+    public string ScreenTitle => _screen.Title;
+
+    /// <summary>第二路输入：当前前台命令行（OSC 133 的 E/D 携带）；未注入 shell 集成时为空串。</summary>
+    public string ForegroundCommand => _history?.ForegroundCommand ?? "";
+
+    /// <summary>
+    /// 第三路输入：当前工作目录 —— OSC 7 / ConEmu 9;9 上报的值优先，其次创建终端时的 cwd。
+    /// </summary>
+    public string WorkingDirectory => _screen.WorkingDirectory is { Length: > 0 } live ? live : _cwd;
+
+    /// <summary>
+    /// 标题、命令行或 cwd 变了：条目名需要按 <see cref="TerminalTitleFormatter.Format"/> 重算。
+    /// 订阅方（页签行）自己决定重算节流。
+    /// </summary>
+    public event Action? TitleInputChanged;
 
     /// <summary>P4：该页签是否注入了 OSC 133 shell 集成（单独一期、默认关闭）。</summary>
     public bool ShellIntegrationEnabled => _history is not null;

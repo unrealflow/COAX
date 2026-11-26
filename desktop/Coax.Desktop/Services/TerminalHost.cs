@@ -15,11 +15,10 @@ namespace Coax.Desktop.Services;
 public sealed class TerminalHost : IDisposable
 {
     private readonly object _gate = new();
-    private IntPtr _hPc;                       // HPCON
-    private FileStream? _input;                // conpty 输入写的父端
-    private FileStream? _output;               // conpty 输出读的父端
-    private IntPtr _hProcess;
-    private bool _alive;
+    // 每一代 conpty 资源单独成对象：重启会换成新对象，旧一代的退出结算只碰自己的句柄，
+    // 不会把新一代的进程 / 控制台 / 输入流当成自己的关掉（多终端与重启同源）。
+    private Session? _session;
+    private int _generation;
     private bool _disposed;
 
     /// <summary>一段终端输出（原始 VT 流，未分行，由渲染层解析）。</summary>
@@ -34,7 +33,7 @@ public sealed class TerminalHost : IDisposable
 
     public bool IsRunning
     {
-        get { lock (_gate) return _alive; }
+        get { lock (_gate) return _session is { Alive: true }; }
     }
 
     public string ShellName { get; private set; } = "pwsh";
@@ -46,12 +45,20 @@ public sealed class TerminalHost : IDisposable
     public string? LastWriteError { get; private set; }
 
     /// <summary>
-    /// 启动终端（幂等保护由调用方 VM 承担）。shellOverride 仅诊断用（如 cmd.exe）。
+    /// 启动终端。同一个宿主重复 Start 会抛异常（先 Stop/Dispose 再起），避免两代 conpty 抢同一份状态；
+    /// 多实例靠各自 new 一个 <see cref="TerminalHost"/>。shellOverride 仅诊断用（如 cmd.exe）。
     /// <paramref name="initScript"/> 非空时以 <c>-EncodedCommand</c> 在交互会话启动时执行一次
     /// （P4 shell 集成：包装 prompt 写 OSC 133 标记），随后照常进入交互；cmd.exe 忽略该参数。
     /// </summary>
     public void Start(string cwd, string? shellOverride = null, string? initScript = null)
     {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_session is { Alive: true })
+                throw new InvalidOperationException("终端已在运行：先 Stop/Dispose 再 Start");
+        }
+
         var shellPath = shellOverride ?? ResolveShell();
         var isCmd = string.Equals(Path.GetFileNameWithoutExtension(shellPath), "cmd", StringComparison.OrdinalIgnoreCase);
         var args = isCmd
@@ -88,7 +95,7 @@ public sealed class TerminalHost : IDisposable
             ConPty.CloseHandle(inWrite); ConPty.CloseHandle(outRead);
             throw CreateFail("CreatePseudoConsole");
         }
-        _hPc = hpc;
+        var hProcess = IntPtr.Zero;
         Trace($"pipes in(r/w)={inRead}/{inWrite} out(r/w)={outRead}/{outWrite} hpc=0x{hpc.ToInt64():X}");
 
         // ―― 3) 属性表：一个槽挂 PSEUDOCONSOLE ――
@@ -120,8 +127,7 @@ public sealed class TerminalHost : IDisposable
                 if (!ConPty.CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags,
                         envPtr, string.IsNullOrWhiteSpace(cwd) ? null : cwd, ref siex, out var pi))
                     throw CreateFail("CreateProcessW");
-                _hProcess = pi.hProcess;
-                _alive = true;
+                hProcess = pi.hProcess;
                 ChildPid = pi.dwProcessId;
                 ConPty.CloseHandle(pi.hThread); // 主线程句柄立即可关
                 Trace($"spawned pid={pi.dwProcessId} hProcess=0x{pi.hProcess.ToInt64():X}");
@@ -137,13 +143,24 @@ public sealed class TerminalHost : IDisposable
         }
 
         // ―― 5) 父端 IO：输入写端 / 输出读端包成 FileStream（SafeFileHandle 持有并负责关闭）――
-        _input = new FileStream(new SafeFileHandle(inWrite, ownsHandle: true), FileAccess.Write, bufferSize: 4096, isAsync: false);
-        _output = new FileStream(new SafeFileHandle(outRead, ownsHandle: true), FileAccess.Read, bufferSize: 8192, isAsync: false);
+        var session = new Session
+        {
+            Gen = Interlocked.Increment(ref _generation),
+            Hpc = hpc,
+            Process = hProcess,
+            Input = new FileStream(new SafeFileHandle(inWrite, ownsHandle: true), FileAccess.Write, bufferSize: 4096, isAsync: false),
+            Output = new FileStream(new SafeFileHandle(outRead, ownsHandle: true), FileAccess.Read, bufferSize: 8192, isAsync: false),
+        };
+        lock (_gate)
+        {
+            _session = session;
+            session.Alive = true;
+        }
 
         ShellName = Path.GetFileNameWithoutExtension(shellPath);
-        _ = PumpOutputAsync();
-        _ = WatchExitAsync();
-        Trace("pump+watch started");
+        _ = PumpOutputAsync(session);
+        _ = WatchExitAsync(session);
+        Trace($"pump+watch started gen={session.Gen}");
     }
 
     private static InvalidOperationException CreateFail(string what)
@@ -171,12 +188,13 @@ public sealed class TerminalHost : IDisposable
     {
         lock (_gate)
         {
-            if (_input is null) return Task.CompletedTask;
+            var input = _session?.Input;
+            if (input is null) return Task.CompletedTask;
             try
             {
                 var bytes = Encoding.UTF8.GetBytes(text);
-                _input.Write(bytes, 0, bytes.Length);
-                _input.Flush();
+                input.Write(bytes, 0, bytes.Length);
+                input.Flush();
                 LastWriteError = null;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -195,23 +213,23 @@ public sealed class TerminalHost : IDisposable
         RowsCount = rows;
         lock (_gate)
         {
-            if (_hPc != IntPtr.Zero)
+            if (_session is { Hpc: var hpc } && hpc != IntPtr.Zero)
             {
                 var size = new ConPty.COORD((short)columns, (short)rows);
-                ConPty.ResizePseudoConsole(_hPc, ref size);
+                ConPty.ResizePseudoConsole(hpc, ref size);
             }
         }
     }
 
     public void Stop()
     {
-        IntPtr h;
+        Session? session;
         lock (_gate)
         {
-            h = _hProcess;
-            _alive = false;
-            _input = null;
+            session = _session;
+            if (session is not null) session.Alive = false;
         }
+        var h = session?.Process ?? IntPtr.Zero;
         if (h != IntPtr.Zero)
         {
             try { ConPty.TerminateProcess(h, 1); } catch { /* 已退出 */ }
@@ -265,14 +283,14 @@ public sealed class TerminalHost : IDisposable
         return ptr;
     }
 
-    private async Task PumpOutputAsync()
+    private async Task PumpOutputAsync(Session session)
     {
-        var stream = _output;
+        var stream = session.Output;
         if (stream is null) return;
         var buf = new byte[8192];
         // ConPTY 输出不保证是 UTF-8（cmd 在 chcp 936 下吐 GBK）：首段按字节判定，之后流式续接。
         var decoder = new TerminalTextDecoder();
-        Trace($"pump enter handle0x{stream.SafeFileHandle.DangerousGetHandle().ToInt64():X}");
+        Trace($"pump enter gen={session.Gen} handle0x{stream.SafeFileHandle.DangerousGetHandle().ToInt64():X}");
         try
         {
             while (true)
@@ -287,12 +305,12 @@ public sealed class TerminalHost : IDisposable
         catch (IOException ex) { Trace("pump IOException " + ex.Message); /* conhost 关闭 */ }
         catch (ObjectDisposedException) { Trace("pump disposed"); /* 已释放 */ }
         catch (Exception ex) { Trace("pump " + ex.GetType().Name + ": " + ex.Message); throw; }
-        Trace("pump exit");
+        Trace($"pump exit gen={session.Gen}");
     }
 
-    private Task WatchExitAsync()
+    private Task WatchExitAsync(Session session)
     {
-        var h = _hProcess;
+        var h = session.Process;
         return Task.Run(() =>
         {
             if (h == IntPtr.Zero) return;
@@ -300,27 +318,64 @@ public sealed class TerminalHost : IDisposable
             var exit = 0;
             ConPty.GetExitCodeProcess(h, out exit);
             ConPty.CloseHandle(h);
+            session.Process = IntPtr.Zero;
+            bool current;
             lock (_gate)
             {
-                _hProcess = IntPtr.Zero;
-                _alive = false;
+                // 只结算属于自己这一代的实例状态：重启后旧一代的退出不能把新一代标成「已退出」。
+                current = ReferenceEquals(_session, session);
+                if (current) session.Alive = false;
             }
-            try { _input?.Close(); _output?.Close(); } catch { }
-            if (_hPc != IntPtr.Zero)
-            {
-                ConPty.ClosePseudoConsole(_hPc);
-                _hPc = IntPtr.Zero;
-            }
-            Exited?.Invoke(exit);
+            session.CloseHandles();
+            if (current) Exited?.Invoke(exit);
+            Trace($"watch exit gen={session.Gen} code={exit} current={current}");
         });
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        Stop();
-        try { _input?.Dispose(); _output?.Dispose(); } catch { }
+        Session? session;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            session = _session;
+            _session = null;
+            if (session is not null) session.Alive = false;
+        }
+        if (session is null) return;
+        var h = session.Process;
+        if (h != IntPtr.Zero)
+        {
+            try { ConPty.TerminateProcess(h, 1); } catch { /* 已退出 */ }
+        }
+        session.CloseHandles();
+    }
+
+    /// <summary>
+    /// 一代 conpty 资源（HPCON + 子进程 + 两端 FileStream）。重启会新建一份；旧一代的
+    /// watcher / Dispose 只关自己这份，句柄关闭用 <see cref="CloseHandles"/> 做一次性幂等。
+    /// </summary>
+    private sealed class Session
+    {
+        public int Gen;
+        public bool Alive;
+        public IntPtr Hpc;
+        public IntPtr Process;
+        public FileStream? Input;
+        public FileStream? Output;
+        private int _closed;
+
+        public void CloseHandles()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try { Input?.Dispose(); } catch { /* 已被退出结算关掉 */ }
+            try { Output?.Dispose(); } catch { }
+            var hpc = Hpc;
+            Hpc = IntPtr.Zero;
+            if (hpc == IntPtr.Zero) return;
+            try { ConPty.ClosePseudoConsole(hpc); } catch { /* 进程退出时 conhost 已收 */ }
+        }
     }
 }
 

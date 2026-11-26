@@ -71,18 +71,34 @@ public sealed record GrokLaunchProfile(
             args.Add(o.ReasoningEffort!);
         }
         if (o.AlwaysApprove) args.Add("--always-approve");
-        // 决策 §11-6：独立后端，恒定 --no-leader（不可配置，避免与用户 CLI 会话争抢共享后端）。
+        // leader 不可用时的本地 stdio 回退：恒定 --no-leader，避免 CLI 自己再接一次共享后端
+        //（leader 通道由 GrokSession 显式接管，不回落到 CLI 的隐式接入）。
         args.Add("--no-leader");
         if (o.ExtraArgs.Count > 0) args.AddRange(o.ExtraArgs);
         args.Add("stdio");
 
-        var env = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["GROK_MAX_MCP_OUTPUT_BYTES"] = o.MaxMcpOutputBytes.ToString(),
-        };
-        foreach (var kv in o.ExtraEnv) env[kv.Key] = kv.Value;
+        var env = BuildAgentEnv(o.MaxMcpOutputBytes, o.ExtraEnv);
 
         return new GrokLaunchProfile(command, args, env);
+    }
+
+    /// <summary>
+    /// grok agent 进程的环境底板：MCP 内联输出上限 + 预设自带 env。
+    /// leader 的 detached 拉起复用同一份，否则共享后端拿不到 10 MiB 上限，
+    /// <c>view_image</c> 的 data URI 会被 CLI 默认的 20 KB 截断。
+    /// </summary>
+    public static Dictionary<string, string> BuildAgentEnv(
+        int maxMcpOutputBytes, IReadOnlyDictionary<string, string>? extraEnv)
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["GROK_MAX_MCP_OUTPUT_BYTES"] = maxMcpOutputBytes.ToString(),
+        };
+        if (extraEnv is not null)
+        {
+            foreach (var kv in extraEnv) env[kv.Key] = kv.Value;
+        }
+        return env;
     }
 
     public string ArgsForLog()

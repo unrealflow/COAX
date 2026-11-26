@@ -201,10 +201,123 @@ public static class AgentContentPolicy
 /// <summary>
 /// 有界图片解码（G3 / G4 / G8）：并发上限 2、按宽度缩放解码、体积前置检查。
 /// 解码在后台线程完成，调用方先给占位尺寸，再在 UI 线程换入结果。
+/// <para>
+/// 两种所有权：<see cref="DecodeToWidthAsync"/> 返回的位图归调用方（可 Dispose）；
+/// <see cref="DecodeSharedToWidthAsync"/> 返回缓存里的共享位图，调用方只读、**不得 Dispose**。
+/// 共享缓存按「路径 + 宽度 + 文件长度 + 修改时间」命中，供 Markdown 正文这类会重复渲染
+/// 同一张图的控件使用。
+/// </para>
 /// </summary>
 public static class ImageDecoder
 {
     private static readonly SemaphoreSlim Gate = new(2, 2);
+
+    /// <summary>共享缓存条目上限。</summary>
+    private const int SharedCacheMaxEntries = 12;
+
+    /// <summary>共享缓存解码后像素内存上限（估算 w*h*4）。</summary>
+    private const long SharedCacheMaxBytes = 96L * 1024 * 1024;
+
+    private readonly record struct CacheKey(string Path, int Width, long Length, DateTime WriteTimeUtc);
+
+    private sealed class CacheEntry(Bitmap bitmap, long bytes)
+    {
+        public Bitmap Bitmap { get; } = bitmap;
+        public long Bytes { get; } = bytes;
+    }
+
+    private static readonly Dictionary<CacheKey, LinkedListNode<(CacheKey Key, CacheEntry Entry)>> SharedCache = new();
+    private static readonly LinkedList<(CacheKey Key, CacheEntry Entry)> SharedOrder = new();
+    private static long _sharedCacheBytes;
+    private static long _sharedHits;
+    private static long _sharedMisses;
+
+    /// <summary>共享缓存命中 / 未命中次数（取证用）。</summary>
+    public static (long Hits, long Misses, int Entries, long Bytes) DescribeSharedCache()
+    {
+        lock (SharedCache) return (_sharedHits, _sharedMisses, SharedCache.Count, _sharedCacheBytes);
+    }
+
+    /// <summary>清空共享缓存（主题切换 / 取证重置）。不 Dispose：界面上可能还挂着这些位图。</summary>
+    public static void ClearSharedCache()
+    {
+        lock (SharedCache)
+        {
+            SharedCache.Clear();
+            SharedOrder.Clear();
+            _sharedCacheBytes = 0;
+            _sharedHits = 0;
+            _sharedMisses = 0;
+        }
+    }
+
+    /// <summary>
+    /// 共享（只读）缩略图：命中缓存直接返回，未命中解码后按预算入缓存。
+    /// 同一张图在正文里出现多次、会话重渲染都只解一次。**调用方不得 Dispose 返回值。**
+    /// </summary>
+    public static async Task<Bitmap?> DecodeSharedToWidthAsync(
+        string path, int width = AgentContentPolicy.DecodeWidth, CancellationToken ct = default)
+    {
+        CacheKey key;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
+            key = new CacheKey(info.FullName, width, info.Length, info.LastWriteTimeUtc);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        lock (SharedCache)
+        {
+            if (SharedCache.TryGetValue(key, out var node))
+            {
+                SharedOrder.Remove(node);
+                SharedOrder.AddFirst(node);
+                _sharedHits++;
+                return node.Value.Entry.Bitmap;
+            }
+
+            _sharedMisses++;
+        }
+
+        var bitmap = await DecodeOwnedAsync(path, width, ct).ConfigureAwait(false);
+        if (bitmap is null || ct.IsCancellationRequested) return null;
+
+        // 估算位图内存：超过单条预算的图不入缓存（大图更容易把常驻内存撑满）。
+        var bytes = (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4;
+        lock (SharedCache)
+        {
+            if (bytes > SharedCacheMaxBytes / 2)
+            {
+                return bitmap; // 未入缓存：本次调用方拿到的是「共享」语义，但只此一份，不 Dispose 也会被 GC 回收
+            }
+
+            if (SharedCache.TryGetValue(key, out var raced))
+            {
+                // 并发解码撞上同一张图：保留先入缓存的那份，本次结果直接丢弃（不 Dispose，交给 GC）。
+                SharedOrder.Remove(raced);
+                SharedOrder.AddFirst(raced);
+                return raced.Value.Entry.Bitmap;
+            }
+
+            _sharedCacheBytes += bytes;
+            SharedCache[key] = SharedOrder.AddFirst((key, new CacheEntry(bitmap, bytes)));
+            while (SharedCache.Count > SharedCacheMaxEntries || _sharedCacheBytes > SharedCacheMaxBytes)
+            {
+                var last = SharedOrder.Last;
+                if (last is null) break;
+                SharedOrder.RemoveLast();
+                SharedCache.Remove(last.Value.Key);
+                _sharedCacheBytes -= last.Value.Entry.Bytes;
+                // 不 Dispose 被淘汰的位图：界面上的 Image 可能还持有它，释放交给 GC。
+            }
+        }
+
+        return bitmap;
+    }
 
     /// <summary>解码到指定宽度；文件不存在 / 超上限 / 解码失败都返回 null，不抛。</summary>
     public static async Task<Bitmap?> DecodeToWidthAsync(
@@ -214,6 +327,19 @@ public static class ImageDecoder
         {
             var info = new FileInfo(path);
             if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
+            return await DecodeOwnedAsync(path, width, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>正常解码（归调用方所有）。取消只影响未开始的解码，不抛给调用方。</summary>
+    private static async Task<Bitmap?> DecodeOwnedAsync(string path, int width, CancellationToken ct)
+    {
+        try
+        {
             if (!AgentContentPolicy.AllowImagePixels(path, out _)) return null;
             await Gate.WaitAsync(ct).ConfigureAwait(false);
             try
@@ -229,6 +355,10 @@ public static class ImageDecoder
             {
                 Gate.Release();
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
         }
         catch (Exception)
         {

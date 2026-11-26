@@ -5,6 +5,15 @@ using Coax.Desktop.Services;
 namespace Coax.Desktop.ViewModels;
 
 /// <summary>
+/// 规划期的可取消句柄：卡片先出现，<see cref="OrchestratorService"/> 在计划通过校验后才启动。
+/// </summary>
+public sealed class OrchestratorPlanning
+{
+    public CancellationTokenSource Cts { get; } = new();
+    public int RunId { get; init; }
+}
+
+/// <summary>
 /// 一个工作区的状态与服务容器（§九「Workspace services」）。
 /// 它不是 VM：没有会话流的绑定面，也不参与 <c>DataContext</c> 换绑。
 /// 切工作区时窗口 VM 把当前字段写回这里、再把目标工作区的字段取出来
@@ -22,6 +31,19 @@ public sealed class WorkspaceState
     // ── 工作区级服务（按需建运行时） ──
     public WorkspaceRuntime? Runtime;
     public ReviewLoopService? ReviewLoop;
+    public Services.Orchestrator.OrchestratorService? Orchestrator;
+    public OrchestratorRow? OrchestratorCard;
+    /// <summary>编排启动时绑定的会话：规划 / 主任务 / 复核 / Goal 都投递给它，切标签不改变归属。</summary>
+    public SessionRuntime? OrchestratorSession;
+    /// <summary>
+    /// 规划期状态：卡片在 <c>OrchestratorService.Start</c> 之前就可见，Stop / 普通发送必须能取消
+    /// 在途的规划回合。CTS 取消会顺带 <c>session/cancel</c>；RunId 用来废弃迟到的旧规划结果。
+    /// </summary>
+    public OrchestratorPlanning? OrchestratorPlanning;
+    /// <summary>编排 run 代次：每次启动 / 取消自增，旧代次的回包不得再启动服务。</summary>
+    public int OrchestratorRunSeq;
+    /// <summary>leader 会话归属仲裁（同 home 多进程时唯一权威放在磁盘上）。</summary>
+    public LeaderSessionClaimStore? LeaderClaims;
     public required AutomationService Automation { get; init; }
     public required VpnService Vpn { get; init; }
     public required FileTreeViewModel FileTree { get; init; }
@@ -51,6 +73,8 @@ public sealed class WorkspaceState
     public bool WorkbenchTabOpen = true;
     public bool FilesTabOpen = true;
     public bool InspectorTabOpen;
+    /// <summary>agent 运行记录页是否在页签条上（单例页面，与文件 / 检查器 / 工作台同级）。</summary>
+    public bool AgentRunsTabOpen;
     public int WorkbenchTab;
     public bool SidePaneOpen;
     public int SidePaneTab;

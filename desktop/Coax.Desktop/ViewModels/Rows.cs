@@ -82,6 +82,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 {
     private readonly System.Text.StringBuilder _stream = new();
     private bool _truncated;
+    private int _flushed;
 
     public UserRow(string text, IReadOnlyList<ImageAttachment>? images = null)
     {
@@ -93,6 +94,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _stream.Append(text);
+        _flushed = _stream.Length;
         Images = new ObservableCollection<ImageAttachment>(images ?? []);
     }
 
@@ -102,8 +104,12 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     /// <inheritdoc />
     public void FlushStreaming()
     {
+        if (_stream.Length == _flushed) return;
+        _flushed = _stream.Length;
         var text = AnsiText.Strip(_stream.ToString());
-        if (text.Length == Text.Length) return;
+        // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
+        // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
+        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
     }
 
@@ -125,7 +131,10 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
 {
     private readonly System.Text.StringBuilder _stream = new();
+    private readonly StreamingMarkdown.Scanner _scanner = new();
     private bool _truncated;
+    private int _flushed;
+    private string? _splitFor;
 
     public AssistantRow(string text)
     {
@@ -137,6 +146,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _stream.Append(text);
+        _flushed = _stream.Length;
         SplitStreaming();
     }
 
@@ -146,8 +156,13 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     /// <inheritdoc />
     public void FlushStreaming()
     {
+        // 没有新分片就不重写整串（时间片可能在同一份缓冲上被排到两次）。
+        if (_stream.Length == _flushed) return;
+        _flushed = _stream.Length;
         var text = AnsiText.Strip(_stream.ToString());
-        if (text.Length == Text.Length) return;
+        // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
+        // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
+        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
     }
 
@@ -160,16 +175,40 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     /// <remarks>MarkdownBlock 因此不会重建已渲染的块（V2.7）。</remarks>
     public string BodyText { get; private set; } = "";
 
-    /// <summary>尾部未封口部分：流式期间只走纯文本控件，不再每 chunk 重建 Markdown 树。</summary>
+    /// <summary>尾部未封口部分（纯文本回退用）：流式期间整串都写这里。</summary>
     public string TailText { get; private set; } = "";
 
+    /// <summary>
+    /// 尾部走 Markdown 渲染器的那份文本：上限之内就是整段尾部；
+    /// 超过上限时截到上限前最后一个换行为止，剩下的进 <see cref="TailPlainRest"/>。
+    /// 头段一旦切定就不再变化，已渲染的行不会因为超出上限而整体重排。
+    /// </summary>
+    public string TailMarkdown { get; private set; } = "";
+
+    /// <summary>超出上限后接在头段下面的纯文本续段（代码围栏内用等宽字体）。</summary>
+    public string TailPlainRest { get; private set; } = "";
+
     public bool HasTail => TailText.Length > 0;
+
+    public bool HasMarkdownTail => TailMarkdown.Length > 0;
+
+    public bool HasPlainTail => TailPlainRest.Length > 0;
+
+    /// <summary>续段是否落在未闭合的代码围栏里（决定续段用等宽字体）。</summary>
+    public bool TailPlainMono => TailPlainRest.Length > 0 && _scanner.InFence;
+
+    /// <summary>尾部交给 Markdown 渲染器的长度上限；超过后余量转纯文本续段，收尾并入正文时一次性定稿。</summary>
+    public const int TailMarkdownCap = 4096;
 
     partial void OnTextChanged(string value) => SplitStreaming();
 
     private void SplitStreaming()
     {
-        var (body, tail) = StreamingMarkdown.Split(Text);
+        var text = Text;
+        // 同一次文本（引用相同）不重复切分：收尾与分片写回常落在同一串上。
+        if (ReferenceEquals(text, _splitFor)) return;
+        _splitFor = text;
+        var (body, tail) = _scanner.Scan(text);
         if (body != BodyText)
         {
             BodyText = body;
@@ -177,9 +216,13 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         }
         if (tail == TailText) return;
         TailText = tail;
+        // 尾部也走 Markdown 渲染器（此前整段是纯文本，收尾时标题 / 列表 / 行内格式才一次性成型）。
+        // 上限之内逐片刷新；超过上限时把前 4 KB 固定在 Markdown 渲染器里，余量转纯文本续段，
+        // 这样已经渲染出来的行不会再换一次形。
+        SplitTail(tail);
         OnPropertyChanged(nameof(TailText));
         OnPropertyChanged(nameof(HasTail));
-        // 取证：流式期间尾部确实走纯文本支路（V2.7）；只记第一帧，避免每 chunk 写盘。
+        // 取证：尾部改走 Markdown；只记第一帧，避免每 chunk 写盘。
         if (tail.Length > 0 && !_tailMarked)
         {
             _tailMarked = true;
@@ -190,22 +233,77 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
 
     private bool _tailMarked;
 
+    /// <summary>Markdown 头段长度：第一次跨过上限时切定，之后不再前移（&gt;0 表示已冻结）。</summary>
+    private int _tailHeadFrozen = -1;
+
+    /// <summary>
+    /// 把未封口尾部切成「Markdown 头段 + 纯文本续段」。
+    /// 跨过上限的那一拍把切点定在上限内最后一个换行之后并<b>冻结</b>：头段从此不再变化，
+    /// MarkdownBlock 只解析这一次；余量走纯文本续段，已渲染的内容不会重新换形，
+    /// 也不会因为每来一行就重解析一次 4 KB 头段。
+    /// </summary>
+    private void SplitTail(string tail)
+    {
+        string markdown;
+        string rest;
+        if (tail.Length <= TailMarkdownCap)
+        {
+            _tailHeadFrozen = -1;
+            markdown = tail;
+            rest = "";
+        }
+        else
+        {
+            if (_tailHeadFrozen < 0 || _tailHeadFrozen > tail.Length)
+            {
+                var cut = tail.LastIndexOf('\n', TailMarkdownCap - 1);
+                _tailHeadFrozen = cut < 0 ? TailMarkdownCap : cut + 1;
+            }
+            markdown = tail[.._tailHeadFrozen];
+            rest = tail[_tailHeadFrozen..];
+        }
+
+        if (!string.Equals(markdown, TailMarkdown, StringComparison.Ordinal))
+        {
+            TailMarkdown = markdown;
+            OnPropertyChanged(nameof(TailMarkdown));
+            OnPropertyChanged(nameof(HasMarkdownTail));
+        }
+        if (!string.Equals(rest, TailPlainRest, StringComparison.Ordinal))
+        {
+            TailPlainRest = rest;
+            OnPropertyChanged(nameof(TailPlainRest));
+            OnPropertyChanged(nameof(HasPlainTail));
+            OnPropertyChanged(nameof(TailPlainMono));
+        }
+    }
+
     /// <summary>回合收尾：尾部并入正文，在同一个气泡容器里一次性定稿。</summary>
     public void FinalizeStreaming()
     {
+        // 先把分片缓冲落盘：收尾后的 BodyText 必须包含最后一片（时间片可能没赶上）。
+        FlushStreaming();
         if (TailText.Length == 0) return;
         BodyText = Text;
         TailText = "";
+        TailMarkdown = "";
+        TailPlainRest = "";
+        _tailHeadFrozen = -1;
         OnPropertyChanged(nameof(BodyText));
         OnPropertyChanged(nameof(TailText));
         OnPropertyChanged(nameof(HasTail));
+        OnPropertyChanged(nameof(TailMarkdown));
+        OnPropertyChanged(nameof(HasMarkdownTail));
+        OnPropertyChanged(nameof(TailPlainRest));
+        OnPropertyChanged(nameof(HasPlainTail));
+        OnPropertyChanged(nameof(TailPlainMono));
         Coax.Desktop.Services.StartTrace.Mark($"assistant.finalize len={Text.Length}");
     }
 }
 
 /// <summary>
 /// 流式正文切分：在空行处分段，代码围栏（```）内部不切。
-/// 已封口段交给 MarkdownBlock（文本不变即不重建），尾部交给纯文本。
+/// 已封口段交给 MarkdownBlock（文本不变即不重建），尾部在上限之内也交给 MarkdownBlock。
 /// </summary>
 public static class StreamingMarkdown
 {
@@ -227,6 +325,84 @@ public static class StreamingMarkdown
         var tail = string.Join("\n", lines, lastClosed + 1, lines.Length - lastClosed - 1);
         return (body, tail);
     }
+
+    /// <summary>
+    /// 增量切分器：流式追加时只扫描新增的整行，已封口段不重新拷贝。
+    /// 结果与 <see cref="Split"/> 逐字符一致（空行分段、代码围栏内不切），
+    /// 但每帧只重建尾部，长回合不再每 8ms 复制一遍全文。
+    /// </summary>
+    public sealed class Scanner
+    {
+        private int _next;                    // 下一行的行首偏移
+        private bool _inFence;                // 扫描到 _next 时是否在代码围栏内
+        private int _lastClosedSep = -1;      // 最后一个封口空行所在 '\n' 的偏移
+        private int _scanned;                 // 已扫描文本长度（文本回撤时重扫）
+        private string _tailProbe = "";       // 已扫描文本尾部 32 字符（同长替换检测）
+        private int _tailProbeAt;
+
+        /// <summary>当前是否停在未闭合的代码围栏里（尾部续段用它决定字体）。</summary>
+        public bool InFence => _inFence;
+
+        public (string Body, string Tail) Scan(string text)
+        {
+            // 增量状态建立在「已扫过的前缀没变」这个前提上。流式文本偶有同长替换 / 尾部重写
+            // （ANSI 序列跨片补齐、超长截断标记），这时只看长度会把旧结论当新结论用。
+            // 用尾部 32 字符的指纹做 O(32) 校验，不成立就整段重扫。
+            if (text.Length < _scanned || !TailStillMatches(text)) Reset();
+            while (_next < text.Length)
+            {
+                var nl = text.IndexOf('\n', _next);
+                if (nl < 0) break; // 末行还没收完，留到下一帧
+                var line = text.AsSpan(_next, nl - _next);
+                var trimmed = line.TrimStart();
+                if (trimmed.Length >= 3 && trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`')
+                {
+                    _inFence = !_inFence;
+                }
+                else if (!_inFence && line.Trim().Length == 0)
+                {
+                    _lastClosedSep = nl;
+                }
+
+                _next = nl + 1;
+            }
+
+            _scanned = text.Length;
+            RememberTail(text);
+            // 末尾那行（没有换行收尾的残行，或换行后的隐式空行）同样参与封口判定：
+            // 它是空白且不在围栏内时，整段都算已封口。它不写进 _lastClosedSep（下一次追加可能改变它）。
+            var closedSep = _lastClosedSep;
+            if (!_inFence && text.AsSpan(_next).Trim().Length == 0) closedSep = text.Length;
+            if (closedSep < 0) return ("", text);
+            if (closedSep >= text.Length - 1) return (text, "");
+            return (text[..closedSep], text[(closedSep + 1)..]);
+        }
+
+        private void Reset()
+        {
+            _next = 0;
+            _inFence = false;
+            _lastClosedSep = -1;
+            _scanned = 0;
+            _tailProbe = "";
+            _tailProbeAt = 0;
+        }
+
+        /// <summary>已扫过的尾部是否还是原样：同长替换（流式里总是发生在尾部）在这里被抓住。</summary>
+        private bool TailStillMatches(string text)
+        {
+            if (_tailProbe.Length == 0) return true;
+            if (text.Length < _tailProbeAt + _tailProbe.Length) return false;
+            return text.AsSpan(_tailProbeAt, _tailProbe.Length).SequenceEqual(_tailProbe);
+        }
+
+        private void RememberTail(string text)
+        {
+            var len = Math.Min(32, text.Length);
+            _tailProbeAt = text.Length - len;
+            _tailProbe = text.Substring(_tailProbeAt, len);
+        }
+    }
 }
 
 // ───────────────────────────── 思考行 ─────────────────────────────
@@ -235,6 +411,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 {
     private readonly System.Text.StringBuilder _stream = new();
     private bool _truncated;
+    private int _flushed;
     private readonly DateTime? _startedAt;
     private DateTime? _endedAt;
 
@@ -248,6 +425,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _stream.Append(text);
+        _flushed = _stream.Length;
         if (timed) _startedAt = DateTime.UtcNow;
     }
 
@@ -257,8 +435,12 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     /// <inheritdoc />
     public void FlushStreaming()
     {
+        if (_stream.Length == _flushed) return;
+        _flushed = _stream.Length;
         var text = AnsiText.Strip(_stream.ToString());
-        if (text.Length == Text.Length) return;
+        // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
+        // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
+        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
     }
 
@@ -318,27 +500,71 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 
 public sealed partial class ToolSection : ObservableObject
 {
+    /// <summary>JSON 探针的正文上限：再大就不解析缩进树（正文走原始文本）。</summary>
+    private const int JsonProbeMaxChars = 256 * 1024;
+
     public ToolSection(string label, string kind, string body, string? imagePath = null)
     {
         Label = label;
         Kind = kind;
-        Body = body;
-        IsJson = LooksLikeJson(body);
+        _body = body;
+        _isJson = LooksLikeJson(body);
         // 解码不占 UI 线程（G4）：先在后台按宽度缩放，完成后再换入缩略图。
         _ = LoadImageAsync(imagePath, body);
     }
 
     public string Label { get; }
     public string Kind { get; }
-    public string Body { get; }
+
+    /// <summary>
+    /// 正文：工具输出随 <c>tool_call_update</c> 增长，原地换值即可，
+    /// 不再整段替换段对象（那会重建详情容器、滚动位置归零，并重复解析 JSON）。
+    /// </summary>
+    [ObservableProperty]
+    private string _body;
 
     /// <summary>正文是完整 JSON 对象 / 数组（V2.10）：详情改走缩进树，不再铺原始大括号文本。</summary>
-    public bool IsJson { get; }
+    [ObservableProperty]
+    private bool _isJson;
 
     public bool HasBody => Body.Length > 0;
 
     /// <summary>非 JSON 正文才交给 <c>CodeText</c>；JSON 由 <c>JsonTree</c> 单独渲染。</summary>
     public bool ShowRawBody => HasBody && !IsJson;
+
+    /// <summary>退出 JSON 时再做整段确认的正文上限：超过它只做 O(尾) 检查。</summary>
+    private const int JsonExitProbeMaxChars = 64 * 1024;
+
+    /// <summary>换一段正文（工具输出追加）。JSON 判定双向维护：正文可能先以完整 JSON 出现，
+    /// 再随追加变成「JSON + 其他文本」，只做 false→true 会让详情停在 JSON 树里。
+    /// 退出判定先看尾部闭合符（O(尾)），小正文再整段解析确认；大正文每片全解析会反噬。</summary>
+    public void UpdateBody(string body)
+    {
+        if (string.Equals(Body, body, StringComparison.Ordinal)) return;
+        Body = body;
+        if (IsJson)
+        {
+            var tail = body.AsSpan().TrimEnd();
+            if (tail.Length == 0 || (tail[^1] != '}' && tail[^1] != ']'))
+            {
+                IsJson = false;
+            }
+            else if (body.Length <= JsonExitProbeMaxChars && !LooksLikeJson(body))
+            {
+                // 闭合符对得上也可能已经不是一份文档：`{...}{...}`、括号不配对。
+                IsJson = false;
+            }
+        }
+        if (!IsJson && body.Length is > 0 and <= JsonProbeMaxChars && LooksLikeJson(body)) IsJson = true;
+    }
+
+    partial void OnBodyChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasBody));
+        OnPropertyChanged(nameof(ShowRawBody));
+    }
+
+    partial void OnIsJsonChanged(bool value) => OnPropertyChanged(nameof(ShowRawBody));
 
     /// <summary>工具输出里的图片（V3.6）：先看本地文件，再看正文里的 data URI。</summary>
     [ObservableProperty]
@@ -394,7 +620,7 @@ public sealed partial class ToolSection : ObservableObject
     {
         var trimmed = body.AsSpan().TrimStart();
         if (trimmed.Length < 2 || (trimmed[0] != '{' && trimmed[0] != '[')) return false;
-        if (body.Length > 256 * 1024) return false;
+        if (body.Length > JsonProbeMaxChars) return false;
         try
         {
             using var _ = System.Text.Json.JsonDocument.Parse(body);
@@ -451,6 +677,20 @@ public sealed partial class ToolRow : TranscriptRow
     private string _path = "";
 
     public ObservableCollection<ToolSection> Sections { get; } = [];
+
+    /// <summary>「输出」段缓存：每次更新原地改正文，不必先扫 <see cref="Sections"/> 再整段替换。</summary>
+    public ToolSection? OutputSection { get; set; }
+
+    /// <summary>「图片」段缓存：路径行只建一次缩略图段。</summary>
+    public ToolSection? ImageSection { get; set; }
+
+    /// <summary>按段类型取已有段（段数很少，线性找即可）。</summary>
+    public ToolSection? FindSection(string kind)
+    {
+        foreach (var section in Sections)
+            if (section.Kind == kind) return section;
+        return null;
+    }
 
     public override void Dispose()
     {
@@ -629,8 +869,16 @@ public sealed partial class ToolBatchRow : TranscriptRow
     public bool Remove(TranscriptRow row)
     {
         if (row is not ToolRow tool || !Items.Remove(tool)) return false;
+        tool.PropertyChanged -= OnItemChanged;
         Refresh();
         return true;
+    }
+
+    /// <summary>批行被移出渲染窗口：解除对成员的订阅，避免被裁掉的行一直挂在批行上。</summary>
+    public override void Dispose()
+    {
+        foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
+        base.Dispose();
     }
 
     [RelayCommand]
@@ -643,18 +891,48 @@ public sealed partial class ToolBatchRow : TranscriptRow
         if (e.PropertyName is nameof(ToolRow.Status)) Refresh();
     }
 
+    // 上次通知过的聚合值：批内一条状态变化不必把 10 个派生通知全部重发。
+    private string? _notifiedLabel;
+    private string? _notifiedKind;
+    private bool? _notifiedRead;
+    private bool? _notifiedSearch;
+    private bool? _notifiedWrite;
+    private bool? _notifiedExecute;
+    private bool? _notifiedFailed;
+    private bool? _notifiedRunning;
+    private bool? _notifiedCompleted;
+    private string? _notifiedStatus;
+
     private void Refresh()
     {
-        OnPropertyChanged(nameof(Label));
-        OnPropertyChanged(nameof(KindTag));
-        OnPropertyChanged(nameof(BeadRead));
-        OnPropertyChanged(nameof(BeadSearch));
-        OnPropertyChanged(nameof(BeadWrite));
-        OnPropertyChanged(nameof(BeadExecute));
-        OnPropertyChanged(nameof(IsFailed));
-        OnPropertyChanged(nameof(IsRunning));
-        OnPropertyChanged(nameof(IsCompleted));
-        OnPropertyChanged(nameof(StatusText));
+        var failed = Items.Any(i => i.IsFailed);
+        var running = !failed && Items.Any(i => i.IsRunning);
+        var completed = !failed && !running && Items.Count > 0 && Items.All(i => i.IsCompleted);
+        var status = failed ? "失败" : running ? "运行中" : completed ? "完成" : "";
+        var label = Label;
+        var kind = KindTag;
+        var read = BeadRead;
+        var search = BeadSearch;
+        var write = BeadWrite;
+        var execute = BeadExecute;
+
+        Notify(ref _notifiedLabel, label, nameof(Label));
+        Notify(ref _notifiedKind, kind, nameof(KindTag));
+        Notify(ref _notifiedRead, read, nameof(BeadRead));
+        Notify(ref _notifiedSearch, search, nameof(BeadSearch));
+        Notify(ref _notifiedWrite, write, nameof(BeadWrite));
+        Notify(ref _notifiedExecute, execute, nameof(BeadExecute));
+        Notify(ref _notifiedFailed, failed, nameof(IsFailed));
+        Notify(ref _notifiedRunning, running, nameof(IsRunning));
+        Notify(ref _notifiedCompleted, completed, nameof(IsCompleted));
+        Notify(ref _notifiedStatus, status, nameof(StatusText));
+    }
+
+    private void Notify<T>(ref T? cache, T value, string name)
+    {
+        if (EqualityComparer<T?>.Default.Equals(cache, value)) return;
+        cache = value;
+        OnPropertyChanged(name);
     }
 }
 
@@ -1090,6 +1368,10 @@ public sealed partial class ElicitationCardRow : TranscriptRow
 public sealed partial class ToastViewModel(string text) : ObservableObject
 {
     public string Text { get; } = text;
+
+    /// <summary>正在退场：视图据此播 0.16 s 淡出，之后由 ViewModel 从集合里移除。</summary>
+    [ObservableProperty]
+    private bool _isLeaving;
 }
 
 // ───────────────────────────── 计划行 ─────────────────────────────
@@ -1191,43 +1473,70 @@ public sealed partial class PlanRow : TranscriptRow
         OnPropertyChanged(nameof(Summary));
         OnPropertyChanged(nameof(CountText));
     }
+}
 
-    // ── C2 计划审批（cindy PlanReviewBubble 语义：Approve/Feedback/Cancel + 过期痕迹） ──
-    // ACP 协议没有 agent 发起的 plan-review 请求，审批条由用户在最新一处 plan 行上触发：
-    // 批准 → 回发确认指令；反馈 → 预填输入框；取消 → 仅收起（agent 留在计划模式）。
-    public const string ReviewPending = "pending";
+/// <summary>
+/// 任务编排卡片：一行展示主任务 + 次要任务双通道的进度、复核结论与停止入口
+/// （对齐 ChatACP orchestratorCard 的 planning / running / reviewing / done / error / review_failed）。
+/// 状态由 <see cref="Services.Orchestrator.OrchestratorService"/> 推送，行只负责渲染。
+/// </summary>
+public sealed partial class OrchestratorRow(string planId) : TranscriptRow
+{
+    public string PlanId { get; } = planId;
 
-    /// <summary>审批状态：pending / approved / feedback / cancelled / expired。worker 转写里的 plan 行无 Owner，不出审批条。</summary>
-    [ObservableProperty] private string _reviewState = ReviewPending;
-
-    /// <summary>挂了 Owner 的才是主会话 plan 行（worker 转写共用此模板但不挂）。</summary>
     public MainWindowViewModel? Owner { get; set; }
 
-    public bool ReviewVisible => Owner is not null && ReviewState == ReviewPending;
+    [ObservableProperty] private string _title = "编排 · 规划中";
 
-    public bool ReviewSettled => Owner is not null && ReviewState != ReviewPending;
+    [ObservableProperty] private string _detail = "";
 
-    public string ReviewStateText => ReviewState switch
+    [ObservableProperty] private string _status = "planning";
+
+    [ObservableProperty] private string _goal = "";
+
+    [ObservableProperty] private string _verdict = "";
+
+    public override string Role => "orchestrator";
+
+    /// <summary>卡片上只保留一条编排（同一 Card 复用），完成态也可回看。</summary>
+    public bool CanStop => Status is "planning" or "running" or "reviewing";
+
+    public bool IsDone => Status == "done";
+
+    public bool IsFailed => Status is "error" or "review_failed" or "rejected";
+
+    public bool HasDetail => Detail.Length > 0;
+
+    public bool HasGoal => Goal.Length > 0;
+
+    public string StatusText => Status switch
     {
-        "approved" => "已批准 · 按此计划执行",
-        "feedback" => "已反馈 · 在下方输入框继续补充",
-        "expired" => "已过期 · 新计划已就绪",
-        "cancelled" => "已取消审批",
-        _ => "",
+        "planning" => "规划中",
+        "running" => "运行中",
+        "reviewing" => "复核中",
+        "done" => "完成",
+        "review_failed" => "复核未通过",
+        "rejected" => "计划被拒",
+        "cancelled" => "已取消",
+        _ => "失败",
     };
 
-    partial void OnReviewStateChanged(string value)
+    public void Apply(string title, string detail, string status, string goal, string? verdict)
     {
-        OnPropertyChanged(nameof(ReviewVisible));
-        OnPropertyChanged(nameof(ReviewSettled));
-        OnPropertyChanged(nameof(ReviewStateText));
+        Title = title;
+        Detail = detail;
+        Status = status;
+        Goal = goal;
+        Verdict = verdict ?? "";
+        OnPropertyChanged(nameof(CanStop));
+        OnPropertyChanged(nameof(IsDone));
+        OnPropertyChanged(nameof(IsFailed));
+        OnPropertyChanged(nameof(HasDetail));
+        OnPropertyChanged(nameof(HasGoal));
+        OnPropertyChanged(nameof(StatusText));
     }
 
-    [RelayCommand] private void ApprovePlan() => Owner?.ApprovePlan(this);
-
-    [RelayCommand] private void StartFeedback() => Owner?.FeedbackPlan(this);
-
-    [RelayCommand] private void CancelPlanReview() => Owner?.CancelPlanReview(this);
+    [RelayCommand] private void Stop() => Owner?.StopOrchestration();
 }
 
 /// <summary>ACP initialize 返回的一条 <c>authMethods</c>（A19 登录入口）。</summary>

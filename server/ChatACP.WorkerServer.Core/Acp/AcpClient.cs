@@ -17,6 +17,17 @@ public sealed class AcpProtocolException : Exception
 }
 
 /// <summary>
+/// 外部双工端（Grok leader 共享后端）：<see cref="AcpClient"/> 只负责 JSON-RPC 语义，
+/// 读写交给调用方的管道；不 spawn 进程，也不进入 <c>taskkill</c> / Job Object 路径。
+/// </summary>
+public interface IAcpDuplex
+{
+    Task SendLineAsync(string line, CancellationToken ct = default);
+    Task RunReadLoopAsync(Action<string> onLine, CancellationToken ct);
+    Task CloseAsync();
+}
+
+/// <summary>
 /// AcpClient 移植（src/acp-module/acp/client.ts）：spawn ACP agent + stdio 上
 /// NDJSON JSON-RPC 2.0 交换。stderr 全速排空（防 Windows ~64KB 管道满死锁）；
 /// pending 请求按 id 匹配；进程退出 → reject 全部 pending（`agent exited (code=N)`）。
@@ -38,6 +49,8 @@ public sealed class AcpClient : IAsyncDisposable
     private const int StderrTailMaxChars = 8 * 1024;
 
     private SpawnedAgent? _agent;
+    private IAcpDuplex? _duplex;
+    private CancellationTokenSource? _duplexCts;
     private StreamWriter? _stdin;
     private long _nextId = 1;
     private int _exitHandled;
@@ -68,10 +81,27 @@ public sealed class AcpClient : IAsyncDisposable
     public event Action<int?>? OnExited;
     public event Action<Exception>? OnProcessError;
 
-    public bool IsAlive => !_exited && _agent is not null;
+    /// <summary>
+    /// 双工流读循环结束（leader 的 acp 帧通道断开）。<see cref="HoldOnDuplexClose"/> 为 true 时
+    /// 不再按进程退出收敛，由宿主决定重连还是放弃（ChatACP §5.6 的 leader reconnect 前提）。
+    /// </summary>
+    public event Action? DuplexClosed;
+
+    /// <summary>双工流断开时保持 client 可观察（不写 exit 态），交给宿主重连。</summary>
+    public bool HoldOnDuplexClose { get; set; }
+
+    /// <summary>
+    /// A handler returns this sentinel when another leader subscriber already answered the same
+    /// interaction: the JSON-RPC response must be swallowed instead of sent twice.
+    /// </summary>
+    public static readonly object SkipReply = new();
+
+    public bool IsAlive => !_exited && (_agent is not null || _duplex is not null);
     public int? Pid => _agent?.Pid;
     public long ProcessStartTime => _agent?.StartTime ?? 0;
     public int? ExitCode => _exitCode;
+    /// <summary>通过 <see cref="AttachDuplex"/> 接管的共享后端时为 true（无本地进程）。</summary>
+    public bool IsDuplexAttached => _duplex is not null;
     /// <summary>stderr 尾部（诊断用；全速排空不受此缓冲限制）。</summary>
     public string StderrTail { get { lock (_stderrTail) return _stderrTail.ToString(); } }
 
@@ -110,6 +140,37 @@ public sealed class AcpClient : IAsyncDisposable
             HandleProcessExit(code);
         }, CancellationToken.None);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 接管一条已存在的双工流（Grok leader 的 <c>acp</c> 帧通道）。
+    /// 不 spawn 本地进程，因此不持有 PID、不进 taskkill；关闭只影响本连接。
+    /// 读循环结束（对端关闭 / 协议错误）→ 与进程退出同样结算 pending。
+    /// </summary>
+    public void AttachDuplex(IAcpDuplex duplex)
+    {
+        if (_agent is not null && !_exited)
+            throw new InvalidOperationException("AcpClient already started");
+        if (_duplex is not null)
+            throw new InvalidOperationException("AcpClient already attached");
+        _duplex = duplex;
+        _duplexCts = new CancellationTokenSource();
+        var ct = _duplexCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try { await duplex.RunReadLoopAsync(HandleLine, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { try { OnProcessError?.Invoke(ex); } catch { } }
+            if (HoldOnDuplexClose && !ct.IsCancellationRequested)
+            {
+                // Leader transport lost: fail in-flight calls but keep the client out of the
+                // permanent exit state so the host can attach a new duplex (§5.6).
+                RejectAllPending(new WorkerServerException(ErrorCodes.Internal, "leader channel closed"));
+                try { DuplexClosed?.Invoke(); } catch { /* host handler must not break the loop */ }
+                return;
+            }
+            HandleProcessExit(null);
+        }, CancellationToken.None);
     }
 
     // ───────────────────────────── requests ─────────────────────────────
@@ -393,6 +454,11 @@ public sealed class AcpClient : IAsyncDisposable
         {
             var handler = RequestHandler;
             var result = handler is not null ? await handler(method, parameters).ConfigureAwait(false) : null;
+            if (ReferenceEquals(result, SkipReply))
+            {
+                // Resolved elsewhere (leader interaction_resolved): one interaction, one answer.
+                return;
+            }
             response = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
@@ -444,13 +510,24 @@ public sealed class AcpClient : IAsyncDisposable
 
     private void Write(JsonObject msg)
     {
+        var duplex = _duplex;
         var writer = _stdin;
-        if (writer is null || _exited) throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
+        if (_exited || (duplex is null && writer is null))
+            throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
         var json = msg.ToJsonString();
         try { WireTap?.Invoke("out", json); } catch { /* 抓取失败不影响协议 */ }
+        if (duplex is not null)
+        {
+            lock (_writeLock)
+            {
+                // leader 帧写本身带异步闸门；这里同步等一次管道写，保持 JSON-RPC 顺序。
+                duplex.SendLineAsync(json).GetAwaiter().GetResult();
+            }
+            return;
+        }
         lock (_writeLock)
         {
-            writer.Write(json);
+            writer!.Write(json);
             writer.Write("\n");
             writer.Flush();
         }
@@ -461,6 +538,15 @@ public sealed class AcpClient : IAsyncDisposable
     /// </summary>
     public async Task StopAsync(int graceMs = 2000, Action<string>? log = null)
     {
+        var duplex = _duplex;
+        if (duplex is not null)
+        {
+            _duplexCts?.Cancel();
+            try { await duplex.CloseAsync().ConfigureAwait(false); }
+            catch (Exception ex) { log?.Invoke($"[acp] duplex close error: {ex.Message}"); }
+            HandleProcessExit(_exitCode);
+            return;
+        }
         var agent = _agent;
         if (agent is null || _exited) return;
         try
@@ -493,6 +579,9 @@ public sealed class AcpClient : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         _agent?.Dispose();
         _agent = null;
+        _duplexCts?.Dispose();
+        _duplexCts = null;
+        _duplex = null;
     }
 
     // ───────────────────────────── pending key ─────────────────────────────
