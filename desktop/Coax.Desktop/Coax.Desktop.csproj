@@ -6,6 +6,8 @@
     <AssemblyName>Coax.Desktop</AssemblyName>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- P0（2026-11-27 界面重构）：包版本锁定，升级必须显式改锁文件。 -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- 任务栏 / 标题栏 / 资源管理器图标：与左栏品牌标同一个字形与渐变（Assets/app.ico 由
          ChatACP 的 acp-mark.png 上色生成，含 16–256 多尺寸）。 -->
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
@@ -17,11 +19,25 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- R0：随包 ConPTY 后端（Windows Terminal 的 winconpty，MIT，见 conpty\LICENSE.txt）。
+         二进制不入库：desktop\fetch-conpty.ps1 在编译前按需下载，按 RID 分子目录；
+         ConPtyApi 按 RuntimeInformation.ProcessArchitecture 选择。
+         发布目录与 bin 输出都要带，缺文件时运行期回退 kernel32 并在诊断里告警。 -->
+    <None Remove="conpty\**\*" />
+    <Content Include="conpty\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.4" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- P4：终端渲染/交互层（XTerm.NET + Porta.Pty 随包带传递依赖）。回退开关 COAX_TERMINAL_LEGACY=1。 -->
+    <PackageReference Include="Iciclecreek.Avalonia.Terminal" Version="4.1.4" />
   </ItemGroup>
 
   <ItemGroup>

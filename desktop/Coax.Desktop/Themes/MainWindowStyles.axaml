@@ -425,6 +425,25 @@
   <Style Selector="Button.ftRow.dir">
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+
+  <!-- 源代码管理行的状态字母：U/A 新增、D 删除、M 修改（VS Code gitDecoration 的语义色）。 -->
+  <Style Selector="TextBlock.scmLetter">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.scmLetter.gitNew">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.scmLetter.gitDeleted">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.scmLetter.gitModified">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
   <Style Selector="ctl|CoaxIcon.ftArrow">
     <Setter Property="Width" Value="12" />
     <Setter Property="Height" Value="12" />

@@ -67,6 +67,34 @@ public partial class ChangeEntry : ObservableObject
 
     public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
 
+    /// <summary>git 状态码（porcelain XY；空 = 来自 agent 写入台账，没有 git 状态）。</summary>
+    public string GitCode { get; init; } = "";
+
+    /// <summary>相对仓库根的目录（源代码管理列表的第二行）；空 = 仓库根。</summary>
+    public string GitFolder { get; init; } = "";
+
+    /// <summary>源代码管理列表的状态字母：U 未跟踪 / A 新增 / D 删除 / M 修改。</summary>
+    public string GitLetter => GitCode switch
+    {
+        "" => IsNew ? "A" : "M",
+        "??" => "U",
+        _ when GitCode.Contains('D') => "D",
+        _ when GitCode.Contains('A') => "A",
+        _ => "M",
+    };
+
+    public bool GitIsNew => GitLetter is "U" or "A";
+
+    public bool GitIsDeleted => GitLetter == "D";
+
+    public bool GitIsModified => GitLetter == "M";
+
+    /// <summary>Diff 左栏 / 源代码管理列表共用的徽标：git 条目用状态字母，台账条目用 NEW / MOD。</summary>
+    public string DisplayBadge => GitCode.Length > 0 ? GitLetter : Badge;
+
+    /// <summary>源代码管理列表第二行：相对目录，仓库根目录显示成 <c>./</c>。</summary>
+    public string GitFolderText => GitFolder.Length == 0 ? "./" : GitFolder + "/";
+
     public bool IsNew => _before is null;
 
     public string Badge => IsNew ? "NEW" : "MOD";

@@ -55,6 +55,12 @@ public sealed class Osc133Parser
         get { lock (_gate) return _submittedCommand; }
     }
 
+    /// <summary>
+    /// shell 集成 nonce（R3）：设置后只接受 E/D 标记末尾回带同一个串的命令行，
+    /// 防止输出里的伪造 OSC 把任意文本写进命令历史。null 表示不校验（旧脚本）。
+    /// </summary>
+    public string? Nonce { get; set; }
+
     /// <summary>命令变更计数（每拿到一条新命令行 +1），给调用方做变更判断。</summary>
     public int CommandVersion
     {
@@ -96,6 +102,7 @@ public sealed class Osc133Parser
                         }
                         var body = s[(i + 2)..end];
                         if (body.StartsWith("133;", StringComparison.Ordinal)) Handle(body);
+                        else if (body.StartsWith("633;", StringComparison.Ordinal)) Handle633(body[4..]);
                         else feed.Append(s, i, end + terminator - i);
                         i = end + terminator;
                         continue;
@@ -184,6 +191,7 @@ public sealed class Osc133Parser
             {
                 // PSReadLine 在回车后、执行前写 E：上一条命令的迟到输出到此为止，
                 // 本条命令的输出从 E 之后开始。顺带清掉提示符正文与命令行回显。
+                if (!NonceOk(parts, 3)) break;
                 var command = Decode(parts[2]);
                 if (command.Length == 0) break; // 空回车没有历史记录，不新开输出窗口
                 FlushLate(command);
@@ -197,6 +205,7 @@ public sealed class Osc133Parser
             }
             case "D":
             {
+                if (!NonceOk(parts, 4)) break;
                 int? exit = parts.Length >= 3 && int.TryParse(parts[2], out var code) ? code : null;
                 if (parts.Length >= 4 && parts[3].Length > 0)
                 {
@@ -234,6 +243,39 @@ public sealed class Osc133Parser
         }
     }
 
+    /// <summary>
+    /// OSC 633（VS Code shell integration）：A/B/C/D/E 与 133 同义，多一个可选的 nonce 字段；
+    /// <c>P</c> 属性（Cwd / IsWindows 等）只做剥离，不进屏幕与非 633 文本。
+    /// </summary>
+    private void Handle633(string body)
+    {
+        var parts = body.Split(';');
+        if (parts.Length == 0) return;
+        switch (parts[0])
+        {
+            case "A":
+            case "B":
+            case "C":
+                // 提示符边界不带命令文本，不参与 nonce 校验（VS Code 自带的 633 脚本没有我们的 nonce）。
+                Handle("133;" + (parts[0] == "C" ? "B" : parts[0]));
+                break;
+            case "E" when parts.Length >= 2:
+                if (!NonceOk(parts, 2)) return;
+                Handle("133;E;" + parts[1] + (Nonce is null ? "" : ";" + Nonce));
+                break;
+            case "D" when parts.Length >= 2:
+                if (!NonceOk(parts, 2)) return;
+                // 133 的 D 字段是 exit;command;nonce；633 的 D 不带命令行，用空命令位占住 index 3。
+                Handle("133;D;" + parts[1] + ";;" + (Nonce ?? ""));
+                break;
+            // P（属性）、Cwd 及其它扩展：剥离即可。
+        }
+    }
+
+    /// <summary>nonce 未设置时恒真；设置后比较指定下标。</summary>
+    private bool NonceOk(string[] parts, int index) =>
+        Nonce is null || (parts.Length > index && string.Equals(parts[index], Nonce, StringComparison.Ordinal));
+
     /// <summary>记录「当前前台命令行」（E 提交 / D 结束），供终端条目命名。</summary>
     private void SubmitCommand(string command)
     {
@@ -247,9 +289,13 @@ public sealed class Osc133Parser
     private void AddRecord(string command, int? exit, string text, bool truncated)
     {
         _records.Add(new TerminalCommandRecord(command.Trim(), exit, text, truncated));
+        RecordVersion++;
         if (_records.Count > MaxRecords) _records.RemoveAt(0);
         _lastCommand = "";
     }
+
+    /// <summary>命令记录版本：每追加一条 +1。渲染侧据此判断「是否有新命令结束」，不复制记录。</summary>
+    public int RecordVersion { get; private set; }
 
     /// <summary>
     /// 提示符正文结束（SOH 哨兵）：只翻转状态，不结束记录。
@@ -259,6 +305,11 @@ public sealed class Osc133Parser
     {
         _inPrompt = false;
         PromptReady = true;
+        // 提示符已完整渲染：把「提示符正文 + 迟到输出」当场归并到上一条记录。
+        // 命令输出可能晚于 D 到达（PowerShell 的管道输出由宿主缓冲写盘），此前只能等下一次 E
+        // 才归并；用户若停在这条提示符上不再输入，最后一条命令的输出就永远记不上。
+        // 到这里 Q 已给出提示符正文、SOH 也已确认正文结束，剩余文本就是上一条命令的真实输出。
+        FlushLate(null);
     }
 
     /// <summary>
@@ -332,6 +383,9 @@ public static class ShellIntegration
     public const string Script = """
         $global:__coaxHistoryId = (Get-History -Count 1 -ErrorAction SilentlyContinue).Id
         $global:__coaxPrompt = $function:prompt
+        # nonce（R3）：宿主随机串；E/D 标记必须回带，输出里的伪造标记会被解析侧丢弃。
+        $global:__coaxNonce = $env:COAX_TERM_NONCE
+        $global:__coaxSuffix = if ($global:__coaxNonce) { ";" + $global:__coaxNonce } else { "" }
         # 命令提交标记（E）：PSReadLine 在回车后、执行前调 AddToHistoryHandler；
         # 用它划出「上一条命令的迟到输出」与「本条命令输出」的边界。
         $global:__coaxHistoryHandler = $null
@@ -343,7 +397,9 @@ public static class ShellIntegration
                 try { if ($global:__coaxHistoryHandler) { $keep = & $global:__coaxHistoryHandler $line } } catch { }
                 try {
                     $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$line))
-                    [Console]::Out.Write("$([char]27)]133;E;$b$([char]7)")
+                    # C 是命令开始（控件用 A/B/C/D 推 ShellState，C 缺了永远停在 Prompt）；
+                    # E 是 Coax 自己的历史边界，带 nonce。
+                    [Console]::Out.Write("$([char]27)]133;C$([char]7)$([char]27)]133;E;$b$($global:__coaxSuffix)$([char]7)")
                     [Console]::Out.Flush()
                 } catch { }
                 return $keep
@@ -361,7 +417,7 @@ public static class ShellIntegration
             if ($hist -and $hist.Id -ne $global:__coaxHistoryId -and $hist.CommandLine -notlike '*__coaxPrompt*') {
                 $global:__coaxHistoryId = $hist.Id
                 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$hist.CommandLine))
-                $mark = "$([char]27)]133;D;$exit;$b64$([char]7)$mark"
+                $mark = "$([char]27)]133;D;$exit;$b64$($global:__coaxSuffix)$([char]7)$mark"
             }
             $body = [string]$(if ($global:__coaxPrompt) { & $global:__coaxPrompt }
                     else { "PS $($executionContext.SessionState.Path.CurrentLocation)> " })

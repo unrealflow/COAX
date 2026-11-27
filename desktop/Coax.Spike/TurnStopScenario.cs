@@ -121,8 +121,15 @@ public static class TurnStopScenario
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "desktop"))) dir = dir.Parent;
         if (dir is null) return null;
-        var path = Path.Combine(dir.FullName, "desktop", "Coax.MockAgent", "bin", "Debug", "net9.0", "Coax.MockAgent.exe");
-        return File.Exists(path) ? path : null;
+        // TFM 目录名从当前产物推出（升级 .NET 后不用改这里）；旧 net9.0 产物也认。
+        var tfm = Path.GetFileName(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
+        foreach (var config in new[] { "Debug", "Release" })
+        foreach (var folder in new[] { tfm, "net10.0", "net9.0" })
+        {
+            var path = Path.Combine(dir.FullName, "desktop", "Coax.MockAgent", "bin", config, folder, "Coax.MockAgent.exe");
+            if (File.Exists(path)) return path;
+        }
+        return null;
     }
 
     private static void Check(List<string> failures, string name, bool ok, string detail)

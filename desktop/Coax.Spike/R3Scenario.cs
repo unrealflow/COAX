@@ -350,6 +350,9 @@ public static class R3Scenario
             LeaderAutoStart = true,
             LeaderStartTimeoutMs = 300,
             LeaderConnectTimeoutMs = 200,
+            // 隔离发现：本机若已有 leader，默认 socket / 已绑定管道会先连上，spawn 分支永远跑不到。
+            LeaderDiscoveryHome = Path.Combine(Path.GetTempPath(), "coax-spike-leader-" + Guid.NewGuid().ToString("N")),
+            LeaderDiscoveryIncludeBoundPipes = false,
             ExtraEnv = new Dictionary<string, string> { ["GROK_SANDBOX"] = "off" },
             Log = logs.Add,
         });

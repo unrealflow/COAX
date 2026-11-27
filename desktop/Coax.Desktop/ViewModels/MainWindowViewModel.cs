@@ -97,10 +97,20 @@ public sealed partial class InsChannelRow(string id, string title, string kind) 
     partial void OnPendingPermissionChanged(bool value) => OnPropertyChanged(nameof(BadgeText));
 }
 
-/// <summary>@ 文件提及的一条候选（Kind: "file" / "dir"，Path 为相对工作区根）。</summary>
-public sealed record MentionHit(string Kind, string Path)
+/// <summary>
+/// @ 文件提及的一条候选（Kind: "file" / "dir"，Path 为相对工作区根）。
+/// 可选中：浮层里的 ↑/↓ 由 <see cref="MainWindowViewModel.MentionIndex"/> 回写 <see cref="IsSelected"/>。
+/// </summary>
+public sealed partial class MentionHit(string kind, string path) : ObservableObject
 {
+    public string Kind { get; } = kind;
+
+    public string Path { get; } = path;
+
     public string KindText => Kind == "dir" ? "目录" : "文件";
+
+    [ObservableProperty]
+    private bool _isSelected;
 }
 
 /// <summary>Inspector 详情卡里的一行键值（nx `.ins-kv` / `.ins-kv-key` / `.ins-kv-val`）。</summary>
@@ -356,10 +366,19 @@ public sealed record AgentConfigRow(
         : Command + (string.IsNullOrWhiteSpace(ApprovalMode) ? "" : " · approval=" + ApprovalMode);
 }
 
-/// <summary>命令面板条目。</summary>
-public sealed record CommandItem(string Name, string Description, string Source)
+/// <summary>命令面板条目。可选中：面板里的 ↑/↓ 由 <see cref="MainWindowViewModel.PaletteIndex"/> 回写。</summary>
+public sealed partial class CommandItem(string name, string description, string source) : ObservableObject
 {
+    public string Name { get; } = name;
+
+    public string Description { get; } = description;
+
+    public string Source { get; } = source;
+
     public string Meta => Source == "agent" ? "agent" : "应用";
+
+    [ObservableProperty]
+    private bool _isSelected;
 }
 
 /// <summary>
@@ -960,6 +979,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             LeaderClaims = new LeaderSessionClaimStore(LeaderWindowId),
             FileTree = new FileTreeViewModel(path),
             FileViewer = new FileViewerViewModel(path),
+            SourceControl = new SourceControlViewModel(path),
             VpnPanel = new VpnPanelViewModel(vpn),
             AutomationPanel = new AutomationPanelViewModel(automation, path,
                 () => AutoContinueEnabled, value => SetAutoContinueEnabled(value),
@@ -983,6 +1003,23 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 return;
             }
             FileViewer.Open(file);
+            OpenFilesTab();
+        });
+        // 源代码管理：点行开 Diff（左侧文件列表切到本页的 git 变更集）；右键 / 外部入口开文件。
+        state.SourceControl.DiffRequested += entry => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            OpenSourceControlDiff(entry);
+        });
+        state.SourceControl.FileRequested += entry => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            if (FileOpenRequested is { } openInView)
+            {
+                openInView(entry.Path);
+                return;
+            }
+            FileViewer.Open(entry.Path);
             OpenFilesTab();
         });
         // cron 到点：逐条记进本工作区的提醒列表；当前工作区顺手处理（输入框为空才填），
@@ -1036,6 +1073,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         s.WorkbenchTabOpen = WorkbenchTabOpen;
         s.FilesTabOpen = FilesTabOpen;
         s.InspectorTabOpen = InspectorTabOpen;
+        s.SourceControlTabOpen = SourceControlTabOpen;
         s.AgentRunsTabOpen = AgentRunsTabOpen;
         s.WorkbenchTab = WorkbenchTab;
         s.SidePaneOpen = SidePaneOpen;
@@ -1106,6 +1144,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             _workbenchTabOpen = s.WorkbenchTabOpen;
             _filesTabOpen = s.FilesTabOpen;
             _inspectorTabOpen = s.InspectorTabOpen;
+            _sourceControlTabOpen = s.SourceControlTabOpen;
             _agentRunsTabOpen = s.AgentRunsTabOpen;
             _sidePaneOpen = s.SidePaneOpen;
             _terminalOpen = s.TerminalOpen;
@@ -1243,6 +1282,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.tabs {stateClock.Elapsed.TotalMilliseconds:0.0}");
         RestoreSessionSurface();
         RestoringState = false;
+        // Diff 左栏回到 agent 台账（切工作区后旧的 git 变更集不再属于当前视图）。
+        SetDiffFiles(null);
+        // 停在该工作区的源代码管理页时补一次扫描。
+        if (ShowSourceControlPanel) _ = SourceControl.RefreshAsync();
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.surface {stateClock.Elapsed.TotalMilliseconds:0.0}");
     }
 #pragma warning restore MVVMTK0034
@@ -1622,6 +1665,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     public ObservableCollection<CommandItem> PaletteHits { get; } = [];
 
+    /// <summary>
+    /// 命令面板的键盘选中项（-1 = 无）。ChatACP 的 slash palette 用 ↑/↓ 移动、Enter/Tab 执行，
+    /// 打开时默认落在第一条。
+    /// </summary>
+    public int PaletteIndex { get; private set; } = -1;
+
     public ObservableCollection<SessionListItem> Sessions => _state.SessionList;
 
     /// <summary>
@@ -1975,6 +2024,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     public FileViewerViewModel FileViewer => _state.FileViewer;
 
+    /// <summary>源代码管理页（git 变更列表）；每个工作区一份，根目录随工作区走。</summary>
+    public SourceControlViewModel SourceControl => _state.SourceControl;
+
     /// <summary>
     /// 当前终端页签的视图模型。终端是唯一可多实例的右栏 kind，每个页签一份独立 PTY；
     /// 未选中任何终端页签时回落到工作区自带的那个（详情见 <see cref="TerminalTabs"/>）。
@@ -2054,7 +2106,16 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     public bool ShowInspectorPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 3 && InspectorTabOpen;
 
+    public bool ShowSourceControlPanel =>
+        DetailsOpen && !DetailsPickerOpen && DetailsTab == SourceControlTabIndex && SourceControlTabOpen;
+
     public bool ShowAgentRunsPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == AgentRunsTabIndex && AgentRunsTabOpen;
+
+    /// <summary>
+    /// 源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理）。
+    /// 枚举 <see cref="DetailsTabKind"/> 的 SourceControl 取同一个编号。
+    /// </summary>
+    public const int SourceControlTabIndex = 5;
 
     /// <summary>
     /// agent 运行记录页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器）。
@@ -2074,6 +2135,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     [ObservableProperty]
     private bool _inspectorTabOpen;
 
+    /// <summary>源代码管理页是否在条上（与文件 / 检查器同级的单例页面）；从 + 入口或页头 chip 打开。</summary>
+    [ObservableProperty]
+    private bool _sourceControlTabOpen;
+
     /// <summary>
     /// agent 运行记录页是否在条上：与文件 / 检查器 / 工作台同级的单例页面。
     /// 默认不占条位，从页头 chip、入口页或面板菜单打开，× 收起后仍可再次打开。
@@ -2086,6 +2151,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     partial void OnFilesTabOpenChanged(bool value) => RefreshDetailsTabs();
 
     partial void OnInspectorTabOpenChanged(bool value) => RefreshDetailsTabs();
+
+    partial void OnSourceControlTabOpenChanged(bool value) => RefreshDetailsTabs();
 
     partial void OnAgentRunsTabOpenChanged(bool value) => RefreshDetailsTabs();
 
@@ -2129,7 +2196,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     /// <summary>右栏里还有任何页签（空态按钮组的反面）。</summary>
     public bool HasAnyDetailsTab =>
-        WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen || AgentRunsTabOpen;
+        WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen
+        || SourceControlTabOpen || AgentRunsTabOpen;
 
     /// <summary>页签条上的 kind（0..3）当前是否在条上；终端按「有没有终端页签」判定。</summary>
     public bool IsPaneTabOpen(int kind) => kind switch
@@ -2139,6 +2207,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         2 => HasTerminalTab,
         3 => InspectorTabOpen,
         4 => AgentRunsTabOpen,
+        SourceControlTabIndex => SourceControlTabOpen,
         _ => false,
     };
 
@@ -2150,6 +2219,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             case 1: FilesTabOpen = open; break;
             case 3: InspectorTabOpen = open; break;
             case 4: AgentRunsTabOpen = open; break;
+            case SourceControlTabIndex: SourceControlTabOpen = open; break;
             case 2:
                 // 终端没有单一开关：收起这个 kind 等于关掉本工作区的全部终端页签。
                 if (!open) CloseAllTerminalTabs();
@@ -2172,23 +2242,95 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         row.Terminal.EnsureStarted();
     }
 
-    private TerminalTabRow CreateTerminalTab(string? title = null)
+    /// <summary>按 profile 新建终端（页签条菜单 / 空态入口 / 右键菜单共用）。</summary>
+    [RelayCommand]
+    private void NewTerminalTabWithProfile(string? profileId)
+    {
+        var row = CreateTerminalTab(null, ProfileCatalog.Find(profileId));
+        DetailsPickerOpen = false;
+        DetailsTab = 2;
+        DetailsOpen = true;
+        TerminalOpen = true;
+        row.Terminal.EnsureStarted();
+    }
+
+    /// <summary>可选 profile（探测 + coax-terminal.json 配置）。首次访问才探测本机 shell。</summary>
+    public IReadOnlyList<TerminalProfileConfig> TerminalProfileChoices => ProfileCatalog.All;
+
+    public string DefaultTerminalProfileName => ProfileCatalog.Default?.Name ?? "默认";
+
+    private TerminalTabRow CreateTerminalTab(string? title = null, TerminalProfileConfig? profile = null,
+        IReadOnlyList<string>? restoreLines = null, string? tabId = null, string? tabColor = null,
+        string? tabIcon = null)
     {
         _terminalSeq++;
+        var name = string.IsNullOrWhiteSpace(title) ? "终端 " + _terminalSeq : title.Trim();
+        var picked = profile ?? ProfileCatalog.Default;
+        var id = string.IsNullOrWhiteSpace(tabId) ? "term-" + _terminalSeq : tabId.Trim();
+        // 存档 id 形如 term-N：序号继续往后取，避免新页签撞上恢复出来的 id。
+        if (id.StartsWith("term-", StringComparison.Ordinal) &&
+            int.TryParse(id.AsSpan(5), out var storedSeq) && storedSeq > _terminalSeq) _terminalSeq = storedSeq;
         var row = new TerminalTabRow
         {
-            Id = "term-" + _terminalSeq,
+            Id = id,
             // 标题按布局清单恢复，编号不再从 1 重数；没有存档时仍用「终端 N」。
-            Title = string.IsNullOrWhiteSpace(title) ? "终端 " + _terminalSeq : title.Trim(),
-            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled),
+            Title = name,
+            InitialTitle = name,
+            Color = tabColor ?? "",
+            IconKey = tabIcon ?? "",
+            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled, picked),
         };
+        // 文本恢复（R6）：按页签位置回填上一次的滚动区文本，PTY 仍等可见时再起。
+        if (restoreLines is { Count: > 0 }) row.Terminal.RestoreOutput(restoreLines);
         _terminals.Add(row);
         _activeTerminalId = row.Id;
+        // 页签标题跟 shell 走：OSC 0/2 的窗口标题 / 前景命令 / cwd 变化 → 页签文字（VS Code 同义）。
+        row.Terminal.TitleInputChanged += () => Post(() => RefreshTerminalTabTitle(row));
+        // 终端输出里的 path:line 链接：交给宿主打开到文件查看器（与正文文件引用同一条链）。
+        row.Terminal.FileReferenceRequested += reference => Post(() => TerminalFileRefRequested?.Invoke(reference));
+        // 失败命令 Quick Fix（R3/R8.3）：命令 + 输出作为上下文进会话输入框，由用户决定发送。
+        row.Terminal.QuickFixRequested += context => Post(() => AppendToComposer(context));
         OnPropertyChanged(nameof(Terminals));
         OnPropertyChanged(nameof(ActiveTerminalId));
         OnPropertyChanged(nameof(Terminal));
         RefreshDetailsTabs();
         return row;
+    }
+
+    /// <summary>终端行内文件链接（<c>path:line[:col]</c>）：宿主解析并打开。</summary>
+    public event Action<string>? TerminalFileRefRequested;
+
+    /// <summary>
+    /// 把终端 Quick Fix 的上下文追加到会话输入框（保留已有草稿；空草稿时不加分隔）。
+    /// 只改草稿不改会话内容：送到 agent 之前仍由用户确认。
+    /// </summary>
+    public void AppendToComposer(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var head = InputText ?? "";
+        InputText = head.Length == 0 ? text : head.TrimEnd() + "\n\n" + text;
+    }
+
+    /// <summary>
+    /// 终端页签标题：优先 shell 的窗口标题（OSC 0/2），其次前景命令，再次工作目录名；
+    /// 只在文字真的变了才重建页签条（标题随提示符刷新时不该每拍重排一次条）。
+    /// </summary>
+    private void RefreshTerminalTabTitle(TerminalTabRow row)
+    {
+        if (row.UserTitled) return;
+        var title = row.Terminal.ScreenTitle;
+        if (string.IsNullOrWhiteSpace(title)) title = row.Terminal.ForegroundCommand;
+        if (string.IsNullOrWhiteSpace(title)) title = Path.GetFileName(row.Terminal.WorkingDirectory);
+        if (string.IsNullOrWhiteSpace(title)) return;
+        title = title.Trim();
+        // shell 常把可执行文件全路径当标题：页签只留文件名（pwsh、node …），与 VS Code 的观感一致。
+        if (title.Contains('\\') || title.Contains('/')) title = Path.GetFileName(title);
+        if (title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) title = title[..^4];
+        if (string.IsNullOrWhiteSpace(title)) return;
+        if (title.Length > 40) title = title[..39] + "…";
+        if (string.Equals(row.Title, title, StringComparison.Ordinal)) return;
+        row.Title = title;
+        RefreshDetailsTabs();
     }
 
     /// <summary>关闭一条终端页签：结束该 PTY；关的是当前页签时切到剩下的页签。</summary>
@@ -2198,6 +2340,111 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (string.IsNullOrEmpty(id)) return;
         var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
         if (row is null) return;
+        // 注入 shell 集成时按 §9.3-11 用 ShellState == Running 判断：命令结束回到提示符就不再确认。
+        // 没有注入的页签 ShellState 不会变化，退回「终端进程还活着」这一层判断，确认不被关掉。
+        var busy = row.Terminal.ShellBusy;
+        if (TerminalSettings.CloseConfirm &&
+            (busy || (row.Terminal.Running && !row.Terminal.ShellIntegrationOn)))
+        {
+            PendingCloseTerminalId = row.Id;
+            PendingCloseTerminalText = busy
+                ? $"「{row.Title}」有命令正在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。"
+                : $"「{row.Title}」仍在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。";
+            return;
+        }
+        ForceCloseTerminalTab(row);
+    }
+
+    [ObservableProperty]
+    private string _pendingCloseTerminalId = "";
+
+    [ObservableProperty]
+    private string _pendingCloseTerminalText = "";
+
+    public bool HasPendingCloseTerminal => PendingCloseTerminalId.Length > 0;
+
+    partial void OnPendingCloseTerminalIdChanged(string value) =>
+        OnPropertyChanged(nameof(HasPendingCloseTerminal));
+
+    /// <summary>确认关闭：按待确认 id 真关。</summary>
+    [RelayCommand]
+    private void ConfirmCloseTerminal()
+    {
+        var id = PendingCloseTerminalId;
+        PendingCloseTerminalId = "";
+        PendingCloseTerminalText = "";
+        if (id.Length == 0) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is not null) ForceCloseTerminalTab(row);
+    }
+
+    [RelayCommand]
+    private void CancelCloseTerminal()
+    {
+        PendingCloseTerminalId = "";
+        PendingCloseTerminalText = "";
+    }
+
+    /// <summary>重命名终端页签（R1）：写 InitialTitle 并标记用户改名，shell 标题不再覆盖。</summary>
+    public void RenameTerminalTab(string? id, string title)
+    {
+        if (string.IsNullOrEmpty(id) || string.IsNullOrWhiteSpace(title)) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is null) return;
+        var name = title.Trim();
+        if (name.Length > 40) name = name[..39] + "…";
+        row.InitialTitle = name;
+        row.UserTitled = true;
+        row.Title = name;
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>页签颜色（R1）：<c>#RRGGBB</c>；空串恢复主题色。</summary>
+    public void SetTerminalTabColor(string? id, string color)
+    {
+        if (string.IsNullOrEmpty(id)) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is null) return;
+        var value = color.Trim();
+        row.Color = value.Length == 7 && value[0] == '#' && value[1..].All(Uri.IsHexDigit) ? value : "";
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>页签图标（R1）：资源键形如 <c>IconTerminal</c>；空串恢复默认终端图标。</summary>
+    public void SetTerminalTabIcon(string? id, string iconKey)
+    {
+        if (string.IsNullOrEmpty(id)) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is null) return;
+        var value = iconKey.Trim();
+        row.IconKey = value.StartsWith("Icon", StringComparison.Ordinal) && value.Length <= 32 ? value : "";
+        RefreshDetailsTabs();
+    }
+
+    /// <summary>页签色（null = 用主题色）。只接受 <c>#RRGGBB</c>。</summary>
+    private static IBrush? ParseAccent(string color)
+    {
+        if (color.Length != 7 || color[0] != '#' || !color[1..].All(Uri.IsHexDigit)) return null;
+        return new SolidColorBrush(Avalonia.Media.Color.Parse(color));
+    }
+
+    /// <summary>拖拽排序（R1）：把终端页签移动到目标下标（只动终端这一组，其余 kind 的位置不变）。</summary>
+    public void MoveTerminalTab(string? id, int targetIndex)
+    {
+        if (string.IsNullOrEmpty(id)) return;
+        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (row is null) return;
+        var from = _terminals.IndexOf(row);
+        var to = Math.Clamp(targetIndex, 0, _terminals.Count - 1);
+        if (from == to) return;
+        _terminals.RemoveAt(from);
+        _terminals.Insert(to, row);
+        OnPropertyChanged(nameof(Terminals));
+        RefreshDetailsTabs();
+    }
+
+    private void ForceCloseTerminalTab(TerminalTabRow row)
+    {
         var index = _terminals.IndexOf(row);
         _terminals.Remove(row);
         row.Terminal.Shutdown();
@@ -2230,6 +2477,18 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(Terminals));
         OnPropertyChanged(nameof(ActiveTerminalId));
         OnPropertyChanged(nameof(Terminal));
+    }
+
+    /// <summary>
+    /// 存档终端文本（R6）：退出 / 切走工作区时调用。按页签位置记最后 200 行，
+    /// 下次启动由 <see cref="CreateTerminalTab"/> 回填到滚动区。
+    /// </summary>
+    public void CaptureTerminalRestore()
+    {
+        var tabs = new List<(string?, string, IReadOnlyList<string>)>(_terminals.Count);
+        foreach (var row in _terminals)
+            tabs.Add((row.Id, row.InitialTitle, row.Terminal.SnapshotText(TerminalRestoreStore.MaxLines)));
+        TerminalRestoreStore.Save(Cwd, tabs);
     }
 
     // ── agent 终端条带（P1/P2：宿主 run_terminal + ACP terminal_* 的统一投影） ──
@@ -2465,7 +2724,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     /// <summary>页签条上的关闭键：单例 kind 收起该页签，终端页签结束该 PTY。</summary>
     [RelayCommand]
-    private void CloseDetailsTab(string? key)
+    private void CloseDetailsTab(string? key) => CloseDetailsTabCore(key, force: false);
+
+    /// <summary>批量关闭不再逐条确认：用户已经在菜单里选了「关闭其他 / 全部」。</summary>
+    private void CloseDetailsTabCore(string? key, bool force)
     {
         if (string.IsNullOrEmpty(key)) return;
         if (int.TryParse(key, out var kind) && kind is >= 0 and <= AgentRunsTabIndex)
@@ -2480,6 +2742,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             ClosePaneTabAt(kind);
             return;
         }
+        if (force)
+        {
+            var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
+            if (row is not null) ForceCloseTerminalTab(row);
+            return;
+        }
         CloseTerminalTab(key);
     }
 
@@ -2491,7 +2759,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         foreach (var row in DetailsTabs.ToList())
         {
             if (string.Equals(row.Key, key, StringComparison.Ordinal)) continue;
-            CloseDetailsTab(row.Key);
+            CloseDetailsTabCore(row.Key, force: true);
         }
         SelectDetailsTab(key);
     }
@@ -2500,7 +2768,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     [RelayCommand]
     private void CloseAllDetailsTabs()
     {
-        foreach (var row in DetailsTabs.ToList()) CloseDetailsTab(row.Key);
+        foreach (var row in DetailsTabs.ToList()) CloseDetailsTabCore(row.Key, force: true);
     }
 
     private void ClosePaneTabAt(int kind)
@@ -2531,6 +2799,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         SetPaneTabOpen(index, true);
         DetailsTab = index;
         DetailsOpen = true;
+        // 每次切到源代码管理都重扫一次：git 状态随时被终端 / 外部工具改动。
+        if (index == SourceControlTabIndex) _ = SourceControl.RefreshAsync();
         if (index == 2)
         {
             TerminalOpen = true;
@@ -2538,11 +2808,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
     }
 
-    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器）。</summary>
+    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 5 源代码管理）。</summary>
     [RelayCommand]
     private void OpenDetailsTab(string? kind)
     {
-        if (!int.TryParse(kind, out var value) || value is < 0 or > AgentRunsTabIndex) return;
+        if (!int.TryParse(kind, out var value) || value is < 0 or > SourceControlTabIndex) return;
         ShowPaneTab(value);
     }
 
@@ -2571,6 +2841,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var desired = new List<DetailsTabRow>();
         if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "工作台", "IconLayers"));
         if (FilesTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Files, "文件", "IconFolderTree"));
+        if (SourceControlTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.SourceControl, "源代码管理", "IconGitBranch"));
         foreach (var t in _terminals)
         {
             desired.Add(new DetailsTabRow
@@ -2579,7 +2850,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 TerminalId = t.Id,
                 Terminal = t.Terminal,
                 Title = t.Title,
-                Icon = ResolveIcon("IconTerminal"),
+                Icon = ResolveIcon(string.IsNullOrEmpty(t.IconKey) ? "IconTerminal" : t.IconKey),
+                Accent = ParseAccent(t.Color),
             });
         }
         if (InspectorTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Inspector, "检查器", "IconActivity"));
@@ -2609,6 +2881,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             {
                 DetailsTabs[i].Title = desired[i].Title;
                 DetailsTabs[i].Icon = desired[i].Icon;
+                DetailsTabs[i].Accent = desired[i].Accent;
                 DetailsTabs[i].IsActive = desired[i].IsActive;
             }
         }
@@ -2634,7 +2907,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (desired.Count == 0) return;
         bool Has(int kind) => desired.Any(r => (int)r.Kind == kind);
         if (DetailsTab == 2 && HasTerminalTab && Has(2)) return;
-        if (DetailsTab is not 2 and >= 0 and <= AgentRunsTabIndex && Has(DetailsTab)) return;
+        if (DetailsTab is not 2 and >= 0 and <= SourceControlTabIndex && Has(DetailsTab)) return;
 
         var fallback = desired[0];
         var targetKind = (int)fallback.Kind;
@@ -2655,6 +2928,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             DetailsTabKind.Workbench => DetailsTab == 0,
             DetailsTabKind.Files => DetailsTab == 1,
             DetailsTabKind.Inspector => DetailsTab == 3,
+            DetailsTabKind.SourceControl => DetailsTab == SourceControlTabIndex,
             _ => DetailsTab == 2 && string.Equals(row.TerminalId, _activeTerminalId, StringComparison.Ordinal),
         };
     }
@@ -2684,7 +2958,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// 条数与顺序，PTY 仍然等页签第一次可见时才起。
     /// </summary>
     public void ApplyPaneState(IReadOnlyList<int>? kinds, IReadOnlyList<string>? terminalTitles = null,
-        int activeTerminal = -1)
+        int activeTerminal = -1, IReadOnlyList<string>? terminalIds = null,
+        IReadOnlyList<string>? terminalColors = null, IReadOnlyList<string>? terminalIcons = null)
     {
         if (_paneStateApplied) return;
         _paneStateApplied = true;
@@ -2692,10 +2967,18 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         WorkbenchTabOpen = kinds.Contains(0);
         FilesTabOpen = kinds.Contains(1);
         InspectorTabOpen = kinds.Contains(3);
+        SourceControlTabOpen = kinds.Contains(SourceControlTabIndex);
         AgentRunsTabOpen = kinds.Contains(AgentRunsTabIndex);
         var terminals = kinds.Count(k => k == 2);
         for (var i = 0; i < terminals; i++)
-            CreateTerminalTab(terminalTitles is not null && i < terminalTitles.Count ? terminalTitles[i] : null);
+        {
+            var id = terminalIds is not null && i < terminalIds.Count ? terminalIds[i] : null;
+            CreateTerminalTab(terminalTitles is not null && i < terminalTitles.Count ? terminalTitles[i] : null,
+                restoreLines: terminals > 0 ? TerminalRestoreStore.LoadFor(Cwd, id, i) : null,
+                tabId: string.IsNullOrWhiteSpace(id) ? null : id,
+                tabColor: terminalColors is not null && i < terminalColors.Count ? terminalColors[i] : null,
+                tabIcon: terminalIcons is not null && i < terminalIcons.Count ? terminalIcons[i] : null);
+        }
         // 多终端恢复：CreateTerminalTab 每次都把活动项改成刚建的那条，这里按布局里记的下标落回原位。
         if (terminals > 0)
         {
@@ -2714,19 +2997,21 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// 会把该 kind 又放回页签条，显式空列表就恢复不出空态。
     /// </summary>
     public void ApplyPaneLayoutState(IReadOnlyList<int>? kinds, int tab, bool open,
-        IReadOnlyList<string>? terminalTitles = null, int activeTerminal = -1)
+        IReadOnlyList<string>? terminalTitles = null, int activeTerminal = -1,
+        IReadOnlyList<string>? terminalIds = null, IReadOnlyList<string>? terminalColors = null,
+        IReadOnlyList<string>? terminalIcons = null)
     {
-        ApplyPaneState(kinds, terminalTitles, activeTerminal);
+        ApplyPaneState(kinds, terminalTitles, activeTerminal, terminalIds, terminalColors, terminalIcons);
         DetailsPickerOpen = false;
         _suppressTabAutoOpen = true;
         try
         {
-            var target = Math.Clamp(tab, 0, AgentRunsTabIndex);
+            var target = Math.Clamp(tab, 0, SourceControlTabIndex);
             // 旧布局文件没有页签集合：目标 kind 不在条上就退到条上的第一个，
             // 否则面板全隐藏、空态又被「有条」挡住，右栏会读作一块空白。
             if (!IsPaneTabOpen(target))
             {
-                var first = Enumerable.Range(0, AgentRunsTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
+                var first = Enumerable.Range(0, SourceControlTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
                 if (first >= 0) target = first;
             }
             DetailsTab = target;
@@ -2759,13 +3044,23 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (FilesTabOpen) kinds.Add(1);
         for (var i = 0; i < _terminals.Count; i++) kinds.Add(2);
         if (InspectorTabOpen) kinds.Add(3);
+        if (SourceControlTabOpen) kinds.Add(SourceControlTabIndex);
         if (AgentRunsTabOpen) kinds.Add(AgentRunsTabIndex);
         return kinds;
     }
 
     /// <summary>各终端页签的标题（顺序与 <see cref="Terminals"/> 一致），供布局清单落盘。</summary>
     public IReadOnlyList<string> TerminalTitlesSnapshot() =>
-        _terminals.Select(t => t.Title ?? "").ToList();
+        _terminals.Select(t => string.IsNullOrEmpty(t.InitialTitle) ? t.Title : t.InitialTitle).ToList();
+
+    /// <summary>各终端页签的稳定 id（顺序同上），文本恢复按它匹配。</summary>
+    public IReadOnlyList<string> TerminalIdsSnapshot() => _terminals.Select(t => t.Id).ToList();
+
+    /// <summary>各终端页签的颜色（空串 = 主题色），供布局清单落盘。</summary>
+    public IReadOnlyList<string> TerminalColorsSnapshot() => _terminals.Select(t => t.Color).ToList();
+
+    /// <summary>各终端页签的图标资源键（空串 = 默认图标）。</summary>
+    public IReadOnlyList<string> TerminalIconsSnapshot() => _terminals.Select(t => t.IconKey).ToList();
 
     /// <summary>活动终端在 <see cref="Terminals"/> 里的下标；没有终端页签时返回 -1。</summary>
     public int ActiveTerminalIndex()
@@ -2849,11 +3144,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     {
         // 切到某页签即把它放回页签条：× / 快捷键收起的页签，用页头按钮还能叫回来。
         // 按布局恢复时跳过（ApplyPaneLayoutState）：显式空页签列表要留在空态。
-        if (!_suppressTabAutoOpen && value is >= 0 and <= AgentRunsTabIndex)
+        if (!_suppressTabAutoOpen && value is >= 0 and <= SourceControlTabIndex)
         {
             // 布局恢复可能直接停在终端页签：没有终端页签时补一条（PTY 在页签可见时才启动）。
             if (value == 2 && !HasTerminalTab) CreateTerminalTab();
             if (value == AgentRunsTabIndex) AgentRunsTabOpen = true;
+            if (value == SourceControlTabIndex) _ = SourceControl.RefreshAsync();
             SetPaneTabOpen(value, true);
             DetailsPickerOpen = false;
         }
@@ -2870,6 +3166,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(ShowFilesPanel));
         OnPropertyChanged(nameof(ShowTerminalPanel));
         OnPropertyChanged(nameof(ShowInspectorPanel));
+        OnPropertyChanged(nameof(ShowSourceControlPanel));
         OnPropertyChanged(nameof(ShowAgentRunsPanel));
         RefreshAgentRunPage();
         OnPropertyChanged(nameof(ShowAutomationTab));
@@ -2885,11 +3182,38 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     [ObservableProperty]
     private ChangeEntry? _selectedDiffFile;
 
-    /// <summary>Diff 面板的变更文件列表（与变更条同源，审核完即移出）。</summary>
-    public ObservableCollection<ChangeEntry> DiffFiles => Changes;
+    /// <summary>
+    /// Diff 面板左栏的数据源：默认跟 agent 的变更台账；从源代码管理打开时换成该页的 git 变更集。
+    /// 两个列表同型（<see cref="ChangeEntry"/>），右侧渲染与 hunk 视图因此完全复用。
+    /// </summary>
+    public ObservableCollection<ChangeEntry> DiffFiles => _diffFilesOverride ?? Changes;
+
+    /// <summary>hunk 的接受 / 还原只对 agent 台账成立（git 变更集没有可写的基线）。</summary>
+    public bool DiffHunkActionsEnabled => _diffFilesOverride is null;
+
+    /// <summary>切换 Diff 左栏数据源；null 回到 agent 变更台账。</summary>
+    private void SetDiffFiles(ObservableCollection<ChangeEntry>? files)
+    {
+        if (ReferenceEquals(_diffFilesOverride, files)) return;
+        foreach (var entry in DiffFiles) entry.IsSelected = false;
+        _diffFilesOverride = files;
+        OnPropertyChanged(nameof(DiffFiles));
+        OnPropertyChanged(nameof(DiffHunkActionsEnabled));
+    }
+
+    /// <summary>源代码管理行点击：Diff 面板用该页的变更集，并选中这一条。</summary>
+    private void OpenSourceControlDiff(ChangeEntry entry)
+    {
+        SetDiffFiles(SourceControl.Changes);
+        SelectedDiffFile = entry;
+        DiffOpen = true;
+    }
 
     /// <summary>@ 文件提及候选。</summary>
     public ObservableCollection<MentionHit> MentionHits { get; } = [];
+
+    /// <summary>@ 提及浮层的键盘选中项（-1 = 无）。</summary>
+    public int MentionIndex { get; private set; } = -1;
 
     [ObservableProperty]
     private bool _mentionOpen;
@@ -2904,9 +3228,18 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     [ObservableProperty]
     private string _inputText = "";
-
     [ObservableProperty]
     private string _statusText = "没有打开的会话";
+
+    /// <summary>
+    /// composer 的 ↑/↓ 历史回合输入（ChatACP <c>Composer.tsx</c> C17 语义）：
+    /// 发送被接受（含忙碌 FIFO 入队）时入栈，切会话退出浏览态。
+    /// 工作台响应卡（Worker composer）用独立的一份，两张输入卡的回合不互相串。
+    /// </summary>
+    public InputHistory InputHistory { get; } = new();
+
+    /// <summary>Worker 响应卡的历史：与主 Chat 分开，避免 ↑ 取到另一张卡的回合。</summary>
+    public InputHistory WorkerInputHistory { get; } = new();
 
     /// <summary>
     /// 状态胶囊悬停：会话状态 + MCP 服务清单（nx `statusBarTooltip.ts` 的
@@ -3227,6 +3560,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 if (!userInput && trimmed > 0)
                     Coax.Desktop.Services.StartTrace.Mark(
                         $"rows.trim cap={cap} trimmed={trimmed} count={display.Count}");
+                // 新尾行：按 ChatACP 的 12 帧门槛追底（流式分片走 FollowRequested 的 2 帧路径）。
+                if (active) RequestNewTail();
                 if (active && !AtBottom)
                 {
                     UnreadCount += added.Count;
@@ -4217,7 +4552,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>流式追加后的「跟到底」请求：只在用户仍停在底部时生效（ChatACP 的 following 态）。</summary>
     public event Action? FollowRequested;
 
+    /// <summary>
+    /// 新尾行（新气泡 / 工具卡 / 计划卡）到达：视图按 12 帧门槛追底。
+    /// 与 <see cref="FollowRequested"/>（流式分片，2 帧）分开，因为虚拟化面板新行的高度
+    /// 比触发信号晚几帧才进 <c>Extent</c>（ChatACP <c>TAIL_FOLLOW_CHASE_FRAMES</c>）。
+    /// </summary>
+    public event Action? NewTailRequested;
+
     private int _followQueued;
+    private int _tailQueued;
 
     /// <summary>
     /// 流式追加 / 工具更新的跟随请求：同一拍内的多次合并成一次。
@@ -4232,6 +4575,19 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             Volatile.Write(ref _followQueued, 0);
             if (!TargetIsActive || TargetReplaying) return;
             FollowRequested?.Invoke();
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>新尾行请求：与流式请求同拍合并，但走 12 帧收敛（见 <see cref="NewTailRequested"/>）。</summary>
+    private void RequestNewTail()
+    {
+        if (!TargetIsActive || TargetReplaying) return;
+        if (Interlocked.Exchange(ref _tailQueued, 1) != 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Volatile.Write(ref _tailQueued, 0);
+            if (!TargetIsActive || TargetReplaying) return;
+            NewTailRequested?.Invoke();
         }, DispatcherPriority.Background);
     }
 
@@ -4262,7 +4618,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     partial void OnPaletteQueryChanged(string value) => RefreshPaletteHits();
 
-    partial void OnPaletteOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
+    partial void OnPaletteOpenChanged(bool value)
+    {
+        if (!value) SelectPaletteRow(-1);
+        OnPropertyChanged(nameof(AnyOverlayOpen));
+    }
 
     partial void OnHistoryOpenChanged(bool value)
     {
@@ -4305,10 +4665,16 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(InsStateError));
     }
 
+    /// <summary>
+    /// 从面板选中 slash 命令后回填 “/name ” 时抑制自动展开：刚收起的面板不该被回填文本立刻重开，
+    /// 否则再按一次 Enter 会执行列表首项。
+    /// </summary>
+    private bool _suppressPaletteAutoOpen;
+
     partial void OnInputTextChanged(string value)
     {
         // 输入以 “/” 开头时自动展开命令面板（对齐 ChatACP 的 slash palette）。
-        if (value.StartsWith('/') && !PaletteOpen) OpenPalette();
+        if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
         else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
         // nx 的 send 键随草稿是否为空切换 disabled / 描边。
         OnPropertyChanged(nameof(CanSend));
@@ -4326,6 +4692,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (token is null)
         {
             if (MentionOpen) MentionOpen = false;
+            SelectMentionRow(-1);
             return;
         }
         var seq = ++_mentionSeq;
@@ -4339,8 +4706,41 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 MentionHits.Clear();
                 foreach (var hit in hits) MentionHits.Add(hit);
                 MentionOpen = MentionHits.Count > 0;
+                SelectMentionRow(MentionHits.Count > 0 ? 0 : -1);
             });
         });
+    }
+
+    /// <summary>@ 提及浮层 ↑/↓：在候选之间循环移动高亮（ChatACP suggest 优先级）。</summary>
+    public void MoveMentionSelection(int delta)
+    {
+        if (MentionHits.Count == 0) return;
+        var next = MentionIndex < 0 ? 0 : MentionIndex + delta;
+        next %= MentionHits.Count;
+        if (next < 0) next += MentionHits.Count;
+        SelectMentionRow(next);
+    }
+
+    /// <summary>Enter / Tab 采用当前高亮的提及；没有候选时返回 false。</summary>
+    public bool CommitMentionSelection()
+    {
+        if (MentionIndex < 0 || MentionIndex >= MentionHits.Count) return false;
+        ApplyMention(MentionHits[MentionIndex]);
+        return true;
+    }
+
+    /// <summary>Esc 收起提及浮层；在途查询作废。</summary>
+    public void CloseMention()
+    {
+        MentionOpen = false;
+        _mentionSeq++;
+        SelectMentionRow(-1);
+    }
+
+    private void SelectMentionRow(int index)
+    {
+        MentionIndex = index;
+        for (var i = 0; i < MentionHits.Count; i++) MentionHits[i].IsSelected = i == index;
     }
 
     /// <summary>取输入尾部的 @ 提及 token（@ 前须为行首或空白）；无则 null。</summary>
@@ -4442,9 +4842,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (at < 0) return;
         var end = at + 1;
         while (end < InputText.Length && !char.IsWhiteSpace(InputText[end])) end++;
-        InputText = InputText[..at] + "@" + hit.Path + " ";
+        // 只替换 @token 这一段：token 后面还有正文时（例如 “@foo 再看这里”）保留原样。
+        InputText = InputText[..at] + "@" + hit.Path + " " + InputText[end..];
         MentionOpen = false;
         _mentionSeq++; // 使在途查询过期
+        SelectMentionRow(-1);
     }
 
     /// <summary>取证专用：登记一条写盘事件并选中（等价一次真实 fs/write 后的 Diff 面板状态）。</summary>
@@ -4859,6 +5261,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
         _activeSession = runtime;
         _session = runtime.Session;
+        // 输入历史按窗口一条：换会话时退出浏览态，草稿不跨会话带过去。
+        InputHistory.Reset();
         OnPropertyChanged(nameof(HasSession));
         // 目标会话的用量重新投影；没有记录时回到 0，实时门控也从这一刻重新起算。
         _liveUsageGate.ResetForTurn();
@@ -5384,9 +5788,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     {
         if (item is null) return;
         PaletteOpen = false;
+        SelectPaletteRow(-1);
         if (item.Source == "agent")
         {
-            InputText = "/" + item.Name + " ";
+            _suppressPaletteAutoOpen = true;
+            try { InputText = "/" + item.Name + " "; }
+            finally { _suppressPaletteAutoOpen = false; }
             return;
         }
         RunAppCommand(item.Name);
@@ -6101,6 +6508,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     {
         // 进该会话自己的队列：后台会话完成时排空的是它自己的消息。
         runtime.Queue.Add(new QueuedMessage(text) { Owner = this, Images = images });
+        // 排队即「发送被接受」：ChatACP 在按键那一刻就把这一条记进历史，
+        // 排队期间按 ↑ 必须能取到刚发的回合（不能等出队时才记）。
+        InputHistory.Remember(text);
         if (ReferenceEquals(runtime, _activeSession))
         {
             RefreshQueued();
@@ -6117,6 +6527,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         runtime.Busy = true;
         Post(() =>
         {
+            InputHistory.Remember(text);
             InputText = "";
             runtime.StatusPill = "工作中";
             runtime.StatusText = "工作中";
@@ -7341,6 +7752,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private void ShowDiff(ChangeEntry? entry)
     {
         if (entry is null) return;
+        SetDiffFiles(null);
         SelectedDiffFile = entry;
         DiffOpen = true;
     }
@@ -7358,7 +7770,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     {
         if (row.Path.Length == 0) return;
         var path = ResolveToolPath(row.Path, basePath);
-        var tracked = DiffFiles.FirstOrDefault(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
+        var tracked = Changes.FirstOrDefault(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
 
         if (row.KindTag != "read" && tracked is not null)
         {
@@ -7414,6 +7826,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         DiffOpen = true;
     }
 
+    /// <summary>Diff 左栏的数据源覆盖（源代码管理打开时为该页的 git 变更集，null = agent 台账）。</summary>
+    private ObservableCollection<ChangeEntry>? _diffFilesOverride;
+
     /// <summary>开/关 details 的文件页签（侧栏按钮 + Ctrl+Shift+E）。</summary>
     [RelayCommand]
     private void ToggleSidePane()
@@ -7460,7 +7875,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     partial void OnSelectedDiffFileChanged(ChangeEntry? value)
     {
-        foreach (var c in Changes) c.IsSelected = ReferenceEquals(c, value);
+        foreach (var c in DiffFiles) c.IsSelected = ReferenceEquals(c, value);
         if (value is null)
         {
             DiffTitle = "";
@@ -8501,10 +8916,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     // ── 字体设置（~/.chatacp/agents.json 的 ui 段）：全局字体 + 各区域字号 ──
     // 资源键由 CoaxControls.axaml 的样式 DynamicResource 引用，ApplyFonts 改键即全局生效。
     /// <summary>默认全局字体：霞鹜文楷（本机族名 LXGW WenKai），缺字回退 Cascadia Mono。</summary>
-    private const string DefaultUiFont = "LXGW WenKai,Cascadia Mono";
+    private const string DefaultUiFont = CoaxFonts.DefaultUiFont;
 
     /// <summary>旧默认值；旧配置里存的是它时按「未选过」处理，跟随新默认。</summary>
-    private const string LegacyDefaultUiFont = "Inter,Segoe UI,system-ui,sans-serif";
+    private const string LegacyDefaultUiFont = CoaxFonts.LegacyDefaultUiFont;
 
     public ObservableCollection<string> FontOptions { get; } = new()
     {
@@ -8623,38 +9038,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     public void ApplyFonts()
     {
         if (Application.Current is not { } app) return;
-        var res = app.Resources;
-        res["CoaxFontUi"] = new Avalonia.Media.FontFamily(UiFont);
-        // G6：设置页存的是「100% 下的逻辑字号」，实际字号再乘系统文字缩放；
-        // 派生档位一律按放大后的正文算，免得 200% 时标题与正文挤到一起。
-        var chat = TextScale.Point(ChatFontSize);
-        var thought = TextScale.Point(ThoughtFontSize);
-        var mono = TextScale.Point(MonoFontSize);
-        res["CoaxFsChat"] = chat;
-        res["CoaxFsInput"] = TextScale.Point(InputFontSize);
-        res["CoaxFsChrome"] = TextScale.Point(ChromeFontSize);
-        res["CoaxFsMono"] = mono;
-        // 派生档位跟着主字号缩放：行高 1.6 / 思考 1.55 / 代码与行内 0.87–0.92em /
-        // 标题 1.31·1.15·1.04em（ChatACP 的 `.md-body` 用 em 相对正文，代码块上与代码区字号联动）。
-        res["CoaxFsChatLine"] = Math.Round(chat * 1.6, 1);
-        res["CoaxFsThought"] = thought;
-        res["CoaxFsThoughtLine"] = Math.Round(thought * 1.55, 1);
-        res["CoaxFsThoughtMeta"] = Math.Round(Math.Max(10, thought * 0.88), 1);
-        res["CoaxFsCode"] = mono;
-        res["CoaxFsInlineCode"] = Math.Round(chat * 0.92, 1);
-        res["CoaxFsH1"] = Math.Round(chat * 1.31, 1);
-        res["CoaxFsH2"] = Math.Round(chat * 1.15, 1);
-        res["CoaxFsH3"] = Math.Round(chat * 1.04, 1);
-        // 浮层宽度按同一倍率放大；上限由窗口宽度在 SizeChanged 里更新。
-        res["CoaxTextScale"] = TextScale.Factor;
-        res["CoaxOverlayW620"] = TextScale.Point(620);
-        res["CoaxOverlayW430"] = TextScale.Point(430);
-        res["CoaxOverlayW640"] = TextScale.Point(640);
-        res["CoaxOverlayW880"] = TextScale.Point(880);
-        res["CoaxOverlayW980"] = TextScale.Point(980);
-
-        // 浮层上限先给一个保守值；窗口起来后由 MainWindow 的 SizeChanged 按实际宽度更新。
-        if (!res.ContainsKey("CoaxOverlayMaxW")) res["CoaxOverlayMaxW"] = 1200.0;
+        CoaxFonts.Apply(app, new CoaxFonts.Spec(UiFont, ChatFontSize, InputFontSize,
+            ChromeFontSize, MonoFontSize, ThoughtFontSize));
     }
 
     [RelayCommand]
@@ -8669,6 +9054,110 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         _agentsConfig.Set(JsonValue.Create(ThoughtFontSize), "ui", "thoughtFontSize");
         _agentsConfig.Save();
         AddAction("字体已应用并写回 agents.json（ui 段）", "setting", "字体设置已保存");
+    }
+
+    // ── 终端外观 / 行为（R2/R5）：coax-terminal.json，与 agents.json 解耦 ──
+
+    [ObservableProperty]
+    private string _terminalFontFamily = TerminalSettings.FontFamily;
+
+    /// <summary>0 = 跟随「代码与终端」字号（CoaxFsMono）。</summary>
+    [ObservableProperty]
+    private double _terminalFontSize = TerminalSettings.FontSize;
+
+    [ObservableProperty]
+    private double _terminalLineHeight = TerminalSettings.LineHeight;
+
+    [ObservableProperty]
+    private bool _terminalMinContrast = TerminalSettings.MinContrast;
+
+    [ObservableProperty]
+    private bool _terminalCloseConfirm = TerminalSettings.CloseConfirm;
+
+    [ObservableProperty]
+    private bool _terminalIgnoreBracketedPaste = TerminalSettings.IgnoreBracketedPasteMode;
+
+    [ObservableProperty]
+    private bool _terminalPasteWarning = TerminalSettings.PasteWarning;
+
+    [ObservableProperty]
+    private double _terminalBellDuration = TerminalSettings.BellDuration;
+
+    [ObservableProperty]
+    private string _terminalRightClickBehavior = TerminalSettings.RightClickBehavior;
+
+    [ObservableProperty]
+    private string _terminalCursorStyle = TerminalSettings.CursorStyle;
+
+    [ObservableProperty]
+    private bool _terminalCursorBlink = TerminalSettings.CursorBlink;
+
+    // 设置页「可见即生效」（§6.6）：改控件上的值就推给终端面板，点「应用」才写回文件。
+    partial void OnTerminalFontFamilyChanged(string value) => PreviewTerminalSettings();
+    partial void OnTerminalFontSizeChanged(double value) => PreviewTerminalSettings();
+    partial void OnTerminalLineHeightChanged(double value) => PreviewTerminalSettings();
+    partial void OnTerminalMinContrastChanged(bool value) => PreviewTerminalSettings();
+    partial void OnTerminalCloseConfirmChanged(bool value) => PreviewTerminalSettings();
+    partial void OnTerminalIgnoreBracketedPasteChanged(bool value) => PreviewTerminalSettings();
+    partial void OnTerminalPasteWarningChanged(bool value) => PreviewTerminalSettings();
+    partial void OnTerminalBellDurationChanged(double value) => PreviewTerminalSettings();
+    partial void OnTerminalRightClickBehaviorChanged(string value) => PreviewTerminalSettings();
+    partial void OnTerminalCursorStyleChanged(string value) => PreviewTerminalSettings();
+    partial void OnTerminalCursorBlinkChanged(bool value) => PreviewTerminalSettings();
+
+    private void PreviewTerminalSettings() =>
+        TerminalSettings.Preview(TerminalFontFamily, TerminalFontSize, TerminalLineHeight,
+            TerminalMinContrast, TerminalCloseConfirm, TerminalIgnoreBracketedPaste,
+            TerminalPasteWarning, TerminalBellDuration, TerminalRightClickBehavior,
+            TerminalCursorStyle, TerminalCursorBlink);
+
+    public IReadOnlyList<string> CursorStyleOptions { get; } =
+        ["auto", "block", "block-outline", "underline", "underline-outline", "bar", "bar-outline"];
+
+    public IReadOnlyList<string> RightClickOptions { get; } = ["default", "copyPaste", "paste", "selectWord", "nothing"];
+
+    /// <summary>当前工作区信任状态（R5）；受限模式下不执行工作区来源的启动脚本。</summary>
+    public string TerminalWorkspaceTrustText => TerminalSettings.IsWorkspaceTrusted(Cwd)
+        ? "工作区已信任"
+        : "工作区受限（不执行工作区来源脚本）";
+
+    public string TerminalSettingsSummary => TerminalSettings.Summary;
+
+    public string TerminalProfileSummary =>
+        $"{ProfileCatalog.All.Count} 个 profile（默认 {ProfileCatalog.Default?.Name ?? "默认"}）";
+
+    [RelayCommand]
+    private void ApplyTerminalAppearance()
+    {
+        TerminalSettings.Apply(TerminalFontFamily, TerminalFontSize, TerminalLineHeight,
+            TerminalMinContrast, TerminalCloseConfirm, TerminalSettings.DefaultProfileId,
+            TerminalIgnoreBracketedPaste, TerminalPasteWarning, TerminalBellDuration,
+            TerminalRightClickBehavior, TerminalCursorStyle, TerminalCursorBlink,
+            // 宽度表三项已从界面移除（§11-4）：控件没有对应 API，写回时保留配置文件里的现值。
+            TerminalSettings.AmbiguousIsWide, TerminalSettings.UnicodeVersion,
+            TerminalSettings.RescaleOverlappingGlyphs);
+        OnPropertyChanged(nameof(TerminalSettingsSummary));
+        OnPropertyChanged(nameof(TerminalProfileSummary));
+        OnPropertyChanged(nameof(DefaultTerminalProfileName));
+        AddAction("终端设置已写回 coax-terminal.json（外观 / 行为 / 光标）", "setting",
+            "终端设置已保存");
+    }
+
+    /// <summary>信任当前工作区（R5）：写入 trustedWorkspaces 后，受限模式放开工作区脚本。</summary>
+    [RelayCommand]
+    private void TrustCurrentWorkspace()
+    {
+        TerminalSettings.TrustWorkspace(Cwd);
+        OnPropertyChanged(nameof(TerminalWorkspaceTrustText));
+        AddAction("已信任当前工作区", "setting", "工作区已信任");
+    }
+
+    /// <summary>profile 列表变化后刷新设置页摘要（探测在首次访问时执行）。</summary>
+    public void RefreshTerminalProfiles()
+    {
+        OnPropertyChanged(nameof(TerminalProfileSummary));
+        OnPropertyChanged(nameof(DefaultTerminalProfileName));
+        OnPropertyChanged(nameof(TerminalProfileChoices));
     }
 
     /// <summary>设置页顶部开关行的「当前值」文案：状态在按钮旁边直接可读，不必滚到事实表。</summary>
@@ -9021,6 +9510,42 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 PaletteHits.Add(item);
             }
         }
+        // 面板打开 / 查询变化后默认选中第一条：ChatACP 的 palette 让 Enter 直接执行高亮项。
+        SelectPaletteRow(PaletteHits.Count > 0 ? 0 : -1);
+    }
+
+    /// <summary>
+    /// 命令面板 ↑/↓（ChatACP Composer.tsx:236-250）：在命中项之间循环移动高亮。
+    /// 由窗口的键处理器调用，命中为空时不动。
+    /// </summary>
+    public void MovePaletteSelection(int delta)
+    {
+        if (PaletteHits.Count == 0) return;
+        var next = PaletteIndex < 0 ? 0 : PaletteIndex + delta;
+        next %= PaletteHits.Count;
+        if (next < 0) next += PaletteHits.Count;
+        SelectPaletteRow(next);
+    }
+
+    /// <summary>Enter / Tab 执行当前高亮项；没有高亮项时返回 false，让按键继续走「发送」。</summary>
+    public bool CommitPaletteSelection()
+    {
+        if (PaletteIndex < 0 || PaletteIndex >= PaletteHits.Count) return false;
+        UseCommand(PaletteHits[PaletteIndex]);
+        return true;
+    }
+
+    /// <summary>Esc / 点遮罩收起命令面板，并清掉高亮态。</summary>
+    public void ClosePalette()
+    {
+        PaletteOpen = false;
+        SelectPaletteRow(-1);
+    }
+
+    private void SelectPaletteRow(int index)
+    {
+        PaletteIndex = index;
+        for (var i = 0; i < PaletteHits.Count; i++) PaletteHits[i].IsSelected = i == index;
     }
 
     private IEnumerable<CommandItem> AllCommands()
@@ -10119,6 +10644,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var id = SelectedWorker.Id;
         var prompt = WorkerPrompt;
         WorkerPrompt = "";
+        // 响应卡的历史独立于主 Chat：↑ 只在这张卡里翻它自己的回合。
+        WorkerInputHistory.Remember(prompt);
         try
         {
             _ = Task.Run(async () =>

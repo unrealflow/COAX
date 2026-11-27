@@ -102,6 +102,7 @@ public sealed class MarkdownBlock : ContentControl
 
     private void OnFileRefPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (TranscriptSelection.PointerSelecting) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (e.Source is not TextBlock { Inlines: { } inlines, TextLayout: { } layout } tb) return;
         var point = e.GetPosition(tb) - new Point(tb.Padding.Left, tb.Padding.Top);
@@ -237,7 +238,12 @@ public sealed class MarkdownBlock : ContentControl
                 return;
             }
             var joined = string.Join("\n", paragraph);
-            var tb = new TextBlock { TextWrapping = TextWrapping.Wrap, Classes = { "mdText" } };
+            var tb = new SelectableTextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Classes = { "mdText" },
+                Focusable = false,
+            };
             AppendInlines(tb.Inlines!, joined);
             AttachLinkHandler(tb, joined);
             panel.Children.Add(tb);
@@ -340,10 +346,11 @@ public sealed class MarkdownBlock : ContentControl
                 // 允许 `#标题`（无空格）之外的常见写法；6 级标题归入第三档样式。
                 var body = trimmed[level..].Trim();
                 if (body.Length == 0) body = trimmed;
-                var tb = new TextBlock
+                var tb = new SelectableTextBlock
                 {
                     TextWrapping = TextWrapping.Wrap,
                     Classes = { level <= 1 ? "mdH1" : level == 2 ? "mdH2" : "mdH3" },
+                    Focusable = false,
                 };
                 AppendInlines(tb.Inlines!, body);
                 panel.Children.Add(tb);
@@ -368,7 +375,12 @@ public sealed class MarkdownBlock : ContentControl
             {
                 FlushParagraph();
                 var quote = trimmed.Length > 2 ? trimmed[2..] : "";
-                var tb = new TextBlock { TextWrapping = TextWrapping.Wrap, Classes = { "mdQuoteText" } };
+                var tb = new SelectableTextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Classes = { "mdQuoteText" },
+                    Focusable = false,
+                };
                 AppendInlines(tb.Inlines!, quote);
                 AttachLinkHandler(tb, quote);
                 panel.Children.Add(new Border { Classes = { "mdQuote" }, Child = tb });
@@ -521,11 +533,12 @@ public sealed class MarkdownBlock : ContentControl
         var lang = TokenLang(language);
         if (code.Length < CodeText.DeferredRebuildChars)
         {
-            var block = new TextBlock
+            var block = new SelectableTextBlock
             {
                 FontFamily = Mono,
                 TextWrapping = TextWrapping.NoWrap,
                 Classes = { "mdCodeText" },
+                Focusable = false,
             };
             if (lang is null) block.Text = code;
             else AppendTokens(block.Inlines!, code, lang);
@@ -587,6 +600,8 @@ public sealed class MarkdownBlock : ContentControl
         var url = FirstLinkOf(text);
         if (url is null) return;
         tb.Cursor = new Cursor(StandardCursorType.Hand);
+        // 选区控制器据此让位：整块可点的段落不接管拖选，避免链接点击与选区互相吞事件。
+        tb.Classes.Add("mdLinkBlock");
         tb.PointerPressed += (_, e) =>
         {
             e.Handled = true;
@@ -712,7 +727,11 @@ public sealed class MarkdownBlock : ContentControl
             for (var c = 0; c < columns; c++)
             {
                 var value = c < cells.Count ? cells[c] : "";
-                var tb = new TextBlock { TextWrapping = TextWrapping.Wrap };
+                var tb = new SelectableTextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Focusable = false,
+                };
                 AppendInlines(tb.Inlines!, value);
                 tb.Classes.Add(isHeader ? "mdTableHead" : "mdTableCell");
                 var cell = new Border { Classes = { "mdTableCellBox" }, Child = tb };

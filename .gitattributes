@@ -1,0 +1,3 @@
+# 仓库里既有 CRLF 也有 LF 文件（core.autocrlf=false）。CR 在行尾时不算空白错误，
+# 免得 `git diff --check` 把每个新增的 CRLF 行都报成 trailing whitespace；真正的行尾空格仍会报。
+* whitespace=cr-at-eol

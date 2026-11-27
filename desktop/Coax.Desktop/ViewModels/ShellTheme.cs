@@ -166,6 +166,32 @@ public sealed partial class ShellTheme : ObservableObject
         Adopt(frame, defer: true, announce: announce);
     }
 
+    /// <summary>
+    /// 窗口创建前把主题色板写进 <c>Application.Resources</c>（P1 启动骨架）：
+    /// 此时窗口树还不存在，写键只是字典赋值；等树建好后由 VM 的 <see cref="Apply"/> 命中同一份缓存，
+    /// 只补写可观察属性与壁纸，不再触发整屏 DynamicResource 重解析。
+    /// </summary>
+    public void PrimeBeforeWindow()
+    {
+        if (Application.Current is not { } app) return;
+        if (_frame is { AppliedToApp: true }) return;
+        var name = _agentsConfig.GetString("theme", "uiTheme");
+        var workersName = _agentsConfig.GetString("theme", "workersUiTheme") ?? "";
+        var weight = Math.Clamp(_agentsConfig.GetDouble("theme", "imageWeight") ?? 0.75, 0, 1);
+        var chromeOpacity = Math.Clamp(_agentsConfig.GetDouble("theme", "chromeOpacity") ?? 0.55, 0, 1);
+        var chromeBlur = (int)Math.Round(Math.Clamp(_agentsConfig.GetDouble("theme", "chromeBlur") ?? 16, 0, 40));
+
+        StartTrace.Mark("theme.prime.begin");
+        var frame = Resolve(name, workersName, weight, chromeOpacity, chromeBlur);
+        frame.Key = string.Join('\u001f', name ?? "", workersName,
+            weight.ToString("0.###"), chromeOpacity.ToString("0.###"), chromeBlur.ToString());
+        frame.Palette.Apply(app);
+        frame.AppliedToApp = true;
+        // Adopted 保持 false：VM 接管时仍要走 Adopt，把壁纸、工作台资源与可观察属性补齐。
+        _frame = frame;
+        StartTrace.Mark("theme.prime.end");
+    }
+
     /// <summary>重新扫描主题包目录（导入 / 删除后刷新下拉）。</summary>
     public void ReloadPacks()
     {

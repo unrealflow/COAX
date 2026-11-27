@@ -214,10 +214,11 @@ public sealed class CodeText : ContentControl
 
     private TextBlock NewBlock()
     {
-        var block = new TextBlock
+        var block = new SelectableTextBlock
         {
             TextWrapping = Wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
             Classes = { "mono" },
+            Focusable = false,
         };
         if (!string.IsNullOrEmpty(TextClass)) block.Classes.Add(TextClass!);
         return block;

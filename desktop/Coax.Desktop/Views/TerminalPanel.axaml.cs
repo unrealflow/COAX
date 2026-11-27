@@ -1,338 +1,661 @@
-using System.Collections.Specialized;
-using System.Globalization;
+using System.Text;
 using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
-using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
+using Iciclecreek.Terminal;
+using XTerm.Common;
+using XTerm.Options;
+using XTerm.Search;
 
 namespace Coax.Desktop.Views;
 
+/// <summary>
+/// 终端面板（P4）：VT 解析 / 缓冲 / 选区 / 搜索 / 链接 / 鼠标编码由 <see cref="TerminalControl"/> 负责，
+/// PTY 仍是 Coax 的 ConPTY（<see cref="TerminalHost"/>）。旧自绘面板封在
+/// <c>COAX_TERMINAL_LEGACY=1</c> 后面（<see cref="LegacyTerminalPanel"/>）。
+/// </summary>
 public partial class TerminalPanel : UserControl
 {
+    /// <summary>关闭后回退到自绘面板（设计文档 §8.1，保留 2 个发布周期）。</summary>
+    private static readonly bool LegacyMode = !TerminalViewModel.ControlRendering;
+
+    /// <summary>回滚行数上限：与旧自绘路径（VtScreen 的 5000 行）同值，保证换控件后回看长度不变。</summary>
+    private const int TerminalScrollback = 5000;
+
+    private TerminalControl? _control;
     private TerminalViewModel? _vm;
-    private ScrollViewer? _scroller;
-    private TerminalKeySink? _sink;
-    private ItemsControl? _items;
-    private Border? _body;
-    private Grid? _searchBar;
+    /// <summary>旧面板实例（仅 LEGACY 模式使用）。</summary>
+    private LegacyTerminalPanel? _legacy;
+    private readonly ContentControl _legacyHost = new();
     private TextBox? _searchBox;
-
-    /// <summary>拖选锚点（按下时的行号）；-1 = 未在拖选。</summary>
-    private int _dragAnchor = -1;
-
-    /// <summary>上一次可见性采样的值（在 false→true 时把键盘交给终端）。</summary>
-    private bool _wasVisible;
+    private Grid? _searchBar;
+    private TextBlock? _searchCount;
+    private Border? _pasteBar;
+    private TextBlock? _pasteLabel;
+    private Border? _body;
+    private CheckBox? _searchCase;
+    private bool _configured;
+    private bool _attached;
+    private bool _attachQueued;
+    /// <summary>页签是否可见：隐藏时停光标动画与重绘，切回立即 Refresh（§11-12）。</summary>
+    private bool _visible = true;
+    private SolidColorBrush? _bellBrush;
+    /// <summary>控件模板就绪前 <c>Terminal</c> 不可用；这份设置等模板就绪后再交给控件。</summary>
+    private TerminalOptions? _options;
+    private XTerm.Terminal? _wiredTerminal;
+    private PasteRequestedEventArgs? _pendingPaste;
+    private IDisposable? _pendingPasteDeferral;
+    private DispatcherTimer? _searchDebounce;
 
     public TerminalPanel()
     {
         InitializeComponent();
-        _sink = this.FindControl<TerminalKeySink>("TermKeySink");
-        if (_sink is not null)
+        _control = this.FindControl<TerminalControl>("TermCtl");
+        _searchBox = this.FindControl<TextBox>("TermSearchBox");
+        _searchBar = this.FindControl<Grid>("TermSearchBar");
+        _searchCount = this.FindControl<TextBlock>("TermSearchCount");
+        _searchCase = FindCheck();
+        _pasteBar = this.FindControl<Border>("TermPasteConfirm");
+        _pasteLabel = this.FindControl<TextBlock>("TermPasteText");
+        _body = this.FindControl<Border>("TermBody");
+        if (LegacyMode)
         {
-            _sink.RawText += OnSinkText;
-            _sink.RawKey += OnSinkKey;
+            _legacy = new LegacyTerminalPanel();
+            _legacyHost.Content = _legacy;
+            Content = _legacyHost;
+            _control = null;
         }
-        // 终端正文的按下可能被 ScrollViewer / 行控件先标成 handled，XAML 上的冒泡处理器就收不到；
-        // 在面板的隧道阶段先接一拍，保证点正文能把键盘交回终端。
-        AddHandler(PointerPressedEvent, OnTerminalPointerPressed, RoutingStrategies.Tunnel,
-            handledEventsToo: true);
     }
 
-    private TerminalViewModel? Vm => _vm;
+    private CheckBox? FindCheck()
+    {
+        // XAML 里这一枚没有 x:Name：搜索条第二列就是「Aa」。
+        var bar = this.FindControl<Grid>("TermSearchBar");
+        return bar?.Children.OfType<CheckBox>().FirstOrDefault();
+    }
+
+    /// <summary>探针入口：旧面板直接 EnsureStarted；控件模式由面板负责 attach。</summary>
+    public void EnsureStarted()
+    {
+        if (_legacy is not null) { _legacy.DataContext ??= _vm; return; }
+        EnsureAttached();
+    }
 
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
-        if (_vm is not null) _vm.Lines.CollectionChanged -= OnLinesChanged;
-        _vm = DataContext as TerminalViewModel;
         if (_vm is not null)
         {
-            _vm.Lines.CollectionChanged += OnLinesChanged;
-            _scroller = this.FindControl<ScrollViewer>("TermScroller");
-            _items = this.FindControl<ItemsControl>("TermItems");
-            _body = this.FindControl<Border>("TermBody");
-            _searchBar = this.FindControl<Grid>("TermSearchBar");
-            _searchBox = this.FindControl<TextBox>("TermSearchBox");
-            if (_scroller is not null)
-            {
-                _scroller.SizeChanged -= OnTermSized;
-                _scroller.SizeChanged += OnTermSized;
-            }
-            // PTY 等面板真正可见再起：右栏关着时恢复出来的终端页签不该在后台拉起 shell。
-            if (IsEffectivelyVisible) _vm.EnsureStarted();
-            Dispatcher.UIThread.Post(ApplyGridSize, DispatcherPriority.Loaded); // 首帧按真实面板尺寸换算 cols/rows
+            _vm.ControlRestartRequested -= OnControlRestartRequested;
+            _vm.ControlInputRequested -= WriteControlInputAsync;
+            TerminalSettings.Changed -= ApplySettings;
+        }
+        _vm = DataContext as TerminalViewModel;
+        if (_legacy is not null)
+        {
+            _legacy.DataContext = _vm;
+            return;
+        }
+        if (_vm is not null)
+        {
+            _vm.ControlRestartRequested += OnControlRestartRequested;
+            _vm.ControlInputRequested += WriteControlInputAsync;
+            TerminalSettings.Changed += ApplySettings;
+            Configure();
+            ApplySettings();
+            EnsureAttached();
         }
     }
+
+    /// <summary>VM 侧写入（agent / 探针 / 历史回填）走控件的输入路径，与按键同一条链路。</summary>
+    private Task WriteControlInputAsync(string text) =>
+        _control is { } control ? control.SendInputAsync(text, CancellationToken.None) : Task.CompletedTask;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        // IsEffectivelyVisible 是普通属性（没有可订阅的变更通知），用布局回调采边沿：
-        // 页签被切到前台（点页签 / 新建页签 / 打开右栏）后把键盘交给终端。
-        LayoutUpdated -= OnLayoutForVisibility;
-        LayoutUpdated += OnLayoutForVisibility;
+        if (_legacy is not null || _vm is null) return;
+        ApplySettings();
+        EnsureAttached();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
-        LayoutUpdated -= OnLayoutForVisibility;
-        if (_vm is not null) _vm.Lines.CollectionChanged -= OnLinesChanged;
-        if (_scroller is not null) _scroller.SizeChanged -= OnTermSized;
+        // 页签关闭时 DataContext 先变 null：静态事件在这里解绑，避免已关页签留在 Changed 链上。
+        if (DataContext is null) TerminalSettings.Changed -= ApplySettings;
     }
 
-    private void OnLayoutForVisibility(object? sender, EventArgs e)
+    private void Configure()
     {
-        var visible = IsEffectivelyVisible;
-        if (visible == _wasVisible) return;
-        _wasVisible = visible;
-        // 用户正在别的输入框里打字时不抢焦点。
-        if (visible) Dispatcher.UIThread.Post(FocusSinkIfIdle, DispatcherPriority.Loaded);
-    }
-
-    /// <summary>点终端正文（隧道阶段先接一拍，子控件标 handled 也能收到）。</summary>
-    private void OnTerminalPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_body is null || _sink is null) return;
-        if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
-        if (e.Source is not Visual source) return;
-        if (!source.GetSelfAndVisualAncestors().Contains(_body)) return;
-        if (!_sink.IsFocused) _sink.Focus();
-    }
-
-    /// <summary>没有别处在输入时，把键盘落到终端。</summary>
-    private void FocusSinkIfIdle()
-    {
-        if (_sink is null) return;
-        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        if (focused is Visual visual)
+        if (_control is null || _configured) return;
+        _configured = true;
+        _control.SelectionBrush = Brush("CoaxSelectionBg") ?? Brushes.SteelBlue;
+        _control.SearchHighlightBrush = Brush("CoaxAccent30") ?? Brushes.DarkOrange;
+        _control.SearchCurrentBrush = Brush("CoaxAccent55") ?? Brushes.Orange;
+        _control.GutterSuccessBrush = Brush("CoaxOk65") ?? Brushes.SeaGreen;
+        _control.GutterFailureBrush = Brush("CoaxErrBorder") ?? Brushes.IndianRed;
+        _control.GutterPromptBrush = Brush("CoaxAccent65") ?? Brushes.SteelBlue;
+        _control.GutterWidth = 3;
+        _control.ShortcutMode = ShortcutMode.Terminal;
+        _control.LinkClickModifiers = KeyModifiers.Control;
+        _control.UrlClicked += (_, e) => OpenLink(e.Url);
+        _control.PasteRequested += OnPasteRequested;
+        _control.OutputReceived += (_, e) => _vm?.FeedControlOutput(e.Output);
+        _control.AttentionRequested += (_, _) =>
         {
-            if (visual.GetSelfAndVisualAncestors().Any(a => a is TerminalPanel)) return;
-            // 输入框 / 搜索框里正在打字：等用户点到终端再切。
-            if (visual is TextBox) return;
-        }
-        _sink.Focus();
-    }
-
-    private void OnLinesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        Dispatcher.UIThread.Post(() => _scroller?.ScrollToEnd());
-    }
-
-    // ───────────────────────── 尺寸回流 ─────────────────────────
-
-    private void OnTermSized(object? sender, SizeChangedEventArgs e) => ApplyGridSize();
-
-    /// <summary>
-    /// 用与输出行同字体的探针量出单元格宽高，把面板像素尺寸换算成字符网格后下发
-    /// （`TerminalHost.Resize` 之前没有任何调用方，shell 一直以为自己是 120x30）。
-    /// </summary>
-    private void ApplyGridSize()
-    {
-        if (_vm is null || _scroller is null) return;
-        var w = _scroller.Bounds.Width - 8;   // Padding=4 两侧
-        var h = _scroller.Bounds.Height - 8;
-        if (w <= 20 || h <= 20) return;
-
-        var fontSize = this.TryFindResource("CoaxFsMono", out var fs) && fs is double d ? d : 12.5;
-        var probe = new TextBlock
-        {
-            Text = new string('M', 10),
-            FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,monospace"),
-            FontSize = fontSize,
+            // 视觉 bell：按 bellDuration 闪一次外框（与旧面板同形），再转发给 VM 做通知。
+            FlashBell();
+            _vm?.NotifyBell();
         };
-        probe.Measure(Size.Infinity);
-        var cellW = probe.DesiredSize.Width / 10.0;
-        var cellH = probe.DesiredSize.Height;
-        if (cellW < 1 || cellH < 1) return;
-
-        var cols = Math.Clamp((int)(w / cellW), 20, 400);
-        var rows = Math.Clamp((int)(h / cellH), 6, 200);
-        _vm.Resize(cols, rows);
-    }
-
-    // ───────────────────────── 选区 ─────────────────────────
-
-    /// <summary>点终端正文：开始拖选并把键盘交还给落点输入框。</summary>
-    private void OnTermBodyPressed(object? sender, PointerPressedEventArgs e)
-    {
-        _sink?.Focus();
-        var point = e.GetCurrentPoint(this);
-        if (!point.Properties.IsLeftButtonPressed) return;
-
-        var index = RowIndexAt(e.Source as Visual ?? this);
-        _vm?.ClearSelection();
-        _dragAnchor = index;
-        if (index >= 0)
+        // OSC 133 的 shell 状态：命令执行中（Running）与空闲提示符分开，供关闭确认使用。
+        _control.ShellStateChanged += (_, _) => SyncShellState();
+        _control.ProcessExited += (_, e) => Dispatcher.UIThread.Post(() =>
         {
-            _vm?.SelectLines(index, index);
-            e.Pointer.Capture(_body ?? (IInputElement)this);
-        }
-        e.Handled = true;
+            if (_vm is null) return;
+            _vm.Running = false;
+            _vm.StatusText = $"进程已退出（代码 {e.ExitCode}）";
+        });
+        // Terminal 与会话级事件都挂在模板部件上：模板就绪前访问会抛 NRE，必须先等这个事件。
+        _control.TemplateApplied += (_, _) => OnTerminalReady();
+        OnTerminalReady();
     }
 
-    protected override void OnPointerMoved(PointerEventArgs e)
+    /// <summary>模板未应用时 <see cref="TerminalControl.Terminal"/> 抛 NRE；统一从这里取。</summary>
+    private XTerm.Terminal? TryTerminal()
     {
-        base.OnPointerMoved(e);
-        if (_dragAnchor < 0 || _vm is null) return;
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) { _dragAnchor = -1; return; }
-        var index = RowIndexAt(e.Source as Visual ?? this);
-        if (index >= 0) _vm.SelectLines(_dragAnchor, index);
-    }
-
-    protected override void OnPointerReleased(PointerReleasedEventArgs e)
-    {
-        base.OnPointerReleased(e);
-        _dragAnchor = -1;
-        e.Pointer.Capture(null);
-    }
-
-    /// <summary>从命中的可视元素上溯到终端行容器，取它在 Lines 里的下标。</summary>
-    private int RowIndexAt(Visual? source)
-    {
-        if (_vm is null) return -1;
-        for (var v = source; v is not null && v != this; v = v.GetVisualParent())
+        if (_control is null) return null;
+        try
         {
-            if (v is Control { DataContext: TerminalRow row }) return _vm.Lines.IndexOf(row);
+            return _control.Terminal;
         }
-        return -1;
+        catch (NullReferenceException)
+        {
+            return null;
+        }
     }
 
-    // ───────────────────────── 复制 / 搜索 ─────────────────────────
-
-    private async void OnCopySelection(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-        => await CopySelectionAsync();
-
-    /// <summary>有选中复制选中行，否则复制全文（含回滚历史）。</summary>
-    private async Task CopySelectionAsync()
+    /// <summary>模板就绪：补挂标题 / 目录事件，重放设置，再启动 PTY。</summary>
+    private void OnTerminalReady()
     {
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null || _vm is null) return;
-        var text = _vm.HasSelection ? _vm.SelectedText : _vm.PlainText;
-        if (!string.IsNullOrEmpty(text)) await clipboard.SetTextAsync(text);
+        var terminal = TryTerminal();
+        if (terminal is null) return;
+        if (!ReferenceEquals(terminal, _wiredTerminal))
+        {
+            _wiredTerminal = terminal;
+            terminal.TitleChanged += (_, e) => Dispatcher.UIThread.Post(() => _vm?.SetScreenTitle(e.Title));
+            terminal.DirectoryChanged += (_, e) => Dispatcher.UIThread.Post(() => _vm?.SetWorkingDirectory(e.Directory));
+        }
+        ApplyControlSettings();
+        EnsureAttached();
     }
 
-    private void OnToggleSearch(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    /// <summary>字体 / 行高 / 光标 / 主题：控件拿着 TerminalOptions，应用级字体只给会话流用。</summary>
+    private void ApplySettings()
+    {
+        if (_control is null) return;
+        Configure();
+        var theme = new ThemeOptions
+        {
+            Foreground = Hex("CoaxFg") ?? "#d4d4d4",
+            Background = Hex("CoaxBg") ?? "#1e1e1e",
+            Cursor = Hex("CoaxAccent") ?? "#d4d4d4",
+            CursorAccent = Hex("CoaxBg") ?? "#1e1e1e",
+            Selection = Hex("CoaxSelectionBg") ?? "#264f78",
+            SelectionInactive = Hex("CoaxSelectionInactive") ?? "#3a3d41",
+        };
+        _options = new TerminalOptions
+        {
+            FontFamily = string.IsNullOrWhiteSpace(TerminalSettings.FontFamily)
+                ? "Cascadia Mono,Consolas,monospace"
+                : TerminalSettings.FontFamily,
+            FontSize = (int)Math.Round(Math.Clamp(TerminalSettings.FontSize, 9, 28)),
+            LineHeight = Math.Clamp(TerminalSettings.LineHeight <= 0 ? 1.0 : TerminalSettings.LineHeight, 0.8, 2.0),
+            Scrollback = TerminalScrollback,
+            CursorBlink = TerminalSettings.CursorBlink,
+            CursorStyle = ParseCursorStyle(TerminalSettings.CursorStyle),
+            MinimumContrastRatio = TerminalSettings.MinContrast ? 4.5 : 1,
+            // 右键：copyPaste / selectWord 先选词，其余按终端默认（弹菜单 / 直接粘贴 / 不响应）。
+            RightClickSelectsWord = TerminalSettings.RightClickBehavior
+                is "copyPaste" or "selectWord",
+            Theme = theme,
+        };
+        ApplyControlSettings();
+    }
+
+    /// <summary>把主题 / 字体 / 光标交给控件；模板没就绪时先留着，等 OnTerminalReady 重放。</summary>
+    private void ApplyControlSettings()
+    {
+        if (_control is null || _options is null || TryTerminal() is null) return;
+        _control.Options = _options;
+        _control.CursorBlink = TerminalSettings.CursorBlink;
+        _control.CursorStyle = ParseCursorStyle(TerminalSettings.CursorStyle);
+        _control.BufferSize = TerminalScrollback;
+        _control.AutoScrollToBottom = true;
+        // 字形度量按控件自身的 FontSize 算（Options.FontSize 不参与网格换算）：
+        // 设置 0 = 跟随主题（清掉本地值，让 CoaxFsMono 的那个样式值生效），>0 用设置值。
+        if (TerminalSettings.FontSize > 0) _control.FontSize = Math.Clamp(TerminalSettings.FontSize, 9, 28);
+        else _control.ClearValue(TemplatedControl.FontSizeProperty);
+    }
+
+    private static CursorStyle ParseCursorStyle(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "block" => CursorStyle.Block,
+        "underline" => CursorStyle.Underline,
+        "bar" => CursorStyle.Bar,
+        _ => CursorStyle.Bar,
+    };
+
+    /// <summary>页签可见性：隐藏只停渲染与光标动画，PTY 与 VT 解析继续（§11-12）。</summary>
+    public bool Visible
+    {
+        get => _visible;
+        set
+        {
+            if (_visible == value) return;
+            _visible = value;
+            if (_control is null) return;
+            if (value)
+            {
+                _control.SuppressCursor = false;
+                _control.Refresh();
+            }
+            else
+            {
+                _control.SuppressCursor = true;
+            }
+        }
+    }
+
+    /// <summary>控件报告的 shell 状态（OSC 133 C→D）。</summary>
+    private void SyncShellState()
+    {
+        if (_control is null || _vm is null) return;
+        _vm.ShellBusy = _control.ShellState.ToString() == "Running";
+    }
+
+    /// <summary>视觉 bell：按 <see cref="TerminalSettings.BellDuration"/> 闪一次外框，0 = 不闪。</summary>
+    private void FlashBell()
+    {
+        var duration = TerminalSettings.BellDuration;
+        if (duration <= 0 || _body is null) return;
+        var body = _body;
+        var before = body.BorderBrush;
+        _bellBrush ??= new SolidColorBrush(Color.Parse("#e5c07b"));
+        body.BorderBrush = _bellBrush;
+        DispatcherTimer.RunOnce(
+            () => { if (ReferenceEquals(_body, body)) body.BorderBrush = before; },
+            TimeSpan.FromMilliseconds(duration), DispatcherPriority.Background);
+    }
+
+    /// <summary>Ctrl+Shift+F：焦点在终端里时直接打开滚动区搜索（§7.4）。</summary>
+    public void OpenSearch()
     {
         if (_searchBar is null) return;
-        _searchBar.IsVisible = !_searchBar.IsVisible;
-        if (_searchBar.IsVisible) _searchBox?.Focus();
+        _searchBar.IsVisible = true;
+        _searchBox?.Focus();
+        _searchBox?.SelectAll();
+    }
+
+    public void SearchNext() { _control?.FindNext(); UpdateSearchCount(); }
+    public void SearchPrevious() { _control?.FindPrevious(); UpdateSearchCount(); }
+
+    /// <summary>Ctrl+Shift+↑：跳到上一个命令块提示符；↓ 到下一个（OSC 133 标记，§7.4）。</summary>
+    public void ScrollToPreviousCommand()
+    {
+        _control?.ScrollToPreviousPrompt();
+        _control?.Refresh();
+    }
+
+    public void ScrollToNextCommand()
+    {
+        _control?.ScrollToNextPrompt();
+        _control?.Refresh();
+    }
+
+    /// <summary>shell 是否已开启括号粘贴（2004h）；开启时多行粘贴由 shell 安全处理。</summary>
+    private bool IsBracketedPasteActive()
+    {
+        try { return TryTerminal()?.BracketedPasteMode == true; }
+        catch (NullReferenceException) { return false; }
+    }
+
+    private void EnsureAttached()
+    {
+        if (_attached || _control is null || _vm is null) return;
+        if (_attachQueued) return;
+        var terminal = TryTerminal();
+        if (terminal is null)
+        {
+            // 模板还没应用：下一拍再试一次，避免在未挂载时 AttachConnection 抛「template not applied」。
+            _attachQueued = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _attachQueued = false;
+                EnsureAttached();
+            }, DispatcherPriority.Loaded);
+            return;
+        }
+        var connection = _vm.StartControlSession();
+        if (connection is null) return;
+        try
+        {
+            _control.AttachConnection(connection);
+            _attached = true;
+            AttachCount++;
+            RegisterSurface(terminal);
+            SyncShellState();
+            // 后台页签在不可见时挂上：光标动画按页签可见性压住（§11-12）。
+            if (!_visible) _control.SuppressCursor = true;
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = "终端初始化失败: " + ex.Message;
+            _attached = false;
+        }
+    }
+
+    /// <summary>把控件侧的读表面交给 VM：快照 / 上下文 / 自动化文本都走同一份。</summary>
+    private void RegisterSurface(XTerm.Terminal terminal)
+    {
+        if (_vm is null) return;
+        _vm.UseControlSurface(
+            plainText: AllText,
+            hasSelection: () => terminal.Selection.HasSelection,
+            selectedText: () => terminal.Selection.GetSelectionText(),
+            alternateScreen: () => terminal.IsAlternateBufferActive,
+            cols: () => terminal.Cols,
+            rows: () => terminal.Rows,
+            snapshot: Snapshot,
+            search: (query, caseSensitive) =>
+            {
+                if (_control is not { } control) return 0;
+                control.ClearSearch();
+                if (query.Length == 0) return 0;
+                var hits = control.FindInBuffer(query, new SearchOptions { CaseSensitive = caseSensitive });
+                UpdateSearchCount();
+                return hits;
+            },
+            searchStep: direction =>
+            {
+                if (_control is not { } control) return 0;
+                if (direction >= 0) control.FindNext();
+                else control.FindPrevious();
+                UpdateSearchCount();
+                return control.SearchHitCount > 0 ? control.SearchCurrentIndex + 1 : 0;
+            });
+    }
+
+    private string AllText()
+    {
+        var terminal = TryTerminal();
+        if (terminal is null) return "";
+        var buffer = terminal.Buffer;
+        var sb = new StringBuilder();
+        for (var i = 0; i < buffer.Length; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append(LineText(buffer.Lines[i]));
+        }
+        return sb.ToString();
+    }
+
+    // TranslateToString 的列数用行自身的长度：缓冲列数在首次排版前可能是 0，
+    // 用 buffer.Cols 会把整行裁成空串（控件模式下 agent 上下文因此读到 0 字符）。
+    private static string LineText(XTerm.Buffer.BufferLine? line)
+        => line?.TranslateToString(true, 0, line.Length) ?? "";
+
+    private TerminalTextSnapshot Snapshot(bool includeScrollback, int maxLines, int maxChars)
+    {
+        var terminal = TryTerminal();
+        if (terminal is null) return new TerminalTextSnapshot("", false, 0, 0);
+        var buffer = terminal.Buffer;
+        var rows = new List<string>();
+        if (includeScrollback)
+        {
+            var count = buffer.Length;
+            for (var i = 0; i < count; i++) rows.Add(LineText(buffer.Lines[i]));
+        }
         else
         {
-            if (_vm is not null) _vm.SearchText = "";
-            _searchBar.IsVisible = false;
+            rows.AddRange(terminal.GetVisibleLines());
         }
+        var limit = Math.Max(0, maxLines);
+        var lineTrimmed = rows.Count > limit;
+        if (lineTrimmed) rows = rows[^limit..];
+        var text = string.Join("\n", rows.Select(r => r.TrimEnd()));
+        var truncated = lineTrimmed;
+        if (text.Length > maxChars)
+        {
+            var start = text.Length - maxChars;
+            if (start > 0 && char.IsLowSurrogate(text[start])) start++;
+            text = text[start..];
+            truncated = true;
+        }
+        return new TerminalTextSnapshot(text, truncated, terminal.Cols, terminal.Rows);
+    }
+
+    private void OnControlRestartRequested()
+    {
+        if (_control is null) return;
+        RestartRequests++;
+        try { _control.DetachConnection(); } catch { /* 未 attach 或已退出 */ }
+        _attached = false;
+        // 新一代替换宿主后 250 ms 再 attach：conpty 的启动与模板就绪都在这一拍内完成。
+        DispatcherTimer.RunOnce(EnsureAttached, TimeSpan.FromMilliseconds(250));
+    }
+
+    // ── 顶栏动作 ──
+
+    private async void OnCopySelection(object? sender, RoutedEventArgs e)
+    {
+        if (_control is null) return;
+        try { await _control.CopyAsync(); } catch { /* 剪贴板被别的进程占用 */ }
+    }
+
+    private void OnClearScreen(object? sender, RoutedEventArgs e)
+    {
+        if (_control is null) return;
+        _control.ClearScreen();
+        _vm?.SendControl("\u000c");
+    }
+
+    private void OnRestartTerminal(object? sender, RoutedEventArgs e)
+    {
+        if (_vm?.RestartCommand.CanExecute(null) == true) _vm.RestartCommand.Execute(null);
+    }
+
+    private void OnQuickFixExplain(object? sender, RoutedEventArgs e) => _vm?.RequestQuickFix("explain");
+    private void OnQuickFixFix(object? sender, RoutedEventArgs e) => _vm?.RequestQuickFix("fix");
+    private void OnQuickFixDismiss(object? sender, RoutedEventArgs e) => _vm?.DismissQuickFix();
+
+    private void OnShowRecentCommands(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not Control anchor) return;
+        var flyout = new MenuFlyout();
+        var history = _vm.History(30);
+        if (history.Count == 0)
+        {
+            flyout.Items.Add(new MenuItem { Header = "（暂无命令记录）", IsEnabled = false });
+        }
+        else
+        {
+            foreach (var record in history)
+            {
+                var label = record.Command.Length > 60 ? record.Command[..60] + "…" : record.Command;
+                var item = new MenuItem { Header = string.IsNullOrWhiteSpace(label) ? "（空命令）" : label };
+                item.Click += (_, _) => _ = _control?.SendInputAsync(record.Command, CancellationToken.None);
+                flyout.Items.Add(item);
+            }
+        }
+        flyout.ShowAt(anchor);
+    }
+
+    // ── 搜索 ──
+
+    private void OnToggleSearch(object? sender, RoutedEventArgs e)
+    {
+        if (_searchBar is null) return;
+        var open = !_searchBar.IsVisible;
+        _searchBar.IsVisible = open;
+        if (open)
+        {
+            _searchBox?.Focus();
+            _searchBox?.SelectAll();
+        }
+        else
+        {
+            _control?.ClearSearch();
+            if (_searchCount is not null) _searchCount.Text = "";
+        }
+    }
+
+    private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        _searchDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+        _searchDebounce.Stop();
+        _searchDebounce.Tick -= OnSearchDebounce;
+        _searchDebounce.Tick += OnSearchDebounce;
+        _searchDebounce.Start();
+    }
+
+    private void OnSearchDebounce(object? sender, EventArgs e)
+    {
+        _searchDebounce?.Stop();
+        RunSearch();
+    }
+
+    private void OnSearchOptionChanged(object? sender, RoutedEventArgs e) => RunSearch();
+
+    private void RunSearch()
+    {
+        if (_control is null) return;
+        var needle = _searchBox?.Text ?? "";
+        _control.ClearSearch();
+        if (needle.Length == 0)
+        {
+            if (_searchCount is not null) _searchCount.Text = "";
+            return;
+        }
+        var hits = _control.FindInBuffer(needle, new SearchOptions
+        {
+            CaseSensitive = _searchCase?.IsChecked == true,
+        });
+        if (_searchCount is not null)
+            _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 命中";
     }
 
     private void OnSearchKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
+        if (e.Key is Key.Enter or Key.Return)
         {
-            GoToMatch((e.KeyModifiers & KeyModifiers.Shift) != 0 ? -1 : 1);
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) _control?.FindPrevious();
+            else _control?.FindNext();
+            UpdateSearchCount();
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)
         {
-            if (_searchBar is not null) _searchBar.IsVisible = false;
-            if (_vm is not null) _vm.SearchText = "";
-            _sink?.Focus();
+            OnToggleSearch(sender, new RoutedEventArgs());
             e.Handled = true;
         }
     }
 
-    private void OnSearchNext(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => GoToMatch(1);
+    private void OnSearchNext(object? sender, RoutedEventArgs e) { _control?.FindNext(); UpdateSearchCount(); }
+    private void OnSearchPrev(object? sender, RoutedEventArgs e) { _control?.FindPrevious(); UpdateSearchCount(); }
 
-    private void OnSearchPrev(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => GoToMatch(-1);
-
-    private void GoToMatch(int direction)
+    private void UpdateSearchCount()
     {
-        var index = _vm?.FindNext(direction) ?? -1;
-        if (index < 0 || _items is null) return;
-        var container = _items.ContainerFromIndex(index);
-        (container as Control)?.BringIntoView();
+        if (_searchCount is null || _control is null) return;
+        var hits = _control.SearchHitCount;
+        _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 命中";
     }
 
-    /// <summary>TextInput / IME 提交：原样写进 ConPTY（网格回显由 shell 负责）。</summary>
-    private void OnSinkText(string text)
+    // ── 粘贴确认（控件的 PasteRequested + deferral）──
+
+    private void OnPasteRequested(object? sender, PasteRequestedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(text)) Vm?.SendRaw(text);
+        if (!TerminalSettings.PasteWarning) return;
+        if (!e.Text.Contains('\n') && !e.Text.Contains('\r')) return;
+        // ignoreBracketedPasteMode：shell 开了括号粘贴也照样逐次确认；
+        // 未忽略时由 shell 的括号粘贴保证多行不会被逐行执行，无需打断。
+        if (!TerminalSettings.IgnoreBracketedPasteMode && IsBracketedPasteActive()) return;
+        _pendingPaste = e;
+        _pendingPasteDeferral = e.GetDeferral();
+        e.Cancel = true;
+        if (_pasteLabel is not null)
+        {
+            var lines = e.Text.Count(c => c == '\n') + 1;
+            _pasteLabel.Text = $"要粘贴 {lines} 行文本（包含换行，可能直接执行多条命令）";
+        }
+        if (_pasteBar is not null) _pasteBar.IsVisible = true;
     }
 
-    /// <summary>终端键位 → VT 序列；返回 true 表示已消费（不再交给 TextBox 本地编辑）。</summary>
-    private bool OnSinkKey(KeyEventArgs e)
+    private void OnPasteConfirm(object? sender, RoutedEventArgs e) => CompletePaste(confirmed: true);
+
+    private void OnPasteCancel(object? sender, RoutedEventArgs e) => CompletePaste(confirmed: false);
+
+    private void CompletePaste(bool confirmed)
     {
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
-            or Key.LeftAlt or Key.RightAlt or Key.None)
-        {
-            return false;
-        }
-
-        var ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0;
-        var shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
-        var alt = (e.KeyModifiers & KeyModifiers.Alt) != 0;
-
-        // Ctrl+C：有选中先复制（WT 语义），无选中才发中断。
-        if (ctrl && !shift && e.Key == Key.C)
-        {
-            if (_vm?.HasSelection == true)
-            {
-                _ = CopySelectionAsync();
-                return true;
-            }
-            Vm?.SendRaw("\x03");
-            return true;
-        }
-
-        // Ctrl+Shift+F：终端内搜索。
-        if (ctrl && shift && e.Key == Key.F)
-        {
-            OnToggleSearch(this, new Avalonia.Interactivity.RoutedEventArgs());
-            return true;
-        }
-
-        // Ctrl+Shift+C 也按复制处理（部分终端习惯）。
-        if (ctrl && shift && e.Key == Key.C)
-        {
-            _ = CopySelectionAsync();
-            return true;
-        }
-
-        // Ctrl+V / Ctrl+Shift+V：系统剪贴板粘贴（换行统一成 CR，与终端行约定一致）。
-        if (ctrl && e.Key == Key.V)
-        {
-            _ = PasteClipboardAsync();
-            return true;
-        }
-
-        // Ctrl+字母 → 控制字符（0x01–0x1A 的终端惯例；Ctrl+C / Ctrl+V 上面已单独处理）。
-        if (ctrl && !shift && !alt && e.Key >= Key.A && e.Key <= Key.Z)
-        {
-            Vm?.SendRaw(((char)((int)e.Key - (int)Key.A + 1)).ToString());
-            return true;
-        }
-
-        // 可打印字符不在此表（走 TextInput 原文透传）。
-        var sequence = TerminalKeys.Map(e.Key, e.KeyModifiers);
-        if (sequence is null) return false;
-
-        Vm?.SendRaw(sequence);
-        return true;
+        if (_pasteBar is not null) _pasteBar.IsVisible = false;
+        var args = _pendingPaste;
+        var deferral = _pendingPasteDeferral;
+        _pendingPaste = null;
+        _pendingPasteDeferral = null;
+        if (args is not null && confirmed) args.Cancel = false;
+        try { deferral?.Dispose(); } catch { /* 连接已更换 */ }
     }
 
-    private async Task PasteClipboardAsync()
+    // ── 链接与主题 ──
+
+    private void OpenLink(string link)
     {
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null) return;
-        var data = await clipboard.TryGetDataAsync();
-        var text = data is null ? null : await data.TryGetTextAsync();
-        if (!string.IsNullOrEmpty(text))
-            Vm?.SendRaw(text.Replace("\r\n", "\r").Replace('\n', '\r'));
+        if (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || link.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) _ = launcher.LaunchUriAsync(new Uri(link));
+            return;
+        }
+        _vm?.RequestFileReference(link);
     }
+
+    private static IBrush? Brush(string key) =>
+        Application.Current is { } app && app.Resources.TryGetResource(key, null, out var value)
+            ? value as IBrush
+            : null;
+
+    private static string? Hex(string key)
+    {
+        if (Application.Current is not { } app ||
+            !app.Resources.TryGetResource(key, null, out var value) ||
+            value is not ISolidColorBrush brush) return null;
+        var c = brush.Color;
+        return $"#{c.R:x2}{c.G:x2}{c.B:x2}";
+    }
+
+    internal string AutomationText() => _vm?.PlainText ?? "";
+
+    /// <summary>取证入口：当前控件（旧面板模式下为 null）。</summary>
+    internal TerminalControl? Control => _control;
+
+    /// <summary>取证入口：控件是否已经接管这条 PTY。</summary>
+    internal bool Attached => _attached;
+
+    /// <summary>取证入口：成功 AttachConnection 的次数（重启后应递增）。</summary>
+    internal int AttachCount { get; private set; }
+
+    /// <summary>取证入口：收到重启信号并开始重连的次数。</summary>
+    internal int RestartRequests { get; private set; }
+
+    /// <summary>取证入口：面板当前绑定的 VM。</summary>
+    internal object? BoundViewModel => _vm;
 }
+

@@ -23,13 +23,13 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 | 脚本 | 作用 | 常用调用 |
 |---|---|---|
 | `build.ps1` | 默认发布**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）+ 编出 `Coax.MockAgent`；源码与参数未变时直接跳过 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Tests` 追跑 server 单测；`-Detailed` 详细日志 |
-| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net9.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
+| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net10.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
 
 `desktop/publish.ps1` 是发布实现：目录形态默认，发布后递归删除 `*.pdb`（SkiaSharp/HarfBuzzSharp 会带入
 约 100 MiB 原生 PDB），并统计整包体积，残留 PDB 或超过 `-MaxSizeMB`（默认 200）即 `exit 1`。
 实测默认产物：`FORM folder  runtime=win-x64  self-contained`、`SIZE 106.0 MiB  FILES 223  PDB 0`、`ELAPSED 7.0s`。
 
-`build.ps1` 在编译/发布前检查产物的占用情况：以「读写方式独占打开」判断 `bin\<cfg>\net9.0` 下的
+`build.ps1` 在编译/发布前检查产物的占用情况：以「读写方式独占打开」判断 `bin\<cfg>\net10.0` 下的
 `Coax.Desktop.exe` / `Coax.MockAgent.exe` 与 `artifacts\win-x64` 里的 `*.exe` / `*.dll`，被实例锁住时
 自动结束对应实例（打印 `STOPPED pid=…`），再等到文件可写才开始（打印 `UNLOCKED waited=…s`），
 20 s 内未解锁则打印 `BUILD-BLOCKED locked=…` 并以退出码 3 结束。`-NoKill` 关闭自动结束，
@@ -73,7 +73,8 @@ dotnet test
 实发 agent（消耗额度）：`pwsh -File run.ps1 -Live`。
 
 发布合规包：`pwsh -File build.ps1`（或单独 `pwsh -File desktop/publish.ps1`）→ `artifacts/win-x64/Coax.Desktop.exe`
-（目录形态，win-x64 自包含、无 PDB、106 MiB，不含 VS Code / node 依赖）。单文件形态加 `-SingleFile`
+（目录形态，win-x64 自包含、纯 IL、无 PDB、106 MiB，不含 VS Code / node 依赖）。加 `-R2R` 改发预编译形态
+（包更大、冷启动更快）；单文件形态加 `-SingleFile`
 （换包后首次启动约多 3.5 s 解压），再加 `-Compress` 约 47 MiB。
 
 包体口径、启动耗实测与待修问题清单见 `docs/design/2026-11-14-coax-open-issues-and-startup.md`。

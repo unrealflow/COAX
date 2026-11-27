@@ -171,6 +171,42 @@ public static class T1Scenario
         Check("SGR truecolor", (row[2].Fg & 0x01000000) != 0 && (row[2].Fg & 0xFF) == 56, $"fg=0x{row[2].Fg:X8}");
         Check("SGR 反显", row[3].Fg == 1 && row[3].Bg == 2, $"fg={row[3].Fg} bg={row[3].Bg}");
 
+        // 宽字符 / 代理对 / 组合字符（wcwidth + 组合字符挂左邻主格）
+        var w1 = new VtScreen(6, 1);
+        w1.Feed("你A");
+        Check("宽字符占两格", w1.CursorX == 3, $"cursorX={w1.CursorX}");
+        var w1b = new VtScreen(6, 1);
+        w1b.Feed("A\u0301");
+        Check("组合字符挂主格", w1b.CursorX == 1 &&
+            string.Concat(w1b.Render()[0].Select(x => x.Text)).StartsWith("A\u0301", StringComparison.Ordinal),
+            $"cursorX={w1b.CursorX} text='{string.Concat(w1b.Render()[0].Select(x => x.Text))}'");
+
+        var w2 = new VtScreen(6, 1);
+        w2.Feed("😀x");
+        var w2text = string.Concat(w2.Render()[0].Select(x => x.Text));
+        Check("代理对算一个宽字符", w2.CursorX == 3 && w2text.StartsWith("😀x", StringComparison.Ordinal),
+            $"cursorX={w2.CursorX} text='{w2text}'");
+
+        // SGR 扩展：斜体 / 删除线 / 上划线 / 隐藏
+        var w3 = new VtScreen(10, 1);
+        w3.Feed("\x1b[3mI\x1b[4mU\x1b[9mS\x1b[53mO\x1b[0m");
+        var w3segs = w3.Render()[0];
+        Check("SGR 斜体/下划线/删除线", w3segs[0].Italic && w3segs[1].Italic && w3segs[1].Underline
+            && w3segs[2].Strike && w3segs[3].Overline,
+            string.Join("|", w3segs.Select(x => $"{x.Text}:{x.Italic}/{x.Underline}/{x.Strike}/{x.Overline}")));
+
+        // IL / DL / REP
+        var w4 = new VtScreen(6, 3);
+        w4.Feed("A\r\nB\r\nC\x1b[2;1H\x1b[L");
+        Check("IL 插入行", RowText(w4, 0) == "A" && RowText(w4, 1) == "" && RowText(w4, 2) == "B",
+            $"r0='{RowText(w4, 0)}' r1='{RowText(w4, 1)}' r2='{RowText(w4, 2)}'");
+        w4.Feed("\x1b[2;1H\x1b[M");
+        Check("DL 删除行", RowText(w4, 0) == "A" && RowText(w4, 1) == "B" && RowText(w4, 2) == "",
+            $"r0='{RowText(w4, 0)}' r1='{RowText(w4, 1)}' r2='{RowText(w4, 2)}'");
+        var w5 = new VtScreen(6, 1);
+        w5.Feed("x\x1b[3b");
+        Check("REP 重复字符", RowText(w5, 0) == "xxxx", $"r0='{RowText(w5, 0)}'");
+
         // 底行滚动
         var s4 = new VtScreen(10, 3);
         s4.Feed("L1\r\nL2\r\nL3\r\nL4");
@@ -227,6 +263,8 @@ public static class T1Scenario
         var hist = string.Concat(s11.RenderScrollbackRow(0).Select(x => x.Text)).Trim();
         Check("Resize 后历史可渲染", hist == "A", $"h0='{hist}'");
         s11.Resize(8, 2);
-        Check("缩小保留末屏", RowText(s11, 0) == "B" && s11.Rows == 2, $"r0='{RowText(s11, 0)}' {s11.Cols}x{s11.Rows}");
+        // 缩小保留「最新」两行（xterm / VS Code 的 reflow 语义）；旧的按顶部裁剪会丢掉光标行。
+        Check("缩小保留末屏", RowText(s11, 0) == "C" && RowText(s11, 1) == "D" && s11.Rows == 2,
+            $"r0='{RowText(s11, 0)}' r1='{RowText(s11, 1)}' {s11.Cols}x{s11.Rows}");
     }
 }

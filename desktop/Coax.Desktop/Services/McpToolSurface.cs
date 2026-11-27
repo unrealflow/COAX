@@ -33,6 +33,24 @@ public sealed class McpToolSurfaceOptions
     /// <summary>Keep/Undo 快照联动：action = list | keep | undo（all 可选）。</summary>
     public Func<JsonObject, Task<JsonObject>>? ChangeSnapshot { get; init; }
 
+    /// <summary>search：DeepSeek Search API（agents.json 顶层 search 块）。</summary>
+    public WebSearch? Search { get; init; }
+
+    /// <summary>terminal_snapshot：读用户终端页签的文本快照（与宿主工具桥同一条读取链路）。</summary>
+    public Func<string?, int, bool, CancellationToken, Task<JsonObject>>? ReadTerminal { get; init; }
+
+    /// <summary>terminal_history：结构化命令历史（OSC 133）。</summary>
+    public Func<string?, int, CancellationToken, Task<JsonObject>>? ReadTerminalHistory { get; init; }
+
+    /// <summary>terminal_selection / terminal_last_command / terminal_cwd 的共用读取。</summary>
+    public Func<string?, CancellationToken, Task<JsonObject>>? ReadTerminalContext { get; init; }
+
+    /// <summary>agents.json 的「agent 可读取当前终端」开关（P3，默认开）。</summary>
+    public bool TerminalSnapshotEnabled { get; init; } = true;
+
+    /// <summary>OSC 133 命令历史开关（P4，默认关）。</summary>
+    public bool TerminalHistoryEnabled { get; init; }
+
     /// <summary>agents.json workers.injectMcpToPrimary。</summary>
     public bool InjectMcpToPrimary { get; init; } = true;
 
@@ -68,7 +86,27 @@ public sealed class McpToolSurface
         "view_image" => ViewImageAsync(args, ct),
         "browser" => BrowserAsync(args, ct),
         "change_snapshot" => ChangeSnapshotAsync(args),
+        "search" => SearchAsync(args, ct),
+        "terminal_snapshot" => TerminalSnapshotAsync(args, ct),
+        "terminal_history" => TerminalHistoryAsync(args, ct),
+        "terminal_selection" => TerminalContextAsync(args, "selection", ct),
+        "terminal_last_command" => TerminalContextAsync(args, "lastCommand", ct),
+        "terminal_cwd" => TerminalContextAsync(args, "cwd", ct),
         _ => Task.FromResult(Error("unknown-tool", "chatacp-tools 无此工具：" + name)),
+    };
+
+    /// <summary>
+    /// tools/list 的可用性过滤：终端类工具跟随 agents.json 的开关装配状态，
+    /// 没装配 search 时不广告。分发侧同样按这里拒绝，清单与调用口径一致。
+    /// </summary>
+    public bool ToolEnabled(string serverName, string toolName) => toolName switch
+    {
+        "search" => _options.Search is not null,
+        "terminal_snapshot" => _options.TerminalSnapshotEnabled && _options.ReadTerminal is not null,
+        "terminal_history" => _options.TerminalHistoryEnabled && _options.ReadTerminalHistory is not null,
+        "terminal_selection" or "terminal_last_command" or "terminal_cwd" =>
+            _options.ReadTerminalContext is not null,
+        _ => true,
     };
 
     public async Task<JsonObject> ContextAsync(string name, JsonObject args, CancellationToken ct) => name switch
@@ -211,6 +249,95 @@ public sealed class McpToolSurface
         catch (Exception ex)
         {
             return Error("change-snapshot-failed", ex.Message);
+        }
+    }
+
+    private async Task<JsonObject> SearchAsync(JsonObject args, CancellationToken ct)
+    {
+        if (_options.Search is null) return Error("search-unavailable", "search 未装配");
+        try
+        {
+            return await _options.Search.RunAsync(args, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Error("search-failed", ex.Message);
+        }
+    }
+
+    /// <summary>terminal_snapshot：字段与默认值跟宿主工具桥一致（tabId / maxLines 1..2000 / includeScrollback）。</summary>
+    private async Task<JsonObject> TerminalSnapshotAsync(JsonObject args, CancellationToken ct)
+    {
+        if (!_options.TerminalSnapshotEnabled || _options.ReadTerminal is null)
+            return Error("tool-not-allowed", "terminal_snapshot 已在设置里关闭");
+        var maxLines = Math.Clamp(Json.IntOf(args, "maxLines") ?? 200, 1, 2000);
+        var includeScrollback = Json.BoolOf(args, "includeScrollback") ?? true;
+        try
+        {
+            var result = await _options.ReadTerminal(
+                Json.StrOf(args, "tabId"), maxLines, includeScrollback, ct).ConfigureAwait(false);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return Error("terminal-snapshot-failed", ex.Message);
+        }
+    }
+
+    private async Task<JsonObject> TerminalHistoryAsync(JsonObject args, CancellationToken ct)
+    {
+        if (!_options.TerminalHistoryEnabled || _options.ReadTerminalHistory is null)
+            return Error("tool-not-allowed", "terminal_history 不可用（shell 集成未启用）");
+        var max = Math.Clamp(Json.IntOf(args, "maxCommands") ?? 50, 1, 200);
+        try
+        {
+            return await _options.ReadTerminalHistory(Json.StrOf(args, "tabId"), max, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Error("terminal-history-failed", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// terminal_selection / terminal_last_command / terminal_cwd：一次读取，只回一项
+    /// （与宿主工具桥 <c>TerminalContextAsync</c> 同口径），避免整段输出塞进上下文。
+    /// </summary>
+    private async Task<JsonObject> TerminalContextAsync(JsonObject args, string field, CancellationToken ct)
+    {
+        if (_options.ReadTerminalContext is null)
+            return Error("tool-not-allowed", "终端上下文不可用");
+        try
+        {
+            var result = await _options.ReadTerminalContext(Json.StrOf(args, "tabId"), ct).ConfigureAwait(false);
+            if (result["error"] is not null) return result;
+            var reply = new JsonObject
+            {
+                ["tabId"] = result["tabId"]?.DeepClone(),
+                ["title"] = result["title"]?.DeepClone(),
+                ["cwd"] = result["cwd"]?.DeepClone(),
+                ["running"] = result["running"]?.DeepClone(),
+            };
+            switch (field)
+            {
+                case "selection":
+                    reply["selection"] = result["selection"]?.DeepClone() ?? "";
+                    break;
+                case "cwd":
+                    break;
+                default:
+                    reply["historyEnabled"] = result["historyEnabled"]?.DeepClone() ?? false;
+                    reply["lastCommand"] = result["lastCommand"]?.DeepClone();
+                    reply["exitCode"] = result["exitCode"]?.DeepClone();
+                    reply["output"] = result["lastOutput"]?.DeepClone() ?? "";
+                    reply["outputTruncated"] = result["lastOutputTruncated"]?.DeepClone() ?? false;
+                    break;
+            }
+            return reply;
+        }
+        catch (Exception ex)
+        {
+            return Error("terminal-context-failed", ex.Message);
         }
     }
 

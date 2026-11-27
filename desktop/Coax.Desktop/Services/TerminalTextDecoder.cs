@@ -6,16 +6,44 @@ namespace Coax.Desktop.Services;
 /// 终端输出的流式解码：首段字节判定 UTF-8 / GB18030（cmd 的 chcp 936 输出是 GBK），
 /// 之后用带状态的 Decoder 续接，跨块拆开的半截多字节序列不会被吞掉。
 ///
-/// 判定规则与文本文件一致：纯 ASCII 直接放行；出现非 ASCII 时，先去掉末尾不完整的
-/// UTF-8 序列再做严格校验，通过按 UTF-8，否则按 GB18030。判定前最多缓冲 4 KiB，
-/// 超过就强制按已有字节判定，避免长时间不出字。
+/// 判定规则：纯 ASCII 直接放行；出现非 ASCII 时，只要能严格按 UTF-8 解就先定 UTF-8
+/// （ConPTY / 现代 shell 基本都是 UTF-8，TUI 帧整段没有换行也要立刻出字），
+/// 只有疑似 GBK 才继续攒字节（有换行或攒够 4 KiB 再判）。
 /// </summary>
 public sealed class TerminalTextDecoder
 {
     private static readonly UTF8Encoding Utf8Strict = new(false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding Utf8 = new(false);
-    private static readonly Encoding Gb18030 =
-        Encoding.GetEncoding(54936, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback);
+
+    /// <summary>
+    /// 判定 GBK 需要的最小样本：太短的 UTF-8 合法片段可能只是碰巧合法
+    /// （GBK 的双字节在 C0–CF 段恰好能解成合法的两字节 UTF-8）。
+    /// </summary>
+    private const int Utf8ProbeMinBytes = 32;
+
+    /// <summary>
+    /// GB18030 来自 System.Text.Encoding.CodePages，必须先注册 provider 才取得到。
+    /// 这里刻意不放在静态字段初始化里：取不到时抛异常会让整个类型初始化失败，
+    /// 泵线程随之停摆（终端出现第一个非 ASCII 字符后永久无输出）。
+    /// </summary>
+    private static Encoding? _gb18030;
+
+    private static Encoding Gb18030 => _gb18030 ??= CreateGb18030();
+
+    private static Encoding CreateGb18030()
+    {
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(54936, EncoderFallback.ReplacementFallback,
+                DecoderFallback.ReplacementFallback);
+        }
+        catch
+        {
+            // 取不到就退回 UTF-8（GBK 输出会显示替换字符），至少不中断终端。
+            return Utf8;
+        }
+    }
 
     private readonly List<byte> _pending = [];
     private Encoding? _encoding;
@@ -36,26 +64,62 @@ public sealed class TerminalTextDecoder
             return ascii;
         }
 
+        var bytes = _pending.ToArray();
+        var probe = TrimIncompleteUtf8(bytes);
+        if (IsStrictUtf8(probe) && (probe.Length >= Utf8ProbeMinBytes || HasLongUtf8Char(probe)))
+        {
+            _encoding = Utf8;
+            _decoder = _encoding.GetDecoder();
+            var utf8 = Decode(bytes);
+            _pending.Clear();
+            return utf8;
+        }
+
         if (_pending.Count < 4 || (!HasLineBreak(_pending) && _pending.Count < 4096)) return "";
-        ChooseEncoding(_pending.ToArray());
-        var text = Decode(_pending.ToArray());
+        ChooseEncoding(bytes);
+        var text = Decode(bytes);
         _pending.Clear();
         return text;
+    }
+
+    /// <summary>
+    /// 样本里是否含三 / 四字节 UTF-8 字符（框线、破折号、emoji）。这类序列几乎不会由 GBK 双字节
+    /// 碰巧拼出，可以直接定 UTF-8；只有纯两字节样本才需要多攒一些字节再判。调用前必须已通过严格校验。
+    /// </summary>
+    private static bool HasLongUtf8Char(ReadOnlySpan<byte> bytes)
+    {
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var b = bytes[i];
+            if (b < 0x80) continue;
+            if (b >= 0xE0) return true;
+            i++;   // 两字节序列：跳过续接字节
+        }
+        return false;
     }
 
     private void ChooseEncoding(byte[] bytes)
     {
         var probe = TrimIncompleteUtf8(bytes);
+        _encoding = IsStrictUtf8(probe) ? Utf8 : Gb18030;
+        _decoder = _encoding.GetDecoder();
+    }
+
+    private static bool IsStrictUtf8(ReadOnlySpan<byte> bytes)
+    {
         try
         {
-            _ = Utf8Strict.GetString(probe);
-            _encoding = Utf8;
+            _ = Utf8Strict.GetString(bytes);
+            return true;
         }
         catch (DecoderFallbackException)
         {
-            _encoding = Gb18030;
+            return false;
         }
-        _decoder = _encoding.GetDecoder();
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private string Decode(ReadOnlySpan<byte> data)

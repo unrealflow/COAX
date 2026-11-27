@@ -1,0 +1,158 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             x:Class="Coax.Desktop.Views.LegacyTerminalPanel"
+             x:DataType="vm:TerminalViewModel">
+
+  <DockPanel>
+    <!-- 顶栏 -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,4">
+      <TextBlock Grid.Column="0" Classes="paneTitle" Text="终端" VerticalAlignment="Center" />
+      <TextBlock Grid.Column="1" Classes="terminalStatus" Text="{Binding StatusText}"
+                 Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      <TextBlock Grid.Column="2" Classes="fieldDesc" VerticalAlignment="Center" Margin="10,0,8,0"
+                 Text="拖选复制 · Ctrl+C 中断/复制 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+L 清屏 · Ctrl+Shift+F 搜索" />
+      <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+        <Button Classes="iconBtn" ToolTip.Tip="最近命令（OSC 133 历史；点击写入不执行）" Click="OnShowRecentCommands">
+          <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="在输出中搜索（Ctrl+Shift+F）" Click="OnToggleSearch">
+          <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="复制选中（无选中时复制全部输出）"
+                Click="OnCopySelection">
+          <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="清屏（Ctrl+L）"
+                Command="{Binding ClearCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconEraser}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="重启终端进程"
+                Command="{Binding RestartCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- 终端内搜索条（Ctrl+Shift+F；命中格高亮，Enter 下一个 / Shift+Enter 上一个）。
+         第二行是搜索形态（R3）：区分大小写 / 整词 / 正则，摘要显示命中格数与正则错误。 -->
+    <Grid x:Name="TermSearchBar" DockPanel.Dock="Top" RowDefinitions="Auto,Auto"
+          ColumnDefinitions="*,Auto,Auto,Auto,Auto"
+          ColumnSpacing="{DynamicResource CoaxSpaceSm}" Margin="0,0,0,6" IsVisible="False">
+      <TextBox Grid.Row="0" Grid.Column="0" x:Name="TermSearchBox" Classes="ftFilter"
+               Text="{Binding SearchText, Mode=TwoWay}" PlaceholderText="在终端输出中搜索（含回滚历史）"
+               KeyDown="OnSearchKeyDown" />
+      <TextBlock Grid.Row="0" Grid.Column="1" Classes="fieldDesc" VerticalAlignment="Center"
+                 Text="{Binding MatchCount, StringFormat='命中 {0} 行'}" />
+      <Button Grid.Row="0" Grid.Column="2" Classes="miniBtn" Content="上一个" Click="OnSearchPrev" />
+      <Button Grid.Row="0" Grid.Column="3" Classes="miniBtn" Content="下一个" Click="OnSearchNext" />
+      <Button Grid.Row="0" Grid.Column="4" Classes="iconBtn" ToolTip.Tip="关闭搜索" Click="OnToggleSearch">
+        <ctl:CoaxIcon Data="{StaticResource IconX}" />
+      </Button>
+      <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="5" Orientation="Horizontal"
+                  Spacing="{DynamicResource CoaxSpaceMd}" Margin="0,4,0,0">
+        <CheckBox Classes="popCheck" Content="Aa" ToolTip.Tip="区分大小写"
+                  IsChecked="{Binding SearchCaseSensitive, Mode=TwoWay}" />
+        <CheckBox Classes="popCheck" Content="整词" ToolTip.Tip="只匹配完整单词"
+                  IsChecked="{Binding SearchWholeWord, Mode=TwoWay}" />
+        <CheckBox Classes="popCheck" Content=".*" ToolTip.Tip="正则表达式"
+                  IsChecked="{Binding SearchRegex, Mode=TwoWay}" />
+        <TextBlock Classes="fieldDesc" VerticalAlignment="Center" Text="{Binding SearchSummary}" />
+      </StackPanel>
+    </Grid>
+
+    <!-- 多行粘贴确认（VS Code：bracketed paste 关闭时默认先确认，避免把多行命令直接执行）。 -->
+    <Border x:Name="TermPasteConfirm" DockPanel.Dock="Top" IsVisible="False" Margin="0,0,0,6"
+            Padding="8,6" CornerRadius="4" BorderThickness="1"
+            BorderBrush="{DynamicResource CoaxAccent55}"
+            Background="{DynamicResource CoaxAccent16}">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+        <TextBlock x:Name="TermPasteText" Grid.Column="0" Classes="fieldDesc"
+                   VerticalAlignment="Center" TextWrapping="Wrap" />
+        <Button Grid.Column="1" Classes="miniBtn" Content="粘贴" Click="OnPasteConfirm" />
+        <Button Grid.Column="2" Classes="miniBtn" Content="取消" Click="OnPasteCancel" />
+      </Grid>
+    </Border>
+
+    <!-- 失败命令 Quick Fix（R3/R8.3）：最近一条命令退出码非 0 时出现，把命令 + 输出送进会话输入框。 -->
+    <Border x:Name="TermQuickFix" DockPanel.Dock="Top" IsVisible="{Binding HasFailedCommand}" Margin="0,0,0,6"
+            Padding="8,6" CornerRadius="4" BorderThickness="1"
+            BorderBrush="{DynamicResource CoaxErrBorder45}"
+            Background="{DynamicResource CoaxErrBg18}">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+        <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" Text="{Binding FailedCommandSummary}" />
+        <Button Grid.Column="1" x:Name="TermQuickFixExplain" Classes="miniBtn" Content="解释" Click="OnQuickFixExplain" />
+        <Button Grid.Column="2" x:Name="TermQuickFixFix" Classes="miniBtn" Content="修复" Click="OnQuickFixFix" />
+        <Button Grid.Column="3" x:Name="TermQuickFixClose" Classes="iconBtn" ToolTip.Tip="关闭失败提示" Click="OnQuickFixDismiss">
+          <ctl:CoaxIcon Data="{StaticResource IconX}" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <!-- 输入：终端正文直接收键（WT 式）。透明 1×1 输入框只承担 IME / TextInput 载体。 -->
+    <Border Classes="terminalBody" x:Name="TermBody" PointerPressed="OnTermBodyPressed">
+      <Panel>
+        <!-- 空态：与文件树「文件树未加载」同一句式与灰阶（fieldDesc、居中）。 -->
+        <TextBlock Classes="fieldDesc" Text="终端未启动" IsVisible="{Binding !HasOutput}"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <ScrollViewer x:Name="TermScroller" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Padding="4">
+          <ScrollViewer.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="复制" InputGesture="Ctrl+Shift+C" Click="OnCopySelection" />
+              <MenuItem Header="复制为 HTML" Click="OnCopyHtml" />
+              <MenuItem Header="粘贴" InputGesture="Ctrl+V" Click="OnPasteMenu" />
+              <MenuItem Header="全选" Click="OnSelectAllMenu" />
+              <Separator />
+              <MenuItem Header="查找…" InputGesture="Ctrl+Shift+F" Click="OnToggleSearch" />
+              <MenuItem Header="清屏" InputGesture="Ctrl+L" Command="{Binding ClearCommand}" />
+              <MenuItem Header="重启终端" Command="{Binding RestartCommand}" />
+              <MenuItem Header="结束进程" InputGesture="Ctrl+Shift+K" Command="{Binding KillCommand}" />
+            </ContextMenu>
+          </ScrollViewer.ContextMenu>
+          <ItemsControl x:Name="TermItems" ItemsSource="{Binding Lines}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <!-- 终端行高固定：只实现视口内的行。CacheLength 是「视口倍数」，1 屏缓存
+                     意味着上下各多实现一屏，刷屏时每帧要重绘三屏 × 45 行的字形
+                     （软件光栅下是持续的 20 ms 级开销）。留 0.25 屏防拖动露白。 -->
+                <VirtualizingStackPanel CacheLength="0.25" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:TerminalRow">
+                <!-- 单控件自绘：一行只有一个 Control，分段背景 / 文字 / 选区 / 光标 / OSC 133
+                     标记在同一次 Render 里按字符网格画完（替代每段一个 TextBlock 的布局开销）。 -->
+                <ctl:TerminalRowView />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <!-- sticky scroll（R3）：滚到某个命令块内部时，把该块的提示符行钉在顶部。 -->
+        <Border x:Name="TermSticky" IsVisible="False" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                Background="{DynamicResource CoaxCardBg}" BorderBrush="{DynamicResource CoaxLine}"
+                BorderThickness="0,0,0,1" Padding="10,2" IsHitTestVisible="False">
+          <TextBlock x:Name="TermStickyText" FontFamily="{DynamicResource CoaxFontMono}"
+                     FontSize="{DynamicResource CoaxFsMono}" Foreground="{DynamicResource CoaxFg}"
+                     TextTrimming="CharacterEllipsis" />
+        </Border>
+        <!-- IME 组字浮层：候选串按光标格位置画在网格上（VS Code 同义）。
+             真正的组字由 1×1 的 TerminalKeySink 持有，这里只做可见性。 -->
+        <Border x:Name="TermImeOverlay" IsVisible="False" HorizontalAlignment="Left"
+                VerticalAlignment="Top" Padding="2,0" CornerRadius="2" BorderThickness="1"
+                BorderBrush="{DynamicResource CoaxAccent}"
+                Background="{DynamicResource CoaxAccent16}">
+          <TextBlock x:Name="TermImeText" FontFamily="Cascadia Mono,Consolas,monospace"
+                     FontSize="{DynamicResource CoaxFsMono}" />
+        </Border>
+        <!-- 键盘落点：1×1 透明输入框（可聚焦、接受 IME 提交的 TextInput）。按键在控件内部
+             的 override 里接管，XAML 实例事件收不到 TextBox 已处理的事件（见 TerminalKeySink）。 -->
+        <ctl:TerminalKeySink x:Name="TermKeySink" Width="1" Height="1" Opacity="0" Padding="0"
+                             MinWidth="0" MinHeight="0" BorderThickness="0" Background="Transparent"
+                             AcceptsReturn="True" CaretBrush="Transparent" IsHitTestVisible="False" />
+      </Panel>
+    </Border>
+  </DockPanel>
+</UserControl>

@@ -83,7 +83,7 @@ public static class GrokLeaderEndpoint
     /// </summary>
     public static IReadOnlyList<LeaderEndpointCandidate> LeaderEndpointCandidates(
         string? leaderPipe = null, string? leaderSocket = null, string? homeDir = null,
-        bool windows = true, IReadOnlyList<string>? pipes = null)
+        bool windows = true, IReadOnlyList<string>? pipes = null, bool includeBoundPipes = true)
     {
         var outList = new List<LeaderEndpointCandidate>();
         var explicitPipe = (leaderPipe ?? "").Trim();
@@ -112,7 +112,7 @@ public static class GrokLeaderEndpoint
         if (!outList.Any(c => c.Address == defaultAddress))
             outList.Add(new LeaderEndpointCandidate(defaultAddress, "defaultSocket"));
 
-        if (windows)
+        if (windows && includeBoundPipes)
         {
             var bound = pipes ?? ListLeaderPipes();
             if (bound.Count == 1)

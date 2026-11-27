@@ -5,6 +5,11 @@
 **/bin/
 **/obj/
 
+# 随包 ConPTY 二进制（desktop/fetch-conpty.ps1 编译前按 RID 下载，不入库）
+desktop/Coax.Desktop/conpty/*/*.dll
+desktop/Coax.Desktop/conpty/*/*.exe
+desktop/Coax.Desktop/conpty/version.txt
+
 # Vue / npm
 node_modules/
 

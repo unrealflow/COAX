@@ -1,0 +1,543 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Coax.Desktop.Services;
+
+namespace Coax.Desktop.Controls;
+
+/// <summary>
+/// 会话流（消息气泡 / Worker transcript / agent 终端抽屉）的「钉底 + 平滑跟随」附加行为。
+/// 参数与打断条件逐条对齐 ChatACP <c>webview-ui/src/chat/useScrollLifecycle.ts</c> 与
+/// <c>components/Transcript.tsx</c>：
+/// <list type="bullet">
+/// <item>三态 <c>hydrating / following / browsing</c>；底距 <c>&lt; 48px</c> 才算停在底部（<c>AT_BOTTOM_EPSILON</c>）。</item>
+/// <item>跟随是逐帧指数逼近：每 60fps 帧吃掉 25% 剩余距离（<c>FOLLOW_K</c>），按实际帧间隔换算，
+///       <c>dt</c> 上限 100ms；每帧重读 <c>Extent - Viewport</c> 作为目标，连续 <c>chaseFrames</c> 帧
+///       <c>|剩余| &lt; 1px</c> 自停（流式追加 2 帧 / 新尾行 12 帧，见 <c>TAIL_FOLLOW_CHASE_FRAMES</c>）。</item>
+/// <item>用户上滚（滚轮向上 / 按住向上拖 / Home·↑·PageUp）立即转 browsing；内容增长本身不打断跟随；
+///       回到底部附近（<c>atBottomStateChange(true)</c>）自动恢复 following，<c>false</c> 一律忽略。</item>
+/// <item>首屏贴底：立即钉底 + 600ms 保护窗 + 一次 160ms 重试，预算耗尽只转 following，
+///       不再强制跳动（<c>HYDRATION_MS</c> / <c>HYDRATION_RETRY_MS</c>）。</item>
+/// <item><see cref="MotionPolicy"/> 关闭动效（或 <c>RespectMotionOff</c> 生效且祖先带 <c>noMotion</c> 类）时退化为瞬时跳转。</item>
+/// </list>
+/// 接入方式：<c>ctl:TranscriptAutoScroll.IsEnabled="True"</c>（或兼容的 <c>Enabled</c>）+ 代码里
+/// <c>TranscriptAutoScroll.NotifyNewTail(scroll)</c> / <c>NotifyStreaming(scroll)</c> / <c>Follow(scroll)</c> / <c>Rehydrate(scroll)</c>。
+/// 状态投影：订阅 <see cref="StateChanged"/> 同步 VM 的 <c>AtBottom</c> / 未读数，避免出现两套独立状态源。
+/// </summary>
+public sealed class TranscriptAutoScroll : IDisposable
+{
+    // ── ChatACP 常量（数值即参考实现里写的值，不要按手感改）──
+
+    /// <summary>底距小于它就算「停在底部」（ChatACP <c>AT_BOTTOM_EPSILON = 48</c>）。</summary>
+    public const double AtBottomEpsilon = 48;
+
+    /// <summary>每帧吃掉剩余距离的比例（ChatACP <c>FOLLOW_K = 0.25</c>，约 12 帧 / 200ms 吃掉 97%）。</summary>
+    public const double FollowK = 0.25;
+
+    /// <summary>指数的基准帧长（ChatACP <c>FOLLOW_FRAME_MS = 1000 / 60</c>）。</summary>
+    public const double FollowFrameMs = 1000.0 / 60.0;
+
+    /// <summary>流式追加的自停门槛：连续 2 帧 <c>&lt; 1px</c>（ChatACP <c>FOLLOW_CONVERGE_FRAMES</c>）。</summary>
+    public const int FollowConvergeFrames = 2;
+
+    /// <summary>
+    /// 新尾行（工具卡 / 计划卡 / 新气泡）的自停门槛：连续 12 帧（ChatACP <c>TAIL_FOLLOW_CHASE_FRAMES</c>）。
+    /// 虚拟化面板异步测高，新行高度会比触发信号晚几帧才进 <c>Extent</c>；2 帧门槛会在测高落定前停住。
+    /// </summary>
+    public const int TailConvergeFrames = 12;
+
+    /// <summary>首屏贴底保护窗与一次重试间隔（ChatACP <c>HYDRATION_MS</c> / <c>HYDRATION_RETRY_MS</c>）。</summary>
+    public const int HydrationMs = 600;
+    public const int HydrationRetryMs = 160;
+
+    /// <summary>单帧 <c>dt</c> 上限（ChatACP <c>Math.min(100, rawDt)</c>）：长帧后不做一次性大跳。</summary>
+    private const double MaxDtMs = 100;
+
+    public enum Mode
+    {
+        /// <summary>首屏 / 历史重放：强制钉底窗口内。</summary>
+        Hydrating,
+        /// <summary>跟随：追加内容时滚到底。</summary>
+        Following,
+        /// <summary>浏览：用户离开了底部，不自动拽回。</summary>
+        Browsing,
+    }
+
+    // ── 可附加属性 ──
+
+    /// <summary>兼容开关（既有 XAML / CodeBehind 用这个名字）。与 <see cref="IsEnabledProperty"/> 等价。</summary>
+    public static readonly AttachedProperty<bool> EnabledProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, bool>("Enabled");
+
+    /// <summary>本行为的规范开关：挂上即接管该 <see cref="ScrollViewer"/> 的钉底。</summary>
+    public static readonly AttachedProperty<bool> IsEnabledProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, bool>("IsEnabled");
+
+    /// <summary>
+    /// 钉底阈值（px）。默认 48 取自 ChatACP <c>AT_BOTTOM_EPSILON</c>；
+    /// 需求初稿里写的 24px 只是估计值，以参考实现为准。
+    /// </summary>
+    public static readonly AttachedProperty<double> PinThresholdProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, double>("PinThreshold", AtBottomEpsilon);
+
+    /// <summary>
+    /// 一次平滑跟随的时长预算（ms）。0 = 不设预算，纯指数衰减（ChatACP 行为，约 200ms 吃掉 97%）。
+    /// &gt; 0 时，单次尚无新触发的追帧跑到预算即落到终点；期间任何新触发都会重新计时，
+    /// 连续流式追加因此不会被硬切。用于需要「确定时长」的验收/调试场景。
+    /// </summary>
+    public static readonly AttachedProperty<int> SmoothDurationMsProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, int>("SmoothDurationMs", 0);
+
+    /// <summary>动效关闭时是否退化为瞬时跳转（默认 true）。关掉它则始终走平滑跟随。</summary>
+    public static readonly AttachedProperty<bool> RespectMotionOffProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, bool>("RespectMotionOff", true);
+
+    /// <summary>
+    /// 只读状态：当前是否钉底（含义同 ChatACP <c>stickRef</c>，hydrating 也算钉住）。
+    /// 由行为在 <c>Style</c> 优先级写入，不会覆盖外部 OneWay 绑定；VM 投影请用 <see cref="StateChanged"/>。
+    /// </summary>
+    public static readonly AttachedProperty<bool> IsPinnedProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, bool>("IsPinned");
+
+    public static bool GetEnabled(ScrollViewer host) => host.GetValue(EnabledProperty);
+    public static void SetEnabled(ScrollViewer host, bool value) => host.SetValue(EnabledProperty, value);
+    public static bool GetIsEnabled(ScrollViewer host) => host.GetValue(IsEnabledProperty);
+    public static void SetIsEnabled(ScrollViewer host, bool value) => host.SetValue(IsEnabledProperty, value);
+    public static double GetPinThreshold(ScrollViewer host) => host.GetValue(PinThresholdProperty);
+    public static void SetPinThreshold(ScrollViewer host, double value) => host.SetValue(PinThresholdProperty, value);
+    public static int GetSmoothDurationMs(ScrollViewer host) => host.GetValue(SmoothDurationMsProperty);
+    public static void SetSmoothDurationMs(ScrollViewer host, int value) => host.SetValue(SmoothDurationMsProperty, value);
+    public static bool GetRespectMotionOff(ScrollViewer host) => host.GetValue(RespectMotionOffProperty);
+    public static void SetRespectMotionOff(ScrollViewer host, bool value) => host.SetValue(RespectMotionOffProperty, value);
+    public static bool GetIsPinned(ScrollViewer host) => host.GetValue(IsPinnedProperty);
+
+    /// <summary>状态迁移通知（宿主, 新状态）。订阅方负责在窗口关闭时退订。</summary>
+    public static event Action<ScrollViewer, Mode>? StateChanged;
+
+    private static readonly Dictionary<ScrollViewer, TranscriptAutoScroll> Live = [];
+
+    static TranscriptAutoScroll()
+    {
+        EnabledProperty.Changed.AddClassHandler<ScrollViewer>((host, e) => ApplyEnabled(host, e.NewValue is true));
+        IsEnabledProperty.Changed.AddClassHandler<ScrollViewer>((host, e) => ApplyEnabled(host, e.NewValue is true));
+    }
+
+    /// <summary>已挂上的行为数。用于验收「detach/attach N 次后不增长」。</summary>
+    public static int LiveCount => Live.Count;
+
+    /// <summary>当前行为（未挂载时为 null），供探针/状态栏读状态；不会创建实例。</summary>
+    public static TranscriptAutoScroll? Of(ScrollViewer? host) =>
+        host is not null && Live.TryGetValue(host, out var b) && !b._disposed ? b : null;
+
+    /// <summary>该宿主是否正在追帧（ChatACP <c>isSmoothFollowActive</c>，调用方可据此让出滚动写入）。</summary>
+    public static bool IsSmoothFollowActive(ScrollViewer? host) => Of(host)?._followTimer.IsEnabled == true;
+
+    /// <summary>流式分片追加（DOM 同步写高）：2 帧门槛。</summary>
+    public static void NotifyStreaming(ScrollViewer? host) => Notify(host, FollowConvergeFrames);
+
+    /// <summary>新尾行（工具卡 / 计划卡 / 新气泡，虚拟化异步测高）：12 帧门槛。</summary>
+    public static void NotifyNewTail(ScrollViewer? host) => Notify(host, TailConvergeFrames);
+
+    /// <summary>既有调用点的别名，语义同 <see cref="NotifyStreaming"/>。</summary>
+    public static void NotifyTail(ScrollViewer? host) => NotifyStreaming(host);
+
+    /// <summary>强制回到底部并恢复跟随（发送 / 点「回到底部」/ 抽屉展开）。</summary>
+    public static void Follow(ScrollViewer? host, bool immediate = false)
+    {
+        if (host is null) return;
+        if (TryAttach(host) is { } behavior) behavior.Restore(immediate);
+        else host.ScrollToEnd();
+    }
+
+    /// <summary>进入首屏贴底（切换会话、批量重放历史）。</summary>
+    public static void Rehydrate(ScrollViewer? host)
+    {
+        if (host is null) return;
+        if (TryAttach(host) is { } behavior) behavior.Hydrate();
+        else host.ScrollToEnd();
+    }
+
+    /// <summary>滚到底。<paramref name="animate"/> 为 false 时瞬时跳转。</summary>
+    public static void ScrollToEnd(ScrollViewer? host, bool animate = true)
+    {
+        if (host is null) return;
+        if (TryAttach(host) is { } behavior) behavior.Restore(immediate: !animate);
+        else host.ScrollToEnd();
+    }
+
+    private static void Notify(ScrollViewer? host, int chaseFrames)
+    {
+        if (host is null) return;
+        if (TryAttach(host) is { } behavior) behavior.FollowSmooth(chaseFrames);
+        else host.ScrollToEnd();
+    }
+
+    private static void ApplyEnabled(ScrollViewer host, bool enabled)
+    {
+        if (enabled)
+        {
+            Ensure(host);
+            return;
+        }
+        // 两个开关都关了才拆（Enabled 与 IsEnabled 可能同时被 XAML / CodeBehind 设置）。
+        if (GetEnabled(host) || GetIsEnabled(host)) return;
+        if (Live.Remove(host, out var behavior)) behavior.Dispose();
+    }
+
+    private static TranscriptAutoScroll Ensure(ScrollViewer host)
+    {
+        if (Live.TryGetValue(host, out var existing) && !existing._disposed) return existing;
+        var behavior = new TranscriptAutoScroll(host);
+        Live[host] = behavior;
+        return behavior;
+    }
+
+    /// <summary>取已有行为；没有但开关为真时补建（模板实例重建后重新挂载）。</summary>
+    private static TranscriptAutoScroll? TryAttach(ScrollViewer? host)
+    {
+        if (host is null) return null;
+        if (Live.TryGetValue(host, out var existing) && !existing._disposed) return existing;
+        return GetEnabled(host) || GetIsEnabled(host) ? Ensure(host) : null;
+    }
+
+    // ── 实例状态 ──
+
+    private readonly ScrollViewer _host;
+    private readonly DispatcherTimer _followTimer;
+    private readonly Stopwatch _clock = new();
+    private Mode _mode = Mode.Hydrating;
+    private bool _disposed;
+    private long _lastTickTicks;
+    private int _converge;
+    private int _chaseFrames = FollowConvergeFrames;
+    private double _chaseElapsedMs;
+    private bool _pointerActive;
+    private double _pointerStartTop;
+    private bool _hydrationRetried;
+    private int _hydrationGeneration;
+    private DispatcherTimer? _hydrationTimer;
+
+    private TranscriptAutoScroll(ScrollViewer host)
+    {
+        _host = host;
+        _followTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(FollowFrameMs), DispatcherPriority.Render,
+            (_, _) => Tick());
+        _host.ScrollChanged += OnScrollChanged;
+        _host.AddHandler(InputElement.PointerWheelChangedEvent, OnWheel, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.AddHandler(InputElement.PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.AddHandler(InputElement.PointerCaptureLostEvent, OnPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.AddHandler(InputElement.KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.DetachedFromVisualTree += OnDetached;
+        Hydrate();
+    }
+
+    public Mode State => _mode;
+
+    public bool IsFollowing => _mode == Mode.Following;
+
+    public bool IsBrowsing => _mode == Mode.Browsing;
+
+    public bool IsHydrating => _mode == Mode.Hydrating;
+
+    /// <summary>钉底（同 ChatACP <c>stickToBottom</c> 的语义：只有 browsing 算松开）。</summary>
+    public bool IsPinned => _mode != Mode.Browsing;
+
+    /// <summary>当前追帧要求的收敛帧数（2 = 流式，12 = 新尾行），供探针核对。</summary>
+    public int ChaseFrames => _chaseFrames;
+
+    /// <summary>距底部还有多少像素（<c>Extent - Offset - Viewport</c>）。</summary>
+    public double RemainingPixels => Remaining;
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _followTimer.Stop();
+        CancelHydration();
+        _host.ScrollChanged -= OnScrollChanged;
+        _host.RemoveHandler(InputElement.PointerWheelChangedEvent, OnWheel);
+        _host.RemoveHandler(InputElement.PointerPressedEvent, OnPointerPressed);
+        _host.RemoveHandler(InputElement.PointerReleasedEvent, OnPointerReleased);
+        _host.RemoveHandler(InputElement.PointerCaptureLostEvent, OnPointerReleased);
+        _host.RemoveHandler(InputElement.KeyDownEvent, OnKeyDown);
+        _host.DetachedFromVisualTree -= OnDetached;
+        // 必须摘掉登记项：否则旧实例滞留，模板重建后 TryAttach 拿到的是已释放对象。
+        if (Live.TryGetValue(_host, out var current) && ReferenceEquals(current, this)) Live.Remove(_host);
+        _host.SetCurrentValue(IsPinnedProperty, false);
+    }
+
+    /// <summary>从可视树摘掉即释放；重新挂载后由下一次静态调用按开关补建。</summary>
+    private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e) => Dispose();
+
+    private double PinThreshold
+    {
+        get
+        {
+            var configured = GetPinThreshold(_host);
+            return configured > 0 ? configured : AtBottomEpsilon;
+        }
+    }
+
+    private double Remaining => _host.Extent.Height - (_host.Offset.Y + _host.Viewport.Height);
+
+    private bool AtBottom => Remaining < PinThreshold;
+
+    private double MaxOffset => Math.Max(0, _host.Extent.Height - _host.Viewport.Height);
+
+    /// <summary>动效是否应当退化为瞬时（<see cref="MotionPolicy"/> 关 / <c>noMotion</c> 类）。</summary>
+    private bool MotionOff
+    {
+        get
+        {
+            if (!GetRespectMotionOff(_host)) return false;
+            if (!MotionPolicy.Enabled) return true;
+            foreach (var visual in _host.GetVisualAncestors())
+                if (visual is Control { Classes: var classes } && classes.Contains("noMotion")) return true;
+            return false;
+        }
+    }
+
+    // ── 状态迁移 ──
+
+    private void SetMode(Mode next)
+    {
+        if (_mode == next) return;
+        _mode = next;
+        _host.SetCurrentValue(IsPinnedProperty, next != Mode.Browsing);
+        StateChanged?.Invoke(_host, next);
+    }
+
+    private void Browse()
+    {
+        SetMode(Mode.Browsing);
+        _followTimer.Stop();
+    }
+
+    /// <summary>
+    /// 首屏贴底。对齐 ChatACP <c>hydrate()</c>：取消旧计时器，浏览态直接转 following，其余进 hydrating；
+    /// 先瞬时钉底，再走 600ms 保护窗（一次 160ms 重试）。
+    /// </summary>
+    public void Hydrate()
+    {
+        CancelHydration();
+        _hydrationRetried = false;
+        _followTimer.Stop();
+        _converge = 0;
+        var wasBrowsing = _mode == Mode.Browsing;
+        SetMode(wasBrowsing ? Mode.Following : Mode.Hydrating);
+        JumpToEnd();
+        if (wasBrowsing) return;    // 已经在底部语义上，交给后续 tail follow
+        ScheduleHydration(HydrationMs);
+    }
+
+    /// <summary>恢复跟随并追到底（发送 / FAB / 切换会话）。</summary>
+    public void Restore(bool immediate = false)
+    {
+        CancelHydration();
+        _hydrationRetried = false;
+        SetMode(Mode.Following);
+        _converge = 0;
+        if (immediate || MotionOff) JumpToEnd();
+        else StartFollow(FollowConvergeFrames);
+    }
+
+    /// <summary>尾部追加：只在 following 追；hydrating 直接钉底；browsing 不动（未读浮标负责提示）。</summary>
+    private void FollowSmooth(int chaseFrames)
+    {
+        if (_disposed) return;
+        switch (_mode)
+        {
+            case Mode.Hydrating:
+                JumpToEnd();
+                break;
+            case Mode.Following:
+                StartFollow(chaseFrames);
+                break;
+        }
+    }
+
+    private void JumpToEnd()
+    {
+        _followTimer.Stop();
+        _converge = 0;
+        WriteOffset(MaxOffset);
+    }
+
+    /// <summary>
+    /// 启动/续跑追帧。<paramref name="chaseFrames"/> 是该触发要求的收敛帧数；
+    /// 已在追时不叠第二个循环，只重置收敛计数并抬到两者较大值（ChatACP re-arm 语义）。
+    /// </summary>
+    private void StartFollow(int chaseFrames)
+    {
+        if (_disposed) return;
+        if (MotionOff)
+        {
+            JumpToEnd();
+            return;
+        }
+        if (_followTimer.IsEnabled)
+        {
+            _chaseFrames = Math.Max(_chaseFrames, chaseFrames);
+            _converge = 0;
+            _chaseElapsedMs = 0;    // 新的触发重新计时：连续流式追加不会累计到时长预算而突然跳底
+            return;
+        }
+        // 即使此刻差值 < 1px 也要进循环：新尾行的高度还没测出来，直接写终点会在测高后留下旧位置。
+        _chaseFrames = Math.Max(FollowConvergeFrames, chaseFrames);
+        _converge = 0;
+        _chaseElapsedMs = 0;
+        _lastTickTicks = 0;
+        _clock.Restart();
+        _followTimer.Start();
+    }
+
+    private void Tick()
+    {
+        if (_disposed || _mode != Mode.Following)
+        {
+            _followTimer.Stop();
+            return;
+        }
+
+        var now = _clock.Elapsed.Ticks;
+        var rawDt = _lastTickTicks == 0 ? FollowFrameMs : (now - _lastTickTicks) * 1000.0 / Stopwatch.Frequency;
+        _lastTickTicks = now;
+        var dt = rawDt > 0 ? Math.Min(MaxDtMs, rawDt) : FollowFrameMs;
+        _chaseElapsedMs += dt;
+
+        var budget = GetSmoothDurationMs(_host);
+        if (budget > 0 && _chaseElapsedMs >= budget)
+        {
+            WriteOffset(MaxOffset);
+            _followTimer.Stop();
+            return;
+        }
+
+        // 每帧重读目标：虚拟化异步测高会让 Extent 在追帧途中继续长高。
+        var target = MaxOffset;
+        var delta = target - _host.Offset.Y;
+        if (Math.Abs(delta) < 1)
+        {
+            if (++_converge >= _chaseFrames)
+            {
+                WriteOffset(target);
+                _followTimer.Stop();     // 收敛后不占帧：空闲时零成本
+            }
+            return;
+        }
+
+        _converge = 0;
+        var k = 1 - Math.Pow(1 - FollowK, dt / FollowFrameMs);
+        WriteOffset(_host.Offset.Y + delta * k);
+    }
+
+    private void WriteOffset(double y)
+    {
+        var clamped = Math.Clamp(y, 0, MaxOffset);
+        _host.Offset = new Vector(_host.Offset.X, clamped);
+    }
+
+    // ── 状态投影：首屏贴底保护窗 ──
+
+    private void ScheduleHydration(int delayMs)
+    {
+        var generation = ++_hydrationGeneration;
+        _hydrationTimer?.Stop();
+        var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(delayMs), DispatcherPriority.Background,
+            (_, _) => OnHydrationElapsed(generation));
+        _hydrationTimer = timer;
+        timer.Start();
+    }
+
+    private void OnHydrationElapsed(int generation)
+    {
+        _hydrationTimer?.Stop();
+        _hydrationTimer = null;
+        // 代际不符说明已被新的 Hydrate/Restore 取代，旧回调不得提前结束新的保护窗。
+        if (_disposed || generation != _hydrationGeneration || _mode != Mode.Hydrating) return;
+
+        if (AtBottom)
+        {
+            SetMode(Mode.Following);
+            return;
+        }
+        if (!_hydrationRetried)
+        {
+            // 一次重试：面板刚挂上时 Extent 可能还没量出来（ChatACP pinScrollToBottom）。
+            _hydrationRetried = true;
+            JumpToEnd();
+            ScheduleHydration(HydrationRetryMs);
+            return;
+        }
+        // 预算耗尽只转 following，不再强制跳动（ChatACP finishHydration）。
+        SetMode(Mode.Following);
+    }
+
+    private void CancelHydration()
+    {
+        _hydrationGeneration++;     // 让已入队的旧回调失效
+        _hydrationTimer?.Stop();
+        _hydrationTimer = null;
+    }
+
+    // ── 打断条件（对齐 ChatACP 的 intent 监听）──
+
+    private void OnWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (_mode == Mode.Hydrating) return;
+        if (e.Delta.Y > 0)
+        {
+            Browse();               // 向上滚：永远算离开底部
+            return;
+        }
+        if (e.Delta.Y < 0) SetMode(AtBottom ? Mode.Following : Mode.Browsing);
+    }
+
+    private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _pointerActive = true;
+        _pointerStartTop = _host.Offset.Y;
+    }
+
+    private void OnPointerReleased(object? sender, PointerEventArgs e) => _pointerActive = false;
+
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_mode == Mode.Hydrating) return;
+        switch (e.Key)
+        {
+            case Key.Home or Key.Up or Key.PageUp:
+                Browse();
+                break;
+            case Key.End or Key.Down or Key.PageDown:
+                SetMode(AtBottom ? Mode.Following : Mode.Browsing);
+                break;
+        }
+    }
+
+    private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (_disposed) return;
+        if (_mode == Mode.Hydrating) return;
+
+        // 内容变高（流式分片 / 抽屉文本增长）在跟随态继续追；浏览态不拽回。
+        if (e.ExtentDelta.Y > 0.5 && _mode == Mode.Following) StartFollow(FollowConvergeFrames);
+
+        if (AtBottom)
+        {
+            // atBottomStateChange(true) 恢复跟随；false 一律忽略（内容增长也会制造 false）。
+            if (_mode == Mode.Browsing) SetMode(Mode.Following);
+            return;
+        }
+
+        if (_mode != Mode.Following) return;
+        // 只有「按住向上拖」才算离开底部：程序性位移、内容增长、单击/复制/展开都不打断跟随
+        // （ChatACP 的 onScroll 也只在 pointerActive 时判定）。
+        if (_pointerActive && _host.Offset.Y < _pointerStartTop - 0.5) Browse();
+    }
+}

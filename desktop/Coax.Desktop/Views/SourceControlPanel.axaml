@@ -1,0 +1,118 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:svc="using:Coax.Desktop.Services"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:conv="using:Coax.Desktop.Converters"
+             x:Class="Coax.Desktop.Views.SourceControlPanel"
+             x:DataType="vm:SourceControlViewModel"
+             x:CompileBindings="True">
+  <!-- 源代码管理（VS Code SCM 的「更改」组形态）：状态字母 + 文件名 + 相对目录 + ±行数。
+       点一行把 Diff 面板切到本页的变更集；新增 / 删除 / 修改沿用主题状态色。
+       右上角切换平铺 / 树结构，超过 10 个变更默认树结构。 -->
+  <DockPanel Margin="10,8,10,8">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,6">
+      <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+        <TextBlock Classes="paneTitle" Text="{Binding Summary}" />
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}"
+                    IsVisible="{Binding HasBranch}">
+          <ctl:CoaxIcon Classes="ftIcon" Data="{StaticResource IconGitBranch}" />
+          <TextBlock Classes="fieldDesc" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+      </StackPanel>
+      <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="{Binding ViewToggleTip}"
+              Command="{Binding ToggleViewCommand}">
+        <ctl:CoaxIcon Data="{Binding IsTreeView, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolderTree|IconFiles}" />
+      </Button>
+      <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="刷新变更列表"
+              Command="{Binding RefreshCommand}">
+        <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+      </Button>
+    </Grid>
+
+    <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding Error}"
+               IsVisible="{Binding HasError}" TextWrapping="Wrap" Margin="0,0,0,6" />
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <Panel>
+        <!-- 平铺：文件名 + 相对目录。 -->
+        <ItemsControl x:Name="ChangeList" ItemsSource="{Binding Changes}" IsVisible="{Binding ShowFlat}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="svc:ChangeEntry">
+            <Button Classes="ftRow" ToolTip.Tip="{Binding Path}"
+                    Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
+                    CommandParameter="{Binding}">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                <TextBlock Grid.Column="0" Classes="scmLetter"
+                           Classes.gitNew="{Binding GitIsNew}"
+                           Classes.gitDeleted="{Binding GitIsDeleted}"
+                           Classes.gitModified="{Binding GitIsModified}"
+                           Text="{Binding GitLetter}" />
+                <StackPanel Grid.Column="1" Spacing="0">
+                  <TextBlock Classes="ftName" Text="{Binding FileName}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding GitFolderText}"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <TextBlock Grid.Column="2" Classes="fieldDesc" Text="{Binding DeltaText}"
+                           VerticalAlignment="Center" />
+              </Grid>
+            </Button>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+
+      <!-- 树结构：目录可折叠，行按层级缩进；文件行的状态字母与 ±行数同平铺。 -->
+      <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:SourceControlNode">
+            <Panel>
+              <Button Classes="ftRow dir" IsVisible="{Binding IsFolder}"
+                      ToolTip.Tip="{Binding Path}"
+                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
+                      CommandParameter="{Binding}">
+                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+                  <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                  <ctl:CoaxIcon Grid.Column="1" Classes="ftArrow"
+                                Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                  <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon" Data="{StaticResource IconFolder}" />
+                  <TextBlock Grid.Column="3" Classes="ftName" Text="{Binding Name}"
+                             TextTrimming="CharacterEllipsis" Margin="4,0,4,0" />
+                  <TextBlock Grid.Column="4" Classes="fieldDesc" Text="{Binding CountText}"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+              <Button Classes="ftRow" IsVisible="{Binding !IsFolder}"
+                      ToolTip.Tip="{Binding Path}"
+                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
+                      CommandParameter="{Binding Entry}">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                  <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                  <TextBlock Grid.Column="1" Classes="scmLetter"
+                             Classes.gitNew="{Binding Entry.GitIsNew}"
+                             Classes.gitDeleted="{Binding Entry.GitIsDeleted}"
+                             Classes.gitModified="{Binding Entry.GitIsModified}"
+                             Text="{Binding Entry.GitLetter}" />
+                  <TextBlock Grid.Column="2" Classes="ftName" Text="{Binding Name}"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="3" Classes="fieldDesc" Text="{Binding Entry.DeltaText}"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+            </Panel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      </Panel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

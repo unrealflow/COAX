@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
              x:Class="Coax.Desktop.Views.AgentRunPageView"
              x:DataType="vm:AgentRunPageViewModel"
              x:CompileBindings="True">
@@ -91,7 +92,7 @@
 
                   <Border Classes="agentTermDrawer" IsVisible="{Binding IsExpanded}"
                           Margin="18,2,0,8">
-                    <ScrollViewer Classes="agentTermDrawerScroll" MaxHeight="240"
+                    <ScrollViewer Classes="agentTermDrawerScroll" MaxHeight="240" ctl:TranscriptAutoScroll.Enabled="True"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                       <SelectableTextBlock Classes="agentTermOutput" Text="{Binding DrawerText}" />

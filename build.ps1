@@ -2,7 +2,8 @@
 一键编译脚本（仓库根目录直接运行）。
 
 用法：
-    pwsh -File build.ps1                      # 默认：发布合规包（自包含 win-x64、无 PDB、<200 MiB）+ 编出 MockAgent
+    pwsh -File build.ps1                      # 默认：发布合规包（自包含 win-x64、纯 IL、无 PDB、<200 MiB）+ 编出 MockAgent
+    pwsh -File build.ps1 -R2R                 # 同样发合规包，但开 R2R 复合映像（体积更大、冷启动更快）
     pwsh -File build.ps1 -SingleFile          # 单文件形态（1 个 exe；换包后首次启动多 ~3.5 s 解压）
     pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
@@ -16,7 +17,7 @@
 
 默认产物（run.ps1 默认消费）：
     artifacts\win-x64\Coax.Desktop.exe        目录形态，自包含，无 PDB
-    desktop\Coax.MockAgent\bin\<cfg>\net9.0\  --mock 用的开发期辅助进程
+    desktop\Coax.MockAgent\bin\<cfg>\$tfm\  --mock 用的开发期辅助进程
 
 源码与构建参数都没变、产物齐备时直接跳过编译（打印 SKIP unchanged 并返回 0）：
 指纹覆盖 desktop/ 与 server/ChatACP.WorkerServer.Core/ 下的源文件内容（排除 bin/obj）、本脚本，
@@ -41,17 +42,26 @@ param(
     [switch]$Publish,
     [switch]$SingleFile,
     [switch]$Compress,
+    [switch]$R2R,
     [switch]$Detailed
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $repo 'desktop'
+$tfm = 'net10.0'
 $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $publishScript = Join-Path $desktop 'publish.ps1'
 $testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'
+
+# 随包 ConPTY 二进制不入库：编译前补齐（下载失败不阻断，运行期回退 kernel32）。
+$conptyDll = Join-Path $desktop 'Coax.Desktop\conpty\win-x64\conpty.dll'
+if (-not (Test-Path -LiteralPath $conptyDll)) {
+    & (Join-Path $desktop 'fetch-conpty.ps1')
+    if ($LASTEXITCODE -ne 0) { Write-Output 'CONPTY-MISSING 运行期将回退 kernel32（不阻断编译）' }
+}
 
 $devMode = $Dev.IsPresent -or $Fast.IsPresent
 $packageMode = (-not $devMode) -or $Publish.IsPresent
@@ -70,7 +80,7 @@ $variant = if ($devMode) {
     "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' })
 }
 else {
-    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' })
+    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + $(if ($R2R) { '-r2r' } else { '-il' })
 }
 $stampPath = Join-Path $repo "artifacts\.build-stamp-$variant.txt"
 
@@ -88,13 +98,13 @@ $sourceFiles = @($sourceFiles | Sort-Object FullName -Unique)
 
 $requiredOutputs = @()
 if ($devMode) {
-    $requiredOutputs += Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
-    if (-not $Fast) { $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe" }
+    $requiredOutputs += Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
+    if (-not $Fast) { $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe" }
 }
 if ($packageMode) {
     $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
     $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.dll'
-    $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+    $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
 }
 
 $fingerprint = ''
@@ -124,9 +134,16 @@ $stampMatches = $false
 if ((-not $Force.IsPresent) -and (-not $Kill.IsPresent) -and (Test-Path -LiteralPath $stampPath)) {
     $stampMatches = ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $fingerprint)
 }
+# 发布形态标记也要一致：目录里已有 -R2R 的包时，纯 IL 的旧指纹不能算「已就绪」。
+if ($packageMode -and $stampMatches) {
+    $wantForm = if ($R2R) { 'r2r' } else { 'il' }
+    $formPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
+    $haveForm = if (Test-Path -LiteralPath $formPath) { (Get-Content -LiteralPath $formPath -Raw).Trim() } else { '' }
+    if ($haveForm -ne $wantForm) { $stampMatches = $false }
+}
 $skipBuild = $stampMatches -and ($missingOutputs.Count -eq 0)
 
-# 运行中的实例会锁住产物（开发编译锁 bin\<cfg>\net9.0，发布锁 artifacts\win-x64 整个目录）。
+# 运行中的实例会锁住产物（开发编译锁 bin\<cfg>\$tfm，发布锁 artifacts\win-x64 整个目录）。
 # 产物被占用的判据是「以读写方式独占打开失败」，比按进程名判断更准：只有真正持有句柄的那份
 # 实例才会挡住编译。默认自动结束占用者，再等到文件可写才开编；-NoKill 保留旧的报错退出。
 function Test-OutputLocked {
@@ -150,8 +167,8 @@ $targetFiles = @()
 $locked = @()
 if (-not $skipBuild) {
     $targetFiles = @(
-        (Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe")
-        (Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe")
+        (Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe")
+        (Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe")
     )
     if ($packageMode) {
         # 发布前会删掉整个输出目录：目录里任何一个 exe / dll 还被映射，Remove-Item 就会失败。
@@ -253,8 +270,8 @@ if ($devMode -and -not $skipBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
     $outputs = [ordered]@{
-        'Coax.Desktop'   = Join-Path $desktop "Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
-        'Coax.MockAgent' = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+        'Coax.Desktop'   = Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
+        'Coax.MockAgent' = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
     }
     foreach ($name in $outputs.Keys) {
         $path = $outputs[$name]
@@ -274,14 +291,15 @@ if ($packageMode -and -not $skipBuild) {
     dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
-    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent))"
+    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) r2r=$($R2R.IsPresent))"
     $publishArgs = @{ Configuration = $Configuration; Runtime = 'win-x64' }
     if ($SingleFile) { $publishArgs.SingleFile = $true }
     if ($Compress) { $publishArgs.Compress = $true }
+    if ($R2R) { $publishArgs.R2R = $true }
     & $publishScript @publishArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 
-    $mockExe = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\net9.0\Coax.MockAgent.exe"
+    $mockExe = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
     if (Test-Path $mockExe) {
         $item = Get-Item $mockExe
         Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $mockExe, ($item.Length / 1MB), $item.LastWriteTime)

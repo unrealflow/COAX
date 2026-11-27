@@ -257,13 +257,16 @@ public static class GrokLeaderDiscovery
     public static async Task<IReadOnlyList<LeaderEndpointCandidate>> DiscoverEndpointsAsync(
         string executable, string? leaderPipe, string? leaderSocket,
         IReadOnlyDictionary<string, string> env, TimeSpan timeout, CancellationToken ct = default,
-        Func<CancellationToken, Task<IReadOnlyList<LeaderListEntry>>>? listOverride = null)
+        Func<CancellationToken, Task<IReadOnlyList<LeaderListEntry>>>? listOverride = null,
+        string? homeDir = null, bool includeBoundPipes = true)
     {
         if (RequestedSandboxProfile(env) is not null) return [];
 
         var candidates = new List<LeaderEndpointCandidate>(
             GrokLeaderEndpoint.LeaderEndpointCandidates(
-                leaderPipe, leaderSocket, pipes: GrokLeaderEndpoint.ListLeaderPipes()));
+                leaderPipe, leaderSocket, homeDir,
+                pipes: includeBoundPipes ? GrokLeaderEndpoint.ListLeaderPipes() : [],
+                includeBoundPipes: includeBoundPipes));
 
         // 非生产实例：grok 按 WS URL 清洗后的后缀绑 leader-<suffix>.sock，
         // 它同样是发现候选（ChatACP leaderDiscovery §5.4）。
