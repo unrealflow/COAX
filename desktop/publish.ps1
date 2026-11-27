@@ -31,7 +31,12 @@ $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
-$out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime" }
+$out = if ($OutputDir) {
+    # 统一成绝对路径：mock 合批 / spike 旁路目录靠路径前缀截断算相对路径，相对形式会把
+    # "artifacts\win-x64-singlefile\mock" 错切进目标目录（实测生成 lefile\mock\...）。
+    $full = if ([IO.Path]::IsPathRooted($OutputDir)) { $OutputDir } else { Join-Path $repo $OutputDir }
+    [IO.Path]::GetFullPath($full)
+} else { Join-Path $repo "artifacts\$Runtime" }
 $spikeOut = "$out-spike"
 
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。

@@ -434,16 +434,27 @@ public sealed class AgentTerminals : IAgentTerminalSink, IDisposable
 
     private void Flush(Handle handle)
     {
-        string text;
         lock (handle.Gate)
         {
             handle.FlushScheduled = false;
+            if (handle.Pending.Length == 0) return;
+        }
+        // 合批文本留到落 UI 时才取走：中途不存在「已从 Pending 取出、尚未应用」的窗口，
+        // 退出时 Complete / FlushPending 都能看到全部待投递输出。
+        _post(() => ApplyPending(handle));
+    }
+
+    private void ApplyPending(Handle handle)
+    {
+        string text;
+        lock (handle.Gate)
+        {
             if (handle.Pending.Length == 0) return;
             text = handle.Pending.ToString();
             handle.Pending.Clear();
             handle.PendingBytes = 0;
         }
-        _post(() => ApplyAppend(handle.Entry, text));
+        ApplyAppend(handle.Entry, text);
     }
 
     private void Complete(Handle handle, int? exitCode, AgentTerminalOutcome outcome)

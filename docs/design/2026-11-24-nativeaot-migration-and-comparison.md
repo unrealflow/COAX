@@ -7,16 +7,16 @@
 ## 0. 结论
 
 - 生产发布链路已可完全切换 NativeAOT：`desktop\publish-aot.ps1` 逐项发布 Desktop / MockAgent / Spike，`dotnet publish -p:PublishAot=true` 全链路 **0 error、0 IL2026、0 IL3050、0 IL2xxx 警告**，未使用任何全局 `NoWarn` / `SuppressTrimAnalysisWarnings` / `UnconditionalSuppressMessage`。
-- AOT 产物 `artifacts\win-x64-aot`：**64.5 MiB / 14 文件 / 0 PDB**，主 exe 37.17 MiB（原生单文件），MockAgent 4.8 MiB。
+- AOT 产物 `artifacts\win-x64-aot`：**59.96 MiB / 13 文件 / 0 PDB**（体积闸门口径，不含 mock agent），主 exe 37.45 MiB；带 `--mock` 的随包形态为 64.99 MiB / 14 文件。
 - IL 基线保留并可运行：根 `build.ps1` / `run.ps1` / `desktop\publish.ps1` 行为不变；新增 `-OutputDir` / `-SkipMockAgent` / `-SkipSpike` 均为向后兼容的可选参数。
-- 四维对比（同机、同源码、Release、win-x64）：包体 **-44.9%**（117.07 → 64.47 MiB）、启动中位数 **-74.3%**（1,337.7 → 344.4 ms）、WorkingSet 均值 **-14.5%**（379.74 → 324.68 MiB）、Spike r1 CPU 时间中位数 **-81.3%**（250.0 → 46.9 ms）。
-- 功能核实：xUnit 384/384 通过（一次全量）；AOT Spike `r1` 28/28、`r3` 全 PASS、`turn` 全 PASS；AOT 与 IL 两套 GUI 取证各 111 张 PNG、`err.txt` 0 字节。
+- 四维对比（同机、同源码、Release、win-x64，`artifacts\bench\compare-il-aot-final3.md`）：包体 **-44.5%**（117.08 → 64.99 MiB）、启动中位数 **-74.6%**（1,467.6 → 372.9 ms）、WorkingSet 均值 **-11.7%**（391.30 → 345.49 MiB）、Spike r1 CPU 时间中位数 **-85.7%**（218.8 → 31.2 ms）。
+- 功能核实：xUnit 384/384；`Coax.Spike` **31 个场景在 AOT 与 IL 上各 31/31 PASS**（含 `all`/`basic`/`bridge`/`billing`、`r1`/`r2`/`r3`/`turn`、`recovery`/`pressure`、`vm`/`palette`/`ctx`/`termtitle`/`ih`、`ti`/`at` 与 12 个 `terminal-*`，新增 `culture` 含逐语言格式与时区解析）；GUI 取证三套各 **112 张 PNG**、`err.txt` 0 字节（AOT 控件形态 / AOT LEGACY 形态 / IL）；主题切换用**真实鼠标点击**走通并在 `agents.json` 落盘 `uiTheme`；拖放专项：AOT 窗口已注册 OLE drop target（`RegisterDragDrop` → `DRAGDROP_E_ALREADYREGISTERED`），真实 `DragEventArgs` 投递后路径以引号形式粘贴进 PTY 并在终端可见，控件与 LEGACY 两种形态都跑通（见 §7.4–§7.5）。
 
 ## 1. 变更清单
 
 | 文件 | 变更 |
 |---|---|
-| `desktop\Directory.Build.props` | 新增 `Condition="'$(PublishAot)' == 'true'"` 的 AOT 属性组（RID、TrimMode、SelfContained、InvariantGlobalization、源生成 JSON 开关、分析器、StripSymbols）。IL 链路不读取。 |
+| `desktop\Directory.Build.props` | 新增 `Condition="'$(PublishAot)' == 'true'"` 的 AOT 属性组（RID、TrimMode、SelfContained、源生成 JSON 开关、分析器、StripSymbols）。IL 链路不读取。 |
 | `desktop\publish-aot.ps1` | 新增。Desktop / MockAgent / Spike 三目标 AOT 发布，PDB 清理、体积闸门、形态标记 `aot`。 |
 | `desktop\build-aot.ps1` | 新增。未变判断、占用处理、发布、可选单测，退出码 0/1/2/3 与 `build.ps1` 对齐。 |
 | `desktop\run-aot.ps1` | 新增。默认消费 `artifacts\win-x64-aot`，形态/陈旧自动重发，mock 默认，`-Shot` 取证。 |
@@ -31,6 +31,24 @@
 | `desktop\Coax.MockAgent\Program.cs` | `JsonArray` 集合初始化器改构造函数 / `AddNode`（IL2026/IL3050）。 |
 | `desktop\Coax.Desktop\Views\MainWindow.axaml.cs` | 取证剧本新增 `51a-theme-switched` / `51b-theme-restored` 与 `51-theme.probe.txt`（主题切换冒烟，见 §7.3）。 |
 
+### 1.1 复核轮补充的修复（第二轮）
+
+| 文件 | 变更 | 原因 |
+|---|---|---|
+| `desktop\Coax.Acp\GrokTerminalBridge.cs` | 进程退出时**先**给注册表落终态、**再**放行 `wait_for_exit` | AOT 下 `wait_for_exit` 会在最后一批输出合批前返回，调用方紧接着读 `OutputTail` 会漏掉尾行（`AT-ACP-DRAIN` 稳定丢 18 行）。IL 的时序恰好掩盖了它。 |
+| `desktop\Coax.Desktop\Services\AgentTerminals.cs` | `Flush` 改为落 UI 时才从 `Pending` 取文本（新增 `ApplyPending`） | 原实现先把文本移出 `Pending` 再投递，中途存在「已取走、未应用」的窗口，`FlushPending` 看不到这批文本。 |
+| `desktop\Coax.Desktop\ViewModels\MainWindowViewModel.cs` | 补 `OnThemeMenuOpenChanged` → 通知 `AnyOverlayOpen` | 漏通知导致浮层宿主 `IsHitTestVisible=false`：主题菜单**可见但整层不可点**（IL/AOT 同样，与迁移无关的既有缺陷，本轮修复）。 |
+| `desktop\Directory.Build.props` / `desktop\publish-aot.ps1` | 移除 `InvariantGlobalization` / `InvariantTimezone` | 实测把本地时区固定成 UTC（UTC+8 机器上界面时刻差 8 小时）、`CurrentCulture` 退化成不变文化（日期/排序/百分比格式变化）；改为系统文化只多 0.23 MiB（37.89 → 38.12 MiB）。 |
+| `desktop\publish-aot.ps1` | Spike 产物目录补 `Coax.Desktop.exe` 与 `conpty\` | 清理重建后 `tc` / `tcp` 在 AOT 产物目录里找不到桌面宿主与随包 ConPTY，会回退 kernel32 / 直接失败。 |
+| `desktop\publish-aot.ps1` | AOT 的隐式包锁文件改写到 `artifacts\aot-lock\`（`-p:NuGetLockFilePath`） | AOT restore 会把 ILCompiler / ILLink 写进 `packages.lock.json`，之后 IL 的 `--locked-mode` restore 报 NU1004；两者分开写互不影响，IL 锁文件保持干净。 |
+| `desktop\Coax.Spike\CultureScenario.cs`（新） | 新增 `culture` 场景：用 Win32 `GetUserDefaultLocaleName` 与注册表 `TimeZoneKeyName` / `ActiveTimeBias` 作判据核对本机默认值，再加逐语言矩阵（`en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR`，期望值写死）与 Windows/IANA 时区解析 | 复核要求逐语言验证文化行为；仅看截图无法判断时区与格式，现算又与运行期同源，故用写死期望值证明 ICU 数据在产物内。 |
+| `desktop\Coax.Spike\Program.cs` / `AgentTerminalScenario.cs` | 注册 `culture` 场景；`at` 的两组真 ConPTY 断言在控件形态下显式跳过并说明覆盖位置 | 控件路径的输出泵由面板 Attach 启动，控制台 Spike 无面板；桌面端 `tcp` 场景用真实面板覆盖同一条链路。 |
+| `desktop\Coax.Desktop\Views\TerminalPanel.axaml.cs` | 控件形态补拖放处理：`DragOver` 给 `Copy`、`Drop` 把文件路径按含空格加引号后 `SendPaste` | 终端控件本身不处理拖放（反射查 `Iciclecreek.Avalonia.Terminal.dll` 无 `DragDrop`/`DropEvent` 符号），P4 换控件后默认形态丢了旧面板的文件拖入能力（R2 行为）。 |
+| `desktop\Coax.Desktop\ViewModels\TerminalViewModel.cs` | `SendPaste` 与 `SendRaw` 一致：`ControlInputRequested` 存在时走控件输入管线 | 原实现直写 `_host`，控件形态会绕开控件的输入态跟踪。 |
+| `desktop\Coax.Desktop\Views\LegacyTerminalPanel.axaml.cs` | 抽出 `BindViewModel()`，挂载时补一次绑定；新增 `VmForProbe` 诊断入口 | 继承来的 `DataContext` 在挂载路径上未触发变化通知，`_vm` 停在 null：拖放、可见性启动、选区订阅全部静默失效（LEGACY 形态实测 `panelVmSame=false`）。 |
+| `desktop\Coax.Desktop\Views\MainWindow.TerminalMetricsProbe.cs` / `MainWindow.axaml.cs` | 取证剧本新增 `13e-terminal-drop`：用真实文件项构造 `DataTransfer`，向主终端面板投递 `DragDrop.DropEvent`，断言引号路径进入 PTY 并在终端可见；同时记录同 VM 直接粘贴的对照组 | 复核点名 OLE 拖放未专项验证；事件、文件项与终端都是真实对象，只有「操作系统的鼠标拖拽」这一步不经过。 |
+| `desktop\publish.ps1` | `-OutputDir` 先归一化成绝对路径 | 相对路径会按字符串长度截断算相对路径，把 `artifacts\win-x64-singlefile\mock` 错切进目标目录（实测生成 `lefile\mock\`）。 |
+
 ## 2. NativeAOT 配置
 
 `desktop\Directory.Build.props` 的 AOT 属性组只在 `PublishAot=true` 时生效：
@@ -41,8 +59,6 @@
   <SelfContained>true</SelfContained>
   <PublishTrimmed>true</PublishTrimmed>
   <TrimMode>full</TrimMode>
-  <InvariantGlobalization>true</InvariantGlobalization>
-  <InvariantTimezone>true</InvariantTimezone>
   <UseSystemResourceKeys>true</UseSystemResourceKeys>
   <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
   <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
@@ -51,14 +67,14 @@
 </PropertyGroup>
 ```
 
-`desktop\publish-aot.ps1` 再显式传同一组参数（`PublishAot` / `PublishTrimmed` / `TrimMode=full` / `InvariantGlobalization` / `JsonSerializerIsReflectionEnabledByDefault=false` / 两个分析器 / `DebugType=none` / `StripSymbols` / `GenerateDocumentationFile=false`），保证直接调用脚本不依赖调用方命令行状态。
+`desktop\publish-aot.ps1` 再显式传同一组参数（`PublishAot` / `PublishTrimmed` / `TrimMode=full` / `JsonSerializerIsReflectionEnabledByDefault=false` / 两个分析器 / `DebugType=none` / `StripSymbols` / `GenerateDocumentationFile=false`），保证直接调用脚本不依赖调用方命令行状态。
 
 要点：
 
 - **不启用 `PublishSingleFile`**：AOT 产物本身就是原生单 exe；再叠加单文件会在首次启动解压原生库，并和随包 `conpty\` 目录语义冲突。
-- **PDB**：`StripSymbols=true` + 发布后删除残留 `*.pdb`。未开 `DebugType=none` 时探测目录曾达 283–291 MiB（`Coax.Desktop.pdb` 135 MB、`libSkiaSharp.pdb` 80 MB、`libHarfBuzzSharp.pdb` 20 MB）；收口后 64.5 MiB。
-- **`InvariantGlobalization=true` / `InvariantTimezone=true`**：不依赖系统 ICU；界面文本、日期与排序按不变文化。GUI 冒烟未发现可读性回归（§7.3）。若产品后续要求本地化格式，改回 `false`，代价是目标机需有系统 ICU。
-- **`BuiltInComInteropSupport=true` 保留**：AOT 发布与运行均正常（拖放、剪贴板路径在取证截图中可用）；未观测到 `.NET` 内置 COM 互操作错误。若后续出现 `Marshal.GetObjectForIUnknown` 类异常，再改条件属性关闭。
+- **PDB**：`StripSymbols=true` + 发布后删除残留 `*.pdb`。未开 `DebugType=none` 时探测目录曾达 283–291 MiB（`Coax.Desktop.pdb` 135 MB、`libSkiaSharp.pdb` 80 MB、`libHarfBuzzSharp.pdb` 20 MB）；收口后 64.99 MiB。
+- **不启用 `InvariantGlobalization` / `InvariantTimezone`**：二者把 `CurrentCulture` 固定成不变文化、`TimeZoneInfo.Local` 固定成 UTC。本机（en-US / China Standard Time）实测：界面里 `ToLocalTime()` 的时刻比真实时间早 8 小时，`date "D"` 由 `Friday, November 27, 2026` 退化为 `Friday, 27 November 2026`，百分比由 `50%` 变成 `50 %`，`StringComparer.CurrentCulture` 的排序也换了（`_x | A | á | b | 张 | 王` → `A | _x | b | á | 张 | 王`）。打开系统文化只多 0.23 MiB（37.89 → 38.12 MiB），不值得换这些行为差异。判据与结果见 §7.4。
+- **`BuiltInComInteropSupport=true` 保留**：AOT 发布与运行均正常；对运行中的 AOT 窗口做 `RegisterDragDrop` 探测返回 `DRAGDROP_E_ALREADYREGISTERED`（0x80040101），说明 Avalonia Win32 后端已成功注册 OLE drop target，COM 互操作在裁剪后的二进制里可用（见 §7.5）。若后续出现 `Marshal.GetObjectForIUnknown` 类异常，再改条件属性关闭。
 - **`JsonSerializerIsReflectionEnabledByDefault=false`**：强制所有 STJ 调用走源生成上下文；反射式重载在 AOT 下会抛异常，这一开关把问题提前到编译期。
 
 ## 3. 依赖 AOT 支持判断与替换清单
@@ -160,72 +176,69 @@ pwsh -File run.ps1 -Shot $env:TEMP\coax-il-shot -ShotWait 5 -ShotExit -Quiet -Wa
 ```powershell
 pwsh -File desktop\bench\compare-il-aot.ps1 `
   -IlDir artifacts\win-x64 -AotDir artifacts\win-x64-aot `
-  -Runs 5 -EfficiencyRuns 5 -MemorySamples 5 `
-  -OutFile artifacts\bench\compare-il-aot-final.json
+  -OutFile artifacts\bench\compare-il-aot-final3.json
 ```
 
-输出 JSON（含完整命令与原始样本）与同名 `.md`（汇总 + 明细）。脚本只读发布目录并启动其中 exe；缺 Spike 时直接失败，不产出替代数据。
+默认参数：启动采样 5 次、内存稳定 10 s 后采样 5 次、效率场景 3 次。输出 JSON（含完整命令与原始样本）与同名 `.md`（汇总 + 明细）。脚本只读发布目录并启动其中 exe；缺 Spike 时直接失败，不产出替代数据。
 
 ## 6. IL vs AOT 对比数据
 
 **环境**：Windows 10.0.19045 / 16 逻辑核 / .NET SDK 10.0.300 / Release / win-x64 / 同一份 `TestSpace`。
-**命令**：见 §5.3；原始数据在 `artifacts\bench\compare-il-aot-final.json` 与 `.md`。
-**生成时间**：2026-11-27 21:06:47（+08:00）。
+**命令**：见 §5.3；原始数据在 `artifacts\bench\compare-il-aot-final3.json` 与 `.md`。
+**生成时间**：2026-11-27 23:13:18（+08:00）。
 
 ### 6.1 汇总
 
 | 指标 | IL | AOT | 差值 |
 |---|---:|---:|---:|
-| 发布目录总大小 | 117.07 MiB（245 文件） | 64.47 MiB（14 文件） | **-44.9%** |
-| 主 exe | 0.26 MiB | 37.17 MiB | +14022.4% |
-| 单文件形态 exe | 110.4 MiB | 37.17 MiB | **-66.3%** |
-| 启动中位数 | 1,337.7 ms | 344.4 ms | **-74.3%** |
-| 启动最小值 | 1,317.8 ms | 35.8 ms | -97.3%（异常样本，见 §6.5） |
-| WorkingSet 均值 | 379.74 MiB | 324.68 MiB | **-14.5%** |
-| WorkingSet 峰值 | 384.95 MiB | 329.11 MiB | -14.5% |
-| Private 均值 | 355.64 MiB | 337.42 MiB | -5.1% |
-| Paged 均值 | 355.64 MiB | 337.42 MiB | -5.1% |
-| Spike r1 总耗时中位数 | 4,243.5 ms | 4,144.9 ms | -2.3% |
-| Spike r1 CPU 时间中位数 | 250.0 ms | 46.9 ms | **-81.3%** |
+| 发布目录总大小 | 117.08 MiB（245 文件） | 64.99 MiB（14 文件） | **-44.5%** |
+| 主 exe | 0.26 MiB | 37.45 MiB | +14304.4% |
+| 单文件形态 exe | 110.4 MiB | 37.45 MiB | **-66.1%** |
+| 启动中位数 | 1,467.6 ms | 372.9 ms | **-74.6%** |
+| 启动最小值 | 1,369.2 ms | 360.6 ms | **-73.7%** |
+| WorkingSet 均值 | 391.30 MiB | 345.49 MiB | **-11.7%** |
+| WorkingSet 峰值 | 397.34 MiB | 348.33 MiB | -12.3% |
+| Private 均值 | 363.07 MiB | 353.40 MiB | -2.7% |
+| Paged 均值 | 363.07 MiB | 353.40 MiB | -2.7% |
+| Spike r1 总耗时中位数 | 4,251.0 ms | 4,121.1 ms | -3.1% |
+| Spike r1 CPU 时间中位数 | 218.8 ms | 31.2 ms | **-85.7%** |
 
-单文件数据来源：`pwsh -File desktop\publish.ps1 -SingleFile -SkipMockAgent -SkipSpike -OutputDir artifacts\win-x64-singlefile`，产出 1 个 110.4 MiB 的 `Coax.Desktop.exe`；AOT 主 exe 37.17 MiB 本身即原生单文件。
+口径说明：本节目录总计包含带 `--mock` 的随包 MockAgent（AOT 侧 14 文件），`publish-aot.ps1` 的体积闸门只看主包（59.96 MiB / 13 文件 / 0 PDB，即扣掉 5.03 MiB 的 `Coax.MockAgent.exe`）。单文件数据来源：`pwsh -File desktop\publish.ps1 -SingleFile -SkipMockAgent -OutputDir artifacts\win-x64-singlefile`，产出 1 个 110.4 MiB 的 `Coax.Desktop.exe`；AOT 主 exe 37.45 MiB 本身即原生单文件，比单文件 IL 小 66.1%。本轮在最终源码上重新发布后重测，绝对值较上一轮有 ±2–5% 漂移，方向与量级不变。
 
 ### 6.2 启动原始样本（ms）
 
 | # | IL | AOT |
 |---:|---:|---:|
-| 1 | 1,405.1 | 344.5 |
-| 2 | 1,336.1 | 344.4 |
-| 3 | 1,347.5 | 38.5（无首帧 trace） |
-| 4 | 1,337.7 | 389.6 |
-| 5 | 1,317.8 | 35.8（无首帧 trace） |
+| 1 | 1,467.6 | 408.5 |
+| 2 | 1,398.2 | 373.3 |
+| 3 | 1,480.5 | 364.3 |
+| 4 | 1,474.3 | 360.6 |
+| 5 | 1,369.2 | 372.9 |
 
 ### 6.3 内存原始样本（MiB，稳定运行 10 s 后每秒 1 次）
 
 | # | IL WorkingSet | IL Private | AOT WorkingSet | AOT Private |
 |---:|---:|---:|---:|---:|
-| 1 | 377.02 | 352.74 | 322.48 | 335.00 |
-| 2 | 377.85 | 353.50 | 323.32 | 335.82 |
-| 3 | 384.95 | 361.01 | 329.11 | 342.78 |
-| 4 | 379.18 | 355.19 | 324.22 | 336.71 |
-| 5 | 379.71 | 355.75 | 324.25 | 336.77 |
+| 1 | 389.14 | 359.80 | 346.59 | 354.52 |
+| 2 | 397.34 | 368.03 | 347.42 | 355.41 |
+| 3 | 393.66 | 366.18 | 348.33 | 356.23 |
+| 4 | 387.94 | 360.45 | 342.55 | 350.42 |
+| 5 | 388.41 | 360.88 | 342.57 | 350.42 |
 
-### 6.4 效率原始样本（Coax.Spike r1，ms）
+### 6.4 效率原始样本（Coax.Spike r1，ms；默认 3 次）
 
 | # | IL 总耗时 | IL CPU | AOT 总耗时 | AOT CPU |
 |---:|---:|---:|---:|---:|
-| 1 | 4,243.5 | 203.1 | 4,131.8 | 62.5 |
-| 2 | 4,262.2 | 218.8 | 4,160.7 | 31.2 |
-| 3 | 4,224.9 | 296.9 | 4,146.6 | 31.2 |
-| 4 | 4,289.7 | 250.0 | 4,144.9 | 109.4 |
-| 5 | 4,232.3 | 296.9 | 4,125.3 | 46.9 |
+| 1 | 4,251.0 | 265.6 | 4,132.9 | 0.0 |
+| 2 | 4,276.9 | 218.8 | 4,121.1 | 31.2 |
+| 3 | 4,224.6 | 203.1 | 4,105.2 | 62.5 |
 
-r1 是 28 项本地文件/配置断言，总耗时以磁盘 IO 与等待为主，因此总耗时差异小（-2.3%）；CPU 时间差异显著（-81.3%），体现 AOT 去掉了 JIT 与运行时代码生成。
+r1 是 28 项本地文件/配置断言，总耗时以磁盘 IO 与等待为主，因此总耗时差异小（中位数 -3.1%）；CPU 时间差异显著（-85.7%），体现 AOT 去掉了 JIT 与运行时代码生成。AOT 第 1 次 CPU 计到 0.0 ms 属采样粒度下限截断（进程 CPU 计数精度 15.6 ms 量级），中位数按 31.2 ms 计。
 
 ### 6.5 异常样本与口径
 
-- AOT 启动第 3、5 次为 38.5 / 35.8 ms，`trace 首帧` 为 `n/a`。这是 `WaitForInputIdle` 在渲染完成前提前返回的就绪误判（进程句柄已就绪），不代表真实启动耗时。AOT 的其余 3 次为 344–390 ms，中位数 344.4 ms 与之一致。
-- IL 首轮探测曾出现 5,043 ms 冷启动样本（首次装载 Avalonia 与 BCL）。本表使用默认 5 次采样，未剔除任何样本；中位数反映稳定态。
+- IL 启动样本波动 1.37–1.48 s、AOT 0.36–0.41 s，均为 5 次有效样本；没有出现退到固定就绪探针的样本。
+- 启动就绪用 `WaitForInputIdle`：进程句柄就绪可能早于首帧渲染，因此表里并列 `trace 首帧` 供核对；个别样本「就绪早于首帧」，中位数按全部样本计算，未剔除。
 - 主 exe 变大是 AOT 的预期：运行时与托管代码编译进原生 exe，不再依赖同目录 200+ 个 dll；总包体因此显著变小。
 
 ## 7. 功能核实证据
@@ -240,21 +253,39 @@ dotnet test server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj 
 
 已知 flaky：`AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 依赖外部写线程与 CAS 窗口的时序。在 HEAD 基线 worktree（未含本轮改动）连跑 5 次：2 次通过、3 次失败；本轮工作树表现相同（首轮失败、全量重跑通过）。该用例与 AOT 无关，基线同样不稳定；未在本轮修改测试。
 
-### 7.2 Coax.Spike（AOT 产物）
+### 7.2 Coax.Spike 全部现有场景（AOT 与 IL 各 31/31）
+
+`desktop\Coax.Spike\Program.cs` 注册的 31 个场景全部执行，AOT 产物与 IL 产物各跑一遍：
 
 ```powershell
-artifacts\win-x64-aot-spike\Coax.Spike.exe r1   D:\SDK\COAX\TestSpace   # RESULT: PASS，28/28 checks
-artifacts\win-x64-aot-spike\Coax.Spike.exe r3   D:\SDK\COAX\TestSpace   # RESULT: PASS
-artifacts\win-x64-aot-spike\Coax.Spike.exe turn D:\SDK\COAX\TestSpace   # RESULT: PASS
+# 场景清单（与 Program.cs 一致，含 all 聚合场景）
+t1 t2 t1t2 t2t1 r1 r2 r3 r1r2 r1r2r3 turn vm palette ctx termtitle ih all culture
+recovery pressure ti at tp trz tc te tvt tdec tsz tpl tcp ttui
 ```
 
-`r3` 覆盖 leader 端点推导、归属仲裁、spawn/reconnect 与编排计划契约；`turn` 覆盖 primary/worker 的 stopReason 结算。IL Spike `r1` 同样 `RESULT: PASS`（28/28）。
+| 形态 | 场景数 | PASS | FAIL | 日志目录 |
+|---|---:|---:|---:|---|
+| AOT（`artifacts\win-x64-aot-spike\Coax.Spike.exe`） | 31 | **31** | 0 | `%TEMP%\coax-spike-aotfinal6-103d31a7`（`summary.json`） |
+| IL（`artifacts\win-x64-spike\Coax.Spike.exe`） | 31 | **31** | 0 | `%TEMP%\coax-spike-ilfinal6-60a0d04d`（`summary.json`） |
 
-### 7.3 GUI 冒烟（AOT，`run-aot.ps1 -Shot`）
+两套产物都用当前工作树的源码重新发布（`publish-aot.ps1` / `publish.ps1` 的 Spike 分支）后顺序批跑：一次只跑一套，避免两套同时拉 ConPTY 与桌面宿主造成争用。
+
+覆盖范围：会话/桥接（`t1`/`t2`/`t1t2`/`t2t1`/`all`/`basic`/`bridge`/`billing`）、路由与结算（`r1`/`r2`/`r3`/`r1r2`/`r1r2r3`/`turn`）、恢复与压力（`recovery`/`pressure`）、视图模型与调色板（`vm`/`palette`/`ctx`/`termtitle`/`ih`）、实例与真实 ConPTY（`ti`/`at`/`tp`/`trz`/`tc`/`te`/`tvt`/`tdec`/`tsz`/`tpl`/`tcp`/`ttui`）、文化与本地时区（`culture`：本机默认值 + `en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR` 逐语言格式 + Windows/IANA 时区解析）。
+
+- `recovery-real` 需要真实 grok 额度，未纳入零额度批跑；`recovery` 用 `Coax.MockAgent.exe` 覆盖同一条恢复链路。
+- `at` 的两组真 ConPTY 断言在控件形态下显式跳过：控件路径的输出泵由面板 `Attach` 启动，控制台 Spike 没有面板；同一条链路由桌面端 `tcp` 场景（真实面板 + 真实 ConPTY）覆盖。
+- 首次把两套批跑并行时 `ti`（AOT）与 `tcp`（IL）各失败过一次；单独重跑与顺序重跑都是 PASS，判定为并发争用（两套批跑同时拉 ConPTY / 桌面宿主），与产物形态无关。上表是顺序执行的结果。
+
+### 7.3 GUI 冒烟（AOT 与 IL 各 112 张 PNG）
 
 ```powershell
-pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot3-2a3c751a -ShotWait 5 -ShotExit -Quiet -Wait
-# EXIT 0；png=111；err-bytes=0；PNG_EMPTY=0
+pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot-final3 -ShotWait 3 -ShotExit -Quiet -Wait   # AOT（控件形态）
+pwsh -File run.ps1             -Shot $env:TEMP\coax-il-shot-final2  -ShotWait 3 -ShotExit -Quiet -Wait   # IL
+$env:COAX_TERMINAL_LEGACY='1'
+pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot-legacy6 -ShotWait 3 -ShotExit -Quiet -Wait  # AOT（LEGACY 形态）
+# AOT：png=112；err-bytes=0；PNG_EMPTY=0
+# IL ：png=112；err-bytes=0
+# AOT-LEGACY：png=112；err-bytes=0
 ```
 
 | 冒烟项 | 证据 |
@@ -264,25 +295,101 @@ pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot3-2a3c751a -ShotWait
 | 发送消息 | `45-turn-transcript.png`（mock 一轮对话落盘）、`45b/45c` 跳转底 |
 | 工具行渲染 | `00h2-tool-detail.png`、`31-chat-actions.png`、`04-轨迹.png` |
 | 终端抽屉 | `13-terminal.png`、`13c-terminal-live.png`、`13d-gbk.png`（ConPTY + 编码） |
-| 主题切换 | `51a-theme-switched.png` / `51b-theme-restored.png` + `51-theme.probe.txt`：`packs=Smoke AOT title='Smoke AOT' subtitle='AOT SMOKE'`；同点像素 `#21252A → #141B23 → #21252B` |
+| 拖放 | `13e-terminal-drop.png` + `13e-terminal-drop.probe.txt`（见 §7.5） |
+| 主题切换 | `51a-theme-switched.png` / `51b-theme-restored.png` + `51-theme.probe.txt`：`packs=Smoke AOT title='Smoke AOT' subtitle='AOT SMOKE'`；同点像素 `#21252B → #141B23 → #21252B` |
 | 布局恢复 | `41-layout-workbench.png`、`50-rail-collapsed.png`、`50-rail-narrow-expanded.png`、`50c-details-maximized.png`、`50-layout-interactions.probe.txt`（L8b 切工作区后列宽/页签保持） |
 
-主题切换阶段说明：应用的主题弹层渲染在自绘标题栏命中区，隐藏桌面的后台坐标点击无法命中（实测点击后菜单不关闭、命令不触发）。因此该阶段在取证剧本内直接调用 `Theme.ReloadPacks()` + `ApplyThemeByName()`，仍是真实 AOT 进程与真实窗口重绘；夹具主题包写入隔离 `CHATACP_HOME` 并在截图后删除。
+主题切换的鼠标端到端（`%TEMP%\coax-theme-final6`，用最终代码树发布的 AOT 二进制重跑）：在隐藏桌面上用真实鼠标事件点主题按钮 `(123,83)` 打开弹层（`menu.png`），再点第一项 `(50,20)` 应用主题（`applied.png`）；同点像素 `#21252B → #141B23`（base→applied），`CHATACP_HOME\agents.json` 落盘 `{"theme":{"uiTheme":"smoke-aot"}}`，弹层关闭。IL 侧同路径结果一致：`il-menu.png` 与本次 `menu.png`、`il-applied.png` 与本次 `applied.png` 的 SHA256 完全相同（`923B221B…BA1EEA` / `F6685D12…306283`），AOT 与 IL 的这两帧逐字节一致。修好后不再需要「应用内直接调用 `ApplyThemeByName`」的旧取证路径。
 
-IL 基线同样跑通：`pwsh -File run.ps1 -Shot ... -ShotExit -Quiet -Wait` → `EXIT 0、png=111、err-bytes=0`。
+### 7.4 文化与本地时区（`culture` 场景，AOT 实跑）
+
+```
+os locale   : en-US
+culture     : 'en-US' / ui 'en-US'
+os zone     : China Standard Time (bias=-480 min)
+local zone  : 'China Standard Time' offset=08:00:00
+date 'd'    : 11/27/2026
+date 'D'    : Friday, November 27, 2026
+number N2   : 1,234,567.89
+percent     : 50%
+upper 'i'   : 'I'
+collate     : _x | A | á | b | 张 | 王
+clock       : local=23:23:14 utc=15:23:14
+
+--- 逐语言（写死期望值，核对 ICU 区域数据）---
+en-US | D='Friday, November 27, 2026' | N2='1,234,567.89' | P0='50%'
+zh-CN | D='2026年11月27日星期五' | N2='1,234,567.89' | P0='50%'
+ja-JP | D='2026年11月27日金曜日' | N2='1,234,567.89' | P0='50%'
+de-DE | D='Freitag, 27. November 2026' | N2='1.234.567,89' | P0='50 %'
+fr-FR | D='vendredi 27 novembre 2026' | N2='1 234 567,89' | P0='50 %'
+--- 时区数据库（12:00Z 换算到各时区）---
+China Standard Time | base=08:00:00 | 12:00Z -> 20:00:00
+Eastern Standard Time | base=-05:00:00 | 12:00Z -> 07:00:00
+Tokyo Standard Time | base=09:00:00 | 12:00Z -> 21:00:00
+Europe/Berlin | base=01:00:00 | 12:00Z -> 13:00:00
+```
+
+判据分三层：
+
+- **本机默认值**：Win32 `GetUserDefaultLocaleName` 与注册表 `TimeZoneKeyName` / `ActiveTimeBias`，不一致即 FAIL。
+- **逐语言**：`en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR` 的长日期、`N2` 数字、`P0` 百分比都写死期望值（`fr-FR` 的分组符是 `U+00A0` 不换行空格），一致才算 PASS。写死而不是拿同一个 `CultureInfo` 现算，才能证明产物内确实带了 ICU 区域数据；`InvariantGlobalization` 下这些文化会退回不变格式，每一条都会 FAIL。
+- **时区数据库**：Windows id 与 IANA id（`Europe/Berlin`）都要能解析，且 `12:00Z` 换算结果与本机时区库一致；`InvariantTimezone` 下两者一起失效。
+
+移除 `InvariantGlobalization` / `InvariantTimezone` 前，同一场景 4 条 FAIL：`culture=''`、`local zone 'UTC' offset=00:00:00`、`date 'D' = Friday, 27 November 2026`、`percent '50 %'`。
+
+### 7.5 拖放（OLE → Avalonia Drop → 引号路径粘贴）
+
+两步验证，均在 AOT 产物上执行：
+
+1. **OLE drop target 已注册**：探针进程枚举隐藏桌面上 `Coax.Desktop` 的顶层窗口（`hwnd=0x20510E0`，`title='COAX'`），`OleInitialize` 返回 S_OK，构造 `IDropTarget` 的 CCW 后调用 `RegisterDragDrop`：
+
+```text
+oleInitialize=0x00000000
+target hwnd=0x20510E0 pid=24728 class='Avalonia-23d58847-...' title='COAX' ccw=True register=0x80040101
+```
+
+`0x80040101` = `DRAGDROP_E_ALREADYREGISTERED`，说明该窗口已经由 Avalonia Win32 后端注册过 drop target（探针的自检对照：新建窗口首次注册返回 0、二次注册返回 0x80040101、撤销后再次注册返回 0）。
+
+2. **Drop 事件到终端的落点**：取证剧本 `13e-terminal-drop` 用 `StorageProvider.TryGetFileFromPathAsync` 拿到真实 `IStorageFile`，组装 `DataTransfer` 后向绑定主终端、可见的 `TerminalPanel` 抛真实 `DragDrop.DropEvent`。AOT 与 IL 的结果一致：
+
+```text
+mode=control panel=True candidates=1 visible=True running=True allowDrop=True storageFile=True
+panelVmSame=True panelVmRunning=True panelDataContextSame=True
+itemPath='...\coax-aot-shot-final3\drop probe.txt'
+beforeLen=196
+dropHandled=True dropEffects=None
+afterDropLen=276 afterDropEcho=True
+afterLen=301 echoedQuoted=True echoedAny=True directPaste=True
+dropRow='hot-final3\drop probe.txt"probe-direct-paste-marker'
+```
+
+`afterDropLen` 比 `beforeLen` 多 80 字符，正是 `"…\drop probe.txt"` 的长度；`13e-terminal-drop.png` 上可见 `PS D:\SDK\COAX>"C:\Users\...\drop probe.txt"`。同 VM 直接 `SendPaste` 的对照组（`probe-direct-paste-marker`）也回显，用来排除「粘贴通道本身失效」。
+
+LEGACY 形态（`COAX_TERMINAL_LEGACY=1`，`%TEMP%\coax-aot-shot-legacy6`）同样跑通，并验证了本轮修的 `_vm` 绑定缺陷：
+
+```text
+mode=legacy panel=True candidates=1 visible=True running=True allowDrop=True storageFile=True
+panelVmSame=True panelVmRunning=True panelDataContextSame=True
+dropHandled=True dropEffects=None
+afterDropLen=3150 afterDropEcho=True
+echoedQuoted=True echoedAny=True directPaste=True
+```
+
+`panelVmSame=True` 是关键：修复前继承来的 `DataContext` 在挂载路径上不发变化通知，`_vm` 停在 null，拖放处理器拿到空 VM 直接静默丢弃。LEGACY 的 `beforeLen`/`afterLen` 相等是因为自绘 `VtScreen` 的纯文本受回滚缓冲上限截断，长度停在上限；落点证据看 `dropRow` 与 `echoedQuoted`。
+
+范围说明：这一步覆盖的是「OLE 目标注册 → Avalonia `DragEventArgs` → 面板处理器 → 引号路径 → PTY → 可见回显」全链路，只有「用鼠标把文件从资源管理器拖出来」这一段动作没有经过真实输入设备（隐藏桌面没有交互式鼠标输入队列）。
 
 ## 8. 回滚方式
 
 1. **发布层**：生产退回 IL 只需继续使用 `pwsh -File desktop\publish.ps1` 或根 `build.ps1` / `run.ps1`；AOT 脚本与产物不参与 IL 链路。
 2. **配置层**：AOT 属性组带 `Condition="'$(PublishAot)' == 'true'"`，不传 `-p:PublishAot=true` 时完全不生效；删除该 `PropertyGroup` 即回到迁移前。
-3. **代码层**：`git revert <commit>`。依赖版本未升级（`packages.lock.json` 未因 AOT 变更），无锁文件冲突。
+3. **代码层**：`git revert <commit>`。依赖版本与 `packages.lock.json` 未因 AOT 变更：AOT 的隐式包（ILCompiler / ILLink）经 `-p:NuGetLockFilePath` 写进 `artifacts\aot-lock\*.lock.json`，IL 锁文件保持只含 IL 依赖（`dotnet restore -r win-x64 --locked-mode` 通过；若让 AOT 直接写回 `packages.lock.json`，IL 侧会报 NU1004）。
 4. **产物层**：`artifacts\win-x64-aot` 与 `.publish-form-win-x64-aot.txt` 可整体删除；IL 的 `artifacts\win-x64` 与形态标记不受影响。
 
 ## 9. 限制与未验证项
 
 - AOT 仅在本机 **win-x64** 实测；`-Runtime win-arm64` 路径已透传，未在 ARM 设备运行验证。
-- 主题切换通过应用内取证阶段完成（原因见 §7.3），未做"鼠标点弹层"的端到端点击验证。
-- `InvariantGlobalization=true` / `InvariantTimezone=true` 改变了文化行为（不依赖 ICU）；本轮 GUI 取证未发现文本/布局异常，但未逐语言核对日期与排序。
-- `BuiltInComInteropSupport=true` 未移除；AOT 下未观测到异常，但拖放/`IDataObject` 只做了取证截图覆盖，未做专项 OLE 交互测试。
+- 拖放只验证到「OLE 目标已注册 → Avalonia Drop → 引号路径 → PTY 可见」；「资源管理器里按住鼠标把文件拖到窗口」这一段依赖交互式桌面，未在隐藏桌面上用真实输入设备复现（见 §7.5）。
+- `culture` 覆盖本机默认文化（en-US / China Standard Time）、`en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR` 的逐语言日期/数字/百分比格式（写死期望值）与 Windows/IANA 时区解析；界面自有文案的多语言翻译不在本轮范围。
 - `AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 为既有 flaky（基线 3/5 失败），未修复。
 - 四个非 Windows Avalonia 后端仍随 `Avalonia.Desktop` 进入闭包；未做 `Avalonia.Win32` 替换（本轮 0 告警，替换收益仅为体积）。

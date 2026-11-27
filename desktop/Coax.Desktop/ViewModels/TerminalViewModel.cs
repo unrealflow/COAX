@@ -825,7 +825,11 @@ public partial class TerminalViewModel : ObservableObject
     public void SendPaste(string text)
     {
         if (!Running || text.Length == 0) return;
-        _ = _host.SendAsync(TerminalInputRouter.Paste(text, BracketedPaste));
+        var payload = TerminalInputRouter.Paste(text, BracketedPaste);
+        // 控件模式由控件持有写端：与 SendRaw 走同一条路径，绕开控件的输入管线会让 bracketed
+        // paste / 输入态跟踪与实际按键不一致。
+        if (ControlInputRequested is { } writer) { _ = writer(payload); return; }
+        _ = _host.SendAsync(payload);
     }
 
     /// <summary>bracketed paste 实际生效状态：shell 请求了 2004 且用户没有忽略（R1）。</summary>
