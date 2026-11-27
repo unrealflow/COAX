@@ -22,6 +22,7 @@ public sealed record HostTheme(
     Color Secondary,
     Color Highlight,
     Color SelectionInactive,
+    Color EditorSelection,
     Color Ok,
     Color Warn,
     Color Err,
@@ -135,6 +136,8 @@ public static class VSCodeThemeService
             // 照抄 editor.selectionBackground 会让助手气泡亮出一大截（本机主题里它是 #67769660）。
             var selection = Hex(colors, "editor.inactiveSelectionBackground")
                             ?? HalfAlpha(Hex(colors, "editor.selectionBackground") ?? Color.Parse("#264f78"));
+            // 正文选中带用 editor.selectionBackground 本身（ChatACP `.md-body *::selection` 取的就是它）。
+            var editorSelection = Hex(colors, "editor.selectionBackground") ?? Color.Parse("#264f78");
             var ok = Hex(colors, "testing.iconPassed") ?? Color.Parse("#73c991");
             var warn = Hex(colors, "editorWarning.foreground") ?? Color.Parse("#cca700");
             // 下面三个当前主题都没定义，VSCode 用注册表默认值注入 --vscode-*，因此 nx 的
@@ -148,7 +151,8 @@ public static class VSCodeThemeService
                 themePath ?? settingsPath,
                 Luminance(background) < 0.5,
                 background, panel, panelAlt, text, muted, line,
-                accent, accentAlt, secondary, highlight, selection, ok, warn, err, running, purple);
+                accent, accentAlt, secondary, highlight, selection, editorSelection,
+                ok, warn, err, running, purple);
         }
         return null;
     }

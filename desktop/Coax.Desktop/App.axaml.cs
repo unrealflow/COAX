@@ -20,8 +20,11 @@ public partial class App : Application
     {
         StartTrace.Mark("app.framework.begin");
         // 先把默认色板写进资源，样式里的 DynamicResource 才有值可解析；
-        // 主题包随后在视图模型构造时覆盖同一批键。
+        // 主题与字体随后在窗口创建前覆盖同一批键（P1）：没有窗口树时写键不触发重解析。
         CoaxPalette.Fallback.Apply(this);
+        ShellTheme.Shared.PrimeBeforeWindow();
+        CoaxFonts.Apply(this, CoaxFonts.ReadSpec());
+        StartTrace.Mark("startup.primitives.ready");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -33,8 +36,8 @@ public partial class App : Application
             }
 
             // 窗口先建、先显示；VM（会话池 / 主题 / 面板状态）等到 Opened 之后再构造。
-            // 空 DataContext 期间由窗口的 StartupVeil 盖住，用户看到的是品牌 + 载入提示，
-            // 不会看到未绑定数据的半成品布局。
+            // 默认路径（P1）首帧就是三栏骨架，不需要整窗遮罩；`COAX_UI_SKELETON=0`
+            // 才回到旧链路：空 DataContext 期间由 StartupVeil 盖住，VM 接管后再揭幕。
             var window = new MainWindow();
             desktop.MainWindow = window;
             StartTrace.Mark("window.created");
@@ -48,6 +51,7 @@ public partial class App : Application
             Program.ScheduleExit();
         }
 
+        StartTrace.Mark("framework.show.begin");
         base.OnFrameworkInitializationCompleted();
         StartTrace.Mark("framework.completed");
     }

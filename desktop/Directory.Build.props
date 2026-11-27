@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <!-- 与 server/Directory.Build.props 保持一致：装了 .NET 10 也能跑。 -->
     <RollForward>Major</RollForward>
     <LangVersion>latest</LangVersion>

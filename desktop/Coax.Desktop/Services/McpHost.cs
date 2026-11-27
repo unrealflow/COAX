@@ -50,6 +50,9 @@ public sealed class McpHost : IAsyncDisposable
 
     public string Url { get; private set; } = "";
 
+    /// <summary>tools/list 的可用性过滤（服务名, 工具名）=&gt; 是否广告；null = 全量。</summary>
+    public Func<string, string, bool>? ToolFilter { get; set; }
+
     public bool Running => _listener?.IsListening == true;
 
     public IReadOnlyList<string> Endpoints { get; } = ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers"];
@@ -299,7 +302,19 @@ public sealed class McpHost : IAsyncDisposable
                 return Result(id, new JsonObject());
 
             case "tools/list":
-                return Result(id, new JsonObject { ["tools"] = ToolDefinitions(serverName) });
+            {
+                var defs = ToolDefinitions(serverName);
+                if (ToolFilter is { } filter)
+                {
+                    // 未装配 / 设置里关掉的工具不广告：清单与分发同一口径（Surface.ToolEnabled）。
+                    for (var i = defs.Count - 1; i >= 0; i--)
+                    {
+                        var name = defs[i]?["name"]?.GetValue<string>() ?? "";
+                        if (!filter(serverName, name)) defs.RemoveAt(i);
+                    }
+                }
+                return Result(id, new JsonObject { ["tools"] = defs });
+            }
 
             case "tools/call":
             {
@@ -362,7 +377,26 @@ public sealed class McpHost : IAsyncDisposable
             ("change_snapshot", "Keep/Undo 变更台账：查看待审改动，或显式保留/撤销。", Schema(
                 ("action", "string", "list（默认）| keep | undo", false),
                 ("path", "string", "目标文件（缺省且 all=false 时不做任何改动）", false),
-                ("all", "boolean", "true = 对全部待审改动生效", false)))),
+                ("all", "boolean", "true = 对全部待审改动生效", false))),
+            ("search", "用 DeepSeek Search API 搜公网并取结构化结果（title / url / snippet / summary，可选正文）。当前事实、新闻、文档、发布信息用 search；仓库内代码用 wci_search。", Schema(
+                ("query", "string", "检索词，1–128 字符；支持 site: / -site: / -word / \"phrase\" / lang:zh,en / after: / before:", true),
+                ("count", "number", "返回条数 1–50（默认 10）", false),
+                ("needContent", "boolean", "为每条结果返回页面正文（默认 false）", false),
+                ("oriQuestion", "string", "用户原始问题（1–128 字符），帮助引擎理解意图", false),
+                ("localization", "string", "偏好本地化结果的 IP；留空 = 不指定", false))),
+            ("terminal_snapshot", "读取用户终端页签的文本快照（视口 + 可选滚动缓冲），用于查看用户在终端里的输入与输出。", Schema(
+                ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false),
+                ("maxLines", "number", "最多返回行数 1–2000（默认 200）", false),
+                ("includeScrollback", "boolean", "包含滚动缓冲（默认 true）", false))),
+            ("terminal_history", "读取用户终端的结构化命令历史（OSC 133，需 shell 集成）。", Schema(
+                ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false),
+                ("maxCommands", "number", "最多条数 1–200（默认 50）", false))),
+            ("terminal_selection", "读取用户终端里当前选中的文本。", Schema(
+                ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false))),
+            ("terminal_last_command", "读取用户终端最近一条命令及其输出与退出码（需 shell 集成）。", Schema(
+                ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false))),
+            ("terminal_cwd", "读取用户终端页签的当前工作目录与运行状态。", Schema(
+                ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false)))),
 
         "chatacp-context" => Defs(
             ("host_context", "应用内上下文快照 / 记忆检索 / 记忆检查点。", Schema(

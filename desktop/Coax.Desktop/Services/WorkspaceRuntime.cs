@@ -75,7 +75,9 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             (tabId, maxLines, includeScrollback, ct) =>
                 ReadTerminalAsync(options.Post, terminalState, tabId, maxLines, includeScrollback, ct),
             (tabId, maxCommands, ct) =>
-                ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct))
+                ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct),
+            (tabId, ct) =>
+                ReadTerminalContextAsync(options.Post, terminalState, tabId, ct))
         {
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
@@ -102,6 +104,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             message => log(message, "workflow"));
         ViewImage = new ViewImageService(Cwd, message => log(message, "view"));
         Browser = new BrowserCdp(Cwd, message => log(message, "browser"));
+        Search = new WebSearch(message => log(message, "search"));
         Surface = new McpToolSurface(new McpToolSurfaceOptions
         {
             Cwd = Cwd,
@@ -111,16 +114,28 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             Workflows = Workflows,
             ViewImage = ViewImage,
             Browser = Browser,
+            Search = Search,
             AskUser = options.AskUser,
             AppSnapshot = options.AppSnapshot,
             ChangeSnapshot = options.ChangeSnapshot,
+            ReadTerminal = (tabId, maxLines, includeScrollback, ct) =>
+                ReadTerminalAsync(options.Post, terminalState, tabId, maxLines, includeScrollback, ct),
+            ReadTerminalHistory = (tabId, maxCommands, ct) =>
+                ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct),
+            ReadTerminalContext = (tabId, ct) =>
+                ReadTerminalContextAsync(options.Post, terminalState, tabId, ct),
+            TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
+            TerminalHistoryEnabled = options.TerminalHistoryEnabled,
             InjectMcpToPrimary = options.InjectMcpToPrimary,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
         }, message => log(message, "mcp"));
 
         Mcp = new McpHost(Cwd, NewToken(),
             Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,
-            message => log(message, "mcp"));
+            message => log(message, "mcp"))
+        {
+            ToolFilter = Surface.ToolEnabled,
+        };
         // 监听绑定放到首帧后（MainWindowViewModel.EnsureServicesStarted），避免占用窗口出现前的 UI 线程。
     }
 
@@ -145,6 +160,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     public ViewImageService ViewImage { get; }
 
     public BrowserCdp Browser { get; }
+
+    public WebSearch Search { get; }
 
     public McpToolSurface Surface { get; }
 
@@ -220,6 +237,11 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     private Task<JsonObject> ReadTerminalHistoryAsync(Action<Action> post, WorkspaceState state,
         string? tabId, int maxCommands, CancellationToken ct) =>
         ReadOnUiAsync(post, () => TerminalSnapshots.History(state, tabId, maxCommands), ct);
+
+    /// <summary>R8：选中 / 最近命令 / cwd 一次读取（同一份页签解析与开关）。</summary>
+    private Task<JsonObject> ReadTerminalContextAsync(Action<Action> post, WorkspaceState state,
+        string? tabId, CancellationToken ct) =>
+        ReadOnUiAsync(post, () => TerminalSnapshots.Context(state, tabId), ct);
 
     /// <summary>
     /// 快照读侧：闭包封送到 UI 线程执行；调用方取消（HTTP 断开）或工作区关停时立刻结束等待，

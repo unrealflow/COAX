@@ -85,6 +85,18 @@ public sealed class WorkspaceLayout
 
     /// <summary>活动终端在终端页签集合里的下标（-1 = 旧文件，回退到最后一条）。</summary>
     public int DetailsActiveTerminal { get; set; } = -1;
+
+    /// <summary>
+    /// 终端页签的稳定 id（条上顺序，与标题一一对应）。文本恢复按它匹配，关掉中间页签后
+    /// 后面的存档不会前移错配；旧文件没有这一项时按位置回退。
+    /// </summary>
+    public List<string>? DetailsTerminalIds { get; set; }
+
+    /// <summary>终端页签颜色（<c>#RRGGBB</c>，空串 = 主题色；条上顺序）。</summary>
+    public List<string>? DetailsTerminalColors { get; set; }
+
+    /// <summary>终端页签图标资源键（空串 = 默认终端图标；条上顺序）。</summary>
+    public List<string>? DetailsTerminalIcons { get; set; }
 }
 
 /// <summary>
@@ -178,6 +190,9 @@ public static class LayoutStore
                 existing.DetailsWidth = workspace.DetailsWidth;
                 existing.DetailsOpen = workspace.DetailsOpen;
                 existing.DetailsTerminalTitles = workspace.DetailsTerminalTitles;
+                existing.DetailsTerminalIds = workspace.DetailsTerminalIds;
+                existing.DetailsTerminalColors = workspace.DetailsTerminalColors;
+                existing.DetailsTerminalIcons = workspace.DetailsTerminalIcons;
                 existing.DetailsActiveTerminal = workspace.DetailsActiveTerminal;
             }
         }
@@ -200,6 +215,9 @@ public static class LayoutStore
             workspace.DetailsKinds = NormalizeKinds(workspace.DetailsKinds);
             workspace.DetailsTerminalTitles = NormalizeTitles(workspace.DetailsTerminalTitles);
             var terminals = workspace.DetailsKinds?.Count(k => k == 2) ?? 0;
+            workspace.DetailsTerminalIds = NormalizeIds(workspace.DetailsTerminalIds, terminals);
+            workspace.DetailsTerminalColors = NormalizeMeta(workspace.DetailsTerminalColors, terminals, 7);
+            workspace.DetailsTerminalIcons = NormalizeMeta(workspace.DetailsTerminalIcons, terminals, 32);
             workspace.DetailsActiveTerminal = terminals == 0
                 ? -1
                 : Math.Clamp(workspace.DetailsActiveTerminal, -1, terminals - 1);
@@ -213,6 +231,14 @@ public static class LayoutStore
         state.DetailsTab = Math.Clamp(state.DetailsTab, 0, 4);
         if (!double.IsFinite(state.WindowWidth) || state.WindowWidth < 960) state.WindowWidth = 1440;
         if (!double.IsFinite(state.WindowHeight) || state.WindowHeight < 540) state.WindowHeight = 900;
+        // 屏外坐标（静默取证停在 -32000、拔掉外接屏后的旧坐标）一律丢掉：照它开窗会落在屏幕外，
+        // 用户读作「程序启动了但看不到窗口」，首帧列宽也会按错误的客户区宽度先算一遍。
+        // 窗口能落到的坐标离虚拟屏幕最多几千像素，±10000 已覆盖常见的多屏组合。
+        if (state.WindowX is < -10000 or > 10000 || state.WindowY is < -10000 or > 10000)
+        {
+            state.WindowX = null;
+            state.WindowY = null;
+        }
         return state;
     }
 
@@ -249,4 +275,37 @@ public static class LayoutStore
 
     private static double ClampFinite(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    /// <summary>
+    /// 终端 id 来自磁盘：只收短 token，长度对齐终端页签数（缺的补空串，多出的丢掉）。
+    /// 空串表示「旧存档 / 无 id」，恢复时按位置回退。
+    /// </summary>
+    public static List<string>? NormalizeIds(List<string>? ids, int terminals)
+    {
+        if (ids is null) return null;
+        var clean = new List<string>(Math.Max(ids.Count, terminals));
+        for (var i = 0; i < ids.Count && clean.Count < terminals; i++)
+        {
+            var value = (ids[i] ?? "").Trim();
+            if (value.Length > 40 || value.Any(c => char.IsControl(c) || c == '|')) value = "";
+            clean.Add(value);
+        }
+        while (clean.Count < terminals) clean.Add("");
+        return clean;
+    }
+
+    /// <summary>页签颜色 / 图标这类短元数据：长度对齐终端数，超长或含控制字符的置空。</summary>
+    private static List<string>? NormalizeMeta(List<string>? values, int terminals, int maxLength)
+    {
+        if (values is null) return null;
+        var clean = new List<string>(Math.Max(values.Count, terminals));
+        for (var i = 0; i < values.Count && clean.Count < terminals; i++)
+        {
+            var value = (values[i] ?? "").Trim();
+            if (value.Length > maxLength || value.Any(char.IsControl)) value = "";
+            clean.Add(value);
+        }
+        while (clean.Count < terminals) clean.Add("");
+        return clean;
+    }
 }

@@ -42,6 +42,7 @@ public sealed record CoaxPalette(
     // 主题包只按 imageWeight 在其上叠一层 tint。桌面端没有 VSCode 内建令牌，因此由
     // VSCodeThemeService 读用户当前主题注入；宿主不可得时为 null（用内置语义色）。
     Color? SelectionInactive = null,   // editor.inactiveSelectionBackground（助手气泡底）
+    Color? TextSelection = null,       // editor.selectionBackground（正文选中带）
     Color? OkColor = null,             // testing.iconPassed
     Color? WarnColor = null,           // editorWarning.foreground
     Color? ErrColor = null,            // errorForeground
@@ -92,6 +93,7 @@ public sealed record CoaxPalette(
         host.Line,
         null,
         SelectionInactive: host.SelectionInactive,
+        TextSelection: host.EditorSelection,
         OkColor: host.Ok,
         WarnColor: host.Warn,
         ErrColor: host.Err,
@@ -111,6 +113,12 @@ public sealed record CoaxPalette(
     /// 宿主不可得时用 VSCode 注册表默认的选中色底 #3a3d41（不透明，等效 alpha 走满 42%）。
     /// </summary>
     public Color SelectionInactiveColor => SelectionInactive ?? Color.Parse("#3a3d41");
+
+    /// <summary>
+    /// 正文选中带：ChatACP `.md-body *::selection{background:color-mix(editor.selectionBackground 80%,transparent)}`。
+    /// 源色可能自带 alpha，<see cref="Alpha"/> 会把它一并乘进 80%。
+    /// </summary>
+    public Color TextSelectionColor => TextSelection ?? Color.Parse("#264f78");
 
     /// <summary>成功色：宿主主题的 <c>testing.iconPassed</c>（注册表默认 #73c991）。</summary>
     public Color OkValue => OkColor ?? Ok;
@@ -349,6 +357,14 @@ public sealed record CoaxPalette(
         B("CoaxAccent20", Over(Accent, 0.20, bg));
         B("CoaxAccent22", Over(Accent, 0.22, bg));
         B("CoaxAccent30", Over(Accent, 0.30, bg));
+        // 正文选中带与全局 ::selection 分两档（ChatACP next.css）：
+        // 会话正文走 editor.selectionBackground 80%，输入框等通用控件走 accent 30%。
+        // 两者都保留半透明 alpha，落在气泡 / 代码块 / 页面底上各自合成。
+        B("CoaxTextSelection", Alpha(TextSelectionColor, 0.80));
+        B("CoaxAccentSelection", Alpha(Accent, 0.30));
+        // 选区底色：会话流与终端共用（设计文档 §7.3 / §11-13）。
+        B("CoaxSelectionBg", Over(Accent, 0.32, bg));
+        B("CoaxSelectionInactive", Over(SelectionInactiveColor, 0.55, bg));
         B("CoaxAccent32", Over(Accent, 0.32, bg));
         // 多步提问：`.elic-dot--answered` 底 accent 26%、`.elic-progress` 边 accent 40%、
         // `.elic-option--active .elic-option-desc` 用 color-mix(accent 65%, fg)。

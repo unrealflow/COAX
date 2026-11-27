@@ -1,22 +1,55 @@
 using System.Collections.ObjectModel;
-using Avalonia;
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop.ViewModels;
 
-/// <summary>终端一行内的着色片段。</summary>
-public sealed record TerminalSegment(string Text, IBrush? Fg, IBrush? Bg, bool Bold, bool Underline = false)
+/// <summary>
+/// 终端一行内的着色片段。<see cref="Cols"/> 是它在网格里占的列数（双宽字符 2、组合字符 0），
+/// 光标与字符级选区按列切分，因此渲染层不必再猜宽度。
+/// </summary>
+public sealed record TerminalSegment(
+    string Text, IBrush? Fg, IBrush? Bg, bool Bold, bool Underline = false,
+    bool Italic = false, bool Strike = false, bool Hidden = false, bool Overline = false,
+    int Link = 0, int Cols = 0)
 {
     public FontWeight Weight => Bold ? FontWeight.Bold : FontWeight.Normal;
+    public FontStyle Style => Italic ? FontStyle.Italic : FontStyle.Normal;
+
+    private static readonly Dictionary<int, TextDecorationCollection> Cache = [];
+
+    /// <summary>下划线 / 删除线 / 上划线（按标志位缓存，逐帧绑定不分配）。</summary>
+    public TextDecorationCollection? Decorations
+    {
+        get
+        {
+            var mask = (Underline ? 1 : 0) | (Strike ? 2 : 0) | (Overline ? 4 : 0);
+            if (mask == 0) return null;
+            lock (Cache)
+            {
+                if (Cache.TryGetValue(mask, out var cached)) return cached;
+                var list = new TextDecorationCollection();
+                if ((mask & 1) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Underline });
+                if ((mask & 2) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Strikethrough });
+                if ((mask & 4) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Overline });
+                Cache[mask] = list;
+                return list;
+            }
+        }
+    }
 }
 
 /// <summary>终端输出的一行。</summary>
 public sealed class TerminalLine : ObservableCollection<TerminalSegment>
 {
+    public TerminalLine() { }
     public TerminalLine(IEnumerable<TerminalSegment> segments) : base(segments) { }
 
     /// <summary>整行纯文本（复制 / 搜索用）。</summary>
@@ -24,24 +57,318 @@ public sealed class TerminalLine : ObservableCollection<TerminalSegment>
 }
 
 /// <summary>
-/// 屏幕上的一行（含行级状态）：<see cref="Line"/> 承载着色片段，选中/搜索命中由行级布尔驱动样式，
-/// 避免把 UI 状态塞进不可通知的片段集合。
+/// 终端行集合：批量增删（回滚区裁剪 / 突发追加）只发一次 Reset 通知。
+/// 逐项 Add/Remove 会让虚拟化面板为每一行走一遍容器生命周期，突发输出下这是次要瓶颈。
+/// </summary>
+public sealed class TerminalLines : ObservableCollection<TerminalRow>
+{
+    public void RemoveFirst(int count)
+    {
+        if (count <= 0) return;
+        count = Math.Min(count, Count);
+        if (count == 0) return;
+        if (count == Count)
+        {
+            Clear();
+            return;
+        }
+        CheckReentrancy();
+        for (var i = 0; i < count; i++) Items.RemoveAt(0);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+    }
+
+    /// <summary>
+    /// 头部裁剪 + 尾部追加。刷屏到回滚上限后每帧都会「丢 N 行 + 补 N 行」：
+    /// Reset 会让虚拟化面板整体重建可见容器，所以这里发 Remove / Add 两个增量事件，
+    /// 只让面板按区间搬动已实现的容器。
+    /// </summary>
+    public void TrimHeadAndAppend(int removeCount, IReadOnlyList<TerminalRow> rows)
+    {
+        removeCount = Math.Min(Math.Max(0, removeCount), Count);
+        if (removeCount == 0 && rows.Count == 0) return;
+        if (removeCount == 0)
+        {
+            AddMany(rows);
+            return;
+        }
+        if (rows.Count == 0)
+        {
+            RemoveFirst(removeCount);
+            return;
+        }
+        CheckReentrancy();
+        var removed = new List<TerminalRow>(removeCount);
+        for (var i = 0; i < removeCount; i++) removed.Add(Items[i]);
+        if (Items is List<TerminalRow> list) list.RemoveRange(0, removeCount);
+        else for (var i = 0; i < removeCount; i++) Items.RemoveAt(0);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Remove, removed, 0));
+        var start = Items.Count;
+        foreach (var row in rows) Items.Add(row);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Add, new List<TerminalRow>(rows), start));
+    }
+
+    public void AddMany(IReadOnlyList<TerminalRow> rows)
+    {
+        if (rows.Count == 0) return;
+        if (rows.Count == 1)
+        {
+            Add(rows[0]);
+            return;
+        }
+        CheckReentrancy();
+        foreach (var row in rows) Items.Add(row);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+    }
+
+    /// <summary>
+    /// 整表替换（resize reflow / 清屏后的全量重建）：只发一次 Reset。
+    /// 逐项给索引器赋值会为每一行发 Replace 通知，5000 行时虚拟化面板要跟着走 5000 次容器核对。
+    /// </summary>
+    public void ReplaceAll(IReadOnlyList<TerminalRow> rows)
+    {
+        CheckReentrancy();
+        Items.Clear();
+        foreach (var row in rows) Items.Add(row);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+    }
+}
+
+/// <summary>
+/// 屏幕上的一行：<see cref="Line"/> 是「内容 + 选区 + 光标」合成后的分段集合。
+/// 基础内容（<c>_base</c>）随脏行更新；选区 / 光标 / 焦点变化只重切受影响的行。
 /// </summary>
 public sealed partial class TerminalRow : ObservableObject
 {
-    public TerminalRow(TerminalLine line) => Line = line;
+    private List<TerminalSegment> _base = [];
+    private Func<List<TerminalSegment>>? _deferred;
+    private (int Start, int End) _span = (-1, -1);
+    private List<(int Start, int End)> _hits = [];
+    private int _cursorCol = -1;
+    private bool _cursorOn = true;
+    private bool _focused = true;
+    private bool _columnSelect;
 
-    public TerminalLine Line { get; }
+    private readonly TerminalLine _line = new();
 
-    public string Text => Line.Text;
+    /// <summary>
+    /// 分段集合。回滚行只有被真正显示（虚拟化容器实例化）时才物化，
+    /// 大输出下不会为几千条一次性走过屏幕之外的历史行付出构造成本。
+    /// </summary>
+    public TerminalLine Line
+    {
+        get
+        {
+            Materialize();
+            return _line;
+        }
+    }
 
-    /// <summary>落在当前拖选范围内（行级选择，WT 的「拖过即选整行」简化形态）。</summary>
+    public string Text
+    {
+        get
+        {
+            Materialize();
+            return _text;
+        }
+    }
+
+    private string _text = "";
+
+    /// <summary>延迟内容：第一次读 <see cref="Line"/> / <see cref="Text"/> 时才取分段。</summary>
+    public void Defer(Func<List<TerminalSegment>> provider)
+    {
+        _deferred = provider;
+        _base = [];
+        _text = "";
+    }
+
+    private void Materialize()
+    {
+        var provider = _deferred;
+        if (provider is null) return;
+        _deferred = null;
+        var segments = provider();
+        if (segments.Count == 0) segments = [new TerminalSegment("", null, null, false)];
+        _base = segments;
+        _text = string.Concat(segments.Select(s => s.Text));
+        Rebuild();
+    }
+
+    /// <summary>行级选中标记（整行选择 / 旧调用方）。字符级选区走 <see cref="HasSpan"/>。</summary>
     [ObservableProperty]
     private bool _isSelected;
 
     /// <summary>命中终端内搜索。</summary>
     [ObservableProperty]
     private bool _isMatch;
+
+    /// <summary>OSC 133 命令块的首行（左侧画一条命令起始标记）。</summary>
+    [ObservableProperty]
+    private bool _isPromptStart;
+
+    public bool HasSpan => _span.Start >= 0 && _span.End > _span.Start;
+
+    /// <summary>替换基础内容（脏行重建）。</summary>
+    public void SetContent(List<TerminalSegment> segments)
+    {
+        _deferred = null;
+        _base = segments;
+        _text = string.Concat(segments.Select(s => s.Text));
+        Rebuild();
+    }
+
+    /// <summary>
+    /// 搜索命中的字符区间（行内列区间，升序）。命中按格上色，不再只给整行蒙一层底色；
+    /// 区间没变时不重切分段（连续输入时上一行的命中会被反复刷新）。
+    /// </summary>
+    public void SetHits(List<(int Start, int End)> hits)
+    {
+        if (SameHits(_hits, hits)) return;
+        _hits = hits;
+        if (_deferred is not null) return;
+        Rebuild();
+    }
+
+    private static bool SameHits(List<(int Start, int End)> a, List<(int Start, int End)> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+            if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    /// <summary>更新选区 / 光标装饰。[Start,End) 为列区间，-1 表示无选区。</summary>
+    public void Decorate((int Start, int End) span, int cursorCol, bool cursorOn, bool focused, bool columnSelect)    {
+        if (span == _span && cursorCol == _cursorCol && cursorOn == _cursorOn &&
+            focused == _focused && columnSelect == _columnSelect) return;
+        _span = span;
+        _cursorCol = cursorCol;
+        _cursorOn = cursorOn;
+        _focused = focused;
+        _columnSelect = columnSelect;
+        if (_deferred is not null) return;   // 还没物化：装饰参数已记下，等取值时一并应用
+        Rebuild();
+    }
+
+    private void Rebuild()
+    {
+        _line.Clear();
+        if (_base.Count == 0) return;
+        var col = 0;
+        foreach (var seg in _base)
+        {
+            var width = seg.Cols > 0 ? seg.Cols : Math.Max(1, seg.Text.Length);
+            BuildSegments(seg, col, width);
+            col += width;
+        }
+    }
+
+    /// <summary>
+    /// 把一段按「选区 / 光标列」切成若干子段。宽度按 <see cref="VtScreen.RuneWidth"/> 推进，
+    /// 双宽字符整格算一格，不会被光标劈成两半。
+    /// </summary>
+    private void BuildSegments(TerminalSegment seg, int startCol, int width)
+    {
+        if (!HasSpan && !IsCursorIn(startCol, width) && !HasHitIn(startCol, width))
+        {
+            _line.Add(seg with { Cols = width });
+            return;
+        }
+
+        var sb = new StringBuilder();
+        var col = startCol;
+        var segStart = startCol;
+        var state = 0;   // 位 1 = 光标，位 2 = 选区，位 4 = 搜索命中
+
+        void Flush(int endCol)
+        {
+            if (sb.Length == 0) return;
+            var cursor = (state & 1) != 0;
+            var selected = (state & 2) != 0;
+            var match = (state & 4) != 0;
+            IBrush? bg = seg.Bg;
+            IBrush? fg = seg.Fg;
+            if (match) bg = MatchBrush;
+            if (selected) bg = SelectionBrush;
+            if (cursor)
+            {
+                if (_focused && _cursorOn)
+                {
+                    bg = CursorBrush;
+                    fg = CursorTextBrush;
+                }
+                else bg = UnfocusedCursorBrush;
+            }
+            _line.Add(seg with
+            {
+                Text = sb.ToString(),
+                Bg = bg,
+                Fg = fg,
+                Cols = Math.Max(1, endCol - segStart),
+            });
+            sb.Clear();
+            segStart = endCol;
+        }
+
+        foreach (var rune in seg.Text.EnumerateRunes())
+        {
+            var w = Math.Max(1, VtScreen.RuneWidth(rune.Value));
+            var isCursor = IsCursorIn(col, w);
+            var isSelected = !isCursor && IsColumnSelected(col, w);
+            var isMatch = !isCursor && !isSelected && HasHitIn(col, w);
+            var next = (isCursor ? 1 : 0) | (isSelected ? 2 : 0) | (isMatch ? 4 : 0);
+            if (sb.Length > 0 && state != next)
+            {
+                Flush(col);
+                state = next;
+            }
+            else if (sb.Length == 0) state = next;
+            sb.Append(rune.ToString());
+            col += w;
+        }
+        Flush(col);
+    }
+
+    private bool HasHitIn(int start, int width)
+    {
+        if (_hits.Count == 0) return false;
+        var end = start + Math.Max(1, width);
+        foreach (var (hitStart, hitEnd) in _hits)
+        {
+            if (hitStart < end && hitEnd > start) return true;
+        }
+        return false;
+    }
+
+    private bool IsCursorIn(int start, int width) => _cursorCol >= start && _cursorCol < start + Math.Max(1, width);
+
+    private bool IsColumnSelected(int start, int width) =>
+        HasSpan && start < _span.End && start + Math.Max(1, width) > _span.Start;
+
+    // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalViewModel 统一下发（浅色右栏也够对比度）。
+    internal static IBrush SelectionBrush { get; set; } =
+        new SolidColorBrush(Color.FromArgb(0x59, 0x3B, 0x82, 0xF6));
+    internal static IBrush MatchBrush { get; set; } =
+        new SolidColorBrush(Color.FromArgb(0x66, 0xE5, 0xC0, 0x7B));
+    internal static IBrush CursorBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0xD4, 0xD4, 0xD4));
+    internal static IBrush CursorTextBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+    internal static IBrush UnfocusedCursorBrush { get; set; } =
+        new SolidColorBrush(Color.FromArgb(0x50, 0xD4, 0xD4, 0xD4));
 }
 
 /// <summary>终端文本快照（<c>terminal_snapshot</c>）：字符网格尺寸 + 文本 + 是否被字符上限截断。</summary>
@@ -49,79 +376,291 @@ public sealed record TerminalTextSnapshot(string Text, bool Truncated, int Cols,
 
 /// <summary>
 /// 内嵌终端面板（对标 Windows Terminal / ZCode 底部 Terminal）：
-/// ConPTY 宿主（<see cref="TerminalHost"/>）+ VT 屏幕缓冲（<see cref="VtScreen"/>）网格渲染，
-/// 光标定位/清屏/滚动区/alternate screen/256 色与 truecolor 都可达。
+/// ConPTY 宿主（<see cref="TerminalHost"/>）+ VT 屏幕缓冲（<see cref="VtScreen"/>）网格渲染。
+/// <para>
+/// 输出路径：ConPTY 读线程 → <see cref="QueueOutput"/> 积压缓冲 → 每帧一次
+/// <see cref="FlushOutput"/>（一次 Feed + 一次脏行渲染）。改动前每个 8 KB 读块都整屏重建，
+/// 持续输出时 UI 线程被行对象分配占满，这是「卡顿」的直接来源。
+/// </para>
 /// </summary>
 public partial class TerminalViewModel : ObservableObject
 {
     private readonly TerminalHost _host = new();
     private readonly VtScreen _screen = new(120, 30);
+
+    // ── 控件模式（P4）：VT 解析 / 缓冲 / 选区由 Iciclecreek TerminalControl 持有 ──
+    // 这些委托由面板在控件挂载后写入，读侧（快照 / 上下文 / 自动化文本）因此不需要知道控件。
+    private Func<string>? _controlPlainText;
+    private Func<bool>? _controlHasSelection;
+    private Func<string>? _controlSelectedText;
+    private Func<bool>? _controlAlternate;
+    private Func<int>? _controlCols;
+    private Func<int>? _controlRows;
+    private Func<bool, int, int, TerminalTextSnapshot>? _controlSnapshot;
+    private Func<string, bool, int>? _controlSearch;
+    private Func<int, int>? _controlSearchStep;
+    private string? _titleOverride;
+    private string? _dirOverride;
+
+    /// <summary>true = 终端控件接管渲染与缓冲（默认路径）；false = 旧自绘 VtScreen（COAX_TERMINAL_LEGACY）。</summary>
+    public bool ControlMode { get; private set; }
+
+    /// <summary>本进程用哪条渲染路径；面板与 VM 必须看同一个值，否则 PTY 的读者会对不上。</summary>
+    public static bool ControlRendering { get; } =
+        Environment.GetEnvironmentVariable("COAX_TERMINAL_LEGACY") != "1";
+
+    /// <summary>控件模式下 <see cref="EnsureStarted"/> 先起的宿主连接，等面板 Attach 时取走。</summary>
+    private Services.TerminalHostPtyConnection? _controlConnection;
+
+    /// <summary>控件模式重启后请求面板重新 AttachConnection（宿主已换新一代 conpty）。</summary>
+    public event Action? ControlRestartRequested;
+
+    /// <summary>控件模式：VM 侧写入走控件（它持有同一条 PTY 的输入路径）。</summary>
+    public event Func<string, Task>? ControlInputRequested;
+
+    /// <summary>取证：控件模式重启信号的发出次数。</summary>
+    public int ControlRestartSignals { get; private set; }
+
+    /// <summary>
+    /// 接入控件侧的读侧表面：全文 / 选区 / 替代屏 / 网格 / 快照 / 搜索。控件挂载后由面板调用一次，
+    /// 关闭页签时不需要复位（VM 随后一起释放）。<paramref name="search"/> 返回命中格数，
+    /// <paramref name="searchStep"/> 按方向跳一处并返回 1 基当前序号（0 = 无命中）。
+    /// </summary>
+    public void UseControlSurface(
+        Func<string> plainText,
+        Func<bool> hasSelection,
+        Func<string> selectedText,
+        Func<bool> alternateScreen,
+        Func<int> cols,
+        Func<int> rows,
+        Func<bool, int, int, TerminalTextSnapshot> snapshot,
+        Func<string, bool, int>? search = null,
+        Func<int, int>? searchStep = null)
+    {
+        _controlPlainText = plainText;
+        _controlHasSelection = hasSelection;
+        _controlSelectedText = selectedText;
+        _controlAlternate = alternateScreen;
+        _controlCols = cols;
+        _controlRows = rows;
+        _controlSnapshot = snapshot;
+        _controlSearch = search;
+        _controlSearchStep = searchStep;
+    }
     private readonly Action<Action> _post;
     private readonly string _cwd;
     private readonly Osc133Parser? _history;
+    private readonly TerminalProfileConfig? _profile;
 
-    /// <summary>已经并入 <see cref="Lines"/> 的历史行数（回滚区的粘性索引）。</summary>
+    /// <summary>shell 集成 nonce（R3）：随机串写进启动环境，OSC 633/133 的 E/D 标记必须回带。</summary>
+    private readonly string _nonce;
+
+    /// <summary>已经并入 <see cref="Lines"/> 的回滚行数（含被裁掉的头部，见 <see cref="VtScreen.ScrollbackDropped"/>）。</summary>
     private int _renderedScrollback;
 
-    public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false)
+    /// <summary>未解析的 ConPTY 输出积压（生产方是读线程，消费方是 UI 线程）。</summary>
+    private readonly StringBuilder _pending = new();
+    private readonly object _pendingGate = new();
+    private int _flushScheduled;
+
+    /// <summary>屏行版本缓存（与 <see cref="Lines"/> 一一对应；回滚段恒为 0）。</summary>
+    private readonly List<int> _rowVer = [];
+    private bool _altSeen;
+    private int _scrollEpochSeen;
+    private long _droppedSeen;
+    /// <summary>上一帧的光标行（列表下标）：滚动快速路径下用它清掉旧行的光标装饰。</summary>
+    private int _cursorLineSeen = -1;
+
+    /// <summary>OSC 133 命令块首行的流位置（流位置 = 丢弃数 + 列表下标，裁剪后仍稳定）。</summary>
+    private readonly HashSet<long> _promptStarts = [];
+
+    private bool _focused = true;
+    private bool _cursorOn = true;
+
+    /// <summary>用户关掉了失败命令条（下一条命令结束时复位）。</summary>
+    private bool _quickFixDismissed;
+    /// <summary>上一次见到的命令记录版本（Quick Fix 可见性据此刷新）。</summary>
+    private int _recordVersion;
+
+    // 字符级选区：锚点 + 光标格；列选择（Alt）时按列区间。
+    private (int Row, int Col) _selAnchor = (-1, -1);
+    private (int Row, int Col) _selCaret = (-1, -1);
+    private (int Top, int Bottom) _decorated = (-1, -1);
+
+    public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false,
+        TerminalProfileConfig? profile = null)
     {
         _cwd = cwd;
         _post = post;
-        if (shellIntegration) _history = new Osc133Parser();
+        _profile = profile;
+        _nonce = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+        if (shellIntegration && TerminalSettings.ShellIntegration)
+            _history = new Osc133Parser { Nonce = _nonce };
         // 条目名的三路输入（OSC 0/2 标题 / OSC 133 命令行 / OSC 7 的 cwd）任一变化都要重算标题，
         // 订阅放在这里：Feed 与 Push 都在 UI 线程同步回调，转发不会跨线程。
         _screen.TitleChanged += _ => TitleInputChanged?.Invoke();
         _screen.WorkingDirectoryChanged += _ => TitleInputChanged?.Invoke();
+        _screen.Bell += () => BellReceived?.Invoke();
+        _screen.PromptMark += (kind, row) =>
+        {
+            if (kind is not ('A' or 'B' or 'M')) return;
+            var stream = StreamPosition(row);
+            if (!_promptStarts.Add(stream)) return;
+            var at = (int)(stream - _screen.ScrollbackDropped);
+            if (at >= 0 && at < Lines.Count) Lines[at].IsPromptStart = true;
+            PromptBlocksChanged?.Invoke();
+        };
+        _screen.ClipboardWrite += text => ClipboardWriteRequested?.Invoke(text);
+        // OSC 10/11/4 的查询回包：程序（如 nvim / 主题探测脚本）等这一行才继续。
+        _screen.OscResponse += text =>
+        {
+            if (!string.IsNullOrEmpty(text)) _ = _host.SendAsync(text);
+        };
+        _screen.ColorsChanged += () => OnPropertyChanged(nameof(DefaultBackgroundColor));
         if (_history is not null) _history.CommandChanged += _ => TitleInputChanged?.Invoke();
         Lines.CollectionChanged += (_, __) => HasOutput = Lines.Count > 0;
-        _host.DataReceived += raw => _post(() =>
-        {
-            var feed = _history?.Push(raw) ?? raw;
-            if (feed.Length > 0) _screen.Feed(feed);
-            RenderScreen();
-        });
+        _host.DataReceived += QueueOutput;
         _host.Exited += code => _post(() =>
         {
             Running = false;
             StatusText = $"进程已退出（代码 {code}）";
+            FlushOutput();
         });
     }
 
     public string Cwd => _cwd;
 
-    /// <summary>
-    /// 终端条目名的第一路输入：OSC 0/2 设置的窗口标题（程序/ shell 自报「在干什么」）。
-    /// 空串表示没有设置过。<see cref="TerminalTitleFormatter"/> 会把通用默认标题也当作没有。
-    /// </summary>
-    public string ScreenTitle => _screen.Title;
+    /// <summary>OSC 0/2 设置的窗口标题（空串表示没有设置过）。</summary>
+    public string ScreenTitle => _titleOverride ?? _screen.Title;
 
-    /// <summary>第二路输入：当前前台命令行（OSC 133 的 E/D 携带）；未注入 shell 集成时为空串。</summary>
+    /// <summary>控件模式：标题来自控件的 <c>TitleChanged</c>（OSC 0/2）。</summary>
+    public void SetScreenTitle(string title)
+    {
+        if (string.Equals(_titleOverride, title, StringComparison.Ordinal)) return;
+        _titleOverride = title;
+        OnPropertyChanged(nameof(ScreenTitle));
+        TitleInputChanged?.Invoke();
+    }
+
+    /// <summary>控件模式：OSC 7 上报的 cwd。</summary>
+    public void SetWorkingDirectory(string dir)
+    {
+        if (string.Equals(_dirOverride, dir, StringComparison.Ordinal)) return;
+        _dirOverride = dir;
+        OnPropertyChanged(nameof(WorkingDirectory));
+        TitleInputChanged?.Invoke();
+    }
+
+    /// <summary>当前前台命令行（OSC 133 的 E/D 携带）；未注入 shell 集成时为空串。</summary>
     public string ForegroundCommand => _history?.ForegroundCommand ?? "";
 
-    /// <summary>
-    /// 第三路输入：当前工作目录 —— OSC 7 / ConEmu 9;9 上报的值优先，其次创建终端时的 cwd。
-    /// </summary>
-    public string WorkingDirectory => _screen.WorkingDirectory is { Length: > 0 } live ? live : _cwd;
+    /// <summary>当前工作目录：OSC 7 / ConEmu 9;9 优先，其次创建终端时的 cwd。</summary>
+    public string WorkingDirectory => _dirOverride ?? (_screen.WorkingDirectory is { Length: > 0 } live ? live : _cwd);
 
-    /// <summary>
-    /// 标题、命令行或 cwd 变了：条目名需要按 <see cref="TerminalTitleFormatter.Format"/> 重算。
-    /// 订阅方（页签行）自己决定重算节流。
-    /// </summary>
+    /// <summary>标题、命令行或 cwd 变了：条目名需要按 <see cref="TerminalTitleFormatter.Format"/> 重算。</summary>
     public event Action? TitleInputChanged;
 
-    /// <summary>P4：该页签是否注入了 OSC 133 shell 集成（单独一期、默认关闭）。</summary>
+    /// <summary>bell：面板闪一次页签 / 边缘提示。</summary>
+    public event Action? BellReceived;
+
+    /// <summary>命令块变化（可跳到上一个 / 最后一个提示符）。</summary>
+    public event Action? PromptBlocksChanged;
+
+    /// <summary>程序通过 OSC 52 请求写剪贴板。</summary>
+    public event Action<string>? ClipboardWriteRequested;
+
+    /// <summary>面板需要把某一行滚进视口（命令导航 / 搜索命中）。</summary>
+    public event Action<int>? ScrollToLineRequested;
+
+    /// <summary>Ctrl+点击文件路径链接：交给宿主文件查看器打开（<c>path:line</c> 原样传）。</summary>
+    public event Action<string>? FileReferenceRequested;
+
+    /// <summary>失败命令 Quick Fix：上下文文本交给宿主写入会话输入框。</summary>
+    public event Action<string>? QuickFixRequested;
+
+    public void RequestFileReference(string reference) => FileReferenceRequested?.Invoke(reference);
+
     public bool ShellIntegrationEnabled => _history is not null;
 
-    /// <summary>结构化命令历史（OSC 133）；未启用集成时为空。</summary>
+    /// <summary>子进程 pid（关闭确认文案 / 诊断用）。</summary>
+    public int ChildPid => _host.ChildPid;
+
     public IReadOnlyList<TerminalCommandRecord> History(int maxCommands) =>
         _history?.Snapshot(maxCommands) ?? [];
 
-    /// <summary>提示符已完整渲染（测试/诊断用，避免在 prompt 未就绪时抢发下一条命令）。</summary>
+    // ── R3 / R8.3：失败命令 Quick Fix ──
+
+    /// <summary>最近一条已结束的命令（null = 还没有命令结束）。</summary>
+    private TerminalCommandRecord? LatestCommand
+    {
+        get
+        {
+            var records = _history?.Snapshot(1);
+            return records is { Count: > 0 } ? records[^1] : null;
+        }
+    }
+
+    /// <summary>最近一条命令失败（退出码非 0）且用户没关掉失败条。</summary>
+    public bool HasFailedCommand => !_quickFixDismissed && LatestCommand is { ExitCode: int code } && code != 0;
+
+    /// <summary>失败条上的摘要文本。</summary>
+    public string FailedCommandSummary
+    {
+        get
+        {
+            var record = LatestCommand;
+            if (record is null || record.ExitCode is null or 0) return "";
+            var command = record.Command.Length > 90 ? record.Command[..90] + "…" : record.Command;
+            return "命令失败（exit " + record.ExitCode + "）：" + command;
+        }
+    }
+
+    /// <summary>把失败命令 + 退出码 + 末尾输出拼成会话上下文（解释 / 修复两个动作共用）。</summary>
+    public string BuildFailureContext(string intent)
+    {
+        var record = LatestCommand;
+        if (record is null) return "";
+        var output = record.Output.TrimEnd();
+        if (output.Length > 2000) output = "…" + output[^2000..];
+        var sb = new StringBuilder(256 + output.Length);
+        sb.Append(intent == "fix" ? "请定位并修复下面这条终端命令的失败：" : "请解释下面这条终端命令为什么失败：").Append('\n');
+        sb.Append("命令：").Append(record.Command).Append('\n');
+        sb.Append("退出码：").Append(record.ExitCode?.ToString() ?? "未知").Append('\n');
+        sb.Append("输出（末尾）：\n").Append(output).Append('\n');
+        return sb.ToString();
+    }
+
+    /// <summary>失败条动作：把上下文交给宿主插进会话输入框。</summary>
+    public void RequestQuickFix(string intent)
+    {
+        var context = BuildFailureContext(intent);
+        if (context.Length == 0) return;
+        _quickFixDismissed = true;
+        OnPropertyChanged(nameof(HasFailedCommand));
+        QuickFixRequested?.Invoke(context);
+    }
+
+    /// <summary>关掉失败条；下一条命令结束时重新参与判定。</summary>
+    public void DismissQuickFix()
+    {
+        _quickFixDismissed = true;
+        OnPropertyChanged(nameof(HasFailedCommand));
+    }
+
     public bool PromptReady => _history?.PromptReady ?? false;
 
-    public ObservableCollection<TerminalRow> Lines { get; } = [];
+    /// <summary>OSC 133 记录到的命令块起始行（当前列表下标，升序）。</summary>
+    public IReadOnlyList<int> PromptStarts
+    {
+        get
+        {
+            var dropped = _screen.ScrollbackDropped;
+            return _promptStarts.Select(s => (int)(s - dropped)).Where(v => v >= 0).OrderBy(v => v).ToArray();
+        }
+    }
 
-    /// <summary>空态开关（同文件树「未启动」句式；Clear 后回到空态）。</summary>
+    public TerminalLines Lines { get; } = [];
+
     [ObservableProperty]
     private bool _hasOutput;
 
@@ -131,33 +670,119 @@ public partial class TerminalViewModel : ObservableObject
     [ObservableProperty]
     private bool _running;
 
+    /// <summary>
+    /// 控件报告的 shell 是否正在跑一条命令（OSC 133 C→D）。关闭确认与页签标记用它区分
+    /// 「空闲提示符」和「命令执行中」，两者都算进程在跑（§6.8）。
+    /// </summary>
+    [ObservableProperty]
+    private bool _shellBusy;
+
+    /// <summary>本页签是否注入了 OSC 133 shell 集成；没有时 <c>ShellState</c> 不变化，关闭确认退回进程存活判断。</summary>
+    public bool ShellIntegrationOn => _history is not null;
+
     [ObservableProperty]
     private string _statusText = "未启动";
 
     public string ShellText => ShellNameText + (Running ? " ●" : "");
 
-    /// <summary>取证/诊断：宿主存活、子进程 pid 与最近一次写入失败原因。</summary>
+    /// <summary>取证/诊断：宿主存活、子进程 pid、最近一次写入失败原因与 ConPTY 后端。</summary>
     public string HostDiagnostics =>
-        $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}'";
+        $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}' " +
+        $"resizeHr=0x{_host.LastResizeHr:X8} size={_host.Columns}x{_host.RowsCount} " +
+        $"enhRc={_host.EnhanceResultText} " + ConPtyApi.Diagnostics;
 
-    private string ShellNameText => char.ToUpperInvariant(_host.ShellName[0]) + _host.ShellName[1..];
+    private string ShellNameText => _host.ShellName.Length == 0
+        ? "?"
+        : char.ToUpperInvariant(_host.ShellName[0]) + _host.ShellName[1..];
 
-    /// <summary>挂载时按需启动（幂等）。<paramref name="shellOverride"/> 仅诊断/实测用（如 Windows PowerShell 5.1）。</summary>
+    /// <summary>挂载时按需启动（幂等）。<paramref name="shellOverride"/> 仅诊断/实测用。</summary>
     public void EnsureStarted(string? shellOverride = null)
     {
         if (Running) return;
+        if (ControlRendering)
+        {
+            // 控件路径：PTY 先起来，连接留给面板 Attach；这里不启输出泵，避免两个读者抢同一条流。
+            _controlConnection ??= StartControlSession(shellOverride);
+            return;
+        }
         try
         {
-            _host.Start(_cwd, shellOverride, _history is null ? null : ShellIntegration.Script);
+            var options = BuildStartOptions(shellOverride);
+            _host.Start(options);
             Running = true;
-            StatusText = "已连接（ConPTY）";
+            StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
+            if (TrustNotice is not null && !ControlMode) QueueOutput("\u001b[33m" + TrustNotice + "\u001b[0m\r\n");
             OnPropertyChanged(nameof(ShellText));
+            OnPropertyChanged(nameof(TrustNotice));
         }
         catch (Exception ex)
         {
             StatusText = "启动失败: " + ex.Message;
         }
     }
+
+    /// <summary>
+    /// P4 控件模式启动：宿主不启泵，两端流经 <see cref="Services.TerminalHostPtyConnection"/> 交给终端控件。
+    /// 返回的连接由面板 <c>AttachConnection</c>；失败返回 null，原因写在 <see cref="StatusText"/>。
+    /// </summary>
+    public Services.TerminalHostPtyConnection? StartControlSession(string? shellOverride = null)
+    {
+        if (Running)
+        {
+            // 已经被 EnsureStarted 起过：把那条连接交给面板，保证只有一个读者。
+            var pending = _controlConnection;
+            _controlConnection = null;
+            return pending;
+        }
+        try
+        {
+            var options = BuildStartOptions(shellOverride);
+            _host.StartForControl(options);
+            ControlMode = true;
+            Running = true;
+            _controlConnection = null;
+            StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
+            OnPropertyChanged(nameof(ShellText));
+            OnPropertyChanged(nameof(TrustNotice));
+            return new Services.TerminalHostPtyConnection(_host);
+        }
+        catch (Exception ex)
+        {
+            StatusText = "启动失败: " + ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 启动参数（R5 门禁 + shell 集成 nonce）：自绘与控件两条路径共用，
+    /// 保证「受限模式退回默认 shell」与「nonce 环境」不会在换控件后丢掉。
+    /// </summary>
+    private TerminalStartOptions BuildStartOptions(string? shellOverride)
+    {
+        // R5 门禁：未信任工作区里，引用工作区脚本/程序的 profile 不执行，退回默认 shell 并说明原因。
+        var (effectiveProfile, trustNotice) = TerminalTrustGate.Apply(_profile, _cwd);
+        TrustNotice = trustNotice;
+        var options = TerminalStartOptions.FromProfile(_cwd, effectiveProfile,
+            _history is null ? null : ShellIntegration.Script, _host.Columns, _host.RowsCount, shellOverride);
+        // nonce 走环境变量进 shell 集成脚本；受限工作区不追加工作区来源的环境（R5）。
+        if (_history is not null)
+        {
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (options.Env is not null)
+                foreach (var (key, value) in options.Env) env[key] = value;
+            env["COAX_TERM_NONCE"] = _nonce;
+            options = options with { Env = env };
+        }
+        return options;
+    }
+
+    /// <summary>受限模式拒绝执行 profile 的原因（null = 未触发）；启动后显示在终端首行。</summary>
+    public string? TrustNotice { get; private set; }
+
+    /// <summary>页签 profile（新建终端时选择；null = 默认探测结果）。</summary>
+    public TerminalProfileConfig? Profile => _profile;
+
+    public string ProfileName => _profile?.Name ?? "默认";
 
     [RelayCommand]
     private void Send()
@@ -178,28 +803,111 @@ public partial class TerminalViewModel : ObservableObject
     public void SendRaw(string text)
     {
         if (!Running || string.IsNullOrEmpty(text)) return;
+        // 控件模式由控件持有写端：VM 侧写入（agent、探针、历史回填）统一交给它，
+        // 直写 host 会绕开控件的输入路径。
+        if (ControlInputRequested is { } writer) { _ = writer(text); return; }
         _ = _host.SendAsync(text);
+    }
+
+    /// <summary>把 conhost 挂到主窗口（R2 的 Reparent 入口）。</summary>
+    public void AttachWindow(IntPtr handle) => _host.AttachWindow(handle);
+
+    /// <summary>把 conhost 从窗口摘下（R2 的 Release 入口；跨窗口迁移的分离步骤）。</summary>
+    public void DetachWindow() => _host.Detach();
+
+    /// <summary>页签可见性同步到 conhost（R2 的 ShowHide 入口）。</summary>
+    public void SetVisible(bool visible) => _host.SetVisible(visible);
+
+    /// <summary>Ctrl+L 的本地清屏（R2 的 Clear 入口）。</summary>
+    public void ClearScreenBuffer() => _host.ClearScreen();
+
+    /// <summary>粘贴：按 bracketed paste 状态包裹（多行粘贴的第二道保险在面板里）。</summary>
+    public void SendPaste(string text)
+    {
+        if (!Running || text.Length == 0) return;
+        _ = _host.SendAsync(TerminalInputRouter.Paste(text, BracketedPaste));
+    }
+
+    /// <summary>bracketed paste 实际生效状态：shell 请求了 2004 且用户没有忽略（R1）。</summary>
+    public bool BracketedPaste => _screen.BracketedPaste && !TerminalSettings.IgnoreBracketedPasteMode;
+
+    /// <summary>探针：屏幕侧是否收到 2004 请求（忽略开关之外的原值，R1 验收用）。</summary>
+    public bool ScreenBracketedPaste => _screen.BracketedPaste;
+
+    /// <summary>OSC 11 设置的背景色（null = 跟随主题）。</summary>
+    public Color? DefaultBackgroundColor =>
+        _screen.DefaultBackground is { } bg ? Color.FromRgb(bg.R, bg.G, bg.B) : null;    public bool MouseTracking => _screen.MouseTracking;
+    public VtMouseMode MouseMode => _screen.MouseMode;
+    public bool MouseSgr => _screen.MouseSgr;
+    public bool AlternateScreen => _controlAlternate?.Invoke() ?? _screen.AlternateScreen;
+
+    /// <summary>鼠标上报（SGR 编码；1015 走 X10 兼容编码）。</summary>
+    public void SendMouse(int button, int col, int row, bool release, bool motion)
+    {
+        if (!Running || !_screen.MouseTracking) return;
+        var cb = button;
+        if (motion) cb += 32;
+        if (_screen.MouseSgr)
+            _ = _host.SendAsync($"\x1b[<{cb};{col + 1};{row + 1}{(release ? 'm' : 'M')}");
+        else
+        {
+            var legacy = release ? 3 : cb;
+            _ = _host.SendAsync("\x1b[M" + (char)(32 + legacy) + (char)(32 + Math.Clamp(col + 1, 1, 223)) +
+                                (char)(32 + Math.Clamp(row + 1, 1, 223)));
+        }
+    }
+
+    /// <summary>滚轮上报（button 64 = 上，65 = 下）。</summary>
+    public void SendWheel(bool up, int col, int row)
+    {
+        if (!Running || !_screen.MouseTracking) return;
+        SendMouse(up ? 64 : 65, col, row, release: false, motion: false);
+    }
+
+    public void SendFocus(bool focused)
+    {
+        if (!Running) return;
+        _ = _host.SendAsync(focused ? "\x1b[I" : "\x1b[O");
     }
 
     [RelayCommand]
     private void Clear()
     {
         _screen.Reset();
-        _renderedScrollback = 0;
         Lines.Clear();
+        _rowVer.Clear();
+        _renderedScrollback = 0;
+        _promptStarts.Clear();
+        ResetRenderCaches();
     }
 
     /// <summary>全文（历史 + 当前屏），复制/取证用。</summary>
-    public string PlainText => string.Join("\n", Lines.Select(line => line.Text).ToArray());
+    public string PlainText => _controlPlainText?.Invoke()
+        ?? string.Join("\n", Lines.Select(line => line.Text).ToArray());
+
+    /// <summary>缓冲总行数（控件模式的行集合在控件里，<see cref="Lines"/> 只有本地回显）。探针用。</summary>
+    public int BufferRowCount
+    {
+        get
+        {
+            if (ControlMode && _controlSnapshot is { } snapshot)
+            {
+                var text = snapshot(true, 1 << 24, 1 << 24).Text;
+                return text.Length == 0 ? 0 : text.Count(c => c == '\n') + 1;
+            }
+            return Lines.Count;
+        }
+    }
 
     /// <summary>
     /// 只读文本快照（<c>terminal_snapshot</c> 的数据源，设计文档 §8.1）：
     /// <paramref name="includeScrollback"/> 为真取「历史 + 当前屏」，否则只取当前视口行；
-    /// 末尾截取最近 <paramref name="maxLines"/> 行，再按 <paramref name="maxChars"/> 从尾部截断
-    /// （保留结尾：用户与 agent 关心的都是最后发生了什么）。
+    /// 末尾截取最近 <paramref name="maxLines"/> 行，再按 <paramref name="maxChars"/> 从尾部截断。
     /// </summary>
     public TerminalTextSnapshot SnapshotText(bool includeScrollback, int maxLines, int maxChars)
     {
+        if (_controlSnapshot is { } controlSnapshot)
+            return controlSnapshot(includeScrollback, maxLines, maxChars);
         IEnumerable<string> rows = includeScrollback
             ? Lines.Select(line => line.Text)
             : _screen.Render().Select(segs => string.Concat(segs.Select(s => s.Text)));
@@ -220,7 +928,6 @@ public partial class TerminalViewModel : ObservableObject
         static string TrimRow(string row) => row.TrimEnd();
     }
 
-
     /// <summary>重启宿主进程（先停后起，屏幕一并复位）。</summary>
     [RelayCommand]
     private void Restart()
@@ -228,43 +935,248 @@ public partial class TerminalViewModel : ObservableObject
         _host.Stop();
         _screen.Reset();
         _history?.Clear();
-        _renderedScrollback = 0;
         Lines.Clear();
+        _rowVer.Clear();
+        _renderedScrollback = 0;
+        _promptStarts.Clear();
+        ResetRenderCaches();
         Running = false;
+        _controlConnection = null;
+        if (ControlMode)
+        {
+            // 控件模式：屏幕缓冲在控件里，旧一代 conpty 退出后由面板重新 attach（§6.5 实施约束 2）。
+            StatusText = "正在重启终端…";
+            ControlRestartSignals++;
+            ControlRestartRequested?.Invoke();
+            return;
+        }
         EnsureStarted();
     }
+
+    /// <summary>Ctrl+Shift+K：杀掉当前 shell 并重开一个新进程。</summary>
+    [RelayCommand]
+    private void Kill() => Restart();
 
     public void Shutdown()
     {
         _host.Dispose();
         Running = false;
+        _controlConnection = null;
+        _hiddenTimer?.Stop();
+        _hiddenDirty = false;
     }
 
+    // ───────────────────────── 渲染（脏行增量）─────────────────────────
+
     /// <summary>
-    /// 回滚历史 → 行集合的增量同步：历史行只追加（粘性索引），尾部一屏原地替换。
-    /// 之前每块输出都 Clear + 重加 30 行，既丢历史也让滚动位置每帧归零。
+    /// 回滚历史 → 行集合的增量同步。行集合保持不变量
+    /// <c>Lines[i] = 流位置 (ScrollbackDropped + i)</c>：回滚区在前、屏行在后。
+    /// 每帧成本 O(Rows + 头部裁剪 + 尾部新增)，与回滚长度无关；改动前每块输出都整屏重建。
     /// </summary>
     private void RenderScreen()
     {
-        while (_renderedScrollback < _screen.ScrollbackCount)
-            Lines.Add(new TerminalRow(ToLine(_screen.RenderScrollbackRow(_renderedScrollback++))));
+        var sw = Stopwatch.StartNew();
+        var alloc0 = GC.GetAllocatedBytesForCurrentThread();
+        var rebuilt = 0;
+        var scrollback = _screen.ScrollbackCount;
+        var dropped = _screen.ScrollbackDropped;
+        var droppedDelta = (int)Math.Max(0, dropped - _droppedSeen);
 
-        var rows = _screen.Render();
-        for (var i = 0; i < rows.Count; i++)
+        if (_scrollEpochSeen != _screen.ScrollbackEpoch || _renderedScrollback > scrollback)
         {
-            var row = new TerminalRow(ToLine(rows[i]));
-            var at = _renderedScrollback + i;
-            if (at < Lines.Count) Lines[at] = row;
-            else Lines.Add(row);
+            _scrollEpochSeen = _screen.ScrollbackEpoch;
+            _droppedSeen = dropped;
+            _altSeen = _screen.AlternateScreen;
+            rebuilt += RebuildAll();
+            HasOutput = Lines.Count > 0;
+            StatsRowsRebuilt += rebuilt;
+            NoteRenderCost(sw.ElapsedTicks, alloc0);
+            StatsFrames++;
+            return;
         }
+
+        // 光标行跟踪要在裁剪之前取：裁剪会让列表下标整体前移。
+        var cursorBefore = CursorLineIndex;
+        if (cursorBefore != _cursorLineSeen)
+        {
+            DecorateRow(_cursorLineSeen);
+            _cursorLineSeen = cursorBefore;
+        }
+
+        // 1) 头部裁剪与尾部补齐合成一次集合变更：滚动到上限后每帧都会「丢 N 行 + 补 N 行」，
+        // 分两次发 Reset 会让虚拟化面板每帧重建两遍可见容器（§1.1 持续输出的帧尖峰来源）。
+        var want = scrollback + _screen.Rows;
+        var shrink = Lines.Count > want;
+        var remove = Math.Min(Lines.Count, Math.Max(droppedDelta, shrink ? Lines.Count - want : 0));
+        var afterRemove = Lines.Count - remove;
+        List<TerminalRow>? fresh = null;
+        if (afterRemove < want)
+        {
+            fresh = new List<TerminalRow>(want - afterRemove);
+            for (var i = afterRemove; i < want; i++)
+            {
+                fresh.Add(MakeRowForStream(dropped + i, listIndex: i));
+                rebuilt++;
+            }
+        }
+        if (remove > 0 || fresh is { Count: > 0 })
+            Lines.TrimHeadAndAppend(remove, fresh ?? []);
+        if (remove > 0)
+        {
+            if (_cursorLineSeen >= 0)
+                _cursorLineSeen = _cursorLineSeen >= remove ? _cursorLineSeen - remove : -1;
+            if (_rowVer.Count > remove) _rowVer.RemoveRange(0, remove);
+            else _rowVer.Clear();
+            if (_renderedScrollback >= remove) _renderedScrollback -= remove;
+            else _renderedScrollback = 0;
+            _droppedSeen = dropped;
+        }
+        if (shrink)
+        {
+            if (_rowVer.Count > Lines.Count) _rowVer.RemoveRange(Lines.Count, _rowVer.Count - Lines.Count);
+            for (var i = 0; i < _rowVer.Count; i++) _rowVer[i] = 0;
+        }
+        if (fresh is { Count: > 0 })
+            for (var i = 0; i < fresh.Count; i++) _rowVer.Add(-1);
+        _renderedScrollback = scrollback;
+
+        // 3) 屏行：位移或内容变化就重做；只碰 Rows 行。
+        // 备用屏切换会换掉整套行缓冲：整屏重建一次；普通滚动不再整屏重建，
+        // 屏行版本随内容移动（VtScreen.ScrollUp），逐行比较即可命中缓存。
+        var shifted = _screen.AlternateScreen != _altSeen || HasSelection;
+        _altSeen = _screen.AlternateScreen;
+        for (var y = 0; y < _screen.Rows; y++)
+        {
+            var at = scrollback + y;
+            if (at >= Lines.Count) break;
+            if (!shifted && _screen.RowVersion(y) == _rowVer[at] && Lines[at].Line.Count > 0) continue;
+            // 原地换内容而不是换行对象：滚动时每个屏行每批都变，替换对象会让虚拟化面板
+            // 反复走容器绑定与测量；行对象自己会通过 Line 的变更通知重绘。
+            UpdateRow(Lines[at], at, y);
+            _rowVer[at] = _screen.RowVersion(y);
+            rebuilt++;
+        }
+
+        var cursorLineNow = CursorLineIndex;
+        if (cursorLineNow != _cursorLineSeen)
+        {
+            DecorateRow(_cursorLineSeen);
+            DecorateRow(cursorLineNow);
+            _cursorLineSeen = cursorLineNow;
+        }
+
         HasOutput = Lines.Count > 0;
-        if (SearchText.Length > 0) RefreshSearch();
+        StatsRowsRebuilt += rebuilt;
+        NoteRenderCost(sw.ElapsedTicks, alloc0);
+        StatsFrames++;
     }
 
     /// <summary>
-    /// 面板尺寸变化 → 字符网格。先改屏幕缓冲（保留内容），再下发 ResizePseudoConsole，
-    /// 否则 shell 仍按 120x30 折行，窗口拉宽后右侧留白、TUI 布局不动。
+    /// 渲染耗时归档：累计、单次峰值与 &gt;33 ms 的次数。§1.1 的「连续输出最大帧 ≤100 ms」
+    /// 需要区分「这一帧被渲染吃掉」与「线程被别的东西（GC / 输入泵）占住」，峰值与帧间隔要能对上。
     /// </summary>
+    private void NoteRenderCost(long ticks, long alloc0)
+    {
+        StatsRenderTicks += ticks;
+        StatsAllocRender += GC.GetAllocatedBytesForCurrentThread() - alloc0;
+        if (ticks > StatsMaxRenderTicks) StatsMaxRenderTicks = ticks;
+        if (ticks * 1000.0 / Stopwatch.Frequency > 33) StatsSlowRenders++;
+    }
+
+    /// <summary>按流位置取一行的内容（回滚区或屏上）。</summary>
+    private TerminalRow MakeRowForStream(long stream, int listIndex)
+    {
+        var scrollback = _screen.ScrollbackCount;
+        var local = stream - _screen.ScrollbackDropped;
+        if (local < 0) return new TerminalRow();
+        if (local < scrollback) return MakeDeferredScrollbackRow(stream, listIndex);
+        var screenRow = (int)(local - scrollback);
+        return screenRow < _screen.Rows
+            ? MakeRow(_screen.RenderRow(screenRow), listIndex, CursorColFor(listIndex))
+            : new TerminalRow();
+    }
+
+    private int RebuildAll()
+    {
+        var scrollback = _screen.ScrollbackCount;
+        var total = scrollback + _screen.Rows;
+        var next = new List<TerminalRow>(total);
+        _rowVer.Clear();
+        for (var i = 0; i < scrollback; i++)
+        {
+            next.Add(MakeDeferredScrollbackRow(_screen.ScrollbackDropped + i, i));
+            _rowVer.Add(0);
+        }
+        _renderedScrollback = scrollback;
+        for (var y = 0; y < _screen.Rows; y++)
+        {
+            var at = scrollback + y;
+            next.Add(MakeRow(_screen.RenderRow(y), at, CursorColFor(at)));
+            _rowVer.Add(_screen.RowVersion(y));
+        }
+        // 一次 Reset 换掉整表：resize reflow 后逐项赋值会发 total 次 Replace 通知。
+        Lines.ReplaceAll(next);
+        return next.Count;
+    }
+
+    /// <summary>屏上第 <paramref name="row"/> 行对应的流位置（裁剪后仍稳定）。</summary>
+    private long StreamPosition(int screenRow) =>
+        _screen.ScrollbackDropped + _screen.ScrollbackCount + screenRow;
+
+    /// <summary>行集合下标 → 屏上行号（&lt;0 表示在回滚区里，鼠标上报不参与）。</summary>
+    public int ScreenRowOf(int listIndex) => listIndex - (Lines.Count - _screen.Rows);
+
+    private TerminalRow MakeRow(List<VtScreen.Seg> segs, int listIndex, int cursorCol)
+    {
+        var row = new TerminalRow();
+        row.SetContent(ToSegments(segs));
+        row.IsPromptStart = _promptStarts.Contains(_screen.ScrollbackDropped + listIndex);
+        row.Decorate(SpanFor(listIndex), cursorCol, _cursorOn, _focused, ColumnSelect);
+        return row;
+    }
+
+    /// <summary>把屏行内容写回已有行对象（滚动 / 输出时屏行内容每批都变，对象保持不变）。</summary>
+    private void UpdateRow(TerminalRow row, int listIndex, int screenRow)
+    {
+        row.SetContent(ToSegments(_screen.RenderRow(screenRow)));
+        row.IsPromptStart = _promptStarts.Contains(_screen.ScrollbackDropped + listIndex);
+        row.Decorate(SpanFor(listIndex), CursorColFor(listIndex), _cursorOn, _focused, ColumnSelect);
+    }
+
+    /// <summary>
+    /// 回滚行延迟物化：列表里先放占位行，被虚拟化容器真正显示时（读 <c>Line</c> / <c>Text</c>）
+    /// 才按绝对流位置取分段。大输出下每帧新增几千行也不会在渲染路径上付出构造成本。
+    /// </summary>
+    private TerminalRow MakeDeferredScrollbackRow(long stream, int listIndex)
+    {
+        var row = new TerminalRow();
+        row.Defer(() => SegmentsForStream(stream));
+        row.IsPromptStart = _promptStarts.Contains(stream);
+        row.Decorate(SpanFor(listIndex), -1, _cursorOn, _focused, ColumnSelect);
+        return row;
+    }
+
+    private List<TerminalSegment> SegmentsForStream(long stream)
+    {
+        var local = stream - _screen.ScrollbackDropped;
+        if (local < 0) return [];
+        if (local < _screen.ScrollbackCount) return ToSegments(_screen.RenderScrollbackRow((int)local));
+        var screenRow = (int)(local - _screen.ScrollbackCount);
+        return screenRow < _screen.Rows ? ToSegments(_screen.RenderRow(screenRow)) : [];
+    }
+
+    private List<TerminalSegment> ToSegments(List<VtScreen.Seg> segs)
+    {
+        var segments = new List<TerminalSegment>(segs.Count == 0 ? 1 : segs.Count);
+        if (segs.Count == 0) segments.Add(new TerminalSegment("", null, null, false));
+        else
+            foreach (var s in segs)
+                segments.Add(new TerminalSegment(s.Text, FgOf(s.Fg), BgOf(s.Bg), s.Bold, s.Underline,
+                    s.Italic, s.Strike, s.Hidden, s.Overline, s.Link, s.Cols));
+        return segments;
+    }
+
+    /// <summary>面板尺寸变化 → 字符网格（含 reflow）。</summary>
     public void Resize(int cols, int rows)
     {
         if (cols <= 0 || rows <= 0) return;
@@ -274,44 +1186,548 @@ public partial class TerminalViewModel : ObservableObject
         RenderScreen();
     }
 
-    /// <summary>当前字符网格（取证/状态展示用）：面板尺寸变化后应随之变化。</summary>
-    public string GridText => $"{_screen.Cols}x{_screen.Rows}";
+    /// <summary>当前字符网格（取证/状态展示用）。</summary>
+    public string GridText => $"{_controlCols?.Invoke() ?? _screen.Cols}x{_controlRows?.Invoke() ?? _screen.Rows}";
 
-    // ── 行级选择（拖选 → Ctrl+C / 右键复制）──
+    // ── 光标 ──
 
-    public bool HasSelection => _selStart >= 0 && _selEnd >= 0;
+    /// <summary>面板焦点（失焦时画半透明光标）。</summary>
+    public bool Focused
+    {
+        get => _focused;
+        set
+        {
+            if (_focused == value) return;
+            _focused = value;
+            _cursorOn = true;
+            RefreshDecorations();
+        }
+    }
 
-    private int _selStart = -1;
-    private int _selEnd = -1;
+    /// <summary>光标所在行的列表下标（-1 = 不可见）。</summary>
+    public int CursorLineIndex
+    {
+        get
+        {
+            if (!_screen.CursorVisible) return -1;
+            var at = (int)(StreamPosition(_screen.CursorY) - _screen.ScrollbackDropped);
+            return at >= 0 && at < Lines.Count ? at : -1;
+        }
+    }
 
-    /// <summary>选中 [a, b] 行（闭区间）；越界自动夹取，-1 清空。</summary>
+    public int CursorColumn => _screen.CursorX;
+
+    /// <summary>光标闪烁一拍：只重切光标行。</summary>
+    public void AdvanceCursorBlink()
+    {
+        if (!_screen.CursorBlink) return;
+        _cursorOn = !_cursorOn;
+        DecorateRow(CursorLineIndex);
+    }
+
+    /// <summary>让光标重新可见（键入 / 输出后由面板调用）。</summary>
+    public void ShowCursor()
+    {
+        _cursorOn = true;
+        DecorateRow(CursorLineIndex);
+    }
+
+    private int CursorColFor(int listIndex) => listIndex == CursorLineIndex ? _screen.CursorX : -1;
+
+    private void DecorateRow(int at)
+    {
+        if (at < 0 || at >= Lines.Count) return;
+        Lines[at].Decorate(SpanFor(at), CursorColFor(at), _cursorOn, _focused, ColumnSelect);
+    }
+
+    // ── 字符级选择 ──
+
+    public bool HasSelection => _controlHasSelection?.Invoke() ?? (_selAnchor.Row >= 0 && _selCaret.Row >= 0 &&
+                                (_selAnchor.Row != _selCaret.Row || _selAnchor.Col != _selCaret.Col));
+
+    public bool ColumnSelect { get; set; }
+
+    /// <summary>开始选区（按下时的行/列）。</summary>
+    public void BeginSelection(int row, int col)
+    {
+        _selAnchor = (row, col);
+        _selCaret = (row, col);
+        RefreshDecorations();
+    }
+
+    /// <summary>拖选到（行/列）。</summary>
+    public void ExtendSelection(int row, int col)
+    {
+        if (_selAnchor.Row < 0) return;
+        _selCaret = (row, col);
+        RefreshDecorations();
+    }
+
+    /// <summary>整行选择（拖过行号 / 旧调用方 / 探针）。</summary>
     public void SelectLines(int a, int b)
     {
-        var count = Lines.Count;
-        if (count == 0 || a < 0 || b < 0) { ClearSelection(); return; }
-        var lo = Math.Clamp(Math.Min(a, b), 0, count - 1);
-        var hi = Math.Clamp(Math.Max(a, b), 0, count - 1);
-        for (var i = 0; i < count; i++) Lines[i].IsSelected = i >= lo && i <= hi;
-        _selStart = lo;
-        _selEnd = hi;
+        if (Lines.Count == 0) { ClearSelection(); return; }
+        var lo = Math.Clamp(Math.Min(a, b), 0, Lines.Count - 1);
+        var hi = Math.Clamp(Math.Max(a, b), 0, Lines.Count - 1);
+        _selAnchor = (lo, 0);
+        _selCaret = (hi, Math.Max(1, Lines[hi].Text.TrimEnd().Length));
+        for (var i = 0; i < Lines.Count; i++) Lines[i].IsSelected = i >= lo && i <= hi;
+        RefreshDecorations();
+    }
+
+    public void SelectAll()
+    {
+        if (Lines.Count == 0) return;
+        var last = Lines.Count - 1;
+        SelectLines(0, last);
     }
 
     public void ClearSelection()
     {
-        if (_selStart < 0 && _selEnd < 0) return;
+        if (_selAnchor.Row < 0 && _selCaret.Row < 0) return;
+        _selAnchor = _selCaret = (-1, -1);
         foreach (var line in Lines) line.IsSelected = false;
-        _selStart = _selEnd = -1;
+        RefreshDecorations();
     }
 
-    /// <summary>选中行文本（逐行去掉尾部补空格，与终端复制语义一致）。</summary>
+    /// <summary>选中文本（按行裁剪尾部空白，与终端复制语义一致）。</summary>
     public string SelectedText
     {
         get
         {
+            if (_controlSelectedText is { } controlSelected) return controlSelected();
             if (!HasSelection) return "";
-            return string.Join("\n", Lines.Skip(_selStart).Take(_selEnd - _selStart + 1)
-                .Select(l => l.Text.TrimEnd()));
+            var (top, bottom, c0, c1) = Normalized();
+            var list = new List<string>(bottom - top + 1);
+            for (var r = top; r <= bottom; r++)
+            {
+                if (r < 0 || r >= Lines.Count) continue;
+                var text = Lines[r].Text;
+                int start, end;
+                if (ColumnSelect)
+                {
+                    start = Math.Min(Math.Min(_selAnchor.Col, _selCaret.Col), text.Length);
+                    end = Math.Min(Math.Max(_selAnchor.Col, _selCaret.Col), text.Length);
+                }
+                else
+                {
+                    start = r == top ? Math.Min(c0, text.Length) : 0;
+                    end = r == bottom ? Math.Min(c1, text.Length) : text.Length;
+                }
+                if (end > start) list.Add(text[start..end].TrimEnd());
+                else if (r > top && r < bottom) list.Add("");
+            }
+            return string.Join("\n", list);
         }
+    }
+
+    /// <summary>
+    /// 选中内容转 HTML 片段（R2「复制为 HTML」）：逐行逐段保留前景色，空白用 pre 保住。
+    /// 无选中返回空串（面板据此回退成纯文本复制）。
+    /// </summary>
+    public string SelectedHtml()
+    {
+        if (!HasSelection) return "";
+        var (top, bottom, _, c1) = Normalized();
+        var sb = new StringBuilder("<pre style=\"font-family:Consolas,'Cascadia Mono',monospace;font-size:12.5px;white-space:pre\">");
+        for (var r = top; r <= bottom; r++)
+        {
+            if (r < 0 || r >= Lines.Count) continue;
+            var row = Lines[r];
+            var limit = r == bottom ? c1 : int.MaxValue;
+            var offset = 0;
+            foreach (var seg in row.Line)
+            {
+                var text = seg.Text;
+                if (offset >= limit) break;
+                if (limit != int.MaxValue && offset + text.Length > limit)
+                    text = text[..Math.Max(0, limit - offset)];
+                if (text.Length == 0) { offset += seg.Text.Length; continue; }
+                var brush = seg.Fg as ISolidColorBrush;
+                if (brush is { Color.A: 255 } solid)
+                    sb.Append("<span style=\"color:#")
+                      .Append(solid.Color.R.ToString("X2"))
+                      .Append(solid.Color.G.ToString("X2"))
+                      .Append(solid.Color.B.ToString("X2"))
+                      .Append("\">");
+                sb.Append(HtmlClipboard.Escape(text));
+                if (brush is { Color.A: 255 }) sb.Append("</span>");
+                offset += seg.Text.Length;
+            }
+            if (r < bottom) sb.Append('\n');
+        }
+        sb.Append("</pre>");
+        return sb.ToString();
+    }
+
+    private (int Top, int Bottom, int C0, int C1) Normalized()    {
+        var a = _selAnchor;
+        var b = _selCaret;
+        if (a.Row < b.Row || (a.Row == b.Row && a.Col <= b.Col)) return (a.Row, b.Row, a.Col, b.Col);
+        return (b.Row, a.Row, b.Col, a.Col);
+    }
+
+    private (int Start, int End) SpanFor(int listIndex)
+    {
+        if (!HasSelection) return (-1, -1);
+        var (top, bottom, c0, c1) = Normalized();
+        if (listIndex < top || listIndex > bottom) return (-1, -1);
+        if (ColumnSelect)
+        {
+            var lo = Math.Min(_selAnchor.Col, _selCaret.Col);
+            var hi = Math.Max(_selAnchor.Col, _selCaret.Col);
+            return (lo, hi);
+        }
+        var start = listIndex == top ? c0 : 0;
+        var end = listIndex == bottom ? c1 : int.MaxValue;
+        return (start, end);
+    }
+
+    /// <summary>选区 / 焦点变化后重切受影响的行（拖动时只碰区间内 + 区间外的旧区间）。</summary>
+    public void RefreshDecorations()
+    {
+        var (top, bottom) = HasSelection ? (Normalized().Top, Normalized().Bottom) : (-1, -1);
+        var lo = MinPositive(_decorated.Top, top);
+        var hi = Math.Max(_decorated.Bottom, bottom);
+        _decorated = (top, bottom);
+        if (lo >= 0)
+            for (var r = Math.Max(0, lo); r <= Math.Min(Lines.Count - 1, hi); r++) DecorateRow(r);
+        else
+        {
+            var cursor = CursorLineIndex;
+            if (cursor >= 0) DecorateRow(cursor);
+        }
+        var cursorRow = CursorLineIndex;
+        if (cursorRow >= 0) DecorateRow(cursorRow);
+
+        static int MinPositive(int a, int b) => a < 0 ? b : b < 0 ? a : Math.Min(a, b);
+    }
+
+    // ── 链接 ──
+
+    /// <summary>行内普通文本链接（URL / 路径[:行[:列]]），按行文本缓存。</summary>
+    private readonly Dictionary<string, (List<TerminalLinkSpan> Spans, int[] Map)> _linkCache = new();
+
+    /// <summary>某行某列的超链接：OSC 8 显式链接优先，其次普通文本嗅探（URL / 文件路径）。</summary>
+    public string LinkAt(int row, int col)
+    {
+        if (row < 0 || row >= Lines.Count) return "";
+        var c = 0;
+        foreach (var seg in Lines[row].Line)
+        {
+            var width = seg.Cols > 0 ? seg.Cols : Math.Max(1, seg.Text.Length);
+            if (col >= c && col < c + width)
+            {
+                if (seg.Link > 0) return _screen.LinkOf(seg.Link);
+                break;
+            }
+            c += width;
+        }
+
+        var text = Lines[row].Text;
+        if (text.Length == 0) return "";
+        var (spans, map) = LinkInfo(text);
+        foreach (var span in spans)
+        {
+            var start = map[Math.Clamp(span.Start, 0, text.Length)];
+            var end = map[Math.Clamp(span.Start + span.Length, 0, text.Length)];
+            if (col >= start && col < end) return span.Target;
+        }
+        return "";
+    }
+
+    private (List<TerminalLinkSpan> Spans, int[] Map) LinkInfo(string text)
+    {
+        if (_linkCache.TryGetValue(text, out var cached)) return cached;
+        if (_linkCache.Count > 512) _linkCache.Clear();
+        var info = (TerminalLinks.Find(text), TerminalLinks.ColumnMap(text));
+        _linkCache[text] = info;
+        return info;
+    }
+
+    // ── 命令导航（OSC 133）──
+
+    [RelayCommand]
+    private void JumpToLastPrompt()
+    {
+        var starts = PromptStarts;
+        if (starts.Count > 0) ScrollToLineRequested?.Invoke(starts[^1]);
+    }
+
+    [RelayCommand]
+    private void JumpToPreviousPrompt()
+    {
+        var cursorLine = CursorLineIndex >= 0 ? CursorLineIndex : Lines.Count;
+        var starts = PromptStarts;
+        var target = -1;
+        foreach (var v in starts) if (v < cursorLine - 1 && v > target) target = v;
+        if (target >= 0) ScrollToLineRequested?.Invoke(target);
+    }
+
+    [RelayCommand]
+    private void JumpToNextPrompt()
+    {
+        var cursorLine = CursorLineIndex >= 0 ? CursorLineIndex : 0;
+        var starts = PromptStarts;
+        var target = -1;
+        foreach (var v in starts)
+            if (v > cursorLine && (target < 0 || v < target)) target = v;
+        if (target >= 0) ScrollToLineRequested?.Invoke(target);
+    }
+
+    // ── 输出入口（探针/测试与 ConPTY 共用）──
+
+    /// <summary>已重建的行对象总数（流畅度探针读数）。</summary>
+    public long StatsRowsRebuilt { get; private set; }
+
+    /// <summary>行集合重建累计耗时（tick）。</summary>
+    public long StatsRenderTicks { get; private set; }
+
+    /// <summary>单次行集合重建的最长耗时（tick）；与帧间隔峰值对照，判断尖峰是否来自渲染。</summary>
+    public long StatsMaxRenderTicks { get; private set; }
+
+    /// <summary>单次行集合重建超过 33 ms 的次数。</summary>
+    public int StatsSlowRenders { get; private set; }
+
+    /// <summary>UI 线程在解析（Feed）上的累计分配字节（诊断：定位持续输出的 GC 压力来源）。</summary>
+    public long StatsAllocFeed { get; private set; }
+
+    /// <summary>UI 线程在行集合重建上的累计分配字节。</summary>
+    public long StatsAllocRender { get; private set; }
+
+    /// <summary>重置单次峰值 / 慢帧计数（探针按窗口取样）。</summary>
+    public void ResetRenderPeak() => (StatsMaxRenderTicks, StatsSlowRenders) = (0, 0);
+
+    /// <summary>渲染批次数（每次 Feed + 渲染算一批）。</summary>
+    public long StatsFrames { get; private set; }
+
+    /// <summary>搜索扫描次数（只在搜索文本变化时增加；输出路径应为 0）。</summary>
+    public long StatsSearchScans { get; private set; }
+
+    /// <summary>累计解析字符数。</summary>
+    public long StatsBytesIn { get; private set; }
+
+    /// <summary>最近一次 <see cref="FlushOutput"/> 中 Feed 的耗时（tick）。</summary>
+    public long LastFeedTicks { get; private set; }
+
+    /// <summary>
+    /// 最近一次收到输出的时刻（<see cref="Environment.TickCount64"/>）。控件模式下没有
+    /// <see cref="FlushOutput"/>，探针与「输出是否安静」的判断要用这个统一时钟。
+    /// </summary>
+    public long LastOutputTicks { get; private set; }
+
+    /// <summary>积压未解析的输出（字符数）。</summary>
+    public int PendingChars
+    {
+        get { lock (_pendingGate) return _pending.Length; }
+    }
+
+    private const int HiddenRenderIntervalMs = 250;
+
+    private bool _visible = true;
+    private bool _hiddenDirty;
+    private long _hiddenRenderTicks;
+    private DispatcherTimer? _hiddenTimer;
+    // 同步输出（DECSET 2026）期间攒着的画面，等 ?2026l 或兜底计时器到达再落行集合。
+    private bool _syncPending;
+    private DispatcherTimer? _syncTimer;
+
+    /// <summary>
+    /// 页签是否可见。不可见时 VT 照常解析，但行集合按 4 Hz 同步（R7 后台页签节流）；
+    /// 切回前台立刻补齐并恢复逐帧刷新。由窗口在挂/换页签时设置。
+    /// </summary>
+    public bool Visible
+    {
+        get => _visible;
+        set
+        {
+            if (_visible == value) return;
+            _visible = value;
+            if (!_visible) return;
+            _hiddenTimer?.Stop();
+            if (!_hiddenDirty) return;
+            _hiddenDirty = false;
+            _hiddenRenderTicks = Environment.TickCount64;
+            RenderScreen();
+            ShowCursor();
+        }
+    }
+
+    /// <summary>后台期间是否有尚未同步到行集合的输出（诊断用）。</summary>
+    public bool HiddenRenderPending => _hiddenDirty;
+
+    /// <summary>最近 <paramref name="maxLines"/> 行的纯文本（R6 文本恢复的存档口径）。</summary>
+    public IReadOnlyList<string> SnapshotText(int maxLines = TerminalRestoreStore.MaxLines)
+    {
+        if (_controlSnapshot is { } control)
+        {
+            // 控件模式的文字真源在控件缓冲：VtScreen 只拿到本地回显，不能作为恢复存档。
+            var snap = control(true, Math.Max(0, maxLines), 1 << 24);
+            if (snap.Text.Length == 0) return [];
+            return snap.Text.Replace("\r\n", "\n").Split('\n');
+        }
+        var count = Math.Min(Lines.Count, Math.Max(0, maxLines));
+        if (count == 0) return [];
+        var result = new List<string>(count);
+        for (var i = Lines.Count - count; i < Lines.Count; i++) result.Add(Lines[i].Text.TrimEnd());
+        return result;
+    }
+
+    /// <summary>
+    /// 把上次会话的文本铺到滚动区（只恢复文本；PTY / 进程不恢复）。内容在新 shell 输出之上，
+    /// 并以一行标注分隔，避免被误读成当前会话的输出。
+    /// </summary>
+    public void RestoreOutput(IReadOnlyList<string> lines)
+    {
+        if (lines.Count == 0) return;
+        var sb = new StringBuilder(lines.Count * 60 + 96);
+        sb.Append("\u001b[2m── 上次会话输出（文本恢复，共 ").Append(lines.Count).Append(" 行）──\u001b[0m\r\n");
+        foreach (var line in lines)
+        {
+            sb.Append(line);
+            sb.Append("\r\n");
+        }
+        QueueOutput(sb.ToString());
+    }
+
+    /// <summary>
+    /// 控件模式：控件的输出旁路（<c>OutputReceived</c>）喂给 OSC 133 文本源。
+    /// 命令块显示用控件的 marks，这里只供 <c>ForegroundCommand</c> / quick fix / terminal_history / agent 上下文（§11-3）。
+    /// </summary>
+    public void FeedControlOutput(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        LastOutputTicks = Environment.TickCount64;
+        StatsBytesIn += text.Length;
+        if (_history is null) return;
+        try { _history.Push(text); }
+        catch (Exception) { /* 文本源解析失败不拦控件渲染 */ }
+    }
+
+    /// <summary>控件模式：bell / 通知。</summary>
+    public void NotifyBell() => BellReceived?.Invoke();
+
+    /// <summary>收到一段 ConPTY 输出：先进积压缓冲，下一次 <see cref="FlushOutput"/> 统一解析 + 渲染。</summary>
+    public void QueueOutput(string raw)
+    {
+        if (raw.Length == 0) return;
+        lock (_pendingGate) _pending.Append(raw);
+        if (Interlocked.Exchange(ref _flushScheduled, 1) != 0) return;
+        // 首块立刻投一拍：交互键入的回显不必等整帧；同帧后续块合并进这一次。
+        _post(() =>
+        {
+            Volatile.Write(ref _flushScheduled, 0);
+            FlushOutput();
+        });
+    }
+
+    /// <summary>把积压输出解析进屏幕并刷新行集合（UI 线程；空闲时是空操作）。</summary>
+    public void FlushOutput()
+    {
+        string batch;
+        lock (_pendingGate)
+        {
+            if (_pending.Length == 0) return;
+            batch = _pending.ToString();
+            _pending.Clear();
+        }
+        var sw = Stopwatch.StartNew();
+        var allocFeed0 = GC.GetAllocatedBytesForCurrentThread();
+        var feed = _history?.Push(batch) ?? batch;
+        if (feed.Length > 0) _screen.Feed(feed);
+        LastFeedTicks = sw.ElapsedTicks;
+        LastOutputTicks = Environment.TickCount64;
+        StatsBytesIn += batch.Length;
+        StatsAllocFeed += GC.GetAllocatedBytesForCurrentThread() - allocFeed0;
+        // 新命令结束：复位「关掉失败条」，并刷新 Quick Fix 的可见性与摘要。
+        if (_history is not null && _history.RecordVersion != _recordVersion)
+        {
+            _recordVersion = _history.RecordVersion;
+            _quickFixDismissed = false;
+            OnPropertyChanged(nameof(HasFailedCommand));
+            OnPropertyChanged(nameof(FailedCommandSummary));
+        }
+        if (!_visible)
+        {
+            ThrottledRender();
+            return;
+        }
+        // 同步输出（DECSET 2026）：grok 这类 TUI 在一帧的 ?2026h…?2026l 之间要求宿主别落半帧。
+        // 期间只累积解析结果，等 ?2026l 到达的那一批再落行集合；120ms 兜底防程序异常停在 h。
+        if (_screen.SynchronizedOutput)
+        {
+            _syncPending = true;
+            EnsureSyncTimer();
+            return;
+        }
+        if (_syncPending)
+        {
+            _syncPending = false;
+            _syncTimer?.Stop();
+        }
+        RenderScreen(); ShowCursor();
+    }
+
+    /// <summary>
+    /// 同步输出的兜底：程序开了 <c>?2026h</c> 却没等到 <c>?2026l</c>（异常退出 / 卡住）时，
+    /// 最多 120ms 也要把已解析的画面落盘，避免页签停在旧帧。
+    /// </summary>
+    private void EnsureSyncTimer()
+    {
+        if (_syncTimer is null)
+        {
+            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            _syncTimer.Tick += (_, _) =>
+            {
+                _syncTimer!.Stop();
+                if (!_syncPending) return;
+                _syncPending = false;
+                RenderScreen();
+                ShowCursor();
+            };
+        }
+        if (!_syncTimer.IsEnabled) _syncTimer.Start();
+    }
+
+    /// <summary>
+    /// 后台页签节流（R7）：VT 仍然完整解析（进度 / 标题 / 提示符不丢），行集合最多 4 Hz 同步一次。
+    /// 切回前台时 <see cref="Visible"/> 立刻补齐，不会看到缺口。
+    /// </summary>
+    private void ThrottledRender()
+    {
+        _hiddenDirty = true;
+        var now = Environment.TickCount64;
+        if (now - _hiddenRenderTicks >= HiddenRenderIntervalMs)
+        {
+            _hiddenRenderTicks = now;
+            _hiddenDirty = false;
+            RenderScreen();
+            return;
+        }
+        if (_hiddenTimer is null)
+        {
+            _hiddenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HiddenRenderIntervalMs) };
+            _hiddenTimer.Tick += (_, _) =>
+            {
+                _hiddenTimer!.Stop();
+                if (_visible || !_hiddenDirty) return;
+                _hiddenDirty = false;
+                _hiddenRenderTicks = Environment.TickCount64;
+                RenderScreen();
+            };
+        }
+        if (!_hiddenTimer.IsEnabled) _hiddenTimer.Start();
+    }
+
+    private void ResetRenderCaches()
+    {
+        _altSeen = _screen.AlternateScreen;
+        _scrollEpochSeen = _screen.ScrollbackEpoch;
+        _droppedSeen = _screen.ScrollbackDropped;
+        _cursorLineSeen = -1;
+        _rowVer.Clear();
+        _selAnchor = _selCaret = (-1, -1);
+        _decorated = (-1, -1);
     }
 
     // ── 终端内搜索（Ctrl+Shift+F）──
@@ -319,34 +1735,163 @@ public partial class TerminalViewModel : ObservableObject
     [ObservableProperty]
     private string _searchText = "";
 
+    /// <summary>区分大小写（默认关，与 VS Code 一致）。</summary>
+    [ObservableProperty]
+    private bool _searchCaseSensitive;
+
+    /// <summary>整词匹配（字母/数字/下划线边界）。</summary>
+    [ObservableProperty]
+    private bool _searchWholeWord;
+
+    /// <summary>正则匹配；无效表达式在 <see cref="SearchSummary"/> 里报错且不命中。</summary>
+    [ObservableProperty]
+    private bool _searchRegex;
+
     [ObservableProperty]
     private int _matchCount;
 
     [ObservableProperty]
     private int _matchCursor; // 当前命中序号（1 基，0=未定位）
 
-    partial void OnSearchTextChanged(string value) => RefreshSearch();
+    /// <summary>搜索摘要：命中格数 / 行数，或正则错误。</summary>
+    [ObservableProperty]
+    private string _searchSummary = "";
 
-    private void RefreshSearch()
+    partial void OnSearchTextChanged(string value) => RefreshSearchNow();
+
+    partial void OnSearchCaseSensitiveChanged(bool value) => RefreshSearchNow();
+
+    partial void OnSearchWholeWordChanged(bool value) => RefreshSearchNow();
+
+    partial void OnSearchRegexChanged(bool value) => RefreshSearchNow();
+
+    /// <summary>
+    /// 搜索只在这里算（搜索框输入 / 显式调用），不在渲染路径上：输出刷屏时不会重复扫描回滚区。
+    /// 命中按单元格标出（R3），整行 <see cref="TerminalRow.IsMatch"/> 只用于「跳到命中行」。
+    /// </summary>
+    public void RefreshSearchNow()
     {
+        StatsSearchScans++;
         var query = SearchText ?? "";
+        if (_controlSearch is { } controlSearch)
+        {
+            // 控件模式：命中由控件缓冲算，MatchCount 记命中格数，MatchCursor 记当前序号（1 基）。
+            MatchCount = query.Length == 0 ? 0 : controlSearch(query, SearchCaseSensitive);
+            MatchCursor = MatchCount == 0 ? 0 : Math.Clamp(Math.Max(MatchCursor, 1), 1, MatchCount);
+            SearchSummary = query.Length == 0 ? "" : $"{MatchCount} 处命中（控件缓冲）";
+            return;
+        }
         var hits = 0;
+        var rows = 0;
+        var regex = BuildRegex(query, out var regexError);
         foreach (var line in Lines)
         {
-            var hit = query.Length > 0 && line.Text.Contains(query, StringComparison.OrdinalIgnoreCase);
+            List<(int Start, int End)> spans = [];
+            if (query.Length > 0 && regexError is null)
+            {
+                spans = FindSpans(line.Text, query, regex);
+                hits += spans.Count;
+            }
+            line.SetHits(spans);
+            var hit = spans.Count > 0;
             line.IsMatch = hit;
-            if (hit) hits++;
+            if (hit) rows++;
         }
-        MatchCount = hits;
-        MatchCursor = hits == 0 ? 0 : Math.Min(Math.Max(MatchCursor, 1), hits);
+        MatchCount = rows;
+        MatchCursor = rows == 0 ? 0 : Math.Min(Math.Max(MatchCursor, 1), rows);
+        SearchSummary = regexError ?? (query.Length == 0 ? "" : $"{hits} 处 / {rows} 行");
     }
 
-    /// <summary>跳到下/上一个命中行并选中该行（面板负责把它滚进视口）。返回行号，-1 表示无命中。</summary>
+    private Regex? BuildRegex(string query, out string? error)
+    {
+        error = null;
+        if (!SearchRegex || query.Length == 0) return null;
+        try
+        {
+            var pattern = SearchWholeWord ? $@"\b(?:{query})\b" : query;
+            var options = SearchCaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
+            return new Regex(pattern, options, TimeSpan.FromMilliseconds(250));
+        }
+        catch (ArgumentException ex)
+        {
+            error = "正则无效：" + ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>行内命中（列区间）。普通串按大小写 / 整词过滤，正则直接用匹配区间。</summary>
+    private List<(int Start, int End)> FindSpans(string text, string query, Regex? regex)
+    {
+        var charSpans = new List<(int Start, int End)>();
+        const int cap = 400;
+        if (regex is not null)
+        {
+            try
+            {
+                foreach (Match match in regex.Matches(text))
+                {
+                    if (match.Length == 0) continue;
+                    charSpans.Add((match.Index, match.Index + match.Length));
+                    if (charSpans.Count >= cap) break;
+                }
+            }
+            catch (RegexMatchTimeoutException) { /* 复杂表达式放弃这一行，不拖住 UI */ }
+        }
+        else
+        {
+            var cmp = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            var at = 0;
+            while (at <= text.Length - query.Length)
+            {
+                var index = text.IndexOf(query, at, cmp);
+                if (index < 0) break;
+                if (!SearchWholeWord || IsWordBounded(text, index, query.Length))
+                    charSpans.Add((index, index + query.Length));
+                at = index + Math.Max(1, query.Length);
+                if (charSpans.Count >= cap) break;
+            }
+        }
+        return ToColumnSpans(text, charSpans);
+    }
+
+    /// <summary>字符下标 → 显示列（宽字符占两格）；命中区间按格切，渲染层不必再算宽度。</summary>
+    private static List<(int Start, int End)> ToColumnSpans(string text, List<(int Start, int End)> charSpans)
+    {
+        var result = new List<(int Start, int End)>(charSpans.Count);
+        if (charSpans.Count == 0) return result;
+        var map = TerminalLinks.ColumnMap(text);
+        foreach (var (start, end) in charSpans)
+        {
+            var s = map[Math.Clamp(start, 0, text.Length)];
+            var e = map[Math.Clamp(end, 0, text.Length)];
+            if (e > s) result.Add((s, e));
+        }
+        return result;
+    }
+
+    private static bool IsWordBounded(string text, int start, int length)
+    {
+        var before = start == 0 || !IsWordChar(text[start - 1]);
+        var end = start + length;
+        var after = end >= text.Length || !IsWordChar(text[end]);
+        return before && after;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>跳到下/上一个命中行；返回行号，-1 表示无命中。</summary>
     public int FindNext(int direction = 1)
     {
+        if (_controlSearchStep is { } step)
+        {
+            // 控件自己滚动到命中；返回值换算成 0 基序号，与旧路径的「命中行下标」同义。
+            MatchCursor = step(direction);
+            return MatchCursor <= 0 ? -1 : MatchCursor - 1;
+        }
         if (MatchCount == 0) return -1;
         var matches = new List<int>();
         for (var i = 0; i < Lines.Count; i++) if (Lines[i].IsMatch) matches.Add(i);
+        if (matches.Count == 0) return -1;
         var cursor = Math.Clamp(MatchCursor, 1, matches.Count);
         var next = direction >= 0
             ? (cursor % matches.Count)
@@ -356,49 +1901,73 @@ public partial class TerminalViewModel : ObservableObject
         return matches[next];
     }
 
-    private static TerminalLine ToLine(IReadOnlyList<VtScreen.Seg> segs) =>
-        new(segs.Count == 0
-            ? [new TerminalSegment("", null, null, false)]
-            : segs.Select(s => new TerminalSegment(s.Text, FgOf(s.Fg), BgOf(s.Bg), s.Bold, s.Underline)));
+    // ── 主题画刷 ──
 
     private static readonly Dictionary<int, IBrush> BrushCache = new();
 
-    private static IBrush? FgOf(int v)
+    private IBrush? FgOf(int v)
     {
-        if (v == VtScreen.Default) return DefaultFg;
+        if (v == VtScreen.Default)
+            return _screen.DefaultForeground is { } fg ? RgbBrush(fg.R, fg.G, fg.B) : DefaultFg;
+        if (!VtScreen.IsRgb(v, out _, out _, out _) && _screen.TryPaletteOverride(v, out var custom))
+            return RgbBrush(custom.R, custom.G, custom.B);
         return BrushOf(v);
     }
 
-    private static IBrush? BgOf(int v)
+    private IBrush? BgOf(int v)
     {
-        if (v == VtScreen.Default) return null; // 保持 terminalBody 底色
+        if (v == VtScreen.Default)
+            return _screen.DefaultBackground is { } bg ? RgbBrush(bg.R, bg.G, bg.B) : null; // 否则保持终端底色
+        if (!VtScreen.IsRgb(v, out _, out _, out _) && _screen.TryPaletteOverride(v, out var custom))
+            return RgbBrush(custom.R, custom.G, custom.B);
         return BrushOf(v);
+    }
+
+    private static IBrush RgbBrush(byte r, byte g, byte b)
+    {
+        var key = (0x1000000) | (r << 16) | (g << 8) | b;
+        lock (BrushCache)
+        {
+            if (BrushCache.TryGetValue(key, out var cached)) return cached;
+            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            BrushCache[key] = brush;
+            return brush;
+        }
     }
 
     private static IBrush BrushOf(int v)
     {
-        if (BrushCache.TryGetValue(v, out var cached)) return cached;
-        IBrush b;
-        if (VtScreen.IsRgb(v, out var r, out var g, out var bb))
-            b = new SolidColorBrush(Color.FromRgb(r, g, bb));
-        else
+        lock (BrushCache)
         {
-            var (pr, pg, pb) = VtScreen.Palette(v);
-            b = new SolidColorBrush(Color.FromRgb(pr, pg, pb));
+            if (BrushCache.TryGetValue(v, out var cached)) return cached;
+            IBrush b;
+            if (VtScreen.IsRgb(v, out var r, out var g, out var bb))
+                b = new SolidColorBrush(Color.FromRgb(r, g, bb));
+            else
+            {
+                var (pr, pg, pb) = VtScreen.Palette(v);
+                b = new SolidColorBrush(Color.FromRgb(pr, pg, pb));
+            }
+            BrushCache[v] = b;
+            return b;
         }
-        BrushCache[v] = b;
-        return b;
     }
 
     /// <summary>
     /// 默认前景（SGR 未着色或 0 复位）。终端只出现在右栏，所以字色跟
-    /// <c>theme.workersUiTheme</c> 的前景走，而不是启动时那份 Application 级调色板 ——
-    /// 早先在这里缓存死色值，浅色右栏一挂上就成了浅底浅字。
-    /// 用一个可变的共享画刷：主题切换后所有既有行跟着变，不必重建 transcript。
+    /// <c>theme.workersUiTheme</c> 的前景走。用一个可变的共享画刷：主题切换后所有既有行跟着变。
     /// </summary>
-    private static readonly SolidColorBrush DefaultFg =
-        new(Color.Parse("#d4d4d4"));
+    private static readonly SolidColorBrush DefaultFg = new(Color.Parse("#d4d4d4"));
 
     /// <summary>主题切换时由 <c>MainWindowViewModel.ApplyThemeByName</c> 调用。</summary>
-    public static void SetDefaultForeground(Color color) => DefaultFg.Color = color;
+    public static void SetDefaultForeground(Color color)
+    {
+        DefaultFg.Color = color;
+        // 光标画刷跟随前景：深色主题用浅块 + 深字，浅色主题反之。
+        var light = color.R * 0.299 + color.G * 0.587 + color.B * 0.114 >= 140;
+        var block = light ? Color.Parse("#1e1e1e") : Color.Parse("#e6e6e6");
+        TerminalRow.CursorBrush = new SolidColorBrush(block);
+        TerminalRow.CursorTextBrush = new SolidColorBrush(light ? Color.Parse("#f2f2f2") : Color.Parse("#1e1e1e"));
+        TerminalRow.UnfocusedCursorBrush = new SolidColorBrush(Color.FromArgb(0x55, block.R, block.G, block.B));
+    }
 }

@@ -48,6 +48,7 @@ public sealed class WorkspaceState
     public required VpnService Vpn { get; init; }
     public required FileTreeViewModel FileTree { get; init; }
     public required FileViewerViewModel FileViewer { get; init; }
+    public required SourceControlViewModel SourceControl { get; init; }
     public required VpnPanelViewModel VpnPanel { get; init; }
     public required AutomationPanelViewModel AutomationPanel { get; init; }
 
@@ -73,6 +74,8 @@ public sealed class WorkspaceState
     public bool WorkbenchTabOpen = true;
     public bool FilesTabOpen = true;
     public bool InspectorTabOpen;
+    /// <summary>源代码管理页签是否在条上（单例页面）。</summary>
+    public bool SourceControlTabOpen;
     /// <summary>agent 运行记录页是否在页签条上（单例页面，与文件 / 检查器 / 工作台同级）。</summary>
     public bool AgentRunsTabOpen;
     public int WorkbenchTab;

@@ -65,6 +65,40 @@ public static class TerminalSnapshots
     }
 
     /// <summary>
+    /// R8 终端上下文：当前选中文本、最近一条命令（含退出码与末尾输出）、当前工作目录。
+    /// 与快照共用同一个页签解析与开关（<c>terminal.snapshot</c>）；命令历史关闭时
+    /// <c>lastCommand</c> 为空并给出 <c>historyEnabled=false</c>。
+    /// </summary>
+    public static JsonObject Context(WorkspaceState state, string? tabId)
+    {
+        var row = Resolve(state, tabId, out var error);
+        if (row is null) return error!;
+        var selection = row.Terminal.SelectedText;
+        if (selection.Length > MaxChars) selection = selection[..MaxChars];
+        var record = row.Terminal.ShellIntegrationEnabled ? row.Terminal.History(1).FirstOrDefault() : null;
+        var output = record?.Output ?? "";
+        var outputTruncated = record?.Truncated ?? false;
+        if (output.Length > 4000)
+        {
+            output = output[^4000..];
+            outputTruncated = true;
+        }
+        return new JsonObject
+        {
+            ["tabId"] = row.Id,
+            ["title"] = row.Title,
+            ["cwd"] = row.Terminal.WorkingDirectory,
+            ["running"] = row.Terminal.Running,
+            ["selection"] = row.Terminal.Running ? selection : "",
+            ["historyEnabled"] = row.Terminal.ShellIntegrationEnabled,
+            ["lastCommand"] = record?.Command,
+            ["exitCode"] = record?.ExitCode,
+            ["lastOutput"] = output,
+            ["lastOutputTruncated"] = outputTruncated,
+        };
+    }
+
+    /// <summary>
     /// 缺省只读该工作区的活动页签；指定 tabId 时只在该工作区的终端集合里找。
     /// 没有页签返回 <c>NO_TERMINAL</c>（不拿工作区后备终端冒充），未知 id 返回 <c>NOT_FOUND</c>。
     /// </summary>

@@ -2,11 +2,12 @@
 一键启动脚本（仓库根目录直接运行）。
 
 用法：
-    pwsh -File run.ps1                                  # 默认：启动合规包（artifacts\win-x64）+ --mock（零额度）
+    pwsh -File run.ps1                                  # 默认：启动合规包（artifacts\win-x64，纯 IL）+ --mock（零额度）
     pwsh -File run.ps1 -Live                            # 实发 agent（消耗额度）
+    pwsh -File run.ps1 -R2R                             # 合规包用 R2R 形态（冷启动更快、包更大），与现有标记不符时自动重发
     pwsh -File run.ps1 -Live -Agent <id>                # 用 ~/.chatacp/agents.json 里的预设
     pwsh -File run.ps1 -AgentPath <exe>                 # 指定 agent 可执行文件（实发）
-    pwsh -File run.ps1 -Dev                             # 用开发编译产物（bin\<cfg>\net9.0），保留 PDB、免解压
+    pwsh -File run.ps1 -Dev                             # 用开发编译产物（bin\<cfg>\<tfm>），保留 PDB、免解压
     pwsh -File run.ps1 -Dev -Configuration Debug         # 用 Debug 产物（自动按开发模式）
     pwsh -File run.ps1 -Cwd D:\some\project             # 指定工作目录
     pwsh -File run.ps1 -AutoRun "你好"                  # 启动后自动发一轮
@@ -14,7 +15,8 @@
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotExit -Quiet -Wait   # 静默取证：不弹窗、不抢鼠标
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
 
-默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB 的合规包）；源码比包体新时会自动调用 build.ps1 重新发布。
+默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）；源码比包体新、或包体形态与
+本次参数不符（默认 il，`-R2R` 为 r2r）时会自动调用 build.ps1 重新发布。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
 取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt；判据为 exit=0、36 张 PNG、err.txt 0 字节。
 #>
@@ -22,6 +24,7 @@ param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [switch]$Dev,
     [switch]$Live,
+    [switch]$R2R,
     [string]$Agent,
     [string]$AgentPath,
     [string]$Cwd,
@@ -41,10 +44,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $isDev = $Dev.IsPresent -or $Configuration -eq 'Debug'
+$tfm = 'net10.0'
 $pkgExe = Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
-$devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.exe"
+$devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
 $exe = if ($isDev) { $devExe } else { $pkgExe }
-$mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\net9.0\Coax.MockAgent.exe"
+$mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\$tfm\Coax.MockAgent.exe"
+# publish.ps1 写的发布形态标记：默认纯 IL，与标记不符就重发（-NoBuild 时跳过）。
+$formTagPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
 
 # --agent-path 优先于 --mock（见 Program.cs），因此显式给了 agent 就不再挂 mock。
 $useMock = (-not $Live) -and (-not $AgentPath)
@@ -61,10 +67,18 @@ if ($Shot) {
 
 # 默认走合规包：包体或 --mock 依赖缺失、源码比包体新时重新发布；-Dev 只比开发产物。
 $needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe))
+if ((-not $needBuild) -and (-not $isDev) -and (-not $NoBuild)) {
+    $wantForm = if ($R2R) { 'r2r' } else { 'il' }
+    $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
+    if ($haveForm -ne $wantForm) {
+        Write-Output ("FORM-MISMATCH want={0} have={1}" -f $wantForm, $(if ($haveForm) { $haveForm } else { '(none)' }))
+        $needBuild = $true
+    }
+}
 if ((-not $needBuild) -and (-not $NoBuild)) {
     # 增量编译会重写 dll，但不会重写 apphost exe；取两者里最新的那个当时间基线。
     $stampCandidates = @($exe)
-    if ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\net9.0\Coax.Desktop.dll" }
+    if ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.dll" }
     $stamp = Get-Item $stampCandidates -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
@@ -80,6 +94,7 @@ if ($needBuild -and (-not $NoBuild)) {
     # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
     $buildArgs = @{ Configuration = $(if ($isDev) { $Configuration } else { 'Release' }) }
     if ($isDev) { $buildArgs.Dev = $true }
+    if ($R2R) { $buildArgs.R2R = $true }
     & (Join-Path $repo 'build.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }

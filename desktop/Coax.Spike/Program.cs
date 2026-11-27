@@ -148,6 +148,61 @@ if (scenario is "agent-terminal" or "at")
     await AgentTerminalScenario.RunAsync(cwd, failures);
 }
 
+if (scenario is "terminal-input-history" or "ih")
+{
+    InputHistoryScenario.Run(failures);
+}
+
+if (scenario is "terminal-perf" or "tp")
+{
+    TerminalPerfScenario.Run(failures);
+}
+
+if (scenario is "terminal-resize" or "trz")
+{
+    TerminalPerfScenario.RunResize(failures);
+}
+
+if (scenario is "terminal-conpty" or "tc")
+{
+    ConptyBackendScenario.Run(failures);
+}
+
+if (scenario is "terminal-echo" or "te")
+{
+    await TerminalEchoScenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "terminal-vt" or "tvt")
+{
+    TerminalVtScenario.Run(failures);
+}
+
+if (scenario is "terminal-decode" or "tdec")
+{
+    TerminalDecodeScenario.Run(failures);
+}
+
+if (scenario is "terminal-tui" or "ttui")
+{
+    TerminalTuiScenario.Run(cwd, failures);
+}
+
+if (scenario is "terminal-size" or "tsz")
+{
+    TerminalSizeScenario.Run(cwd, failures);
+}
+
+if (scenario is "terminal-perf-legacy" or "tpl")
+{
+    TerminalPerfScenario.RunLegacyOnly(failures);
+}
+
+if (scenario is "terminal-control-parity" or "tcp" or "parity")
+{
+    await TerminalControlParityScenario.RunAsync(cwd, failures);
+}
+
 if (scenario is "t2t1")
 {
     await T2Scenario.RunAsync(cwd, failures);

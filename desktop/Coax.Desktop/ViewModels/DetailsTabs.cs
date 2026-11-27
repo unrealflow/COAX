@@ -13,17 +13,38 @@ public enum DetailsTabKind
     Files = 1,
     Terminal = 2,
     Inspector = 3,
+
+    /// <summary>源代码管理（git 变更列表 → Diff）。编号 5：4 留给 Agent 运行页。</summary>
+    SourceControl = 5,
 }
 
 /// <summary>
 /// 一条终端页签：独立 PTY + 独立视图模型（终端是唯一可多实例的 kind，其余 kind 每工作区一份）。
 /// </summary>
-public sealed class TerminalTabRow
+public sealed partial class TerminalTabRow : ObservableObject
 {
     public required string Id { get; init; }
 
-    /// <summary>页签标题（终端 1 / 终端 2 …），终止进程后标题保留到页签关闭为止。</summary>
-    public required string Title { get; init; }
+    /// <summary>
+    /// 创建时的名字（「终端 N」或存档标题）。布局清单只存它——shell 的临时标题不落盘。
+    /// 用户重命名后这里改成新名字，并置 <see cref="UserTitled"/>，shell 标题不再覆盖。
+    /// </summary>
+    public string InitialTitle { get; set; } = "";
+
+    /// <summary>用户显式改过名：OSC 0/2 / 前景命令不再重写页签文字（R1）。</summary>
+    public bool UserTitled { get; set; }
+
+    /// <summary>页签颜色（#RRGGBB；空 = 主题色）。随布局清单落盘（R1）。</summary>
+    public string Color { get; set; } = "";
+
+    /// <summary>页签图标资源键（如 <c>IconTerminal</c>；空 = 默认终端图标）。随布局清单落盘。</summary>
+    public string IconKey { get; set; } = "";
+
+    /// <summary>
+    /// 页签标题。初始为「终端 N」；shell 经 OSC 0/2 改窗口标题或前景命令变化时刷新（VS Code 同义）。
+    /// </summary>
+    [ObservableProperty]
+    private string _title = "";
 
     public required TerminalViewModel Terminal { get; init; }
 }
@@ -56,4 +77,8 @@ public sealed partial class DetailsTabRow : ObservableObject
     /// <summary>页签图标（取自应用资源 <c>Themes/CoaxIcons.axaml</c>）。</summary>
     [ObservableProperty]
     private Geometry? _icon;
+
+    /// <summary>终端页签的自定义颜色（null = 主题色）；模板画成左侧细条。</summary>
+    [ObservableProperty]
+    private IBrush? _accent;
 }

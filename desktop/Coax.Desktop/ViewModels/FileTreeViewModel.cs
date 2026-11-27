@@ -808,45 +808,13 @@ public static class GitStatusService
     public static IReadOnlyDictionary<string, string> Read(string root, int timeoutMs = 4000)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        try
+        if (!SourceControlService.IsRepo(root)) return map;
+        // 与源代码管理面板共用同一个解析器：porcelain 的 X 可以是空格（未暂存改动），
+        // 旧解析按 IndexOf(' ') 取分隔位会把这些记录整条丢掉。
+        foreach (var change in SourceControlService.ReadAllStatus(root, timeoutMs))
         {
-            if (!Directory.Exists(Path.Combine(root, ".git"))) return map;
-            var psi = new ProcessStartInfo
-            {
-                FileName = "git",
-                Arguments = "status --porcelain -z --no-renames",
-                WorkingDirectory = root,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return map;
-            using var reader = proc.StandardOutput;
-            var task = reader.ReadToEndAsync();
-            if (!proc.WaitForExit(timeoutMs)) { proc.Kill(entireProcessTree: true); return map; }
-            proc.WaitForExit(); // 让 ReadToEnd 闭合
-            var output = task.Result;
-            var fields = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-            // --porcelain -z：一条记录 = X/Y 两字符 + 空格 + path（可能再用 \0 分隔后续字段）
-            foreach (var rec in fields)
-            {
-                var line = rec;
-                var idx = line.IndexOf(' ');
-                if (idx != 1) continue; // 首字符 XY，第2位空格
-                var code = line[..1];
-                var path = line[(idx + 1)..];
-                map[path.Trim()] = code switch
-                {
-                    " " => map.TryGetValue(path.Trim(), out var old) ? old : "U",
-                    _ => (code + (line.Length > 1 && line[1] != ' ' ? line[1].ToString() : "")),
-                };
-            }
-        }
-        catch (Exception)
-        {
-            // git 不可用/目录非仓库 → 空状态
+            var code = change.Code.Trim();
+            map[change.RelativePath] = code.Length > 0 ? code : "M";
         }
         return map;
     }

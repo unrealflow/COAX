@@ -26,7 +26,8 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private static readonly string[] TerminalTools =
         ["run_terminal", "terminal_create", "terminal_wait_for_exit", "terminal_output",
-         "kill_terminal", "release_terminal", "terminal_snapshot", "terminal_history"];
+         "kill_terminal", "release_terminal", "terminal_snapshot", "terminal_history",
+         "terminal_selection", "terminal_last_command", "terminal_cwd"];
 
     /// <summary>宿主工具对 agent 单次返回的输出上限（run_terminal stdout+stderr 合计）。</summary>
     private const int RunTerminalOutputLimitBytes = 1024 * 1024;
@@ -39,6 +40,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private readonly string? _workspaceName;
     private readonly Func<string?, int, bool, CancellationToken, Task<JsonObject>>? _readTerminal;
     private readonly Func<string?, int, CancellationToken, Task<JsonObject>>? _readTerminalHistory;
+    private readonly Func<string?, CancellationToken, Task<JsonObject>>? _readTerminalContext;
     private CancellationTokenSource _cts = new();
     private HttpListener? _listener;
     private Task? _loop;
@@ -49,7 +51,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         string? workspaceId = null,
         string? workspaceName = null,
         Func<string?, int, bool, CancellationToken, Task<JsonObject>>? readTerminal = null,
-        Func<string?, int, CancellationToken, Task<JsonObject>>? readTerminalHistory = null)
+        Func<string?, int, CancellationToken, Task<JsonObject>>? readTerminalHistory = null,
+        Func<string?, CancellationToken, Task<JsonObject>>? readTerminalContext = null)
     {
         _session = session;
         _cwd = cwd;
@@ -59,6 +62,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         _workspaceName = workspaceName;
         _readTerminal = readTerminal;
         _readTerminalHistory = readTerminalHistory;
+        _readTerminalContext = readTerminalContext;
     }
 
     /// <summary>
@@ -102,6 +106,9 @@ public sealed class HostToolBridge : IAsyncDisposable
             {
                 if (name == "terminal_snapshot" && !TerminalSnapshotEnabled) continue;
                 if (name == "terminal_history" && !TerminalHistoryEnabled) continue;
+                // R8 上下文三件套跟随「agent 读终端」开关；最近命令还需命令历史。
+                if (name is "terminal_selection" or "terminal_cwd" && !TerminalSnapshotEnabled) continue;
+                if (name == "terminal_last_command" && (!TerminalSnapshotEnabled || !TerminalHistoryEnabled)) continue;
                 names.Add(name);
             }
             return names;
@@ -289,6 +296,9 @@ public sealed class HostToolBridge : IAsyncDisposable
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
             "terminal_history" => await TerminalHistoryAsync(arguments, ct).ConfigureAwait(false),
+            "terminal_selection" => await TerminalContextAsync(arguments, "selection", ct).ConfigureAwait(false),
+            "terminal_last_command" => await TerminalContextAsync(arguments, "lastCommand", ct).ConfigureAwait(false),
+            "terminal_cwd" => await TerminalContextAsync(arguments, "cwd", ct).ConfigureAwait(false),
             _ => await TerminalAsync(name, arguments, ct).ConfigureAwait(false),
         };
     }
@@ -642,6 +652,42 @@ public sealed class HostToolBridge : IAsyncDisposable
         var tabId = Str(a, "tabId");
         var max = Math.Clamp(Int(a, "maxCommands") ?? 50, 1, 200);
         return await read(tabId, max, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// R8 上下文三件套：<c>terminal_selection</c> / <c>terminal_last_command</c> / <c>terminal_cwd</c>。
+    /// 共用一次 UI 线程读取，按 <paramref name="field"/> 只回一项，避免把整段输出塞进上下文。
+    /// </summary>
+    private async Task<JsonObject> TerminalContextAsync(JsonObject a, string field, CancellationToken ct)
+    {
+        var read = _readTerminalContext
+            ?? throw new AcpException("会话未就绪：终端上下文不可用", "SESSION_NOT_READY");
+        var result = await read(Str(a, "tabId"), ct).ConfigureAwait(false);
+        if (result["error"] is not null) throw new AcpException(
+            result["error"]!.GetValue<string>(), result["code"]?.GetValue<string>() ?? "NO_TERMINAL");
+        var reply = new JsonObject
+        {
+            ["tabId"] = result["tabId"]?.DeepClone(),
+            ["title"] = result["title"]?.DeepClone(),
+            ["cwd"] = result["cwd"]?.DeepClone(),
+            ["running"] = result["running"]?.DeepClone(),
+        };
+        switch (field)
+        {
+            case "selection":
+                reply["selection"] = result["selection"]?.DeepClone() ?? "";
+                break;
+            case "cwd":
+                break;
+            default:
+                reply["historyEnabled"] = result["historyEnabled"]?.DeepClone() ?? false;
+                reply["lastCommand"] = result["lastCommand"]?.DeepClone();
+                reply["exitCode"] = result["exitCode"]?.DeepClone();
+                reply["output"] = result["lastOutput"]?.DeepClone() ?? "";
+                reply["outputTruncated"] = result["lastOutputTruncated"]?.DeepClone() ?? false;
+                break;
+        }
+        return reply;
     }
 
     /// <summary>

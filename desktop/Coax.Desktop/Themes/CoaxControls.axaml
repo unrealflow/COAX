@@ -34,6 +34,9 @@
   </Style>
 
   <Style Selector="SelectableTextBlock">
+    <!-- 类型选择器在 Avalonia 里按具体类型匹配：TextBlock 的基样式不会继承到子类，
+         正文改成可选中的 SelectableTextBlock 后，前景色与抗锯齿在这里单独补齐。 -->
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="ctl:CoaxTextRender.Mode" Value="Antialias" />
     <Setter Property="ctl:CoaxTextRender.Hinting" Value="None" />
   </Style>
@@ -562,7 +565,7 @@
     <Setter Property="Margin" Value="0,3,0,3" />
   </Style>
 
-  <Style Selector="TextBlock.thoughtText">
+  <Style Selector=":is(TextBlock).thoughtText">
     <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsThought}" />
@@ -630,7 +633,7 @@
     <Setter Property="Margin" Value="0,0,0,3" />
   </Style>
 
-  <Style Selector="TextBlock.mono">
+  <Style Selector=":is(TextBlock).mono">
     <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
     <Setter Property="TextWrapping" Value="Wrap" />
@@ -789,7 +792,7 @@
   </Style>
 
   <!-- nx 工作台空态变体 `.empty-glow{inset:2% 0}`：72 的盒子上下各缩 2% ⇒ 72×69，
-       径向渐变与 nx-breathe 与主对话空态同一套。 -->
+       径向渐变与 nx-breathe 与主对话空态同一套。三处氛围动画同样限定轮次后停住。 -->
   <Style Selector="Ellipse.emptyMarkGlow">
     <Setter Property="Width" Value="72" />
     <Setter Property="Height" Value="69" />
@@ -797,7 +800,7 @@
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Style.Animations>
-      <Animation Duration="0:0:3.2" IterationCount="Infinite" PlaybackDirection="Normal"
+      <Animation Duration="0:0:3.2" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
                  Easing="CubicEaseOut">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0.6" />
@@ -826,7 +829,7 @@
       <RotateTransform />
     </Setter>
     <Style.Animations>
-      <Animation Duration="0:0:12" IterationCount="Infinite" PlaybackDirection="Normal">
+      <Animation Duration="0:0:12" IterationCount="1" FillMode="Forward" PlaybackDirection="Normal">
         <KeyFrame Cue="0%">
           <Setter Property="RotateTransform.Angle" Value="0" />
         </KeyFrame>
@@ -850,7 +853,7 @@
       <ScaleTransform />
     </Setter>
     <Style.Animations>
-      <Animation Duration="0:0:2.4" IterationCount="Infinite" PlaybackDirection="Normal"
+      <Animation Duration="0:0:2.4" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
                  Easing="CubicEaseInOut">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0.95" />
@@ -2136,8 +2139,13 @@
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
+  <!-- 键盘选中（命令面板 / @ 提及浮层的 ↑/↓ 高亮）：用 accent 染色，与 hover 区分。 -->
+  <Style Selector="Button.rowBtn.selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
+  </Style>
+
   <!-- ══════════ Markdown 子集 ══════════ -->
-  <Style Selector="TextBlock.mdText">
+  <Style Selector=":is(TextBlock).mdText">
     <!-- nx 的 body 字号取编辑器字号变量（默认 13px），`.next-app .md-body{line-height:1.6}`：
          正文 13px、行高 20.8（13×1.6）。继承 Window 的 14px 会比参考大一档。 -->
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
@@ -2147,30 +2155,30 @@
 
   <!-- 流式尾部超出 Markdown 头段上限后的纯文本续段。
        落在未闭合代码围栏里时用等宽字体，与上面的 mdCodeText 对齐，避免围栏尾段换字体。 -->
-  <Style Selector="TextBlock.mdText.mdPlainMono">
+  <Style Selector=":is(TextBlock).mdText.mdPlainMono">
     <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
   </Style>
 
-  <Style Selector="TextBlock.mdH1">
+  <Style Selector=":is(TextBlock).mdH1">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsH1}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Margin" Value="0,4,0,2" />
   </Style>
 
-  <Style Selector="TextBlock.mdH2">
+  <Style Selector=":is(TextBlock).mdH2">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsH2}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Margin" Value="0,4,0,2" />
   </Style>
 
-  <Style Selector="TextBlock.mdH3">
+  <Style Selector=":is(TextBlock).mdH3">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsH3}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Margin" Value="0,3,0,2" />
   </Style>
 
-  <Style Selector="TextBlock.mdBullet">
+  <Style Selector=":is(TextBlock).mdBullet">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
@@ -2203,7 +2211,7 @@
   </Style>
 
   <!-- nx `.code-block pre{padding:10px 12px;font-size:.87em;line-height:1.5}`。 -->
-  <Style Selector="TextBlock.mdCodeText">
+  <Style Selector=":is(TextBlock).mdCodeText">
     <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -2216,7 +2224,7 @@
     <Setter Property="Padding" Value="10,2,0,2" />
   </Style>
 
-  <Style Selector="TextBlock.mdQuoteText">
+  <Style Selector=":is(TextBlock).mdQuoteText">
     <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
@@ -2283,19 +2291,19 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
 
-  <Style Selector="TextBlock.mdTableCell">
+  <Style Selector=":is(TextBlock).mdTableCell">
     <Setter Property="FontSize" Value="12.5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="TextBlock.mdTableHead">
+  <Style Selector=":is(TextBlock).mdTableHead">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
   <!-- 任务列表勾选态与图片 alt 文案。 -->
-  <Style Selector="TextBlock.mdTask">
+  <Style Selector=":is(TextBlock).mdTask">
     <Setter Property="Foreground" Value="{DynamicResource CoaxPurple82}" />
     <Setter Property="FontSize" Value="12.5" />
   </Style>
@@ -2538,9 +2546,11 @@
     <Setter Property="Fill" Value="{DynamicResource CoaxMarkGlow}" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
-    <!-- nx `@keyframes nx-breathe{0%,100%{opacity:.6}50%{opacity:1}}`，3.2s 无限循环。 -->
+    <!-- nx `@keyframes nx-breathe{0%,100%{opacity:.6}50%{opacity:1}}`，3.2s 循环。
+         nx 是 `infinite`；Avalonia 12 的 CPU 合成器下常驻无限氛围动画实测把空闲占用抬到
+         ~18 % 单核（§1.1 要求 ≤1 %），这里限定 3 轮后停在末帧：首屏观感保留，静止后不再重绘。 -->
     <Style.Animations>
-      <Animation Duration="0:0:3.2" IterationCount="Infinite" PlaybackDirection="Normal"
+      <Animation Duration="0:0:3.2" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
                  Easing="CubicEaseOut">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0.6" />
@@ -2556,7 +2566,8 @@
   </Style>
 
   <!-- `.empty-ring{inset:0;border:1.5px dashed color-mix(fg 30%,transparent);
-       animation:nx-spin 12s linear infinite}`。1.5px 描边居中在 155 的直径上 ⇒ 外径 156.5。 -->
+       animation:nx-spin 12s linear infinite}`。1.5px 描边居中在 155 的直径上 ⇒ 外径 156.5。
+       只转 1 轮（12s）后停在 360°（FillMode=Forward）：虚线环转满一圈视觉上等价，不必常驻重绘。 -->
   <Style Selector="Ellipse.emptyRing">
     <Setter Property="Width" Value="155" />
     <Setter Property="Height" Value="155" />
@@ -2570,7 +2581,7 @@
       <RotateTransform />
     </Setter>
     <Style.Animations>
-      <Animation Duration="0:0:12" IterationCount="Infinite" PlaybackDirection="Normal">
+      <Animation Duration="0:0:12" IterationCount="1" FillMode="Forward" PlaybackDirection="Normal">
         <KeyFrame Cue="0%">
           <Setter Property="RotateTransform.Angle" Value="0" />
         </KeyFrame>
@@ -2592,9 +2603,10 @@
       <ScaleTransform />
     </Setter>
     <!-- nx `.empty-core{animation:nx-core 2.4s ease-in-out infinite}`：
-         `@keyframes nx-core{0%,100%{opacity:.95;scale(1)}50%{opacity:.58;scale(.92)}}`。 -->
+         `@keyframes nx-core{0%,100%{opacity:.95;scale(1)}50%{opacity:.58;scale(.92)}}`。
+         同 `nx-breathe`：限定 3 轮后停在末帧，避免空闲时持续重绘。 -->
     <Style.Animations>
-      <Animation Duration="0:0:2.4" IterationCount="Infinite" PlaybackDirection="Normal"
+      <Animation Duration="0:0:2.4" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
                  Easing="CubicEaseInOut">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0.95" />
@@ -3803,13 +3815,15 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg26}" />
   </Style>
 
-  <!-- 文本选区：品牌 accent 30% 混合（V1.10）。输入框与会话正文同色。 -->
+  <!-- 文本选区：正文选中带对齐 ChatACP `.md-body *::selection`（editor.selectionBackground 80%），
+       输入框等通用控件用全局 `::selection` 的 accent 30%。两者都是半透明画刷，落在气泡 /
+       代码块 / 页面底上各自合成，不按页面底色预混。 -->
   <Style Selector="TextBox">
-    <Setter Property="SelectionBrush" Value="{DynamicResource CoaxAccent30}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource CoaxAccentSelection}" />
   </Style>
 
   <Style Selector="SelectableTextBlock">
-    <Setter Property="SelectionBrush" Value="{DynamicResource CoaxAccent30}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource CoaxTextSelection}" />
   </Style>
 
   <!-- 动效关闭（系统「显示动画」关 / 设置里「界面动效」关）：过渡不播放，直接落终态（G5）。 -->

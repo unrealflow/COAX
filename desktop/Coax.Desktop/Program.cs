@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,6 +10,9 @@ namespace Coax.Desktop;
 
 internal static class Program
 {
+    /// <summary>进程起点：<c>--shot-timeline</c> 的时刻按它折算，而不是按抓到第一帧之后的调用点。</summary>
+    public static readonly Stopwatch StartedAt = Stopwatch.StartNew();
+
     /// <summary>第二个实例转发给已有窗口的参数（工作区 + 要打开的文件）。</summary>
     public sealed record ForwardRequest(string? Cwd, string? File);
     /// <summary>验证钩子：<c>--autorun "文本"</c> 启动后自动发一轮（用于截图取证）。</summary>
@@ -46,6 +50,12 @@ internal static class Program
 
     /// <summary><c>--shot-exit</c>：取完图自动关窗（配合 <c>--shot</c> 做无人值守取证）。</summary>
     public static bool ShotExit { get; private set; }
+
+    /// <summary>
+    /// <c>--shot-timeline &lt;秒列表&gt;</c>（例如 <c>0.2,0.6,1.2,2.0</c>）：从窗口可见起按时刻各抓一帧，
+    /// 用于核对启动骨架在首帧即可见、列宽与主题不跳变（设计文档 §4.5）。
+    /// </summary>
+    public static double[] ShotTimeline { get; private set; } = [];
 
     /// <summary>
     /// <c>--shot-quiet</c>：静默取证。窗口不进任务栏、不抢前台并挪到屏幕外，
@@ -96,6 +106,11 @@ internal static class Program
     public static void Main(string[] args)
     {
         StartTrace.Mark("process.start");
+        // 持续输出时的托管分配速率高（每行一个行对象 + 分段），默认 gen2 阻塞回收会在 10 s
+        // 刷屏窗口里打出一两次 100–200 ms 的 STW 停顿（[TM3s] 的 fmax，渲染峰值只有 15 ms）。
+        // 交互进程优先要延迟：让 gen2 尽量并发完成，代价是堆略大（内存门槛仍有余额）。
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; }
+        catch (Exception) { /* 运行时不允许改时保持默认 */ }
         // 取证模式：把 Avalonia 的日志（绑定错误走 Warning 级）落到文件。
         // LogToTrace 在无调试器时没有监听者，err.txt 为 0 字节并不能证明没有绑定错误。
         if (Environment.GetEnvironmentVariable("COAX_LOG_TRACE") is { Length: > 0 } logTrace)
@@ -168,6 +183,15 @@ internal static class Program
                 case "--shot-exit":
                     ShotExit = true;
                     break;
+                case "--shot-timeline" when i + 1 < args.Length:
+                    ShotTimeline = args[++i]
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(s => double.TryParse(s, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out var at) ? at : -1)
+                        .Where(at => at >= 0)
+                        .OrderBy(at => at)
+                        .ToArray();
+                    break;
                 case "--shot-quiet":
                     ShotQuiet = true;
                     break;
@@ -225,8 +249,8 @@ internal static class Program
     /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>
     private static bool TakesValue(string flag) => flag is
         "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
-        or "--auto-elicit" or "--exit-after" or "--shot" or "--shot-wait" or "--load-session"
-        or "--grok-home";
+        or "--auto-elicit" or "--exit-after" or "--shot" or "--shot-wait" or "--shot-timeline"
+        or "--load-session" or "--grok-home";
 
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，
@@ -353,6 +377,19 @@ internal static class Program
         timer.Start();
     }
 
+    /// <summary>当前构建的 TFM 目录名（如 <c>net10.0</c>）：仓库内回退路径按它拼，避免升级后找不到 MockAgent。</summary>
+    public static string TargetFrameworkFolder { get; } = ComputeTargetFrameworkFolder();
+
+    private static string ComputeTargetFrameworkFolder()
+    {
+        var name = typeof(Program).Assembly
+            .GetCustomAttributes(typeof(System.Runtime.Versioning.TargetFrameworkAttribute), false)
+            .OfType<System.Runtime.Versioning.TargetFrameworkAttribute>()
+            .FirstOrDefault()?.FrameworkName;
+        var version = name?.Split("Version=v", StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        return string.IsNullOrEmpty(version) ? "net10.0" : "net" + version;
+    }
+
     /// <summary>定位模拟 agent：先看应用目录，再回退到仓库构建输出。</summary>
     public static string? ResolveMockAgent()
     {
@@ -366,8 +403,10 @@ internal static class Program
         {
             foreach (var config in new[] { "Debug", "Release" })
             {
-                candidates.Add(Path.Combine(dir, "desktop", "Coax.MockAgent", "bin", config, "net9.0", "Coax.MockAgent.exe"));
-                candidates.Add(Path.Combine(dir, "Coax.MockAgent", "bin", config, "net9.0", "Coax.MockAgent.exe"));
+                candidates.Add(Path.Combine(dir, "desktop", "Coax.MockAgent", "bin", config,
+                    TargetFrameworkFolder, "Coax.MockAgent.exe"));
+                candidates.Add(Path.Combine(dir, "Coax.MockAgent", "bin", config,
+                    TargetFrameworkFolder, "Coax.MockAgent.exe"));
             }
             dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
         }

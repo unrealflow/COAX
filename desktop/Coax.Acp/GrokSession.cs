@@ -100,6 +100,12 @@ public sealed class GrokSessionOptions
     /// <summary>拉起 leader 后等端点可达的总预算（ChatACP leaderStartTimeoutMs，默认 120s）。</summary>
     public int LeaderStartTimeoutMs { get; init; } = 120_000;
 
+    /// <summary>发现用的 home 目录（诊断 / 自检隔离；null = 当前用户）。</summary>
+    public string? LeaderDiscoveryHome { get; init; }
+
+    /// <summary>是否把本机已绑定的 grok-leader 管道算进候选（诊断 / 自检可关）。</summary>
+    public bool LeaderDiscoveryIncludeBoundPipes { get; init; } = true;
+
     public Action<string>? Log { get; init; }
     public TranscriptRecorder? Transcript { get; init; }
 
@@ -579,7 +585,9 @@ public sealed class GrokSession : IAsyncDisposable
     private Task<IReadOnlyList<LeaderEndpointCandidate>> DiscoverLeaderEndpointsAsync(CancellationToken ct) =>
         GrokLeaderDiscovery.DiscoverEndpointsAsync(
             LeaderExecutable, _options.LeaderPipe, _options.LeaderSocket, BuildLeaderEnv(),
-            TimeSpan.FromMilliseconds(Math.Max(500, _options.LeaderConnectTimeoutMs)), ct);
+            TimeSpan.FromMilliseconds(Math.Max(500, _options.LeaderConnectTimeoutMs)), ct,
+            homeDir: _options.LeaderDiscoveryHome,
+            includeBoundPipes: _options.LeaderDiscoveryIncludeBoundPipes);
 
     /// <summary>autoStart 拉起的前置条件：开关打开、没有显式命令覆盖、没有沙箱请求。</summary>
     private bool CanAutoStartLeader(IReadOnlyDictionary<string, string>? env = null) =>

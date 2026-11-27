@@ -21,6 +21,9 @@ public sealed class TerminalHost : IDisposable
     private int _generation;
     private bool _disposed;
 
+    /// <summary>主窗口句柄（R2）：已知时新建的 conhost 直接 reparent 过去。</summary>
+    private IntPtr _windowHandle;
+
     /// <summary>一段终端输出（原始 VT 流，未分行，由渲染层解析）。</summary>
     public event Action<string>? DataReceived;
 
@@ -44,13 +47,73 @@ public sealed class TerminalHost : IDisposable
     /// <summary>最近一次输入写入的失败原因（诊断用，null=成功）。</summary>
     public string? LastWriteError { get; private set; }
 
+    /// <summary>最近一次 ResizePseudoConsole 的 HRESULT（诊断用；0=S_OK，-1=尚未调用）。</summary>
+    public int LastResizeHr { get; private set; } = -1;
+
+    /// <summary>子进程退出码（未退出时为 -1）。控件模式用它填 <see cref="IPtyConnection.ExitCode"/> 语义。</summary>
+    public int LastExitCode { get; private set; } = -1;
+
+    /// <summary>
+    /// 控件模式（P4）：把 conpty 输出读端直接交给终端的读循环。宿主此时不起泵线程，
+    /// 否则两个读者会把同一字节流拆散（设计文档 §6.5 单一读者）。
+    /// </summary>
+    public Stream? OutputStream
+    {
+        get { lock (_gate) return _session is { Alive: true } s ? s.Output : null; }
+    }
+
+    /// <summary>控件模式：conpty 输入写端（终端控件把自己的输入写这里）。</summary>
+    public Stream? InputStream
+    {
+        get { lock (_gate) return _session is { Alive: true } s ? s.Input : null; }
+    }
+
+    // 四个增强入口的最近返回码（R2 真机证据）：-1 = 导出缺失 / 尚未调用。
+    private static int _enhClear = -1;
+    private static int _enhShow = -1;
+    private static int _enhReparent = -1;
+    private static int _enhRelease = -1;
+
+    /// <summary>
+    /// 原生 conhost 窗口模式（默认关）。自绘 VT 网格的终端不需要 conhost 窗口：
+    /// 一旦把 conhost 窗口显示出来或挂进主窗口，它就成了真正的窗口，子进程用
+    /// GetConsoleScreenBufferInfo 读到的是窗口矩形而不是 PTY 尺寸——主窗口停在屏外时
+    /// 还会读到负坐标，grok 会按两万列布局、单帧涨到几十 MB，界面表现为「画面不出来」。
+    /// 需要原生窗口那套能力时设 <c>COAX_TERM_NATIVE_WINDOW=1</c>。
+    /// </summary>
+    private static readonly bool NativeWindowMode =
+        Environment.GetEnvironmentVariable("COAX_TERM_NATIVE_WINDOW") == "1";
+
+    /// <summary>增强入口返回码一行文本：<c>clear=0 show=0 rep=0 rel=0</c>（0 = S_OK）。</summary>
+    public string EnhanceResultText
+    {
+        get
+        {
+            lock (typeof(TerminalHost))
+                return $"clear={_enhClear} show={_enhShow} rep={_enhReparent} rel={_enhRelease}";
+        }
+    }
+
     /// <summary>
     /// 启动终端。同一个宿主重复 Start 会抛异常（先 Stop/Dispose 再起），避免两代 conpty 抢同一份状态；
     /// 多实例靠各自 new 一个 <see cref="TerminalHost"/>。shellOverride 仅诊断用（如 cmd.exe）。
     /// <paramref name="initScript"/> 非空时以 <c>-EncodedCommand</c> 在交互会话启动时执行一次
     /// （P4 shell 集成：包装 prompt 写 OSC 133 标记），随后照常进入交互；cmd.exe 忽略该参数。
     /// </summary>
-    public void Start(string cwd, string? shellOverride = null, string? initScript = null)
+    public void Start(string cwd, string? shellOverride = null, string? initScript = null,
+        string? shellArgs = null)
+        => Start(TerminalStartOptions.FromLegacy(cwd, shellOverride, initScript, shellArgs));
+
+    /// <summary>按显式启动选项起终端（R0）：shell / 参数 / env / cwd / 网格一次收口。</summary>
+    public void Start(TerminalStartOptions options) => StartCore(options, pumpOutput: true);
+
+    /// <summary>
+    /// 控件模式启动（P4）：输出读端交给终端控件的读循环，这里不起泵线程。
+    /// 由 <see cref="OutputStream"/> / <see cref="InputStream"/> 交出两端；Resize / Stop 语义不变。
+    /// </summary>
+    public void StartForControl(TerminalStartOptions options) => StartCore(options, pumpOutput: false);
+
+    private void StartCore(TerminalStartOptions options, bool pumpOutput)
     {
         lock (_gate)
         {
@@ -59,14 +122,18 @@ public sealed class TerminalHost : IDisposable
                 throw new InvalidOperationException("终端已在运行：先 Stop/Dispose 再 Start");
         }
 
-        var shellPath = shellOverride ?? ResolveShell();
+        var cwd = options.Cwd;
+        var shellPath = options.ShellPath ?? ResolveShell();
         var isCmd = string.Equals(Path.GetFileNameWithoutExtension(shellPath), "cmd", StringComparison.OrdinalIgnoreCase);
         var args = isCmd
-            ? "/k"
-            : string.IsNullOrEmpty(initScript)
-                ? "-NoLogo -NoProfile -NoExit"
-                : "-NoLogo -NoProfile -NoExit -EncodedCommand " +
-                  Convert.ToBase64String(Encoding.Unicode.GetBytes(initScript));
+            ? options.ShellArgs ?? "/k"
+            : options.ShellArgs ?? (string.IsNullOrEmpty(options.InitScript)
+                ? (options.PreserveShellProfile ? "-NoLogo -NoExit" : "-NoLogo -NoProfile -NoExit")
+                : (options.PreserveShellProfile ? "-NoLogo -NoExit" : "-NoLogo -NoProfile -NoExit") +
+                  " -EncodedCommand " +
+                  Convert.ToBase64String(Encoding.Unicode.GetBytes(options.InitScript)));
+        if (options.Columns > 0) Columns = options.Columns;
+        if (options.Rows > 0) RowsCount = options.Rows;
         var cmdLine = "\"" + shellPath + "\" " + args;
         var size = new ConPty.COORD((short)Columns, (short)RowsCount);
         Trace($"start cmd='{cmdLine}' cwd='{cwd}' size={Columns}x{RowsCount}");
@@ -86,7 +153,7 @@ public sealed class TerminalHost : IDisposable
 
         // ―― 2) 伪控制台 ――
         var hpc = IntPtr.Zero;
-        var ok = ConPty.CreatePseudoConsole(size, inRead, outWrite, 0, out hpc) == 0;
+        var ok = ConPtyApi.Create(size, inRead, outWrite, 0, out hpc) == 0;
         // conhost 已占用对端，父端立刻关掉（避免句柄泄漏）。
         ConPty.CloseHandle(inRead);
         ConPty.CloseHandle(outWrite);
@@ -111,7 +178,7 @@ public sealed class TerminalHost : IDisposable
                 throw CreateFail("UpdateProcThreadAttribute");
 
             // ―― 4) env 块（继承父 env + TERM/COLORTERM）+ 进程（bInheritHandles=false，不挂 std handle）――
-            var envPtr = BuildEnvironmentBlock();
+            var envPtr = BuildEnvironmentBlock(options.Env);
             try
             {
                 var siex = new ConPty.STARTUPINFOEX();
@@ -156,11 +223,17 @@ public sealed class TerminalHost : IDisposable
             _session = session;
             session.Alive = true;
         }
+        if (NativeWindowMode && _windowHandle != IntPtr.Zero)
+        {
+            var hr = ConPtyApi.Reparent(hpc, _windowHandle);
+            lock (typeof(TerminalHost)) _enhReparent = hr;
+        }
 
         ShellName = Path.GetFileNameWithoutExtension(shellPath);
-        _ = PumpOutputAsync(session);
+        // 控件模式不启泵：读循环属于终端控件，两处同时读会把字节流拆散。
+        if (pumpOutput) _ = PumpOutputAsync(session);
         _ = WatchExitAsync(session);
-        Trace($"pump+watch started gen={session.Gen}");
+        Trace($"pump+watch started gen={session.Gen} pump={pumpOutput}");
     }
 
     private static InvalidOperationException CreateFail(string what)
@@ -216,9 +289,79 @@ public sealed class TerminalHost : IDisposable
             if (_session is { Hpc: var hpc } && hpc != IntPtr.Zero)
             {
                 var size = new ConPty.COORD((short)columns, (short)rows);
-                ConPty.ResizePseudoConsole(hpc, ref size);
+                var hr = ConPtyApi.Resize(hpc, size);
+                LastResizeHr = hr;
+                Trace($"resize gen={_session?.Gen} {columns}x{rows} hr=0x{hr:X8}");
             }
         }
+    }
+
+    /// <summary>当前伪控制台句柄（诊断 / 自检用；0 = 未启动）。</summary>
+    public IntPtr PseudoConsoleHandle => CurrentHpc();
+
+    /// <summary>清 conhost 屏幕缓冲（R2 的 ConptyClearPseudoConsole）；不支持时静默跳过。</summary>
+    public void ClearScreen()
+    {
+        var hpc = CurrentHpc();
+        if (hpc == IntPtr.Zero) return;
+        var hr = ConPtyApi.Clear(hpc);
+        lock (typeof(TerminalHost)) _enhClear = hr;
+    }
+
+    /// <summary>按页签可见性显示 / 隐藏 conhost（R2）；系统后端与旧 dll 静默跳过。</summary>
+    public void SetVisible(bool visible)
+    {
+        var hpc = CurrentHpc();
+        if (hpc == IntPtr.Zero) return;
+        // 自绘网格下只保证 conhost 窗口不出现：窗口一旦可见就会改写控制台的窗口矩形，
+        // 子进程据此算出的行列数会和 PTY 尺寸对不上（见 NativeWindowMode）。
+        var want = NativeWindowMode && visible;
+        var hr = ConPtyApi.SetVisible(hpc, want);
+        lock (typeof(TerminalHost)) _enhShow = hr;
+    }
+
+    /// <summary>记录主窗口句柄并 reparent conhost（R2）；窗口句柄变化时更新。</summary>
+    public void AttachWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        _windowHandle = hwnd;
+        if (!NativeWindowMode)
+        {
+            lock (typeof(TerminalHost)) _enhReparent = -1;
+            return;
+        }
+        var hpc = CurrentHpc();
+        if (hpc == IntPtr.Zero) return;
+        var hr = ConPtyApi.Reparent(hpc, hwnd);
+        lock (typeof(TerminalHost)) _enhReparent = hr;
+    }
+
+    /// <summary>释放 conhost 引用（跨窗口迁移 / 分离时用），正常关闭仍走 Close。</summary>
+    public void Detach()
+    {
+        var hpc = CurrentHpc();
+        if (hpc == IntPtr.Zero) return;
+        var hr = ConPtyApi.Release(hpc);
+        lock (typeof(TerminalHost)) _enhRelease = hr;
+    }
+
+    private IntPtr CurrentHpc()
+    {
+        lock (_gate)
+            return _session is { Alive: true, Hpc: var hpc } && hpc != IntPtr.Zero ? hpc : IntPtr.Zero;
+    }
+
+    /// <summary>等待子进程退出（控件模式的 <c>IPtyConnection.WaitForExit</c>）。</summary>
+    public bool WaitForExit(int milliseconds)
+    {
+        if (!IsRunning) return true;
+        var deadline = Environment.TickCount64 + Math.Max(0, milliseconds);
+        while (IsRunning)
+        {
+            if (Environment.TickCount64 >= deadline) return false;
+            Thread.Sleep(10);
+        }
+        return true;
     }
 
     public void Stop()
@@ -264,15 +407,22 @@ public sealed class TerminalHost : IDisposable
     }
 
     /// <summary>继承父 env + TERM/COLORTERM；返回双 NUL 结尾的 UTF-16 环境块指针（调用方负责 FreeHGlobal）。</summary>
-    private static IntPtr BuildEnvironmentBlock()
+    private static IntPtr BuildEnvironmentBlock(IReadOnlyDictionary<string, string>? extra = null)
     {
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry de in Environment.GetEnvironmentVariables())
         {
             if (de.Key is string k && de.Value is string v) env[k] = v;
         }
+        if (extra is not null)
+        {
+            foreach (var (key, value) in extra)
+                if (!string.IsNullOrWhiteSpace(key)) env[key] = value ?? "";
+        }
         env["TERM"] = "xterm-256color";
         env["COLORTERM"] = "truecolor";
+        // VS Code / Windows Terminal 同义：脚本据此判断自己跑在 Coax 的终端里。
+        env["TERM_PROGRAM"] = "coax";
 
         var sb = new StringBuilder();
         foreach (var kv in env) sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
@@ -298,14 +448,62 @@ public sealed class TerminalHost : IDisposable
                 var n = await stream.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
                 Trace($"pump read n={n}");
                 if (n <= 0) break;
-                var text = decoder.Push(buf.AsSpan(0, n));
-                if (text.Length > 0) DataReceived?.Invoke(text);
+                DumpRawBytes(buf.AsSpan(0, n));
+                var text = DecodeChunk(decoder, buf.AsSpan(0, n));
+                if (text.Length > 0)
+                {
+                    DumpRaw(text);
+                    DataReceived?.Invoke(text);
+                }
             }
         }
         catch (IOException ex) { Trace("pump IOException " + ex.Message); /* conhost 关闭 */ }
         catch (ObjectDisposedException) { Trace("pump disposed"); /* 已释放 */ }
         catch (Exception ex) { Trace("pump " + ex.GetType().Name + ": " + ex.Message); throw; }
         Trace($"pump exit gen={session.Gen}");
+    }
+
+    /// <summary>
+    /// 解码失败不能带走泵线程：一次异常会让终端此后永久无输出（管道写满后子进程还会卡在写调用里）。
+    /// 失败时按 UTF-8 出替换字符，保持终端可用。
+    /// </summary>
+    private static string DecodeChunk(TerminalTextDecoder decoder, ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            return decoder.Push(bytes);
+        }
+        catch (Exception ex)
+        {
+            Trace("pump decode " + ex.GetType().Name + ": " + ex.Message);
+            return Encoding.UTF8.GetString(bytes);
+        }
+    }
+
+    /// <summary>诊断用：<c>COAX_DUMP_PTY</c> 指向文件时，把 PTY 原始输出逐段追加进去。</summary>
+    private static readonly string? DumpPath = Environment.GetEnvironmentVariable("COAX_DUMP_PTY");
+    private static readonly object DumpGate = new();
+
+    private static void DumpRaw(string text)
+    {
+        if (string.IsNullOrEmpty(DumpPath)) return;
+        try { lock (DumpGate) File.AppendAllText(DumpPath, text); }
+        catch (Exception) { /* 取证辅助：写不了不拦终端 */ }
+    }
+
+    /// <summary>诊断用：<c>COAX_DUMP_PTY_RAW</c> 指向文件时，把 PTY 原始字节（解码前）逐段追加进去。</summary>
+    private static readonly string? RawDumpPath = Environment.GetEnvironmentVariable("COAX_DUMP_PTY_RAW");
+
+    private static void DumpRawBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (string.IsNullOrEmpty(RawDumpPath)) return;
+        try
+        {
+            lock (DumpGate)
+                using (var fs = new FileStream(RawDumpPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                    fs.Write(bytes);
+        }
+        catch (Exception) { /* 取证辅助：写不了不拦终端 */ }
     }
 
     private Task WatchExitAsync(Session session)
@@ -317,6 +515,7 @@ public sealed class TerminalHost : IDisposable
             ConPty.WaitForSingleObject(h, 0xFFFFFFFFu);
             var exit = 0;
             ConPty.GetExitCodeProcess(h, out exit);
+            LastExitCode = exit;
             ConPty.CloseHandle(h);
             session.Process = IntPtr.Zero;
             bool current;
@@ -370,11 +569,23 @@ public sealed class TerminalHost : IDisposable
         {
             if (Interlocked.Exchange(ref _closed, 1) != 0) return;
             try { Input?.Dispose(); } catch { /* 已被退出结算关掉 */ }
-            try { Output?.Dispose(); } catch { }
+            // 先关伪控制台：conhost 随之关掉输出写端，正在等数据的管道读才会返回。
+            // 反序（先 Output.Dispose）会在读仍挂起时把调用线程（关页签的 UI 线程）一起卡住。
             var hpc = Hpc;
             Hpc = IntPtr.Zero;
-            if (hpc == IntPtr.Zero) return;
-            try { ConPty.ClosePseudoConsole(hpc); } catch { /* 进程退出时 conhost 已收 */ }
+            if (hpc != IntPtr.Zero)
+            {
+                try { ConPtyApi.Close(hpc); } catch { /* 进程退出时 conhost 已收 */ }
+            }
+            // 读端仍在泵线程里：释放放到线程池，UI 线程不为一次未完成的管道读等待。
+            if (Output is { } output)
+            {
+                Output = null;
+                _ = Task.Run(() =>
+                {
+                    try { output.Dispose(); } catch { /* 读循环已因句柄关闭退出 */ }
+                });
+            }
         }
     }
 }
@@ -448,15 +659,6 @@ internal static class ConPty
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool SetHandleInformation(IntPtr hObject, int dwMask, int dwFlags);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern int CreatePseudoConsole(COORD size, IntPtr hInput, IntPtr hOutput, uint dwFlags, out IntPtr phPC);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern int ResizePseudoConsole(IntPtr hPC, ref COORD size);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern int ClosePseudoConsole(IntPtr hPC);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr hObject);

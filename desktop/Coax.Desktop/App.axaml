@@ -256,9 +256,9 @@
                  收尾时不再从纯文本换形；超过上限（流式代码围栏可以长到几十 KB）退回纯文本，
                  避免每片都重解析整段。 -->
             <ctl:MarkdownBlock Text="{Binding TailMarkdown}" IsVisible="{Binding HasMarkdownTail}" />
-            <TextBlock Classes="mdText" Classes.mdPlainMono="{Binding TailPlainMono}"
-                       TextWrapping="Wrap" Text="{Binding TailPlainRest}"
-                       IsVisible="{Binding HasPlainTail}" />
+            <SelectableTextBlock Classes="mdText" Classes.mdPlainMono="{Binding TailPlainMono}"
+                                 Focusable="False" TextWrapping="Wrap" Text="{Binding TailPlainRest}"
+                                 IsVisible="{Binding HasPlainTail}" />
           </StackPanel>
 
           <Button Classes="msgCopy" Classes.copied="{Binding Copied}"
@@ -292,7 +292,7 @@
             </Grid>
           </Button>
           <Border Classes="thoughtBody" IsVisible="{Binding IsExpanded}">
-            <TextBlock Classes="thoughtText" Text="{Binding Text}" />
+            <SelectableTextBlock Classes="thoughtText" Focusable="False" Text="{Binding Text}" />
           </Border>
         </StackPanel>
         <!-- nx 的思考行右栏是空的 `.spine-status`（没有状态图标）：进行中的提示由珠子的
