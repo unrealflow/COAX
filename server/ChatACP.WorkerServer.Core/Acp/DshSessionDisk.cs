@@ -172,7 +172,7 @@ public static class DshSessionDisk
             JsonObject? j;
             try
             {
-                j = JsonSerializer.Deserialize<JsonObject>(t);
+                j = JsonNode.Parse(t) as JsonObject;
             }
             catch
             {
@@ -256,7 +256,7 @@ public static class DshSessionDisk
             var st = new FileInfo(p);
             if (!st.Exists) return null;
             if (new DateTimeOffset(st.LastWriteTimeUtc).ToUnixTimeMilliseconds() < logMtimeMs) return null;
-            var j = JsonSerializer.Deserialize<JsonObject>(File.ReadAllText(p));
+            var j = JsonNode.Parse(File.ReadAllText(p)) as JsonObject;
             if (j is null) return null;
             if (j["sessionId"] is not JsonValue sv || !sv.TryGetValue<string>(out var sessionId)) return null;
             var outSession = new DshDiskSession { SessionId = sessionId };
@@ -279,14 +279,14 @@ public static class DshSessionDisk
         {
             var p = Path.Combine(dir, SidecarName);
             var tmp = p + ".tmp";
-            var payload = JsonSerializer.Serialize(new JsonObject
+            var payload = new JsonObject
             {
                 ["sessionId"] = summary.SessionId,
                 ["cwd"] = summary.Cwd,
                 ["title"] = summary.Title,
                 ["createdAt"] = summary.CreatedAt,
                 ["updatedAt"] = summary.UpdatedAt,
-            });
+            }.ToJsonString();
             File.WriteAllText(tmp, payload);
             File.Move(tmp, p, true);
         }

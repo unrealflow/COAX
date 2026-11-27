@@ -10,4 +10,22 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+
+  <!-- NativeAOT 只在显式 -p:PublishAot=true（build-aot.ps1 / publish-aot.ps1）时生效；
+       IL 基线链路保持原配置不变。 -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <!-- 无 ICU 依赖：界面文本与数字格式不依赖区域设置；需要本地化格式时改回 false。 -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <!-- 反射式 STJ 在 AOT 下会抛异常；所有落盘 DTO 走源生成上下文。 -->
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <StripSymbols>true</StripSymbols>
+  </PropertyGroup>
 </Project>

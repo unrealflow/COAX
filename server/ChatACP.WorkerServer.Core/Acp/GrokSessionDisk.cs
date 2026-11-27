@@ -191,45 +191,30 @@ public static partial class GrokSessionDisk
         }
     }
 
-    private sealed class SummaryJson
-    {
-        public InfoJson? info { get; set; }
-        public string? session_summary { get; set; }
-        public string? created_at { get; set; }
-        public string? updated_at { get; set; }
-        public string? current_model_id { get; set; }
-        public int? num_chat_messages { get; set; }
-        public int? num_messages { get; set; }
-    }
-
-    private sealed class InfoJson
-    {
-        public string? id { get; set; }
-        public string? cwd { get; set; }
-    }
 
     public static GrokDiskSession? ReadSummary(string file)
     {
         try
         {
             var raw = File.ReadAllText(file);
-            var j = JsonSerializer.Deserialize<SummaryJson>(raw);
+            var j = JsonNode.Parse(raw) as JsonObject;
             if (j is null) return null;
-            var sessionId = j.info?.id;
+            var info = j["info"] as JsonObject;
+            var sessionId = info?["id"]?.GetValue<string>();
             if (string.IsNullOrEmpty(sessionId))
                 sessionId = Path.GetFileName(Path.GetDirectoryName(file) ?? "");
             if (string.IsNullOrEmpty(sessionId)) return null;
-            var title = (j.session_summary ?? "").Trim();
+            var title = (j["session_summary"]?.GetValue<string>() ?? "").Trim();
             return new GrokDiskSession
             {
                 SessionId = sessionId,
-                Cwd = j.info?.cwd,
-                LoadCwd = j.info?.cwd,
+                Cwd = info?["cwd"]?.GetValue<string>(),
+                LoadCwd = info?["cwd"]?.GetValue<string>(),
                 Title = title.Length > 0 ? title : null,
-                CreatedAt = j.created_at,
-                UpdatedAt = j.updated_at,
-                ModelId = j.current_model_id,
-                NumMessages = j.num_chat_messages ?? j.num_messages,
+                CreatedAt = j["created_at"]?.GetValue<string>(),
+                UpdatedAt = j["updated_at"]?.GetValue<string>(),
+                ModelId = j["current_model_id"]?.GetValue<string>(),
+                NumMessages = j["num_chat_messages"]?.GetValue<int>() ?? j["num_messages"]?.GetValue<int>(),
             };
         }
         catch

@@ -2530,7 +2530,7 @@ public partial class MainWindow : Window
                                 ["command"] = "demo2",
                                 ["mcpServers"] = new JsonArray
                                 {
-                                    new JsonObject
+                                    (JsonNode)new JsonObject
                                     {
                                         ["name"] = "arr-stdio",
                                         ["type"] = "stdio",
@@ -4305,6 +4305,36 @@ string ComposerChildren(string shellName)
                     longGaps);
                 _vm?.NoteUi($"[PERF] peakWorkingSet={peakMb:0.0}MB gc={gcMb:0.0}MB frameP95={p95:0.0}ms");
             });
+
+            // 主题切换（GUI 冒烟）：写隔离 home 的夹具主题包 → 应用 → 截图 → 还原并删除夹具。
+            // 只覆盖取证的 home；用户配置里的主题包不受影响。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var packDir = Path.Combine(ThemePackService.PacksRoot, "smoke-aot");
+                Directory.CreateDirectory(packDir);
+                File.WriteAllText(Path.Combine(packDir, "theme.json"),
+                    """{"id":"smoke-aot","name":"Smoke AOT","brandSubtitle":"AOT SMOKE","appearance":"dark","colors":{"background":"#101820","panel":"#16212b","panelAlt":"#1b2733","accent":"#ff6b35","accentAlt":"#ffb347","secondary":"#7ec8e3","highlight":"#2a3a4a","text":"#e8eef5","muted":"#8fa3b8","line":"#243444"}}""");
+                _vm?.Theme.ReloadPacks();
+                _vm?.ApplyThemeByName("smoke-aot", force: true);
+            });
+            await Task.Delay(1600);
+            var themeProbe = new List<string>();
+            await Dispatcher.UIThread.InvokeAsync(() => themeProbe.Add(
+                $"packs={string.Join(",", _vm?.ThemePacks ?? [])} " +
+                $"title='{_vm?.ThemeTitle}' subtitle='{_vm?.ThemeSubtitle}'"));
+            await ShotAsync(dir, "51a-theme-switched");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                _vm?.ApplyThemeByName(null, force: true);
+                themeProbe.Add($"restored title='{_vm?.ThemeTitle}' subtitle='{_vm?.ThemeSubtitle}'");
+                try { Directory.Delete(Path.Combine(ThemePackService.PacksRoot, "smoke-aot"), recursive: true); }
+                catch { /* 收尾清理失败不影响取证 */ }
+                _vm?.Theme.ReloadPacks();
+            });
+            await Task.Delay(1200);
+            await ShotAsync(dir, "51b-theme-restored");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                File.WriteAllText(Path.Combine(dir, "51-theme.probe.txt"), string.Join("\n", themeProbe) + "\n"));
 
             await Dispatcher.UIThread.InvokeAsync(() => _vm?.NoteUi($"界面取证完成（{dir}）"));
         }

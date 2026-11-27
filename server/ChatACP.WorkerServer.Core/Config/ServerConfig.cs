@@ -47,8 +47,6 @@ public sealed class ServerConfig
 /// <summary>读取/合并 ~/.chatacp/worker-server/config.json + workspaces.json。</summary>
 public static class ServerConfigLoader
 {
-    private static readonly JsonSerializerOptions Camel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
     public static string DefaultConfigDir()
     {
         return Path.Combine(
@@ -159,15 +157,17 @@ public static class ServerConfigLoader
             }
             var arr = root["workspaces"] as JsonArray ?? [];
             root["workspaces"] = arr;
-            var node = JsonSerializer.SerializeToNode(new
+            var node = new JsonObject
             {
-                id = entry.Id,
-                path = entry.Path,
-                name = entry.Name,
-                agentNames = entry.AgentNames,
-                contextWindow = entry.ContextWindow,
-            }, Camel) as JsonObject;
-            if (node is not null) arr.Add(node);
+                ["id"] = entry.Id,
+                ["path"] = entry.Path,
+                ["name"] = entry.Name,
+                ["agentNames"] = entry.AgentNames is null
+                    ? null
+                    : new JsonArray([.. entry.AgentNames.Select(a => (JsonNode?)a)]),
+                ["contextWindow"] = entry.ContextWindow,
+            };
+            if (node is not null) arr.AddNode(node);
             File.WriteAllText(path + ".tmp", root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
             File.Move(path + ".tmp", path, overwrite: true);
             return true;

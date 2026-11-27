@@ -140,7 +140,7 @@ public sealed partial class WciIndex
             var items = new JsonArray();
             foreach (var hit in hits.OrderByDescending(h => h.Score).ThenBy(h => h.Symbol, StringComparer.OrdinalIgnoreCase).Take(limit))
             {
-                items.Add(new JsonObject
+                items.AddNode((JsonNode)new JsonObject
                 {
                     ["segmentId"] = hit.Seg.Id,
                     ["symbol"] = hit.Symbol,
@@ -175,7 +175,7 @@ public sealed partial class WciIndex
         var items = new JsonArray();
         foreach (var kv in counts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Take(limit))
         {
-            items.Add(new JsonObject { ["keyword"] = kv.Key, ["count"] = kv.Value });
+            items.AddNode((JsonNode)new JsonObject { ["keyword"] = kv.Key, ["count"] = kv.Value });
         }
         return new JsonObject { ["status"] = "ok", ["path"] = Rel(abs), ["items"] = items };
     }
@@ -204,7 +204,7 @@ public sealed partial class WciIndex
 
             foreach (var kv in peers.OrderByDescending(kv => kv.Value).Take(limit))
             {
-                items.Add(new JsonObject { ["path"] = Rel(kv.Key), ["count"] = kv.Value, ["via"] = "cooccurrence" });
+                items.AddNode((JsonNode)new JsonObject { ["path"] = Rel(kv.Key), ["count"] = kv.Value, ["via"] = "cooccurrence" });
             }
         }
         return new JsonObject { ["status"] = items.Count > 0 ? "ok" : "miss", ["path"] = Rel(abs), ["items"] = items };
@@ -322,7 +322,7 @@ public sealed partial class WciIndex
             {
                 if (!File.Exists(path)) continue;
                 File.Delete(path);
-                removed.Add(path);
+                removed.AddValue(path);
             }
             catch (Exception ex)
             {
@@ -449,7 +449,7 @@ public sealed partial class WciIndex
                 var segs = new JsonArray();
                 foreach (var seg in segments)
                 {
-                    segs.Add(new JsonObject
+                    segs.AddNode((JsonNode)new JsonObject
                     {
                         ["id"] = seg.Id,
                         ["symbol"] = seg.Symbol,
@@ -459,7 +459,7 @@ public sealed partial class WciIndex
                         ["hash"] = seg.Hash,
                     });
                 }
-                files.Add(new JsonObject
+                files.AddNode((JsonNode)new JsonObject
                 {
                     ["path"] = path,
                     ["size"] = stat.Item1,
@@ -587,12 +587,12 @@ public sealed partial class WciIndex
                 ["model"] = Config.SummaryModelId,
                 ["messages"] = new JsonArray
                 {
-                    new JsonObject
+                    (JsonNode)new JsonObject
                     {
                         ["role"] = "system",
                         ["content"] = "你是代码索引摘要器：用 3 行以内的中文说明这段代码的职责、输入输出与副作用。",
                     },
-                    new JsonObject
+                    (JsonNode)new JsonObject
                     {
                         ["role"] = "user",
                         ["content"] = $"{Rel(seg.Path)} · {seg.Symbol}（{seg.Kind}）\n\n{Truncate(slice, 6000)}",

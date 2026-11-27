@@ -202,7 +202,7 @@ public sealed class AgentManager : IAgentManager
                     data = data[(at + 1)..];
                 }
                 if (string.IsNullOrEmpty(data) || string.IsNullOrEmpty(mime)) continue;
-                blocks.Add(new JsonObject { ["type"] = "image", ["data"] = data, ["mimeType"] = mime });
+                blocks.AddNode((JsonNode)new JsonObject { ["type"] = "image", ["data"] = data, ["mimeType"] = mime });
             }
         }
         var parameters = new JsonObject
@@ -705,10 +705,10 @@ public sealed class AgentManager : IAgentManager
         foreach (var (key, value) in env)
         {
             if (string.IsNullOrEmpty(value)) continue;
-            envArr.Add(new JsonObject { ["name"] = key, ["value"] = value });
+            envArr.AddNode((JsonNode)new JsonObject { ["name"] = key, ["value"] = value });
         }
         var argsArr = new JsonArray();
-        foreach (var arg in args) argsArr.Add(JsonValue.Create(arg));
+        foreach (var arg in args) argsArr.AddNode(JsonValue.Create(arg));
         return new JsonObject
         {
             ["name"] = name,
@@ -936,7 +936,7 @@ public sealed class AgentManager : IAgentManager
         var sessions = new JsonArray();
         string? active;
         lock (_lock) active = _activeSessionId;
-        if (active is not null) sessions.Add(new JsonObject { ["sessionId"] = active });
+        if (active is not null) sessions.AddNode((JsonNode)new JsonObject { ["sessionId"] = active });
         return new JsonObject { ["sessions"] = sessions };
     }
 

@@ -114,7 +114,7 @@ public partial class WorkerService
             scope = caller.WorkspaceId;
         var data = new JsonObject
         {
-            ["workers"] = ListWorkers(scope).Select(w => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(w, JsonOpts)!).ToJsonArray(),
+            ["workers"] = ListWorkers(scope).Select(w => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(w, CoreWebJsonContext.Default.WorkerListItem)!).ToJsonArray(),
             ["enabled"] = cfg.Enabled,
             ["primaryCreateLocked"] = true,
         };
@@ -124,7 +124,7 @@ public partial class WorkerService
                 .Select(n => (JsonNode)new JsonObject { ["name"] = n.Name, ["displayName"] = n.DisplayName, ["virtual"] = n.Virtual })
                 .ToJsonArray();
             data["duties"] = WorkerDuty.ListDutyPresets()
-                .Select(d => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(d, JsonOpts)!).ToJsonArray();
+                .Select(d => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(d, CoreWebJsonContext.Default.WorkerDutyInfo)!).ToJsonArray();
             data["defaultDuty"] = WorkerDuty.DefaultDuty;
             // workflow 目录接线（WorkflowEngine 未注入时为空表）。
             var wfRunner = _workflowCatalogProvider;
@@ -168,7 +168,7 @@ public partial class WorkerService
         {
             ["workerId"] = slot.WorkerId,
             ["sessions"] = SessionsOf(slot)
-                .Select(s => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(s, JsonOpts)!).ToJsonArray(),
+                .Select(s => (JsonNode)System.Text.Json.JsonSerializer.SerializeToNode(s, CoreWebJsonContext.Default.WorkerSessionInfo)!).ToJsonArray(),
         };
     }
 
@@ -406,12 +406,12 @@ public partial class WorkerService
                 if (Directory.Exists(abs))
                 {
                     foreach (var dir in Directory.EnumerateDirectories(abs).Take(500))
-                        entries.Add(new JsonObject { ["name"] = Path.GetFileName(dir), ["type"] = "dir" });
+                        entries.AddNode((JsonNode)new JsonObject { ["name"] = Path.GetFileName(dir), ["type"] = "dir" });
                     foreach (var file in Directory.EnumerateFiles(abs).Take(500))
                     {
                         long size = 0;
                         try { size = new FileInfo(file).Length; } catch { /* ignore */ }
-                        entries.Add(new JsonObject { ["name"] = Path.GetFileName(file), ["type"] = "file", ["size"] = size });
+                        entries.AddNode((JsonNode)new JsonObject { ["name"] = Path.GetFileName(file), ["type"] = "file", ["size"] = size });
                     }
                 }
                 return new JsonObject { ["ok"] = true, ["path"] = abs, ["entries"] = entries };
@@ -432,7 +432,7 @@ public partial class WorkerService
                 try
                 {
                     foreach (var f in Directory.EnumerateFiles(wsPath, pattern, SearchOption.AllDirectories).Take(200))
-                        files.Add(f);
+                        files.AddValue(f);
                 }
                 catch (Exception err)
                 {
@@ -469,7 +469,7 @@ public partial class WorkerService
                                     ? rx.IsMatch(lines[i])
                                     : lines[i].Contains(pattern, StringComparison.OrdinalIgnoreCase);
                                 if (!hit) continue;
-                                matches.Add(new JsonObject
+                                matches.AddNode((JsonNode)new JsonObject
                                 {
                                     ["path"] = file,
                                     ["line"] = i + 1,

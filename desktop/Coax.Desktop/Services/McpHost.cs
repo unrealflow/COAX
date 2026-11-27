@@ -147,7 +147,7 @@ public sealed class McpHost : IAsyncDisposable
                 ["url"] = Url + Endpoints[i],
                 ["headers"] = new JsonArray
                 {
-                    new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + _token },
+                    (JsonNode)new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + _token },
                 },
             });
         }
@@ -260,7 +260,7 @@ public sealed class McpHost : IAsyncDisposable
         {
             if (item is not JsonObject message) continue;
             var r = await DispatchAsync(message, serverName, handler, ct).ConfigureAwait(false);
-            if (r is not null) results.Add(r);
+            if (r is not null) results.AddNode(r);
         }
         return results;
     }
@@ -325,11 +325,11 @@ public sealed class McpHost : IAsyncDisposable
                     var output = await handler(name, arguments, ct).ConfigureAwait(false);
                     var content = new JsonArray
                     {
-                        new JsonObject { ["type"] = "text", ["text"] = output.ToJsonString() },
+                        (JsonNode)new JsonObject { ["type"] = "text", ["text"] = output.ToJsonString() },
                     };
                     // V3.6：view_image 一类工具的结果带 dataUri；按 MCP 语义补一个 image 内容块，
                     // 客户端因此能直接渲染图片，而不是解析整段 JSON。
-                    if (ImageBlockOf(output) is { } image) content.Add(image);
+                    if (ImageBlockOf(output) is { } image) content.AddNode(image);
                     return Result(id, new JsonObject
                     {
                         ["content"] = content,
@@ -344,7 +344,7 @@ public sealed class McpHost : IAsyncDisposable
                     {
                         ["content"] = new JsonArray
                         {
-                            new JsonObject { ["type"] = "text", ["text"] = ex.Message },
+                            (JsonNode)new JsonObject { ["type"] = "text", ["text"] = ex.Message },
                         },
                         ["isError"] = true,
                     });
@@ -450,7 +450,7 @@ public sealed class McpHost : IAsyncDisposable
         var array = new JsonArray();
         foreach (var (name, description, schema) in items)
         {
-            array.Add(new JsonObject
+            array.AddNode((JsonNode)new JsonObject
             {
                 ["name"] = name,
                 ["description"] = description,
@@ -484,7 +484,7 @@ public sealed class McpHost : IAsyncDisposable
                     break;
             }
             properties[name] = prop;
-            if (isRequired) required.Add(name);
+            if (isRequired) required.AddValue(name);
         }
         var schema = new JsonObject
         {

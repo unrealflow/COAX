@@ -154,7 +154,7 @@ public sealed class ViewImageService
             var score = o["score"]?.GetValue<double>() ?? 0;
             var (x, y, w, h) = Bounds(o["box"] as JsonArray);
             texts.Add(text);
-            lines.Add(new JsonObject
+            lines.AddNode((JsonNode)new JsonObject
             {
                 ["text"] = text,
                 ["x"] = x,

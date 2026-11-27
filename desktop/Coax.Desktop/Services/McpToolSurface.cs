@@ -420,7 +420,7 @@ public sealed class McpToolSurface
                 {
                     var entry = _options.Memory.Append(single, SessionIdOf(args),
                         StringList(args["next"]), StringList(args["blocked"]));
-                    recorded.Add(new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
+                    recorded.AddNode((JsonNode)new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
                 }
                 if (Json.Arr(args["checkpoints"]) is { } checkpoints)
                 {
@@ -431,7 +431,7 @@ public sealed class McpToolSurface
                         if (string.IsNullOrWhiteSpace(summary)) continue;
                         var entry = _options.Memory.Append(summary!, SessionIdOf(cp),
                             StringList(cp["next"]), StringList(cp["blocked"]));
-                        recorded.Add(new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
+                        recorded.AddNode((JsonNode)new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
                     }
                 }
                 if (recorded.Count == 0) return Error("HOST_CONTEXT_BAD_ARGS", "memory_checkpoint 需要 summary 或 checkpoints");
@@ -516,7 +516,7 @@ public sealed class McpToolSurface
         var items = new JsonArray();
         foreach (var query in queries)
         {
-            items.Add(new JsonObject { ["query"] = query, ["result"] = _options.Wci.Discover(query, limit) });
+            items.AddNode((JsonNode)new JsonObject { ["query"] = query, ["result"] = _options.Wci.Discover(query, limit) });
         }
         batch["items"] = items;
         return batch;
@@ -541,7 +541,7 @@ public sealed class McpToolSurface
         var summaries = new JsonArray();
         foreach (var segmentId in ids.Take(3))
         {
-            summaries.Add(await _options.Wci.SummarizeAsync(segmentId, ct).ConfigureAwait(false));
+            summaries.AddNode(await _options.Wci.SummarizeAsync(segmentId, ct).ConfigureAwait(false));
         }
         result["summaries"] = summaries;
         return result;
@@ -562,7 +562,7 @@ public sealed class McpToolSurface
         var workers = new JsonArray();
         foreach (var item in _options.Workers.List())
         {
-            workers.Add(new JsonObject
+            workers.AddNode((JsonNode)new JsonObject
             {
                 ["workerId"] = item.WorkerId,
                 ["label"] = item.Label,
@@ -578,7 +578,7 @@ public sealed class McpToolSurface
         var duties = new JsonArray();
         foreach (var duty in WorkerPool.Duties)
         {
-            duties.Add(new JsonObject
+            duties.AddNode((JsonNode)new JsonObject
             {
                 ["id"] = duty.Id,
                 ["label"] = duty.Label,
@@ -592,7 +592,7 @@ public sealed class McpToolSurface
         {
             foreach (var wf in _options.Workflows.List())
             {
-                workflows.Add(new JsonObject
+                workflows.AddNode((JsonNode)new JsonObject
                 {
                     ["workflowId"] = wf.WorkflowId,
                     ["name"] = wf.Name,

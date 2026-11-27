@@ -1171,9 +1171,10 @@ public partial class MainWindow
     private static void PerformClick(Button? button)
     {
         if (button is null) return;
-        var iface = button.GetType().GetInterfaces()
-            .FirstOrDefault(i => string.Equals(i.Name, "IClickableControl", StringComparison.Ordinal));
-        iface?.GetMethod("RaiseClick")?.Invoke(button, null);
+        // 直接 RaiseEvent 不会走 Button.OnClick；Click 处理器与 Command 这里各补一次。
+        button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if (button.Command?.CanExecute(button.CommandParameter) == true)
+            button.Command.Execute(button.CommandParameter);
     }
 
     private static double Percentile(List<double> sorted, double q)

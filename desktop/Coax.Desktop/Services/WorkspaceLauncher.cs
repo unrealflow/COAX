@@ -281,7 +281,7 @@ public static class WorkspaceLauncher
                          .OrderByDescending(e => e.LastUsedAt)
                          .Take(MaxWorkspaces))
             {
-                workspaces.Add(new JsonObject
+                workspaces.AddNode((JsonNode)new JsonObject
                 {
                     ["path"] = entry.Path,
                     ["displayName"] = string.IsNullOrWhiteSpace(entry.DisplayName)
@@ -382,7 +382,8 @@ public static class WorkspaceLauncher
             // 开发期可能以 `dotnet Coax.Desktop.dll` 启动：先补回入口程序集再传参数。
             if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
             {
-                var entry = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+                var entry = Path.Combine(AppContext.BaseDirectory,
+                    (System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name ?? "Coax.Desktop") + ".dll");
                 if (string.IsNullOrEmpty(entry))
                 {
                     error = "取不到入口程序集";

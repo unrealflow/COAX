@@ -115,13 +115,13 @@ public sealed class TranscriptRecorder : IAsyncDisposable
 
     private static class JsonSerializer
     {
-        public static string Serialize(TranscriptEntry e) => System.Text.Json.JsonSerializer.Serialize(new
+        public static string Serialize(TranscriptEntry e) => new JsonObject
         {
-            kind = e.Kind.ToString(),
-            text = e.Text,
-            at = e.At.ToString("O"),
-            toolName = e.ToolName,
-            toolStatus = e.ToolStatus,
-        });
+            ["kind"] = e.Kind.ToString(),
+            ["text"] = e.Text,
+            ["at"] = e.At.ToString("O"),
+            ["toolName"] = e.ToolName,
+            ["toolStatus"] = e.ToolStatus,
+        }.ToJsonString();
     }
 }

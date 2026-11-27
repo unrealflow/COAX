@@ -1151,7 +1151,7 @@ public static class Interp
             if (filePaths is not null)
             {
                 var arr = new JsonArray();
-                foreach (var p in filePaths) arr.Add(p);
+                foreach (var p in filePaths) arr.AddValue(p);
                 req["filePaths"] = arr;
             }
             return await RunTool("get_errors", req, ct);

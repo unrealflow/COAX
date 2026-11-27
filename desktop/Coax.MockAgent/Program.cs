@@ -243,7 +243,7 @@ internal static class Program
         },
         ["authMethods"] = new JsonArray
         {
-            new JsonObject
+            (JsonNode)new JsonObject
             {
                 ["id"] = "mock-login",
                 ["name"] = "Mock 登录",
@@ -283,9 +283,9 @@ internal static class Program
     {
         ["availableModes"] = new JsonArray
         {
-            Mode("default", "Default"),
-            Mode("plan", "Plan"),
-            Mode("auto", "Auto"),
+            (JsonNode)Mode("default", "Default"),
+            (JsonNode)Mode("plan", "Plan"),
+            (JsonNode)Mode("auto", "Auto"),
         },
         ["currentModeId"] = _mode,
     };
@@ -297,9 +297,9 @@ internal static class Program
         ["currentModelId"] = _model,
         ["availableModels"] = new JsonArray
         {
-            Model("grok-4.7", "Grok 4.7", "默认高强度推理模型", 2_000_000),
-            Model("grok-4.7-build-fast", "Grok 4.7 Build Fast", "低延迟构建档", 512_000),
-            Model("grok-4.6", "Grok 4.6", "上一代通用档", 256_000),
+            (JsonNode)Model("grok-4.7", "Grok 4.7", "默认高强度推理模型", 2_000_000),
+            (JsonNode)Model("grok-4.7-build-fast", "Grok 4.7 Build Fast", "低延迟构建档", 512_000),
+            (JsonNode)Model("grok-4.6", "Grok 4.6", "上一代通用档", 256_000),
         },
     };
 
@@ -318,13 +318,13 @@ internal static class Program
             // （minimal / low / medium / high / xhigh，见 docs/user-guide 的 15-agent-mode）。
             ["reasoningEfforts"] = new JsonArray
             {
-                new JsonObject { ["id"] = "minimal", ["label"] = "Minimal" },
-                new JsonObject { ["id"] = "low", ["label"] = "Low" },
-                new JsonObject { ["id"] = "medium", ["label"] = "Medium" },
-                new JsonObject { ["id"] = "high", ["label"] = "High", ["default"] = true },
-                new JsonObject { ["id"] = "xhigh", ["label"] = "xHigh" },
+                (JsonNode)new JsonObject { ["id"] = "minimal", ["label"] = "Minimal" },
+                (JsonNode)new JsonObject { ["id"] = "low", ["label"] = "Low" },
+                (JsonNode)new JsonObject { ["id"] = "medium", ["label"] = "Medium" },
+                (JsonNode)new JsonObject { ["id"] = "high", ["label"] = "High", ["default"] = true },
+                (JsonNode)new JsonObject { ["id"] = "xhigh", ["label"] = "xHigh" },
             },
-            ["contextWindows"] = new JsonArray { 128_000, contextTokens },
+            ["contextWindows"] = new JsonArray(128_000, contextTokens),
         },
     };
 
@@ -368,7 +368,7 @@ internal static class Program
         {
             ["upserted"] = new JsonArray
             {
-                new JsonObject
+                (JsonNode)new JsonObject
                 {
                     ["sessionId"] = SessionId,
                     ["title"] = "模拟会话 · UI 对标",
@@ -413,23 +413,23 @@ internal static class Program
 
     private static JsonArray ConfigOptions() => new()
     {
-        new JsonObject
+        (JsonNode)new JsonObject
         {
             ["id"] = "model",
             ["name"] = "Model",
             ["category"] = "model",
             ["type"] = "select",
             ["currentValue"] = _model,
-            ["options"] = new JsonArray { "grok-4.7", "grok-4.7-build-fast", "grok-4.6" },
+            ["options"] = new JsonArray("grok-4.7", "grok-4.7-build-fast", "grok-4.6"),
         },
-        new JsonObject
+        (JsonNode)new JsonObject
         {
             ["id"] = "reasoning_effort",
             ["name"] = "Reasoning effort",
             ["category"] = "thought_level",
             ["type"] = "select",
             ["currentValue"] = _effort,
-            ["options"] = new JsonArray { "minimal", "low", "medium", "high", "xhigh" },
+            ["options"] = new JsonArray("minimal", "low", "medium", "high", "xhigh"),
         },
     };
 
@@ -531,10 +531,10 @@ internal static class Program
                 ["sessionUpdate"] = "plan",
                 ["entries"] = new JsonArray
                 {
-                    PlanEntry("读取 mock-notes.md", "completed", "high"),
-                    PlanEntry("写回补充说明", "in_progress", "high"),
-                    PlanEntry("跑一次终端验证", "pending", "medium"),
-                    PlanEntry("汇总改动与风险", "pending", "low"),
+                    (JsonNode)PlanEntry("读取 mock-notes.md", "completed", "high"),
+                    (JsonNode)PlanEntry("写回补充说明", "in_progress", "high"),
+                    (JsonNode)PlanEntry("跑一次终端验证", "pending", "medium"),
+                    (JsonNode)PlanEntry("汇总改动与风险", "pending", "low"),
                 },
             }, unit, ct).ConfigureAwait(false);
 
@@ -654,11 +654,11 @@ internal static class Program
             {
                 ["servers"] = new JsonArray
                 {
-                    new JsonObject
+                    (JsonNode)new JsonObject
                     {
                         ["name"] = "chatacp-context", ["tools"] = 4, ["running"] = true,
                     },
-                    new JsonObject
+                    (JsonNode)new JsonObject
                     {
                         ["name"] = "chatacp-wci", ["tools"] = 3, ["running"] = true,
                     },
@@ -835,7 +835,7 @@ internal static class Program
         var arr = new JsonArray();
         foreach (var c in commands)
         {
-            arr.Add(new JsonObject { ["name"] = c[0], ["description"] = c[1], ["input"] = null });
+            arr.Add((JsonNode)new JsonObject { ["name"] = c[0], ["description"] = c[1], ["input"] = null });
         }
 
         await UpdateAsync(new JsonObject
@@ -881,7 +881,7 @@ internal static class Program
             ["status"] = status,
             ["content"] = new JsonArray
             {
-                new JsonObject { ["type"] = "text", ["text"] = output },
+                (JsonNode)new JsonObject { ["type"] = "text", ["text"] = output },
             },
             ["_meta"] = new JsonObject { ["x.ai/tool"] = ToolMeta(name, kind, name, false) },
         }, unit, ct).ConfigureAwait(false);
@@ -905,8 +905,8 @@ internal static class Program
             ["command"] = "echo COAX-MOCK-TERMINAL-OK",
             ["env"] = new JsonArray
             {
-                new JsonObject { ["name"] = "GROK_SESSION_ID", ["value"] = SessionId },
-                new JsonObject { ["name"] = "CI", ["value"] = "true" },
+                (JsonNode)new JsonObject { ["name"] = "GROK_SESSION_ID", ["value"] = SessionId },
+                (JsonNode)new JsonObject { ["name"] = "CI", ["value"] = "true" },
             },
         }, ct).ConfigureAwait(false);
 
@@ -991,9 +991,9 @@ internal static class Program
             },
             ["options"] = new JsonArray
             {
-                new JsonObject { ["optionId"] = "allow_once", ["name"] = "本次允许", ["kind"] = "allow_once" },
-                new JsonObject { ["optionId"] = "allow_always", ["name"] = "始终允许", ["kind"] = "allow_always" },
-                new JsonObject { ["optionId"] = "reject_once", ["name"] = "拒绝", ["kind"] = "reject_once" },
+                (JsonNode)new JsonObject { ["optionId"] = "allow_once", ["name"] = "本次允许", ["kind"] = "allow_once" },
+                (JsonNode)new JsonObject { ["optionId"] = "allow_always", ["name"] = "始终允许", ["kind"] = "allow_always" },
+                (JsonNode)new JsonObject { ["optionId"] = "reject_once", ["name"] = "拒绝", ["kind"] = "reject_once" },
             },
         }, ct).ConfigureAwait(false);
 
@@ -1026,13 +1026,13 @@ internal static class Program
                         ["title"] = "适用范围",
                         ["oneOf"] = new JsonArray
                         {
-                            new JsonObject { ["const"] = "ui", ["title"] = "仅界面", ["description"] = "只改渲染层" },
-                            new JsonObject { ["const"] = "core", ["title"] = "含内核", ["description"] = "会话与桥一起改" },
-                            new JsonObject { ["const"] = "all", ["title"] = "全量", ["description"] = "含打包与验收" },
+                            (JsonNode)new JsonObject { ["const"] = "ui", ["title"] = "仅界面", ["description"] = "只改渲染层" },
+                            (JsonNode)new JsonObject { ["const"] = "core", ["title"] = "含内核", ["description"] = "会话与桥一起改" },
+                            (JsonNode)new JsonObject { ["const"] = "all", ["title"] = "全量", ["description"] = "含打包与验收" },
                         },
                     },
                 },
-                ["required"] = new JsonArray { "detail" },
+                ["required"] = new JsonArray("detail"),
             },
         }, ct).ConfigureAwait(false);
 

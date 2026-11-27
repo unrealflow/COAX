@@ -212,6 +212,6 @@ public sealed class JsonTree : ContentControl
     /// <summary>字符串值：单行且不含 YAML 保留标点时裸写，否则按 JSON 规则加引号转义。</summary>
     private static string Quote(string value) =>
         value.Contains('\n') || value.Contains('\r') || value.Length == 0
-            ? JsonSerializer.Serialize(value)
+            ? "\"" + JsonEncodedText.Encode(value) + "\""
             : value;
 }

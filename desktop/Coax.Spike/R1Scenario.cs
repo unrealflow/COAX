@@ -152,7 +152,7 @@ public static class R1Scenario
         var path = store.Path0;
         var doc = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         var entries = (JsonArray)doc["entries"]!;
-        entries.Add(new JsonObject
+        entries.AddNode(new JsonObject
         {
             ["id"] = "external",
             ["summary"] = "外部条目",

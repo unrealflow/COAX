@@ -187,7 +187,7 @@ public sealed class MemoryStore
             var array = new JsonArray();
             foreach (var e in merged)
             {
-                array.Add(new JsonObject
+                array.AddNode((JsonNode)new JsonObject
                 {
                     ["id"] = e.Id,
                     ["summary"] = e.Summary,

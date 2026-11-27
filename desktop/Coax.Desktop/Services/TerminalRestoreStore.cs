@@ -70,7 +70,7 @@ public static class TerminalRestoreStore
         try
         {
             if (!File.Exists(StorePath)) return [];
-            var state = JsonSerializer.Deserialize<TerminalRestoreState>(File.ReadAllText(StorePath), Json);
+            var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState);
             var workspaces = Canonical(state);
             return workspaces.TryGetValue(key, out var entries) && entries is not null
                 ? entries
@@ -119,7 +119,7 @@ public static class TerminalRestoreStore
             {
                 if (File.Exists(StorePath))
                 {
-                    var state = JsonSerializer.Deserialize<TerminalRestoreState>(File.ReadAllText(StorePath), Json)
+                    var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState)
                                 ?? new TerminalRestoreState();
                     var key = LayoutStore.WorkspaceKey(workspace);
                     var workspaces = Canonical(state);
@@ -129,7 +129,7 @@ public static class TerminalRestoreStore
                         row.Id = id;
                         state.Workspaces = workspaces;
                         var tmp = StorePath + ".tmp";
-                        File.WriteAllText(tmp, JsonSerializer.Serialize(state, Json));
+                        File.WriteAllText(tmp, JsonSerializer.Serialize(state, TerminalRestoreJsonContext.Default.TerminalRestoreState));
                         File.Move(tmp, StorePath, overwrite: true);
                     }
                 }
@@ -164,7 +164,7 @@ public static class TerminalRestoreStore
         try
         {
             state = File.Exists(StorePath)
-                ? JsonSerializer.Deserialize<TerminalRestoreState>(File.ReadAllText(StorePath), Json)
+                ? JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState)
                   ?? new TerminalRestoreState()
                 : new TerminalRestoreState();
         }
@@ -200,7 +200,7 @@ public static class TerminalRestoreStore
             var parent = Path.GetDirectoryName(StorePath);
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             var tmp = StorePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(state, Json));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(state, TerminalRestoreJsonContext.Default.TerminalRestoreState));
             File.Move(tmp, StorePath, overwrite: true);
         }
         catch

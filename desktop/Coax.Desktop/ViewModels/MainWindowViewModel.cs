@@ -8013,7 +8013,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 ? existing
                 : new JsonObject();
             var list = new JsonArray();
-            foreach (var id in _pinnedSessions) list.Add(id);
+            foreach (var id in _pinnedSessions) list.AddValue(id);
             root[Cwd] = list;
             Directory.CreateDirectory(SharedConfig.Home);
             File.WriteAllText(PinsPath, root.ToJsonString());
@@ -11737,7 +11737,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 var oneOf = new JsonArray();
                 foreach (var option in options.OfType<JsonObject>())
                 {
-                    oneOf.Add(new JsonObject
+                    oneOf.AddNode((JsonNode)new JsonObject
                     {
                         ["const"] = Json.StrOf(option, "value") ?? Json.StrOf(option, "label") ?? "",
                         ["title"] = Json.StrOf(option, "label") ?? Json.StrOf(option, "value") ?? "",
@@ -11748,7 +11748,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             }
             if (item["default"] is { } def) prop["default"] = def.DeepClone();
             props[key] = prop;
-            if (Json.BoolOf(item, "required") == true) required.Add(key);
+            if (Json.BoolOf(item, "required") == true) required.AddValue(key);
             lines.Add($"{Json.StrOf(item, "question")}{(Json.BoolOf(item, "required") == true ? "（必填）" : "")}");
         }
 
