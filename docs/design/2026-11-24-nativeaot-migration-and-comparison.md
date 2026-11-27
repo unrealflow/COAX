@@ -10,7 +10,7 @@
 - AOT 产物 `artifacts\win-x64-aot`：不含 mock 的 13 个文件合计 **59.96 MiB / 0 PDB**，主 exe 37.45 MiB；体积闸门按整个输出目录计，含 `Coax.MockAgent.exe` 为 64.99 MiB / 14 文件（上限 160 MiB）。
 - IL 基线保留并可运行：根 `build.ps1` / `run.ps1` / `desktop\publish.ps1` 行为不变；新增 `-OutputDir` / `-SkipMockAgent` / `-SkipSpike` 均为向后兼容的可选参数。
 - 四维对比（同机、同源码、Release、win-x64，`artifacts\bench\compare-il-aot-final3.md`）：包体 **-44.5%**（117.08 → 64.99 MiB）、启动中位数 **-74.6%**（1,467.6 → 372.9 ms）、WorkingSet 均值 **-11.7%**（391.30 → 345.49 MiB）、Spike r1 CPU 时间中位数 **-85.7%**（218.8 → 31.2 ms）。
-- 功能核实：xUnit 384/384；`Coax.Spike` **31 个场景在 AOT 与 IL 上各 31/31 PASS**（含 `all`/`basic`/`bridge`/`billing`、`r1`/`r2`/`r3`/`turn`、`recovery`/`pressure`、`vm`/`palette`/`ctx`/`termtitle`/`ih`、`ti`/`at` 与 12 个 `terminal-*`，新增 `culture` 含逐语言格式与时区解析）；GUI 取证三套各 **112 张 PNG**、`err.txt` 0 字节（AOT 控件形态 / AOT LEGACY 形态 / IL）；主题切换用**真实鼠标点击**走通并在 `agents.json` 落盘 `uiTheme`；拖放专项：AOT 窗口已注册 OLE drop target（`RegisterDragDrop` → `DRAGDROP_E_ALREADYREGISTERED`），真实 `DragEventArgs` 投递后路径以引号形式粘贴进 PTY 并在终端可见，控件与 LEGACY 两种形态都跑通（见 §7.4–§7.5）。
+- 功能核实：xUnit 384/384；`Coax.Spike` **注册的 32 个场景在 AOT 与 IL 上全部通过**（31 个零额度场景各 31/31，`recovery-real` 真实额度各 1/1；含 `all`/`basic`/`bridge`/`billing`、`r1`/`r2`/`r3`/`turn`、`recovery`/`pressure`、`vm`/`palette`/`ctx`/`termtitle`/`ih`、`ti`/`at` 与 12 个 `terminal-*`，新增 `culture` 含逐语言格式与时区解析）；GUI 取证三套各 **112 张 PNG**、`err.txt` 0 字节（AOT 控件形态 / AOT LEGACY 形态 / IL）；主题切换用**真实鼠标点击**走通并在 `agents.json` 落盘 `uiTheme`；拖放专项：AOT 窗口已注册 OLE drop target（`RegisterDragDrop` → `DRAGDROP_E_ALREADYREGISTERED`），真实 `DragEventArgs` 投递后路径以引号形式粘贴进 PTY 并在终端可见，控件与 LEGACY 两种形态都跑通（见 §7.4–§7.5）。
 
 ## 1. 变更清单
 
@@ -253,26 +253,45 @@ dotnet test server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj 
 
 已知 flaky：`AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 依赖外部写线程与 CAS 窗口的时序。在 HEAD 基线 worktree（未含本轮改动）连跑 5 次：2 次通过、3 次失败；本轮工作树表现相同（首轮失败、全量重跑通过）。该用例与 AOT 无关，基线同样不稳定；未在本轮修改测试。
 
-### 7.2 Coax.Spike 全部现有场景（AOT 与 IL 各 31/31）
+### 7.2 Coax.Spike 全部现有场景（AOT 与 IL 各 32/32）
 
-`desktop\Coax.Spike\Program.cs` 注册的 31 个场景全部执行，AOT 产物与 IL 产物各跑一遍：
+`desktop\Coax.Spike\Program.cs` 注册的场景全部执行：31 个零额度场景顺序批跑，`recovery-real`（真实额度）单独跑；AOT 产物与 IL 产物各一遍。`basic`/`bridge`/`billing` 由 `all` 聚合覆盖，不单独计数。
 
 ```powershell
-# 场景清单（与 Program.cs 一致，含 all 聚合场景）
+# 零额度批跑清单（与 Program.cs 一致，含 all 聚合场景）
 t1 t2 t1t2 t2t1 r1 r2 r3 r1r2 r1r2r3 turn vm palette ctx termtitle ih all culture
 recovery pressure ti at tp trz tc te tvt tdec tsz tpl tcp ttui
+
+# 真实额度场景（单独执行，最小参数）
+$env:COAX_REAL_TURNS='1'; $env:COAX_REAL_ATTEMPTS='1'
+Coax.Spike.exe recovery-real <cwd>
 ```
 
-| 形态 | 场景数 | PASS | FAIL | 日志目录 |
+| 形态 | 零额度场景 | PASS | FAIL | 日志目录 |
 |---|---:|---:|---:|---|
 | AOT（`artifacts\win-x64-aot-spike\Coax.Spike.exe`） | 31 | **31** | 0 | `%TEMP%\coax-spike-aotfinal6-103d31a7`（`summary.json`） |
 | IL（`artifacts\win-x64-spike\Coax.Spike.exe`） | 31 | **31** | 0 | `%TEMP%\coax-spike-ilfinal6-60a0d04d`（`summary.json`） |
+| AOT `recovery-real` | 1 | **1** | 0 | `%TEMP%\coax-spike-aotreal7-69ec752f`（`summary.json`） |
+| IL `recovery-real` | 1 | **1** | 0 | `%TEMP%\coax-spike-ilreal7-cfd4b3bb`（`summary.json`） |
+
+`recovery-real` 用固定模型 `myflickerbridge-claude-myflicker-deepseek-v4-1-flash`，每形态 1 轮 × 1 次尝试，两种产物都通过：
+
+```text
+AOT: [R5-REAL-RECOVERY] attempt=1 turns=1 ok=True reported='myflickerbridge-...-flash' tokens=26668
+     fallback=False error='' sameId=True updates=4 turnUpdates=[4] elapsedMs=6113
+     [R5-REAL-RECOVERY-RATE] 1/1 = 100%    [R5-REAL-MODEL-PINNED] PASS
+IL : [R5-REAL-RECOVERY] attempt=1 turns=1 ok=True reported='myflickerbridge-...-flash' tokens=26665
+     fallback=False error='' sameId=True updates=4 turnUpdates=[4] elapsedMs=5981
+     [R5-REAL-RECOVERY-RATE] 1/1 = 100%    [R5-REAL-MODEL-PINNED] PASS
+```
+
+两次合计约 53k tokens。断言内容是真实模型会话的完整恢复链路：新建会话 → 一轮真实回复（`stop_reason=end_turn`）→ 停止进程 → 新进程按 session id 载入 → 未回退、id 一致、收到 4 条更新；模型钉住校验比对运行期回报的模型 id。
 
 两套产物都用当前工作树的源码重新发布（`publish-aot.ps1` / `publish.ps1` 的 Spike 分支）后顺序批跑：一次只跑一套，避免两套同时拉 ConPTY 与桌面宿主造成争用。
 
 覆盖范围：会话/桥接（`t1`/`t2`/`t1t2`/`t2t1`/`all`/`basic`/`bridge`/`billing`）、路由与结算（`r1`/`r2`/`r3`/`r1r2`/`r1r2r3`/`turn`）、恢复与压力（`recovery`/`pressure`）、视图模型与调色板（`vm`/`palette`/`ctx`/`termtitle`/`ih`）、实例与真实 ConPTY（`ti`/`at`/`tp`/`trz`/`tc`/`te`/`tvt`/`tdec`/`tsz`/`tpl`/`tcp`/`ttui`）、文化与本地时区（`culture`：本机默认值 + `en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR` 逐语言格式 + Windows/IANA 时区解析）。
 
-- `recovery-real` 需要真实 grok 额度，未纳入零额度批跑；`recovery` 用 `Coax.MockAgent.exe` 覆盖同一条恢复链路。
+- `recovery-real` 走真实 grok 额度，单独执行（上表后两行），与 `recovery`（`Coax.MockAgent.exe` 零额度覆盖同一条恢复链路）互为补充：前者验证真实模型会话的落盘与重载，后者验证恢复逻辑在故障注入下的行为。
 - `at` 的两组真 ConPTY 断言在控件形态下显式跳过：控件路径的输出泵由面板 `Attach` 启动，控制台 Spike 没有面板；同一条链路由桌面端 `tcp` 场景（真实面板 + 真实 ConPTY）覆盖。
 - 首次把两套批跑并行时 `ti`（AOT）与 `tcp`（IL）各失败过一次；单独重跑与顺序重跑都是 PASS，判定为并发争用（两套批跑同时拉 ConPTY / 桌面宿主），与产物形态无关。上表是顺序执行的结果。
 
@@ -394,5 +413,6 @@ echoedQuoted=True echoedAny=True directPaste=True
 - AOT 仅在本机 **win-x64** 实测；`-Runtime win-arm64` 路径已透传，未在 ARM 设备运行验证。
 - 拖放只验证到「OLE 目标已注册 → Avalonia Drop → 引号路径 → PTY 可见」；「资源管理器里按住鼠标把文件拖到窗口」这一段依赖交互式桌面，未在隐藏桌面上用真实输入设备复现（见 §7.5）。
 - `culture` 覆盖本机默认文化（en-US / China Standard Time）、`en-US`/`zh-CN`/`ja-JP`/`de-DE`/`fr-FR` 的逐语言日期/数字/百分比格式（写死期望值）与 Windows/IANA 时区解析；界面自有文案的多语言翻译不在本轮范围。
+- `recovery-real` 用最小参数（1 轮 × 1 次尝试）跑通 AOT 与 IL，覆盖真实会话的落盘与重载；默认的 6 轮 × 2 次配置下没有做重试率与长会话统计。
 - `AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 为既有 flaky（基线 3/5 失败），未修复。
 - 四个非 Windows Avalonia 后端仍随 `Avalonia.Desktop` 进入闭包；未做 `Avalonia.Win32` 替换（本轮 0 告警，替换收益仅为体积）。
