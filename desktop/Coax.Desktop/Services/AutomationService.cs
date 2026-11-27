@@ -350,7 +350,7 @@ public sealed class AutomationService : IAsyncDisposable
                 var array = new JsonArray();
                 foreach (var job in byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase))
                 {
-                    array.Add(new JsonObject
+                    array.AddNode((JsonNode)new JsonObject
                     {
                         ["id"] = job.Id,
                         ["cron"] = job.Cron,
@@ -593,7 +593,7 @@ public sealed class AutomationService : IAsyncDisposable
     public JsonObject BuildContext(string? query = null, int maxFiles = 8)
     {
         var files = new JsonArray();
-        foreach (var path in SuggestFiles(query ?? "", maxFiles)) files.Add(path);
+        foreach (var path in SuggestFiles(query ?? "", maxFiles)) files.AddValue(path);
 
         JsonObject git;
         if (Directory.Exists(Path.Combine(_cwd, ".git")))

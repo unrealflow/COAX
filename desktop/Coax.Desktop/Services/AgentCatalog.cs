@@ -187,7 +187,7 @@ public static class AgentCatalog
             var copy = new JsonArray();
             foreach (var a in args)
             {
-                if (a is JsonValue av && av.TryGetValue<string>(out var s)) copy.Add(s);
+                if (a is JsonValue av && av.TryGetValue<string>(out var s)) copy.AddValue(s);
             }
             if (copy.Count > 0) stdio["args"] = copy;
         }
@@ -204,7 +204,7 @@ public static class AgentCatalog
             foreach (var kv in map)
             {
                 if (kv.Value is JsonValue v && v.TryGetValue<string>(out var s))
-                    array.Add(new JsonObject { ["name"] = kv.Key, ["value"] = s });
+                    array.AddNode((JsonNode)new JsonObject { ["name"] = kv.Key, ["value"] = s });
             }
             return array;
         }

@@ -39,7 +39,7 @@ public sealed partial class WorkerService
                 var trimmed = line.Trim();
                 if (trimmed.Length <= 3) continue; // 跳过 XY 状态列
                 var rel = trimmed[3..].Trim().Replace('\\', '/');
-                if (rel.Length > 0) dirty.Add(rel);
+                if (rel.Length > 0) dirty.AddValue(rel);
             }
         }
         catch

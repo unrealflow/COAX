@@ -101,8 +101,8 @@ public partial class WorkerService
         {
             var lines = new JsonArray();
             foreach (var ln in hunk)
-                lines.Add(new JsonObject { ["type"] = ln.Type, ["text"] = ln.Text });
-            hunks.Add(new JsonObject { ["lines"] = lines });
+                lines.AddNode((JsonNode)new JsonObject { ["type"] = ln.Type, ["text"] = ln.Text });
+            hunks.AddNode((JsonNode)new JsonObject { ["lines"] = lines });
         }
         return new JsonObject
         {

@@ -321,9 +321,9 @@ public sealed class HostToolBridge : IAsyncDisposable
         if (!Directory.Exists(abs)) throw new AcpException($"cannot list {abs}: no such directory", "NOT_FOUND");
         var entries = new JsonArray();
         foreach (var dir in Directory.EnumerateDirectories(abs).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
-            entries.Add(new JsonObject { ["name"] = Path.GetFileName(dir), ["path"] = dir, ["type"] = "directory" });
+            entries.AddNode((JsonNode)new JsonObject { ["name"] = Path.GetFileName(dir), ["path"] = dir, ["type"] = "directory" });
         foreach (var file in Directory.EnumerateFiles(abs).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-            entries.Add(new JsonObject
+            entries.AddNode((JsonNode)new JsonObject
             {
                 ["name"] = Path.GetFileName(file),
                 ["path"] = file,
@@ -355,7 +355,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         {
             var name = Path.GetFileName(file);
             if (!GlobMatch(pattern, name)) continue;
-            hits.Add(file);
+            hits.AddValue(file);
             if (hits.Count >= max) break;
         }
         return new JsonObject { ["pattern"] = pattern, ["root"] = root, ["matches"] = hits };
@@ -392,7 +392,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             for (var i = 0; i < lines.Length; i++)
             {
                 if (!regex.IsMatch(lines[i])) continue;
-                matches.Add(new JsonObject { ["path"] = file, ["line"] = i + 1, ["text"] = lines[i].Trim() });
+                matches.AddNode((JsonNode)new JsonObject { ["path"] = file, ["line"] = i + 1, ["text"] = lines[i].Trim() });
                 if (matches.Count >= max) break;
             }
             if (matches.Count >= max) break;

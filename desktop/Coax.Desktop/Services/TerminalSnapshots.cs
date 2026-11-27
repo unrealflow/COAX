@@ -44,7 +44,7 @@ public static class TerminalSnapshots
             var records = row.Terminal.History(maxCommands);
             foreach (var record in records)
             {
-                commands.Add(new JsonObject
+                commands.AddNode((JsonNode)new JsonObject
                 {
                     ["command"] = record.Command,
                     ["exitCode"] = record.ExitCode,

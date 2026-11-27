@@ -280,7 +280,7 @@ internal static class Program
     /// <summary>把启动参数转给已有窗口；连不上说明本进程是第一个实例。</summary>
     private static bool TryForwardToRunningInstance(string? cwd, string? file)
     {
-        var payload = JsonSerializer.Serialize(new ForwardRequest(cwd, file));
+        var payload = JsonSerializer.Serialize(new ForwardRequest(cwd, file), ProgramJsonContext.Default.ForwardRequest);
         for (var attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -337,7 +337,7 @@ internal static class Program
                     using var reader = new StreamReader(server);
                     var line = reader.ReadLine();
                     if (string.IsNullOrWhiteSpace(line)) continue;
-                    var request = JsonSerializer.Deserialize<ForwardRequest>(line);
+                    var request = JsonSerializer.Deserialize(line, ProgramJsonContext.Default.ForwardRequest);
                     if (request is not null) Deliver(request);
                 }
                 catch

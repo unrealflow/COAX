@@ -716,6 +716,7 @@ public static class AgentTerminalScenario
                 Vpn = vpn,
                 FileTree = new FileTreeViewModel(workspace),
                 FileViewer = new FileViewerViewModel(workspace),
+                SourceControl = new SourceControlViewModel(workspace),
                 VpnPanel = new VpnPanelViewModel(vpn),
                 AutomationPanel = new AutomationPanelViewModel(automation, workspace),
             };

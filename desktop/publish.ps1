@@ -19,14 +19,20 @@ param(
     [switch]$Compress,
     [switch]$R2R,
     [int]$MaxSizeMB = 200,
-    [switch]$NoClean
+    [switch]$NoClean,
+    [switch]$SkipMockAgent,
+    [switch]$SkipSpike,
+    [string]$OutputDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
-$out = Join-Path $repo "artifacts\$Runtime"
+$mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+$spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
+$out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime" }
+$spikeOut = "$out-spike"
 
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop 'Coax.Desktop\conpty\win-x64\conpty.dll'
@@ -68,6 +74,60 @@ else {
 dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 
+# --mock 零额度冒烟要用 MockAgent：目录形态合并进主包根目录（应用目录优先于 bin 回退）。
+# 主包已有同一份 BCL，只补缺失文件；单文件形态会把 70 MB 运行时再打一份。
+if (-not $SkipMockAgent) {
+    $mockOut = Join-Path $out 'mock'
+    $mockArgs = @(
+        'publish', $mockProject,
+        '-c', $Configuration,
+        '-r', $Runtime,
+        '--self-contained', 'true',
+        '-p:DebugType=none',
+        '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
+        '-o', $mockOut
+    )
+    dotnet @mockArgs
+    if ($LASTEXITCODE -ne 0) { Write-Output "MOCK-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+    if (-not (Test-Path -LiteralPath (Join-Path $mockOut 'Coax.MockAgent.exe'))) {
+        Write-Output "MOCK-MISSING $mockOut"; exit 1
+    }
+    $added = 0
+    foreach ($f in Get-ChildItem -LiteralPath $mockOut -Recurse -File) {
+        $rel = $f.FullName.Substring($mockOut.Length + 1)
+        $dest = Join-Path $out $rel
+        if (Test-Path -LiteralPath $dest) { continue }
+        $destDir = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+        $added++
+    }
+    Remove-Item -LiteralPath $mockOut -Recurse -Force
+    Write-Output ("MOCK-MERGE added={0}" -f $added)
+}
+
+# Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
+if (-not $SkipSpike) {
+    if ((Test-Path $spikeOut) -and -not $NoClean) { Remove-Item $spikeOut -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $spikeOut | Out-Null
+    $spikeArgs = @(
+        'publish', $spikeProject,
+        '-c', $Configuration,
+        '-r', $Runtime,
+        '--self-contained', 'true',
+        '-p:DebugType=none',
+        '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
+        '-p:PublishReadyToRun=false',
+        '-o', $spikeOut
+    )
+    dotnet @spikeArgs
+    if ($LASTEXITCODE -ne 0) { Write-Output "SPIKE-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+    Get-ChildItem $spikeOut -Recurse -File -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+    Write-Output ("SPIKE-OUT {0}" -f $spikeOut)
+}
+
 # SkiaSharp / HarfBuzzSharp 会把包内原生 .pdb 复制进发布目录（约 100 MiB），单文件/目录都不该带。
 Get-ChildItem $out -Recurse -File -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
 
@@ -89,9 +149,15 @@ if ($sizeMb -gt $MaxSizeMB) {
 }
 
 # 形态标记放在发布目录外：run.ps1 默认要纯 IL，看到旧标记（或没有标记）就重发。
-$formPath = Join-Path $repo "artifacts\.publish-form-$Runtime.txt"
+# 自定义 -OutputDir 是旁路产物（例如单文件对比），不能改写默认基线的标记。
 $form = if ($R2R) { 'r2r' } else { 'il' }
-Set-Content -LiteralPath $formPath -Value $form -NoNewline -Encoding ascii
-Write-Output "FORM-TAG $form"
+if ($OutputDir) {
+    Write-Output "FORM-TAG skipped  custom-out=$out"
+}
+else {
+    $formPath = Join-Path $repo "artifacts\.publish-form-$Runtime.txt"
+    Set-Content -LiteralPath $formPath -Value $form -NoNewline -Encoding ascii
+    Write-Output "FORM-TAG $form"
+}
 
 exit 0

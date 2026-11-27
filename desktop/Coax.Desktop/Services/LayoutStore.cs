@@ -140,7 +140,7 @@ public static class LayoutStore
         try
         {
             if (!File.Exists(StorePath)) return new LayoutState();
-            var state = JsonSerializer.Deserialize<LayoutState>(File.ReadAllText(StorePath), Json);
+            var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), LayoutJsonContext.Default.LayoutState);
             return Normalize(state ?? new LayoutState());
         }
         catch
@@ -159,7 +159,7 @@ public static class LayoutStore
             var parent = Path.GetDirectoryName(StorePath);
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             var tmp = StorePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(Normalize(state), Json));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(Normalize(state), LayoutJsonContext.Default.LayoutState));
             File.Move(tmp, StorePath, overwrite: true);
         }
         catch

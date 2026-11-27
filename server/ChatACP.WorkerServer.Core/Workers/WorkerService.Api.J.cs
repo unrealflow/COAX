@@ -29,11 +29,11 @@ public partial class WorkerService
             try
             {
                 RevertFile(workerId, path);
-                reverted.Add(path);
+                reverted.AddValue(path);
             }
             catch (Exception err)
             {
-                errors.Add(new JsonObject { ["path"] = path, ["error"] = err.Message });
+                errors.AddNode((JsonNode)new JsonObject { ["path"] = path, ["error"] = err.Message });
             }
         }
         return new JsonObject
@@ -71,7 +71,7 @@ public partial class WorkerService
         {
             ["workerId"] = workerId,
             ["localId"] = sess.LocalId,
-            ["messages"] = JsonSerializer.SerializeToNode(earlier, JsonOpts) ?? new JsonArray(),
+            ["messages"] = JsonSerializer.SerializeToNode(earlier, CoreWebJsonContext.Default.ListWorkerMessageRecord) ?? new JsonArray(),
             ["more"] = more,
             ["revision"] = sess.MessagesRevision,
         };

@@ -94,7 +94,7 @@ public static partial class OrchestratorPlanner
         var array = new JsonArray();
         foreach (var issue in capped)
         {
-            array.Add(new JsonObject
+            array.AddNode((JsonNode)new JsonObject
             {
                 ["code"] = issue.Code,
                 ["path"] = issue.Path,
@@ -136,8 +136,8 @@ public static partial class OrchestratorPlanner
             ["model"] = modelId,
             ["messages"] = new JsonArray
             {
-                new JsonObject { ["role"] = "system", ["content"] = systemPrompt },
-                new JsonObject { ["role"] = "user", ["content"] = userContent },
+                (JsonNode)new JsonObject { ["role"] = "system", ["content"] = systemPrompt },
+                (JsonNode)new JsonObject { ["role"] = "user", ["content"] = userContent },
             },
             ["temperature"] = 0.1,
         }.ToJsonString();

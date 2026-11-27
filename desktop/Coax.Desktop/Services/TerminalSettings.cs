@@ -229,7 +229,7 @@ public static class TerminalSettings
         TrustedWorkspaces = list;
         var config = SharedConfig.Load(FileName);
         var array = new System.Text.Json.Nodes.JsonArray();
-        foreach (var item in list) array.Add(item);
+        foreach (var item in list) array.AddValue(item);
         config.Set(array, "terminal", "trustedWorkspaces");
         config.Save();
         Changed?.Invoke();

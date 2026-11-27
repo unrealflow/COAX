@@ -100,7 +100,7 @@ public sealed partial class WciIndex
         var items = new JsonArray();
         foreach (var (_, rel, score, symbols) in top)
         {
-            items.Add(new JsonObject
+            items.AddNode((JsonNode)new JsonObject
             {
                 ["path"] = rel,
                 ["score"] = score,
@@ -129,13 +129,13 @@ public sealed partial class WciIndex
             var abs = Resolve(input);
             if (abs is null || !_byPath!.TryGetValue(abs, out var segs))
             {
-                items.Add(new JsonObject { ["path"] = input, ["status"] = "not_indexed" });
+                items.AddNode((JsonNode)new JsonObject { ["path"] = input, ["status"] = "not_indexed" });
                 continue;
             }
             var arr = new JsonArray();
             foreach (var s in segs.Take(maxPerFile))
             {
-                arr.Add(new JsonObject
+                arr.AddNode((JsonNode)new JsonObject
                 {
                     ["segmentId"] = s.Id,
                     ["symbol"] = s.Symbol,
@@ -145,7 +145,7 @@ public sealed partial class WciIndex
                     ["hash"] = s.Hash,
                 });
             }
-            items.Add(new JsonObject { ["path"] = Rel(abs), ["status"] = "ok", ["segments"] = arr });
+            items.AddNode((JsonNode)new JsonObject { ["path"] = Rel(abs), ["status"] = "ok", ["segments"] = arr });
         }
         return new JsonObject { ["status"] = "ok", ["items"] = items };
     }
@@ -159,7 +159,7 @@ public sealed partial class WciIndex
         {
             if (!_byId!.TryGetValue(id, out var seg))
             {
-                items.Add(new JsonObject { ["segmentId"] = id, ["status"] = "miss" });
+                items.AddNode((JsonNode)new JsonObject { ["segmentId"] = id, ["status"] = "miss" });
                 continue;
             }
             // 活盘校验：文件被改过就拒绝用旧切片，避免把过期内容当现状返回。
@@ -167,13 +167,13 @@ public sealed partial class WciIndex
             try { current = ChatACP.WorkerServer.Core.Text.TextCodec.ReadOrNull(seg.Path) ?? ""; }
             catch (Exception ex)
             {
-                items.Add(new JsonObject { ["segmentId"] = id, ["status"] = "stale", ["note"] = ex.Message });
+                items.AddNode((JsonNode)new JsonObject { ["segmentId"] = id, ["status"] = "stale", ["note"] = ex.Message });
                 continue;
             }
             var lines = current.Replace("\r\n", "\n").Split('\n');
             if (seg.EndLine > lines.Length)
             {
-                items.Add(new JsonObject
+                items.AddNode((JsonNode)new JsonObject
                 {
                     ["segmentId"] = id,
                     ["path"] = Rel(seg.Path),
@@ -185,7 +185,7 @@ public sealed partial class WciIndex
             }
             var slice = string.Join('\n', lines[(seg.StartLine - 1)..seg.EndLine]);
             var truncated = slice.Length > maxChars;
-            items.Add(new JsonObject
+            items.AddNode((JsonNode)new JsonObject
             {
                 ["segmentId"] = id,
                 ["path"] = Rel(seg.Path),
@@ -232,7 +232,7 @@ public sealed partial class WciIndex
                      .OrderBy(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Take(limit))
         {
             seen.Add(path);
-            items.Add(new JsonObject { ["path"] = Rel(path), ["distance"] = d, ["via"] = "static" });
+            items.AddNode((JsonNode)new JsonObject { ["path"] = Rel(path), ["distance"] = d, ["via"] = "static" });
         }
 
         // 历史共读图通道：静态引用之外，把"总在同一批检索里出现"的文件补进来（plan §4.8 cooccurrence）。
@@ -247,7 +247,7 @@ public sealed partial class WciIndex
                 {
                     if (items.Count >= limit) break;
                     if (!seen.Add(kv.Key)) continue;
-                    items.Add(new JsonObject
+                    items.AddNode((JsonNode)new JsonObject
                     {
                         ["path"] = Rel(kv.Key),
                         ["distance"] = 1,
