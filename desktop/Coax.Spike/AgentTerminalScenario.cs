@@ -863,6 +863,15 @@ public static class AgentTerminalScenario
     private static async Task LiveTerminalAssertionsAsync(string root, List<string> failures)
     {
         Console.WriteLine("== 真 ConPTY 快照 / 历史（P3 / P4）==");
+        if (TerminalViewModel.ControlRendering)
+        {
+            // 控件路径下 PTY 由面板 Attach 之后才起输出泵（见 TerminalViewModel.EnsureStarted），
+            // 控制台 Spike 没有面板，这组断言在默认形态下无从执行。桌面端 tcp 场景用真实面板覆盖同一条链路；
+            // 本组逻辑本身在 COAX_TERMINAL_LEGACY=1 下实测。
+            Console.WriteLine("  skip: 控件路径的输出泵随面板 Attach 启动，无头 Spike 无面板；" +
+                              "覆盖见桌面端 tcp 场景，或 COAX_TERMINAL_LEGACY=1 重跑本场景");
+            return;
+        }
         var vm = new TerminalViewModel(root, action => action(), shellIntegration: true);
         try
         {
@@ -988,6 +997,12 @@ public static class AgentTerminalScenario
         }
 
         Console.WriteLine("== 真 Windows PowerShell 5.1（P4 差异实测）==");
+        if (TerminalViewModel.ControlRendering)
+        {
+            Console.WriteLine("  skip: 控件路径的输出泵随面板 Attach 启动，无头 Spike 无面板；" +
+                              "覆盖见桌面端 tcp 场景，或 COAX_TERMINAL_LEGACY=1 重跑本场景");
+            return;
+        }
         var vm = new TerminalViewModel(root, action => action(), shellIntegration: true);
         try
         {

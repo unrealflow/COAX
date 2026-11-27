@@ -258,9 +258,11 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
                 // OutputDataReceived 的最后一块可能晚于 Exited：无参 WaitForExit() 会等异步输出
                 // 事件处理完再返回，保证 Complete 之后不再有 Append（注册表会丢弃过期输出）。
                 try { _process.WaitForExit(); } catch (Exception) { /* 已被 Dispose / 句柄已关 */ }
-                _exited.TrySetResult(_exitCode);
+                // 先落终态、再放 wait_for_exit：调用方拿到退出码时注册表已经收完全部输出，
+                // 紧接着读 OutputTail 不会漏掉最后一批合批中的尾行。
                 _handle?.Complete(_exitCode,
                     _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
+                _exited.TrySetResult(_exitCode);
             };
             _process.Start();
             _process.BeginOutputReadLine();

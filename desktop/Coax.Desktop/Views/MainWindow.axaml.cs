@@ -1697,6 +1697,8 @@ public partial class MainWindow : Window
                 await Dispatcher.UIThread.InvokeAsync(() => _vm.Terminal.SendRaw("\u0003"));
                 await ShotAsync(dir, "13c-terminal-live");
                 await DumpStylesAsync(dir, "13c-terminal-live");
+                // 拖放（OLE → Drop → 引号路径粘贴）专项：旧面板投递真实 Drop 事件，见探针文件。
+                await RunTerminalDropProbeAsync(dir);
                 await Dispatcher.UIThread.InvokeAsync(() => _vm.TerminalOpen = false);
 
                 await Dispatcher.UIThread.InvokeAsync(() =>

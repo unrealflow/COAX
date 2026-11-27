@@ -1183,4 +1183,110 @@ public partial class MainWindow
         var index = (int)Math.Ceiling(sorted.Count * q) - 1;
         return sorted[Math.Clamp(index, 0, sorted.Count - 1)];
     }
+
+    /// <summary>
+    /// 拖放专项取证：用真实文件项构造 <see cref="DataTransfer"/>，向终端面板投递 <see cref="DragDrop.DropEvent"/>，
+    /// 断言面板把含空格的路径加引号后粘贴进 PTY 并在终端输出里看到回显。
+    /// 处理器在两种形态各自注册（控件形态 <see cref="TerminalPanel"/>，LEGACY <see cref="LegacyTerminalPanel"/>）。
+    /// </summary>
+    private async Task RunTerminalDropProbeAsync(string dir)
+    {
+        var probePath = Path.Combine(dir, "13e-terminal-drop.probe.txt");
+        var droppedFile = Path.Combine(dir, "drop probe.txt");
+        var lines = new List<string>();
+        await File.WriteAllTextAsync(droppedFile, "coax drop probe\n");
+        var itemPath = droppedFile;
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            // 拖放处理器：控件形态挂在 TerminalPanel、LEGACY 形态挂在 LegacyTerminalPanel。
+            // 右栏页签 / 工作台里可能同时存在多个面板：按 DataContext 认准主终端那一个，优先可见实例，
+            // 避免把事件投到隐藏面板导致「投递成功但没人显示」。
+            var control = TerminalViewModel.ControlRendering;
+            Control? panel = null;
+            var candidates = 0;
+            if (control)
+            {
+                var panels = this.GetVisualDescendants().OfType<TerminalPanel>()
+                    .Where(p => ReferenceEquals(p.DataContext, _vm?.Terminal)).ToArray();
+                candidates = panels.Length;
+                panel = panels.FirstOrDefault(p => p.IsEffectivelyVisible) ?? panels.FirstOrDefault();
+            }
+            else
+            {
+                var panels = this.GetVisualDescendants().OfType<LegacyTerminalPanel>()
+                    .Where(p => ReferenceEquals(p.DataContext, _vm?.Terminal)).ToArray();
+                candidates = panels.Length;
+                panel = panels.FirstOrDefault(p => p.IsEffectivelyVisible) ?? panels.FirstOrDefault();
+            }
+            var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            var file = storage is null || !File.Exists(droppedFile)
+                ? null
+                : await storage.TryGetFileFromPathAsync(new Uri(droppedFile));
+            lines.Add($"mode={(control ? "control" : "legacy")} panel={panel is not null} candidates={candidates} " +
+                      $"visible={(panel?.IsEffectivelyVisible ?? false)} running={_vm?.Terminal.Running} " +
+                      $"allowDrop={panel is not null && DragDrop.GetAllowDrop(panel)} storageFile={file is not null}");
+            if (panel is not null)
+            {
+                var panelVm = panel switch
+                {
+                    TerminalPanel tp => tp.VmForProbe,
+                    LegacyTerminalPanel lp => lp.VmForProbe,
+                    _ => null,
+                };
+                lines.Add($"panelVmSame={ReferenceEquals(panelVm, _vm?.Terminal)} panelVmRunning={panelVm?.Running} " +
+                          $"panelDataContextSame={ReferenceEquals(panel.DataContext, _vm?.Terminal)}");
+            }
+            if (panel is null || file is null)
+            {
+                lines.Add("skip: 未找到绑定主终端的可见面板，或文件项构造失败");
+                return;
+            }
+            // 文件项走 URI 往返后会规范化（短名 → 长名），期望文本以它自己的 Path 为准。
+            itemPath = file.Path.LocalPath;
+            lines.Add($"itemPath='{itemPath}'");
+            lines.Add($"beforeLen={_vm?.Terminal.PlainText.Length ?? -1}");
+            var transfer = new DataTransfer();
+            transfer.Add(DataTransferItem.Create(DataFormat.File, file));
+            var args = new DragEventArgs(DragDrop.DropEvent, transfer, panel, new Point(8, 8), KeyModifiers.None);
+            panel.RaiseEvent(args);
+            lines.Add($"dropHandled={args.Handled} dropEffects={args.DragEffects}");
+        });
+        if (lines[^1].StartsWith("skip", StringComparison.Ordinal))
+        {
+            await File.WriteAllTextAsync(probePath, string.Join("\n", lines) + "\n");
+            return;
+        }
+        await Task.Delay(1400);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var afterDrop = _vm?.Terminal.PlainText ?? "";
+            var flatDrop = string.Concat(afterDrop.Split('\n').Select(l => l.TrimEnd()));
+            lines.Add($"afterDropLen={afterDrop.Length} " +
+                      $"afterDropEcho={flatDrop.Contains("drop probe.txt", StringComparison.Ordinal)}");
+            File.WriteAllText(probePath, string.Join("\n", lines) + "\n");
+        });
+        // 对照组：同一 VM 直接粘贴一个标记。用来区分「拖放事件没到处理器」与「粘贴本身没回显」。
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.Terminal.SendPaste("probe-direct-paste-marker"));
+        await Task.Delay(1200);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var text = _vm?.Terminal.PlainText ?? "";
+            // 终端按列宽折行：把行尾空白去掉再拼成一整串，才能断言跨行的路径与引号。
+            var flat = string.Concat(text.Split('\n').Select(l => l.TrimEnd()));
+            var quoted = "\"" + itemPath + "\"";
+            lines.Add($"afterLen={text.Length} " +
+                      $"echoedQuoted={flat.Contains(quoted, StringComparison.Ordinal)} " +
+                      $"echoedAny={flat.Contains("drop probe.txt", StringComparison.Ordinal)} " +
+                      $"directPaste={flat.Contains("probe-direct-paste-marker", StringComparison.Ordinal)}");
+            var dropRow = text.Split('\n').Select(l => l.TrimEnd())
+                .FirstOrDefault(l => l.Contains("drop probe.txt", StringComparison.Ordinal)) ?? "";
+            lines.Add($"dropRow='{dropRow}'");
+            lines.Add($"tail='{TailLines(text, 3)}'");
+            File.WriteAllText(probePath, string.Join("\n", lines) + "\n");
+        });
+        await ShotAsync(dir, "13e-terminal-drop");
+        // 清掉输入行里刚粘贴的路径与对照标记，避免后续命令把它们当参数执行。
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.Terminal.SendControl("\u0003"));
+        await Task.Delay(400);
+    }
 }

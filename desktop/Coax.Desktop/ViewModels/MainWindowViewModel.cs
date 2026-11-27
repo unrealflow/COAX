@@ -4650,6 +4650,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     partial void OnDiffOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
 
+    // 浮层宿主 OverlayHost.IsHitTestVisible 绑在 AnyOverlayOpen 上：漏通知时菜单可见但整层
+    // 不接收指针输入（主题菜单就是这么失效的），所以每个浮层开关都要回发一次。
+    partial void OnThemeMenuOpenChanged(bool value) => OnPropertyChanged(nameof(AnyOverlayOpen));
+
     partial void OnQuotaPercentChanged(double value) => OnPropertyChanged(nameof(InsUsageFillWidth));
 
     partial void OnSelectedInsChannelChanged(InsChannelRow? value) => RebuildInsDetail();

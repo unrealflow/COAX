@@ -18,9 +18,9 @@
     <SelfContained>true</SelfContained>
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>full</TrimMode>
-    <!-- 无 ICU 依赖：界面文本与数字格式不依赖区域设置；需要本地化格式时改回 false。 -->
-    <InvariantGlobalization>true</InvariantGlobalization>
-    <InvariantTimezone>true</InvariantTimezone>
+    <!-- 不启用 InvariantGlobalization / InvariantTimezone：二者把 CurrentCulture 固定成不变文化、
+       本地时区固定成 UTC，界面里的 ToLocalTime() 时刻会整体偏移（UTC+8 机器上差 8 小时）、
+       日期与排序也退回英文不变格式。实测只省约 0.2 MiB，不值得换这些行为差异。 -->
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <!-- 反射式 STJ 在 AOT 下会抛异常；所有落盘 DTO 走源生成上下文。 -->
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>

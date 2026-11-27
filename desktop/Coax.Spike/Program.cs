@@ -209,6 +209,11 @@ if (scenario is "t2t1")
     await T1Scenario.RunAsync(cwd, failures);
 }
 
+if (scenario is "culture" or "cult")
+{
+    CultureScenario.Run(failures);
+}
+
 wireSink?.Flush();
 wireSink?.Dispose();
 

@@ -117,9 +117,22 @@ public partial class LegacyTerminalPanel : UserControl
 
     private TerminalViewModel? Vm => _vm;
 
+    /// <summary>拖放探针的诊断入口：确认面板实际持有的 VM 与主终端是否为同一实例。</summary>
+    internal TerminalViewModel? VmForProbe => _vm;
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
+        BindViewModel();
+    }
+
+    /// <summary>
+    /// 把 DataContext 上的 <see cref="TerminalViewModel"/> 接成当前 VM：退订旧的、订阅新的并初始化控件句柄。
+    /// 除 DataContextChanged 外，挂载时也要补一次——继承来的 DataContext 在挂载路径上可能不发变化通知，
+    /// 只靠前者会让 <c>_vm</c> 停在 null，拖放、可见性启动与选区订阅都会静默失效。
+    /// </summary>
+    private void BindViewModel()
+    {
         if (_vm is not null)
         {
             _vm.Lines.CollectionChanged -= OnLinesChanged;
@@ -172,6 +185,7 @@ public partial class LegacyTerminalPanel : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        if (_vm is null) BindViewModel();
         // IsEffectivelyVisible 是普通属性（没有可订阅的变更通知），用布局回调采边沿：
         // 页签被切到前台（点页签 / 新建页签 / 打开右栏）后把键盘交给终端。
         LayoutUpdated -= OnLayoutForVisibility;

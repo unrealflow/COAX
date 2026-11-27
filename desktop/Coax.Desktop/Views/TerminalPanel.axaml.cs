@@ -73,6 +73,31 @@ public partial class TerminalPanel : UserControl
             Content = _legacyHost;
             _control = null;
         }
+        else
+        {
+            // 拖入文件：终端控件本身不处理拖放，面板按旧面板同一规则把路径加引号后粘贴（R2）。
+            // LEGACY 形态由 LegacyTerminalPanel 自己注册，避免同一事件被两层各贴一遍。
+            DragDrop.SetAllowDrop(this, true);
+            AddHandler(DragDrop.DragOverEvent, OnTerminalDragOver);
+            AddHandler(DragDrop.DropEvent, OnTerminalDrop);
+        }
+    }
+
+    private void OnTerminalDragOver(object? sender, DragEventArgs e)
+    {
+        var files = e.DataTransfer?.TryGetFiles();
+        e.DragEffects = files is { Length: > 0 } ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
+    private void OnTerminalDrop(object? sender, DragEventArgs e)
+    {
+        var files = e.DataTransfer?.TryGetFiles();
+        var paths = files?.Select(item => item.Path.LocalPath)
+            .Where(path => !string.IsNullOrEmpty(path)).ToArray();
+        if (paths is null || paths.Length == 0) return;
+        var text = string.Join(' ', paths.Select(path => path.Contains(' ') ? "\"" + path + "\"" : path));
+        _vm?.SendPaste(text);
+        e.Handled = true;
     }
 
     private CheckBox? FindCheck()
@@ -645,6 +670,9 @@ public partial class TerminalPanel : UserControl
 
     /// <summary>取证入口：当前控件（旧面板模式下为 null）。</summary>
     internal TerminalControl? Control => _control;
+
+    /// <summary>拖放探针的诊断入口：确认面板实际持有的 VM 与主终端是否为同一实例。</summary>
+    internal TerminalViewModel? VmForProbe => _vm;
 
     /// <summary>取证入口：控件是否已经接管这条 PTY。</summary>
     internal bool Attached => _attached;

@@ -29,6 +29,13 @@ $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
+# AOT 的隐式包（ILCompiler / ILLink）会写进锁文件；让每个工程写到 artifacts 下的独立锁文件，
+# 保持 packages.lock.json 只反映 IL 链路的依赖（否则 IL 的 --locked-mode restore 报 NU1004）。
+$aotLockDir = Join-Path $repo 'artifacts\aot-lock'
+New-Item -ItemType Directory -Force -Path $aotLockDir | Out-Null
+$desktopLock = Join-Path $aotLockDir 'Coax.Desktop.lock.json'
+$mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
+$spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop "Coax.Desktop\conpty\$Runtime\conpty.dll"
@@ -48,10 +55,12 @@ $publishArgs = @(
     '-c', $Configuration,
     '-r', $Runtime,
     '--self-contained', 'true',
+    # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
+    # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
+    "-p:NuGetLockFilePath=$desktopLock",
     '-p:PublishAot=true',
     '-p:PublishTrimmed=true',
     '-p:TrimMode=full',
-    '-p:InvariantGlobalization=true',
     '-p:JsonSerializerIsReflectionEnabledByDefault=false',
     '-p:EnableTrimAnalyzer=true',
     '-p:EnableAotAnalyzer=true',
@@ -71,10 +80,12 @@ if (-not $SkipMockAgent) {
         '-c', $Configuration,
         '-r', $Runtime,
         '--self-contained', 'true',
+        # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
+        # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
+        "-p:NuGetLockFilePath=$mockLock",
         '-p:PublishAot=true',
         '-p:PublishTrimmed=true',
         '-p:TrimMode=full',
-        '-p:InvariantGlobalization=true',
         '-p:JsonSerializerIsReflectionEnabledByDefault=false',
         '-p:DebugType=none',
         '-p:StripSymbols=true',
@@ -101,10 +112,12 @@ if (-not $SkipSpike) {
         '-c', $Configuration,
         '-r', $Runtime,
         '--self-contained', 'true',
+        # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
+        # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
+        "-p:NuGetLockFilePath=$spikeLock",
         '-p:PublishAot=true',
         '-p:PublishTrimmed=true',
         '-p:TrimMode=full',
-        '-p:InvariantGlobalization=true',
         '-p:JsonSerializerIsReflectionEnabledByDefault=false',
         '-p:EnableTrimAnalyzer=true',
         '-p:EnableAotAnalyzer=true',
@@ -116,6 +129,16 @@ if (-not $SkipSpike) {
     dotnet @spikeArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "SPIKE-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
     Get-ChildItem $spikeOut -Recurse -File -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+    # tc / tcp 场景要跑同目录的桌面宿主与随包 ConPTY：AOT 的桌面 exe 不随 Spike 发布产出，补一份，
+    # 否则这两个场景在 AOT 产物目录里只能回退 kernel32 / 找不到 Coax.Desktop.exe。
+    $deskExe = Join-Path $out 'Coax.Desktop.exe'
+    if ((Test-Path -LiteralPath $deskExe) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut 'Coax.Desktop.exe'))) {
+        Copy-Item -LiteralPath $deskExe -Destination $spikeOut -Force
+    }
+    $conptySrc = Join-Path $out 'conpty'
+    if ((Test-Path -LiteralPath $conptySrc) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut 'conpty'))) {
+        Copy-Item -LiteralPath $conptySrc -Destination $spikeOut -Recurse -Force
+    }
     Write-Output ("SPIKE-OUT {0}" -f $spikeOut)
 }
 
