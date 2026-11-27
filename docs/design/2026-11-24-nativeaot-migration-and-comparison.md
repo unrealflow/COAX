@@ -7,7 +7,7 @@
 ## 0. 结论
 
 - 生产发布链路已可完全切换 NativeAOT：`desktop\publish-aot.ps1` 逐项发布 Desktop / MockAgent / Spike，`dotnet publish -p:PublishAot=true` 全链路 **0 error、0 IL2026、0 IL3050、0 IL2xxx 警告**，未使用任何全局 `NoWarn` / `SuppressTrimAnalysisWarnings` / `UnconditionalSuppressMessage`。
-- AOT 产物 `artifacts\win-x64-aot`：**59.96 MiB / 13 文件 / 0 PDB**（体积闸门口径，不含 mock agent），主 exe 37.45 MiB；带 `--mock` 的随包形态为 64.99 MiB / 14 文件。
+- AOT 产物 `artifacts\win-x64-aot`：不含 mock 的 13 个文件合计 **59.96 MiB / 0 PDB**，主 exe 37.45 MiB；体积闸门按整个输出目录计，含 `Coax.MockAgent.exe` 为 64.99 MiB / 14 文件（上限 160 MiB）。
 - IL 基线保留并可运行：根 `build.ps1` / `run.ps1` / `desktop\publish.ps1` 行为不变；新增 `-OutputDir` / `-SkipMockAgent` / `-SkipSpike` 均为向后兼容的可选参数。
 - 四维对比（同机、同源码、Release、win-x64，`artifacts\bench\compare-il-aot-final3.md`）：包体 **-44.5%**（117.08 → 64.99 MiB）、启动中位数 **-74.6%**（1,467.6 → 372.9 ms）、WorkingSet 均值 **-11.7%**（391.30 → 345.49 MiB）、Spike r1 CPU 时间中位数 **-85.7%**（218.8 → 31.2 ms）。
 - 功能核实：xUnit 384/384；`Coax.Spike` **31 个场景在 AOT 与 IL 上各 31/31 PASS**（含 `all`/`basic`/`bridge`/`billing`、`r1`/`r2`/`r3`/`turn`、`recovery`/`pressure`、`vm`/`palette`/`ctx`/`termtitle`/`ih`、`ti`/`at` 与 12 个 `terminal-*`，新增 `culture` 含逐语言格式与时区解析）；GUI 取证三套各 **112 张 PNG**、`err.txt` 0 字节（AOT 控件形态 / AOT LEGACY 形态 / IL）；主题切换用**真实鼠标点击**走通并在 `agents.json` 落盘 `uiTheme`；拖放专项：AOT 窗口已注册 OLE drop target（`RegisterDragDrop` → `DRAGDROP_E_ALREADYREGISTERED`），真实 `DragEventArgs` 投递后路径以引号形式粘贴进 PTY 并在终端可见，控件与 LEGACY 两种形态都跑通（见 §7.4–§7.5）。
@@ -341,14 +341,17 @@ Europe/Berlin | base=01:00:00 | 12:00Z -> 13:00:00
 
 两步验证，均在 AOT 产物上执行：
 
-1. **OLE drop target 已注册**：探针进程枚举隐藏桌面上 `Coax.Desktop` 的顶层窗口（`hwnd=0x20510E0`，`title='COAX'`），`OleInitialize` 返回 S_OK，构造 `IDropTarget` 的 CCW 后调用 `RegisterDragDrop`：
+1. **OLE drop target 已注册**：探针进程在隐藏桌面上枚举 `Coax.Desktop` 进程的顶层窗口，`OleInitialize` 返回 S_OK，构造 `IDropTarget` 的 CCW 后调用 `RegisterDragDrop`。结果落盘在 `%TEMP%\coax-ole-final6\ole-target.txt`（最终 AOT 二进制）：
 
 ```text
 oleInitialize=0x00000000
-target hwnd=0x20510E0 pid=24728 class='Avalonia-23d58847-...' title='COAX' ccw=True register=0x80040101
+target hwnd=0xBB191C pid=39396 class='UAC_InputIndicatorOverlayWnd' title='' ccw=True register=0x00000000
+target hwnd=0x1D9164C pid=39396 class='UAC Input Indicator' title='' ccw=True register=0x00000000
+target hwnd=0x1DD172E pid=39396 class='Avalonia-72d91575-c8c5-4aee-bd46-c18377cba607' title='COAX' ccw=True register=0x80040101
+matchedWindows=3
 ```
 
-`0x80040101` = `DRAGDROP_E_ALREADYREGISTERED`，说明该窗口已经由 Avalonia Win32 后端注册过 drop target（探针的自检对照：新建窗口首次注册返回 0、二次注册返回 0x80040101、撤销后再次注册返回 0）。
+`0x80040101` = `DRAGDROP_E_ALREADYREGISTERED`：`COAX` 主窗口已经由 Avalonia Win32 后端注册过 drop target，探针本次注册被拒。另两个窗口是同一进程里的系统浮层，首次注册返回 `0x0`，探针随即撤销、没有改变被测状态。探针自检（`%TEMP%\coax-ole-final6\ole-selftest.txt`）证明这个判定有区分力：新建窗口首次注册 `0x0`、二次注册 `0x80040101`、撤销后再次注册 `0x0`。
 
 2. **Drop 事件到终端的落点**：取证剧本 `13e-terminal-drop` 用 `StorageProvider.TryGetFileFromPathAsync` 拿到真实 `IStorageFile`，组装 `DataTransfer` 后向绑定主终端、可见的 `TerminalPanel` 抛真实 `DragDrop.DropEvent`。AOT 与 IL 的结果一致：
 
