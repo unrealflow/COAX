@@ -122,7 +122,7 @@ public class TerminalManagerTests
     }
 
     [Fact]
-    public void RingBuffer_TruncatesOldLines()
+    public async Task RingBuffer_TruncatesOldLines()
     {
         var node = TestHarness.FindNodeExe();
         if (node is null) return;
@@ -142,8 +142,7 @@ public class TerminalManagerTests
                 ["cwd"] = dir,
             });
             var tid = created["terminalId"]?.GetValue<string>()!;
-            var wait = tm.WaitForExitAsync(new JsonObject { ["terminalId"] = tid, ["timeoutMs"] = 20_000 })
-                .GetAwaiter().GetResult();
+            var wait = await tm.WaitForExitAsync(new JsonObject { ["terminalId"] = tid, ["timeoutMs"] = 20_000 });
             var output = tm.Output(new JsonObject { ["terminalId"] = tid });
             var text = output["output"]?.GetValue<string>() ?? "";
             Assert.True(output["truncated"]?.GetValue<bool>(), "ring buffer should mark truncated");

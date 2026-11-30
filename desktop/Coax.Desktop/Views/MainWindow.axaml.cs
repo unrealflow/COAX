@@ -17,6 +17,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Acp;
@@ -29,6 +30,8 @@ namespace Coax.Desktop.Views;
 public partial class MainWindow : Window
 {
     private ScrollViewer? _scroll;
+    /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
+    private SessionRuntime? _scrollOwner;
     private Controls.TranscriptSelection? _transcriptSelection;
     private ScrollViewer? _workerTranscriptScroll;
     private System.Collections.Specialized.INotifyCollectionChanged? _workerTranscriptSource;
@@ -915,6 +918,24 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 多工作区 / 多 Session 切换探针（MainWindow.SessionSwitchProbe.cs）：
+            // 给了 --shot 目录时由这里分发，探针文件自己的静态构造会跳过，避免两条路径并发。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_SESSIONSWITCH") == "1")
+            {
+                try
+                {
+                    await RunSessionSwitchProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    WriteSessionSwitchReport(dir,
+                        "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                        (ex.StackTrace ?? "") + "\n");
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // §5 流式压力：mock agent 一次回放 N 轮历史（COAX_MOCK_HISTORY 或按会话 id 兜底 3000），
             // 采样积压字节、队列年龄、帧间隔与行数。默认不跑。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_STREAM") == "1")
@@ -929,6 +950,14 @@ public partial class MainWindow : Window
             if (Environment.GetEnvironmentVariable("COAX_PROBE_PERF") == "1")
             {
                 await RunPerfSceneProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 多会话 / 多工作区的视图状态归属（草稿 / 待发图 / WCI / 左导航列表）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_SESSIONLEAK") == "1")
+            {
+                await RunSessionIsolationProbeAsync(dir);
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
@@ -2244,7 +2273,7 @@ public partial class MainWindow : Window
                     var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(
                         new PixelSize(480, 300), new Vector(96, 96));
                     bitmap.Render(swatch);
-                    bitmap.Save(attachPath);
+                    bitmap.Save(attachPath, PngBitmapEncoderOptions.Default);
                 });
                 await Dispatcher.UIThread.InvokeAsync(async () =>
                 {
@@ -2640,7 +2669,7 @@ public partial class MainWindow : Window
                     ["allow:*", "deny:re:.*\\.env$", "ask:terminal*", "deny:*rm -rf*"]
                     """)!;
                     var policy = ChatACP.WorkerServer.Core.Workers.ConfirmPolicy.Parse("ask", rules);
-                    string Run(string title, string kind, string path) =>
+                    string Run(string title, string kind, string? path) =>
                         string.Join(":", policy.Explain(title, kind, path));
                     File.WriteAllText(Path.Combine(dir, "34-confirm-policy.probe.txt"),
                         $"live={_vm?.ConfirmPolicySummary}\n" +
@@ -4763,7 +4792,7 @@ string ComposerChildren(string shellName)
         using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new Avalonia.PixelSize(width, height), new Avalonia.Vector(96, 96));
         bitmap.Render(this);
         var path = Path.Combine(dir, name + ".png");
-        await Dispatcher.UIThread.InvokeAsync(() => bitmap.Save(path));
+        await Dispatcher.UIThread.InvokeAsync(() => bitmap.Save(path, PngBitmapEncoderOptions.Default));
     }
 
     /// <summary>
@@ -5496,7 +5525,7 @@ string ComposerChildren(string shellName)
             if (_shutdownStarted || _vm is not { } vm) return;
             var clock = Stopwatch.StartNew();
             vm.PrewarmStateProjection();
-            _narrowExpanded = !vm.SidebarCollapsed && ClientSize.Width < AutoCollapseBelow;
+            // 同上：预热的空跑不改窄窗展开意图，否则窄窗首次切换就会从 rail 抬成覆盖层。
             SyncNarrowChrome();
             ApplyLayoutColumns();
             MaterializePaneHosts();
@@ -5561,6 +5590,8 @@ string ComposerChildren(string shellName)
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
         vm.CopyRequested -= OnCopyRequested;
+        vm.NewTailRequested -= OnNewTailRequested;
+        vm.SessionViewChanged -= OnSessionViewChanged;
         vm.AgentTerminalFocusRequested -= OnAgentTerminalFocusRequested;
         vm.AgentTerminalDrawerOpened -= OnAgentTerminalDrawerOpened;
         vm.TerminalFileRefRequested -= OnTerminalFileRefRequested;
@@ -5622,6 +5653,8 @@ string ComposerChildren(string shellName)
         }
         _scroll = this.FindControl<ScrollViewer>("TranscriptScroll");
         if (_scroll is not null) _transcriptSelection = Controls.TranscriptSelection.Attach(_scroll);
+        // 切工作区时 AttachWorkspace 先于 Hook 发出会话切换事件，这里只补首挂时的归属。
+        _scrollOwner = vm.ActiveSessionRuntime;
         // 恢复布局可能直接停在某个页签：首帧前只实例化当前可见的那一块面板。
         MaterializePaneHosts();
         StartTrace.Mark($"hook.panes {hookClock.Elapsed.TotalMilliseconds:0.0}");
@@ -5661,11 +5694,13 @@ string ComposerChildren(string shellName)
         vm.PropertyChanged += OnViewModelPropertyChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.ScrollRequested += OnScrollRequested;
-        vm.NewTailRequested -= OnNewTailRequested;
         vm.FollowRequested -= OnFollowRequested;
         vm.FollowRequested += OnFollowRequested;
         vm.NewTailRequested -= OnNewTailRequested;
         vm.NewTailRequested += OnNewTailRequested;
+        // 会话视图换了一条：清选区 + 按目标会话恢复滚动位置。
+        vm.SessionViewChanged -= OnSessionViewChanged;
+        vm.SessionViewChanged += OnSessionViewChanged;
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
         vm.ComposerFocusRequested += OnComposerFocusRequested;
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
@@ -5929,14 +5964,31 @@ string ComposerChildren(string shellName)
         // 首次 TryStartNoGCRegion 会为凑预算做一次阻塞收集（实测 167 ms），所以只保护热切换。
         var warmSwitch = _workspaces.Residents.ContainsKey(full);
         var noGc = false;
-        if (warmSwitch)
+        // 高堆 / 上次预占过贵时直接让路：TryStartNoGCRegion 会先做一次阻塞收集，
+        // 那一下正是它想避免的暂停，不能每次都压在切工作区的关键路径上。
+        if (_noGcCooldown > 0) _noGcCooldown--;
+        var heapBytes = GC.GetTotalMemory(forceFullCollection: false);
+        var tryNoGc = warmSwitch && _noGcCooldown == 0 && heapBytes < NoGcHeapLimitBytes;
+        if (tryNoGc)
         {
             // 单独计时：堆较大时 TryStartNoGCRegion 会为凑预算做一次阻塞收集（实测 620 ms），
             // 它可能比它想避免的那次 GC 贵一个数量级，必须能从 trace 里读出来。
             var noGcClock = Stopwatch.StartNew();
             try { noGc = GC.TryStartNoGCRegion(16L * 1024 * 1024); }
             catch (InvalidOperationException) { /* 已在 no-GC 区里（重入）：沿用外层 */ }
-            StartTrace.Mark($"workspace.switch.nogc {noGcClock.Elapsed.TotalMilliseconds:0.0} ok={noGc}");
+            _noGcLastCostMs = noGcClock.Elapsed.TotalMilliseconds;
+            if (_noGcLastCostMs > NoGcCostLimitMs)
+            {
+                // 预占比它要挡的收集还贵：立刻退出并跳闸若干次热切换，让收集在空闲时发生。
+                if (noGc) { try { GC.EndNoGCRegion(); } catch (InvalidOperationException) { /* 预算失效 */ } }
+                noGc = false;
+                _noGcCooldown = NoGcCooldownSwitches;
+            }
+            StartTrace.Mark($"workspace.switch.nogc {_noGcLastCostMs:0.0} ok={noGc} heapMB={heapBytes / (1024 * 1024)} cooldown={_noGcCooldown}");
+        }
+        else if (warmSwitch)
+        {
+            StartTrace.Mark($"workspace.switch.nogc skip heapMB={heapBytes / (1024 * 1024)} cooldown={_noGcCooldown}");
         }
         try
         {
@@ -6156,7 +6208,9 @@ string ComposerChildren(string shellName)
             _layoutRestoreQueued = false;
             if (_vm is not { } vm) return;
             var clock = Stopwatch.StartNew();
-            _narrowExpanded = !vm.SidebarCollapsed && ClientSize.Width < AutoCollapseBelow;
+            // 这里不按「偏好是展开的」推断窄窗手动展开：切工作区会把这几个属性重发一遍，
+            // 推一次就等于每次切换都把 auto-rail 抬成覆盖层，窄窗 chrome 在切换前后不一致。
+            // 手动展开只由用户手势（点 rail / 拖中缝 / 切侧栏）置位。
             SyncNarrowChrome();
             ApplyLayoutColumns();
             MaterializePaneHosts();
@@ -6191,8 +6245,10 @@ string ComposerChildren(string shellName)
                 QueueLayoutRestore();
                 return;
             }
-            // 窄窗里手动展开：记住这是用户意图，之后不再被自动折叠覆盖。
-            _narrowExpanded = _vm is { SidebarCollapsed: false } && ClientSize.Width < AutoCollapseBelow;
+            // 窄窗里手动展开侧栏（SidebarCollapsed 翻转）才是用户意图；右栏开合 / 切页签与侧栏无关，
+            // 不能因为在窄窗里点了右栏页签就把 rail 抬成 280 覆盖层。
+            if (e.PropertyName is nameof(MainWindowViewModel.SidebarCollapsed))
+                _narrowExpanded = _vm is { SidebarCollapsed: false } && ClientSize.Width < AutoCollapseBelow;
             // 打开文件这条链把 DetailsOpen / DetailsTab 合并成一次落位（见 OpenFileIn）：
             // 批内不各自重排列，由调用方一次算完再落盘。
             if (_panelApplyBatch) return;
@@ -6530,6 +6586,34 @@ string ComposerChildren(string shellName)
         _vm.ReportAtBottom(mode != TranscriptAutoScroll.Mode.Browsing);
     }
 
+    /// <summary>
+    /// 活动会话换了一条（切标签 / 切工作区）：离场会话先收下自己的滚动偏移，再清掉上一条会话的
+    /// 文本选区，最后按目标会话的贴底状态恢复会话流。少了这一步，切换后滚动条停在上一块内容的
+    /// 位置，选中范围还会指向已经不在屏幕上的行。
+    /// </summary>
+    private void OnSessionViewChanged(SessionRuntime? runtime)
+    {
+        if (_scroll is null) return;
+        // 离场会话的 AtBottom 已被 ActivateSession 换成目标会话的，偏移也只能在这里补存。
+        if (_scrollOwner is { } leaving && !ReferenceEquals(leaving, runtime))
+            leaving.ScrollOffset = _scroll.Offset.Y;
+        _scrollOwner = runtime;
+        _transcriptSelection?.Clear();
+        RestoreTranscriptScroll(runtime);
+    }
+
+    /// <summary>按目标会话自己的阅读位置恢复会话流：贴底的重新钉底，浏览中的回到保存的偏移。</summary>
+    private void RestoreTranscriptScroll(SessionRuntime? runtime)
+    {
+        // 版面量完再定位：虚拟化面板这一拍的 Extent 还没定，直接写偏移会被夹到 0。
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_scroll is null || !ReferenceEquals(_scrollOwner, runtime)) return;   // 又切了一次：由后一次恢复
+            if (runtime is null || runtime.AtBottom) TranscriptAutoScroll.Rehydrate(_scroll);
+            else TranscriptAutoScroll.RestoreBrowsing(_scroll, runtime.ScrollOffset);
+        }, DispatcherPriority.Loaded);
+    }
+
     private void OnCopyRequested(string text) =>
         Dispatcher.UIThread.Post(() => _ = CopyToClipboardAsync(text));
 
@@ -6653,6 +6737,12 @@ string ComposerChildren(string shellName)
     private bool _layoutRestoreQueued;
     // 揭幕后把首刀切换的冷路径空跑一次（见 QueueSwitchPrewarm）。
     private bool _switchPrewarmed;
+    // 热切换的 no-GC 预占是「便宜才做」：高堆或上次预占过贵时让路，避免阻塞收集压在切换关键路径上。
+    private const long NoGcHeapLimitBytes = 256L * 1024 * 1024;
+    private const double NoGcCostLimitMs = 4;
+    private const int NoGcCooldownSwitches = 20;
+    private int _noGcCooldown;
+    private double _noGcLastCostMs;
 
     private const double RailWidth = 56;
     /// <summary>侧栏内容的最小宽度（dsh 的会话行 264）。展开态这一列直接是内容，图标 rail 不再常驻。</summary>
@@ -7360,7 +7450,7 @@ string ComposerChildren(string shellName)
     /// <summary>页签内联重命名：一个小浮层 + Enter / 取消，不新开对话框（R1）。</summary>
     private void ShowRenameTabFlyout(Control anchor, DetailsTabRow row)
     {
-        var box = new TextBox { Text = row.Title, Width = 220, Watermark = "页签名称" };
+        var box = new TextBox { Text = row.Title, Width = 220, PlaceholderText = "页签名称" };
         var ok = new Button { Content = "重命名", Classes = { "miniBtn" } };
         var cancel = new Button { Content = "取消", Classes = { "miniBtn" } };
         var buttons = new StackPanel
@@ -8354,7 +8444,7 @@ string ComposerChildren(string shellName)
                 this.GetVisualDescendants().OfType<TextBlock>()
                     .Any(b => b.DataContext is AgentRunTurnRow r &&
                               string.Equals(r.Id, entry.Id, StringComparison.Ordinal) &&
-                              b.Text.Contains(entry.WorkspaceLabel, StringComparison.Ordinal)));
+                              b.Text?.Contains(entry.WorkspaceLabel, StringComparison.Ordinal) == true));
             Add($"[AT1d] workspaceLabel vm='{entry.WorkspaceLabel}' origin='{entry.OriginLabel}' " +
                 $"rendered=[{string.Join(" | ", metas)}] bound={bound}");
         }
@@ -9578,7 +9668,7 @@ string ComposerChildren(string shellName)
                 new Avalonia.PixelSize((int)Math.Round(size.Width * 2), (int)Math.Round(size.Height * 2)),
                 new Avalonia.Vector(192, 192));
             bmp.Render(target);
-            await Dispatcher.UIThread.InvokeAsync(() => bmp.Save(Path.Combine(dir, name + ".png")));
+            await Dispatcher.UIThread.InvokeAsync(() => bmp.Save(Path.Combine(dir, name + ".png"), PngBitmapEncoderOptions.Default));
         }
 
         var up1 = await PressHistoryAsync(Key.Up, "COAX-DRAFT");
@@ -10496,6 +10586,7 @@ string ComposerChildren(string shellName)
     private void RestoreLayoutFor(MainWindowViewModel vm)
     {
         _restoringLayout = true;
+        var restoreClock = Stopwatch.StartNew();
         try
         {
             var workspace = _layout.WorkspaceFor(vm.Cwd);
@@ -10504,11 +10595,15 @@ string ComposerChildren(string shellName)
             // （按工作区记宽度会让每次切换都把面板改成另一块工作区的值，用户读作「布局被重置」）。
             _detailsWidth = _layout.DetailsWidth;
             vm.SidebarCollapsed = _layout.SidebarCollapsed;
+            if (StartTrace.Enabled)
+                StartTrace.Mark($"layout.restore.side {restoreClock.Elapsed.TotalMilliseconds:0.0}");
             // 页签集合与活动页签仍按工作区恢复：终端集合先摆好（避免补建多余的一条），
             // 显式空列表也不会被「设 DetailsTab 即打开」重新填上。
             vm.ApplyPaneLayoutState(workspace.DetailsKinds, workspace.DetailsTab, _layout.DetailsOpen,
                 workspace.DetailsTerminalTitles, workspace.DetailsActiveTerminal, workspace.DetailsTerminalIds,
                 workspace.DetailsTerminalColors, workspace.DetailsTerminalIcons);
+            if (StartTrace.Enabled)
+                StartTrace.Mark($"layout.restore.panes {restoreClock.Elapsed.TotalMilliseconds:0.0}");
             // 切过去就写盘：SaveLayout 只在切走前跑，写的是上一块工作区；少了这一笔，
             // 切过去直接退出，下次启动会回到上一块工作区。
             var switched = !string.Equals(LayoutStore.WorkspaceKey(_layout.ActiveWorkspace),
@@ -10526,6 +10621,8 @@ string ComposerChildren(string shellName)
             _restoringLayout = false;
         }
         ApplyLayoutColumns();
+        if (StartTrace.Enabled)
+            StartTrace.Mark($"layout.restore.done {restoreClock.Elapsed.TotalMilliseconds:0.0}");
     }
 
     /// <summary>把当前列宽 / 页签 / 窗口 bounds 写回布局清单（原子替换）。</summary>
@@ -10767,8 +10864,11 @@ string ComposerChildren(string shellName)
     /// 条目抽屉展开后把内层滚动条拉到底：抽屉在 DataTemplate 里，滚动条不在窗口 namescope 里，
     /// 只能按类名 + DataContext 在可视树里找（找到最后一个：嵌套时以最内层为准）。
     /// </summary>
-    private void OnAgentTerminalDrawerOpened(AgentTerminalEntry entry) =>
+    private void OnAgentTerminalDrawerOpened(AgentTerminalEntry entry)
+    {
+        if (!AgentEntryVisible(entry)) return;
         ScrollAgentTerminalDrawer(entry, immediate: true);
+    }
 
     /// <summary>
     /// 抽屉展开期间每批新输出继续跟随（合批在注册表侧，100 ms / 4 KB）。
@@ -10776,7 +10876,20 @@ string ComposerChildren(string shellName)
     /// </summary>
     private void OnAgentTerminalOutputAppended(AgentTerminalEntry entry)
     {
-        if (entry.IsExpanded) ScrollAgentTerminalDrawer(entry, immediate: false);
+        if (!entry.IsExpanded || !AgentEntryVisible(entry)) return;
+        ScrollAgentTerminalDrawer(entry, immediate: false);
+    }
+
+    /// <summary>
+    /// 只有当前工作区的记录、而且「Agent 运行」页真的在前台时才动抽屉滚动条。
+    /// 后台工作区的输出仍在合批推送：不加这道闸，它会顺着可视树找到上一块工作区的旧页面，
+    /// 把用户正在读的位置挪走。
+    /// </summary>
+    private bool AgentEntryVisible(AgentTerminalEntry entry)
+    {
+        if (_vm is not { ShowAgentRunsPanel: true } vm) return false;
+        return entry.WorkspaceId is not { Length: > 0 } ws
+            || string.Equals(ws, vm.WorkspaceId, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -11206,7 +11319,7 @@ string ComposerChildren(string shellName)
             if (bitmap is not null)
             {
                 var path = Path.Combine(Path.GetTempPath(), $"coax-paste-{DateTime.Now:HHmmssfff}.png");
-                bitmap.Save(path);
+                bitmap.Save(path, PngBitmapEncoderOptions.Default);
                 var mention = vm.MentionPath(path);
                 if (mention.Length > 0) InsertText(input, mention);
                 return "";

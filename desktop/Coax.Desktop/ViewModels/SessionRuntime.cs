@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Text.Json.Nodes;
 using Coax.Acp;
 using Coax.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -13,6 +15,15 @@ public sealed class SessionRuntime
 {
     /// <summary>本地标签 id（与 ACP 的 sessionId 分开：会话早期还没有 sessionId）。</summary>
     public required string LocalId { get; init; }
+
+    /// <summary>
+    /// 创建这条会话的工作区状态。后台会话写盘台账、权限卡、历史回包、用量门控都按它找属主，
+    /// 不读切换后窗口「当前」的那份状态。
+    /// </summary>
+    public WorkspaceState? Workspace { get; set; }
+
+    /// <summary>本会话自己的实时用量节流门：后台回合的实时值不推进当前会话的去重基线。</summary>
+    public ContextBudget.LiveUsageGate LiveUsageGate { get; } = new();
 
     public required GrokSession Session { get; init; }
 
@@ -39,7 +50,7 @@ public sealed class SessionRuntime
         // 懒建 + 线程安全：读线程（入队）与 UI 线程（排空）可能同时首次触达，
         // 而溢出文件名要用构造后才赋值的 LocalId。
         _pendingUpdates = new Lazy<PendingUpdateQueue>(
-            () => new PendingUpdateQueue(LocalId), LazyThreadSafetyMode.ExecutionAndPublication);
+            () => new PendingUpdateQueue(LocalId!), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     private bool _trimScheduled;
@@ -122,6 +133,10 @@ public sealed class SessionRuntime
     /// </summary>
     public Dictionary<string, Action> PendingInteractionCards { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>本会话等待用户裁决的权限请求（标题 → 回包）。读线程登记、UI 线程结算，故用并发字典。</summary>
+    public ConcurrentDictionary<string, TaskCompletionSource<string?>> PendingPermissions { get; } =
+        new(StringComparer.Ordinal);
+
     public int RowWindow { get; set; } = 60;
 
     public ObservableCollection<PlanEntryViewModel> PlanEntries { get; set; } = [];
@@ -193,6 +208,27 @@ public sealed class SessionRuntime
     public ObservableCollection<QueuedMessage> Queue { get; } = [];
 
     public bool Busy { get; set; }
+
+    /// <summary>本会话自己的输入草稿：切标签 / 切工作区时随会话换回，A 的未发送文字不会落到 B。</summary>
+    public string DraftText { get; set; } = "";
+
+    /// <summary>本会话的待发图片：与草稿同一生命周期，切换会话时一起换。</summary>
+    public ObservableCollection<ImageAttachment> PendingImages { get; } = [];
+
+    /// <summary>本会话的会话流是否停在底部：切回时决定贴底还是恢复浏览位置。</summary>
+    public bool AtBottom { get; set; } = true;
+
+    /// <summary>本会话的会话流滚动偏移：切回时作为浏览位置恢复。</summary>
+    public double ScrollOffset { get; set; }
+
+    /// <summary>本会话的推理强度 id：composer 下拉随会话切换，不把 A 的强度显示到 B。</summary>
+    public string? EffortId { get; set; }
+
+    /// <summary>本会话的 ACP 可用命令（slash palette 按会话隔离）。</summary>
+    public List<CommandItem> Commands { get; } = [];
+
+    /// <summary>免重放续会期间丢弃本会话的回放行；按会话记，避免并行载入互相清除。</summary>
+    public bool SuppressReplay { get; set; }
 
     /// <summary>
     /// 本会话自己的 auto-continue 续跑计数：归属会话而不是工作区 / 活动视图，

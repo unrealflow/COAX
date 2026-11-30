@@ -56,8 +56,6 @@ public sealed class WorkspaceState
     public List<SessionRuntime> Sessions = [];
     public readonly ObservableCollection<SessionTabRow> SessionTabs = [];
     public SessionRuntime? ActiveSession;
-    public readonly Dictionary<string, TaskCompletionSource<string?>> PendingPermissions = new(StringComparer.Ordinal);
-    public readonly Dictionary<string, TaskCompletionSource<JsonObject>> PendingElicitations = new(StringComparer.Ordinal);
     public bool ServicesStarted;
     public readonly TaskCompletionSource ServicesReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool DeferredStartupDone;
@@ -87,6 +85,8 @@ public sealed class WorkspaceState
 
     // ── 输入卡与会话选择 ──
     public string InputText = "";
+    /// <summary>没有活动会话时的待发图片（有会话时用 <see cref="SessionRuntime.PendingImages"/>）。</summary>
+    public readonly ObservableCollection<ImageAttachment> PendingImages = [];
     public string? SelectedModel;
     public string? SelectedReasoningEffort;
     public string? EffortId;
@@ -104,11 +104,16 @@ public sealed class WorkspaceState
     public bool SessionsLoading;
     public string? SessionLoadError;
     public readonly List<SessionListItem> SessionPage = [];
+    /// <summary>历史列表回包的代次：慢回包只写自己这一代，不会覆盖后发起的刷新。</summary>
+    public int SessionPageSeq;
+    /// <summary>本工作区的置顶会话 id：持久化按 Cwd 分桶，切工作区不会把 A 的标记写到 B。</summary>
+    public readonly HashSet<string> PinnedSessions = new(StringComparer.Ordinal);
 
     // ── 回放 ──
+    // 免重放续会的抑制标记挂在 SessionRuntime 上：它属于单条会话的载入过程，
+    // 不该随工作区存档搬动（并行载入时会互相清除）。
     public bool ReplayActive;
     public string ReplayText = "";
-    public SessionRuntime? SuppressReplayFor;
 
     // ── 工作台 / 工作流 / 检查器草稿 ──
     public string WorkflowScriptText = "";
@@ -120,6 +125,11 @@ public sealed class WorkspaceState
     public string WciQuery = "";
     public string WciStatusText = "输入关键词后搜索（discover）";
     public string WciExtractText = "";
+    /// <summary>
+    /// WCI 命中列表按工作区存一份：索引是按工作区建的，查询词与命中必须一起换，
+    /// 否则切回来后输入框是本工作区的词、列表还是上一块仓库的文件。
+    /// </summary>
+    public List<WciHitRow> WciHits = [];
     public string WorkerFilter = "";
     public WorkerRow? SelectedWorker;
     public WorkflowRow? SelectedWorkflow;
@@ -132,4 +142,8 @@ public sealed class WorkspaceState
     public bool AtBottom = true;
     public bool ShowTrajectoryView;
     public long TurnTokens;
+
+    // ── host_context 的应用内快照（每工作区一份） ──
+    public readonly object SnapshotGate = new();
+    public JsonObject? SnapshotCache;
 }

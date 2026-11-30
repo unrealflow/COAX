@@ -40,7 +40,8 @@ internal sealed class FakeConfig : IAgentsConfig
 
     public JsonObject? GetTheme() => Theme;
 
-    public event Action? OnChanged;
+    // 测试夹具不触发配置变更：显式空访问器，避免「永不引发」的 field-like 事件告警。
+    public event Action? OnChanged { add { } remove { } }
 }
 
 internal sealed class FakeRegistry : IWorkspaceRegistry
@@ -72,7 +73,8 @@ internal sealed class FakeRegistry : IWorkspaceRegistry
         if (Workspaces.GetValueOrDefault(workspaceId) is { } ws) ws.Online = online;
     }
 
-    public event Action<IReadOnlyList<WorkspaceInfo>>? OnChanged;
+    // 测试夹具不触发注册表变更：显式空访问器，避免「永不引发」的 field-like 事件告警。
+    public event Action<IReadOnlyList<WorkspaceInfo>>? OnChanged { add { } remove { } }
 }
 
 internal sealed class FakeSink : IWorkerEventSink
@@ -141,7 +143,7 @@ internal sealed class FakeDispatch : IWorkflowWorkerDispatch, IWorkflowPrimaryNo
     public List<(string Tool, JsonObject Args)> ToolCalls { get; } = [];
     public int DelayMs { get; set; } = 15;
     public int MaxInFlight { get; private set; }
-    public Func<string, JsonObject, HostToolShape>? ToolResponder;
+    public Func<string, JsonObject, HostToolShape>? ToolResponder { get; set; }
 
     public sealed record HostToolShape(bool Ok, JsonNode? Value, string? Code, string? Message);
 

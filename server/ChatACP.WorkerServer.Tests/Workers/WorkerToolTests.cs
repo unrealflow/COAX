@@ -14,40 +14,40 @@ public class WorkerToolTests : IDisposable
     public void Dispose() => _h.Dispose();
 
     [Fact]
-    public void Tool_MissingMode_AndUnknownMode()
+    public async Task Tool_MissingMode_AndUnknownMode()
     {
-        var res = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "" }, _h.McpPrimary()).GetAwaiter().GetResult();
+        var res = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "" }, _h.McpPrimary());
         Assert.False(res.Ok);
         Assert.Equal(ErrorCodes.MissingParam, res.Error!.Code);
 
-        res = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "status" }, _h.McpPrimary()).GetAwaiter().GetResult();
+        res = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "status" }, _h.McpPrimary());
         Assert.False(res.Ok);
         Assert.Equal(ErrorCodes.UnknownMode, res.Error!.Code);
         Assert.Contains("list, wait, sessions", res.Error.Message);
     }
 
     [Fact]
-    public void Tool_WorkersDisabled_NonListForbidden_ListEmptyOk()
+    public async Task Tool_WorkersDisabled_NonListForbidden_ListEmptyOk()
     {
         var json = TestHarness.BaseAgentsJson.Replace("\"enabled\": true", "\"enabled\": false");
         using var h = new TestHarness(json);
-        var res = h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "send", Text = "x" }, h.McpPrimary()).GetAwaiter().GetResult();
+        var res = await h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "send", Text = "x" }, h.McpPrimary());
         Assert.False(res.Ok);
         Assert.Equal(ErrorCodes.ForbiddenMode, res.Error!.Code);
         Assert.Contains("workers.enabled is false", res.Error.Message);
 
-        res = h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" }, h.McpPrimary()).GetAwaiter().GetResult();
+        res = await h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" }, h.McpPrimary());
         Assert.True(res.Ok);
         var data = Assert.IsType<JsonObject>(res.Data);
         Assert.False(data["enabled"]!.GetValue<bool>());
-        Assert.Equal(0, data["workers"]!.AsArray().Count);
+        Assert.Empty(data["workers"]!.AsArray());
     }
 
     [Fact]
-    public void Tool_PrimaryWithoutWorkspaceHeader_MissingParam()
+    public async Task Tool_PrimaryWithoutWorkspaceHeader_MissingParam()
     {
-        var res = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "wait", WorkerId = "w_x" },
-            new ToolCallerContext { CallerRole = "primary", CallerChannel = "mcp", WorkspaceId = null }).GetAwaiter().GetResult();
+        var res = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "wait", WorkerId = "w_x" },
+            new ToolCallerContext { CallerRole = "primary", CallerChannel = "mcp", WorkspaceId = null });
         Assert.False(res.Ok);
         Assert.Equal(ErrorCodes.MissingParam, res.Error!.Code);
     }
@@ -73,10 +73,10 @@ public class WorkerToolTests : IDisposable
     }
 
     [Fact]
-    public void Tool_RunWorkflow_WorkerCaller_Forbidden()
+    public async Task Tool_RunWorkflow_WorkerCaller_Forbidden()
     {
         var w = _h.CreateWorker();
-        var res = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "run_workflow", PresetId = "default-chain" }, _h.WorkerCaller(w.WorkerId)).GetAwaiter().GetResult();
+        var res = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "run_workflow", PresetId = "default-chain" }, _h.WorkerCaller(w.WorkerId));
         Assert.False(res.Ok);
         Assert.Equal(ErrorCodes.ForbiddenMode, res.Error!.Code);
         Assert.Contains("primary-only", res.Error.Message);
@@ -124,20 +124,20 @@ public class WorkerToolTests : IDisposable
     }
 
     [Fact]
-    public void Tool_List_ScopedToCallerWorkspace()
+    public async Task Tool_List_ScopedToCallerWorkspace()
     {
         _h.Registry.Register("ws-2", Path.Combine(_h.TempDir, "ws2"));
         _h.CreateWorker("echo", WorkerDutyId.Designer); // ws-1
         _h.Service.Create("ws-2", "echo2", WorkerDutyId.Reviewer, null, false, null, "panel");
 
-        var res = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" }, _h.McpPrimary()).GetAwaiter().GetResult();
+        var res = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" }, _h.McpPrimary());
         var data = Assert.IsType<JsonObject>(res.Data);
-        Assert.Equal(1, data["workers"]!.AsArray().Count); // 窗口 A 的 primary 拿不到 ws-2 的 worker
+        Assert.Single(data["workers"]!.AsArray()); // 窗口 A 的 primary 拿不到 ws-2 的 worker
         Assert.Equal(WorkerDutyId.Designer, data["workers"]![0]!["duty"]!.GetValue<string>());
 
         // 面板（跨区合法通道，不带 workspaceId）看全部
-        var res2 = _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" },
-            new ToolCallerContext { CallerRole = "primary", CallerChannel = "panel", WorkspaceId = null }).GetAwaiter().GetResult();
+        var res2 = await _h.Service.HandleWorkersToolAsync(new WorkersToolArgs { Mode = "list" },
+            new ToolCallerContext { CallerRole = "primary", CallerChannel = "panel", WorkspaceId = null });
         var data2 = Assert.IsType<JsonObject>(res2.Data);
         Assert.Equal(2, data2["workers"]!.AsArray().Count);
     }

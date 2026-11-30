@@ -169,6 +169,17 @@ public sealed class TranscriptAutoScroll : IDisposable
         else host.ScrollToEnd();
     }
 
+    /// <summary>
+    /// 恢复一次「浏览位置」：显式离开钉底并写到指定偏移。切会话 / 切工作区回到用户上次阅读处时用，
+    /// 与 <see cref="Rehydrate"/> 的区别是不钉底、不进入 hydrating 保护窗。
+    /// </summary>
+    public static void RestoreBrowsing(ScrollViewer? host, double offset)
+    {
+        if (host is null) return;
+        if (TryAttach(host) is { } behavior) behavior.BrowseTo(offset);
+        else host.Offset = new Vector(host.Offset.X, Math.Max(0, offset));
+    }
+
     private static void Notify(ScrollViewer? host, int chaseFrames)
     {
         if (host is null) return;
@@ -344,6 +355,16 @@ public sealed class TranscriptAutoScroll : IDisposable
         _converge = 0;
         if (immediate || MotionOff) JumpToEnd();
         else StartFollow(FollowConvergeFrames);
+    }
+
+    /// <summary>回到一次保存的浏览位置：直接转 browsing，避免后续追加把视图拽回底部。</summary>
+    private void BrowseTo(double offset)
+    {
+        CancelHydration();
+        _followTimer.Stop();
+        _converge = 0;
+        SetMode(Mode.Browsing);
+        WriteOffset(offset);
     }
 
     /// <summary>尾部追加：只在 following 追；hydrating 直接钉底；browsing 不动（未读浮标负责提示）。</summary>

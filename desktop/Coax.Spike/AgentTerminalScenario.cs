@@ -834,12 +834,12 @@ public static class AgentTerminalScenario
         {
             host.Start(root, initScript: ShellIntegration.Script);
             await Task.Delay(4000);
-            host.SendAsync("Write-Output COAX-OSC-A\r");
+            await host.SendAsync("Write-Output COAX-OSC-A\r");
             await Task.Delay(2500);
-            host.SendAsync("cmd /c exit 1\r");
+            await host.SendAsync("cmd /c exit 1\r");
             await Task.Delay(2500);
             // 整行发送（模拟用户粘贴/输入完成）并多等一会，核对「输出排在 D 之后」的迟到窗口。
-            host.SendAsync("Write-Output COAX-OSC-B\r");
+            await host.SendAsync("Write-Output COAX-OSC-B\r");
             await Task.Delay(5000);
             host.Stop();
         }

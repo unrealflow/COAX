@@ -13,7 +13,7 @@ public class WorkerLabelTests : System.IDisposable
     public void Dispose() => _h.Dispose();
 
     [Fact]
-    public void SetLabel_UpdatesSlotAndPersistsLastUsed()
+    public async Task SetLabel_UpdatesSlotAndPersistsLastUsed()
     {
         var w = _h.CreateWorker("echo", WorkerDutyId.Designer, label: "old-label");
         // lastUsed[duty].label 初始为创建时的 label
@@ -26,11 +26,11 @@ public class WorkerLabelTests : System.IDisposable
         // agentName / modelId 不动
         Assert.Equal("echo", entry["agentName"]!.GetValue<string>());
         // 列表项 label 同步
-        var listed = _h.Service.HandleWorkersToolAsync(
-            new WorkersToolArgs { Mode = "list" }, _h.McpPrimary()).GetAwaiter().GetResult();
+        var listed = await _h.Service.HandleWorkersToolAsync(
+            new WorkersToolArgs { Mode = "list" }, _h.McpPrimary());
         var data = Assert.IsType<JsonObject>(listed.Data);
         var item = data["workers"]!.AsArray()
-            .First(x => x!["workerId"]!.GetValue<string>() == w.WorkerId);
+            .First(x => x!["workerId"]!.GetValue<string>() == w.WorkerId)!;
         Assert.Equal("new-label", item["label"]!.GetValue<string>());
     }
 

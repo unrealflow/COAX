@@ -202,7 +202,6 @@ public sealed partial class WorkerService : IWorkerService, IWorkflowWorkerDispa
     /// <summary>首次 BuildState 才 restore lastUsed；之后新注册的工作区只标记、不拉起 worker。</summary>
     private bool _initialRestorePassDone;
     private long _stateSeq;
-    private int _idCounter;
     private int _workflowAgentSeq;
 
     /// <summary>workflow 引擎接线（TS setWorkflowRunner 同构；WorkflowEngine 未就绪时 null）。</summary>

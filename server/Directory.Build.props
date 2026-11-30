@@ -1,7 +1,9 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
-    <!-- Run on a newer shared framework (e.g. .NET 10) when net9.0 is not installed. -->
+    <!-- 与 desktop/Directory.Build.props 对齐：Core 只是桌面端的共享库，
+         同一个 net10.0 参考程序集闭包，AOT 不再混 TFM。 -->
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Run on a newer shared framework when .NET 10 is not installed. -->
     <RollForward>Major</RollForward>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

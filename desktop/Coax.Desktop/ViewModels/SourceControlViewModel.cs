@@ -9,30 +9,40 @@ namespace Coax.Desktop.ViewModels;
 /// 右栏「源代码管理」页签：列出 git 工作树相对 HEAD 的变更，点一行在 Diff 面板打开该文件
 /// （左侧文件列表切换成本页的变更集，不混进 agent 的 Keep/Undo 台账）。
 /// 每个工作区一份（<see cref="WorkspaceState.SourceControl"/>），根目录随工作区走。
+///
+/// 刷新分两段：status 快照先出列表（一条 git 进程），每行的 diff 在点开时才生成；
+/// 多个入口（页签切换 / 工作区切换 / 操作后刷新）并发刷新时合并成一次，避免重复跑 git。
 /// </summary>
 public partial class SourceControlViewModel : ObservableObject
 {
     private readonly string _root;
+    private readonly SemaphoreSlim _gitGate = new(1, 1);
+    private readonly HashSet<ChangeEntry> _diffLoading = [];
+
     private int _generation;
+    private bool _refreshing;
+    private bool _refreshAgain;
+
+    /// <summary>目录的显式开合（用户点过的）：未记录的目录按「折叠到首个分叉」的默认值。</summary>
+    private readonly Dictionary<string, bool> _folderOpen = new(StringComparer.OrdinalIgnoreCase);
+
+    private Func<string, string, Task>? _promptAccept;
+
+    /// <summary>提示浮层的代次：后台枚举回来时比对，丢弃已被取消 / 被新提示替换的结果。</summary>
+    private int _promptGen;
 
     public SourceControlViewModel(string root) => _root = root;
 
-    /// <summary>变更条数超过这个值、且用户没手动切过视图时，默认用树结构。</summary>
-    public const int TreeDefaultThreshold = 10;
+    /// <summary>本页对应的工作区根目录（探针与外部工具定位仓库用）。</summary>
+    public string Root => _root;
 
     public ObservableCollection<ChangeEntry> Changes { get; } = [];
 
     /// <summary>树视图的扁平行序列（目录 + 文件，按层级缩进）。</summary>
     public ObservableCollection<SourceControlNode> TreeRows { get; } = [];
 
-    /// <summary>树视图里已折叠的目录（相对路径）。</summary>
-    private readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>用户手动切过视图后，不再按条数自动选默认。</summary>
-    private bool _viewModeChosen;
-
     [ObservableProperty]
-    private bool _isTreeView;
+    private bool _isTreeView = true;
 
     [ObservableProperty]
     private bool _loading;
@@ -46,6 +56,23 @@ public partial class SourceControlViewModel : ObservableObject
     [ObservableProperty]
     private string _error = "";
 
+    [ObservableProperty]
+    private string _commitMessage = "";
+
+    /// <summary>排序口径：name / path / status（「查看与排序」子菜单）。</summary>
+    [ObservableProperty]
+    private string _sortMode = "name";
+
+    /// <summary>git 命令输出（「显示 Git 输出」）。</summary>
+    [ObservableProperty]
+    private string _gitOutput = "";
+
+    [ObservableProperty]
+    private bool _gitOutputVisible;
+
+    [ObservableProperty]
+    private bool _gitBusy;
+
     public bool HasChanges => Changes.Count > 0;
 
     public bool HasBranch => Branch.Length > 0;
@@ -56,13 +83,67 @@ public partial class SourceControlViewModel : ObservableObject
 
     public bool ShowTree => HasChanges && IsTreeView;
 
-    public string ViewToggleTip => IsTreeView ? "切换为平铺列表" : "切换为树结构";
+    public string ViewToggleTip => IsTreeView ? "切换为列表（View as List）" : "切换为树（View as Tree）";
+
+    /// <summary>「查看与排序」菜单里的形态项：当前是树就显示「以列表形式查看」。</summary>
+    public string ViewAsListHeader => IsTreeView ? "以列表形式查看" : "以树形式查看";
+
+    public bool SortByName => SortMode == "name";
+
+    public bool SortByPath => SortMode == "path";
+
+    public bool SortByStatus => SortMode == "status";
+
+    // ── 提示浮层（分支列表 / 输入框 / 破坏性操作确认）──────────────────────────
+
+    [ObservableProperty]
+    private bool _promptOpen;
+
+    [ObservableProperty]
+    private string _promptTitle = "";
+
+    [ObservableProperty]
+    private string _promptHint = "";
+
+    [ObservableProperty]
+    private string _promptTextLabel = "名称";
+
+    [ObservableProperty]
+    private string _promptText = "";
+
+    [ObservableProperty]
+    private string _promptSecondLabel = "";
+
+    [ObservableProperty]
+    private string _promptSecondText = "";
+
+    [ObservableProperty]
+    private bool _promptHasText;
+
+    [ObservableProperty]
+    private bool _promptHasSecond;
+
+    [ObservableProperty]
+    private bool _promptHasOptions;
+
+    /// <summary>选项型提示正在后台枚举候选（分支 / 远程 / 贮藏 / 标签）。</summary>
+    [ObservableProperty]
+    private bool _promptLoading;
+
+    [ObservableProperty]
+    private string? _promptSelection;
+
+    [ObservableProperty]
+    private string _promptAcceptText = "确定";
+
+    public ObservableCollection<string> PromptOptions { get; } = [];
 
     partial void OnIsTreeViewChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowFlat));
         OnPropertyChanged(nameof(ShowTree));
         OnPropertyChanged(nameof(ViewToggleTip));
+        OnPropertyChanged(nameof(ViewAsListHeader));
         RebuildTree();
     }
 
@@ -70,54 +151,124 @@ public partial class SourceControlViewModel : ObservableObject
 
     partial void OnErrorChanged(string value) => OnPropertyChanged(nameof(HasError));
 
+    partial void OnSortModeChanged(string value)
+    {
+        OnPropertyChanged(nameof(SortByName));
+        OnPropertyChanged(nameof(SortByPath));
+        OnPropertyChanged(nameof(SortByStatus));
+        ApplySort();
+        RebuildTree();
+    }
+
     /// <summary>点行：宿主把 Diff 面板切到本页的变更集并选中该条。</summary>
     public event Action<ChangeEntry>? DiffRequested;
+
+    /// <summary>某条变更的 diff 异步生成完成（宿主要重填正在展示的 Diff 面板）。</summary>
+    public event Action<ChangeEntry>? DiffUpdated;
+
+    /// <summary>一次扫描后变更列表被重建（宿主按路径把选中的 diff 重映射到新条目）。</summary>
+    public event Action<IReadOnlyList<ChangeEntry>>? ChangesRebuilt;
 
     /// <summary>右键「打开文件」：走文件查看器（与文件树同一个打开链）。</summary>
     public event Action<ChangeEntry>? FileRequested;
 
     /// <summary>
-    /// 重扫 git 状态。git 调用放在线程池（状态 + 每个文件一次 show），代次号丢弃过期结果。
+    /// 重扫 git 状态。并发调用合并成一次（页签切换 / 工作区切换 / 操作后刷新会叠在一起），
+    /// 扫描本身在线程池（status + numstat 两次 git），过期结果按代次号丢弃。
     /// </summary>
     public async Task RefreshAsync()
     {
+        if (_refreshing)
+        {
+            _refreshAgain = true;
+            return;
+        }
+
+        _refreshing = true;
+        try
+        {
+            do
+            {
+                _refreshAgain = false;
+                await RefreshOnceAsync();
+            }
+            while (_refreshAgain);
+        }
+        finally
+        {
+            _refreshing = false;
+            // 收尾瞬间又来的请求不能丢：补跑一次（下一次调用会重入这里）。
+            if (_refreshAgain)
+            {
+                _refreshAgain = false;
+                _ = RefreshAsync();
+            }
+        }
+    }
+
+    private async Task RefreshOnceAsync()
+    {
         var generation = ++_generation;
         Loading = true;
+        if (Changes.Count == 0) Summary = "正在读取…";
         var root = _root;
-        var (entries, branch, error) = await Task.Run(() =>
-        {
-            if (!SourceControlService.IsRepo(root))
-                return (new List<ChangeEntry>(), "", "当前工作区不是 git 仓库");
-            var status = SourceControlService.ReadStatus(root);
-            var built = new List<ChangeEntry>(status.Count);
-            foreach (var change in status)
-            {
-                if (SourceControlService.BuildEntry(root, change) is { } entry) built.Add(entry);
-            }
-            return (built, SourceControlService.Branch(root), "");
-        }).ConfigureAwait(true);
-
+        var snapshot = await Task.Run(() => SourceControlService.ReadSnapshot(root));
         if (generation != _generation) return;
+
         Changes.Clear();
-        foreach (var entry in entries) Changes.Add(entry);
-        Branch = branch;
-        Error = error;
-        Summary = error.Length > 0
+        foreach (var change in snapshot.Changes)
+        {
+            var full = SourceControlService.FullPath(root, change.RelativePath);
+            var folder = Path.GetDirectoryName(change.RelativePath)?.Replace('\\', '/') ?? "";
+            var entry = ChangeEntry.Pending(full, change.Code, folder, change.RelativePath.Replace('\\', '/'));
+            if (snapshot.Stats.TryGetValue(change.RelativePath, out var stat))
+                entry.ApplyStat(stat.Added, stat.Removed);
+            Changes.Add(entry);
+        }
+
+        Branch = snapshot.Branch;
+        Error = snapshot.Error ?? "";
+        ApplySort();
+        Summary = !snapshot.IsRepo
             ? "源代码管理不可用"
-            : entries.Count == 0 ? "没有变更" : $"{entries.Count} 个变更";
-        // 默认按条数选形态：小改动平铺更省纵向空间，超过阈值按目录分组。
-        if (!_viewModeChosen) IsTreeView = entries.Count > TreeDefaultThreshold;
+            : Changes.Count == 0
+                ? "没有变更"
+                : snapshot.Truncated
+                    ? $"{Changes.Count}+ 个变更（仅显示前 {SourceControlService.MaxEntries} 条）"
+                    : $"{Changes.Count} 个变更";
         RebuildTree();
+        ChangesRebuilt?.Invoke(Changes);
         OnPropertyChanged(nameof(HasChanges));
         OnPropertyChanged(nameof(ShowFlat));
         OnPropertyChanged(nameof(ShowTree));
         Loading = false;
     }
 
-    [RelayCommand]
-    private void OpenDiff(ChangeEntry? entry)
+    /// <summary>
+    /// 点行开 Diff。允许并发：一条大文件的 diff 还在后台生成时，点另一行要立即切过去；
+    /// 迟到的那条由宿主按当前选中项过滤。
+    /// </summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task OpenDiff(ChangeEntry? entry)
     {
-        if (entry is not null) DiffRequested?.Invoke(entry);
+        if (entry is null) return;
+        DiffRequested?.Invoke(entry);
+        if (entry.DiffReady) return;
+        await EnsureDiffAsync(entry);
+    }
+
+    /// <summary>按需生成一条 diff（线程池）；同一文件重复点只跑一次。</summary>
+    public async Task EnsureDiffAsync(ChangeEntry entry)
+    {
+        if (entry.DiffReady || !_diffLoading.Add(entry)) return;
+        // 加载中的说明由宿主按 DiffReady 兜底展示（DiffDisplayNote），条目本身只承载结果。
+        var change = new GitChange(entry.GitPath, entry.GitCode);
+        var root = _root;
+        var result = await Task.Run(() => SourceControlService.LoadDiff(root, change));
+        _diffLoading.Remove(entry);
+        if (result.Payload is { } payload) entry.Apply(payload);
+        else entry.MarkDiffUnavailable(result.Note ?? "无法生成 diff");
+        DiffUpdated?.Invoke(entry);
     }
 
     [RelayCommand]
@@ -129,23 +280,493 @@ public partial class SourceControlViewModel : ObservableObject
     [RelayCommand]
     private void ToggleView()
     {
-        _viewModeChosen = true;
         IsTreeView = !IsTreeView;
+    }
+
+    [RelayCommand]
+    private void ViewAsList()
+    {
+        IsTreeView = false;
+    }
+
+    [RelayCommand]
+    private void ViewAsTree()
+    {
+        IsTreeView = true;
+    }
+
+    [RelayCommand]
+    private void SortBy(string? mode)
+    {
+        if (mode is "name" or "path" or "status") SortMode = mode;
     }
 
     [RelayCommand]
     private void ToggleFolder(SourceControlNode? node)
     {
         if (node is not { IsFolder: true }) return;
-        if (_collapsed.Contains(node.Path)) _collapsed.Remove(node.Path);
-        else _collapsed.Add(node.Path);
+        // 记下用户对这一个目录的显式选择；默认值随「首个分叉」规则重算。
+        _folderOpen[node.Path] = !node.IsExpanded;
         RebuildTree();
     }
 
     [RelayCommand]
     private Task Refresh() => RefreshAsync();
 
-    /// <summary>把 <see cref="Changes"/> 投影成按目录分组的扁平行（目录在前，文件按名排序）。</summary>
+    [RelayCommand]
+    private void ShowGitOutput() => GitOutputVisible = !GitOutputVisible;
+
+    // ── Git 操作（菜单）──────────────────────────────────────────────────────────
+
+    private async Task<GitResult> GitAsync(string[] args, int timeoutMs = 120000)
+    {
+        await _gitGate.WaitAsync();
+        GitBusy = true;
+        try
+        {
+            AppendOutput("$ git " + string.Join(' ', args));
+            var result = await Task.Run(() => SourceControlService.RunResult(_root, args, timeoutMs));
+            if (result.Text.Length > 0) AppendOutput(result.Text);
+            AppendOutput($"[exit {result.ExitCode}]");
+            if (!result.Ok) GitOutputVisible = true;
+            return result;
+        }
+        finally
+        {
+            _gitGate.Release();
+            GitBusy = false;
+        }
+    }
+
+    private async Task<GitResult> RunAndRefresh(string[] args, int timeoutMs = 120000)
+    {
+        var result = await GitAsync(args, timeoutMs);
+        await RefreshAsync();
+        return result;
+    }
+
+    private void AppendOutput(string text)
+    {
+        var next = GitOutput.Length == 0 ? text : GitOutput.TrimEnd() + "\n" + text;
+        var lines = next.Split('\n');
+        if (lines.Length > 400) next = string.Join('\n', lines[^400..]);
+        GitOutput = next;
+    }
+
+    private void SetOutput(string text)
+    {
+        var lines = text.Split('\n');
+        if (lines.Length > 2000) text = string.Join('\n', lines[..2000]) + "\n…（输出过长，已截断）";
+        GitOutput = text.TrimEnd();
+        GitOutputVisible = true;
+    }
+
+    [RelayCommand]
+    private Task Pull() => RunAndRefresh(["pull"], 180000);
+
+    [RelayCommand]
+    private Task Push() => RunAndRefresh(["push"], 180000);
+
+    [RelayCommand]
+    private async Task Sync()
+    {
+        var pull = await GitAsync(["pull"], 180000);
+        if (!pull.Ok) return;
+        await RunAndRefresh(["push"], 180000);
+    }
+
+    [RelayCommand]
+    private Task Fetch() => RunAndRefresh(["fetch", "--all", "--prune"], 180000);
+
+    [RelayCommand]
+    private void Clone() =>
+        ShowPrompt("克隆仓库", "克隆到的新目录；克隆完成后可以用「打开工作区」切过去。",
+            textLabel: "仓库地址（URL）", secondLabel: "目标目录",
+            accept: async (url, dir) =>
+            {
+                if (url.Length == 0 || dir.Length == 0) return;
+                var target = Path.IsPathRooted(dir)
+                    ? dir
+                    : Path.Combine(Path.GetDirectoryName(_root) ?? _root, dir);
+                var result = await GitAsync(["clone", url, target], 300000);
+                if (result.Ok) SetOutput(result.Text + "\n克隆完成：" + target);
+            },
+            hasSecond: true);
+
+    [RelayCommand]
+    private Task Checkout() => ShowOptionsPrompt(
+        "签出到", "选择要签出的分支。",
+        () => SourceControlService.AllBranches(_root),
+        branch => RunAndRefresh(["checkout", branch]));
+
+    [RelayCommand]
+    private void AddCoAuthor() =>
+        ShowPrompt("添加共同作者", "会追加到提交说明末尾：",
+            textLabel: "姓名", secondLabel: "邮箱",
+            accept: (name, email) =>
+            {
+                if (name.Length == 0 || email.Length == 0) return Task.CompletedTask;
+                var trailer = $"Co-authored-by: {name} <{email}>";
+                CommitMessage = CommitMessage.Trim().Length == 0
+                    ? trailer
+                    : CommitMessage.TrimEnd() + "\n\n" + trailer;
+                return Task.CompletedTask;
+            },
+            hasSecond: true);
+
+    [RelayCommand]
+    private async Task Commit()
+    {
+        var message = CommitMessage.Trim();
+        if (message.Length == 0)
+        {
+            SetOutput("提交说明为空：先写一行说明再提交。");
+            return;
+        }
+        var result = await RunAndRefresh(["commit", "-m", message]);
+        if (result.Ok) CommitMessage = "";
+    }
+
+    [RelayCommand]
+    private async Task CommitAll()
+    {
+        var message = CommitMessage.Trim();
+        if (message.Length == 0)
+        {
+            SetOutput("提交说明为空：先写一行说明再提交。");
+            return;
+        }
+        var add = await GitAsync(["add", "-A"]);
+        if (!add.Ok) return;
+        var result = await RunAndRefresh(["commit", "-m", message]);
+        if (result.Ok) CommitMessage = "";
+    }
+
+    [RelayCommand]
+    private async Task CommitStaged()
+    {
+        var message = CommitMessage.Trim();
+        if (message.Length == 0)
+        {
+            SetOutput("提交说明为空：先写一行说明再提交。");
+            return;
+        }
+        var result = await RunAndRefresh(["commit", "-m", message]);
+        if (result.Ok) CommitMessage = "";
+    }
+
+    [RelayCommand]
+    private async Task CommitAmend()
+    {
+        var message = CommitMessage.Trim();
+        var result = await RunAndRefresh(message.Length > 0
+            ? ["commit", "--amend", "-m", message]
+            : ["commit", "--amend", "--no-edit"]);
+        if (result.Ok) CommitMessage = "";
+    }
+
+    [RelayCommand]
+    private void UndoLastCommit() =>
+        ShowConfirm("撤销上次提交", "把 HEAD 退回上一个提交，改动保留在暂存区（git reset --soft HEAD~1）。",
+            () => RunAndRefresh(["reset", "--soft", "HEAD~1"]));
+
+    [RelayCommand]
+    private Task StageAll() => RunAndRefresh(["add", "-A"]);
+
+    [RelayCommand]
+    private Task UnstageAll() => RunAndRefresh(["reset"]);
+
+    [RelayCommand]
+    private void DiscardAll() =>
+        ShowConfirm("丢弃所有更改", "已跟踪文件恢复到 HEAD，未跟踪文件会被删除。这一步不可撤销。",
+            async () =>
+            {
+                // 先清 index：已暂存的新文件在 checkout 里恢复不了，重置后会落到未跟踪再被 clean 掉。
+                var reset = await GitAsync(["reset"]);
+                if (!reset.Ok) return;
+                var checkout = await GitAsync(["checkout", "--", "."]);
+                if (!checkout.Ok) return;
+                await RunAndRefresh(["clean", "-fd"]);
+            });
+
+    [RelayCommand]
+    private void CreateBranch() =>
+        ShowPrompt("创建分支", "从当前 HEAD 新建并切过去（git checkout -b）。", accept: (name, _) =>
+            name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["checkout", "-b", name]));
+
+    [RelayCommand]
+    private void RenameBranch() =>
+        ShowPrompt("重命名分支", "当前分支的新名字（git branch -m）。", accept: (name, _) =>
+            name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["branch", "-m", name]));
+
+    [RelayCommand]
+    private Task DeleteBranch()
+    {
+        var current = Branch;
+        return ShowOptionsPrompt(
+            "删除分支", "只删除已合并的分支（git branch -d）。",
+            () => SourceControlService.LocalBranches(_root)
+                .Where(b => !string.Equals(b, current, StringComparison.OrdinalIgnoreCase))
+                .ToArray(),
+            branch => RunAndRefresh(["branch", "-d", branch]));
+    }
+
+    [RelayCommand]
+    private Task MergeBranch()
+    {
+        var current = Branch;
+        return ShowOptionsPrompt(
+            "合并分支", "把选中的分支合并到当前分支（git merge）。",
+            () => SourceControlService.AllBranches(_root)
+                .Where(b => !string.Equals(b, current, StringComparison.OrdinalIgnoreCase))
+                .ToArray(),
+            branch => RunAndRefresh(["merge", branch]));
+    }
+
+    [RelayCommand]
+    private void AddRemote() =>
+        ShowPrompt("添加远程", "例如 origin + https://example.com/repo.git。",
+            textLabel: "名称", secondLabel: "地址（URL）",
+            accept: (name, url) => name.Length == 0 || url.Length == 0
+                ? Task.CompletedTask
+                : RunAndRefresh(["remote", "add", name, url]),
+            hasSecond: true);
+
+    [RelayCommand]
+    private Task RemoveRemote() => ShowOptionsPrompt(
+        "移除远程", "只删本地配置，不删除远端仓库。",
+        () => SourceControlService.Remotes(_root),
+        remote => RunAndRefresh(["remote", "remove", remote]));
+
+    [RelayCommand]
+    private Task Stash() => RunAndRefresh(["stash", "push", "-u", "-m", "coax: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")]);
+
+    [RelayCommand]
+    private Task StashPop() => RunAndRefresh(["stash", "pop"]);
+
+    [RelayCommand]
+    private Task StashApply() => RunAndRefresh(["stash", "apply"]);
+
+    [RelayCommand]
+    private Task DropStash() => ShowOptionsPrompt(
+        "删除贮藏", "从贮藏栈里删除选中项（git stash drop）。",
+        () => SourceControlService.StashEntries(_root),
+        stash =>
+        {
+            ShowConfirm("删除贮藏", $"删除 {stash}，这一步不可撤销。",
+                () => RunAndRefresh(["stash", "drop", stash]));
+            return Task.CompletedTask;
+        });
+
+    [RelayCommand]
+    private void CreateTag() =>
+        ShowPrompt("创建标签", "在当前提交上打一个轻量标签（git tag）。", accept: (name, _) =>
+            name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["tag", name]));
+
+    [RelayCommand]
+    private Task DeleteTag() => ShowOptionsPrompt(
+        "删除标签", "只删本地标签（git tag -d）。",
+        () => SourceControlService.Tags(_root),
+        tag =>
+        {
+            ShowConfirm("删除标签", $"删除本地标签 {tag}。", () => RunAndRefresh(["tag", "-d", tag]));
+            return Task.CompletedTask;
+        });
+
+    [RelayCommand]
+    private async Task ShowCommitGraph()
+    {
+        var result = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
+        if (result.Ok) SetOutput(result.Text);
+    }
+
+    [RelayCommand]
+    private async Task VisualizeHistory()
+    {
+        var result = await GitAsync(["log", "--graph", "--stat", "--all", "-n", "80"]);
+        if (result.Ok) SetOutput(result.Text);
+    }
+
+    // ── 行内操作（右键菜单）─────────────────────────────────────────────────────
+
+    [RelayCommand]
+    private Task StageFile(ChangeEntry? entry) =>
+        entry is null ? Task.CompletedTask : RunAndRefresh(["add", "--", entry.GitPath]);
+
+    [RelayCommand]
+    private Task UnstageFile(ChangeEntry? entry) =>
+        entry is null ? Task.CompletedTask : RunAndRefresh(["reset", "HEAD", "--", entry.GitPath]);
+
+    [RelayCommand]
+    private void DiscardFile(ChangeEntry? entry)
+    {
+        if (entry is null) return;
+        var code = entry.GitCode;
+        ShowConfirm("丢弃更改", $"恢复 {entry.FileName} 到 HEAD；未跟踪文件会被删除。",
+            async () =>
+            {
+                // 已暂存的新文件（A / AM）先移出 index，再按未跟踪文件删除。
+                if (code != "??" && code.StartsWith('A'))
+                {
+                    var reset = await GitAsync(["reset", "HEAD", "--", entry.GitPath]);
+                    if (!reset.Ok) return;
+                    await RunAndRefresh(["clean", "-f", "--", entry.GitPath]);
+                    return;
+                }
+                await RunAndRefresh(code == "??"
+                    ? ["clean", "-f", "--", entry.GitPath]
+                    : ["checkout", "--", entry.GitPath]);
+            });
+    }
+
+    // ── 提示浮层 ────────────────────────────────────────────────────────────────
+
+    private void ShowPrompt(
+        string title,
+        string hint,
+        Func<string, string, Task> accept,
+        string textLabel = "名称",
+        string secondLabel = "",
+        bool hasSecond = false,
+        IReadOnlyList<string>? options = null)
+    {
+        PromptTitle = title;
+        PromptHint = hint;
+        PromptTextLabel = textLabel;
+        PromptSecondLabel = secondLabel;
+        PromptHasSecond = hasSecond;
+        PromptText = "";
+        PromptSecondText = "";
+        PromptHasText = options is null;
+        PromptAcceptText = "确定";
+        _promptGen++;
+        PromptLoading = false;
+        PromptOptions.Clear();
+        if (options is not null)
+        {
+            foreach (var option in options) PromptOptions.Add(option);
+        }
+        PromptHasOptions = PromptOptions.Count > 0;
+        PromptSelection = PromptOptions.FirstOrDefault();
+        if (!PromptHasText && !PromptHasOptions)
+        {
+            PromptHint = hint + "\n（没有可选项）";
+        }
+        _promptAccept = accept;
+        PromptOpen = true;
+    }
+
+    /// <summary>
+    /// 选项型提示：浮层先开、候选在后台枚举（分支 / 远程 / 贮藏 / 标签），git 慢时 UI 不阻塞。
+    /// 结果回来时按代次号丢弃已被取消 / 被新提示替换的那一次。
+    /// </summary>
+    private async Task ShowOptionsPrompt(string title, string hint, Func<string[]> load, Func<string, Task> accept)
+    {
+        ShowPrompt(title, hint, (option, _) => accept(option), options: Array.Empty<string>());
+        var generation = _promptGen;
+        PromptLoading = true;
+        PromptHint = hint + "\n正在读取候选…";
+
+        string[] options;
+        try
+        {
+            options = await Task.Run(load);
+        }
+        catch (Exception ex)
+        {
+            options = [];
+            if (generation == _promptGen) PromptHint = hint + "\n读取失败：" + ex.Message;
+        }
+
+        if (generation != _promptGen || !PromptOpen) return;
+        foreach (var option in options) PromptOptions.Add(option);
+        PromptLoading = false;
+        PromptHasOptions = PromptOptions.Count > 0;
+        PromptSelection = PromptOptions.FirstOrDefault();
+        PromptHint = PromptHasOptions ? hint : hint + "\n（没有可选项）";
+    }
+
+    private void ShowConfirm(string title, string hint, Func<Task> accept)
+    {
+        PromptTitle = title;
+        PromptHint = hint;
+        PromptHasText = false;
+        PromptHasSecond = false;
+        PromptHasOptions = false;
+        _promptGen++;
+        PromptLoading = false;
+        PromptOptions.Clear();
+        PromptSelection = null;
+        PromptAcceptText = "确认执行";
+        _promptAccept = (_, _) => accept();
+        PromptOpen = true;
+    }
+
+    [RelayCommand]
+    private async Task PromptAccept()
+    {
+        // 候选还在后台枚举：不执行，浮层留着等候选就位。
+        if (PromptLoading) return;
+        // 选项型提示（分支 / 远程 / 贮藏…）没有选中项时不执行，留在浮层里让用户继续选。
+        if (PromptHasOptions && string.IsNullOrWhiteSpace(PromptSelection)) return;
+        var accept = _promptAccept;
+        var first = PromptHasOptions ? PromptSelection ?? "" : PromptText.Trim();
+        var second = PromptSecondText.Trim();
+        PromptOpen = false;
+        _promptAccept = null;
+        _promptGen++;
+        if (accept is not null) await accept(first, second);
+    }
+
+    [RelayCommand]
+    private void PromptCancel()
+    {
+        PromptOpen = false;
+        _promptAccept = null;
+        _promptGen++;
+        PromptLoading = false;
+    }
+
+    // ── 列表 / 树 ───────────────────────────────────────────────────────────────
+
+    private void ApplySort()
+    {
+        if (Changes.Count <= 1) return;
+        var sorted = Changes.ToList();
+        sorted.Sort(CompareEntries);
+        var changed = false;
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            if (!ReferenceEquals(sorted[i], Changes[i]))
+            {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) return;
+        Changes.Clear();
+        foreach (var entry in sorted) Changes.Add(entry);
+    }
+
+    private int CompareEntries(ChangeEntry a, ChangeEntry b)
+    {
+        var primary = SortMode switch
+        {
+            "path" => string.Compare(a.GitPath, b.GitPath, StringComparison.OrdinalIgnoreCase),
+            "status" => string.Compare(a.GitLetter, b.GitLetter, StringComparison.OrdinalIgnoreCase),
+            _ => string.Compare(a.FileName, b.FileName, StringComparison.OrdinalIgnoreCase),
+        };
+        return primary != 0
+            ? primary
+            : string.Compare(a.GitPath, b.GitPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 把 <see cref="Changes"/> 投影成按目录分组的扁平行。
+    /// 默认展开规则（折叠到首个分叉）：从工作区往下，目录只有一个子项时继续展开（单链）；
+    /// 到第一个有多个子项的目录就停住 —— 该目录本身展开（显示它的子项），子目录再往下默认收起。
+    /// 工作区 A/B/C 都有改动时，初始只显示 A/B/C 三个目录；只有 A 有改动时，显示 A 下的 A1/A2/A3。
+    /// </summary>
     private void RebuildTree()
     {
         TreeRows.Clear();
@@ -154,7 +775,8 @@ public partial class SourceControlViewModel : ObservableObject
         var root = new FolderNode("", "");
         foreach (var entry in Changes)
         {
-            var segments = entry.Path.Split('/');
+            var path = entry.DisplayPath.Replace('\\', '/');
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var folder = root;
             for (var i = 0; i < segments.Length - 1; i++)
             {
@@ -169,15 +791,17 @@ public partial class SourceControlViewModel : ObservableObject
         }
 
         var rows = new List<SourceControlNode>();
-        Emit(root, 0);
+        Emit(root, 0, Children(root) > 1);
         foreach (var row in rows) TreeRows.Add(row);
         return;
 
-        void Emit(FolderNode dir, int depth)
+        static int Children(FolderNode dir) => dir.Folders.Count + dir.Files.Count;
+
+        void Emit(FolderNode dir, int depth, bool stopped)
         {
             foreach (var child in dir.Folders.Values)
             {
-                var expanded = !_collapsed.Contains(child.Path);
+                var expanded = _folderOpen.TryGetValue(child.Path, out var open) ? open : !stopped;
                 rows.Add(new SourceControlNode
                 {
                     Name = child.Name,
@@ -187,14 +811,14 @@ public partial class SourceControlViewModel : ObservableObject
                     FileCount = Count(child),
                     IsExpanded = expanded,
                 });
-                if (expanded) Emit(child, depth + 1);
+                if (expanded) Emit(child, depth + 1, stopped || Children(child) > 1);
             }
-            foreach (var file in dir.Files.OrderBy(f => f.FileName, StringComparer.OrdinalIgnoreCase))
+            foreach (var file in dir.Files.OrderBy(f => f, Comparer<ChangeEntry>.Create(CompareEntries)))
             {
                 rows.Add(new SourceControlNode
                 {
                     Name = file.FileName,
-                    Path = file.Path,
+                    Path = file.GitPath,
                     Depth = depth,
                     Entry = file,
                 });

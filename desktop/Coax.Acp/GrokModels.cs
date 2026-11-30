@@ -37,13 +37,13 @@ public static class Json
 
     public static JsonArray? Arr(JsonNode? node) => node as JsonArray;
 
-    public static string? StrOf(JsonObject o, string key) => Str(o[key]);
+    public static string? StrOf(JsonObject? o, string key) => o is null ? null : Str(o[key]);
 
-    public static int? IntOf(JsonObject o, string key) => Int(o[key]);
+    public static int? IntOf(JsonObject? o, string key) => o is null ? null : Int(o[key]);
 
-    public static long? LongOf(JsonObject o, string key) => Long(o[key]);
+    public static long? LongOf(JsonObject? o, string key) => o is null ? null : Long(o[key]);
 
-    public static bool? BoolOf(JsonObject o, string key) => Bool(o[key]);
+    public static bool? BoolOf(JsonObject? o, string key) => o is null ? null : Bool(o[key]);
 }
 
 public sealed record GrokReasoningEffort(string Id, string? Label, string? Description, bool IsDefault);

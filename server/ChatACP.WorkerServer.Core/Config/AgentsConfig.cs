@@ -429,8 +429,8 @@ public sealed class AgentsConfig : IAgentsConfig, IAgentsConfigLastUsed, IDispos
 
     public event Action? OnChanged
     {
-        add { lock (_lock) _changedHandlers.Add(value); }
-        remove { lock (_lock) _changedHandlers.Remove(value); }
+        add { lock (_lock) { if (value is not null) _changedHandlers.Add(value); } }
+        remove { lock (_lock) { if (value is not null) _changedHandlers.Remove(value); } }
     }
 
     private void EnsureWatcher()

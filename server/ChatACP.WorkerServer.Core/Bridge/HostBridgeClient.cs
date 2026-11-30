@@ -15,7 +15,6 @@ public sealed class HostBridgeClient : IHostBridgeClient
 {
     private readonly IWorkspaceRegistry _registry;
     private readonly HttpClient _http;
-    private readonly bool _ownsHttp;
     private readonly object _lock = new();
     private readonly Dictionary<string, (string Url, string Token)> _endpoints = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _online = new(StringComparer.Ordinal);
@@ -32,12 +31,10 @@ public sealed class HostBridgeClient : IHostBridgeClient
                 // loopback 专用：连接复用 + 不跟随非本机代理
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             });
-            _ownsHttp = true;
         }
         else
         {
             _http = http;
-            _ownsHttp = false;
         }
     }
 

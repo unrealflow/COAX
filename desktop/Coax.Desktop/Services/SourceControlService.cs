@@ -7,18 +7,52 @@ namespace Coax.Desktop.Services;
 /// <summary>一条 git 工作区变更：相对路径（/ 分隔）+ porcelain 双字符状态码。</summary>
 public sealed record GitChange(string RelativePath, string Code);
 
+/// <summary>一条变更的 ± 行数（<c>git diff --numstat</c>；二进制文件为 0/0）。</summary>
+public sealed record GitStat(int Added, int Removed);
+
+/// <summary>一次 git 调用的结果（退出码 + 两路输出）。</summary>
+public sealed record GitResult(int ExitCode, string Stdout, string Stderr)
+{
+    public bool Ok => ExitCode == 0;
+
+    /// <summary>stdout + stderr 的合并文本（去掉末尾空行）。</summary>
+    public string Text
+    {
+        get
+        {
+            var text = Stdout.TrimEnd();
+            var err = Stderr.TrimEnd();
+            if (err.Length == 0) return text;
+            return text.Length == 0 ? err : text + "\n" + err;
+        }
+    }
+}
+
+/// <summary>一次扫描的完整快照：分支 + 状态 + ± 统计（status / rev-parse / numstat 三次 git 进程）。</summary>
+public sealed record RepoSnapshot(
+    bool IsRepo,
+    string Branch,
+    IReadOnlyList<GitChange> Changes,
+    IReadOnlyDictionary<string, GitStat> Stats,
+    string? Error,
+    bool Truncated = false);
+
+/// <summary>按需加载的一条 diff；<see cref="Note"/> 非空表示只给说明（二进制 / 超大 / 读盘失败）。</summary>
+public sealed record ScmDiff(ChangeEntry.DiffPayload? Payload, string? Note);
+
 /// <summary>
 /// 源代码管理面板的数据源：把 git 工作树相对 HEAD 的差异读成 <see cref="ChangeEntry"/>，
 /// 复用 Diff 面板同一条渲染链（TextDiff + HunkRow）。
 ///
 /// 取数口径（对齐 VS Code 的「更改」组）：<c>git status --porcelain -z --no-renames</c>
-/// 列出 HEAD → 工作树的合并视图；<c>before</c> 取 <c>git show HEAD:path</c>，
-/// <c>after</c> 取磁盘内容；未跟踪文件按新文件处理（无 HEAD 版本）。
+/// 列出 HEAD → 工作树的合并视图；± 计数走一次 <c>git diff HEAD --numstat -z</c>；
+/// 文件内容（<c>before</c> = <c>git show HEAD:path</c>，<c>after</c> = 磁盘内容）在点开时才读。
+/// 扫描期不生成任何 diff —— 120 条变更逐个做 LCS 会打满 CPU/GC，是面板卡死的主因。
 /// </summary>
 public static class SourceControlService
 {
-    /// <summary>单次列出的上限：更大的仓库只列前 N 条，避免逐个文件起 git 进程拖住面板。</summary>
-    public const int MaxEntries = 120;
+    /// <summary>单次列出的上限：更大的仓库只列前 N 条（列表不虚拟化，行再多也会拖慢渲染）。</summary>
+    public const int MaxEntries = 500;
 
     /// <summary>文本 diff 的字节上限；超过按「未生成 diff」列出。</summary>
     private const long MaxTextBytes = 2 * 1024 * 1024;
@@ -33,20 +67,42 @@ public static class SourceControlService
         return string.IsNullOrWhiteSpace(branch) || branch == "HEAD" ? "detached HEAD" : branch;
     }
 
+    /// <summary>扫描入口：status（一条记录）+ numstat（一次调用）→ 立即可渲染的列表。</summary>
+    public static RepoSnapshot ReadSnapshot(string root, int max = MaxEntries)
+    {
+        if (!IsRepo(root))
+            return new RepoSnapshot(false, "", [], new Dictionary<string, GitStat>(), "当前工作区不是 git 仓库");
+
+        var status = RunResult(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], 8000);
+        if (!status.Ok)
+            return new RepoSnapshot(true, Branch(root), [], new Dictionary<string, GitStat>(), "读取 git 状态失败");
+
+        var (changes, truncated) = ParseStatus(status.Stdout, max);
+        var stats = ReadNumStat(root);
+        return new RepoSnapshot(true, Branch(root), changes, stats, null, truncated);
+    }
+
     public static IReadOnlyList<GitChange> ReadStatus(string root, int timeoutMs = 5000) =>
-        ParseStatus(root, timeoutMs, MaxEntries);
+        ReadAllStatus(root, timeoutMs, MaxEntries);
 
     /// <summary>全量状态（文件树徽标用，不设条数上限）。</summary>
-    public static IReadOnlyList<GitChange> ReadAllStatus(string root, int timeoutMs = 5000) =>
-        ParseStatus(root, timeoutMs, int.MaxValue);
+    public static IReadOnlyList<GitChange> ReadAllStatus(string root, int timeoutMs = 5000, int max = int.MaxValue)
+    {
+        var result = RunResult(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], timeoutMs);
+        return result.Ok ? ParseStatus(result.Stdout, max).List : [];
+    }
 
-    private static IReadOnlyList<GitChange> ParseStatus(string root, int timeoutMs, int max)
+    /// <summary>
+    /// 解析 <c>--porcelain -z</c> 输出：最多收 <paramref name="max"/> 条，超出时标记
+    /// <c>Truncated</c>（继续扫到第一条被丢弃的有效记录为止，列表与提示一致）。
+    /// </summary>
+    private static (IReadOnlyList<GitChange> List, bool Truncated) ParseStatus(string output, int max)
     {
         var list = new List<GitChange>();
-        var output = Run(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], timeoutMs);
-        if (output is null) return list;
+        if (max <= 0) return (list, false);
+        var truncated = false;
         var i = 0;
-        while (i < output.Length && list.Count < max)
+        while (i < output.Length)
         {
             var end = output.IndexOf('\0', i);
             if (end < 0) end = output.Length;
@@ -59,25 +115,58 @@ public static class SourceControlService
             var path = record[3..].Trim();
             if (path.Length == 0) continue;
             if (x == '!' && y == '!') continue; // 忽略项默认不出现在更改列表
+            if (list.Count >= max)
+            {
+                truncated = true;
+                break;
+            }
             list.Add(new GitChange(path, new string([x, y])));
         }
-        return list;
+        return (list, truncated);
     }
 
-    /// <summary>把一条状态读成 Diff 面板能直接用的条目；二进制 / 超大文件只给说明行。</summary>
-    public static ChangeEntry? BuildEntry(string root, GitChange change)
+    /// <summary>HEAD → 工作树的逐文件行数（一次 git 进程；未跟踪文件不在里面）。</summary>
+    private static IReadOnlyDictionary<string, GitStat> ReadNumStat(string root)
     {
-        var full = Path.GetFullPath(Path.Combine(
-            root, change.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
-        var folder = Path.GetDirectoryName(change.RelativePath)?.Replace('\\', '/') ?? "";
+        var map = new Dictionary<string, GitStat>(StringComparer.OrdinalIgnoreCase);
+        var result = RunResult(root, ["diff", "HEAD", "--numstat", "--no-renames", "-z"], 8000);
+        if (!result.Ok) return map;
+        var output = result.Stdout;
+        var i = 0;
+        while (i < output.Length)
+        {
+            var end = output.IndexOf('\0', i);
+            if (end < 0) end = output.Length;
+            var record = output[i..end];
+            i = end + 1;
+            var tab1 = record.IndexOf('\t');
+            if (tab1 <= 0) continue;
+            var tab2 = record.IndexOf('\t', tab1 + 1);
+            if (tab2 < 0) continue;
+            var addedText = record[..tab1];
+            var removedText = record[(tab1 + 1)..tab2];
+            var path = record[(tab2 + 1)..];
+            if (path.Length == 0) continue;
+            var added = int.TryParse(addedText, out var a) ? a : 0;
+            var removed = int.TryParse(removedText, out var r) ? r : 0;
+            map[path] = new GitStat(added, removed);
+        }
+        return map;
+    }
 
-        string? before = change.Code == "??"
-            ? null
-            : Run(root, ["show", "HEAD:" + change.RelativePath], 8000);
+    /// <summary>相对路径 → 绝对路径（git 的 / 分隔统一成平台分隔符）。</summary>
+    public static string FullPath(string root, string relative) =>
+        Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
 
-        string? after;
+    /// <summary>点开某条变更时生成 diff（在后台线程调用）：读 HEAD 版本与磁盘内容，再交给 TextDiff。</summary>
+    public static ScmDiff LoadDiff(string root, GitChange change)
+    {
         try
         {
+            var full = FullPath(root, change.RelativePath);
+            string? before = change.Code == "??" ? null : Run(root, ["show", "HEAD:" + change.RelativePath], 8000);
+
+            string after;
             if (!File.Exists(full))
             {
                 after = "";
@@ -86,38 +175,29 @@ public static class SourceControlService
             {
                 var info = new FileInfo(full);
                 if (info.Length > MaxTextBytes)
-                    return Placeholder(full, change, folder, "文件超过 2 MB：未生成文本 diff");
+                    return new ScmDiff(null, "文件超过 2 MB：未生成文本 diff");
                 var bytes = File.ReadAllBytes(full);
                 if (Array.IndexOf(bytes, (byte)0) >= 0)
-                    return Placeholder(full, change, folder, "二进制文件：未生成文本 diff");
+                    return new ScmDiff(null, "二进制文件：未生成文本 diff");
                 after = Encoding.UTF8.GetString(bytes);
             }
-        }
-        catch (Exception)
-        {
-            return null;
-        }
 
-        if (before is not null && before.Contains('\0'))
-            return Placeholder(full, change, folder, "二进制文件：未生成文本 diff");
+            if (before is not null && before.Contains('\0'))
+                return new ScmDiff(null, "二进制文件：未生成文本 diff");
 
-        return new ChangeEntry(full, before, after)
+            return new ScmDiff(ChangeEntry.Compute(before, after), null);
+        }
+        catch (Exception ex)
         {
-            GitCode = change.Code,
-            GitFolder = folder,
-        };
+            return new ScmDiff(null, "读取文件失败：" + ex.Message);
+        }
     }
 
-    private static ChangeEntry Placeholder(string full, GitChange change, string folder, string note) =>
-        new(full, "", "")
-        {
-            GitCode = change.Code,
-            GitFolder = folder,
-            Note = note,
-        };
-
-    /// <summary>起一个 git 进程；超时 / 非零退出 / 启动失败都返回 null。</summary>
-    private static string? Run(string root, string[] args, int timeoutMs)
+    /// <summary>
+    /// 起一个 git 进程并收集两路输出。非交互（GIT_TERMINAL_PROMPT=0 / GCM_INTERACTIVE=never）：
+    /// 网络操作要求凭据时立即失败，不会挂在密码提示上把面板拖死。
+    /// </summary>
+    public static GitResult RunResult(string root, string[] args, int timeoutMs)
     {
         try
         {
@@ -130,23 +210,65 @@ public static class SourceControlService
                 RedirectStandardError = true,
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
             };
             foreach (var arg in args) psi.ArgumentList.Add(arg);
+            psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            psi.Environment["GCM_INTERACTIVE"] = "never";
+            psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+
             using var proc = Process.Start(psi);
-            if (proc is null) return null;
+            if (proc is null) return new GitResult(-1, "", "无法启动 git");
             var stdout = proc.StandardOutput.ReadToEndAsync();
-            _ = proc.StandardError.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(timeoutMs))
             {
                 try { proc.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
-                return null;
+                return new GitResult(-1, Safe(stdout), "git 超时（" + timeoutMs + " ms）");
             }
             proc.WaitForExit(); // 让 ReadToEnd 闭合
-            return proc.ExitCode == 0 ? stdout.Result : null;
+            return new GitResult(proc.ExitCode, Safe(stdout), Safe(stderr));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return null; // git 不在 PATH / 目录被锁
+            return new GitResult(-1, "", "无法启动 git：" + ex.Message); // git 不在 PATH / 目录被锁
         }
+
+        static string Safe(Task<string> task) =>
+            task.Wait(2000) ? task.Result : "";
     }
+
+    /// <summary>只需要 stdout 的读操作；超时 / 非零退出 / 启动失败都返回 null。</summary>
+    private static string? Run(string root, string[] args, int timeoutMs)
+    {
+        var result = RunResult(root, args, timeoutMs);
+        return result.Ok ? result.Stdout : null;
+    }
+
+    public static string[] LocalBranches(string root) =>
+        Lines(RunResult(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], 5000));
+
+    /// <summary>本地分支 + 远程分支（远程去掉 <c>origin/</c> 前缀前先保留全名，方便签出远程跟踪分支）。</summary>
+    public static string[] AllBranches(string root) =>
+        Lines(RunResult(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"], 5000))
+            .Where(b => !b.EndsWith("/HEAD", StringComparison.Ordinal))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    public static string[] Remotes(string root) =>
+        Lines(RunResult(root, ["remote"], 5000));
+
+    public static string[] StashEntries(string root) =>
+        Lines(RunResult(root, ["stash", "list", "--format=%gd\t%gs"], 5000))
+            .Select(line => line.Split('\t')[0])
+            .Where(s => s.Length > 0)
+            .ToArray();
+
+    public static string[] Tags(string root) =>
+        Lines(RunResult(root, ["tag", "--list", "--sort=-creatordate"], 5000));
+
+    private static string[] Lines(GitResult result) =>
+        result.Ok
+            ? result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : [];
 }
