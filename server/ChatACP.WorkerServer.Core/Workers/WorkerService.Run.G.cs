@@ -1,3 +1,4 @@
+#nullable enable
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Config;
 

@@ -50,25 +50,25 @@ public static class T2Scenario
         // ① 逐字符直通 + Enter：等价于面板 TextInput 每键 SendRaw。
         foreach (var ch in "echo COAX-T2-MARK")
         {
-            host.SendAsync(ch.ToString());
+            await host.SendAsync(ch.ToString());
             await Task.Delay(15);
         }
-        host.SendAsync("\r");
+        await host.SendAsync("\r");
 
         var mark = WaitContains(got, t => t.Contains("COAX-T2-MARK", StringComparison.Ordinal), TimeSpan.FromSeconds(20));
         Check(failures, "逐字符输入 + Enter 回显 COAX-T2-MARK", mark);
 
         // ② Tab 补全：`Get-Chil` + TAB 应被 PSReadLine 补成 Get-ChildItem（输出流里能看到补全后的文本）。
-        host.SendAsync("Get-Chil");
+        await host.SendAsync("Get-Chil");
         await Task.Delay(200);
-        host.SendAsync(TerminalKeys.Map(Key.Tab, KeyModifiers.None)!);
+        await host.SendAsync(TerminalKeys.Map(Key.Tab, KeyModifiers.None)!);
         var completed = WaitContains(got, t => t.Contains("Get-ChildItem", StringComparison.Ordinal), TimeSpan.FromSeconds(10));
         Check(failures, "Tab 补全展开为 Get-ChildItem", completed);
 
         // 取消当前行（不执行），再 ↑ 回呼历史里的 echo 行。
-        host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
+        await host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
         await Task.Delay(300);
-        host.SendAsync(TerminalKeys.Map(Key.Up, KeyModifiers.None)!);
+        await host.SendAsync(TerminalKeys.Map(Key.Up, KeyModifiers.None)!);
         // 断言跑在「去 ANSI 后的可见文本」上：PSReadLine 会按语法着色，把命令名与参数之间插入
         // SGR（实测为 "<ESC>[93mecho<ESC>[m COAX-T2-MARK"），原始 VT 流里不存在连续的 echo 行文本。
         var recalled = WaitContains(got, t =>
@@ -83,7 +83,7 @@ public static class T2Scenario
         if (!recalled || Environment.GetEnvironmentVariable("COAX_SPIKE_T2_DUMP") is not null)
             DumpRaw(got, recalled ? "recall-ok" : "recall-failed");
 
-        host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
+        await host.SendAsync(TerminalKeys.Map(Key.C, KeyModifiers.Control)!);
         await Task.Delay(200);
         host.Stop();
         await Task.Delay(300);

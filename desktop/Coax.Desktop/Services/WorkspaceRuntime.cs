@@ -56,10 +56,17 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     private readonly Action<Action> _post;
     private readonly CancellationTokenSource _shutdown = new();
 
+    /// <summary>
+    /// 该工作区的 change_snapshot 入口，与注入到 MCP 工具面的是同一个委托。
+    /// 探针据此验证「后台工作区读/改不到当前工作区台账」。
+    /// </summary>
+    public Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; }
+
     public WorkspaceRuntime(WorkspaceRuntimeOptions options)
     {
         Cwd = options.Cwd;
         WorkspaceId = options.WorkspaceId;
+        ChangeSnapshot = options.ChangeSnapshot;
         _terminals = options.Terminals;
         _post = options.Post;
 
@@ -95,7 +102,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             Enabled = options.WorkersEnabled,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
             InjectMcpToWorkers = options.InjectMcpToWorkers,
-            McpServers = role => options.McpServersForRole(role),
+            McpServers = role => options.McpServersForRole(role) ?? [],
         }, message => log(message, "worker"));
         PrimaryCreateLock = options.PrimaryCreateLock;
         Workers.PrimaryCreateLock = PrimaryCreateLock;

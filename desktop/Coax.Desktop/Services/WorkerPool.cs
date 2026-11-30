@@ -79,7 +79,6 @@ public sealed class WorkerPool : IAsyncDisposable
         public string ActiveLocalId = "";
         public GrokSession? Session;
         public string NotifyMode = WorkerNotifyMode.Primary;
-        public int AutoContinues;
         public long LastActiveAt;
         public int Pid;
 

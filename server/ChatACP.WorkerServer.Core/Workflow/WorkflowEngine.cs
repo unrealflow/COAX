@@ -1221,7 +1221,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             var argsMap = new RhaiMap();
             argsMap.Set("input", RhaiValue.Str(input ?? ""));
 
-            var host = new RunHost(this, slot, run, handle, input);
+            var host = new RunHost(this, slot, run, handle, input ?? "");
             var outcome = await Interp.EvalScript(new EvalOptions
             {
                 Src = slot.Script,

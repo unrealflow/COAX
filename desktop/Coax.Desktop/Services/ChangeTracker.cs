@@ -20,18 +20,45 @@ public enum ChangeStatus
 /// <summary>变更条的一行（对齐 ChatACP <c>.change-row</c>：文件徽章 + 路径 + ±行数 + 操作）。</summary>
 public partial class ChangeEntry : ObservableObject
 {
-    private readonly string? _before;
+    private string? _before;
+    private int _added;
+    private int _removed;
+    private bool _statsReady;
+    private bool _diffReady = true;
+    private IReadOnlyList<DiffLine> _diffLines = [];
+    private IReadOnlyList<HunkRow> _hunks = [];
 
     public ChangeEntry(string absolutePath, string? before, string after)
     {
         Path = absolutePath;
-        _before = before;
-        After = after;
-        var diff = TextDiff.Compute(before, after);
-        Added = diff.Added;
-        Removed = diff.Removed;
-        DiffLines = BuildLines(diff);
+        Apply(Compute(before, after));
+    }
 
+    /// <summary>
+    /// 源代码管理列表的占位行：先用 git status 的记录建行（列表立即可见），每行内容与 diff
+    /// 在点开该文件时才生成。扫描期把每个变更文件都 diff 一遍（最多 120 条 × 2 MB 的 LCS）
+    /// 会把 CPU 与 GC 打满，是面板「卡死」的来源。
+    /// </summary>
+    private ChangeEntry(string absolutePath, string gitCode, string gitFolder, string gitPath)
+    {
+        Path = absolutePath;
+        GitCode = gitCode;
+        GitFolder = gitFolder;
+        GitPath = gitPath;
+        _diffReady = false;
+    }
+
+    public static ChangeEntry Pending(string absolutePath, string gitCode, string gitFolder, string gitPath) =>
+        new(absolutePath, gitCode, gitFolder, gitPath);
+
+    /// <summary>在后台算好的 diff 结果：内容、± 计数与 Diff 面板的两种行视图。</summary>
+    public sealed record DiffPayload(
+        string? Before, string After, int Added, int Removed,
+        IReadOnlyList<DiffLine> Lines, IReadOnlyList<HunkRow> Hunks);
+
+    public static DiffPayload Compute(string? before, string after)
+    {
+        var diff = TextDiff.Compute(before, after);
         var hunks = new List<HunkRow>();
         for (var i = 0; i < diff.Hunks.Count && i < diff.HunkSpans.Count; i++)
         {
@@ -41,7 +68,53 @@ public partial class ChangeEntry : ObservableObject
             hunks.Add(new HunkRow(i, $"@@ -{span.OldStart},{span.OldCount} +{span.NewStart},{span.NewCount} @@",
                 lines, span));
         }
-        Hunks = hunks;
+        return new DiffPayload(before, after, diff.Added, diff.Removed, BuildLines(diff), hunks);
+    }
+
+    /// <summary>应用一份 diff（在 UI 线程调用）：占位行的 ± 计数与 Diff 面板内容一起就位。</summary>
+    public void Apply(DiffPayload payload)
+    {
+        _before = payload.Before;
+        After = payload.After;
+        _added = payload.Added;
+        _removed = payload.Removed;
+        _statsReady = true;
+        _diffLines = payload.Lines;
+        _hunks = payload.Hunks;
+        _diffReady = true;
+        Note = null;
+        OnPropertyChanged(nameof(DiffReady));
+        OnPropertyChanged(nameof(Added));
+        OnPropertyChanged(nameof(Removed));
+        OnPropertyChanged(nameof(DeltaText));
+        OnPropertyChanged(nameof(DiffLines));
+        OnPropertyChanged(nameof(Hunks));
+        OnPropertyChanged(nameof(IsNew));
+        OnPropertyChanged(nameof(Badge));
+        OnPropertyChanged(nameof(DisplayBadge));
+    }
+
+    /// <summary>扫描期从 <c>git diff HEAD --numstat</c> 拿到的 ± 计数（不读文件内容）。</summary>
+    public void ApplyStat(int added, int removed)
+    {
+        _added = added;
+        _removed = removed;
+        _statsReady = true;
+        OnPropertyChanged(nameof(Added));
+        OnPropertyChanged(nameof(Removed));
+        OnPropertyChanged(nameof(DeltaText));
+    }
+
+    /// <summary>diff 无法生成（二进制 / 超大 / 读盘失败）：Diff 面板只留一条说明。</summary>
+    public void MarkDiffUnavailable(string note)
+    {
+        _diffReady = true;
+        _diffLines = [new DiffLine("ctx", note)];
+        _hunks = [];
+        Note = note;
+        OnPropertyChanged(nameof(DiffReady));
+        OnPropertyChanged(nameof(DiffLines));
+        OnPropertyChanged(nameof(Hunks));
     }
 
     /// <summary>把本文件的旧/新内容按行拆开（与 TextDiff 的切分口径一致）。</summary>
@@ -61,7 +134,7 @@ public partial class ChangeEntry : ObservableObject
 
     public string Path { get; }
 
-    public string After { get; }
+    public string After { get; private set; } = "";
 
     public string FileName => System.IO.Path.GetFileName(Path);
 
@@ -70,8 +143,14 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>git 状态码（porcelain XY；空 = 来自 agent 写入台账，没有 git 状态）。</summary>
     public string GitCode { get; init; } = "";
 
+    /// <summary>相对仓库根的路径（/ 分隔；源代码管理树按它分层）。</summary>
+    public string GitPath { get; init; } = "";
+
     /// <summary>相对仓库根的目录（源代码管理列表的第二行）；空 = 仓库根。</summary>
     public string GitFolder { get; init; } = "";
+
+    /// <summary>文件夹行显示哪条相对路径：git 条目用 GitPath，台账条目退回绝对路径。</summary>
+    public string DisplayPath => GitPath.Length > 0 ? GitPath : Path;
 
     /// <summary>源代码管理列表的状态字母：U 未跟踪 / A 新增 / D 删除 / M 修改。</summary>
     public string GitLetter => GitCode switch
@@ -95,20 +174,25 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>源代码管理列表第二行：相对目录，仓库根目录显示成 <c>./</c>。</summary>
     public string GitFolderText => GitFolder.Length == 0 ? "./" : GitFolder + "/";
 
-    public bool IsNew => _before is null;
+    public bool IsNew => GitCode.Length > 0 ? GitLetter is "U" or "A" : _before is null;
 
     public string Badge => IsNew ? "NEW" : "MOD";
 
-    public int Added { get; }
+    public int Added => _added;
 
-    public int Removed { get; }
+    public int Removed => _removed;
 
-    public string DeltaText => $"+{Added} -{Removed}";
+    /// <summary>计数是否已知（numstat 或完整 diff 已到）。未知时不显示 ± 文本。</summary>
+    public bool StatsReady => _statsReady;
 
-    public IReadOnlyList<DiffLine> DiffLines { get; }
+    public string DeltaText => _statsReady ? $"+{_added} -{_removed}" : "";
+
+    public bool DiffReady => _diffReady;
+
+    public IReadOnlyList<DiffLine> DiffLines => _diffLines;
 
     /// <summary>hunk 级视图（Stage / Unstage / Revert 的操作单元）。</summary>
-    public IReadOnlyList<HunkRow> Hunks { get; }
+    public IReadOnlyList<HunkRow> Hunks => _hunks;
 
     [ObservableProperty]
     private ChangeStatus _status = ChangeStatus.Pending;

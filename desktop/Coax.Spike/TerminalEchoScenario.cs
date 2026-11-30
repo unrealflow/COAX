@@ -50,7 +50,7 @@ public static class TerminalEchoScenario
         lock (gate) screen.Resize(cols, rows);
         await Task.Delay(400);
 
-        host.SendAsync("Write-Output COAX-ECHO-READY\r");
+        await host.SendAsync("Write-Output COAX-ECHO-READY\r");
         if (!await WaitAsync(() => Parsed(screen, gate).Contains("COAX-ECHO-READY", StringComparison.Ordinal), 15000))
         {
             failures.Add("terminal-echo: ready 握手未进 VtScreen");
@@ -63,7 +63,7 @@ public static class TerminalEchoScenario
         for (var i = 0; i < Typing.Length; i++)
         {
             typed += Typing[i];
-            host.SendAsync(Typing[i].ToString());
+            await host.SendAsync(Typing[i].ToString());
             var clock = Stopwatch.StartNew();
             // 输入行跨行时 VtScreen 的文本在折点带换行；比较的是字符序列，先去掉换行。
             var ok = await WaitAsync(

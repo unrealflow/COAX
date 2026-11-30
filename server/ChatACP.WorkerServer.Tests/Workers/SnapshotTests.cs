@@ -159,7 +159,7 @@ public class SnapshotTests : IDisposable
     }
 
     [Fact]
-    public void Permission_AllowAllPolicy_AutoApprovesWithoutPending()
+    public async Task Permission_AllowAllPolicy_AutoApprovesWithoutPending()
     {
         var json = TestHarness.BaseAgentsJson.Replace(
             "\"echo\": { \"command\": \"node\", \"args\": [\"echo.mjs\"] }",
@@ -168,10 +168,10 @@ public class SnapshotTests : IDisposable
         var w = h.CreateWorker("echo", WorkerDutyId.Designer);
         h.ManagerForWorker(w.WorkerId).RequestPermissionOnPrompt = true;
 
-        var data = h.Service.SendAsync(new WorkersToolArgs
+        var data = await h.Service.SendAsync(new WorkersToolArgs
         {
             Mode = "send", WorkerId = w.WorkerId, Text = "auto approved", Wait = true, NotifyMode = "none",
-        }, h.McpPrimary()).GetAwaiter().GetResult();
+        }, h.McpPrimary());
 
         Assert.True(data.Delivered);
         Assert.Empty(h.Sink.PermissionRequestedEvents); // allowAll → 直接首个 allow 选项
@@ -232,7 +232,7 @@ public class SnapshotTests : IDisposable
     }
 
     [Fact]
-    public void SetSelection_FirstConnectionFlushesPending()
+    public async Task SetSelection_FirstConnectionFlushesPending()
     {
         var w = _h.CreateWorker();
         // 直接塞一个 pending（模拟面板未连接时挂起的请求）
@@ -244,7 +244,7 @@ public class SnapshotTests : IDisposable
             Mode = "send", WorkerId = w.WorkerId, Text = "x", Wait = false, NotifyMode = "none",
         }, h.Panel());
         // 无连接 → 无事件，请求挂起
-        TestUtil.UntilAsync(() => h.Service.BuildState(null).Pending.Permissions.Count == 1, what: "pending registered").GetAwaiter().GetResult();
+        await TestUtil.UntilAsync(() => h.Service.BuildState(null).Pending.Permissions.Count == 1, what: "pending registered");
         Assert.Empty(h.Sink.PermissionRequestedEvents);
 
         h.Service.SetSelection("conn-A", w.WorkerId); // 首个面板连接 → 补发
@@ -254,7 +254,7 @@ public class SnapshotTests : IDisposable
         Assert.Single(h.Sink.PermissionRequestedEvents);
 
         h.Service.PermissionRespond(h.Service.BuildState(null).Pending.Permissions[0].RequestId, "allow-once");
-        TestUtil.UntilAsync(() => !h.Service.Sessions(w.WorkerId).Single().Busy, what: "idle").GetAwaiter().GetResult();
+        await TestUtil.UntilAsync(() => !h.Service.Sessions(w.WorkerId).Single().Busy, what: "idle");
     }
 
     [Fact]

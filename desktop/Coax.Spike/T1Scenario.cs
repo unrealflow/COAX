@@ -71,7 +71,7 @@ public static class T1Scenario
         }
 
         // 命令回显与输出
-        host.SendAsync("Write-Host COAX-T1-MARK\r");
+        await host.SendAsync("Write-Host COAX-T1-MARK\r");
         Console.WriteLine($"  inputWrite   : LastWriteError={host.LastWriteError ?? "null(成功)"}");
         var sawMark = done.Task.Wait(TimeSpan.FromSeconds(20));
         Console.WriteLine($"  echo/output : COAX-T1-MARK seen={sawMark}");

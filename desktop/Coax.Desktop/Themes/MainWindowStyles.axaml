@@ -444,6 +444,43 @@
   <Style Selector="TextBlock.scmLetter.gitModified">
     <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
   </Style>
+  <!-- 源代码管理：提交说明框 / 操作提示 / Git 输出（VS Code SCM 的输入框 + 输出通道形态）。 -->
+  <Style Selector="TextBox.scmCommit">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="Padding" Value="7,5" />
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+  </Style>
+  <Style Selector="Button.scmCommitBtn">
+    <Setter Property="MinWidth" Value="28" />
+    <Setter Property="MinHeight" Value="28" />
+  </Style>
+  <Style Selector="Border.scmPrompt">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,7" />
+  </Style>
+  <Style Selector="TextBlock.scmPromptTitle">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Border.scmOutputBox">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,5" />
+  </Style>
+  <Style Selector="SelectableTextBlock.scmOutput">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
   <Style Selector="ctl|CoaxIcon.ftArrow">
     <Setter Property="Width" Value="12" />
     <Setter Property="Height" Value="12" />

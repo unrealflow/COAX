@@ -62,7 +62,6 @@ public sealed partial class WciIndex
     private Dictionary<string, (long Size, DateTime Mtime)> _storedMeta = new(StringComparer.OrdinalIgnoreCase);
     private long _lastIndexedAt;
     private bool _cacheHit;
-    private bool _storeDirty;
 
     private const int BodyCacheLimit = 400;
 
@@ -231,7 +230,6 @@ public sealed partial class WciIndex
                     peers[b] = peers.TryGetValue(b, out var n) ? n + 1 : 1;
                 }
             }
-            _storeDirty = true;
             SaveCooccurrence();
         }
     }
@@ -400,7 +398,7 @@ public sealed partial class WciIndex
 
                 if (_byPath.TryGetValue(file, out var old))
                 {
-                    foreach (var seg in old) _byId.Remove(seg.Id);
+                    foreach (var seg in old) _byId!.Remove(seg.Id);
                 }
                 var segments = Segment(file, text, ref _counter);
                 if (segments.Count == 0)
@@ -409,7 +407,7 @@ public sealed partial class WciIndex
                     continue;
                 }
                 _byPath[file] = segments;
-                foreach (var seg in segments) _byId[seg.Id] = seg;
+                foreach (var seg in segments) _byId![seg.Id] = seg;
                 _storedMeta[file] = (info.Length, info.LastWriteTimeUtc);
                 _bodyCache[file] = text;
                 _bodyCacheOrder.Enqueue(file);
@@ -427,7 +425,7 @@ public sealed partial class WciIndex
                 ["refreshed"] = refreshed,
                 ["removed"] = removed,
                 ["files"] = _byPath.Count,
-                ["segments"] = _byId.Count,
+                ["segments"] = _byId!.Count,
                 ["storePath"] = StorePath,
                 ["storeWritten"] = written,
             };
@@ -481,7 +479,6 @@ public sealed partial class WciIndex
             var temp = StorePath + ".tmp";
             File.WriteAllText(temp, payload.ToJsonString());
             File.Move(temp, StorePath, overwrite: true);
-            _storeDirty = false;
             return true;
         }
         catch (Exception ex)

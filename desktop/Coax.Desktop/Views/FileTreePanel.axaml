@@ -23,7 +23,7 @@
 
     <!-- 筛选框（VS Code explorer 的 filter）：输入即筛，清空回到展开树。 -->
     <TextBox x:Name="FtFilter" DockPanel.Dock="Top" Classes="ftFilter" Margin="0,0,0,4"
-             Text="{Binding Filter, Mode=TwoWay}" Watermark="筛选文件（文件名 / 相对路径）" />
+             Text="{Binding Filter, Mode=TwoWay}" PlaceholderText="筛选文件（文件名 / 相对路径）" />
 
     <!-- Breadcrumb (VS Code explorer style): root → selected node chain, click to navigate. -->
     <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding Crumbs}" Margin="0,0,0,4">

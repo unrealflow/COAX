@@ -3525,6 +3525,8 @@
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
         </Grid>
+        <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding DiffDisplayNote}"
+                   IsVisible="{Binding HasDiffDisplayNote}" TextWrapping="Wrap" Margin="0,0,0,6" />
         <Grid ColumnDefinitions="252,*">
           <Border Grid.Column="0" Classes="diffNav">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

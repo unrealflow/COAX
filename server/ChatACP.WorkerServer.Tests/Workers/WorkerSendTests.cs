@@ -234,7 +234,7 @@ public class WorkerSendTests : IDisposable
         Assert.Equal(@"D:\x\file.cs", tool.Path);
         Assert.Contains(messages, m => m.Kind == "message" && m.Text.StartsWith("echo:"));
         // usage 里程碑合并（_meta.totalTokens）
-        Assert.Equal(1234, entry.Sessions.Single().Usage!.TotalTokens);
+        Assert.Equal(1234, entry.Sessions!.Single().Usage!.TotalTokens);
         manager.EmitToolCalls = null;
         manager.EmitThought = null;
     }

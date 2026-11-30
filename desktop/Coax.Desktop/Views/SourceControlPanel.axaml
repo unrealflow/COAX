@@ -7,11 +7,13 @@
              x:Class="Coax.Desktop.Views.SourceControlPanel"
              x:DataType="vm:SourceControlViewModel"
              x:CompileBindings="True">
-  <!-- 源代码管理（VS Code SCM 的「更改」组形态）：状态字母 + 文件名 + 相对目录 + ±行数。
-       点一行把 Diff 面板切到本页的变更集；新增 / 删除 / 修改沿用主题状态色。
-       右上角切换平铺 / 树结构，超过 10 个变更默认树结构。 -->
+  <!-- 源代码管理（VS Code SCM 的「更改」组形态）：提交说明 + 分支 / 计数 + 列表 / 树。
+       行 = 状态字母 + 文件名 + 相对目录 + ±行数（± 来自 git 的 numstat，点开文件才生成完整 diff）。
+       ⋯ 菜单对标 VS Code 的 SCM 标题菜单：视图与排序、拉取/推送/克隆/签出/获取、共同作者、
+       提交 / 更改 / 拉取推送 / 分支 / 远程 / 贮藏 / 标签、提交图与 Git 输出。
+       树默认折叠到首个分叉：工作区 A/B/C 都有改动时只显示这三个目录。 -->
   <DockPanel Margin="10,8,10,8">
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,6">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,0,0,6">
       <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
         <TextBlock Classes="paneTitle" Text="{Binding Summary}" />
         <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}"
@@ -24,94 +26,248 @@
               Command="{Binding ToggleViewCommand}">
         <ctl:CoaxIcon Data="{Binding IsTreeView, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolderTree|IconFiles}" />
       </Button>
-      <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="刷新变更列表"
+      <Button Grid.Column="2" x:Name="ScmMoreButton" Classes="iconBtn" ToolTip.Tip="更多 Git 操作">
+        <ctl:CoaxIcon Data="{StaticResource IconEllipsis}" />
+        <Button.Flyout>
+          <MenuFlyout Placement="BottomEdgeAlignedRight">
+            <MenuItem Header="{Binding ViewAsListHeader}" Command="{Binding ToggleViewCommand}" />
+            <MenuItem Header="查看与排序">
+              <MenuItem Header="按名称排序" Command="{Binding SortByCommand}" CommandParameter="name" />
+              <MenuItem Header="按路径排序" Command="{Binding SortByCommand}" CommandParameter="path" />
+              <MenuItem Header="按状态排序" Command="{Binding SortByCommand}" CommandParameter="status" />
+              <Separator />
+              <MenuItem Header="以列表形式查看" Command="{Binding ViewAsListCommand}" />
+              <MenuItem Header="以树形式查看" Command="{Binding ViewAsTreeCommand}" />
+            </MenuItem>
+            <Separator />
+            <MenuItem Header="拉取" Command="{Binding PullCommand}" />
+            <MenuItem Header="推送" Command="{Binding PushCommand}" />
+            <MenuItem Header="克隆…" Command="{Binding CloneCommand}" />
+            <MenuItem Header="签出到…" Command="{Binding CheckoutCommand}" />
+            <MenuItem Header="获取" Command="{Binding FetchCommand}" />
+            <Separator />
+            <MenuItem Header="添加共同作者…" Command="{Binding AddCoAuthorCommand}" />
+            <Separator />
+            <MenuItem Header="提交">
+              <MenuItem Header="提交" Command="{Binding CommitCommand}" />
+              <MenuItem Header="提交已暂存的更改" Command="{Binding CommitStagedCommand}" />
+              <MenuItem Header="提交所有更改" Command="{Binding CommitAllCommand}" />
+              <MenuItem Header="提交（修改上次提交）" Command="{Binding CommitAmendCommand}" />
+              <MenuItem Header="撤销上次提交…" Command="{Binding UndoLastCommitCommand}" />
+            </MenuItem>
+            <MenuItem Header="更改">
+              <MenuItem Header="暂存所有更改" Command="{Binding StageAllCommand}" />
+              <MenuItem Header="取消暂存所有更改" Command="{Binding UnstageAllCommand}" />
+              <MenuItem Header="丢弃所有更改…" Command="{Binding DiscardAllCommand}" />
+            </MenuItem>
+            <MenuItem Header="拉取、推送">
+              <MenuItem Header="拉取" Command="{Binding PullCommand}" />
+              <MenuItem Header="推送" Command="{Binding PushCommand}" />
+              <MenuItem Header="同步（拉取后推送）" Command="{Binding SyncCommand}" />
+            </MenuItem>
+            <MenuItem Header="分支">
+              <MenuItem Header="创建分支…" Command="{Binding CreateBranchCommand}" />
+              <MenuItem Header="重命名分支…" Command="{Binding RenameBranchCommand}" />
+              <MenuItem Header="删除分支…" Command="{Binding DeleteBranchCommand}" />
+              <MenuItem Header="合并分支…" Command="{Binding MergeBranchCommand}" />
+            </MenuItem>
+            <MenuItem Header="远程">
+              <MenuItem Header="添加远程…" Command="{Binding AddRemoteCommand}" />
+              <MenuItem Header="移除远程…" Command="{Binding RemoveRemoteCommand}" />
+            </MenuItem>
+            <MenuItem Header="贮藏">
+              <MenuItem Header="贮藏更改" Command="{Binding StashCommand}" />
+              <MenuItem Header="弹出贮藏" Command="{Binding StashPopCommand}" />
+              <MenuItem Header="应用贮藏" Command="{Binding StashApplyCommand}" />
+              <MenuItem Header="删除贮藏…" Command="{Binding DropStashCommand}" />
+            </MenuItem>
+            <MenuItem Header="标签">
+              <MenuItem Header="创建标签…" Command="{Binding CreateTagCommand}" />
+              <MenuItem Header="删除标签…" Command="{Binding DeleteTagCommand}" />
+            </MenuItem>
+            <Separator />
+            <MenuItem Header="显示提交图" Command="{Binding ShowCommitGraphCommand}" />
+            <MenuItem Header="可视化仓库历史" Command="{Binding VisualizeHistoryCommand}" />
+            <Separator />
+            <MenuItem Header="显示 Git 输出" Command="{Binding ShowGitOutputCommand}" />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+      <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="刷新变更列表"
               Command="{Binding RefreshCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+      </Button>
+    </Grid>
+
+    <!-- 提交说明（VS Code 的 SCM 输入框）：Ctrl+Enter 提交已暂存的更改。 -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceXs}"
+          Margin="0,0,0,6">
+      <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" Text="{Binding CommitMessage}"
+               PlaceholderText="提交说明（Ctrl+Enter 提交）" AcceptsReturn="True"
+               TextWrapping="Wrap" MaxHeight="72" KeyDown="OnCommitKeyDown" />
+      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" ToolTip.Tip="提交已暂存的更改"
+              VerticalAlignment="Top" Command="{Binding CommitCommand}">
+        <ctl:CoaxIcon Data="{StaticResource IconCheck}" />
       </Button>
     </Grid>
 
     <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding Error}"
                IsVisible="{Binding HasError}" TextWrapping="Wrap" Margin="0,0,0,6" />
 
+    <!-- 操作提示（输入 / 选项 / 破坏性操作确认）：占列表上方的窄条，不开系统对话框。 -->
+    <Border DockPanel.Dock="Top" Classes="scmPrompt" IsVisible="{Binding PromptOpen}" Margin="0,0,0,6">
+      <StackPanel Spacing="{DynamicResource CoaxSpaceXs}">
+        <TextBlock Classes="scmPromptTitle" Text="{Binding PromptTitle}" />
+        <TextBlock Classes="fieldDesc" Text="{Binding PromptHint}" TextWrapping="Wrap" />
+        <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" IsVisible="{Binding PromptHasText}">
+          <TextBlock Classes="fieldDesc" Text="{Binding PromptTextLabel}" />
+          <TextBox Classes="field" Text="{Binding PromptText}" />
+        </StackPanel>
+        <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" IsVisible="{Binding PromptHasSecond}">
+          <TextBlock Classes="fieldDesc" Text="{Binding PromptSecondLabel}" />
+          <TextBox Classes="field" Text="{Binding PromptSecondText}" />
+        </StackPanel>
+        <ComboBox IsVisible="{Binding PromptHasOptions}" IsEnabled="{Binding !PromptLoading}"
+                  HorizontalAlignment="Stretch"
+                  ItemsSource="{Binding PromptOptions}" SelectedItem="{Binding PromptSelection}" />
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" HorizontalAlignment="Right">
+          <Button Classes="miniBtn" Content="取消" Command="{Binding PromptCancelCommand}" />
+          <Button Classes="miniBtn create" Content="{Binding PromptAcceptText}"
+                  IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Git 输出：菜单里的命令与 stdout/stderr 落在这里；失败时自动展开。 -->
+    <Border DockPanel.Dock="Bottom" Classes="scmOutputBox" IsVisible="{Binding GitOutputVisible}"
+            Margin="0,6,0,0" MaxHeight="190">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="Git 输出" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起输出"
+                  Command="{Binding ShowGitOutputCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <SelectableTextBlock Classes="scmOutput" Text="{Binding GitOutput}" />
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Panel>
-        <!-- 平铺：文件名 + 相对目录。 -->
+        <!-- 列表：文件名 + 相对目录（VS Code 的 View as List）。 -->
         <ItemsControl x:Name="ChangeList" ItemsSource="{Binding Changes}" IsVisible="{Binding ShowFlat}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <StackPanel />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="svc:ChangeEntry">
-            <Button Classes="ftRow" ToolTip.Tip="{Binding Path}"
-                    Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
-                    CommandParameter="{Binding}">
-              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
-                <TextBlock Grid.Column="0" Classes="scmLetter"
-                           Classes.gitNew="{Binding GitIsNew}"
-                           Classes.gitDeleted="{Binding GitIsDeleted}"
-                           Classes.gitModified="{Binding GitIsModified}"
-                           Text="{Binding GitLetter}" />
-                <StackPanel Grid.Column="1" Spacing="0">
-                  <TextBlock Classes="ftName" Text="{Binding FileName}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding GitFolderText}"
-                             TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-                <TextBlock Grid.Column="2" Classes="fieldDesc" Text="{Binding DeltaText}"
-                           VerticalAlignment="Center" />
-              </Grid>
-            </Button>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-
-      <!-- 树结构：目录可折叠，行按层级缩进；文件行的状态字母与 ±行数同平铺。 -->
-      <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <StackPanel />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:SourceControlNode">
-            <Panel>
-              <Button Classes="ftRow dir" IsVisible="{Binding IsFolder}"
-                      ToolTip.Tip="{Binding Path}"
-                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
-                      CommandParameter="{Binding}">
-                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
-                  <Border Grid.Column="0" Width="{Binding IndentWidth}" />
-                  <ctl:CoaxIcon Grid.Column="1" Classes="ftArrow"
-                                Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
-                  <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon" Data="{StaticResource IconFolder}" />
-                  <TextBlock Grid.Column="3" Classes="ftName" Text="{Binding Name}"
-                             TextTrimming="CharacterEllipsis" Margin="4,0,4,0" />
-                  <TextBlock Grid.Column="4" Classes="fieldDesc" Text="{Binding CountText}"
-                             VerticalAlignment="Center" />
-                </Grid>
-              </Button>
-              <Button Classes="ftRow" IsVisible="{Binding !IsFolder}"
-                      ToolTip.Tip="{Binding Path}"
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="svc:ChangeEntry">
+              <Button Classes="ftRow" ToolTip.Tip="{Binding Path}"
                       Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
-                      CommandParameter="{Binding Entry}">
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
-                  <Border Grid.Column="0" Width="{Binding IndentWidth}" />
-                  <TextBlock Grid.Column="1" Classes="scmLetter"
-                             Classes.gitNew="{Binding Entry.GitIsNew}"
-                             Classes.gitDeleted="{Binding Entry.GitIsDeleted}"
-                             Classes.gitModified="{Binding Entry.GitIsModified}"
-                             Text="{Binding Entry.GitLetter}" />
-                  <TextBlock Grid.Column="2" Classes="ftName" Text="{Binding Name}"
-                             TextTrimming="CharacterEllipsis" />
-                  <TextBlock Grid.Column="3" Classes="fieldDesc" Text="{Binding Entry.DeltaText}"
+                      CommandParameter="{Binding}">
+                <Button.ContextFlyout>
+                  <MenuFlyout>
+                    <MenuItem Header="暂存更改"
+                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
+                              CommandParameter="{Binding}" />
+                    <MenuItem Header="取消暂存"
+                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
+                              CommandParameter="{Binding}" />
+                    <MenuItem Header="丢弃更改…"
+                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
+                              CommandParameter="{Binding}" />
+                    <Separator />
+                    <MenuItem Header="打开文件"
+                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
+                              CommandParameter="{Binding}" />
+                  </MenuFlyout>
+                </Button.ContextFlyout>
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                  <TextBlock Grid.Column="0" Classes="scmLetter"
+                             Classes.gitNew="{Binding GitIsNew}"
+                             Classes.gitDeleted="{Binding GitIsDeleted}"
+                             Classes.gitModified="{Binding GitIsModified}"
+                             Text="{Binding GitLetter}" />
+                  <StackPanel Grid.Column="1" Spacing="0">
+                    <TextBlock Classes="ftName" Text="{Binding FileName}" />
+                    <TextBlock Classes="fieldDesc" Text="{Binding GitFolderText}"
+                               TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="2" Classes="fieldDesc" Text="{Binding DeltaText}"
                              VerticalAlignment="Center" />
                 </Grid>
               </Button>
-            </Panel>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- 树：目录可折叠，行按层级缩进；默认只展开到首个分叉。 -->
+        <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:SourceControlNode">
+              <Panel>
+                <Button Classes="ftRow dir" IsVisible="{Binding IsFolder}"
+                        ToolTip.Tip="{Binding Path}"
+                        Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
+                        CommandParameter="{Binding}">
+                  <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+                    <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                    <ctl:CoaxIcon Grid.Column="1" Classes="ftArrow"
+                                  Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                    <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon" Data="{StaticResource IconFolder}" />
+                    <TextBlock Grid.Column="3" Classes="ftName" Text="{Binding Name}"
+                               TextTrimming="CharacterEllipsis" Margin="4,0,4,0" />
+                    <TextBlock Grid.Column="4" Classes="fieldDesc" Text="{Binding CountText}"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+                <Button Classes="ftRow" IsVisible="{Binding !IsFolder}"
+                        ToolTip.Tip="{Binding Path}"
+                        Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
+                        CommandParameter="{Binding Entry}">
+                  <Button.ContextFlyout>
+                    <MenuFlyout>
+                      <MenuItem Header="暂存更改"
+                                Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
+                                CommandParameter="{Binding Entry}" />
+                      <MenuItem Header="取消暂存"
+                                Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
+                                CommandParameter="{Binding Entry}" />
+                      <MenuItem Header="丢弃更改…"
+                                Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
+                                CommandParameter="{Binding Entry}" />
+                      <Separator />
+                      <MenuItem Header="打开文件"
+                                Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
+                                CommandParameter="{Binding Entry}" />
+                    </MenuFlyout>
+                  </Button.ContextFlyout>
+                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                    <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                    <TextBlock Grid.Column="1" Classes="scmLetter"
+                               Classes.gitNew="{Binding Entry.GitIsNew}"
+                               Classes.gitDeleted="{Binding Entry.GitIsDeleted}"
+                               Classes.gitModified="{Binding Entry.GitIsModified}"
+                               Text="{Binding Entry.GitLetter}" />
+                    <TextBlock Grid.Column="2" Classes="ftName" Text="{Binding Name}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="3" Classes="fieldDesc" Text="{Binding Entry.DeltaText}"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+              </Panel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
       </Panel>
     </ScrollViewer>
   </DockPanel>

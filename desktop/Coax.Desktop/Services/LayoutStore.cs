@@ -9,6 +9,13 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public sealed class LayoutState
 {
+    /// <summary>
+    /// 右栏页签编号空间的上界：0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理。
+    /// 与 <c>MainWindowViewModel.SourceControlTabIndex</c> 是同一条序列；这里留一份独立常量是因为
+    /// 读坏布局文件时必须先能规范化，不能反过来构造视图模型。加页签时两处一起改。
+    /// </summary>
+    internal const int MaxDetailsKind = 5;
+
     public double SidebarWidth { get; set; } = 280;
 
     public bool SidebarCollapsed { get; set; }
@@ -211,7 +218,7 @@ public static class LayoutStore
         foreach (var workspace in state.Workspaces.Values)
         {
             workspace.DetailsWidth = ClampFinite(workspace.DetailsWidth, 240, 2400, 720);
-            workspace.DetailsTab = Math.Clamp(workspace.DetailsTab, 0, 4);
+            workspace.DetailsTab = Math.Clamp(workspace.DetailsTab, 0, LayoutState.MaxDetailsKind);
             workspace.DetailsKinds = NormalizeKinds(workspace.DetailsKinds);
             workspace.DetailsTerminalTitles = NormalizeTitles(workspace.DetailsTerminalTitles);
             var terminals = workspace.DetailsKinds?.Count(k => k == 2) ?? 0;
@@ -228,7 +235,7 @@ public static class LayoutStore
         state.SidebarWidth = ClampFinite(state.SidebarWidth, 264, 776, 280);
         state.DetailsWidth = ClampFinite(state.DetailsWidth, 240, 2400, 720);
         state.FileTreeWidth = ClampFinite(state.FileTreeWidth, 180, 560, 280);
-        state.DetailsTab = Math.Clamp(state.DetailsTab, 0, 4);
+        state.DetailsTab = Math.Clamp(state.DetailsTab, 0, LayoutState.MaxDetailsKind);
         if (!double.IsFinite(state.WindowWidth) || state.WindowWidth < 960) state.WindowWidth = 1440;
         if (!double.IsFinite(state.WindowHeight) || state.WindowHeight < 540) state.WindowHeight = 900;
         // 屏外坐标（静默取证停在 -32000、拔掉外接屏后的旧坐标）一律丢掉：照它开窗会落在屏幕外，
@@ -250,9 +257,9 @@ public static class LayoutStore
         var terminals = 0;
         foreach (var kind in kinds)
         {
-            // 4 = agent 运行记录页（单例）：坏文件里重复的只收一条。
-            if (kind is < 0 or > 4) continue;
-            if (kind == 4 && clean.Contains(4)) continue;
+            // 4 = agent 运行记录页、5 = 源代码管理页（都是单例）：坏文件里重复的只收一条。
+            if (kind is < 0 or > LayoutState.MaxDetailsKind) continue;
+            if (kind is 4 or 5 && clean.Contains(kind)) continue;
             if (kind == 2 && terminals++ >= 32) continue;
             clean.Add(kind);
         }

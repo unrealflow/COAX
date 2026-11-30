@@ -156,30 +156,36 @@ public static class TurnStopScenario
         public void LogBacklog(SessionRuntime runtime) => throw Unsupported();
         public void ClaimLeaderSession(SessionRuntime runtime) => throw Unsupported();
         public void ReleaseLeaderSession(SessionRuntime runtime) => throw Unsupported();
+        public WorkspaceState Workspace => throw Unsupported();
         public AgentPreset? CurrentAgentPreset => null;
         public string AgentText => "mock";
         public void OnSessionCapReached(bool showToast) => throw Unsupported();
         public Task<bool> EnforceSessionCapAsync(bool needSlot) => throw Unsupported();
-        public GrokSessionOptions BuildLaunchProfile(AgentPreset? preset) => throw Unsupported();
-        public string NextSessionLocalId() => throw Unsupported();
-        public void RememberAgentPreset(AgentPreset? preset) => throw Unsupported();
-        public int DetachReplacingRuntime(SessionRuntime replacing) => throw Unsupported();
-        public void RegisterRuntime(SessionRuntime runtime) => throw Unsupported();
-        public void OnSessionStarting(SessionRuntime runtime, SystemRow? replayNotice) => throw Unsupported();
-        public void BeginReplayBanner(SessionRuntime runtime) => throw Unsupported();
+        public GrokSessionOptions BuildLaunchProfile(WorkspaceState workspace, AgentPreset? preset) => throw Unsupported();
+        public string NextSessionLocalId(WorkspaceState workspace) => throw Unsupported();
+        public void RememberAgentPreset(WorkspaceState workspace, AgentPreset? preset) => throw Unsupported();
+        public int DetachReplacingRuntime(WorkspaceState workspace, SessionRuntime replacing) => throw Unsupported();
+        public void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime) => throw Unsupported();
+        public void OnSessionStarting(WorkspaceState workspace, SessionRuntime runtime, SystemRow? replayNotice) => throw Unsupported();
+        public void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime) => throw Unsupported();
         public void EnsureWireLog() => throw Unsupported();
         public void HookSession(SessionRuntime runtime) => throw Unsupported();
         public void QueueAgentAvailabilityRefresh() => throw Unsupported();
-        public Task EnsureServicesAsync() => throw Unsupported();
-        public IReadOnlyList<JsonObject> BuildSessionMcpServers(string role, AgentPreset? preset) => throw Unsupported();
-        public void SetMcpSessionSummary(IReadOnlyList<JsonObject> servers) => throw Unsupported();
-        public Task ApplySessionReadyAsync(SessionRuntime runtime, string? loadSessionId, string? loadFallback,
-            string version, SystemRow? replayNotice) => throw Unsupported();
-        public Task DetachFailedRuntimeAsync(SessionRuntime runtime) => throw Unsupported();
-        public Task RestoreReclaimedRuntimeAsync(SessionRuntime old, int index, Exception error) => throw Unsupported();
-        public void OnSessionStartFailed(SessionRuntime runtime, Exception ex, SystemRow? replayNotice) => throw Unsupported();
-        public Task RetireReplacedRuntimeAsync(SessionRuntime old, SessionRuntime fresh) => throw Unsupported();
-        public Task RefreshHistoryIfOpenAsync() => throw Unsupported();
+        public void SetReplaySuppression(SessionRuntime runtime, bool suppress) => throw Unsupported();
+        public Task EnsureServicesAsync(WorkspaceState workspace) => throw Unsupported();
+        public IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role,
+            AgentPreset? preset) => throw Unsupported();
+        public void SetMcpSessionSummary(WorkspaceState workspace, IReadOnlyList<JsonObject> servers) => throw Unsupported();
+        public Task ApplySessionReadyAsync(WorkspaceState workspace, SessionRuntime runtime, string? loadSessionId,
+            string? loadFallback, string version, SystemRow? replayNotice) => throw Unsupported();
+        public Task DetachFailedRuntimeAsync(WorkspaceState workspace, SessionRuntime runtime) => throw Unsupported();
+        public Task RestoreReclaimedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, int index,
+            Exception error) => throw Unsupported();
+        public void OnSessionStartFailed(WorkspaceState workspace, SessionRuntime runtime, Exception ex,
+            SystemRow? replayNotice) => throw Unsupported();
+        public Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old,
+            SessionRuntime fresh) => throw Unsupported();
+        public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => throw Unsupported();
         public void InsertAttachedPathIfRequested() => throw Unsupported();
         public void PostAgentLog(string message) => throw Unsupported();
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images) => throw Unsupported();

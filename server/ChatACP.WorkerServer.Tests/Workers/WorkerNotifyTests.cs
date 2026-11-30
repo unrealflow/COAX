@@ -198,7 +198,7 @@ public class WorkerNotifyTests : IDisposable
         Assert.Contains("status: error", texts[0]);
         Assert.Contains("lastError: boom", texts[0]);
         // 不派发下一跳（bridge worker_notify 不再被调用——v3 走 inbox）
-        Assert.Empty(_h.Bridge.Calls.Where(c => c.Tool == "worker_notify"));
+        Assert.DoesNotContain(_h.Bridge.Calls, c => c.Tool == "worker_notify");
     }
 
     [Fact]

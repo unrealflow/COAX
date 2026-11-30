@@ -511,6 +511,7 @@ public static partial class ToolDetailSections
             return new WorkerMessageDetailSection { Kind = kind, Label = label, Fields = fields.Count > 0 ? fields : null, Body = body };
         }
 
+        if (value is null) return null;
         return new WorkerMessageDetailSection { Kind = kind, Label = label, Body = Truncate(value.ToJsonString()) };
     }
 

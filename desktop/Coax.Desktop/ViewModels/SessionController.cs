@@ -40,10 +40,14 @@ public sealed class SessionController
     /// 返回 false 表示没有起进程（进程额度已满 / 启动失败），调用方据此保持原状态。
     /// </para>
     /// </summary>
-    public static async Task<bool> CreateAsync(ISessionControllerHost host, string? loadSessionId,
-        string? title = null, string? autoRunPrompt = null, SessionRuntime? replacing = null)
+    public static async Task<bool> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
+        string? loadSessionId, string? title = null, string? autoRunPrompt = null,
+        SessionRuntime? replacing = null)
     {
-        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"}");
+        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd}");
+        // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
+        // 后台工作区建会话时不能读页头当前值（那是另一个工作区的选择）。
+        var preset = replacing?.AgentPreset ?? workspace.SelectedAgent ?? host.CurrentAgentPreset;
         // 客户端级硬上限：所有驻留工作区的会话一起算，先回收空闲会话，仍无位置就不起进程。
         // 不在这里 ConfigureAwait(false)：紧接着要改会话列表与活动会话，必须留在 UI 线程。
         if (!await host.EnforceSessionCapAsync(needSlot: true))
@@ -59,14 +63,14 @@ public sealed class SessionController
             return false;
         }
 
-        var preset = replacing?.AgentPreset ?? host.CurrentAgentPreset;
-        host.RememberAgentPreset(preset);
+        host.RememberAgentPreset(workspace, preset);
         // 恢复沿用原启动配置（模型 / 强度 / 参数 / 环境 / 能力位）；只有新建会话才读当前界面。
         var profile = replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
-                      ?? host.BuildLaunchProfile(preset);
+                      ?? host.BuildLaunchProfile(workspace, preset);
         var runtime = new SessionRuntime
         {
-            LocalId = replacing?.LocalId ?? host.NextSessionLocalId(),
+            LocalId = replacing?.LocalId ?? host.NextSessionLocalId(workspace),
+            Workspace = workspace,
             Session = new GrokSession(profile),
             AgentName = preset?.DisplayName ?? host.AgentText,
             SessionId = loadSessionId ?? "",
@@ -78,17 +82,17 @@ public sealed class SessionController
         };
         runtime.Controller = new SessionController(runtime, host);
         // 恢复路径：旧项先离开列表（对象保留到新连接成功），失败时按原位放回。
-        var replaceIndex = replacing is null ? -1 : host.DetachReplacingRuntime(replacing);
-        host.RegisterRuntime(runtime);
+        var replaceIndex = replacing is null ? -1 : host.DetachReplacingRuntime(workspace, replacing);
+        host.RegisterRuntime(workspace, runtime);
         // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
         // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
         runtime.Replaying = loadSessionId is not null;
         runtime.ReplayLabel = "正在载入历史会话";
         // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
         var replayNotice = loadSessionId is null ? null : new SystemRow("正在载入历史会话…（重放历史消息）");
-        host.OnSessionStarting(runtime, replayNotice);
+        host.OnSessionStarting(workspace, runtime, replayNotice);
         // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
-        if (loadSessionId is not null) host.BeginReplayBanner(runtime);
+        if (loadSessionId is not null) host.BeginReplayBanner(workspace, runtime);
 
         try
         {
@@ -102,14 +106,14 @@ public sealed class SessionController
             host.QueueAgentAvailabilityRefresh();
 
             // 真正起 agent 才启动 MCP 宿主并分配端口；mcpServers 的 URL 必须在它之后才构造。
-            await host.EnsureServicesAsync().ConfigureAwait(false);
+            await host.EnsureServicesAsync(workspace).ConfigureAwait(false);
             StartTrace.Mark("services.ready");
 
             // session/new 与 session/load 共用同一份 mcpServers：载入的会话也要带宿主 MCP 工具
             //（primary 按角色过滤；gate 见 McpToolSurface.FilterServers）。
             // 恢复时按原预设过滤，不跟随页头当前选择。
-            var mcpServers = host.BuildSessionMcpServers("primary", preset);
-            host.SetMcpSessionSummary(mcpServers);
+            var mcpServers = host.BuildSessionMcpServers(workspace, "primary", preset);
+            host.SetMcpSessionSummary(workspace, mcpServers);
             if (loadSessionId is null)
             {
                 await runtime.Session.NewSessionAsync(mcpServers).ConfigureAwait(false);
@@ -132,11 +136,11 @@ public sealed class SessionController
             var loadFallback = runtime.Session.LastLoadFellBack ? runtime.Session.LastLoadError : null;
 
             var version = runtime.Session.InitializeResult?.AgentVersion ?? "?";
-            await host.ApplySessionReadyAsync(runtime, loadSessionId, loadFallback, version, replayNotice);
+            await host.ApplySessionReadyAsync(workspace, runtime, loadSessionId, loadFallback, version, replayNotice);
 
             await host.RefreshBillingAsync(runtime.Session).ConfigureAwait(false);
             // 不在每次建会话后全量重扫磁盘：历史面板打开 / 刷新键 / LiveSessionsChanged 才扫。
-            await host.RefreshHistoryIfOpenAsync().ConfigureAwait(false);
+            await host.RefreshHistoryIfOpenAsync(workspace).ConfigureAwait(false);
 
             // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
             host.InsertAttachedPathIfRequested();
@@ -148,7 +152,7 @@ public sealed class SessionController
 
             // 恢复成功才退役旧项：新连接已经可用，排队消息与续跑计数迁到新会话。
             if (replacing is not null)
-                await host.RetireReplacedRuntimeAsync(replacing, runtime).ConfigureAwait(true);
+                await host.RetireReplacedRuntimeAsync(workspace, replacing, runtime).ConfigureAwait(true);
             return true;
         }
         catch (Exception ex)
@@ -160,13 +164,13 @@ public sealed class SessionController
             {
                 // 新运行时可能已部分启动：先从列表移除并停掉，再把旧项按原位放回。
                 runtime.ClearPendingUpdates();
-                await host.DetachFailedRuntimeAsync(runtime).ConfigureAwait(false);
+                await host.DetachFailedRuntimeAsync(workspace, runtime).ConfigureAwait(false);
                 try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
                 try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-                await host.RestoreReclaimedRuntimeAsync(replacing, replaceIndex, ex).ConfigureAwait(false);
+                await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
                 return false;
             }
-            host.OnSessionStartFailed(runtime, ex, replayNotice);
+            host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
             return false;
         }
     }
@@ -192,7 +196,8 @@ public sealed class SessionController
         _host.PrepareLoadState(runtime);
         // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
         runtime.LoadingSessionId = sessionId;
-        _host.SuppressReplay(replay ? null : runtime);
+        // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
+        _host.SetReplaySuppression(runtime, suppress: !replay);
         // 回放期间挂起逐条滚动 / 轨迹重建；回放行先入队，收尾时一次排空。
         runtime.Replaying = true;
         runtime.ReplayCount = 0;
@@ -211,8 +216,16 @@ public sealed class SessionController
 
         try
         {
+            // 归属工作区决定 MCP 服务器集合：runtime 未挂工作区时显式回退当前工作区并留日志，
+            // 不把「静默塞进别人的作用域」藏在 ?? 里。
+            var workspace = runtime.Workspace;
+            if (workspace is null)
+            {
+                workspace = _host.Workspace;
+                _host.PostAgentLog($"[session] {runtime.LocalId} 缺工作区归属，session/load 的 MCP 服务器回退 {workspace.WorkspaceId}");
+            }
             await runtime.Session.LoadSessionAsync(sessionId,
-                    _host.BuildSessionMcpServers("primary", runtime.AgentPreset))
+                    _host.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
                 .ConfigureAwait(false);
             await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
             // leader 换会话后归属也随之换：新 sessionId 由返回结果覆盖。
@@ -569,6 +582,9 @@ public interface ISessionControllerHost
 
     // ── 创建 ──
 
+    /// <summary>窗口当前挂接的工作区（只有发起方没带工作区时兜底）。</summary>
+    WorkspaceState Workspace { get; }
+
     /// <summary>页头当前选中的 agent 预设（新建会话按它起进程）。</summary>
     AgentPreset? CurrentAgentPreset { get; }
 
@@ -581,26 +597,26 @@ public interface ISessionControllerHost
     /// <summary>客户端级会话上限：先回收空闲会话，仍无位置返回 false。</summary>
     Task<bool> EnforceSessionCapAsync(bool needSlot);
 
-    /// <summary>按界面当前选择生成启动配置。</summary>
-    GrokSessionOptions BuildLaunchProfile(AgentPreset? preset);
+    /// <summary>按发起方工作区的界面选择生成启动配置。</summary>
+    GrokSessionOptions BuildLaunchProfile(WorkspaceState workspace, AgentPreset? preset);
 
-    /// <summary>本窗口内下一个会话标签 id。</summary>
-    string NextSessionLocalId();
+    /// <summary>该工作区内的下一个会话标签 id。</summary>
+    string NextSessionLocalId(WorkspaceState workspace);
 
     /// <summary>记下本次建会话用的预设（恢复路径沿用它）。</summary>
-    void RememberAgentPreset(AgentPreset? preset);
+    void RememberAgentPreset(WorkspaceState workspace, AgentPreset? preset);
 
     /// <summary>恢复路径：旧项先离开列表，返回它原来的下标（失败时按原位放回）。</summary>
-    int DetachReplacingRuntime(SessionRuntime replacing);
+    int DetachReplacingRuntime(WorkspaceState workspace, SessionRuntime replacing);
 
-    /// <summary>把新运行时接进列表并激活。</summary>
-    void RegisterRuntime(SessionRuntime runtime);
+    /// <summary>把新运行时接进工作区列表（当前工作区才切视图）。</summary>
+    void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime);
 
     /// <summary>建会话刚开始时的界面更新（状态栏 / 提示行 / 激活态）。</summary>
-    void OnSessionStarting(SessionRuntime runtime, SystemRow? replayNotice);
+    void OnSessionStarting(WorkspaceState workspace, SessionRuntime runtime, SystemRow? replayNotice);
 
     /// <summary>开始走回放进度浮条。</summary>
-    void BeginReplayBanner(SessionRuntime runtime);
+    void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime);
 
     /// <summary>按需建立报文归档器。</summary>
     void EnsureWireLog();
@@ -611,36 +627,36 @@ public interface ISessionControllerHost
     /// <summary>排队重算「载入入口是否可用」。</summary>
     void QueueAgentAvailabilityRefresh();
 
-    /// <summary>确保 MCP 宿主等服务已启动。</summary>
-    Task EnsureServicesAsync();
+    /// <summary>确保该工作区的 MCP 宿主等服务已启动。</summary>
+    Task EnsureServicesAsync(WorkspaceState workspace);
 
-    /// <summary>按角色与预设生成 mcpServers。</summary>
-    IReadOnlyList<JsonObject> BuildSessionMcpServers(string role, AgentPreset? preset);
+    /// <summary>按角色与预设生成 mcpServers（用发起方工作区的宿主）。</summary>
+    IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role, AgentPreset? preset);
 
     /// <summary>记录本次会话使用的 MCP 摘要。</summary>
-    void SetMcpSessionSummary(IReadOnlyList<JsonObject> servers);
+    void SetMcpSessionSummary(WorkspaceState workspace, IReadOnlyList<JsonObject> servers);
 
     /// <summary>会话就绪后的界面更新（模型 / 状态 / 回放收尾 / 页头）。</summary>
-    Task ApplySessionReadyAsync(SessionRuntime runtime, string? loadSessionId, string? loadFallback,
-        string version, SystemRow? replayNotice);
+    Task ApplySessionReadyAsync(WorkspaceState workspace, SessionRuntime runtime, string? loadSessionId,
+        string? loadFallback, string version, SystemRow? replayNotice);
 
     /// <summary>启动失败：把部分启动的运行时从列表摘掉。</summary>
-    Task DetachFailedRuntimeAsync(SessionRuntime runtime);
+    Task DetachFailedRuntimeAsync(WorkspaceState workspace, SessionRuntime runtime);
 
     /// <summary>恢复失败：旧项按原位放回并保留排队消息。</summary>
-    Task RestoreReclaimedRuntimeAsync(SessionRuntime old, int index, Exception error);
+    Task RestoreReclaimedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, int index, Exception error);
 
     /// <summary>新建会话失败的错误展示。</summary>
-    void OnSessionStartFailed(SessionRuntime runtime, Exception ex, SystemRow? replayNotice);
+    void OnSessionStartFailed(WorkspaceState workspace, SessionRuntime runtime, Exception ex, SystemRow? replayNotice);
 
     /// <summary>恢复成功：旧进程收尾、排队消息与续跑计数迁入新会话。</summary>
-    Task RetireReplacedRuntimeAsync(SessionRuntime old, SessionRuntime fresh);
+    Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh);
 
     /// <summary>刷新计费信息。</summary>
     Task RefreshBillingAsync(GrokSession session);
 
-    /// <summary>历史面板开着时重扫磁盘。</summary>
-    Task RefreshHistoryIfOpenAsync();
+    /// <summary>历史面板开着时重扫该工作区的磁盘历史。</summary>
+    Task RefreshHistoryIfOpenAsync(WorkspaceState workspace);
 
     /// <summary>取证钩子：把 <c>--attach</c> 指定的路径插进输入框。</summary>
     void InsertAttachedPathIfRequested();
@@ -688,8 +704,8 @@ public interface ISessionControllerHost
     /// <summary>换会话前清空会话流与回合状态。</summary>
     void PrepareLoadState(SessionRuntime runtime);
 
-    /// <summary>免重放续会期间丢弃该会话的回放行（null 表示恢复应用）。</summary>
-    void SuppressReplay(SessionRuntime? runtime);
+    /// <summary>免重放续会期间丢弃该会话的回放行；标记挂在该会话上，不随视图切换。</summary>
+    void SetReplaySuppression(SessionRuntime runtime, bool suppress);
 
     /// <summary>重算回放进度浮条。</summary>
     void UpdateReplayBanner();

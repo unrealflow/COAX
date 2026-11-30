@@ -251,7 +251,8 @@ public class WorkerListItem
 /// <summary>快照里带 messages 的 worker 条目（WorkerUiSnapshot.workers[] 同构）。</summary>
 public sealed class WorkerUiEntry : WorkerListItem
 {
-    public List<WorkerSessionInfo> Sessions { get; set; } = [];
+    // 会话列表用基类的 Sessions（快照构造时总会赋值）：不再用 new 隐藏，
+    // 以 WorkerListItem / WorkerUiEntry 两种静态类型读到的是同一个成员。
     public List<WorkerMessageRecord>? Messages { get; set; }
     public long? MessagesRevision { get; set; }
     public bool? MessagesOmitted { get; set; }
