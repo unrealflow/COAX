@@ -28,7 +28,7 @@ public static class GrokLeaderEndpoint
     private const ulong PrefixDiscriminantDisk = 5;
 
     /// <summary>UPSERT 判定用的管道枚举（Windows 仅 <c>\\.\pipe\grok-leader-&lt;16 hex&gt;</c>）。</summary>
-    public static IReadOnlyList<string> ListLeaderPipes(string pipeRoot = @"\\.\pipe\")
+    public static IReadOnlyList<string> ListLeaderPipes(string pipeRoot = @"\\.\pipe\", Action<string>? log = null)
     {
         if (!OperatingSystem.IsWindows()) return [];
         try
@@ -42,8 +42,10 @@ public static class GrokLeaderEndpoint
                 .ToArray();
             return names!;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            // 与「没有 leader 在跑」区分开：枚举失败要留原因（审计 D-10）。
+            log?.Invoke($"[leader] 管道枚举失败（{pipeRoot}）：{ex.GetType().Name}: {ex.Message}");
             return [];
         }
     }

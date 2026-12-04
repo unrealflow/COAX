@@ -13,7 +13,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 | `server/ChatACP.WorkerServer.Tests/` | Core 的单元测试 |
 | `server/thirdparty/` | MCP 脚本（`*mcp.mjs`），由 Core 的 `AgentManager` 运行时加载 |
 | `server/tests/TestAgent/` | Core 测试用的 echo-agent 假 agent |
-| `docs/design/` | 设计文档（桌面端重构方案、nx→coax UI 映射表等） |
+| `docs/design/` | 设计文档（按待实现 / 已完成 / 废弃分类；索引见 `docs/design/README.md`） |
 
 旧版遗留（Vue 3 SPA 浏览器面板、ASP.NET 宿主 `/api/*` RPC + SSE、WorkerCli 通知通道）已随
 「彻底重构，不保留任何历史包袱」移除。
@@ -77,7 +77,7 @@ dotnet test
 （包更大、冷启动更快）；单文件形态加 `-SingleFile`
 （换包后首次启动约多 3.5 s 解压），再加 `-Compress` 约 47 MiB。
 
-包体口径、启动耗实测与待修问题清单见 `docs/design/2026-11-14-coax-open-issues-and-startup.md`。
+包体口径、启动耗实测与待修问题清单见 `docs/design/done/2026-11-14-coax-open-issues-and-startup.md`。
 
 零额度开发通道（最终阶段才实发 agent）：`Coax.Desktop.exe --mock --cwd <dir> --autorun "<文本>" --wire <outdir>`
 ——`--mock` 下 worker 也用 `Coax.MockAgent`，建 worker / 跑 workflow 均不消耗额度。

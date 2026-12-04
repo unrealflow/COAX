@@ -1,0 +1,447 @@
+using System.Collections.ObjectModel;
+using Avalonia.Threading;
+using Coax.Desktop.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>自动化页「关联工作区」下拉的一项。</summary>
+public sealed record AutomationWorkspaceOption(string Path, string Name)
+{
+    public string Display => Name;
+}
+
+/// <summary>自动化任务列表的一行（cron 作业的展示投影，随共享表刷新重建）。</summary>
+public sealed class AutomationTaskRow
+{
+    public AutomationTaskRow(CronJob job, string workspaceName)
+    {
+        Job = job;
+        WorkspaceName = workspaceName;
+        Name = string.IsNullOrWhiteSpace(job.Name) ? FallbackName(job.Prompt) : job.Name;
+        Prompt = job.Prompt;
+        PromptPreview = job.Prompt.Replace('\n', ' ').Trim();
+        if (PromptPreview.Length > 110) PromptPreview = PromptPreview[..110] + "…";
+        Enabled = job.Enabled;
+        Schedule = AutomationPageViewModel.DescribeCron(job.Cron);
+        NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
+        LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm") : "从未运行";
+        MetaText = $"{Schedule} · 下次 {NextText} · 上次 {LastText}";
+    }
+
+    public CronJob Job { get; }
+
+    public string Id => Job.Id;
+
+    public string Workspace => Job.Workspace;
+
+    public string WorkspaceName { get; }
+
+    public string Name { get; }
+
+    public string Prompt { get; }
+
+    public string PromptPreview { get; }
+
+    public bool Enabled { get; }
+
+    public string EnabledText => Enabled ? "已开启" : "已暂停";
+
+    public string ToggleText => Enabled ? "暂停任务" : "开启任务";
+
+    public string Schedule { get; }
+
+    public string NextText { get; }
+
+    public string LastText { get; }
+
+    public string MetaText { get; }
+
+    private static string FallbackName(string prompt)
+    {
+        var line = prompt.Replace("\r", "").Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim();
+        if (string.IsNullOrEmpty(line)) return "未命名任务";
+        return line.Length > 26 ? line[..26] + "…" : line;
+    }
+}
+
+/// <summary>
+/// 顶层「自动化任务」页：跨工作区的 cron 作业列表、筛选、搜索与新建 / 编辑抽屉。
+/// 数据仍写 <c>~/.chatacp/cron.json</c>（与 ChatACP / 旧自动化面板同一份），这里只换层级与形态。
+/// </summary>
+public sealed partial class AutomationPageViewModel : ObservableObject
+{
+    private readonly Func<IReadOnlyList<AutomationWorkspaceOption>> _workspaces;
+    private readonly Func<string> _currentCwd;
+    private readonly Action _close;
+    private readonly Action<string>? _toast;
+    private readonly DispatcherTimer _refreshTimer;
+    private List<AutomationTaskRow> _all = [];
+
+    public AutomationPageViewModel(Func<IReadOnlyList<AutomationWorkspaceOption>> workspaces,
+        Func<string> currentCwd, Action close, Action<string>? toast = null)
+    {
+        _workspaces = workspaces;
+        _currentCwd = currentCwd;
+        _close = close;
+        _toast = toast;
+        // 共享表可能从调度线程变更：只置脏标记，由 UI 定时器合并刷新（连续增删只刷一次）。
+        AutomationService.ChangedShared += MarkDirty;
+        // 计时器只在共享表变更后短时运行：空闲时不留下 4 次/秒的唤醒（CPU 与耗电）。
+        _refreshTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background,
+            (_, _) => FlushDirty());
+        _refreshTimer.Stop();
+        RefreshWorkspaces();
+        Refresh();
+    }
+
+    private volatile bool _dirty;
+
+    private void MarkDirty()
+    {
+        _dirty = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_dirty) return;
+            if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
+            FlushDirty();
+        }, DispatcherPriority.Background);
+    }
+
+    private void FlushDirty()
+    {
+        if (!_dirty)
+        {
+            if (_refreshTimer.IsEnabled) _refreshTimer.Stop();
+            return;
+        }
+        _dirty = false;
+        Refresh();
+        if (_refreshTimer.IsEnabled) _refreshTimer.Stop();
+    }
+
+    // ── 列表 ──
+
+    public ObservableCollection<AutomationTaskRow> Tasks { get; } = [];
+
+    public ObservableCollection<string> Filters { get; } = ["已开启", "已暂停", "全部"];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAll))]
+    private int _filterIndex;
+
+    public bool IsAll => FilterIndex == 2;
+
+    [ObservableProperty]
+    private string _searchText = "";
+
+    [ObservableProperty]
+    private string _statusText = "";
+
+    [ObservableProperty]
+    private int _enabledCount;
+
+    [ObservableProperty]
+    private int _pausedCount;
+
+    public bool HasTasks => Tasks.Count > 0;
+
+    public bool IsEmpty => Tasks.Count == 0;
+
+    public string EmptyTitle => SearchText.Trim().Length > 0
+        ? "没有匹配的自动化任务"
+        : FilterIndex == 1 ? "没有已暂停的自动化任务" : "没有已开启的自动化任务";
+
+    public string EmptyHint => "让 agent 按计划自动执行：会话摘要、代码巡检、日报整理。";
+
+    public string CountText => $"{EnabledCount} 个已开启 · {PausedCount} 个已暂停";
+
+    partial void OnFilterIndexChanged(int value) => Refresh();
+
+    partial void OnSearchTextChanged(string value) => Refresh();
+
+    [RelayCommand]
+    private void Refresh()
+    {
+        var all = AutomationService.AllJobs;
+        var names = _workspaces().ToDictionary(w => w.Path, w => w.Name, StringComparer.OrdinalIgnoreCase);
+        _all = all.Select(j => new AutomationTaskRow(j, WorkspaceName(names, j.Workspace)))
+            .OrderByDescending(r => r.Enabled)
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        EnabledCount = _all.Count(r => r.Enabled);
+        PausedCount = _all.Count(r => !r.Enabled);
+        var needle = SearchText.Trim();
+        IEnumerable<AutomationTaskRow> view = _all;
+        view = FilterIndex switch
+        {
+            0 => view.Where(r => r.Enabled),
+            1 => view.Where(r => !r.Enabled),
+            _ => view,
+        };
+        if (needle.Length > 0)
+        {
+            view = view.Where(r =>
+                r.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                || r.Prompt.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                || r.Schedule.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                || r.WorkspaceName.Contains(needle, StringComparison.OrdinalIgnoreCase));
+        }
+        Tasks.Clear();
+        foreach (var row in view) Tasks.Add(row);
+        OnPropertyChanged(nameof(HasTasks));
+        OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(EmptyTitle));
+        OnPropertyChanged(nameof(CountText));
+    }
+
+    private static string WorkspaceName(IReadOnlyDictionary<string, string> names, string path)
+    {
+        if (names.TryGetValue(path, out var name)) return name;
+        if (string.IsNullOrEmpty(path)) return "未绑定工作区";
+        try { return Path.GetFileName(path.TrimEnd('\\', '/')); }
+        catch { return path; }
+    }
+
+    // ── 行操作 ──
+
+    [RelayCommand]
+    private void Toggle(AutomationTaskRow? row)
+    {
+        if (row is null) return;
+        AutomationService.SetJobEnabled(row.Id, row.Workspace, !row.Enabled);
+        StatusText = row.Enabled ? $"已暂停「{row.Name}」" : $"已开启「{row.Name}」";
+    }
+
+    [RelayCommand]
+    private void RunNow(AutomationTaskRow? row)
+    {
+        if (row is null) return;
+        StatusText = AutomationService.FireNow(row.Id, row.Workspace)
+            ? $"已触发「{row.Name}」：提示已送入输入框 / 提醒列表"
+            : $"触发失败：目标工作区未驻留（{row.WorkspaceName}）";
+    }
+
+    [RelayCommand]
+    private void Delete(AutomationTaskRow? row)
+    {
+        if (row is null) return;
+        AutomationService.DeleteJob(row.Id, row.Workspace);
+        StatusText = $"已删除「{row.Name}」";
+    }
+
+    // ── 新建 / 编辑抽屉 ──
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DrawerTitle))]
+    private bool _drawerOpen;
+
+    [ObservableProperty]
+    private string _editingId = "";
+
+    [ObservableProperty]
+    private string _draftName = "";
+
+    [ObservableProperty]
+    private string _draftPrompt = "";
+
+    [ObservableProperty]
+    private AutomationWorkspaceOption? _draftWorkspace;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCustom))]
+    private int _draftRepeatIndex = 1;
+
+    [ObservableProperty]
+    private string _draftTime = "09:00";
+
+    [ObservableProperty]
+    private int _draftWeekday;
+
+    [ObservableProperty]
+    private string _draftCron = "0 9 * * *";
+
+    [ObservableProperty]
+    private bool _draftEnabled = true;
+
+    [ObservableProperty]
+    private string _draftError = "";
+
+    public string DrawerTitle => EditingId.Length > 0 ? "编辑自动化任务" : "新建自动化任务";
+
+    public bool IsCustom => DraftRepeatIndex == 3;
+
+    public bool ShowWeekday => DraftRepeatIndex == 2;
+
+    public IReadOnlyList<string> RepeatOptions { get; } = ["每小时", "每天", "每周", "自定义 cron"];
+
+    public IReadOnlyList<string> WeekdayOptions { get; } = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+    [ObservableProperty]
+    private IReadOnlyList<AutomationWorkspaceOption> _workspaceOptions = [];
+
+    partial void OnDraftRepeatIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(ShowWeekday));
+        OnPropertyChanged(nameof(IsCustom));
+    }
+
+    [RelayCommand]
+    private void NewTask()
+    {
+        EditingId = "";
+        DraftName = "";
+        DraftPrompt = "";
+        DraftWorkspace = WorkspaceOptions.FirstOrDefault(w =>
+            string.Equals(w.Path, _currentCwd(), StringComparison.OrdinalIgnoreCase))
+            ?? WorkspaceOptions.FirstOrDefault();
+        DraftRepeatIndex = 1;
+        DraftTime = NextHourText();
+        DraftWeekday = (int)DateTime.Now.DayOfWeek;
+        DraftCron = "0 9 * * *";
+        DraftEnabled = true;
+        DraftError = "";
+        DrawerOpen = true;
+    }
+
+    [RelayCommand]
+    private void EditTask(AutomationTaskRow? row)
+    {
+        if (row is null) return;
+        EditingId = row.Id;
+        DraftName = row.Name;
+        DraftPrompt = row.Prompt;
+        DraftWorkspace = WorkspaceOptions.FirstOrDefault(w =>
+            string.Equals(w.Path, row.Workspace, StringComparison.OrdinalIgnoreCase));
+        (DraftRepeatIndex, DraftTime, DraftWeekday, DraftCron) = ParseCron(row.Job.Cron);
+        DraftEnabled = row.Enabled;
+        DraftError = "";
+        DrawerOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseDrawer()
+    {
+        DrawerOpen = false;
+        DraftError = "";
+    }
+
+    [RelayCommand]
+    private void Save()
+    {
+        var name = DraftName.Trim();
+        var prompt = DraftPrompt.Trim();
+        if (name.Length == 0) { DraftError = "请填写任务名称"; return; }
+        if (prompt.Length == 0) { DraftError = "请填写任务内容"; return; }
+        if (DraftWorkspace is null) { DraftError = "请选择关联工作区"; return; }
+        var cron = BuildCron(out var error);
+        if (cron is null)
+        {
+            DraftError = error ?? "cron 表达式无效";
+            return;
+        }
+        var id = EditingId.Length > 0 ? EditingId : NewId(name);
+        AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled);
+        StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
+        _toast?.Invoke(StatusText);
+        DrawerOpen = false;
+        DraftError = "";
+        Refresh();
+    }
+
+    private void RefreshWorkspaces()
+    {
+        WorkspaceOptions = _workspaces();
+        DraftWorkspace ??= WorkspaceOptions.FirstOrDefault();
+    }
+
+    private string? BuildCron(out string? error)
+    {
+        error = null;
+        if (!TryParseTime(DraftTime, out var hour, out var minute))
+        {
+            error = "时间格式应为 HH:mm";
+            return null;
+        }
+        return DraftRepeatIndex switch
+        {
+            0 => $"{minute} * * * *",
+            1 => $"{minute} {hour} * * *",
+            2 => $"{minute} {hour} * * {DraftWeekday}",
+            _ => ValidateCron(DraftCron, out error),
+        };
+    }
+
+    private string? ValidateCron(string cron, out string? error)
+    {
+        error = null;
+        if (CronExpression.TryParse(cron, out _, out var parseError)) return cron.Trim();
+        error = parseError ?? "cron 表达式无效";
+        return null;
+    }
+
+    private static string NewId(string name)
+    {
+        var slug = new string(name.Where(char.IsLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
+        if (slug.Length == 0) slug = "task";
+        return $"{slug}-{DateTime.Now:yyyyMMddHHmmss}";
+    }
+
+    private static string NextHourText() => DateTime.Now.AddHours(1).ToString("HH:00");
+
+    private static bool TryParseTime(string text, out int hour, out int minute)
+    {
+        hour = 0;
+        minute = 0;
+        var parts = text.Trim().Split(':');
+        return parts.Length == 2 && int.TryParse(parts[0], out hour) && int.TryParse(parts[1], out minute)
+               && hour is >= 0 and <= 23 && minute is >= 0 and <= 59;
+    }
+
+    /// <summary>把常见 cron 还原成表单；识别不了就落到「自定义」并原样显示。</summary>
+    private static (int Repeat, string Time, int Weekday, string Cron) ParseCron(string cron)
+    {
+        var parts = cron.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 5 && int.TryParse(parts[0], out var minute))
+        {
+            if (parts[1] == "*" && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
+                return (0, $"{minute:00}:00", 0, cron);
+            if (int.TryParse(parts[1], out var hour) && parts[2] == "*" && parts[3] == "*")
+            {
+                if (parts[4] == "*") return (1, $"{hour:00}:{minute:00}", 0, cron);
+                if (int.TryParse(parts[4], out var dow) && dow is >= 0 and <= 7)
+                    return (2, $"{hour:00}:{minute:00}", dow == 7 ? 0 : dow, cron);
+            }
+        }
+        return (3, "09:00", 0, cron);
+    }
+
+    /// <summary>cron 的中文简述（列表行副标题用）。</summary>
+    public static string DescribeCron(string cron)
+    {
+        var parts = cron.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 5) return cron;
+        var minute = parts[0];
+        var hour = parts[1];
+        if (hour == "*" && minute == "*" && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
+            return "每分钟";
+        if (hour == "*" && int.TryParse(minute, out var mm) && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
+            return $"每小时第 {mm} 分";
+        if (int.TryParse(hour, out var h) && int.TryParse(minute, out var m) && parts[2] == "*" && parts[3] == "*")
+        {
+            if (parts[4] == "*") return $"每天 {h:00}:{m:00}";
+            if (int.TryParse(parts[4], out var dow) && dow is >= 0 and <= 7)
+                return $"每周{WeekdayName(dow == 7 ? 0 : dow)} {h:00}:{m:00}";
+        }
+        return $"自定义 · {cron}";
+    }
+
+    private static string WeekdayName(int dow) => dow switch
+    {
+        0 => "日", 1 => "一", 2 => "二", 3 => "三", 4 => "四", 5 => "五", 6 => "六", _ => "?",
+    };
+
+    [RelayCommand]
+    private void Close() => _close();
+}

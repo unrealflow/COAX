@@ -82,6 +82,18 @@ public sealed class WorkerPool : IAsyncDisposable
         public long LastActiveAt;
         public int Pid;
 
+        /// <summary>
+        /// workflow / 编排派发正在等这个会话的回合：面板输入此时算细调——
+        /// 取消在途回合并作为同一步的下一条回合接续（2026-11-26）。
+        /// </summary>
+        public bool WorkflowWait;
+
+        /// <summary>细调期间排队的面板输入（由 <see cref="SendAsync"/> 逐条采纳）。</summary>
+        public List<string>? RevisionQueue;
+
+        /// <summary>在途回合的取消源（面板细调取消它，回合按 cancelled 结算后由细调循环接续）。</summary>
+        public CancellationTokenSource? ActiveTurnCts;
+
         /// <summary>客户端级进程额度租约；进程停下 / 启动失败 / 删除时释放（幂等）。</summary>
         public ProcessBudget.Lease? Lease;
         public readonly List<WorkerMessageRecord> Messages = [];
@@ -92,6 +104,8 @@ public sealed class WorkerPool : IAsyncDisposable
         public readonly Dictionary<string, List<WorkerMessageRecord>> MessagesBySession = new(StringComparer.Ordinal);
         public readonly List<WorkerSessionInfo> Sessions = [];
         public readonly List<WorkerWriteRecord> WrittenFiles = [];
+        /// <summary>写入前的宿主基线（ChatACP writeGuard 的 slot.writeBaselines）：工具行打开 diff 用。</summary>
+        public readonly WorkerWriteBaselines WriteBaselines = new();
         public readonly SemaphoreSlim Gate = new(1, 1);
     }
 
@@ -213,6 +227,21 @@ public sealed class WorkerPool : IAsyncDisposable
             MessagesRevision = slot.Messages.Count,
             LastError = slot.LastError,
         };
+    }
+
+    /// <summary>
+    /// 任一 worker 记住的写前副本（最近活跃的槽位优先，对齐 ChatACP <c>getWriteBaseline</c>）。
+    /// 主会话台账没有该文件时，工具行用这份基线当 diff 左栏。
+    /// </summary>
+    public WorkerWriteBaselines.Entry? GetWriteBaseline(string path)
+    {
+        foreach (var slot in _slots.Values.OrderByDescending(s => s.LastActiveAt))
+        {
+            WorkerWriteBaselines.Entry? hit;
+            lock (slot) hit = slot.WriteBaselines.Get(path);
+            if (hit is not null) return hit;
+        }
+        return null;
     }
 
     /// <summary>worker 会话上报的可用模型（nx `.ch-select` 的选项源；未上报时为空）。</summary>
@@ -458,12 +487,101 @@ public sealed class WorkerPool : IAsyncDisposable
         return env;
     }
 
-    /// <summary>发一轮提示。返回 <c>{workerId, duty, status, ok, assistantText, writtenFiles}</c>。</summary>
+    /// <summary>一步关键回合可被细调替换的最大次数（对齐 ChatACP MAX_WORKER_REVISIONS）。</summary>
+    private const int MaxWorkerRevisions = 4;
+
+    /// <summary>
+    /// 发一轮提示。返回 <c>{workerId, duty, status, ok, assistantText, writtenFiles}</c>。
+    /// <para>
+    /// <paramref name="workflowTurn"/>=true 表示这是 workflow / 编排派发的一步：随之而来的面板输入
+    /// 算细调——取消在途回合并作为同一步的下一条回合接续（最多 <see cref="MaxWorkerRevisions"/> 次），
+    /// 这类文本永不把步骤判成失败（对齐 ChatACP sendAndWait workflowTurn，2026-11-26）。
+    /// </para>
+    /// </summary>
     public async Task<JsonObject> SendAsync(
         string workerId, string prompt, string notifyMode = WorkerNotifyMode.Primary,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool workflowTurn = false)
     {
         var slot = Require(workerId);
+
+        if (!workflowTurn && slot.WorkflowWait)
+        {
+            // 步骤回合正等着这个会话：这条面板输入是细调。入队并取消在途回合，
+            // 由下方细调循环把它当作同一步的下一条回合发出。
+            lock (slot)
+            {
+                (slot.RevisionQueue ??= []).Add(prompt);
+                slot.LastActiveAt = Now();
+            }
+            CancelActiveTurn(slot);
+            Changed?.Invoke(workerId);
+            return new JsonObject
+            {
+                ["workerId"] = workerId,
+                ["duty"] = slot.Duty,
+                ["status"] = slot.Status,
+                ["ok"] = false,
+                ["cancelled"] = false,
+                ["queued"] = true,
+                ["stopReason"] = "workflow-revision",
+                ["assistantText"] = "",
+                ["writtenFiles"] = new JsonArray(),
+            };
+        }
+
+        if (!workflowTurn)
+            return await SendTurnAsync(slot, workerId, prompt, notifyMode, ct).ConfigureAwait(false);
+
+        slot.WorkflowWait = true;
+        try
+        {
+            var text = prompt;
+            var revisions = 0;
+            for (;;)
+            {
+                var result = await SendTurnAsync(slot, workerId, text, notifyMode, ct).ConfigureAwait(false);
+                // 回合结算后再排一次队：既覆盖「回合中点发送」，也覆盖
+                // 「刚落定瞬间点发送」这个窗口，输入都不会丢。
+                string? revision;
+                lock (slot)
+                {
+                    if (slot.RevisionQueue is { Count: > 0 } queue)
+                    {
+                        revision = queue[0];
+                        queue.RemoveAt(0);
+                    }
+                    else
+                    {
+                        revision = null;
+                    }
+                }
+                if (revision is null) return result;
+                revisions++;
+                if (revisions > MaxWorkerRevisions) return result;
+                text = revision;
+                _log?.Invoke($"[worker {workerId}] 已把面板细调作为同一步的下一回合（{revisions}/{MaxWorkerRevisions}）");
+            }
+        }
+        finally
+        {
+            slot.WorkflowWait = false;
+            // 超出次数上限的输入只属于这一步，不能漏进下一步的首回合。
+            lock (slot) slot.RevisionQueue?.Clear();
+        }
+    }
+
+    /// <summary>取消这个 worker 在途的回合（面板细调 / 显式取消用）。</summary>
+    private static void CancelActiveTurn(Slot slot)
+    {
+        CancellationTokenSource? cts;
+        lock (slot) cts = slot.ActiveTurnCts;
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { /* 回合已结算 */ }
+    }
+
+    private async Task<JsonObject> SendTurnAsync(
+        Slot slot, string workerId, string prompt, string notifyMode, CancellationToken ct)
+    {
         if (!WorkerNotifyMode.IsValid(notifyMode)) notifyMode = WorkerNotifyMode.Primary;
         slot.NotifyMode = notifyMode;
         var active = ActiveSession(slot);
@@ -502,7 +620,21 @@ public sealed class WorkerPool : IAsyncDisposable
             Changed?.Invoke(workerId);
             StartSpectator(slot);
 
-            var result = await slot.Session.PromptAsync(promptSessionId, text, ct).ConfigureAwait(false);
+            var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (slot) slot.ActiveTurnCts = turnCts;
+            GrokPromptResult result;
+            try
+            {
+                result = await slot.Session.PromptAsync(promptSessionId, text, turnCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (slot)
+                {
+                    if (ReferenceEquals(slot.ActiveTurnCts, turnCts)) slot.ActiveTurnCts = null;
+                }
+                turnCts.Dispose();
+            }
             // 取消 / 报错的 stopReason 与 end_turn 一样是正常 RPC 返回：按终态结算。
             var outcome = TurnOutcome.Classify(result.StopReason);
             var status = outcome == TurnOutcomeKind.Failed ? WorkerSlotStatus.Error : WorkerSlotStatus.Idle;
@@ -1061,6 +1193,7 @@ public sealed class WorkerPool : IAsyncDisposable
             slot.Messages.Clear();
             slot.MessagesBySession.Clear();
             slot.WrittenFiles.Clear();
+            slot.WriteBaselines.Clear();
             slot.Sessions.Clear();
             slot.Sessions.Add(new WorkerSessionInfo
             {
@@ -1146,6 +1279,9 @@ public sealed class WorkerPool : IAsyncDisposable
         {
             lock (slot)
             {
+                // 写前基线与 writtenFiles 一起收：第一次写入前的副本才是 diff 的左栏
+                // （对齐 ChatACP rememberWriteBaseline）。
+                slot.WriteBaselines.Remember(written.AbsolutePath, written.Before);
                 slot.WrittenFiles.Add(new WorkerWriteRecord
                 {
                     Path = written.AbsolutePath,

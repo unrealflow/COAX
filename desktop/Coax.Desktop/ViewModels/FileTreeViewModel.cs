@@ -66,6 +66,9 @@ public partial class FileTreeNode : ObservableObject
     private bool _isExpanded;
 
     [ObservableProperty]
+    private bool _isSelected;
+
+    [ObservableProperty]
     private bool _isLoading;
 
     [ObservableProperty]
@@ -160,12 +163,8 @@ public partial class FileTreeNode : ObservableObject
 /// </summary>
 public partial class FileTreeViewModel : ObservableObject
 {
-    /// <summary>忽略的目录名（Node 工作区惯例 + .git 等）。</summary>
-    private static readonly HashSet<string> IgnoreDirs = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".git", ".hg", ".svn", ".vscode", ".idea", ".vs", ".wci", ".tmp", ".playwright-cli",
-        "node_modules", "bin", "obj", "artifacts", ".grok", "sessions-export", ".mcp.json-cache",
-    };
+    // 目录不再按名字过滤：sessions-export、node_modules、bin/obj 等都会显示。
+    // 树是懒加载的，根目录只枚举一层；重目录的枚举成本由用户展开时触发。
 
     /// <summary>忽略的文件名。</summary>
     private static readonly HashSet<string> IgnoreFiles = new(StringComparer.OrdinalIgnoreCase)
@@ -173,7 +172,16 @@ public partial class FileTreeViewModel : ObservableObject
         ".DS_Store", "Thumbs.db", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
     };
 
+    /// <summary>筛选扫描跳过的目录：VCS 元数据与依赖 / 构建产物会把扫描预算先吃光。</summary>
+    private static readonly HashSet<string> SkipSearchDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".svn", ".hg", "node_modules", "bin", "obj",
+    };
+
     private readonly string _root;
+
+    /// <summary>树根节点：筛选结果态会把 Rows 换成扁平命中列表，重排可见行时靠它定位。</summary>
+    private FileTreeNode? _rootNode;
 
     public FileTreeViewModel(string root)
     {
@@ -249,18 +257,19 @@ public partial class FileTreeViewModel : ObservableObject
         StatusLine = hits.Count == 0 ? $"无匹配：{query}" : $"筛选 {hits.Count} 个文件（{query}）";
     }
 
-    /// <summary>按相对路径包含匹配文件；跳过忽略目录，扫描与命中都设上限。</summary>
+    /// <summary>按相对路径包含匹配文件；扫描全部目录，命中数设上限。</summary>
     private static List<(string Path, string Rel)> SearchFiles(string root, string query)
     {
-        const int maxScan = 20000;
+        // 广度优先：根 / 浅层目录先扫，深目录不抢扫描预算（docs、TestSpace 这类大目录会在浅层命中之后）。
+        const int maxScan = 60000;
         const int maxHits = 300;
         var hits = new List<(string, string)>();
-        var stack = new Stack<string>();
-        stack.Push(root);
+        var pending = new Queue<string>();
+        pending.Enqueue(root);
         var scanned = 0;
-        while (stack.Count > 0 && hits.Count < maxHits && scanned < maxScan)
+        while (pending.Count > 0 && hits.Count < maxHits && scanned < maxScan)
         {
-            var dir = stack.Pop();
+            var dir = pending.Dequeue();
             IEnumerable<string> subDirs;
             IEnumerable<string> files;
             try
@@ -286,10 +295,10 @@ public partial class FileTreeViewModel : ObservableObject
             }
             foreach (var sub in subDirs)
             {
-                var name = Path.GetFileName(sub);
-                if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
-                    continue;
-                stack.Push(sub);
+                var leaf = Path.GetFileName(sub);
+                // 点目录（.git / .tmp / .vscode …）在筛选里一律不进：它们只装工具链产物。
+                if (leaf.StartsWith('.') || SkipSearchDirs.Contains(leaf)) continue;
+                pending.Enqueue(sub);
             }
         }
         hits.Sort((a, b) => string.Compare(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase));
@@ -300,7 +309,22 @@ public partial class FileTreeViewModel : ObservableObject
     [ObservableProperty]
     private FileTreeNode? _selectedNode;
 
-    partial void OnSelectedNodeChanged(FileTreeNode? value) => UpdateCrumbs();
+    /// <summary>
+    /// 右键菜单的目标行。菜单本身只有一份（挂在文件树宿主上），
+    /// 命令通过 <c>ContextRow.*Command</c> 取到当前行；未命中行时为 null，菜单项自动禁用。
+    /// </summary>
+    [ObservableProperty]
+    private FileTreeNode? _contextRow;
+
+    private FileTreeNode? _lastSelected;
+
+    partial void OnSelectedNodeChanged(FileTreeNode? value)
+    {
+        if (_lastSelected is not null) _lastSelected.IsSelected = false;
+        _lastSelected = value;
+        if (value is not null) value.IsSelected = true;
+        UpdateCrumbs();
+    }
 
     /// <summary>树顶面包屑（根 → 选中节点链），由 <see cref="OnSelectedNodeChanged"/> 与 RebuildVisible 维护。</summary>
     public ObservableCollection<FileTreeCrumb> Crumbs { get; } = [];
@@ -325,6 +349,7 @@ public partial class FileTreeViewModel : ObservableObject
             RelPath = "",
             Owner = this,
         };
+        _rootNode = rootNode;
         Rows.Add(rootNode);
         Expand(rootNode);
         StatusLine = Path.GetFullPath(_root);
@@ -414,18 +439,12 @@ public partial class FileTreeViewModel : ObservableObject
 
     private sealed record ChildEntries(string[] Dirs, string[] Files);
 
-    /// <summary>只读目录（可在后台线程调用）：名字过滤后的子目录与文件，均已排序。</summary>
+    /// <summary>只读目录（可在后台线程调用）：全部子目录与文件，均已排序。</summary>
     private ChildEntries ReadChildPaths(string path)
     {
         var dirs = new List<string>();
         var files = new List<string>();
-        foreach (var dir in Directory.EnumerateDirectories(path))
-        {
-            var name = Path.GetFileName(dir);
-            if (IgnoreDirs.Contains(name) || (name.Length > 0 && name[0] == '.' && !IsRelevantDotDir(name)))
-                continue;
-            dirs.Add(dir);
-        }
+        foreach (var dir in Directory.EnumerateDirectories(path)) dirs.Add(dir);
         foreach (var info in new DirectoryInfo(path).EnumerateFiles())
         {
             if (IgnoreFiles.Contains(info.Name)) continue;
@@ -470,8 +489,6 @@ public partial class FileTreeViewModel : ObservableObject
         }
     }
 
-    private static bool IsRelevantDotDir(string name) =>
-        name is ".config" or ".docker" or ".github" or ".wslconfig" or ".grok-sessions";
 
     private string RelOf(string path)
     {
@@ -482,12 +499,16 @@ public partial class FileTreeViewModel : ObservableObject
     /// <summary>按「根 → 展开目录 → 文件」DFS 重建可见行；同时上溯给目录聚合 Git 状态。</summary>
     private void RebuildVisible()
     {
-        if (Rows.Count == 0)
+        // 筛选结果态由 ApplyFilter 独占 Rows：后台展开回调晚到也不能把树写回去。
+        if (Filtering) return;
+        // 筛选结果态下 Rows 是扁平命中列表（可能为空），根节点从 _rootNode 取：
+        // 否则「筛选 0 命中后清空筛选」会把整棵树留在空白。
+        var root = _rootNode;
+        if (root is null || !root.ChildrenLoaded)
         {
             Crumbs.Clear();
             return;
         }
-        var root = Rows[0];
         var next = new List<FileTreeNode>();
         Walk(root, next);
         // 原地替换（保持绑定集合引用）。
@@ -761,14 +782,17 @@ public partial class FileTreeViewModel : ObservableObject
         RebuildVisible();
     }
 
-    /// <summary>浅层展开到指定相对路径的父目录（@ 提及/文件打开后定位用）。</summary>    /// <summary>浅层展开到指定相对路径的父目录（@ 提及/文件打开后定位用）。</summary>
+    /// <summary>展开到指定相对路径的父目录；selectFile 时再选中该文件行。</summary>
     public void Reveal(string relativePath, bool selectFile = false)
     {
+        if (Filtering) return;
         if (Rows.Count == 0) LoadRoots();
         var parts = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return;
         var current = Rows.FirstOrDefault(r => r.IsRoot);
         if (current is null) return;
-        foreach (var part in parts.Take(parts.Length - (selectFile ? 1 : 0)))
+        var dirParts = selectFile ? parts.Take(parts.Length - 1) : parts;
+        foreach (var part in dirParts)
         {
             var child = current.Children.FirstOrDefault(c => c.IsDir && string.Equals(c.Name, part, StringComparison.OrdinalIgnoreCase));
             if (child is null) break;
@@ -778,7 +802,26 @@ public partial class FileTreeViewModel : ObservableObject
             current = child;
         }
         RebuildVisible();
+        if (!selectFile) return;
+        var rel = relativePath.Replace('\\', '/');
+        var target = Rows.FirstOrDefault(r => !r.IsDir && string.Equals(r.RelPath, rel, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return;
+        SelectedNode = target;
+        RevealRequested?.Invoke(target);
     }
+
+    /// <summary>按绝对路径展开父链并选中文件；宿主用它响应页签切换与「在文件树中定位」。</summary>
+    public bool RevealAndSelect(string fullPath)
+    {
+        var rel = RelOf(fullPath);
+        if (rel.Length == 0 || rel.StartsWith("..", StringComparison.Ordinal)) return false;
+        Reveal(rel, selectFile: true);
+        return SelectedNode is not null &&
+               string.Equals(SelectedNode.FullPath, fullPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>行已选中：宿主据此把该行滚进视野。</summary>
+    public event Action<FileTreeNode>? RevealRequested;
 }
 
 /// <summary>树顶面包屑的一节（根 → 选中节点链）；点击定位并展开该目录（VS Code explorer breadcrumb）。</summary>

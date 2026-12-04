@@ -353,8 +353,10 @@ public sealed class WorkflowRunner : IAsyncDisposable
     /// <summary>
     /// 运行一段宿主生成的脚本（编排的次要任务通道）：建一个独立槽位、写入脚本、按本次超时运行。
     /// <paramref name="runTimeoutMs"/> 为 0 表示本次 run 不限时；返回与 <see cref="RunAsync"/> 同形的运行快照。
+    /// <paramref name="onProgress"/> 非空时每 400ms 回传一次运行中的快照（编排面板按 worker 终态刷新）。
     /// </summary>
-    public async Task<JsonObject> RunScriptAsync(string script, string name, int runTimeoutMs, CancellationToken ct = default)
+    public async Task<JsonObject> RunScriptAsync(string script, string name, int runTimeoutMs, CancellationToken ct = default,
+        Action<JsonObject>? onProgress = null)
     {
         string? workflowId = null;
         try
@@ -373,9 +375,18 @@ public sealed class WorkflowRunner : IAsyncDisposable
                     ["workflowId"] = workflowId,
                 };
             }
-            var run = await _engine.RunAsync(WorkspaceId, workflowId, "", notifyPrimary: false,
-                runTimeoutMs: runTimeoutMs, ct: ct).ConfigureAwait(false);
-            return Describe(run);
+            var runTask = _engine.RunAsync(WorkspaceId, workflowId, "", notifyPrimary: false,
+                runTimeoutMs: runTimeoutMs, ct: ct);
+            if (onProgress is not null)
+                await PumpProgressAsync(workflowId, runTask, onProgress, ct).ConfigureAwait(false);
+            var run = await runTask.ConfigureAwait(false);
+            var snapshot = Describe(run);
+            if (onProgress is not null)
+            {
+                try { onProgress(snapshot); }
+                catch (Exception ex) { _log?.Invoke("编排进度回调异常：" + ex.Message); }
+            }
+            return snapshot;
         }
         catch (Exception ex)
         {
@@ -390,6 +401,28 @@ public sealed class WorkflowRunner : IAsyncDisposable
                 try { Delete(workflowId); }
                 catch (Exception ex) { _log?.Invoke("编排 workflow 槽位清理失败：" + ex.Message); }
             }
+        }
+    }
+
+    /// <summary>运行期间按 400ms 回传快照：编排面板要让 worker 终态尽早落到步骤行。</summary>
+    private async Task PumpProgressAsync(string workflowId, Task runTask, Action<JsonObject> onProgress,
+        CancellationToken ct)
+    {
+        try
+        {
+            while (!runTask.IsCompleted)
+            {
+                await Task.Delay(400, ct).ConfigureAwait(false);
+                if (runTask.IsCompleted) break;
+                var run = _sink.Run(workflowId);
+                if (run is null) continue;
+                try { onProgress(Describe(run)); }
+                catch (Exception ex) { _log?.Invoke("编排进度回调异常：" + ex.Message); }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // run 自己按取消收尾；这里只结束轮询。
         }
     }
 
@@ -418,6 +451,7 @@ public sealed class WorkflowRunner : IAsyncDisposable
         ["steps"] = new JsonArray([.. run.Steps.Select(s => (JsonNode?)new JsonObject
         {
             ["id"] = s.Id,
+            ["label"] = s.Label,
             ["duty"] = s.Duty,
             ["status"] = s.Status,
             ["skippedReason"] = s.SkippedReason,
@@ -462,7 +496,9 @@ public sealed class WorkflowRunner : IAsyncDisposable
                 };
             }
 
-            var sent = await pool.SendAsync(worker.WorkerId, prompt, WorkerNotifyMode.None, ct).ConfigureAwait(false);
+            // workflowTurn：这一步在等回合时，面板输入算细调（取消在途回合、作为同一步的下一回合接续）。
+            var sent = await pool.SendAsync(worker.WorkerId, prompt, WorkerNotifyMode.None, ct,
+                workflowTurn: true).ConfigureAwait(false);
             var ok = sent["ok"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
             return new JsonObject
             {

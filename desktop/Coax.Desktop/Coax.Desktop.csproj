@@ -11,7 +11,30 @@
     <!-- 任务栏 / 标题栏 / 资源管理器图标：与左栏品牌标同一个字形与渐变（Assets/app.ico 由
          ChatACP 的 acp-mark.png 上色生成，含 16–256 多尺寸）。 -->
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- 内存优先：GC 在分配变热时更早回收、更愿意压缩；配合 Services/MemoryGuard 的空闲压缩。
+         2026-12-03 复核后验收口径改为专用工作集，300 MB 私有提交硬线取消；
+         历史实测与改造方向见 docs/design/2026-12-03-memory.md。
+         ConserveMemory 没有 MSBuild 属性映射，必须走 RuntimeHostConfigurationOption 才会落进 runtimeconfig.json。 -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+    <!-- 大对象门槛抬到 4 MB：真实会话回放里每条 session/update 的 UTF-8 解析缓冲在 400 KB–2 MB
+         （117 MB 会话里 24,144 条、含 82 张内联图），85 KB 的默认门槛让它们全部落进 LOH。
+         这些缓冲是短命的，但 LOH 压缩回收只释放整段，段里只要还剩一个存活对象就整段留着，
+         回放收尾会稳定多提交一块 25–30 MB 的 LOH（2026-12-03 实测 loh=57..61/25）。
+         抬到 4 MB 后它们进 gen2 SOH，压缩回收能正常归还。 -->
+    <RuntimeHostConfigurationOption Include="System.GC.LOHThreshold" Value="4194304" />
+    <!-- 不设 System.GC.HeapHardLimit：硬上限会把 GC 切到「保留段」模式，回放收尾一次性分配的
+         ~25 MB 大对象会撑出第二块 32 MB LOH 段，之后压缩回收只清对象、不还这段，
+         私有提交稳定多出 25 MB（2026-12-03 实测：有限制 heap=152 / loh=57/25，去掉后 heap=128 / loh=30/0）。
+         提交由 MemoryGuard 兜底：私有提交 245 MB 触发压缩回收、270 MB 按 1 s 最短间隔限频，
+         回放 / 批量应用每片按「管理堆 200 MB 或私有提交 225 MB」回收（带终结器等待），
+         回放收尾另有 4 s / 100 ms 的巡检窗口（头 800 ms 每拍压缩 gen2），图片解码每张解完主动探一次。
+         会话正文窗口 120 万字符、会话记录 100 万字符、图片共享缓存 16 MB、页签文本 1200 万字符。 -->
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Window.Icon 走 avares:// 读取，需要显式声明为 Avalonia 资源。 -->

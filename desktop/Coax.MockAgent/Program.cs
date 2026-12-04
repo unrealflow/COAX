@@ -1122,24 +1122,34 @@ internal static class Program
         // V2.5 取证：COAX_MOCK_HISTORY=N（或会话 id 以 000000000225 结尾）时回放 N 轮长历史，
         // 用来验证首屏分页窗口与「加载更早」的翻倍行为。ACP agent 的环境是服务端裁剪过的，
         // 所以探针同时支持按会话 id 触发。
-        var longTurns = int.TryParse(Environment.GetEnvironmentVariable("COAX_MOCK_HISTORY"), out var envTurns)
-            ? envTurns
-            : 0;
+        // ACP 拉起 agent 时按白名单过滤宿主 env（EnvSanitize），COAX_ 前缀不继承；
+        // GROK_ 前缀会透传，所以同一开关同时认 GROK_ 别名，长历史 soak 才能从宿主进程传进来。
+        var longTurns = ReadIntEnv("COAX_MOCK_HISTORY") ?? ReadIntEnv("GROK_MOCK_HISTORY") ?? 0;
         if (longTurns <= 0 && SessionId.EndsWith("000000000225", StringComparison.Ordinal)) longTurns = 3000;
         if (longTurns > 0)
         {
+            // 大历史字节压测：每轮回答补 COAX_MOCK_HISTORY_CHARS 个字符，
+            // 覆盖「行数没到上限、正文总量先超」的裁剪路径。
+            var padChars = Math.Clamp(
+                ReadIntEnv("COAX_MOCK_HISTORY_CHARS") ?? ReadIntEnv("GROK_MOCK_HISTORY_CHARS") ?? 0,
+                0, 200_000);
+            // 诊断开关：每条 update 之间停一会儿，便于对正在回放的实例做堆取样 / gcdump。
+            var delayMs = Math.Clamp(
+                ReadIntEnv("COAX_MOCK_HISTORY_DELAY_MS") ?? ReadIntEnv("GROK_MOCK_HISTORY_DELAY_MS") ?? 0,
+                0, 200);
+            var padding = padChars > 0 ? new string('x', padChars) : "";
             for (var t = 0; t < longTurns; t++)
             {
                 await UpdateAsync(new JsonObject
                 {
                     ["sessionUpdate"] = "user_message_chunk",
                     ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史长会话：第 {t + 1} 轮提问" },
-                }, 0, ct).ConfigureAwait(false);
+                }, delayMs, ct).ConfigureAwait(false);
                 await UpdateAsync(new JsonObject
                 {
                     ["sessionUpdate"] = "agent_message_chunk",
-                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史长会话第 {t + 1} 轮回答。" },
-                }, 0, ct).ConfigureAwait(false);
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史长会话第 {t + 1} 轮回答。" + padding },
+                }, delayMs, ct).ConfigureAwait(false);
             }
             return;
         }
@@ -1228,6 +1238,10 @@ internal static class Program
         var line = text.Split('\n')[0].Trim();
         return line.Length == 0 ? "(空提示)" : Truncate(line, 48);
     }
+
+    /// <summary>读整数环境变量；缺失或非法返回 null（长历史压测开关用）。</summary>
+    private static int? ReadIntEnv(string name) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : null;
 
     private static string? Str(JsonNode? node, string key)
     {

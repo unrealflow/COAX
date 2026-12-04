@@ -11,7 +11,7 @@
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
       <TextBlock Grid.Column="0" Classes="paneTitle" Text="{Binding StatusLine}"
                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}" VerticalAlignment="Center">
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}" VerticalAlignment="Center">
         <Button x:Name="FtCollapseAll" Classes="miniBtn" Content="收起全部" ToolTip.Tip="收起所有目录"
                 Command="{Binding CollapseAllCommand}" />
         <Button x:Name="FtRefresh" Classes="iconBtn" ToolTip.Tip="刷新文件树与 Git 状态"
@@ -47,6 +47,21 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Panel>
         <ItemsControl x:Name="FtTree" ItemsSource="{Binding Rows}" IsVisible="{Binding Loaded}">
+          <!-- 右键菜单挂在宿主上一次创建，菜单命令按 ContextRow 解析：
+               每行各带一套 ContextMenu 会让上千个 MenuItem/Separator 常驻堆里。 -->
+          <ItemsControl.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="新建文件" Command="{Binding ContextRow.MenuNewFileCommand}" />
+              <MenuItem Header="新建文件夹" Command="{Binding ContextRow.MenuNewFolderCommand}" />
+              <Separator />
+              <MenuItem Header="重命名" Command="{Binding ContextRow.MenuRenameCommand}" />
+              <MenuItem Header="删除到回收站" Command="{Binding ContextRow.MenuDeleteCommand}" />
+              <Separator />
+              <MenuItem Header="复制路径" Command="{Binding ContextRow.MenuCopyPathCommand}" />
+              <MenuItem Header="复制相对路径" Command="{Binding ContextRow.MenuCopyRelCommand}" />
+              <MenuItem Header="在资源管理器中显示" Command="{Binding ContextRow.MenuExplorerCommand}" />
+            </ContextMenu>
+          </ItemsControl.ContextMenu>
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
               <StackPanel />
@@ -56,21 +71,9 @@
             <DataTemplate x:DataType="vm:FileTreeNode">
               <Button Classes="ftRow" Classes.dir="{Binding IsDir}"
                       Classes.hasStatus="{Binding HasStatus}"
+                      Classes.selected="{Binding IsSelected}"
                       Command="{Binding $parent[UserControl].((vm:FileTreeViewModel)DataContext).ActivateCommand}"
                       CommandParameter="{Binding}">
-                <Button.ContextMenu>
-                  <ContextMenu>
-                    <MenuItem Header="新建文件" Command="{Binding MenuNewFileCommand}" />
-                    <MenuItem Header="新建文件夹" Command="{Binding MenuNewFolderCommand}" />
-                    <Separator />
-                    <MenuItem Header="重命名" Command="{Binding MenuRenameCommand}" />
-                    <MenuItem Header="删除到回收站" Command="{Binding MenuDeleteCommand}" />
-                    <Separator />
-                    <MenuItem Header="复制路径" Command="{Binding MenuCopyPathCommand}" />
-                    <MenuItem Header="复制相对路径" Command="{Binding MenuCopyRelCommand}" />
-                    <MenuItem Header="在资源管理器中显示" Command="{Binding MenuExplorerCommand}" />
-                  </ContextMenu>
-                </Button.ContextMenu>
                 <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
                   <Border Grid.Column="0" Width="{Binding Indent}" />
                   <!-- Chevron for dirs only; icon column per VS Code-like category colors. -->
@@ -106,7 +109,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
 
-        <StackPanel IsVisible="{Binding !Loaded}" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,10,0,0">
+        <StackPanel IsVisible="{Binding !Loaded}" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,10,0,0">
           <TextBlock Classes="fieldDesc" Text="文件树未加载" />
           <Button Classes="miniBtn" Content="加载" Command="{Binding RefreshCommand}" />
         </StackPanel>

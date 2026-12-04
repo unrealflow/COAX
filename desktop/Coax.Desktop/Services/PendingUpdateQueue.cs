@@ -21,11 +21,15 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public sealed class PendingUpdateQueue : IDisposable
 {
-    /// <summary>内存积压上限：超过就把积压落到磁盘（约等于一次大会话回放的一小段）。</summary>
-    public const long SoftLimitBytes = 4 * 1024 * 1024;
+    /// <summary>
+    /// 内存积压上限（UTF-16 字节）：超过就把积压落到磁盘。
+    /// 放在硬上限之上：正常回放靠背压把生产方停在硬上限，不再为每条更新做一次
+    /// 「克隆 + 序列化 + UTF-8 编码」的落盘开销；只有背压等待超时的大积压才走磁盘。
+    /// </summary>
+    public const long SoftLimitBytes = 8 * 1024 * 1024;
 
-    /// <summary>总积压上限：超过就让生产方等一会儿（背压），不丢事件。</summary>
-    public const long HardLimitBytes = 32 * 1024 * 1024;
+    /// <summary>总积压上限（UTF-16 字节）：超过就让生产方等一会儿（背压），不丢事件。</summary>
+    public const long HardLimitBytes = 6 * 1024 * 1024;
 
     /// <summary>单次背压最多等这么久，避免 UI 长时间不排空时把 agent 读线程永久挂住。</summary>
     public static readonly TimeSpan BackpressureWait = TimeSpan.FromSeconds(5);
@@ -171,11 +175,11 @@ public sealed class PendingUpdateQueue : IDisposable
     /// <summary>溢出回放里无法解析的行数；这些行按原文合成正文，不会消失。</summary>
     public long SpillParseErrors => Interlocked.Read(ref _spillParseErrors);
 
-    /// <summary>单条更新的估算占用（正文 + 工具输入），用于积压度量与背压判定。</summary>
+    /// <summary>单条更新的估算占用（正文 + 工具输入，按 UTF-16 两个字节／字符），用于积压度量与背压判定。</summary>
     public static long EstimateBytes(GrokUpdate update)
     {
-        long bytes = 128 + (update.Text?.Length ?? 0);
-        if (update.ToolCall is { } call) bytes += (call.InputJson?.Length ?? 0) + 256;
+        long bytes = 128 + 2L * (update.Text?.Length ?? 0);
+        if (update.ToolCall is { } call) bytes += 2L * (call.InputJson?.Length ?? 0) + 256;
         return bytes;
     }
 

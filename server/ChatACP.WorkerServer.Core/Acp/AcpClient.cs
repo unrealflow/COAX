@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -319,39 +320,34 @@ public sealed class AcpClient : IAsyncDisposable
 
     private async Task ReadStdoutAsync(SpawnedAgent agent)
     {
-        using var reader = new StreamReader(agent.Stdout, new UTF8Encoding(false),
-            detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-        var charBuf = new char[8192];
-        var lineBuf = new StringBuilder();
+        // 按 UTF-8 字节切行、直接解析：真实会话里一条带图的 session/update 能到 20 MB 以上，
+        // 先拼 StringBuilder 再 ToString 会在 LOH 上多出两三份同样大的副本，正好是回放收尾
+        // 私有提交峰值里最难还的那段碎片（2026-12-03 实测 LOH 空洞 25–28 MB）。
+        var byteBuf = new byte[8192];
+        var lineBuf = new ArrayBufferWriter<byte>(64 * 1024);
         while (true)
         {
             int n;
-            try { n = await reader.ReadAsync(charBuf.AsMemory(0, charBuf.Length)).ConfigureAwait(false); }
+            try { n = await agent.Stdout.ReadAsync(byteBuf.AsMemory(0, byteBuf.Length)).ConfigureAwait(false); }
             catch (Exception ex)
             {
                 try { OnProcessError?.Invoke(ex); } catch { }
                 break;
             }
             if (n <= 0) break;
+            var start = 0;
             for (var i = 0; i < n; i++)
             {
-                var c = charBuf[i];
-                if (c == '\n')
-                {
-                    var line = lineBuf.ToString();
-                    lineBuf.Clear();
-                    if (line.EndsWith("\r")) line = line[..^1];
-                    if (line.Length > 0) HandleLine(line);
-                }
-                else
-                {
-                    lineBuf.Append(c);
-                }
+                if (byteBuf[i] != (byte)'\n') continue;
+                lineBuf.Write(byteBuf.AsSpan(start, i - start));
+                EmitBufferedLine(lineBuf);
+                start = i + 1;
             }
+            if (start < n) lineBuf.Write(byteBuf.AsSpan(start, n - start));
         }
         // stdout EOF：优先等真实退出码（上限 1500ms，等 exit 监视器先赢），
         // 避免 reject 文案缺 code；管道被孙进程持有时兜底 reject。
-        if (lineBuf.Length > 0) HandleLine(lineBuf.ToString());
+        if (lineBuf.WrittenCount > 0) EmitBufferedLine(lineBuf);
         int? code = null;
         try
         {
@@ -388,14 +384,39 @@ public sealed class AcpClient : IAsyncDisposable
         }
     }
 
+    /// <summary>把切好的一行（不含换行）交给协议分发，并清空缓冲区。</summary>
+    private void EmitBufferedLine(ArrayBufferWriter<byte> buf)
+    {
+        var span = buf.WrittenSpan;
+        if (span.Length > 0 && span[^1] == (byte)'\r') span = span[..^1];
+        if (span.Length > 0) HandleLine(span);
+        buf.ResetWrittenCount();
+    }
+
     private void HandleLine(string line)
     {
         try { WireTap?.Invoke("in", line); } catch { /* 抓取失败不影响协议 */ }
         JsonObject? msg;
         try { msg = JsonNode.Parse(line) as JsonObject; }
         catch { return; } // 非 JSON-RPC；当 agent 日志忽略。
-        if (msg is null) return;
+        if (msg is not null) Dispatch(msg);
+    }
 
+    private void HandleLine(ReadOnlySpan<byte> utf8)
+    {
+        // 抓包才需要字符串；正常跑不额外复制这一份（大报文一份就是 20 MB+）。
+        if (WireTap is { } tap)
+        {
+            try { tap("in", Encoding.UTF8.GetString(utf8)); } catch { /* 抓取失败不影响协议 */ }
+        }
+        JsonObject? msg;
+        try { msg = JsonNode.Parse(utf8) as JsonObject; }
+        catch { return; }
+        if (msg is not null) Dispatch(msg);
+    }
+
+    private void Dispatch(JsonObject msg)
+    {
         var idNode = msg["id"];
         var hasId = idNode is not null;
         var hasResult = msg.ContainsKey("result");

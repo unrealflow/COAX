@@ -7,7 +7,7 @@ using Coax.Desktop.ViewModels;
 namespace Coax.Spike;
 
 /// <summary>
-/// agent 终端可见性场景（<c>docs/design/2026-11-20-coax-agent-terminal-visibility.md</c>）：
+/// agent 终端可见性场景（<c>docs/design/done/2026-11-20-coax-agent-terminal-visibility.md</c>）：
 /// 注册表状态机与 100 ms / 4 KB 合批、64 KB 保尾与 UTF-8 边界、用户停止 / 超时、
 /// 宿主 <c>run_terminal</c> 的 1 MB 截断、ACP <c>terminal/*</c> 进同一注册表、
 /// 快照 / 历史读侧的工作区归属、以及工具开关对白名单的影响。
@@ -520,13 +520,23 @@ public static class AgentTerminalScenario
             && slowStatus["killed"]?.GetValue<bool>() == true && slowEntry.State == AgentTerminalState.Killed,
             $"sawOutput={sawOutput} kill={killed["killed"]} status.killed={slowStatus["killed"]} state={slowEntry.State}");
 
-        // release：终端 id 失效，注册表条目保留（记录仍可读）。
+        // release：注册表条目保留；迟到轮询拿到最后一帧而不是 unknown terminal（F-TRM-2）。
         await bridge.HandleAsync("terminal/release", new JsonObject { ["terminalId"] = terminalId }, ct);
         var released = reg.Entries.Any(e => e.AcpTerminalId == terminalId);
-        var gone = await CodeOfAsync(() => bridge.HandleAsync("terminal/output",
-            new JsonObject { ["terminalId"] = terminalId }, ct));
-        Check(failures, "AT-ACP-RELEASE", released && gone?.Contains("unknown terminal", StringComparison.Ordinal) == true,
-            $"entryKept={released} outputError='{gone}'");
+        var afterRelease = await bridge.HandleAsync("terminal/output",
+            new JsonObject { ["terminalId"] = terminalId }, ct);
+        var reReleased = await bridge.HandleAsync("terminal/release",
+            new JsonObject { ["terminalId"] = terminalId }, ct);
+        var lateStatus = await bridge.HandleAsync("terminal/wait_for_exit",
+            new JsonObject { ["terminalId"] = terminalId, ["timeoutMs"] = 1000 }, ct);
+        Check(failures, "AT-ACP-RELEASE",
+            released
+            && (afterRelease["output"]?.GetValue<string>() ?? "").Contains("COAX-AT-ACP", StringComparison.Ordinal)
+            && afterRelease["exitStatus"]?["exitCode"]?.GetValue<int>() == 0
+            && reReleased["error"] is null
+            && lateStatus["exitCode"]?.GetValue<int>() == 0,
+            $"entryKept={released} out='{afterRelease["output"]?.GetValue<string>()?.Trim()}' " +
+            $"exit={afterRelease["exitStatus"]?["exitCode"]} late={lateStatus["exitCode"]}");
 
         // P1-8：高输出 + 退出竞态 —— Exited 之后晚到的 OutputDataReceived 不能再丢最后一行。
         // Complete 之前无参 WaitForExit() 会等异步输出事件收束；漏掉这一步时尾行会缺失。
@@ -568,6 +578,42 @@ public static class AgentTerminalScenario
         }, ct);
         Check(failures, "AT-ACP-NOSINK", bareStatus["exitCode"]?.GetValue<int>() == 0 && bareStatus["killed"] is null,
             $"exit={bareStatus["exitCode"]}");
+
+        // 资源闸门与闲置回收（ChatACP 终端池的全局上限 / TTL 清扫）：COAX 的 ACP 终端是命令级进程，
+        // 没有可复用的交互式 shell；这里保证「进程句柄与缓冲不会无限累积」这一半语义。
+        await using var bounded = new GrokTerminalBridge
+        {
+            Cwd = root,
+            MaxLiveTerminals = 2,
+            IdleTerminalTtlMs = 60_000,
+            SweepIntervalMs = 3_600_000,
+        };
+        async Task<string> CreateEchoAsync(string tag)
+        {
+            var r = await bounded.HandleAsync("terminal/create", new JsonObject
+            {
+                ["command"] = "cmd.exe",
+                ["args"] = new JsonArray("/c", "echo " + tag),
+                ["shell"] = false,
+            }, ct);
+            var id = r["terminalId"]!.GetValue<string>();
+            await bounded.HandleAsync("terminal/wait_for_exit",
+                new JsonObject { ["terminalId"] = id, ["timeoutMs"] = 20_000 }, ct);
+            return id;
+        }
+        await CreateEchoAsync("COAX-CAP-1");
+        await CreateEchoAsync("COAX-CAP-2");
+        var capped = await CodeOfAsync(() => bounded.HandleAsync("terminal/create", new JsonObject
+        {
+            ["command"] = "cmd.exe",
+            ["args"] = new JsonArray("/c", "echo COAX-CAP-3"),
+            ["shell"] = false,
+        }, ct));
+        var trimmed = bounded.TrimIdle(forceExited: true);
+        var afterTrim = await CreateEchoAsync("COAX-CAP-4");
+        Check(failures, "AT-ACP-CAP",
+            capped?.Contains("上限", StringComparison.Ordinal) == true && trimmed == 2 && afterTrim.Length > 0,
+            $"capped='{capped}' trimmed={trimmed} after='{afterTrim}'");
     }
 
     // ─────────────────────── §8.1 / §8.3 工具开关 ───────────────────────

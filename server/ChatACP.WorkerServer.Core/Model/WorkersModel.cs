@@ -325,6 +325,8 @@ public sealed class WorkflowRun
 public sealed class WorkflowStepRun
 {
     public string Id { get; set; } = "";
+    /// <summary>脚本里 <c>agent(prompt, #{label: …})</c> 的 label（编排用它映射计划步骤 id）。</summary>
+    public string Label { get; set; } = "";
     public string Duty { get; set; } = "";
     public string Status { get; set; } = "";          // pending|running|done|error|skipped
     public string? SkippedReason { get; set; }

@@ -144,7 +144,7 @@
     <Style Selector="Border.toastItem">
       <Setter Property="Transitions">
         <Transitions>
-          <DoubleTransition Property="Opacity" Duration="{DynamicResource CoaxMotionBase}">
+          <DoubleTransition Property="Opacity" Duration="{StaticResource CoaxMotionBase}">
             <DoubleTransition.Easing>
               <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
             </DoubleTransition.Easing>
@@ -152,7 +152,7 @@
         </Transitions>
       </Setter>
       <Style.Animations>
-        <Animation Duration="{DynamicResource CoaxMotionBase}" Easing="CubicEaseOut" FillMode="None">
+        <Animation Duration="{StaticResource CoaxMotionBase}" Easing="CubicEaseOut" FillMode="None">
           <KeyFrame Cue="0%">
             <Setter Property="Opacity" Value="0" />
           </KeyFrame>
@@ -192,7 +192,7 @@
       <Border Classes="bubble user">
         <Grid>
           <StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,0,0,6">
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,6">
               <Ellipse Width="6" Height="6" Fill="{DynamicResource CoaxUserLabel}"
                        VerticalAlignment="Center" />
               <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
@@ -222,7 +222,7 @@
                内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。
                C5：用户行动作条 = 编辑（载入输入框）/ 重放 / 复制。 -->
           <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
-                      Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}" Margin="0,-7,-9,0">
+                      Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="0,-7,-9,0">
             <Button Classes="msgCopy" ToolTip.Tip="编辑并重发（载入输入框）"
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).EditMessageCommand}"
                     CommandParameter="{Binding}">
@@ -275,7 +275,7 @@
 
     <!-- 思考（spine 行 + 可折叠正文） -->
     <DataTemplate x:DataType="vm:ThoughtRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{DynamicResource CoaxSpaceMd}" MinHeight="24">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead think" Classes.thinkRun="{Binding IsRunning}">
@@ -284,7 +284,7 @@
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="thoughtToggle" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
               <TextBlock Grid.Column="0" Classes="thoughtHead" Text="{Binding HeadText}" />
               <TextBlock Grid.Column="1" Classes="thoughtPreview" Text="{Binding Preview}" />
               <ctl:CoaxIcon Grid.Column="2" Classes="chev"
@@ -306,7 +306,7 @@
          取消弱化圆减号；折叠箭头在摘要按钮内部、紧贴标签右侧（nx 不旋转它）。 -->
     <!-- 工具批（nx：折叠成一行摘要，展开后按批内紧凑行逐条列出） -->
     <DataTemplate x:DataType="vm:ToolBatchRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{DynamicResource CoaxSpaceMd}" MinHeight="24">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead">
@@ -317,7 +317,7 @@
           <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
             <!-- nx `.tool-row .tool-summary` 是 flex：标签 `flex:1` 吃掉余量、箭头 `flex:0 0 auto`
                  贴右缘。这里同样让标签占 `*`、箭头占 `Auto`，所有行的箭头落在同一 x。 -->
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}" ClipToBounds="True">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
               <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Label}" />
               <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}" />
             </Grid>
@@ -326,7 +326,7 @@
                         IsVisible="{Binding IsOpen}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:ToolRow">
-                <Grid Classes="toolBatchItem" ColumnDefinitions="16,*,40" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                <Grid Classes="toolBatchItem" ColumnDefinitions="16,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                   <Border Grid.Column="0" Classes="bead batchBead"
                           Classes.read="{Binding BeadRead}"
                           Classes.search="{Binding BeadSearch}"
@@ -337,7 +337,7 @@
                   </Border>
                   <StackPanel Grid.Column="1">
                     <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}" ClipToBounds="True">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
                         <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}" />
                         <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
                                       IsVisible="{Binding ShowsChevron}" />
@@ -348,7 +348,7 @@
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:ToolSection">
                             <StackPanel Margin="0,0,0,8">
-                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                                 <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
                                 <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
                                         Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
@@ -402,7 +402,7 @@
     </DataTemplate>
 
     <DataTemplate x:DataType="vm:ToolRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{DynamicResource CoaxSpaceMd}" MinHeight="24">
+      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead"
@@ -416,7 +416,7 @@
         </Grid>
         <StackPanel Grid.Column="1">
           <Button Classes="toolSummary" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}" ClipToBounds="True">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
               <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}" />
               <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
                             IsVisible="{Binding ShowsChevron}" />
@@ -427,7 +427,7 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:ToolSection">
                   <StackPanel Margin="0,0,0,8">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                       <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
                       <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
                               Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
@@ -472,7 +472,7 @@
           <Border Grid.Column="0" Classes="planRail" />
           <StackPanel Grid.Column="1" Margin="12,8,12,10">
             <Grid ColumnDefinitions="Auto,*,Auto">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                 <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
                               Foreground="{DynamicResource CoaxPurple80}"
                               Data="{StaticResource IconListChecks}" />
@@ -506,42 +506,70 @@
       </Border>
     </DataTemplate>
 
-    <!-- 任务编排卡片：主任务 + 次要任务双通道进度 / 复核结论 / 停止入口 -->
-    <DataTemplate x:DataType="vm:OrchestratorRow">
-      <Border Classes="planRow">
-        <Grid ColumnDefinitions="3,*">
-          <Border Grid.Column="0" Classes="planRail" />
-          <StackPanel Grid.Column="1" Margin="12,8,12,10">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
-                <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
-                              Foreground="{DynamicResource CoaxPurple80}"
-                              Data="{StaticResource IconListChecks}" />
-                <TextBlock Classes="planTitle" Text="{Binding Title}" />
-              </StackPanel>
-              <Border Grid.Column="2" Classes="planCount">
-                <TextBlock Classes="planCountText" Text="{Binding StatusText}" />
-              </Border>
-            </Grid>
-            <TextBlock Classes="cardDesc" Text="{Binding Detail}" TextWrapping="Wrap"
-                       Margin="0,6,0,0" IsVisible="{Binding HasDetail}" />
-            <TextBlock Classes="planText" Text="{Binding Goal}" TextWrapping="Wrap"
-                       Margin="0,4,0,0" IsVisible="{Binding HasGoal}" />
-            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,8,0,0"
-                        IsVisible="{Binding CanStop}">
-              <Button Classes="miniBtn undo" Content="停止编排"
-                      Command="{Binding StopCommand}"
-                      ToolTip.Tip="取消主任务回合与次要任务，迟到的通道结果不再覆盖状态" />
-            </StackPanel>
-          </StackPanel>
+    <!-- 任务编排状态（对齐 ChatACP 9ce8aab：状态并入 Goal/Plan 面板，不再占会话流一行）。
+         主任务 + 次要任务步骤、进度、detail 与停止入口都在这一份快照里。 -->
+    <DataTemplate x:DataType="vm:OrchestratorPanelViewModel">
+      <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+          <ctl:CoaxIcon Grid.Column="0" Width="11" Height="11" StrokeThickness="2.2"
+                        Foreground="{DynamicResource CoaxPurple80}"
+                        Data="{StaticResource IconListChecks}" />
+          <TextBlock Grid.Column="1" Classes="planTitle" Text="{Binding Title}"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <Border Grid.Column="2" Classes="planCount">
+            <TextBlock Classes="planCountText" Text="{Binding StatusText}" />
+          </Border>
         </Grid>
-      </Border>
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceSm}"
+              IsVisible="{Binding HasSteps}">
+          <ctl:CoaxIcon Grid.Column="0" Width="11" Height="11" StrokeThickness="2.1"
+                        Foreground="{DynamicResource CoaxPurple82}"
+                        Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding ShowSpinner}" />
+          <TextBlock Grid.Column="1" Classes="planCountText" Text="{Binding ProgressText}"
+                     VerticalAlignment="Center" />
+        </Grid>
+        <ItemsControl ItemsSource="{Binding Steps}" Margin="0,2,0,0">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:OrchestratorStepViewModel">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}" Margin="0,1">
+                <Border Grid.Column="0" Classes="planBox"
+                        Classes.doing="{Binding IsRunning}" Classes.done="{Binding IsDone}">
+                  <Panel>
+                    <ctl:CoaxIcon Data="{StaticResource IconCheck}" IsVisible="{Binding IsDone}" />
+                    <Border Classes="planDot" IsVisible="{Binding IsRunning}" />
+                  </Panel>
+                </Border>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Classes="planText" Text="{Binding Title}" />
+                  <TextBlock Classes="cardDesc" Text="{Binding Reason}" IsVisible="{Binding HasReason}"
+                             Margin="0,1,0,0" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" HorizontalAlignment="Right">
+                  <TextBlock Classes="planCountText" Text="{Binding AssigneeText}" HorizontalAlignment="Right" />
+                  <TextBlock Classes="planCountText" Text="{Binding StatusText}" HorizontalAlignment="Right" />
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Classes="cardDesc" Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
+                   Margin="0,4,0,0" />
+        <TextBlock Classes="cardDesc" Text="{Binding Verdict}" IsVisible="{Binding HasVerdict}"
+                   Margin="0,2,0,0" />
+        <TextBlock Classes="planText" Text="{Binding Goal}" IsVisible="{Binding HasGoal}"
+                   Margin="0,2,0,0" />
+        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" IsVisible="{Binding CanStop}">
+          <Button Classes="miniBtn undo" Content="停止编排"
+                  Command="{Binding StopCommand}"
+                  ToolTip.Tip="取消规划 / 主任务回合 / 次要任务 / 复核派发；迟到的通道结果不再覆盖状态" />
+        </StackPanel>
+      </StackPanel>
     </DataTemplate>
 
     <!-- 权限卡 -->
     <DataTemplate x:DataType="vm:PermissionCardRow">
       <Border Classes="card">
-        <StackPanel Spacing="{DynamicResource CoaxSpaceSm}">
+        <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
           <TextBlock Classes="cardTitle" Text="{Binding Title}" />
           <TextBlock Classes="cardDesc" Text="{Binding Description}" />
           <TextBlock Classes="cardPath" Text="{Binding PathText}" IsVisible="{Binding HasPath}" />
@@ -549,7 +577,7 @@
           <ItemsControl ItemsSource="{Binding Options}" IsVisible="{Binding !IsResolved}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
@@ -568,8 +596,8 @@
     <!-- 提问表单（nx `.card.elicitation-card`：标题行 + 进度胶囊 + 题号点 + 单题表单 + 导航/动作） -->
     <DataTemplate x:DataType="vm:ElicitationCardRow">
       <Border Classes="card elicitationCard" AutomationProperties.Name="Agent 追问">
-        <StackPanel Spacing="{DynamicResource CoaxSpaceMd}">
-          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+        <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
             <TextBlock Grid.Column="0" Classes="cardTitle" Text="{Binding HeaderTitle}" />
             <Border Grid.Column="1" Classes="elicProgress" HorizontalAlignment="Right"
                     IsVisible="{Binding IsMultiQuestion}">
@@ -614,7 +642,7 @@
                                   IsVisible="{Binding IsChoice}">
                       <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                          <StackPanel Orientation="Vertical" Spacing="{DynamicResource CoaxSpaceXs}" />
+                          <StackPanel Orientation="Vertical" Spacing="{StaticResource CoaxSpaceXs}" />
                         </ItemsPanelTemplate>
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
@@ -625,7 +653,7 @@
                                       IsVisible="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).IsSingleChoice}"
                                       Command="{Binding $parent[ItemsControl].((vm:ElicitationFieldViewModel)DataContext).ChooseCommand}"
                                       CommandParameter="{Binding}">
-                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                   <Border Grid.Column="0" Classes="elicMarker" />
                                   <StackPanel Grid.Column="1" Classes="elicOptionBody">
                                     <TextBlock Classes="elicOptionLabel" Text="{Binding Title}" />
@@ -662,14 +690,14 @@
           </ScrollViewer>
 
           <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding !IsResolved}">
-            <StackPanel Grid.Column="0" Classes="elicNav" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}"
+            <StackPanel Grid.Column="0" Classes="elicNav" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
                         IsVisible="{Binding IsMultiQuestion}">
               <Button Classes="optionBtn elicNavBtn" Content="上一题"
                       Command="{Binding PrevCommand}" IsEnabled="{Binding HasPrev}" />
               <Button Classes="optionBtn elicNavBtn" Content="下一题"
                       Command="{Binding NextCommand}" IsEnabled="{Binding HasNext}" />
             </StackPanel>
-            <StackPanel Grid.Column="1" Classes="elicActions" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}"
+            <StackPanel Grid.Column="1" Classes="elicActions" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
                         HorizontalAlignment="Right">
               <Button Classes="optionBtn primary" Content="提交" Command="{Binding SubmitCommand}" />
               <Button Classes="optionBtn reject" Content="拒绝" Command="{Binding DeclineCommand}" />
@@ -687,7 +715,7 @@
     </DataTemplate>
 
     <DataTemplate x:DataType="vm:LogRow">
-      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="4,0">
+      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="4,0">
         <TextBlock Classes="toolKind" Text="{Binding Category}" />
         <TextBlock Classes="usageText" Text="{Binding Text}" TextTrimming="CharacterEllipsis" />
       </StackPanel>

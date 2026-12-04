@@ -32,7 +32,9 @@ public sealed class WorkspaceState
     public WorkspaceRuntime? Runtime;
     public ReviewLoopService? ReviewLoop;
     public Services.Orchestrator.OrchestratorService? Orchestrator;
-    public OrchestratorRow? OrchestratorCard;
+    public OrchestratorPanelViewModel? OrchestratorCard;
+    /// <summary>复核派发的取消句柄（用户细调打断复核时用；只由编排复核路径读写）。</summary>
+    public CancellationTokenSource? OrchestratorReviewCts;
     /// <summary>编排启动时绑定的会话：规划 / 主任务 / 复核 / Goal 都投递给它，切标签不改变归属。</summary>
     public SessionRuntime? OrchestratorSession;
     /// <summary>

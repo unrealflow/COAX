@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -9,17 +11,58 @@ namespace Coax.Desktop.Views;
 public partial class FileViewerPanel : UserControl
 {
     private ItemsControl? _lines;
+    private ItemsControl? _tabs;
     private TextBox? _findBox;
+    private FileViewerViewModel? _attached;
 
     public FileViewerPanel()
     {
         InitializeComponent();
         _lines = this.FindControl<ItemsControl>("LineList");
+        _tabs = this.FindControl<ItemsControl>("EditorTabs");
         _findBox = this.FindControl<TextBox>("FindBox");
         AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
+        DataContextChanged += (_, _) => Attach(Vm);
     }
 
     private FileViewerViewModel? Vm => DataContext as FileViewerViewModel;
+
+    /// <summary>活动页签可能落在横向滚动区外（第 4 个之后）：切换 / 新增时把它滚进视野。</summary>
+    private void Attach(FileViewerViewModel? vm)
+    {
+        if (ReferenceEquals(_attached, vm)) return;
+        if (_attached is not null)
+        {
+            _attached.Tabs.CollectionChanged -= OnTabsChanged;
+            _attached.PropertyChanged -= OnViewerPropertyChanged;
+            _attached.RequestClipboardText -= OnClipboardTextRequested;
+        }
+        _attached = vm;
+        if (vm is null) return;
+        vm.Tabs.CollectionChanged += OnTabsChanged;
+        vm.PropertyChanged += OnViewerPropertyChanged;
+        vm.RequestClipboardText += OnClipboardTextRequested;
+        ScrollActiveTabIntoView();
+    }
+
+    private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollActiveTabIntoView();
+
+    private void OnViewerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(FileViewerViewModel.ActiveTab)) ScrollActiveTabIntoView();
+    }
+
+    private void ScrollActiveTabIntoView()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var vm = Vm;
+            if (_tabs is null || vm?.ActiveTab is not { } active) return;
+            var index = vm.Tabs.IndexOf(active);
+            if (index < 0) return;
+            (_tabs.ContainerFromIndex(index) as Control)?.BringIntoView();
+        }, DispatcherPriority.Loaded);
+    }
 
     private void OnImageViewportSized(object? sender, SizeChangedEventArgs e)
     {
@@ -82,5 +125,45 @@ public partial class FileViewerPanel : UserControl
         if (index < 0 || _lines is null) return;
         var container = _lines.ContainerFromIndex(index);
         (container as Control)?.BringIntoView();
+    }
+
+    private void OnClipboardTextRequested(string text)
+    {
+        var transfer = new Avalonia.Input.DataTransfer();
+        transfer.Add(Avalonia.Input.DataTransferItem.CreateText(text));
+        _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetDataAsync(transfer);
+    }
+
+    private void OnTabContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (Vm is null || sender is not Control control || control.DataContext is not EditorTab tab) return;
+        BuildTabMenu(tab).ShowAt(control);
+        e.Handled = true;
+    }
+
+    /// <summary>页签菜单（VS Code 布局的子集）：关闭族 / 复制族 / 定位族。右键与取证共用。</summary>
+    internal MenuFlyout BuildTabMenu(EditorTab tab)
+    {
+        var menu = new MenuFlyout();
+        if (Vm is not { } vm) return menu;
+        menu.Items.Add(Item("关闭", () => vm.CloseTabCommand.Execute(tab)));
+        menu.Items.Add(Item("关闭其他页签", () => vm.CloseOtherTabs(tab)));
+        menu.Items.Add(Item("关闭右侧页签", () => vm.CloseTabsToRight(tab)));
+        menu.Items.Add(Item("关闭全部", () => vm.CloseAllTabsCommand.Execute(null)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("复制路径", () => vm.CopyPathOf(tab)));
+        menu.Items.Add(Item("复制相对路径", () => vm.CopyRelativePathOf(tab)));
+        menu.Items.Add(Item("复制文件名", () => vm.CopyNameOf(tab)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("在文件树中定位", () => vm.RequestRevealInTree(tab)));
+        menu.Items.Add(Item("在资源管理器中显示", () => vm.RevealInExplorerOf(tab)));
+        return menu;
+    }
+
+    private static MenuItem Item(string header, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => action();
+        return item;
     }
 }

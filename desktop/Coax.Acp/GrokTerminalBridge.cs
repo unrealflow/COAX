@@ -9,16 +9,40 @@ namespace Coax.Acp;
 /// ACP 反向终端桥（meta <c>terminal/create|output|wait_for_exit|kill|release</c>）。
 /// 实测 Grok 的终端调用都是命令式（执行命令、取输出、取退出码），不需要 ConPTY。
 /// 输出保留头部直到上限（超限后只置 truncated 并继续排空），退出码在进程结束后固定，
-/// <c>release</c> 之后该 id 失效。
+/// <c>release</c> 之后保留最后一帧快照（TTL 内迟到轮询仍拿到结果，F-TRM-2）。
 /// </summary>
 public sealed class GrokTerminalBridge : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, Terminal> _terminals = new(StringComparer.Ordinal);
+    /// <summary>
+    /// release 之后的收敛快照（ChatACP <c>F-TRM-2</c>）：agent 迟到的 output / wait_for_exit
+    /// 拿到最后一帧而不是「unknown terminal」。按 TTL 与条数上限回收。
+    /// </summary>
+    private readonly ConcurrentDictionary<string, ReleasedTerminal> _released = new(StringComparer.Ordinal);
     private int _nextId;
+    private Timer? _sweep;
 
     public string Cwd { get; init; } = Directory.GetCurrentDirectory();
 
     public int DefaultOutputLimitBytes { get; init; } = 1_000_000;
+
+    /// <summary>
+    /// 同时存活的终端上限（对齐 ChatACP 终端池的全局档位 6）：超过时拒绝新建并说明原因，
+    /// 比无限累积进程句柄与输出缓冲更可控。
+    /// </summary>
+    public int MaxLiveTerminals { get; init; } = 6;
+
+    /// <summary>已退出但未 release 的终端在该时长后被清扫释放（ChatACP idle TTL 30 min）。</summary>
+    public int IdleTerminalTtlMs { get; init; } = 30 * 60 * 1000;
+
+    /// <summary>清扫间隔（ChatACP 5 min sweep）。</summary>
+    public int SweepIntervalMs { get; init; } = 5 * 60 * 1000;
+
+    /// <summary>release 快照保留时长：覆盖 agent 的迟到轮询即可。</summary>
+    public int ReleasedTtlMs { get; init; } = 5 * 60 * 1000;
+
+    /// <summary>release 快照条数上限（先丢最早的）。</summary>
+    public int MaxReleasedTerminals { get; init; } = 64;
 
     public Action<string>? Log { get; init; }
 
@@ -40,28 +64,54 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
                 return Create(p);
 
             case GrokProtocol.TerminalOutput:
-                return Output(Require(p, out _));
+            {
+                var id = Json.StrOf(p, "terminalId") ?? throw new AcpException("terminal/output: missing terminalId");
+                if (_terminals.TryGetValue(id, out var live)) return Output(live);
+                if (TryReleased(id, out var released))
+                    return (JsonObject)released.Output.DeepClone();
+                throw new AcpException($"unknown terminal: {id}");
+            }
 
             case GrokProtocol.TerminalWaitForExit:
             {
-                var term = Require(p, out var timeoutParam);
-                var timeout = timeoutParam ?? 60_000;
-                await term.WaitAsync(timeout, ct).ConfigureAwait(false);
-                return term.ExitStatusJson();
+                var timeout = Json.IntOf(p, "timeoutMs") ?? 60_000;
+                var id = Json.StrOf(p, "terminalId")
+                         ?? throw new AcpException("terminal/wait_for_exit: missing terminalId");
+                if (_terminals.TryGetValue(id, out var term))
+                {
+                    await term.WaitAsync(timeout, ct).ConfigureAwait(false);
+                    return term.ExitStatusJson();
+                }
+                if (TryReleased(id, out var released))
+                    return released.ExitStatus is null
+                        ? new JsonObject()
+                        : (JsonObject)released.ExitStatus.DeepClone();
+                throw new AcpException($"unknown terminal: {id}");
             }
 
             case GrokProtocol.TerminalKill:
             {
-                var term = Require(p, out _);
+                var id = Json.StrOf(p, "terminalId") ?? throw new AcpException("terminal/kill: missing terminalId");
+                if (!_terminals.TryGetValue(id, out var term))
+                {
+                    // 已 release 的终端进程早已结束：kill 是幂等 no-op，不报错。
+                    if (TryReleased(id, out _)) return new JsonObject { ["killed"] = false };
+                    throw new AcpException($"unknown terminal: {id}");
+                }
                 var killed = term.Kill();
                 return new JsonObject { ["killed"] = killed };
             }
 
             case GrokProtocol.TerminalRelease:
             {
-                var term = Require(p, out _);
-                term.Dispose();
-                _terminals.TryRemove(term.Id, out _);
+                var id = Json.StrOf(p, "terminalId") ?? throw new AcpException("terminal/release: missing terminalId");
+                if (!_terminals.TryRemove(id, out var term))
+                {
+                    // 重复 release：幂等。
+                    if (TryReleased(id, out _)) return new JsonObject();
+                    throw new AcpException($"unknown terminal: {id}");
+                }
+                RememberReleased(term);
                 return new JsonObject();
             }
 
@@ -99,6 +149,19 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         }
 
         var id = "term-" + Interlocked.Increment(ref _nextId);
+        // 资源闸门：先按上限拒绝，避免无限累积进程与缓冲（ChatACP 终端池的全局上限）。
+        if (_terminals.Count >= Math.Max(1, MaxLiveTerminals))
+        {
+            // 有已退出但未释放的，先给它们一次回收机会，再判上限。
+            TrimIdle();
+            if (_terminals.Count >= Math.Max(1, MaxLiveTerminals))
+            {
+                Log?.Invoke($"[terminal] create 拒绝：存活终端已达上限 {MaxLiveTerminals}");
+                throw new AcpException(
+                    $"terminal/create 拒绝：同时存活的终端已达上限 {MaxLiveTerminals}（等待已有命令结束或 release）");
+            }
+        }
+        EnsureSweep();
         var term = new Terminal(id, command, args, cwd!, env, useShell, limit, Log);
         _terminals[id] = term;
         // 注册表先于进程启动拿到条目：首块输出不会漏进 UI；启动失败要收尾成 Failed，
@@ -153,22 +216,108 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         return o;
     }
 
-    private Terminal Require(JsonObject p, out int? timeoutMs)
+    /// <summary>release 后保留最后一帧（输出 / 退出码），迟到轮询仍能收敛（F-TRM-2）。</summary>
+    private void RememberReleased(Terminal term)
     {
-        timeoutMs = Json.IntOf(p, "timeoutMs");
-        var id = Json.StrOf(p, "terminalId") ?? throw new AcpException("terminal request: missing terminalId");
-        if (!_terminals.TryGetValue(id, out var term))
-            throw new AcpException($"unknown terminal: {id}");
-        return term;
+        try
+        {
+            var (text, truncated, exited) = term.Snapshot();
+            var output = new JsonObject
+            {
+                ["output"] = text,
+                ["truncated"] = truncated,
+                ["exited"] = exited,
+            };
+            JsonObject? status = null;
+            if (exited)
+            {
+                status = term.ExitStatusJson();
+                output["exitStatus"] = status.DeepClone();
+            }
+            _released[term.Id] = new ReleasedTerminal(output, status, Environment.TickCount64);
+            TrimReleased();
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("[terminal] release 快照失败：" + ex.Message);
+        }
+        finally
+        {
+            term.Dispose();
+        }
+    }
+
+    private bool TryReleased(string id, out ReleasedTerminal released)
+    {
+        if (_released.TryGetValue(id, out released!) &&
+            Environment.TickCount64 - released.At <= ReleasedTtlMs)
+            return true;
+        _released.TryRemove(id, out _);
+        released = null!;
+        return false;
+    }
+
+    private void TrimReleased()
+    {
+        var now = Environment.TickCount64;
+        foreach (var pair in _released)
+        {
+            if (now - pair.Value.At > ReleasedTtlMs) _released.TryRemove(pair.Key, out _);
+        }
+        while (_released.Count > Math.Max(1, MaxReleasedTerminals))
+        {
+            var oldest = _released.OrderBy(p => p.Value.At).FirstOrDefault();
+            if (oldest.Key is null) break;
+            _released.TryRemove(oldest.Key, out _);
+        }
+    }
+
+    private sealed record ReleasedTerminal(JsonObject Output, JsonObject? ExitStatus, long At);
+
+    /// <summary>
+    /// 回收已退出且超过 TTL 的终端（ChatACP 的 idle sweep）：agent 忘记 release 时
+    /// 进程句柄与输出缓冲不会一直留到会话关闭。返回回收条数，供日志 / 取证断言。
+    /// </summary>
+    public int TrimIdle(bool forceExited = false)
+    {
+        var removed = 0;
+        var now = Environment.TickCount64;
+        foreach (var pair in _terminals)
+        {
+            var term = pair.Value;
+            if (!term.HasExited) continue;
+            var idleMs = now - term.FinishedAtTick;
+            if (!forceExited && idleMs < IdleTerminalTtlMs) continue;
+            if (!_terminals.TryRemove(pair.Key, out var gone)) continue;
+            gone.Dispose();
+            removed++;
+        }
+        if (removed > 0) Log?.Invoke($"[terminal] 已回收 {removed} 个闲置终端");
+        TrimReleased();
+        return removed;
+    }
+
+    private void EnsureSweep()
+    {
+        if (_sweep is not null) return;
+        var period = Math.Max(5_000, SweepIntervalMs);
+        _sweep = new Timer(_ =>
+        {
+            try { TrimIdle(); }
+            catch (Exception ex) { Log?.Invoke("[terminal] 清扫失败：" + ex.Message); }
+        }, null, period, period);
     }
 
     public async ValueTask DisposeAsync()
     {
+        try { _sweep?.Dispose(); } catch (Exception) { /* 已释放 */ }
+        _sweep = null;
         foreach (var term in _terminals.Values)
         {
             term.Dispose();
         }
         _terminals.Clear();
+        _released.Clear();
         await Task.CompletedTask;
     }
 
@@ -230,6 +379,11 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
 
         public string Id { get; }
 
+        /// <summary>进程退出时的 <see cref="Environment.TickCount64"/>（未退出为 0）；TTL 清扫用。</summary>
+        public long FinishedAtTick { get; private set; }
+
+        public bool HasExited => _exited.Task.IsCompleted;
+
         /// <summary>接上窗口级注册表句柄（必须在 <see cref="Start"/> 之前调用）。</summary>
         public void AttachHandle(IAgentTerminalHandle handle) => _handle = handle;
 
@@ -262,6 +416,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
                 // 紧接着读 OutputTail 不会漏掉最后一批合批中的尾行。
                 _handle?.Complete(_exitCode,
                     _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
+                FinishedAtTick = Environment.TickCount64;
                 _exited.TrySetResult(_exitCode);
             };
             _process.Start();

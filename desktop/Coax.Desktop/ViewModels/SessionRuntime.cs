@@ -33,11 +33,31 @@ public sealed class SessionRuntime
     /// </summary>
     public ContextUsage? TurnUsage { get; set; }
 
-    /// <summary>单会话保留的行上限；超出后从头部丢弃（G4：此前无上限）。</summary>
-    public const int MaxRows = 20000;
+    /// <summary>单会话保留的行上限；超出后从头部丢弃（G4：此前无上限）。
+    /// 真实会话回放实测 663 行就占约 42 MB 托管堆（每行约 63 KB 的对象图），
+    /// 400 行既覆盖首屏回顾，也让真实会话的私有提交留在 300 MB 以内。</summary>
+    public const int MaxRows = 400;
+
+    /// <summary>切走时保留的行数：后台会话只留最近一段，切回来可继续浏览。
+    /// 与 <see cref="MaxRows"/> 同名同值：超过 400 行本来就会被预算裁掉，1200 只是误导性常量
+    /// （2026-12-03 复核结论，见 docs/design/done/2026-12-03-memory.md）。</summary>
+    public const int InactiveRows = MaxRows;
 
     /// <summary>因上限被丢弃的行数（诊断 / 取证）。</summary>
     public int TrimmedRows { get; private set; }
+
+    /// <summary>当前保留行的正文总量（字符，诊断 / 取证）。</summary>
+    public long RowChars => Interlocked.Read(ref _rowChars);
+
+    private long _rowChars;
+
+    /// <summary>
+    /// 全会话保留的正文总量上限（字符）：行数达标也可能被几行大工具输出撑爆。
+    /// 真实会话回放（117 MB / 2.4 万条更新）实测：4M 字符时托管活堆到 184 MB，
+    /// 收尾重建渲染窗口后又涨 50 MB，直接撞 240 MB 硬上限 OOM；压到 1.6M 后活堆约 75 MB。
+    /// 更早的内容由「加载更早」按页从磁盘重载。
+    /// </summary>
+    public const int MaxRowCharsTotal = 1_200_000;
 
     /// <summary>全量会话流（分页窗口的数据源）。</summary>
     public ObservableCollection<TranscriptRow> Rows { get; } = [];
@@ -61,8 +81,19 @@ public sealed class SessionRuntime
     /// </summary>
     private void OnRowsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+        {
+            Interlocked.Exchange(ref _rowChars, 0);
+            return;
+        }
+
+        if (e.NewItems is { } added)
+            foreach (TranscriptRow row in added) Interlocked.Add(ref _rowChars, row.EstimatedChars);
+        if (e.OldItems is { } removed)
+            foreach (TranscriptRow row in removed) Interlocked.Add(ref _rowChars, -row.EstimatedChars);
+
         if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Add) return;
-        if (_trimScheduled || Rows.Count <= MaxRows) return;
+        if (_trimScheduled || (Rows.Count <= MaxRows && RowChars <= MaxRowCharsTotal)) return;
         _trimScheduled = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(TrimToLimit, Avalonia.Threading.DispatcherPriority.Background);
     }
@@ -71,11 +102,43 @@ public sealed class SessionRuntime
     private void TrimToLimit()
     {
         _trimScheduled = false;
-        var overflow = Rows.Count - MaxRows;
-        if (overflow <= 0) return;
-        // 每次只裁本次真正溢出的行（通常 1 行）：ObservableCollection 的头部删除是整体搬移，
-        // 攒成一批再删反而会在 UI 线程上卡更久。
-        for (var i = 0; i < overflow && Rows.Count > 0; i++)
+        EnforceRowBudget();
+    }
+
+    /// <summary>
+    /// 按当前行内容重算正文总量并裁剪。工具正文在行创建后才增长，增量记账会低估，
+    /// 所以回合收尾 / 回放收尾都调一次；必须在 UI 线程执行。
+    /// </summary>
+    public void EnforceRowBudget()
+    {
+        long total = 0;
+        foreach (var row in Rows) total += row.EstimatedChars;
+        Interlocked.Exchange(ref _rowChars, total);
+        if (Rows.Count > MaxRows || total > MaxRowCharsTotal) TrimToCore(MaxRows);
+    }
+
+    /// <summary>
+    /// 切到后台时只保留最近 <paramref name="keep"/> 行。会话流仍可向上翻，更早的内容从磁盘重载；
+    /// 不这么做时每个驻留会话会一直带着最多 6000 行的正文 / 工具输出。
+    /// </summary>
+    public void TrimInactive(int keep = InactiveRows)
+    {
+        if (Rows.Count <= keep) return;
+        if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => TrimToCore(keep),
+                Avalonia.Threading.DispatcherPriority.Background);
+            return;
+        }
+        TrimToCore(keep);
+    }
+
+    private void TrimToCore(int keep)
+    {
+        var target = Math.Max(0, keep);
+        var trimmedBefore = TrimmedRows;
+        // 行数或正文总量任一超限都继续裁；每次只删头部一行，CollectionChanged 会同步扣减重量。
+        while (Rows.Count > 0 && (Rows.Count > target || RowChars > MaxRowCharsTotal))
         {
             var row = Rows[0];
             RemoveFromDisplay(DisplayRows, row);
@@ -84,6 +147,8 @@ public sealed class SessionRuntime
             row.Dispose();
             TrimmedRows++;
         }
+        if (TrimmedRows != trimmedBefore)
+            StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
     }
 
     /// <summary>从渲染窗口摘一行：批行里的成员要从批里摘掉，散行直接删。</summary>
@@ -128,6 +193,12 @@ public sealed class SessionRuntime
     public IDisposable? LeaderClaimWatch { get; set; }
 
     /// <summary>
+    /// 写 owner 时用的 cwd（<c>session/load</c> 后的真实 cwd 优先）。释放必须按同一键，
+    /// 否则跨工作区载入的会话会留下一条没人清的 owner（2026-12-01 审计 D-04）。
+    /// </summary>
+    public string? LeaderClaimCwd { get; set; }
+
+    /// <summary>
     /// 未决交互卡（toolCallId → 本地关闭动作）。leader 的 interaction_resolved / cancelAll
     /// 据此关闭卡片并让宿主回合以「已取消」结算，不再发第二次 JSON-RPC。
     /// </summary>
@@ -137,7 +208,7 @@ public sealed class SessionRuntime
     public ConcurrentDictionary<string, TaskCompletionSource<string?>> PendingPermissions { get; } =
         new(StringComparer.Ordinal);
 
-    public int RowWindow { get; set; } = 60;
+    public int RowWindow { get; set; } = 24;
 
     public ObservableCollection<PlanEntryViewModel> PlanEntries { get; set; } = [];
 
@@ -190,10 +261,12 @@ public sealed class SessionRuntime
         if (_pendingUpdates.IsValueCreated) _pendingUpdates.Value.Clear();
     }
 
-    /// <summary>除行数上限外，再给单行 / 单个工具正文设字符上限（行数不约束单行字节数）。</summary>
-    public const int MaxRowChars = 200_000;
+    /// <summary>除行数上限外，再给单行 / 单个工具正文设字符上限（行数不约束单行字节数）。
+    /// 真实会话里的 ReadFile / diff 段很容易顶满旧上限，回放时按行放大整套 Avalonia 样式对象；
+    /// 40k 单行仍能显示一段完整文件片段，64k 工具正文覆盖绝大多数命令输出。</summary>
+    public const int MaxRowChars = 40_000;
 
-    public const int MaxToolBodyChars = 400_000;
+    public const int MaxToolBodyChars = 64_000;
 
     /// <summary>
     /// 该会话的控制层：更新入队 / 时间片排空 / 回放收尾 / 队列续跑都归它，

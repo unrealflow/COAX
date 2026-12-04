@@ -174,6 +174,14 @@ public sealed class GrokSession : IAsyncDisposable
     private bool _leaderLost;
     private volatile bool _intentionalStop;
     private volatile bool _suppressReplayFrames;
+
+    /// <summary>
+    /// 重连成功后回放尾帧的静默窗口（自最后一次回放帧起算）：<c>session/load</c> 的响应先回来，
+    /// 回放通知随后才到；只认「抑制标志」会让这段尾帧当成实时更新。新的 live 回合开始时清零。
+    /// </summary>
+    private long _replaySettleUntil;
+
+    private const int ReplaySettleMs = 2_000;
     private readonly object _reconnectGate = new();
     private Task? _reconnectTask;
     private CancellationTokenSource? _reconnectCts;
@@ -271,6 +279,13 @@ public sealed class GrokSession : IAsyncDisposable
     }
 
     public string Cwd => _options.Cwd;
+
+    /// <summary>
+    /// <c>session/load</c> 成功后实际使用的 cwd（summary.json 里记的形态）；未载入 / 已回退
+    /// <c>session/new</c> 时为 null。leader claim 必须按这个 cwd 建键，否则跨工作区载入同一
+    /// 会话时两个窗口会各写一份 owner（2026-12-01 审计 D-04）。
+    /// </summary>
+    public string? LoadedCwd { get; private set; }
 
     public int? ProcessId => _client.Pid;
 
@@ -587,7 +602,8 @@ public sealed class GrokSession : IAsyncDisposable
             LeaderExecutable, _options.LeaderPipe, _options.LeaderSocket, BuildLeaderEnv(),
             TimeSpan.FromMilliseconds(Math.Max(500, _options.LeaderConnectTimeoutMs)), ct,
             homeDir: _options.LeaderDiscoveryHome,
-            includeBoundPipes: _options.LeaderDiscoveryIncludeBoundPipes);
+            includeBoundPipes: _options.LeaderDiscoveryIncludeBoundPipes,
+            log: _options.Log);
 
     /// <summary>autoStart 拉起的前置条件：开关打开、没有显式命令覆盖、没有沙箱请求。</summary>
     private bool CanAutoStartLeader(IReadOnlyDictionary<string, string>? env = null) =>
@@ -694,7 +710,11 @@ public sealed class GrokSession : IAsyncDisposable
         finally
         {
             _suppressReplayFrames = false;
+            // 成功的重连还留着 session/load 之后的回放尾帧：静默窗口内继续按回放处理（D-03）。
+            if (recovered) ExtendReplaySettle();
             _reconnectCts = null;
+            // 每次重连的 CTS 由本轮持有并释放：只 Cancel 不 Dispose 会让注册回调滞留（审计 D-07）。
+            try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
             if (!recovered)
             {
                 _leaderAttached = false;
@@ -844,6 +864,8 @@ public sealed class GrokSession : IAsyncDisposable
     public async Task<GrokSessionCreated> NewSessionAsync(
         IReadOnlyList<JsonObject>? mcpServers = null, CancellationToken ct = default)
     {
+        // 新会话用启动 cwd：清掉上一次 session/load 记下的真实 cwd（claim 键随之回到启动 cwd）。
+        LoadedCwd = null;
         var servers = new JsonArray();
         if (mcpServers is not null)
         {
@@ -965,6 +987,7 @@ public sealed class GrokSession : IAsyncDisposable
             Modes = created.Modes.AvailableModes;
             CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
             if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+            LoadedCwd = loadCwd;
             Emit($"session/load -> {SessionId} (cwd={loadCwd}, modes={Modes.Count}, mcpServers={servers.Count})");
             return created;
         }
@@ -1076,6 +1099,10 @@ public sealed class GrokSession : IAsyncDisposable
         if (IsLeaderReconnecting) await WaitForReconnectAsync(ct).ConfigureAwait(false);
         if (_leaderLost)
             throw new InvalidOperationException("leader 重连失败，回合未发送（会话不可用）");
+
+        // 真实的 live 回合是回放边界的终点：从这里起的帧一定是本回合的实时更新。
+        _suppressReplayFrames = false;
+        Volatile.Write(ref _replaySettleUntil, 0);
 
         var target = sessionId ?? SessionId;
         if (target is null) throw new InvalidOperationException("session not created");
@@ -1203,7 +1230,11 @@ public sealed class GrokSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _intentionalStop = true;
-        try { _reconnectCts?.Cancel(); } catch { /* disposed */ }
+        var reconnectCts = _reconnectCts;
+        _reconnectCts = null;
+        try { reconnectCts?.Cancel(); } catch { /* disposed */ }
+        // 会话销毁是最后一次机会：重连任务的 finally 可能永远等不到。
+        try { reconnectCts?.Dispose(); } catch { /* disposed */ }
         CancelInteractions();
         try { await _client.DisposeAsync().ConfigureAwait(false); }
         catch { /* 进程已退出 */ }
@@ -1213,6 +1244,25 @@ public sealed class GrokSession : IAsyncDisposable
 
     // ───────────────────────────── agent → 客户端 ─────────────────────────────
 
+    /// <summary>回放帧判定：抑制标志，或重连成功后仍在静默窗口内（每来一帧顺延窗口）。</summary>
+    private bool ShouldSuppressReplayFrame()
+    {
+        if (_suppressReplayFrames)
+        {
+            ExtendReplaySettle();
+            return true;
+        }
+        if (Environment.TickCount64 < Volatile.Read(ref _replaySettleUntil))
+        {
+            ExtendReplaySettle();
+            return true;
+        }
+        return false;
+    }
+
+    private void ExtendReplaySettle() =>
+        Volatile.Write(ref _replaySettleUntil, Environment.TickCount64 + ReplaySettleMs);
+
     private void OnNotification(string method, JsonObject parameters)
     {
         switch (method)
@@ -1220,6 +1270,13 @@ public sealed class GrokSession : IAsyncDisposable
             case GrokProtocol.SessionUpdate:
             {
                 var update = GrokUpdate.Parse(parameters);
+                if (ShouldSuppressReplayFrame())
+                {
+                    // Reconnect replay: the window already holds this history. Feeding it back
+                    // would duplicate rows and could re-trigger turn-level automation.
+                    Emit($"[leader] replay frame skipped: {update.RawKind}");
+                    return;
+                }
                 // Leader broadcast resolution: another subscriber answered this tool call.
                 // Close the card locally and swallow the JSON-RPC reply (no second answer).
                 if (update.RawKind == GrokProtocol.NotificationKind.InteractionResolved)
@@ -1231,13 +1288,6 @@ public sealed class GrokSession : IAsyncDisposable
                     Safe(() => InteractionResolved?.Invoke(toolCallId), "InteractionResolved");
                     return;
                 }
-                if (_suppressReplayFrames)
-                {
-                    // Reconnect replay: the window already holds this history. Feeding it back
-                    // would duplicate rows and could re-trigger turn-level automation.
-                    Emit($"[leader] replay frame skipped: {update.RawKind}");
-                    return;
-                }
                 _transcript.AddUpdate(update);
                 TrackSessionConfig(update);
                 Safe(() => Update?.Invoke(update), "Update");
@@ -1246,7 +1296,7 @@ public sealed class GrokSession : IAsyncDisposable
 
             case GrokProtocol.SessionNotification:
             {
-                if (_suppressReplayFrames)
+                if (ShouldSuppressReplayFrame())
                 {
                     Emit($"[leader] replay notification skipped: {method}");
                     return;
@@ -1506,12 +1556,14 @@ public sealed class GrokSession : IAsyncDisposable
         _options.Log?.Invoke(message);
     }
 
-    private static void Safe(Action action, string name)
+    private void Safe(Action action, string name)
     {
         try { action(); }
         catch (Exception ex)
         {
+            // Release 构建下 Debug.WriteLine 不可见：伴随日志通道留一条（审计 D-10）。
             System.Diagnostics.Debug.WriteLine($"[coax] handler {name} threw: {ex}");
+            Emit($"[coax] handler {name} threw: {ex.Message}");
         }
     }
 }

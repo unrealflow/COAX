@@ -36,6 +36,7 @@ public static class TurnStopScenario
         {
             await WorkerHalfAsync(root, exe, failures);
             await PrimaryHalfAsync(root, exe, failures);
+            await UserTurnHalfAsync(root, exe, failures);
         }
         catch (Exception ex)
         {
@@ -116,6 +117,222 @@ public static class TurnStopScenario
         await session.StopAsync();
     }
 
+    // ──────────────── 真实用户回合隔离（复核 P1-B / P1-C 回归） ────────────────
+
+    /// <summary>
+    /// 用 mock agent 跑真回合，验证三个数据语义：
+    /// 1) auto-continue 不占用户回合号、不进「真实用户回合」记录；
+    /// 2) 回合结算里的交付是助手文本（agentText），用户原话单独存（编排细调合并的输入）；
+    /// 3) 忙碌时排队的宿主通知保留 revisionEligible=false，出队后仍不冒充用户回合。
+    /// </summary>
+    private static async Task UserTurnHalfAsync(string root, string exe, List<string> failures)
+    {
+        await using var session = new GrokSession(new GrokSessionOptions
+        {
+            Cwd = root,
+            CommandOverride = exe,
+            ArgsOverride = [],
+            AlwaysApprove = true,
+            FsBridgeEnabled = false,
+            TerminalBridgeEnabled = false,
+            StopGraceMs = 3000,
+        });
+        await session.StartAsync();
+        await session.NewSessionAsync();
+
+        var runtime = new SessionRuntime { LocalId = "turn-user-turn", Session = session };
+        var host = new TurnStubHost();
+        runtime.Controller = new SessionController(runtime, host);
+        session.Update += update => host.ApplyUpdate(runtime, update);
+
+        const string userPrompt = "读取笔记并写回说明";
+        const string hostNotice = "宿主通知：worker 完成 [mock-stop:end_turn]";
+        host.NextAutoContinue = "[mock-stop:end_turn] 自动续跑回合";
+
+        // ① 一条真实用户回合：mock 走完整剧本，回合末触发一次 auto-continue。
+        await runtime.Controller.SendAsync(userPrompt);
+        await WaitUntilAsync(() => !runtime.Busy && runtime.AutoContinues == 1, 90_000);
+        await WaitUntilAsync(() => !runtime.Busy, 90_000);
+
+        Check(failures, "R-TURN-AUTOCONTINUE-SEQ", runtime.Controller.UserTurnSeq == 1,
+            $"seq={runtime.Controller.UserTurnSeq} autoContinues={runtime.AutoContinues}");
+        var second = await runtime.Controller.WaitForUserTurnAsync(1, 1_000);
+        Check(failures, "R-TURN-AUTOCONTINUE-NO-USER-TURN", second is null,
+            second is null ? "null" : $"seq={second.Seq}");
+
+        // ② 结算记录：Text = 用户原话，AgentText = 助手交付（不是用户原话）。
+        var record = await runtime.Controller.WaitForUserTurnAsync(0, 1_000);
+        Check(failures, "R-TURN-USER-RECORD-PROMPT", record?.Text == userPrompt,
+            record?.Text ?? "(null)");
+        Check(failures, "R-TURN-USER-RECORD-AGENTTEXT",
+            record is not null && record.AgentText.Contains("先读现有笔记", StringComparison.Ordinal)
+            && !record.AgentText.Contains(userPrompt, StringComparison.Ordinal),
+            record is null ? "(null)" : $"agent={Head(record.AgentText, 60)}");
+
+        // ③ 忙碌时排队的宿主通知：保留标记，出队后不占用户回合号。
+        var longTurn = runtime.Controller.SendAsync("跑完整剧本（宿主隔离用例）");
+        Check(failures, "R-TURN-BUSY", runtime.Busy, $"busy={runtime.Busy}");
+        await runtime.Controller.SendAsync(hostNotice, revisionEligible: false);
+        var queuedOk = runtime.Queue.Count == 1 && !runtime.Queue[0].RevisionEligible;
+        Check(failures, "R-TURN-QUEUED-HOST-FLAG", queuedOk,
+            $"queued={runtime.Queue.Count} eligible={(runtime.Queue.Count > 0 ? runtime.Queue[0].RevisionEligible : (bool?)null)}");
+        await longTurn;
+        await WaitUntilAsync(() => !runtime.Busy && runtime.Queue.Count == 0, 90_000);
+        Check(failures, "R-TURN-QUEUED-HOST-NO-USER-TURN", runtime.Controller.UserTurnSeq == 2,
+            $"seq={runtime.Controller.UserTurnSeq}");
+
+        // ④ 附图合计 16 MiB 闸门：拒绝本次发送，图片放回草稿，不占用户回合号（P1-D 回归）。
+        var beforeReject = runtime.Controller.UserTurnSeq;
+        var half = (int)(SessionController.MaxTotalImageBytes / 2);
+        var images = new List<ImageAttachment>
+        {
+            new("a.png", "image/png", "", half),
+            new("b.png", "image/png", "", half + 1),
+        };
+        await runtime.Controller.SendAsync("带两张超额附图", images: images);
+        Check(failures, "R-TURN-IMAGE-BUDGET",
+            host.RejectedImages == 1 && runtime.Controller.UserTurnSeq == beforeReject &&
+            !runtime.Busy && runtime.Queue.Count == 0,
+            $"rejected={host.RejectedImages} seq={runtime.Controller.UserTurnSeq} busy={runtime.Busy} queue={runtime.Queue.Count}");
+
+        await session.StopAsync();
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+    }
+
+    private static string Head(string text, int max) =>        text.Length <= max ? text.Replace('\n', ' ') : text[..max].Replace('\n', ' ') + "…";
+
+    /// <summary>
+    /// 用户回合隔离用的最小宿主：只实现 SendAsync 路径会用到的钩子。
+    /// 更新直接落到行上（无 Avalonia 渲染管线），语义与真实宿主一致：正文进 AssistantRow。
+    /// </summary>
+    private sealed class TurnStubHost : ISessionControllerHost
+    {
+        public string? NextAutoContinue { get; set; }
+
+        public void ApplyUpdate(SessionRuntime runtime, GrokUpdate update)
+        {
+            if (update.Kind != GrokUpdateKind.AgentMessageChunk || string.IsNullOrEmpty(update.Text)) return;
+            runtime.TurnAssistant.Append(update.Text);
+            runtime.TurnAssistantText = runtime.TurnAssistant.ToString();
+            runtime.AssistantRow ??= new AssistantRow("");
+            runtime.AssistantRow.Text = runtime.TurnAssistantText;
+        }
+
+        public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images)
+        {
+            runtime.AssistantRow?.FinalizeStreaming();
+            runtime.Rows.Add(new UserRow(text));
+            runtime.UserRow = null;
+            runtime.AssistantRow = null;
+            runtime.ThoughtRow = null;
+            runtime.ToolRows.Clear();
+            runtime.TurnAssistantText = "";
+            runtime.TurnAssistant.Clear();
+            runtime.Busy = true;
+        }
+
+        public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            bool revisionEligible) =>
+            runtime.Queue.Add(new QueuedMessage(text) { Images = images, RevisionEligible = revisionEligible });
+
+        public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
+            runtime.Controller.SendAsync(message.Text, images: message.Images,
+                revisionEligible: message.RevisionEligible);
+
+        public void OnTurnEnded(SessionRuntime runtime) { }
+
+        public void OnTurnIdle(SessionRuntime runtime) => _ = runtime.Controller.DrainQueueAsync();
+
+        public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) { }
+
+        public void OnTurnFailed(SessionRuntime runtime, Exception ex) => Console.WriteLine("  [turn] " + ex.Message);
+
+        public bool AutoContinueEnabled => NextAutoContinue is not null;
+
+        public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
+        {
+            var prompt = NextAutoContinue;
+            NextAutoContinue = null;
+            return prompt is null
+                ? new AutoContinueDecision(false, null, "probe: 不再续跑")
+                : new AutoContinueDecision(true, prompt, "probe: 续跑一次");
+        }
+
+        public void LogAutoContinue(AutoContinueDecision decision) { }
+
+        public void LogAutoContinueAttempt(int count, string prompt) { }
+
+        public int RejectedImages { get; private set; }
+
+        public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            long totalBytes, long limitBytes)
+        {
+            RejectedImages++;
+            Console.WriteLine($"  [turn] images rejected total={totalBytes} limit={limitBytes}");
+        }
+
+        public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
+
+        public bool IsActive(SessionRuntime runtime) => false;
+        public void ApplyRuntimeStatus(SessionRuntime runtime) { }
+        public void RebuildDisplayWindow(SessionRuntime runtime) { }
+        public void AfterReplay(SessionRuntime runtime) { }
+        public void RefreshQueued() { }
+        public void LogUpdateFlushError(SessionRuntime runtime, Exception ex) { }
+        public void LogBacklog(SessionRuntime runtime) { }
+        public void ClaimLeaderSession(SessionRuntime runtime) { }
+        public void ReleaseLeaderSession(SessionRuntime runtime) { }
+        public WorkspaceState Workspace => throw Unsupported();
+        public AgentPreset? CurrentAgentPreset => null;
+        public string AgentText => "mock";
+        public void OnSessionCapReached(bool showToast) { }
+        public Task<bool> EnforceSessionCapAsync(bool needSlot) => Task.FromResult(true);
+        public GrokSessionOptions BuildLaunchProfile(WorkspaceState workspace, AgentPreset? preset) => throw Unsupported();
+        public string NextSessionLocalId(WorkspaceState workspace) => "mock";
+        public void RememberAgentPreset(WorkspaceState workspace, AgentPreset? preset) { }
+        public int DetachReplacingRuntime(WorkspaceState workspace, SessionRuntime replacing) => 0;
+        public void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime) { }
+        public void OnSessionStarting(WorkspaceState workspace, SessionRuntime runtime, SystemRow? replayNotice) { }
+        public void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime) { }
+        public void EnsureWireLog() { }
+        public void HookSession(SessionRuntime runtime) { }
+        public void QueueAgentAvailabilityRefresh() { }
+        public void SetReplaySuppression(SessionRuntime runtime, bool suppress) { }
+        public Task EnsureServicesAsync(WorkspaceState workspace) => Task.CompletedTask;
+        public IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role,
+            AgentPreset? preset) => [];
+        public void SetMcpSessionSummary(WorkspaceState workspace, IReadOnlyList<JsonObject> servers) { }
+        public Task ApplySessionReadyAsync(WorkspaceState workspace, SessionRuntime runtime, string? loadSessionId,
+            string? loadFallback, string version, SystemRow? replayNotice) => Task.CompletedTask;
+        public Task DetachFailedRuntimeAsync(WorkspaceState workspace, SessionRuntime runtime) => Task.CompletedTask;
+        public Task RestoreReclaimedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, int index,
+            Exception error) => Task.CompletedTask;
+        public void OnSessionStartFailed(WorkspaceState workspace, SessionRuntime runtime, Exception ex,
+            SystemRow? replayNotice) { }
+        public Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old,
+            SessionRuntime fresh) => Task.CompletedTask;
+        public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => Task.CompletedTask;
+        public void InsertAttachedPathIfRequested() { }
+        public void PostAgentLog(string message) { }
+        public void OnLoadRejectedBusy() { }
+        public void PrepareLoadState(SessionRuntime runtime) { }
+        public void UpdateReplayBanner() { }
+        public Task ApplyLoadCompletedAsync(SessionRuntime runtime, string sessionId, string title, bool replay,
+            SystemRow notice) => Task.CompletedTask;
+        public Task ApplyLoadFailedAsync(SessionRuntime runtime, Exception ex, SystemRow notice) => Task.CompletedTask;
+
+        private static NotSupportedException Unsupported() => new("turn stub host: 用户回合隔离不涉及该钩子");
+    }
+
     private static string? ResolveMockAgent()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -188,7 +405,10 @@ public static class TurnStopScenario
         public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => throw Unsupported();
         public void InsertAttachedPathIfRequested() => throw Unsupported();
         public void PostAgentLog(string message) => throw Unsupported();
-        public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images) => throw Unsupported();
+        public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            bool revisionEligible) => throw Unsupported();
+        public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            long totalBytes, long limitBytes) => throw Unsupported();
         public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images) => throw Unsupported();
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => throw Unsupported();
         public bool AutoContinueEnabled => false;

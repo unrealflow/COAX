@@ -44,3 +44,5 @@ mock-notes.md
 # IDE
 .vscode/
 *.user
+# ChatACP automation runtime artifacts (validation logs, primary-output archive)
+.chatacp/

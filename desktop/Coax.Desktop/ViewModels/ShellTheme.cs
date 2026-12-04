@@ -132,7 +132,7 @@ public sealed partial class ShellTheme : ObservableObject
     private static readonly Dictionary<string, Bitmap> WallpaperCache = new(StringComparer.OrdinalIgnoreCase);
     // 键按最近使用排序：反复换主题时壁纸路径会越攒越多，进程级字典必须有界。
     private static readonly List<string> WallpaperOrder = [];
-    private const int WallpaperCacheLimit = 8;
+    private const int WallpaperCacheLimit = 3;
 
     /// <summary>
     /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。

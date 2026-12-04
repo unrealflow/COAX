@@ -19,6 +19,8 @@ public partial class FileTreePanel : UserControl
         AddHandler(InputElement.KeyDownEvent, OnEditKeyDown, RoutingStrategies.Tunnel);
         // 气泡层处理 VS Code 同款键盘操作：F2 重命名 / Delete 删除 / Shift+F10 或 App 键开右键菜单。
         AddHandler(InputElement.KeyDownEvent, OnTreeKeyDown, RoutingStrategies.Bubble);
+        // 右键在菜单打开前记下目标行：整棵文件树只挂一份 ContextMenu。
+        AddHandler(InputElement.PointerPressedEvent, OnTreePointerPressed, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
     }
 
@@ -28,12 +30,14 @@ public partial class FileTreePanel : UserControl
         {
             _vm.InlineEditRequested -= OnInlineEditRequested;
             _vm.RequestClipboardText -= OnClipboardTextRequested;
+            _vm.RevealRequested -= OnRevealRequested;
         }
         _vm = DataContext as FileTreeViewModel;
         if (_vm is not null)
         {
             _vm.InlineEditRequested += OnInlineEditRequested;
             _vm.RequestClipboardText += OnClipboardTextRequested;
+            _vm.RevealRequested += OnRevealRequested;
         }
     }
 
@@ -79,6 +83,23 @@ public partial class FileTreePanel : UserControl
         _vm?.CommitEdit(node);
     }
 
+    private void OnTreePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsRightButtonPressed) return;
+        _vm?.ContextRow = FindRowNode(e.Source as Control);
+    }
+
+    /// <summary>从事件源往上找承载 FileTreeNode 的行按钮。</summary>
+    private static FileTreeNode? FindRowNode(Control? source)
+    {
+        for (var control = source; control is not null; control = control.GetVisualParent() as Control)
+        {
+            if (control is Button && control.DataContext is FileTreeNode node) return node;
+        }
+        return null;
+    }
+
     private void OnTreeKeyDown(object? sender, KeyEventArgs e)
     {
         if (_vm is null) return;
@@ -104,10 +125,17 @@ public partial class FileTreePanel : UserControl
 
     private void OpenRowContextMenu(FileTreeNode? node)
     {
-        if (node is null) return;
-        var row = this.GetVisualDescendants()
-            .OfType<Button>()
-            .FirstOrDefault(b => ReferenceEquals(b.DataContext, node));
-        row?.ContextMenu?.Open(row);
+        if (node is null || _vm is null) return;
+        _vm.ContextRow = node;
+        FtTree.ContextMenu?.Open(FtTree);
+    }
+
+    /// <summary>选中行落在滚动区外时把它带进视野（VS Code autoReveal）。</summary>
+    private void OnRevealRequested(FileTreeNode node)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            (FtTree.ContainerFromItem(node) as Control)?.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 }

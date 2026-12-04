@@ -85,6 +85,7 @@ public sealed class ReviewLoopService
     private string? _lastVerdict;
     private ReviewTarget? _target;
     private CancellationTokenSource? _cts;
+    private bool _captureActive;
     private string? _reviewerId;
     private bool _reviewerLeased;
 
@@ -106,6 +107,9 @@ public sealed class ReviewLoopService
 
     public bool Active => _phase != ReviewLoopPhase.Idle;
 
+    /// <summary>取证探针入口：回路绑定的 worker 池（断言后台回路用的是自己工作区的池）。</summary>
+    internal WorkerPool WorkersForProbe => _workers;
+
     /// <summary>reviewer / designer+reviewer 职责的 worker 是否在场（送审键的唯一放行条件）。</summary>
     public bool HasCarrier()
     {
@@ -115,8 +119,10 @@ public sealed class ReviewLoopService
                 string.Equals(w.Duty, WorkerDutyId.Reviewer, StringComparison.Ordinal) ||
                 string.Equals(w.Duty, WorkerDutyId.DesignerReviewer, StringComparison.Ordinal));
         }
-        catch
+        catch (Exception ex)
         {
+            // 吞掉会让界面显示「没有 reviewer 载体」而看不出真实原因（审计 D-10）。
+            _log("复核载体探测失败：" + ex.Message, "review");
             return false;
         }
     }
@@ -152,11 +158,21 @@ public sealed class ReviewLoopService
     /// <summary>
     /// 绑定一个目标并进入等待交付：只接受该会话在武装之后完成的回合。
     /// 同一个回合序号最多触发一次捕获（重复的回合结束通知、续跑与排空交错都不会二次送审）。
+    /// 返回 <see langword="true"/> 表示确实进入 Armed；编排的 Goal 回执读这个结果，
+    /// 不能用 <see cref="HasCarrier"/> 代替（有载体不等于 Arm 成功）。
     /// </summary>
-    internal void Arm(ReviewTarget target, string? goal = null)
+    internal bool Arm(ReviewTarget target, string? goal = null)
     {
-        _cts?.Cancel();
+        // 旧 CTS 必须释放：只 Cancel 不 Dispose 会让注册回调被 token 一直引用（审计 D-07）。
+        // 捕获任务还在跑时由任务自己在 finally 释放；没有被任务接手的旧实例在这里释放。
+        var previous = _cts;
+        var busy = _captureActive;
         _cts = new CancellationTokenSource();
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch (ObjectDisposedException) { /* 已由任务释放 */ }
+            if (!busy) previous.Dispose();
+        }
         _round = 0;
         _target = target;
         _lastTurn = -1;
@@ -167,6 +183,7 @@ public sealed class ReviewLoopService
         _log($"复核回路已武装（{target.Key} · 回合 {target.Turn}）：" +
              $"基准 = {(string.IsNullOrEmpty(_goal) ? "（见待审文件首条用户输入）" : GoalPreview())}", "review");
         Push();
+        return true;
     }
 
     /// <summary>该会话的这次回合结束是否属于本回路：武装阶段 + 键匹配 + 回合比武装时更新 + 未捕获过。</summary>
@@ -205,16 +222,19 @@ public sealed class ReviewLoopService
     {
         if (!TryBeginTurn(key, turn)) return;
         // 先登记再投递：捕获任务启动前又收到同一个回合的通知时不会二次送审。
-        var ct = _cts?.Token ?? CancellationToken.None;
-        _ = Task.Run(() => CaptureAndReviewAsync(snapshot, ct), ct);
+        if (_cts is not { } cts) return;
+        _ = Task.Run(() => CaptureAndReviewAsync(snapshot, cts), cts.Token);
     }
 
     public void Stop(string reason)
     {
-        _cts?.Cancel();
+        var cts = _cts;
         _phase = ReviewLoopPhase.Idle;
         _target = null;
         _reason = reason;
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { /* 已由任务释放 */ }
+        // 武装后还没收到回合结束就没有捕获任务，CTS 在这里释放；捕获中的任务在 finally 释放自己的实例。
+        if (!_captureActive) cts?.Dispose();
         Push();
     }
 
@@ -222,14 +242,21 @@ public sealed class ReviewLoopService
 
     private void Push()
     {
-        var state = Snapshot();
-        _post(() => Changed?.Invoke(state));
+        // 快照在 post 的线程上算：HasCarrier() 会读 worker 池，跨线程在调用方算会读到半更新状态（审计 D-08）。
+        _post(() => Changed?.Invoke(Snapshot()));
     }
 
-    private async Task CaptureAndReviewAsync(ReviewSnapshot snapshot, CancellationToken ct)
+    private async Task CaptureAndReviewAsync(ReviewSnapshot snapshot, CancellationTokenSource cts)
     {
         // 进入方式有两种：武装后收到回合结束（已在 OnTurnEnd 里置 Capturing），或直接续跑。
-        if (_phase is not (ReviewLoopPhase.Armed or ReviewLoopPhase.Capturing)) return;
+        // 不接手时也要释放 CTS：这条路径没有 finally。
+        if (_phase is not (ReviewLoopPhase.Armed or ReviewLoopPhase.Capturing))
+        {
+            try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
+            return;
+        }
+        var ct = cts.Token;
+        _captureActive = true;
         _phase = ReviewLoopPhase.Capturing;
         Push();
 
@@ -348,6 +375,9 @@ public sealed class ReviewLoopService
             }
             _reviewerId = null;
             _reviewerLeased = false;
+            // 任务持有并释放自己的 CTS（Stop / 重新 Arm 只 Cancel，不抢先 Dispose）。
+            _captureActive = false;
+            try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
         }
     }
 
@@ -507,7 +537,8 @@ public sealed class ReviewLoopService
         foreach (var item in array)
         {
             if (item is not JsonObject obj) continue;
-            var name = Json.StrOf(obj, "item");
+            // reviewer 有时把条目键写成 requirement（编排复核门没有钉死键名）；两个都接受。
+            var name = Json.StrOf(obj, "item") ?? Json.StrOf(obj, "requirement");
             if (string.IsNullOrWhiteSpace(name)) continue;
             list.Add(new ReviewRequirement(name!, Json.StrOf(obj, "source"),
                 obj["met"]?.GetValue<bool>() == true, Json.StrOf(obj, "evidence")));
@@ -515,13 +546,32 @@ public sealed class ReviewLoopService
         return list;
     }
 
+    /// <summary>
+    /// 读 p0 / p1 / p2 建议桶。reviewer 可能给纯字符串，也可能给对象
+    /// （<c>{file, lines, issue, fix}</c>）；对象归一成一行可读文本，而不是整条丢掉。
+    /// </summary>
     private static IReadOnlyList<string> ParseList(JsonNode? node)
     {
         if (node is not JsonArray array) return [];
-        return array.Select(Json.Str)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s!)
-            .ToArray();
+        var list = new List<string>();
+        foreach (var item in array)
+        {
+            if (Json.Str(item) is { } text)
+            {
+                if (!string.IsNullOrWhiteSpace(text)) list.Add(text);
+                continue;
+            }
+            if (item is not JsonObject obj) continue;
+            var where = string.Join(':', new[] { Json.StrOf(obj, "file"), Json.StrOf(obj, "lines") ?? Json.StrOf(obj, "line") }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            var issue = Json.StrOf(obj, "issue") ?? Json.StrOf(obj, "problem") ?? Json.StrOf(obj, "summary") ?? "";
+            var fix = Json.StrOf(obj, "fix") ?? "";
+            var body = string.Join('；', new[] { issue, fix.Length > 0 ? "修复：" + fix : "" }
+                .Where(s => s.Length > 0));
+            var line = string.Join(' ', new[] { where, body }.Where(s => s.Length > 0));
+            if (line.Length > 0) list.Add(line);
+        }
+        return list;
     }
 
     /// <summary>机械 PASS 门：verdict 字符串不作数，逐条有证据且 P0/P1 为空才认。</summary>

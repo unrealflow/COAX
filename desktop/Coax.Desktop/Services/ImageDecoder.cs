@@ -11,11 +11,19 @@ public static class AgentContentPolicy
     /// <summary>单图体积上限：超过就不解码（缩略图收益小于一次性内存峰值）。</summary>
     public const long MaxImageBytes = 16L * 1024 * 1024;
 
-    /// <summary>解码宽度上限：按宽度缩放解码，内存与源图尺寸无关。</summary>
-    public const int DecodeWidth = 1600;
+    /// <summary>解码宽度上限：按宽度缩放解码，内存与源图尺寸无关。
+    /// 会话正文与工具缩略图的显示宽度在 1160 以内，1200 保留约 1:1 的清晰度；
+    /// 1600 时单图解码后约 6.4 MB，多图页面的私有提交会顶到 300 附近。</summary>
+    public const int DecodeWidth = 1200;
 
     /// <summary>源图像素上限（G8）：超过就拒绝，避免小文件解码出巨大位图。</summary>
     public const long MaxImagePixels = 40_000_000;
+
+    /// <summary>工具行缩略图解码宽度：模板里 MaxWidth 360 / MaxHeight 220。400 在 1x 下已经超出
+    /// 显示尺寸，够覆盖 2x 的常见缩放。早先这里用 <see cref="DecodeWidth"/>（1200），单图 3 MB 起步；
+    /// 真实会话回放的 82 张内嵌图同时解码时原生提交多出 200 MB 以上。480 时这批缩略图
+    /// 仍占约 40 MB 原生内存，收到 400 再省三成（2026-12-03 实测）。</summary>
+    public const int ToolThumbnailWidth = 400;
 
     private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 
@@ -213,17 +221,53 @@ public static class ImageDecoder
     private static readonly SemaphoreSlim Gate = new(2, 2);
 
     /// <summary>共享缓存条目上限。</summary>
-    private const int SharedCacheMaxEntries = 12;
+    private const int SharedCacheMaxEntries = 10;
 
-    /// <summary>共享缓存解码后像素内存上限（估算 w*h*4）。</summary>
-    private const long SharedCacheMaxBytes = 96L * 1024 * 1024;
+    /// <summary>共享缓存解码后像素内存上限（估算 w*h*4）。
+    /// 1200 宽解码单图约 3.5 MB；上限 16 MB 约合 4 张，落选的图下次滚回来重解。
+    /// 真实会话回放的活堆就有 128 MB（Avalonia 样式 + 正文），32 MB 的缓存会把收尾峰值顶过 300。</summary>
+    private const long SharedCacheMaxBytes = 16L * 1024 * 1024;
+
+    /// <summary>取证：人为拉长解码，让控件在解码完成前离屏，量离屏解码与换代取消。默认 0。</summary>
+    private static readonly int DecodeDelayMs = ReadEnvInt("COAX_IMAGE_DECODE_DELAY_MS", 0);
+
+    private static int ReadEnvInt(string name, int fallback)
+    {
+        var raw = Environment.GetEnvironmentVariable(name);
+        return int.TryParse(raw, out var value) ? Math.Max(0, value) : fallback;
+    }
 
     private readonly record struct CacheKey(string Path, int Width, long Length, DateTime WriteTimeUtc);
 
-    private sealed class CacheEntry(Bitmap bitmap, long bytes)
+    internal sealed class CacheEntry(Bitmap bitmap, long bytes)
     {
         public Bitmap Bitmap { get; } = bitmap;
         public long Bytes { get; } = bytes;
+        /// <summary>当前借用该位图的控件 / 灯箱数量。大于 0 时缓存不淘汰、不释放。</summary>
+        public int Leases { get; set; }
+        /// <summary>已从缓存移除；最后一个租约归还时释放位图。</summary>
+        public bool Evicted { get; set; }
+    }
+
+    /// <summary>共享位图租约：借用期间缓存不淘汰、不释放；Dispose 归还引用。</summary>
+    public sealed class ImageLease : IDisposable
+    {
+        private readonly CacheEntry _entry;
+        private int _disposed;
+
+        internal ImageLease(CacheEntry entry, Bitmap bitmap)
+        {
+            _entry = entry;
+            Bitmap = bitmap;
+        }
+
+        public Bitmap Bitmap { get; }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            Release(_entry);
+        }
     }
 
     private static readonly Dictionary<CacheKey, LinkedListNode<(CacheKey Key, CacheEntry Entry)>> SharedCache = new();
@@ -231,6 +275,28 @@ public static class ImageDecoder
     private static long _sharedCacheBytes;
     private static long _sharedHits;
     private static long _sharedMisses;
+    private static long _decodes;
+    private static long _offscreenDecodes;
+    private static long _cacheEvictions;
+    private static long _evictionBlocked;
+    private static long _lightboxHolds;
+
+    /// <summary>解码与所有权计数：解码、离屏完成、缓存淘汰、灯箱持有、因租约推迟的淘汰。</summary>
+    public static (long Decodes, long OffscreenDecodes, long CacheEvictions, long LightboxHolds, long EvictionBlocked)
+        DescribeOwnership() => (
+            Interlocked.Read(ref _decodes),
+            Interlocked.Read(ref _offscreenDecodes),
+            Interlocked.Read(ref _cacheEvictions),
+            Interlocked.Read(ref _lightboxHolds),
+            Interlocked.Read(ref _evictionBlocked));
+
+    /// <summary>解码完成时控件已经离开可视树：计一次离屏解码，不把位图挂回控件。</summary>
+    public static void NoteOffscreenDecode() => Interlocked.Increment(ref _offscreenDecodes);
+
+    /// <summary>灯箱打开 / 关闭：打开期间对应位图不允许淘汰。</summary>
+    public static void NoteLightboxOpen() => Interlocked.Increment(ref _lightboxHolds);
+
+    public static void NoteLightboxClose() => Interlocked.Decrement(ref _lightboxHolds);
 
     /// <summary>共享缓存命中 / 未命中次数（取证用）。</summary>
     public static (long Hits, long Misses, int Entries, long Bytes) DescribeSharedCache()
@@ -243,6 +309,12 @@ public static class ImageDecoder
     {
         lock (SharedCache)
         {
+            foreach (var node in SharedOrder)
+            {
+                var entry = node.Entry;
+                if (entry.Leases == 0) entry.Bitmap.Dispose();
+                else entry.Evicted = true;
+            }
             SharedCache.Clear();
             SharedOrder.Clear();
             _sharedCacheBytes = 0;
@@ -252,71 +324,119 @@ public static class ImageDecoder
     }
 
     /// <summary>
-    /// 共享（只读）缩略图：命中缓存直接返回，未命中解码后按预算入缓存。
-    /// 同一张图在正文里出现多次、会话重渲染都只解一次。**调用方不得 Dispose 返回值。**
+    /// 取共享位图并持有一份租约：命中缓存直接返回；未命中解码后入缓存。
+    /// 超过单条预算的大图返回 <c>Lease=null</c>，调用方只读、不得 Dispose。
     /// </summary>
-    public static async Task<Bitmap?> DecodeSharedToWidthAsync(
+    public static async Task<(Bitmap? Bitmap, ImageLease? Lease)> AcquireSharedToWidthAsync(
         string path, int width = AgentContentPolicy.DecodeWidth, CancellationToken ct = default)
     {
-        CacheKey key;
-        try
-        {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
-            key = new CacheKey(info.FullName, width, info.Length, info.LastWriteTimeUtc);
-        }
-        catch (Exception)
-        {
-            return null;
-        }
+        var key = TryKey(path, width);
+        if (key is null) return (null, null);
 
         lock (SharedCache)
         {
-            if (SharedCache.TryGetValue(key, out var node))
+            if (SharedCache.TryGetValue(key.Value, out var hit))
             {
-                SharedOrder.Remove(node);
-                SharedOrder.AddFirst(node);
+                SharedOrder.Remove(hit);
+                SharedOrder.AddFirst(hit);
+                hit.Value.Entry.Leases++;
                 _sharedHits++;
-                return node.Value.Entry.Bitmap;
+                return (hit.Value.Entry.Bitmap, new ImageLease(hit.Value.Entry, hit.Value.Entry.Bitmap));
             }
 
             _sharedMisses++;
         }
 
         var bitmap = await DecodeOwnedAsync(path, width, ct).ConfigureAwait(false);
-        if (bitmap is null || ct.IsCancellationRequested) return null;
+        if (bitmap is null || ct.IsCancellationRequested) return (null, null);
 
         // 估算位图内存：超过单条预算的图不入缓存（大图更容易把常驻内存撑满）。
         var bytes = (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4;
         lock (SharedCache)
         {
-            if (bytes > SharedCacheMaxBytes / 2)
-            {
-                return bitmap; // 未入缓存：本次调用方拿到的是「共享」语义，但只此一份，不 Dispose 也会被 GC 回收
-            }
+            if (bytes > SharedCacheMaxBytes / 2) return (bitmap, null);
 
-            if (SharedCache.TryGetValue(key, out var raced))
+            if (SharedCache.TryGetValue(key.Value, out var raced))
             {
-                // 并发解码撞上同一张图：保留先入缓存的那份，本次结果直接丢弃（不 Dispose，交给 GC）。
+                // 并发解码撞上同一张图：保留先入缓存的那份，本次结果直接释放。
+                bitmap.Dispose();
                 SharedOrder.Remove(raced);
                 SharedOrder.AddFirst(raced);
-                return raced.Value.Entry.Bitmap;
+                raced.Value.Entry.Leases++;
+                return (raced.Value.Entry.Bitmap, new ImageLease(raced.Value.Entry, raced.Value.Entry.Bitmap));
             }
 
+            var entry = new CacheEntry(bitmap, bytes) { Leases = 1 };
             _sharedCacheBytes += bytes;
-            SharedCache[key] = SharedOrder.AddFirst((key, new CacheEntry(bitmap, bytes)));
-            while (SharedCache.Count > SharedCacheMaxEntries || _sharedCacheBytes > SharedCacheMaxBytes)
-            {
-                var last = SharedOrder.Last;
-                if (last is null) break;
-                SharedOrder.RemoveLast();
-                SharedCache.Remove(last.Value.Key);
-                _sharedCacheBytes -= last.Value.Entry.Bytes;
-                // 不 Dispose 被淘汰的位图：界面上的 Image 可能还持有它，释放交给 GC。
-            }
+            SharedCache[key.Value] = SharedOrder.AddFirst((key.Value, entry));
+            EvictLocked();
+            return (bitmap, new ImageLease(entry, bitmap));
         }
+    }
 
-        return bitmap;
+    /// <summary>灯箱按图持有：路径命中缓存时加一份租约，关闭时归还。</summary>
+    public static ImageLease? AcquireByPath(string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception) { return null; }
+        lock (SharedCache)
+        {
+            foreach (var node in SharedOrder)
+            {
+                if (!string.Equals(node.Key.Path, full, StringComparison.OrdinalIgnoreCase)) continue;
+                SharedOrder.Remove(node);
+                SharedOrder.AddFirst(node);
+                node.Entry.Leases++;
+                return new ImageLease(node.Entry, node.Entry.Bitmap);
+            }
+            return null;
+        }
+    }
+
+    /// <summary>缓存淘汰：只移除没有租约的条目；全是租约时停止淘汰并计数。</summary>
+    private static void EvictLocked()
+    {
+        while (SharedCache.Count > SharedCacheMaxEntries || _sharedCacheBytes > SharedCacheMaxBytes)
+        {
+            var node = SharedOrder.Last;
+            while (node is not null && node.Value.Entry.Leases > 0)
+            {
+                _evictionBlocked++;
+                node = node.Previous;
+            }
+            if (node is null) return;
+            SharedOrder.Remove(node);
+            SharedCache.Remove(node.Value.Key);
+            _sharedCacheBytes -= node.Value.Entry.Bytes;
+            node.Value.Entry.Evicted = true;
+            _cacheEvictions++;
+            // 没有租约说明界面不再引用它：这里可以安全释放。
+            node.Value.Entry.Bitmap.Dispose();
+        }
+    }
+
+    private static CacheKey? TryKey(string path, int width)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
+            return new CacheKey(info.FullName, width, info.Length, info.LastWriteTimeUtc);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void Release(CacheEntry entry)
+    {
+        lock (SharedCache)
+        {
+            if (entry.Leases > 0) entry.Leases--;
+            if (entry.Leases == 0 && entry.Evicted) entry.Bitmap.Dispose();
+        }
     }
 
     /// <summary>解码到指定宽度；文件不存在 / 超上限 / 解码失败都返回 null，不抛。</summary>
@@ -340,6 +460,7 @@ public static class ImageDecoder
     {
         try
         {
+            if (DecodeDelayMs > 0) await Task.Delay(DecodeDelayMs, ct).ConfigureAwait(false);
             if (!AgentContentPolicy.AllowImagePixels(path, out _)) return null;
             await Gate.WaitAsync(ct).ConfigureAwait(false);
             try
@@ -348,7 +469,9 @@ public static class ImageDecoder
                 {
                     ct.ThrowIfCancellationRequested();
                     using var stream = File.OpenRead(path);
-                    return (Bitmap)Bitmap.DecodeToWidth(stream, width);
+                    var bitmap = (Bitmap)Bitmap.DecodeToWidth(stream, width);
+                    Interlocked.Increment(ref _decodes);
+                    return bitmap;
                 }, ct).ConfigureAwait(false);
             }
             finally
@@ -364,6 +487,11 @@ public static class ImageDecoder
         {
             return null;
         }
+        finally
+        {
+            // 位图是原生内存：解完一张就探一次私有提交，不等 0.5 s 巡检。
+            MemoryGuard.Poll();
+        }
     }
 
     /// <summary>从 data URI 的 base64 正文解码；调用方已限定正文长度。</summary>
@@ -375,11 +503,17 @@ public static class ImageDecoder
             if (bytes.LongLength > AgentContentPolicy.MaxImageBytes) return null;
             if (!AgentContentPolicy.AllowPixelSize(bytes, out _)) return null;
             using var stream = new MemoryStream(bytes);
-            return (Bitmap)Bitmap.DecodeToWidth(stream, width);
+            var bitmap = (Bitmap)Bitmap.DecodeToWidth(stream, width);
+            Interlocked.Increment(ref _decodes);
+            return bitmap;
         }
         catch (Exception)
         {
             return null;
+        }
+        finally
+        {
+            MemoryGuard.Poll();
         }
     }
 }

@@ -258,14 +258,14 @@ public static class GrokLeaderDiscovery
         string executable, string? leaderPipe, string? leaderSocket,
         IReadOnlyDictionary<string, string> env, TimeSpan timeout, CancellationToken ct = default,
         Func<CancellationToken, Task<IReadOnlyList<LeaderListEntry>>>? listOverride = null,
-        string? homeDir = null, bool includeBoundPipes = true)
+        string? homeDir = null, bool includeBoundPipes = true, Action<string>? log = null)
     {
         if (RequestedSandboxProfile(env) is not null) return [];
 
         var candidates = new List<LeaderEndpointCandidate>(
             GrokLeaderEndpoint.LeaderEndpointCandidates(
                 leaderPipe, leaderSocket, homeDir,
-                pipes: includeBoundPipes ? GrokLeaderEndpoint.ListLeaderPipes() : [],
+                pipes: includeBoundPipes ? GrokLeaderEndpoint.ListLeaderPipes(log: log) : [],
                 includeBoundPipes: includeBoundPipes));
 
         // 非生产实例：grok 按 WS URL 清洗后的后缀绑 leader-<suffix>.sock，

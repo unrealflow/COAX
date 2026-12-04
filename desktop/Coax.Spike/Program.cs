@@ -23,7 +23,8 @@ Console.WriteLine();
 var failures = new List<string>();
 
 // 原始报文归档：第三个参数为输出目录（阶段 0 对照基线 / §4.13 Inspector 的前身）。
-var wireDir = args.Length > 2 ? args[2] : null;
+// quickopen 的第三个参数是造文件数量，不能当目录用（否则会在 cwd 下建出 `100000\`）。
+var wireDir = scenario is "quickopen" ? null : args.Length > 2 ? args[2] : null;
 StreamWriter? wireSink = null;
 if (!string.IsNullOrWhiteSpace(wireDir))
 {
@@ -86,6 +87,11 @@ if (scenario is "turn")
     await TurnStopScenario.RunAsync(cwd, failures);
 }
 
+if (scenario is "orc" or "orchestrator")
+{
+    await OrchestratorScenario.RunAsync(cwd, failures);
+}
+
 if (scenario is "r1r2r3")
 {
     await R1Scenario.RunAsync(cwd, failures);
@@ -116,6 +122,14 @@ if (scenario is "recovery-real")
 if (scenario is "pressure")
 {
     PressureScenario.Run(failures);
+}
+
+if (scenario is "quickopen")
+{
+    // 用法：Coax.Spike quickopen <root> [genCount] [outFile]
+    var gen = args.Length > 2 && int.TryParse(args[2], out var g) ? g : 0;
+    var outFile = args.Length > 3 ? args[3] : null;
+    await QuickOpenScenario.RunAsync(cwd, gen, outFile, failures);
 }
 
 if (scenario is "vm")
@@ -212,6 +226,16 @@ if (scenario is "t2t1")
 if (scenario is "culture" or "cult")
 {
     CultureScenario.Run(failures);
+}
+
+if (scenario is "view_image" or "view-image" or "vi")
+{
+    await ViewImageScenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "worker-baseline" or "wb")
+{
+    WorkerBaselineScenario.Run(failures);
 }
 
 wireSink?.Flush();
