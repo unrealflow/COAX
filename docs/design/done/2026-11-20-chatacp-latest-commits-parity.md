@@ -970,3 +970,21 @@ rg -n "SelectConfigOption|SetConfigOptionAsync|BuildMcpServers|unknown terminal|
 
 判据：本文每条「功能要点」都能在 ChatACP 的 diff 里找到对应代码；每条 Coax 结论都能在
 `desktop/` 或 `server/` 里找到（或明确标注「未验证」）。行号未引用，定位一律靠路径 + 符号名。
+
+---
+
+## 附：round-2 修订（2026-12-01）
+
+- ChatACP HEAD 已从 `49ea2a0` 前进到 `02541bb`（新增 `9ce8aab`、`02541bb` 两条编排提交），
+  详细清单与结论见 `docs/design/2026-11-24-chatacp-latest-commits-parity-round2.md`。
+- `F-ORC-10` 的 `Rows.OrchestratorRow` 落点已作废：编排状态改为工作区级
+  `OrchestratorPanelViewModel`，经 Goal/Plan 浮层呈现，不再进会话流。
+- `F-ORC-8` 的 `TakeOverOrchestration` 已更名为 `HandleOrchestrationSend`：
+  规划期普通发送仍是接管，运行/复核期改为「细调并入主任务」（对齐 `02541bb`）。
+- `F-ORC-9` 的 `SetGoal` 改为返回 bool，FAIL 分支把「Goal 是否真武装」写进 detail。
+- `F-LDR-4` / `F-LDR-5` 的主路径结论保留，跨工作区 claim key 与回放抑制边界已补（round-2 的
+  `D-03` / `D-04`）。
+- `F-ORC-3` 的复核材料已补会话上下文摘录，复核被取消单独成态（round-2 的 `D-17`）。
+- `F-BUD-*` / `F-MEM-*` / `F-TOOL-*` 的逐项状态沿用本文；round-2 对缺失子项给出了
+  「不合并」的理由，见 round-2 文档 §3.2。
+

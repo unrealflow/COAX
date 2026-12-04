@@ -20,8 +20,7 @@ public sealed record TranscriptEntry(
     string Text,
     DateTimeOffset At,
     string? ToolName = null,
-    string? ToolStatus = null,
-    JsonObject? Payload = null);
+    string? ToolStatus = null);
 
 /// <summary>
 /// 会话记录层（ChatACP <c>transcriptMirror</c> 的桌面版对应物）。
@@ -29,9 +28,16 @@ public sealed record TranscriptEntry(
 /// </summary>
 public sealed class TranscriptRecorder : IAsyncDisposable
 {
+    /// <summary>会话记录保留的条目上限：长会话回放不能把整段历史都常驻内存。</summary>
+    public const int MaxEntries = 2000;
+
+    /// <summary>条目正文总量上限（字符，约 2 MB UTF-16）：单条正文很大时先按重量回收。</summary>
+    public const long MaxChars = 1_000_000;
+
     private readonly List<TranscriptEntry> _entries = [];
     private readonly object _gate = new();
     private readonly StreamWriter? _sink;
+    private long _chars;
 
     public TranscriptRecorder(string? jsonlPath = null)
     {
@@ -52,10 +58,15 @@ public sealed class TranscriptRecorder : IAsyncDisposable
     public event Action<TranscriptEntry>? Appended;
 
     public TranscriptEntry Add(TranscriptEntryKind kind, string text, string? toolName = null,
-        string? toolStatus = null, JsonObject? payload = null)
+        string? toolStatus = null)
     {
-        var entry = new TranscriptEntry(kind, text, DateTimeOffset.UtcNow, toolName, toolStatus, payload);
-        lock (_gate) _entries.Add(entry);
+        var entry = new TranscriptEntry(kind, text, DateTimeOffset.UtcNow, toolName, toolStatus);
+        lock (_gate)
+        {
+            _entries.Add(entry);
+            _chars += entry.Text.Length;
+            TrimLocked();
+        }
         if (_sink is not null)
         {
             _sink.WriteLine(JsonSerializer.Serialize(entry));
@@ -64,6 +75,11 @@ public sealed class TranscriptRecorder : IAsyncDisposable
         return entry;
     }
 
+    /// <summary>
+    /// 会话记录只保留可读文本：此前连 <c>update.Payload</c> 的 JSON 子树一起留，
+    /// 而条目预算只按 Text 计重。真实会话回放（2.4 万条更新）实测因此常驻约 45 MB 托管堆；
+    /// Payload 没有读者（JSONL / Markdown 导出都只用 Kind / Text / ToolName / ToolStatus）。
+    /// </summary>
     public TranscriptEntry AddUpdate(GrokUpdate update) => update.Kind switch
     {
         GrokUpdateKind.AgentMessageChunk => Add(TranscriptEntryKind.AgentMessage, update.Text ?? ""),
@@ -72,15 +88,24 @@ public sealed class TranscriptRecorder : IAsyncDisposable
             TranscriptEntryKind.ToolCall,
             update.ToolCall?.Title ?? update.ToolCall?.ToolName ?? "[tool]",
             update.ToolCall?.ToolName,
-            update.ToolCall?.Status,
-            update.Payload),
-        _ => Add(TranscriptEntryKind.System, update.RawKind, payload: update.Payload),
+            update.ToolCall?.Status),
+        _ => Add(TranscriptEntryKind.System, update.RawKind),
     };
+
+    /// <summary>超限时从头部成批丢弃：记录是诊断 / 导出用途，旧条目按窗口回收。</summary>
+    private void TrimLocked()
+    {
+        while (_entries.Count > MaxEntries || _chars > MaxChars)
+        {
+            var count = Math.Min(256, _entries.Count);
+            for (var i = 0; i < count; i++) _chars -= _entries[i].Text.Length;
+            _entries.RemoveRange(0, count);
+        }
+    }
 
     public TranscriptEntry AddPromptResult(GrokPromptResult result) => Add(
         TranscriptEntryKind.TurnResult,
-        $"stopReason={result.StopReason ?? "?"} tokens={result.Usage?.TotalTokens?.ToString() ?? "?"}",
-        payload: result.Raw);
+        $"stopReason={result.StopReason ?? "?"} tokens={result.Usage?.TotalTokens?.ToString() ?? "?"}");
 
     public string ToMarkdown()
     {

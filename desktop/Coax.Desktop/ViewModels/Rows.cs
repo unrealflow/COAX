@@ -31,6 +31,9 @@ public abstract partial class TranscriptRow : ObservableObject
     public virtual void Dispose()
     {
     }
+
+    /// <summary>行内正文的字符数估算：会话按字节回收时用它做预算，行数达标也可能超量。</summary>
+    public virtual int EstimatedChars => 0;
 }
 
 // ───────────────────────────── 气泡行 ─────────────────────────────
@@ -118,10 +121,11 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
     /// <summary>这条消息带出去的附图：气泡里回显缩略图（V3.4）。</summary>
     public ObservableCollection<ImageAttachment> Images { get; }
-
     public bool HasImages => Images.Count > 0;
 
     public bool HasText => Text.Length > 0;
+
+    public override int EstimatedChars => Text.Length;
 
     public override string Role => "user";
 
@@ -133,6 +137,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     private readonly System.Text.StringBuilder _stream = new();
     private readonly StreamingMarkdown.Scanner _scanner = new();
     private bool _truncated;
+    private bool _finalized;
     private int _flushed;
     private string? _splitFor;
 
@@ -151,11 +156,16 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     }
 
     /// <inheritdoc />
-    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+    public void AppendStreaming(string chunk)
+    {
+        if (_finalized) return;
+        StreamCap.Append(_stream, chunk, ref _truncated);
+    }
 
     /// <inheritdoc />
     public void FlushStreaming()
     {
+        if (_finalized) return;
         // 没有新分片就不重写整串（时间片可能在同一份缓冲上被排到两次）。
         if (_stream.Length == _flushed) return;
         _flushed = _stream.Length;
@@ -187,6 +197,9 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
 
     /// <summary>超出上限后接在头段下面的纯文本续段（代码围栏内用等宽字体）。</summary>
     public string TailPlainRest { get; private set; } = "";
+
+    public override int EstimatedChars =>
+        Math.Max(Text.Length, BodyText.Length + TailText.Length) + TailPlainRest.Length;
 
     public bool HasTail => TailText.Length > 0;
 
@@ -278,26 +291,26 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         }
     }
 
-    /// <summary>回合收尾：尾部并入正文，在同一个气泡容器里一次性定稿。</summary>
+    /// <summary>回合收尾：只封口分片缓冲，保留流式期间已经渲染的正文 / 尾部结构。</summary>
     public void FinalizeStreaming()
     {
-        // 先把分片缓冲落盘：收尾后的 BodyText 必须包含最后一片（时间片可能没赶上）。
+        var allocBefore = GC.GetTotalAllocatedBytes(precise: false);
+        // 先把分片缓冲落盘：收尾后的 Text 必须包含最后一片（时间片可能没赶上）。
         FlushStreaming();
+        // 定稿后 Text 就是最终文本，分片缓冲不再需要。不释放的话每一行都常驻两份正文，
+        // 大历史回放按「行数 × 正文长度」翻倍。
+        _finalized = true;
+        _stream.Clear();
+        _flushed = 0;
         if (TailText.Length == 0) return;
-        BodyText = Text;
+        // 不再把整条正文回写成 BodyText：那会让 MarkdownBlock 在收尾这一拍重建整行的所有块，
+        // 实测单条 6.8 KB 正文一次性分配 57 MB，把私有提交顶到 339 MB。
+        // 封口段 + 尾部（Markdown 头段 / 纯文本续段）与流式期间是同一份渲染结构，收尾保持不变。
         TailText = "";
-        TailMarkdown = "";
-        TailPlainRest = "";
-        _tailHeadFrozen = -1;
-        OnPropertyChanged(nameof(BodyText));
         OnPropertyChanged(nameof(TailText));
         OnPropertyChanged(nameof(HasTail));
-        OnPropertyChanged(nameof(TailMarkdown));
-        OnPropertyChanged(nameof(HasMarkdownTail));
-        OnPropertyChanged(nameof(TailPlainRest));
-        OnPropertyChanged(nameof(HasPlainTail));
-        OnPropertyChanged(nameof(TailPlainMono));
-        Coax.Desktop.Services.StartTrace.Mark($"assistant.finalize len={Text.Length}");
+        Coax.Desktop.Services.StartTrace.Mark(
+            $"assistant.finalize len={Text.Length} alloc={(GC.GetTotalAllocatedBytes(precise: false) - allocBefore) / 1024}KB");
     }
 }
 
@@ -447,6 +460,8 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     [ObservableProperty]
     private string _text;
 
+    public override int EstimatedChars => Text.Length;
+
     [ObservableProperty]
     private bool _isExpanded;
 
@@ -508,13 +523,25 @@ public sealed partial class ToolSection : ObservableObject
         Label = label;
         Kind = kind;
         _body = body;
+        _imagePath = imagePath;
         _isJson = LooksLikeJson(body);
-        // 解码不占 UI 线程（G4）：先在后台按宽度缩放，完成后再换入缩略图。
-        _ = LoadImageAsync(imagePath, body);
+    }
+
+    /// <summary>缩略图只在段可见（所属工具行展开）时解码：回放 2.4 万条更新时绝大多数行折叠，
+    /// 提前解码 82 张内嵌图会让原生提交多出上百 MB。解码不占 UI 线程（G4）。</summary>
+    public void EnsureThumbnail()
+    {
+        if (_thumbnailRequested || _discarded) return;
+        _thumbnailRequested = true;
+        _ = LoadImageAsync(_imagePath, Body);
     }
 
     public string Label { get; }
     public string Kind { get; }
+
+    private readonly string? _imagePath;
+    private bool _thumbnailRequested;
+    private bool _discarded;
 
     /// <summary>
     /// 正文：工具输出随 <c>tool_call_update</c> 增长，原地换值即可，
@@ -575,6 +602,8 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>行被丢弃时释放解码后的缩略图。</summary>
     public void DisposeImage()
     {
+        _discarded = true;
+        _thumbnailRequested = false;
         var image = Image;
         Image = null;
         image?.Dispose();
@@ -583,6 +612,7 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>工具行缩略图：走有界解码管道，失败只影响缩略图（G4 / G8）。</summary>
     private async Task LoadImageAsync(string? path, string body)
     {
+        if (Environment.GetEnvironmentVariable("COAX_AB_NO_TOOL_IMAGE") == "1") return;
         try
         {
             if (path is { Length: > 0 } && File.Exists(path) && AgentContentPolicy.IsImageExtension(path))
@@ -592,8 +622,11 @@ public sealed partial class ToolSection : ObservableObject
                     Coax.Desktop.Services.StartTrace.Mark($"tool.image.reject '{why}'");
                     return;
                 }
-                var bitmap = await ImageDecoder.DecodeToWidthAsync(path).ConfigureAwait(true);
-                if (bitmap is not null) Image = bitmap;
+                var bitmap = await ImageDecoder.DecodeToWidthAsync(
+                    path, AgentContentPolicy.ToolThumbnailWidth).ConfigureAwait(true);
+                if (bitmap is null) return;
+                if (_discarded) bitmap.Dispose();
+                else Image = bitmap;
                 return;
             }
 
@@ -606,8 +639,11 @@ public sealed partial class ToolSection : ObservableObject
             var rest = body[(comma + 1)..];
             var end = rest.IndexOfAny(['"', ')', ']', ' ', '\n', '\r']);
             var b64 = end > 0 ? rest[..end] : rest;
-            var decoded = await Task.Run(() => ImageDecoder.DecodeBase64(b64)).ConfigureAwait(true);
-            if (decoded is not null) Image = decoded;
+            var decoded = await Task.Run(() => ImageDecoder.DecodeBase64(
+                b64, AgentContentPolicy.ToolThumbnailWidth)).ConfigureAwait(true);
+            if (decoded is null) return;
+            if (_discarded) decoded.Dispose();
+            else Image = decoded;
         }
         catch (Exception)
         {
@@ -644,6 +680,23 @@ public sealed partial class ToolRow : TranscriptRow
         Name = name;
         _kindTag = string.IsNullOrWhiteSpace(kind) ? "other" : kind;
         _title = title;
+        // 段只在展开时渲染：展开后才解码缩略图；展开态新增的段同样补一次。
+        Sections.CollectionChanged += (_, e) =>
+        {
+            if (!IsExpanded || e.NewItems is not { } added) return;
+            foreach (ToolSection section in added) section.EnsureThumbnail();
+        };
+    }
+
+    partial void OnIsExpandedChanged(bool value)
+    {
+        if (value) EnsureThumbnails();
+    }
+
+    /// <summary>展开时为各段补解码缩略图（幂等）。</summary>
+    public void EnsureThumbnails()
+    {
+        foreach (var section in Sections) section.EnsureThumbnail();
     }
 
     public string CallId { get; }
@@ -677,6 +730,16 @@ public sealed partial class ToolRow : TranscriptRow
     private string _path = "";
 
     public ObservableCollection<ToolSection> Sections { get; } = [];
+
+    public override int EstimatedChars
+    {
+        get
+        {
+            var chars = Title.Length + Path.Length;
+            foreach (var section in Sections) chars += section.Body.Length;
+            return chars;
+        }
+    }
 
     /// <summary>「输出」段缓存：每次更新原地改正文，不必先扫 <see cref="Sections"/> 再整段替换。</summary>
     public ToolSection? OutputSection { get; set; }
@@ -808,6 +871,16 @@ public sealed partial class ToolBatchRow : TranscriptRow
 
     public ObservableCollection<ToolRow> Items { get; } = [];
 
+    public override int EstimatedChars
+    {
+        get
+        {
+            var chars = 0;
+            foreach (var item in Items) chars += item.EstimatedChars;
+            return chars;
+        }
+    }
+
     public override string Role => "tool-batch";
 
     [ObservableProperty]
@@ -879,6 +952,16 @@ public sealed partial class ToolBatchRow : TranscriptRow
     {
         foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
         base.Dispose();
+    }
+
+    /// <summary>
+    /// 整批永久丢弃（Reset / 重建）：成员工具行的图片也要释放（审计 D-14）。
+    /// 裁剪出渲染窗口只走 <see cref="Dispose"/>——成员还在全量集合里，之后可能回到窗口。
+    /// </summary>
+    public void Discard()
+    {
+        foreach (var item in Items) item.Dispose();
+        Dispose();
     }
 
     [RelayCommand]
@@ -984,6 +1067,8 @@ public sealed partial class SystemRow(string text) : TranscriptRow
 {
     public string Text { get; } = text;
 
+    public override int EstimatedChars => Text.Length;
+
     public override string Role => "system";
 }
 
@@ -993,12 +1078,16 @@ public sealed partial class LogRow(string text, string category = "event") : Tra
 
     public string Category { get; } = category;
 
+    public override int EstimatedChars => Text.Length;
+
     public override string Role => "log";
 }
 
 public sealed partial class ErrorRow(string text) : TranscriptRow
 {
     public string Text { get; } = text;
+
+    public override int EstimatedChars => Text.Length;
 
     public override string Role => "error";
 }
@@ -1480,65 +1569,6 @@ public sealed partial class PlanRow : TranscriptRow
 /// （对齐 ChatACP orchestratorCard 的 planning / running / reviewing / done / error / review_failed）。
 /// 状态由 <see cref="Services.Orchestrator.OrchestratorService"/> 推送，行只负责渲染。
 /// </summary>
-public sealed partial class OrchestratorRow(string planId) : TranscriptRow
-{
-    public string PlanId { get; } = planId;
-
-    public MainWindowViewModel? Owner { get; set; }
-
-    [ObservableProperty] private string _title = "编排 · 规划中";
-
-    [ObservableProperty] private string _detail = "";
-
-    [ObservableProperty] private string _status = "planning";
-
-    [ObservableProperty] private string _goal = "";
-
-    [ObservableProperty] private string _verdict = "";
-
-    public override string Role => "orchestrator";
-
-    /// <summary>卡片上只保留一条编排（同一 Card 复用），完成态也可回看。</summary>
-    public bool CanStop => Status is "planning" or "running" or "reviewing";
-
-    public bool IsDone => Status == "done";
-
-    public bool IsFailed => Status is "error" or "review_failed" or "rejected";
-
-    public bool HasDetail => Detail.Length > 0;
-
-    public bool HasGoal => Goal.Length > 0;
-
-    public string StatusText => Status switch
-    {
-        "planning" => "规划中",
-        "running" => "运行中",
-        "reviewing" => "复核中",
-        "done" => "完成",
-        "review_failed" => "复核未通过",
-        "rejected" => "计划被拒",
-        "cancelled" => "已取消",
-        _ => "失败",
-    };
-
-    public void Apply(string title, string detail, string status, string goal, string? verdict)
-    {
-        Title = title;
-        Detail = detail;
-        Status = status;
-        Goal = goal;
-        Verdict = verdict ?? "";
-        OnPropertyChanged(nameof(CanStop));
-        OnPropertyChanged(nameof(IsDone));
-        OnPropertyChanged(nameof(IsFailed));
-        OnPropertyChanged(nameof(HasDetail));
-        OnPropertyChanged(nameof(HasGoal));
-        OnPropertyChanged(nameof(StatusText));
-    }
-
-    [RelayCommand] private void Stop() => Owner?.StopOrchestration();
-}
-
 /// <summary>ACP initialize 返回的一条 <c>authMethods</c>（A19 登录入口）。</summary>
 public sealed class AuthMethodRow(string id, string? name, string? description)
 {

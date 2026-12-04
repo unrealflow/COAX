@@ -16,7 +16,7 @@
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,0,0,6">
       <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
         <TextBlock Classes="paneTitle" Text="{Binding Summary}" />
-        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}"
+        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                     IsVisible="{Binding HasBranch}">
           <ctl:CoaxIcon Classes="ftIcon" Data="{StaticResource IconGitBranch}" />
           <TextBlock Classes="fieldDesc" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
@@ -100,7 +100,7 @@
     </Grid>
 
     <!-- 提交说明（VS Code 的 SCM 输入框）：Ctrl+Enter 提交已暂存的更改。 -->
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceXs}"
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}"
           Margin="0,0,0,6">
       <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" Text="{Binding CommitMessage}"
                PlaceholderText="提交说明（Ctrl+Enter 提交）" AcceptsReturn="True"
@@ -116,21 +116,21 @@
 
     <!-- 操作提示（输入 / 选项 / 破坏性操作确认）：占列表上方的窄条，不开系统对话框。 -->
     <Border DockPanel.Dock="Top" Classes="scmPrompt" IsVisible="{Binding PromptOpen}" Margin="0,0,0,6">
-      <StackPanel Spacing="{DynamicResource CoaxSpaceXs}">
+      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
         <TextBlock Classes="scmPromptTitle" Text="{Binding PromptTitle}" />
         <TextBlock Classes="fieldDesc" Text="{Binding PromptHint}" TextWrapping="Wrap" />
-        <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" IsVisible="{Binding PromptHasText}">
+        <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding PromptHasText}">
           <TextBlock Classes="fieldDesc" Text="{Binding PromptTextLabel}" />
           <TextBox Classes="field" Text="{Binding PromptText}" />
         </StackPanel>
-        <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" IsVisible="{Binding PromptHasSecond}">
+        <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding PromptHasSecond}">
           <TextBlock Classes="fieldDesc" Text="{Binding PromptSecondLabel}" />
           <TextBox Classes="field" Text="{Binding PromptSecondText}" />
         </StackPanel>
         <ComboBox IsVisible="{Binding PromptHasOptions}" IsEnabled="{Binding !PromptLoading}"
                   HorizontalAlignment="Stretch"
                   ItemsSource="{Binding PromptOptions}" SelectedItem="{Binding PromptSelection}" />
-        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" HorizontalAlignment="Right">
+        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" HorizontalAlignment="Right">
           <Button Classes="miniBtn" Content="取消" Command="{Binding PromptCancelCommand}" />
           <Button Classes="miniBtn create" Content="{Binding PromptAcceptText}"
                   IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
@@ -186,7 +186,7 @@
                               CommandParameter="{Binding}" />
                   </MenuFlyout>
                 </Button.ContextFlyout>
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                   <TextBlock Grid.Column="0" Classes="scmLetter"
                              Classes.gitNew="{Binding GitIsNew}"
                              Classes.gitDeleted="{Binding GitIsDeleted}"
@@ -251,7 +251,7 @@
                                 CommandParameter="{Binding Entry}" />
                     </MenuFlyout>
                   </Button.ContextFlyout>
-                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                     <Border Grid.Column="0" Width="{Binding IndentWidth}" />
                     <TextBlock Grid.Column="1" Classes="scmLetter"
                                Classes.gitNew="{Binding Entry.GitIsNew}"

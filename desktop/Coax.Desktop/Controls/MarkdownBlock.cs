@@ -50,6 +50,13 @@ public sealed class MarkdownBlock : ContentControl
     /// <summary>超过这个行数就分块构建：整篇同步解析会把 UI 线程按在长文档上。</summary>
     private const int ProgressiveLineLimit = 400;
 
+    /// <summary>
+    /// 首次装载（新建控件、内容一次性到位）走到这个行数仍同步解析。
+    /// 分块构建每添一批行就触发一次整篇重排，长历史一次重建二十来行时，
+    /// 反复布局会把原生文本对象堆到几百 MB；首次装载只排一次更省。
+    /// </summary>
+    private const int FullParseLineLimit = 2000;
+
     /// <summary>分块构建的推进粒度：一次 ProcessLines 只添二十来行，单片内可以多次让出。</summary>
     private const int ProgressiveSubChunkLines = 20;
 
@@ -205,7 +212,7 @@ public sealed class MarkdownBlock : ContentControl
         var lines = text.Split('\n');
         ResetBuffers();
 
-        if (lines.Length <= ProgressiveLineLimit)
+        if (lines.Length <= FullParseLineLimit)
         {
             ProcessLines(lines, 0, lines.Length);
             Finish();
@@ -805,13 +812,14 @@ public sealed class MarkdownBlock : ContentControl
             image.PointerPressed += (_, e) =>
             {
                 e.Handled = true;
-                if (image.Source is { } loaded) ShowLightbox(loaded);
+                if (image.Source is { } loaded) ShowLightbox(loaded, image.SourcePath);
             };
             // 包一层 Panel 只为解码失败时能换回 alt 文案：只留空 Image 会塌成 0 高，
             // 这段内容等于凭空消失。单个子元素时 Panel 的测量结果就等于图片本身。
             var frame = new Panel { HorizontalAlignment = HorizontalAlignment.Left };
             frame.Children.Add(image);
-            _ = LoadBlockImageAsync(frame, image, alt, path, _imageCts.Token);
+            image.Remember(frame, alt, path, _imageCts.Token);
+            image.BeginLoad(_imageCts.Token);
             return frame;
         }
         if (path is not null && File.Exists(path))
@@ -870,6 +878,86 @@ public sealed class MarkdownBlock : ContentControl
             InvalidateMeasure();
         }
 
+        private Panel? _frame;
+        private string _alt = "";
+        private string? _path;
+        private bool _loading;
+        private int _loadGen;
+        private CancellationTokenSource? _loadCts;
+        private CancellationToken _outerToken;
+        private Coax.Desktop.Services.ImageDecoder.ImageLease? _lease;
+
+        /// <summary>记住解码来源：离视口清 <c>Source</c> 后，重新进入视口可以从缓存重取。</summary>
+        public void Remember(Panel frame, string alt, string path, CancellationToken outer)
+        {
+            _frame = frame;
+            _alt = alt;
+            _path = path;
+            _outerToken = outer;
+        }
+
+        /// <summary>记住的源路径；灯箱按图持有缓存位图时用。</summary>
+        public string? SourcePath => _path;
+
+        /// <summary>开始 / 重启本控件的解码。离视口时取消，重新入视口再起一代。</summary>
+        public void BeginLoad(CancellationToken outer)
+        {
+            _outerToken = outer;
+            _loadCts?.Cancel();
+            _loadCts?.Dispose();
+            _loadCts = CancellationTokenSource.CreateLinkedTokenSource(outer);
+            _loading = true;
+            var gen = ++_loadGen;
+            _ = ReloadAsync(gen, _loadCts.Token);
+        }
+
+        /// <summary>换入位图与租约；旧租约先归还。</summary>
+        public void Attach(Avalonia.Media.Imaging.Bitmap bitmap,
+            Coax.Desktop.Services.ImageDecoder.ImageLease? lease)
+        {
+            _lease?.Dispose();
+            _lease = lease;
+            SetPixelSize(bitmap.PixelSize.Width, bitmap.PixelSize.Height);
+            Source = bitmap;
+        }
+
+        private void ReleaseLease()
+        {
+            _lease?.Dispose();
+            _lease = null;
+        }
+
+        /// <summary>离视口取消本代解码并归还租约；缓存与灯箱各自持有引用。</summary>
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            _loadGen++;
+            _loadCts?.Cancel();
+            ReleaseLease();
+            Source = null;
+            _loading = false;
+        }
+
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            if (_path is null || _frame is null || Source is not null || _loading) return;
+            BeginLoad(_outerToken);
+        }
+
+        private async Task ReloadAsync(int gen, CancellationToken ct)
+        {
+            try
+            {
+                if (_frame is null || _path is null) return;
+                await LoadBlockImageAsync(_frame, this, _alt, _path, ct).ConfigureAwait(true);
+            }
+            finally
+            {
+                if (gen == _loadGen) _loading = false;
+            }
+        }
+
         protected override Size MeasureOverride(Size availableSize)
         {
             var natural = _pixelWidth > 0 ? _pixelWidth : Coax.Desktop.Services.AgentContentPolicy.DecodeWidth;
@@ -893,10 +981,14 @@ public sealed class MarkdownBlock : ContentControl
     private static async Task LoadBlockImageAsync(
         Panel frame, AspectImage image, string alt, string path, CancellationToken ct)
     {
-        var bitmap = await Coax.Desktop.Services.ImageDecoder
-            .DecodeSharedToWidthAsync(path, Coax.Desktop.Services.AgentContentPolicy.DecodeWidth, ct)
+        var (bitmap, lease) = await Coax.Desktop.Services.ImageDecoder
+            .AcquireSharedToWidthAsync(path, Coax.Desktop.Services.AgentContentPolicy.DecodeWidth, ct)
             .ConfigureAwait(true);
-        if (ct.IsCancellationRequested) return;
+        if (ct.IsCancellationRequested)
+        {
+            lease?.Dispose();
+            return;
+        }
         if (bitmap is null)
         {
             if (image.Parent is null) return;
@@ -904,16 +996,22 @@ public sealed class MarkdownBlock : ContentControl
             frame.Children.Add(new TextBlock { Text = alt, TextWrapping = TextWrapping.Wrap, Classes = { "mdImageAlt" } });
             return;
         }
-        if (image.Parent is null) return;
-        image.SetPixelSize(bitmap.PixelSize.Width, bitmap.PixelSize.Height);
-        image.Source = bitmap;
+        if (image.Parent is null || TopLevel.GetTopLevel(image) is null)
+        {
+            // 解码完成时控件已经离屏：归还租约，计一次离屏解码（缓存仍持有引用）。
+            lease?.Dispose();
+            Coax.Desktop.Services.ImageDecoder.NoteOffscreenDecode();
+            return;
+        }
+        image.Attach(bitmap, lease);
     }
 
     /// <summary>正文里是否有块级图片（BasePath 变化只有这时才需要重解析）。</summary>
     private bool HasBlockImage() => Text is { } text && text.Contains("![", StringComparison.Ordinal);
 
     /// <summary>灯箱：交给共享的 ImageLightbox（Markdown 图片与附件缩略图同一条路径）。</summary>
-    private void ShowLightbox(IImage source) => ImageLightbox.Show(TopLevel.GetTopLevel(this), source);
+    private void ShowLightbox(IImage source, string? path) =>
+        ImageLightbox.Show(TopLevel.GetTopLevel(this), source, path);
 
     private string? ResolveLocalPath(string source)
     {        var src = source.Trim();

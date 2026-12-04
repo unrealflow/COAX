@@ -49,26 +49,32 @@ public static partial class OrchestratorPlanner
         - 每个 prompt 要自足：说明目标、输入、完成标准；不要假设执行者读过 store.md。
         """;
 
-    /// <summary>规划回合的用户正文：用户原话 + 可用角色 + 上限 + 仓库摘录。</summary>
+    /// <summary>规划回合的用户正文：用户原话 + 可用角色 + 上限 + 仓库摘录 + 会话上下文。</summary>
     public static string BuildUserContent(string originText, IReadOnlyCollection<string> availableRoles,
-        int maxSteps, string? storeExcerpt = null)
+        int maxSteps, string? storeExcerpt = null, string? sessionContext = null)
     {
         var roles = availableRoles.Count > 0 ? string.Join(" / ", availableRoles) : "（无）";
         var store = string.IsNullOrWhiteSpace(storeExcerpt)
             ? "（无匹配内容，未注入）"
             : storeExcerpt.Trim();
-        return string.Join("\n\n",
+        var parts = new List<string>
+        {
             "## 用户原话\n" + originText.Trim(),
             "## 可用角色\n" + roles,
             "## 步骤数上限\n" + maxSteps.ToString(),
-            "## store.md 相关摘录\n" + store);
+            "## store.md 相关摘录\n" + store,
+        };
+        // 会话摘录让规划器接续本会话已进行的工作（ChatACP sessionContext）。
+        var context = OrchestratorSessionDigest.Block(sessionContext);
+        if (context.Length > 0) parts.Add(context);
+        return string.Join("\n\n", parts);
     }
 
     /// <summary>完整规划回合正文：系统规则在前，避免主会话把规则当普通上下文。</summary>
     public static string BuildPlanningPrompt(string originText, IReadOnlyCollection<string> availableRoles,
-        int maxSteps, string? storeExcerpt = null) =>
+        int maxSteps, string? storeExcerpt = null, string? sessionContext = null) =>
         "[orchestrator · 规划] 先只输出计划 JSON，不要执行任务。\n\n" + SystemPrompt +
-        "\n\n" + BuildUserContent(originText, availableRoles, maxSteps, storeExcerpt);
+        "\n\n" + BuildUserContent(originText, availableRoles, maxSteps, storeExcerpt, sessionContext);
 
     /// <summary>校验失败后的修正提示：只修诊断涉及的内容。</summary>
     public static string BuildValidationRepairPrompt(IReadOnlyList<OrchestratorPlanIssue> issues,
@@ -118,11 +124,20 @@ public static partial class OrchestratorPlanner
     public sealed class PlannerException(string message) : Exception(message);
 
     /// <summary>
+    /// 共享连接池：每次规划都 new HttpClient 会在连续编排时耗尽本地端口（审计 D-11）。
+    /// 单次超时改用每次尝试自己的 CTS——<c>workers.orchestrator.requestTimeoutMs</c> 要能单独设置。
+    /// </summary>
+    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>
     /// 独立规划请求（不经 ACP 主会话）：OpenAI 兼容 <c>/chat/completions</c>，
     /// 传输失败 300ms / 900ms 两次退避重试；4xx 与用户取消不重试（ChatACP F-ORC-5/F-ORC-6）。
+    /// <paramref name="planTimeoutMs"/> / <paramref name="requestTimeoutMs"/> 为 0 表示该层不设截止。
     /// </summary>
     public static async Task<string> CompleteAsync(string systemPrompt, string userContent,
-        SharedConfig config, CancellationToken ct, Action<string>? log = null)
+        SharedConfig config, CancellationToken ct, Action<string>? log = null,
+        int planTimeoutMs = OrchestratorPolicy.DefaultPlanTimeoutMs,
+        int requestTimeoutMs = OrchestratorPolicy.DefaultRequestTimeoutMs)
     {
         var (baseUrl, apiKey, modelId) = ResolveLlmConfig(config);
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(modelId))
@@ -144,11 +159,17 @@ public static partial class OrchestratorPlanner
 
         var delays = new[] { 300, 900 };
         Exception? last = null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (planTimeoutMs > 0) budget.CancelAfter(planTimeoutMs);
+        var token = budget.Token;
         for (var attempt = 0; attempt <= delays.Length; attempt++)
         {
+            // 单次尝试截止：与整体预算串联，谁先到算谁超时。
+            using var attemptBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (requestTimeoutMs > 0) attemptBudget.CancelAfter(requestTimeoutMs);
+            var attemptToken = attemptBudget.Token;
             try
             {
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
                 using var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json"),
@@ -156,15 +177,15 @@ public static partial class OrchestratorPlanner
                 if (!string.IsNullOrWhiteSpace(apiKey))
                     request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + apiKey);
 
-                using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
-                var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                using var response = await Http.SendAsync(request, attemptToken).ConfigureAwait(false);
+                var text = await response.Content.ReadAsStringAsync(attemptToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
                     var code = (int)response.StatusCode;
                     if ((code == 429 || code >= 500) && attempt < delays.Length)
                     {
                         log?.Invoke($"[orchestrator] planner HTTP {code}，{delays[attempt]}ms 后重试");
-                        await Task.Delay(delays[attempt], ct).ConfigureAwait(false);
+                        await Task.Delay(delays[attempt], token).ConfigureAwait(false);
                         continue;
                     }
                     throw new PlannerException($"planner HTTP {code}: {Clip(text, 400)}");
@@ -183,6 +204,21 @@ public static partial class OrchestratorPlanner
             {
                 throw;
             }
+            catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new PlannerException(planTimeoutMs > 0
+                    ? $"planner 超时（{planTimeoutMs / 1000} s 整体预算）"
+                    : "planner 超时（整体预算）");
+            }
+            catch (OperationCanceledException) when (attemptBudget.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // 单次尝试超时按可重试的传输失败处理（与 ChatACP requestTimeoutMs 语义一致）。
+                last = new TimeoutException($"planner 单次请求超时（{requestTimeoutMs / 1000} s）");
+                if (attempt >= delays.Length) break;
+                log?.Invoke($"[orchestrator] planner 单次请求超时，{delays[attempt]}ms 后重试");
+                try { await Task.Delay(delays[attempt], token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw new PlannerException("planner 超时（整体预算）"); }
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
@@ -192,7 +228,7 @@ public static partial class OrchestratorPlanner
                 last = ex;
                 if (attempt >= delays.Length) break;
                 log?.Invoke($"[orchestrator] planner 请求失败（{ex.Message}），{delays[attempt]}ms 后重试");
-                await Task.Delay(delays[attempt], ct).ConfigureAwait(false);
+                await Task.Delay(delays[attempt], token).ConfigureAwait(false);
             }
         }
         throw new PlannerException("planner 传输失败：" + (last?.Message ?? "unknown"));

@@ -51,7 +51,7 @@
       <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
       <Setter Property="Padding" Value="12,10" />
       <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
     </Style>
@@ -61,7 +61,7 @@
       <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
       <Setter Property="Padding" Value="8,5" />
     </Style>
 
@@ -70,7 +70,7 @@
       <Setter Property="Background" Value="{DynamicResource CoaxPillBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxPillBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
       <Setter Property="Padding" Value="10,2" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <!-- 状态文本含路径时会很长，限宽 + 省略号，避免顶出面板右边界 -->
@@ -95,7 +95,7 @@
       <Setter Property="Padding" Value="11,0" />
       <Setter Property="FontSize" Value="11.5" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
@@ -116,7 +116,7 @@
     <Style Selector="TextBox.in">
       <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
       <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
       <Setter Property="FontSize" Value="11.5" />
       <Setter Property="Padding" Value="8,5" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -127,13 +127,13 @@
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     </Style>
     <Style Selector="ListBoxItem">
       <Setter Property="Padding" Value="6,3" />
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="FontSize" Value="11.5" />
-      <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     </Style>
     <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
@@ -148,7 +148,7 @@
 
       <!-- ══════════ 标题 + 状态 ══════════ -->
       <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
           <TextBlock Classes="title" Text="自动化（intelligence）" />
           <TextBlock Classes="label" Text="cron · tasks · git · 飞书 · auto-continue" />
         </StackPanel>
@@ -172,7 +172,7 @@
               <ListBox ItemsSource="{Binding Jobs}" SelectedItem="{Binding SelectedJob}" Height="104">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:CronJobRow">
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
                       <TextBlock Classes="value" Text="{Binding Id}" MinWidth="90" />
                       <TextBlock Classes="label" Text="{Binding MetaText}" />
                     </StackPanel>
@@ -182,7 +182,7 @@
               <TextBlock Classes="emptyHint" IsVisible="{Binding !Jobs.Count}"
                          Text="（无 cron 作业 · 填 id / cron / 提示后点「新增」）" />
             </Panel>
-            <StackPanel Grid.Column="1" Spacing="{DynamicResource CoaxSpaceSm}" Margin="8,0,0,0">
+            <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpaceSm}" Margin="8,0,0,0">
               <Button Classes="act" Content="启用/停用" Command="{Binding ToggleJobCommand}" />
               <Button Classes="act" Content="删除" Command="{Binding RemoveJobCommand}" />
               <Button Classes="act" Content="刷新" Command="{Binding RefreshJobsCommand}" />
@@ -195,7 +195,7 @@
               <ListBox ItemsSource="{Binding Reminders}" SelectedItem="{Binding SelectedReminder}" Height="96">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:CronReminderRow">
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
                       <TextBlock Classes="value" Text="{Binding Title}" MinWidth="150" />
                       <TextBlock Classes="label" Text="{Binding Preview}" />
                       <TextBlock Classes="label" Text="{Binding StateText}" />
@@ -206,7 +206,7 @@
               <TextBlock Classes="emptyHint" IsVisible="{Binding !HasReminders}"
                          Text="（暂无 cron 提醒 · 到点后逐条入列，切回工作区也不丢）" />
             </Panel>
-            <StackPanel Grid.Column="1" Spacing="{DynamicResource CoaxSpaceSm}" Margin="8,0,0,0">
+            <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpaceSm}" Margin="8,0,0,0">
               <Button Classes="act primary" Content="填入输入框" Command="{Binding ApplyReminderCommand}" />
               <Button Classes="act" Content="清空提醒" Command="{Binding ClearRemindersCommand}" />
             </StackPanel>
@@ -221,7 +221,7 @@
             <CheckBox Grid.Column="0" Content="启用 Validation" IsChecked="{Binding ValidationEnabled}" />
             <TextBlock Grid.Column="1" Classes="label" Margin="10,0,0,0"
                        Text="source=task 走 tasks.json（dependsOn / env / ${workspaceFolder}）；source=script 直跑命令" />
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
               <Button Classes="act primary" Content="运行验证" Command="{Binding RunValidationCommand}" />
               <Button Classes="act" Content="保存" Command="{Binding SaveValidationCommand}" />
             </StackPanel>
@@ -258,7 +258,7 @@
             <ListBox Height="92" ItemsSource="{Binding Tasks}" SelectedItem="{Binding SelectedTask}">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:TaskRow">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
                     <TextBlock Classes="value" Text="{Binding Label}" MinWidth="140" />
                     <TextBlock Classes="label" Text="{Binding MetaText}" />
                   </StackPanel>
@@ -269,7 +269,7 @@
           </Panel>
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
             <TextBox Grid.Column="0" Classes="in" Text="{Binding CommandText}" PlaceholderText="直接执行的 shell 命令" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="8,0,0,0">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="8,0,0,0">
               <Button Classes="act primary" Content="执行任务" Command="{Binding RunTaskCommand}" />
               <Button Classes="act" Content="执行命令" Command="{Binding RunCommandCommand}" />
               <Button Classes="act" Content="重载" Command="{Binding ReloadTasksCommand}" />
@@ -288,7 +288,7 @@
             <Button Classes="act" Content="诊断" Margin="0,0,6,6" Command="{Binding CollectDiagnosticsCommand}" />
             <Button Classes="act" Content="飞书推送" Margin="0,0,6,6" Command="{Binding PushFeishuCommand}" />
           </WrapPanel>
-          <StackPanel Grid.Row="1" Spacing="{DynamicResource CoaxSpaceXs}">
+          <StackPanel Grid.Row="1" Spacing="{StaticResource CoaxSpaceXs}">
             <TextBlock Classes="label" Text="{Binding FeishuText, StringFormat='飞书 webhook：{0}'}" />
             <TextBox Classes="in" Margin="0,2,0,0" Text="{Binding SuggestQuery}"
                      PlaceholderText="查询词（文件建议 / 上下文构建用）" />

@@ -1,0 +1,82 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:svc="using:Coax.Desktop.Services"
+             x:Class="Coax.Desktop.Views.QuickOpenView"
+             x:DataType="vm:QuickOpenViewModel">
+
+  <UserControl.Styles>
+    <Style Selector="Border.quickCard">
+      <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
+      <Setter Property="BoxShadow" Value="0 12 40 #00000055" />
+      <Setter Property="Padding" Value="12" />
+    </Style>
+    <Style Selector="TextBox.quickInput">
+      <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    </Style>
+    <Style Selector="ListBox.quickList">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.quickList ListBoxItem">
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    </Style>
+    <Style Selector="ListBox.quickList ListBoxItem:selected /template/ ContentPresenter">
+      <!-- 用 Fg16（与筛选胶囊同档）：主题 accent #3E4452 太暗，20% 混底只有 #272B33，
+           和卡片底 #23272E 几乎分不出来。 -->
+      <Setter Property="Background" Value="{DynamicResource CoaxFg16}" />
+    </Style>
+    <Style Selector="ListBox.quickList ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Classes="quickCard" Width="640" MaxHeight="500">
+    <DockPanel>
+      <TextBox DockPanel.Dock="Top" x:Name="SearchBox" Classes="quickInput"
+               Text="{Binding Query}" PlaceholderText="按文件名搜索（Ctrl+P）" />
+      <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusText}" FontSize="10.5"
+                 Foreground="{DynamicResource CoaxMuted}" Margin="2,7,0,0" />
+      <Panel Margin="0,8,0,0">
+        <ListBox x:Name="ResultsList" Classes="quickList" MaxHeight="390"
+                 ItemsSource="{Binding Results}" SelectedIndex="{Binding SelectedIndex}"
+                 DoubleTapped="OnResultsDoubleTapped">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="svc:QuickOpenHit">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
+                <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center"
+                              Foreground="{DynamicResource CoaxMutedBody}"
+                              Data="{StaticResource IconFileText}" />
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource CoaxFg}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Directory}" FontSize="10.5"
+                             Foreground="{DynamicResource CoaxMutedBody}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Border Grid.Column="2" IsVisible="{Binding Recent}" Background="{DynamicResource CoaxFg07}"
+                        CornerRadius="{StaticResource CoaxRadiusPill}" Padding="6,1" VerticalAlignment="Center">
+                  <TextBlock Text="最近" FontSize="9.5" Foreground="{DynamicResource CoaxAccent}" />
+                </Border>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock IsVisible="{Binding IsEmpty}" Text="{Binding StatusText}" FontSize="11.5"
+                   Foreground="{DynamicResource CoaxMuted}" HorizontalAlignment="Center"
+                   VerticalAlignment="Center" Margin="0,40,0,40" />
+      </Panel>
+    </DockPanel>
+  </Border>
+</UserControl>

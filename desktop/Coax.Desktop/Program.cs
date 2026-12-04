@@ -42,6 +42,35 @@ internal static class Program
     /// <summary><c>--exit-after &lt;秒&gt;</c>：到点自动退出（无人值守的取证运行）。</summary>
     public static int ExitAfterSeconds { get; private set; }
 
+    /// <summary><c>--mem-soak-turns &lt;n&gt;</c>：取证钩子，首轮之后继续发 n-1 轮，覆盖长会话内存。</summary>
+    public static int MemSoakTurns { get; private set; }
+
+    /// <summary><c>--mem-soak-input</c>：取证钩子，按 250 ms 间隔模拟键鼠输入并滚动会话流。</summary>
+    public static bool MemSoakInput { get; private set; }
+
+    /// <summary><c>--mem-soak-images &lt;dir&gt;</c>：取证钩子，把目录里的图片依次灌进共享缓存与查看器页签。</summary>
+    public static string? MemSoakImages { get; private set; }
+
+    /// <summary><c>--mem-soak-minimize &lt;秒&gt;</c>：取证钩子，到点最小化 4 s 再恢复。</summary>
+    public static int MemSoakMinimizeAt { get; private set; }
+
+    /// <summary><c>--ab-runtime art|blur:&lt;秒&gt;</c>：运行时 A/B，到点关掉艺术层或模糊。</summary>
+    public static string? AbRuntime { get; private set; }
+    public static string AbRuntimeTarget { get; private set; } = "";
+    public static int AbRuntimeAtSec { get; private set; }
+
+    /// <summary><c>--mem-soak-scroll-probe &lt;毫秒&gt;</c>：换页后等这么久再上翻一次，量首次滚动恢复。</summary>
+    public static int MemSoakScrollProbeMs { get; private set; }
+
+    /// <summary><c>--mem-soak-second-session &lt;id&gt;</c>：首条回放开始后再并发载入一条会话。</summary>
+    public static string? MemSoakSecondSession { get; private set; }
+
+    /// <summary><c>--mem-soak-page-at &lt;秒&gt;</c>：到点投递一次换页请求（不最小化，走 release 档）。</summary>
+    public static int MemSoakPageAt { get; private set; }
+
+    /// <summary><c>--mem-soak-cancel-second</c>：并发载入第二条后立刻撤掉它的收尾待办。</summary>
+    public static bool MemSoakCancelSecond { get; private set; }
+
     /// <summary><c>--shot &lt;dir&gt;</c>：界面取证模式，按工作台页签逐屏渲染 PNG 到该目录。</summary>
     public static string? ShotDirectory { get; private set; }
 
@@ -106,10 +135,10 @@ internal static class Program
     public static void Main(string[] args)
     {
         StartTrace.Mark("process.start");
-        // 持续输出时的托管分配速率高（每行一个行对象 + 分段），默认 gen2 阻塞回收会在 10 s
-        // 刷屏窗口里打出一两次 100–200 ms 的 STW 停顿（[TM3s] 的 fmax，渲染峰值只有 15 ms）。
-        // 交互进程优先要延迟：让 gen2 尽量并发完成，代价是堆略大（内存门槛仍有余额）。
-        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; }
+        // 交互进程要低延迟，但不能用 SustainedLowLatency 换内存：它把 gen2 一直压在后台，
+        // 堆与 LOH 只涨不收（实测空闲堆 250 MB、私有提交 395 MB）。默认的 Interactive 仍走
+        // 并发 gen2；真正的停顿由 MemoryGuard 在空闲窗口做一次压缩回收。
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.Interactive; }
         catch (Exception) { /* 运行时不允许改时保持默认 */ }
         // 取证模式：把 Avalonia 的日志（绑定错误走 Warning 级）落到文件。
         // LogToTrace 在无调试器时没有监听者，err.txt 为 0 字节并不能证明没有绑定错误。
@@ -173,6 +202,39 @@ internal static class Program
                     break;
                 case "--exit-after" when i + 1 < args.Length:
                     ExitAfterSeconds = int.TryParse(args[++i], out var exitIn) ? exitIn : 0;
+                    break;
+                case "--mem-soak-turns" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var soakTurns)) MemSoakTurns = Math.Max(0, soakTurns);
+                    break;
+                case "--mem-soak-input":
+                    MemSoakInput = true;
+                    break;
+                case "--mem-soak-images" when i + 1 < args.Length:
+                    MemSoakImages = args[++i];
+                    break;
+                case "--mem-soak-minimize" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var soakMinAt)) MemSoakMinimizeAt = Math.Max(1, soakMinAt);
+                    break;
+                case "--ab-runtime" when i + 1 < args.Length:
+                    AbRuntime = args[++i];
+                    var abParts = AbRuntime.Split(':');
+                    if (abParts.Length == 2 && int.TryParse(abParts[1], out var abAt))
+                    {
+                        AbRuntimeTarget = abParts[0];
+                        AbRuntimeAtSec = Math.Max(1, abAt);
+                    }
+                    break;
+                case "--mem-soak-scroll-probe" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var scrollProbeMs)) MemSoakScrollProbeMs = Math.Max(1, scrollProbeMs);
+                    break;
+                case "--mem-soak-second-session" when i + 1 < args.Length:
+                    MemSoakSecondSession = args[++i];
+                    break;
+                case "--mem-soak-page-at" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var soakPageAt)) MemSoakPageAt = Math.Max(1, soakPageAt);
+                    break;
+                case "--mem-soak-cancel-second":
+                    MemSoakCancelSecond = true;
                     break;
                 case "--shot" when i + 1 < args.Length:
                     ShotDirectory = args[++i];
@@ -249,8 +311,9 @@ internal static class Program
     /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>
     private static bool TakesValue(string flag) => flag is
         "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
-        or "--auto-elicit" or "--exit-after" or "--shot" or "--shot-wait" or "--shot-timeline"
-        or "--load-session" or "--grok-home";
+        or "--auto-elicit" or "--exit-after" or "--mem-soak-turns" or "--mem-soak-images" or "--shot" or "--shot-wait"
+        or "--shot-timeline" or "--load-session" or "--grok-home" or "--mem-soak-minimize" or "--ab-runtime"
+        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-page-at";
 
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，

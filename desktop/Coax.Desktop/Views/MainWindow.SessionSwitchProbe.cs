@@ -37,17 +37,20 @@ public partial class MainWindow
     /// </summary>
     static MainWindow()
     {
-        if (Environment.GetEnvironmentVariable(SessionSwitchProbeTrigger) != "1") return;
-        if (Program.ShotDirectory is { Length: > 0 }) return;
-        try
+        if (Environment.GetEnvironmentVariable(SessionSwitchProbeTrigger) == "1" &&
+            Program.ShotDirectory is not { Length: > 0 })
         {
-            Dispatcher.UIThread.Post(() => _ = SessionSwitchProbeBootstrapAsync(),
-                DispatcherPriority.Background);
+            try
+            {
+                Dispatcher.UIThread.Post(() => _ = SessionSwitchProbeBootstrapAsync(),
+                    DispatcherPriority.Background);
+            }
+            catch (Exception)
+            {
+                // 非 Avalonia 宿主（设计器 / 单测直接 new MainWindow）：探针不接。
+            }
         }
-        catch (Exception)
-        {
-            // 非 Avalonia 宿主（设计器 / 单测直接 new MainWindow）：探针不接。
-        }
+        OrchestratorPanelProbeWire();
     }
 
     private static async Task SessionSwitchProbeBootstrapAsync()

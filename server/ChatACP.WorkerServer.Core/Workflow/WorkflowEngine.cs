@@ -1485,7 +1485,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                 : new WorkflowPauseInfo { Kind = run.Pause.Kind, Message = run.Pause.Message },
             Steps = run.Steps.Select(s => new WorkflowStepRun
             {
-                Id = s.Id, Duty = s.Duty, Status = s.Status,
+                Id = s.Id, Label = s.Label, Duty = s.Duty, Status = s.Status,
                 SkippedReason = s.SkippedReason, ExportPath = s.ExportPath, LastError = s.LastError,
             }).ToList(),
             Events = run.Events.Select(e => new WorkflowEventRecord
@@ -1787,11 +1787,11 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             eng.FireChange(slot.WorkspaceId);
         }
 
-        private WorkflowStepRun AppendStep(string duty)
+        private WorkflowStepRun AppendStep(string duty, string? label = null)
         {
             _agentSeq++;
             var id = $"a{_agentSeq}";
-            var step = new WorkflowStepRun { Id = id, Duty = duty, Status = "pending" };
+            var step = new WorkflowStepRun { Id = id, Label = label ?? "", Duty = duty, Status = "pending" };
             lock (run)
             {
                 run.Steps.Add(step);
@@ -1840,7 +1840,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                 throw new ControlTokenException("budget", RhaiValue.Unit,
                     $"agent budget exceeded: {_spent}/{AgentBudget}");
             }
-            var step = AppendStep(opts.Duty);
+            var step = AppendStep(opts.Duty, opts.Label);
             AddEvent("agent", $"agent {opts.Duty} ({step.Id}) starting");
             step.Status = "waiting";
 

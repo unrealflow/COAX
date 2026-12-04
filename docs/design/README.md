@@ -1,0 +1,81 @@
+# docs/design 索引
+
+> 最后整理：2026-12-04。目录按状态划分，40 篇文档：待实现 2 篇、已完成 25 篇、废弃 13 篇。
+> 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
+
+## 1. 目录与状态
+
+| 目录 | 状态 | 含义 | 篇数 |
+|---|---|---|---|
+| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 25 |
+| `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 13 |
+
+本目录另有：
+
+- `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、终端后续期 N1–N6、验收缺口、明确不做）。
+- `README.md`：本索引。
+
+## 2. 待实现（2）
+
+| 文件 | 结论 |
+|---|---|
+| `todo/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标；P0–P2 清单已逐条转入 `BACKLOG.md` |
+| `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果接管、每轮工作区快照；三项均未实现 |
+
+## 3. 已完成（25）
+
+| 文件 | 结论 | 备注 |
+|---|---|---|
+| `done/2026-09-02-worker-server-dotnet-vue.md` | Worker Server v3 设计 | 面板与 ASP.NET 宿主部分已移除，`server/ChatACP.WorkerServer.Core` 仍在 |
+| `done/2026-09-02-worker-server-handoff.md` | 上述设计的实施交接 | 面板部分已废弃 |
+| `done/2026-10-14-nx-to-coax-ui-map.md` | ChatACP `nx-` 选择器 → Coax 控件映射 | 参考：UI 回归逐条回查 |
+| `done/2026-10-20-chat-acp-parity.md` | ChatACP 0.24.6 功能面对照基线 | 18 命令 / 88 消息 / 36 配置项 |
+| `done/2026-10-20-coax-desktop-round2-plan.md` | 第二轮五需求分阶段计划 | 各批次已验收 |
+| `done/2026-10-20-common-features-cindy-zcode-dsh.md` | cindy / zcode / dsh 共有功能清单 | 证据制 |
+| `done/2026-11-14-coax-open-issues-and-startup.md` | 待修问题清单与启动时间实测 | 除 §3 P3 明确豁免外已实现 |
+| `done/2026-11-14-coax-workspaces-agents-panels-parity.md` | 多工作区 / agent / 会话历史 / 面板对标 | 取代前一篇 §5.7 的零散结论 |
+| `done/2026-11-19-coax-architecture-and-maturity-review.md` | 架构与成熟度静态审查 | 审查报告，不等同实施验收 |
+| `done/2026-11-19-coax-defect-audit-and-fixes.md` | 缺陷审查与修复记录 | B 段已实施；A 段后续覆盖情况未逐条复核 |
+| `done/2026-11-20-chatacp-latest-commits-parity.md` | ChatACP 20 笔提交功能对照 | 被 11-24 round2 收口 |
+| `done/2026-11-20-coax-agent-terminal-visibility.md` | agent 终端可见性与可控性设计 | 参考：`Coax.Spike` 场景引用 |
+| `done/2026-11-24-chatacp-commit-inventory.md` | ChatACP 提交清单 | 取数 2026-12-01，HEAD `02541bb` |
+| `done/2026-11-24-chatacp-latest-commits-parity-round2.md` | 成熟度核查、缺口合并与缺陷修复 | 未验证项见其 §10 |
+| `done/2026-11-24-coax-parity-defect-audit.md` | 编排 / leader 四层闭环只读审计 | 缺陷由 round2 结清 |
+| `done/2026-11-24-nativeaot-compat-audit.md` | NativeAOT 兼容性静态审计 | |
+| `done/2026-11-24-nativeaot-migration-and-comparison.md` | NativeAOT 全量迁移与 IL / AOT 四维对比 | |
+| `done/2026-11-26-coax-defect-audit-r26.md` | 九条需求收口 + 额外问题核查 | 真实壁纸帧耗待取证 |
+| `done/2026-11-27-coax-ui-refactor.md` | 启动骨架、会话流选区、终端控件定稿 | 参考：§6.12 后续期已转 BACKLOG |
+| `done/2026-11-30-build-warning-cleanup.md` | 构建告警清零 | `build.ps1 -Dev -Force` 与 server 重建 0 warning |
+| `done/2026-11-30-scm-list-tree-menu.md` | SCM 卡死修复、List + Tree、Git 菜单 | 远端 / 凭据分支未验证 |
+| `done/2026-12-03-automation-quickopen.md` | 自动化任务顶层页 + Ctrl+P 快速打开 | OS 指针命中未验证 |
+| `done/2026-12-03-file-panel-menus-reveal.md` | 文件面板页签菜单、全量目录、选中与自动定位 | 拖拽排序 / 分屏 / Pin 未做 |
+| `done/2026-12-03-memory.md` | 内存口径复核（专用工作集） | 参考：源码注释引用，round-05 已整改 |
+| `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
+
+## 4. 废弃（13）
+
+| 文件 | 废弃原因 |
+|---|---|
+| `deprecated/2026-09-02-coax-usability-gap.md` | 旧 Vue 面板易用性分析与改进规格；面板已删除 |
+| `deprecated/2026-09-03-maturity-round2-gap.md` | Vue 面板 Round-2 差距与修复；面板已删除 |
+| `deprecated/2026-09-03-maturity-round3-gap.md` | Vue 面板 Round-3 shipped checklist；面板已删除 |
+| `deprecated/2026-09-03-ui-maturity-pass.md` | Vue 面板成熟度终审 pass；面板已删除 |
+| `deprecated/2026-09-04-maturity-round4-gap.md` | Vue 面板 Round-4 shipped checklist；面板已删除 |
+| `deprecated/2026-09-04-routine-round3-plan.md` | Vue 面板 Round-3 实施计划；面板已删除 |
+| `deprecated/2026-09-05-maturity-round5-gap.md` | Vue 面板 Round-5 首工作区旅程；面板已删除 |
+| `deprecated/2026-09-05-optimization-review.md` | Vue 面板全面优化清单；面板已删除 |
+| `deprecated/2026-09-07-maturity-round7-gap.md` | Vue 面板 Round-7 差距；面板已删除 |
+| `deprecated/2026-09-08-maturity-round8-gap.md` | Vue 面板 Round-8 差距；面板已删除 |
+| `deprecated/2026-10-13-chatacp-desktop-avalonia-shell-plan.md` | 「Avalonia 壳 + 原版扩展包」路线未采用 |
+| `deprecated/2026-10-13-grok-build-desktop-avalonia-plan.md` | 完整独立方案被实际实现与 11-27 定稿取代 |
+| `deprecated/2026-10-13-standalone-avalonia-full-rebuild-plan.md` | 独立重建方案被实际实现取代 |
+
+Vue 面板与 ASP.NET 宿主在提交 `8947029` 移除，上述 10 篇仅作历史对照。
+
+## 5. 新增与移动规则
+
+1. 文件名 `YYYY-MM-DD-<主题>.md`；标题下第一段写 `> 状态：…`（设计 / 实施中 / 已完成 / 废弃）。
+2. 新文档先放 `todo/`；代码落地并验收后移入 `done/`；目标代码删除或路线被取代后移入 `deprecated/`。
+3. 移动时同步更新本索引与 `BACKLOG.md` 的路径，并检查源码注释中的引用。
+4. 需要继续跟踪的项写入 `BACKLOG.md`，设计文档只保留结论与证据。

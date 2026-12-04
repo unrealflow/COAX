@@ -13,7 +13,7 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public sealed record CronJob(
     string Id, string Cron, string Prompt, bool Enabled,
-    DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "");
+    DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "", string Name = "");
 
 /// <summary>auto-continue 判定结果；<see cref="Continue"/> 为 true 时 <see cref="Prompt"/> 是要重发的提示。</summary>
 public sealed record AutoContinueDecision(bool Continue, string? Prompt, string Reason);
@@ -134,6 +134,101 @@ public sealed class AutomationService : IAsyncDisposable
         return removed;
     }
 
+    // ─────────────────── 顶层自动化页：跨工作区的共享作业面 ───────────────────
+
+    /// <summary>全部工作区的作业（自动化任务页按工作区标注展示，不按当前工作区过滤）。</summary>
+    public static IReadOnlyList<CronJob> AllJobs
+    {
+        get
+        {
+            lock (CronGate)
+            {
+                EnsureCronLoadedLocked();
+                return CronJobs.ToList();
+            }
+        }
+    }
+
+    /// <summary>新增或更新一条作业（按 id + 工作区定位）。返回落盘后的作业。</summary>
+    public static CronJob UpsertJob(string id, string name, string cron, string prompt, string workspace,
+        bool enabled = true)
+    {
+        CronJob job;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(workspace);
+            var index = CronJobs.FindIndex(j => j.Id == id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
+            var last = index >= 0 ? CronJobs[index].LastRun : null;
+            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron) : null, last, target, name);
+            if (index >= 0) CronJobs[index] = job;
+            else CronJobs.Add(job);
+            PersistLocked();
+        }
+        NotifyOwners();
+        return job;
+    }
+
+    /// <summary>删除指定工作区的作业（id 在不同工作区可重复，不能只按 id 删）。</summary>
+    public static bool DeleteJob(string id, string workspace)
+    {
+        bool removed;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(workspace);
+            removed = CronJobs.RemoveAll(j => j.Id == id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed) PersistLocked();
+        }
+        if (removed) NotifyOwners();
+        return removed;
+    }
+
+    public static void SetJobEnabled(string id, string workspace, bool enabled)
+    {
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(workspace);
+            var index = CronJobs.FindIndex(j => j.Id == id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return;
+            var job = CronJobs[index];
+            CronJobs[index] = job with
+            {
+                Enabled = enabled,
+                NextRun = enabled ? NextOrNull(job.Cron) : null,
+            };
+            PersistLocked();
+        }
+        NotifyOwners();
+    }
+
+    /// <summary>立即触发一次（不改下次计划）：落到目标工作区的 JobFired，与到点路径同一处理。</summary>
+    public static bool FireNow(string id, string workspace)
+    {
+        CronJob fired;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(workspace);
+            var index = CronJobs.FindIndex(j => j.Id == id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return false;
+            fired = CronJobs[index] with { LastRun = DateTimeOffset.Now };
+            CronJobs[index] = fired;
+            PersistLocked();
+        }
+        NotifyOwners();
+        var owner = OwnerFor(fired);
+        if (owner is null) return false;
+        try { owner.JobFired?.Invoke(fired); }
+        catch (Exception ex) { owner._log?.Invoke($"[automation] 手动触发异常：{ex.GetType().Name}"); }
+        return true;
+    }
+
     public void SetJobEnabled(string id, bool enabled)
     {
         lock (CronGate)
@@ -250,7 +345,13 @@ public sealed class AutomationService : IAsyncDisposable
             try { owner.Changed?.Invoke(); }
             catch (Exception) { /* 单个面板回调失败不影响其他工作区 */ }
         }
+        // 顶层自动化页监听共享表：任何工作区增删改都能刷新。
+        try { ChangedShared?.Invoke(); }
+        catch (Exception) { /* 页面未挂载或已释放 */ }
     }
+
+    /// <summary>共享 cron 表的变更（任意工作区）；回调可能来自调度线程，订阅方自行回 UI 线程。</summary>
+    public static event Action? ChangedShared;
 
     private static void LogOwners(string message)
     {
@@ -314,7 +415,8 @@ public sealed class AutomationService : IAsyncDisposable
                     enabled,
                     enabled ? NextOrNull(cron) : null,
                     ParseTime(o["lastRun"]),
-                    Str(o, "workspace") ?? ""));
+                    Str(o, "workspace") ?? "",
+                    Str(o, "name") ?? ""));
             }
             return list;
         }
@@ -355,6 +457,7 @@ public sealed class AutomationService : IAsyncDisposable
                         ["id"] = job.Id,
                         ["cron"] = job.Cron,
                         ["prompt"] = job.Prompt,
+                        ["name"] = job.Name,
                         ["enabled"] = job.Enabled,
                         ["lastRun"] = job.LastRun?.ToString("o"),
                         ["workspace"] = job.Workspace,

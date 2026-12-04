@@ -58,7 +58,10 @@ public static class R2Scenario
             () => "目标",
             text => { sends.Add(text); return Task.CompletedTask; });
 
-        service.Arm(target);
+        var armedReceipt = service.Arm(target);
+        // Goal 回执读 Arm 的结果，不读 HasCarrier：没有 reviewer 载体也能武装（修 FAIL 回执）。
+        Check(failures, "R2-ARM-RECEIPT", armedReceipt && service.Active,
+            $"receipt={armedReceipt} active={service.Active} carriers=0");
 
         Check(failures, "R2-ARM-STATE", service.Active && service.Snapshot().Phase == ReviewLoopPhase.Armed,
             service.Snapshot().Phase.ToString());

@@ -13,7 +13,7 @@
 
       <!-- 标题栏：标题 / 条数 · 运行数 / 会话与起止 / 用量 / 清除已完成 -->
       <Border Grid.Row="0" Classes="agentTermStrip">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}"
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
               Margin="12,7">
           <TextBlock Grid.Column="0" Classes="agentTermIcon" Text="⚡" VerticalAlignment="Center" />
 
@@ -59,7 +59,7 @@
                 <StackPanel>
                   <Grid RowDefinitions="Auto,Auto,Auto" Margin="0,2">
                     <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto"
-                          ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                          ColumnSpacing="{StaticResource CoaxSpaceMd}">
                       <TextBlock Grid.Column="0" Classes="agentTermGlyph"
                                  Classes.ok="{Binding IsOk}" Classes.aborted="{Binding IsAborted}"
                                  Classes.failed="{Binding IsFailed}" Classes.timedout="{Binding IsTimedOut}"
@@ -106,7 +106,7 @@
 
         <!-- 空态与其它页面同形：说明这一页存在的意义，而不是一块空白。 -->
         <Border Classes="detailsEmpty" IsVisible="{Binding IsEmpty}">
-          <StackPanel Spacing="{DynamicResource CoaxSpaceMd}" MaxWidth="320"
+          <StackPanel Spacing="{StaticResource CoaxSpaceMd}" MaxWidth="320"
                       HorizontalAlignment="Center" VerticalAlignment="Center">
             <TextBlock Classes="emptyTitle" Text="{Binding EmptyTitle}"
                        HorizontalAlignment="Center" />

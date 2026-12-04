@@ -405,7 +405,8 @@ public static class OrchestratorPlanCompiler
     /// 把次要任务通道编译成固定 Rhai 模板：design 与无依赖波次进 wave 1 的 parallel，
     /// 有依赖的波次串行并有守卫。主任务不在这里出现。
     /// </summary>
-    public static string CompilePlanToRhai(OrchestratorCompiledPlan plan, string planId, string originText)
+    public static string CompilePlanToRhai(OrchestratorCompiledPlan plan, string planId, string originText,
+        string? sessionContext = null)
     {
         if (plan.Simple) throw new InvalidOperationException("simple 计划不应编译为 workflow 脚本");
         var primary = plan.Primary ?? throw new InvalidOperationException("计划缺少 primary，无法编译");
@@ -418,9 +419,11 @@ public static class OrchestratorPlanCompiler
         var vars = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < emitted.Count; i++) vars[emitted[i].Id] = $"s{i}";
 
+        var contextBlock = OrchestratorSessionDigest.Block(sessionContext);
         var inputText = Clamp(
             $"用户原话：\n{originText}\n\n验收目标：\n{plan.Goal}\n\n" +
-            "主任务由 Primary 在主会话执行，不在本脚本内；本脚本只执行可并行的次要任务。",
+            "主任务由 Primary 在主会话执行，不在本脚本内；本脚本只执行可并行的次要任务。" +
+            (contextBlock.Length > 0 ? "\n\n" + contextBlock : ""),
             12000);
 
         var effWaves = plan.Waves.Count > 0

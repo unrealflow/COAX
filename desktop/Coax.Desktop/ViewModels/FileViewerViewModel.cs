@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -76,10 +77,14 @@ public sealed partial class EditorTab : ObservableObject
 
     public DateTime CachedWriteTime { get; set; }
 
+    /// <summary>缓存正文的字符数估算：页签组按它做总预算，超出时丢弃非活动页签的缓存。</summary>
+    public long CachedChars { get; set; }
+
     public void Invalidate()
     {
         CachedLines = null;
         CachedMarkdown = null;
+        CachedChars = 0;
         CachedLength = 0;
         CachedWriteTime = default;
     }
@@ -134,6 +139,11 @@ public partial class FileViewerViewModel : ObservableObject
     }
 
     public string Root { get; }
+
+    /// <summary>页签组缓存正文总量上限（字符，约 24 MB UTF-16）：多开大文件不能无边界堆积。</summary>
+    private const long MaxTabCacheChars = 12_000_000;
+
+    private long _tabCacheChars;
 
     public ObservableCollection<CrumbItem> Breadcrumbs { get; }
 
@@ -359,6 +369,15 @@ public partial class FileViewerViewModel : ObservableObject
 
     public bool HasTabs => Tabs.Count > 0;
 
+    /// <summary>复制路径类菜单项：由视图层落到剪贴板。</summary>
+    public event Action<string>? RequestClipboardText;
+
+    /// <summary>页签激活（点击页签 / 打开 / 关闭后接替）：宿主据此在文件树里定位。</summary>
+    public event Action<string>? TabActivated;
+
+    /// <summary>「在文件树中定位」菜单项：宿主展开文件面板并选中。</summary>
+    public event Action<string>? RevealInTreeRequested;
+
     [ObservableProperty]
     private EditorTab? _activeTab;
 
@@ -374,7 +393,11 @@ public partial class FileViewerViewModel : ObservableObject
             OnPropertyChanged(nameof(HasTabs));
         }
         ActivateTab(tab);
+        Opened?.Invoke(full);
     }
+
+    /// <summary>文件被打开（树 / 工具行 / Ctrl+P 共用）：宿主据此更新「最近打开」。</summary>
+    public event Action<string>? Opened;
 
     private void ActivateTab(EditorTab tab)
     {
@@ -382,6 +405,7 @@ public partial class FileViewerViewModel : ObservableObject
         _loadGeneration++;
         foreach (var other in Tabs) other.IsActive = ReferenceEquals(other, tab);
         ActiveTab = tab;
+        TabActivated?.Invoke(tab.Path);
         tab.IsDirty = false;
         if (TryRestoreTab(tab)) return;
         LoadFile(tab.Path);
@@ -396,12 +420,14 @@ public partial class FileViewerViewModel : ObservableObject
             var info = new FileInfo(tab.Path);
             if (!info.Exists || info.Length != tab.CachedLength || info.LastWriteTimeUtc != tab.CachedWriteTime)
             {
+                _tabCacheChars -= tab.CachedChars;
                 tab.Invalidate();
                 return false;
             }
         }
         catch
         {
+            _tabCacheChars -= tab.CachedChars;
             tab.Invalidate();
             return false;
         }
@@ -441,6 +467,8 @@ public partial class FileViewerViewModel : ObservableObject
         if (tab is null) return;
         var index = Tabs.IndexOf(tab);
         if (index < 0) return;
+        _tabCacheChars -= tab.CachedChars;
+        tab.Invalidate();
         Tabs.RemoveAt(index);
         OnPropertyChanged(nameof(HasTabs));
         if (ReferenceEquals(ActiveTab, tab))
@@ -453,9 +481,75 @@ public partial class FileViewerViewModel : ObservableObject
     [RelayCommand]
     private void CloseAllTabs()
     {
+        foreach (var tab in Tabs) tab.Invalidate();
+        _tabCacheChars = 0;
         Tabs.Clear();
         OnPropertyChanged(nameof(HasTabs));
         CloseCore();
+    }
+
+    /// <summary>关闭其他页签，保留 keep 并激活它。</summary>
+    public void CloseOtherTabs(EditorTab? keep)
+    {
+        if (keep is null) return;
+        foreach (var tab in Tabs.Where(t => !ReferenceEquals(t, keep)).ToList())
+        {
+            _tabCacheChars -= tab.CachedChars;
+            tab.Invalidate();
+            Tabs.Remove(tab);
+        }
+        OnPropertyChanged(nameof(HasTabs));
+        ActivateTab(keep);
+    }
+
+    /// <summary>关闭 anchor 右侧的页签；活动页签被关掉时回到 anchor。</summary>
+    public void CloseTabsToRight(EditorTab? anchor)
+    {
+        if (anchor is null) return;
+        var index = Tabs.IndexOf(anchor);
+        if (index < 0) return;
+        var activeRemoved = false;
+        for (var i = Tabs.Count - 1; i > index; i--)
+        {
+            var tab = Tabs[i];
+            if (ReferenceEquals(tab, ActiveTab)) activeRemoved = true;
+            _tabCacheChars -= tab.CachedChars;
+            tab.Invalidate();
+            Tabs.RemoveAt(i);
+        }
+        OnPropertyChanged(nameof(HasTabs));
+        if (Tabs.Count == 0) CloseCore();
+        else if (activeRemoved) ActivateTab(anchor);
+    }
+
+    public void CopyPathOf(EditorTab? tab)
+    {
+        if (tab is not null) RequestClipboardText?.Invoke(tab.Path);
+    }
+
+    public void CopyRelativePathOf(EditorTab? tab)
+    {
+        if (tab is null) return;
+        RequestClipboardText?.Invoke(Path.GetRelativePath(Root, tab.Path));
+    }
+
+    public void CopyNameOf(EditorTab? tab)
+    {
+        if (tab is not null) RequestClipboardText?.Invoke(tab.Name);
+    }
+
+    public void RevealInExplorerOf(EditorTab? tab)
+    {
+        if (tab is null || !File.Exists(tab.Path)) return;
+        Process.Start(new ProcessStartInfo("explorer.exe", "/select, \"" + tab.Path + "\"")
+        {
+            UseShellExecute = true,
+        });
+    }
+
+    public void RequestRevealInTree(EditorTab? tab)
+    {
+        if (tab is not null) RevealInTreeRequested?.Invoke(tab.Path);
     }
 
     /// <summary>Ctrl+Tab / Ctrl+Shift+Tab：在页签组里循环。</summary>
@@ -521,6 +615,16 @@ public partial class FileViewerViewModel : ObservableObject
             var writeTime = info.Exists ? info.LastWriteTimeUtc : default;
             var tab = TabFor(full);
 
+            // 文本预览上限：整篇读盘 + Replace/Split 分词会在托管堆上留好几份文本；
+            // 不设上限时打开几百 MB 的日志会把进程顶到 GB 级（GC 提交上限 176 MB 时直接 OOM）。
+            if (length > MaxTextPreviewBytes)
+            {
+                ErrorText = $"文件过大（{length / (1024.0 * 1024.0):0.0} MiB），超过预览上限 " +
+                            $"{MaxTextPreviewBytes / (1024 * 1024)} MiB。";
+                Kind = PreviewKind.Empty;
+                return;
+            }
+
             if (ext is ".md" or ".markdown")
             {
                 LoadingText = $"{FileName} 正在读取…";
@@ -540,10 +644,7 @@ public partial class FileViewerViewModel : ObservableObject
                 Kind = PreviewKind.Markdown;
                 if (tab is not null)
                 {
-                    tab.CachedMarkdown = markdown;
-                    tab.CachedLines = null;
-                    tab.CachedLength = length;
-                    tab.CachedWriteTime = writeTime;
+                    CacheMarkdown(tab, markdown, length, writeTime);
                 }
                 return;
             }
@@ -616,7 +717,8 @@ public partial class FileViewerViewModel : ObservableObject
     {
         if (!double.IsFinite(dipWidth) || dipWidth <= 0) return;
         if (!double.IsFinite(renderScale) || renderScale <= 0) renderScale = 1.0;
-        var pixels = (int)Math.Round(Math.Clamp(dipWidth, 160, 4096) * renderScale);
+        // 预览按视口降采样；上限 1600 像素，4K 屏也只为这一张图付 1600 宽的位图。
+        var pixels = (int)Math.Round(Math.Clamp(dipWidth, 160, 1600) * renderScale);
         if (pixels >= 160) _imagePixelWidth = pixels;
     }
 
@@ -644,6 +746,9 @@ public partial class FileViewerViewModel : ObservableObject
     /// <summary>超过此长度的文本只按纯文本展示，不再跑语法高亮（2 MiB 是首屏时延的分水岭）。</summary>
     private const int HighlightLimit = 2 * 1024 * 1024;
 
+    /// <summary>文本预览上限：更大的文件只给提示，不整篇读进内存。</summary>
+    private const long MaxTextPreviewBytes = 8L * 1024 * 1024;
+
     /// <summary>无高亮的语言标记：<see cref="Scan"/> 见到它直接返回整行一个 Plain 片段。</summary>
     private const string PlainLang = "plain";
 
@@ -656,12 +761,46 @@ public partial class FileViewerViewModel : ObservableObject
         if (tab is not null) CacheLines(tab, lines, length, writeTime);
     }
 
-    private static void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime)
+    private void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime)
     {
+        long chars = 0;
+        foreach (var line in lines) chars += line.Source.Length + (long)line.Tokens.Count * 4;
+        SetTabCache(tab, chars);
         tab.CachedLines = lines;
         tab.CachedMarkdown = null;
         tab.CachedLength = length;
         tab.CachedWriteTime = writeTime;
+        TrimTabCaches(tab);
+    }
+
+    private void CacheMarkdown(EditorTab tab, string markdown, long length, DateTime writeTime)
+    {
+        SetTabCache(tab, markdown.Length);
+        tab.CachedMarkdown = markdown;
+        tab.CachedLines = null;
+        tab.CachedLength = length;
+        tab.CachedWriteTime = writeTime;
+        TrimTabCaches(tab);
+    }
+
+    private void SetTabCache(EditorTab tab, long chars)
+    {
+        _tabCacheChars -= tab.CachedChars;
+        tab.CachedChars = chars;
+        _tabCacheChars += chars;
+    }
+
+    /// <summary>超出总预算时丢弃非活动页签的缓存；切回该页签时按磁盘内容重读。</summary>
+    private void TrimTabCaches(EditorTab keep)
+    {
+        if (_tabCacheChars <= MaxTabCacheChars) return;
+        foreach (var tab in Tabs)
+        {
+            if (ReferenceEquals(tab, keep) || ReferenceEquals(tab, ActiveTab)) continue;
+            _tabCacheChars -= tab.CachedChars;
+            tab.Invalidate();
+            if (_tabCacheChars <= MaxTabCacheChars) return;
+        }
     }
 
     /// <summary>文本 / Markdown 顶替图片预览时释放位图（全尺寸解码的大图很占内存）。</summary>

@@ -65,6 +65,23 @@ public sealed class BackdropGlass : Border
         ClipToBounds = true;
     }
 
+    private static readonly List<BackdropGlass> Live = new();
+
+    /// <summary>运行时 A/B：到点关掉艺术层 / 模糊，不重启进程。</summary>
+    public static bool AbNoArt { get; private set; }
+    public static bool AbNoBlur { get; private set; }
+
+    public static void SetRuntimeAb(bool noArt, bool noBlur)
+    {
+        AbNoArt |= noArt;
+        AbNoBlur |= noBlur;
+        foreach (var view in Live.ToArray())
+        {
+            view.InvalidateArrange();
+            view.Sync();
+        }
+    }
+
     public string? LayerName
     {
         get => GetValue(LayerNameProperty);
@@ -111,11 +128,13 @@ public sealed class BackdropGlass : Border
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        Live.Add(this);
         LayoutUpdated += OnLayoutUpdated;
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        Live.Remove(this);
         LayoutUpdated -= OnLayoutUpdated;
         _layer = null;
         base.OnDetachedFromVisualTree(e);
@@ -157,11 +176,15 @@ public sealed class BackdropGlass : Border
         _wash.CornerRadius = cr;
         _base.Background = BaseBrush;
 
-        var alpha = Math.Clamp(ArtOpacity, 0, 1);
+        // AB（临时）：定位回放收尾的原生 / LOH 峰值来源，落地后删除。
+        // 取证：启动开关与运行时开关都走这里，运行时切换后由 SetRuntimeAb 主动 Sync 一次。
+        var abNoArt = AbNoArt || Environment.GetEnvironmentVariable("COAX_AB_NO_ART") == "1";
+        var abNoBlur = AbNoBlur || Environment.GetEnvironmentVariable("COAX_AB_NO_BLUR") == "1";
+        var alpha = abNoArt ? 0 : Math.Clamp(ArtOpacity, 0, 1);
         _art.Opacity = alpha;
         _wash.Opacity = alpha * 0.55;
 
-        var radius = Math.Clamp(BlurRadius, 0, 64);
+        var radius = abNoBlur ? 0 : Math.Clamp(BlurRadius, 0, 64);
         if (Math.Abs(radius - _appliedBlur) > 0.01)
         {
             _appliedBlur = radius;

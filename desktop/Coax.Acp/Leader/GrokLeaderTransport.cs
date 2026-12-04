@@ -86,6 +86,8 @@ public sealed class GrokLeaderClient : IAsyncDisposable
     private Task? _readLoop;
     private volatile bool _closed;
     private int _registerSettled;
+    /// <summary>诊断日志（审计 D-10：发送 / 心跳失败不能静默消失）。</summary>
+    private Action<string>? _log;
 
     private GrokLeaderClient(NamedPipeClientStream pipe, string address)
     {
@@ -125,6 +127,7 @@ public sealed class GrokLeaderClient : IAsyncDisposable
         var pipe = new NamedPipeClientStream(server, name, PipeDirection.InOut,
             PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Impersonation);
         var client = new GrokLeaderClient(pipe, pipePath);
+        client._log = log;
         try
         {
             using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -216,8 +219,10 @@ public sealed class GrokLeaderClient : IAsyncDisposable
             await WriteFrameAsync(frame, ct).ConfigureAwait(false);
             return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            // 上层已在排空/状态里收口；这里保留一条原因，避免「消息丢了但日志是干净的」（D-10）。
+            _log?.Invoke($"[leader] 发送失败（{Address}）：{ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }
@@ -229,7 +234,11 @@ public sealed class GrokLeaderClient : IAsyncDisposable
         {
             await WriteFrameAsync(LeaderFrameDecoder.EncodeFrame("""{"type":"ping"}"""), ct).ConfigureAwait(false);
         }
-        catch (Exception) { /* 连接已断：由关闭事件收口 */ }
+        catch (Exception ex)
+        {
+            // 连接已断：由关闭事件收口；心跳失败仍要留一条原因（D-10）。
+            _log?.Invoke($"[leader] 心跳失败（{Address}）：{ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private async Task WriteFrameAsync(byte[] frame, CancellationToken ct = default)

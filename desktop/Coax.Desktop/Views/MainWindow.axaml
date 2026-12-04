@@ -23,6 +23,14 @@
     <DataTemplate x:Key="TerminalPaneTemplate" x:DataType="vm:TerminalViewModel">
       <views:TerminalPanel />
     </DataTemplate>
+    <!-- 顶层自动化任务页：首次打开 AutomationPage 非 null 时才实例化。 -->
+    <DataTemplate x:Key="AutomationPageTemplate" x:DataType="vm:AutomationPageViewModel">
+      <views:AutomationPageView />
+    </DataTemplate>
+    <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
+    <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
+      <views:QuickOpenView />
+    </DataTemplate>
   </Window.Resources>
 
   <!-- ══════════ 三栏面板样式（左导航 rail / SidePane / 终端 / 文件树 / 文件查看器 / Diff / @提及）══════════ -->
@@ -77,7 +85,7 @@
     <Border x:Name="SidebarShell" Grid.Row="1" Grid.Column="0" Classes="leftRail" ClipToBounds="True">
       <Grid ColumnDefinitions="Auto,*">
         <StackPanel Grid.Column="0" x:Name="SidebarRail" Width="56" Margin="0,6"
-                    HorizontalAlignment="Center" Spacing="{DynamicResource CoaxSpaceSm}"
+                    HorizontalAlignment="Center" Spacing="{StaticResource CoaxSpaceSm}"
                     IsVisible="{Binding SidebarRailShown}">
           <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
                   Command="{Binding TogglePaletteCommand}">
@@ -94,6 +102,15 @@
           <!-- 折叠态要能直接起会话、切工作区（L4）：新建键 + 每个工作区一枚首字图标。 -->
           <Button Classes="railBtn" ToolTip.Tip="新建会话 (Ctrl+N)" Command="{Binding NewSessionCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconPlus}" StrokeThickness="2.2" />
+          </Button>
+          <Button Classes="railBtn automationRailBtn" ToolTip.Tip="自动化任务"
+                  Classes.automationActive="{Binding AutomationPageOpen}"
+                  Command="{Binding ToggleAutomationPageCommand}">
+            <Panel>
+              <ctl:CoaxIcon Data="{StaticResource IconZap}" />
+              <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
+                       VerticalAlignment="Top" IsVisible="{Binding HasAutomationBadge}" />
+            </Panel>
           </Button>
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
@@ -114,13 +131,13 @@
         </StackPanel>
 
         <DockPanel Grid.Column="1" x:Name="SidebarContent" IsVisible="{Binding !SidebarRailShown}">
-          <StackPanel DockPanel.Dock="Top" Spacing="{DynamicResource CoaxSpaceSm}">
+          <StackPanel DockPanel.Dock="Top" Spacing="{StaticResource CoaxSpaceSm}">
             <!-- 品牌行（dsh logoRow 实测 60 高、内容左缘 x=8）：品牌 + 折叠键。空白处同样是窗口拖拽区；
                  透明底是命中前提——空 Grid 不参与命中的话，按下会穿透到背景层。 -->
             <Grid Height="60" ColumnDefinitions="Auto,*,Auto" Margin="10,0,6,0" Background="Transparent"
                   PointerPressed="OnHeaderPointerPressed" PointerMoved="OnHeaderPointerMoved"
                   PointerReleased="OnHeaderPointerReleased" DoubleTapped="OnHeaderDoubleTapped">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <ctl:CoaxIcon Width="24" Height="24" StrokeThickness="0"
                               Fill="{DynamicResource CoaxBrandBrush}"
                               Data="{StaticResource IconAcpMark}" />
@@ -137,7 +154,7 @@
             </Grid>
 
             <!-- 应用级入口（原 56px rail 的搬移，横排）：文件菜单 → 命令面板 → 主题包 → 设置 -->
-            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}" Margin="10,0,8,2">
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="10,0,8,2">
               <!-- 文件菜单（对标 VS Code 菜单栏的 File）：打开工作区（目录选择器）+ 最近工作区。
                    工作区 = 启动目录（`cwd` 参数）；选中后在新窗口打开，与 VS Code 的 Open Folder 同形。 -->
               <Button Classes="fileMenuBtn" VerticalAlignment="Center"
@@ -162,7 +179,7 @@
                     </MenuItem>
                   </MenuFlyout>
                 </Button.Flyout>
-                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                   <TextBlock Text="文件" />
                   <ctl:CoaxIcon Width="10" Height="10" StrokeThickness="1.7"
                                 Data="{StaticResource IconChevronDown}" />
@@ -182,9 +199,30 @@
               </Button>
             </StackPanel>
 
+            <!-- 顶层入口：自动化任务。与工作区并列、常驻可见；打开后主区换成任务列表 + 新建抽屉。 -->
+            <Button Classes="rowBtn automationNav" Classes.active="{Binding AutomationPageOpen}"
+                    Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Command="{Binding ToggleAutomationPageCommand}"
+                    ToolTip.Tip="自动化任务：按 cron 计划让 agent 执行">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                              Data="{StaticResource IconZap}" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Text="自动化任务" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+                  <TextBlock Classes="toolKind" Text="定时 · 计划 · 运行记录" />
+                </StackPanel>
+                <Border Grid.Column="2" IsVisible="{Binding HasAutomationBadge}"
+                        Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
+                        Padding="6,1" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding AutomationTaskCountText}" FontSize="10"
+                             Foreground="{DynamicResource CoaxAccent}" />
+                </Border>
+              </Grid>
+            </Button>
+
             <!-- AGENT 预设：nx `label.agent-wrap{inline-flex;gap:6px}` 的 `select#agentSelect.header-select`，
                  候选 displayName ?? name，切换即重启，回合进行中 disabled。 -->
-            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="10,0,8,6">
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="10,0,8,6">
               <TextBlock Classes="agentLabel" Text="AGENT" VerticalAlignment="Center" />
               <Panel VerticalAlignment="Center">
                 <ComboBox Classes="headerSelect" ItemsSource="{Binding AgentOptions}"
@@ -196,7 +234,7 @@
             </StackPanel>
             <Button Classes="rowBtn" Command="{Binding NewSessionCommand}" Margin="0,0,0,2"
                     ToolTip.Tip="在当前工作区启动一个新 agent（新会话）">
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
                 <ctl:CoaxIcon Data="{StaticResource IconPlus}" Width="14" Height="14" />
                 <TextBlock Text="新 agent" FontWeight="SemiBold" />
               </StackPanel>
@@ -204,7 +242,7 @@
             <Button Classes="optionBtn" Content="添加工作区…" Command="{Binding AddWorkspaceCommand}"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
             <Border Classes="card" IsVisible="{Binding HasRenamingWorkspace}" Padding="8,6">
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                 <TextBox Grid.Column="0" Classes="field" Text="{Binding RenameWorkspaceName}"
                          PlaceholderText="新的工作区名称" />
                 <Button Grid.Column="1" Classes="optionBtn" Content="保存"
@@ -226,7 +264,7 @@
             <ItemsControl x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:WorkspaceRow">
-                  <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" Margin="0,2,0,6">
+                  <StackPanel Spacing="{StaticResource CoaxSpace2xs}" Margin="0,2,0,6">
                     <!-- 工作区行：单击切主区视图；双击在该工作区起一个新 agent（见 code-behind
                          的 OnWorkspaceTreePressed）。行序稳定，双击不会落到别的行上。 -->
                     <Grid ColumnDefinitions="*,Auto">
@@ -236,11 +274,11 @@
                               HorizontalContentAlignment="Left"
                               Tag="workspace-row"
                               ToolTip.Tip="{Binding Tip}">
-                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                           <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.8"
                                         Data="{StaticResource IconFolderTree}" />
-                          <StackPanel Grid.Column="1" Spacing="{DynamicResource CoaxSpace2xs}">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                          <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpace2xs}">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                               <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="{DynamicResource CoaxFsChrome}"
                                          FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                               <Ellipse Grid.Column="1" Classes="wsRunDot" Width="6" Height="6"
@@ -277,7 +315,7 @@
                     <ItemsControl ItemsSource="{Binding Agents}" Margin="16,0,0,0">
                       <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                          <StackPanel Spacing="{DynamicResource CoaxSpace2xs}" />
+                          <StackPanel Spacing="{StaticResource CoaxSpace2xs}" />
                         </ItemsPanelTemplate>
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
@@ -288,10 +326,10 @@
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenAgentCommand}"
                                     CommandParameter="{Binding}" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Left" ToolTip.Tip="{Binding Tip}">
-                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                                 <Ellipse Grid.Column="0" Classes="historyDot"
                                          Classes.active="{Binding IsActive}" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Spacing="{DynamicResource CoaxSpace2xs}">
+                                <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpace2xs}">
                                   <TextBlock Text="{Binding Title}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
                                              TextTrimming="CharacterEllipsis" />
                                   <TextBlock Classes="toolKind" Text="{Binding Status}"
@@ -299,7 +337,7 @@
                                 </StackPanel>
                                 <Border Grid.Column="2" IsVisible="{Binding HasUnread}"
                                         VerticalAlignment="Center" Background="{DynamicResource CoaxFg09}"
-                                        CornerRadius="{DynamicResource CoaxRadiusSm}" Padding="5,1">
+                                        CornerRadius="{StaticResource CoaxRadiusSm}" Padding="5,1">
                                   <TextBlock Text="{Binding UnreadText}" FontSize="10"
                                              Foreground="{DynamicResource CoaxAccent}" />
                                 </Border>
@@ -345,6 +383,13 @@
                HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="True"
                IsHitTestVisible="False" />
 
+    <!-- 顶层自动化任务页：覆盖会话栏 + 右栏，左栏保留。Content 首次打开才由 VM 创建，
+         空 Content 时模板不实例化，空闲时不占控件 / 样式内存。 -->
+    <ContentControl x:Name="AutomationPageHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
+                    ZIndex="10" IsVisible="{Binding AutomationPageOpen}"
+                    Content="{Binding AutomationPage}"
+                    ContentTemplate="{StaticResource AutomationPageTemplate}" />
+
     <!-- 会话栏：会话流 / 变更条 / 输入卡三行（对标 nx `.transcript` + `.changes` + `.composer` 的纵向堆叠） -->
     <!-- 右栏最大化 / 窄窗覆盖时这一列会被压到 0 宽，但子元素（空态 hero、变更条、输入卡）仍按
          自己量到的宽度画：不裁就涂到右栏和侧栏上。裁在这一层，卡的内外边距与投影都不受影响。 -->
@@ -357,7 +402,7 @@
               PointerPressed="OnHeaderPointerPressed" PointerMoved="OnHeaderPointerMoved"
               PointerReleased="OnHeaderPointerReleased" DoubleTapped="OnHeaderDoubleTapped">
         <Grid RowDefinitions="40,*">
-          <Grid Grid.Row="0" ColumnDefinitions="2*,3*,Auto,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}" Margin="12,0,8,0">
+          <Grid Grid.Row="0" ColumnDefinitions="2*,3*,Auto,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" Margin="12,0,8,0">
             <TextBlock Grid.Column="0" Text="{Binding ShellTitle}" MaxWidth="300" FontSize="{DynamicResource CoaxFsChrome}"
                        FontWeight="SemiBold" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Cwd}" />
@@ -365,7 +410,7 @@
             <Border Grid.Column="1" Classes="statusPill" Classes.running="{Binding StatusRunning}"
                     Classes.error="{Binding StatusError}" HorizontalAlignment="Left"
                     VerticalAlignment="Center" ToolTip.Tip="{Binding StatusTip}">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                 <Border Grid.Column="0" Classes="statusHalo">
                   <Ellipse Classes="statusDot" />
                 </Border>
@@ -380,19 +425,19 @@
                     VerticalAlignment="Center" Margin="0,0,6,0"
                     ToolTip.Tip="agent 命令运行中：打开「Agent 运行」页并展开最近一条"
                     Command="{Binding OpenAgentTerminalsCommand}">
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Text="⚡" />
                 <TextBlock Text="{Binding AgentTerminalRunningCount}" />
               </StackPanel>
             </Button>
             <Border Grid.Column="3" x:Name="UsagePill" Classes="usagePill" Margin="0,0,4,0"
                     VerticalAlignment="Center" ToolTip.Tip="{Binding QuotaTooltip}">
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                 <Ellipse Classes="usageDot" Fill="{DynamicResource CoaxRunning}" />
                 <TextBlock Text="{Binding QuotaText}" />
               </StackPanel>
             </Border>
-            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}"
+            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                         HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button Classes="iconBtn hdrIcon automationBtn" Classes.isActive="{Binding ShowAutomationTab}"
                       ToolTip.Tip="Automation / 验证（打开右栏工作台的「自动化」视图）"
@@ -444,7 +489,7 @@
           <Border Grid.Row="0" VerticalAlignment="Bottom" Height="1"
                   Background="{DynamicResource CoaxLine82}" IsHitTestVisible="False" />
           <!-- 会话态第二行：与 dsh 的 Chat / Trajectory 页签同形（选中项加底、圆角 8）。 -->
-          <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="{DynamicResource CoaxSpace2xs}" Margin="8,0,8,0"
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="{StaticResource CoaxSpace2xs}" Margin="8,0,8,0"
                 VerticalAlignment="Center"
                 IsVisible="{Binding HasSession}">
             <Button Grid.Column="0" Classes="chatTab" Classes.active="{Binding ShowChatView}"
@@ -475,8 +520,9 @@
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
-                 CacheLength=0.5 屏：滚动回看时不至于离开视口就回收容器、再回来重新解析（G3）。 -->
-            <VirtualizingStackPanel CacheLength="0.5" />
+                 CacheLength=0：只保留视口内的容器。0.5 屏的预取在真实长会话里多养十几行容器，
+                 每行约 60 KB 的样式/属性对象；滚回时重建的代价由虚拟化面板吸收。 -->
+            <VirtualizingStackPanel CacheLength="0" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
@@ -505,9 +551,12 @@
     <Border x:Name="ReplayBanner" Classes="replayBanner" IsHitTestVisible="False"
             HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,32"
             IsVisible="{Binding ReplayActive}">
-      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
-        <ProgressBar Classes="replayProgress" IsIndeterminate="True" Width="64" Height="3"
-                     VerticalAlignment="Center" />
+      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
+        <!-- 静态点代替不确定进度条：回放期间的不确定动画会持续触发整窗重绘，
+             隐藏桌面（WARP 软渲染）下每次重绘都要提交一张系统内存表面，实测把私有提交抬了约 60 MB。
+             进度本身由右侧「已接收 N 条 · Ns」持续变化表达。 -->
+        <Ellipse Classes="replayDot" Width="6" Height="6" Fill="{DynamicResource CoaxAccent}"
+                 VerticalAlignment="Center" />
         <TextBlock Classes="replayText" Text="{Binding ReplayText}" VerticalAlignment="Center" />
       </StackPanel>
     </Border>
@@ -528,7 +577,7 @@
       <ItemsControl Classes="suggestionChips" ItemsSource="{Binding EmptySuggestions}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
-            <StackPanel Spacing="{DynamicResource CoaxSpaceMd}" />
+            <StackPanel Spacing="{StaticResource CoaxSpaceMd}" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
@@ -562,42 +611,58 @@
             Margin="0,12,14,0" IsVisible="{Binding HasPlan}"
             PointerPressed="OnGoalPillPressed" Cursor="Hand"
             ToolTip.Tip="Goal / Plan：点击展开，再点收起">
-      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
         <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.1"
                       Foreground="{DynamicResource CoaxPurple82}"
                       Data="{StaticResource IconListChecks}" />
         <TextBlock Classes="planPill" Text="{Binding GoalText}" MaxWidth="320"
                    TextTrimming="CharacterEllipsis" />
         <TextBlock Classes="planPill" Text="{Binding PlanSummary}" Opacity="0.7" />
+        <!-- 编排状态并入 Goal/Plan 胶囊（对齐 ChatACP 9ce8aab）：不占会话流行，折叠时看进度。 -->
+        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
+                    IsVisible="{Binding HasOrchestratorPanel}">
+          <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.1"
+                        Foreground="{DynamicResource CoaxPurple82}"
+                        Data="{StaticResource IconLoaderCircle}"
+                        IsVisible="{Binding OrchestratorPanel.ShowSpinner}" />
+          <TextBlock Classes="planPill" Text="{Binding OrchestratorPanel.PillText}" />
+        </StackPanel>
       </StackPanel>
     </Border>
 
-    <!-- Goal / Plan 浮层：条目点击切换 cancelled（灰色），再点恢复；与会话流里的计划行共用条目对象。 -->
+    <!-- Goal / Plan 浮层：编排状态在最上，下面是计划条目；条目点击切换 cancelled（灰色），再点恢复。 -->
     <Border Classes="goalPanel" IsVisible="{Binding GoalOpen}"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,46,14,0">
-      <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
-        <TextBlock Classes="planTitle" Text="Goal / Plan" Margin="2,0,0,4" />
-        <ItemsControl ItemsSource="{Binding PlanEntries}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:PlanEntryViewModel">
-              <Button Classes="goalEntry"
-                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleGoalEntryCommand}"
-                      CommandParameter="{Binding}"
-                      ToolTip.Tip="点击切换：完成 / 进行中 → 灰色 cancelled，再点恢复">
-                <TextBlock Classes="planText" Classes.done="{Binding IsDone}"
-                           Classes.cancelled="{Binding IsCancelled}" Text="{Binding Content}" />
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </StackPanel>
+      <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
+          <TextBlock Classes="planTitle" Text="Goal / Plan" Margin="2,0,0,4" />
+          <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding HasOrchestratorPanel}">
+            <TextBlock Classes="planTitle" Text="编排状态" Margin="2,0,0,2" />
+            <ContentControl Content="{Binding OrchestratorPanel}" />
+            <Border Height="1" Background="{DynamicResource CoaxFg09}" Margin="2,7,2,5" />
+          </StackPanel>
+          <ItemsControl ItemsSource="{Binding PlanEntries}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:PlanEntryViewModel">
+                <Button Classes="goalEntry"
+                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleGoalEntryCommand}"
+                        CommandParameter="{Binding}"
+                        ToolTip.Tip="点击切换：完成 / 进行中 → 灰色 cancelled，再点恢复">
+                  <TextBlock Classes="planText" Classes.done="{Binding IsDone}"
+                             Classes.cancelled="{Binding IsCancelled}" Text="{Binding Content}" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
     </Border>
 
     <!-- 第二个视图页签：Trajectory（工具调用时间线）。盖在会话流之上（不另起一套布局），
          这样切换页签不重建会话流，也不复制滚动位置。 -->
     <Border IsVisible="{Binding ShowTrajectoryView}" Background="{DynamicResource CoaxBg}">
       <Grid RowDefinitions="Auto,*" Margin="12,12,16,8">
-        <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
+        <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
           <TextBlock Classes="fieldLabel" Text="{Binding TrajectoryCountText}" />
           <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
                      Text="按会话流顺序列出每次工具调用；路径类调用可在 diff / 文件视图里继续查看。" />
@@ -605,11 +670,19 @@
         <ScrollViewer Grid.Row="1" Margin="0,10,0,0" VerticalScrollBarVisibility="Auto"
                       IsVisible="{Binding HasTrajectory}">
           <ItemsControl ItemsSource="{Binding Trajectory}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <!-- 真实大历史回放一次投影 226 条工具轨迹；整表实现会在收尾那一拍多出上千个控件
+                     （每行约 6 个控件 × 数十条样式），实测把托管提交抬 37 MB、私有提交顶过 300。
+                     与会话流同一口径：只实现视口内的行。 -->
+                <VirtualizingStackPanel CacheLength="0" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:TrajectoryRow">
                 <Border Classes="changeRow" Margin="0,0,0,4">
-                  <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
-                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                  <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                       <TextBlock Grid.Column="0" Classes="mono" Text="{Binding Time}" />
                       <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
                                  FontSize="{DynamicResource CoaxFsChrome}" TextTrimming="CharacterEllipsis" />
@@ -641,15 +714,15 @@
                            MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
                            ArtOpacity="{Binding WallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
         <Border x:Name="ChangesBar" Classes="changes">
-          <StackPanel Spacing="{DynamicResource CoaxSpaceSm}">
+          <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
             <Grid ColumnDefinitions="Auto,*,Auto">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
                 <Border Classes="changesIcon">
                   <ctl:CoaxIcon Data="{StaticResource IconDiff}" />
                 </Border>
                 <TextBlock Classes="changesTitle" Text="{Binding ChangeTitle}" />
               </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                 <Button Classes="miniBtn keep" Content="全部保留" Command="{Binding KeepAllCommand}" />
                 <Button Classes="miniBtn undo" Content="全部撤销" Command="{Binding UndoAllCommand}" />
               </StackPanel>
@@ -669,7 +742,7 @@
                                 Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowDiffCommand}"
                                 CommandParameter="{Binding}" />
                         <TextBlock Grid.Column="2" Classes="delta" Text="{Binding DeltaText}" Margin="8,0" />
-                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                           <Button Classes="miniBtn keep" Content="保留"
                                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).KeepChangeCommand}"
                                   CommandParameter="{Binding}" />
@@ -689,7 +762,7 @@
       <!-- ══════════ 输入卡（nx `.composer` padding 4/16/18 + `.input-wrap` padding 6/10/2 + 22px 圆角玻璃壳）══════════ -->
       <!-- nx `.composer-shell{backdrop-filter:blur(var(chatacp-chrome-blur,12px)) saturate(1.2)}`。
            与玻璃壳同格同外边距，因此矩形与 22px 圆角都与壳一致。 -->
-      <ctl:BackdropGlass x:Name="ComposerGlass" Classes="backdropGlass" Grid.Row="3" CornerRadius="{DynamicResource CoaxRadiusXl}" Margin="16,4,16,18"
+      <ctl:BackdropGlass x:Name="ComposerGlass" Classes="backdropGlass" Grid.Row="3" CornerRadius="{StaticResource CoaxRadiusXl}" Margin="16,4,16,18"
                          MaxWidth="877" HorizontalAlignment="Center"
                          LayerName="ChatWallpaperLayer" Image="{Binding Wallpaper}"
                          MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
@@ -715,7 +788,7 @@
             <Grid Grid.Column="0" ColumnDefinitions="Auto,6,*" VerticalAlignment="Center">
               <!-- 26×26：这一排要装「附件 + MODEL 下拉 + REASONING 下拉 + 右侧三键
                    （donut / 送审 / 停止⇄发送）」，nx 的 28px 附件键会把这排顶到 448px 之外。 -->
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                 <Button Classes="iconBtn" Width="26" Height="26"
                         ToolTip.Tip="添加附件（把文件以 @路径 插入输入）"
                         Command="{Binding AttachCommand}">
@@ -766,7 +839,7 @@
                         IsVisible="{Binding HasComposerFoldedConfig}"
                         Click="OnComposerConfigMoreClick"
                         ToolTip.Tip="更多会话配置（模型 / 推理强度）">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}" VerticalAlignment="Center">
                     <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.9"
                                   Data="{StaticResource IconSlidersHorizontal}" />
                     <Border Classes="configMoreCount">
@@ -776,7 +849,7 @@
                 </Button>
               </Grid>
             </Grid>
-            <StackPanel Grid.Column="1" x:Name="ComposerToolbarRight" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}"
+            <StackPanel Grid.Column="1" x:Name="ComposerToolbarRight" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}"
                         VerticalAlignment="Center">
               <!-- nx `.context-donut{height:26px;border-radius:8px;padding:0 6px;color:muted}`：
                    16×16 视框、r=6、stroke 3、rotate(-90) 的环画在 26px 高圆角热区里，
@@ -826,25 +899,25 @@
         </Border>
         <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="10,6,10,2">
           <!-- busy 排队条：dsh 排队消息形态（标签 + 可编辑 chip + 取消），队列空时整块隐藏 -->
-          <StackPanel Grid.Row="0" Spacing="{DynamicResource CoaxSpaceXs}" IsVisible="{Binding QueuedVisible}" Margin="0,0,0,2">
+          <StackPanel Grid.Row="0" Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding QueuedVisible}" Margin="0,0,0,2">
             <TextBlock Classes="toolKind" Text="{Binding QueuedCountText}" />
             <ItemsControl ItemsSource="{Binding QueuedMessages}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
-                  <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" />
+                  <StackPanel Spacing="{StaticResource CoaxSpaceXs}" />
                 </ItemsPanelTemplate>
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:QueuedMessage">
                   <Border Classes="queuedChip">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceXs}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}">
                       <Panel Grid.Column="0" VerticalAlignment="Center">
                         <TextBlock Classes="queuedText" Text="{Binding Preview}" IsVisible="{Binding !Editing}"
                                    TextTrimming="CharacterEllipsis" />
                         <TextBox Classes="queuedEdit" Text="{Binding Text}" IsVisible="{Binding Editing}"
                                  TextWrapping="Wrap" MinWidth="320" />
                       </Panel>
-                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}">
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}">
                         <Button Classes="miniBtn" Content="{Binding ToggleText}" Command="{Binding ToggleEditCommand}" />
                         <Button Classes="miniBtn undo" Content="取消" Command="{Binding RemoveCommand}" />
                       </StackPanel>
@@ -887,7 +960,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:ImageAttachment">
                 <Border Classes="card" Padding="6,3" Margin="0,0,6,4">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
                             ToolTip.Tip="点击预览大图" Click="OnPendingImageClick"
                             IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
@@ -917,8 +990,8 @@
                 IsVisible="{Binding ComposerConfigDrawerOpen}"
                 VerticalAlignment="Bottom" HorizontalAlignment="Left"
                 Margin="10,0,10,46">
-          <StackPanel Spacing="{DynamicResource CoaxSpaceMd}">
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldModel}">
+          <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldModel}">
               <TextBlock Classes="microLabel" Text="MODEL" />
               <Panel>
                 <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
@@ -926,7 +999,7 @@
                 <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
               </Panel>
             </StackPanel>
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldEffort}">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldEffort}">
               <TextBlock Classes="microLabel" Text="REASONING EFFORT" />
               <Panel>
                 <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
@@ -1013,14 +1086,14 @@
         <Border DockPanel.Dock="Top" x:Name="DetailsTabStrip" Classes="detailsTabStrip"
                 PointerPressed="OnHeaderPointerPressed" PointerMoved="OnHeaderPointerMoved"
                 PointerReleased="OnHeaderPointerReleased" DoubleTapped="OnHeaderDoubleTapped">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
             <ScrollViewer x:Name="DetailsTabScroll" Grid.Column="0" HorizontalScrollBarVisibility="Hidden"
                           VerticalScrollBarVisibility="Disabled">
              <StackPanel Orientation="Horizontal">
               <ItemsControl x:Name="DetailsTabItems" ItemsSource="{Binding DetailsTabs}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}" />
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" />
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
@@ -1033,7 +1106,7 @@
                                 Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectDetailsTabCommand}"
                                 CommandParameter="{Binding Key}"
                                 ToolTip.Tip="{Binding Title}">
-                          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                             <!-- 用户给终端页签设的颜色（R1）：主题色时整条隐藏。 -->
                             <Border Width="3" Height="12" CornerRadius="1.5"
                                     Background="{Binding Accent}"
@@ -1059,7 +1132,7 @@
               <!-- S0 页签条占位：与真实页签同高、同圆角、同间距（工作台 / 文件 / 终端 / 检查器），
                    VM 接管后撤掉，真实页签到达不改变条高。 -->
               <StackPanel x:Name="DetailsTabSkeleton" Orientation="Horizontal"
-                          Spacing="{DynamicResource CoaxSpace2xs}" IsVisible="True">
+                          Spacing="{StaticResource CoaxSpace2xs}" IsVisible="True">
                 <Border Classes="detailsTabItem" Width="64" Height="26" />
                 <Border Classes="detailsTabItem" Width="54" Height="26" />
                 <Border Classes="detailsTabItem" Width="54" Height="26" />
@@ -1067,7 +1140,7 @@
               </StackPanel>
              </StackPanel>
             </ScrollViewer>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpace2xs}"
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}"
                         VerticalAlignment="Center">
               <!-- 页签条上的唯一入口：+ ▾ 打开同一块页签面板（工作台 / 文件 / 检查器 / Agent 运行 / 新建终端）。
                    页签全关时的空态与这里是同一块面板，所以「新建终端」只在面板里出现一次。 -->
@@ -1115,7 +1188,7 @@
                 Margin="0,0,0,6" Padding="8,6" CornerRadius="4" BorderThickness="1"
                 BorderBrush="{DynamicResource CoaxAccent55}"
                 Background="{DynamicResource CoaxAccent16}">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
             <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
                        TextWrapping="Wrap" Text="{Binding PendingCloseTerminalText}" />
             <Button Grid.Column="1" Classes="miniBtn" Content="关闭终端"
@@ -1244,7 +1317,7 @@
 
           <Style Selector="Border.insPill">
             <Setter Property="Padding" Value="10,2" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
             <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
@@ -1311,7 +1384,7 @@
 
           <Style Selector="Button.insNavItem">
             <Setter Property="Padding" Value="9,7" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Background" Value="Transparent" />
@@ -1354,7 +1427,7 @@
           <Style Selector="Border.insBadge">
             <Setter Property="Padding" Value="6,0" />
             <Setter Property="Margin" Value="2,0,0,0" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -1379,7 +1452,7 @@
           <Style Selector="Button.writesBadge">
             <Setter Property="Padding" Value="6,1" />
             <Setter Property="Margin" Value="2,0,0,0" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
             <Setter Property="Background" Value="Transparent" />
@@ -1477,7 +1550,7 @@
             <Setter Property="Margin" Value="0,0,0,8" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine85}" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt55}" />
           </Style>
 
@@ -1511,7 +1584,7 @@
           <Style Selector="Border.insUsageBar">
             <Setter Property="Height" Value="6" />
             <Setter Property="MinWidth" Value="80" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
             <Setter Property="ClipToBounds" Value="True" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -1519,7 +1592,7 @@
 
           <Style Selector="Border.insUsageFill">
             <Setter Property="Height" Value="6" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="Background" Value="{DynamicResource CoaxRunning}" />
             <Setter Property="HorizontalAlignment" Value="Left" />
           </Style>
@@ -1534,7 +1607,7 @@
 
           <Style Selector="Border.insStepPill">
             <Setter Property="Padding" Value="10,2" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg12}" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -1575,7 +1648,7 @@
           <Style Selector="Border.insTimeline">
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine85}" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="MinHeight" Value="120" />
             <Setter Property="ClipToBounds" Value="True" />
           </Style>
@@ -1621,7 +1694,7 @@
 
           <Style Selector="Border.insEventBadge">
             <Setter Property="Padding" Value="6,0" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -1668,7 +1741,7 @@
           <Style Selector="Button.insFooterBtn">
             <Setter Property="Padding" Value="10,3" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
             <Setter Property="Background" Value="Transparent" />
@@ -1693,20 +1766,20 @@
             <DockPanel>
               <!-- `.ins-header`：gap 10 + padding 8/12 + 底边 1px line + bg panel。 -->
               <Border DockPanel.Dock="Top" Classes="insHeader">
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                   <TextBlock Grid.Column="0" Classes="insTitle" Text="Inspector" />
                   <!-- `.ins-pill[data-state]`：radius 999 + `.ins-dot{7×7}`。 -->
                   <Border Grid.Column="1" Classes="insPill"
                           Classes.stateOk="{Binding InsStateOk}"
                           Classes.stateRunning="{Binding InsStateRunning}"
                           Classes.stateError="{Binding InsStateError}">
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                       <Ellipse Classes="insDot" />
                       <TextBlock Text="{Binding InsStateText}" />
                     </StackPanel>
                   </Border>
                   <TextBlock Grid.Column="2" Classes="insCounts" Text="{Binding InsCountsText}" />
-                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <Button Classes="iconBtn" ToolTip.Tip="刷新通道列表与报文"
                             Command="{Binding RefreshInspectorCommand}">
                       <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
@@ -1738,7 +1811,7 @@
                             <Button Classes="insNavItem" Classes.selected="{Binding IsSelected}"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectInsChannelCommand}"
                                     CommandParameter="{Binding}">
-                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                 <Ellipse Grid.Column="0" Classes="insStatusDot"
                                          Classes.starting="{Binding DotStarting}"
                                          Classes.running="{Binding DotRunning}"
@@ -1773,7 +1846,7 @@
                   <DockPanel Classes="insRunView" IsVisible="{Binding HasInsSelection}">
                     <!-- `.ins-footer`：上边线 + padding-top 8 + gap 10。 -->
                     <Border DockPanel.Dock="Bottom" Classes="insFooter">
-                      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                         <Button Grid.Column="0" Classes="insFooterBtn" Content="清空"
                                 Command="{Binding ClearInsChannelCommand}" ToolTip.Tip="清空当前通道的报文" />
                         <Button Grid.Column="1" Classes="insFooterBtn" Content="复制时间线"
@@ -1797,7 +1870,7 @@
                         <ItemsControl ItemsSource="{Binding InsKv}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:InsKvRow">
-                              <Grid Classes="insKv" ColumnDefinitions="84,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                              <Grid Classes="insKv" ColumnDefinitions="84,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                 <TextBlock Grid.Column="0" Classes="insKvKey" Text="{Binding Key}" />
                                 <TextBlock Grid.Column="1" Classes="insKvVal" Text="{Binding Value}" />
                               </Grid>
@@ -1808,7 +1881,7 @@
                     </Border>
 
                     <!-- `.ins-usage`：`.ins-usage-bar{flex:1;height:6;radius 999;bg fg 9%}` + running 填充。 -->
-                    <Grid DockPanel.Dock="Top" Classes="insUsage" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                    <Grid DockPanel.Dock="Top" Classes="insUsage" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                       <TextBlock Grid.Column="0" Classes="insKvKey" Text="额度用量" VerticalAlignment="Center" />
                       <Border Grid.Column="1" x:Name="InsUsageBar" Classes="insUsageBar">
                         <Border Classes="insUsageFill" Classes.unknown="{Binding InsUsageUnknown}"
@@ -1829,7 +1902,7 @@
                           <Border Classes="insStepPill" Classes.running="{Binding DotRunning}"
                                   Classes.err="{Binding DotErr}" Classes.waiting="{Binding DotWaiting}"
                                   Margin="0,0,6,6">
-                            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                               <Ellipse Classes="insStepDot" Classes.running="{Binding DotRunning}"
                                        Classes.err="{Binding DotErr}" Classes.waiting="{Binding DotWaiting}" />
                               <TextBlock Text="{Binding Label}" />
@@ -1862,7 +1935,7 @@
                                 <!-- `.ins-event-row{gap:8;padding:3px 10px}`：时间 mono + 徽标 + 正文。 -->
                                 <Grid Classes="insEventRow" Classes.error="{Binding IsError}"
                                       Classes.phase="{Binding IsPhase}" ColumnDefinitions="Auto,Auto,*"
-                                      ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                                      ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                   <TextBlock Grid.Column="0" Classes="insEventTime" Text="{Binding Time}" />
                                   <Border Grid.Column="1" Classes="insEventBadge">
                                     <TextBlock Text="{Binding Badge}" />
@@ -1906,7 +1979,7 @@
           <Style Selector="Border.wfEditor">
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine95}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="BoxShadow" Value="0 1 2 #0000001f, 0 4 16 #00000014" />
             <Setter Property="ClipToBounds" Value="True" />
           </Style>
@@ -1932,7 +2005,7 @@
             <Setter Property="MaxHeight" Value="120" />
             <Setter Property="Padding" Value="8,6" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
           </Style>
@@ -1940,7 +2013,7 @@
           <Style Selector="Button.wfRunBtn">
             <Setter Property="Height" Value="26" />
             <Setter Property="Padding" Value="14,0" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -1951,7 +2024,7 @@
 
           <!-- nx `.wf-run-btn{box-shadow:0 1px 3px #00000040}`：同由外层 Border 承载。 -->
           <Style Selector="Border.wfRunWrap">
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="BoxShadow" Value="0 1 3 #00000040" />
             <Setter Property="HorizontalAlignment" Value="Left" />
           </Style>
@@ -1971,7 +2044,7 @@
                running = running 边 45% + running 底 8%、paused = warn、done = ok、error = err、stopped = muted。 -->
           <Style Selector="Border.wfChip">
             <Setter Property="Padding" Value="10,2" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg14}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -2046,7 +2119,7 @@
           <!-- `.wf-phase-pill`：padding 2/10、radius 12（chip）、11px/600、accent 20% 底 + accent 字色。 -->
           <Style Selector="Border.wfPhasePill">
             <Setter Property="Padding" Value="10,2" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusMd}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
             <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
             <Setter Property="VerticalAlignment" Value="Center" />
           </Style>
@@ -2062,7 +2135,7 @@
                paused / skipped = warn 点。 -->
           <Style Selector="Border.wfStepBadge">
             <Setter Property="Padding" Value="8,1" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusPill}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg12}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -2120,7 +2193,7 @@
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="MaxHeight" Value="170" />
             <Setter Property="Padding" Value="8,4" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
@@ -2143,7 +2216,7 @@
           <!-- `.wf-result-box`：ok 30% 边 + radius 6 + padding 6/10 + 12px + ok 4% 底。 -->
           <Style Selector="Border.wfResult">
             <Setter Property="Padding" Value="10,6" />
-            <Setter Property="CornerRadius" Value="{DynamicResource CoaxRadiusSm}" />
+            <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{DynamicResource CoaxOkBg04}" />
@@ -2240,7 +2313,7 @@
                         <Button x:Name="NewWorkerButton" DockPanel.Dock="Top" Classes="newWorker" Margin="0,2,0,8"
                                 ToolTip.Tip="新建 / 复用 Worker"
                                 Command="{Binding ToggleCreateWorkerCommand}">
-                          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="2.2" Data="{StaticResource IconPlus}" />
                             <TextBlock Text="新建 Worker" />
                           </StackPanel>
@@ -2284,7 +2357,7 @@
                                         ToolTip.Tip="{Binding DetailText}"
                                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkerCommand}"
                                         CommandParameter="{Binding}">
-                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                     <Panel Grid.Column="0" Width="30" Height="30" VerticalAlignment="Center">
                                       <Border Classes="rowAvatar" HorizontalAlignment="Left" VerticalAlignment="Top">
                                         <TextBlock Text="{Binding AvatarText}" />
@@ -2297,13 +2370,13 @@
                                                Classes.err="{Binding DotErr}"
                                                Classes.done="{Binding DotDone}" />
                                     </Panel>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{DynamicResource CoaxSpaceXs}">
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceXs}">
                                       <!-- nx bundle 的 nav 行结构（next.js offset 455653）：
                                            `.nav-item-title` = 标签 + 可选的 `.ins-badge.badge-perm` 待授权；
                                            `.nav-item-sub` = `row-agent` + `duty-badge` + 通知角标（P/N）
                                            + `rel-time`。参考截图里职责徽标就在副行
                                            （`myflicker  d+r  ……  刚刚`）。 -->
-                                      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+                                      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                                         <TextBlock Classes="rowName" Text="{Binding Label}" />
                                         <Border Classes="insBadge badgePerm" VerticalAlignment="Center"
                                                 IsVisible="{Binding PendingPermission}">
@@ -2315,7 +2388,7 @@
                                                 ToolTip.Tip="{Binding WritesTip}">
                                           <Button.Flyout>
                                             <Flyout Placement="Right">
-                                              <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" MaxWidth="460">
+                                              <StackPanel Spacing="{StaticResource CoaxSpaceXs}" MaxWidth="460">
                                                 <TextBlock Classes="sectionLabel" Text="{Binding WritesHeader}" />
                                                 <ItemsControl ItemsSource="{Binding WrittenFiles}">
                                                   <ItemsControl.ItemTemplate>
@@ -2328,7 +2401,7 @@
                                               </StackPanel>
                                             </Flyout>
                                           </Button.Flyout>
-                                          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+                                          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                                             <TextBlock Text="✎" />
                                             <TextBlock Text="{Binding WriteCount}" />
                                           </StackPanel>
@@ -2336,7 +2409,7 @@
                                       </StackPanel>
                                       <!-- nx `.workers-app .nav-item-sub{display:flex;align-items:center;gap:4px}`：
                                            未占用的 `*` 列把 `.rel-time`（`margin-left:auto`）推到卡片右缘。 -->
-                                      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceXs}">
+                                      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}">
                                         <TextBlock Grid.Column="0" Classes="rowAgent" Text="{Binding AgentName}" />
                                         <Border Grid.Column="1" Classes="dutyBadge"
                                                 Classes.designer="{Binding IsDesigner}"
@@ -2384,11 +2457,11 @@
                                           ToolTip.Tip="{Binding MetaText}"
                                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectWorkflowCommand}"
                                           CommandParameter="{Binding}">
-                                    <Grid ColumnDefinitions="32,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                                    <Grid ColumnDefinitions="32,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                       <Border Grid.Column="0" Classes="rowGlyph">
                                         <ctl:CoaxIcon Data="{StaticResource IconScrollText}" />
                                       </Border>
-                                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{DynamicResource CoaxSpaceXs}">
+                                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceXs}">
                                         <TextBlock Classes="rowName" Text="{Binding Name}" />
                                         <!-- nx 的 workflow 行副文本是 `.row-agent`（状态 / idle），始终 muted。 -->
                                         <TextBlock Classes="rowSub" Text="{Binding RunStatus}" />
@@ -2483,7 +2556,7 @@
                                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).FocusWorkerSessionCommand}"
                                       CommandParameter="{Binding}"
                                       ToolTip.Tip="{Binding StatusText}">
-                                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}">
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
                                   <Ellipse Classes="tabBusyDot" IsVisible="{Binding Busy}" />
                                   <ctl:CoaxIcon Classes="tabPermMark" Data="{StaticResource IconShieldCheck}"
                                                 IsVisible="{Binding PendingPermission}" />
@@ -2507,9 +2580,9 @@
                           <ItemsControl ItemsSource="{Binding WorkerTranscript}">
                             <ItemsControl.ItemsPanel>
                               <ItemsPanelTemplate>
-                                <!-- 与主会话同一套：只实现视口内的行，CacheLength=0.5 屏。
+                                <!-- 与主会话同一套：只实现视口内的行，CacheLength=0。
                                      钉底 / 平滑跟随由 CodeBehind 挂 TranscriptAutoScroll（ChatACP 三态语义）。 -->
-                                <VirtualizingStackPanel CacheLength="0.5" />
+                                <VirtualizingStackPanel CacheLength="0" />
                               </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
@@ -2538,7 +2611,7 @@
                                       IsVisible="{Binding WorkerHeadVisible}">
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                              <StackPanel Spacing="{DynamicResource CoaxSpaceMd}" />
+                              <StackPanel Spacing="{StaticResource CoaxSpaceMd}" />
                             </ItemsPanelTemplate>
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>
@@ -2549,7 +2622,7 @@
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <StackPanel Classes="emptyKeys" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}"
+                        <StackPanel Classes="emptyKeys" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                                     IsVisible="{Binding WorkerHeadVisible}">
                           <Border Classes="emptyKbd"><TextBlock Text="Enter" /></Border>
                           <TextBlock Classes="emptyKeyHint" Text="发送 ·" />
@@ -2561,7 +2634,7 @@
                       <!-- 与主输入卡同一几何：nx 的 `.composer{padding:4px 16px 18px}` 与
                            `.composer-shell{radius-card 22; glass}` 在主会话与工作台两处是同一套规则，
                            只有工具栏里的选择器内容不同。因此外边距、最大宽、居中、圆角都必须同值。 -->
-                      <ctl:BackdropGlass x:Name="WorkerComposerGlass" Classes="backdropGlass" Grid.Row="2" CornerRadius="{DynamicResource CoaxRadiusXl}" Margin="16,4,16,18"
+                      <ctl:BackdropGlass x:Name="WorkerComposerGlass" Classes="backdropGlass" Grid.Row="2" CornerRadius="{StaticResource CoaxRadiusXl}" Margin="16,4,16,18"
                                          MaxWidth="877" HorizontalAlignment="Center"
                                          LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
                                          MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
@@ -2584,12 +2657,12 @@
                                      合计 60px 固定开销 —— 字段被压到「选中文字 + 60」以下时 `*` 列归零，
                                      选中值整块不可见（THINKING 之前在 `*` 列只拿到 58px，实测内容列 58-60 -> 0）。
                                      只读/可写徽章已挪到 worker 头部。 -->
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}"
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}"
                                             VerticalAlignment="Center" ClipToBounds="True">
                                   <!-- nx `.toolbar-pickers{gap:8px}`：三组「LABEL + 下拉」之间 8、组内 6。
                                        卡太窄时不再让 ClipToBounds 把尾部的组裁成半个下拉，改成 nx
                                        `.config-more-btn` 的语义：尾部组折进浮层（见 ApplyWorkerComposerFit）。 -->
-                                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" VerticalAlignment="Center"
+                                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" VerticalAlignment="Center"
                                               IsVisible="{Binding HasWorkerModes}">
                                     <TextBlock x:Name="WorkerModeLabel" Classes="microLabel" Text="MODE"
                                                VerticalAlignment="Center"
@@ -2602,7 +2675,7 @@
                                       <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
                                     </Panel>
                                   </StackPanel>
-                                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" VerticalAlignment="Center"
+                                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" VerticalAlignment="Center"
                                               IsVisible="{Binding WorkerModelGroupVisible}">
                                     <TextBlock x:Name="WorkerModelLabel" Classes="microLabel" Text="MODEL"
                                                VerticalAlignment="Center"
@@ -2615,7 +2688,7 @@
                                       <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
                                     </Panel>
                                   </StackPanel>
-                                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" VerticalAlignment="Center"
+                                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" VerticalAlignment="Center"
                                               IsVisible="{Binding WorkerEffortGroupVisible}">
                                     <TextBlock x:Name="WorkerEffortLabel" Classes="microLabel" Text="THINKING"
                                                VerticalAlignment="Center"
@@ -2633,7 +2706,7 @@
                                           IsVisible="{Binding HasWorkerFoldedConfig}"
                                           Click="OnWorkerConfigMoreClick"
                                           ToolTip.Tip="更多会话配置（模型 / 思考强度）">
-                                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceXs}" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}" VerticalAlignment="Center">
                                       <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.9"
                                                     Data="{StaticResource IconSlidersHorizontal}" />
                                       <Border Classes="configMoreCount">
@@ -2642,7 +2715,7 @@
                                     </StackPanel>
                                   </Button>
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" x:Name="WorkerComposerRight" Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}"
+                                <StackPanel Grid.Column="1" x:Name="WorkerComposerRight" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}"
                                             VerticalAlignment="Center">
                                   <!-- nx `WorkersApp.tsx` 的 `.toolbar-right`：ContextDonut 排在停止/发送之前，
                                        取的是这个 worker 焦点会话的 usage（与主输入栏共用一套环几何）。 -->
@@ -2686,8 +2759,8 @@
                                   IsVisible="{Binding WorkerConfigDrawerOpen}"
                                   VerticalAlignment="Bottom" HorizontalAlignment="Left"
                                   Margin="10,0,10,46">
-                            <StackPanel Spacing="{DynamicResource CoaxSpaceMd}">
-                              <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" IsVisible="{Binding WorkerFoldModel}">
+                            <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
+                              <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding WorkerFoldModel}">
                                 <TextBlock Classes="microLabel" Text="MODEL" />
                                 <Panel>
                                   <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
@@ -2696,7 +2769,7 @@
                                   <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
                                 </Panel>
                               </StackPanel>
-                              <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" IsVisible="{Binding WorkerFoldEffort}">
+                              <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding WorkerFoldEffort}">
                                 <TextBlock Classes="microLabel" Text="THINKING" />
                                 <Panel>
                                   <ComboBox Classes="headerSelect slim" HorizontalAlignment="Stretch"
@@ -2714,20 +2787,20 @@
                       <!-- ── workflow 编辑器（nx `setMainMode("editor")`）── -->
                       <!-- 与 worker 视图同栏同槽位：nx 的 `.worker-view > :not(.composer){padding:0 14px}`
                            也管住这里的脚本框 / 运行行 / 日志，让两块视图的左右边距逐像素对齐。 -->
-                      <StackPanel Classes="workflowView" Spacing="{DynamicResource CoaxSpaceSm}" IsVisible="{Binding WorkflowMainMode}" Margin="14,0">
+                      <StackPanel Classes="workflowView" Spacing="{StaticResource CoaxSpaceSm}" IsVisible="{Binding WorkflowMainMode}" Margin="14,0">
                       <StackPanel Orientation="Horizontal">
                         <Border Classes="navRail" />
                         <TextBlock Classes="navTitle" Text="WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告" />
                       </StackPanel>
 
                       <!-- `.wf-status-chip` + `.wf-phase-pill`：运行状态与当前阶段。 -->
-                      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" IsVisible="{Binding HasWorkflowRun}">
+                      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" IsVisible="{Binding HasWorkflowRun}">
                         <Border Classes="wfChip"
                                 Classes.running="{Binding IsRunRunning}"
                                 Classes.paused="{Binding IsRunPaused}"
                                 Classes.done="{Binding IsRunDone}"
                                 Classes.error="{Binding IsRunError}">
-                          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                             <Ellipse Classes="wfChipDot" />
                             <TextBlock Text="{Binding RunStatusText}" />
                           </StackPanel>
@@ -2766,7 +2839,7 @@
                                           Classes.paused="{Binding ChipPaused}"
                                           Classes.done="{Binding ChipDone}"
                                           Classes.error="{Binding ChipError}">
-                                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                                       <Ellipse Classes="wfChipDot" />
                                       <TextBlock Text="{Binding RunStatus}" />
                                     </StackPanel>
@@ -2793,7 +2866,7 @@
                                     Classes.failed="{Binding IsFailed}"
                                     Classes.paused="{Binding IsPaused}"
                                     Classes.skipped="{Binding IsSkipped}">
-                              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                                 <Ellipse Classes="wfStepDot" />
                                 <TextBlock Text="{Binding Text}" />
                               </StackPanel>
@@ -2818,7 +2891,7 @@
                       </Border>
 
                       <!-- `.wf-run-input`（虚线边由同尺寸 Rectangle 承担）+ `.wf-run-btn`。 -->
-                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                         <Grid Grid.Column="0">
                           <Rectangle Classes="dashed" />
                           <TextBox Classes="wfRunInput" Text="{Binding WorkflowInput}"
@@ -2831,7 +2904,7 @@
                         </Border>
                       </Grid>
 
-                      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                      <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                         <Button Classes="optionBtn" Content="等待" Command="{Binding WaitWorkflowCommand}" />
                         <Button Classes="optionBtn" Content="停止" Command="{Binding StopWorkflowCommand}" />
                         <Button Classes="optionBtn" Content="校验" Command="{Binding ValidateWorkflowCommand}" />
@@ -2841,8 +2914,8 @@
                       <!-- 库操作：新建 / 另存为 / 重命名 / 移动 / 导入 / 导出 / 定位 / 删除。
                            name = 目标 stem，storage = 目标库，path = 导入源（留空则弹文件选择器）。 -->
                       <Border Classes="card" Padding="8,6">
-                        <StackPanel Spacing="{DynamicResource CoaxSpaceSm}">
-                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                        <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                             <TextBox Grid.Column="0" Classes="field" Text="{Binding WorkflowNameInput}"
                                      PlaceholderText="脚本名（stem，新建/另存为/重命名用）" />
                             <ComboBox Grid.Column="1" Width="112" SelectedItem="{Binding WorkflowStorageInput}">
@@ -2924,7 +2997,7 @@
                     </Border>
                     <!-- 结果区：左右两张同高卡，各自内部滚动。JSON 落到主题卡片上之后，
                          壁纸不再从字缝里透出来；两块随面板高度铺满，底部不再留一段空壁纸。 -->
-                    <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource CoaxSpaceLg}" Margin="0,10,0,0">
+                    <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="{StaticResource CoaxSpaceLg}" Margin="0,10,0,0">
                       <Border Grid.Column="0" Classes="card">
                         <Grid RowDefinitions="Auto,*">
                           <TextBlock Grid.Row="0" Classes="fieldLabel"
@@ -3003,11 +3076,16 @@
                     <Panel Grid.Row="2" Margin="0,8,0,0">
                       <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasTrajectory}">
                         <ItemsControl ItemsSource="{Binding Trajectory}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                              <VirtualizingStackPanel CacheLength="0" />
+                            </ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:TrajectoryRow">
                               <Border Classes="changeRow" Margin="0,0,0,4">
-                                <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
-                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+                                <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
+                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                                     <TextBlock Grid.Column="0" Classes="mono" Text="{Binding Time}" />
                                     <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
                                                FontSize="{DynamicResource CoaxFsChrome}" TextTrimming="CharacterEllipsis" />
@@ -3049,46 +3127,46 @@
                末行整宽「新建终端」。列宽用 * 而不是 Auto，文字长短不影响按钮宽度。 -->
           <Border Classes="detailsEmpty" IsVisible="{Binding ShowDetailsEmpty}">
             <StackPanel MaxWidth="320" HorizontalAlignment="Stretch"
-                        VerticalAlignment="Center" Spacing="{DynamicResource CoaxSpaceMd}">
-              <StackPanel Spacing="{DynamicResource CoaxSpaceXs}">
+                        VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceMd}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="emptyTitle" Text="右栏" />
                 <TextBlock Classes="emptyBody"
                            Text="工作台、文件、源代码管理、检查器、Agent 运行各一份；&#10;终端可以开多条。" />
               </StackPanel>
               <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto"
-                    ColumnSpacing="{DynamicResource CoaxSpaceSm}"
-                    RowSpacing="{DynamicResource CoaxSpaceSm}">
+                    ColumnSpacing="{StaticResource CoaxSpaceSm}"
+                    RowSpacing="{StaticResource CoaxSpaceSm}">
                 <Button Grid.Row="0" Grid.Column="0" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="0">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
                     <TextBlock Text="工作台" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
                 <Button Grid.Row="0" Grid.Column="1" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="1">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconFolderTree}" />
                     <TextBlock Text="文件" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
                 <Button Grid.Row="1" Grid.Column="0" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="5">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconGitBranch}" />
                     <TextBlock Text="源代码管理" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
                 <Button Grid.Row="1" Grid.Column="1" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="3">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconActivity}" />
                     <TextBlock Text="检查器" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
                 <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="4">
-                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconZap}" />
                     <TextBlock Text="Agent 运行" VerticalAlignment="Center" />
                   </StackPanel>
@@ -3096,7 +3174,7 @@
                 <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto">
                   <Button Grid.Column="0" Classes="panePick create"
                           Command="{Binding NewTerminalTabCommand}">
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                       <ctl:CoaxIcon Data="{StaticResource IconTerminal}" />
                       <TextBlock Text="新建终端" VerticalAlignment="Center" />
                     </StackPanel>
@@ -3122,14 +3200,24 @@
     </Panel>
 
     <!-- ══════════ 覆盖层 ══════════ -->
+    <!-- Ctrl+P 快速打开：独立薄遮罩 + 640 宽的结果卡。Content 首次按快捷键才由 VM 创建。 -->
+    <Grid x:Name="QuickOpenHost" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="24"
+          IsVisible="{Binding QuickOpenOpen}">
+      <Border Background="#00000055" PointerPressed="OnQuickOpenScrimPressed" />
+      <ContentControl Content="{Binding QuickOpen}" ContentTemplate="{StaticResource QuickOpenTemplate}"
+                      HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,88,0,0" />
+    </Grid>
+
     <!-- 覆盖层整带（遮罩 / 命令面板 / 快捷键 / 设置 / 历史 / 四个锚定弹层 / toast）
          约 660 行 XAML，首帧时全部不可见却要逐个实例化，属于纯粹的启动常数成本。
          首帧画完再设 OverlayHost.Content（code-behind），模板随 DataContext 一起装载；
-         空 Content 时 IsHitTestVisible 跟随 AnyOverlayOpen，不挡住主界面。
+         空 Content 时 IsHitTestVisible 跟随 OverlayHostInteractive，不挡住主界面。
          原先它们是根栅格的直接子元素（各带 RowSpan=2 ColumnSpan=4）；这里用一个
-         同样跨满两行四列的 ContentControl 承载，模板内部再用 Panel 保持层叠顺序。 -->
+         同样跨满两行四列的 ContentControl 承载，模板内部再用 Panel 保持层叠顺序。
+         锚定弹层（新建 Worker / worker 头 ⋮）是非模态的：打开时也要让宿主可命中，
+         但遮罩只跟随 AnyOverlayOpen，所以弹层打开不会压暗主界面。 -->
     <ContentControl x:Name="OverlayHost" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="20"
-                    IsHitTestVisible="{Binding AnyOverlayOpen}">
+                    IsHitTestVisible="{Binding OverlayHostInteractive}">
       <ContentControl.ContentTemplate>
         <DataTemplate x:DataType="vm:MainWindowViewModel">
           <Panel>
@@ -3210,51 +3298,51 @@
              字体段会落到圆角边框之外（2026-11-18 反馈）。 -->
         <ScrollViewer Name="SettingsScroll" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
-          <StackPanel Spacing="{DynamicResource CoaxSpaceXl}">
+          <StackPanel Spacing="{StaticResource CoaxSpaceXl}">
             <!-- 每行 = 开关名 + 当前值 + 动作：值直接跟在标签后面，首屏就能回答「现在是什么配置」。 -->
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" Margin="0,0,0,8">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
               <TextBlock Classes="fieldLabel" Text="运行开关" />
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="批准档位" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ApprovalModeText}" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding ToggleApprovalModeCommand}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="写守卫" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding WriteGuardText}" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding ToggleWriteGuardCommand}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="界面动效" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding MotionText}"
                            TextTrimming="CharacterEllipsis" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding ToggleMotionCommand}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="auto-continue" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding AutoContinueText}"
                            TextTrimming="CharacterEllipsis" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding ToggleAutoContinueCommand}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="primary 创建锁" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding PrimaryCreateLockText}" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding TogglePrimaryCreateLockCommand}"
                         ToolTip.Tip="{Binding PrimaryCreateLockText}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="agent 读终端" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding TerminalSnapshotText}"
                            TextTrimming="CharacterEllipsis" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="切换"
                         Command="{Binding ToggleTerminalSnapshotCommand}" />
               </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="终端命令历史" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ShellIntegrationText}"
                            TextTrimming="CharacterEllipsis" />
@@ -3263,7 +3351,7 @@
               </Grid>
               <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,4"
                          Text="「agent 读终端」开启后，agent 可通过 terminal_snapshot 读取当前终端页签的文本，内容会进入模型上下文（单次 20 000 字符上限，不缓存）。「终端命令历史」用 OSC 133 记录用户命令与退出码，默认关闭，新开的终端页签生效。" />
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="Agent 配置" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding AgentConfigSummary}" />
                 <Button Grid.Column="2" Classes="optionBtn" Content="编辑…"
@@ -3273,13 +3361,13 @@
                          Text="切换批准档位 / 写守卫会重启当前会话：agent 进程按新环境变量重新拉起。" />
             </StackPanel>
             <!-- A19 登录 / 鉴权：initialize 的 authMethods → ACP authenticate；登出 ACP 未定义。 -->
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" Margin="0,0,0,8">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
               <TextBlock Classes="fieldLabel" Text="登录 / 鉴权（ACP authenticate）" />
               <ItemsControl ItemsSource="{Binding AuthMethods}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:AuthMethodRow">
                     <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
-                      <StackPanel Grid.Column="0" Spacing="{DynamicResource CoaxSpace2xs}">
+                      <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
                         <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
                         <TextBlock Classes="fieldDesc" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
@@ -3294,9 +3382,9 @@
               <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
                          Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
             </StackPanel>
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" Margin="0,0,0,8">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
               <TextBlock Classes="fieldLabel" Text="背景图权重" />
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
                         HorizontalAlignment="Left" />
                 <TextBlock Classes="settingValue" Text="{Binding ImageWeightText}" VerticalAlignment="Center" />
@@ -3305,34 +3393,34 @@
                       Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
             </StackPanel>
             <!-- 字体设置：全局字体 + 各区域字号（ui 段，ApplyFontsWithSave 写回 agents.json）。 -->
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" Margin="0,8,0,8">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,8,0,8">
               <TextBlock Classes="fieldLabel" Text="字体" />
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
                 <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
                           SelectedItem="{Binding UiFont}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChatFontSize}" />
                 <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="思考内容" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ThoughtFontSize}" />
                 <TextBlock Classes="fieldDesc" Text="{Binding ThoughtFontSize, StringFormat={}{0:0.#} px}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding InputFontSize}" />
                 <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChromeFontSize}" />
                 <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding MonoFontSize}" />
                 <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
@@ -3343,21 +3431,21 @@
                       Command="{Binding ApplyFontsWithSaveCommand}" HorizontalAlignment="Left" />
             </StackPanel>
             <!-- 终端外观（R2/R5）：字体族 / 字号 / 行高 / 最小对比度 / 关闭确认，写回 coax-terminal.json。 -->
-            <StackPanel Spacing="{DynamicResource CoaxSpaceXs}" Margin="0,8,0,8">
+            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,8,0,8">
               <TextBlock Classes="fieldLabel" Text="终端外观" />
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="字体族" Width="96" VerticalAlignment="Center" />
                 <ComboBox Classes="headerSelect" Width="280" IsEditable="True"
                           ItemsSource="{Binding FontOptions}"
                           SelectedItem="{Binding TerminalFontFamily}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="字号（0=跟随）" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="0" Maximum="28" Width="200" Value="{Binding TerminalFontSize}" />
                 <TextBlock Classes="fieldDesc"
                            Text="{Binding TerminalFontSize, StringFormat={}{0:0.#} px}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="行高" Width="96" VerticalAlignment="Center" />
                 <Slider Minimum="0.8" Maximum="2" Width="200" Value="{Binding TerminalLineHeight}" />
                 <TextBlock Classes="fieldDesc"
@@ -3367,14 +3455,14 @@
                         IsChecked="{Binding TerminalMinContrast}" />
               <CheckBox Classes="popCheck" Content="关闭仍在运行的终端页签时先确认"
                         IsChecked="{Binding TerminalCloseConfirm}" />
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="光标样式" Width="96" VerticalAlignment="Center" />
                 <ComboBox Classes="headerSelect" Width="160"
                           ItemsSource="{Binding CursorStyleOptions}"
                           SelectedItem="{Binding TerminalCursorStyle}" />
                 <CheckBox Classes="popCheck" Content="闪烁" IsChecked="{Binding TerminalCursorBlink}" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Text="右键行为" Width="96" VerticalAlignment="Center" />
                 <ComboBox Classes="headerSelect" Width="160"
                           ItemsSource="{Binding RightClickOptions}"
@@ -3388,7 +3476,7 @@
                         IsChecked="{Binding TerminalIgnoreBracketedPaste}" />
               <CheckBox Classes="popCheck" Content="多行粘贴先确认"
                         IsChecked="{Binding TerminalPasteWarning}" />
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
                 <TextBlock Classes="fieldDesc" Width="96" VerticalAlignment="Center"
                            Text="{Binding TerminalWorkspaceTrustText}" />
                 <Button Classes="miniBtn" Content="信任此工作区"
@@ -3444,7 +3532,7 @@
         </Grid>
         <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding AgentConfigStatus}"
                    Margin="0,4,0,8" />
-        <Grid ColumnDefinitions="230,1,*" ColumnSpacing="{DynamicResource CoaxSpaceMd}">
+        <Grid ColumnDefinitions="230,1,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
           <Grid Grid.Column="0" RowDefinitions="*,Auto">
             <ScrollViewer Grid.Row="0">
               <ItemsControl ItemsSource="{Binding AgentConfigs}">
@@ -3453,7 +3541,7 @@
                     <Button Classes="rowBtn historyRow" HorizontalAlignment="Stretch"
                             Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectAgentConfigCommand}"
                             CommandParameter="{Binding}">
-                      <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
+                      <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
                         <TextBlock Text="{Binding Id}" FontWeight="SemiBold" FontSize="{DynamicResource CoaxFsChrome}" />
                         <TextBlock Classes="toolKind" Text="{Binding MetaText}"
                                    TextTrimming="CharacterEllipsis" />
@@ -3468,7 +3556,7 @@
           </Grid>
           <Border Grid.Column="1" Classes="panelSep" Width="1" IsHitTestVisible="False" />
           <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="{DynamicResource CoaxSpaceSm}">
+            <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
               <TextBlock Classes="fieldLabel" Text="ID（agents 段的键）" />
               <TextBox Classes="field" Text="{Binding AcAgentId}" />
               <TextBlock Classes="fieldLabel" Text="command" />
@@ -3486,22 +3574,22 @@
                        TextWrapping="NoWrap" MinHeight="42"
                        FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11.5" />
               <Grid ColumnDefinitions="Auto,8,Auto,8,Auto" ColumnSpacing="0">
-                <StackPanel Grid.Column="0" Spacing="{DynamicResource CoaxSpaceXs}">
+                <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpaceXs}">
                   <TextBlock Classes="fieldLabel" Text="approvalMode" />
                   <ComboBox Width="132" ItemsSource="{Binding ApprovalModeOptions}"
                             SelectedItem="{Binding AcApprovalMode}" />
                 </StackPanel>
-                <StackPanel Grid.Column="2" Spacing="{DynamicResource CoaxSpaceXs}">
+                <StackPanel Grid.Column="2" Spacing="{StaticResource CoaxSpaceXs}">
                   <TextBlock Classes="fieldLabel" Text="spawnMode" />
                   <ComboBox Width="120" ItemsSource="{Binding SpawnModeOptions}"
                             SelectedItem="{Binding AcSpawnMode}" />
                 </StackPanel>
-                <StackPanel Grid.Column="4" Spacing="{DynamicResource CoaxSpaceXs}">
+                <StackPanel Grid.Column="4" Spacing="{StaticResource CoaxSpaceXs}">
                   <TextBlock Classes="fieldLabel" Text="defaultModel" />
                   <TextBox Classes="field" Text="{Binding AcDefaultModel}" Width="180" />
                 </StackPanel>
               </Grid>
-              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,4,0,0">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,4,0,0">
                 <Button Classes="optionBtn" Content="保存" Command="{Binding SaveAgentConfigCommand}" />
                 <Button Classes="optionBtn" Content="删除" Command="{Binding DeleteAgentConfigCommand}" />
               </StackPanel>
@@ -3536,8 +3624,8 @@
                     <Button Classes="diffNavItem" Classes.selected="{Binding IsSelected}"
                             Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectDiffFileCommand}"
                             CommandParameter="{Binding}">
-                      <StackPanel Spacing="{DynamicResource CoaxSpaceXs}">
-                        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceSm}">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                           <Border Classes="fileBadge" Classes.isNew="{Binding IsNew}">
                             <TextBlock Text="{Binding DisplayBadge}" />
                           </Border>
@@ -3561,8 +3649,8 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:HunkRow">
                     <Border Classes="hunkCard" Margin="0,0,0,8" Padding="8,6">
-                      <StackPanel Spacing="{DynamicResource CoaxSpaceXs}">
-                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                           <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding Header}"
                                      VerticalAlignment="Center"
                                      FontFamily="Cascadia Mono,Consolas,monospace" />
@@ -3638,7 +3726,7 @@
     <Border x:Name="CreateWorkerPopover" Classes="navPopover" IsVisible="{Binding IsCreateWorkerOpen}"
             Classes.shown="{Binding IsCreateWorkerOpen}"
             Width="280">
-      <StackPanel Spacing="{DynamicResource CoaxSpaceMd}">
+      <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
         <TextBlock Classes="navPopoverTitle" Text="新建 Worker" />
         <TextBlock Classes="popHint"
                    Text="同职责默认复用已有 Worker，不重复创建。Primary / MCP 只能复用，仅本面板可新建。" />
@@ -3676,7 +3764,7 @@
         </StackPanel>
         <CheckBox Classes="popCheck" Content="强制新建（忽略复用）"
                   IsChecked="{Binding CreateForceNew}" />
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource CoaxSpaceMd}">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{StaticResource CoaxSpaceMd}">
           <Button Classes="miniBtn" Content="取消" Command="{Binding CloseCreateWorkerCommand}" />
           <!-- nx 的创建键是 `.mini-btn.btn-create`：accent 实心。 -->
           <Button Classes="miniBtn create" Content="创建" Command="{Binding ConfirmCreateWorkerCommand}" />
@@ -3686,37 +3774,37 @@
 
     <Border x:Name="WorkerHeadMenu" Classes="chMenu" IsVisible="{Binding IsWorkerMenuOpen}"
             Classes.shown="{Binding IsWorkerMenuOpen}">
-      <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
+      <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
         <Button Classes="chMenuItem" Command="{Binding WorkerHistoryCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconHistory}" />
             <TextBlock Text="会话历史" />
           </StackPanel>
         </Button>
         <Button Classes="chMenuItem" Command="{Binding WorkerExportCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconDownload}" />
             <TextBlock Text="导出 Markdown" />
           </StackPanel>
         </Button>
         <Button Classes="chMenuItem" Command="{Binding NewWorkerDialogCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconMessageSquarePlus}" />
             <TextBlock Text="新建对话" />
           </StackPanel>
         </Button>
         <Button Classes="chMenuItem" Command="{Binding NewWorkerProcessTabCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconPanelTopOpen}" />
             <TextBlock Text="新进程 Tab" />
           </StackPanel>
         </Button>
         <Button Classes="chMenuItem" Command="{Binding WorkerCopyCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconCopy}" />
             <TextBlock Text="复制当前会话" />
@@ -3724,7 +3812,7 @@
         </Button>
         <Border Classes="chMenuSep" />
         <Button Classes="chMenuItem danger" Command="{Binding WorkerDeleteCommand}">
-          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource CoaxSpaceMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconTrash2}" />
             <TextBlock Text="删除 Worker" />
@@ -3748,7 +3836,7 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <!-- 导入：zip 走文件选择器，未打包的目录走目录选择器；导入后立即应用。 -->
-          <StackPanel Margin="0,4,0,0" Spacing="{DynamicResource CoaxSpace2xs}">
+          <StackPanel Margin="0,4,0,0" Spacing="{StaticResource CoaxSpace2xs}">
             <Button Classes="menuItem" Content="导入主题包（.zip）…"
                     Command="{Binding ImportThemePackCommand}" />
             <Button Classes="menuItem" Content="导入主题包目录…"
@@ -3770,7 +3858,7 @@
             <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
           </Button>
         </Grid>
-        <StackPanel DockPanel.Dock="Top" Spacing="{DynamicResource CoaxSpaceSm}" Margin="0,0,0,6">
+        <StackPanel DockPanel.Dock="Top" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,6">
           <TextBlock Classes="fieldDesc" IsVisible="{Binding IsWorkerHistory}"
                      Text="{Binding HistoryScopeText}" TextWrapping="Wrap" />
           <TextBox Classes="field" Text="{Binding SessionFilter}"
@@ -3788,7 +3876,7 @@
                     IsVisible="{Binding HasMoreSessions}" Command="{Binding LoadMoreSessionsCommand}" />
           </Grid>
           <Border Classes="card" IsVisible="{Binding HasRenamingSession}" Padding="8,6">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
               <TextBox Grid.Column="0" Classes="field" Text="{Binding RenameSessionTitle}"
                        PlaceholderText="新的会话标题" />
               <Button Grid.Column="1" Classes="optionBtn" Content="保存"
@@ -3798,7 +3886,7 @@
             </Grid>
           </Border>
           <Border Classes="card" IsVisible="{Binding HasPendingDeleteSession}" Padding="8,6">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
               <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding PendingDeleteText}"
                          TextWrapping="Wrap" VerticalAlignment="Center" />
               <Button Grid.Column="1" Classes="optionBtn" Content="删除"
@@ -3821,7 +3909,7 @@
                           HorizontalContentAlignment="Left" ToolTip.Tip="{Binding Tip}"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenCrossWorkspaceHitCommand}"
                           CommandParameter="{Binding}">
-                    <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
+                    <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
                       <TextBlock Text="{Binding Title}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
                                  TextTrimming="CharacterEllipsis" />
                       <TextBlock Classes="fieldDesc" Text="{Binding MetaText}"
@@ -3844,7 +3932,7 @@
                   <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LoadSessionCommand}"
                           CommandParameter="{Binding}">
-                    <StackPanel Spacing="{DynamicResource CoaxSpace2xs}">
+                    <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
                       <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource CoaxFsChrome}"
                                  TextTrimming="CharacterEllipsis" />
                       <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
@@ -3879,15 +3967,20 @@
       </DockPanel>
     </Border>
     </Canvas>
-    <!-- nx `.toast-host{position:fixed;right:12px;bottom:12px;z-index:70;gap:6px}`；
-         这里抬到 96 以避开输入卡（Coax 的输入卡常驻底部）。 -->
+          </Panel>
+        </DataTemplate>
+      </ContentControl.ContentTemplate>
+    </ContentControl>
+
+    <!-- toast 宿主留在覆盖层之外：它在覆盖层模板里时，任何一条提示都会把 660 行隐藏 XAML
+         连同设置卡一起实例化，真实会话载入完成的提示直接顶出一次 200 MB 级私有提交峰值。 -->
     <ItemsControl x:Name="ToastHost" Grid.RowSpan="2" Grid.ColumnSpan="4" ItemsSource="{Binding Toasts}"
                   HorizontalAlignment="Right" VerticalAlignment="Bottom"
                   Margin="0,0,12,96" IsHitTestVisible="False" ZIndex="30"
                   AutomationProperties.LiveSetting="Polite">
       <ItemsControl.ItemsPanel>
         <ItemsPanelTemplate>
-          <StackPanel Spacing="{DynamicResource CoaxSpaceSm}" />
+          <StackPanel Spacing="{StaticResource CoaxSpaceSm}" />
         </ItemsPanelTemplate>
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
@@ -3898,10 +3991,6 @@
         </DataTemplate>
       </ItemsControl.ItemTemplate>
     </ItemsControl>
-          </Panel>
-        </DataTemplate>
-      </ContentControl.ContentTemplate>
-    </ContentControl>
 
       <Border x:Name="StartupVeil" Grid.RowSpan="2" Background="{DynamicResource CoaxBg}" ZIndex="50">
         <!-- 首帧先画这层：VM（会话池 / 主题 / 面板状态）在窗口出现后才构造，
@@ -3909,14 +3998,14 @@
              淡出期间不吃点击，结束才卸载；动效关闭时直接硬切。 -->
         <Border.Transitions>
           <Transitions>
-            <DoubleTransition Property="Opacity" Duration="{DynamicResource CoaxMotionBase}">
+            <DoubleTransition Property="Opacity" Duration="{StaticResource CoaxMotionBase}">
               <DoubleTransition.Easing>
                 <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
               </DoubleTransition.Easing>
             </DoubleTransition>
           </Transitions>
         </Border.Transitions>
-        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="{DynamicResource CoaxSpaceMd}">
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceMd}">
           <TextBlock Text="Coax" FontFamily="{DynamicResource CoaxFontUi}"
                      FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource CoaxFg}"
                      HorizontalAlignment="Center" />
@@ -3955,7 +4044,7 @@
             Padding="12,8" CornerRadius="6" BorderThickness="1"
             BorderBrush="{DynamicResource CoaxErrBorder45}"
             Background="{DynamicResource CoaxErrBg18}">
-      <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="{DynamicResource CoaxSpaceSm}">
+      <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
         <TextBlock Grid.Column="0" x:Name="RegionErrorText" Classes="fieldDesc"
                    VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="520" />
         <Button Grid.Column="1" x:Name="RegionErrorRetry" Classes="miniBtn" Content="重试"

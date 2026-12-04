@@ -30,6 +30,15 @@ namespace Coax.Desktop.Views;
 public partial class MainWindow : Window
 {
     private ScrollViewer? _scroll;
+    /// <summary>取证（<c>--mem-soak-input</c>）：模拟持续键鼠输入并连续滚动会话流的定时器。</summary>
+    private DispatcherTimer? _memSoakTimer;
+    private bool _memSoakUp;
+    private bool _memSoakImagesStarted;
+    private bool _memSoakMinimizeScheduled;
+    private bool _memSoakScrollHooked;
+    private bool _abRuntimeScheduled;
+    private bool _memSoakPageScheduled;
+    private int _scrollProbeLoadEarlierTries;
     /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
     private SessionRuntime? _scrollOwner;
     private Controls.TranscriptSelection? _transcriptSelection;
@@ -195,6 +204,7 @@ public partial class MainWindow : Window
             if (e.Property == WindowStateProperty)
             {
                 SyncResizeHandles();
+                MemoryGuard.SetWindowMinimized(WindowState == WindowState.Minimized);
                 // 静默取证：状态变化会走 Win32 ShowWindow，可能把窗口拉回屏内，留痕便于定位。
                 if (Program.ShotQuiet) TraceTitlebar($"quiet.state={WindowState} stage={Program.ShotStage}");
             }
@@ -215,7 +225,12 @@ public partial class MainWindow : Window
         };
         // G5：系统「在 Windows 中显示动画」在运行中被改时，靠窗口激活这一次重读兜住
         // （RefreshSystem 只在生效值真的变化时通知，动画层据此重排）。
-        Activated += (_, _) => MotionPolicy.RefreshSystem();
+        Activated += (_, _) =>
+        {
+            MotionPolicy.RefreshSystem();
+            MemoryGuard.NoteFocus(focused: true);
+        };
+        Deactivated += (_, _) => MemoryGuard.NoteFocus(focused: false);
         Opened += (_, _) =>
         {
             _windowOpened = true;
@@ -226,7 +241,6 @@ public partial class MainWindow : Window
             {
                 if (_shutdownStarted) return;
                 _vm?.StartDeferredStartup();
-                InflateOverlays();
                 StartTrace.Mark("window.idle");
             }, DispatcherPriority.Background);
             // 静默取证：布局恢复可能带出最大化，先还原再挪出可视区。
@@ -258,6 +272,7 @@ public partial class MainWindow : Window
         // 「窗口出现」与「首帧渲染完成」分开计时：Opened 早于第一轮布局。
         LayoutUpdated += (_, _) =>
         {
+            MemoryGuard.NoteLayout();
             if (_veilFrames > 0 && --_veilFrames == 0) RevealStartupVeil();
             // 拖完中缝若没收到松手事件，列宽会先于偏好变化：这里补一次采纳。
             AdoptDetailsWidthFromLayout();
@@ -270,8 +285,6 @@ public partial class MainWindow : Window
             _firstFrameMarked = true;
             StartTrace.Mark("first.frame");
             if (UiSkeleton) StartTrace.Mark("frame.skeleton");
-            // 覆盖层整带首帧后才实例化：窗口先出来，命令面板 / 设置 / 历史按需装载。
-            Dispatcher.UIThread.Post(InflateOverlays, DispatcherPriority.Background);
             // 诊断模式（COAX_LAYOUT_TRACE）下报一次中缝的屏幕坐标：外部脚本据此做真鼠标拖动。
             if (LayoutTracePath is not null &&
                 this.FindControl<GridSplitter>("ChatSplitter") is { } tracedSplitter &&
@@ -296,14 +309,20 @@ public partial class MainWindow : Window
     private void HookWallpapers()
     {
         if (_vm is null) return;
+        // AB（临时）：定位回放收尾峰值里壁纸层的占位，落地后删除。
+        var abNoWall = Environment.GetEnvironmentVariable("COAX_AB_NO_WALL") == "1";
+        Services.StartTrace.Mark($"ab.wall noWall={abNoWall} noArt={Environment.GetEnvironmentVariable("COAX_AB_NO_ART")} " +
+                                 $"noBlur={Environment.GetEnvironmentVariable("COAX_AB_NO_BLUR")}");
         if (this.FindControl<Border>("ChatWallpaperLayer") is { } chat)
         {
+            if (abNoWall) chat.IsVisible = false;
             chat.SizeChanged -= OnChatLayerSized;
             chat.SizeChanged += OnChatLayerSized;
             _vm.UpdateChatWallpaperGeometry(chat.Bounds.Size);
         }
         if (this.FindControl<Border>("MainWallpaperLayer") is { } main)
         {
+            if (abNoWall) main.IsVisible = false;
             main.SizeChanged -= OnMainLayerSized;
             main.SizeChanged += OnMainLayerSized;
             _vm.UpdateMainWallpaperGeometry(main.Bounds.Size);
@@ -1570,6 +1589,37 @@ public partial class MainWindow : Window
                 await ShotAsync(dir, "11-filetree");
                 await DumpTreeAsync(dir, "11-filetree");
                 await DumpStylesAsync(dir, "11-filetree");
+                // 文件树只挂一份右键菜单：打开一次，确认菜单项能按 ContextRow 解析到命令。
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    var panel = this.GetVisualDescendants().OfType<Views.FileTreePanel>().FirstOrDefault();
+                    var tree = panel?.FindControl<ItemsControl>("FtTree");
+                    var menu = tree?.ContextMenu;
+                    var row = _vm.FileTree.Rows.FirstOrDefault(r => !r.IsDir && r.FullPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                        ?? _vm.FileTree.Rows.FirstOrDefault(r => !r.IsDir);
+                    _vm.FileTree.ContextRow = row;
+                    menu?.Open(tree!);
+                });
+                await Task.Delay(300);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    var panel = this.GetVisualDescendants().OfType<Views.FileTreePanel>().FirstOrDefault();
+                    var tree = panel?.FindControl<ItemsControl>("FtTree");
+                    var menu = tree?.ContextMenu;
+                    var row = _vm.FileTree.ContextRow;
+                    var items = menu?.Items.ToList() ?? [];
+                    File.WriteAllText(Path.Combine(dir, "11b-filetree-menu.probe.txt"),
+                        $"panel={panel is not null} tree={tree is not null} menu={menu is not null} " +
+                        $"open={menu?.IsOpen} items={items.Count} menuItems={items.OfType<MenuItem>().Count()} " +
+                        $"seps={items.OfType<Separator>().Count()}\n" +
+                        $"row={row?.FullPath}\n" +
+                        "kinds=" + string.Join(",", items.Select(i => i.GetType().Name)) + "\n" +
+                        "headers=" + string.Join("|", items.OfType<MenuItem>().Select(i => i.Header)) + "\n" +
+                        "cmds=" + string.Join(",", items.OfType<MenuItem>().Select(i => i.Command is not null ? "ok" : "null")) + "\n");
+                    menu?.Close();
+                });
 
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -1586,6 +1636,7 @@ public partial class MainWindow : Window
                         $"keywords={_vm.FileViewer.Lines.Sum(l => l.Tokens.Count(t => t.IsKeyword))}\n" +
                         $"showText={_vm.FileViewer.ShowText} showMd={_vm.FileViewer.ShowMarkdown}\n" +
                         $"showFiles={_vm.ShowFilesPanel}\n" +
+                        FileTreeSelectionProbe() +
                         "viewers=" + string.Join("; ", this.GetVisualDescendants()
                             .OfType<Views.FileViewerPanel>()
                             .SelectMany(p => p.GetVisualDescendants().OfType<ScrollViewer>())
@@ -1772,6 +1823,17 @@ public partial class MainWindow : Window
                         $"status={_vm.Changes.FirstOrDefault()?.Status}\nnote='{_vm.Changes.FirstOrDefault()?.Note}'\n");
                 });
                 await ShotAsync(dir, "14c-hunk-reverted");
+
+                // F-DIFF-2：台账里没有 Before 的文件（历史回放的工具行）也要开 Before ↔ Current。
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var untracked = Path.Combine(dir, "14e-untracked-diff.md");
+                    File.WriteAllText(untracked, "# 磁盘当前内容\n- 第二行\n- 第三行\n");
+                    var report = _vm.ProbeOpenUntrackedDiff(untracked);
+                    File.WriteAllText(Path.Combine(dir, "14e-untracked-diff.probe.txt"), report + "\n");
+                });
+                await Task.Delay(300);
+                await ShotAsync(dir, "14e-untracked-diff");
 
                 // E3：Keep = 一次决策 → 写入宿主记忆；同一改动重复保留只留一条（防重复记忆）。
                 var e3Root = Path.Combine(Path.GetTempPath(), "coax-e3-" + Guid.NewGuid().ToString("n")[..8]);
@@ -2185,7 +2247,9 @@ public partial class MainWindow : Window
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_vm is null) return;
-                    if (!_vm.ShowFilesPanel) _vm.ToggleSidePaneCommand.Execute(null);
+                    // 与真实入口一致：文件面板先就位（ShowFilesPanel 为真），再打开页签，
+                    // 这样才能取证「打开 / 切换页签 → 文件树定位」的完整链路。
+                    _vm.ShowFilesPane();
                     _vm.FileViewer.Open(Path.Combine(_vm.Cwd, "README.md"));
                     _vm.FileViewer.Open(Path.Combine(_vm.Cwd, "desktop", "Coax.Desktop", "Services", "TerminalHost.cs"));
                     if (!_vm.FileViewer.FindOpen) _vm.FileViewer.ToggleFindCommand.Execute(null);
@@ -2202,11 +2266,47 @@ public partial class MainWindow : Window
                         $"active={_vm.FileViewer.ActiveTab?.Name}\n" +
                         $"findOpen={_vm.FileViewer.FindOpen}\nfindText='{_vm.FileViewer.FindText}'\n" +
                         $"matchCount={_vm.FileViewer.MatchCount}\nmatchText='{_vm.FileViewer.MatchText}'\n" +
-                        $"findNext={jump}\nwatcher={(File.Exists(_vm.FileViewer.ActiveTab?.Path ?? "") ? "armed" : "n/a")}\n");
+                        $"showFiles={_vm.ShowFilesPanel} treeLoaded={_vm.FileTree.Loaded}\n" +
+                        $"findNext={jump}\nwatcher={(File.Exists(_vm.FileViewer.ActiveTab?.Path ?? "") ? "armed" : "n/a")}\n" +
+                        FileTreeSelectionProbe());
                 });
                 await ShotAsync(dir, "27-file-tabs");
                 await DumpTreeAsync(dir, "27-file-tabs");
                 await DumpStylesAsync(dir, "27-file-tabs");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    var panel = this.GetVisualDescendants().OfType<Views.FileViewerPanel>().FirstOrDefault();
+                    var tab = _vm.FileViewer.ActiveTab;
+                    var flyout = tab is null ? null : panel?.BuildTabMenu(tab);
+                    var headers = flyout is null
+                        ? ""
+                        : string.Join("|", flyout.Items.OfType<MenuItem>().Select(i => i.Header));
+                    File.WriteAllText(Path.Combine(dir, "27-file-tabs.menu.txt"),
+                        $"panel={panel is not null}\ntab={tab?.Name}\nitems={flyout?.Items.Count ?? 0}\nheaders={headers}\n");
+                });
+
+                // ── 页签切换 → 文件树自动展开并选中（对齐 VS Code 的 autoReveal）──
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    // 走页签条同一条命令通路（SelectTabCommand → ActivateTab → TabActivated）。
+                    var target = _vm.FileViewer.Tabs.FirstOrDefault(t => !t.IsActive && t.Name == "README.md")
+                        ?? _vm.FileViewer.Tabs.FirstOrDefault(t => !t.IsActive);
+                    if (target is not null) _vm.FileViewer.SelectTabCommand.Execute(target);
+                });
+                await Task.Delay(300);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    File.WriteAllText(Path.Combine(dir, "27c-tab-switch.probe.txt"),
+                        $"active={_vm.FileViewer.ActiveTab?.Name}\n" +
+                        $"activePath={_vm.FileViewer.ActiveTab?.Path}\n" +
+                        $"showFiles={_vm.ShowFilesPanel}\n" +
+                        FileTreeSelectionProbe());
+                });
+                await ShotAsync(dir, "27c-tab-switch");
+                await DumpTreeAsync(dir, "27c-tab-switch");
                 // 文件监听：临时 .md 打开后由磁盘改写触发 FileSystemWatcher 重载。
                 var watchPath = Path.Combine(Path.GetTempPath(),
                     "coax-watch-" + Guid.NewGuid().ToString("N")[..6] + ".md");
@@ -2715,7 +2815,14 @@ public partial class MainWindow : Window
                 var disabledValidation = await new Coax.Desktop.Services.ValidationSettings(
                     false, "script", "", "echo NOPE", 8000, 4096).RunAsync(ws);
 
-                await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenAutomationCommand.Execute(null));
+                // 旧右栏工作台里的「自动化」页签（验证面板挂在那里）；顶层页走 52a 单独取证。
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _vm?.OpenDetailsTabCommand.Execute("0");
+                    if (_vm is null) return;
+                    _vm.WorkbenchOpen = true;
+                    _vm.WorkbenchTab = 4;
+                });
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_vm is null) return;
@@ -2963,6 +3070,231 @@ public partial class MainWindow : Window
                         $"focusedIsFilter={ReferenceEquals(focused, filter)}\n" +
                         $"filesOpen={_vm?.ShowFilesPanel}\nshortcutListed={_vm?.ShortcutList.Any(s => s.Keys == "Ctrl+Shift+F")}\n" +
                         $"assert={(ok ? "OK" : "FAIL")}\n");
+                });
+
+                // ── 52 自动化任务顶层页 + Ctrl+P 快速打开（2026-12-02 新增面） ──
+                // 夹具只写隔离 home（CHATACP_HOME 指向 shot/home），收尾逐条删除。
+                var qaRoot = "";
+                var qaProbe = new List<string>();
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm is null) return;
+                    qaRoot = _vm.Cwd;
+                    _vm.CloseOverlaysCommand.Execute(null);
+                    AutomationService.UpsertJob("shot-qa-daily", "每日会话摘要", "0 9 * * *",
+                        "汇总昨天的提交，产出三条要点", qaRoot, enabled: true);
+                    AutomationService.UpsertJob("shot-qa-weekly", "每周依赖巡检", "30 18 * * 5",
+                        "检查依赖更新并列出风险项", qaRoot, enabled: false);
+                    // 入口按钮走它自己的 Command 绑定（Button.OnClick 的同一路径），
+                    // 覆盖「控件 → 绑定 → 命令」；OS 级指针投递在隐藏桌面不可用（见文档「未验证」）。
+                    var nav = this.GetVisualDescendants().OfType<Button>()
+                        .FirstOrDefault(b => b.Classes.Contains("automationNav"));
+                    var rail = this.GetVisualDescendants().OfType<Button>()
+                        .FirstOrDefault(b => b.Classes.Contains("automationRailBtn"));
+                    var entry = nav is { IsEffectivelyVisible: true } ? nav : rail;
+                    qaProbe.Add($"navButton={nav is not null} navVisible={nav?.IsEffectivelyVisible} " +
+                        $"navCommand={nav?.Command is not null} railCommand={rail?.Command is not null} " +
+                        $"railVisible={rail?.IsEffectivelyVisible} " +
+                        $"entry={(ReferenceEquals(entry, nav) ? "nav" : "rail")}");
+                    entry?.Command?.Execute(entry.CommandParameter);
+                });
+                await Task.Delay(900);
+                await ShotAsync(dir, "52a-automation-page");
+                await DumpTreeAsync(dir, "52a-automation-page");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm?.AutomationPage is not { } page)
+                    {
+                        qaProbe.Add("page=<missing>");
+                        return;
+                    }
+                    var host = this.FindControl<Control>("AutomationPageHost");
+                    qaProbe.Add($"open={_vm.AutomationPageOpen} " +
+                        $"host={(host is null ? "<missing>" : $"visible={host.IsEffectivelyVisible} bounds=[{host.Bounds.X:0.#},{host.Bounds.Y:0.#} {host.Bounds.Width:0.#}x{host.Bounds.Height:0.#}]")}");
+                    qaProbe.Add($"tasks={page.Tasks.Count} enabled={page.EnabledCount} paused={page.PausedCount} countText='{page.CountText}'");
+                    qaProbe.Add("rows=" + string.Join(" | ", page.Tasks.Select(t => $"{t.Name}/{t.EnabledText}/{t.WorkspaceName}")));
+                    qaProbe.Add($"badge={_vm.AutomationTaskCount}/{_vm.AutomationTaskCountText} railBadge={_vm.HasAutomationBadge}");
+                    qaProbe.Add($"filters={string.Join(",", page.Filters)} filter={page.FilterIndex}");
+                    var filters = this.GetVisualDescendants().OfType<ListBox>()
+                        .FirstOrDefault(l => l.Classes.Contains("filterBox"));
+                    var chip = filters?.ContainerFromIndex(filters.SelectedIndex) as ListBoxItem;
+                    var chipCp = chip?.GetVisualDescendants().OfType<ContentPresenter>().FirstOrDefault();
+                    qaProbe.Add($"filterStyle item={chip?.Background} cp={chipCp?.Background}");
+                });
+
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.AutomationPage?.NewTaskCommand.Execute(null));
+                await Task.Delay(450);
+                await ShotAsync(dir, "52b-automation-drawer");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_vm?.AutomationPage is not { } page) return;
+                    qaProbe.Add($"drawer={page.DrawerOpen} title='{page.DrawerTitle}' " +
+                        $"workspaces={page.WorkspaceOptions.Count} cron='{page.DraftCron}'");
+                    page.DraftName = "shot 新建任务";
+                    page.DraftPrompt = "整理今天的构建失败并给出修复建议";
+                    page.DraftRepeatIndex = 1;
+                    page.DraftTime = "08:30";
+                    page.SaveCommand.Execute(null);
+                    qaProbe.Add($"afterSave drawer={page.DrawerOpen} status='{page.StatusText}' jobs={AutomationService.AllJobs.Count}");
+                    qaProbe.Add($"savedCron={AutomationService.AllJobs.FirstOrDefault(j => j.Name == "shot 新建任务")?.Cron}");
+                    page.FilterIndex = 1;
+                    qaProbe.Add($"pausedFilter={page.Tasks.Count} empty={page.IsEmpty}");
+                    page.SearchText = "依赖";
+                    qaProbe.Add($"search='依赖' hits={page.Tasks.Count} first='{page.Tasks.FirstOrDefault()?.Name}'");
+                    page.SearchText = "";
+                    page.FilterIndex = 0;
+                    page.CloseDrawerCommand.Execute(null);
+                    _vm.CloseAutomationPageCommand.Execute(null);
+                    qaProbe.Add($"pageClosed={!_vm.AutomationPageOpen}");
+                });
+
+                // Esc 分层：抽屉打开先收抽屉，页面保留；再按 Esc 关整页。
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenAutomationCommand.Execute(null));
+                await Task.Delay(350);
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.AutomationPage?.NewTaskCommand.Execute(null));
+                await Task.Delay(350);
+                var esc1 = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var args = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape, Source = this };
+                    this.RaiseEvent(args);
+                    esc1 = args.Handled;
+                });
+                await Task.Delay(300);
+                var esc2 = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    qaProbe.Add($"esc1 handled={esc1} drawer={_vm?.AutomationPage?.DrawerOpen} page={_vm?.AutomationPageOpen}");
+                    var args = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape, Source = this };
+                    this.RaiseEvent(args);
+                    esc2 = args.Handled;
+                });
+                await Task.Delay(300);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    qaProbe.Add($"esc2 handled={esc2} page={_vm?.AutomationPageOpen}"));
+
+                // 索引预建（真实工作区）：首次构建耗时单独记，面板打开时走秒开路径。
+                var qpProbe = new List<string>();
+                var buildSw = Stopwatch.StartNew();
+                var qpReady = new ManualResetEventSlim(false);
+                QuickOpenService.EnsureBuilt(qaRoot, () => qpReady.Set());
+                var qpBuilt = qpReady.Wait(TimeSpan.FromSeconds(20));
+                buildSw.Stop();
+                // 模拟用户刚看过 MainWindow.axaml：最近列表里它应当排最前。
+                QuickOpenService.Touch(qaRoot, "desktop/Coax.Desktop/Views/MainWindow.axaml");
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _vm?.CloseOverlaysCommand.Execute(null);
+                    this.Focus();
+                });
+                await Task.Delay(250);
+                var qpHandled = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var args = new KeyEventArgs
+                    {
+                        RoutedEvent = KeyDownEvent,
+                        Key = Key.P,
+                        KeyModifiers = KeyModifiers.Control,
+                        Source = this,
+                    };
+                    this.RaiseEvent(args);
+                    qpHandled = args.Handled;
+                });
+                await Task.Delay(450);
+                await ShotAsync(dir, "52c-quick-open");
+                await DumpTreeAsync(dir, "52c-quick-open");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var q = _vm?.QuickOpen;
+                    var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+                    qpProbe.Add($"indexBuilt={qpBuilt} buildMs={buildSw.Elapsed.TotalMilliseconds:0} " +
+                        $"ctrlPHandled={qpHandled} open={q?.IsOpen} loading={q?.Loading}");
+                    qpProbe.Add($"focus='{(focused as Control)?.Name}' results={q?.Results.Count} status='{q?.StatusText}'");
+                    qpProbe.Add("first=" + string.Join(" | ", q?.Results.Take(4).Select(r => $"{r.Name}@{r.Directory}/s{r.Score}/recent={r.Recent}") ?? []));
+                    if (q is not null) q.Query = "MainWindow";
+                });
+                await Task.Delay(700);
+                await ShotAsync(dir, "52d-quick-open-query");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var list = this.GetVisualDescendants().OfType<ListBox>().FirstOrDefault(l => l.Name == "ResultsList");
+                    var row = list?.ContainerFromIndex(list.SelectedIndex) as ListBoxItem;
+                    var cp = row?.GetVisualDescendants().OfType<ContentPresenter>().FirstOrDefault();
+                    qpProbe.Add($"rowStyle idx={list?.SelectedIndex} classes='{string.Join(",", row?.Classes ?? [])}' " +
+                        $"item={row?.Background} cp={cp?.Background}");
+                    foreach (var key in new[] { "CoaxAccent", "CoaxAccent20", "CoaxAccent32", "CoaxFg16", "CoaxPanelAlt" })
+                    {
+                        if (Application.Current?.TryFindResource(key, out var v) == true)
+                            qpProbe.Add($"res {key}={v}");
+                    }
+                });
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var q = _vm?.QuickOpen;
+                    var searchSw = Stopwatch.StartNew();
+                    var hits = QuickOpenService.Search(qaRoot, "mainwindow", 40);
+                    searchSw.Stop();
+                    qpProbe.Add($"query results={q?.Results.Count} status='{q?.StatusText}'");
+                    qpProbe.Add("top=" + string.Join(" | ", q?.Results.Take(4).Select(r => $"{r.Name}/s{r.Score}/recent={r.Recent}") ?? []));
+                    qpProbe.Add($"directSearchMs={searchSw.Elapsed.TotalMilliseconds:0.0} hits={hits.Count} " +
+                        $"firstIsAxml={hits.FirstOrDefault()?.RelativePath.EndsWith("MainWindow.axaml", StringComparison.OrdinalIgnoreCase)}");
+                    qpProbe.Add($"recentHasTouched={QuickOpenService.Recent(qaRoot).Contains("desktop/Coax.Desktop/Views/MainWindow.axaml")}");
+                });
+
+                // 键盘路径：Down / Up / Enter 由窗口隧道段接，打开后落在文件页签。
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.QuickOpen?.Close());
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenQuickOpenCommand.Execute(null));
+                await Dispatcher.UIThread.InvokeAsync(() => { if (_vm?.QuickOpen is { } q) q.Query = "QuickOpenView"; });
+                await Task.Delay(650);
+                var keyHandled = new List<string>();
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    foreach (var key in new[] { Key.Down, Key.Up, Key.Enter })
+                    {
+                        var args = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, Source = this };
+                        this.RaiseEvent(args);
+                        keyHandled.Add($"{key}:{args.Handled}");
+                    }
+                });
+                await Task.Delay(700);
+                await ShotAsync(dir, "52e-quick-open-opened");
+                await DumpTreeAsync(dir, "52e-quick-open-opened");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    qpProbe.Add("keys=" + string.Join(",", keyHandled));
+                    qpProbe.Add($"afterEnter open={_vm?.QuickOpen?.IsOpen} viewer='{_vm?.FileViewer.FilePath}' " +
+                        $"detailsTab={_vm?.DetailsTab} filesOpen={_vm?.ShowFilesPanel}");
+                });
+
+                // 无命中 / Esc 关面板：面板必须已打开，状态文案才会被 Apply 更新。
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenQuickOpenCommand.Execute(null));
+                await Dispatcher.UIThread.InvokeAsync(() => { if (_vm?.QuickOpen is { } q) q.Query = "zzz-no-such-file-zzz"; });
+                await Task.Delay(600);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var q = _vm?.QuickOpen;
+                    qpProbe.Add($"noMatch results={q?.Results.Count} isEmpty={q?.IsEmpty} status='{q?.StatusText}'");
+                });
+                var escHandled = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var args = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape, Source = this };
+                    this.RaiseEvent(args);
+                    escHandled = args.Handled;
+                });
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    qpProbe.Add($"escHandled={escHandled} closed={_vm?.QuickOpen?.IsOpen == false}"));
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    AutomationService.DeleteJob("shot-qa-daily", qaRoot);
+                    AutomationService.DeleteJob("shot-qa-weekly", qaRoot);
+                    var created = AutomationService.AllJobs.FirstOrDefault(j => j.Name == "shot 新建任务");
+                    if (created is not null) AutomationService.DeleteJob(created.Id, created.Workspace);
+                    File.WriteAllText(Path.Combine(dir, "52-quick-open-automation.probe.txt"),
+                        string.Join("\n", qaProbe.Concat(qpProbe)) + "\n");
                 });
 
                 // ── R2 会话置顶 / 重命名编辑条（只读探针；置顶来回一次保持原状） ──
@@ -4315,6 +4647,8 @@ string ComposerChildren(string shellName)
                 var maxGap = gaps.Count == 0 ? 0 : gaps[^1];
                 var proc = Process.GetCurrentProcess();
                 var peakMb = proc.PeakWorkingSet64 / (1024.0 * 1024.0);
+                // PeakPagedMemorySize64 对应 PROCESS_MEMORY_COUNTERS.PeakPagefileUsage，即私有提交的进程峰值。
+                var peakPrivateMb = proc.PeakPagedMemorySize64 / (1024.0 * 1024.0);
                 var gcMb = GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0);
                 var scheduler = UiWorkScheduler.Ui.Describe();
                 var longGaps = string.Join("", _longFrameGaps.Select(g =>
@@ -4325,7 +4659,7 @@ string ComposerChildren(string shellName)
                     .OrderByDescending(g => g.GapMs).Take(6)
                     .Select(g => $"{g.Stage}:{g.GapMs:0}"));
                 File.WriteAllText(Path.Combine(dir, "99-perf.probe.txt"),
-                    $"pid={Environment.ProcessId}\npeakWorkingSetMB={peakMb:0.0}\ngcHeapMB={gcMb:0.0}\n" +
+                    $"pid={Environment.ProcessId}\npeakWorkingSetMB={peakMb:0.0}\npeakPrivateMB={peakPrivateMb:0.0}\ngcHeapMB={gcMb:0.0}\n" +
                     $"frameSamples={gaps.Count}\nframeP95Ms={p95:0.0}\nframeMaxMs={maxGap:0.0}\n" +
                     $"frameTop={topMid}\n" +
                     $"scheduler={scheduler}\n" +
@@ -4849,13 +5183,30 @@ string ComposerChildren(string shellName)
     /// Geometry side-evidence for the screenshot: dump the visual tree with each node's arranged bounds.
     /// Readable numbers beat pixel guessing when checking whether a panel clips its content.
     /// </summary>
+    /// <summary>文件树选中态旁证：选中路径、IsSelected、是否在可见行里、展开的目录链。</summary>
+    private string FileTreeSelectionProbe()
+    {
+        var tree = _vm?.FileTree;
+        if (tree is null) return "tree=null\n";
+        var selected = tree.SelectedNode;
+        return $"treeSelected={selected?.FullPath}\n" +
+               $"treeSelectedIsSelected={selected?.IsSelected}\n" +
+               $"treeSelectedVisible={(selected is not null && tree.Rows.Contains(selected))}\n" +
+               "treeExpanded=" + string.Join(",", tree.Rows.Where(r => r.IsDir && r.IsExpanded).Select(r => r.RelPath)) + "\n";
+    }
+
     private async Task DumpTreeAsync(string dir, string name)
     {
         // 可视树转储与 PNG 编码一样压在 UI 线程上，同样单独打标。
         Program.ShotStage = "dump:" + name;
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            Visual root = WorkbenchTabs is not null && _vm?.WorkbenchOpen == true ? WorkbenchTabs : this;
+            // 取证时优先转储当前真正盖在主区上的那一层：Ctrl+P 面板 / 自动化页 / 工作台。
+            Visual root = _vm?.QuickOpen?.IsOpen == true && this.FindControl<Control>("QuickOpenHost") is { } quickHost
+                ? quickHost
+                : _vm?.AutomationPageOpen == true && this.FindControl<Control>("AutomationPageHost") is { } automationHost
+                    ? automationHost
+                    : WorkbenchTabs is not null && _vm?.WorkbenchOpen == true ? WorkbenchTabs : this;
             var sb = new System.Text.StringBuilder();
             var lines = 0;
             void Walk(Visual v, int depth)
@@ -5202,6 +5553,13 @@ string ComposerChildren(string shellName)
         // 第一次点击后窗口立即隐藏；重复点击时 _shutdownStarted 已为真，这里同样 Cancel。
         if (_vm is null) return;
         ExitTrace.Mark(_shutdownStarted ? "close.repeat" : "close.click");
+        // 图片所有权计数：解码 / 离屏完成 / 缓存淘汰 / 灯箱持有（取证用，仅 trace 开启时落盘）。
+        var ownership = ImageDecoder.DescribeOwnership();
+        var cache = ImageDecoder.DescribeSharedCache();
+        ExitTrace.Mark($"memory.images decodes={ownership.Decodes} offscreen={ownership.OffscreenDecodes} " +
+                       $"evictions={ownership.CacheEvictions} deferred={ownership.EvictionBlocked} " +
+                       $"lightbox={ownership.LightboxHolds} " +
+                       $"cacheEntries={cache.Entries} cacheBytes={cache.Bytes}");
         if (_shutdownStarted)
         {
             e.Cancel = true;
@@ -5257,15 +5615,20 @@ string ComposerChildren(string shellName)
         // 与 VM 构造、Hook 分三段归属，启动预算超支时能直接看是哪段。
         StartTrace.Mark("vm.dc.begin");
         // 绑定刷新在 SetValue 里分配得多，实测会触发 gen0/1×3 + gen2×1，整段 300+ ms。
-        // 启动时堆还小，预占 no-GC 区比那次 gen2 便宜；预占本身的耗时分段打点，
-        // 若比它要避免的收集还贵，`vm.dc.nogc` 会直接暴露。
+        // 以前用 64 MB 的 no-GC 区躲这次收集，但接管一次要分配 130 MB 以上，区内外两段提交
+        // 叠在一起把私有提交顶到 305+（2026-12-03 实测 100 ms 采样）。让 GC 在分配过程中自己回收，
+        // 峰值低一截；代价是接管路径多花一次 gen2。
+        // 接管前私有提交已经到 200 以上时先压一次，从低水位起步。
+        if (MemoryGuard.PrivateMb >= 200)
+        {
+            MemoryGuard.Trim(force: true);
+            StartTrace.Mark($"vm.dc.trim mb={MemoryGuard.PrivateMb}");
+        }
         var noGcClock = Stopwatch.StartNew();
-        var noGc = false;
-        try { noGc = GC.TryStartNoGCRegion(64L * 1024 * 1024); }
-        catch (InvalidOperationException) { /* 已在 no-GC 区里：沿用外层 */ }
+        const bool noGc = false;
         StartTrace.Mark($"vm.dc.nogc {noGcClock.Elapsed.TotalMilliseconds:0.0} ok={noGc}");
         try { DataContext = vm; }
-        finally { if (noGc) { try { GC.EndNoGCRegion(); } catch (InvalidOperationException) { /* 预算被超出，区已失效 */ } } }
+        finally { /* 不再预占 no-GC 区 */ }
         StartTrace.Mark($"vm.dc.end gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
         StartTrace.Mark("vm.attached");
         // S0 队列：接管前在输入卡里回车的内容，在数据上下文就位后按顺序逐条发出。
@@ -5276,12 +5639,11 @@ string ComposerChildren(string shellName)
         if (Program.StartupFile is { Length: > 0 } file) OpenFile(file);
         if (_windowOpened)
         {
-            // 首帧 / 遮罩先走，服务预热与覆盖层装载排到最低优先级，避免占住揭幕那一帧。
+            // 首帧 / 遮罩先走，服务预热排到最低优先级，避免占住揭幕那一帧。
             Dispatcher.UIThread.Post(() =>
             {
                 if (_shutdownStarted) return;
                 vm.StartDeferredStartup();
-                RunRegion("overlays", InflateOverlays, InflateOverlays);
             }, DispatcherPriority.ContextIdle);
         }
         // 骨架态下三栏已经可见：这里只把同一份布局再写一次（同值）并撤掉占位块。
@@ -5312,25 +5674,10 @@ string ComposerChildren(string shellName)
         RunRegion("files", MaterializePaneHosts, MaterializePaneHosts);
         if (UiSkeleton)
         {
-            // 覆盖层与设置卡预热都排在首帧之后：骨架已经上屏，这两段长帧不再挡住界面。
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_shutdownStarted) return;
-                RunRegion("overlays", InflateOverlays, InflateOverlays);
-                // 设置卡预热（实测 110–218 ms）藏在之后的一个空档：覆盖层挂好后用户已可操作，
-                // 「全部块就绪」不再等这段隐藏子树的实排；首开设置仍由这一拍提前付掉。
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_shutdownStarted) return;
-                    WarmUpOverlayLayout();
-                }, DispatcherPriority.ApplicationIdle);
-            }, DispatcherPriority.Background);
+            // 骨架已经上屏：覆盖层整带等首次打开再实例化，启动不吃这段隐藏子树的实排与常驻。
             return;
         }
-        // 旧路径：遮罩仍在，覆盖层与预热放在揭幕之前完成。
-        if (_windowOpened) RunRegion("overlays", InflateOverlays, InflateOverlays);
-        // 设置卡首开要整段实排（两棵树实测 140–218 ms 一帧）：遮罩仍不透明时先量一遍。
-        WarmUpOverlayLayout();
+        // 旧路径：遮罩仍在，揭幕前不再预装覆盖层：命令面板 / 设置 / 历史按需装载。
         // 揭幕改到 ContextIdle 之后收尾：主题应用（ShellTheme.Adopt，实测 1.1 s）正好排在这一档，
         // 原先它落在揭幕之后 —— 用户刚看到界面就整窗冻住一秒，读作「启动后卡死」。
         // 这里先让 ContextIdle 队列（延迟启动 / 主题应用）跑完，再淡出遮罩；2 s 兜底仍保留。
@@ -5435,43 +5782,6 @@ string ComposerChildren(string shellName)
 
     private void OnRegionDismiss(object? sender, RoutedEventArgs e) => HideRegionFailure();
 
-    /// <summary>
-    /// 覆盖层首开的整段实排（设置卡两棵树实测都是 110–218 ms 一帧）挪到遮罩仍不透明的这一拍：
-    /// 子树里的控件模板在这里应用，内容层按卡内宽度实排一次（文本成形一并完成）。
-    /// 不翻转 <c>SettingsOpen</c> —— 既不改绑定，也不触发进场过渡与焦点陷阱。
-    /// </summary>
-    private bool _overlayWarmed;
-
-    private void WarmUpOverlayLayout()
-    {
-        if (_overlayWarmed) return;
-        _overlayWarmed = true;
-        // 设置卡在 OverlayHost 的内容模板里，名字不在窗口 namescope：走可视树回退查找。
-        if (FindNamed<Border>("SettingsCard") is not { } card)
-        {
-            StartTrace.Mark("overlay.warm.settings missing");
-            return;
-        }
-        var clock = Stopwatch.StartNew();
-        var width = double.IsNaN(card.Width) ? 640 : card.Width;
-        // 卡片自身 IsVisible=false，Avalonia 的 Measure 会直接跳过；先把子树里的控件模板
-        // （按钮 / 滑块 / 下拉 / 滚动区）应用掉——首开长帧的大头在这里。
-        foreach (var templated in card.GetVisualDescendants()
-                     .OfType<Avalonia.Controls.Primitives.TemplatedControl>())
-        {
-            templated.ApplyTemplate();
-        }
-        // 模板应用后内容层仍没量过：按卡内宽度实排一遍，文本成形也一并完成。
-        var body = FindNamed<ScrollViewer>("SettingsScroll")?.Content as Control;
-        if (body is not null)
-        {
-            var inner = Math.Max(200, width - 36);
-            body.Measure(new Size(inner, double.PositiveInfinity));
-            body.Arrange(new Rect(0, 0, inner, body.DesiredSize.Height));
-        }
-        StartTrace.Mark($"overlay.warm.settings {clock.Elapsed.TotalMilliseconds:0.0} " +
-                        $"body={(body is null ? "none" : $"{body.DesiredSize.Width:0}x{body.DesiredSize.Height:0}")}");
-    }
 
     private void RevealStartupVeil()
     {
@@ -5566,10 +5876,16 @@ string ComposerChildren(string shellName)
     /// </summary>
     private static void MarkInput(string kind)
     {
+        // 有键鼠活动时把压缩回收往后推：回收只发生在安静窗口，不打断滚动 / 打字。
+        MemoryGuard.NoteActivity();
         if (!StartTrace.Enabled) return;
         var entered = Environment.TickCount64;
         Dispatcher.UIThread.Post(
-            () => StartTrace.Mark($"input.paint {kind} {Environment.TickCount64 - entered}ms"),
+            () =>
+            {
+                MemoryGuard.NotePaint();
+                StartTrace.Mark($"input.paint {kind} {Environment.TickCount64 - entered}ms");
+            },
             DispatcherPriority.Render);
     }
 
@@ -5655,6 +5971,65 @@ string ComposerChildren(string shellName)
         if (_scroll is not null) _transcriptSelection = Controls.TranscriptSelection.Attach(_scroll);
         // 切工作区时 AttachWorkspace 先于 Hook 发出会话切换事件，这里只补首挂时的归属。
         _scrollOwner = vm.ActiveSessionRuntime;
+        if (!string.IsNullOrWhiteSpace(Program.MemSoakImages) && !_memSoakImagesStarted)
+        {
+            _memSoakImagesStarted = true;
+            _ = RunImageSoakAsync(Program.MemSoakImages!);
+        }
+        // 取证：模拟连续键鼠输入（每一拍刷 NoteActivity）并连续滚动会话流，
+        // 覆盖「输入窗口内 WS / private 仍要低于上限」的策略。
+        if (Program.MemSoakInput && _memSoakTimer is null)
+        {
+            StartTrace.Mark("memory.soak.input");
+            _memSoakTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Input,
+                (_, _) =>
+                {
+                    MemoryGuard.NoteActivity();
+                    if (_scroll is { } scroll && scroll.ScrollBarMaximum.Y > 1)
+                    {
+                        // 连续滚动：每拍走 0.35 个视口，到底 / 到顶再反向。不瞬移，
+                        // 更接近真实滚轮输入，避免每拍整篇重排把 WARP 表面内存顶爆。
+                        var bottom = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+                        var step = Math.Max(40, scroll.Viewport.Height * 0.35);
+                        var next = scroll.Offset.Y + (_memSoakUp ? -step : step);
+                        if (next >= bottom) { next = bottom; _memSoakUp = true; }
+                        else if (next <= 0) { next = 0; _memSoakUp = false; }
+                        scroll.Offset = new Vector(0, next);
+                    }
+                });
+            _memSoakTimer.Start();
+        }
+        // 取证：到点投递一次换页请求（release 档），给「首次滚动恢复」准备一次真实换页。
+        if (Program.MemSoakPageAt > 0 && !_memSoakPageScheduled)
+        {
+            _memSoakPageScheduled = true;
+            StartTrace.Mark($"memory.probe.page.schedule at={Program.MemSoakPageAt}");
+            DispatcherTimer.RunOnce(() =>
+            {
+                StartTrace.Mark($"memory.probe.page.request pwsp={MemoryGuard.PwspMb} " +
+                                $"private={MemoryGuard.PrivateMb}");
+                MemoryGuard.Trim();
+            }, TimeSpan.FromSeconds(Program.MemSoakPageAt));
+        }
+        // 取证：运行时关掉艺术层 / 模糊（不重启进程），量背景层对专用工作集的贡献。
+        if (!string.IsNullOrWhiteSpace(Program.AbRuntime) && !_abRuntimeScheduled)
+        {
+            _abRuntimeScheduled = true;
+            ScheduleRuntimeAb(Program.AbRuntimeTarget, Program.AbRuntimeAtSec);
+        }
+        // 取证：到点最小化 4 s 再还原，覆盖最小化换页与恢复后的首帧。
+        if (Program.MemSoakMinimizeAt > 0 && !_memSoakMinimizeScheduled)
+        {
+            _memSoakMinimizeScheduled = true;
+            ScheduleMinimizeProbe(Program.MemSoakMinimizeAt);
+        }
+        // 取证：换页后由探针主动上翻一次，记录 first=scroll 的恢复耗时。
+        if (Program.MemSoakScrollProbeMs > 0 && !_memSoakScrollHooked)
+        {
+            _memSoakScrollHooked = true;
+            MemoryGuard.PageTrimmed -= OnPageTrimmedForScrollProbe;
+            MemoryGuard.PageTrimmed += OnPageTrimmedForScrollProbe;
+        }
         // 恢复布局可能直接停在某个页签：首帧前只实例化当前可见的那一块面板。
         MaterializePaneHosts();
         StartTrace.Mark($"hook.panes {hookClock.Elapsed.TotalMilliseconds:0.0}");
@@ -5778,6 +6153,231 @@ string ComposerChildren(string shellName)
         StartTrace.Mark($"overlays.loaded inflate={inflated:0.0} total={clock.Elapsed.TotalMilliseconds:0.0}");
     }
 
+
+    /// <summary>取证：到点把背景艺术层 / 模糊从运行时关掉，留一条前后可比的 trace。</summary>
+    private void ScheduleRuntimeAb(string target, int atSec)
+    {
+        StartTrace.Mark($"ab.runtime.schedule target={target} at={atSec}");
+        DispatcherTimer.RunOnce(() =>
+        {
+            BackdropGlass.SetRuntimeAb(target == "art", target == "blur");
+            StartTrace.Mark($"ab.runtime target={target} at={atSec} " +
+                            $"pwsp={MemoryGuard.PwspMb} private={MemoryGuard.PrivateMb} ws={MemoryGuard.WorkingSetMb}");
+        }, TimeSpan.FromSeconds(atSec));
+    }
+
+    /// <summary>取证：到点最小化，4 s 后还原；最小化期间的换页由 MemoryGuard 自己记录。</summary>
+    private void ScheduleMinimizeProbe(int atSec)
+    {
+        StartTrace.Mark($"memory.probe.minimize.schedule at={atSec}");
+        DispatcherTimer.RunOnce(() =>
+        {
+            StartTrace.Mark($"memory.probe.minimize.before pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb} " +
+                            $"private={MemoryGuard.PrivateMb}");
+            WindowState = WindowState.Minimized;
+            DispatcherTimer.RunOnce(() =>
+            {
+                StartTrace.Mark($"memory.probe.minimize.during pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb}");
+                WindowState = WindowState.Normal;
+                StartTrace.Mark($"memory.probe.restore pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb}");
+            }, TimeSpan.FromSeconds(4));
+        }, TimeSpan.FromSeconds(atSec));
+    }
+
+    private void OnPageTrimmedForScrollProbe()
+    {
+        // 每次换页都重新给「加载更早」三次预算：上一轮可能已经用光。
+        _scrollProbeLoadEarlierTries = 0;
+        StartTrace.Mark("memory.probe.scroll.schedule");
+        _ = ScrollAfterPageAsync(Program.MemSoakScrollProbeMs);
+    }
+
+    /// <summary>
+    /// 换页后隔一段时间上翻半个视口：产生一次真实的负向偏移，触发 <c>first=scroll</c>。
+    /// 最小化期间虚拟化面板会把 extent 收成视口高，恢复后要等重排把内容铺回来，所以按拍重试。
+    /// </summary>
+    private async Task ScrollAfterPageAsync(int delayMs)
+    {
+        await Task.Delay(delayMs).ConfigureAwait(false);
+        try
+        {
+            // 隐藏桌面上进程内改 WindowState 不触发重排：显式废掉布局，等面板把内容铺回来。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                InvalidateMeasure();
+                _scroll?.InvalidateMeasure();
+            });
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                var scrolled = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_scroll is not { } scroll) return false;
+                    var max = scroll.ScrollBarMaximum.Y;
+                    var before = scroll.Offset.Y;
+                    StartTrace.Mark($"memory.probe.scroll.geom max={max:0} offset={before:0} " +
+                                    $"extent={scroll.Extent.Height:0} viewport={scroll.Viewport.Height:0} " +
+                                    $"rows={_vm?.DisplayRows.Count ?? -1} total={_vm?.Rows.Count ?? -1}");
+                    if (max < 1)
+                    {
+                        // 12 行窗口正好铺满首屏，会话流没有可滚动范围；像用户一样先「加载更早」再上翻。
+                        // 回放中行窗口可能还是 0：等它铺出可见行再点，最多试三次。
+                        if (_vm is null || _vm.DisplayRows.Count == 0) return false;
+                        if (_scrollProbeLoadEarlierTries >= 3) return false;
+                        _scrollProbeLoadEarlierTries++;
+                        StartTrace.Mark($"memory.probe.scroll.loadEarlier try={_scrollProbeLoadEarlierTries}");
+                        _vm.LoadEarlierCommand.Execute(null);
+                        return false;
+                    }
+                    if (before < 1)
+                    {
+                        // 偏移在 0（未钉底）：先落到最底，下一拍再上翻，负向偏移才成立。
+                        scroll.Offset = new Vector(0, max);
+                        StartTrace.Mark($"memory.probe.scroll.pin {max:0}");
+                        return false;
+                    }
+                    var next = Math.Max(0, before - Math.Max(40, max * 0.2));
+                    if (Math.Abs(next - before) < 0.5) return false;
+                    scroll.Offset = new Vector(0, next);
+                    StartTrace.Mark($"memory.probe.scroll {before:0}->{next:0} max={max:0} " +
+                                    $"rows={_vm?.DisplayRows.Count ?? -1} pwsp={MemoryGuard.PwspMb} " +
+                                    $"{MemoryGuard.Attribution()}");
+                    return true;
+                });
+                if (scrolled)
+                {
+                    // 回填不只发生在首帧：给 2 s 再看工作集把哪些内容铺回来。
+                    await Task.Delay(2000).ConfigureAwait(false);
+                    await Dispatcher.UIThread.InvokeAsync(() => StartTrace.Mark(
+                        $"memory.probe.scroll.after ms=2000 pwsp={MemoryGuard.PwspMb} " +
+                        $"ws={MemoryGuard.WorkingSetMb} rows={_vm?.DisplayRows.Count ?? -1} " +
+                        $"{MemoryGuard.Attribution()}"));
+                    return;
+                }
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+            StartTrace.Mark("memory.probe.scroll.giveup");
+        }
+        catch (Exception ex)
+        {
+            StartTrace.Mark($"memory.probe.scroll.fail {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// 取证（<c>--mem-soak-images</c>）：把目录里的图片依次走共享缓存与查看器页签，
+    /// 再快速滚动会话流（正文图片在解码完成前离屏）、最小化 / 还原，覆盖多图驻留与离屏解码。
+    /// </summary>
+    private async Task RunImageSoakAsync(string dir)
+    {
+        try
+        {
+            var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico" };
+            var files = Directory.EnumerateFiles(dir)
+                .Where(f => exts.Contains(Path.GetExtension(f)))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .Take(64)
+                .ToList();
+            StartTrace.Mark($"memory.soak.images.begin n={files.Count}");
+            Avalonia.Media.Imaging.Bitmap? hero = null;
+            for (var i = 0; i < files.Count; i++)
+            {
+                var path = files[i];
+                // 正文缩略图路径：共享缓存按 16 MB / 10 条自行淘汰，租约在用时不淘汰。
+                var (_, warm) = await ImageDecoder.AcquireSharedToWidthAsync(path, 960).ConfigureAwait(true);
+                warm?.Dispose();
+                // 查看器路径：新图换入时旧位图在 LoadFile 里释放。
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.FileViewer.Open(path));
+                await Task.Delay(120);
+                if (i == 0)
+                {
+                    // 灯箱按住第一张：后续 63 张的淘汰必须绕开这份租约。
+                    hero = new Avalonia.Media.Imaging.Bitmap(path);
+                    ImageLightbox.Show(this, hero, path);
+                }
+                var cache = ImageDecoder.DescribeSharedCache();
+                StartTrace.Mark($"memory.soak.images i={i + 1} entries={cache.Entries} " +
+                                $"cacheMB={cache.Bytes / (1024 * 1024)}");
+            }
+            // 正文图片：把图片写成块级图片行注入会话流，再快速上下滚动。
+            // 图片块会在解码完成前离开可视树、随后重新进入视口，覆盖两条路径。
+            // 配合 COAX_IMAGE_DECODE_DELAY_MS 控制「解码先完成 / 后离屏」的竞态窗口。
+            if (_vm is { } vm)
+            {
+                // 回放还在跑时先等它收尾，避免图片行混进回放窗口。
+                for (var wait = 0; wait < 120 && vm.ActiveSessionRuntime?.Replaying == true; wait++)
+                    await Task.Delay(100);
+                // 每行两张图：块级图片各占一段，覆盖「多图行」的布局与分批解码。
+                var imageRows = Enumerable.Range(0, 12)
+                    .Select(idx =>
+                    {
+                        var first = files[idx * 2 % files.Count];
+                        var second = files[(idx * 2 + 1) % files.Count];
+                        return (TranscriptRow)new AssistantRow(
+                            $"图片行 {idx + 1}\n\n![img{idx * 2 + 1}]({first})\n\n![img{idx * 2 + 2}]({second})");
+                    })
+                    .ToList();
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    foreach (var row in imageRows) vm.Rows.Add(row);
+                });
+                await Task.Delay(800);
+            }
+            var scroll = _scroll;
+            StartTrace.Mark($"memory.soak.images.scroll.geom scroll={(scroll is null ? 0 : 1)} " +
+                            $"extent={(scroll is null ? 0 : scroll.Extent.Height):0} " +
+                            $"viewport={(scroll is null ? 0 : scroll.Viewport.Height):0}");
+            if (scroll is not null && scroll.Extent.Height > scroll.Viewport.Height + 1)
+            {
+                var ownBefore = ImageDecoder.DescribeOwnership();
+                var bottom = scroll.Extent.Height - scroll.Viewport.Height;
+                var jump = Math.Max(200, scroll.Viewport.Height * 2);
+                for (var k = 0; k < 40; k++)
+                {
+                    var band = k / 2;
+                    var y = k % 2 == 0
+                        ? Math.Min(bottom, jump * band)
+                        : Math.Max(0, bottom - jump * band);
+                    scroll.Offset = new Vector(0, y);
+                    await Task.Delay(60);
+                }
+                var ownAfter = ImageDecoder.DescribeOwnership();
+                StartTrace.Mark($"memory.soak.images.scroll decodes={ownAfter.Decodes - ownBefore.Decodes} " +
+                                $"offscreen={ownAfter.OffscreenDecodes - ownBefore.OffscreenDecodes} " +
+                                $"evictions={ownAfter.CacheEvictions - ownBefore.CacheEvictions} " +
+                                $"deferred={ownAfter.EvictionBlocked - ownBefore.EvictionBlocked}");
+            }
+
+            // 灯箱按住 + 缓存驻留下的最小化 / 还原：位图租约跨窗口状态保持。
+            if (hero is not null)
+            {
+                var beforeMin = ImageDecoder.DescribeOwnership();
+                StartTrace.Mark($"memory.soak.images.minimize pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb} " +
+                                $"lightbox={beforeMin.LightboxHolds} " +
+                                $"cacheMB={ImageDecoder.DescribeSharedCache().Bytes / (1024 * 1024)}");
+                WindowState = WindowState.Minimized;
+                await Task.Delay(4000);
+                WindowState = WindowState.Normal;
+                await Task.Delay(600);
+                var afterMin = ImageDecoder.DescribeOwnership();
+                StartTrace.Mark($"memory.soak.images.restore pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb} " +
+                                $"lightbox={afterMin.LightboxHolds} " +
+                                $"cacheMB={ImageDecoder.DescribeSharedCache().Bytes / (1024 * 1024)}");
+            }
+
+            var own = ImageDecoder.DescribeOwnership();
+            var cacheEnd = ImageDecoder.DescribeSharedCache();
+            StartTrace.Mark($"memory.soak.images.end decodes={own.Decodes} offscreen={own.OffscreenDecodes} " +
+                            $"evictions={own.CacheEvictions} deferred={own.EvictionBlocked} " +
+                            $"lightbox={own.LightboxHolds} entries={cacheEnd.Entries} bytes={cacheEnd.Bytes}");
+            ImageLightbox.CloseTop(this);
+            StartTrace.Mark("memory.soak.images.release");
+        }
+        catch (Exception ex)
+        {
+            StartTrace.Mark($"memory.soak.images.fail {ex.GetType().Name}");
+        }
+    }
 
     // 浮层是窗口里固定的四枚（模板作用域，`FindControl` 找不到时得整棵可视树扫一遍）：
     // 解出来的实例按名字缓存，切工作区只重新订阅，不再重复扫树（首刀 4.5 ms 的来处）。
@@ -6223,6 +6823,23 @@ string ComposerChildren(string shellName)
     // 换主题时把新的工作台主题包挂到面板上（nx 改 `theme.workersUiTheme` 后 Workers 面板整体换色）。
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // 覆盖层整带按需装载：任一浮层 / 锚定弹层要打开时先实例化模板，再走下面的定位与布局。
+        // 启动不再预装这 660 行隐藏 XAML，真实会话回放的常驻与峰值都少一段。
+        if (e.PropertyName is nameof(MainWindowViewModel.PaletteOpen)
+            or nameof(MainWindowViewModel.HistoryOpen)
+            or nameof(MainWindowViewModel.SettingsOpen)
+            or nameof(MainWindowViewModel.DiffOpen)
+            or nameof(MainWindowViewModel.AgentConfigOpen)
+            or nameof(MainWindowViewModel.ShortcutsOpen)
+            or nameof(MainWindowViewModel.ThemeMenuOpen)
+            or nameof(MainWindowViewModel.IsCreateWorkerOpen)
+            or nameof(MainWindowViewModel.IsWorkerMenuOpen)
+            or nameof(MainWindowViewModel.AnyOverlayOpen)
+            or nameof(MainWindowViewModel.OverlayHostInteractive))
+        {
+            InflateOverlays();
+        }
+
         // 两枚锚定浮层的定位见 `HookFlyouts`（挂在浮层自己的 IsVisible 上）。这里只作兜底：
         // 两个标志都开着时再翻一次 VM 属性（例如切换标签页重建可视树），兜底会补齐 Margin。
         if (e.PropertyName is nameof(MainWindowViewModel.IsCreateWorkerOpen)
@@ -6562,6 +7179,8 @@ string ComposerChildren(string shellName)
     private void OnTranscriptScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (_vm is null || _scroll is null) return;
+        // 换页后的首次上翻：滚轮 / 键盘触发的负向偏移，内容变长不算。
+        if (e.OffsetDelta.Y < -0.5) MemoryGuard.NoteScroll();
         // 状态只有一个写者：挂上 TranscriptAutoScroll 后由它的 StateChanged 投影（三态比几何更准，
         // 也覆盖「内容变长但用户没动」的情形）。这里只在行为还没挂上（模板未就绪）时用几何兜底，
         // 避免两条路径对同一个 AtBottom 各写一次。
@@ -10972,6 +11591,12 @@ string ComposerChildren(string shellName)
         e.Handled = true;
     }
 
+    private void OnQuickOpenScrimPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _vm?.CloseQuickOpenCommand.Execute(null);
+        e.Handled = true;
+    }
+
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
         if (_vm is null)
@@ -10992,6 +11617,37 @@ string ComposerChildren(string shellName)
             return;
         }
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+
+        // Ctrl+P：全局快速打开文件（终端聚焦时也让应用先接，不把它当 shell 的 Ctrl 组合）。
+        if (ctrl && e.Key == Key.P && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)
+            && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            _vm.OpenQuickOpenCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (_vm.QuickOpen is { IsOpen: true } quick)
+        {
+            if (e.Key is Key.Up or Key.Down)
+            {
+                if (e.Key == Key.Up) quick.MoveUpCommand.Execute(null);
+                else quick.MoveDownCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key is Key.Enter or Key.Return)
+            {
+                quick.CommitCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape)
+            {
+                quick.Close();
+                e.Handled = true;
+                return;
+            }
+        }
 
         // 终端聚焦时 Ctrl+字母 / Esc 是 shell 自己的行编辑与退出语义（Ctrl+R 反向搜索、
         // Ctrl+W 删词、Esc 退出 TUI…）：先让终端收，避免触发重启会话 / 关页签这类应用动作。
@@ -11202,8 +11858,16 @@ string ComposerChildren(string shellName)
         {
             // 灯箱在最上层，Esc 先关它；窗口隧道段先于浮层内部处理器，必须在这里转交。
             if (ImageLightbox.CloseTop(this)) { e.Handled = true; return; }
-            // 先关闭可见浮层（palette/history/settings/diff），再关 details 的当前页签。
-            if (!_vm.AnyOverlayOpen)
+            // 自动化任务页盖住主区：先收抽屉，再关整页，最后才落到右栏页签。
+            if (_vm.AutomationPageOpen)
+            {
+                if (_vm.AutomationPage is { DrawerOpen: true } page) page.CloseDrawerCommand.Execute(null);
+                else _vm.CloseAutomationPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            // 先关闭可见浮层（palette/history/settings/diff/锚定弹层），再关 details 的当前页签。
+            if (!_vm.OverlayHostInteractive)
             {
                 if (_vm.ShowInspectorPanel) _vm.CloseInspectorCommand.Execute(null);
                 else if (_vm.ShowTerminalPanel) _vm.ToggleTerminalCommand.Execute(null);

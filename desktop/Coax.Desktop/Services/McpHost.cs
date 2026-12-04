@@ -366,10 +366,12 @@ public sealed class McpHost : IAsyncDisposable
     public static JsonArray ToolDefinitions(string serverName) => serverName switch
     {
         "chatacp-tools" => Defs(
-            ("view_image", "读取本地图片并回传（可选 OCR 提取文字）。", Schema(
-                ("path", "string", "图片绝对或工作区相对路径", true),
-                ("mode", "string", "data（默认，回 data URI）| ocr（本地 OCR 取字）", false),
-                ("lang", "string", "OCR 语言：ch（默认）| en", false))),
+            ("view_image", "读取本地图片或 PDF（raw 回像素；ocr 本地取字；llm 走视觉端点）。", Schema(
+                ("path", "string", "图片 / PDF 绝对或工作区相对路径", true),
+                ("mode", "string", "raw（默认，回像素）| ocr（本地 OCR，PDF 逐页）| llm（视觉端点）", false),
+                ("lang", "string", "OCR 语言：ch（默认）| en", false),
+                ("prompt", "string", "llm 模式的提问（缺省：描述图片并逐字给出文字）", false),
+                ("maxEdge", "number", "raw 模式缩放长边（默认 2000）", false))),
             ("browser", "启动浏览器并通过 CDP 做导航/截图/取文本。", Schema(
                 ("action", "string", "launch | navigate | screenshot | text | close", true),
                 ("url", "string", "navigate 的目标地址", false),
