@@ -28,6 +28,12 @@ public sealed class SessionRuntime
     public required GrokSession Session { get; init; }
 
     /// <summary>
+    /// 本会话的子代理生命周期（attempt_id + 通知序号去重）：
+    /// 乱序的 completion 不会把新 attempt 的运行态写成旧终态。
+    /// </summary>
+    public SubagentAttemptTracker SubagentTracker { get; } = new();
+
+    /// <summary>
     /// 本会话最近一次回合的上下文用量：切会话时圆环按它重新投影，
     /// 避免把上一个会话的数字带到目标会话上。
     /// </summary>
@@ -46,6 +52,89 @@ public sealed class SessionRuntime
     /// <summary>因上限被丢弃的行数（诊断 / 取证）。</summary>
     public int TrimmedRows { get; private set; }
 
+    /// <summary>
+    /// 被行数 / 正文预算裁掉的行（按原顺序，只存最小副本）。
+    /// 「显示更早」把尾部一页复活成行重新插回 <see cref="Rows"/>，因此更早的历史不再受
+    /// <see cref="MaxRows"/> 限制；档案自身受 <see cref="MaxArchivedChars"/> 约束。
+    /// </summary>
+    public List<RowSnapshot> ArchivedRows { get; } = [];
+
+    /// <summary>档案正文预算：本机最长会话（1.69M 字符）几乎整段可回看，同时不保留行的对象图。</summary>
+    public const int MaxArchivedChars = 1_500_000;
+
+    /// <summary>档案行数上限（防止大量短行把列表撑长；行对象已释放，代价很小）。</summary>
+    public const int MaxArchivedRows = 4_000;
+
+    /// <summary>档案正文总量（字符）。</summary>
+    public long ArchivedChars => _archivedChars;
+
+    private long _archivedChars;
+
+    /// <summary>从档案复活并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
+    public int RevealedRows { get; private set; }
+
+    /// <summary>复活行占用的正文量：行数 / 正文字符预算都按它临时抬高，翻页后不会立刻被裁回去。</summary>
+    public long RevealedChars { get; private set; }
+
+    /// <summary>当前行数上限 = 常规上限 + 用户已翻出的历史。</summary>
+    private int RowLimit => MaxRows + RevealedRows;
+
+    /// <summary>当前正文字符上限 = 常规上限 + 用户已翻出的历史正文。</summary>
+    private long CharLimit => MaxRowCharsTotal + RevealedChars;
+
+    /// <summary>档案里还有多少行可翻（「显示更早」的剩余量）。</summary>
+    public int ArchivedRemaining => ArchivedRows.Count;
+
+    /// <summary>
+    /// 「显示更早」：把档案尾部（离当前窗口最近的）一页复活成行并从 <see cref="Rows"/> 头部插回。
+    /// 调用方负责在插入期间挂起显示同步并重建渲染窗口。
+    /// </summary>
+    public List<TranscriptRow> RevealArchived(int count)
+    {
+        count = Math.Min(Math.Max(0, count), ArchivedRows.Count);
+        if (count == 0) return [];
+
+        var start = ArchivedRows.Count - count;
+        var page = ArchivedRows.GetRange(start, count);
+        ArchivedRows.RemoveRange(start, count);
+        _archivedChars -= page.Sum(s => (long)s.Chars);
+
+        var rows = new List<TranscriptRow>(count);
+        foreach (var snapshot in page) rows.Add(snapshot.Restore());
+        RevealedRows += rows.Count;
+        RevealedChars += rows.Sum(r => (long)r.EstimatedChars);
+        return rows;
+    }
+
+    /// <summary>
+    /// 会话行写入时的显示同步挂起：复活历史是「整页插回 + 重建窗口」，
+    /// 不能让逐行 Add 走正常的追加 / 未读 / 追底路径。
+    /// </summary>
+    public bool SuppressRowEvents { get; set; }
+
+    /// <summary>裁剪时先留副本再释放行；档案按正文预算从最旧的一端丢弃。</summary>
+    private void Archive(TranscriptRow row)
+    {
+        if (row.Snapshot() is not { } snapshot) return;
+        ArchivedRows.Add(snapshot);
+        _archivedChars += snapshot.Chars;
+        while (ArchivedRows.Count > MaxArchivedRows ||
+               (_archivedChars > MaxArchivedChars && ArchivedRows.Count > 0))
+        {
+            _archivedChars -= ArchivedRows[0].Chars;
+            ArchivedRows.RemoveAt(0);
+        }
+    }
+
+    /// <summary>关闭 / 重置会话时丢弃档案（只释放字符串引用）。</summary>
+    public void ClearArchive()
+    {
+        ArchivedRows.Clear();
+        _archivedChars = 0;
+        RevealedRows = 0;
+        RevealedChars = 0;
+    }
+
     /// <summary>当前保留行的正文总量（字符，诊断 / 取证）。</summary>
     public long RowChars => Interlocked.Read(ref _rowChars);
 
@@ -55,7 +144,8 @@ public sealed class SessionRuntime
     /// 全会话保留的正文总量上限（字符）：行数达标也可能被几行大工具输出撑爆。
     /// 真实会话回放（117 MB / 2.4 万条更新）实测：4M 字符时托管活堆到 184 MB，
     /// 收尾重建渲染窗口后又涨 50 MB，直接撞 240 MB 硬上限 OOM；压到 1.6M 后活堆约 75 MB。
-    /// 更早的内容由「加载更早」按页从磁盘重载。
+    /// 超过上限的旧行在这里丢弃；「显示更早」先翻 <see cref="Rows"/>，到顶后再从
+    /// <see cref="ArchivedRows"/> 复活（档案只存最小副本，仍受 <see cref="MaxArchivedChars"/> 限制）。
     /// </summary>
     public const int MaxRowCharsTotal = 1_200_000;
 
@@ -84,6 +174,7 @@ public sealed class SessionRuntime
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             Interlocked.Exchange(ref _rowChars, 0);
+            ClearArchive();
             return;
         }
 
@@ -93,7 +184,7 @@ public sealed class SessionRuntime
             foreach (TranscriptRow row in removed) Interlocked.Add(ref _rowChars, -row.EstimatedChars);
 
         if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Add) return;
-        if (_trimScheduled || (Rows.Count <= MaxRows && RowChars <= MaxRowCharsTotal)) return;
+        if (_trimScheduled || (Rows.Count <= RowLimit && RowChars <= CharLimit)) return;
         _trimScheduled = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(TrimToLimit, Avalonia.Threading.DispatcherPriority.Background);
     }
@@ -114,12 +205,13 @@ public sealed class SessionRuntime
         long total = 0;
         foreach (var row in Rows) total += row.EstimatedChars;
         Interlocked.Exchange(ref _rowChars, total);
-        if (Rows.Count > MaxRows || total > MaxRowCharsTotal) TrimToCore(MaxRows);
+        if (Rows.Count > RowLimit || total > CharLimit) TrimToCore(RowLimit);
     }
 
     /// <summary>
-    /// 切到后台时只保留最近 <paramref name="keep"/> 行。会话流仍可向上翻，更早的内容从磁盘重载；
-    /// 不这么做时每个驻留会话会一直带着最多 6000 行的正文 / 工具输出。
+    /// 切到后台时只保留最近 <paramref name="keep"/> 行；被丢掉的行不在磁盘索引里，
+    /// 切回后只能向上翻仍在 <see cref="Rows"/> 里的部分。不这么做时每个驻留会话会一直带着
+    /// 最多 6000 行的正文 / 工具输出。
     /// </summary>
     public void TrimInactive(int keep = InactiveRows)
     {
@@ -138,12 +230,21 @@ public sealed class SessionRuntime
         var target = Math.Max(0, keep);
         var trimmedBefore = TrimmedRows;
         // 行数或正文总量任一超限都继续裁；每次只删头部一行，CollectionChanged 会同步扣减重量。
-        while (Rows.Count > 0 && (Rows.Count > target || RowChars > MaxRowCharsTotal))
+        // 头部先是被「显示更早」复活的历史（RevealedRows 行）：裁到它们时只降回档案，不算常规裁剪。
+        while (Rows.Count > 0 && (Rows.Count > target || RowChars > CharLimit))
         {
             var row = Rows[0];
+            if (RevealedRows > 0)
+            {
+                RevealedRows--;
+                RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
+            }
             RemoveFromDisplay(DisplayRows, row);
             if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+            Archive(row);
             Rows.RemoveAt(0);
+            // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
+            if (RowWindowStart > 0) RowWindowStart--;
             row.Dispose();
             TrimmedRows++;
         }
@@ -151,20 +252,29 @@ public sealed class SessionRuntime
             StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
     }
 
-    /// <summary>从渲染窗口摘一行：批行里的成员要从批里摘掉，散行直接删。</summary>
+    /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
     private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
     {
         if (display.Remove(row)) return;
         for (var i = 0; i < display.Count; i++)
         {
-            if (display[i] is not ToolBatchRow batch || !batch.Remove(row)) continue;
-            if (batch.Items.Count == 0) display.Remove(batch);
-            return;
+            switch (display[i])
+            {
+                case ToolBatchRow batch when batch.Remove(row):
+                    if (batch.Items.Count == 0) display.Remove(batch);
+                    return;
+                case TruncationRow truncation when truncation.Remove(row):
+                    if (truncation.Items.Count == 0) display.Remove(truncation);
+                    return;
+            }
         }
     }
 
-    /// <summary>渲染窗口：只保留最近 <see cref="RowWindow"/> 行。</summary>
+    /// <summary>渲染窗口：从 <see cref="RowWindowStart"/> 起显示到尾部（窗口头在用户输入时冻结）。</summary>
     public ObservableCollection<TranscriptRow> DisplayRows { get; } = [];
+
+    /// <summary>回合代次：新回合开始时递增；快照在真正扫描前比对，避免把下一回合的改动记到上一轮。</summary>
+    public int TurnStamp { get; set; }
 
     public Dictionary<string, ToolRow> ToolRows { get; } = new(StringComparer.Ordinal);
 
@@ -173,10 +283,18 @@ public sealed class SessionRuntime
     /// <summary>当前正在追加的思考行（ACP 的 thought 分片按它合并；遇到正文/工具即断开）。</summary>
     public ThoughtRow? ThoughtRow { get; set; }
 
+    /// <summary>
+    /// 会话级思考结束态（Grok 的 <c>thinking_display_mode</c>）：默认 Collapsed，
+    /// Ctrl+E 在 Collapsed / Expanded 间切换，并作用于之后结束的思考。
+    /// </summary>
+    public FoldMode ThinkingFoldMode { get; set; } = FoldMode.Collapsed;
+
     public UserRow? UserRow { get; set; }
 
     public string TurnAssistantText { get; set; } = "";
 
+    /// <summary>本回合的原始用户输入（回合快照的提交说明首行）。</summary>
+    public string LastPrompt { get; set; } = "";
     /// <summary>本回合助手文本的分片缓冲：按时间片写回 <see cref="TurnAssistantText"/>（G4）。</summary>
     public System.Text.StringBuilder TurnAssistant { get; } = new();
 
@@ -208,7 +326,21 @@ public sealed class SessionRuntime
     public ConcurrentDictionary<string, TaskCompletionSource<string?>> PendingPermissions { get; } =
         new(StringComparer.Ordinal);
 
-    public int RowWindow { get; set; } = 24;
+    /// <summary>首屏保留的行数（对齐 ChatACP <c>HISTORY_WINDOW_KEEP=400</c>）。</summary>
+    public const int HistoryWindowKeep = 400;
+
+    /// <summary>倒数第 3 个用户行及其之后整段永不裁剪（ChatACP <c>HISTORY_WINDOW_USER_TURNS</c>）。</summary>
+    public const int HistoryProtectedTurns = 3;
+
+    /// <summary>「显示更早」每次回退的行数（ChatACP <c>HISTORY_REVEAL_STEP</c>）。</summary>
+    public const int HistoryRevealStep = 400;
+
+    /// <summary>
+    /// 渲染窗口起点（<see cref="Rows"/> 的下标）：0 表示从保留的最早一行显示。
+    /// 用户输入 / 回放收尾时按「尾部 400 行 + 倒数第 3 个用户回合起」重算，流式更新期间冻结；
+    /// -1 是回放收尾的哨兵，由视图在重建时重算。
+    /// </summary>
+    public int RowWindowStart { get; set; }
 
     public ObservableCollection<PlanEntryViewModel> PlanEntries { get; set; } = [];
 

@@ -485,7 +485,15 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
-            .With(new Win32PlatformOptions { RenderingMode = new[] { Win32RenderingMode.Software } })
+            // GPU 渲染：GLES 经 ANGLE 落到 D3D11。驱动 / 远程桌面 / 虚拟机不可用时按顺序回退软件光栅。
+            .With(new Win32PlatformOptions
+            {
+                RenderingMode = new[]
+                {
+                    Win32RenderingMode.AngleEgl,
+                    Win32RenderingMode.Software,
+                },
+            })
             .WithInterFont()
             .LogToTrace();
 }

@@ -1,0 +1,71 @@
+using Coax.Acp;
+using Xunit;
+
+namespace ChatACP.WorkerServer.Tests.Fold;
+
+/// <summary>工具正文的完整保留：超过内存上限落盘，读取回填原始正文，释放时清理临时文件。</summary>
+public sealed class ToolOutputStoreTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(
+        Path.GetTempPath(), "coax-tool-output-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void KeepsSmallTextInMemory()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 16, directory: _directory);
+        var text = "small output";
+        store.Set(text);
+        Assert.False(store.IsSpilled);
+        Assert.Equal(text.Length, store.Length);
+        Assert.Equal(text, store.InMemoryText);
+        Assert.Equal(text, store.Read());
+    }
+
+    [Fact]
+    public void SpillsLargeTextAndReadsItBack()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 16, directory: _directory);
+        var text = string.Concat(Enumerable.Repeat("0123456789", 200)) + "\nLAST-LINE";
+        store.Set(text);
+
+        Assert.True(store.IsSpilled);
+        Assert.Equal("", store.InMemoryText);
+        Assert.Equal(text.Length, store.Length);
+        Assert.Equal(text, store.Read());
+    }
+
+    [Fact]
+    public void ReplacingSpilledTextKeepsTheSameFile()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
+        store.Set("first-output");
+        var files = Directory.GetFiles(_directory);
+        store.Set("second-output");
+        Assert.Equal(files.Length, Directory.GetFiles(_directory).Length);
+        Assert.Equal("second-output", store.Read());
+    }
+
+    [Fact]
+    public void DisposeRemovesTheSpillFile()
+    {
+        var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
+        store.Set("spilled output");
+        Assert.True(store.IsSpilled);
+        store.Dispose();
+        Assert.False(store.IsSpilled);
+        Assert.Empty(Directory.GetFiles(_directory));
+    }
+
+    public void Dispose()
+    {
+        if (!Directory.Exists(_directory)) return;
+        var full = Path.GetFullPath(_directory);
+        var temp = Path.GetFullPath(Path.GetTempPath());
+        if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(full).StartsWith("coax-tool-output-tests-", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("refusing to delete outside the test temp directory: " + full);
+        }
+        Directory.Delete(full, recursive: true);
+    }
+}

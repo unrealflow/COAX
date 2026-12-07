@@ -37,6 +37,9 @@ public sealed class WorkspaceRuntimeOptions
     /// <summary>agent 可读取当前终端（P3，默认开）。</summary>
     public bool TerminalSnapshotEnabled { get; init; } = true;
 
+    /// <summary>宿主 MCP 目录 / 检索命中的路径（Quick Open 最近索引）。</summary>
+    public Action<string>? PathSeen { get; init; }
+
     /// <summary>OSC 133 命令历史（P4，默认关）。</summary>
     public bool TerminalHistoryEnabled { get; init; }
 
@@ -89,7 +92,26 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
         };
+        Bridge.PathSeen = options.PathSeen;
         Wci = new WciIndex(Cwd, message => log(message, "wci"));
+
+        // 需求 3：每轮用户输入后的工作区快照（影子 Git，独立 GIT_DIR，不碰真实仓库）。
+        TurnHistory = new TurnHistoryService(Cwd, message => log(message, "turn"));
+        Changes.TurnHistory = TurnHistory;
+        // 非 Git 工作区：台账只观察工具结果，Keep 收起条目，Undo 隐藏并说明原因。
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await TurnHistory.CheckGitWorkspaceAsync().ConfigureAwait(false)) return;
+                options.Post(() => Changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
+            }
+            catch (Exception)
+            {
+                // 判定失败按不可用处理，避免撤销按钮在无快照时亮着。
+                options.Post(() => Changes.MarkShadowUnavailable("回合快照不可用，暂不提供撤销"));
+            }
+        });
 
         Workers = new WorkerPool(new WorkerPoolOptions
         {
@@ -160,6 +182,9 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
     public WciIndex Wci { get; }
 
+    /// <summary>回合快照（影子 Git：refs / index / objects 全在用户目录，不污染真实仓库）。</summary>
+    public TurnHistoryService TurnHistory { get; }
+
     public WorkerPool Workers { get; }
 
     public WorkflowRunner Workflows { get; }
@@ -195,6 +220,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     {
         Bridge.Start();
         Mcp.Start();
+        TurnHistory.Start();
     }
 
     /// <summary>
@@ -211,6 +237,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     {
         // 先掐掉所有等待中的快照读取：UI 线程随后会停，闭包可能永远不执行。
         try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
+        try { TurnHistory.Dispose(); } catch (Exception) { /* 退出期竞态 */ }
         // 工作区关闭只停该工作区的运行项：窗口级注册表与其它工作区的条目保留。
         try { _terminals?.StopWorkspace(WorkspaceId); } catch (Exception) { /* 退出期竞态 */ }
         try { Terminal.Shutdown(); } catch (Exception) { /* 退出期竞态 */ }

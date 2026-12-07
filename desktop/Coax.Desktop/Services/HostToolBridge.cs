@@ -13,16 +13,17 @@ namespace Coax.Desktop.Services;
 /// 契约对齐 ChatACP 的 <c>~/.chatacp/host-bridge.json</c>（<c>version / url / token / pid / updatedAt</c>），
 /// 路由为 <c>POST /call</c>，body <c>{name, arguments}</c>。
 ///
-/// 文件与终端工具复用 ACP 反向桥的同一套实现（<see cref="GrokFsBridge"/> 的写管线与
-/// <see cref="GrokTerminalBridge"/>），因此宿主工具与 Grok 自带工具走同一条写守卫 / 快照链路。
-/// <c>get_errors</c> 按决策 §11-2 不挂 LSP，返回空诊断集并在返回体标注。
+/// 文件类只保留目录 / 检索与空诊断；文件读写由 agent 自带的工具完成（Grok 走 <c>read_file</c> /
+/// <c>write</c> 并在 <c>tool_call_update</c> 回报结果），宿主桥不再提供 <c>read_file</c> / <c>write_file</c>。
+/// 终端工具复用 <see cref="GrokTerminalBridge"/>；<c>get_errors</c> 按决策 §11-2 不挂 LSP，
+/// 返回空诊断集并在返回体标注。
 /// </summary>
 public sealed class HostToolBridge : IAsyncDisposable
 {
     private const int DefaultTimeoutMs = 120_000;
 
     private static readonly string[] FileTools =
-        ["read_file", "list_dir", "create_directory", "file_search", "grep_search", "get_errors", "write_file"];
+        ["list_dir", "create_directory", "file_search", "grep_search", "get_errors"];
 
     private static readonly string[] TerminalTools =
         ["run_terminal", "terminal_create", "terminal_wait_for_exit", "terminal_output",
@@ -286,13 +287,11 @@ public sealed class HostToolBridge : IAsyncDisposable
 
         return name switch
         {
-            "read_file" => ReadFile(arguments),
             "list_dir" => ListDir(arguments),
             "create_directory" => CreateDirectory(arguments),
             "file_search" => FileSearch(arguments),
             "grep_search" => GrepSearch(arguments),
             "get_errors" => GetErrors(),
-            "write_file" => await WriteFileAsync(arguments).ConfigureAwait(false),
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
             "terminal_history" => await TerminalHistoryAsync(arguments, ct).ConfigureAwait(false),
@@ -303,17 +302,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         };
     }
 
-    private GrokFsBridge Fs => _session()?.FsBridge
-        ?? throw new AcpException("会话未就绪：文件桥不可用", "SESSION_NOT_READY");
-
-    private JsonObject ReadFile(JsonObject a)
-    {
-        var path = Str(a, "path") ?? Str(a, "file_path")
-            ?? throw new AcpException("read_file: missing path", "BAD_ARGUMENT");
-        var read = Fs.Read(path, Int(a, "line"), Int(a, "limit"));
-        // 桥契约返回文本：图片仍走 data URL（view_image 的 MCP 面复用同一实现）。
-        return new JsonObject { ["content"] = read["content"]?.GetValue<string>() ?? "" };
-    }
+    /// <summary>宿主工具检索 / 列目录命中的路径（Quick Open 的「最近」索引）。</summary>
+    public Action<string>? PathSeen { get; set; }
 
     private JsonObject ListDir(JsonObject a)
     {
@@ -356,6 +346,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             var name = Path.GetFileName(file);
             if (!GlobMatch(pattern, name)) continue;
             hits.AddValue(file);
+            PathSeen?.Invoke(file);
             if (hits.Count >= max) break;
         }
         return new JsonObject { ["pattern"] = pattern, ["root"] = root, ["matches"] = hits };
@@ -393,6 +384,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             {
                 if (!regex.IsMatch(lines[i])) continue;
                 matches.AddNode((JsonNode)new JsonObject { ["path"] = file, ["line"] = i + 1, ["text"] = lines[i].Trim() });
+                PathSeen?.Invoke(file);
                 if (matches.Count >= max) break;
             }
             if (matches.Count >= max) break;
@@ -407,15 +399,6 @@ public sealed class HostToolBridge : IAsyncDisposable
         ["count"] = 0,
         ["note"] = "诊断不可用：Coax 未挂 LSP（决策 §11-2），get_errors 保留工具面并返回空集。",
     };
-
-    private async Task<JsonObject> WriteFileAsync(JsonObject a)
-    {
-        var path = Str(a, "path") ?? Str(a, "file_path")
-            ?? throw new AcpException("write_file: missing path", "BAD_ARGUMENT");
-        var content = Str(a, "content") ?? "";
-        await Fs.WriteAsync(path, content).ConfigureAwait(false);
-        return new JsonObject { ["ok"] = true, ["path"] = WritePipelinePath(path) };
-    }
 
     /// <summary>
     /// 执行一条 shell 命令（设计文档 §5.1）：输出按字符块流式读取（保留原始换行与无换行尾行），
@@ -715,8 +698,6 @@ public sealed class HostToolBridge : IAsyncDisposable
     // ─────────────────────────── 小工具 ───────────────────────────
 
     private string Resolve(string path) => WritePipeline.ResolveAbsolute(path, _cwd);
-
-    private string WritePipelinePath(string path) => Resolve(path);
 
     private static string? Str(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;

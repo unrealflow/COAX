@@ -15,6 +15,8 @@
       <!-- 代码 / 终端 / 行内代码的等宽族：全局字体缺字时也回退到这里。 -->
       <FontFamily x:Key="CoaxFontMono">Cascadia Mono,Consolas,ui-monospace,monospace</FontFamily>
       <sys:Double x:Key="CoaxFsChatLine">20.8</sys:Double>
+      <!-- 思考尾部预览的窗口高度：正文行高 × 3（TailClipHost）。 -->
+      <sys:Double x:Key="CoaxThoughtTailHeight">62.4</sys:Double>
       <sys:Double x:Key="CoaxFsChat">13</sys:Double>
       <sys:Double x:Key="CoaxFsInput">13</sys:Double>
       <sys:Double x:Key="CoaxFsChrome">12</sys:Double>
@@ -28,6 +30,9 @@
       <sys:Double x:Key="CoaxFsH1">17</sys:Double>
       <sys:Double x:Key="CoaxFsH2">15</sys:Double>
       <sys:Double x:Key="CoaxFsH3">13.5</sys:Double>
+    <sys:Double x:Key="CoaxFsH4">13</sys:Double>
+    <sys:Double x:Key="CoaxFsH5">12.5</sys:Double>
+    <sys:Double x:Key="CoaxFsH6">12</sys:Double>
       <!-- 语义令牌：间距 / 圆角 / 动效时长。
            间距七档对齐 2px 栅格（2/4/6/8/12/16/24），全仓 Spacing/ColumnSpacing/RowSpacing 都引用令牌，
            只留 0 表示贴边；圆角五档 + 胶囊，气泡尾角单独成对。 -->
@@ -215,8 +220,18 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <!-- nx 的用户行正文同样走 markdown 渲染器（`l.jsx(vh,{text:a})`），
-                 行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版。 -->
-            <ctl:MarkdownBlock Text="{Binding Text}" IsVisible="{Binding HasText}" />
+                 行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版。
+                 长提示先折到 3 个视觉行，点「展开全文」看完整内容（user.rs 的 COLLAPSED_MAX_LINES）。 -->
+            <!-- 折叠预览直接喂完整正文，由控件按真实气泡宽度连续换行，再收在 3 行：
+                 与 Grok 的 `wrap_prompt_lines` 同口径，避免 60 列估算在窄气泡里折出断行。 -->
+            <SelectableTextBlock Classes="mdText promptPreview" Text="{Binding Text}"
+                                 IsVisible="{Binding IsPromptCollapsed}" Focusable="False"
+                                 TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
+            <ctl:MarkdownBlock Text="{Binding Text}" IsVisible="{Binding ShowFullText}" />
+            <Button Classes="miniBtn promptFold" Content="展开全文" HorizontalAlignment="Left"
+                    IsVisible="{Binding IsPromptCollapsed}" Command="{Binding ToggleFoldCommand}" />
+            <Button Classes="miniBtn promptFold" Content="收起" HorizontalAlignment="Left"
+                    IsVisible="{Binding IsPromptExpanded}" Command="{Binding ToggleFoldCommand}" />
           </StackPanel>
           <!-- nx `.msg-copy{position:absolute;top:3px;right:6px}` 相对边框盒；
                内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。
@@ -249,7 +264,7 @@
       <!-- nx 的 assistant 行不渲染 `.label`（只有 user 行有 `You`），卡片本身就是身份。 -->
       <Border Classes="bubble agent">
         <Grid>
-          <StackPanel>
+          <StackPanel IsVisible="{Binding ShowRendered}">
             <!-- 已封口块：文本不变则 MarkdownBlock 不重建（V2.7）。 -->
             <ctl:MarkdownBlock Text="{Binding BodyText}" />
             <!-- 尾部未封口：上限之内用同一个渲染器，标题 / 列表 / 行内格式化在流式期间就已是最终形态，
@@ -260,6 +275,9 @@
                                  Focusable="False" TextWrapping="Wrap" Text="{Binding TailPlainRest}"
                                  IsVisible="{Binding HasPlainTail}" />
           </StackPanel>
+          <!-- `r` 原始 markdown：只影响当前选中的助手行，便于复制精确语法。 -->
+          <SelectableTextBlock Classes="mdText rawMarkdown" Text="{Binding Text}"
+                               IsVisible="{Binding RawMode}" Focusable="False" TextWrapping="Wrap" />
 
           <Button Classes="msgCopy" Classes.copied="{Binding Copied}"
                   HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -274,8 +292,12 @@
     </DataTemplate>
 
     <!-- 思考（spine 行 + 可折叠正文） -->
+    <!-- 行距与工具 / 批 / 截断行同档：外层容器 12px + 这里的 -9 = 3px，
+         所有 spine 条目（思考、工具、批、截断）共用一条紧凑节拍；消息气泡保持 12px。 -->
     <DataTemplate x:DataType="vm:ThoughtRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
+      <Grid Classes="spineRow" Classes.collapsed="{Binding IsCollapsed}" Classes.selected="{Binding IsSelected}"
+            IsVisible="{Binding IsVisibleInTranscript}" Margin="0,0,0,-9"
+            ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead think" Classes.thinkRun="{Binding IsRunning}">
@@ -283,16 +305,23 @@
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
-          <Button Classes="thoughtToggle" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+          <Button Classes="thoughtToggle" Click="OnFoldHeaderClick">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
               <TextBlock Grid.Column="0" Classes="thoughtHead" Text="{Binding HeadText}" />
-              <TextBlock Grid.Column="1" Classes="thoughtPreview" Text="{Binding Preview}" />
-              <ctl:CoaxIcon Grid.Column="2" Classes="chev"
+              <ctl:CoaxIcon Grid.Column="1" Classes="chev"
                             Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
             </Grid>
           </Button>
-          <Border Classes="thoughtBody" IsVisible="{Binding IsExpanded}">
-            <SelectableTextBlock Classes="thoughtText" Focusable="False" Text="{Binding Text}" />
+          <!-- Grok 的 Truncated：表头一行，下面 `…` + 最后 3 个正文行。
+               正文仍是 Markdown 控件（比例字体 / 粗体 / 行内代码走真实排版），
+               TailClipHost 按 3 个正文行高从底部裁切，顶部最多压到上一行的亚像素边沿。 -->
+          <Border Classes="thoughtBody" Classes.tail="{Binding IsPreview}"
+                  IsVisible="{Binding ShowThoughtBody}">
+            <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
+                              TailHeight="{DynamicResource CoaxThoughtTailHeight}">
+              <ctl:MarkdownBlock Text="{Binding Text}"
+                                BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
+            </ctl:TailClipHost>
           </Border>
         </StackPanel>
         <!-- nx 的思考行右栏是空的 `.spine-status`（没有状态图标）：进行中的提示由珠子的
@@ -306,27 +335,34 @@
          取消弱化圆减号；折叠箭头在摘要按钮内部、紧贴标签右侧（nx 不旋转它）。 -->
     <!-- 工具批（nx：折叠成一行摘要，展开后按批内紧凑行逐条列出） -->
     <DataTemplate x:DataType="vm:ToolBatchRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
+      <!-- 行距按 nx：所有 spine 行（思考 / 工具 / 批 / 截断）3px（外层容器 12px + 这里的 -9），
+           消息行保持 12px。 -->
+      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9"
+            ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
-          <Border Classes="bead">
+          <Border Classes="bead batchHead" Classes.running="{Binding AnyRunning}" Classes.failed="{Binding IsFailed}">
             <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
-          <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
+          <Button Classes="toolSummary batchSummary" Click="OnFoldHeaderClick">
             <!-- nx `.tool-row .tool-summary` 是 flex：标签 `flex:1` 吃掉余量、箭头 `flex:0 0 auto`
                  贴右缘。这里同样让标签占 `*`、箭头占 `Auto`，所有行的箭头落在同一 x。 -->
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
               <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Label}" />
-              <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}" />
+              <ctl:CoaxIcon Grid.Column="1" Classes="chev"
+                            Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
             </Grid>
           </Button>
           <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Items}" Margin="0,2,-49,3"
                         IsVisible="{Binding IsOpen}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:ToolRow">
-                <Grid Classes="toolBatchItem" ColumnDefinitions="16,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <Grid Classes="toolBatchItem spineRow" Classes.collapsed="{Binding IsCollapsed}"
+                      Classes.selected="{Binding IsSelected}"
+                      Classes.finished="{Binding JustFinished}"
+                      ColumnDefinitions="16,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                   <Border Grid.Column="0" Classes="bead batchBead"
                           Classes.read="{Binding BeadRead}"
                           Classes.search="{Binding BeadSearch}"
@@ -336,37 +372,52 @@
                     <ctl:CoaxIcon Data="{Binding KindTag, Converter={x:Static conv:ToolKindIconConverter.Instance}}" />
                   </Border>
                   <StackPanel Grid.Column="1">
-                    <Button Classes="toolSummary batchSummary" Command="{Binding ToggleCommand}">
-                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
+                    <Button Classes="toolSummary batchSummary" Click="OnFoldHeaderClick">
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}" ClipToBounds="True">
                         <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}" />
-                        <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
+                        <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
+                                      IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
+                                      PointerPressed="OnToolPathOpen" />
+                        <ctl:CoaxIcon Grid.Column="2" Classes="chev"
+                                      Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                                       IsVisible="{Binding ShowsChevron}" />
                       </Grid>
                     </Button>
+                    <Border Classes="toolDetail toolPreviewCard" IsVisible="{Binding IsPreview}">
+                      <ctl:FoldPreviewText Classes="toolPreviewText" FullText="{Binding PreviewSource}"
+                                           PreviewKind="{Binding KindKey}"
+                                           MaxLines="{Binding PreviewMaxLines}" />
+                    </Border>
                     <Border Classes="toolDetail batchDetail" IsVisible="{Binding IsExpanded}">
-                      <ItemsControl ItemsSource="{Binding Sections}">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="vm:ToolSection">
-                            <StackPanel Margin="0,0,0,8">
-                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                                <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
-                                <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                                        Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
-                                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
-                                        CommandParameter="{Binding}">
-                                  <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
-                                </Button>
-                              </Grid>
-                              <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
-                              <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
-                              <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
-                                <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
-                                       Stretch="Uniform" />
-                              </Border>
-                            </StackPanel>
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
+                      <StackPanel>
+                        <ItemsControl ItemsSource="{Binding Sections}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ToolSection">
+                              <StackPanel Margin="0,0,0,8">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                                  <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
+                                  <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                          Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                                          CommandParameter="{Binding}">
+                                    <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                                  </Button>
+                                </Grid>
+                                <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                                <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
+                                <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
+                                  <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
+                                         Stretch="Uniform" />
+                                </Border>
+                              </StackPanel>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Classes="miniBtn" Content="查看全文" Margin="0,2,0,0"
+                                HorizontalAlignment="Left" IsVisible="{Binding HasMoreOutput}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowToolOutputCommand}"
+                                CommandParameter="{Binding}" />
+                      </StackPanel>
                     </Border>
                   </StackPanel>
                   <Border Grid.Column="2" Classes="statusLane">
@@ -389,20 +440,30 @@
           </ItemsControl>
         </StackPanel>
         <Border Grid.Column="2" Classes="statusLane">
-          <Panel>
-            <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
-                          IsVisible="{Binding IsCompleted}" />
-            <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
-                          IsVisible="{Binding IsFailed}" />
-            <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
-                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
-          </Panel>
+          <Grid ColumnDefinitions="*,*">
+            <Panel Grid.Column="0">
+              <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
+                            IsVisible="{Binding IsCompleted}" />
+              <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
+                            IsVisible="{Binding IsFailed}" />
+              <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
+                            Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+            </Panel>
+            <Button Grid.Column="1" Classes="iconBtn batchCopy" Width="18" Height="18" Padding="0"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="复制本组摘要"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolBatchCommand}"
+                    CommandParameter="{Binding}">
+              <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconCopy}" />
+            </Button>
+          </Grid>
         </Border>
       </Grid>
     </DataTemplate>
 
     <DataTemplate x:DataType="vm:ToolRow">
-      <Grid ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
+      <Grid Classes="spineRow" Classes.collapsed="{Binding IsCollapsed}" Classes.finished="{Binding JustFinished}"
+            Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9"
+            ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
           <Border Classes="bead"
@@ -415,37 +476,53 @@
           </Border>
         </Grid>
         <StackPanel Grid.Column="1">
-          <Button Classes="toolSummary" Command="{Binding ToggleCommand}">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
+          <Button Classes="toolSummary" Click="OnFoldHeaderClick">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}" ClipToBounds="True">
               <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}" />
-              <ctl:CoaxIcon Grid.Column="1" Classes="chev" Data="{StaticResource IconChevronRight}"
+              <!-- 路径仍可打开文件 / Diff：独立图标按钮，表头点击留给三态折叠。 -->
+              <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
+                            IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
+                            PointerPressed="OnToolPathOpen" />
+              <ctl:CoaxIcon Grid.Column="2" Classes="chev"
+                            Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                             IsVisible="{Binding ShowsChevron}" />
             </Grid>
           </Button>
+          <Border Classes="toolDetail toolPreviewCard" IsVisible="{Binding IsPreview}">
+            <ctl:FoldPreviewText Classes="toolPreviewText" FullText="{Binding PreviewSource}"
+                                 PreviewKind="{Binding KindKey}"
+                                 MaxLines="{Binding PreviewMaxLines}" />
+          </Border>
           <Border Classes="toolDetail" IsVisible="{Binding IsExpanded}">
-            <ItemsControl ItemsSource="{Binding Sections}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:ToolSection">
-                  <StackPanel Margin="0,0,0,8">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                      <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
-                      <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                              Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
-                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
-                              CommandParameter="{Binding}">
-                        <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
-                      </Button>
-                    </Grid>
-                    <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
-                    <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
-                    <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
-                      <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
-                             Stretch="Uniform" />
-                    </Border>
-                  </StackPanel>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            <StackPanel>
+              <ItemsControl ItemsSource="{Binding Sections}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ToolSection">
+                    <StackPanel Margin="0,0,0,8">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                        <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
+                        <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                                CommandParameter="{Binding}">
+                          <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                        </Button>
+                      </Grid>
+                      <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                      <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
+                      <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
+                        <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
+                               Stretch="Uniform" />
+                      </Border>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Classes="miniBtn" Content="查看全文" Margin="0,2,0,0"
+                      HorizontalAlignment="Left" IsVisible="{Binding HasMoreOutput}"
+                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowToolOutputCommand}"
+                      CommandParameter="{Binding}" />
+            </StackPanel>
           </Border>
         </StackPanel>
         <Border Grid.Column="2" Classes="statusLane">
@@ -462,6 +539,33 @@
                           IsVisible="{Binding IsUnknownStatus}" />
           </Panel>
         </Border>
+      </Grid>
+    </DataTemplate>
+
+    <!-- 长串截断组（Grok 的 truncation run）：组头在 run 起点，隐藏紧随其后的条目，最新 10 条留在原位。 -->
+    <DataTemplate x:DataType="vm:TruncationRow">
+      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9"
+            ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
+        <Grid Grid.Column="0">
+          <Border Classes="rail" />
+          <!-- Grok 的 truncation chrome 固定用灰 diamond（entry_renderer.rs 的 diamond_style），
+               不随成员运行 / 失败换色；动词组头才带 running 行波与错误色。 -->
+          <Border Classes="bead batchHead">
+            <ctl:CoaxIcon Data="{StaticResource IconLayers}" />
+          </Border>
+        </Grid>
+        <StackPanel Grid.Column="1">
+          <Button Classes="toolSummary batchSummary" Click="OnFoldHeaderClick">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}" ClipToBounds="True">
+              <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Label}" />
+              <ctl:CoaxIcon Grid.Column="1" Classes="chev"
+                            Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+            </Grid>
+          </Button>
+          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding DisplayItems}" Margin="0,2,-49,3"
+                        IsVisible="{Binding IsOpen}" />
+        </StackPanel>
+        <Border Grid.Column="2" Classes="statusLane" />
       </Grid>
     </DataTemplate>
 

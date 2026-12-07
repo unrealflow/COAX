@@ -155,6 +155,133 @@ public sealed class QuickOpenService
         }
     }
 
+    /// <summary>
+    /// 文件引用回退搜索（对齐 ChatACP 的 Go to File 分支）：直接路径不存在时按「路径后缀 →
+    /// 文件名」在索引里找。索引尚未建好时做一次有预算的定向扫描，避免第一次点击静默失败。
+    /// 返回绝对路径；找不到返回 null。
+    /// </summary>
+    public static Task<string?> ResolveAsync(string root, string reference)
+    {
+        if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(reference))
+            return Task.FromResult<string?>(null);
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                var absolute = Path.IsPathRooted(reference)
+                    ? Path.GetFullPath(reference)
+                    : Path.GetFullPath(Path.Combine(root, reference));
+                if (File.Exists(absolute)) return absolute;
+            }
+            catch (Exception)
+            {
+                // 非法路径继续走索引。
+            }
+
+            var normalized = reference.Replace('\\', '/').TrimStart('.', '/');
+            if (normalized.Length == 0) return null;
+            var baseline = NameSpan(normalized).ToString();
+            if (baseline.Length == 0) return null;
+
+            var index = GetIndex(root);
+            var files = index.Files;
+            var best = files is not null
+                ? BestMatch(files, normalized, baseline)
+                : null;
+            if (best is not null) return ToAbsolute(root, best);
+
+            // 索引没建好：只按文件名做一次限时扫描（跳过 SkipDirs），最多 1 秒。
+            return ScanForReference(root, normalized, baseline, TimeSpan.FromMilliseconds(1000));
+        });
+    }
+
+    private static string? BestMatch(string[] files, string normalized, string baseline)
+    {
+        var best = "";
+        var bestScore = int.MinValue;
+        foreach (var rel in files)
+        {
+            var score = Rank(rel, normalized, baseline);
+            if (score < 0) continue;
+            // 完全等于引用、或以「/引用」结尾：直接命中，不必再比。
+            if (score >= RankExact) return rel;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = rel;
+            }
+        }
+        return best.Length > 0 ? best : null;
+    }
+
+    private const int RankExact = 1_000_000;
+
+    /// <summary>
+    /// 回退搜索的排名（设计文档 §2.2「路径段顺序 + basename」）：
+    /// 先按文件名相等筛选，再按从尾部开始的连续路径段匹配数计分，同分取更短的相对路径。
+    /// </summary>
+    private static int Rank(string rel, string normalized, string baseline)
+    {
+        if (!NameSpan(rel).Equals(baseline, StringComparison.OrdinalIgnoreCase)) return -1;
+        if (rel.Equals(normalized, StringComparison.OrdinalIgnoreCase)) return RankExact;
+        if (rel.EndsWith("/" + normalized, StringComparison.OrdinalIgnoreCase)) return RankExact - 1;
+
+        string[] want = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string[] have = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var matched = 0;
+        for (int i = want.Length - 1, j = have.Length - 1; i >= 0 && j >= 0; i--, j--)
+        {
+            if (!want[i].Equals(have[j], StringComparison.OrdinalIgnoreCase)) break;
+            matched++;
+        }
+        // 段匹配优先，其次更短的路径（同名的深层副本更可能是噪声）。
+        return matched * 1000 - rel.Length;
+    }
+
+    private static string ToAbsolute(string root, string relative) =>
+        Path.IsPathRooted(relative)
+            ? relative
+            : Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+
+    private static string? ScanForReference(string root, string normalized, string baseline, TimeSpan budget)
+    {
+        var started = Environment.TickCount64;
+        var best = "";
+        var bestScore = int.MinValue;
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            if (Environment.TickCount64 - started > budget.TotalMilliseconds) break;
+            var dir = stack.Pop();
+            try
+            {
+                foreach (var sub in Directory.EnumerateDirectories(dir))
+                {
+                    var name = Path.GetFileName(sub);
+                    if (SkipDirs.Contains(name) || name.StartsWith('.')) continue;
+                    stack.Push(sub);
+                }
+                foreach (var file in Directory.EnumerateFiles(dir))
+                {
+                    if (!string.Equals(Path.GetFileName(file), baseline, StringComparison.OrdinalIgnoreCase)) continue;
+                    var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+                    var score = Rank(rel, normalized, baseline);
+                    if (score >= RankExact) return file;
+                    if (score <= bestScore) continue;
+                    bestScore = score;
+                    best = file;
+                }
+            }
+            catch (Exception)
+            {
+                // 权限 / 已删除的目录：跳过这一支。
+            }
+        }
+        return best.Length > 0 ? best : null;
+    }
+
     /// <summary>查询（后台线程安全）：空查询返回最近文件；否则按文件名 / 路径 + 最近使用加权排序。</summary>
     public static IReadOnlyList<QuickOpenHit> Search(string root, string query, int limit = 40)
     {

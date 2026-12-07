@@ -1,11 +1,30 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using Avalonia;
 using ChatACP.WorkerServer.Core.Text;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Coax.Desktop.ViewModels;
+
+/// <summary>回合快照列表的一行（影子 Git 的 <c>refs/turns/*</c>）。</summary>
+public sealed partial class TurnHistoryRow : ObservableObject
+{
+    public TurnHistoryRow(TurnRecord record) => Record = record;
+
+    public TurnRecord Record { get; }
+
+    public string Commit => Record.Commit;
+
+    public string Label => Record.Label;
+
+    public string Meta => $"{Record.ShortCommit} · {Record.Ref}";
+
+    [ObservableProperty]
+    private bool _isSelected;
+}
 
 /// <summary>
 /// 会话流行基类。布局对标 ChatACP <c>next.css</c> 的 <c>.spine-row</c>：
@@ -27,6 +46,16 @@ public abstract partial class TranscriptRow : ObservableObject
     [ObservableProperty]
     private bool _copied;
 
+    /// <summary>行被指针命中（选中反白：折叠态恢复亮度，并给出可见底色）。</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
+    /// <summary>
+    /// 本行作为动词组 / 截断组起点时的展开态（Grok 的 <c>expanded_groups</c> 按组起始条目记键）。
+    /// 重建渲染窗口后新组头靠它恢复展开，用户的展开不会被重组吃掉。
+    /// </summary>
+    public bool GroupOpen { get; set; }
+
     /// <summary>行被会话流丢弃时释放部署在行上的图片（G4：此前没有释放路径）。</summary>
     public virtual void Dispose()
     {
@@ -34,6 +63,18 @@ public abstract partial class TranscriptRow : ObservableObject
 
     /// <summary>行内正文的字符数估算：会话按字节回收时用它做预算，行数达标也可能超量。</summary>
     public virtual int EstimatedChars => 0;
+
+    /// <summary>
+    /// 被预算裁掉时留存的副本（<see cref="SessionRuntime.ArchivedRows"/>）；返回 null 表示不可归档，
+    /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
+    /// </summary>
+    public virtual RowSnapshot? Snapshot() => null;
+
+    /// <summary>
+    /// 会话流容器的下外边距（行距）。默认 12px；被相邻组吞并、整行不画的思考行必须归零，
+    /// 否则虚拟化面板仍会为它保留 12px 槽位，视觉上出现 39px / 27px 交替的间距。
+    /// </summary>
+    public virtual Thickness ContainerMargin => new(0, 0, 0, 12);
 }
 
 // ───────────────────────────── 气泡行 ─────────────────────────────
@@ -98,6 +139,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         _text = text;
         _stream.Append(text);
         _flushed = _stream.Length;
+        UpdateFold();
         Images = new ObservableCollection<ImageAttachment>(images ?? []);
     }
 
@@ -125,11 +167,74 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
     public bool HasText => Text.Length > 0;
 
+    // ── 长提示折叠（Grok 的 user.rs：视觉行超过 3 行时折到 3 行 + `…`）──
+
+    /// <summary>Grok 的 <c>COLLAPSED_MAX_LINES</c>：折叠态最多 3 个视觉行。</summary>
+    public const int CollapsedMaxLines = 3;
+
+    private bool _canFold;
+    private string _foldPreview = "";
+
+    /// <summary>估算视觉行数（按 60 列折算）超过 3 行才允许折叠。</summary>
+    public bool CanFold => _canFold;
+
+    public string FoldPreview => _foldPreview;
+
+    [ObservableProperty]
+    private bool _isExpanded;
+
+    /// <summary>折叠态只显示前三行预览；短提示与展开态走完整 Markdown。</summary>
+    public bool ShowFullText => !CanFold || IsExpanded;
+
+    public bool IsPromptCollapsed => CanFold && !IsExpanded;
+
+    public bool IsPromptExpanded => CanFold && IsExpanded;
+
+    [RelayCommand]
+    private void ToggleFold() => IsExpanded = !IsExpanded;
+
+    partial void OnIsExpandedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowFullText));
+        OnPropertyChanged(nameof(IsPromptCollapsed));
+        OnPropertyChanged(nameof(IsPromptExpanded));
+    }
+
+    /// <summary>按当前正文重算可折叠性与折叠预览（流式补字后同样生效）。</summary>
+    private void UpdateFold()
+    {
+        // 属性 FoldPreview 遮蔽了同名静态类，这里显式限定到类型。
+        // 列宽按窄气泡预算（CJK 计 2 列），气泡更宽时只会更早折叠，不会漏折。
+        _canFold = global::Coax.Desktop.ViewModels.FoldPreview.VisualLineCount(
+            Text, FoldPreviewContract.PromptColumns) > CollapsedMaxLines;
+        _foldPreview = _canFold
+            ? global::Coax.Desktop.ViewModels.FoldPreview.HeadVisual(
+                Text, CollapsedMaxLines, FoldPreviewContract.PromptColumns)
+            : Text;
+    }
+
     public override int EstimatedChars => Text.Length;
 
     public override string Role => "user";
 
-    partial void OnTextChanged(string value) => OnPropertyChanged(nameof(HasText));
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.User,
+        Text = Text,
+        Chars = EstimatedChars,
+        Images = Images.Select(i => new ImageRefSnapshot(i.FilePath, i.MimeType, i.Bytes)).ToList(),
+    };
+
+    partial void OnTextChanged(string value)
+    {
+        UpdateFold();
+        OnPropertyChanged(nameof(HasText));
+        OnPropertyChanged(nameof(CanFold));
+        OnPropertyChanged(nameof(FoldPreview));
+        OnPropertyChanged(nameof(ShowFullText));
+        OnPropertyChanged(nameof(IsPromptCollapsed));
+        OnPropertyChanged(nameof(IsPromptExpanded));
+    }
 }
 
 public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
@@ -179,7 +284,22 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     [ObservableProperty]
     private string _text;
 
+    /// <summary>`r` 切换原始 markdown：只影响当前选中的助手行，便于复制精确语法。</summary>
+    [ObservableProperty]
+    private bool _rawMode;
+
+    public bool ShowRendered => !RawMode;
+
+    partial void OnRawModeChanged(bool value) => OnPropertyChanged(nameof(ShowRendered));
+
     public override string Role => "agent";
+
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Assistant,
+        Text = Text,
+        Chars = EstimatedChars,
+    };
 
     /// <summary>已封口部分（以空行分段、不在代码围栏内）：流式期间这段文本不再变化，</summary>
     /// <remarks>MarkdownBlock 因此不会重建已渲染的块（V2.7）。</remarks>
@@ -418,6 +538,22 @@ public static class StreamingMarkdown
     }
 }
 
+// ───────────────────────────── 折叠三态 ─────────────────────────────
+
+/// <summary>按工具类型裁剪预览：read 前 5 + `…` + 后 3，execute 前 2 + `… +N lines` + 后 3，其余前 3。</summary>
+internal static class FoldPreview
+{
+    public static string For(string kind, string text) => FoldPreviewContract.For(kind, text);
+
+    /// <summary>按列宽折算的视觉行数（长用户提示是否折叠）。</summary>
+    public static int VisualLineCount(string text, int columns = FoldPreviewContract.PreviewColumns) =>
+        FoldPreviewContract.VisualLineCount(text, columns);
+
+    /// <summary>长提示折叠态：前 N 个视觉行，超出时省略号留在最后一行内（Grok 的 `wrap_prompt_lines`）。</summary>
+    public static string HeadVisual(string text, int lines = 3, int columns = FoldPreviewContract.PreviewColumns) =>
+        FoldPreviewContract.HeadVisual(text, lines, columns);
+}
+
 // ───────────────────────────── 思考行 ─────────────────────────────
 
 public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
@@ -462,8 +598,69 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 
     public override int EstimatedChars => Text.Length;
 
+    /// <summary>折叠三态：运行中默认 Preview（尾部 3 行），结束后未手动切换则收起。</summary>
     [ObservableProperty]
-    private bool _isExpanded;
+    private FoldMode _foldMode = FoldMode.Preview;
+
+    public bool IsExpanded => FoldMode == FoldMode.Expanded;
+
+    public bool IsPreview => FoldMode == FoldMode.Preview;
+
+    public bool IsCollapsed => FoldMode == FoldMode.Collapsed;
+
+    private ToolBatchRow? _foldHost;
+
+    /// <summary>被相邻动词组吞并（Grok 的 ThoughtMember）：组收起时整行高度为 0。</summary>
+    public bool IsAbsorbed => _foldHost is not null;
+
+    public ToolBatchRow? FoldHost => _foldHost;
+
+    /// <summary>
+    /// 会话流里是否画这一行：未吞并时总画；被吞并时随宿主批行展开，或思考本身被展开
+    /// （Grok 的 Transparent：手动打开的思考在组收起时也保留自己的行）。
+    /// </summary>
+    public bool IsVisibleInTranscript =>
+        _foldHost is null || _foldHost.IsOpen || FoldMode != FoldMode.Collapsed;
+
+    /// <summary>整行不画时连同 12px 行距一起收起（见 <see cref="TranscriptRow.ContainerMargin"/>）。</summary>
+    public override Thickness ContainerMargin =>
+        IsVisibleInTranscript ? new Thickness(0, 0, 0, 12) : default;
+
+    public void Absorb(ToolBatchRow host)
+    {
+        if (ReferenceEquals(_foldHost, host)) return;
+        ReleaseHost();
+        _foldHost = host;
+        host.AddAbsorbed(this);
+        host.PropertyChanged += OnHostPropertyChanged;
+        OnPropertyChanged(nameof(IsAbsorbed));
+        OnPropertyChanged(nameof(IsVisibleInTranscript));
+        OnPropertyChanged(nameof(ContainerMargin));
+    }
+
+    public void ReleaseHost()
+    {
+        if (_foldHost is not { } host) return;
+        host.PropertyChanged -= OnHostPropertyChanged;
+        _foldHost = null;
+        host.RemoveAbsorbed(this);
+        OnPropertyChanged(nameof(IsAbsorbed));
+        OnPropertyChanged(nameof(IsVisibleInTranscript));
+        OnPropertyChanged(nameof(ContainerMargin));
+    }
+
+    private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ToolBatchRow.IsOpen)) return;
+        OnPropertyChanged(nameof(IsVisibleInTranscript));
+        OnPropertyChanged(nameof(ContainerMargin));
+    }
+
+    public override void Dispose()
+    {
+        ReleaseHost();
+        base.Dispose();
+    }
 
     [ObservableProperty]
     private bool _isRunning = true;
@@ -474,29 +671,34 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 
     public override string Role => "thought";
 
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Thought,
+        Text = Text,
+        FoldMode = FoldMode,
+        Chars = EstimatedChars,
+    };
+
     /// <summary>思考时长（秒）；回放的行没有起止台账，返回 null，不补造时长。</summary>
     public double? DurationSeconds =>
         _startedAt is { } start && _endedAt is { } end ? (end - start).TotalSeconds : null;
 
-    /// <summary>结束思考段（正文开始 / 工具调用 / 新一轮思考都会收束当前行）。</summary>
-    public void MarkDone()
+    /// <summary>
+    /// 结束思考段（正文开始 / 工具调用 / 新一轮思考 / 回合结束都会收束当前行）。
+    /// <paramref name="sticky"/> 是会话级结束态：默认 Collapsed，Ctrl+E 展开后为 Expanded。
+    /// </summary>
+    public void MarkDone(FoldMode sticky = FoldMode.Collapsed)
     {
         if (_endedAt is not null) return;
         _endedAt = DateTime.UtcNow;
         IsRunning = false;
+        // Grok finish_running_with_time：已展开的保持，其余套用粘性思考态（默认忽略手动折叠）。
+        FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
         OnPropertyChanged(nameof(HeadText));
     }
 
-    /// <summary>折叠态预览：流式中显示最新输出（尾部），结束后显示开头。</summary>
-    public string Preview
-    {
-        get
-        {
-            var line = Text.Replace('\n', ' ').Trim();
-            if (!IsRunning && line.Length > 72) return line[..72] + "…";
-            return line.Length <= 72 ? line : "…" + line[^72..];
-        }
-    }
+    /// <summary>表头下的正文：尾部预览与展开共用同一个 Markdown 控件（TailClipHost 负责裁切）。</summary>
+    public bool ShowThoughtBody => FoldMode != FoldMode.Collapsed;
 
     public string HeadText => IsRunning
         ? "思考中"
@@ -505,10 +707,34 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             : "思考过程";
 
     [RelayCommand]
-    private void Toggle() => IsExpanded = !IsExpanded;
+    private void Toggle() => CycleFold();
 
-    partial void OnTextChanged(string value) => OnPropertyChanged(nameof(Preview));
+    /// <summary>单次切换：按思考自己的运行态走 Grok 的 next_fold_mode。</summary>
+    public void CycleFold()
+    {
+        FoldMode = FoldContract.NextThought(FoldMode, IsRunning);
+    }
+
+    /// <summary>全局 Ctrl+E：展开 / 收起全部思考。</summary>
+    public void SetFoldMode(FoldMode mode)
+    {
+        FoldMode = mode;
+    }
+
+    /// <summary>h / Left 的收起目标：运行中收成尾部预览，结束后收成单行（Grok 的 collapse_mode）。</summary>
+    public FoldMode CollapseTarget() => FoldContract.ThoughtCollapseTarget(IsRunning);
+
     partial void OnIsRunningChanged(bool value) => OnPropertyChanged(nameof(HeadText));
+
+    partial void OnFoldModeChanged(FoldMode value)
+    {
+        OnPropertyChanged(nameof(IsExpanded));
+        OnPropertyChanged(nameof(IsPreview));
+        OnPropertyChanged(nameof(IsCollapsed));
+        OnPropertyChanged(nameof(ShowThoughtBody));
+        OnPropertyChanged(nameof(IsVisibleInTranscript));
+        OnPropertyChanged(nameof(ContainerMargin));
+    }
 }
 
 // ───────────────────────────── 工具行 ─────────────────────────────
@@ -538,6 +764,9 @@ public sealed partial class ToolSection : ObservableObject
 
     public string Label { get; }
     public string Kind { get; }
+
+    /// <summary>图片段的本地路径（裁剪归档时随快照保留；正文段为 null）。</summary>
+    public string? ImagePath => _imagePath;
 
     private readonly string? _imagePath;
     private bool _thumbnailRequested;
@@ -680,17 +909,13 @@ public sealed partial class ToolRow : TranscriptRow
         Name = name;
         _kindTag = string.IsNullOrWhiteSpace(kind) ? "other" : kind;
         _title = title;
+        // 默认密度（compact-all-grouped）下编辑与其它工具一样以收起态落地：表头一行，需要时再展开。
         // 段只在展开时渲染：展开后才解码缩略图；展开态新增的段同样补一次。
         Sections.CollectionChanged += (_, e) =>
         {
             if (!IsExpanded || e.NewItems is not { } added) return;
             foreach (ToolSection section in added) section.EnsureThumbnail();
         };
-    }
-
-    partial void OnIsExpandedChanged(bool value)
-    {
-        if (value) EnsureThumbnails();
     }
 
     /// <summary>展开时为各段补解码缩略图（幂等）。</summary>
@@ -703,6 +928,25 @@ public sealed partial class ToolRow : TranscriptRow
 
     public string Name { get; }
 
+    /// <summary>
+    /// 工具语义类别：ACP 的 kind 把 grep / web_search 都归为 search、把 memory_search /
+    /// search_tool / task 归为 other，折叠与分组必须按工具名细分（见 <see cref="ToolClassContract"/>）。
+    /// </summary>
+    public ToolVerb Verb => ToolClassContract.Classify(Name, KindTag);
+
+    /// <summary>折叠状态机与动词组使用的稳定键。</summary>
+    public string KindKey => ToolClassContract.Key(Verb);
+
+    /// <summary>预览卡的视觉行上限：与 <see cref="PreviewText"/> 的行预算一致，控件用它兜底夹紧。</summary>
+    public int PreviewMaxLines => Verb switch
+    {
+        ToolVerb.Read or ToolVerb.Skill or ToolVerb.List
+            => FoldPreviewContract.ReadHeadLines + FoldPreviewContract.ReadTailLines + 1,
+        ToolVerb.Execute
+            => FoldPreviewContract.ExecuteHeadLines + FoldPreviewContract.ExecuteTailLines + 1,
+        _ => FoldPreviewContract.DefaultHeadLines + 1,
+    };
+
     [ObservableProperty]
     private string _kindTag;
 
@@ -712,14 +956,60 @@ public sealed partial class ToolRow : TranscriptRow
 
     public override string Role => "tool";
 
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Tool,
+        CallId = CallId,
+        Name = Name,
+        KindTag = KindTag,
+        Title = Title,
+        Status = Status,
+        Path = Path,
+        FoldMode = FoldMode,
+        Sections = Sections
+            .Select(s => new ToolSectionSnapshot(s.Label, s.Kind, s.Body, s.ImagePath))
+            .ToList(),
+        Chars = EstimatedChars,
+    };
+
     [ObservableProperty]
     private string _title;
+
+    /// <summary>子代理的原始任务描述：进度 / 完成通知只带 id，标题沿用 spawn 的那一句。</summary>
+    public string? SubagentDescription { get; set; }
+
+    /// <summary>子代理类型（general-purpose / explore / plan …），用于行尾元信息。</summary>
+    public string? SubagentType { get; set; }
+
+    /// <summary>子代理的 child session id（Grok 的 distinct source）：组摘要按子代理去重，重试的多个 attempt 只计一次。</summary>
+    public string? SubagentId { get; set; }
 
     [ObservableProperty]
     private string _status = "in_progress";
 
+    /// <summary>折叠三态：Collapsed → Preview → Expanded（无输出时跳过 Preview）。</summary>
     [ObservableProperty]
-    private bool _isExpanded;
+    private FoldMode _foldMode = FoldMode.Collapsed;
+
+    public bool IsExpanded => FoldMode == FoldMode.Expanded;
+
+    public bool IsPreview => FoldMode == FoldMode.Preview;
+
+    public bool IsCollapsed => FoldMode == FoldMode.Collapsed;
+
+    /// <summary>完成 / 失败的 400 ms 短高亮（Grok finish flash）。</summary>
+    [ObservableProperty]
+    private bool _justFinished;
+
+    partial void OnFoldModeChanged(FoldMode value)
+    {
+        OnPropertyChanged(nameof(IsExpanded));
+        OnPropertyChanged(nameof(IsPreview));
+        OnPropertyChanged(nameof(IsCollapsed));
+        if (value == FoldMode.Expanded) EnsureThumbnails();
+    }
+
+    partial void OnJustFinishedChanged(bool value) => OnPropertyChanged(nameof(JustFinished));
 
     /// <summary>
     /// 工具调用的目标路径（nx <c>Lue</c>：<c>locations[0]</c> 优先，其次 rawInput 的
@@ -744,6 +1034,111 @@ public sealed partial class ToolRow : TranscriptRow
     /// <summary>「输出」段缓存：每次更新原地改正文，不必先扫 <see cref="Sections"/> 再整段替换。</summary>
     public ToolSection? OutputSection { get; set; }
 
+    /// <summary>「修改」段缓存（工具结果里的 diff 块）。</summary>
+    public ToolSection? DiffSection { get; set; }
+
+    /// <summary>
+    /// 工具输出的全文（超过内联上限的部分也保留）：内存上限内直接持有，更大时落临时文件。
+    /// 内联段仍按字符上限裁剪，避免展开一张几 MB 的详情卡；「查看全文 / 复制全文」走 <see cref="ReadFullOutput"/>。
+    /// </summary>
+    private readonly ToolOutputStore _fullOutput = new();
+
+    /// <summary>输出预览缓存：结果落地时按视觉行预算算一次，绑定读取不再扫全文。</summary>
+    private string _outputPreview = "";
+    private bool _outputPreviewValid;
+
+    /// <summary>预览的原始正文（未折行），供按控件实际宽度重排的预览控件使用。</summary>
+    private string? _previewSource;
+    private bool _previewSourceValid;
+
+    public void SetFullOutput(string text)
+    {
+        _fullOutput.Set(text);
+        // 预览直接按全文算：Grok 的 read 5+3 / execute 2+3 尾行来自真实末尾，不是内联前缀。
+        _outputPreview = FoldPreview.For(KindKey, text);
+        _outputPreviewValid = true;
+        _previewSource = text;
+        _previewSourceValid = true;
+        OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(HasMoreOutput));
+    }
+
+    /// <summary>完整正文（落盘时按需回填），供「查看全文 / 复制全文」。</summary>
+    public string ReadFullOutput() => _fullOutput.Read();
+
+    /// <summary>
+    /// 全文比内联段长说明确实截断过；直接拿全文长度和 64000 上限比，
+    /// 避免「全文略超上限、带提示的内联文本反而更长」把「查看全文」入口藏掉。
+    /// </summary>
+    public bool HasMoreOutput => _fullOutput.Length > SessionRuntime.MaxToolBodyChars;
+
+    /// <summary>折叠态 / 预览态正文：按类型取首尾视觉行（read 5+3、execute 2+3、其余 3）。</summary>
+    public string PreviewText
+    {
+        get
+        {
+            if (DiffSection?.Body is { } diff) return FoldPreview.For(KindKey, diff);
+            if (!_outputPreviewValid)
+            {
+                _outputPreview = FoldPreview.For(KindKey, ReadFullOutput());
+                _outputPreviewValid = true;
+            }
+            return _outputPreview;
+        }
+    }
+
+    public bool HasPreview => PreviewText.Length > 0;
+
+    /// <summary>
+    /// 预览正文的原始来源（未按列宽折行）。预览卡按控件实际像素宽度重排，
+    /// 避免固定列数在系统文字缩放或窗口变窄时把行内容裁成省略号。
+    /// </summary>
+    public string PreviewSource
+    {
+        get
+        {
+            if (DiffSection?.Body is { } diff) return diff;
+            if (!_previewSourceValid)
+            {
+                _previewSource = ReadFullOutput();
+                _previewSourceValid = true;
+            }
+            return _previewSource ?? "";
+        }
+    }
+
+    /// <summary>WebSearch 的引用网站（按域名去重）；空时动词组头退回调用次数。</summary>
+    public HashSet<string> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 这条工具结果是否带「引用网站」口径：只有 WebSearch 按网站去重，普通 WebFetch 仍按调用次数
+    /// （Grok 的 verb_group.rs 只从 WebSearch 的 citations 收集 sources）。
+    /// </summary>
+    public bool CollectsWebSources => Verb == ToolVerb.WebSearch;
+
+    /// <summary>段正文变化后重算预览（输出段原地 UpdateBody 不会触发集合变更）。</summary>
+    public void RefreshPreview()
+    {
+        OnPropertyChanged(nameof(PreviewText));
+        OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(HasPreview));
+        OnPropertyChanged(nameof(PreviewMaxLines));
+        OnPropertyChanged(nameof(HasMoreOutput));
+        OnPropertyChanged(nameof(IsFoldable));
+        OnPropertyChanged(nameof(ShowsChevron));
+    }
+
+    /// <summary>打开 Diff 时优先用的整文件写前基线（工具结果 / 最近读取 / 回合快照）。</summary>
+    public string? ResultBaseline { get; set; }
+
+    /// <summary>Diff 左栏来源（工具结果 / 最近读取 / 回合快照 / 磁盘），显示在 Diff 面板脚注。</summary>
+    public string ResultSource { get; set; } = "";
+
+    /// <summary>读取类工具的目标行范围（1 起算的闭区间）；打开文件时滚动并高亮。</summary>
+    public int? StartLine { get; set; }
+
+    public int? EndLine { get; set; }
+
     /// <summary>「图片」段缓存：路径行只建一次缩略图段。</summary>
     public ToolSection? ImageSection { get; set; }
 
@@ -758,6 +1153,7 @@ public sealed partial class ToolRow : TranscriptRow
     public override void Dispose()
     {
         foreach (var section in Sections) section.DisposeImage();
+        _fullOutput.Dispose();
         base.Dispose();
     }
 
@@ -780,13 +1176,17 @@ public sealed partial class ToolRow : TranscriptRow
 
     public bool IsCancelled => Status is "cancelled" or "canceled" or "aborted";
 
+    /// <summary>被新 attempt 接管的旧运行行（Grok 的 finish_running）：保留开始时的描述，停掉运行动画。</summary>
+    public bool IsRetired => Status is "superseded";
+
     public bool IsUnknownStatus =>
-        !string.IsNullOrEmpty(Status) && !IsRunning && !IsCompleted && !IsFailed && !IsCancelled;
+        !string.IsNullOrEmpty(Status) && !IsRunning && !IsCompleted && !IsFailed && !IsCancelled && !IsRetired;
 
     public string StatusText => IsRunning ? "运行中"
         : IsFailed ? "失败"
         : IsCancelled ? "已取消"
         : IsCompleted ? "完成"
+        : IsRetired ? ""
         : Status;
 
     public bool HasSections => Sections.Count > 0;
@@ -804,6 +1204,18 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(BeadWrite));
         OnPropertyChanged(nameof(BeadExecute));
         OnPropertyChanged(nameof(Kind));
+        OnPropertyChanged(nameof(Verb));
+        OnPropertyChanged(nameof(KindKey));
+        OnPropertyChanged(nameof(PreviewMaxLines));
+        OnPropertyChanged(nameof(IsFoldable));
+        OnPropertyChanged(nameof(ShowsChevron));
+        OnPropertyChanged(nameof(CollectsWebSources));
+        // 预览按工具类型取预算：类型晚到时让下一次读取重算（落盘正文也在这里回填一次）。
+        _outputPreviewValid = false;
+        OnPropertyChanged(nameof(PreviewText));
+        OnPropertyChanged(nameof(HasPreview));
+        // Grok replace_tool_block：异类替换回到新块的默认态（默认密度下一切工具行都收起）。
+        FoldMode = FoldMode.Collapsed;
     }
 
     public string SummaryLine => $"{KindTag} · {Title}";
@@ -811,22 +1223,62 @@ public sealed partial class ToolRow : TranscriptRow
     /// <summary>路径行（见 <see cref="Path"/>）：nx 的条件是 <c>path && status!=="failed"</c>。</summary>
     public bool IsPathAction => Path.Length > 0 && !IsFailed;
 
-    /// <summary>nx 只在可展开的工具行上画 chevron；路径行整行是按钮，没有箭头。</summary>
-    public bool ShowsChevron => !IsPathAction;
+    /// <summary>折叠头右侧的「打开」按钮：只对拿到路径且未失败的行显示。</summary>
+    public bool CanOpenPath => IsPathAction;
+
+    /// <summary>
+    /// 可折叠性按 Grok 的 <c>is_foldable</c>（规则集中在 <see cref="ToolClassContract.IsFoldable"/>）：
+    /// 普通 Search（grep）始终可折；SearchTool / MemorySearch 要求成功且有结果；
+    /// WebFetch 要求成功且有正文；WebSearch 失败时也可以展开错误原因。
+    /// </summary>
+    public bool IsFoldable => ToolClassContract.IsFoldable(
+        Verb, IsFailed, HasPreview, HasSections, ImageSection is not null, DiffSection is not null);
+
+    /// <summary>Read / Skill 的三态（Collapsed → Preview → Collapsed）；其余工具两态。</summary>
+    private bool ReadCycle => Verb is ToolVerb.Read or ToolVerb.Skill;
+
+    /// <summary>按行类型取 Grok 的 next_fold_mode（Other / SentMessage 运行中有预览档）。</summary>
+    public FoldMode NextFoldMode(FoldMode current) =>
+        ReadCycle ? FoldContract.NextRead(current)
+        : Verb == ToolVerb.Other ? FoldContract.NextOther(current, IsRunning)
+        : FoldContract.NextTool(current);
+
+    /// <summary>h / Left 的收起目标：Other / SentMessage 运行中保留尾部预览（Grok 的 collapse_mode）。</summary>
+    public FoldMode CollapseTarget() => FoldContract.CollapseTarget(KindKey, IsRunning);
+
+    /// <summary>nx 只在可展开的工具行上画 chevron。</summary>
+    public bool ShowsChevron => IsFoldable;
 
     /// <summary>路径行被点击（nx 的 <c>Re.openFile</c> / <c>Re.openDiff</c>），由宿主决定开哪个面。</summary>
     public event Action<ToolRow>? Activated;
 
+    /// <summary>表头右侧「打开」按钮：保留 nx 的 pathAction 打开语义，折叠由表头点击承担。</summary>
     [RelayCommand]
-    private void Toggle()
+    private void OpenPath() => Activated?.Invoke(this);
+
+    [RelayCommand]
+    private void Toggle() => CycleFold();
+
+    /// <summary>单次切换：Read 三态，其余工具两态（Grok 的 per-block next_fold_mode）。</summary>
+    public void CycleFold()
     {
-        // nx：带路径且未失败 → tool-row--action，点击直接开文件 / Diff，没有展开态。
-        if (IsPathAction)
-        {
-            Activated?.Invoke(this);
-            return;
-        }
-        if (HasSections) IsExpanded = !IsExpanded;
+        if (!IsFoldable) return;
+        FoldMode = NextFoldMode(FoldMode);
+    }
+
+    /// <summary>全局 E / Ctrl+E：按需展开或收起。</summary>
+    public void SetFoldMode(FoldMode mode)
+    {
+        if (!IsFoldable) return;
+        FoldMode = mode;
+    }
+
+    /// <summary>完成 / 失败瞬间的短高亮；动效关闭时不留常驻装饰。</summary>
+    private void Flash()
+    {
+        if (!MotionPolicy.Enabled) return;
+        JustFinished = true;
+        Avalonia.Threading.DispatcherTimer.RunOnce(() => JustFinished = false, TimeSpan.FromMilliseconds(400));
     }
 
     partial void OnStatusChanged(string value)
@@ -835,18 +1287,74 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(IsCompleted));
         OnPropertyChanged(nameof(IsFailed));
         OnPropertyChanged(nameof(IsCancelled));
+        OnPropertyChanged(nameof(IsRetired));
         OnPropertyChanged(nameof(IsUnknownStatus));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(IsPathAction));
+        OnPropertyChanged(nameof(IsFoldable));
         OnPropertyChanged(nameof(ShowsChevron));
+        if (IsCompleted || IsFailed || IsCancelled)
+        {
+            // Grok finish_running_with_time：Read 收回收起；失败的 Edit 收起；其余保持当前态。
+            // 取消同样是终态，finished_display_mode 照常套用。
+            FoldMode = FoldContract.AfterToolDone(KindKey, FoldMode, IsFailed);
+            Flash();
+        }
+        else if (IsRetired)
+        {
+            // 被新 attempt 接管：Grok 的 finish_running 同样触发 400 ms 完成强调，但不动折叠态。
+            Flash();
+        }
     }
 
     partial void OnPathChanged(string value)
     {
-        // 路径行没有展开态（nx 直接 return 掉 detail 分支），路径后到时收回已展开的面板。
-        if (IsPathAction) IsExpanded = false;
         OnPropertyChanged(nameof(IsPathAction));
+        OnPropertyChanged(nameof(CanOpenPath));
         OnPropertyChanged(nameof(ShowsChevron));
+    }
+}
+
+/// <summary>
+/// 动词组 / 截断组的摘要词表：把行数据映射成 <see cref="ToolLabelContract"/> 的输入。
+/// WebSearch 按引用网站去重，WebFetch 按调用次数；Subagent 的混合态由纯函数判定
+/// （真实行由 <see cref="SubagentLifecycle"/> 的三条 ACP 通知建立）。
+/// </summary>
+internal static class ToolLabel
+{
+    public static string Compose(IEnumerable<ToolRow> tools)
+    {
+        var items = new List<ToolLabelContract.Item>(4);
+        var subagents = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var tool in tools)
+        {
+            // Grok 的 subagent 桶按 child_session_id 去重：同一子代理的重试 attempt 只计一次，
+            // running 取任一 attempt 在跑（verb_group.rs 的 sources / running_sources）。
+            if (tool.SubagentId is { Length: > 0 } subagentId)
+            {
+                if (subagents.TryGetValue(subagentId, out var index))
+                {
+                    var seen = items[index];
+                    items[index] = seen with
+                    {
+                        Running = seen.Running || tool.IsRunning,
+                        Failed = seen.Failed || tool.IsFailed,
+                    };
+                }
+                else
+                {
+                    subagents[subagentId] = items.Count;
+                    items.Add(new ToolLabelContract.Item(tool.Verb, tool.IsRunning, tool.IsFailed));
+                }
+                continue;
+            }
+            items.Add(new ToolLabelContract.Item(
+                tool.Verb,
+                tool.IsRunning,
+                tool.IsFailed,
+                tool.CollectsWebSources ? tool.Sources : null));
+        }
+        return ToolLabelContract.Compose(items);
     }
 }
 
@@ -859,17 +1367,42 @@ public sealed partial class ToolBatchRow : TranscriptRow
 {
     public ToolBatchRow(string family) => Family = family;
 
-    /// <summary>nx 的分批族：read|list|search|fetch 归一批，execute 单独一批，其余工具不参与合并。</summary>
-    public static string? FamilyOf(string kindTag) => kindTag switch
-    {
-        "read" or "list" or "search" or "fetch" => "view",
-        "execute" => "exec",
-        _ => null,
-    };
+    /// <summary>
+    /// 组头的族标记：读取类归 view，命令归 exec；edit / MCP 不成组。
+    /// 判定走工具语义类别（grep / web_search / memory_search / search_tool 的 ACP kind 都是粗粒度）。
+    /// </summary>
+    public static string? FamilyOf(ToolRow tool) => ToolClassContract.Family(tool.Verb);
+
+    /// <summary>
+    /// 可并进同一条 run 的工具：读取 / 搜索 / 抓取 / 技能 / 子代理与命令（Run）。
+    /// Edit / MCP dispatch / Other 各自成行，同时断开 run（Grok 默认密度的分组边界）。
+    /// </summary>
+    public static bool IsRunMember(ToolRow tool) => ToolClassContract.JoinsRun(tool.Verb);
 
     public string Family { get; }
 
     public ObservableCollection<ToolRow> Items { get; } = [];
+
+    /// <summary>组内是否还有处于收起态的成员：只有它有资格做 verb run 的组头。</summary>
+    public bool HasCollapsedMember => Items.Any(i => i.FoldMode == FoldMode.Collapsed);
+
+    /// <summary>被本组吞并的折叠思考（Grok 的 ThoughtMember）：组收起时它们高度为 0。</summary>
+    private readonly List<ThoughtRow> _absorbed = [];
+
+    public void AddAbsorbed(ThoughtRow thought)
+    {
+        if (!_absorbed.Contains(thought)) _absorbed.Add(thought);
+    }
+
+    public void RemoveAbsorbed(ThoughtRow thought) => _absorbed.Remove(thought);
+
+    /// <summary>组被裁掉 / 解散时释放吞并关系，思考恢复独立一行。</summary>
+    public void ReleaseThoughts()
+    {
+        if (_absorbed.Count == 0) return;
+        foreach (var thought in _absorbed.ToArray()) thought.ReleaseHost();
+        _absorbed.Clear();
+    }
 
     public override int EstimatedChars
     {
@@ -887,23 +1420,12 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private bool _isOpen;
 
     /// <summary>
-    /// nx 的摘要文案：查看族取「查看 N 个文件」（N 先取 read 的条数，没有 read 时取总条数），
-    /// execute 取「执行 N 条命令」，其余兜底「kind × N」。
+    /// 摘要文案：按工具动词分桶（读取 / 搜索 / 列出 / 抓取 / 执行 / 修改 / 其它），
+    /// 运行中用现在时（`正在读取 …`），完成用过去时；任一失败追加 ` · N 个失败`。
     /// </summary>
-    public string Label
-    {
-        get
-        {
-            if (Family == "view")
-            {
-                var reads = Items.Count(i => i.KindTag == "read");
-                return $"查看 {(reads > 0 ? reads : Items.Count)} 个文件";
-            }
-
-            if (Family == "exec") return $"执行 {Items.Count} 条命令";
-            return $"{(Items.Count > 0 ? Items[0].KindTag : "tool")} × {Items.Count}";
-        }
-    }
+    public string Label => ToolLabel.Compose(Items) is { Length: > 0 } label
+        ? label
+        : $"{KindTag} × {Items.Count}";
 
     /// <summary>批内首条的 kind：批行珠子与折叠箭头都按它取图标。</summary>
     public string KindTag => Items.Count > 0 ? Items[0].KindTag : "other";
@@ -919,7 +1441,10 @@ public sealed partial class ToolBatchRow : TranscriptRow
     // nx 的批状态：任一失败即失败，否则任一进行中即进行中，全部完成才算完成。
     public bool IsFailed => Items.Any(i => i.IsFailed);
 
-    public bool IsRunning => !IsFailed && Items.Any(i => i.IsRunning);
+    /// <summary>Grok 的组头 running：任一成员在跑就算，部分失败不把组头切回失败静态色。</summary>
+    public bool AnyRunning => Items.Any(i => i.IsRunning);
+
+    public bool IsRunning => !IsFailed && AnyRunning;
 
     public bool IsCompleted => !IsFailed && !IsRunning && Items.Count > 0 && Items.All(i => i.IsCompleted);
 
@@ -927,22 +1452,32 @@ public sealed partial class ToolBatchRow : TranscriptRow
 
     public void Add(ToolRow row)
     {
+        var wasEmpty = Items.Count == 0;
         Attach(row);
         Items.Add(row);
+        // 新组的展开态跟随组起点（Grok 的 expanded_groups 按起始条目记键）。
+        if (wasEmpty) IsOpen = row.GroupOpen;
         Refresh();
     }
 
     public void Insert(int index, ToolRow row)
     {
+        var wasEmpty = Items.Count == 0;
         Attach(row);
         Items.Insert(index, row);
+        if (wasEmpty) IsOpen = row.GroupOpen;
         Refresh();
     }
 
     public bool Remove(TranscriptRow row)
     {
-        if (row is not ToolRow tool || !Items.Remove(tool)) return false;
+        if (row is not ToolRow tool) return false;
+        var index = Items.IndexOf(tool);
+        if (index < 0) return false;
+        Items.RemoveAt(index);
         tool.PropertyChanged -= OnItemChanged;
+        // 组起点被移走时，展开键随之失效（Grok 只认当前首条）。
+        if (index == 0 && Items.Count > 0) IsOpen = Items[0].GroupOpen;
         Refresh();
         return true;
     }
@@ -951,6 +1486,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
     public override void Dispose()
     {
         foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
+        ReleaseThoughts();
         base.Dispose();
     }
 
@@ -960,6 +1496,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
     /// </summary>
     public void Discard()
     {
+        ReleaseThoughts();
         foreach (var item in Items) item.Dispose();
         Dispose();
     }
@@ -967,11 +1504,32 @@ public sealed partial class ToolBatchRow : TranscriptRow
     [RelayCommand]
     private void Toggle() => IsOpen = !IsOpen;
 
+    /// <summary>展开态记到组起点上：重组窗口后由新组头恢复（Grok 的 expanded_groups）。</summary>
+    partial void OnIsOpenChanged(bool value)
+    {
+        if (Items.Count > 0) Items[0].GroupOpen = value;
+    }
+
+    /// <summary>组头「复制本组摘要」：标签 + 每条成员标题与状态。</summary>
+    public string CopyText
+    {
+        get
+        {
+            var sb = new System.Text.StringBuilder(Label);
+            foreach (var item in Items)
+            {
+                sb.Append('\n').Append("- ").Append(item.Title);
+                if (item.StatusText.Length > 0) sb.Append("（").Append(item.StatusText).Append('）');
+            }
+            return sb.ToString();
+        }
+    }
+
     private void Attach(ToolRow row) => row.PropertyChanged += OnItemChanged;
 
     private void OnItemChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ToolRow.Status)) Refresh();
+        if (e.PropertyName is nameof(ToolRow.Status) or nameof(ToolRow.FoldMode)) Refresh();
     }
 
     // 上次通知过的聚合值：批内一条状态变化不必把 10 个派生通知全部重发。
@@ -982,6 +1540,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private bool? _notifiedWrite;
     private bool? _notifiedExecute;
     private bool? _notifiedFailed;
+    private bool? _notifiedAnyRunning;
     private bool? _notifiedRunning;
     private bool? _notifiedCompleted;
     private string? _notifiedStatus;
@@ -989,7 +1548,8 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private void Refresh()
     {
         var failed = Items.Any(i => i.IsFailed);
-        var running = !failed && Items.Any(i => i.IsRunning);
+        var anyRunning = Items.Any(i => i.IsRunning);
+        var running = !failed && anyRunning;
         var completed = !failed && !running && Items.Count > 0 && Items.All(i => i.IsCompleted);
         var status = failed ? "失败" : running ? "运行中" : completed ? "完成" : "";
         var label = Label;
@@ -1006,9 +1566,12 @@ public sealed partial class ToolBatchRow : TranscriptRow
         Notify(ref _notifiedWrite, write, nameof(BeadWrite));
         Notify(ref _notifiedExecute, execute, nameof(BeadExecute));
         Notify(ref _notifiedFailed, failed, nameof(IsFailed));
+        Notify(ref _notifiedAnyRunning, anyRunning, nameof(AnyRunning));
         Notify(ref _notifiedRunning, running, nameof(IsRunning));
         Notify(ref _notifiedCompleted, completed, nameof(IsCompleted));
         Notify(ref _notifiedStatus, status, nameof(StatusText));
+
+        OnPropertyChanged(nameof(HasCollapsedMember));
     }
 
     private void Notify<T>(ref T? cache, T value, string name)
@@ -1017,6 +1580,159 @@ public sealed partial class ToolBatchRow : TranscriptRow
         cache = value;
         OnPropertyChanged(name);
     }
+}
+
+/// <summary>
+/// 长串截断组（Grok 的 truncation run）：连续可折叠的工具行超过 10 条时，
+/// 保留前 10 行，其余收进一行「还有 N 条未展开」；展开后逐条列出摘要。
+/// </summary>
+public sealed partial class TruncationRow : TranscriptRow
+{
+    public const int VisibleLimit = TruncationRunContract.VisibleLimit;
+
+    public ObservableCollection<TranscriptRow> Items { get; } = [];
+
+    public ObservableCollection<string> Lines { get; } = [];
+
+    public override string Role => "truncation";
+
+    [ObservableProperty]
+    private bool _isOpen;
+
+    /// <summary>
+    /// 截断组头（Grok 的 "N more"）：位于 run 的起点，Items[0] 是组头底下的第一条，
+    /// 展开后从 Items[1] 开始逐条列出；最新的 10 条留在组外原位。
+    /// </summary>
+    public IEnumerable<TranscriptRow> DisplayItems => Items.Skip(1);
+
+    /// <summary>run 里的参与者总数（含被组头代表的第一条）；展开态标签用它。</summary>
+    public int Participants { get; set; }
+
+    /// <summary>
+    /// run 的全部参与者（组内隐藏的 + 留在组外的可见行）。展开态聚合标签按整段统计，
+    /// 与 Grok <c>truncation_header_label</c> 的 <c>limit=None</c> 一致；收起态只看隐藏段。
+    /// </summary>
+    private readonly List<TranscriptRow> _runItems = [];
+
+    public void SetRunItems(IEnumerable<TranscriptRow> items)
+    {
+        ReleaseRunItems();
+        foreach (var item in items)
+        {
+            if (_runItems.Contains(item)) continue;
+            _runItems.Add(item);
+            item.PropertyChanged += OnRunItemChanged;
+        }
+        Notify();
+    }
+
+    private void ReleaseRunItems()
+    {
+        foreach (var item in _runItems) item.PropertyChanged -= OnRunItemChanged;
+        _runItems.Clear();
+    }
+
+    /// <summary>
+    /// 折叠态用动词词表描述被隐藏的行（Grok 的 truncation_header_label）；
+    /// 展开态用整段参与者聚合（Grok 的 <c>limit=None</c>），没有可命名工具时退回计数。
+    /// </summary>
+    public string Label => IsOpen
+        ? TruncationLabel(_runItems.Count > 0 ? _runItems : Items, $"{Math.Max(Participants - 1, 0)} 个工具与思考")
+        : TruncationLabel(Items, $"还有 {Math.Max(Items.Count - 1, 0)} 条未展开");
+
+    private static string TruncationLabel(IEnumerable<TranscriptRow> items, string fallback)
+    {
+        var tools = items.OfType<ToolRow>().ToList();
+        if (tools.Count == 0) return fallback;
+        return ToolLabel.Compose(tools) is { Length: > 0 } label
+            ? label
+            : fallback;
+    }
+
+    public int Count => Items.Count;
+
+    /// <summary>组内是否有失败工具（供标签后缀）。Grok 的 truncation chrome 固定灰色，不用它换珠子颜色。</summary>
+    public bool IsFailed => Items.Any(item => item is ToolRow { IsFailed: true });
+
+    /// <summary>组内是否有运行中的工具：Grok 的 tense 只看 running，部分失败不切回过去时。</summary>
+    public bool IsRunning => Items.Any(item => item is ToolRow { IsRunning: true });
+
+    public void Add(TranscriptRow row)
+    {
+        row.PropertyChanged += OnItemChanged;
+        Items.Add(row);
+        Lines.Add(Describe(row));
+        Notify();
+    }
+
+    public bool Remove(TranscriptRow row)
+    {
+        var index = Items.IndexOf(row);
+        if (index < 0) return false;
+        Items.RemoveAt(index);
+        row.PropertyChanged -= OnItemChanged;
+        // 数据层裁掉的行不该继续被组的展开标签引用。
+        if (_runItems.Remove(row)) row.PropertyChanged -= OnRunItemChanged;
+        Lines.RemoveAt(index);
+        Notify();
+        return true;
+    }
+
+    /// <summary>组解散：解除订阅并清空成员（成员行继续活在全量集合里）。</summary>
+    public void Detach()
+    {
+        foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
+        ReleaseRunItems();
+        Items.Clear();
+        Lines.Clear();
+    }
+
+    public override void Dispose()
+    {
+        Detach();
+        base.Dispose();
+    }
+
+    private void OnItemChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ToolRow.Status) or nameof(ToolRow.FoldMode)) Notify();
+    }
+
+    /// <summary>组外可见成员的状态变化同样影响展开态聚合标签（运行中时态 / 失败数）。</summary>
+    private void OnRunItemChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ToolRow.Status) or nameof(ToolRow.KindTag))
+            OnPropertyChanged(nameof(Label));
+    }
+
+    public string CopyText => string.Join('\n', Lines.Select(line => "- " + line));
+
+    [RelayCommand]
+    private void Toggle() => IsOpen = !IsOpen;
+
+    partial void OnIsOpenChanged(bool value)
+    {
+        // 展开态记到组起点上：重建截断组后按它恢复（Grok 的 expanded_groups）。
+        if (Items.Count > 0) Items[0].GroupOpen = value;
+        OnPropertyChanged(nameof(Label));
+    }
+
+    private void Notify()
+    {
+        OnPropertyChanged(nameof(Label));
+        OnPropertyChanged(nameof(Count));
+        OnPropertyChanged(nameof(DisplayItems));
+        OnPropertyChanged(nameof(IsFailed));
+        OnPropertyChanged(nameof(IsRunning));
+    }
+
+    private static string Describe(TranscriptRow row) => row switch
+    {
+        ToolRow tool => tool.StatusText.Length > 0 ? $"{tool.Title}（{tool.StatusText}）" : tool.Title,
+        ToolBatchRow batch => batch.Label,
+        ThoughtRow thought => thought.HeadText,
+        _ => row.Role,
+    };
 }
 
 /// <summary>
@@ -1070,6 +1786,9 @@ public sealed partial class SystemRow(string text) : TranscriptRow
     public override int EstimatedChars => Text.Length;
 
     public override string Role => "system";
+
+    public override RowSnapshot? Snapshot() =>
+        new() { Kind = RowSnapshotKind.System, Text = Text, Chars = EstimatedChars };
 }
 
 public sealed partial class LogRow(string text, string category = "event") : TranscriptRow
@@ -1081,6 +1800,14 @@ public sealed partial class LogRow(string text, string category = "event") : Tra
     public override int EstimatedChars => Text.Length;
 
     public override string Role => "log";
+
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Log,
+        Text = Text,
+        Category = Category,
+        Chars = EstimatedChars,
+    };
 }
 
 public sealed partial class ErrorRow(string text) : TranscriptRow
@@ -1090,6 +1817,9 @@ public sealed partial class ErrorRow(string text) : TranscriptRow
     public override int EstimatedChars => Text.Length;
 
     public override string Role => "error";
+
+    public override RowSnapshot? Snapshot() =>
+        new() { Kind = RowSnapshotKind.Error, Text = Text, Chars = EstimatedChars };
 }
 
 // ───────────────────────────── 卡片：权限 / 提问 ─────────────────────────────
@@ -1524,6 +2254,15 @@ public sealed partial class PlanRow : TranscriptRow
     public ObservableCollection<PlanEntryViewModel> Entries { get; }
 
     public override string Role => "plan";
+
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Plan,
+        PlanEntries = Entries
+            .Select(e => new PlanEntrySnapshot(e.Content, e.Status, e.Priority))
+            .ToList(),
+        Chars = EstimatedChars,
+    };
 
     public int DoneCount => Entries.Count(e => e.IsDone);
 

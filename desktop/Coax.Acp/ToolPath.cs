@@ -16,6 +16,13 @@ public static class ToolPath
     public static string? Of(JsonObject? raw) =>
         raw is null ? null : FromLocations(raw["locations"]) ?? FromInput(raw["rawInput"] ?? raw["input"]);
 
+    /// <summary>拆掉工具信封后的入参对象（没有时返回 null）。Grok 结果解析与路径提取共用。</summary>
+    public static JsonObject? InputOf(JsonObject? raw)
+    {
+        if (raw is null) return null;
+        return (raw["rawInput"] ?? raw["input"]) is JsonObject input ? Unwrap(input) : null;
+    }
+
     private static string? FromLocations(JsonNode? node)
     {
         if (node is not JsonArray { Count: > 0 } list) return null;

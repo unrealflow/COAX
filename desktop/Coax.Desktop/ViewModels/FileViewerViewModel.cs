@@ -39,6 +39,10 @@ public partial class ViewerLine : ObservableObject
     /// <summary>命中查找词（Ctrl+F）；行级布尔驱动行底色，不改写高亮片段。</summary>
     [ObservableProperty]
     private bool _isMatch;
+
+    /// <summary>文件引用跳转的目标行（行底色高亮，滚动由视图完成）。</summary>
+    [ObservableProperty]
+    private bool _isTarget;
 }
 
 public enum PreviewKind { Empty, Loading, Text, Markdown, Image }
@@ -229,6 +233,9 @@ public partial class FileViewerViewModel : ObservableObject
         EncodingLabel = "";
         FindOpen = false;
         FindText = "";
+        _targetStartLine = null;
+        _targetEndLine = null;
+        _targetColumn = null;
         Lines = [];
         Breadcrumbs.Clear();
         ActiveTab = null;
@@ -375,6 +382,9 @@ public partial class FileViewerViewModel : ObservableObject
     /// <summary>页签激活（点击页签 / 打开 / 关闭后接替）：宿主据此在文件树里定位。</summary>
     public event Action<string>? TabActivated;
 
+    /// <summary>文件引用跳转：文本行已就位后请求视图滚动到该行（0 基）。</summary>
+    public event Action<int>? ScrollToLineRequested;
+
     /// <summary>「在文件树中定位」菜单项：宿主展开文件面板并选中。</summary>
     public event Action<string>? RevealInTreeRequested;
 
@@ -383,6 +393,26 @@ public partial class FileViewerViewModel : ObservableObject
 
     /// <summary>打开文件：已有页签则激活，否则新建页签后载入。</summary>
     public void Open(string path)
+    {
+        _targetStartLine = null;
+        _targetEndLine = null;
+        _targetColumn = null;
+        OpenCore(path);
+    }
+
+    /// <summary>
+    /// 打开到指定行（1 起算，<paramref name="endLine"/> 为闭区间）。文本文件载入后滚动到目标行
+    /// 并加行底色；Markdown / 图片只打开不选行。行号来自 <see cref="Coax.Acp.FileRefParser"/>。
+    /// </summary>
+    public void OpenAt(string path, int? startLine, int? endLine = null, int? column = null)
+    {
+        _targetStartLine = startLine is > 0 ? startLine : null;
+        _targetEndLine = endLine is > 0 ? endLine : null;
+        _targetColumn = column is > 0 ? column : null;
+        OpenCore(path);
+    }
+
+    private void OpenCore(string path)
     {
         var full = Path.GetFullPath(path);
         var tab = Tabs.FirstOrDefault(t => string.Equals(t.Path, full, StringComparison.OrdinalIgnoreCase));
@@ -395,6 +425,10 @@ public partial class FileViewerViewModel : ObservableObject
         ActivateTab(tab);
         Opened?.Invoke(full);
     }
+
+    private int? _targetStartLine;
+    private int? _targetEndLine;
+    private int? _targetColumn;
 
     /// <summary>文件被打开（树 / 工具行 / Ctrl+P 共用）：宿主据此更新「最近打开」。</summary>
     public event Action<string>? Opened;
@@ -451,6 +485,7 @@ public partial class FileViewerViewModel : ObservableObject
             Lines = new ObservableCollection<ViewerLine>(tab.CachedLines!);
             Kind = PreviewKind.Text;
             RefreshFind();
+            ApplyTargetLines();
         }
         return true;
     }
@@ -759,6 +794,21 @@ public partial class FileViewerViewModel : ObservableObject
         Kind = PreviewKind.Text;
         RefreshFind();
         if (tab is not null) CacheLines(tab, lines, length, writeTime);
+        ApplyTargetLines();
+    }
+
+    /// <summary>把 <see cref="OpenAt"/> 的目标行落到当前行集合：行底色 + 请求视图滚动。</summary>
+    private void ApplyTargetLines()
+    {
+        if (_targetStartLine is not { } start || Lines.Count == 0) return;
+        var end = Math.Max(start, _targetEndLine ?? start);
+        var from = Math.Clamp(start - 1, 0, Lines.Count - 1);
+        var to = Math.Clamp(end - 1, 0, Lines.Count - 1);
+        for (var i = 0; i < Lines.Count; i++) Lines[i].IsTarget = i >= from && i <= to;
+        _targetStartLine = null;
+        _targetEndLine = null;
+        _targetColumn = null;
+        ScrollToLineRequested?.Invoke(from);
     }
 
     private void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime)

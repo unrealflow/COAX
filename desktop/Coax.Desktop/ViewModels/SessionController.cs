@@ -13,20 +13,7 @@ namespace Coax.Desktop.ViewModels;
 /// </para>
 /// </summary>
 public sealed class SessionController
-{    /// <summary>历史回放收尾后的首屏窗口（行）。
-    /// 真实会话回放收尾时一次性重建 2000 行，容器创建把托管堆顶高 50 MB 并撞硬上限；
-    /// 12 行够填满会话栏首屏，更早的内容由「加载更早」按页补。软件渲染下每行还要一份
-    /// 原生文本层：24 行时 117 MB 真实会话回放的私有提交稳态在 308–316 MB
-    /// （2026-12-03 实测），12 行回到 300 以内。</summary>
-    public static readonly int ReplayRowWindow = ReadRowWindow();
-
-    /// <summary>A/B：<c>COAX_AB_ROW_WINDOW</c> 覆盖回放行窗口（12 / 16 / 24），未设置时 12。</summary>
-    private static int ReadRowWindow()
-    {
-        var raw = Environment.GetEnvironmentVariable("COAX_AB_ROW_WINDOW");
-        return int.TryParse(raw, out var n) && n is >= 4 and <= 32 ? n : 12;
-    }
-
+{
     /// <summary>
     /// 一次发送的附图合计上限（对齐 ChatACP <c>MAX_TOTAL_IMAGE_BYTES = 16 MiB</c>）：
     /// 超过时整条发送被拒，不能静默抽稀（用户以为图发出去了，实际少了）。
@@ -615,9 +602,9 @@ public sealed class SessionController
     private const int TurnAssistantFlushChars = 64_000;
 
     /// <summary>
-    /// 历史回放收尾：把渲染窗口提到本次回放的行数（首屏就能看到全部回放），
-    /// 并把没有 tool_call_update 的工具行标成「历史回放」。Grok 实测回放里
-    /// tool_call_update=0，不这步收尾工具行会一直转圈。
+    /// 历史回放收尾：按「尾部 400 行 + 倒数第 3 个用户回合起」重算首屏窗口（ChatACP 的
+    /// <c>tailWindowRecs</c>），并把没有 tool_call_update 的工具行标成「历史回放」。
+    /// Grok 实测回放里 tool_call_update=0，不这步收尾工具行会一直转圈。
     /// </summary>
     public void FinishReplay()
     {
@@ -627,7 +614,8 @@ public sealed class SessionController
         StartTrace.Mark($"replay.finish.applied count={Runtime.ReplayCount} rows={Runtime.Rows.Count}");
         Runtime.Replaying = false;
         Runtime.ReplayCount = 0;
-        Runtime.RowWindow = ReplayRowWindow;
+        // 哨兵：视图在重建时按首屏规则重算窗口起点（不在这里读 Rows，控制层不碰行内容）。
+        Runtime.RowWindowStart = -1;
         foreach (var row in Runtime.ToolRows.Values)
         {
             if (row.IsRunning) row.Status = "历史回放";
@@ -642,6 +630,8 @@ public sealed class SessionController
         Runtime.EnforceRowBudget();
         StartTrace.Mark($"replay.finish.budget rows={Runtime.Rows.Count} chars={Runtime.RowChars} " +
                         $"trimmed={Runtime.TrimmedRows}");
+        // 回放最后一段思考没有后继事件可触发收尾：在这里套一次粘性结束态（Grok 的 load 后全部收起）。
+        _host.FinishReplayThought(Runtime);
         _host.RebuildDisplayWindow(Runtime);
         StartTrace.Mark($"replay.finish.build.end {clock.Elapsed.TotalMilliseconds:0.0}ms");
         _host.AfterReplay(Runtime);
@@ -699,6 +689,9 @@ public interface ISessionControllerHost
 {
     /// <summary>把一条更新应用到该会话（渲染成行 / 更新状态）。</summary>
     void ApplyUpdate(SessionRuntime runtime, GrokUpdate update);
+
+    /// <summary>回放收尾：把尚未关闭的思考按会话粘性态收尾。</summary>
+    void FinishReplayThought(SessionRuntime runtime);
 
     /// <summary>按当前窗口重建会话流（回放收尾时一次完成）。</summary>
     void RebuildDisplayWindow(SessionRuntime runtime);

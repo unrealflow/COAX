@@ -37,16 +37,23 @@ public partial class MainWindow
         var listMs = clock.ElapsedMilliseconds;
         await Task.Delay(300);
 
-        var (count, branch, summary, stats, rows) = await Dispatcher.UIThread.InvokeAsync(() =>
+        var (count, branch, summary, stats, rows, observedRows) = await Dispatcher.UIThread.InvokeAsync(() =>
             _vm is null
-                ? (0, "", "", 0, new List<string>())
+                ? (0, "", "", 0, new List<string>(), new List<string>())
                 : (_vm.SourceControl.Changes.Count, _vm.SourceControl.Branch, _vm.SourceControl.Summary,
                     _vm.SourceControl.Changes.Count(e => e.StatsReady),
                     _vm.SourceControl.Changes.Take(10)
-                        .Select(e => $"{e.GitLetter}\t{e.GitCode}\t{e.DeltaText}\t{e.GitFolderText}{e.FileName}")
+                        .Select(e => $"{e.GitLetter}\t{e.GitCode}\t{e.DeltaText}\t{e.FolderText}{e.FileName}" +
+                                     $"\tactionable={e.GitActionable}\ttree={e.TreePath}")
+                        .ToList(),
+                    // 台账补进来的只读行（Git 覆盖不到的改动）单独列出来，方便核对「外部 / 忽略 / 非 Git」。
+                    _vm.SourceControl.Changes.Where(e => !e.GitActionable)
+                        .Select(e => $"{e.FolderText}{e.FileName}\tgit={e.GitCode}\ttree={e.TreePath}")
                         .ToList()));
         report.Append($"ready={ready} listMs={listMs} branch={branch} summary={summary} rows={count} stats={stats}\n");
         foreach (var row in rows) report.Append("  " + row + "\n");
+        report.Append($"observed={observedRows.Count}\n");
+        foreach (var row in observedRows) report.Append("  obs " + row + "\n");
 
         // 视图形态：默认树；记录 0/1 层的目录与开合，核对「折叠到首个分叉」。
         var (view, treeRows, top, level1) = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -456,6 +463,34 @@ public partial class MainWindow
             report.Append("gitopsSweep " + sweep.Split('\n').FirstOrDefault() + "\n");
             report.Append("menuCoverage " + coverage.Split('\n').FirstOrDefault() + "\n");
         }
+
+        // 台账补进来的只读行：前面的快照在 mock 回合写盘前就取了，这里再取一次。
+        var observedReady = await WaitUntilAsync(
+            () => _vm?.SourceControl.Changes.Any(e => !e.GitActionable) == true, 20000);
+        var observedFinal = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is null
+                ? "no-vm"
+                : $"ready={observedReady} changes={_vm.SourceControl.Changes.Count} " +
+                  $"ledger={_vm.Changes.Count} pending={_vm.Changes.Count(e => e.IsPending)} " +
+                  "entries=[" + string.Join(" | ", _vm.Changes.Select(e => $"{e.FileName}:{e.Status}")) + "] " +
+                  $"observed={_vm.SourceControl.Changes.Count(e => !e.GitActionable)} " +
+                  "[" + string.Join(" | ", _vm.SourceControl.Changes.Where(e => !e.GitActionable)
+                      .Select(e => $"{e.FolderText}{e.FileName} git={e.GitCode} tree={e.TreePath}")) + "]");
+        report.Append("observedFinal " + observedFinal + "\n");
+
+        // 只读行点击：没有 Git 路径，diff 只给说明，不能拿空路径去跑 git。
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm?.SourceControl.Changes.FirstOrDefault(e => !e.GitActionable) is { } entry)
+                _vm.SourceControl.OpenDiffCommand.Execute(entry);
+        });
+        await Task.Delay(400);
+        var observedClick = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm?.SourceControl.Changes.FirstOrDefault(e => !e.GitActionable) is { } entry
+                ? $"file={entry.FileName} diffReady={entry.DiffReady} lines={entry.DiffLines.Count} " +
+                  $"note={entry.Note}"
+                : "none");
+        report.Append("observedClick " + observedClick + "\n");
 
         await Dispatcher.UIThread.InvokeAsync(() =>
             File.WriteAllText(Path.Combine(dir, "61-scm.probe.txt"), report.ToString()));

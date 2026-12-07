@@ -51,6 +51,7 @@ public static class CoaxFonts
         // 派生档位跟着主字号缩放：行高 1.6 / 思考 1.55 / 代码与行内 0.87–0.92em /
         // 标题 1.31·1.15·1.04em（ChatACP 的 `.md-body` 用 em 相对正文，代码块上与代码区字号联动）。
         res["CoaxFsChatLine"] = Math.Round(chat * 1.6, 1);
+        res["CoaxThoughtTailHeight"] = Math.Round(chat * 1.6 * 3, 1);
         res["CoaxFsThought"] = thought;
         res["CoaxFsThoughtLine"] = Math.Round(thought * 1.55, 1);
         res["CoaxFsThoughtMeta"] = Math.Round(Math.Max(10, thought * 0.88), 1);

@@ -113,9 +113,9 @@ public sealed record GrokUpdate(
     };
 }
 
-/// <summary><c>_x.ai/session_notification</c> 的归一化形态（回合生命周期、用量、模型切换）。</summary>
+/// <summary><c>_x.ai/session_notification</c> 的归一化形态（回合生命周期、用量、模型切换、子代理）。</summary>
 public sealed record GrokSessionNotification(string Kind, string? SessionId, string? PromptId,
-    string? StopReason, GrokUsage? Usage, JsonObject Payload)
+    string? StopReason, GrokUsage? Usage, JsonObject Payload, SubagentEvent? Subagent = null)
 {
     public static GrokSessionNotification Parse(JsonObject parameters)
     {
@@ -128,7 +128,8 @@ public sealed record GrokSessionNotification(string Kind, string? SessionId, str
             Json.StrOf(update, "prompt_id") ?? Json.StrOf(update, "promptId"),
             Json.StrOf(update, "stop_reason") ?? Json.StrOf(update, "stopReason"),
             GrokUsage.Parse(update["usage"]),
-            parameters);
+            parameters,
+            SubagentEvent.Parse(parameters));
     }
 }
 

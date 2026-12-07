@@ -19,7 +19,7 @@ namespace Coax.Desktop.Controls;
 ///       <c>dt</c> 上限 100ms；每帧重读 <c>Extent - Viewport</c> 作为目标，连续 <c>chaseFrames</c> 帧
 ///       <c>|剩余| &lt; 1px</c> 自停（流式追加 2 帧 / 新尾行 12 帧，见 <c>TAIL_FOLLOW_CHASE_FRAMES</c>）。</item>
 /// <item>用户上滚（滚轮向上 / 按住向上拖 / Home·↑·PageUp）立即转 browsing；内容增长本身不打断跟随；
-///       回到底部附近（<c>atBottomStateChange(true)</c>）自动恢复 following，<c>false</c> 一律忽略。</item>
+///       下滚或 End·PageDown 只有在「最后一行完整进视口」时才恢复 following，估算底距不参与判定。</item>
 /// <item>首屏贴底：立即钉底 + 600ms 保护窗 + 一次 160ms 重试，预算耗尽只转 following，
 ///       不再强制跳动（<c>HYDRATION_MS</c> / <c>HYDRATION_RETRY_MS</c>）。</item>
 /// <item><see cref="MotionPolicy"/> 关闭动效（或 <c>RespectMotionOff</c> 生效且祖先带 <c>noMotion</c> 类）时退化为瞬时跳转。</item>
@@ -97,6 +97,14 @@ public sealed class TranscriptAutoScroll : IDisposable
         AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, bool>("RespectMotionOff", true);
 
     /// <summary>
+    /// 真实底部判定：由会话流宿主提供（它知道 DisplayRows 与末行容器）。
+    /// 虚拟化面板的 <c>Extent</c> 是按已实现行平均高度估算的，滚动中会漂移几千像素，
+    /// 不能用「估算底距 &lt; 48px」判断读者是否已经看到最后一行。
+    /// </summary>
+    public static readonly AttachedProperty<Func<bool>?> AtEndProbeProperty =
+        AvaloniaProperty.RegisterAttached<TranscriptAutoScroll, ScrollViewer, Func<bool>?>("AtEndProbe");
+
+    /// <summary>
     /// 只读状态：当前是否钉底（含义同 ChatACP <c>stickRef</c>，hydrating 也算钉住）。
     /// 由行为在 <c>Style</c> 优先级写入，不会覆盖外部 OneWay 绑定；VM 投影请用 <see cref="StateChanged"/>。
     /// </summary>
@@ -114,6 +122,8 @@ public sealed class TranscriptAutoScroll : IDisposable
     public static bool GetRespectMotionOff(ScrollViewer host) => host.GetValue(RespectMotionOffProperty);
     public static void SetRespectMotionOff(ScrollViewer host, bool value) => host.SetValue(RespectMotionOffProperty, value);
     public static bool GetIsPinned(ScrollViewer host) => host.GetValue(IsPinnedProperty);
+    public static Func<bool>? GetAtEndProbe(ScrollViewer host) => host.GetValue(AtEndProbeProperty);
+    public static void SetAtEndProbe(ScrollViewer host, Func<bool>? value) => host.SetValue(AtEndProbeProperty, value);
 
     /// <summary>状态迁移通知（宿主, 新状态）。订阅方负责在窗口关闭时退订。</summary>
     public static event Action<ScrollViewer, Mode>? StateChanged;
@@ -180,6 +190,22 @@ public sealed class TranscriptAutoScroll : IDisposable
         else host.Offset = new Vector(host.Offset.X, Math.Max(0, offset));
     }
 
+    /// <summary>
+    /// 用户主动改布局期间挂起尾部跟随：内容长高不追底、三态不被内容增长改写。
+    /// 布局落定后由调用方 <see cref="ReleaseLayoutHold"/> 归还；结束时按最终几何重判 following / browsing。
+    /// </summary>
+    public static void HoldForLayout(ScrollViewer? host)
+    {
+        if (host is null) return;
+        TryAttach(host)?.HoldLayout();
+    }
+
+    public static void ReleaseLayoutHold(ScrollViewer? host)
+    {
+        if (host is null) return;
+        Of(host)?.ReleaseLayoutHoldCore();
+    }
+
     private static void Notify(ScrollViewer? host, int chaseFrames)
     {
         if (host is null) return;
@@ -227,7 +253,11 @@ public sealed class TranscriptAutoScroll : IDisposable
     private int _chaseFrames = FollowConvergeFrames;
     private double _chaseElapsedMs;
     private bool _pointerActive;
+    /// <summary>用户主动改布局（折叠 / 显示更早）期间挂起追底；内容长高也不把视口拽走。</summary>
+    private int _layoutHold;
     private double _pointerStartTop;
+    /// <summary>滚轮 / PageDown 表达过「想回到底部」：等真正看到最后一行再恢复 following。</summary>
+    private bool _wheelWantsFollow;
     private bool _hydrationRetried;
     private int _hydrationGeneration;
     private DispatcherTimer? _hydrationTimer;
@@ -298,6 +328,9 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     private bool AtBottom => Remaining < PinThreshold;
 
+    /// <summary>读者是否真的看到最后一行：优先走宿主的真实几何探针。</summary>
+    private bool AtTrueEnd => GetAtEndProbe(_host)?.Invoke() ?? AtBottom;
+
     private double MaxOffset => Math.Max(0, _host.Extent.Height - _host.Viewport.Height);
 
     /// <summary>动效是否应当退化为瞬时（<see cref="MotionPolicy"/> 关 / <c>noMotion</c> 类）。</summary>
@@ -357,6 +390,27 @@ public sealed class TranscriptAutoScroll : IDisposable
         else StartFollow(FollowConvergeFrames);
     }
 
+    private void HoldLayout()
+    {
+        _followTimer.Stop();
+        _layoutHold++;
+    }
+
+    private void ReleaseLayoutHoldCore()
+    {
+        if (_layoutHold <= 0) return;
+        _layoutHold--;
+        if (_layoutHold > 0 || _disposed) return;
+        // 锚定期间没有用户输入：不按估算几何改写三态。
+        // 「视口停在接近估算底部」不等于读者选择回到底部；在这里提升 following，
+        // 会让随后一次流式追加把刚展开的阅读位置拽走。跟随态保持跟随，浏览态保持浏览。
+        if (_wheelWantsFollow && AtTrueEnd)
+        {
+            _wheelWantsFollow = false;
+            SetMode(Mode.Following);
+        }
+    }
+
     /// <summary>回到一次保存的浏览位置：直接转 browsing，避免后续追加把视图拽回底部。</summary>
     private void BrowseTo(double offset)
     {
@@ -370,7 +424,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>尾部追加：只在 following 追；hydrating 直接钉底；browsing 不动（未读浮标负责提示）。</summary>
     private void FollowSmooth(int chaseFrames)
     {
-        if (_disposed) return;
+        if (_disposed || _layoutHold > 0) return;
         switch (_mode)
         {
             case Mode.Hydrating:
@@ -513,10 +567,25 @@ public sealed class TranscriptAutoScroll : IDisposable
         if (_mode == Mode.Hydrating) return;
         if (e.Delta.Y > 0)
         {
+            _wheelWantsFollow = false;
             Browse();               // 向上滚：永远算离开底部
             return;
         }
-        if (e.Delta.Y < 0) SetMode(AtBottom ? Mode.Following : Mode.Browsing);
+        if (e.Delta.Y < 0)
+        {
+            // 下滚只代表「想看更新的内容」。回到 following 必须真的看到最后一行；
+            // 估算底距在虚拟化面板上不可信，先记下意图，等布局落定后的 ScrollChanged 再判。
+            if (AtTrueEnd)
+            {
+                _wheelWantsFollow = false;
+                SetMode(Mode.Following);
+            }
+            else
+            {
+                _wheelWantsFollow = true;
+                SetMode(Mode.Browsing);
+            }
+        }
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -536,29 +605,57 @@ public sealed class TranscriptAutoScroll : IDisposable
                 Browse();
                 break;
             case Key.End or Key.Down or Key.PageDown:
-                SetMode(AtBottom ? Mode.Following : Mode.Browsing);
+                if (AtTrueEnd)
+                {
+                    _wheelWantsFollow = false;
+                    SetMode(Mode.Following);
+                }
+                else
+                {
+                    _wheelWantsFollow = true;
+                    SetMode(Mode.Browsing);
+                }
                 break;
         }
     }
 
     private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_disposed) return;
+        // 锚定期间的高度变化是用户自己改的：不追底、也不改三态。
+        if (_disposed || _layoutHold > 0) return;
         if (_mode == Mode.Hydrating) return;
 
         // 内容变高（流式分片 / 抽屉文本增长）在跟随态继续追；浏览态不拽回。
         if (e.ExtentDelta.Y > 0.5 && _mode == Mode.Following) StartFollow(FollowConvergeFrames);
 
-        if (AtBottom)
+        // 三态只由用户输入改写。虚拟化面板的 Extent 是「已实现行平均高度 × 未实现条数」
+        // 的估算，滚动时均值本身在变，Extent 会漂移几千像素；拿它判断「到底」并恢复
+        // following，会把只是路过底部的读者在下一次流式追加时一路拽到新底部。
+        if (!_pointerActive)
         {
-            // atBottomStateChange(true) 恢复跟随；false 一律忽略（内容增长也会制造 false）。
-            if (_mode == Mode.Browsing) SetMode(Mode.Following);
+            // 滚轮 / PageDown 表达过「想回到底部」：只有真的看到最后一行才兑现。
+            // 只在这格滚动确实向下走时才问真实末尾：流式追加每片都会触发 ScrollChanged，
+            // 标志位未兑现时不该每片都扫一遍末行容器。
+            if (_wheelWantsFollow && e.OffsetDelta.Y > 0.5 && AtTrueEnd)
+            {
+                _wheelWantsFollow = false;
+                SetMode(Mode.Following);
+            }
             return;
         }
 
-        if (_mode != Mode.Following) return;
-        // 只有「按住向上拖」才算离开底部：程序性位移、内容增长、单击/复制/展开都不打断跟随
-        // （ChatACP 的 onScroll 也只在 pointerActive 时判定）。
-        if (_pointerActive && _host.Offset.Y < _pointerStartTop - 0.5) Browse();
+        // 指针拖拽：向上拖离开底部转 browsing；向下拖到真正的末尾转 following。
+        // 单击、复制、展开、程序性位移都不在此列（ChatACP 的 onScroll 同样只在 pointerActive 时判定）。
+        var moved = _host.Offset.Y - _pointerStartTop;
+        if (moved < -0.5)
+        {
+            _wheelWantsFollow = false;
+            if (_mode != Mode.Browsing) Browse();
+            return;
+        }
+        if (moved > 0.5 && _mode == Mode.Browsing && AtTrueEnd)
+        {
+            SetMode(Mode.Following);
+        }
     }
 }

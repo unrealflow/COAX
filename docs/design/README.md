@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-04。目录按状态划分，40 篇文档：待实现 2 篇、已完成 25 篇、废弃 13 篇。
+> 最后整理：2026-12-07。目录按状态划分，49 篇文档：待实现 2 篇、已完成 34 篇、废弃 13 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 25 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 34 |
 | `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 13 |
 
 本目录另有：
@@ -18,12 +18,14 @@
 
 ## 2. 待实现（2）
 
-| 文件 | 结论 |
-|---|---|
-| `todo/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标；P0–P2 清单已逐条转入 `BACKLOG.md` |
-| `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果接管、每轮工作区快照；三项均未实现 |
+| 文件 | 结论 | 备注 |
+|---|---|---|
+| `todo/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP | 方案与验收口径已定，代码未落地 |
+| `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果、回合快照 | 需求 1 / 2 已落地；需求 3 按 §8 的「发送时基线 + 完成时 end」重做 |
 
-## 3. 已完成（25）
+其余证据缺口见 `BACKLOG.md` §3。
+
+## 3. 已完成（34）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
@@ -51,6 +53,14 @@
 | `done/2026-12-03-automation-quickopen.md` | 自动化任务顶层页 + Ctrl+P 快速打开 | OS 指针命中未验证 |
 | `done/2026-12-03-file-panel-menus-reveal.md` | 文件面板页签菜单、全量目录、选中与自动定位 | 拖拽排序 / 分屏 / Pin 未做 |
 | `done/2026-12-03-memory.md` | 内存口径复核（专用工作集） | 参考：源码注释引用，round-05 已整改 |
+| `done/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标（P0–P2） | 实现状态与未验证项见 §11；预览 / 展开视觉待目视 |
+| `done/2026-12-07-history-window-chatacp-parity.md` | 会话流历史窗口对齐 ChatACP（400 行 + 3 回合保护 + 固定步长） | 内存与 mock 回放见 §3；工具密集会话未量测 |
+| `done/2026-12-07-transcript-scroll-anchor.md` | 点击/滚轮锚定：关闭焦点 BringIntoView，三态只认输入与真实末行 | 真实宿主 A/B 见 §4；OS 级物理滚轮未验证 |
+| `done/2026-12-07-edit-collapse-run-merge-spacing.md` | Edit 默认收起、Run 并入 run、工具行 3px 行距 | mock 几何与 OCR 见 §3；改动前截图未留存 |
+| `done/2026-12-07-transcript-hidden-row-blank.md` | 会话流隐藏行残留 12px 行距 | 已实施：行距跟随行本身；真实会话布局树 27px 见 §3.4 |
+| `done/2026-12-07-history-archive-reveal.md` | 历史档案与「显示更早」跨数据层 | 三页翻页 + 面板重建见 §3；手动回顶后 extent 仍虚高 |
+| `done/2026-12-07-review-round01-scroll-cards.md` | 会话流滚动复核整改：自动卡片不拽底、末行底边判到底 | 真实宿主读数见 §3；点击指针链 / OS 级滚轮未验证 |
+| `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
 | `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
 
 ## 4. 废弃（13）

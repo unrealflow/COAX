@@ -13,6 +13,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
+    <!-- FileRefParser 是纯字符串逻辑（无 Avalonia 依赖），单测挂在 server 测试工程里跑。 -->
+    <ProjectReference Include="..\..\desktop\Coax.Acp\Coax.Acp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 回合快照只依赖 BCL：直接把源文件链进测试工程，避免拖入 Avalonia 宿主。 -->
+    <Compile Include="..\..\desktop\Coax.Desktop\Services\TurnHistoryService.cs"
+             Link="TurnHistory\TurnHistoryService.cs" />
   </ItemGroup>
 
 </Project>

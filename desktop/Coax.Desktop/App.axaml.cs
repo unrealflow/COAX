@@ -1,6 +1,10 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
 using Coax.Desktop.Views;
@@ -9,6 +13,39 @@ namespace Coax.Desktop;
 
 public partial class App : Application
 {
+    /// <summary>
+    /// 折叠表头的 Click：单击就是一次 next_fold_mode（ChatACP / Grok 的表头都是 onClick 切换，
+    /// 没有「先选中、再双击」的中间态）。用 Click 而非 PointerPressed，避免 Button 的类处理器
+    /// 把指针事件标为已处理后收不到。
+    /// 滚动锚定和折叠后的 run 重组交给主窗口：它拿得到 TranscriptScroll 与行的容器。
+    /// </summary>
+    private void OnFoldHeaderClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control control || control.DataContext is not { } context) return;
+        if (TopLevel.GetTopLevel(control) is MainWindow window)
+        {
+            window.ToggleRowFold(context);
+            return;
+        }
+        // 独立窗口 / 设计器里没有主窗口：只切状态，不做滚动锚定。
+        switch (context)
+        {
+            case ThoughtRow thought: thought.CycleFold(); break;
+            case ToolRow tool: tool.CycleFold(); break;
+            case ToolBatchRow batch: batch.IsOpen = !batch.IsOpen; break;
+            case TruncationRow truncation: truncation.IsOpen = !truncation.IsOpen; break;
+        }
+    }
+
+    /// <summary>工具行的「打开」图标：打开文件 / Diff，不触发表头折叠。</summary>
+    private void OnToolPathOpen(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control { DataContext: ToolRow row }) return;
+        row.OpenPathCommand.Execute(null);
+        // 阻止冒泡到表头按钮：否则松手时按钮还会再抛一次 Click，把折叠一起切掉。
+        e.Handled = true;
+    }
+
     public override void Initialize()
     {
         StartTrace.Mark("app.init.begin");
