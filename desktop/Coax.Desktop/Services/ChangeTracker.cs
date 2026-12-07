@@ -29,8 +29,23 @@ public partial class ChangeEntry : ObservableObject
     private IReadOnlyList<HunkRow> _hunks = [];
 
     public ChangeEntry(string absolutePath, string? before, string after)
+        : this(absolutePath, before, after, baselineKnown: true, source: "", computeDiff: true)
+    {
+    }
+
+    internal ChangeEntry(string absolutePath, string? before, string after, bool baselineKnown, string source,
+        bool computeDiff)
     {
         Path = absolutePath;
+        BaselineKnown = baselineKnown;
+        Source = source;
+        if (!computeDiff)
+        {
+            _before = before;
+            After = after;
+            _diffReady = false;
+            return;
+        }
         Apply(Compute(before, after));
     }
 
@@ -134,6 +149,59 @@ public partial class ChangeEntry : ObservableObject
 
     public string Path { get; }
 
+    /// <summary>
+    /// 写前内容是否已知。Grok 的 <c>search_replace</c> 只回报 hunk 级 oldText / newText，
+    /// 拿不到整文件基线时这里是 false：diff 仍可看，整文件撤销必须拒绝。
+    /// </summary>
+    public bool BaselineKnown { get; init; }
+
+    /// <summary>条目来源（bridge / grok / host 等），Diff 面板脚注据此标注。</summary>
+    public string Source { get; init; } = "";
+
+    /// <summary>台账来源：<c>turn-shadow</c> / <c>tool-result</c> / <c>host-mcp</c>（设计文档 §4.6）。</summary>
+    public string Origin { get; init; } = "";
+
+    /// <summary>产生该条目的回合（turn-shadow 条目有值）。</summary>
+    public string TurnId { get; init; } = "";
+
+    /// <summary>本轮之前的提交（写前基线的来源）。</summary>
+    public string PrevCommit { get; init; } = "";
+
+    /// <summary>本轮提交（撤销守卫比较的 blob 来源）。</summary>
+    public string CurrCommit { get; init; } = "";
+
+    /// <summary>路径在工作区之外：只保留工具结果 diff，不提供 Keep / Undo。</summary>
+    public bool OutsideWorkspace { get; init; }
+
+    /// <summary>本轮之前该路径是否存在（turn-shadow 条目用于区分新增 / 删除）。</summary>
+    public bool ExistedBefore { get; init; } = true;
+
+    /// <summary>整文件撤销是否可用；不可用时 <see cref="UndoHint"/> 说明原因。</summary>
+    [ObservableProperty]
+    private bool _undoAvailable;
+
+    [ObservableProperty]
+    private string _undoHint = "等待回合快照提供整文件基线";
+
+    public bool CanKeep => Status == ChangeStatus.Pending;
+
+    public bool CanUndo => Status == ChangeStatus.Pending && UndoAvailable && !OutsideWorkspace;
+
+    /// <summary>按钮区显示一行「不可撤销」及原因（设计文档 §4.6 的「显示原因」）。</summary>
+    public bool ShowUndoBlocked => Status == ChangeStatus.Pending && !CanUndo;
+
+    public string UndoShortReason => OutsideWorkspace ? "不可撤销（工作区外）" : "不可撤销";
+
+    partial void OnUndoAvailableChanged(bool value) => NotifyUndoState();
+
+    partial void OnUndoHintChanged(string value) => NotifyUndoState();
+
+    private void NotifyUndoState()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(ShowUndoBlocked));
+    }
+
     public string After { get; private set; } = "";
 
     public string FileName => System.IO.Path.GetFileName(Path);
@@ -174,9 +242,38 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>源代码管理列表第二行：相对目录，仓库根目录显示成 <c>./</c>。</summary>
     public string GitFolderText => GitFolder.Length == 0 ? "./" : GitFolder + "/";
 
-    public bool IsNew => GitCode.Length > 0 ? GitLetter is "U" or "A" : _before is null;
+    /// <summary>
+    /// 源代码管理列表第二行。git 条目用仓库内相对目录；台账里 Git 表达不了的条目
+    /// （工作区外 / 非 Git 工作区 / 被忽略）由面板填「外部 / 非 Git / 忽略」+ 目录。
+    /// </summary>
+    public string FolderText => ScmFolder.Length > 0 ? ScmFolder : GitFolderText;
+
+    /// <summary>面板为 Git 管不到的条目填的目录说明（空 = 常规 git 条目）。</summary>
+    [ObservableProperty]
+    private string _scmFolder = "";
+
+    partial void OnScmFolderChanged(string value) => OnPropertyChanged(nameof(FolderText));
+
+    /// <summary>Git 管不到条目的树路径（带「外部 / 非 Git」根段）；空 = 用 <see cref="GitPath"/>。</summary>
+    [ObservableProperty]
+    private string _scmTreePath = "";
+
+    /// <summary>源代码管理树的分层路径：git 条目用仓库相对路径，其余用面板给的带标记路径。</summary>
+    public string TreePath => GitPath.Length > 0 ? GitPath : ScmTreePath.Length > 0 ? ScmTreePath : FileName;
+
+    /// <summary>暂存 / 取消暂存 / 丢弃是 git 行内动作；台账条目没有 git 路径，不提供。</summary>
+    public bool GitActionable => GitPath.Length > 0;
+
+    public bool IsNew => GitCode.Length > 0 ? GitLetter is "U" or "A" : !ExistedBefore || (BaselineKnown && _before is null);
 
     public string Badge => IsNew ? "NEW" : "MOD";
+
+    /// <summary>Diff 面板脚注：来源与基线可用性（无来源时为空）。</summary>
+    public string SourceNote => Source.Length == 0
+        ? ""
+        : (BaselineKnown || UndoAvailable ? $"来源：{Source}" : $"来源：{Source}（未取得写前整文，整文件撤销不可用）");
+
+    public bool HasSourceNote => SourceNote.Length > 0;
 
     public int Added => _added;
 
@@ -211,7 +308,13 @@ public partial class ChangeEntry : ObservableObject
 
     public bool IsPending => Status == ChangeStatus.Pending;
 
-    partial void OnStatusChanged(ChangeStatus value) => OnPropertyChanged(nameof(IsPending));
+    partial void OnStatusChanged(ChangeStatus value)
+    {
+        OnPropertyChanged(nameof(IsPending));
+        OnPropertyChanged(nameof(CanKeep));
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(ShowUndoBlocked));
+    }
 
     /// <summary>撤销：新文件删除，已有文件写回写前内容（走 Core 写管线，保 EOL/BOM）。</summary>
     public string? BeforeText => _before;
@@ -320,6 +423,9 @@ public sealed class ChangeTracker
 
     public int PendingCount => Entries.Count(e => e.Status == ChangeStatus.Pending);
 
+    /// <summary>影子仓库（turn-shadow 条目的撤销源）；由工作区容器在构造后注入。</summary>
+    public TurnHistoryService? TurnHistory { get; set; }
+
     public event Action<ChangeEntry, string>? Resolved;
 
     public ChangeEntry Record(GrokFileWriteEvent e)
@@ -329,15 +435,147 @@ public sealed class ChangeTracker
                                                   && x.Status == ChangeStatus.Pending);
         if (existing is not null)
         {
-            var merged = new ChangeEntry(existing.Path, existing.BeforeText, e.After);
+            var merged = new ChangeEntry(existing.Path, existing.BeforeText, e.After)
+            {
+                Source = existing.Source,
+                Origin = existing.Origin,
+                UndoAvailable = existing.UndoAvailable,
+                UndoHint = existing.UndoHint,
+            };
             var index = Entries.IndexOf(existing);
             Entries[index] = merged;
             return merged;
         }
 
-        var entry = new ChangeEntry(e.AbsolutePath, e.Before, e.After);
+        var entry = new ChangeEntry(e.AbsolutePath, e.Before, e.After)
+        {
+            Origin = "host-mcp",
+            UndoAvailable = true,
+        };
         Entries.Add(entry);
         return entry;
+    }
+
+    /// <summary>非 Git 工作区：整本台账都不提供 Undo（Keep 只收起条目）。</summary>
+    public void MarkShadowUnavailable(string reason)
+    {
+        foreach (var entry in Entries)
+        {
+            if (entry.Status != ChangeStatus.Pending) continue;
+            entry.UndoAvailable = false;
+            entry.UndoHint = reason;
+        }
+    }
+
+    /// <summary>Observed diff 的正文上限：再大只记条目与说明，不在这条路径上跑 LCS。</summary>
+    private const int MaxObservedDiffChars = 2 * 1024 * 1024;
+
+    /// <summary>
+    /// 工具读取到的整文件内容：作为后续写 / 改的写前基线（关闭 ACP 反向 fs 后的 recent-read）。
+    /// 只保留最近一次读取；写盘成功后由写管线更新。
+    /// </summary>
+    public void NoteRead(string path, string? content)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        _snapshots.Set(path, content);
+    }
+
+    /// <summary>最近一次读取 / 写入留下的整文件基线（没有时返回 null）。</summary>
+    public string? BaselineOf(string path) => string.IsNullOrEmpty(path) ? null : _snapshots.Get(path);
+
+    /// <summary>
+    /// 记录一次「从工具结果观察到」的写入（关闭 ACP 反向 fs 后的来源）。
+    /// <paramref name="before"/> 为空表示只有修改片段、没有整文件基线：条目照常建（diff / 计数可用），
+    /// 但整文件撤销会被拒绝。
+    /// </summary>
+    public ChangeEntry RecordObserved(string path, string? before, string? after, string source = "grok",
+        bool outsideWorkspace = false)
+    {
+        var text = after ?? "";
+        var existing = Entries.LastOrDefault(x =>
+            string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase) && x.Status == ChangeStatus.Pending);
+
+        var (entry, isNew) = existing is null
+            ? (NewObserved(path, before, text, source, outsideWorkspace), true)
+            : (MergeObserved(existing, before, text, source, outsideWorkspace), false);
+
+        if (isNew) Entries.Add(entry);
+        return entry;
+    }
+
+    /// <summary>
+    /// 回合快照建立后按文件写台账：写前基线来自 prev 提交，撤销走后者的原始字节。
+    /// 同一路径的旧工具条目被替换（Origin 取 turn-shadow，脚注写实际来源）。
+    /// </summary>
+    public ChangeEntry RecordTurnSnapshot(string absolutePath, string turnId, string prevCommit, string currCommit,
+        bool existedBefore, string? before, string after)
+    {
+        var known = before is not null;
+        var computeDiff = after.Length <= MaxObservedDiffChars;
+        var entry = new ChangeEntry(absolutePath, before, after, known, "回合快照", computeDiff)
+        {
+            Origin = "turn-shadow",
+            TurnId = turnId,
+            PrevCommit = prevCommit,
+            CurrCommit = currCommit,
+            ExistedBefore = existedBefore,
+            UndoAvailable = true,
+            UndoHint = "",
+        };
+        if (!computeDiff)
+            entry.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，只保留条目；" +
+                                      "可打开文件查看当前内容。");
+
+        var existing = Entries.LastOrDefault(x =>
+            string.Equals(x.Path, absolutePath, StringComparison.OrdinalIgnoreCase) && x.Status == ChangeStatus.Pending);
+        if (existing is null) Entries.Add(entry);
+        else Entries[Entries.IndexOf(existing)] = entry;
+        return entry;
+    }
+
+    private static ChangeEntry NewObserved(string path, string? before, string after, string source,
+        bool outsideWorkspace)
+    {
+        var known = before is not null;
+        var entry = new ChangeEntry(path, before, after, known, source, computeDiff: known || after.Length <= MaxObservedDiffChars)
+        {
+            Origin = "tool-result",
+            OutsideWorkspace = outsideWorkspace,
+            UndoAvailable = false,
+            UndoHint = outsideWorkspace ? "工作区外路径不提供撤销" : "等待回合快照提供整文件基线",
+        };
+        if (!entry.DiffReady)
+        {
+            entry.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，" +
+                                      "只保留条目；可打开文件查看当前内容。");
+        }
+        return entry;
+    }
+
+    private ChangeEntry MergeObserved(ChangeEntry existing, string? before, string after, string source,
+        bool outsideWorkspace)
+    {
+        // 同一文件多次观察合并成一条：最早的写前内容优先（撤销回到本轮起点）。
+        var baseline = existing.BeforeText ?? before;
+        var known = existing.BaselineKnown || before is not null;
+        var merged = new ChangeEntry(existing.Path, baseline, after, known, source,
+            computeDiff: known || after.Length <= MaxObservedDiffChars)
+        {
+            ExternalEditsAbsorbed = existing.ExternalEditsAbsorbed,
+            Origin = existing.Origin, TurnId = existing.TurnId, PrevCommit = existing.PrevCommit,
+            CurrCommit = existing.CurrCommit, ExistedBefore = existing.ExistedBefore,
+            OutsideWorkspace = existing.OutsideWorkspace || outsideWorkspace,
+            UndoAvailable = existing.UndoAvailable,
+            UndoHint = existing.UndoHint,
+        };
+        if (!merged.DiffReady)
+        {
+            merged.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，" +
+                                       "只保留条目；可打开文件查看当前内容。");
+        }
+        var index = Entries.IndexOf(existing);
+        if (index >= 0) Entries[index] = merged;
+        return merged;
     }
 
     public async Task KeepAsync(ChangeEntry entry)
@@ -363,6 +601,26 @@ public sealed class ChangeTracker
 
     public async Task UndoAsync(ChangeEntry entry)
     {
+        if (entry.OutsideWorkspace)
+        {
+            Conflict(entry, "工作区外路径不提供撤销");
+            return;
+        }
+        if (entry.Origin == "turn-shadow")
+        {
+            await UndoFromTurnAsync(entry).ConfigureAwait(false);
+            return;
+        }
+        if (!entry.UndoAvailable)
+        {
+            Conflict(entry, entry.UndoHint.Length > 0 ? entry.UndoHint : "整文件撤销不可用");
+            return;
+        }
+        if (!entry.BaselineKnown)
+        {
+            Conflict(entry, "缺少写前基线（工具结果只提供了修改片段），整文件撤销不可用；请逐块还原或人工处理");
+            return;
+        }
         try
         {
             var disk = ReadDisk(entry.Path);
@@ -442,6 +700,36 @@ public sealed class ChangeTracker
             entry.Status = ChangeStatus.Undone;
             entry.Note = "已撤销";
             Resolved?.Invoke(entry, $"撤销改动 {entry.FileName}");
+        }
+        catch (Exception ex)
+        {
+            entry.Status = ChangeStatus.Failed;
+            entry.Note = "撤销失败: " + ex.Message;
+            Resolved?.Invoke(entry, $"撤销 {entry.FileName} 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>turn-shadow 条目：直接按影子快照的 prev 字节撤销（保留 BOM / 换行 / 编码）。</summary>
+    private async Task UndoFromTurnAsync(ChangeEntry entry)
+    {
+        if (TurnHistory is null || entry.PrevCommit.Length == 0 && entry.CurrCommit.Length == 0)
+        {
+            Conflict(entry, "回合快照不可用，撤销未执行");
+            return;
+        }
+        try
+        {
+            var relative = Path.GetRelativePath(_cwd, entry.Path).Replace('\\', '/');
+            var (ok, message) = await TurnHistory.UndoFileAsync(entry.PrevCommit, entry.CurrCommit,
+                relative, entry.ExistedBefore).ConfigureAwait(false);
+            if (!ok)
+            {
+                Conflict(entry, message);
+                return;
+            }
+            entry.Status = ChangeStatus.Undone;
+            entry.Note = "已撤销";
+            Resolved?.Invoke(entry, message);
         }
         catch (Exception ex)
         {

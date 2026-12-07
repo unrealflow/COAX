@@ -11,6 +11,7 @@
     pwsh -File run.ps1 -Dev -Configuration Debug         # 用 Debug 产物（自动按开发模式）
     pwsh -File run.ps1 -Cwd D:\some\project             # 指定工作目录
     pwsh -File run.ps1 -AutoRun "你好"                  # 启动后自动发一轮
+    pwsh -File run.ps1 -LoadSession <id> -Shot $env:TEMP\coax-load -ShotExit -Quiet -Wait   # 回放历史会话取证
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotWait 30 -ShotExit -Wait
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotExit -Quiet -Wait   # 静默取证：不弹窗、不抢鼠标
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
@@ -31,6 +32,8 @@ param(
     [string]$AutoRun,
     [string]$Wire,
     [string]$Attach,
+    [string]$LoadSession,
+    [string]$GrokHome,
     [int]$AutoElicit = 0,
     [int]$ExitAfter = 0,
     [string]$Shot,
@@ -120,6 +123,8 @@ $tokens.Add('--cwd'); $tokens.Add((Quote-Arg $workDir))
 if ($AutoRun) { $tokens.Add('--autorun'); $tokens.Add((Quote-Arg $AutoRun)) }
 if ($Wire) { $tokens.Add('--wire'); $tokens.Add((Quote-Arg $Wire)) }
 if ($Attach) { $tokens.Add('--attach'); $tokens.Add((Quote-Arg $Attach)) }
+if ($LoadSession) { $tokens.Add('--load-session'); $tokens.Add((Quote-Arg $LoadSession)) }
+if ($GrokHome) { $tokens.Add('--grok-home'); $tokens.Add((Quote-Arg $GrokHome)) }
 if ($AutoElicit -gt 0) { $tokens.Add('--auto-elicit'); $tokens.Add("$AutoElicit") }
 if ($ExitAfter -gt 0) { $tokens.Add('--exit-after'); $tokens.Add("$ExitAfter") }
 if ($shotFull) {

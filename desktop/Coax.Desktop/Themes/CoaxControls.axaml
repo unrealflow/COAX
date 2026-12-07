@@ -238,6 +238,15 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg14}" />
   </Style>
 
+  <!-- 工具批组头的复制钮：常驻但弱化，hover 行时回到正常亮度。 -->
+  <Style Selector="Button.batchCopy">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+
+  <Style Selector="Grid:pointerover Button.batchCopy">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
   <Style Selector="Button.iconBtn:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
@@ -528,16 +537,14 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="TextBlock.thoughtPreview">
-    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsThoughtMeta}" />
-    <!-- nx `.spine-row .thought-preview{font-weight:400}`；基础样式是 500，须显式覆盖
-         （TextBlock 的字重不会被父级 Button.toolSummary 的 Normal 反向继承下来）。 -->
-    <Setter Property="FontWeight" Value="Normal" />
-    <Setter Property="LetterSpacing" Value="0.21" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  <!-- 思考尾部预览（Grok 的 Truncated）：正文是 Markdown 控件，TailClipHost 按 3 个正文行高
+       从底部裁切；`…` 行与正文同字号同色。预览态的卡片样式覆盖在 Border.thoughtBody 之后。 -->
+  <Style Selector="TextBlock.thoughtTailEllipsis">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontUi}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="LineHeight" Value="{DynamicResource CoaxFsChatLine}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Top" />
   </Style>
 
   <Style Selector="Button.thoughtToggle">
@@ -565,6 +572,14 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Padding" Value="9,7" />
     <Setter Property="Margin" Value="0,3,0,3" />
+  </Style>
+
+  <!-- 预览态去掉卡片底色 / 边框 / 内边距：正文与表头同宽，`…` 行直接落在行起点。 -->
+  <Style Selector="Border.thoughtBody.tail">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,1,0,0" />
   </Style>
 
   <Style Selector=":is(TextBlock).thoughtText">
@@ -620,6 +635,82 @@
     <Setter Property="Margin" Value="0,4,0,3" />
   </Style>
 
+  <!-- 折叠中间态：首尾行预览（read 5+3 / execute 2+3 / 其余 3 行），等宽弱化。 -->
+  <Style Selector="Border.toolDetail.toolPreviewCard">
+    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="Margin" Value="0,3,0,3" />
+  </Style>
+
+  <Style Selector=":is(TextBlock).toolPreviewText">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+    <!-- 预览在视图模型里已按显示宽度预折行；这里不再软换行，视觉行预算由 MaxLines 兜底。 -->
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+
+  <!-- 输出全文浮层：等宽、可选中复制，完整正文不换行挤压。 -->
+  <Style Selector=":is(SelectableTextBlock).toolOutputText">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <!-- 折叠态整体降权（Grok 的 muted_collapsed）；选中 / hover 时由行底色恢复可读性。 -->
+  <Style Selector="Grid.spineRow.collapsed">
+    <Setter Property="Opacity" Value="0.88" />
+  </Style>
+
+  <!-- 选中反白与 hover 恢复亮度：折叠行的弱化不压住当前操作对象。 -->
+  <Style Selector="Grid.spineRow.selected">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+  </Style>
+
+  <Style Selector="Grid.spineRow.collapsed:pointerover">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <!-- 工具路径行的「打开」图标：不抢表头点击，只在悬停时提亮。 -->
+  <Style Selector="ctl|CoaxIcon.pathOpen">
+    <Setter Property="Width" Value="11" />
+    <Setter Property="Height" Value="11" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+  </Style>
+
+  <Style Selector="ctl|CoaxIcon.pathOpen:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <!-- `r` 原始 markdown：等宽、可选中，保留源文本的换行。 -->
+  <Style Selector=":is(SelectableTextBlock).rawMarkdown">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <!-- 长用户提示折叠态：与正文同排版，尾部由文本里的 `…` 表示。 -->
+  <Style Selector=":is(SelectableTextBlock).promptPreview">
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
+  <Style Selector="Button.miniBtn.promptFold">
+    <Setter Property="Margin" Value="0,4,0,0" />
+  </Style>
+
+  <Style Selector="TextBlock.truncationLine">
+    <Setter Property="Margin" Value="0,1,0,1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+  </Style>
+
+  <!-- 完成瞬间 400 ms 强调（Grok 的 finish flash）；动效关闭时 ViewModel 不置位。 -->
+  <Style Selector="Grid.spineRow.finished">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+
   <!-- 工具输出的图片缩略图（V3.6）：与详情卡同档描边，尺寸由模板约束。 -->
   <Style Selector="Border.toolImage">
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
@@ -672,6 +763,26 @@
     <Setter Property="Width" Value="10" />
     <Setter Property="Height" Value="10" />
     <Setter Property="StrokeThickness" Value="1.9" />
+  </Style>
+
+  <!-- 组头珠子（Grok 的 verb-run / truncation 组头菱形）：空闲灰、运行中 running、失败错误色。 -->
+  <Style Selector="Border.bead.batchHead">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMuted45}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.running ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.failed">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.failed ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
   </Style>
 
   <Style Selector="Button.toolSummary.batchSummary">
@@ -972,6 +1083,22 @@
 
   <Style Selector="Border.replayBanner TextBlock.replayText">
     <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <!-- 会话流顶部粘性提示头：当前视口上方最近一条用户输入（iOS 风格的 pinned prompt）。 -->
+  <Style Selector="Border.stickyPrompt">
+    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="Opacity" Value="0.96" />
+    <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
+  </Style>
+
+  <Style Selector="Border.stickyPrompt TextBlock.stickyPromptText">
+    <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
@@ -1786,6 +1913,13 @@
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
   </Style>
 
+  <!-- 不可撤销的说明（非 Git 工作区 / 工作区外 / 等回合快照）：悬停看完整原因。 -->
+  <Style Selector="TextBlock.changeBlocked">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
   <!-- nx `.workers-app .btn-create{background:accent;border-color:transparent;color:button-foreground;font-weight:600}`，
        hover = accent 88%、disabled = opacity .5。 -->
   <Style Selector="Button.miniBtn.create">
@@ -2189,6 +2323,26 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsH3}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Margin" Value="0,3,0,2" />
+  </Style>
+
+  <Style Selector=":is(TextBlock).mdH4">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsH4}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Margin" Value="0,3,0,1" />
+  </Style>
+
+  <Style Selector=":is(TextBlock).mdH5">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsH5}" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Margin" Value="0,2,0,1" />
+  </Style>
+
+  <Style Selector=":is(TextBlock).mdH6">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsH6}" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+    <Setter Property="Margin" Value="0,2,0,1" />
   </Style>
 
   <Style Selector=":is(TextBlock).mdBullet">

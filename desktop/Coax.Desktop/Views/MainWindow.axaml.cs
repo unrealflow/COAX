@@ -30,6 +30,17 @@ namespace Coax.Desktop.Views;
 public partial class MainWindow : Window
 {
     private ScrollViewer? _scroll;
+
+    // ── 会话流滚动锚定：用户改折叠 / 补历史时，把正在读的那一行钉在视口原位 ──
+    private readonly List<(TranscriptRow Row, double Top)> _anchorRows = [];
+    private readonly DispatcherTimer _anchorTimer;
+    private bool _anchorActive;
+    private bool _anchorPrepend;
+    private double _anchorOffset;
+    private double _anchorExtent;
+    private double _anchorExtentLast;
+    private int _anchorTicks;
+    private int _anchorStable;
     /// <summary>取证（<c>--mem-soak-input</c>）：模拟持续键鼠输入并连续滚动会话流的定时器。</summary>
     private DispatcherTimer? _memSoakTimer;
     private bool _memSoakUp;
@@ -114,6 +125,15 @@ public partial class MainWindow : Window
     {
         StartTrace.Mark("window.ctor.begin");
         InitializeComponent();
+        // 定时器引用实例方法，字段初始化器里写不了（CS0236），放到构造里建。
+        _anchorTimer = new DispatcherTimer(
+            TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) => AnchorTick());
+        // 本类自写的 InitializeComponent 只做 AvaloniaXamlLoader.Load，XAML 名称生成器的字段
+        // 赋值步骤被它遮住；直接引用的 x:Name 控件在这里按名取一次，否则字段恒为 null
+        //（粘性提示头曾因此整段逻辑空转）。
+        TranscriptList = this.FindControl<ItemsControl>("TranscriptList");
+        StickyPrompt = this.FindControl<Border>("StickyPrompt");
+        StickyPromptText = this.FindControl<TextBlock>("StickyPromptText");
         StartTrace.Mark("window.xaml.loaded");
         InitSidebarMotion();
         // G9：输入事件的入口时间戳 → 该任务在 Render 优先级完成，配对记一次 input.paint。
@@ -156,6 +176,8 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         // 正文里的 `path:line` 文件引用：MarkdownBlock 命中后冒泡到窗口，统一开在文件查看器里。
         AddHandler(MarkdownBlock.FileRefInvokedEvent, OnMarkdownFileRef);
+        // 折叠短键（e / E / Ctrl+E / l / h）作用在最近一次点过表头的行上。
+        AddHandler(PointerPressedEvent, OnFoldPointerTarget, RoutingStrategies.Tunnel);
         // GridSplitter 自己吃掉拖拽指针：松手 / 丢失捕获都要以 handledEventsToo 再收一遍，
         // 否则「只拖不写回」会让下一次布局把右栏宽度拨回旧值。
         if (this.FindControl<GridSplitter>("ChatSplitter") is { } detailsSplitter)
@@ -758,6 +780,30 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-04：折叠三态 / 选中反白 / 粘性提示头的真实宿主取证（=restart 只读启动态）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_FOLD") is { Length: > 0 })
+            {
+                await RunFoldProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-04：--load-session 回放收尾（末条思考按粘性态收起）。
+            if (Program.LoadSessionId is { Length: > 0 })
+            {
+                await RunReplayProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-04：真实 OS 键盘路由（WM_KEYDOWN → OnKeyDown）与输入框让路。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_KEYS") == "1")
+            {
+                await RunKeysProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-11-27：源代码管理（git 变更列表 + 打开 Diff）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_SOURCECONTROL") == "1")
             {
@@ -1215,6 +1261,23 @@ public partial class MainWindow : Window
             {
                 if (index >= batchRows.Count) continue;
                 var target = batchRows[index];
+                // 虚拟化列表只实例化视口内的行：先解除吸底，再按屏滚到目标行被实现为止。
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _vm?.ReportAtBottom(false);
+                    if (_scroll is not null) _scroll.Offset = new Vector(0, 0);
+                });
+                await Task.Delay(180);
+                for (var step = 0; step < 24; step++)
+                {
+                    var found = await Dispatcher.UIThread.InvokeAsync(() => FindPresenter(this, target) is not null);
+                    if (found) break;
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (_scroll is not null) _scroll.Offset = new Vector(0, _scroll.Offset.Y + 160);
+                    });
+                    await Task.Delay(120);
+                }
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     target.IsOpen = open;
@@ -1247,7 +1310,7 @@ public partial class MainWindow : Window
                         .OrderBy(r => r.Sections.Where(s => s.Kind == "output").Sum(s => s.Body.Length))
                         .FirstOrDefault();
                     if (detailRow is null) return;
-                    detailRow.IsExpanded = true;
+                    detailRow.SetFoldMode(FoldMode.Expanded);
                 });
                 if (detailRow is null) continue;
                 await Task.Delay(400);
@@ -1287,7 +1350,7 @@ public partial class MainWindow : Window
             {
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    jsonRow.IsExpanded = true;
+                    jsonRow.SetFoldMode(FoldMode.Expanded);
                     ScrollRowIntoView(jsonRow);
                 });
                 await Task.Delay(600);
@@ -1615,7 +1678,7 @@ public partial class MainWindow : Window
                         $"open={menu?.IsOpen} items={items.Count} menuItems={items.OfType<MenuItem>().Count()} " +
                         $"seps={items.OfType<Separator>().Count()}\n" +
                         $"row={row?.FullPath}\n" +
-                        "kinds=" + string.Join(",", items.Select(i => i.GetType().Name)) + "\n" +
+                        "kinds=" + string.Join(",", items.Select(i => i?.GetType().Name ?? "null")) + "\n" +
                         "headers=" + string.Join("|", items.OfType<MenuItem>().Select(i => i.Header)) + "\n" +
                         "cmds=" + string.Join(",", items.OfType<MenuItem>().Select(i => i.Command is not null ? "ok" : "null")) + "\n");
                     menu?.Close();
@@ -5903,6 +5966,7 @@ string ComposerChildren(string shellName)
         vm.PropertyChanged -= OnViewModelPropertyChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.FollowRequested -= OnFollowRequested;
+        vm.HistoryRevealed -= OnHistoryRevealed;
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
         vm.CopyRequested -= OnCopyRequested;
@@ -5968,7 +6032,12 @@ string ComposerChildren(string shellName)
             if (Program.TakePendingForward() is { } pending) OnForwarded(pending);
         }
         _scroll = this.FindControl<ScrollViewer>("TranscriptScroll");
-        if (_scroll is not null) _transcriptSelection = Controls.TranscriptSelection.Attach(_scroll);
+        if (_scroll is not null)
+        {
+            _transcriptSelection = Controls.TranscriptSelection.Attach(_scroll);
+            // 虚拟化的 Extent 是估算：是否真的看到最后一行由会话流按末行容器几何回答。
+            TranscriptAutoScroll.SetAtEndProbe(_scroll, IsTranscriptAtTrueEnd);
+        }
         // 切工作区时 AttachWorkspace 先于 Hook 发出会话切换事件，这里只补首挂时的归属。
         _scrollOwner = vm.ActiveSessionRuntime;
         if (!string.IsNullOrWhiteSpace(Program.MemSoakImages) && !_memSoakImagesStarted)
@@ -6069,6 +6138,8 @@ string ComposerChildren(string shellName)
         vm.PropertyChanged += OnViewModelPropertyChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.ScrollRequested += OnScrollRequested;
+        vm.HistoryRevealed -= OnHistoryRevealed;
+        vm.HistoryRevealed += OnHistoryRevealed;
         vm.FollowRequested -= OnFollowRequested;
         vm.FollowRequested += OnFollowRequested;
         vm.NewTailRequested -= OnNewTailRequested;
@@ -6219,7 +6290,7 @@ string ComposerChildren(string shellName)
                                     $"rows={_vm?.DisplayRows.Count ?? -1} total={_vm?.Rows.Count ?? -1}");
                     if (max < 1)
                     {
-                        // 12 行窗口正好铺满首屏，会话流没有可滚动范围；像用户一样先「加载更早」再上翻。
+                        // 首屏窗口往往足够铺出滚动范围；窗口被 A/B 调小时仍像用户一样先「显示更早」再上翻。
                         // 回放中行窗口可能还是 0：等它铺出可见行再点，最多试三次。
                         if (_vm is null || _vm.DisplayRows.Count == 0) return false;
                         if (_scrollProbeLoadEarlierTries >= 3) return false;
@@ -6747,28 +6818,58 @@ string ComposerChildren(string shellName)
         OpenFileReference(reference);
     }
 
-    private void OpenFileReference(string reference)
+    private async void OpenFileReference(string reference)
     {
         if (_vm is null || reference.Length == 0) return;
-        // `path:12` / `path:12-18`：行号后缀只在末尾，且路径本身不含冒号。
-        var match = System.Text.RegularExpressions.Regex.Match(
-            reference, @"^(?<path>.+?):\d+(?:[-\:]\d+)?$");
-        var raw = match.Success ? match.Groups["path"].Value : reference;
+        var parsed = FileRefParser.TryParse(reference, out var fileRef)
+            ? fileRef
+            : new FileRef(reference.Trim(), null, null, null, reference.Trim());
+        var raw = parsed.Path;
         if (raw.Length == 0) return;
+
         var baseDir = _vm.Cwd is { Length: > 0 } cwd ? cwd : Environment.CurrentDirectory;
-        var path = Path.IsPathRooted(raw) ? raw : Path.GetFullPath(Path.Combine(baseDir, raw));
-        if (File.Exists(path)) OpenFile(path);
+        string? path = null;
+        if (Path.IsPathRooted(raw))
+        {
+            if (File.Exists(raw)) path = raw;
+        }
+        else
+        {
+            try
+            {
+                var candidate = Path.GetFullPath(Path.Combine(baseDir, raw));
+                if (File.Exists(candidate)) path = candidate;
+            }
+            catch (Exception)
+            {
+                // 非法路径交给回退搜索。
+            }
+        }
+
+        // 直接路径不存在：按工作区索引做「路径后缀 → 文件名」回退（对齐 ChatACP 的 Go to File）。
+        path ??= await QuickOpenService.ResolveAsync(baseDir, raw);
+        if (path is null)
+        {
+            _vm.ShowToast($"找不到 {reference}");
+            return;
+        }
+
+        QuickOpenService.Touch(baseDir, path);
+        OpenFileIn(_vm, path, parsed.StartLine, parsed.EndLine, parsed.Column);
     }
 
     /// <summary>
     /// 打开一个文件到右栏文件页。已在文件页时只换查看器内容（不重算列宽、不重实例化面板、不写布局）；
     /// 从别的页签切过来时把两条属性变更合并成一次重排，布局落盘推到本帧之后。
     /// </summary>
-    private void OpenFileIn(MainWindowViewModel vm, string file)
+    private void OpenFileIn(MainWindowViewModel vm, string file) => OpenFileIn(vm, file, null, null, null);
+
+    private void OpenFileIn(MainWindowViewModel vm, string file, int? startLine, int? endLine, int? column)
     {
         var onFilesTab = vm.DetailsOpen && vm.DetailsTab == 1 && vm.ShowFilesPanel;
         // 先让查看器拿到内容，再让面板可见：切页签的那一帧不会先画一块空面板。
-        vm.FileViewer.Open(file);
+        if (startLine is > 0) vm.FileViewer.OpenAt(file, startLine, endLine, column);
+        else vm.FileViewer.Open(file);
         if (onFilesTab) return;
         _panelApplyBatch = true;
         try
@@ -7179,6 +7280,7 @@ string ComposerChildren(string shellName)
     private void OnTranscriptScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (_vm is null || _scroll is null) return;
+        UpdateStickyPrompt();
         // 换页后的首次上翻：滚轮 / 键盘触发的负向偏移，内容变长不算。
         if (e.OffsetDelta.Y < -0.5) MemoryGuard.NoteScroll();
         // 状态只有一个写者：挂上 TranscriptAutoScroll 后由它的 StateChanged 投影（三态比几何更准，
@@ -7193,6 +7295,71 @@ string ComposerChildren(string shellName)
         }
         // 只有向上滚动才算「离开底部」；内容变长导致的相对位移不改变用户的阅读位置。
         if (e.OffsetDelta.Y < -0.5 && _vm.AtBottom) _vm.ReportAtBottom(false);
+    }
+
+    /// <summary>
+    /// 粘性提示头：取「首个可见行之前的最后一条用户输入」，滚动到该提示本身时隐藏。
+    /// 用已实现容器的位置推首个可见行，提示行本身不在视口里（长回合）也能显示。
+    /// </summary>
+    private void UpdateStickyPrompt()
+    {
+        if (_vm is null || _scroll is null || TranscriptList is null) return;
+        if (TranscriptList.ItemsSource is not System.Collections.IList rows || rows.Count == 0)
+        {
+            StickyPrompt.IsVisible = false;
+            return;
+        }
+
+        var firstIndex = int.MaxValue;
+        var firstY = 0d;
+        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        {
+            if (presenter.DataContext is not TranscriptRow row) continue;
+            var index = rows.IndexOf(row);
+            if (index < 0) continue;
+            var point = presenter.TranslatePoint(default, _scroll);
+            if (point is null || point.Value.Y + presenter.Bounds.Height <= 1) continue;
+            if (index < firstIndex)
+            {
+                firstIndex = index;
+                firstY = point.Value.Y;
+            }
+        }
+        if (firstIndex == int.MaxValue)
+        {
+            StickyPrompt.IsVisible = false;
+            return;
+        }
+
+        var stickyIndex = -1;
+        for (var i = Math.Min(firstIndex, rows.Count - 1); i >= 0; i--)
+        {
+            if (rows[i] is not UserRow) continue;
+            stickyIndex = i;
+            break;
+        }
+        if (stickyIndex < 0 || (stickyIndex == firstIndex && firstY >= -1))
+        {
+            StickyPrompt.IsVisible = false;
+            return;
+        }
+
+        var text = StickyText((UserRow)rows[stickyIndex]!);
+        if (text.Length == 0)
+        {
+            StickyPrompt.IsVisible = false;
+            return;
+        }
+        if (!string.Equals(StickyPromptText.Text, text, StringComparison.Ordinal))
+            StickyPromptText.Text = text;
+        StickyPrompt.IsVisible = true;
+    }
+
+    private static string StickyText(UserRow row)
+    {
+        var lines = row.Text.Replace("\r", "").Split('\n');
+        var head = string.Join(" ", lines.Take(2).Select(x => x.Trim()).Where(x => x.Length > 0));
+        return head.Length > 160 ? head[..160] + "…" : head;
     }
 
     /// <summary>
@@ -7218,6 +7385,8 @@ string ComposerChildren(string shellName)
             leaving.ScrollOffset = _scroll.Offset.Y;
         _scrollOwner = runtime;
         _transcriptSelection?.Clear();
+        // 换会话先隐藏上一条会话的粘性提示头，滚动恢复后再按新视口重算。
+        if (StickyPrompt is not null) StickyPrompt.IsVisible = false;
         RestoreTranscriptScroll(runtime);
     }
 
@@ -7236,13 +7405,27 @@ string ComposerChildren(string shellName)
     private void OnCopyRequested(string text) =>
         Dispatcher.UIThread.Post(() => _ = CopyToClipboardAsync(text));
 
+    /// <summary>最近一次写剪贴板的异常（空串表示成功）；取证读回失败时用它区分「命令没跑」与「剪贴板占用」。</summary>
+    internal string LastClipboardError { get; private set; } = "";
+
     private async Task CopyToClipboardAsync(string text)
     {
-        try
+        // 剪贴板是跨进程单锁：别的进程短暂占用时 SetTextAsync 会抛 CLIPBRD_E_CANT_OPEN。
+        // 重试几拍；全部失败才把最后一个异常留在 LastClipboardError 供取证区分。
+        for (var attempt = 0; attempt < 6; attempt++)
         {
-            if (Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
+            try
+            {
+                if (Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
+                LastClipboardError = "";
+                return;
+            }
+            catch (Exception ex)
+            {
+                LastClipboardError = ex.GetType().Name + ": " + ex.Message;
+            }
+            await Task.Delay(120);
         }
-        catch (Exception) { /* 剪贴板被其它进程占用时静默 */ }
     }
 
     // 钉底 / 平滑跟随统一走 Controls.TranscriptAutoScroll（参数对齐 ChatACP useScrollLifecycle.ts）：
@@ -7253,6 +7436,31 @@ string ComposerChildren(string shellName)
     private bool _followNewTail;
 
     private void OnScrollRequested() => QueueFollow(force: true, newTail: false);
+
+    /// <summary>
+    /// 「显示更早」真的插入了更早的行：把虚拟化面板换一个新的实例，再从顶部重新测量。
+    /// <para>
+    /// Avalonia 的 <c>VirtualizingStackPanel</c> 用「已实现行的均值」估未实现行高
+    /// （<c>EstimateElementSizeU</c>）；翻页那一刻已实现行还是旧视口里的长正文，
+    /// 均值可达 2000px，于是 91 行报出 184574 的 extent（实测 coax-hist9）。换面板让
+    /// 均值从新窗口顶端重新起算；重测后同位置为 4459（coax-hist10 的试验）。
+    /// </para>
+    /// </summary>
+    private void OnHistoryRevealed()
+    {
+        var list = TranscriptList;
+        var scroll = _scroll;
+        if (list is null || scroll is null) return;
+        list.ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel { CacheLength = 0 });
+        TranscriptAutoScroll.RestoreBrowsing(scroll, 0);
+        scroll.UpdateLayout();
+        // 集合变更后 ScrollViewer 的锚定可能在同一批里再调一次偏移：低优先级再钉一次。
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_scroll is not { } delayed) return;
+            TranscriptAutoScroll.RestoreBrowsing(delayed, 0);
+        }, DispatcherPriority.Loaded);
+    }
 
     /// <summary>流式追加：只在跟随态滚动；浏览位置不动（未读浮标负责提示）。</summary>
     private void OnFollowRequested()
@@ -8888,7 +9096,7 @@ string ComposerChildren(string shellName)
     }
 
     /// <summary>
-    /// 2026-11-18 r22：V2.5 长历史分页（首屏窗口 + 加载更早翻倍）、V2.8 滚动三态、
+    /// 2026-11-18 r22：V2.5 长历史分页（首屏窗口 + 固定步长「显示更早」）、V2.8 滚动三态、
     /// V4.1 worker 转录贴底（新行滚到末尾，且不压住页签上的忙碌三点）。
     /// </summary>
     /// <summary>
@@ -11597,8 +11805,341 @@ string ComposerChildren(string shellName)
         e.Handled = true;
     }
 
+    /// <summary>最近一次指针命中的可折叠行：`e` / `E` / `l` / `h` 的落点。</summary>
+    private TranscriptRow? _foldTarget;
+
+    /// <summary>最近一次指针命中的助手行：`r` 切换原始 markdown 的落点。</summary>
+    private AssistantRow? _rawTarget;
+
+    /// <summary>选中反白：同一时刻只保留一行。</summary>
+    private TranscriptRow? _selectedRow;
+
+    private void OnFoldPointerTarget(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is not Control source) return;
+        // 「显示更早」按下的那一刻先记下阅读位置：命令在松手时才执行，锚点必须早于行插入。
+        if (IsLoadEarlierControl(source))
+        {
+            BeginTranscriptAnchor(null, prepend: true);
+            return;
+        }
+        if (source.DataContext is TranscriptRow row) SelectPointerTarget(row);
+    }
+
+    /// <summary>「显示更早」按钮本身或其内部文本：按下先锚定，命令随后把历史插到头部。</summary>
+    private static bool IsLoadEarlierControl(Control source) =>
+        source.Classes.Contains("loadEarlier") ||
+        source.GetVisualAncestors().OfType<Control>().Any(a => a.Classes.Contains("loadEarlier"));
+
+    /// <summary>指针命中的落点选择（选中反白 + e/E/l/h/r 的目标）；键盘探针走同一条路径。</summary>
+    private void SelectPointerTarget(TranscriptRow row)
+    {
+        if (!ReferenceEquals(_selectedRow, row))
+        {
+            if (_selectedRow is not null) _selectedRow.IsSelected = false;
+            _selectedRow = row;
+            row.IsSelected = true;
+        }
+        if (row is AssistantRow assistant) _rawTarget = assistant;
+        if (row is ThoughtRow or ToolRow or ToolBatchRow or TruncationRow or UserRow)
+            _foldTarget = row;
+    }
+
+    /// <summary>
+    /// 表头单击：一次 Click 走一次 next_fold_mode，并把被点的行锚在视口原位。
+    /// 双击就是两次单击（ChatACP 的 onClick 语义），不再有 500 ms 双击窗口。
+    /// </summary>
+    public void ToggleRowFold(object context)
+    {
+        if (context is not TranscriptRow row) return;
+        SelectPointerTarget(row);
+        if (!IsMainTranscriptRow(row))
+        {
+            ToggleFold(row);
+            return;
+        }
+        BeginTranscriptAnchor(row);
+        if (ToggleFold(row)) _vm?.NormalizeDisplayRuns();
+    }
+
+    /// <summary>一次折叠切换（返回是否真的改了状态）；表头点击与 e / E 共用。</summary>
+    private static bool ToggleFold(TranscriptRow row)
+    {
+        switch (row)
+        {
+            case ThoughtRow thought: thought.CycleFold(); return true;
+            case ToolRow tool: tool.CycleFold(); return true;
+            case ToolBatchRow batch: batch.IsOpen = !batch.IsOpen; return true;
+            case TruncationRow truncation: truncation.IsOpen = !truncation.IsOpen; return true;
+            case UserRow user: user.IsExpanded = !user.IsExpanded; return true;
+            default: return false;
+        }
+    }
+
+    private void ToggleFoldTarget()
+    {
+        if (_foldTarget is not { } target)
+        {
+            ToggleAllFolds();
+            return;
+        }
+        ToggleRowFold(target);
+    }
+
+    /// <summary>`r`：当前选中的助手行在渲染 markdown 与原始源文本之间切换。</summary>
+    private void ToggleRawTarget()
+    {
+        if (_rawTarget is { } assistant) assistant.RawMode = !assistant.RawMode;
+    }
+
+    private void SetFoldTarget(FoldMode mode)
+    {
+        if (_foldTarget is not { } target) return;
+        if (IsMainTranscriptRow(target)) BeginTranscriptAnchor(target);
+        switch (target)
+        {
+            // 收起走各块自己的 collapse_mode：运行中的思考 / Bash / 通用工具保留预览档。
+            case ThoughtRow thought:
+                thought.SetFoldMode(mode == FoldMode.Collapsed ? thought.CollapseTarget() : mode);
+                break;
+            case ToolRow tool:
+                tool.SetFoldMode(mode == FoldMode.Collapsed ? tool.CollapseTarget() : mode);
+                break;
+            case ToolBatchRow batch: batch.IsOpen = mode == FoldMode.Expanded; break;
+            case TruncationRow truncation: truncation.IsOpen = mode == FoldMode.Expanded; break;
+            case UserRow user: user.IsExpanded = mode == FoldMode.Expanded; break;
+        }
+    }
+
+    /// <summary>E：所有可折叠行一起展开 / 收起（Grok 的 ToggleExpandAll）。</summary>
+    private void ToggleAllFolds()
+    {
+        if (_vm is not { } vm) return;
+        BeginTranscriptAnchor(BulkAnchorRow());
+        // Grok 只把 Collapsed 视为可展开：运行中的 Truncated（这里叫 Preview）不算折叠。
+        var expand = vm.Rows.Any(row => row switch
+        {
+            ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
+            ToolRow tool => tool.IsFoldable && tool.FoldMode == FoldMode.Collapsed,
+            // 长用户提示也参与 expand_all / collapse_all（Grok 把它们算进可折叠条目）。
+            UserRow user => user.CanFold && !user.IsExpanded,
+            _ => false,
+        });
+        vm.SetAllFolds(expand);
+    }
+
+    /// <summary>Ctrl+E：只切思考块（Grok 的 ExpandAllThinking；粘性态与截断组由 VM 统一处理）。</summary>
+    private void ToggleAllThinking()
+    {
+        if (_vm is null) return;
+        BeginTranscriptAnchor(BulkAnchorRow());
+        _vm.ToggleAllThinkingCommand.Execute(null);
+    }
+
+    /// <summary>批量折叠（E / Ctrl+E）的锚点：优先选区，其次视口最上面的顶层行。</summary>
+    private TranscriptRow? BulkAnchorRow()
+    {
+        if (_selectedRow is { } selected && IsMainTranscriptRow(selected) && PresenterTop(selected) is not null)
+            return selected;
+        var visible = VisibleTopLevelRows(1);
+        return visible.Count > 0 ? visible[0].Row : null;
+    }
+
+    private bool IsMainTranscriptRow(TranscriptRow row)
+    {
+        if (_vm is null) return false;
+        if (_vm.DisplayRows.Contains(row)) return true;
+        foreach (var batch in _vm.DisplayRows.OfType<ToolBatchRow>())
+            if (batch.Items.Contains(row)) return true;
+        foreach (var group in _vm.DisplayRows.OfType<TruncationRow>())
+            if (group.Items.Contains(row)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 用户主动改布局前记下视口锚点：首选被点的行（它的顶边在视口里的位置），
+    /// 行被吞并 / 并进组头时退回视口最上面的顶层行；「显示更早」用内容高度差。
+    /// 锚定期间挂起 TranscriptAutoScroll 的追底，否则展开后又被拽回底部。
+    /// </summary>
+    private void BeginTranscriptAnchor(TranscriptRow? row, bool prepend = false)
+    {
+        EndTranscriptAnchor();
+        var scroll = _scroll;
+        if (scroll is null || TranscriptList is null) return;
+
+        _anchorActive = true;
+        _anchorPrepend = prepend;
+        _anchorOffset = scroll.Offset.Y;
+        _anchorExtent = scroll.Extent.Height;
+        _anchorExtentLast = scroll.Extent.Height;
+        _anchorTicks = 0;
+        _anchorStable = 0;
+        _anchorRows.Clear();
+
+        if (!prepend)
+        {
+            var rowTop = row is null ? null : PresenterTop(row);
+            if (row is not null && rowTop is { } top) _anchorRows.Add((row, top));
+            foreach (var (candidate, candidateTop) in VisibleTopLevelRows(6))
+            {
+                if (row is not null && ReferenceEquals(candidate, row)) continue;
+                // 只用点击行上方的行做备选：锚住下方的行会把视口往下拽，
+                // 点击的表头反而跑出视口。
+                if (rowTop is { } limit && candidateTop > limit + 1) continue;
+                _anchorRows.Add((candidate, candidateTop));
+            }
+        }
+
+        TranscriptAutoScroll.HoldForLayout(scroll);
+        _anchorTimer.Start();
+    }
+
+    private void EndTranscriptAnchor()
+    {
+        if (!_anchorActive) return;
+        _anchorActive = false;
+        _anchorTimer.Stop();
+        _anchorRows.Clear();
+        if (_scroll is not null) TranscriptAutoScroll.ReleaseLayoutHold(_scroll);
+    }
+
+    /// <summary>每帧读一次真实几何：行回到锚点即停；布局未落定时继续等（最多 90 帧）。</summary>
+    private void AnchorTick()
+    {
+        var scroll = _scroll;
+        if (!_anchorActive || scroll is null)
+        {
+            EndTranscriptAnchor();
+            return;
+        }
+
+        _anchorTicks++;
+        // 行之所以会动有两种来源：追底把偏移拽走，或内容高度还在变（虚拟化按帧落定）。
+        // 两种都要算「未稳定」，否则展开的第一帧几何还没到就收手，下一帧又跳。
+        var extentNow = scroll.Extent.Height;
+        var extentMoved = Math.Abs(extentNow - _anchorExtentLast) > 0.5;
+        _anchorExtentLast = extentNow;
+        var changed = extentMoved;
+        if (_anchorPrepend)
+        {
+            // 头部补行：旧内容整体下移，偏移按 extent 的增量同量右移，阅读位置停在原处。
+            var delta = scroll.Extent.Height - _anchorExtent;
+            if (Math.Abs(delta) > 0.5)
+            {
+                WriteAnchoredOffset(_anchorOffset + delta);
+                changed = true;
+            }
+        }
+        else
+        {
+            var measured = false;
+            foreach (var (row, top) in _anchorRows)
+            {
+                if (PresenterTop(row) is not { } now) continue;
+                measured = true;
+                var delta = now - top;
+                if (Math.Abs(delta) > 0.5)
+                {
+                    WriteAnchoredOffset(scroll.Offset.Y + delta);
+                    changed = true;
+                }
+                break;
+            }
+
+            if (!measured)
+            {
+                // 整理会把行容器移出虚拟化窗口，期间 extent 瞬时收缩会把偏移夹到很前面，
+                // 锚点行也就消失了。先退回点击前的偏移，行重新实现后再按行顶边精修。
+                var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+                if (Math.Abs(Math.Min(_anchorOffset, max) - scroll.Offset.Y) > 0.5)
+                {
+                    WriteAnchoredOffset(_anchorOffset);
+                    changed = true;
+                }
+            }
+        }
+
+        _anchorStable = changed ? 0 : _anchorStable + 1;
+        if (_anchorTicks >= 90 || _anchorStable >= 6) EndTranscriptAnchor();
+    }
+
+    private void WriteAnchoredOffset(double y)
+    {
+        var scroll = _scroll;
+        if (scroll is null) return;
+        var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        var next = Math.Clamp(y, 0, max);
+        if (Math.Abs(next - scroll.Offset.Y) > 0.1)
+            scroll.Offset = new Vector(scroll.Offset.X, next);
+    }
+
+    private double? PresenterTop(TranscriptRow row)
+    {
+        var scroll = _scroll;
+        if (scroll is null) return null;
+        return FindRowPresenter(row)?.TranslatePoint(default, scroll)?.Y;
+    }
+
+    /// <summary>
+    /// 读者是否真的看到会话流的最后一行：末行容器已实现、高度已量出，且底边落在视口内。
+    /// 末行高于视口时上沿必然在视口上方，不能作为条件；滚到它的末尾同样要算到底。
+    /// 虚拟化面板的 Extent 按已实现行的平均高度估算，滚动中会漂移几千像素，
+    /// 「估算底距 &lt; 48px」可能停在长列表中间；三态回到底部只认这个真实几何。
+    /// </summary>
+    private bool IsTranscriptAtTrueEnd()
+    {
+        var scroll = _scroll;
+        var vm = _vm;
+        if (scroll is null || vm is null) return false;
+        var rows = vm.DisplayRows;
+        if (rows.Count == 0) return true;
+        // 滚轮每格都会问一次：按索引取末行容器，不做全树扫描。
+        if (TranscriptList?.ContainerFromIndex(rows.Count - 1) is not { } presenter) return false;
+        if (!presenter.IsEffectivelyVisible) return false;
+        // 高度为 0 = 新尾行刚入列、布局还没量：这一拍不判末尾，等下一次滚动再问。
+        if (presenter.Bounds.Height <= 0) return false;
+        if (presenter.TranslatePoint(new Point(0, presenter.Bounds.Height), scroll) is not { } bottom)
+            return false;
+        return TranscriptEndContract.IsAtEnd(bottom.Y, scroll.Viewport.Height);
+    }
+
+    /// <summary>行对应的已实现容器（批内成员也能命中）；虚拟化未实现时为 null。</summary>
+    private ContentPresenter? FindRowPresenter(TranscriptRow row)
+    {
+        if (TranscriptList is null) return null;
+        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        {
+            if (!ReferenceEquals(presenter.DataContext, row)) continue;
+            if (!presenter.IsEffectivelyVisible) continue;
+            return presenter;
+        }
+        return null;
+    }
+
+    /// <summary>视口内的顶层行（批内成员不算），按顶边从上到下。</summary>
+    private List<(TranscriptRow Row, double Top)> VisibleTopLevelRows(int limit)
+    {
+        var rows = new List<(TranscriptRow, double)>();
+        var scroll = _scroll;
+        if (TranscriptList is null || scroll is null) return rows;
+        var viewport = scroll.Viewport.Height;
+        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        {
+            if (presenter.DataContext is not TranscriptRow row) continue;
+            if (!presenter.IsEffectivelyVisible) continue;
+            if (presenter.GetVisualAncestors().OfType<ItemsControl>().FirstOrDefault() != TranscriptList) continue;
+            var top = presenter.TranslatePoint(default, scroll)?.Y;
+            if (top is null || top < -presenter.Bounds.Height || top > viewport) continue;
+            rows.Add((row, top.Value));
+        }
+        rows.Sort((a, b) => a.Item2.CompareTo(b.Item2));
+        if (rows.Count > limit) rows.RemoveRange(limit, rows.Count - limit);
+        return rows;
+    }
+
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        ProbeKeyEvent(e);
         if (_vm is null)
         {
             // S0：VM 还没接管时输入卡仍可打字。回车把文本放进本地队列，接管后自动发出（§11-8），
@@ -11676,6 +12217,44 @@ string ComposerChildren(string shellName)
             {
                 return;
             }
+        }
+
+        // 折叠短键（Grok：e 单条 / E 全部 / Ctrl+E 思考 / l 展开 / h 收起）：
+        // 只在焦点不落在输入框、终端或任何文本编辑控件时接管，避免抢走正常键入。
+        if (!ctrl && !e.KeyModifiers.HasFlag(KeyModifiers.Alt)
+            && e.Source is not TextBox && ComposerOf(e.Source) is null && !IsTerminalFocused())
+        {
+            switch (e.Key)
+            {
+                case Key.E when e.KeyModifiers.HasFlag(KeyModifiers.Shift):
+                    ToggleAllFolds();
+                    e.Handled = true;
+                    return;
+                case Key.E:
+                    ToggleFoldTarget();
+                    e.Handled = true;
+                    return;
+                case Key.L or Key.Right:
+                    SetFoldTarget(FoldMode.Expanded);
+                    e.Handled = true;
+                    return;
+                case Key.H or Key.Left:
+                    SetFoldTarget(FoldMode.Collapsed);
+                    e.Handled = true;
+                    return;
+                case Key.R when _rawTarget is not null:
+                    ToggleRawTarget();
+                    e.Handled = true;
+                    return;
+            }
+        }
+        // Ctrl+E 同样对输入框让路：焦点在 TextBox / composer 时它属于文本编辑，不触发全局思考切换。
+        if (ctrl && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E
+            && e.Source is not TextBox && ComposerOf(e.Source) is null && !IsTerminalFocused())
+        {
+            ToggleAllThinking();
+            e.Handled = true;
+            return;
         }
 
         // ChatACP 的 composer 按键优先级（Composer.tsx:212-296）：IME 守卫 → @ 提及浮层 →
@@ -11776,6 +12355,12 @@ string ComposerChildren(string shellName)
         }
 
         if (ctrl && e.Key == Key.K) { _vm.TogglePaletteCommand.Execute(null); e.Handled = true; return; }
+        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.H)
+        {
+            _vm.ToggleThinkingVisibilityCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
         if (ctrl && e.Key == Key.H) { _vm.ToggleHistoryCommand.Execute(null); e.Handled = true; return; }
 
         // C16：Ctrl+Shift+F 打开文件树并对筛选框聚焦；焦点在终端里时让终端做回滚搜索（同键分区，不冲突）。

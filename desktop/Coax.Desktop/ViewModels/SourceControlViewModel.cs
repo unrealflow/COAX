@@ -19,6 +19,12 @@ public partial class SourceControlViewModel : ObservableObject
     private readonly SemaphoreSlim _gitGate = new(1, 1);
     private readonly HashSet<ChangeEntry> _diffLoading = [];
 
+    /// <summary>会话变更台账：Git 覆盖不到的观测条目（工作区外 / 非 Git / 被忽略）从这里补进列表。</summary>
+    private ChangeTracker? _changes;
+
+    /// <summary>本页至少完整刷新过一次；之前台账变化不触发扫描，避免空工作区反复跑 git。</summary>
+    private bool _loaded;
+
     private int _generation;
     private bool _refreshing;
     private bool _refreshAgain;
@@ -35,6 +41,23 @@ public partial class SourceControlViewModel : ObservableObject
 
     /// <summary>本页对应的工作区根目录（探针与外部工具定位仓库用）。</summary>
     public string Root => _root;
+
+    /// <summary>
+    /// 接入会话的变更台账：git 表达不了的观测条目（工作区外路径、非 Git 工作区）
+    /// 也列在本页，作为只读行；Keep / Undo 仍由会话流下方的变更条负责。
+    /// </summary>
+    public void AttachChanges(ChangeTracker changes)
+    {
+        if (ReferenceEquals(_changes, changes)) return;
+        _changes = changes;
+        // 台账在回合里持续增长：页签已经打开过时跟着刷新，别等用户手动点刷新。
+        changes.Entries.CollectionChanged += (_, _) =>
+        {
+            if (_loaded) _ = RefreshAsync();
+        };
+        // 页签先打开、运行后才建：补一次，别等用户手动刷新。
+        if (_loaded) _ = RefreshAsync();
+    }
 
     public ObservableCollection<ChangeEntry> Changes { get; } = [];
 
@@ -172,6 +195,9 @@ public partial class SourceControlViewModel : ObservableObject
     /// <summary>右键「打开文件」：走文件查看器（与文件树同一个打开链）。</summary>
     public event Action<ChangeEntry>? FileRequested;
 
+    /// <summary>「回合快照…」：台账之外，每轮用户输入后的工作区快照由窗口统一展示。</summary>
+    public event Action? TurnHistoryRequested;
+
     /// <summary>
     /// 重扫 git 状态。并发调用合并成一次（页签切换 / 工作区切换 / 操作后刷新会叠在一起），
     /// 扫描本身在线程池（status + numstat 两次 git），过期结果按代次号丢弃。
@@ -226,22 +252,93 @@ public partial class SourceControlViewModel : ObservableObject
             Changes.Add(entry);
         }
 
+        var observed = AppendObservedChanges(root, snapshot);
+
         Branch = snapshot.Branch;
-        Error = snapshot.Error ?? "";
+        // 非 Git 工作区但台账里有改动的：列表照常显示，提示行说明 Git 操作不可用。
+        Error = !snapshot.IsRepo && Changes.Count > 0
+            ? "非 Git 工作区：仅列出工具观测到的改动，Git 操作不可用"
+            : snapshot.Error ?? "";
         ApplySort();
         Summary = !snapshot.IsRepo
-            ? "源代码管理不可用"
+            ? Changes.Count == 0
+                ? "源代码管理不可用"
+                : $"{Changes.Count} 个变更"
             : Changes.Count == 0
                 ? "没有变更"
                 : snapshot.Truncated
                     ? $"{Changes.Count}+ 个变更（仅显示前 {SourceControlService.MaxEntries} 条）"
-                    : $"{Changes.Count} 个变更";
+                    : observed > 0
+                        ? $"{Changes.Count} 个变更（{observed} 个 Git 未覆盖）"
+                        : $"{Changes.Count} 个变更";
         RebuildTree();
         ChangesRebuilt?.Invoke(Changes);
         OnPropertyChanged(nameof(HasChanges));
         OnPropertyChanged(nameof(ShowFlat));
         OnPropertyChanged(nameof(ShowTree));
         Loading = false;
+        _loaded = true;
+    }
+
+    /// <summary>
+    /// 把台账里 Git 表达不了的条目补进列表：工作区外的路径、非 Git 工作区里的改动，
+    /// 以及 git status 列不出的仓库内路径（.gitignore 下的写盘）。
+    /// 这些行没有 Git 路径，行内暂存 / 丢弃不提供（<see cref="ChangeEntry.GitActionable"/> 为 false）。
+    /// 返回补进来的条数。
+    /// </summary>
+    private int AppendObservedChanges(string root, RepoSnapshot snapshot)
+    {
+        if (_changes is null) return 0;
+        string prefix;
+        try
+        {
+            prefix = Path.GetFullPath(root)
+                         .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                     + Path.DirectorySeparatorChar;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+
+        var added = 0;
+        foreach (var entry in _changes.Entries.ToList())
+        {
+            if (entry.Status != ChangeStatus.Pending) continue;
+            string full;
+            try { full = Path.GetFullPath(entry.Path); }
+            catch (Exception) { continue; }
+            var inside = full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            var relative = inside ? Path.GetRelativePath(root, full).Replace('\\', '/') : "";
+            string category;
+            if (inside && snapshot.IsRepo)
+            {
+                // 仓库内的普通改动由 git status 负责。git 列不出来的（.gitignore 下的写盘）
+                // 仍需补进列表；列表被截断时无法判断是否已列出，先不补，避免重复与误标。
+                if (snapshot.Truncated) continue;
+                if (snapshot.Changes.Any(c =>
+                        string.Equals(c.RelativePath.Replace('\\', '/'), relative, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                category = "忽略";
+            }
+            else
+            {
+                category = inside ? "非 Git" : "外部";
+            }
+
+            var folder = inside
+                ? Path.GetDirectoryName(relative)?.Replace('\\', '/') ?? ""
+                : Path.GetDirectoryName(full) ?? "";
+            entry.ScmFolder = category == "外部"
+                ? "外部 · " + folder
+                : folder.Length == 0 ? $"{category} · ./" : $"{category} · {folder}/";
+            entry.ScmTreePath = inside
+                ? category + "/" + relative
+                : "外部/" + entry.FileName;
+            Changes.Add(entry);
+            added++;
+        }
+        return added;
     }
 
     /// <summary>
@@ -261,6 +358,14 @@ public partial class SourceControlViewModel : ObservableObject
     public async Task EnsureDiffAsync(ChangeEntry entry)
     {
         if (entry.DiffReady || !_diffLoading.Add(entry)) return;
+        // 台账条目没有 Git 路径：内容在记账时已经算好；缺 diff 时只给说明，不能拿空路径去问 git。
+        if (entry.GitPath.Length == 0)
+        {
+            _diffLoading.Remove(entry);
+            entry.MarkDiffUnavailable("工具结果条目没有可生成的 Git diff");
+            DiffUpdated?.Invoke(entry);
+            return;
+        }
         // 加载中的说明由宿主按 DiffReady 兜底展示（DiffDisplayNote），条目本身只承载结果。
         var change = new GitChange(entry.GitPath, entry.GitCode);
         var root = _root;
@@ -574,6 +679,9 @@ public partial class SourceControlViewModel : ObservableObject
         });
 
     [RelayCommand]
+    private void ShowTurnHistory() => TurnHistoryRequested?.Invoke();
+
+    [RelayCommand]
     private async Task ShowCommitGraph()
     {
         var result = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
@@ -591,16 +699,20 @@ public partial class SourceControlViewModel : ObservableObject
 
     [RelayCommand]
     private Task StageFile(ChangeEntry? entry) =>
-        entry is null ? Task.CompletedTask : RunAndRefresh(["add", "--", entry.GitPath]);
+        entry is null || entry.GitPath.Length == 0
+            ? Task.CompletedTask
+            : RunAndRefresh(["add", "--", entry.GitPath]);
 
     [RelayCommand]
     private Task UnstageFile(ChangeEntry? entry) =>
-        entry is null ? Task.CompletedTask : RunAndRefresh(["reset", "HEAD", "--", entry.GitPath]);
+        entry is null || entry.GitPath.Length == 0
+            ? Task.CompletedTask
+            : RunAndRefresh(["reset", "HEAD", "--", entry.GitPath]);
 
     [RelayCommand]
     private void DiscardFile(ChangeEntry? entry)
     {
-        if (entry is null) return;
+        if (entry is null || entry.GitPath.Length == 0) return;
         var code = entry.GitCode;
         ShowConfirm("丢弃更改", $"恢复 {entry.FileName} 到 HEAD；未跟踪文件会被删除。",
             async () =>
@@ -686,6 +798,9 @@ public partial class SourceControlViewModel : ObservableObject
         PromptHint = PromptHasOptions ? hint : hint + "\n（没有可选项）";
     }
 
+    /// <summary>宿主发起的破坏性操作确认：复用本页提示浮层，避免再开一套确认 UI。</summary>
+    public void Confirm(string title, string hint, Func<Task> accept) => ShowConfirm(title, hint, accept);
+
     private void ShowConfirm(string title, string hint, Func<Task> accept)
     {
         PromptTitle = title;
@@ -752,13 +867,13 @@ public partial class SourceControlViewModel : ObservableObject
     {
         var primary = SortMode switch
         {
-            "path" => string.Compare(a.GitPath, b.GitPath, StringComparison.OrdinalIgnoreCase),
+            "path" => string.Compare(a.DisplayPath, b.DisplayPath, StringComparison.OrdinalIgnoreCase),
             "status" => string.Compare(a.GitLetter, b.GitLetter, StringComparison.OrdinalIgnoreCase),
             _ => string.Compare(a.FileName, b.FileName, StringComparison.OrdinalIgnoreCase),
         };
         return primary != 0
             ? primary
-            : string.Compare(a.GitPath, b.GitPath, StringComparison.OrdinalIgnoreCase);
+            : string.Compare(a.DisplayPath, b.DisplayPath, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -775,7 +890,7 @@ public partial class SourceControlViewModel : ObservableObject
         var root = new FolderNode("", "");
         foreach (var entry in Changes)
         {
-            var path = entry.DisplayPath.Replace('\\', '/');
+            var path = entry.TreePath.Replace('\\', '/');
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var folder = root;
             for (var i = 0; i < segments.Length - 1; i++)
@@ -818,7 +933,7 @@ public partial class SourceControlViewModel : ObservableObject
                 rows.Add(new SourceControlNode
                 {
                     Name = file.FileName,
-                    Path = file.GitPath,
+                    Path = file.DisplayPath,
                     Depth = depth,
                     Entry = file,
                 });

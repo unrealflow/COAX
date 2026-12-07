@@ -28,7 +28,10 @@ public sealed class GrokSessionOptions
 
     public IReadOnlyList<string> WorkspaceRoots { get; init; } = [];
 
-    /// <summary>关闭后 initialize 仍声明 fs 能力，但反向 fs 请求会被拒绝（用于对照实验）。</summary>
+    /// <summary>
+    /// ACP 反向 fs 总开关。需求 2（2026-12-04）起 Grok 预设默认关闭：initialize 不声明
+    /// readTextFile / writeTextFile，Grok 走自己的文件工具并回报结果；关闭时反向请求返回明确错误。
+    /// </summary>
     public bool FsBridgeEnabled { get; init; } = true;
 
     /// <summary>反向 fs 的读 / 写能力位；默认跟随 <see cref="FsBridgeEnabled"/>（per-agent 可单开一侧）。</summary>

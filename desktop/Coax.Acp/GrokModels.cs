@@ -16,7 +16,10 @@ public static class Json
         if (node is JsonValue v)
         {
             if (v.TryGetValue<long>(out var l)) return l;
+            // 进程内构造的 JsonObject 常用 int 装箱；JsonValue.GetValue<long> 不会替它加宽。
+            if (v.TryGetValue<int>(out var i)) return i;
             if (v.TryGetValue<double>(out var d)) return (long)d;
+            if (v.TryGetValue<string>(out var s) && long.TryParse(s, out var parsed)) return parsed;
         }
         return null;
     }

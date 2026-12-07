@@ -87,6 +87,8 @@
             </MenuItem>
             <Separator />
             <MenuItem Header="显示提交图" Command="{Binding ShowCommitGraphCommand}" />
+            <MenuItem Header="回合快照…" Command="{Binding ShowTurnHistoryCommand}"
+                      ToolTip.Tip="每轮用户输入后的工作区快照（独立影子 Git，保留 3 天）" />
             <MenuItem Header="可视化仓库历史" Command="{Binding VisualizeHistoryCommand}" />
             <Separator />
             <MenuItem Header="显示 Git 输出" Command="{Binding ShowGitOutputCommand}" />
@@ -171,16 +173,16 @@
                       CommandParameter="{Binding}">
                 <Button.ContextFlyout>
                   <MenuFlyout>
-                    <MenuItem Header="暂存更改"
+                    <MenuItem Header="暂存更改" IsVisible="{Binding GitActionable}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                               CommandParameter="{Binding}" />
-                    <MenuItem Header="取消暂存"
+                    <MenuItem Header="取消暂存" IsVisible="{Binding GitActionable}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                               CommandParameter="{Binding}" />
-                    <MenuItem Header="丢弃更改…"
+                    <MenuItem Header="丢弃更改…" IsVisible="{Binding GitActionable}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
                               CommandParameter="{Binding}" />
-                    <Separator />
+                    <Separator IsVisible="{Binding GitActionable}" />
                     <MenuItem Header="打开文件"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
                               CommandParameter="{Binding}" />
@@ -194,7 +196,7 @@
                              Text="{Binding GitLetter}" />
                   <StackPanel Grid.Column="1" Spacing="0">
                     <TextBlock Classes="ftName" Text="{Binding FileName}" />
-                    <TextBlock Classes="fieldDesc" Text="{Binding GitFolderText}"
+                    <TextBlock Classes="fieldDesc" Text="{Binding FolderText}"
                                TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                   <TextBlock Grid.Column="2" Classes="fieldDesc" Text="{Binding DeltaText}"
@@ -236,16 +238,16 @@
                         CommandParameter="{Binding Entry}">
                   <Button.ContextFlyout>
                     <MenuFlyout>
-                      <MenuItem Header="暂存更改"
+                      <MenuItem Header="暂存更改" IsVisible="{Binding Entry.GitActionable}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="取消暂存"
+                      <MenuItem Header="取消暂存" IsVisible="{Binding Entry.GitActionable}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="丢弃更改…"
+                      <MenuItem Header="丢弃更改…" IsVisible="{Binding Entry.GitActionable}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <Separator />
+                      <Separator IsVisible="{Binding Entry.GitActionable}" />
                       <MenuItem Header="打开文件"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
                                 CommandParameter="{Binding Entry}" />

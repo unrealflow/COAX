@@ -606,6 +606,10 @@
   <Style Selector="Border.viewerLine.match">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
   </Style>
+  <!-- 文件引用跳转的目标行：与查找命中的 accent 区分开，避免「跳转行」和「搜索命中」混淆。 -->
+  <Style Selector="Border.viewerLine.target">
+    <Setter Property="Background" Value="{DynamicResource CoaxPurple13}" />
+  </Style>
   <Style Selector="Run.mdLink">
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>

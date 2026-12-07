@@ -96,6 +96,10 @@ public partial class MainWindow
             var back1 = vm.ProbeActivate(s1);
             Check("A3/back-to-s1-draft", back1 && vm.InputText == "DRAFT-S1-" + tag,
                 $"activate={back1} input='{vm.InputText}' expect='DRAFT-S1-{tag}'");
+            // 同一路径的对照：普通会话切换也走 Models.Clear() + 重填，看下拉是否同样丢选择。
+            var a3combo = await Dispatcher.UIThread.InvokeAsync(() =>
+                $"vm='{_vm?.SelectedModel}' combo='{this.FindControl<ComboBox>("ComposerModelSelect")?.SelectedItem as string}'");
+            Add($"[INFO] A3/model-combo {a3combo}");
 
             await vm.AddImageAttachmentAsync(png);
             Check("A4/s1-image", vm.PendingImages.Count == 1, $"images={vm.PendingImages.Count}");
@@ -113,6 +117,54 @@ public partial class MainWindow
                 $"active='{vm.ProbeActiveLocalId}' expect='{s2}'");
             Check("B3/a-draft-restored", vm.InputText == "DRAFT-S2-" + tag,
                 $"input='{vm.InputText}' expect='DRAFT-S2-{tag}'");
+            // 切回来时 Models.Clear() + 重填会把 ComboBox.SelectedItem 双向写回 null；
+            // RestoreSessionSurface 必须重新落一次当前模型，否则 MODEL 停在占位文案「模型」。
+            // 逐拍回读 VM 与控件两侧，区分「VM 已恢复、绑定还没到控件」与「选择被控件丢弃」。
+            async Task<(string Sel, string Com, int Idx, int Items, string Shown, bool Same, string Live)>
+                ReadModelAsync()
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var live = _vm;
+                    var combo = this.FindControl<ComboBox>("ComposerModelSelect");
+                    return (live?.SelectedModel ?? "",
+                        combo?.SelectedItem as string ?? "",
+                        combo?.SelectedIndex ?? -1,
+                        combo?.ItemCount ?? -1,
+                        combo?.SelectionBoxItem as string ?? "",
+                        ReferenceEquals(live, vm),
+                        live is null ? "" : string.Join("|", live.Models));
+                });
+            }
+            for (var tick = 0; tick < 6; tick++)
+            {
+                var s = await ReadModelAsync();
+                Add($"[INFO] B3c/model@{tick * 200}ms selected='{s.Sel}' combo='{s.Com}' " +
+                    $"index={s.Idx} items={s.Items} shown='{s.Shown}' sameVm={s.Same} models=[{s.Live}]");
+                if (s.Com.Length > 0 && string.Equals(s.Com, s.Sel, StringComparison.Ordinal)) break;
+                await Task.Delay(200);
+            }
+            var modelState = await ReadModelAsync();
+            Check("B3b/model-restored",
+                modelState.Sel.Length > 0
+                && modelState.Live.Split('|').Contains(modelState.Sel)
+                && string.Equals(modelState.Com, modelState.Sel, StringComparison.Ordinal)
+                && !string.Equals(modelState.Sel, "模型", StringComparison.Ordinal),
+                $"selected='{modelState.Sel}' combo='{modelState.Com}' shown='{modelState.Shown}' " +
+                $"index={modelState.Idx} items={modelState.Items} sameVm={modelState.Same}");
+            // 诊断：控件把选择丢了之后，重放一次赋值能否恢复（区分「通知没到控件」与「控件拒绝该值」）。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var live = _vm!;
+                var combo = this.FindControl<ComboBox>("ComposerModelSelect");
+                Add($"[INFO] B3d/reapply-before combo='{combo?.SelectedItem as string}' index={combo?.SelectedIndex ?? -1}");
+                var wanted = modelState.Sel;
+                live.SelectedModel = null;
+                live.SelectedModel = wanted;
+            });
+            await Task.Delay(100);
+            var reapplied = await ReadModelAsync();
+            Add($"[INFO] B3d/reapply-after combo='{reapplied.Com}' index={reapplied.Idx} shown='{reapplied.Shown}'");
             vm.ProbeActivate(s1);
             Check("B4/a-s1-image-restored", vm.PendingImages.Count == 1,
                 $"images={vm.PendingImages.Count}");

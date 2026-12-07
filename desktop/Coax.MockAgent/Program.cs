@@ -507,9 +507,22 @@ internal static class Program
 
             await CommandsAsync(ct).ConfigureAwait(false);
 
-            // 思考流
+            // 思考流：长推理样本（多段 + 长物理行），会话流的尾部 3 个视觉行与软换行要以它为准。
             var thought = "用户要的是" + (text.Length > 60 ? text[..60] + "…" : text) +
-                          "。先看工作目录里有什么，把要改的文件读出来，再决定改动点。";
+                          "。先看工作目录里有什么，把要改的文件读出来，再决定改动点。" +
+                          "这一段故意写得长一些：Grok 的思考块在收起到尾部预览时按视觉行取最后三行，" +
+                          "长物理行会先按控件宽度软换行再计数，所以这里每一段都超过一行宽。" +
+                          "第二步核对写入通道：反向 fs 的 read_text_file 与 write_text_file 是否都走同一套守卫，" +
+                          "写回时要保留 EOL 与 BOM，stale-write 失败要能看见原因。" +
+                          "第三步把终端与权限卡串起来：terminal/create → wait_for_exit → output → release，" +
+                          "权限卡在自动批准档位下只留审计行。" +
+                          "最后回头看会话流的折叠态：思考、工具、批行各自停在哪个状态，双击表头是否只走一次切换。";
+            // 尾部带上真实 Markdown 结构：尾部预览必须走 Markdown 控件的实际排版，
+            // 粗体 / 行内代码 / 列表都要能在尾部窗口里看见。
+            thought += "\n\n**尾部结论**：思考预览按真实排版取行，行内 `read_text_file` 与 `write_text_file` 不再按单字符宽度估算。\n" +
+                       "1. 比例字体折行由文本布局决定\n" +
+                       "2. 尾部窗口只保留最后三个正文行\n" +
+                       "最后一行作为尾部锚点：**markdown tail anchor** 与 `tail-code`。";
             foreach (var chunk in Chunk(thought, 6))
             {
                 await UpdateAsync(new JsonObject
@@ -559,14 +572,17 @@ internal static class Program
                 ["sessionId"] = SessionId,
                 ["path"] = Absolute(NotesFile),
             }, ct).ConfigureAwait(false);
-            var existing = read is null ? null : Str(read, "content");
+            var existing = read is not null ? Str(read, "content") : ReadLocal(NotesFile);
             await ToolDoneAsync("call_read_1", "read", "read_file",
                 existing is null ? "读取 " + NotesFile + "（文件不存在，按新建处理）"
                                  : $"读取 {NotesFile}（{existing.Length} 字符）",
-                existing is null ? "文件不存在" : Truncate(existing, 800), "completed", unit, ct).ConfigureAwait(false);
+                existing is null ? "文件不存在" : existing, "completed", unit, ct).ConfigureAwait(false);
 
             // 2) 写文件（反向 fs → 变更条 + Keep/Undo）
-            var next = (existing is null ? "# mock-notes\n" : existing.TrimEnd() + "\n\n") +
+            // mock-notes.md 会跨多轮累积；截到固定长度，避免取证文件无限增长把会话流撑成几十万像素。
+            var seed = existing is { Length: > 0 } ? existing : "# mock-notes\n";
+            if (seed.Length > 1200) seed = seed[..1200];
+            var next = seed.TrimEnd() + "\n\n" +
                        "## 模拟 agent 追加（" + DateTimeOffset.Now.ToString("HH:mm:ss") + "）\n" +
                        "- 写入通道：fs/write_text_file 反向桥\n" +
                        "- 写守卫：stale-write + EOL/BOM 保真\n";
@@ -578,9 +594,11 @@ internal static class Program
                 ["path"] = Absolute(NotesFile),
                 ["content"] = next,
             }, ct).ConfigureAwait(false);
+            // 反向 fs 关闭时（Grok 预设默认），真实 agent 用自己的文件工具直接写盘；mock 同样回落。
+            var writeOk = written is not null || WriteLocal(NotesFile, next);
             await ToolDoneAsync("call_write_2", "edit", "write_file",
-                written is null ? "写入失败：" + NotesFile : $"写入 {NotesFile}（{next.Length} 字符）",
-                written is null ? "反向写请求失败" : next, written is null ? "failed" : "completed", unit, ct)
+                writeOk ? $"写入 {NotesFile}（{next.Length} 字符）" : "写入失败：" + NotesFile,
+                writeOk ? next : "反向写请求失败", writeOk ? "completed" : "failed", unit, ct)
                 .ConfigureAwait(false);
 
             // 2b) 工具批（nx `.tool-row--batch`）：连发三个 read，让会话流里出现「查看 3 个文件」批。
@@ -595,8 +613,28 @@ internal static class Program
                 var batchId = "call_read_batch_" + (i + 1);
                 await ToolAsync(batchId, "read_file", "read", "Read", false,
                     new JsonObject { ["target_file"] = batchReads[i] }, unit, ct).ConfigureAwait(false);
+                // 第三条给多行正文：read 的 Truncated 预览按 5 头 + 3 尾 + 省略号呈现，
+                // 预览卡要有超过 9 个视觉行的样本才能看出 MaxLines 真的在裁剪。
+                var batchBody = i == 0
+                    ? "public sealed partial class TranscriptRow\n{\n    public bool IsSelected { get; set; }\n\n" +
+                      "    public virtual int EstimatedChars => 0;\n\n" +
+                      "    public void SetFoldMode(FoldMode mode) => FoldMode = mode;\n\n" +
+                      "    // 这是一行刻意写得很长的注释：预览按控件列宽软换行后计数，" +
+                      "超过四十八列的部分要折到下一视觉行，最后三行才进尾部预览。\n" +
+                      "    public FoldMode NextFoldMode(bool running) =>\n" +
+                      "        FoldContract.NextTool(FoldMode, running);\n\n" +
+                      "    public string Role => \"tool\";\n" +
+                      "    public string KindTag => \"read\";\n" +
+                      "    public string PreviewText => FoldPreview.Tail(Body, 3);\n" +
+                      "    public bool IsFailed { get; private set; }\n" +
+                      "    public bool IsRunning { get; private set; }\n" +
+                      "    public bool IsCompleted => !IsFailed && !IsRunning;\n" +
+                      "    public string Title => Name;\n" +
+                      "    public string Name { get; }\n" +
+                      "    public string Body { get; }\n}\n"
+                    : "模拟批读取";
                 await ToolDoneAsync(batchId, "read", "read_file",
-                    $"读取 {batchReads[i]}（批内第 {i + 1} 条）", "模拟批读取", "completed", unit, ct)
+                    $"读取 {batchReads[i]}（批内第 {i + 1} 条）", batchBody, "completed", unit, ct)
                     .ConfigureAwait(false);
             }
 
@@ -674,6 +712,314 @@ internal static class Program
                 new JsonObject { ["target_file"] = "mcp/status.json" }, unit, ct).ConfigureAwait(false);
             await ToolDoneAsync("call_json_5", "other", "mcp__chatacp__status",
                 "MCP 状态", statusJson, "completed", unit, ct).ConfigureAwait(false);
+
+            // 4d) Web / 记忆工具：ACP 的 kind 粒度更粗（web_search 也是 search、memory_search 是 other），
+            // 客户端必须按工具名分桶：WebSearch 按引用域名去重，WebFetch 仍按调用次数。
+            await ToolAsync("call_web_search_6a", "web_search", "search", "Web Search", true,
+                new JsonObject { ["query"] = "coax 折叠 对标" }, unit, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_web_search_6a", "search", "web_search",
+                "Web search: \"coax 折叠 对标\"",
+                "1. Grok fold blocks — https://a.example.com/fold\n" +
+                "2. Scrollback notes — https://b.example.com/notes\n" +
+                "3. More fold blocks — https://a.example.com/fold/more",
+                "completed", unit, ct).ConfigureAwait(false);
+            await ToolAsync("call_web_fetch_6b", "web_fetch", "fetch", "Fetch", true,
+                new JsonObject { ["url"] = "https://docs.example.com/scrollback" }, unit, ct)
+                .ConfigureAwait(false);
+            await ToolDoneAsync("call_web_fetch_6b", "fetch", "web_fetch",
+                "Fetch: https://docs.example.com/scrollback",
+                "Scrollback folding\n==================\nread: head 5 + tail 3\n" +
+                "execute: head 2 + tail 3\nother tools: head 3\nusers: 3 visual lines",
+                "completed", unit, ct).ConfigureAwait(false);
+            // 4d-1) 子代理 lifecycle：走真实的 _x.ai/session_notification（spawned → progress →
+            // finished），让桌面端按通知建行 / 推进 / 落终态；一个完成、一个保持运行，
+            // 组头应同时出现运行中与已完成两种态。
+            var subA = "sub_parity_a";
+            var subB = "sub_parity_b";
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subA,
+                    ["attempt_id"] = "att-a1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-a",
+                    ["subagent_type"] = "explore",
+                    ["description"] = "核对折叠预览的视觉行预算",
+                    ["agentAddress"] = "agent://mock/child-a",
+                },
+                // 通知序号：Grok 的 _meta.eventId（"{sessionId}-{counter}"）。
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-101" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_progress",
+                    ["subagent_id"] = subA,
+                    ["attempt_id"] = "att-a1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-a",
+                    ["duration_ms"] = 18_400,
+                    ["turn_count"] = 1,
+                    ["tool_call_count"] = 3,
+                    ["tokens_used"] = 6_200,
+                    ["context_window_tokens"] = 200_000,
+                    ["context_usage_pct"] = 3,
+                    ["tools_used"] = new JsonArray { "read_file", "grep", "read_file" },
+                    ["error_count"] = 0,
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-102" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subB,
+                    ["attempt_id"] = "att-b1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-b",
+                    ["subagent_type"] = "general-purpose",
+                    ["description"] = "核对 sticky prompt 与 Markdown H4–H6",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-104" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_progress",
+                    ["subagent_id"] = subB,
+                    ["attempt_id"] = "att-b1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-b",
+                    ["duration_ms"] = 9_100,
+                    ["turn_count"] = 1,
+                    ["tool_call_count"] = 2,
+                    ["tokens_used"] = 3_400,
+                    ["context_window_tokens"] = 200_000,
+                    ["context_usage_pct"] = 2,
+                    ["tools_used"] = new JsonArray { "read_file" },
+                    ["error_count"] = 0,
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-105" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_finished",
+                    ["subagent_id"] = subA,
+                    ["attempt_id"] = "att-a1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-a",
+                    ["status"] = "completed",
+                    ["tool_calls"] = 6,
+                    ["turns"] = 2,
+                    ["duration_ms"] = 42_300,
+                    ["tokens_used"] = 9_500,
+                    ["output"] = "read 5+3、execute 2+3、思考尾 3 已核对。",
+                    ["will_wake"] = false,
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-103" },
+            }).ConfigureAwait(false);
+
+            // 4d-2) attempt 生命周期：完成先于 spawn 到达（暂存，spawn 补齐后直接落终态），
+            // 随后同一子代理开第二个 attempt；再补一条旧 attempt 的迟到完成，不得覆盖新 attempt 的运行态。
+            var subC = "sub_parity_c";
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_finished",
+                    ["subagent_id"] = subC,
+                    ["attempt_id"] = "att-c1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-c",
+                    ["status"] = "completed",
+                    ["tool_calls"] = 2,
+                    ["turns"] = 1,
+                    ["duration_ms"] = 8_600,
+                    ["tokens_used"] = 2_100,
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-106" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subC,
+                    ["attempt_id"] = "att-c1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-c",
+                    ["subagent_type"] = "explore",
+                    ["description"] = "迟到完成先暂存、spawn 补齐后落终态",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-107" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subC,
+                    ["attempt_id"] = "att-c2",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-c",
+                    ["subagent_type"] = "explore",
+                    ["description"] = "重试的第二个 attempt，不应被旧完成覆盖",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-108" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_finished",
+                    ["subagent_id"] = subC,
+                    ["attempt_id"] = "att-c1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-c",
+                    ["status"] = "failed",
+                    ["duration_ms"] = 8_700,
+                    ["error"] = "stale replay",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-109" },
+            }).ConfigureAwait(false);
+
+            // 4d-3) 旧 attempt 仍在运行时被新 attempt 接管：旧行按 Grok 的 ApplyNewAttempt → finish_running
+            // 收尾（status=superseded，不再计入运行数），旧 attempt 的迟到完成只记账，新 attempt 继续运行。
+            var subD = "sub_parity_d";
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subD,
+                    ["attempt_id"] = "att-d1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-d",
+                    ["subagent_type"] = "explore",
+                    ["description"] = "旧 attempt 仍在运行时被接管",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-110" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_progress",
+                    ["subagent_id"] = subD,
+                    ["attempt_id"] = "att-d1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-d",
+                    ["duration_ms"] = 1_200,
+                    ["turn_count"] = 1,
+                    ["tool_call_count"] = 1,
+                    ["tokens_used"] = 600,
+                    ["tools_used"] = new JsonArray { "read_file" },
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-111" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_spawned",
+                    ["subagent_id"] = subD,
+                    ["attempt_id"] = "att-d2",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-d",
+                    ["subagent_type"] = "explore",
+                    ["description"] = "接管后的新 attempt，继续运行",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-112" },
+            }).ConfigureAwait(false);
+            await NotifyAsync("_x.ai/session_notification", new JsonObject
+            {
+                ["sessionId"] = SessionId,
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "subagent_finished",
+                    ["subagent_id"] = subD,
+                    ["attempt_id"] = "att-d1",
+                    ["parent_session_id"] = SessionId,
+                    ["child_session_id"] = "mock-child-d",
+                    ["status"] = "failed",
+                    ["duration_ms"] = 1_300,
+                    ["error"] = "stale replay",
+                },
+                ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-113" },
+            }).ConfigureAwait(false);
+            await ToolAsync("call_memory_6c", "memory_search", "other", "Memory Search", true,
+                new JsonObject { ["query"] = "coax 折叠" }, unit, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_memory_6c", "other", "memory_search",
+                "Memory search: \"coax 折叠\"",
+                "1. memory/coax.md:10-25  (score: 0.72, global)\n" +
+                "2. memory/avalonia.md:3-9  (score: 0.41, workspace)",
+                "completed", unit, ct).ConfigureAwait(false);
+
+            // 4e) 长串截断组：12 条 / 30 条连续 Other 工具，走生产 AppendDisplayRow →
+            // CollapseTruncation 的扫描路径（不经过探针人工组装）。正文把两段 run 断开。
+            for (var i = 0; i < 12; i++)
+            {
+                var probeId = "call_probe_12_" + i;
+                await ToolAsync(probeId, "probe_tick", "other", "Tick", true,
+                    new JsonObject { ["i"] = i }, 0, ct).ConfigureAwait(false);
+                await ToolDoneAsync(probeId, "other", "probe_tick", "Tick " + i, "tick " + i, "completed", 0, ct)
+                    .ConfigureAwait(false);
+            }
+            foreach (var chunk in Chunk("截断组断点。", 8))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
+            for (var i = 0; i < 30; i++)
+            {
+                var probeId = "call_probe_30_" + i;
+                await ToolAsync(probeId, "probe_tick", "other", "Tick", true,
+                    new JsonObject { ["i"] = i }, 0, ct).ConfigureAwait(false);
+                await ToolDoneAsync(probeId, "other", "probe_tick", "Tick " + i, "tick " + i, "completed", 0, ct)
+                    .ConfigureAwait(false);
+            }
+            foreach (var chunk in Chunk("截断组样本结束。", 8))
+            {
+                await UpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                }, unit, ct).ConfigureAwait(false);
+            }
+            // 4e-2) 大输出（约 78 KB）：超过 64 000 字符的内联上限，「查看全文」入口与浮层才可见。
+            var bigBody = string.Join('\n',
+                Enumerable.Range(0, 3_000).Select(i => $"line-{i:0000} " + new string('x', 20)));
+            await ToolAsync("call_big_output", "run_terminal_command", "execute", "Run", true,
+                new JsonObject { ["command"] = "mock large output" }, 0, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_big_output", "execute", "run_terminal_command",
+                "Run: mock large output", bigBody, "completed", 0, ct).ConfigureAwait(false);
+
+            await ToolAsync("call_probe_tail", "probe_tail", "other", "Tail", true,
+                new JsonObject(), 0, ct).ConfigureAwait(false);
+            await ToolDoneAsync("call_probe_tail", "other", "probe_tail", "Tail", "tail", "completed", 0, ct)
+                .ConfigureAwait(false);
 
             await UsageAsync(totalTokens * 2 / 3, ct).ConfigureAwait(false);
 
@@ -1171,6 +1517,17 @@ internal static class Program
                 ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"历史回放第 {i} 段。" },
             }, 20, ct).ConfigureAwait(false);
         }
+        // 回放的最后一段是思考：FinishReplay 的收尾要把它套成粘性结束态（Grok 的 load 后全部收起）。
+        // 没有这条尾巴，回放收尾的 FinishReplayThought 永远走不到。
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "agent_thought_chunk",
+            ["content"] = new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = "历史回放：最后一段思考，回放结束时应当按粘性态收起。",
+            },
+        }, 20, ct).ConfigureAwait(false);
     }
 
     private static async Task UpdateAsync(JsonObject update, int delayMs, CancellationToken ct)
@@ -1229,6 +1586,33 @@ internal static class Program
 
     private static string Absolute(string relative) =>
         Path.IsPathRooted(relative) ? relative : Path.GetFullPath(Path.Combine(_cwd, relative));
+
+    /// <summary>反向 fs 关闭时的本地落盘：真实 agent 走自己的文件工具，mock 用这段保持同构。</summary>
+    private static bool WriteLocal(string relative, string content)
+    {
+        try
+        {
+            File.WriteAllText(Absolute(relative), content);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadLocal(string relative)
+    {
+        try
+        {
+            var path = Absolute(relative);
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     private static string Truncate(string text, int max) =>
         text.Length <= max ? text : text[..max] + "…";

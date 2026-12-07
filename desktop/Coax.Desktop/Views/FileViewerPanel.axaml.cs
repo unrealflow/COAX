@@ -13,6 +13,7 @@ public partial class FileViewerPanel : UserControl
     private ItemsControl? _lines;
     private ItemsControl? _tabs;
     private TextBox? _findBox;
+    private ScrollViewer? _lineScroll;
     private FileViewerViewModel? _attached;
 
     public FileViewerPanel()
@@ -21,6 +22,7 @@ public partial class FileViewerPanel : UserControl
         _lines = this.FindControl<ItemsControl>("LineList");
         _tabs = this.FindControl<ItemsControl>("EditorTabs");
         _findBox = this.FindControl<TextBox>("FindBox");
+        _lineScroll = this.FindControl<ScrollViewer>("LineScroll");
         AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) => Attach(Vm);
     }
@@ -36,13 +38,35 @@ public partial class FileViewerPanel : UserControl
             _attached.Tabs.CollectionChanged -= OnTabsChanged;
             _attached.PropertyChanged -= OnViewerPropertyChanged;
             _attached.RequestClipboardText -= OnClipboardTextRequested;
+            _attached.ScrollToLineRequested -= OnScrollToLineRequested;
         }
         _attached = vm;
         if (vm is null) return;
         vm.Tabs.CollectionChanged += OnTabsChanged;
         vm.PropertyChanged += OnViewerPropertyChanged;
         vm.RequestClipboardText += OnClipboardTextRequested;
+        vm.ScrollToLineRequested += OnScrollToLineRequested;
         ScrollActiveTabIntoView();
+    }
+
+    /// <summary>
+    /// 文件引用跳转到第 N 行：虚拟化列表只实例化视口内的行，目标行通常还没建控件。
+    /// 先按首行高度估算目标偏移，滚过去后再让已实现的行容器做精确 <c>BringIntoView</c>。
+    /// </summary>
+    private void OnScrollToLineRequested(int index)
+    {
+        if (_lineScroll is null || _lines is null || index < 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            var first = _lines.ContainerFromIndex(0) as Control;
+            var rowHeight = first?.Bounds.Height is > 0 and var h ? h : 18;
+            _lineScroll.Offset = new Avalonia.Vector(
+                _lineScroll.Offset.X, Math.Max(0, index * rowHeight - 60));
+            Dispatcher.UIThread.Post(() =>
+            {
+                (_lines.ContainerFromIndex(index) as Control)?.BringIntoView();
+            }, DispatcherPriority.Loaded);
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollActiveTabIntoView();

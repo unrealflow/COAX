@@ -104,7 +104,7 @@
          空态与它们同格叠放，才能像工作台空态那样在整格里垂直居中。 -->
     <Panel>
       <!-- 文本 / 代码：行号 + 高亮行 -->
-      <ScrollViewer IsVisible="{Binding ShowText}" VerticalScrollBarVisibility="Auto"
+      <ScrollViewer x:Name="LineScroll" IsVisible="{Binding ShowText}" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Auto">
         <ItemsControl x:Name="LineList" ItemsSource="{Binding Lines}">
           <ItemsControl.ItemsPanel>
@@ -115,7 +115,7 @@
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:ViewerLine">
-              <Border Classes="viewerLine" Classes.match="{Binding IsMatch}">
+              <Border Classes="viewerLine" Classes.match="{Binding IsMatch}" Classes.target="{Binding IsTarget}">
               <Grid ColumnDefinitions="Auto,*">
                 <TextBlock Grid.Column="0" Classes="codeLineNo" Text="{Binding LineNo}" />
                 <ItemsControl Grid.Column="1" ItemsSource="{Binding Tokens}">

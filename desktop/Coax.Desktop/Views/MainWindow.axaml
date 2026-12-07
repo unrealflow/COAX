@@ -504,8 +504,12 @@
          但它与 `.messages` 同元素；实测参考截图里脊柱轨距面板左缘 25px = 12 + 轨道中心 13）。
          nx 用 `scrollbar-gutter:stable` 常留滚动条槽位，Avalonia 的滚动条叠加在内容之上，
          所以右侧固定留 16px 等价于该槽位。 -->
+    <!-- 点击会话流里的按钮会把焦点交给它；ScrollViewer 默认在焦点变化时 BringIntoView，
+         表头只要半露在视口边缘就会把整段内容拽动（点击位置失锚）。
+         阅读位置的锚定交给行锚点与三态，这里关掉焦点滚动。 -->
     <ScrollViewer x:Name="TranscriptScroll" Padding="12,14,16,18"
                   Background="{DynamicResource CoaxTranscriptGlow}"
+                  BringIntoViewOnFocusChange="False"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <DockPanel>
         <!-- nx `.load-earlier{width:calc(100% - 24px);margin:8px 12px 4px;padding:6px 10px;
@@ -513,10 +517,11 @@
              Avalonia 的 Border 无虚线属性，虚线由同尺寸 Rectangle 的 StrokeDashArray 承担。 -->
         <Grid DockPanel.Dock="Top" Margin="12,8,12,4" IsVisible="{Binding HasEarlier}">
           <Rectangle Classes="dashed" />
-          <Button Classes="loadEarlier" Content="加载更早的消息"
+          <Button Classes="loadEarlier" Content="{Binding LoadEarlierText}"
+                  ToolTip.Tip="{Binding LoadEarlierTip}"
                   Command="{Binding LoadEarlierCommand}" />
         </Grid>
-      <ItemsControl ItemsSource="{Binding DisplayRows}">
+      <ItemsControl x:Name="TranscriptList" ItemsSource="{Binding DisplayRows}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
@@ -527,12 +532,22 @@
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
           <ControlTheme TargetType="ContentPresenter">
-            <Setter Property="Margin" Value="0,0,0,12" />
+            <!-- 行距跟随行本身：被组吞并、整行不画的思考行把 12px 一并收起，避免虚空隙。 -->
+            <Setter Property="Margin" Value="{ReflectionBinding ContainerMargin}" />
           </ControlTheme>
         </ItemsControl.ItemContainerTheme>
       </ItemsControl>
       </DockPanel>
     </ScrollViewer>
+
+    <!-- 粘性提示头（Grok Build 的 sticky prompt）：视口上方最近一条用户输入；
+         滚到该提示本身时隐藏，避免同一条消息出现两次。 -->
+    <Border x:Name="StickyPrompt" Classes="stickyPrompt" IsVisible="False"
+            VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="12,2,16,0"
+            IsHitTestVisible="False">
+      <TextBlock x:Name="StickyPromptText" Classes="stickyPromptText" Text=""
+                 MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+    </Border>
 
     <!-- nx `@20869 .transcript.messages.virtuoso-host{-webkit-mask-image:linear-gradient(
          to bottom,#000 0,#000 calc(100% - 20px),transparent 100%)}`：会话流末尾 20px 淡出。
@@ -743,12 +758,15 @@
                                 CommandParameter="{Binding}" />
                         <TextBlock Grid.Column="2" Classes="delta" Text="{Binding DeltaText}" Margin="8,0" />
                         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
-                          <Button Classes="miniBtn keep" Content="保留"
+                          <Button Classes="miniBtn keep" Content="保留" IsVisible="{Binding CanKeep}"
                                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).KeepChangeCommand}"
                                   CommandParameter="{Binding}" />
-                          <Button Classes="miniBtn undo" Content="撤销"
+                          <Button Classes="miniBtn undo" Content="撤销" IsVisible="{Binding CanUndo}"
                                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UndoChangeCommand}"
                                   CommandParameter="{Binding}" />
+                          <TextBlock Classes="changeBlocked" Text="{Binding UndoShortReason}"
+                                     ToolTip.Tip="{Binding UndoHint}"
+                                     IsVisible="{Binding ShowUndoBlocked}" />
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -2586,10 +2604,9 @@
                               </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
-                              <!-- 虚拟化面板没有 Spacing：行距移到容器主题。12 = App.axaml 的 CoaxSpaceLg
-                                   （Thickness 里不能嵌 DynamicResource，这里按同一 token 取值）。 -->
+                              <!-- 虚拟化面板没有 Spacing：行距移到容器主题（同上，隐藏行归零）。 -->
                               <ControlTheme TargetType="ContentPresenter">
-                                <Setter Property="Margin" Value="0,0,0,12" />
+                                <Setter Property="Margin" Value="{ReflectionBinding ContainerMargin}" />
                               </ControlTheme>
                             </ItemsControl.ItemContainerTheme>
                           </ItemsControl>
@@ -3635,6 +3652,8 @@
                         <TextBlock Classes="fieldDesc" Text="{Binding DeltaText}" />
                         <TextBlock Classes="fieldDesc" Text="{Binding Note}"
                                    IsVisible="{Binding HasNote}" TextWrapping="Wrap" />
+                        <TextBlock Classes="fieldDesc" Text="{Binding SourceNote}"
+                                   IsVisible="{Binding HasSourceNote}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Button>
                   </DataTemplate>
@@ -3706,6 +3725,89 @@
     </Border>
 
 
+
+    <!-- 工具输出全文：内联段按字符上限渲染，完整正文在这里滚动查看（替掉不可达的中段）。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640"
+            Width="{DynamicResource CoaxOverlayW880}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
+            svc:FocusTrap.IsEnabled="True"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding ToolOutputOpen}"
+            IsVisible="{Binding ToolOutputOpen}" ZIndex="21">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding ToolOutputTitle}"
+                     TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="1" Classes="miniBtn" Content="复制"
+                  Command="{Binding CopyToolOutputCommand}" />
+          <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="关闭"
+                  Command="{Binding CloseOverlaysCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                      Margin="0,6,0,0">
+          <SelectableTextBlock Classes="toolOutputText" Text="{Binding ToolOutputText}" />
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- 回合快照：每轮用户输入后的工作区状态（独立影子 Git，保留 3 天）。 -->
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640"
+            Width="{DynamicResource CoaxOverlayW980}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
+            svc:FocusTrap.IsEnabled="True"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            Classes.shown="{Binding TurnHistoryOpen}"
+            IsVisible="{Binding TurnHistoryOpen}" ZIndex="21">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="回合快照（本工作区，保留 3 天）" />
+          <Button Grid.Column="1" Classes="miniBtn" Content="恢复到选中回合"
+                  Command="{Binding RestoreTurnHistoryCommand}" />
+          <Button Grid.Column="2" Classes="miniBtn" Content="刷新"
+                  Command="{Binding OpenTurnHistoryCommand}" />
+          <Button Grid.Column="3" Classes="miniBtn" Content="{Binding TurnHistoryPauseText}"
+                  ToolTip.Tip="暂停后新回合不再记录，已有记录保留"
+                  Command="{Binding ToggleTurnHistoryPauseCommand}" />
+          <Button Grid.Column="4" Classes="miniBtn" Content="清除全部"
+                  ToolTip.Tip="删除本工作区的全部回合快照，不可恢复"
+                  Command="{Binding ClearTurnHistoryCommand}" />
+          <Button Grid.Column="5" Classes="iconBtn" ToolTip.Tip="关闭"
+                  Command="{Binding CloseOverlaysCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <Grid ColumnDefinitions="280,*" Margin="0,6,0,0">
+          <Border Grid.Column="0" Classes="diffNav">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding TurnHistoryRows}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:TurnHistoryRow">
+                    <Button Classes="diffNavItem" Classes.selected="{Binding IsSelected}"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectTurnHistoryCommand}"
+                            CommandParameter="{Binding}">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold"
+                                   FontSize="{DynamicResource CoaxFsChrome}" TextWrapping="Wrap" />
+                        <TextBlock Classes="fieldDesc" Text="{Binding Meta}" />
+                      </StackPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+          <Panel Grid.Column="1" Margin="8,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                          IsVisible="{Binding HasTurnHistoryDiff}">
+              <SelectableTextBlock Classes="toolOutputText" Text="{Binding TurnHistoryDiff}" />
+            </ScrollViewer>
+            <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                       IsVisible="{Binding !HasTurnHistoryDiff}"
+                       Text="没有回合记录。非 Git 工作区不记录；超过 3 天的记录会自动清理。" />
+          </Panel>
+        </Grid>
+      </DockPanel>
+    </Border>
 
     <!-- ══════════ 锚定浮层（nx 里是 portal 到 body 的 `position:fixed` 浮层）══════════
          nx 的 `NavPopover` 挂到 body：注释写明「`.workers-nav` 带 backdrop-filter，留在里面的 `fixed`

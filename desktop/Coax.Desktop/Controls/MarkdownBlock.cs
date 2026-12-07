@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
@@ -11,6 +10,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using ChatACP.WorkerServer.Core.Text;
+using Coax.Acp;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop.Controls;
@@ -34,15 +34,13 @@ public sealed class MarkdownBlock : ContentControl
     private static readonly FontFamily Mono = FontFamily.Parse("Cascadia Mono,Consolas,ui-monospace,monospace");
 
     /// <summary>
-    /// 行内文件引用：`path/to/file.cs:12-18` 形态。参考端把这种行内代码转成可点的文件锚点，
-    /// 这里按同一形态识别（可带盘符与行号范围），命中就挂 <c>mdFileRef</c> 并记住原文。
+    /// Run 本身没有 Tag：文件引用的原文挂在弱表上，控件释放后自动回收。
+    /// 行内代码、正文裸路径与工具链接共用这张表；行号后缀由 <see cref="FileRefParser"/> 统一解析。
     /// </summary>
-    private static readonly Regex FileRefPattern = new(
-        @"^(?:[A-Za-z]:)?(?:[\w.@\-]+[\\/])*[\w.@\-]+\.(?:cs|csproj|sln|ts|tsx|js|jsx|mjs|cjs|json|jsonc|md|html?|css|scss|less|ps1|psm1|py|xml|axaml|xaml|cshtml|razor|yml|yaml|toml|go|rs|java|kt|kts|cpp|cc|c|h|hpp|txt|sh|bat|cmd|ini|cfg|conf|sql|proto|gradle|lock)(?::\d+(?:-\d+)?)?$",
-        RegexOptions.Compiled);
-
-    /// <summary>Run 本身没有 Tag：文件引用的原文挂在弱表上，控件释放后自动回收。</summary>
     private static readonly ConditionalWeakTable<Run, string> FileRefs = new();
+
+    /// <summary>Markdown 链接 <c>[文本](目标)</c> 的目标：点击时按字符命中这一段，而不是整段首个链接。</summary>
+    private static readonly ConditionalWeakTable<Run, string> LinkTargets = new();
 
     public static readonly RoutedEvent<FileRefEventArgs> FileRefInvokedEvent =
         RoutedEvent.Register<MarkdownBlock, FileRefEventArgs>(nameof(FileRefInvoked), RoutingStrategies.Bubble);
@@ -115,13 +113,26 @@ public sealed class MarkdownBlock : ContentControl
         var point = e.GetPosition(tb) - new Point(tb.Padding.Left, tb.Padding.Top);
         var hit = layout.HitTestPoint(point);
         if (!hit.IsInside) return;
-        if (FindFileRefAt(inlines, hit.TextPosition) is not { } reference) return;
-        RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = reference });
-        e.Handled = true;
+        if (FindInlineAt(inlines, hit.TextPosition) is not { } target) return;
+
+        if (target.Link is { Length: > 0 } link)
+        {
+            e.Handled = true;
+            OpenLinkTarget(link);
+            return;
+        }
+
+        if (target.Reference is { Length: > 0 } reference)
+        {
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = reference });
+            e.Handled = true;
+        }
     }
 
+    private readonly record struct InlineTarget(string? Reference, string? Link);
+
     /// <summary>按字符位置顺序回查行内元素；行内公式/图片占一个位置，与 TextLayout 的文本位置对齐。</summary>
-    private static string? FindFileRefAt(InlineCollection inlines, int position)
+    private static InlineTarget? FindInlineAt(InlineCollection inlines, int position)
     {
         var offset = 0;
         foreach (var inline in inlines)
@@ -130,10 +141,13 @@ public sealed class MarkdownBlock : ContentControl
             {
                 case Run run:
                     var length = run.Text?.Length ?? 0;
-                    if (position >= offset && position < offset + length
-                        && FileRefs.TryGetValue(run, out var reference))
+                    if (position >= offset && position < offset + length)
                     {
-                        return reference;
+                        if (FileRefs.TryGetValue(run, out var reference))
+                            return new InlineTarget(reference, null);
+                        if (LinkTargets.TryGetValue(run, out var link))
+                            return new InlineTarget(null, link);
+                        return null;
                     }
 
                     offset += length;
@@ -252,7 +266,7 @@ public sealed class MarkdownBlock : ContentControl
                 Focusable = false,
             };
             AppendInlines(tb.Inlines!, joined);
-            AttachLinkHandler(tb, joined);
+            MarkInteractive(tb);
             panel.Children.Add(tb);
             paragraph.Clear();
         }
@@ -356,7 +370,7 @@ public sealed class MarkdownBlock : ContentControl
                 var tb = new SelectableTextBlock
                 {
                     TextWrapping = TextWrapping.Wrap,
-                    Classes = { level <= 1 ? "mdH1" : level == 2 ? "mdH2" : "mdH3" },
+                    Classes = { level switch { 1 => "mdH1", 2 => "mdH2", 3 => "mdH3", 4 => "mdH4", 5 => "mdH5", _ => "mdH6" } },
                     Focusable = false,
                 };
                 AppendInlines(tb.Inlines!, body);
@@ -389,7 +403,7 @@ public sealed class MarkdownBlock : ContentControl
                     Focusable = false,
                 };
                 AppendInlines(tb.Inlines!, quote);
-                AttachLinkHandler(tb, quote);
+                MarkInteractive(tb);
                 panel.Children.Add(new Border { Classes = { "mdQuote" }, Child = tb });
                 continue;
             }
@@ -599,76 +613,65 @@ public sealed class MarkdownBlock : ContentControl
     };
 
     /// <summary>
-    /// 段落含 `[文本](链接)` 时整行可点：点开第一个链接。Avalonia 的 Inline 不接收指针事件，
-    /// 所以点击落点是承载 Inline 的 TextBlock（单段多链接的精确命中留作后续增强）。
+    /// 链接目标分派：<c>http(s)</c> / <c>mailto</c> 交给系统浏览器；文件路径（含行号）抛
+    /// <see cref="FileRefInvokedEvent"/>，由窗口按工作区解析。点击命中已由 <see cref="FindInlineAt"/>
+    /// 精确到单个 Run，同一段落里的多个链接互不抢占。
     /// </summary>
-    private void AttachLinkHandler(TextBlock tb, string text)
+    private void OpenLinkTarget(string target)
     {
-        var url = FirstLinkOf(text);
-        if (url is null) return;
-        tb.Cursor = new Cursor(StandardCursorType.Hand);
-        // 选区控制器据此让位：整块可点的段落不接管拖选，避免链接点击与选区互相吞事件。
-        tb.Classes.Add("mdLinkBlock");
-        tb.PointerPressed += (_, e) =>
-        {
-            e.Handled = true;
-            OpenLink(url);
-        };
-    }
+        var value = target.Trim();
+        if (value.Length == 0) return;
 
-    private static string? FirstLinkOf(string text)
-    {
-        for (var i = 0; i < text.Length - 1; i++)
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps ||
+             uri.Scheme == Uri.UriSchemeMailto))
         {
-            if (text[i] != '[' || (i > 0 && text[i - 1] == '!')) continue;
-            var close = text.IndexOf(']', i + 1);
-            if (close < 0 || close + 1 >= text.Length || text[close + 1] != '(') continue;
-            var paren = text.IndexOf(')', close + 2);
-            if (paren > close) return text[(close + 2)..paren].Trim();
+            OpenExternal(uri);
+            return;
         }
-        return null;
+
+        if (uri is { IsFile: true })
+        {
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = uri.LocalPath });
+            return;
+        }
+
+        // 文件引用（可带 #L10 / :42）或明显的相对路径：交给宿主解析并做工作区回退。
+        if (FileRefParser.LooksLikeFileRef(value) || value.Contains('/') || value.Contains('\\'))
+        {
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = value });
+            return;
+        }
+
+        OpenExternal(value);
     }
 
-    private async void OpenLink(string url)
+    private void OpenExternal(string value)
     {
         try
         {
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
                 (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps ||
                  uri.Scheme == Uri.UriSchemeMailto))
             {
-                if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) await launcher.LaunchUriAsync(uri);
-                return;
-            }
-
-            var path = uri is { IsFile: true }
-                ? uri.LocalPath
-                : Path.IsPathRooted(url)
-                    ? url
-                    : Path.GetFullPath(Path.Combine(BasePath ?? Environment.CurrentDirectory, url));
-
-            // G8：UNC 一律拒绝——它既不是本地文件，File.Exists 还会挂在远端共享上。
-            if (path.StartsWith(@"\\", StringComparison.Ordinal))
-            {
-                Coax.Desktop.Services.StartTrace.Mark("link.reject 'UNC'");
-                return;
-            }
-
-            // 应用内文件跳转（V3.9）：`[x](path:line)` 交给窗口的文件查看器，不落到外部程序。
-            var lineMatch = Regex.Match(path, @"^(?<p>.+?):\d+(?:-\d+)?$");
-            var bare = lineMatch.Success ? lineMatch.Groups["p"].Value : path;
-            if (File.Exists(bare))
-            {
-                RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent)
-                {
-                    Reference = lineMatch.Success ? path : bare,
-                });
-                return;
+                OpenExternal(uri);
             }
         }
         catch
         {
-            // 打不开链接时静默（不让查看器崩）。
+            // 外部链接失败不影响正文。
+        }
+    }
+
+    private async void OpenExternal(Uri uri)
+    {
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) await launcher.LaunchUriAsync(uri);
+        }
+        catch
+        {
+            // 启动器不可用时静默。
         }
     }
 
@@ -697,7 +700,7 @@ public sealed class MarkdownBlock : ContentControl
         };
         var tb = new TextBlock { TextWrapping = TextWrapping.Wrap, Classes = { "mdText" } };
         AppendInlines(tb.Inlines!, text);
-        AttachLinkHandler(tb, text);
+        MarkInteractive(tb);
         Grid.SetColumn(mark, 0);
         Grid.SetColumn(tb, 1);
         grid.Children.Add(mark);
@@ -1073,7 +1076,7 @@ public sealed class MarkdownBlock : ContentControl
         void Flush()
         {
             if (buffer.Length == 0) return;
-            target.Add(new Run(buffer.ToString()));
+            AddTextWithFileRefs(target, buffer.ToString());
             buffer.Clear();
         }
 
@@ -1111,7 +1114,7 @@ public sealed class MarkdownBlock : ContentControl
                     Flush();
                     var code = text[(i + 1)..end];
                     var run = new Run(code) { FontFamily = Mono, Classes = { "mdInlineCode" } };
-                    if (FileRefPattern.IsMatch(code))
+                    if (FileRefParser.LooksLikeFileRef(code))
                     {
                         run.Classes.Add("mdFileRef");
                         FileRefs.AddOrUpdate(run, code);
@@ -1182,11 +1185,15 @@ public sealed class MarkdownBlock : ContentControl
                     if (paren > close)
                     {
                         Flush();
-                        target.Add(new Run(text[(i + 1)..close])
+                        var run = new Run(text[(i + 1)..close])
                         {
                             Classes = { "mdLink" },
                             TextDecorations = TextDecorations.Underline,
-                        });
+                        };
+                        // 目标挂在这一段 Run 上：同一段落里的多个链接各点各的。
+                        var linkTarget = text[(close + 2)..paren].Trim();
+                        if (linkTarget.Length > 0) LinkTargets.AddOrUpdate(run, linkTarget);
+                        target.Add(run);
                         i = paren;
                         continue;
                     }
@@ -1197,6 +1204,44 @@ public sealed class MarkdownBlock : ContentControl
         }
 
         Flush();
+    }
+
+    /// <summary>纯文本段按 <see cref="FileRefParser.Scan"/> 切开：命中段挂 <c>mdFileRef</c> 并记住原文。</summary>
+    private static void AddTextWithFileRefs(InlineCollection target, string text)
+    {
+        var spans = FileRefParser.Scan(text);
+        if (spans.Count == 0)
+        {
+            target.Add(new Run(text));
+            return;
+        }
+
+        var cursor = 0;
+        foreach (var span in spans)
+        {
+            if (span.Start > cursor) target.Add(new Run(text[cursor..span.Start]));
+            var value = text.Substring(span.Start, span.Length);
+            var run = new Run(value) { Classes = { "mdFileRef" } };
+            FileRefs.AddOrUpdate(run, value);
+            target.Add(run);
+            cursor = span.Start + span.Length;
+        }
+        if (cursor < text.Length) target.Add(new Run(text[cursor..]));
+    }
+
+    /// <summary>块里有可点目标时给整块手型光标；命中仍按字符回查，不接管整块点击。</summary>
+    private static void MarkInteractive(TextBlock tb)
+    {
+        if (tb.Inlines is not { } inlines) return;
+        foreach (var inline in inlines)
+        {
+            if (inline is not Run run) continue;
+            if (FileRefs.TryGetValue(run, out _) || LinkTargets.TryGetValue(run, out _))
+            {
+                tb.Cursor = new Cursor(StandardCursorType.Hand);
+                return;
+            }
+        }
     }
 
     /// <summary>
