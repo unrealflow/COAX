@@ -92,6 +92,45 @@ public static class AcpHostTransport
         return null;
     }
 
+    /// <summary>
+    /// 起一个只承载 MCP HTTP 监听的宿主进程（2026-12-08 §4-10）：监听器与每请求调度因此
+    /// 不在桌面进程里。宿主通过命名管道把请求转给桌面进程，管道名由调用方持有。
+    /// </summary>
+    public static Process? StartMcpRelay(int port, string pipeName, string token, Action<string>? log = null)
+    {
+        var path = ResolveHostPath();
+        if (path is null)
+        {
+            log?.Invoke("ACP 宿主不可用：MCP HTTP 监听留在进程外失败");
+            return null;
+        }
+        try
+        {
+            var info = new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+            info.ArgumentList.Add("--mcp-port");
+            info.ArgumentList.Add(port.ToString());
+            info.ArgumentList.Add("--mcp-pipe");
+            info.ArgumentList.Add(pipeName);
+            info.ArgumentList.Add("--mcp-token");
+            info.ArgumentList.Add(token);
+            info.ArgumentList.Add("--parent-pid");
+            info.ArgumentList.Add(Environment.ProcessId.ToString());
+            var process = Process.Start(info);
+            if (process is null) log?.Invoke("ACP 宿主启动失败：MCP 监听不可用");
+            return process;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("ACP 宿主启动异常：" + ex.Message);
+            return null;
+        }
+    }
+
     /// <summary>界面退出时收掉宿主（父进程 watchdog 也会兜底）。</summary>
     public static void Shutdown()
     {

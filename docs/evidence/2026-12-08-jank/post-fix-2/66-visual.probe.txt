@@ -1,0 +1,22 @@
+[V2.5] opened rows=400 shown=400 earlier=True hidden=9156 archived=9156 archivedChars=62657 revealed=0 label='显示更早的 400 条（共 9156 条未显示）' start=0 first=0
+[V2.5] earlier1 rows=800 shown=800 earlier=True hidden=8356 archived=8356 archivedChars=56257 revealed=400 label='显示更早的 400 条（共 8356 条未显示）' start=0 first=0
+[V2.5] earlier2 rows=488 shown=488 earlier=True hidden=8981 archived=8981 archivedChars=61249 revealed=88 label='显示更早的 400 条（共 8981 条未显示）' start=0 first=0
+[V2.8] up+191ms off=29222 ext=29936 vp=714 follow=True atBottom=True unread=0
+[V2.8] up+320ms off=29222 ext=29936 vp=714 follow=False atBottom=False unread=0
+[V2.8] up+627ms off=29222 ext=29936 vp=714 follow=False atBottom=False unread=0
+[V2.8] up+1338ms off=29222 ext=29936 vp=714 follow=False atBottom=False unread=0
+[V2.8] up+2540ms off=29222 ext=29936 vp=714 follow=False atBottom=False unread=0
+[V2.8] left-bottom atBottom=False off=29222 ext=29936 vp=714 follow=False unread=0 show=True
+[V2.8] new-row+80 atBottom=False unread=1 show=True text='1 条新消息' off=29162 ext=29902 vp=714 follow=False
+[V2.8] new-row+220 atBottom=False unread=1 show=True text='1 条新消息' off=29162 ext=29902 vp=714 follow=False
+[V2.8] new-row+600 atBottom=False unread=1 show=True text='1 条新消息' off=29162 ext=29902 vp=714 follow=False
+[V2.8] back atBottom=True unread=0 show=False off=29188 ext=29902 vp=714 follow=True
+[V2.9] read-seed rows=489 chars=5039999 previewLines=9 ellipsis=True counted=False previewChars=190
+[V2.9] execute-seed rows=342 chars=2519999 previewLines=6 ellipsis=True counted=False previewChars=126
+[V2.8b] scroll#0 to=15601 sync=0.1 layout=38.4 render=38.5 gapMax=38.4 gaps=6 total=163.9
+[V2.8b] scroll#1 to=15744 sync=0.1 layout=17.8 render=18.0 gapMax=30.5 gaps=6 total=139.7
+[V2.8b] scroll#2 to=15601 sync=0.0 layout=32.5 render=32.5 gapMax=32.5 gaps=6 total=167.4
+[V2.8b] scroll#3 to=15744 sync=0.0 layout=15.6 render=15.6 gapMax=31.1 gaps=6 total=140.3
+[V2.8b] scroll#4 to=15601 sync=0.0 layout=25.8 render=25.9 gapMax=35.7 gaps=6 total=155.4
+[V4.1] transcript offset=4146 max=4146 atEnd=True viewport=622 extent=4768 tabs=1 headVisible=True dot=bottom=139 transcriptTop=168 dotAbove=True
+[G4] cap=400 rows-before=264 added=186 rows-at-add=450 rows-after=264 trimmed=6727 shown=264 addMs=12

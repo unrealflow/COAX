@@ -1,0 +1,26 @@
+AOT artifacts listing (2026-12-08 19:56 重建, artifacts/win-x64-aot), `get-childitem -recurse -file`.
+
+Count = 15 files, total 76,599,615 bytes (73.05 MiB).
+
+43,026,432  Coax.Desktop.exe         (timestamp 19:56)
+ 5,320,704  Coax.MockAgent.exe
+ 4,640,768  Coax.AcpHost.exe
+11,628,896  libSkiaSharp.dll
+ 5,394,096  av_libglesv2.dll
+ 1,815,904  libHarfBuzzSharp.dll
+   109,920  conpty.dll
+ 1,120,056  arm64/OpenConsole.exe
+ 1,066,296  x64/OpenConsole.exe
+   119,608  conpty/win-x64/conpty.dll
+ 1,089,376  conpty/win-x64/OpenConsole.exe
+   116,024  conpty/win-arm64/conpty.dll
+ 1,149,752  conpty/win-arm64/OpenConsole.exe
+     1,769  conpty/LICENSE.txt
+        14  conpty/version.txt
+
+Round-02 checked this directory at 17:56 and found it empty; publish-aot.ps1 finished at 18:33.
+19:5x 复核后按 round-02 的「最终形态」要求再次重建（19:56），产物尺寸见上；
+SIZE 闸门输出 73.1 MiB / 15 files / PDB 0 / LIMIT 160 MiB，退出码 0。
+The directory lives under gitignored `artifacts/`, so this listing is the committed evidence.
+Spike binary is published separately to artifacts/win-x64-aot-spike/Coax.Spike.exe (44,045,824 B @19:57:07).
+

@@ -1,0 +1,54 @@
+# FoldPreviewContract.For 的 UI 线程成本（2026-12-08 卡顿取证）
+#
+# 方法：独立控制台程序引用构建产物 desktop/Coax.Desktop/bin/Release/net10.0/Coax.Acp.dll
+#       （14:23:37 构建，309,760 B），直接调用真实代码 FoldPreviewContract.For(kind, text)，
+#       每轮先 GC.Collect + WaitForPendingFinalizers + GC.Collect，再用
+#       GC.GetTotalAllocatedBytes(precise) 与 Stopwatch 记一次调用的分配与耗时。
+# 说明：本机 CPU 上单次冷调用；不含量化噪声处理，同一形状重复一次取观察值。
+#       "60col-lines" = 每 60 字符一换行的正文（贴近 read/execute 的输出形状）；
+#       "one-long-line" = 单行超长正文（贴近压缩后的日志 / 单行 JSON）。
+# 结论：8,000,000 字符 + 行形状 → 单次 57.72 ms / 48,152 KB 分配，全部发生在调用线程
+#       （生产路径 = UI 线程，见 Rows.cs:1108 SetFullOutput）。
+
+chars,shape,ms,allocKB,resultLen
+4000,one-long-line,2.00,15,146
+4000,60col-lines,0.12,25,172
+64000,one-long-line,3.86,189,148
+64000,60col-lines,0.38,385,149
+256000,one-long-line,1.08,751,148
+256000,60col-lines,1.13,1536,182
+1000000,one-long-line,3.87,2944,149
+1000000,60col-lines,5.11,6020,166
+4000000,one-long-line,17.72,11771,149
+4000000,60col-lines,27.15,24077,187
+8000000,one-long-line,35.85,23542,150
+8000000,60col-lines,57.72,48152,173
+
+# ── 复现用源码（与构建产物同版本的 Coax.Acp.dll 链接即可） ──
+# <Project Sdk="Microsoft.NET.Sdk">
+#   <PropertyGroup>
+#     <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+#     <Nullable>disable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+#   </PropertyGroup>
+#   <ItemGroup>
+#     <Reference Include="Coax.Acp">
+#       <HintPath>D:\SDK\COAX\desktop\Coax.Desktop\bin\Release\net10.0\Coax.Acp.dll</HintPath>
+#     </Reference>
+#   </ItemGroup>
+# </Project>
+#
+# using System.Diagnostics;
+# using Coax.Acp;
+#
+# static string Build(int chars, bool manyLines) { ... }   // 见正文说明的两种形状
+# Console.WriteLine("chars,shape,ms,allocKB,resultLen");
+# foreach (var n in new[] { 4_000, 64_000, 256_000, 1_000_000, 4_000_000, 8_000_000 })
+#     foreach (var many in new[] { false, true }) {
+#         var text = Build(n, many);
+#         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+#         var before = GC.GetTotalAllocatedBytes(true);
+#         var sw = Stopwatch.StartNew();
+#         var s = FoldPreviewContract.For(many ? "execute" : "other", text);
+#         sw.Stop();
+#         var alloc = GC.GetTotalAllocatedBytes(true) - before;
+#     }

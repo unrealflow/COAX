@@ -3,7 +3,6 @@
 
 用法：
     pwsh -File build.ps1                      # 默认：发布合规包（自包含 win-x64、纯 IL、无 PDB、<200 MiB）+ 编出 MockAgent
-    pwsh -File build.ps1 -R2R                 # 同样发合规包，但开 R2R 复合映像（体积更大、冷启动更快）
     pwsh -File build.ps1 -SingleFile          # 单文件形态（1 个 exe；换包后首次启动多 ~3.5 s 解压）
     pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
@@ -42,7 +41,6 @@ param(
     [switch]$Publish,
     [switch]$SingleFile,
     [switch]$Compress,
-    [switch]$R2R,
     [switch]$Detailed
 )
 
@@ -80,7 +78,7 @@ $variant = if ($devMode) {
     "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' })
 }
 else {
-    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + $(if ($R2R) { '-r2r' } else { '-il' })
+    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il'
 }
 $stampPath = Join-Path $repo "artifacts\.build-stamp-$variant.txt"
 
@@ -134,9 +132,9 @@ $stampMatches = $false
 if ((-not $Force.IsPresent) -and (-not $Kill.IsPresent) -and (Test-Path -LiteralPath $stampPath)) {
     $stampMatches = ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $fingerprint)
 }
-# 发布形态标记也要一致：目录里已有 -R2R 的包时，纯 IL 的旧指纹不能算「已就绪」。
+# 发布形态标记也要一致：仅 IL 一个开发基线，AOT 走 desktop\build-aot.ps1。
 if ($packageMode -and $stampMatches) {
-    $wantForm = if ($R2R) { 'r2r' } else { 'il' }
+    $wantForm = 'il'
     $formPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
     $haveForm = if (Test-Path -LiteralPath $formPath) { (Get-Content -LiteralPath $formPath -Raw).Trim() } else { '' }
     if ($haveForm -ne $wantForm) { $stampMatches = $false }
@@ -291,11 +289,10 @@ if ($packageMode -and -not $skipBuild) {
     dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
-    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) r2r=$($R2R.IsPresent))"
+    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) il)"
     $publishArgs = @{ Configuration = $Configuration; Runtime = 'win-x64' }
     if ($SingleFile) { $publishArgs.SingleFile = $true }
     if ($Compress) { $publishArgs.Compress = $true }
-    if ($R2R) { $publishArgs.R2R = $true }
     & $publishScript @publishArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 

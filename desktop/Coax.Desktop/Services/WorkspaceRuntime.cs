@@ -20,6 +20,14 @@ public sealed class WorkspaceRuntimeOptions
     public string? ExecutablePath { get; init; }
     public int MaxWorkers { get; init; }
     public bool WorkersEnabled { get; init; } = true;
+
+    /// <summary>
+    /// 本工作区的 worker 是否接机器级 leader 共享后端（默认开；mock agent / 逐字命令行预设除外）。
+    /// 与 primary 会话用同一份判定，避免「会话接 leader、worker 各起一个 stdio」的双形态。
+    /// </summary>
+    public bool LeaderEnabled { get; init; } = true;
+    public string? LeaderPipe { get; init; }
+    public string? LeaderSocket { get; init; }
     public bool AllowWorkerSpawn { get; init; }
     public string InjectMcpToWorkers { get; init; } = "readonly";
     public bool InjectMcpToPrimary { get; init; } = true;
@@ -120,6 +128,10 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             WorkspaceName = workspaceName,
             TerminalSink = options.Terminals,
             ExecutablePath = options.ExecutablePath,
+            // worker 也接 leader：agent 进程由 leader 承载，worker 只是它上面另一个 client。
+            LeaderEnabled = options.LeaderEnabled,
+            LeaderPipe = options.LeaderPipe,
+            LeaderSocket = options.LeaderSocket,
             MaxWorkers = options.MaxWorkers,
             Enabled = options.WorkersEnabled,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
@@ -159,7 +171,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             AllowWorkerSpawn = options.AllowWorkerSpawn,
         }, message => log(message, "mcp"));
 
-        Mcp = new McpHost(Cwd, NewToken(),
+        Mcp = new McpBridge(Cwd, NewToken(),
             Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,
             message => log(message, "mcp"))
         {
@@ -197,7 +209,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
     public McpToolSurface Surface { get; }
 
-    public McpHost Mcp { get; }
+    public McpBridge Mcp { get; }
 
     public bool PrimaryCreateLock { get; }
 

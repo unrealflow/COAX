@@ -1,0 +1,11 @@
+          ItemsControl#ToastHost [1177,722 251x82]
+            Border [0,0 251x82]
+              ItemsPresenter#PART_ItemsPresenter [0,0 251x82]
+                StackPanel [0,0 251x82]
+                  ContentPresenter [0,0 251x45]
+                    Border.toastItem [0,0 251x45]
+                      TextBlock [13,8 225x29]
+                  ContentPresenter [0,51 251x31]
+                    Border.toastItem [0,0 251x31]
+                      TextBlock [13,8 225x15]
+          Border#StartupVeil [0,0 0x0] hidden

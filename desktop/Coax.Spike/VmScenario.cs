@@ -141,10 +141,14 @@ public static class VmScenario
             $"mono={row.TailPlainMono} grew={restGrew}");
 
         row.FinalizeStreaming();
+        // 收尾只封口分片缓冲：已渲染的 Markdown 头段 / 纯文本续段保持原样，
+        // 不再把整段 TailText 回写成 BodyText（那会让 MarkdownBlock 在收尾这一拍重建整行）。
         Check(failures, "VM-TAIL-FINAL",
-            row.TailText.Length == 0 && !row.HasMarkdownTail && !row.HasPlainTail &&
-            row.BodyText.Length > AssistantRow.TailMarkdownCap,
-            $"body={row.BodyText.Length} tail={row.TailText.Length} plain={row.HasPlainTail}");
+            row.TailText.Length == 0 && row.HasMarkdownTail && row.HasPlainTail &&
+            row.Text.Length > AssistantRow.TailMarkdownCap,
+            $"body={row.BodyText.Length} tail={row.TailText.Length} " +
+            $"head={row.TailMarkdown.Length} rest={row.TailPlainRest.Length} " +
+            $"plain={row.HasPlainTail}");
     }
 
     /// <summary>工具段正文：JSON 判定要能 true→false（尾部追加了非 JSON 文本 / 拼接了两份文档）。</summary>

@@ -22,6 +22,8 @@ using Avalonia.Logging;
 using Avalonia.Threading;
 using Avalonia.Utilities;
 using Avalonia.VisualTree;
+using Coax.Desktop.Services;
+using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Controls
 {
@@ -81,6 +83,12 @@ namespace Coax.Desktop.Controls
         // 这里按行对象累积真实高度：已测量的行用精确值，未测量的行用 DefaultItemHeight。
         private const double DefaultItemHeight = 96;
         private readonly Dictionary<object, double> _heights = new(ReferenceEqualityComparer.Instance);
+
+        // ── 换页恢复 ──
+        // SetProcessWorkingSetSize(-1,-1) 后第一次布局会一次性回填近八千次缺页（实测 28.3 s 首帧）。
+        // 换页后几帧把可用视口按 35% → 60% → 85% → 100% 渐进扩大，缺页摊到多帧，首帧不再等全部回填。
+        private double _pageRecoverProgress = 1;
+        private long _pageRecoverSeenAt;
 
         static TranscriptVirtualizingPanel()
         {
@@ -151,6 +159,18 @@ namespace Coax.Desktop.Controls
             if (items.Count == 0)
                 return default;
 
+            // 换页后渐进回填：每次 Measure 把可用视口扩大一档，排下一帧继续。
+            var pageRecoverAt = MemoryGuard.PageRecoverAtTicks;
+            if (pageRecoverAt != _pageRecoverSeenAt)
+            {
+                _pageRecoverSeenAt = pageRecoverAt;
+                _pageRecoverProgress = 0.35;
+            }
+            else if (_pageRecoverProgress < 1)
+            {
+                _pageRecoverProgress = Math.Min(1, _pageRecoverProgress + 0.25);
+            }
+
             var orientation = Orientation;
 
             // If we're bringing an item into view, ignore any layout passes until we receive a new
@@ -197,6 +217,9 @@ namespace Coax.Desktop.Controls
             finally
             {
                 _isInLayout = false;
+                // 渐进回填还没到满视口：排下一帧继续扩大，避免一次性回填全部缺页。
+                if (_pageRecoverProgress < 1)
+                    Dispatcher.UIThread.Post(InvalidateMeasure, DispatcherPriority.Render);
             }
         }
 
@@ -673,6 +696,8 @@ namespace Coax.Desktop.Controls
             // Get the viewport in the orientation direction.
             var viewportStart = orientation == Orientation.Horizontal ? viewport.X : viewport.Y;
             var viewportEnd = orientation == Orientation.Horizontal ? viewport.Right : viewport.Bottom;
+            if (_pageRecoverProgress < 1)
+                viewportEnd = viewportStart + (viewportEnd - viewportStart) * _pageRecoverProgress;
 
             // Get or estimate the anchor element from which to start realization. If we are
             // scrolling to an element, use that as the anchor element. Otherwise, estimate the
@@ -745,6 +770,26 @@ namespace Coax.Desktop.Controls
             if (item is not null && _heights.TryGetValue(item, out var height) && height > 0)
                 return height;
 
+            return EstimateHeight(item);
+        }
+
+        /// <summary>
+        /// 未测量行的上界估算（「先算再估」）：按正文长度折算视觉行，不再一律按 96px。
+        /// 真实测量会回写 <see cref="_heights"/>；估算只影响 extent 与滚动条，
+        /// 让长正文行在实现瞬间不会突然把滚动条撑开。
+        /// </summary>
+        private static double EstimateHeight(object? item)
+        {
+            if (item is TranscriptRow row)
+            {
+                var chars = row.EstimatedChars;
+                if (chars > 0)
+                {
+                    // 会话内容列约 60 字符宽，13px 正文行高约 20px，行内边距合计约 40px。
+                    var lines = (chars + 59) / 60;
+                    return Math.Min(4000, 40 + lines * 20.0);
+                }
+            }
             return DefaultItemHeight;
         }
 

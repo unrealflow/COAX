@@ -243,14 +243,19 @@ if (scenario is "archive")
     await ArchiveScenario.RunAsync(failures);
 }
 
-if (scenario is "journal")
+if (scenario is "transcript" or "journal")
 {
-    await JournalScenario.RunAsync(failures);
+    await TranscriptScenario.RunAsync(failures);
 }
 
 if (scenario is "host")
 {
     await HostScenario.RunAsync(cwd, failures);
+}
+
+if (scenario is "fold")
+{
+    FoldScenario.Run(failures);
 }
 
 wireSink?.Flush();
@@ -277,6 +282,9 @@ GrokSession CreateSession(string cwd, bool fs, bool terminal)
         Cwd = cwd,
         FsBridgeEnabled = fs,
         TerminalBridgeEnabled = terminal,
+        // 阶段 0/1 的报文基线是纯 stdio 的（wire-*.ndjson 对照），这里显式保住；
+        // leader 通道本身由 r3 场景覆盖。产品默认仍是 LeaderEnabled = true。
+        LeaderEnabled = false,
         Log = msg => Console.WriteLine("  [session] " + msg),
     });
     var sink = wireSink;

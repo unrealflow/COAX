@@ -59,6 +59,8 @@ public static class TurnStopScenario
             Enabled = true,
             MaxWorkers = 1,
             AlwaysApprove = true,
+            // 自检跑的是 Coax.MockAgent：绝不能接到机器级真 leader 上。
+            LeaderEnabled = false,
         });
 
         var worker = await pool.CreateAsync(WorkerDutyId.Developer, "turn-stop");
@@ -94,6 +96,7 @@ public static class TurnStopScenario
             FsBridgeEnabled = false,
             TerminalBridgeEnabled = false,
             StopGraceMs = 3000,
+            LeaderEnabled = false,
         });
         await session.StartAsync();
         await session.NewSessionAsync();
@@ -136,6 +139,7 @@ public static class TurnStopScenario
             FsBridgeEnabled = false,
             TerminalBridgeEnabled = false,
             StopGraceMs = 3000,
+            LeaderEnabled = false,
         });
         await session.StartAsync();
         await session.NewSessionAsync();
@@ -335,6 +339,7 @@ public static class TurnStopScenario
         public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => Task.CompletedTask;
         public void InsertAttachedPathIfRequested() { }
         public void PostAgentLog(string message) { }
+        public void OnHostTransportFallback(string reason) { }
         public void OnLoadRejectedBusy() { }
         public void PrepareLoadState(SessionRuntime runtime) { }
         public void UpdateReplayBanner() { }
@@ -418,6 +423,7 @@ public static class TurnStopScenario
         public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => throw Unsupported();
         public void InsertAttachedPathIfRequested() => throw Unsupported();
         public void PostAgentLog(string message) => throw Unsupported();
+        public void OnHostTransportFallback(string reason) => throw Unsupported();
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             bool revisionEligible, bool reviewChain) => throw Unsupported();
         public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,

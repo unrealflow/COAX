@@ -23,21 +23,29 @@ public static class Program
     private static int _connections;
     private static long _lastActivity = Environment.TickCount64;
     private static int _parentPid;
+    private static bool _mcpActive;
 
     public static int Main(string[] args)
     {
         var pipeName = "";
+        var mcpPort = 0;
+        var mcpPipe = "";
+        var mcpToken = "";
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--pipe": if (i + 1 < args.Length) pipeName = args[++i]; break;
                 case "--parent-pid": if (i + 1 < args.Length && int.TryParse(args[++i], out var pid)) _parentPid = pid; break;
+                case "--mcp-port": if (i + 1 < args.Length && int.TryParse(args[++i], out var port)) mcpPort = port; break;
+                case "--mcp-pipe": if (i + 1 < args.Length) mcpPipe = args[++i]; break;
+                case "--mcp-token": if (i + 1 < args.Length) mcpToken = args[++i]; break;
             }
         }
-        if (pipeName.Length == 0)
+        var serveMcp = mcpPort > 0 && mcpPipe.Length > 0;
+        if (pipeName.Length == 0 && !serveMcp)
         {
-            Console.Error.WriteLine("Coax.AcpHost: --pipe <name> required");
+            Console.Error.WriteLine("Coax.AcpHost: --pipe <name> or --mcp-port/--mcp-pipe required");
             return 2;
         }
 
@@ -45,6 +53,17 @@ public static class Program
         _ = Task.Run(() => WatchParent(cts));
         _ = Task.Run(() => WatchIdle(cts));
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+        if (serveMcp)
+        {
+            _mcpActive = true;
+            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, _parentPid, cts.Token));
+        }
+        if (pipeName.Length == 0)
+        {
+            cts.Token.WaitHandle.WaitOne();
+            return 0;
+        }
 
         var accept = AcceptLoopAsync(pipeName, cts.Token);
         try { accept.GetAwaiter().GetResult(); }
@@ -280,7 +299,8 @@ public static class Program
         {
             try { await Task.Delay(30_000, cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-            if (Volatile.Read(ref _connections) == 0 &&
+            if (!_mcpActive &&
+                Volatile.Read(ref _connections) == 0 &&
                 Environment.TickCount64 - Interlocked.Read(ref _lastActivity) > IdleExitMs)
             {
                 cts.Cancel();

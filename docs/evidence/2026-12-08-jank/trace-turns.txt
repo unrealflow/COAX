@@ -1,0 +1,685 @@
+﻿0	14:29:00.506	process.start	t2
+31	14:29:00.543	instance.ready	t2
+375	14:29:00.879	app.init.begin	t2
+563	14:29:01.076	app.xaml.loaded	t2
+594	14:29:01.102	app.framework.begin	t2
+609	14:29:01.121	theme.prime.begin	t2
+688	14:29:01.198	theme.prime.end	t2
+688	14:29:01.200	startup.primitives.ready	t2
+813	14:29:01.316	window.ctor.begin	t2
+1188	14:29:01.703	window.xaml.loaded	t2
+1188	14:29:01.705	layout.first win=1440 sidebar=280 details=720 stored=264/1246 open=True appliedBeforeVisible=False	t2
+1203	14:29:01.706	layout.preapply	t2
+1203	14:29:01.713	window.ctor.end	t2
+1203	14:29:01.713	window.created	t2
+1203	14:29:01.714	framework.show.begin	t2
+1203	14:29:01.714	framework.completed	t2
+1578	14:29:02.093	first.frame	t2
+1578	14:29:02.095	frame.skeleton	t2
+1594	14:29:02.105	window.opened	t2
+1719	14:29:02.235	window.idle	t2
+1719	14:29:02.235	vm.ctor.begin	t2
+1750	14:29:02.266	workspace.state.scalars 0.1	t2
+1750	14:29:02.266	workspace.state.g0a 0.1	t2
+1750	14:29:02.266	workspace.state.g0b 0.1	t2
+1750	14:29:02.266	workspace.state.g0 0.1	t2
+1750	14:29:02.266	workspace.state.g1 0.4	t2
+1750	14:29:02.266	workspace.state.g2 0.4	t2
+1766	14:29:02.267	workspace.state.tabs 1.6	t2
+1766	14:29:02.271	workspace.state.surface 5.5	t2
+1766	14:29:02.282	vm.wiring.done	t2
+1781	14:29:02.284	theme.apply.props 0.79	t2
+1781	14:29:02.287	theme.apply.chatwall 3.46	t2
+1781	14:29:02.288	theme.apply.workerswall 4.22	t2
+1781	14:29:02.288	vm.theme.done 41.6	t2
+1906	14:29:02.412	session.autostart.autorun	t2
+1906	14:29:02.415	session.create load=- auto=yes replacing=- ws=D:\SDK\COAX	t2
+1906	14:29:02.423	session.activate session-1 title=session-1	t2
+1953	14:29:02.459	memory.guard.start pwsp=149 tick=250ms emergency=0	t2
+1953	14:29:02.459	vm.ctor.end 212.4	t2
+1953	14:29:02.459	vm.ctor.done	t2
+1953	14:29:02.460	vm.dc.begin	t2
+1969	14:29:02.484	memory.page.request pwsp=149 mb=234 comm=60 heap=56 frag=9 big=2/34 18,16	t2
+1984	14:29:02.492	vm.dc.trim mb=241	t2
+1984	14:29:02.492	vm.dc.nogc 0.0 ok=False	t2
+1984	14:29:02.492	window.datacontext first 036e91de	t2
+1984	14:29:02.492	hook.begin	t2
+1984	14:29:02.495	hook.tree 2.7	t2
+1984	14:29:02.496	layout.restore.side 0.3	t2
+2078	14:29:02.590	layout.restore.panes 94.5	t2
+2078	14:29:02.592	layout.restore.done 96.4	t2
+2078	14:29:02.592	hook.layout 99.8	t2
+2078	14:29:02.593	ab.wall noWall=False noArt= noBlur=	t2
+2078	14:29:02.593	hook.wallpaper 101.0	t2
+2094	14:29:02.611	panel.create:fileviewer	t2
+2109	14:29:02.612	panel.create:filetree	t2
+2109	14:29:02.612	panel.create:sourcecontrol	t2
+2156	14:29:02.670	agent.started	t13
+2156	14:29:02.671	services.start.begin	t13
+2156	14:29:02.673	hook.panes 180.9	t2
+2156	14:29:02.673	hook.chrome.narrow 181.0	t2
+2172	14:29:02.682	workers.res.clone 8.42	t2
+2172	14:29:02.682	hook.chrome 189.6	t2
+2172	14:29:02.682	details.tree frame=03f2a97a tabs=5 width=772 terms=term-45=010ec7c6	t2
+2172	14:29:02.682	hook.x4 190.1	t2
+2172	14:29:02.685	vm.runtime.built 13.4	t13
+2172	14:29:02.686	hook.subs 193.4	t2
+2172	14:29:02.688	hook.flyouts 195.7	t2
+2172	14:29:02.688	hook.end 195.7 gc=5/4/2	t2
+2203	14:29:02.710	services.start.end	t13
+2203	14:29:02.710	services.ready	t13
+2203	14:29:02.719	session.new.returned id=01a1mock-113b0-7000-8000-000000000000	t21
+2313	14:29:02.823	memory.gc.finish claim=266->268 gap=4->0 frag=9->13 heap=56->72 ms=70 bg=48 pause=48 gcc2=1 sessions=-	t15
+2594	14:29:03.099	vm.dc.end gc=7/6/4	t2
+2594	14:29:03.099	vm.attached	t2
+2594	14:29:03.100	region.ready:sidebar	t2
+2594	14:29:03.100	region.ready:chat	t2
+2594	14:29:03.100	region.ready:details	t2
+2594	14:29:03.100	region.ready:files	t2
+2734	14:29:03.250	memory.gc.maint claim=305->309 gap=0->1 heap=90->107 ret=17 rate=85.9 share=0.00 ms=76 pause=52 noGain=0	t15
+3031	14:29:03.542	memory.tick pwsp=213 ws=344 mb=312 gap=15 frag=0 alloc=160 rate=61.0 ret=0 avail=19148 faults=180302 gc=108/92/0 g2f=0 loh=8/0 gcms=384.035 busy=0 min=0 idle=15	t15
+3047	14:29:03.556	replay.drain.begin pending=0 bytes=0 age=0ms queue=pending=0 bytes=0 spill=0B spilling=0 age=0ms stalls=0 parseErrors=0	t2
+3047	14:29:03.557	replay.drain.timing n=0 total=0ms apply=0ms flush=0ms	t2
+3047	14:29:03.558	replay.drain.end rows=0 blocking=0 visible=0 background=0 oldest=0 slices=0 steps=0 cancelled=0 dropped=0 errors=0 budgetHits=0 over8=0 over12=0 last=0.0ms max=0.0ms bytes=0 queue=pending=0 bytes=0 spill=0B spilling=0 age=0ms stalls=0 parseErrors=0	t2
+3141	14:29:03.649	panel.create:automation	t2
+3375	14:29:03.879	wallpaper.chat.decoded	t2
+3375	14:29:03.882	wallpaper.workers.decoded	t2
+3375	14:29:03.883	startup.deferred.begin	t2
+3375	14:29:03.888	startup.deferred.end	t2
+3906	14:29:04.415	memory.gc.maint.eval gapGain=-15 noGain=1	t15
+4250	14:29:04.755	memory.tick pwsp=280 ws=417 mb=400 gap=15 frag=1 alloc=231 rate=159.4 ret=0 avail=19141 faults=211961 gc=113/97/1 g2f=0 loh=8/0 gcms=415.429 busy=1 min=0 idle=62	t15
+4641	14:29:05.157	assistant.tail len=3 body=0 text=3	t2
+5188	14:29:05.694	assistant.finalize len=19 alloc=0KB	t2
+5266	14:29:05.768	tool.patch noclose id=call_read_1 kind=read	t2
+5328	14:29:05.845	tool.patch noclose id=call_read_1 kind=read	t2
+5469	14:29:05.972	memory.tick pwsp=297 ws=434 mb=415 gap=45 frag=4 alloc=294 rate=29.7 ret=0 avail=19105 faults=227783 gc=150/104/4 g2f=4 loh=8/0 gcms=435.66 busy=1 min=0 idle=47	t15
+5500	14:29:06.003	tool.patch noclose id=call_write_2 kind=edit	t2
+5563	14:29:06.079	tool.patch noclose id=call_write_2 kind=edit	t2
+5719	14:29:06.235	tool.patch noclose id=call_read_batch_1 kind=read	t2
+5813	14:29:06.317	tool.patch noclose id=call_read_batch_1 kind=read	t2
+5953	14:29:06.467	tool.patch noclose id=call_read_batch_2 kind=read	t2
+6031	14:29:06.544	tool.patch noclose id=call_read_batch_2 kind=read	t2
+6188	14:29:06.700	tool.patch noclose id=call_read_batch_3 kind=read	t2
+6266	14:29:06.777	tool.patch noclose id=call_read_batch_3 kind=read	t2
+6422	14:29:06.931	tool.patch noclose id=call_term_3 kind=execute	t2
+6547	14:29:07.056	tool.patch noclose id=call_term_3 kind=execute	t2
+6688	14:29:07.200	memory.tick pwsp=309 ws=451 mb=433 gap=52 frag=0 alloc=346 rate=70.7 ret=0 avail=19078 faults=240320 gc=156/104/0 g2f=0 loh=8/0 gcms=458.155 busy=1 min=0 idle=63	t15
+6703	14:29:07.212	tool.patch noclose id=call_snap_3b kind=read	t2
+6844	14:29:07.353	tool.patch noclose id=call_snap_3b kind=read	t2
+6922	14:29:07.424	assistant.tail len=3 body=0 text=3	t2
+7469	14:29:07.971	assistant.finalize len=19 alloc=0KB	t2
+7531	14:29:08.046	tool.patch noclose id=call_delete_4 kind=delete	t2
+7609	14:29:08.122	tool.patch noclose id=call_delete_4 kind=delete	t2
+7766	14:29:08.277	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+7844	14:29:08.355	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+7906	14:29:08.417	memory.tick pwsp=311 ws=456 mb=431 gap=48 frag=0 alloc=433 rate=136.0 ret=0 avail=19050 faults=247465 gc=156/108/0 g2f=0 loh=8/0 gcms=472.722 busy=1 min=0 idle=15	t15
+8000	14:29:08.512	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+8078	14:29:08.589	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+8234	14:29:08.746	tool.patch noclose id=call_json_5 kind=other	t2
+8313	14:29:08.821	tool.patch noclose id=call_json_5 kind=other	t2
+8469	14:29:08.984	tool.patch noclose id=call_web_search_6a kind=search	t2
+8547	14:29:09.056	tool.patch noclose id=call_web_search_6a kind=search	t2
+8703	14:29:09.210	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+8781	14:29:09.286	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+8953	14:29:09.457	tool.patch noclose id=call_memory_6c kind=other	t2
+9031	14:29:09.535	tool.patch noclose id=call_memory_6c kind=other	t2
+9031	14:29:09.536	tool.patch noclose id=call_probe_12_0 kind=other	t2
+9031	14:29:09.536	tool.patch noclose id=call_probe_12_0 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_1 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_1 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_2 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_2 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_3 kind=other	t2
+9031	14:29:09.537	tool.patch noclose id=call_probe_12_3 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_4 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_4 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_5 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_5 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_6 kind=other	t2
+9031	14:29:09.538	tool.patch noclose id=call_probe_12_6 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_7 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_7 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_8 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_8 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_9 kind=other	t2
+9031	14:29:09.539	tool.patch noclose id=call_probe_12_9 kind=other	t2
+9031	14:29:09.540	tool.patch noclose id=call_probe_12_10 kind=other	t2
+9031	14:29:09.540	tool.patch noclose id=call_probe_12_10 kind=other	t2
+9031	14:29:09.541	tool.patch noclose id=call_probe_12_11 kind=other	t2
+9031	14:29:09.541	tool.patch noclose id=call_probe_12_11 kind=other	t2
+9125	14:29:09.627	memory.tick pwsp=315 ws=462 mb=435 gap=46 frag=0 alloc=600 rate=149.9 ret=4 avail=19073 faults=254447 gc=158/112/0 g2f=0 loh=8/0 gcms=500.466 busy=1 min=0 idle=94	t15
+9203	14:29:09.707	assistant.tail len=2 body=0 text=2	t2
+9484	14:29:09.994	memory.gc.maint claim=447->447 gap=53->53 heap=123->123 ret=16 rate=189.1 share=0.00 ms=13 pause=0 noGain=1	t15
+9500	14:29:10.011	assistant.finalize len=6 alloc=0KB	t2
+9500	14:29:10.012	tool.patch noclose id=call_probe_30_0 kind=other	t2
+9500	14:29:10.012	tool.patch noclose id=call_probe_30_0 kind=other	t2
+9500	14:29:10.012	tool.patch noclose id=call_probe_30_1 kind=other	t2
+9500	14:29:10.012	tool.patch noclose id=call_probe_30_1 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_2 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_2 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_3 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_3 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_4 kind=other	t2
+9500	14:29:10.013	tool.patch noclose id=call_probe_30_4 kind=other	t2
+9500	14:29:10.014	tool.patch noclose id=call_probe_30_5 kind=other	t2
+9500	14:29:10.014	tool.patch noclose id=call_probe_30_5 kind=other	t2
+9500	14:29:10.015	tool.patch noclose id=call_probe_30_6 kind=other	t2
+9500	14:29:10.015	tool.patch noclose id=call_probe_30_6 kind=other	t2
+9500	14:29:10.015	tool.patch noclose id=call_probe_30_7 kind=other	t2
+9500	14:29:10.015	tool.patch noclose id=call_probe_30_7 kind=other	t2
+9500	14:29:10.016	tool.patch noclose id=call_probe_30_8 kind=other	t2
+9500	14:29:10.016	tool.patch noclose id=call_probe_30_8 kind=other	t2
+9500	14:29:10.016	tool.patch noclose id=call_probe_30_9 kind=other	t2
+9500	14:29:10.016	tool.patch noclose id=call_probe_30_9 kind=other	t2
+9500	14:29:10.017	tool.patch noclose id=call_probe_30_10 kind=other	t2
+9500	14:29:10.017	tool.patch noclose id=call_probe_30_10 kind=other	t2
+9516	14:29:10.017	tool.patch noclose id=call_probe_30_11 kind=other	t2
+9516	14:29:10.017	tool.patch noclose id=call_probe_30_11 kind=other	t2
+9906	14:29:10.411	tool.patch noclose id=call_probe_30_12 kind=other	t2
+9906	14:29:10.411	tool.patch noclose id=call_probe_30_12 kind=other	t2
+9906	14:29:10.416	tool.patch noclose id=call_probe_30_13 kind=other	t2
+9906	14:29:10.416	tool.patch noclose id=call_probe_30_13 kind=other	t2
+9906	14:29:10.417	tool.patch noclose id=call_probe_30_14 kind=other	t2
+9906	14:29:10.417	tool.patch noclose id=call_probe_30_14 kind=other	t2
+9906	14:29:10.419	tool.patch noclose id=call_probe_30_15 kind=other	t2
+9906	14:29:10.419	tool.patch noclose id=call_probe_30_15 kind=other	t2
+9984	14:29:10.491	tool.patch noclose id=call_probe_30_16 kind=other	t2
+9984	14:29:10.491	tool.patch noclose id=call_probe_30_16 kind=other	t2
+9984	14:29:10.493	tool.patch noclose id=call_probe_30_17 kind=other	t2
+9984	14:29:10.493	tool.patch noclose id=call_probe_30_17 kind=other	t2
+9984	14:29:10.495	tool.patch noclose id=call_probe_30_18 kind=other	t2
+9984	14:29:10.495	tool.patch noclose id=call_probe_30_18 kind=other	t2
+9984	14:29:10.497	tool.patch noclose id=call_probe_30_19 kind=other	t2
+9984	14:29:10.497	tool.patch noclose id=call_probe_30_19 kind=other	t2
+9984	14:29:10.498	tool.patch noclose id=call_probe_30_20 kind=other	t2
+9984	14:29:10.498	tool.patch noclose id=call_probe_30_20 kind=other	t2
+10141	14:29:10.643	tool.patch noclose id=call_probe_30_21 kind=other	t2
+10141	14:29:10.643	tool.patch noclose id=call_probe_30_21 kind=other	t2
+10141	14:29:10.645	tool.patch noclose id=call_probe_30_22 kind=other	t2
+10141	14:29:10.645	tool.patch noclose id=call_probe_30_22 kind=other	t2
+10141	14:29:10.647	tool.patch noclose id=call_probe_30_23 kind=other	t2
+10141	14:29:10.647	tool.patch noclose id=call_probe_30_23 kind=other	t2
+10141	14:29:10.648	tool.patch noclose id=call_probe_30_24 kind=other	t2
+10141	14:29:10.648	tool.patch noclose id=call_probe_30_24 kind=other	t2
+10141	14:29:10.650	tool.patch noclose id=call_probe_30_25 kind=other	t2
+10141	14:29:10.650	tool.patch noclose id=call_probe_30_25 kind=other	t2
+10250	14:29:10.751	tool.patch noclose id=call_probe_30_26 kind=other	t2
+10250	14:29:10.752	tool.patch noclose id=call_probe_30_26 kind=other	t2
+10250	14:29:10.757	tool.patch noclose id=call_probe_30_27 kind=other	t2
+10250	14:29:10.757	tool.patch noclose id=call_probe_30_27 kind=other	t2
+10250	14:29:10.759	tool.patch noclose id=call_probe_30_28 kind=other	t2
+10250	14:29:10.759	tool.patch noclose id=call_probe_30_28 kind=other	t2
+10328	14:29:10.830	tool.patch noclose id=call_probe_30_29 kind=other	t2
+10328	14:29:10.831	tool.patch noclose id=call_probe_30_29 kind=other	t2
+10328	14:29:10.831	assistant.tail len=8 body=0 text=8	t2
+10328	14:29:10.831	assistant.finalize len=8 alloc=0KB	t2
+10328	14:29:10.831	tool.patch noclose id=call_big_output kind=execute	t2
+10328	14:29:10.831	tool.patch noclose id=call_big_output kind=execute	t2
+10391	14:29:10.893	memory.tick pwsp=340 ws=492 mb=439 gap=54 frag=0 alloc=808 rate=169.1 ret=21 avail=18994 faults=271649 gc=194/140/0 g2f=0 loh=8/0 gcms=703.153 busy=1 min=0 idle=32	t15
+10438	14:29:10.953	tool.patch noclose id=call_order_1 kind=read	t2
+10438	14:29:10.953	tool.patch noclose id=call_order_1 kind=read	t2
+10578	14:29:11.093	tool.patch noclose id=call_order_2 kind=read	t2
+10578	14:29:11.093	tool.patch noclose id=call_order_2 kind=read	t2
+10672	14:29:11.173	memory.gc.maint.eval gapGain=35 noGain=0	t15
+10969	14:29:11.476	tool.patch noclose id=call_order_3 kind=read	t2
+10969	14:29:11.476	tool.patch noclose id=call_order_3 kind=read	t2
+10969	14:29:11.476	tool.patch noclose id=call_probe_tail kind=other	t2
+10969	14:29:11.476	tool.patch noclose id=call_probe_tail kind=other	t2
+11563	14:29:12.074	memory.tick pwsp=314 ws=464 mb=403 gap=16 frag=15 alloc=991 rate=54.8 ret=17 avail=19042 faults=283443 gc=158/141/15 g2f=15 loh=8/0 gcms=752.699 busy=1 min=0 idle=235	t15
+12766	14:29:13.278	memory.tick pwsp=315 ws=466 mb=403 gap=16 frag=15 alloc=995 rate=0.4 ret=17 avail=18980 faults=288815 gc=158/141/15 g2f=15 loh=8/0 gcms=752.699 busy=1 min=0 idle=1094	t15
+12938	14:29:13.443	memory.gc.compact claim=403->351 gap=16->0 frag=15->0 gain=32 gain backoff=0 ms=102 pause=89 gcc2=1 gc=106/106/0 g2f=0 loh=8/0	t15
+14016	14:29:14.528	memory.tick pwsp=262 ws=415 mb=350 gap=0 frag=0 alloc=995 rate=0.1 ret=0 avail=19027 faults=294142 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=2344	t15
+15109	14:29:15.616	memory.tick pwsp=261 ws=414 mb=349 gap=0 frag=0 alloc=995 rate=0.1 ret=0 avail=19015 faults=295327 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=3437	t15
+16188	14:29:16.703	memory.tick pwsp=261 ws=415 mb=349 gap=0 frag=0 alloc=995 rate=0.0 ret=0 avail=19028 faults=296551 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=4516	t15
+17266	14:29:17.783	memory.tick pwsp=257 ws=410 mb=345 gap=0 frag=0 alloc=995 rate=0.0 ret=0 avail=19014 faults=297712 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=5594	t15
+18359	14:29:18.874	memory.tick pwsp=257 ws=410 mb=345 gap=0 frag=0 alloc=995 rate=0.0 ret=0 avail=18870 faults=298869 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=6687	t15
+19453	14:29:19.958	memory.tick pwsp=257 ws=410 mb=345 gap=0 frag=0 alloc=995 rate=0.0 ret=0 avail=18928 faults=300030 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=7781	t15
+20531	14:29:21.047	memory.tick pwsp=250 ws=405 mb=342 gap=0 frag=0 alloc=995 rate=0.0 ret=0 avail=18873 faults=301190 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=8859	t15
+21641	14:29:22.148	memory.tick pwsp=251 ws=405 mb=342 gap=0 frag=0 alloc=995 rate=0.1 ret=0 avail=18887 faults=302679 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=9969	t15
+22734	14:29:23.248	memory.tick pwsp=251 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18780 faults=303865 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=11062	t15
+23828	14:29:24.339	memory.tick pwsp=251 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.1 ret=0 avail=18811 faults=305029 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=12156	t15
+24922	14:29:25.437	memory.tick pwsp=251 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18914 faults=306189 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=13250	t15
+26016	14:29:26.522	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18926 faults=307352 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=14344	t15
+27109	14:29:27.614	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18879 faults=308510 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=15437	t15
+28203	14:29:28.713	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.1 ret=0 avail=18918 faults=309739 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=16531	t15
+29297	14:29:29.811	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18768 faults=310898 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=17625	t15
+30375	14:29:30.887	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.1 ret=0 avail=18760 faults=312065 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=18703	t15
+31469	14:29:31.978	memory.tick pwsp=252 ws=405 mb=342 gap=0 frag=0 alloc=996 rate=0.1 ret=0 avail=18831 faults=313234 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=19797	t15
+32563	14:29:33.072	memory.tick pwsp=252 ws=406 mb=342 gap=0 frag=0 alloc=996 rate=0.0 ret=0 avail=18780 faults=314393 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=20891	t15
+33656	14:29:34.169	memory.tick pwsp=252 ws=406 mb=342 gap=0 frag=0 alloc=996 rate=0.1 ret=0 avail=18905 faults=315553 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=21984	t15
+34719	14:29:35.232	memory.tick pwsp=252 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18822 faults=316710 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=23047	t15
+35828	14:29:36.335	memory.tick pwsp=252 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.1 ret=0 avail=18756 faults=317874 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=24156	t15
+36922	14:29:37.430	memory.tick pwsp=252 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18894 faults=319038 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=25250	t15
+38000	14:29:38.515	memory.tick pwsp=252 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.1 ret=0 avail=18893 faults=320202 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=26328	t15
+39078	14:29:39.587	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18872 faults=321362 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=27406	t15
+40172	14:29:40.679	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.1 ret=0 avail=18894 faults=322524 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=28500	t15
+41266	14:29:41.781	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18897 faults=323685 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=29594	t15
+42359	14:29:42.873	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.1 ret=0 avail=18883 faults=324845 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=30687	t15
+43453	14:29:43.963	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18878 faults=326003 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=31781	t15
+44531	14:29:45.046	memory.tick pwsp=253 ws=406 mb=343 gap=0 frag=0 alloc=997 rate=0.1 ret=0 avail=18901 faults=327169 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=32859	t15
+45625	14:29:46.132	memory.tick pwsp=253 ws=407 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18836 faults=328325 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=33953	t15
+46719	14:29:47.222	memory.tick pwsp=253 ws=407 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18881 faults=329485 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=35047	t15
+47797	14:29:48.311	memory.tick pwsp=253 ws=407 mb=343 gap=0 frag=0 alloc=997 rate=0.0 ret=0 avail=18892 faults=330645 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=36125	t15
+48906	14:29:49.411	memory.tick pwsp=253 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18741 faults=331806 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=37234	t15
+50000	14:29:50.510	memory.tick pwsp=253 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18750 faults=332968 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=38328	t15
+51094	14:29:51.605	memory.tick pwsp=253 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18702 faults=334125 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=39422	t15
+52188	14:29:52.698	memory.tick pwsp=254 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18663 faults=335283 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=40516	t15
+53281	14:29:53.795	memory.tick pwsp=254 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18575 faults=336441 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=41609	t15
+54375	14:29:54.888	memory.tick pwsp=254 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.1 ret=0 avail=18663 faults=337601 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=42703	t15
+55469	14:29:55.980	memory.tick pwsp=254 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18636 faults=338758 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=43797	t15
+56563	14:29:57.067	memory.tick pwsp=254 ws=407 mb=344 gap=0 frag=0 alloc=998 rate=0.3 ret=0 avail=18657 faults=339937 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=44891	t15
+57656	14:29:58.161	memory.tick pwsp=254 ws=408 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18679 faults=341095 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=45984	t15
+58750	14:29:59.259	memory.tick pwsp=254 ws=408 mb=344 gap=0 frag=0 alloc=998 rate=0.1 ret=0 avail=18617 faults=342256 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=47078	t15
+59859	14:30:00.366	memory.tick pwsp=254 ws=408 mb=344 gap=0 frag=0 alloc=998 rate=0.0 ret=0 avail=18567 faults=343414 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=48187	t15
+60953	14:30:01.465	memory.tick pwsp=254 ws=408 mb=344 gap=0 frag=0 alloc=999 rate=0.0 ret=0 avail=18617 faults=344575 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=49281	t15
+62031	14:30:02.549	memory.tick pwsp=265 ws=419 mb=370 gap=0 frag=0 alloc=1004 rate=18.1 ret=0 avail=18594 faults=351301 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=125	t15
+63125	14:30:03.641	memory.tick pwsp=265 ws=419 mb=370 gap=0 frag=0 alloc=1004 rate=0.0 ret=0 avail=18576 faults=352523 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=1219	t15
+64219	14:30:04.735	memory.tick pwsp=270 ws=425 mb=375 gap=0 frag=0 alloc=1004 rate=0.1 ret=0 avail=18563 faults=355584 gc=106/106/0 g2f=0 loh=8/0 gcms=841.324 busy=1 min=0 idle=2313	t15
+65063	14:30:05.574	memory.gc.maint claim=406->407 gap=20->20 heap=125->125 ret=18 rate=154.9 share=0.00 ms=17 pause=1 noGain=0	t15
+65359	14:30:05.872	memory.tick pwsp=310 ws=465 mb=427 gap=21 frag=8 alloc=1080 rate=111.9 ret=0 avail=18469 faults=376878 gc=141/120/8 g2f=8 loh=4/0 gcms=900.002 busy=1 min=0 idle=156	t15
+66219	14:30:06.735	memory.gc.maint.eval gapGain=-2 noGain=1	t15
+66563	14:30:07.077	memory.tick pwsp=314 ws=470 mb=430 gap=23 frag=2 alloc=1113 rate=5.3 ret=0 avail=18418 faults=392234 gc=141/118/2 g2f=2 loh=4/0 gcms=917.948 busy=1 min=0 idle=594	t15
+67328	14:30:07.843	memory.gc.compact claim=431->395 gap=23->0 frag=2->1 gain=24 gain backoff=0 ms=119 pause=107 gcc2=1 gc=105/105/1 g2f=1 loh=0/0	t15
+67641	14:30:08.147	memory.tick pwsp=279 ws=435 mb=395 gap=0 frag=1 alloc=1113 rate=0.2 ret=0 avail=18386 faults=397187 gc=105/105/1 g2f=1 loh=0/0 gcms=1024.507 busy=1 min=0 idle=1672	t15
+67672	14:30:08.178	memory.native.growth private=+51 committed=+-1 mb=395 ws=435 pwsp=279 rate=0.2	t15
+68766	14:30:09.278	memory.tick pwsp=277 ws=433 mb=386 gap=0 frag=1 alloc=1113 rate=0.0 ret=0 avail=18443 faults=399114 gc=105/105/1 g2f=1 loh=0/0 gcms=1024.507 busy=1 min=0 idle=2797	t15
+69859	14:30:10.363	memory.tick pwsp=277 ws=433 mb=386 gap=0 frag=1 alloc=1113 rate=0.0 ret=0 avail=18430 faults=400276 gc=105/105/1 g2f=1 loh=0/0 gcms=1024.507 busy=1 min=0 idle=3890	t15
+70938	14:30:11.451	memory.tick pwsp=277 ws=433 mb=386 gap=0 frag=1 alloc=1113 rate=0.1 ret=0 avail=18435 faults=401436 gc=105/105/1 g2f=1 loh=0/0 gcms=1024.507 busy=1 min=0 idle=4969	t15
+71047	14:30:11.564	assistant.tail len=87 body=26 text=114	t2
+71641	14:30:12.153	memory.page.request pwsp=294 mb=410 comm=131 heap=114 frag=0 big=3/77 35,23,19	t14
+71703	14:30:12.209	assistant.finalize len=912 alloc=0KB	t2
+71703	14:30:12.209	memory.turn rows=79 tools=67 chars=72125 trimmed=0	t2
+72016	14:30:12.523	memory.tick pwsp=295 ws=452 mb=406 gap=28 frag=7 alloc=1299 rate=125.2 ret=0 avail=18445 faults=413427 gc=130/101/7 g2f=7 loh=0/0 gcms=1090.22 busy=0 min=0 idle=78	t15
+72328	14:30:12.832	memory.gc.finish claim=410->410 gap=28->20 frag=7->7 heap=101->109 ms=14 bg=0 pause=0 gcc2=1 sessions=-	t15
+72938	14:30:13.440	memory.gc.maint claim=426->426 gap=28->28 heap=117->117 ret=12 rate=252.0 share=0.39 ms=13 pause=0 noGain=1	t15
+73234	14:30:13.737	memory.tick pwsp=310 ws=467 mb=417 gap=28 frag=10 alloc=1465 rate=161.4 ret=0 avail=18469 faults=431394 gc=136/108/10 g2f=10 loh=0/0 gcms=1219.587 busy=1 min=0 idle=125	t15
+73234	14:30:13.741	assistant.tail len=3 body=0 text=3	t2
+73766	14:30:14.282	assistant.finalize len=19 alloc=0KB	t2
+73844	14:30:14.359	tool.patch noclose id=call_read_1 kind=read	t2
+73922	14:30:14.435	tool.patch noclose id=call_read_1 kind=read	t2
+74078	14:30:14.594	tool.patch noclose id=call_write_2 kind=edit	t2
+74094	14:30:14.604	memory.gc.maint.eval gapGain=8 noGain=0	t15
+74172	14:30:14.680	tool.patch noclose id=call_write_2 kind=edit	t2
+74422	14:30:14.924	memory.tick pwsp=315 ws=470 mb=410 gap=25 frag=0 alloc=1574 rate=90.2 ret=0 avail=18438 faults=447217 gc=135/110/0 g2f=0 loh=0/0 gcms=1276.957 busy=1 min=0 idle=219	t15
+74625	14:30:15.127	tool.patch noclose id=call_read_batch_1 kind=read	t2
+74625	14:30:15.127	tool.patch noclose id=call_read_batch_1 kind=read	t2
+74625	14:30:15.127	tool.patch noclose id=call_read_batch_2 kind=read	t2
+74625	14:30:15.135	tool.patch noclose id=call_read_batch_2 kind=read	t2
+74766	14:30:15.282	tool.patch noclose id=call_read_batch_3 kind=read	t2
+74844	14:30:15.359	tool.patch noclose id=call_read_batch_3 kind=read	t2
+75016	14:30:15.520	tool.patch noclose id=call_term_3 kind=execute	t2
+75109	14:30:15.622	tool.patch noclose id=call_term_3 kind=execute	t2
+75266	14:30:15.775	tool.patch noclose id=call_snap_3b kind=read	t2
+75344	14:30:15.852	tool.patch noclose id=call_snap_3b kind=read	t2
+75422	14:30:15.931	assistant.tail len=3 body=0 text=3	t2
+75609	14:30:16.121	memory.tick pwsp=324 ws=483 mb=431 gap=17 frag=8 alloc=1705 rate=86.4 ret=2 avail=18325 faults=456962 gc=140/122/8 g2f=7 loh=0/0 gcms=1390.12 busy=1 min=0 idle=31	t15
+75984	14:30:16.487	memory.gc.maint claim=431->429 gap=21->21 heap=119->119 ret=1 rate=62.3 share=0.61 ms=30 pause=0 noGain=0	t15
+75984	14:30:16.494	assistant.tail len=1 body=0 text=1	t2
+75984	14:30:16.495	assistant.finalize len=1 alloc=0KB	t2
+76047	14:30:16.551	tool.patch noclose id=call_delete_4 kind=delete	t2
+76125	14:30:16.627	tool.patch noclose id=call_delete_4 kind=delete	t2
+76281	14:30:16.785	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+76344	14:30:16.861	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+76500	14:30:17.017	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+76578	14:30:17.093	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+76797	14:30:17.299	tool.patch noclose id=call_json_5 kind=other	t2
+76813	14:30:17.327	tool.patch noclose id=call_json_5 kind=other	t2
+76859	14:30:17.373	memory.tick pwsp=330 ws=490 mb=437 gap=21 frag=20 alloc=1823 rate=96.6 ret=7 avail=18398 faults=469640 gc=147/126/20 g2f=19 loh=0/0 gcms=1507.919 busy=1 min=0 idle=78	t15
+77000	14:30:17.508	tool.patch noclose id=call_web_search_6a kind=search	t2
+77047	14:30:17.563	tool.patch noclose id=call_web_search_6a kind=search	t2
+77156	14:30:17.662	memory.gc.maint.eval gapGain=-10 noGain=1	t15
+77203	14:30:17.715	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+77281	14:30:17.792	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+77438	14:30:17.946	tool.patch noclose id=call_memory_6c kind=other	t2
+77516	14:30:18.024	tool.patch noclose id=call_memory_6c kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_0 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_0 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_1 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_1 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_2 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_2 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_3 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_3 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_4 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_4 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_5 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_5 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_6 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_6 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_7 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_7 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_8 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_8 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_9 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_9 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_10 kind=other	t2
+77516	14:30:18.025	tool.patch noclose id=call_probe_12_10 kind=other	t2
+77516	14:30:18.026	tool.patch noclose id=call_probe_12_11 kind=other	t2
+77516	14:30:18.026	tool.patch noclose id=call_probe_12_11 kind=other	t2
+77594	14:30:18.102	assistant.tail len=1 body=0 text=1	t2
+78000	14:30:18.507	assistant.finalize len=6 alloc=0KB	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_0 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_0 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_1 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_1 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_2 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_2 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_3 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_3 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_4 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_4 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_5 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_5 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_6 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_6 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_7 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_7 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_8 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_8 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_9 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_9 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_10 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_10 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_11 kind=other	t2
+78000	14:30:18.508	tool.patch noclose id=call_probe_30_11 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_12 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_12 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_13 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_13 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_14 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_14 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_15 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_15 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_16 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_16 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_17 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_17 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_18 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_18 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_19 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_19 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_20 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_20 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_21 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_21 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_22 kind=other	t2
+78000	14:30:18.509	tool.patch noclose id=call_probe_30_22 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_23 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_23 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_24 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_24 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_25 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_25 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_26 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_26 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_27 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_27 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_28 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_28 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_29 kind=other	t2
+78000	14:30:18.510	tool.patch noclose id=call_probe_30_29 kind=other	t2
+78047	14:30:18.555	memory.tick pwsp=332 ws=492 mb=439 gap=10 frag=7 alloc=1957 rate=44.2 ret=3 avail=18351 faults=483254 gc=149/138/7 g2f=1 loh=0/0 gcms=1638.006 busy=1 min=0 idle=16	t15
+78094	14:30:18.602	assistant.tail len=1 body=0 text=1	t2
+78844	14:30:19.347	assistant.finalize len=8 alloc=0KB	t2
+78844	14:30:19.347	tool.patch noclose id=call_big_output kind=execute	t2
+78844	14:30:19.347	tool.patch noclose id=call_big_output kind=execute	t2
+78844	14:30:19.349	tool.patch noclose id=call_order_1 kind=read	t2
+78844	14:30:19.349	tool.patch noclose id=call_order_1 kind=read	t2
+79219	14:30:19.727	tool.patch noclose id=call_order_2 kind=read	t2
+79219	14:30:19.727	tool.patch noclose id=call_order_2 kind=read	t2
+79313	14:30:19.822	memory.tick pwsp=353 ws=499 mb=424 gap=24 frag=2 alloc=2209 rate=244.6 ret=23 avail=18134 faults=511137 gc=161/137/2 g2f=2 loh=0/0 gcms=2002.35 busy=1 min=0 idle=63	t15
+79563	14:30:20.070	tool.patch noclose id=call_order_3 kind=read	t2
+79563	14:30:20.070	tool.patch noclose id=call_order_3 kind=read	t2
+79563	14:30:20.070	tool.patch noclose id=call_probe_tail kind=other	t2
+79563	14:30:20.070	tool.patch noclose id=call_probe_tail kind=other	t2
+80516	14:30:21.031	memory.tick pwsp=336 ws=496 mb=422 gap=26 frag=14 alloc=2270 rate=0.8 ret=21 avail=18134 faults=519962 gc=167/140/14 g2f=14 loh=0/0 gcms=2046.512 busy=1 min=0 idle=844	t15
+81734	14:30:22.245	memory.tick pwsp=336 ws=496 mb=421 gap=26 frag=14 alloc=2271 rate=0.8 ret=21 avail=18138 faults=524157 gc=167/140/14 g2f=14 loh=0/0 gcms=2046.512 busy=1 min=0 idle=2062	t15
+82969	14:30:23.481	memory.tick pwsp=326 ws=489 mb=414 gap=23 frag=18 alloc=2352 rate=203.0 ret=20 avail=18153 faults=533642 gc=164/141/18 g2f=18 loh=0/0 gcms=2180.646 busy=1 min=0 idle=94	t15
+83031	14:30:23.546	memory.gc.maint claim=414->414 gap=23->20 heap=141->143 ret=20 rate=203.0 share=2.03 ms=17 pause=0 noGain=1	t15
+84203	14:30:24.704	memory.gc.maint.eval gapGain=18 noGain=0	t15
+84234	14:30:24.738	memory.tick pwsp=331 ws=491 mb=418 gap=5 frag=25 alloc=2433 rate=0.6 ret=7 avail=18143 faults=543816 gc=156/151/25 g2f=20 loh=0/0 gcms=2300.171 busy=1 min=0 idle=890	t15
+85453	14:30:25.958	memory.tick pwsp=332 ws=492 mb=419 gap=5 frag=25 alloc=2434 rate=0.7 ret=7 avail=18139 faults=548248 gc=156/151/25 g2f=20 loh=0/0 gcms=2300.171 busy=1 min=0 idle=2109	t15
+86641	14:30:27.149	memory.tick pwsp=326 ws=486 mb=413 gap=5 frag=25 alloc=2435 rate=0.4 ret=7 avail=18143 faults=552637 gc=156/151/25 g2f=20 loh=0/0 gcms=2300.171 busy=1 min=0 idle=3297	t15
+87859	14:30:28.375	memory.tick pwsp=335 ws=496 mb=424 gap=9 frag=43 alloc=2646 rate=256.3 ret=14 avail=18095 faults=575581 gc=167/158/43 g2f=38 loh=0/0 gcms=2575.435 busy=1 min=0 idle=46	t15
+87953	14:30:28.462	memory.gc.maint claim=424->424 gap=9->9 heap=158->158 ret=14 rate=256.3 share=0.00 ms=27 pause=3 noGain=0	t15
+89109	14:30:29.620	memory.gc.maint.eval gapGain=-4 noGain=1	t15
+89141	14:30:29.649	memory.tick pwsp=322 ws=483 mb=410 gap=13 frag=21 alloc=2684 rate=120.9 ret=0 avail=18187 faults=586243 gc=160/146/21 g2f=21 loh=0/0 gcms=2626.281 busy=1 min=0 idle=110	t15
+90344	14:30:30.860	overlays.loaded inflate=53.8 total=56.0	t2
+90375	14:30:30.886	memory.tick pwsp=326 ws=487 mb=422 gap=12 frag=17 alloc=2820 rate=24.5 ret=0 avail=18140 faults=597313 gc=156/143/17 g2f=12 loh=0/0 gcms=2770.539 busy=1 min=0 idle=31	t15
+91594	14:30:32.099	memory.tick pwsp=337 ws=498 mb=435 gap=12 frag=17 alloc=2826 rate=0.1 ret=0 avail=18145 faults=604564 gc=156/143/17 g2f=12 loh=0/0 gcms=2770.539 busy=1 min=0 idle=1110	t15
+92797	14:30:33.306	memory.tick pwsp=337 ws=498 mb=435 gap=12 frag=17 alloc=2826 rate=0.1 ret=0 avail=18198 faults=608803 gc=156/143/17 g2f=12 loh=0/0 gcms=2770.539 busy=1 min=0 idle=2313	t15
+94016	14:30:34.521	memory.tick pwsp=331 ws=493 mb=425 gap=26 frag=8 alloc=2841 rate=14.9 ret=0 avail=18178 faults=615114 gc=160/134/8 g2f=3 loh=0/0 gcms=2799.496 busy=1 min=0 idle=141	t15
+95234	14:30:35.738	memory.tick pwsp=331 ws=493 mb=425 gap=26 frag=8 alloc=2841 rate=0.1 ret=0 avail=18203 faults=619306 gc=160/134/8 g2f=3 loh=0/0 gcms=2799.496 busy=1 min=0 idle=1359	t15
+96438	14:30:36.950	memory.tick pwsp=331 ws=493 mb=425 gap=26 frag=8 alloc=2845 rate=15.6 ret=0 avail=18200 faults=623515 gc=160/134/8 g2f=3 loh=0/0 gcms=2799.496 busy=1 min=0 idle=63	t15
+97656	14:30:38.158	memory.tick pwsp=326 ws=488 mb=417 gap=26 frag=8 alloc=2846 rate=0.1 ret=0 avail=18128 faults=627712 gc=160/134/8 g2f=3 loh=0/0 gcms=2799.496 busy=1 min=0 idle=1281	t15
+97844	14:30:38.351	memory.gc.compact claim=417->377 gap=26->0 frag=8->4 gain=30 gain backoff=0 ms=132 pause=114 gcc2=1 gc=126/126/4 g2f=4 loh=0/0	t15
+98672	14:30:39.176	memory.tick pwsp=284 ws=446 mb=377 gap=0 frag=4 alloc=2846 rate=0.0 ret=0 avail=18201 faults=632869 gc=126/126/4 g2f=4 loh=0/0 gcms=2913.245 busy=1 min=0 idle=2297	t15
+99766	14:30:40.272	memory.tick pwsp=280 ws=441 mb=372 gap=0 frag=4 alloc=2846 rate=0.0 ret=0 avail=18367 faults=634037 gc=126/126/4 g2f=4 loh=0/0 gcms=2913.245 busy=1 min=0 idle=3391	t15
+100844	14:30:41.357	memory.tick pwsp=281 ws=443 mb=374 gap=0 frag=4 alloc=2847 rate=0.1 ret=0 avail=18242 faults=638188 gc=126/126/4 g2f=4 loh=0/0 gcms=2913.245 busy=1 min=0 idle=4469	t15
+101719	14:30:42.230	region.ready:workbench	t2
+101719	14:30:42.231	traj.begin rows=153 have=0	t2
+101719	14:30:42.232	traj.end n=128	t2
+101922	14:30:42.426	memory.tick pwsp=303 ws=465 mb=412 gap=10 frag=4 alloc=2867 rate=77.6 ret=11 avail=18272 faults=650095 gc=148/137/4 g2f=4 loh=0/0 gcms=2939.069 busy=1 min=0 idle=141	t15
+101969	14:30:42.479	memory.gc.maint claim=412->412 gap=10->10 heap=137->137 ret=11 rate=77.6 share=0.00 ms=22 pause=0 noGain=1	t15
+103031	14:30:43.543	memory.gc.maint.eval gapGain=-5 noGain=2	t15
+103063	14:30:43.575	memory.tick pwsp=313 ws=476 mb=423 gap=16 frag=0 alloc=2897 rate=93.4 ret=0 avail=18303 faults=658417 gc=154/138/0 g2f=0 loh=0/0 gcms=2962.138 busy=1 min=0 idle=922	t15
+104172	14:30:44.675	memory.tick pwsp=326 ws=497 mb=451 gap=16 frag=0 alloc=2935 rate=7.8 ret=12 avail=18239 faults=670191 gc=167/150/0 g2f=0 loh=0/0 gcms=2985.305 busy=1 min=0 idle=63	t15
+104734	14:30:45.251	panel.create:vpn	t2
+105266	14:30:45.778	memory.tick pwsp=352 ws=516 mb=470 gap=11 frag=7 alloc=2949 rate=0.3 ret=24 avail=18195 faults=683920 gc=173/162/7 g2f=0 loh=0/0 gcms=2991.532 busy=1 min=0 idle=469	t15
+106359	14:30:46.868	memory.tick pwsp=355 ws=519 mb=479 gap=1 frag=10 alloc=2978 rate=15.4 ret=48 avail=18181 faults=695314 gc=186/185/10 g2f=1 loh=0/0 gcms=3026.008 busy=1 min=0 idle=343	t15
+107453	14:30:47.955	memory.tick pwsp=377 ws=543 mb=510 gap=20 frag=0 alloc=2995 rate=23.6 ret=42 avail=18161 faults=710313 gc=201/180/0 g2f=0 loh=0/0 gcms=3058.315 busy=1 min=0 idle=47	t15
+108547	14:30:49.060	memory.tick pwsp=377 ws=543 mb=511 gap=20 frag=0 alloc=3004 rate=33.2 ret=42 avail=18161 faults=715393 gc=201/180/0 g2f=0 loh=0/0 gcms=3058.315 busy=1 min=0 idle=250	t15
+109641	14:30:50.143	memory.tick pwsp=378 ws=542 mb=504 gap=20 frag=0 alloc=3004 rate=0.1 ret=42 avail=18245 faults=716732 gc=201/180/0 g2f=0 loh=0/0 gcms=3058.315 busy=1 min=0 idle=1344	t15
+110719	14:30:51.233	memory.tick pwsp=381 ws=546 mb=507 gap=15 frag=1 alloc=3012 rate=29.0 ret=48 avail=18114 faults=721339 gc=201/185/1 g2f=0 loh=0/0 gcms=3073.034 busy=1 min=0 idle=188	t15
+111813	14:30:52.326	memory.tick pwsp=395 ws=561 mb=512 gap=28 frag=2 alloc=3068 rate=97.8 ret=47 avail=18253 faults=730068 gc=214/185/2 g2f=2 loh=0/0 gcms=3121.342 busy=1 min=0 idle=47	t15
+111969	14:30:52.480	assistant.tail len=3 body=0 text=3	t2
+112922	14:30:53.424	memory.tick pwsp=396 ws=562 mb=512 gap=23 frag=1 alloc=3200 rate=106.3 ret=52 avail=18233 faults=732294 gc=214/190/1 g2f=1 loh=0/0 gcms=3210.181 busy=1 min=0 idle=63	t15
+114000	14:30:54.515	memory.tick pwsp=403 ws=570 mb=523 gap=19 frag=1 alloc=3316 rate=93.5 ret=61 avail=18173 faults=738323 gc=219/199/1 g2f=1 loh=0/0 gcms=3312.917 busy=1 min=0 idle=31	t15
+114063	14:30:54.570	memory.gc.maint claim=523->523 gap=19->19 heap=199->199 ret=61 rate=93.5 share=0.65 ms=27 pause=0 noGain=2	t15
+114234	14:30:54.744	assistant.tail len=3 body=0 text=3	t2
+115125	14:30:55.631	memory.gc.maint.eval gapGain=-6 noGain=3	t15
+115156	14:30:55.664	memory.tick pwsp=410 ws=577 mb=527 gap=26 frag=1 alloc=3437 rate=130.5 ret=0 avail=18257 faults=742939 gc=226/200/1 g2f=1 loh=0/0 gcms=3397.394 busy=1 min=0 idle=15	t15
+116250	14:30:56.755	memory.tick pwsp=417 ws=584 mb=534 gap=23 frag=1 alloc=3547 rate=77.5 ret=7 avail=18263 faults=748484 gc=230/207/1 g2f=1 loh=0/0 gcms=3489.192 busy=1 min=0 idle=62	t15
+117313	14:30:57.827	memory.tick pwsp=419 ws=586 mb=522 gap=22 frag=1 alloc=3862 rate=373.3 ret=8 avail=18245 faults=753304 gc=230/208/1 g2f=0 loh=0/0 gcms=3644.059 busy=1 min=0 idle=0	t15
+118406	14:30:58.912	memory.tick pwsp=414 ws=581 mb=515 gap=21 frag=20 alloc=4281 rate=439.1 ret=7 avail=18260 faults=755511 gc=229/207/20 g2f=20 loh=0/0 gcms=3833.953 busy=1 min=0 idle=31	t15
+119141	14:30:59.651	assistant.tail len=19 body=0 text=19	t2
+119141	14:30:59.651	assistant.tail len=19 body=0 text=19	t2
+119141	14:30:59.651	assistant.tail len=6 body=0 text=6	t2
+119141	14:30:59.651	assistant.tail len=8 body=0 text=8	t2
+119141	14:30:59.651	assistant.tail len=32 body=880 text=913	t2
+119500	14:31:00.014	memory.tick pwsp=412 ws=582 mb=514 gap=20 frag=5 alloc=4685 rate=226.1 ret=26 avail=18275 faults=762157 gc=241/220/5 g2f=5 loh=0/0 gcms=4122.044 busy=1 min=0 idle=47	t15
+120594	14:31:01.101	memory.tick pwsp=423 ws=590 mb=523 gap=23 frag=31 alloc=4740 rate=0.4 ret=19 avail=18188 faults=771990 gc=241/218/31 g2f=27 loh=0/0 gcms=4214.316 busy=1 min=0 idle=391	t15
+121688	14:31:02.194	memory.tick pwsp=417 ws=584 mb=518 gap=23 frag=28 alloc=4759 rate=0.1 ret=17 avail=18146 faults=773545 gc=239/216/28 g2f=27 loh=0/0 gcms=4222.401 busy=1 min=0 idle=782	t15
+122781	14:31:03.287	memory.tick pwsp=409 ws=576 mb=509 gap=23 frag=28 alloc=4764 rate=11.9 ret=17 avail=18197 faults=780418 gc=239/216/28 g2f=27 loh=0/0 gcms=4222.401 busy=1 min=0 idle=781	t15
+123875	14:31:04.381	memory.tick pwsp=409 ws=576 mb=509 gap=24 frag=27 alloc=4766 rate=7.9 ret=15 avail=18293 faults=784294 gc=239/215/27 g2f=27 loh=0/0 gcms=4233.161 busy=1 min=0 idle=62	t15
+124969	14:31:05.472	memory.tick pwsp=413 ws=576 mb=507 gap=24 frag=27 alloc=4771 rate=0.4 ret=15 avail=18289 faults=790532 gc=239/215/27 g2f=27 loh=0/0 gcms=4233.161 busy=1 min=0 idle=594	t15
+126063	14:31:06.574	memory.tick pwsp=407 ws=574 mb=503 gap=20 frag=26 alloc=4783 rate=4.3 ret=15 avail=18269 faults=796766 gc=239/218/26 g2f=23 loh=0/0 gcms=4255.225 busy=1 min=0 idle=32	t15
+127156	14:31:07.672	memory.tick pwsp=418 ws=590 mb=521 gap=22 frag=17 alloc=4820 rate=1.5 ret=25 avail=18280 faults=805475 gc=239/216/17 g2f=17 loh=0/0 gcms=4293.793 busy=1 min=0 idle=47	t15
+128250	14:31:08.759	memory.tick pwsp=508 ws=678 mb=615 gap=20 frag=7 alloc=4975 rate=99.1 ret=109 avail=18108 faults=840270 gc=329/308/7 g2f=6 loh=0/0 gcms=4567.278 busy=1 min=0 idle=16	t15
+129344	14:31:09.860	memory.tick pwsp=526 ws=699 mb=634 gap=23 frag=186 alloc=5041 rate=0.6 ret=122 avail=18050 faults=855973 gc=345/321/186 g2f=186 loh=0/0 gcms=4722.872 busy=1 min=0 idle=735	t15
+130438	14:31:10.945	memory.tick pwsp=525 ws=698 mb=621 gap=23 frag=186 alloc=5042 rate=0.7 ret=122 avail=18118 faults=857121 gc=345/321/186 g2f=186 loh=0/0 gcms=4722.872 busy=1 min=0 idle=1829	t15
+131516	14:31:12.018	memory.tick pwsp=529 ws=703 mb=635 gap=23 frag=186 alloc=5050 rate=8.4 ret=122 avail=18114 faults=864665 gc=345/321/186 g2f=186 loh=0/0 gcms=4722.872 busy=1 min=0 idle=94	t15
+132609	14:31:13.123	memory.tick pwsp=529 ws=703 mb=639 gap=19 frag=188 alloc=5055 rate=0.6 ret=126 avail=18116 faults=865998 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=437	t15
+133703	14:31:14.212	memory.tick pwsp=529 ws=703 mb=639 gap=19 frag=188 alloc=5055 rate=0.0 ret=126 avail=18092 faults=867145 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=1531	t15
+134797	14:31:15.299	memory.tick pwsp=529 ws=702 mb=632 gap=19 frag=188 alloc=5056 rate=0.4 ret=126 avail=18045 faults=870877 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=2625	t15
+135875	14:31:16.386	memory.tick pwsp=528 ws=702 mb=625 gap=19 frag=188 alloc=5056 rate=0.0 ret=126 avail=18094 faults=872060 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=3703	t15
+136953	14:31:17.458	memory.tick pwsp=528 ws=702 mb=625 gap=19 frag=188 alloc=5056 rate=0.0 ret=126 avail=18086 faults=873219 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=4781	t15
+138031	14:31:18.548	memory.tick pwsp=528 ws=702 mb=625 gap=19 frag=188 alloc=5057 rate=0.0 ret=126 avail=18078 faults=874383 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=5859	t15
+139141	14:31:19.650	memory.tick pwsp=523 ws=697 mb=620 gap=19 frag=188 alloc=5057 rate=0.4 ret=126 avail=18092 faults=875531 gc=345/325/188 g2f=186 loh=0/0 gcms=4730.527 busy=1 min=0 idle=6969	t15
+139563	14:31:20.074	assistant.tail len=87 body=26 text=114	t2
+139703	14:31:20.220	memory.gc.maint claim=622->622 gap=19->19 heap=325->325 ret=126 rate=20.7 share=3.20 ms=22 pause=0 noGain=3	t15
+140109	14:31:20.611	assistant.finalize len=798 alloc=0KB	t2
+140109	14:31:20.611	memory.turn rows=154 tools=61 chars=143956 trimmed=0	t2
+140125	14:31:20.636	memory.page.request pwsp=521 mb=646 comm=345 heap=330 frag=195 big=2/319 285,34	t11
+140297	14:31:20.812	memory.tick pwsp=532 ws=706 mb=647 gap=14 frag=195 alloc=5080 rate=24.9 ret=5 avail=17980 faults=885539 gc=345/330/195 g2f=195 loh=0/0 gcms=4747.836 busy=0 min=0 idle=16	t15
+140828	14:31:21.331	memory.gc.finish claim=647->523 gap=14->78 frag=195->13 heap=330->144 ms=195 bg=177 pause=178 gcc2=1 sessions=-	t15
+141094	14:31:21.600	memory.gc.maint.eval gapGain=-59 noGain=3	t15
+141438	14:31:21.940	memory.tick pwsp=413 ws=587 mb=529 gap=78 frag=13 alloc=5089 rate=7.3 ret=0 avail=18178 faults=892051 gc=223/144/13 g2f=8 loh=0/0 gcms=4925.778 busy=1 min=0 idle=32	t15
+141641	14:31:22.147	assistant.tail len=3 body=0 text=3	t2
+142172	14:31:22.681	assistant.finalize len=19 alloc=0KB	t2
+142250	14:31:22.765	tool.patch noclose id=call_read_1 kind=read	t2
+142328	14:31:22.837	tool.patch noclose id=call_read_1 kind=read	t2
+142484	14:31:22.993	tool.patch noclose id=call_write_2 kind=edit	t2
+142563	14:31:23.070	tool.patch noclose id=call_write_2 kind=edit	t2
+142672	14:31:23.183	memory.tick pwsp=360 ws=534 mb=473 gap=22 frag=8 alloc=5117 rate=50.4 ret=0 avail=18169 faults=898803 gc=167/145/8 g2f=7 loh=0/0 gcms=4983.842 busy=1 min=0 idle=47	t15
+142719	14:31:23.233	tool.patch noclose id=call_read_batch_1 kind=read	t2
+142797	14:31:23.303	tool.patch noclose id=call_read_batch_1 kind=read	t2
+142938	14:31:23.455	tool.patch noclose id=call_read_batch_2 kind=read	t2
+143031	14:31:23.535	tool.patch noclose id=call_read_batch_2 kind=read	t2
+143172	14:31:23.690	tool.patch noclose id=call_read_batch_3 kind=read	t2
+143266	14:31:23.771	tool.patch noclose id=call_read_batch_3 kind=read	t2
+143406	14:31:23.924	tool.patch noclose id=call_term_3 kind=execute	t2
+143516	14:31:24.032	tool.patch noclose id=call_term_3 kind=execute	t2
+143688	14:31:24.193	tool.patch noclose id=call_snap_3b kind=read	t2
+143750	14:31:24.262	tool.patch noclose id=call_snap_3b kind=read	t2
+143828	14:31:24.340	assistant.tail len=3 body=0 text=3	t2
+143891	14:31:24.400	memory.tick pwsp=358 ws=532 mb=488 gap=13 frag=3 alloc=5135 rate=10.6 ret=2 avail=18148 faults=912012 gc=160/147/3 g2f=0 loh=0/0 gcms=5011.18 busy=1 min=0 idle=0	t15
+144297	14:31:24.806	assistant.tail len=1 body=0 text=1	t2
+144375	14:31:24.881	assistant.finalize len=1 alloc=0KB	t2
+144453	14:31:24.962	tool.patch noclose id=call_delete_4 kind=delete	t2
+144531	14:31:25.038	tool.patch noclose id=call_delete_4 kind=delete	t2
+144688	14:31:25.195	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+144766	14:31:25.270	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+144922	14:31:25.435	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+145000	14:31:25.505	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+145125	14:31:25.628	memory.tick pwsp=357 ws=533 mb=489 gap=13 frag=3 alloc=5151 rate=9.9 ret=2 avail=18166 faults=925179 gc=160/147/3 g2f=0 loh=0/0 gcms=5011.18 busy=1 min=0 idle=16	t15
+145156	14:31:25.658	tool.patch noclose id=call_json_5 kind=other	t2
+145406	14:31:25.916	tool.patch noclose id=call_json_5 kind=other	t2
+145406	14:31:25.916	tool.patch noclose id=call_web_search_6a kind=search	t2
+145453	14:31:25.970	tool.patch noclose id=call_web_search_6a kind=search	t2
+145609	14:31:26.124	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+145688	14:31:26.201	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+145844	14:31:26.359	tool.patch noclose id=call_memory_6c kind=other	t2
+145922	14:31:26.436	tool.patch noclose id=call_memory_6c kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_0 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_0 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_1 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_1 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_2 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_2 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_3 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_3 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_4 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_4 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_5 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_5 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_6 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_6 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_7 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_7 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_8 kind=other	t2
+145922	14:31:26.437	tool.patch noclose id=call_probe_12_8 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_9 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_9 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_10 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_10 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_11 kind=other	t2
+145922	14:31:26.438	tool.patch noclose id=call_probe_12_11 kind=other	t2
+146047	14:31:26.558	assistant.tail len=1 body=0 text=1	t2
+146313	14:31:26.822	memory.tick pwsp=399 ws=574 mb=530 gap=2 frag=25 alloc=5215 rate=28.1 ret=47 avail=18090 faults=944060 gc=193/191/25 g2f=18 loh=0/0 gcms=5107.552 busy=1 min=0 idle=16	t15
+146453	14:31:26.960	assistant.finalize len=6 alloc=0KB	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_0 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_0 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_1 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_1 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_2 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_2 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_3 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_3 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_4 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_4 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_5 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_5 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_6 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_6 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_7 kind=other	t2
+146453	14:31:26.960	tool.patch noclose id=call_probe_30_7 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_8 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_8 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_9 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_9 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_10 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_10 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_11 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_11 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_12 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_12 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_13 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_13 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_14 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_14 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_15 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_15 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_16 kind=other	t2
+146453	14:31:26.961	tool.patch noclose id=call_probe_30_16 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_17 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_17 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_18 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_18 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_19 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_19 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_20 kind=other	t2
+146453	14:31:26.962	tool.patch noclose id=call_probe_30_20 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_21 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_21 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_22 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_22 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_23 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_23 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_24 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_24 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_25 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_25 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_26 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_26 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_27 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_27 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_28 kind=other	t2
+146453	14:31:26.963	tool.patch noclose id=call_probe_30_28 kind=other	t2
+146453	14:31:26.964	tool.patch noclose id=call_probe_30_29 kind=other	t2
+146453	14:31:26.964	tool.patch noclose id=call_probe_30_29 kind=other	t2
+146594	14:31:27.105	assistant.tail len=2 body=0 text=2	t2
+147016	14:31:27.526	assistant.finalize len=8 alloc=0KB	t2
+147016	14:31:27.527	tool.patch noclose id=call_big_output kind=execute	t2
+147016	14:31:27.531	tool.patch noclose id=call_big_output kind=execute	t2
+147031	14:31:27.533	tool.patch noclose id=call_order_1 kind=read	t2
+147031	14:31:27.533	tool.patch noclose id=call_order_1 kind=read	t2
+147422	14:31:27.927	memory.tick pwsp=415 ws=590 mb=546 gap=23 frag=3 alloc=5281 rate=21.2 ret=46 avail=18075 faults=956025 gc=214/190/3 g2f=3 loh=0/0 gcms=5203.754 busy=1 min=0 idle=109	t15
+147484	14:31:27.992	tool.patch noclose id=call_order_2 kind=read	t2
+147484	14:31:27.992	tool.patch noclose id=call_order_2 kind=read	t2
+147875	14:31:28.388	tool.patch noclose id=call_order_3 kind=read	t2
+147875	14:31:28.388	tool.patch noclose id=call_order_3 kind=read	t2
+147875	14:31:28.389	tool.patch noclose id=call_probe_tail kind=other	t2
+147875	14:31:28.389	tool.patch noclose id=call_probe_tail kind=other	t2
+148516	14:31:29.028	memory.tick pwsp=405 ws=580 mb=521 gap=20 frag=11 alloc=5369 rate=134.5 ret=44 avail=18077 faults=957814 gc=209/188/11 g2f=11 loh=0/0 gcms=5364.424 busy=1 min=0 idle=141	t15
+149609	14:31:30.112	memory.tick pwsp=548 ws=725 mb=669 gap=5 frag=23 alloc=5565 rate=192.0 ret=190 avail=17945 faults=996952 gc=358/352/23 g2f=16 loh=0/0 gcms=5719.207 busy=1 min=0 idle=78	t15
+150703	14:31:31.215	memory.tick pwsp=559 ws=734 mb=673 gap=19 frag=27 alloc=5606 rate=0.0 ret=197 avail=17795 faults=1009806 gc=361/342/27 g2f=27 loh=0/0 gcms=5770.704 busy=1 min=0 idle=609	t15
+151313	14:31:31.827	input.paint pointer 110ms	t2
+151797	14:31:32.311	memory.tick pwsp=586 ws=761 mb=694 gap=16 frag=122 alloc=5704 rate=146.9 ret=226 avail=17855 faults=1023101 gc=392/375/122 g2f=121 loh=0/0 gcms=5973.207 busy=1 min=0 idle=484	t15
+152500	14:31:33.002	input.paint pointer 1187ms	t2
+152938	14:31:33.446	memory.tick pwsp=605 ws=780 mb=709 gap=23 frag=51 alloc=5878 rate=157.4 ret=248 avail=17806 faults=1031364 gc=416/392/51 g2f=50 loh=0/0 gcms=6406.249 busy=1 min=0 idle=94	t15
+154031	14:31:34.534	memory.tick pwsp=605 ws=780 mb=719 gap=23 frag=51 alloc=5884 rate=18.1 ret=248 avail=17823 faults=1035524 gc=416/392/51 g2f=50 loh=0/0 gcms=6406.249 busy=1 min=0 idle=156	t15
+155109	14:31:35.621	memory.tick pwsp=597 ws=773 mb=711 gap=21 frag=140 alloc=5912 rate=74.4 ret=239 avail=17850 faults=1044550 gc=405/383/140 g2f=137 loh=0/0 gcms=6493.401 busy=1 min=0 idle=31	t15
+156219	14:31:36.734	memory.tick pwsp=617 ws=793 mb=731 gap=22 frag=108 alloc=5979 rate=204.8 ret=258 avail=17796 faults=1054262 gc=424/402/108 g2f=108 loh=0/0 gcms=6637.212 busy=1 min=0 idle=1141	t15
+157344	14:31:37.849	memory.tick pwsp=605 ws=781 mb=731 gap=23 frag=48 alloc=6126 rate=100.7 ret=245 avail=17833 faults=1056703 gc=412/389/48 g2f=48 loh=0/0 gcms=7042.262 busy=1 min=0 idle=63	t15
+158422	14:31:38.938	memory.tick pwsp=618 ws=795 mb=752 gap=8 frag=39 alloc=6162 rate=105.2 ret=258 avail=17773 faults=1069115 gc=410/402/39 g2f=34 loh=0/0 gcms=7109.138 busy=1 min=0 idle=344	t15
+159547	14:31:40.057	memory.tick pwsp=639 ws=815 mb=782 gap=18 frag=8 alloc=6278 rate=0.1 ret=271 avail=17769 faults=1079707 gc=434/415/8 g2f=8 loh=0/0 gcms=7384.354 busy=1 min=0 idle=453	t15
+160688	14:31:41.196	memory.tick pwsp=659 ws=848 mb=813 gap=24 frag=9 alloc=6371 rate=112.1 ret=302 avail=17742 faults=1097119 gc=467/442/9 g2f=8 loh=0/0 gcms=7566.759 busy=1 min=0 idle=594	t15
+161781	14:31:42.292	memory.tick pwsp=657 ws=833 mb=805 gap=22 frag=8 alloc=6430 rate=113.6 ret=288 avail=17776 faults=1106032 gc=454/432/8 g2f=8 loh=0/0 gcms=7770.932 busy=1 min=0 idle=625	t15
+162969	14:31:43.472	memory.tick pwsp=661 ws=838 mb=809 gap=23 frag=22 alloc=6602 rate=163.9 ret=290 avail=17866 faults=1108242 gc=458/434/22 g2f=22 loh=0/0 gcms=8250.394 busy=1 min=0 idle=1813	t15
+163797	14:31:44.302	memory.gc.maint claim=859->860 gap=4->4 heap=501->501 ret=357 rate=154.5 share=0.57 ms=17 pause=0 noGain=3	t15
+164109	14:31:44.614	memory.tick pwsp=722 ws=898 mb=869 gap=20 frag=162 alloc=6761 rate=109.1 ret=0 avail=17834 faults=1132751 gc=517/496/162 g2f=162 loh=0/0 gcms=8575.861 busy=1 min=0 idle=781	t15
+165219	14:31:45.727	memory.gc.compact claim=869->752 gap=20->0 frag=120->0 gain=140 gain backoff=0 ms=719 pause=550 gcc2=1 gc=397/397/0 g2f=0 loh=0/0	t15
+165500	14:31:46.001	memory.gc.maint.eval gapGain=0 noGain=3	t15
+165531	14:31:46.035	memory.tick pwsp=655 ws=833 mb=806 gap=4 frag=4 alloc=6887 rate=81.2 ret=46 avail=17840 faults=1150832 gc=448/443/4 g2f=0 loh=0/0 gcms=9419.537 busy=1 min=0 idle=31	t15
+166625	14:31:47.141	memory.tick pwsp=732 ws=908 mb=872 gap=21 frag=131 alloc=7024 rate=164.2 ret=107 avail=17794 faults=1181587 gc=526/504/131 g2f=131 loh=0/0 gcms=9752.976 busy=1 min=0 idle=953	t15
+167750	14:31:48.261	memory.tick pwsp=732 ws=909 mb=872 gap=21 frag=61 alloc=7120 rate=0.2 ret=107 avail=17762 faults=1182803 gc=526/504/61 g2f=61 loh=0/0 gcms=9987.403 busy=1 min=0 idle=328	t15
+168891	14:31:49.394	memory.tick pwsp=732 ws=900 mb=848 gap=22 frag=47 alloc=7131 rate=29.1 ret=107 avail=17783 faults=1186917 gc=518/496/47 g2f=47 loh=0/0 gcms=10037.889 busy=1 min=0 idle=1469	t15
+170016	14:31:50.531	memory.tick pwsp=734 ws=911 mb=860 gap=26 frag=94 alloc=7295 rate=188.4 ret=102 avail=17793 faults=1192901 gc=526/500/94 g2f=94 loh=0/0 gcms=10497.791 busy=1 min=0 idle=2594	t15
+171109	14:31:51.622	memory.tick pwsp=733 ws=909 mb=852 gap=23 frag=88 alloc=7350 rate=15.9 ret=104 avail=17760 faults=1198509 gc=525/502/88 g2f=85 loh=0/0 gcms=10670.497 busy=1 min=0 idle=93	t15
+172172	14:31:52.684	traj.begin rows=227 have=0	t2
+172172	14:31:52.684	traj.end n=189	t2
+172188	14:31:52.690	traj.begin rows=227 have=189	t2
+172188	14:31:52.690	traj.end n=189	t2
+172234	14:31:52.737	memory.tick pwsp=735 ws=904 mb=849 gap=32 frag=74 alloc=7369 rate=1.8 ret=104 avail=17788 faults=1203130 gc=521/489/74 g2f=74 loh=0/0 gcms=10703.922 busy=1 min=0 idle=265	t15
+173313	14:31:53.820	memory.tick pwsp=721 ws=898 mb=861 gap=14 frag=73 alloc=7462 rate=29.3 ret=108 avail=17791 faults=1208435 gc=519/505/73 g2f=72 loh=0/0 gcms=10771.701 busy=1 min=0 idle=329	t15

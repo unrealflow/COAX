@@ -1,0 +1,170 @@
+using System.IO.Pipes;
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Coax.AcpHost;
+
+/// <summary>
+/// MCP Streamable HTTP 监听（2026-12-08 内存对照 §4-10）：监听器与每请求调度都在宿主进程，
+/// 由命名管道把请求转发给桌面进程处理，桌面进程不再持有 <see cref="HttpListener"/>。
+/// <para>
+/// 请求帧：<c>{"coax":"mcp","path":...,"auth":...,"accept":...,"body":"..."}</c>；
+/// 应答帧：<c>{"coax":"mcp.result","status":200,"sse":false,"body":"..."}</c>。
+/// </para>
+/// </summary>
+internal static class McpRelay
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    public static async Task RunAsync(int port, string pipeName, string token, int parentPid,
+        CancellationToken ct)
+    {
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        Console.Error.WriteLine($"[mcp] listen 127.0.0.1:{port} pipe={pipeName}");
+        while (!ct.IsCancellationRequested)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+            catch (Exception) { return; }
+
+            _ = Task.Run(async () =>
+            {
+                try { await HandleAsync(ctx, pipeName, token, parentPid, ct).ConfigureAwait(false); }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("[mcp] request failed: " + ex.Message);
+                    try { ctx.Response.Abort(); } catch (Exception) { /* 客户端已断开 */ }
+                }
+            }, CancellationToken.None);
+        }
+    }
+
+    private static async Task HandleAsync(HttpListenerContext ctx, string pipeName, string token,
+        int parentPid, CancellationToken ct)
+    {
+        var path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/');
+        if (path.Length == 0) path = "/";
+
+        if (path is "/health" or "/")
+        {
+            await ReplyJsonAsync(ctx, 200, new JsonObject
+            {
+                ["ok"] = true,
+                ["endpoints"] = new JsonArray([
+                    "/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers",
+                ]),
+            }, parentPid).ConfigureAwait(false);
+            return;
+        }
+
+        var auth = ctx.Request.Headers["Authorization"];
+        if (!Authorized(auth, token))
+        {
+            await ReplyJsonAsync(ctx, 401, new JsonObject { ["error"] = "unauthorized" }, parentPid)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        string body;
+        using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+            body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+
+        var accept = ctx.Request.Headers["Accept"] ?? "";
+        var (status, payload, sse) = await ForwardAsync(pipeName, path, auth ?? "", accept, body, ct)
+            .ConfigureAwait(false);
+
+        if (payload is null)
+        {
+            ctx.Response.StatusCode = status;
+            ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+            ctx.Response.Close();
+            return;
+        }
+        if (sse) await ReplySseAsync(ctx, payload, parentPid).ConfigureAwait(false);
+        else await ReplyJsonAsync(ctx, status, payload, parentPid).ConfigureAwait(false);
+    }
+
+    private static async Task<(int Status, JsonNode? Payload, bool Sse)> ForwardAsync(
+        string pipeName, string path, string auth, string accept, string body, CancellationToken ct)
+    {
+        try
+        {
+            await using var client = new NamedPipeClientStream(".", pipeName,
+                PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(2000, ct).ConfigureAwait(false);
+            using var reader = new StreamReader(client, Utf8NoBom,
+                detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true);
+            using var writer = new StreamWriter(client, Utf8NoBom, bufferSize: 64 * 1024, leaveOpen: true)
+            {
+                AutoFlush = true,
+                NewLine = "\n",
+            };
+            var request = new JsonObject
+            {
+                ["coax"] = "mcp",
+                ["path"] = path,
+                ["auth"] = auth,
+                ["accept"] = accept,
+                ["body"] = body,
+            };
+            await writer.WriteLineAsync(request.ToJsonString()).ConfigureAwait(false);
+            var reply = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            if (reply is null) return (503, null, false);
+            var node = JsonNode.Parse(reply) as JsonObject;
+            var status = (int?)node?["status"] ?? 503;
+            var sse = (bool?)node?["sse"] ?? false;
+            var payloadText = (string?)node?["body"];
+            return (status, payloadText is null ? null : JsonNode.Parse(payloadText), sse);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("[mcp] pipe forward failed: " + ex.Message);
+            return (503, new JsonObject { ["error"] = "desktop pipe unavailable: " + ex.Message }, false);
+        }
+    }
+
+    private static bool Authorized(string? header, string token)
+    {
+        if (string.IsNullOrEmpty(header)) return false;
+        const string prefix = "Bearer ";
+        return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(header[prefix.Length..].Trim(), token, StringComparison.Ordinal);
+    }
+
+    private static async Task ReplyJsonAsync(HttpListenerContext ctx, int status, JsonNode payload,
+        int parentPid)
+    {
+        var bytes = Encoding.UTF8.GetBytes(payload.ToJsonString());
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+        ctx.Response.ContentLength64 = bytes.Length;
+        try
+        {
+            await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+            await ctx.Response.OutputStream.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception) { /* 客户端断开 */ }
+        finally { ctx.Response.Close(); }
+    }
+
+    private static async Task ReplySseAsync(HttpListenerContext ctx, JsonNode payload, int parentPid)
+    {
+        var text = "event: message\ndata: " + payload.ToJsonString() + "\n\n";
+        var bytes = Encoding.UTF8.GetBytes(text);
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = "text/event-stream; charset=utf-8";
+        ctx.Response.Headers["Cache-Control"] = "no-cache";
+        ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+        try
+        {
+            await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+            await ctx.Response.OutputStream.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception) { /* 客户端断开 */ }
+        finally { ctx.Response.Close(); }
+    }
+}

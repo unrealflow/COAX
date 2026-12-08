@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.IO.Pipes;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using Coax.Acp;
@@ -6,15 +9,15 @@ using Coax.Acp;
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// MCP 宿主（plan §4.6）：自实现 Streamable HTTP，四个端点
-/// <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/wci</c>、<c>/mcp/workers</c>。
+/// MCP 桥（plan §4.6 / §4-10）：HTTP 监听与每请求调度已经移到 <c>Coax.AcpHost</c>，
+/// 本类只在桌面进程里跑命名管道服务，把宿主转发来的 JSON-RPC 请求分发到工具面。
+/// 四个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/wci</c>、<c>/mcp/workers</c> 不变。
 ///
 /// 协议面：JSON-RPC 2.0 单发与批量；方法 <c>initialize</c>、<c>notifications/initialized</c>、
-/// <c>ping</c>、<c>tools/list</c>、<c>tools/call</c>。应答按 <c>Accept</c> 选择
-/// <c>application/json</c> 或 <c>text/event-stream</c>（SSE 单事件），并在响应头回 <c>Mcp-Session-Id</c>。
-/// 鉴权沿用宿主工具桥的 Bearer token（session/new 的 mcpServers.headers 携带）。
+/// <c>ping</c>、<c>tools/list</c>、<c>tools/call</c>。SSE 与鉴权仍在桌面侧按同一口径决定，
+/// 宿主只负责 HTTP 编解码与并发调度。
 /// </summary>
-public sealed class McpHost : IAsyncDisposable
+public sealed class McpBridge : IAsyncDisposable
 {
     public const string ProtocolVersion = "2025-06-18";
 
@@ -26,11 +29,14 @@ public sealed class McpHost : IAsyncDisposable
     private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _workers;
     private readonly Action<string>? _log;
     private CancellationTokenSource _cts = new();
-    private HttpListener? _listener;
+    private NamedPipeServerStream? _pipeServer;
+    private Process? _relay;
+    private string _pipeName = "";
+    private bool _running;
     private Task? _loop;
     private bool _exitHooked;
 
-    public McpHost(
+    public McpBridge(
         string cwd,
         string token,
         Func<string, JsonObject, CancellationToken, Task<JsonObject>> tools,
@@ -53,17 +59,17 @@ public sealed class McpHost : IAsyncDisposable
     /// <summary>tools/list 的可用性过滤（服务名, 工具名）=&gt; 是否广告；null = 全量。</summary>
     public Func<string, string, bool>? ToolFilter { get; set; }
 
-    public bool Running => _listener?.IsListening == true;
+    public bool Running => _running;
 
     public IReadOnlyList<string> Endpoints { get; } = ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers"];
 
-    /// <summary>端点清单（url / token / pid / endpoints），供外部探针与 CLI 发现本次进程的 MCP 服务。</summary>
+    /// <summary>端点清单（url / token / pid / listenerPid / endpoints），供外部探针与 CLI 发现 MCP 服务。</summary>
     public static string ManifestPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp", "mcp.coax.json");
 
     public void Start()
     {
-        if (Running) return;
+        if (_running) return;
         // 关掉最后一个 agent 会停监听；再次起 agent 时换一个新的取消源，循环才能重新跑。
         if (_cts.IsCancellationRequested)
         {
@@ -72,17 +78,22 @@ public sealed class McpHost : IAsyncDisposable
         }
         var port = FreePort();
         Url = $"http://127.0.0.1:{port}";
-        _listener = new HttpListener();
-        _listener.Prefixes.Add(Url + "/");
-        _listener.Start();
-        _loop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        _pipeName = "coax-mcp-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N");
+        _relay = AcpHostTransport.StartMcpRelay(port, _pipeName, _token,
+            line => _log?.Invoke(line));
+        _running = true;
+        _loop = Task.Run(() => PipeLoopAsync(_cts.Token));
         WriteManifest();
-        _log?.Invoke($"MCP 宿主 {Url}{string.Join("|", Endpoints)} 就绪");
+        _log?.Invoke(_relay is null
+            ? $"MCP 桥 {Url} 无宿主：HTTP 监听不可用（管道 {_pipeName}）"
+            : $"MCP 桥 {Url} 监听进程={_relay.Id} 管道={_pipeName}{string.Join("|", Endpoints)}");
         if (_exitHooked) return;
         _exitHooked = true;
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
-            try { _listener?.Stop(); } catch (Exception) { /* 退出期竞态 */ }
+            try { _pipeServer?.Dispose(); } catch (Exception) { /* 退出期竞态 */ }
+            try { if (_relay is { HasExited: false }) _relay.Kill(entireProcessTree: true); }
+            catch (Exception) { /* 已退出 */ }
             RemoveManifestIfOurs();
         };
     }
@@ -99,6 +110,8 @@ public sealed class McpHost : IAsyncDisposable
                 ["url"] = Url,
                 ["token"] = _token,
                 ["pid"] = Environment.ProcessId,
+                ["listenerPid"] = _relay is { HasExited: false } relay ? relay.Id : null,
+                ["pipe"] = _pipeName,
                 ["endpoints"] = new JsonArray([.. Endpoints.Select(e => (JsonNode?)(Url + e))]),
                 ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             };
@@ -156,11 +169,15 @@ public sealed class McpHost : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        if (!_running) return;
+        _running = false;
         await _cts.CancelAsync().ConfigureAwait(false);
-        try { _listener?.Stop(); } catch (Exception) { /* 已停止 */ }
-        // http.sys 的前缀注册随 Close() 释放：只 Stop 会留下一个「能连上但不响应」的端口。
-        try { _listener?.Close(); } catch (Exception) { /* 已释放 */ }
-        _listener = null;
+        try { _pipeServer?.Dispose(); } catch (Exception) { /* 已释放 */ }
+        _pipeServer = null;
+        try { if (_relay is { HasExited: false }) _relay.Kill(entireProcessTree: true); }
+        catch (Exception) { /* 已退出 */ }
+        try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
+        _relay = null;
         RemoveManifestIfOurs();
         if (_loop is not null) await Task.WhenAny(_loop, Task.Delay(800)).ConfigureAwait(false);
     }
@@ -171,55 +188,66 @@ public sealed class McpHost : IAsyncDisposable
         _cts.Dispose();
     }
 
-    // ─────────────────────────── HTTP 循环 ───────────────────────────
+    // ─────────────────────────── 命名管道循环 ───────────────────────────
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task PipeLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && _listener is HttpListener l && l.IsListening)
+        while (!ct.IsCancellationRequested)
         {
-            HttpListenerContext ctx;
-            try { ctx = await l.GetContextAsync().ConfigureAwait(false); }
-            catch (Exception) { return; }
+            var server = new NamedPipeServerStream(_pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous);
+            _pipeServer = server;
+            try { await server.WaitForConnectionAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { server.Dispose(); return; }
+            catch (Exception) { server.Dispose(); return; }
 
-            _ = Task.Run(async () =>
-            {
-                try { await HandleAsync(ctx, ct).ConfigureAwait(false); }
-                catch (Exception ex) { await ReplyJsonAsync(ctx, 500, Error(null, -32603, ex.Message)).ConfigureAwait(false); }
-            }, CancellationToken.None);
+            _ = Task.Run(() => ServePipeAsync(server, ct), CancellationToken.None);
         }
     }
 
-    private async Task HandleAsync(HttpListenerContext ctx, CancellationToken ct)
+    private async Task ServePipeAsync(NamedPipeServerStream server, CancellationToken ct)
     {
-        var path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/');
-        if (path.Length == 0) path = "/";
-
-        if (path is "/health" or "/")
+        try
         {
-            await ReplyJsonAsync(ctx, 200, new JsonObject
+            await using (server)
             {
-                ["ok"] = true,
-                ["protocolVersion"] = ProtocolVersion,
-                ["endpoints"] = new JsonArray([.. Endpoints.Select(e => (JsonNode?)e)]),
-            }).ConfigureAwait(false);
-            return;
-        }
+                using var reader = new StreamReader(server, new UTF8Encoding(false),
+                    detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true);
+                using var writer = new StreamWriter(server, new UTF8Encoding(false),
+                    bufferSize: 64 * 1024, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
 
+                var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line is null) return;
+                var request = JsonNode.Parse(line) as JsonObject;
+                var path = (string?)request?["path"] ?? "/";
+                var auth = (string?)request?["auth"];
+                var accept = (string?)request?["accept"] ?? "";
+                var body = (string?)request?["body"] ?? "";
+
+                var (status, payload, sse) = await HandleRequestAsync(path, auth, accept, body, ct)
+                    .ConfigureAwait(false);
+                var reply = new JsonObject { ["coax"] = "mcp.result", ["status"] = status, ["sse"] = sse };
+                if (payload is not null) reply["body"] = payload.ToJsonString();
+                await writer.WriteLineAsync(reply.ToJsonString()).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("MCP 管道请求失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>桌面侧处理一条已鉴权的 MCP 请求；HTTP 编解码与并发调度在宿主进程。</summary>
+    private async Task<(int Status, JsonNode? Payload, bool Sse)> HandleRequestAsync(
+        string path, string? auth, string accept, string body, CancellationToken ct)
+    {
         var index = Endpoints.ToList().FindIndex(e => string.Equals(e, path, StringComparison.OrdinalIgnoreCase));
         if (index < 0)
-        {
-            await ReplyJsonAsync(ctx, 404, new JsonObject { ["error"] = "unknown mcp endpoint: " + path }).ConfigureAwait(false);
-            return;
-        }
+            return (404, new JsonObject { ["error"] = "unknown mcp endpoint: " + path }, false);
+        if (!Authorized(auth))
+            return (401, new JsonObject { ["error"] = "unauthorized" }, false);
 
-        if (!Authorized(ctx.Request))
-        {
-            await ReplyJsonAsync(ctx, 401, new JsonObject { ["error"] = "unauthorized" }).ConfigureAwait(false);
-            return;
-        }
-
-        using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
-        var body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
         var payload = JsonNode.Parse(body);
         var handler = index switch { 0 => _tools, 1 => _context, 2 => _wci, _ => _workers };
         var serverName = new[] { "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers" }[index];
@@ -229,18 +257,16 @@ public sealed class McpHost : IAsyncDisposable
             : await HandleSingleAsync(payload as JsonObject, serverName, handler, ct).ConfigureAwait(false);
 
         // 通知单独发送（无 id）→ 202 无体，符合 Streamable HTTP 语义。
-        if (response is null)
-        {
-            ctx.Response.StatusCode = 202;
-            ctx.Response.Headers["Mcp-Session-Id"] = SessionId();
-            ctx.Response.Close();
-            return;
-        }
+        if (response is null) return (202, null, false);
+        return (200, response, WantsSse(accept));
+    }
 
-        if (WantsSse(ctx.Request))
-            await ReplySseAsync(ctx, response).ConfigureAwait(false);
-        else
-            await ReplyJsonAsync(ctx, 200, response).ConfigureAwait(false);
+    /// <summary>探针入口：不走 HTTP，直接验证请求分发与应答形态。</summary>
+    internal async Task<(int Status, string? Body)> HandleForProbeAsync(string path, string token, string body)
+    {
+        var (status, payload, _) = await HandleRequestAsync(path, "Bearer " + token,
+            "application/json", body, CancellationToken.None).ConfigureAwait(false);
+        return (status, payload?.ToJsonString());
     }
 
     private async Task<JsonObject?> HandleSingleAsync(
@@ -528,56 +554,17 @@ public sealed class McpHost : IAsyncDisposable
         ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
     };
 
-    private bool Authorized(HttpListenerRequest request)
+    private bool Authorized(string? header)
     {
-        var header = request.Headers["Authorization"];
         if (string.IsNullOrEmpty(header)) return false;
         const string prefix = "Bearer ";
         return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
                TokenGuard.Matches(header[prefix.Length..].Trim(), _token);
     }
 
-    private static bool WantsSse(HttpListenerRequest request)
-    {
-        var accept = request.Headers["Accept"] ?? "";
-        return accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) &&
-               !accept.Contains("application/json", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string SessionId() => "coax-" + Environment.ProcessId;
-
-    private static async Task ReplyJsonAsync(HttpListenerContext ctx, int status, JsonNode payload)
-    {
-        var bytes = Encoding.UTF8.GetBytes(payload.ToJsonString());
-        ctx.Response.StatusCode = status;
-        ctx.Response.ContentType = "application/json; charset=utf-8";
-        ctx.Response.Headers["Mcp-Session-Id"] = SessionId();
-        ctx.Response.ContentLength64 = bytes.Length;
-        try
-        {
-            await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
-            await ctx.Response.OutputStream.FlushAsync().ConfigureAwait(false);
-        }
-        catch (Exception) { /* 客户端断开 */ }
-        finally { ctx.Response.Close(); }
-    }
-
-    private static async Task ReplySseAsync(HttpListenerContext ctx, JsonNode payload)
-    {
-        var text = "event: message\ndata: " + payload.ToJsonString() + "\n\n";
-        var bytes = Encoding.UTF8.GetBytes(text);
-        ctx.Response.StatusCode = 200;
-        ctx.Response.ContentType = "text/event-stream; charset=utf-8";
-        ctx.Response.Headers["Cache-Control"] = "no-cache";
-        ctx.Response.Headers["Mcp-Session-Id"] = SessionId();
-        try
-        {
-            await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
-            await ctx.Response.OutputStream.FlushAsync().ConfigureAwait(false);
-        }
-        catch (Exception) { /* 客户端断开 */ }
-        finally { ctx.Response.Close(); }
-    }
+    private static bool WantsSse(string accept) =>
+        accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) &&
+        !accept.Contains("application/json", StringComparison.OrdinalIgnoreCase);
 
     private static int FreePort()
     {

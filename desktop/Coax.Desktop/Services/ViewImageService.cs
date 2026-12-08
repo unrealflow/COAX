@@ -8,7 +8,7 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// 视觉工具（plan §4.5，对齐 ChatACP <c>bridge/viewImage.ts</c>）：
 /// <list type="bullet">
-/// <item><c>raw</c>（默认）：原图像素 → data URI，由 <c>McpHost</c> 补 image 内容块给视觉模型；</item>
+/// <item><c>raw</c>（默认）：原图像素 → data URI，由 <c>McpBridge</c> 补 image 内容块给视觉模型；</item>
 /// <item><c>ocr</c>：本地 OCR 取字（Python + rapidocr_onnxruntime）；PDF 逐页取文本层，
 /// 扫描页用 pypdfium2 按 200 DPI 渲染后 OCR（前 20 页，整体 600 s 预算）；</item>
 /// <item><c>llm</c>：把像素 + prompt 发给 <c>agents.json</c> 的 <c>viewImage.llm</c>（OpenAI 兼容），

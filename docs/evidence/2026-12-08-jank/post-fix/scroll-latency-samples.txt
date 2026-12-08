@@ -1,0 +1,12 @@
+同构建（2026-12-08 17:00-17:03，Coax.Desktop.dll 16:59:50）滚动延迟，隐藏桌面 WARP，488 行：
+56.4 / 72.7 / 91.6 / 93.8 / 63.1 ms（按运行先后；中位 72.7，均值 75.5）
+原始行：本目录 66-visual.probe.txt 的 `[V2.8b] scroll#0..#4`（每次含 sync / layout / render / gapMax / total），
+`scroll.latency ms=93.8` 的原始 trace 行见 trace-excerpt.txt。
+另有一轮同为 16:56 构建前源（含闸门、异步改动尚未编译）的 124.0 ms。
+整改前基线：102.5 / 107.4 ms（两次）。
+口径：run.ps1 -Dev -Shot + COAX_PROBE_VISUAL=1，scroll.latency 由 V2.8 输出；不可跨构建横比。
+结论：中位下降约 30%，但样本只有 5 次、单次最坏 93.8 ms，仍接近基线；WARP 波动大，
+需要真机 GPU 复测才能定论。
+
+AOT 同探针（post-fix-2/66-visual.probe.txt）：布局 38.4 / 17.8 / 32.5 / 15.6 / 25.8 ms，
+同步 ≤0.1 ms，提交与布局同刻。

@@ -1,0 +1,12 @@
+1860	17:02:54.727	memory.page.request pwsp=128 mb=210 comm=49 heap=48 frag=8 big=1/22 22	t2
+2125	17:02:54.991	memory.gc.finish claim=258->261 gap=8->8 frag=13->13 heap=65->65 ms=16 bg=0 pause=2 gcc2=1 sessions=-	t10
+2172	17:02:55.042	memory.gc.maint claim=256->259 gap=1->1 heap=71->71 ret=16 rate=50.9 share=0.00 ms=15 pause=0 noGain=0	t10
+3329	17:02:56.193	memory.gc.maint.eval gapGain=-15 noGain=1	t10
+3469	17:02:56.333	memory.page reason=release pwsp=206->7 ws=331->23 faults=+6048 avail=15206 mb=303 comm=111 heap=93 frag=5 big=3/114 82,16,16	t10
+3954	17:02:56.823	memory.gc.compact claim=304->288 gap=17->0 frag=5->2 gain=20 gain backoff=0 ms=193 pause=176 gcc2=1 gc=95/94/2 g2f=2 loh=0/0	t10
+4860	17:02:57.731	memory.page.recover first=layout ms=1391 pwsp=116 ws=172 mb=284 comm=95 heap=94 frag=2 big=4/72 19,19,17,17	t2
+8375	17:03:01.251	memory.gc.maint claim=325->325 gap=18->18 heap=114->114 ret=19 rate=77.0 share=0.00 ms=15 pause=0 noGain=1	t10
+9454	17:03:02.322	memory.gc.maint.eval gapGain=-2 noGain=2	t10
+11094	17:03:03.964	memory.gc.finish claim=338->334 gap=27->27 frag=2->2 heap=116->116 ms=14 bg=0 pause=0 gcc2=1 sessions=session-1	t10
+12547	17:03:05.410	memory.page.recover first=scroll ms=9078 pwsp=191 ws=272 mb=334 comm=139 heap=119 frag=10 big=1/99 99	t2
+13188	17:03:06.052	scroll.latency ms=93.8 rows=488 extent=44902 viewport=714	t2

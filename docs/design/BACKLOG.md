@@ -93,7 +93,17 @@
 |---|---|---|
 | 三栈基准执行 | 按该文 §6 的分阶段计划搭样例与采样器，跑空壳试点 → 全矩阵，产出归因判定 | 已完成核心矩阵（3 次重复）；C 链 / DSH / 帧指标待补 |
 
-## 10. 维护方式
+## 10. 会话流「显示更早」计数（2026-12-08）
+
+来源：`todo/2026-12-08-history-banner-phantom-count.md`。**已关闭**：`SessionJournal` 随会话历史改读 Grok 档案删除，`ArchivedRemaining` 只计会话内档案；下表仅留档。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 日志去重行数 | `SessionJournal` 维护 distinct `Seq` 计数，`JournalRemaining` / `ArchivedRemaining` 改用严格早于 `Rows.Min(Seq)` 的去重行数 | 已关闭 |
+| 减少重复写入 | `JournalTurnTail` 只写变化过的行，裁剪最终快照内容相同时跳过 | 已关闭 |
+| 回归 | `Coax.Spike journal` 加去重计数断言；mock 新会话一轮后 `HasEarlier=false` | 已关闭 |
+
+## 11. 维护方式
 
 - 新待实现项先写进对应设计文档，再在本表占一行；本表不复制设计细节。
 - 验收缺口补齐后，把证据路径写回来源文档，再删除本表行。

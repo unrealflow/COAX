@@ -3,24 +3,25 @@
 
 用法：
     pwsh -File publish.ps1                         # 默认：目录形态（exe + 依赖），自包含 win-x64，无 PDB，纯 IL
-    pwsh -File publish.ps1 -R2R                    # 同样形态但开 R2R（复合映像，体积更大、冷启动更快）
     pwsh -File publish.ps1 -SingleFile             # 单文件形态（1 个 exe；每次换包后的首次启动多 ~3.5 s 解压）
     pwsh -File publish.ps1 -SingleFile -Compress   # 单文件 + 压缩（约 47 MiB，首次启动更慢）
     pwsh -File publish.ps1 -NoClean                # 保留上次输出目录
     pwsh -File publish.ps1 -MaxSizeMB 200          # 体积闸门（默认 200，超出即失败）
+    pwsh -File publish.ps1 -SkipAcpHost            # 不带 ACP 宿主（运行期回退同进程，会写告警文件）
 
 产物：<repo>/artifacts/<runtime>/ 。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
-发布成功后把形态写进 artifacts\.publish-form-<runtime>.txt（il / r2r），run.ps1 据此判断要不要重发。
+发布成功后把形态写进 artifacts\.publish-form-<runtime>.txt（固定 il：开发用 IL，发布用 AOT，无 R2R 中间态），
+run.ps1 据此判断要不要重发。
 #>
 param(
     [string]$Runtime = 'win-x64',
     [string]$Configuration = 'Release',
     [switch]$SingleFile,
     [switch]$Compress,
-    [switch]$R2R,
     [int]$MaxSizeMB = 200,
     [switch]$NoClean,
     [switch]$SkipMockAgent,
+    [switch]$SkipAcpHost,
     [switch]$SkipSpike,
     [string]$OutputDir = ''
 )
@@ -52,8 +53,7 @@ if ((Test-Path $out) -and -not $NoClean) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 # DebugType=none：不产 managed PDB；GenerateDocumentationFile=false：不产 XML 文档。
-# 默认纯 IL 发布（PublishReadyToRun=false）：包体小、发布快。加 -R2R 才把 BCL / Avalonia /
-# 本程序的 IL 预编译成本机码（目录形态再合成复合映像），冷启动更快。
+# 双轨定稿：IL 只管开发迭代，发布固定走 desktop\build-aot.ps1；这里不再提供 R2R 中间态。
 $publishArgs = @(
     'publish', $project,
     '-c', $Configuration,
@@ -61,7 +61,7 @@ $publishArgs = @(
     '--self-contained', 'true',
     '-p:DebugType=none',
     '-p:GenerateDocumentationFile=false',
-    "-p:PublishReadyToRun=$($R2R.IsPresent.ToString().ToLowerInvariant())",
+    "-p:PublishReadyToRun=false",
     '-o', $out
 )
 if ($SingleFile) {
@@ -71,10 +71,6 @@ if ($SingleFile) {
 }
 else {
     $publishArgs += '-p:PublishSingleFile=false'
-    # 目录形态再合成一张 R2R 复合映像：程序集共享同一份预编译结果，冷启动少一轮
-    # 逐程序集装配与 JIT（实测启动到窗口可见 0.90 s → 0.64 s）。
-    # 单文件形态不支持复合 R2R，所以只在这里开；默认不开。
-    if ($R2R) { $publishArgs += '-p:PublishReadyToRunComposite=true' }
 }
 
 dotnet @publishArgs
@@ -115,7 +111,8 @@ if (-not $SkipMockAgent) {
 
 # ACP 宿主（§4-7）：agent 进程的父进程。与 MockAgent 同样合并进主包根目录，
 # 让 artifacts 里 Coax.Desktop.exe 旁边的 Coax.AcpHost.exe 可直接被解析到。
-if (-not $SkipMockAgent) {
+# 独立开关：-SkipMockAgent 只影响 mock，不再顺带跳过宿主（那是静默降级）。
+if (-not $SkipAcpHost) {
     $hostOut = Join-Path $out 'acphost'
     $hostArgs = @(
         'publish', $hostProject,
@@ -144,6 +141,12 @@ if (-not $SkipMockAgent) {
     }
     Remove-Item -LiteralPath $hostOut -Recurse -Force
     Write-Output ("ACPHOST-MERGE added={0}" -f $added)
+}
+else {
+    # 发布包缺宿主是明确的功能降级：控制台告警 + 包内告警文件，事后可复核。
+    $warning = "ACPHOST-MERGE-SKIPPED by -SkipAcpHost：发布包内没有 Coax.AcpHost.exe，运行时会回退同进程 stdio"
+    Write-Output "WARNING $warning"
+    Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
@@ -187,9 +190,9 @@ if ($sizeMb -gt $MaxSizeMB) {
     exit 1
 }
 
-# 形态标记放在发布目录外：run.ps1 默认要纯 IL，看到旧标记（或没有标记）就重发。
+# 形态标记放在发布目录外：run.ps1 看到旧标记（或没有标记）就重发。
 # 自定义 -OutputDir 是旁路产物（例如单文件对比），不能改写默认基线的标记。
-$form = if ($R2R) { 'r2r' } else { 'il' }
+$form = 'il'
 if ($OutputDir) {
     Write-Output "FORM-TAG skipped  custom-out=$out"
 }

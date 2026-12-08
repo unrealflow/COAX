@@ -1,0 +1,5 @@
+1860	17:02:54.727	memory.page.request pwsp=128 mb=210 comm=49 heap=48 frag=8 big=1/22 22	t2
+3469	17:02:56.333	memory.page reason=release pwsp=206->7 ws=331->23 faults=+6048 avail=15206 mb=303 comm=111 heap=93 frag=5 big=3/114 82,16,16	t10
+4860	17:02:57.731	memory.page.recover first=layout ms=1391 pwsp=116 ws=172 mb=284 comm=95 heap=94 frag=2 big=4/72 19,19,17,17	t2
+12547	17:03:05.410	memory.page.recover first=scroll ms=9078 pwsp=191 ws=272 mb=334 comm=139 heap=119 frag=10 big=1/99 99	t2
+13188	17:03:06.052	scroll.latency ms=93.8 rows=488 extent=44902 viewport=714	t2

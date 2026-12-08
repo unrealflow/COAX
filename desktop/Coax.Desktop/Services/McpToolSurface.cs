@@ -59,7 +59,7 @@ public sealed class McpToolSurfaceOptions
 }
 
 /// <summary>
-/// MCP 工具面：把 <see cref="McpHost"/> 的四个端点分发到具体实现。
+/// MCP 工具面：把 <see cref="McpBridge"/> 的四个端点分发到具体实现。
 /// <list type="bullet">
 /// <item><c>chatacp-tools</c>：<c>view_image</c>、<c>browser</c>、<c>change_snapshot</c>（Keep/Undo 联动）。</item>
 /// <item><c>chatacp-context</c>：<c>host_context</c>（应用内快照 / 记忆检索 / 记忆检查点）、<c>ask_user</c>。</item>

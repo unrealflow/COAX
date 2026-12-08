@@ -20,7 +20,7 @@ internal static class ArchiveScenario
             using var archive = new SessionArchive(root);
             var seq = 0;
             // 写满并超过 ArchiveRows：触发多轮淘汰。淘汰后继续写，正是旧实现段名回绕的区间。
-            for (; seq < SessionMemoryBudget.ArchiveRows + 800; seq++) archive.Append(Snapshot(seq));
+            for (; seq < SessionMemoryBudget.ArchiveRows + 800; seq++) await archive.AppendAsync(Snapshot(seq));
 
             // 先取一行，等写链把当前段刷到磁盘，再核对文件名。
             var newest = await archive.TakeTailAsync(1);
@@ -56,7 +56,7 @@ internal static class ArchiveScenario
 
             // 部分读走一段后的字符账务：保留前缀的合计要等于档案剩余总量。
             // 归还页必须插回取出位置：等待期间新归档的行更新，归还页排到它们之后就是顺序错乱。
-            for (var s = 0; s < 256; s++) archive.Append(Snapshot(s));
+            for (var s = 0; s < 256; s++) await archive.AppendAsync(Snapshot(s));
             var page1 = await archive.TakeTailAsync(100);
             Check(failures, "ARCHIVE-PARTIAL-CHARS",
                 archive.Count == 156 && archive.Chars == 156L * RowChars,
@@ -71,7 +71,7 @@ internal static class ArchiveScenario
                 $"first={page1.Count} second={page2.Count}");
 
             // 交错归档：等待期间后台会话又归档了一条更新的行，归还页仍要排在它之前。
-            archive.Append(Snapshot(256));
+            await archive.AppendAsync(Snapshot(256));
             archive.RestoreTail(page2);
             var drained = new List<RowSnapshot>();
             while (true)
@@ -93,7 +93,7 @@ internal static class ArchiveScenario
                 (int Rows, long Chars, int Waits) mid = default;
                 for (var i = 0; i < total; i++)
                 {
-                    slow.Append(Snapshot(i, 1_000));
+                    await slow.AppendAsync(Snapshot(i, 1_000));
                     if (i == 1_500) mid = slow.PendingForTest();
                 }
                 var pending = slow.PendingForTest();
@@ -148,7 +148,7 @@ internal static class ArchiveScenario
             };
             using (var toolArchive = new SessionArchive(Path.Combine(root, "tools-archive")))
             {
-                toolArchive.Append(toolSnapshot);
+                await toolArchive.AppendAsync(toolSnapshot);
                 var page = await toolArchive.TakeTailAsync(1);
                 var restored = page.SingleOrDefault();
                 var moved = restored?.OutputPath;
@@ -178,7 +178,7 @@ internal static class ArchiveScenario
             memoryRow.Dispose();
             using (var memoryArchive = new SessionArchive(Path.Combine(root, "memory-archive")))
             {
-                if (memorySnapshot is not null) memoryArchive.Append(memorySnapshot);
+                if (memorySnapshot is not null) await memoryArchive.AppendAsync(memorySnapshot);
                 // 落盘是后台写：等它把全文写出来再读回。
                 await Task.Delay(300);
                 var page = await memoryArchive.TakeTailAsync(1);
@@ -193,7 +193,7 @@ internal static class ArchiveScenario
             // 读失败不消费：段文件暂时不可读时，档案保留计数与行，恢复可读后还能读回。
             using (var flaky = new SessionArchive(Path.Combine(root, "flaky")))
             {
-                for (var i = 0; i < 40; i++) flaky.Append(Snapshot(i));
+                for (var i = 0; i < 40; i++) await flaky.AppendAsync(Snapshot(i));
                 await flaky.TakeTailAsync(1);
                 var victim = flaky.SegmentPathsForTest()
                     .FirstOrDefault(p => File.Exists(p) && File.ReadAllLines(p).Length > 0);

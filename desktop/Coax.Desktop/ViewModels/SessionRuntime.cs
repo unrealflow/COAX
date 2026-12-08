@@ -68,95 +68,25 @@ public sealed class SessionRuntime
     /// <summary>档案正文总量（字符）。</summary>
     public long ArchivedChars => _archive.Chars;
 
-    // ── 持久日志（跨重启的历史投影） ──
-
-    /// <summary>当前会话的持久日志；会话 id 已知后打开，关闭会话时只 Dispose 不删目录。</summary>
-    public SessionJournal? Journal { get; private set; }
-
-    /// <summary>日志里还有多少条在窗口之前（「显示更早」的剩余量；档案为 0 时改读日志）。</summary>
-    public int JournalRemaining => Journal is null ? 0 : Math.Max(0, Journal.Count - Rows.Count);
-
-    private string? _journalKey;
-    private bool _journalSuppress;
+    // ── Grok 会话档案（跨重启的历史来源） ──
 
     /// <summary>
-    /// 打开会话日志。<paramref name="clear"/> 为 true 时先删旧目录（agent 重放会把整段历史重新写一遍）；
-    /// 为 false 时保留磁盘历史，供「档案替代 session/load 重放」路径直接回填。
+    /// 本会话在 Grok 磁盘上的更新流：载入时读尾部窗口，翻页时按游标继续向前读。
+    /// COAX 不保存自己的历史正文，档案就是 <c>~/.grok/sessions/.../updates.jsonl</c>。
     /// </summary>
-    public void OpenJournal(string key, bool clear)
+    public GrokTranscriptLog? Transcript { get; set; }
+
+    /// <summary>当前窗口第一行的绝对字节偏移：「显示更早」从这里向前读，0 表示已到档案头。</summary>
+    public long TranscriptCursor { get; set; }
+
+    /// <summary>档案里游标之前还有更早的事件。</summary>
+    public bool HasTranscriptEarlier => Transcript is not null && TranscriptCursor > 0;
+
+    /// <summary>重置档案游标（会话关闭 / 行集合清空）。</summary>
+    public void ResetTranscript()
     {
-        if (string.Equals(_journalKey, key, StringComparison.Ordinal) && Journal is not null)
-        {
-            if (clear) Journal.Clear();
-            return;
-        }
-        DisposeJournal();
-        _journalKey = key;
-        Journal = SessionJournal.Open(key);
-        if (clear) Journal.Clear();
-    }
-
-    /// <summary>
-    /// 从持久日志回填最近 <paramref name="count"/> 行并继续序号。
-    /// 返回回填的行数；0 表示这条会话没有本地历史，调用方应走 agent 重放。
-    /// </summary>
-    public async Task<int> RestoreJournalAsync(int count, CancellationToken ct = default)
-    {
-        if (Journal is not { } journal) return 0;
-        var snapshots = await journal.ReadTailAsync(count, ct).ConfigureAwait(true);
-        if (snapshots.Count == 0) return 0;
-        StartTrace.Mark($"journal.restore rows={snapshots.Count} total={journal.Count} chars={journal.Chars}");
-
-        _journalSuppress = true;
-        try
-        {
-            foreach (var snapshot in snapshots)
-            {
-                var row = snapshot.Restore();
-                row.Seq = snapshot.Seq;
-                Rows.Add(row);
-            }
-        }
-        finally { _journalSuppress = false; }
-
-        _nextRowSeq = Math.Max(_nextRowSeq, snapshots.Max(s => s.Seq));
-        TrimToCore(RowLimit);
-        return snapshots.Count;
-    }
-
-    /// <summary>用户显式删除会话时连同磁盘历史一起删。</summary>
-    public void DeleteJournal()
-    {
-        if (Journal is { } journal) journal.Clear();
-        DisposeJournal();
-        _journalKey = null;
-    }
-
-    public void DisposeJournal()
-    {
-        Journal?.Dispose();
-        Journal = null;
-    }
-
-    private void JournalSnapshot(TranscriptRow row)
-    {
-        if (Journal is not { } journal || row.Seq <= 0) return;
-        if (row.Snapshot() is { } snapshot) journal.Append(snapshot);
-    }
-
-    /// <summary>回合收尾补写仍在变化的行：流式正文 / 思考 / 最近几个工具行。</summary>
-    private void JournalTurnTail()
-    {
-        if (Journal is null) return;
-        if (AssistantRow is { } assistant) JournalSnapshot(assistant);
-        if (ThoughtRow is { } thought) JournalSnapshot(thought);
-        var tools = 0;
-        for (var i = Rows.Count - 1; i >= 0 && tools < 8; i--)
-        {
-            if (Rows[i] is not ToolRow tool) continue;
-            JournalSnapshot(tool);
-            tools++;
-        }
+        Transcript = null;
+        TranscriptCursor = 0;
     }
 
     // ── 摘要（第三态） ──
@@ -258,11 +188,8 @@ public sealed class SessionRuntime
     /// <summary>当前正文字符上限 = 常规上限 + 用户已翻出的历史正文。</summary>
     private long CharLimit => MaxRowCharsTotal + RevealedChars;
 
-    /// <summary>档案里还有多少行可翻（「显示更早」的剩余量；含持久日志里窗口之前的行）。</summary>
-    public int ArchivedRemaining => _archive.Count + JournalRemaining;
-
-    /// <summary>最近一次「显示更早」是否来自持久日志（日志页不消费、也不改序号）。</summary>
-    public bool LastRevealFromJournal { get; private set; }
+    /// <summary>本进程档案里还有多少行可翻；档案翻完后继续向 Grok 的 <c>updates.jsonl</c> 前翻。</summary>
+    public int ArchivedRemaining => _archive.Count;
 
     private int _nextRowSeq;
     private int _headRowSeq;
@@ -280,6 +207,13 @@ public sealed class SessionRuntime
         return _headRowSeq;
     }
 
+    /// <summary>把一页从 Grok 档案读回的行计入复活预算：翻页后不会立刻被裁回去。</summary>
+    public void ReserveRevealed(IReadOnlyList<TranscriptRow> rows)
+    {
+        RevealedRows += rows.Count;
+        RevealedChars += rows.Sum(r => (long)r.EstimatedChars);
+    }
+
     /// <summary>会话清空 / 重建后重置到达序号。</summary>
     public void ResetRowSeq()
     {
@@ -294,23 +228,14 @@ public sealed class SessionRuntime
     public async Task<List<TranscriptRow>> RevealArchivedAsync(int count, CancellationToken ct = default)
     {
         var page = await _archive.TakeTailAsync(count, ct).ConfigureAwait(true);
-        LastRevealFromJournal = false;
-        if (page.Count == 0 && Journal is { } journal)
-        {
-            // 会话内档案为空（跨重启恢复）：从持久日志读窗口之前的一页，日志不消费。
-            var before = Rows.Count > 0 ? Rows.Min(r => r.Seq) : int.MaxValue;
-            page = await journal.ReadBeforeAsync(before, count, ct).ConfigureAwait(true);
-            LastRevealFromJournal = page.Count > 0;
-        }
         if (page.Count == 0) return [];
 
         var rows = new List<TranscriptRow>(page.Count);
         foreach (var snapshot in page)
         {
             var row = snapshot.Restore();
-            // 记住这一页的来源：日志页裁回去不再归档，档案页裁回去要按原位置归还。
-            row.RestoredFromJournal = LastRevealFromJournal;
-            row.RevealedFromArchive = !LastRevealFromJournal;
+            // 来自会话内档案：再次被裁时按原位置归还。
+            row.RevealedFromArchive = true;
             rows.Add(row);
         }
         RevealedRows += rows.Count;
@@ -327,14 +252,11 @@ public sealed class SessionRuntime
     {
         if (rows.Count == 0) return;
         var chars = rows.Sum(r => (long)r.EstimatedChars);
-        // 来自持久日志的页没有被消费，归还只需撤回预算；会话内档案页要按原位置插回。
-        if (!LastRevealFromJournal)
-        {
-            var snapshots = new List<RowSnapshot>(rows.Count);
-            foreach (var row in rows)
-                if (SnapshotForArchive(row) is { } snapshot) snapshots.Add(snapshot);
-            _archive.RestoreTail(snapshots);
-        }
+        var batch = new List<SessionArchive.ArchiveBatchItem>(rows.Count);
+        foreach (var row in rows)
+            if (SnapshotForArchive(row) is { } snapshot) batch.Add(new(snapshot, Restore: true));
+        // 正文所有权移交（File.Move）与段落盘都在后台批任务里，UI 线程不等 IO。
+        _archive.ApplyBatch(batch);
         ReleaseRevealedBudget(rows.Count, chars);
     }
 
@@ -396,15 +318,57 @@ public sealed class SessionRuntime
     }
 
     /// <summary>裁剪时先留副本再释放行；档案按段落在磁盘上，超过行 / 正文预算从最旧段丢弃。</summary>
-    private void Archive(TranscriptRow row)
+    private void TrimToCore(int keep)
     {
-        if (SnapshotForArchive(row) is { } snapshot) _archive.Append(snapshot);
-    }
-
-    /// <summary>档案复活页再次被裁：按取出位置归还，不追加到更新行之后。</summary>
-    private void ArchiveRevealed(TranscriptRow row)
-    {
-        if (SnapshotForArchive(row) is { } snapshot) _archive.RestoreTail([snapshot]);
+        var target = Math.Max(0, keep);
+        var trimmedBefore = TrimmedRows;
+        List<SessionArchive.ArchiveBatchItem>? batch = null;
+        // 行数或正文总量任一超限都继续裁；每次只删头部一行，CollectionChanged 会同步扣减重量。
+        // 头部先是被「显示更早」复活的历史（RevealedRows 行）：裁到它们时只降回档案，不算常规裁剪。
+        while (Rows.Count > 0 && (Rows.Count > target || RowChars > CharLimit))
+        {
+            var row = Rows[0];
+            // 已并入更早思考的行：正文不再重复归档，直接丢弃。
+            if (row.IsAbsorbed)
+            {
+                Rows.RemoveAt(0);
+                if (RowWindowStart > 0) RowWindowStart--;
+                continue;
+            }
+            var fromReveal = RevealedRows > 0;
+            if (fromReveal)
+            {
+                RevealedRows--;
+                RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
+            }
+            else
+            {
+                // 复活行第一次裁剪时已经计入摘要；反复翻页不会把同一段历史重复计数。
+                NoteCompacted(row);
+            }
+            RemoveFromDisplay(DisplayRows, row);
+            if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+            // 档案页按原位置归还；常规行追加到档案尾部。Grok 档案页裁回去不再写回（档案仍在原文件）。
+            // 快照按裁剪顺序入批，由档案在后台串行落地：UI 线程不等序列化与写盘。
+            if (!fromReveal)
+            {
+                if (SnapshotForArchive(row) is { } snapshot)
+                    (batch ??= []).Add(new SessionArchive.ArchiveBatchItem(snapshot, Restore: false));
+            }
+            else if (row.RevealedFromArchive)
+            {
+                if (SnapshotForArchive(row) is { } snapshot)
+                    (batch ??= []).Add(new SessionArchive.ArchiveBatchItem(snapshot, Restore: true));
+            }
+            Rows.RemoveAt(0);
+            // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
+            if (RowWindowStart > 0) RowWindowStart--;
+            row.Dispose();
+            TrimmedRows++;
+        }
+        if (batch is not null) _archive.ApplyBatch(batch);
+        if (TrimmedRows != trimmedBefore)
+            StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
     }
 
     /// <summary>
@@ -422,11 +386,11 @@ public sealed class SessionRuntime
         RevealedChars = 0;
     }
 
-    /// <summary>会话关闭：释放档案目录（临时目录下的段文件随会话一起收尾）；持久日志只关不删。</summary>
+    /// <summary>会话关闭：释放档案目录（临时目录下的段文件随会话一起收尾）。</summary>
     public void DisposeArchive()
     {
         _archive.Dispose();
-        DisposeJournal();
+        ResetTranscript();
     }
 
     /// <summary>当前保留行的正文总量（字符，诊断 / 取证）。</summary>
@@ -472,6 +436,7 @@ public sealed class SessionRuntime
             Interlocked.Exchange(ref _rowChars, 0);
             ClearArchive();
             ResetRowSeq();
+            ResetTranscript();
             ResetCompactionSummary();
             return;
         }
@@ -480,10 +445,6 @@ public sealed class SessionRuntime
             foreach (TranscriptRow row in added) Interlocked.Add(ref _rowChars, row.EstimatedChars);
         if (e.OldItems is { } removed)
             foreach (TranscriptRow row in removed) Interlocked.Add(ref _rowChars, -row.EstimatedChars);
-        // 新行先落一份持久投影；流式正文在回合收尾时由 JournalTurnTail 补最终版本（按 Seq 覆盖）。
-        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
-            !_journalSuppress && e.NewItems is { } journalAdded)
-            foreach (var row in journalAdded.OfType<TranscriptRow>()) JournalSnapshot(row);
         // 单个工具正文各自有 8M 字符上限，多个工具叠加仍会顶满会话；
         // 合计超预算时从最旧的行开始强制落盘，再按新的占用上报进程额度。
         EnforceToolOutputBudget();
@@ -514,7 +475,6 @@ public sealed class SessionRuntime
     {
         RecomputeRowChars();
         EnforceToolOutputBudget();
-        JournalTurnTail();
         if (Rows.Count > RowLimit || RowChars > CharLimit) TrimToCore(RowLimit);
 
         var chars = RowChars + OwnedOutputChars();
@@ -639,50 +599,6 @@ public sealed class SessionRuntime
             return;
         }
         TrimToCore(keep);
-    }
-
-    private void TrimToCore(int keep)
-    {
-        var target = Math.Max(0, keep);
-        var trimmedBefore = TrimmedRows;
-        // 行数或正文总量任一超限都继续裁；每次只删头部一行，CollectionChanged 会同步扣减重量。
-        // 头部先是被「显示更早」复活的历史（RevealedRows 行）：裁到它们时只降回档案，不算常规裁剪。
-        while (Rows.Count > 0 && (Rows.Count > target || RowChars > CharLimit))
-        {
-            var row = Rows[0];
-            // 已并入更早思考的行：正文不再重复归档，直接丢弃。
-            if (row.IsAbsorbed)
-            {
-                Rows.RemoveAt(0);
-                if (RowWindowStart > 0) RowWindowStart--;
-                continue;
-            }
-            var fromReveal = RevealedRows > 0;
-            if (fromReveal)
-            {
-                RevealedRows--;
-                RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
-            }
-            else
-            {
-                // 复活行第一次裁剪时已经计入摘要；反复翻页不会把同一段历史重复计数。
-                NoteCompacted(row);
-                // 被裁掉的行走最后一次快照，避免日志里留下流式过程中的半截正文。
-                JournalSnapshot(row);
-            }
-            RemoveFromDisplay(DisplayRows, row);
-            if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
-            // 日志页裁回去不再归档（日志仍保留）；档案页按原位置归还；常规行追加到档案尾部。
-            if (!fromReveal) Archive(row);
-            else if (row.RevealedFromArchive) ArchiveRevealed(row);
-            Rows.RemoveAt(0);
-            // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
-            if (RowWindowStart > 0) RowWindowStart--;
-            row.Dispose();
-            TrimmedRows++;
-        }
-        if (TrimmedRows != trimmedBefore)
-            StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
     }
 
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>

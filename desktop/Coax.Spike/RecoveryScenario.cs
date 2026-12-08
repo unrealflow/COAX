@@ -154,6 +154,8 @@ public static class RecoveryScenario
         InitializeTimeoutMs = 120_000,
         NewSessionTimeoutMs = 120_000,
         StopGraceMs = 3000,
+        // 本场景验证的是宿主 / stdio 崩溃恢复路径，必须走独立进程，不能接 leader。
+        LeaderEnabled = false,
     });
 
     private static GrokSession NewSession(string exe, string cwd) => new(new GrokSessionOptions
@@ -165,6 +167,7 @@ public static class RecoveryScenario
         FsBridgeEnabled = false,
         TerminalBridgeEnabled = false,
         StopGraceMs = 3000,
+        LeaderEnabled = false,
     });
 
     private static string? ResolveMockAgent()

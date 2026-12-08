@@ -65,20 +65,6 @@ public static class SessionMemoryBudget
     /// <summary>压缩摘要（第三态）的正文上限：只保留早期请求片段与工具计数。</summary>
     public const int SummaryChars = 1_000;
 
-    /// <summary>
-    /// 持久会话日志（磁盘投影）保留的行数。日志不占托管堆，上限只约束磁盘；
-    /// 超出后从最旧段开始删，当前窗口之前的极早历史会随之淘汰。
-    /// </summary>
-    public const int JournalRows = 20_000;
-
-    /// <summary>持久会话日志保留的正文字符总量（磁盘）。</summary>
-    public const long JournalChars = 8_000_000;
-
-    /// <summary>持久会话日志单段行数：读取按段，同一段只打开一次。</summary>
-    public const int JournalSegmentRows = 256;
-
-    /// <summary>持久会话日志单段字符预算。</summary>
-    public const long JournalSegmentChars = 512_000;
 
     /// <summary>
     /// 档案写链待写快照的行数上限：与档案自身行数上限同值，写链积压永远不会超过

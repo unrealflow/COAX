@@ -1,0 +1,11 @@
+GC 旋钮单对 A/B（2026-12-08 17:00 与 17:05，同源码，仅改 Coax.Desktop.csproj 的 System.GC.ConserveMemory）
+
+场景：run.ps1 -Dev -AutoRun ... -ExitAfter 100 -Shot ... -ShotExit -Quiet -Wait -NoBuild（mock）
+对比窗口：首个 busy=1 tick 到首个 busy=0 tick（均 67.6 s）
+  ConserveMemory=9（保留）：gcms 270.842 -> 947.303（Δ 676.5 ms = 10.0 ms/s）
+                            busy 内 private min/avg/max = 352 / 377.9 / 402 MiB
+  ConserveMemory=0（A/B） ：gcms 192.939 -> 735.529（Δ 542.6 ms = 8.0 ms/s）
+                            busy 内 private min/avg/max = 351 / 415.2 / 432 MiB
+结论：暂停约 -20%，私有均值约 +37 MiB；按「内存优先」保留 ConserveMemory=9。
+局限：各 1 个样本；系统 avail 28.3 GB vs 14-19 GB；未在 AOT 产物上复核。
+LOHThreshold 未做回默认 A/B：85 KB 默认门槛会让回放缓冲落进 LOH，收尾多提交 25-30 MB（2026-12-03 实测）。

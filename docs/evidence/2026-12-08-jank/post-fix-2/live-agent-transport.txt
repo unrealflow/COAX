@@ -1,0 +1,21 @@
+Live grok agent transport verification, dev IL build (19:41), hidden desktop, 2026-12-08.
+Two runs: default (shared leader allowed) and --no-leader (Coax.AcpHost child process).
+
+Run A (19:50:26, leader allowed, dir C:\Users\ADMINI~1\AppData\Local\Temp\coax-verify-leader2-31d0a74700ca4e9f8b1d420bb3513dde):
+  1859	19:50:26.434	agent.transport isolated=1 host=0 leader=1	t12
+  1859	19:50:26.434	agent.started	t12
+  5546	19:50:30.117	assistant.finalize len=46 alloc=0KB	t2
+  5546	19:50:30.117	memory.turn rows=3 tools=0 chars=191 trimmed=0	t2
+
+Run B (19:50:56, --no-leader, dir 
+C:\Users\ADMINI~1\AppData\Local\Temp\coax-verify-host-f59586b02fa14cb7b79fe0ef64431c5e
+):
+  3031	19:50:56.486	agent.transport isolated=1 host=1 leader=0	t12
+  3031	19:50:56.486	agent.started	t12
+  6563	19:51:00.019	assistant.finalize len=84 alloc=0KB	t2
+  6563	19:51:00.019	memory.turn rows=2 tools=0 chars=86 trimmed=0	t2
+
+Both runs: exit=0, err.txt 0 bytes, 6 PNG each, no agent.host.fallback trace and no fallback toast.
+Run B proves the real grok agent runs under the independent Coax.AcpHost process (host=1).
+Run A proves the shared leader daemon path is recognized as process isolation instead of being reported as a fallback.
+Screenshot of Run B main window: 66-real-agent-host.png (no fallback toast).

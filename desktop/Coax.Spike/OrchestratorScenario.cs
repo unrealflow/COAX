@@ -479,6 +479,8 @@ public static class OrchestratorScenario
                 Enabled = true,
                 MaxWorkers = 1,
                 AlwaysApprove = true,
+                // mock agent 不接真 leader。
+                LeaderEnabled = false,
             });
             var worker = await pool.CreateAsync(WorkerDutyId.Developer, "orc-revision");
             var slot = SlotOf(pool, worker.WorkerId);

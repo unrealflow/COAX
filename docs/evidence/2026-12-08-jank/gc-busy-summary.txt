@@ -1,0 +1,67 @@
+# 卡顿取证：GC 暂停与内存曲线（2026-12-08，构建 = Coax.Desktop.dll 14:09:18 / Coax.Acp.dll 14:23:37）
+
+## A. 空闲 38 s（trace-idle.txt，--mock --autorun 一轮后空闲）
+# 只算真正执行了 GC 的事件（memory.gc.maint.eval 是决策行，不产生暂停）
+  t(ms)   事件              暂停
+   2297   gc.finish  ms=56   pause=39
+   2734   gc.maint   ms=64   pause=50
+   4125   gc.compact ms=163  pause=139   ← GCSettings.LargeObjectHeapCompactionMode=CompactOnce
+  37844   gc.maint   ms=14   pause=0
+  38281   gc.compact ms=98   pause=86
+合计暂停 314 ms / 38 s ≈ 0.83 %，单次峰值 139 ms。
+进程末尾 memory.tick: gcms=424.83（进程启动至今累计 GC 暂停），ws=195 private=296。
+
+## B. 8 轮串行回合 170 s（trace-turns.txt + counters-turns.csv 同轮采集）
+dotnet-counters（System.Runtime + Microsoft.NETCore.App，1 s 刷新，169 个采样秒）：
+  dotnet.gc.pause.time      sum=10.764 s / 170 s = 6.3 %；avg 64 ms/s；单秒最大 438 ms
+  dotnet.gc.heap.total_allocated  avg 49.6 MiB/s；峰值 369.2 MiB/s
+  dotnet.process.memory.working_set 峰值 862.5 MiB
+  dotnet.thread_pool.queue.length 峰值 1；dotnet.monitor.lock_contentions 峰值 8/s
+
+trace 里的内存曲线（memory.tick，busy 全程 =1 → MemoryGuard 不换页，见 MemoryGuard.cs:881）：
+  t=3.0s    ws=344  private(mb)=312  frag=0    rate=61.0   gcms=384
+  t=15.1s   ws=414  private=349      frag=0    rate=0.1    gcms=841
+  t=69.9s   ws=433  private=386      frag=1                gcms=1024
+  t=81.7s   ws=496  private=421      frag=14               gcms=2046
+  t=94.0s   ws=493  private=425      frag=8                gcms=2799
+  t=105.3s  ws=516  private=470      frag=7                gcms=2991
+  t=116.3s  ws=584  private=534      frag=1                gcms=3489
+  t=127.2s  ws=590  private=521      frag=17               gcms=4293
+  t=138.0s  ws=702  private=625      frag=188              gcms=4730
+  t=149.6s  ws=725  private=669      frag=23               gcms=5719
+  t=160.7s  ws=848  private=813      frag=9                gcms=7566
+  t=172.2s  ws=904  private=849      frag=74               gcms=10703
+（ws / private 单位 MiB。private 即 memory.tick 的 mb= 字段。）
+
+同期 GC 事件（含暂停）：
+  t=2.3s    gc.finish  claim=266->268  ms=70   pause=48
+  t=2.7s    gc.maint   claim=305->309  ms=76   pause=52
+  t=9.5s    gc.maint   claim=447->447  ms=13   pause=0
+  t=12.9s   gc.compact claim=403->351  ms=102  pause=89   gain=32
+  t=65.1s   gc.maint   claim=406->407  ms=17   pause=1
+  t=67.3s   gc.compact claim=431->395  ms=119  pause=107  gain=24
+  t=72.3s   gc.finish  claim=410->410  ms=14   pause=0
+  t=98.0s   gc.compact claim=417->377  ms=132  pause=114  gain=30
+  t=140.8s  gc.finish  claim=647->523  ms=195  pause=178  frag 195->13
+  t=165.2s  gc.compact claim=869->752  ms=719  pause=550  gain=140  ← 单次 550 ms 停世界
+合计 10 次、这些操作自身的暂停 1139 ms。
+
+**两个口径已经对上了，不是两个数**：memory.tick 的 `gcms=` 就是
+`GC.GetTotalPauseDuration()` 的累计值，最后一 tick（t=173.3s）读到
+`gcms=10771.701` = 10.77 s，与 counters 的 `dotnet.gc.pause.time` 合计 10.764 s 一致。
+所以本轮进程总共被 GC 停了约 10.77 s，其中**只有 1.14 s 落在 MemoryGuard 自己的
+finish / maint / compact 里**，剩下约 **9.63 s 是运行时自己在别处做的 gen2**
+（`gc0/gc1/gc2` 在 173 s 内到 519/505/73，即约 0.42 次 gen2/s）。
+这条差额是 §K2 的主要论据：暂停的主要来源不是 MemoryGuard 的显式压缩，
+而是 `ConserveMemory=9` + 49.6 MiB/s 分配率下运行时的高频 gen2。
+
+## C. 口径提醒
+- 本机 ws（working set）随时可被 SetProcessWorkingSetSize 压到 7 MiB（见 trace-idle 的
+  memory.page 行），所以 ws 不能当驻留看待；private（mb= / PrivateMb）才是驻留口径。
+- counters 的 working_set 峰值 862.5 MiB 与 trace 的 ws=898 同量级（采样点不同）。
+- **本轮忙期确实没有换页**：3 次 `memory.page.request`（1969 / 71641 / 140125 ms），
+  但没有任何 `memory.page reason=` 执行行 —— `MaybePage` 的 `busy` 闸（MemoryGuard.cs:881）
+  把整轮换页挡掉了。末次 tick：`ws=898 mb=861 gap=14 frag=73 gcms=10771.701 busy=1`。
+- 本轮 8 轮回合由 mock agent 驱动：每轮只有一句提问与一段短回答，没有大文件写入。
+  因此这条曲线**不能**用「输出太大」解释，属于每轮固定残留累积；哪个容器在长，
+  本轮没有取堆样本，标未验证（候选见文档 §5）。
