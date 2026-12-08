@@ -105,6 +105,11 @@ cd D:\SDK\COAX
 git merge dev2              # 或推分支开 PR
 ```
 
+- 合并提交后让两个工作区回到同一基线：`cd D:\SDK\COAX-dev2; git merge --ff-only main`。
+  之后两个分支同指一个提交，各自继续开分支并行开发。
+- 合并验证按新基线重跑：`build.ps1 -Dev -Force`、server 单测、`Coax.Spike archive / journal / host`；
+  冲突解决涉及接口签名时，两个 Spike 场景的宿主桩要同时实现新成员。
+
 - 两边同时改同一文件时按普通冲突处理；分工尽量按文件 / 模块切。
 - 用完清理：先提交或丢弃 `dev2` 改动，再 `git worktree remove D:\SDK\COAX-dev2`；分支确认合并后再删。
 - `git worktree list` 里应只剩主线与基线。
