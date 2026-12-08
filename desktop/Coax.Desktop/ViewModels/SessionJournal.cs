@@ -22,11 +22,7 @@ public sealed class SessionJournal : IDisposable
 {
     private const string ManifestName = "journal.json";
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = null,
-        WriteIndented = false,
-    };
+    // 序列化走 RowSnapshotJsonContext（源生成），属性名保持原样；AOT / trim 下也不走反射。
 
     private readonly string _root;
     private readonly object _lock = new();
@@ -377,7 +373,7 @@ public sealed class SessionJournal : IDisposable
     {
         try
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, RowSnapshotJsonContext.Default.RowSnapshot);
             var stream = EnsureWriter(path);
             stream.Write(bytes);
             stream.WriteByte((byte)'\n');
@@ -427,7 +423,7 @@ public sealed class SessionJournal : IDisposable
         if (string.IsNullOrWhiteSpace(line)) return false;
         try
         {
-            var parsed = JsonSerializer.Deserialize<RowSnapshot>(line, JsonOptions);
+            var parsed = JsonSerializer.Deserialize(line, RowSnapshotJsonContext.Default.RowSnapshot);
             if (parsed is null) return false;
             snapshot = parsed;
             return true;

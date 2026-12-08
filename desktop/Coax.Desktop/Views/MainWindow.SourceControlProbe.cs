@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -895,6 +896,8 @@ public partial class MainWindow
     }
 
     /// <summary>PopupFlyoutBase 把弹出层放在私有的 <c>Lazy&lt;Popup&gt;</c> 里（菜单是独立弹窗，主窗可视树里没有）。</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "取证探针按 Avalonia 内部字段名反射定位弹出层；AOT 发布包不运行探针。")]
     private static Popup? FlyoutPopup(FlyoutBase flyout)
     {
         for (var type = flyout.GetType(); type is not null && type != typeof(object); type = type.BaseType)

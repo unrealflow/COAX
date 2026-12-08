@@ -19,12 +19,8 @@ public sealed class SessionArchive : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        // 记录类型的属性名保持原样：这是本进程内部格式，改名会牵动探针与单测。
-        PropertyNamingPolicy = null,
-        WriteIndented = false,
-    };
+    // 序列化走 RowSnapshotJsonContext（源生成），属性名保持原样：这是本进程内部格式，
+    // 改名会牵动探针与单测；AOT / trim 下也不走反射。
 
     private readonly string _root;
     private readonly object _lock = new();
@@ -491,7 +487,7 @@ public sealed class SessionArchive : IDisposable
         try
         {
             if (WriteDelayForTest > TimeSpan.Zero) Thread.Sleep(WriteDelayForTest);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, RowSnapshotJsonContext.Default.RowSnapshot);
             var stream = EnsureWriter(path);
             stream.Write(bytes);
             stream.WriteByte((byte)'\n');
@@ -513,7 +509,7 @@ public sealed class SessionArchive : IDisposable
             foreach (var snapshot in snapshots)
             {
                 if (WriteDelayForTest > TimeSpan.Zero) Thread.Sleep(WriteDelayForTest);
-                JsonSerializer.Serialize(stream, snapshot, JsonOptions);
+                JsonSerializer.Serialize(stream, snapshot, RowSnapshotJsonContext.Default.RowSnapshot);
                 stream.WriteByte((byte)'\n');
             }
         }
@@ -560,7 +556,7 @@ public sealed class SessionArchive : IDisposable
         if (string.IsNullOrWhiteSpace(line)) return false;
         try
         {
-            var parsed = JsonSerializer.Deserialize<RowSnapshot>(line, JsonOptions);
+            var parsed = JsonSerializer.Deserialize(line, RowSnapshotJsonContext.Default.RowSnapshot);
             if (parsed is null) return false;
             snapshot = parsed;
             return true;

@@ -200,7 +200,7 @@ internal static class ArchiveScenario
                 Check(failures, "ARCHIVE-READ-FAILURE-SETUP", victim is not null, $"path={victim}");
                 if (victim is not null)
                 {
-                    File.Move(victim, victim + ".bak");
+                    MoveWithRetry(victim, victim + ".bak");
                     var before = flaky.Count;
                     var failedPage = await flaky.TakeTailAsync(10);
                     Check(failures, "ARCHIVE-READ-FAILURE-KEEPS",
@@ -208,7 +208,7 @@ internal static class ArchiveScenario
                         flaky.ReadFailuresForTest > 0,
                         $"page={failedPage.Count} count={flaky.Count} expected={before} " +
                         $"failures={flaky.ReadFailuresForTest}");
-                    File.Move(victim + ".bak", victim);
+                    MoveWithRetry(victim + ".bak", victim);
                     var recovered = new List<RowSnapshot>();
                     while (true)
                     {
@@ -230,6 +230,23 @@ internal static class ArchiveScenario
     }
 
     private const int RowChars = 40;
+
+    /// <summary>文件刚写完时 Windows 上可能还有瞬时共享冲突（索引 / 杀软），移动重试几次。</summary>
+    private static void MoveWithRetry(string from, string to)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(from, to);
+                return;
+            }
+            catch (IOException) when (attempt < 20)
+            {
+                System.Threading.Thread.Sleep(50);
+            }
+        }
+    }
 
     private static RowSnapshot Snapshot(int seq, int chars = RowChars) => new()
     {
