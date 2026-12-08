@@ -49,6 +49,32 @@ K3 / K4 / K5 是形态差异与实现缺陷，不是「别人做不到」。
    `LargeObjectHeapCompactionMode=CompactOnce`）在同一个窗口里制造了单次 **550 ms** 的停世界
    （`memory.gc.compact ... ms=719 pause=550`），而且它**在回合进行中**就触发了。
 
+**要不要再解耦 / 异步的结论见 §7**：异步有必要但只是接线（`ToolOutputStore.ReadAsync` 已存在却
+零调用），解耦进程现在没必要——进程只用 0.38 核、线程池队列 max 1，没有并行收益，
+而每多一个进程就多一份运行时基线。
+
+**最终形态是 NativeAOT，开发期用 IL/JIT 省编译时间**——这条约束改变了全文的排序。已有实测
+（`artifacts/bench/compare-il-aot-final3.md`，同机同源码）：
+
+| 维度 | IL | AOT | 差 |
+|---|---:|---:|---:|
+| trace 首帧（5 次） | 1,031 / 1,062 / 1,078 / 1,094 / 1,125 ms | 203 / 203 / 219 / 219 / 235 ms | **约 −80 %** |
+| 启动中位（`WaitForInputIdle`） | 1,467.6 ms | 372.9 ms | −74.6 % |
+| 包体 | 117.08 MiB | 64.99 MiB | −44.5 % |
+| WorkingSet 均值 | 391.30 MiB | 345.49 MiB | −11.7 % |
+| **Private 均值** | 363.07 MiB | 353.40 MiB | **仅 −2.7 %** |
+
+口径说明：这份对比生成于 **2026-11-27**，而 `artifacts/win-x64-aot` 的产物是 **2026-12-08 15:53**
+重建的（提交 `8b56124` 起 AOT 链已补齐 `Coax.AcpHost.exe`，现在它在 AOT 目录里是独立 3.7 MiB）。
+所以上表代表「IL → AOT 的量级方向」，**当前构建需要重跑一次**
+`desktop/bench/compare-il-aot.ps1` 才能当作验收数字。
+
+⇒ 三条推论，构成 §7 的骨架：
+1. AOT 把 JIT 那 4.02 % 墙钟与 K5 的 1.5 s 首帧**吃掉**，所以这两项不必再单独优化，但
+   **必须在最终形态上复测**（AOT 只把「有 JIT」变成「没 JIT」，不含任何代码改动）。
+2. AOT **吃不掉 GC 那 6.37 %**，也吃不掉 K1 / K4 / K6——那三条是代码问题，最终产物里原样存在。
+3. AOT 不是内存方案：Private 只降 2.7 %。想靠它解决 P6 是不成立的。
+
 ## 1 复核口径
 
 - **证据分级**：`【实测】` = 本机进程/探针读数；`【读码】` = 关键行已定位、无运行证据；
@@ -146,7 +172,13 @@ P5 的原始判断仍然成立：`CompactDue`（`:838-843`）看的是 `GapBytes
 
 托管侧已经统一（`SessionMemoryBudget.cs` 全量常量：行 400/120 万字符、工具正文 8 M 字符 ×2、
 终端 5000 行/24 MiB、图片 10 条/16 MiB、会话预留 32 MiB、进程 256 MiB）【读码】。
-未覆盖的是渲染表面、字体缓存、JIT 代码、驱动私有提交——round-2 §3.1 明确划到 scope 外。
+未覆盖的是渲染表面、字体缓存、驱动私有提交——round-2 §3.1 明确划到 scope 外。
+
+**以 AOT 为最终形态后，这一条的范围缩小了**：清单里的「JIT 代码 / ReadyToRun 映像 / 类型加载
+元数据」在 AOT 里是编译期确定的静态映像，不随会话增长、不受 `ConserveMemory` 影响，
+也不再是「可以降级却没预算」的对象。实测的代价是 Private 只降 2.7 %（363.07 → 353.40 MiB，
+`compare-il-aot-final3.md`）——也就是说 **AOT 省下的那部分本来就不是大头**：
+大头仍是托管堆与渲染表面。P6 剩余的部分不能指望 AOT 帮上忙。
 
 补一条本轮抓到的**常量倒挂**（`【读码】`）：
 
@@ -216,13 +248,18 @@ for (var i = 0; i < text.Length; i++) {
 
 两个独立机制叠在一起：
 
-1. **运行时侧**：`Coax.Desktop.runtimeconfig.json` 里 `System.GC.ConserveMemory=9`、
-   `System.GC.LOHThreshold=4194304`、`Concurrent=true`、`Server=false`【实测读文件】。
+1. **运行时侧**：`System.GC.ConserveMemory=9`、`System.GC.LOHThreshold=4194304`、
+   `Concurrent=true`、`Server=false`。**这四个都走 `RuntimeHostConfigurationOption`**
+   （`Coax.Desktop.csproj:18-19,23,29` + SDK 自带的 `Concurrent`/`Server` 映射），
+   所以它们**编译进 AOT 镜像**，在最终形态里同样生效【实测：AOT `Coax.Desktop.exe` 42,967,040 B
+   内四个 switch 名全部命中；AOT 产物目录无 `runtimeconfig.json`】。
+   这一点必须强调，否则容易误判成「AOT 不读 runtimeconfig ⇒ 旋钮失效」——不会。
    `ConserveMemory=9` 的语义是「用更多 GC 换更少内存」。实测 173 s 内
    `gc0/gc1/gc2 = 519/505/73`，**每秒 0.42 次 gen2**，累计暂停 10.77 s，其中只有 1.14 s 出自
    MemoryGuard 的显式调用（见 §1 口径）——**这一档的绝大部分暂停是运行时自己产生、MemoryGuard 看不见的**。
    `LOHThreshold` 抬到 4 MiB 让中等大数组（1–4 MiB，正是每行正文和 StringBuilder 的尺寸）
    从 LOH 挪进普通堆 ⇒ gen2 更大更贵，和 `ConserveMemory=9` 互相加重。
+   **AOT 不改变这一条**：GC 是同一个 GC，分配是同样的分配 ⇒ 6.37 % 一分不减。
 2. **MemoryGuard 侧**：`Compact`（`:846-870`）显式
    `GCSettings.LargeObjectHeapCompactionMode = CompactOnce` +
    `GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true)`
@@ -344,8 +381,12 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
   窗口 `HistoryWindowKeep=400`（`SessionRuntime.cs:773`）与 dsh 一页 500 条量级相当，
   差别在**到达方式**：一次性 vs 分页。
 - 启动形态的差距是可修的且成本不高：先把窗口与骨架挂上（`vm.ctor.end` 只要 212 ms），
-  再让 `vm.dc.end`（2594 ms）在窗口内异步补齐。这条不在 §4 里排前面，
-  是因为它影响的是「冷启动一次」，不是「一直发涩」。
+  再让 `vm.dc.end`（2594 ms）在窗口内异步补齐。
+- **但这条在最终形态里已经基本被 AOT 解决**：IL 的 trace 首帧 1,031 / 1,062 / 1,078 /
+  1,094 / 1,125 ms，AOT 是 203 / 203 / 219 / 219 / 235 ms（`compare-il-aot-final3.md`）。
+  也就是说 1.5 s 里约 0.86 s 是 JIT + 类型加载，与 dsh 的差距从「4 倍」缩到「同量级」。
+  ⇒ K5 不必再单独做两段式改造；先拿到 AOT 产物在同场景（8 轮串行）下的首帧再决定。
+  这也说明上面那条「骨架先挂」的改造优先级可以降到最后（AOT 之后收益变薄）。
 
 ### K6 背压阻塞与换页后的恢复
 
@@ -364,7 +405,8 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
 |---|---|---|---|
 | UI 线程归属 | 排版 + 视图模型 + 会话投影 + 折叠 + 工具宿主 | main 只做窗口/菜单；业务在 Node host | main + host/scheduler 两个 utility 进程 |
 | 手动 GC | 有：阻塞 compacting full GC + LOH 压缩 | **无**（源码零 `global.gc()`） | 无（Electron，无此能力） |
-| 运行时 GC 压力 | `ConserveMemory=9` + `LOHThreshold=4 MiB`，实测 0.42 gen2/s | V8 默认 | Chromium 默认 |
+| 代码形态 | 最终 NativeAOT（已实测首帧 219 ms 中位）；开发 IL/JIT | V8 + Node 进程（JIT，无 AOT 选项） | Electron（JIT，无 AOT 选项） |
+| 运行时 GC 压力 | `ConserveMemory=9` + `LOHThreshold=4 MiB`，实测 0.42 gen2/s（AOT 下同样生效） | V8 默认 | Chromium 默认 |
 | 正文折叠成本 | O(全文) 物化视觉行，8 M 字符 57.72 ms | 主机侧先裁：>8192 字符 → 首 4096 + 尾 1024，渲染层不见大正文 | 有 `compaction` 一等 part，逐层截断 |
 | 历史到达方式 | 整段 `session/load` 重放 → 窗口裁剪 | 数据层分页：一页 ≤500 条消息、翻页追加 | `session/resume` 返回整段数组 |
 | 视图层虚拟化 | 有（`TranscriptVirtualizingPanel`，未测量行按 96 px 估） | chat 流无（数据层开窗）；表格/回合列表用 `react-virtual`，行高预先算进结构 | 未断言（混淆产物） |
@@ -375,6 +417,9 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
 `D:\Program Files\ZCode` 为空目录、PATH 无 `zcode`。）
 
 ## 4 建议（设计层，按收益/风险排序；本轮不改代码）
+
+**排序基准是 AOT 最终产物**，不是 IL 开发构建。凡是 AOT 已经替我们解决的（JIT、启动、包体）
+不进这张表；凡是 AOT 无法解决的（GC 停顿、K1 / K4 / K6）排在前面。
 
 1. **折叠改成「只扫到头尾够用就停」**。`FoldPreviewContract` 目前为了取前 5/后 3 行遍历全文。
    按行首尾双向扫描，命中 head+tail 预算即终止，成本从 O(全文) 降到 O(需要的行)。
@@ -387,6 +432,8 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
    的主要来源（0.42/s），而 gen2 频率直接决定 K2 的底噪。建议保留 `Concurrent=true`，
    把 `ConserveMemory` 降到中档、`LOHThreshold` 回到默认，用「压缩兜底」代替「运行时常态回收」。
    注意：这是**口径变更**，必须同构建 A/B，不能和历史数字混着读。
+   **两个旋钮在 AOT 下仍然生效**（走 `RuntimeHostConfigurationOption`，已实测编译进 AOT 镜像），
+   但判定要在 AOT 产物上复核一次——GC 停顿时长是 AOT 唯一不改的那一项。
 5. **压缩前加「无进行中回合」这道闸**。`IdleFor(1000)` 只看输入/布局，挡不住 agent 思考空档。
    补一条「所有会话 `IsBusy==false` 且队列为空」的条件，就能把 550 ms 的停顿挪到真正没人看屏幕的时候。
 6. **修 `PendingUpdateSoftBytes` / `PendingUpdateHardBytes` 的倒挂**（8 MiB / 6 MiB）。
@@ -400,7 +447,14 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
 9. **修两处静默回退**（见 §2 P1）。开发构建把 `Coax.AcpHost.exe` 也复制进 Desktop 输出；
    `publish.ps1:118` 的合并段不该跟 `-SkipMockAgent` 绑在一起，或者至少在跳过时打一条显式告警。
 10. **把 MCP 工具宿主移出 UI 进程**（P1 的另一半）。这是 K3 的根治项，代价最大，
-    建议排在 1–9 之后。
+    建议排在 1–9 之后；且要先拿到「工具宿主占多少分配量」的拆分数据再决定，见 §7.3。
+11. **双轨定稿：IL 管开发，AOT 管发布**（§7.5）。本地命令不变（`build.ps1` / `run.ps1`），
+    发布固定走 `desktop/build-aot.ps1` 或 `publish-aot.ps1`；**不引入 R2R 中间态**。
+    这是唯一与 AOT 强耦合的前置项，也是本轮唯一「必须现在做」的一条。
+12. **加一道 CI AOT 闸门**。`build-aot.ps1` + `Coax.Spike` 全场景，每次合并跑一次。
+    理由不是「验证 AOT 能不能编译」（能），而是「验证今天这行代码没引入 AOT 专有失败」——
+    IL 构建里 `EnableAotAnalyzer` / `EnableTrimAnalyzer` 是关的，
+    `JsonSerializerIsReflectionEnabledByDefault` 还是 `true`，本地 build 全绿说明不了任何事。
 
 ## 5 未验证
 
@@ -422,6 +476,25 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
 - `ConserveMemory` / `LOHThreshold` 的调整只有源码与运行时计数支撑，**没有做同构建 A/B**；
   §4 建议 4 的收益是推断值。
 
+AOT 相关（本轮全部未验证，按重要性排序）：
+
+- **`compare-il-aot-final3.md` 是 2026-11-27 的旧产物采样**，而 `artifacts/win-x64-aot` 已于
+  2026-12-08 15:53 重建（且从提交 `8b56124` 起 AOT 链补齐了 `Coax.AcpHost.exe`）。
+  所以首帧 −80 % / 启动 −74.6 % / Private −2.7 % 这几组数字是**上一版产物的**，
+  当前构建必须重跑 `desktop/bench/compare-il-aot.ps1`。本文引用它们只作量级方向。
+- **AOT 产物上没有 170 s 级别的 GC 曲线**。现有 AOT 对比数据是 `--mock` 启动 5 次 +
+  稳定 10 s 后的 5 次内存采样，与本文 §0 的 8 轮串行 170 s 窗口**不是同一场景**，
+  两组数字不能相减。所以「AOT 下 GC 仍占 6.37 %」是**推断**：
+  AOT 不改变 GC 算法，但没有在同一场景下复测过。
+- **AOT 下 `memory.gc.compact` 的单次停顿时长**（IL 实测 550 ms）未测。AOT 去掉了 JIT 代码堆，
+  gen2 结构可能略小，但这是推断。
+- **`dotnet-counters` / EventPipe 对 NativeAOT 的支持**：本轮没有在 AOT 产物上跑过
+  `dotnet-counters`，所以 §7.5 才建议改用产品内 `gcms=` 口径。
+- **工具宿主的分配量占比**：§7.3 判断「拆进程收益上界未知」正是因为缺这个数据；
+  `dotnet-counters` 只有进程级计数器，要拿到它得给 `McpHost` 单独加分配计数或临时拆进程量。
+- **DATAS（Server GC + `DynamicAdaptationMode=1`）**：§7.6 只是候选，未实测。
+- **AOT 产物上的 pwsp / 工作集长期曲线**：现有对比只到 10 s 稳态，没覆盖回合期与收尾。
+
 ## 6 证据文件
 
 `docs/evidence/2026-12-08-jank/`：
@@ -437,5 +510,162 @@ ZCode 的 renderer 是混淆打包产物，**本轮不对其渲染层下断言**
 | `gc-busy-summary.txt` | 上面几份 trace 的 GC/内存汇总与口径说明 |
 | `fold-bench.txt` | `FoldPreviewContract.For` 离线基准（12 组数据 + 复现源码） |
 
+AOT 轨道的既有证据（本轮复用，未新增）：
+
+| 文件 | 内容 |
+|---|---|
+| `artifacts/bench/compare-il-aot-final3.md` | 同机同源码 IL / AOT 四维对比原始样本：包体、启动 5 次、trace 首帧、内存 5 次、`r1` 效率 3 次 |
+| `docs/design/done/2026-11-24-nativeaot-migration-and-comparison.md` | AOT 迁移与验收记录：0 error / 0 IL2026 / 0 IL3050、384/384 单测、32 个 Spike 场景双形态通过、两处 AOT 与 IL 行为差异的具体案例 |
+| `docs/design/done/2026-11-24-nativeaot-compat-audit.md` | AOT 兼容性静态审计（P0=4 / P1=12 / P2=9；XAML 编译绑定已具备条件） |
+| `desktop/build-aot.ps1` / `publish-aot.ps1` / `run-aot.ps1` | AOT 构建、发布、运行三条脚本（与 IL 的 `build.ps1` / `publish.ps1` / `run.ps1` 平行） |
+| AOT `Coax.Desktop.exe`（42,967,040 B） | 本轮实测：内嵌 `System.GC.ConserveMemory` / `LOHThreshold` / `Server` / `Concurrent` 四个 switch 名；产物目录无 `runtimeconfig.json` |
+
 上一轮证据仍适用：`docs/evidence/2026-12-08-memory/`（env、gcdump、counters、A/B）
 与 `.../round2/`（archive / host / journal spike、latency.probe）。
+
+## 7 解耦与异步：必要性与边界
+
+问题不是「要不要更解耦」，而是「哪几条通路值得付出解耦的代价」。先把同一份 169 s
+`dotnet-counters` 采样（`counters-turns.csv`）里的几组前提数字摆出来。
+
+### 7.1 前提：算力没饱和，但停顿不是算力问题
+
+下表是 **IL 构建**上那 169 s 采样。左列是读数，右列是「换成 AOT 后这一项会怎样」——
+因为最终形态是 AOT，不区分的话整节结论都会错。
+
+| 指标（IL 实测） | 值 | AOT 下 |
+|---|---|---|
+| `dotnet.thread_pool.queue.length` | **max = 1**（169 个采样） | 不变（同样的调度器） |
+| `dotnet.process.cpu.time[user]` | 合计 63.6 s / 169 s = **0.38 核** | 略降（无 JIT 线程），量级不变 |
+| `dotnet.gc.pause.time` | 合计 **10.764 s = 6.37 %** 墙钟 | **不变**——AOT 不换 GC 算法 |
+| `dotnet.jit.compilation.time` | 合计 **6.796 s = 4.02 %** | **归零**——AOT 没有 JIT |
+| `dotnet.gc.heap.total_allocated` | 合计 8.18 GB = **49.6 MB/s** | 不变（分配是代码行为） |
+
+结论要分三层，这是全文最关键的一次区分：
+
+- **吞吐不是问题**（0.38 核、队列 max 1）⇒「多开线程 / 多拆进程去并行干活」没有收益。
+- **JIT 那 4.02 % 已经是历史**：它不是靠改代码省掉的，是靠换构建形态省掉的，
+  而且**已经付过账**（`compare-il-aot-final3.md`）。所以不要为它做任何设计改动。
+- **剩下的只有 GC 那 6.37 %**。它不随构建形态变化，只能靠「调 GC 旋钮 / 降分配率 / 降压
+  压力线」这一类改动解决。异步化对它**零作用**（GC 停世界时后台线程一起停），
+  拆进程只是把开销搬到别的进程。这就是 §7.3 的起点。
+
+所以「能改善的」其实只有三类，而且边界都很硬：**降当期开销**（K1 / K4 那类代码问题）、
+**降分配率**（少造临时字符串 / 少复制正文）、**调 GC 策略**（§4 建议 4 + §7.6 的 DATAS）。
+
+### 7.2 异步：有必要，而且不是重构——是接线
+
+关键事实：**异步 API 早就写好了，只是 UI 路径没接**。
+
+| 位置 | 现状 | 已有但未用的异步版本 |
+|---|---|---|
+| 「查看全文 / 复制全文」 | `MainWindowViewModel.cs:4917` 走 `Row.ReadFullOutput()` → `ToolOutputStore.Read()`：`Wait(pending)` + `File.ReadAllText`，**在 UI 线程上同步读最多 8 M 字符** | `ToolOutputStore.ReadAsync()`（`:221-241`）**全仓 0 调用点** |
+| 归档一行 | `SessionArchive.AdoptOutput`（`:118-133`）在调用线程上 `File.Move`；写链积压时 `Append` 还会 `wait.GetAwaiter().GetResult()`（`:105`） | 无（需要新增，但只是把 move 放进写链） |
+| 裁剪一批 | `TrimToCore`（`SessionRuntime.cs:644-676`）**每次裁一行**就 `Archive(row)` 一次 ⇒ 切会话 / 大回放 = N 次同步 `File.Move`，而 `EnforceRowBudget` 的注释明写「必须在 UI 线程执行」（`:511`） | 无 |
+| 退出 | `SessionJournal.Dispose`（`:184`）阻塞等写链收尾 | 可接受（退出路径） |
+
+「查看全文」这一条最典型：它不是架构问题，是**一行代码选错了重载**。8 M 字符的文件同步读
+在本地盘上是几十毫秒到几百毫秒量级（未单独实测，标未验证），但它是**用户点一下就必须等**的
+交互，而且异步版本就在隔壁。
+
+异步的边界要说清楚：**只对「结果晚一帧到达用户不介意」的工作成立**。
+- 成立：预览源回填、全文回填、档案落盘、日志写盘、摘要发送。
+- 不成立：折叠后的预览文本（用户看到的就是它）、sticky prompt、滚动窗口定位——
+  这些必须在当期算出，异步只会让界面先空一帧再跳，体验更差。所以 K1 的正解是**降复杂度**
+  （O(全文) → O(需要)) 而不是异步化。同理 K4 的正解是把 `rows.IndexOf` 换成字典。
+
+### 7.3 解耦进程：以 AOT 为最终形态后，这条路的动机被削掉一半
+
+先说明为什么**异步和多线程解决不了** K2：
+
+- GC 停顿是 stop-the-world，进程内**所有**托管线程一起停。开多少后台线程都躲不过。
+- JIT 是「方法首次执行前必须编译」，编译发生在触发它的那个线程上。2.89 s 的稳态 JIT
+  意味着**运行中**仍不断有方法第一次被调用——把工作搬到线程池只是换了受害者线程。
+
+所以想消掉这 GC+JIT 合计 10.4 %，本来有三条路：换运行时开销的种类（AOT）、换承载进程（解耦）、
+改代码。**AOT 这条已经建成并实测**（见 §0 表），于是：
+
+- **JIT 这条动机彻底消失**。最终产物里没有 JIT，不需要为了躲 JIT 去拆进程。
+  所以 `PublishReadyToRun` 这个中间态**不该引入**——它只是「半个 AOT」，会让构建链路
+  多出一条无人验证的分支（IL / R2R / AOT 三条并存）。
+- **GC 这条动机仍在，但解耦并不解决它**：GC 是进程内的回收器，把工具宿主搬出去只是让
+  **别的进程**付它的 GC 开销。真正的作用是降低 UI 进程的分配率（49.6 MiB/s）从而降低
+  UI 进程的 gen2 频率，而这个收益上界由「工具宿主占多少分配量」决定——本轮**没有这个拆分数据**
+  （`dotnet-counters` 只有进程级），收益未验证，见 §5。
+
+解耦的代价则是确定的、可量的：
+
+- 每个 .NET 进程都有一份自己的运行时基线（堆预留、类型加载、线程池、GC 结构）。
+  `Coax.AcpHost` 已经在付这一份；AOT 产物里它是单独的 3.7 MiB exe + 独立堆。
+- dsh 桌面版本机一次采样是 **6 个进程合计 866.9 MiB 私有**（main 140.5 / host 250.2 /
+  renderer 199.8 / renderer 64.7 / GPU 197.9 / utility 13.8）。这份「总计」很大程度上就是
+  **进程数 × 运行时基线**。COAX 为了 GC 再拆两个进程，就是把刚压下去的内存又买回来。
+
+⇒ **以 AOT 为最终形态的排序**：
+
+1. **双轨定稿 + CI 闸门**（§7.5）。这是唯一与 AOT 强耦合的前置项：开发用 IL 图快，
+   而 IL 构建**看不见** AOT 专有的失败。没有闸门，双轨的代价会在某个发版日一次性付清。
+2. **GC 旋钮 A/B，且必须在 AOT 产物上复核**（§4 建议 4）。先说个好消息：
+   AOT 不读 `runtimeconfig.json`（实测 AOT 产物目录**没有** `Coax.Desktop.runtimeconfig.json`，
+   IL 产物有三个），但这两个旋钮走的是 `RuntimeHostConfigurationOption`，会被编译进镜像——
+   在 42,967,040 B 的 AOT `Coax.Desktop.exe` 里 `System.GC.ConserveMemory` /
+   `System.GC.LOHThreshold` / `System.GC.Server` / `System.GC.Concurrent` 四个 switch 名全部命中。
+   所以 IL 上的 A/B 结论**可以**迁移到 AOT，但停顿量级仍要复测一次。
+3. **代码级四条**（§4 建议 1 / 2 / 3 / 7）。AOT 对它们零帮助——这是本文最该强调的一点。
+4. 只有 1–3 做完、AOT 上 GC 仍 > 3 % 时，才考虑拆进程；而且**只拆 MCP 工具宿主**
+   （`Services/McpHost.cs` 的 `HttpListener` + `WciIndex` + 终端 VT）——
+   它对 UI 只回传 JSON，**接口天然就是进程边界**，不需要新增状态同步协议。
+   绝不拆「行 / 渲染 / 视图模型」：那条边界上每次交互都要回传整段会话状态，
+   IPC 序列化成本会超过它省下的那点 GC。
+
+### 7.4 结论
+
+| 判断 | 内容 |
+|---|---|
+| **异步：有必要** | 3 处待接线（`ReadAsync` 接通、`File.Move` 进写链、批量裁剪）；第 4 条「退出阻塞」可接受，不是架构重构，收益是「点击不再等盘」 |
+| **异步：不该扩大化** | 折叠 / sticky / 滚动必须当期完成，异步化只会更差；这几条要靠降复杂度 |
+| **AOT：是最终形态，且已建成** | 实测首帧 −80 %（约 1,078 → 219 ms）、启动 −74.6 %、包体 −44.5 %；JIT 那 4.02 % 墙钟归零 |
+| **AOT：不是内存方案** | Private 只降 2.7 %（363.07 → 353.40 MiB）；GC 那 6.37 % 一分不减 |
+| **AOT：不要中间态** | 不引入 R2R；双轨只有 IL（开发）与 AOT（发布）两条 |
+| **解耦进程：现在没必要** | JIT 动机已被 AOT 消灭；GC 动机的收益上界未量化（无子系统分配拆分）；每多一进程多一份运行时基线 |
+| **解耦进程：有条件再做** | AOT 上 GC 仍 > 3 % 且能证明工具宿主占大头时，只拆 MCP 工具宿主这一条边界 |
+| **最该先做的是** | §4 建议 1（折叠降复杂度）、2（diff 预览缓存）、7（`IndexOf`→字典）、3（空方法）——四条都是删代码量级的改动，**且 AOT 完全不改善它们** |
+
+### 7.5 双轨（IL 开发 / AOT 最终）的唯一真实风险：parity gap
+
+`desktop/Directory.Build.props` 的 AOT 属性组带 `Condition="'$(PublishAot)' == 'true'"`，
+于是**开发构建（IL）里这些设置全部不生效**：
+
+| 设置 | IL 开发构建 | AOT 发布构建 | 后果 |
+|---|---|---|---|
+| `JsonSerializerIsReflectionEnabledByDefault` | 默认 `true` | **`false`** | 开发时写反射式 `JsonSerializer.Serialize<T>` 能跑通；AOT 下抛异常 |
+| `EnableAotAnalyzer` / `EnableTrimAnalyzer` | **关闭** | 打开 | IL2026 / IL3050 / trim 警告只在发布时出现，本地 `dotnet build` 干净 |
+| `PublishTrimmed` / `TrimMode=full` | 不裁剪 | 裁剪 | 反射、动态程序集加载类问题只在发布时暴露 |
+| `SelfContained` | `false` | `true` | 运行时文件集合不同 |
+
+这不是假想风险，**上一轮迁移已经踩过**：`GrokTerminalBridge` 的 `wait_for_exit` 时序
+（AOT 下会在最后一批输出合批前返回，稳定丢 18 行）、`AgentTerminals.ApplyPending` 的批处理窗口，
+两处都是「AOT 与 IL 行为不同」才暴露出来的（`2026-11-24-nativeaot-migration-and-comparison.md` §1.1）。
+
+缓解只有两条，且都不该塞进本地开发循环（ILC 慢，正是双轨存在的理由）：
+
+1. **CI / 每次合并跑一次 AOT publish 闸门**：`desktop/build-aot.ps1` + `Coax.Spike` 场景。
+   上一轮的验收方式就是「32 个场景 AOT / IL 双形态各跑一遍」，这是成本最低的回归面。
+2. **把「AOT 专用 API」写进 review 清单**：反射式 STJ、`Assembly.Location`、
+   动态程序集加载、`Type.GetType(string)`——这几类在 IL 下静默通过，只会在发布日炸。
+
+顺带一条**度量口径**建议：AOT 下不要依赖 `dotnet-counters`（对 NativeAOT 的支持本轮未验证），
+把产品内的 `memory.tick ... gcms=GC.GetTotalPauseDuration()` 作为唯一口径——它已经和
+`dotnet-counters` 在本轮 IL 窗口里对上过（10,771.701 ms vs 10.764 s）。AOT 产物里也照样能用：
+`GC.GetTotalPauseDuration()` 是 GC API，不依赖诊断管道。
+
+### 7.6 一个 AOT 下才值得试的新旋钮：DATAS
+
+.NET 9 起有 `GarbageCollectionAdaptationMode=1`（Dynamic Adaptation To Application Sizes，
+DATAS），由 GC 自己按负载调整堆大小——正是「内存优先」想要的东西，而且它同样走
+`RuntimeHostConfigurationOption`（`Microsoft.NET.Sdk.targets:580-582`），AOT 下生效。
+
+**但**：DATAS 只对 Server GC 有效，而当前是 `ServerGarbageCollection=false`（工作站点 GC）。
+所以这不是「打开一个开关」，而是「换一套 GC 配置」：`Server=true` + `DynamicAdaptationMode=1`
+对照当前 `Server=false` + `ConserveMemory=9`。本轮**没有实测**，列为候选，
+与 §4 建议 4 合并成一次 A/B（同构建、同场景、以私有提交为准，因为 `ws` 会被换页带偏）。
