@@ -49,6 +49,8 @@
       <CornerRadius x:Key="CoaxRadiusLg">16</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusXl">22</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusPill">999</CornerRadius>
+      <!-- 消息动作钮（编辑 / 重放 / Goal / 复制）：nx radius-sm = 6，与气泡 12 不同档，单独成键。 -->
+      <CornerRadius x:Key="CoaxRadiusMsgAction">6</CornerRadius>
       <!-- 气泡尾角：三圆角 + 一个 4px 尾角指向说话者，是气泡的语义形状，不参与四级圆角统一。 -->
       <CornerRadius x:Key="CoaxRadiusBubbleUser">12,12,4,12</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusBubbleAgent">12,12,12,4</CornerRadius>
@@ -232,10 +234,13 @@
                     IsVisible="{Binding IsPromptCollapsed}" Command="{Binding ToggleFoldCommand}" />
             <Button Classes="miniBtn promptFold" Content="收起" HorizontalAlignment="Left"
                     IsVisible="{Binding IsPromptExpanded}" Command="{Binding ToggleFoldCommand}" />
+            <!-- 目标提示只在 paused 与「active 但无载体」时出现（对齐 ChatACP nx 2607-2655）。 -->
+            <TextBlock Classes="goalHint" Classes.paused="{Binding IsGoalPaused}"
+                       Text="{Binding GoalHint}" IsVisible="{Binding ShowGoalHint}" />
           </StackPanel>
           <!-- nx `.msg-copy{position:absolute;top:3px;right:6px}` 相对边框盒；
                内容区起点是 (15,10)（1px 边框 + 14/9 内边距），故用负外边距抵消。
-               C5：用户行动作条 = 编辑（载入输入框）/ 重放 / 复制。 -->
+               C5：用户行动作条 = 编辑（载入输入框）/ 重放 / Goal / 复制（Goal 在复制左侧）。 -->
           <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
                       Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="0,-7,-9,0">
             <Button Classes="msgCopy" ToolTip.Tip="编辑并重发（载入输入框）"
@@ -247,6 +252,24 @@
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ReplayMessageCommand}"
                     CommandParameter="{Binding}">
               <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2" Data="{StaticResource IconRotateCcw}" />
+            </Button>
+            <!-- Goal：只有本次运行分配了消息 id 的真实用户回合出键；四态样式见 CoaxControls 的 Button.msgGoal。 -->
+            <Button Classes="msgGoal"
+                    Classes.active="{Binding IsGoalActive}"
+                    Classes.paused="{Binding IsGoalPaused}"
+                    Classes.done="{Binding IsGoalDone}"
+                    Classes.cancelled="{Binding IsGoalCancelled}"
+                    IsVisible="{Binding CanBeGoal}"
+                    ToolTip.Tip="{Binding GoalTip}"
+                    AutomationProperties.Name="{Binding GoalTip}"
+                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleMessageGoalCommand}"
+                    CommandParameter="{Binding}">
+              <Panel>
+                <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.6"
+                              Data="{StaticResource IconTarget}" IsVisible="{Binding GoalShowTargetIcon}" />
+                <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.6"
+                              Data="{StaticResource IconCheck}" IsVisible="{Binding GoalShowCheckIcon}" />
+              </Panel>
             </Button>
             <Button Classes="msgCopy" Classes.copied="{Binding Copied}" ToolTip.Tip="复制"
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"

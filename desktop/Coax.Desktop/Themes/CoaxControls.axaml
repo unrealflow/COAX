@@ -2657,7 +2657,7 @@
     <Setter Property="Height" Value="20" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="FontSize" Value="10" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMsgAction}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -2686,6 +2686,97 @@
 
   <Style Selector="Button.msgCopy.copied /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg10}" />
+  </Style>
+
+  <!-- `.msg-goal`（复核目标键，ChatACP next.css 2607-2655）：20×20、radius 6、默认 opacity 0；
+       气泡 hover 时为 .55，自身 hover 到 1；四态常亮：active 紫 16% 底、done 绿 12% 底、
+       paused 琥珀 14% 底、cancelled 灰 8% 底。过渡只走 opacity / background / color，0.12s。 -->
+  <Style Selector="Button.msgGoal">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMsgAction}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+
+  <Style Selector="Button.msgGoal /template/ ContentPresenter">
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+
+  <Style Selector="Border.bubble:pointerover Button.msgGoal">
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+
+  <Style Selector="Button.msgGoal:pointerover">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.active">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgActive}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.done">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.done /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgDone}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.paused">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.paused /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgPaused}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.cancelled">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="Button.msgGoal.cancelled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgCancelled}" />
+  </Style>
+
+  <!-- 目标提示行（气泡下方）：11px 辅文；paused 用警示色，active 无载体保持弱化色。 -->
+  <Style Selector="TextBlock.goalHint">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Margin" Value="0,4,0,0" />
+  </Style>
+
+  <Style Selector="TextBlock.goalHint.paused">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
   </Style>
 
   <!-- 空状态 `.empty-state{margin:auto;max-width:360px;padding:28px 16px 40px;gap:8px}`。 -->
@@ -3014,17 +3105,6 @@
 
   <Style Selector="Button.iconBtn.isActive ctl|CoaxIcon">
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-  </Style>
-
-  <!-- nx `.icon-btn.review-loop:disabled{opacity:.35}`。 -->
-  <Style Selector="Button.reviewBtn:disabled">
-    <Setter Property="Opacity" Value="0.35" />
-  </Style>
-
-  <!-- 复核回路运行中：键点亮成 accent（与页头其它 active 键同语义）。 -->
-  <Style Selector="Button.reviewBtn.active">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
   <!-- nx `.icon-btn:active{transform:scale(.94)}`（`.send-btn` 同）：按下时整体缩到 0.94。

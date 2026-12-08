@@ -227,10 +227,16 @@ public static class TurnStopScenario
             runtime.AssistantRow.Text = runtime.TurnAssistantText;
         }
 
-        public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images)
+        public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            int userTurnSeq, bool revisionEligible)
         {
+            var isUserTurn = revisionEligible && userTurnSeq > 0;
             runtime.AssistantRow?.FinalizeStreaming();
-            runtime.Rows.Add(new UserRow(text));
+            runtime.Rows.Add(new UserRow(text,
+                messageId: isUserTurn
+                    ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
+                    : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq),
+                source: isUserTurn ? UserRowSource.User : UserRowSource.Host));
             runtime.UserRow = null;
             runtime.AssistantRow = null;
             runtime.ThoughtRow = null;
@@ -244,14 +250,16 @@ public static class TurnStopScenario
             Task.CompletedTask;
 
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-            bool revisionEligible) =>
-            runtime.Queue.Add(new QueuedMessage(text) { Images = images, RevisionEligible = revisionEligible });
+            bool revisionEligible, bool reviewChain) =>
+            runtime.Queue.Add(new QueuedMessage(text)
+                { Images = images, RevisionEligible = revisionEligible, ReviewChain = reviewChain });
 
         public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
             runtime.Controller.SendAsync(message.Text, images: message.Images,
-                revisionEligible: message.RevisionEligible);
+                revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain);
 
-        public void OnTurnEnded(SessionRuntime runtime) { }
+        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) =>
+            runtime.LastTurnReview = reviewChain;
 
         public void OnTurnIdle(SessionRuntime runtime) => _ = runtime.Controller.DrainQueueAsync();
 
@@ -364,7 +372,7 @@ public static class TurnStopScenario
     {
         public bool IsActive(SessionRuntime runtime) => false;
         public void ApplyRuntimeStatus(SessionRuntime runtime) { }
-        public void OnTurnEnded(SessionRuntime runtime) { }
+        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) { }
         public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
         public void OnTurnIdle(SessionRuntime runtime) { }
 
@@ -411,10 +419,11 @@ public static class TurnStopScenario
         public void InsertAttachedPathIfRequested() => throw Unsupported();
         public void PostAgentLog(string message) => throw Unsupported();
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-            bool revisionEligible) => throw Unsupported();
+            bool revisionEligible, bool reviewChain) => throw Unsupported();
         public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             long totalBytes, long limitBytes) => throw Unsupported();
-        public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images) => throw Unsupported();
+        public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+            int userTurnSeq, bool revisionEligible) => throw Unsupported();
         public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) =>
             Task.CompletedTask;
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => throw Unsupported();

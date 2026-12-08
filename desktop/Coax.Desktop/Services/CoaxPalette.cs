@@ -392,6 +392,13 @@ public sealed record CoaxPalette(
         B("CoaxOkBg14", Over(OkValue, 0.14, bg));
         B("CoaxPurpleBg14", Over(PurpleValue, 0.14, bg));
         B("CoaxWarnBg14", Over(WarnValue, 0.14, bg));
+
+        // 消息 Goal 键（用户气泡右上角）四态底色：落在半透明气泡上，按 ChatACP 用透明 alpha
+        // 叠层（color-mix(N%, transparent)），不按页面底色预混，否则在气泡表面偏色。
+        B("CoaxGoalBgActive", Alpha(PurpleValue, 0.16));
+        B("CoaxGoalBgDone", Alpha(OkValue, 0.12));
+        B("CoaxGoalBgPaused", Alpha(WarnValue, 0.14));
+        B("CoaxGoalBgCancelled", Alpha(Text, 0.08));
         B("CoaxRunning45", Over(RunningValue, 0.45, bg));
         B("CoaxWarnBorder45", Over(WarnValue, 0.45, bg));
         B("CoaxOk80Muted", Mix(Muted, OkValue, 0.80));

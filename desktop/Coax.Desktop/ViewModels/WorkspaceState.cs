@@ -233,4 +233,7 @@ public sealed class WorkspaceState
     // ── host_context 的应用内快照（每工作区一份） ──
     public readonly object SnapshotGate = new();
     public JsonObject? SnapshotCache;
+
+    /// <summary>上一次投影成 Goal 的会话行：状态变化时只改这一行与新的目标行。</summary>
+    public UserRow? GoalRow;
 }

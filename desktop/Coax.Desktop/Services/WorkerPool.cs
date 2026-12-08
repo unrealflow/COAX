@@ -153,6 +153,22 @@ public sealed class WorkerPool : IAsyncDisposable
     public IReadOnlyList<WorkerListItem> List() =>
         _slots.Values.OrderBy(s => s.Id, StringComparer.Ordinal).Select(ToListItem).ToList();
 
+    /// <summary>
+    /// 复核回路的数据接缝：只暴露 List / Resolve / Create / Send / Remove，
+    /// 回路拿不到整池，服务级测试也只需脚本化这五个动作。
+    /// </summary>
+    public ReviewWorkerOps ToReviewOps() => new(
+        () => List().Select(w => new ReviewWorkerInfo(w.WorkerId, w.Duty, w.Status)).ToList(),
+        ResolveDutyForRole,
+        async (duty, label, ct) =>
+        {
+            var worker = await CreateAsync(duty, label, ct: ct).ConfigureAwait(false);
+            return new ReviewWorkerInfo(worker.WorkerId, worker.Duty, worker.Status);
+        },
+        (workerId, prompt, ct) => SendAsync(workerId, prompt, ct: ct),
+        Remove,
+        this);
+
     // ───────────────────────────── 角色抽象（对齐 workerDuty.ts roleAvailability / dutyCanServe）──
 
     /// <summary>具体职责能否承担某个编排角色：合并职责 designer+reviewer 同时服务 designer / reviewer。</summary>

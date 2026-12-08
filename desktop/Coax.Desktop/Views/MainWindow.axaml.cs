@@ -781,6 +781,14 @@ public partial class MainWindow : Window
             await DumpStylesAsync(dir, "00-main");
             await DumpTokenColorsAsync(dir, "00-main");
 
+            // 2026-12-04：用户消息 Goal 开关四态（active / paused / done / cancelled）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_GOAL") == "1")
+            {
+                await RunGoalProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-11-27：会话流选区（跨块拖选的命中 / 高亮 / 复制文本）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_TRANSCRIPT_SELECTION") == "1")
             {
@@ -5382,7 +5390,7 @@ string ComposerChildren(string shellName)
         "jsonTree", "jsonCopyBtn", "wsRunDot", "wsRailGlyph",
         "jumpWrap", "jumpBottom", "hasUnread", "toastItem",
         "usagePill", "usageDot", "composerShell", "composerToolbar", "headerSelect",
-        "statusHalo", "statusDot", "donutTrack", "donutArc", "sendBtn", "reviewBtn",
+        "statusHalo", "statusDot", "donutTrack", "donutArc", "sendBtn", "msgGoal",
         "selectChevron", "paneTab", "paneApp", "paneMain", "panelSep",
         "historyPopover", "historyRow", "historyDot", "backdropGlass",
         "configLabel", "configInput",

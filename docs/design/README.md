@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-07。目录按状态划分，51 篇文档：待实现 3 篇、已完成 35 篇、废弃 13 篇。
+> 最后整理：2026-12-08。目录按状态划分，55 篇文档：待实现 3 篇、已完成 39 篇、废弃 13 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 36 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 39 |
 | `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 13 |
 
 本目录另有：
@@ -16,16 +16,17 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（2）
+## 2. 待实现（3）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
 | `todo/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP | 方案与验收口径已定，代码未落地 |
 | `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果、回合快照 | 需求 1 / 2 已落地；需求 3 按 §8 的「发送时基线 + 完成时 end」重做 |
+| `todo/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现、一致性验收通过；六格矩阵与 A 链实测见 §8 |
 
 其余证据缺口见 `BACKLOG.md` §3。
 
-## 3. 已完成（36）
+## 3. 已完成（39）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
@@ -55,6 +56,7 @@
 | `done/2026-12-03-file-panel-menus-reveal.md` | 文件面板页签菜单、全量目录、选中与自动定位 | 拖拽排序 / 分屏 / Pin 未做 |
 | `done/2026-12-03-memory.md` | 内存口径复核（专用工作集） | 参考：源码注释引用，round-05 已整改 |
 | `done/2026-12-08-coax-memory-vs-dsh-zcode.md` | 内存架构对照 dsh 桌面版 / ZCode：进程边界、真相归属、缓冲预算 | 参考：7 条问题 + 8 条建议；证据见 `docs/evidence/2026-12-08-memory`；ZCode 未采样、真机 GPU 与 WARP 对照未验证 |
+| `done/2026-12-08-coax-memory-round2.md` | 内存整改落地：子模块解耦、档案落盘、异步回读与回压 | 参考：`SessionMemoryBudget` 单一常量源；archive / journal / host Spike 与 588 例单测 |
 | `done/2026-12-08-coax-p1-p7-review-and-jank.md` | P1–P7 复核 + 架构级卡顿（六条通路）对照 dsh / ZCode | 参考：3 解决 / 3 部分 / 1 未动，10 条建议；证据见 `docs/evidence/2026-12-08-jank`；真机 GPU 与真实 agent 未验证 |
 | `done/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标（P0–P2） | 实现状态与未验证项见 §11；预览 / 展开视觉待目视 |
 | `done/2026-12-07-history-window-chatacp-parity.md` | 会话流历史窗口对齐 ChatACP（400 行 + 3 回合保护 + 固定步长） | 内存与 mock 回放见 §3；工具密集会话未量测 |
@@ -62,6 +64,7 @@
 | `done/2026-12-07-transcript-scroll-anchor.md` | 点击/滚轮锚定：关闭焦点 BringIntoView，三态只认输入与真实末行 | 真实宿主 A/B 见 §4；OS 级物理滚轮未验证 |
 | `done/2026-12-07-edit-collapse-run-merge-spacing.md` | Edit 默认收起、Run 并入 run、工具行 3px 行距 | mock 几何与 OCR 见 §3；改动前截图未留存 |
 | `done/2026-12-07-transcript-hidden-row-blank.md` | 会话流隐藏行残留 12px 行距 | 已实施：行距跟随行本身；真实会话布局树 27px 见 §3.4 |
+| `done/2026-12-07-transcript-spacing-click-model.md` | 会话流行距、点击跳转与切工作区模型名 | 三项根因已落地；行距 / 跳转为 mock 隐藏桌面取证，模型名走工作区往返探针 |
 | `done/2026-12-07-history-archive-reveal.md` | 历史档案与「显示更早」跨数据层 | 三页翻页 + 面板重建见 §3；手动回顶后 extent 仍虚高 |
 | `done/2026-12-07-review-round01-scroll-cards.md` | 会话流滚动复核整改：自动卡片不拽底、末行底边判到底 | 真实宿主读数见 §3；点击指针链 / OS 级滚轮未验证 |
 | `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
