@@ -891,18 +891,7 @@
                         IsVisible="{Binding ContextDonutError}" />
                 </Canvas>
               </Border>
-              <!-- nx `#review-loop`：Composer 工具条 `.toolbar-right` 里排在 donut 之后、
-                   停止/发送之前，ShieldCheck 14/2.2，`.icon-btn.review-loop`。
-                   没有 reviewer 载体时保持禁用（design 2026-09-18-review-loop-extension-native §9.4：
-                   不能暗示一个做不到的复核）；有载体时点亮，运行中按 `.active` 高亮。 -->
-              <Button Classes="iconBtn reviewBtn" Width="26" Height="26"
-                      IsEnabled="{Binding ReviewLoopAvailable}"
-                      Classes.active="{Binding ReviewLoopActive}"
-                      Command="{Binding ToggleReviewLoopCommand}"
-                      ToolTip.Tip="{Binding ReviewLoopTip}">
-                <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="2.2"
-                              Data="{StaticResource IconShieldCheck}" />
-              </Button>
+              <!-- 复核入口只剩用户气泡上的 Goal 键：输入框这一排不再有「送审」盾牌。 -->
               <Button Classes="sendBtn cancel" IsVisible="{Binding IsBusy}"
                       Command="{Binding CancelCommand}" ToolTip.Tip="停止">
                 <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.2"

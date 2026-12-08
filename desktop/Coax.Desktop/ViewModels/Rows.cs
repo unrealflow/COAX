@@ -143,15 +143,29 @@ public static class StreamCap
     }
 }
 
+/// <summary>
+/// 用户行的来源：真实用户回合可以设复核目标；宿主注入（复核返工 / 恢复通知）与自动续跑
+/// 不进「最后一条用户原话」回退，也不出 Goal 键。
+/// </summary>
+public enum UserRowSource
+{
+    User,
+    Host,
+    Injected,
+}
+
 public sealed partial class UserRow : TranscriptRow, IStreamingRow
 {
     private readonly System.Text.StringBuilder _stream = new();
     private bool _truncated;
     private int _flushed;
 
-    public UserRow(string text, IReadOnlyList<ImageAttachment>? images = null)
+    public UserRow(string text, IReadOnlyList<ImageAttachment>? images = null,
+        string? messageId = null, UserRowSource source = UserRowSource.User)
     {
         text = AnsiText.Strip(text);
+        MessageId = messageId;
+        Source = source;
         if (text.Length > StreamCap.MaxChars)
         {
             text = text[..StreamCap.MaxChars] + StreamCap.Marker;
@@ -163,6 +177,18 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         UpdateFold();
         Images = new ObservableCollection<ImageAttachment>(images ?? []);
     }
+
+    /// <summary>发送时分配的消息标识（<c>u:{LocalId}:{seq}</c> / <c>h:{LocalId}:{seq}</c>）；回放行没有 id，不参与 Goal 绑定。</summary>
+    public string? MessageId { get; init; }
+
+    /// <summary>这一行由谁产生：用户回合 / 宿主注入（复核意见、恢复通知）/ 其它注入。</summary>
+    public UserRowSource Source { get; init; }
+
+    /// <summary>
+    /// 能否设为复核目标：只认本次运行分配了 id 的真实用户回合。
+    /// 附件-only 气泡（没有要求文本）与宿主注入的行不出 Goal 键。
+    /// </summary>
+    public bool CanBeGoal => Source == UserRowSource.User && HasText && MessageId is not null;
 
     /// <inheritdoc />
     public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
@@ -187,6 +213,78 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     public bool HasImages => Images.Count > 0;
 
     public bool HasText => Text.Length > 0;
+
+    // ── 复核目标（气泡右上角的 Goal 键，四态由回路统一投影） ──
+
+    private ReviewGoalStatus _goalStatus;
+    private string? _goalHint;
+
+    /// <summary>这条消息当前的复核目标状态；只由 <see cref="MainWindowViewModel"/> 在回路变化时写。</summary>
+    public ReviewGoalStatus GoalStatus
+    {
+        get => _goalStatus;
+        internal set
+        {
+            if (_goalStatus == value) return;
+            _goalStatus = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsGoal));
+            OnPropertyChanged(nameof(IsGoalActive));
+            OnPropertyChanged(nameof(IsGoalPaused));
+            OnPropertyChanged(nameof(IsGoalDone));
+            OnPropertyChanged(nameof(IsGoalCancelled));
+            OnPropertyChanged(nameof(GoalShowTargetIcon));
+            OnPropertyChanged(nameof(GoalShowCheckIcon));
+            OnPropertyChanged(nameof(GoalTip));
+        }
+    }
+
+    /// <summary>气泡下方的目标提示（paused / 无载体时才非空）。</summary>
+    public string? GoalHint
+    {
+        get => _goalHint;
+        internal set
+        {
+            if (string.Equals(_goalHint, value, StringComparison.Ordinal)) return;
+            _goalHint = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ShowGoalHint));
+        }
+    }
+
+    public bool ShowGoalHint => !string.IsNullOrEmpty(_goalHint);
+
+    public bool IsGoal => _goalStatus != ReviewGoalStatus.None;
+
+    public bool IsGoalActive => _goalStatus == ReviewGoalStatus.Active;
+
+    public bool IsGoalPaused => _goalStatus == ReviewGoalStatus.Paused;
+
+    public bool IsGoalDone => _goalStatus == ReviewGoalStatus.Done;
+
+    public bool IsGoalCancelled => _goalStatus == ReviewGoalStatus.Cancelled;
+
+    /// <summary>四态图标：done 换成 Check，其余（含未设目标）都是 Target。</summary>
+    public bool GoalShowTargetIcon => _goalStatus != ReviewGoalStatus.Done;
+
+    public bool GoalShowCheckIcon => _goalStatus == ReviewGoalStatus.Done;
+
+    /// <summary>按键提示与自动化名称：四态 + 未设目标各有可读文案。</summary>
+    public string GoalTip => _goalStatus switch
+    {
+        ReviewGoalStatus.Active => "复核目标进行中：点击取消目标",
+        ReviewGoalStatus.Paused => "复核目标已暂停：点击继续",
+        ReviewGoalStatus.Done => "复核已通过：点击取消目标",
+        ReviewGoalStatus.Cancelled => "复核目标已取消：点击重新开始",
+        _ => "设为复核目标（以后的回合按这条消息验收）",
+    };
+
+    /// <summary>回路状态投影的唯一写入口。</summary>
+    internal void ApplyGoal(ReviewGoalStatus status, string? hint)
+    {
+        GoalStatus = status;
+        GoalHint = hint;
+    }
 
     // ── 长提示折叠（Grok 的 user.rs：视觉行超过 3 行时折到 3 行 + `…`）──
 
@@ -251,6 +349,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     {
         UpdateFold();
         OnPropertyChanged(nameof(HasText));
+        OnPropertyChanged(nameof(CanBeGoal));
         OnPropertyChanged(nameof(CanFold));
         OnPropertyChanged(nameof(FoldPreview));
         OnPropertyChanged(nameof(ShowFullText));

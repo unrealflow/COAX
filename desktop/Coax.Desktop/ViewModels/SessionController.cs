@@ -334,7 +334,7 @@ public sealed class SessionController
     /// 不计入「真实用户回合」序号，编排细调不会把它误当成用户补充。
     /// </summary>
     public async Task SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null,
-        bool revisionEligible = true)
+        bool revisionEligible = true, bool reviewChain = false)
     {
         images ??= [];
         if (text.Length == 0 && images.Count == 0) return;
@@ -357,7 +357,7 @@ public sealed class SessionController
         // 不会把 prompt 打进退避 / session/load 期间的旧通道（ChatACP §5.6）。
         if ((runtime.Busy || session.IsRecovering) && !autoContinue)
         {
-            _host.OnMessageQueued(runtime, text, images, revisionEligible);
+            _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
             return;
         }
         // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
@@ -368,11 +368,16 @@ public sealed class SessionController
             // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
             // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
             await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
+            // 新的发送链从零开始；auto-continue 的续跑沿用链首的标记。
+            runtime.ReviewChainPending = false;
         }
+        // 这一回合结束时是否驱动复核捕获：真实用户回合，或复核回路自己注入的返工回合。
+        // auto-continue 回合本身不触发，但从可复核回合开始的链要在链尾结算。
+        runtime.ReviewChainPending |= ReviewChainPolicy.CapturesReview(autoContinue, revisionEligible, reviewChain);
         // 真正开回合时才占号：忙碌排队的消息在排空时重新走这里。
         if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
 
-        _host.OnSendBegin(runtime, text, images);
+        _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
         AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
         try
         {
@@ -398,7 +403,8 @@ public sealed class SessionController
         finally
         {
             runtime.Busy = false;
-            _host.OnTurnEnded(runtime);
+            // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
+            _host.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq);
             await _host.RefreshBillingAsync(session).ConfigureAwait(false);
             if (turnSeq > 0)
             {
@@ -421,6 +427,8 @@ public sealed class SessionController
         }
         else
         {
+            // 链结束：先清链级标记，再让 OnTurnIdle 排空（OnTurnEnded 已按值取走本次结果）。
+            runtime.ReviewChainPending = false;
             _host.OnTurnIdle(runtime);
         }
     }
@@ -503,7 +511,7 @@ public sealed class SessionController
         {
             runtime.SuppressAssistantOutput = false;
             runtime.Busy = false;
-            _host.OnTurnEnded(runtime);
+            _host.OnTurnEnded(runtime, false, 0);
             await _host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
             _host.OnTurnIdle(runtime);
         }
@@ -844,16 +852,19 @@ public interface ISessionControllerHost
 
     // ── 发送 ──
 
-    /// <summary>忙碌时消息进本会话队列的界面反馈。排队要保留「是否计入用户回合」。</summary>
+    /// <summary>忙碌时消息进本会话队列的界面反馈。排队要保留「是否计入用户回合 / 是否驱动复核」。</summary>
     void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-        bool revisionEligible);
+        bool revisionEligible, bool reviewChain);
 
     /// <summary>附图合计超预算：整条发送被拒，宿主给出可读提示。</summary>
     void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
         long totalBytes, long limitBytes);
 
     /// <summary>回合开始：清输入框、定状态、落用户行。</summary>
-    void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images);
+    /// <param name="userTurnSeq">本次用户回合序号（0 = 宿主注入 / 续跑，不占用户回合号）。</param>
+    /// <param name="revisionEligible">是否计入「真实用户回合」（编排细调只采纳这类回合）。</param>
+    void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
+        int userTurnSeq, bool revisionEligible);
 
     /// <summary>
     /// 真正开回合时拍工作区基线（必须早于 agent 写盘）。排队消息在出队后调用；
@@ -878,7 +889,9 @@ public interface ISessionControllerHost
     void OnTurnFailed(SessionRuntime runtime, Exception ex);
 
     /// <summary>回合收尾（封口正文 / 活动会话忙碌态）。</summary>
-    void OnTurnEnded(SessionRuntime runtime);
+    /// <param name="reviewChain">这一回合结束是否驱动复核捕获（用户回合或回路注入的返工回合）。</param>
+    /// <param name="userTurnSeq">本次用户回合序号（0 = 宿主注入 / 返工 / 续跑）。</param>
+    void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq);
 
     /// <summary>没有续跑时的收尾：触发复核捕获并排空本会话队列。</summary>
     void OnTurnIdle(SessionRuntime runtime);

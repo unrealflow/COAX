@@ -890,6 +890,18 @@ public sealed class SessionRuntime
     /// </summary>
     public int TurnSeq { get; set; }
 
+    /// <summary>本次运行分配给宿主注入行的消息 id 序号（<c>h:{LocalId}:{seq}</c>）。</summary>
+    public int HostMessageSeq { get; set; }
+
+    /// <summary>
+    /// 本回合结束是否让复核回路捕获。按发送链记：用户在链首回合决定，
+    /// auto-continue 的中间续跑沿用该值，捕获只在链尾的 <c>OnTurnIdle</c> 结算。
+    /// </summary>
+    public bool ReviewChainPending { get; set; }
+
+    /// <summary>链尾结算时取走的捕获标记；auto-continue 与普通宿主注入不触发。</summary>
+    public bool LastTurnReview { get; set; }
+
     /// <summary>创建会话时选定的 agent 预设：回收后的恢复按原配置重建，不跟随当前下拉。</summary>
     public AgentPreset? AgentPreset { get; set; }
 

@@ -24,6 +24,12 @@
     <!-- 进程 / 字节额度只依赖 BCL 与 Coax.Acp 常量，同上链接进来。 -->
     <Compile Include="..\..\desktop\Coax.Desktop\Services\ProcessBudget.cs"
              Link="Services\ProcessBudget.cs" />
+    <!-- 复核目标状态机是纯 BCL 逻辑（无 Avalonia / WorkerPool 依赖），同样链源码。 -->
+    <Compile Include="..\..\desktop\Coax.Desktop\Services\ReviewGoal.cs"
+             Link="ReviewGoal\ReviewGoal.cs" />
+    <!-- 复核回路的捕获上下文 / epoch 隔离是 BCL 逻辑；worker 池走 ReviewWorkerOps 数据接缝。 -->
+    <Compile Include="..\..\desktop\Coax.Desktop\Services\ReviewLoopService.cs"
+             Link="ReviewGoal\ReviewLoopService.cs" />
   </ItemGroup>
 
 </Project>

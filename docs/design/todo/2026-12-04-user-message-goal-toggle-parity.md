@@ -1,6 +1,6 @@
 # 2026-12-04 用户消息 Goal 开关（对标 ChatACP d250131）
 
-> 状态：待实现。本文只记录方案、落点与验收口径，不改代码。
+> 状态：已实现（2026-12-07，dev2）。方案与落点见下；本轮修复与验收取证见 §8。
 > 范围：`desktop/Coax.Desktop` 会话流用户行 / 复核回路 / 编排 Goal，`Services/ReviewLoopService`，宿主 `host_context` 快照。
 > 缺口来源：`docs/design/done/2026-11-20-chatacp-latest-commits-parity.md:906`（`F-RL-1`）。
 > 参考：ChatACP `D:\SDK\ChatACP_Git` 的
@@ -166,7 +166,7 @@ public sealed record ReviewGoal(
 
 - `SetGoal` 时 `HasCarrier() == false`：仍置 Active，`Reason = NO_CARRIER`，不进入捕获。
 - 每个用户回合结束时：若目标 Active 且无载体，只更新 `Reason`，不消费回合；下一次正常回合再试。
-- 只有用户发起的回合参与复核：`OnSendBegin` / `SessionController` 把 `turnSeq > 0` 与 `revisionEligible` 传给 `OnTurnEnded`；auto-continue 与宿主注入回合不触发捕获。
+- 只有可复核的回合参与捕获：真实用户回合（`revisionEligible`）与回路自己注入的返工回合（`reviewChain`）在链首置位；auto-continue 的中间续跑沿用该标记（对齐 ChatACP `autoContinueArmed` 的 stand aside），捕获在链尾、不再续跑的那一回合由 `OnTurnIdle` 结算。普通宿主注入不触发。
 - `WantsTurnEnd` 增加 `Goal.Status == Active` 条件，避免 `paused` 后继续捕获。
 
 ### 3.5 生命周期
@@ -188,8 +188,8 @@ public sealed record ReviewGoal(
 | 文件 | 位置 | 改动 |
 |---|---|---|
 | `ViewModels/Rows.cs` | `112` `UserRow` | 增加 `MessageId`、`Source`、`CanBeGoal`、`GoalStatus`、`IsGoal`；`GoalStatus` 变更通知 |
-| `ViewModels/SessionController.cs` | `320-360` `SendAsync` | 把 `turnSeq` / `revisionEligible` 传给 `OnSendBegin`；新增 `LastUserTurnSeq` 供消息 id |
-| `ViewModels/MainWindowViewModel.cs` | `8045-8071` `OnSendBegin` | 生成 `u{seq}` / `h{n}`，设置 `Source` |
+| `ViewModels/SessionController.cs` | `320-360` `SendAsync` | 把 `turnSeq` / `revisionEligible` / `reviewChain` 传给宿主；链级 `ReviewChainPending` 在链尾结算 |
+| `ViewModels/MainWindowViewModel.cs` | `8045-8071` `OnSendBegin` | 生成 `u:{LocalId}:{seq}` / `h:{LocalId}:{seq}`（带会话标识，跨会话唯一），设置 `Source` |
 | `ViewModels/MainWindowViewModel.cs` | `1801-1802` `LastUserText` | 只取 `Source == User` 的最后一条；显式目标存在时不走这条回退 |
 | `ViewModels/MainWindowViewModel.cs` | `1791-1801` `CreateReviewTarget` | 目标附带 `MessageId` 与显式 `GoalText` |
 | `ViewModels/MainWindowViewModel.cs` | `3446-3479` | 新增 `ToggleMessageGoalCommand`，投影 `GoalStatus` 到行；同一范围删除 `ToggleReviewLoopCommand`、`ReviewLoopAvailable`、`ReviewLoopTip` 与盾牌状态字段 |
@@ -288,7 +288,7 @@ reviewLoopGoal { messageId, text }
 - ChatACP 的 `paused` 在「被接管」与「agent / session 切换」上的精确触发点；本文按 `paused + TAKEN_OVER` 与 `clearGoal` 两档设计，需要对照宿主实现确认。
 - 盾牌已定直接删除；需要确认「当前没有任何用户消息」时是否给输入框留一条只读提示，还是完全静默。
 - 目标是否需要在应用重启 / `session/load` 后恢复；ChatACP 不恢复，本文首版不持久化。
-- auto-continue 回合是否参与复核：本文排除，只有用户发起的回合触发；需要与自动续跑的使用方式确认。
+- auto-continue 与复核捕获：已按 ChatACP `autoContinueArmed` 的口径落地——链首用户回合决定是否复核，中间续跑 stand aside，捕获发生在链尾；见 §8.1。
 - `paused` 的提示行与 ChatACP 完全同文案还是按 COAX 的「送审」术语调整。
 - 旧 `F-RL-3`（终态自动重试）与 `F-RL-10`（armed 超时顺延）是否在本轮一起做；本文只留接口位。
 - 消息 id 在重发 / 编辑并重发后的语义：本文按「每次发送生成新 id」处理，旧目标仍绑旧消息；需要确认是否应把目标迁到新消息。
@@ -304,3 +304,32 @@ reviewLoopGoal { messageId, text }
 | 4 | VM 命令与状态投影；按 §4.1 删除盾牌按钮、命令、可用性/提示属性、样式与探针 | 2、3 | `MainWindowViewModel.cs`、`MainWindow.axaml`、`MainWindow.axaml.cs`、`CoaxControls.axaml`、`ReviewLoopService.cs` |
 | 5 | 编排 Goal 保留用户原话基准；宿主快照增加 `reviewLoop` | 2 | `MainWindowViewModel.cs` |
 | 6 | 真机截图与行为验收；更新 `F-RL-1` 台账 | 3–5 | `docs/design/done/*` |
+
+## 8. 实现与验收记录（2026-12-07，dev2）
+
+### 8.1 复核整改
+
+| 级别 | 问题 | 修法 | 落点 |
+|---|---|---|---|
+| P0 | 编排 FAIL 后的修复回合不再触发送审，回路停在第一次返工 | 修复注入显式传 `reviewChain: true` | `MainWindowViewModel.InjectOrchestratorRepairAsync` |
+| P1 | auto-continue 链尾以 `revisionEligible: false` 收尾，链首用户回合的捕获被吞 | 会话级 `ReviewChainPending`：链首置位、中间沿用、链尾 `OnTurnIdle` 结算；判定收进 `ReviewChainPolicy` | `SessionRuntime`、`SessionController`、`ReviewGoal.cs` |
+| P1 | 用户回合计号按会话自增，`u{n}` 跨会话撞 id，目标会亮到别的会话的气泡 | 消息 id 带会话标识：`u:{LocalId}:{turn}` / `h:{LocalId}:{seq}`；新增 `ReviewMessageIds` | `ReviewGoal.cs`、`OnSendBegin`、`Coax.Spike` |
+| P2 | `NO_SESSION` 时 `_goalKey=null`，会话关闭 / 载入清不掉目标 | 无活动会话时按消息 id 反解会话键（`ReviewMessageIds.SessionOf`） | `ReviewLoopService.StartGoal` |
+| P2 | `StopCapture` 无人调用 | 删除；新增 `WorkerPool.ToReviewOps()` 收敛生产侧接缝 | `ReviewLoopService.cs`、`WorkerPool.cs` |
+| P2 | 上述接线缺测试 | 新增 `ReviewMessageIdTests`（id 唯一 / 反解 / 捕获判定矩阵）与 `GoalWithoutSessionKeepsItsSessionKey` | `server/.../ReviewGoal/` |
+
+### 8.2 验收取证
+
+- 编译：`pwsh -File build.ps1 -Dev` → `Build succeeded. 0 Warning(s) 0 Error(s)`（Coax.Desktop / Coax.Spike / Coax.Acp / WorkerServer.Core / MockAgent）。
+- 单测：`dotnet test server\ChatACP.WorkerServer.Tests\... -c Release` → `Passed: 590, Failed: 0`（原 575 + 新增 15）。
+- 四态真机取证（`COAX_PROBE_GOAL=1` + `--shot`，mock autorun，dev2 最终产物，`EXIT 0`、`err.txt` 0 字节）：
+  - 动作条顺序（同一行）：`msgCopy(编辑)@608 → msgCopy(重放)@630 → msgGoal@652 → msgCopy(复制)@674`；Goal 键 `20×20`，静止 `opacity=0.00`。
+  - `active`：`opacity=1.00`，hint「无可用 Reviewer：先在 Workers 面板创建 reviewer 或 designer+reviewer，目标会在下次正常回合结束时重试」。
+  - `paused(MAX_ROUNDS)`：hint「目标已暂停（轮次用尽）：点击目标开关继续」。
+  - `done` / `cancelled`：无 hint 行，只有 tooltip 文案变化。
+  - 产物：`70-goal-{none,active,paused,done,cancelled}.{png,tree.txt,style.txt}` + `70-goal.probe.txt`。
+
+### 8.3 本轮未验证
+
+- hover 态：无头桌面触发不了，只声明样式已编译进产物。
+- `InjectOrchestratorRepairAsync` 的端到端再送审没有自动化用例（宿主在 Avalonia VM 里）；判定由 `ReviewChainPolicy` 单测覆盖，回路侧由 `FailReworksThenReviewsAgainUntilMaxRounds` 覆盖，两段之间的接线靠代码复核。

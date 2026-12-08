@@ -49,8 +49,8 @@ public static class R2Scenario
         var workers = new WorkerPool(new WorkerPoolOptions { Cwd = root, Enabled = true });
         var log = new List<string>();
         var loops = new List<Action>();
-        var service = new ReviewLoopService(workers, action => action(), (message, _) => log.Add(message), root,
-            () => null);
+        var service = new ReviewLoopService(workers.ToReviewOps(), action => action(),
+            (message, _) => log.Add(message), root, root, () => null);
 
         var sends = new List<string>();
         var target = new ReviewTarget("session-1", 3,

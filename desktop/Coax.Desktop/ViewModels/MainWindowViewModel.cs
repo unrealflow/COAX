@@ -915,11 +915,17 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>检查器报文桶数（取证：回收后应与通道列表一致，不随历史会话累积）。</summary>
     internal int ProbeInsBufferCount => _insByChannel.Count;
 
-    /// <summary>页头复核胶囊的投影值（按当前工作区）。</summary>
-    internal string ProbeReviewLoopCapsule() => $"active={ReviewLoopActive} status='{ReviewLoopStatus}'";
+    /// <summary>页头探针（保留实例标识；胶囊已随盾牌移除）。</summary>
+    internal string ProbeReviewGoal() =>
+        ReviewLoop.Snapshot().Goal is { } goal
+            ? $"{goal.Status}:{goal.MessageId ?? "-"}:{goal.Reason ?? "-"}"
+            : "<none>";
 
     /// <summary>复核回路服务实例标识：按工作区各一份，不随切换复用。</summary>
     internal int ProbeReviewLoopId => ReviewLoop.GetHashCode();
+
+    /// <summary>取证探针入口：直接驱动回路状态机（无头截图用）。</summary>
+    internal ReviewLoopService ProbeReviewLoop => ReviewLoop;
 
     /// <summary>该工作区某条会话的推理强度字段（恢复路径读它）。</summary>
     internal string ProbeEffortIn(string cwd, string localId)
@@ -1603,14 +1609,6 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(McpEndpointText));
         OnPropertyChanged(nameof(McpSummaryText));
         OnPropertyChanged(nameof(StatusTip));
-        OnPropertyChanged(nameof(ReviewLoopAvailable));
-        OnPropertyChanged(nameof(ReviewLoopTip));
-        // 复核回路属于工作区：切回来按它的快照重投影胶囊，不能让上一块的「第 N 轮」留在这里。
-        var loopSnapshot = s.ReviewLoop?.Snapshot();
-        _reviewLoopActive = loopSnapshot?.Active ?? false;
-        _reviewLoopStatus = loopSnapshot?.Title ?? DefaultReviewLoopStatus;
-        OnPropertyChanged(nameof(ReviewLoopActive));
-        OnPropertyChanged(nameof(ReviewLoopStatus));
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g2 {stateClock.Elapsed.TotalMilliseconds:0.0}");
         RefreshDetailsTabs();
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.tabs {stateClock.Elapsed.TotalMilliseconds:0.0}");
@@ -1813,16 +1811,26 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 回路归创建它的工作区（编排 FAIL 可能来自后台工作区）：worker 池、cwd、目标工厂
         // 与状态投影都必须取这份 state 自己的运行时，不能读「当前」工作区。
         var workers = (workspace.Runtime ?? BuildRuntime(workspace)).Workers;
+        // worker 池收成数据接缝：服务只依赖 List / Create / Send / Remove，服务级测试用脚本化替身。
+        var ops = workers.ToReviewOps();
         var loop = new ReviewLoopService(
-            workers,
+            ops,
             action => Post(action),
             (message, channel) => Post(() => AddLog(message, channel)),
             workspace.Cwd,
+            SharedConfig.Home,
             () => workspace.ActiveSession is { } runtime ? CreateReviewTarget(runtime) : null);
-        loop.Changed += state => Post(() =>
+        loop.Changed += state =>
         {
-            if (ReferenceEquals(workspace, _state)) ApplyReviewLoopState(state);
-        });
+            // 目标四态与宿主快照同一帧更新：后台工作区写它自己的 SnapshotCache，不能统一写 _state。
+            void Apply()
+            {
+                ProjectReviewGoal(workspace, state);
+                UpdateReviewLoopSnapshot(workspace, state);
+            }
+            if (Dispatcher.UIThread.CheckAccess()) Apply();
+            else Post(Apply);
+        };
         return loop;
     }
 
@@ -1832,21 +1840,24 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         runtime.TurnSeq,
         () => new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime)),
         () => LastUserText(runtime),
-        // 复核返工是宿主回合（ChatACP PromptKind=review_loop）：可见消息，但不占用户回合号，
-        // 不能被编排细调当成用户补充采纳。
-        text => SendTextAsync(text, target: runtime, revisionEligible: false));
+        // 复核返工是宿主回合（ChatACP PromptKind=review_loop）：可见消息，不占用户回合号、
+        // 不被编排细调采纳，但它必须驱动下一次捕获（FAIL → 返工 → 再送审）。
+        text => SendTextAsync(text, target: runtime, revisionEligible: false, reviewChain: true));
 
+    /// <summary>最后一条真实用户原话；宿主注入 / 复核返工 / 恢复通知不算（对齐 hostPromptLedger）。</summary>
     private static string? LastUserText(SessionRuntime runtime) =>
-        runtime.Rows.OfType<UserRow>().LastOrDefault()?.Text;
+        runtime.Rows.OfType<UserRow>().LastOrDefault(r => r.Source == UserRowSource.User && r.HasText)?.Text;
 
     /// <summary>
-    /// 会话回合结束：只有该会话所属工作区的复核回路在等它时才捕获。
+    /// 会话回合结束：真实用户回合与复核回路自己注入的返工回合才让回路捕获；
+    /// 普通宿主注入与 auto-continue 都不触发（规格 §3.4）。
     /// 后台工作区 / 后台会话完成后照样触发，不依赖当前视图选中了谁。
     /// 每次结束推进会话自己的回合序号，复核回路按「武装时序号之后的那一回合」判定归属。
     /// </summary>
     private void OnSessionTurnEnd(SessionRuntime runtime)
     {
         var turn = ++runtime.TurnSeq;
+        if (!runtime.LastTurnReview) return;
         var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime)) ?? _state;
         if (owner.ReviewLoop is not { } loop || !loop.WantsTurnEnd(runtime.LocalId, turn)) return;
         var snapshot = new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime));
@@ -3506,38 +3517,71 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     }
 
     /// <summary>
-    /// nx 的「送审」键（Composer `#review-loop`）：现场有 reviewer / designer+reviewer 职责的 worker
-    /// 才放行（nx `disabled={!reviewLoop?.hasCarrier}`）；回路正在跑时按钮切到「停止复核」。
+    /// 用户气泡上的 Goal 开关（对齐 ChatACP <c>chat.reviewLoopGoal(messageId, text)</c>）：
+    /// 按点击矩阵设置 / 取消 / 恢复目标，并把 <see cref="ReviewLoopService.Goal"/> 解析成会话。
     /// </summary>
-    public bool ReviewLoopAvailable => _state.Runtime is not null && ReviewLoop.HasCarrier();
-
-    /// <summary>复核回路当前是否在跑（页头按钮的 active 态）。</summary>
-    [ObservableProperty]
-    private bool _reviewLoopActive;
-
-    /// <summary>复核状态文案（送审 / 等待交付 / reviewer 出意见 / 第 N 轮）。</summary>
-    [ObservableProperty]
-    private string _reviewLoopStatus = DefaultReviewLoopStatus;
-
-    private const string DefaultReviewLoopStatus = "送审：当前没有 reviewer 载体";
-
-    public string ReviewLoopTip => _state.Runtime is null
-        ? "送审：当前没有 reviewer 载体"
-        : ReviewLoop.Snapshot().Title;
-
     [RelayCommand]
-    private void ToggleReviewLoop()
+    private void ToggleMessageGoal(UserRow? row)
     {
-        ReviewLoop.Toggle();
-        ApplyReviewLoopState(ReviewLoop.Snapshot());
+        if (row is not { CanBeGoal: true, MessageId: { Length: > 0 } id }) return;
+        ReviewLoop.SetGoal(id, row.Text);
     }
 
-    private void ApplyReviewLoopState(ReviewLoopState state)
+    /// <summary>
+    /// 把回路的四态投影到行上：只改「当前目标行」与「上一目标行」。
+    /// 目标跟随所属会话，后台工作区的回合结束也会更新它自己的行。
+    /// </summary>
+    private void ProjectReviewGoal(WorkspaceState workspace, ReviewLoopState snapshot)
     {
-        ReviewLoopActive = state.Active;
-        ReviewLoopStatus = state.Title;
-        OnPropertyChanged(nameof(ReviewLoopAvailable));
-        OnPropertyChanged(nameof(ReviewLoopTip));
+        var goal = snapshot.Goal;
+        var next = goal is { MessageId: { Length: > 0 } id } ? FindGoalRow(workspace, id) : null;
+        var previous = workspace.GoalRow;
+        if (previous is not null && !ReferenceEquals(previous, next))
+            previous.ApplyGoal(ReviewGoalStatus.None, null);
+        workspace.GoalRow = next;
+        if (next is not null && goal is not null)
+            next.ApplyGoal(goal.Status, GoalHintFor(snapshot));
+    }
+
+    /// <summary>撤回行级 Goal 投影：只清回路会让旧气泡继续常亮（重启 / 载入历史时用）。</summary>
+    private static void ClearGoalProjection(WorkspaceState workspace)
+    {
+        workspace.GoalRow?.ApplyGoal(ReviewGoalStatus.None, null);
+        workspace.GoalRow = null;
+    }
+
+    private static UserRow? FindGoalRow(WorkspaceState workspace, string messageId)
+    {
+        foreach (var session in workspace.Sessions)
+        {
+            foreach (var row in session.Rows)
+            {
+                if (row is UserRow { MessageId: { } id } user
+                    && string.Equals(id, messageId, StringComparison.Ordinal))
+                {
+                    return user;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>气泡下方的目标提示：只在 paused 与「active 但无载体」两种情况下出现。</summary>
+    private static string? GoalHintFor(ReviewLoopState snapshot)
+    {
+        if (snapshot.Goal is not { } goal) return null;
+        return goal.Status switch
+        {
+            ReviewGoalStatus.Active when !snapshot.HasCarrier =>
+                "无可用 Reviewer：先在 Workers 面板创建 reviewer 或 designer+reviewer，目标会在下次正常回合结束时重试",
+            ReviewGoalStatus.Paused => goal.Reason switch
+            {
+                "MAX_ROUNDS" => "目标已暂停（轮次用尽）：点击目标开关继续",
+                "TAKEN_OVER" => "目标已暂停（已被接管）：点击目标开关继续",
+                _ => "目标已暂停（出错停止）：点击目标开关继续",
+            },
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -6984,7 +7028,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         _sessionRuntimes.Remove(runtime);
         // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
         var owner = runtime.Workspace ?? _state;
-        owner.ReviewLoop?.AbortIfSession(runtime.LocalId, "会话已关闭，复核回路中止");
+        owner.ReviewLoop?.AbortIfSession(runtime.LocalId, "SESSION_CLOSED");
         ReleaseLeaderSession(runtime);
         runtime.ProcessLease?.Dispose();
         runtime.ProcessLease = null;
@@ -7346,6 +7390,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var old = workspace.ActiveSession;
         if (old is not null)
         {
+            // 切换 agent：只有目标确实属于旧会话时才撤投影；别的会话的目标不能被顺手清掉。
+            if (workspace.ReviewLoop?.ClearGoalIfSession(old.LocalId, "AGENT_RESTART") == true)
+                ClearGoalProjection(workspace);
             workspace.Sessions.Remove(old);
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;
             ReleaseLeaderSession(old);
@@ -7428,14 +7475,14 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// </summary>
     private Task SendTextAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
-        bool revisionEligible = true)
+        bool revisionEligible = true, bool reviewChain = false)
     {
         var runtime = target ?? _activeSession;
         if (runtime is not null && ReferenceEquals(runtime, _activeSession))
             _liveUsageGate.ResetForTurn(); // 新一轮：清空实时值去重基线与 1500 ms 起点
         return runtime is null
             ? Task.CompletedTask
-            : runtime.Controller.SendAsync(text, autoContinue, images, revisionEligible);
+            : runtime.Controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain);
     }
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
@@ -7682,7 +7729,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 return;
             }
             orchestrator.Stop("用户接管：普通发送");
-            state.ReviewLoop?.Stop("编排被普通发送接管");
+            // 只停编排自己的 Goal：用户消息上的目标是独立的验收基准，普通发送不接管它。
+            if (state.ReviewLoop is { Goal: { MessageId: null } } loop) loop.Stop("TAKEN_OVER");
             AddLog("编排已被新的用户发送接管", "orchestrator");
             return;
         }
@@ -7695,7 +7743,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>停止指定工作区的编排：切到别的工作区后，旧工作区的面板停止键仍指向自己的 run。</summary>
     private void StopOrchestration(WorkspaceState state)
     {
-        state.ReviewLoop?.Stop("编排已取消");
+        // 只停编排 Goal；用户消息 Goal 仍按它自己的开关运行。
+        if (state.ReviewLoop is { Goal: { MessageId: null } } loop) loop.Stop("STOPPED");
         if (state.OrchestratorPlanning is not null)
         {
             CancelOrchestratorPlanning(state, "用户取消");
@@ -7920,7 +7969,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 AddLog("编排修复回合无法注入：没有绑定会话", "orchestrator");
                 return;
             }
-            await SendTextAsync(text, target: session, revisionEligible: false).ConfigureAwait(true);
+            // 修复回合必须驱动下一次捕获：否则 FAIL → 返工 → 再送审的回路停在这里。
+            await SendTextAsync(text, target: session, revisionEligible: false, reviewChain: true).ConfigureAwait(true);
         });
 
     /// <summary>把宿主消息投递给编排绑定的会话；忙碌时走该会话自己的输入队列。</summary>
@@ -7962,7 +8012,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             // 用 HasCarrier 代替会把「回路已武装但暂无 reviewer」误报成「Goal 未开启」。
             var loop = state.ReviewLoop ??= CreateReviewLoop(state);
             var target = CreateReviewTarget(session);
-            armed = loop.Arm(target, goal);
+            // 已有用户消息 Goal 时保留用户原话作为验收基准，计划 Goal 只更新胶囊 / 计划条目。
+            armed = loop.Arm(target, goal, keepUserGoal: loop.Goal is { MessageId: not null });
             if (armed && !loop.HasCarrier())
                 AddLog("编排：Goal 已开启，但当前没有 reviewer 载体；修复回合结束后无法自动再送审", "orchestrator");
             NotifyOrchestratorPanel();
@@ -7976,7 +8027,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private void ClearOrchestratorGoal(WorkspaceState state)
     {
         var session = state.OrchestratorSession ?? state.ActiveSession;
-        state.ReviewLoop?.Stop("Goal 已清除");
+        // 计划 Goal 清除不动用户消息 Goal：用户原话的验收基准只由气泡开关控制。
+        if (state.ReviewLoop is { Goal: { MessageId: null } } loop) loop.ClearGoal("ORCHESTRATOR_CLEARED");
         NotifyOrchestratorPanel();
         if (session is null) return;
         session.PlanEntries.Clear();
@@ -8090,7 +8142,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     async Task ISessionControllerHost.SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
         await SendTextAsync(message.Text, images: message.Images, target: runtime,
-            revisionEligible: message.RevisionEligible).ConfigureAwait(false);
+            revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain).ConfigureAwait(false);
 
     /// <summary>排空异常的错误入口：记录会话与类型，门闩由控制器的 finally 释放。</summary>
     void ISessionControllerHost.LogUpdateFlushError(SessionRuntime runtime, Exception ex)
@@ -8329,7 +8381,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     // ── 控制层的发送钩子：回合编排在 SessionController.SendAsync ──
 
     void ISessionControllerHost.OnMessageQueued(SessionRuntime runtime, string text,
-        IReadOnlyList<ImageAttachment> images, bool revisionEligible) => Post(() =>
+        IReadOnlyList<ImageAttachment> images, bool revisionEligible, bool reviewChain) => Post(() =>
     {
         // 进该会话自己的队列：后台会话完成时排空的是它自己的消息。
         runtime.Queue.Add(new QueuedMessage(text)
@@ -8337,6 +8389,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             Owner = this,
             Images = images,
             RevisionEligible = revisionEligible,
+            ReviewChain = reviewChain,
         });
         // 排队即「发送被接受」：ChatACP 在按键那一刻就把这一条记进历史，
         // 排队期间按 ↑ 必须能取到刚发的回合（不能等出队时才记）。
@@ -8377,8 +8430,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     });
 
     void ISessionControllerHost.OnSendBegin(SessionRuntime runtime, string text,
-        IReadOnlyList<ImageAttachment> images)
+        IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible)
     {
+        // 只有真实用户回合能设复核目标：宿主注入 / 续跑落成 h{n}，不进「用户原话」回退。
+        // id 带会话标识：用户回合计号按会话自增，只用 u{seq} 会让不同会话的 u1 撞车。
+        var isUserTurn = revisionEligible && userTurnSeq > 0;
+        var messageId = isUserTurn
+            ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
+            : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq);
+        var source = isUserTurn ? UserRowSource.User : UserRowSource.Host;
         // 只有活动会话的发送才收起当前浮层：后台会话（队列续跑 / 另一工作区）发出去的消息
         // 不该关掉用户正在看的命令面板。
         if (ReferenceEquals(runtime, _activeSession)) PaletteOpen = false;
@@ -8400,7 +8460,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             runtime.AssistantRow?.FinalizeStreaming();
             // 回显只留名称 / MIME / 字节数与缩略图：完整 base64 已经进了本次 ACP prompt，
             // 再跟着会话行常驻会按「行数 × 单图上限」长期占内存（ChatACP 同样只留 slim 回显）。
-            runtime.Rows.Add(new UserRow(shown, EchoImages(images)));
+            runtime.Rows.Add(new UserRow(shown, EchoImages(images), messageId, source));
             runtime.AssistantRow = null;
             runtime.ThoughtRow = null;
             runtime.ToolRows.Clear();
@@ -8499,8 +8559,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         NotifyAttention(runtime, "error");
     });
 
-    void ISessionControllerHost.OnTurnEnded(SessionRuntime runtime) => Post(() =>
+    void ISessionControllerHost.OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) => Post(() =>
     {
+        // 复核捕获只认用户回合与回路自己的返工回合；auto-continue / 普通宿主注入结束不触发。
+        runtime.LastTurnReview = reviewChain;
         // 回合结束：Grok 的 finish_turn 先收尾思考（含空块之外的计时 / 折叠态）。
         CloseThought(runtime);
         // 回合结束：尾部未封口正文并入气泡（同一容器定稿，V2.7）。
@@ -8604,6 +8666,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     void ISessionControllerHost.PrepareLoadState(SessionRuntime runtime)
     {
+        // 载入历史前清掉这条会话的复核目标：旧目标不能作用到新载入的会话。
+        var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime)) ?? _state;
+        if (owner.ReviewLoop?.ClearGoalIfSession(runtime.LocalId, "SESSION_LOAD") == true)
+            ClearGoalProjection(owner);
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         runtime.Rows.Clear();
         runtime.ToolRows.Clear();
@@ -8795,9 +8861,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             case GrokUpdateKind.UserMessageChunk:
                 // leader 按 x.ai/userMessageEcho 把本端发出的 prompt 实时回显回来，
                 // 而发送入口（OnSendBegin）已经落过一行；回放之外丢掉这份回显，避免两个「你」气泡。
-                // agent 注入的 prompt（update._meta.hideFromScrollback）仍照常显示。
+                // agent 注入的 prompt（update._meta.hideFromScrollback）仍照常显示，但不是用户原话：
+                // 标 Injected 后不可设为 Goal，也不进 LastUserText 回退。
                 if (IsOwnPromptEcho(update)) break;
-                AppendUser(update.Text ?? "");
+                AppendUser(update.Text ?? "",
+                    IsInjectedUserBlock(update) ? UserRowSource.Injected : UserRowSource.User);
                 break;
 
             case GrokUpdateKind.AgentMessageChunk:
@@ -9001,7 +9069,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
     }
 
-    private void AppendUser(string chunk)
+    private void AppendUser(string chunk, UserRowSource source = UserRowSource.User)
     {
         if (chunk.Length == 0) return;
         var rows = CurrentRows;
@@ -9009,13 +9077,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         FinalizeAssistantTail();
         CloseThought();
         _assistantRow = null;
-        if (_userRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _userRow))
+        // 只续写同一来源的气泡：宿主注入块不能接在真实用户原话后面，反之亦然。
+        if (_userRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _userRow)
+            && _userRow.Source == source)
         {
             _userRow.AppendStreaming(chunk);
         }
         else
         {
-            _userRow = new UserRow(chunk);
+            _userRow = new UserRow(chunk, source: source);
             rows.Add(_userRow);
         }
         NoteStreamedText(_userRow);
@@ -9212,10 +9282,17 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     {
         if (TargetReplaying) return false;
         if ((_renderTarget ?? _activeSession) is not { Busy: true }) return false;
+        return HiddenFromScrollback(update) != true;
+    }
+
+    /// <summary>agent 注入的用户块（hideFromScrollback）：照常显示，但不是用户原话。</summary>
+    private static bool IsInjectedUserBlock(GrokUpdate update) => HiddenFromScrollback(update) == true;
+
+    private static bool? HiddenFromScrollback(GrokUpdate update)
+    {
         var updateMeta = Json.Obj(update.Payload["_meta"]);
-        var hidden = Json.BoolOf(updateMeta, "hideFromScrollback")
-                     ?? Json.BoolOf(update.Meta, "hideFromScrollback");
-        return hidden != true;
+        return Json.BoolOf(updateMeta, "hideFromScrollback")
+               ?? Json.BoolOf(update.Meta, "hideFromScrollback");
     }
 
     private void UpsertTool(GrokUpdate update, bool isUpdate)
@@ -13771,11 +13848,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(WorkerSectionCount));
         OnPropertyChanged(nameof(HasWorkers));
         OnPropertyChanged(nameof(WorkerEmptyText));
-        // 送审键的可用性跟着 reviewer 载体走：新建/回收 worker 后要重算。
-        OnPropertyChanged(nameof(ReviewLoopAvailable));
-        OnPropertyChanged(nameof(ReviewLoopTip));
         OnPropertyChanged(nameof(McpRunning));
         OnPropertyChanged(nameof(McpRefreshTip));
+        // reviewer 载体出现 / 回收后，Active 目标的「无载体」提示要跟着变（目标本身不建服务）。
+        if (_state.ReviewLoop is { Goal: { Status: ReviewGoalStatus.Active } } reviewLoop)
+            ProjectReviewGoal(_state, reviewLoop.Snapshot());
         RefreshWorkerSessionTabs();
         RefreshWorkerTranscript();
         RebuildSnapshot();
@@ -14538,6 +14615,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>host_context 的应用内快照：只在 UI 线程构建缓存，MCP 线程只读克隆（避免跨线程访问集合）。</summary>
     private void RebuildSnapshot()
     {
+        // 复核目标：读工作区自己的回路（不在这里按需建服务）。
+        var loop = _state.ReviewLoop?.Snapshot();
         var snap = new JsonObject
         {
             ["app"] = "Coax.Desktop",
@@ -14606,6 +14685,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 ["cronPath"] = AutomationPanel.CronPath,
                 ["tasksPath"] = AutomationPanel.TasksPath,
             },
+            ["reviewLoop"] = ReviewLoopJson(loop),
             ["vpn"] = new JsonObject
             {
                 ["enabled"] = _vpn.Enabled,
@@ -14619,6 +14699,44 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 快照按工作区各存一份：后台工作区的 agent 读到的 Cwd / 会话 / 台账属于它自己。
         var state = _state;
         lock (state.SnapshotGate) state.SnapshotCache = snap;
+    }
+
+    /// <summary>host_context 的 reviewLoop 段：界面四态与 goal 共用同一份视图。</summary>
+    private static JsonObject ReviewLoopJson(ReviewLoopState? loop) => new()
+    {
+        ["hasCarrier"] = loop?.HasCarrier ?? false,
+        ["active"] = loop?.Active ?? false,
+        ["phase"] = (loop?.Phase ?? ReviewLoopPhase.Idle).ToString().ToLowerInvariant(),
+        ["round"] = loop?.Round ?? 0,
+        ["goal"] = loop?.Goal is { } goal
+            ? new JsonObject
+            {
+                ["messageId"] = goal.MessageId,
+                ["text"] = goal.Text,
+                ["status"] = goal.Status.ToString().ToLowerInvariant(),
+                ["reason"] = goal.Reason,
+            }
+            : null,
+    };
+
+    /// <summary>目标四态变化时同步刷新所属工作区的 host_context 缓存（后台工作区写自己那份）。</summary>
+    private static void UpdateReviewLoopSnapshot(WorkspaceState workspace, ReviewLoopState loop)
+    {
+        var section = ReviewLoopJson(loop);
+        lock (workspace.SnapshotGate)
+        {
+            if (workspace.SnapshotCache is not JsonObject snap)
+            {
+                snap = new JsonObject
+                {
+                    ["app"] = "Coax.Desktop",
+                    ["cwd"] = workspace.Cwd,
+                    ["pending"] = true,
+                };
+                workspace.SnapshotCache = snap;
+            }
+            snap["reviewLoop"] = section;
+        }
     }
 
     private static JsonObject BuildAppSnapshot(WorkspaceState state)
@@ -14927,6 +15045,9 @@ public sealed partial class QueuedMessage : ObservableObject
     /// 出队重发必须沿用入队时的判定，否则续跑会被编排细调当成用户补充采纳。
     /// </summary>
     public bool RevisionEligible { get; init; } = true;
+
+    /// <summary>排队时是否为复核回路自己注入的返工回合（驱动下一次捕获）。</summary>
+    public bool ReviewChain { get; init; }
 
     [ObservableProperty]
     private bool _editing;
