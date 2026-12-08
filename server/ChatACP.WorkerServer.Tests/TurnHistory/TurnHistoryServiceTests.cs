@@ -5,8 +5,8 @@ namespace ChatACP.WorkerServer.Tests.TurnHistory;
 
 /// <summary>
 /// 回合快照的集成测试：在临时工作区跑真实 git 子进程（影子 GIT_DIR 不碰真实仓库）。
-/// 覆盖「无改动不产生空提交 / 改后分支 diff / 恢复到上一轮 / 磁盘又变时拒绝覆盖 / 过期清理 /
-/// 非 Git 工作区关闭 / 二进制与超大文件跳过」。
+/// 口径（2026-12-07）：用户发送时拍 base，回合完成拍 end；本轮 diff / Undo 只覆盖 base→end，
+/// 发送前的手改进入 base，不进入本轮变更。
 /// </summary>
 public sealed class TurnHistoryServiceTests : IDisposable
 {
@@ -21,32 +21,173 @@ public sealed class TurnHistoryServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SnapshotsSkipUnchangedTurnsAndDiffBetweenThem()
+    public async Task BaselineExcludesWritesMadeAfterSend()
     {
         InitGit();
-        await File.WriteAllTextAsync(Path.Combine(_workspace, "a.txt"), "one\n");
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "a.txt"), "v1\n");
 
-        var first = await _service.SnapshotAsync("第一轮：新增 a.txt", "s-1", "test-model");
-        Assert.True(first.Recorded, first.Note);
-        Assert.False(string.IsNullOrEmpty(first.Commit));
+        var baseline = await Capture("t1");
+        Assert.True(baseline.Recorded, baseline.Note);
+        Assert.EndsWith("-base", baseline.BaseRef);
+        Assert.Contains("a.txt", Names(baseline.BaseCommit));
 
-        var unchanged = await _service.SnapshotAsync("第二轮：无改动", "s-2", "test-model");
-        Assert.False(unchanged.Recorded);
-        Assert.Equal("本轮无改动", unchanged.Note);
+        // agent 发送后的新建文件只进 end，不进 base。
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "b.txt"), "new\n");
+        Assert.DoesNotContain("b.txt", Names(baseline.BaseCommit));
 
-        await File.AppendAllTextAsync(Path.Combine(_workspace, "a.txt"), "two\n");
-        var second = await _service.SnapshotAsync("第三轮：追加一行", "s-3", "test-model");
+        var end = await Finish("t1", baseline);
+        Assert.True(end.Recorded, end.Note);
+        Assert.Equal(baseline.BaseCommit, end.PrevCommit);
+        Assert.Contains("b.txt", Names(end.Commit));
+
+        var changes = await _service.ChangesAsync(baseline.BaseCommit, end.Commit);
+        var added = Assert.Single(changes);
+        Assert.Equal("b.txt", added.RelativePath);
+        Assert.Equal("A", added.Status);
+        Assert.False(added.ExistedBefore);
+    }
+
+    [Fact]
+    public async Task ManualEditsBeforeSendStayInBaseline()
+    {
+        InitGit();
+        var file = Path.Combine(_workspace, "a.txt");
+        await File.WriteAllTextAsync(file, "v1\n");
+        var first = await Capture("t1");
+        await File.WriteAllTextAsync(file, "v2\n");
+        var firstEnd = await Finish("t1", first);
+        Assert.True(firstEnd.Recorded, firstEnd.Note);
+
+        // 两轮之间的手改：下一轮 base 吸收它，本轮 diff 不包含。
+        await File.WriteAllTextAsync(file, "v3\n");
+        var second = await Capture("t2");
         Assert.True(second.Recorded, second.Note);
-        Assert.NotEqual(first.Commit, second.Commit);
+        Assert.Equal("v3\n", await _service.BaselineOfFileAsync(file, second.BaseCommit));
 
-        var diff = await _service.DiffAsync(first.Commit, second.Commit);
-        Assert.Contains("+two", diff);
+        await File.WriteAllTextAsync(file, "v4\n");
+        var secondEnd = await Finish("t2", second);
+        Assert.True(secondEnd.Recorded, secondEnd.Note);
+
+        var changes = await _service.ChangesAsync(second.BaseCommit, secondEnd.Commit);
+        var edit = Assert.Single(changes);
+        Assert.Equal("a.txt", edit.RelativePath);
+        Assert.Equal("v3\n", edit.Before);
+        Assert.Equal("v4\n", edit.After);
+    }
+
+    [Fact]
+    public async Task BaselineReusesPreviousCommitWhenTreeUnchanged()
+    {
+        InitGit();
+        var file = Path.Combine(_workspace, "a.txt");
+        await File.WriteAllTextAsync(file, "v1\n");
+        var first = await Capture("t1");
+        await File.WriteAllTextAsync(file, "v2\n");
+        var firstEnd = await Finish("t1", first);
+        Assert.True(firstEnd.Recorded, firstEnd.Note);
+
+        var second = await Capture("t2");
+        Assert.True(second.Recorded, second.Note);
+        Assert.Equal(firstEnd.Commit, second.BaseCommit);
+        Assert.NotEqual(first.BaseRef, second.BaseRef);
+        // base2 复用 end1：影子仓库里仍只有 2 个提交对象。
+        Assert.Equal("2", GitOut("rev-list", "--all", "--count").Trim());
+    }
+
+    [Fact]
+    public async Task EndWithoutChangesPointsAtBaseline()
+    {
+        InitGit();
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "a.txt"), "v1\n");
+        var baseline = await Capture("t1");
+        var end = await Finish("t1", baseline);
+
+        Assert.False(end.Recorded);
+        Assert.Equal("本轮无改动", end.Note);
+        Assert.Equal(baseline.BaseCommit, end.Commit);
+        Assert.Equal(baseline.BaseCommit, end.PrevCommit);
+        Assert.Equal(0, GitRaw("show-ref", "--verify", "--quiet", end.Ref));
+        Assert.Equal(baseline.BaseCommit, GitOut("rev-parse", "HEAD").Trim());
+    }
+
+    [Fact]
+    public async Task ListPairsBaseAndEndPerTurn()
+    {
+        InitGit();
+        var file = Path.Combine(_workspace, "a.txt");
+        await File.WriteAllTextAsync(file, "v1\n");
+        var b1 = await Capture("t1");
+        await File.WriteAllTextAsync(file, "v2\n");
+        var e1 = await Finish("t1", b1);
+
+        var b2 = await Capture("t2");
+        await File.WriteAllTextAsync(file, "v3\n");
+        var e2 = await Finish("t2", b2);
 
         var list = await _service.ListAsync();
-        Assert.True(list.Count >= 2);
+        Assert.Equal(2, list.Count);
+        Assert.Equal(e2.Commit, list[0].Commit);
+        Assert.Equal(b2.BaseCommit, list[0].BaseCommit);
+        Assert.EndsWith("-end", list[0].Ref);
+        Assert.Equal(e1.Commit, list[1].Commit);
+        Assert.Equal(b1.BaseCommit, list[1].BaseCommit);
+        Assert.EndsWith("-base", list[1].BaseRef);
+    }
 
-        // 真实仓库的 refs 没有被写入。
-        Assert.Equal("", GitOut(_workspace, "for-each-ref", "refs/turns").Trim());
+    [Fact]
+    public async Task RestoreIgnoresSkippedBinaryFilesAndAllowsRepeatedRestore()
+    {
+        InitGit();
+        var text = Path.Combine(_workspace, "text.txt");
+        var png = Path.Combine(_workspace, "logo.png");
+        await File.WriteAllTextAsync(text, "v1\n");
+        byte[] binary = [0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02];
+        await File.WriteAllBytesAsync(png, binary);
+
+        var baseline = await Capture("t1");
+        await File.WriteAllTextAsync(text, "v2\n");
+        var end = await Finish("t1", baseline);
+        Assert.True(end.Recorded, end.Note);
+
+        // 跳过的二进制留在磁盘上：恢复守卫不再把它当成快照后的新内容。
+        var restored = await _service.RestoreAsync(baseline.BaseCommit);
+        Assert.True(restored.Ok, restored.Message);
+        Assert.Equal("v1\n", await File.ReadAllTextAsync(text));
+        Assert.Equal(binary, await File.ReadAllBytesAsync(png));
+
+        // 连续恢复：再回到 end。
+        var again = await _service.RestoreAsync(end.Commit);
+        Assert.True(again.Ok, again.Message);
+        Assert.Equal("v2\n", await File.ReadAllTextAsync(text));
+    }
+
+    [Fact]
+    public async Task RestoreMovesHeadAndStateSoNextTurnKeepsAttribution()
+    {
+        InitGit();
+        var file = Path.Combine(_workspace, "a.txt");
+        await File.WriteAllTextAsync(file, "v1\n");
+        var first = await Capture("t1");
+        await File.WriteAllTextAsync(file, "v2\n");
+        var firstEnd = await Finish("t1", first);
+        Assert.True(firstEnd.Recorded, firstEnd.Note);
+
+        var restored = await _service.RestoreAsync(first.BaseCommit);
+        Assert.True(restored.Ok, restored.Message);
+        Assert.Equal("v1\n", await File.ReadAllTextAsync(file));
+
+        // 恢复后 HEAD 与 state 都回到恢复点：下一轮 base 直接复用该提交。
+        var second = await Capture("t2");
+        Assert.True(second.Recorded, second.Note);
+        Assert.Equal(first.BaseCommit, second.BaseCommit);
+
+        await File.WriteAllTextAsync(file, "v3\n");
+        var secondEnd = await Finish("t2", second);
+        Assert.True(secondEnd.Recorded, secondEnd.Note);
+        var changes = await _service.ChangesAsync(second.BaseCommit, secondEnd.Commit);
+        var edit = Assert.Single(changes);
+        Assert.Equal("v1\n", edit.Before);
+        Assert.Equal("v3\n", edit.After);
     }
 
     [Fact]
@@ -55,41 +196,56 @@ public sealed class TurnHistoryServiceTests : IDisposable
         InitGit();
         var file = Path.Combine(_workspace, "b.txt");
         await File.WriteAllTextAsync(file, "v1\n");
-        var first = await _service.SnapshotAsync("v1", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
-
+        var baseline = await Capture("t1");
         await File.WriteAllTextAsync(file, "v2\n");
-        var second = await _service.SnapshotAsync("v2", "s-2", "m");
-        Assert.True(second.Recorded, second.Note);
+        var end = await Finish("t1", baseline);
 
-        var restored = await _service.RestoreAsync(first.Commit);
-        Assert.True(restored.Ok, restored.Message);
-        Assert.Equal("v1\n", await File.ReadAllTextAsync(file));
-
-        // 磁盘在恢复后又被改动：再恢复到 v1 时，最近快照已与磁盘不同，拒绝覆盖。
+        // 快照结束后磁盘又被改：恢复会覆盖这些新内容，拒绝。
         await File.WriteAllTextAsync(file, "v3\n");
-        var refused = await _service.RestoreAsync(first.Commit);
+        var refused = await _service.RestoreAsync(end.Commit);
         Assert.False(refused.Ok);
         Assert.Contains("拒绝覆盖", refused.Message);
+        Assert.Equal("v3\n", await File.ReadAllTextAsync(file));
     }
 
     [Fact]
-    public async Task CleanupDropsRefsOlderThanRetention()
+    public async Task RestoreRefusesWhenUntrackedFileAppearedAfterSnapshot()
+    {
+        InitGit();
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "tracked.txt"), "v1\n");
+        var baseline = await Capture("t1");
+        Assert.True(baseline.Recorded, baseline.Note);
+
+        // 快照之后新建的文本文件：恢复会把它当成快照后的新内容，拒绝覆盖。
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "fresh.txt"), "later\n");
+        var restored = await _service.RestoreAsync(baseline.BaseCommit);
+
+        Assert.False(restored.Ok);
+        Assert.Contains("拒绝覆盖", restored.Message);
+        Assert.True(File.Exists(Path.Combine(_workspace, "fresh.txt")));
+    }
+
+    [Fact]
+    public async Task CleanupDropsBaseAndEndRefsOlderThanRetention()
     {
         InitGit();
         await File.WriteAllTextAsync(Path.Combine(_workspace, "c.txt"), "x\n");
-        var snapshot = await _service.SnapshotAsync("清理样本", "s-1", "m");
-        Assert.True(snapshot.Recorded, snapshot.Note);
+        var baseline = await Capture("t1");
+        var end = await Finish("t1", baseline);
 
         // 把 ref 改名成 4 天前的时间戳：清理按 ref 名里的 UTC 时间判断。
         var oldStamp = DateTime.UtcNow.AddDays(-4).ToString("yyyyMMdd'T'HHmmss'Z'");
-        var oldRef = $"refs/turns/{oldStamp}-0001";
-        var shadow = Path.Combine(_service.Root, "shadow.git");
-        Assert.Equal(0, GitRaw($"--git-dir=\"{shadow}\" update-ref {oldRef} {snapshot.Commit}"));
+        var oldBase = $"refs/turns/{oldStamp}-0001-base";
+        var oldEnd = $"refs/turns/{oldStamp}-0001-end";
+        Assert.Equal(0, GitRaw("update-ref", oldBase, baseline.BaseCommit));
+        Assert.Equal(0, GitRaw("update-ref", oldEnd, end.Commit));
 
         await _service.CleanupAsync();
 
-        Assert.NotEqual(0, GitRaw($"--git-dir=\"{shadow}\" show-ref --verify --quiet {oldRef}"));
+        Assert.NotEqual(0, GitRaw("show-ref", "--verify", "--quiet", oldBase));
+        Assert.NotEqual(0, GitRaw("show-ref", "--verify", "--quiet", oldEnd));
+        Assert.Equal(0, GitRaw("show-ref", "--verify", "--quiet", baseline.BaseRef));
+        Assert.Equal(0, GitRaw("show-ref", "--verify", "--quiet", end.Ref));
     }
 
     [Fact]
@@ -97,10 +253,13 @@ public sealed class TurnHistoryServiceTests : IDisposable
     {
         await File.WriteAllTextAsync(Path.Combine(_workspace, "x.txt"), "x\n");
 
-        var snapshot = await _service.SnapshotAsync("非 Git", "s-1", "m");
+        var baseline = await _service.CaptureBaselineAsync("非 Git", "t1", "m");
+        var end = await _service.EndTurnAsync("非 Git", "t1", "m", baseline);
 
-        Assert.False(snapshot.Recorded);
-        Assert.Contains("非 Git 工作区", snapshot.Note);
+        Assert.False(baseline.Recorded);
+        Assert.Contains("非 Git 工作区", baseline.Note);
+        Assert.False(end.Recorded);
+        Assert.Contains("非 Git 工作区", end.Note);
         Assert.False(Directory.Exists(_service.Root));
         Assert.Empty(await _service.ListAsync());
     }
@@ -116,48 +275,46 @@ public sealed class TurnHistoryServiceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(_workspace, "big.txt"),
             new string('a', (int)TurnHistoryService.MaxTextBytes + 16));
 
-        var snapshot = await _service.SnapshotAsync("过滤", "s-1", "m");
-        Assert.True(snapshot.Recorded, snapshot.Note);
+        var baseline = await Capture("t1");
+        Assert.True(baseline.Recorded, baseline.Note);
 
-        var shadow = Path.Combine(_service.Root, "shadow.git");
-        var names = ProcessOut($"--git-dir=\"{shadow}\" ls-tree -r --name-only {snapshot.Commit}", _workspace);
+        var names = Names(baseline.BaseCommit);
         Assert.Contains("keep.txt", names);
         Assert.DoesNotContain("blob.bin", names);
         Assert.DoesNotContain("big.txt", names);
     }
 
     [Fact]
-    public async Task BaselineOfFileComesFromPreviousTurn()
+    public async Task BaselineOfFileUsesRequestedCommit()
     {
         InitGit();
         var file = Path.Combine(_workspace, "d.txt");
         await File.WriteAllTextAsync(file, "before\n");
-        var first = await _service.SnapshotAsync("before", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
-
+        var baseline = await Capture("t1");
         await File.WriteAllTextAsync(file, "after\n");
-        var baseline = await _service.BaselineOfFileAsync(file);
+        var end = await Finish("t1", baseline);
 
-        Assert.Equal("before\n", baseline);
+        Assert.Equal("before\n", await _service.BaselineOfFileAsync(file, baseline.BaseCommit));
+        Assert.Equal("after\n", await _service.BaselineOfFileAsync(file, end.Commit));
+        Assert.Equal("after\n", await _service.BaselineOfFileAsync(file));
         // 工作区外路径不读影子仓库。
         Assert.Null(await _service.BaselineOfFileAsync(Path.Combine(Path.GetTempPath(), "outside.txt")));
     }
 
     [Fact]
-    public async Task RestoreRefusesWhenUntrackedFileAppearedAfterSnapshot()
+    public async Task DiffBetweenTurnsShowsTheTurnChange()
     {
         InitGit();
-        await File.WriteAllTextAsync(Path.Combine(_workspace, "tracked.txt"), "v1\n");
-        var snapshot = await _service.SnapshotAsync("v1", "s-1", "m");
-        Assert.True(snapshot.Recorded, snapshot.Note);
+        var file = Path.Combine(_workspace, "a.txt");
+        await File.WriteAllTextAsync(file, "one\n");
+        var baseline = await Capture("t1");
+        await File.AppendAllTextAsync(file, "two\n");
+        var end = await Finish("t1", baseline);
 
-        // 快照之后新建的未跟踪文件：恢复会把它当成快照后的新内容，拒绝覆盖。
-        await File.WriteAllTextAsync(Path.Combine(_workspace, "fresh.txt"), "later\n");
-        var restored = await _service.RestoreAsync(snapshot.Commit);
-
-        Assert.False(restored.Ok);
-        Assert.Contains("拒绝覆盖", restored.Message);
-        Assert.True(File.Exists(Path.Combine(_workspace, "fresh.txt")));
+        var diff = await _service.DiffAsync(baseline.BaseCommit, end.Commit);
+        Assert.Contains("+two", diff);
+        // 真实仓库的 refs 没有被写入。
+        Assert.Equal("", ProcessOut("for-each-ref refs/turns", _workspace).Trim());
     }
 
     [Fact]
@@ -166,16 +323,15 @@ public sealed class TurnHistoryServiceTests : IDisposable
         InitGit();
         await File.WriteAllTextAsync(Path.Combine(_workspace, "edit.txt"), "one\n");
         await File.WriteAllTextAsync(Path.Combine(_workspace, "drop.txt"), "gone\n");
-        var first = await _service.SnapshotAsync("base", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
+        var baseline = await Capture("t1");
 
         await File.WriteAllTextAsync(Path.Combine(_workspace, "edit.txt"), "one\ntwo\n");
         File.Delete(Path.Combine(_workspace, "drop.txt"));
         await File.WriteAllTextAsync(Path.Combine(_workspace, "added.txt"), "new\n");
-        var second = await _service.SnapshotAsync("change", "s-2", "m");
-        Assert.True(second.Recorded, second.Note);
+        var end = await Finish("t1", baseline);
+        Assert.True(end.Recorded, end.Note);
 
-        var changes = await _service.ChangesAsync(first.Commit, second.Commit);
+        var changes = await _service.ChangesAsync(baseline.BaseCommit, end.Commit);
         var add = Assert.Single(changes, c => c.RelativePath == "added.txt");
         Assert.Equal("A", add.Status);
         Assert.False(add.ExistedBefore);
@@ -192,19 +348,6 @@ public sealed class TurnHistoryServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task FirstSnapshotIsBaselineWithoutTurnChanges()
-    {
-        InitGit();
-        await File.WriteAllTextAsync(Path.Combine(_workspace, "existing.txt"), "base\n");
-        var first = await _service.SnapshotAsync("first", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
-        Assert.Equal("", first.PrevCommit);
-
-        // 首轮没有可归属的写前状态：不能把整库算成新增（否则撤销会删除所有既有文件）。
-        Assert.Empty(await _service.ChangesAsync(first.PrevCommit, first.Commit));
-    }
-
-    [Fact]
     public async Task UndoRestoresModifiedFileByteExactIncludingBom()
     {
         InitGit();
@@ -212,14 +355,14 @@ public sealed class TurnHistoryServiceTests : IDisposable
         // UTF-8 BOM + CRLF：撤销必须按字节还原，不能把 BOM 或换行改掉。
         byte[] original = [0xEF, 0xBB, 0xBF, (byte)'h', (byte)'i', 0x0D, 0x0A];
         await File.WriteAllBytesAsync(file, original);
-        var first = await _service.SnapshotAsync("base", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
+        var baseline = await Capture("t1");
 
         await File.WriteAllTextAsync(file, "changed\n");
-        var second = await _service.SnapshotAsync("change", "s-2", "m");
-        Assert.True(second.Recorded, second.Note);
+        var end = await Finish("t1", baseline);
+        Assert.True(end.Recorded, end.Note);
 
-        var undone = await _service.UndoFileAsync(first.Commit, second.Commit, "bom.txt", existedBefore: true);
+        var undone = await _service.UndoFileAsync(baseline.BaseCommit, end.Commit, "bom.txt",
+            existedBefore: true);
 
         Assert.True(undone.Ok, undone.Message);
         Assert.Equal(original, await File.ReadAllBytesAsync(file));
@@ -230,15 +373,15 @@ public sealed class TurnHistoryServiceTests : IDisposable
     {
         InitGit();
         await File.WriteAllTextAsync(Path.Combine(_workspace, "keep.txt"), "base\n");
-        var first = await _service.SnapshotAsync("base", "s-1", "m");
-        Assert.True(first.Recorded, first.Note);
+        var baseline = await Capture("t1");
 
         var created = Path.Combine(_workspace, "new.txt");
         await File.WriteAllTextAsync(created, "added\n");
-        var second = await _service.SnapshotAsync("add", "s-2", "m");
-        Assert.True(second.Recorded, second.Note);
+        var end = await Finish("t1", baseline);
+        Assert.True(end.Recorded, end.Note);
 
-        var undone = await _service.UndoFileAsync(first.Commit, second.Commit, "new.txt", existedBefore: false);
+        var undone = await _service.UndoFileAsync(baseline.BaseCommit, end.Commit, "new.txt",
+            existedBefore: false);
 
         Assert.True(undone.Ok, undone.Message);
         Assert.False(File.Exists(created));
@@ -269,9 +412,25 @@ public sealed class TurnHistoryServiceTests : IDisposable
         }
     }
 
-    private void InitGit() => Assert.Equal(0, GitRaw($"init --quiet \"{_workspace}\""));
+    private string Shadow => Path.Combine(_service.Root, "shadow.git");
 
-    private static string GitOut(string cwd, params string[] args) => ProcessOut(string.Join(' ', args), cwd);
+    private Task<TurnBaseline> Capture(string turnId) =>
+        _service.CaptureBaselineAsync(turnId, turnId, "test-model");
+
+    private Task<TurnSnapshotResult> Finish(string turnId, TurnBaseline baseline) =>
+        _service.EndTurnAsync(turnId, turnId, "test-model", baseline);
+
+    private string Names(string commit) =>
+        ProcessOut($"--git-dir=\"{Shadow}\" ls-tree -r --name-only {commit}", _workspace);
+
+    private string GitOut(params string[] args) => ProcessOut(
+        $"--git-dir=\"{Shadow}\" " + string.Join(' ', args), _workspace);
+
+    private int GitRaw(params string[] args) => Process(
+        "git", "--git-dir=\"" + Shadow + "\" " + string.Join(' ', args), _workspace);
+
+    private void InitGit() =>
+        Assert.Equal(0, Process("git", $"init --quiet \"{_workspace}\"", _workspace));
 
     private static string ProcessOut(string args, string? cwd = null)
     {
@@ -288,8 +447,6 @@ public sealed class TurnHistoryServiceTests : IDisposable
         process.WaitForExit(30_000);
         return output;
     }
-
-    private static int GitRaw(string args, string? cwd = null) => Process("git", args, cwd);
 
     private static int Process(string name, string args, string? cwd = null)
     {

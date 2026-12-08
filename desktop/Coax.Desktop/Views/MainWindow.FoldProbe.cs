@@ -1,8 +1,11 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -76,10 +79,59 @@ public partial class MainWindow
         await CaptureAsync("70-fold-start", report);
         await ReportStickyAsync("70-fold-start", report);
         await ReportLayoutAsync("70-fold-start", report);
+        report.AppendLine(await DescribeTranscriptPanelsAsync());
 
         // 截断组要在用户提问（输入会按 ChatACP 的窗口规则重算窗口头）之前读：12 / 30 两段 run
         // 由 mock 回合的生产扫描路径生成，这里只回读组头与保留条数。
         await RunTruncationProbeAsync(report);
+
+        // ── 浏览态中段：单击展开视口内的工具行，被点的行顶边必须留在原位 ──
+        // 会话流刚落地、只有视口内的行被实现：此时 extent 没有被未实现行的高估污染。
+        await ScrollToAsync(0);
+        await SettleAsync();
+        ToolRow? midTool = null;
+        var midCandidates = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm!.DisplayRows.OfType<ToolRow>()
+                .Where(t => t.IsFoldable && !ToolBatchRow.IsRunMember(t)).Take(4).ToList());
+        foreach (var candidate in midCandidates)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => candidate.SetFoldMode(FoldMode.Collapsed));
+            await SettleAsync();
+            if (!await RealizeRowAsync(candidate, fromBottom: false)) continue;
+            await CenterRowAsync(candidate);
+            // 模板未应用时行在场但表头按钮不存在：换下一条候选，别报假的点击结果。
+            if (await Dispatcher.UIThread.InvokeAsync(() => FindHeaderButton(candidate) is not null))
+            {
+                midTool = candidate;
+                break;
+            }
+        }
+        if (midTool is not null)
+        {
+            var browseRef = await FindVisibleAboveAsync(midTool);
+            report.AppendLine(await ClickHeaderMeasuredAsync("anchor.browse expand", midTool, browseRef, pointer: true));
+            report.AppendLine($"77b-anchor-browse state={await Dispatcher.UIThread.InvokeAsync(() =>
+                midTool switch
+                {
+                    ToolRow tool => $"tool {tool.Name} fold={tool.FoldMode}",
+                    _ => "-",
+                })}");
+            await CaptureAsync("77b-anchor-browse", report);
+            if (await RealizeRowAsync(midTool, fromBottom: false)) await CenterRowAsync(midTool);
+            var restoreRef = await FindVisibleAboveAsync(midTool);
+            report.AppendLine(await ClickHeaderMeasuredAsync("anchor.browse restore", midTool, restoreRef, pointer: true));
+            await SettleAsync();
+        }
+        else
+        {
+            report.AppendLine("anchor.browse=<no-foldable-row-in-view>");
+        }
+
+        await ScrollToAsync(0);
+        await SettleAsync();
+
+        // 折叠时序：工具 → 思考 → 工具按到达序号显示（三态行序核对）。
+        await RunChronologyProbeAsync(report);
 
         // 子代理：spawned / progress / finished 走真实 ACP 通知建行，一个完成、一个仍在运行。
         await ReportSubagentAsync(report);
@@ -137,7 +189,7 @@ public partial class MainWindow
         {
             if (await RealizeRowAsync(tool, fromBottom: true))
             {
-                report.AppendLine(await ClickHeaderMeasuredAsync("tool.singleclick expand", tool));
+                report.AppendLine(await ClickHeaderMeasuredAsync("tool.click.collapse", tool));
                 await SettleAsync();
                 AppendTool(report, "73-tool-expanded", tool);
                 await CaptureAsync("73-tool-expanded", report);
@@ -147,7 +199,7 @@ public partial class MainWindow
                 var reRealized = await RealizeRowAsync(tool, fromBottom: true);
                 report.AppendLine($"tool.collapse.realized={reRealized} " +
                                   $"onScreen={await RowOnScreenAsync(tool)}");
-                report.AppendLine(await ClickHeaderMeasuredAsync("tool.singleclick collapse", tool));
+                report.AppendLine(await ClickHeaderMeasuredAsync("tool.click.expand", tool));
                 await SettleAsync();
                 AppendTool(report, "74-tool-collapsed", tool);
                 await CaptureAsync("74-tool-collapsed", report);
@@ -255,80 +307,107 @@ public partial class MainWindow
         }
 
         // ── 大输出展开 → 收起：虚拟化面板是否释放了它的高度 ──
-        var tall = await Dispatcher.UIThread.InvokeAsync(() =>
-            _vm?.DisplayRows.OfType<ToolRow>().FirstOrDefault(t => t.Name == "write_file"));
-        if (tall is null)
+        // 用一条合成的 execute 高行走真实展开 → 点表头收起。旧实现拿 write_file 直接 SetFoldMode，
+        // 但 write_file 归 Edit 且没有 diff 时 IsFoldable=false，设置被忽略，读数其实是「本来就收起」。
+        ToolRow? tall = null;
+        var tallFillers = new List<TranscriptRow>();
+        if (_vm?.ActiveSessionRuntime is not { } tallRuntime)
         {
             report.AppendLine("talltool=<none>");
         }
         else
         {
-            // 先展开并滚到它：虚拟面板只对已实现的行按真实高度计 extent，远处的行仍是估算。
+            tall = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var row = new ToolRow("probe_tall_release", "run_terminal_command", "execute", "Run: tall release");
+                var body = string.Join("\n",
+                    Enumerable.Range(0, 60).Select(i => $"line-{i:000} " + new string('x', 48)));
+                var section = new ToolSection("输出", "output", body);
+                row.Sections.Add(section);
+                row.OutputSection = section;
+                row.SetFullOutput(body);
+                row.SetFoldMode(FoldMode.Expanded);
+                tallRuntime.Rows.Add(row);
+                for (var i = 0; i < 6; i++)
+                {
+                    var filler = new AssistantRow("释放见证填充 " + i + "：" + new string('y', 180));
+                    tallFillers.Add(filler);
+                    tallRuntime.Rows.Add(filler);
+                }
+                return row;
+            });
+            await Task.Delay(400);
+            var realized = await RealizeRowAsync(tall, fromBottom: true);
+            // 高行实现后要等这一拍布局把真实高度写进 extent，再取基线；
+            // 否则 before 读到的是插入前的旧 extent，收起后反而「变大」。
+            await SettleAsync();
+            var before = await Dispatcher.UIThread.InvokeAsync(() => (
+                Offset: _scroll?.Offset.Y ?? 0,
+                Extent: _scroll?.Extent.Height ?? 0,
+                Height: FindRowPresenter(tall)?.Bounds.Height ?? -1,
+                Fold: tall.FoldMode,
+                Panel: PanelSnapshot()));
+            report.AppendLine($"talltool realized={realized} fold={before.Fold} " +
+                              $"foldable={tall.IsFoldable} sections={tall.Sections.Count} " +
+                              $"height={before.Height:0} panel={before.Panel}");
+            if (before.Fold != FoldMode.Expanded)
+            {
+                report.AppendLine("talltool.extent skipped=<not-expanded> released=False");
+            }
+            else
+            {
+                var clicked = await ClickHeaderAsync(tall);
+                var foldAfter = await Dispatcher.UIThread.InvokeAsync(() => tall.FoldMode);
+                var samples = new List<(double Offset, double Extent)>();
+                for (var tick = 0; tick < 30; tick++)
+                {
+                    await Task.Delay(30);
+                    samples.Add(await Dispatcher.UIThread.InvokeAsync(() => (
+                        Offset: _scroll?.Offset.Y ?? 0, Extent: _scroll?.Extent.Height ?? 0)));
+                }
+                var after = samples[^1];
+                var afterState = await Dispatcher.UIThread.InvokeAsync(() => (
+                    Height: FindRowPresenter(tall)?.Bounds.Height ?? -1,
+                    Panel: PanelSnapshot()));
+                // 收起 3195 px 的高行，extent 至少要少掉它的一半；留下半屏容差给同拍新实现的相邻行。
+                var released = after.Extent < before.Extent - Math.Max(1, before.Height * 0.5);
+                report.AppendLine($"talltool.collapse click={clicked} fold={before.Fold}→{foldAfter} " +
+                                  $"height={before.Height:0}→{afterState.Height:0} " +
+                                  $"extent={before.Extent:0}→{after.Extent:0} " +
+                                  $"dropped={before.Extent - after.Extent:0} " +
+                                  $"offset={before.Offset:0}→{after.Offset:0} " +
+                                  $"released={released} panel={before.Panel}→{afterState.Panel}");
+                // 行还在列表里时做一次失效重测：这才是「陈旧高度能否释放」的有效判据。
+                await TryReleaseStaleExtentAsync(report);
+            }
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (tall.FoldMode != FoldMode.Expanded) tall.SetFoldMode(FoldMode.Expanded);
+                tallRuntime.Rows.Remove(tall);
+                foreach (var filler in tallFillers) tallRuntime.Rows.Remove(filler);
             });
             await SettleAsync();
-            var realized = await RealizeRowAsync(tall, fromBottom: false);
-            var tallExtentBefore = await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Extent.Height ?? 0);
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                report.AppendLine($"talltool realized={realized} fold={tall.FoldMode} " +
-                                  $"preview={tall.PreviewText.Length} hasSections={tall.HasSections}");
-                tall.SetFoldMode(FoldMode.Collapsed);
-                _vm!.NormalizeDisplayRuns();
-            });
-            await SettleAsync();
-            var tallExtentAfter = await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Extent.Height ?? 0);
-            report.AppendLine($"talltool.extent before={tallExtentBefore:0} after={tallExtentAfter:0} " +
-                              $"released={tallExtentAfter < tallExtentBefore - 1}");
         }
         await ReportLayoutAsync("76b-after-tall-collapse", report);
-        await TryReleaseStaleExtentAsync(report);
 
         // ── 粘性提示头：上滚浏览（提示已滚出视口）应显示；回到提示本身 / 贴底时隐藏 ──
         await ScrollToAsync(420);
         await ReportStickyAsync("77-sticky-mid", report);
         await CaptureAsync("77-sticky-mid", report);
 
-        // ── 浏览态中段：单击展开视口内的工具行，被点的行顶边必须留在原位 ──
-        var midTool = await Dispatcher.UIThread.InvokeAsync(() =>
-            VisibleTopLevelRows(8).Select(item => item.Row).FirstOrDefault(r => r switch
-            {
-                ToolBatchRow batch => !batch.IsOpen && batch.Items.Count > 0,
-                ToolRow tool => tool.IsFoldable && tool.FoldMode == FoldMode.Collapsed,
-                _ => false,
-            }));
-        if (midTool is not null)
-        {
-            report.AppendLine(await ClickHeaderMeasuredAsync("anchor.browse expand", midTool));
-            report.AppendLine($"77b-anchor-browse state={await Dispatcher.UIThread.InvokeAsync(() =>
-                midTool switch
-                {
-                    ToolBatchRow batch => $"batch open={batch.IsOpen} items={batch.Items.Count}",
-                    ToolRow tool => $"tool {tool.Name} fold={tool.FoldMode}",
-                    _ => "-",
-                })}");
-            await CaptureAsync("77b-anchor-browse", report);
-            report.AppendLine(await ClickHeaderMeasuredAsync("anchor.browse restore", midTool));
-            await SettleAsync();
-        }
-        else
-        {
-            report.AppendLine("anchor.browse=<no-foldable-row-in-view>");
-        }
-
-        await ScrollToBottomAsync();
+        await ScrollToTrueEndAsync();
         await ReportStickyAsync("78-sticky-bottom", report);
 
         // ── 追底态（Following）下单击展开：锚定必须压过自动追底，视口不得被拽到新底部 ──
         // 用户点的通常是贴近底部的最后一条工具 / 组头；mock 末尾是 probe_tail（other 动词）与
         // 「执行 N 条命令」组头，逐条走完整指针链，量被点行是否留在原位。
+        await ScrollToBottomAsync();
+        // 优先取当前视口里已实现的可折叠工具行：末尾高估区里全局扫描会让点击落在没有容器的位置。
         var bottomTool = await Dispatcher.UIThread.InvokeAsync(() =>
-            _vm?.DisplayRows.OfType<ToolRow>().LastOrDefault(t => t.FoldMode != FoldMode.Expanded));
+            VisibleTopLevelRows(12).Select(x => x.Row).OfType<ToolRow>()
+                .FirstOrDefault(t => t.IsFoldable));
+        bottomTool ??= await FindFoldableToolAsync(fromBottom: true);
         if (bottomTool is not null)
         {
-            await ScrollToBottomAsync();
             var onScreen = await RowOnScreenAsync(bottomTool);
             var probeBefore = await Dispatcher.UIThread.InvokeAsync(() =>
                 $"presenter={FindRowPresenter(bottomTool) is not null} top={PresenterTop(bottomTool)?.ToString("0.0") ?? "null"} " +
@@ -341,6 +420,7 @@ public partial class MainWindow
                 AppendTool(report, "78b-anchor-following", bottomTool);
                 await CaptureAsync("78b-anchor-following", report);
                 await RealizeRowAsync(bottomTool, fromBottom: true);
+                if (!await HeaderOnScreenAsync(bottomTool)) await CenterRowAsync(bottomTool);
                 report.AppendLine(await ClickHeaderMeasuredAsync("anchor.following restore", bottomTool, pointer: true));
                 await SettleAsync();
             }
@@ -364,6 +444,9 @@ public partial class MainWindow
                 report.AppendLine(await ClickHeaderMeasuredAsync("anchor.following.batch open", bottomBatch, pointer: true));
                 await CaptureAsync("78c-anchor-following-batch", report);
                 await RealizeRowAsync(bottomBatch, fromBottom: true);
+                // 展开后的组头可能被推到视口上方；表头不在视口内时锚定无从生效，
+                // 先把它放回视口再点，量到的才是生产路径下的收起锚定。
+                if (!await HeaderOnScreenAsync(bottomBatch)) await CenterRowAsync(bottomBatch);
                 report.AppendLine(await ClickHeaderMeasuredAsync("anchor.following.batch close", bottomBatch, pointer: true));
                 await SettleAsync();
             }
@@ -487,6 +570,22 @@ public partial class MainWindow
 
         await CaptureMarkdownAsync(report);
 
+        // 三处会话流（主会话 / worker 流 / 轨迹）都必须是逐行高度缓存面板：
+        // 主会话在开头已报告；这里打开 worker 工作台页，把另外两处的运行时实例一并落报告。
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is null) return;
+            // 工作台页面按 ShowWorkbenchPanel = DetailsOpen && !DetailsPickerOpen && DetailsTab == 0 && WorkbenchTabOpen
+            // 懒加载：只置 WorkbenchTabOpen 不会展开模板。
+            _vm.DetailsOpen = true;
+            _vm.DetailsPickerOpen = false;
+            _vm.DetailsTab = 0;
+            _vm.WorkbenchTabOpen = true;
+            _vm.WorkbenchTab = 0;
+        });
+        await Task.Delay(700);
+        report.AppendLine("panels.worker-view " + await DescribeTranscriptPanelsAsync());
+
         await Dispatcher.UIThread.InvokeAsync(() =>
             File.WriteAllText(Path.Combine(dir, FoldProbeFile), report.ToString()));
     }
@@ -591,8 +690,9 @@ public partial class MainWindow
     /// </summary>
     private async Task RunToolOutputProbeAsync(StringBuilder report)
     {
+        // 组内工具也要能取到：折叠后大输出工具常在批行条目里，不在 DisplayRows 顶层。
         var target = await Dispatcher.UIThread.InvokeAsync(() =>
-            _vm?.DisplayRows.OfType<ToolRow>().FirstOrDefault(t => t.HasMoreOutput));
+            _vm?.Rows.OfType<ToolRow>().FirstOrDefault(t => t.HasMoreOutput));
         var batch = await Dispatcher.UIThread.InvokeAsync(() =>
             _vm?.DisplayRows.OfType<ToolBatchRow>().FirstOrDefault(b => b.Items.Count >= 2));
         if (target is null)
@@ -703,6 +803,7 @@ public partial class MainWindow
                    $"lastRunning={last?.IsRunning} " +
                    $"collapsed={last?.FoldMode == FoldMode.Collapsed} " +
                    $"chars={last?.Text.Length ?? 0} " +
+                   $"summary=\"{vm.CompactionText.Replace('\n', ' ')}\" " +
                    $"tail={LastLine(last?.Text ?? "")}";
         });
         report.AppendLine(line);
@@ -724,6 +825,57 @@ public partial class MainWindow
         await CaptureAsync("83-replay-top", report);
 
         // 「显示更早」：数据层到顶后从裁剪档案复活一页，再滚到新顶部确认更早的行真的可见。
+        // 先走一次真实按钮点击：按下 / 松手之间不写偏移，翻页后原阅读行必须留在原位。
+        var canLoadEarlier = await Dispatcher.UIThread.InvokeAsync(() => _vm?.HasEarlier ?? false);
+        if (canLoadEarlier)
+        {
+            var historyBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var scroll = this.FindControl<ScrollViewer>("TranscriptScroll");
+                var panel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+                return (Top: TopVisibleRowText(), Bottom: BottomVisibleRowText(),
+                    Offset: scroll?.Offset.Y ?? -1, Extent: scroll?.Extent.Height ?? -1,
+                    Panel: panel is null ? "<system>" : "cache-panel");
+            });
+            var clicked = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var button = this.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => b.Classes.Contains("loadEarlier"));
+                if (button is null) return false;
+                var at = button.TranslatePoint(
+                    new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), this) ?? default;
+                var pointer = new Pointer(91, PointerType.Mouse, true);
+                var ts = (ulong)Environment.TickCount64;
+                button.RaiseEvent(new PointerPressedEventArgs(button, pointer, this, at, ts,
+                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                    KeyModifiers.None));
+                button.RaiseEvent(new PointerReleasedEventArgs(button, pointer, this, at, ts + 1,
+                    new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                    KeyModifiers.None, MouseButton.Left));
+                return true;
+            });
+            await Task.Delay(900);
+            var historyAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var scroll = this.FindControl<ScrollViewer>("TranscriptScroll");
+                var panel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+                return (Top: TopVisibleRowText(), Bottom: BottomVisibleRowText(),
+                    Offset: scroll?.Offset.Y ?? -1, Extent: scroll?.Extent.Height ?? -1,
+                    Panel: panel is null ? "<system>" : "cache-panel");
+            });
+            report.AppendLine($"history.realClick clicked={clicked} " +
+                              $"top={historyBefore.Top}→{historyAfter.Top} sameRow={historyBefore.Top == historyAfter.Top} " +
+                              $"bottom={historyBefore.Bottom}→{historyAfter.Bottom} " +
+                              $"sameBottom={historyBefore.Bottom == historyAfter.Bottom} " +
+                              $"offset={historyBefore.Offset:0}→{historyAfter.Offset:0} " +
+                              $"extent={historyBefore.Extent:0}→{historyAfter.Extent:0} " +
+                              $"panel={historyBefore.Panel}→{historyAfter.Panel}");
+        }
+        else
+        {
+            report.AppendLine("history.realClick skipped=<no-earlier>");
+        }
+
         for (var page = 1; page <= 3; page++)
         {
             var state = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -739,10 +891,12 @@ public partial class MainWindow
             report.AppendLine(await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var scroll = this.FindControl<ScrollViewer>("TranscriptScroll");
+                var panel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
                 return scroll is null
                     ? "pageAfter scroll=<null>"
                     : $"pageAfter offset={scroll.Offset.Y:0.#} extent={scroll.Extent.Height:0.#} " +
-                      $"viewport={scroll.Viewport.Height:0.#}";
+                      $"viewport={scroll.Viewport.Height:0.#} top={TopVisibleRowText()} " +
+                      $"panel={(panel is null ? "<system>" : "cache-panel")}";
             }));
             var pageTop = await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -967,6 +1121,308 @@ public partial class MainWindow
         await DumpStylesAsync(dir, name);
     }
 
+    /// <summary>
+    /// 折叠时序：mock 在 probe_tail 前构造 read→read→思考→read→思考→read。
+    /// 分别读折叠 / 单组展开 / 全展开的可见行序，核对与到达序号一致。
+    /// </summary>
+    private async Task RunChronologyProbeAsync(StringBuilder report)
+    {
+        // 等回合彻底收尾：流式更新会触发自动跟随，把探针刚摆好的视口拉回队尾。
+        for (var i = 0; i < 60; i++)
+        {
+            var busy = await Dispatcher.UIThread.InvokeAsync(() => _vm?.IsBusy == true);
+            if (!busy) break;
+            await Task.Delay(200);
+        }
+        await SettleAsync();
+        report.AppendLine();
+        report.AppendLine("## 70c-fold-chronology");
+        var sample = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var tools = _vm?.Rows.OfType<ToolRow>()
+                .Where(t => t.Title.Contains("时序样本", StringComparison.Ordinal))
+                .OrderBy(t => t.Seq)
+                .ToList() ?? new List<ToolRow>();
+            return (First: tools.FirstOrDefault()?.Seq ?? 0,
+                    Last: tools.LastOrDefault()?.Seq ?? 0,
+                    Count: tools.Count,
+                    Thoughts: _vm?.Rows.OfType<ThoughtRow>()
+                        .Count(t => t.Text.Contains("折叠时序样本", StringComparison.Ordinal)) ?? 0);
+        });
+        report.AppendLine($"sample tools={sample.Count} thoughts={sample.Thoughts} " +
+                          $"seq={sample.First}..{sample.Last}");
+        if (sample.Count == 0) return;
+
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.SetAllFolds(false));
+        await SettleAsync();
+        var collapsedBatch = await FindSampleBatchAsync();
+        if (collapsedBatch is not null)
+        {
+            await RealizeRowAsync(collapsedBatch, fromBottom: true);
+            await CenterRowAsync(collapsedBatch);
+        }
+        await ReportChronologyStateAsync("collapsed", sample, report);
+        await ReportRenderedSampleOrderAsync("collapsed", sample, report);
+        await CaptureAsync("70c-fold-chronology", report);
+
+        var opened = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var batch = FindSampleBatch();
+            if (batch is null) return "<no-batch>";
+            batch.IsOpen = true;
+            _vm!.NormalizeDisplayRuns();
+            return $"batch seq={batch.Seq} tools=[{string.Join(',', batch.Items.Select(i => i.Seq))}] " +
+                   $"entries=[{string.Join(',', batch.Entries.Select(i => i.Seq))}]";
+        });
+        await SettleAsync();
+        report.AppendLine($"singlegroup {opened}");
+        var openedBatch = await FindSampleBatchAsync();
+        if (openedBatch is not null) await CenterRowAsync(openedBatch);
+        await ReportChronologyStateAsync("single-group-open", sample, report);
+        await ReportRenderedSampleOrderAsync("single-group-open", sample, report);
+        await CaptureAsync("70c-fold-chronology-open", report);
+
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.SetAllFolds(true));
+        await SettleAsync();
+        var firstSample = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm?.Rows.OfType<ToolRow>().FirstOrDefault(t => t.Seq == sample.First));
+        if (firstSample is not null)
+        {
+            // 全展开后滚动范围刚变化，先落到新底部再向上找，避免 extent 仍旧值时原地不动。
+            await ScrollToAsync(double.MaxValue);
+            await SettleAsync();
+            await RealizeRowAsync(firstSample, fromBottom: true);
+            await CenterRowAsync(firstSample);
+        }
+        await ReportChronologyStateAsync("all-expanded", sample, report);
+        await ReportRenderedSampleOrderAsync("all-expanded", sample, report);
+        await CaptureAsync("70c-fold-chronology-expanded", report);
+
+        // 数据层合并自检：两段思考并入一行，正文按到达顺序拼接（T1 → Think1+Think2 → T2）。
+        var mergeCheck = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var left = new ThoughtRow("折叠时序样本：第一段思考。", timed: false);
+            left.MarkDone();
+            var right = new ThoughtRow("折叠时序样本：第二段思考。", timed: false);
+            right.MarkDone();
+            left.Absorb(right);
+            return $"mergecheck thoughtRows=1 text=\"{left.Text}\" head={left.HeadText}";
+        });
+        report.AppendLine(mergeCheck);
+
+        // P1-1 回归：相邻思考被显示归一合并后，全量 Rows 里必须只剩一行；
+        // 再从 Rows 全量重建窗口并再归一，正文保持 A+B，不会被二次吸收成 A+B+B。
+        ThoughtRow? idempotentLeft = null;
+        ThoughtRow? idempotentRight = null;
+        string? idempotentFirst = null;
+        var absorbSetup = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime)
+                return "absorbcheck.setup runtime=<null>";
+            if (!vm.ShowThinking) return "absorbcheck.setup showThinking=false";
+            if (runtime.Replaying) return "absorbcheck.setup replaying=true";
+            const string a = "折叠时序样本：幂等左段。";
+            const string b = "折叠时序样本：幂等右段。";
+            var left = new ThoughtRow(a, timed: false);
+            var right = new ThoughtRow(b, timed: false);
+            left.MarkDone();
+            right.MarkDone();
+            // 断行隔开：两行思考在窗口里顶层相邻，才会走相邻思考合并。
+            runtime.Rows.Add(new AssistantRow("折叠时序样本：幂等断行。"));
+            runtime.Rows.Add(left);
+            runtime.Rows.Add(right);
+            idempotentLeft = left;
+            idempotentRight = right;
+            idempotentFirst = left.Text;
+            // 物理摘除还排在回调之后：先验证「已标记 + 立刻全量重建」不会再吸收一次。
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.NormalizeDisplayRuns();
+            var immediateOk = left.Text == a + b;
+            return $"absorbcheck.setup first=\"{idempotentFirst}\" rightInRows={runtime.Rows.Contains(right)} " +
+                   $"rightAbsorbed={right.IsAbsorbed} immediateOk={immediateOk}";
+        });
+        report.AppendLine(absorbSetup);
+        // 被吸收行的摘除排在 CollectionChanged 回调之后：让出一拍再核对全量集合与重建幂等。
+        await Task.Delay(150);
+        var absorbCheck = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime
+                || idempotentLeft is not { } left)
+                return "absorbcheck.rebuild runtime=<null>";
+            var a = "折叠时序样本：幂等左段。";
+            var b = "折叠时序样本：幂等右段。";
+            var rightInRows = idempotentRight is not null && runtime.Rows.Contains(idempotentRight);
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.NormalizeDisplayRuns();
+            var rebuilt = left.Text;
+            var thoughtRows = vm.Rows.Count(t => ReferenceEquals(t, left) || ReferenceEquals(t, idempotentRight));
+            return $"absorbcheck.rebuild rightInRows={rightInRows} rebuilt=\"{rebuilt}\" " +
+                   $"once={idempotentFirst == a + b} idempotent={rebuilt == a + b} thoughtRows={thoughtRows}";
+        });
+        report.AppendLine(absorbCheck);
+
+        // 数据源路径（不经 CollectionChanged 回调）：重建窗口当拍就要把被吸收行从全量集合摘掉。
+        var sourceCheck = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime)
+                return "absorbcheck.source runtime=<null>";
+            const string a = "折叠时序样本：源路径左。";
+            const string b = "折叠时序样本：源路径右。";
+            var left = new ThoughtRow(a, timed: false) { Seq = runtime.NextRowSeq() };
+            var right = new ThoughtRow(b, timed: false) { Seq = runtime.NextRowSeq() };
+            var brk = new AssistantRow("折叠时序样本：源路径断行。") { Seq = runtime.NextRowSeq() };
+            left.MarkDone();
+            right.MarkDone();
+            runtime.SuppressRowEvents = true;
+            try
+            {
+                runtime.Rows.Add(brk);
+                runtime.Rows.Add(left);
+                runtime.Rows.Add(right);
+            }
+            finally
+            {
+                runtime.SuppressRowEvents = false;
+            }
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            var first = left.Text;
+            var rightInRows = runtime.Rows.Contains(right);
+            vm.NormalizeDisplayRuns();
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            return $"absorbcheck.source rightInRows={rightInRows} firstOk={first == a + b} " +
+                   $"rebuiltOk={left.Text == a + b} thoughtRows=" +
+                   $"{vm.Rows.Count(t => ReferenceEquals(t, left) || ReferenceEquals(t, right))}";
+        });
+        report.AppendLine(sourceCheck);
+
+        // P1-2 回归：思考已随工具组收起后，新分片复活必须在同一拍释放成独立行并回到预览，
+        // 不能继续被收起组头盖住。
+        var resumeCheck = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime)
+                return "resumecheck runtime=<null>";
+            if (!vm.ShowThinking) return "resumecheck showThinking=false";
+            if (runtime.Replaying) return "resumecheck replaying=true";
+            var brk = new AssistantRow("折叠时序样本：复活断行。");
+            var tool = new ToolRow("probe-resume", "read", "read", "折叠时序样本：复活工具")
+            {
+                Status = "completed",
+                FoldMode = FoldMode.Collapsed,
+            };
+            var thought = new ThoughtRow("折叠时序样本：复活前。", timed: false);
+            runtime.Rows.Add(brk);
+            runtime.Rows.Add(tool);
+            runtime.Rows.Add(thought);
+            thought.MarkDone();
+            vm.NormalizeDisplayRuns();
+            var grouped = vm.DisplayRows.OfType<ToolBatchRow>()
+                .Any(batch => batch.Entries.Contains(thought));
+            var hiddenTop = !vm.DisplayRows.Contains(thought);
+            // 走真实更新入口：AppendThought 看见最后一行是已结束思考 → 复活 + 释放组内条目。
+            ((ISessionControllerHost)vm).ApplyUpdate(runtime, new GrokUpdate(
+                GrokUpdateKind.AgentThoughtChunk, "agent_thought_chunk", runtime.SessionId,
+                "折叠时序样本：复活分片。", null, [], new JsonObject(), new JsonObject()));
+            var standalone = vm.DisplayRows.Contains(thought);
+            var inGroup = vm.DisplayRows.OfType<ToolBatchRow>()
+                .Any(batch => batch.Entries.Contains(thought));
+            return $"resumecheck grouped={grouped} hiddenTop={hiddenTop} running={thought.IsRunning} " +
+                   $"fold={thought.FoldMode} head={thought.HeadText} standalone={standalone} " +
+                   $"inGroup={inGroup} text=\"{thought.Text}\"";
+        });
+        report.AppendLine(resumeCheck);
+    }
+
+    private async Task<ToolBatchRow?> FindSampleBatchAsync() =>
+        await Dispatcher.UIThread.InvokeAsync(FindSampleBatch);
+
+    private ToolBatchRow? FindSampleBatch() =>
+        _vm?.DisplayRows.OfType<ToolBatchRow>()
+            .FirstOrDefault(b => b.Entries.OfType<ToolRow>()
+                .Any(i => i.Title.Contains("时序样本", StringComparison.Ordinal)));
+
+    /// <summary>按展开态展开可见行序（组展开时成员插在组头之后），只统计时序样本区间。</summary>
+    private async Task ReportChronologyStateAsync(
+        string stage, (int First, int Last, int Count, int Thoughts) sample, StringBuilder report)
+    {
+        var line = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm) return $"{stage} vm=<null>";
+            var seqs = new List<int>();
+            foreach (var row in vm.DisplayRows)
+            {
+                switch (row)
+                {
+                    case ToolBatchRow { IsOpen: true } batch:
+                        seqs.Add(batch.Seq);
+                        seqs.AddRange(batch.Entries.Select(i => i.Seq));
+                        break;
+                    case TruncationRow { IsOpen: true } truncation:
+                        seqs.Add(row.Seq);
+                        seqs.AddRange(truncation.Items.Select(i => i.Seq));
+                        break;
+                    default:
+                        seqs.Add(row.Seq);
+                        break;
+                }
+            }
+            var sampleSeqs = seqs.Where(s => s >= sample.First && s <= sample.Last).ToList();
+            var ascending = true;
+            for (var i = 1; i < sampleSeqs.Count; i++)
+                if (sampleSeqs[i] <= sampleSeqs[i - 1]) ascending = false;
+            return $"{stage} order=[{string.Join(',', seqs)}] " +
+                   $"sample=[{string.Join(',', sampleSeqs)}] ascending={ascending} " +
+                   $"standaloneThoughts={vm.DisplayRows.OfType<ThoughtRow>().Count()} " +
+                   $"groups={vm.DisplayRows.OfType<ToolBatchRow>().Count()} rows={vm.DisplayRows.Count}";
+        });
+        report.AppendLine(line);
+    }
+
+    /// <summary>把目标行放进视口中段（虚拟化只实例化视口内的行），供截图与布局树取证。</summary>
+    private async Task CenterRowAsync(TranscriptRow row, double fraction = 0.35)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (TranscriptList is null) return;
+            TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+                .FirstOrDefault(p => ReferenceEquals(p.DataContext, row))?.BringIntoView();
+        });
+        await SettleAsync();
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (TranscriptList is null || _scroll is null) return;
+            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+                .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
+            if (presenter is null) return;
+            var top = presenter.TranslatePoint(new Point(0, 0), _scroll);
+            if (top is null) return;
+            var max = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+            var target = _scroll.Offset.Y + top.Value.Y - _scroll.Viewport.Height * fraction;
+            _scroll.Offset = new Vector(_scroll.Offset.X, Math.Clamp(target, 0, max));
+        });
+        await SettleAsync();
+    }
+
+    /// <summary>按视觉树顺序读出样本区间实际渲染的行，核对组内交错顺序。</summary>
+    private async Task ReportRenderedSampleOrderAsync(
+        string stage, (int First, int Last, int Count, int Thoughts) sample, StringBuilder report)
+    {
+        var line = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (TranscriptList is null) return $"{stage} rendered=<no-list>";
+            var seen = new HashSet<TranscriptRow>();
+            var parts = new List<string>();
+            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+            {
+                if (presenter.DataContext is not TranscriptRow row) continue;
+                if (row.Seq < sample.First || row.Seq > sample.Last) continue;
+                if (!seen.Add(row)) continue;
+                parts.Add(row is ThoughtRow ? $"Think{row.Seq}" : $"Tool{row.Seq}");
+            }
+            return $"{stage} rendered=[{string.Join(',', parts)}]";
+        });
+        report.AppendLine(line);
+    }
+
     private string DescribeRows()
     {
         var sb = new StringBuilder();
@@ -981,15 +1437,18 @@ public partial class MainWindow
                 ToolRow t => $"name={t.Name} kind={t.KindTag} verb={t.Verb} fold={t.FoldMode} " +
                              $"title=\"{t.Title}\" " +
                              $"maxLines={t.PreviewMaxLines} preview={t.PreviewText.Length} first={FirstLine(t.PreviewText)}",
-                ToolBatchRow b => $"label=\"{b.Label}\" items={b.Items.Count} open={b.IsOpen} failed={b.IsFailed}",
+                ToolBatchRow b => $"label=\"{b.Label}\" items={b.Items.Count} " +
+                                  $"entries=[{string.Join(',', b.Entries.Select(i => i.Seq))}] " +
+                                  $"open={b.IsOpen} failed={b.IsFailed}",
                 TruncationRow tr => $"label=\"{tr.Label}\" count={tr.Count} open={tr.IsOpen}",
                 UserRow u => $"canFold={u.CanFold} expanded={u.IsExpanded} chars={u.Text.Length}",
                 AssistantRow a => $"chars={a.Text.Length}",
                 _ => "",
             };
-            sb.Append($"{index:00} {row.Role,-12} {detail}\n");
+            sb.Append($"{index:00} seq={row.Seq,4} {row.Role,-12} {detail}\n");
             index++;
         }
+        sb.Append($"order={string.Join(',', vm.DisplayRows.Select(r => r.Seq))}\n");
         return sb.ToString();
     }
 
@@ -1115,24 +1574,120 @@ public partial class MainWindow
         bool pointer = false)
     {
         topRef ??= row;
-        var before = await Dispatcher.UIThread.InvokeAsync(() => (
-            Offset: _scroll?.Offset.Y ?? -1,
-            Extent: _scroll?.Extent.Height ?? -1,
-            Top: PresenterTop(topRef),
-            Mode: TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "<none>"));
+        var anchors = new List<TranscriptRow>();
+        var before = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            // 见证集合：被点的行、指定行，再加视口内顶层行。容器会在锚定窗口内被回收再实现，
+            // 逐拍采样后挑一个「点击前在场、且存活拍数最多」的行量位移。
+            var list = new List<TranscriptRow> { row };
+            if (!ReferenceEquals(topRef, row)) list.Add(topRef);
+            foreach (var (candidate, _) in VisibleTopLevelRows(6))
+                if (!list.Any(a => ReferenceEquals(a, candidate))) list.Add(candidate);
+            anchors.AddRange(list);
+            return (
+                Offset: _scroll?.Offset.Y ?? -1,
+                Extent: _scroll?.Extent.Height ?? -1,
+                Max: _scroll is null ? -1 : Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height),
+                Tops: anchors.Select(r => PresenterTop(r)).ToArray(),
+                Fold: FoldOf(row),
+                Mode: TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "<none>");
+        });
+        var headBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm?.DisplayRows.Count > 0 ? _vm.DisplayRows[0] : null);
         var clicked = pointer ? await ClickHeaderPointerAsync(row) : await ClickHeaderAsync(row);
-        await Task.Delay(900);
-        var after = await Dispatcher.UIThread.InvokeAsync(() => (
-            Offset: _scroll?.Offset.Y ?? -1,
-            Extent: _scroll?.Extent.Height ?? -1,
-            Top: PresenterTop(topRef),
-            Max: _scroll is null ? -1 : Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height),
-            Mode: TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "<none>"));
-        var topDelta = before.Top is { } bt && after.Top is { } at ? at - bt : double.NaN;
-        var atBottom = after.Max >= 0 && Math.Abs(after.Offset - after.Max) < 1;
-        return $"{stage} {(pointer ? "pointer" : "click")}={clicked} mode={before.Mode}→{after.Mode} " +
-               $"offset={before.Offset:0}→{after.Offset:0} extent={before.Extent:0}→{after.Extent:0} " +
-               $"rowTopΔ={topDelta:0.0} atBottom={atBottom}";
+        var offsets = new List<double>();
+        var extents = new List<double>();
+        var maxes = new List<double>();
+        var modes = new List<string>();
+        var tops = new List<double?>[anchors.Count];
+        for (var i = 0; i < anchors.Count; i++) tops[i] = new List<double?>();
+        for (var tick = 0; tick < 30; tick++)
+        {
+            await Task.Delay(30);
+            var sample = await Dispatcher.UIThread.InvokeAsync(() => (
+                Offset: _scroll?.Offset.Y ?? -1,
+                Extent: _scroll?.Extent.Height ?? -1,
+                Tops: anchors.Select(r => PresenterTop(r)).ToArray(),
+                Max: _scroll is null ? -1 : Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height),
+                Mode: TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "<none>"));
+            offsets.Add(sample.Offset);
+            extents.Add(sample.Extent);
+            maxes.Add(sample.Max);
+            modes.Add(sample.Mode);
+            for (var i = 0; i < anchors.Count; i++) tops[i].Add(sample.Tops[i]);
+        }
+        var pick = -1;
+        var bestSeen = 0;
+        for (var i = 0; i < anchors.Count; i++)
+        {
+            if (before.Tops[i] is null) continue;
+            var seen = tops[i].Count(t => t is not null);
+            if (seen > bestSeen) { bestSeen = seen; pick = i; }
+        }
+        var anchorTop = pick >= 0 ? before.Tops[pick] : null;
+        var lastTop = pick >= 0 ? tops[pick].LastOrDefault(t => t is not null) : null;
+        var earlyTop = pick >= 0 && tops[pick].Count > 4 ? tops[pick][4] : null;
+        var topDelta = anchorTop is { } bt && lastTop is { } at ? at - bt : double.NaN;
+        var earlyDelta = anchorTop is { } bt0 && earlyTop is { } et ? et - bt0 : double.NaN;
+        var earlyOffset = offsets.Count > 4 ? offsets[4] : -1;
+        var earlyExtent = extents.Count > 4 ? extents[4] : -1;
+        var atBottom = maxes.Count > 0 && maxes[^1] >= 0 && Math.Abs(offsets[^1] - maxes[^1]) < 1;
+        var refRow = pick >= 0 ? anchors[pick] : topRef;
+        var refText = ReferenceEquals(refRow, row) ? "" : $" ref={refRow.GetType().Name}";
+        var headSame = await Dispatcher.UIThread.InvokeAsync(() =>
+            (_vm?.DisplayRows.Count > 0 ? _vm.DisplayRows[0] : null) is { } head &&
+            ReferenceEquals(head, headBefore));
+        // 贴底时内容收缩会被 ScrollViewer 夹到底，行顶位移等于夹取量而不是失锚；
+        // 这种情况下判据改为「被点表头仍在视口内」，不再要求 rowTopΔ≈0。
+        var atBottomBefore = before.Max >= 0 && Math.Abs(before.Offset - before.Max) < 1;
+        var foldAfter = await Dispatcher.UIThread.InvokeAsync(() => FoldOf(row));
+        var headerOnScreen = await RowOnScreenAsync(row);
+        var clamp = atBottomBefore && Math.Abs(topDelta) > 2;
+        var ok = double.IsNaN(topDelta) ? headerOnScreen : clamp ? headerOnScreen : Math.Abs(topDelta) <= 2;
+        // 贴底夹取与正常锚定是两种预期：前者接受「表头仍在视口内」，后者要求行顶不位移。
+        var expect = double.IsNaN(topDelta) ? "headerOnScreen(no-witness)"
+            : clamp ? "headerOnScreen(clamped-at-bottom)" : "rowTopΔ<=2";
+        return $"{stage} {(pointer ? "pointer" : "click")}={clicked}{refText} " +
+               $"anchors={anchors.Count} seen={bestSeen}/30 headSame={headSame} " +
+               $"fold={before.Fold}→{foldAfter} " +
+               $"mode={before.Mode}→{modes[^1]} " +
+               $"offset={before.Offset:0}→{earlyOffset:0}→{offsets[^1]:0} " +
+               $"extent={before.Extent:0}→{earlyExtent:0}→{extents[^1]:0} " +
+               $"rowTopΔ={topDelta:0.0} earlyΔ={earlyDelta:0.0} atBottom={atBottom} " +
+               $"atBottomBefore={atBottomBefore} clamp={clamp} expect={expect} " +
+               $"headerOnScreen={headerOnScreen} ok={ok}";
+    }
+
+    /// <summary>目标上方最近的可视顶层行：被点行被虚拟化回收时用它量视口几何。</summary>
+    private async Task<TranscriptRow> FindVisibleAboveAsync(TranscriptRow row)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var list = _vm?.DisplayRows;
+            var scroll = _scroll;
+            if (list is null || scroll is null) return row;
+            var index = list.IndexOf(row);
+            for (var i = index - 1; i >= 0; i--)
+            {
+                var candidate = list[i];
+                if (FindRowPresenter(candidate) is not { } presenter || !presenter.IsEffectivelyVisible)
+                    continue;
+                var top = presenter.TranslatePoint(default, scroll);
+                if (top is null || top.Value.Y >= scroll.Viewport.Height ||
+                    top.Value.Y + presenter.Bounds.Height <= 0) continue;
+                return candidate;
+            }
+            return row;
+        });
+    }
+
+    /// <summary>行容器的顶边（不过滤 IsEffectivelyVisible）：高于视口的行也要能定位。</summary>
+    private double? PresenterTopAny(TranscriptRow row)
+    {
+        if (TranscriptList is null || _scroll is null) return null;
+        var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
+        return presenter?.TranslatePoint(default, _scroll)?.Y;
     }
 
     private Button? FindHeaderButton(TranscriptRow row)
@@ -1148,6 +1703,28 @@ public partial class MainWindow
     }
 
     /// <summary>把目标行滚进视口（虚拟化只实例化视口内的行）。从底部或顶部逐屏逼近。</summary>
+    /// <summary>逐步下滚到真实末尾：double.MaxValue 会落在未实现行的高估区，视口里没有容器。</summary>
+    private async Task ScrollToTrueEndAsync()
+    {
+        if (_scroll is null) return;
+        await ScrollToAsync(0);
+        for (var step = 0; step < 80; step++)
+        {
+            if (await Dispatcher.UIThread.InvokeAsync(IsTranscriptAtTrueEnd)) break;
+            var moved = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var max = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+                var next = Math.Min(max, _scroll.Offset.Y + _scroll.Viewport.Height * 0.8);
+                if (next - _scroll.Offset.Y < 1) return false;
+                _scroll.Offset = new Vector(_scroll.Offset.X, next);
+                return true;
+            });
+            if (!moved) break;
+            await Task.Delay(90);
+        }
+        await SettleAsync();
+    }
+
     private async Task<bool> RealizeRowAsync(TranscriptRow row, bool fromBottom)
     {
         if (_scroll is null) return false;
@@ -1181,6 +1758,19 @@ public partial class MainWindow
             if (presenter is null) return false;
             presenter.BringIntoView();
             return true;
+        });
+    }
+
+    /// <summary>目标行的表头按钮是否整枚落在会话视口内（高行只看 presenter 会漏判表头被推走）。</summary>
+    private async Task<bool> HeaderOnScreenAsync(TranscriptRow row)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_scroll is null) return false;
+            var button = FindHeaderButton(row);
+            if (button is null) return false;
+            var top = button.TranslatePoint(default, _scroll);
+            return top is { } p && p.Y >= 0 && p.Y + button.Bounds.Height <= _scroll.Viewport.Height;
         });
     }
 
@@ -1322,8 +1912,10 @@ public partial class MainWindow
                 .Where(p => p.DataContext is TranscriptRow).ToList();
             var roles = string.Join(",", presenters.Select(p => p.DataContext is TranscriptRow r ? r.Role : "?")
                 .Distinct());
+            var panel = TranscriptList.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
             return $"layout {stage} extent={_scroll.Extent.Height:0} offset={_scroll.Offset.Y:0} " +
-                   $"viewport={_scroll.Viewport.Height:0} rows={presenters.Count} roles={roles}";
+                   $"viewport={_scroll.Viewport.Height:0} rows={presenters.Count} roles={roles}" +
+                   (panel is null ? "" : " " + panel.DescribeLayoutSnapshot());
         });
         report.AppendLine(line);
     }
@@ -1339,7 +1931,8 @@ public partial class MainWindow
         });
         await SettleAsync();
         var after = await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Extent.Height ?? 0);
-        report.AppendLine($"layout.invalidate before={before:0} after={after:0} released={after < before - 1}");
+        report.AppendLine($"layout.invalidate before={before:0} after={after:0} " +
+                          $"released={after < before - 1} stable={Math.Abs(after - before) <= 1}");
         return after < before - 1;
     }
 
@@ -1363,6 +1956,56 @@ public partial class MainWindow
             ScrollViewer.GetBringIntoViewOnFocusChange(_scroll));
         report.AppendLine($"focus.production bringIntoViewOnFocusChange={focusScroll}");
 
+        // 0) 点击折叠后立刻滚轮 / 拖动：布局锚定必须让路，不得把用户刚滚到的位置写回去。
+        await ScrollToAsync(375);
+        var clickable = await Dispatcher.UIThread.InvokeAsync(() =>
+            VisibleTopLevelRows(10).Select(x => x.Row).FirstOrDefault(r => r switch
+            {
+                ToolBatchRow batch => batch.Items.Count > 0,
+                ToolRow tool => tool.IsFoldable,
+                ThoughtRow => true,
+                TruncationRow => true,
+                _ => false,
+            }));
+        if (clickable is null)
+        {
+            report.AppendLine("anchor.click.wheel=<no-foldable-row-in-view>");
+            report.AppendLine("anchor.click.drag=<no-foldable-row-in-view>");
+        }
+        else
+        {
+            report.AppendLine(await ClickThenWheelAsync("anchor.click.wheel", clickable));
+            await SettleAsync();
+            await RealizeRowAsync(clickable, fromBottom: false);
+            report.AppendLine(await ClickThenDragAsync("anchor.click.drag", clickable));
+            await SettleAsync();
+            // 截断组在场：先把全部行收起，长 run 重新成组，再点一条参与 run 的顶层工具行。
+            await Dispatcher.UIThread.InvokeAsync(() => _vm?.SetAllFolds(false));
+            await SettleAsync();
+            var churnRow = await FindMemberToolAsync(fromBottom: true);
+            report.AppendLine(await MeasureNormalizeChurnAsync(churnRow ?? clickable));
+            // 高行收起：3195 px 行展开后点表头收起，见证行顶边必须留在原位。
+            // 末尾高估区会让容器在两次读之间被回收：同一测量最多重试 3 次，取第一次完整读数。
+        var tallLine = "";
+        for (var tallAttempt = 1; tallAttempt <= 3; tallAttempt++)
+        {
+            tallLine = await MeasureTallCollapseAsync();
+            if (tallLine.Contains("fold=Expanded→Collapsed") && !tallLine.Contains("witnessΔ=NaN") &&
+                !tallLine.Contains("rowHeight=-1")) { tallLine += $" attempt={tallAttempt}"; break; }
+        }
+        report.AppendLine(tallLine);
+            await SettleAsync();
+            await SettleAsync();
+            report.AppendLine(await MeasureThumbDragAsync());
+            await SettleAsync();
+            report.AppendLine(await MeasureHydratingInputAsync(wheel: true));
+            await SettleAsync();
+            report.AppendLine(await MeasureHydratingInputAsync(wheel: false));
+            await SettleAsync();
+            report.AppendLine(await MeasureScrollIntoViewAsync());
+            await SettleAsync();
+        }
+
         // 1) 中段上滚：估算几何会让 browsing 被误判成 following；这里读三态与见证行。
         await ScrollToAsync(900);
         var witness = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -1381,9 +2024,11 @@ public partial class MainWindow
                 Offset: _scroll.Offset.Y, Extent: _scroll.Extent.Height,
                 Top: PresenterTop(witness), Mode: ModeOf()));
             var delta = before.Top is { } bt && after.Top is { } at ? at - bt : double.NaN;
+            var upExtents = await SampleExtentsAsync(600, 40);
             report.AppendLine($"wheel.up mode={before.Mode}→{after.Mode} " +
                               $"offset={before.Offset:0}→{after.Offset:0} extent={before.Extent:0}→{after.Extent:0} " +
-                              $"witnessTop={before.Top:0.0}→{after.Top:0.0} witnessΔ={delta:0.0}");
+                              $"witnessTop={before.Top:0.0}→{after.Top:0.0} witnessΔ={delta:0.0} " +
+                              $"extentSeq={FormatSequence(upExtents)}");
         }
 
         // 2) 中段下滚后让下一片流式文本 / 新尾行到达：browsing 不得被拽到底部。
@@ -1410,13 +2055,15 @@ public partial class MainWindow
             Top: witness is null ? (double?)null : PresenterTop(witness),
             EstimatedAtBottom: _scroll.Extent.Height - (_scroll.Offset.Y + _scroll.Viewport.Height) < 48,
             TrueEnd: IsTranscriptAtTrueEnd()));
+        var downExtents = await SampleExtentsAsync(600, 40);
         report.AppendLine($"wheel.down mode={downBefore.Mode}→{downAfter.Mode}→{streamed.Mode} " +
                           $"offset={downBefore.Offset:0}→{downAfter.Offset:0}→{streamed.Offset:0} " +
                           $"extent={downBefore.Extent:0}→{downAfter.Extent:0}→{streamed.Extent:0} " +
                           $"estAtBottom={downBefore.EstimatedAtBottom}/{downAfter.EstimatedAtBottom}/{streamed.EstimatedAtBottom} " +
                           $"trueEnd={downBefore.TrueEnd}/{downAfter.TrueEnd}/{streamed.TrueEnd} " +
                           $"witnessTop={downBefore.Top:0.0}→{downAfter.Top:0.0}→{streamed.Top:0.0} " +
-                          $"followJump={streamed.Offset - downAfter.Offset:0.0}");
+                          $"followJump={streamed.Offset - downAfter.Offset:0.0} " +
+                          $"extentSeq={FormatSequence(downExtents)}");
 
         // 2b) 高末行：浏览态下一条高于视口的展开工具结果落到末尾。
         //     先让面板按生产路径收下它，再核对末行几何与三态。
@@ -1569,10 +2216,8 @@ public partial class MainWindow
         }
 
         // 4) 焦点 A/B：同一行摆在视口底边上，先开 BringIntoViewOnFocusChange 复现点击跳，再关掉复验。
-        var focusTarget = await Dispatcher.UIThread.InvokeAsync(() =>
-            VisibleTopLevelRows(8).Select(x => x.Row)
-                .FirstOrDefault(r => r is ToolRow or ToolBatchRow or ThoughtRow));
-        if (focusTarget is null)
+        var focusTarget = await FindFoldableAsync(fromBottom: true);
+        if (focusTarget is null || !await RealizeRowAsync(focusTarget, fromBottom: true))
         {
             report.AppendLine("focus.straddle=<no-foldable-row-in-view>");
             return;
@@ -1601,7 +2246,32 @@ public partial class MainWindow
         await ScrollToAsync(0);
     }
 
+    /// <summary>顶层行当前折叠态：各类行的状态属性不同，探针统一投影成三态。</summary>
+    private static FoldMode FoldOf(TranscriptRow row) => row switch
+    {
+        ThoughtRow thought => thought.FoldMode,
+        ToolRow tool => tool.FoldMode,
+        ToolBatchRow batch => batch.IsOpen ? FoldMode.Expanded : FoldMode.Collapsed,
+        TruncationRow truncation => truncation.IsOpen ? FoldMode.Expanded : FoldMode.Collapsed,
+        UserRow user => user.IsExpanded ? FoldMode.Expanded : FoldMode.Collapsed,
+        _ => FoldMode.Collapsed,
+    };
+
     private string ModeOf() => TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "<none>";
+
+    /// <summary>当前视口最上面的顶层行（类型 + Seq），用于翻页前后对比阅读位置。</summary>
+    private string TopVisibleRowText()
+    {
+        var row = VisibleTopLevelRows(1).Select(x => x.Row).FirstOrDefault();
+        return row is null ? "<none>" : $"{row.GetType().Name}#{row.Seq}";
+    }
+
+    /// <summary>当前视口最下面的顶层行：列表短于视口时顶行会随底部夹取变化，尾行才是阅读位置。</summary>
+    private string BottomVisibleRowText()
+    {
+        var rows = VisibleTopLevelRows(int.MaxValue);
+        return rows.Count == 0 ? "<none>" : $"{rows[^1].Row.GetType().Name}#{rows[^1].Row.Seq}";
+    }
 
     /// <summary>把焦点移出会话流，保证下一次 Focus 真的触发 GotFocus。</summary>
     private async Task BlurTranscriptAsync()
@@ -1609,6 +2279,709 @@ public partial class MainWindow
         await Dispatcher.UIThread.InvokeAsync(() =>
             this.FindControl<TextBox>("ComposerInput")?.Focus());
         await Task.Delay(60);
+    }
+
+    /// <summary>一次折叠点击引发的 DisplayRows 增删量：局部重整的目标是只动受影响的 run。</summary>
+    private async Task<string> MeasureNormalizeChurnAsync(TranscriptRow row)
+    {
+        if (_vm is null) return "anchor.normalize.churn <no-vm>";
+        // 流式追加会在选目标与点击之间把行挪走：点击前重新确认目标仍在窗口内。
+        row = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm.DisplayRows.Contains(row)
+                ? row
+                : _vm.DisplayRows.FirstOrDefault(r => r is ToolRow t && t.IsFoldable &&
+                      ToolBatchRow.IsRunMember(t) && t.FoldMode == FoldMode.Collapsed) ?? row);
+        var inDisplay = await Dispatcher.UIThread.InvokeAsync(() => _vm.DisplayRows.Contains(row));
+        var events = 0;
+        var added = 0;
+        var removed = 0;
+        var reset = 0;
+        void Handler(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            events++;
+            added += e.NewItems?.Count ?? 0;
+            removed += e.OldItems?.Count ?? 0;
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) reset++;
+        }
+        var groupsBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm.DisplayRows.OfType<TruncationRow>().ToList());
+        _vm.DisplayRows.CollectionChanged += Handler;
+        var clicked = await ClickAnyHeaderAsync(row);
+        var extents = await SampleExtentsAsync(900, 30);
+        _vm.DisplayRows.CollectionChanged -= Handler;
+        var groupsAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm.DisplayRows.OfType<TruncationRow>().ToList());
+        var kept = groupsBefore.Count(g => groupsAfter.Any(a => ReferenceEquals(a, g)));
+        var affected = groupsBefore.FirstOrDefault(g => g.Items.Contains(row));
+        var unrelated = groupsBefore.Where(g => !ReferenceEquals(g, affected)).ToList();
+        var unrelatedKept = unrelated.Count(g => groupsAfter.Any(a => ReferenceEquals(a, g)));
+        var index = await Dispatcher.UIThread.InvokeAsync(() => _vm.DisplayRows.IndexOf(row));
+        return $"anchor.normalize.churn click={clicked} target={row.GetType().Name}@{index} inDisplay={inDisplay} " +
+               $"events={events} added={added} removed={removed} " +
+               $"reset={reset} rows={_vm.DisplayRows.Count} groups={groupsBefore.Count}/{kept}/{groupsAfter.Count} " +
+               $"unrelated={unrelated.Count}/{unrelatedKept} affected={affected is not null} " +
+               $"dirty={_vm.LastTruncationDirty.Lo}..{_vm.LastTruncationDirty.Hi} " +
+               $"span={_vm.LastTruncationSpan.Lo}..{_vm.LastTruncationSpan.Hi} " +
+               $"extentSeq={FormatSequence(extents)}";
+    }
+
+    /// <summary>折叠点击后按拍采样 extent：局部重整不该看到整窗拆建造成的台阶。</summary>
+    private async Task<List<double>> SampleExtentsAsync(int durationMs, int stepMs)
+    {
+        var values = new List<double>();
+        for (var elapsed = 0; elapsed < durationMs; elapsed += stepMs)
+        {
+            await Task.Delay(stepMs);
+            values.Add(await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Extent.Height ?? -1));
+        }
+        return values;
+    }
+
+    /// <summary>逐拍序列压掉连续重复值："51844x3,52010x30"。</summary>
+    private static string FormatSequence(IEnumerable<double> values)
+    {
+        var parts = new List<string>();
+        double? last = null;
+        var count = 0;
+        foreach (var value in values)
+        {
+            var current = Math.Round(value);
+            if (last is { } previous && Math.Abs(previous - current) < 0.5)
+            {
+                count++;
+                continue;
+            }
+            if (last is not null) parts.Add(count == 1 ? $"{last:0}" : $"{last:0}x{count}");
+            last = current;
+            count = 1;
+        }
+        if (last is not null) parts.Add(count == 1 ? $"{last:0}" : $"{last:0}x{count}");
+        return string.Join(",", parts);
+    }
+
+    /// <summary>先实现候选行再选目标：虚拟化面板只实例化视口内的行。</summary>
+    private async Task<TranscriptRow?> FindFoldableAsync(bool fromBottom)
+    {
+        if (_vm is null) return null;
+        var visible = await Dispatcher.UIThread.InvokeAsync(() =>
+            VisibleTopLevelRows(40).Select(x => x.Row).Where(IsFoldableRow).ToList());
+        if (visible.Count > 0) return fromBottom ? visible[^1] : visible[0];
+
+        var candidates = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var rows = _vm.DisplayRows.Where(IsFoldableRow).ToList();
+            if (rows.Count == 0) return new List<TranscriptRow>();
+            if (fromBottom) return rows.Skip(Math.Max(0, rows.Count - 6)).Reverse().ToList();
+            var offset = _scroll?.Offset.Y ?? 0;
+            var extent = Math.Max(1, _scroll?.Extent.Height ?? 1);
+            var center = (int)Math.Round(Math.Clamp(offset / extent, 0, 1) * (rows.Count - 1));
+            return rows.Select((row, index) => (row, index))
+                       .OrderBy(x => Math.Abs(x.index - center))
+                       .Take(6)
+                       .Select(x => x.row)
+                       .ToList();
+        });
+        foreach (var candidate in candidates)
+        {
+            if (!await RealizeRowAsync(candidate, fromBottom)) continue;
+            if (!fromBottom) await CenterRowAsync(candidate);
+            if (await RowOnScreenAsync(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>只选顶层工具行（churn 口径要求一次工具行折叠点击）。</summary>
+    private async Task<ToolRow?> FindFoldableToolAsync(bool fromBottom)
+    {
+        if (_vm is null) return null;
+        var candidates = await Dispatcher.UIThread.InvokeAsync(() =>
+            (fromBottom
+                ? _vm.DisplayRows.OfType<ToolRow>().Reverse()
+                : _vm.DisplayRows.OfType<ToolRow>())
+            .Where(t => t.IsFoldable)
+            .Take(6)
+            .ToList());
+        foreach (var tool in candidates)
+        {
+            if (!await RealizeRowAsync(tool, fromBottom)) continue;
+            await CenterRowAsync(tool);
+            if (await RowOnScreenAsync(tool)) return tool;
+        }
+        return null;
+    }
+
+
+    /// <summary>顶层工具行且仍是收起态的 run 成员：点击会改变所在截断 run 的成员数。</summary>
+    private async Task<ToolRow?> FindMemberToolAsync(bool fromBottom)
+    {
+        if (_vm is null) return null;
+        var tool = await Dispatcher.UIThread.InvokeAsync(() =>
+            (fromBottom
+                ? _vm.DisplayRows.OfType<ToolRow>().Reverse()
+                : _vm.DisplayRows.OfType<ToolRow>())
+            .FirstOrDefault(t => t.IsFoldable && ToolBatchRow.IsRunMember(t) &&
+                                 t.FoldMode == FoldMode.Collapsed));
+        if (tool is null || !await RealizeRowAsync(tool, fromBottom)) return null;
+        await CenterRowAsync(tool);
+        return await RowOnScreenAsync(tool) ? tool : null;
+    }
+
+    private static bool IsFoldableRow(TranscriptRow row) => row switch
+    {
+        ToolBatchRow batch => batch.Items.Count > 0,
+        ToolRow tool => tool.IsFoldable,
+        ThoughtRow => true,
+        TruncationRow => true,
+        _ => false,
+    };
+
+    /// <summary>展开一条 3195 px 工具行再点表头收起：见证行顶边必须留在原位，记录三段偏移。</summary>
+    private async Task<string> MeasureTallCollapseAsync()
+    {
+        if (_vm?.ActiveSessionRuntime is not { } runtime || _scroll is null || TranscriptList is null)
+            return "anchor.collapse.tall <no-host>";
+        var fillers = new List<TranscriptRow>();
+        var tall = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var row = new ToolRow("probe_anchor_tall", "run_terminal_command", "execute", "Run: anchor tall");
+            var body = string.Join("\n",
+                Enumerable.Range(0, 60).Select(i => $"line-{i:000} " + new string('x', 48)));
+            var section = new ToolSection("输出", "output", body);
+            row.Sections.Add(section);
+            row.OutputSection = section;
+            row.SetFullOutput(body);
+            row.SetFoldMode(FoldMode.Expanded);
+            runtime.Rows.Add(row);
+            // 行下方留出滚程：否则收起后 extent 低于当前偏移，偏移被夹到底，
+            // 见证行必然位移，测不出锚定本身是否生效。
+            for (var i = 0; i < 6; i++)
+            {
+                var filler = new AssistantRow("锚定见证填充 " + i + "：" + new string('y', 180));
+                fillers.Add(filler);
+                runtime.Rows.Add(filler);
+            }
+            return row;
+        });
+        await Task.Delay(400);
+        var realized = false;
+        var height = -1.0;
+        // 表头与高度在同一拍读并就地摆位：高于视口的行在两次 Dispatcher 调用之间会被回收。
+        var placed = false;
+        for (var attempt = 0; attempt < 6 && (!placed || height <= 0); attempt++)
+        {
+            if (height <= 0) realized = await RealizeRowAsync(tall, fromBottom: true) || realized;
+            var state = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (TranscriptList is null || _scroll is null) return (Header: false, Height: -1.0, Placed: false);
+                var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+                    .FirstOrDefault(p => ReferenceEquals(p.DataContext, tall));
+                var header = FindHeaderButton(tall) is not null;
+                if (presenter is null || presenter.Bounds.Height <= 0) return (Header: header, Height: -1.0, Placed: false);
+                var vp = _scroll.Viewport.Height;
+                var top = presenter.TranslatePoint(default, _scroll)?.Y ?? double.NaN;
+                if (!double.IsNaN(top) && top >= 0 && top <= vp * 0.5)
+                    return (Header: header, Height: presenter.Bounds.Height, Placed: true);
+                if (!double.IsNaN(top))
+                {
+                    var max = Math.Max(0, _scroll.Extent.Height - vp);
+                    _scroll.Offset = new Vector(_scroll.Offset.X,
+                        Math.Clamp(_scroll.Offset.Y + top - vp * 0.35, 0, max));
+                }
+                return (Header: header, Height: presenter.Bounds.Height, Placed: false);
+            });
+            if (state.Header) realized = true;
+            if (state.Height > 0) height = state.Height;
+            placed = state.Placed;
+            if (!placed) await Task.Delay(200);
+        }        var presenters = await Dispatcher.UIThread.InvokeAsync(() =>
+            TranscriptList!.GetVisualDescendants().OfType<ContentPresenter>()
+                .Count(p => ReferenceEquals(p.DataContext, tall)));
+        if (!realized || height <= 0)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                runtime.Rows.Remove(tall);
+                foreach (var filler in fillers) runtime.Rows.Remove(filler);
+            });
+            await SettleAsync();
+            return $"anchor.collapse.tall realized={realized} rowHeight={height:0} presenters={presenters}";
+        }
+
+        var witness = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var list = _vm.DisplayRows;
+            var index = list.IndexOf(tall);
+            // 优先断行见证：动词 run 成员可能在收起后并组，容器被回收。
+            for (var pass = 0; pass < 2; pass++)
+            {
+                for (var i = index - 1; i >= 0; i--)
+                {
+                    var row = list[i];
+                    if (pass == 0 && row is ToolRow member && ToolBatchRow.IsRunMember(member)) continue;
+                    if (FindRowPresenter(row) is not { } presenter || !presenter.IsEffectivelyVisible) continue;
+                    var top = presenter.TranslatePoint(default, _scroll);
+                    if (top is null || top.Value.Y >= _scroll.Viewport.Height ||
+                        top.Value.Y + presenter.Bounds.Height <= 0) continue;
+                    return row;
+                }
+            }
+            return null;
+        });
+        if (witness is null)
+        {
+            await ScrollToAsync(Math.Max(0, _scroll.Offset.Y - _scroll.Viewport.Height * 0.25));
+            await Task.Delay(180);
+            witness = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var list = _vm.DisplayRows;
+                var index = list.IndexOf(tall);
+                for (var i = index - 1; i >= 0; i--)
+                {
+                    var row = list[i];
+                    if (FindRowPresenter(row) is not { } presenter || !presenter.IsEffectivelyVisible) continue;
+                    var top = presenter.TranslatePoint(default, _scroll);
+                    if (top is null || top.Value.Y >= _scroll.Viewport.Height ||
+                        top.Value.Y + presenter.Bounds.Height <= 0) continue;
+                    return row;
+                }
+                return null;
+            });
+        }
+        var pre = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: _scroll.Offset.Y,
+            Extent: _scroll.Extent.Height,
+            Fold: tall.FoldMode,
+            Foldable: tall.IsFoldable,
+            Sections: tall.Sections.Count,
+            HasSections: tall.HasSections,
+            InDisplay: _vm.DisplayRows.Contains(tall),
+            Index: _vm.DisplayRows.IndexOf(tall),
+            WitnessTop: witness is null ? (double?)null : PresenterTop(witness)));
+        // 直接走 ClickEvent（生产处理器 OnFoldHeaderClick）；指针链只用于判定按钮是否可达。
+        var clicked = await ClickHeaderAsync(tall);
+        var foldAfter = await Dispatcher.UIThread.InvokeAsync(() => tall.FoldMode);
+        var samples = new List<(double Offset, double Extent, double? WitnessTop)>();
+        for (var i = 0; i < 30; i++)
+        {
+            await Task.Delay(30);
+            samples.Add(await Dispatcher.UIThread.InvokeAsync(() => (
+                Offset: _scroll.Offset.Y,
+                Extent: _scroll.Extent.Height,
+                WitnessTop: witness is null ? (double?)null : PresenterTop(witness))));
+        }
+        var after = samples[^1];
+        // 瞬时夹取值：点击后前 10 拍里 extent 变化最大的那一拍。
+        var transient = samples.Take(10).OrderByDescending(x => Math.Abs(x.Extent - pre.Extent)).First();
+        // 容器可能被虚拟化面板回收：取最后一次读到的见证行顶边。
+        var seen = samples.Count(x => x.WitnessTop is not null);
+        var witnessDelta = pre.WitnessTop is { } before && seen > 0
+            ? samples.Last(x => x.WitnessTop is not null).WitnessTop - before
+            : double.NaN;
+        await Dispatcher.UIThread.InvokeAsync(EndTranscriptAnchor);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            runtime.Rows.Remove(tall);
+            foreach (var filler in fillers) runtime.Rows.Remove(filler);
+        });
+        await SettleAsync();
+        return $"anchor.collapse.tall rowHeight={height:0} click={clicked} fold={pre.Fold}→{foldAfter} " +
+               $"foldable={pre.Foldable} sections={pre.Sections} hasSections={pre.HasSections} " +
+               $"inDisplay={pre.InDisplay} idx={pre.Index} witness={witness?.GetType().Name ?? "null"} " +
+               $"witnessΔ={witnessDelta:0.0} witnessSeen={seen}/30 " +
+               $"offsetPre={pre.Offset:0} offsetTransient={transient.Offset:0} offsetFinal={after.Offset:0} " +
+               $"settled={Math.Abs(after.Offset - transient.Offset) > 1} " +
+               $"extent={pre.Extent:0}→{transient.Extent:0}→{after.Extent:0} " +
+               $"sample0={samples[0].Offset:0}/{samples[0].Extent:0}";
+    }
+
+    /// <summary>点击任意可折叠表头：有按钮走完整指针链，截断组等无按钮行走窗口的 Click 入口。</summary>
+    private async Task<bool> ClickAnyHeaderAsync(TranscriptRow row)
+    {
+        var button = FindHeaderButton(row);
+        if (button is not null) return await ClickHeaderPointerAsync(row);
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            ToggleRowFold(row);
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// 点击折叠后 120ms 内滚轮：锚点定时器此时正在写偏移，滚轮必须结束它。
+    /// 判定：滚轮后偏移继续沿滚动方向变化，且锚点在滚轮后不再活着。
+    /// </summary>
+    private async Task<string> ClickThenWheelAsync(string stage, TranscriptRow row)
+    {
+        var scroll = _scroll;
+        if (scroll is null) return $"{stage} <no-host>";
+        var anchors = new List<TranscriptRow>();
+        var before = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var list = new List<TranscriptRow> { row };
+            foreach (var (candidate, _) in VisibleTopLevelRows(6))
+                if (!list.Any(a => ReferenceEquals(a, candidate))) list.Add(candidate);
+            anchors.AddRange(list);
+            return (
+                Offset: scroll.Offset.Y,
+                Tops: anchors.Select(r => PresenterTop(r)).ToArray(),
+                Mode: ModeOf(), Anchor: _anchorActive);
+        });
+        var clicked = await ClickAnyHeaderAsync(row);
+        await Task.Delay(120);
+        var during = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: scroll.Offset.Y, Anchor: _anchorActive));
+        await WheelAsync(+1, 3);
+        // 逐拍采样见证集合：被点行可能在上滚 150 px 后被虚拟化回收，换在场最久的行量几何。
+        var tops = new List<double?>[anchors.Count];
+        for (var i = 0; i < anchors.Count; i++) tops[i] = new List<double?>();
+        double settledOffset = during.Offset;
+        for (var tick = 0; tick < 30; tick++)
+        {
+            await Task.Delay(30);
+            var sample = await Dispatcher.UIThread.InvokeAsync(() => (
+                Offset: scroll.Offset.Y, Tops: anchors.Select(r => PresenterTop(r)).ToArray()));
+            settledOffset = sample.Offset;
+            for (var i = 0; i < anchors.Count; i++) tops[i].Add(sample.Tops[i]);
+        }
+        var pick = -1;
+        var bestSeen = 0;
+        for (var i = 0; i < anchors.Count; i++)
+        {
+            if (before.Tops[i] is null) continue;
+            var seen = tops[i].Count(t => t is not null);
+            if (seen > bestSeen) { bestSeen = seen; pick = i; }
+        }
+        var anchorTop = pick >= 0 ? before.Tops[pick] : null;
+        var lastTop = pick >= 0 ? tops[pick].LastOrDefault(t => t is not null) : null;
+        var topDelta = anchorTop is { } bt && lastTop is { } at ? at - bt : double.NaN;
+        var after = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: scroll.Offset.Y, Mode: ModeOf(), Anchor: _anchorActive));
+        var wheelMoved = during.Offset - after.Offset;
+        var refRow = pick >= 0 ? anchors[pick] : row;
+        var refText = ReferenceEquals(refRow, row) ? "" : $" ref={refRow.GetType().Name}";
+        return $"{stage} click={clicked}{refText} anchorDuring={during.Anchor} anchorAfter={after.Anchor} " +
+               $"offset={before.Offset:0}→{during.Offset:0}→{after.Offset:0} " +
+               $"wheelMoved={wheelMoved:0} witnessSeen={bestSeen}/30 rowTopΔ={topDelta:0.0} " +
+               $"expectedΔ={wheelMoved:0.0} mode={before.Mode}→{after.Mode}";
+    }
+
+    /// <summary>
+    /// 点击折叠后立刻用真实纵向滚动条 Thumb 拖动：锚点必须结束，拖动写入的偏移不得被锚点写回。
+    /// 拖动命中 <c>PART_VerticalScrollBar</c> 的 Thumb，不走直接写 Offset 的旁路。
+    /// </summary>
+    private async Task<string> ClickThenDragAsync(string stage, TranscriptRow row)
+    {
+        var scroll = _scroll;
+        if (scroll is null || TranscriptList is null) return $"{stage} <no-host>";
+        var before = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: scroll.Offset.Y, Mode: ModeOf(), Anchor: _anchorActive));
+        var clicked = await ClickAnyHeaderAsync(row);
+        await Task.Delay(120);
+        var anchorDuring = await Dispatcher.UIThread.InvokeAsync(() => _anchorActive);
+        var drag = await DragThumbAsync(600);
+        var after = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: scroll.Offset.Y, Mode: ModeOf(), Anchor: _anchorActive));
+        // 松手后再等一拍：锚点若还活着，会把拖动写入的落点写回去。
+        await Task.Delay(400);
+        var settled = await Dispatcher.UIThread.InvokeAsync(() => scroll.Offset.Y);
+        var kept = Math.Abs(settled - drag.End) < 1;
+        return $"{stage} click={clicked} dragOk={drag.Ok} anchorDuring={anchorDuring} " +
+               $"anchorAfterDrag={after.Anchor} offset={before.Offset:0}→{drag.Start:0}→{drag.End:0}→{settled:0} " +
+               $"kept={kept} mode={before.Mode}→{after.Mode} drag=\"{drag.Diag}\"";
+    }
+
+    /// <summary>
+    /// 真实纵向 ScrollBar 的 Thumb 拖动：命中 ScrollViewer 自己模板里的 <c>PART_VerticalScrollBar</c>
+    ///（不是行内嵌套 ScrollViewer 的滚动条），位移经 Track → ScrollBar.Value → Offset 的生产链路换算。
+    /// <paramref name="contentPixels"/> 是期望带动的内容像素；按滚动条密度折成 Thumb 行程，
+    /// 再逐拍采样，判据是方向单调、总位移足够、松手后不回弹。
+    /// </summary>
+    private async Task<(bool Ok, string Diag, double Start, double End)> DragThumbAsync(double contentPixels)
+    {
+        if (_scroll is null) return (false, "no-scroll", -1, -1);
+
+        // 嵌套滚动条也有同名模板部件：bar 与 _scroll 之间若先遇到别的 ScrollViewer 就不是宿主自己的。
+        bool OwnedByHost(Visual visual)
+        {
+            foreach (var ancestor in visual.GetVisualAncestors())
+            {
+                if (ReferenceEquals(ancestor, _scroll)) return true;
+                if (ancestor is ScrollViewer) return false;
+            }
+            return false;
+        }
+
+        var picked = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var bar = _scroll.GetVisualDescendants().OfType<ScrollBar>()
+                .FirstOrDefault(b => b.Orientation == Orientation.Vertical &&
+                                     b.Name == "PART_VerticalScrollBar" && OwnedByHost(b));
+            if (bar is null) return (Bar: (ScrollBar?)null, AutoHide: true);
+            var wasAutoHide = bar.AllowAutoHide;
+            bar.AllowAutoHide = false;
+            bar.ApplyTemplate();
+            return (Bar: bar, AutoHide: wasAutoHide);
+        });
+        if (picked.Bar is null) return (false, "no-bar", -1, -1);
+        var barRef = picked.Bar;
+        // 退出自动隐藏会切换成展开态模板：等一拍再取 Track/Thumb。
+        await Task.Delay(80);
+        var setup = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            barRef.UpdateLayout();
+            var track = barRef.GetVisualDescendants().OfType<Track>().FirstOrDefault();
+            var thumb = track?.Thumb ?? barRef.GetVisualDescendants().OfType<Thumb>().FirstOrDefault();
+            if (thumb is null)
+                return (Thumb: (Thumb?)null, Point: default(Point), Travel: 0.0, Density: 0.0,
+                    Reason: $"no-thumb track={(track is null ? "null" : "ok")}");
+            var origin = thumb.TranslatePoint(default, this);
+            if (origin is null)
+                return (Thumb: thumb, Point: default(Point), Travel: 0.0, Density: 0.0, Reason: "no-origin");
+            var span = Math.Max(1, (track?.Bounds.Height ?? barRef.Bounds.Height) - thumb.Bounds.Height);
+            var range = Math.Max(0, barRef.Maximum - barRef.Minimum);
+            var density = range / span;                      // 每个 Thumb 像素对应的偏移像素
+            // 至少 8 px 指针行程，行为层的拖动意图阈值是 4 px。
+            var travel = Math.Clamp(contentPixels / Math.Max(0.01, density), 8, 160);
+            var point = new Point(origin.Value.X + Math.Max(2, thumb.Bounds.Width / 2),
+                origin.Value.Y + Math.Max(2, thumb.Bounds.Height / 2));
+            return (Thumb: thumb, Point: point, Travel: travel, Density: density,
+                Reason: $"bar={barRef.Name ?? "-"} barMax={barRef.Maximum:0} range={range:0} " +
+                        $"thumbH={thumb.Bounds.Height:0} density={density:0.0} travel={travel:0.0}");
+        });
+        if (setup.Thumb is null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => barRef.AllowAutoHide = picked.AutoHide);
+            return (false, setup.Reason, -1, -1);
+        }
+
+        var thumbRef = setup.Thumb;
+        var travelPx = setup.Travel;
+        var start = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        var ts = (ulong)Environment.TickCount64;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            thumbRef.RaiseEvent(new PointerPressedEventArgs(thumbRef, pointer, this, setup.Point, ts,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                KeyModifiers.None));
+        });
+
+        const int steps = 8;
+        var ramp = new List<double> { start };
+        for (var i = 1; i <= steps; i++)
+        {
+            var at = new Point(setup.Point.X, setup.Point.Y - travelPx * i / steps);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                thumbRef.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, thumbRef, pointer, this, at,
+                    ts + (ulong)i,
+                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other),
+                    KeyModifiers.None));
+            });
+            await Task.Delay(30);
+            ramp.Add(await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y));
+        }
+
+        var end = ramp[^1];
+        var via = "pointer";
+        if (Math.Abs(start - end) < 1)
+        {
+            // 合成 Pointer 的捕获 / 坐标换算在部分控件状态下不生效；退回 Thumb 自身的
+            // DragDelta 路由，仍走 Track → ScrollBar.Value → ScrollViewer.Offset 生产链路。
+            via = "dragdelta";
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                thumbRef.RaiseEvent(new VectorEventArgs { RoutedEvent = Thumb.DragStartedEvent, Vector = default }));
+            ramp.Clear();
+            ramp.Add(start);
+            for (var i = 1; i <= steps; i++)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    thumbRef.RaiseEvent(new VectorEventArgs
+                    {
+                        RoutedEvent = Thumb.DragDeltaEvent,
+                        Vector = new Vector(0, -travelPx / steps),
+                    }));
+                await Task.Delay(30);
+                ramp.Add(await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y));
+            }
+            end = ramp[^1];
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            thumbRef.RaiseEvent(new PointerReleasedEventArgs(thumbRef, pointer, this,
+                new Point(setup.Point.X, setup.Point.Y - travelPx), ts + 100,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                KeyModifiers.None, MouseButton.Left));
+            if (via == "dragdelta")
+                thumbRef.RaiseEvent(new VectorEventArgs { RoutedEvent = Thumb.DragCompletedEvent, Vector = default });
+        });
+        var afterRelease = new List<double>();
+        for (var tick = 0; tick < 10; tick++)
+        {
+            await Task.Delay(30);
+            afterRelease.Add(await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y));
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => barRef.AllowAutoHide = picked.AutoHide);
+
+        var moved = start - end;     // 向上拖：偏移减小
+        var monotonic = true;
+        for (var i = 0; i < ramp.Count - 1; i++)
+            if (ramp[i + 1] > ramp[i] + 0.5) monotonic = false;
+        var rebound = afterRelease.DefaultIfEmpty(end).Max() - end;
+        var settled = Math.Abs(afterRelease[^1] - end);
+        var diag = $"want={contentPixels:0} via={via} moved={moved:0} monotonic={monotonic} " +
+                   $"rebound={rebound:0.0} settled={settled:0.0} " +
+                   $"ramp=[{string.Join(",", ramp.Select(v => v.ToString("0")))}] " +
+                   $"after=[{string.Join(",", afterRelease.Select(v => v.ToString("0")))}] {setup.Reason}";
+        return (moved >= 100 && monotonic && rebound < 1 && settled < 1, diag, start, end);
+    }
+
+    private async Task<string> MeasureThumbDragAsync()
+    {
+        if (_scroll is null) return "anchor.thumb.drag <no-host>";
+        // 起点留出上滚行程；请求带动 800 px 内容，按滚动条密度折成 Thumb 行程。
+        await ScrollToAsync(1900);
+        await SettleAsync();
+        var pre = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+        var drag = await DragThumbAsync(800);
+        var post = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+        return $"anchor.thumb.drag ok={drag.Ok} {drag.Diag} " +
+               $"offset={pre.Offset:0}→{drag.End:0}→{post.Offset:0} mode={pre.Mode}→{post.Mode}";
+    }
+
+    /// <summary>
+    /// 首屏 Hydrating 保护窗内的用户输入：滚轮 / Thumb 拖动必须先结束保护窗，
+    /// 随后的流式通知不得再执行 JumpToEnd。两种输入各测一次。
+    /// </summary>
+    private async Task<string> MeasureHydratingInputAsync(bool wheel)
+    {
+        var stage = wheel ? "anchor.hydrating.wheel" : "anchor.hydrating.drag";
+        if (_scroll is null || _vm?.ActiveSessionRuntime is not { } runtime)
+            return $"{stage} <no-host>";
+        await ScrollToBottomAsync();
+        var start = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            TranscriptAutoScroll.Of(_scroll)?.Hydrate();
+            return (Offset: _scroll.Offset.Y, Mode: ModeOf());
+        });
+        await Task.Delay(60);
+        var entered = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+
+        double moved;
+        string dragText = "";
+        if (wheel)
+        {
+            await WheelAsync(+1, 3);
+            var afterWheel = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+            moved = entered.Offset - afterWheel;
+        }
+        else
+        {
+            var drag = await DragThumbAsync(300);
+            moved = drag.Start - drag.End;
+            dragText = $" dragOk={drag.Ok} {drag.Diag}";
+        }
+
+        var afterInput = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+        TranscriptRow? appended = null;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            appended = new AssistantRow("首屏保护窗内的流式追加：" + new string('z', 200));
+            runtime.Rows.Add(appended);
+            TranscriptAutoScroll.NotifyStreaming(_scroll);
+            TranscriptAutoScroll.NotifyNewTail(_scroll);
+        });
+        await Task.Delay(700);
+        var afterStream = await Dispatcher.UIThread.InvokeAsync(() =>
+            (Offset: _scroll.Offset.Y, Mode: ModeOf(), AtBottom: _vm.AtBottom));
+        var jump = afterStream.Offset - afterInput.Offset;
+        if (appended is not null)
+            await Dispatcher.UIThread.InvokeAsync(() => runtime.Rows.Remove(appended));
+        await Dispatcher.UIThread.InvokeAsync(() => TranscriptAutoScroll.Follow(_scroll, immediate: true));
+        var ok = Math.Abs(jump) < 2 && afterStream.Mode == "Browsing" && moved > 50;
+        return $"{stage} start={start.Offset:0}/{start.Mode} entered={entered.Mode} moved={moved:0} " +
+               $"afterInput={afterInput.Offset:0}/{afterInput.Mode} " +
+               $"afterStream={afterStream.Offset:0}/{afterStream.Mode} atBottom={afterStream.AtBottom} " +
+               $"jump={jump:0.0} ok={ok}{dragText}";
+    }
+
+    /// <summary>
+    /// 未实现行的 ScrollIntoView：目标要被测量阶段接纳并真正进入视口，
+    /// 延后的回收不得留下未索引的子元素（面板快照里的 pending 必须归零）。
+    /// </summary>
+    private async Task<string> MeasureScrollIntoViewAsync()
+    {
+        if (_scroll is null || TranscriptList is null || _vm is null)
+            return "scrollIntoView.open <no-host>";
+        await ScrollToBottomAsync();
+        var target = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            foreach (var row in _vm.DisplayRows)
+            {
+                if (row is not ToolRow and not ToolBatchRow and not ThoughtRow and not TruncationRow) continue;
+                if (FindRowPresenter(row) is null) return row;
+            }
+            return (TranscriptRow?)null;
+        });
+        if (target is null) return "scrollIntoView.open <no-unrealized-row>";
+
+        var before = await Dispatcher.UIThread.InvokeAsync(() =>
+            (Realized: FindRowPresenter(target) is not null, Panel: PanelSnapshot()));
+        await Dispatcher.UIThread.InvokeAsync(() => TranscriptList.ScrollIntoView(target));
+        var realized = false;
+        for (var step = 0; step < 20; step++)
+        {
+            await Task.Delay(80);
+            realized = await Dispatcher.UIThread.InvokeAsync(() => FindRowPresenter(target) is not null);
+            if (realized) break;
+        }
+        var onScreen = await RowOnScreenAsync(target);
+        await Task.Delay(400);
+        var after = await Dispatcher.UIThread.InvokeAsync(() => (
+            Realized: FindRowPresenter(target) is not null,
+            Pending: TranscriptList.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>()
+                .FirstOrDefault()?.HasPendingScrollTarget ?? false,
+            Panel: PanelSnapshot()));
+        var ok = realized && onScreen && after.Realized && !after.Pending;
+        return $"scrollIntoView.open beforeRealized={before.Realized} realized={realized} " +
+               $"onScreen={onScreen} afterRealized={after.Realized} pending={after.Pending} ok={ok} " +
+               $"panel={before.Panel}→{after.Panel}";
+    }
+
+    private string PanelSnapshot()
+    {
+        var panel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+        return panel is null ? "<no-panel>" :
+            $"children={panel.Children.Count} realized={panel.GetRealizedElements().Count} " +
+            $"pending={panel.HasPendingScrollTarget} {panel.DescribeLayoutSnapshot()}";
+    }
+
+    /// <summary>
+    /// 会话流 / worker 流 / 轨迹列表各自的实际 ItemsPanel 类型：三处都必须命中逐行高度缓存面板，
+    /// 不再回落到按已实现行均值外推的系统 <see cref="VirtualizingStackPanel"/>。
+    /// </summary>
+    private async Task<string> DescribeTranscriptPanelsAsync()
+    {
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var parts = new List<string>();
+            foreach (var list in this.GetVisualDescendants().OfType<ItemsControl>())
+            {
+                if (list.ItemsSource is not { } source) continue;
+                var itemType = source.GetType().IsGenericType
+                    ? source.GetType().GetGenericArguments()[0].Name
+                    : source.GetType().Name;
+                if (itemType is not ("TranscriptRow" or "TrajectoryRow")) continue;
+                var count = source is System.Collections.ICollection collection ? collection.Count : -1;
+                var presenter = list.GetVisualDescendants().OfType<ItemsPresenter>().FirstOrDefault();
+                var panel = presenter?.GetVisualDescendants().OfType<Panel>()
+                    .FirstOrDefault(p => p is TranscriptVirtualizingPanel or VirtualizingStackPanel);
+                var scroll = list.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault();
+                parts.Add($"{scroll?.Name ?? "-"}/{itemType}/items={count}/panel={panel?.GetType().Name ?? "<none>"}");
+            }
+            return "panels " + (parts.Count == 0 ? "<none>" : string.Join(" ", parts.Distinct()));
+        });
     }
 
     /// <summary>真实滚轮：从列表元素起抛 PointerWheelChanged，隧道到 ScrollViewer 的行为、冒泡到 ScrollContentPresenter。

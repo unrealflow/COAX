@@ -18,6 +18,9 @@ public sealed partial class TurnHistoryRow : ObservableObject
 
     public string Commit => Record.Commit;
 
+    /// <summary>本轮发送时的基线提交：diff 左栏固定用 base→end。</summary>
+    public string BaseCommit => Record.BaseCommit;
+
     public string Label => Record.Label;
 
     public string Meta => $"{Record.ShortCommit} · {Record.Ref}";
@@ -42,6 +45,12 @@ public abstract partial class TranscriptRow : ObservableObject
     /// <summary>aria 式的行标签，供无障碍与截图核对。</summary>
     public abstract string Role { get; }
 
+    /// <summary>
+    /// 会话内到达序号（<see cref="SessionRuntime.NextRowSeq"/>）：折叠归一以它为准，
+    /// 显示顺序不依赖集合位置；组头取该组首条成员的序号。
+    /// </summary>
+    public int Seq { get; set; }
+
     /// <summary>复制反馈态（nx `.msg-copy.copied{opacity:.9;color:ok}`）。</summary>
     [ObservableProperty]
     private bool _copied;
@@ -56,16 +65,28 @@ public abstract partial class TranscriptRow : ObservableObject
     /// </summary>
     public bool GroupOpen { get; set; }
 
+    /// <summary>
+    /// 相邻思考合并后，本行正文已并入更早一行：不再参与渲染窗口，等待从全量集合摘除。
+    /// CollectionChanged 的派发区间里会延后到回调之后摘除，避免重入修改同一个集合。
+    /// </summary>
+    public bool IsAbsorbed { get; set; }
+
     /// <summary>行被会话流丢弃时释放部署在行上的图片（G4：此前没有释放路径）。</summary>
     public virtual void Dispose()
     {
     }
 
+    /// <summary>从持久日志复活的行：再次被裁时不再写会话内档案（日志本身保留这一行）。</summary>
+    public bool RestoredFromJournal { get; set; }
+
+    /// <summary>从会话内档案复活的行：再次被裁时按原位置归还档案，历史不会因为翻页后裁剪而消失。</summary>
+    public bool RevealedFromArchive { get; set; }
+
     /// <summary>行内正文的字符数估算：会话按字节回收时用它做预算，行数达标也可能超量。</summary>
     public virtual int EstimatedChars => 0;
 
     /// <summary>
-    /// 被预算裁掉时留存的副本（<see cref="SessionRuntime.ArchivedRows"/>）；返回 null 表示不可归档，
+    /// 被预算裁掉时留存的副本（落盘由 <see cref="SessionArchive"/> 承接）；返回 null 表示不可归档，
     /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
     /// </summary>
     public virtual RowSnapshot? Snapshot() => null;
@@ -220,6 +241,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.User,
+        Seq = Seq,
         Text = Text,
         Chars = EstimatedChars,
         Images = Images.Select(i => new ImageRefSnapshot(i.FilePath, i.MimeType, i.Bytes)).ToList(),
@@ -297,6 +319,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.Assistant,
+        Seq = Seq,
         Text = Text,
         Chars = EstimatedChars,
     };
@@ -561,7 +584,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     private readonly System.Text.StringBuilder _stream = new();
     private bool _truncated;
     private int _flushed;
-    private readonly DateTime? _startedAt;
+    private DateTime? _startedAt;
     private DateTime? _endedAt;
 
     public ThoughtRow(string text, bool timed = true)
@@ -608,59 +631,11 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 
     public bool IsCollapsed => FoldMode == FoldMode.Collapsed;
 
-    private ToolBatchRow? _foldHost;
-
-    /// <summary>被相邻动词组吞并（Grok 的 ThoughtMember）：组收起时整行高度为 0。</summary>
-    public bool IsAbsorbed => _foldHost is not null;
-
-    public ToolBatchRow? FoldHost => _foldHost;
-
     /// <summary>
-    /// 会话流里是否画这一行：未吞并时总画；被吞并时随宿主批行展开，或思考本身被展开
-    /// （Grok 的 Transparent：手动打开的思考在组收起时也保留自己的行）。
+    /// 会话流里是否画这一行：思考始终占自己的时序位置（折叠态收成一行头），
+    /// 不再被相邻工具组吞并。保留属性供模板与探针绑定。
     /// </summary>
-    public bool IsVisibleInTranscript =>
-        _foldHost is null || _foldHost.IsOpen || FoldMode != FoldMode.Collapsed;
-
-    /// <summary>整行不画时连同 12px 行距一起收起（见 <see cref="TranscriptRow.ContainerMargin"/>）。</summary>
-    public override Thickness ContainerMargin =>
-        IsVisibleInTranscript ? new Thickness(0, 0, 0, 12) : default;
-
-    public void Absorb(ToolBatchRow host)
-    {
-        if (ReferenceEquals(_foldHost, host)) return;
-        ReleaseHost();
-        _foldHost = host;
-        host.AddAbsorbed(this);
-        host.PropertyChanged += OnHostPropertyChanged;
-        OnPropertyChanged(nameof(IsAbsorbed));
-        OnPropertyChanged(nameof(IsVisibleInTranscript));
-        OnPropertyChanged(nameof(ContainerMargin));
-    }
-
-    public void ReleaseHost()
-    {
-        if (_foldHost is not { } host) return;
-        host.PropertyChanged -= OnHostPropertyChanged;
-        _foldHost = null;
-        host.RemoveAbsorbed(this);
-        OnPropertyChanged(nameof(IsAbsorbed));
-        OnPropertyChanged(nameof(IsVisibleInTranscript));
-        OnPropertyChanged(nameof(ContainerMargin));
-    }
-
-    private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName != nameof(ToolBatchRow.IsOpen)) return;
-        OnPropertyChanged(nameof(IsVisibleInTranscript));
-        OnPropertyChanged(nameof(ContainerMargin));
-    }
-
-    public override void Dispose()
-    {
-        ReleaseHost();
-        base.Dispose();
-    }
+    public bool IsVisibleInTranscript => true;
 
     [ObservableProperty]
     private bool _isRunning = true;
@@ -674,6 +649,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.Thought,
+        Seq = Seq,
         Text = Text,
         FoldMode = FoldMode,
         Chars = EstimatedChars,
@@ -684,8 +660,9 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         _startedAt is { } start && _endedAt is { } end ? (end - start).TotalSeconds : null;
 
     /// <summary>
-    /// 结束思考段（正文开始 / 工具调用 / 新一轮思考 / 回合结束都会收束当前行）。
+    /// 结束思考段（正文开始 / 工具调用 / 回合结束都会收束当前行）。
     /// <paramref name="sticky"/> 是会话级结束态：默认 Collapsed，Ctrl+E 展开后为 Expanded。
+    /// 已结束的行不会再被 MarkDone 改写；后续到达的思考分片由 AppendThought 并入同一行。
     /// </summary>
     public void MarkDone(FoldMode sticky = FoldMode.Collapsed)
     {
@@ -695,6 +672,47 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         // Grok finish_running_with_time：已展开的保持，其余套用粘性思考态（默认忽略手动折叠）。
         FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
         OnPropertyChanged(nameof(HeadText));
+    }
+
+    /// <summary>
+    /// 把紧邻的后一段思考并入本行（两条工具调用之间最多一条思考）：
+    /// 正文按到达顺序拼接，运行态取并集，时长覆盖两段的起止。
+    /// </summary>
+    public void Absorb(ThoughtRow next)
+    {
+        if (ReferenceEquals(this, next)) return;
+        next.FlushStreaming();
+        var merged = Text + next.Text;
+        if (merged.Length > StreamCap.MaxChars)
+        {
+            merged = merged[..StreamCap.MaxChars] + StreamCap.Marker;
+            _truncated = true;
+        }
+        Text = merged;
+        _stream.Clear();
+        _stream.Append(merged);
+        _flushed = _stream.Length;
+        if (next._startedAt is { } nextStart && (_startedAt is null || nextStart < _startedAt))
+            _startedAt = nextStart;
+        if (next._endedAt is { } nextEnd && (_endedAt is null || nextEnd > _endedAt))
+            _endedAt = nextEnd;
+        if (next.IsRunning)
+        {
+            IsRunning = true;
+            _endedAt = null;
+            if (FoldMode == FoldMode.Collapsed) FoldMode = FoldMode.Preview;
+        }
+        OnPropertyChanged(nameof(HeadText));
+    }
+
+    /// <summary>新分片并入已结束的行时恢复运行态：表头回到「思考中」，收尾时重新计时。</summary>
+    public void Resume()
+    {
+        if (IsRunning) return;
+        IsRunning = true;
+        _endedAt = null;
+        // 运行中的思考回到尾部预览：收起态会把正文藏起来，实时分片就看不见了。
+        if (FoldMode == FoldMode.Collapsed) FoldMode = FoldMode.Preview;
     }
 
     /// <summary>表头下的正文：尾部预览与展开共用同一个 Markdown 控件（TailClipHost 负责裁切）。</summary>
@@ -732,8 +750,6 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         OnPropertyChanged(nameof(IsPreview));
         OnPropertyChanged(nameof(IsCollapsed));
         OnPropertyChanged(nameof(ShowThoughtBody));
-        OnPropertyChanged(nameof(IsVisibleInTranscript));
-        OnPropertyChanged(nameof(ContainerMargin));
     }
 }
 
@@ -959,6 +975,7 @@ public sealed partial class ToolRow : TranscriptRow
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.Tool,
+        Seq = Seq,
         CallId = CallId,
         Name = Name,
         KindTag = KindTag,
@@ -969,8 +986,41 @@ public sealed partial class ToolRow : TranscriptRow
         Sections = Sections
             .Select(s => new ToolSectionSnapshot(s.Label, s.Kind, s.Body, s.ImagePath))
             .ToList(),
+        OutputPath = _fullOutput.SpilledPath,
+        OutputLength = _fullOutput.Length,
         Chars = EstimatedChars,
     };
+
+    /// <summary>
+    /// 裁剪前拍快照：正文已经落盘时把文件所有权交给档案（<see cref="Snapshot"/> 之后
+    /// <see cref="ToolOutputStore.Dispose"/> 不再删除它），恢复时按路径回读全文。
+    /// </summary>
+    public RowSnapshot? SnapshotForArchive()
+    {
+        // 内存里还握着超过内联上限的全文时先落盘：档案记下文件位置，
+        // 恢复时才能拿回完整正文（内联段只保留了前 64000 字符）。
+        if (!_fullOutput.IsSpilled && _fullOutput.Length > SessionRuntime.MaxToolBodyChars)
+            _fullOutput.ForceSpill();
+        var snapshot = Snapshot();
+        if (snapshot?.OutputPath is not null) _fullOutput.Detach();
+        return snapshot;
+    }
+
+    /// <summary>复活归档工具行：接管档案里的全文文件，预览按需从文件首尾读取。</summary>
+    internal void AdoptSpilledOutput(string path, int length)
+    {
+        _fullOutput.AdoptSpilled(path, length);
+        _outputPreview = "";
+        _outputPreviewValid = false;
+        _previewSource = null;
+        _previewSourceValid = false;
+        OnPropertyChanged(nameof(PreviewText));
+        OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(HasPreview));
+        OnPropertyChanged(nameof(OutputSpilled));
+        OnPropertyChanged(nameof(OutputMemoryChars));
+        OnPropertyChanged(nameof(HasMoreOutput));
+    }
 
     [ObservableProperty]
     private string _title;
@@ -1054,10 +1104,14 @@ public sealed partial class ToolRow : TranscriptRow
     public void SetFullOutput(string text)
     {
         _fullOutput.Set(text);
-        // 预览直接按全文算：Grok 的 read 5+3 / execute 2+3 尾行来自真实末尾，不是内联前缀。
-        _outputPreview = FoldPreview.For(KindKey, text);
+        // 落盘后不能用整段正文算预览：预览源只留首尾有界片段，
+        // 否则 8M+ 字符的正文仍然被这一行完整持有，落盘等于没省内存。
+        var source = _fullOutput.IsSpilled
+            ? ToolOutputStore.BuildPreviewSource(text)
+            : text;
+        _outputPreview = FoldPreview.For(KindKey, source);
         _outputPreviewValid = true;
-        _previewSource = text;
+        _previewSource = source;
         _previewSourceValid = true;
         OnPropertyChanged(nameof(PreviewSource));
         OnPropertyChanged(nameof(HasMoreOutput));
@@ -1080,7 +1134,21 @@ public sealed partial class ToolRow : TranscriptRow
             if (DiffSection?.Body is { } diff) return FoldPreview.For(KindKey, diff);
             if (!_outputPreviewValid)
             {
-                _outputPreview = FoldPreview.For(KindKey, ReadFullOutput());
+                // 预览只取首尾视觉行：优先用有界的预览源，不为算预览把落盘全文读回 UI 线程。
+                var source = _previewSourceValid
+                    ? _previewSource ?? ""
+                    : _fullOutput.TryReadPreviewSource();
+                if (source is null)
+                {
+                    // 绑定可能先读 PreviewText 再读 PreviewSource：这里同样起一次后台加载。
+                    if (!_previewSourceLoading)
+                    {
+                        _previewSourceLoading = true;
+                        _ = LoadPreviewSourceAsync();
+                    }
+                    return "";
+                }
+                _outputPreview = FoldPreview.For(KindKey, source);
                 _outputPreviewValid = true;
             }
             return _outputPreview;
@@ -1098,13 +1166,64 @@ public sealed partial class ToolRow : TranscriptRow
         get
         {
             if (DiffSection?.Body is { } diff) return diff;
-            if (!_previewSourceValid)
+            if (!_previewSourceValid && !_previewSourceLoading)
             {
-                _previewSource = ReadFullOutput();
-                _previewSourceValid = true;
+                // 内存里能直接拿到就同步返回；正文刚落盘时交给后台读，绑定先显示空。
+                _previewSourceLoading = true;
+                if (_fullOutput.TryReadPreviewSource() is { } ready)
+                {
+                    _previewSource = ready;
+                    _previewSourceValid = true;
+                    _previewSourceLoading = false;
+                }
+                else
+                {
+                    _ = LoadPreviewSourceAsync();
+                    return "";
+                }
             }
             return _previewSource ?? "";
         }
+    }
+
+    private bool _previewSourceLoading;
+
+    private async Task LoadPreviewSourceAsync()
+    {
+        var source = await _fullOutput.ReadPreviewSourceAsync().ConfigureAwait(true);
+        _previewSourceLoading = false;
+        // 读盘期间又写入过正文：以 SetFullOutput 的新源为准，不覆盖。
+        if (_previewSourceValid) return;
+        _previewSource = source;
+        _previewSourceValid = true;
+        OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(PreviewText));
+        OnPropertyChanged(nameof(HasPreview));
+    }
+
+    /// <summary>预览源当前持有的字符数（探针核对落盘后不再持有全文）。</summary>
+    public int PreviewSourceChars => _previewSource?.Length ?? 0;
+
+    /// <summary>完整正文是否已落盘（内存里只留预览片段）。</summary>
+    public bool OutputSpilled => _fullOutput.IsSpilled;
+
+    /// <summary>工具正文在内存里直接持有的字符数（落盘后为 0），供进程字节预算按实际占用记账。</summary>
+    public int OutputMemoryChars => _fullOutput.InMemoryText.Length;
+
+    /// <summary>
+    /// 会话级工具正文合计超过预算时，把本行还留在内存的正文落盘。
+    /// 预览片段在落盘时就从内存折好，UI 不需要为这次降级再读一次文件。
+    /// </summary>
+    public void SpillOutputToDisk()
+    {
+        if (OutputMemoryChars == 0) return;
+        _fullOutput.ForceSpill();
+        _previewSource = null;
+        _previewSourceValid = false;
+        OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(OutputSpilled));
+        OnPropertyChanged(nameof(OutputMemoryChars));
+        OnPropertyChanged(nameof(HasMoreOutput));
     }
 
     /// <summary>WebSearch 的引用网站（按域名去重）；空时动词组头退回调用次数。</summary>
@@ -1153,7 +1272,9 @@ public sealed partial class ToolRow : TranscriptRow
     public override void Dispose()
     {
         foreach (var section in Sections) section.DisposeImage();
-        _fullOutput.Dispose();
+        // 落盘正文的释放可能要等写线程：放到后台，裁剪路径不为大文件同步等待。
+        var store = _fullOutput;
+        _ = Task.Run(store.Dispose);
         base.Dispose();
     }
 
@@ -1381,35 +1502,24 @@ public sealed partial class ToolBatchRow : TranscriptRow
 
     public string Family { get; }
 
+    /// <summary>组内的工具成员：状态 / 标签 / 复制只按工具聚合，思考不参与。</summary>
     public ObservableCollection<ToolRow> Items { get; } = [];
+
+    /// <summary>
+    /// 组内的有序条目（工具 + 已完成思考，按到达序号升序）：
+    /// 折叠态由组头代表；展开态模板按这份顺序输出，恢复「工具 → 思考 → 工具」的时序。
+    /// </summary>
+    public ObservableCollection<TranscriptRow> Entries { get; } = [];
 
     /// <summary>组内是否还有处于收起态的成员：只有它有资格做 verb run 的组头。</summary>
     public bool HasCollapsedMember => Items.Any(i => i.FoldMode == FoldMode.Collapsed);
-
-    /// <summary>被本组吞并的折叠思考（Grok 的 ThoughtMember）：组收起时它们高度为 0。</summary>
-    private readonly List<ThoughtRow> _absorbed = [];
-
-    public void AddAbsorbed(ThoughtRow thought)
-    {
-        if (!_absorbed.Contains(thought)) _absorbed.Add(thought);
-    }
-
-    public void RemoveAbsorbed(ThoughtRow thought) => _absorbed.Remove(thought);
-
-    /// <summary>组被裁掉 / 解散时释放吞并关系，思考恢复独立一行。</summary>
-    public void ReleaseThoughts()
-    {
-        if (_absorbed.Count == 0) return;
-        foreach (var thought in _absorbed.ToArray()) thought.ReleaseHost();
-        _absorbed.Clear();
-    }
 
     public override int EstimatedChars
     {
         get
         {
             var chars = 0;
-            foreach (var item in Items) chars += item.EstimatedChars;
+            foreach (var entry in Entries) chars += entry.EstimatedChars;
             return chars;
         }
     }
@@ -1452,32 +1562,79 @@ public sealed partial class ToolBatchRow : TranscriptRow
 
     public void Add(ToolRow row)
     {
-        var wasEmpty = Items.Count == 0;
+        var wasEmpty = Entries.Count == 0;
         Attach(row);
         Items.Add(row);
-        // 新组的展开态跟随组起点（Grok 的 expanded_groups 按起始条目记键）。
+        InsertEntry(row);
+        // 新组的展开态跟随组起点（Grok 的 expanded_groups 按起始条目记键），到达序号同理。
         if (wasEmpty) IsOpen = row.GroupOpen;
+        Seq = Entries[0].Seq;
         Refresh();
     }
 
     public void Insert(int index, ToolRow row)
     {
-        var wasEmpty = Items.Count == 0;
+        var wasEmpty = Entries.Count == 0;
         Attach(row);
         Items.Insert(index, row);
+        InsertEntry(row);
         if (wasEmpty) IsOpen = row.GroupOpen;
+        Seq = Entries[0].Seq;
         Refresh();
+    }
+
+    /// <summary>把一条已完成思考并进组内条目（不参与工具状态聚合）。</summary>
+    public void AddThought(ThoughtRow thought)
+    {
+        if (Entries.Contains(thought)) return;
+        InsertEntry(thought);
+        Seq = Entries[0].Seq;
+    }
+
+    /// <summary>用一组有序条目重建组内集合（合并 / 转移组时复用组头）。</summary>
+    public void SetEntries(IEnumerable<TranscriptRow> entries, bool? initialOpen = null)
+    {
+        DetachEntries();
+        foreach (var entry in entries.OrderBy(e => e.Seq))
+        {
+            if (entry is ToolRow tool)
+            {
+                Attach(tool);
+                Items.Add(tool);
+            }
+            Entries.Add(entry);
+        }
+        if (Entries.Count > 0) Seq = Entries[0].Seq;
+        if (initialOpen.HasValue) IsOpen = initialOpen.Value;
+        Refresh();
+    }
+
+    /// <summary>摘下全部条目（不释放行对象），供组解散 / 合并时转移所有权。</summary>
+    public List<TranscriptRow> TakeEntries()
+    {
+        var entries = Entries.ToList();
+        DetachEntries();
+        return entries;
     }
 
     public bool Remove(TranscriptRow row)
     {
-        if (row is not ToolRow tool) return false;
-        var index = Items.IndexOf(tool);
-        if (index < 0) return false;
-        Items.RemoveAt(index);
-        tool.PropertyChanged -= OnItemChanged;
-        // 组起点被移走时，展开键随之失效（Grok 只认当前首条）。
-        if (index == 0 && Items.Count > 0) IsOpen = Items[0].GroupOpen;
+        if (row is ToolRow tool)
+        {
+            var index = Items.IndexOf(tool);
+            if (index < 0) return false;
+            Items.RemoveAt(index);
+            tool.PropertyChanged -= OnItemChanged;
+            // 组起点被移走时，展开键随之失效（Grok 只认当前首条）。
+            if (index == 0 && Items.Count > 0) IsOpen = Items[0].GroupOpen;
+        }
+        else if (row is not ThoughtRow)
+        {
+            return false;
+        }
+
+        if (!Entries.Remove(row)) return false;
+        if (Entries.Count > 0) Seq = Entries[0].Seq;
         Refresh();
         return true;
     }
@@ -1486,18 +1643,16 @@ public sealed partial class ToolBatchRow : TranscriptRow
     public override void Dispose()
     {
         foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
-        ReleaseThoughts();
         base.Dispose();
     }
 
     /// <summary>
-    /// 整批永久丢弃（Reset / 重建）：成员工具行的图片也要释放（审计 D-14）。
+    /// 整批永久丢弃（Reset / 重建）：成员工具行与思考行一起释放（审计 D-14）。
     /// 裁剪出渲染窗口只走 <see cref="Dispose"/>——成员还在全量集合里，之后可能回到窗口。
     /// </summary>
     public void Discard()
     {
-        ReleaseThoughts();
-        foreach (var item in Items) item.Dispose();
+        foreach (var entry in Entries) entry.Dispose();
         Dispose();
     }
 
@@ -1523,6 +1678,22 @@ public sealed partial class ToolBatchRow : TranscriptRow
             }
             return sb.ToString();
         }
+    }
+
+    /// <summary>摘下全部条目（不释放行对象）：解除工具订阅，清空两份集合。</summary>
+    private void DetachEntries()
+    {
+        foreach (var item in Items) item.PropertyChanged -= OnItemChanged;
+        Items.Clear();
+        Entries.Clear();
+    }
+
+    /// <summary>按到达序号插入条目；同序号保持先到先排。</summary>
+    private void InsertEntry(TranscriptRow row)
+    {
+        var index = Entries.Count;
+        while (index > 0 && Entries[index - 1].Seq > row.Seq) index--;
+        Entries.Insert(index, row);
     }
 
     private void Attach(ToolRow row) => row.PropertyChanged += OnItemChanged;
@@ -1788,7 +1959,7 @@ public sealed partial class SystemRow(string text) : TranscriptRow
     public override string Role => "system";
 
     public override RowSnapshot? Snapshot() =>
-        new() { Kind = RowSnapshotKind.System, Text = Text, Chars = EstimatedChars };
+        new() { Kind = RowSnapshotKind.System, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
 public sealed partial class LogRow(string text, string category = "event") : TranscriptRow
@@ -1804,6 +1975,7 @@ public sealed partial class LogRow(string text, string category = "event") : Tra
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.Log,
+        Seq = Seq,
         Text = Text,
         Category = Category,
         Chars = EstimatedChars,
@@ -1819,7 +1991,7 @@ public sealed partial class ErrorRow(string text) : TranscriptRow
     public override string Role => "error";
 
     public override RowSnapshot? Snapshot() =>
-        new() { Kind = RowSnapshotKind.Error, Text = Text, Chars = EstimatedChars };
+        new() { Kind = RowSnapshotKind.Error, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
 // ───────────────────────────── 卡片：权限 / 提问 ─────────────────────────────
@@ -2258,6 +2430,7 @@ public sealed partial class PlanRow : TranscriptRow
     public override RowSnapshot? Snapshot() => new()
     {
         Kind = RowSnapshotKind.Plan,
+        Seq = Seq,
         PlanEntries = Entries
             .Select(e => new PlanEntrySnapshot(e.Content, e.Status, e.Priority))
             .ToList(),

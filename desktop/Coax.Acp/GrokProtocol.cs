@@ -59,6 +59,12 @@ public static class GrokProtocol
         public const string TaskCompleted = "x.ai/task_completed";
         public const string AskUserQuestion = "x.ai/ask_user_question";
 
+        /// <summary>
+        /// COAX 的压缩协议 seam：把本地有界摘要交给 agent，让它压缩模型侧上下文。
+        /// agent 未实现时按普通 JSON-RPC 错误返回，客户端捕获后只保留本地摘要态。
+        /// </summary>
+        public const string SessionCompact = "x.ai/session/compact";
+
         /// <summary>grok 退出计划模式的强类型反向请求（响应 <c>{outcome}</c> 三态）。</summary>
         public const string ExitPlanMode = "_x.ai/exit_plan_mode";
     }

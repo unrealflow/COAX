@@ -9,11 +9,26 @@ namespace Coax.Desktop.Services;
 /// <summary>一次回合快照的结果。</summary>
 public sealed record TurnSnapshotResult(bool Recorded, string Commit, string Ref, string Tree, string Note)
 {
-    /// <summary>本轮之前的提交（第一轮为空）。台账的写前基线从这里取。</summary>
+    /// <summary>本轮的写前基线（发送时拍的 base；回退时是上一轮 end）。台账从这里取。</summary>
     public string PrevCommit { get; init; } = "";
+
+    /// <summary>base 抓取失败、退回上一轮 end 作基线。</summary>
+    public bool BaselineFallback { get; init; }
 
     public static TurnSnapshotResult Skipped(string note, string tree = "") =>
         new(false, "", "", tree, note);
+}
+
+/// <summary>
+/// 发送时拍下的基线：回合结束用它算 base→end。TurnId / Stamp / Sequence 与 end ref 共用，
+/// 保证同一轮的两条 ref 能被列表配对。
+/// </summary>
+public sealed record TurnBaseline(
+    bool Recorded, string TurnId, string BaseCommit, string BaseRef, string Stamp, int Sequence, string Tree,
+    string Note)
+{
+    public static TurnBaseline Skipped(string turnId, string note) =>
+        new(false, turnId, "", "", "", 0, "", note);
 }
 
 /// <summary>
@@ -96,9 +111,82 @@ public sealed class TurnHistoryService : IDisposable
         _cleanupTimer = null;
     }
 
-    /// <summary>记录一轮结束后的工作区。与上一轮 tree 相同则不产生空提交。</summary>
-    public async Task<TurnSnapshotResult> SnapshotAsync(string message, string turnId, string model,
-        Func<bool>? stillCurrent = null, CancellationToken ct = default)
+    /// <summary>
+    /// 用户发送时拍基线：扫描工作区 → 写 tree → 无父提交 → <c>refs/turns/&lt;utc&gt;-&lt;seq&gt;-base</c>。
+    /// 必须早于 agent 第一次写盘；tree 与上一轮相同时复用上一提交，只新增 base ref。
+    /// </summary>
+    public async Task<TurnBaseline> CaptureBaselineAsync(string message, string turnId, string model,
+        CancellationToken ct = default)
+    {
+        if (Paused) return TurnBaseline.Skipped(turnId, "回合快照已暂停");
+        if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false))
+            return TurnBaseline.Skipped(turnId, "非 Git 工作区");
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await EnsureRepositoryAsync().ConfigureAwait(false);
+            var state = ReadState();
+            var status = await GitAsync(ct, "status", "--porcelain=v1", "-z", "--no-renames",
+                "--untracked-files=all").ConfigureAwait(false);
+            if (status.Code != 0)
+                return TurnBaseline.Skipped(turnId, "基线 status 失败：" + FirstLine(status.Err));
+
+            var (addPaths, removePaths, skipped, skippedNow) =
+                await SelectTextChangesAsync(state, status.Out, ct).ConfigureAwait(false);
+            var next = state with { Skipped = skipped };
+            var apply = await ApplyChangesAsync(addPaths, removePaths, ct).ConfigureAwait(false);
+            if (apply.Length > 0) return TurnBaseline.Skipped(turnId, apply);
+
+            var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
+            var tree = writeTree.Out.Trim();
+            if (writeTree.Code != 0 || tree.Length == 0)
+                return TurnBaseline.Skipped(turnId, "write-tree 失败：" + FirstLine(writeTree.Err));
+
+            // tree 没变：复用上一轮提交，避免每轮都产生同内容的空提交。
+            string commit;
+            if (string.Equals(tree, state.LastTree, StringComparison.Ordinal) && state.LastCommit.Length > 0)
+            {
+                commit = state.LastCommit;
+            }
+            else
+            {
+                var text = CommitMessage(message, turnId, model, "base", "");
+                var run = await GitAsync(ct, "commit-tree", tree, "-m", text).ConfigureAwait(false);
+                commit = run.Out.Trim();
+                if (run.Code != 0 || commit.Length == 0)
+                    return TurnBaseline.Skipped(turnId, "commit-tree 失败：" + FirstLine(run.Err));
+            }
+
+            var seq = state.Sequence + 1;
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            var reference = $"refs/turns/{stamp}-{seq:D4}-base";
+            var update = await GitAsync(ct, "update-ref", reference, commit).ConfigureAwait(false);
+            if (update.Code != 0)
+                return TurnBaseline.Skipped(turnId, "update-ref 失败：" + FirstLine(update.Err));
+
+            // HEAD 停在 base：end 的 status 只报本轮改动。
+            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
+            WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
+            if (skippedNow > 0) _log($"回合快照跳过 {skippedNow} 个二进制 / 超大文件");
+            return new TurnBaseline(true, turnId, commit, reference, stamp, seq, tree, "");
+        }
+        catch (Exception ex)
+        {
+            return TurnBaseline.Skipped(turnId, ex.Message);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 回合完成：以发送时的 base 为起点拍 end，写 <c>refs/turns/&lt;utc&gt;-&lt;seq&gt;-end</c>。
+    /// 与 base 相同则不产生新提交，end ref 直接指向 base；base 拿不到时回退到上一轮 end 并标记。
+    /// </summary>
+    public async Task<TurnSnapshotResult> EndTurnAsync(string message, string turnId, string model,
+        TurnBaseline? baseline, Func<bool>? stillCurrent = null, CancellationToken ct = default)
     {
         if (Paused) return TurnSnapshotResult.Skipped("回合快照已暂停");
         if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false))
@@ -107,11 +195,19 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            // 排队期间下一回合已经开始：本轮的文件状态已经不可界定，放弃记录而不是错误归属。
             if (stillCurrent is not null && !stillCurrent())
                 return TurnSnapshotResult.Skipped("下一回合已开始");
+
             await EnsureRepositoryAsync().ConfigureAwait(false);
             var state = ReadState();
+            var baseCommit = baseline?.BaseCommit ?? "";
+            var fallback = false;
+            if (baseCommit.Length == 0 && state.LastCommit.Length > 0)
+            {
+                baseCommit = state.LastCommit;
+                fallback = true;
+            }
+
             var status = await GitAsync(ct, "status", "--porcelain=v1", "-z", "--no-renames",
                 "--untracked-files=all").ConfigureAwait(false);
             if (status.Code != 0)
@@ -120,49 +216,51 @@ public sealed class TurnHistoryService : IDisposable
             var (addPaths, removePaths, skipped, skippedNow) =
                 await SelectTextChangesAsync(state, status.Out, ct).ConfigureAwait(false);
             var next = state with { Skipped = skipped };
-
-            foreach (var chunk in Chunk(addPaths, AddBatchSize))
-            {
-                var add = await GitAsync(ct, ["add", "--", .. chunk]).ConfigureAwait(false);
-                if (add.Code != 0) return TurnSnapshotResult.Skipped("add 失败：" + FirstLine(add.Err));
-            }
-            foreach (var chunk in Chunk(removePaths, AddBatchSize))
-            {
-                var remove = await GitAsync(ct, ["update-index", "--force-remove", "--", .. chunk])
-                    .ConfigureAwait(false);
-                if (remove.Code != 0)
-                    return TurnSnapshotResult.Skipped("记录删除失败：" + FirstLine(remove.Err));
-            }
+            var apply = await ApplyChangesAsync(addPaths, removePaths, ct).ConfigureAwait(false);
+            if (apply.Length > 0) return TurnSnapshotResult.Skipped(apply);
 
             var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
             var tree = writeTree.Out.Trim();
             if (writeTree.Code != 0 || tree.Length == 0)
                 return TurnSnapshotResult.Skipped("write-tree 失败：" + FirstLine(writeTree.Err));
-            if (string.Equals(tree, state.LastTree, StringComparison.Ordinal))
+
+            var seq = baseline?.Sequence ?? state.Sequence + 1;
+            var stamp = baseline?.Stamp;
+            if (string.IsNullOrEmpty(stamp))
+                stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            var reference = $"refs/turns/{stamp}-{seq:D4}-end";
+
+            var changed = baseCommit.Length == 0 ||
+                          !string.Equals(tree, state.LastTree, StringComparison.Ordinal);
+            string commit;
+            string note;
+            if (!changed)
             {
-                WriteState(next);
-                return TurnSnapshotResult.Skipped("本轮无改动", tree);
+                commit = baseCommit;
+                note = "本轮无改动";
+            }
+            else
+            {
+                var text = CommitMessage(message, turnId, model, "end", baseCommit);
+                var run = await GitAsync(ct, "commit-tree", tree, "-m", text).ConfigureAwait(false);
+                commit = run.Out.Trim();
+                if (run.Code != 0 || commit.Length == 0)
+                    return TurnSnapshotResult.Skipped("commit-tree 失败：" + FirstLine(run.Err));
+                note = text;
             }
 
-            var text = CommitMessage(message, turnId, model);
-            var commit = await GitAsync(ct, "commit-tree", tree, "-m", text).ConfigureAwait(false);
-            var hash = commit.Out.Trim();
-            if (commit.Code != 0 || hash.Length == 0)
-                return TurnSnapshotResult.Skipped("commit-tree 失败：" + FirstLine(commit.Err));
-
-            var seq = state.Sequence + 1;
-            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
-            var reference = $"refs/turns/{stamp}-{seq:D4}";
-            var update = await GitAsync(ct, "update-ref", reference, hash).ConfigureAwait(false);
+            var update = await GitAsync(ct, "update-ref", reference, commit).ConfigureAwait(false);
             if (update.Code != 0)
                 return TurnSnapshotResult.Skipped("update-ref 失败：" + FirstLine(update.Err));
+            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
 
-            // HEAD 停在上一轮提交：下一轮 status 才能只报增量，清理时也不会保活已删的提交。
-            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", hash).ConfigureAwait(false);
-
-            WriteState(next with { LastCommit = hash, LastTree = tree, Sequence = seq });
+            WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
             if (skippedNow > 0) _log($"回合快照跳过 {skippedNow} 个二进制 / 超大文件");
-            return new TurnSnapshotResult(true, hash, reference, tree, text) { PrevCommit = state.LastCommit };
+            return new TurnSnapshotResult(changed, commit, reference, tree, note)
+            {
+                PrevCommit = baseCommit,
+                BaselineFallback = fallback,
+            };
         }
         catch (Exception ex)
         {
@@ -174,7 +272,28 @@ public sealed class TurnHistoryService : IDisposable
         }
     }
 
-    /// <summary>回合列表（新的在前）：ref、commit、时间、首行说明。</summary>
+    /// <summary>把文本变更加进影子索引；成功返回空串，失败返回可读原因。</summary>
+    private async Task<string> ApplyChangesAsync(List<string> addPaths, List<string> removePaths,
+        CancellationToken ct)
+    {
+        foreach (var chunk in Chunk(addPaths, AddBatchSize))
+        {
+            var add = await GitAsync(ct, ["add", "--", .. chunk]).ConfigureAwait(false);
+            if (add.Code != 0) return "add 失败：" + FirstLine(add.Err);
+        }
+        foreach (var chunk in Chunk(removePaths, AddBatchSize))
+        {
+            var remove = await GitAsync(ct, ["update-index", "--force-remove", "--", .. chunk])
+                .ConfigureAwait(false);
+            if (remove.Code != 0) return "记录删除失败：" + FirstLine(remove.Err);
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// 回合列表（新的在前）：每轮一行，base / end 按 ref 前缀配对。
+    /// 只有 base 的未完成轮（发送后崩溃）不列出；它们的提交仍由 base ref 保活到过期清理。
+    /// </summary>
     public async Task<IReadOnlyList<TurnRecord>> ListAsync(CancellationToken ct = default)
     {
         if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false)) return [];
@@ -183,17 +302,45 @@ public sealed class TurnHistoryService : IDisposable
         {
             await EnsureRepositoryAsync().ConfigureAwait(false);
             var run = await GitAsync(ct, "for-each-ref", "--sort=-refname",
-                "--format=%(refname:short)%09%(objectname)%09%(creatordate:iso8601)%09%(subject)", "refs/turns")
+                "--format=%(refname)%09%(objectname)%09%(creatordate:iso8601)%09%(subject)", "refs/turns")
                 .ConfigureAwait(false);
             if (run.Code != 0) return [];
-            var list = new List<TurnRecord>();
+
+            var groups = new Dictionary<string, TurnGroup>(StringComparer.Ordinal);
             foreach (var line in run.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 var parts = line.Split('\t');
                 if (parts.Length < 4) continue;
-                list.Add(new TurnRecord(parts[0], parts[1], parts[2], parts[3]));
+                var name = parts[0].Trim();
+                var suffix = name.EndsWith("-base", StringComparison.Ordinal) ? "-base"
+                    : name.EndsWith("-end", StringComparison.Ordinal) ? "-end" : "";
+                if (suffix.Length == 0) continue;
+                var key = name[..^suffix.Length];
+                if (!groups.TryGetValue(key, out var group)) group = new TurnGroup(key);
+                if (suffix == "-base")
+                {
+                    group.BaseCommit = parts[1];
+                    group.BaseRef = ShortRef(name);
+                }
+                else
+                {
+                    group.EndCommit = parts[1];
+                    group.EndRef = ShortRef(name);
+                    group.CreatedAt = parts[2];
+                    group.Subject = parts[3];
+                }
+                groups[key] = group;
             }
-            return list;
+
+            return groups.Values
+                .Where(g => g.EndCommit.Length > 0)
+                .OrderByDescending(g => g.Key, StringComparer.Ordinal)
+                .Select(g => new TurnRecord(g.EndRef, g.EndCommit, g.CreatedAt, g.Subject)
+                {
+                    BaseCommit = g.BaseCommit,
+                    BaseRef = g.BaseRef,
+                })
+                .ToList();
         }
         finally
         {
@@ -221,10 +368,11 @@ public sealed class TurnHistoryService : IDisposable
     }
 
     /// <summary>
-    /// 最近一轮提交里某文件的整文件内容（当前回合的写前基线）。
+    /// 指定提交里某文件的整文件内容（当前回合的写前基线）。<paramref name="commit"/> 为空时取最近一次提交。
     /// 工作区外路径、没有快照、文件不在快照里都返回 null。
     /// </summary>
-    public async Task<string?> BaselineOfFileAsync(string absolutePath, CancellationToken ct = default)
+    public async Task<string?> BaselineOfFileAsync(string absolutePath, string commit = "",
+        CancellationToken ct = default)
     {
         if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false)) return null;
         if (!TryRelative(absolutePath, out var relative)) return null;
@@ -232,12 +380,12 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var state = ReadState();
-            if (state.LastCommit.Length == 0) return null;
-            var size = await GitAsync(ct, "cat-file", "-s", $"{state.LastCommit}:{relative}").ConfigureAwait(false);
+            var target = commit.Length > 0 ? commit : ReadState().LastCommit;
+            if (target.Length == 0) return null;
+            var size = await GitAsync(ct, "cat-file", "-s", $"{target}:{relative}").ConfigureAwait(false);
             if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes)
                 return null;
-            var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{state.LastCommit}:{relative}")
+            var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{target}:{relative}")
                 .ConfigureAwait(false);
             return blob is null ? null : DecodeText(blob);
         }
@@ -381,8 +529,9 @@ public sealed class TurnHistoryService : IDisposable
     }
 
     /// <summary>
-    /// 回到 <paramref name="commit"/> 的工作区状态。先核对磁盘仍与最近一轮一致，
-    /// 不一致时拒绝覆盖（返回 false 与冲突文件说明）。
+    /// 回到 <paramref name="commit"/> 的工作区状态。守卫只核对快照跟踪过的路径：
+    /// 已跟踪文件比对 HEAD（工作区 + 索引），未跟踪文件排除跳过的二进制 / 超大文件；
+    /// 恢复后索引、HEAD 与 state 一起回到目标回合，下一轮从恢复点继续做增量。
     /// </summary>
     public async Task<(bool Ok, string Message)> RestoreAsync(string commit, CancellationToken ct = default)
     {
@@ -392,20 +541,8 @@ public sealed class TurnHistoryService : IDisposable
         {
             await EnsureRepositoryAsync().ConfigureAwait(false);
             var state = ReadState();
-            if (state.LastCommit.Length > 0)
-            {
-                // 工作区 vs 最近一轮快照：porcelain 同时包含未跟踪文件，避免恢复时覆盖快照后新写的文件。
-                var dirty = await GitAsync(ct, "status", "--porcelain=v1", "-z", "--no-renames",
-                    "--untracked-files=all").ConfigureAwait(false);
-                if (dirty.Code != 0) return (false, "核对磁盘失败：" + FirstLine(dirty.Err));
-                if (dirty.Out.Trim('\0', '\n', '\r', ' ').Length > 0)
-                {
-                    var first = dirty.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(item => item.Length > 3 ? item[3..] : item)
-                        .FirstOrDefault() ?? "";
-                    return (false, "磁盘内容已不是最近一轮快照，拒绝覆盖：" + FirstLine(first));
-                }
-            }
+            var conflict = await FindRestoreConflictAsync(state, ct).ConfigureAwait(false);
+            if (conflict is not null) return (false, "磁盘内容已不是最近一轮快照，拒绝覆盖：" + conflict);
 
             var tree = await GitAsync(ct, "ls-tree", "-r", "-z", "--name-only", commit).ConfigureAwait(false);
             if (tree.Code != 0) return (false, "读取快照文件列表失败：" + FirstLine(tree.Err));
@@ -417,7 +554,8 @@ public sealed class TurnHistoryService : IDisposable
                 if (full is null) continue;
                 var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
                 if (blob is null) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                var dir = Path.GetDirectoryName(full);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 await File.WriteAllBytesAsync(full, blob, ct).ConfigureAwait(false);
             }
 
@@ -438,12 +576,16 @@ public sealed class TurnHistoryService : IDisposable
                 }
             }
 
-            // 恢复后索引与工作区对齐，下一次快照才有正确基线。
-            await GitAsync(ct, "add", "-A").ConfigureAwait(false);
-            var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
-            var newTree = writeTree.Out.Trim();
-            WriteState(new TurnState(_cwd, state.LastCommit, newTree.Length > 0 ? newTree : state.LastTree,
-                state.Sequence, state.Skipped));
+            // 索引直接对齐目标 tree：不再 add -A，避免把快照本来跳过的二进制重新加进来。
+            var readTree = await GitAsync(ct, "read-tree", commit).ConfigureAwait(false);
+            if (readTree.Code != 0)
+                return (false, "对齐索引失败：" + FirstLine(readTree.Err));
+            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
+            var targetTree = await GitAsync(ct, "rev-parse", $"{commit}^{{tree}}").ConfigureAwait(false);
+            var nextTree = targetTree.Code == 0 && targetTree.Out.Trim().Length > 0
+                ? targetTree.Out.Trim()
+                : state.LastTree;
+            WriteState(state with { LastCommit = commit, LastTree = nextTree });
             return (true, $"已恢复到 {commit[..Math.Min(12, commit.Length)]}（{paths.Length} 个文件）");
         }
         catch (Exception ex)
@@ -454,6 +596,48 @@ public sealed class TurnHistoryService : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// 恢复守卫：已跟踪文件用 <c>diff --quiet HEAD</c> 比对工作区与索引；
+    /// 未跟踪文件排除 <c>state.Skipped</c> 与按现行规则判为二进制 / 超 5 MB 的路径后仍非空即冲突。
+    /// </summary>
+    private async Task<string?> FindRestoreConflictAsync(TurnState state, CancellationToken ct)
+    {
+        if (state.LastCommit.Length == 0) return null;
+
+        var workTree = await GitAsync(ct, "diff", "--quiet", "HEAD", "--").ConfigureAwait(false);
+        if (workTree.Code == 1)
+            return await FirstZPathAsync(ct, "diff", "--name-only", "-z", "HEAD", "--").ConfigureAwait(false)
+                   ?? "(已跟踪文件)";
+        if (workTree.Code != 0) return "核对工作区失败：" + FirstLine(workTree.Err);
+
+        var index = await GitAsync(ct, "diff", "--cached", "--quiet", "HEAD", "--").ConfigureAwait(false);
+        if (index.Code == 1)
+            return await FirstZPathAsync(ct, "diff", "--cached", "--name-only", "-z", "HEAD", "--")
+                       .ConfigureAwait(false) ?? "(索引)";
+        if (index.Code != 0) return "核对索引失败：" + FirstLine(index.Err);
+
+        var others = await GitAsync(ct, "ls-files", "--others", "--exclude-standard", "-z")
+            .ConfigureAwait(false);
+        if (others.Code != 0) return "核对未跟踪文件失败：" + FirstLine(others.Err);
+        foreach (var path in others.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (state.Skipped.ContainsKey(path)) continue;
+            var full = SafeCombine(path);
+            if (full is null || !File.Exists(full)) continue;
+            var info = new FileInfo(full);
+            if (info.Length > MaxTextBytes || !IsTextFile(full, info.Length)) continue;
+            return path;
+        }
+        return null;
+    }
+
+    private async Task<string?> FirstZPathAsync(CancellationToken ct, params string[] args)
+    {
+        var run = await GitAsync(ct, args).ConfigureAwait(false);
+        if (run.Code != 0) return null;
+        return run.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
     }
 
     /// <summary>删除超过保留期的 ref，再清 reflog 与不可达对象。</summary>
@@ -688,9 +872,9 @@ public sealed class TurnHistoryService : IDisposable
         try
         {
             if (!File.Exists(_statePath))
-                return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase));
+                return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase), "");
             if (JsonNode.Parse(File.ReadAllText(_statePath)) is not JsonObject json)
-                return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase));
+                return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase), "");
             var skipped = new Dictionary<string, SkippedFile>(StringComparer.OrdinalIgnoreCase);
             if (json["skipped"] is JsonObject map)
             {
@@ -707,11 +891,12 @@ public sealed class TurnHistoryService : IDisposable
                 json["lastCommit"]?.GetValue<string>() ?? "",
                 json["lastTree"]?.GetValue<string>() ?? "",
                 json["sequence"]?.GetValue<int>() ?? 0,
-                skipped);
+                skipped,
+                json["lastTurnId"]?.GetValue<string>() ?? "");
         }
         catch (Exception)
         {
-            return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase));
+            return new TurnState(_cwd, "", "", 0, new(StringComparer.OrdinalIgnoreCase), "");
         }
     }
 
@@ -735,6 +920,7 @@ public sealed class TurnHistoryService : IDisposable
                 ["lastCommit"] = state.LastCommit,
                 ["lastTree"] = state.LastTree,
                 ["sequence"] = state.Sequence,
+                ["lastTurnId"] = state.LastTurnId,
                 ["updatedAt"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 ["skipped"] = skipped,
             };
@@ -828,15 +1014,21 @@ public sealed class TurnHistoryService : IDisposable
     private static string DecodeText(byte[] bytes) =>
         new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false).GetString(bytes);
 
-    private static string CommitMessage(string message, string turnId, string model)
+    private static string CommitMessage(string message, string turnId, string model, string kind, string baseCommit)
     {
         var first = (message ?? "").Replace('\r', ' ').Split('\n')[0].Trim();
         if (first.Length > 120) first = first[..120] + "…";
         if (first.Length == 0) first = "(无输入文本)";
         var time = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var meta = string.IsNullOrWhiteSpace(model) ? turnId : $"{turnId} · {model}";
-        return $"{first}\n\n回合：{meta}\n时间：{time}";
+        var trailer = $"\n\nCoax-Turn: {turnId}\nCoax-Kind: {kind}";
+        if (kind == "end" && baseCommit.Length > 0) trailer += $"\nCoax-Base: {baseCommit}";
+        return $"{first}\n\n回合：{meta}\n时间：{time}" + trailer;
     }
+
+    /// <summary>refs/turns/... 去掉 refs/ 前缀，供列表显示。</summary>
+    private static string ShortRef(string reference) =>
+        reference.StartsWith("refs/", StringComparison.Ordinal) ? reference["refs/".Length..] : reference;
 
     /// <summary>绝对路径转影子仓库内的相对路径；工作区外返回 false。</summary>
     private bool TryRelative(string absolutePath, out string relative)
@@ -895,8 +1087,20 @@ public sealed class TurnHistoryService : IDisposable
         return line.Length > 160 ? line[..160] + "…" : line;
     }
 
+    /// <summary>ListAsync 的配对中间态：同一 ref 前缀下的 base / end。</summary>
+    private sealed class TurnGroup(string key)
+    {
+        public string Key { get; } = key;
+        public string BaseCommit { get; set; } = "";
+        public string BaseRef { get; set; } = "";
+        public string EndCommit { get; set; } = "";
+        public string EndRef { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
+        public string Subject { get; set; } = "";
+    }
+
     private sealed record TurnState(string Workspace, string LastCommit, string LastTree, int Sequence,
-        Dictionary<string, SkippedFile> Skipped);
+        Dictionary<string, SkippedFile> Skipped, string LastTurnId);
 
     private readonly record struct SkippedFile(long Size, long Mtime);
 
@@ -955,6 +1159,12 @@ public sealed record TurnChange(
 /// <summary>回合列表的一行（ref / commit / 创建时间 / 提交说明首行）。</summary>
 public sealed record TurnRecord(string Ref, string Commit, string CreatedAt, string Subject)
 {
+    /// <summary>本轮发送时的基线提交（diff 左栏与撤销来源）。</summary>
+    public string BaseCommit { get; init; } = "";
+
+    /// <summary>本轮基线的 ref（诊断用）。</summary>
+    public string BaseRef { get; init; } = "";
+
     public string ShortCommit => Commit.Length > 12 ? Commit[..12] : Commit;
 
     public string Label => $"{CreatedAt} · {Subject}";

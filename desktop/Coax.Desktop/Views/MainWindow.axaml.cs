@@ -41,6 +41,15 @@ public partial class MainWindow : Window
     private double _anchorExtentLast;
     private int _anchorTicks;
     private int _anchorStable;
+    /// <summary>被点的那一行；它是精确几何（不依赖 extent 估算），优先用它精修。</summary>
+    private TranscriptRow? _anchorPrimary;
+    /// <summary>被点行在视口里的初始顶边；点击时未实现则为 NaN。</summary>
+    private double _anchorPrimaryTop = double.NaN;
+    /// <summary>锚点目标偏移。瞬时 extent 把偏移夹走时保留目标，extent 恢复后补写。</summary>
+    private double _anchorTarget;
+    private bool _anchorTargetPending;
+    /// <summary>锚点真的移动过视口：结束时若仍在跟随态，要脱离跟随，否则下一片流式内容会拽底。</summary>
+    private bool _anchorShifted;
     /// <summary>取证（<c>--mem-soak-input</c>）：模拟持续键鼠输入并连续滚动会话流的定时器。</summary>
     private DispatcherTimer? _memSoakTimer;
     private bool _memSoakUp;
@@ -5660,6 +5669,7 @@ string ComposerChildren(string shellName)
             Program.Forwarded -= OnForwarded;
             // 静态事件持的是窗口实例：关窗必须摘掉，否则整个窗口被事件表留住。
             TranscriptAutoScroll.StateChanged -= OnTranscriptScrollStateChanged;
+            TranscriptAutoScroll.ScrollIntent -= OnTranscriptScrollIntent;
             if (_vm is { } closingVm) closingVm.SessionAttention -= OnSessionAttention;
             _closeApproved = true;
             Close();
@@ -5978,6 +5988,7 @@ string ComposerChildren(string shellName)
         vm.AgentTerminals.OutputAppended -= OnAgentTerminalOutputAppended;
         // 静态事件：换工作区时摘掉，避免同一窗口重复订阅。
         TranscriptAutoScroll.StateChanged -= OnTranscriptScrollStateChanged;
+        TranscriptAutoScroll.ScrollIntent -= OnTranscriptScrollIntent;
     }
 
     private void Hook()
@@ -6050,6 +6061,16 @@ string ComposerChildren(string shellName)
         if (Program.MemSoakInput && _memSoakTimer is null)
         {
             StartTrace.Mark("memory.soak.input");
+            // 首次输入延迟：属性变更 → 绑定 → 布局 → 下一次 Render 派发。
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (_vm is null) return;
+                var clock = Stopwatch.StartNew();
+                _vm.InputText = "latency-" + clock.ElapsedTicks.ToString("x");
+                Dispatcher.UIThread.Post(() => StartTrace.Mark(
+                    $"input.first.latency ms={clock.Elapsed.TotalMilliseconds:0.0} " +
+                    $"chars={_vm.InputText.Length}"), DispatcherPriority.Render);
+            }, TimeSpan.FromSeconds(2.5));
             _memSoakTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Input,
                 (_, _) =>
                 {
@@ -6172,6 +6193,8 @@ string ComposerChildren(string shellName)
             // 状态投影：行为的三态是唯一状态源，VM 的 AtBottom / 未读浮标跟着它走。
             TranscriptAutoScroll.StateChanged -= OnTranscriptScrollStateChanged;
             TranscriptAutoScroll.StateChanged += OnTranscriptScrollStateChanged;
+            TranscriptAutoScroll.ScrollIntent -= OnTranscriptScrollIntent;
+            TranscriptAutoScroll.ScrollIntent += OnTranscriptScrollIntent;
         }
         // 用量条轨宽要回读给 VM：Avalonia 没有百分比宽度绑定（nx `.ins-usage-fill{width:pct}`）。
         HookInspectorUsage();
@@ -6308,7 +6331,11 @@ string ComposerChildren(string shellName)
                     }
                     var next = Math.Max(0, before - Math.Max(40, max * 0.2));
                     if (Math.Abs(next - before) < 0.5) return false;
+                    var scrollClock = Stopwatch.StartNew();
                     scroll.Offset = new Vector(0, next);
+                    Dispatcher.UIThread.Post(() => StartTrace.Mark(
+                        $"scroll.latency ms={scrollClock.Elapsed.TotalMilliseconds:0.0} " +
+                        $"from={before:0} to={next:0}"), DispatcherPriority.Render);
                     StartTrace.Mark($"memory.probe.scroll {before:0}->{next:0} max={max:0} " +
                                     $"rows={_vm?.DisplayRows.Count ?? -1} pwsp={MemoryGuard.PwspMb} " +
                                     $"{MemoryGuard.Attribution()}");
@@ -6982,6 +7009,10 @@ string ComposerChildren(string shellName)
         if (e.PropertyName is nameof(MainWindowViewModel.ShowInspectorPanel)
             or nameof(MainWindowViewModel.ShowWorkbenchPanel)
             or nameof(MainWindowViewModel.ShowFilesPanel)
+            or nameof(MainWindowViewModel.ShowSourceControlPanel)
+            or nameof(MainWindowViewModel.FileTree)
+            or nameof(MainWindowViewModel.FileViewer)
+            or nameof(MainWindowViewModel.SourceControl)
             or nameof(MainWindowViewModel.ShowTerminalPanel)
             or nameof(MainWindowViewModel.Terminal)
             or nameof(MainWindowViewModel.ActiveTerminalId)
@@ -7136,12 +7167,27 @@ string ComposerChildren(string shellName)
                  .ToLowerInvariant() + "\u001f" + id;
 
     /// <summary>
-    /// 面板宿主的收尾：终端页签按 VM 的集合挂宿主；文件 / 工作台 / 检查器的宿主 Content 绑在
-    /// 当前工作区上（见 MainWindow.axaml），切工作区自动换内容，这里不用回填。
+    /// 面板宿主的收尾：终端页签按 VM 的集合挂宿主；文件 / 查看器 / 源代码管理的内容
+    /// 在第一次可见时才赋值（XAML 不再直接绑定），隐藏面板不会在启动时被迫构造视图模型。
     /// </summary>
     private void MaterializePaneHosts()
     {
         if (_vm is null) return;
+        if (FindNamed<ContentControl>("FilesTreeHost") is { } treeHost)
+        {
+            if (_vm.ShowFilesPanel && !ReferenceEquals(treeHost.Content, _vm.FileTree))
+                treeHost.Content = _vm.FileTree;
+        }
+        if (FindNamed<ContentControl>("FilesViewerHost") is { } viewerHost)
+        {
+            if (_vm.ShowFilesPanel && !ReferenceEquals(viewerHost.Content, _vm.FileViewer))
+                viewerHost.Content = _vm.FileViewer;
+        }
+        if (FindNamed<ContentControl>("SourceControlHost") is { } sourceHost)
+        {
+            if (_vm.ShowSourceControlPanel && !ReferenceEquals(sourceHost.Content, _vm.SourceControl))
+                sourceHost.Content = _vm.SourceControl;
+        }
         // 终端页签的宿主按页签增删，不依赖当前是否可见（新页签要能被创建出来）。
         SyncTerminalHosts();
         // 启动时间线：workbench 内容模板在第一次可见时才展开，就绪标记打在挂载这一拍；
@@ -7373,6 +7419,16 @@ string ComposerChildren(string shellName)
     }
 
     /// <summary>
+    /// 用户自己滚了（滚轮 / 导航键 / 拖动超过阈值）：布局锚定立刻让路。
+    /// 锚点每 16ms 把偏移写回点击时的位置，不结束时会把用户刚滚到的位置拽回去。
+    /// </summary>
+    private void OnTranscriptScrollIntent(ScrollViewer host, TranscriptAutoScroll.IntentKind kind)
+    {
+        if (!ReferenceEquals(host, _scroll)) return;
+        EndTranscriptAnchor();
+    }
+
+    /// <summary>
     /// 活动会话换了一条（切标签 / 切工作区）：离场会话先收下自己的滚动偏移，再清掉上一条会话的
     /// 文本选区，最后按目标会话的贴底状态恢复会话流。少了这一步，切换后滚动条停在上一块内容的
     /// 位置，选中范围还会指向已经不在屏幕上的行。
@@ -7438,12 +7494,11 @@ string ComposerChildren(string shellName)
     private void OnScrollRequested() => QueueFollow(force: true, newTail: false);
 
     /// <summary>
-    /// 「显示更早」真的插入了更早的行：把虚拟化面板换一个新的实例，再从顶部重新测量。
+    /// 「显示更早」真的插入了更早的行：主会话继续使用逐行高度缓存面板，偏移交给头部补行锚点。
     /// <para>
-    /// Avalonia 的 <c>VirtualizingStackPanel</c> 用「已实现行的均值」估未实现行高
-    /// （<c>EstimateElementSizeU</c>）；翻页那一刻已实现行还是旧视口里的长正文，
-    /// 均值可达 2000px，于是 91 行报出 184574 的 extent（实测 coax-hist9）。换面板让
-    /// 均值从新窗口顶端重新起算；重测后同位置为 4459（coax-hist10 的试验）。
+    /// 旧实现会把面板换回系统 <c>VirtualizingStackPanel</c> 再回顶重测，那是为了绕开系统面板
+    /// 「已实现行均值」在翻页时的巨大 extent；换成按行缓存的面板后该前提消失，回顶反而会把
+    /// 读者从原来的位置拽走。
     /// </para>
     /// </summary>
     private void OnHistoryRevealed()
@@ -7451,15 +7506,15 @@ string ComposerChildren(string shellName)
         var list = TranscriptList;
         var scroll = _scroll;
         if (list is null || scroll is null) return;
-        list.ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel { CacheLength = 0 });
-        TranscriptAutoScroll.RestoreBrowsing(scroll, 0);
-        scroll.UpdateLayout();
-        // 集合变更后 ScrollViewer 的锚定可能在同一批里再调一次偏移：低优先级再钉一次。
-        Dispatcher.UIThread.Post(() =>
+
+        // 指针按下「显示更早」时已经建了 prepend 锚点；程序化触发（探针 / 快捷键）没有按下
+        // 事件，就在这里补建同一锚点：以当前 extent 为基线，插入后测出的增量同量补到偏移上。
+        if (!_anchorActive || !_anchorPrepend)
         {
-            if (_scroll is not { } delayed) return;
-            TranscriptAutoScroll.RestoreBrowsing(delayed, 0);
-        }, DispatcherPriority.Loaded);
+            if (_anchorActive) EndTranscriptAnchor();
+            BeginTranscriptAnchor(null, prepend: true);
+        }
+        scroll.UpdateLayout();
     }
 
     /// <summary>流式追加：只在跟随态滚动；浏览位置不动（未读浮标负责提示）。</summary>
@@ -8971,6 +9026,7 @@ string ComposerChildren(string shellName)
 
         var peak = 0;
         Add($"[S0] start {vm.ProbeSessionCounts()} active='{vm.ProbeActiveLocalId}' cwd='{vm.Cwd}'");
+        Add($"[S0] budget {vm.ProbeProcessBudget}");
 
         // ── S2：先给会话-1 跑完一轮，第二个会话才有「旧会话行数不变」可比 ──
         await vm.ProbeNewSessionAsync();
@@ -9089,6 +9145,8 @@ string ComposerChildren(string shellName)
         var activeId = vm.ProbeSessionIdOf(vm.ProbeActiveLocalId);
         Add($"[S8] restore=removed activeId='{activeId}'");
         Add($"[S8] summary='{vm.ProbeSaveActiveSummary()}'");
+        // 字节租约随会话数增长：2 个会话应看到 bytes=64/256MiB（每会话 32MiB）。
+        Add($"[S8] budget {vm.ProbeProcessBudget}");
 
         await ShotAsync(dir, "61-session-backlog");
         WriteProbe(dir, "61-session-backlog.probe.txt", lines);
@@ -10782,12 +10840,17 @@ string ComposerChildren(string shellName)
             $"off={_scroll?.Offset.Y:0.#} ext={_scroll?.Extent.Height:0.#} vp={_scroll?.Viewport.Height:0.#} " +
             $"follow={TranscriptAutoScroll.Of(_scroll)?.IsFollowing}";
         // 模拟一次滚轮上翻一屏（与用户操作同一条 ScrollChanged 路径）。
+        var probeScrollClock = System.Diagnostics.Stopwatch.StartNew();
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (_scroll is null) return;
             var maxY = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
             _scroll.Offset = new Avalonia.Vector(0, Math.Max(0, maxY - _scroll.Viewport.Height * 5));
         });
+        Dispatcher.UIThread.Post(() => StartTrace.Mark(
+            $"scroll.latency ms={probeScrollClock.Elapsed.TotalMilliseconds:0.0} " +
+            $"rows={_vm?.DisplayRows.Count ?? -1} extent={_scroll?.Extent.Height:0} " +
+            $"viewport={_scroll?.Viewport.Height:0}"), DispatcherPriority.Render);
         var homeClock = System.Diagnostics.Stopwatch.StartNew();
         foreach (var step in new[] { 40, 120, 300, 700, 1200 })
         {
@@ -11950,7 +12013,7 @@ string ComposerChildren(string shellName)
         if (_vm is null) return false;
         if (_vm.DisplayRows.Contains(row)) return true;
         foreach (var batch in _vm.DisplayRows.OfType<ToolBatchRow>())
-            if (batch.Items.Contains(row)) return true;
+            if (batch.Entries.Contains(row)) return true;
         foreach (var group in _vm.DisplayRows.OfType<TruncationRow>())
             if (group.Items.Contains(row)) return true;
         return false;
@@ -11974,12 +12037,20 @@ string ComposerChildren(string shellName)
         _anchorExtentLast = scroll.Extent.Height;
         _anchorTicks = 0;
         _anchorStable = 0;
+        _anchorTargetPending = false;
+        _anchorShifted = false;
+        _anchorPrimary = row;
+        _anchorPrimaryTop = double.NaN;
         _anchorRows.Clear();
 
         if (!prepend)
         {
             var rowTop = row is null ? null : PresenterTop(row);
-            if (row is not null && rowTop is { } top) _anchorRows.Add((row, top));
+            if (row is not null && rowTop is { } top)
+            {
+                _anchorPrimaryTop = top;
+                _anchorRows.Add((row, top));
+            }
             foreach (var (candidate, candidateTop) in VisibleTopLevelRows(6))
             {
                 if (row is not null && ReferenceEquals(candidate, row)) continue;
@@ -12000,10 +12071,23 @@ string ComposerChildren(string shellName)
         _anchorActive = false;
         _anchorTimer.Stop();
         _anchorRows.Clear();
-        if (_scroll is not null) TranscriptAutoScroll.ReleaseLayoutHold(_scroll);
+        _anchorPrimary = null;
+        _anchorPrimaryTop = double.NaN;
+        _anchorTargetPending = false;
+        if (_scroll is not null)
+        {
+            TranscriptAutoScroll.ReleaseLayoutHold(_scroll);
+            // 用户点开的内容把视口留在了原地：跟随态要松开，下一片流式内容不得把它拽回底部。
+            if (_anchorShifted) TranscriptAutoScroll.DetachFollow(_scroll);
+        }
+        _anchorShifted = false;
     }
 
-    /// <summary>每帧读一次真实几何：行回到锚点即停；布局未落定时继续等（最多 90 帧）。</summary>
+    /// <summary>
+    /// 每帧读一次真实几何：锚点行回到点击时的视口位置即停。
+    /// 只用可信几何写偏移：行未实现时等它重新实现，目标超出瞬时 extent 时等 extent 恢复。
+    /// 连续 6 拍没有可信位移才提前结束，上限 90 拍。
+    /// </summary>
     private void AnchorTick()
     {
         var scroll = _scroll;
@@ -12014,53 +12098,126 @@ string ComposerChildren(string shellName)
         }
 
         _anchorTicks++;
-        // 行之所以会动有两种来源：追底把偏移拽走，或内容高度还在变（虚拟化按帧落定）。
-        // 两种都要算「未稳定」，否则展开的第一帧几何还没到就收手，下一帧又跳。
+        if (_anchorPrepend) TickPrependAnchor(scroll);
+        else TickRowAnchor(scroll);
+
+        if (_anchorTicks >= 90 || _anchorStable >= 6)
+        {
+            // 收尾把最后一次未兑现的目标再写一次；仍不可达时由 ScrollViewer 自己夹住。
+            if (_anchorTargetPending)
+            {
+                WriteAnchoredOffset(_anchorTarget);
+                _anchorTargetPending = false;
+            }
+            EndTranscriptAnchor();
+        }
+    }
+
+    /// <summary>头部补行：内容整体下移，偏移按 extent 增量同量右移；以点击前偏移为基准，多拍重复写同值幂等。</summary>
+    private void TickPrependAnchor(ScrollViewer scroll)
+    {
         var extentNow = scroll.Extent.Height;
         var extentMoved = Math.Abs(extentNow - _anchorExtentLast) > 0.5;
         _anchorExtentLast = extentNow;
-        var changed = extentMoved;
-        if (_anchorPrepend)
+        var delta = extentNow - _anchorExtent;
+        if (Math.Abs(delta) > 0.5)
         {
-            // 头部补行：旧内容整体下移，偏移按 extent 的增量同量右移，阅读位置停在原处。
-            var delta = scroll.Extent.Height - _anchorExtent;
-            if (Math.Abs(delta) > 0.5)
-            {
-                WriteAnchoredOffset(_anchorOffset + delta);
-                changed = true;
-            }
+            var before = scroll.Offset.Y;
+            WriteAnchoredOffset(_anchorOffset + delta);
+            if (Math.Abs(scroll.Offset.Y - before) > 0.5) _anchorShifted = true;
+            _anchorStable = 0;
+        }
+        else if (extentMoved)
+        {
+            _anchorStable = 0;
         }
         else
         {
-            var measured = false;
-            foreach (var (row, top) in _anchorRows)
+            _anchorStable++;
+        }
+    }
+
+    /// <summary>
+    /// 单行折叠：被点的行在自己的原位收缩 / 展开时行顶不变，任何行顶位移都来自
+    /// 追底、内容上方增删或虚拟化重估。只按真实测到的行顶修正，目标必须落在当前 extent 内。
+    /// </summary>
+    private void TickRowAnchor(ScrollViewer scroll)
+    {
+        var extentNow = scroll.Extent.Height;
+        var extentMoved = Math.Abs(extentNow - _anchorExtentLast) > 0.5;
+        _anchorExtentLast = extentNow;
+
+        if (TryMeasureAnchor(out var delta, out var trusted))
+        {
+            // 被点行被原位吸收（并进组头）时退回它在视口上方的行；这类行只用来兜底，
+            // 位移超过一屏视为虚拟化重估，不写。
+            var limit = trusted ? double.PositiveInfinity : Math.Max(scroll.Viewport.Height, 200);
+            if (Math.Abs(delta) <= limit)
             {
-                if (PresenterTop(row) is not { } now) continue;
-                measured = true;
-                var delta = now - top;
                 if (Math.Abs(delta) > 0.5)
                 {
-                    WriteAnchoredOffset(scroll.Offset.Y + delta);
-                    changed = true;
+                    _anchorTarget = scroll.Offset.Y + delta;
+                    if (!TryApplyAnchorTarget(scroll)) _anchorTargetPending = true;
+                    _anchorStable = 0;
+                    return;
                 }
-                break;
-            }
-
-            if (!measured)
-            {
-                // 整理会把行容器移出虚拟化窗口，期间 extent 瞬时收缩会把偏移夹到很前面，
-                // 锚点行也就消失了。先退回点击前的偏移，行重新实现后再按行顶边精修。
-                var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
-                if (Math.Abs(Math.Min(_anchorOffset, max) - scroll.Offset.Y) > 0.5)
+                // 行顶回到原位，但 extent 还在动时不收手：下一拍可能再次被夹。
+                if (extentMoved)
                 {
-                    WriteAnchoredOffset(_anchorOffset);
-                    changed = true;
+                    _anchorStable = 0;
                 }
+                else
+                {
+                    _anchorStable++;
+                    _anchorTargetPending = false;
+                }
+                return;
             }
         }
 
-        _anchorStable = changed ? 0 : _anchorStable + 1;
-        if (_anchorTicks >= 90 || _anchorStable >= 6) EndTranscriptAnchor();
+        // 行被整理移出虚拟化窗口，或行顶位移过大：这一拍几何不可信，等布局落定。
+        // 早写点击前偏移会被编排中的瞬时 extent 夹住，extent 恢复后也回不来。
+        _anchorStable = 0;
+        if (_anchorTicks >= 12)
+        {
+            _anchorTarget = _anchorOffset;
+            if (!TryApplyAnchorTarget(scroll)) _anchorTargetPending = true;
+        }
+    }
+
+    /// <summary>优先测被点的行（精确几何），其次用它上方的行兜底（虚拟化重估时不可全信）。</summary>
+    private bool TryMeasureAnchor(out double delta, out bool trusted)
+    {
+        if (_anchorPrimary is { } primary && !double.IsNaN(_anchorPrimaryTop) &&
+            PresenterTop(primary) is { } primaryTop)
+        {
+            delta = primaryTop - _anchorPrimaryTop;
+            trusted = true;
+            return true;
+        }
+        foreach (var (row, top) in _anchorRows)
+        {
+            if (ReferenceEquals(row, _anchorPrimary)) continue;
+            if (PresenterTop(row) is not { } now) continue;
+            delta = now - top;
+            trusted = false;
+            return true;
+        }
+        delta = 0;
+        trusted = false;
+        return false;
+    }
+
+    /// <summary>目标落在当前 extent 内才写；被瞬时 extent 夹住的保留目标，等 extent 恢复后补写。</summary>
+    private bool TryApplyAnchorTarget(ScrollViewer scroll)
+    {
+        var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        if (_anchorTarget < -0.5 || _anchorTarget > max + 0.5) return false;
+        var before = scroll.Offset.Y;
+        WriteAnchoredOffset(_anchorTarget);
+        if (Math.Abs(scroll.Offset.Y - before) > 0.5) _anchorShifted = true;
+        _anchorTargetPending = false;
+        return true;
     }
 
     private void WriteAnchoredOffset(double y)

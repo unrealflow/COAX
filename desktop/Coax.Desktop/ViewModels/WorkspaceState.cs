@@ -48,11 +48,96 @@ public sealed class WorkspaceState
     public LeaderSessionClaimStore? LeaderClaims;
     public required AutomationService Automation { get; init; }
     public required VpnService Vpn { get; init; }
-    public required FileTreeViewModel FileTree { get; init; }
-    public required FileViewerViewModel FileViewer { get; init; }
-    public required SourceControlViewModel SourceControl { get; init; }
-    public required VpnPanelViewModel VpnPanel { get; init; }
-    public required AutomationPanelViewModel AutomationPanel { get; init; }
+
+    // 三个面板视图模型首次访问才建（构造本身不读盘，但事件订阅与绑定只在用到时建立）。
+    // 探针 / 后台工作区可以用 init 共享已有实例。
+    private FileTreeViewModel? _fileTree;
+    private FileViewerViewModel? _fileViewer;
+    private SourceControlViewModel? _sourceControl;
+
+    public FileTreeViewModel FileTree
+    {
+        get
+        {
+            if (_fileTree is null)
+            {
+                Services.StartTrace.Mark("panel.create:filetree");
+                _fileTree = new FileTreeViewModel(Cwd);
+            }
+            return _fileTree;
+        }
+        init => _fileTree = value;
+    }
+
+    public FileViewerViewModel FileViewer
+    {
+        get
+        {
+            if (_fileViewer is null)
+            {
+                Services.StartTrace.Mark("panel.create:fileviewer");
+                _fileViewer = new FileViewerViewModel(Cwd);
+            }
+            return _fileViewer;
+        }
+        init => _fileViewer = value;
+    }
+
+    public SourceControlViewModel SourceControl
+    {
+        get
+        {
+            if (_sourceControl is null)
+            {
+                Services.StartTrace.Mark("panel.create:sourcecontrol");
+                _sourceControl = new SourceControlViewModel(Cwd);
+            }
+            return _sourceControl;
+        }
+        init => _sourceControl = value;
+    }
+
+    /// <summary>三个面板的事件各自接线一次（首次用到该面板时）。</summary>
+    internal bool FileTreeWired;
+    internal bool FileViewerWired;
+    internal bool SourceControlWired;
+
+    // VPN / 自动化面板同样按首次访问构造：启动路径只建服务，不建面板视图模型。
+    // 探针 / 后台工作区可以用 init 共享已有实例。
+    private VpnPanelViewModel? _vpnPanel;
+    private AutomationPanelViewModel? _automationPanel;
+
+    public VpnPanelViewModel VpnPanel
+    {
+        get
+        {
+            if (_vpnPanel is null)
+            {
+                Services.StartTrace.Mark("panel.create:vpn");
+                _vpnPanel = new VpnPanelViewModel(Vpn);
+            }
+            return _vpnPanel;
+        }
+        init => _vpnPanel = value;
+    }
+
+    /// <summary>自动化的构造需要窗口侧的「自动续跑 / 填入输入框」回调；由主视图模型注入工厂。</summary>
+    public Func<AutomationPanelViewModel>? AutomationPanelFactory { get; set; }
+
+    public AutomationPanelViewModel AutomationPanel
+    {
+        get
+        {
+            if (_automationPanel is null)
+            {
+                Services.StartTrace.Mark("panel.create:automation");
+                _automationPanel = AutomationPanelFactory?.Invoke()
+                    ?? new AutomationPanelViewModel(Automation, Cwd);
+            }
+            return _automationPanel;
+        }
+        init => _automationPanel = value;
+    }
 
     // ── 会话 ──
     public List<SessionRuntime> Sessions = [];

@@ -109,7 +109,8 @@ public sealed class SessionController
             host.OnSessionCapReached(showToast: true);
             return false;
         }
-        if (!ProcessBudget.Shared.TryAcquire(out var lease))
+        // 进程额度与每会话内存预算一起占：字节预算满时和进程满额走同一条失败 / 回收路径。
+        if (!ProcessBudget.Shared.TryAcquire(out var lease, SessionMemoryBudget.PerSessionReservedBytes))
         {
             if (replacing is not null) replacing.Rehydrating = false;
             host.OnSessionCapReached(showToast: false);
@@ -139,13 +140,25 @@ public sealed class SessionController
         host.RegisterRuntime(workspace, runtime);
         // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
         // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
-        runtime.Replaying = loadSessionId is not null;
-        runtime.ReplayLabel = "正在载入历史会话";
+        // 本地持久日志已有这条会话时，先从磁盘回填窗口，再让 agent 只恢复上下文（不重放）。
+        var restored = 0;
+        if (loadSessionId is not null)
+        {
+            runtime.OpenJournal(loadSessionId, clear: false);
+            restored = await runtime.RestoreJournalAsync(SessionRuntime.HistoryWindowKeep).ConfigureAwait(true);
+            if (restored == 0) runtime.OpenJournal(loadSessionId, clear: true);
+        }
+        runtime.Replaying = loadSessionId is not null && restored == 0;
+        runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
+        if (restored > 0) runtime.SuppressReplay = true;
         // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
-        var replayNotice = loadSessionId is null ? null : new SystemRow("正在载入历史会话…（重放历史消息）");
+        // 本地历史已回填时不加提示（行已经在屏幕上）。
+        var replayNotice = loadSessionId is null || restored > 0
+            ? null
+            : new SystemRow("正在载入历史会话…（重放历史消息）");
         host.OnSessionStarting(workspace, runtime, replayNotice);
         // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
-        if (loadSessionId is not null) host.BeginReplayBanner(workspace, runtime);
+        if (loadSessionId is not null && restored == 0) host.BeginReplayBanner(workspace, runtime);
 
         try
         {
@@ -153,6 +166,8 @@ public sealed class SessionController
             host.EnsureWireLog();
 
             host.HookSession(runtime);
+            // 回填的本地历史在 Hook 之后才进渲染窗口：整窗重建一次，不逐行走追加 / 未读路径。
+            if (restored > 0) host.RebuildDisplayWindow(runtime);
             await runtime.Session.StartAsync().ConfigureAwait(false);
             StartTrace.Mark("agent.started");
             // 载入入口的门槛是「有在跑的 agent」：进程起来后要立刻重算一次。
@@ -170,7 +185,11 @@ public sealed class SessionController
             if (loadSessionId is null)
             {
                 await runtime.Session.NewSessionAsync(mcpServers).ConfigureAwait(false);
-                StartTrace.Mark("session.new.returned");
+                StartTrace.Mark($"session.new.returned id={runtime.Session.SessionId}");
+                // 新会话的真实 id 已返回：从这里开始把每一行投影到持久日志，
+                // 下次打开同一条会话可以直接从磁盘回填，不再依赖 session/load 重放。
+                if (!string.IsNullOrEmpty(runtime.Session.SessionId))
+                    runtime.OpenJournal(runtime.Session.SessionId, clear: true);
             }
             else
             {
@@ -248,12 +267,19 @@ public sealed class SessionController
 
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         _host.PrepareLoadState(runtime);
+        // 本地持久日志：重放路径先清空（回放会把整段历史重新写一遍），
+        // 免重放续接路径保留磁盘历史并直接回填窗口。
+        runtime.OpenJournal(sessionId, clear: replay);
+        var restored = 0;
+        if (!replay)
+            restored = await runtime.RestoreJournalAsync(SessionRuntime.HistoryWindowKeep).ConfigureAwait(true);
         // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
         runtime.LoadingSessionId = sessionId;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
         _host.SetReplaySuppression(runtime, suppress: !replay);
         // 回放期间挂起逐条滚动 / 轨迹重建；回放行先入队，收尾时一次排空。
-        runtime.Replaying = true;
+        // 本地历史已回填时没有回放，直接按正常窗口显示。
+        runtime.Replaying = replay || restored == 0;
         // 回放期不结算 auto-continue，回合缓冲不留上一回合的正文。
         runtime.TurnAssistant.Clear();
         runtime.TurnAssistantText = "";
@@ -264,11 +290,14 @@ public sealed class SessionController
         runtime.StatusText = replay ? "装载历史会话…" : "续接历史会话…";
         if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
         _host.UpdateReplayBanner();
-        // 回放期会话流是空的，先给一行可见提示，收尾时移除。
-        var notice = new SystemRow(replay
-            ? "正在载入历史会话…（重放历史消息）"
-            : "正在续接历史会话…（装载上下文）");
+        // 回放期会话流是空的，先给一行可见提示，收尾时移除；本地历史已回填时不加提示。
+        var notice = restored > 0
+            ? new SystemRow("已从本地历史恢复最近消息，正在续接上下文…")
+            : new SystemRow(replay
+                ? "正在载入历史会话…（重放历史消息）"
+                : "正在续接历史会话…（装载上下文）");
         runtime.Rows.Add(notice);
+        if (restored > 0) _host.RebuildDisplayWindow(runtime);
         StartTrace.Mark($"session.load.in-agent local={runtime.LocalId} target={sessionId} replay={(replay ? 1 : 0)}");
 
         try
@@ -326,14 +355,20 @@ public sealed class SessionController
         var turnSeq = 0;
         // 重连窗口也算忙碌：消息进队列，等 LeaderReconnected 后再排空，
         // 不会把 prompt 打进退避 / session/load 期间的旧通道（ChatACP §5.6）。
-        if ((runtime.Busy || session.IsLeaderReconnecting) && !autoContinue)
+        if ((runtime.Busy || session.IsRecovering) && !autoContinue)
         {
             _host.OnMessageQueued(runtime, text, images, revisionEligible);
             return;
         }
         // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
         // 计数挂在会话上：后台会话续跑、切标签、切工作区都不影响别的会话。
-        if (!autoContinue) runtime.AutoContinues = 0;
+        if (!autoContinue)
+        {
+            runtime.AutoContinues = 0;
+            // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
+            // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
+            await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
+        }
         // 真正开回合时才占号：忙碌排队的消息在排空时重新走这里。
         if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
 
@@ -402,9 +437,9 @@ public sealed class SessionController
     {
         var runtime = Runtime;
         // leader 重连拥有连接期间，宿主回合先等它收敛（ChatACP ensureReady）。
-        if (runtime.Session.LeaderUnavailable)
-            return new HostTurnResult(false, null, "leader 重连失败，会话不可用", false);
-        if (runtime.Session.IsLeaderReconnecting)
+        if (runtime.Session.LeaderUnavailable || runtime.Session.HostUnavailable)
+            return new HostTurnResult(false, null, "连接恢复失败，会话不可用", false);
+        if (runtime.Session.IsRecovering)
         {
             try { await runtime.Session.WaitForReconnectAsync(ct).ConfigureAwait(true); }
             catch (OperationCanceledException) { return new HostTurnResult(false, null, "已取消", true); }
@@ -426,6 +461,9 @@ public sealed class SessionController
         runtime.StatusText = "工作中";
         runtime.StatusState = "running";
         if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+
+        // 宿主回合同样拍基线：Undo 只回退本回合的写盘。
+        await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
 
         using var cancel = ct.Register(() => _ = runtime.Session.CancelAsync());
         try
@@ -648,7 +686,7 @@ public sealed class SessionController
         while (!Runtime.Busy && Runtime.Queue.Count > 0)
         {
             // 重连窗口里先等它收敛，再发排队的消息（LeaderReconnected 也会再触发一次排空）。
-            if (Runtime.Session.IsLeaderReconnecting)
+            if (Runtime.Session.IsRecovering)
             {
                 try { await Runtime.Session.WaitForReconnectAsync().ConfigureAwait(false); }
                 catch (Exception ex)
@@ -816,6 +854,13 @@ public interface ISessionControllerHost
 
     /// <summary>回合开始：清输入框、定状态、落用户行。</summary>
     void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images);
+
+    /// <summary>
+    /// 真正开回合时拍工作区基线（必须早于 agent 写盘）。排队消息在出队后调用；
+    /// 失败只写日志，回合照常开始，收尾时回退到上一轮快照。
+    /// </summary>
+    /// <param name="userTurn">是否真实用户回合（false = 宿主注入 / 续跑）。</param>
+    Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn);
 
     /// <summary>回合正常结束的界面更新。</summary>
     void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result);

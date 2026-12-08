@@ -25,11 +25,12 @@ public sealed class PendingUpdateQueue : IDisposable
     /// 内存积压上限（UTF-16 字节）：超过就把积压落到磁盘。
     /// 放在硬上限之上：正常回放靠背压把生产方停在硬上限，不再为每条更新做一次
     /// 「克隆 + 序列化 + UTF-8 编码」的落盘开销；只有背压等待超时的大积压才走磁盘。
+    /// 数值来自 <see cref="SessionMemoryBudget"/>，与会话其它层的预算同一来源。
     /// </summary>
-    public const long SoftLimitBytes = 8 * 1024 * 1024;
+    public const long SoftLimitBytes = SessionMemoryBudget.PendingUpdateSoftBytes;
 
     /// <summary>总积压上限（UTF-16 字节）：超过就让生产方等一会儿（背压），不丢事件。</summary>
-    public const long HardLimitBytes = 6 * 1024 * 1024;
+    public const long HardLimitBytes = SessionMemoryBudget.PendingUpdateHardBytes;
 
     /// <summary>单次背压最多等这么久，避免 UI 长时间不排空时把 agent 读线程永久挂住。</summary>
     public static readonly TimeSpan BackpressureWait = TimeSpan.FromSeconds(5);

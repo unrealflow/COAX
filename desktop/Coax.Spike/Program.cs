@@ -238,6 +238,21 @@ if (scenario is "worker-baseline" or "wb")
     WorkerBaselineScenario.Run(failures);
 }
 
+if (scenario is "archive")
+{
+    await ArchiveScenario.RunAsync(failures);
+}
+
+if (scenario is "journal")
+{
+    await JournalScenario.RunAsync(failures);
+}
+
+if (scenario is "host")
+{
+    await HostScenario.RunAsync(cwd, failures);
+}
+
 wireSink?.Flush();
 wireSink?.Dispose();
 

@@ -512,6 +512,13 @@
                   BringIntoViewOnFocusChange="False"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <DockPanel>
+        <!-- 第三态：被行预算裁掉的历史只留一段有界摘要（轮数 / 工具计数 / 早期请求片段）。
+             展开仍走下面对磁盘档案分页的「显示更早」。 -->
+        <TextBlock DockPanel.Dock="Top" Classes="compactionSummary"
+                   Margin="12,10,12,0" TextWrapping="Wrap"
+                   IsVisible="{Binding HasCompactionSummary}"
+                   Text="{Binding CompactionText}"
+                   ToolTip.Tip="{Binding CompactionTip}" />
         <!-- nx `.load-earlier{width:calc(100% - 24px);margin:8px 12px 4px;padding:6px 10px;
              border-radius:8px;border:1px dashed line 90%;background:panel 55%}`：
              Avalonia 的 Border 无虚线属性，虚线由同尺寸 Rectangle 的 StrokeDashArray 承担。 -->
@@ -525,9 +532,10 @@
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
-                 CacheLength=0：只保留视口内的容器。0.5 屏的预取在真实长会话里多养十几行容器，
-                 每行约 60 KB 的样式/属性对象；滚回时重建的代价由虚拟化面板吸收。 -->
-            <VirtualizingStackPanel CacheLength="0" />
+                 面板与原版 VirtualizingStackPanel 的唯一差别是 extent 按「逐行高度缓存」累加：
+                 会话流行高从 20px 到几十万 px（展开的工具输出），按已实现行均值外推会把
+                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=0：只保留视口内的容器。 -->
+            <ctl:TranscriptVirtualizingPanel CacheLength="0" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
@@ -690,7 +698,7 @@
                 <!-- 真实大历史回放一次投影 226 条工具轨迹；整表实现会在收尾那一拍多出上千个控件
                      （每行约 6 个控件 × 数十条样式），实测把托管提交抬 37 MB、私有提交顶过 300。
                      与会话流同一口径：只实现视口内的行。 -->
-                <VirtualizingStackPanel CacheLength="0" />
+                <ctl:TranscriptVirtualizingPanel CacheLength="0" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
@@ -1229,10 +1237,9 @@
                 <ColumnDefinition Width="4" />
                 <ColumnDefinition Width="*" />
               </Grid.ColumnDefinitions>
-              <!-- 内容绑当前工作区的运行时：切工作区自动换目录树；面板不可见时不量测，模板不展开，
-                   视图仍按需创建（懒加载）。 -->
-              <ContentControl x:Name="FilesTreeHost" Grid.Column="0" Margin="10,8,8,8"
-                              Content="{Binding FileTree}">
+              <!-- 面板可见时才由 MaterializePaneHosts 把当前工作区的视图模型交给宿主；
+                   隐藏页签不再因为绑定求值提前构造。 -->
+              <ContentControl x:Name="FilesTreeHost" Grid.Column="0" Margin="10,8,8,8">
                 <ContentControl.ContentTemplate>
                   <DataTemplate x:DataType="vm:FileTreeViewModel">
                     <views:FileTreePanel />
@@ -1246,8 +1253,7 @@
                             Background="Transparent" Cursor="SizeWestEast"
                             PointerReleased="OnFilesTreeSplitterReleased"
                             DoubleTapped="OnFilesTreeSplitterDoubleTapped" />
-              <ContentControl x:Name="FilesViewerHost" Grid.Column="2" Margin="10,8,10,8"
-                              Content="{Binding FileViewer}">
+              <ContentControl x:Name="FilesViewerHost" Grid.Column="2" Margin="10,8,10,8">
                 <ContentControl.ContentTemplate>
                   <DataTemplate x:DataType="vm:FileViewerViewModel">
                     <views:FileViewerPanel />
@@ -1260,7 +1266,7 @@
           <!-- ══════════ 源代码管理（git 变更列表 → Diff，与文件 / 检查器同级）══════════ -->
           <Border x:Name="SourceControlPane" Classes="paneMain"
                   IsVisible="{Binding ShowSourceControlPanel}">
-            <ContentControl x:Name="SourceControlHost" Content="{Binding SourceControl}">
+            <ContentControl x:Name="SourceControlHost">
               <ContentControl.ContentTemplate>
                 <DataTemplate x:DataType="vm:SourceControlViewModel">
                   <views:SourceControlPanel />
@@ -2600,7 +2606,7 @@
                               <ItemsPanelTemplate>
                                 <!-- 与主会话同一套：只实现视口内的行，CacheLength=0。
                                      钉底 / 平滑跟随由 CodeBehind 挂 TranscriptAutoScroll（ChatACP 三态语义）。 -->
-                                <VirtualizingStackPanel CacheLength="0" />
+                                <ctl:TranscriptVirtualizingPanel CacheLength="0" />
                               </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
@@ -3095,7 +3101,7 @@
                         <ItemsControl ItemsSource="{Binding Trajectory}">
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                              <VirtualizingStackPanel CacheLength="0" />
+                              <ctl:TranscriptVirtualizingPanel CacheLength="0" />
                             </ItemsPanelTemplate>
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>

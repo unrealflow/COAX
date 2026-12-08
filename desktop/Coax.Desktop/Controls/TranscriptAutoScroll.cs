@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -56,6 +57,9 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     /// <summary>单帧 <c>dt</c> 上限（ChatACP <c>Math.min(100, rawDt)</c>）：长帧后不做一次性大跳。</summary>
     private const double MaxDtMs = 100;
+
+    /// <summary>指针按下后移动超过它才算拖动（px）；单击不触发滚动意图。</summary>
+    private const double DragIntentPixels = 4;
 
     public enum Mode
     {
@@ -127,6 +131,24 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     /// <summary>状态迁移通知（宿主, 新状态）。订阅方负责在窗口关闭时退订。</summary>
     public static event Action<ScrollViewer, Mode>? StateChanged;
+
+    /// <summary>用户主动滚动的来源。布局锚定遇到这些输入必须立刻让路。</summary>
+    public enum IntentKind
+    {
+        /// <summary>滚轮（任一方向）。</summary>
+        Wheel,
+        /// <summary>Home / End / ↑ / ↓ / PageUp / PageDown。</summary>
+        Key,
+        /// <summary>按住指针拖动超过阈值（滚动条、文本选择）；单击不算。</summary>
+        PointerDrag,
+    }
+
+    /// <summary>
+    /// 用户主动滚动通知（宿主, 来源）。宿主用来结束自己的布局锚定，
+    /// 否则锚点定时器会在下一拍把偏移写回滚轮 / 拖动之前的位置。
+    /// 订阅方负责在窗口关闭时退订。
+    /// </summary>
+    public static event Action<ScrollViewer, IntentKind>? ScrollIntent;
 
     private static readonly Dictionary<ScrollViewer, TranscriptAutoScroll> Live = [];
 
@@ -206,6 +228,16 @@ public sealed class TranscriptAutoScroll : IDisposable
         Of(host)?.ReleaseLayoutHoldCore();
     }
 
+    /// <summary>
+    /// 布局锚定已经把视口移开底部（点击展开 / 收起改变了阅读位置）：结束跟随但保留当前偏移。
+    /// 不结束时，下一片流式内容会按 following 把视口拽回新底部，表现为「点开就被跳走」。
+    /// </summary>
+    public static void DetachFollow(ScrollViewer? host)
+    {
+        if (host is null) return;
+        if (Of(host) is { _mode: Mode.Following } behavior) behavior.Browse();
+    }
+
     private static void Notify(ScrollViewer? host, int chaseFrames)
     {
         if (host is null) return;
@@ -256,6 +288,8 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>用户主动改布局（折叠 / 显示更早）期间挂起追底；内容长高也不把视口拽走。</summary>
     private int _layoutHold;
     private double _pointerStartTop;
+    private Point? _pointerStartPoint;
+    private bool _dragIntentRaised;
     /// <summary>滚轮 / PageDown 表达过「想回到底部」：等真正看到最后一行再恢复 following。</summary>
     private bool _wheelWantsFollow;
     private bool _hydrationRetried;
@@ -270,6 +304,7 @@ public sealed class TranscriptAutoScroll : IDisposable
         _host.ScrollChanged += OnScrollChanged;
         _host.AddHandler(InputElement.PointerWheelChangedEvent, OnWheel, RoutingStrategies.Tunnel, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        _host.AddHandler(InputElement.PointerMovedEvent, OnPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerCaptureLostEvent, OnPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         _host.AddHandler(InputElement.KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -303,6 +338,7 @@ public sealed class TranscriptAutoScroll : IDisposable
         _host.ScrollChanged -= OnScrollChanged;
         _host.RemoveHandler(InputElement.PointerWheelChangedEvent, OnWheel);
         _host.RemoveHandler(InputElement.PointerPressedEvent, OnPointerPressed);
+        _host.RemoveHandler(InputElement.PointerMovedEvent, OnPointerMoved);
         _host.RemoveHandler(InputElement.PointerReleasedEvent, OnPointerReleased);
         _host.RemoveHandler(InputElement.PointerCaptureLostEvent, OnPointerReleased);
         _host.RemoveHandler(InputElement.KeyDownEvent, OnKeyDown);
@@ -562,9 +598,37 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     // ── 打断条件（对齐 ChatACP 的 intent 监听）──
 
+    private void RaiseIntent(IntentKind kind) => ScrollIntent?.Invoke(_host, kind);
+
     private void OnWheel(object? sender, PointerWheelEventArgs e)
     {
-        if (_mode == Mode.Hydrating) return;
+        RaiseIntent(IntentKind.Wheel);
+        if (_mode == Mode.Hydrating)
+        {
+            // 首屏保护窗内用户先滚了：立刻交还控制权，后续流式分片不得再执行 JumpToEnd。
+            // 首屏贴底只保护「用户还没表达意图」的那段窗口。
+            CancelHydration();
+            _followTimer.Stop();
+            if (e.Delta.Y > 0)
+            {
+                _wheelWantsFollow = false;
+                SetMode(Mode.Browsing);
+            }
+            else if (e.Delta.Y < 0)
+            {
+                if (AtTrueEnd)
+                {
+                    _wheelWantsFollow = false;
+                    SetMode(Mode.Following);
+                }
+                else
+                {
+                    _wheelWantsFollow = true;
+                    SetMode(Mode.Browsing);
+                }
+            }
+            return;
+        }
         if (e.Delta.Y > 0)
         {
             _wheelWantsFollow = false;
@@ -592,19 +656,85 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         _pointerActive = true;
         _pointerStartTop = _host.Offset.Y;
+        _pointerStartPoint = e.GetPosition(_host);
+        _dragIntentRaised = false;
+
+        // 滚动条上的按下（Thumb 拖动起点 / Track 翻页）本身就是滚动意图。若等到 4px
+        // 拖动阈值才结束保护窗，按下与阈值之间的流式分片仍会执行 JumpToEnd，
+        // 把刚点到的位置拽回末尾。
+        if (_mode == Mode.Hydrating && e.Source is Visual source && IsHostScrollBar(source))
+        {
+            CancelHydration();
+            _followTimer.Stop();
+            _wheelWantsFollow = false;
+            SetMode(AtTrueEnd ? Mode.Following : Mode.Browsing);
+        }
     }
 
-    private void OnPointerReleased(object? sender, PointerEventArgs e) => _pointerActive = false;
+    /// <summary>指针来源是否落在宿主自己的纵向滚动条上（排除工具输出等嵌套滚动条）。</summary>
+    private bool IsHostScrollBar(Visual source)
+    {
+        var sawBar = source is ScrollBar;
+        for (var visual = source.GetVisualParent(); visual is not null; visual = visual.GetVisualParent())
+        {
+            if (visual is ScrollBar)
+            {
+                sawBar = true;
+                continue;
+            }
+            if (visual is ScrollViewer viewer)
+                return sawBar && ReferenceEquals(viewer, _host);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 指针拖动超过阈值才算「用户在拖」：单击（复制 / 展开 / 滚动条轻点）不打断跟随，
+    /// 但滚动条拖动、文本选择这类主动滚动必须让布局锚定让路。
+    /// 只认指针移动，不认偏移变化：锚点自己写的偏移不能让锚点取消自己。
+    /// </summary>
+    private void OnPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_pointerActive || _dragIntentRaised || _pointerStartPoint is not { } start) return;
+        var now = e.GetPosition(_host);
+        if (Math.Abs(now.Y - start.Y) < DragIntentPixels && Math.Abs(now.X - start.X) < DragIntentPixels) return;
+        _dragIntentRaised = true;
+        RaiseIntent(IntentKind.PointerDrag);
+        if (_mode == Mode.Hydrating)
+        {
+            // 拖动是明确的阅读意图：结束首屏贴底保护窗，流式追加不得再把视口拽回末尾。
+            CancelHydration();
+            _followTimer.Stop();
+            SetMode(Mode.Browsing);
+        }
+    }
+
+    private void OnPointerReleased(object? sender, PointerEventArgs e)
+    {
+        if (!_pointerActive) return;
+        _pointerActive = false;
+        _pointerStartPoint = null;
+        // 向下拖到底只在松手时兑现 following：拖动中途恢复跟随会被流式追帧拽走。
+        if (_mode == Mode.Browsing && _host.Offset.Y - _pointerStartTop > 0.5 && AtTrueEnd)
+            SetMode(Mode.Following);
+    }
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (_mode == Mode.Hydrating) return;
+        if (_mode == Mode.Hydrating)
+        {
+            // 键盘同样是明确的用户意图：先结束首屏保护窗，再按浏览态规则处理。
+            CancelHydration();
+            _followTimer.Stop();
+        }
         switch (e.Key)
         {
             case Key.Home or Key.Up or Key.PageUp:
+                RaiseIntent(IntentKind.Key);
                 Browse();
                 break;
             case Key.End or Key.Down or Key.PageDown:
+                RaiseIntent(IntentKind.Key);
                 if (AtTrueEnd)
                 {
                     _wheelWantsFollow = false;
@@ -644,18 +774,13 @@ public sealed class TranscriptAutoScroll : IDisposable
             return;
         }
 
-        // 指针拖拽：向上拖离开底部转 browsing；向下拖到真正的末尾转 following。
-        // 单击、复制、展开、程序性位移都不在此列（ChatACP 的 onScroll 同样只在 pointerActive 时判定）。
+        // 指针拖拽：向上拖离开底部转 browsing。向下拖到真正的末尾只在松手时兑现
+        //（OnPointerReleased），拖动中途恢复 following 会被流式追帧在手指下拽走。
         var moved = _host.Offset.Y - _pointerStartTop;
         if (moved < -0.5)
         {
             _wheelWantsFollow = false;
             if (_mode != Mode.Browsing) Browse();
-            return;
-        }
-        if (moved > 0.5 && _mode == Mode.Browsing && AtTrueEnd)
-        {
-            SetMode(Mode.Following);
         }
     }
 }

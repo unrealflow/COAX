@@ -1016,6 +1016,35 @@ internal static class Program
             await ToolDoneAsync("call_big_output", "execute", "run_terminal_command",
                 "Run: mock large output", bigBody, "completed", 0, ct).ConfigureAwait(false);
 
+            // 4e-3) 折叠时序样本：T1 → 思考A → 思考B → T2 → 思考C → T3。
+            // 期望折叠态只显示一个组头；展开后组内条目按 Seq 恢复
+            // 「T1 → Think(A+B) → T2 → Think(C) → T3」，相邻思考 A/B 合并为一条。
+            for (var i = 1; i <= 3; i++)
+            {
+                var orderId = "call_order_" + i;
+                await ToolAsync(orderId, "read_file", "read", "Read", true,
+                    new JsonObject { ["target_file"] = NotesFile }, 0, ct).ConfigureAwait(false);
+                await ToolDoneAsync(orderId, "read", "read_file", "时序样本 T" + i,
+                    "时序样本输出 T" + i, "completed", 0, ct).ConfigureAwait(false);
+
+                // 两段思考之间没有工具：数据层必须把它们合成一条 ThoughtRow。
+                var orderThought = i switch
+                {
+                    1 => "折叠时序样本：第一段思考。折叠时序样本：第二段思考。",
+                    2 => "折叠时序样本：第三段思考。",
+                    _ => null,
+                };
+                if (orderThought is null) continue;
+                foreach (var chunk in Chunk(orderThought, 6))
+                {
+                    await UpdateAsync(new JsonObject
+                    {
+                        ["sessionUpdate"] = "agent_thought_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                    }, unit, ct).ConfigureAwait(false);
+                }
+            }
+
             await ToolAsync("call_probe_tail", "probe_tail", "other", "Tail", true,
                 new JsonObject(), 0, ct).ConfigureAwait(false);
             await ToolDoneAsync("call_probe_tail", "other", "probe_tail", "Tail", "tail", "completed", 0, ct)

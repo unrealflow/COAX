@@ -26,6 +26,12 @@ public interface IAcpDuplex
     Task SendLineAsync(string line, CancellationToken ct = default);
     Task RunReadLoopAsync(Action<string> onLine, CancellationToken ct);
     Task CloseAsync();
+
+    /// <summary>对端进程 id（外部 host 转发时由它上报；leader 共享后端为 null）。</summary>
+    int? Pid => null;
+
+    /// <summary>对端进程退出码（host 在通道关闭前上报；未知为 null）。</summary>
+    int? ExitCode => null;
 }
 
 /// <summary>
@@ -98,7 +104,7 @@ public sealed class AcpClient : IAsyncDisposable
     public static readonly object SkipReply = new();
 
     public bool IsAlive => !_exited && (_agent is not null || _duplex is not null);
-    public int? Pid => _agent?.Pid;
+    public int? Pid => _agent?.Pid ?? _duplex?.Pid;
     public long ProcessStartTime => _agent?.StartTime ?? 0;
     public int? ExitCode => _exitCode;
     /// <summary>通过 <see cref="AttachDuplex"/> 接管的共享后端时为 true（无本地进程）。</summary>
@@ -170,7 +176,8 @@ public sealed class AcpClient : IAsyncDisposable
                 try { DuplexClosed?.Invoke(); } catch { /* host handler must not break the loop */ }
                 return;
             }
-            HandleProcessExit(null);
+            // 外部 host 在关闭通道前会上报 agent 的退出码；leader 通道没有码，保持 null。
+            HandleProcessExit(duplex.ExitCode);
         }, CancellationToken.None);
     }
 

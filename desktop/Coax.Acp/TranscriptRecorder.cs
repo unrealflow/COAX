@@ -29,10 +29,10 @@ public sealed record TranscriptEntry(
 public sealed class TranscriptRecorder : IAsyncDisposable
 {
     /// <summary>会话记录保留的条目上限：长会话回放不能把整段历史都常驻内存。</summary>
-    public const int MaxEntries = 2000;
+    public const int MaxEntries = SessionMemoryBudget.TranscriptEntries;
 
     /// <summary>条目正文总量上限（字符，约 2 MB UTF-16）：单条正文很大时先按重量回收。</summary>
-    public const long MaxChars = 1_000_000;
+    public const long MaxChars = SessionMemoryBudget.TranscriptChars;
 
     private readonly List<TranscriptEntry> _entries = [];
     private readonly object _gate = new();
@@ -61,11 +61,17 @@ public sealed class TranscriptRecorder : IAsyncDisposable
         string? toolStatus = null)
     {
         var entry = new TranscriptEntry(kind, text, DateTimeOffset.UtcNow, toolName, toolStatus);
-        lock (_gate)
+        // 只有落盘目标或订阅者需要这份内存副本；两者都没有时记录层是纯写穿通道，
+        // 再把条目留在 List 里就是一份没人读的 100 万字符副本（2026-12-08 内存对照 P2）。
+        var retain = _sink is not null || Appended is not null;
+        if (retain)
         {
-            _entries.Add(entry);
-            _chars += entry.Text.Length;
-            TrimLocked();
+            lock (_gate)
+            {
+                _entries.Add(entry);
+                _chars += entry.Text.Length;
+                TrimLocked();
+            }
         }
         if (_sink is not null)
         {
