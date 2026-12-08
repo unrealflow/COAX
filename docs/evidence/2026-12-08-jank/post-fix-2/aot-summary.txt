@@ -1,0 +1,38 @@
+注：18:33 与 19:37 两次产物来自同一产品代码；19:37 重建只带上了 Spike 断言修复与 agent.transport 标记，
+启动 / 回放 / 回合数据仍取自 18:33 产物（数值差异在噪声内）。19:38 的 22 场景全量结果见 aot-spike-scenarios.txt。
+
+AOT 同场景复测（artifacts/win-x64-aot，2026-12-08 18:33 产物），原始 trace 在 post-fix-2/。
+环境：mock agent，COAX_MOCK_HISTORY=20，隐藏桌面；与旧对比表（2026-11-27）不同机时，只作量级。
+
+启动（first.frame，5 次，无并行任务干扰；IL 为同场景对照）：
+AOT  391 / 406 / 422 / 406 / 391 ms（中位 406，区间 391–422）
+IL  1297 / 1328 / 1500 / 1359 / 1344 ms（中位 1344，区间 1297–1500）
+比值 AOT/IL ≈ 0.30（AOT 快约 3.3 倍，−70%）。
+trace：start-aot-clean-1..5.tsv、start-il-clean-1..5.tsv。
+另有一次带视觉探针的 AOT 启动 first.frame=625 ms（start-visual.tsv，取证进程更重）。
+
+回放（--load-session flk_52f2789beafd1f33，AOT）：
+session.load.begin 18:49:08.097 → session.load.returned 18:49:18.975 = 10.88 s；
+replay.drain total=0ms；replay.finish.build.end 7.7ms；rows=4。
+trace：start-aot-replay2.tsv。上一轮 IL 同场景回放为 13.1 s（docs/evidence/2026-12-08-jank/trace-replay.txt）。
+
+100 s mock 回合（AOT，start-aot-turn2.tsv）：
+busy=1 区间 18:49:55.327+4.1s → 18:50:57.3s；
+memory.tick 92 个；gcms 252.707 → 2156.447 ms（增量 1903.7 ms / 100.7 s 墙钟 = 1.9%）；
+回合内私有提交 378–476 MiB（未触及 900 MiB 高水位与 1024 MiB 兜底）；
+回合内 memory.gc.maint 两次：7579ms pause=0、68235ms pause=85（非压缩 gen2 的暂停，压缩闸门放行）；
+内存压缩两次，均在 busy 之外：
+  2204ms  memory.gc.compact claim=353->335 gap=17->0 gain=17 ms=75 pause=60
+  71985ms memory.gc.compact claim=383->346 gap=20->0 gain=33 ms=101 pause=88
+回合内 memory.page.request 70813ms（busy）→ release 71610ms（busy=0 之后），仍等回合结束。
+
+折叠（AOT Coax.Spike fold，RESULT: PASS；含 PreviewMarker 裸省略号断言）：
+8000000/one-long-line fold=1.67ms alloc=27KB，旧路径 77.06ms/73728KB
+8000000/60col-lines  fold=0.01ms alloc=28KB，旧路径 123.29ms/146957KB
+256000/one-long-line  fold=0.58ms，旧 1.74ms；256000/60col 0.52ms，旧 2.09ms
+
+归档读写（AOT Coax.Spike archive，RESULT: PASS）：32 段 3903 行读回无重复/顺序正确；
+restore 往返 first=100 second=100；慢盘 1464 行无丢失；100000 字符落盘与内存恢复均通过。
+
+产物：Coax.Desktop.exe 43,025,408 B @18:33；Coax.AcpHost.exe 4,640,768 B；Coax.MockAgent.exe
+5,320,704 B；Coax.Spike.exe 44,044,288 B（win-x64-aot-spike）；整包 73.1 MiB / 15 files / trim=full。

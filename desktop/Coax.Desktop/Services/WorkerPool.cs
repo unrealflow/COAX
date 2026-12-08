@@ -25,6 +25,20 @@ public sealed class WorkerPoolOptions
     /// <summary>agent 可执行文件（null = 真实 grok；--mock 时为 Coax.MockAgent）。</summary>
     public string? ExecutablePath { get; init; }
 
+    /// <summary>
+    /// worker 是否接入机器级 leader 共享后端。默认 <c>true</c>：ChatACP 的 worker 走同一条
+    /// <c>serverMode: "leader"</c> 通道（<c>agent.ts</c> 的 <c>wantLeader</c> 没有 worker 例外），
+    /// COAX 的 worker 不能是唯一还在各起一个 stdio 单实例的入口。
+    /// 逐字命令行预设（kimi / codex / agy…）与 mock agent 由桌面端显式关掉。
+    /// </summary>
+    public bool LeaderEnabled { get; init; } = true;
+
+    /// <summary>显式 leader 管道（<c>\\.\pipe\grok-leader-…</c> 或裸名）；null → 自动发现。</summary>
+    public string? LeaderPipe { get; init; }
+
+    /// <summary>显式 leader socket 路径（<c>~/.grok/leader.sock</c>）；null → 默认路径推导。</summary>
+    public string? LeaderSocket { get; init; }
+
     public bool AlwaysApprove { get; init; } = true;
 
     /// <summary>agents.json workers.maxWorkers（0 = 不限）。</summary>
@@ -431,6 +445,12 @@ public sealed class WorkerPool : IAsyncDisposable
                 ArgsOverride = verbatim ? agent!.Args : [],
                 Model = modelId,
                 AlwaysApprove = _options.AlwaysApprove,
+                // worker 与 primary 一样接 leader 共享后端（对齐 ChatACP）：agent 进程只有一个，
+                // worker 只是 leader 上的另一个 client（client_type = coax-worker）。
+                // 逐字命令行预设 / mock 仍按独立进程跑。
+                LeaderEnabled = !verbatim && _options.LeaderEnabled,
+                LeaderPipe = _options.LeaderPipe,
+                LeaderSocket = _options.LeaderSocket,
                 // worker 的写身份：duty 门闩在 Core WritePipeline 内执行（designer/reviewer 只读）。
                 FsRole = "worker",
                 FsDuty = slot.Duty,

@@ -1,0 +1,81 @@
+﻿0	18:53:09.907	process.start	t2
+31	18:53:09.929	instance.ready	t2
+390	18:53:10.291	app.init.begin	t2
+562	18:53:10.457	app.xaml.loaded	t2
+578	18:53:10.481	app.framework.begin	t2
+609	18:53:10.502	theme.prime.begin	t2
+672	18:53:10.567	theme.prime.end	t2
+672	18:53:10.568	startup.primitives.ready	t2
+765	18:53:10.668	window.ctor.begin	t2
+1125	18:53:11.021	window.xaml.loaded	t2
+1125	18:53:11.022	layout.first win=1440 sidebar=280 details=720 stored=264/1246 open=True appliedBeforeVisible=False	t2
+1125	18:53:11.023	layout.preapply	t2
+1125	18:53:11.025	window.ctor.end	t2
+1125	18:53:11.025	window.created	t2
+1125	18:53:11.026	framework.show.begin	t2
+1125	18:53:11.026	framework.completed	t2
+1500	18:53:11.395	first.frame	t2
+1500	18:53:11.395	frame.skeleton	t2
+1515	18:53:11.417	window.opened	t2
+1890	18:53:11.794	window.idle	t2
+1890	18:53:11.794	vm.ctor.begin	t2
+1922	18:53:11.816	workspace.state.scalars 0.1	t2
+1922	18:53:11.816	workspace.state.g0a 0.1	t2
+1922	18:53:11.816	workspace.state.g0b 0.1	t2
+1922	18:53:11.816	workspace.state.g0 0.1	t2
+1922	18:53:11.816	workspace.state.g1 0.3	t2
+1922	18:53:11.816	workspace.state.g2 0.4	t2
+1922	18:53:11.817	workspace.state.tabs 1.5	t2
+1922	18:53:11.821	workspace.state.surface 5.3	t2
+1937	18:53:11.832	vm.wiring.done	t2
+1937	18:53:11.833	theme.apply.props 0.96	t2
+1937	18:53:11.836	theme.apply.chatwall 3.15	t2
+1937	18:53:11.836	theme.apply.workerswall 3.94	t2
+1937	18:53:11.837	vm.theme.done 35.7	t2
+2078	18:53:11.978	memory.guard.start pwsp=160 tick=250ms emergency=0	t2
+2078	18:53:11.978	vm.ctor.end 176.8	t2
+2078	18:53:11.978	vm.ctor.done	t2
+2078	18:53:11.978	vm.dc.begin	t2
+2093	18:53:11.998	memory.page.request pwsp=160 mb=256 comm=56 heap=56 frag=9 big=3/56 20,18,18	t2
+2109	18:53:12.005	vm.dc.trim mb=256	t2
+2109	18:53:12.005	vm.dc.nogc 0.0 ok=False	t2
+2109	18:53:12.005	window.datacontext first 029ea4b6	t2
+2109	18:53:12.005	hook.begin	t2
+2109	18:53:12.006	hook.tree 1.4	t2
+2109	18:53:12.007	layout.restore.side 0.1	t2
+2172	18:53:12.067	traj.begin rows=0 have=0	t2
+2172	18:53:12.067	traj.end n=0	t2
+2172	18:53:12.067	layout.restore.panes 60.5	t2
+2172	18:53:12.068	layout.restore.done 61.8	t2
+2172	18:53:12.069	hook.layout 63.5	t2
+2172	18:53:12.069	ab.wall noWall=False noArt= noBlur=	t2
+2172	18:53:12.069	hook.wallpaper 63.9	t2
+2172	18:53:12.076	region.ready:workbench	t2
+2172	18:53:12.076	hook.panes 71.2	t2
+2172	18:53:12.076	hook.chrome.narrow 71.3	t2
+2187	18:53:12.080	workers.res.clone 3.93	t2
+2187	18:53:12.080	hook.chrome 75.3	t2
+2187	18:53:12.081	details.tree frame=03d520a8 tabs=5 width=772 terms=term-45=001f96d9	t2
+2187	18:53:12.081	hook.x4 75.7	t2
+2187	18:53:12.084	hook.subs 78.7	t2
+2187	18:53:12.086	hook.flyouts 81.2	t2
+2187	18:53:12.086	hook.end 81.2 gc=4/3/2	t2
+2390	18:53:12.285	memory.gc.finish claim=270->272 gap=0->0 frag=9->14 heap=56->76 ms=43 bg=31 pause=31 gcc2=1 sessions=-	t14
+2484	18:53:12.385	vm.dc.end gc=5/4/3	t2
+2484	18:53:12.385	vm.attached	t2
+2484	18:53:12.386	region.ready:sidebar	t2
+2484	18:53:12.386	region.ready:chat	t2
+2484	18:53:12.386	region.ready:details	t2
+2484	18:53:12.386	region.ready:files	t2
+2781	18:53:12.685	memory.gc.maint claim=311->312 gap=0->0 heap=94->112 ret=18 rate=105.2 share=0.00 ms=56 pause=45 noGain=0	t14
+3015	18:53:12.916	wallpaper.chat.decoded	t2
+3015	18:53:12.916	wallpaper.workers.decoded	t2
+3015	18:53:12.916	startup.deferred.begin	t2
+3015	18:53:12.917	startup.deferred.end	t2
+3359	18:53:13.260	memory.tick pwsp=242 ws=370 mb=368 gap=0 frag=21 alloc=148 rate=1.3 ret=0 avail=20490 faults=184063 gc=112/112/21 g2f=21 loh=8/0 gcms=237.238 busy=0 min=0 idle=562	t14
+3500	18:53:13.399	memory.page reason=release pwsp=242->27 ws=370->35 faults=+11222 avail=20589 mb=369 comm=112 heap=112 frag=21 big=7/169 34,31,30,20	t14
+3765	18:53:13.662	memory.gc.maint.eval gapGain=0 noGain=1	t14
+4281	18:53:14.176	memory.gc.compact claim=377->351 gap=0->0 frag=21->2 gain=20 gain backoff=0 ms=176 pause=160 gcc2=1 gc=94/93/2 g2f=2 loh=8/0	t14
+4547	18:53:14.454	memory.tick pwsp=135 ws=175 mb=352 gap=0 frag=2 alloc=150 rate=1.1 ret=0 avail=20792 faults=244184 gc=94/93/2 g2f=2 loh=8/0 gcms=397.684 busy=0 min=0 idle=1750	t14
+5625	18:53:15.526	memory.tick pwsp=153 ws=202 mb=355 gap=0 frag=2 alloc=151 rate=1.2 ret=0 avail=20706 faults=253559 gc=94/93/2 g2f=2 loh=8/0 gcms=397.684 busy=0 min=0 idle=2828	t14
+6687	18:53:16.593	memory.tick pwsp=156 ws=205 mb=357 gap=0 frag=2 alloc=153 rate=1.2 ret=0 avail=20733 faults=255387 gc=94/93/2 g2f=2 loh=8/0 gcms=397.684 busy=0 min=0 idle=3890	t14

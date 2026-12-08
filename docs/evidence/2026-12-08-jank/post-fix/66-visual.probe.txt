@@ -1,0 +1,15 @@
+[V2.5] opened rows=400 shown=400 earlier=True hidden=9177 archived=9177 archivedChars=62657 revealed=0 label='显示更早的 400 条（共 9177 条未显示）' start=0 first=0
+[V2.5] earlier1 rows=800 shown=800 earlier=True hidden=8377 archived=8377 archivedChars=56257 revealed=400 label='显示更早的 400 条（共 8377 条未显示）' start=0 first=0
+[V2.5] earlier2 rows=488 shown=488 earlier=True hidden=9002 archived=9002 archivedChars=61249 revealed=88 label='显示更早的 400 条（共 9002 条未显示）' start=0 first=0
+[V2.8] up+238ms off=44188 ext=44902 vp=714 follow=True atBottom=True unread=0
+[V2.8] up+364ms off=44188 ext=44902 vp=714 follow=True atBottom=True unread=0
+[V2.8] up+673ms off=44188 ext=44902 vp=714 follow=False atBottom=False unread=0
+[V2.8] up+1385ms off=44188 ext=44902 vp=714 follow=False atBottom=False unread=0
+[V2.8] up+2587ms off=44188 ext=44902 vp=714 follow=False atBottom=False unread=0
+[V2.8] left-bottom atBottom=False off=44188 ext=44902 vp=714 follow=False unread=0 show=True
+[V2.8] new-row+80 atBottom=False unread=1 show=True text='1 条新消息' off=44092 ext=44832 vp=714 follow=False
+[V2.8] new-row+220 atBottom=False unread=1 show=True text='1 条新消息' off=44092 ext=44832 vp=714 follow=False
+[V2.8] new-row+600 atBottom=False unread=1 show=True text='1 条新消息' off=44092 ext=44832 vp=714 follow=False
+[V2.8] back atBottom=True unread=0 show=False off=44118 ext=44832 vp=714 follow=True
+[V4.1] transcript offset=5932 max=5932 atEnd=True viewport=622 extent=6554 tabs=1 headVisible=True dot=bottom=139 transcriptTop=168 dotAbove=True
+[G4] cap=400 rows-before=488 added=0 rows-at-add=488 rows-after=488 trimmed=6314 shown=488 addMs=0

@@ -1,0 +1,104 @@
+﻿0	18:43:46.961	process.start	t1
+0	18:43:46.968	instance.ready	t1
+203	18:43:47.162	app.init.begin	t1
+203	18:43:47.165	app.xaml.loaded	t1
+203	18:43:47.169	app.framework.begin	t1
+203	18:43:47.171	theme.prime.begin	t1
+235	18:43:47.203	theme.prime.end	t1
+235	18:43:47.203	startup.primitives.ready	t1
+250	18:43:47.213	window.ctor.begin	t1
+328	18:43:47.286	window.xaml.loaded	t1
+328	18:43:47.286	layout.first win=1440 sidebar=280 details=720 stored=264/1246 open=True appliedBeforeVisible=False	t1
+328	18:43:47.286	layout.preapply	t1
+328	18:43:47.287	window.ctor.end	t1
+328	18:43:47.287	window.created	t1
+328	18:43:47.287	framework.show.begin	t1
+328	18:43:47.287	framework.completed	t1
+485	18:43:47.442	first.frame	t1
+485	18:43:47.445	frame.skeleton	t1
+500	18:43:47.467	window.opened	t1
+797	18:43:47.763	window.idle	t1
+797	18:43:47.763	vm.ctor.begin	t1
+813	18:43:47.768	workspace.state.scalars 0.0	t1
+813	18:43:47.768	workspace.state.g0a 0.0	t1
+813	18:43:47.768	workspace.state.g0b 0.0	t1
+813	18:43:47.768	workspace.state.g0 0.0	t1
+813	18:43:47.768	workspace.state.g1 0.0	t1
+813	18:43:47.768	workspace.state.g2 0.0	t1
+813	18:43:47.768	workspace.state.tabs 0.1	t1
+813	18:43:47.768	workspace.state.surface 0.1	t1
+813	18:43:47.777	vm.wiring.done	t1
+813	18:43:47.777	theme.apply.props 0.27	t1
+813	18:43:47.777	theme.apply.chatwall 0.39	t1
+813	18:43:47.777	theme.apply.workerswall 0.43	t1
+813	18:43:47.777	vm.theme.done 12.2	t1
+891	18:43:47.848	memory.guard.start pwsp=152 tick=250ms emergency=0	t1
+891	18:43:47.848	vm.ctor.end 83.2	t1
+891	18:43:47.848	vm.ctor.done	t1
+891	18:43:47.848	vm.dc.begin	t1
+906	18:43:47.873	memory.page.request pwsp=152 mb=289 comm=60 heap=55 frag=9 big=4/75 22,19,18,16	t1
+922	18:43:47.883	vm.dc.trim mb=271	t1
+922	18:43:47.883	vm.dc.nogc 0.0 ok=False	t1
+922	18:43:47.883	window.datacontext first 014c3bb7	t1
+922	18:43:47.883	hook.begin	t1
+922	18:43:47.884	hook.tree 0.2	t1
+922	18:43:47.884	layout.restore.side 0.0	t1
+1078	18:43:48.043	traj.begin rows=0 have=0	t1
+1078	18:43:48.043	traj.end n=0	t1
+1078	18:43:48.043	layout.restore.panes 159.0	t1
+1078	18:43:48.043	layout.restore.done 159.1	t1
+1078	18:43:48.043	hook.layout 159.3	t1
+1078	18:43:48.043	ab.wall noWall=False noArt= noBlur=	t1
+1078	18:43:48.043	hook.wallpaper 159.3	t1
+1078	18:43:48.043	region.ready:workbench	t1
+1078	18:43:48.043	hook.panes 159.6	t1
+1078	18:43:48.043	hook.chrome.narrow 159.6	t1
+1078	18:43:48.044	workers.res.clone 0.86	t1
+1078	18:43:48.044	hook.chrome 160.5	t1
+1078	18:43:48.044	details.tree frame=03dfc210 tabs=5 width=1246 terms=term-2=037e2b41	t1
+1078	18:43:48.044	hook.x4 160.5	t1
+1078	18:43:48.044	hook.subs 160.9	t1
+1078	18:43:48.045	hook.flyouts 161.4	t1
+1078	18:43:48.045	hook.end 161.4 gc=5/4/2	t1
+1219	18:43:48.184	vm.dc.end gc=7/6/4	t1
+1219	18:43:48.184	vm.attached	t1
+1219	18:43:48.184	region.ready:sidebar	t1
+1219	18:43:48.184	region.ready:chat	t1
+1219	18:43:48.184	region.ready:details	t1
+1219	18:43:48.184	region.ready:files	t1
+1219	18:43:48.186	memory.gc.finish claim=291->300 gap=0->0 frag=14->16 heap=77->87 ms=61 bg=44 pause=44 gcc2=1 sessions=-	t8
+1328	18:43:48.286	memory.gc.maint claim=313->318 gap=0->0 heap=87->104 ret=22 rate=64.2 share=0.00 ms=67 pause=52 noGain=0	t8
+1406	18:43:48.363	wallpaper.chat.decoded	t1
+1406	18:43:48.363	wallpaper.workers.decoded	t1
+1406	18:43:48.364	startup.deferred.begin	t1
+1406	18:43:48.364	startup.deferred.end	t1
+1906	18:43:48.873	memory.tick pwsp=218 ws=309 mb=382 gap=0 frag=19 alloc=148 rate=1.3 ret=0 avail=22871 faults=152008 gc=105/104/19 g2f=16 loh=8/0 gcms=220.014 busy=0 min=0 idle=562	t8
+2000	18:43:48.957	memory.page reason=release pwsp=218->7 ws=309->23 faults=+4728 avail=22940 mb=382 comm=105 heap=104 frag=19 big=6/127 30,22,20,19	t8
+2250	18:43:49.210	memory.gc.maint.eval gapGain=0 noGain=1	t8
+2750	18:43:49.708	memory.gc.compact claim=384->356 gap=0->0 frag=19->0 gain=20 gain backoff=0 ms=183 pause=170 gcc2=1 gc=92/92/0 g2f=0 loh=8/0	t8
+3031	18:43:49.998	memory.tick pwsp=121 ws=135 mb=358 gap=0 frag=0 alloc=149 rate=1.0 ret=0 avail=22530 faults=202019 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=1687	t8
+4094	18:43:51.057	memory.tick pwsp=127 ws=142 mb=361 gap=0 frag=0 alloc=151 rate=1.3 ret=0 avail=21328 faults=204875 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=2750	t8
+5156	18:43:52.119	memory.tick pwsp=129 ws=145 mb=357 gap=0 frag=0 alloc=152 rate=1.3 ret=0 avail=21268 faults=206618 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=3812	t8
+6219	18:43:53.187	memory.tick pwsp=131 ws=147 mb=359 gap=0 frag=0 alloc=154 rate=1.3 ret=0 avail=21157 faults=208205 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=4875	t8
+7297	18:43:54.254	memory.tick pwsp=133 ws=149 mb=352 gap=0 frag=0 alloc=155 rate=1.3 ret=0 avail=21278 faults=209888 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=5953	t8
+8360	18:43:55.315	memory.tick pwsp=135 ws=151 mb=354 gap=0 frag=0 alloc=157 rate=1.2 ret=0 avail=21370 faults=211751 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=7016	t8
+9406	18:43:56.371	memory.tick pwsp=137 ws=153 mb=356 gap=0 frag=0 alloc=158 rate=1.3 ret=0 avail=21422 faults=213386 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=8062	t8
+10485	18:43:57.445	memory.tick pwsp=139 ws=154 mb=356 gap=0 frag=0 alloc=159 rate=1.2 ret=0 avail=21415 faults=214971 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=9141	t8
+11547	18:43:58.504	memory.tick pwsp=140 ws=156 mb=357 gap=0 frag=0 alloc=161 rate=1.3 ret=0 avail=21555 faults=216553 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=10203	t8
+12610	18:43:59.579	memory.tick pwsp=142 ws=158 mb=358 gap=0 frag=0 alloc=162 rate=1.1 ret=0 avail=21651 faults=218059 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=11266	t8
+13672	18:44:00.642	memory.tick pwsp=143 ws=158 mb=359 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=21695 faults=219378 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=12328	t8
+14750	18:44:01.714	memory.tick pwsp=143 ws=158 mb=359 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22171 faults=220504 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=13406	t8
+15828	18:44:02.793	memory.tick pwsp=142 ws=157 mb=343 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22240 faults=221638 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=14484	t8
+16891	18:44:03.859	memory.tick pwsp=141 ws=157 mb=343 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22355 faults=222760 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=15547	t8
+17969	18:44:04.928	memory.tick pwsp=141 ws=157 mb=343 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22369 faults=223880 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=16625	t8
+19016	18:44:05.979	memory.tick pwsp=141 ws=157 mb=339 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22427 faults=224999 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=17672	t8
+20094	18:44:07.051	memory.tick pwsp=141 ws=157 mb=339 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22441 faults=226115 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=18750	t8
+21156	18:44:08.124	memory.tick pwsp=142 ws=159 mb=339 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22412 faults=227700 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=19812	t8
+22219	18:44:09.178	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22758 faults=228838 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=20875	t8
+23266	18:44:10.233	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22854 faults=229954 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=21922	t8
+24344	18:44:11.302	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22785 faults=231068 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=23000	t8
+25391	18:44:12.351	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=22873 faults=232185 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=24047	t8
+26453	18:44:13.412	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=23118 faults=233300 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=25109	t8
+27516	18:44:14.477	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=23281 faults=234417 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=26172	t8
+28578	18:44:15.546	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=23340 faults=235531 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=27234	t8
+29656	18:44:16.613	memory.tick pwsp=142 ws=159 mb=340 gap=0 frag=0 alloc=163 rate=0.0 ret=0 avail=23386 faults=236646 gc=92/92/0 g2f=0 loh=8/0 gcms=390.218 busy=0 min=0 idle=28312	t8

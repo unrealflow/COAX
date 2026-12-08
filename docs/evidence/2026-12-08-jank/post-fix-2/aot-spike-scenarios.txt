@@ -1,0 +1,38 @@
+AOT Spike 全场景复跑（2026-12-08 19:57 重建产物，publish-aot.ps1 退出码 0，含 leader 判定修复）
+binary: artifacts/win-x64-aot-spike/Coax.Spike.exe 44,045,824 B @19:57:07
+主包: artifacts/win-x64-aot/Coax.Desktop.exe 43,026,432 B @19:56:07 / 15 files 73.1 MiB（FORM/SIZE 闸门通过）
+
+历史对照：
+- 18:34 旧二进制：pressure FAIL（R6-PRESSURE-SPILL-CLEAN 无条件要求 spilled=True）、
+  vm FAIL（VM-TAIL-FINAL 要求收尾后清空已渲染尾部）。两处都是测试断言落后于已收口实现。
+- 19:38 重建二进制：22/22 PASS（r2 用时 526,328 ms）。
+- 19:57 重建二进制（当前源码，含 AgentIsolated 修复）：22/22 PASS（r2 用时 526,672 ms）。
+原始行如下：
+
+=== fold exit=0 ms=1938
+=== archive exit=0 ms=47437
+  [R6-PRESSURE-SPILL-CLEAN] PASS spilled=False settled=True filesGone=True errors=''
+=== pressure exit=0 ms=5141
+  [VM-TAIL-FINAL] PASS body=3 tail=0 head=4038 rest=1088 plain=True
+=== vm exit=0 ms=31
+=== palette exit=0 ms=31
+=== journal exit=0 ms=79
+=== r1 exit=0 ms=4171
+=== r2 exit=0 ms=526672
+=== r3 exit=0 ms=2937
+=== ctx exit=0 ms=47
+=== culture exit=0 ms=47
+=== terminal-decode exit=0 ms=62
+=== terminal-vt exit=0 ms=47
+=== terminal-resize exit=0 ms=140
+=== terminal-size exit=0 ms=12032
+=== terminal-instances exit=0 ms=1719
+summary     : pass=19 fail=0 n/a=4
+=== terminal-control-parity exit=0 ms=5609
+=== terminal-input-history exit=0 ms=47
+=== terminal-echo exit=0 ms=3688
+=== termtitle exit=0 ms=31
+=== agent-terminal exit=0 ms=2157
+=== worker-baseline exit=0 ms=62
+SUMMARY failed=
+合计 22/22 场景 exit=0，汇总行 failed= 为空。

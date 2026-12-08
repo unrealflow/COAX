@@ -76,8 +76,8 @@ public abstract partial class TranscriptRow : ObservableObject
     {
     }
 
-    /// <summary>从持久日志复活的行：再次被裁时不再写会话内档案（日志本身保留这一行）。</summary>
-    public bool RestoredFromJournal { get; set; }
+    /// <summary>从 Grok 会话档案（<c>updates.jsonl</c>）读回的行：再次被裁时不再写会话内档案。</summary>
+    public bool RestoredFromTranscript { get; set; }
 
     /// <summary>从会话内档案复活的行：再次被裁时按原位置归还档案，历史不会因为翻页后裁剪而消失。</summary>
     public bool RevealedFromArchive { get; set; }
@@ -324,8 +324,9 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     {
         // 属性 FoldPreview 遮蔽了同名静态类，这里显式限定到类型。
         // 列宽按窄气泡预算（CJK 计 2 列），气泡更宽时只会更早折叠，不会漏折。
-        _canFold = global::Coax.Desktop.ViewModels.FoldPreview.VisualLineCount(
-            Text, FoldPreviewContract.PromptColumns) > CollapsedMaxLines;
+        // 只数到第 4 行：判断「超过 3 行」不必扫完整段正文。
+        _canFold = global::Coax.Desktop.ViewModels.FoldPreview.VisualLineCountUpTo(
+            Text, CollapsedMaxLines + 1, FoldPreviewContract.PromptColumns) > CollapsedMaxLines;
         _foldPreview = _canFold
             ? global::Coax.Desktop.ViewModels.FoldPreview.HeadVisual(
                 Text, CollapsedMaxLines, FoldPreviewContract.PromptColumns)
@@ -670,6 +671,10 @@ internal static class FoldPreview
     /// <summary>按列宽折算的视觉行数（长用户提示是否折叠）。</summary>
     public static int VisualLineCount(string text, int columns = FoldPreviewContract.PreviewColumns) =>
         FoldPreviewContract.VisualLineCount(text, columns);
+
+    /// <summary>最多数到 <paramref name="limit"/> 个视觉行；判「超过 N 行」不必扫全文。</summary>
+    public static int VisualLineCountUpTo(string text, int limit, int columns = FoldPreviewContract.PreviewColumns) =>
+        FoldPreviewContract.CountVisualLinesUpTo(text, columns, limit);
 
     /// <summary>长提示折叠态：前 N 个视觉行，超出时省略号留在最后一行内（Grok 的 `wrap_prompt_lines`）。</summary>
     public static string HeadVisual(string text, int lines = 3, int columns = FoldPreviewContract.PreviewColumns) =>
@@ -1200,24 +1205,32 @@ public sealed partial class ToolRow : TranscriptRow
     private string? _previewSource;
     private bool _previewSourceValid;
 
+    /// <summary>Diff 预览缓存：段正文每次更新会换一个 string 实例，按引用失效即可。</summary>
+    private string? _diffPreviewSource;
+    private string _diffPreview = "";
+
     public void SetFullOutput(string text)
     {
         _fullOutput.Set(text);
-        // 落盘后不能用整段正文算预览：预览源只留首尾有界片段，
-        // 否则 8M+ 字符的正文仍然被这一行完整持有，落盘等于没省内存。
-        var source = _fullOutput.IsSpilled
-            ? ToolOutputStore.BuildPreviewSource(text)
-            : text;
-        _outputPreview = FoldPreview.For(KindKey, source);
-        _outputPreviewValid = true;
-        _previewSource = source;
+        // 预览只显示首尾若干视觉行：预览源始终按首尾片段裁剪。
+        // 未落盘正文可达 8M 字符，原样交给预览控件会让测量期的折行吃掉整个帧预算。
+        _previewSource = ToolOutputStore.BuildPreviewSource(text);
         _previewSourceValid = true;
+        // 折叠推迟到 PreviewText 首次读取：SetFullOutput 在 UI 线程，结果只有
+        // ShowsChevron 与探针会读，没必要每条流式更新都折一遍。
+        _outputPreviewValid = false;
         OnPropertyChanged(nameof(PreviewSource));
+        OnPropertyChanged(nameof(PreviewText));
+        OnPropertyChanged(nameof(HasPreview));
+        OnPropertyChanged(nameof(ShowsChevron));
         OnPropertyChanged(nameof(HasMoreOutput));
     }
 
     /// <summary>完整正文（落盘时按需回填），供「查看全文 / 复制全文」。</summary>
     public string ReadFullOutput() => _fullOutput.Read();
+
+    /// <summary>「查看全文」异步入口：落盘正文从临时文件读回，8 M 字符不阻塞 UI 线程。</summary>
+    public Task<string> ReadFullOutputAsync(CancellationToken ct = default) => _fullOutput.ReadAsync(ct);
 
     /// <summary>
     /// 全文比内联段长说明确实截断过；直接拿全文长度和 64000 上限比，
@@ -1230,7 +1243,17 @@ public sealed partial class ToolRow : TranscriptRow
     {
         get
         {
-            if (DiffSection?.Body is { } diff) return FoldPreview.For(KindKey, diff);
+            if (DiffSection?.Body is { } diff)
+            {
+                // 折叠结果由 ShowsChevron → IsFoldable → HasPreview 在每次属性变更通知后读一次：
+                // diff 段正文上限 200K 字符，按引用失效即可保持一次折叠。
+                if (!ReferenceEquals(_diffPreviewSource, diff))
+                {
+                    _diffPreview = FoldPreview.For(KindKey, diff);
+                    _diffPreviewSource = diff;
+                }
+                return _diffPreview;
+            }
             if (!_outputPreviewValid)
             {
                 // 预览只取首尾视觉行：优先用有界的预览源，不为算预览把落盘全文读回 UI 线程。
@@ -1271,7 +1294,7 @@ public sealed partial class ToolRow : TranscriptRow
                 _previewSourceLoading = true;
                 if (_fullOutput.TryReadPreviewSource() is { } ready)
                 {
-                    _previewSource = ready;
+                    _previewSource = ToolOutputStore.BuildPreviewSource(ready);
                     _previewSourceValid = true;
                     _previewSourceLoading = false;
                 }
@@ -1293,7 +1316,7 @@ public sealed partial class ToolRow : TranscriptRow
         _previewSourceLoading = false;
         // 读盘期间又写入过正文：以 SetFullOutput 的新源为准，不覆盖。
         if (_previewSourceValid) return;
-        _previewSource = source;
+        _previewSource = ToolOutputStore.BuildPreviewSource(source);
         _previewSourceValid = true;
         OnPropertyChanged(nameof(PreviewSource));
         OnPropertyChanged(nameof(PreviewText));
@@ -1432,6 +1455,7 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(CollectsWebSources));
         // 预览按工具类型取预算：类型晚到时让下一次读取重算（落盘正文也在这里回填一次）。
         _outputPreviewValid = false;
+        _diffPreviewSource = null;
         OnPropertyChanged(nameof(PreviewText));
         OnPropertyChanged(nameof(HasPreview));
         // Grok replace_tool_block：异类替换回到新块的默认态（默认密度下一切工具行都收起）。

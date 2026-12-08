@@ -1,0 +1,48 @@
+name: aot-gate
+
+# 双轨定稿（docs/design/done/2026-12-08-coax-p1-p7-review-and-jank.md §4-11 / §4-12）：
+# IL 只跑本地开发迭代，AOT 是发布形态。这里每次合并跑一次 AOT 发布 + 离线 Spike 场景，
+# 拦的是「今天这行代码引入的 AOT / trim 专有失败」，而 IL 构建全绿说明不了这一点。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  aot:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: NativeAOT publish（含 analyzer / trim / 体积闸门）
+        shell: pwsh
+        run: pwsh -File desktop/publish-aot.ps1 -MaxSizeMB 160
+
+      - name: 离线 Spike 场景（AOT 产物）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spike = Join-Path $PWD 'artifacts/win-x64-aot-spike/Coax.Spike.exe'
+          if (-not (Test-Path -LiteralPath $spike)) { throw "missing $spike" }
+          $failed = @()
+          foreach ($scenario in @(
+            'fold', 'archive', 'pressure', 'vm', 'palette', 'journal',
+            'r1', 'r2', 'r3', 'ctx', 'culture',
+            'terminal-decode', 'terminal-vt', 'terminal-resize', 'terminal-size',
+            'terminal-instances', 'terminal-control-parity', 'terminal-input-history',
+            'terminal-echo', 'termtitle', 'agent-terminal', 'worker-baseline')) {
+            Write-Output "=== spike $scenario ==="
+            & $spike $scenario
+            if ($LASTEXITCODE -ne 0) { $failed += $scenario }
+          }
+          if ($failed.Count -gt 0) { throw "AOT spike failed: $($failed -join ', ')" }
+
+      - name: server 单测
+        shell: pwsh
+        run: dotnet test server/ChatACP.WorkerServer.Tests -c Release

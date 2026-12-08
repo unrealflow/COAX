@@ -59,6 +59,23 @@ public static class MemoryGuard
     /// <summary>原生增长分流：托管提交涨幅占私有提交涨幅低于这个比例，判为原生增长。</summary>
     private const double NativeManagedShare = 0.25;
     private static readonly TimeSpan CompactInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// 回合 / 回放期间让路的压力上限：私有提交到这个量就允许打断回合做一次压缩。
+    /// 只按时间兜底会在正常回合中途制造停顿，按驻留量兜底则平时一直让路、只在真正吃内存时打断。
+    /// 取证可覆盖阈值（mock 峰值低于 1024 MB），默认值不变。
+    /// </summary>
+    private static readonly long BusyCompactPrivateMb =
+        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_COMPACT_MB", 1024), 64, 16 * 1024);
+
+    /// <summary>
+    /// 回合 / 回放期间允许换页的私有提交高水位：长回合驻留涨到这条线就受控换一次页，
+    /// 把收尾一次性 release 后的回填压力摊到活动期；低于它不打扰正在看的流。
+    /// 取证可覆盖阈值（mock 峰值低于 900 MB），默认值不变。
+    /// </summary>
+    private static readonly long BusyPageHighWaterMb =
+        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_PAGE_MB", 900), 100, 16 * 1024);
+
     private static readonly TimeSpan PageMinInterval = TimeSpan.FromSeconds(20);
     private const long PageMinGainMb = 20;
     private const int UnfocusedPageDelayMs = 6000;
@@ -272,7 +289,10 @@ public static class MemoryGuard
     private static long _availMb;
     private static long _lastTickLogTicks;
 
-    /// <summary>忙时标记（有回合 / 终端在写）。活动期默认不换页，换页前检查它。</summary>
+    /// <summary>
+    /// 忙时标记（当前活动会话的回合进行中，或回放中）。活动期默认不换页，阻塞压缩也让路；
+    /// 后台会话的回合不在这个信号里。
+    /// </summary>
     public static Func<bool>? Busy { get; set; }
 
     public static long PrivateMb
@@ -289,6 +309,9 @@ public static class MemoryGuard
 
     /// <summary>进程累计总缺页（硬 + 软），只作旁证。</summary>
     public static long PageFaultsTotal => Volatile.Read(ref _faults);
+
+    /// <summary>最近一次换页的 TickCount（0 = 还没换过）；会话流据此把回填摊到几帧。</summary>
+    public static long PageRecoverAtTicks => Volatile.Read(ref _pageRecoverAt);
 
     /// <summary>系统可用物理内存（MB）。</summary>
     public static long AvailableMb => Volatile.Read(ref _availMb);
@@ -692,9 +715,13 @@ public static class MemoryGuard
                 Volatile.Write(ref _compactWanted, 0);
                 return;
             }
-            Volatile.Write(ref _compactWanted, 1);
+            MarkCompactWanted();
             // 收尾这一刻 UI 还忙、或压缩仍在冷却期：先记下，等真正空闲再执行。
             if (!IdleFor(IdleCompactMs)) return;
+            // 回合 / 回放进行中不做阻塞压缩：agent 思考空档也满足 IdleFor，但用户正在看流。
+            // 待办保留在 _compactWanted，回合结束后由 MaybeCompactWhenIdle 补做；
+            // 私有提交超过 BusyCompactPrivateMb 时仍兜底一次，避免长回合里永不压缩。
+            if (Busy?.Invoke() == true && DeferringCompaction()) return;
             if (!CompactDue(after)) return;
             Compact(after);
         }
@@ -743,7 +770,7 @@ public static class MemoryGuard
             var after = ReadSnapshot();
             Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
             Volatile.Write(ref _lastMaintenanceTicks, now);
-            if (CompactDue(after)) Volatile.Write(ref _compactWanted, 1);
+            if (CompactDue(after)) MarkCompactWanted();
             // 非压缩回收后空段是否下降要等后台回收落地：留到 1 s 后的 Sample 里判定。
             _maintGapBefore = before.GapBytes;
             _maintEvalAt = now + 1000;
@@ -812,6 +839,9 @@ public static class MemoryGuard
         // 冷却期内保留标记：等退避到点再压，压缩前不换页。
         if (!CompactDue(snapshot)) return;
         if (!IdleFor(IdleCompactMs)) return;
+        // 回合 / 回放进行中不阻塞 UI 线程：标记留到回合结束后再处理；
+        // 私有提交超过 BusyCompactPrivateMb 后照常补做。
+        if (Busy?.Invoke() == true && DeferringCompaction()) return;
         if (!TryEnterGate()) return;
         try
         {
@@ -841,6 +871,15 @@ public static class MemoryGuard
         var interval = CompactInterval.TotalMilliseconds * (1 << Math.Min(4, _compactNoGain));
         return Environment.TickCount64 - Volatile.Read(ref _lastCompactTicks) >= interval;
     }
+
+    /// <summary>标记压缩待办：回合结束后由 <see cref="MaybeCompactWhenIdle"/> 补做。</summary>
+    private static void MarkCompactWanted() => Volatile.Write(ref _compactWanted, 1);
+
+    /// <summary>
+    /// 回合 / 回放进行中是否继续让路：私有提交还没到 <see cref="BusyCompactPrivateMb"/> 就让路，
+    /// 超过则允许打断。这样正常回合中途不会因时间到点而停顿，内存真涨起来时仍有兜底。
+    /// </summary>
+    private static bool DeferringCompaction() => PrivateMb < BusyCompactPrivateMb;
 
     /// <summary>压缩 gen2：搬移期会让托管线程暂停，只在空闲 ≥1 s 后执行，并记录暂停与收益。</summary>
     private static void Compact(Snapshot before)
@@ -873,12 +912,21 @@ public static class MemoryGuard
     private static void MaybePage()
     {
         // 先压缩、后换页：压缩搬移会回填工作集，先换页等于白换。
-        if (Volatile.Read(ref _compactWanted) != 0) return;
+        // 压缩被回合挡住、或在冷却期时照常换页：给它「马上要做」的情况让路。
+        if (Volatile.Read(ref _compactWanted) != 0 && !DeferringCompaction() && IdleFor(IdleCompactMs))
+            return;
         var now = Environment.TickCount64;
+        var busy = Busy?.Invoke() == true;
         var requested = now - Volatile.Read(ref _pageRequestTicks) < PageRequestLifeMs;
         var minimized = Volatile.Read(ref _windowMinimized) == 1;
-        // 活动期默认不换页：有回合 / 回放 / 终端在写时，除了最小化都不换。
-        if (!minimized && Busy?.Invoke() == true) return;
+        // 活动期默认不换页；但回合驻留越过高水位时受控换一次，避免收尾后一次性回填。
+        if (!minimized && busy)
+        {
+            if (PrivateMb < BusyPageHighWaterMb) return;
+            if (now - Volatile.Read(ref _lastPageTicks) < PageMinInterval.TotalMilliseconds) return;
+            TrimWorkingSet("busy-highwater");
+            return;
+        }
         var unfocused = Volatile.Read(ref _focused) == 0 &&
                         now - Volatile.Read(ref _focusLostTicks) >= UnfocusedPageDelayMs;
         if (!requested && !minimized && !unfocused) return;

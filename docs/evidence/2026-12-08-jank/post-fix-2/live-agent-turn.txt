@@ -1,0 +1,26 @@
+Live grok agent, dev IL build, hidden desktop, 2026-12-08.
+
+Run 1 (19:15, dir %TEMP%\coax-live-736c1e15765f4a3bb7213817f80ddcad):
+  1406  19:15:40.708  first.frame  t2
+  1687  19:15:40.996  vm.ctor.end 173.3  t2
+  1969  19:15:41.275  agent.started  t15
+  2281  19:15:41.586  vm.dc.end gc=8/7/3  t2
+  2406  19:15:41.719  agent.host.fallback reason='ACP 宿主不可用，agent 已回退到同进程 stdio（功能可用，隔离性降低）'  t2
+  6750  19:15:46.052  assistant.finalize len=2 alloc=0KB  t2
+  6750  19:15:46.053  memory.turn rows=2 tools=0 chars=16 trimmed=0  t2
+
+Run 2 (19:17, dir %TEMP%\coax-livehost-1d7576d4ae40486ca34d9aa2781b36eb):
+  1438  19:17:28.735  first.frame  t2
+  1750  19:17:29.037  vm.ctor.end 170.0  t2
+  1828  19:17:29.119  agent.started  t12
+  2282  19:17:29.565  vm.dc.end gc=8/7/3  t2
+  2438  19:17:29.724  agent.host.fallback reason='ACP 宿主不可用，agent 已回退到同进程 stdio（功能可用，隔离性降低）'  t2
+  4860  19:17:32.152  assistant.finalize len=2 alloc=0KB  t2
+  4860  19:17:32.152  memory.turn rows=2 tools=0 chars=16 trimmed=0  t2
+
+Run 3 (19:19, explicit COAX_ACP_HOST=<dev Coax.AcpHost.exe>): still fell back, so the dev host open
+path did not succeed for the real grok agent in this session. The in-process stdio path returned
+`assistant.finalize len=2` in 4.8 s. Hosted mock agent remains covered by `Coax.Spike host` PASS
+(HOST-ATTACHED, HOST-RECOVERED, HOST-NEW-PIDS all ok).
+
+Screenshots: 6 PNG each under <dir>\shot\ (00-main plus toast/elicit frames), err.txt 0 bytes.

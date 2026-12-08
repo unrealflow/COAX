@@ -62,6 +62,14 @@ public static class R3Scenario
             string.Join(" ", profile.Args));
         Check(failures, "R3-LEADER-DEFAULT-ON", Coax.Desktop.Program.UseLeader,
             "UseLeader=" + Coax.Desktop.Program.UseLeader);
+
+        // 默认值本身要拦回归：新建的会话 / worker 池都必须默认接共享 leader，
+        // 否则某条入口（历史上是 worker 池）会静默又起一个 stdio 单实例。
+        var sessionOptions = new GrokSessionOptions { Cwd = Directory.GetCurrentDirectory() };
+        var workerOptions = new WorkerPoolOptions { Cwd = Directory.GetCurrentDirectory() };
+        Check(failures, "R3-LEADER-WORKER-DEFAULT-ON",
+            sessionOptions.LeaderEnabled && workerOptions.LeaderEnabled,
+            $"session={sessionOptions.LeaderEnabled} worker={workerOptions.LeaderEnabled}");
     }
 
     // ───────────────────────────── leader 端点 ─────────────────────────────

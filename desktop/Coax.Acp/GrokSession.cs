@@ -90,9 +90,16 @@ public sealed class GrokSessionOptions
 
     /// <summary>
     /// 尝试接入已运行的 Grok leader（共享 agent 后端），失败回退 stdio。
+    /// <para>
+    /// 默认 <c>true</c>：与 ChatACP 对齐——<c>agents.json</c> 里 grok 预设是
+    /// <c>serverMode: "leader"</c>，ChatACP 的 primary 与 worker 都走同一条 leader 通道
+    /// （<c>agent.ts</c> 的 <c>wantLeader</c> 没有任何 worker 例外），COAX 不允许某条入口
+    /// 静默退化成「再起一个 stdio 单实例」。需要独占进程的路径（mock agent、逐字命令行
+    /// 预设 kimi/codex…、自检里指向 mock 可执行文件的会话）必须显式写 <c>false</c>。
+    /// </para>
     /// 会话归属仲裁由桌面端负责；这里只负责发现端点与接管通道。
     /// </summary>
-    public bool LeaderEnabled { get; init; }
+    public bool LeaderEnabled { get; init; } = true;
 
     /// <summary>显式 leader 管道（<c>\\.\pipe\grok-leader-…</c> 或裸名）；null → 自动发现。</summary>
     public string? LeaderPipe { get; init; }
@@ -517,11 +524,11 @@ public sealed class GrokSession : IAsyncDisposable
                     await InitializeAsync(ct).ConfigureAwait(false);
                     return;
                 }
-                Emit("host transport unavailable, fallback to in-process stdio");
+                Emit("[warn] host transport unavailable, fallback to in-process stdio");
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                Emit($"host transport failed: {ex.Message}; fallback to in-process stdio");
+                Emit($"[warn] host transport failed: {ex.Message}; fallback to in-process stdio");
             }
         }
 
@@ -536,6 +543,15 @@ public sealed class GrokSession : IAsyncDisposable
 
         await InitializeAsync(ct).ConfigureAwait(false);
     }
+
+    /// <summary>本次会话是否真的接入了 ACP 宿主进程（false = 回退同进程 stdio）。</summary>
+    public bool HostTransportActive => _hostTransportActive;
+
+    /// <summary>
+    /// agent 是否跑在本进程之外：宿主管道与共享 leader 守护进程都算。
+    /// 只有两条外部通道都不可用、回退到同进程 stdio 时才是 false。
+    /// </summary>
+    public bool AgentIsolated => _hostTransportActive || _leaderAttached;
 
     /// <summary>
     /// 绑定一个 client 的通知 / 反向请求 / 退出事件。leader 通道断开时交给重连，
@@ -630,7 +646,7 @@ public sealed class GrokSession : IAsyncDisposable
         try
         {
             var leaderClient = await GrokLeaderClient.ConnectAsync(
-                endpoint.Address, BuildLeaderCapabilities(), "coax",
+                endpoint.Address, BuildLeaderCapabilities(), _options.ClientName,
                 connectTimeoutMs: _options.LeaderConnectTimeoutMs,
                 log: _options.Log, ct: ct).ConfigureAwait(false);
 
@@ -946,7 +962,7 @@ public sealed class GrokSession : IAsyncDisposable
         try
         {
             var leaderClient = await GrokLeaderClient.ConnectAsync(
-                endpoint.Address, BuildLeaderCapabilities(), "coax",
+                endpoint.Address, BuildLeaderCapabilities(), _options.ClientName,
                 connectTimeoutMs: _options.LeaderConnectTimeoutMs,
                 log: _options.Log, ct: ct).ConfigureAwait(false);
 

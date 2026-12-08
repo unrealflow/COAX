@@ -1,0 +1,16 @@
+publish.ps1 -SkipAcpHost 实跑（2026-12-08 18:56，IL，OutputDir=%TEMP%\coax-publish-skiphost）：
+控制台：
+  MOCK-MERGE added=4
+  WARNING ACPHOST-MERGE-SKIPPED by -SkipAcpHost：发布包内没有 Coax.AcpHost.exe，运行时会回退同进程 stdio
+  SPIKE-OUT %TEMP%\coax-publish-skiphost-spike
+  OUT %TEMP%\coax-publish-skiphost
+  FORM folder  runtime=win-x64  self-contained
+  SIZE 118.3 MiB  FILES 246  PDB 0  LIMIT 200 MiB
+  FORM-TAG skipped  custom-out=%TEMP%\coax-publish-skiphost
+  EXIT=0
+包内检查：
+  Coax.AcpHost.exe present = False
+  ACPHOST-MERGE-SKIPPED.txt present = True
+  内容：ACPHOST-MERGE-SKIPPED by -SkipAcpHost：发布包内没有 Coax.AcpHost.exe，运行时会回退同进程 stdio
+
+说明：正常合并路径（不带 -SkipAcpHost）本轮未跑；该路径缺失宿主会直接报错退出（publish.ps1:117-147）。

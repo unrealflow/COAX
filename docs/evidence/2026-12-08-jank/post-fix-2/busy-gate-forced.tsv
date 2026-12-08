@@ -1,0 +1,33 @@
+Forced-threshold run of the busy gate (2026-12-08 19:13, dev IL build, hidden desktop, mock agent).
+Command shape:
+  COAX_MEM_BUSY_PAGE_MB=300 COAX_MEM_BUSY_COMPACT_MB=100
+  run.ps1 -Dev -NoBuild -AutoRun "hello highwater" -ExitAfter 110 -Shot <tmp> -ShotWait 95 -ShotExit -Quiet -Wait
+The two env knobs are forensic overrides; defaults stay 900 / 1024 MB. Mock peak private was ~380 MB,
+so defaults were never reached. Raw trace kept at %TEMP%\coax-highwater-2f9cb8a4c97d43c08effbe08b045b84e\start.tsv.
+
+Selected raw lines (t=ms since process start):
+
+   1640  19:13:07.863  memory.page.request pwsp=136 mb=229 comm=49 heap=48 frag=8 big=1/22 22  t2
+   1828  19:13:08.063  agent.started  t10
+   2890  19:13:09.112  memory.tick ... ws=405 ... gcms=213.227 busy=1 min=0 idle=78  t13
+   3000  19:13:09.222  memory.page reason=busy-highwater pwsp=274->22 ws=381->27 faults=+10309 avail=18405 mb=345 comm=128 heap=110 frag=10 big=1/102 102  t13
+   3031  19:13:09.261  memory.page.recover first=layout ms=31 pwsp=22 ws=50 mb=345 comm=128 heap=110 frag=10  t2
+  11234  19:13:17.463  memory.tick ... gap=21 frag=23 ... gcms=507.238 busy=1 min=0 idle=515  t13
+  12000  19:13:18.228  memory.gc.compact claim=371->322 gap=21->0 frag=23->2 gain=42 gain backoff=0 ms=151 pause=138 gcc2=1 gc=110/110/2 g2f=2 loh=0/0  t13
+  12297  19:13:18.520  memory.tick ... gap=0 frag=2 ... gcms=645.656 busy=1 min=0 idle=1578  t13
+  23047  19:13:29.280  memory.page reason=busy-highwater pwsp=157->0 ws=240->2 faults=+1992 avail=19428 mb=319  t13
+  43219  19:13:49.450  memory.page reason=busy-highwater pwsp=14->0 ws=31->7 faults=+965 avail=20055 mb=322  t13
+  63359  19:14:09.592  memory.page reason=busy-highwater pwsp=9->0 ws=23->2 faults=+895 avail=22597 mb=325  t13
+  69297  19:14:15.525  memory.tick ... busy=1 min=0 idle=58578  t13   (last busy tick before finalize)
+  70234  19:14:16.465  memory.page.request pwsp=167 mb=359 comm=141 heap=121 frag=0 big=3/128 48,41,39  t20
+  70297  19:14:16.532  memory.turn rows=79 tools=67 chars=72131 trimmed=0  t2
+  70437  19:14:16.665  memory.tick ... busy=0 min=0 idle=0  t13
+  72562  19:14:18.798  memory.gc.compact claim=364->333 gap=21->0 frag=10->2 gain=30 gain backoff=0 ms=101 pause=89 gcc2=1 gc=109/109/2 g2f=1 loh=0/0  t13
+
+What it proves:
+- `busy-highwater` trim runs while busy=1 at 3.0 s, and again every >=20 s (PageMinInterval):
+  ws drops 381 -> 27 MB, faults +10309; the first recover layout follows 31 ms later.
+- The 1024 MB compaction fallback path is reachable during a turn: with the override at 100 MB,
+  `memory.gc.compact` runs at 12.0 s between two busy=1 ticks, pause 138 ms. Production threshold
+  remains 1024 MB; production mock peaks (~380-476 MB) do not reach it.
+- The natural post-turn path stays ordered: finalize at 70.3 s, busy=0 at 70.4 s, compact at 72.6 s.

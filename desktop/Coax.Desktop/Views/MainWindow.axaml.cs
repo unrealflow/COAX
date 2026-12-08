@@ -31,6 +31,9 @@ public partial class MainWindow : Window
 {
     private ScrollViewer? _scroll;
 
+    /// <summary>粘性提示头的行下标查表：滚动事件里每个 presenter 都要 row→index，复用同一张表。</summary>
+    private readonly Dictionary<TranscriptRow, int> _stickyRowIndex = new();
+
     // ── 会话流滚动锚定：用户改折叠 / 补历史时，把正在读的那一行钉在视口原位 ──
     private readonly List<(TranscriptRow Row, double Top)> _anchorRows = [];
     private readonly DispatcherTimer _anchorTimer;
@@ -7366,11 +7369,14 @@ string ComposerChildren(string shellName)
 
         var firstIndex = int.MaxValue;
         var firstY = 0d;
+        // 行数上限 400+：先建一次下标表，避免每个 presenter 各做一次 IndexOf（O(行数²)）。
+        _stickyRowIndex.Clear();
+        for (var i = 0; i < rows.Count; i++)
+            if (rows[i] is TranscriptRow row) _stickyRowIndex[row] = i;
         foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
         {
             if (presenter.DataContext is not TranscriptRow row) continue;
-            var index = rows.IndexOf(row);
-            if (index < 0) continue;
+            if (!_stickyRowIndex.TryGetValue(row, out var index)) continue;
             var point = presenter.TranslatePoint(default, _scroll);
             if (point is null || point.Value.Y + presenter.Bounds.Height <= 1) continue;
             if (index < firstIndex)
@@ -8820,7 +8826,7 @@ string ComposerChildren(string shellName)
         // V3.6：tools/call 的图片结果按 MCP 语义补 image 内容块，而不是只把 JSON 塞进 text。
         try
         {
-            await using var host = new McpHost(
+            await using var host = new McpBridge(
                 Environment.CurrentDirectory, "probe-token",
                 (name, _, _) => Task.FromResult(name == "view_image"
                     ? new JsonObject
@@ -8833,10 +8839,6 @@ string ComposerChildren(string shellName)
                 (_, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _) => Task.FromResult(new JsonObject()));
-            host.Start();
-            using var http = new System.Net.Http.HttpClient();
-            http.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "probe-token");
             var call = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
@@ -8848,12 +8850,11 @@ string ComposerChildren(string shellName)
                     ["arguments"] = new JsonObject { ["path"] = "probe.png" },
                 },
             };
-            var response = await http.PostAsync($"{host.Url}/mcp/tools",
-                new System.Net.Http.StringContent(call.ToJsonString(), System.Text.Encoding.UTF8, "application/json"));
-            var reply = JsonNode.Parse(await response.Content.ReadAsStringAsync()) as JsonObject;
+            var (status, body) = await host.HandleForProbeAsync("/mcp/tools", "probe-token", call.ToJsonString());
+            var reply = body is null ? null : JsonNode.Parse(body) as JsonObject;
             var content = (reply?["result"]?["content"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
             var image = content.FirstOrDefault(c => Json.StrOf(c, "type") == "image");
-            lines.Add($"[V3.6] mcp status={(int)response.StatusCode} " +
+            lines.Add($"[V3.6] mcp status={status} " +
                       $"content={string.Join("+", content.Select(c => Json.StrOf(c, "type") ?? "?"))} " +
                       $"image={image is not null} mime={Json.StrOf(image, "mimeType")} " +
                       $"data={Json.StrOf(image, "data")?.Length ?? 0} " +
@@ -10891,6 +10892,35 @@ string ComposerChildren(string shellName)
             Add($"[V2.8] back atBottom={vm.AtBottom} unread={vm.UnreadCount} " +
                 $"show={vm.ShowJumpBottom} {Geo()}"));
 
+        // —— V2.9：工具行折叠预览。真实渲染路径（ToolRow.SetFullOutput → PreviewSource → FoldPreviewText），
+        //   8 万行正文应显示「首 5 + 裸省略号 + 尾 3」，不再带旧版的「+N lines」。 ——
+        Add($"[V2.9] read-seed {vm.ProbeSeedToolRow("read", "read", 80_000)}");
+        await Task.Delay(150);
+        await Dispatcher.UIThread.InvokeAsync(() => vm.Rows.Add(new SystemRow("工具预览对照：execute")));
+        Add($"[V2.9] execute-seed {vm.ProbeSeedToolRow("execute", "execute", 40_000)}");
+        await Dispatcher.UIThread.InvokeAsync(() => vm.JumpToBottomCommand.Execute(null));
+        await Task.Delay(700);
+        await ShotAsync(dir, "66-tool-row");
+
+        // —— V2.8b：滚动延迟拆分。总延迟 = 同步处理器 + 布局 + 提交/渲染 + 帧等待。 ——
+        for (var i = 0; i < 5; i++)
+        {
+            double target = 0;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_scroll is not { } scroll) return;
+                var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+                var step = Math.Max(40, scroll.Viewport.Height * 0.2);
+                var from = scroll.Offset.Y;
+                target = i % 2 == 0 ? Math.Max(0, from - step) : Math.Min(max, from + step);
+                if (Math.Abs(target - from) < 0.5) target = from > max / 2 ? 0 : max;
+            });
+            var breakdown = await ProbeScrollBreakdownAsync(target);
+            Add($"[V2.8b] scroll#{i} to={target:0} {breakdown}");
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => vm.JumpToBottomCommand.Execute(null));
+        await Task.Delay(400);
+
         // —— V4.1：worker 转录贴底与忙碌三点不重叠 ——
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -10980,6 +11010,46 @@ string ComposerChildren(string shellName)
                 $"trimmed={vm.ProbeTrimmedRows} shown={vm.DisplayRows.Count} addMs={g4[3]}"));
 
         WriteProbe(dir, "66-visual.probe.txt", lines);
+    }
+
+    /// <summary>
+    /// 一次滚动延迟拆分：同步处理器 → 布局完成 → 首个 Render 回调（提交）→ 帧间隔。
+    /// 「总延迟」取到首个 Render 回调为止；帧间隔记录这期间最长的 UI 阻塞。
+    /// </summary>
+    private async Task<string> ProbeScrollBreakdownAsync(double target)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var layoutDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renderTick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnLayout(object? sender, EventArgs e) => layoutDone.TrySetResult();
+        LayoutUpdated += OnLayout;
+        var gapIndex = 0;
+        var sync = 0.0;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            gapIndex = _frameGaps.Count;
+            if (_scroll is { } scroll) scroll.Offset = new Avalonia.Vector(0, target);
+            sync = clock.Elapsed.TotalMilliseconds;
+            Dispatcher.UIThread.Post(() => renderTick.TrySetResult(), DispatcherPriority.Render);
+        });
+        await Task.WhenAny(layoutDone.Task, Task.Delay(2000));
+        var layout = clock.Elapsed.TotalMilliseconds;
+        await Task.WhenAny(renderTick.Task, Task.Delay(2000));
+        var render = clock.Elapsed.TotalMilliseconds;
+        await Task.Delay(120);
+        var gapMax = 0.0;
+        var gapCount = 0;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            for (var i = gapIndex; i < _frameGaps.Count; i++)
+            {
+                gapMax = Math.Max(gapMax, _frameGaps[i]);
+                gapCount++;
+            }
+        });
+        LayoutUpdated -= OnLayout;
+        return $"sync={sync:0.0} layout={layout:0.0} render={render:0.0} " +
+               $"gapMax={gapMax:0.0} gaps={gapCount} total={clock.Elapsed.TotalMilliseconds:0.0}";
     }
 
     /// <summary>

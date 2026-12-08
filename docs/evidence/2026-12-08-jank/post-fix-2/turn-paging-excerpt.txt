@@ -1,0 +1,33 @@
+Paging / compaction raw lines around the mock turns.
+
+A. IL clean run, 2026-12-08 19:21, full trace committed as post-fix-2/turn-clean.tsv.
+   Busy window (memory.tick busy=1): 19:21:14.222 .. 19:22:20.854 (66.6 s). Turn finalize at 19:22:21.784.
+   The request at 70.703 s is in the same millisecond as finalize, before the first busy=0 tick at 70.969 s.
+
+   1938  19:21:13.025  memory.page.request pwsp=131 mb=220 comm=49 heap=48 frag=8 big=1/22 22  t2
+   2078  19:21:13.169  agent.started  t14
+   70406 19:22:21.487  memory.gc.maint claim=378->371 gap=21->21 heap=144->144 ret=8 rate=181.2 share=0.00 ms=14 pause=0 noGain=2  t13
+   70703 19:22:21.784  assistant.finalize len=798 alloc=0KB  t2
+   70703 19:22:21.785  memory.turn rows=79 tools=67 chars=72019 trimmed=0  t2
+   70703 19:22:21.787  memory.page.request pwsp=283 mb=375 comm=157 heap=138 frag=28 big=1/111 111  t20
+   70969 19:22:22.052  memory.tick ... busy=0  t13   (first idle tick after the turn)
+   71938 19:22:23.033  memory.page reason=release pwsp=289->0 ws=440->2 faults=+3211 avail=18296 mb=380 comm=159 heap=151 frag=40 big=1/111 111  t13
+   72735 19:22:23.815  memory.gc.compact claim=383->333 gap=7->0 frag=40->1 gain=45 gain backoff=0 ms=197 pause=184 gcc2=1 gc=109/109/1 g2f=1 loh=0/0  t13
+   101813 19:22:52.900 memory.page.recover first=layout ms=29875 pwsp=128 ws=186 mb=334 comm=109 heap=109 frag=1 big=2/42 23,19  t2
+
+B. AOT run, 2026-12-08 18:49, full trace post-fix-2/start-aot-turn2.tsv.
+   Busy window starts 18:49:57.181, finalize 18:51:03.929, first busy=0 tick 18:51:04.655.
+
+   70813 18:51:03.927  memory.page.request pwsp=239 mb=401 comm=138 heap=134 frag=13 big=1/136 136  t6
+   70813 18:51:03.929  memory.turn rows=81 tools=67 chars=71710 trimmed=0  t2
+   71532 18:51:04.655  memory.tick ... busy=0  t9
+   71610 18:51:04.726  memory.page reason=release pwsp=230->7 ws=294->10 faults=+4517 avail=20990 mb=384 comm=135 heap=115 frag=23 big=2/104 86,18  t9
+   71985 18:51:05.107  memory.gc.compact claim=383->346 gap=20->0 frag=23->10 gain=33 gain backoff=0 ms=101 pause=88 gcc2=1 gc=102/102/10 g2f=3 loh=0/0  t9
+
+C. Earlier IL run 17:00 (summary only; original %TEMP% trace cleaned before this round):
+   memory.page.request 17:01:54.276 (busy=1) -> release 17:01:56.767 (busy=0);
+   compact 17:01:57.457 claim=380->334 gap=28->0 frag=6->1 gain=34 ms=122 pause=109.
+   The 19:21 run above supersedes it as committed raw evidence.
+
+Conclusion: the request lands while the turn is still busy; release and compacting GC wait for busy=0.
+In the 19:21 run compact pause is 184 ms; the turn itself has no memory.gc.compact line.

@@ -1,0 +1,638 @@
+﻿0	14:32:31.471	process.start	t2
+31	14:32:31.494	instance.ready	t2
+360	14:32:31.821	app.init.begin	t2
+516	14:32:31.973	app.xaml.loaded	t2
+531	14:32:31.995	app.framework.begin	t2
+547	14:32:32.013	theme.prime.begin	t2
+610	14:32:32.076	theme.prime.end	t2
+610	14:32:32.078	startup.primitives.ready	t2
+703	14:32:32.167	window.ctor.begin	t2
+1110	14:32:32.574	window.xaml.loaded	t2
+1110	14:32:32.575	layout.first win=1440 sidebar=280 details=720 stored=264/1246 open=True appliedBeforeVisible=False	t2
+1110	14:32:32.576	layout.preapply	t2
+1125	14:32:32.584	window.ctor.end	t2
+1125	14:32:32.584	window.created	t2
+1125	14:32:32.585	framework.show.begin	t2
+1125	14:32:32.585	framework.completed	t2
+1563	14:32:33.028	first.frame	t2
+1563	14:32:33.030	frame.skeleton	t2
+1578	14:32:33.040	window.opened	t2
+1688	14:32:33.149	window.idle	t2
+1688	14:32:33.150	vm.ctor.begin	t2
+1719	14:32:33.177	workspace.state.scalars 0.1	t2
+1719	14:32:33.177	workspace.state.g0a 0.1	t2
+1719	14:32:33.177	workspace.state.g0b 0.1	t2
+1719	14:32:33.177	workspace.state.g0 0.1	t2
+1719	14:32:33.177	workspace.state.g1 0.5	t2
+1719	14:32:33.177	workspace.state.g2 0.5	t2
+1719	14:32:33.179	workspace.state.tabs 1.7	t2
+1719	14:32:33.184	workspace.state.surface 6.9	t2
+1735	14:32:33.195	vm.wiring.done	t2
+1735	14:32:33.197	theme.apply.props 0.80	t2
+1735	14:32:33.199	theme.apply.chatwall 3.00	t2
+1735	14:32:33.200	theme.apply.workerswall 4.32	t2
+1735	14:32:33.201	vm.theme.done 43.0	t2
+1875	14:32:33.333	session.autostart.autorun	t2
+1875	14:32:33.336	session.create load=- auto=yes replacing=- ws=D:\SDK\COAX	t2
+1891	14:32:33.347	session.activate session-1 title=session-1	t2
+1922	14:32:33.381	memory.guard.start pwsp=155 tick=250ms emergency=0	t2
+1922	14:32:33.382	vm.ctor.end 224.1	t2
+1922	14:32:33.382	vm.ctor.done	t2
+1922	14:32:33.382	vm.dc.begin	t2
+1953	14:32:33.411	memory.page.request pwsp=155 mb=245 comm=60 heap=56 frag=9 big=2/34 18,16	t2
+1953	14:32:33.419	vm.dc.trim mb=256	t2
+1953	14:32:33.419	vm.dc.nogc 0.0 ok=False	t2
+1953	14:32:33.419	window.datacontext first 036e91de	t2
+1953	14:32:33.419	hook.begin	t2
+1953	14:32:33.421	hook.tree 1.8	t2
+1953	14:32:33.421	layout.restore.side 0.1	t2
+2047	14:32:33.511	traj.begin rows=0 have=0	t2
+2047	14:32:33.511	traj.end n=0	t2
+2047	14:32:33.511	layout.restore.panes 90.3	t2
+2047	14:32:33.514	layout.restore.done 92.8	t2
+2047	14:32:33.514	hook.layout 94.9	t2
+2047	14:32:33.514	ab.wall noWall=False noArt= noBlur=	t2
+2047	14:32:33.514	hook.wallpaper 95.3	t2
+2063	14:32:33.522	region.ready:workbench	t2
+2063	14:32:33.522	hook.panes 102.6	t2
+2063	14:32:33.522	hook.chrome.narrow 102.6	t2
+2063	14:32:33.526	workers.res.clone 3.99	t2
+2063	14:32:33.526	hook.chrome 106.8	t2
+2063	14:32:33.527	details.tree frame=03f2a97a tabs=5 width=772 terms=term-45=0056671a	t2
+2063	14:32:33.527	hook.x4 107.4	t2
+2063	14:32:33.530	hook.subs 110.6	t2
+2063	14:32:33.532	hook.flyouts 112.9	t2
+2063	14:32:33.532	hook.end 112.9 gc=5/4/2	t2
+2110	14:32:33.577	agent.started	t12
+2110	14:32:33.577	services.start.begin	t12
+2125	14:32:33.588	panel.create:sourcecontrol	t12
+2125	14:32:33.589	vm.runtime.built 11.4	t12
+2141	14:32:33.611	services.start.end	t12
+2156	14:32:33.611	services.ready	t12
+2156	14:32:33.622	session.new.returned id=01a1mock-11d24-7000-8000-000000000000	t21
+2250	14:32:33.716	memory.gc.finish claim=268->273 gap=4->0 frag=9->14 heap=56->73 ms=45 bg=32 pause=32 gcc2=1 sessions=-	t14
+2406	14:32:33.868	vm.dc.end gc=7/6/4	t2
+2406	14:32:33.868	vm.attached	t2
+2406	14:32:33.869	region.ready:sidebar	t2
+2406	14:32:33.869	region.ready:chat	t2
+2406	14:32:33.869	region.ready:details	t2
+2406	14:32:33.869	region.ready:files	t2
+2625	14:32:34.089	memory.gc.maint claim=314->315 gap=0->0 heap=109->112 ret=35 rate=109.7 share=0.00 ms=65 pause=49 noGain=0	t14
+2719	14:32:34.181	replay.drain.begin pending=0 bytes=0 age=0ms queue=pending=0 bytes=0 spill=0B spilling=0 age=0ms stalls=0 parseErrors=0	t2
+2719	14:32:34.183	replay.drain.timing n=0 total=1ms apply=0ms flush=0ms	t2
+2719	14:32:34.185	replay.drain.end rows=0 blocking=0 visible=0 background=0 oldest=0 slices=0 steps=0 cancelled=0 dropped=0 errors=0 budgetHits=0 over8=0 over12=0 last=0.0ms max=0.0ms bytes=0 queue=pending=0 bytes=0 spill=0B spilling=0 age=0ms stalls=0 parseErrors=0	t2
+2766	14:32:34.222	panel.create:automation	t2
+2969	14:32:34.426	wallpaper.chat.decoded	t2
+3031	14:32:34.498	wallpaper.workers.decoded	t2
+3031	14:32:34.501	startup.deferred.begin	t2
+3047	14:32:34.507	startup.deferred.end	t2
+3203	14:32:34.668	memory.tick pwsp=301 ws=438 mb=431 gap=12 frag=24 alloc=191 rate=114.2 ret=7 avail=19361 faults=205705 gc=132/120/24 g2f=24 loh=8/0 gcms=271.984 busy=1 min=0 idle=31	t14
+3672	14:32:35.136	assistant.tail len=3 body=0 text=3	t2
+3813	14:32:35.279	memory.gc.maint.eval gapGain=-44 noGain=1	t14
+4203	14:32:35.671	assistant.finalize len=19 alloc=0KB	t2
+4219	14:32:35.685	traj.begin rows=5 have=0	t2
+4219	14:32:35.686	traj.end n=1	t2
+4281	14:32:35.748	tool.patch noclose id=call_read_1 kind=read	t2
+4281	14:32:35.748	traj.begin rows=5 have=1	t2
+4281	14:32:35.748	traj.end n=1	t2
+4360	14:32:35.825	tool.patch noclose id=call_read_1 kind=read	t2
+4360	14:32:35.830	traj.begin rows=5 have=1	t2
+4360	14:32:35.830	traj.end n=1	t2
+4438	14:32:35.903	traj.begin rows=6 have=1	t2
+4438	14:32:35.904	traj.end n=2	t2
+4453	14:32:35.913	memory.tick pwsp=306 ws=444 mb=443 gap=45 frag=3 alloc=217 rate=27.7 ret=0 avail=19267 faults=225933 gc=149/104/3 g2f=1 loh=8/0 gcms=410.209 busy=1 min=0 idle=78	t14
+4516	14:32:35.978	tool.patch noclose id=call_write_2 kind=edit	t2
+4516	14:32:35.978	traj.begin rows=6 have=2	t2
+4516	14:32:35.978	traj.end n=2	t2
+4594	14:32:36.054	tool.patch noclose id=call_write_2 kind=edit	t2
+4594	14:32:36.060	traj.begin rows=6 have=2	t2
+4594	14:32:36.060	traj.end n=2	t2
+4672	14:32:36.133	traj.begin rows=7 have=2	t2
+4672	14:32:36.133	traj.end n=3	t2
+4750	14:32:36.210	tool.patch noclose id=call_read_batch_1 kind=read	t2
+4750	14:32:36.210	traj.begin rows=7 have=3	t2
+4750	14:32:36.210	traj.end n=3	t2
+4828	14:32:36.291	tool.patch noclose id=call_read_batch_1 kind=read	t2
+4828	14:32:36.292	traj.begin rows=7 have=3	t2
+4828	14:32:36.292	traj.end n=3	t2
+4906	14:32:36.366	traj.begin rows=8 have=3	t2
+4906	14:32:36.367	traj.end n=4	t2
+4985	14:32:36.444	tool.patch noclose id=call_read_batch_2 kind=read	t2
+4985	14:32:36.444	traj.begin rows=8 have=4	t2
+4985	14:32:36.444	traj.end n=4	t2
+5063	14:32:36.526	tool.patch noclose id=call_read_batch_2 kind=read	t2
+5063	14:32:36.526	traj.begin rows=8 have=4	t2
+5063	14:32:36.526	traj.end n=4	t2
+5141	14:32:36.602	traj.begin rows=9 have=4	t2
+5141	14:32:36.602	traj.end n=5	t2
+5219	14:32:36.677	tool.patch noclose id=call_read_batch_3 kind=read	t2
+5219	14:32:36.677	traj.begin rows=9 have=5	t2
+5219	14:32:36.677	traj.end n=5	t2
+5297	14:32:36.755	tool.patch noclose id=call_read_batch_3 kind=read	t2
+5297	14:32:36.756	traj.begin rows=9 have=5	t2
+5297	14:32:36.756	traj.end n=5	t2
+5391	14:32:36.847	traj.begin rows=10 have=5	t2
+5391	14:32:36.847	traj.end n=6	t2
+5453	14:32:36.916	tool.patch noclose id=call_term_3 kind=execute	t2
+5453	14:32:36.917	traj.begin rows=10 have=6	t2
+5453	14:32:36.917	traj.end n=6	t2
+5594	14:32:37.051	tool.patch noclose id=call_term_3 kind=execute	t2
+5594	14:32:37.052	traj.begin rows=10 have=6	t2
+5594	14:32:37.053	traj.end n=6	t2
+5656	14:32:37.113	memory.tick pwsp=293 ws=432 mb=438 gap=42 frag=0 alloc=224 rate=3.6 ret=0 avail=19312 faults=233752 gc=147/105/0 g2f=0 loh=8/0 gcms=432.811 busy=1 min=0 idle=62	t14
+5656	14:32:37.115	traj.begin rows=11 have=6	t2
+5656	14:32:37.115	traj.end n=7	t2
+5735	14:32:37.191	tool.patch noclose id=call_snap_3b kind=read	t2
+5735	14:32:37.191	traj.begin rows=11 have=7	t2
+5735	14:32:37.191	traj.end n=7	t2
+6875	14:32:38.331	memory.tick pwsp=295 ws=437 mb=437 gap=42 frag=0 alloc=227 rate=2.0 ret=0 avail=19365 faults=240097 gc=147/105/0 g2f=0 loh=8/0 gcms=432.811 busy=1 min=0 idle=750	t14
+7344	14:32:38.803	memory.gc.compact claim=429->386 gap=42->0 frag=0->0 gain=42 gain backoff=0 ms=110 pause=94 gcc2=1 gc=105/105/0 g2f=0 loh=8/0	t14
+7891	14:32:39.346	tool.patch noclose id=call_snap_3b kind=read	t2
+7891	14:32:39.347	traj.begin rows=11 have=7	t2
+7891	14:32:39.347	traj.end n=7	t2
+7891	14:32:39.361	memory.tick pwsp=254 ws=399 mb=387 gap=0 frag=0 alloc=229 rate=1.3 ret=0 avail=19255 faults=246914 gc=105/105/0 g2f=0 loh=8/0 gcms=526.947 busy=1 min=0 idle=0	t14
+7953	14:32:39.423	assistant.tail len=3 body=0 text=3	t2
+8500	14:32:39.963	assistant.finalize len=19 alloc=0KB	t2
+8500	14:32:39.964	traj.begin rows=14 have=7	t2
+8500	14:32:39.964	traj.end n=8	t2
+8578	14:32:40.041	tool.patch noclose id=call_delete_4 kind=delete	t2
+8578	14:32:40.041	traj.begin rows=14 have=8	t2
+8578	14:32:40.041	traj.end n=8	t2
+8656	14:32:40.115	tool.patch noclose id=call_delete_4 kind=delete	t2
+8656	14:32:40.115	traj.begin rows=14 have=8	t2
+8656	14:32:40.116	traj.end n=8	t2
+8735	14:32:40.194	traj.begin rows=15 have=8	t2
+8735	14:32:40.194	traj.end n=9	t2
+8813	14:32:40.272	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+8813	14:32:40.273	traj.begin rows=15 have=9	t2
+8813	14:32:40.273	traj.end n=9	t2
+8891	14:32:40.348	tool.patch noclose id=call_exec_batch_1 kind=execute	t2
+8891	14:32:40.349	traj.begin rows=15 have=9	t2
+8891	14:32:40.349	traj.end n=9	t2
+8969	14:32:40.426	traj.begin rows=16 have=9	t2
+8969	14:32:40.427	traj.end n=10	t2
+8985	14:32:40.454	memory.tick pwsp=287 ws=436 mb=411 gap=0 frag=0 alloc=237 rate=12.8 ret=0 avail=19301 faults=259164 gc=105/105/0 g2f=0 loh=8/0 gcms=526.947 busy=1 min=0 idle=16	t14
+9047	14:32:40.504	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+9047	14:32:40.504	traj.begin rows=16 have=10	t2
+9047	14:32:40.504	traj.end n=10	t2
+9110	14:32:40.579	tool.patch noclose id=call_exec_batch_2 kind=execute	t2
+9110	14:32:40.580	traj.begin rows=16 have=10	t2
+9110	14:32:40.580	traj.end n=10	t2
+9188	14:32:40.656	traj.begin rows=17 have=10	t2
+9188	14:32:40.656	traj.end n=11	t2
+9266	14:32:40.733	tool.patch noclose id=call_json_5 kind=other	t2
+9266	14:32:40.733	traj.begin rows=17 have=11	t2
+9266	14:32:40.733	traj.end n=11	t2
+9344	14:32:40.810	tool.patch noclose id=call_json_5 kind=other	t2
+9344	14:32:40.810	traj.begin rows=17 have=11	t2
+9344	14:32:40.810	traj.end n=11	t2
+9422	14:32:40.887	traj.begin rows=18 have=11	t2
+9422	14:32:40.887	traj.end n=12	t2
+9500	14:32:40.964	tool.patch noclose id=call_web_search_6a kind=search	t2
+9500	14:32:40.964	traj.begin rows=18 have=12	t2
+9500	14:32:40.964	traj.end n=12	t2
+9578	14:32:41.041	tool.patch noclose id=call_web_search_6a kind=search	t2
+9578	14:32:41.043	traj.begin rows=18 have=12	t2
+9578	14:32:41.043	traj.end n=12	t2
+9656	14:32:41.119	traj.begin rows=19 have=12	t2
+9656	14:32:41.119	traj.end n=13	t2
+9735	14:32:41.194	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+9735	14:32:41.194	traj.begin rows=19 have=13	t2
+9735	14:32:41.194	traj.end n=13	t2
+9813	14:32:41.270	tool.patch noclose id=call_web_fetch_6b kind=fetch	t2
+9813	14:32:41.271	traj.begin rows=19 have=13	t2
+9813	14:32:41.271	traj.end n=13	t2
+9813	14:32:41.275	traj.begin rows=20 have=13	t2
+9813	14:32:41.275	traj.end n=14	t2
+9813	14:32:41.281	traj.begin rows=20 have=14	t2
+9813	14:32:41.281	traj.end n=14	t2
+9813	14:32:41.282	traj.begin rows=21 have=14	t2
+9813	14:32:41.282	traj.end n=15	t2
+9813	14:32:41.282	traj.begin rows=21 have=15	t2
+9813	14:32:41.282	traj.end n=15	t2
+9813	14:32:41.283	traj.begin rows=21 have=15	t2
+9828	14:32:41.283	traj.end n=15	t2
+9828	14:32:41.284	traj.begin rows=22 have=15	t2
+9828	14:32:41.284	traj.end n=16	t2
+9828	14:32:41.284	traj.begin rows=23 have=16	t2
+9828	14:32:41.285	traj.end n=17	t2
+9828	14:32:41.285	traj.begin rows=24 have=17	t2
+9828	14:32:41.285	traj.end n=18	t2
+9828	14:32:41.286	traj.begin rows=24 have=18	t2
+9828	14:32:41.286	traj.end n=18	t2
+9828	14:32:41.286	traj.begin rows=25 have=18	t2
+9828	14:32:41.286	traj.end n=19	t2
+9906	14:32:41.364	traj.begin rows=26 have=19	t2
+9906	14:32:41.364	traj.end n=20	t2
+9985	14:32:41.441	tool.patch noclose id=call_memory_6c kind=other	t2
+9985	14:32:41.441	traj.begin rows=26 have=20	t2
+9985	14:32:41.441	traj.end n=20	t2
+10063	14:32:41.518	tool.patch noclose id=call_memory_6c kind=other	t2
+10063	14:32:41.519	traj.begin rows=26 have=20	t2
+10063	14:32:41.519	traj.end n=20	t2
+10063	14:32:41.519	traj.begin rows=27 have=20	t2
+10063	14:32:41.519	traj.end n=21	t2
+10063	14:32:41.519	tool.patch noclose id=call_probe_12_0 kind=other	t2
+10063	14:32:41.519	traj.begin rows=27 have=21	t2
+10063	14:32:41.519	traj.end n=21	t2
+10063	14:32:41.519	tool.patch noclose id=call_probe_12_0 kind=other	t2
+10063	14:32:41.519	traj.begin rows=27 have=21	t2
+10063	14:32:41.519	traj.end n=21	t2
+10063	14:32:41.519	traj.begin rows=28 have=21	t2
+10063	14:32:41.520	traj.end n=22	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_1 kind=other	t2
+10063	14:32:41.520	traj.begin rows=28 have=22	t2
+10063	14:32:41.520	traj.end n=22	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_1 kind=other	t2
+10063	14:32:41.520	traj.begin rows=28 have=22	t2
+10063	14:32:41.520	traj.end n=22	t2
+10063	14:32:41.520	traj.begin rows=29 have=22	t2
+10063	14:32:41.520	traj.end n=23	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_2 kind=other	t2
+10063	14:32:41.520	traj.begin rows=29 have=23	t2
+10063	14:32:41.520	traj.end n=23	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_2 kind=other	t2
+10063	14:32:41.520	traj.begin rows=29 have=23	t2
+10063	14:32:41.520	traj.end n=23	t2
+10063	14:32:41.520	traj.begin rows=30 have=23	t2
+10063	14:32:41.520	traj.end n=24	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_3 kind=other	t2
+10063	14:32:41.520	traj.begin rows=30 have=24	t2
+10063	14:32:41.520	traj.end n=24	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_3 kind=other	t2
+10063	14:32:41.520	traj.begin rows=30 have=24	t2
+10063	14:32:41.520	traj.end n=24	t2
+10063	14:32:41.520	traj.begin rows=31 have=24	t2
+10063	14:32:41.520	traj.end n=25	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_4 kind=other	t2
+10063	14:32:41.520	traj.begin rows=31 have=25	t2
+10063	14:32:41.520	traj.end n=25	t2
+10063	14:32:41.520	tool.patch noclose id=call_probe_12_4 kind=other	t2
+10063	14:32:41.521	traj.begin rows=31 have=25	t2
+10063	14:32:41.521	traj.end n=25	t2
+10063	14:32:41.521	traj.begin rows=32 have=25	t2
+10063	14:32:41.521	traj.end n=26	t2
+10063	14:32:41.521	tool.patch noclose id=call_probe_12_5 kind=other	t2
+10063	14:32:41.521	traj.begin rows=32 have=26	t2
+10063	14:32:41.521	traj.end n=26	t2
+10063	14:32:41.521	tool.patch noclose id=call_probe_12_5 kind=other	t2
+10063	14:32:41.521	traj.begin rows=32 have=26	t2
+10063	14:32:41.521	traj.end n=26	t2
+10063	14:32:41.521	traj.begin rows=33 have=26	t2
+10063	14:32:41.521	traj.end n=27	t2
+10063	14:32:41.521	tool.patch noclose id=call_probe_12_6 kind=other	t2
+10063	14:32:41.521	traj.begin rows=33 have=27	t2
+10063	14:32:41.521	traj.end n=27	t2
+10063	14:32:41.521	tool.patch noclose id=call_probe_12_6 kind=other	t2
+10063	14:32:41.521	traj.begin rows=33 have=27	t2
+10063	14:32:41.521	traj.end n=27	t2
+10063	14:32:41.522	traj.begin rows=34 have=27	t2
+10063	14:32:41.522	traj.end n=28	t2
+10063	14:32:41.522	tool.patch noclose id=call_probe_12_7 kind=other	t2
+10063	14:32:41.522	traj.begin rows=34 have=28	t2
+10063	14:32:41.522	traj.end n=28	t2
+10063	14:32:41.522	tool.patch noclose id=call_probe_12_7 kind=other	t2
+10063	14:32:41.522	traj.begin rows=34 have=28	t2
+10063	14:32:41.522	traj.end n=28	t2
+10063	14:32:41.522	traj.begin rows=35 have=28	t2
+10063	14:32:41.522	traj.end n=29	t2
+10063	14:32:41.522	tool.patch noclose id=call_probe_12_8 kind=other	t2
+10063	14:32:41.522	traj.begin rows=35 have=29	t2
+10063	14:32:41.522	traj.end n=29	t2
+10063	14:32:41.522	tool.patch noclose id=call_probe_12_8 kind=other	t2
+10063	14:32:41.522	traj.begin rows=35 have=29	t2
+10063	14:32:41.522	traj.end n=29	t2
+10063	14:32:41.522	traj.begin rows=36 have=29	t2
+10063	14:32:41.522	traj.end n=30	t2
+10063	14:32:41.522	tool.patch noclose id=call_probe_12_9 kind=other	t2
+10063	14:32:41.522	traj.begin rows=36 have=30	t2
+10063	14:32:41.523	traj.end n=30	t2
+10063	14:32:41.523	tool.patch noclose id=call_probe_12_9 kind=other	t2
+10063	14:32:41.523	traj.begin rows=36 have=30	t2
+10063	14:32:41.523	traj.end n=30	t2
+10063	14:32:41.523	traj.begin rows=37 have=30	t2
+10063	14:32:41.523	traj.end n=31	t2
+10063	14:32:41.523	tool.patch noclose id=call_probe_12_10 kind=other	t2
+10063	14:32:41.523	traj.begin rows=37 have=31	t2
+10063	14:32:41.523	traj.end n=31	t2
+10063	14:32:41.523	tool.patch noclose id=call_probe_12_10 kind=other	t2
+10063	14:32:41.523	traj.begin rows=37 have=31	t2
+10063	14:32:41.523	traj.end n=31	t2
+10063	14:32:41.524	traj.begin rows=38 have=31	t2
+10063	14:32:41.524	traj.end n=32	t2
+10063	14:32:41.524	tool.patch noclose id=call_probe_12_11 kind=other	t2
+10063	14:32:41.524	traj.begin rows=38 have=32	t2
+10063	14:32:41.524	traj.end n=32	t2
+10063	14:32:41.524	tool.patch noclose id=call_probe_12_11 kind=other	t2
+10063	14:32:41.524	traj.begin rows=38 have=32	t2
+10063	14:32:41.524	traj.end n=32	t2
+10094	14:32:41.562	memory.tick pwsp=296 ws=447 mb=424 gap=13 frag=0 alloc=246 rate=4.5 ret=0 avail=19299 faults=264076 gc=126/112/0 g2f=0 loh=8/0 gcms=551.008 busy=1 min=0 idle=31	t14
+10156	14:32:41.625	assistant.tail len=1 body=0 text=1	t2
+10406	14:32:41.868	memory.gc.maint claim=445->445 gap=7->7 heap=130->130 ret=25 rate=73.6 share=0.00 ms=15 pause=0 noGain=1	t14
+10516	14:32:41.986	assistant.finalize len=6 alloc=0KB	t2
+10531	14:32:41.986	traj.begin rows=40 have=32	t2
+10531	14:32:41.986	traj.end n=33	t2
+10531	14:32:41.986	tool.patch noclose id=call_probe_30_0 kind=other	t2
+10531	14:32:41.986	traj.begin rows=40 have=33	t2
+10531	14:32:41.986	traj.end n=33	t2
+10531	14:32:41.986	tool.patch noclose id=call_probe_30_0 kind=other	t2
+10531	14:32:41.986	traj.begin rows=40 have=33	t2
+10531	14:32:41.986	traj.end n=33	t2
+10531	14:32:41.986	traj.begin rows=41 have=33	t2
+10531	14:32:41.986	traj.end n=34	t2
+10531	14:32:41.986	tool.patch noclose id=call_probe_30_1 kind=other	t2
+10531	14:32:41.986	traj.begin rows=41 have=34	t2
+10531	14:32:41.986	traj.end n=34	t2
+10531	14:32:41.986	tool.patch noclose id=call_probe_30_1 kind=other	t2
+10531	14:32:41.986	traj.begin rows=41 have=34	t2
+10531	14:32:41.986	traj.end n=34	t2
+10531	14:32:41.986	traj.begin rows=42 have=34	t2
+10531	14:32:41.987	traj.end n=35	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_2 kind=other	t2
+10531	14:32:41.987	traj.begin rows=42 have=35	t2
+10531	14:32:41.987	traj.end n=35	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_2 kind=other	t2
+10531	14:32:41.987	traj.begin rows=42 have=35	t2
+10531	14:32:41.987	traj.end n=35	t2
+10531	14:32:41.987	traj.begin rows=43 have=35	t2
+10531	14:32:41.987	traj.end n=36	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_3 kind=other	t2
+10531	14:32:41.987	traj.begin rows=43 have=36	t2
+10531	14:32:41.987	traj.end n=36	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_3 kind=other	t2
+10531	14:32:41.987	traj.begin rows=43 have=36	t2
+10531	14:32:41.987	traj.end n=36	t2
+10531	14:32:41.987	traj.begin rows=44 have=36	t2
+10531	14:32:41.987	traj.end n=37	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_4 kind=other	t2
+10531	14:32:41.987	traj.begin rows=44 have=37	t2
+10531	14:32:41.987	traj.end n=37	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_4 kind=other	t2
+10531	14:32:41.987	traj.begin rows=44 have=37	t2
+10531	14:32:41.987	traj.end n=37	t2
+10531	14:32:41.987	traj.begin rows=45 have=37	t2
+10531	14:32:41.987	traj.end n=38	t2
+10531	14:32:41.987	tool.patch noclose id=call_probe_30_5 kind=other	t2
+10531	14:32:41.987	traj.begin rows=45 have=38	t2
+10531	14:32:41.988	traj.end n=38	t2
+10531	14:32:41.988	tool.patch noclose id=call_probe_30_5 kind=other	t2
+10531	14:32:41.988	traj.begin rows=45 have=38	t2
+10531	14:32:41.988	traj.end n=38	t2
+10531	14:32:41.988	traj.begin rows=46 have=38	t2
+10531	14:32:41.988	traj.end n=39	t2
+10531	14:32:41.988	tool.patch noclose id=call_probe_30_6 kind=other	t2
+10531	14:32:41.988	traj.begin rows=46 have=39	t2
+10531	14:32:41.988	traj.end n=39	t2
+10531	14:32:41.988	tool.patch noclose id=call_probe_30_6 kind=other	t2
+10531	14:32:41.988	traj.begin rows=46 have=39	t2
+10531	14:32:41.988	traj.end n=39	t2
+10531	14:32:41.988	traj.begin rows=47 have=39	t2
+10531	14:32:41.989	traj.end n=40	t2
+10531	14:32:41.989	tool.patch noclose id=call_probe_30_7 kind=other	t2
+10531	14:32:41.989	traj.begin rows=47 have=40	t2
+10531	14:32:41.989	traj.end n=40	t2
+10531	14:32:41.989	tool.patch noclose id=call_probe_30_7 kind=other	t2
+10531	14:32:41.989	traj.begin rows=47 have=40	t2
+10531	14:32:41.989	traj.end n=40	t2
+10531	14:32:41.989	traj.begin rows=48 have=40	t2
+10531	14:32:41.989	traj.end n=41	t2
+10531	14:32:41.989	tool.patch noclose id=call_probe_30_8 kind=other	t2
+10531	14:32:41.989	traj.begin rows=48 have=41	t2
+10531	14:32:41.989	traj.end n=41	t2
+10531	14:32:41.989	tool.patch noclose id=call_probe_30_8 kind=other	t2
+10531	14:32:41.989	traj.begin rows=48 have=41	t2
+10531	14:32:41.989	traj.end n=41	t2
+10531	14:32:41.989	traj.begin rows=49 have=41	t2
+10531	14:32:41.990	traj.end n=42	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_9 kind=other	t2
+10531	14:32:41.990	traj.begin rows=49 have=42	t2
+10531	14:32:41.990	traj.end n=42	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_9 kind=other	t2
+10531	14:32:41.990	traj.begin rows=49 have=42	t2
+10531	14:32:41.990	traj.end n=42	t2
+10531	14:32:41.990	traj.begin rows=50 have=42	t2
+10531	14:32:41.990	traj.end n=43	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_10 kind=other	t2
+10531	14:32:41.990	traj.begin rows=50 have=43	t2
+10531	14:32:41.990	traj.end n=43	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_10 kind=other	t2
+10531	14:32:41.990	traj.begin rows=50 have=43	t2
+10531	14:32:41.990	traj.end n=43	t2
+10531	14:32:41.990	traj.begin rows=51 have=43	t2
+10531	14:32:41.990	traj.end n=44	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_11 kind=other	t2
+10531	14:32:41.990	traj.begin rows=51 have=44	t2
+10531	14:32:41.990	traj.end n=44	t2
+10531	14:32:41.990	tool.patch noclose id=call_probe_30_11 kind=other	t2
+10531	14:32:41.990	traj.begin rows=51 have=44	t2
+10531	14:32:41.990	traj.end n=44	t2
+10531	14:32:41.991	traj.begin rows=52 have=44	t2
+10531	14:32:41.991	traj.end n=45	t2
+10531	14:32:41.991	tool.patch noclose id=call_probe_30_12 kind=other	t2
+10531	14:32:41.991	traj.begin rows=52 have=45	t2
+10531	14:32:41.991	traj.end n=45	t2
+10531	14:32:41.991	tool.patch noclose id=call_probe_30_12 kind=other	t2
+10531	14:32:41.991	traj.begin rows=52 have=45	t2
+10531	14:32:41.991	traj.end n=45	t2
+10531	14:32:41.991	traj.begin rows=53 have=45	t2
+10531	14:32:41.991	traj.end n=46	t2
+10531	14:32:41.991	tool.patch noclose id=call_probe_30_13 kind=other	t2
+10531	14:32:41.991	traj.begin rows=53 have=46	t2
+10531	14:32:41.991	traj.end n=46	t2
+10531	14:32:41.991	tool.patch noclose id=call_probe_30_13 kind=other	t2
+10531	14:32:41.992	traj.begin rows=53 have=46	t2
+10531	14:32:41.992	traj.end n=46	t2
+10531	14:32:41.992	traj.begin rows=54 have=46	t2
+10531	14:32:41.992	traj.end n=47	t2
+10531	14:32:41.992	tool.patch noclose id=call_probe_30_14 kind=other	t2
+10531	14:32:41.992	traj.begin rows=54 have=47	t2
+10531	14:32:41.992	traj.end n=47	t2
+10531	14:32:41.992	tool.patch noclose id=call_probe_30_14 kind=other	t2
+10531	14:32:41.992	traj.begin rows=54 have=47	t2
+10531	14:32:41.992	traj.end n=47	t2
+10531	14:32:41.992	traj.begin rows=55 have=47	t2
+10531	14:32:41.992	traj.end n=48	t2
+10531	14:32:41.992	tool.patch noclose id=call_probe_30_15 kind=other	t2
+10531	14:32:41.992	traj.begin rows=55 have=48	t2
+10531	14:32:41.992	traj.end n=48	t2
+10531	14:32:41.992	tool.patch noclose id=call_probe_30_15 kind=other	t2
+10531	14:32:41.992	traj.begin rows=55 have=48	t2
+10531	14:32:41.992	traj.end n=48	t2
+10531	14:32:41.992	traj.begin rows=56 have=48	t2
+10531	14:32:41.992	traj.end n=49	t2
+10531	14:32:41.992	tool.patch noclose id=call_probe_30_16 kind=other	t2
+10531	14:32:41.992	traj.begin rows=56 have=49	t2
+10531	14:32:41.993	traj.end n=49	t2
+10531	14:32:41.993	tool.patch noclose id=call_probe_30_16 kind=other	t2
+10531	14:32:41.993	traj.begin rows=56 have=49	t2
+10531	14:32:41.993	traj.end n=49	t2
+10531	14:32:41.993	traj.begin rows=57 have=49	t2
+10531	14:32:41.993	traj.end n=50	t2
+10531	14:32:41.993	tool.patch noclose id=call_probe_30_17 kind=other	t2
+10531	14:32:41.993	traj.begin rows=57 have=50	t2
+10531	14:32:41.993	traj.end n=50	t2
+10531	14:32:41.993	tool.patch noclose id=call_probe_30_17 kind=other	t2
+10531	14:32:41.993	traj.begin rows=57 have=50	t2
+10531	14:32:41.993	traj.end n=50	t2
+10531	14:32:41.993	traj.begin rows=58 have=50	t2
+10531	14:32:41.993	traj.end n=51	t2
+10672	14:32:42.129	tool.patch noclose id=call_probe_30_18 kind=other	t2
+10672	14:32:42.129	traj.begin rows=58 have=51	t2
+10672	14:32:42.129	traj.end n=51	t2
+10672	14:32:42.129	tool.patch noclose id=call_probe_30_18 kind=other	t2
+10672	14:32:42.130	traj.begin rows=58 have=51	t2
+10672	14:32:42.130	traj.end n=51	t2
+10672	14:32:42.133	traj.begin rows=59 have=51	t2
+10672	14:32:42.133	traj.end n=52	t2
+10672	14:32:42.133	tool.patch noclose id=call_probe_30_19 kind=other	t2
+10672	14:32:42.133	traj.begin rows=59 have=52	t2
+10672	14:32:42.133	traj.end n=52	t2
+10672	14:32:42.133	tool.patch noclose id=call_probe_30_19 kind=other	t2
+10672	14:32:42.133	traj.begin rows=59 have=52	t2
+10672	14:32:42.133	traj.end n=52	t2
+10672	14:32:42.134	traj.begin rows=60 have=52	t2
+10672	14:32:42.135	traj.end n=53	t2
+10672	14:32:42.135	tool.patch noclose id=call_probe_30_20 kind=other	t2
+10672	14:32:42.135	traj.begin rows=60 have=53	t2
+10672	14:32:42.135	traj.end n=53	t2
+10672	14:32:42.135	tool.patch noclose id=call_probe_30_20 kind=other	t2
+10672	14:32:42.135	traj.begin rows=60 have=53	t2
+10672	14:32:42.135	traj.end n=53	t2
+10672	14:32:42.136	traj.begin rows=61 have=53	t2
+10672	14:32:42.136	traj.end n=54	t2
+10672	14:32:42.136	tool.patch noclose id=call_probe_30_21 kind=other	t2
+10672	14:32:42.136	traj.begin rows=61 have=54	t2
+10672	14:32:42.136	traj.end n=54	t2
+10672	14:32:42.136	tool.patch noclose id=call_probe_30_21 kind=other	t2
+10672	14:32:42.136	traj.begin rows=61 have=54	t2
+10672	14:32:42.136	traj.end n=54	t2
+10672	14:32:42.137	traj.begin rows=62 have=54	t2
+10672	14:32:42.137	traj.end n=55	t2
+10672	14:32:42.137	tool.patch noclose id=call_probe_30_22 kind=other	t2
+10672	14:32:42.137	traj.begin rows=62 have=55	t2
+10672	14:32:42.137	traj.end n=55	t2
+10672	14:32:42.137	tool.patch noclose id=call_probe_30_22 kind=other	t2
+10672	14:32:42.137	traj.begin rows=62 have=55	t2
+10672	14:32:42.137	traj.end n=55	t2
+10672	14:32:42.138	traj.begin rows=63 have=55	t2
+10672	14:32:42.138	traj.end n=56	t2
+10703	14:32:42.161	tool.patch noclose id=call_probe_30_23 kind=other	t2
+10703	14:32:42.161	traj.begin rows=63 have=56	t2
+10703	14:32:42.161	traj.end n=56	t2
+10703	14:32:42.161	tool.patch noclose id=call_probe_30_23 kind=other	t2
+10703	14:32:42.162	traj.begin rows=63 have=56	t2
+10703	14:32:42.162	traj.end n=56	t2
+10703	14:32:42.163	traj.begin rows=64 have=56	t2
+10703	14:32:42.163	traj.end n=57	t2
+10703	14:32:42.163	tool.patch noclose id=call_probe_30_24 kind=other	t2
+10703	14:32:42.163	traj.begin rows=64 have=57	t2
+10703	14:32:42.163	traj.end n=57	t2
+10703	14:32:42.163	tool.patch noclose id=call_probe_30_24 kind=other	t2
+10703	14:32:42.163	traj.begin rows=64 have=57	t2
+10703	14:32:42.163	traj.end n=57	t2
+10703	14:32:42.164	traj.begin rows=65 have=57	t2
+10703	14:32:42.165	traj.end n=58	t2
+10703	14:32:42.165	tool.patch noclose id=call_probe_30_25 kind=other	t2
+10703	14:32:42.165	traj.begin rows=65 have=58	t2
+10703	14:32:42.165	traj.end n=58	t2
+10703	14:32:42.165	tool.patch noclose id=call_probe_30_25 kind=other	t2
+10703	14:32:42.165	traj.begin rows=65 have=58	t2
+10703	14:32:42.165	traj.end n=58	t2
+10735	14:32:42.191	traj.begin rows=66 have=58	t2
+10735	14:32:42.191	traj.end n=59	t2
+10781	14:32:42.249	tool.patch noclose id=call_probe_30_26 kind=other	t2
+10781	14:32:42.249	traj.begin rows=66 have=59	t2
+10781	14:32:42.249	traj.end n=59	t2
+10781	14:32:42.249	tool.patch noclose id=call_probe_30_26 kind=other	t2
+10781	14:32:42.250	traj.begin rows=66 have=59	t2
+10781	14:32:42.250	traj.end n=59	t2
+10781	14:32:42.251	traj.begin rows=67 have=59	t2
+10781	14:32:42.251	traj.end n=60	t2
+10781	14:32:42.251	tool.patch noclose id=call_probe_30_27 kind=other	t2
+10781	14:32:42.251	traj.begin rows=67 have=60	t2
+10781	14:32:42.251	traj.end n=60	t2
+10781	14:32:42.251	tool.patch noclose id=call_probe_30_27 kind=other	t2
+10781	14:32:42.251	traj.begin rows=67 have=60	t2
+10781	14:32:42.251	traj.end n=60	t2
+10797	14:32:42.252	traj.begin rows=68 have=60	t2
+10797	14:32:42.252	traj.end n=61	t2
+10797	14:32:42.252	tool.patch noclose id=call_probe_30_28 kind=other	t2
+10797	14:32:42.252	traj.begin rows=68 have=61	t2
+10797	14:32:42.252	traj.end n=61	t2
+10797	14:32:42.252	tool.patch noclose id=call_probe_30_28 kind=other	t2
+10797	14:32:42.252	traj.begin rows=68 have=61	t2
+10797	14:32:42.252	traj.end n=61	t2
+10797	14:32:42.253	traj.begin rows=69 have=61	t2
+10797	14:32:42.253	traj.end n=62	t2
+10797	14:32:42.253	tool.patch noclose id=call_probe_30_29 kind=other	t2
+10797	14:32:42.253	traj.begin rows=69 have=62	t2
+10797	14:32:42.253	traj.end n=62	t2
+10797	14:32:42.253	tool.patch noclose id=call_probe_30_29 kind=other	t2
+10797	14:32:42.253	traj.begin rows=69 have=62	t2
+10797	14:32:42.253	traj.end n=62	t2
+10797	14:32:42.253	assistant.tail len=3 body=0 text=3	t2
+11141	14:32:42.597	assistant.finalize len=8 alloc=0KB	t2
+11141	14:32:42.597	traj.begin rows=71 have=62	t2
+11141	14:32:42.598	traj.end n=63	t2
+11141	14:32:42.598	tool.patch noclose id=call_big_output kind=execute	t2
+11141	14:32:42.598	traj.begin rows=71 have=63	t2
+11141	14:32:42.598	traj.end n=63	t2
+11141	14:32:42.601	tool.patch noclose id=call_big_output kind=execute	t2
+11141	14:32:42.609	traj.begin rows=71 have=63	t2
+11141	14:32:42.609	traj.end n=63	t2
+11141	14:32:42.610	traj.begin rows=72 have=63	t2
+11141	14:32:42.610	traj.end n=64	t2
+11156	14:32:42.613	tool.patch noclose id=call_order_1 kind=read	t2
+11156	14:32:42.613	traj.begin rows=72 have=64	t2
+11156	14:32:42.613	traj.end n=64	t2
+11156	14:32:42.613	tool.patch noclose id=call_order_1 kind=read	t2
+11156	14:32:42.613	traj.begin rows=72 have=64	t2
+11156	14:32:42.613	traj.end n=64	t2
+11219	14:32:42.687	memory.tick pwsp=326 ws=477 mb=450 gap=19 frag=13 alloc=344 rate=28.9 ret=0 avail=19168 faults=280432 gc=147/128/13 g2f=12 loh=8/0 gcms=661.259 busy=1 min=0 idle=0	t14
+11563	14:32:43.018	memory.gc.maint.eval gapGain=-9 noGain=2	t14
+11625	14:32:43.089	traj.begin rows=74 have=64	t2
+11625	14:32:43.089	traj.end n=65	t2
+11625	14:32:43.089	tool.patch noclose id=call_order_2 kind=read	t2
+11625	14:32:43.089	traj.begin rows=74 have=65	t2
+11625	14:32:43.089	traj.end n=65	t2
+11625	14:32:43.089	tool.patch noclose id=call_order_2 kind=read	t2
+11625	14:32:43.089	traj.begin rows=74 have=65	t2
+11625	14:32:43.089	traj.end n=65	t2
+11985	14:32:43.452	traj.begin rows=76 have=65	t2
+11985	14:32:43.452	traj.end n=66	t2
+11985	14:32:43.452	tool.patch noclose id=call_order_3 kind=read	t2
+11985	14:32:43.452	traj.begin rows=76 have=66	t2
+11985	14:32:43.452	traj.end n=66	t2
+11985	14:32:43.452	tool.patch noclose id=call_order_3 kind=read	t2
+11985	14:32:43.452	traj.begin rows=76 have=66	t2
+11985	14:32:43.452	traj.end n=66	t2
+11985	14:32:43.452	traj.begin rows=77 have=66	t2
+11985	14:32:43.452	traj.end n=67	t2
+11985	14:32:43.452	tool.patch noclose id=call_probe_tail kind=other	t2
+11985	14:32:43.452	traj.begin rows=77 have=67	t2
+11985	14:32:43.452	traj.end n=67	t2
+11985	14:32:43.452	tool.patch noclose id=call_probe_tail kind=other	t2
+11985	14:32:43.452	traj.begin rows=77 have=67	t2
+11985	14:32:43.452	traj.end n=67	t2
+12391	14:32:43.848	memory.tick pwsp=328 ws=480 mb=450 gap=1 frag=18 alloc=396 rate=15.7 ret=15 avail=19193 faults=291527 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=31	t14
+13485	14:32:44.940	memory.tick pwsp=329 ws=483 mb=450 gap=1 frag=18 alloc=397 rate=0.8 ret=15 avail=19192 faults=294185 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=907	t14
+14578	14:32:46.040	memory.tick pwsp=325 ws=479 mb=446 gap=1 frag=18 alloc=397 rate=0.5 ret=15 avail=18998 faults=295812 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=2000	t14
+15672	14:32:47.138	memory.tick pwsp=322 ws=476 mb=430 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=19040 faults=296948 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=3094	t14
+16766	14:32:48.226	memory.tick pwsp=319 ws=473 mb=422 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18987 faults=298082 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=4188	t14
+17860	14:32:49.321	memory.tick pwsp=318 ws=473 mb=421 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18916 faults=299216 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=5282	t14
+18953	14:32:50.420	memory.tick pwsp=300 ws=454 mb=397 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18987 faults=300351 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=6375	t14
+20063	14:32:51.525	memory.tick pwsp=300 ws=454 mb=397 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18955 faults=301492 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=7485	t14
+21156	14:32:52.615	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18883 faults=302625 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=8578	t14
+22250	14:32:53.714	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18920 faults=303784 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=9672	t14
+23344	14:32:54.809	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.1 ret=15 avail=18986 faults=304931 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=10766	t14
+24438	14:32:55.897	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18923 faults=306067 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=11860	t14
+25516	14:32:56.978	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18910 faults=307202 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=12938	t14
+26578	14:32:58.047	memory.tick pwsp=292 ws=446 mb=390 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18927 faults=308339 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=14000	t14
+27656	14:32:59.118	memory.tick pwsp=292 ws=446 mb=391 gap=1 frag=18 alloc=398 rate=0.0 ret=15 avail=18939 faults=309473 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=15078	t14
+28735	14:33:00.201	memory.tick pwsp=292 ws=446 mb=391 gap=1 frag=18 alloc=398 rate=0.1 ret=15 avail=18868 faults=310610 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=16157	t14
+29828	14:33:01.297	memory.tick pwsp=292 ws=447 mb=391 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=18764 faults=311744 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=17250	t14
+30938	14:33:02.397	memory.tick pwsp=292 ws=447 mb=391 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=18917 faults=312884 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=18360	t14
+32016	14:33:03.472	memory.tick pwsp=293 ws=447 mb=391 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=18833 faults=314021 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=19438	t14
+33110	14:33:04.573	memory.tick pwsp=293 ws=447 mb=391 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=18954 faults=315156 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=20532	t14
+34203	14:33:05.659	memory.tick pwsp=292 ws=447 mb=393 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=19177 faults=316295 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=21625	t14
+35297	14:33:06.754	memory.tick pwsp=293 ws=447 mb=393 gap=1 frag=18 alloc=399 rate=0.0 ret=15 avail=19178 faults=317428 gc=148/146/18 g2f=8 loh=8/0 gcms=794.034 busy=1 min=0 idle=22719	t14

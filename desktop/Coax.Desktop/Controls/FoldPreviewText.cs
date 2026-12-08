@@ -24,6 +24,7 @@ public sealed class FoldPreviewText : TextBlock
         AvaloniaProperty.Register<FoldPreviewText, string?>(nameof(PreviewKind));
 
     private int _columns = -1;
+    private double _laidOutWidth;
     private string? _laidOutText;
     private string? _laidOutKind;
 
@@ -65,6 +66,7 @@ public sealed class FoldPreviewText : TextBlock
     private void RequestRelayout()
     {
         _columns = -1;
+        _laidOutWidth = 0;
         InvalidateMeasure();
     }
 
@@ -73,7 +75,17 @@ public sealed class FoldPreviewText : TextBlock
         if (double.IsNaN(width) || double.IsInfinity(width) || width <= 0) return;
         var full = FullText ?? "";
         var kind = PreviewKind ?? "";
+        // 宽度、正文、类型都没变就直接返回：MeasureOverride 每帧可能被多次调用，
+        // 先量列宽（两次 FormattedText）再判断缓存等于每次测量都付一次排版前成本。
+        if (_columns > 0 && width == _laidOutWidth
+            && string.Equals(full, _laidOutText, StringComparison.Ordinal)
+            && string.Equals(kind, _laidOutKind, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         var columns = MeasureColumns(width);
+        _laidOutWidth = width;
         if (columns == _columns
             && string.Equals(full, _laidOutText, StringComparison.Ordinal)
             && string.Equals(kind, _laidOutKind, StringComparison.Ordinal))

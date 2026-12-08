@@ -303,19 +303,36 @@ public static partial class GrokSessionDisk
     /// 先按路径命中，免去逐条读盘 + 反序列化全部 summary（本机上千条时这段要数秒）；
     /// 非常规布局再逐条读内容比对。
     /// </summary>
-    private static GrokDiskSession? FindInFiles(List<string> files, string sessionId)
+    private static GrokDiskSession? FindInFiles(List<string> files, string sessionId) =>
+        FindFileIn(files, sessionId) is { } file ? ReadSummary(file) : null;
+
+    /// <summary>
+    /// 按 sessionId 找到会话目录（<c>summary.json</c> 所在目录），供读取 <c>updates.jsonl</c>。
+    /// 与 <see cref="FindSession"/> 同样的作用域优先、全量回退。
+    /// </summary>
+    public static string? FindSessionDirectory(string sessionId, string? cwd = null, string? home = null)
+    {
+        var root = GetGrokSessionsRoot(home);
+        var scoped = !string.IsNullOrEmpty(cwd) ? SummaryFilesForCwd(root, cwd) : [];
+        if (FindFileIn(scoped, sessionId) is { } scopedFile) return Path.GetDirectoryName(scopedFile);
+        var all = CachedSummaryFiles(root);
+        if (all is null || ReferenceEquals(all, scoped)) return null;
+        return FindFileIn(all, sessionId) is { } file ? Path.GetDirectoryName(file) : null;
+    }
+
+    private static string? FindFileIn(List<string> files, string sessionId)
     {
         foreach (var f in files)
         {
             if (!string.Equals(Path.GetFileName(Path.GetDirectoryName(f)), sessionId, StringComparison.OrdinalIgnoreCase))
                 continue;
             if (ReadSummary(f) is { } hit && string.Equals(hit.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))
-                return hit;
+                return f;
         }
         foreach (var f in files)
         {
             if (ReadSummary(f) is { } s && string.Equals(s.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))
-                return s;
+                return f;
         }
         return null;
     }

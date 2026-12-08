@@ -1,0 +1,16 @@
+100 s mock 回合（2026-12-08 17:00:46 - 17:02:24，当前构建）：
+busy=仅 17:00:47.651 -> 17:01:55.214 为 1；回合内 memory.gc.maint 三次 pause=0，无 memory.gc.compact。
+三次 maint 原始行见 turn-gc-excerpt.txt：
+17:00:48.879 memory.gc.maint claim=352->352 gap=21->21 ms=16 pause=0
+17:00:54.954 memory.gc.maint claim=403->403 gap=26->26 ms=13 pause=0
+17:00:58.146 memory.gc.maint claim=395->391 gap=13->13 ms=13 pause=0
+（17:00:45.773 那次 maint 在 busy=1 之前，不计入回合内。）
+
+唯一一次 memory.gc.compact 在 busy=0 之后：17:01:57.457 claim=380->334 gap=28->0 frag=6->1 gain=34 ms=122 pause=109。
+原始行：16:54:10 -> 16:55:20 的第二轮同代码运行，compact 16:55:21.532 pause=158。
+回合内 memory.page.request 落在 17:01:54.276（busy=1），实际 release 在 17:01:56.767（busy=0 之后），
+说明换页仍等回合结束，这是设计现状。这两条原始行来自当时的全量 trace（已清理），摘要保留在此。
+
+私有提交 87 个采样：min=302 / max=479 / avg=385 MiB，未触及 1024 MB 兜底线。
+
+AOT 同场景全量 trace 已归档：post-fix-2/start-aot-turn2.tsv（含 memory.page / maint / compact 原始行）。

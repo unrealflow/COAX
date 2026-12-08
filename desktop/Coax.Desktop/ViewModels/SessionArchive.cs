@@ -82,9 +82,9 @@ public sealed class SessionArchive : IDisposable
 
     /// <summary>
     /// 追加一条被裁掉的行：只入写链，序列化与落盘都在后台。
-    /// 写链积压到上限时先等它排空再接收（回压），慢盘只让调用方多等一会儿，历史不丢。
+    /// 写链积压到上限时异步等它排空（回压），慢盘只让后台任务多等一会儿，历史不丢。
     /// </summary>
-    public void Append(RowSnapshot snapshot)
+    public async Task AppendAsync(RowSnapshot snapshot)
     {
         snapshot = AdoptOutput(snapshot);
         while (true)
@@ -102,7 +102,7 @@ public sealed class SessionArchive : IDisposable
                 wait = _writeTail;
                 _backpressureWaits++;
             }
-            try { wait.GetAwaiter().GetResult(); }
+            try { await wait.ConfigureAwait(false); }
             catch (Exception) { /* 写链各步自己兜底；排空后重试 */ }
         }
     }
@@ -110,6 +110,44 @@ public sealed class SessionArchive : IDisposable
     private bool PendingOverflowLocked() =>
         _pendingWrites.Count >= Coax.Acp.SessionMemoryBudget.ArchivePendingRows ||
         _pendingChars >= Coax.Acp.SessionMemoryBudget.ArchivePendingChars;
+
+    /// <summary>批量归档的一项：追加到尾部，或按原位置归还（复活页再被裁）。</summary>
+    public readonly record struct ArchiveBatchItem(RowSnapshot Snapshot, bool Restore);
+
+    private Task _batchTail = Task.CompletedTask;
+
+    /// <summary>
+    /// 批量归档入口：UI 线程只交付快照，序列化、正文所有权移交与落盘都在后台按提交顺序执行。
+    /// 慢盘背压（<see cref="Append"/> 里的等待）也因此不再挂在 UI 线程上。
+    /// </summary>
+    public void ApplyBatch(IReadOnlyList<ArchiveBatchItem> items)
+    {
+        if (items.Count == 0) return;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                foreach (var item in items)
+                    if (item.Snapshot.OutputPath is { Length: > 0 } output) TryDelete(output);
+                return;
+            }
+            var previous = _batchTail;
+            _batchTail = Task.Run(async () =>
+            {
+                try { await previous.ConfigureAwait(false); } catch (Exception) { /* 上一批已兜底 */ }
+                await ApplyBatchCoreAsync(items).ConfigureAwait(false);
+            });
+        }
+    }
+
+    private async Task ApplyBatchCoreAsync(IReadOnlyList<ArchiveBatchItem> items)
+    {
+        foreach (var item in items)
+        {
+            if (item.Restore) RestoreTail([item.Snapshot]);
+            else await AppendAsync(item.Snapshot).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>
     /// 工具正文全文的文件移进档案目录：归档后由本档案负责删除，
@@ -193,6 +231,11 @@ public sealed class SessionArchive : IDisposable
     public async Task<IReadOnlyList<RowSnapshot>> TakeTailAsync(int count, CancellationToken ct = default)
     {
         if (count <= 0) return [];
+
+        // 先让已排队的批量归档落地：它们会继续向 _writeTail 追加，封口前必须等完。
+        Task pendingBatch;
+        lock (_lock) pendingBatch = _batchTail;
+        try { await pendingBatch.ConfigureAwait(false); } catch (Exception) { /* 批任务自兜底 */ }
 
         List<Segment> sealedSegments;
         Task writes;

@@ -140,13 +140,13 @@ public sealed class SessionController
         host.RegisterRuntime(workspace, runtime);
         // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
         // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
-        // 本地持久日志已有这条会话时，先从磁盘回填窗口，再让 agent 只恢复上下文（不重放）。
+        // 历史正文直接取 Grok 的 updates.jsonl：先按尾部窗口重建会话流，再让 agent 只恢复上下文。
         var restored = 0;
         if (loadSessionId is not null)
         {
-            runtime.OpenJournal(loadSessionId, clear: false);
-            restored = await runtime.RestoreJournalAsync(SessionRuntime.HistoryWindowKeep).ConfigureAwait(true);
-            if (restored == 0) runtime.OpenJournal(loadSessionId, clear: true);
+            runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
+            if (runtime.Transcript is not null)
+                restored = await runtime.Controller.ReplayTranscriptAsync().ConfigureAwait(true);
         }
         runtime.Replaying = loadSessionId is not null && restored == 0;
         runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
@@ -169,6 +169,13 @@ public sealed class SessionController
             // 回填的本地历史在 Hook 之后才进渲染窗口：整窗重建一次，不逐行走追加 / 未读路径。
             if (restored > 0) host.RebuildDisplayWindow(runtime);
             await runtime.Session.StartAsync().ConfigureAwait(false);
+            // 宿主不可用时界面必须可见：否则「进程隔离」被静默降级成同进程 stdio。
+            // 共享 leader 也是进程外通道，不应误报成回退。
+            var isolated = runtime.Session.AgentIsolated;
+            StartTrace.Mark($"agent.transport isolated={(isolated ? 1 : 0)} " +
+                $"host={(runtime.Session.HostTransportActive ? 1 : 0)} leader={(runtime.Session.LeaderAttached ? 1 : 0)}");
+            if (profile.HostTransport && !isolated)
+                host.OnHostTransportFallback("ACP 宿主不可用，agent 已回退到同进程 stdio（功能可用，隔离性降低）");
             StartTrace.Mark("agent.started");
             // 载入入口的门槛是「有在跑的 agent」：进程起来后要立刻重算一次。
             host.QueueAgentAvailabilityRefresh();
@@ -186,10 +193,7 @@ public sealed class SessionController
             {
                 await runtime.Session.NewSessionAsync(mcpServers).ConfigureAwait(false);
                 StartTrace.Mark($"session.new.returned id={runtime.Session.SessionId}");
-                // 新会话的真实 id 已返回：从这里开始把每一行投影到持久日志，
-                // 下次打开同一条会话可以直接从磁盘回填，不再依赖 session/load 重放。
-                if (!string.IsNullOrEmpty(runtime.Session.SessionId))
-                    runtime.OpenJournal(runtime.Session.SessionId, clear: true);
+                // 新会话的正文由 Grok 自己落盘（updates.jsonl），COAX 侧不另存一份。
             }
             else
             {
@@ -248,6 +252,51 @@ public sealed class SessionController
         }
     }
 
+    /// <summary>
+    /// 从 Grok 的 <c>updates.jsonl</c> 尾部窗口重建会话流：与 live 回放共用
+    /// <see cref="ISessionControllerHost.ApplyUpdate"/>，按 8 ms 时间片让出 UI。
+    /// 返回应用的事件条数；0 表示没有档案（调用方保留 agent 重放路径）。
+    /// </summary>
+    public async Task<int> ReplayTranscriptAsync()
+    {
+        if (Runtime.Transcript is not { } log) return 0;
+        TranscriptSlice slice;
+        try
+        {
+            slice = log.ReadTail();
+        }
+        catch (Exception ex)
+        {
+            _host.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
+            return 0;
+        }
+
+        Runtime.Replaying = true;
+        Runtime.ReplayCount = 0;
+        var sliceWatch = System.Diagnostics.Stopwatch.StartNew();
+        var applied = 0;
+        for (var i = 0; i < slice.Count; i++)
+        {
+            if (slice.ParseAt(i) is not { } update) continue;
+            _host.ApplyUpdate(Runtime, update);
+            applied++;
+            if (sliceWatch.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
+            sliceWatch.Restart();
+            FlushStreamingRows(Runtime);
+            Runtime.EnforceRowBudget();
+            await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+        }
+        FlushStreamingRows(Runtime);
+        Runtime.AssistantRow?.FinalizeStreaming();
+        Runtime.EnforceRowBudget();
+        Runtime.TranscriptCursor = slice.StartOffset;
+        // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
+        Runtime.SuppressReplay = true;
+        StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
+                        $"chars={Runtime.RowChars} start={slice.StartOffset}");
+        return applied;
+    }
+
     // ───────────────────────────── 载入 ─────────────────────────────
 
     /// <summary>
@@ -267,16 +316,16 @@ public sealed class SessionController
 
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         _host.PrepareLoadState(runtime);
-        // 本地持久日志：重放路径先清空（回放会把整段历史重新写一遍），
-        // 免重放续接路径保留磁盘历史并直接回填窗口。
-        runtime.OpenJournal(sessionId, clear: replay);
-        var restored = 0;
-        if (!replay)
-            restored = await runtime.RestoreJournalAsync(SessionRuntime.HistoryWindowKeep).ConfigureAwait(true);
+        // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
+        runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
+        var restored = runtime.Transcript is null
+            ? 0
+            : await runtime.Controller.ReplayTranscriptAsync().ConfigureAwait(true);
         // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
         runtime.LoadingSessionId = sessionId;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
-        _host.SetReplaySuppression(runtime, suppress: !replay);
+        // 档案已重建会话流时，session/load 的重放行一律丢弃；没有档案时按 resume 语义决定。
+        if (restored == 0) _host.SetReplaySuppression(runtime, suppress: !replay);
         // 回放期间挂起逐条滚动 / 轨迹重建；回放行先入队，收尾时一次排空。
         // 本地历史已回填时没有回放，直接按正常窗口显示。
         runtime.Replaying = replay || restored == 0;
@@ -292,7 +341,7 @@ public sealed class SessionController
         _host.UpdateReplayBanner();
         // 回放期会话流是空的，先给一行可见提示，收尾时移除；本地历史已回填时不加提示。
         var notice = restored > 0
-            ? new SystemRow("已从本地历史恢复最近消息，正在续接上下文…")
+            ? new SystemRow("已从 Grok 会话档案恢复最近消息，正在续接上下文…")
             : new SystemRow(replay
                 ? "正在载入历史会话…（重放历史消息）"
                 : "正在续接历史会话…（装载上下文）");
@@ -565,7 +614,8 @@ public sealed class SessionController
             // 大历史回放把行与正文一起推快：8 ms 一片里顺手把预算压回上限，
             // 后台优先级的 TrimToLimit 在回放期可能一直排不上队。
             Runtime.EnforceRowBudget();
-            // 一次回放能在巡检间隔里把管理堆冲到硬上限；到压力线当片就回收。
+            // 回收触发由 MemoryGuard 的后台 worker 按 allocRate / 保留增长决定；
+            // 这里保留调用点，当前实现是空方法——每片都投递整堆回收会让流式停顿变成常态。
             MemoryGuard.RelieveHeapPressure(Runtime.Replaying);
         }
         finally
@@ -849,6 +899,9 @@ public interface ISessionControllerHost
 
     /// <summary>后台线程写日志的线程安全入口。</summary>
     void PostAgentLog(string message);
+
+    /// <summary>进程隔离降级（宿主缺失 / 启动失败）：界面 toast 与日志都必须可见。</summary>
+    void OnHostTransportFallback(string reason);
 
     // ── 发送 ──
 

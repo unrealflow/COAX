@@ -1,0 +1,253 @@
+Button.railBtn [11,0 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [11,40 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [11,80 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [11,120 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn.automationRailBtn [11,160 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [11,210 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [13,9 8x17] fg=#FFCCCCCC fs=14 fw=Normal font=LXGW WenKai pad=0 text="»"
+TextBlock.brandTitle [0,0 80x15] fg=#FFCCCCCC fs=13 fw=SemiBold font=LXGW WenKai pad=0 text="Coax"
+TextBlock.brandSubtitle [0,15 80x12] fg=#FFB2B8C2 fs=10 fw=Normal font=LXGW WenKai pad=0 text="AGENT CLIENT"
+Button.railBtn [227,13 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [13,9 8x17] fg=#FFCCCCCC fs=14 fw=Normal font=LXGW WenKai pad=0 text="«"
+Button.fileMenuBtn [0,5 58x24] bg=#00FFFFFF line=#00FFFFFF lw=0 r=8,8,8,8 pad=7 fs=15 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [0,0 30x18] fg=#FFABB2BF fs=15 fw=Normal font=LXGW WenKai pad=0 text="文件"
+Button.railBtn [60,0 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [96,0 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.railBtn [132,0 34x34] bg=#00FFFFFF line=#00FFFFFF lw=1 r=9,9,9,9 pad=0 fs=14 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.rowBtn.automationNav [10,110 259x43] bg=#00FFFFFF line=#00FFFFFF lw=0 r=8,8,8,8 pad=8 fs=16.2 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [0,0 213x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="自动化任务"
+TextBlock.toolKind [0,19 213x12] fg=#FFABB2BF fs=10 fw=Normal font=Cascadia Mono pad=0 text="定时 · 计划 · 运行记录"
+TextBlock. [6,1 0x12] fg=#FF3E4452 fs=10 fw=Normal font=LXGW WenKai pad=0 text="0"
+TextBlock.agentLabel [0,8 37x12] fg=#FFABB2BF fs=10 fw=Normal font=LXGW WenKai pad=0 text="AGENT"
+ComboBox.headerSelect.:singleitem [0,0 151x28] bg=#FF1D1F24 line=#FF3B414E lw=1 r=8,8,8,8 pad=8,0,20,0 fs=11.5 font=LXGW WenKai sel=Coax.MockAgent items=1
+TextBlock. [8,7 69x14] hidden fg=#FFFFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="未配置 agent"
+TextBlock. [0,7 91x14] fg=#FFCCCCCC fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="Coax.MockAgent"
+PathIcon. [0,0 0x0] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 fs=11.5 font=LXGW WenKai
+Path.selectChevron [134,8 12x12] fill=- stroke=#FF81858C sw=1.5 bounds=(3,4.5 6x3)
+Button.rowBtn [0,203 277x32] bg=#00FFFFFF line=#00FFFFFF lw=0 r=8,8,8,8 pad=8 fs=16.2 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [22,0 65x20] fg=#FFCCCCCC fs=16.2 fw=SemiBold font=LXGW WenKai pad=0 text="新 agent"
+TextBlock.insNavSection [2,281 275x20] fg=#FFCCCCCC fs=16.2 fw=Normal font=LXGW WenKai pad=0 text="工作区"
+Button.rowBtn.active [0,0 249x44] bg=#00FFFFFF line=#00FFFFFF lw=0 r=8,8,8,8 pad=8 fs=16.2 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+TextBlock. [0,0 178x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="COAX"
+Ellipse.wsRunDot [0,0 0x0] hidden fill=#FF73C991 stroke=- sw=0
+TextBlock.toolKind [0,20 184x12] fg=#FFABB2BF fs=10 fw=Normal font=Cascadia Mono pad=0 text="COAX · 双击启动 agent · 当前工作区"
+Button.iconBtn [249,8 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Border.statusPill [69,8 65x25] bg=#FF1F2329 line=#FF3B414E lw=1 r=999,999,999,999 pad=10 sh=-
+Border.statusHalo [0,1 13x13] bg=#FF30433D line=- lw=0 r=999,999,999,999 pad=0 sh=-
+Ellipse.statusDot [3,3 7x7] fill=#FF73C991 stroke=- sw=0
+TextBlock.statusText [19,0 24x15] fg=#FFCCCCCC fs=12 fw=SemiBold font=LXGW WenKai pad=0 text="就绪"
+Button.agentRunChip [16,9 37x22] hidden bg=#FF242930 line=#FF2A2F37 lw=1 r=999,999,999,999 pad=8 fs=11 font=LXGW WenKai tpl-bg=#FF242930 tpl-line=#FF2A2F37 opacity=1
+TextBlock. [0,0 15x16] fg=#FFCCCCCC fs=11 fw=Normal font=LXGW WenKai pad=0 text="⚡"
+TextBlock. [19,0 0x16] fg=#FFCCCCCC fs=11 fw=Normal font=LXGW WenKai pad=0 text="0"
+Border.usagePill [176,6 64x28] bg=- line=#FF3B414E lw=1 r=8,8,8,8 pad=8 sh=-
+Ellipse.usageDot [0,10 7x7] fill=#FF59A4F9 stroke=- sw=0
+TextBlock. [13,6 33x14] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="未连接"
+Button.iconBtn.hdrIcon.automationBtn [0,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn.hdrIcon.:disabled [32,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#FF262A30 tpl-line=#00FFFFFF opacity=0.42
+Button.iconBtn.hdrIcon [64,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn.hdrIcon [96,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn.hdrIcon [128,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn.hdrIcon [0,1 28x28] hidden bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.loadEarlier [0,0 384x12] bg=#FF21252B line=#00FFFFFF lw=0 r=8,8,8,8 pad=10 fs=12 font=LXGW WenKai tpl-bg=#FF21252B tpl-line=#00FFFFFF opacity=1
+AccessText. [0,0 0x0] fg=#FFABB2BF fs=12 fw=Normal font=LXGW WenKai pad=0 text="显示更早的消息"
+StackPanel.emptyState [38,182 360x373] bg=-
+Panel.emptyArt [102,0 156x156] bg=-
+Ellipse.emptyGlow [3,16 150x125] fill=RadialGradientBrush stroke=- sw=0
+Ellipse.emptyRing [0,0 155x155] fill=- stroke=#FF54575B sw=1.5
+CoaxIcon.brandMark [32,32 92x92] bg=- line=- lw=0 r=0,0,0,0 pad=0 fs=16.2 font=LXGW WenKai
+TextBlock.emptyTitle [135,176 90x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="开始一段会话"
+TextBlock.emptyBody [0,206 360x38] fg=#FFB2B8C2 fs=12 fw=Normal font=LXGW WenKai pad=0 text="在下方描述需求：/ 打开命令面板，@ 提及文件。 agent 的工具调用会以 ChatACP 的…"
+ItemsControl.suggestionChips [0,264 360x109] bg=- line=- lw=0 r=0,0,0,0 pad=0 fs=16.2 font=LXGW WenKai
+Button.suggestionChip [0,0 360x31] bg=#FF2A2D33 line=#FF474A4E lw=1 r=999,999,999,999 pad=14 fs=12 font=LXGW WenKai tpl-bg=#FF2A2D33 tpl-line=#FF474A4E opacity=1
+AccessText. [78,8 204x15] fg=#FFCCCCCC fs=12 fw=Normal font=LXGW WenKai pad=0 text="读一遍当前仓库，列出这次要改的文件"
+Button.suggestionChip [0,0 360x31] bg=#FF2A2D33 line=#FF474A4E lw=1 r=999,999,999,999 pad=14 fs=12 font=LXGW WenKai tpl-bg=#FF2A2D33 tpl-line=#FF474A4E opacity=1
+AccessText. [82,8 196x15] fg=#FFCCCCCC fs=12 fw=Normal font=LXGW WenKai pad=0 text="写一个 Rhai workflow 脚本并跑一遍"
+Button.suggestionChip [0,0 360x31] bg=#FF2A2D33 line=#FF474A4E lw=1 r=999,999,999,999 pad=14 fs=12 font=LXGW WenKai tpl-bg=#FF2A2D33 tpl-line=#FF474A4E opacity=1
+AccessText. [90,8 180x15] fg=#FFCCCCCC fs=12 fw=Normal font=LXGW WenKai pad=0 text="解释刚才的改动，指出其中的风险"
+Border.jumpWrap [392,579 30x30] hidden bg=- line=- lw=0 r=999,999,999,999 pad=0 sh=0,4,14,0 #00000047
+Button.jumpBottom [0,0 30x30] bg=#FF21252B line=#FF3B414E lw=1 r=999,999,999,999 pad=0 fs=13 font=LXGW WenKai tpl-bg=#FF21252B tpl-line=#FF3B414E opacity=1
+Button.jumpBottom.hasUnread [0,0 30x30] hidden bg=#FF21252B line=#FF2E333D lw=1 r=999,999,999,999 pad=10 fs=13 font=LXGW WenKai tpl-bg=#FF21252B tpl-line=#FF2E333D opacity=1
+AccessText. [0,0 0x0] fg=#FFCCCCCC fs=13 fw=Normal font=LXGW WenKai pad=0 text="-"
+TextBlock.planTitle [2,0 62x13] fg=#FF946EB5 fs=10.5 fw=Bold font=LXGW WenKai pad=0 text="Goal / Plan"
+TextBlock.planTitle [2,0 62x13] fg=#FF946EB5 fs=10.5 fw=Bold font=LXGW WenKai pad=0 text="编排状态"
+TextBlock.wfLogEmpty [106,311 195x20] fg=#FFCCCCCC fs=16.2 fw=Normal font=LXGW WenKai pad=0 text="（本会话还没有工具调用）"
+Button.miniBtn.keep [0,0 60x24] bg=#FF30433D line=#FF436A56 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#FF30433D tpl-line=#FF436A56 opacity=1
+AccessText. [8,1 44x22] fg=#FF73C991 fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="全部保留"
+Button.miniBtn.undo [66,0 60x24] bg=#FF3A3133 line=#FF6B4744 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#FF3A3133 tpl-line=#FF6B4744 opacity=1
+AccessText. [8,1 44x22] fg=#FFF48771 fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="全部撤销"
+BackdropGlass.backdropGlass [16,794 404x88] frost=off:no-master
+Border.composerShell [16,794 404x88] bg=#8C1D1F23 line=#38CCCCCC lw=1 r=22,22,22,22 pad=0 sh=0,1,0,0 #14FFFFFF;0,0,0,1 #59000000;0,1,2,0 #5C000000;0,2,10,0 #47000000;0,6,16,0 #33000000;0,12,28,0 #26000000
+Border.composerToolbar [0,42 402x44] bg=- line=- lw=0 r=0,0,0,0 pad=10,2,10,8 sh=-
+Button.iconBtn [0,1 26x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn [30,1 26x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+TextBlock.microLabel [0,8 38x12] fg=#FFABB2BF fs=10 fw=Normal font=LXGW WenKai pad=0 text="MODEL"
+ComboBox.:empty.headerSelect [0,0 83x28] bg=#FF1D1F24 line=#FF3B414E lw=1 r=8,8,8,8 pad=8,0,20,0 fs=11.5 font=LXGW WenKai sel=- items=0
+TextBlock. [8,7 23x14] fg=#FFFFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="模型"
+PathIcon. [0,0 0x0] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 fs=11.5 font=LXGW WenKai
+Path.selectChevron [66,8 12x12] fill=- stroke=#FF81858C sw=1.5 bounds=(3,4.5 6x3)
+TextBlock.microLabel [135,8 108x12] hidden fg=#FFABB2BF fs=10 fw=Normal font=LXGW WenKai pad=0 text="REASONING EFFORT"
+ComboBox.:empty.headerSelect [0,0 83x28] bg=#FF1D1F24 line=#FF3B414E lw=1 r=8,8,8,8 pad=8,0,20,0 fs=11.5 font=LXGW WenKai sel=- items=0
+TextBlock. [8,7 23x14] fg=#FFFFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="强度"
+PathIcon. [0,0 0x0] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 fs=11.5 font=LXGW WenKai
+Path.selectChevron [66,8 12x12] fill=- stroke=#FF81858C sw=1.5 bounds=(3,4.5 6x3)
+TextBlock. [4,1 0x13] fg=#FF3E4452 fs=9 fw=SemiBold font=LXGW WenKai pad=0 text="0"
+Ellipse.donutTrack [2,2 12x12] fill=#00FFFFFF stroke=#FF54575B sw=3
+Path.donutArc.ok [0,0 0x0] hidden fill=#00FFFFFF stroke=#FF73C991 sw=3
+Path.donutArc.warn [0,0 0x0] hidden fill=#00FFFFFF stroke=#FFD19A66 sw=3
+Path.donutArc.err [0,0 0x0] hidden fill=#00FFFFFF stroke=#FFF48771 sw=3
+Button.sendBtn.cancel [32,0 34x34] hidden bg=#FF4F3B3A line=#FF6B4744 lw=1 r=999,999,999,999 pad=0 fs=14 font=LXGW WenKai tpl-bg=#FF4F3B3A tpl-line=#FF6B4744 opacity=1
+Button.sendBtn.:disabled [0,0 34x34] bg=#FF3E4452 line=#00FFFFFF lw=0 r=999,999,999,999 pad=0 fs=14 font=LXGW WenKai tpl-bg=#FF3E4452 tpl-line=#00FFFFFF opacity=0.42
+TextBlock.toolKind [0,0 382x12] fg=#FFABB2BF fs=10 fw=Normal font=Cascadia Mono pad=0 text="-"
+TextBox.:empty.composerInput [0,0 382x34] bg=#00FFFFFF line=#99FFFFFF lw=0 r=3,3,3,3 pad=2 fs=16.2 font=LXGW WenKai
+TextBlock. [0,0 0x0] hidden fg=#99FFFFFF fs=16.2 fw=Normal font=LXGW WenKai pad=0 text="给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）"
+TextBlock. [0,0 378x26] fg=#FFABB2BF fs=16.2 fw=Normal font=LXGW WenKai pad=0 text="给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）"
+TextBlock.microLabel [0,0 158x12] fg=#FFABB2BF fs=10 fw=Normal font=LXGW WenKai pad=0 text="MODEL"
+ComboBox.:empty.headerSelect [0,0 158x28] bg=#FF1D1F24 line=#FF3B414E lw=1 r=8,8,8,8 pad=8,0,20,0 fs=11.5 font=LXGW WenKai sel=- items=0
+TextBlock. [8,7 0x14] fg=#FFFFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="-"
+PathIcon. [0,0 0x0] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 fs=11.5 font=LXGW WenKai
+Path.selectChevron [141,8 12x12] fill=- stroke=#FF81858C sw=1.5 bounds=(3,4.5 6x3)
+TextBlock.microLabel [0,0 158x12] fg=#FFABB2BF fs=10 fw=Normal font=LXGW WenKai pad=0 text="REASONING EFFORT"
+ComboBox.:empty.headerSelect [0,0 158x28] bg=#FF1D1F24 line=#FF3B414E lw=1 r=8,8,8,8 pad=8,0,20,0 fs=11.5 font=LXGW WenKai sel=- items=0
+TextBlock. [8,7 0x14] fg=#FFFFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="-"
+PathIcon. [0,0 0x0] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 fs=11.5 font=LXGW WenKai
+Path.selectChevron [141,8 12x12] fill=- stroke=#FF81858C sw=1.5 bounds=(3,4.5 6x3)
+TextBlock.statusText [0,0 0x0] fg=#FFCCCCCC fs=12 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+Border.panelSep [279,0 1x900] bg=#FF393E4B line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Border.panelSep [718,0 1x900] bg=#FF393E4B line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Ellipse.tabBusyDot [0,0 0x0] hidden fill=#FF59A4F9 stroke=- sw=0
+Ellipse.tabBusyDot [0,0 0x0] hidden fill=#FF59A4F9 stroke=- sw=0
+Button.paneTab [0,2 43x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=8,8,8,8 pad=9 fs=15 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.paneTab [45,2 33x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=8,8,8,8 pad=9 fs=15 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.paneTab [80,2 33x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=8,8,8,8 pad=9 fs=15 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.paneTab [115,2 33x26] bg=#00FFFFFF line=#00FFFFFF lw=1 r=8,8,8,8 pad=9 fs=15 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=1
+Button.miniBtn [598,0 60x24] bg=#00FFFFFF line=#FF3C4045 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#FF3C4045 opacity=1
+AccessText. [8,1 44x22] fg=#FFCCCCCC fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="关闭终端"
+Button.miniBtn [664,0 38x24] bg=#00FFFFFF line=#FF3C4045 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#FF3C4045 opacity=1
+AccessText. [8,1 22x22] fg=#FFCCCCCC fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="取消"
+Border.paneMain [0,0 720x860] bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+TextBlock.paneTitle [0,5 170x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="D:\SDK\COAX"
+Button.miniBtn [0,2 60x24] bg=#00FFFFFF line=#FF3C4045 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#FF3C4045 opacity=1
+AccessText. [8,1 44x22] fg=#FFCCCCCC fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="收起全部"
+Button.iconBtn [64,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+TextBlock. [0,0 0x0] hidden fg=#99FFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="筛选文件（文件名 / 相对路径）"
+TextBlock. [0,0 244x18] fg=#99FFFFFF fs=11.5 fw=Normal font=LXGW WenKai pad=0 text="筛选文件（文件名 / 相对路径）"
+AccessText.:disabled [4,2 35x18] fg=#FFABB2BF fs=12.5 fw=Medium font=LXGW WenKai pad=0 text="COAX"
+TextBlock.ftName [0,0 226x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="COAX"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".chatacp"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".git"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".github"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".playwright-cli"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".tmp"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".vscode"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text=".wci"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="artifacts"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="desktop"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="docs"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="memory"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="scripts"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="server"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="sessions-export"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="TestSpace"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text=".gitattributes"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text=".gitignore"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text="agent.md"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text="build.ps1"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text="mock-notes.md"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text="README.md"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.ftName [0,0 212x18] fg=#FFCCCCCC fs=15 fw=Normal font=LXGW WenKai pad=0 text="run.ps1"
+TextBlock.gitBadgeText [0,0 0x0] fg=#FF7EC49A fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.fieldDesc [0,0 262x14] fg=#FFB2B8C2 fs=11 fw=Normal font=LXGW WenKai pad=0 text="文件树未加载"
+Button.miniBtn [0,23 38x24] bg=#00FFFFFF line=#FF3C4045 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#FF3C4045 opacity=1
+AccessText. [8,1 22x22] fg=#FFCCCCCC fs=11 fw=SemiBold font=LXGW WenKai pad=0 text="加载"
+Border.panelSep [282,0 1x860] bg=#FF393E4B line=- lw=0 r=0,0,0,0 pad=0 sh=-
+TextBlock.fieldDesc [0,7 0x14] fg=#FFB2B8C2 fs=11 fw=Normal font=LXGW WenKai pad=0 text="-"
+Button.iconBtn [8,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+Button.iconBtn [38,0 28x28] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#00FFFFFF opacity=0.82
+TextBlock.fieldDesc [0,0 0x0] fg=#FFB2B8C2 fs=11 fw=Normal font=LXGW WenKai pad=0 text="0 处"
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+TextBlock.fieldDesc [0,0 0x0] hidden fg=#FFB2B8C2 fs=11 fw=Normal font=LXGW WenKai pad=0 text="-"
+TextBlock.viewerEmptyTitle [0,0 0x0] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="正在载入"
+TextBlock.viewerEmptyHint [0,0 0x0] fg=#FFB2B8C2 fs=12 fw=Normal font=LXGW WenKai pad=0 text="正在解析文件…"
+Panel.emptyMark [132,0 72x72] bg=-
+TextBlock.viewerEmptyTitle [130,82 75x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="文件查看器"
+TextBlock.viewerEmptyHint [0,108 336x20] fg=#FFB2B8C2 fs=12 fw=Normal font=LXGW WenKai pad=0 text="在资源管理器里双击文件，这里预览代码 / Markdown / 图片。"
+Border.paneMain [0,0 720x816] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Border.paneMain [0,0 720x816] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Border.paneMain [0,0 720x816] bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Border.agentTermStrip [0,0 720x45] bg=#FF1D1F23 line=#FF393E4B lw=0,0,0,1 r=0,0,0,0 pad=0 sh=-
+TextBlock.agentTermIcon [0,7 16x16] fg=#FF3E4452 fs=12 fw=Normal font=LXGW WenKai pad=0 text="⚡"
+TextBlock.agentTermSummary [0,0 583x15] fg=#FFCCCCCC fs=12 fw=Normal font=LXGW WenKai pad=0 text="Agent 运行记录"
+TextBlock.agentTermCount [0,16 583x14] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="暂无运行记录"
+TextBlock.agentTermState [0,0 0x14] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="未连接 agent · 新会话"
+TextBlock.agentTermMeta [0,15 0x13] fg=#FFABB2BF fs=10.5 fw=Normal font=LXGW WenKai pad=0 text="-"
+TextBlock.agentTermMeta [617,8 0x13] hidden fg=#FFABB2BF fs=10.5 fw=Normal font=LXGW WenKai pad=0 text="-"
+Button.agentTermClear [623,4 73x22] bg=#00FFFFFF line=#FF3E4452 lw=1 r=4,4,4,4 pad=8 fs=11 font=LXGW WenKai tpl-bg=#00FFFFFF tpl-line=#FF3E4452 opacity=1
+AccessText. [9,2 55x18] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="清除已完成"
+TextBlock.emptyTitle [0,0 0x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="还没有运行记录"
+TextBlock.fieldDesc [0,26 0x14] fg=#FFB2B8C2 fs=11 fw=Normal font=LXGW WenKai pad=0 text="agent 通过宿主执行的终端命令会在这里按轮次列出。用户自己的 shell 留在「终端」页签，…"
+Border.paneApp [0,0 720x816] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+Border.insHeader [0,0 0x0] bg=#FF21252B line=#FF3E4452 lw=0,0,0,1 r=0,0,0,0 pad=8 sh=-
+TextBlock.insTitle [0,0 0x0] fg=#FFCCCCCC fs=16.2 fw=SemiBold font=LXGW WenKai pad=0 text="Inspector"
+Border.insPill.stateOk [0,0 0x0] bg=#FF1D1F23 line=#FF3B414E lw=1 r=999,999,999,999 pad=10 sh=-
+Ellipse.insDot [0,0 0x0] fill=#FF73C991 stroke=- sw=0
+TextBlock. [0,0 0x0] fg=#FFCCCCCC fs=12 fw=Normal font=LXGW WenKai pad=0 text="就绪"
+TextBlock.insCounts [0,0 0x0] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="0 通道 · 0 条报文"
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+BackdropGlass.backdropGlass [0,0 0x0] frost=off:no-master
+Border.insNav [0,0 0x0] bg=#8C21252B line=#FF393E4B lw=0,0,1,0 r=0,0,0,0 pad=8 sh=-
+StackPanel.insEmpty [0,0 0x0] bg=-
+TextBlock.insEmptyTitle [0,0 0x0] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="Inspector"
+TextBlock.insEmptyHint [0,0 0x0] fg=#FFABB2BF fs=12 fw=Normal font=LXGW WenKai pad=0 text="左侧选一路报文通道：ACP 主会话、各 worker、运行日志。 报文同时按 NDJSON 归档…"
+DockPanel.insRunView [0,0 0x0] hidden bg=-
+Border.insFooter [0,0 0x0] bg=- line=#FF3E4452 lw=0,1,0,0 r=0,0,0,0 pad=0,8,0,0 sh=-
+Button.insFooterBtn [0,0 0x0] bg=#00FFFFFF line=#FF3B414E lw=1 r=8,8,8,8 pad=10 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=1
+Button.insFooterBtn [0,0 0x0] bg=#00FFFFFF line=#FF3B414E lw=1 r=8,8,8,8 pad=10 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=1
+Button.insFooterBtn [0,0 0x0] bg=#00FFFFFF line=#FF3B414E lw=1 r=8,8,8,8 pad=10 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=1
+TextBlock.insFooterNote [0,0 0x0] fg=#FF73C991 fs=12 fw=Normal font=LXGW WenKai pad=0 text="-"
+StackPanel.insRunHeader [0,0 0x0] bg=-
+TextBlock.insRunName [0,0 0x0] fg=#FFCCCCCC fs=13 fw=SemiBold font=LXGW WenKai pad=0 text="-"
+TextBlock.insRunMeta [0,0 0x0] fg=#FFABB2BF fs=12 fw=Normal font=LXGW WenKai pad=0 text="-"
+Border.insCard [0,0 0x0] bg=#FF1F2227 line=#FF3A3F4C lw=1 r=12,12,12,12 pad=12 sh=-
+TextBlock.insListTitle [0,0 0x0] fg=#FFABB2BF fs=10 fw=SemiBold font=LXGW WenKai pad=0 text="通道概况"
+Grid.insUsage [0,0 0x0] bg=-
+TextBlock.insKvKey [0,0 0x0] fg=#FFABB2BF fs=12 fw=Normal font=LXGW WenKai pad=0 text="额度用量"
+Border.insUsageBar [0,0 0x0] bg=#FF303439 line=- lw=0 r=999,999,999,999 pad=0 sh=-
+Border.insUsageFill.unknown [0,0 0x0] bg=#FF59A4F9 line=- lw=0 r=999,999,999,999 pad=0 sh=-
+TextBlock.insKvVal [0,0 0x0] fg=#FFCCCCCC fs=11 fw=Normal font=Cascadia Mono pad=0 text="未连接"
+ItemsControl.:empty.insSteps [0,0 0x0] bg=- line=- lw=0 r=0,0,0,0 pad=0 fs=16.2 font=LXGW WenKai
+Border.insTimeline [0,0 0x0] bg=- line=#FF3A3F4C lw=1 r=12,12,12,12 pad=0 sh=-
+Rectangle.insDashed [0,0 0x0] fill=#00FFFFFF stroke=#FF393C42 sw=1
+TextBlock.insTimelineEmpty [0,0 0x0] fg=#FFABB2BF fs=12 fw=Normal font=LXGW WenKai pad=0 text="该通道还没有报文"
+Border.insTimelineMore [0,0 0x0] hidden bg=- line=#FF383E4A lw=0,1,0,0 r=0,0,0,0 pad=10 sh=-
+TextBlock. [0,0 0x0] fg=#FFABB2BF fs=11 fw=Normal font=LXGW WenKai pad=0 text="已截断：只保留最近 400 条报文，完整记录见归档文件"
+Border.paneApp [0,0 720x816] hidden bg=#00FFFFFF line=- lw=0 r=0,0,0,0 pad=0 sh=-
+TextBlock.emptyTitle [145,0 30x18] fg=#FFCCCCCC fs=15 fw=SemiBold font=LXGW WenKai pad=0 text="右栏"
+TextBlock.emptyBody [0,26 320x38] fg=#FFB2B8C2 fs=12 fw=Normal font=LXGW WenKai pad=0 text="工作台、文件、源代码管理、检查器、Agent 运行各一份； 终端可以开多条。"
+Button.miniBtn [0,0 0x0] bg=#00FFFFFF line=#FF3C4045 lw=1 r=12,12,12,12 pad=7 fs=11 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=1
+Button.iconBtn [0,0 0x0] bg=#00FFFFFF line=#00FFFFFF lw=1 r=999,999,999,999 pad=0 fs=12 font=LXGW WenKai tpl-bg=- tpl-line=- opacity=0.82
+PROBE composerInput.PART_BorderElement bg=#00FFFFFF line=#00FFFFFF lw=0 focused=False

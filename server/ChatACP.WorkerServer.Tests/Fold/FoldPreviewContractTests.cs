@@ -57,6 +57,40 @@ public sealed class FoldPreviewContractTests
         var preview = FoldPreviewContract.For("execute", body);
         Assert.EndsWith("line-39999", preview);
         Assert.StartsWith("line-0", preview);
+        // 超过精确计数上限后行数不可知，省略行必须是裸 `…`。
+        Assert.Contains("\n…\n", preview);
+        Assert.DoesNotContain(" lines", preview);
+    }
+
+    [Fact]
+    public void PreviewMarkerProducesBareEllipsisForEveryKind()
+    {
+        // 预览源已被夹到首尾片段（含 PreviewMarker）时，中间行数不可知：
+        // read / execute / 默认工具都必须写裸 `…`，不能展示伪精确的 `+N lines`。
+        var lines = Enumerable.Range(1, 14).Select(i => $"line-{i}").ToArray();
+        var text = string.Join('\n', lines);
+        text = text.Replace("line-7\nline-8", "line-7" + ToolOutputStore.PreviewMarker + "line-8");
+        Assert.Contains(ToolOutputStore.PreviewMarker, text);
+
+        foreach (var kind in new[] { "read", "execute", "list", "other" })
+        {
+            var preview = FoldPreviewContract.For(kind, text);
+            Assert.Contains("\n…", preview);
+            Assert.DoesNotContain(" lines", preview);
+        }
+
+        // read：首 5 + 裸省略号 + 尾 3；省略行就是第 6 行。
+        var read = FoldPreviewContract.For("read", text).Split('\n');
+        Assert.Equal("line-5", read[4]);
+        Assert.Equal("…", read[5]);
+        Assert.Equal("line-12", read[6]);
+        Assert.Equal("line-14", read[8]);
+
+        // 默认工具：首 3 + 裸省略号（无尾行）。
+        var other = FoldPreviewContract.For("other", text).Split('\n');
+        Assert.Equal(4, other.Length);
+        Assert.Equal("line-3", other[2]);
+        Assert.Equal("…", other[3]);
     }
 
     [Fact]
