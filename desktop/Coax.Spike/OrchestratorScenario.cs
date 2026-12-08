@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core;
@@ -542,14 +543,20 @@ public static class OrchestratorScenario
         return field?.GetValue(pool) is IDictionary dict ? dict[workerId] : null;
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "编排取证按字段名反射 worker 槽位；AOT 发布包不运行 Spike 探针。")]
     private static void SetField(object slot, string name, object value) =>
         slot.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)?.SetValue(slot, value);
 
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "编排取证按字段名反射 worker 槽位；AOT 发布包不运行 Spike 探针。")]
     private static bool? FieldBool(object slot, string name) =>
         slot.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)?.GetValue(slot) is bool flag
             ? flag
             : null;
 
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "编排取证按字段名反射 worker 槽位；AOT 发布包不运行 Spike 探针。")]
     private static IList QueueOf(object slot) =>
         slot.GetType().GetField("RevisionQueue", BindingFlags.Instance | BindingFlags.Public)?.GetValue(slot)
             is IList list ? list : new List<string>();

@@ -572,7 +572,8 @@ public sealed class QuickOpenService
             var array = new JsonArray();
             lock (index.Recent)
             {
-                foreach (var rel in index.Recent) array.Add(rel);
+                // 显式转 JsonNode? 走非泛型重载：泛型 Add<T> 在 AOT / trim 下会告警。
+                foreach (var rel in index.Recent) array.Add((JsonNode?)JsonValue.Create(rel));
             }
             workspaces[Normalize(root)] = array;
             _persistDirty = true;

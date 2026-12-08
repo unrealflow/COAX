@@ -14,6 +14,7 @@
 默认产物（run-aot.ps1 默认消费）：
     artifacts\win-x64-aot\Coax.Desktop.exe      原生 AOT、自包含、无 PDB
     artifacts\win-x64-aot\Coax.MockAgent.exe    AOT mock（--mock 零额度）
+    artifacts\win-x64-aot\Coax.AcpHost.exe      AOT ACP 宿主（agent 进程隔离）
 
 退出码与 build.ps1 一致：0 成功（含跳过）；1 编译/单测/发布失败；2 缺少工程文件；3 产物被占用。
 #>
@@ -36,6 +37,7 @@ $repo = Split-Path -Parent $desktop
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
 $exe = Join-Path $out 'Coax.Desktop.exe'
 $mockExe = Join-Path $out 'Coax.MockAgent.exe'
+$hostExe = Join-Path $out 'Coax.AcpHost.exe'
 $publishScript = Join-Path $desktop 'publish-aot.ps1'
 $testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'
 
@@ -44,7 +46,7 @@ if (-not (Test-Path $publishScript)) { Write-Output "MISSING-PROJECT $publishScr
 # ── 未变跳过：源码时间戳 + 形态标记 + 产物齐备 ─────────────────────────────
 $needMock = -not $SkipMockAgent.IsPresent
 $required = @($exe)
-if ($needMock) { $required += $mockExe }
+if ($needMock) { $required += $mockExe; $required += $hostExe }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
 $formPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
 $haveForm = if (Test-Path -LiteralPath $formPath) { (Get-Content -LiteralPath $formPath -Raw).Trim() } else { '' }

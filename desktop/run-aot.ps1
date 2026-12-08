@@ -44,6 +44,7 @@ $repo = Split-Path -Parent $desktop
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
 $exe = Join-Path $out 'Coax.Desktop.exe'
 $mockExe = Join-Path $out 'Coax.MockAgent.exe'
+$hostExe = Join-Path $out 'Coax.AcpHost.exe'
 $formTagPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
 
 # --agent-path 优先于 --mock（见 Program.cs）；显式给了 agent 就不再挂 mock。
@@ -57,7 +58,8 @@ if ($Shot) {
     New-Item -ItemType Directory -Force -Path $env:CHATACP_HOME | Out-Null
 }
 
-$needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe)) -or $ForceBuild.IsPresent
+$needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe)) -or
+    ($useMock -and -not (Test-Path $hostExe)) -or $ForceBuild.IsPresent
 if ((-not $needBuild) -and (-not $NoBuild)) {
     $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
     if ($haveForm -ne 'aot') {
@@ -91,6 +93,10 @@ if (-not (Test-Path $exe)) {
 }
 if ($useMock -and -not (Test-Path $mockExe)) {
     Write-Output "MISSING-MOCK $mockExe  （AOT 包需要同目录的 Coax.MockAgent.exe）"
+    exit 2
+}
+if ($useMock -and -not (Test-Path $hostExe)) {
+    Write-Output "MISSING-HOST $hostExe  （AOT 包需要同目录的 Coax.AcpHost.exe）"
     exit 2
 }
 

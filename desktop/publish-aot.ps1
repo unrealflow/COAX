@@ -28,6 +28,7 @@ $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+$hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
 # AOT 的隐式包（ILCompiler / ILLink）会写进锁文件；让每个工程写到 artifacts 下的独立锁文件，
 # 保持 packages.lock.json 只反映 IL 链路的依赖（否则 IL 的 --locked-mode restore 报 NU1004）。
@@ -35,6 +36,7 @@ $aotLockDir = Join-Path $repo 'artifacts\aot-lock'
 New-Item -ItemType Directory -Force -Path $aotLockDir | Out-Null
 $desktopLock = Join-Path $aotLockDir 'Coax.Desktop.lock.json'
 $mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
+$hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。
@@ -101,6 +103,48 @@ if (-not $SkipMockAgent) {
     Remove-Item -LiteralPath $mockOut -Recurse -Force
 }
 
+# ACP 宿主（§4-7）：agent 进程的父进程。AOT 发布同样合并进主包根目录，
+# 让 artifacts\win-x64-aot\Coax.Desktop.exe 旁边的 Coax.AcpHost.exe 可直接被解析到。
+if (-not $SkipMockAgent) {
+    $hostOut = Join-Path $out 'acphost'
+    $hostArgs = @(
+        'publish', $hostProject,
+        '-c', $Configuration,
+        '-r', $Runtime,
+        '--self-contained', 'true',
+        # AOT 的隐式包写独立锁文件，不污染 IL 链路的 packages.lock.json。
+        "-p:NuGetLockFilePath=$hostLock",
+        '-p:PublishAot=true',
+        '-p:PublishTrimmed=true',
+        '-p:TrimMode=full',
+        '-p:JsonSerializerIsReflectionEnabledByDefault=false',
+        '-p:EnableTrimAnalyzer=true',
+        '-p:EnableAotAnalyzer=true',
+        '-p:DebugType=none',
+        '-p:StripSymbols=true',
+        '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
+        '-o', $hostOut
+    )
+    dotnet @hostArgs
+    if ($LASTEXITCODE -ne 0) { Write-Output "ACPHOST-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+    if (-not (Test-Path -LiteralPath (Join-Path $hostOut 'Coax.AcpHost.exe'))) {
+        Write-Output "ACPHOST-MISSING $hostOut"; exit 1
+    }
+    $added = 0
+    foreach ($f in Get-ChildItem -LiteralPath $hostOut -Recurse -File) {
+        $rel = $f.FullName.Substring($hostOut.Length + 1)
+        $dest = Join-Path $out $rel
+        if (Test-Path -LiteralPath $dest) { continue }
+        $destDir = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+        $added++
+    }
+    Remove-Item -LiteralPath $hostOut -Recurse -Force
+    Write-Output ("ACPHOST-MERGE added={0}" -f $added)
+}
+
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
     $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
@@ -134,6 +178,14 @@ if (-not $SkipSpike) {
     $deskExe = Join-Path $out 'Coax.Desktop.exe'
     if ((Test-Path -LiteralPath $deskExe) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut 'Coax.Desktop.exe'))) {
         Copy-Item -LiteralPath $deskExe -Destination $spikeOut -Force
+    }
+    # host 场景要在 Spike 目录里起 ACP 宿主并拉 mock：同样补这两份 AOT 产物，
+    # 否则场景会回退到 bin 下的 IL 副本或直接报 HOST-AVAILABLE 失败。
+    foreach ($name in @('Coax.AcpHost.exe', 'Coax.MockAgent.exe')) {
+        $src = Join-Path $out $name
+        if ((Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut $name))) {
+            Copy-Item -LiteralPath $src -Destination $spikeOut -Force
+        }
     }
     $conptySrc = Join-Path $out 'conpty'
     if ((Test-Path -LiteralPath $conptySrc) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut 'conpty'))) {

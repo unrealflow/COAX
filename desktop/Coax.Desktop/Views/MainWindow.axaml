@@ -539,9 +539,9 @@
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
-          <ControlTheme TargetType="ContentPresenter">
+          <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
             <!-- 行距跟随行本身：被组吞并、整行不画的思考行把 12px 一并收起，避免虚空隙。 -->
-            <Setter Property="Margin" Value="{ReflectionBinding ContainerMargin}" />
+            <Setter Property="Margin" Value="{Binding ContainerMargin}" />
           </ControlTheme>
         </ItemsControl.ItemContainerTheme>
       </ItemsControl>
@@ -2600,8 +2600,8 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
                               <!-- 虚拟化面板没有 Spacing：行距移到容器主题（同上，隐藏行归零）。 -->
-                              <ControlTheme TargetType="ContentPresenter">
-                                <Setter Property="Margin" Value="{ReflectionBinding ContainerMargin}" />
+                              <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
+                                <Setter Property="Margin" Value="{Binding ContainerMargin}" />
                               </ControlTheme>
                             </ItemsControl.ItemContainerTheme>
                           </ItemsControl>

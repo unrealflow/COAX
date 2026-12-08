@@ -121,10 +121,13 @@ internal static class HostScenario
         }
     }
 
-    /// <summary>仓库构建输出里的 Coax.MockAgent（与桌面端 ResolveMockAgent 同口径）。</summary>
+    /// <summary>仓库构建输出里的 Coax.MockAgent（与桌面端 ResolveMockAgent 同口径）。
+    /// 同目录的随包副本优先：AOT Spike 旁路目录里放的是 AOT mock。</summary>
     private static string? ResolveMockAgent()
     {
         var dir = AppContext.BaseDirectory;
+        var local = Path.Combine(dir, "Coax.MockAgent.exe");
+        if (File.Exists(local)) return local;
         for (var i = 0; i < 12 && dir is not null; i++)
         {
             foreach (var config in new[] { "Release", "Debug" })
