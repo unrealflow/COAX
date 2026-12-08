@@ -422,6 +422,8 @@ public sealed class WorkerPool : IAsyncDisposable
                 TerminalSink = _options.TerminalSink,
                 TerminalWorkspaceId = _options.WorkspaceId,
                 TerminalWorkspaceName = _options.WorkspaceName,
+                // Worker 也走同一个 host：agent 进程不再挂在本进程下，崩溃隔离同样适用。
+                HostTransport = AcpHostTransport.Available,
                 Log = message => _log?.Invoke($"[{slot.Id}] {message}"),
                 ExtraEnv = BuildWorkerEnv(slot, verbatim ? agent!.Env : null),
             });
@@ -1302,6 +1304,17 @@ public sealed class WorkerPool : IAsyncDisposable
                 }
                 slot.Busy = false;
             }
+            Changed?.Invoke(id);
+        };
+        // §4-7：宿主重启期间 worker 也排队；恢复后重新排空待发消息。
+        session.HostReconnecting += () =>
+        {
+            lock (slot) slot.LastError = "agent 宿主已退出，正在恢复";
+            Changed?.Invoke(id);
+        };
+        session.HostReconnected += () =>
+        {
+            lock (slot) slot.LastError = null;
             Changed?.Invoke(id);
         };
         // worker 恒自动批准（§11-4）：优先 allow* 选项，其次第一个选项。

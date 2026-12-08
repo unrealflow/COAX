@@ -304,8 +304,18 @@ internal static class Program
         }
         StartPipeServer();
 
+        // 会话档案目录的崩溃残留只在启动时清：单实例已确定，24 小时前的目录不会属于当前会话。
+        try { Coax.Desktop.ViewModels.SessionArchive.SweepStale(); }
+        catch (Exception) { /* 清理失败不拦启动 */ }
+        // 持久会话日志：30 天 / 512 MiB 两个上限，按最后写入时间从旧到新清。
+        try { Coax.Desktop.ViewModels.SessionJournal.Sweep(); }
+        catch (Exception) { /* 清理失败不拦启动 */ }
+
         StartTrace.Mark("instance.ready");
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        // ACP 宿主是 agent 的父进程：界面退出时一并收掉，父进程 watchdog 再兜一层。
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Coax.Acp.AcpHostTransport.Shutdown();
+        try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
+        finally { Coax.Acp.AcpHostTransport.Shutdown(); }
     }
 
     /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>

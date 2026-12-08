@@ -35,21 +35,21 @@ public sealed class ToolOutputStoreTests : IDisposable
     }
 
     [Fact]
-    public void ReplacingSpilledTextKeepsTheSameFile()
+    public async Task ReplacingSpilledTextKeepsTheSameFile()
     {
         using var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
-        store.Set("first-output");
+        await store.SetAsync("first-output");
         var files = Directory.GetFiles(_directory);
-        store.Set("second-output");
+        await store.SetAsync("second-output");
         Assert.Equal(files.Length, Directory.GetFiles(_directory).Length);
         Assert.Equal("second-output", store.Read());
     }
 
     [Fact]
-    public void DisposeRemovesTheSpillFile()
+    public async Task DisposeRemovesTheSpillFile()
     {
         var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
-        store.Set("spilled output");
+        await store.SetAsync("spilled output");
         Assert.True(store.IsSpilled);
         store.Dispose();
         Assert.False(store.IsSpilled);

@@ -104,9 +104,9 @@ public sealed class VtScreen
     private readonly List<ScrollRow> _scrollRows = [];
     private int _scrollHead;
     private long _scrollbackBytes;
-    private const int MaxScrollback = 5000;
+    private const int MaxScrollback = Coax.Acp.SessionMemoryBudget.TerminalScrollback;
     /// <summary>回滚区字节预算：约 24 MB（5000 × 120 × 32B 的常态上限，超出仍按行数先裁）。</summary>
-    private const long MaxScrollbackBytes = 24L * 1024 * 1024;
+    private const long MaxScrollbackBytes = Coax.Acp.SessionMemoryBudget.TerminalBytes;
     private readonly Stack<Cell[]> _pool = new();
     private int _scrollbackEpoch;
 
@@ -1647,3 +1647,4 @@ public sealed class VtScreen
         (0, 128, 255), (255, 0, 255), (0, 255, 255), (255, 255, 255),
     ];
 }
+

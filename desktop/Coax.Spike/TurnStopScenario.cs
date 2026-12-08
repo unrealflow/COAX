@@ -240,6 +240,9 @@ public static class TurnStopScenario
             runtime.Busy = true;
         }
 
+        public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) =>
+            Task.CompletedTask;
+
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             bool revisionEligible) =>
             runtime.Queue.Add(new QueuedMessage(text) { Images = images, RevisionEligible = revisionEligible });
@@ -412,6 +415,8 @@ public static class TurnStopScenario
         public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             long totalBytes, long limitBytes) => throw Unsupported();
         public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images) => throw Unsupported();
+        public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) =>
+            Task.CompletedTask;
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => throw Unsupported();
         public bool AutoContinueEnabled => false;
         public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason) => throw Unsupported();

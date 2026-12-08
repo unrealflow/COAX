@@ -21,6 +21,9 @@
     <!-- 回合快照只依赖 BCL：直接把源文件链进测试工程，避免拖入 Avalonia 宿主。 -->
     <Compile Include="..\..\desktop\Coax.Desktop\Services\TurnHistoryService.cs"
              Link="TurnHistory\TurnHistoryService.cs" />
+    <!-- 进程 / 字节额度只依赖 BCL 与 Coax.Acp 常量，同上链接进来。 -->
+    <Compile Include="..\..\desktop\Coax.Desktop\Services\ProcessBudget.cs"
+             Link="Services\ProcessBudget.cs" />
   </ItemGroup>
 
 </Project>

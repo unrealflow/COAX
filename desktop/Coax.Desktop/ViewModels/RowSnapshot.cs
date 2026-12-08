@@ -33,6 +33,9 @@ public sealed record RowSnapshot
 {
     public required RowSnapshotKind Kind { get; init; }
 
+    /// <summary>到达序号（<see cref="TranscriptRow.Seq"/>）：探针与单测按它核对行序。</summary>
+    public int Seq { get; init; }
+
     /// <summary>正文（用户 / 助手 / 思考 / 系统 / 事件 / 错误）。</summary>
     public string Text { get; init; } = "";
 
@@ -46,6 +49,16 @@ public sealed record RowSnapshot
     public string Status { get; init; } = "";
     public string Path { get; init; } = "";
     public IReadOnlyList<ToolSectionSnapshot> Sections { get; init; } = [];
+
+    /// <summary>
+    /// 工具正文全文的落盘位置（仅在正文超过内存上限时存在）。
+    /// 归档时文件由 <see cref="SessionArchive"/> 接管，恢复时按这个路径回读全文，
+    /// 不再退回到被 64K 内联上限截断的段正文。
+    /// </summary>
+    public string? OutputPath { get; init; }
+
+    /// <summary>工具正文全文的字符数（<see cref="OutputPath"/> 为空时不使用）。</summary>
+    public int OutputLength { get; init; }
 
     // ── 用户附图 / 计划行 / 事件分类 ──
     public IReadOnlyList<ImageRefSnapshot> Images { get; init; } = [];
@@ -99,8 +112,11 @@ public sealed record RowSnapshot
         row.DiffSection = row.FindSection("diff");
         row.OutputSection = row.FindSection("output");
         row.ImageSection = row.FindSection("image");
-        // 预览按输出段重建（完整正文在裁剪时已释放），「查看全文」入口随段落长度自然收敛。
-        if (row.OutputSection?.Body is { Length: > 0 } body) row.SetFullOutput(body);
+        // 全文按归档时记下的落盘位置回读；文件缺失时退回内联段（截断到 64K）。
+        if (OutputPath is { Length: > 0 } path && System.IO.File.Exists(path))
+            row.AdoptSpilledOutput(path, OutputLength);
+        else if (row.OutputSection?.Body is { Length: > 0 } body)
+            row.SetFullOutput(body);
         row.RefreshPreview();
         return row;
     }

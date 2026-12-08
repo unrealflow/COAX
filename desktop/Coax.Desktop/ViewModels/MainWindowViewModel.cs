@@ -403,7 +403,6 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private ChangeTracker _changes => Runtime.Changes;
     private GrokSession? _session;
     private WireLogRecorder? _wireLog;
-    private TranscriptRecorder? _recorder;
 
     /// <summary>当前渲染目标（Apply 期间可能是后台会话）；会话流字段都转发到它。</summary>
     private SessionRuntime? RenderState => _renderTarget ?? _activeSession;
@@ -1214,34 +1213,34 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>本进程的 leader 属主标识：同一进程内所有工作区共用一份身份。</summary>
     private static readonly string LeaderWindowId = LeaderSessionClaimStore.MakeWindowId();
 
-    private WorkspaceState CreateWorkspaceState(string path)
+    /// <summary>
+    /// 首次用到文件树时接线（幂等）。只订阅文件树自己的事件；
+    /// 跨面板回调在事件真正触发时才取另一个面板，避免「点开文件树就把查看器也建出来」。
+    /// </summary>
+    private void WireFileTree(WorkspaceState state)
     {
-        var automation = new AutomationService(path, message => AddLog(message, "automation"));
-        var vpn = VpnService.Shared(path, message => AddLog(message, "vpn"));
-        // 面板的「填入输入框」回调要按工作区判定是不是当前视图；state 还没构造完，用托管变量承接。
-        WorkspaceState? panelOwner = null;
-        var state = new WorkspaceState
+        if (state.FileTreeWired) return;
+        state.FileTreeWired = true;
+        // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
+        state.FileTree.FileOpened += file => Post(() =>
         {
-            Cwd = path,
-            WorkspaceId = WorkspaceIdOf(path),
-            Automation = automation,
-            Vpn = vpn,
-            LeaderClaims = new LeaderSessionClaimStore(LeaderWindowId),
-            FileTree = new FileTreeViewModel(path),
-            FileViewer = new FileViewerViewModel(path),
-            SourceControl = new SourceControlViewModel(path),
-            VpnPanel = new VpnPanelViewModel(vpn),
-            AutomationPanel = new AutomationPanelViewModel(automation, path,
-                () => AutoContinueEnabled, value => SetAutoContinueEnabled(value),
-                prompt => Post(() =>
-                {
-                    // 「填入输入框」是用户显式动作：这里覆盖草稿是预期行为。
-                    if (panelOwner is null || !ReferenceEquals(panelOwner, _state)) return;
-                    InputText = prompt;
-                    ComposerFocusRequested?.Invoke();
-                })),
-        };
-        panelOwner = state;
+            if (!ReferenceEquals(state, _state)) return;
+            // 树点击与工具行共用同一个打开入口：视图层负责把页签切换合并成一次重排。
+            if (FileOpenRequested is { } openInView)
+            {
+                openInView(file);
+                return;
+            }
+            FileViewer.Open(file);
+            OpenFilesTab();
+        });
+    }
+
+    /// <summary>首次用到查看器时接线（幂等）。</summary>
+    private void WireFileViewer(WorkspaceState state)
+    {
+        if (state.FileViewerWired) return;
+        state.FileViewerWired = true;
         // 「最近打开」对文件树 / 工具行 / Ctrl+P 一视同仁：查看器每打开一个文件就记一次。
         state.FileViewer.Opened += path => QuickOpenService.Touch(state.Cwd, path);
         // 页签切换即定位文件树（VS Code autoReveal）：文件面板可见时强制定位；面板隐藏时只在已加载后定位。
@@ -1257,19 +1256,13 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             OpenFilesTab();
             state.FileTree.RevealAndSelect(path);
         });
-        // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
-        state.FileTree.FileOpened += file => Post(() =>
-        {
-            if (!ReferenceEquals(state, _state)) return;
-            // 树点击与工具行共用同一个打开入口：视图层负责把页签切换合并成一次重排。
-            if (FileOpenRequested is { } openInView)
-            {
-                openInView(file);
-                return;
-            }
-            FileViewer.Open(file);
-            OpenFilesTab();
-        });
+    }
+
+    /// <summary>首次用到源代码管理时接线（幂等）。</summary>
+    private void WireSourceControl(WorkspaceState state)
+    {
+        if (state.SourceControlWired) return;
+        state.SourceControlWired = true;
         // 源代码管理：点行开 Diff（左侧文件列表切到本页的 git 变更集）；右键 / 外部入口开文件。
         state.SourceControl.DiffRequested += entry => Post(() =>
         {
@@ -1305,6 +1298,37 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             FileViewer.Open(entry.Path);
             OpenFilesTab();
         });
+    }
+
+    private WorkspaceState CreateWorkspaceState(string path)
+    {
+        var automation = new AutomationService(path, message => AddLog(message, "automation"));
+        var vpn = VpnService.Shared(path, message => AddLog(message, "vpn"));
+        // 面板的「填入输入框」回调要按工作区判定是不是当前视图；state 还没构造完，用托管变量承接。
+        WorkspaceState? panelOwner = null;
+        var state = new WorkspaceState
+        {
+            Cwd = path,
+            WorkspaceId = WorkspaceIdOf(path),
+            Automation = automation,
+            Vpn = vpn,
+            LeaderClaims = new LeaderSessionClaimStore(LeaderWindowId),
+        };
+        panelOwner = state;
+        // 文件树 / 查看器 / 源代码管理 / VPN / 自动化五个面板都按首次访问构造：
+        // 启动路径不再为每个工作区建全部视图模型与事件订阅；自动化面板的窗口回调在首次访问时再接。
+        state.AutomationPanelFactory = () => new AutomationPanelViewModel(automation, path,
+            () => AutoContinueEnabled, value => SetAutoContinueEnabled(value),
+            prompt => Post(() =>
+            {
+                // 「填入输入框」是用户显式动作：这里覆盖草稿是预期行为。
+                if (panelOwner is null || !ReferenceEquals(panelOwner, _state)) return;
+                InputText = prompt;
+                ComposerFocusRequested?.Invoke();
+            }));
+        // 文件树 / 查看器 / 源代码管理三个面板的事件在首次用到时各自接线
+        //（见 WireFileTree / WireFileViewer / WireSourceControl）：
+        // 不打开文件面板的工作区不建这三份视图模型，启动路径少一段构造与订阅。
         // cron 到点：逐条记进本工作区的提醒列表；当前工作区顺手处理（输入框为空才填），
         // 后台工作区只入列，切回来时逐条展示。
         state.Automation.JobFired += job => Post(() =>
@@ -1632,7 +1656,6 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private void RestoreSessionSurface()
     {
         _session = _activeSession?.Session;
-        _recorder = _activeSession?.Session.Transcript;
         var runtime = _activeSession;
         if (runtime is null)
         {
@@ -1849,8 +1872,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 RefreshWorkers();
                 RefreshWorkflows();
             }
-            FileTree.LoadRoots();
-            AutomationPanel.RefreshAutoContinue();
+            // 文件树 / 自动化面板按首次可见构造：启动时面板本来就可见才铺根目录，
+            // 否则等用户第一次打开（ShowFilesPane → EnsureFileTreeLoaded）。
+            if (ShowFilesPanel) EnsureFileTreeLoaded();
         }
         catch (Exception ex)
         {
@@ -2003,6 +2027,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     private static readonly ObservableCollection<TranscriptRow> EmptyRows = [];
     private static readonly ObservableCollection<TranscriptRow> EmptyDisplayRows = [];
+
+    /// <summary>上一次归一后的顶层行签名：折叠点击只重扫签名变化的相邻截断 run。</summary>
+    private SessionRuntime? _displaySnapshotRuntime;
+    private readonly List<TranscriptRow> _displaySnapshotRows = [];
+    private readonly List<int> _displaySnapshotSignatures = [];
+
+    /// <summary>探针读数：本次归一算出的变化区间与实际重扫区间（含相邻 run 扩展）。</summary>
+    internal (int Lo, int Hi) LastTruncationDirty { get; private set; }
+    internal (int Lo, int Hi) LastTruncationSpan { get; private set; }
 
     /// <summary>当前会话的全量行（绑定的是分页视图 <see cref="DisplayRows"/>）。</summary>
     public ObservableCollection<TranscriptRow> Rows => _activeSession?.Rows ?? EmptyRows;
@@ -2406,12 +2439,21 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     public ObservableCollection<ToolSection> SettingsFacts { get; } = [];
 
     // ── 三栏布局：左导航 rail · 右侧 SidePane（资源管理器 + 文件查看器）· 底部终端 ──
-    public FileTreeViewModel FileTree => _state.FileTree;
+    public FileTreeViewModel FileTree
+    {
+        get { WireFileTree(_state); return _state.FileTree; }
+    }
 
-    public FileViewerViewModel FileViewer => _state.FileViewer;
+    public FileViewerViewModel FileViewer
+    {
+        get { WireFileViewer(_state); return _state.FileViewer; }
+    }
 
     /// <summary>源代码管理页（git 变更列表）；每个工作区一份，根目录随工作区走。</summary>
-    public SourceControlViewModel SourceControl => _state.SourceControl;
+    public SourceControlViewModel SourceControl
+    {
+        get { WireSourceControl(_state); return _state.SourceControl; }
+    }
 
     /// <summary>
     /// 当前终端页签的视图模型。终端是唯一可多实例的右栏 kind，每个页签一份独立 PTY；
@@ -3947,10 +3989,19 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     }
 
     /// <summary>
-    /// 是否还有更早的行未显示：窗口起点在 0 之后，或数据层已到顶但裁剪档案里还有更早的行
-    /// （<see cref="SessionRuntime.ArchivedRows"/>）。
+    /// 是否还有更早的行未显示：窗口起点在 0 之后，或数据层已到顶但磁盘档案里还有更早的行
+    /// （<see cref="SessionArchive"/>）。
     /// </summary>
     public bool HasEarlier => HiddenEarlierCount > 0;
+
+    /// <summary>第三态摘要：被行预算裁掉的历史留下的有界摘要（轮数 / 工具计数 / 早期请求）。</summary>
+    public bool HasCompactionSummary => _activeSession is { CompactionSummary.Length: > 0 };
+
+    public string CompactionText => _activeSession?.CompactionSummary ?? "";
+
+    public string CompactionTip => HasEarlier
+        ? "被折叠的历史仍可回看：点下方「显示更早」从磁盘档案分页读回。"
+        : "被折叠的历史仍保留在磁盘档案里。";
 
     /// <summary>「显示更早」按钮文案：给出本次步长与未显示总数（ChatACP 的 Header 文案）。</summary>
     public string LoadEarlierText
@@ -3975,6 +4026,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(HiddenEarlierCount));
         OnPropertyChanged(nameof(LoadEarlierText));
         OnPropertyChanged(nameof(LoadEarlierTip));
+        OnPropertyChanged(nameof(HasCompactionSummary));
+        OnPropertyChanged(nameof(CompactionText));
+        OnPropertyChanged(nameof(CompactionTip));
     }
 
     /// <summary>
@@ -4078,6 +4132,14 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 「显示更早」整页插回 + 重建窗口：逐行 Add 的追加 / 未读 / 追底路径全部让开。
         if (runtime.SuppressRowEvents) return;
 
+        // 到达序号在进入全量集合时分配：折叠归一以此为准，窗口重建沿用原序号。
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
+            && e.NewItems is { } seqAdded)
+        {
+            foreach (var item in seqAdded.OfType<TranscriptRow>())
+                if (item.Seq == 0) item.Seq = runtime.NextRowSeq();
+        }
+
         // 回放期冻结渲染窗口：逐条 Add 会逐条触发布局与渲染，这是首屏回放的主要耗时。
         // 收尾由 FinishReplay 的 RebuildDisplayWindow 一次重建（行数据照常进 Rows）。
         if (runtime.Replaying
@@ -4140,40 +4202,25 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 break;
         }
 
+        RefreshDisplaySnapshot(runtime);
         if (!active) return;
         NotifyEarlierChanged();
         OnPropertyChanged(nameof(IsTranscriptEmpty));
     }
 
     /// <summary>
-    /// 追加一行到渲染窗口。连续同类工具行按 nx 的批规则合并成一行
-    /// （`.tool-row--batch`：read|list|search|fetch 一批、execute 一批，单行不成批）；
-    /// 相邻的已折叠思考按 Grok 的 ThoughtMember 吞并（组收起时高度 0）；
+    /// 追加一行到渲染窗口。连续同族工具行按 nx 的批规则合并成一行
+    /// （read|list|search|fetch 一批、execute 一批）；
+    /// 折叠单位是「工具 run + 其间已完成的思考」，组收起只留组头，
     /// 连续可折叠行超过 10 条时再收进一个通用截断组（Grok 的 truncation run）。
     /// </summary>
     private void AppendDisplayRow(SessionRuntime runtime, TranscriptRow row)
     {
+        if (row.IsAbsorbed) return;
         if (!ShowThinking && row is ThoughtRow) return;
         AddDisplayRowCore(runtime.DisplayRows, row);
-        NormalizeDisplayRuns(runtime.DisplayRows);
+        NormalizeDisplayRuns(runtime.DisplayRows, runtime);
         CollapseTruncation(runtime.DisplayRows);
-    }
-
-    /// <summary>把下标处的收起态组成员提升为单成员批行，作为相邻思考的宿主（Grok 的动词组头）。</summary>
-    private static ToolBatchRow? HostAt(IList<TranscriptRow> display, int index)
-    {
-        if (index < 0 || index >= display.Count) return null;
-        if (display[index] is ToolBatchRow batch)
-            return IsMemberBatch(batch) ? batch : null;
-        if (display[index] is ToolRow { FoldMode: FoldMode.Collapsed } tool &&
-            ToolBatchRow.IsRunMember(tool))
-        {
-            var promoted = new ToolBatchRow(ToolBatchRow.FamilyOf(tool)!);
-            promoted.Add(tool);
-            display[index] = promoted;
-            return promoted;
-        }
-        return null;
     }
 
     /// <summary>批行至少还有一个收起态成员，才能继续做 verb run 的组头。</summary>
@@ -4186,190 +4233,179 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         display.Add(row);
 
     /// <summary>
-    /// 连续收起态思考 + 紧跟的组成员：把组头移到思考位置（Grok 的 run 可从 ThoughtMember 起头）。
-    /// 只在思考块后面直接就是成员时搬动；中间有正文 / edit 等断行时不跨越。
+    /// 重整渲染窗口：把相邻的工具 / 已完成思考并入同一个组头。
+    /// 组头固定在该组最早条目（含前置思考）的位置；组内条目按到达序号排序，
+    /// 展开后恢复「工具 → 思考 → 工具」的交错顺序。正文 / edit / MCP / 展开行是断行。
     /// </summary>
-    private static void PromoteLeadingThoughts(IList<TranscriptRow> display)
+    private static void NormalizeDisplayRuns(IList<TranscriptRow> display, SessionRuntime? source = null)
     {
+        // 收起态组头里有工具被展开（Ctrl+E / 单条展开）：先还原成按序号排列的独立行，
+        // 展开内容留在原时序位置；工具重新收起后由下面的扫描重新成组。
+        DissolvePartiallyExpandedBatches(display);
+        // 兜住回放 / 旧窗口里的两行思考；合并同步落到全量数据源，重建窗口后不会再吸收一次。
+        MergeAdjacentThoughts(display, source);
+
+        var rows = new DisplayRowInput[display.Count];
         for (var i = 0; i < display.Count; i++)
-        {
-            if (display[i] is not ThoughtRow { FoldMode: FoldMode.Collapsed, IsRunning: false } first ||
-                first.IsAbsorbed)
-                continue;
-            // 只在连续思考块的第一条上处理。
-            if (i > 0 && display[i - 1] is ThoughtRow { FoldMode: FoldMode.Collapsed, IsRunning: false, IsAbsorbed: false })
-                continue;
+            rows[i] = new DisplayRowInput(display[i].Seq, DisplayKindOf(display[i]));
 
-            var j = i + 1;
-            while (j < display.Count && display[j] is ThoughtRow) j++;
-            if (j >= display.Count) continue;
-
-            ToolBatchRow? host = display[j] switch
-            {
-                ToolRow { FoldMode: FoldMode.Collapsed } tool when ToolBatchRow.IsRunMember(tool) => PromoteToolRow(display, j, tool),
-                ToolBatchRow batch when IsMemberBatch(batch) => batch,
-                _ => null,
-            };
-            if (host is null) continue;
-
-            display.RemoveAt(j);
-            display[i] = host;
-            for (var k = i + 1; k < j; k++)
-                if (display[k] is ThoughtRow thought) thought.Absorb(host);
-            first.Absorb(host);
-        }
+        // 从后往前合并：区间内的成员行被移除，前面的下标不受影响。
+        var runs = DisplayOrderContract.BuildRuns(rows);
+        for (var r = runs.Count - 1; r >= 0; r--)
+            MergeToolEntries(display, runs[r].Start, runs[r].End);
     }
 
     /// <summary>
-    /// 把收起态批行里被用户展开 / 预览的成员提出来，作为独立透明行留在原位；
-    /// 批行收起时它们继续可见（Grok 的 RunStep::Transparent）。成员重新收起后由 MergeToolEntries 收回。
+    /// 收起态组头里有工具被展开时解散该组：工具与思考按到达序号插回组头的位置，
+    /// 展开内容在原时序位置显示；全部工具重新收起后由归一扫描重新成组。
+    /// 思考自己的 FoldMode 只控制正文，不影响它留在组内。
     /// </summary>
-    private static void ExtractExpandedMembers(IList<TranscriptRow> display)
+    private static void DissolvePartiallyExpandedBatches(IList<TranscriptRow> display)
     {
         for (var i = 0; i < display.Count; i++)
         {
             if (display[i] is not ToolBatchRow { IsOpen: false } batch) continue;
-            var moved = batch.Items.Where(item => item.FoldMode != FoldMode.Collapsed).ToList();
-            if (moved.Count == 0) continue;
+            if (batch.Items.All(item => item.FoldMode == FoldMode.Collapsed)) continue;
 
-            foreach (var tool in moved) batch.Remove(tool);
-            if (batch.Items.Count == 0)
-            {
-                display.RemoveAt(i);
-                batch.Dispose();
-                i--;
-            }
-            var insert = i + 1;
-            foreach (var tool in moved) display.Insert(insert++, tool);
+            var entries = batch.TakeEntries().OrderBy(item => item.Seq).ToList();
+            display.RemoveAt(i);
+            batch.Dispose();
+            var at = i;
+            foreach (var entry in entries) display.Insert(at++, entry);
+            i = at - 1;
         }
     }
 
     /// <summary>
-    /// 把渲染窗口里所有已折叠、未吞并的思考挂到最近的组成员上（Grok 的 ThoughtMember）。
-    /// 思考对分组透明：向后 / 向前扫描都跳过透明条目；遇到 edit / 正文等断行即停。
+    /// 相邻两行思考合并成一条（两条工具调用之间最多一条思考）。
+    /// 合并同时落到全量数据源：被吸收的一行从 <see cref="SessionRuntime.Rows"/> 摘掉，
+    /// 否则「归一 → 全量重建 → 再归一」会把同一段正文再拼一次（A+B → A+B+B）。
     /// </summary>
-    private static void AbsorbCollapsedThoughts(IList<TranscriptRow> display)
+    private static void MergeAdjacentThoughts(IList<TranscriptRow> display, SessionRuntime? source)
     {
-        for (var i = 0; i < display.Count; i++)
+        for (var i = display.Count - 1; i > 0; i--)
         {
-            if (display[i] is not ThoughtRow { FoldMode: FoldMode.Collapsed, IsRunning: false } thought ||
-                thought.IsAbsorbed)
-                continue;
-
-            ToolBatchRow? host = null;
-            for (var j = i - 1; j >= 0; j--)
-            {
-                if (display[j] is ThoughtRow) continue;
-                if (display[j] is ToolRow transparent && ToolBatchRow.IsRunMember(transparent) &&
-                    transparent.FoldMode != FoldMode.Collapsed)
-                    continue;
-                host = HostAt(display, j);
-                break;
-            }
-            if (host is null)
-            {
-                for (var j = i + 1; j < display.Count; j++)
-                {
-                    if (display[j] is ThoughtRow) continue;
-                    if (display[j] is ToolRow transparent && ToolBatchRow.IsRunMember(transparent) &&
-                        transparent.FoldMode != FoldMode.Collapsed)
-                        continue;
-                    host = HostAt(display, j);
-                    break;
-                }
-            }
-            if (host is not null) thought.Absorb(host);
+            if (display[i] is not ThoughtRow right || display[i - 1] is not ThoughtRow left) continue;
+            left.Absorb(right);
+            display.RemoveAt(i);
+            source?.DropAbsorbedThought(right, left);
         }
     }
+
+    /// <summary>归一扫描里的行角色：工具 / 既有收起组头 / 已完成思考参与合并，其余都是断行。</summary>
+    private static DisplayRowKind DisplayKindOf(TranscriptRow row) => row switch
+    {
+        ToolRow tool when ToolBatchRow.IsRunMember(tool) && tool.FoldMode == FoldMode.Collapsed
+            => DisplayRowKind.Tool,
+        // 展开的组头不再参与合并：用户刚点开它，下一拍把它并进相邻 run 会让整行消失 /
+        // 行序重排，表现为点击后会话流跳动。
+        ToolBatchRow batch when !batch.IsOpen && IsMemberBatch(batch) => DisplayRowKind.Batch,
+        // 运行中的思考保留实时预览行；结束后（Collapsed / Preview / Expanded）随组折叠。
+        ThoughtRow { IsRunning: false } => DisplayRowKind.Thought,
+        ThoughtRow => DisplayRowKind.Break,
+        TruncationRow => DisplayRowKind.Truncation,
+        _ => DisplayRowKind.Break,
+    };
 
     /// <summary>
-    /// 重整渲染窗口：先吞并折叠思考，再按 Grok 的 verb run 合并组成员。
-    /// 用户展开的工具与思考是透明条目（保留自己的行，不切断 run）；edit / MCP 与正文等断行。
+    /// 把 <c>[start, end)</c> 里的工具与思考收进同一个组头；组头放在该组最早条目的位置。
+    /// 组内条目按到达序号排序（工具 + 思考交错），展开后由模板按这份顺序输出。
     /// </summary>
-    private static void NormalizeDisplayRuns(IList<TranscriptRow> display)
-    {
-        PromoteLeadingThoughts(display);
-        ExtractExpandedMembers(display);
-        AbsorbCollapsedThoughts(display);
-
-        var slots = new List<ToolRunSlot>(display.Count);
-        foreach (var row in display)
-        {
-            slots.Add(row switch
-            {
-                ToolRow tool when ToolBatchRow.IsRunMember(tool) && tool.FoldMode == FoldMode.Collapsed
-                    => ToolRunSlot.Member,
-                ToolRow tool when ToolBatchRow.IsRunMember(tool) => ToolRunSlot.Transparent,
-                // 展开的组头不再参与合并：用户刚点开它，下一拍把它并进相邻 run 会让整行消失 /
-                // 行序重排，表现为点击后会话流跳动。
-                ToolBatchRow batch when !batch.IsOpen && IsMemberBatch(batch) => ToolRunSlot.Member,
-                ThoughtRow => ToolRunSlot.Transparent,
-                _ => ToolRunSlot.Break,
-            });
-        }
-
-        // 从后往前合并：区间内的成员行被移除，前面的下标不受影响。
-        var spans = ToolRunContract.MergeSpans(slots);
-        for (var s = spans.Count - 1; s >= 0; s--)
-            MergeToolEntries(display, spans[s].Start, spans[s].End);
-        AbsorbCollapsedThoughts(display);
-    }
-
-    /// <summary>把 <c>[start, end)</c> 里的组成员收进首个成员组头；透明条目留在原位。</summary>
     private static void MergeToolEntries(IList<TranscriptRow> display, int start, int end)
     {
-        ToolBatchRow? host = display[start] switch
+        var entries = new List<TranscriptRow>(Math.Max(0, end - start));
+        ToolBatchRow? host = null;
+        var hostCreated = false;
+        for (var i = start; i < end; i++)
         {
-            ToolBatchRow batch => batch,
-            ToolRow tool => PromoteToolRow(display, start, tool),
-            _ => null,
-        };
-        if (host is null) return;
-
-        var i = start + 1;
-        while (i < end && i < display.Count)
-        {
-            if (display[i] is ToolRow { FoldMode: not FoldMode.Collapsed })
-            {
-                i++;
-                continue;
-            }
             switch (display[i])
             {
-                case ToolRow tool when ToolBatchRow.IsRunMember(tool):
-                    display.RemoveAt(i);
-                    host.Add(tool);
-                    end--;
-                    break;
-                case ToolBatchRow batch when !batch.IsOpen && IsMemberBatch(batch) && !ReferenceEquals(batch, host):
-                    foreach (var item in batch.Items.ToList())
+                case ToolBatchRow { IsOpen: false } batch:
+                    if (host is null)
                     {
-                        batch.Remove(item);
-                        host.Add(item);
+                        // 宿主保留自己的条目：判定集合未变时直接复用，不搬移。
+                        host = batch;
+                        entries.AddRange(batch.Entries);
                     }
-                    batch.ReleaseThoughts();
-                    display.RemoveAt(i);
-                    batch.Dispose();
-                    end--;
+                    else
+                    {
+                        entries.AddRange(batch.TakeEntries());
+                    }
+                    break;
+                case ToolRow { FoldMode: FoldMode.Collapsed } tool when ToolBatchRow.IsRunMember(tool):
+                    if (host is null)
+                    {
+                        host = new ToolBatchRow(ToolBatchRow.FamilyOf(tool)!);
+                        hostCreated = true;
+                    }
+                    entries.Add(tool);
+                    break;
+                case ThoughtRow { IsRunning: false } thought:
+                    entries.Add(thought);
                     break;
                 default:
-                    i++;
-                    break;
+                    // 归一扫描已把其它角色当断行；这里保底放弃这段合并，不搬移任何行。
+                    return;
             }
+        }
+        if (host is null) return;
+
+        entries.Sort((a, b) => a.Seq.CompareTo(b.Seq));
+
+        // 已经是一段完整的组头：条目集合不变就只调顺序，不 RemoveAt / Insert，容器不重建。
+        var sameEntries = !hostCreated && SameEntrySet(host, entries);
+        if (sameEntries && end - start == 1)
+        {
+            ReorderEntries(host, entries);
+            return;
+        }
+
+        // 段内除宿主外的行离开窗口；宿主留在原位，自然落到段起点（最早条目）。
+        for (var i = end - 1; i >= start; i--)
+        {
+            if (!hostCreated && ReferenceEquals(display[i], host)) continue;
+            var row = display[i];
+            display.RemoveAt(i);
+            if (row is ToolBatchRow batch && !ReferenceEquals(batch, host)) batch.Dispose();
+        }
+        if (hostCreated) display.Insert(start, host);
+        if (sameEntries)
+        {
+            ReorderEntries(host, entries);
+            return;
+        }
+        var firstTool = entries.OfType<ToolRow>().FirstOrDefault();
+        bool? initialOpen = hostCreated && firstTool is not null ? firstTool.GroupOpen : null;
+        host.SetEntries(entries, initialOpen);
+    }
+
+    /// <summary>组内条目集合（按引用）是否与目标一致：顺序不同交给 Move 调序。</summary>
+    private static bool SameEntrySet(ToolBatchRow host, List<TranscriptRow> entries)
+    {
+        if (host.Entries.Count != entries.Count) return false;
+        for (var i = 0; i < entries.Count; i++)
+            if (!host.Entries.Contains(entries[i])) return false;
+        return true;
+    }
+
+    /// <summary>集合不变时的顺序调整：ObservableCollection.Move 保住容器，不整组重建。</summary>
+    private static void ReorderEntries(ToolBatchRow host, List<TranscriptRow> entries)
+    {
+        for (var target = 0; target < entries.Count; target++)
+        {
+            var current = host.Entries.IndexOf(entries[target]);
+            if (current != target) host.Entries.Move(current, target);
+        }
+        var tools = entries.OfType<ToolRow>().ToList();
+        for (var target = 0; target < tools.Count; target++)
+        {
+            var current = host.Items.IndexOf(tools[target]);
+            if (current != target) host.Items.Move(current, target);
         }
     }
 
-    private static ToolBatchRow? PromoteToolRow(IList<TranscriptRow> display, int index, ToolRow tool)
-    {
-        if (tool.FoldMode != FoldMode.Collapsed || !ToolBatchRow.IsRunMember(tool)) return null;
-        var batch = new ToolBatchRow(ToolBatchRow.FamilyOf(tool)!);
-        batch.Add(tool);
-        display[index] = batch;
-        return batch;
-    }
-
     /// <summary>
-    /// 截断组（Grok 的 truncation run）：连续收起态工具 / 未吞并思考超过 11 条时，
+    /// 截断组（Grok 的 truncation run）：连续收起态工具 / 折叠思考超过 11 条时，
     /// 组头放在 run 起点（「N more」），隐藏紧随其后的条目；最新的 10 条留在组外原位。
     /// </summary>
     private static void CollapseTruncation(IList<TranscriptRow> rows, bool fullScan = false)
@@ -4394,6 +4430,65 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var tailStart = rows.Count;
         while (tailStart > 0 && IsTruncationMember(rows[tailStart - 1])) tailStart--;
         CollapseRun(rows, tailStart, rows.Count, wasOpen);
+    }
+
+    /// <summary>
+    /// 只重扫 <c>[start, end)</c> 及其相邻的完整截断 run：已有组与周边成员仍一致时原样保留
+    /// （组对象引用不变，容器不重建）；只拆开 / 重建受影响的组。
+    /// fullScan 留给批量折叠（E / Ctrl+E）与历史重建。
+    /// </summary>
+    private static (int Start, int End) CollapseTruncation(IList<TranscriptRow> rows, int start, int end)
+    {
+        if (rows.Count == 0) return (0, 0);
+        start = Math.Clamp(start, 0, rows.Count);
+        end = Math.Clamp(end, start, rows.Count);
+        if (start == end) return (start, end);
+
+        // 扩到完整 run 边界：相邻成员 / 既有截断组都算同一段。
+        while (start > 0 && IsTruncationEdge(rows[start - 1])) start--;
+        while (end < rows.Count && IsTruncationEdge(rows[end])) end++;
+
+        for (var i = start; i < end; i++)
+        {
+            if (rows[i] is not TruncationRow group) continue;
+            if (TruncationGroupIsCurrent(rows, i, group)) continue;
+            var items = group.Items.ToList();
+            rows.RemoveAt(i);
+            group.Detach();
+            var at = i;
+            foreach (var item in items) rows.Insert(at++, item);
+            end += items.Count - 1;
+        }
+
+        if (end <= start) return (start, end);
+        var slots = new TruncationRunContract.Slot[end - start];
+        for (var i = start; i < end; i++) slots[i - start] = TruncationSlot(rows[i]);
+        var runs = TruncationRunContract.FindRuns(slots);
+        // 从后往前收组：前面的下标不受已插入组头影响。
+        for (var r = runs.Count - 1; r >= 0; r--)
+            CollapseRun(rows, start + runs[r].Start, start + runs[r].End);
+        return (start, end);
+    }
+
+    private static bool IsTruncationEdge(TranscriptRow row) =>
+        row is TruncationRow || IsTruncationMember(row);
+
+    /// <summary>组头是否仍与它所在的成员 run 一致：位置、参与者数、组外可见尾行都按引用核对。</summary>
+    private static bool TruncationGroupIsCurrent(IList<TranscriptRow> rows, int index, TruncationRow group)
+    {
+        var items = group.Items;
+        var run = items.Count;
+        if (!TruncationRunContract.Collapses(run)) return false;
+        if (group.Participants != run) return false;
+        if (index > 0 && IsTruncationMember(rows[index - 1])) return false;
+
+        var hidden = TruncationRunContract.HiddenCount(run);
+        var visible = run - hidden;
+        if (index + visible >= rows.Count) return false;
+        for (var k = 0; k < visible; k++)
+            if (!ReferenceEquals(rows[index + 1 + k], items[hidden + k])) return false;
+        var after = index + 1 + visible;
+        return after >= rows.Count || !IsTruncationMember(rows[after]);
     }
 
     private static bool DissolveTailTruncation(IList<TranscriptRow> rows, out bool wasOpen)
@@ -4431,7 +4526,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var hidden = TruncationRunContract.HiddenCount(run);
         var participants = new List<TranscriptRow>(run);
         for (var i = 0; i < run; i++) participants.Add(rows[start + i]);
-        var group = new TruncationRow { Participants = run, IsOpen = open };
+        // 组头占据被隐藏区间的最早位置（到达序号取首条参与者）：折叠只藏行，不改行序。
+        var group = new TruncationRow { Participants = run, IsOpen = open, Seq = rows[start].Seq };
         group.SetRunItems(participants);
         for (var i = 0; i < hidden; i++) group.Add(rows[start + i]);
         for (var i = 0; i < hidden; i++) rows.RemoveAt(start);
@@ -4441,13 +4537,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     }
 
     /// <summary>
-    /// 截断扫描里的角色（Grok groups.rs 的 claimed 掩码）：动词组批行与被吞并的思考成员
-    /// 已经被上一级折叠 claim，既不入组也切断 run；只有未 claim 的折叠工具 / 思考参与截断。
+    /// 截断扫描里的角色（Grok groups.rs 的 claimed 掩码）：动词组批行已经 claim 组内工具与思考，
+    /// 既不入组也切断 run；窗口里剩下的折叠工具 / 独立思考参与截断。
     /// </summary>
     private static TruncationRunContract.Slot TruncationSlot(TranscriptRow row) => row switch
     {
         ToolBatchRow => TruncationRunContract.Slot.Claimed,
-        ThoughtRow { IsAbsorbed: true } => TruncationRunContract.Slot.Claimed,
         ToolRow { FoldMode: FoldMode.Collapsed } => TruncationRunContract.Slot.Member,
         ThoughtRow { FoldMode: FoldMode.Collapsed } => TruncationRunContract.Slot.Member,
         _ => TruncationRunContract.Slot.Break,
@@ -4460,22 +4555,43 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private static void RemoveDisplayRow(SessionRuntime runtime, TranscriptRow row)
     {
         var display = runtime.DisplayRows;
-        if (row is ThoughtRow thought) thought.ReleaseHost();
-        // 截断组会隐藏行：先还原成平铺行，再从窗口移除并重新分组。
-        DissolveAllTruncations(display);
-        if (display.Remove(row))
+        var at = display.IndexOf(row);
+        if (at >= 0)
         {
-            CollapseTruncation(display, fullScan: true);
+            display.RemoveAt(at);
+            CollapseTruncation(display, Math.Max(0, at - 1), Math.Min(display.Count, at + 1));
             return;
         }
+
         foreach (var batch in display.OfType<ToolBatchRow>().ToList())
         {
-            if (!batch.Remove(row) || batch.Items.Count > 0) continue;
-            display.Remove(batch);
+            if (!batch.Entries.Contains(row)) continue;
+            batch.Remove(row);
+            // 组头还有工具：批行仍是 Claimed 边界，截断归属不变。
+            if (batch.Items.Count > 0) return;
+            // 工具都走光了：把组里剩下的思考还原成独立行，不能让它们随组头一起消失。
+            var leftovers = batch.TakeEntries().OrderBy(item => item.Seq).ToList();
+            var batchAt = display.IndexOf(batch);
+            if (batchAt < 0) return;
+            display.RemoveAt(batchAt);
             // 空批离开窗口：解除它对成员的订阅，旧批不再跟着工具行回调重算。
             batch.Dispose();
+            foreach (var leftover in leftovers) display.Insert(batchAt++, leftover);
+            CollapseTruncation(display, Math.Max(0, batchAt - leftovers.Count - 1),
+                Math.Min(display.Count, batchAt + 1));
+            return;
         }
-        CollapseTruncation(display, fullScan: true);
+
+        foreach (var group in display.OfType<TruncationRow>().ToList())
+        {
+            if (!group.Items.Contains(row)) continue;
+            group.Remove(row);
+            var groupAt = display.IndexOf(group);
+            if (groupAt < 0) return;
+            // 参与数变了：范围校验决定保留组头还是就地拆开重收。
+            CollapseTruncation(display, groupAt, groupAt + 1);
+            return;
+        }
     }
 
     /// <summary>清空渲染窗口前统一释放批行：Reset / 重建直接丢集合，漏掉 Dispose 会留下事件订阅。</summary>
@@ -4488,29 +4604,26 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             {
                 case ToolBatchRow batch: batch.Discard(); break;
                 case TruncationRow truncation:
-                    foreach (var item in truncation.Items)
-                    {
-                        if (item is ThoughtRow thought) thought.ReleaseHost();
-                        item.Dispose();
-                    }
+                    foreach (var item in truncation.Items) item.Dispose();
                     truncation.Detach();
                     break;
-                case ThoughtRow thought: thought.ReleaseHost(); break;
+                case ThoughtRow thought: thought.Dispose(); break;
                 case ToolRow tool: tool.Dispose(); break;
             }
         }
     }
 
     /// <summary>把一段行按 nx 的分批规则折叠成渲染行（供「加载更早」补历史时复用）。</summary>
-    private List<TranscriptRow> GroupToolRows(IReadOnlyList<TranscriptRow> slice)
+    private List<TranscriptRow> GroupToolRows(IReadOnlyList<TranscriptRow> slice, SessionRuntime runtime)
     {
         var groups = new List<TranscriptRow>();
         foreach (var row in slice)
         {
+            if (row.IsAbsorbed) continue;
             if (!ShowThinking && row is ThoughtRow) continue;
             AddDisplayRowCore(groups, row);
         }
-        NormalizeDisplayRuns(groups);
+        NormalizeDisplayRuns(groups, runtime);
         // 从平铺行整体重建时，整个窗口的每个长 run 都要重扫；只折尾段会让早期长工具串全部展开。
         CollapseTruncation(groups, fullScan: true);
         return groups;
@@ -4519,7 +4632,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>批行在 <see cref="Rows"/> 里的首个来源下标（批取批内第一条，单行取自身）。</summary>
     private int RowsIndexOf(TranscriptRow row)
     {
-        if (row is ToolBatchRow batch && batch.Items.Count > 0) return Rows.IndexOf(batch.Items[0]);
+        if (row is ToolBatchRow batch && batch.Entries.Count > 0) return Rows.IndexOf(batch.Entries[0]);
         return Rows.IndexOf(row);
     }
 
@@ -4530,7 +4643,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     void ISessionControllerHost.RebuildDisplayWindow(SessionRuntime runtime) => RebuildDisplay(runtime);
 
     /// <summary>
-    /// 重建渲染窗口。旧批行只解除订阅并释放吞并关系，保留成员工具行的图片——
+    /// 重建渲染窗口。旧批行只解除订阅，保留成员工具行与思考行——
     /// 切换「显示思考」不应顺带丢掉缩略图。
     /// </summary>
     private void RebuildDisplay(SessionRuntime runtime)
@@ -4545,7 +4658,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         runtime.RowWindowStart = start;
         var take = runtime.Rows.Count - start;
         var slice = runtime.Rows.Skip(start).Take(take).ToList();
-        var groups = GroupToolRows(slice);
+        var groups = GroupToolRows(slice, runtime);
         // 取证：重建窗口这一拍的首屏正文量决定原生渲染峰值（长会话回放的关键口径）。
         if (StartTrace.Enabled)
         {
@@ -4568,18 +4681,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             switch (row)
             {
                 case ToolBatchRow batch: batch.Dispose(); break;
-                case ThoughtRow thought: thought.ReleaseHost(); break;
                 case TruncationRow truncation:
                     foreach (var item in truncation.Items)
-                    {
-                        (item as ThoughtRow)?.ReleaseHost();
                         (item as ToolBatchRow)?.Dispose();
-                    }
                     break;
             }
         }
         runtime.DisplayRows.Clear();
         foreach (var row in groups) runtime.DisplayRows.Add(row);
+        RefreshDisplaySnapshot(runtime);
         if (ReferenceEquals(runtime, _activeSession))
         {
             NotifyEarlierChanged();
@@ -4587,7 +4697,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
     }
     [RelayCommand]
-    private void LoadEarlier()
+    private async Task LoadEarlierAsync()
     {
         if (_activeSession is not { } runtime || runtime.Replaying) return;
         var display = runtime.DisplayRows;
@@ -4596,10 +4706,30 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
         if (start <= 0)
         {
-            // 数据层已到顶（更早的行被行数 / 正文预算裁掉了）：从裁剪档案复活一页。
-            // 复活的行走正常的数据层（插回 Rows 头部），窗口 / 追底 / 裁剪口径保持一致。
-            var page = runtime.RevealArchived(SessionRuntime.HistoryRevealStep);
+            // 数据层已到顶（更早的行被行数 / 正文预算裁掉了）：从磁盘档案异步读回一页。
+            // 读盘期间可能切走会话 / 回放重开：回来后按运行时是否仍是当前会话重新判定。
+            var page = await runtime.RevealArchivedAsync(SessionRuntime.HistoryRevealStep).ConfigureAwait(true);
             if (page.Count == 0) return;
+            if (!ReferenceEquals(runtime, _activeSession))
+            {
+                // 会话已切走：整页归还档案（TakeTailAsync 已经把它从段文件里扣掉），
+                // 切回来还能继续翻。此前直接 Dispose 会让这一页永久消失。
+                runtime.ReturnArchived(page);
+                return;
+            }
+            if (runtime.Replaying)
+            {
+                // 回放重开：行集合清空时档案已一并清掉，这一页属于已废弃的旧历史。
+                runtime.DiscardArchived(page);
+                return;
+            }
+            // 复活的是比现有行更早的历史：档案页取负数区间，重建窗口后仍按到达顺序排在最前；
+            // 持久日志页保留原 Seq（读取时已限定小于当前最小序号），翻下一页的阈值因此继续有效。
+            if (!runtime.LastRevealFromJournal)
+            {
+                var headSeq = runtime.TakeHeadSeq(page.Count);
+                for (var i = 0; i < page.Count; i++) page[i].Seq = headSeq + i;
+            }
             runtime.SuppressRowEvents = true;
             try
             {
@@ -4627,16 +4757,17 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var inserted = upTo > from;
         if (inserted)
         {
-            var groups = GroupToolRows(runtime.Rows.Skip(from).Take(upTo - from).ToList());
+            var groups = GroupToolRows(runtime.Rows.Skip(from).Take(upTo - from).ToList(), runtime);
             for (var i = groups.Count - 1; i >= 0; i--) display.Insert(0, groups[i]);
         }
         runtime.RowWindowStart = from;
 
         // 窗口头部可能把同一 run 切在两段：补历史后统一重整，跨窗口边界也合并成一个组头；
         // 历史里可能还有未折叠的长 run，整窗重扫一次截断组（只扫尾段会漏掉它们）。
-        NormalizeDisplayRuns(display);
+        NormalizeDisplayRuns(display, runtime);
         CollapseTruncation(display, fullScan: true);
 
+        RefreshDisplaySnapshot(runtime);
         NotifyEarlierChanged();
         OnPropertyChanged(nameof(IsTranscriptEmpty));
         if (inserted) HistoryRevealed?.Invoke();
@@ -4837,7 +4968,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             return;
         }
         var index = TurnHistoryRows.IndexOf(row);
-        var from = index >= 0 && index + 1 < TurnHistoryRows.Count ? TurnHistoryRows[index + 1].Commit : null;
+        // 每轮的 diff 固定为「发送时 base → 回合结束 end」；旧记录没有 base 时才退回下一条。
+        var from = row.BaseCommit;
+        if (from.Length == 0 && index >= 0 && index + 1 < TurnHistoryRows.Count)
+            from = TurnHistoryRows[index + 1].Commit;
         var diff = await Runtime.TurnHistory.DiffAsync(from, row.Commit).ConfigureAwait(false);
         Post(() => TurnHistoryDiff = diff);
     }
@@ -6283,12 +6417,15 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         ProcessBudget.Shared.WorkerLimit = Math.Max(0, _agentsConfig.GetInt("workers", "maxWorkers") ?? 0);
         var idle = idleOverride ??
                    TimeSpan.FromMinutes(Math.Max(1, _agentsConfig.GetInt("sessions", "idleMinutes") ?? 30));
+        // 新建会话会预占每会话内存预算：字节不足时也要先回收，不能只数进程。
+        var reservedBytes = needSlot ? SessionMemoryBudget.PerSessionReservedBytes : 0;
         while (true)
         {
             var live = LiveAgentCount();
             // 新建会话前要腾出一个位置（live == cap 就得回收）；周期巡检只在真正超额时动手，
             // 否则驻留会话会被每分钟一次的空转回收掉。
-            var overCap = needSlot ? live >= cap : live > cap;
+            var bytePressure = reservedBytes > 0 && !ProcessBudget.Shared.HasHeadroom(reservedBytes);
+            var overCap = (needSlot ? live >= cap : live > cap) || bytePressure;
             var idleCutoff = DateTimeOffset.UtcNow - idle;
             var candidates = LiveSessions()
                 .Where(x => !x.Runtime.Busy && !x.Runtime.Rehydrating
@@ -6302,7 +6439,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             if (victim.Runtime is null)
             {
                 // 空位够了就放行；要位置却没有可回收对象就是满额。
-                return !needSlot || live < cap;
+                return (!needSlot || live < cap) && ProcessBudget.Shared.HasHeadroom(reservedBytes);
             }
             await ReclaimAsync(victim.State, victim.Runtime);
         }
@@ -6659,7 +6796,6 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 目标会话的用量重新投影；没有记录时回到 0，实时门控也从这一刻重新起算。
         _liveUsageGate.ResetForTurn();
         SetTurnUsage(runtime.TurnUsage);
-        _recorder = runtime.Session.Transcript;
         // 输入队列按会话分开：切会话时输入框下的排队条换成目标会话自己的队列。
         QueuedMessages = runtime.Queue;
         RefreshQueued();
@@ -6856,6 +6992,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
         runtime.ClearPendingUpdates();
+        // 磁盘档案随会话关闭一起删掉：段文件在临时目录，不清理会随会话数累积。
+        runtime.DisposeArchive();
         await StopServicesIfIdleAsync(owner).ConfigureAwait(true);
 
         Post(() =>
@@ -6999,6 +7137,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             LeaderEnabled = !verbatim && !Program.UseMockAgent && Program.UseLeader,
             LeaderPipe = Program.LeaderPipe,
             LeaderSocket = Program.LeaderSocket,
+            // §4-7：agent 进程由 Coax.AcpHost 持有；宿主缺失时 GrokSession 自己回退 stdio。
+            HostTransport = AcpHostTransport.Available,
             Log = message => Post(() => AddLog(message, "agent")),
         };
     }
@@ -7097,6 +7237,34 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             runtime.Busy = false;
             runtime.StatusPill = "错误";
             runtime.StatusText = "leader 重连失败";
+            runtime.StatusState = "error";
+            if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+            RefreshSessionTabs();
+        });
+        // §4-7：agent 宿主进程退出只影响子进程，界面进程按退避重启宿主并回载会话。
+        session.HostReconnecting += () => Post(() =>
+        {
+            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主已退出，正在重启并回载（新消息排队）", "agent");
+            runtime.StatusPill = "恢复中";
+            runtime.StatusText = "agent 宿主已退出，正在恢复";
+            runtime.StatusState = "running";
+            if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+        });
+        session.HostReconnected += () => Post(() =>
+        {
+            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主已恢复", "agent");
+            runtime.StatusPill = "就绪";
+            runtime.StatusText = "agent 宿主已恢复";
+            runtime.StatusState = "ready";
+            if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
+            _ = runtime.Controller.DrainQueueAsync();
+        });
+        session.HostReconnectGaveUp += () => Post(() =>
+        {
+            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
+            runtime.Busy = false;
+            runtime.StatusPill = "错误";
+            runtime.StatusText = "agent 宿主恢复失败";
             runtime.StatusState = "error";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
@@ -8250,6 +8418,38 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         });
     }
 
+    /// <summary>
+    /// 真正开回合时先拍基线（早于 agent 写盘）。失败只写日志；回合结束回退到上一轮快照。
+    /// 排队消息在出队后调用，基线不含入队前的在途改动。
+    /// </summary>
+    async Task ISessionControllerHost.CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn)
+    {
+        var service = runtime.Workspace?.Runtime?.TurnHistory;
+        if (service is null) return;
+        // 宿主回合用 h 前缀：面板与日志能区分，不占真实用户回合的 turnId。
+        var prefix = userTurn ? runtime.LocalId : "h" + runtime.LocalId;
+        var turnId = $"{prefix}-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
+        runtime.TurnBaseline = null;
+        TurnBaseline baseline;
+        try
+        {
+            baseline = await service.CaptureBaselineAsync(text, turnId, runtime.ModelName).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Post(() => AddLog($"回合基线失败：{ex.Message}", "turn"));
+            return;
+        }
+        runtime.TurnBaseline = baseline;
+        if (!baseline.Recorded)
+        {
+            if (baseline.Note is { Length: > 0 } note && note is not ("回合快照已暂停" or "非 Git 工作区"))
+                Post(() => AddLog($"回合基线跳过：{note}", "turn"));
+            return;
+        }
+        Post(() => AddLog($"回合基线 {baseline.BaseRef}（{turnId}）", "turn"));
+    }
+
     /// <summary>回显用附件副本：不带 base64，缩略图各自后台解码；prompt 仍用原对象。</summary>
     private static IReadOnlyList<ImageAttachment> EchoImages(IReadOnlyList<ImageAttachment> images)
     {
@@ -8297,8 +8497,6 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         RefreshSessionTabs();
         NotifyAttention(runtime, "error");
-        // 失败收尾也记一次快照：失败前可能已经落过盘。
-        ScheduleSnapshot(runtime);
     });
 
     void ISessionControllerHost.OnTurnEnded(SessionRuntime runtime) => Post(() =>
@@ -8312,31 +8510,37 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         StartTrace.Mark($"memory.turn rows={runtime.Rows.Count} tools={runtime.ToolRows.Count} " +
                         $"chars={runtime.RowChars} trimmed={runtime.TrimmedRows}");
         if (ReferenceEquals(runtime, _activeSession)) IsBusy = false;
-        // 需求 3：回合收尾后记一次工作区快照（后台线程，失败只写日志，不阻塞回合）。
-        ScheduleSnapshot(runtime);
+        // 回合快照的 end 在 OnTurnIdle 拍：auto-continue 的中间段不单独成轮。
     });
 
     /// <summary>
-    /// 在回合收尾的这一刻固定提示、turnId 与代次：快照后台排队时即使下一回合已经开始，
+    /// 回合链收尾时固定提示、turnId 与代次：快照后台排队时即使下一回合已经开始，
     /// 也不会把新回合的改动记到上一轮（服务在扫描前再核对一次代次）。
     /// </summary>
     private void ScheduleSnapshot(SessionRuntime runtime)
     {
         var prompt = runtime.LastPrompt;
         runtime.LastPrompt = "";
-        var turnId = $"{runtime.LocalId}-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
+        var baseline = runtime.TurnBaseline;
+        runtime.TurnBaseline = null;
+        var turnId = baseline?.TurnId is { Length: > 0 } id
+            ? id
+            : $"{runtime.LocalId}-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
         var stamp = runtime.TurnStamp;
-        _ = SnapshotTurnAsync(runtime, prompt, turnId, stamp);
+        _ = SnapshotTurnAsync(runtime, prompt, turnId, stamp, baseline);
     }
 
-    /// <summary>回合结束后的工作区快照：refs/turns 里一条无父提交，相同 tree 不重复记录。</summary>
-    private async Task SnapshotTurnAsync(SessionRuntime runtime, string prompt, string turnId, int stamp)
+    /// <summary>回合完成后的工作区快照：以发送时的 base 为起点，end 单独成提交或指向 base。</summary>
+    private async Task SnapshotTurnAsync(SessionRuntime runtime, string prompt, string turnId, int stamp,
+        TurnBaseline? baseline)
     {
         var service = runtime.Workspace?.Runtime?.TurnHistory;
         if (service is null) return;
         var changes = runtime.Workspace?.Runtime?.Changes;
-        var result = await service.SnapshotAsync(prompt, turnId, runtime.ModelName,
+        var result = await service.EndTurnAsync(prompt, turnId, runtime.ModelName, baseline,
             () => runtime.TurnStamp == stamp).ConfigureAwait(false);
+        if (result.BaselineFallback)
+            Post(() => AddLog($"回合基线不可用，回退上一轮快照（{turnId}）", "turn"));
         if (!result.Recorded)
         {
             // 暂停 / 非 Git / 无改动属于正常跳过，只在意外失败时写日志。
@@ -8349,8 +8553,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
 
         // 回合快照落账：终端命令等不经工具结果的改动也进入 Keep / Undo 链。
-        // 首轮快照只是基线：prev 为空时 diff 会把整个工作区当成新增，记成 turn-shadow
-        // 会让「撤销」删除所有既有文件，因此首轮不落账。
+        // 基线缺失时 prev 为空：没有可归属的写前状态，不落账（否则首轮会把整库算成新增）。
         var list = changes is null || result.PrevCommit.Length == 0
             ? (IReadOnlyList<TurnChange>)[]
             : await service.ChangesAsync(result.PrevCommit, result.Commit).ConfigureAwait(false);
@@ -8376,7 +8579,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     }
 
     void ISessionControllerHost.OnTurnIdle(SessionRuntime runtime)
-    {        // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
+    {
+        // 回合链真正结束（没有续跑）：以发送时的 base 拍 end，再把本轮差异落账。
+        ScheduleSnapshot(runtime);
+        // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
         //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
         Post(() => OnSessionTurnEnd(runtime));
         Post(() => runtime.EnforceRowBudget());
@@ -8732,7 +8938,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
 
         if (state.Replaying) return;
-        NormalizeDisplayRuns(state.DisplayRows);
+        NormalizeDisplayRuns(state.DisplayRows, state);
         if (ReferenceEquals(state, _activeSession))
         {
             RefreshTrajectory();
@@ -8849,12 +9055,20 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var rows = CurrentRows;
         // 思考开始即结束正文段：思考→正文→思考 会形成多个气泡，而不是全并进首条。
         _assistantRow = null;
-        var last = _thoughtRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _thoughtRow)
-            ? _thoughtRow
-            : null;
-        if (last is { IsRunning: true })
+        // 两条工具调用之间最多一条思考：上一行已经是思考时一律续写。
+        // 上一段思考可能已被回合边界 MarkDone，这里仍并入同一行，不再新起一条连续思考。
+        if (rows.Count > 0 && rows[^1] is ThoughtRow previous)
         {
-            last.AppendStreaming(chunk);
+            var wasDone = !previous.IsRunning;
+            previous.AppendStreaming(chunk);
+            // 跨段续写：已结束的行重新进入运行态，表头回到「思考中」，正文回到尾部预览。
+            if (wasDone) previous.Resume();
+            // 运行中的思考按时间片落盘（G4）；重新接上的行没有后续 flush，这里立即写入。
+            if (wasDone) previous.FlushStreaming();
+            _thoughtRow = previous;
+            // 已入组的思考要当拍从收起组头里释放成独立断行，否则实时预览被组头盖住，
+            // 要等下一次工具状态变化才露出。仅重跑归一不够：归一不检查组内思考的运行态。
+            if (wasDone) _thoughtRow = RevealRunningThought(previous);
         }
         else
         {
@@ -8866,6 +9080,48 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         NoteStreamedText(_thoughtRow);
         RequestFollow();
     }
+
+    /// <summary>
+    /// 运行中的思考不能留在收起组头里：从组内条目按到达序号释放成独立断行，
+    /// 前后工具各自重新成组，实时预览回到会话流原位。
+    /// 截断组会二次包住组头，先整体还原；返回释放后承载正文的行（归一可能把相邻思考并入更早一行）。
+    /// </summary>
+    private ThoughtRow RevealRunningThought(ThoughtRow thought)
+    {
+        if (RenderState is not { } runtime) return thought;
+        // 回放期渲染窗口冻结：释放留到 FinishReplay 的整窗重建（那时思考仍按运行态作断行）。
+        if (runtime.Replaying) return thought;
+        var display = runtime.DisplayRows;
+        if (!display.Any(row => HoldsThought(row, thought))) return thought;
+
+        DissolveAllTruncations(display);
+        for (var i = 0; i < display.Count; i++)
+        {
+            if (display[i] is not ToolBatchRow batch || !batch.Entries.Contains(thought)) continue;
+            var entries = batch.TakeEntries();
+            display.RemoveAt(i);
+            batch.Dispose();
+            var at = i;
+            foreach (var entry in entries.OrderBy(item => item.Seq)) display.Insert(at++, entry);
+            break;
+        }
+        NormalizeDisplayRuns(display, runtime);
+        var revealed = runtime.ThoughtRow ?? thought;
+        var revealAt = display.IndexOf(revealed);
+        if (revealAt >= 0)
+            CollapseTruncation(display, Math.Max(0, revealAt - 1), Math.Min(display.Count, revealAt + 2));
+        else
+            CollapseTruncation(display, 0, display.Count);
+        return revealed;
+    }
+
+    /// <summary>行是否只是包着这条思考的壳（动词组条目 / 截断组嵌套）。</summary>
+    private static bool HoldsThought(TranscriptRow row, ThoughtRow thought) => row switch
+    {
+        ToolBatchRow batch => batch.Entries.Contains(thought),
+        TruncationRow truncation => truncation.Items.Any(item => HoldsThought(item, thought)),
+        _ => false,
+    };
 
     /// <summary>分片里是否有非空白字符（避免每片都 Trim 出临时串）。</summary>
     private static bool HasVisibleText(string chunk)
@@ -8884,7 +9140,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     /// <summary>
     /// 关闭指定会话的思考段：结束态取会话粘性 `ThinkingFoldMode`（Grok 的 thinking_display_mode），
-    /// 并把收起的思考挂到相邻工具 / 批行上。回放期渲染窗口冻结，吞并留到 FinishReplay 重建。
+    /// 完成的思考随相邻工具组折叠；回放期渲染窗口冻结，归一留到 FinishReplay 重建。
     /// </summary>
     private static void CloseThought(SessionRuntime runtime)
     {
@@ -8900,7 +9156,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         }
         thought.MarkDone(runtime.ThinkingFoldMode);
         runtime.ThoughtRow = null;
-        if (!runtime.Replaying) NormalizeDisplayRuns(runtime.DisplayRows);
+        if (!runtime.Replaying) NormalizeDisplayRuns(runtime.DisplayRows, runtime);
     }
 
     /// <summary>
@@ -9034,7 +9290,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 完成 / 失败会改写折叠态（read 收起）：独立出来的成员要重新并回相邻动词组。
         if (statusChanged && (row.IsCompleted || row.IsFailed) &&
             RenderState is { Replaying: false } foldState)
-            NormalizeDisplayRuns(foldState.DisplayRows);
+            NormalizeDisplayRuns(foldState.DisplayRows, foldState);
 
         // 图片产物（view_image / 截图工具）：路径是本地图片时在详情里出一段缩略图（V3.6）。
         if (row.ImageSection is null
@@ -9164,9 +9420,13 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private ChangeTracker ChangeTrackerForRenderTarget =>
         (_renderTarget ?? _activeSession)?.Workspace?.Runtime?.Changes ?? _changes;
 
-    /// <summary>与台账同源的回合快照：写前整文基线从上一轮影子提交取。</summary>
+    /// <summary>与台账同源的回合快照：写前整文基线取本轮发送时的 base。</summary>
     private TurnHistoryService TurnHistoryForRenderTarget =>
         (_renderTarget ?? _activeSession)?.Workspace?.Runtime?.TurnHistory ?? Runtime.TurnHistory;
+
+    /// <summary>本轮发送时拍的 base 提交；没有基线时为空（服务回退到最近一次提交）。</summary>
+    private string TurnBaseForRenderTarget =>
+        (_renderTarget ?? _activeSession)?.TurnBaseline?.BaseCommit ?? "";
 
     /// <summary>工具结果的写盘台账：优先用最近读取 / 上一条目基线，其次是 rawInput 与磁盘回读。</summary>
     private void RecordToolWrite(ChangeTracker changes, ToolRow row, GrokToolResult result, string absolute)
@@ -9174,20 +9434,20 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var before = changes.BaselineOf(absolute) ?? row.ResultBaseline;
         if (before is null && IsInsideWorkspace(changes, absolute))
         {
-            // 写前整文由上一轮影子快照提供；git 读取放后台，回来后回 UI 线程记账。
-            _ = RecordToolWriteFromSnapshotAsync(changes, row, result, absolute);
+            // 写前整文由本轮的 base 快照提供；git 读取放后台，回来后回 UI 线程记账。
+            _ = RecordToolWriteFromSnapshotAsync(changes, row, result, absolute, TurnBaseForRenderTarget);
             return;
         }
         FinishToolWrite(changes, row, result, absolute, before);
     }
 
     private async Task RecordToolWriteFromSnapshotAsync(ChangeTracker changes, ToolRow row, GrokToolResult result,
-        string absolute)
+        string absolute, string commit)
     {
         string? before = null;
         try
         {
-            before = await TurnHistoryForRenderTarget.BaselineOfFileAsync(absolute).ConfigureAwait(false);
+            before = await TurnHistoryForRenderTarget.BaselineOfFileAsync(absolute, commit).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -10762,6 +11022,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var item = PendingDeleteSession;
         if (item is null) return;
         var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
+        // 会话的持久日志跟着会话一起删：磁盘历史不再属于任何可打开的记录。
+        SessionJournal.Delete(item.SessionId);
         PendingDeleteSession = null;
         AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到）: {item.SessionId}", "session");
         if (ok) AddAction($"已删除会话 {item.Title}", "session", "会话已从磁盘移除");
@@ -11834,10 +12096,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             foreach (var row in runtime.Rows) row.GroupOpen = false;
             foreach (var batch in runtime.DisplayRows.OfType<ToolBatchRow>()) batch.IsOpen = false;
             foreach (var truncation in runtime.DisplayRows.OfType<TruncationRow>()) truncation.IsOpen = false;
-            NormalizeDisplayRuns(runtime.DisplayRows);
+            NormalizeDisplayRuns(runtime.DisplayRows, runtime);
             // 收起后所有行都可能变成截断成员：整窗重扫，早期长 run 也要重新成组。
             CollapseTruncation(runtime.DisplayRows, fullScan: true);
         }
+        RefreshDisplaySnapshot(runtime);
     }
 
     /// <summary>Shift+E：Grok 的 ToggleExpandAll（所有可折叠行一起展开 / 收起）。</summary>
@@ -11854,19 +12117,100 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             if (user.CanFold) user.IsExpanded = expand;
         // 原地整理：展开后组成员都是 Expanded，verb run / truncation 自然不再成组。
         // 不清空 DisplayRows 重建：Reset 会让 ScrollViewer 的 extent 归零，阅读位置跳到顶部。
-        NormalizeDisplayRuns(runtime.DisplayRows);
+        NormalizeDisplayRuns(runtime.DisplayRows, runtime);
         CollapseTruncation(runtime.DisplayRows, fullScan: true);
+        RefreshDisplaySnapshot(runtime);
     }
 
-    /// <summary>折叠状态变化后重整会话流：吞并折叠思考、把相邻工具合并成一条组头。</summary>
+    /// <summary>折叠状态变化后重整会话流：工具与已完成思考归并到同一条组头。</summary>
     public void NormalizeDisplayRuns()
     {
-        if (_activeSession is { Replaying: false } runtime)
+        if (_activeSession is not { Replaying: false } runtime) return;
+        var display = runtime.DisplayRows;
+        NormalizeDisplayRuns(display, runtime);
+        // 截断组只重扫本次变化行所在的 run：与点击无关的组保持对象引用，容器不重建。
+        var (lo, hi) = DiffDisplaySnapshot(runtime);
+        LastTruncationDirty = (lo, hi);
+        LastTruncationSpan = hi > lo ? CollapseTruncation(display, lo, hi) : (0, 0);
+        RefreshDisplaySnapshot(runtime);
+    }
+
+    /// <summary>记下顶层行与其折叠签名；下一次归一用它定位变化区间。</summary>
+    private void RefreshDisplaySnapshot(SessionRuntime runtime)
+    {
+        if (!ReferenceEquals(runtime, _activeSession)) return;
+        _displaySnapshotRuntime = runtime;
+        _displaySnapshotRows.Clear();
+        _displaySnapshotSignatures.Clear();
+        foreach (var row in runtime.DisplayRows)
         {
-            NormalizeDisplayRuns(runtime.DisplayRows);
-            // 成员展开 / 收起会改变哪些行仍可参与截断：整段重扫，组头数量与隐藏行跟 Grok 的重算一致。
-            CollapseTruncation(runtime.DisplayRows, fullScan: true);
+            _displaySnapshotRows.Add(row);
+            _displaySnapshotSignatures.Add(DisplayRowSignature(row));
         }
+    }
+
+    /// <summary>变化区间（新窗口坐标）：前后缀按对象引用对齐，中间差异与同位置签名变化都算脏。</summary>
+    private (int Lo, int Hi) DiffDisplaySnapshot(SessionRuntime runtime)
+    {
+        var now = runtime.DisplayRows;
+        if (!ReferenceEquals(_displaySnapshotRuntime, runtime)) return (0, now.Count);
+        var old = _displaySnapshotRows;
+        var n = Math.Min(old.Count, now.Count);
+        var prefix = 0;
+        while (prefix < n && ReferenceEquals(old[prefix], now[prefix])) prefix++;
+        var suffix = 0;
+        while (suffix < n - prefix &&
+               ReferenceEquals(old[old.Count - 1 - suffix], now[now.Count - 1 - suffix])) suffix++;
+
+        var lo = prefix;
+        var hi = now.Count - suffix;
+        if (hi < lo) hi = lo;
+        if (hi == lo && (old.Count != now.Count || prefix < n)) hi = Math.Min(now.Count, lo + 1);
+
+        for (var i = 0; i < prefix; i++)
+        {
+            if (_displaySnapshotSignatures[i] == DisplayRowSignature(now[i])) continue;
+            lo = Math.Min(lo, i);
+            hi = Math.Max(hi, i + 1);
+        }
+        for (var i = 0; i < suffix; i++)
+        {
+            var oi = old.Count - 1 - i;
+            var ni = now.Count - 1 - i;
+            if (_displaySnapshotSignatures[oi] == DisplayRowSignature(now[ni])) continue;
+            lo = Math.Min(lo, ni);
+            hi = Math.Max(hi, ni + 1);
+        }
+        return (lo, hi);
+    }
+
+    /// <summary>顶层行签名：只含影响截断归属的状态（折叠态 / 组成员 / run 长度），不含组头开合。</summary>
+    private static int DisplayRowSignature(TranscriptRow row) => row switch
+    {
+        ToolRow tool => HashCode.Combine(11, tool.Seq, (int)tool.FoldMode),
+        ThoughtRow thought => HashCode.Combine(12, thought.Seq, (int)thought.FoldMode, thought.IsRunning),
+        ToolBatchRow batch => BatchSignature(batch),
+        TruncationRow group => HashCode.Combine(14, group.Seq, group.Participants, group.Items.Count),
+        _ => HashCode.Combine(15, row.Seq),
+    };
+
+    private static int BatchSignature(ToolBatchRow batch)
+    {
+        var hash = new HashCode();
+        hash.Add(13);
+        hash.Add(batch.Seq);
+        hash.Add(batch.Entries.Count);
+        foreach (var entry in batch.Entries)
+        {
+            hash.Add(entry.GetHashCode());
+            hash.Add(entry switch
+            {
+                ToolRow tool => (int)tool.FoldMode,
+                ThoughtRow thought => (int)thought.FoldMode | (thought.IsRunning ? 8 : 0),
+                _ => 0,
+            });
+        }
+        return hash.ToHashCode();
     }
 
     /// <summary>显示 / 隐藏思考块（Grok 的 show_thinking_blocks）；隐藏只重建渲染窗口，数据仍保留。</summary>
@@ -14465,6 +14809,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     private async Task StopSessionAsync(SessionRuntime runtime)
     {
         ReleaseLeaderSession(runtime);
+        try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
+        runtime.ProcessLease = null;
+        try { runtime.DisposeArchive(); } catch (Exception) { /* 段文件在临时目录 */ }
         try { await runtime.Session.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
         try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }

@@ -30,6 +30,7 @@ $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+$hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
 $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
 $out = if ($OutputDir) {
     # 统一成绝对路径：mock 合批 / spike 旁路目录靠路径前缀截断算相对路径，相对形式会把
@@ -110,6 +111,39 @@ if (-not $SkipMockAgent) {
     }
     Remove-Item -LiteralPath $mockOut -Recurse -Force
     Write-Output ("MOCK-MERGE added={0}" -f $added)
+}
+
+# ACP 宿主（§4-7）：agent 进程的父进程。与 MockAgent 同样合并进主包根目录，
+# 让 artifacts 里 Coax.Desktop.exe 旁边的 Coax.AcpHost.exe 可直接被解析到。
+if (-not $SkipMockAgent) {
+    $hostOut = Join-Path $out 'acphost'
+    $hostArgs = @(
+        'publish', $hostProject,
+        '-c', $Configuration,
+        '-r', $Runtime,
+        '--self-contained', 'true',
+        '-p:DebugType=none',
+        '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
+        '-o', $hostOut
+    )
+    dotnet @hostArgs
+    if ($LASTEXITCODE -ne 0) { Write-Output "ACPHOST-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+    if (-not (Test-Path -LiteralPath (Join-Path $hostOut 'Coax.AcpHost.exe'))) {
+        Write-Output "ACPHOST-MISSING $hostOut"; exit 1
+    }
+    $added = 0
+    foreach ($f in Get-ChildItem -LiteralPath $hostOut -Recurse -File) {
+        $rel = $f.FullName.Substring($hostOut.Length + 1)
+        $dest = Join-Path $out $rel
+        if (Test-Path -LiteralPath $dest) { continue }
+        $destDir = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+        $added++
+    }
+    Remove-Item -LiteralPath $hostOut -Recurse -Force
+    Write-Output ("ACPHOST-MERGE added={0}" -f $added)
 }
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。

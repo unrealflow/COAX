@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Coax.AcpHost</RootNamespace>
+    <AssemblyName>Coax.AcpHost</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="ChatACP.WorkerServer.Core.Text" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 复用 agent spawn / 环境净化 / JobObject 收尾：host 是 agent 的直接父进程。 -->
+    <ProjectReference Include="..\..\server\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
+  </ItemGroup>
+
+</Project>

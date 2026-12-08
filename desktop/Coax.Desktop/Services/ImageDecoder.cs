@@ -9,7 +9,7 @@ namespace Coax.Desktop.Services;
 public static class AgentContentPolicy
 {
     /// <summary>单图体积上限：超过就不解码（缩略图收益小于一次性内存峰值）。</summary>
-    public const long MaxImageBytes = 16L * 1024 * 1024;
+    public const long MaxImageBytes = Coax.Acp.SessionMemoryBudget.ImageFileBytes;
 
     /// <summary>解码宽度上限：按宽度缩放解码，内存与源图尺寸无关。
     /// 会话正文与工具缩略图的显示宽度在 1160 以内，1200 保留约 1:1 的清晰度；
@@ -221,12 +221,12 @@ public static class ImageDecoder
     private static readonly SemaphoreSlim Gate = new(2, 2);
 
     /// <summary>共享缓存条目上限。</summary>
-    private const int SharedCacheMaxEntries = 10;
+    private const int SharedCacheMaxEntries = Coax.Acp.SessionMemoryBudget.ImageCacheEntries;
 
     /// <summary>共享缓存解码后像素内存上限（估算 w*h*4）。
     /// 1200 宽解码单图约 3.5 MB；上限 16 MB 约合 4 张，落选的图下次滚回来重解。
     /// 真实会话回放的活堆就有 128 MB（Avalonia 样式 + 正文），32 MB 的缓存会把收尾峰值顶过 300。</summary>
-    private const long SharedCacheMaxBytes = 16L * 1024 * 1024;
+    private const long SharedCacheMaxBytes = Coax.Acp.SessionMemoryBudget.ImageCacheBytes;
 
     /// <summary>取证：人为拉长解码，让控件在解码完成前离屏，量离屏解码与换代取消。默认 0。</summary>
     private static readonly int DecodeDelayMs = ReadEnvInt("COAX_IMAGE_DECODE_DELAY_MS", 0);
@@ -279,7 +279,11 @@ public static class ImageDecoder
     private static long _offscreenDecodes;
     private static long _cacheEvictions;
     private static long _evictionBlocked;
+    private static long _cacheRejected;
     private static long _lightboxHolds;
+
+    /// <summary>预算内没有可淘汰条目时被拒绝入缓存的新图数（硬上限生效的证据）。</summary>
+    public static long CacheRejected => Interlocked.Read(ref _cacheRejected);
 
     /// <summary>解码与所有权计数：解码、离屏完成、缓存淘汰、灯箱持有、因租约推迟的淘汰。</summary>
     public static (long Decodes, long OffscreenDecodes, long CacheEvictions, long LightboxHolds, long EvictionBlocked)
@@ -348,13 +352,24 @@ public static class ImageDecoder
         }
 
         var bitmap = await DecodeOwnedAsync(path, width, ct).ConfigureAwait(false);
-        if (bitmap is null || ct.IsCancellationRequested) return (null, null);
+        if (bitmap is null) return (null, null);
+        if (ct.IsCancellationRequested)
+        {
+            // 解码在取消请求之后才完成：这里拿到的是已建好的原生位图，
+            // 调用方看到 (null,null) 不会再持有它，必须在本方法内释放。
+            bitmap.Dispose();
+            return (null, null);
+        }
 
         // 估算位图内存：超过单条预算的图不入缓存（大图更容易把常驻内存撑满）。
         var bytes = (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4;
         lock (SharedCache)
         {
-            if (bytes > SharedCacheMaxBytes / 2) return (bitmap, null);
+            // 大图 / 预算已满时交临时租约：调用方归还时释放，不把位图留在共享缓存里。
+            ImageLease TemporaryLease() =>
+                new(new CacheEntry(bitmap, bytes) { Leases = 1, Evicted = true }, bitmap);
+
+            if (bytes > SharedCacheMaxBytes / 2) return (bitmap, TemporaryLease());
 
             if (SharedCache.TryGetValue(key.Value, out var raced))
             {
@@ -366,10 +381,18 @@ public static class ImageDecoder
                 return (raced.Value.Entry.Bitmap, new ImageLease(raced.Value.Entry, raced.Value.Entry.Bitmap));
             }
 
+            // 16 MB / 10 条是硬上限：先按 LRU 淘汰无租约条目；仍放不下就不入缓存。
+            EvictLocked();
+            if (SharedCache.Count >= SharedCacheMaxEntries ||
+                _sharedCacheBytes + bytes > SharedCacheMaxBytes)
+            {
+                _cacheRejected++;
+                return (bitmap, TemporaryLease());
+            }
+
             var entry = new CacheEntry(bitmap, bytes) { Leases = 1 };
             _sharedCacheBytes += bytes;
             SharedCache[key.Value] = SharedOrder.AddFirst((key.Value, entry));
-            EvictLocked();
             return (bitmap, new ImageLease(entry, bitmap));
         }
     }

@@ -355,9 +355,9 @@
                             Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
             </Grid>
           </Button>
-          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Items}" Margin="0,2,-49,3"
+          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Entries}" Margin="0,2,-49,3"
                         IsVisible="{Binding IsOpen}">
-            <ItemsControl.ItemTemplate>
+            <ItemsControl.DataTemplates>
               <DataTemplate x:DataType="vm:ToolRow">
                 <Grid Classes="toolBatchItem spineRow" Classes.collapsed="{Binding IsCollapsed}"
                       Classes.selected="{Binding IsSelected}"
@@ -436,7 +436,35 @@
                   </Border>
                 </Grid>
               </DataTemplate>
-            </ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ThoughtRow">
+                <Grid Classes="toolBatchItem spineRow" Classes.collapsed="{Binding IsCollapsed}"
+                      Classes.selected="{Binding IsSelected}"
+                      ColumnDefinitions="16,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                  <Border Grid.Column="0" Classes="bead batchBead think"
+                          Classes.thinkRun="{Binding IsRunning}">
+                    <ctl:CoaxIcon Data="{StaticResource IconBrain}" />
+                  </Border>
+                  <StackPanel Grid.Column="1">
+                    <Button Classes="thoughtToggle" Click="OnFoldHeaderClick">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                        <TextBlock Grid.Column="0" Classes="thoughtHead" Text="{Binding HeadText}" />
+                        <ctl:CoaxIcon Grid.Column="1" Classes="chev"
+                                      Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                      </Grid>
+                    </Button>
+                    <Border Classes="thoughtBody" Classes.tail="{Binding IsPreview}"
+                            IsVisible="{Binding ShowThoughtBody}">
+                      <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
+                                        TailHeight="{DynamicResource CoaxThoughtTailHeight}">
+                        <ctl:MarkdownBlock Text="{Binding Text}"
+                                          BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
+                      </ctl:TailClipHost>
+                    </Border>
+                  </StackPanel>
+                  <Border Grid.Column="2" Classes="statusLane" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.DataTemplates>
           </ItemsControl>
         </StackPanel>
         <Border Grid.Column="2" Classes="statusLane">

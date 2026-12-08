@@ -2931,6 +2931,13 @@
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
+  <!-- 第三态：行预算裁掉的历史在会话流顶部留一段有界摘要（不是可点行，展开走「显示更早」）。 -->
+  <Style Selector="TextBlock.compactionSummary">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
   <!-- `.usage-pill`：height 28（control-h）、padding 0 8、11px、tabular-nums、
        边 line 90%、radius 8（control）。 -->
   <Style Selector="Border.usagePill">

@@ -83,6 +83,12 @@ public sealed class GrokSessionOptions
     public string ClientVersion { get; init; } = "0.1.0";
 
     /// <summary>
+    /// agent 进程由 <c>Coax.AcpHost</c> 子进程持有，本进程只走命名管道（§4-7 进程边界）。
+    /// 宿主不可用时回退同进程 stdio，不把进程隔离做成启动失败。
+    /// </summary>
+    public bool HostTransport { get; init; }
+
+    /// <summary>
     /// 尝试接入已运行的 Grok leader（共享 agent 后端），失败回退 stdio。
     /// 会话归属仲裁由桌面端负责；这里只负责发现端点与接管通道。
     /// </summary>
@@ -147,6 +153,7 @@ public sealed class GrokSessionOptions
         StopGraceMs = StopGraceMs,
         ClientName = ClientName,
         ClientVersion = ClientVersion,
+        HostTransport = HostTransport,
         LeaderEnabled = LeaderEnabled,
         LeaderPipe = LeaderPipe,
         LeaderSocket = LeaderSocket,
@@ -177,6 +184,13 @@ public sealed class GrokSession : IAsyncDisposable
     private bool _leaderLost;
     private volatile bool _intentionalStop;
     private volatile bool _suppressReplayFrames;
+
+    // §4-7：agent 由外部宿主持有。宿主进程意外退出时界面进程仍在，
+    // 按退避重启宿主并 session/load 回原会话；会话 id 与 MCP 声明要留到恢复时复用。
+    private bool _hostTransportActive;
+    private bool _hostLost;
+    private Task? _hostRecoverTask;
+    private IReadOnlyList<JsonObject>? _sessionMcpServers;
 
     /// <summary>
     /// 重连成功后回放尾帧的静默窗口（自最后一次回放帧起算）：<c>session/load</c> 的响应先回来，
@@ -362,6 +376,15 @@ public sealed class GrokSession : IAsyncDisposable
     /// <summary>leader 重连预算耗尽：会话按不可用结算（上层可提示 / 重启）。</summary>
     public event Action? LeaderReconnectGaveUp;
 
+    /// <summary>agent 宿主进程退出，正在退避重启并 session/load（恢复期的新回合排队）。</summary>
+    public event Action? HostReconnecting;
+
+    /// <summary>宿主已重启并完成 initialize + session/load。</summary>
+    public event Action? HostReconnected;
+
+    /// <summary>宿主恢复预算耗尽：会话按不可用结算（同时会触发 <see cref="ProcessExited"/>）。</summary>
+    public event Action? HostReconnectGaveUp;
+
     /// <summary>当前是否处在 leader 退避重连窗口（含 session/load）。</summary>
     public bool IsLeaderReconnecting
     {
@@ -371,11 +394,32 @@ public sealed class GrokSession : IAsyncDisposable
         }
     }
 
+    /// <summary>当前是否处在宿主重启窗口。</summary>
+    public bool IsHostRecovering
+    {
+        get
+        {
+            lock (_reconnectGate) return _hostRecoverTask is not null;
+        }
+    }
+
+    /// <summary>任一连接恢复（leader 重连 / 宿主重启）正在进行：新回合必须等它收敛。</summary>
+    public bool IsRecovering
+    {
+        get
+        {
+            lock (_reconnectGate) return _reconnectTask is not null || _hostRecoverTask is not null;
+        }
+    }
+
     /// <summary>leader 通道当前是否可用（重连失败 / 已 detach 后为 false）。</summary>
     public bool IsLeaderAttached => _leaderAttached;
 
     /// <summary>leader 模式曾接入、但重连预算耗尽或已被接管：新回合应直接失败。</summary>
     public bool LeaderUnavailable => _leaderLost;
+
+    /// <summary>宿主曾接上、但恢复预算耗尽：新回合应直接失败。</summary>
+    public bool HostUnavailable => _hostLost;
 
     /// <summary>
     /// 等当前重连收敛（成功或放弃）；没有重连在进行时立即返回。
@@ -383,9 +427,16 @@ public sealed class GrokSession : IAsyncDisposable
     /// </summary>
     public Task WaitForReconnectAsync(CancellationToken ct = default)
     {
-        Task? pending;
-        lock (_reconnectGate) pending = _reconnectTask;
-        return pending is null ? Task.CompletedTask : pending.WaitAsync(ct);
+        Task? leader;
+        Task? host;
+        lock (_reconnectGate)
+        {
+            leader = _reconnectTask;
+            host = _hostRecoverTask;
+        }
+        if (leader is null) return host is null ? Task.CompletedTask : host.WaitAsync(ct);
+        if (host is null) return leader.WaitAsync(ct);
+        return Task.WhenAll(leader, host).WaitAsync(ct);
     }
 
     public event Action<string>? Log;
@@ -449,6 +500,31 @@ public sealed class GrokSession : IAsyncDisposable
 
         Emit($"spawn {LaunchProfile.Command} {LaunchProfile.ArgsForLog()} (cwd={_options.Cwd})");
 
+        // §4-7：agent 进程交给 Coax.AcpHost，本进程只持有命名管道。
+        // 宿主缺失 / 启动失败时继续走同进程 stdio，保持旧行为。
+        if (_options.HostTransport)
+        {
+            try
+            {
+                var duplex = await AcpHostTransport.ConnectAsync(LaunchProfile.Command, LaunchProfile.Args,
+                    _options.Cwd, LaunchProfile.Env, ct).ConfigureAwait(false);
+                if (duplex is not null)
+                {
+                    _client.AttachDuplex(duplex);
+                    _hostTransportActive = true;
+                    _hostLost = false;
+                    Emit($"host attached pid={duplex.Pid?.ToString() ?? "?"}");
+                    await InitializeAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+                Emit("host transport unavailable, fallback to in-process stdio");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                Emit($"host transport failed: {ex.Message}; fallback to in-process stdio");
+            }
+        }
+
         await _client.StartAsync(new AcpClient.SpawnOptions
         {
             Command = LaunchProfile.Command,
@@ -479,6 +555,13 @@ public sealed class GrokSession : IAsyncDisposable
                 return;
             }
             if (_intentionalStop) return;
+            // §4-7 崩溃恢复：宿主进程死掉时界面进程仍活着，重启宿主并 session/load 回原会话。
+            // 同进程 stdio 没有可重启的边界，仍按进程退出收敛。
+            if (_hostTransportActive)
+            {
+                _ = RecoverHostAsync(code);
+                return;
+            }
             ProcessExited?.Invoke(code);
         };
         client.DuplexClosed += () =>
@@ -638,6 +721,103 @@ public sealed class GrokSession : IAsyncDisposable
         lock (_reconnectGate)
         {
             return _reconnectTask ??= Task.Run(DoReconnectLeaderAsync);
+        }
+    }
+
+    /// <summary>
+    /// 宿主进程退出后的恢复（§4-7）：界面进程不受影响，按 250ms → 5s 退避重连/重启宿主，
+    /// 成功后重新 <c>initialize</c> 并对原会话 <c>session/load</c>。
+    /// 永不回退 <c>session/new</c>；会话 id 缺失或预算耗尽按不可用结算。
+    /// </summary>
+    private Task RecoverHostAsync(int? exitCode)
+    {
+        lock (_reconnectGate)
+        {
+            return _hostRecoverTask ??= Task.Run(() => DoRecoverHostAsync(exitCode));
+        }
+    }
+
+    private async Task DoRecoverHostAsync(int? exitCode)
+    {
+        var sessionId = SessionId;
+        var profile = LaunchProfile ?? throw new InvalidOperationException("launch profile missing");
+        var delays = new[] { 250, 500, 1_000, 2_000, 5_000 };
+        const int budgetMs = 60_000;
+        var deadline = Environment.TickCount64 + budgetMs;
+        var attempt = 0;
+        var recovered = false;
+        var cts = new CancellationTokenSource();
+        _reconnectCts = cts;
+        _suppressReplayFrames = true;
+        Emit($"[host] recover start (session={sessionId ?? "(none)"} code={exitCode?.ToString() ?? "null"})");
+        Safe(() => HostReconnecting?.Invoke(), "HostReconnecting");
+        try
+        {
+            while (Environment.TickCount64 < deadline)
+            {
+                var delay = delays[Math.Min(attempt, delays.Length - 1)];
+                attempt++;
+                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+
+                AcpClient? client = null;
+                try
+                {
+                    if (string.IsNullOrEmpty(sessionId)) break;
+                    var duplex = await AcpHostTransport.ConnectAsync(profile.Command, profile.Args,
+                        _options.Cwd, profile.Env, cts.Token).ConfigureAwait(false);
+                    if (duplex is null) throw new InvalidOperationException("host transport unavailable");
+
+                    client = new AcpClient();
+                    WireClient(client);
+                    client.AttachDuplex(duplex);
+                    await InitializeCoreAsync(client, cts.Token).ConfigureAwait(false);
+                    await LoadSessionCoreAsync(client, sessionId, _sessionMcpServers,
+                        allowFallback: false, cts.Token).ConfigureAwait(false);
+
+                    var previous = _client;
+                    // 先替换再收旧 client：旧通道的退出回到 WireClient 时引用不同，不会触发第二次恢复。
+                    _client = client;
+                    _hostTransportActive = true;
+                    _hostLost = false;
+                    client = null;
+                    try { await previous.DisposeAsync().ConfigureAwait(false); } catch { /* 已死 */ }
+                    recovered = true;
+                    Emit($"[host] recover succeeded after {attempt} attempt(s) pid={duplex.Pid?.ToString() ?? "?"}");
+                    return;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
+                {
+                    Emit($"[host] recover attempt {attempt} failed: {ex.Message}");
+                    if (client is not null)
+                    {
+                        try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            if (recovered) ExtendReplaySettle();
+            _reconnectCts = null;
+            try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
+            // 有意停止（关会话 / 退出应用）不结算成「宿主恢复失败」。
+            var stopping = _intentionalStop;
+            if (!recovered && !stopping) _hostLost = true;
+            lock (_reconnectGate) _hostRecoverTask = null;
+            if (recovered)
+            {
+                if (HostReconnected is { } onReconnected) Safe(onReconnected, "HostReconnected");
+            }
+            else if (!stopping)
+            {
+                Emit("[host] recover gave up");
+                if (HostReconnectGaveUp is { } onGaveUp) Safe(onGaveUp, "HostReconnectGaveUp");
+                ProcessExited?.Invoke(exitCode);
+            }
         }
     }
 
@@ -874,6 +1054,8 @@ public sealed class GrokSession : IAsyncDisposable
         {
             foreach (var s in mcpServers) servers.Add(s.DeepClone());
         }
+        // 宿主崩溃恢复时用同一份 MCP 声明 session/load，载回来的会话仍带宿主 MCP。
+        _sessionMcpServers = servers.OfType<JsonObject>().Select(s => (JsonObject)s.DeepClone()).ToArray();
 
         var result = await _client.RequestAsync(GrokProtocol.SessionNew, new JsonObject
         {
@@ -930,6 +1112,8 @@ public sealed class GrokSession : IAsyncDisposable
         IReadOnlyList<JsonObject>? mcpServers = null,
         CancellationToken ct = default)
     {
+        if (mcpServers is not null)
+            _sessionMcpServers = mcpServers.Select(s => (JsonObject)s.DeepClone()).ToArray();
         var created = await LoadSessionCoreAsync(_client, sessionId, mcpServers, allowFallback: true, ct)
             .ConfigureAwait(false);
         await ApplyLeaderSessionOptionsAsync(ct).ConfigureAwait(false);
@@ -1099,9 +1283,11 @@ public sealed class GrokSession : IAsyncDisposable
     {
         // 重连拥有连接期间，新回合在这里等它收敛；放弃重连后明确失败，
         // 避免把 prompt 打进已经断开的旧通道（ChatACP ensureReady §5.6）。
-        if (IsLeaderReconnecting) await WaitForReconnectAsync(ct).ConfigureAwait(false);
+        if (IsRecovering) await WaitForReconnectAsync(ct).ConfigureAwait(false);
         if (_leaderLost)
             throw new InvalidOperationException("leader 重连失败，回合未发送（会话不可用）");
+        if (_hostLost)
+            throw new InvalidOperationException("agent 宿主恢复失败，回合未发送（会话不可用）");
 
         // 真实的 live 回合是回放边界的终点：从这里起的帧一定是本回合的实时更新。
         _suppressReplayFrames = false;
@@ -1213,6 +1399,32 @@ public sealed class GrokSession : IAsyncDisposable
         var result = await _client.RequestAsync(GrokProtocol.Billing, new JsonObject(),
             GrokProtocol.BillingTimeoutMs, ct).ConfigureAwait(false);
         return new GrokBillingSnapshot(result);
+    }
+
+    /// <summary>
+    /// 压缩协议：把本地有界摘要交给 agent，请求它压缩模型侧上下文。
+    /// 这是 COAX 侧的 seam；agent 没有这个方法时返回 false，UI 只保留本地摘要态。
+    /// 超时 8s：压缩失败不应拖住会话收尾。
+    /// </summary>
+    public async Task<bool> CompactAsync(string? summary, CancellationToken ct = default)
+    {
+        var target = SessionId;
+        if (target is null || !_client.IsAlive) return false;
+        try
+        {
+            await _client.RequestAsync(GrokProtocol.Vendor.SessionCompact, new JsonObject
+            {
+                ["sessionId"] = target,
+                ["summary"] = summary ?? "",
+            }, 8_000, ct).ConfigureAwait(false);
+            Emit("x.ai/session/compact acknowledged");
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Emit($"x.ai/session/compact unavailable: {ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>
