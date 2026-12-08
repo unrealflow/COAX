@@ -39,6 +39,8 @@ public sealed class ToolOutputStore : IDisposable
     private bool _writerRunning;
     private long _generation;
     private bool _disposed;
+    /// <summary>落盘文件的所有权已交给档案：排队中的写仍要完成，Dispose 不得丢弃它。</summary>
+    private bool _detached;
 
     /// <param name="memoryLimit">内存里直接持有的字符上限；更大时落盘。</param>
     /// <param name="directory">落盘目录；为空时用进程临时目录下的 <c>coax/tool-output</c>。</param>
@@ -84,7 +86,11 @@ public sealed class ToolOutputStore : IDisposable
     /// </summary>
     public void Detach()
     {
-        lock (_gate) _path = null;
+        lock (_gate)
+        {
+            _path = null;
+            _detached = true;
+        }
     }
 
     /// <summary>接管一个已有落盘文件（档案复活工具行）：只记路径与长度，全文按需回读。</summary>
@@ -445,7 +451,8 @@ public sealed class ToolOutputStore : IDisposable
             _path = null;
             _memory = "";
             _previewSource = null;
-            _queuedWrite = null;
+            // 已经 Detach 给档案的排队写仍要落盘：这里清空队列会让档案记下的路径永远没有文件。
+            if (!_detached) _queuedWrite = null;
             Length = 0;
         }
         Wait(pending);
