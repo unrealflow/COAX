@@ -57,7 +57,7 @@
 | `done/2026-12-03-memory.md` | 内存口径复核（专用工作集） | 参考：源码注释引用，round-05 已整改 |
 | `done/2026-12-08-coax-memory-vs-dsh-zcode.md` | 内存架构对照 dsh 桌面版 / ZCode：进程边界、真相归属、缓冲预算 | 参考：7 条问题 + 8 条建议；证据见 `docs/evidence/2026-12-08-memory`；ZCode 未采样、真机 GPU 与 WARP 对照未验证 |
 | `done/2026-12-08-coax-memory-round2.md` | 内存整改落地：子模块解耦、档案落盘、异步回读与回压 | 参考：`SessionMemoryBudget` 单一常量源；archive / journal / host Spike 与 588 例单测 |
-| `done/2026-12-08-coax-p1-p7-review-and-jank.md` | P1–P7 复核 + 架构级卡顿（六条通路）对照 dsh / ZCode | 参考：3 解决 / 3 部分 / 1 未动，10 条建议；证据见 `docs/evidence/2026-12-08-jank`；真机 GPU 与真实 agent 未验证 |
+| `done/2026-12-08-coax-p1-p7-review-and-jank.md` | P1–P7 复核 + 架构级卡顿（六条通路）+ §7 以 AOT 为终态的取舍 | 参考：3 解决 / 3 部分 / 1 未动，12 条建议；异步=接线、解耦=有条件再做、不引入 R2R；AOT 只解 JIT 与启动、不解 GC 与内存；证据见 `docs/evidence/2026-12-08-jank`；真机 GPU、真实 agent、AOT 170 s GC 曲线未验证 |
 | `done/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标（P0–P2） | 实现状态与未验证项见 §11；预览 / 展开视觉待目视 |
 | `done/2026-12-07-history-window-chatacp-parity.md` | 会话流历史窗口对齐 ChatACP（400 行 + 3 回合保护 + 固定步长） | 内存与 mock 回放见 §3；工具密集会话未量测 |
 | `done/2026-12-07-fold-collapse-chronological-order.md` | 折叠态会话流时序：思考随工具组折叠，展开恢复「工具 → 思考 → 工具」 | fold-thought-group-loop 终审 PASS；探针报告落盘时机与剪贴板项为遗留 P2 |
