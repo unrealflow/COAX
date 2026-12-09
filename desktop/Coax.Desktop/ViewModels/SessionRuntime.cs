@@ -188,6 +188,51 @@ public sealed class SessionRuntime
     /// <summary>当前正文字符上限 = 常规上限 + 用户已翻出的历史正文。</summary>
     private long CharLimit => MaxRowCharsTotal + RevealedChars;
 
+    /// <summary>
+    /// 折叠底：倒数第 <see cref="HistoryProtectedTurns"/> 个用户行及其之后整段（ChatACP <c>keepFrom</c>），
+    /// 与「尾部至少保留 <see cref="HistoryWindowKeep"/> 行」取更靠前者。起点之前的行才可以裁进档案。
+    /// </summary>
+    public int FoldFloor
+    {
+        get
+        {
+            var len = Rows.Count;
+            if (len == 0) return 0;
+            var budget = Math.Max(0, len - HistoryWindowKeep);
+            // 不足 3 个用户回合时取最早的那个（首回合也不折），这与 ChatACP 的 anchor=-1 有意不同，
+            // 依据是方案 §4.6：用户明确要求「最近几个回合」不折叠，首回合本身就是最近的回合。
+            var anchor = -1;
+            var seen = 0;
+            for (var i = len - 1; i >= 0 && seen < HistoryProtectedTurns; i--)
+            {
+                if (Rows[i] is not Coax.Desktop.ViewModels.UserRow) continue;
+                seen++;
+                anchor = i;
+            }
+            return Math.Clamp(anchor >= 0 ? Math.Min(anchor, budget) : budget, 0, len);
+        }
+    }
+
+    /// <summary>
+    /// 裁剪下限（<see cref="Rows"/> 下标）：上限 = <see cref="ProtectedRowCeiling"/> + 已展开页。
+    /// 上限之内一行不裁（首屏回顾、已展开页、窗口头之前的行都留着）；超过上限才从头部裁。
+    /// 折叠底只决定渲染窗口起点，和这里无关：上限本身足够覆盖常规会话的最近几个回合。
+    /// 超过上限时最先放弃的是头部（含已展开页），并留 <c>memory.trim.protected</c> 诊断。
+    /// </summary>
+    public int ProtectedStart
+    {
+        get
+        {
+            var len = Rows.Count;
+            if (len == 0) return 0;
+            // 已展开页计入上限：否则翻几十页就把单会话撑成无界。
+            return Math.Clamp(len - (ProtectedRowCeiling + RevealedRows), 0, len);
+        }
+    }
+
+    /// <summary>虚拟化面板实际实现渲染的行数（视图每帧布局收尾写入；0 = 视图未就绪）。</summary>
+    public int RealizedRenderRows { get; set; }
+
     /// <summary>本进程档案里还有多少行可翻；档案翻完后继续向 Grok 的 <c>updates.jsonl</c> 前翻。</summary>
     public int ArchivedRemaining => _archive.Count;
 
@@ -321,11 +366,14 @@ public sealed class SessionRuntime
     private void TrimToCore(int keep)
     {
         var target = Math.Max(0, keep);
+        // 折叠底与已展开页构成受保护前缀：行数 / 正文任一超限都只裁它之前的行。
+        var floor = ProtectedStart;
+        var protectedCount = Rows.Count - floor;
         var trimmedBefore = TrimmedRows;
         List<SessionArchive.ArchiveBatchItem>? batch = null;
-        // 行数或正文总量任一超限都继续裁；每次只删头部一行，CollectionChanged 会同步扣减重量。
+        // 每次只删头部一行，CollectionChanged 会同步扣减重量。
         // 头部先是被「显示更早」复活的历史（RevealedRows 行）：裁到它们时只降回档案，不算常规裁剪。
-        while (Rows.Count > 0 && (Rows.Count > target || RowChars > CharLimit))
+        while (Rows.Count > protectedCount && (Rows.Count > target || RowChars > CharLimit))
         {
             var row = Rows[0];
             // 已并入更早思考的行：正文不再重复归档，直接丢弃。
@@ -367,6 +415,9 @@ public sealed class SessionRuntime
             TrimmedRows++;
         }
         if (batch is not null) _archive.ApplyBatch(batch);
+        // 受保护段自己也放不下正文预算：不静默折回，留诊断（方案 §4.2 第 4 步）。
+        if (Rows.Count == protectedCount && RowChars > CharLimit)
+            StartTrace.Mark($"memory.trim.protected floor={floor} rows={Rows.Count} chars={RowChars} limit={CharLimit} archived={_archive.Count}");
         if (TrimmedRows != trimmedBefore)
             StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
     }
@@ -546,14 +597,23 @@ public sealed class SessionRuntime
         return owned;
     }
 
+    /// <summary>视图未回报已实现行数时的兜底：视口 + 少量 overscan 的量级。</summary>
+    private const int UnmeasuredRenderRows = 32;
+
     /// <summary>
     /// 本会话估算的托管占用：正文 UTF-16 + 保留行的对象图 + 已实现渲染行的布局树。
-    /// 设计文档实测 663 行 ≈ 42 MiB（约 63 KiB／行）；离屏行不保留布局树，按较小值计。
+    /// 设计文档实测 663 行 ≈ 42 MiB（约 63 KiB／行）；虚拟化面板 CacheLength=0，离屏行不保留布局树，
+    /// 所以只按 <see cref="RealizedRenderRows"/>（视图每帧回报）计，不把整窗列表放大。
     /// </summary>
-    private long EstimateBytes(long chars, int rows) =>
-        chars * 2 +
-        rows * Coax.Acp.SessionMemoryBudget.RowObjectBytes +
-        Math.Min(DisplayRows.Count, rows) * Coax.Acp.SessionMemoryBudget.RowRenderBytes;
+    private long EstimateBytes(long chars, int rows)
+    {
+        var rendered = RealizedRenderRows > 0
+            ? Math.Min(RealizedRenderRows, rows)
+            : Math.Min(rows, UnmeasuredRenderRows);
+        return chars * 2 +
+               rows * Coax.Acp.SessionMemoryBudget.RowObjectBytes +
+               rendered * Coax.Acp.SessionMemoryBudget.RowRenderBytes;
+    }
 
     /// <summary>
     /// 把本会话的实际正文占用上报进程额度：租约预留随用量升降，空闲会话因此让出字节额度。
@@ -580,25 +640,28 @@ public sealed class SessionRuntime
             var excess = EstimateBytes(chars, Rows.Count) - budget;
             if (excess <= 0) return;
             var remove = (int)Math.Ceiling(excess / (double)perRow);
+            var before = Rows.Count;
             TrimToCore(Math.Max(0, Rows.Count - Math.Max(1, remove)));
+            // 受保护前缀拦住了：再算也不会少一行，超限留给诊断日志，不空转 8 轮。
+            if (Rows.Count == before) return;
         }
     }
 
     /// <summary>
-    /// 切到后台时只保留最近 <paramref name="keep"/> 行；被丢掉的行不在磁盘索引里，
-    /// 切回后只能向上翻仍在 <see cref="Rows"/> 里的部分。不这么做时每个驻留会话会一直带着
-    /// 最多 6000 行的正文 / 工具输出。
+    /// 切到后台时收缩到最近 <paramref name="keep"/> 行，但受保护前缀（折叠底 + 已展开页）不折回：
+    /// 切走再切回来时画面与切走前一致。被丢掉的行仍可从磁盘档案向前翻。
     /// </summary>
     public void TrimInactive(int keep = InactiveRows)
     {
-        if (Rows.Count <= keep) return;
+        var target = Math.Max(keep, Rows.Count - ProtectedStart);
+        if (Rows.Count <= target) return;
         if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => TrimToCore(keep),
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => TrimToCore(target),
                 Avalonia.Threading.DispatcherPriority.Background);
             return;
         }
-        TrimToCore(keep);
+        TrimToCore(target);
     }
 
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
@@ -693,6 +756,13 @@ public sealed class SessionRuntime
 
     /// <summary>「显示更早」每次回退的行数（ChatACP <c>HISTORY_REVEAL_STEP</c>）。</summary>
     public const int HistoryRevealStep = 400;
+
+    /// <summary>
+    /// 受保护前缀的行数上限（最近 3 个用户回合 + 已展开页）：单个巨型回合也不能把会话无界撑大。
+    /// 超限时折叠底后移到「尾部这么多行」，更早的行仍可从磁盘档案向前翻。
+    /// 默认值依据见 docs/design/todo/2026-12-09-history-fold-retention-chatacp-parity.md §4.7 / §6.1。
+    /// </summary>
+    public const int ProtectedRowCeiling = 1600;
 
     /// <summary>
     /// 渲染窗口起点（<see cref="Rows"/> 的下标）：0 表示从保留的最早一行显示。

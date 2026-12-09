@@ -982,6 +982,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     internal string ProbeWindowState() =>
         $"rows={Rows.Count} shown={DisplayRows.Count} earlier={HasEarlier} hidden={HiddenEarlierCount} " +
         $"archived={_activeSession?.ArchivedRemaining ?? 0} " +
+        $"floor={_activeSession?.FoldFloor ?? -1} protected={_activeSession?.ProtectedStart ?? -1} " +
+        $"realized={_activeSession?.RealizedRenderRows ?? -1} chars={_activeSession?.RowChars ?? 0} " +
         $"archivedChars={_activeSession?.ArchivedChars ?? 0} revealed={_activeSession?.RevealedRows ?? 0} " +
         $"transcriptCursor={_activeSession?.TranscriptCursor ?? -1} transcriptEarlier={_activeSession?.HasTranscriptEarlier ?? false} " +
         $"label='{LoadEarlierText}' start={_activeSession?.RowWindowStart ?? -1} " +
@@ -989,6 +991,12 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     /// <summary>G4：当前会话因行上限被丢弃的行数（取证用）。</summary>
     internal int ProbeTrimmedRows => _activeSession?.TrimmedRows ?? -1;
+
+    /// <summary>视图每帧布局收尾回报的已实现渲染行数（虚拟化面板 CacheLength=0，只有视口内的行带布局树）。</summary>
+    internal void NoteRealizedTranscriptRows(int realized)
+    {
+        if (_activeSession is { } runtime) runtime.RealizedRenderRows = Math.Max(0, realized);
+    }
 
     /// <summary>§5 流式压力探针：当前会话的积压字节、队列年龄、行数与背压次数。</summary>
     internal (long Bytes, double AgeMs, int Rows, int Shown, long Stalls) ProbeStreamNumbers()
@@ -4133,13 +4141,14 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var budget = Math.Max(0, HistoryKeep);
         if (len <= budget) return 0;
 
+        // 不足 3 个用户回合时取最早的那个：首回合超过 400 行也不折（方案 §4.6 的有意差异）。
         var anchor = -1;
         var seen = 0;
         for (var i = len - 1; i >= 0 && seen < SessionRuntime.HistoryProtectedTurns; i--)
         {
             if (rows[i] is not UserRow) continue;
             seen++;
-            if (seen >= SessionRuntime.HistoryProtectedTurns) anchor = i;
+            anchor = i;
         }
 
         var keepFrom = anchor >= 0 ? Math.Min(anchor, len - budget) : len - budget;
@@ -4249,19 +4258,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 if (userInput)
                 {
                     var start = ComputeWindowStart(runtime);
-                    // 头部超出数据上限的行下一步就会被裁掉：窗口会自然落到 0，
-                    // 这时不重建（否则每个回合在 400 行上限处都要整窗重组一次）。
-                    var overflow = Math.Max(0, runtime.Rows.Count - SessionRuntime.MaxRows);
-                    if (start <= overflow)
-                    {
-                        // 头部会被数据层裁到 0；已经翻到更早位置的窗口也要跟着回到 0。
-                        if (runtime.RowWindowStart > 0)
-                        {
-                            runtime.RowWindowStart = 0;
-                            RebuildDisplay(runtime);
-                        }
-                    }
-                    else if (start != runtime.RowWindowStart)
+                    // 用户已展开的页不回收（体验优先）：窗口头只前移，不把起点改大。
+                    if (runtime.RowWindowStart >= 0)
+                        start = Math.Min(start, runtime.RowWindowStart);
+                    // 数据层只裁到折叠底：起点本来就会随裁剪左移，不需要先把窗口压回 0。
+                    if (start != runtime.RowWindowStart)
                     {
                         runtime.RowWindowStart = start;
                         RebuildDisplay(runtime);

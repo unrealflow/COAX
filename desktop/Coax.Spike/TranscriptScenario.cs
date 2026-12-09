@@ -94,6 +94,73 @@ internal static class TranscriptScenario
                 !runtime.HasTranscriptEarlier && runtime.ArchivedRemaining == 0,
                 $"earlier={runtime.HasTranscriptEarlier} archived={runtime.ArchivedRemaining} rows={runtime.Rows.Count}");
 
+            // ── 折叠底 / 受保护前缀（docs/design/todo/2026-12-09-history-fold-retention-chatacp-parity.md §6.1） ──
+            // 上限之内一行不裁：单回合 800 行（远超旧的 400 上限）也必须完整保留。
+            var oneTurn = new SessionRuntime { LocalId = "fold-one-turn", Session = session };
+            AddFoldTurn(oneTurn, "单回合", tools: 800);
+            for (var i = 0; i < 10; i++) oneTurn.EnforceRowBudget();
+            Check(failures, "FOLD-FLOOR-ONE-TURN",
+                oneTurn.Rows.Count == 801 && oneTurn.TrimmedRows == 0 && oneTurn.FoldFloor == 0,
+                $"rows={oneTurn.Rows.Count} trimmed={oneTurn.TrimmedRows} floor={oneTurn.FoldFloor} " +
+                $"protected={oneTurn.ProtectedStart}");
+
+            // 10 轮 × 200 行 = 2000 行：超过 1600 上限才裁掉最早的 2 轮，最近 3 个用户回合整段在。
+            var threeTurns = new SessionRuntime { LocalId = "fold-three-turns", Session = session };
+            for (var turn = 0; turn < 10; turn++) AddFoldTurn(threeTurns, $"第 {turn} 轮", tools: 199);
+            var floorBefore = threeTurns.FoldFloor;
+            for (var i = 0; i < 10; i++) threeTurns.EnforceRowBudget();
+            var archivedOk = WaitArchived(threeTurns, 400, 4000);
+            var firstKept = (threeTurns.Rows.FirstOrDefault() as UserRow)?.Text ?? "";
+            Check(failures, "FOLD-FLOOR-THREE-TURNS",
+                threeTurns.Rows.Count == SessionRuntime.ProtectedRowCeiling &&
+                threeTurns.TrimmedRows == 400 && firstKept == "第 2 轮用户输入" && archivedOk,
+                $"floorBefore={floorBefore} rows={threeTurns.Rows.Count} trimmed={threeTurns.TrimmedRows} " +
+                $"first='{firstKept}' archived={threeTurns.ArchivedRemaining} archivedOk={archivedOk} " +
+                $"floor={threeTurns.FoldFloor} protected={threeTurns.ProtectedStart}");
+
+            // 巨型单回合：上限仍然收口，保留最近 1600 行。
+            var ceiling = new SessionRuntime { LocalId = "fold-ceiling", Session = session };
+            AddFoldTurn(ceiling, "巨型回合", tools: 3000);
+            for (var i = 0; i < 10; i++) ceiling.EnforceRowBudget();
+            Check(failures, "FOLD-FLOOR-CEILING",
+                ceiling.Rows.Count == SessionRuntime.ProtectedRowCeiling &&
+                ceiling.TrimmedRows == 3001 - SessionRuntime.ProtectedRowCeiling,
+                $"rows={ceiling.Rows.Count} trimmed={ceiling.TrimmedRows} floor={ceiling.FoldFloor} " +
+                $"ceiling={SessionRuntime.ProtectedRowCeiling}");
+
+            // 已展开页不回收：400 行复活页 + 800 行尾部（超过旧的 800 行 RowLimit），预算裁行不能动它们。
+            var revealed = new SessionRuntime { LocalId = "fold-revealed", Session = session };
+            var revealedPage = new List<TranscriptRow>();
+            for (var i = 0; i < SessionRuntime.HistoryRevealStep; i++) revealedPage.Add(new SystemRow($"复活页 {i}"));
+            revealed.ReserveRevealed(revealedPage);
+            foreach (var row in revealedPage) revealed.Rows.Add(row);
+            AddFoldTurn(revealed, "复活页之后", tools: 799);
+            var headRow = revealed.Rows[0];
+            for (var i = 0; i < 10; i++) revealed.EnforceRowBudget();
+            Check(failures, "FOLD-FLOOR-REVEAL-KEEP",
+                revealed.RevealedRows == SessionRuntime.HistoryRevealStep &&
+                ReferenceEquals(revealed.Rows[0], headRow) &&
+                revealed.Rows.Count == 1200 && revealed.TrimmedRows == 0,
+                $"revealed={revealed.RevealedRows} rows={revealed.Rows.Count} trimmed={revealed.TrimmedRows} " +
+                $"headKept={ReferenceEquals(revealed.Rows[0], headRow)}");
+
+            // 切后台：受保护前缀（上限内的行）不折回。
+            var lastKept = threeTurns.Rows[^1];
+            threeTurns.TrimInactive();
+            Check(failures, "FOLD-FLOOR-INACTIVE",
+                threeTurns.Rows.Count >= 1200 && ReferenceEquals(threeTurns.Rows[^1], lastKept),
+                $"rows={threeTurns.Rows.Count} trimmed={threeTurns.TrimmedRows} " +
+                $"protected={threeTurns.ProtectedStart} tailKept={ReferenceEquals(threeTurns.Rows[^1], lastKept)}");
+
+            // 每行对象图实测：作为 ProtectedRowCeiling 的依据（正文 200 字符的合成行）。
+            var memRuntime = new SessionRuntime { LocalId = "fold-memory", Session = session };
+            var beforeBytes = GC.GetTotalMemory(forceFullCollection: true);
+            for (var i = 0; i < 2000; i++) memRuntime.Rows.Add(new SystemRow(new string('m', 200)));
+            var afterBytes = GC.GetTotalMemory(forceFullCollection: true);
+            var perRow = (afterBytes - beforeBytes) / 2000.0;
+            Check(failures, "FOLD-FLOOR-MEMORY", perRow > 0 && perRow < 8 * 1024,
+                $"perRow={perRow:0} bytes total={afterBytes - beforeBytes} rows=2000 chains=windows");
+
             // 可选只读测量：COAX_TRANSCRIPT_REAL=<sessionId> 时读真实档案的尾部窗口。
             GrokSessionDisk.HomeOverride = null;
             if (Environment.GetEnvironmentVariable("COAX_TRANSCRIPT_REAL") is { Length: > 0 } real &&
@@ -122,6 +189,26 @@ internal static class TranscriptScenario
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>追加一个用户回合：1 个 UserRow + <paramref name="tools"/> 个工具行。</summary>
+    private static void AddFoldTurn(SessionRuntime runtime, string label, int tools)
+    {
+        runtime.Rows.Add(new UserRow($"{label}用户输入"));
+        for (var i = 0; i < tools; i++)
+            runtime.Rows.Add(new ToolRow($"{label}-{i}", "read_file", "read", $"{label} 工具 {i}"));
+    }
+
+    /// <summary>等后台档案批任务把裁掉的行计入计数（ApplyBatch 是异步写链）。</summary>
+    private static bool WaitArchived(SessionRuntime runtime, int expected, int timeoutMs)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < timeoutMs)
+        {
+            if (runtime.ArchivedRemaining == expected) return true;
+            Thread.Sleep(25);
+        }
+        return runtime.ArchivedRemaining == expected;
     }
 
     /// <summary>写一份会话更新流：分片 / 思考 / 工具 / 计划 + 会被跳过的用量与非会话行。</summary>
