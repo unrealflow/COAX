@@ -21,7 +21,7 @@
 | 根因 B | 字节预算 `TrimToBytes` 只按估算占用裁最旧行，不认已展开页；`TrimToCore` 的 `RowChars > CharLimit` 分支也会越过 `RowLimit` 继续裁头部 |
 | 根因 C | `EstimateBytes` 把整个 `DisplayRows` 当已实现渲染行（63 KiB/行）；翻出一页后估算越过 32 MiB 租约，反过来触发根因 B |
 | 方案 | 折叠底（fold floor）只决定渲染窗口起点；数据层裁剪下限 = 受保护前缀 `protectedStart = clamp(len - (ProtectedRowCeiling + RevealedRows), 0, len)`，所有裁剪路径先夹到它；估算改用虚拟化面板的已实现行数；窗口头只前移、不回收已展开页 |
-| 实施状态 | 已实施并验证（2026-12-09）：`build.ps1 -Dev -Fast` 0 警告 0 错误；`Coax.Spike transcript` 9 项全绿（`FOLD-FLOOR-MEMORY perRow≈488 B`）；全量折叠探针 31/31、EXIT 0、27 张 PNG、`err.txt` 0 字节；载入探针 `loadedMatches=True` / `send.queued=0`。验收见 §6 |
+| 实施状态 | 已实施并验证（2026-12-09）：`build.ps1 -Dev -Fast` 0 警告 0 错误；`Coax.Spike transcript` 13 项全绿（`FOLD-FLOOR-MEMORY perRow≈488 B`）；全量折叠探针 31/31、EXIT 0、27 张 PNG、`err.txt` 0 字节；载入探针 `loadedMatches=True` / `send.queued=0`。验收见 §6 |
 
 ## 1 需求原文与验收点
 
