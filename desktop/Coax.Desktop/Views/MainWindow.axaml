@@ -172,7 +172,7 @@
                       </MenuItem.Icon>
                     </MenuItem>
                     <Separator />
-                    <MenuItem Header="退出 Coax" Click="OnCloseClick">
+                    <MenuItem Header="退出 Coax" Click="OnQuitClick">
                       <MenuItem.Icon>
                         <ctl:CoaxIcon Data="{StaticResource IconX}" />
                       </MenuItem.Icon>
