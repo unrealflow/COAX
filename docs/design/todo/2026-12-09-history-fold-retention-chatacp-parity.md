@@ -20,8 +20,8 @@
 | 根因 A | `SessionRuntime.TrimToCore` 只认行数上限 `RowLimit = MaxRows + RevealedRows`，没有 ChatACP 的「最近 3 个用户回合」锚点：超过上限就从头部裁 |
 | 根因 B | 字节预算 `TrimToBytes` 只按估算占用裁最旧行，不认已展开页；`TrimToCore` 的 `RowChars > CharLimit` 分支也会越过 `RowLimit` 继续裁头部 |
 | 根因 C | `EstimateBytes` 把整个 `DisplayRows` 当已实现渲染行（63 KiB/行）；翻出一页后估算越过 32 MiB 租约，反过来触发根因 B |
-| 方案 | 折叠底（fold floor）只决定渲染窗口起点；数据层裁剪下限 = 受保护前缀 `protectedStart = clamp(len - (ProtectedRowCeiling + RevealedRows), 0, len)`，所有裁剪路径先夹到它；估算改用虚拟化面板的已实现行数；窗口头只前移、不回收已展开页 |
-| 实施状态 | 已实施并验证（2026-12-09）：`build.ps1 -Dev -Fast` 0 警告 0 错误；`Coax.Spike transcript` 13 项全绿（`FOLD-FLOOR-MEMORY perRow≈488 B`）；全量折叠探针 31/31、EXIT 0、27 张 PNG、`err.txt` 0 字节；载入探针 `loadedMatches=True` / `send.queued=0`。验收见 §6 |
+| 方案 | 折叠底（fold floor）只决定渲染窗口起点；数据层裁剪下限 = `ProtectedStart`：未展开时取「折叠底」与「尾部 1600 行起点」的较前值，用户展开历史（`RevealedRows` / `RowWindowPinned`）后冻结为 0；`EstimateBytes` 改用虚拟化面板的已实现行数 |
+| 实施状态 | 已实施 + 复核轮（2026-12-09）：`build.ps1 -Dev -Fast` 0 警告 0 错误；`Coax.Spike transcript` 15 项全绿（`FOLD-FLOOR-MEMORY perRow≈480 B`）；`Fold` 单测 137 passed；全量折叠探针 31/31、`err.txt` 0 字节；载入探针 `loadedMatches=True` / `send.queued=0`。复核轮补：载入回填 3 个用户回合、展开后窗口头钉住（新输入不折回）、流式落盘合并到 30 Hz、perf 场景分配 / GC 暂停分项读数。验收见 §6 |
 
 ## 1 需求原文与验收点
 
@@ -146,16 +146,19 @@ const keepFrom = anchor >= 0 ? Math.min(anchor, len - budget) : len - budget;
 ```text
 anchor = 倒数第 HistoryProtectedTurns（默认 3）个 UserRow 的下标；找不到 = -1
 foldFloor = anchor >= 0 ? max(0, min(anchor, len - HistoryKeep)) : max(0, len - HistoryKeep)
-protectedStart = max(0, len - ProtectedRowCeiling - RevealedRows)
+未展开：protectedStart = min(foldFloor, max(0, len - ProtectedRowCeiling))
+已展开（RevealedRows > 0 或 RowWindowPinned）：protectedStart = 0
 ```
 
-- 数据层只在超过上限时才裁：`len <= 1600 + RevealedRows` 时一行不裁（常规会话因此完全不会丢历史）；
-  折叠底 `foldFloor` 只决定渲染窗口从哪一行开始显示，与裁剪下限无关。
+- 数据层只在超过上限时才裁：`ProtectedStart` 之前的行才可能进档案；最近 3 个用户回合是硬承诺，
+  `len <= ProtectedRowCeiling` 时 `protectedStart = 0`，常规会话因此完全不会丢历史；
+- 折叠底 `foldFloor` 与 `protectedStart` 分开：前者决定渲染窗口从哪一行开始显示；
+  后者是裁剪下限。最近 3 个回合合计超过 1600 行时保留整段（§4.7），不被上限折断；
 
 - 所有 `UserRow` 都计入 anchor，不限来源（`User` / `Host` / `Injected`）与是否回放，对齐 ChatACP 的 `kind === 'user'`；
 - 下标 `>= protectedStart` 的行是受保护前缀，任何裁剪路径（行数 / 正文 / 字节 / 切后台）都不能删；
-- 受保护行数上限 = `ProtectedRowCeiling + RevealedRows`：正常会话（≤ 1600 行）完全不裁；
-  已展开页计入上限，翻几十页也不会把单会话撑成无界。超过上限时最先放弃头部（含已展开页），并留诊断日志。
+- 用户展开过历史后本会话内冻结行级裁剪（`protectedStart = 0`）：已展开页不回收是 R4 的硬要求，
+  代价见 §7 的风险条；`TrimToBytes` 无进展即停，只留 `memory.trim.protected` 诊断。
 
 ### 4.2 预算降级顺序
 
@@ -168,10 +171,12 @@ protectedStart = max(0, len - ProtectedRowCeiling - RevealedRows)
 
 ### 4.3 已展开页不回收
 
-- 用户点「显示更早」后，已插入的 `RevealedRows` 行在会话内视为受保护前缀的一部分：`TrimToCore` / `TrimToBytes` 不能裁它们；
-- `TrimInactive` 按「`keep` 与受保护行数取大」裁：切走再切回来的画面与切走前一致；
-- 新用户输入只允许**前移**窗口头（`RowWindowStart = min(RowWindowStart, ComputeWindowStart)`），不把已展开页重新折回；
-- 生命周期：切会话 / 关闭会话 / 重新载入时可以放弃已展开页（`Rows.Clear()` 的 Reset 会清档案与 `RevealedRows`）；
+- 用户点「显示更早」后（会话内档案或 Grok 档案页），已插入的行计入 `RevealedRows`，且窗口头置 `RowWindowPinned`：
+  `TrimToCore` / `TrimToBytes` / `TrimInactive` 都因 `ProtectedStart = 0` 不再裁行；
+- `TrimInactive` 按「`keep` 与受保护行数取大」裁：切走再切回来的画面与切走前一致（未展开时受保护前缀照留）；
+- 新用户输入只允许**前移**窗口头（`RowWindowPinned` 时 `RowWindowStart = min(RowWindowStart, ComputeWindowStart)`），
+  已展开页不因新回合、流式更新、预算上报重新折回；
+- 生命周期：切会话 / 关闭会话 / 重新载入时可以放弃已展开页（`Rows.Clear()` 的 Reset 会清档案与 `RevealedRows`，`PrepareLoadState` 清 `RowWindowPinned`）；
   最小化 / 失焦 / 空闲 / 流式更新不放弃。
 
 ### 4.4 估算口径修正（本会话核实过 API）
@@ -197,10 +202,11 @@ protectedStart = max(0, len - ProtectedRowCeiling - RevealedRows)
 
 ### 4.7 受保护段上限与降级
 
-- `ProtectedRowCeiling = 1600` 行（4 个渲染窗口），外加已展开页：单个巨型回合也不能无界撑大会话；
-  超限时保留最近 `1600 + RevealedRows` 行，用户仍可从档案向前翻。
-- 默认值依据见 §6.1 的 `FOLD-FLOOR-MEMORY` 实测：200 字符合成行约 488 B/行，1600 行约 0.8 MB 对象图；
-  工具行更重，仍远低于 `PerSessionReservedBytes`。若真实会话实测明显更低可上调，改动需同步本节。
+- `ProtectedRowCeiling = 1600` 行（4 个渲染窗口）是**常规**裁剪目标：没有展开历史时，超过 1600 行才从头部裁，
+  裁到 1600 行为止；最近 3 个用户回合合计超过 1600 行时整段保留（R2 是硬承诺），此时单会话行数由这几个回合决定。
+- 默认值依据见 §6.1 的 `FOLD-FLOOR-MEMORY` 实测：200 字符合成行约 480 B/行，1600 行约 0.77 MB 对象图；
+  工具行更重，仍远低于 `PerSessionReservedBytes`。用户展开历史后本会话冻结行级裁剪，翻页次数决定内存上限；
+  这是有意取舍（R4），风险见 §7。若真实会话实测明显更低可上调，改动需同步本节。
 - 受保护段正文超过 `CharLimit` 时不自动折行，只留 `memory.trim.protected` 诊断日志与 `ProbeWindowState` 的 `overChars`；
   这是本轮明确的取舍（避免静默丢掉用户刚要求保留的内容）。
 
@@ -208,11 +214,13 @@ protectedStart = max(0, len - ProtectedRowCeiling - RevealedRows)
 
 | # | 文件 | 改动 |
 |---|---|---|
-| 1 | `ViewModels/SessionRuntime.cs` | 新增 `FoldFloor` / `ProtectedStart` / `ProtectedRowCeiling` / `RealizedRenderRows`；`TrimToCore` 下限取受保护行数；`TrimToBytes` 无进展即停；`TrimInactive` 保受保护前缀；`EstimateBytes` 用已实现行数；诊断字段 |
-| 2 | `ViewModels/MainWindowViewModel.cs` | 新用户输入只前移窗口头（不回收已展开页）；`NoteRealizedTranscriptRows`；`ProbeWindowState` 增加 `floor` / `protected` / `realized` |
+| 1 | `ViewModels/SessionRuntime.cs` | 新增 `FoldFloor` / `ProtectedStart` / `ProtectedRowCeiling` / `RealizedRenderRows`；`TrimToCore` / `TrimToBytes` / `TrimInactive` 夹到受保护前缀；`EstimateBytes` 用已实现行数；诊断字段 |
+| 2 | `ViewModels/MainWindowViewModel.cs` | 新用户输入只前移已钉住的窗口头（`RowWindowPinned`）；展开后钉住（会话档案 + Grok 档案页）；`NoteRealizedTranscriptRows`；`BackfillLoadedHistory`；`ProbeWindowState` 增加 `floor` / `protected` / `realized` |
 | 3 | `Views/MainWindow.axaml.cs` | `OnWindowLayoutUpdated` 采样虚拟化面板已实现行数 |
-| 4 | `Coax.Spike/TranscriptScenario.cs` | 新增 §6.1 的 `FOLD-FLOOR-*` 断言与内存实测 |
-| 5 | 本文 | 复核坐标 / 更正结论 / 验收条目 |
+| 4 | `Coax.Spike/TranscriptScenario.cs` | `FOLD-FLOOR-*` 断言与内存实测（复核轮补 `LAST-TURNS` / `PIN`） |
+| 5 | `ViewModels/SessionController.cs` | 载入回放尾页不足 3 个用户回合时回填更早的 Grok 页；流式落盘合并到 30 Hz（`COAX_STREAM_FLUSH_MS` 可覆盖）；`apply` / `flush` 分配与耗时诊断 |
+| 6 | `Views/MainWindow.PerfProbe.cs` | `multi-session` 记录步骤分配与两条通路诊断，场景追加 `gcpauseMs` |
+| 7 | 本文 | 复核坐标 / 更正结论 / 验收条目 |
 
 ## 6 验收（可逐条核对）
 
@@ -220,12 +228,14 @@ protectedStart = max(0, len - ProtectedRowCeiling - RevealedRows)
 
 | 断言 | 输入 | 期望 |
 |---|---|---|
-| `FOLD-FLOOR-ONE-TURN` | 1 个 `UserRow` + 800 个 `ToolRow`（801 行，远超旧的 400 行上限），连续 `EnforceRowBudget` 10 次 | `Rows.Count=801`、`TrimmedRows=0`、`ArchivedRemaining=0`、`FoldFloor=0`、`ProtectedStart=801` |
+| `FOLD-FLOOR-ONE-TURN` | 1 个 `UserRow` + 800 个 `ToolRow`（801 行，远超旧的 400 行上限），连续 `EnforceRowBudget` 10 次 | `Rows.Count=801`、`TrimmedRows=0`、`ArchivedRemaining=0`、`FoldFloor=0`、`ProtectedStart=0` |
 | `FOLD-FLOOR-THREE-TURNS` | 10 轮 × 200 行（每轮 1 个 `UserRow` + 199 个 `ToolRow`，共 2000 行），连续 `EnforceRowBudget` 10 次 | `Rows.Count=1600`、`TrimmedRows=400`、首行仍是第 2 轮用户输入、`ArchivedRemaining=400`（后台写盘异步，探针轮询到 400） |
-| `FOLD-FLOOR-CEILING` | 1 个 `UserRow` + 3000 个 `ToolRow` | `Rows.Count=1600`、`TrimmedRows=1401`（上限收口；不再断言 `FoldFloor`，它只由渲染窗口计算） |
+| `FOLD-FLOOR-CEILING` | 1 个 `UserRow` + 3000 个 `ToolRow` | `Rows.Count=3001`、`TrimmedRows=0`（最近回合硬承诺优先，`ProtectedStart=0`） |
+| `FOLD-FLOOR-LAST-TURNS` | 10 轮 × 600 行（共 6000 行，最近 3 个回合合计 1800 行 > 1600） | `Rows.Count=1800`、`TrimmedRows=4200`、首行是第 7 轮用户输入、`ProtectedStart=FoldFloor` |
 | `FOLD-FLOOR-REVEAL-KEEP` | `ReserveRevealed(400)` 的复活页 + 800 行尾巴（共 1200 行，超过旧的 800 行 `RowLimit`），连续 `EnforceRowBudget` 10 次 | `RevealedRows=400`、首行引用不变、`Rows.Count=1200`、`TrimmedRows=0` |
+| `FOLD-FLOOR-PIN` | 10 轮 × 200 行（2000 行），置 `RowWindowPinned=true`，连续 `EnforceRowBudget` 10 次 | `Rows.Count=2000`、`TrimmedRows=0`、首行引用不变（冻结行级裁剪） |
 | `FOLD-FLOOR-INACTIVE` | 对 `FOLD-FLOOR-THREE-TURNS` 的运行时调 `TrimInactive()` | `Rows.Count >= 1200`、尾行引用不变 |
-| `FOLD-FLOOR-MEMORY` | 2000 个正文 200 字符的 `SystemRow`，采样 `GC.GetTotalMemory(true)` 前后差 | 打印每行字节数（本轮实测 ≈488 B），断言 `< 8 KiB`，作为 `ProtectedRowCeiling=1600` 的依据 |
+| `FOLD-FLOOR-MEMORY` | 2000 个正文 200 字符的 `SystemRow`，采样 `GC.GetTotalMemory(true)` 前后差 | 打印每行字节数（本轮实测 ≈480 B），断言 `< 8 KiB`，作为 `ProtectedRowCeiling=1600` 的依据 |
 
 运行：
 
@@ -266,6 +276,13 @@ pwsh -File run.ps1 -Dev -NoBuild -Configuration Release -OutDir <bin> -Shot <dir
 回放（`--load-session <长会话 id>`，走 `RunReplayProbeAsync`）：`history.realClick ... sameRow=True`、
 `loadEarlier page=1..3` 全绿；翻开一页后等待 2 s、最小化 4 s 恢复，再读 `ProbeWindowState`：`rows / revealed / label` 不变。
 
+- 载入回填（R3）：`ReplayTranscriptAsync` 尾部窗口不足 3 个 `UserRow` 时，`BackfillLoadedHistory` 从
+  `TranscriptCursor` 继续向前读页（最多 4 页 × 400 行）补到 3 个回合；回填行不计入复活预算，
+  游标停在新页起点，下一次「显示更早」从这里继续。
+- 展开后钉住（R4）：会话档案翻页（`LoadEarlierAsync` 的 `start <= 0` 分支）与 Grok 档案翻页都置
+  `RowWindowPinned=true`；下一条用户输入只取 `min(新起点, 已展开起点)`，不会把已展开页折回。
+  代码坐标 `MainWindowViewModel.cs` 的 `LoadEarlierAsync` 与 `RebuildDisplayWindow` 分支。
+
 ### 6.4 回归
 
 - `pwsh -File build.ps1 -Dev -Fast` 0 警告 0 错误；
@@ -276,7 +293,11 @@ pwsh -File run.ps1 -Dev -NoBuild -Configuration Release -OutDir <bin> -Shot <dir
 ## 7 风险 / 待定 / 未验证
 
 - `FoldFloor` 按 `Rows` 尾部扫描，O(用户回合数)；调用点在裁剪 / 窗口重算，不在逐行热路径。
-- `ProtectedRowCeiling` 是经验值，需 §6.1 实测支撑；超限时保留最近 1600 行，用户仍可从档案向前翻。
+- `ProtectedRowCeiling` 是经验值，需 §6.1 实测支撑；未展开时超过上限从头部裁到 1600 行，
+  但最近 3 个用户回合合计超过 1600 行时整段保留（R2 硬承诺）。
+- 用户展开历史后本会话冻结行级裁剪：翻页越多，保留的行对象图越多；`PerSessionReservedBytes` 租约不足时
+  `TrimToBytes` 无进展即停并留 `memory.trim.protected`，工具正文仍按 `EnforceToolOutputBudget` 落盘。
+  这是 R4 的直接代价；切会话 / 重开可释放。
 - `TrimInactive` 保留受保护前缀：后台会话内存高于旧行为（每条最多 `ProtectedRowCeiling` 行对象图），配额不足时租约上报会拒绝上调并留日志。
 - 回放期间 `EnforceRowBudget` 每 8 ms 片调用一次，保留行变多会让首屏重建更重；§6.3 记录重建耗时与首屏行数。
 - `EstimateBytes` 的已实现行数依赖视图采样；视图未就绪时按 32 行兜底，可能低估（不越过租约）或高估（触发一次无进展裁剪，`TrimToBytes` 现在会直接停）。
@@ -315,3 +336,15 @@ pwsh -File run.ps1 -Dev -NoBuild -Configuration Release -OutDir <bin> -Shot <dir
 | §0 方案公式 | 实施后更正：折叠底只管渲染窗口，数据层裁剪下限 = `len - (ProtectedRowCeiling + RevealedRows)` |
 | §6.1 / §6.3 | 断言与读数按已落地实现逐条对齐；载入探针、回放探针与折叠探针拆开 |
 | §6.4 | 补 dev2 主题合入后的折叠探针与启动 trace 对照 |
+
+## 10 复核轮（2026-12-09 第二段：实现复核 + 体验收口）
+
+| 项 | 修订 |
+|---|---|
+| 硬承诺优先级 | 最近 3 个用户回合合计超过 1600 行时整段保留（`FOLD-FLOOR-CEILING=3001/0`、`FOLD-FLOOR-LAST-TURNS=1800/4200`），`ProtectedRowCeiling` 只裁折叠底之前的行 |
+| 展开后裁剪 | `RevealedRows > 0` 或 `RowWindowPinned` → `ProtectedStart=0`，本会话冻结行级裁剪；旧稿「已展开页计入上限」作废 |
+| 展开后折回 | 会话档案翻页分支原来把 `RowWindowPinned` 复位为 false，下一条输入会按默认窗口重算并把已展开页折回；改为钉住（R4） |
+| 载入历史 | 新增 `BackfillLoadedHistory`：尾页不足 3 个用户回合时从 Grok 档案继续向前读（R3）；游标停在回填页起点 |
+| 流式落盘 | `FlushStreamingRowsThrottled` 合并到约 30 Hz（`COAX_STREAM_FLUSH_MS`）；perf 诊断 `apply` / `flush` 分开计量 |
+| 验收计数 | `Coax.Spike transcript` 15 项（新增 `LAST-TURNS` / `PIN`）；`Fold` 单测 137 passed |
+| 未验证 | 冻结裁剪的内存上界只有 Spike 级证据；真实 `-Live` 会话的翻页内存、回填耗时、输入观感未验证（本轮无额度） |

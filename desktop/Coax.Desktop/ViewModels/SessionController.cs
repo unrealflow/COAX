@@ -25,6 +25,25 @@ public sealed class SessionController
     private bool _backlogWarned;
     private long _lastFlushTick;
 
+    // 分配 / 耗时诊断（perf 探针读取；常开，单次开销是一次全局计数器读取）：
+    // 分离「更新应用（JSON / 行对象）」与「流式落盘 + 渲染通知」两条通路的分配量。
+    internal long DiagApplyAllocBytes;
+    internal double DiagApplyMs;
+    internal int DiagApplyCount;
+    internal long DiagFlushAllocBytes;
+    internal double DiagFlushMs;
+    internal int DiagFlushCount;
+
+    internal void ResetDiag()
+    {
+        DiagApplyAllocBytes = 0;
+        DiagApplyMs = 0;
+        DiagApplyCount = 0;
+        DiagFlushAllocBytes = 0;
+        DiagFlushMs = 0;
+        DiagFlushCount = 0;
+    }
+
     /// <summary>真实用户回合序号（宿主注入的通知不占号）。</summary>
     private int _userTurnSeq;
 
@@ -293,7 +312,13 @@ public sealed class SessionController
         FlushStreamingRows(Runtime);
         Runtime.AssistantRow?.FinalizeStreaming();
         Runtime.EnforceRowBudget();
+        // 游标必须先落到尾页起点：补齐函数从这个游标继续向前读。
         Runtime.TranscriptCursor = slice.StartOffset;
+        // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
+        // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
+        if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
+            _host.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
+        Runtime.EnforceRowBudget();
         // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
         Runtime.SuppressReplay = true;
         StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
@@ -634,10 +659,22 @@ public sealed class SessionController
             while (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs)
             {
                 if (!Runtime.PendingUpdates.TryDequeue(out var update)) break;
+                var alloc0 = GC.GetTotalAllocatedBytes(precise: false);
+                var apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _host.ApplyUpdate(Runtime, update);
+                DiagApplyAllocBytes += GC.GetTotalAllocatedBytes(precise: false) - alloc0;
+                DiagApplyMs += (System.Diagnostics.Stopwatch.GetTimestamp() - apply0) * 1000.0 /
+                               System.Diagnostics.Stopwatch.Frequency;
+                DiagApplyCount++;
                 applied++;
             }
-            FlushStreamingRows(Runtime);
+            var flushAlloc0 = GC.GetTotalAllocatedBytes(precise: false);
+            var flush0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            FlushStreamingRowsThrottled();
+            DiagFlushAllocBytes += GC.GetTotalAllocatedBytes(precise: false) - flushAlloc0;
+            DiagFlushMs += (System.Diagnostics.Stopwatch.GetTimestamp() - flush0) * 1000.0 /
+                           System.Diagnostics.Stopwatch.Frequency;
+            DiagFlushCount++;
             // 大历史回放把行与正文一起推快：8 ms 一片里顺手把预算压回上限，
             // 后台优先级的 TrimToLimit 在回放期可能一直排不上队。
             Runtime.EnforceRowBudget();
@@ -691,7 +728,7 @@ public sealed class SessionController
             if (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
             slice.Restart();
             flushWatch.Start();
-            FlushStreamingRows(Runtime);
+            FlushStreamingRowsThrottled();
             Runtime.EnforceRowBudget();
             MemoryGuard.RelieveHeapPressure(replayCeiling: true);
             flushWatch.Stop();
@@ -704,6 +741,48 @@ public sealed class SessionController
                             $"apply={applyWatch.ElapsedMilliseconds}ms flush={flushWatch.ElapsedMilliseconds}ms");
         }
     }
+
+    /// <summary>
+    /// 把流式行缓冲的文本按片写回（G4），但合并到 <see cref="StreamFlushMinMs"/> 一拍：
+    /// 每 8 ms 写回一次会让该行的 CollectionChanged / 渲染通知按更新速率触发（多会话并发流式
+    /// 实测场景总分配 465 MB / gen2 4 次，大头在每次文本变更后的面板布局重建，flush 调用本身约 27 KB / 次）；
+    /// 30 Hz 与更快的节奏在观感上没有差别，尾部积压的最后一拍由 <see cref="FlushStreamingRows"/>
+    /// 在回合 / 回放收尾补齐。
+    /// </summary>
+    private void FlushStreamingRowsThrottled()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastStreamFlushTick >= StreamFlushMinMs)
+        {
+            _lastStreamFlushTick = now;
+            FlushStreamingRows(Runtime);
+            return;
+        }
+        if (_streamFlushPending) return;
+        _streamFlushPending = true;
+        var delay = (int)Math.Max(1, StreamFlushMinMs - (now - _lastStreamFlushTick));
+        _ = Task.Delay(delay).ContinueWith(_ =>
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                _streamFlushPending = false;
+                _lastStreamFlushTick = Environment.TickCount64;
+                FlushStreamingRows(Runtime);
+            }, Avalonia.Threading.DispatcherPriority.Background);
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>流式文本落盘的最小间隔（约 30 Hz）；取证可用 <c>COAX_STREAM_FLUSH_MS</c> 覆盖。</summary>
+    private static readonly int StreamFlushMinMs = ReadStreamFlushMs();
+
+    private static int ReadStreamFlushMs()
+    {
+        var raw = Environment.GetEnvironmentVariable("COAX_STREAM_FLUSH_MS");
+        return raw is not null && int.TryParse(raw, out var ms) ? Math.Clamp(ms, 1, 2000) : 33;
+    }
+
+    private long _lastStreamFlushTick;
+    private bool _streamFlushPending;
 
     /// <summary>把流式行缓冲的文本按片写回（G4）：分片进 StringBuilder，片尾只赋值一次。</summary>
     private static void FlushStreamingRows(SessionRuntime runtime)
@@ -739,6 +818,7 @@ public sealed class SessionController
         Runtime.ReplayCount = 0;
         // 哨兵：视图在重建时按首屏规则重算窗口起点（不在这里读 Rows，控制层不碰行内容）。
         Runtime.RowWindowStart = -1;
+        Runtime.RowWindowPinned = false;
         foreach (var row in Runtime.ToolRows.Values)
         {
             if (row.IsRunning) row.Status = "历史回放";
@@ -818,6 +898,9 @@ public interface ISessionControllerHost
 
     /// <summary>按当前窗口重建会话流（回放收尾时一次完成）。</summary>
     void RebuildDisplayWindow(SessionRuntime runtime);
+
+    /// <summary>载入历史时尾页不足 3 个用户回合：从更早的 Grok 页补齐（最多 4 页）。</summary>
+    void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns);
 
     /// <summary>回放收尾后的界面补做（轨迹重算 / 滚动到底 / 空态刷新），仅活动会话需要。</summary>
     void AfterReplay(SessionRuntime runtime);

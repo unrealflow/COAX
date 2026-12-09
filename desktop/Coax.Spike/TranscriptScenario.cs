@@ -118,15 +118,25 @@ internal static class TranscriptScenario
                 $"first='{firstKept}' archived={threeTurns.ArchivedRemaining} archivedOk={archivedOk} " +
                 $"floor={threeTurns.FoldFloor} protected={threeTurns.ProtectedStart}");
 
-            // 巨型单回合：上限仍然收口，保留最近 1600 行。
+            // 巨型单回合也是「最近的用户回合」：受保护前缀不能被 1600 上限折掉（§4.1 硬承诺）。
             var ceiling = new SessionRuntime { LocalId = "fold-ceiling", Session = session };
             AddFoldTurn(ceiling, "巨型回合", tools: 3000);
             for (var i = 0; i < 10; i++) ceiling.EnforceRowBudget();
             Check(failures, "FOLD-FLOOR-CEILING",
-                ceiling.Rows.Count == SessionRuntime.ProtectedRowCeiling &&
-                ceiling.TrimmedRows == 3001 - SessionRuntime.ProtectedRowCeiling,
+                ceiling.Rows.Count == 3001 && ceiling.TrimmedRows == 0 && ceiling.ProtectedStart == 0,
                 $"rows={ceiling.Rows.Count} trimmed={ceiling.TrimmedRows} floor={ceiling.FoldFloor} " +
-                $"ceiling={SessionRuntime.ProtectedRowCeiling}");
+                $"ceiling={SessionRuntime.ProtectedRowCeiling} protected={ceiling.ProtectedStart}");
+
+            // 最近 3 个用户回合合计超过 1600 行：硬承诺优先，整段保留，不能按固定行数裁进最近回合。
+            var heavyTurns = new SessionRuntime { LocalId = "fold-heavy-turns", Session = session };
+            for (var turn = 0; turn < 10; turn++) AddFoldTurn(heavyTurns, $"第 {turn} 轮", tools: 599);
+            for (var i = 0; i < 10; i++) heavyTurns.EnforceRowBudget();
+            var heavyFirst = (heavyTurns.Rows.FirstOrDefault() as UserRow)?.Text ?? "";
+            Check(failures, "FOLD-FLOOR-LAST-TURNS",
+                heavyTurns.Rows.Count == 1800 && heavyTurns.TrimmedRows == 4200 &&
+                heavyFirst == "第 7 轮用户输入" && heavyTurns.ProtectedStart == heavyTurns.FoldFloor,
+                $"rows={heavyTurns.Rows.Count} trimmed={heavyTurns.TrimmedRows} first='{heavyFirst}' " +
+                $"floor={heavyTurns.FoldFloor} protected={heavyTurns.ProtectedStart}");
 
             // 已展开页不回收：400 行复活页 + 800 行尾部（超过旧的 800 行 RowLimit），预算裁行不能动它们。
             var revealed = new SessionRuntime { LocalId = "fold-revealed", Session = session };
@@ -143,6 +153,17 @@ internal static class TranscriptScenario
                 revealed.Rows.Count == 1200 && revealed.TrimmedRows == 0,
                 $"revealed={revealed.RevealedRows} rows={revealed.Rows.Count} trimmed={revealed.TrimmedRows} " +
                 $"headKept={ReferenceEquals(revealed.Rows[0], headRow)}");
+
+            // 用户显式展开窗口头（pin）：没有档案复活行时也冻结行级回收，直到切会话 / 重开。
+            var pinned = new SessionRuntime { LocalId = "fold-pin", Session = session };
+            for (var turn = 0; turn < 10; turn++) AddFoldTurn(pinned, $"第 {turn} 轮", tools: 199);
+            pinned.RowWindowPinned = true;
+            var pinHead = pinned.Rows[0];
+            for (var i = 0; i < 10; i++) pinned.EnforceRowBudget();
+            Check(failures, "FOLD-FLOOR-PIN",
+                pinned.Rows.Count == 2000 && pinned.TrimmedRows == 0 && ReferenceEquals(pinned.Rows[0], pinHead),
+                $"rows={pinned.Rows.Count} trimmed={pinned.TrimmedRows} protected={pinned.ProtectedStart} " +
+                $"headKept={ReferenceEquals(pinned.Rows[0], pinHead)}");
 
             // 切后台：受保护前缀（上限内的行）不折回。
             var lastKept = threeTurns.Rows[^1];
