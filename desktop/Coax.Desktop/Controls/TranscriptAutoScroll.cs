@@ -305,6 +305,13 @@ public sealed class TranscriptAutoScroll : IDisposable
     private bool _dragIntentRaised;
     /// <summary>滚轮 / PageDown 表达过「想回到底部」：等真正看到最后一行再恢复 following。</summary>
     private bool _wheelWantsFollow;
+    /// <summary>
+    /// 浏览态下用户最后一次把视口放到的最靠下位置（偏移上限）。自动写入（还原待办 / 追帧 /
+    /// 任何内部路径）都不得越过它：浏览态只允许用户自己把视口往下挪。
+    /// </summary>
+    private double _browseCeiling = double.NaN;
+    /// <summary>上一次由行为自己写下的偏移：与它不同说明这次偏移是驱动方（滚轮 / 拖动 / 滚动条）改的。</summary>
+    private double _lastSelfOffset = double.NaN;
     private bool _hydrationRetried;
     private int _hydrationGeneration;
     private DispatcherTimer? _hydrationTimer;
@@ -419,6 +426,10 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         if (_mode == next) return;
         _mode = next;
+        if (next == Mode.Browsing)
+            _browseCeiling = _host.Offset.Y;
+        else
+            _browseCeiling = double.NaN;
         _host.SetCurrentValue(IsPinnedProperty, next != Mode.Browsing);
         StateChanged?.Invoke(_host, next);
     }
@@ -468,6 +479,12 @@ public sealed class TranscriptAutoScroll : IDisposable
     private const double MaxShrinkReserve = 1500;
 
     /// <summary>
+    /// 留白上限：浏览态的读者在内容上方，底部留白看不见，不能用「贴底吸收」的 1500 px 上限截断
+    /// 还原——被截断的还原会把读者丢到新的底部，正是「向上翻又被滚下来」。
+    /// </summary>
+    private double ShrinkReserveLimit => _mode == Mode.Browsing ? double.MaxValue : MaxShrinkReserve;
+
+    /// <summary>
     /// 吸收一次夹回：先把夹回量补成底部留白，再在留白计入布局后把偏移还原到夹回前，
     /// 让折叠那一帧的视口完全不动。只加留白不还原偏移，视口会先被夹下去再追回来，
     /// 追帧未收敛时尤其明显。
@@ -511,9 +528,11 @@ public sealed class TranscriptAutoScroll : IDisposable
         {
             if (++_restoreAttempts > 12)
             {
-                // 留白被上限截断：按可达的最大偏移兑现，别把追帧一直卡在待办上。
                 CancelPendingRestore();
-                WriteOffset(max);
+                // 浏览态绝不能「按可达偏移兑现」：那时可达偏移就是新的底部，
+                // 等于把读者从阅读位置拽回末尾。留白撑不起来就停在夹回后的位置。
+                if (_mode != Mode.Browsing)
+                    WriteOffset(FollowTarget);
             }
             return;
         }
@@ -541,14 +560,14 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>吸收一次真实的内容收缩（仅在偏移确实被夹回时调用）。</summary>
     private void ReserveBottom(double amount)
     {
-        if (amount <= 0.5 || _shrinkReserve >= MaxShrinkReserve) return;
+        if (amount <= 0.5 || _shrinkReserve >= ShrinkReserveLimit) return;
         SetShrinkReserve(_shrinkReserve + amount);
     }
 
     /// <summary>改写底部留白；留白计入 Extent 而不改 Viewport，因此偏移保持合法。</summary>
     private void SetShrinkReserve(double next)
     {
-        next = Math.Max(0, Math.Min(MaxShrinkReserve, next));
+        next = Math.Max(0, Math.Min(ShrinkReserveLimit, next));
         if (Math.Abs(next - _shrinkReserve) < 0.5) return;
         _shrinkReserve = next;
         var p = _host.Padding;
@@ -588,7 +607,9 @@ public sealed class TranscriptAutoScroll : IDisposable
         _followTimer.Stop();
         _converge = 0;
         ResetShrinkReserve();
+        // 显式导航：目标是调用方（切会话 / 恢复阅读位置）定的，不受上一次浏览的上限约束。
         SetMode(Mode.Browsing);
+        _browseCeiling = Math.Clamp(offset, 0, MaxOffset);
         WriteOffset(offset);
     }
 
@@ -697,6 +718,11 @@ public sealed class TranscriptAutoScroll : IDisposable
     private void WriteOffset(double y)
     {
         var clamped = Math.Clamp(y, 0, MaxOffset);
+        // 浏览态：自动写入不得越过用户最后一次放下的位置。用户把视口往上挪了，
+        // 任何延迟回调（还原待办、追帧残留、异步测高后的重定位）都不该把它拽回来。
+        if (_mode == Mode.Browsing && !double.IsNaN(_browseCeiling))
+            clamped = Math.Min(clamped, _browseCeiling);
+        _lastSelfOffset = clamped;
         _host.Offset = new Vector(_host.Offset.X, clamped);
     }
 
@@ -916,6 +942,15 @@ public sealed class TranscriptAutoScroll : IDisposable
         var reserveDelta = _shrinkReserve - _shrinkReserveSeen;
         _shrinkReserveSeen = _shrinkReserve;
         var contentDelta = e.ExtentDelta.Y - reserveDelta;
+
+        // 驱动方（滚轮 / 拖动 / 滚动条）把视口挪了：浏览态的自动写入上限跟着用户的位置走。
+        // 夹回（收缩把偏移顶到新底部）不算用户意图，不能借此抬高上限。
+        if (_mode == Mode.Browsing
+            && (double.IsNaN(_lastSelfOffset) || Math.Abs(_host.Offset.Y - _lastSelfOffset) > 0.5)
+            && !(contentDelta < -0.5 && e.OffsetDelta.Y < -0.5))
+        {
+            _browseCeiling = _host.Offset.Y;
+        }
         if (_layoutHold == 0 && _mode != Mode.Hydrating)
         {
             // 夹回判定：ScrollViewer 只在「位移前的偏移超过新的最大偏移」时改写偏移，
