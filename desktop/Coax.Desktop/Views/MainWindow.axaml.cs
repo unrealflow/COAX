@@ -79,6 +79,10 @@ public partial class MainWindow : Window
     private readonly Queue<string> _queuedComposerTexts = new();
     private bool _shutdownStarted;
     private bool _closeApproved;
+    /// <summary>明确要求退出（托盘菜单「彻底退出」/「退出 Coax」菜单）：关窗直接走收尾。</summary>
+    private bool _quitRequested;
+    /// <summary>托盘图标：关窗默认收进托盘，右键菜单里再彻底退出。</summary>
+    private TrayIcon? _trayIcon;
     private bool _windowOpened;
     /// <summary>启动遮罩还要等几轮布局才收起（VM 接管后先让绑定布局两拍再揭幕）。</summary>
     private int _veilFrames;
@@ -339,6 +343,8 @@ public partial class MainWindow : Window
             HookInspectorUsage();
         };
         Closing += OnClosing;
+        // 托盘常驻：关窗只收进托盘，右键菜单「彻底退出」才收尾。
+        InitTrayIcon();
         Program.Forwarded += OnForwarded;
         StartTrace.Mark("window.ctor.end");
     }
@@ -425,6 +431,13 @@ public partial class MainWindow : Window
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
+
+    /// <summary>「退出 Coax」菜单：明确要求退出，不走托盘。</summary>
+    private void OnQuitClick(object? sender, RoutedEventArgs e)
+    {
+        _quitRequested = true;
+        Close();
+    }
 
     // 页头空白区按住可拖动窗口；指在 Button/ComboBox/TextBox 上时交给控件（快捷键 / 下拉 / 输入优先）。
     //
@@ -5715,6 +5728,57 @@ string ComposerChildren(string shellName)
     }
 
     /// <summary>
+    /// 托盘图标：左键点一下把窗口叫回来；右键「彻底退出」才真正收尾。
+    /// </summary>
+    private void InitTrayIcon()
+    {
+        if (_trayIcon is not null) return;
+        var menu = new NativeMenu();
+        var open = new NativeMenuItem("显示主界面");
+        open.Click += (_, _) => RestoreFromTray();
+        var quit = new NativeMenuItem("彻底退出");
+        quit.Click += (_, _) => QuitFromTray();
+        menu.Items.Add(open);
+        menu.Items.Add(quit);
+        _trayIcon = new TrayIcon
+        {
+            Icon = Icon,
+            ToolTipText = "Coax",
+            Menu = menu,
+        };
+        // 左键：把窗口叫回前台（右键走上面的原生菜单）。
+        _trayIcon.Clicked += (_, _) => RestoreFromTray();
+        // Avalonia 12 只有挂进 Application 的 Icons 集合才会 Attach 出原生图标。
+        if (Application.Current is { } app)
+        {
+            var icons = TrayIcon.GetIcons(app);
+            if (icons is null)
+            {
+                icons = new TrayIcons();
+                TrayIcon.SetIcons(app, icons);
+            }
+            icons.Add(_trayIcon);
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        if (_shutdownStarted) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        });
+    }
+
+    /// <summary>托盘「彻底退出」：复用关窗的收尾链路（落盘 → 释放会话 / 终端 → Close）。</summary>
+    private void QuitFromTray()
+    {
+        _quitRequested = true;
+        Dispatcher.UIThread.Post(Close);
+    }
+
     /// 关窗 = 先让窗口消失，再在后台收尾。
     /// 点击后的感知时延只取决于下一次渲染提交，agent / 终端 / VPN 的释放不再占着窗口；
     /// 收尾期间任何再次关闭的请求都保持 Cancel，只有收尾完成后的程序化 Close 才放行，
@@ -5725,6 +5789,17 @@ string ComposerChildren(string shellName)
         if (_closeApproved) return;
         // 第一次点击后窗口立即隐藏；重复点击时 _shutdownStarted 已为真，这里同样 Cancel。
         if (_vm is null) return;
+        if (!_quitRequested && !Program.ShotExit)
+        {
+            // 默认「关闭」= 收进托盘：进程、会话与终端都留着；点托盘图标回来。
+            e.Cancel = true;
+            ExitTrace.Mark(_shutdownStarted ? "close.repeat" : "close.toTray");
+            if (_shutdownStarted) return;
+            SaveLayout();
+            Hide();
+            ExitTrace.Mark("close.hidden");
+            return;
+        }
         ExitTrace.Mark(_shutdownStarted ? "close.repeat" : "close.click");
         // 图片所有权计数：解码 / 离屏完成 / 缓存淘汰 / 灯箱持有（取证用，仅 trace 开启时落盘）。
         var ownership = ImageDecoder.DescribeOwnership();
@@ -6858,6 +6933,7 @@ string ComposerChildren(string shellName)
     /// <summary>第二个实例转发过来：还原 / 聚焦窗口，切工作区并打开文件。</summary>
     private void OnForwarded(Program.ForwardRequest request) => Dispatcher.UIThread.Post(() =>
     {
+        if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         if (!string.IsNullOrWhiteSpace(request.Cwd))
