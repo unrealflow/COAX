@@ -48,3 +48,6 @@ mock-notes.md
 *.user
 # ChatACP automation runtime artifacts (validation logs, primary-output archive)
 .chatacp/
+
+# 主题选型预览页（开发者会话生成，第三方截图，不入库）
+docs/theme-preview/
