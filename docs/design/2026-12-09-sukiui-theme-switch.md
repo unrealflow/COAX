@@ -278,6 +278,25 @@ dotnet list desktop\Coax.Desktop\Coax.Desktop.csproj package --include-transitiv
 - `dotnet list desktop\Coax.Desktop\Coax.Desktop.csproj package --include-transitive`：`SukiUI 7.0.1`、`Avalonia.Themes.Simple 12.0.3`，无 `Avalonia.Themes.Fluent`。
 - `packages.lock.json` 同步：移除 `Avalonia.Themes.Fluent`，新增 `SukiUI`、`Avalonia.Themes.Simple`、`System.Linq.Dynamic.Core 1.7.2`。
 
+#### 7.1.1 AOT 告警复核（2026-12-09）
+
+- `ProbeSummary.cs` 的 IL2026 / IL3050 已按根因修掉：`assertions.Add(new JsonObject{…})` 绑定到泛型
+  `JsonArray.Add<T>(T)`（非基元类型的 `JsonValue` 需要运行期生成代码），改为显式 `(JsonNode)` 转换走非泛型重载。
+  复核：`dotnet publish … -p:TrimmerSingleWarn=false` 全量展开后，`ProbeSummary` 0 条告警；
+  全量 `publish-aot.ps1`（Desktop / MockAgent / AcpHost / Spike 四份产物，exit 0）里也不再出现 `ProbeSummary.cs`，
+  剩余告警只有下面这条 DataGrid。
+- `Avalonia.Controls.DataGrid` 的 IL2104 / IL3053（默认单告警折叠）展开后是 6 条，全部落在该程序集内部的
+  `Avalonia.Controls.Utils.TypeHelper.GetPropertyOrIndexer`：4 × IL2070（`Type.GetProperty` / `GetInterfaces` /
+  `GetDefaultMembers` 未标注 `DynamicallyAccessedMembers`）+ 2 × IL3050（`Type.MakeGenericType`）。
+  来源是 SukiUI 7.0.1 的传递依赖 `Avalonia.Controls.DataGrid 12.0.0`（应用自身 `*.cs` / `*.axaml` 无任何 `DataGrid` 引用）。
+- 应用侧无法消除：ILC 的抑制只从**告警所属程序集**解码 `UnconditionalSuppressMessageAttribute`
+  （`UnconditionalSuppressMessageAttributeState.GetModuleFromProvider`），我们的源文件加不了 DataGrid 的元数据；
+  且 `Avalonia.Controls.DataGrid 12.1.2`（NuGet 最新，仓库 commit `1e12211`）的 `ReflectionHelper.cs` 仍是无标注的反射代码。
+  按 `docs/design/done/2026-11-24-nativeaot-compat-audit.md` 的口径，不为这两条第三方告警加整包 `NoWarn`。
+- 上游出路（未在本轮执行）：`SukiUI 7.0.2-nightly`（如 `7.0.2-nightly20261204.539`）已移除 `Avalonia.Controls.DataGrid` /
+  `Avalonia.Controls.ColorPicker` 依赖（nuspec 与 dll 内均无 `DataGrid` 引用），代价是改为依赖 `Avalonia 12.2.0` 并新增
+  `SukiUI.Motion`，属于预发布包 + Avalonia 大版本升级，需要单独立项评估。
+
 ### 7.2 代码核对
 
 - `<FluentTheme` 元素 0 处；`Fluent` 提及 10 处，全部是注释里的对照说明（`CoaxControls` 3、`MainWindowStyles` 1、`SukiCompat` 3、`App.axaml` 2、`csproj` 1）。

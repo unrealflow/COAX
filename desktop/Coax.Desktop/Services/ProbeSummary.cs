@@ -60,7 +60,8 @@ internal static class ProbeSummary
             foreach (var line in File.ReadLines(path))
             {
                 if (!TryReadAssertion(line, out var stage, out var ok)) continue;
-                assertions.Add(new JsonObject
+                // 显式转 JsonNode 走非泛型 Add 重载：泛型 Add<T> 在 AOT / trim 下报 IL2026 / IL3050。
+                assertions.Add((JsonNode)new JsonObject
                 {
                     ["stage"] = stage,
                     ["ok"] = ok,
