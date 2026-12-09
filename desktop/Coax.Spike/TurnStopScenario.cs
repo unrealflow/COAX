@@ -300,6 +300,7 @@ public static class TurnStopScenario
         public bool IsActive(SessionRuntime runtime) => false;
         public void ApplyRuntimeStatus(SessionRuntime runtime) { }
         public void RebuildDisplayWindow(SessionRuntime runtime) { }
+        public void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns) { }
         public void FinishReplayThought(SessionRuntime runtime) { }
         public void AfterReplay(SessionRuntime runtime) { }
         public void RefreshQueued() { }
@@ -383,6 +384,7 @@ public static class TurnStopScenario
 
         public void ApplyUpdate(SessionRuntime runtime, GrokUpdate update) => throw Unsupported();
         public void RebuildDisplayWindow(SessionRuntime runtime) => throw Unsupported();
+        public void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns) => throw Unsupported();
         public void FinishReplayThought(SessionRuntime runtime) => throw Unsupported();
         public void AfterReplay(SessionRuntime runtime) => throw Unsupported();
         public void RefreshQueued() => throw Unsupported();

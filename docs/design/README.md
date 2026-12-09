@@ -20,9 +20,9 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折；已展开的「显示更早」不再被预算裁回 | 已落地：build / Fold 单测 / Spike 13 项 / 全量折叠探针 31/31 全绿；真机 `-Live` 目视验收待办 |
+| `todo/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折；已展开的「显示更早」不再被预算裁回、新输入也不折回 | 已落地：build / Fold 单测 137 / Spike 15 项 / 全量折叠探针 31/31 全绿；载入回填 3 个回合与 30 Hz 流式落盘在复核轮补齐；真机 `-Live` 目视验收待办 |
 | `todo/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | 部分落地：P0-1 / P0-2 / P1-4 / P1-5 已完成；P0-3 未开始，40 s 目标未达成（fold 快档约 140 s） |
-| `todo/2026-12-09-perf-scenes-triage.md` | perf 场景实测与体验问题清单：已修项证据 + 未修项的复现路径与不修理由 | 本轮判定 `settings-scroll` / `multi-session` / `code-block` / `font-switch` 未修（§4），严重项「载入后发送挂起」「思考结束回滚」已修（§5） |
+| `todo/2026-12-09-perf-scenes-triage.md` | perf 场景实测与体验问题清单：已修项证据 + 未修项的复现路径与不修理由 | `multi-session` 部分修（30 Hz 流式落盘 + 分项诊断，fmax 269→215），根因指向布局重建（§4.2）；`settings-scroll` / `code-block` / `font-switch` 未修（§4）；严重项「载入后发送挂起」「思考结束回滚」已修（§5） |
 | `todo/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP | 方案与验收口径已定，代码未落地 |
 | `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果、回合快照 | 需求 1 / 2 已落地；需求 3 按 §8 的「发送时基线 + 完成时 end」重做 |
 | `todo/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现、一致性验收通过；六格矩阵与 A 链实测见 §8 |

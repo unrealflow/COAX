@@ -214,10 +214,11 @@ public sealed class SessionRuntime
     }
 
     /// <summary>
-    /// 裁剪下限（<see cref="Rows"/> 下标）：上限 = <see cref="ProtectedRowCeiling"/> + 已展开页。
-    /// 上限之内一行不裁（首屏回顾、已展开页、窗口头之前的行都留着）；超过上限才从头部裁。
-    /// 折叠底只决定渲染窗口起点，和这里无关：上限本身足够覆盖常规会话的最近几个回合。
-    /// 超过上限时最先放弃的是头部（含已展开页），并留 <c>memory.trim.protected</c> 诊断。
+    /// 裁剪下限（<see cref="Rows"/> 下标）：常规目标是尾部 <see cref="ProtectedRowCeiling"/> 行，
+    /// 但任何裁剪都不得越过 <see cref="FoldFloor"/>——最近 <see cref="HistoryProtectedTurns"/> 个用户回合
+    /// 是硬承诺，即使它们合计超过上限也整段保留（文档 §4.1 / §4.7）。
+    /// 用户已展开历史（<see cref="RevealedRows"/> / <see cref="RowWindowPinned"/>）时下限为 0：
+    /// 已展开页不回收是用户明确要求（R4），裁剪在本会话内冻结，只留 <c>memory.trim.protected</c> 诊断。
     /// </summary>
     public int ProtectedStart
     {
@@ -225,8 +226,9 @@ public sealed class SessionRuntime
         {
             var len = Rows.Count;
             if (len == 0) return 0;
-            // 已展开页计入上限：否则翻几十页就把单会话撑成无界。
-            return Math.Clamp(len - (ProtectedRowCeiling + RevealedRows), 0, len);
+            if (RevealedRows > 0 || RowWindowPinned) return 0;
+            var ceilingStart = Math.Max(0, len - ProtectedRowCeiling);
+            return Math.Clamp(Math.Min(FoldFloor, ceilingStart), 0, len);
         }
     }
 
@@ -768,8 +770,13 @@ public sealed class SessionRuntime
     /// 渲染窗口起点（<see cref="Rows"/> 的下标）：0 表示从保留的最早一行显示。
     /// 用户输入 / 回放收尾时按「尾部 400 行 + 倒数第 3 个用户回合起」重算，流式更新期间冻结；
     /// -1 是回放收尾的哨兵，由视图在重建时重算。
+    /// <see cref="RowWindowPinned"/> 为 true 表示起点是用户点「显示更早」显式前移的：新输入只允许继续前移；
+    /// 默认窗口头（未 pin）随新用户回合正常重算（可以变大），两者不能混用同一条 min()。
     /// </summary>
     public int RowWindowStart { get; set; }
+
+    /// <summary>窗口头是否由用户显式展开（「显示更早」）钉住。切会话 / 重开 / 回放收尾清零。</summary>
+    public bool RowWindowPinned { get; set; }
 
     public ObservableCollection<PlanEntryViewModel> PlanEntries { get; set; } = [];
 

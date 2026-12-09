@@ -978,6 +978,22 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     internal int ProbeRowCount(string localId) =>
         _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Rows.Count ?? -1;
 
+    /// <summary>perf 探针：该会话「更新应用 / 流式落盘」两条通路的分配量与耗时（自上次 Reset）。</summary>
+    internal string ProbeFlushDiagText(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return "none";
+        var c = runtime.Controller;
+        return $"apply={c.DiagApplyCount}/{c.DiagApplyAllocBytes / 1048576.0:0.0}MB/{c.DiagApplyMs:0}ms " +
+               $"flush={c.DiagFlushCount}/{c.DiagFlushAllocBytes / 1048576.0:0.0}MB/{c.DiagFlushMs:0}ms";
+    }
+
+    internal void ResetFlushDiagFor(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        runtime?.Controller.ResetDiag();
+    }
+
     /// <summary>V2.5：分页窗口状态（总行数 / 可见行数 / 是否还有更早 / 窗口起点）。</summary>
     internal string ProbeWindowState() =>
         $"rows={Rows.Count} shown={DisplayRows.Count} earlier={HasEarlier} hidden={HiddenEarlierCount} " +
@@ -4258,8 +4274,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 if (userInput)
                 {
                     var start = ComputeWindowStart(runtime);
-                    // 用户已展开的页不回收（体验优先）：窗口头只前移，不把起点改大。
-                    if (runtime.RowWindowStart >= 0)
+                    // 用户显式展开的历史不回收（体验优先）：只允许继续前移，不把起点改大。
+                    // 默认窗口头（未展开）按 ChatACP 语义随新回合重算，允许变大以收住可见行数。
+                    if (runtime.RowWindowPinned && runtime.RowWindowStart >= 0)
                         start = Math.Min(start, runtime.RowWindowStart);
                     // 数据层只裁到折叠底：起点本来就会随裁剪左移，不需要先把窗口压回 0。
                     if (start != runtime.RowWindowStart)
@@ -4289,6 +4306,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 DisposeDisplayRows(display);
                 display.Clear();
                 runtime.RowWindowStart = 0;
+                runtime.RowWindowPinned = false;
                 if (active) UnreadCount = 0;
                 break;
         }
@@ -4734,6 +4752,34 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     void ISessionControllerHost.RebuildDisplayWindow(SessionRuntime runtime) => RebuildDisplay(runtime);
 
     /// <summary>
+    /// 载入历史时尾部窗口不足 3 个用户回合：从 <see cref="SessionRuntime.TranscriptCursor"/> 之前
+    /// 继续读页并插回头部，直到锚点足够或补满 4 页（每页最多 400 行，避免一次读上百 MB）。
+    /// 补回的行属于载入基线，不计入「显示更早」的复活预算。
+    /// </summary>
+    void ISessionControllerHost.BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns)
+    {
+        if (desiredUserTurns <= 0) return;
+        for (var pass = 0; pass < 4 && runtime.TranscriptCursor > 0; pass++)
+        {
+            var users = 0;
+            foreach (var row in runtime.Rows)
+                if (row is UserRow) users++;
+            if (users >= desiredUserTurns) break;
+            var page = RevealTranscriptPage(runtime, SessionRuntime.HistoryRevealStep, reserveAsRevealed: false);
+            if (page.Count == 0) break;
+            runtime.SuppressRowEvents = true;
+            try
+            {
+                for (var i = page.Count - 1; i >= 0; i--) runtime.Rows.Insert(0, page[i]);
+            }
+            finally
+            {
+                runtime.SuppressRowEvents = false;
+            }
+        }
+    }
+
+    /// <summary>
     /// 重建渲染窗口。旧批行只解除订阅，保留成员工具行与思考行——
     /// 切换「显示思考」不应顺带丢掉缩略图。
     /// </summary>
@@ -4837,6 +4883,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
                 runtime.SuppressRowEvents = false;
             }
             runtime.RowWindowStart = 0;
+            // 用户点「显示更早」翻出的历史同样钉住窗口头：下一条输入不能把它重新折回
+            // （R4；按 ChatACP 语义默认窗口会在下一条输入时重算，这里是有意差异）。
+            runtime.RowWindowPinned = true;
             RebuildDisplay(runtime);
             NotifyEarlierChanged();
             OnPropertyChanged(nameof(IsTranscriptEmpty));
@@ -4858,6 +4907,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             for (var i = groups.Count - 1; i >= 0; i--) display.Insert(0, groups[i]);
         }
         runtime.RowWindowStart = from;
+        runtime.RowWindowPinned = true;
 
         // 窗口头部可能把同一 run 切在两段：补历史后统一重整，跨窗口边界也合并成一个组头；
         // 历史里可能还有未折叠的长 run，整窗重扫一次截断组（只扫尾段会漏掉它们）。
@@ -4875,7 +4925,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// 在临时运行时里重建这一页的行（复用同一条 Apply 渲染路径），只把最后一段插回会话流。
     /// 档案是唯一历史来源，COAX 不落盘自己的副本。
     /// </summary>
-    private List<TranscriptRow> RevealTranscriptPage(SessionRuntime runtime, int keep)
+    private List<TranscriptRow> RevealTranscriptPage(SessionRuntime runtime, int keep, bool reserveAsRevealed = true)
     {
         if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return [];
         TranscriptSlice slice;
@@ -4949,7 +4999,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
         var headSeq = runtime.TakeHeadSeq(rows.Count);
         for (var i = 0; i < rows.Count; i++) rows[i].Seq = headSeq + i;
-        runtime.ReserveRevealed(rows);
+        if (reserveAsRevealed) runtime.ReserveRevealed(rows);
         return rows;
     }
 
@@ -8826,6 +8876,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         runtime.TurnAssistantText = "";
         runtime.TurnAssistant.Clear();
         runtime.RowWindowStart = 0;
+        runtime.RowWindowPinned = false;
         runtime.Unread = 0;
         // 排队消息属于被换掉的那条会话，不能投进新载入的会话；丢弃要留下可见记录（审计 D-02）。
         var dropped = runtime.Queue.Count;

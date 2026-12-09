@@ -198,19 +198,30 @@ public partial class MainWindow
             }, settleMs: 900);
 
             // P9 多会话并发：A 发一轮后切到 B，再给 B 发一轮——A 的流在后台继续。
+            string multiSteps = "";
             await PerfSceneAsync(lines, "multi-session", async () =>
             {
+                vm.ResetFlushDiagFor(locals[0]);
+                vm.ResetFlushDiagFor(locals[1]);
+                var s0 = GC.GetTotalAllocatedBytes();
                 vm.ProbeActivate(locals[0]);
                 await Task.Delay(120);
                 _ = vm.ProbeSendAsync("后台会话 A：请输出较长的说明，分多段。");
                 await Task.Delay(300);
+                var s1 = GC.GetTotalAllocatedBytes();
                 vm.ProbeActivate(locals[1]);
                 await Task.Delay(120);
+                var s2 = GC.GetTotalAllocatedBytes();
                 _ = vm.ProbeSendAsync("前台会话 B：请输出较长的说明，分多段。");
                 await Task.Delay(1600);
+                var s3 = GC.GetTotalAllocatedBytes();
+                multiSteps = $"startA={(s1 - s0) / 1048576.0:0}MB switch={(s2 - s1) / 1048576.0:0}MB " +
+                             $"sendB+stream={(s3 - s2) / 1048576.0:0}MB";
             }, settleMs: 2500);
             lines.Add($"multi-session.extra rowsA={vm.ProbeRowCount(locals[0])} " +
                       $"rowsB={vm.ProbeRowCount(locals[1])} tabs={vm.SessionTabs.Count}");
+            lines.Add($"multi-session.diag A={vm.ProbeFlushDiagText(locals[0])} B={vm.ProbeFlushDiagText(locals[1])}");
+            if (multiSteps.Length > 0) lines.Add($"multi-session.steps {multiSteps}");
 
             await ShotAsync(dir, "72-perf-scenes");
         }
@@ -243,6 +254,7 @@ public partial class MainWindow
             var gc0 = GC.CollectionCount(0);
             var gc2 = GC.CollectionCount(2);
             var alloc0 = GC.GetTotalAllocatedBytes();
+            var pause0 = GC.GetTotalPauseDuration();
 
             var actClock = Stopwatch.StartNew();
             double actMs = 0;
@@ -277,11 +289,13 @@ public partial class MainWindow
             var gt100 = gaps.Count(g => g > 100);
             var inpMs = await InputToRenderAsync();
             var allocMb = (GC.GetTotalAllocatedBytes() - alloc0) / (1024.0 * 1024.0);
+            // 长帧里有可能是 GC 暂停（与场景分配量正相关）：单独报一段总暂停，别把 GC 当成布局热点。
+            var pauseMs = (GC.GetTotalPauseDuration() - pause0).TotalMilliseconds;
             lines.Add($"scene={name} actMs={actMs:0.0} paintMs={paintMs:0.0} inpMs={inpMs:0.0} frames={gaps.Count} " +
                       $"f50={Pct(gaps, 0.50):0.0} f95={Pct(gaps, 0.95):0.0} " +
                       $"fmax={(gaps.Count > 0 ? gaps[^1] : 0):0.0} gt40={gt40} gt100={gt100} " +
                       $"gc0={GC.CollectionCount(0) - gc0} gc2={GC.CollectionCount(2) - gc2} allocMB={allocMb:0.0} " +
-                      $"long={gt100} {longText}");
+                      $"gcpauseMs={pauseMs:0.0} long={gt100} {longText}");
         }
         catch (Exception ex)
         {

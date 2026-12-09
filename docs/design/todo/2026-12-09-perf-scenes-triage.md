@@ -1,6 +1,6 @@
 # 2026-12-09 性能场景实测与体验问题清单（perf-scenes triage）
 
-> 状态：本轮只做「测量 + 定级 + 结论」；已修的严重体验问题见 §5，未修项逐条给复现路径与不修理由（§4）。
+> 状态：测量 + 定级 + 结论 + 复核轮收口；已修的严重体验问题见 §5，部分修 / 未修项逐条给复现路径与理由（§4）。
 > 测量对象：`COAX_PROBE_PERF=1` 的 `RunPerfSceneProbeAsync`（`Views/MainWindow.PerfProbe.cs`）。
 > 全部读数来自 `--mock` 影子实例，未附着、未重启用户正在运行的 `Coax.Desktop`。
 
@@ -9,7 +9,7 @@
 | 场景 | 本轮读数（`artifacts\probe\bin`） | 对照读数（合并 dev2 后产物） | 定级 | 结论 |
 |---|---|---|---|---|
 | `settings-scroll` | fmax=436.9ms，gt100=2（216/437） | fmax=553.2ms，gt100=3（137/304/553） | 严重 | 未修，§4.1 |
-| `multi-session` | fmax=269.3ms，alloc=465MB，gc0=26 | fmax=293.7ms，alloc=442MB，gc0=25 | 严重 | 未修，§4.2 |
+| `multi-session` | fmax=269.3ms，alloc=465MB，gc0=26 | fmax=293.7ms，alloc=442MB，gc0=25 | 严重 | 部分修：流式落盘合并到 30 Hz；复核轮 fmax=214.6，alloc=469MB，见 §4.2 |
 | `code-block` | paintMs=177.5，fmax=180.4 | paintMs=261.5，fmax=277.5 | 中 | 未修，§4.3 |
 | `font-switch` | fmax=99.4，gt100=0 | fmax=184.7，gt100=4 | 中 | 未修，§4.4 |
 | `stream-append` | fmax=66.8，gt100=0 | fmax=120.8，gt100=4 | 已收敛 | 观察，§4.5 |
@@ -112,10 +112,16 @@ scene=multi-session fmax=293.7 gt100=2 allocMB=442.1 gc0=25
 
 - **复现**：§1 命令；看 `scene=multi-session` 与 `multi-session.extra`。
 - **观测**：`gc0=25–26`，`settle` 阶段出现 294ms 长帧，`rowsA=17 rowsB=17`。
-- **推测（未坐实）**：场景在 1.6s 内把两段长回复灌完，增量速率远高于真实 agent；
-  分配爆发触发 gen2，暂停落在 UI 线程。
-- **不修理由**：改流式上屏节奏（节流 / 合并 flush）会直接改变用户看到的文字节奏，
-  与「体验优先」冲突；没有分配栈前不动 `Rows.cs` 的 `AppendStreaming` / `FlushStreaming` 通路。
+- **复核轮读数**（同一场景脚本，当前工作树开发产物）：`fmax=214.6`、`gt100=3`、`allocMB=469.0`、
+  `gc0=28`、`gc2=4`、`gcpauseMs=341.4`；步骤分配 `startA=32MB switch=11MB sendB+stream=157MB`。
+- **已落地**：`SessionController.FlushStreamingRowsThrottled` 把流式文本写回合并到约 30 Hz
+  （`COAX_STREAM_FLUSH_MS` 可覆盖）；新增 `multi-session.diag` 把「更新应用」与「流式落盘」分开计量：
+  `A=apply=54/0.5MB/44ms flush=53/0.0MB/0ms`、`B=apply=50/0.5MB/11ms flush=49/1.3MB/7ms`。
+  结论：flush 调用本身约 27 KB/次，不是 442–465 MB 大头；大头在文本变更后的整屏布局 / 装饰重建
+  （`splitter.diag` 单拍 6–12 MB 为旁证）与随之而来的 gen2。
+- **未修理由**：继续降流式频率（<30 Hz）会直接改变用户看到的文字节奏，与「体验优先」冲突；
+  要根治需要把流式行的文本布局改成增量 / 缓存，或把会话流从整窗布局里隔离出来，属于布局宿主级改动，
+  按项目纪律必须先有真机目视验收，不能在只有 mock 探针的轮次里改。mock 的增量速率也高于真实 agent。
 
 ### 4.3 `code-block`：300 行围栏一次性入场 177–278ms
 
@@ -145,21 +151,22 @@ scene=multi-session fmax=293.7 gt100=2 allocMB=442.1 gc0=25
 |---|---|---|---|
 | 载入历史会话后首次发送被挂起 | 探针在 `_vm` 就绪前执行；载入入口在忙碌回合里静默不执行 | `MainWindowViewModel.CanLoadSession()` 允许历史 worker；`RunLoadSessionProbeAsync` 等 `_vm` 与 `SessionText` 落地；`SessionController.SettleLoadedTurnAsync` 收尾载入回合 | 修前 `artifacts\verify\fold-parity\load-session-probe-autorun\51-load-session.probe.txt`：`loadedMatches=False`、`send.accepted=False`、`send.queued=1`；修后 `artifacts\verify\dev2-merge\load-session-probe-3\51-load-session.probe.txt`：`loadedMatches=True`、`sessionText=01a25a54-…`、`send.accepted=True`、`send.queued=0`、`send.awaitingUser=True`（mock 回合以提问卡收尾，故 `turnEnded=False`） |
 | 思考结束时会话流来回滚 | 行高骤减后 `ScrollViewer` 夹回底部，下一片流式内容再追底 | `TranscriptAutoScroll` 收缩吸收：夹回量转成底部留白并还原 offset，增长时回吐 | `done/2026-12-09-thought-end-scroll-jank.md`：`thought.end.before/after` 的 `offset=7227→7227`、`rowTop=453→453`；`follow.smooth` 采样单调、`rebound=0.0` |
-| 已展开的「显示更早」被预算裁回 | 裁剪下限只按行数，不看折叠底与已展开页 | `SessionRuntime.ProtectedStart`：所有裁剪路径先夹到「折叠底 + 已展开页」前缀 | `Coax.Spike transcript` `FOLD-FLOOR-REVEAL-KEEP revealed=400 rows=1200 trimmed=0 headKept=True`；折叠探针 31/31、`err.txt` 0 字节 |
-| 长会话无上界增长 | 行数 / 字符 / 估算字节三套口径不一致 | `FoldFloor` + `ProtectedRowCeiling=1600` + 按已实现渲染行估算 | `FOLD-FLOOR-MEMORY perRow=488 bytes total=976360 rows=2000`；`FOLD-FLOOR-CEILING rows=1600 trimmed=1401` |
+| 已展开的「显示更早」被预算裁回 | 裁剪下限只按行数，不看折叠底与已展开页 | `SessionRuntime.ProtectedStart`：已展开（`RevealedRows`）或窗口头钉住（`RowWindowPinned`）时冻结行级裁剪；会话档案与 Grok 档案翻页都钉住窗口头 | `Coax.Spike transcript` `FOLD-FLOOR-REVEAL-KEEP revealed=400 rows=1200 trimmed=0 headKept=True`、`FOLD-FLOOR-PIN rows=2000 trimmed=0 headKept=True`；折叠探针 31/31、`err.txt` 0 字节 |
+| 长会话无上界增长 | 行数 / 字符 / 估算字节三套口径不一致 | `FoldFloor` + `ProtectedRowCeiling=1600` + 按已实现渲染行估算；最近 3 个回合合计超 1600 行时整段保留 | `FOLD-FLOOR-MEMORY perRow=480 bytes total=960448 rows=2000`；`FOLD-FLOOR-CEILING rows=3001 trimmed=0`、`FOLD-FLOOR-LAST-TURNS rows=1800 trimmed=4200` |
 
 ## 6 回归清单
 
 - [x] `build.ps1 -Dev -Fast` → 0 Warning / 0 Error。
 - [x] `dotnet test server\ChatACP.WorkerServer.Tests -c Release --filter "FullyQualifiedName~Fold"` → 137 passed / 0 failed。
 - [x] 折叠探针全量 → EXIT 0、27 PNG、`err.txt` 0 字节、31/31。
-- [x] `Coax.Spike transcript` → 13 项全绿。
+- [x] `Coax.Spike transcript` → 15 项全绿（复核轮补 `LAST-TURNS` / `PIN`）。
+- [x] 复核轮 perf 场景：同一份脚本，开发产物 `multi-session fmax=214.6 / allocMB=469.0 / gcpauseMs=341.4`；`settings-scroll 395.2`、`code-block 170.8`、`font-switch 129.2`（单次读数只用于定级）。
 - [ ] 真机 `-Live` 下的字号切换、设置页滚动、并发多会话观感（本轮无额度，未验证）。
 
 ## 7 未验证 / 下一步
 
-- §4.1 / §4.2 的根因是推测：需要 `dotnet-trace --profile gc-verbose` 的分配栈或逐拍打点，
-  分别落在「布局/装饰」与「流式 flush」两条通路上。
+- §4.1 / §4.2 的根因仍是推断：`multi-session.diag` 已排除 flush 调用本身（约 27 KB/次），
+  剩余大头指向文本变更后的「布局 / 装饰重建」；要坐实仍需分配栈或逐拍打点。
 - 真机 `-Live` 的输入延迟与滚动观感未测；本轮 `inpMs` 全在 1.8–13.8ms。
 - `PerfSceneAsync` 的 `allocMB` 是 `GC.GetTotalAllocatedBytes()` 的区间差，包含后台线程；
   用它对内排序可以，不能当成单场景的堆增量。
