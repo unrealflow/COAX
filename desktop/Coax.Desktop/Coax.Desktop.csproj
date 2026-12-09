@@ -60,7 +60,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.4" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <!-- 主题层：SukiUI 7.0.1 自带 <SimpleTheme /> 与全套控件模板，替换 Fluent（两者不能并存）。 -->
+    <PackageReference Include="SukiUI" Version="7.0.1" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <!-- P4：终端渲染/交互层（XTerm.NET + Porta.Pty 随包带传递依赖）。回退开关 COAX_TERMINAL_LEGACY=1。 -->

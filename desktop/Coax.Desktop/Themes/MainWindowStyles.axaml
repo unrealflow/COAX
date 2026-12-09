@@ -30,13 +30,13 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="9" />
   </Style>
-  <Style Selector="Button.railBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.railBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
   <Style Selector="Button.railBtn.active">
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
-  <Style Selector="Button.railBtn.active:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.railBtn.active:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>
 
@@ -53,13 +53,13 @@
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
-  <Style Selector="Button.capBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.capBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
   <Style Selector="Button.capBtn.capClose:pointerover">
     <Setter Property="Foreground" Value="White" />
   </Style>
-  <Style Selector="Button.capBtn.capClose:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.capBtn.capClose:pointerover">
     <Setter Property="Background" Value="#E81123" />
   </Style>
   <!-- 右侧 SidePane -->
@@ -88,7 +88,7 @@
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   </Style>
-  <Style Selector="Button.agentTermHead:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.agentTermHead:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
   <Style Selector="TextBlock.agentTermIcon">
@@ -273,7 +273,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="Button.detailsTab:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.detailsTab:pointerover">
     <Setter Property="Background" Value="Transparent" />
   </Style>
   <!-- 页签上的 ×：只在悬停该页签时显形，常驻会让一行页签读起来很吵。 -->
@@ -295,7 +295,7 @@
   <Style Selector="Border.detailsTabItem:pointerover Button.tabClose:pointerover">
     <Setter Property="Opacity" Value="1" />
   </Style>
-  <Style Selector="Button.tabClose:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.tabClose:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
   <Style Selector="Button.tabClose:pointerover">
@@ -370,10 +370,10 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="MinHeight" Value="22" />
   </Style>
-  <Style Selector="Button.crumbBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.crumbBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
-  <Style Selector="Button.crumbBtn:disabled /template/ ContentPresenter">
+  <Style Selector="Button.crumbBtn:disabled">
     <Setter Property="Opacity" Value="1" />
   </Style>
   <Style Selector="Button.crumbBtn.btnLast">
@@ -419,13 +419,13 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
-  <Style Selector="Button.ftRow:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.ftRow:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
   <Style Selector="Button.ftRow.dir">
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="Button.ftRow.selected /template/ ContentPresenter">
+  <Style Selector="Button.ftRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
@@ -596,7 +596,7 @@
     <Setter Property="Padding" Value="2,0" />
     <Setter Property="FontSize" Value="11.5" />
   </Style>
-  <Style Selector="Button.editorTabLabel:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.editorTabLabel:pointerover">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="TextBlock.Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
@@ -686,11 +686,11 @@
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
-  <Style Selector="Button.diffNavItem:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.diffNavItem:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
   <!-- nx `.ins-nav-item.selected`：accent 12% 底 + accent 32% 边。 -->
-  <Style Selector="Button.diffNavItem.selected /template/ ContentPresenter">
+  <Style Selector="Button.diffNavItem.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
   </Style>

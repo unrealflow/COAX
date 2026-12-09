@@ -5380,7 +5380,7 @@ string ComposerChildren(string shellName)
     /// <summary>
     /// Style side-evidence: dump the effective (computed) background / foreground / font / radius /
     /// padding of the controls mirrored from nx. Readable style numbers beat pixel guessing when
-    /// judging whether a mirrored rule actually reached the Fluent template.
+    /// judging whether a mirrored rule actually reached the control template.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> ProbedClasses =
     [
@@ -7737,7 +7737,7 @@ string ComposerChildren(string shellName)
     /// <summary>
     /// 主输入卡的选择器退让，与 <see cref="ApplyWorkerComposerFit"/> 逐级同构（这台卡没有 MODE 组）：
     /// 全带标签 → 去标签 → 折 REASONING EFFORT → 折 MODEL。折起来的组进卡片内的「更多」抽屉，
-    /// 不让 Fluent 的 ComboBox 模板在 60px 固定开销下把内容列压成 0（只剩一个箭头）。
+    /// 不让 ComboBox 模板的固定开销把内容列压成 0（只剩一个箭头）。
     /// </summary>
     private void ApplyComposerFit()
     {

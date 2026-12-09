@@ -1,0 +1,110 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    SukiUI → COAX 的量纲兼容层。
+
+    只处理「SukiUI 的全局默认值会把 COAX 现有布局带偏」的部分，具体控件外观仍留在
+    CoaxControls.axaml / MainWindowStyles.axaml。本文件必须排在 CoaxControls 之前：
+    Avalonia 同名属性按声明顺序取后者（不做特异性加权），各控件自己的规则才能覆盖这里。
+
+    依据（SukiUI 7.0.1 源码）：
+    - Theme/TextStyles.axaml 把 TextElement.FontFamily 设成 Quicksand；
+    - Theme/TextBlock.axaml 的隐式 TextBlock 主题设 FontSize=14；
+    - Theme/Button.axaml 的 SukiBaseButtonStyle 设 FontSize=15 / Padding=20,8 /
+      BorderThickness=1.2 / CornerRadius=8，hover 把 Foreground 换成 SukiPrimaryColor120；
+    - Theme/ComboBoxStyles.xaml 设 MinHeight=45。
+  -->
+
+  <Styles.Resources>
+    <!-- TextBlock 的隐式主题在 Fluent 下不设字号，正文靠 Window 的 CoaxFsChat 继承。
+         SukiUI 的主题直接写 FontSize=14 会压过继承，这里用空主题把那条默认值摘掉。 -->
+    <ControlTheme x:Key="{x:Type TextBlock}" TargetType="TextBlock" />
+    <ControlTheme x:Key="{x:Type SelectableTextBlock}" TargetType="SelectableTextBlock" />
+
+    <!-- 键盘焦点环：Fluent 用 SystemControlFocusVisualPrimary/SecondaryBrush 画外 2px 强调环 +
+         内 1px 页底护边；Simple（SukiUI 的底座）只给一圈 Margin=1 的黑色虚线，暗底上等于消失。
+         这里补回同构的两层描边，所有可获得焦点的控件共用。 -->
+    <ControlTheme x:Key="{x:Type AdornerLayer}" TargetType="AdornerLayer">
+      <Setter Property="DefaultFocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderThickness="2" BorderBrush="{DynamicResource CoaxAccent}"
+                  CornerRadius="{StaticResource CoaxRadiusSm}">
+            <Border BorderThickness="1" BorderBrush="{DynamicResource CoaxBg}" />
+          </Border>
+        </FocusAdornerTemplate>
+      </Setter>
+    </ControlTheme>
+
+    <!-- 按钮模板：沿用 SukiButtonStyle 的状态规则（hover / pressed / disabled），模板换成
+         「Border + 单个 ContentPresenter」。SukiBaseButtonStyle 的模板用 StackPanel(Spacing=10)
+         依次排「进度环 / 扩展图标 / 内容」，后两者的 IsVisible 来自 TemplateBinding，求值前取
+         默认 true；Avalonia 12 的 StackPanel 按测量时的可见性累加 Spacing，首次测量若落在绑定
+         求值之前，期望宽度会永久多算一段 10px（之后不再重测）。症状是 28px 图标钮里的 16px
+         图标左移 5px，打开终端页签触发整套按钮重测后稳定出现且不会自行恢复。
+         COAX 的按钮只用 Content，从不设 ButtonExtensions.Icon / ShowProgress，去掉这两个
+         Viewbox 后布局与绑定求值时序无关。 -->
+    <ControlTheme x:Key="{x:Type Button}" TargetType="Button"
+                  BasedOn="{StaticResource SukiButtonStyle}">
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="RootBorder"
+                  Padding="{TemplateBinding Padding}"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  TextElement.Foreground="{TemplateBinding Foreground}"
+                  Transitions="{TemplateBinding Transitions}">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              FontFamily="{TemplateBinding FontFamily}"
+                              FontSize="{TemplateBinding FontSize}"
+                              FontWeight="{TemplateBinding FontWeight}"
+                              Foreground="{TemplateBinding Foreground}"
+                              IsHitTestVisible="False"
+                              RecognizesAccessKey="True" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </Styles.Resources>
+
+  <!-- 字体：与 SukiUI TextStyles.axaml 同一组选择器，保证覆盖到同集控件。 -->
+  <Style Selector="TextBlock, SelectableTextBlock, TextBox, Button, RepeatButton, ToggleButton, RadioButton, SplitButton, ToggleSplitButton, DropDownButton, NumericUpDown, ComboBox">
+    <Setter Property="TextElement.FontFamily" Value="{DynamicResource CoaxFontUi}" />
+  </Style>
+
+  <!-- Button 默认量纲回到 Fluent 档位：无显式尺寸的按钮不再被 20,8 撑开。 -->
+  <Style Selector="Button, RepeatButton, ToggleButton">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+
+  <!-- SukiUI 的按钮 hover 会把字色拉到强调色；COAX 的类规则保持自己的前景，这里只兜无类按钮。 -->
+  <Style Selector="Button:pointerover, Button:flyout-open">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <!-- 输入控件默认字号 / 高度：SukiUI 的 TextBox=14/36、ComboBox=45。各控件类规则在其后覆盖。 -->
+  <Style Selector="TextBox">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+
+  <Style Selector="CheckBox">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+  </Style>
+
+  <Style Selector="ComboBox">
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+</Styles>
