@@ -12,6 +12,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Acp;
 using Coax.Desktop.Controls;
+using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -30,9 +31,59 @@ public partial class MainWindow
 {
     private const string FoldProbeFile = "70-fold.probe.txt";
 
+    /// <summary>
+    /// 逐动画帧采样：回调挂在 <see cref="TopLevel.RequestAnimationFrame"/> 上，每帧绘制前执行一次，
+    /// 读到的几何就是该帧交付给合成器的状态。布局拍（<c>LayoutUpdated</c>）一帧内可能连跑多趟，
+    /// 抓到的是未提交的中间态；两者要分开统计。
+    /// </summary>
+    private sealed class AnimationFrameSampler : IDisposable
+    {
+        private readonly TopLevel _target;
+        private readonly Action _sample;
+        private bool _running;
+
+        public AnimationFrameSampler(TopLevel target, Action sample)
+        {
+            _target = target;
+            _sample = sample;
+        }
+
+        /// <summary>已采到的帧数。</summary>
+        public int Ticks { get; private set; }
+
+        public void Start()
+        {
+            if (_running) return;
+            _running = true;
+            _target.RequestAnimationFrame(OnFrame);
+        }
+
+        private void OnFrame(TimeSpan _)
+        {
+            if (!_running) return;
+            Ticks++;
+            _sample();
+            _target.RequestAnimationFrame(OnFrame);
+        }
+
+        public void Dispose() => _running = false;
+    }
+
     private async Task RunFoldProbeAsync(string dir)
     {
         Directory.CreateDirectory(dir);
+
+        // 等回合收尾再取证：流式追加会同时改变 extent、行高与视口偏移，测量窗口里混进这些变化
+        // 会把「点击 / 折叠后的行顶」读成虚拟化重估的位移。回放 / restart 档不在这里等。
+        if (Environment.GetEnvironmentVariable("COAX_PROBE_FOLD") != "restart")
+        {
+            for (var i = 0; i < 450; i++)
+            {
+                var busy = await Dispatcher.UIThread.InvokeAsync(() => _vm?.IsBusy == true);
+                if (!busy) break;
+                await Task.Delay(200);
+            }
+        }
 
         // 重启档：只读启动态（ui.showThinking 的读路径 + 思考行是否重建），用来核对持久化。
         if (Environment.GetEnvironmentVariable("COAX_PROBE_FOLD") == "restart")
@@ -71,6 +122,7 @@ public partial class MainWindow
             await Task.Delay(200);
         }
         await Task.Delay(1200);
+        Console.WriteLine($"PROBE-STAGE fold.ready appMs={Program.StartedAt.ElapsedMilliseconds}");
 
         var report = new StringBuilder();
         report.AppendLine("# Coax 折叠 / 选区 / 粘性提示头取证");
@@ -586,6 +638,17 @@ public partial class MainWindow
         await Task.Delay(700);
         report.AppendLine("panels.worker-view " + await DescribeTranscriptPanelsAsync());
 
+        // 末尾追加的破坏性阶段：会往真实会话流插入 / 增长合成行，放在所有既有断言之后。
+        // ── 思考结束的高度稳定性：贴底跟随时结束不得让行高 / extent 骤减 ──
+        await ReportThoughtEndStabilityAsync(report);
+
+        // ── 追帧未收敛时结束：逐帧核对已有行不被向下推，连续三轮 ──
+        await ReportThoughtEndChaseAsync(report);
+
+        // ── 新尾行平滑跟随：逐帧采样，偏移必须是多拍逼近而不是一次跳到底 ──
+        await ReportSmoothFollowAsync(report);
+
+        Console.WriteLine($"PROBE-STAGE fold.done appMs={Program.StartedAt.ElapsedMilliseconds}");
         await Dispatcher.UIThread.InvokeAsync(() =>
             File.WriteAllText(Path.Combine(dir, FoldProbeFile), report.ToString()));
     }
@@ -1115,6 +1178,12 @@ public partial class MainWindow
         report.AppendLine();
         report.AppendLine($"## {name}");
         report.Append(rows);
+        // 快探针档位只留读数行：截图 / 布局树 / 样式转储占单次探针的大头（每张图约 1 s）。
+        if (ProbeSummary.Fast)
+        {
+            Console.WriteLine($"PROBE-STAGE capture {name} appMs={Program.StartedAt.ElapsedMilliseconds}");
+            return;
+        }
         var dir = Program.ShotDirectory!;
         await ShotAsync(dir, name);
         await DumpTreeAsync(dir, name);
@@ -1817,6 +1886,472 @@ public partial class MainWindow
             TranscriptAutoScroll.ScrollToEnd(_scroll, animate: false);
         });
         await Task.Delay(220);
+    }
+
+    /// <summary>
+    /// 思考结束（<c>MarkDone</c> + 归一）前后的几何：会话流已填满并停在底部时，
+    /// 若结束态把正文收起，行高骤减会让 ScrollViewer 把偏移夹到新底部，已读内容被向下拽。
+    /// 除落定读数外还逐帧采样折叠前后的「思考之前的行顶」与偏移，三条判据各自独立给出结论：
+    /// 偏移不得下移、思考之前的行不得下行、落定值必须与折叠前一致。
+    /// </summary>
+    private async Task ReportThoughtEndStabilityAsync(StringBuilder report)
+    {
+        const string text = "思考结束稳定性样本：第一行。\n第二行。\n第三行。\n第四行。\n第五行。\n第六行。";
+        ThoughtRow? created = null;
+        var setup = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime)
+                return "thought.end.setup runtime=<null>";
+            if (runtime.Replaying) return "thought.end.setup replaying=true";
+            if (!vm.ShowThinking) return "thought.end.setup showThinking=false";
+            var row = new ThoughtRow(text, timed: false)
+            {
+                Seq = runtime.NextRowSeq(),
+                FoldMode = FoldMode.Preview,
+            };
+            created = row;
+            runtime.SuppressRowEvents = true;
+            try
+            {
+                // 前后各一条系统断行：避免与相邻思考合并 / 被工具组吞并，保证测量到纯折叠高度差。
+                runtime.Rows.Add(new SystemRow("思考结束样本：前置断行"));
+                runtime.Rows.Add(row);
+                runtime.Rows.Add(new SystemRow("思考结束样本：后置断行"));
+            }
+            finally
+            {
+                runtime.SuppressRowEvents = false;
+            }
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.NormalizeDisplayRuns();
+            return $"thought.end.setup fold={row.FoldMode} running={row.IsRunning} seq={row.Seq}";
+        });
+        report.AppendLine(setup);
+        if (created is not { } row || _scroll is not { } scroll)
+        {
+            report.AppendLine("thought.end.skipped");
+            return;
+        }
+
+        await ScrollToBottomAsync();
+        await SettleAsync();
+        var before = await ReadThoughtFoldSnapshotAsync(row);
+        report.AppendLine(before is { } b ? b.Describe("thought.end.before") : "thought.end.before <no-span>");
+        await CaptureAsync("72c-thought-end-before", report);
+
+        // 逐动画帧采样：每帧绘制前取一次几何，读到的就是该帧交付给合成器的状态。
+        var frames = new List<(double RowTop, double Offset)>();
+        var layoutSamples = new List<(double Offset, int Frame)>();
+        var frameNo = 0;
+        var seenEvents = new List<string>();
+        double RowTopOf(object target)
+        {
+            if (_scroll is null || TranscriptList is null) return double.NaN;
+            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+                .FirstOrDefault(p => ReferenceEquals(p.DataContext, target));
+            return presenter?.TranslatePoint(new Point(0, 0), _scroll)?.Y ?? double.NaN;
+        }
+        void SampleFrame()
+        {
+            frameNo++;
+            if (_scroll is null) return;
+            frames.Add((RowTopOf(row), _scroll.Offset.Y));
+        }
+        void OnEndLayout(object? sender, EventArgs e)
+        {
+            if (_scroll is not null) layoutSamples.Add((_scroll.Offset.Y, frameNo));
+        }
+        void OnEndScroll(object? sender, ScrollChangedEventArgs e)
+        {
+            seenEvents.Add($"d={e.OffsetDelta.Y:0.#}/{e.ExtentDelta.Y:0.#} " +
+                           $"off={scroll.Offset.Y:0.#} ext={scroll.Extent.Height:0.#} " +
+                           $"pad={scroll.Padding.Bottom:0.#} " +
+                           $"res={TranscriptAutoScroll.Of(scroll)?.ShrinkReservePx:0.#} " +
+                           $"hold={TranscriptAutoScroll.Of(scroll)?.LayoutHoldDepth ?? -1} " +
+                           $"restore={TranscriptAutoScroll.Of(scroll)?.RestorePendingPasses ?? -1}");
+        }
+
+        scroll.ScrollChanged += OnEndScroll;
+        scroll.LayoutUpdated += OnEndLayout;
+        using var frameSampler = new AnimationFrameSampler(this, SampleFrame);
+        try
+        {
+            frameSampler.Start();
+            SampleFrame();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime) return;
+                row.MarkDone(runtime.ThinkingFoldMode);
+                vm.NormalizeDisplayRuns();
+            });
+            await Task.Delay(520);
+        }
+        finally
+        {
+            frameSampler.Dispose();
+            scroll.ScrollChanged -= OnEndScroll;
+            scroll.LayoutUpdated -= OnEndLayout;
+        }
+        report.AppendLine($"thought.end.events=[{string.Join(" | ", seenEvents)}]");
+        var after = await ReadThoughtFoldSnapshotAsync(row);
+        report.AppendLine(after is { } a ? a.Describe("thought.end.after") : "thought.end.after <no-span>");
+        await CaptureAsync("72c-thought-end-after", report);
+
+        // 判据各自独立，互不抵消：任何一条不满足都算失败。
+        var offsets = frames.Select(f => f.Offset).ToList();
+        var minOffset = offsets.DefaultIfEmpty(double.NaN).Min();
+        var maxStepDown = MaxTopIncrease(offsets);
+        // 布局拍一帧内会连跑多趟；只统计每帧交付绘制的那一份，同帧中间态不算位移。
+        var committedLayouts = CommittedPerFrame(layoutSamples);
+        var layoutStepDown = MaxTopIncrease(committedLayouts);
+        var head = frames.Take(6).Select(f => $"{f.Offset:0.#}");
+        var tail = frames.Skip(Math.Max(0, frames.Count - 6)).Select(f => $"{f.Offset:0.#}");
+        report.AppendLine($"thought.end.frames samples={frames.Count} minOffset={minOffset:0.#} " +
+                          $"maxStep={maxStepDown:0.#} layoutSamples={layoutSamples.Count} " +
+                          $"committedFrames={committedLayouts.Count} layoutMaxStep={layoutStepDown:0.#}");
+        report.AppendLine($"thought.end.frames.offsets head=[{string.Join(',', head)}] tail=[{string.Join(',', tail)}]");
+
+        var foldHappened = after is { Fold: FoldMode.Collapsed };
+        report.AppendLine(foldHappened
+            ? "thought.end.assert.fold pass（已折叠为单行）"
+            : $"thought.end.assert.fold fail after.Fold={(after is { } f0 ? f0.Fold.ToString() : "<no-span>")}");
+        report.AppendLine(foldHappened && double.IsFinite(minOffset)
+                         && before is { } pf && minOffset >= pf.Offset - 1.5
+            ? "thought.end.assert.offset pass（逐帧偏移未下移）"
+            : $"thought.end.assert.offset fail minOffset={minOffset:0.#} " +
+              $"before={(before is { } pb ? pb.Offset : double.NaN):0.#}");
+        report.AppendLine(foldHappened && maxStepDown <= 1.5
+            ? "thought.end.assert.step pass（逐帧无单步下移）"
+            : $"thought.end.assert.step fail maxStep={maxStepDown:0.#}");
+        report.AppendLine(foldHappened && (double.IsNaN(layoutStepDown) || layoutStepDown <= 1.5)
+            ? $"thought.end.assert.layout pass（每帧交付的布局拍无下移，n={committedLayouts.Count}）"
+            : $"thought.end.assert.layout fail layoutMaxStep={layoutStepDown:0.#}");
+        var settledHeld = before is { } p1 && after is { } p2
+                          && Math.Abs(p2.Offset - p1.Offset) <= 1;
+        report.AppendLine(settledHeld
+            ? "thought.end.assert.settled pass（落定偏移不变）"
+            : $"thought.end.assert.settled fail offsetΔ={(before is { } s1 && after is { } s2 ? s2.Offset - s1.Offset : double.NaN):0.#}");
+        var extentHeld = before is { } e1 && after is { } e2 && Math.Abs(e2.Extent - e1.Extent) <= 1.5;
+        report.AppendLine(extentHeld
+            ? "thought.end.assert.extent pass（折叠缩量被留白全额吸收）"
+            : $"thought.end.assert.extent fail extentΔ={(before is { } x1 && after is { } x2 ? x2.Extent - x1.Extent : double.NaN):0.#}" +
+              $" reserve={(after is { } x3 ? x3.Reserve : double.NaN):0.#}");
+
+        // 新内容增长：留白应等价回吐，偏移保持不动；这一步模拟正文 / 工具输出继续追加。
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime) return;
+            runtime.SuppressRowEvents = true;
+            try
+            {
+                for (var i = 0; i < 8; i++) runtime.Rows.Add(new SystemRow($"思考结束样本：增长 {i}"));
+            }
+            finally
+            {
+                runtime.SuppressRowEvents = false;
+            }
+            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+        });
+        await SettleAsync();
+        var grown = await ReadThoughtFoldSnapshotAsync(row);
+        report.AppendLine(grown is { } g ? g.Describe("thought.end.reserve-grown") : "thought.end.reserve-grown <no-span>");
+        report.AppendLine(grown is { } reclaimed && reclaimed.Reserve <= 0.5
+            ? "thought.end.reserve ok=True"
+            : "thought.end.reserve ok=False（留白未被后续增长回吐）");
+    }
+
+    /// <summary>行顶序列的最大单步下移量（屏幕坐标增大）；样本不足返回 NaN。</summary>
+    private static double MaxTopIncrease(IReadOnlyList<double> tops)
+    {        var max = double.NaN;
+        for (var i = 1; i < tops.Count; i++)
+        {
+            var step = tops[i] - tops[i - 1];
+            if (double.IsNaN(max) || step > max) max = step;
+        }
+        return max;
+    }
+
+    /// <summary>
+    /// 每帧取最后一次布局拍（该帧真正交付绘制的那一份），返回逐帧序列。
+    /// 一帧之内「夹回 → 换留白 → 还原」的多趟布局中间态不会被合成器看到。
+    /// </summary>
+    private static List<double> CommittedPerFrame(IReadOnlyList<(double Value, int Frame)> samples)
+    {
+        var result = new List<double>();
+        var lastFrame = int.MinValue;
+        for (var i = samples.Count - 1; i >= 0; i--)
+        {
+            if (samples[i].Frame == lastFrame) continue;
+            lastFrame = samples[i].Frame;
+            result.Add(samples[i].Value);
+        }
+        result.Reverse();
+        return result;
+    }
+
+    /// <summary>
+    /// 追帧未收敛时思考结束：先追加内容把追底目标抬高，在追底仍未落定时 <c>MarkDone</c>，
+    /// 通过 <c>ScrollViewer.LayoutUpdated</c> 逐帧记录被折叠行的行顶。
+    /// 判据：行顶不得出现向上（屏幕坐标增大）的单帧位移；连续三轮，每轮独立给结论。
+    /// </summary>
+    private async Task ReportThoughtEndChaseAsync(StringBuilder report)
+    {
+        const string text = "追帧结束样本：第一行。\n第二行。\n第三行。\n第四行。\n第五行。\n第六行。";
+        if (_scroll is null || _vm is not { } vm || vm.ActiveSessionRuntime is not { } runtime)
+        {
+            report.AppendLine("thought.end.chase <no-host>");
+            return;
+        }
+        if (runtime.Replaying || !vm.ShowThinking)
+        {
+            report.AppendLine($"thought.end.chase skipped replaying={runtime.Replaying} showThinking={vm.ShowThinking}");
+            return;
+        }
+
+        for (var round = 1; round <= 3; round++)
+        {
+            ThoughtRow? created = null;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                created = new ThoughtRow(text, timed: false)
+                {
+                    Seq = runtime.NextRowSeq(),
+                    FoldMode = FoldMode.Preview,
+                };
+                runtime.SuppressRowEvents = true;
+                try
+                {
+                    runtime.Rows.Add(new SystemRow($"追帧样本 {round}：前置断行"));
+                    runtime.Rows.Add(created);
+                    runtime.Rows.Add(new SystemRow($"追帧样本 {round}：后置断行"));
+                }
+                finally
+                {
+                    runtime.SuppressRowEvents = false;
+                }
+                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+                vm.NormalizeDisplayRuns();
+            });
+            if (created is not { } row)
+            {
+                report.AppendLine($"thought.end.chase round={round} <no-row>");
+                return;
+            }
+
+            await SettleAsync();
+            await ScrollToBottomAsync();
+            await SettleAsync();
+            var preGrowth = await ReadThoughtFoldSnapshotAsync(row);
+            if (preGrowth is not { } pre)
+            {
+                report.AppendLine($"thought.end.chase round={round} <no-span>");
+                continue;
+            }
+
+            // 增长量要明显大于折叠量：追底目标抬高后，偏移会经过「新旧底部之间」的夹回窗口。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                runtime.SuppressRowEvents = true;
+                try
+                {
+                    for (var i = 0; i < 12; i++) runtime.Rows.Add(new SystemRow($"追帧样本 {round}：增量 {i}"));
+                }
+                finally
+                {
+                    runtime.SuppressRowEvents = false;
+                }
+                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            });
+
+            var samples = new List<(double Top, double Offset, double Extent, int Frame)>();
+            // 布局拍一帧内可能连跑多趟（夹回 → 换留白 → 还原偏移），其中的中间态不会交付绘制；
+            // 交付给合成器的状态以动画帧采样为准（<see cref="AnimationFrameSampler"/>）。
+            var frameSamples = new List<(double Top, double Offset, double Extent, double Reserve)>();
+            var frameNo = 0;
+            var scrollEvents = new List<string>();
+            double SampleFrame()
+            {
+                frameNo++;
+                if (_scroll is null) return double.NaN;
+                var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+                    .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
+                var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
+                if (top is null) return double.NaN;
+                frameSamples.Add((top.Value.Y, _scroll.Offset.Y, _scroll.Extent.Height,
+                    TranscriptAutoScroll.Of(_scroll)?.ShrinkReservePx ?? 0));
+                return top.Value.Y;
+            }
+            void OnLayout(object? sender, EventArgs e)
+            {
+                if (_scroll is null) return;
+                var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+                    .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
+                var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
+                if (top is null) return;
+                samples.Add((top.Value.Y, _scroll.Offset.Y, _scroll.Extent.Height, frameNo));
+            }
+            void OnScroll(object? sender, ScrollChangedEventArgs e)
+            {
+                if (_scroll is null) return;
+                scrollEvents.Add($"d={e.OffsetDelta.Y:0.#}/{e.ExtentDelta.Y:0.#} " +
+                                 $"off={_scroll.Offset.Y:0.#} ext={_scroll.Extent.Height:0.#} " +
+                                 $"pad={_scroll.Padding.Bottom:0.#} " +
+                                 $"res={TranscriptAutoScroll.Of(_scroll)?.ShrinkReservePx:0.#}");
+            }
+
+            _scroll.LayoutUpdated += OnLayout;
+            _scroll.ScrollChanged += OnScroll;
+            using var frameSampler = new AnimationFrameSampler(this, () => SampleFrame());
+            var marked = false;
+            var remainingAtMark = double.NaN;
+            var shrink = Math.Max(0, pre.RowHeight - 15);
+            var threshold = Math.Max(9, shrink * 0.6);
+            try
+            {
+                frameSampler.Start();
+                for (var i = 0; i < 90 && !marked; i++)
+                {
+                    await Task.Delay(8);
+                    var now = await ReadThoughtFoldSnapshotAsync(row);
+                    if (now is not { } s) break;
+                    if (s.Extent - (s.Offset + s.Viewport) > threshold) continue;
+                    remainingAtMark = s.Extent - (s.Offset + s.Viewport);
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        row.MarkDone(runtime.ThinkingFoldMode);
+                        vm.NormalizeDisplayRuns();
+                    });
+                    marked = true;
+                }
+                await Task.Delay(420);
+            }
+            finally
+            {
+                frameSampler.Dispose();
+                _scroll.LayoutUpdated -= OnLayout;
+                _scroll.ScrollChanged -= OnScroll;
+            }
+
+            var falling = samples.Where(s => double.IsFinite(s.Top)).ToList();
+            var layoutIncrease = MaxTopIncrease(falling.Select(s => s.Top).ToList());
+            // 每帧交付绘制的布局拍：同帧内的多趟布局中间态不会上屏，单独统计以免把中间态当位移。
+            var committedTops = CommittedPerFrame(falling.Select(s => (s.Top, s.Frame)).ToList());
+            var layoutCrossFrameIncrease = MaxTopIncrease(committedTops);
+            var frames = frameSamples.Where(s => double.IsFinite(s.Top)).ToList();
+            var frameIncrease = MaxTopIncrease(frames.Select(s => s.Top).ToList());
+
+            // 折叠后再追加一段：留白被增长吃掉，追底回到新底部。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                runtime.SuppressRowEvents = true;
+                try
+                {
+                    for (var i = 0; i < 6; i++) runtime.Rows.Add(new SystemRow($"追帧样本 {round}：收尾 {i}"));
+                }
+                finally
+                {
+                    runtime.SuppressRowEvents = false;
+                }
+                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            });
+            await SettleAsync();
+            var settled = await ReadThoughtFoldSnapshotAsync(row);
+            var landed = settled is { } f && f.Extent - (f.Offset + f.Viewport) < 1.5;
+            var reclaimed = settled is { } r && r.Reserve <= 0.5;
+            report.AppendLine($"thought.end.chase round={round} marked={marked} shrink={shrink:0.#} " +
+                              $"remainingAtMark={remainingAtMark:0.#} layoutSamples={falling.Count} " +
+                              $"layoutIncrease={layoutIncrease:0.#} layoutCrossFrameIncrease={layoutCrossFrameIncrease:0.#} " +
+                              $"committedFrames={committedTops.Count}");
+            report.AppendLine($"thought.end.chase.frames round={round} samples={frames.Count} " +
+                              $"maxIncrease={frameIncrease:0.#} reserveFrames={frames.Count(s => s.Reserve > 0.5)} " +
+                              $"tops=[{string.Join(',', frames.Select(s => $"{s.Top:0.#}"))}]");
+            if (falling.Count > 0)
+            {
+                var head = falling.Take(6).Select(s => $"{s.Top:0.#}");
+                var tail = falling.Skip(Math.Max(0, falling.Count - 6)).Select(s => $"{s.Top:0.#}");
+                report.AppendLine($"thought.end.chase.tops round={round} head=[{string.Join(',', head)}] " +
+                                  $"tail=[{string.Join(',', tail)}]");
+            }
+            var nearMark = scrollEvents.Skip(Math.Max(0, scrollEvents.Count - 8));
+            report.AppendLine($"thought.end.chase.events round={round} count={scrollEvents.Count} " +
+                              $"tail=[{string.Join(" | ", nearMark)}]");
+            report.AppendLine(settled is { } s2 ? s2.Describe($"thought.end.chase.settled round={round}") : "thought.end.chase.settled <no-span>");
+            report.AppendLine(marked && frames.Count >= 5 && frameIncrease <= 1.5
+                              && (double.IsNaN(layoutCrossFrameIncrease) || layoutCrossFrameIncrease <= 1.5)
+                              && landed && reclaimed
+                ? $"thought.end.chase round={round} ok=True"
+                : $"thought.end.chase round={round} ok=False（行顶下移 已渲染帧={frameIncrease:0.#}px " +
+                  $"每帧布局={layoutCrossFrameIncrease:0.#}px / frames={frames.Count} landed={landed} reclaimed={reclaimed}）");
+        }
+    }
+
+    private readonly record struct ThoughtFoldSnapshot(
+        FoldMode Fold, bool Running, bool InDisplay, double RowHeight, double RowTop,
+        double Offset, double Extent, double Viewport, string Mode, double Reserve)
+    {
+        public string Describe(string stage) =>
+            $"{stage} fold={Fold} running={Running} inDisplay={InDisplay} rowH={RowHeight:0.#} " +
+            $"rowTop={RowTop:0.#} offset={Offset:0.#} extent={Extent:0.#} viewport={Viewport:0.#} " +
+            $"mode={Mode} reserve={Reserve:0.#}";
+    }
+
+    private async Task<ThoughtFoldSnapshot?> ReadThoughtFoldSnapshotAsync(ThoughtRow row)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_scroll is null) return (ThoughtFoldSnapshot?)null;
+            var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+                .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
+            var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
+            return new ThoughtFoldSnapshot(
+                row.FoldMode, row.IsRunning, _vm?.DisplayRows.Contains(row) == true,
+                presenter?.Bounds.Height ?? double.NaN, top?.Y ?? double.NaN,
+                _scroll.Offset.Y, _scroll.Extent.Height, _scroll.Viewport.Height,
+                TranscriptAutoScroll.Of(_scroll)?.State.ToString() ?? "?",
+                TranscriptAutoScroll.Of(_scroll)?.ShrinkReservePx ?? 0);
+        });
+    }
+
+    /// <summary>
+    /// 新尾行平滑跟随（对齐 ChatACP <c>smoothFollowToBottom</c>）：贴底追加一行后逐帧采样偏移，
+    /// 必须出现多个中间值并在若干帧内收敛到新底部；一次性跳到底会让首拍就等于终值。
+    /// </summary>
+    private async Task ReportSmoothFollowAsync(StringBuilder report)
+    {
+        if (_scroll is null || _vm is not { } vm)
+        {
+            report.AppendLine("follow.smooth <no-scroll>");
+            return;
+        }
+        if (vm.ActiveSessionRuntime is not { Replaying: false } runtime)
+        {
+            report.AppendLine("follow.smooth <no-live-runtime>");
+            return;
+        }
+
+        await ScrollToBottomAsync();
+        await SettleAsync();
+        var startOffset = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+        await Dispatcher.UIThread.InvokeAsync(() => runtime.Rows.Add(new SystemRow("平滑跟随探针：新尾行")));
+
+        var offsets = new List<double>();
+        for (var i = 0; i < 20; i++)
+        {
+            await Task.Delay(16);
+            offsets.Add(await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y));
+        }
+        await Task.Delay(260);
+        var final = await Dispatcher.UIThread.InvokeAsync(() =>
+            $"offset={_scroll.Offset.Y:0.#} extent={_scroll.Extent.Height:0.#} " +
+            $"remaining={_scroll.Extent.Height - (_scroll.Offset.Y + _scroll.Viewport.Height):0.#} " +
+            $"mode={TranscriptAutoScroll.Of(_scroll)?.State} chase={TranscriptAutoScroll.Of(_scroll)?.ChaseFrames}");
+        var distinct = offsets.Distinct().Count();
+        var monotonic = offsets.Zip(offsets.Skip(1), (a, b) => b >= a - 0.5).All(x => x);
+        report.AppendLine($"follow.smooth start={startOffset:0.#} samples=[{string.Join(',', offsets.Select(o => $"{o:0.#}"))}]");
+        report.AppendLine($"follow.smooth distinct={distinct} frames={offsets.Count} monotonic={monotonic} {final}");
+        report.AppendLine(distinct >= 3 && monotonic
+            ? "follow.smooth ok=True"
+            : "follow.smooth ok=False（期望多拍逼近且不回退）");
     }
 
     /// <summary>思考尾部预览的几何：裁剪窗口、正文总高、Markdown 尾块与真实末尾文本。</summary>
@@ -3025,5 +3560,62 @@ public partial class MainWindow
         var delta = before.Top is { } bt && after.Top is { } at ? at - bt : double.NaN;
         return $"{stage} focused={focused} offset={before.Offset:0}→{after.Offset:0} " +
                $"rowTopΔ={delta:0.0} mode={before.Mode}→{after.Mode}";
+    }
+
+    /// <summary>
+    /// 会话内容列居中：宽栏 + 右栏关闭时，会话流 / 粘性提示 / 变更条与输入卡落在同一条列上，
+    /// 列中线与中栏中线重合，右侧浮动件贴列右缘。
+    /// 右栏打开时中栏 ≤ 909，这一列等价于铺满，所以必须在右栏关闭的宽栏状态下量。
+    /// </summary>
+    private async Task RunChatColumnProbeAsync(string dir)
+    {
+        var report = new StringBuilder();
+        report.AppendLine("# 会话内容列居中（右栏关闭 / 1440 窗宽）");
+
+        var wasOpen = _vm?.DetailsOpen ?? false;
+        var wasWidth = Bounds.Width;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is { DetailsOpen: true }) _vm.ToggleDetailsCommand.Execute(null);
+            Width = Math.Max(wasWidth, 1440);
+        });
+        await Task.Delay(700);
+
+        report.AppendLine(await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var header = this.FindControl<Border>("ChatHeader");
+            var column = FindNamed<DockPanel>("TranscriptColumn");
+            var composer = this.FindControl<Border>("ComposerShell");
+            var sticky = FindNamed<Border>("StickyPrompt");
+            var changes = FindNamed<Border>("ChangesBar");
+            var jump = FindNamed<Border>("ChatJumpWrap");
+            var plan = FindNamed<Border>("ChatPlanPill");
+            var headerAt = header?.TranslatePoint(new Point(0, 0), this);
+            var columnAt = column?.TranslatePoint(new Point(0, 0), this);
+            var composerAt = composer?.TranslatePoint(new Point(0, 0), this);
+            var jumpAt = jump?.TranslatePoint(new Point(0, 0), this);
+            var planAt = plan?.TranslatePoint(new Point(0, 0), this);
+            var paneMid = header is null || headerAt is null ? -1 : headerAt.Value.X + header.Bounds.Width / 2;
+            var columnMid = column is null || columnAt is null ? -1 : columnAt.Value.X + column.Bounds.Width / 2;
+            return $"window={Bounds.Width:0.#} pane={(header?.Bounds.Width ?? -1):0.#} " +
+                   $"column={(column?.Bounds.Width ?? -1):0.#} columnMid={columnMid:0.#} paneMid={paneMid:0.#} " +
+                   $"composer={(composer?.Bounds.Width ?? -1):0.#} composerLeft={(composerAt?.X ?? -1):0.#} " +
+                   $"columnLeft={(columnAt?.X ?? -1):0.#} stickyW={(sticky?.Width ?? -1):0.#} " +
+                   $"changes={(changes?.Bounds.Width ?? -1):0.#} changesVisible={changes?.IsEffectivelyVisible} " +
+                   $"jumpRight={(jump is null || jumpAt is null ? -1 : jumpAt.Value.X + jump.Bounds.Width):0.#} " +
+                   $"planRight={(plan is null || planAt is null ? -1 : planAt.Value.X + plan.Bounds.Width):0.#} " +
+                   $"planVisible={plan?.IsEffectivelyVisible} " +
+                   $"expectedRightEdge={(paneMid < 0 ? -1 : paneMid + 877 / 2 - 14):0.#}";
+        }));
+
+        await CaptureAsync("00s-chat-column-wide", report);
+        File.WriteAllText(Path.Combine(dir, "00s-chat-column.probe.txt"), report.ToString());
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (wasOpen && _vm is { DetailsOpen: false }) _vm.ToggleDetailsCommand.Execute(null);
+            Width = wasWidth;
+        });
+        await Task.Delay(400);
     }
 }

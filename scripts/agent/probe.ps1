@@ -1,0 +1,156 @@
+<#
+探针反馈环统一入口（docs/design/todo/2026-12-09-probe-feedback-loop.md）。
+
+用法：
+    pwsh -File scripts/agent/probe.ps1 build [-Force]
+    pwsh -File scripts/agent/probe.ps1 shot [-Scenario fold] [-Dir <dir>] [-Autorun "文本"] [-Live] [-Full] [-NoBuild]
+    pwsh -File scripts/agent/probe.ps1 assert [-Dir <dir>] [-Json]
+    pwsh -File scripts/agent/probe.ps1 logs [-Dir <dir>] [-Tail 40]
+    pwsh -File scripts/agent/probe.ps1 ps
+
+判据：退出码 0 全绿 / 1 有红 / 2 探针没跑完（应用自己按 probe.json 收口，见 Services/ProbeSummary.cs）。
+产物走影子目录 artifacts\probe\bin，不与正在运行的 Coax.Desktop 争 bin 的句柄；证据默认 artifacts\probe\last。
+默认快探针档位（COAX_PROBE_FAST=1）：跳过截图 / 布局树 / 样式转储，采样与断言照跑；-Full 跑全量取证。
+#>
+param(
+    [Parameter(Position = 0)][ValidateSet('build', 'shot', 'assert', 'logs', 'ps')][string]$Command = 'shot',
+    [Parameter(Position = 1)][string]$Scenario = 'fold',
+    [string]$Dir,
+    [string]$Autorun,
+    [switch]$Live,
+    [switch]$Full,
+    [switch]$NoBuild,
+    [switch]$Force,
+    [switch]$Json,
+    [int]$Tail = 40
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$shadowDir = Join-Path $repo 'artifacts\probe\bin'
+if (-not $Dir) { $Dir = Join-Path $repo 'artifacts\probe\last' }
+$Dir = [IO.Path]::GetFullPath($Dir)
+
+# 场景表：环境变量 + mock 默认 autorun（fold 探针要等 probe_tail，得先有一轮）。
+$scenarios = [ordered]@{
+    'fold'             = @{ Env = 'COAX_PROBE_FOLD';                Value = '1'; Autorun = '列出当前目录文件' }
+    'fold-restart'     = @{ Env = 'COAX_PROBE_FOLD';                Value = 'restart'; Autorun = '列出当前目录文件' }
+    'chat-column'      = @{ Env = 'COAX_PROBE_CHAT_COLUMN';         Value = '1'; Autorun = '列出当前目录文件' }
+    'goal'             = @{ Env = 'COAX_PROBE_GOAL';                Value = '1'; Autorun = '列出当前目录文件' }
+    'selection'        = @{ Env = 'COAX_PROBE_TRANSCRIPT_SELECTION'; Value = '1'; Autorun = '列出当前目录文件' }
+    'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
+    'source-control'   = @{ Env = 'COAX_PROBE_SOURCECONTROL';       Value = '1'; Autorun = '列出当前目录文件' }
+    'backlog'          = @{ Env = 'COAX_PROBE_BACKLOG';             Value = '1'; Autorun = '列出当前目录文件' }
+    'sessions'         = @{ Env = 'COAX_PROBE_SESSIONS';            Value = '1'; Autorun = '列出当前目录文件' }
+    'visual'           = @{ Env = 'COAX_PROBE_VISUAL';              Value = '1'; Autorun = '列出当前目录文件' }
+    'a11y'             = @{ Env = 'COAX_PROBE_A11Y';                Value = '1'; Autorun = '列出当前目录文件' }
+    'agent-terminals'  = @{ Env = 'COAX_PROBE_AGENT_TERMINALS';     Value = '1'; Autorun = '列出当前目录文件' }
+    'terminal-pages'   = @{ Env = 'COAX_PROBE_TERMINAL_PAGES';      Value = '1'; Autorun = '列出当前目录文件' }
+    'terminal-soak'    = @{ Env = 'COAX_PROBE_TERMINAL_SOAK';       Value = '10'; Autorun = '列出当前目录文件' }
+    'term-parity'      = @{ Env = 'COAX_PROBE_TERM_PARITY';         Value = '1'; Autorun = '列出当前目录文件' }
+}
+
+function Write-SummaryHint {
+    $summary = Join-Path $Dir 'probe.json'
+    if (-not (Test-Path -LiteralPath $summary)) { return }
+    $json = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
+    Write-Output ("PROBE {0} total={1} pass={2} fail={3} elapsedMs={4}" -f
+        $json.probe, $json.total, $json.passed, $json.failed, $json.elapsedMs)
+    foreach ($assertion in $json.assertions) {
+        if (-not $assertion.ok) { Write-Output ("PROBE-FAIL {0} :: {1}" -f $assertion.stage, $assertion.detail) }
+    }
+}
+
+switch ($Command) {
+    'build' {
+        $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true }
+        if ($Force) { $buildArgs.Force = $true }
+        & (Join-Path $repo 'build.ps1') @buildArgs
+        exit $LASTEXITCODE
+    }
+
+    'shot' {
+        if (-not $scenarios.Contains($Scenario)) {
+            Write-Output ("UNKNOWN-SCENARIO {0}；可用：{1}" -f $Scenario, ($scenarios.Keys -join ', '))
+            exit 2
+        }
+        $spec = $scenarios[$Scenario]
+        if (-not $NoBuild) {
+            & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate
+            if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+        }
+
+        # 旧报告必须清掉：assert 只看 probe.json，留着上一轮的绿结果会掩盖本轮没跑完。
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*.probe.txt' -or $_.Name -eq 'probe.json' } |
+            Remove-Item -Force
+
+        $env:COAX_PROBE_FAST = if ($Full) { '0' } else { '1' }
+        Set-Item -Path ("env:" + $spec.Env) -Value $spec.Value
+        if (-not $Autorun) { $Autorun = $spec.Autorun }
+
+        $runArgs = @{
+            Dev      = $true
+            NoBuild  = $true
+            OutDir   = $shadowDir
+            Shot     = $Dir
+            ShotExit = $true
+            Quiet    = $true
+            Wait     = $true
+        }
+        if ($Autorun) { $runArgs.AutoRun = $Autorun }
+        if ($Live) { $runArgs.Live = $true }
+
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        & (Join-Path $repo 'run.ps1') @runArgs
+        $code = $LASTEXITCODE
+        Write-Output ("PROBE-WALL {0:N1}s scenario={1} fast={2} dir={3} exit={4}" -f
+            $clock.Elapsed.TotalSeconds, $Scenario, (-not $Full), $Dir, $code)
+        Write-SummaryHint
+        exit $code
+    }
+
+    'assert' {
+        $summary = Join-Path $Dir 'probe.json'
+        if (-not (Test-Path -LiteralPath $summary)) {
+            Write-Output ("PROBE-INCOMPLETE 没有 {0}（先跑 probe.ps1 shot，或探针没跑完）" -f $summary)
+            exit 2
+        }
+        if ($Json) { Get-Content -Raw -LiteralPath $summary }
+        else { Write-SummaryHint }
+        $json = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
+        if ($json.failed -gt 0) { exit 1 }
+        exit 0
+    }
+
+    'logs' {
+        $summary = Join-Path $Dir 'probe.json'
+        if (Test-Path -LiteralPath $summary) { Write-SummaryHint } else { Write-Output "PROBE-INCOMPLETE 没有 probe.json" }
+        $errPath = Join-Path $Dir 'err.txt'
+        if (Test-Path -LiteralPath $errPath) {
+            $errBytes = (Get-Item -LiteralPath $errPath).Length
+            Write-Output ("PROBE-STDERR {0} bytes" -f $errBytes)
+            if ($errBytes -gt 0) { Get-Content -LiteralPath $errPath -Tail $Tail }
+        }
+        foreach ($report in @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.probe.txt' -ErrorAction SilentlyContinue)) {
+            Write-Output ("── {0} (tail {1}) ──" -f $report.Name, $Tail)
+            Get-Content -LiteralPath $report.FullName -Tail $Tail |
+                Where-Object { $_ -match 'ok=|\.assert\.|fail|fail（' }
+        }
+    }
+
+    'ps' {
+        $shadowExe = Join-Path $shadowDir 'Coax.Desktop.exe'
+        $procs = @(Get-Process -Name 'Coax.Desktop', 'Coax.MockAgent' -ErrorAction SilentlyContinue)
+        if ($procs.Count -eq 0) { Write-Output 'PROBE-PS <none>'; exit 0 }
+        foreach ($proc in $procs) {
+            $exe = ''
+            try { $exe = $proc.Path } catch { }
+            $kind = if ($exe -and $exe -ieq $shadowExe) { 'shadow' } elseif ($exe) { 'running' } else { 'unknown' }
+            Write-Output ("{0} pid={1} kind={2} started={3:HH:mm:ss} path={4}" -f
+                $proc.ProcessName, $proc.Id, $kind, $proc.StartTime, $exe)
+        }
+        exit 0
+    }
+}

@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-08。目录按状态划分，57 篇文档：待实现 4 篇、已完成 40 篇、废弃 13 篇。
+> 最后整理：2026-12-09。目录按状态划分，62 篇文档：待实现 6 篇、已完成 43 篇、废弃 13 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 40 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 6 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 43 |
 | `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 13 |
 
 本目录另有：
@@ -16,10 +16,12 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（4）
+## 2. 待实现（6）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `todo/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折；已展开的「显示更早」不再被预算裁回 | 已落地：build / Fold 单测 / Spike 13 项 / 全量折叠探针 31/31 全绿；真机 `-Live` 目视验收待办 |
+| `todo/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | 部分落地：P0-1 / P0-2 / P1-4 / P1-5 已完成；P0-3 未开始，40 s 目标未达成（fold 快档约 140 s） |
 | `todo/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP | 方案与验收口径已定，代码未落地 |
 | `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果、回合快照 | 需求 1 / 2 已落地；需求 3 按 §8 的「发送时基线 + 完成时 end」重做 |
 | `todo/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现、一致性验收通过；六格矩阵与 A 链实测见 §8 |
@@ -27,10 +29,13 @@
 
 其余证据缺口见 `BACKLOG.md` §3。
 
-## 3. 已完成（40）
+## 3. 已完成（43）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-09-thought-end-scroll-drift.md` | 思考结束后内容逐轮上移：跟随 / 跳底落点改按「内容末尾」计算，还原窗口内的增长记账后交还留白 | 构建 0/0；改动后 fold 快档两次 31/31 与 30/31（另一红为既有 `anchor.following` 时序项）；视觉待用户实测 |
+| `done/2026-12-09-chat-column-centered.md` | 右栏关闭时 Chat 内容列居中：会话流 / 粘性提示 / 变更条与输入卡同宽（877 封顶）同中线 | 1440 宽右栏关闭实测列宽 877、左缘 420 与输入卡一致；整轮 120 PNG / `err.txt` 0 字节 |
+| `done/2026-12-09-thought-end-scroll-jank.md` | 思考结束不再让会话流回滚：折叠三态保持原样，贴底收缩时补等量底部留白锚住视口，增长时回吐 | `thought.end` before/after 行顶与 offset 全等；`tool.click.collapse` / `scrollIntoView` 全绿；`follow.smooth` 8–9 个中间值 |
 | `done/2026-12-08-coax-transcript-grok-source.md` | 会话历史改读 Grok 档案（B+）：移除 `SessionJournal`，载入 / 「显示更早」都走 `updates.jsonl` | `Coax.Spike transcript` + 201.9 MB 会话 mock 翻页取证 |
 | `done/2026-12-07-transcript-scroll-stability.md` | 会话流滚动稳定：点击折叠 / 滚轮 / 拖动不跳 | 局部重整、锚点与逐行高度面板已落地；mock 探针全绿，`-Live` 待验收 |
 | `done/2026-09-02-worker-server-dotnet-vue.md` | Worker Server v3 设计 | 面板与 ASP.NET 宿主部分已移除，`server/ChatACP.WorkerServer.Core` 仍在 |

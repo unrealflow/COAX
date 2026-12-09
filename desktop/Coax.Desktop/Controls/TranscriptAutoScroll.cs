@@ -287,6 +287,19 @@ public sealed class TranscriptAutoScroll : IDisposable
     private bool _pointerActive;
     /// <summary>用户主动改布局（折叠 / 显示更早）期间挂起追底；内容长高也不把视口拽走。</summary>
     private int _layoutHold;
+    /// <summary>行为接管前的底部内边距；收缩吸收只在其上叠加留白。</summary>
+    private double _paddingBaseBottom;
+    /// <summary>当前为吸收内容收缩而追加的底部留白（px）。新内容增长时等价回吐。</summary>
+    private double _shrinkReserve;
+    /// <summary>上一次 <c>ScrollChanged</c> 时的留白；用它把留白自身的变化从 Extent 变化里扣掉。</summary>
+    private double _shrinkReserveSeen;
+    /// <summary>夹回还原待办期间到来的内容增长量；还原兑现时按量交还留白（不记账留白会永久多留）。</summary>
+    private double _deferredReclaim;
+    /// <summary>夹回后要还原的偏移；留白计入布局后兑现（NaN = 无待办）。</summary>
+    private double _pendingRestoreOffset = double.NaN;
+    private bool _restoreHooked;
+    /// <summary>还原尝试次数（布局拍与帧拍合计）；留白一直撑不到原位就按可达偏移兑现。</summary>
+    private int _restoreAttempts;
     private double _pointerStartTop;
     private Point? _pointerStartPoint;
     private bool _dragIntentRaised;
@@ -299,6 +312,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     private TranscriptAutoScroll(ScrollViewer host)
     {
         _host = host;
+        _paddingBaseBottom = host.Padding.Bottom;
         _followTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(FollowFrameMs), DispatcherPriority.Render,
             (_, _) => Tick());
         _host.ScrollChanged += OnScrollChanged;
@@ -326,6 +340,15 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>当前追帧要求的收敛帧数（2 = 流式，12 = 新尾行），供探针核对。</summary>
     public int ChaseFrames => _chaseFrames;
 
+    /// <summary>为吸收内容收缩追加的底部留白（px），供探针核对。</summary>
+    public double ShrinkReservePx => _shrinkReserve;
+
+    /// <summary>当前布局锚定深度（用户改布局期间挂起追底），供探针核对。</summary>
+    public int LayoutHoldDepth => _layoutHold;
+
+    /// <summary>夹回补偿还差几次尝试才兑现（0 = 无待办），供探针核对。</summary>
+    public int RestorePendingPasses => double.IsNaN(_pendingRestoreOffset) ? 0 : _restoreAttempts + 1;
+
     /// <summary>距底部还有多少像素（<c>Extent - Offset - Viewport</c>）。</summary>
     public double RemainingPixels => Remaining;
 
@@ -333,6 +356,8 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        // 宿主控件可能被模板复用：把吸收收缩的留白还原，别把旧回合的空白留在新视图上。
+        ResetShrinkReserve();
         _followTimer.Stop();
         CancelHydration();
         _host.ScrollChanged -= OnScrollChanged;
@@ -368,6 +393,12 @@ public sealed class TranscriptAutoScroll : IDisposable
     private bool AtTrueEnd => GetAtEndProbe(_host)?.Invoke() ?? AtBottom;
 
     private double MaxOffset => Math.Max(0, _host.Extent.Height - _host.Viewport.Height);
+
+    /// <summary>
+    /// 跟随落点：内容末尾，不含吸收收缩追加的底部留白。留白只是夹回时的撑杆，
+    /// 把视口追进留白会让整段内容逐轮上移。
+    /// </summary>
+    private double FollowTarget => Math.Max(0, MaxOffset - _shrinkReserve);
 
     /// <summary>动效是否应当退化为瞬时（<see cref="MotionPolicy"/> 关 / <c>noMotion</c> 类）。</summary>
     private bool MotionOff
@@ -408,6 +439,7 @@ public sealed class TranscriptAutoScroll : IDisposable
         _hydrationRetried = false;
         _followTimer.Stop();
         _converge = 0;
+        ResetShrinkReserve();
         var wasBrowsing = _mode == Mode.Browsing;
         SetMode(wasBrowsing ? Mode.Following : Mode.Hydrating);
         JumpToEnd();
@@ -420,6 +452,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         CancelHydration();
         _hydrationRetried = false;
+        ResetShrinkReserve();
         SetMode(Mode.Following);
         _converge = 0;
         if (immediate || MotionOff) JumpToEnd();
@@ -430,6 +463,107 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         _followTimer.Stop();
         _layoutHold++;
+    }
+
+    private const double MaxShrinkReserve = 1500;
+
+    /// <summary>
+    /// 吸收一次夹回：先把夹回量补成底部留白，再在留白计入布局后把偏移还原到夹回前，
+    /// 让折叠那一帧的视口完全不动。只加留白不还原偏移，视口会先被夹下去再追回来，
+    /// 追帧未收敛时尤其明显。
+    /// </summary>
+    private void AbsorbShrink(double oldOffset)
+    {
+        if (oldOffset <= 0.5) return;
+        _pendingRestoreOffset = oldOffset;
+        _restoreAttempts = 0;
+        if (!_restoreHooked)
+        {
+            _restoreHooked = true;
+            _host.LayoutUpdated += OnLayoutForRestore;
+        }
+        // 留白若已计入当前几何，立刻还原；否则等布局。
+        TryRestoreOffset();
+        // 不追帧的状态（browsing）没有每帧 Tick 兜底：在下一帧渲染前再试一次。
+        ScheduleRestoreRetry();
+    }
+
+    private void OnLayoutForRestore(object? sender, EventArgs e) => TryRestoreOffset();
+
+    private void ScheduleRestoreRetry()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || double.IsNaN(_pendingRestoreOffset)) return;
+            TryRestoreOffset();
+            if (!double.IsNaN(_pendingRestoreOffset)) ScheduleRestoreRetry();
+        }, DispatcherPriority.Render);
+    }
+
+    private void TryRestoreOffset()
+    {
+        if (_disposed || double.IsNaN(_pendingRestoreOffset)) return;
+        var target = _pendingRestoreOffset;
+        var max = MaxOffset;
+        // 改写 Padding 要走过一拍布局才会抬到 Extent：只等一拍会在夹回值上原地兑现，
+        // 留白随后生效却再没人来还原，折叠的 −101px 就成了净位移。留出几拍宽限。
+        if (max + 1 < target)
+        {
+            if (++_restoreAttempts > 12)
+            {
+                // 留白被上限截断：按可达的最大偏移兑现，别把追帧一直卡在待办上。
+                CancelPendingRestore();
+                WriteOffset(max);
+            }
+            return;
+        }
+
+        CancelPendingRestore();
+        WriteOffset(Math.Min(target, max));
+    }
+
+    private void CancelPendingRestore()
+    {
+        _pendingRestoreOffset = double.NaN;
+        _restoreAttempts = 0;
+        if (_restoreHooked)
+        {
+            _restoreHooked = false;
+            _host.LayoutUpdated -= OnLayoutForRestore;
+        }
+        // 待办期间攒下的内容增长：还原已兑现，留白按量交还（偏移已回到夹回前的位置）。
+        var deferred = _deferredReclaim;
+        _deferredReclaim = 0;
+        if (deferred > 0.5 && _shrinkReserve > 0)
+            SetShrinkReserve(_shrinkReserve - Math.Min(deferred, _shrinkReserve));
+    }
+
+    /// <summary>吸收一次真实的内容收缩（仅在偏移确实被夹回时调用）。</summary>
+    private void ReserveBottom(double amount)
+    {
+        if (amount <= 0.5 || _shrinkReserve >= MaxShrinkReserve) return;
+        SetShrinkReserve(_shrinkReserve + amount);
+    }
+
+    /// <summary>改写底部留白；留白计入 Extent 而不改 Viewport，因此偏移保持合法。</summary>
+    private void SetShrinkReserve(double next)
+    {
+        next = Math.Max(0, Math.Min(MaxShrinkReserve, next));
+        if (Math.Abs(next - _shrinkReserve) < 0.5) return;
+        _shrinkReserve = next;
+        var p = _host.Padding;
+        _host.Padding = new Thickness(p.Left, p.Top, p.Right, _paddingBaseBottom + _shrinkReserve);
+    }
+
+    /// <summary>显式导航 / 切会话：归还全部留白。调用方随后会重写偏移或钉底。</summary>
+    private void ResetShrinkReserve()
+    {
+        _deferredReclaim = 0;
+        CancelPendingRestore();
+        if (_shrinkReserve <= 0.5) return;
+        _shrinkReserve = 0;
+        var p = _host.Padding;
+        _host.Padding = new Thickness(p.Left, p.Top, p.Right, _paddingBaseBottom);
     }
 
     private void ReleaseLayoutHoldCore()
@@ -453,6 +587,7 @@ public sealed class TranscriptAutoScroll : IDisposable
         CancelHydration();
         _followTimer.Stop();
         _converge = 0;
+        ResetShrinkReserve();
         SetMode(Mode.Browsing);
         WriteOffset(offset);
     }
@@ -476,7 +611,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         _followTimer.Stop();
         _converge = 0;
-        WriteOffset(MaxOffset);
+        WriteOffset(FollowTarget);
     }
 
     /// <summary>
@@ -514,6 +649,12 @@ public sealed class TranscriptAutoScroll : IDisposable
             _followTimer.Stop();
             return;
         }
+        // 夹回补偿还没把视口还原：此刻追帧会把视口从原位推走，等还原后再继续。
+        if (!double.IsNaN(_pendingRestoreOffset))
+        {
+            TryRestoreOffset();
+            return;
+        }
 
         var now = _clock.Elapsed.Ticks;
         var rawDt = _lastTickTicks == 0 ? FollowFrameMs : (now - _lastTickTicks) * 1000.0 / Stopwatch.Frequency;
@@ -524,14 +665,20 @@ public sealed class TranscriptAutoScroll : IDisposable
         var budget = GetSmoothDurationMs(_host);
         if (budget > 0 && _chaseElapsedMs >= budget)
         {
-            WriteOffset(MaxOffset);
+            WriteOffset(FollowTarget);
             _followTimer.Stop();
             return;
         }
 
         // 每帧重读目标：虚拟化异步测高会让 Extent 在追帧途中继续长高。
-        var target = MaxOffset;
+        var target = FollowTarget;
         var delta = target - _host.Offset.Y;
+        if (delta < -1)
+        {
+            // 落点比当前偏移更靠上：底部是吸收收缩留下的留白，跟随不该把视口往回拽。
+            _followTimer.Stop();
+            return;
+        }
         if (Math.Abs(delta) < 1)
         {
             if (++_converge >= _chaseFrames)
@@ -598,7 +745,12 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     // ── 打断条件（对齐 ChatACP 的 intent 监听）──
 
-    private void RaiseIntent(IntentKind kind) => ScrollIntent?.Invoke(_host, kind);
+    private void RaiseIntent(IntentKind kind)
+    {
+        // 用户已接管滚动：把吸收收缩用的底部留白交还，避免旧回合的空白拖到新位置。
+        ResetShrinkReserve();
+        ScrollIntent?.Invoke(_host, kind);
+    }
 
     private void OnWheel(object? sender, PointerWheelEventArgs e)
     {
@@ -751,12 +903,55 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
+        if (_disposed) return;
+
+        // 内容收缩吸收：思考结束收成单行 / 工具收起会让内容高度骤减，ScrollViewer 随即把
+        // 偏移夹到新底部，已读内容整体下移（与流式追底合在一起就是来回滚）。
+        // 这里只补一段等量底部留白撑住 extent：折叠外观保持原样，视口不动；
+        // 后续内容增长时留白按增长量回吐，视图也不会二次跳。
+        //
+        // 内容变化量 = 本拍 Extent 变化 − 本拍自己追加的留白变化。不能拿
+        // `Extent − Padding` 直接当内容高度：留白写完到进 Extent 之间有一拍延迟，
+        // 那一拍会被误判成收缩，等留白生效又会被误判成增长，刚补的留白当场被收回。
+        var reserveDelta = _shrinkReserve - _shrinkReserveSeen;
+        _shrinkReserveSeen = _shrinkReserve;
+        var contentDelta = e.ExtentDelta.Y - reserveDelta;
+        if (_layoutHold == 0 && _mode != Mode.Hydrating)
+        {
+            // 夹回判定：ScrollViewer 只在「位移前的偏移超过新的最大偏移」时改写偏移，
+            // 且一定写成新的最大偏移。此时差值就是被夹回的量；无论之前完全贴底还是
+            // 追帧尚未收敛，把这部分补成底部留白，视口就不动。
+            // 虚拟化重估与 ScrollIntoView 跳转不会同时满足「当前偏移 == 新底部」且
+            // 「旧偏移 > 新底部」这两条，不会被误吸收。
+            var oldOffset = _host.Offset.Y - e.OffsetDelta.Y;
+            var maxOffset = MaxOffset;
+            var clampedToFloor = contentDelta < -0.5
+                                 && e.OffsetDelta.Y < -0.5
+                                 && Math.Abs(_host.Offset.Y - maxOffset) <= 1
+                                 && oldOffset > maxOffset + 1;
+            if (clampedToFloor)
+            {
+                ReserveBottom(-e.OffsetDelta.Y);
+                AbsorbShrink(oldOffset);
+            }
+            else if (contentDelta > 0.5 && _shrinkReserve > 0)
+            {
+                // 还原待办期间不回吐：那时留白要撑住夹回前的底部，偏移还没回到原位。
+                // 先把增长量记账，还原兑现时再按量交还，否则这段留白会一直多留。
+                if (double.IsNaN(_pendingRestoreOffset))
+                    SetShrinkReserve(_shrinkReserve - Math.Min(contentDelta, _shrinkReserve));
+                else
+                    _deferredReclaim += contentDelta;
+            }
+        }
+
         // 锚定期间的高度变化是用户自己改的：不追底、也不改三态。
-        if (_disposed || _layoutHold > 0) return;
+        if (_layoutHold > 0) return;
         if (_mode == Mode.Hydrating) return;
 
         // 内容变高（流式分片 / 抽屉文本增长）在跟随态继续追；浏览态不拽回。
-        if (e.ExtentDelta.Y > 0.5 && _mode == Mode.Following) StartFollow(FollowConvergeFrames);
+        // 用扣掉留白变化的内容增量：留白本身抬高 Extent 不该启动追帧，否则视口会追进留白。
+        if (contentDelta > 0.5 && _mode == Mode.Following) StartFollow(FollowConvergeFrames);
 
         // 三态只由用户输入改写。虚拟化面板的 Extent 是「已实现行平均高度 × 未实现条数」
         // 的估算，滚动时均值本身在变，Extent 会漂移几千像素；拿它判断「到底」并恢复

@@ -8,7 +8,7 @@
     pwsh -File desktop\build-aot.ps1 -OutputDir D:\coax-aot
     pwsh -File desktop\build-aot.ps1 -Force               # 忽略未变判断，强制重发
     pwsh -File desktop\build-aot.ps1 -Tests               # 发布通过后跑 server 单测
-    pwsh -File desktop\build-aot.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent
+    pwsh -File desktop\build-aot.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent / Coax.AcpHost
     pwsh -File desktop\build-aot.ps1 -NoKill              # 产物被占用时不结束实例，退出码 3
 
 默认产物（run-aot.ps1 默认消费）：
@@ -38,6 +38,7 @@ $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime
 $exe = Join-Path $out 'Coax.Desktop.exe'
 $mockExe = Join-Path $out 'Coax.MockAgent.exe'
 $hostExe = Join-Path $out 'Coax.AcpHost.exe'
+$appNames = @('Coax.Desktop', 'Coax.MockAgent', 'Coax.AcpHost')
 $publishScript = Join-Path $desktop 'publish-aot.ps1'
 $testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'
 
@@ -64,7 +65,7 @@ if ($missing.Count -eq 0 -and -not $Force.IsPresent) {
 $skipBuild = ($missing.Count -eq 0) -and (-not $Force.IsPresent)
 
 if (-not $skipBuild) {
-    # 运行中的实例会锁住输出目录：默认结束本次启动的两个进程，等句柄释放。
+    # 运行中的实例会锁住输出目录：默认结束本次启动的三个进程，等句柄释放。
     if (Test-Path -LiteralPath $out) {
         $locked = @(Get-ChildItem -LiteralPath $out -File -Filter *.exe -ErrorAction SilentlyContinue |
             Where-Object {
@@ -77,7 +78,7 @@ if (-not $skipBuild) {
             })
         if (-not $Kill.IsPresent -and -not $NoKill.IsPresent -and $locked.Count -eq 0) {
             # exe 未被锁时也可能有实例在跑（只读映射）：按镜像路径结束，避免发布清理失败。
-            $locked = @(Get-Process -Name 'Coax.Desktop', 'Coax.MockAgent' -ErrorAction SilentlyContinue | ForEach-Object {
+            $locked = @(Get-Process -Name $appNames -ErrorAction SilentlyContinue | ForEach-Object {
                     try { if ($_.Path -and $_.Path.StartsWith($out, [StringComparison]::OrdinalIgnoreCase)) { $_ } } catch { }
                 })
         }
@@ -85,7 +86,7 @@ if (-not $skipBuild) {
             Write-Output ("BUILD-BLOCKED locked={0}（-NoKill：不自动结束实例）" -f $locked.Count)
             exit 3
         }
-        foreach ($proc in @(Get-Process -Name 'Coax.Desktop', 'Coax.MockAgent' -ErrorAction SilentlyContinue)) {
+        foreach ($proc in @(Get-Process -Name $appNames -ErrorAction SilentlyContinue)) {
             try {
                 if ($Kill.IsPresent -or ($proc.Path -and $proc.Path.StartsWith($out, [StringComparison]::OrdinalIgnoreCase))) {
                     Stop-Process -Id $proc.Id -Force -ErrorAction Stop
@@ -94,13 +95,13 @@ if (-not $skipBuild) {
             }
             catch { }
         }
-        for ($i = 0; $i -lt 40 -and (Test-Path -LiteralPath $exe); $i++) {
-            try {
-                $h = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-                $h.Dispose(); break
-            }
-            catch [System.UnauthorizedAccessException] { break }
-            catch { Start-Sleep -Milliseconds 250 }
+        # 等本次输出目录里的实例退干净：进程退出后才释放 exe 的映射。
+        for ($i = 0; $i -lt 40; $i++) {
+            $running = @(Get-Process -Name $appNames -ErrorAction SilentlyContinue | Where-Object {
+                    try { $_.Path -and $_.Path.StartsWith($out, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+                })
+            if ($running.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 250
         }
     }
 }

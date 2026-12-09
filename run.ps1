@@ -15,6 +15,7 @@
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotWait 30 -ShotExit -Wait
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotExit -Quiet -Wait   # 静默取证：不弹窗、不抢鼠标
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
+    pwsh -File run.ps1 -Dev -OutDir <dir>                # 跑影子产物（build.ps1 -OutDir 编出来的那份）
 
 默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）；源码比包体新、或包体形态
 不是 IL（例如手工放了别的产物）时会自动调用 build.ps1 重新发布。
@@ -41,16 +42,18 @@ param(
     [switch]$Quiet,
     [switch]$NoBuild,
     [switch]$NoLeader,
-    [switch]$Wait
+    [switch]$Wait,
+    [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
-$isDev = $Dev.IsPresent -or $Configuration -eq 'Debug'
+$isDev = $Dev.IsPresent -or $Configuration -eq 'Debug' -or $OutDir
 $tfm = 'net10.0'
 $pkgExe = Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
 $devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
-$exe = if ($isDev) { $devExe } else { $pkgExe }
+$shadowExe = if ($OutDir) { Join-Path ([IO.Path]::GetFullPath($OutDir)) 'Coax.Desktop.exe' } else { $null }
+$exe = if ($shadowExe) { $shadowExe } elseif ($isDev) { $devExe } else { $pkgExe }
 $mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\$tfm\Coax.MockAgent.exe"
 # publish.ps1 写的发布形态标记：默认纯 IL，与标记不符就重发（-NoBuild 时跳过）。
 $formTagPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
@@ -81,7 +84,8 @@ if ((-not $needBuild) -and (-not $isDev) -and (-not $NoBuild)) {
 if ((-not $needBuild) -and (-not $NoBuild)) {
     # 增量编译会重写 dll，但不会重写 apphost exe；取两者里最新的那个当时间基线。
     $stampCandidates = @($exe)
-    if ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.dll" }
+    if ($shadowExe) { $stampCandidates += Join-Path (Split-Path $shadowExe -Parent) 'Coax.Desktop.dll' }
+    elseif ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.dll" }
     $stamp = Get-Item $stampCandidates -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
@@ -97,6 +101,7 @@ if ($needBuild -and (-not $NoBuild)) {
     # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
     $buildArgs = @{ Configuration = $(if ($isDev) { $Configuration } else { 'Release' }) }
     if ($isDev) { $buildArgs.Dev = $true }
+    if ($shadowExe) { $buildArgs.OutDir = $OutDir; $buildArgs.Fast = $true }
     & (Join-Path $repo 'build.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }

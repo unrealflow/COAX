@@ -500,18 +500,21 @@
         </Grid>
       </Border>
       <Grid Grid.Row="1">
-    <!-- 左 12px 是 nx legacy `.messages` 的容器内边距（next.css 自身不带 padding，
-         但它与 `.messages` 同元素；实测参考截图里脊柱轨距面板左缘 25px = 12 + 轨道中心 13）。
-         nx 用 `scrollbar-gutter:stable` 常留滚动条槽位，Avalonia 的滚动条叠加在内容之上，
-         所以右侧固定留 16px 等价于该槽位。 -->
+    <!-- nx legacy `.messages` 的容器内边距是 12px（next.css 自身不带 padding，但它与 `.messages` 同元素；
+         实测参考截图里脊柱轨距面板左缘 25px = 12 + 轨道中心 13）。
+         现在内容列是居中的定宽列（宽 877 / 窄栏时 = 中栏 - 32）：左右各 16 与输入卡的
+         16 外边距同值，窄栏时两边距都是 16，宽栏时列中线落在中栏中线上。
+         nx 用 `scrollbar-gutter:stable` 常留滚动条槽位，Avalonia 的滚动条叠加在内容之上。 -->
     <!-- 点击会话流里的按钮会把焦点交给它；ScrollViewer 默认在焦点变化时 BringIntoView，
          表头只要半露在视口边缘就会把整段内容拽动（点击位置失锚）。
          阅读位置的锚定交给行锚点与三态，这里关掉焦点滚动。 -->
-    <ScrollViewer x:Name="TranscriptScroll" Padding="12,14,16,18"
+    <ScrollViewer x:Name="TranscriptScroll" Padding="16,14,16,18"
                   Background="{DynamicResource CoaxTranscriptGlow}"
                   BringIntoViewOnFocusChange="False"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <DockPanel>
+      <!-- 会话流内容列：与输入卡共用同一条居中栏（宽 877，实际宽度由 ApplyChatColumnWidths 按中栏宽写）。
+           宽栏时两侧留白，右栏打开时中栏 ≤ 909，这一栏等价于铺满。 -->
+      <DockPanel x:Name="TranscriptColumn" HorizontalAlignment="Center">
         <!-- 第三态：被行预算裁掉的历史只留一段有界摘要（轮数 / 工具计数 / 早期请求片段）。
              展开仍走下面对磁盘档案分页的「显示更早」。 -->
         <TextBlock DockPanel.Dock="Top" Classes="compactionSummary"
@@ -549,9 +552,9 @@
     </ScrollViewer>
 
     <!-- 粘性提示头（Grok Build 的 sticky prompt）：视口上方最近一条用户输入；
-         滚到该提示本身时隐藏，避免同一条消息出现两次。 -->
+         滚到该提示本身时隐藏，避免同一条消息出现两次。宽度跟随会话流内容列。 -->
     <Border x:Name="StickyPrompt" Classes="stickyPrompt" IsVisible="False"
-            VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="12,2,16,0"
+            VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,2,0,0"
             IsHitTestVisible="False">
       <TextBlock x:Name="StickyPromptText" Classes="stickyPromptText" Text=""
                  MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
@@ -615,7 +618,7 @@
 
     <!-- nx `.jump-bottom{right:14px;bottom:16px;width:30px;height:30px;border-radius:50%}`；
          有未读时切到 `.has-unread`（自适应宽 + 计数）。 -->
-    <Border Classes="jumpWrap" IsVisible="{Binding ShowJumpBottom}">
+    <Border x:Name="ChatJumpWrap" Classes="jumpWrap" IsVisible="{Binding ShowJumpBottom}">
       <Panel>
         <Button Classes="jumpBottom"
                 IsVisible="{Binding !HasUnread}"
@@ -630,7 +633,7 @@
     </Border>
 
     <!-- Goal / Plan 胶囊（V3.7）：Goal 按计划首条推导；点开浮层可逐条开关（置 cancelled / 恢复）。 -->
-    <Border Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
+    <Border x:Name="ChatPlanPill" Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
             Margin="0,12,14,0" IsVisible="{Binding HasPlan}"
             PointerPressed="OnGoalPillPressed" Cursor="Hand"
             ToolTip.Tip="Goal / Plan：点击展开，再点收起">
@@ -654,7 +657,7 @@
     </Border>
 
     <!-- Goal / Plan 浮层：编排状态在最上，下面是计划条目；条目点击切换 cancelled（灰色），再点恢复。 -->
-    <Border Classes="goalPanel" IsVisible="{Binding GoalOpen}"
+    <Border x:Name="ChatGoalPanel" Classes="goalPanel" IsVisible="{Binding GoalOpen}"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,46,14,0">
       <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
@@ -733,10 +736,11 @@
            在亮壁纸上就是一条横贯中栏的深色带（用户看到的那条黑线）。 -->
       <Panel Grid.Row="2" IsVisible="{Binding HasChanges}">
         <ctl:BackdropGlass x:Name="ChangesGlass" CornerRadius="0"
+                           HorizontalAlignment="Center"
                            LayerName="ChatWallpaperLayer" Image="{Binding Wallpaper}"
                            MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
                            ArtOpacity="{Binding WallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
-        <Border x:Name="ChangesBar" Classes="changes">
+        <Border x:Name="ChangesBar" Classes="changes" HorizontalAlignment="Center">
           <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
