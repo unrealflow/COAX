@@ -24,6 +24,9 @@ public partial class MainWindow
     private async Task RunPerfSceneProbeAsync(string dir)
     {
         var lines = new List<string>();
+        // MainWindowViewModel is created on window.Opened at Background priority; running before it
+        // made the whole perf suite bail out with vm=<null> (perf-scenes-4). Wait for it first.
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(250);
         var vm = _vm;
         if (vm is null)
         {

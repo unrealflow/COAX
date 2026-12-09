@@ -146,6 +146,13 @@ public partial class MainWindow : Window
         TranscriptList = this.FindControl<ItemsControl>("TranscriptList");
         StickyPrompt = this.FindControl<Border>("StickyPrompt");
         StickyPromptText = this.FindControl<TextBlock>("StickyPromptText");
+        // 居中内容列与右侧浮动件：宽度 / 右外边距跟着中栏实测宽逐帧校正（见 ApplyChatColumnWidths）。
+        TranscriptColumn = this.FindControl<DockPanel>("TranscriptColumn");
+        ChangesBar = this.FindControl<Border>("ChangesBar");
+        ChangesGlass = this.FindControl<BackdropGlass>("ChangesGlass");
+        ChatJumpWrap = this.FindControl<Border>("ChatJumpWrap");
+        ChatPlanPill = this.FindControl<Border>("ChatPlanPill");
+        ChatGoalPanel = this.FindControl<Border>("ChatGoalPanel");
         StartTrace.Mark("window.xaml.loaded");
         InitSidebarMotion();
         // G9：输入事件的入口时间戳 → 该任务在 Render 优先级完成，配对记一次 input.paint。
@@ -772,17 +779,32 @@ public partial class MainWindow : Window
                 return;
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, Program.ShotWaitSeconds)));
+            // 探针内部已自同步（等回合收尾 / probe_tail），再叠 --shot-wait 只是白等。
+            if (!ProbeSummary.ProbeRequested)
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, Program.ShotWaitSeconds)));
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 Directory.CreateDirectory(dir);
                 _vm?.NoteUi("界面取证开始：" + dir);
             });
 
-            await ShotAsync(dir, "00-main");
-            await DumpTreeAsync(dir, "00-main");
-            await DumpStylesAsync(dir, "00-main");
-            await DumpTokenColorsAsync(dir, "00-main");
+            // 快探针档位（COAX_PROBE_FAST=1）跳过整窗图与转储：探针自带逐帧读数，验收再跑全量。
+            Console.WriteLine($"PROBE-STAGE evidence.start appMs={Program.StartedAt.ElapsedMilliseconds}");
+            if (!ProbeSummary.Fast)
+            {
+                await ShotAsync(dir, "00-main");
+                await DumpTreeAsync(dir, "00-main");
+                await DumpStylesAsync(dir, "00-main");
+                await DumpTokenColorsAsync(dir, "00-main");
+            }
+
+            // 2026-12-09：宽栏 + 右栏关闭时会话内容列居中（会话流与输入卡同列）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_CHAT_COLUMN") == "1")
+            {
+                await RunChatColumnProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
 
             // 2026-12-04：用户消息 Goal 开关四态（active / paused / done / cancelled）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_GOAL") == "1")
@@ -3961,14 +3983,24 @@ string ComposerChildren(string shellName)
                     var workerView = FindNamed<Grid>("WorkerView");
                     var expectedChat = header is null ? -1 : ComposerWidthFor(header.Bounds.Width);
                     var expectedWorker = workerView is null ? -1 : ComposerWidthFor(workerView.Bounds.Width);
+                    // 会话流内容列与输入卡同一居中列：宽度相等、中线落在中栏中线上。
+                    var transcript = FindNamed<DockPanel>("TranscriptColumn");
+                    var sticky = FindNamed<Border>("StickyPrompt");
+                    var transcriptAt = transcript?.TranslatePoint(new Point(0, 0), this);
+                    var headerAt = header?.TranslatePoint(new Point(0, 0), this);
                     composerResize.Add(
                         $"[{stage}] window={Bounds.Width:0.#} header={(header?.Bounds.Width ?? -1):0.#} " +
                         $"chatExpected={expectedChat:0.#} chatGlass={(chatGlass?.Bounds.Width ?? -1):0.#} " +
                         $"chatShell={(chatShell?.Bounds.Width ?? -1):0.#} " +
+                        $"column={(transcript?.Bounds.Width ?? -1):0.#} " +
+                        $"columnMid={(transcriptAt is null || transcript is null ? -1 : transcriptAt.Value.X + transcript.Bounds.Width / 2):0.#} " +
+                        $"paneMid={(headerAt is null || header is null ? -1 : headerAt.Value.X + header.Bounds.Width / 2):0.#} " +
+                        $"stickyW={(sticky?.Width ?? -1):0.#} " +
                         $"workerView={(workerView?.Bounds.Width ?? -1):0.#} workerExpected={expectedWorker:0.#} " +
                         $"workerShell={(workerShell?.Bounds.Width ?? -1):0.#} " +
                         $"workerVisible={workerShell?.IsEffectivelyVisible} " +
                         $"chatErr={(chatShell is null ? -1 : Math.Abs(chatShell.Bounds.Width - expectedChat)):0.##} " +
+                        $"columnErr={(transcript is null ? -1 : Math.Abs(transcript.Bounds.Width - expectedChat)):0.##} " +
                         $"workerErr={(workerShell is null ? -1 : Math.Abs(workerShell.Bounds.Width - expectedWorker)):0.##}");
                 }
 
@@ -3984,6 +4016,8 @@ string ComposerChildren(string shellName)
                     await Task.Delay(400);
                     await Dispatcher.UIThread.InvokeAsync(() => ProbeComposers($"chat-closed-{targetWidth:0}"));
                 }
+                // 宽栏 + 右栏关闭就是居中内容列的目标状态：留一张图做目视对照（会话流两侧留白）。
+                await ShotAsync(dir, "48-chat-column-wide");
 
                 // B. 右栏打开：拖中缝改右栏宽，worker 输入卡必须跟着右栏视图宽变。
                 await Dispatcher.UIThread.InvokeAsync(() =>
@@ -4829,6 +4863,18 @@ string ComposerChildren(string shellName)
         var probe = new List<string>();
         var targetId = "";
 
+        // 干净启动时 MainWindowViewModel 由 window.Opened 以 Background 优先级创建，探针跑在
+        // 更早的时机；不等它就会让第 1 步的 NewSession 变成空操作（基线
+        // artifacts/verify/fold-parity/baseline.md §3.2 F1）。
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(250);
+        if (_vm is null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                File.WriteAllText(Path.Combine(dir, "51-load-session.probe.txt"),
+                    "load-session.aborted vm=<null> waitedMs=30000\n"));
+            return;
+        }
+
         // 1) 空工作区（没有 agent）：载入入口必须是灰的。
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -4870,7 +4916,14 @@ string ComposerChildren(string shellName)
             _vm.LoadSessionCommand.Execute(new SessionListItem(pick.SessionId,
                 pick.Title ?? "(未命名会话)", "", pick.NumMessages, pick.ModelId));
         });
-        await Task.Delay(2500);
+        // 别用固定 2.5 s 猜载入耗时：大档案（本轮目标 211 MB）解析可能更久，轮询到真实切换为止。
+        for (var i = 0; i < 80; i++)
+        {
+            var loaded = await Dispatcher.UIThread.InvokeAsync(() =>
+                string.Equals(_vm?.SessionText, targetId, StringComparison.Ordinal));
+            if (loaded) break;
+            await Task.Delay(250);
+        }
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             Coax.Desktop.Services.StartTrace.Mark("probe.load.end");
@@ -4885,6 +4938,43 @@ string ComposerChildren(string shellName)
         });
         await ShotAsync(dir, "51-load-session-loaded");
         await DumpTreeAsync(dir, "51-load-session-loaded");
+
+        // 3) 载入后立刻发送：控制层必须直接开回合，不能等用户点「停止」才放行
+        //    （真机曾出现：载入历史会话后发送无反应，点停止后消息才发出）。
+        const string afterLoadSend = "载入后补一句：继续任务";
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            Coax.Desktop.Services.StartTrace.Mark("probe.load.send");
+            if (_vm is null) return;
+            _vm.InputText = afterLoadSend;
+            _vm.SendCommand.Execute(null);
+        });
+        var accepted = false;
+        var turnEnded = false;
+        for (var i = 0; i < 60; i++)
+        {
+            var snapshot = await Dispatcher.UIThread.InvokeAsync(() => (
+                user: _vm?.DisplayRows.OfType<UserRow>()
+                    .Any(r => r.Text.Contains(afterLoadSend, StringComparison.Ordinal)) ?? false,
+                busy: _vm?.IsBusy ?? false));
+            accepted |= snapshot.user;
+            if (accepted && !snapshot.busy)
+            {
+                turnEnded = true;
+                break;
+            }
+            await Task.Delay(250);
+        }
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            probe.Add($"send.accepted={accepted}");
+            probe.Add($"send.turnEnded={turnEnded}");
+            probe.Add($"send.queued={_vm?.QueuedMessages.Count ?? -1}");
+            probe.Add($"send.awaitingUser={_vm?.ActiveSessionRuntime?.Rows.Any(r => r is PermissionCardRow { IsResolved: false } or ElicitationCardRow { IsResolved: false }) ?? false}");
+            probe.Add($"send.status='{_vm?.StatusText}'");
+        });
+        await ShotAsync(dir, "51c-load-session-send");
+        await DumpTreeAsync(dir, "51c-load-session-send");
 
         // 关掉唯一的 agent：没有可载入的连接，入口应变灰。
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -6533,8 +6623,22 @@ string ComposerChildren(string shellName)
     private void OnWindowLayoutUpdated(object? sender, EventArgs e)
     {
         if (_vm is null) return;
+        _vm.NoteRealizedTranscriptRows(CountRealizedTranscriptRows());
         if (_vm.IsCreateWorkerOpen || _vm.IsWorkerMenuOpen || _vm.HistoryOpen || _vm.ThemeMenuOpen)
             PlaceFlyouts();
+    }
+
+    private TranscriptVirtualizingPanel? _transcriptPanel;
+
+    /// <summary>主会话流实际实现渲染的行数（CacheLength=0：只有视口内的行带布局树）。</summary>
+    private int CountRealizedTranscriptRows()
+    {
+        _transcriptPanel ??= TranscriptList?.GetVisualDescendants()
+            .OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+        if (_transcriptPanel is not { } panel) return 0;
+        var first = panel.FirstRealizedIndex;
+        var last = panel.LastRealizedIndex;
+        return first < 0 || last < first ? 0 : last - first + 1;
     }
 
     /// <summary>弹系统文件选择器，返回本地路径（非本地 provider 返回 null，VM 会提示）。</summary>
@@ -7707,6 +7811,38 @@ string ComposerChildren(string shellName)
         // 这一句只是首帧初值：量出自然宽以后由 ApplyComposerFit 接手，否则两处写法每帧互相改一次，
         // 标签的显隐会一直触发新的布局轮次。
         if (_vm is { } vm && !_composerFitMeasured) vm.ComposerCompact = composer < CompactComposerBelow;
+        ApplyChatColumnWidths(chat, dragging: false);
+    }
+
+    /// <summary>
+    /// 会话栏内容列：会话流 / 粘性提示 / 变更条与输入卡共用同一条居中列
+    /// （dsh 的 877 列；右栏打开时中栏 ≤ 909，这一列等价于铺满）。右侧浮动件按同一列的右缘定位。
+    /// </summary>
+    private void ApplyChatColumnWidths(double chat, bool dragging)
+    {
+        if (!double.IsFinite(chat) || chat <= 0) return;
+        var width = ComposerWidthFor(chat);
+        // 拖动中与输入卡同样按 24px 量化，两者的中线才不会来回抖。
+        if (dragging) width = Math.Round(width / 24) * 24;
+        SetCardWidth(TranscriptColumn, width);
+        SetCardWidth(StickyPrompt, width);
+        SetCardWidth(ChangesGlass, width);
+        SetCardWidth(ChangesBar, width);
+
+        // 浮动件贴「内容列右缘 - 14」：列外留白补进右外边距（窄栏时留白为 0，就是原来的 14）。
+        var right = Math.Max(0, (chat - width) / 2) + 14;
+        SetMargin(ChatJumpWrap, top: 0, bottom: 16, right: right);
+        SetMargin(ChatPlanPill, top: 12, bottom: 0, right: right);
+        SetMargin(ChatGoalPanel, top: 46, bottom: 0, right: right);
+    }
+
+    /// <summary>只改外边距，值没变就不写（否则每次布局收敛都会自己再触发一轮）。</summary>
+    private static void SetMargin(Control? target, double top, double bottom, double right)
+    {
+        if (target is null) return;
+        var margin = new Thickness(0, top, right, bottom);
+        if (target.Margin.Equals(margin)) return;
+        target.Margin = margin;
     }
 
     private static double ComposerWidthFor(double available) =>
@@ -7820,6 +7956,8 @@ string ComposerChildren(string shellName)
             if (dragging) width = Math.Round(width / 24) * 24;
             SetCardWidth(this.FindControl<Control>("ComposerGlass"), width);
             SetCardWidth(this.FindControl<Control>("ComposerShell"), width);
+            // 内容列与输入卡同宽同量化：两者左边线在宽栏时对齐。
+            ApplyChatColumnWidths(header.Bounds.Width, dragging);
             // 主输入卡的选择器退让跟着中栏实测宽走（右栏关着也要算，所以放在下面的 details 早退之前）。
             // 拖动期间不重算：折叠结论会换模板，松手时由 CommitDetailsWidthFromLayout 补一次。
             if (!dragging) ApplyComposerFit();

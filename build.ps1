@@ -7,6 +7,7 @@
     pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
     pwsh -File build.ps1 -Dev -Fast           # 开发编译的最快路径：只编 Coax.Desktop.csproj
+    pwsh -File build.ps1 -Dev -Fast -OutDir <dir>  # 影子产物：编到独立目录，不与运行中的实例争 bin 的句柄
     pwsh -File build.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent
     pwsh -File build.ps1 -NoKill              # 不自动结束实例，产物被占用时以退出码 3 结束
     pwsh -File build.ps1 -NoElevate           # 占用者需要提权才能结束时，不弹 UAC，直接退出码 3
@@ -41,7 +42,8 @@ param(
     [switch]$Publish,
     [switch]$SingleFile,
     [switch]$Compress,
-    [switch]$Detailed
+    [switch]$Detailed,
+    [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,6 +71,17 @@ if ($devMode -and -not (Test-Path $(if ($Fast) { $fastProject } else { $solution
 }
 if ($packageMode -and -not (Test-Path $publishScript)) { Write-Output "MISSING-PROJECT $publishScript"; exit 2 }
 
+# 影子产物目录（-OutDir）：探针编到独立目录，不再与用户正在跑的实例争 bin / artifacts 的句柄。
+# 只对开发编译生效：发布包固定落 artifacts\win-x64。-OutDir 隐含 -Fast（-o 只对工程生效，不支持 slnx）。
+$outFull = $null
+if ($OutDir) {
+    if ($packageMode) {
+        Write-Output 'OUTDIR-REQUIRES-DEV  -OutDir 只支持 -Dev 开发编译（发布包固定落 artifacts\win-x64）'
+        exit 2
+    }
+    $outFull = [IO.Path]::GetFullPath($OutDir)
+}
+
 # ── 增量跳过 ──────────────────────────────────────────────────────────────
 # 源码与构建参数都没变、产物齐备时直接返回，省掉 dotnet build / publish 的几秒。
 # 指纹 = desktop/ 与 server/ChatACP.WorkerServer.Core/ 下源文件内容 + 本脚本 + 变体参数；
@@ -79,6 +92,13 @@ $variant = if ($devMode) {
 }
 else {
     "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il'
+}
+if ($outFull) {
+    # 影子目录各算一个变体：不同目录的产物集合互不满足，不能共用一份 stamp。
+    $outHash = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($outFull.ToLowerInvariant()))
+    ).Substring(0, 8).ToLowerInvariant()
+    $variant += "-out-$outHash"
 }
 $stampPath = Join-Path $repo "artifacts\.build-stamp-$variant.txt"
 
@@ -95,9 +115,13 @@ if ($MyInvocation.MyCommand.Path) { $sourceFiles += Get-Item -LiteralPath $MyInv
 $sourceFiles = @($sourceFiles | Sort-Object FullName -Unique)
 
 $requiredOutputs = @()
+$devExePath = if ($outFull) { Join-Path $outFull 'Coax.Desktop.exe' }
+              else { Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe" }
+$mockExePath = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
 if ($devMode) {
-    $requiredOutputs += Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
-    if (-not $Fast) { $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe" }
+    $requiredOutputs += $devExePath
+    # 影子目录只编桌面工程：mock 沿用仓库 bin 下已有产物，不重复编。
+    if (-not $Fast -and -not $outFull) { $requiredOutputs += $mockExePath }
 }
 if ($packageMode) {
     $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
@@ -120,7 +144,7 @@ try {
         }
         finally { $stream.Dispose() }
     }
-    $tail = [Text.Encoding]::UTF8.GetBytes("|$variant|$Configuration|$devMode|$packageMode|$($SingleFile.IsPresent)|$($Compress.IsPresent)")
+    $tail = [Text.Encoding]::UTF8.GetBytes("|$variant|$Configuration|$devMode|$packageMode|$($SingleFile.IsPresent)|$($Compress.IsPresent)|$outFull")
     [void]$sha.TransformBlock($tail, 0, $tail.Length, $null, 0)
     [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
     $fingerprint = (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
@@ -165,8 +189,8 @@ $targetFiles = @()
 $locked = @()
 if (-not $skipBuild) {
     $targetFiles = @(
-        (Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe")
-        (Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe")
+        $devExePath
+        $mockExePath
     )
     if ($packageMode) {
         # 发布前会删掉整个输出目录：目录里任何一个 exe / dll 还被映射，Remove-Item 就会失败。
@@ -261,15 +285,19 @@ $verbosity = if ($Detailed) { 'n' } else { 'm' }
 $started = Get-Date
 
 if ($devMode -and -not $skipBuild) {
-    $target = if ($Fast) { $fastProject } else { $solution }
-    $label = if ($Fast) { 'Coax.Desktop.csproj' } else { 'Coax.slnx' }
+    $target = if ($Fast -or $outFull) { $fastProject } else { $solution }
+    $label = if ($outFull) { 'Coax.Desktop.csproj → ' + $outFull }
+             elseif ($Fast) { 'Coax.Desktop.csproj' }
+             else { 'Coax.slnx' }
     Write-Output "BUILD $Configuration $label"
-    dotnet build $target -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+    $buildArgs = @($target, '-c', $Configuration, '-p:UseSharedCompilation=false', '-v', $verbosity)
+    if ($outFull) { $buildArgs += @('-o', $outFull) }
+    dotnet build @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
     $outputs = [ordered]@{
-        'Coax.Desktop'   = Join-Path $desktop "Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
-        'Coax.MockAgent' = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
+        'Coax.Desktop'   = $devExePath
+        'Coax.MockAgent' = $mockExePath
     }
     foreach ($name in $outputs.Keys) {
         $path = $outputs[$name]

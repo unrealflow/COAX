@@ -214,6 +214,10 @@ public sealed class SessionController
             var version = runtime.Session.InitializeResult?.AgentVersion ?? "?";
             await host.ApplySessionReadyAsync(workspace, runtime, loadSessionId, loadFallback, version, replayNotice);
 
+            // 载入即接管：上一任属主遗留的回合会挡住新的 session/prompt（见 SettleLoadedTurnAsync）。
+            if (loadSessionId is not null && loadFallback is null)
+                await SettleLoadedTurnAsync(host, runtime).ConfigureAwait(false);
+
             await host.RefreshBillingAsync(runtime.Session).ConfigureAwait(false);
             // 不在每次建会话后全量重扫磁盘：历史面板打开 / 刷新键 / LiveSessionsChanged 才扫。
             await host.RefreshHistoryIfOpenAsync(workspace).ConfigureAwait(false);
@@ -363,6 +367,9 @@ public sealed class SessionController
                     _host.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
                 .ConfigureAwait(false);
             await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
+            // 载入即接管：上一任属主遗留的回合会挡住新的 session/prompt（见 SettleLoadedTurnAsync）。
+            if (!runtime.Session.LastLoadFellBack)
+                await SettleLoadedTurnAsync(_host, runtime).ConfigureAwait(false);
             // leader 换会话后归属也随之换：新 sessionId 由返回结果覆盖。
             if (runtime.Session.LeaderAddress is not null)
                 _ = Task.Run(() => _host.ClaimLeaderSession(runtime));
@@ -372,6 +379,26 @@ public sealed class SessionController
             // 载入失败不会走 FinishReplay；撤掉本会话的收尾待办，别的会话不受影响。
             MemoryGuard.CancelFinishCollect(runtime.LocalId);
             await _host.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 载入即接管：载入的会话若还留着上一任客户端的未结束回合，agent 会把随后到达的
+    /// <c>session/prompt</c> 静默挂起，直到它收到 <c>session/cancel</c> 才放行
+    /// （真机：载入历史会话后发送无任何反应，点「停止」后消息才发出并继续任务）。
+    /// 那条回合的结果已经没有人接收，收尾时替上一任属主打断，用户的下一句话才能立即开工。
+    /// </summary>
+    private static async Task SettleLoadedTurnAsync(ISessionControllerHost host, SessionRuntime runtime)
+    {
+        try
+        {
+            await runtime.Session.CancelAsync().ConfigureAwait(false);
+            StartTrace.Mark($"session.load.settle local={runtime.LocalId} id={runtime.SessionId}");
+        }
+        catch (Exception ex)
+        {
+            // 收口失败不影响载入结果：用户仍可手动点停止，日志留下原因。
+            host.PostAgentLog($"[session] {runtime.LocalId} 载入后打断遗留回合失败：{ex.Message}");
         }
     }
 
