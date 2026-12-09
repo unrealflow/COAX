@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:suki="using:SukiUI.Controls"
         xmlns:ctl="using:Coax.Desktop.Controls">
   <!--
     设计系统对标 ChatACP webview-ui/src/next.css + media/acp-chat/shared/messages.css：
@@ -228,7 +229,7 @@
     <Setter Property="Opacity" Value="0.82" />
   </Style>
 
-  <Style Selector="Button.iconBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.iconBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -247,7 +248,7 @@
     <Setter Property="Opacity" Value="1" />
   </Style>
 
-  <Style Selector="Button.iconBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.iconBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
 
@@ -300,7 +301,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.menuItem:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.menuItem:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -561,7 +562,7 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   </Style>
 
-  <Style Selector="Button.thoughtToggle:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.thoughtToggle:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -605,7 +606,7 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   </Style>
 
-  <Style Selector="Button.toolSummary:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.toolSummary:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -829,7 +830,7 @@
     <Setter Property="FontWeight" Value="Normal" />
   </Style>
 
-  <Style Selector="Button.sessionTab:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.sessionTab:pointerover">
     <Setter Property="TextBlock.Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="Background" Value="Transparent" />
   </Style>
@@ -841,7 +842,7 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <Style Selector="Button.sessionTab.active:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.sessionTab.active:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>
 
@@ -1155,11 +1156,11 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <Style Selector="Button.optionBtn.primary:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.optionBtn.primary:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
 
-  <!-- 设置页「切换」等按钮点过后会出现 Fluent 的白色焦点装饰框（模板外的系统矩形，
+  <!-- 设置页「切换」等按钮点过后会出现系统焦点装饰框（模板外的矩形，
        与本主题的描边语义冲突）。焦点提示改成 accent 描边，去掉装饰层。 -->
   <Style Selector="Button.optionBtn">
     <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -1198,7 +1199,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
-  <Style Selector="Button.panePick:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.panePick:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
   </Style>
@@ -1221,7 +1222,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <Style Selector="Button.panePick.create:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.panePick.create:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent22}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
@@ -1293,7 +1294,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.chMenuItem:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.chMenuItem:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
@@ -1360,7 +1361,7 @@
   <Setter Property="Margin" Value="0,0,4,0" />
 </Style>
 
-<Style Selector="Button.navStatusDotBtn:pointerover /template/ ContentPresenter">
+<Style Selector="Button.navStatusDotBtn:pointerover">
   <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
 </Style>
 
@@ -1399,7 +1400,7 @@
     <Setter Property="StrokeThickness" Value="2" />
   </Style>
 
-  <Style Selector="Button.navCollapse:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.navCollapse:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
@@ -1418,13 +1419,13 @@
     <Setter Property="FontWeight" Value="Medium" />
   </Style>
 
-  <Style Selector="Button.newWorker /template/ ContentPresenter">
+  <Style Selector="Button.newWorker">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
 
-  <Style Selector="Button.newWorker:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.newWorker:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
 
@@ -1459,7 +1460,7 @@
     <Setter Property="Margin" Value="0,0,7,0" />
   </Style>
 
-  <!-- Fluent 的 TextBox 自带 32 的 MinHeight 与 8 的内边距，会把 30 高的胶囊撑破，逐个清零。 -->
+  <!-- SukiUI 的 TextBox 自带 36 的 MinHeight 与 10,8 的内边距，会把 30 高的胶囊撑破，逐个清零。 -->
   <Style Selector="TextBox.navSearch">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -1493,7 +1494,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.headIconBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.headIconBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
@@ -1579,10 +1580,13 @@
   </Style>
 
   <!-- Coax 的 worker 进程绑定同一个 agent 可执行文件（WorkerPoolOptions.ExecutablePath），
-       Agent 这一格只作只读呈现；Fluent 的禁用态会把字压暗，这里还原成常态配色。 -->
-  <Style Selector="ComboBox.popSelect:disabled /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
+       Agent 这一格只作只读呈现；SukiUI 的禁用态会把 GlassCard 整体压到 ThemeDisabledOpacity，
+       这里还原成常态配色。 -->
+  <Style Selector="ComboBox.popSelect:disabled /template/ suki|GlassCard#border">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <Style Selector="ComboBox.popSelect:disabled">
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
@@ -1599,8 +1603,17 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="ComboBox.popSelect /template/ PathIcon#DropDownGlyph">
+  <!-- SukiUI 的箭头是 ToggleButton 里的一张 12×12 图片，并自带 20/12 的左右内边距；
+       COAX 用叠加层画箭头（Path.selectChevron），这里藏掉图片但保留 26px 的箭头位，
+       否则字段比 Fluent 档位窄 26px。 -->
+  <Style Selector="ComboBox.popSelect /template/ ToggleButton#toggle Image">
     <Setter Property="IsVisible" Value="False" />
+  </Style>
+
+  <Style Selector="ComboBox.popSelect /template/ ToggleButton#toggle">
+    <Setter Property="Width" Value="26" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinWidth" Value="0" />
   </Style>
 
   <Style Selector="TextBox.popInput /template/ TextBlock#PART_Placeholder">
@@ -1616,33 +1629,18 @@
     <Setter Property="Padding" Value="6,0,0,0" />
   </Style>
 
-  <!-- Fluent 的 CheckBox 模板自带 32 的 MinHeight 与 20×20 的方框；nx 的 `.check-row` 是
-       系统默认 13px 复选框配 11px 文字，行高约 15。逐层收到 15 / 12，行高才与 nx 对齐。 -->
-  <Style Selector="CheckBox.popCheck /template/ Border#PART_Border">
-    <Setter Property="MinHeight" Value="0" />
-  </Style>
-
-  <Style Selector="CheckBox.popCheck /template/ Border#NormalRectangle">
+  <!-- SukiUI 的 CheckBox 方框是 GlassCard#border（模板固定 20×20），nx 的 `.check-row` 是
+       15 高（勾在 11 的视框里）；行高由 CheckBox.popCheck 的 Height=19 承担，方框收成 15。 -->
+  <Style Selector="CheckBox.popCheck /template/ suki|GlassCard#border">
     <Setter Property="Width" Value="15" />
     <Setter Property="Height" Value="15" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
   </Style>
 
-  <Style Selector="CheckBox.popCheck /template/ Viewbox">
+  <Style Selector="CheckBox.popCheck /template/ Path#checkMark">
     <Setter Property="Width" Value="11" />
     <Setter Property="Height" Value="11" />
     <Setter Property="HorizontalAlignment" Value="Center" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-
-  <!-- 实测：只把 CheckBox 自身的 MinHeight 清零，整行仍是 32 高（可视树里 RootGrid 内那层
-       装方框的 Grid 是 20x32），所以连模板内的 RootGrid、内层 Grid 与 ContentPresenter 一起清零。 -->
-  <Style Selector="CheckBox.popCheck /template/ Grid#RootGrid">
-    <Setter Property="MinHeight" Value="0" />
-  </Style>
-
-  <Style Selector="CheckBox.popCheck /template/ Grid#RootGrid > Grid">
-    <Setter Property="MinHeight" Value="0" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
@@ -1697,7 +1695,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
-  <Style Selector="Button.workerSuggestionChip:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.workerSuggestionChip:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
@@ -1798,7 +1796,7 @@
     <Setter Property="HorizontalAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.railAdd /template/ ContentPresenter">
+  <Style Selector="Button.railAdd">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="BorderThickness" Value="0" />
@@ -1817,19 +1815,19 @@
     <Setter Property="HorizontalAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.railBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.railBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
   <!-- 左栏顶层入口「自动化任务」：rail 收起时只有图标 + 角标；展开时行内带名称和计数。 -->
-  <Style Selector="Button.railBtn.automationActive /template/ ContentPresenter">
+  <Style Selector="Button.railBtn.automationActive">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>
   <Style Selector="Button.rowBtn.automationNav">
     <Setter Property="MinHeight" Value="40" />
     <Setter Property="Padding" Value="9,5" />
   </Style>
-  <Style Selector="Button.rowBtn.automationNav.active /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn.automationNav.active">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>
   <Style Selector="Ellipse.automationDot">
@@ -1864,17 +1862,17 @@
     <Setter Property="HorizontalAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.railWorker /template/ ContentPresenter">
+  <Style Selector="Button.railWorker">
     <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
 
-  <Style Selector="Button.railWorker.selected /template/ ContentPresenter">
+  <Style Selector="Button.railWorker.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <Style Selector="Button.optionBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.optionBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -1899,7 +1897,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
   </Style>
 
-  <Style Selector="Button.miniBtn.keep:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.miniBtn.keep:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg26}" />
   </Style>
 
@@ -1909,7 +1907,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg12}" />
   </Style>
 
-  <Style Selector="Button.miniBtn.undo:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.miniBtn.undo:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
   </Style>
 
@@ -1929,7 +1927,7 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <Style Selector="Button.miniBtn.create:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.miniBtn.create:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
 
@@ -2088,32 +2086,33 @@
     <Setter Property="MaxHeight" Value="200" />
   </Style>
 
-  <!-- Fluent 的 TextBox 模板把底/描边画在 PART_BorderElement 上，并且 focus / pointerover 会换成
-       模板自己的 TextControlBackgroundFocused + accent 描边（实测输入时整块变黑、外圈一道蓝框），
-       与 nx `.composer-input{background:transparent;border:none;outline:none}` 不符。
-       这些态在 FluentTheme 里声明，先清基础态再逐态覆盖（Avalonia 按声明顺序生效）。 -->
-  <Style Selector="TextBox.composerInput /template/ Border#PART_BorderElement">
+  <!-- SukiUI 的 TextBox 把底 / 描边 / 圆角画在 GlassCard 上，且 focus / pointerover 只改
+       BorderBrush。nx 的 `.composer-input` 不要底、不要边、不要圆角，三个态都清一次
+       （Avalonia 按声明顺序生效，hover / focus 仍要各自覆盖）。 -->
+  <Style Selector="TextBox.composerInput">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="CornerRadius" Value="0" />
   </Style>
 
-  <Style Selector="TextBox.composerInput:pointerover /template/ Border#PART_BorderElement">
+  <Style Selector="TextBox.composerInput:pointerover">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="0" />
   </Style>
 
-  <Style Selector="TextBox.composerInput:focus /template/ Border#PART_BorderElement">
+  <Style Selector="TextBox.composerInput:focus">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="0" />
   </Style>
 
   <!-- nx `.composer-input::placeholder{color:var(nx-muted);opacity:.7}`（nx 的自定义属性前缀是双连字符，XML 注释里不能原样写）。
-       Fluent 模板的水印是独立的 PART_Placeholder 文本块（不叫 PART_Watermark），
-       前景不跟 TextBox，必须点名它，否则落到 Fluent 默认的白 60%，比参考更亮更抢眼。 -->
+       SukiUI 的占位符是独立的 TextBlock#PART_Placeholder，前景不跟 TextBox，
+       必须点名它，否则落到 SukiUI 默认的低对比灰，比参考更亮更抢眼。 -->
   <Style Selector="TextBox.composerInput /template/ TextBlock#PART_Placeholder">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="Opacity" Value="0.7" />
@@ -2136,19 +2135,19 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <!-- Fluent 的 Button 模板把底/边/圆角画在 ContentPresenter 上，光设 Button 自身属性无效。 -->
-  <Style Selector="Button.sendBtn /template/ ContentPresenter">
+  <!-- SukiUI 的 Button 底色由根 Border#RootBorder 承接控件属性，控件级 setter 即可按整块铺底。 -->
+  <Style Selector="Button.sendBtn">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="Padding" Value="0" />
   </Style>
 
-  <Style Selector="Button.sendBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.sendBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxSendHover}" />
   </Style>
 
-  <Style Selector="Button.sendBtn:pressed /template/ ContentPresenter">
+  <Style Selector="Button.sendBtn:pressed">
     <Setter Property="Background" Value="{DynamicResource CoaxSendHover}" />
   </Style>
 
@@ -2182,14 +2181,14 @@
     <Setter Property="BorderThickness" Value="1" />
   </Style>
 
-  <Style Selector="Button.sendBtn.cancel /template/ ContentPresenter">
+  <Style Selector="Button.sendBtn.cancel">
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
   </Style>
 
-  <Style Selector="Button.sendBtn.cancel:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.sendBtn.cancel:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg34}" />
   </Style>
 
@@ -2282,12 +2281,12 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.rowBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
   <!-- 键盘选中（命令面板 / @ 提及浮层的 ↑/↓ 高亮）：用 accent 染色，与 hover 区分。 -->
-  <Style Selector="Button.rowBtn.selected /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
@@ -2675,7 +2674,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.msgCopy:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.msgCopy:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
   </Style>
 
@@ -2684,7 +2683,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
   </Style>
 
-  <Style Selector="Button.msgCopy.copied /template/ ContentPresenter">
+  <Style Selector="Button.msgCopy.copied">
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg10}" />
   </Style>
 
@@ -2710,7 +2709,7 @@
     </Setter>
   </Style>
 
-  <Style Selector="Button.msgGoal /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal">
     <Setter Property="Transitions">
       <Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.12" />
@@ -2727,7 +2726,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.msgGoal:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
   </Style>
 
@@ -2736,7 +2735,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
   </Style>
 
-  <Style Selector="Button.msgGoal.active /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal.active">
     <Setter Property="Background" Value="{DynamicResource CoaxGoalBgActive}" />
   </Style>
 
@@ -2745,7 +2744,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
   </Style>
 
-  <Style Selector="Button.msgGoal.done /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal.done">
     <Setter Property="Background" Value="{DynamicResource CoaxGoalBgDone}" />
   </Style>
 
@@ -2754,7 +2753,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
   </Style>
 
-  <Style Selector="Button.msgGoal.paused /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal.paused">
     <Setter Property="Background" Value="{DynamicResource CoaxGoalBgPaused}" />
   </Style>
 
@@ -2763,7 +2762,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
-  <Style Selector="Button.msgGoal.cancelled /template/ ContentPresenter">
+  <Style Selector="Button.msgGoal.cancelled">
     <Setter Property="Background" Value="{DynamicResource CoaxGoalBgCancelled}" />
   </Style>
 
@@ -2922,7 +2921,7 @@
     <Setter Property="HorizontalContentAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.suggestionChip:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.suggestionChip:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
   </Style>
@@ -2977,7 +2976,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <Style Selector="Button.jumpBottom:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.jumpBottom:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent22}" />
   </Style>
 
@@ -3018,7 +3017,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.loadEarlier:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.loadEarlier:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
@@ -3099,7 +3098,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
   </Style>
 
-  <Style Selector="Button.iconBtn.isActive /template/ ContentPresenter">
+  <Style Selector="Button.iconBtn.isActive">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
@@ -3146,7 +3145,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.configMoreBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.configMoreBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
 
@@ -3199,37 +3198,39 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <!-- Fluent 的 ComboBox 模板把底与边画在 Border#Background 上：只改控件属性看不到变化。 -->
-  <Style Selector="ComboBox.headerSelect /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxChipBorder}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-  </Style>
-
+  <!-- SukiUI 的 ComboBox 把底与边画在 GlassCard#border 上（.Discrete 直接读 SukiGlassCardBackground），
+       控件级 Background 不会生效；暗色主题下 GlassCard.BorderBrush 被液体渐变忽略，
+       所以 hover / focus 的强调描边改挂内层 Border#PART_ClipBorder。 -->
   <!-- nx `select:focus{box-shadow:0 0 0 1px accent 45%}`；`:hover{border-color:accent}`。 -->
-  <Style Selector="ComboBox.headerSelect:focus /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="BoxShadow" Value="{DynamicResource CoaxFocusRing}" />
-  </Style>
-
-  <Style Selector="ComboBox.headerSelect:pointerover /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+  <Style Selector="ComboBox.headerSelect:focus /template/ suki|GlassCard#border /template/ Border#PART_ClipBorder">
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <!-- Fluent 模板里的箭头是 `PathIcon#DropDownGlyph`（12×12 视框内一条 12×6 的实心 V），
-       形态与 nx 的 select-chevron（12 视框里 6×3、1.5 描边、圆头圆角）不同，而且它在右端
-       常驻占位，撑出「文字—箭头」之间的大片空白。把它整体设为不可见：Layoutable 在
-       IsVisible=False 时 DesiredSize 归零，右端占位也随之消失，字段宽度回到 nx 的
-       内容 + 左右内边距；箭头改由下面紧贴字段右缘的叠加层绘制。 -->
-  <Style Selector="ComboBox.headerSelect /template/ PathIcon#DropDownGlyph">
+  <Style Selector="ComboBox.headerSelect:pointerover /template/ suki|GlassCard#border /template/ Border#PART_ClipBorder">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+
+  <!-- SukiUI 模板里的箭头是 ToggleButton 内的一张 12×12 图片，右端常驻占位并自带
+       20/12 的内边距，会撑出「文字—箭头」之间的大片空白。藏掉图片并把按钮收成零宽：
+       箭头改由下面紧贴字段右缘的叠加层绘制（nx 的 select-chevron）。 -->
+  <Style Selector="ComboBox.headerSelect /template/ ToggleButton#toggle Image">
     <Setter Property="IsVisible" Value="False" />
   </Style>
 
-  <Style Selector="ComboBox.chSelect /template/ PathIcon#DropDownGlyph">
+  <Style Selector="ComboBox.headerSelect /template/ ToggleButton#toggle">
+    <Setter Property="Width" Value="26" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinWidth" Value="0" />
+  </Style>
+
+  <Style Selector="ComboBox.chSelect /template/ ToggleButton#toggle Image">
     <Setter Property="IsVisible" Value="False" />
+  </Style>
+
+  <Style Selector="ComboBox.chSelect /template/ ToggleButton#toggle">
+    <Setter Property="Width" Value="26" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinWidth" Value="0" />
   </Style>
 
   <!-- nx `select.header-select{background-position:right 4px center;background-size:12px 12px}`：
@@ -3323,14 +3324,14 @@
 
   <!-- nx `.workers-app .nav-item-wrap.selected .nav-item.worker-row`：选中态在 workers 变体里被中性化
        （底 fg 10%、边透明、无阴影），基类的 duty 14% 底 + `inset 2.5px 0 0` 左轨不适用；duty 只由徽标表达。 -->
-  <Style Selector="Button.rowBtn.navRow.selected /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn.navRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
   </Style>
 
   <!-- nx `.nav-item-wrap.selected .nav-item{background:accent 14%;border-color:accent 32%;
        box-shadow:inset 2.5px 0 0 accent}`：通用行（workflow）的选中态是 accent 染色，
        worker 行另有中性化覆盖（上一段）。nx 的左轨是 wrap 上的 inset 阴影，这里不画。 -->
-  <Style Selector="Button.rowBtn.navItem.selected /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn.navItem.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
     <Setter Property="BorderThickness" Value="1" />
@@ -3461,7 +3462,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <Style Selector="Button.dutyPill:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.dutyPill:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
 
@@ -3472,7 +3473,7 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <Style Selector="Button.dutyPill.selected:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.dutyPill.selected:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
 
@@ -3503,7 +3504,7 @@
     <Setter Property="Padding" Value="8,6" />
   </Style>
 
-  <Style Selector="Button.rowBtn.historyRow.active /template/ ContentPresenter">
+  <Style Selector="Button.rowBtn.historyRow.active">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
   <!-- 载入 / 免重放续接在本工作区没有 agent 时不可点（MainWindowViewModel.CanLoadSession）。 -->
@@ -3623,7 +3624,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <Style Selector="Button.elicDot:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.elicDot:pointerover">
     <!-- nx `.elic-dot:hover{border-color:accent;color:fg}` -->
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="Background" Value="Transparent" />
@@ -3710,12 +3711,12 @@
     <Setter Property="HorizontalContentAlignment" Value="Left" />
   </Style>
 
-  <Style Selector="Button.elicOption:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.elicOption:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
   </Style>
 
-  <Style Selector="Button.elicOption /template/ ContentPresenter">
+  <Style Selector="Button.elicOption">
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
   </Style>
 
@@ -3813,7 +3814,7 @@
   <Style Selector="Button.paneTab:pointerover">
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
-  <Style Selector="Button.paneTab:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.paneTab:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
   <!-- 未选中页签的图标与字同为 muted；hover 转 fg；选中页签的图标转 accent
@@ -3848,7 +3849,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="Button.paneTab.active:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.paneTab.active:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
   </Style>
 
@@ -3865,7 +3866,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
-  <Style Selector="Button.fileMenuBtn /template/ ContentPresenter">
+  <Style Selector="Button.fileMenuBtn">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
   </Style>
@@ -3875,7 +3876,7 @@
   <Style Selector="Button.fileMenuBtn ctl|CoaxIcon">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
-  <Style Selector="Button.fileMenuBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.fileMenuBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
   <Style Selector="Button.fileMenuBtn:pointerover TextBlock">
@@ -4017,19 +4018,28 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
-  <!-- nx `::-webkit-scrollbar-thumb{background:fg 22%}`，hover 到 34%。 -->
-  <Style Selector="ScrollBar /template/ Thumb">
+  <!-- nx `::-webkit-scrollbar-thumb{background:fg 22%}`，hover 到 34%。
+       SukiUI 的滚动条颜色画在 Thumb 模板内的 Border 上（Thumb 自身只负责命中区）。 -->
+  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarVertical">
     <Setter Property="Background" Value="{DynamicResource CoaxScrollThumb}" />
   </Style>
 
-  <Style Selector="ScrollBar /template/ Thumb:pointerover">
+  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarHorizontal">
+    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumb}" />
+  </Style>
+
+  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarVertical:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumbHover}" />
+  </Style>
+
+  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarHorizontal:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxScrollThumbHover}" />
   </Style>
 
   <!-- ══════════ 悬停反馈补齐（RQ5：鼠标移到按钮上要有反馈） ══════════
        审计口径：`Selector="Button.<类>"` 与 `Selector="Button.<类>:pointerover"` 差集。
        这里只补缺失的类；已有 hover 的类（iconBtn / rowBtn / miniBtn.keep…）保持原样式。 -->
-  <Style Selector="Button.miniBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.miniBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg26}" />
   </Style>
@@ -4038,9 +4048,9 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <!-- Fluent 默认在 `Button:pointerover /template/ ContentPresenter` 上垫一层不透明底；
-       pathBtn 自带透明底，不显式覆盖会变成白胶囊（实证 tpl-bg #00FFFFFF → #FFFFFFFF）。 -->
-  <Style Selector="Button.pathBtn:pointerover /template/ ContentPresenter">
+  <!-- SukiUI 的 Button hover 只改描边与前景，不改底色；pathBtn 自带透明底，
+       这里显式补悬停底色，避免看起来像可点的死键。 -->
+  <Style Selector="Button.pathBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
 
@@ -4048,7 +4058,7 @@
     <Setter Property="Opacity" Value="0.88" />
   </Style>
 
-  <Style Selector="Button.railAdd:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.railAdd:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
@@ -4056,15 +4066,15 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg18}" />
   </Style>
 
-  <Style Selector="Button.railWorker:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.railWorker:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg18}" />
   </Style>
 
-  <Style Selector="Button.elicNavBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.elicNavBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
   </Style>
 
-  <Style Selector="Button.insFooterBtn:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.insFooterBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg26}" />
   </Style>

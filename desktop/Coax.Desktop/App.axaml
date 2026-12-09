@@ -4,6 +4,7 @@
              xmlns:svc="using:Coax.Desktop.Services"
              xmlns:ctl="using:Coax.Desktop.Controls"
              xmlns:conv="using:Coax.Desktop.Converters"
+             xmlns:suki="using:SukiUI"
              xmlns:sys="using:System"
              x:Class="Coax.Desktop.App"
              RequestedThemeVariant="Dark">
@@ -87,14 +88,20 @@
   </Application.Resources>
 
   <Application.Styles>
-    <FluentTheme />
+    <!-- SukiUI 的 Theme/Index.axaml 第一行就是 <SimpleTheme />：它替换基础主题，不能与 FluentTheme 并存。
+         ThemeColor 必须显式给：SukiTheme 只在属性赋值时把 SukiPrimaryColor* / SukiAccentColor* 写进
+         Application.Resources（类型是 Color），不写这一行 SukiUI 控件取不到强调色。
+         CoaxPalette.Apply 在其后运行，同名键的 COAX 覆盖会盖住这里写入的值。 -->
+    <suki:SukiTheme ThemeColor="Blue" />
+    <!-- 把 SukiUI 的全局字体与 Button 默认尺寸压回 COAX 量级；必须排在 CoaxControls 之前。 -->
+    <StyleInclude Source="avares://Coax.Desktop/Themes/SukiCompat.axaml" />
     <StyleInclude Source="avares://Coax.Desktop/Themes/CoaxControls.axaml" />
     <StyleInclude Source="avares://Coax.Desktop/Themes/MainWindowStyles.axaml" />
 
     <!-- ══════════ 收口层：以下规则压过前两份主题文件（Avalonia 只按声明顺序覆盖）══════════
          只放「跨窗口共用、需要统一」的状态规则；具体控件外观仍留在各自主题里。 -->
 
-    <!-- 禁用态：未单独声明的控件此前落 Fluent 默认灰，与自定义配色不成体系。统一 42%。 -->
+    <!-- 禁用态：未单独声明的控件此前落到基础主题默认灰，与自定义配色不成体系。统一 42%。 -->
     <Style Selector="Button:disabled">
       <Setter Property="Opacity" Value="0.42" />
     </Style>
@@ -108,8 +115,9 @@
       <Setter Property="Opacity" Value="0.42" />
     </Style>
 
-    <!-- 键盘焦点环：Fluent 的 FocusAdornerTemplate 已由 CoaxPalette 的两支画刷改成
-         主题强调色（外 2px）+ 页底护边（内 1px），所有可获得焦点的控件共用这一圈。
+    <!-- 键盘焦点环：Simple（SukiUI 的底座）默认只有一圈黑虚线；Fluent 的两支系统画刷已随主题移除，
+         焦点环改由 SukiCompat.axaml 的 AdornerLayer 主题重画成 accent 外环 + 页底护边，
+         所有可获得焦点的控件共用这一圈。
          这里不再叠一层 BoxShadow：2px 环 + 1px 光晕会把 28px 图标钮压成 3px 粗框。
          主动 opt-out 的类（Button.optionBtn 把 FocusAdorner 置空）仍用各自的 :focus-visible 描边。 -->
 
@@ -131,18 +139,10 @@
     <Style Selector="Button.chatTab.active:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
     </Style>
-    <!-- 模板底必须同步：Fluent 的 `:pointerover /template/ ContentPresenter` 会盖住
-         TemplateBinding，只改 Button.Background 时界面上仍是模板底的颜色。 -->
-    <Style Selector="Button.chatTab:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
-    </Style>
-    <Style Selector="Button.chatTab.active:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
-    </Style>
-    <Style Selector="Button.agentTermCmd:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.agentTermCmd:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
     </Style>
-    <Style Selector="Button.agentTermCmd:pressed /template/ ContentPresenter">
+    <Style Selector="Button.agentTermCmd:pressed">
       <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
     </Style>
 
@@ -175,20 +175,23 @@
 
     <!-- 终端抽屉里的三个动作键与 Goal 行此前没有悬停反馈：补上与其它 chip 同一档的底色。
          agentTermStop 是危险色，悬停时加深而不是转灰。 -->
-    <Style Selector="Button.agentTermClear:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.agentTermClear:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
     </Style>
-    <Style Selector="Button.agentRunChip:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.agentRunChip:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxAccent22}" />
     </Style>
-    <Style Selector="Button.agentTermStop:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.agentTermStop:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
     </Style>
     <Style Selector="Button.goalEntry:pointerover">
       <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
     </Style>
-    <Style Selector="Button.goalEntry:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+
+    <!-- SukiUI 的按钮按下带 scale(0.97) / 0.95 动效，不在 COAX 的 0.12/0.16/0.2 三档里；
+         只关缩放，不碰各控件自己的过渡时长。 -->
+    <Style Selector="Button:pressed:pointerover, RepeatButton:pressed:pointerover, ToggleButton:pressed:pointerover">
+      <Setter Property="RenderTransform" Value="none" />
     </Style>
   </Application.Styles>
 
