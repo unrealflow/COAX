@@ -681,9 +681,15 @@ namespace Coax.Desktop.Controls
             var realized = _realizedElements;
             var startU = realized?.StartU ?? double.NaN;
 
-            return $"panel items={items.Count} realized={(realized?.FirstIndex ?? -1)}..{(realized?.LastIndex ?? -1)} " +
-                   $"startU={startU:0} model={SumItemHeights(items, 0, items.Count):0} cached={_heights.Count} " +
-                   $"bounds={Bounds.Height:0} viewport={_viewport.Top:0}..{_viewport.Bottom:0}";
+            var first = realized?.FirstIndex ?? -1;
+            // before：已实现区间之前的行高之和——它是「视口上方内容高度」的直接读数，
+            // 未实现行从估值换成实测时，这个数会自己长，读者看到的却是内容往下掉。
+            var before = first <= 0 ? 0.0 : SumItemHeights(items, 0, first);
+
+            return $"panel items={items.Count} realized={first}..{(realized?.LastIndex ?? -1)} " +
+                   $"startU={startU:0} before={before:0} model={SumItemHeights(items, 0, items.Count):0} " +
+                   $"cached={_heights.Count} bounds={Bounds.Height:0} " +
+                   $"viewport={_viewport.Top:0}..{_viewport.Bottom:0}";
         }
 
         private MeasureViewport CalculateMeasureViewport(Orientation orientation, IReadOnlyList<object?> items)
