@@ -2,11 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Threading;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Text;
@@ -188,10 +183,10 @@ public sealed class ImageAttachment : System.ComponentModel.INotifyPropertyChang
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
-    private Avalonia.Media.Imaging.Bitmap? _thumb;
+    private UiImage? _thumb;
 
     /// <summary>待发送区的缩略图：后台按 320 宽解码，完成后通知绑定；失败时为 null。</summary>
-    public Avalonia.Media.Imaging.Bitmap? Thumb
+    public UiImage? Thumb
     {
         get => _thumb;
         private set
@@ -209,7 +204,7 @@ public sealed class ImageAttachment : System.ComponentModel.INotifyPropertyChang
         try
         {
             var bitmap = await ImageDecoder.DecodeToWidthAsync(FilePath, 320).ConfigureAwait(true);
-            if (bitmap is not null) Thumb = bitmap;
+            if (bitmap is not null) Thumb = UiImage.Wrap(bitmap);
         }
         catch (Exception)
         {
@@ -407,8 +402,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         IUiDispatcher? ui = null, IUiScheduler? scheduler = null, IAttentionService? attention = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
-        _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
+        _ui = ui ?? UiDefaults.Ui;
+        _scheduler = scheduler ?? UiDefaults.Scheduler;
         _attention = attention ?? AttentionService.Shared;
         SessionHost = new SessionHostAdapter(this);
         Sidebar = new SidebarViewModel(this);
@@ -923,7 +918,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public string ContextDonutTitle => Composer.ContextDonutTitle;
 
     /// <summary>环上的进度弧：子 VM 只出口径数值，几何留在窗口侧（ViewModels 内不引 Avalonia）。</summary>
-    public Geometry? ContextDonutArc => DonutArc(Composer.ContextDonutPercent);
+    public object? ContextDonutArc => UiShapes.DonutArc(Composer.ContextDonutPercent);
 
     private void SetTurnUsage(ContextUsage? usage) => Composer.SetTurnUsage(usage);
 
@@ -1015,25 +1010,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
         else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
     }
-
-    private static Geometry? DonutArc(double pct)
-    {
-        if (pct <= 0) return null;
-        var sweep = Math.Min(pct, 100) * 3.6;
-        if (sweep >= 359.99) sweep = 359.99;
-        const double r = 6, c = 8;
-        var a0 = -Math.PI / 2;
-        var a1 = a0 + sweep * Math.PI / 180.0;
-        var x0 = c + r * Math.Cos(a0);
-        var y0 = c + r * Math.Sin(a0);
-        var x1 = c + r * Math.Cos(a1);
-        var y1 = c + r * Math.Sin(a1);
-        var large = sweep > 180 ? 1 : 0;
-        var data = FormattableString.Invariant(
-            $"M {x0:0.###},{y0:0.###} A {r},{r} 0 {large} 1 {x1:0.###},{y1:0.###}");
-        return Geometry.Parse(data);
-    }
-
 
     // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，集合与命令见 WorkbenchViewModel） ──
     /// <summary>页签条是否已经从布局清单恢复过（每个工作区只恢复一次，之后以用户操作为准）。</summary>
@@ -1893,12 +1869,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public string? WallpaperPath => Theme.WallpaperPath;
 
     /// <summary>主题包背景图（Avalonia 位图；无包时为 null）。</summary>
-    public Bitmap? Wallpaper => Theme.Wallpaper;
+    public object? Wallpaper => Theme.Wallpaper;
 
     public double WallpaperOpacity => Theme.WallpaperOpacity;
 
     /// <summary>壁纸画刷：nx 的 `background-size:cover` + `background-position:focusX% focusY%`。</summary>
-    public ImageBrush? WallpaperBrush => Theme.WallpaperBrush;
+    public object? WallpaperBrush => Theme.WallpaperBrush;
 
     public double WallpaperWashOpacity => Theme.WallpaperWashOpacity;
 
@@ -1906,12 +1882,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// 工作台的独立资源字典（nx <c>theme.workersUiTheme</c>）：宿主把它挂到工作台面板的
     /// <c>Resources</c> 上，该子树里的 <c>Coax*</c> 令牌整体改从工作台主题包解析。
     /// </summary>
-    public IResourceDictionary? WorkersResources => Theme.WorkersResources;
+    public object? WorkersResources => Theme.WorkersResources;
 
     /// <summary>工作台主题包的背景图（与整窗壁纸各自独立）。</summary>
-    public Bitmap? WorkersWallpaper => Theme.WorkersWallpaper;
+    public object? WorkersWallpaper => Theme.WorkersWallpaper;
 
-    public ImageBrush? WorkersWallpaperBrush => Theme.WorkersWallpaperBrush;
+    public object? WorkersWallpaperBrush => Theme.WorkersWallpaperBrush;
 
     public double WorkersWallpaperOpacity => Theme.WorkersWallpaperOpacity;
 
@@ -1921,13 +1897,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// 主区壁纸层下的不透明底：取主区主题包（workersUiTheme）的底色，把窗口级（侧栏主题包）
     /// 的底色挡住 —— 右侧所有页面共用这套底，与 nx 编辑器 webview 独立取 workersUiTheme 同构。
     /// </summary>
-    public IBrush? WorkersBgBrush => Theme.WorkersBgBrush;
+    public object? WorkersBgBrush => Theme.WorkersBgBrush;
 
     /// <summary>
     /// 主区洗色画刷：与 <c>CoaxWashBrush</c> 同一配方，但取主区主题包（workersUiTheme）的底色 ——
     /// 主区壁纸层在公共资源树之外，DynamicResource 拿不到工作台包的画刷，由主题对象直接构造。
     /// </summary>
-    public IBrush? WorkersWashBrush => Theme.WorkersWashBrush;
+    public object? WorkersWashBrush => Theme.WorkersWashBrush;
 
     public double ImageWeight
     {
@@ -1942,10 +1918,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     }
 
     /// <summary>壁纸摆位重算（窗口缩放 / 右栏尺寸变化时由视图回调）。</summary>
-    public void UpdateChatWallpaperGeometry(Size viewport) => Theme.UpdateChatWallpaperGeometry(viewport);
+    public void UpdateChatWallpaperGeometry(double width, double height) => Theme.UpdateChatWallpaperGeometry(width, height);
 
     /// <summary>主区壁纸视口重算（右侧面板共用一张 workersUiTheme 背景图）。</summary>
-    public void UpdateMainWallpaperGeometry(Size viewport) => Theme.UpdateMainWallpaperGeometry(viewport);
+    public void UpdateMainWallpaperGeometry(double width, double height) => Theme.UpdateMainWallpaperGeometry(width, height);
 
     [ObservableProperty]
     private string _usageText = "";

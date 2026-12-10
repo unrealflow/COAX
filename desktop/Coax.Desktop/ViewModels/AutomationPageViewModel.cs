@@ -87,11 +87,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         _currentCwd = currentCwd;
         _close = close;
         _toast = toast;
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _ui = ui ?? UiDefaults.Ui;
         // 共享表可能从调度线程变更：只置脏标记，由 UI 定时器合并刷新（连续增删只刷一次）。
         AutomationService.ChangedShared += MarkDirty;
         // 计时器只在共享表变更后短时运行：空闲时不留下 4 次/秒的唤醒（CPU 与耗电）。
-        _refreshTimer = (scheduler ?? AvaloniaUiScheduler.Shared)
+        _refreshTimer = (scheduler ?? UiDefaults.Scheduler)
             .Create(TimeSpan.FromMilliseconds(250), FlushDirty);
         _refreshTimer.Stop();
         RefreshWorkspaces();

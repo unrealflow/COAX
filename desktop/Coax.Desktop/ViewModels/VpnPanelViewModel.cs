@@ -64,7 +64,7 @@ public sealed partial class VpnPanelViewModel : ObservableObject
     public VpnPanelViewModel(VpnService service, IUiDispatcher? ui = null)
     {
         _service = service;
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _ui = ui ?? UiDefaults.Ui;
         _status = service.Status;
         _statusText = service.StatusText;
         _subscriptionUrl = ReadSubscriptionUrl();

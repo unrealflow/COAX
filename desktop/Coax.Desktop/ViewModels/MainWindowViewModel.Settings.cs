@@ -2,11 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Threading;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Text;
@@ -397,8 +392,7 @@ public partial class MainWindowViewModel
     /// <summary>把字体设置写进 Application.Resources（DynamicResource 引用即时生效）。</summary>
     public void ApplyFonts()
     {
-        if (Application.Current is not { } app) return;
-        CoaxFonts.Apply(app, new CoaxFonts.Spec(UiFont, ChatFontSize, InputFontSize,
+        CoaxFonts.Apply(new CoaxFonts.Spec(UiFont, ChatFontSize, InputFontSize,
             ChromeFontSize, MonoFontSize, ThoughtFontSize));
     }
 

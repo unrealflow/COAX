@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia;
-using Avalonia.Media;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -448,7 +447,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
                 TerminalId = t.Id,
                 Terminal = t.Terminal,
                 Title = t.Title,
-                Icon = ResolveIcon(string.IsNullOrEmpty(t.IconKey) ? "IconTerminal" : t.IconKey),
+                IconKey = string.IsNullOrEmpty(t.IconKey) ? "IconTerminal" : t.IconKey,
                 Accent = ParseAccent(t.Color),
             });
         }
@@ -459,7 +458,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
             {
                 Kind = AgentRunsTabKind,
                 Title = "Agent 运行",
-                Icon = ResolveIcon("IconZap"),
+                IconKey = "IconZap",
                 IsBusy = _host.AgentRunningCount > 0,
             });
         }
@@ -478,7 +477,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
             for (var i = 0; i < desired.Count; i++)
             {
                 DetailsTabs[i].Title = desired[i].Title;
-                DetailsTabs[i].Icon = desired[i].Icon;
+                DetailsTabs[i].IconKey = desired[i].IconKey;
                 DetailsTabs[i].Accent = desired[i].Accent;
                 DetailsTabs[i].IsActive = desired[i].IsActive;
                 // 「Agent 运行」的运行中圆点跟着整表刷新一起走：漏掉它时后台会话在跑、
@@ -520,7 +519,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
                     TerminalId = terminal.Id,
                     Terminal = terminal.Terminal,
                     Title = terminal.Title,
-                    Icon = ResolveIcon(string.IsNullOrEmpty(terminal.IconKey) ? "IconTerminal" : terminal.IconKey),
+                    IconKey = string.IsNullOrEmpty(terminal.IconKey) ? "IconTerminal" : terminal.IconKey,
                     Accent = ParseAccent(terminal.Color),
                 });
                 continue;
@@ -548,7 +547,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
             for (var i = 0; i < desired.Count; i++)
             {
                 SecondaryTabs[i].Title = desired[i].Title;
-                SecondaryTabs[i].Icon = desired[i].Icon;
+                SecondaryTabs[i].IconKey = desired[i].IconKey;
                 SecondaryTabs[i].Accent = desired[i].Accent;
                 SecondaryTabs[i].IsActive = desired[i].IsActive;
             }
@@ -752,14 +751,8 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
     {
         Kind = kind,
         Title = title,
-        Icon = ResolveIcon(iconKey),
+        IconKey = iconKey,
     };
-
-    /// <summary>页签图标取自应用资源（Themes/CoaxIcons.axaml）；没有 Application 时返回 null。</summary>
-    private static Geometry? ResolveIcon(string key) =>
-        Application.Current is { } app && app.Resources.TryGetResource(key, null, out var value)
-            ? value as Geometry
-            : null;
 
     /// <summary>页签条整表刷新次数（探针用：拖动中缝的手势里不该出现整表替换）。</summary>
     internal static long DetailsTabRefreshes;
@@ -806,12 +799,12 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
     }
 #pragma warning restore MVVMTK0034
 
-    private static IBrush? ParseAccent(string? value)
+    private static UiBrush? ParseAccent(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         try
         {
-            return new SolidColorBrush(Color.Parse(value));
+            return UiPaint.Solid(UiColor.Parse(value));
         }
         catch
         {

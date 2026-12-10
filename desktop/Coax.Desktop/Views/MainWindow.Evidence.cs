@@ -2938,7 +2938,7 @@ public partial class MainWindow : Window
                 // 判据都落在「实际画出来的东西」上：壁纸层的矩形与画刷、两处输入壳的矩形与圆角、
                 // 每次切页签后的右栏列宽。像素之外不给结论。
                 var zoneLines = new List<string>();
-                string BrushInfo(IBrush? brush)
+                string BrushInfo(object? brush)
                 {
                     switch (brush)
                     {
@@ -3069,6 +3069,7 @@ string ComposerChildren(string shellName)
                     zoneLines.Add("  brush.washChat=" + BrushInfo(this.TryFindResource("CoaxWashBrush", out var wc) ? wc as IBrush : null));
                     zoneLines.Add("  brush.workersWash=" + BrushInfo(_vm?.WorkersWashBrush));
                     zoneLines.Add("  brush.workersBg=" + BrushInfo(_vm?.WorkersBgBrush));
+                    zoneLines.Add("  brush.workersBgLayer=" + BrushInfo(FindNamed<Border>("WorkersBgLayer")?.Background));
                     zoneLines.Add($"  opacity chat={_vm?.WallpaperOpacity:0.00} workers={_vm?.WorkersWallpaperOpacity:0.00}");
                     zoneLines.Add($"  theme title='{_vm?.ThemeTitle}' subtitle='{_vm?.ThemeSubtitle}'");
                 });
@@ -3168,7 +3169,7 @@ string ComposerChildren(string shellName)
                                   $"workerView={_vm?.WorkerViewVisible}");
                     zoneLines.Add(ComposerGeometry("ComposerShell", "chat-composer"));
                     zoneLines.Add(ComposerGeometry("WorkerComposerShell", "worker-composer"));
-                    zoneLines.Add($"  wallpaperSize chat={_vm?.Wallpaper?.PixelSize} workers={_vm?.WorkersWallpaper?.PixelSize}");
+                    zoneLines.Add($"  wallpaperSize chat={(_vm?.Wallpaper as Bitmap)?.PixelSize} workers={(_vm?.WorkersWallpaper as Bitmap)?.PixelSize}");
                     var iconPath = Path.Combine(dir, "46-window-icon.ico");
                     if (Icon is { } icon)
                     {

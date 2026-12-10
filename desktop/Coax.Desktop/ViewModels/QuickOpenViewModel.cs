@@ -25,8 +25,8 @@ public sealed partial class QuickOpenViewModel : ObservableObject
     {
         _root = root;
         _open = open;
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
-        _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
+        _ui = ui ?? UiDefaults.Ui;
+        _scheduler = scheduler ?? UiDefaults.Scheduler;
         _debounce = _scheduler.Create(TimeSpan.FromMilliseconds(45), RunSearch);
         _debounce.Stop();
     }
