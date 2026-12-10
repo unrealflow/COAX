@@ -309,6 +309,8 @@ internal static class Program
         catch (Exception) { /* 清理失败不拦启动 */ }
 
         StartTrace.Mark("instance.ready");
+        // PF3：取证运行默认开启按来源的长帧归因；正常运行保持关闭（诊断面打开时再启用）。
+        if (ShotDirectory is { Length: > 0 }) Services.UiWorkScheduler.SourceAttributionEnabled = true;
         // ACP 宿主是 agent 的父进程：界面退出时一并收掉，父进程 watchdog 再兜一层。
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Coax.Acp.AcpHostTransport.Shutdown();
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
