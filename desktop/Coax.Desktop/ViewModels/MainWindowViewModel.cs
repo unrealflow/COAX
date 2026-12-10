@@ -277,7 +277,7 @@ public sealed partial class CommandItem(string name, string description, string 
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost
+public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost
 {
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
@@ -457,9 +457,16 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         SessionHost = new SessionHostAdapter(this);
         Sidebar = new SidebarViewModel(this);
         Details = new DetailsTabsViewModel(this);
+        Composer = new ComposerViewModel(this);
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
         Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+        Composer.PropertyChanged += (_, e) =>
+        {
+            OnPropertyChanged(e.PropertyName);
+            if (e.PropertyName == nameof(CanSend)) SendCommand.NotifyCanExecuteChanged();
+            if (e.PropertyName == nameof(ContextDonutPercent)) OnPropertyChanged(nameof(ContextDonutArc));
+        };
         AgentTerminals = new(action => Post(action));
         var ctorClock = Stopwatch.StartNew();
         // --cwd 指目录；不可用（被删 / 传了文件）时回退默认，恢复工作区也走这里。
@@ -1364,20 +1371,15 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         s.SidePaneTab = SidePaneTab;
         s.TerminalOpen = TerminalOpen;
         s.WorkbenchNavCollapsed = WorkbenchNavCollapsed;
-        s.InputText = InputText;
+        Composer.SaveTo(s);
         // 草稿与滚动位置按会话各记一份：切回来时恢复的是这条会话自己的，不会把 A 的草稿带进 B。
         if (_activeSession is { } activeDraft)
         {
             activeDraft.DraftText = InputText;
             activeDraft.AtBottom = AtBottom;
         }
-        s.SelectedModel = SelectedModel;
-        s.SelectedReasoningEffort = SelectedReasoningEffort;
         s.SelectedAgent = SelectedAgent;
         s.SessionAgent = _sessionAgent;
-        s.ComposerCompact = ComposerCompact;
-        s.MentionOpen = MentionOpen;
-        s.MentionSeq = _mentionSeq;
         s.SessionFilter = SessionFilter;
         s.HasMoreSessions = HasMoreSessions;
         s.SessionLoadError = SessionLoadError;
@@ -1401,7 +1403,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         s.UnreadCount = UnreadCount;
         s.AtBottom = AtBottom;
         s.ShowTrajectoryView = ShowTrajectoryView;
-        s.TurnTokens = _turnTokens;
+
     }
 
     /// <summary>
@@ -1427,21 +1429,19 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         try
         {
             Details.RestoreFrom(s);
+            Composer.RestoreFrom(s);
             _sidePaneOpen = s.SidePaneOpen;
             _terminalOpen = s.TerminalOpen;
             _workbenchNavCollapsed = s.WorkbenchNavCollapsed;
             _workbenchTab = s.WorkbenchTab;
             _sidePaneTab = s.SidePaneTab;
 
-            _inputText = s.ActiveSession?.DraftText ?? s.InputText;
-            _selectedModel = s.SelectedModel;
-            _selectedReasoningEffort = s.SelectedReasoningEffort;
-            _effortId = s.ActiveSession?.EffortId ?? s.EffortId;
+
             _sessionAgent = s.SessionAgent;
             _selectedAgent = s.SelectedAgent;
-            _composerCompact = s.ComposerCompact;
-            _mentionOpen = false;
-            _mentionSeq = s.MentionSeq;
+
+
+
             _sessionFilter = s.SessionFilter;
             _hasMoreSessions = s.HasMoreSessions;
             _sessionLoadError = s.SessionLoadError;
@@ -1465,7 +1465,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             _unreadCount = s.UnreadCount;
             _atBottom = s.AtBottom;
             _showTrajectoryView = s.ShowTrajectoryView;
-            _turnTokens = s.TurnTokens;
+
         }
         finally { _applyingState = false; }
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.scalars {stateClock.Elapsed.TotalMilliseconds:0.0}");
@@ -1488,18 +1488,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 切工作区时这一组是直接写字段再补通知，派生属性要跟着补一次（否则窄轨态停在上一份布局）。
         OnPropertyChanged(nameof(WorkbenchNavRailShown));
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g0 {stateClock.Elapsed.TotalMilliseconds:0.0}");
-        OnPropertyChanged(nameof(InputText));
-        OnPropertyChanged(nameof(PendingImages));
-        OnPropertyChanged(nameof(HasPendingImages));
-        OnPropertyChanged(nameof(ImageCountText));
-        OnPropertyChanged(nameof(CanSend));
-        SendCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(SelectedModel));
-        OnPropertyChanged(nameof(SelectedReasoningEffort));
+
         OnPropertyChanged(nameof(SelectedAgent));
         OnPropertyChanged(nameof(AgentText));
-        OnPropertyChanged(nameof(ComposerCompact));
-        OnPropertyChanged(nameof(MentionOpen));
+
         OnPropertyChanged(nameof(SessionFilter));
         OnPropertyChanged(nameof(HasMoreSessions));
         OnPropertyChanged(nameof(SessionLoadError));
@@ -1611,10 +1603,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             SetTurnUsage(null);
             SessionText = "";
             ActiveSessionTitle = "";
-            QueuedMessages = [];
+            Composer.ClearQueue();
             PlanEntries = [];
             PlanSummary = "";
-            Models.Clear();
+            Composer.ClearModels();
             ModelText = "";
             RefreshSessionTabs();
             RefreshTrajectory();
@@ -1622,34 +1614,18 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             return;
         }
         // 工作区切换不经过 ActivateSession：圆环和实时门控在这里按目标会话补一次投影。
-        _liveUsageGate.ResetForTurn();
+        Composer.ResetLiveUsageGate();
         SetTurnUsage(runtime.TurnUsage);
-        QueuedMessages = runtime.Queue;
-        RefreshQueued();
+        Composer.AdoptQueue(runtime.Queue);
         PlanEntries = runtime.PlanEntries;
         PlanSummary = runtime.PlanSummary;
         SessionText = string.IsNullOrEmpty(runtime.SessionId) ? runtime.LocalId : runtime.SessionId;
         ActiveSessionTitle = runtime.Title;
         ApplyRuntimeStatus(runtime);
-        Models.Clear();
-        foreach (var m in runtime.Session.Models)
-        {
-            var name = m.Name ?? m.ModelId;
-            if (!Models.Contains(name)) Models.Add(name);
-        }
-        if (runtime.ModelName.Length > 0) ModelText = runtime.ModelName;
-        _effortId = runtime.EffortId;
-        SyncModelMeta();
-        // Models.Clear() 会把 ComboBox 的 SelectedItem 双向回写成 null；必须在重填后按目标会话
-        // 的当前模型重新落一次，否则切工作区后 MODEL 停在占位文案「模型」。
-        EnsureModelSelected();
+        Composer.ReplaceModels(runtime.Session.Models, runtime);
         // 控件的选区在 ItemsSource Reset 的那一拍被清掉，同一拍再推值会被吞掉（实测切工作区后
         // VM 已是目标模型、ComboBox 仍 index=-1）；排到布局之后清空再落位一次才被接受。
-        var restored = runtime;
-        _ui.Post(() =>
-        {
-            if (ReferenceEquals(restored, _activeSession)) ReplayModelSelection();
-        }, UiDispatchPriority.Loaded);
+        Composer.ScheduleReplayModelSelection(runtime);
         ProjectCommands(runtime.Commands);
         SyncSessionAgent(runtime);
         AtBottom = runtime.AtBottom;
@@ -2140,6 +2116,153 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     private void LoadWorkspaces() => Sidebar.LoadWorkspaces();
 
+    // ── Composer：输入 / 附件 / 模型 / 排队 / 上下文用量（实现见 ComposerViewModel，plan Phase 3 第 3 步） ──
+
+    public ComposerViewModel Composer { get; }
+
+    public string InputText { get => Composer.InputText; set => Composer.InputText = value; }
+    public InputHistory InputHistory => Composer.InputHistory;
+    public InputHistory WorkerInputHistory => Composer.WorkerInputHistory;
+    public bool CanSend => Composer.CanSend;
+    public string SendTip => Composer.SendTip;
+    public bool HasDraft => Composer.HasDraft;
+
+    public ObservableCollection<string> Models => Composer.Models;
+    public ObservableCollection<string> ReasoningEfforts => Composer.ReasoningEfforts;
+    public string? SelectedModel { get => Composer.SelectedModel; set => Composer.SelectedModel = value; }
+    public bool HasReasoningEffort => Composer.HasReasoningEffort;
+    public bool ComposerCompact { get => Composer.ComposerCompact; set => Composer.ComposerCompact = value; }
+    public bool ComposerModelInline { get => Composer.ComposerModelInline; set => Composer.ComposerModelInline = value; }
+    public bool ComposerEffortInline { get => Composer.ComposerEffortInline; set => Composer.ComposerEffortInline = value; }
+    public bool ComposerConfigDrawerOpen { get => Composer.ComposerConfigDrawerOpen; set => Composer.ComposerConfigDrawerOpen = value; }
+    public bool ShowModelLabel => Composer.ShowModelLabel;
+    public bool ShowEffortLabel => Composer.ShowEffortLabel;
+    public bool ComposerShowEffortGroup => Composer.ComposerShowEffortGroup;
+    public bool ComposerFoldModel => Composer.ComposerFoldModel;
+    public bool ComposerFoldEffort => Composer.ComposerFoldEffort;
+    public bool HasComposerFoldedConfig => Composer.HasComposerFoldedConfig;
+    public int ComposerFoldedConfigCount => Composer.ComposerFoldedConfigCount;
+    public string? SelectedReasoningEffort { get => Composer.SelectedReasoningEffort; set => Composer.SelectedReasoningEffort = value; }
+    public void SyncModelMeta() => Composer.SyncModelMeta();
+
+    public Func<Task<string?>>? FilePicker { get => Composer.FilePicker; set => Composer.FilePicker = value; }
+    public ObservableCollection<ImageAttachment> PendingImages => Composer.PendingImages;
+    public bool HasPendingImages => Composer.HasPendingImages;
+    public string ImageCountText => Composer.ImageCountText;
+    public IAsyncRelayCommand AttachCommand => Composer.AttachCommand;
+    public IAsyncRelayCommand AttachImageCommand => Composer.AttachImageCommand;
+    public IRelayCommand<ImageAttachment?> RemoveImageCommand => Composer.RemoveImageCommand;
+    public void AddImageAttachment(string path) => Composer.AddImageAttachment(path);
+    public Task AddImageAttachmentAsync(string path) => Composer.AddImageAttachmentAsync(path);
+
+    public ObservableCollection<QueuedMessage> QueuedMessages { get => Composer.QueuedMessages; set => Composer.QueuedMessages = value; }
+    public bool QueuedVisible => Composer.QueuedVisible;
+    public string QueuedCountText => Composer.QueuedCountText;
+    public void RefreshQueued() => Composer.RefreshQueued();
+    public void RemoveQueued(QueuedMessage message) => Composer.RemoveQueued(message);
+
+    public ObservableCollection<MentionHit> MentionHits => Composer.MentionHits;
+    public int MentionIndex => Composer.MentionIndex;
+    public bool MentionOpen { get => Composer.MentionOpen; set => Composer.MentionOpen = value; }
+    public IRelayCommand<MentionHit?> ApplyMentionCommand => Composer.ApplyMentionCommand;
+    public void MoveMentionSelection(int delta) => Composer.MoveMentionSelection(delta);
+    public bool CommitMentionSelection() => Composer.CommitMentionSelection();
+    public void CloseMention() => Composer.CloseMention();
+    public string MentionPath(string path) => Composer.MentionPath(path);
+
+    public double ContextDonutPercent => Composer.ContextDonutPercent;
+    public bool ContextDonutOk => Composer.ContextDonutOk;
+    public bool ContextDonutWarn => Composer.ContextDonutWarn;
+    public bool ContextDonutError => Composer.ContextDonutError;
+    public string ContextDonutTitle => Composer.ContextDonutTitle;
+
+    /// <summary>环上的进度弧：子 VM 只出口径数值，几何留在窗口侧（ViewModels 内不引 Avalonia）。</summary>
+    public Geometry? ContextDonutArc => DonutArc(Composer.ContextDonutPercent);
+
+    private void SetTurnUsage(ContextUsage? usage) => Composer.SetTurnUsage(usage);
+
+    /// <summary>推理强度标签（worker 下拉与主下拉共用同一口径）。</summary>
+    private static string LabelOf(GrokReasoningEffort effort) =>
+        string.IsNullOrWhiteSpace(effort.Label) ? effort.Id : effort.Label!;
+
+    internal long ProbeTurnUsed => Composer.ProbeTurnUsed;
+    internal int ProbeContextWindow => Composer.ProbeContextWindow;
+    internal void ProbeResetLiveUsage() => Composer.ProbeResetLiveUsage();
+    internal void ProbeApplyPromptUsage(JsonObject raw) => Composer.ProbeApplyPromptUsage(raw);
+    internal bool ProbeApplyLiveUsage(string node, long total, long nowMs) => Composer.ProbeApplyLiveUsage(node, total, nowMs);
+
+    // ── F2：diff 行内评论（评论队列见 ComposerViewModel；批量发送复用 composer） ──
+
+    public DiffAnnotationStore Annotations => Composer.Annotations;
+    public IRelayCommand ComposeAnnotationsCommand => Composer.ComposeAnnotationsCommand;
+    public IRelayCommand<DiffAnnotation?> RemoveAnnotationCommand => Composer.RemoveAnnotationCommand;
+
+    /// <summary>按当前选中 diff 的行区间建一条评论（后续 gutter UI 与探针共用入口）。</summary>
+    public DiffAnnotation? AddDiffAnnotation(int startLine, int endLine, string? text = null)
+    {
+        if (SelectedDiffFile is not { } entry) return null;
+        return Composer.CaptureAnnotation(entry.Path, entry.DiffLines, startLine, endLine, text);
+    }
+
+    /// <summary>F2：把评论队列一次发给 agent（跨文件合成一条，复用 composer 的草稿与发送链路）。</summary>
+    [RelayCommand]
+    private async Task SendAnnotationsAsync()
+    {
+        if (!Composer.ComposeAnnotationsForSend())
+        {
+            ShowToast("没有待发送的行内评论");
+            return;
+        }
+        await SendAsync().ConfigureAwait(true);
+        // 发送成功会清空草稿；仍留着说明没发出去（agent 启动失败等），状态保持草稿。
+        if (string.IsNullOrEmpty(InputText)) Composer.MarkAnnotationsSent();
+    }
+
+    // ── IComposerHost：输入 / 附件 / 模型 / 排队的窗口侧接线 ──
+
+    string IComposerHost.Cwd => Cwd;
+    bool IComposerHost.IsBusy => IsBusy;
+    bool IComposerHost.IsApplyingState => _applyingState;
+    SessionRuntime? IComposerHost.ActiveSession => _activeSession;
+    GrokSession? IComposerHost.Session => _session;
+    ContextBudget.LiveUsageGate? IComposerHost.LiveUsageGate => (_renderTarget ?? _activeSession)?.LiveUsageGate;
+    ObservableCollection<ImageAttachment> IComposerHost.IdleImages => _state.PendingImages;
+    IReadOnlyList<SessionRuntime> IComposerHost.SessionRuntimes => _sessionRuntimes;
+    void IComposerHost.Post(Action action) => Post(action);
+    void IComposerHost.PostLoaded(Action action) => _ui.Post(action, UiDispatchPriority.Loaded);
+    void IComposerHost.ShowToast(string text) => ShowToast(text);
+    void IComposerHost.AddLog(string text, string category) => AddLog(text, category);
+    void IComposerHost.SetModelText(string value) => ModelText = value;
+    void IComposerHost.NotifyCanSendChanged() => SendCommand.NotifyCanExecuteChanged();
+
+    void IComposerHost.OnComposerTextChanged(string value)
+    {
+        // 草稿按会话记：setter 每敲一次就同步到当前会话，切换标签 / 工作区时不丢也不串。
+        if (!_applyingState && _activeSession is { } draftOwner) draftOwner.DraftText = value;
+        // 输入以 “/” 开头时自动展开命令面板（对齐 ChatACP 的 slash palette）。
+        if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
+        else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
+    }
+
+    private static Geometry? DonutArc(double pct)
+    {
+        if (pct <= 0) return null;
+        var sweep = Math.Min(pct, 100) * 3.6;
+        if (sweep >= 359.99) sweep = 359.99;
+        const double r = 6, c = 8;
+        var a0 = -Math.PI / 2;
+        var a1 = a0 + sweep * Math.PI / 180.0;
+        var x0 = c + r * Math.Cos(a0);
+        var y0 = c + r * Math.Sin(a0);
+        var x1 = c + r * Math.Cos(a1);
+        var y1 = c + r * Math.Sin(a1);
+        var large = sweep > 180 ? 1 : 0;
+        var data = FormattableString.Invariant(
+            $"M {x0:0.###},{y0:0.###} A {r},{r} 0 {large} 1 {x1:0.###},{y1:0.###}");
+        return Geometry.Parse(data);
+    }
+
+
     // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，页签集合见 DetailsTabsViewModel） ──
     private List<TerminalTabRow> _terminals => _state.Terminals;
     private string _activeTerminalId
@@ -2306,16 +2429,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>可选主题包（进程级对象上的集合，切工作区不重建）。</summary>
     public ObservableCollection<string> ThemePacks => Theme.ThemePacks;
 
-    public ObservableCollection<string> Models { get; } = [];
-
     /// <summary>页头 AGENT 下拉的候选：`~/.chatacp/agents.json` 的 `agents` 段（+ 本地覆盖项）。</summary>
     public ObservableCollection<AgentPreset> AgentOptions { get; } = [];
-
-    /// <summary>
-    /// 当前模型的推理强度可选项（显示用标签，对应 ACP <c>reasoning_effort</c> 的字符串 id）。
-    /// 模型不声明 <c>supportsReasoningEffort</c> 时为空，composer 上整组控件隐藏。
-    /// </summary>
-    public ObservableCollection<string> ReasoningEfforts { get; } = [];
 
     public ObservableCollection<DiffLine> DiffLines { get; } = [];
 
@@ -3229,15 +3344,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (!fresh.DiffReady) _ = scm.EnsureDiffAsync(fresh);
     }
 
-    /// <summary>@ 文件提及候选。</summary>
-    public ObservableCollection<MentionHit> MentionHits { get; } = [];
-
-    /// <summary>@ 提及浮层的键盘选中项（-1 = 无）。</summary>
-    public int MentionIndex { get; private set; } = -1;
-
-    [ObservableProperty]
-    private bool _mentionOpen;
-
     public AsyncRelayCommand NewSessionCommand { get; }
 
     public AsyncRelayCommand RestartCommand { get; }
@@ -3247,19 +3353,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public AsyncRelayCommand RefreshHistoryCommand { get; }
 
     [ObservableProperty]
-    private string _inputText = "";
-    [ObservableProperty]
     private string _statusText = "没有打开的会话";
-
-    /// <summary>
-    /// composer 的 ↑/↓ 历史回合输入（ChatACP <c>Composer.tsx</c> C17 语义）：
-    /// 发送被接受（含忙碌 FIFO 入队）时入栈，切会话退出浏览态。
-    /// 工作台响应卡（Worker composer）用独立的一份，两张输入卡的回合不互相串。
-    /// </summary>
-    public InputHistory InputHistory { get; } = new();
-
-    /// <summary>Worker 响应卡的历史：与主 Chat 分开，避免 ↑ 取到另一张卡的回合。</summary>
-    public InputHistory WorkerInputHistory { get; } = new();
 
     /// <summary>
     /// 状态胶囊悬停：会话状态 + MCP 服务清单（nx `statusBarTooltip.ts` 的
@@ -3467,15 +3561,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     [ObservableProperty]
     private ObservableCollection<PlanEntryViewModel> _planEntries = [];
-
-    /// <summary>nx `disabled={!draft.trim() &amp;&amp; images.length === 0}`：空输入时发送键压暗。</summary>
-    public bool CanSend => !string.IsNullOrWhiteSpace(InputText) || PendingImages.Count > 0;
-
-    /// <summary>发送键提示：busy 时语义变为「排队」（dsh 排队消息 / ChatACP dequeueSend 行为）。</summary>
-    public string SendTip => IsBusy ? "排队（当前回合结束后自动发送）" : "发送（Enter；Shift+Enter 换行）";
-
-    /// <summary>草稿是否非空（nx `:has(.composer-input:not(:placeholder-shown))`）：发送键据此描 accent 环。</summary>
-    public bool HasDraft => !string.IsNullOrWhiteSpace(InputText);
 
     // ───────────────────────── 会话流分页 / 滚动 / 复制 / toast ─────────────────────────
 
@@ -4674,129 +4759,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         InputText = text;
     }
 
-    // ───────────────────────── 模型（composer 工具条的下拉） ─────────────────────────
-
-    [ObservableProperty]
-    private string? _selectedModel;
-
-    /// <summary>当前模型是否声明了推理强度取值域（决定 composer 上 REASONING EFFORT 那组是否显示）。</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
-    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldEffort))]
-    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
-    private bool _hasReasoningEffort;
-
-    /// <summary>
-    /// 中栏窄到放不下两个微标签时收起标签，只留下拉（dsh 的工具条本来就只有下拉）。
-    /// 由 MainWindow 按输入卡实际宽度设置；默认 false，宽栏保持 MODEL / REASONING EFFORT 文案。
-    /// </summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowModelLabel))]
-    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
-    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
-    private bool _composerCompact;
-
-    // ── 主输入卡的选择器退让（与 worker 卡同一套 `.config-more-btn` / `.config-drawer` 语义）──
-    // 中栏 436 宽时两个下拉连微标签都排不下一行：先收标签，再把尾部的组折进卡片内的「更多」抽屉，
-    // 不让 ComboBox 被压成只剩一个箭头。
-
-    /// <summary>MODEL 组是否直接排在工具条上；false 时它只在「更多」抽屉里出现。</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowModelLabel))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldModel))]
-    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
-    private bool _composerModelInline = true;
-
-    /// <summary>REASONING EFFORT 组是否直接排在工具条上；false 时它只在「更多」抽屉里出现。</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowEffortLabel))]
-    [NotifyPropertyChangedFor(nameof(ComposerShowEffortGroup))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldEffort))]
-    [NotifyPropertyChangedFor(nameof(HasComposerFoldedConfig))]
-    [NotifyPropertyChangedFor(nameof(ComposerFoldedConfigCount))]
-    private bool _composerEffortInline = true;
-
-    /// <summary>卡片内的「更多配置」抽屉是否展开（nx `.config-drawer`，不是系统弹出层）。</summary>
-    [ObservableProperty]
-    private bool _composerConfigDrawerOpen;
-
-    /// <summary>窄中栏下隐藏 MODEL 标签（下拉本身仍在）。</summary>
-    public bool ShowModelLabel => !ComposerCompact && ComposerModelInline;
-
-    /// <summary>窄中栏下隐藏 REASONING EFFORT 标签：模型没给取值域时整组都不显示。</summary>
-    public bool ShowEffortLabel => HasReasoningEffort && ComposerEffortInline && !ComposerCompact;
-
-    public bool ComposerShowEffortGroup => HasReasoningEffort && ComposerEffortInline;
-
-    public bool ComposerFoldModel => !ComposerModelInline;
-
-    public bool ComposerFoldEffort => HasReasoningEffort && !ComposerEffortInline;
-
-    /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
-    public bool HasComposerFoldedConfig => ComposerFoldModel || ComposerFoldEffort;
-
-    /// <summary>抽屉按钮上的计数（nx `.config-more-count`）。</summary>
-    public int ComposerFoldedConfigCount => (ComposerFoldModel ? 1 : 0) + (ComposerFoldEffort ? 1 : 0);
-
-    /// <summary>选中的推理强度标签；实际发给 agent 的是它对应的字符串 id。</summary>
-    [ObservableProperty]
-    private string? _selectedReasoningEffort;
-
-    /// <summary>当前生效的推理强度 id（会话级，重启时经 <c>--reasoning-effort</c> 复用）。</summary>
-    private string? _effortId;
-
-    /// <summary>抑制下拉的程序化赋值（同步取值域时不应触发一次 set_config_option）。</summary>
-    private bool _effortSync;
-
-    /// <summary>重放模型选中（清空再落位）期间，不应把中间的 null 当成用户切换模型。</summary>
-    private bool _replayingModelSelection;
-
-    partial void OnSelectedReasoningEffortChanged(string? value)
-    {
-        if (_applyingState) return;
-        _ = ApplyReasoningEffortAsync(value);
-    }
-
-    partial void OnSelectedModelChanged(string? value)
-    {
-        if (_applyingState || _replayingModelSelection) return;
-        _ = ApplyModelAsync(value);
-    }
-
-    private async Task ApplyModelAsync(string? name)
-    {
-        // 回包写回发起时那条会话：await 期间切走，不能把 A 的模型写进 B 的页头。
-        var runtime = _activeSession;
-        if (runtime is null || runtime.Session.SessionId is null || string.IsNullOrWhiteSpace(name)) return;
-        var session = runtime.Session;
-        var model = session.Models.FirstOrDefault(m =>
-            string.Equals(m.Name, name, StringComparison.Ordinal) ||
-            string.Equals(m.ModelId, name, StringComparison.Ordinal));
-        if (model is null) return;
-        var modelName = model.Name ?? model.ModelId;
-        if (string.Equals(runtime.ModelName, modelName, StringComparison.Ordinal)) return;
-
-        try
-        {
-            await session.SetModelAsync(model.ModelId).ConfigureAwait(false);
-            runtime.ModelName = modelName;
-            Post(() =>
-            {
-                if (!ReferenceEquals(runtime, _activeSession)) return;
-                ModelText = modelName;
-                SyncModelMeta();
-                ShowToast($"模型已切换为 {modelName}");
-            });
-        }
-        catch (Exception ex)
-        {
-            Post(() => ShowToast("模型切换失败：" + ex.Message));
-        }
-    }
-
     // ───────────────────── agent（页头的下拉） ─────────────────────
 
     /// <summary>`--mock` / `--agent-path` 合成项的 id：把「跑什么」钉在单个可执行文件上。</summary>
@@ -4908,284 +4870,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             AgentText = preset.DisplayName;
     }
 
-    // ── 模型元信息与推理强度（composer 工具条的 MODEL / REASONING EFFORT）──
-
-    /// <summary>
-    /// 保证模型下拉有选中值。重建 ItemsSource（<c>Models.Clear()</c>）会把 SelectedItem 清空，
-    /// 而 SelectedItem 是双向绑定，会把这个 null 回写成 <see cref="SelectedModel"/>；
-    /// 因此填充完列表后必须按会话当前模型重新落一次。
-    /// </summary>
-    private void EnsureModelSelected()
-    {
-        var wanted = ResolveModelSelection();
-        if (wanted.Length == 0 || string.Equals(SelectedModel, wanted, StringComparison.Ordinal)) return;
-        SelectedModel = wanted;
-    }
-
-    /// <summary>按当前会话的模型 id / 文案从 <see cref="Models"/> 里取应选中的名字；取不到用第一项。</summary>
-    private string ResolveModelSelection()
-    {
-        if (Models.Count == 0) return "";
-        var id = _session?.CurrentModelId;
-        return
-            _session?.Models.FirstOrDefault(m => string.Equals(m.ModelId, id, StringComparison.Ordinal))?.Name
-            ?? _session?.Models.FirstOrDefault(m => ModelText.Length > 0 && string.Equals(m.Name, ModelText, StringComparison.Ordinal))?.Name
-            ?? Models.FirstOrDefault(name => ModelText.Length > 0 && string.Equals(name, ModelText, StringComparison.Ordinal))
-            ?? Models[0];
-    }
-
-    /// <summary>
-    /// 重放一次下拉选中：先置空再落回目标模型。ItemsSource 重建后控件的选区要经过一次清空
-    /// 才会接受同一个值（实测只补一次 PropertyChanged 会被丢弃，控件停在 index=-1）。
-    /// </summary>
-    private void ReplayModelSelection()
-    {
-        var wanted = ResolveModelSelection();
-        if (wanted.Length == 0) return;
-        _replayingModelSelection = true;
-        try
-        {
-            SelectedModel = null;
-            SelectedModel = wanted;
-        }
-        finally
-        {
-            _replayingModelSelection = false;
-        }
-    }
-
-    /// <summary>当前模型的信息（<c>_meta</c> 里的上下文窗口与推理强度取值域）。</summary>
-    private GrokModelInfo? CurrentModelInfo()
-    {
-        var models = _session?.Models;
-        if (models is null || models.Count == 0) return null;
-        var id = _session!.CurrentModelId;
-        return models.FirstOrDefault(m => string.Equals(m.ModelId, id, StringComparison.Ordinal)) ?? models[0];
-    }
-
-    private static IReadOnlyList<GrokReasoningEffort> EffortsOf(GrokModelInfo? info) =>
-        info?.Efforts ?? (IReadOnlyList<GrokReasoningEffort>)[];
-
-    private static string LabelOf(GrokReasoningEffort effort) =>
-        string.IsNullOrWhiteSpace(effort.Label) ? effort.Id : effort.Label!;
-
-    /// <summary>
-    /// 把当前模型的推理强度取值域同步到 composer 下拉。模型不声明
-    /// <c>supportsReasoningEffort</c> 时整组隐藏（与 grok 文档「不支持的模型上丢弃该选项」一致）。
-    /// </summary>
-    private void SyncModelMeta()
-    {
-        var info = CurrentModelInfo();
-        var efforts = EffortsOf(info);
-        ReasoningEfforts.Clear();
-        foreach (var e in efforts)
-        {
-            if (string.IsNullOrWhiteSpace(e.Id)) continue;
-            var label = LabelOf(e);
-            if (!ReasoningEfforts.Contains(label)) ReasoningEfforts.Add(label);
-        }
-        HasReasoningEffort = info?.SupportsReasoningEffort == true && ReasoningEfforts.Count > 0;
-        _effortId ??= info?.ReasoningEffort
-            ?? efforts.FirstOrDefault(e => e.IsDefault)?.Id
-            ?? efforts.FirstOrDefault()?.Id;
-        var current = efforts.FirstOrDefault(e => string.Equals(e.Id, _effortId, StringComparison.Ordinal));
-        _effortSync = true;
-        SelectedReasoningEffort = current is null ? null : LabelOf(current);
-        _effortSync = false;
-        OnPropertyChanged(nameof(ContextDonutPercent));
-        OnPropertyChanged(nameof(ContextDonutTitle));
-        OnPropertyChanged(nameof(ContextDonutArc));
-    }
-
-    /// <summary>会话级推理强度：文档口径 <c>session/set_config_option{configId:"reasoning_effort"}</c>。</summary>
-    private async Task ApplyReasoningEffortAsync(string? label)
-    {
-        var runtime = _activeSession;
-        if (_effortSync || runtime is null || string.IsNullOrWhiteSpace(label)) return;
-        var session = runtime.Session;
-        var efforts = EffortsOf(CurrentModelInfo());
-        var effort = efforts.FirstOrDefault(e =>
-            string.Equals(LabelOf(e), label, StringComparison.Ordinal) ||
-            string.Equals(e.Id, label, StringComparison.Ordinal));
-        if (effort is null || string.Equals(runtime.EffortId, effort.Id, StringComparison.Ordinal)) return;
-        try
-        {
-            await session.SetConfigOptionAsync("reasoning_effort", effort.Id).ConfigureAwait(false);
-            // 强度先落会话：恢复路径读 runtime.EffortId，不依赖窗口当前字段。
-            runtime.EffortId = effort.Id;
-            Post(() =>
-            {
-                if (!ReferenceEquals(runtime, _activeSession)) return;
-                _effortId = effort.Id;
-                ShowToast($"推理强度已切换为 {label}");
-            });
-        }
-        catch (Exception ex)
-        {
-            Post(() =>
-            {
-                ShowToast("推理强度切换失败：" + ex.Message);
-                if (ReferenceEquals(runtime, _activeSession)) SyncModelMeta();
-            });
-        }
-    }
-
-    // ── 附件（nx `.attach-btn`：把文件以 @路径 插进输入）──
-
-    /// <summary>取文件的回调，由 View 用 <c>IStorageProvider</c> 注入。</summary>
-    public Func<Task<string?>>? FilePicker { get; set; }
-
-    [RelayCommand]
-    private async Task AttachAsync()
-    {
-        if (FilePicker is null)
-        {
-            ShowToast("当前环境没有文件选择器");
-            return;
-        }
-        try
-        {
-            var path = await FilePicker().ConfigureAwait(true);
-            if (!string.IsNullOrWhiteSpace(path)) InsertMention(path!);
-        }
-        catch (Exception ex)
-        {
-            ShowToast("选择附件失败：" + ex.Message);
-        }
-    }
-
-    // ── 图片直传（nx `images[]`：走 ACP content block，不落盘）──
-
-    private const int MaxImages = 8;
-    private const long MaxImageBytes = 10 * 1024 * 1024;
-
-    /// <summary>
-    /// 待发送图片（发送成功后清空）。按会话各存一份：切换会话 / 工作区时连同草稿一起换，
-    /// 图片不会跟着视图跨到另一条会话上。
-    /// </summary>
-    public ObservableCollection<ImageAttachment> PendingImages =>
-        _activeSession?.PendingImages ?? _state.PendingImages;
-
-    public bool HasPendingImages => PendingImages.Count > 0;
-
-    public string ImageCountText => PendingImages.Count == 0 ? "" : $"{PendingImages.Count} 张图片";
-
-    /// <summary>命令行/取证口：直接把图片加进待发送队列（不等读盘完成，队列在后台线程补齐）。</summary>
-    public void AddImageAttachment(string path) => _ = AddImageAttachmentAsync(path);
-
-    /// <summary>
-    /// 附加图片。读盘与 Base64 都放到线程池：10 MB 的上限意味着最坏一次要在 UI 线程上
-    /// 读完 10 MB 再生成 13.3 MB 的字符串，两者叠加能顶掉好几帧（图片附加是主输入路径）。
-    /// 校验仍在 UI 线程做（队列计数与提示文案），只有字节与编码下沉。
-    /// </summary>
-    public async Task AddImageAttachmentAsync(string path)
-    {
-        // 取盘前先钉住目标集合：读盘期间用户可能切了会话，图片应落在发起附加的那条会话草稿上。
-        var target = PendingImages;
-        try
-        {
-            var mime = ImageMimeOf(path);
-            if (mime is null) { AddLog($"不支持的图片格式：{path}", "attach"); return; }
-            var info = new FileInfo(path);
-            if (!info.Exists) { AddLog($"图片不存在：{path}", "attach"); return; }
-            if (info.Length > MaxImageBytes) { AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return; }
-            if (target.Count >= MaxImages) { AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
-            var (bytes, base64) = await Task.Run(() =>
-            {
-                var raw = File.ReadAllBytes(path);
-                return (raw, Convert.ToBase64String(raw));
-            }).ConfigureAwait(true);
-            // 并发边界：多个附加请求都能在 await 前通过上面的计数检查，回到 UI 线程后
-            // 必须按目标队列再判一次，否则并发附加（连续粘贴/拖入 9 张）会突破上限。
-            if (target.Count >= MaxImages) { AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
-            var attachment = new ImageAttachment(path, mime, base64, bytes.LongLength);
-            target.Add(attachment);
-            attachment.BeginLoadThumb();
-            if (!ReferenceEquals(target, PendingImages)) return;
-            OnPropertyChanged(nameof(HasPendingImages));
-            OnPropertyChanged(nameof(ImageCountText));
-            OnPropertyChanged(nameof(CanSend));
-            SendCommand.NotifyCanExecuteChanged();
-        }
-        catch (Exception ex)
-        {
-            AddLog("附加图片失败：" + ex.Message, "attach");
-        }
-    }
-
-    private static string? ImageMimeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
-    {
-        ".png" => "image/png",
-        ".jpg" or ".jpeg" => "image/jpeg",
-        ".gif" => "image/gif",
-        ".webp" => "image/webp",
-        ".bmp" => "image/bmp",
-        _ => null,
-    };
-
-    [RelayCommand]
-    private async Task AttachImageAsync()
-    {
-        if (FilePicker is null)
-        {
-            ShowToast("当前环境没有文件选择器");
-            return;
-        }
-        try
-        {
-            var path = await FilePicker().ConfigureAwait(true);
-            if (!string.IsNullOrWhiteSpace(path)) await AddImageAttachmentAsync(path!).ConfigureAwait(true);
-        }
-        catch (Exception ex)
-        {
-            ShowToast("选择图片失败：" + ex.Message);
-        }
-    }
-
-    [RelayCommand]
-    private void RemoveImage(ImageAttachment? image)
-    {
-        if (image is null) return;
-        PendingImages.Remove(image);
-        OnPropertyChanged(nameof(HasPendingImages));
-        OnPropertyChanged(nameof(ImageCountText));
-        OnPropertyChanged(nameof(CanSend));
-        SendCommand.NotifyCanExecuteChanged();
-    }
-
-    private void ClearPendingImages()
-    {
-        if (PendingImages.Count == 0) return;
-        PendingImages.Clear();
-        OnPropertyChanged(nameof(HasPendingImages));
-        OnPropertyChanged(nameof(ImageCountText));
-        OnPropertyChanged(nameof(CanSend));
-        SendCommand.NotifyCanExecuteChanged();
-    }
-
-    /// <summary>
-    /// 以 <c>@相对路径</c> 插入输入。附件按钮与 <c>--attach</c> 取证钩子共用这一段，
-    /// 结果形态与 @ 提及浮层选中一致。
-    /// </summary>
-    private void InsertMention(string path)
-    {
-        var rel = Path.GetRelativePath(Cwd, path).Replace('\\', '/');
-        var head = InputText ?? "";
-        if (head.Length > 0 && !char.IsWhiteSpace(head[^1])) head += " ";
-        InputText = head + "@" + rel + " ";
-        MentionOpen = false;
-        _mentionSeq++; // 使在途查询过期
-    }
-
-    /// <summary>
-    /// 把任意本地路径格式化成插入用的 <c>@相对路径</c> 记号（不含空白处理）。
-    /// 粘贴文件/位图与附件按钮共用同一套路径口径；工作目录外的路径退回绝对路径。
-    /// </summary>
-    public string MentionPath(string path)
-    {
-        var rel = Path.GetRelativePath(Cwd, path).Replace('\\', '/');
-        return rel.StartsWith("..", StringComparison.Ordinal) ? "@" + path.Replace('\\', '/') + " " : "@" + rel + " ";
-    }
 
     public string ChangeTitle => Changes.Count == 0
         ? "无待审改动"
@@ -5323,107 +5007,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(StatusError));
     }
 
-    /// <summary>
-    /// nx ContextDonut：本回合已用上下文占模型窗口的百分比
-    /// （<c>pct = used &gt; 0 ? clamp(round(used / max * 100), 0, 100) : 0</c>，<c>max</c> 缺省 250000）。
-    /// 无用量时返回 0，环上不画弧。
-    /// </summary>
-    public double ContextDonutPercent
-    {
-        get
-        {
-            if (ContextBudget.TurnUsed(_turnUsage) is not { } used || used <= 0) return 0;
-            return ContextBudget.Percent(used, ContextWindowTokens());
-        }
-    }
-
-    public bool ContextDonutOk => ContextDonutPercent is > 0 and <= 70;
-
-    public bool ContextDonutWarn => ContextDonutPercent is > 70 and <= 90;
-
-    public bool ContextDonutError => ContextDonutPercent > 90;
-
-    public string ContextDonutTitle => ContextBudget.Title(_turnUsage, ContextWindowTokens());
-
-    /// <summary>
-    /// nx ContextDonut 的进度弧：把 <c>&lt;circle r=6&gt;</c> 的 <c>strokeDasharray</c> +
-    /// <c>rotate(-90 8 8)</c> 等价成一条从 12 点起顺时针扫 <c>pct*3.6</c> 度的弧。
-    /// </summary>
-    public Geometry? ContextDonutArc => DonutArc(ContextDonutPercent);
-
-    /// <summary>
-    /// 环上的进度弧：把 <c>&lt;circle r=6&gt;</c> 的 <c>strokeDasharray</c> + <c>rotate(-90 8 8)</c>
-    /// 等价成一条从 12 点起顺时针扫 <c>pct*3.6</c> 度的弧。主输入栏与工作台两侧共用。
-    /// </summary>
-    private static Geometry? DonutArc(double pct)
-    {
-        if (pct <= 0) return null;
-        var sweep = Math.Min(pct, 100) * 3.6;
-        if (sweep >= 359.99) sweep = 359.99;
-        const double r = 6, c = 8;
-        var a0 = -Math.PI / 2;
-        var a1 = a0 + sweep * Math.PI / 180.0;
-        var x0 = c + r * Math.Cos(a0);
-        var y0 = c + r * Math.Sin(a0);
-        var x1 = c + r * Math.Cos(a1);
-        var y1 = c + r * Math.Sin(a1);
-        var large = sweep > 180 ? 1 : 0;
-        var data = FormattableString.Invariant(
-            $"M {x0:0.###},{y0:0.###} A {r},{r} 0 {large} 1 {x1:0.###},{y1:0.###}");
-        return Geometry.Parse(data);
-    }
-
-    /// <summary>本回合权威用量（prompt 结果 _meta；实时值经 MergeLive 合并）。null 表示还没有用量。</summary>
-    private ContextUsage? _turnUsage;
-
-    /// <summary>ChatACP maybeUpdateLiveUsage 的节流门：节点白名单 → 1500 ms → 值去重。没有会话时兜底。</summary>
-    private readonly ContextBudget.LiveUsageGate _defaultLiveUsageGate = new();
-
-    /// <summary>节流门按会话各一份：后台回合的实时值不推进当前会话的去重基线与圆环。</summary>
-    private ContextBudget.LiveUsageGate _liveUsageGate =>
-        (_renderTarget ?? _activeSession)?.LiveUsageGate ?? _defaultLiveUsageGate;
-
-    private long _turnTokens;
-
-    /// <summary>本回合用量变化时刷新环的几何与分档。标题与弧共用同一份 ContextUsage，不在 UI 侧二次折算。</summary>
-    private void SetTurnUsage(ContextUsage? usage)
-    {
-        _turnUsage = usage;
-        // WorkspaceState 按标量落盘（切工作区 / 重启恢复仍只存一个数）。
-        _turnTokens = ContextBudget.TurnUsed(usage) ?? 0;
-        OnPropertyChanged(nameof(ContextDonutPercent));
-        OnPropertyChanged(nameof(ContextDonutOk));
-        OnPropertyChanged(nameof(ContextDonutWarn));
-        OnPropertyChanged(nameof(ContextDonutError));
-        OnPropertyChanged(nameof(ContextDonutTitle));
-        OnPropertyChanged(nameof(ContextDonutArc));
-    }
-
-    // ── 取证（COAX_PROBE_CTX）：只暴露读数与最小注入面，不改生产路径 ──
-    internal long ProbeTurnUsed => ContextBudget.TurnUsed(_turnUsage) ?? 0;
-
-    internal int ProbeContextWindow => ContextWindowTokens();
-
-    internal void ProbeResetLiveUsage() => _liveUsageGate.ResetForTurn();
-
-    internal void ProbeApplyPromptUsage(JsonObject raw) =>
-        SetTurnUsage(ContextBudget.FromPromptResult(raw));
-
-    internal bool ProbeApplyLiveUsage(string node, long total, long nowMs)
-    {
-        if (!_liveUsageGate.TryAccept(node, total, nowMs)) return false;
-        SetTurnUsage(ContextBudget.MergeLive(_turnUsage, total));
-        return true;
-    }
-    /// <summary>只拿到标量时的兼容入口（工作区恢复 / 旧调用点）：包成只含 TurnUsed 的用量。</summary>
-    private void SetTurnTokens(long tokens) => SetTurnUsage(
-        tokens > 0 ? new ContextUsage(null, null, null, tokens, null, null, null) : null);
-
-    /// <summary>
-    /// 分母与 ChatACP <c>chatacp.contextWindow</c> 对齐：缺省 250000，非正数回落 250000。
-    /// Coax 目前没有这个配置项，传 null 即与 ChatACP 未配置时同值。
-    /// </summary>
-    private static int ContextWindowTokens() => ContextBudget.ResolveWindow(null);
 
     private long _workerTurnTokens;
 
@@ -5530,36 +5113,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [ObservableProperty]
     private string _reverseRequestText = "";
 
-    /// <summary>回合进行中提交的消息进队列，回合结束自动逐条发送（对标 dsh 排队消息 Edit/Remove、ChatACP dequeueSend）。</summary>
-    /// <summary>当前会话的排队消息（每会话一份，切会话时换成目标会话的队列）。</summary>
-    [ObservableProperty]
-    private ObservableCollection<QueuedMessage> _queuedMessages = [];
-
-    [ObservableProperty]
-    private bool _queuedVisible;
-
-    [ObservableProperty]
-    private string _queuedCountText = "";
-
-    public void RefreshQueued()
-    {
-        QueuedVisible = QueuedMessages.Count > 0;
-        QueuedCountText = $"排队中（回合结束后自动逐条发送）· {QueuedMessages.Count} 条";
-    }
-
-    public void RemoveQueued(QueuedMessage message)
-    {
-        if (QueuedMessages.Remove(message))
-        {
-            RefreshQueued();
-            return;
-        }
-        // 排队条只显示当前会话的队列；其它会话的条目也从自己的队列里删掉（防御绑定串台）。
-        foreach (var runtime in _sessionRuntimes)
-        {
-            if (runtime.Queue.Remove(message) && ReferenceEquals(runtime, _activeSession)) RefreshQueued();
-        }
-    }
 
     /// <summary>视图订阅：请求滚动到底部。</summary>
     /// <summary>用户主动跳到底（点浮标 / 发送消息后）：视图执行一次追帧滚动。</summary>
@@ -5720,185 +5273,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// </summary>
     private bool _suppressPaletteAutoOpen;
 
-    partial void OnInputTextChanged(string value)
-    {
-        // 草稿按会话记：setter 每敲一次就同步到当前会话，切换标签 / 工作区时不丢也不串。
-        if (!_applyingState && _activeSession is { } draftOwner) draftOwner.DraftText = value;
-        // 输入以 “/” 开头时自动展开命令面板（对齐 ChatACP 的 slash palette）。
-        if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
-        else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
-        // nx 的 send 键随草稿是否为空切换 disabled / 描边。
-        OnPropertyChanged(nameof(CanSend));
-        OnPropertyChanged(nameof(HasDraft));
-        SendCommand.NotifyCanExecuteChanged();
-        RefreshMentions(value);
-    }
 
-    // ── @ 文件提及（对标 ZCode composer 的 @文件/技能提及）──
-    private int _mentionSeq;
-
-    private void RefreshMentions(string value)
-    {
-        var token = LastMentionToken(value);
-        if (token is null)
-        {
-            if (MentionOpen) MentionOpen = false;
-            SelectMentionRow(-1);
-            return;
-        }
-        var seq = ++_mentionSeq;
-        var q = token;
-        _ = Task.Run(() =>
-        {
-            var hits = SearchMentions(q, 60);
-            Post(() =>
-            {
-                if (seq != _mentionSeq) return; // 输入已继续，丢弃过期结果
-                MentionHits.Clear();
-                foreach (var hit in hits) MentionHits.Add(hit);
-                MentionOpen = MentionHits.Count > 0;
-                SelectMentionRow(MentionHits.Count > 0 ? 0 : -1);
-            });
-        });
-    }
-
-    /// <summary>@ 提及浮层 ↑/↓：在候选之间循环移动高亮（ChatACP suggest 优先级）。</summary>
-    public void MoveMentionSelection(int delta)
-    {
-        if (MentionHits.Count == 0) return;
-        var next = MentionIndex < 0 ? 0 : MentionIndex + delta;
-        next %= MentionHits.Count;
-        if (next < 0) next += MentionHits.Count;
-        SelectMentionRow(next);
-    }
-
-    /// <summary>Enter / Tab 采用当前高亮的提及；没有候选时返回 false。</summary>
-    public bool CommitMentionSelection()
-    {
-        if (MentionIndex < 0 || MentionIndex >= MentionHits.Count) return false;
-        ApplyMention(MentionHits[MentionIndex]);
-        return true;
-    }
-
-    /// <summary>Esc 收起提及浮层；在途查询作废。</summary>
-    public void CloseMention()
-    {
-        MentionOpen = false;
-        _mentionSeq++;
-        SelectMentionRow(-1);
-    }
-
-    private void SelectMentionRow(int index)
-    {
-        MentionIndex = index;
-        for (var i = 0; i < MentionHits.Count; i++) MentionHits[i].IsSelected = i == index;
-    }
-
-    /// <summary>取输入尾部的 @ 提及 token（@ 前须为行首或空白）；无则 null。</summary>
-    private static string? LastMentionToken(string value)
-    {
-        for (var i = value.Length - 1; i >= 0; i--)
-        {
-            if (value[i] == '@')
-            {
-                if (i == 0 || char.IsWhiteSpace(value[i - 1])) return value[(i + 1)..];
-            }
-            if (char.IsWhiteSpace(value[i])) return null;
-        }
-        return null;
-    }
-
-    private List<MentionHit> SearchMentions(string q, int limit)
-    {
-        // A13：与 ChatACP 的 fileSuggestQuery 对齐——先按「文件名前缀 > 文件名包含 > 目录包含」
-        // 打分，再退化到子序列（保持字符顺序、允许间隔），最后按分数/长度排序取前 N。
-        var candidates = new List<(int Score, string Rel, bool IsDir)>();
-        try
-        {
-            void WalkDir(string dir, int depth)
-            {
-                if (candidates.Count >= 400 || depth > 4) return;
-                IEnumerable<string> entries;
-                try { entries = Directory.GetFileSystemEntries(dir); }
-                catch (Exception) { return; }
-                foreach (var e in entries)
-                {
-                    if (candidates.Count >= 400) return;
-                    var name = Path.GetFileName(e);
-                    if (name.StartsWith('.') || name is "bin" or "obj" or "node_modules" or "artifacts" or "sessions-export" or "TestSpace" or ".tmp")
-                        continue;
-                    var isDir = Directory.Exists(e);
-                    var rel = Path.GetRelativePath(Cwd, e).Replace('\\', '/');
-                    var score = FuzzyScore(rel, q);
-                    if (score > 0) candidates.Add((score, rel, isDir));
-                    if (isDir) WalkDir(e, depth + 1);
-                }
-            }
-            WalkDir(Cwd, 0);
-        }
-        catch (Exception) { /* 无权限目录等静默 */ }
-
-        return candidates
-            .OrderByDescending(c => c.Score)
-            .ThenBy(c => c.Rel.Length)
-            .ThenBy(c => c.Rel, StringComparer.OrdinalIgnoreCase)
-            .Take(limit)
-            .Select(c => new MentionHit(c.IsDir ? "dir" : "file", c.Rel))
-            .ToList();
-    }
-
-    /// <summary>@ 提及的匹配分：0 = 不匹配；分数越高越靠前。</summary>
-    private static int FuzzyScore(string path, string query)
-    {
-        if (query.Length == 0) return 1;
-        var name = Path.GetFileName(path);
-        if (name.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 1000 - name.Length;
-        if (name.Contains(query, StringComparison.OrdinalIgnoreCase)) return 800 - name.Length;
-        var slash = path.LastIndexOf('/');
-        if (slash > 0 && path[..slash].Contains(query, StringComparison.OrdinalIgnoreCase)) return 600 - path.Length;
-
-        var inName = SubsequenceStart(name, query);
-        if (inName >= 0) return 400 - inName * 2 - name.Length / 4;
-        var inPath = SubsequenceStart(path, query);
-        if (inPath >= 0) return 200 - inPath * 2 - path.Length / 4;
-        return 0;
-    }
-
-    /// <summary>子序列匹配：返回首个命中字符下标，全部按顺序命中才返回；否则 -1。</summary>
-    private static int SubsequenceStart(string text, string query)
-    {
-        var start = -1;
-        var ti = 0;
-        for (var qi = 0; qi < query.Length; qi++)
-        {
-            var found = -1;
-            for (; ti < text.Length; ti++)
-            {
-                if (char.ToUpperInvariant(text[ti]) != char.ToUpperInvariant(query[qi])) continue;
-                found = ti;
-                break;
-            }
-            if (found < 0) return -1;
-            if (start < 0) start = found;
-            ti++;
-        }
-        return start;
-    }
-
-    [RelayCommand]
-    private void ApplyMention(MentionHit? hit)
-    {
-        if (hit is null) return;
-        var at = InputText.LastIndexOf('@');
-        if (at < 0) return;
-        var end = at + 1;
-        while (end < InputText.Length && !char.IsWhiteSpace(InputText[end])) end++;
-        // 只替换 @token 这一段：token 后面还有正文时（例如 “@foo 再看这里”）保留原样。
-        InputText = InputText[..at] + "@" + hit.Path + " " + InputText[end..];
-        MentionOpen = false;
-        _mentionSeq++; // 使在途查询过期
-        SelectMentionRow(-1);
-    }
 
     /// <summary>取证专用：登记一条写盘事件并选中（等价一次真实 fs/write 后的 Diff 面板状态）。</summary>
     public void SeedChangeForEvidence(Coax.Acp.GrokFileWriteEvent evt)
@@ -6423,7 +5798,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             // id 以 ACP 连接返回的为准；页头文本可能已被 agent 推来的标题替换。
             if (old.Session.SessionId is { Length: > 0 } oldSessionId) old.SessionId = oldSessionId;
             // 圆环随会话走：切走前把当前用量留在原会话上。
-            old.TurnUsage = _turnUsage;
+            old.TurnUsage = Composer.TurnUsage;
             // 后台会话只留最近一段：切回来仍能接着往上翻，旧画面不再占着整份正文与工具输出。
             old.TrimInactive();
         }
@@ -6432,24 +5807,15 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _session = runtime.Session;
         UiMessages.SessionActivated(runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId, runtime.Session.SessionId);
         // 草稿 / 待发图片 / 浮层都按会话换：输入框恢复这条会话自己的内容，A 的半句话不会发到 B。
-        InputText = runtime.DraftText;
+        Composer.SwitchToSession(runtime);
         PaletteOpen = false;
-        if (MentionOpen) MentionOpen = false;
         if (GoalOpen) GoalOpen = false;
-        OnPropertyChanged(nameof(PendingImages));
-        OnPropertyChanged(nameof(HasPendingImages));
-        OnPropertyChanged(nameof(ImageCountText));
-        OnPropertyChanged(nameof(CanSend));
-        SendCommand.NotifyCanExecuteChanged();
-        // 输入历史按窗口一条：换会话时退出浏览态，草稿不跨会话带过去。
-        InputHistory.Reset();
         OnPropertyChanged(nameof(HasSession));
         // 目标会话的用量重新投影；没有记录时回到 0，实时门控也从这一刻重新起算。
-        _liveUsageGate.ResetForTurn();
+        Composer.ResetLiveUsageGate();
         SetTurnUsage(runtime.TurnUsage);
         // 输入队列按会话分开：切会话时输入框下的排队条换成目标会话自己的队列。
-        QueuedMessages = runtime.Queue;
-        RefreshQueued();
+        Composer.AdoptQueue(runtime.Queue);
         runtime.LastUsedAt = DateTimeOffset.UtcNow;
         PlanEntries = runtime.PlanEntries;
         PlanSummary = runtime.PlanSummary;
@@ -6463,16 +5829,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         ActiveSessionTitle = runtime.Title;
         ApplyRuntimeStatus(runtime);
 
-        Models.Clear();
-        foreach (var m in runtime.Session.Models)
-        {
-            var name = m.Name ?? m.ModelId;
-            if (!Models.Contains(name)) Models.Add(name);
-        }
-        if (runtime.ModelName.Length > 0) ModelText = runtime.ModelName;
-        _effortId = runtime.EffortId;
-        SyncModelMeta();
-        EnsureModelSelected();
+        Composer.ReplaceModels(runtime.Session.Models, runtime);
         ProjectCommands(runtime.Commands);
         SyncSessionAgent(runtime);
 
@@ -6761,7 +6118,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             : verbatim ? (Read: true, Write: true) : (Read: false, Write: false);
         // 发起方工作区的强度 / cwd：等待进程额度期间用户切走，也不会拿另一个工作区的选择起进程。
         var effortId = ReferenceEquals(workspace, _state)
-            ? _effortId
+            ? Composer.EffortId
             : workspace.ActiveSession?.EffortId ?? workspace.EffortId;
 
         return new GrokSessionOptions
@@ -6805,14 +6162,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         session.ModelsChanged += models => Post(() =>
         {
             if (!ReferenceEquals(runtime, _activeSession)) return;
-            Models.Clear();
-            foreach (var m in models)
-            {
-                var name = m.Name ?? m.ModelId;
-                if (!Models.Contains(name)) Models.Add(name);
-            }
-            SyncModelMeta();
-            EnsureModelSelected();
+            Composer.ReplaceModels(models, runtime);
         });
         session.LiveSessionsChanged += live => _ = RefreshSessionsAsync(runtime.Workspace);
         session.FileWritten += written => Post(() =>
@@ -7044,7 +6394,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 消息必须落在发起发送的那条会话上，而不是解析到切换后的 _activeSession。
         var ownerState = _state;
         var origin = _activeSession;
-        if (images.Count > 0) ClearPendingImages();
+        if (images.Count > 0) Composer.ClearPendingImages();
         // 空工作区（默认不启动 agent）：首条消息就地起一个 agent，再把这一轮发出去。
         // 顺序与 dsh 的 blank session 一致——先建会话（session/new），再送 prompt。
         if (origin is null)
@@ -7086,7 +6436,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         var runtime = target ?? _activeSession;
         if (runtime is not null && ReferenceEquals(runtime, _activeSession))
-            _liveUsageGate.ResetForTurn(); // 新一轮：清空实时值去重基线与 1500 ms 起点
+            Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
         return runtime is null
             ? Task.CompletedTask
             : runtime.Controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain);
@@ -7904,14 +7254,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                 ModelText = runtime.ModelName;
                 SessionText = runtime.SessionId;
                 ActiveSessionTitle = runtime.Title;
-                foreach (var m in runtime.Session.Models)
-                {
-                    var name = m.Name ?? m.ModelId;
-                    if (!Models.Contains(name)) Models.Add(name);
-                }
                 // SelectedItem 必须落在已填充的 ItemsSource 里，否则 ComboBox 选不中（表现为占位文案）。
-                SyncModelMeta();
-                EnsureModelSelected();
+                Composer.ReplaceModels(runtime.Session.Models, runtime);
                 AuthMethods.Clear();
                 foreach (var m in runtime.Session.InitializeResult?.AuthMethods ?? [])
                     AuthMethods.Add(new AuthMethodRow(m.Id, m.Name, m.Description));
@@ -7974,7 +7318,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public void InsertAttachedPathIfRequested()
     {
         // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
-        if (Program.AttachPath is { Length: > 0 } attachPath) Post(() => InsertMention(attachPath));
+        if (Program.AttachPath is { Length: > 0 } attachPath) Post(() => Composer.InsertMention(attachPath));
     }
 
     // ── 控制层的发送钩子：回合编排在 SessionController.SendAsync ──
@@ -8440,11 +7784,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // ChatACP maybeUpdateLiveUsage：回合中的实时值只认白名单节点的 params._meta.totalTokens，
         // 值变化 + ≥1500 ms 才推一次；回合结束由 OnTurnCompleted 用 prompt 结果的 _meta 覆盖。
         if (ContextBudget.LiveTotalOf(update.Meta) is { } liveTotal
-            && _liveUsageGate.TryAccept(update.RawKind, liveTotal, Environment.TickCount64))
+            && Composer.TryAcceptLiveUsage(update.RawKind, liveTotal, Environment.TickCount64))
         {
             // 后台会话的实时用量写回它自己的 TurnUsage；只有当前会话才更新圆环与窗口字段。
             var target = _renderTarget ?? _activeSession;
-            var baseline = ReferenceEquals(target, _activeSession) ? _turnUsage : target?.TurnUsage;
+            var baseline = ReferenceEquals(target, _activeSession) ? Composer.TurnUsage : target?.TurnUsage;
             var merged = ContextBudget.MergeLive(baseline, liveTotal);
             if (target is not null) target.TurnUsage = merged;
             if (ReferenceEquals(target, _activeSession)) SetTurnUsage(merged);
@@ -8563,7 +7907,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                     if (active)
                     {
                         ModelText = name;
-                        SyncModelMeta();
+                        Composer.SyncModelMeta();
                     }
                 }
                 break;
@@ -10146,6 +9490,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             DiffDisplayNote = $"diff 较大：仅显示前 {MaxDiffDisplayLines} 行（共 {value.DiffLines.Count} 行）";
         }
         OnPropertyChanged(nameof(HasDiffHunks));
+        Composer.ReanchorAnnotations(value.Path, value.DiffLines);
     }
 
     [RelayCommand]
