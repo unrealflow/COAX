@@ -416,13 +416,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
         Inspector = new InspectorViewModel(this);
-        Workbench = new WorkbenchViewModel(this);
+
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
         Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Inspector.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
-        Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+
         Composer.PropertyChanged += (_, e) =>
         {
             OnPropertyChanged(e.PropertyName);
@@ -434,6 +434,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var startupCwd = WorkspaceLauncher.Normalize(cwd) ?? DefaultCwd();
         // 窗口级 VM 只建一份；工作区状态放在 WorkspaceState 里，切工作区只换这一份引用（§九 S4）。
         _state = CreateWorkspaceState(startupCwd);
+        // 工作台在状态就位后构造：Agent 运行页的首次快照会读活动会话。
+        Workbench = new WorkbenchViewModel(this);
+        Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         // 回放浮条的一秒一跳：状态恢复会读它，先建好。
         _replayTicker = _scheduler.Create(TimeSpan.FromSeconds(1), UpdateReplayBanner);
         _replayTicker.Stop();

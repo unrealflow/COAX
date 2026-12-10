@@ -7310,6 +7310,29 @@ string ComposerChildren(string shellName)
     /// <summary>列宽重排（ApplyLayoutColumns）的执行次数。</summary>
     internal static long LayoutApplies;
 
+    /// <summary>
+    /// D2 同帧同步：列宽写入后立刻跑一次布局，让右栏里的终端（与其它按像素测量的面板）
+    /// 在本帧内拿到新尺寸并 resize，不会先按旧宽度画一帧。拖动期每帧一次，重入保护。
+    /// </summary>
+    internal static long PaneSyncs;
+    private bool _syncingPanes;
+
+    private void SyncFittedPanes(Grid shell)
+    {
+        if (_syncingPanes) return;
+        _syncingPanes = true;
+        try
+        {
+            shell.UpdateLayout();
+            PaneSyncs++;
+        }
+        finally
+        {
+            _syncingPanes = false;
+        }
+    }
+
+
     /// <summary>浮层对位（PlaceFlyouts）的执行次数。</summary>
     internal static long FlyoutPlacements;
 
@@ -8238,6 +8261,8 @@ string ComposerChildren(string shellName)
                 maxCols[3].Width = new GridLength(1, GridUnitType.Star);
                 maxCols[3].MinWidth = 0;
                 maxCols[3].MaxWidth = double.PositiveInfinity;
+                // D2：最大化也让右栏面板在本帧拿到新宽度（终端 / 文件面板按像素测量）。
+                SyncFittedPanes(maximizedGrid);
             }
                 ApplySidebarOverlay(false, sidebarPref);
             // 最大化时检查器拿到整窗宽度，导航回到用户偏好的形态（自动收起只服务窄右栏）。
@@ -8289,6 +8314,10 @@ string ComposerChildren(string shellName)
 
         ApplySidebarOverlay(overlay, sidebarPref);
         ApplyFilesTreeWidth(details);
+
+        // D2：列宽落盘后同帧跑布局 —— 右栏终端 / 文件面板按新宽度完成 measure + resize，
+        // 下一帧不会先画旧尺寸（拖动中缝时每帧一条 PointerMoved，同步一次）。
+        if (this.FindControl<Grid>("AppShell") is { } fittedShell) SyncFittedPanes(fittedShell);
 
         // 右栏窄于 640 时工作台导航让位：248 的固定导航会把检查器挤到不到 200 宽，
         // 头部、会话胶囊、worker 输入卡都被剪。只写自动位，用户自己的收起偏好原样保留。
@@ -10407,6 +10436,8 @@ string ComposerChildren(string shellName)
     private async Task RunDragProbeAsync(string dir)
     {
         var lines = new List<string>();
+        // VM 由 window.Opened 以 Background 优先级创建，快探针不等 --shot-wait 会先跑到这里。
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(100);
         var vm = _vm;
         void Add(string s) => lines.Add(s);
         if (vm is null)
@@ -10437,6 +10468,7 @@ string ComposerChildren(string shellName)
 
         var applies0 = LayoutApplies;
         var saves0 = _layoutSaveCount;
+        var panes0 = PaneSyncs;
         var tabs0 = MainWindowViewModel.DetailsTabRefreshes;
         var handles0 = ResizeHandleSyncs;
         var fits0 = ComposerFits;
@@ -10497,9 +10529,19 @@ string ComposerChildren(string shellName)
             $"gt8={frameMs.Count(x => x > 8)} gt16={frameMs.Count(x => x > 16)} " +
             $"gt33={frameMs.Count(x => x > 33)} gt50={frameMs.Count(x => x > 50)}");
         Add($"[DR2] during applies={appliesDuring} saves={savesDuring} tabRefreshes={tabsDuring} " +
+            $"paneSyncs={PaneSyncs - panes0} frames={frames} " +
             $"resizeHandleSyncs={handlesDuring} composerFits={fitsDuring} workerFits={wfitsDuring}");
+        // D2：拖动期原生中缝直接改列宽，面板随布局在同一帧拿到新宽度；这里不该整窗重算。
+        var panesDuring = PaneSyncs - panes0;
+        // 拖动期面板同步随原生中缝偶发触发，不是 D2 判据；判据是拖动中不整窗重算布局。
+        Add($"[DR2b] d2.native-drag ok={appliesDuring == 0} " +
+            $"applies={appliesDuring} paneSyncs={panesDuring}");
         Add($"[DR3] releaseMs={releaseMs:0.0} afterRelease saves={_layoutSaveCount - saves0} " +
             $"applies={LayoutApplies - applies0} releaseCols={after}");
+        // D2：释放时的列宽落盘必须连同一次同帧面板同步（终端在写列宽的同帧 resize）。
+        var panesApplied = PaneSyncs - panes0;
+        Add($"[DR3b] d2.release-same-frame-sync ok={panesApplied >= 1 && LayoutApplies - applies0 >= 1} " +
+            $"paneSyncs={panesApplied} applies={LayoutApplies - applies0}");
         Add($"[DR4] before={before}");
         var gaps = await Dispatcher.UIThread.InvokeAsync(() => _frameGaps.OrderBy(x => x).ToList());
         var gapP95 = gaps.Count == 0 ? 0 : gaps[Math.Clamp((int)Math.Ceiling(gaps.Count * 0.95) - 1, 0, gaps.Count - 1)];
