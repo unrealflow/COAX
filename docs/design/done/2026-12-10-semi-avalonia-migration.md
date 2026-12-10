@@ -1,6 +1,6 @@
 # 2026-12-10 主题层切到 Semi.Avalonia（移除 SukiUI / Fluent）
 
-> 状态：已完成并验证（Mock，未做 `-Live` 目视）。取代 `docs/design/2026-12-09-sukiui-theme-switch.md` 的选型结论；
+> 状态：已完成并验证（Mock，未做 `-Live` 目视）。取代 `docs/design/deprecated/2026-12-09-sukiui-theme-switch.md` 的选型结论；
 > 该文保留为 SukiUI 阶段的历史记录。验收基准是用户原话：
 > 「切换到 Semi.Avalonia，不再使用 SukiUI 和 Fluent，并确保 AOT 编译无警告，使用 Mock 实测，不需要使用 Live 实测」。
 
