@@ -23,6 +23,7 @@ public sealed class CliSurfaceTests
     [InlineData("terminal.read", "terminal_output")]
     [InlineData("terminal.wait", "terminal_wait_for_exit")]
     [InlineData("terminal.split", "terminal_split")]
+    [InlineData("terminal.send", "terminal_send")]
     [InlineData("terminal.selection", "terminal_selection")]
     [InlineData("terminal.last-command", "terminal_last_command")]
     [InlineData("file.open", "file_open")]
@@ -53,8 +54,9 @@ public sealed class CliSurfaceTests
     }
 
     /// <summary>
-    /// F5 完整清单（总纲 §4 F5）：worktree / terminal / file / tab / automations / artifacts / goto /
-    /// snapshot / click 全在契约与白名单里；<c>terminal_send</c> 按 2026-11-20 用户决定不提供。
+    /// F5 完整清单（总纲 §3.3 F5）：worktree / terminal / file / tab / automations / artifacts / goto /
+    /// snapshot / click 全在契约与白名单里。<c>terminal send</c> 与 <c>terminal wait --for tui-idle</c>
+    /// 按 2026-12-10 复核裁决补齐（见 BACKLOG §4）。
     /// </summary>
     [Fact]
     public void PlanCommandFamiliesAreAllAdvertised()
@@ -63,6 +65,7 @@ public sealed class CliSurfaceTests
         [
             "worktree",
             "terminal_create", "terminal_list", "terminal_output", "terminal_wait_for_exit", "terminal_split",
+            "terminal_send",
             "file_open", "file_diff", "file_open_changed",
             "tab", "automations", "artifacts", "goto", "snapshot", "click",
         ];
@@ -71,7 +74,6 @@ public sealed class CliSurfaceTests
             Assert.Contains(tool, CoaxIpcContract.ToolNames);
             Assert.Contains(tool, Coax.Desktop.Services.HostToolBridge.ToolNames);
         }
-        Assert.DoesNotContain("terminal_send", CoaxIpcContract.ToolNames);
     }
 
     [Fact]

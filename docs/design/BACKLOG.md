@@ -54,7 +54,7 @@
 |---|---|
 | dsh 本体、扩展机制、音乐面板 | 2026-11-14 用户决定；原台账四条 `not-planned` 记录，见 `done/parity-gap-backlog.md` |
 | 文件面板页签拖拽排序、分屏、Pin、Share、File History、Reopen Editor With | 依赖多窗口或编辑器组，2026-12-03 明确本轮不做，见 `done/2026-12-03-file-panel-menus-reveal.md` §1 / §5 |
-| 终端 `terminal_send` | 2026-11-20 设计决策第 2 条明确不做，见 `2026-11-20-coax-agent-terminal-visibility.md` §9 |
+| 终端 `terminal_send` | ~~2026-11-20 设计决策第 2 条明确不做~~ → **2026-12-10 第 3 轮复核裁决作废**：总纲 §3.3 F5 要求完整 CLI 面，已实现 `terminal.send`（`HostToolBridge.TerminalTools` + `CoaxCli` 别名 + `CoaxIpcContract.Tools.TerminalSend`），旧 not-planned 决定不再适用，见 `done/2026-12-10-coax-refactor-plan.md` §10.3 第 3 轮。 |
 
 ## 5. 文件引用 / Grok 工具结果 / 回合快照
 

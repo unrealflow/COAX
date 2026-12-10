@@ -158,8 +158,12 @@ public static class SourceControlService
     public static string FullPath(string root, string relative) =>
         Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
 
-    /// <summary>点开某条变更时生成 diff（在后台线程调用）：读 HEAD 版本与磁盘内容，再交给 TextDiff。</summary>
-    public static ScmDiff LoadDiff(string root, GitChange change)
+    /// <summary>
+    /// 点开某条变更时生成 diff（在后台线程调用）：读 HEAD 版本与磁盘内容，再交给 TextDiff。
+    /// <paramref name="staged"/> 为真时右侧取索引快照（<c>git show :path</c>），即
+    /// <c>file diff --staged</c> 的 index-vs-HEAD 语义。
+    /// </summary>
+    public static ScmDiff LoadDiff(string root, GitChange change, bool staged = false)
     {
         try
         {
@@ -167,7 +171,14 @@ public static class SourceControlService
             string? before = change.Code == "??" ? null : Run(root, ["show", "HEAD:" + change.RelativePath], 8000);
 
             string after;
-            if (!File.Exists(full))
+            if (staged)
+            {
+                // 索引里没有该路径（新删除的暂存）时按空内容处理。
+                after = Run(root, ["show", ":" + change.RelativePath], 8000) ?? "";
+                if (after.Contains('\0'))
+                    return new ScmDiff(null, "二进制文件：未生成文本 diff");
+            }
+            else if (!File.Exists(full))
             {
                 after = "";
             }

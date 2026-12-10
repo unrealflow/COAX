@@ -408,9 +408,15 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     }
 
     /// <summary>按需生成一条 diff（线程池）；同一文件重复点只跑一次。</summary>
-    public async Task EnsureDiffAsync(ChangeEntry entry)
+    public Task EnsureDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: false);
+
+    /// <summary>F5：<c>file diff --staged</c> 强制取索引快照（index vs HEAD），复用同一渲染路径。</summary>
+    public Task EnsureStagedDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: true);
+
+    private async Task LoadDiffAsync(ChangeEntry entry, bool staged)
     {
-        if (entry.DiffReady || !_diffLoading.Add(entry)) return;
+        if (!staged && entry.DiffReady) return;
+        if (!_diffLoading.Add(entry)) return;
         // 台账条目没有 Git 路径：内容在记账时已经算好；缺 diff 时只给说明，不能拿空路径去问 git。
         if (entry.GitPath.Length == 0)
         {
@@ -422,7 +428,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         // 加载中的说明由宿主按 DiffReady 兜底展示（DiffDisplayNote），条目本身只承载结果。
         var change = new GitChange(entry.GitPath, entry.GitCode);
         var root = _root;
-        var result = await Task.Run(() => SourceControlService.LoadDiff(root, change));
+        var result = await Task.Run(() => SourceControlService.LoadDiff(root, change, staged));
         _diffLoading.Remove(entry);
         if (result.Payload is { } payload) entry.Apply(payload);
         else entry.MarkDiffUnavailable(result.Note ?? "无法生成 diff");

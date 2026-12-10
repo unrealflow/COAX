@@ -122,6 +122,24 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
     /// <summary>页签集合回调 / 布局恢复用：直接换活动页签。</summary>
     public void SetActiveTerminal(string id) => ActiveTerminalIdValue = id;
 
+    /// <summary>F5 <c>terminal send</c>：向指定页签（缺省活动页签）写入原文，不聚焦窗口。</summary>
+    public bool SendToTerminal(string? id, string text)
+    {
+        var key = string.IsNullOrWhiteSpace(id) ? ActiveTerminalIdValue : id;
+        var row = TerminalsList.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
+        if (row is null) return false;
+        row.Terminal.SendRaw(text);
+        return true;
+    }
+
+    /// <summary>F5 <c>terminal wait --for tui-idle</c>：运行态与最近一次输出时刻。</summary>
+    public (bool Running, long LastOutputTicks) TerminalIdleState(string? id)
+    {
+        var key = string.IsNullOrWhiteSpace(id) ? ActiveTerminalIdValue : id;
+        var terminal = TerminalsList.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal))?.Terminal;
+        return terminal is null ? (false, 0) : (terminal.Running, terminal.LastOutputTicks);
+    }
+
     public bool HasTerminalTab => TerminalsList.Count > 0;
 
     /// <summary>当前终端页签的视图模型；没有页签时为空（窗口层回落到运行时自带终端）。</summary>

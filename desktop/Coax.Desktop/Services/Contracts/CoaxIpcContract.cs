@@ -54,14 +54,40 @@ public static class CoaxIpcContract
     /// <summary>契约版本：任何不兼容的字段调整都要 +1。</summary>
     public const int SchemaVersion = 1;
 
-    /// <summary>ACP NDJSON 信封里 COAX 依赖的事件 / 请求名。</summary>
+    /// <summary>
+    /// A4：ACP NDJSON 信封的方法名全集。值直接引用 <see cref="Coax.Acp.GrokProtocol"/>，
+    /// 避免契约表与线上常量漂移；<c>CoaxIpcContractTests</c> 用反射逐项对账。
+    /// </summary>
     public static class Acp
     {
-        public const string SessionUpdate = "session/update";
-        public const string SessionLoad = "session/load";
-        public const string SessionList = "session/list";
-        public const string Initialize = "initialize";
-        public const string Authenticate = "authenticate";
+        // 客户端 → agent
+        public const string Initialize = Coax.Acp.GrokProtocol.Initialize;
+        public const string Authenticate = Coax.Acp.GrokProtocol.Authenticate;
+        public const string SessionNew = Coax.Acp.GrokProtocol.SessionNew;
+        public const string SessionLoad = Coax.Acp.GrokProtocol.SessionLoad;
+        public const string SessionList = Coax.Acp.GrokProtocol.SessionList;
+        public const string SessionPrompt = Coax.Acp.GrokProtocol.SessionPrompt;
+        public const string SessionCancel = Coax.Acp.GrokProtocol.SessionCancel;
+        public const string SessionClose = Coax.Acp.GrokProtocol.SessionClose;
+        public const string SessionSetModel = Coax.Acp.GrokProtocol.SessionSetModel;
+        public const string SessionSetMode = Coax.Acp.GrokProtocol.SessionSetMode;
+        public const string SessionSetConfigOption = Coax.Acp.GrokProtocol.SessionSetConfigOption;
+        public const string Billing = Coax.Acp.GrokProtocol.Billing;
+
+        // agent → 客户端（反向请求）
+        public const string FsReadTextFile = Coax.Acp.GrokProtocol.FsReadTextFile;
+        public const string FsWriteTextFile = Coax.Acp.GrokProtocol.FsWriteTextFile;
+        public const string SessionRequestPermission = Coax.Acp.GrokProtocol.SessionRequestPermission;
+        public const string ElicitationCreate = Coax.Acp.GrokProtocol.ElicitationCreate;
+        public const string TerminalCreate = Coax.Acp.GrokProtocol.TerminalCreate;
+        public const string TerminalOutput = Coax.Acp.GrokProtocol.TerminalOutput;
+        public const string TerminalWaitForExit = Coax.Acp.GrokProtocol.TerminalWaitForExit;
+        public const string TerminalKill = Coax.Acp.GrokProtocol.TerminalKill;
+        public const string TerminalRelease = Coax.Acp.GrokProtocol.TerminalRelease;
+
+        // agent → 客户端（通知）
+        public const string SessionUpdate = Coax.Acp.GrokProtocol.SessionUpdate;
+        public const string SessionNotification = Coax.Acp.GrokProtocol.SessionNotification;
     }
 
     /// <summary>宿主工具桥转发的工具名（与 <c>HostToolBridge.ToolNames</c> 白名单一致）。</summary>
@@ -80,6 +106,8 @@ public static class CoaxIpcContract
         public const string TerminalCwd = "terminal_cwd";
         public const string TerminalList = "terminal_list";
         public const string TerminalSplit = "terminal_split";
+        /// <summary>F5：向终端页签写入（等价 Orca <c>terminal send</c>）。</summary>
+        public const string TerminalSend = "terminal_send";
         public const string ListDir = "list_dir";
         public const string CreateDirectory = "create_directory";
         public const string FileSearch = "file_search";
@@ -105,7 +133,7 @@ public static class CoaxIpcContract
         Tools.RunTerminal, Tools.TerminalCreate, Tools.TerminalWaitForExit, Tools.TerminalOutput,
         Tools.KillTerminal, Tools.ReleaseTerminal, Tools.TerminalSnapshot, Tools.TerminalHistory,
         Tools.TerminalSelection, Tools.TerminalLastCommand, Tools.TerminalCwd,
-        Tools.TerminalList, Tools.TerminalSplit,
+        Tools.TerminalList, Tools.TerminalSplit, Tools.TerminalSend,
         Tools.ListDir, Tools.CreateDirectory, Tools.FileSearch, Tools.GrepSearch, Tools.GetErrors,
         Tools.FileOpen, Tools.FileDiff, Tools.FileOpenChanged,
         Tools.Worktree, Tools.Tab, Tools.Automations, Tools.Artifacts, Tools.GoTo, Tools.Snapshot,
@@ -134,9 +162,42 @@ public static class CoaxIpcContract
         new("host.bridge", HostBridgeContract.RouteHealth, "either", SchemaVersion),
         new("acp", Acp.Initialize, "client→agent", SchemaVersion),
         new("acp", Acp.Authenticate, "client→agent", SchemaVersion),
-        new("acp", Acp.SessionUpdate, "agent→client", SchemaVersion),
+        new("acp", Acp.SessionNew, "client→agent", SchemaVersion),
         new("acp", Acp.SessionLoad, "client→agent", SchemaVersion),
         new("acp", Acp.SessionList, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionPrompt, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionCancel, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionClose, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionSetModel, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionSetMode, "client→agent", SchemaVersion),
+        new("acp", Acp.SessionSetConfigOption, "client→agent", SchemaVersion),
+        new("acp", Acp.Billing, "client→agent", SchemaVersion),
+        new("acp", Acp.FsReadTextFile, "agent→client", SchemaVersion),
+        new("acp", Acp.FsWriteTextFile, "agent→client", SchemaVersion),
+        new("acp", Acp.SessionRequestPermission, "agent→client", SchemaVersion),
+        new("acp", Acp.ElicitationCreate, "agent→client", SchemaVersion),
+        new("acp", Acp.TerminalCreate, "agent→client", SchemaVersion),
+        new("acp", Acp.TerminalOutput, "agent→client", SchemaVersion),
+        new("acp", Acp.TerminalWaitForExit, "agent→client", SchemaVersion),
+        new("acp", Acp.TerminalKill, "agent→client", SchemaVersion),
+        new("acp", Acp.TerminalRelease, "agent→client", SchemaVersion),
+        new("acp", Acp.SessionUpdate, "agent→client", SchemaVersion),
+        new("acp", Acp.SessionNotification, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionSetup, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.McpServersUpdated, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.McpServersUpdateMethod, "client→agent", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.McpInitialized, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.ModelsUpdate, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SettingsUpdate, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.AnnouncementsUpdate, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionsChanged, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.QueueChanged, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.PromptComplete, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.TaskBackgrounded, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.TaskCompleted, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.AskUserQuestion, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionCompact, "client→agent", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.ExitPlanMode, "agent→client", SchemaVersion),
         .. ToolNames.Select(name => new IpcMessage("host.tools", name, "agent→host", SchemaVersion)),
     ];
 }

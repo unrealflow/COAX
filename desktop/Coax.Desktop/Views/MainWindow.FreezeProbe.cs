@@ -35,11 +35,14 @@ public partial class MainWindow
             return;
         }
 
-        // PF1 冷启动构造数：VM 接管后、任何面板被显式打开之前的实测值。
-        // 整改前的 eager 路径首帧就会构造全部五份；现在首帧只建布局真正用到的面板。
+        // PF1 冷启动构造数：VM 接管后、任何面板被显式打开之前的实测值（只记录本探针读数，不写死基线）。
+        // 基线口径见 docs/design/done/2026-12-10-coax-refactor-plan.md §10.3 第 3 轮：
+        // 以 00a5e40 编译产物 + COAX_START_TRACE 实测，基线冷启动同为 2 个面板
+        // （filetree / fileviewer），因此旧的 eagerBaseline=5 说法作废；
+        // PF1 的真实增量是失活超阈值释放与切回按需重建（下方 FZ3 / FZ4）。
         var coldStartCount = state1.ConstructedPanelCount;
         var coldStartPanels = string.Join(",", state1.ConstructedPanels());
-        Add($"[FZ0b] pf1.coldstart constructed={coldStartCount} panels='{coldStartPanels}' eagerBaseline=5");
+        Add($"[FZ0b] pf1.coldstart constructed={coldStartCount} panels='{coldStartPanels}'");
 
         // PF1 首次激活构造：五个面板都在第一次访问时建出来。
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -54,8 +57,8 @@ public partial class MainWindow
         var panelsBefore = string.Join(",", state1.ConstructedPanels());
         var countBefore = state1.ConstructedPanelCount;
         Add($"[FZ1] constructed={countBefore} panels='{panelsBefore}' active={state1.IsActive}");
-        Add($"[FZ1b] pf1.coldstart-drop ok={coldStartCount < 5 && countBefore == 5} " +
-            $"cold={coldStartCount} eager={countBefore}");
+        Add($"[FZ1b] pf1.first-activation ok={countBefore == 5 && coldStartCount < countBefore} " +
+            $"cold={coldStartCount} after={countBefore}");
 
         // 第二个工作区：进程内切换，不开新进程。
         var ws2 = Path.Combine(Path.GetTempPath(), "coax-freeze-" + Guid.NewGuid().ToString("N")[..8]);

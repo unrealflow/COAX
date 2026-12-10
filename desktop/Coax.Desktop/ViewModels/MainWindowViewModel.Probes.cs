@@ -85,8 +85,10 @@ public partial class MainWindowViewModel
     /// </summary>
     internal bool CliShowDiff(string? path, bool staged)
     {
+        // 数据源取源代码管理的 git 变更集：只有它带 index/worktree 两列，能区分暂存区。
+        // agent 台账没有暂存语义，指定 path 时也要走同一份列表。
+        var files = SourceControl.Changes;
         ChangeEntry? target = null;
-        var files = Changes;
         if (!string.IsNullOrWhiteSpace(path))
         {
             var full = Path.IsPathRooted(path) ? path : Path.Combine(_state.Cwd, path);
@@ -94,16 +96,24 @@ public partial class MainWindowViewModel
             target = files.FirstOrDefault(e =>
                 string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase));
+            // 指定 path 时 --staged 仍然是过滤条件：该文件没有暂存改动就不打开。
+            if (target is not null && staged && !IsStaged(target)) target = null;
         }
         else
         {
-            target = staged
-                ? files.FirstOrDefault(e => e.GitCode.Length > 0 && e.GitCode[0] != ' ' && e.GitCode[0] != '?')
-                : files.FirstOrDefault();
+            target = staged ? files.FirstOrDefault(IsStaged) : files.FirstOrDefault();
         }
         if (target is null) return false;
-        return CliShowDiffEntry(target);
+        Details.ShowPaneTab(DetailsTabsViewModel.SourceControlTabIndex);
+        OpenSourceControlDiff(target);
+        // 选中条目不会自动取内容：按 --staged 语义显式加载（已加载的工作树 diff 对暂存请求要重取）。
+        _ = staged ? SourceControl.EnsureStagedDiffAsync(target) : SourceControl.EnsureDiffAsync(target);
+        return true;
     }
+
+    /// <summary>git porcelain 的 index 列（XY 的第一位）非空且不是未跟踪。</summary>
+    private static bool IsStaged(ChangeEntry entry) =>
+        entry.GitCode.Length > 0 && entry.GitCode[0] != ' ' && entry.GitCode[0] != '?';
 
     /// <summary>F5 / PF2: open the diff pane for a prepared entry (probe feeds a synthetic 5k-line diff).</summary>
     internal bool CliShowDiffEntry(ChangeEntry? entry)
@@ -129,6 +139,13 @@ public partial class MainWindowViewModel
         if (string.IsNullOrWhiteSpace(key)) return;
         SplitDetailsTabCommand.Execute(key);
     }
+
+    /// <summary>F5: <c>terminal send</c> — write text into a terminal tab (besides the active one by default).</summary>
+    internal bool CliSendTerminal(string? id, string text) => Workbench.SendToTerminal(id, text);
+
+    /// <summary>F5: <c>terminal wait --for tui-idle</c> — run state and latest output tick of a tab.</summary>
+    internal (bool Running, long LastOutputTicks) CliTerminalIdleState(string? id) =>
+        Workbench.TerminalIdleState(id);
 
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();
@@ -1243,6 +1260,14 @@ public partial class MainWindowViewModel
             OpenChanged = () => _ui.InvokeAsync(CliOpenChanged).GetAwaiter().GetResult(),
             TerminalList = () => _ui.InvokeAsync(CliTerminalList).GetAwaiter().GetResult(),
             TerminalSplit = id => Post(() => CliSplitTerminal(id)),
+            TerminalSend = (id, text) =>
+            {
+                var ok = false;
+                _ui.InvokeAsync(() => ok = CliSendTerminal(id, text)).GetAwaiter().GetResult();
+                return ok;
+            },
+            // tui-idle：桥线程按 100 ms 轮询，这里只读运行态与最近输出时刻。
+            TerminalIdle = id => _ui.InvokeAsync(() => CliTerminalIdleState(id)).GetAwaiter().GetResult(),
         });
         state.Runtime = runtime;
         // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。

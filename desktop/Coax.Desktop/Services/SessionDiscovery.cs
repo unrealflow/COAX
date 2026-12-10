@@ -23,6 +23,9 @@ public static class SessionDiscovery
         }
 
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // 取证 / Spike 用 HomeOverride 把会话根指向隔离目录；候选必须包含它，
+        // 否则显式 home 参数会绕过覆盖，journal 场景打不开临时档案。
+        Push(GrokSessionDisk.HomeOverride);
         Push(profile);
         Push(Environment.GetEnvironmentVariable("GROK_AGENT_HOST_HOME"));
         Push(Environment.GetEnvironmentVariable("GROK_DAEMON_HOME"));

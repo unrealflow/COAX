@@ -40,6 +40,7 @@ public static class CoaxCli
         ["terminal.list"] = "terminal_list",
         ["terminal.read"] = "terminal_output",
         ["terminal.split"] = "terminal_split",
+        ["terminal.send"] = "terminal_send",
         ["terminal.run"] = "run_terminal",
         ["run"] = "run_terminal",
         ["dir"] = "list_dir",
@@ -91,9 +92,23 @@ public static class CoaxCli
         {
             arguments = tool switch
             {
-                "terminal_output" or "terminal_wait_for_exit" or "terminal_snapshot" or "terminal_cwd"
+                "terminal_output" or "terminal_snapshot" or "terminal_cwd"
                     or "terminal_selection" or "terminal_last_command" or "terminal_history"
                     or "kill_terminal" or "release_terminal" => new JsonObject { ["terminalId"] = rest[1] },
+                // F5：terminal wait [--for tui-idle] [id]
+                "terminal_wait_for_exit" => new JsonObject
+                {
+                    ["terminalId"] = rest.Skip(1)
+                        .FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal) && a != "tui-idle"),
+                    ["for"] = rest.Contains("--for", StringComparer.Ordinal) &&
+                              rest.Contains("tui-idle", StringComparer.Ordinal)
+                        ? "tui-idle"
+                        : null,
+                },
+                // F5：terminal send [id] <text> — 单参数时发到活动页签。
+                "terminal_send" => rest.Length > 2
+                    ? new JsonObject { ["terminalId"] = rest[1], ["text"] = rest[2] }
+                    : new JsonObject { ["text"] = rest.Length > 1 ? rest[1] : "" },
                 "run_terminal" => new JsonObject { ["command"] = rest[1] },
                 "list_dir" or "create_directory" => new JsonObject { ["path"] = rest[1] },
                 "grep_search" or "file_search" => new JsonObject { ["query"] = rest[1] },
