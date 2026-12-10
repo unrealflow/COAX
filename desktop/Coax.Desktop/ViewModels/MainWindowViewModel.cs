@@ -5015,7 +5015,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 含 error 的报文按 nx 的 error 行着色；其余入站报文是「阶段」行（`.ins-event-row[data-kind=phase]`）。
         var error = raw.Contains("\"error\"", StringComparison.Ordinal);
         var line = new WireLine(channel, NowClock(), direction == "out" ? "→" : "←", method,
-            raw.Length > 400 ? raw[..400] + "…" : raw)
+            Truncate(raw, 400))
         {
             IsError = error,
             IsPhase = !error && direction != "out",
@@ -10623,7 +10623,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public bool HasWorkerSessionTabs => WorkerSessionTabs.Count > 0;
 
     public string SelectedWorkerAvatar => SelectedWorker?.Label.Length > 0
-        ? SelectedWorker.Label[..1].ToUpperInvariant()
+        ? Services.GraphemeTruncation.Take(SelectedWorker.Label, 1).ToUpperInvariant()
         : "?";
 
     public string SelectedWorkerLabel => SelectedWorker?.Label ?? "";
@@ -12203,7 +12203,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private static string Summarize(JsonObject payload)
     {
         var json = payload.ToJsonString();
-        return json.Length > 160 ? json[..160] + "…" : json;
+        return Truncate(json, 160);
     }
 
     private void Post(Action action)

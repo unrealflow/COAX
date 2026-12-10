@@ -21,8 +21,7 @@ public sealed class AutomationTaskRow
         WorkspaceName = workspaceName;
         Name = string.IsNullOrWhiteSpace(job.Name) ? FallbackName(job.Prompt) : job.Name;
         Prompt = job.Prompt;
-        PromptPreview = job.Prompt.Replace('\n', ' ').Trim();
-        if (PromptPreview.Length > 110) PromptPreview = PromptPreview[..110] + "…";
+        PromptPreview = GraphemeTruncation.Truncate(job.Prompt.Replace('\n', ' ').Trim(), 110);
         Enabled = job.Enabled;
         Schedule = AutomationPageViewModel.DescribeCron(job.Cron);
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
@@ -62,7 +61,7 @@ public sealed class AutomationTaskRow
     {
         var line = prompt.Replace("\r", "").Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim();
         if (string.IsNullOrEmpty(line)) return "未命名任务";
-        return line.Length > 26 ? line[..26] + "…" : line;
+        return GraphemeTruncation.Truncate(line, 26);
     }
 }
 

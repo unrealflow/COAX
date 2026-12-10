@@ -612,7 +612,7 @@ public partial class TerminalViewModel : ObservableObject
         {
             var record = LatestCommand;
             if (record is null || record.ExitCode is null or 0) return "";
-            var command = record.Command.Length > 90 ? record.Command[..90] + "…" : record.Command;
+            var command = Services.GraphemeTruncation.Truncate(record.Command, 90);
             return "命令失败（exit " + record.ExitCode + "）：" + command;
         }
     }

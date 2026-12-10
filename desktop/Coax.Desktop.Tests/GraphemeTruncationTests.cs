@@ -56,4 +56,37 @@ public sealed class GraphemeTruncationTests
         Assert.Equal(string.Empty, GraphemeTruncation.Truncate("", 10));
         Assert.Equal(0, GraphemeTruncation.DisplayWidth(null));
     }
+
+    [Fact]
+    public void TakeReturnsWholeGraphemeClusters()
+    {
+        // 👨‍👩‍👧‍👦 是 ZWJ 连接的单个字素簇，按 UTF-16 下标切会劈开代理对。
+        const string family = "👨‍👩‍👧‍👦";
+        Assert.Equal(family, GraphemeTruncation.Take(family + "abc", 1));
+        Assert.Equal("ab", GraphemeTruncation.Take("abc", 2));
+        Assert.Equal("中", GraphemeTruncation.Take("中文", 1));
+        Assert.Equal("abc", GraphemeTruncation.Take("abc", 10));
+    }
+
+    [Fact]
+    public void TakeHandlesEmptyAndNonPositiveCount()
+    {
+        Assert.Equal(string.Empty, GraphemeTruncation.Take(null, 3));
+        Assert.Equal(string.Empty, GraphemeTruncation.Take("abc", 0));
+        Assert.Equal(string.Empty, GraphemeTruncation.Take("abc", -1));
+    }
+
+    [Fact]
+    public void SkinToneModifierStaysWithBaseAndCostsNoExtraColumn()
+    {
+        Assert.Equal(2, GraphemeTruncation.DisplayWidth("👍🏽"));
+        Assert.Equal("👍🏽", GraphemeTruncation.Take("👍🏽x", 1));
+    }
+
+    [Fact]
+    public void LineBreaksFoldIntoSpacesBeforeWidthBudget()
+    {
+        // 换行折成空格后参与宽度预算：预算 4 = 3 列正文 + 省略号。
+        Assert.Equal("a b…", GraphemeTruncation.Truncate("a\nbcd", 4));
+    }
 }

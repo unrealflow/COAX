@@ -190,7 +190,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject
         if (title.Contains('\\') || title.Contains('/')) title = System.IO.Path.GetFileName(title);
         if (title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) title = title[..^4];
         if (string.IsNullOrWhiteSpace(title)) return;
-        if (title.Length > 40) title = title[..39] + "…";
+        if (title.Length > 40) title = Services.GraphemeTruncation.Truncate(title, 40);
         if (string.Equals(row.Title, title, StringComparison.Ordinal)) return;
         row.Title = title;
         _host.Details.RefreshDetailsTabs();
@@ -255,7 +255,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject
         var row = TerminalsList.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
         if (row is null) return;
         var name = title.Trim();
-        if (name.Length > 40) name = name[..39] + "…";
+        if (name.Length > 40) name = Services.GraphemeTruncation.Truncate(name, 40);
         row.InitialTitle = name;
         row.UserTitled = true;
         row.Title = name;
