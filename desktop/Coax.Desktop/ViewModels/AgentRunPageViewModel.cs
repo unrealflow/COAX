@@ -351,8 +351,25 @@ public sealed partial class AgentRunTurnRow : ObservableObject
 /// 「Agent 运行」页的视图模型：只做数据整形（会话头、轮次、起止、状态、耗时、产出摘要）。
 /// 不引用 <c>MainWindowViewModel</c>，宿主通过 <see cref="Apply"/> 或 <see cref="IAgentRunSource"/> 喂数据。
 /// </summary>
-public sealed partial class AgentRunPageViewModel : ObservableObject
+public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreezable
 {
+    /// <summary>D4：非活动工作区期间不再投影；解冻时用当前快照补一次。</summary>
+    private bool _frozen;
+    private bool _deferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _deferred) OnSourceChanged(_source, EventArgs.Empty);
+        }
+    }
+
+    public void ReleaseResources() => Detach();
+
     private IAgentRunSource? _source;
     private IAgentRunActions? _actions;
     private Action<Action>? _dispatch;
@@ -410,7 +427,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject
 
     /// <summary>
     /// 宿主接线入口。给了 <paramref name="source"/> 就订阅它；<paramref name="dispatch"/> 用来把
-    /// 后台线程的变更送回 UI 线程（宿主通常传 <c>a =&gt; Dispatcher.UIThread.Post(a)</c>）。
+    /// 后台线程的变更送回 UI 线程（宿主通常把后台变更 Post 回 UI 线程）。
     /// </summary>
     public void Attach(IAgentRunSource? source, IAgentRunActions? actions = null, Action<Action>? dispatch = null)
     {
@@ -441,6 +458,13 @@ public sealed partial class AgentRunPageViewModel : ObservableObject
     {
         var source = _source;
         if (source is null) return;
+        // D4：后台工作区只记脏，切回（解冻）时补一次投影。
+        if (_frozen)
+        {
+            _deferred = true;
+            return;
+        }
+        _deferred = false;
         var dispatch = _dispatch;
         if (dispatch is null) Apply(source.Snapshot);
         else dispatch(() => Apply(_source?.Snapshot));

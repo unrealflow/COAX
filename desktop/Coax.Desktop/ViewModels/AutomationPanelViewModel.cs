@@ -55,7 +55,7 @@ public sealed partial class CronReminderRow : ObservableObject, ICronReminder
 
     public string Title => $"{AtText} · {JobId}";
 
-    public string Preview => Prompt.Length > 90 ? Prompt[..90] + "…" : Prompt;
+    public string Preview => GraphemeTruncation.Truncate(Prompt, 90);
 
     /// <summary>已经自动填进输入框（只在输入框为空时发生）。</summary>
     [ObservableProperty]
@@ -105,13 +105,32 @@ public sealed class TaskRow
 /// git 快照、上下文构建、文件建议、诊断占位、飞书推送、auto-continue 开关。
 /// 全部走 <see cref="AutomationService"/>，面板只做展示与触发。
 /// </summary>
-public sealed partial class AutomationPanelViewModel : ObservableObject
+public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFreezable
 {
     private readonly AutomationService _service;
     private readonly string _cwd;
     private readonly Func<bool>? _getAutoContinue;
     private readonly Action<bool>? _setAutoContinue;
     private readonly Action<string>? _applyPrompt;
+
+    /// <summary>D4：非活动工作区冻结——服务事件只置脏，切回来补一次。</summary>
+    private bool _frozen;
+    private bool _jobsDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _jobsDeferred)
+            {
+                _jobsDeferred = false;
+                RefreshJobs();
+            }
+        }
+    }
 
     public AutomationPanelViewModel(AutomationService service, string cwd,
         Func<bool>? autoContinueEnabled = null, Action<bool>? setAutoContinue = null,
@@ -122,11 +141,27 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         _getAutoContinue = autoContinueEnabled;
         _setAutoContinue = setAutoContinue;
         _applyPrompt = applyPrompt;
-        _service.Changed += () => RefreshJobs();
+        _service.Changed += OnServiceChanged;
         RefreshJobs();
         ReloadTasks();
         RefreshAutoContinue();
         LoadValidation();
+    }
+
+    private void OnServiceChanged()
+    {
+        if (_frozen) { _jobsDeferred = true; return; }
+        RefreshJobs();
+    }
+
+    /// <summary>PF1: detach the service event and drop cron/task rows; next access rebuilds the panel.</summary>
+    public void ReleaseResources()
+    {
+        _service.Changed -= OnServiceChanged;
+        Jobs.Clear();
+        Reminders.Clear();
+        Tasks.Clear();
+        _jobsDeferred = false;
     }
 
     /// <summary>Validation 源下拉：脚本直跑 / tasks.json 任务。</summary>
@@ -461,6 +496,5 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         OnPropertyChanged(nameof(FeishuText));
     }
 
-    private static string Truncate(string text, int max) =>
-        text.Length <= max ? text : text[..max] + "…";
+    private static string Truncate(string text, int max) => GraphemeTruncation.Truncate(text, max);
 }

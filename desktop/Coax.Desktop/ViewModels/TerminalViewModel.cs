@@ -2,11 +2,9 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
-using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop.ViewModels;
@@ -16,35 +14,9 @@ namespace Coax.Desktop.ViewModels;
 /// 光标与字符级选区按列切分，因此渲染层不必再猜宽度。
 /// </summary>
 public sealed record TerminalSegment(
-    string Text, IBrush? Fg, IBrush? Bg, bool Bold, bool Underline = false,
+    string Text, UiBrush? Fg, UiBrush? Bg, bool Bold, bool Underline = false,
     bool Italic = false, bool Strike = false, bool Hidden = false, bool Overline = false,
-    int Link = 0, int Cols = 0)
-{
-    public FontWeight Weight => Bold ? FontWeight.Bold : FontWeight.Normal;
-    public FontStyle Style => Italic ? FontStyle.Italic : FontStyle.Normal;
-
-    private static readonly Dictionary<int, TextDecorationCollection> Cache = [];
-
-    /// <summary>下划线 / 删除线 / 上划线（按标志位缓存，逐帧绑定不分配）。</summary>
-    public TextDecorationCollection? Decorations
-    {
-        get
-        {
-            var mask = (Underline ? 1 : 0) | (Strike ? 2 : 0) | (Overline ? 4 : 0);
-            if (mask == 0) return null;
-            lock (Cache)
-            {
-                if (Cache.TryGetValue(mask, out var cached)) return cached;
-                var list = new TextDecorationCollection();
-                if ((mask & 1) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Underline });
-                if ((mask & 2) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Strikethrough });
-                if ((mask & 4) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Overline });
-                Cache[mask] = list;
-                return list;
-            }
-        }
-    }
-}
+    int Link = 0, int Cols = 0);
 
 /// <summary>终端输出的一行。</summary>
 public sealed class TerminalLine : ObservableCollection<TerminalSegment>
@@ -301,18 +273,18 @@ public sealed partial class TerminalRow : ObservableObject
             var cursor = (state & 1) != 0;
             var selected = (state & 2) != 0;
             var match = (state & 4) != 0;
-            IBrush? bg = seg.Bg;
-            IBrush? fg = seg.Fg;
-            if (match) bg = MatchBrush;
-            if (selected) bg = SelectionBrush;
+            UiBrush? bg = seg.Bg;
+            UiBrush? fg = seg.Fg;
+            if (match) bg = TerminalThemeDefaults.Match;
+            if (selected) bg = TerminalThemeDefaults.Selection;
             if (cursor)
             {
                 if (_focused && _cursorOn)
                 {
-                    bg = CursorBrush;
-                    fg = CursorTextBrush;
+                    bg = TerminalThemeDefaults.Cursor;
+                    fg = TerminalThemeDefaults.CursorText;
                 }
-                else bg = UnfocusedCursorBrush;
+                else bg = TerminalThemeDefaults.UnfocusedCursor;
             }
             _line.Add(seg with
             {
@@ -360,15 +332,12 @@ public sealed partial class TerminalRow : ObservableObject
     private bool IsColumnSelected(int start, int width) =>
         HasSpan && start < _span.End && start + Math.Max(1, width) > _span.Start;
 
-    // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalViewModel 统一下发（浅色右栏也够对比度）。
-    internal static IBrush SelectionBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x59, 0x3B, 0x82, 0xF6));
-    internal static IBrush MatchBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x66, 0xE5, 0xC0, 0x7B));
-    internal static IBrush CursorBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0xD4, 0xD4, 0xD4));
-    internal static IBrush CursorTextBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
-    internal static IBrush UnfocusedCursorBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x50, 0xD4, 0xD4, 0xD4));
+    // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalThemeDefaults 统一下发（浅色右栏也够对比度）。
+    internal static UiBrush SelectionBrush => TerminalThemeDefaults.Selection;
+    internal static UiBrush MatchBrush => TerminalThemeDefaults.Match;
+    internal static UiBrush CursorBrush => TerminalThemeDefaults.Cursor;
+    internal static UiBrush CursorTextBrush => TerminalThemeDefaults.CursorText;
+    internal static UiBrush UnfocusedCursorBrush => TerminalThemeDefaults.UnfocusedCursor;
 }
 
 /// <summary>终端文本快照（<c>terminal_snapshot</c>）：字符网格尺寸 + 文本 + 是否被字符上限截断。</summary>
@@ -385,7 +354,19 @@ public sealed record TerminalTextSnapshot(string Text, bool Truncated, int Cols,
 /// </summary>
 public partial class TerminalViewModel : ObservableObject
 {
-    private readonly TerminalHost _host = new();
+    private TerminalHost _host = new();
+
+    /// <summary>A1：控件模式下的会话（进程内或独立宿主里的同一条 PTY）。</summary>
+    private IPtySession? _ptySession;
+
+    /// <summary>A1：进程级会话表的 key（页签 id）。为空时退回「宿主随 VM 存活」的旧模型。</summary>
+    private readonly string _sessionId;
+
+    private readonly ITerminalSessionRegistry _sessions;
+
+    /// <summary>已分离：进程保留在会话表里，本 VM 不再持有读端。</summary>
+    private bool _detached;
+
     private readonly VtScreen _screen = new(120, 30);
 
     // ── 控件模式（P4）：VT 解析 / 缓冲 / 选区由 Iciclecreek TerminalControl 持有 ──
@@ -471,6 +452,8 @@ public partial class TerminalViewModel : ObservableObject
         _controlSearchStep = searchStep;
     }
     private readonly Action<Action> _post;
+    private readonly IUiScheduler _scheduler;
+    private readonly IClipboardService _clipboard;
     private readonly string _cwd;
     private readonly Osc133Parser? _history;
     private readonly TerminalProfileConfig? _profile;
@@ -511,10 +494,16 @@ public partial class TerminalViewModel : ObservableObject
     private (int Top, int Bottom) _decorated = (-1, -1);
 
     public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false,
-        TerminalProfileConfig? profile = null)
+        TerminalProfileConfig? profile = null, IUiScheduler? scheduler = null,
+        IClipboardService? clipboard = null, string? sessionId = null,
+        ITerminalSessionRegistry? sessions = null)
     {
         _cwd = cwd;
         _post = post;
+        _scheduler = scheduler ?? UiDefaults.Scheduler;
+        _clipboard = clipboard ?? UiDefaults.CopyPaste;
+        _sessionId = sessionId?.Trim() ?? "";
+        _sessions = sessions ?? TerminalSessionRegistry.Shared;
         _profile = profile;
         _nonce = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
         if (shellIntegration && TerminalSettings.ShellIntegration)
@@ -533,11 +522,11 @@ public partial class TerminalViewModel : ObservableObject
             if (at >= 0 && at < Lines.Count) Lines[at].IsPromptStart = true;
             PromptBlocksChanged?.Invoke();
         };
-        _screen.ClipboardWrite += text => ClipboardWriteRequested?.Invoke(text);
+        _screen.ClipboardWrite += text => _ = _clipboard.SetTextAsync(text);
         // OSC 10/11/4 的查询回包：程序（如 nvim / 主题探测脚本）等这一行才继续。
         _screen.OscResponse += text =>
         {
-            if (!string.IsNullOrEmpty(text)) _ = _host.SendAsync(text);
+            if (!string.IsNullOrEmpty(text)) SendRaw(text);
         };
         _screen.ColorsChanged += () => OnPropertyChanged(nameof(DefaultBackgroundColor));
         if (_history is not null) _history.CommandChanged += _ => TitleInputChanged?.Invoke();
@@ -589,9 +578,6 @@ public partial class TerminalViewModel : ObservableObject
     /// <summary>命令块变化（可跳到上一个 / 最后一个提示符）。</summary>
     public event Action? PromptBlocksChanged;
 
-    /// <summary>程序通过 OSC 52 请求写剪贴板。</summary>
-    public event Action<string>? ClipboardWriteRequested;
-
     /// <summary>面板需要把某一行滚进视口（命令导航 / 搜索命中）。</summary>
     public event Action<int>? ScrollToLineRequested;
 
@@ -606,7 +592,7 @@ public partial class TerminalViewModel : ObservableObject
     public bool ShellIntegrationEnabled => _history is not null;
 
     /// <summary>子进程 pid（关闭确认文案 / 诊断用）。</summary>
-    public int ChildPid => _host.ChildPid;
+    public int ChildPid => _ptySession?.ChildPid ?? _host.ChildPid;
 
     public IReadOnlyList<TerminalCommandRecord> History(int maxCommands) =>
         _history?.Snapshot(maxCommands) ?? [];
@@ -633,7 +619,7 @@ public partial class TerminalViewModel : ObservableObject
         {
             var record = LatestCommand;
             if (record is null || record.ExitCode is null or 0) return "";
-            var command = record.Command.Length > 90 ? record.Command[..90] + "…" : record.Command;
+            var command = Services.GraphemeTruncation.Truncate(record.Command, 90);
             return "命令失败（exit " + record.ExitCode + "）：" + command;
         }
     }
@@ -709,10 +695,11 @@ public partial class TerminalViewModel : ObservableObject
     public string ShellText => ShellNameText + (Running ? " ●" : "");
 
     /// <summary>取证/诊断：宿主存活、子进程 pid、最近一次写入失败原因与 ConPTY 后端。</summary>
-    public string HostDiagnostics =>
-        $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}' " +
-        $"resizeHr=0x{_host.LastResizeHr:X8} size={_host.Columns}x{_host.RowsCount} " +
-        $"enhRc={_host.EnhanceResultText} " + ConPtyApi.Diagnostics;
+    public string HostDiagnostics => _ptySession is { } session
+        ? session.Diagnostics + " " + ConPtyApi.Diagnostics
+        : $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}' " +
+          $"resizeHr=0x{_host.LastResizeHr:X8} size={_host.Columns}x{_host.RowsCount} " +
+          $"enhRc={_host.EnhanceResultText} " + ConPtyApi.Diagnostics;
 
     private string ShellNameText => _host.ShellName.Length == 0
         ? "?"
@@ -745,29 +732,38 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     /// <summary>
-    /// P4 控件模式启动：宿主不启泵，两端流经 <see cref="Services.TerminalHostPtyConnection"/> 交给终端控件。
+    /// P4/A1 控件模式启动：从会话表取得宿主与一条控件读端；宿主不在时启动，已分离时复用并回放日志。
     /// 返回的连接由面板 <c>AttachConnection</c>；失败返回 null，原因写在 <see cref="StatusText"/>。
     /// </summary>
     public Services.TerminalHostPtyConnection? StartControlSession(string? shellOverride = null)
     {
-        if (Running)
+        if (_controlConnection is { } pending)
         {
             // 已经被 EnsureStarted 起过：把那条连接交给面板，保证只有一个读者。
-            var pending = _controlConnection;
             _controlConnection = null;
             return pending;
         }
         try
         {
             var options = BuildStartOptions(shellOverride);
-            _host.StartForControl(options);
             ControlMode = true;
             Running = true;
-            _controlConnection = null;
             StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
             OnPropertyChanged(nameof(ShellText));
             OnPropertyChanged(nameof(TrustNotice));
-            return new Services.TerminalHostPtyConnection(_host);
+            if (_sessionId.Length > 0)
+            {
+                var lease = _sessions.Attach(_sessionId, ScreenTitle, _cwd, options);
+                _ptySession = lease.Session;
+                _detached = false;
+                // 独立宿主在首次启动时生成 nonce：重挂接沿用会话里那一个，OSC 133 标记才认得出。
+                if (_history is { } history && lease.Nonce is { Length: > 0 } nonce) history.Nonce = nonce;
+                return new Services.TerminalHostPtyConnection(lease.Session, lease.Reader, lease.Journal);
+            }
+            // 无会话 id（单测 / 直接构造）：退回「本机宿主 + 控件直读」的旧路径。
+            if (!_host.IsRunning) _host.StartForControl(options);
+            _ptySession = new LocalPtySession(_host);
+            return new Services.TerminalHostPtyConnection(_ptySession, _host.OutputStream ?? Stream.Null);
         }
         catch (Exception ex)
         {
@@ -815,11 +811,11 @@ public partial class TerminalViewModel : ObservableObject
         var text = Input;
         if (text.Length == 0) return;
         Input = "";
-        _ = _host.SendAsync(text + "\r");
+        SendRaw(text + "\r");
     }
 
     /// <summary>发送控制字符（如 \x03 = Ctrl+C 中断当前命令）。</summary>
-    public void SendControl(string control) => _ = _host.SendAsync(control);
+    public void SendControl(string control) => SendRaw(control);
 
     /// <summary>
     /// WT 式直通输入：按键/文本按原样写进 ConPTY，由 shell 自己处理 Tab 补全、
@@ -831,6 +827,17 @@ public partial class TerminalViewModel : ObservableObject
         // 控件模式由控件持有写端：VM 侧写入（agent、探针、历史回填）统一交给它，
         // 直写 host 会绕开控件的输入路径。
         if (ControlInputRequested is { } writer) { _ = writer(text); return; }
+        if (ControlMode && _ptySession is { } session)
+        {
+            try
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                session.WriterStream.Write(bytes, 0, bytes.Length);
+                session.WriterStream.Flush();
+            }
+            catch (Exception) { /* 会话已分离 */ }
+            return;
+        }
         _ = _host.SendAsync(text);
     }
 
@@ -854,7 +861,7 @@ public partial class TerminalViewModel : ObservableObject
         // 控件模式由控件持有写端：与 SendRaw 走同一条路径，绕开控件的输入管线会让 bracketed
         // paste / 输入态跟踪与实际按键不一致。
         if (ControlInputRequested is { } writer) { _ = writer(payload); return; }
-        _ = _host.SendAsync(payload);
+        SendRaw(payload);
     }
 
     /// <summary>bracketed paste 实际生效状态：shell 请求了 2004 且用户没有忽略（R1）。</summary>
@@ -864,8 +871,8 @@ public partial class TerminalViewModel : ObservableObject
     public bool ScreenBracketedPaste => _screen.BracketedPaste;
 
     /// <summary>OSC 11 设置的背景色（null = 跟随主题）。</summary>
-    public Color? DefaultBackgroundColor =>
-        _screen.DefaultBackground is { } bg ? Color.FromRgb(bg.R, bg.G, bg.B) : null;    public bool MouseTracking => _screen.MouseTracking;
+    public UiColor? DefaultBackgroundColor =>
+        _screen.DefaultBackground is { } bg ? UiColor.FromRgb(bg.R, bg.G, bg.B) : null;    public bool MouseTracking => _screen.MouseTracking;
     public VtMouseMode MouseMode => _screen.MouseMode;
     public bool MouseSgr => _screen.MouseSgr;
     public bool AlternateScreen => _controlAlternate?.Invoke() ?? _screen.AlternateScreen;
@@ -877,11 +884,11 @@ public partial class TerminalViewModel : ObservableObject
         var cb = button;
         if (motion) cb += 32;
         if (_screen.MouseSgr)
-            _ = _host.SendAsync($"\x1b[<{cb};{col + 1};{row + 1}{(release ? 'm' : 'M')}");
+                SendRaw($"\x1b[<{cb};{col + 1};{row + 1}{(release ? 'm' : 'M')}");
         else
         {
             var legacy = release ? 3 : cb;
-            _ = _host.SendAsync("\x1b[M" + (char)(32 + legacy) + (char)(32 + Math.Clamp(col + 1, 1, 223)) +
+            SendRaw("\x1b[M" + (char)(32 + legacy) + (char)(32 + Math.Clamp(col + 1, 1, 223)) +
                                 (char)(32 + Math.Clamp(row + 1, 1, 223)));
         }
     }
@@ -896,7 +903,7 @@ public partial class TerminalViewModel : ObservableObject
     public void SendFocus(bool focused)
     {
         if (!Running) return;
-        _ = _host.SendAsync(focused ? "\x1b[I" : "\x1b[O");
+        SendRaw(focused ? "\x1b[I" : "\x1b[O");
     }
 
     [RelayCommand]
@@ -961,6 +968,8 @@ public partial class TerminalViewModel : ObservableObject
     [RelayCommand]
     private void Restart()
     {
+        if (ControlMode && _sessionId.Length > 0) _sessions.Kill(_sessionId);
+        _ptySession = null;
         _host.Stop();
         _screen.Reset();
         _history?.Clear();
@@ -986,9 +995,33 @@ public partial class TerminalViewModel : ObservableObject
     [RelayCommand]
     private void Kill() => Restart();
 
+    /// <summary>
+    /// A1：关闭页签时把宿主交回会话表（进程保留，输出进日志），重新打开同一页签时接回。
+    /// 不可分离（自绘路径 / 无会话 id / 进程已退出）时退回 <see cref="Shutdown"/>。
+    /// </summary>
+    public void Park()
+    {
+        if (_detached) return;
+        if (!ControlMode || _sessionId.Length == 0 || _ptySession is null || !_ptySession.IsRunning)
+        {
+            Shutdown();
+            return;
+        }
+        _detached = true;
+        _sessions.Park(_sessionId);
+        _ptySession = null;
+        Running = false;
+        _controlConnection = null;
+        _hiddenTimer?.Stop();
+        _hiddenDirty = false;
+        StatusText = "已分离（进程保留，重新打开可接回）";
+    }
+
     public void Shutdown()
     {
-        _host.Dispose();
+        if (ControlMode && _sessionId.Length > 0) _sessions.Kill(_sessionId);
+        else _host.Dispose();
+        _ptySession = null;
         Running = false;
         _controlConnection = null;
         _hiddenTimer?.Stop();
@@ -1211,7 +1244,7 @@ public partial class TerminalViewModel : ObservableObject
         if (cols <= 0 || rows <= 0) return;
         if (cols == _screen.Cols && rows == _screen.Rows) return;
         _screen.Resize(cols, rows);
-        if (Running) _host.Resize(cols, rows);
+        if (Running) { if (_ptySession is { } session) session.Resize(cols, rows); else _host.Resize(cols, rows); }
         RenderScreen();
     }
 
@@ -1372,15 +1405,15 @@ public partial class TerminalViewModel : ObservableObject
                 if (limit != int.MaxValue && offset + text.Length > limit)
                     text = text[..Math.Max(0, limit - offset)];
                 if (text.Length == 0) { offset += seg.Text.Length; continue; }
-                var brush = seg.Fg as ISolidColorBrush;
-                if (brush is { Color.A: 255 } solid)
+                var color = seg.Fg?.Color;
+                if (color is { A: 255 } solid)
                     sb.Append("<span style=\"color:#")
-                      .Append(solid.Color.R.ToString("X2"))
-                      .Append(solid.Color.G.ToString("X2"))
-                      .Append(solid.Color.B.ToString("X2"))
+                      .Append(solid.R.ToString("X2"))
+                      .Append(solid.G.ToString("X2"))
+                      .Append(solid.B.ToString("X2"))
                       .Append("\">");
                 sb.Append(HtmlClipboard.Escape(text));
-                if (brush is { Color.A: 255 }) sb.Append("</span>");
+                if (color is { A: 255 }) sb.Append("</span>");
                 offset += seg.Text.Length;
             }
             if (r < bottom) sb.Append('\n');
@@ -1556,10 +1589,10 @@ public partial class TerminalViewModel : ObservableObject
     private bool _visible = true;
     private bool _hiddenDirty;
     private long _hiddenRenderTicks;
-    private DispatcherTimer? _hiddenTimer;
+    private IUiTimer? _hiddenTimer;
     // 同步输出（DECSET 2026）期间攒着的画面，等 ?2026l 或兜底计时器到达再落行集合。
     private bool _syncPending;
-    private DispatcherTimer? _syncTimer;
+    private IUiTimer? _syncTimer;
 
     /// <summary>
     /// 页签是否可见。不可见时 VT 照常解析，但行集合按 4 Hz 同步（R7 后台页签节流）；
@@ -1705,15 +1738,14 @@ public partial class TerminalViewModel : ObservableObject
     {
         if (_syncTimer is null)
         {
-            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-            _syncTimer.Tick += (_, _) =>
+            _syncTimer = _scheduler.Create(TimeSpan.FromMilliseconds(120), () =>
             {
                 _syncTimer!.Stop();
                 if (!_syncPending) return;
                 _syncPending = false;
                 RenderScreen();
                 ShowCursor();
-            };
+            });
         }
         if (!_syncTimer.IsEnabled) _syncTimer.Start();
     }
@@ -1735,15 +1767,14 @@ public partial class TerminalViewModel : ObservableObject
         }
         if (_hiddenTimer is null)
         {
-            _hiddenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HiddenRenderIntervalMs) };
-            _hiddenTimer.Tick += (_, _) =>
+            _hiddenTimer = _scheduler.Create(TimeSpan.FromMilliseconds(HiddenRenderIntervalMs), () =>
             {
                 _hiddenTimer!.Stop();
                 if (_visible || !_hiddenDirty) return;
                 _hiddenDirty = false;
                 _hiddenRenderTicks = Environment.TickCount64;
                 RenderScreen();
-            };
+            });
         }
         if (!_hiddenTimer.IsEnabled) _hiddenTimer.Start();
     }
@@ -1932,18 +1963,20 @@ public partial class TerminalViewModel : ObservableObject
 
     // ── 主题画刷 ──
 
-    private static readonly Dictionary<int, IBrush> BrushCache = new();
+    private static readonly Dictionary<int, UiBrush> BrushCache = new();
 
-    private IBrush? FgOf(int v)
+    private UiBrush? FgOf(int v)
     {
         if (v == VtScreen.Default)
-            return _screen.DefaultForeground is { } fg ? RgbBrush(fg.R, fg.G, fg.B) : DefaultFg;
+            return _screen.DefaultForeground is { } fg
+                ? RgbBrush(fg.R, fg.G, fg.B)
+                : TerminalThemeDefaults.Foreground;
         if (!VtScreen.IsRgb(v, out _, out _, out _) && _screen.TryPaletteOverride(v, out var custom))
             return RgbBrush(custom.R, custom.G, custom.B);
         return BrushOf(v);
     }
 
-    private IBrush? BgOf(int v)
+    private UiBrush? BgOf(int v)
     {
         if (v == VtScreen.Default)
             return _screen.DefaultBackground is { } bg ? RgbBrush(bg.R, bg.G, bg.B) : null; // 否则保持终端底色
@@ -1952,51 +1985,33 @@ public partial class TerminalViewModel : ObservableObject
         return BrushOf(v);
     }
 
-    private static IBrush RgbBrush(byte r, byte g, byte b)
+    private static UiBrush RgbBrush(byte r, byte g, byte b)
     {
         var key = (0x1000000) | (r << 16) | (g << 8) | b;
         lock (BrushCache)
         {
             if (BrushCache.TryGetValue(key, out var cached)) return cached;
-            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            var brush = UiPaint.Solid(UiColor.FromRgb(r, g, b));
             BrushCache[key] = brush;
             return brush;
         }
     }
 
-    private static IBrush BrushOf(int v)
+    private static UiBrush BrushOf(int v)
     {
         lock (BrushCache)
         {
             if (BrushCache.TryGetValue(v, out var cached)) return cached;
-            IBrush b;
+            UiBrush b;
             if (VtScreen.IsRgb(v, out var r, out var g, out var bb))
-                b = new SolidColorBrush(Color.FromRgb(r, g, bb));
+                b = UiPaint.Solid(UiColor.FromRgb(r, g, bb));
             else
             {
                 var (pr, pg, pb) = VtScreen.Palette(v);
-                b = new SolidColorBrush(Color.FromRgb(pr, pg, pb));
+                b = UiPaint.Solid(UiColor.FromRgb(pr, pg, pb));
             }
             BrushCache[v] = b;
             return b;
         }
-    }
-
-    /// <summary>
-    /// 默认前景（SGR 未着色或 0 复位）。终端只出现在右栏，所以字色跟
-    /// <c>theme.workersUiTheme</c> 的前景走。用一个可变的共享画刷：主题切换后所有既有行跟着变。
-    /// </summary>
-    private static readonly SolidColorBrush DefaultFg = new(Color.Parse("#d4d4d4"));
-
-    /// <summary>主题切换时由 <c>MainWindowViewModel.ApplyThemeByName</c> 调用。</summary>
-    public static void SetDefaultForeground(Color color)
-    {
-        DefaultFg.Color = color;
-        // 光标画刷跟随前景：深色主题用浅块 + 深字，浅色主题反之。
-        var light = color.R * 0.299 + color.G * 0.587 + color.B * 0.114 >= 140;
-        var block = light ? Color.Parse("#1e1e1e") : Color.Parse("#e6e6e6");
-        TerminalRow.CursorBrush = new SolidColorBrush(block);
-        TerminalRow.CursorTextBrush = new SolidColorBrush(light ? Color.Parse("#f2f2f2") : Color.Parse("#1e1e1e"));
-        TerminalRow.UnfocusedCursorBrush = new SolidColorBrush(Color.FromArgb(0x55, block.R, block.G, block.B));
     }
 }

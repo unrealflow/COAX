@@ -4,6 +4,8 @@
 用法：
     pwsh -File scripts/agent/probe.ps1 build [-Force]
     pwsh -File scripts/agent/probe.ps1 shot [-Scenario fold] [-Dir <dir>] [-Autorun "文本"] [-Live] [-Full] [-NoBuild]
+    pwsh -File scripts/agent/probe.ps1 shot all [-Dir <dir>] [-Full] [-Live] [-NoBuild]
+        # all：逐个场景跑断言并汇总成一份 probe.json（total>0 / failed==0 才算全绿）
     pwsh -File scripts/agent/probe.ps1 assert [-Dir <dir>] [-Json]
     pwsh -File scripts/agent/probe.ps1 logs [-Dir <dir>] [-Tail 40]
     pwsh -File scripts/agent/probe.ps1 ps
@@ -19,6 +21,7 @@ param(
     [string]$Autorun,
     [switch]$Live,
     [switch]$Full,
+    [string]$GrokHome,
     [switch]$NoBuild,
     [switch]$Force,
     [switch]$Json,
@@ -40,6 +43,14 @@ $scenarios = [ordered]@{
     'selection'        = @{ Env = 'COAX_PROBE_TRANSCRIPT_SELECTION'; Value = '1'; Autorun = '列出当前目录文件' }
     'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
     'source-control'   = @{ Env = 'COAX_PROBE_SOURCECONTROL';       Value = '1'; Autorun = '列出当前目录文件' }
+    'panes'            = @{ Env = 'COAX_PROBE_PANES';              Value = '1'; Autorun = '列出当前目录文件' }
+    'attention'        = @{ Env = 'COAX_PROBE_ATTENTION';          Value = '1'; Autorun = '列出当前目录文件' }
+    'wallpaper'        = @{ Env = 'COAX_PROBE_WALLPAPER';          Value = '1'; Autorun = '列出当前目录文件' }
+    'freeze'           = @{ Env = 'COAX_PROBE_FREEZE';             Value = '1'; Autorun = '列出当前目录文件' }
+    'state-tokens'     = @{ Env = 'COAX_PROBE_STATE_TOKENS';       Value = '1'; Autorun = '列出当前目录文件' }
+    'diff-5k'          = @{ Env = 'COAX_PROBE_DIFF5K';             Value = '1'; Autorun = '列出当前目录文件' }
+    'pty-park'         = @{ Env = 'COAX_PROBE_PTY_PARK';           Value = '1'; Autorun = '列出当前目录文件' }
+    'drag'             = @{ Env = 'COAX_PROBE_DRAG';               Value = '1'; Autorun = '列出当前目录文件' }
     'backlog'          = @{ Env = 'COAX_PROBE_BACKLOG';             Value = '1'; Autorun = '列出当前目录文件' }
     'sessions'         = @{ Env = 'COAX_PROBE_SESSIONS';            Value = '1'; Autorun = '列出当前目录文件' }
     'visual'           = @{ Env = 'COAX_PROBE_VISUAL';              Value = '1'; Autorun = '列出当前目录文件' }
@@ -70,6 +81,60 @@ switch ($Command) {
     }
 
     'shot' {
+        if ($Scenario -eq 'all') {
+            # 全量探针：逐个场景跑同一套断言，汇总成一份 probe.json（total>0 才算有效证据）。
+            if (-not $NoBuild) {
+                & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate
+                if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+            }
+            New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $total = 0; $passed = 0; $failedCount = 0
+            $assertions = @(); $missing = @()
+            foreach ($entry in $scenarios.GetEnumerator()) {
+                $name = [string]$entry.Key
+                $sdir = Join-Path $Dir $name
+                $childArgs = @('shot', $name, '-Dir', $sdir, '-NoBuild')
+                if ($Full) { $childArgs += '-Full' }
+                if ($Live) { $childArgs += '-Live' }
+                if ($GrokHome) { $childArgs += @('-GrokHome', $GrokHome) }
+                # 同进程 `& $PSCommandPath @childArgs` 会把 '-Dir' 当位置参数（PS 7 解析差异），
+                # 起独立 pwsh 才能按名字绑定。
+                & pwsh -NoProfile -File $PSCommandPath @childArgs
+                $code = $LASTEXITCODE
+                $summary = Join-Path $sdir 'probe.json'
+                if (Test-Path -LiteralPath $summary) {
+                    $j = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
+                    $total += [int]$j.total
+                    $passed += [int]$j.passed
+                    $failedCount += [int]$j.failed
+                    $assertions += @($j.assertions)
+                    Write-Output ("ALL {0}: total={1} pass={2} fail={3} exit={4}" -f
+                        $name, $j.total, $j.passed, $j.failed, $code)
+                }
+                else {
+                    $missing += $name
+                    Write-Output ("ALL {0}: INCOMPLETE (no probe.json) exit={1}" -f $name, $code)
+                }
+            }
+            $aggregate = [ordered]@{
+                probe       = 'all'
+                total       = $total
+                passed      = $passed
+                failed      = $failedCount
+                incomplete  = ($missing.Count -gt 0)
+                elapsedMs   = [int]$clock.ElapsedMilliseconds
+                missing     = $missing
+                assertions  = $assertions
+            }
+            $aggregate | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Dir 'probe.json') -Encoding UTF8
+            Write-Output ("PROBE-WALL {0:N1}s scenario=all fast={1} dir={2}" -f
+                $clock.Elapsed.TotalSeconds, (-not $Full), $Dir)
+            Write-SummaryHint
+            if ($missing.Count -gt 0) { exit 2 }
+            if ($failedCount -gt 0) { exit 1 }
+            exit 0
+        }
         if (-not $scenarios.Contains($Scenario)) {
             Write-Output ("UNKNOWN-SCENARIO {0}；可用：{1}" -f $Scenario, ($scenarios.Keys -join ', '))
             exit 2
@@ -101,6 +166,7 @@ switch ($Command) {
         }
         if ($Autorun) { $runArgs.AutoRun = $Autorun }
         if ($Live) { $runArgs.Live = $true }
+        if ($GrokHome) { $runArgs.GrokHome = $GrokHome }
 
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $repo 'run.ps1') @runArgs

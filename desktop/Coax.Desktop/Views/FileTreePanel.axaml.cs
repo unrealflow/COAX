@@ -29,23 +29,14 @@ public partial class FileTreePanel : UserControl
         if (_vm is not null)
         {
             _vm.InlineEditRequested -= OnInlineEditRequested;
-            _vm.RequestClipboardText -= OnClipboardTextRequested;
             _vm.RevealRequested -= OnRevealRequested;
         }
         _vm = DataContext as FileTreeViewModel;
         if (_vm is not null)
         {
             _vm.InlineEditRequested += OnInlineEditRequested;
-            _vm.RequestClipboardText += OnClipboardTextRequested;
             _vm.RevealRequested += OnRevealRequested;
         }
-    }
-
-    private void OnClipboardTextRequested(string text)
-    {
-        var transfer = new Avalonia.Input.DataTransfer();
-        transfer.Add(Avalonia.Input.DataTransferItem.CreateText(text));
-        _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetDataAsync(transfer);
     }
 
     private void OnInlineEditRequested(FileTreeNode node)

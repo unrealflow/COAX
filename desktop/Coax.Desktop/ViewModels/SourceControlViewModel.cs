@@ -5,6 +5,12 @@ using Coax.Desktop.Services;
 
 namespace Coax.Desktop.ViewModels;
 
+/// <summary>PF2: one row of the virtualized commit graph.</summary>
+public sealed record CommitGraphRow(int Index, string Text)
+{
+    public string IndexText => (Index + 1).ToString();
+}
+
 /// <summary>
 /// 右栏「源代码管理」页签：列出 git 工作树相对 HEAD 的变更，点一行在 Diff 面板打开该文件
 /// （左侧文件列表切换成本页的变更集，不混进 agent 的 Keep/Undo 台账）。
@@ -13,11 +19,30 @@ namespace Coax.Desktop.ViewModels;
 /// 刷新分两段：status 快照先出列表（一条 git 进程），每行的 diff 在点开时才生成；
 /// 多个入口（页签切换 / 工作区切换 / 操作后刷新）并发刷新时合并成一次，避免重复跑 git。
 /// </summary>
-public partial class SourceControlViewModel : ObservableObject
+public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 {
     private readonly string _root;
     private readonly SemaphoreSlim _gitGate = new(1, 1);
     private readonly HashSet<ChangeEntry> _diffLoading = [];
+
+    /// <summary>D4：非活动工作区冻结——后台刷新只置脏，切回来补一次。</summary>
+    private bool _frozen;
+    private bool _refreshDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _refreshDeferred && _loaded)
+            {
+                _refreshDeferred = false;
+                _ = RefreshAsync();
+            }
+        }
+    }
 
     /// <summary>会话变更台账：Git 覆盖不到的观测条目（工作区外 / 非 Git / 被忽略）从这里补进列表。</summary>
     private ChangeTracker? _changes;
@@ -49,14 +74,36 @@ public partial class SourceControlViewModel : ObservableObject
     public void AttachChanges(ChangeTracker changes)
     {
         if (ReferenceEquals(_changes, changes)) return;
+        if (_changes is not null) _changes.Entries.CollectionChanged -= OnChangesChanged;
         _changes = changes;
         // 台账在回合里持续增长：页签已经打开过时跟着刷新，别等用户手动点刷新。
-        changes.Entries.CollectionChanged += (_, _) =>
-        {
-            if (_loaded) _ = RefreshAsync();
-        };
+        // 冻结工作区由 RefreshAsync 守卫置脏，不在这里分支。
+        changes.Entries.CollectionChanged += OnChangesChanged;
         // 页签先打开、运行后才建：补一次，别等用户手动刷新。
         if (_loaded) _ = RefreshAsync();
+    }
+
+    private void OnChangesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (_loaded) _ = RefreshAsync();
+    }
+
+    /// <summary>PF1: detach the change ledger and drop loaded rows; root-scoped git state rebuilds on next access.</summary>
+    public void ReleaseResources()
+    {
+        if (_changes is not null)
+        {
+            _changes.Entries.CollectionChanged -= OnChangesChanged;
+            _changes = null;
+        }
+        Changes.Clear();
+        TreeRows.Clear();
+        CommitGraphRows.Clear();
+        CommitGraphVisible = false;
+        _diffLoading.Clear();
+        _loaded = false;
+        _refreshDeferred = false;
+        OnPropertyChanged(nameof(HasCommitGraph));
     }
 
     public ObservableCollection<ChangeEntry> Changes { get; } = [];
@@ -204,6 +251,12 @@ public partial class SourceControlViewModel : ObservableObject
     /// </summary>
     public async Task RefreshAsync()
     {
+        // D4：非活动工作区不跑 git 扫描，只记脏；解冻时补一次。
+        if (_frozen)
+        {
+            _refreshDeferred = true;
+            return;
+        }
         if (_refreshing)
         {
             _refreshAgain = true;
@@ -355,9 +408,15 @@ public partial class SourceControlViewModel : ObservableObject
     }
 
     /// <summary>按需生成一条 diff（线程池）；同一文件重复点只跑一次。</summary>
-    public async Task EnsureDiffAsync(ChangeEntry entry)
+    public Task EnsureDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: false);
+
+    /// <summary>F5：<c>file diff --staged</c> 强制取索引快照（index vs HEAD），复用同一渲染路径。</summary>
+    public Task EnsureStagedDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: true);
+
+    private async Task LoadDiffAsync(ChangeEntry entry, bool staged)
     {
-        if (entry.DiffReady || !_diffLoading.Add(entry)) return;
+        if (!staged && entry.DiffReady) return;
+        if (!_diffLoading.Add(entry)) return;
         // 台账条目没有 Git 路径：内容在记账时已经算好；缺 diff 时只给说明，不能拿空路径去问 git。
         if (entry.GitPath.Length == 0)
         {
@@ -369,7 +428,7 @@ public partial class SourceControlViewModel : ObservableObject
         // 加载中的说明由宿主按 DiffReady 兜底展示（DiffDisplayNote），条目本身只承载结果。
         var change = new GitChange(entry.GitPath, entry.GitCode);
         var root = _root;
-        var result = await Task.Run(() => SourceControlService.LoadDiff(root, change));
+        var result = await Task.Run(() => SourceControlService.LoadDiff(root, change, staged));
         _diffLoading.Remove(entry);
         if (result.Payload is { } payload) entry.Apply(payload);
         else entry.MarkDiffUnavailable(result.Note ?? "无法生成 diff");
@@ -466,11 +525,51 @@ public partial class SourceControlViewModel : ObservableObject
         GitOutputVisible = true;
     }
 
+    /// <summary>提交失败（含 pre-commit / hook 拒绝）的要点：内联显示在提交框下方。</summary>
+    [ObservableProperty]
+    private string _commitFailureText = "";
+
+    /// <summary>
+    /// AI 起草提交说明（F1）：把打包好的提示交给宿主放进输入框，仍走现有 ACP 会话；
+    /// SCM 面板不持有 agent 会话，避免后台工作区直接驱动前台会话。
+    /// </summary>
+    public event Action<string>? AiDraftRequested;
+
     [RelayCommand]
     private Task Pull() => RunAndRefresh(["pull"], 180000);
 
     [RelayCommand]
     private Task Push() => RunAndRefresh(["push"], 180000);
+
+    /// <summary>
+    /// F1：force-with-lease 作为独立动作。确认文案带上游前进的提交数（会被替换掉的那几个），
+    /// 上游没有前进时说明只是一次普通覆盖。
+    /// </summary>
+    [RelayCommand]
+    private async Task ForcePush()
+    {
+        var ahead = CountRange("@{u}..HEAD");
+        var behind = CountRange("HEAD..@{u}");
+        if (ahead < 0 || behind < 0)
+        {
+            SetOutput("当前分支没有上游跟踪分支：先设置 upstream 再强制推送。");
+            return;
+        }
+        var hint = behind > 0
+            ? $"上游已有 {behind} 个提交不在本地：--force-with-lease 会用本地领先的 {ahead} 个提交覆盖远端，" +
+              $"丢弃远端这 {behind} 个提交。只在确认它们已被本地提交替换时使用。"
+            : $"用本地分支覆盖远端（--force-with-lease）；本地领先 {ahead} 个提交，远端没有新提交。";
+        ShowConfirm("强制推送（force-with-lease）", hint,
+            () => RunAndRefresh(["push", "--force-with-lease"], 180000));
+    }
+
+    /// <summary>`git rev-list --count &lt;range&gt;`；失败（无 upstream / 非仓库）返回 -1。</summary>
+    private int CountRange(string range)
+    {
+        var result = SourceControlService.RunResult(_root, ["rev-list", "--count", range], 5000);
+        if (!result.Ok) return -1;
+        return int.TryParse(result.Stdout.Trim(), out var count) ? count : -1;
+    }
 
     [RelayCommand]
     private async Task Sync()
@@ -519,6 +618,71 @@ public partial class SourceControlViewModel : ObservableObject
             },
             hasSecond: true);
 
+    /// <summary>
+    /// F1：AI 起草提交说明。把暂存区的文件清单 / stat / diff 打包成提示放进输入框，
+    /// 由现有 ACP 会话生成；没有暂存内容时退回工作树 diff。
+    /// </summary>
+    [RelayCommand]
+    private async Task DraftCommitMessage()
+    {
+        var stat = SourceControlService.RunResult(_root, ["diff", "--cached", "--stat"], 8000);
+        if (!stat.Ok || stat.Stdout.Trim().Length == 0)
+        {
+            stat = SourceControlService.RunResult(_root, ["diff", "--stat"], 8000);
+            if (!stat.Ok || stat.Stdout.Trim().Length == 0)
+            {
+                SetOutput("没有可用的变更：先暂存或修改文件再让 AI 起草提交说明。");
+                return;
+            }
+        }
+        var names = SourceControlService.RunResult(_root, ["diff", "--cached", "--name-status"], 8000);
+        if (!names.Ok || names.Stdout.Trim().Length == 0)
+            names = SourceControlService.RunResult(_root, ["diff", "--name-status"], 8000);
+        var patch = SourceControlService.RunResult(_root, ["diff", "--cached", "-U2"], 15000);
+        if (!patch.Ok || patch.Stdout.Trim().Length == 0)
+            patch = SourceControlService.RunResult(_root, ["diff", "-U2"], 15000);
+
+        var changed = CapBlock(names.Stdout.Trim(), 120);
+        var patchText = CapBlock(patch.Stdout.Trim(), 400);
+        var prompt =
+            "请为当前更改起草一条提交说明：\n" +
+            "- 首行简明概括（≤ 72 字符），需要时第二段列要点；\n" +
+            "- 用中文，语气与现有提交记录一致；\n" +
+            "- 只输出提交说明正文，不要代码块、不要解释。\n\n" +
+            $"分支：{(Branch.Length == 0 ? "未知" : Branch)}\n\n" +
+            "变更文件（name-status）：\n" + changed + "\n\n" +
+            "变更统计（diff --stat）：\n" + CapBlock(stat.Stdout.Trim(), 60) + "\n\n" +
+            "diff 预览（截断）：\n" + patchText;
+        AiDraftRequested?.Invoke(prompt);
+        SetOutput("已把「起草提交说明」的请求放进输入框：发送后由 agent 生成。");
+    }
+
+    /// <summary>提示用的代码块截断：按行保留，末尾标注总行数。</summary>
+    private static string CapBlock(string text, int maxLines)
+    {
+        var lines = text.Split('\n');
+        return lines.Length <= maxLines
+            ? text
+            : string.Join('\n', lines[..maxLines]) + $"\n…（共 {lines.Length} 行，已截断）";
+    }
+
+    /// <summary>提交失败时把 hook / pre-commit 的拒绝理由留在提交框下方（F1 内联）。</summary>
+    private void RecordCommitFailure(GitResult result)
+    {
+        var text = result.Text.Trim();
+        if (text.Length == 0) text = $"[exit {result.ExitCode}]";
+        var lines = text.Split('\n');
+        CommitFailureText = lines.Length <= 12 ? text : string.Join('\n', lines[..12]) + "\n…";
+        GitOutputVisible = true;
+    }
+
+    public bool HasCommitFailure => CommitFailureText.Length > 0;
+
+    partial void OnCommitFailureTextChanged(string value) => OnPropertyChanged(nameof(HasCommitFailure));
+
+    [RelayCommand]
+    private void DismissCommitFailure() => CommitFailureText = "";
+
     [RelayCommand]
     private async Task Commit()
     {
@@ -529,7 +693,15 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -542,9 +714,21 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var add = await GitAsync(["add", "-A"]);
-        if (!add.Ok) return;
+        if (!add.Ok)
+        {
+            RecordCommitFailure(add);
+            return;
+        }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -557,7 +741,15 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -567,7 +759,15 @@ public partial class SourceControlViewModel : ObservableObject
         var result = await RunAndRefresh(message.Length > 0
             ? ["commit", "--amend", "-m", message]
             : ["commit", "--amend", "--no-edit"]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -681,11 +881,42 @@ public partial class SourceControlViewModel : ObservableObject
     [RelayCommand]
     private void ShowTurnHistory() => TurnHistoryRequested?.Invoke();
 
+    // PF2: commit graph is a virtualized row list, not a 2000-line text blob.
+    public ObservableCollection<CommitGraphRow> CommitGraphRows { get; } = [];
+
+    [ObservableProperty]
+    private bool _commitGraphVisible;
+
+    [ObservableProperty]
+    private string _commitGraphTitle = "提交图";
+
+    public bool HasCommitGraph => CommitGraphRows.Count > 0;
+
+    [RelayCommand]
+    private void CloseCommitGraph()
+    {
+        CommitGraphVisible = false;
+        CommitGraphRows.Clear();
+        OnPropertyChanged(nameof(HasCommitGraph));
+    }
+
+    private void FillCommitGraph(string text, string title)
+    {
+        CommitGraphRows.Clear();
+        var index = 0;
+        foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
+            CommitGraphRows.Add(new CommitGraphRow(index++, line));
+        CommitGraphTitle = $"{title}（{CommitGraphRows.Count} 行，虚拟化）";
+        CommitGraphVisible = true;
+        OnPropertyChanged(nameof(HasCommitGraph));
+        StartTrace.Mark($"scm.commitgraph rows={CommitGraphRows.Count}");
+    }
+
     [RelayCommand]
     private async Task ShowCommitGraph()
     {
         var result = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
-        if (result.Ok) SetOutput(result.Text);
+        if (result.Ok) FillCommitGraph(result.Text, "提交图");
     }
 
     [RelayCommand]
@@ -694,6 +925,52 @@ public partial class SourceControlViewModel : ObservableObject
         var result = await GitAsync(["log", "--graph", "--stat", "--all", "-n", "80"]);
         if (result.Ok) SetOutput(result.Text);
     }
+
+    /// <summary>
+    /// F1: local pull-request summary (branch, upstream, commits to merge, diffstat).
+    /// Works without a network round-trip; the remote host decides the actual PR.
+    /// </summary>
+    [RelayCommand]
+    private async Task ShowPullRequestDetails()
+    {
+        var branch = await GitAsync(["rev-parse", "--abbrev-ref", "HEAD"]);
+        var upstream = await GitAsync(["rev-parse", "--abbrev-ref", "@{u}"]);
+        if (!upstream.Ok)
+        {
+            SetOutput("当前分支没有上游跟踪分支：先 `git push -u` 再查看 PR 详情。");
+            return;
+        }
+        var ahead = CountRange("@{u}..HEAD");
+        var behind = CountRange("HEAD..@{u}");
+        var log = await GitAsync(["log", "--oneline", "--decorate", "@{u}..HEAD"]);
+        var stat = await GitAsync(["diff", "--stat", "@{u}...HEAD"]);
+        var body = new System.Text.StringBuilder();
+        body.AppendLine($"分支：{branch.Text.Trim()} → {upstream.Text.Trim()}");
+        body.AppendLine($"待合入：{Math.Max(0, ahead)} 个提交；远端新增：{Math.Max(0, behind)} 个提交");
+        body.AppendLine();
+        body.AppendLine("提交：");
+        body.AppendLine(log.Ok && log.Text.Trim().Length > 0 ? log.Text.TrimEnd() : "（没有待合入提交）");
+        body.AppendLine();
+        body.AppendLine("改动统计：");
+        body.AppendLine(stat.Ok && stat.Text.Trim().Length > 0 ? stat.Text.TrimEnd() : "（没有文件改动）");
+        SetOutput(body.ToString());
+    }
+
+    /// <summary>F1: per-repo recipes are the repository's git aliases (`.git/config` [alias]).</summary>
+    [RelayCommand]
+    private Task RunRecipe() => ShowOptionsPrompt(
+        "运行仓库配方",
+        "仓库级配方取自 git alias（`git config alias.*`），选中后执行并刷新。",
+        () => SourceControlService.RunResult(_root, ["config", "--get-regexp", "^alias\\."], 5000)
+            .Stdout.Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith("alias.", StringComparison.Ordinal))
+            .Select(line => line["alias.".Length..].Split(' ', 2)[0])
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray(),
+        name => RunAndRefresh([name]));
 
     // ── 行内操作（右键菜单）─────────────────────────────────────────────────────
 

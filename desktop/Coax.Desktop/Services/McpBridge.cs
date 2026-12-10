@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Coax.Acp;
@@ -23,10 +24,10 @@ public sealed class McpBridge : IAsyncDisposable
 
     private readonly string _token;
     private readonly string _cwd;
-    private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _tools;
-    private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _context;
-    private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _wci;
-    private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>> _workers;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _tools;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _context;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _wci;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _workers;
     private readonly Action<string>? _log;
     private CancellationTokenSource _cts = new();
     private NamedPipeServerStream? _pipeServer;
@@ -39,10 +40,10 @@ public sealed class McpBridge : IAsyncDisposable
     public McpBridge(
         string cwd,
         string token,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> tools,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> context,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> wci,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> workers,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> tools,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> context,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> wci,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> workers,
         Action<string>? log = null)
     {
         _cwd = cwd;
@@ -135,13 +136,37 @@ public sealed class McpBridge : IAsyncDisposable
         catch (Exception) { /* 删不掉就留着，pid 校验会兜住 */ }
     }
 
+    /// <summary>角色 token：primary 用主 token，worker 用派生 token（不可反推主 token）。</summary>
+    public string TokenFor(string caller) =>
+        caller.StartsWith(McpPolicy.WorkerCaller, StringComparison.Ordinal)
+            ? WorkerToken(_token)
+            : _token;
+
+    private static string WorkerToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token + ":worker")));
+
+    /// <summary>Bearer 头 → 调用来源；未知 token 返回 null（调用方回 401）。</summary>
+    private string? CallerOf(string? header)
+    {
+        if (string.IsNullOrEmpty(header)) return null;
+        const string prefix = "Bearer ";
+        if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var token = header[prefix.Length..].Trim();
+        if (TokenGuard.Matches(token, _token)) return McpPolicy.PrimaryCaller;
+        if (TokenGuard.Matches(token, WorkerToken(_token))) return McpPolicy.WorkerCaller;
+        return null;
+    }
+
     /// <summary>构造 session/new 的 mcpServers 数组（type=http + Bearer 头）。</summary>
     /// <param name="names">
     /// 只下发这些端点（顺序不变）；null = 全量。调用方按「该 agent 真会用」过滤：
     /// 关掉的 WCI 索引、关掉或不可派的 worker 池不再挂空端点，少几项 agent 侧 initialize 探活。
     /// </param>
-    public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null)
+    /// <param name="caller">agent 身份（primary / worker）：决定 Bearer 与工具面写能力。</param>
+    public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null,
+        string caller = McpPolicy.PrimaryCaller)
     {
+        var bearer = TokenFor(caller);
         var list = new List<JsonObject>();
         for (var i = 0; i < Endpoints.Count; i++)
         {
@@ -160,7 +185,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ["url"] = Url + Endpoints[i],
                 ["headers"] = new JsonArray
                 {
-                    (JsonNode)new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + _token },
+                    (JsonNode)new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + bearer },
                 },
             });
         }
@@ -245,7 +270,8 @@ public sealed class McpBridge : IAsyncDisposable
         var index = Endpoints.ToList().FindIndex(e => string.Equals(e, path, StringComparison.OrdinalIgnoreCase));
         if (index < 0)
             return (404, new JsonObject { ["error"] = "unknown mcp endpoint: " + path }, false);
-        if (!Authorized(auth))
+        var caller = CallerOf(auth);
+        if (caller is null)
             return (401, new JsonObject { ["error"] = "unauthorized" }, false);
 
         var payload = JsonNode.Parse(body);
@@ -253,8 +279,8 @@ public sealed class McpBridge : IAsyncDisposable
         var serverName = new[] { "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers" }[index];
 
         JsonNode? response = payload is JsonArray batch
-            ? await HandleBatchAsync(batch, serverName, handler, ct).ConfigureAwait(false)
-            : await HandleSingleAsync(payload as JsonObject, serverName, handler, ct).ConfigureAwait(false);
+            ? await HandleBatchAsync(batch, serverName, handler, caller, ct).ConfigureAwait(false)
+            : await HandleSingleAsync(payload as JsonObject, serverName, handler, caller, ct).ConfigureAwait(false);
 
         // 通知单独发送（无 id）→ 202 无体，符合 Streamable HTTP 语义。
         if (response is null) return (202, null, false);
@@ -271,21 +297,23 @@ public sealed class McpBridge : IAsyncDisposable
 
     private async Task<JsonObject?> HandleSingleAsync(
         JsonObject? message, string serverName,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> handler, CancellationToken ct)
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> handler,
+        string caller, CancellationToken ct)
     {
         if (message is null) return Error(null, -32700, "parse error");
-        return await DispatchAsync(message, serverName, handler, ct).ConfigureAwait(false);
+        return await DispatchAsync(message, serverName, handler, caller, ct).ConfigureAwait(false);
     }
 
     private async Task<JsonArray> HandleBatchAsync(
         JsonArray batch, string serverName,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> handler, CancellationToken ct)
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> handler,
+        string caller, CancellationToken ct)
     {
         var results = new JsonArray();
         foreach (var item in batch)
         {
             if (item is not JsonObject message) continue;
-            var r = await DispatchAsync(message, serverName, handler, ct).ConfigureAwait(false);
+            var r = await DispatchAsync(message, serverName, handler, caller, ct).ConfigureAwait(false);
             if (r is not null) results.AddNode(r);
         }
         return results;
@@ -293,7 +321,8 @@ public sealed class McpBridge : IAsyncDisposable
 
     private async Task<JsonObject?> DispatchAsync(
         JsonObject message, string serverName,
-        Func<string, JsonObject, CancellationToken, Task<JsonObject>> handler, CancellationToken ct)
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> handler,
+        string caller, CancellationToken ct)
     {
         var method = message["method"]?.GetValue<string>() ?? "";
         var id = message["id"]?.DeepClone();
@@ -348,7 +377,7 @@ public sealed class McpBridge : IAsyncDisposable
                 var arguments = parms["arguments"] as JsonObject ?? [];
                 try
                 {
-                    var output = await handler(name, arguments, ct).ConfigureAwait(false);
+                    var output = await handler(name, arguments, caller, ct).ConfigureAwait(false);
                     var content = new JsonArray
                     {
                         (JsonNode)new JsonObject { ["type"] = "text", ["text"] = output.ToJsonString() },
@@ -553,14 +582,6 @@ public sealed class McpBridge : IAsyncDisposable
         ["id"] = id,
         ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
     };
-
-    private bool Authorized(string? header)
-    {
-        if (string.IsNullOrEmpty(header)) return false;
-        const string prefix = "Bearer ";
-        return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-               TokenGuard.Matches(header[prefix.Length..].Trim(), _token);
-    }
 
     private static bool WantsSse(string accept) =>
         accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) &&

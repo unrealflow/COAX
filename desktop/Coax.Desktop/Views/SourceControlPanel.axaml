@@ -54,6 +54,8 @@
               <MenuItem Header="提交所有更改" Command="{Binding CommitAllCommand}" />
               <MenuItem Header="提交（修改上次提交）" Command="{Binding CommitAmendCommand}" />
               <MenuItem Header="撤销上次提交…" Command="{Binding UndoLastCommitCommand}" />
+              <Separator />
+              <MenuItem Header="用 AI 起草提交说明" Command="{Binding DraftCommitMessageCommand}" />
             </MenuItem>
             <MenuItem Header="更改">
               <MenuItem Header="暂存所有更改" Command="{Binding StageAllCommand}" />
@@ -63,6 +65,7 @@
             <MenuItem Header="拉取、推送">
               <MenuItem Header="拉取" Command="{Binding PullCommand}" />
               <MenuItem Header="推送" Command="{Binding PushCommand}" />
+              <MenuItem Header="强制推送（覆盖远端）…" Command="{Binding ForcePushCommand}" />
               <MenuItem Header="同步（拉取后推送）" Command="{Binding SyncCommand}" />
             </MenuItem>
             <MenuItem Header="分支">
@@ -86,6 +89,8 @@
               <MenuItem Header="删除标签…" Command="{Binding DeleteTagCommand}" />
             </MenuItem>
             <Separator />
+            <MenuItem Header="拉取请求详情…" Command="{Binding ShowPullRequestDetailsCommand}" />
+            <MenuItem Header="运行仓库配方…" Command="{Binding RunRecipeCommand}" />
             <MenuItem Header="显示提交图" Command="{Binding ShowCommitGraphCommand}" />
             <MenuItem Header="回合快照…" Command="{Binding ShowTurnHistoryCommand}"
                       ToolTip.Tip="每轮用户输入后的工作区快照（独立影子 Git，保留 3 天）" />
@@ -102,16 +107,33 @@
     </Grid>
 
     <!-- 提交说明（VS Code 的 SCM 输入框）：Ctrl+Enter 提交已暂存的更改。 -->
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}"
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}"
           Margin="0,0,0,6">
       <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" Text="{Binding CommitMessage}"
                PlaceholderText="提交说明（Ctrl+Enter 提交）" AcceptsReturn="True"
                TextWrapping="Wrap" MaxHeight="72" KeyDown="OnCommitKeyDown" />
-      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" ToolTip.Tip="提交已暂存的更改"
+      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" ToolTip.Tip="用 AI 起草提交说明（现有 ACP 会话）"
+              VerticalAlignment="Top" Command="{Binding DraftCommitMessageCommand}">
+        <ctl:CoaxIcon Data="{StaticResource IconSparkles}" />
+      </Button>
+      <Button Grid.Column="2" Classes="iconBtn scmCommitBtn" ToolTip.Tip="提交已暂存的更改"
               VerticalAlignment="Top" Command="{Binding CommitCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconCheck}" />
       </Button>
     </Grid>
+
+    <!-- pre-commit / hook 拒绝：提交失败要点内联在提交框下方（F1）。 -->
+    <Border DockPanel.Dock="Top" Classes="scmCommitFailure" IsVisible="{Binding HasCommitFailure}"
+            Margin="0,0,0,6">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitFailureText}"
+                   TextWrapping="Wrap" MaxHeight="120" />
+        <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起"
+                VerticalAlignment="Top" Command="{Binding DismissCommitFailureCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconX}" />
+        </Button>
+      </Grid>
+    </Border>
 
     <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" Text="{Binding Error}"
                IsVisible="{Binding HasError}" TextWrapping="Wrap" Margin="0,0,0,6" />
@@ -138,6 +160,33 @@
                   IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
         </StackPanel>
       </StackPanel>
+    </Border>
+
+    <!-- PF2: commit graph rows are virtualized like the transcript (200 lines, viewport +/- one screen). -->
+    <Border DockPanel.Dock="Bottom" Classes="scmOutputBox" IsVisible="{Binding CommitGraphVisible}"
+            Margin="0,6,0,0" MaxHeight="240">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitGraphTitle}"
+                     VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起提交图"
+                  Command="{Binding CloseCommitGraphCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <ItemsControl ItemsSource="{Binding CommitGraphRows}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:CommitGraphRow">
+              <TextBlock Classes="scmOutput" Text="{Binding Text}" TextWrapping="NoWrap" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </DockPanel>
     </Border>
 
     <!-- Git 输出：菜单里的命令与 stdout/stderr 落在这里；失败时自动展开。 -->

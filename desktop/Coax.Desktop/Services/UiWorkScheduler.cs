@@ -33,6 +33,12 @@ public enum UiWorkTier
 /// 消费方约定：<c>step</c> 返回 <c>false</c> 表示「还有活，下一片继续」，调度器把该项放回队尾；
 /// 返回 <c>true</c> 表示这一项结束。
 /// </para>
+/// <para>
+/// PF3 长帧归因：设置 <see cref="SourceAttributionEnabled"/>（或环境变量
+/// <c>COAX_UI_SOURCE_TRACE=1</c>）后，每个入队项可带来源标签；调度器按来源累计
+/// 超预算步数与超 12 ms 片数，<see cref="TopSources"/> / <see cref="Describe"/> 可读出 Top N。
+/// 默认关闭，关闭时只多一次静态布尔判断。
+/// </para>
 /// </summary>
 public sealed class UiWorkScheduler
 {
@@ -44,6 +50,10 @@ public sealed class UiWorkScheduler
 
     /// <summary>低档排队项最多连续等待的片数；超过后插一次队（老化）。</summary>
     public const int StarvationSlices = 12;
+
+    /// <summary>PF3：是否记录按来源的长帧归因。默认关闭，诊断面板 / <c>--shot</c> 开启。</summary>
+    public static bool SourceAttributionEnabled { get; set; } =
+        Environment.GetEnvironmentVariable("COAX_UI_SOURCE_TRACE") == "1";
 
     private readonly Queue<Work>[] _queues = [new Queue<Work>(), new Queue<Work>(), new Queue<Work>()];
 
@@ -59,13 +69,23 @@ public sealed class UiWorkScheduler
     private double _lastSliceMs;
     private double _maxSliceMs;
 
+    // PF3 归因表：键是来源标签；只在 SourceAttributionEnabled 为真时写入。
+    private readonly Dictionary<string, SourceCounters> _sources = new(StringComparer.Ordinal);
+    private readonly List<string> _sliceSources = [];
+
     /// <summary>让出点：投到 Input 以下，输入事件因此可以插到后台工作之前。</summary>
     public static Task YieldBelowInputAsync() =>
         Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background).GetTask();
 
     /// <summary>排队一项 UI 工作；非 UI 线程调用时先切到 UI 线程。</summary>
     /// <param name="onError">该项抛异常时的处理入口（日志 / 会话失败态）；为空时只计数。</param>
-    public void Post(UiWorkTier tier, Func<bool> step, CancellationToken ct = default, Action<Exception>? onError = null)
+    /// <param name="source">PF3 归因标签（如 <c>SessionController.flush</c>）；仅归因开启时记录。</param>
+    public void Post(
+        UiWorkTier tier,
+        Func<bool> step,
+        CancellationToken ct = default,
+        Action<Exception>? onError = null,
+        string? source = null)
     {
         // 入队前已取消：直接丢弃。文本重建 / 回放收尾这类高频调用方每次都会取消上一代，
         // 排队等它们到出队再判死会白占队列与一片预算。
@@ -76,12 +96,12 @@ public sealed class UiWorkScheduler
         }
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Post(tier, step, ct, onError), DispatcherPriority.Background);
+            Dispatcher.UIThread.Post(() => Post(tier, step, ct, onError, source), DispatcherPriority.Background);
             return;
         }
         lock (_queues)
         {
-            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices));
+            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices, source));
         }
         EnsurePump();
     }
@@ -95,7 +115,19 @@ public sealed class UiWorkScheduler
         lock (_queues)
         {
             foreach (var item in items)
-                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices));
+                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, null));
+        }
+        PumpForTest();
+    }
+
+    /// <summary>带来源标签的回归入口：与生产路径共用归因记录。</summary>
+    internal void RunSliceForTest(
+        params (UiWorkTier Tier, Func<bool> Step, Action<Exception>? OnError, string? Source)[] items)
+    {
+        lock (_queues)
+        {
+            foreach (var item in items)
+                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, item.Source));
         }
         PumpForTest();
     }
@@ -120,16 +152,24 @@ public sealed class UiWorkScheduler
     /// 各档待办数 / 最老等待片数与时间片统计。
     /// <c>budgetHits</c> 是到 8 ms 时仍有工作、由本片主动让出的次数；
     /// <c>over8</c> / <c>over12</c> 分别是片长超过 8 ms / 12 ms 的片数。
+    /// 归因开启时追加 Top 3 来源。
     /// </summary>
     public string Describe()
     {
         lock (_queues)
         {
             var oldest = OldestAgeSlices();
-            return $"blocking={_queues[0].Count} visible={_queues[1].Count} background={_queues[2].Count} " +
-                   $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} dropped={_dropped} errors={_errors} " +
-                   $"budgetHits={_budgetHits} over8={_overSlice8} over12={_overSlice12} " +
-                   $"last={_lastSliceMs:0.0}ms max={_maxSliceMs:0.0}ms";
+            var text = $"blocking={_queues[0].Count} visible={_queues[1].Count} background={_queues[2].Count} " +
+                       $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} dropped={_dropped} errors={_errors} " +
+                       $"budgetHits={_budgetHits} over8={_overSlice8} over12={_overSlice12} " +
+                       $"last={_lastSliceMs:0.0}ms max={_maxSliceMs:0.0}ms";
+            if (!SourceAttributionEnabled) return text;
+            var top = TopSources(3);
+            if (top.Count == 0) return text + " attr=none";
+            var parts = new List<string>(top.Count);
+            foreach (var item in top)
+                parts.Add($"{item.Source}:over12={item.Over12Slices},over8={item.OverBudgetSteps},max={item.MaxMs:0.0}ms");
+            return text + " attr=" + string.Join(" ", parts);
         }
     }
 
@@ -155,6 +195,34 @@ public sealed class UiWorkScheduler
                 return new UiWorkStats(_slices, _steps, _cancelled, _dropped, _errors,
                     _budgetHits, _overSlice8, _overSlice12, _lastSliceMs, _maxSliceMs);
             }
+        }
+    }
+
+    /// <summary>
+    /// PF3：按来源汇总的长帧归因，按「超 12 ms 片数 → 超预算步数 → 总耗时」降序。
+    /// 归因关闭时返回空表。
+    /// </summary>
+    public IReadOnlyList<UiSourceAttribution> TopSources(int limit = 5)
+    {
+        lock (_queues)
+        {
+            if (!SourceAttributionEnabled || _sources.Count == 0) return [];
+            var list = new List<UiSourceAttribution>(_sources.Count);
+            foreach (var pair in _sources)
+            {
+                var c = pair.Value;
+                list.Add(new UiSourceAttribution(pair.Key, c.Steps, c.OverBudgetSteps, c.Over12Slices, c.TotalMs, c.MaxMs));
+            }
+            list.Sort(static (a, b) =>
+            {
+                var byOver12 = b.Over12Slices.CompareTo(a.Over12Slices);
+                if (byOver12 != 0) return byOver12;
+                var byOver8 = b.OverBudgetSteps.CompareTo(a.OverBudgetSteps);
+                if (byOver8 != 0) return byOver8;
+                return b.TotalMs.CompareTo(a.TotalMs);
+            });
+            if (limit > 0 && list.Count > limit) list.RemoveRange(limit, list.Count - limit);
+            return list;
         }
     }
 
@@ -185,6 +253,11 @@ public sealed class UiWorkScheduler
     {
         var slice = Stopwatch.StartNew();
         var ran = 0;
+        var attribution = SourceAttributionEnabled;
+        if (attribution)
+        {
+            lock (_queues) _sliceSources.Clear();
+        }
         try
         {
             while (true)
@@ -203,6 +276,7 @@ public sealed class UiWorkScheduler
                 }
                 ran++;
                 bool done;
+                var stepStarted = attribution ? Stopwatch.GetTimestamp() : 0;
                 try
                 {
                     done = work.Step();
@@ -213,6 +287,10 @@ public sealed class UiWorkScheduler
                     done = true;
                     _errors++;
                     try { work.OnError?.Invoke(ex); } catch (Exception) { /* 错误入口自身失败不递归 */ }
+                }
+                finally
+                {
+                    if (attribution) RecordStep(work.Source, stepStarted);
                 }
                 if (!done) Requeue(tier, work); // 队尾重排：同片内还能轮到，但不独占
             }
@@ -229,8 +307,41 @@ public sealed class UiWorkScheduler
             if (_lastSliceMs > SliceBudgetMs) _overSlice8++;
             if (_lastSliceMs > SliceBudgetMs * 1.5) _overSlice12++;
             _maxSliceMs = Math.Max(_maxSliceMs, _lastSliceMs);
+            if (attribution) FinishSliceAttribution();
             Interlocked.Exchange(ref _pumpScheduled, 0);
             if (requeue && HasPending) EnsurePump();
+        }
+    }
+
+    /// <summary>PF3：记录一步的耗时；来源按 <c>COAX_UI_SOURCE_TRACE</c> 开关写表。</summary>
+    private void RecordStep(string? source, long startedTimestamp)
+    {
+        var ms = Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds;
+        var key = string.IsNullOrEmpty(source) ? "(unlabelled)" : source!;
+        lock (_queues)
+        {
+            var counters = _sources.TryGetValue(key, out var existing)
+                ? existing
+                : (_sources[key] = new SourceCounters());
+            counters.Steps++;
+            counters.TotalMs += ms;
+            counters.MaxMs = Math.Max(counters.MaxMs, ms);
+            if (ms >= SliceBudgetMs) counters.OverBudgetSteps++;
+            if (!_sliceSources.Contains(key)) _sliceSources.Add(key);
+        }
+    }
+
+    /// <summary>PF3：片长超过 12 ms 时，把本片参与过的来源各记一次（同片同源只记一次）。</summary>
+    private void FinishSliceAttribution()
+    {
+        if (_lastSliceMs <= SliceBudgetMs * 1.5) return;
+        lock (_queues)
+        {
+            foreach (var key in _sliceSources)
+            {
+                if (_sources.TryGetValue(key, out var counters)) counters.Over12Slices++;
+            }
+            _sliceSources.Clear();
         }
     }
 
@@ -285,7 +396,21 @@ public sealed class UiWorkScheduler
         }
     }
 
-    private readonly record struct Work(Func<bool> Step, CancellationToken Ct, Action<Exception>? OnError, long EnqueuedSlice);
+    private sealed class SourceCounters
+    {
+        public long Steps;
+        public long OverBudgetSteps;
+        public long Over12Slices;
+        public double TotalMs;
+        public double MaxMs;
+    }
+
+    private readonly record struct Work(
+        Func<bool> Step,
+        CancellationToken Ct,
+        Action<Exception>? OnError,
+        long EnqueuedSlice,
+        string? Source);
 }
 
 /// <summary>调度器的累计统计（<see cref="UiWorkScheduler.Stats"/>）。</summary>
@@ -306,3 +431,12 @@ public readonly record struct UiWorkStats(
         $"budgetHits={BudgetHits} over8={OverSlice8} over12={OverSlice12} " +
         $"last={LastSliceMs:0.0}ms max={MaxSliceMs:0.0}ms";
 }
+
+/// <summary>PF3 的单来源归因：超预算步数 / 超 12 ms 片数 / 累计与峰值耗时。</summary>
+public readonly record struct UiSourceAttribution(
+    string Source,
+    long Steps,
+    long OverBudgetSteps,
+    long Over12Slices,
+    double TotalMs,
+    double MaxMs);

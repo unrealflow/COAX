@@ -23,12 +23,18 @@ public sealed class HostToolBridge : IAsyncDisposable
     private const int DefaultTimeoutMs = 120_000;
 
     private static readonly string[] FileTools =
-        ["list_dir", "create_directory", "file_search", "grep_search", "get_errors"];
+        ["list_dir", "create_directory", "file_search", "grep_search", "get_errors",
+         "file_open", "file_diff", "file_open_changed"];
 
     private static readonly string[] TerminalTools =
         ["run_terminal", "terminal_create", "terminal_wait_for_exit", "terminal_output",
          "kill_terminal", "release_terminal", "terminal_snapshot", "terminal_history",
-         "terminal_selection", "terminal_last_command", "terminal_cwd"];
+         "terminal_selection", "terminal_last_command", "terminal_cwd", "terminal_list",
+         "terminal_split", "terminal_send"];
+
+    /// <summary>F5：脚本面（worktree / tab / automations / artifacts / goto / snapshot / click）。</summary>
+    private static readonly string[] ScriptTools =
+        ["worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click"];
 
     /// <summary>宿主工具对 agent 单次返回的输出上限（run_terminal stdout+stderr 合计）。</summary>
     private const int RunTerminalOutputLimitBytes = 1024 * 1024;
@@ -66,6 +72,26 @@ public sealed class HostToolBridge : IAsyncDisposable
         _readTerminalContext = readTerminalContext;
     }
 
+    /// <summary>F5: window-side targets for the script surface (UI thread, no focus stealing).</summary>
+    public Action<string, string>? GoToTarget { get; init; }
+    public Func<string, bool>? ClickTarget { get; init; }
+    public Func<JsonObject>? AppSnapshotFactory { get; init; }
+
+    /// <summary>F5：file 命令族落到窗口（打开查看器 / 切到 diff / 列出变更）。</summary>
+    public Action<string>? FileOpenTarget { get; init; }
+    public Func<string?, bool, bool>? FileDiffTarget { get; init; }
+    public Func<bool>? OpenChangedTarget { get; init; }
+
+    /// <summary>F5：terminal 命令族（页签集合与拆组都在窗口侧）。</summary>
+    public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalListFactory { get; init; }
+    public Action<string?>? TerminalSplitTarget { get; init; }
+
+    /// <summary>F5：<c>terminal send</c> — 向指定（缺省活动）终端页签写入原文。</summary>
+    public Func<string?, string, bool>? TerminalSendTarget { get; init; }
+
+    /// <summary>F5：<c>terminal wait --for tui-idle</c> — 读取页签的运行态与最近输出时刻。</summary>
+    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdleProbe { get; init; }
+
     /// <summary>
     /// agent 可读取当前终端（P3，默认开）。关闭后 <c>terminal_snapshot</c> 不再出现在
     /// <see cref="EffectiveToolNames"/> 里，<c>/health</c> 与分发一起拒绝。
@@ -94,7 +120,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     public bool Running => _listener?.IsListening == true;
 
     /// <summary>工具名清单（白名单全集，供自检与设置事实表复用）。</summary>
-    public static IReadOnlyList<string> ToolNames => [.. FileTools, .. TerminalTools];
+    public static IReadOnlyList<string> ToolNames => [.. FileTools, .. TerminalTools, .. ScriptTools];
 
     /// <summary>本次实例实际广告 / 接受的工具：受「agent 可读取当前终端」与 P4 开关约束。</summary>
     public IReadOnlyList<string> EffectiveToolNames
@@ -292,12 +318,26 @@ public sealed class HostToolBridge : IAsyncDisposable
             "file_search" => FileSearch(arguments),
             "grep_search" => GrepSearch(arguments),
             "get_errors" => GetErrors(),
+            "file_open" => FileOpen(arguments),
+            "file_diff" => FileDiff(arguments),
+            "file_open_changed" => FileOpenChanged(arguments),
+            "terminal_list" => TerminalList(),
+            "terminal_split" => TerminalSplit(arguments),
+            "terminal_send" => TerminalSend(arguments),
+            "terminal_wait_for_exit" => await TerminalWaitAsync(arguments, ct).ConfigureAwait(false),
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
             "terminal_history" => await TerminalHistoryAsync(arguments, ct).ConfigureAwait(false),
             "terminal_selection" => await TerminalContextAsync(arguments, "selection", ct).ConfigureAwait(false),
             "terminal_last_command" => await TerminalContextAsync(arguments, "lastCommand", ct).ConfigureAwait(false),
             "terminal_cwd" => await TerminalContextAsync(arguments, "cwd", ct).ConfigureAwait(false),
+            "worktree" => Worktree(arguments),
+            "tab" => Tab(arguments),
+            "automations" => Automations(arguments),
+            "artifacts" => Artifacts(arguments),
+            "goto" => GoTo(arguments),
+            "snapshot" => Snapshot(),
+            "click" => Click(arguments),
             _ => await TerminalAsync(name, arguments, ct).ConfigureAwait(false),
         };
     }
@@ -399,6 +439,274 @@ public sealed class HostToolBridge : IAsyncDisposable
         ["count"] = 0,
         ["note"] = "诊断不可用：Coax 未挂 LSP（决策 §11-2），get_errors 保留工具面并返回空集。",
     };
+
+    /// <summary>F5 <c>file open</c>：在右栏查看器打开一个文件（相对 <c>cwd</c>）。</summary>
+    private JsonObject FileOpen(JsonObject a)
+    {
+        var path = Str(a, "path") ?? Str(a, "file")
+            ?? throw new AcpException("file_open: missing path", "BAD_ARGUMENT");
+        if (FileOpenTarget is null) throw new AcpException("file_open: window not attached", "UNAVAILABLE");
+        FileOpenTarget(path);
+        return new JsonObject { ["ok"] = true, ["path"] = path };
+    }
+
+    /// <summary>F5 <c>file diff [--staged] [path]</c>：切到源代码管理的 Diff。</summary>
+    private JsonObject FileDiff(JsonObject a)
+    {
+        var path = Str(a, "path") ?? Str(a, "file");
+        var staged = a["staged"]?.GetValue<bool>() ?? false;
+        if (FileDiffTarget is null) throw new AcpException("file_diff: window not attached", "UNAVAILABLE");
+        var ok = FileDiffTarget(path, staged);
+        return new JsonObject { ["ok"] = ok, ["path"] = path, ["staged"] = staged };
+    }
+
+    /// <summary>F5 <c>file open-changed</c>：打开源代码管理的变更列表。</summary>
+    private JsonObject FileOpenChanged(JsonObject a)
+    {
+        _ = a;
+        if (OpenChangedTarget is null)
+            throw new AcpException("file_open_changed: window not attached", "UNAVAILABLE");
+        return new JsonObject { ["ok"] = OpenChangedTarget() };
+    }
+
+    /// <summary>F5 <c>terminal list</c>：当前工作区的终端页签（id / 标题 / 是否活动）。</summary>
+    private JsonObject TerminalList()
+    {
+        if (TerminalListFactory is null)
+            throw new AcpException("terminal_list: window not attached", "UNAVAILABLE");
+        var rows = new JsonArray();
+        foreach (var (id, title, active) in TerminalListFactory())
+            rows.AddNode((JsonNode)new JsonObject { ["id"] = id, ["title"] = title, ["active"] = active });
+        return new JsonObject { ["terminals"] = rows };
+    }
+
+    /// <summary>F5 <c>terminal split</c>：把一条终端页签拆到右栏副组。</summary>
+    private JsonObject TerminalSplit(JsonObject a)
+    {
+        var id = Str(a, "id") ?? Str(a, "terminalId") ?? Str(a, "terminal_id");
+        if (TerminalSplitTarget is null)
+            throw new AcpException("terminal_split: window not attached", "UNAVAILABLE");
+        TerminalSplitTarget(id);
+        return new JsonObject { ["ok"] = true, ["id"] = id };
+    }
+
+    /// <summary>F5 <c>terminal send</c>：把原文写入终端页签（缺省活动页签；不聚焦窗口）。</summary>
+    private JsonObject TerminalSend(JsonObject a)
+    {
+        var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
+        var text = Str(a, "text") ?? Str(a, "input") ?? Str(a, "data");
+        if (text is null) throw new AcpException("terminal_send: missing text", "INVALID_ARGUMENT");
+        if (TerminalSendTarget is null)
+            throw new AcpException("terminal_send: window not attached", "UNAVAILABLE");
+        var ok = TerminalSendTarget(id, text);
+        if (!ok) throw new AcpException("terminal_send: terminal not found: " + (id ?? "<active>"), "NOT_FOUND");
+        return new JsonObject { ["ok"] = true, ["terminalId"] = id, ["chars"] = text.Length };
+    }
+
+    /// <summary>
+    /// F5 <c>terminal wait --for tui-idle</c>：轮询页签运行态与最近输出时刻，连续
+    /// <c>quietMs</c>（默认 500）无输出即返回；超时（默认 30 s）抛 <c>TIMEOUT</c>。
+    /// 普通 <c>terminal wait</c> 仍转发 agent 的 <c>terminal/wait_for_exit</c>。
+    /// </summary>
+    private async Task<JsonObject> TerminalWaitAsync(JsonObject a, CancellationToken ct)
+    {
+        var mode = Str(a, "for") ?? Str(a, "mode");
+        if (mode is not ("tui-idle" or "idle"))
+            return await TerminalAsync("terminal_wait_for_exit", a, ct).ConfigureAwait(false);
+        if (TerminalIdleProbe is null)
+            throw new AcpException("terminal_wait_for_idle: window not attached", "UNAVAILABLE");
+        var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
+        var timeoutMs = Int(a, "timeoutMs") ?? 30_000;
+        var quietMs = Int(a, "quietMs") ?? 500;
+        var started = Environment.TickCount64;
+        while (Environment.TickCount64 - started <= timeoutMs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (running, lastOutput) = TerminalIdleProbe(id);
+            var quietFor = lastOutput <= 0 ? long.MaxValue : Environment.TickCount64 - lastOutput;
+            if (!running || quietFor >= quietMs)
+                return new JsonObject
+                {
+                    ["ok"] = true,
+                    ["terminalId"] = id,
+                    ["running"] = running,
+                    ["quietForMs"] = lastOutput <= 0 ? -1 : quietFor,
+                    ["waitedMs"] = Environment.TickCount64 - started,
+                };
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        throw new AcpException($"terminal_wait_for_idle: timed out after {timeoutMs} ms", "TIMEOUT");
+    }
+
+    // ─────────────────────── F5 脚本面 ───────────────────────
+
+    /// <summary>工作区注册表：ps / current / create / set / rm（只动注册表，不删目录）。</summary>
+    private JsonObject Worktree(JsonObject a)
+    {
+        var action = Str(a, "action") ?? "ps";
+        switch (action)
+        {
+            case "ps":
+            {
+                var rows = new JsonArray();
+                foreach (var entry in WorkspaceLauncher.List())
+                    rows.AddNode((JsonNode)new JsonObject
+                    {
+                        ["path"] = entry.Path,
+                        ["name"] = WorkspaceLauncher.DisplayName(entry.Path),
+                        ["current"] = string.Equals(entry.Path, _cwd, StringComparison.OrdinalIgnoreCase),
+                    });
+                return new JsonObject { ["action"] = "ps", ["current"] = _cwd, ["worktrees"] = rows };
+            }
+            case "current":
+                return new JsonObject
+                {
+                    ["action"] = "current",
+                    ["path"] = _cwd,
+                    ["name"] = _workspaceName ?? WorkspaceLauncher.DisplayName(_cwd),
+                    ["workspaceId"] = _workspaceId,
+                };
+            case "create":
+            case "set":
+            {
+                var path = Str(a, "path") ?? throw new AcpException($"worktree {action}: missing path", "BAD_ARGUMENT");
+                var normalized = WorkspaceLauncher.Normalize(path);
+                if (normalized is null || !Directory.Exists(normalized))
+                    throw new AcpException($"worktree {action}: no such directory {path}", "NOT_FOUND");
+                WorkspaceLauncher.Remember(normalized, Str(a, "name"));
+                return new JsonObject { ["action"] = action, ["path"] = normalized, ["ok"] = true };
+            }
+            case "rm":
+            {
+                var path = Str(a, "path") ?? throw new AcpException("worktree rm: missing path", "BAD_ARGUMENT");
+                WorkspaceLauncher.Forget(path);
+                return new JsonObject { ["action"] = "rm", ["path"] = path, ["ok"] = true };
+            }
+            default:
+                throw new AcpException($"worktree: unknown action {action}", "BAD_ARGUMENT");
+        }
+    }
+
+    /// <summary>终端 profile：list 返回探测结果，set 写回默认 profile。</summary>
+    private JsonObject Tab(JsonObject a)
+    {
+        var action = Str(a, "action") ?? "profile";
+        if (action == "list")
+            return new JsonObject { ["action"] = "list", ["profiles"] = ProfilesJson() };
+        if (action != "profile")
+            throw new AcpException($"tab: unknown action {action}", "BAD_ARGUMENT");
+        if (Str(a, "id") is { Length: > 0 } id)
+        {
+            if (ProfileCatalog.Find(id) is null)
+                throw new AcpException($"tab profile: unknown profile {id}", "NOT_FOUND");
+            TerminalSettings.Apply(TerminalSettings.FontFamily, TerminalSettings.FontSize,
+                TerminalSettings.LineHeight, TerminalSettings.MinContrast, TerminalSettings.CloseConfirm,
+                defaultProfileId: id);
+        }
+        return new JsonObject
+        {
+            ["action"] = "profile",
+            ["default"] = ProfileCatalog.Default?.Id ?? "",
+            ["profiles"] = ProfilesJson(),
+        };
+    }
+
+    private static JsonArray ProfilesJson()
+    {
+        var profiles = new JsonArray();
+        foreach (var profile in ProfileCatalog.All)
+            profiles.AddNode((JsonNode)new JsonObject
+            {
+                ["id"] = profile.Id,
+                ["name"] = profile.DisplayName,
+                ["source"] = profile.Source,
+                ["default"] = profile.IsDefault,
+            });
+        return profiles;
+    }
+
+    /// <summary>cron 作业与跳过记录（共享存储，只读）。</summary>
+    private JsonObject Automations(JsonObject a)
+    {
+        var action = Str(a, "action") ?? "list";
+        if (action == "skips")
+        {
+            var skips = new JsonArray();
+            foreach (var skip in AutomationService.RecentSkips)
+                skips.AddNode((JsonNode)new JsonObject
+                {
+                    ["jobId"] = skip.JobId,
+                    ["workspace"] = skip.Workspace,
+                    ["reason"] = skip.Reason,
+                    ["at"] = skip.At.ToString("O"),
+                });
+            return new JsonObject { ["action"] = "skips", ["skips"] = skips };
+        }
+        if (action != "list")
+            throw new AcpException($"automations: unknown action {action}", "BAD_ARGUMENT");
+        var jobs = new JsonArray();
+        foreach (var job in AutomationService.AllJobs)
+            jobs.AddNode((JsonNode)new JsonObject
+            {
+                ["id"] = job.Id,
+                ["cron"] = job.Cron,
+                ["prompt"] = job.Prompt,
+                ["enabled"] = job.Enabled,
+                ["workspace"] = job.Workspace,
+                ["name"] = job.Name,
+                ["nextRun"] = job.NextRun?.ToString("O"),
+                ["lastRun"] = job.LastRun?.ToString("O"),
+            });
+        return new JsonObject { ["action"] = "list", ["jobs"] = jobs };
+    }
+
+    /// <summary>构建产物清单：默认 <c>&lt;cwd&gt;/artifacts</c>，按修改时间倒序。</summary>
+    private JsonObject Artifacts(JsonObject a)
+    {
+        var root = Resolve(Str(a, "path") ?? "artifacts");
+        if (!Directory.Exists(root)) throw new AcpException($"artifacts: no such directory {root}", "NOT_FOUND");
+        var max = Math.Clamp(Int(a, "maxResults") ?? 200, 1, 2000);
+        var files = new JsonArray();
+        var count = 0;
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                     .OrderByDescending(File.GetLastWriteTimeUtc))
+        {
+            var info = new FileInfo(file);
+            files.AddNode((JsonNode)new JsonObject
+            {
+                ["path"] = Path.GetRelativePath(root, file),
+                ["size"] = info.Length,
+                ["modified"] = info.LastWriteTimeUtc.ToString("O"),
+            });
+            if (++count >= max) break;
+        }
+        return new JsonObject { ["root"] = root, ["count"] = count, ["files"] = files };
+    }
+
+    /// <summary>切到会话 / 文件（窗口在 UI 线程执行，不抢焦点）。</summary>
+    private JsonObject GoTo(JsonObject a)
+    {
+        var kind = Str(a, "kind") ?? "session";
+        var id = Str(a, "id") ?? Str(a, "target")
+            ?? throw new AcpException("goto: missing id", "BAD_ARGUMENT");
+        if (GoToTarget is null) throw new AcpException("goto: window not attached", "UNAVAILABLE");
+        GoToTarget(kind, id);
+        return new JsonObject { ["ok"] = true, ["queued"] = true, ["kind"] = kind, ["id"] = id };
+    }
+
+    /// <summary>应用快照（与 MCP host_context 同一份）。</summary>
+    private JsonObject Snapshot() =>
+        AppSnapshotFactory?.Invoke() ?? throw new AcpException("snapshot: unavailable", "UNAVAILABLE");
+
+    /// <summary>按控件名触发一次点击（headless 桌面同样可用）。</summary>
+    private JsonObject Click(JsonObject a)
+    {
+        var target = Str(a, "target") ?? Str(a, "control") ?? Str(a, "name")
+            ?? throw new AcpException("click: missing target", "BAD_ARGUMENT");
+        if (ClickTarget is null) throw new AcpException("click: window not attached", "UNAVAILABLE");
+        var found = ClickTarget(target);
+        return new JsonObject { ["ok"] = found, ["target"] = target };
+    }
 
     /// <summary>
     /// 执行一条 shell 命令（设计文档 §5.1）：输出按字符块流式读取（保留原始换行与无换行尾行），

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -14,6 +15,7 @@ namespace Coax.Desktop.ViewModels;
 /// </summary>
 public sealed class SessionController
 {
+    private readonly IUiDispatcher _ui;
     /// <summary>
     /// 一次发送的附图合计上限（对齐 ChatACP <c>MAX_TOTAL_IMAGE_BYTES = 16 MiB</c>）：
     /// 超过时整条发送被拒，不能静默抽稀（用户以为图发出去了，实际少了）。
@@ -54,10 +56,11 @@ public sealed class SessionController
     private readonly object _userTurnGate = new();
     private readonly List<(int After, TaskCompletionSource<UserTurnRecord?> Tcs)> _userTurnWaiters = [];
 
-    public SessionController(SessionRuntime runtime, ISessionControllerHost host)
+    public SessionController(SessionRuntime runtime, ISessionControllerHost host, IUiDispatcher? ui = null)
     {
         Runtime = runtime;
         _host = host;
+        _ui = ui ?? UiDefaults.Ui;
     }
 
     public SessionRuntime Runtime { get; }
@@ -640,7 +643,8 @@ public sealed class SessionController
                 Flush();
                 return true;
             },
-            onError: ex => _host.LogUpdateFlushError(Runtime, ex));
+            onError: ex => _host.LogUpdateFlushError(Runtime, ex),
+            source: "SessionController.flush");
     }
 
     /// <summary>
@@ -763,12 +767,12 @@ public sealed class SessionController
         var delay = (int)Math.Max(1, StreamFlushMinMs - (now - _lastStreamFlushTick));
         _ = Task.Delay(delay).ContinueWith(_ =>
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            _ui.Post(() =>
             {
                 _streamFlushPending = false;
                 _lastStreamFlushTick = Environment.TickCount64;
                 FlushStreamingRows(Runtime);
-            }, Avalonia.Threading.DispatcherPriority.Background);
+            }, UiDispatchPriority.Background);
         }, TaskScheduler.Default);
     }
 

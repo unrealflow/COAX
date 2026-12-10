@@ -6,9 +6,11 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Coax.Desktop.ViewModels;
 
-namespace Coax.Desktop.ViewModels;
+namespace Coax.Desktop.Services.Ui;
 
 /// <summary>
 /// 窗口级主题（§九 X3）：主题包、壁纸与工作台资源字典在全进程只有这一份。
@@ -18,6 +20,9 @@ public sealed partial class ShellTheme : ObservableObject
 {
     /// <summary>进程级唯一实例；窗口关闭也不释放（主题属于进程外观，不属于某个工作区）。</summary>
     public static ShellTheme Shared { get; } = new();
+
+    /// <summary>UI 调度边界（组合根可替换；默认 Avalonia 实现）。</summary>
+    public static IUiDispatcher Ui { get; set; } = UiDefaults.Ui;
 
     private ShellTheme() { }
 
@@ -135,8 +140,34 @@ public sealed partial class ShellTheme : ObservableObject
     private const int WallpaperCacheLimit = 3;
 
     /// <summary>
-    /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。
-    /// <paramref name="announce"/> 非空且本次真的重新应用时，把主题摘要交给它（宿主写日志 + toast）。
+    /// 探针：把一张真实壁纸同时贴到会话区与主区（只在内存里生效，不写设置 / 主题包）。
+    /// 解码完成后由 <see cref="UpdateChatWallpaperGeometry"/> 按 cover 重算画刷。
+    /// </summary>
+    public void ApplyProbeWallpaper(string path, double opacity = 0.85)
+    {
+        WallpaperOpacity = opacity;
+        WorkersWallpaperOpacity = opacity;
+        WallpaperWashOpacity = opacity * 0.55;
+        WorkersWallpaperWashOpacity = opacity * 0.55;
+        _wallpaperFocusX = 0.5;
+        _wallpaperFocusY = 0.5;
+        _workersFocusX = 0.5;
+        _workersFocusY = 0.5;
+        ApplyChatWallpaper(path);
+        ApplyWorkersWallpaper(path);
+    }
+
+    /// <summary>探针收尾：清掉内存里的壁纸，恢复无背景图主题。</summary>
+    public void ClearProbeWallpaper()
+    {
+        WallpaperOpacity = 8280 / 10000.0;
+        WorkersWallpaperOpacity = WallpaperOpacity;
+        ApplyChatWallpaper(null);
+        ApplyWorkersWallpaper(null);
+    }
+
+    /// <summary>
+    /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。    /// <paramref name="announce"/> 非空且本次真的重新应用时，把主题摘要交给它（宿主写日志 + toast）。
     /// </summary>
     public void Apply(string? name, bool force = false, Action<string>? announce = null)
     {
@@ -312,11 +343,11 @@ public sealed partial class ShellTheme : ObservableObject
             WorkersWashBrush = frame.WorkersWashBrush;
             WorkersBgBrush = frame.WorkersBgBrush;
             // 终端只出现在右栏：默认字色跟工作台主题包（第二主题）的前景，而不是窗口级那份。
-            TerminalViewModel.SetDefaultForeground(frame.WorkersPalette.Text);
+            TerminalThemeDefaults.SetForeground(UiColor.FromColor(frame.WorkersPalette.Text));
             frame.Adopted = true;
             announce?.Invoke(frame.Log);
         }
-        if (defer) Dispatcher.UIThread.Post(Apply);
+        if (defer) Ui.Post(Apply);
         else Apply();
     }
 
@@ -339,6 +370,10 @@ public sealed partial class ShellTheme : ObservableObject
         WallpaperBrush = CoverBrush(Wallpaper, _wallpaperViewport, _wallpaperFocusX, _wallpaperFocusY);
     }
 
+    /// <summary>视图回调只带两个标量时走这里（ViewModel 不引用 Avalonia 的 <c>Size</c>）。</summary>
+    public void UpdateChatWallpaperGeometry(double width, double height) =>
+        UpdateChatWallpaperGeometry(new Size(width, height));
+
     /// <summary>
     /// 主区（编辑器区）壁纸的视口：右侧所有面板（文件 / 终端 / 检查器 / 工作台）共用一张
     /// <c>theme.workersUiTheme</c> 背景图，cover 摆位对齐主区矩形 —— 对标 ChatACP 原版里
@@ -349,6 +384,10 @@ public sealed partial class ShellTheme : ObservableObject
         if (viewport.Width > 0 && viewport.Height > 0) _workersViewport = viewport;
         WorkersWallpaperBrush = CoverBrush(WorkersWallpaper, _workersViewport, _workersFocusX, _workersFocusY);
     }
+
+    /// <summary>视图回调只带两个标量时走这里（ViewModel 不引用 Avalonia 的 <c>Size</c>）。</summary>
+    public void UpdateMainWallpaperGeometry(double width, double height) =>
+        UpdateMainWallpaperGeometry(new Size(width, height));
 
     /// <summary>
     /// 与 <c>CoaxWashBrush</c> 同一配方（apply.ts::backgroundLayerCss 的 body::before 洗色），

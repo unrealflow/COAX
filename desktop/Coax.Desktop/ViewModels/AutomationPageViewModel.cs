@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -21,8 +21,7 @@ public sealed class AutomationTaskRow
         WorkspaceName = workspaceName;
         Name = string.IsNullOrWhiteSpace(job.Name) ? FallbackName(job.Prompt) : job.Name;
         Prompt = job.Prompt;
-        PromptPreview = job.Prompt.Replace('\n', ' ').Trim();
-        if (PromptPreview.Length > 110) PromptPreview = PromptPreview[..110] + "…";
+        PromptPreview = GraphemeTruncation.Truncate(job.Prompt.Replace('\n', ' ').Trim(), 110);
         Enabled = job.Enabled;
         Schedule = AutomationPageViewModel.DescribeCron(job.Cron);
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
@@ -62,7 +61,7 @@ public sealed class AutomationTaskRow
     {
         var line = prompt.Replace("\r", "").Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim();
         if (string.IsNullOrEmpty(line)) return "未命名任务";
-        return line.Length > 26 ? line[..26] + "…" : line;
+        return GraphemeTruncation.Truncate(line, 26);
     }
 }
 
@@ -76,21 +75,24 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private readonly Func<string> _currentCwd;
     private readonly Action _close;
     private readonly Action<string>? _toast;
-    private readonly DispatcherTimer _refreshTimer;
+    private readonly IUiDispatcher _ui;
+    private readonly IUiTimer _refreshTimer;
     private List<AutomationTaskRow> _all = [];
 
     public AutomationPageViewModel(Func<IReadOnlyList<AutomationWorkspaceOption>> workspaces,
-        Func<string> currentCwd, Action close, Action<string>? toast = null)
+        Func<string> currentCwd, Action close, Action<string>? toast = null,
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
     {
         _workspaces = workspaces;
         _currentCwd = currentCwd;
         _close = close;
         _toast = toast;
+        _ui = ui ?? UiDefaults.Ui;
         // 共享表可能从调度线程变更：只置脏标记，由 UI 定时器合并刷新（连续增删只刷一次）。
         AutomationService.ChangedShared += MarkDirty;
         // 计时器只在共享表变更后短时运行：空闲时不留下 4 次/秒的唤醒（CPU 与耗电）。
-        _refreshTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background,
-            (_, _) => FlushDirty());
+        _refreshTimer = (scheduler ?? UiDefaults.Scheduler)
+            .Create(TimeSpan.FromMilliseconds(250), FlushDirty);
         _refreshTimer.Stop();
         RefreshWorkspaces();
         Refresh();
@@ -101,12 +103,12 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private void MarkDirty()
     {
         _dirty = true;
-        Dispatcher.UIThread.Post(() =>
+        _ui.Post(() =>
         {
             if (!_dirty) return;
             if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
             FlushDirty();
-        }, DispatcherPriority.Background);
+        }, UiDispatchPriority.Background);
     }
 
     private void FlushDirty()
@@ -265,6 +267,18 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private bool _draftEnabled = true;
 
+    /// <summary>F6：前置检查命令（PowerShell 语义）；空 = 不检查，非零退出跳过本次。</summary>
+    [ObservableProperty]
+    private string _draftPrecheck = "";
+
+    /// <summary>F6：到点直接续到当前空闲会话，而不是只填输入框。</summary>
+    [ObservableProperty]
+    private bool _draftReuseSession;
+
+    /// <summary>F6：错点超过该分钟数直接跳过；0 = 不启用宽限。</summary>
+    [ObservableProperty]
+    private string _draftGraceMinutes = "0";
+
     [ObservableProperty]
     private string _draftError = "";
 
@@ -301,6 +315,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftWeekday = (int)DateTime.Now.DayOfWeek;
         DraftCron = "0 9 * * *";
         DraftEnabled = true;
+        DraftPrecheck = "";
+        DraftReuseSession = false;
+        DraftGraceMinutes = "0";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -316,6 +333,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             string.Equals(w.Path, row.Workspace, StringComparison.OrdinalIgnoreCase));
         (DraftRepeatIndex, DraftTime, DraftWeekday, DraftCron) = ParseCron(row.Job.Cron);
         DraftEnabled = row.Enabled;
+        DraftPrecheck = row.Job.Precheck ?? "";
+        DraftReuseSession = row.Job.ReuseSession;
+        DraftGraceMinutes = row.Job.MissedRunGraceMinutes.ToString();
         DraftError = "";
         DrawerOpen = true;
     }
@@ -342,7 +362,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             return;
         }
         var id = EditingId.Length > 0 ? EditingId : NewId(name);
-        AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled);
+        var grace = int.TryParse(DraftGraceMinutes.Trim(), out var parsedGrace) ? Math.Max(0, parsedGrace) : 0;
+        AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled,
+            DraftPrecheck.Trim(), DraftReuseSession, grace);
         StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
         _toast?.Invoke(StatusText);
         DrawerOpen = false;

@@ -1,9 +1,9 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using Avalonia;
 using ChatACP.WorkerServer.Core.Text;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -86,6 +86,31 @@ public abstract partial class TranscriptRow : ObservableObject
     public virtual int EstimatedChars => 0;
 
     /// <summary>
+    /// 虚拟化面板未实现行的高度上界估值（像素）：折叠行只渲染一行标题，按全文长度估值会
+    /// 给出几千像素的上界、实现瞬间整行收缩把上方内容抬走。真实测量会回写面板缓存。
+    /// </summary>
+    public virtual double EstimatedRowHeight
+    {
+        get
+        {
+            var folded = this switch
+            {
+                ToolRow tool => tool.FoldMode == FoldMode.Collapsed,
+                ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
+                ToolBatchRow batch => !batch.IsOpen,
+                _ => false,
+            };
+            if (folded) return 27;
+
+            var chars = EstimatedChars;
+            if (chars <= 0) return 96;
+            // 会话内容列约 60 字符宽，13px 正文行高约 20px，行内边距合计约 40px。
+            var lines = (chars + 59) / 60;
+            return Math.Min(4000, 40 + lines * 20.0);
+        }
+    }
+
+    /// <summary>
     /// 被预算裁掉时留存的副本（落盘由 <see cref="SessionArchive"/> 承接）；返回 null 表示不可归档，
     /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
     /// </summary>
@@ -95,7 +120,7 @@ public abstract partial class TranscriptRow : ObservableObject
     /// 会话流容器的下外边距（行距）。默认 12px；被相邻组吞并、整行不画的思考行必须归零，
     /// 否则虚拟化面板仍会为它保留 12px 槽位，视觉上出现 39px / 27px 交替的间距。
     /// </summary>
-    public virtual Thickness ContainerMargin => new(0, 0, 0, 12);
+    public virtual UiThickness ContainerMargin => new(0, 0, 0, 12);
 }
 
 // ───────────────────────────── 气泡行 ─────────────────────────────
@@ -937,7 +962,7 @@ public sealed partial class ToolSection : ObservableObject
 
     /// <summary>工具输出里的图片（V3.6）：先看本地文件，再看正文里的 data URI。</summary>
     [ObservableProperty]
-    private Avalonia.Media.Imaging.Bitmap? _image;
+    private UiImage? _image;
 
     public bool HasImage => Image is not null;
 
@@ -968,7 +993,7 @@ public sealed partial class ToolSection : ObservableObject
                     path, AgentContentPolicy.ToolThumbnailWidth).ConfigureAwait(true);
                 if (bitmap is null) return;
                 if (_discarded) bitmap.Dispose();
-                else Image = bitmap;
+                else Image = UiImage.Wrap(bitmap);
                 return;
             }
 
@@ -985,7 +1010,7 @@ public sealed partial class ToolSection : ObservableObject
                 b64, AgentContentPolicy.ToolThumbnailWidth)).ConfigureAwait(true);
             if (decoded is null) return;
             if (_discarded) decoded.Dispose();
-            else Image = decoded;
+            else Image = UiImage.Wrap(decoded);
         }
         catch (Exception)
         {
@@ -1515,7 +1540,7 @@ public sealed partial class ToolRow : TranscriptRow
     {
         if (!MotionPolicy.Enabled) return;
         JustFinished = true;
-        Avalonia.Threading.DispatcherTimer.RunOnce(() => JustFinished = false, TimeSpan.FromMilliseconds(400));
+        UiRun.Once(TimeSpan.FromMilliseconds(400), () => JustFinished = false);
     }
 
     partial void OnStatusChanged(string value)

@@ -86,9 +86,8 @@ namespace Coax.Desktop.Controls
         // 这里按行对象累积真实高度：已测量的行用精确值，未测量的行用 DefaultItemHeight。
         private const double DefaultItemHeight = 96;
 
-        /// <summary>折叠行的实际高度（单行标题栏）；未测量时按它估算，避免几千像素的上界被实测一次性收回。</summary>
-        private const double FoldedItemHeight = 27;
-        private readonly Dictionary<object, double> _heights = new(ReferenceEqualityComparer.Instance);
+        /// <summary>逐行高度缓存（PF2 基元）：会话流 / diff / 轨迹共用同一套 extent 模型。</summary>
+        private readonly RowHeightCache _heights = new(EstimateHeight);
 
         // ── 换页恢复 ──
         // SetProcessWorkingSetSize(-1,-1) 后第一次布局会一次性回填近八千次缺页（实测 28.3 s 首帧）。
@@ -824,7 +823,7 @@ namespace Coax.Desktop.Controls
                         _ => $" kind={item?.GetType().Name}",
                     };
                     Services.StartTrace.Mark($"panel.model idx={i}{seq} {old[i]:0}->{model[i]:0} " +
-                                              $"cached={item is not null && _heights.ContainsKey(item)}{extra}");
+                                              $"cached={item is not null && _heights.Contains(item)}{extra}");
                 }
             }
             else if (_traceRowModel is not null)
@@ -867,58 +866,23 @@ namespace Coax.Desktop.Controls
             TranscriptAutoScroll.CompensateContentShift(_scrollHost, shift);
         }
 
-        /// <summary>行在主轴上的高度：已测量过就用真实值，否则用默认估值。</summary>
-        private double HeightOf(object? item)
-        {
-            if (item is not null && _heights.TryGetValue(item, out var height) && height > 0)
-                return height;
-
-            return EstimateHeight(item);
-        }
+        private double HeightOf(object? item) => _heights.HeightOf(item);
 
         /// <summary>
-        /// 未测量行的上界估算（「先算再估」）：按正文长度折算视觉行，不再一律按 96px。
-        /// 真实测量会回写 <see cref="_heights"/>；估算只影响 extent 与滚动条，
-        /// 让长正文行在实现瞬间不会突然把滚动条撑开。
+        /// 未测量行的上界估算（「先算再估」）：行对象自己给出高度提示（会话行按正文长度折算、
+        /// diff 行按单行等宽文本），未知类型退回默认值。真实测量会回写缓存；估算只影响 extent
+        /// 与滚动条，让长正文行在实现瞬间不会突然把滚动条撑开。
         /// </summary>
-        private static double EstimateHeight(object? item)
+        private static double EstimateHeight(object? item) => item switch
         {
-            if (item is TranscriptRow row)
-            {
-                // 折叠行只渲染一行标题。按全文长度估算会给出几千像素的上界，实测回填时整行收缩，
-                // 把视口上方的内容一次性抬走——慢速上翻时的回弹大半来自这批「估 4000、量出 27」。
-                var folded = row switch
-                {
-                    ToolRow tool => tool.FoldMode == Coax.Acp.FoldMode.Collapsed,
-                    ThoughtRow thought => thought.FoldMode == Coax.Acp.FoldMode.Collapsed,
-                    ToolBatchRow batch => !batch.IsOpen,
-                    _ => false,
-                };
-                if (folded)
-                    return FoldedItemHeight;
+            TranscriptRow row => row.EstimatedRowHeight,
+            Coax.Desktop.Services.HunkRow hunk => hunk.EstimatedRowHeight,
+            Coax.Desktop.Services.DiffLine line => line.EstimatedRowHeight,
+            _ => DefaultItemHeight,
+        };
 
-                var chars = row.EstimatedChars;
-                if (chars > 0)
-                {
-                    // 会话内容列约 60 字符宽，13px 正文行高约 20px，行内边距合计约 40px。
-                    var lines = (chars + 59) / 60;
-                    return Math.Min(4000, 40 + lines * 20.0);
-                }
-            }
-            return DefaultItemHeight;
-        }
-
-        private double SumItemHeights(IReadOnlyList<object?> items, int from, int toExclusive)
-        {
-            var total = 0.0;
-            var start = Math.Max(0, from);
-            var end = Math.Min(toExclusive, items.Count);
-
-            for (var i = start; i < end; ++i)
-                total += HeightOf(items[i]);
-
-            return total;
-        }
+        private double SumItemHeights(IReadOnlyList<object?> items, int from, int toExclusive) =>
+            _heights.Sum(items, from, toExclusive);
 
         /// <summary>测量后把已实现行的真实高度写回缓存（跨实现窗口保留，滚动来回不再漂移）。</summary>
         private void RememberMeasuredHeights(IReadOnlyList<object?> items)
@@ -942,13 +906,13 @@ namespace Coax.Desktop.Controls
 
                 if (items[index] is { } item)
                 {
-                    if (Services.StartTrace.Enabled && _heights.TryGetValue(item, out var oldHeight) &&
+                    if (Services.StartTrace.Enabled && _heights.TryGet(item, out var oldHeight) &&
                         Math.Abs(oldHeight - sizeU) > 1)
                     {
                         var seq = item is TranscriptRow row ? $" seq={row.Seq}" : string.Empty;
                         Services.StartTrace.Mark($"panel.row idx={index}{seq} {oldHeight:0}->{sizeU:0} first={first}");
                     }
-                    _heights[item] = sizeU;
+                    _heights.Record(item, sizeU);
                 }
             }
         }
@@ -974,32 +938,9 @@ namespace Coax.Desktop.Controls
                     break;
 
                 case NotifyCollectionChangedAction.Reset:
-                    if (_heights.Count > 4096)
-                        PruneStaleHeights(items);
+                    _heights.Prune(items);
                     break;
             }
-        }
-
-        private void PruneStaleHeights(IReadOnlyList<object?> items)
-        {
-            var live = new HashSet<object>(ReferenceEqualityComparer.Instance);
-
-            foreach (var item in items)
-            {
-                if (item is not null)
-                    live.Add(item);
-            }
-
-            var stale = new List<object>();
-
-            foreach (var key in _heights.Keys)
-            {
-                if (!live.Contains(key))
-                    stale.Add(key);
-            }
-
-            foreach (var key in stale)
-                _heights.Remove(key);
         }
 
         /// <summary>旧版 Take/Recycle 快速路径：保留一份「已实现行均值」，只给无缓存数据的兜底路径用。</summary>

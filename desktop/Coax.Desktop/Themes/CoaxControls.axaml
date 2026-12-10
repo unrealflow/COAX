@@ -3759,6 +3759,49 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
+  <!-- F2 gutter: line numbers + comment entry; selected rows share one range highlight. -->
+  <Style Selector="Border.diffGutterBar">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="6,2" />
+  </Style>
+
+  <Style Selector="Border.diffLineRow">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0,0,2,0" />
+  </Style>
+
+  <Style Selector="Border.diffLineRow.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+
+  <Style Selector="TextBlock.diffGutter">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Button.diffCommentBtn">
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="Width" Value="18" />
+    <Setter Property="Height" Value="18" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="FontSize" Value="11" />
+  </Style>
+
+  <Style Selector="Border.diffLineRow:pointerover Button.diffCommentBtn">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <Style Selector="Border.diffLineRow.selected Button.diffCommentBtn">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
   <Style Selector="Border.hunkCard">
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />

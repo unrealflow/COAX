@@ -6,13 +6,18 @@ using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 using Coax.Desktop.Views;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Coax.Desktop;
 
 public partial class App : Application
 {
+    /// <summary>组合根容器：进程一份。VM / 服务从这里解析，不扫描程序集。</summary>
+    public static ServiceProvider Services { get; } = AppServices.Build();
+
     /// <summary>
     /// 折叠表头的 Click：单击就是一次 next_fold_mode（ChatACP / Grok 的表头都是 onClick 切换，
     /// 没有「先选中、再双击」的中间态）。用 Click 而非 PointerPressed，避免 Button 的类处理器
@@ -60,6 +65,7 @@ public partial class App : Application
         // 主题与字体随后在窗口创建前覆盖同一批键（P1）：没有窗口树时写键不触发重解析。
         CoaxPalette.Fallback.Apply(this);
         ShellTheme.Shared.PrimeBeforeWindow();
+        ShellTheme.Ui = Services.GetRequiredService<IUiDispatcher>();
         CoaxFonts.Apply(this, CoaxFonts.ReadSpec());
         StartTrace.Mark("startup.primitives.ready");
 
@@ -81,7 +87,7 @@ public partial class App : Application
             window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 StartTrace.Mark("vm.ctor.begin");
-                var vm = new MainWindowViewModel(cwd, Program.AutoRunPrompt);
+                var vm = Services.GetRequiredService<MainViewModelFactory>().Create(cwd, Program.AutoRunPrompt);
                 StartTrace.Mark("vm.ctor.done");
                 window.AttachViewModel(vm);
             }, Avalonia.Threading.DispatcherPriority.Background);

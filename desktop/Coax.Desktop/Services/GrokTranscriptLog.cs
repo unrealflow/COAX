@@ -31,7 +31,7 @@ public sealed class GrokTranscriptLog
     public static GrokTranscriptLog? Open(string sessionId, string? cwd)
     {
         if (string.IsNullOrEmpty(sessionId)) return null;
-        var dir = ChatACP.WorkerServer.Core.Acp.GrokSessionDisk.FindSessionDirectory(sessionId, cwd);
+        var dir = SessionDiscovery.FindSessionDirectory(sessionId, cwd);
         if (dir is null) return null;
         var file = System.IO.Path.Combine(dir, "updates.jsonl");
         return System.IO.File.Exists(file) ? new GrokTranscriptLog(sessionId, file) : null;

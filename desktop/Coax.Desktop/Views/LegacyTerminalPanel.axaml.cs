@@ -137,7 +137,6 @@ public partial class LegacyTerminalPanel : UserControl
         {
             _vm.Lines.CollectionChanged -= OnLinesChanged;
             _vm.BellReceived -= OnBell;
-            _vm.ClipboardWriteRequested -= OnClipboardWrite;
             _vm.ScrollToLineRequested -= ScrollToLine;
             _vm.PromptBlocksChanged -= OnPromptBlocksChanged;
         }
@@ -146,7 +145,6 @@ public partial class LegacyTerminalPanel : UserControl
         {
             _vm.Lines.CollectionChanged += OnLinesChanged;
             _vm.BellReceived += OnBell;
-            _vm.ClipboardWriteRequested += OnClipboardWrite;
             _vm.ScrollToLineRequested += ScrollToLine;
             _vm.PromptBlocksChanged += OnPromptBlocksChanged;
             _stickyStarts = [];
@@ -202,7 +200,6 @@ public partial class LegacyTerminalPanel : UserControl
         {
             _vm.Lines.CollectionChanged -= OnLinesChanged;
             _vm.BellReceived -= OnBell;
-            _vm.ClipboardWriteRequested -= OnClipboardWrite;
             _vm.ScrollToLineRequested -= ScrollToLine;
         }
         TerminalSettings.Changed -= OnTerminalSettingsChanged;
@@ -1000,21 +997,13 @@ public partial class LegacyTerminalPanel : UserControl
         var duration = TerminalSettings.BellDuration;
         if (duration <= 0) return;
         var before = _body.BorderBrush;
-        _body.BorderBrush = new SolidColorBrush(Color.Parse("#e5c07b"));
+        _body.BorderBrush = Avalonia.Application.Current?.TryFindResource("CoaxBell", out var bell) == true &&
+                            bell is IBrush brush
+            ? brush
+            : new SolidColorBrush(Color.Parse("#e5c07b"));
         DispatcherTimer.RunOnce(() => { if (_body is not null) _body.BorderBrush = before; },
             TimeSpan.FromMilliseconds(duration), DispatcherPriority.Background);
     });
 
-    private void OnClipboardWrite(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return;
-        Dispatcher.UIThread.Post(async () =>
-        {
-            try
-            {
-                if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
-            }
-            catch (Exception) { /* 剪贴板被占用：OSC 52 写入失败不应打断终端 */ }
-        });
-    }
+    /// <summary>OSC 52 写剪贴板已由 <c>IClipboardService</c> 在 VM 内处理。</summary>
 }

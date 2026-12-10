@@ -1,9 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -98,10 +99,41 @@ public sealed partial class EditorTab : ObservableObject
 
 /// <summary>
 /// 文件查看器（对标 ZCode Code Viewer）：路径面包屑 + 行号 + 轻量语法高亮，
-/// Markdown 走 MarkdownBlock 渲染，图片走 Avalonia Bitmap 预览。
+/// Markdown 走 MarkdownBlock 渲染，图片走 Bitmap 预览。
 /// </summary>
-public partial class FileViewerViewModel : ObservableObject
+public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 {
+    // D4: an inactive workspace only marks the pending reload; unfreezing replays it once.
+    private bool _frozen;
+    private string? _deferredReloadPath;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (value || _deferredReloadPath is not { } path) return;
+            _deferredReloadPath = null;
+            if (!string.Equals(_watchedPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            var keepFind = FindText;
+            if (ActiveTab is { } tab) tab.IsDirty = true;
+            LoadFile(path);
+            if (keepFind.Length > 0) FindText = keepFind;
+        }
+    }
+
+    /// <summary>PF1: detach the file watcher and drop preview buffers; tabs reopen lazily.</summary>
+    public void ReleaseResources()
+    {
+        DetachWatcher();
+        ClearPreviewBitmap();
+        if (ActiveTab is { } tab) tab.IsDirty = true;
+        Lines.Clear();
+    }
+    private readonly IUiDispatcher _ui;
+    private readonly IClipboardService _clipboard;
     // 各语言关键字（按需扩充）。
     private static readonly HashSet<string> CsKeywords = new()
     {
@@ -136,10 +168,13 @@ public partial class FileViewerViewModel : ObservableObject
         "case","esac","in","select","until","time",
     };
 
-    public FileViewerViewModel(string root)
+    public FileViewerViewModel(string root, IUiDispatcher? ui = null, IClipboardService? clipboard = null)
     {
         Root = root;
+        _ui = ui ?? UiDefaults.Ui;
+        _clipboard = clipboard ?? UiDefaults.CopyPaste;
         Breadcrumbs = [];
+        _ui = ui ?? UiDefaults.Ui;
     }
 
     public string Root { get; }
@@ -180,7 +215,7 @@ public partial class FileViewerViewModel : ObservableObject
     private string _encodingLabel = "";
 
     [ObservableProperty]
-    private Bitmap? _previewBitmap;
+    private UiImage? _previewBitmap;
 
     [ObservableProperty]
     private string? _errorText;
@@ -206,7 +241,7 @@ public partial class FileViewerViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowImage));
     }
 
-    // IsVisible 需要 bool：绑字符串在 Avalonia 里静默失效（错误提示永不出现）。
+    // IsVisible 需要 bool：绑字符串在 UI 框架里静默失效（错误提示永不出现）。
     public bool HasError => !string.IsNullOrEmpty(ErrorText);
 
     partial void OnErrorTextChanged(string? value) => OnPropertyChanged(nameof(HasError));
@@ -341,9 +376,14 @@ public partial class FileViewerViewModel : ObservableObject
         {
             var path = _watchedPath;
             if (path is null) return;
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            _ui.Post(() =>
             {
                 if (!string.Equals(_watchedPath, path, StringComparison.OrdinalIgnoreCase)) return;
+                if (_frozen)
+                {
+                    _deferredReloadPath = path;
+                    return;
+                }
                 if (!File.Exists(path))
                 {
                     ErrorText = "文件已被删除：" + path;
@@ -376,8 +416,7 @@ public partial class FileViewerViewModel : ObservableObject
 
     public bool HasTabs => Tabs.Count > 0;
 
-    /// <summary>复制路径类菜单项：由视图层落到剪贴板。</summary>
-    public event Action<string>? RequestClipboardText;
+    /// <summary>复制路径类菜单项：走 <see cref="IClipboardService"/>。</summary>
 
     /// <summary>页签激活（点击页签 / 打开 / 关闭后接替）：宿主据此在文件树里定位。</summary>
     public event Action<string>? TabActivated;
@@ -559,18 +598,18 @@ public partial class FileViewerViewModel : ObservableObject
 
     public void CopyPathOf(EditorTab? tab)
     {
-        if (tab is not null) RequestClipboardText?.Invoke(tab.Path);
+        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Path);
     }
 
     public void CopyRelativePathOf(EditorTab? tab)
     {
         if (tab is null) return;
-        RequestClipboardText?.Invoke(Path.GetRelativePath(Root, tab.Path));
+        _ = _clipboard.SetTextAsync(Path.GetRelativePath(Root, tab.Path));
     }
 
     public void CopyNameOf(EditorTab? tab)
     {
-        if (tab is not null) RequestClipboardText?.Invoke(tab.Name);
+        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Name);
     }
 
     public void RevealInExplorerOf(EditorTab? tab)
@@ -715,7 +754,7 @@ public partial class FileViewerViewModel : ObservableObject
                 }
                 catch (Exception ex)
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    _ui.Post(() =>
                     {
                         if (token != _loadGeneration) return;
                         ErrorText = "解析失败：\n" + ex.Message;
@@ -724,7 +763,7 @@ public partial class FileViewerViewModel : ObservableObject
                     return;
                 }
 
-                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                _ui.Post(() =>
                 {
                     if (token != _loadGeneration)
                     {
@@ -758,20 +797,7 @@ public partial class FileViewerViewModel : ObservableObject
     }
 
     /// <summary>按视口宽度降采样解码；失败返回 null，由调用方落到错误空态。</summary>
-    private Bitmap? DecodeImage(string path)
-    {
-        try
-        {
-            using var stream = File.OpenRead(path);
-            return Bitmap.DecodeToWidth(stream, _imagePixelWidth, BitmapInterpolationMode.HighQuality);
-        }
-        catch
-        {
-            // 不再退回原尺寸解码：降采样失败的往往正是超大图，整张解进内存会把峰值顶到 GB 级，
-            // 而这条路径的用户看不到任何东西，只换来一次 OOM 风险。
-            return null;
-        }
-    }
+    private UiImage? DecodeImage(string path) => UiImageLoader.LoadHighQuality(path, _imagePixelWidth);
 
     /// <summary>超过此长度的文本转到后台分词，避免打开大文件时卡住 UI 线程。</summary>
     // UI 线程同步分词的阈值。256 KiB 时一屏打开仍会吃掉 30–60 ms；压到 32 KiB

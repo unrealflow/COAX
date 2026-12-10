@@ -5,6 +5,7 @@
         xmlns:svc="using:Coax.Desktop.Services"
         xmlns:ctl="using:Coax.Desktop.Controls"
         xmlns:conv="using:Avalonia.Data.Converters"
+        xmlns:cx="using:Coax.Desktop.Converters"
         xmlns:system="using:System"
         x:Class="Coax.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -30,6 +31,38 @@
     <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
     <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
       <views:QuickOpenView />
+    </DataTemplate>
+    <!-- D1 副组内容模板：code-behind 按副组活动 kind 选这几份之一。
+         工作台与检查器固定在主组（整屏页面级内容），副组只承载轻量页。 -->
+    <DataTemplate x:Key="SecondaryFilesTemplate" x:DataType="vm:MainWindowViewModel">
+      <Grid ColumnDefinitions="260,4,*">
+        <ContentControl Grid.Column="0" Margin="10,8,8,8" Content="{Binding FileTree}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:FileTreeViewModel">
+              <views:FileTreePanel />
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+        <ContentControl Grid.Column="2" Margin="10,8,10,8" Content="{Binding FileViewer}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:FileViewerViewModel">
+              <views:FileViewerPanel />
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="SecondarySourceControlTemplate" x:DataType="vm:MainWindowViewModel">
+      <ContentControl Content="{Binding SourceControl}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:SourceControlViewModel">
+            <views:SourceControlPanel />
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+    </DataTemplate>
+    <DataTemplate x:Key="SecondaryAgentRunsTemplate" x:DataType="vm:MainWindowViewModel">
+      <views:AgentRunPageView DataContext="{Binding AgentRuns}" />
     </DataTemplate>
   </Window.Resources>
 
@@ -183,6 +216,15 @@
                   <TextBlock Text="文件" />
                   <ctl:CoaxIcon Width="10" Height="10" StrokeThickness="1.7"
                                 Data="{StaticResource IconChevronDown}" />
+                </StackPanel>
+              </Button>
+              <Button Classes="railBtn" ToolTip.Tip="{Binding AttentionSummary}"
+                      IsVisible="{Binding HasAttention}"
+                      Command="{Binding DismissAttentionCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <ctl:CoaxIcon Data="{StaticResource IconActivity}" />
+                  <TextBlock Text="{Binding AttentionCountText}" FontSize="10"
+                             Foreground="{DynamicResource CoaxAccent}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
               <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
@@ -550,7 +592,7 @@
         <ItemsControl.ItemContainerTheme>
           <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
             <!-- 行距跟随行本身：被组吞并、整行不画的思考行把 12px 一并收起，避免虚空隙。 -->
-            <Setter Property="Margin" Value="{Binding ContainerMargin}" />
+            <Setter Property="Margin" Value="{Binding ContainerMargin, Converter={x:Static cx:UiThicknessConverter.Instance}}" />
           </ControlTheme>
         </ItemsControl.ItemContainerTheme>
       </ItemsControl>
@@ -1053,7 +1095,7 @@
                     <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
                             ToolTip.Tip="点击预览大图" Click="OnPendingImageClick"
                             IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
-                      <Image Source="{Binding Thumb}" Width="26" Height="26" Stretch="UniformToFill" />
+                      <Image Source="{Binding Thumb, Converter={x:Static cx:UiNativeConverter.Instance}}" Width="26" Height="26" Stretch="UniformToFill" />
                     </Button>
                     <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
                     <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
@@ -1146,7 +1188,7 @@
            所以主题分界线永远落在 DetailsFrame 左边缘、跟随中缝拖动，
            壁纸 cover 的 focus 也按面板自己的视口求值（与 nx 每个面板各自一张底图一致）。 -->
       <Panel>
-        <Border Background="{Binding WorkersBgBrush}" IsHitTestVisible="False" />
+        <Border x:Name="WorkersBgLayer" Background="{Binding WorkersBgBrush}" IsHitTestVisible="False" />
         <Border x:Name="MainWallpaperLayer"
                 Background="{Binding WorkersWallpaperBrush}"
                 Opacity="{Binding WorkersWallpaperOpacity}" IsHitTestVisible="False" />
@@ -1198,12 +1240,12 @@
                           <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                             <!-- 用户给终端页签设的颜色（R1）：主题色时整条隐藏。 -->
                             <Border Width="3" Height="12" CornerRadius="1.5"
-                                    Background="{Binding Accent}"
+                                    Background="{Binding Accent, Converter={x:Static cx:UiNativeConverter.Instance}}"
                                     IsVisible="{Binding Accent, Converter={x:Static conv:ObjectConverters.IsNotNull}}" />
                             <!-- agent 运行页有条目正在跑时亮运行色圆点（其余页签恒为 false）。 -->
                             <Ellipse Classes="tabBusyDot" IsVisible="{Binding IsBusy}" />
                             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.8"
-                                          Data="{Binding Icon}" />
+                                          Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
                             <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
                           </StackPanel>
                         </Button>
@@ -1287,9 +1329,11 @@
           </Grid>
         </Border>
 
-        <!-- 内容区：四个页签平级叠放，只有当前页签可见。空态（一条页签都没开）给按钮组，
-             让「空白面板」读作「入口」而不是「面板丢了」。 -->
-        <Panel x:Name="DetailsContent">
+        <!-- 内容区：主组四个页签平级叠放，只有当前页签可见。空态（一条页签都没开）给按钮组，
+             让「空白面板」读作「入口」而不是「面板丢了」。
+             D1：拆出副组时右栏列内再分左右两块，组间拖动条改比例；副组只承载轻量页。 -->
+        <Grid x:Name="DetailsGroupsGrid" ColumnDefinitions="*,0,0">
+        <Panel x:Name="DetailsContent" Grid.Column="0">
           <!-- 文件：对标参考截图编辑器区的「资源管理器 + 编辑器」两栏（树 280 + 竖线 + 查看器）。
                树列宽度由 LayoutStore 记住，拖动结束写回；上下限按右栏宽度在 ApplyLayoutColumns 里求值。 -->
           <Border Classes="paneMain" x:Name="FilesPane" IsVisible="{Binding ShowFilesPanel}">
@@ -2675,7 +2719,7 @@
                             <ItemsControl.ItemContainerTheme>
                               <!-- 虚拟化面板没有 Spacing：行距移到容器主题（同上，隐藏行归零）。 -->
                               <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
-                                <Setter Property="Margin" Value="{Binding ContainerMargin}" />
+                                <Setter Property="Margin" Value="{Binding ContainerMargin, Converter={x:Static cx:UiThicknessConverter.Instance}}" />
                               </ControlTheme>
                             </ItemsControl.ItemContainerTheme>
                           </ItemsControl>
@@ -3277,6 +3321,66 @@
             </StackPanel>
           </Border>
         </Panel>
+
+        <!-- D1 副组：拆出的页签在这里排一条自己的签条，内容宿主由 code-behind 按活动 kind 挂载。
+             只支持文件 / 终端 / Agent 运行 / 源代码管理；工作台与检查器固定在主组。 -->
+        <GridSplitter x:Name="DetailsGroupSplitter" Grid.Column="1" ResizeDirection="Columns"
+                      ResizeBehavior="PreviousAndNext" Background="Transparent" Cursor="SizeWestEast"
+                      IsVisible="{Binding GroupSplit}"
+                      PointerReleased="OnDetailsGroupSplitterReleased"
+                      DoubleTapped="OnDetailsGroupSplitterDoubleTapped" />
+        <DockPanel x:Name="DetailsSecondaryGroup" Grid.Column="2" IsVisible="{Binding GroupSplit}">
+          <Border DockPanel.Dock="Top" x:Name="SecondaryTabStrip" Classes="detailsTabStrip">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+              <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden"
+                            VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal">
+                  <ItemsControl x:Name="SecondaryTabItems" ItemsSource="{Binding SecondaryTabs}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DetailsTabRow">
+                        <Border Classes="detailsTabItem" Classes.active="{Binding IsActive}">
+                          <Grid ColumnDefinitions="Auto,Auto">
+                            <Button Grid.Column="0" Classes="detailsTab"
+                                    Classes.active="{Binding IsActive}"
+                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectSecondaryTabCommand}"
+                                    CommandParameter="{Binding Key}"
+                                    ToolTip.Tip="{Binding Title}">
+                              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                                <Border Width="3" Height="12" CornerRadius="1.5"
+                                        Background="{Binding Accent, Converter={x:Static cx:UiNativeConverter.Instance}}"
+                                        IsVisible="{Binding Accent, Converter={x:Static conv:ObjectConverters.IsNotNull}}" />
+                                <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.8"
+                                              Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
+                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                              </StackPanel>
+                            </Button>
+                            <Button Grid.Column="1" Classes="tabClose" ToolTip.Tip="关闭页签"
+                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseSecondaryTabCommand}"
+                                    CommandParameter="{Binding Key}">
+                              <ctl:CoaxIcon Width="9" Height="9" StrokeThickness="1.8"
+                                            Data="{StaticResource IconX}" />
+                            </Button>
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </ScrollViewer>
+              <Button Grid.Column="1" Classes="paneTab" ToolTip.Tip="并回主组（收起分屏）"
+                      Command="{Binding MergeDetailsGroupsCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconMinus}" />
+              </Button>
+            </Grid>
+          </Border>
+          <Panel x:Name="SecondaryPaneHost" Margin="0" />
+        </DockPanel>
+        </Grid>
       </DockPanel>
       </Panel>
     </Border>
@@ -3732,8 +3836,24 @@
           </Border>
           <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
             <Panel>
-              <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。 -->
+              <!-- F2 gutter: Shift+click selects a range; the "+" comments the selection (or one row). -->
+              <Border Classes="diffGutterBar" IsVisible="{Binding HasDiffSelection}"
+                      VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,0,6,0">
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
+                  <TextBlock Classes="fieldDesc" Text="{Binding DiffSelectionText}" VerticalAlignment="Center" />
+                  <Button Classes="miniBtn create" Content="评论选中行"
+                          Command="{Binding CommentDiffSelectionCommand}" />
+                  <Button Classes="miniBtn" Content="清除" Command="{Binding ClearDiffSelectionCommand}" />
+                </StackPanel>
+              </Border>
+              <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。卡列表按视口虚拟化；
+                   单卡行数仍受 MaxDiffHunkLines 约束（卡内行不虚拟化）。 -->
               <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding HasDiffHunks}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:HunkRow">
                     <Border Classes="hunkCard" Margin="0,0,0,8" Padding="8,6">
@@ -3762,11 +3882,23 @@
                         <ItemsControl ItemsSource="{Binding Lines}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="svc:DiffLine">
-                              <TextBlock Classes="diffLine"
-                                         Classes.add="{Binding IsAdd}"
-                                         Classes.del="{Binding IsDel}"
-                                         Classes.gap="{Binding IsGap}"
-                                         Text="{Binding Text}" />
+                              <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
+                                      PointerPressed="OnDiffLinePointerPressed">
+                                <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
+                                  <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
+                                  <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
+                                  <TextBlock Grid.Column="2" Classes="diffLine"
+                                             Classes.add="{Binding IsAdd}"
+                                             Classes.del="{Binding IsDel}"
+                                             Classes.gap="{Binding IsGap}"
+                                             Text="{Binding Text}" />
+                                  <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
+                                          ToolTip.Tip="评论这一行（Shift 选择多行）"
+                                          IsVisible="{Binding !IsGap}"
+                                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                                          CommandParameter="{Binding}" />
+                                </Grid>
+                              </Border>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -3775,15 +3907,33 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-              <!-- 无 hunk（内容无行级差异）时退回扁平列表。 -->
+              <!-- 无 hunk（内容无行级差异）或行数过多时退回扁平列表：按可视窗口虚拟化，
+                   5,000+ 行 diff 只实现视口 ± 一屏（PF2）。 -->
               <ItemsControl ItemsSource="{Binding DiffLines}" IsVisible="{Binding !HasDiffHunks}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:DiffLine">
-                    <TextBlock Classes="diffLine"
-                               Classes.add="{Binding IsAdd}"
-                               Classes.del="{Binding IsDel}"
-                               Classes.gap="{Binding IsGap}"
-                               Text="{Binding Text}" />
+                    <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
+                            PointerPressed="OnDiffLinePointerPressed">
+                      <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
+                        <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
+                        <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
+                        <TextBlock Grid.Column="2" Classes="diffLine"
+                                   Classes.add="{Binding IsAdd}"
+                                   Classes.del="{Binding IsDel}"
+                                   Classes.gap="{Binding IsGap}"
+                                   Text="{Binding Text}" />
+                        <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
+                                ToolTip.Tip="评论这一行（Shift 选择多行）"
+                                IsVisible="{Binding !IsGap}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>

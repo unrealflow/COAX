@@ -58,6 +58,18 @@ public sealed class ToggleIconConverter : IValueConverter
         throw new NotSupportedException();
 }
 
+/// <summary>资源键 → lucide 几何（页签图标等直接存 key 的绑定）。</summary>
+public sealed class IconKeyConverter : IValueConverter
+{
+    public static IconKeyConverter Instance { get; } = new();
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        IconLookup.Find(value as string);
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 /// <summary>按资源键取 lucide 几何（<c>Themes/CoaxIcons.axaml</c> 里的 <c>Icon*</c>）。</summary>
 internal static class IconLookup
 {

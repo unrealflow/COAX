@@ -17,6 +17,19 @@ public sealed class WorkspaceRuntimeOptions
     public required Func<JsonObject> AppSnapshot { get; init; }
     public required Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; init; }
 
+    /// <summary>F5：CLI 的 goto / click 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
+    public Action<string, string>? GoTo { get; init; }
+    public Func<string, bool>? Click { get; init; }
+
+    /// <summary>F5：file / terminal 命令族落到窗口（同样在 UI 线程，不抢焦点）。</summary>
+    public Action<string>? FileOpen { get; init; }
+    public Func<string?, bool, bool>? FileDiff { get; init; }
+    public Func<bool>? OpenChanged { get; init; }
+    public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalList { get; init; }
+    public Action<string?>? TerminalSplit { get; init; }
+    public Func<string?, string, bool>? TerminalSend { get; init; }
+    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdle { get; init; }
+
     public string? ExecutablePath { get; init; }
     public int MaxWorkers { get; init; }
     public bool WorkersEnabled { get; init; } = true;
@@ -32,6 +45,9 @@ public sealed class WorkspaceRuntimeOptions
     public string InjectMcpToWorkers { get; init; } = "readonly";
     public bool InjectMcpToPrimary { get; init; } = true;
     public bool PrimaryCreateLock { get; init; }
+
+    /// <summary>A3：MCP 工具面由组合根的工厂构造（NativeAOT 显式注册；工厂为空时退回直接构造）。</summary>
+    public Func<McpToolSurfaceOptions, Action<string>?, McpToolSurface>? SurfaceFactory { get; init; }
 
     /// <summary>窗口级 agent 终端注册表（P1/P2）：两条终端路径都往它报事件。</summary>
     public AgentTerminals? Terminals { get; init; }
@@ -99,6 +115,16 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         {
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
+            GoToTarget = options.GoTo,
+            ClickTarget = options.Click,
+            AppSnapshotFactory = options.AppSnapshot,
+            FileOpenTarget = options.FileOpen,
+            FileDiffTarget = options.FileDiff,
+            OpenChangedTarget = options.OpenChanged,
+            TerminalListFactory = options.TerminalList,
+            TerminalSplitTarget = options.TerminalSplit,
+            TerminalSendTarget = options.TerminalSend,
+            TerminalIdleProbe = options.TerminalIdle,
         };
         Bridge.PathSeen = options.PathSeen;
         Wci = new WciIndex(Cwd, message => log(message, "wci"));
@@ -146,7 +172,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         ViewImage = new ViewImageService(Cwd, message => log(message, "view"));
         Browser = new BrowserCdp(Cwd, message => log(message, "browser"));
         Search = new WebSearch(message => log(message, "search"));
-        Surface = new McpToolSurface(new McpToolSurfaceOptions
+        var surfaceOptions = new McpToolSurfaceOptions
         {
             Cwd = Cwd,
             Wci = Wci,
@@ -169,7 +195,10 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
             InjectMcpToPrimary = options.InjectMcpToPrimary,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
-        }, message => log(message, "mcp"));
+        };
+        Surface = options.SurfaceFactory is { } surfaceFactory
+            ? surfaceFactory(surfaceOptions, message => log(message, "mcp"))
+            : new McpToolSurface(surfaceOptions, message => log(message, "mcp"));
 
         Mcp = new McpBridge(Cwd, NewToken(),
             Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,

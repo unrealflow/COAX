@@ -27,14 +27,10 @@
 
 | 项 | 来源 | 批次 / 状态 |
 |---|---|---|
-| 布局重建收敛（`multi-session` 长帧根因） | 总纲 §3.2 PF4 | P0，未开始 |
-| 窗口 VM 拆分（子 VM + 组合根，前置 DI / ViewLocator） | 总纲 §3.4 A3、§5 Phase 2–3 | P0，未开始 |
-| MCP 工具面 capability 白名单与调用审计 | 总纲 §3.3 F8 | P0，未开始 |
-| 统一注意力收件箱（会话 / 终端 / 权限等待） | 总纲 §3.3 F3 | P0，未开始 |
-| 桌面端 VM 单测工程 `Coax.Desktop.Tests` | 总纲 §5 Phase 0 / M4 | P0，未开始 |
-| SCM 补 AI 生成提交信息 / PR 详情；push / pull / sync / fetch / amend 已有，补 `--force-with-lease` 语义 | 总纲 §3.3 F1 | P1–P2，未开始 |
-| 页签组与左右分屏 | 总纲 §3.1 D1；本文 §2 N1 | P1，与 N1 合并排期 |
 | `settings-scroll` / `font-switch` / `code-block` 长帧 | `done/2026-12-09-perf-scenes-triage.md` §4.1 / §4.3 / §4.4 | 暂缓，未排期（需真机目视或收益风险不匹配） |
+
+> 2026-12-10 第 1 轮复核：PF4、A3、F8、F3、A6、F1、D1 已完成，证据见 `done/2026-12-10-coax-refactor-plan.md` §10.3；按本表规则从待实现区删除。
+> 2026-12-10 第 2 轮复核：F5（file / terminal 命令族）、A3 完整组合根、A5 minidump、F7 唤醒 RSS 验收、PF1 冷启动构造数与 PF2 5,000 行 diff 帧读数、`-Live` 图片预览长会话、NativeAOT 发布均已补证，见同文件 §10.3 第 2 轮表；并发用例 `CasConflict_ExternalWriter_RetriesAndLands` 的原生 flake 已改为有界重试。
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 
@@ -59,7 +55,7 @@
 |---|---|
 | dsh 本体、扩展机制、音乐面板 | 2026-11-14 用户决定；原台账四条 `not-planned` 记录，见 `done/parity-gap-backlog.md` |
 | 文件面板页签拖拽排序、分屏、Pin、Share、File History、Reopen Editor With | 依赖多窗口或编辑器组，2026-12-03 明确本轮不做，见 `done/2026-12-03-file-panel-menus-reveal.md` §1 / §5 |
-| 终端 `terminal_send` | 2026-11-20 设计决策第 2 条明确不做，见 `2026-11-20-coax-agent-terminal-visibility.md` §9 |
+| 终端 `terminal_send` | ~~2026-11-20 设计决策第 2 条明确不做~~ → **2026-12-10 第 3 轮复核裁决作废**：总纲 §3.3 F5 要求完整 CLI 面，已实现 `terminal.send`（`HostToolBridge.TerminalTools` + `CoaxCli` 别名 + `CoaxIpcContract.Tools.TerminalSend`），旧 not-planned 决定不再适用，见 `done/2026-12-10-coax-refactor-plan.md` §10.3 第 3 轮。 |
 
 ## 5. 文件引用 / Grok 工具结果 / 回合快照
 

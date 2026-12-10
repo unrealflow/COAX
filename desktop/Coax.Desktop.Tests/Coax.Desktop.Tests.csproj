@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Coax.Desktop.Tests</RootNamespace>
+    <AssemblyName>Coax.Desktop.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <!-- 桌面端 VM 单测不启动 Avalonia 生命周期：只构造纯逻辑对象与调度器队列。 -->
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Coax.Desktop\Coax.Desktop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 内存验收（HibernationTests）按进程 RSS 断言，必须与其他集合同步执行。 -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

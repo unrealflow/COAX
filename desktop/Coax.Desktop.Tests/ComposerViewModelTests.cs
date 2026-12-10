@@ -1,0 +1,172 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.ViewModels;
+using Xunit;
+
+namespace Coax.Desktop.Tests;
+
+/// <summary>ComposerViewModel 的输入 / 模型下拉 / 图片队列 / 评论合成（plan §2.3 第 3 步）。</summary>
+public sealed class ComposerViewModelTests
+{
+    private sealed class FakeHost : IComposerHost
+    {
+        public string Cwd { get; set; } = @"C:\ws";
+        public bool IsBusy { get; set; }
+        public bool IsApplyingState { get; set; }
+        public SessionRuntime? ActiveSession { get; set; }
+        public GrokSession? Session => ActiveSession?.Session;
+        public ContextBudget.LiveUsageGate? LiveUsageGate => ActiveSession?.LiveUsageGate;
+        public ObservableCollection<ImageAttachment> IdleImages { get; } = [];
+        public IReadOnlyList<SessionRuntime> SessionRuntimes => [];
+        public List<string> TextChanges { get; } = [];
+        public int CanSendNotifications { get; private set; }
+        public string ModelText { get; private set; } = "";
+        public void Post(Action action) => action();
+        public void PostLoaded(Action action) => action();
+        public void ShowToast(string text) { }
+        public void AddLog(string text, string category) { }
+        public void SetModelText(string value) => ModelText = value;
+        public void OnComposerTextChanged(string value) => TextChanges.Add(value);
+        public void NotifyCanSendChanged() => CanSendNotifications++;
+    }
+
+    /// <summary>临时文件可能仍被缩略图读取占用，重试几次再放弃。</summary>
+    private static void DeleteWithRetry(string path)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                File.Delete(path);
+                return;
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    private static GrokModelInfo Model(string id, string? name = null) => new(
+        id, name, null, null, null, false, null,
+        Array.Empty<GrokReasoningEffort>(), Array.Empty<int>());
+
+    [Fact]
+    public void InputText_DrivesCanSendHasDraftAndDraftForwarding()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.InputText = "  ";
+        Assert.False(composer.CanSend);
+        Assert.False(composer.HasDraft);
+        Assert.Contains("  ", host.TextChanges);
+
+        composer.InputText = "hello";
+        Assert.True(composer.CanSend);
+        Assert.True(composer.HasDraft);
+        Assert.Equal("hello", host.TextChanges[^1]);
+        Assert.True(host.CanSendNotifications >= 2);
+    }
+
+    [Fact]
+    public void ReplaceModels_FillsOptionsAndSelectsFirstWhenSessionMissing()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.ReplaceModels([Model("grok-4", "grok-4"), Model("grok-4-fast", "grok-4-fast")], null);
+
+        Assert.Equal(["grok-4", "grok-4-fast"], composer.Models);
+        Assert.Equal("grok-4", composer.SelectedModel);
+        Assert.False(composer.HasReasoningEffort);
+
+        composer.ClearModels();
+        Assert.Empty(composer.Models);
+        Assert.Empty(composer.ReasoningEfforts);
+    }
+
+    [Fact]
+    public async Task Images_AttachThenRemove_TracksDerivedText()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        var path = Path.Combine(Path.GetTempPath(), "coax-composer-" + Guid.NewGuid().ToString("N") + ".png");
+        await File.WriteAllBytesAsync(path, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="));
+        try
+        {
+            await composer.AddImageAttachmentAsync(path);
+            Assert.Single(composer.PendingImages);
+            Assert.True(composer.HasPendingImages);
+            Assert.Equal("1 张图片", composer.ImageCountText);
+            Assert.True(composer.CanSend);
+
+            composer.RemoveImageCommand.Execute(composer.PendingImages[0]);
+            Assert.Empty(composer.PendingImages);
+            Assert.False(composer.HasPendingImages);
+            Assert.Equal("", composer.ImageCountText);
+            Assert.False(composer.CanSend);
+        }
+        finally
+        {
+            DeleteWithRetry(path);
+        }
+    }
+
+    [Fact]
+    public void ComposeAnnotationsForSend_GroupsAcrossFilesAndAppendsToDraft()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        var linesA = Enumerable.Range(0, 12).Select(i => new DiffLine("add", i == 2 ? "+alpha" : "+line" + i)).ToList();
+        var linesB = Enumerable.Range(0, 12).Select(i => new DiffLine("add", i == 8 ? "+beta" : "+line" + i)).ToList();
+        var one = composer.CaptureAnnotation(@"C:\ws\src\a.cs", linesA, 3, 3, "这里要判空");
+        var two = composer.CaptureAnnotation(@"C:\ws\src\b.cs", linesB, 9, 11, "命名不一致");
+        Assert.NotNull(one);
+        Assert.NotNull(two);
+
+        composer.InputText = "先看下 diff";
+        Assert.True(composer.ComposeAnnotationsForSend());
+
+        Assert.Contains("请处理以下 diff 行内评论（涉及 2 个文件）", composer.InputText);
+        Assert.Contains("@src/a.cs", composer.InputText);
+        Assert.Contains("@src/b.cs", composer.InputText);
+        Assert.Contains("第 3 行：这里要判空", composer.InputText);
+        Assert.StartsWith("先看下 diff\n\n请处理", composer.InputText);
+    }
+
+    [Fact]
+    public void CaptureAnnotation_ReusesSameRange()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        var line = new DiffLine("add", "+alpha");
+
+        var first = composer.CaptureAnnotation(@"C:\ws\a.cs", [line], 2, 4, "旧");
+        var second = composer.CaptureAnnotation(@"C:\ws\a.cs", [line], 2, 4, "新");
+
+        Assert.Same(first, second);
+        Assert.Equal("新", second!.Body);
+        Assert.Single(composer.Annotations.Items);
+    }
+
+    [Fact]
+    public void MarkAnnotationsSent_FlipsState()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.CaptureAnnotation(@"C:\ws\a.cs", [new DiffLine("add", "+alpha")], 1, 1, "x");
+
+        composer.MarkAnnotationsSent();
+        Assert.All(composer.Annotations.Items, a => Assert.Equal(DiffAnnotationState.Sent, a.State));
+    }
+}

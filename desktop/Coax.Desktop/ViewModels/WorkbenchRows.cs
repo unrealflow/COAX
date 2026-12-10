@@ -11,7 +11,7 @@ namespace Coax.Desktop.ViewModels;
 /// </summary>
 public sealed record WorkerNotifyOption(string Value, string Label, bool Enabled)
 {
-    /// <summary>没有 ItemTemplate 时 Avalonia 取 ToString。</summary>
+    /// <summary>没有 ItemTemplate 时框架取 ToString。</summary>
     public override string ToString() => Label;
 }
 
@@ -117,7 +117,7 @@ public sealed partial class WorkerRow : ObservableObject
     /// <summary>nx `Li(status,busy,perm)` 之外的通知归类：`next` / `primary` / `none`。</summary>
     private string NotifyKind => NotifyMode.Length > 0 ? NotifyMode : NotifyEnabled ? "primary" : "none";
 
-    /// <summary>nx：`g!=="none"` 或 `notifyPending` 时副行多一枚 `.ins-badge`（`P` / `N`）。</summary>
+    /// <summary>nx：`g!=="none"` 或 `notifyPending`  副行多一枚 `.ins-badge`（`P` / `N`）。</summary>
     public bool HasNotifyBadge => NotifyKind != "none" || NotifyPending;
 
     public string NotifyBadgeText => NotifyKind == "next" ? "N" : "P";
@@ -162,8 +162,8 @@ public sealed partial class WorkerRow : ObservableObject
 
     /// <summary>`.row-avatar` 的缩写（nx `Ec(label, agentName)`：按分隔符切词取首字母，最多两枚）。
     /// nx 的切词只认 ASCII 字母数字（`grok:designer+reviewer` → `GD`），中文标签会退化成空串；
-    /// 这里补一条中日韩分支：有拉丁词时按 nx 取（两个拉丁词取首字母、单个拉丁词取前两位），
-    /// 全是中文时取前两个汉字。</summary>
+    /// 这里补一条中日韩分支：有拉丁词 按 nx 取（两个拉丁词取首字母、单个拉丁词取前两位），
+    /// 全是中文 取前两个汉字。</summary>
     public string AvatarText => Initials(Label, AgentName);
 
     public static string Initials(string label, string agentName)
@@ -184,16 +184,16 @@ public sealed partial class WorkerRow : ObservableObject
         }
         if (latin.Count >= 2)
         {
-            return $"{char.ToUpperInvariant(latin[0][0])}{char.ToUpperInvariant(latin[1][0])}";
+            return $"{Coax.Desktop.Services.GraphemeTruncation.Take(latin[0], 1).ToUpperInvariant()}{Coax.Desktop.Services.GraphemeTruncation.Take(latin[1], 1).ToUpperInvariant()}";
         }
         if (latin.Count == 1)
         {
-            return (latin[0].Length >= 2 ? latin[0][..2] : latin[0]).ToUpperInvariant();
+            return Coax.Desktop.Services.GraphemeTruncation.Take(latin[0], 2).ToUpperInvariant();
         }
         return cjk.Count > 0 ? string.Concat(cjk.Take(2)) : "?";
     }
 
-    /// <summary>`.rel-time`（nx `Jb(lastActiveAt)`）：刚刚 / N 分钟前 / N 小时前 / N 天前 / YYYY-MM-DD。</summary>
+    /// <summary>`.rel-time`（nx `Jb(lastActiveAt)`）：刚刚 / N 分钟前 / N 小 前 / N 天前 / YYYY-MM-DD。</summary>
     public string RelTime => FormatRelTime(LastActiveAt);
 
     public static string FormatRelTime(long epochMs)
@@ -202,7 +202,7 @@ public sealed partial class WorkerRow : ObservableObject
         var delta = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - epochMs;
         if (delta < 60_000) return "刚刚";
         if (delta < 3_600_000) return $"{delta / 60_000} 分钟前";
-        if (delta < 86_400_000) return $"{delta / 3_600_000} 小时前";
+        if (delta < 86_400_000) return $"{delta / 3_600_000} 小 前";
         if (delta < 7 * 86_400_000L) return $"{delta / 86_400_000} 天前";
         return DateTimeOffset.FromUnixTimeMilliseconds(epochMs).ToLocalTime()
             .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

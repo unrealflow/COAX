@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Text.Json.Nodes;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
@@ -13,6 +14,7 @@ namespace Coax.Desktop.ViewModels;
 /// </summary>
 public sealed class SessionRuntime
 {
+    private readonly IUiDispatcher _ui;
     /// <summary>本地标签 id（与 ACP 的 sessionId 分开：会话早期还没有 sessionId）。</summary>
     public required string LocalId { get; init; }
 
@@ -350,8 +352,8 @@ public sealed class SessionRuntime
         }
         if (_absorbedScheduled) return;
         _absorbedScheduled = true;
-        Avalonia.Threading.Dispatcher.UIThread.Post(RemoveAbsorbedRows,
-            Avalonia.Threading.DispatcherPriority.Send);
+        _ui.Post(RemoveAbsorbedRows,
+            UiDispatchPriority.Send);
     }
 
     private bool _absorbedScheduled;
@@ -365,12 +367,12 @@ public sealed class SessionRuntime
     }
 
     /// <summary>裁剪时先留副本再释放行；档案按段落在磁盘上，超过行 / 正文预算从最旧段丢弃。</summary>
-    private void TrimToCore(int keep)
+    private void TrimToCore(int keep, bool keepProtected = true)
     {
         var target = Math.Max(0, keep);
         // 折叠底与已展开页构成受保护前缀：行数 / 正文任一超限都只裁它之前的行。
         var floor = ProtectedStart;
-        var protectedCount = Rows.Count - floor;
+        var protectedCount = keepProtected ? Rows.Count - floor : 0;
         var trimmedBefore = TrimmedRows;
         List<SessionArchive.ArchiveBatchItem>? batch = null;
         // 每次只删头部一行，CollectionChanged 会同步扣减重量。
@@ -467,8 +469,9 @@ public sealed class SessionRuntime
 
     private readonly Lazy<PendingUpdateQueue> _pendingUpdates;
 
-    public SessionRuntime()
+    public SessionRuntime(IUiDispatcher? ui = null)
     {
+        _ui = ui ?? UiDefaults.Ui;
         _rows.CollectionChanged += OnRowsChanged;
         // 懒建 + 线程安全：读线程（入队）与 UI 线程（排空）可能同时首次触达，
         // 而溢出文件名要用构造后才赋值的 LocalId。
@@ -510,7 +513,7 @@ public sealed class SessionRuntime
         if (Rows.Count <= RowLimit && RowChars <= CharLimit &&
             EstimateBytes(chars, Rows.Count) <= granted) return;
         _trimScheduled = true;
-        Avalonia.Threading.Dispatcher.UIThread.Post(TrimToLimit, Avalonia.Threading.DispatcherPriority.Background);
+        _ui.Post(TrimToLimit, UiDispatchPriority.Background);
     }
 
     /// <summary>把最旧的行裁到上限内：先从渲染窗口摘掉，再释放行内图片与工具行索引。</summary>
@@ -657,14 +660,48 @@ public sealed class SessionRuntime
     {
         var target = Math.Max(keep, Rows.Count - ProtectedStart);
         if (Rows.Count <= target) return;
-        if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        if (!_ui.CheckAccess())
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => TrimToCore(target),
-                Avalonia.Threading.DispatcherPriority.Background);
+            _ui.Post(() => TrimToCore(target),
+                UiDispatchPriority.Background);
             return;
         }
         TrimToCore(target);
     }
+
+    /// <summary>F7: rows dropped by hibernation, for the probe / diagnostics.</summary>
+    public int HibernationReleasedRows { get; private set; }
+
+    /// <summary>F7: true while the transcript is released and a wake reload is pending.</summary>
+    public bool HibernationReleased { get; private set; }
+
+    /// <summary>
+    /// F7: archive every visible row (protection ignored) and release the collections.
+    /// The archive segment files stay on disk; waking reloads the newest page from them.
+    /// </summary>
+    public void ReleaseTranscriptForHibernation()
+    {
+        if (HibernationReleased) return;
+        HibernationReleased = true;
+        HibernationReleasedRows = Rows.Count;
+        if (!_ui.CheckAccess())
+        {
+            _ui.Post(ReleaseTranscriptCore, UiDispatchPriority.Background);
+            return;
+        }
+        ReleaseTranscriptCore();
+    }
+
+    private void ReleaseTranscriptCore()
+    {
+        TrimToCore(0, keepProtected: false);
+        DisplayRows.Clear();
+        RowWindowStart = 0;
+        StartTrace.Mark($"hibernate.release rows={HibernationReleasedRows} left={Rows.Count} chars={RowChars}");
+    }
+
+    /// <summary>F7: mark the run as reloaded; the stream fetches a page from the archive.</summary>
+    public void MarkTranscriptRestored() => HibernationReleased = false;
 
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
     private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
@@ -811,7 +848,7 @@ public sealed class SessionRuntime
     public int ReplayCount { get; set; }
 
     /// <summary>
-    /// 待应用的 ACP 更新。回放时一次推送可达上万条，逐条 Dispatcher.Post 会排在 Normal 优先级上，
+    /// 待应用的 ACP 更新。回放时一次推送可达上万条，逐条 Post 会排在 Normal 优先级上，
     /// 把输入/渲染一起饿死；改成先入队、再按批在 UI 线程排空。
     /// 队列自身负责合并分片、度量积压（字节 / 年龄）、背压与磁盘溢出（见 <see cref="PendingUpdateQueue"/>）。
     /// </summary>
@@ -830,8 +867,8 @@ public sealed class SessionRuntime
     }
 
     /// <summary>除行数上限外，再给单行 / 单个工具正文设字符上限（行数不约束单行字节数）。
-    /// 真实会话里的 ReadFile / diff 段很容易顶满旧上限，回放时按行放大整套 Avalonia 样式对象；
-    /// 40k 单行仍能显示一段完整文件片段，64k 工具正文覆盖绝大多数命令输出。</summary>
+    /// 真实会话里的 ReadFile / diff 段很容易顶满旧上限，回放时按行放大整套样式对象；
+    /// 40k 单行仍能显示一段完套文件片段，64k 工具正文覆盖绝大多数命令输出。</summary>
     public const int MaxRowChars = Coax.Acp.SessionMemoryBudget.RowChars;
 
     public const int MaxToolBodyChars = Coax.Acp.SessionMemoryBudget.ToolBodyChars;

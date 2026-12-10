@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia;
-using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -56,14 +55,34 @@ public sealed partial class VpnGroupRow : ObservableObject
 }
 
 /// <summary>VPN 面板视图模型（对应 ChatACP <c>vpn/vpnPanel.ts</c> 的信息架构）。</summary>
-public sealed partial class VpnPanelViewModel : ObservableObject
+public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
 {
+    private bool _frozen;
+    private bool _refreshDeferred;
+
+    /// <summary>D4: inactive workspace defers a refresh until it is shown again.</summary>
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _refreshDeferred)
+            {
+                _refreshDeferred = false;
+                _ = RefreshAsync();
+            }
+        }
+    }
     private readonly VpnService _service;
+    private readonly IUiDispatcher _ui;
     private string? _subscriptionUrl;
 
-    public VpnPanelViewModel(VpnService service)
+    public VpnPanelViewModel(VpnService service, IUiDispatcher? ui = null)
     {
         _service = service;
+        _ui = ui ?? UiDefaults.Ui;
         _status = service.Status;
         _statusText = service.StatusText;
         _subscriptionUrl = ReadSubscriptionUrl();
@@ -71,6 +90,15 @@ public sealed partial class VpnPanelViewModel : ObservableObject
         _service.Changed += OnServiceChanged;
         // 首帧就把组列表补上；服务未运行时 GetGroupsAsync 静默返回空表
         _ = LoadGroupsAsync();
+    }
+
+    /// <summary>PF1: detach the service event and drop the group list; next access rebuilds the panel.</summary>
+    public void ReleaseResources()
+    {
+        _service.Changed -= OnServiceChanged;
+        Groups.Clear();
+        Log.Clear();
+        _refreshDeferred = false;
     }
 
     [ObservableProperty]
@@ -108,6 +136,11 @@ public sealed partial class VpnPanelViewModel : ObservableObject
     [RelayCommand]
     private async Task RefreshAsync()
     {
+        if (_frozen)
+        {
+            _refreshDeferred = true;
+            return;
+        }
         await _service.RefreshAsync();
         Sync();
         await LoadGroupsAsync();
@@ -184,21 +217,9 @@ public sealed partial class VpnPanelViewModel : ObservableObject
 
     private void OnServiceChanged()
     {
-        // 无 Avalonia 应用（单测 / 无头宿主）时不碰 Dispatcher，直接同步
-        if (Application.Current is null)
-        {
-            Sync();
-            return;
-        }
-        try
-        {
-            if (Dispatcher.UIThread.CheckAccess()) Sync();
-            else Dispatcher.UIThread.Post(Sync);
-        }
-        catch
-        {
-            Sync();
-        }
+        // 服务事件可能来自任意线程：UI 线程直接刷新，其余线程投回 UI 线程。
+        if (_ui.CheckAccess()) Sync();
+        else _ui.Post(Sync);
     }
 
     private static string? ReadSubscriptionUrl()

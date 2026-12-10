@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -161,10 +161,38 @@ public partial class FileTreeNode : ObservableObject
 /// 资源管理器：工作区根下的懒加载文件树，行带 Git 状态标记（对标 ZCode workspace-file-tree）。
 /// 展开/折叠维护一个扁平 <see cref="Rows"/>，可用单个 ItemsControl 渲染，缩进由 Depth 决定。
 /// </summary>
-public partial class FileTreeViewModel : ObservableObject
+public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
 {
     // 目录不再按名字过滤：sessions-export、node_modules、bin/obj 等都会显示。
     // 树是懒加载的，根目录只枚举一层；重目录的枚举成本由用户展开时触发。
+
+    /// <summary>D4：非活动工作区冻结——git 状态读取只置脏，切回来补一次。</summary>
+    private bool _frozen;
+    private bool _gitDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _gitDeferred)
+            {
+                _gitDeferred = false;
+                RefreshGitStatusAsync();
+            }
+        }
+    }
+
+    /// <summary>PF1: drop the expanded tree; the workspace rebuilds the panel on next access.</summary>
+    public void ReleaseResources()
+    {
+        _rootNode = null;
+        Rows.Clear();
+        Crumbs.Clear();
+        _gitDeferred = false;
+    }
 
     /// <summary>忽略的文件名。</summary>
     private static readonly HashSet<string> IgnoreFiles = new(StringComparer.OrdinalIgnoreCase)
@@ -365,6 +393,11 @@ public partial class FileTreeViewModel : ObservableObject
     /// </summary>
     public async void RefreshGitStatusAsync()
     {
+        if (_frozen)
+        {
+            _gitDeferred = true;
+            return;
+        }
         var generation = ++_gitGeneration;
         var root = _root;
         var map = await Task.Run(() => GitStatusService.Read(root)).ConfigureAwait(true);
