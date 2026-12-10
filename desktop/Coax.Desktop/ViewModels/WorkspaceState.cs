@@ -30,7 +30,7 @@ public sealed class WorkspaceState
     public required string WorkspaceId { get; init; }
 
     /// <summary>UI 调度边界：由组合根注入，面板 VM 构造时透传。</summary>
-    public IUiDispatcher Ui { get; init; } = AvaloniaUiDispatcher.Shared;
+    public IUiDispatcher Ui { get; init; } = UiDefaults.Ui;
 
     // ── 工作区级服务（按需建运行时） ──
     public WorkspaceRuntime? Runtime;

@@ -1326,7 +1326,7 @@ public partial class MainWindow : Window
             await Dispatcher.UIThread.InvokeAsync(() => vm.SetTerminalTabIcon(firstId, "IconCode"));
             var styled = vm.DetailsTabs.FirstOrDefault(d => string.Equals(d.TerminalId, firstId, StringComparison.Ordinal));
             Add($"[TP2d] color='{vm.Terminals[0].Color}' icon='{vm.Terminals[0].IconKey}' " +
-                $"accent={styled?.Accent is not null} iconApplied={styled?.Icon is not null}");
+                $"accent={styled?.Accent is not null} iconApplied={!string.IsNullOrEmpty(styled?.IconKey)}");
         }
         await ShotAsync(dir, "52-terminal-pages");
         await DumpTreeAsync(dir, "52-terminal-pages");

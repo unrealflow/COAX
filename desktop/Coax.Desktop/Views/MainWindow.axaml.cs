@@ -374,22 +374,22 @@ public partial class MainWindow : Window
             if (abNoWall) chat.IsVisible = false;
             chat.SizeChanged -= OnChatLayerSized;
             chat.SizeChanged += OnChatLayerSized;
-            _vm.UpdateChatWallpaperGeometry(chat.Bounds.Size);
+            _vm.UpdateChatWallpaperGeometry(chat.Bounds.Width, chat.Bounds.Height);
         }
         if (this.FindControl<Border>("MainWallpaperLayer") is { } main)
         {
             if (abNoWall) main.IsVisible = false;
             main.SizeChanged -= OnMainLayerSized;
             main.SizeChanged += OnMainLayerSized;
-            _vm.UpdateMainWallpaperGeometry(main.Bounds.Size);
+            _vm.UpdateMainWallpaperGeometry(main.Bounds.Width, main.Bounds.Height);
         }
     }
 
     private void OnChatLayerSized(object? sender, SizeChangedEventArgs e) =>
-        _vm?.UpdateChatWallpaperGeometry(e.NewSize);
+        _vm?.UpdateChatWallpaperGeometry(e.NewSize.Width, e.NewSize.Height);
 
     private void OnMainLayerSized(object? sender, SizeChangedEventArgs e) =>
-        _vm?.UpdateMainWallpaperGeometry(e.NewSize);
+        _vm?.UpdateMainWallpaperGeometry(e.NewSize.Width, e.NewSize.Height);
 
     // 四类页签共用一个外框（DetailsFrame）：workersUiTheme 主题包只挂一次，
     // 换主题只重挂外框，不再逐面板各克隆一份（此前四个面板各持一份字典）。

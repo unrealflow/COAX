@@ -221,20 +221,20 @@ public sealed class TerminalRowView : Control
         {
             var w = segment.Cols > 0 ? segment.Cols * _cellW : TextWidth(segment);
             FormattedText? text = null;
-            if (!segment.Hidden && segment.Text.Length > 0 && segment.Fg is { } fg)
+            if (!segment.Hidden && segment.Text.Length > 0 && segment.Fg?.Native is IBrush fgBrush)
             {
                 text = new FormattedText(segment.Text, CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight,
-                    ResolveTypeface(_family, segment.Style, segment.Weight),
-                    _fontSize, ContrastBrush(fg));
-                if (segment.Decorations is { } decorations) text.SetTextDecorations(decorations);
+                    ResolveTypeface(_family, StyleOf(segment), WeightOf(segment)),
+                    _fontSize, ContrastBrush(fgBrush));
+                if (DecorationsOf(segment) is { } decorations) text.SetTextDecorations(decorations);
             }
             // R9 rescaleOverlappingGlyphs：字形比它占的单元格宽时按水平比例压回格内，
             // 避免 emoji / 全角字符与相邻格重叠（VS Code 同名设置的语义）。
             var scale = text is not null && segment.Cols > 0 && TerminalSettings.RescaleOverlappingGlyphs
                 ? GlyphScale(text.WidthIncludingTrailingWhitespace, segment.Cols * _cellW)
                 : 1.0;
-            _drawCache.Add(new SegmentDraw(x, w, text, segment.Bg, scale));
+            _drawCache.Add(new SegmentDraw(x, w, text, segment.Bg?.Native as IBrush, scale));
             x += w;
         }
         // 物化回滚行会在遍历中触发一次 CollectionChanged；上面的缓存已经是物化后的内容。
@@ -346,9 +346,32 @@ public sealed class TerminalRowView : Control
     private double TextWidth(TerminalSegment segment)
     {
         var text = new FormattedText(segment.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            ResolveTypeface(_family, segment.Style, segment.Weight),
+            ResolveTypeface(_family, StyleOf(segment), WeightOf(segment)),
             _fontSize, Brushes.Transparent);
         return text.WidthIncludingTrailingWhitespace;
+    }
+
+    private static FontWeight WeightOf(TerminalSegment segment) => segment.Bold ? FontWeight.Bold : FontWeight.Normal;
+
+    private static FontStyle StyleOf(TerminalSegment segment) => segment.Italic ? FontStyle.Italic : FontStyle.Normal;
+
+    private static readonly Dictionary<int, TextDecorationCollection> Decorations = [];
+
+    /// <summary>下划线 / 删除线 / 上划线（按标志位缓存，逐帧绑定不分配）。</summary>
+    private static TextDecorationCollection? DecorationsOf(TerminalSegment segment)
+    {
+        var mask = (segment.Underline ? 1 : 0) | (segment.Strike ? 2 : 0) | (segment.Overline ? 4 : 0);
+        if (mask == 0) return null;
+        lock (Decorations)
+        {
+            if (Decorations.TryGetValue(mask, out var cached)) return cached;
+            var list = new TextDecorationCollection();
+            if ((mask & 1) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Underline });
+            if ((mask & 2) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Strikethrough });
+            if ((mask & 4) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Overline });
+            Decorations[mask] = list;
+            return list;
+        }
     }
 
     private readonly List<SegmentDraw> _drawCache = [];

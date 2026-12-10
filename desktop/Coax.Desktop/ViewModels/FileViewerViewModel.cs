@@ -1,9 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
@@ -142,10 +142,10 @@ public partial class FileViewerViewModel : ObservableObject
     public FileViewerViewModel(string root, IUiDispatcher? ui = null, IClipboardService? clipboard = null)
     {
         Root = root;
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
-        _clipboard = clipboard ?? AvaloniaClipboardService.Shared;
+        _ui = ui ?? UiDefaults.Ui;
+        _clipboard = clipboard ?? UiDefaults.Clipboard;
         Breadcrumbs = [];
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _ui = ui ?? UiDefaults.Ui;
     }
 
     public string Root { get; }
@@ -186,7 +186,7 @@ public partial class FileViewerViewModel : ObservableObject
     private string _encodingLabel = "";
 
     [ObservableProperty]
-    private Bitmap? _previewBitmap;
+    private UiImage? _previewBitmap;
 
     [ObservableProperty]
     private string? _errorText;
@@ -763,20 +763,7 @@ public partial class FileViewerViewModel : ObservableObject
     }
 
     /// <summary>按视口宽度降采样解码；失败返回 null，由调用方落到错误空态。</summary>
-    private Bitmap? DecodeImage(string path)
-    {
-        try
-        {
-            using var stream = File.OpenRead(path);
-            return Bitmap.DecodeToWidth(stream, _imagePixelWidth, BitmapInterpolationMode.HighQuality);
-        }
-        catch
-        {
-            // 不再退回原尺寸解码：降采样失败的往往正是超大图，整张解进内存会把峰值顶到 GB 级，
-            // 而这条路径的用户看不到任何东西，只换来一次 OOM 风险。
-            return null;
-        }
-    }
+    private UiImage? DecodeImage(string path) => UiImageLoader.LoadHighQuality(path, _imagePixelWidth);
 
     /// <summary>超过此长度的文本转到后台分词，避免打开大文件时卡住 UI 线程。</summary>
     // UI 线程同步分词的阈值。256 KiB 时一屏打开仍会吃掉 30–60 ms；压到 32 KiB

@@ -219,7 +219,7 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:ImageAttachment">
                   <Border Classes="msgThumb" Margin="0,0,6,6" ToolTip.Tip="{Binding Label}">
-                    <Image Source="{Binding Thumb}" Width="132" Height="96"
+                    <Image Source="{Binding Thumb, Converter={x:Static conv:UiNativeConverter.Instance}}" Width="132" Height="96"
                            Stretch="UniformToFill" />
                   </Border>
                 </DataTemplate>

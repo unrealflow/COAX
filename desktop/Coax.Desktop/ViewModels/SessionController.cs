@@ -60,7 +60,7 @@ public sealed class SessionController
     {
         Runtime = runtime;
         _host = host;
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _ui = ui ?? UiDefaults.Ui;
     }
 
     public SessionRuntime Runtime { get; }

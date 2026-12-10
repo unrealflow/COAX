@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Coax.Desktop.ViewModels"
              xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:cx="using:Coax.Desktop.Converters"
              x:Class="Coax.Desktop.Views.FileViewerPanel"
              x:DataType="vm:FileViewerViewModel">
 
@@ -152,7 +153,7 @@
       <!-- 图片预览：解码宽度按本 ScrollViewer 的视口回填（SetImageViewport），不整张原图解码。 -->
       <ScrollViewer IsVisible="{Binding ShowImage}" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Auto" SizeChanged="OnImageViewportSized">
-        <Image x:Name="PreviewImage" Source="{Binding PreviewBitmap}" Stretch="Uniform" />
+        <Image x:Name="PreviewImage" Source="{Binding PreviewBitmap, Converter={x:Static cx:UiNativeConverter.Instance}}" Stretch="Uniform" />
       </ScrollViewer>
 
       <!-- 大文件：后台分词期间只给状态，不阻塞输入与页签切换。 -->

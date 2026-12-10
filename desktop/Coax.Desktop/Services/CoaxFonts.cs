@@ -71,4 +71,10 @@ public static class CoaxFonts
         // 浮层上限先给一个保守值；窗口起来后由 MainWindow 的 SizeChanged 按实际宽度更新。
         if (!res.ContainsKey("CoaxOverlayMaxW")) res["CoaxOverlayMaxW"] = 1200.0;
     }
+
+    /// <summary>无窗口宿主（探针 / 单测）的安全入口：<c>Application.Current</c> 缺失时跳过。</summary>
+    public static void Apply(Spec spec)
+    {
+        if (Application.Current is { } app) Apply(app, spec);
+    }
 }

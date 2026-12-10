@@ -471,7 +471,7 @@ public sealed class SessionRuntime
 
     public SessionRuntime(IUiDispatcher? ui = null)
     {
-        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _ui = ui ?? UiDefaults.Ui;
         _rows.CollectionChanged += OnRowsChanged;
         // 懒建 + 线程安全：读线程（入队）与 UI 线程（排空）可能同时首次触达，
         // 而溢出文件名要用构造后才赋值的 LocalId。
@@ -814,7 +814,7 @@ public sealed class SessionRuntime
     public int ReplayCount { get; set; }
 
     /// <summary>
-    /// 待应用的 ACP 更新。回放时一次推送可达上万条，逐条 Dispatcher.Post 会排在 Normal 优先级上，
+    /// 待应用的 ACP 更新。回放时一次推送可达上万条，逐条 Post 会排在 Normal 优先级上，
     /// 把输入/渲染一起饿死；改成先入队、再按批在 UI 线程排空。
     /// 队列自身负责合并分片、度量积压（字节 / 年龄）、背压与磁盘溢出（见 <see cref="PendingUpdateQueue"/>）。
     /// </summary>

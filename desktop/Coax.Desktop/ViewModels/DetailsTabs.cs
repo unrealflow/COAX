@@ -1,5 +1,5 @@
-using Avalonia.Media;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
@@ -75,11 +75,11 @@ public sealed partial class DetailsTabRow : ObservableObject
     [ObservableProperty]
     private bool _isActive;
 
-    /// <summary>页签图标（取自应用资源 <c>Themes/CoaxIcons.axaml</c>）。</summary>
+    /// <summary>页签图标资源键（如 <c>IconTerminal</c>；空 = 默认）。</summary>
     [ObservableProperty]
-    private Geometry? _icon;
+    private string _iconKey = "";
 
     /// <summary>终端页签的自定义颜色（null = 主题色）；模板画成左侧细条。</summary>
     [ObservableProperty]
-    private IBrush? _accent;
+    private UiBrush? _accent;
 }

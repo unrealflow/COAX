@@ -2,8 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
-using Avalonia.Controls;
-using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Coax.Desktop.Services.Ui;
@@ -16,35 +14,9 @@ namespace Coax.Desktop.ViewModels;
 /// 光标与字符级选区按列切分，因此渲染层不必再猜宽度。
 /// </summary>
 public sealed record TerminalSegment(
-    string Text, IBrush? Fg, IBrush? Bg, bool Bold, bool Underline = false,
+    string Text, UiBrush? Fg, UiBrush? Bg, bool Bold, bool Underline = false,
     bool Italic = false, bool Strike = false, bool Hidden = false, bool Overline = false,
-    int Link = 0, int Cols = 0)
-{
-    public FontWeight Weight => Bold ? FontWeight.Bold : FontWeight.Normal;
-    public FontStyle Style => Italic ? FontStyle.Italic : FontStyle.Normal;
-
-    private static readonly Dictionary<int, TextDecorationCollection> Cache = [];
-
-    /// <summary>下划线 / 删除线 / 上划线（按标志位缓存，逐帧绑定不分配）。</summary>
-    public TextDecorationCollection? Decorations
-    {
-        get
-        {
-            var mask = (Underline ? 1 : 0) | (Strike ? 2 : 0) | (Overline ? 4 : 0);
-            if (mask == 0) return null;
-            lock (Cache)
-            {
-                if (Cache.TryGetValue(mask, out var cached)) return cached;
-                var list = new TextDecorationCollection();
-                if ((mask & 1) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Underline });
-                if ((mask & 2) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Strikethrough });
-                if ((mask & 4) != 0) list.Add(new TextDecoration { Location = TextDecorationLocation.Overline });
-                Cache[mask] = list;
-                return list;
-            }
-        }
-    }
-}
+    int Link = 0, int Cols = 0);
 
 /// <summary>终端输出的一行。</summary>
 public sealed class TerminalLine : ObservableCollection<TerminalSegment>
@@ -301,18 +273,18 @@ public sealed partial class TerminalRow : ObservableObject
             var cursor = (state & 1) != 0;
             var selected = (state & 2) != 0;
             var match = (state & 4) != 0;
-            IBrush? bg = seg.Bg;
-            IBrush? fg = seg.Fg;
-            if (match) bg = MatchBrush;
-            if (selected) bg = SelectionBrush;
+            UiBrush? bg = seg.Bg;
+            UiBrush? fg = seg.Fg;
+            if (match) bg = TerminalThemeDefaults.Match;
+            if (selected) bg = TerminalThemeDefaults.Selection;
             if (cursor)
             {
                 if (_focused && _cursorOn)
                 {
-                    bg = CursorBrush;
-                    fg = CursorTextBrush;
+                    bg = TerminalThemeDefaults.Cursor;
+                    fg = TerminalThemeDefaults.CursorText;
                 }
-                else bg = UnfocusedCursorBrush;
+                else bg = TerminalThemeDefaults.UnfocusedCursor;
             }
             _line.Add(seg with
             {
@@ -360,15 +332,12 @@ public sealed partial class TerminalRow : ObservableObject
     private bool IsColumnSelected(int start, int width) =>
         HasSpan && start < _span.End && start + Math.Max(1, width) > _span.Start;
 
-    // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalViewModel 统一下发（浅色右栏也够对比度）。
-    internal static IBrush SelectionBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x59, 0x3B, 0x82, 0xF6));
-    internal static IBrush MatchBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x66, 0xE5, 0xC0, 0x7B));
-    internal static IBrush CursorBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0xD4, 0xD4, 0xD4));
-    internal static IBrush CursorTextBrush { get; set; } = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
-    internal static IBrush UnfocusedCursorBrush { get; set; } =
-        new SolidColorBrush(Color.FromArgb(0x50, 0xD4, 0xD4, 0xD4));
+    // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalThemeDefaults 统一下发（浅色右栏也够对比度）。
+    internal static UiBrush SelectionBrush => TerminalThemeDefaults.Selection;
+    internal static UiBrush MatchBrush => TerminalThemeDefaults.Match;
+    internal static UiBrush CursorBrush => TerminalThemeDefaults.Cursor;
+    internal static UiBrush CursorTextBrush => TerminalThemeDefaults.CursorText;
+    internal static UiBrush UnfocusedCursorBrush => TerminalThemeDefaults.UnfocusedCursor;
 }
 
 /// <summary>终端文本快照（<c>terminal_snapshot</c>）：字符网格尺寸 + 文本 + 是否被字符上限截断。</summary>
@@ -508,8 +477,8 @@ public partial class TerminalViewModel : ObservableObject
     {
         _cwd = cwd;
         _post = post;
-        _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
-        _clipboard = clipboard ?? AvaloniaClipboardService.Shared;
+        _scheduler = scheduler ?? UiDefaults.Scheduler;
+        _clipboard = clipboard ?? UiDefaults.Clipboard;
         _sessionId = sessionId?.Trim() ?? "";
         _sessions = sessions ?? TerminalSessionRegistry.Shared;
         _profile = profile;
@@ -877,8 +846,8 @@ public partial class TerminalViewModel : ObservableObject
     public bool ScreenBracketedPaste => _screen.BracketedPaste;
 
     /// <summary>OSC 11 设置的背景色（null = 跟随主题）。</summary>
-    public Color? DefaultBackgroundColor =>
-        _screen.DefaultBackground is { } bg ? Color.FromRgb(bg.R, bg.G, bg.B) : null;    public bool MouseTracking => _screen.MouseTracking;
+    public UiColor? DefaultBackgroundColor =>
+        _screen.DefaultBackground is { } bg ? UiColor.FromRgb(bg.R, bg.G, bg.B) : null;    public bool MouseTracking => _screen.MouseTracking;
     public VtMouseMode MouseMode => _screen.MouseMode;
     public bool MouseSgr => _screen.MouseSgr;
     public bool AlternateScreen => _controlAlternate?.Invoke() ?? _screen.AlternateScreen;
@@ -1411,15 +1380,15 @@ public partial class TerminalViewModel : ObservableObject
                 if (limit != int.MaxValue && offset + text.Length > limit)
                     text = text[..Math.Max(0, limit - offset)];
                 if (text.Length == 0) { offset += seg.Text.Length; continue; }
-                var brush = seg.Fg as ISolidColorBrush;
-                if (brush is { Color.A: 255 } solid)
+                var color = seg.Fg?.Color;
+                if (color is { A: 255 } solid)
                     sb.Append("<span style=\"color:#")
-                      .Append(solid.Color.R.ToString("X2"))
-                      .Append(solid.Color.G.ToString("X2"))
-                      .Append(solid.Color.B.ToString("X2"))
+                      .Append(solid.R.ToString("X2"))
+                      .Append(solid.G.ToString("X2"))
+                      .Append(solid.B.ToString("X2"))
                       .Append("\">");
                 sb.Append(HtmlClipboard.Escape(text));
-                if (brush is { Color.A: 255 }) sb.Append("</span>");
+                if (color is { A: 255 }) sb.Append("</span>");
                 offset += seg.Text.Length;
             }
             if (r < bottom) sb.Append('\n');
@@ -1969,18 +1938,20 @@ public partial class TerminalViewModel : ObservableObject
 
     // ── 主题画刷 ──
 
-    private static readonly Dictionary<int, IBrush> BrushCache = new();
+    private static readonly Dictionary<int, UiBrush> BrushCache = new();
 
-    private IBrush? FgOf(int v)
+    private UiBrush? FgOf(int v)
     {
         if (v == VtScreen.Default)
-            return _screen.DefaultForeground is { } fg ? RgbBrush(fg.R, fg.G, fg.B) : DefaultFg;
+            return _screen.DefaultForeground is { } fg
+                ? RgbBrush(fg.R, fg.G, fg.B)
+                : TerminalThemeDefaults.Foreground;
         if (!VtScreen.IsRgb(v, out _, out _, out _) && _screen.TryPaletteOverride(v, out var custom))
             return RgbBrush(custom.R, custom.G, custom.B);
         return BrushOf(v);
     }
 
-    private IBrush? BgOf(int v)
+    private UiBrush? BgOf(int v)
     {
         if (v == VtScreen.Default)
             return _screen.DefaultBackground is { } bg ? RgbBrush(bg.R, bg.G, bg.B) : null; // 否则保持终端底色
@@ -1989,51 +1960,33 @@ public partial class TerminalViewModel : ObservableObject
         return BrushOf(v);
     }
 
-    private static IBrush RgbBrush(byte r, byte g, byte b)
+    private static UiBrush RgbBrush(byte r, byte g, byte b)
     {
         var key = (0x1000000) | (r << 16) | (g << 8) | b;
         lock (BrushCache)
         {
             if (BrushCache.TryGetValue(key, out var cached)) return cached;
-            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            var brush = UiPaint.Solid(UiColor.FromRgb(r, g, b));
             BrushCache[key] = brush;
             return brush;
         }
     }
 
-    private static IBrush BrushOf(int v)
+    private static UiBrush BrushOf(int v)
     {
         lock (BrushCache)
         {
             if (BrushCache.TryGetValue(v, out var cached)) return cached;
-            IBrush b;
+            UiBrush b;
             if (VtScreen.IsRgb(v, out var r, out var g, out var bb))
-                b = new SolidColorBrush(Color.FromRgb(r, g, bb));
+                b = UiPaint.Solid(UiColor.FromRgb(r, g, bb));
             else
             {
                 var (pr, pg, pb) = VtScreen.Palette(v);
-                b = new SolidColorBrush(Color.FromRgb(pr, pg, pb));
+                b = UiPaint.Solid(UiColor.FromRgb(pr, pg, pb));
             }
             BrushCache[v] = b;
             return b;
         }
-    }
-
-    /// <summary>
-    /// 默认前景（SGR 未着色或 0 复位）。终端只出现在右栏，所以字色跟
-    /// <c>theme.workersUiTheme</c> 的前景走。用一个可变的共享画刷：主题切换后所有既有行跟着变。
-    /// </summary>
-    private static readonly SolidColorBrush DefaultFg = new(Color.Parse("#d4d4d4"));
-
-    /// <summary>主题切换时由 <c>MainWindowViewModel.ApplyThemeByName</c> 调用。</summary>
-    public static void SetDefaultForeground(Color color)
-    {
-        DefaultFg.Color = color;
-        // 光标画刷跟随前景：深色主题用浅块 + 深字，浅色主题反之。
-        var light = color.R * 0.299 + color.G * 0.587 + color.B * 0.114 >= 140;
-        var block = light ? Color.Parse("#1e1e1e") : Color.Parse("#e6e6e6");
-        TerminalRow.CursorBrush = new SolidColorBrush(block);
-        TerminalRow.CursorTextBrush = new SolidColorBrush(light ? Color.Parse("#f2f2f2") : Color.Parse("#1e1e1e"));
-        TerminalRow.UnfocusedCursorBrush = new SolidColorBrush(Color.FromArgb(0x55, block.R, block.G, block.B));
     }
 }

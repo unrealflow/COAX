@@ -2,11 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Threading;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Text;
@@ -299,7 +294,7 @@ public partial class MainWindowViewModel
         ? "上下文用量：这个 worker 会话本回合尚未产生用量"
         : $"上下文：本回合 {_workerTurnTokens:N0} / {WorkerContextWindowTokens():N0} tokens（{WorkerDonutPercent:0}%）";
 
-    public Geometry? WorkerDonutArc => DonutArc(WorkerDonutPercent);
+    public object? WorkerDonutArc => UiShapes.DonutArc(WorkerDonutPercent);
 
     /// <summary>worker 焦点会话的分母：与主会话同一口径（ChatACP <c>chatacp.contextWindow</c> 缺省值）。</summary>
     private static int WorkerContextWindowTokens() => ContextBudget.ResolveWindow(null);

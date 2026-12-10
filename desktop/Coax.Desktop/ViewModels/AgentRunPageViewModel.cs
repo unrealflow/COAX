@@ -410,7 +410,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject
 
     /// <summary>
     /// 宿主接线入口。给了 <paramref name="source"/> 就订阅它；<paramref name="dispatch"/> 用来把
-    /// 后台线程的变更送回 UI 线程（宿主通常传 <c>a =&gt; Dispatcher.UIThread.Post(a)</c>）。
+    /// 后台线程的变更送回 UI 线程（宿主通常把后台变更 Post 回 UI 线程）。
     /// </summary>
     public void Attach(IAgentRunSource? source, IAgentRunActions? actions = null, Action<Action>? dispatch = null)
     {
