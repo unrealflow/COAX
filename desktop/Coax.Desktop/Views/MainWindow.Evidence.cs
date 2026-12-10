@@ -154,6 +154,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-10：PF2 5,000 行 diff 的首帧 / 滚动帧读数（合成 diff，走真实虚拟化面板）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_DIFF5K") == "1")
+            {
+                await RunDiff5kProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-10：D3 四态色 token 同位采样 + D5 字素簇样本截图。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_STATE_TOKENS") == "1")
             {

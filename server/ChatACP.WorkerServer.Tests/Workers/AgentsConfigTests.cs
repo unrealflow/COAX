@@ -148,17 +148,25 @@ public class AgentsConfigTests : IDisposable
         });
         await Task.Delay(30); // 保证与 patch 重叠
 
-        // 连续 30 次 patch：至少一次落入外部写窗口 → CAS 冲突 → 重读重试后落地
-        for (var i = 0; i < 30; i++)
+        // 有界重试到「至少一次 CAS 冲突」再收口：外部写与 patch 的交错取决于调度，
+        // 固定 30 次在并行负载下会抖（本用例既有 flake 的根因）。冲突一旦被观测到，
+        // 后续断言与固定次数版本一致。
+        var conflictsBefore = _h.Config.CasConflicts;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var attempts = 0;
+        while (DateTime.UtcNow < deadline && attempts < 400)
         {
             try
             {
-                _h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", $"cas-label-{i}", null);
+                _h.Config.PatchLastUsed(WorkerDutyId.Designer, "echo", $"cas-label-{attempts}", null);
             }
             catch (WorkerServerException err) when (err.Code == ErrorCodes.Busy)
             {
                 // 3 次重试都撞上 → 下轮再试（外部写仍在进行）
             }
+            attempts++;
+            if (_h.Config.CasConflicts > conflictsBefore) break;
+            await Task.Delay(1);
         }
         stopExternal.Cancel();
         await external;

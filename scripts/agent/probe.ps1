@@ -19,6 +19,7 @@ param(
     [string]$Autorun,
     [switch]$Live,
     [switch]$Full,
+    [string]$GrokHome,
     [switch]$NoBuild,
     [switch]$Force,
     [switch]$Json,
@@ -45,6 +46,7 @@ $scenarios = [ordered]@{
     'wallpaper'        = @{ Env = 'COAX_PROBE_WALLPAPER';          Value = '1'; Autorun = '列出当前目录文件' }
     'freeze'           = @{ Env = 'COAX_PROBE_FREEZE';             Value = '1'; Autorun = '列出当前目录文件' }
     'state-tokens'     = @{ Env = 'COAX_PROBE_STATE_TOKENS';       Value = '1'; Autorun = '列出当前目录文件' }
+    'diff-5k'          = @{ Env = 'COAX_PROBE_DIFF5K';             Value = '1'; Autorun = '列出当前目录文件' }
     'pty-park'         = @{ Env = 'COAX_PROBE_PTY_PARK';           Value = '1'; Autorun = '列出当前目录文件' }
     'drag'             = @{ Env = 'COAX_PROBE_DRAG';               Value = '1'; Autorun = '列出当前目录文件' }
     'backlog'          = @{ Env = 'COAX_PROBE_BACKLOG';             Value = '1'; Autorun = '列出当前目录文件' }
@@ -108,6 +110,7 @@ switch ($Command) {
         }
         if ($Autorun) { $runArgs.AutoRun = $Autorun }
         if ($Live) { $runArgs.Live = $true }
+        if ($GrokHome) { $runArgs.GrokHome = $GrokHome }
 
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $repo 'run.ps1') @runArgs

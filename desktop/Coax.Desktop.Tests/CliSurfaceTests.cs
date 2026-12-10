@@ -19,8 +19,15 @@ public sealed class CliSurfaceTests
     [InlineData("snapshot", "snapshot")]
     [InlineData("click", "click")]
     [InlineData("terminal.create", "terminal_create")]
+    [InlineData("terminal.list", "terminal_list")]
+    [InlineData("terminal.read", "terminal_output")]
+    [InlineData("terminal.wait", "terminal_wait_for_exit")]
+    [InlineData("terminal.split", "terminal_split")]
     [InlineData("terminal.selection", "terminal_selection")]
     [InlineData("terminal.last-command", "terminal_last_command")]
+    [InlineData("file.open", "file_open")]
+    [InlineData("file.diff", "file_diff")]
+    [InlineData("file.open-changed", "file_open_changed")]
     public void AliasesResolveToAdvertisedTools(string verb, string tool)
     {
         Assert.Equal(tool, CoaxCli.ToolFor(verb));
@@ -43,6 +50,28 @@ public sealed class CliSurfaceTests
             "worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click",
         ];
         foreach (var verb in verbs) Assert.Contains(verb, CoaxIpcContract.ToolNames);
+    }
+
+    /// <summary>
+    /// F5 完整清单（总纲 §4 F5）：worktree / terminal / file / tab / automations / artifacts / goto /
+    /// snapshot / click 全在契约与白名单里；<c>terminal_send</c> 按 2026-11-20 用户决定不提供。
+    /// </summary>
+    [Fact]
+    public void PlanCommandFamiliesAreAllAdvertised()
+    {
+        string[] planTools =
+        [
+            "worktree",
+            "terminal_create", "terminal_list", "terminal_output", "terminal_wait_for_exit", "terminal_split",
+            "file_open", "file_diff", "file_open_changed",
+            "tab", "automations", "artifacts", "goto", "snapshot", "click",
+        ];
+        foreach (var tool in planTools)
+        {
+            Assert.Contains(tool, CoaxIpcContract.ToolNames);
+            Assert.Contains(tool, Coax.Desktop.Services.HostToolBridge.ToolNames);
+        }
+        Assert.DoesNotContain("terminal_send", CoaxIpcContract.ToolNames);
     }
 
     [Fact]

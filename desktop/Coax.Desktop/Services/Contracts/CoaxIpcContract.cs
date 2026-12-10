@@ -78,11 +78,16 @@ public static class CoaxIpcContract
         public const string TerminalSelection = "terminal_selection";
         public const string TerminalLastCommand = "terminal_last_command";
         public const string TerminalCwd = "terminal_cwd";
+        public const string TerminalList = "terminal_list";
+        public const string TerminalSplit = "terminal_split";
         public const string ListDir = "list_dir";
         public const string CreateDirectory = "create_directory";
         public const string FileSearch = "file_search";
         public const string GrepSearch = "grep_search";
         public const string GetErrors = "get_errors";
+        public const string FileOpen = "file_open";
+        public const string FileDiff = "file_diff";
+        public const string FileOpenChanged = "file_open_changed";
 
         /// <summary>F5：脚本面工具（CLI 转发）。</summary>
         public const string Worktree = "worktree";
@@ -100,7 +105,9 @@ public static class CoaxIpcContract
         Tools.RunTerminal, Tools.TerminalCreate, Tools.TerminalWaitForExit, Tools.TerminalOutput,
         Tools.KillTerminal, Tools.ReleaseTerminal, Tools.TerminalSnapshot, Tools.TerminalHistory,
         Tools.TerminalSelection, Tools.TerminalLastCommand, Tools.TerminalCwd,
+        Tools.TerminalList, Tools.TerminalSplit,
         Tools.ListDir, Tools.CreateDirectory, Tools.FileSearch, Tools.GrepSearch, Tools.GetErrors,
+        Tools.FileOpen, Tools.FileDiff, Tools.FileOpenChanged,
         Tools.Worktree, Tools.Tab, Tools.Automations, Tools.Artifacts, Tools.GoTo, Tools.Snapshot,
         Tools.Click,
     ];

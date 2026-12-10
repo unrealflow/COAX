@@ -8,8 +8,8 @@ public sealed record HibernationSnapshot(string? ActiveSessionId, string Draft, 
 
 /// <summary>
 /// F7：可恢复休眠（对齐 Orca hibernation 的「默认关闭、判据全满足才休眠」）。
-/// 桌面端只做两件事：按内存与空闲判定候选；用户手动休眠时收一轮内存并记住现场，唤醒时把草稿放回。
-/// 会话流与终端进程都不销毁（终端本就在独立宿主里），唤醒后直接可用。
+/// 桌面端做三件事：按内存与空闲判定候选；用户手动休眠时收一轮内存、释放会话流行并记住现场；
+/// 唤醒时把草稿放回，并由窗口从磁盘档案重载会话流。终端进程在独立宿主里，不随休眠销毁。
 /// </summary>
 public static class HibernationService
 {
@@ -47,6 +47,7 @@ public static class HibernationService
         LastSnapshot = snapshot;
         IsHibernating = true;
         MemoryGuard.Trim(force: true);
+        MemoryGuard.TrimWorkingSetNow("hibernate");
         MemoryGuard.RequestFinishCollect();
         return snapshot;
     }

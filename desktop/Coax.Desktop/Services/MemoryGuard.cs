@@ -453,6 +453,12 @@ public static class MemoryGuard
         RequestPage();
     }
 
+    /// <summary>
+    /// F7 取证：同步把工作集页还给系统并立即回采读数。休眠与单测都走这一条，
+    /// 从而能断言「释放会话流后工作集下降」。只在显式收口路径调用。
+    /// </summary>
+    public static void TrimWorkingSetNow(string reason = "explicit") => TrimWorkingSet(reason);
+
     /// <summary>投递一次合并收尾（回放完成、大释放、切会话）。</summary>
     public static void RequestFinishCollect()
     {

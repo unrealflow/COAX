@@ -383,7 +383,7 @@ public partial class MainWindowViewModel
 
     private OrchestratorService CreateOrchestrator(WorkspaceState state)
     {
-        var service = new OrchestratorService(new OrchestratorPorts
+        var service = _orchestratorFactory.Create(new OrchestratorPorts
         {
             RunPrimaryAsync = (text, ct) => RunOrchestratorPrimaryAsync(state, text, ct),
             RunWorkflowAsync = (script, name, timeout, ct, progress) =>

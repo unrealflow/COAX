@@ -278,6 +278,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private readonly IUiScheduler _scheduler;
     private readonly IAttentionService _attention;
     private readonly IWindowService _window;
+    // A3：领域工厂（组合根注入；VM 不直接 new 有状态领域服务）。
+    private readonly WorkspaceServiceFactory _workspaceServices;
+    private readonly OrchestratorServiceFactory _orchestratorFactory;
+    private readonly McpToolSurfaceFactory _mcpSurfaces;
+    private readonly WorkspaceRuntimeFactory _runtimeFactory;
 
     /// <summary>会话编排宿主门面：SessionController 只依赖它，不直接持有本窗口 VM。</summary>
     public ISessionControllerHost SessionHost { get; }
@@ -401,13 +406,22 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public MainWindowViewModel(string? cwd = null, string? autoRunPrompt = null,
         IUiDispatcher? ui = null, IUiScheduler? scheduler = null, IAttentionService? attention = null,
-        IWindowService? window = null)
+        IWindowService? window = null,
+        WorkspaceServiceFactory? workspaceServices = null,
+        OrchestratorServiceFactory? orchestratorFactory = null,
+        McpToolSurfaceFactory? mcpSurfaces = null,
+        WorkspaceRuntimeFactory? runtimeFactory = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
         _ui = ui ?? UiDefaults.Ui;
         _scheduler = scheduler ?? UiDefaults.Scheduler;
         _attention = attention ?? AttentionService.Shared;
         _window = window ?? UiDefaults.Shell;
+        // A3：领域工厂从组合根注入；单测 / 探针直接构造时用同构的默认实现。
+        _workspaceServices = workspaceServices ?? new WorkspaceServiceFactory();
+        _orchestratorFactory = orchestratorFactory ?? new OrchestratorServiceFactory();
+        _mcpSurfaces = mcpSurfaces ?? new McpToolSurfaceFactory();
+        _runtimeFactory = runtimeFactory ?? new WorkspaceRuntimeFactory();
         SessionHost = new SessionHostAdapter(this);
         Sidebar = new SidebarViewModel(this, _attention);
         Details = new DetailsTabsViewModel(this);
@@ -1169,16 +1183,29 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [RelayCommand]
     private async Task WakeFromHibernation()
     {
-        var snapshot = Services.HibernationService.Wake();
+        var draft = await RestoreAfterHibernationAsync(_activeSession,
+            () => Stream.LoadEarlierCommand.ExecuteAsync(null));
         Hibernating = false;
-        if (snapshot is { Draft.Length: > 0 } && InputText.Length == 0) InputText = snapshot.Draft;
-        if (_activeSession is { HibernationReleased: true } session)
+        if (draft is { Length: > 0 } && InputText.Length == 0) InputText = draft;
+        AddAction("已唤醒：会话流已从档案重载", "automation", "已从休眠唤醒");
+    }
+
+    /// <summary>
+    /// F7 唤醒的共享实现：命令与单测走同一条路径。取消休眠标记、放回草稿，
+    /// 并在会话流已被释放时通过 <paramref name="reloadEarlier"/> 从磁盘档案重载。
+    /// </summary>
+    internal static async Task<string?> RestoreAfterHibernationAsync(SessionRuntime? session,
+        Func<Task>? reloadEarlier)
+    {
+        var snapshot = HibernationService.Wake();
+        if (session is { HibernationReleased: true })
         {
             session.MarkTranscriptRestored();
-            if (session.HasTranscriptEarlier || session.ArchivedRemaining > 0)
-                await Stream.LoadEarlierCommand.ExecuteAsync(null);
+            if (reloadEarlier is not null &&
+                (session.HasTranscriptEarlier || session.ArchivedRemaining > 0))
+                await reloadEarlier();
         }
-        AddAction("已唤醒：会话流已从档案重载", "automation", "已从休眠唤醒");
+        return snapshot?.Draft;
     }
 
     public const int AgentRunsTabKindValue = DetailsTabsViewModel.AgentRunsTabIndex;

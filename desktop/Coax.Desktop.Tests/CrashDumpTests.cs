@@ -31,21 +31,34 @@ public sealed class CrashDumpTests
         Environment.SetEnvironmentVariable("COAX_CRASH_DIR", dir);
         try
         {
-            CrashDump.Note("token=abc123 note");
-            var path = CrashDump.Write(new InvalidOperationException("boom token=abc123"),
+            // 唯一凭据：JSON 侧车与 .dmp 二进制都不得出现。
+            var secret = "unit-test-secret-" + Guid.NewGuid().ToString("n");
+            CrashDump.Note("token=" + secret + " note");
+            var path = CrashDump.Write(new InvalidOperationException("boom token=" + secret),
                 "unit-test");
             Assert.True(File.Exists(path));
             var json = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
             Assert.Equal(typeof(InvalidOperationException).FullName, json["exceptionType"]!.GetValue<string>());
-            Assert.DoesNotContain("abc123", File.ReadAllText(path));
-            // A5: when dbghelp produced a dump, it must carry the MDMP header.
-            if (json["minidump"]?.GetValue<string>() is { Length: > 0 } dumpPath)
+            Assert.DoesNotContain(secret, File.ReadAllText(path));
+
+            // A5：Windows 上必须真的生成可打开的最小 dump，并且二进制里不含凭据。
+            if (OperatingSystem.IsWindows())
             {
+                var dumpPath = json["minidump"]?.GetValue<string>();
+                Assert.False(string.IsNullOrEmpty(dumpPath), "minidump must be produced on Windows");
                 Assert.True(File.Exists(dumpPath));
+                Assert.True(json["minidumpScrubbed"]?.GetValue<bool>() ?? false,
+                    "minidump must be scrubbed before landing");
+
+                var bytes = File.ReadAllBytes(dumpPath!);
+                using var stream = File.OpenRead(dumpPath!);
                 var header = new byte[4];
-                using var stream = File.OpenRead(dumpPath);
                 Assert.Equal(4, stream.Read(header, 0, 4));
                 Assert.Equal("MDMP", System.Text.Encoding.ASCII.GetString(header));
+                Assert.False(Contains(bytes, System.Text.Encoding.UTF8.GetBytes(secret)),
+                    "dump must not contain the credential as UTF-8");
+                Assert.False(Contains(bytes, System.Text.Encoding.Unicode.GetBytes(secret)),
+                    "dump must not contain the credential as UTF-16LE");
             }
         }
         finally
@@ -53,5 +66,20 @@ public sealed class CrashDumpTests
             Environment.SetEnvironmentVariable("COAX_CRASH_DIR", previous);
             try { Directory.Delete(dir, recursive: true); } catch (Exception) { /* 测试清理 */ }
         }
+    }
+
+    private static bool Contains(byte[] haystack, byte[] needle)
+    {
+        var limit = haystack.Length - needle.Length;
+        for (var i = 0; i <= limit; i++)
+        {
+            var hit = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                if (haystack[i + j] != needle[j]) { hit = false; break; }
+            }
+            if (hit) return true;
+        }
+        return false;
     }
 }
