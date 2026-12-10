@@ -434,6 +434,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var startupCwd = WorkspaceLauncher.Normalize(cwd) ?? DefaultCwd();
         // 窗口级 VM 只建一份；工作区状态放在 WorkspaceState 里，切工作区只换这一份引用（§九 S4）。
         _state = CreateWorkspaceState(startupCwd);
+        // D4：启动工作区是当前显示的那个，面板按活动状态构造。
+        _state.IsActive = true;
         // 工作台在状态就位后构造：Agent 运行页的首次快照会读活动会话。
         Workbench = new WorkbenchViewModel(this);
         Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
@@ -1299,9 +1301,14 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (_state is { } leavingWorkspace)
         {
             foreach (var session in leavingWorkspace.Sessions) session.TrimInactive();
+            // D4：切走的工作区面板冻结后台刷新（git 扫描 / 服务事件），切回来补一次。
+            leavingWorkspace.SetPanelsFrozen(true);
+            leavingWorkspace.IsActive = false;
         }
         SaveWorkspaceState();
         _state = state;
+        state.IsActive = true;
+        state.SetPanelsFrozen(false);
         ApplyWorkspaceState();
         UiMessages.WorkspaceChanged(_state.Cwd);
         // 后台工作区的 cron 提醒已经逐条记进它的面板列表；切回来时按列表补放：
