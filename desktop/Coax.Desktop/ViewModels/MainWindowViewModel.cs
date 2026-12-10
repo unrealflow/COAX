@@ -2560,6 +2560,31 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public System.Collections.ObjectModel.ObservableCollection<DetailsTabRow> DetailsTabs => Details.DetailsTabs;
 
+    // ── D1：主 / 副组分屏（拆出、并回、副组签条） ──
+    public System.Collections.ObjectModel.ObservableCollection<DetailsTabRow> SecondaryTabs => Details.SecondaryTabs;
+
+    public bool GroupSplit => Details.GroupSplit;
+
+    public bool HasSecondaryTabs => Details.HasSecondaryTabs;
+
+    public double GroupRatio => Details.GroupRatio;
+
+    public bool ShowSecondaryFilesPanel => Details.ShowSecondaryFilesPanel;
+
+    public bool ShowSecondaryTerminalPanel => Details.ShowSecondaryTerminalPanel;
+
+    public bool ShowSecondaryAgentRunsPanel => Details.ShowSecondaryAgentRunsPanel;
+
+    public bool ShowSecondarySourceControlPanel => Details.ShowSecondarySourceControlPanel;
+
+    public IRelayCommand<string?> SplitDetailsTabCommand => Details.SplitDetailsTabCommand;
+
+    public IRelayCommand MergeDetailsGroupsCommand => Details.MergeDetailsGroupsCommand;
+
+    public IRelayCommand<string?> SelectSecondaryTabCommand => Details.SelectSecondaryTabCommand;
+
+    public IRelayCommand<string?> CloseSecondaryTabCommand => Details.CloseSecondaryTabCommand;
+
     public bool ShowDetailsEmpty => Details.ShowDetailsEmpty;
 
     public bool ShowWorkbenchPanel => Details.ShowWorkbenchPanel;
@@ -2740,10 +2765,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public void ApplyPaneLayoutState(IReadOnlyList<int>? kinds, int tab, bool open,
         IReadOnlyList<string>? terminalTitles = null, int activeTerminal = -1,
         IReadOnlyList<string>? terminalIds = null, IReadOnlyList<string>? terminalColors = null,
-        IReadOnlyList<string>? terminalIcons = null)
+        IReadOnlyList<string>? terminalIcons = null, Services.PaneNode? paneTree = null)
     {
         ApplyPaneState(kinds, terminalTitles, activeTerminal, terminalIds, terminalColors, terminalIcons);
         Details.ApplyLayoutSelection(tab, open);
+        // D1：主 / 副组分屏从 pane 树恢复（平铺 kinds 只兜底页签开合与终端集合）。
+        if (paneTree is not null) Details.RestorePaneTree(paneTree);
     }
 
 

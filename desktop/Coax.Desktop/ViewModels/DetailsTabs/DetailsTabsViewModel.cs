@@ -125,10 +125,56 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
 
     private ObservableCollection<DetailsTabRow> _detailsTabs = [];
 
+    // ── D1：右栏分屏。主组 = 现有页签条（DetailsTabs），副组 = 从主组拆出的页签。 ──
+    // 终端归属靠稳定 id 记录：拆组只改条上归属，PTY 与视图实例不重建（验收「拖组不重建终端」）。
+    [ObservableProperty]
+    private bool _groupSplit;
+
+    /// <summary>副组宽度占整条右栏的比例（0.2–0.8），组间拖动条写入。</summary>
+    [ObservableProperty]
+    private double _groupRatio = 0.5;
+
+    private readonly List<PaneTabRef> _secondaryRefs = [];
+
+    /// <summary>副组页签条（独立于主组；与主组的 Kind 可重复，终端按 id 唯一）。</summary>
+    public ObservableCollection<DetailsTabRow> SecondaryTabs { get; } = [];
+
+    /// <summary>副组活动页签的 kind（-1 = 无）。</summary>
+    [ObservableProperty]
+    private int _secondaryActiveKind = -1;
+
+    public bool HasSecondaryTabs => SecondaryTabs.Count > 0;
+
+    /// <summary>副组登记的终端 id：主组签条与终端宿主据此让位（PTY 与视图实例不变）。</summary>
+    public IReadOnlyList<string> SecondaryTerminalIds =>
+        _secondaryRefs.Where(r => r.Kind == 2)
+            .Select(r => r.TerminalId ?? "")
+            .Where(id => id.Length > 0)
+            .ToList();
+
+    /// <summary>副组内容可见性：只承载轻量页（文件 / 终端 / Agent 运行 / 源代码管理）。</summary>
+    public bool ShowSecondaryFilesPanel => GroupSplit && SecondaryActiveKind == 1 && HasSecondaryKind(1);
+
+    public bool ShowSecondaryTerminalPanel =>
+        GroupSplit && SecondaryActiveKind == 2 && SecondaryTerminalTab() is not null;
+
+    public bool ShowSecondaryAgentRunsPanel => GroupSplit && SecondaryActiveKind == AgentRunsTabIndex;
+
+    public bool ShowSecondarySourceControlPanel => GroupSplit && SecondaryActiveKind == SourceControlTabIndex;
+
+    private bool HasSecondaryKind(int kind) => _secondaryRefs.Any(r => r.Kind == kind);
+
+    public TerminalTabRow? SecondaryTerminalTab()
+    {
+        var id = _secondaryRefs.FirstOrDefault(r => r.Kind == 2)?.TerminalId;
+        if (string.IsNullOrEmpty(id)) return null;
+        return _host.TerminalTabs.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+    }
+
     /// <summary>右栏里还有任何页签（空态按钮组的反面）。</summary>
     public bool HasAnyDetailsTab =>
         WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen
-        || SourceControlTabOpen || AgentRunsTabOpen;
+        || SourceControlTabOpen || AgentRunsTabOpen || HasSecondaryTabs;
 
     /// <summary>页签条上的 kind 当前是否在条上；终端按「有没有终端页签」判定。</summary>
     public bool IsPaneTabOpen(int kind) => kind switch
@@ -393,6 +439,9 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
         if (SourceControlTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.SourceControl, "源代码管理", "IconGitBranch"));
         foreach (var t in _host.TerminalTabs)
         {
+            // D1：拆到副组的终端不再出现在主组条上（PTY 与视图实例不动，只是归属变了）。
+            if (_secondaryRefs.Any(r => r.Kind == 2 && string.Equals(r.TerminalId, t.Id, StringComparison.Ordinal)))
+                continue;
             desired.Add(new DetailsTabRow
             {
                 Kind = DetailsTabKind.Terminal,
@@ -444,6 +493,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
         }
 
         NormalizeDetailsSelection(desired);
+        RefreshSecondaryTabs();
         OnPropertyChanged(nameof(HasAnyDetailsTab));
         OnPropertyChanged(nameof(ShowDetailsEmpty));
         _host.NotifyTerminalListsChanged();
@@ -451,9 +501,222 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 结构变化（关掉活动页签 / 终端被关 / 从 + 入口新开）后按 key 恢复选中：
-    /// 当前 kind 还在就保留；不在了落到序列里最近的一个，避免右栏空白但仍显示为选中。
+    /// D1：副组页签条按登记表重建。终端按 id 从全局集合取，不新建实例；
+    /// 拆组 / 并组只改登记表，PTY 与终端视图保持原样。
     /// </summary>
+    private void RefreshSecondaryTabs()
+    {
+        var desired = new List<DetailsTabRow>(_secondaryRefs.Count);
+        foreach (var tabRef in _secondaryRefs)
+        {
+            if (tabRef.Kind == 2)
+            {
+                var terminal = _host.TerminalTabs.FirstOrDefault(
+                    t => string.Equals(t.Id, tabRef.TerminalId, StringComparison.Ordinal));
+                if (terminal is null) continue;
+                desired.Add(new DetailsTabRow
+                {
+                    Kind = DetailsTabKind.Terminal,
+                    TerminalId = terminal.Id,
+                    Terminal = terminal.Terminal,
+                    Title = terminal.Title,
+                    Icon = ResolveIcon(string.IsNullOrEmpty(terminal.IconKey) ? "IconTerminal" : terminal.IconKey),
+                    Accent = ParseAccent(terminal.Color),
+                });
+                continue;
+            }
+            var (title, icon) = tabRef.Kind switch
+            {
+                0 => ("工作台", "IconLayers"),
+                1 => ("文件", "IconFolderTree"),
+                3 => ("检查器", "IconActivity"),
+                AgentRunsTabIndex => ("Agent 运行", "IconZap"),
+                SourceControlTabIndex => ("源代码管理", "IconGitBranch"),
+                _ => ("", ""),
+            };
+            if (icon.Length == 0) continue;
+            desired.Add(MakeDetailsTab((DetailsTabKind)tabRef.Kind, title, icon));
+        }
+
+        for (var i = 0; i < desired.Count; i++) desired[i].IsActive = (int)desired[i].Kind == SecondaryActiveKind;
+
+        var sameKeys = desired.Count == SecondaryTabs.Count;
+        for (var i = 0; sameKeys && i < desired.Count; i++)
+            sameKeys = string.Equals(desired[i].Key, SecondaryTabs[i].Key, StringComparison.Ordinal);
+        if (sameKeys)
+        {
+            for (var i = 0; i < desired.Count; i++)
+            {
+                SecondaryTabs[i].Title = desired[i].Title;
+                SecondaryTabs[i].Icon = desired[i].Icon;
+                SecondaryTabs[i].Accent = desired[i].Accent;
+                SecondaryTabs[i].IsActive = desired[i].IsActive;
+            }
+        }
+        else
+        {
+            SecondaryTabs.Clear();
+            foreach (var row in desired) SecondaryTabs.Add(row);
+        }
+
+        // 活动项不在副组里时落到第一项；副组空了就收起分屏（登记表尚未清空时保留）。
+        if (desired.Count == 0 && _secondaryRefs.Count == 0)
+        {
+            GroupSplit = false;
+            SecondaryActiveKind = -1;
+        }
+        else if (desired.Count > 0 && !desired.Any(r => (int)r.Kind == SecondaryActiveKind))
+        {
+            SecondaryActiveKind = (int)desired[0].Kind;
+        }
+        OnPropertyChanged(nameof(HasSecondaryTabs));
+        OnPropertyChanged(nameof(ShowSecondaryFilesPanel));
+        OnPropertyChanged(nameof(ShowSecondaryTerminalPanel));
+        OnPropertyChanged(nameof(ShowSecondaryAgentRunsPanel));
+        OnPropertyChanged(nameof(ShowSecondarySourceControlPanel));
+    }
+
+    /// <summary>D1：把主组的某页签拆到副组（副组为空时顺带建立分屏）。key 同页签条。</summary>
+    [RelayCommand]
+    private void SplitDetailsTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        PaneTabRef? refToMove = null;
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
+        {
+            if (kind is 0 or 3) return; // 工作台 / 检查器固定在主组（整屏页面级内容）。
+            if (_secondaryRefs.Any(r => r.Kind == kind)) return;
+            refToMove = new PaneTabRef { Kind = kind };
+        }
+        else
+        {
+            var terminal = _host.TerminalTabs.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
+            if (terminal is null || _secondaryRefs.Any(r => r.Kind == 2 && string.Equals(r.TerminalId, terminal.Id, StringComparison.Ordinal)))
+                return;
+            refToMove = new PaneTabRef { Kind = 2, TerminalId = terminal.Id };
+        }
+        if (refToMove is null) return;
+
+        if (refToMove.Kind is 1 or 4 or SourceControlTabIndex) SetPaneTabOpen(refToMove.Kind, false);
+        _secondaryRefs.Add(refToMove);
+        GroupSplit = true;
+        if (SecondaryActiveKind < 0) SecondaryActiveKind = refToMove.Kind;
+        RefreshDetailsTabs();
+        _host.NotifyMainPanels();
+    }
+
+    /// <summary>D1：把副组页签并回主组并收起分屏。</summary>
+    [RelayCommand]
+    private void MergeDetailsGroups()
+    {
+        foreach (var refToMove in _secondaryRefs.ToList())
+        {
+            // 终端无需「加回」：主组默认列出全部未拆出的终端，登记表清掉即恢复。
+            if (refToMove.Kind is 1 or 4 or SourceControlTabIndex) SetPaneTabOpen(refToMove.Kind, true);
+        }
+        _secondaryRefs.Clear();
+        SecondaryTabs.Clear();
+        SecondaryActiveKind = -1;
+        GroupSplit = false;
+        RefreshDetailsTabs();
+        _host.NotifyMainPanels();
+    }
+
+    /// <summary>D1：点副组页签条。</summary>
+    [RelayCommand]
+    private void SelectSecondaryTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (int.TryParse(key, out var kind) && _secondaryRefs.Any(r => r.Kind == kind))
+            SecondaryActiveKind = kind;
+        RefreshSecondaryTabs();
+        _host.NotifyMainPanels();
+    }
+
+    /// <summary>D1：关副组页签（终端结束 PTY，其余 kind 移出登记表）。</summary>
+    [RelayCommand]
+    private void CloseSecondaryTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (int.TryParse(key, out var kind))
+        {
+            _secondaryRefs.RemoveAll(r => r.Kind == kind);
+        }
+        else
+        {
+            var refToDrop = _secondaryRefs.FirstOrDefault(
+                r => r.Kind == 2 && string.Equals(r.TerminalId, key, StringComparison.Ordinal));
+            if (refToDrop is null) return;
+            _secondaryRefs.Remove(refToDrop);
+            _host.CloseTerminalTab(key);
+        }
+        if (_secondaryRefs.Count == 0) GroupSplit = false;
+        RefreshDetailsTabs();
+        _host.NotifyMainPanels();
+    }
+
+    /// <summary>D1：组间拖动条写入比例（0.2–0.8，与持久化同口径）。</summary>
+    public void SetGroupRatio(double ratio)
+    {
+        if (!double.IsFinite(ratio)) return;
+        GroupRatio = Math.Clamp(ratio, 0.2, 0.8);
+    }
+
+    /// <summary>D1：当前右栏 pane 树（主组 leaf 或主 / 副 split）。</summary>
+    public PaneNode BuildPaneTree()
+    {
+        var primaryTabs = new List<PaneTabRef>();
+        if (WorkbenchTabOpen) primaryTabs.Add(new PaneTabRef { Kind = 0 });
+        if (FilesTabOpen) primaryTabs.Add(new PaneTabRef { Kind = 1 });
+        if (SourceControlTabOpen) primaryTabs.Add(new PaneTabRef { Kind = SourceControlTabIndex });
+        foreach (var t in _host.TerminalTabs)
+        {
+            if (_secondaryRefs.Any(r => r.Kind == 2 && string.Equals(r.TerminalId, t.Id, StringComparison.Ordinal)))
+                continue;
+            primaryTabs.Add(new PaneTabRef { Kind = 2, TerminalId = t.Id });
+        }
+        if (InspectorTabOpen) primaryTabs.Add(new PaneTabRef { Kind = 3 });
+        if (AgentRunsTabOpen) primaryTabs.Add(new PaneTabRef { Kind = AgentRunsTabIndex });
+
+        var primary = PaneNode.Leaf(primaryTabs, Math.Max(0, DetailsTab));
+        if (!GroupSplit || _secondaryRefs.Count == 0) return primary;
+        var secondary = PaneNode.Leaf(_secondaryRefs.Select(r => r.Clone()), Math.Max(0, SecondaryActiveKind));
+        return new PaneNode
+        {
+            Kind = PaneNodeKind.Split,
+            First = primary,
+            Second = secondary,
+            Ratio = GroupRatio,
+        };
+    }
+
+    /// <summary>D1：按 pane 树恢复。多级 split 平铺成主 / 副两组（UI 是两级分屏）。</summary>
+    public void RestorePaneTree(PaneNode? tree)
+    {
+        _secondaryRefs.Clear();
+        SecondaryTabs.Clear();
+        GroupSplit = false;
+        SecondaryActiveKind = -1;
+        if (tree is null) return;
+        if (tree.IsLeaf) return;
+        var left = tree.First?.Leaves().SelectMany(l => l.Tabs ?? []).ToList() ?? [];
+        var right = tree.Second?.Leaves().SelectMany(l => l.Tabs ?? []).ToList() ?? [];
+        _secondaryRefs.AddRange(right);
+        if (_secondaryRefs.Count == 0) return;
+        GroupSplit = true;
+        GroupRatio = tree.Ratio;
+        var activeIndex = tree.Second?.Leaves().FirstOrDefault()?.ActiveIndex ?? 0;
+        SecondaryActiveKind = _secondaryRefs[Math.Clamp(activeIndex, 0, _secondaryRefs.Count - 1)].Kind;
+        // 左侧页签种回主组开合位：主组集合由 flags 决定，这里按左 leaf 恢复。
+        var kinds = left.Select(t => t.Kind).ToHashSet();
+        WorkbenchTabOpen = kinds.Contains(0);
+        FilesTabOpen = kinds.Contains(1);
+        InspectorTabOpen = kinds.Contains(3);
+        SourceControlTabOpen = kinds.Contains(SourceControlTabIndex);
+        AgentRunsTabOpen = kinds.Contains(AgentRunsTabIndex);
+        RefreshSecondaryTabs();
+    }
+
     private void NormalizeDetailsSelection(List<DetailsTabRow> desired)
     {
         if (desired.Count == 0) return;
@@ -512,6 +775,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
         s.InspectorTabOpen = InspectorTabOpen;
         s.SourceControlTabOpen = SourceControlTabOpen;
         s.AgentRunsTabOpen = AgentRunsTabOpen;
+        s.PaneTree = BuildPaneTree();
     }
 
     /// <summary>切工作区：直写后备字段并补一次通知（抑制「设页签即打开」的副作用）。</summary>
@@ -538,6 +802,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
         OnPropertyChanged(nameof(InspectorTabOpen));
         OnPropertyChanged(nameof(SourceControlTabOpen));
         OnPropertyChanged(nameof(AgentRunsTabOpen));
+        RestorePaneTree(s.PaneTree);
     }
 #pragma warning restore MVVMTK0034
 

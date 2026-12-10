@@ -79,6 +79,12 @@ public sealed class WorkspaceLayout
     public int DetailsTab { get; set; } = 1;
 
     /// <summary>
+    /// D1：右栏 pane 树（leaf / split）。有值时优先于平铺的 <see cref="DetailsKinds"/>；
+    /// 缺字段（旧文件）由 <see cref="PaneNode.FromFlatTabs"/> 迁移成单 leaf。
+    /// </summary>
+    public PaneNode? PaneTree { get; set; }
+
+    /// <summary>
     /// 右栏页签条上开着的 kind（按条上顺序；2 表示一条终端页签，可重复）。空列表代表
     /// 「页签全关、右栏仍开着」，与缺字段（旧文件，回退默认的「工作台 + 文件」）区分。
     /// </summary>
@@ -228,6 +234,7 @@ public static class LayoutStore
             workspace.DetailsActiveTerminal = terminals == 0
                 ? -1
                 : Math.Clamp(workspace.DetailsActiveTerminal, -1, terminals - 1);
+            workspace.PaneTree = NormalizePaneTree(workspace);
         }
 
         // 这里只挡住脏数据：真正的上下限按窗口宽度在 MainWindow.ApplyLayoutColumns 里求值，
@@ -314,5 +321,63 @@ public static class LayoutStore
         }
         while (clean.Count < terminals) clean.Add("");
         return clean;
+    }
+
+    /// <summary>
+    /// D1：pane 树来自磁盘。缺字段时按平铺页签迁移；非法节点 / 深度超限回退成单 leaf；
+    /// 叶子页签只收已知 kind，终端 id 走同一份规范化。
+    /// </summary>
+    private static PaneNode? NormalizePaneTree(WorkspaceLayout workspace)
+    {
+        if (workspace.PaneTree is null)
+        {
+            if (workspace.DetailsKinds is not { } kinds) return null;
+            return PaneNode.FromFlatTabs(kinds, workspace.DetailsTerminalIds, workspace.DetailsTab);
+        }
+
+        var tree = NormalizePaneNode(workspace.PaneTree, depth: 0);
+        if (tree is not null) return tree;
+        return workspace.DetailsKinds is { } flat
+            ? PaneNode.FromFlatTabs(flat, workspace.DetailsTerminalIds, workspace.DetailsTab)
+            : null;
+    }
+
+    private static PaneNode? NormalizePaneNode(PaneNode? node, int depth)
+    {
+        if (node is null || depth > 4) return null;
+        if (node.IsLeaf)
+        {
+            var tabs = new List<PaneTabRef>(node.Tabs?.Count ?? 0);
+            var terminals = 0;
+            foreach (var tab in node.Tabs ?? [])
+            {
+                if (tab is null || tab.Kind is < 0 or > LayoutState.MaxDetailsKind) continue;
+                if (tab.Kind == 2)
+                {
+                    if (terminals >= 32) continue;
+                    terminals++;
+                }
+                var id = tab.TerminalId?.Trim();
+                if (id is { Length: > 40 } || (id is not null && id.Any(c => char.IsControl(c) || c == '|'))) id = "";
+                tabs.Add(new PaneTabRef { Kind = tab.Kind, TerminalId = tab.Kind == 2 ? id : null });
+            }
+            var active = tabs.Count == 0 ? 0 : Math.Clamp(node.ActiveIndex, 0, tabs.Count - 1);
+            return new PaneNode { Kind = PaneNodeKind.Leaf, Tabs = tabs, ActiveIndex = active };
+        }
+
+        var first = NormalizePaneNode(node.First, depth + 1);
+        var second = NormalizePaneNode(node.Second, depth + 1);
+        if (first is null || second is null)
+        {
+            // 半棵树没有意义：保留能用的那一侧，另一侧丢弃。
+            return first ?? second;
+        }
+        return new PaneNode
+        {
+            Kind = PaneNodeKind.Split,
+            First = first,
+            Second = second,
+            Ratio = ClampFinite(node.Ratio, 0.2, 0.8, 0.5),
+        };
     }
 }

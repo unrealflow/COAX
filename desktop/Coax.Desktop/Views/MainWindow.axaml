@@ -31,6 +31,38 @@
     <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
       <views:QuickOpenView />
     </DataTemplate>
+    <!-- D1 副组内容模板：code-behind 按副组活动 kind 选这几份之一。
+         工作台与检查器固定在主组（整屏页面级内容），副组只承载轻量页。 -->
+    <DataTemplate x:Key="SecondaryFilesTemplate" x:DataType="vm:MainWindowViewModel">
+      <Grid ColumnDefinitions="260,4,*">
+        <ContentControl Grid.Column="0" Margin="10,8,8,8" Content="{Binding FileTree}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:FileTreeViewModel">
+              <views:FileTreePanel />
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+        <ContentControl Grid.Column="2" Margin="10,8,10,8" Content="{Binding FileViewer}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:FileViewerViewModel">
+              <views:FileViewerPanel />
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="SecondarySourceControlTemplate" x:DataType="vm:MainWindowViewModel">
+      <ContentControl Content="{Binding SourceControl}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:SourceControlViewModel">
+            <views:SourceControlPanel />
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+    </DataTemplate>
+    <DataTemplate x:Key="SecondaryAgentRunsTemplate" x:DataType="vm:MainWindowViewModel">
+      <views:AgentRunPageView DataContext="{Binding AgentRuns}" />
+    </DataTemplate>
   </Window.Resources>
 
   <!-- ══════════ 三栏面板样式（左导航 rail / SidePane / 终端 / 文件树 / 文件查看器 / Diff / @提及）══════════ -->
@@ -1217,9 +1249,11 @@
           </Grid>
         </Border>
 
-        <!-- 内容区：四个页签平级叠放，只有当前页签可见。空态（一条页签都没开）给按钮组，
-             让「空白面板」读作「入口」而不是「面板丢了」。 -->
-        <Panel x:Name="DetailsContent">
+        <!-- 内容区：主组四个页签平级叠放，只有当前页签可见。空态（一条页签都没开）给按钮组，
+             让「空白面板」读作「入口」而不是「面板丢了」。
+             D1：拆出副组时右栏列内再分左右两块，组间拖动条改比例；副组只承载轻量页。 -->
+        <Grid x:Name="DetailsGroupsGrid" ColumnDefinitions="*,0,0">
+        <Panel x:Name="DetailsContent" Grid.Column="0">
           <!-- 文件：对标参考截图编辑器区的「资源管理器 + 编辑器」两栏（树 280 + 竖线 + 查看器）。
                树列宽度由 LayoutStore 记住，拖动结束写回；上下限按右栏宽度在 ApplyLayoutColumns 里求值。 -->
           <Border Classes="paneMain" x:Name="FilesPane" IsVisible="{Binding ShowFilesPanel}">
@@ -3207,6 +3241,66 @@
             </StackPanel>
           </Border>
         </Panel>
+
+        <!-- D1 副组：拆出的页签在这里排一条自己的签条，内容宿主由 code-behind 按活动 kind 挂载。
+             只支持文件 / 终端 / Agent 运行 / 源代码管理；工作台与检查器固定在主组。 -->
+        <GridSplitter x:Name="DetailsGroupSplitter" Grid.Column="1" ResizeDirection="Columns"
+                      ResizeBehavior="PreviousAndNext" Background="Transparent" Cursor="SizeWestEast"
+                      IsVisible="{Binding GroupSplit}"
+                      PointerReleased="OnDetailsGroupSplitterReleased"
+                      DoubleTapped="OnDetailsGroupSplitterDoubleTapped" />
+        <DockPanel x:Name="DetailsSecondaryGroup" Grid.Column="2" IsVisible="{Binding GroupSplit}">
+          <Border DockPanel.Dock="Top" x:Name="SecondaryTabStrip" Classes="detailsTabStrip">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+              <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden"
+                            VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal">
+                  <ItemsControl x:Name="SecondaryTabItems" ItemsSource="{Binding SecondaryTabs}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DetailsTabRow">
+                        <Border Classes="detailsTabItem" Classes.active="{Binding IsActive}">
+                          <Grid ColumnDefinitions="Auto,Auto">
+                            <Button Grid.Column="0" Classes="detailsTab"
+                                    Classes.active="{Binding IsActive}"
+                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectSecondaryTabCommand}"
+                                    CommandParameter="{Binding Key}"
+                                    ToolTip.Tip="{Binding Title}">
+                              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                                <Border Width="3" Height="12" CornerRadius="1.5"
+                                        Background="{Binding Accent}"
+                                        IsVisible="{Binding Accent, Converter={x:Static conv:ObjectConverters.IsNotNull}}" />
+                                <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.8"
+                                              Data="{Binding Icon}" />
+                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                              </StackPanel>
+                            </Button>
+                            <Button Grid.Column="1" Classes="tabClose" ToolTip.Tip="关闭页签"
+                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseSecondaryTabCommand}"
+                                    CommandParameter="{Binding Key}">
+                              <ctl:CoaxIcon Width="9" Height="9" StrokeThickness="1.8"
+                                            Data="{StaticResource IconX}" />
+                            </Button>
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </ScrollViewer>
+              <Button Grid.Column="1" Classes="paneTab" ToolTip.Tip="并回主组（收起分屏）"
+                      Command="{Binding MergeDetailsGroupsCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconMinus}" />
+              </Button>
+            </Grid>
+          </Border>
+          <Panel x:Name="SecondaryPaneHost" Margin="0" />
+        </DockPanel>
+        </Grid>
       </DockPanel>
       </Panel>
     </Border>

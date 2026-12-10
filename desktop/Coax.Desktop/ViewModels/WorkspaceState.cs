@@ -189,6 +189,9 @@ public sealed class WorkspaceState
     public bool PaneStateApplied;
     public bool WorkbenchNavCollapsed;
 
+    /// <summary>D1：右栏 pane 树（主组 / 副组分屏）。缺省时按页签开合投影单 leaf。</summary>
+    public Services.PaneNode? PaneTree;
+
     // ── 输入卡与会话选择 ──
     public string InputText = "";
     /// <summary>没有活动会话时的待发图片（有会话时用 <see cref="SessionRuntime.PendingImages"/>）。</summary>
