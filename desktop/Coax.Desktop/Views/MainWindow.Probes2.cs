@@ -2381,7 +2381,8 @@ public partial class MainWindow : Window
             bitmap.Save(imagePath, PngBitmapEncoderOptions.Default);
         });
         Add($"[V2.11] long-seed {vm.ProbeSeedLongTranscript(120)}");
-        Add($"[V2.10] image-seed {vm.ProbeSeedUserImageRow(imagePath, "图片预览：长会话附图的用户行")}");        for (var i = 0; i < 40; i++)
+        Add($"[V2.10] image-seed {vm.ProbeSeedUserImageRow(imagePath, "图片预览：长会话附图的用户行")}");
+        for (var i = 0; i < 40; i++)
         {
             await Task.Delay(100);
             var state = await Dispatcher.UIThread.InvokeAsync(vm.ProbeUserImageThumbState);
