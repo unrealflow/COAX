@@ -23,17 +23,18 @@
 
 ## 2.5 跨模块架构与显示（2026-12-10 分析导入）
 
-来源：`todo/2026-12-10-orca-gui-reference-todo.md` 与 `todo/2026-12-10-coax-mvvm-improvement.md`。只列已定优先级的前两批；P2 / 后续期条目留在来源文档。
+来源：`todo/2026-12-10-coax-refactor-plan.md`（合并自原 MVVM / Orca 两篇，均已归档到 `deprecated/`）。只列已定优先级的前两批；P2 / 后续期条目留在来源文档。
 
 | 项 | 来源 | 批次 / 状态 |
 |---|---|---|
-| 布局重建收敛（`multi-session` 长帧根因） | Orca 文档 §3 PF4 | P0，未开始 |
-| 窗口 VM 拆分（子 VM + 组合根，前置 DI / ViewLocator） | Orca 文档 §5 A3；MVVM 文档 M2–M3 | P0，未开始 |
-| MCP 工具面 capability 白名单与调用审计 | Orca 文档 §4 F8 | P0，未开始 |
-| 统一注意力收件箱（会话 / 终端 / 权限等待） | Orca 文档 §4 F3 | P0，未开始 |
-| 桌面端 VM 单测工程 `Coax.Desktop.Tests` | MVVM 文档 M0 / M4 | P0，未开始 |
-| SCM 补 AI 生成提交信息 / PR 详情；push / pull / sync / fetch / amend 已有，补 `--force-with-lease` 语义 | Orca 文档 §4 F1 | P1–P2，未开始 |
-| 页签组与左右分屏 | Orca 文档 §2 D1；本文 §2 N1 | P1，与 N1 合并排期 |
+| 布局重建收敛（`multi-session` 长帧根因） | 总纲 §3.2 PF4 | P0，未开始 |
+| 窗口 VM 拆分（子 VM + 组合根，前置 DI / ViewLocator） | 总纲 §3.4 A3、§5 Phase 2–3 | P0，未开始 |
+| MCP 工具面 capability 白名单与调用审计 | 总纲 §3.3 F8 | P0，未开始 |
+| 统一注意力收件箱（会话 / 终端 / 权限等待） | 总纲 §3.3 F3 | P0，未开始 |
+| 桌面端 VM 单测工程 `Coax.Desktop.Tests` | 总纲 §5 Phase 0 / M4 | P0，未开始 |
+| SCM 补 AI 生成提交信息 / PR 详情；push / pull / sync / fetch / amend 已有，补 `--force-with-lease` 语义 | 总纲 §3.3 F1 | P1–P2，未开始 |
+| 页签组与左右分屏 | 总纲 §3.1 D1；本文 §2 N1 | P1，与 N1 合并排期 |
+| `settings-scroll` / `font-switch` / `code-block` 长帧 | `done/2026-12-09-perf-scenes-triage.md` §4.1 / §4.3 / §4.4 | 暂缓，未排期（需真机目视或收益风险不匹配） |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 
@@ -46,9 +47,10 @@
 | 内存 §7 / §8 列出的未验证项 | `2026-12-03-memory.md` §7 / §8 | 按各条口径复测 | 待取证 |
 | 折叠预览 / 展开、双击表头、`e` / `E` / `Ctrl+E` 的真实宿主行为 | `done/2026-12-04-grok-build-fold-expand-parity.md` §11 | 键盘 / 双击探针与展开态截图 | 待取证 |
 | 粘性提示头、finish flash、选中反白的可见效果 | 同上 §11 | 长会话滚动截图 + 像素采样 | 待取证 |
-| 真实 agent 下反向 `fs/*` 请求计数为 0；正文引用 / 行号高亮 / 回退搜索的目视效果 | `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` §7 | `-Live` 会话 wire log + 真实宿主点击 | 待取证 |
-| 大仓库首轮基线（发送时快照）耗时与 UI 流畅度 | `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` §8 | UE / Unity 级仓库一轮记录 | 待取证 |
+| 真实 agent 下反向 `fs/*` 请求计数为 0；正文引用 / 行号高亮 / 回退搜索的目视效果 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §7 | `-Live` 会话 wire log + 真实宿主点击 | 待取证 |
+| 大仓库首轮基线（发送时快照）耗时与 UI 流畅度 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §8 | UE / Unity 级仓库一轮记录 | 待取证 |
 | 思考结束后逐轮上移的真实宿主视觉结果 | `done/2026-12-09-thought-end-scroll-drift.md` §3 | 多轮「思考出现 → 消失」后的偏移序列与尾行屏幕位置 | 待用户实测 |
+| 会话流折叠预算的真机目视（最近 3 回合 + 400 条不折，展开不回缩） | `done/2026-12-09-history-fold-retention-chatacp-parity.md` §6 | 一次 `-Live` 长会话的折叠 / 展开截图与布局树 | 待取证 |
 
 ## 4. 明确不做（not-planned）
 
@@ -60,11 +62,11 @@
 
 ## 5. 文件引用 / Grok 工具结果 / 回合快照
 
-来源：`todo/2026-12-04-file-refs-grok-tool-results-turn-history.md`。当前状态：需求 1 / 2 已落地；需求 3 的回合快照按该文 §8 重做。
+来源：`done/2026-12-04-file-refs-grok-tool-results-turn-history.md`。当前状态：需求 1 / 2 与 base→end 回合快照均已落地（2026-12-10）；剩余证据缺口见本表 §3。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| 回合快照口径 | 用户发送时提交 base，回合完成时提交 end，台账与面板用 base→end；同批修复恢复守卫与 HEAD/state 回移 | 待实现 |
+| 回合快照口径 | 用户发送时提交 base，回合完成时提交 end，台账与面板用 base→end；同批修复恢复守卫与 HEAD/state 回移 | 已完成（`TurnHistoryService` base/end 配对，`TurnHistoryServiceTests` 17 例） |
 
 ## 6. 折叠态会话流时序
 
@@ -102,7 +104,7 @@
 
 ## 9. 三栈内存 / 性能对比（2026-12-08）
 
-来源：`todo/2026-12-08-three-stack-memory-benchmark.md`。状态：三套样例、采样器与分析脚本已落地；六格矩阵与 A 链结果见该文 §8。COAX 内部 C 链与 DSH 未测。
+来源：`done/2026-12-08-three-stack-memory-benchmark.md`。状态：三套样例、采样器与分析脚本已落地；六格矩阵与 A 链结果见该文 §8。COAX 内部 C 链与 DSH 未测。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
@@ -110,7 +112,7 @@
 
 ## 10. 会话流「显示更早」计数（2026-12-08）
 
-来源：`todo/2026-12-08-history-banner-phantom-count.md`。**已关闭**：`SessionJournal` 随会话历史改读 Grok 档案删除，`ArchivedRemaining` 只计会话内档案；下表仅留档。
+来源：`deprecated/2026-12-08-history-banner-phantom-count.md`。**已关闭**：`SessionJournal` 随会话历史改读 Grok 档案删除，`ArchivedRemaining` 只计会话内档案；下表仅留档。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
@@ -120,7 +122,7 @@
 
 ## 11. 探针反馈环（2026-12-09）
 
-来源：`todo/2026-12-09-probe-feedback-loop.md`。P0-1 / P0-2 / P1-4 / P1-5 已落地；用户同日决定 `agent.md` 默认不跑探针与 Spike。
+来源：`done/2026-12-09-probe-feedback-loop.md`；剩余项见 `todo/2026-12-10-probe-headless-assertions.md`。P0-1 / P0-2 / P1-4 / P1-5 已落地；用户同日决定 `AGENT.md` 默认不跑探针与 Spike。
 
 | 项 | 内容 | 状态 |
 |---|---|---|

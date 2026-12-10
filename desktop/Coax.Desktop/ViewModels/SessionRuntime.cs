@@ -762,7 +762,7 @@ public sealed class SessionRuntime
     /// <summary>
     /// 受保护前缀的行数上限（最近 3 个用户回合 + 已展开页）：单个巨型回合也不能把会话无界撑大。
     /// 超限时折叠底后移到「尾部这么多行」，更早的行仍可从磁盘档案向前翻。
-    /// 默认值依据见 docs/design/todo/2026-12-09-history-fold-retention-chatacp-parity.md §4.7 / §6.1。
+    /// 默认值依据见 docs/design/done/2026-12-09-history-fold-retention-chatacp-parity.md §4.7 / §6.1。
     /// </summary>
     public const int ProtectedRowCeiling = 1600;
 

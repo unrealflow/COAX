@@ -1,5 +1,5 @@
 <#
-探针反馈环统一入口（docs/design/todo/2026-12-09-probe-feedback-loop.md）。
+探针反馈环统一入口（docs/design/done/2026-12-09-probe-feedback-loop.md）。
 
 用法：
     pwsh -File scripts/agent/probe.ps1 build [-Force]

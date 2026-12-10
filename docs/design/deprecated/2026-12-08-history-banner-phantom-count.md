@@ -1,6 +1,6 @@
 # 2026-12-08 「显示更早」横幅条数虚高（新会话误报折叠历史）
 
-> 状态：已失效。2026-12-08 会话历史改读 Grok 档案（`updates.jsonl`）后 `SessionJournal` 整体删除，
+> 状态：废弃（已失效）。2026-12-08 会话历史改读 Grok 档案（`updates.jsonl`）后 `SessionJournal` 整体删除，
 > `ArchivedRemaining` 只计会话内档案 `_archive.Count`，本文描述的「追加次数被当成去重行数」路径不复存在。
 > 正文保留为历史记录。
 > 范围：`desktop/Coax.Desktop` 的 `ViewModels/SessionRuntime.cs`、`ViewModels/SessionJournal.cs`、

@@ -1,6 +1,6 @@
 # 2026-12-04 用户消息 Goal 开关（对标 ChatACP d250131）
 
-> 状态：已实现（2026-12-07，dev2）。方案与落点见下；本轮修复与验收取证见 §8。
+> 状态：已完成（2026-12-07 实现，2026-12-10 归档）。方案与落点见下；验收取证见 §8，未验证项见 §8.3。
 > 范围：`desktop/Coax.Desktop` 会话流用户行 / 复核回路 / 编排 Goal，`Services/ReviewLoopService`，宿主 `host_context` 快照。
 > 缺口来源：`docs/design/done/2026-11-20-chatacp-latest-commits-parity.md:906`（`F-RL-1`）。
 > 参考：ChatACP `D:\SDK\ChatACP_Git` 的

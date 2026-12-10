@@ -1,6 +1,6 @@
 # 2026-12-04 正文文件引用、Grok 工具结果接管与工作区回合快照
 
-> 状态：实施中。需求 1 / 2 已落地；需求 3 的回合快照按 2026-12-07 口径重做。
+> 状态：已完成（2026-12-10 归档）。需求 1 / 2 已落地；需求 3 的回合快照已按 §8「发送时基线 + 完成时 end」实现，`TurnHistoryServiceTests` 覆盖 base/end 配对、恢复守卫与清理；真机取证缺口见 `BACKLOG.md` §3。
 > 范围：`desktop/Coax.Desktop` 会话流 / 文件查看器 / 变更台账，`desktop/Coax.Acp` 工具事件解析与反向文件桥。
 > 2026-12-07 修订：快照提交时机由「回合结束」改为「用户发送时基线 + 回合完成时 end」；现状、目标与落点见 §8。
 > 参考：ChatACP `D:\SDK\ChatACP_Git`（webview `media/acp-chat/shared/markdown.js`、`src/acp-module/ui/fileRef.ts`、
@@ -478,7 +478,7 @@ coverage/
 ## 8. 2026-12-07 修订：用户发送时基线 + 回合完成时 end
 
 > 本节取代 §4.5 的提交时机与 §7 需求 3 的对应描述；§4.5 / §7 保留旧口径作对照。
-> 与 Goal 开关（`todo/2026-12-04-user-message-goal-toggle-parity.md`）没有依赖，不合并实现。
+> 与 Goal 开关（`done/2026-12-04-user-message-goal-toggle-parity.md`）没有依赖，不合并实现。
 
 ### 8.0 口径
 
