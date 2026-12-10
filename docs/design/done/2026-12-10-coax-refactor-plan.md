@@ -392,7 +392,7 @@ View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自
 | PF2 5,000 行 diff | `probe.ps1 shot diff-5k -Full` 3/3：`[DP0] diffBuildMs=4.5 rows=5051`、`[DP1] firstFrameMs=623.7 realized=31`、`[DP2] p50=150.68 p95=229.54 max=236.54 realizedMax=32`、`[DP3] virtualized ok=True realized=32/5051`（`artifacts/probe/r2-diff5k`） |
 | 图片预览（mock） | `probe.ps1 shot visual -Full` 1/1：`[V2.11] long-seed rows=1840`、`[V2.10] pf-image ok=True renderedThumbs=1`（`artifacts/probe/r2-visual`） |
 | 图片预览（`-Live` 长会话） | `probe.ps1 shot visual -Live -Full -GrokHome …` 1/1：实发 agent 会话 `rows=242`，`66-long-history-image.png` 中可见「Coax 图片预览」缩略图（`artifacts/probe/r2-live-visual`） |
-| NativeAOT 发布 | `desktop/build-aot.ps1 -NoKill`：`Coax.Desktop.exe` 44.3 MB / `Coax.MockAgent.exe` 5.1 MB / `Coax.AcpHost.exe` 4.4 MB，`.publish-form-win-x64-aot.txt = aot`，`Generating native code` 三份均完成（`artifacts/win-x64-aot`） |
+| NativeAOT 发布 | `desktop/build-aot.ps1 -NoKill`：`Coax.Desktop.exe` 44.3 MB / `Coax.MockAgent.exe` 5.1 MB / `Coax.AcpHost.exe` 4.4 MB，`.publish-form-win-x64-aot.txt = aot`，`Generating native code` 三份均完成（`artifacts/win-x64-aot`）；`Coax.Spike.exe` 同步发布到 `artifacts/win-x64-aot-spike`（76.3 MiB / 15 files / PDB 0） |
 | 全量探针 | `probe.ps1 shot fold -Full` 35/35，250.1 s（`artifacts/probe/r2-fold`） |
 | 并发用例 flake | `AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 由固定 30 次改为有界重试到观测到 CAS 冲突；单跑 5/5 通过，全量 628/628 |
 
@@ -402,4 +402,4 @@ View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自
 
 - 真实壁纸层由 `probe.ps1 shot wallpaper` 取证（进程内真实 PNG → 解码 → cover 摆位，两层 `ImageBrush`，`artifacts/probe/r1-wallpaper`）；带用户主题包的最终目视仍以实际主题为准。
 - `-Live` 回归已覆盖终端页、页签图标、主题恢复与图片预览长会话：`probe.ps1 shot terminal-pages -Live` 1/1（`artifacts/probe/r1-live-terminal`），`probe.ps1 shot visual -Live -Full` 1/1（`artifacts/probe/r2-live-visual`，`66-long-history-image.png` 可见缩略图）。
-- NativeAOT 产物已发布并留存形态标记（`artifacts/win-x64-aot`，`Coax.Desktop.exe` 44.3 MB）；`Coax.Spike` AOT 场景与 CI `aot-gate` 仍按推送前口径执行（全量 22 场景约 615 s）。
+- NativeAOT 产物已发布并留存形态标记（`artifacts/win-x64-aot`，`Coax.Desktop.exe` 44.3 MB；`Coax.Spike.exe` 在 `artifacts/win-x64-aot-spike`）；CI `aot-gate` 的全量 22 场景约 615 s 仍按推送前口径执行。
