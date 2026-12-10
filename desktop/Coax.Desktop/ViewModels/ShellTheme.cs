@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
@@ -18,6 +19,9 @@ public sealed partial class ShellTheme : ObservableObject
 {
     /// <summary>进程级唯一实例；窗口关闭也不释放（主题属于进程外观，不属于某个工作区）。</summary>
     public static ShellTheme Shared { get; } = new();
+
+    /// <summary>UI 调度边界（组合根可替换；默认 Avalonia 实现）。</summary>
+    public static IUiDispatcher Ui { get; set; } = AvaloniaUiDispatcher.Shared;
 
     private ShellTheme() { }
 
@@ -316,7 +320,7 @@ public sealed partial class ShellTheme : ObservableObject
             frame.Adopted = true;
             announce?.Invoke(frame.Log);
         }
-        if (defer) Dispatcher.UIThread.Post(Apply);
+        if (defer) Ui.Post(Apply);
         else Apply();
     }
 

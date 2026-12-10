@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Text.Json.Nodes;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
@@ -13,6 +14,7 @@ namespace Coax.Desktop.ViewModels;
 /// </summary>
 public sealed class SessionRuntime
 {
+    private readonly IUiDispatcher _ui;
     /// <summary>本地标签 id（与 ACP 的 sessionId 分开：会话早期还没有 sessionId）。</summary>
     public required string LocalId { get; init; }
 
@@ -350,8 +352,8 @@ public sealed class SessionRuntime
         }
         if (_absorbedScheduled) return;
         _absorbedScheduled = true;
-        Avalonia.Threading.Dispatcher.UIThread.Post(RemoveAbsorbedRows,
-            Avalonia.Threading.DispatcherPriority.Send);
+        _ui.Post(RemoveAbsorbedRows,
+            UiDispatchPriority.Send);
     }
 
     private bool _absorbedScheduled;
@@ -467,8 +469,9 @@ public sealed class SessionRuntime
 
     private readonly Lazy<PendingUpdateQueue> _pendingUpdates;
 
-    public SessionRuntime()
+    public SessionRuntime(IUiDispatcher? ui = null)
     {
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
         _rows.CollectionChanged += OnRowsChanged;
         // 懒建 + 线程安全：读线程（入队）与 UI 线程（排空）可能同时首次触达，
         // 而溢出文件名要用构造后才赋值的 LocalId。
@@ -510,7 +513,7 @@ public sealed class SessionRuntime
         if (Rows.Count <= RowLimit && RowChars <= CharLimit &&
             EstimateBytes(chars, Rows.Count) <= granted) return;
         _trimScheduled = true;
-        Avalonia.Threading.Dispatcher.UIThread.Post(TrimToLimit, Avalonia.Threading.DispatcherPriority.Background);
+        _ui.Post(TrimToLimit, UiDispatchPriority.Background);
     }
 
     /// <summary>把最旧的行裁到上限内：先从渲染窗口摘掉，再释放行内图片与工具行索引。</summary>
@@ -657,10 +660,10 @@ public sealed class SessionRuntime
     {
         var target = Math.Max(keep, Rows.Count - ProtectedStart);
         if (Rows.Count <= target) return;
-        if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        if (!_ui.CheckAccess())
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => TrimToCore(target),
-                Avalonia.Threading.DispatcherPriority.Background);
+            _ui.Post(() => TrimToCore(target),
+                UiDispatchPriority.Background);
             return;
         }
         TrimToCore(target);

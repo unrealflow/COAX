@@ -23,6 +23,7 @@ using Avalonia.VisualTree;
 using Coax.Acp;
 using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -141,6 +142,14 @@ public partial class MainWindow : Window
     {
         StartTrace.Mark("window.ctor.begin");
         InitializeComponent();
+        // 剪贴板 / 窗口服务需要一个窗口根：本窗口是主宿主，关闭时摘掉。
+        AvaloniaClipboardService.Shared.RootProvider = () => TopLevel.GetTopLevel(this);
+        AvaloniaWindowService.Shared.Attach(this);
+        Closed += (_, _) =>
+        {
+            AvaloniaClipboardService.Shared.RootProvider = null;
+            AvaloniaWindowService.Shared.Detach(this);
+        };
         // 定时器引用实例方法，字段初始化器里写不了（CS0236），放到构造里建。
         _anchorTimer = new DispatcherTimer(
             TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) => AnchorTick());
@@ -6946,22 +6955,7 @@ string ComposerChildren(string shellName)
 
     // ── S7：后台会话完成时闪任务栏（窗口在前台或开关关闭时不动） ──
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FlashInfo
-    {
-        public uint Size;
-        public IntPtr Hwnd;
-        public uint Flags;
-        public uint Count;
-        public uint Timeout;
-    }
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool FlashWindowEx(ref FlashInfo info);
-
-    /// <summary>本轮进程里真正发出过几次任务栏闪烁（S7 取证读它）。</summary>
-    private int _flashCount;
+    private static AvaloniaWindowService Windows => AvaloniaWindowService.Shared;
 
     private void OnSessionAttention(SessionRuntime runtime, string kind)
     {
@@ -6981,37 +6975,13 @@ string ComposerChildren(string shellName)
     /// <summary>S7 取证：走一遍「后台会话需要提示」的判断，返回是否真的闪了。</summary>
     internal string ProbeAttention(bool focused, bool quiet = true, bool? enabled = null)
     {
-        var before = _flashCount;
+        var before = Windows.FlashCount;
         var decision = AttentionDecision(focused, quiet, enabled);
         if (decision == "flash") FlashTaskbar();
-        return $"decision={decision} flashed={_flashCount - before}";
+        return $"decision={decision} flashed={Windows.FlashCount - before}";
     }
 
-    private void FlashTaskbar()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (handle == IntPtr.Zero) return;
-        var info = new FlashInfo
-        {
-            Size = (uint)Marshal.SizeOf<FlashInfo>(),
-            Hwnd = handle,
-            // FLASHW_ALL：标题栏 + 任务栏按钮各闪 4 次后自行停止，不做无限循环。
-            Flags = 0x3,
-            Count = 4,
-        };
-        try
-        {
-            // 计数按「已请求闪烁」记：静默取证时窗口不在前台，FlashWindowEx 可能返回 false，
-            // 但任务栏提示确实发出去了（S7 的 notified 语义就是它）。
-            _flashCount++;
-            FlashWindowEx(ref info);
-        }
-        catch
-        {
-            // 闪烁只是提示，失败不影响会话状态。
-        }
-    }
+    private void FlashTaskbar() => Windows.FlashTaskbar();
 
     private void OpenFile(string file)
     {
@@ -9047,7 +9017,7 @@ string ComposerChildren(string shellName)
         {
             await using var host = new McpBridge(
                 Environment.CurrentDirectory, "probe-token",
-                (name, _, _) => Task.FromResult(name == "view_image"
+                (name, _, _, _) => Task.FromResult(name == "view_image"
                     ? new JsonObject
                     {
                         ["ok"] = true,
@@ -9055,9 +9025,9 @@ string ComposerChildren(string shellName)
                         ["mime"] = "image/png",
                     }
                     : new JsonObject { ["ok"] = true }),
-                (_, _, _) => Task.FromResult(new JsonObject()),
-                (_, _, _) => Task.FromResult(new JsonObject()),
-                (_, _, _) => Task.FromResult(new JsonObject()));
+                (_, _, _, _) => Task.FromResult(new JsonObject()),
+                (_, _, _, _) => Task.FromResult(new JsonObject()),
+                (_, _, _, _) => Task.FromResult(new JsonObject()));
             var call = new JsonObject
             {
                 ["jsonrpc"] = "2.0",

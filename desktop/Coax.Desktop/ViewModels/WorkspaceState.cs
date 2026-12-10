@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Text.Json.Nodes;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -27,6 +28,9 @@ public sealed class WorkspaceState
 {
     public required string Cwd { get; init; }
     public required string WorkspaceId { get; init; }
+
+    /// <summary>UI 调度边界：由组合根注入，面板 VM 构造时透传。</summary>
+    public IUiDispatcher Ui { get; init; } = AvaloniaUiDispatcher.Shared;
 
     // ── 工作区级服务（按需建运行时） ──
     public WorkspaceRuntime? Runtime;
@@ -76,7 +80,7 @@ public sealed class WorkspaceState
             if (_fileViewer is null)
             {
                 Services.StartTrace.Mark("panel.create:fileviewer");
-                _fileViewer = new FileViewerViewModel(Cwd);
+                _fileViewer = new FileViewerViewModel(Cwd, Ui);
             }
             return _fileViewer;
         }
@@ -114,7 +118,7 @@ public sealed class WorkspaceState
             if (_vpnPanel is null)
             {
                 Services.StartTrace.Mark("panel.create:vpn");
-                _vpnPanel = new VpnPanelViewModel(Vpn);
+                _vpnPanel = new VpnPanelViewModel(Vpn, Ui);
             }
             return _vpnPanel;
         }

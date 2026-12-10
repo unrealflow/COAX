@@ -1326,7 +1326,7 @@ public partial class MainWindow
             idempotentRight = right;
             idempotentFirst = left.Text;
             // 物理摘除还排在回调之后：先验证「已标记 + 立刻全量重建」不会再吸收一次。
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
             vm.NormalizeDisplayRuns();
             var immediateOk = left.Text == a + b;
             return $"absorbcheck.setup first=\"{idempotentFirst}\" rightInRows={runtime.Rows.Contains(right)} " +
@@ -1343,7 +1343,7 @@ public partial class MainWindow
             var a = "折叠时序样本：幂等左段。";
             var b = "折叠时序样本：幂等右段。";
             var rightInRows = idempotentRight is not null && runtime.Rows.Contains(idempotentRight);
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
             vm.NormalizeDisplayRuns();
             var rebuilt = left.Text;
             var thoughtRows = vm.Rows.Count(t => ReferenceEquals(t, left) || ReferenceEquals(t, idempotentRight));
@@ -1375,11 +1375,11 @@ public partial class MainWindow
             {
                 runtime.SuppressRowEvents = false;
             }
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
             var first = left.Text;
             var rightInRows = runtime.Rows.Contains(right);
             vm.NormalizeDisplayRuns();
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
             return $"absorbcheck.source rightInRows={rightInRows} firstOk={first == a + b} " +
                    $"rebuiltOk={left.Text == a + b} thoughtRows=" +
                    $"{vm.Rows.Count(t => ReferenceEquals(t, left) || ReferenceEquals(t, right))}";
@@ -1410,7 +1410,7 @@ public partial class MainWindow
                 .Any(batch => batch.Entries.Contains(thought));
             var hiddenTop = !vm.DisplayRows.Contains(thought);
             // 走真实更新入口：AppendThought 看见最后一行是已结束思考 → 复活 + 释放组内条目。
-            ((ISessionControllerHost)vm).ApplyUpdate(runtime, new GrokUpdate(
+            vm.SessionHost.ApplyUpdate(runtime, new GrokUpdate(
                 GrokUpdateKind.AgentThoughtChunk, "agent_thought_chunk", runtime.SessionId,
                 "折叠时序样本：复活分片。", null, [], new JsonObject(), new JsonObject()));
             var standalone = vm.DisplayRows.Contains(thought);
@@ -1946,7 +1946,7 @@ public partial class MainWindow
             {
                 runtime.SuppressRowEvents = false;
             }
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
             vm.NormalizeDisplayRuns();
             return $"thought.end.setup fold={row.FoldMode} running={row.IsRunning} seq={row.Seq}";
         });
@@ -2074,7 +2074,7 @@ public partial class MainWindow
             {
                 runtime.SuppressRowEvents = false;
             }
-            ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+            vm.SessionHost.RebuildDisplayWindow(runtime);
         });
         await SettleAsync();
         var grown = await ReadThoughtFoldSnapshotAsync(row);
@@ -2153,7 +2153,7 @@ public partial class MainWindow
                 {
                     runtime.SuppressRowEvents = false;
                 }
-                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+                vm.SessionHost.RebuildDisplayWindow(runtime);
                 vm.NormalizeDisplayRuns();
             });
             if (created is not { } row)
@@ -2184,7 +2184,7 @@ public partial class MainWindow
                 {
                     runtime.SuppressRowEvents = false;
                 }
-                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+                vm.SessionHost.RebuildDisplayWindow(runtime);
             });
 
             var samples = new List<(double Top, double Offset, double Extent, int Frame)>();
@@ -2276,7 +2276,7 @@ public partial class MainWindow
                 {
                     runtime.SuppressRowEvents = false;
                 }
-                ((ISessionControllerHost)vm).RebuildDisplayWindow(runtime);
+                vm.SessionHost.RebuildDisplayWindow(runtime);
             });
             await SettleAsync();
             var settled = await ReadThoughtFoldSnapshotAsync(row);

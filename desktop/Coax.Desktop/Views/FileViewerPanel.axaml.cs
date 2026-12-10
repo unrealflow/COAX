@@ -37,14 +37,12 @@ public partial class FileViewerPanel : UserControl
         {
             _attached.Tabs.CollectionChanged -= OnTabsChanged;
             _attached.PropertyChanged -= OnViewerPropertyChanged;
-            _attached.RequestClipboardText -= OnClipboardTextRequested;
             _attached.ScrollToLineRequested -= OnScrollToLineRequested;
         }
         _attached = vm;
         if (vm is null) return;
         vm.Tabs.CollectionChanged += OnTabsChanged;
         vm.PropertyChanged += OnViewerPropertyChanged;
-        vm.RequestClipboardText += OnClipboardTextRequested;
         vm.ScrollToLineRequested += OnScrollToLineRequested;
         ScrollActiveTabIntoView();
     }
@@ -149,13 +147,6 @@ public partial class FileViewerPanel : UserControl
         if (index < 0 || _lines is null) return;
         var container = _lines.ContainerFromIndex(index);
         (container as Control)?.BringIntoView();
-    }
-
-    private void OnClipboardTextRequested(string text)
-    {
-        var transfer = new Avalonia.Input.DataTransfer();
-        transfer.Add(Avalonia.Input.DataTransferItem.CreateText(text));
-        _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetDataAsync(transfer);
     }
 
     private void OnTabContextRequested(object? sender, ContextRequestedEventArgs e)

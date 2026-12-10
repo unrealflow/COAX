@@ -162,7 +162,7 @@ public sealed class CodeText : ContentControl
                 if (!CanRun(generation, cts)) return true;
                 Commit(body);
                 return true;
-            }, cts.Token, ReportError);
+            }, cts.Token, ReportError, "CodeText.tokens");
             return;
         }
 
@@ -177,7 +177,7 @@ public sealed class CodeText : ContentControl
             if (!cursor.Advance(ChunkBudgetMs)) return false;
             Content = block;
             return true;
-        }, cts.Token, ReportError);
+        }, cts.Token, ReportError, "CodeText.tokens");
     }
 
     private bool CanRun(long generation, CancellationTokenSource cts) =>

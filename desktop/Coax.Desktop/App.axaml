@@ -4,6 +4,7 @@
              xmlns:svc="using:Coax.Desktop.Services"
              xmlns:ctl="using:Coax.Desktop.Controls"
              xmlns:conv="using:Coax.Desktop.Converters"
+             xmlns:views="using:Coax.Desktop.Views"
              xmlns:semi="https://irihi.tech/semi"
              xmlns:sys="using:System"
              x:Class="Coax.Desktop.App"
@@ -193,6 +194,9 @@
   </Application.Styles>
 
   <Application.DataTemplates>
+
+    <!-- 显式 VM → View 映射（AOT 安全）；未登记类型返回 false，交给下面的模板。 -->
+    <views:ViewLocator />
 
     <!-- 你 -->
     <DataTemplate x:DataType="vm:UserRow">

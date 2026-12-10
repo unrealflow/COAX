@@ -461,6 +461,5 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         OnPropertyChanged(nameof(FeishuText));
     }
 
-    private static string Truncate(string text, int max) =>
-        text.Length <= max ? text : text[..max] + "…";
+    private static string Truncate(string text, int max) => GraphemeTruncation.Truncate(text, max);
 }

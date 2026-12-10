@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -76,21 +76,24 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private readonly Func<string> _currentCwd;
     private readonly Action _close;
     private readonly Action<string>? _toast;
-    private readonly DispatcherTimer _refreshTimer;
+    private readonly IUiDispatcher _ui;
+    private readonly IUiTimer _refreshTimer;
     private List<AutomationTaskRow> _all = [];
 
     public AutomationPageViewModel(Func<IReadOnlyList<AutomationWorkspaceOption>> workspaces,
-        Func<string> currentCwd, Action close, Action<string>? toast = null)
+        Func<string> currentCwd, Action close, Action<string>? toast = null,
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
     {
         _workspaces = workspaces;
         _currentCwd = currentCwd;
         _close = close;
         _toast = toast;
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
         // 共享表可能从调度线程变更：只置脏标记，由 UI 定时器合并刷新（连续增删只刷一次）。
         AutomationService.ChangedShared += MarkDirty;
         // 计时器只在共享表变更后短时运行：空闲时不留下 4 次/秒的唤醒（CPU 与耗电）。
-        _refreshTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background,
-            (_, _) => FlushDirty());
+        _refreshTimer = (scheduler ?? AvaloniaUiScheduler.Shared)
+            .Create(TimeSpan.FromMilliseconds(250), FlushDirty);
         _refreshTimer.Stop();
         RefreshWorkspaces();
         Refresh();
@@ -101,12 +104,12 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private void MarkDirty()
     {
         _dirty = true;
-        Dispatcher.UIThread.Post(() =>
+        _ui.Post(() =>
         {
             if (!_dirty) return;
             if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
             FlushDirty();
-        }, DispatcherPriority.Background);
+        }, UiDispatchPriority.Background);
     }
 
     private void FlushDirty()

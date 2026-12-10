@@ -4,9 +4,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop.ViewModels;
@@ -448,6 +448,8 @@ public partial class TerminalViewModel : ObservableObject
         _controlSearchStep = searchStep;
     }
     private readonly Action<Action> _post;
+    private readonly IUiScheduler _scheduler;
+    private readonly IClipboardService _clipboard;
     private readonly string _cwd;
     private readonly Osc133Parser? _history;
     private readonly TerminalProfileConfig? _profile;
@@ -488,10 +490,13 @@ public partial class TerminalViewModel : ObservableObject
     private (int Top, int Bottom) _decorated = (-1, -1);
 
     public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false,
-        TerminalProfileConfig? profile = null)
+        TerminalProfileConfig? profile = null, IUiScheduler? scheduler = null,
+        IClipboardService? clipboard = null)
     {
         _cwd = cwd;
         _post = post;
+        _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
+        _clipboard = clipboard ?? AvaloniaClipboardService.Shared;
         _profile = profile;
         _nonce = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
         if (shellIntegration && TerminalSettings.ShellIntegration)
@@ -510,7 +515,7 @@ public partial class TerminalViewModel : ObservableObject
             if (at >= 0 && at < Lines.Count) Lines[at].IsPromptStart = true;
             PromptBlocksChanged?.Invoke();
         };
-        _screen.ClipboardWrite += text => ClipboardWriteRequested?.Invoke(text);
+        _screen.ClipboardWrite += text => _ = _clipboard.SetTextAsync(text);
         // OSC 10/11/4 的查询回包：程序（如 nvim / 主题探测脚本）等这一行才继续。
         _screen.OscResponse += text =>
         {
@@ -565,9 +570,6 @@ public partial class TerminalViewModel : ObservableObject
 
     /// <summary>命令块变化（可跳到上一个 / 最后一个提示符）。</summary>
     public event Action? PromptBlocksChanged;
-
-    /// <summary>程序通过 OSC 52 请求写剪贴板。</summary>
-    public event Action<string>? ClipboardWriteRequested;
 
     /// <summary>面板需要把某一行滚进视口（命令导航 / 搜索命中）。</summary>
     public event Action<int>? ScrollToLineRequested;
@@ -1531,10 +1533,10 @@ public partial class TerminalViewModel : ObservableObject
     private bool _visible = true;
     private bool _hiddenDirty;
     private long _hiddenRenderTicks;
-    private DispatcherTimer? _hiddenTimer;
+    private IUiTimer? _hiddenTimer;
     // 同步输出（DECSET 2026）期间攒着的画面，等 ?2026l 或兜底计时器到达再落行集合。
     private bool _syncPending;
-    private DispatcherTimer? _syncTimer;
+    private IUiTimer? _syncTimer;
 
     /// <summary>
     /// 页签是否可见。不可见时 VT 照常解析，但行集合按 4 Hz 同步（R7 后台页签节流）；
@@ -1680,15 +1682,14 @@ public partial class TerminalViewModel : ObservableObject
     {
         if (_syncTimer is null)
         {
-            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-            _syncTimer.Tick += (_, _) =>
+            _syncTimer = _scheduler.Create(TimeSpan.FromMilliseconds(120), () =>
             {
                 _syncTimer!.Stop();
                 if (!_syncPending) return;
                 _syncPending = false;
                 RenderScreen();
                 ShowCursor();
-            };
+            });
         }
         if (!_syncTimer.IsEnabled) _syncTimer.Start();
     }
@@ -1710,15 +1711,14 @@ public partial class TerminalViewModel : ObservableObject
         }
         if (_hiddenTimer is null)
         {
-            _hiddenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HiddenRenderIntervalMs) };
-            _hiddenTimer.Tick += (_, _) =>
+            _hiddenTimer = _scheduler.Create(TimeSpan.FromMilliseconds(HiddenRenderIntervalMs), () =>
             {
                 _hiddenTimer!.Stop();
                 if (_visible || !_hiddenDirty) return;
                 _hiddenDirty = false;
                 _hiddenRenderTicks = Environment.TickCount64;
                 RenderScreen();
-            };
+            });
         }
         if (!_hiddenTimer.IsEnabled) _hiddenTimer.Start();
     }
