@@ -453,7 +453,7 @@ public sealed class MarkdownBlock : ContentControl
             if (index < lines.Count) return false;
             Finish();
             return true;
-        }, ct);
+        }, ct, null, "MarkdownBlock.progressive");
     }
 
     /// <summary>围栏分发：mermaid 画图、math/latex/tex 公式，其余按代码块渲染。</summary>

@@ -1,3 +1,4 @@
+using System;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Workers;
@@ -81,7 +82,10 @@ public sealed class McpToolSurface
 
     public string Cwd => _options.Cwd;
 
-    public Task<JsonObject> ToolsAsync(string name, JsonObject args, CancellationToken ct) => name switch
+    public Task<JsonObject> ToolsAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-tools", name, args, caller, () => ToolsCoreAsync(name, args, ct));
+
+    private Task<JsonObject> ToolsCoreAsync(string name, JsonObject args, CancellationToken ct) => name switch
     {
         "view_image" => ViewImageAsync(args, ct),
         "browser" => BrowserAsync(args, ct),
@@ -109,14 +113,20 @@ public sealed class McpToolSurface
         _ => true,
     };
 
-    public async Task<JsonObject> ContextAsync(string name, JsonObject args, CancellationToken ct) => name switch
+    public Task<JsonObject> ContextAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-context", name, args, caller, () => ContextCoreAsync(name, args, ct));
+
+    private async Task<JsonObject> ContextCoreAsync(string name, JsonObject args, CancellationToken ct) => name switch
     {
         "host_context" => await HostContextAsync(args).ConfigureAwait(false),
         "ask_user" => await AskUserAsync(args, ct).ConfigureAwait(false),
         _ => Error("unknown-tool", "chatacp-context 无此工具：" + name),
     };
 
-    public async Task<JsonObject> WciAsync(string name, JsonObject args, CancellationToken ct)
+    public Task<JsonObject> WciAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-wci", name, args, caller, () => WciCoreAsync(name, args, ct));
+
+    private async Task<JsonObject> WciCoreAsync(string name, JsonObject args, CancellationToken ct)
     {
         switch (name)
         {
@@ -131,7 +141,10 @@ public sealed class McpToolSurface
         }
     }
 
-    public async Task<JsonObject> WorkersAsync(string name, JsonObject args, CancellationToken ct)
+    public Task<JsonObject> WorkersAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-workers", name, args, caller, () => WorkersCoreAsync(name, args, caller, ct));
+
+    private async Task<JsonObject> WorkersCoreAsync(string name, JsonObject args, string caller, CancellationToken ct)
     {
         if (name != "workers") return Error("unknown-tool", "chatacp-workers 无此工具：" + name);
         var action = Json.StrOf(args, "action") ?? WorkersToolMode.List;
@@ -139,7 +152,10 @@ public sealed class McpToolSurface
             return Error("WORKERS_BAD_MODE", "未知 action：" + action);
 
         // 角色门控：worker 调用方默认只读（对齐 agents.json workers.injectMcpToWorkers=readonly）。
-        var callerRole = Json.StrOf(args, "callerRole") ?? "primary";
+        // 身份以桥层鉴权后的 token 为准，args.callerRole 只作为 primary 侧的自述补充。
+        var callerRole = string.Equals(caller, McpPolicy.WorkerCaller, StringComparison.Ordinal)
+            ? McpPolicy.WorkerCaller
+            : Json.StrOf(args, "callerRole") ?? McpPolicy.PrimaryCaller;
         if (callerRole == "worker" && WorkersToolMode.Mutation.Contains(action) && !_options.AllowWorkerSpawn)
             return Error("WORKERS_READONLY", "worker 身份只允许 list / wait / sessions（allowWorkerSpawn=false）");
 
@@ -701,6 +717,48 @@ public sealed class McpToolSurface
         }
         return list;
     }
+
+    // ─────────────────────── 审计与 capability ───────────────────────
+
+    /// <summary>写能力 + 审计的统一入口：未授权来源明确失败，所有结果落审计行。</summary>
+    private async Task<JsonObject> AuditedAsync(string server, string tool, JsonObject args,
+        string caller, Func<Task<JsonObject>> run)
+    {
+        var started = Environment.TickCount64;
+        if (!McpPolicy.CanWrite(caller, _options.AllowWorkerSpawn) &&
+            McpPolicy.RequiresWrite(server, tool, args))
+        {
+            var denied = Error("MCP_FORBIDDEN", $"调用来源 {caller} 没有写能力：{server}/{tool}");
+            Audit(server, tool, args, caller, "denied", "write-capability", started);
+            return denied;
+        }
+
+        try
+        {
+            var result = await run().ConfigureAwait(false);
+            var error = Json.StrOf(result, "error");
+            Audit(server, tool, args, caller, error is null ? "ok" : "error", error, started);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Audit(server, tool, args, caller, "exception", ex.GetType().Name, started);
+            throw;
+        }
+    }
+
+    private void Audit(string server, string tool, JsonObject args, string caller,
+        string outcome, string? reason, long started)
+    {
+        var (keys, chars) = McpAuditEntry.Summarize(args);
+        var entry = new McpAuditEntry(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), caller, server, tool,
+            outcome, reason, keys, chars, Environment.TickCount64 - started);
+        McpAuditLog.Append(_options.Cwd, entry, _log);
+        AuditRecorded?.Invoke(entry);
+    }
+
+    /// <summary>审计回调（诊断面板 / 探针订阅）；落盘由 <see cref="McpAuditLog"/> 负责。</summary>
+    public event Action<McpAuditEntry>? AuditRecorded;
 
     // ─────────────────────────── 小工具 ────────────────────────────────────
 

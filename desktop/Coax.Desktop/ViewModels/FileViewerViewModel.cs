@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -102,6 +103,8 @@ public sealed partial class EditorTab : ObservableObject
 /// </summary>
 public partial class FileViewerViewModel : ObservableObject
 {
+    private readonly IUiDispatcher _ui;
+    private readonly IClipboardService _clipboard;
     // 各语言关键字（按需扩充）。
     private static readonly HashSet<string> CsKeywords = new()
     {
@@ -136,10 +139,13 @@ public partial class FileViewerViewModel : ObservableObject
         "case","esac","in","select","until","time",
     };
 
-    public FileViewerViewModel(string root)
+    public FileViewerViewModel(string root, IUiDispatcher? ui = null, IClipboardService? clipboard = null)
     {
         Root = root;
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _clipboard = clipboard ?? AvaloniaClipboardService.Shared;
         Breadcrumbs = [];
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
     }
 
     public string Root { get; }
@@ -341,7 +347,7 @@ public partial class FileViewerViewModel : ObservableObject
         {
             var path = _watchedPath;
             if (path is null) return;
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            _ui.Post(() =>
             {
                 if (!string.Equals(_watchedPath, path, StringComparison.OrdinalIgnoreCase)) return;
                 if (!File.Exists(path))
@@ -376,8 +382,7 @@ public partial class FileViewerViewModel : ObservableObject
 
     public bool HasTabs => Tabs.Count > 0;
 
-    /// <summary>复制路径类菜单项：由视图层落到剪贴板。</summary>
-    public event Action<string>? RequestClipboardText;
+    /// <summary>复制路径类菜单项：走 <see cref="IClipboardService"/>。</summary>
 
     /// <summary>页签激活（点击页签 / 打开 / 关闭后接替）：宿主据此在文件树里定位。</summary>
     public event Action<string>? TabActivated;
@@ -559,18 +564,18 @@ public partial class FileViewerViewModel : ObservableObject
 
     public void CopyPathOf(EditorTab? tab)
     {
-        if (tab is not null) RequestClipboardText?.Invoke(tab.Path);
+        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Path);
     }
 
     public void CopyRelativePathOf(EditorTab? tab)
     {
         if (tab is null) return;
-        RequestClipboardText?.Invoke(Path.GetRelativePath(Root, tab.Path));
+        _ = _clipboard.SetTextAsync(Path.GetRelativePath(Root, tab.Path));
     }
 
     public void CopyNameOf(EditorTab? tab)
     {
-        if (tab is not null) RequestClipboardText?.Invoke(tab.Name);
+        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Name);
     }
 
     public void RevealInExplorerOf(EditorTab? tab)
@@ -715,7 +720,7 @@ public partial class FileViewerViewModel : ObservableObject
                 }
                 catch (Exception ex)
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    _ui.Post(() =>
                     {
                         if (token != _loadGeneration) return;
                         ErrorText = "解析失败：\n" + ex.Message;
@@ -724,7 +729,7 @@ public partial class FileViewerViewModel : ObservableObject
                     return;
                 }
 
-                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                _ui.Post(() =>
                 {
                     if (token != _loadGeneration)
                     {

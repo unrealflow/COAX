@@ -64,6 +64,8 @@
     <PackageReference Include="Semi.Avalonia" Version="12.1.0.2" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- 组合根（M2）：显式注册服务，不扫描程序集（NativeAOT 裁剪安全）。 -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
     <!-- P4：终端渲染/交互层（XTerm.NET + Porta.Pty 随包带传递依赖）。回退开关 COAX_TERMINAL_LEGACY=1。 -->
     <PackageReference Include="Iciclecreek.Avalonia.Terminal" Version="4.1.4" />
   </ItemGroup>
@@ -75,6 +77,8 @@
   <ItemGroup>
     <!-- 定向回归（Coax.Spike）：调度器 / 复核回路需要驱动内部入口，不改公开面。 -->
     <InternalsVisibleTo Include="Coax.Spike" />
+    <!-- 桌面端单测（Coax.Desktop.Tests）：直接驱动调度器队列与纯逻辑内部入口。 -->
+    <InternalsVisibleTo Include="Coax.Desktop.Tests" />
   </ItemGroup>
 
 </Project>

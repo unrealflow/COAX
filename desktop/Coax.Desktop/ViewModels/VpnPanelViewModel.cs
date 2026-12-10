@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia;
-using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -59,11 +58,13 @@ public sealed partial class VpnGroupRow : ObservableObject
 public sealed partial class VpnPanelViewModel : ObservableObject
 {
     private readonly VpnService _service;
+    private readonly IUiDispatcher _ui;
     private string? _subscriptionUrl;
 
-    public VpnPanelViewModel(VpnService service)
+    public VpnPanelViewModel(VpnService service, IUiDispatcher? ui = null)
     {
         _service = service;
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
         _status = service.Status;
         _statusText = service.StatusText;
         _subscriptionUrl = ReadSubscriptionUrl();
@@ -184,21 +185,9 @@ public sealed partial class VpnPanelViewModel : ObservableObject
 
     private void OnServiceChanged()
     {
-        // 无 Avalonia 应用（单测 / 无头宿主）时不碰 Dispatcher，直接同步
-        if (Application.Current is null)
-        {
-            Sync();
-            return;
-        }
-        try
-        {
-            if (Dispatcher.UIThread.CheckAccess()) Sync();
-            else Dispatcher.UIThread.Post(Sync);
-        }
-        catch
-        {
-            Sync();
-        }
+        // 服务事件可能来自任意线程：UI 线程直接刷新，其余线程投回 UI 线程。
+        if (_ui.CheckAccess()) Sync();
+        else _ui.Post(Sync);
     }
 
     private static string? ReadSubscriptionUrl()

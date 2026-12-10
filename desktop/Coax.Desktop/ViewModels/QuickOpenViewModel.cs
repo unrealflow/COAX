@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
-using Avalonia.Threading;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -14,16 +14,20 @@ public sealed partial class QuickOpenViewModel : ObservableObject
 {
     private readonly Func<string> _root;
     private readonly Action<string> _open;
-    private readonly DispatcherTimer _debounce;
+    private readonly IUiDispatcher _ui;
+    private readonly IUiScheduler _scheduler;
+    private readonly IUiTimer _debounce;
     private int _version;
     private string _lastQuery = "\u0000";
 
-    public QuickOpenViewModel(Func<string> root, Action<string> open)
+    public QuickOpenViewModel(Func<string> root, Action<string> open,
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
     {
         _root = root;
         _open = open;
-        _debounce = new DispatcherTimer(TimeSpan.FromMilliseconds(45), DispatcherPriority.Background,
-            (_, _) => RunSearch());
+        _ui = ui ?? AvaloniaUiDispatcher.Shared;
+        _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
+        _debounce = _scheduler.Create(TimeSpan.FromMilliseconds(45), RunSearch);
         _debounce.Stop();
     }
 
@@ -72,7 +76,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         StatusText = "正在准备文件索引…";
         Refresh(cancelDebounce: true);
         var root = _root();
-        QuickOpenService.EnsureBuilt(root, () => Dispatcher.UIThread.Post(() =>
+        QuickOpenService.EnsureBuilt(root, () => _ui.Post(() =>
         {
             if (!IsOpen) return;
             Loading = false;
@@ -134,7 +138,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         _ = Task.Run(() =>
         {
             var hits = QuickOpenService.Search(root, query, 40);
-            Dispatcher.UIThread.Post(() => Apply(hits, version));
+            _ui.Post(() => Apply(hits, version));
         });
     }
 

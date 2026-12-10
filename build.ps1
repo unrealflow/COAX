@@ -54,7 +54,10 @@ $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $publishScript = Join-Path $desktop 'publish.ps1'
-$testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'
+$testProjects = @(
+    (Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'),
+    (Join-Path $desktop 'Coax.Desktop.Tests\Coax.Desktop.Tests.csproj')
+)
 
 # 随包 ConPTY 二进制不入库：编译前补齐（下载失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop 'Coax.Desktop\conpty\win-x64\conpty.dll'
@@ -356,9 +359,11 @@ else {
 Write-Output ("ELAPSED {0:N1}s" -f ((Get-Date) - $started).TotalSeconds)
 
 if ($Tests) {
-    if (-not (Test-Path $testProject)) { Write-Output "MISSING-PROJECT $testProject"; exit 2 }
-    dotnet test $testProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
-    if ($LASTEXITCODE -ne 0) { Write-Output "TEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+    foreach ($testProject in $testProjects) {
+        if (-not (Test-Path $testProject)) { Write-Output "MISSING-PROJECT $testProject"; exit 2 }
+        dotnet test $testProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+        if ($LASTEXITCODE -ne 0) { Write-Output "TEST-FAILED $testProject exit=$LASTEXITCODE"; exit 1 }
+    }
     Write-Output 'TESTS-OK'
 }
 
