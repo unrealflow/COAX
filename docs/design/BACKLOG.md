@@ -30,6 +30,7 @@
 | `settings-scroll` / `font-switch` / `code-block` 长帧 | `done/2026-12-09-perf-scenes-triage.md` §4.1 / §4.3 / §4.4 | 暂缓，未排期（需真机目视或收益风险不匹配） |
 
 > 2026-12-10 第 1 轮复核：PF4、A3、F8、F3、A6、F1、D1 已完成，证据见 `done/2026-12-10-coax-refactor-plan.md` §10.3；按本表规则从待实现区删除。
+> 2026-12-10 第 2 轮复核：F5（file / terminal 命令族）、A3 完整组合根、A5 minidump、F7 唤醒 RSS 验收、PF1 冷启动构造数与 PF2 5,000 行 diff 帧读数、`-Live` 图片预览长会话、NativeAOT 发布均已补证，见同文件 §10.3 第 2 轮表；并发用例 `CasConflict_ExternalWriter_RetriesAndLands` 的原生 flake 已改为有界重试。
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 
