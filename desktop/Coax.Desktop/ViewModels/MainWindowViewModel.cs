@@ -277,7 +277,7 @@ public sealed partial class CommandItem(string name, string description, string 
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost, ISessionStreamHost
+public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost, ISessionStreamHost, IInspectorHost
 {
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
@@ -285,18 +285,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>会话编排宿主门面：SessionController 只依赖它，不直接持有本窗口 VM。</summary>
     public ISessionControllerHost SessionHost { get; }
-    private const int WireLineLimit = 400;
-
-    /// <summary>Inspector 通道 id：主会话 / worker（前缀 + workerId）/ 应用诊断日志。</summary>
-    private const string InsPrimaryChannelId = "primary";
-
     /// <summary>一条会话的主通道 id：带工作区与 LocalId，跨 Session / 跨工作区不混流。</summary>
     private static string PrimaryChannelFor(SessionRuntime runtime) =>
-        InsPrimaryChannelId + ":" + (runtime.Workspace?.WorkspaceId ?? "") + ":" + runtime.LocalId;
-
-    private const string InsWorkerPrefix = "worker:";
-
-    private const string InsAppChannelId = "app";
+        InspectorViewModel.PrimaryChannelId + ":" + (runtime.Workspace?.WorkspaceId ?? "") + ":" + runtime.LocalId;
 
     private ChangeTracker _changes => Runtime.Changes;
     private GrokSession? _session;
@@ -459,10 +450,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Details = new DetailsTabsViewModel(this);
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
+        Inspector = new InspectorViewModel(this);
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
         Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+        Inspector.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Composer.PropertyChanged += (_, e) =>
         {
             OnPropertyChanged(e.PropertyName);
@@ -824,12 +817,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>检查器通道 id 列表（每条会话一条 primary:ws:local）。</summary>
     internal IReadOnlyList<string> ProbeInsChannelIds()
     {
-        RefreshInsChannels();
+        Inspector.RefreshChannels();
         return InsChannels.Select(c => c.Id).ToList();
     }
 
     /// <summary>检查器报文桶数（取证：回收后应与通道列表一致，不随历史会话累积）。</summary>
-    internal int ProbeInsBufferCount => _insByChannel.Count;
+    internal int ProbeInsBufferCount => Inspector.BufferCount;
 
     /// <summary>页头探针（保留实例标识；胶囊已随盾牌移除）。</summary>
     internal string ProbeReviewGoal() =>
@@ -1678,6 +1671,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             PathSeen = path => QuickOpenService.Touch(state.Cwd, path),
         });
         state.Runtime = runtime;
+        // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。
+        runtime.Surface.AuditRecorded += entry =>
+        {
+            if (ReferenceEquals(state, _state)) Post(() => Inspector.NoteAudit(entry));
+        };
         // 源代码管理页同时列出 Git 表达不了的台账条目（工作区外 / 非 Git 工作区）。
         state.SourceControl.AttachChanges(runtime.Changes);
         StartTrace.Mark($"vm.runtime.built {clock.Elapsed.TotalMilliseconds:0.0}");
@@ -1706,11 +1704,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 只收当前工作区的 worker：后台工作区的通道行不在列表里，攒报文只会占内存。
         runtime.Workers.Wire += (id, direction, raw) =>
         {
-            if (ReferenceEquals(state, _state)) OnWire(InsWorkerPrefix + id, direction, raw);
+            if (ReferenceEquals(state, _state)) OnWire(InspectorViewModel.WorkerPrefix + id, direction, raw);
         };
         runtime.Workers.Changed += _ =>
         {
-            if (ReferenceEquals(state, _state)) Post(RefreshInsChannelsLight);
+        if (ReferenceEquals(state, _state)) Post(Inspector.RefreshChannelsLight);
         };
         runtime.Workers.Completed += notice =>
         {
@@ -2288,6 +2286,20 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     void ISessionStreamHost.ApplyTranscriptUpdate(GrokUpdate update, SessionRuntime target) => Apply(update, target);
     void ISessionStreamHost.NotifyHistoryRevealed() => HistoryRevealed?.Invoke();
 
+    // ── IInspectorHost：检查器的窗口侧接线 ──
+
+    IUiDispatcher IInspectorHost.Ui => _ui;
+    IReadOnlyList<SessionRuntime> IInspectorHost.SessionRuntimes => _sessionRuntimes;
+    SessionRuntime? IInspectorHost.ActiveSession => _activeSession;
+    bool IInspectorHost.IsBusy => IsBusy;
+    bool IInspectorHost.InspectorOpen => InspectorOpen;
+    bool IInspectorHost.RuntimeBuilt => _state.Runtime is not null;
+    string? IInspectorHost.WireLogPath => _wireLog?.Path;
+    IReadOnlyList<WorkerListItem> IInspectorHost.ListWorkers() => Runtime.Workers.List();
+    string IInspectorHost.ChannelIdFor(SessionRuntime runtime) => PrimaryChannelFor(runtime);
+    void IInspectorHost.ShowToast(string text) => ShowToast(text);
+    void IInspectorHost.CopyText(string text) => CopyRequested?.Invoke(text);
+
     void IComposerHost.OnComposerTextChanged(string value)
     {
         // 草稿按会话记：setter 每敲一次就同步到当前会话，切换标签 / 工作区时不丢也不串。
@@ -2461,23 +2473,15 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         return row is null ? Task.CompletedTask : CloseSessionTabAsync(row);
     }
 
-    /// <summary>Inspector 时间线：当前选中通道的报文（最新在上）。</summary>
-    public ObservableCollection<WireLine> WireLines { get; } = [];
+    // ── Inspector：报文检查器（实现见 InspectorViewModel，plan Phase 3 第 5 步） ──
 
-    /// <summary>Inspector 左导航的报文通道（nx `.ins-nav-item`）。</summary>
-    public ObservableCollection<InsChannelRow> InsChannels { get; } = [];
+    public InspectorViewModel Inspector { get; }
 
-    /// <summary>Inspector 详情卡的键值行（nx `.ins-kv`）。</summary>
-    public ObservableCollection<InsKvRow> InsKv { get; } = [];
-
-    /// <summary>Inspector 的步骤胶囊：按 ACP 方法族计数（nx `.ins-step-pill`）。</summary>
-    public ObservableCollection<InsStepRow> InsSteps { get; } = [];
-
-    /// <summary>每个通道的报文全量（时间线只显示当前选中通道；nx `.ins-timeline`）。</summary>
-    private readonly Dictionary<string, List<WireLine>> _insByChannel = new(StringComparer.Ordinal);
-
-    /// <summary>进程/报文/厂商通知等诊断日志：只在 inspector 里呈现，避免污染会话流。</summary>
-    public ObservableCollection<LogRow> Diagnostics { get; } = [];
+    public ObservableCollection<WireLine> WireLines => Inspector.WireLines;
+    public ObservableCollection<InsChannelRow> InsChannels => Inspector.InsChannels;
+    public ObservableCollection<InsKvRow> InsKv => Inspector.InsKv;
+    public ObservableCollection<InsStepRow> InsSteps => Inspector.InsSteps;
+    public ObservableCollection<LogRow> Diagnostics => Inspector.Diagnostics;
 
     /// <summary>可选主题包（进程级对象上的集合，切工作区不重建）。</summary>
     public ObservableCollection<string> ThemePacks => Theme.ThemePacks;
@@ -3556,31 +3560,29 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [ObservableProperty]
     private string _usageText = "";
 
-    /// <summary>Inspector 头部状态胶囊的文案与状态键（nx `.ins-pill[data-state]`）。</summary>
-    [ObservableProperty]
-    private string _insStateText = "未连接";
+    // ── Inspector 头 / 详情卡（实现见 InspectorViewModel） ──
 
-    [ObservableProperty]
-    private string _insStateKey = "idle";
-
-    /// <summary>Inspector 头部计数文本（nx `.ins-counts`）。</summary>
-    [ObservableProperty]
-    private string _insCountsText = "";
-
-    /// <summary>详情卡的运行标题 / 元信息（nx `.ins-run-name` / `.ins-run-meta`）。</summary>
-    [ObservableProperty]
-    private string _insRunName = "";
-
-    [ObservableProperty]
-    private string _insRunMeta = "";
-
-    /// <summary>选中的通道（nx `.ins-nav-item[data-selected]`）。</summary>
-    [ObservableProperty]
-    private InsChannelRow? _selectedInsChannel;
-
-    /// <summary>底部反馈（nx `.ins-footer-note`）。</summary>
-    [ObservableProperty]
-    private string _insFooterNote = "";
+    public string InsStateText { get => Inspector.InsStateText; set => Inspector.InsStateText = value; }
+    public string InsStateKey { get => Inspector.InsStateKey; set => Inspector.InsStateKey = value; }
+    public string InsCountsText { get => Inspector.InsCountsText; set => Inspector.InsCountsText = value; }
+    public string InsRunName { get => Inspector.InsRunName; set => Inspector.InsRunName = value; }
+    public string InsRunMeta { get => Inspector.InsRunMeta; set => Inspector.InsRunMeta = value; }
+    public InsChannelRow? SelectedInsChannel { get => Inspector.SelectedInsChannel; set => Inspector.SelectedInsChannel = value; }
+    public string InsFooterNote { get => Inspector.InsFooterNote; set => Inspector.InsFooterNote = value; }
+    public bool HasInsTimelineMore { get => Inspector.HasInsTimelineMore; set => Inspector.HasInsTimelineMore = value; }
+    public bool HasInsSelection => Inspector.HasInsSelection;
+    public bool NoInsSelection => Inspector.NoInsSelection;
+    public bool InsStateOk => Inspector.InsStateOk;
+    public bool InsStateRunning => Inspector.InsStateRunning;
+    public bool InsStateError => Inspector.InsStateError;
+    public bool InsTimelineEmpty => Inspector.InsTimelineEmpty;
+    public bool HasInsEvents => Inspector.HasInsEvents;
+    public string InsArchiveText => Inspector.InsArchiveText;
+    public IRelayCommand<InsChannelRow?> SelectInsChannelCommand => Inspector.SelectInsChannelCommand;
+    public IRelayCommand RefreshInspectorCommand => Inspector.RefreshInspectorCommand;
+    public IRelayCommand ClearInsChannelCommand => Inspector.ClearInsChannelCommand;
+    public IRelayCommand CopyInsTimelineCommand => Inspector.CopyInsTimelineCommand;
+    public IRelayCommand OpenInsArchiveCommand => Inspector.OpenInsArchiveCommand;
 
     /// <summary>用量条轨宽（由视图 SizeChanged 回读）：Avalonia 无百分比宽度绑定。</summary>
     [ObservableProperty]
@@ -3589,10 +3591,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>额度未知时 nx 用 `.ins-usage-fill[data-pct=unknown]{width:100%;opacity:.35}`。</summary>
     [ObservableProperty]
     private bool _insUsageUnknown = true;
-
-    /// <summary>时间线是否被条数上限截断（nx `.ins-timeline-more`）。</summary>
-    [ObservableProperty]
-    private bool _hasInsTimelineMore;
 
     [ObservableProperty]
     private string _quotaText = "未连接";
@@ -4171,31 +4169,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(WorkerDonutArc));
     }
 
-    /// <summary>是否有选中通道（`.ins-runview` 与 `.ins-empty` 的切换开关）。</summary>
-    public bool HasInsSelection => SelectedInsChannel is not null;
-
-    public bool NoInsSelection => SelectedInsChannel is null;
-
-    public bool InsStateOk => InsStateKey == "ok";
-
-    public bool InsStateRunning => InsStateKey == "running";
-
-    public bool InsStateError => InsStateKey == "error";
-
-    /// <summary>选中通道没有报文（nx `.ins-timeline-empty`）。</summary>
-    public bool InsTimelineEmpty => WireLines.Count == 0;
-
-    public bool HasInsEvents => WireLines.Count > 0;
-
     /// <summary>用量条填充宽：未知额度 = 满轨 + 35% 不透明度（nx `[data-pct=unknown]`）。</summary>
     public double InsUsageFillWidth => InsUsageTrackWidth <= 1
         ? 0
         : InsUsageUnknown
             ? InsUsageTrackWidth
             : Math.Clamp(InsUsageTrackWidth * QuotaPercent / 100.0, 0, InsUsageTrackWidth);
-
-    /// <summary>报文归档路径（nx `.ins-footer-filetext`）。</summary>
-    public string InsArchiveText => _wireLog?.Path ?? "未启用（未设 --wire-log 目录）";
 
     [ObservableProperty]
     private bool _paletteOpen;
@@ -4350,7 +4329,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         NotifyOverlayState();
         NotifyMainPanels();
-        if (value) RefreshInsChannels();
+        if (value) Inspector.RefreshChannels();
     }
 
     partial void OnSettingsOpenChanged(bool value)
@@ -4374,18 +4353,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     partial void OnQuotaPercentChanged(double value) => OnPropertyChanged(nameof(InsUsageFillWidth));
 
-    partial void OnSelectedInsChannelChanged(InsChannelRow? value) => RebuildInsDetail();
-
     partial void OnInsUsageTrackWidthChanged(double value) => OnPropertyChanged(nameof(InsUsageFillWidth));
 
     partial void OnInsUsageUnknownChanged(bool value) => OnPropertyChanged(nameof(InsUsageFillWidth));
-
-    partial void OnInsStateKeyChanged(string value)
-    {
-        OnPropertyChanged(nameof(InsStateOk));
-        OnPropertyChanged(nameof(InsStateRunning));
-        OnPropertyChanged(nameof(InsStateError));
-    }
 
     /// <summary>
     /// 从面板选中 slash 命令后回填 “/name ” 时抑制自动展开：刚收起的面板不该被回填文本立刻重开，
@@ -5427,7 +5397,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         };
         Post(() =>
         {
-            AppendInsEvent(line);
+            Inspector.Append(line);
             ReverseRequestText = _session is null
                 ? ""
                 : string.Join("  ", _session.ReverseRequestCounts.Select(kv => $"{kv.Key}×{kv.Value}"));
@@ -5435,30 +5405,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     }
 
     private static string NowClock() => DateTimeOffset.Now.ToString("HH:mm:ss");
-
-    /// <summary>把一条事件写进它的通道；该通道正被选中时，时间线同步插到最前面。</summary>
-    private void AppendInsEvent(WireLine line)
-    {
-        if (!_insByChannel.TryGetValue(line.Channel, out var list))
-        {
-            list = [];
-            _insByChannel[line.Channel] = list;
-        }
-        list.Insert(0, line);
-        while (list.Count > WireLineLimit) list.RemoveAt(list.Count - 1);
-
-        if (InsChannels.FirstOrDefault(c => c.Id == line.Channel) is { } channel) channel.Count = list.Count;
-        if (SelectedInsChannel?.Id == line.Channel)
-        {
-            WireLines.Insert(0, line);
-            while (WireLines.Count > WireLineLimit) WireLines.RemoveAt(WireLines.Count - 1);
-            HasInsTimelineMore = WireLines.Count >= WireLineLimit;
-            OnPropertyChanged(nameof(InsTimelineEmpty));
-            OnPropertyChanged(nameof(HasInsEvents));
-            RefreshInsSteps();
-        }
-        RefreshInsHeader();
-    }
 
     private async Task RestartAsync(string? prompt)
     {
@@ -10187,8 +10133,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (!(DetailsOpen && DetailsTab == 3)) ShowPaneTab(3);
         InspectorOpen = true;
-        RefreshInspector();
-        SelectInsChannel(InsChannels.FirstOrDefault(row => row.Id == InsAppChannelId));
+        RefreshInspectorCommand.Execute(null);
+        SelectInsChannelCommand.Execute(InsChannels.FirstOrDefault(row => row.Id == InspectorViewModel.AppChannelId));
     }
 
     /// <summary>命令面板的「日志级别」：按 error→warn→info→debug→trace 循环，写回 agents.json。</summary>
@@ -11798,7 +11744,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                 return;
             }
             RefreshWorkers();
-            RefreshInsChannels();
+            Inspector.RefreshChannels();
             // workflow 目录要扫 global / workspace 两个根：再退一档到空闲，连 Background 的回调
             //（切工作区的 idle 标记也在这一档）都不占。
             _ui.Post(RefreshWorkflows, UiDispatchPriority.ContextIdle);
@@ -11816,9 +11762,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Workers.Clear();
         Workflows.Clear();
         Spectators.Clear();
-        InsChannels.Clear();
         // 空工作区没有通道行可点：上一块工作区的报文桶一并丢掉（归档文件仍在盘上）。
-        _insByChannel.Clear();
+        Inspector.Reset();
         WciHits.Clear();
         // 选中项置空会顺带清掉会话标签 / 转录 / 编排下拉（它们在选中项为空时提前返回）。
         SelectedWorker = null;
@@ -11830,271 +11775,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(WorkflowSectionCount));
         OnPropertyChanged(nameof(HasWorkflows));
         OnPropertyChanged(nameof(WorkflowEmptyText));
-        RefreshInsHeader();
-    }
-
-    /// <summary>重建 Inspector 左导航的通道列表（打开面板 / 手动刷新时调用）。</summary>
-    private void RefreshInsChannels()
-    {
-        var selectedId = SelectedInsChannel?.Id;
-        InsChannels.Clear();
-        // 每条会话一条主通道：并行会话（含别的页签里跑着的）各自有独立时间线。
-        foreach (var runtime in _sessionRuntimes)
-        {
-            InsChannels.Add(MakeInsChannel(PrimaryChannelFor(runtime),
-                "主会话 · " + Truncate(runtime.TrajectoryTitle, 18), "session", PrimaryInsSub(runtime),
-                runtime.Busy ? "running" : "done", false));
-        }
-        if (_sessionRuntimes.Count == 0)
-        {
-            InsChannels.Add(MakeInsChannel(InsPrimaryChannelId, "主会话", "session", "agent 未启动", "done", false));
-        }
-        foreach (var worker in _workers.List())
-        {
-            InsChannels.Add(MakeInsChannel(InsWorkerPrefix + worker.WorkerId, worker.Label, "worker",
-                WorkerInsSub(worker), WorkerInsDotKey(worker), worker.PendingPermission));
-        }
-        InsChannels.Add(MakeInsChannel(InsAppChannelId, "运行日志", "app",
-            "进程 / 主题 / 厂商通知", "done", false));
-
-        // 不自动选中（nx 侧没点条目时 `.ins-main` 显示 `.ins-empty`）。
-        SelectedInsChannel = InsChannels.FirstOrDefault(c => c.Id == selectedId);
-        foreach (var channel in InsChannels) channel.IsSelected = channel.Id == SelectedInsChannel?.Id;
-        PruneInsChannelBuffers();
-        RefreshInsHeader();
-    }
-
-    /// <summary>
-    /// 通道列表重建后丢掉已不可达的报文桶（会话 / worker 回收、切工作区后旧通道）。
-    /// 时间线的数据源只剩当前列表里的通道，桶数不会随历史 worker 数增长。
-    /// </summary>
-    private void PruneInsChannelBuffers()
-    {
-        if (_insByChannel.Count == 0) return;
-        var alive = InsChannels.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in _insByChannel.Keys.Where(k => !alive.Contains(k)).ToList())
-            _insByChannel.Remove(id);
-    }
-
-    /// <summary>
-    /// 轻量刷新：只改副标题 / 状态点，并补上新出现的 worker。
-    /// `WorkerPool.Changed` 每次流式分片都会触发（Apply 末尾），所以这里不重建通道列表与时间线。
-    /// </summary>
-    private void RefreshInsChannelsLight()
-    {
-        if (!InspectorOpen) return;
-        var workers = _workers.List();
-        foreach (var worker in workers)
-        {
-            var id = InsWorkerPrefix + worker.WorkerId;
-            var row = InsChannels.FirstOrDefault(c => c.Id == id);
-            if (row is null)
-            {
-                row = MakeInsChannel(id, worker.Label, "worker", WorkerInsSub(worker), WorkerInsDotKey(worker),
-                    worker.PendingPermission);
-                // 固定顺序：主会话 → worker… → 运行日志。
-                InsChannels.Insert(Math.Max(1, InsChannels.Count - 1), row);
-            }
-            row.Sub = WorkerInsSub(worker);
-            row.DotKey = WorkerInsDotKey(worker);
-            row.PendingPermission = worker.PendingPermission;
-        }
-        var alive = workers.Select(w => InsWorkerPrefix + w.WorkerId).ToHashSet(StringComparer.Ordinal);
-        for (var i = InsChannels.Count - 1; i >= 0; i--)
-        {
-            if (!InsChannels[i].Id.StartsWith(InsWorkerPrefix, StringComparison.Ordinal)) continue;
-            if (alive.Contains(InsChannels[i].Id)) continue;
-            if (SelectedInsChannel == InsChannels[i])
-            {
-                SelectedInsChannel = InsChannels.FirstOrDefault(c => c.Kind == "session");
-            }
-            _insByChannel.Remove(InsChannels[i].Id);
-            InsChannels.RemoveAt(i);
-        }
-        RefreshInsHeader();
-    }
-
-    private InsChannelRow MakeInsChannel(string id, string title, string kind, string sub, string dotKey, bool perm)
-        => new(id, title, kind)
-        {
-            Sub = sub,
-            DotKey = dotKey,
-            PendingPermission = perm,
-            Count = _insByChannel.TryGetValue(id, out var list) ? list.Count : 0,
-            IsSelected = id == SelectedInsChannel?.Id,
-        };
-
-    private string PrimaryInsSub(SessionRuntime? runtime = null)
-    {
-        runtime ??= _activeSession;
-        if (runtime is null) return "agent 未启动";
-        var id = runtime.SessionId is { Length: > 0 } value ? Truncate(value, 26) : "无会话";
-        return (runtime.Busy ? "回合进行中 · " : "就绪 · ") + id;
-    }
-
-    private string SessionInsText() => _session?.SessionId is { Length: > 0 } id ? Truncate(id, 26) : "无会话";
-
-    private static string WorkerInsSub(ChatACP.WorkerServer.Core.WorkerListItem worker)
-    {
-        var text = worker.Duty + " · " + worker.Status;
-        if (worker.Busy) text += " · 忙";
-        if (!worker.CanWrite) text += " · 只读";
-        return text;
-    }
-
-    private static string WorkerInsDotKey(ChatACP.WorkerServer.Core.WorkerListItem worker) =>
-        worker.PendingPermission ? "perm"
-        : worker.Status == "error" ? "err"
-        : worker.Busy || worker.Status == "running" ? "running"
-        : worker.Status == "starting" ? "starting"
-        : "done";
-
-    /// <summary>头部状态胶囊与计数（nx `.ins-pill` / `.ins-counts`）。</summary>
-    private void RefreshInsHeader()
-    {
-        var total = _insByChannel.Values.Sum(v => v.Count);
-        if (InsChannels.FirstOrDefault(c => c.Kind == "session") is { } primary)
-        {
-            primary.Sub = PrimaryInsSub();
-            primary.DotKey = IsBusy ? "running" : "done";
-        }
-        var hasError = InsChannels.Any(c => c.DotKey == "err");
-        var busy = InsChannels.Any(c => c.DotKey is "running" or "starting");
-        InsStateKey = hasError ? "error" : busy ? "running" : "ok";
-        InsStateText = hasError ? "有错误" : busy ? "运行中" : "就绪";
-        InsCountsText = $"{InsChannels.Count} 通道 · {total} 条报文";
-        OnPropertyChanged(nameof(InsArchiveText));
-    }
-
-    /// <summary>选中通道后的详情（nx `.ins-runview`：run-header / card / usage / steps / timeline）。</summary>
-    private void RebuildInsDetail()
-    {
-        var channel = SelectedInsChannel;
-        WireLines.Clear();
-        InsKv.Clear();
-        InsSteps.Clear();
-        InsFooterNote = "";
-        HasInsTimelineMore = false;
-        OnPropertyChanged(nameof(HasInsSelection));
-        OnPropertyChanged(nameof(NoInsSelection));
-        if (channel is null)
-        {
-            InsRunName = "";
-            InsRunMeta = "";
-            NotifyInsTimeline();
-            return;
-        }
-
-        var list = _insByChannel.TryGetValue(channel.Id, out var cached) ? cached : [];
-        foreach (var line in list.Take(WireLineLimit)) WireLines.Add(line);
-        HasInsTimelineMore = list.Count >= WireLineLimit;
-
-        var up = list.Count(l => l.IsOut);
-        var err = list.Count(l => l.IsError);
-        InsRunName = channel.Title;
-        InsRunMeta = channel.Kind switch
-        {
-            "session" => "ACP 主会话 · " + channel.Sub,
-            "worker" => "worker · " + channel.Sub,
-            _ => "应用诊断 · " + channel.Sub,
-        };
-        InsKv.Add(new InsKvRow("通道", channel.Kind));
-        InsKv.Add(new InsKvRow("报文", $"{list.Count} 条（上行 {up} · 下行 {list.Count - up}）"));
-        InsKv.Add(new InsKvRow("错误", err.ToString()));
-        if (channel.Kind != "app") InsKv.Add(new InsKvRow("会话", channel.Kind == "session" ? channel.Sub : SessionInsText()));
-        InsKv.Add(new InsKvRow("归档", InsArchiveText));
-        RefreshInsSteps();
-        RefreshInsHeader();
-        NotifyInsTimeline();
-    }
-
-    private void NotifyInsTimeline()
-    {
-        OnPropertyChanged(nameof(InsTimelineEmpty));
-        OnPropertyChanged(nameof(HasInsEvents));
-    }
-
-    /// <summary>步骤胶囊：按 ACP 方法族分组计数，含错误的组按 err 着色。</summary>
-    private void RefreshInsSteps()
-    {
-        InsSteps.Clear();
-        if (SelectedInsChannel is not { } channel) return;
-        if (!_insByChannel.TryGetValue(channel.Id, out var list) || list.Count == 0) return;
-        foreach (var group in list.GroupBy(l => l.IsError ? "错误" : MethodFamily(l.Method))
-                                  .OrderByDescending(g => g.Count())
-                                  .Take(8))
-        {
-            var dot = group.Any(l => l.IsError) ? "err" : group.Any(l => l.IsPhase) ? "running" : "done";
-            InsSteps.Add(new InsStepRow(group.Key, dot, group.Count()));
-        }
-    }
-
-    private static string MethodFamily(string method) => method switch
-    {
-        "" => "诊断",
-        "result/error" => "应答",
-        "notification" => "通知",
-        _ => method,
-    };
-
-    [RelayCommand]
-    private void SelectInsChannel(InsChannelRow? row)
-    {
-        if (row is null) return;
-        foreach (var channel in InsChannels) channel.IsSelected = ReferenceEquals(channel, row);
-        SelectedInsChannel = row;
-    }
-
-    [RelayCommand]
-    private void RefreshInspector()
-    {
-        RefreshInsChannels();
-        InsFooterNote = $"已刷新：{InsChannels.Count} 个通道 · {_insByChannel.Values.Sum(v => v.Count)} 条报文";
-    }
-
-    [RelayCommand]
-    private void ClearInsChannel()
-    {
-        if (SelectedInsChannel is not { } channel) return;
-        if (_insByChannel.TryGetValue(channel.Id, out var list)) list.Clear();
-        channel.Count = 0;
-        RebuildInsDetail();
-        InsFooterNote = "已清空该通道的报文";
-    }
-
-    [RelayCommand]
-    private void CopyInsTimeline()
-    {
-        if (SelectedInsChannel is not { } channel) return;
-        var list = _insByChannel.TryGetValue(channel.Id, out var cached) ? cached : [];
-        if (list.Count == 0)
-        {
-            InsFooterNote = "该通道还没有报文";
-            return;
-        }
-        CopyRequested?.Invoke(string.Join(Environment.NewLine,
-            list.Select(l => $"{l.Time}\t{l.Badge}\t{l.Method}\t{l.Msg}")));
-        ShowToast("报文已复制到剪贴板");
-        InsFooterNote = $"已复制 {list.Count} 条报文";
-    }
-
-    [RelayCommand]
-    private void OpenInsArchive()
-    {
-        if (_wireLog?.Path is not { Length: > 0 } path)
-        {
-            InsFooterNote = "未启用归档（启动时未设 --wire-log 目录）";
-            return;
-        }
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
-            InsFooterNote = "已交给系统默认程序打开归档";
-        }
-        catch (Exception ex)
-        {
-            InsFooterNote = "打开归档失败：" + ex.Message;
-        }
     }
 
     [RelayCommand]
@@ -12873,13 +12553,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (!LogVisible(category)) return;
         // 会话流只放 ACP 内容（nx transcript 只渲染消息 / 思考 / 工具 / 计划 / 卡片）；
         // 进程、桥、VPN、主题、工人工会话这类宿主日志统一进 Inspector「运行日志」通道。
-        Diagnostics.Insert(0, new LogRow(text, category));
-        while (Diagnostics.Count > WireLineLimit) Diagnostics.RemoveAt(Diagnostics.Count - 1);
-        // 诊断日志是 Inspector 的另一路事件源（nx 侧只有一条 `.ins-timeline` 时间线）。
-        AppendInsEvent(new WireLine(InsAppChannelId, NowClock(), category, "", text)
-        {
-            IsError = category is "vendor" or "permission",
-        });
+        Inspector.AppendDiagnostic(text, category);
     }
 
     /// <summary>用户动作的可见反馈：Inspector 留痕 + 短 toast（nx `.toast-item` 槽位）。</summary>
