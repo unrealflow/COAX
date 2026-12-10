@@ -51,6 +51,8 @@
 | 大仓库首轮基线（发送时快照）耗时与 UI 流畅度 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §8 | UE / Unity 级仓库一轮记录 | 待取证 |
 | 思考结束后逐轮上移的真实宿主视觉结果 | `done/2026-12-09-thought-end-scroll-drift.md` §3 | 多轮「思考出现 → 消失」后的偏移序列与尾行屏幕位置 | 待用户实测 |
 | 会话流折叠预算的真机目视（最近 3 回合 + 400 条不折，展开不回缩） | `done/2026-12-09-history-fold-retention-chatacp-parity.md` §6 | 一次 `-Live` 长会话的折叠 / 展开截图与布局树 | 待取证 |
+| 真实壁纸主题下的壁纸层（`ImageBrush` 绑定与 cover 摆位） | `done/2026-12-10-coax-refactor-plan.md` §10.3 | 带背景图主题的 `46-zone` 读数与截图 | 待取证 |
+| 去 Avalonia 依赖后的 `-Live` 目视回归（主题 / 终端 / 图片预览 / 页签图标） | `done/2026-12-10-coax-refactor-plan.md` §10.4 | 一次 `-Live` 会话 | 待取证 |
 
 ## 4. 明确不做（not-planned）
 
