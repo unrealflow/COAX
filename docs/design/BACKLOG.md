@@ -27,14 +27,9 @@
 
 | 项 | 来源 | 批次 / 状态 |
 |---|---|---|
-| 布局重建收敛（`multi-session` 长帧根因） | 总纲 §3.2 PF4 | P0，未开始 |
-| 窗口 VM 拆分（子 VM + 组合根，前置 DI / ViewLocator） | 总纲 §3.4 A3、§5 Phase 2–3 | P0，未开始 |
-| MCP 工具面 capability 白名单与调用审计 | 总纲 §3.3 F8 | P0，未开始 |
-| 统一注意力收件箱（会话 / 终端 / 权限等待） | 总纲 §3.3 F3 | P0，未开始 |
-| 桌面端 VM 单测工程 `Coax.Desktop.Tests` | 总纲 §5 Phase 0 / M4 | P0，未开始 |
-| SCM 补 AI 生成提交信息 / PR 详情；push / pull / sync / fetch / amend 已有，补 `--force-with-lease` 语义 | 总纲 §3.3 F1 | P1–P2，未开始 |
-| 页签组与左右分屏 | 总纲 §3.1 D1；本文 §2 N1 | P1，与 N1 合并排期 |
 | `settings-scroll` / `font-switch` / `code-block` 长帧 | `done/2026-12-09-perf-scenes-triage.md` §4.1 / §4.3 / §4.4 | 暂缓，未排期（需真机目视或收益风险不匹配） |
+
+> 2026-12-10 第 1 轮复核：PF4、A3、F8、F3、A6、F1、D1 已完成，证据见 `done/2026-12-10-coax-refactor-plan.md` §10.3；按本表规则从待实现区删除。
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 
@@ -51,8 +46,6 @@
 | 大仓库首轮基线（发送时快照）耗时与 UI 流畅度 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §8 | UE / Unity 级仓库一轮记录 | 待取证 |
 | 思考结束后逐轮上移的真实宿主视觉结果 | `done/2026-12-09-thought-end-scroll-drift.md` §3 | 多轮「思考出现 → 消失」后的偏移序列与尾行屏幕位置 | 待用户实测 |
 | 会话流折叠预算的真机目视（最近 3 回合 + 400 条不折，展开不回缩） | `done/2026-12-09-history-fold-retention-chatacp-parity.md` §6 | 一次 `-Live` 长会话的折叠 / 展开截图与布局树 | 待取证 |
-| 真实壁纸主题下的壁纸层（`ImageBrush` 绑定与 cover 摆位） | `done/2026-12-10-coax-refactor-plan.md` §10.3 | 带背景图主题的 `46-zone` 读数与截图 | 待取证 |
-| 去 Avalonia 依赖后的 `-Live` 目视回归（主题 / 终端 / 图片预览 / 页签图标） | `done/2026-12-10-coax-refactor-plan.md` §10.4 | 一次 `-Live` 会话 | 待取证 |
 
 ## 4. 明确不做（not-planned）
 
