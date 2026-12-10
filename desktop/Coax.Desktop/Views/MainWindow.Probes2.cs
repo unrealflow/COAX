@@ -2316,7 +2316,10 @@ public partial class MainWindow : Window
 
     private async Task RunVisualProbeAsync(string dir)
     {
-        var lines = new List<string>();        var vm = _vm;
+        var lines = new List<string>();
+        // 探针可能在窗口挂上 VM 之前就跑起来：等一小段，避免只剩 [V0] vm=<null>。
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(100);
+        var vm = _vm;
         void Add(string s) => lines.Add(s);
         if (vm is null)
         {
@@ -2343,6 +2346,60 @@ public partial class MainWindow : Window
         await Task.Delay(900);
         Add($"[V2.5] earlier2 {vm.ProbeWindowState()}");
         await ShotAsync(dir, "66-long-history");
+
+        // —— Phase 6：图片预览——长会话里的用户附图缩略图（真实 PNG → 解码 → 渲染） ——
+        var imagePath = Path.Combine(dir, "66-image-preview.png");
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var swatch = new Border
+            {
+                Width = 480,
+                Height = 300,
+                Background = new LinearGradientBrush
+                {
+                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                    EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+                    GradientStops =
+                    {
+                        new GradientStop(Color.Parse("#1F6FEB"), 0),
+                        new GradientStop(Color.Parse("#7B5CFF"), 1),
+                    },
+                },
+                Child = new TextBlock
+                {
+                    Text = "Coax 图片预览",
+                    Foreground = Brushes.White,
+                    FontSize = 28,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            swatch.Measure(new Size(480, 300));
+            swatch.Arrange(new Rect(0, 0, 480, 300));
+            var bitmap = new RenderTargetBitmap(new PixelSize(480, 300), new Vector(96, 96));
+            bitmap.Render(swatch);
+            bitmap.Save(imagePath, PngBitmapEncoderOptions.Default);
+        });
+        Add($"[V2.11] long-seed {vm.ProbeSeedLongTranscript(120)}");
+        Add($"[V2.10] image-seed {vm.ProbeSeedUserImageRow(imagePath, "图片预览：长会话附图的用户行")}");        for (var i = 0; i < 40; i++)
+        {
+            await Task.Delay(100);
+            var state = await Dispatcher.UIThread.InvokeAsync(vm.ProbeUserImageThumbState);
+            if (state.Contains("thumb=ready"))
+            {
+                Add($"[V2.10] thumb {state}");
+                break;
+            }
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => vm.JumpToBottomCommand.Execute(null));
+        await Task.Delay(700);
+        var thumbs = await Dispatcher.UIThread.InvokeAsync(() => this.GetVisualDescendants()
+            .OfType<Border>().Where(b => b.Classes.Contains("msgThumb"))
+            .Count(b => b.GetVisualDescendants().OfType<Image>()
+                .Any(img => img.Source is not null && img.Bounds.Width > 20)));
+        Add($"[V2.10] pf-image ok={thumbs > 0} renderedThumbs={thumbs} " +
+            $"state={await Dispatcher.UIThread.InvokeAsync(vm.ProbeUserImageThumbState)}");
+        await ShotAsync(dir, "66-long-history-image");
 
         // —— V2.8：滚动三态。离开底部 → 新行计未读 → 跳回底部清零 ——
         string Geo() =>

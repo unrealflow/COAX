@@ -25,6 +25,7 @@ using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Coax.Desktop.Views;
 
@@ -102,8 +103,8 @@ public partial class MainWindow : Window
     private static readonly bool UiSkeleton =
         Environment.GetEnvironmentVariable("COAX_UI_SKELETON") != "0";
 
-    /// <summary>多工作区驻留：切工作区只换视图，旧工作区的会话进程继续运行（§5.7.1）。</summary>
-    private readonly WorkspaceHost _workspaces = new();
+    /// <summary>多工作区驻留：切工作区只换视图，旧工作区的会话进程继续运行（§5.7.1）。组合根注入。</summary>
+    private readonly WorkspaceHost _workspaces;
 
     // 窗口缩放取证用：无边框窗口只有真实鼠标按下才会进入 Win32 缩放循环。
     [StructLayout(LayoutKind.Sequential)]
@@ -141,6 +142,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         StartTrace.Mark("window.ctor.begin");
+        // A3：工作区宿主来自组合根（每进程一份），窗口构造时不自行 new。
+        _workspaces = App.Services.GetRequiredService<WorkspaceHost>();
         InitializeComponent();
         // 剪贴板 / 窗口服务需要一个窗口根：本窗口是主宿主，关闭时摘掉。
         AvaloniaClipboardService.Shared.RootProvider = () => TopLevel.GetTopLevel(this);

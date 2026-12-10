@@ -37,6 +37,9 @@ public static class CoaxCli
         ["terminal.selection"] = "terminal_selection",
         ["terminal.last-command"] = "terminal_last_command",
         ["terminal.cwd"] = "terminal_cwd",
+        ["terminal.list"] = "terminal_list",
+        ["terminal.read"] = "terminal_output",
+        ["terminal.split"] = "terminal_split",
         ["terminal.run"] = "run_terminal",
         ["run"] = "run_terminal",
         ["dir"] = "list_dir",
@@ -45,6 +48,9 @@ public static class CoaxCli
         ["grep"] = "grep_search",
         ["files"] = "file_search",
         ["errors"] = "get_errors",
+        ["file.open"] = "file_open",
+        ["file.diff"] = "file_diff",
+        ["file.open-changed"] = "file_open_changed",
         ["worktree"] = "worktree",
         ["wt"] = "worktree",
         ["tab"] = "tab",
@@ -91,6 +97,23 @@ public static class CoaxCli
                 "run_terminal" => new JsonObject { ["command"] = rest[1] },
                 "list_dir" or "create_directory" => new JsonObject { ["path"] = rest[1] },
                 "grep_search" or "file_search" => new JsonObject { ["query"] = rest[1] },
+                // F5：file open <path> / file diff [--staged] [path] / file open-changed
+                "file_open" => new JsonObject { ["path"] = rest[1] },
+                "file_diff" => new JsonObject
+                {
+                    ["path"] = rest.Skip(1).FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)),
+                    ["staged"] = rest.Contains("--staged"),
+                },
+                "file_open_changed" => new JsonObject
+                {
+                    ["path"] = rest.Length > 1 && !rest[1].StartsWith("--", StringComparison.Ordinal) ? rest[1] : null,
+                },
+                // F5：terminal list / terminal split [id]
+                "terminal_list" => new JsonObject(),
+                "terminal_split" => new JsonObject
+                {
+                    ["id"] = rest.Length > 1 && !rest[1].StartsWith("--", StringComparison.Ordinal) ? rest[1] : null,
+                },
                 // F5：worktree <action> [path] [name]
                 "worktree" => new JsonObject
                 {

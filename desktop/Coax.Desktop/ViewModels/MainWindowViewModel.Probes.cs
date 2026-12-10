@@ -72,6 +72,64 @@ public partial class MainWindowViewModel
         return true;
     }
 
+    /// <summary>F5: <c>file open-changed</c> — reveal the source-control change list.</summary>
+    internal bool CliOpenChanged()
+    {
+        Details.ShowPaneTab(DetailsTabsViewModel.SourceControlTabIndex);
+        return true;
+    }
+
+    /// <summary>
+    /// F5: <c>file diff [--staged] [path]</c> — open the diff pane for a changed file.
+    /// Without <paramref name="path"/> the first change (staged or any) is selected.
+    /// </summary>
+    internal bool CliShowDiff(string? path, bool staged)
+    {
+        ChangeEntry? target = null;
+        var files = Changes;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            var full = Path.IsPathRooted(path) ? path : Path.Combine(_state.Cwd, path);
+            var relative = path.Replace('\\', '/');
+            target = files.FirstOrDefault(e =>
+                string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            target = staged
+                ? files.FirstOrDefault(e => e.GitCode.Length > 0 && e.GitCode[0] != ' ' && e.GitCode[0] != '?')
+                : files.FirstOrDefault();
+        }
+        if (target is null) return false;
+        return CliShowDiffEntry(target);
+    }
+
+    /// <summary>F5 / PF2: open the diff pane for a prepared entry (probe feeds a synthetic 5k-line diff).</summary>
+    internal bool CliShowDiffEntry(ChangeEntry? entry)
+    {
+        if (entry is null) return false;
+        Details.ShowPaneTab(DetailsTabsViewModel.SourceControlTabIndex);
+        ShowDiff(entry);
+        return true;
+    }
+
+    /// <summary>F5: <c>terminal list</c> — tab id / title / active flag for the current workspace.</summary>
+    internal IReadOnlyList<(string Id, string Title, bool Active)> CliTerminalList()
+    {
+        var active = Workbench.ActiveTerminalId;
+        return Workbench.Terminals.Select(t => (t.Id, t.Title, string.Equals(t.Id, active, StringComparison.Ordinal)))
+            .ToList();
+    }
+
+    /// <summary>F5: <c>terminal split</c> — move a terminal tab into the secondary pane group.</summary>
+    internal void CliSplitTerminal(string? id)
+    {
+        var key = string.IsNullOrWhiteSpace(id) ? Workbench.ActiveTerminalId : id;
+        if (string.IsNullOrWhiteSpace(key)) return;
+        SplitDetailsTabCommand.Execute(key);
+    }
+
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();
 
@@ -399,6 +457,50 @@ public partial class MainWindowViewModel
                $"ellipsis={hasEllipsis} counted={hasCount} previewChars={preview.Length}";
     }
 
+    /// <summary>
+    /// Phase 6 图片预览：-Live 下磁盘历史不会回放，直接给当前会话灌一段长转录，
+    /// 再追加附图用户行，保证「长会话 + 图片预览」在同一次目视里可判定。
+    /// </summary>
+    internal string ProbeSeedLongTranscript(int pairs)
+    {
+        var rt = _activeSession;
+        if (rt is null) return "no-active";
+        for (var i = 1; i <= pairs; i++)
+        {
+            rt.Rows.Add(new UserRow($"长会话样本 #{i}：继续推进这一轮排查。"));
+            rt.Rows.Add(new AssistantRow($"样本回答 #{i}：已完成第 {i} 轮，记录保留在会话流里。"));
+        }
+        return $"rows={rt.Rows.Count} pairs={pairs}";
+    }
+
+    /// <summary>
+    /// PF2 / Phase 6 图片预览：在当前（长）会话里追加一条带真实附图的用户行，
+    /// 缩略图后台解码，用于目视回归与截图。返回行数与缩略图就绪状态。
+    /// </summary>
+    internal string ProbeSeedUserImageRow(string path, string text)
+    {
+        var rt = _activeSession;
+        if (rt is null) return "no-active";
+        var attachment = new ImageAttachment(path, "image/png", "", new FileInfo(path).Length).ForEcho();
+        rt.Rows.Add(new UserRow(text, [attachment]));
+        return $"rows={rt.Rows.Count} file={Path.GetFileName(path)} bytes={attachment.Bytes}";
+    }
+
+    /// <summary>最后一条附图用户行的缩略图是否已解码（长会话图片预览取证用）。</summary>
+    internal string ProbeUserImageThumbState()
+    {
+        var rt = _activeSession;
+        if (rt is null) return "no-active";
+        for (var i = rt.Rows.Count - 1; i >= 0; i--)
+        {
+            if (rt.Rows[i] is not UserRow { HasImages: true } row) continue;
+            var image = row.Images[0];
+            return $"rows={rt.Rows.Count} thumb={(image.Thumb is null ? "pending" : "ready")} " +
+                   $"mime={image.MimeType} label={image.Label}";
+        }
+        return "no-image-row";
+    }
+
     /// <summary>V4.1：造一个「忙碌」worker 页签，观察转录是否压住忙碌三点。</summary>
     internal void ProbeSeedBusyWorkerTab() =>
         WorkerSessionTabs.Insert(0, new WorkerSessionTabRow("probe-worker", "probe-worker", "running", true, false, true));
@@ -707,7 +809,7 @@ public partial class MainWindowViewModel
 
     private WorkspaceState CreateWorkspaceState(string path)
     {
-        var automation = new AutomationService(path, message => AddLog(message, "automation"));
+        var automation = _workspaceServices.CreateAutomation(path, message => AddLog(message, "automation"));
         var vpn = VpnService.Shared(path, message => AddLog(message, "vpn"));
         // 面板的「填入输入框」回调要按工作区判定是不是当前视图；state 还没构造完，用托管变量承接。
         WorkspaceState? panelOwner = null;
@@ -1088,7 +1190,7 @@ public partial class MainWindowViewModel
     {
         var clock = Stopwatch.StartNew();
         // 运行时归工作区：闭包必须捕获这份状态，后台工作区的服务不能读「当前」工作区的会话。
-        var runtime = new WorkspaceRuntime(new WorkspaceRuntimeOptions
+        var runtime = _runtimeFactory.Create(new WorkspaceRuntimeOptions
         {
             Cwd = state.Cwd,
             WorkspaceId = state.WorkspaceId,
@@ -1119,6 +1221,8 @@ public partial class MainWindowViewModel
             ShellIntegration = ShellIntegrationEnabled,
             // 宿主 MCP 的目录 / 检索命中路径也进 Quick Open。
             PathSeen = path => QuickOpenService.Touch(state.Cwd, path),
+            // A3：MCP 工具面经组合根的工厂构造。
+            SurfaceFactory = (options, log) => _mcpSurfaces.Create(options, log),
             // F5：CLI 的 goto / click 投到 UI 线程；headless 桌面可用，不抢焦点。
             GoTo = (kind, id) => Post(() =>
             {
@@ -1132,6 +1236,13 @@ public partial class MainWindowViewModel
                 try { return _ui.InvokeAsync(() => handler(target)).GetAwaiter().GetResult(); }
                 catch (Exception) { return false; }
             },
+            // F5：file / terminal 命令族。同样封送到 UI 线程，headless 下不抢焦点。
+            FileOpen = path => Post(() => CliOpenFile(path)),
+            FileDiff = (path, staged) =>
+                _ui.InvokeAsync(() => CliShowDiff(path, staged)).GetAwaiter().GetResult(),
+            OpenChanged = () => _ui.InvokeAsync(CliOpenChanged).GetAwaiter().GetResult(),
+            TerminalList = () => _ui.InvokeAsync(CliTerminalList).GetAwaiter().GetResult(),
+            TerminalSplit = id => Post(() => CliSplitTerminal(id)),
         });
         state.Runtime = runtime;
         // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。

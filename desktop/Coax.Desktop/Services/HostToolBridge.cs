@@ -23,12 +23,14 @@ public sealed class HostToolBridge : IAsyncDisposable
     private const int DefaultTimeoutMs = 120_000;
 
     private static readonly string[] FileTools =
-        ["list_dir", "create_directory", "file_search", "grep_search", "get_errors"];
+        ["list_dir", "create_directory", "file_search", "grep_search", "get_errors",
+         "file_open", "file_diff", "file_open_changed"];
 
     private static readonly string[] TerminalTools =
         ["run_terminal", "terminal_create", "terminal_wait_for_exit", "terminal_output",
          "kill_terminal", "release_terminal", "terminal_snapshot", "terminal_history",
-         "terminal_selection", "terminal_last_command", "terminal_cwd"];
+         "terminal_selection", "terminal_last_command", "terminal_cwd", "terminal_list",
+         "terminal_split"];
 
     /// <summary>F5：脚本面（worktree / tab / automations / artifacts / goto / snapshot / click）。</summary>
     private static readonly string[] ScriptTools =
@@ -74,6 +76,15 @@ public sealed class HostToolBridge : IAsyncDisposable
     public Action<string, string>? GoToTarget { get; init; }
     public Func<string, bool>? ClickTarget { get; init; }
     public Func<JsonObject>? AppSnapshotFactory { get; init; }
+
+    /// <summary>F5：file 命令族落到窗口（打开查看器 / 切到 diff / 列出变更）。</summary>
+    public Action<string>? FileOpenTarget { get; init; }
+    public Func<string?, bool, bool>? FileDiffTarget { get; init; }
+    public Func<bool>? OpenChangedTarget { get; init; }
+
+    /// <summary>F5：terminal 命令族（页签集合与拆组都在窗口侧）。</summary>
+    public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalListFactory { get; init; }
+    public Action<string?>? TerminalSplitTarget { get; init; }
 
     /// <summary>
     /// agent 可读取当前终端（P3，默认开）。关闭后 <c>terminal_snapshot</c> 不再出现在
@@ -301,6 +312,11 @@ public sealed class HostToolBridge : IAsyncDisposable
             "file_search" => FileSearch(arguments),
             "grep_search" => GrepSearch(arguments),
             "get_errors" => GetErrors(),
+            "file_open" => FileOpen(arguments),
+            "file_diff" => FileDiff(arguments),
+            "file_open_changed" => FileOpenChanged(arguments),
+            "terminal_list" => TerminalList(),
+            "terminal_split" => TerminalSplit(arguments),
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
             "terminal_history" => await TerminalHistoryAsync(arguments, ct).ConfigureAwait(false),
@@ -415,6 +431,56 @@ public sealed class HostToolBridge : IAsyncDisposable
         ["count"] = 0,
         ["note"] = "诊断不可用：Coax 未挂 LSP（决策 §11-2），get_errors 保留工具面并返回空集。",
     };
+
+    /// <summary>F5 <c>file open</c>：在右栏查看器打开一个文件（相对 <c>cwd</c>）。</summary>
+    private JsonObject FileOpen(JsonObject a)
+    {
+        var path = Str(a, "path") ?? Str(a, "file")
+            ?? throw new AcpException("file_open: missing path", "BAD_ARGUMENT");
+        if (FileOpenTarget is null) throw new AcpException("file_open: window not attached", "UNAVAILABLE");
+        FileOpenTarget(path);
+        return new JsonObject { ["ok"] = true, ["path"] = path };
+    }
+
+    /// <summary>F5 <c>file diff [--staged] [path]</c>：切到源代码管理的 Diff。</summary>
+    private JsonObject FileDiff(JsonObject a)
+    {
+        var path = Str(a, "path") ?? Str(a, "file");
+        var staged = a["staged"]?.GetValue<bool>() ?? false;
+        if (FileDiffTarget is null) throw new AcpException("file_diff: window not attached", "UNAVAILABLE");
+        var ok = FileDiffTarget(path, staged);
+        return new JsonObject { ["ok"] = ok, ["path"] = path, ["staged"] = staged };
+    }
+
+    /// <summary>F5 <c>file open-changed</c>：打开源代码管理的变更列表。</summary>
+    private JsonObject FileOpenChanged(JsonObject a)
+    {
+        _ = a;
+        if (OpenChangedTarget is null)
+            throw new AcpException("file_open_changed: window not attached", "UNAVAILABLE");
+        return new JsonObject { ["ok"] = OpenChangedTarget() };
+    }
+
+    /// <summary>F5 <c>terminal list</c>：当前工作区的终端页签（id / 标题 / 是否活动）。</summary>
+    private JsonObject TerminalList()
+    {
+        if (TerminalListFactory is null)
+            throw new AcpException("terminal_list: window not attached", "UNAVAILABLE");
+        var rows = new JsonArray();
+        foreach (var (id, title, active) in TerminalListFactory())
+            rows.AddNode((JsonNode)new JsonObject { ["id"] = id, ["title"] = title, ["active"] = active });
+        return new JsonObject { ["terminals"] = rows };
+    }
+
+    /// <summary>F5 <c>terminal split</c>：把一条终端页签拆到右栏副组。</summary>
+    private JsonObject TerminalSplit(JsonObject a)
+    {
+        var id = Str(a, "id") ?? Str(a, "terminalId") ?? Str(a, "terminal_id");
+        if (TerminalSplitTarget is null)
+            throw new AcpException("terminal_split: window not attached", "UNAVAILABLE");
+        TerminalSplitTarget(id);
+        return new JsonObject { ["ok"] = true, ["id"] = id };
+    }
 
     // ─────────────────────── F5 脚本面 ───────────────────────
 
