@@ -236,4 +236,10 @@ public sealed class WorkspaceState
 
     /// <summary>上一次投影成 Goal 的会话行：状态变化时只改这一行与新的目标行。</summary>
     public UserRow? GoalRow;
+
+    /// <summary>
+    /// 复核回路最近一次推送的快照（工作区自己的服务写自己这份）：Goal 浮层与胶囊的数据源。
+    /// 切工作区时直接读它恢复投影，不按需建服务。
+    /// </summary>
+    public ReviewLoopState? ReviewLoopSnapshot;
 }

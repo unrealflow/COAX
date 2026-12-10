@@ -422,6 +422,29 @@ public partial class TerminalViewModel : ObservableObject
     public int ControlRestartSignals { get; private set; }
 
     /// <summary>
+    /// 最近一次排版得到的控件字符网格。新页签按它创建 PTY：右侧栏宽度对所有终端页签一致，
+    /// 随包 OpenConsole 的 <c>--width/--height</c> 因此与面板一致，子进程不用先按 120x30 排版再被拉宽。
+    /// </summary>
+    public (int Cols, int Rows)? ControlGridHint { get; internal set; }
+
+    /// <summary>排版完成后记录控件网格（面板在 <c>LayoutUpdated</c> 调用），供下一个终端页签起 PTY。</summary>
+    public void NoteControlGrid(int cols, int rows)
+    {
+        if (cols > 0 && rows > 0) ControlGridHint = (cols, rows);
+    }
+
+    /// <summary>
+    /// 控件模式把当前网格推给 PTY。Iciclecreek 只在 attach 之后网格再变化时才 Resize，
+    /// 首次排版发生在 attach 之前，子进程会一直停在创建尺寸（实测 resizeHr 始终 -1）。
+    /// </summary>
+    public void SyncHostGrid(int cols, int rows)
+    {
+        if (!ControlMode || !Running || cols <= 0 || rows <= 0) return;
+        if (cols == _host.Columns && rows == _host.RowsCount) return;
+        _host.Resize(cols, rows);
+    }
+
+    /// <summary>
     /// 接入控件侧的读侧表面：全文 / 选区 / 替代屏 / 网格 / 快照 / 搜索。控件挂载后由面板调用一次，
     /// 关闭页签时不需要复位（VM 随后一起释放）。<paramref name="search"/> 返回命中格数，
     /// <paramref name="searchStep"/> 按方向跳一处并返回 1 基当前序号（0 = 无命中）。
@@ -762,8 +785,10 @@ public partial class TerminalViewModel : ObservableObject
         // R5 门禁：未信任工作区里，引用工作区脚本/程序的 profile 不执行，退回默认 shell 并说明原因。
         var (effectiveProfile, trustNotice) = TerminalTrustGate.Apply(_profile, _cwd);
         TrustNotice = trustNotice;
+        // 网格用最近一次排版的结果：新页签与已有终端共用右侧栏宽度，ConPTY 创建尺寸直接对齐面板。
+        var (startCols, startRows) = ControlGridHint ?? (_host.Columns, _host.RowsCount);
         var options = TerminalStartOptions.FromProfile(_cwd, effectiveProfile,
-            _history is null ? null : ShellIntegration.Script, _host.Columns, _host.RowsCount, shellOverride);
+            _history is null ? null : ShellIntegration.Script, startCols, startRows, shellOverride);
         // nonce 走环境变量进 shell 集成脚本；受限工作区不追加工作区来源的环境（R5）。
         if (_history is not null)
         {

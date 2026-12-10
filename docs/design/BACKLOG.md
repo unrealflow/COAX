@@ -51,6 +51,7 @@
 | 大仓库首轮基线（发送时快照）耗时与 UI 流畅度 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §8 | UE / Unity 级仓库一轮记录 | 待取证 |
 | 思考结束后逐轮上移的真实宿主视觉结果 | `done/2026-12-09-thought-end-scroll-drift.md` §3 | 多轮「思考出现 → 消失」后的偏移序列与尾行屏幕位置 | 待用户实测 |
 | 会话流折叠预算的真机目视（最近 3 回合 + 400 条不折，展开不回缩） | `done/2026-12-09-history-fold-retention-chatacp-parity.md` §6 | 一次 `-Live` 长会话的折叠 / 展开截图与布局树 | 待取证 |
+| 工具提示悬浮态目视（主题浮层底 + 正文色的实际观感） | `done/2026-12-10-goal-chatacp-parity.md` §4 | 样式已编译进产物 + 资源对比度 9.59:1；弹层是独立 PopupRoot，整窗截图抓不到 | 待取证 |
 
 ## 4. 明确不做（not-planned）
 

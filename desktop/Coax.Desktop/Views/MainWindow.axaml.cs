@@ -64,6 +64,12 @@ public partial class MainWindow : Window
     private int _scrollProbeLoadEarlierTries;
     /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
     private SessionRuntime? _scrollOwner;
+    /// <summary>会话流顶部 Goal/Plan 留白高度，与 `MainWindow.axaml` 里那条 Border 的 Height 同值。</summary>
+    private const double GoalSpacerHeight = 40;
+    private bool _goalSpacerVisible;
+    private double _goalSpacerShiftPending;
+    /// <summary>留白翻转时属于哪条会话：同帧换了宿主说明是切会话，滚动位置由恢复路径决定。</summary>
+    private SessionRuntime? _goalSpacerOwner;
     private Controls.TranscriptSelection? _transcriptSelection;
     private ScrollViewer? _workerTranscriptScroll;
     private System.Collections.Specialized.INotifyCollectionChanged? _workerTranscriptSource;
@@ -5489,7 +5495,7 @@ string ComposerChildren(string shellName)
     [
         "header", "brandTitle", "brandSubtitle", "agentLabel", "statusPill", "statusText", "iconBtn", "usageText",
         "fileMenuBtn", "composerInput", "paneTab",
-        "bubble", "user", "assistant", "bubbleLabel", "body", "msgCopy", "copied",
+        "bubble", "user", "assistant", "bubbleLabel", "userMark", "body", "msgCopy", "copied",
         "loadEarlier", "emptyState", "emptyArt", "emptyMark", "emptyTitle", "emptyHint",
         "emptyGlow", "emptyRing", "brandMark", "emptyBody", "suggestionChips", "suggestionChip",
         "rail", "bead", "batchBead", "statusLane", "toolSummary", "thoughtToggle", "toolDetail",
@@ -7139,6 +7145,33 @@ string ComposerChildren(string shellName)
         }, DispatcherPriority.Render);
     }
 
+    /// <summary>
+    /// 会话流顶部的 Goal/Plan 留白（`MainWindow.axaml` 的 40px Border）随 `HasPlan` 出现或消失时，
+    /// 内容在视口上方增减 40px。浏览态按差值等量挪偏移，让正在阅读的行停在原屏幕位置
+    /// （与虚拟化测高补偿同一入口）；跟随态交给贴底逻辑自己收敛。
+    /// 换会话 / 切工作区也会翻 `HasPlan`，但那边由 `RestoreTranscriptScroll` 自己定位，这里跳过。
+    /// </summary>
+    private void QueueGoalSpacerShift()
+    {
+        var visible = _vm?.HasPlan == true;
+        if (visible == _goalSpacerVisible) return;
+        if (_goalSpacerShiftPending == 0) _goalSpacerOwner = _scrollOwner;
+        _goalSpacerShiftPending += visible ? GoalSpacerHeight : -GoalSpacerHeight;
+        _goalSpacerVisible = visible;
+        LayoutUpdated -= OnGoalSpacerLayoutUpdated;
+        LayoutUpdated += OnGoalSpacerLayoutUpdated;
+    }
+
+    private void OnGoalSpacerLayoutUpdated(object? sender, EventArgs e)
+    {
+        LayoutUpdated -= OnGoalSpacerLayoutUpdated;
+        var shift = _goalSpacerShiftPending;
+        _goalSpacerShiftPending = 0;
+        // 同帧换了宿主（换会话）：目标偏移已经在恢复回调里写过，这里不能再挪 40px。
+        if (!ReferenceEquals(_scrollOwner, _goalSpacerOwner)) return;
+        TranscriptAutoScroll.CompensateContentShift(_scroll, shift);
+    }
+
     // 换主题时把新的工作台主题包挂到面板上（nx 改 `theme.workersUiTheme` 后 Workers 面板整体换色）。
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -7223,6 +7256,9 @@ string ComposerChildren(string shellName)
             }, DispatcherPriority.Loaded);
             return;
         }
+
+        // 顶部 Goal/Plan 留白翻转：浏览态补偿内容整体位移，详见 QueueGoalSpacerShift。
+        if (e.PropertyName is nameof(MainWindowViewModel.HasPlan)) QueueGoalSpacerShift();
 
         if (e.PropertyName != nameof(MainWindowViewModel.WorkersResources)) return;
         if (_vm is not null) ApplyWorkersResources(_vm);
@@ -8938,17 +8974,17 @@ string ComposerChildren(string shellName)
             _vm.PlanEntries = plan.Entries;
             _vm.PlanSummary = $"计划 {plan.DoneCount}/{plan.TotalCount}";
             var goal = _vm.PlanEntries[0];
-            var text = _vm.GoalText;
+            var title = _vm.GoalPanelTitle;
+            var empty = _vm.ShowGoalEmpty;
             var hasPlan = _vm.HasPlan;
             _vm.ToggleGoalEntryCommand.Execute(goal);
             var cancelled = goal.Status;
-            var pillDim = _vm.GoalCancelled;
             var rowCancelled = plan.Entries[0].Status;
             _vm.ToggleGoalEntryCommand.Execute(goal);
             var restored = goal.Status;
             var rowRestored = plan.Entries[0].Status;
             _vm.GoalOpen = true;
-            return $"[V3.7] hasPlan={hasPlan} goal='{text}' cancelled='{cancelled}' pillDim={pillDim} " +
+            return $"[V3.7] hasPlan={hasPlan} title='{title}' goalEmpty={empty} cancelled='{cancelled}' " +
                    $"rowCancelled='{rowCancelled}' restored='{restored}' rowRestored='{rowRestored}' " +
                    $"open={_vm.GoalOpen} entries={_vm.PlanEntries.Count}";
         });
@@ -11035,8 +11071,16 @@ string ComposerChildren(string shellName)
 
     private async Task RunVisualProbeAsync(string dir)
     {
-        var lines = new List<string>();        var vm = _vm;
+        var lines = new List<string>();
         void Add(string s) => lines.Add(s);
+        // 探针由首帧触发，VM 在窗口 Opened 后按 Background 优先级接管：冷启动快时会在接管前进来。
+        // 先等一次，避免整场取证退化成 [V0] vm=<null>（2026-12-10）。
+        var vm = _vm;
+        for (var i = 0; i < 100 && vm is null; i++)
+        {
+            await Task.Delay(100);
+            vm = _vm;
+        }
         if (vm is null)
         {
             Add("[V0] vm=<null>");

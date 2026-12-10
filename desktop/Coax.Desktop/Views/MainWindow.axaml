@@ -515,6 +515,11 @@
       <!-- 会话流内容列：与输入卡共用同一条居中栏（宽 877，实际宽度由 ApplyChatColumnWidths 按中栏宽写）。
            宽栏时两侧留白，右栏打开时中栏 ≤ 909，这一栏等价于铺满。 -->
       <DockPanel x:Name="TranscriptColumn" HorizontalAlignment="Center">
+        <!-- 浮在会话流右上角的 Goal / Plan 胶囊与第一行会重叠（截图 70-goal-active：
+             胶囊压在用户气泡的「你」标签行上）。会话流在「有 Goal/Plan」时让出胶囊高度，
+             滚动后这段留白随内容一起走，不占用常驻视口。 -->
+        <Border DockPanel.Dock="Top" Height="40" Background="Transparent"
+                IsHitTestVisible="False" IsVisible="{Binding HasPlan}" />
         <!-- 第三态：被行预算裁掉的历史只留一段有界摘要（轮数 / 工具计数 / 早期请求片段）。
              展开仍走下面对磁盘档案分页的「显示更早」。 -->
         <TextBlock DockPanel.Dock="Top" Classes="compactionSummary"
@@ -537,8 +542,9 @@
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
                  面板与原版 VirtualizingStackPanel 的唯一差别是 extent 按「逐行高度缓存」累加：
                  会话流行高从 20px 到几十万 px（展开的工具输出），按已实现行均值外推会把
-                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=0：只保留视口内的容器。 -->
-            <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=1：视口上下各留 1 个视口的余量，
+                 避免边缘跨行整窗重建。 -->
+            <ctl:TranscriptVirtualizingPanel CacheLength="1" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
@@ -632,7 +638,7 @@
       </Panel>
     </Border>
 
-    <!-- Goal / Plan 胶囊（V3.7）：Goal 按计划首条推导；点开浮层可逐条开关（置 cancelled / 恢复）。 -->
+    <!-- Goal / Plan 胶囊（V3.8）：Goal 取复核回路的真实目标；计划进度并列。点开浮层可切换 Goal 四态与逐条开关计划。 -->
     <Border x:Name="ChatPlanPill" Classes="planPill" HorizontalAlignment="Right" VerticalAlignment="Top"
             Margin="0,12,14,0" IsVisible="{Binding HasPlan}"
             PointerPressed="OnGoalPillPressed" Cursor="Hand"
@@ -640,10 +646,14 @@
       <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
         <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.1"
                       Foreground="{DynamicResource CoaxPurple82}"
-                      Data="{StaticResource IconListChecks}" />
+                      Data="{StaticResource IconTarget}" IsVisible="{Binding HasGoal}" />
+        <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.1"
+                      Foreground="{DynamicResource CoaxPurple82}"
+                      Data="{StaticResource IconListChecks}" IsVisible="{Binding !HasGoal}" />
         <TextBlock Classes="planPill" Text="{Binding GoalText}" MaxWidth="320"
-                   TextTrimming="CharacterEllipsis" />
-        <TextBlock Classes="planPill" Text="{Binding PlanSummary}" Opacity="0.7" />
+                   TextTrimming="CharacterEllipsis" IsVisible="{Binding HasGoal}" />
+        <TextBlock Classes="planPill" Text="{Binding PlanSummary}" Opacity="0.7"
+                   IsVisible="{Binding HasPlanEntries}" />
         <!-- 编排状态并入 Goal/Plan 胶囊（对齐 ChatACP 9ce8aab）：不占会话流行，折叠时看进度。 -->
         <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                     IsVisible="{Binding HasOrchestratorPanel}">
@@ -656,18 +666,78 @@
       </StackPanel>
     </Border>
 
-    <!-- Goal / Plan 浮层：编排状态在最上，下面是计划条目；条目点击切换 cancelled（灰色），再点恢复。 -->
+    <!-- Goal / Plan 浮层：标题 → 编排状态 → Goal 分区（标题 + 来源徽标 + 状态丸 + 可点目标行）→ Plan 列表。
+         Goal 行与气泡上的 Goal 键走同一个状态机（ToggleDisplayedGoalCommand）。 -->
     <Border x:Name="ChatGoalPanel" Classes="goalPanel" IsVisible="{Binding GoalOpen}"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,46,14,0">
       <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
-          <TextBlock Classes="planTitle" Text="Goal / Plan" Margin="2,0,0,4" />
+          <TextBlock Classes="planTitle" Text="{Binding GoalPanelTitle}" Margin="2,0,0,4" />
           <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding HasOrchestratorPanel}">
             <TextBlock Classes="planTitle" Text="编排状态" Margin="2,0,0,2" />
             <ContentControl Content="{Binding OrchestratorPanel}" />
             <Border Height="1" Background="{DynamicResource CoaxFg09}" Margin="2,7,2,5" />
           </StackPanel>
-          <ItemsControl ItemsSource="{Binding PlanEntries}">
+
+          <!-- Goal 分区（对齐 ChatACP `.goal-head` + `.plan-item.goal-item`）：用户气泡上设的目标终于能在这里看到。 -->
+          <StackPanel Spacing="0" IsVisible="{Binding HasGoal}">
+            <Grid ColumnDefinitions="Auto,Auto,Auto,*" Margin="2,2,0,3">
+              <ctl:CoaxIcon Grid.Column="0" Width="11" Height="11" StrokeThickness="2.2"
+                            Foreground="{DynamicResource CoaxPurple80}" Data="{StaticResource IconTarget}" />
+              <TextBlock Grid.Column="1" Classes="goalHead" Text="GOAL" Margin="4,0,0,0" />
+              <Border Grid.Column="2" Classes="goalOrigin" Margin="4,0,0,0"
+                      IsVisible="{Binding ShowGoalOrigin}">
+                <TextBlock Classes="goalOriginText" Text="{Binding GoalOriginLabel}" />
+              </Border>
+              <Border Grid.Column="3" Classes="goalState" HorizontalAlignment="Right"
+                      Classes.done="{Binding GoalStateDone}"
+                      Classes.paused="{Binding GoalStatePaused}"
+                      Classes.cancelled="{Binding GoalStateCancelled}">
+                <TextBlock Classes="goalStateText" Text="{Binding GoalStateLabel}"
+                           Classes.done="{Binding GoalStateDone}"
+                           Classes.paused="{Binding GoalStatePaused}"
+                           Classes.cancelled="{Binding GoalStateCancelled}" />
+              </Border>
+            </Grid>
+            <Button Classes="goalRow" Command="{Binding ToggleDisplayedGoalCommand}"
+                    ToolTip.Tip="{Binding GoalPanelTip}" AutomationProperties.Name="{Binding GoalPanelTip}">
+              <Grid ColumnDefinitions="Auto,*">
+                <Panel Grid.Column="0" Width="12" Height="12" Margin="0,3,8,0" VerticalAlignment="Top">
+                  <Border Classes="goalBox" Margin="0"
+                          Classes.active="{Binding GoalStateActive}"
+                          Classes.paused="{Binding GoalStatePaused}"
+                          Classes.done="{Binding GoalStateDone}"
+                          Classes.cancelled="{Binding GoalStateCancelled}" />
+                  <Ellipse Width="4" Height="4" Fill="{DynamicResource CoaxPurple}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsVisible="{Binding GoalStateActive}" />
+                  <Border Width="6" Height="1.5" CornerRadius="1" Background="{DynamicResource CoaxWarn}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          IsVisible="{Binding GoalStatePaused}" />
+                  <Border Width="8" Height="1.5" CornerRadius="1" Background="{DynamicResource CoaxMuted}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          IsVisible="{Binding GoalStateCancelled}" />
+                  <ctl:CoaxIcon Width="8" Height="8" StrokeThickness="2.6"
+                                Foreground="{DynamicResource CoaxOk}" Data="{StaticResource IconCheck}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                IsVisible="{Binding GoalStateDone}" />
+                </Panel>
+                <TextBlock Grid.Column="1" Classes="goalRowText" Text="{Binding GoalText}"
+                           Classes.done="{Binding GoalStateDone}"
+                           Classes.cancelled="{Binding GoalStateCancelled}" />
+              </Grid>
+            </Button>
+            <TextBlock Classes="goalHint" Classes.paused="{Binding GoalStatePaused}"
+                       Text="{Binding GoalPanelHint}" IsVisible="{Binding ShowGoalPanelHint}" />
+            <Border Height="1" Background="{DynamicResource CoaxFg09}" Margin="2,7,2,5"
+                    IsVisible="{Binding HasPlanEntries}" />
+          </StackPanel>
+
+          <TextBlock Classes="goalEmpty"
+                     Text="未设置目标：把鼠标移到用户消息上，点 Goal 键开启验收"
+                     IsVisible="{Binding ShowGoalEmpty}" />
+
+          <ItemsControl ItemsSource="{Binding PlanEntries}" IsVisible="{Binding HasPlanEntries}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:PlanEntryViewModel">
                 <Button Classes="goalEntry"
@@ -700,8 +770,8 @@
               <ItemsPanelTemplate>
                 <!-- 真实大历史回放一次投影 226 条工具轨迹；整表实现会在收尾那一拍多出上千个控件
                      （每行约 6 个控件 × 数十条样式），实测把托管提交抬 37 MB、私有提交顶过 300。
-                     与会话流同一口径：只实现视口内的行。 -->
-                <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                     与会话流同一口径：视口上下各留 1 个视口的余量，避免边缘跨行整窗重建。 -->
+                <ctl:TranscriptVirtualizingPanel CacheLength="1" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
@@ -2597,9 +2667,9 @@
                           <ItemsControl ItemsSource="{Binding WorkerTranscript}">
                             <ItemsControl.ItemsPanel>
                               <ItemsPanelTemplate>
-                                <!-- 与主会话同一套：只实现视口内的行，CacheLength=0。
+                                <!-- 与主会话同一套：视口上下各留 1 个视口的余量，避免边缘跨行整窗重建。
                                      钉底 / 平滑跟随由 CodeBehind 挂 TranscriptAutoScroll（ChatACP 三态语义）。 -->
-                                <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                                <ctl:TranscriptVirtualizingPanel CacheLength="1" />
                               </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
@@ -3094,7 +3164,7 @@
                         <ItemsControl ItemsSource="{Binding Trajectory}">
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                              <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                              <ctl:TranscriptVirtualizingPanel CacheLength="1" />
                             </ItemsPanelTemplate>
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>

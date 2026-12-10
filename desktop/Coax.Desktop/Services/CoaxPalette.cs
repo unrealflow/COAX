@@ -399,6 +399,30 @@ public sealed record CoaxPalette(
         B("CoaxGoalBgDone", Alpha(OkValue, 0.12));
         B("CoaxGoalBgPaused", Alpha(WarnValue, 0.14));
         B("CoaxGoalBgCancelled", Alpha(Text, 0.08));
+        // 气泡整体标记（ChatACP `.msg.user.is-goal`）：紫底 22% / 紫边 46%；取消态转灰 7% / 24%。
+        B("CoaxGoalBubbleBg", Alpha(PurpleValue, 0.22));
+        B("CoaxGoalBubbleBorder", Alpha(PurpleValue, 0.46));
+        B("CoaxGoalBubbleCancelledBg", Alpha(Text, 0.07));
+        B("CoaxGoalBubbleCancelledBorder", Alpha(Text, 0.24));
+        // 浮层里 Goal 行的状态丸（ChatACP `.goal-state`）：紫 18% / 绿 16% / 琥珀 16% / 灰 8%。
+        B("CoaxGoalStateBg", Alpha(PurpleValue, 0.18));
+        B("CoaxGoalStateDoneBg", Alpha(OkValue, 0.16));
+        B("CoaxGoalStatePausedBg", Alpha(WarnValue, 0.16));
+        B("CoaxGoalStateCancelledBg", Alpha(Text, 0.08));
+        // Goal 行首的状态盒（ChatACP `.plan-box` 的 goal 变体）。
+        B("CoaxGoalBoxActive", Alpha(PurpleValue, 0.62));
+        B("CoaxGoalBoxActiveBg", Alpha(PurpleValue, 0.16));
+        B("CoaxGoalBoxPaused", Alpha(WarnValue, 0.65));
+        B("CoaxGoalBoxPausedBg", Alpha(WarnValue, 0.16));
+        B("CoaxGoalBoxCancelled", Alpha(Text, 0.30));
+        B("CoaxGoalBoxCancelledBg", Alpha(Text, 0.06));
+        // 工具提示：Semi 默认 TertiaryActive 浅灰底 + 黑/白字，与本仓全局 TextBlock 前景叠加后不可读；
+        // 改用主题浮层底 + 正文色，深浅主题都保住对比度（见 CoaxControls 的 ToolTip 样式）。
+        B("CoaxToolTipBg", Over(Panel, 0.98, bg));
+        B("CoaxToolTipBorder", Alpha(Text, 0.16));
+        B("ToolTipBackground", Over(Panel, 0.98, bg));
+        B("ToolTipForeground", Text);
+        B("ToolTipBorderBrush", Alpha(Text, 0.16));
         B("CoaxRunning45", Over(RunningValue, 0.45, bg));
         B("CoaxWarnBorder45", Over(WarnValue, 0.45, bg));
         B("CoaxOk80Muted", Mix(Muted, OkValue, 0.80));

@@ -269,15 +269,8 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
     public bool GoalShowCheckIcon => _goalStatus == ReviewGoalStatus.Done;
 
-    /// <summary>按键提示与自动化名称：四态 + 未设目标各有可读文案。</summary>
-    public string GoalTip => _goalStatus switch
-    {
-        ReviewGoalStatus.Active => "复核目标进行中：点击取消目标",
-        ReviewGoalStatus.Paused => "复核目标已暂停：点击继续",
-        ReviewGoalStatus.Done => "复核已通过：点击取消目标",
-        ReviewGoalStatus.Cancelled => "复核目标已取消：点击重新开始",
-        _ => "设为复核目标（以后的回合按这条消息验收）",
-    };
+    /// <summary>按键提示与自动化名称：四态 + 未设目标各有可读文案（对齐 ChatACP 的 goalToggleTitle）。</summary>
+    public string GoalTip => ReviewGoalText.Tip(_goalStatus);
 
     /// <summary>回路状态投影的唯一写入口。</summary>
     internal void ApplyGoal(ReviewGoalStatus status, string? hint)

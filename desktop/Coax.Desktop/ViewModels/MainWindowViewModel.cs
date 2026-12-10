@@ -1659,7 +1659,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(HasSession));
         OnPropertyChanged(nameof(IsTranscriptEmpty));
         NotifyEarlierChanged();
-        OnPropertyChanged(nameof(HasPlan));
+        NotifyGoalChanged();
         OnPropertyChanged(nameof(ShellTitle));
         OnPropertyChanged(nameof(BridgeEndpointText));
         OnPropertyChanged(nameof(McpRunning));
@@ -2770,6 +2770,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         // 存档 id 形如 term-N：序号继续往后取，避免新页签撞上恢复出来的 id。
         if (id.StartsWith("term-", StringComparison.Ordinal) &&
             int.TryParse(id.AsSpan(5), out var storedSeq) && storedSeq > _terminalSeq) _terminalSeq = storedSeq;
+        // 新页签按现有终端的字符网格起 PTY：右侧栏宽度相同，OpenConsole 的 --width/--height
+        // 与面板一致，不必等第一次排版后再 resize。
+        var gridHint = Terminal?.ControlGridHint;
         var row = new TerminalTabRow
         {
             Id = id,
@@ -2778,7 +2781,10 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
             InitialTitle = name,
             Color = tabColor ?? "",
             IconKey = tabIcon ?? "",
-            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled, picked),
+            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled, picked)
+            {
+                ControlGridHint = gridHint,
+            },
         };
         // 文本恢复（R6）：按页签位置回填上一次的滚动区文本，PTY 仍等可见时再起。
         if (restoreLines is { Count: > 0 }) row.Terminal.RestoreOutput(restoreLines);
@@ -3595,6 +3601,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// </summary>
     private void ProjectReviewGoal(WorkspaceState workspace, ReviewLoopState snapshot)
     {
+        workspace.ReviewLoopSnapshot = snapshot;
         var goal = snapshot.Goal;
         var next = goal is { MessageId: { Length: > 0 } id } ? FindGoalRow(workspace, id) : null;
         var previous = workspace.GoalRow;
@@ -3603,6 +3610,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         workspace.GoalRow = next;
         if (next is not null && goal is not null)
             next.ApplyGoal(goal.Status, GoalHintFor(snapshot));
+        if (ReferenceEquals(workspace, _state)) NotifyGoalChanged();
     }
 
     /// <summary>撤回行级 Goal 投影：只清回路会让旧气泡继续常亮（重启 / 载入历史时用）。</summary>
@@ -3636,12 +3644,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         {
             ReviewGoalStatus.Active when !snapshot.HasCarrier =>
                 "无可用 Reviewer：先在 Workers 面板创建 reviewer 或 designer+reviewer，目标会在下次正常回合结束时重试",
-            ReviewGoalStatus.Paused => goal.Reason switch
-            {
-                "MAX_ROUNDS" => "目标已暂停（轮次用尽）：点击目标开关继续",
-                "TAKEN_OVER" => "目标已暂停（已被接管）：点击目标开关继续",
-                _ => "目标已暂停（出错停止）：点击目标开关继续",
-            },
+            ReviewGoalStatus.Paused => ReviewGoalText.PausedHint(goal.Reason),
             _ => null,
         };
     }
@@ -5783,8 +5786,11 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     public bool HasChanges => Changes.Count > 0;
 
-    /// <summary>Goal/Plan 胶囊是否出现：有计划条目，或有编排状态（空 transcript 也能打开面板）。</summary>
-    public bool HasPlan => PlanEntries.Count > 0 || HasOrchestratorPanel;
+    /// <summary>Goal/Plan 胶囊是否出现：有计划条目、有真实复核目标，或有编排状态（空 transcript 也能打开面板）。</summary>
+    public bool HasPlan => PlanEntries.Count > 0 || HasGoal || HasOrchestratorPanel;
+
+    /// <summary>Goal / Plan 浮层的计划分区与分隔线是否出现。</summary>
+    public bool HasPlanEntries => PlanEntries.Count > 0;
 
     /// <summary>编排状态的唯一快照（Goal/Plan 面板的「编排状态」分区；不再是会话流行）。</summary>
     public OrchestratorPanelViewModel? OrchestratorPanel => _state.OrchestratorCard;
@@ -5801,16 +5807,92 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(HasOrchestratorPanel));
         OnPropertyChanged(nameof(OrchestratorPillText));
         OnPropertyChanged(nameof(HasPlan));
+        // 浮层标题按「Goal / Plan / 编排」三项的组合拼：编排卡出现或消失时已打开的浮层也要换标题。
+        OnPropertyChanged(nameof(GoalPanelTitle));
     }
 
     /// <summary>
-    /// V3.7：Goal 文本。ACP 的 <c>session/update</c> 只发 plan，没有 Goal 字段或 Goal 命令，
-    /// 因此按「计划首条」推导；胶囊同时显示 Goal 与 Plan 进度。
+    /// 当前工作区的复核回路快照：Goal 浮层与胶囊的数据源。工作区自己的服务写自己那份，
+    /// 切工作区直接读它恢复投影，不按需建服务。
     /// </summary>
-    public string GoalText => PlanEntries.Count > 0 ? PlanEntries[0].Content : "";
+    private ReviewLoopState? ReviewLoopSnapshot => _state.ReviewLoopSnapshot;
 
-    /// <summary>Goal 被本地置为 cancelled 时胶囊压暗。</summary>
-    public bool GoalCancelled => PlanEntries.Count > 0 && PlanEntries[0].IsCancelled;
+    /// <summary>真实复核目标（用户消息或编排助手目标）；null = 未设置。</summary>
+    public ReviewGoal? ReviewGoal => ReviewLoopSnapshot?.Goal;
+
+    public bool HasGoal => ReviewGoal is not null;
+
+    /// <summary>
+    /// 目标正文（验收基准）。胶囊与浮层 Goal 行都显示它；此前按「计划首条」推导，
+    /// 用户气泡上设了 Goal 浮层也看不到（V3.8 修正）。
+    /// </summary>
+    public string GoalText => ReviewGoal?.Text ?? "";
+
+    public ReviewGoalStatus GoalStatus => ReviewGoal?.Status ?? ReviewGoalStatus.None;
+
+    public bool GoalStateActive => GoalStatus == ReviewGoalStatus.Active;
+
+    public bool GoalStatePaused => GoalStatus == ReviewGoalStatus.Paused;
+
+    public bool GoalStateDone => GoalStatus == ReviewGoalStatus.Done;
+
+    public bool GoalStateCancelled => GoalStatus == ReviewGoalStatus.Cancelled;
+
+    /// <summary>状态丸文案（对齐 ChatACP goalStateLabel）。</summary>
+    public string GoalStateLabel => ReviewGoalText.StateLabel(GoalStatus);
+
+    /// <summary>编排（助手）建立的目标带「助手」徽标；用户气泡上的目标不显示来源。</summary>
+    public bool ShowGoalOrigin => ReviewGoal is { MessageId: null };
+
+    public string GoalOriginLabel => "助手";
+
+    /// <summary>浮层标题（对齐 ChatACP title）：Goal 与 Plan 都在时并列，只有其一时只写那一项。</summary>
+    public string GoalPanelTitle => HasGoal
+        ? HasPlanEntries || HasOrchestratorPanel ? "当前 Goal / Plan" : "当前 Goal"
+        : HasPlanEntries ? "当前 Plan / TODO" : HasOrchestratorPanel ? "任务编排" : "Goal / Plan";
+
+    /// <summary>浮层 Goal 行的提示：paused 与 active 无载体时说明原因与下一步。</summary>
+    public string GoalPanelHint => ReviewLoopSnapshot is { } snapshot
+        ? GoalHintFor(snapshot) ?? ""
+        : "";
+
+    public bool ShowGoalPanelHint => GoalPanelHint.Length > 0;
+
+    public string GoalPanelTip => ReviewGoalText.Tip(GoalStatus);
+
+    /// <summary>未设置目标且没有计划时的空态说明。</summary>
+    public bool ShowGoalEmpty => !HasGoal && !HasPlanEntries;
+
+    /// <summary>浮层 Goal 行点击：按 ChatACP 的四态点击矩阵切换目标（与气泡 Goal 键同一入口）。</summary>
+    [RelayCommand]
+    private void ToggleDisplayedGoal()
+    {
+        if (ReviewGoal is not { } goal) return;
+        ReviewLoop.SetGoal(goal.MessageId, goal.Text);
+    }
+
+    /// <summary>Goal/Plan 胶囊与浮层的派生属性一起刷新（回路快照、计划条目、工作区切换都走这里）。</summary>
+    private void NotifyGoalChanged()
+    {
+        OnPropertyChanged(nameof(HasPlan));
+        OnPropertyChanged(nameof(HasPlanEntries));
+        OnPropertyChanged(nameof(ReviewGoal));
+        OnPropertyChanged(nameof(HasGoal));
+        OnPropertyChanged(nameof(GoalText));
+        OnPropertyChanged(nameof(GoalStatus));
+        OnPropertyChanged(nameof(GoalStateActive));
+        OnPropertyChanged(nameof(GoalStatePaused));
+        OnPropertyChanged(nameof(GoalStateDone));
+        OnPropertyChanged(nameof(GoalStateCancelled));
+        OnPropertyChanged(nameof(GoalStateLabel));
+        OnPropertyChanged(nameof(ShowGoalOrigin));
+        OnPropertyChanged(nameof(GoalOriginLabel));
+        OnPropertyChanged(nameof(GoalPanelTitle));
+        OnPropertyChanged(nameof(GoalPanelHint));
+        OnPropertyChanged(nameof(ShowGoalPanelHint));
+        OnPropertyChanged(nameof(GoalPanelTip));
+        OnPropertyChanged(nameof(ShowGoalEmpty));
+    }
 
     /// <summary>Goal / Plan 浮层是否展开（点胶囊切换）。</summary>
     [ObservableProperty]
@@ -5862,12 +5944,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
     /// <summary>取证探针入口：当前工作区的 worker 池（用于断言两边的实例不同）。</summary>
     internal WorkerPool ProbeCurrentWorkers => _workers;
 
-    partial void OnPlanEntriesChanged(ObservableCollection<PlanEntryViewModel> value)
-    {
-        OnPropertyChanged(nameof(HasPlan));
-        OnPropertyChanged(nameof(GoalText));
-        OnPropertyChanged(nameof(GoalCancelled));
-    }
+    partial void OnPlanEntriesChanged(ObservableCollection<PlanEntryViewModel> value) => NotifyGoalChanged();
 
     /// <summary>V3.7：Goal 行点击即开关；会话流里的同序计划条目一起切换（气泡同步灰化）。</summary>
     [RelayCommand]
@@ -5881,7 +5958,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         {
             plan.Entries[index].ToggleCancelled();
         }
-        OnPropertyChanged(nameof(GoalCancelled));
+        NotifyGoalChanged();
     }
 
     /// <summary>是否任一模态浮层打开（遮罩可见性）。details 页签是常驻面板，不算模态层。</summary>
@@ -7036,7 +7113,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         OnPropertyChanged(nameof(DisplayRows));
         OnPropertyChanged(nameof(IsTranscriptEmpty));
         NotifyEarlierChanged();
-        OnPropertyChanged(nameof(HasPlan));
+        NotifyGoalChanged();
         NotifyOrchestratorPanel();
         SessionText = string.IsNullOrEmpty(runtime.SessionId) ? runtime.LocalId : runtime.SessionId;
         ActiveSessionTitle = runtime.Title;
@@ -8223,7 +8300,9 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         {
             PlanEntries = session.PlanEntries;
             PlanSummary = "";
-            OnPropertyChanged(nameof(GoalText));
+            // PlanEntries 是同一实例时清空不会触发 OnPlanEntriesChanged（Count 派生属性不刷新），
+            // 这里显式补一次，否则浮层标题与计划分区停在清空前的状态。审计 round-01 Issue 3。
+            NotifyGoalChanged();
         }
     }
 
@@ -10032,7 +10111,7 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         {
             PlanEntries = state.PlanEntries;
             PlanSummary = state.PlanSummary;
-            OnPropertyChanged(nameof(HasPlan));
+            NotifyGoalChanged();
         }
     }
 
@@ -11454,7 +11533,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
 
     private async Task ExportAsync()
     {
-        var dir = Path.Combine(SharedConfig.Home, "exports");
+        // 导出落到当前工作区的 .vscode/exports，不再写 ~/.chatacp/exports。
+        var dir = Path.Combine(Cwd, ".vscode", "exports");
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, $"coax-{DateTime.Now:yyyyMMdd-HHmmss}.md");
 
@@ -13121,7 +13201,8 @@ public partial class MainWindowViewModel : ObservableObject, ISessionControllerH
         var worker = SelectedWorker;
         if (worker is null) return;
 
-        var dir = Path.Combine(SharedConfig.Home, "exports");
+        // 导出落到当前工作区的 .vscode/exports，不再写 ~/.chatacp/exports。
+        var dir = Path.Combine(Cwd, ".vscode", "exports");
         Directory.CreateDirectory(dir);
         var slug = new string(worker.Label
             .Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray()).Trim('_');
