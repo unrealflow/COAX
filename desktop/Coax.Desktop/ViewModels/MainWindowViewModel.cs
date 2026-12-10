@@ -277,7 +277,7 @@ public sealed partial class CommandItem(string name, string description, string 
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject, ISidebarHost
+public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost
 {
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
@@ -456,8 +456,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
         _attention = attention ?? AttentionService.Shared;
         SessionHost = new SessionHostAdapter(this);
         Sidebar = new SidebarViewModel(this);
+        Details = new DetailsTabsViewModel(this);
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
         Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+        Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         AgentTerminals = new(action => Post(action));
         var ctorClock = Stopwatch.StartNew();
         // --cwd 指目录；不可用（被删 / 传了文件）时回退默认，恢复工作区也走这里。
@@ -1356,14 +1358,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
         var s = _state;
         s.Runtime = _state.Runtime;
         s.ReviewLoop = _state.ReviewLoop;
-        s.DetailsOpen = DetailsOpen;
-        s.DetailsMaximized = DetailsMaximized;
-        s.DetailsTab = DetailsTab;
-        s.WorkbenchTabOpen = WorkbenchTabOpen;
-        s.FilesTabOpen = FilesTabOpen;
-        s.InspectorTabOpen = InspectorTabOpen;
-        s.SourceControlTabOpen = SourceControlTabOpen;
-        s.AgentRunsTabOpen = AgentRunsTabOpen;
+        Details.SaveTo(s);
         s.WorkbenchTab = WorkbenchTab;
         s.SidePaneOpen = SidePaneOpen;
         s.SidePaneTab = SidePaneTab;
@@ -1431,22 +1426,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
         _applyingState = true;
         try
         {
-            _detailsOpen = s.DetailsOpen;
-            _detailsMaximized = s.DetailsMaximized;
-            _workbenchTabOpen = s.WorkbenchTabOpen;
-            _filesTabOpen = s.FilesTabOpen;
-            _inspectorTabOpen = s.InspectorTabOpen;
-            _sourceControlTabOpen = s.SourceControlTabOpen;
-            _agentRunsTabOpen = s.AgentRunsTabOpen;
+            Details.RestoreFrom(s);
             _sidePaneOpen = s.SidePaneOpen;
             _terminalOpen = s.TerminalOpen;
             _workbenchNavCollapsed = s.WorkbenchNavCollapsed;
             _workbenchTab = s.WorkbenchTab;
             _sidePaneTab = s.SidePaneTab;
-            // 页签恢复不能触发「设页签即放回条上」的副作用：条上的集合由布局清单决定。
-            _suppressTabAutoOpen = true;
-            try { _detailsTab = s.DetailsTab; }
-            finally { _suppressTabAutoOpen = false; }
+
             _inputText = s.ActiveSession?.DraftText ?? s.InputText;
             _selectedModel = s.SelectedModel;
             _selectedReasoningEffort = s.SelectedReasoningEffort;
@@ -2154,6 +2140,45 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
 
     private void LoadWorkspaces() => Sidebar.LoadWorkspaces();
 
+    // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，页签集合见 DetailsTabsViewModel） ──
+    private List<TerminalTabRow> _terminals => _state.Terminals;
+    private string _activeTerminalId
+    {
+        get => _state.ActiveTerminalId;
+        set => _state.ActiveTerminalId = value;
+    }
+    private int _terminalSeq
+    {
+        get => _state.TerminalSeq;
+        set => _state.TerminalSeq = value;
+    }
+    /// <summary>页签条是否已经从布局清单恢复过（每个工作区只恢复一次，之后以用户操作为准）。</summary>
+    private bool _paneStateApplied
+    {
+        get => _state.PaneStateApplied;
+        set => _state.PaneStateApplied = value;
+    }
+
+    /// <summary>打开的终端页签（按打开顺序）；关闭时先停掉该页签的 PTY 再移出。</summary>
+    public IReadOnlyList<TerminalTabRow> Terminals => _terminals;
+
+    /// <summary>当前选中的终端页签 id；没有终端页签时为空。</summary>
+    public string ActiveTerminalId => _activeTerminalId;
+
+    public bool HasTerminalTab => _terminals.Count > 0;
+
+    private static readonly DetailsTabKind AgentRunsTabKind = (DetailsTabKind)AgentRunsTabIndex;
+
+    /// <summary>打开某页签（页头按钮 / 快捷键 / 空态按钮）；实现见 DetailsTabsViewModel。</summary>
+    public void ShowPaneTab(int index) => Details.ShowPaneTab(index);
+
+    /// <summary>收掉某类页签并把焦点交给剩下的第一个。</summary>
+    public void ClosePaneTabAt(int kind) => Details.ClosePaneTabAt(kind);
+
+    /// <summary>收掉一个 kind 后把焦点交给剩下的第一个页签。</summary>
+    public void FocusNextOpenTab(int closingKind) => Details.FocusNextOpenTab(closingKind);
+
+
     public void SyncWorkspaceSelection() => Sidebar.SyncWorkspaceSelection();
 
     // ── ISidebarHost：子 VM 的切换 / 目录选择 / 反馈都回到窗口 ──
@@ -2183,6 +2208,35 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
     public void ReportWorkspaceProblem(string message) => AddAction(message, "workspace", message);
 
     string ISidebarHost.DefaultWorkspace => DefaultCwd();
+
+    // ── IDetailsTabsHost：页签集合的终端实例与主区联动回到窗口 ──
+    string IDetailsTabsHost.Cwd => Cwd;
+    IReadOnlyList<TerminalTabRow> IDetailsTabsHost.TerminalTabs => _terminals;
+    string IDetailsTabsHost.ActiveTerminalId { get => _activeTerminalId; set => _activeTerminalId = value; }
+    bool IDetailsTabsHost.PaneStateApplied { get => _paneStateApplied; set => _paneStateApplied = value; }
+    bool IDetailsTabsHost.TerminalOpen { get => TerminalOpen; set => TerminalOpen = value; }
+    int IDetailsTabsHost.AgentRunningCount => AgentTerminalRunningCount;
+    TerminalTabRow IDetailsTabsHost.CreateTerminalTab(string? title, TerminalProfileConfig? profile,
+        IReadOnlyList<string>? restoreLines, string? tabId, string? tabColor, string? tabIcon) =>
+        CreateTerminalTab(title, profile, restoreLines, tabId, tabColor, tabIcon);
+    void IDetailsTabsHost.EnsureTerminalStarted(TerminalTabRow row) => row.Terminal.EnsureStarted();
+    void IDetailsTabsHost.CloseTerminalTab(string? id) => CloseTerminalTab(id);
+    void IDetailsTabsHost.ForceCloseTerminalTab(TerminalTabRow row) => ForceCloseTerminalTab(row);
+    void IDetailsTabsHost.CloseAllTerminalTabs() => CloseAllTerminalTabs();
+    void IDetailsTabsHost.RequestSourceControlRefresh() => _ = SourceControl.RefreshAsync();
+    void IDetailsTabsHost.NotifyActiveTerminalChanged()
+    {
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+    }
+    void IDetailsTabsHost.NotifyTerminalListsChanged()
+    {
+        OnPropertyChanged(nameof(HasTerminalTab));
+        OnPropertyChanged(nameof(ActiveTerminalId));
+        OnPropertyChanged(nameof(Terminal));
+    }
+    void IDetailsTabsHost.NotifyMainPanels() => NotifyMainPanels();
+    void IDetailsTabsHost.FlushTrajectoryIfDirty() => FlushTrajectoryIfDirty();
 
     /// <summary>起一个新 agent（新会话）。宿主在切到目标工作区之后调用。</summary>
     public void StartNewAgent() { StartTrace.Mark("session.start.new-agent"); _ = CreateSessionAsync(null); }
@@ -2338,173 +2392,68 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
     [RelayCommand]
     private void ToggleSidebar() => SidebarCollapsed = !SidebarCollapsed;
 
-    /// <summary>收起 / 展开 details 列（Ctrl+Alt+B）；展开时回到上一个页签。</summary>
-    [RelayCommand]
-    private void ToggleDetails() => DetailsOpen = !DetailsOpen;
-
     /// <summary>
-    /// 右侧 details 是一组可切换的页签（工作台 / 文件 / 终端 / 检查器）：切 tab 只换可见面板，
-    /// 其余面板保持挂载（终端 PTY、文件页签、检查器时间线都不重建）。关闭 details 时宽度归零、
-    /// 子树仍留在树上，再打开时恢复到上一个 tab。
+    /// 右栏页签集合（plan §2.3）：状态、命令与刷新逻辑都在 <see cref="DetailsTabsViewModel"/>；
+    /// 这里保留同名转发面，AXAML 绑定与探针读取不用改路径。
     /// </summary>
-    [ObservableProperty]
-    private bool _detailsOpen;
+    public DetailsTabsViewModel Details { get; }
 
-    /// <summary>右栏最大化：临时占满主区，center 收成 0 宽（右栏页签条仍可点回）。</summary>
-    [ObservableProperty]
-    private bool _detailsMaximized;
+    public bool DetailsOpen { get => Details.DetailsOpen; set => Details.DetailsOpen = value; }
 
-    [RelayCommand]
-    private void ToggleDetailsMaximized()
-    {
-        if (!DetailsOpen) return;
-        DetailsMaximized = !DetailsMaximized;
-    }
+    public bool DetailsMaximized { get => Details.DetailsMaximized; set => Details.DetailsMaximized = value; }
 
-    /// <summary>details 的活动页签：0 工作台 / 1 文件 / 2 终端 / 3 检查器。</summary>
-    [ObservableProperty]
-    private int _detailsTab = 1;
+    public int DetailsTab { get => Details.DetailsTab; set => Details.DetailsTab = value; }
 
-    /// <summary>
-    /// 「新建页签」入口页：与页签全关时的空态是同一份按钮组。
-    /// 打开时压住所有面板（页签条保持原样），选一个面板后自动收起。
-    /// </summary>
-    [ObservableProperty]
-    private bool _detailsPickerOpen;
+    public bool DetailsPickerOpen { get => Details.DetailsPickerOpen; set => Details.DetailsPickerOpen = value; }
 
-    public bool ShowDetailsEmpty => !HasAnyDetailsTab || DetailsPickerOpen;
+    public bool WorkbenchTabOpen { get => Details.WorkbenchTabOpen; set => Details.WorkbenchTabOpen = value; }
 
-    public bool ShowWorkbenchPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 0 && WorkbenchTabOpen;
+    public bool FilesTabOpen { get => Details.FilesTabOpen; set => Details.FilesTabOpen = value; }
 
-    public bool ShowFilesPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 1 && FilesTabOpen;
+    public bool InspectorTabOpen { get => Details.InspectorTabOpen; set => Details.InspectorTabOpen = value; }
 
-    public bool ShowTerminalPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 2 && HasTerminalTab;
+    public bool SourceControlTabOpen { get => Details.SourceControlTabOpen; set => Details.SourceControlTabOpen = value; }
 
-    public bool ShowInspectorPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == 3 && InspectorTabOpen;
+    public bool AgentRunsTabOpen { get => Details.AgentRunsTabOpen; set => Details.AgentRunsTabOpen = value; }
 
-    public bool ShowSourceControlPanel =>
-        DetailsOpen && !DetailsPickerOpen && DetailsTab == SourceControlTabIndex && SourceControlTabOpen;
+    public System.Collections.ObjectModel.ObservableCollection<DetailsTabRow> DetailsTabs => Details.DetailsTabs;
 
-    public bool ShowAgentRunsPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == AgentRunsTabIndex && AgentRunsTabOpen;
+    public bool ShowDetailsEmpty => Details.ShowDetailsEmpty;
 
-    /// <summary>
-    /// 源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理）。
-    /// 枚举 <see cref="DetailsTabKind"/> 的 SourceControl 取同一个编号。
-    /// </summary>
-    public const int SourceControlTabIndex = 5;
+    public bool ShowWorkbenchPanel => Details.ShowWorkbenchPanel;
 
-    /// <summary>
-    /// agent 运行记录页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器）。
-    /// 枚举 <see cref="DetailsTabKind"/> 只声明到检查器；运行记录页复用同一个 int 空间，落盘仍是普通 int。
-    /// </summary>
-    public const int AgentRunsTabIndex = 4;
+    public bool ShowFilesPanel => Details.ShowFilesPanel;
 
-    private static readonly DetailsTabKind AgentRunsTabKind = (DetailsTabKind)AgentRunsTabIndex;
+    public bool ShowTerminalPanel => Details.ShowTerminalPanel;
 
-    // 单例 kind 的「页签还在条上」：关闭只收页签，面板实例与状态保持挂载（见 §2.5）。
-    [ObservableProperty]
-    private bool _workbenchTabOpen = true;
-    [ObservableProperty]
-    private bool _filesTabOpen = true;
+    public bool ShowInspectorPanel => Details.ShowInspectorPanel;
 
-    [ObservableProperty]
-    private bool _inspectorTabOpen;
+    public bool ShowSourceControlPanel => Details.ShowSourceControlPanel;
 
-    /// <summary>源代码管理页是否在条上（与文件 / 检查器同级的单例页面）；从 + 入口或页头 chip 打开。</summary>
-    [ObservableProperty]
-    private bool _sourceControlTabOpen;
+    public bool ShowAgentRunsPanel => Details.ShowAgentRunsPanel;
 
-    /// <summary>
-    /// agent 运行记录页是否在条上：与文件 / 检查器 / 工作台同级的单例页面。
-    /// 默认不占条位，从页头 chip、入口页或面板菜单打开，× 收起后仍可再次打开。
-    /// </summary>
-    [ObservableProperty]
-    private bool _agentRunsTabOpen;
+    public bool HasAnyDetailsTab => Details.HasAnyDetailsTab;
 
-    partial void OnWorkbenchTabOpenChanged(bool value) => RefreshDetailsTabs();
+    /// <summary>源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理）。</summary>
+    public const int SourceControlTabIndex = DetailsTabsViewModel.SourceControlTabIndex;
 
-    partial void OnFilesTabOpenChanged(bool value) => RefreshDetailsTabs();
+    /// <summary>agent 运行记录页的下标：枚举 <see cref="DetailsTabKind"/> 只声明到检查器，运行记录页复用同一个 int 空间。</summary>
+    public const int AgentRunsTabIndex = DetailsTabsViewModel.AgentRunsTabIndex;
 
-    partial void OnInspectorTabOpenChanged(bool value) => RefreshDetailsTabs();
+    public IRelayCommand ToggleDetailsCommand => Details.ToggleDetailsCommand;
+    public IRelayCommand ToggleDetailsMaximizedCommand => Details.ToggleDetailsMaximizedCommand;
+    public IRelayCommand<string?> OpenDetailsTabCommand => Details.OpenDetailsTabCommand;
+    public IRelayCommand ToggleDetailsPickerCommand => Details.ToggleDetailsPickerCommand;
+    public IRelayCommand<string?> SelectDetailsTabCommand => Details.SelectDetailsTabCommand;
+    public IRelayCommand<string?> CloseDetailsTabCommand => Details.CloseDetailsTabCommand;
+    public IRelayCommand<string?> CloseOtherDetailsTabsCommand => Details.CloseOtherDetailsTabsCommand;
+    public IRelayCommand CloseAllDetailsTabsCommand => Details.CloseAllDetailsTabsCommand;
 
-    partial void OnSourceControlTabOpenChanged(bool value) => RefreshDetailsTabs();
+    public bool IsPaneTabOpen(int kind) => Details.IsPaneTabOpen(kind);
 
-    partial void OnAgentRunsTabOpenChanged(bool value) => RefreshDetailsTabs();
+    public void SetPaneTabOpen(int kind, bool open) => Details.SetPaneTabOpen(kind, open);
 
-    // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY） ──
-    private List<TerminalTabRow> _terminals => _state.Terminals;
-    private string _activeTerminalId
-    {
-        get => _state.ActiveTerminalId;
-        set => _state.ActiveTerminalId = value;
-    }
-    private int _terminalSeq
-    {
-        get => _state.TerminalSeq;
-        set => _state.TerminalSeq = value;
-    }
-    /// <summary>页签条是否已经从布局清单恢复过（每个工作区只恢复一次，之后以用户操作为准）。</summary>
-    private bool _paneStateApplied
-    {
-        get => _state.PaneStateApplied;
-        set => _state.PaneStateApplied = value;
-    }
-
-    /// <summary>打开的终端页签（按打开顺序）；关闭时先停掉该页签的 PTY 再移出。</summary>
-    public IReadOnlyList<TerminalTabRow> Terminals => _terminals;
-
-    /// <summary>当前选中的终端页签 id；没有终端页签时为空。</summary>
-    public string ActiveTerminalId => _activeTerminalId;
-
-    public bool HasTerminalTab => _terminals.Count > 0;
-
-    /// <summary>
-    /// details 页签条的数据源（顺序：工作台 → 文件 → 终端 × N → 检查器）。集合就地增删、
-    /// 页签对象可观察，切换只改 <see cref="DetailsTabRow.IsActive"/>，页签条不整条重建。
-    /// </summary>
-    public ObservableCollection<DetailsTabRow> DetailsTabs
-    {
-        get => _detailsTabs;
-        private set => SetProperty(ref _detailsTabs, value);
-    }
-    private ObservableCollection<DetailsTabRow> _detailsTabs = [];
-
-    /// <summary>右栏里还有任何页签（空态按钮组的反面）。</summary>
-    public bool HasAnyDetailsTab =>
-        WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen
-        || SourceControlTabOpen || AgentRunsTabOpen;
-
-    /// <summary>页签条上的 kind（0..3）当前是否在条上；终端按「有没有终端页签」判定。</summary>
-    public bool IsPaneTabOpen(int kind) => kind switch
-    {
-        0 => WorkbenchTabOpen,
-        1 => FilesTabOpen,
-        2 => HasTerminalTab,
-        3 => InspectorTabOpen,
-        4 => AgentRunsTabOpen,
-        SourceControlTabIndex => SourceControlTabOpen,
-        _ => false,
-    };
-
-    private void SetPaneTabOpen(int kind, bool open)
-    {
-        switch (kind)
-        {
-            case 0: WorkbenchTabOpen = open; break;
-            case 1: FilesTabOpen = open; break;
-            case 3: InspectorTabOpen = open; break;
-            case 4: AgentRunsTabOpen = open; break;
-            case SourceControlTabIndex: SourceControlTabOpen = open; break;
-            case 2:
-                // 终端没有单一开关：收起这个 kind 等于关掉本工作区的全部终端页签。
-                if (!open) CloseAllTerminalTabs();
-                break;
-            default: return;
-        }
-        RefreshDetailsTabs();
-        NotifyMainPanels();
-    }
-
+    public void RefreshDetailsTabs() => Details.RefreshDetailsTabs();
     /// <summary>新建一条终端页签并聚焦（终端是唯一可多实例的 kind）。</summary>
     [RelayCommand]
     private void NewTerminalTab()
@@ -2972,271 +2921,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
     [RelayCommand]
     private void ClearCompletedAgentTerminals() => AgentTerminals.ClearCompleted();
 
-    /// <summary>点页签条：key 是单例 kind 的编号，或终端页签的实例 id。</summary>
-    [RelayCommand]
-    private void SelectDetailsTab(string? key)
-    {
-        if (string.IsNullOrEmpty(key)) return;
-        DetailsPickerOpen = false;
-        // 单例 kind 的编号到源代码管理为止（5）；终端实例 id 是字符串，落到下面的终端分支。
-        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
-        {
-            ShowPaneTab(kind);
-            return;
-        }
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
-        if (row is null) return;
-        _activeTerminalId = row.Id;
-        OnPropertyChanged(nameof(ActiveTerminalId));
-        OnPropertyChanged(nameof(Terminal));
-        // 已经停在终端 kind 时 DetailsTab 不会变，高亮由这里手动刷新。
-        DetailsTab = 2;
-        DetailsOpen = true;
-        TerminalOpen = true;
-        row.Terminal.EnsureStarted();
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>页签条上的关闭键：单例 kind 收起该页签，终端页签结束该 PTY。</summary>
-    [RelayCommand]
-    private void CloseDetailsTab(string? key) => CloseDetailsTabCore(key, force: false);
-
-    /// <summary>批量关闭不再逐条确认：用户已经在菜单里选了「关闭其他 / 全部」。</summary>
-    private void CloseDetailsTabCore(string? key, bool force)
-    {
-        if (string.IsNullOrEmpty(key)) return;
-        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
-        {
-            if (kind == 2)
-            {
-                CloseAllTerminalTabs();
-                FocusNextOpenTab(2);
-                RefreshDetailsTabs();
-                return;
-            }
-            ClosePaneTabAt(kind);
-            return;
-        }
-        if (force)
-        {
-            var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, key, StringComparison.Ordinal));
-            if (row is not null) ForceCloseTerminalTab(row);
-            return;
-        }
-        CloseTerminalTab(key);
-    }
-
-    /// <summary>右键「关闭其他页签」：保留当前页签，其余按单例 kind / 终端实例逐个关闭。</summary>
-    [RelayCommand]
-    private void CloseOtherDetailsTabs(string? key)
-    {
-        if (string.IsNullOrEmpty(key)) return;
-        foreach (var row in DetailsTabs.ToList())
-        {
-            if (string.Equals(row.Key, key, StringComparison.Ordinal)) continue;
-            CloseDetailsTabCore(row.Key, force: true);
-        }
-        SelectDetailsTab(key);
-    }
-
-    /// <summary>右键「全部关闭」：页签全收起（终端实例结束 PTY），右栏留在空态入口。</summary>
-    [RelayCommand]
-    private void CloseAllDetailsTabs()
-    {
-        foreach (var row in DetailsTabs.ToList()) CloseDetailsTabCore(row.Key, force: true);
-    }
-
-    private void ClosePaneTabAt(int kind)
-    {
-        if (kind is < 0 or > SourceControlTabIndex) return;
-        SetPaneTabOpen(kind, false);
-        FocusNextOpenTab(kind);
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>
-    /// 收掉某类页签后，把焦点交给剩下的第一个。一个都不剩时右栏保持打开：空态给四个
-    /// 打开入口（§2.5），而不是把整列收掉、让用户再去找右栏开关。
-    /// </summary>
-    private void FocusNextOpenTab(int closingKind)
-    {
-        if (DetailsTab != closingKind) return;
-        // 编号空间到源代码管理为止：收掉一个页签后要能落到它上面。
-        var next = Enumerable.Range(0, SourceControlTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
-        if (next >= 0) DetailsTab = next;
-    }
-
-    /// <summary>打开某页签（页头按钮 / 快捷键 / 空态按钮）：顺手把它放回页签条。</summary>
-    private void ShowPaneTab(int index)
-    {
-        DetailsPickerOpen = false;
-        if (index == 2 && !HasTerminalTab) CreateTerminalTab();
-        if (index == AgentRunsTabIndex) AgentRunsTabOpen = true;
-        SetPaneTabOpen(index, true);
-        DetailsTab = index;
-        DetailsOpen = true;
-        // 每次切到源代码管理都重扫一次：git 状态随时被终端 / 外部工具改动。
-        if (index == SourceControlTabIndex) _ = SourceControl.RefreshAsync();
-        if (index == 2)
-        {
-            TerminalOpen = true;
-            Terminal.EnsureStarted();
-        }
-    }
-
-    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 5 源代码管理）。</summary>
-    [RelayCommand]
-    private void OpenDetailsTab(string? kind)
-    {
-        if (!int.TryParse(kind, out var value) || value is < 0 or > SourceControlTabIndex) return;
-        ShowPaneTab(value);
-    }
-
-    /// <summary>
-    /// 页签条上的「+ ▾」：打开与「页签全关」相同的那块入口页（工作台 / 文件 / 检查器 /
-    /// Agent 运行 / 新建终端）。再点一次收起并回到当前页签，选任一入口后也会自动收起。
-    /// </summary>
-    [RelayCommand]
-    private void ToggleDetailsPicker()
-    {
-        DetailsPickerOpen = !DetailsPickerOpen;
-        DetailsOpen = true;
-        NotifyMainPanels();
-    }
-
-    partial void OnDetailsPickerOpenChanged(bool value)
-    {
-        RefreshDetailsTabs();
-        NotifyMainPanels();
-    }
-
-    /// <summary>刷新页签条：就地合并集合、更新标题与高亮，并通知所有由它派生的可见性。</summary>
-    private void RefreshDetailsTabs()
-    {
-        DetailsTabRefreshes++;
-        var desired = new List<DetailsTabRow>();
-        if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "工作台", "IconLayers"));
-        if (FilesTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Files, "文件", "IconFolderTree"));
-        if (SourceControlTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.SourceControl, "源代码管理", "IconGitBranch"));
-        foreach (var t in _terminals)
-        {
-            desired.Add(new DetailsTabRow
-            {
-                Kind = DetailsTabKind.Terminal,
-                TerminalId = t.Id,
-                Terminal = t.Terminal,
-                Title = t.Title,
-                Icon = ResolveIcon(string.IsNullOrEmpty(t.IconKey) ? "IconTerminal" : t.IconKey),
-                Accent = ParseAccent(t.Color),
-            });
-        }
-        if (InspectorTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Inspector, "检查器", "IconActivity"));
-        if (AgentRunsTabOpen)
-        {
-            desired.Add(new DetailsTabRow
-            {
-                Kind = AgentRunsTabKind,
-                Title = "Agent 运行",
-                Icon = ResolveIcon("IconZap"),
-                IsBusy = AgentTerminalRunningCount > 0,
-            });
-        }
-
-        foreach (var row in desired) row.IsActive = IsDetailsTabActive(row);
-
-        // 页签条整表替换（单次 Reset），不逐条 Remove / Insert / Move：多次集合变更会在
-        // ItemsControl 容器生成器处理通知期间再次改动集合（右栏宽度归零再展开时实测
-        // 撞出过 Collection was modified）。键序不变（只是切高亮）时保留原实例就地更新，
-        // 免得每次点页签都重建页签按钮。
-        var sameKeys = desired.Count == DetailsTabs.Count;
-        for (var i = 0; sameKeys && i < desired.Count; i++)
-            sameKeys = string.Equals(desired[i].Key, DetailsTabs[i].Key, StringComparison.Ordinal);
-        if (sameKeys)
-        {
-            for (var i = 0; i < desired.Count; i++)
-            {
-                DetailsTabs[i].Title = desired[i].Title;
-                DetailsTabs[i].Icon = desired[i].Icon;
-                DetailsTabs[i].Accent = desired[i].Accent;
-                DetailsTabs[i].IsActive = desired[i].IsActive;
-                // 「Agent 运行」的运行中圆点跟着整表刷新一起走：漏掉它时后台会话在跑、
-                // 切回来页签仍是静止态，看不出还有任务在推进。
-                if (DetailsTabs[i].IsBusy != desired[i].IsBusy)
-                    DetailsTabs[i].IsBusy = desired[i].IsBusy;
-            }
-        }
-        else
-        {
-            DetailsTabs = new ObservableCollection<DetailsTabRow>(desired);
-        }
-
-        NormalizeDetailsSelection(desired);
-        OnPropertyChanged(nameof(HasAnyDetailsTab));
-        OnPropertyChanged(nameof(ShowDetailsEmpty));
-        OnPropertyChanged(nameof(HasTerminalTab));
-        OnPropertyChanged(nameof(ActiveTerminalId));
-        NotifyMainPanels();
-    }
-
-    /// <summary>
-    /// 结构变化（关掉活动页签 / 终端被关 / 从 + 入口新开）后按 key 恢复选中：
-    /// 当前 kind 还在就保留；不在了落到序列里最近的一个，避免右栏空白但仍显示为选中。
-    /// </summary>
-    private void NormalizeDetailsSelection(List<DetailsTabRow> desired)
-    {
-        if (desired.Count == 0) return;
-        bool Has(int kind) => desired.Any(r => (int)r.Kind == kind);
-        if (DetailsTab == 2 && HasTerminalTab && Has(2)) return;
-        if (DetailsTab is not 2 and >= 0 and <= SourceControlTabIndex && Has(DetailsTab)) return;
-
-        var fallback = desired[0];
-        var targetKind = (int)fallback.Kind;
-        if (targetKind == 2 && fallback.TerminalId is { Length: > 0 } id)
-        {
-            _activeTerminalId = id;
-            OnPropertyChanged(nameof(Terminal));
-        }
-        DetailsTab = targetKind;
-    }
-
-    private bool IsDetailsTabActive(DetailsTabRow row)
-    {
-        if (DetailsPickerOpen) return false;
-        if (row.Kind == AgentRunsTabKind) return DetailsTab == AgentRunsTabIndex;
-        return row.Kind switch
-        {
-            DetailsTabKind.Workbench => DetailsTab == 0,
-            DetailsTabKind.Files => DetailsTab == 1,
-            DetailsTabKind.Inspector => DetailsTab == 3,
-            DetailsTabKind.SourceControl => DetailsTab == SourceControlTabIndex,
-            _ => DetailsTab == 2 && string.Equals(row.TerminalId, _activeTerminalId, StringComparison.Ordinal),
-        };
-    }
-
-    private static DetailsTabRow MakeDetailsTab(DetailsTabKind kind, string title, string iconKey) => new()
-    {
-        Kind = kind,
-        Title = title,
-        Icon = ResolveIcon(iconKey),
-    };
-
-    /// <summary>页签图标取自应用资源（Themes/CoaxIcons.axaml）；没有 Application 时返回 null。</summary>
-    private static Geometry? ResolveIcon(string key) =>
-        Application.Current is { } app && app.Resources.TryGetResource(key, null, out var value)
-            ? value as Geometry
-            : null;
-
     /// <summary>构造期先摆出页签条；PTY 不在这里启动，等终端页签第一次可见时再 EnsureStarted。</summary>
-    private void InitTerminalTabs() => RefreshDetailsTabs();
+    private void InitTerminalTabs() => Details.RefreshDetailsTabs();
 
     /// <summary>页签条整表刷新次数（探针用：拖动中缝的手势里不该出现整表替换）。</summary>
-    internal static long DetailsTabRefreshes;
-
-    /// <summary>
-    /// 从布局清单恢复页签条（宿主在切换到某工作区的第一次恢复时调用；之后用户怎么改都不再覆盖）。
-    /// 缺字段（旧布局文件）保留「工作台 + 文件」的默认条，显式空列表恢复成空态；终端页签只恢复
-    /// 条数与顺序，PTY 仍然等页签第一次可见时才起。
-    /// </summary>
+    internal static long DetailsTabRefreshes => DetailsTabsViewModel.DetailsTabRefreshes;
     public void ApplyPaneState(IReadOnlyList<int>? kinds, IReadOnlyList<string>? terminalTitles = null,
         int activeTerminal = -1, IReadOnlyList<string>? terminalIds = null,
         IReadOnlyList<string>? terminalColors = null, IReadOnlyList<string>? terminalIcons = null)
@@ -3282,30 +2971,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
         IReadOnlyList<string>? terminalIcons = null)
     {
         ApplyPaneState(kinds, terminalTitles, activeTerminal, terminalIds, terminalColors, terminalIcons);
-        DetailsPickerOpen = false;
-        _suppressTabAutoOpen = true;
-        try
-        {
-            var target = Math.Clamp(tab, 0, SourceControlTabIndex);
-            // 旧布局文件没有页签集合：目标 kind 不在条上就退到条上的第一个，
-            // 否则面板全隐藏、空态又被「有条」挡住，右栏会读作一块空白。
-            if (!IsPaneTabOpen(target))
-            {
-                var first = Enumerable.Range(0, SourceControlTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
-                if (first >= 0) target = first;
-            }
-            DetailsTab = target;
-        }
-        finally
-        {
-            _suppressTabAutoOpen = false;
-        }
-        DetailsOpen = open;
-        RefreshDetailsTabs();
+        Details.ApplyLayoutSelection(tab, open);
     }
 
-    /// <summary>布局恢复期间抑制「设 DetailsTab 即打开该页签」的副作用。</summary>
-    private bool _suppressTabAutoOpen;
 
     /// <summary>切工作区恢复状态期间为 true：程序化赋值不触发对 agent 的写操作。</summary>
     private bool _applyingState;
@@ -3485,38 +3153,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost
     partial void OnSidePaneOpenChanged(bool value) => NotifyMainPanels();
 
     partial void OnTerminalOpenChanged(bool value) => NotifyMainPanels();
-
-    partial void OnDetailsOpenChanged(bool value)
-    {
-        if (!value)
-        {
-            DetailsMaximized = false;
-            // 右栏收起后下次打开回到上次的页签，不停在入口页。
-            DetailsPickerOpen = false;
-        }
-        NotifyMainPanels();
-        // 重新打开右栏即可能重新露出「轨迹」页签：补一次隐藏期间记账的重建。
-        FlushTrajectoryIfDirty();
-    }
-
-    partial void OnDetailsTabChanged(int value)
-    {
-        // 切到某页签即把它放回页签条：× / 快捷键收起的页签，用页头按钮还能叫回来。
-        // 按布局恢复时跳过（ApplyPaneLayoutState）：显式空页签列表要留在空态。
-        if (!_suppressTabAutoOpen && value is >= 0 and <= SourceControlTabIndex)
-        {
-            // 布局恢复可能直接停在终端页签：没有终端页签时补一条（PTY 在页签可见时才启动）。
-            if (value == 2 && !HasTerminalTab) CreateTerminalTab();
-            if (value == AgentRunsTabIndex) AgentRunsTabOpen = true;
-            if (value == SourceControlTabIndex) _ = SourceControl.RefreshAsync();
-            SetPaneTabOpen(value, true);
-            DetailsPickerOpen = false;
-        }
-        RefreshDetailsTabs();
-        NotifyMainPanels();
-        // 右栏切到工作台时「轨迹」页签可能重新可见：把隐藏期间记账的那次重建补上。
-        FlushTrajectoryIfDirty();
-    }
 
     private void NotifyMainPanels()
     {

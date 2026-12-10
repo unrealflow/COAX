@@ -22,6 +22,7 @@ public sealed class SidebarViewModelTests
         public void RequestLaunchAgent(string path) => Launched.Add(path);
         public Task<string?> PickWorkspaceAsync() => Task.FromResult<string?>(null);
         public void ReportProblem(string message) => Problems.Add(message);
+        public void OnWorkspaceRenamed() { }
         public string DefaultWorkspace => @"C:\fallback";
     }
 

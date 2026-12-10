@@ -9785,6 +9785,8 @@ string ComposerChildren(string shellName)
     /// </summary>
     private async Task RunTerminalPagesProbeAsync(string dir)
     {
+        // VM 由 window.Opened 以 Background 优先级创建，快探针不等 --shot-wait 会先跑到这里。
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(100);
         var lines = new List<string>();
         var vm = _vm;
         void Add(string s) => lines.Add(s);
