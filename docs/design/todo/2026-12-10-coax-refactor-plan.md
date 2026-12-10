@@ -1,9 +1,9 @@
 # 2026-12-10 COAX 重构总纲：MVVM 边界收口 + Orca 形态借鉴
 
-> 状态：待实现（方案已定稿，代码未动）。文档合并来源：`deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）与 `deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号），正文保留两篇的全部待办编号与证据结论。
+> 状态：实施中（Phase 0–2 与 PF3/D5/F8 已落地，Phase 3 起逐项推进）。文档合并来源：`deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）与 `deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号），正文保留两篇的全部待办编号与证据结论。
 > 目标：把「MVVM 边界收口」与「Orca 启发的显示 / 性能 / 功能 / 架构改造」放进同一条分阶段路线，先立底座再落能力，避免两套重构互相返工。
-> 测量对象：`D:\SDK\COAX`（Avalonia 12.1.4、`CommunityToolkit.Mvvm` 8.4.2、.NET 10、NativeAOT）；Orca 源码快照 `957c47801000becd89a992d85e3ccc0a8ea987f5`（2026-12-09）。
-> COAX 行号与计数取自当前工作区（含未提交改动）；同名文件 HEAD 行数更低。
+> 测量对象：`D:\SDK\COAX-dev2`（`dev2` worktree；主仓 `D:\SDK\COAX`），Avalonia 12.1.4、`CommunityToolkit.Mvvm` 8.4.2、.NET 10、NativeAOT；Orca 源码快照 `957c47801000becd89a992d85e3ccc0a8ea987f5`（2026-12-09）。
+> 规模口径：文件行数按总行数计，括号内为非空行数。`ViewModels/MainWindowViewModel.cs` 15,272（非空 13,582）、`Views/MainWindow.axaml.cs` 13,061（非空 12,321）、`Views/MainWindow.axaml` 4,160（非空 3,941）；计数为重构前基线（HEAD `00a5e40` 提交态，2026-12-10 量取）。
 > 边界：不动 COAX 通过 ACP 连接 Grok 的基础（`Coax.AcpHost` 的 NDJSON、`SessionController` 的 ACP 调用面、Grok `updates.jsonl` 读取）；不换 Avalonia / Electron；不做移动端配对与远程 SSH。
 
 ## 0. 结论与总路线
@@ -17,10 +17,12 @@ Orca 的可借鉴项大多落在「每工作区独立 pane 树、注意力收件
 | 0 基线 | 测试工程、依赖清单、探针基线 | 无 | 后续所有相位的验收底座 |
 | 1 服务边界 | `IUiDispatcher` / 剪贴板 / 对话框 / 窗口 / 调度器 | F8 工具面 capability 与审计 | F8 只需服务层，可先落 |
 | 2 组合根 | DI、ViewLocator、`ISessionControllerHost` 移到适配器 | F3 注意力收件箱（新建 `AttentionService`） | F3 依赖会话事件出窗口 VM |
-| 3 子 VM 拆分 | Sidebar → DetailsTabs → Composer → SessionStream → SourceControl → Workbench | F1 SCM AI、F2 行内评论、PF1 懒挂载、PF2 虚拟化抽象 | 每拆一个 VM 落一项能力，绑定同步改 |
-| 4 布局与视图行为 | M5 行为抽取、列宽单点、滚动锚定内聚 | PF4 布局重建、D2 同帧同步、D4 冻结、D1 pane 树 | D1 依赖 Workbench VM 与布局服务 |
-| 5 独立能力 | 收尾单测、接口稳定化 | A1 PTY 宿主、F5 CLI、F6 自动化、F7 休眠、A2/A4/A5、D3/D5 | 全部经 DI 注入，不再回头改 VM |
+| 3 子 VM 拆分 | Sidebar → DetailsTabs → Composer → SessionStream → Inspector → SourceControl → Workbench | F1 SCM AI、F2 行内评论、PF1 懒挂载、PF2 虚拟化抽象 | 每拆一个 VM 落一项能力，绑定同步改 |
+| 4 布局与视图行为 | M5 行为抽取、列宽单点、滚动锚定内聚 | PF4 布局重建、D2 同帧同步、D4 冻结、D1 pane 树、PF3 长帧归因 | D1 依赖 Workbench VM 与布局服务 |
+| 5 独立能力 | 收尾单测、接口稳定化 | A1 PTY 宿主、F4 历史跨来源、F5 CLI、F6 自动化、F7 休眠、A2/A4/A5、D3/D5 | 全部经 DI 注入，不再回头改 VM |
 | 6 收口 | 行数目标、VM 零 Avalonia 引用 | 全量探针、`-Live` 目视 | 提交前一次全量 |
+
+阶段 3 的步序与 §5 Phase 3 一一对应（1 Sidebar … 7 Workbench）；§4 的互依矩阵按步名引用，不再使用字母别名。
 
 ## 1. 判定与目标
 
@@ -93,7 +95,7 @@ View (AXAML + 薄 code-behind)
 | `InspectorViewModel` | 文件、符号、记忆、MCP 工具面 | `McpToolSurface` 展示层 |
 | `WorkbenchViewModel` | 终端页签、agent 运行页、pane 树 | `TerminalViewModel`、`AgentTerminals` 窗口侧状态 |
 
-`MainWindowViewModel` 收缩为壳：持有子 VM、当前工作区、窗口级命令，行数目标 < 3,000。`MainWindow.axaml.cs` 目标 < 3,000 行，只保留窗口生命周期与数据模板。
+`MainWindowViewModel` 收缩为壳：持有子 VM、当前工作区、窗口级命令，行数目标 < 3,000。`MainWindow.axaml.cs` 目标 < 3,000 行，只保留窗口生命周期与数据模板。拆分序列固定为 Sidebar → DetailsTabs → Composer → SessionStream → Inspector → SourceControl → Workbench，与 §5 Phase 3 的七步一致。
 
 ### 2.4 服务边界
 
@@ -116,50 +118,50 @@ View (AXAML + 薄 code-behind)
 
 ## 3. 借鉴项清单（保留原编号）
 
-每条给 Orca 证据、COAX 现状、动作与验收；「依赖」列指向第 4 节的互依矩阵。
+每条给 Orca 证据、COAX 现状、动作与验收；「优先级」沿用源文档定义：**P0** 收益大、风险低、可直接排期；**P1** 需要设计定稿或跨模块改动；**P2** 后续期 / 观察。「依赖」列指向第 4 节的互依矩阵。
 
 ### 3.1 显示
 
-| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 依赖 |
-|---|---|---|---|---|
-| D1 每工作区 pane 树 + 页签组 | `src/shared/workspace-layout/tab-groups/tab-types.ts` 的 `TabGroupLayoutNode`（leaf / split 四向）；`tabs-slice-contract.ts` 的 `groupsByWorktree` / `layoutByWorktree` / `TabSplitTarget` | 右栏固定 Details（`LayoutStore` 默认 720）+ 单 `TabControl`（`MainWindow.axaml:2260`）；`BACKLOG.md:17` N1 未排期 | 先落每工作区 `PaneNode` 模型与组内页签，再左右分屏、拖拽；验收：拖组不重建终端、布局树断言组数 / 活动组、跨重启恢复 | M3 `WorkbenchViewModel`；`LayoutStore` 需支持每工作区（影响见 §4） |
-| D2 布局同帧同步 | `src/renderer/src/app-shell/chrome/use-app-chrome-layout.ts` 宽度变化当帧先发 `SYNC_FIT_PANES_EVENT` | `ApplyLayoutColumns`（`MainWindow.axaml.cs:8202` / `:8225`）单点写入；拖动期终端 resize 与列宽写入无顺序契约 | 同帧「算列宽 → 通知 `TerminalHost` → 写 `ColumnDefinition`」；验收：拖动不出现一帧旧尺寸 | 可与 Phase 1 并行 |
-| D3 状态色纪律 | `docs/STYLEGUIDE.md` 单色安静、颜色只给状态、三档 elevation | 颜色已走 `CoaxPalette` + `CoaxControls.axaml`，agent 四态 / 终端未读 / 权限等待映射分散 | 建「语义色 → token → 使用位置」表；验收：面板无硬编码色值，四态截图同位置采样一致 | 无 |
-| D4 隐藏面板冻结快照 | `src/renderer/src/store/retained-views/app-state-view.ts` 的 `AppStateViewContext` | `WorkspaceState` 已懒构造，但已构造的隐藏面板仍收 INPC；`ParkQuietWindow` 只做窗口级 | 非活动工作区面板冻结、只累积脏标记；会话流不冻结；验收：切换不产生整树失效 | M3 子 VM 生命周期 |
-| D5 字素簇截断 | 快照 HEAD `#62424` 截断不劈开 emoji | 页签 / 标题 / 路径截断未按字素簇与显示宽度 | 共享 `TruncateGrapheme`，CJK 双宽预算；验收：emoji / 组合字符 / CJK 样本截图 | 无 |
+| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 优先级 | 依赖 |
+|---|---|---|---|---|---|
+| D1 每工作区 pane 树 + 页签组 | `src/shared/workspace-layout/tab-groups/tab-types.ts` 的 `TabGroupLayoutNode`（leaf / split 四向）；`tabs-slice-contract.ts` 的 `groupsByWorktree` / `layoutByWorktree` / `TabSplitTarget` | 右栏固定 Details（`LayoutStore` 默认 720）+ 单 `TabControl`（`MainWindow.axaml:2260`）；`BACKLOG.md:17` N1 未排期 | 先落每工作区 `PaneNode` 模型与组内页签，再左右分屏、拖拽；验收：拖组不重建终端、布局树断言组数 / 活动组、跨重启恢复 | P1 | M3 `WorkbenchViewModel`；`LayoutStore` 需支持每工作区（影响见 §4） |
+| D2 布局同帧同步 | `src/renderer/src/app-shell/chrome/use-app-chrome-layout.ts` 宽度变化当帧先发 `SYNC_FIT_PANES_EVENT` | `ApplyLayoutColumns`（`MainWindow.axaml.cs:8202` / `:8225`）单点写入；拖动期终端 resize 与列宽写入无顺序契约 | 同帧「算列宽 → 通知 `TerminalHost` → 写 `ColumnDefinition`」；验收：拖动不出现一帧旧尺寸 | P1 | 可与 Phase 1 并行 |
+| D3 状态色纪律 | `docs/STYLEGUIDE.md` 单色安静、颜色只给状态、三档 elevation | 颜色已走 `CoaxPalette` + `CoaxControls.axaml`，agent 四态 / 终端未读 / 权限等待映射分散 | 建「语义色 → token → 使用位置」表；验收：面板无硬编码色值，四态截图同位置采样一致 | P1 | 无 |
+| D4 隐藏面板冻结快照 | `src/renderer/src/store/retained-views/app-state-view.ts` 的 `AppStateViewContext` | `WorkspaceState` 已懒构造，但已构造的隐藏面板仍收 INPC；`ParkQuietWindow` 只做窗口级 | 非活动工作区面板冻结、只累积脏标记；会话流不冻结；验收：切换不产生整树失效 | P1 | M3 子 VM 生命周期 |
+| D5 字素簇截断 | 快照 HEAD `#62424` 截断不劈开 emoji | 页签 / 标题 / 路径截断未按字素簇与显示宽度 | 共享 `TruncateGrapheme`，CJK 双宽预算；验收：emoji / 组合字符 / CJK 样本截图 | P2 | 无 |
 
 ### 3.2 性能
 
-| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 依赖 |
-|---|---|---|---|---|
-| PF1 面板按需挂载 | 渲染层 `React.lazy` / `Suspense` 分界（首轮克隆计数 53 处，未二次复核） | `WorkspaceState` 有面板工厂；Details 页签切换是否重复构造未审计 | 首次激活构造、失活保留；重面板失活超阈值释放可视树；验收：冷启动 VM 构造数下降 | M3 `DetailsTabsViewModel` |
-| PF2 虚拟化覆盖 | `@tanstack/react-virtual` 覆盖会话流、markdown 预览、combined diff | `TranscriptVirtualizingPanel`（`Controls/TranscriptVirtualizingPanel.cs:36`）只服务会话流 | 把逐行高度缓存抽象为基元，Diff / Git Graph 接入；验收：≥5,000 行 diff 首帧与滚动帧，只实现可视窗口 ± 一屏 | 可与 Phase 3 并行 |
-| PF3 长帧归因 | 主进程 worker threads、heap sample、crash reporting 独立 | `UiWorkScheduler` 已有 8 ms 切片与 `over8` / `over12`，无调用来源 | 超预算切片记录来源标签，汇总到诊断面板；默认关闭 | 无 |
-| PF4 布局重建收敛 | 布局由 store 派生，仅变更 pane 子树重渲染 | `perf-scenes-triage` §4.2 指向布局重建；code-behind 多处整树刷新 | 切会话 / 工作区改 `RowDefinition`、换 ItemsSource、更新附加属性；验收：`multi-session` fmax 继续下降（基线 215） | M5 |
+| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 优先级 | 依赖 |
+|---|---|---|---|---|---|
+| PF1 面板按需挂载 | 渲染层 `React.lazy` / `Suspense` 分界（首轮克隆计数 53 处，未二次复核） | `WorkspaceState` 有面板工厂；Details 页签切换是否重复构造未审计 | 首次激活构造、失活保留；重面板失活超阈值释放可视树；验收：冷启动 VM 构造数下降 | P0 | M3 `DetailsTabsViewModel` |
+| PF2 虚拟化覆盖 | `@tanstack/react-virtual` 覆盖会话流、markdown 预览、combined diff | `TranscriptVirtualizingPanel`（`Controls/TranscriptVirtualizingPanel.cs:36`）只服务会话流 | 把逐行高度缓存抽象为基元，Diff / Git Graph 接入；验收：≥5,000 行 diff 首帧与滚动帧，只实现可视窗口 ± 一屏 | P1 | 可与 Phase 3 并行 |
+| PF3 长帧归因 | 主进程 worker threads、heap sample、crash reporting 独立 | `UiWorkScheduler` 已有 8 ms 切片与 `over8` / `over12`，无调用来源 | 超预算切片记录来源标签，汇总到诊断面板；默认关闭 | P2 | 无 |
+| PF4 布局重建收敛 | 布局由 store 派生，仅变更 pane 子树重渲染 | `perf-scenes-triage` §4.2 指向布局重建；code-behind 多处整树刷新 | 切会话 / 工作区改 `RowDefinition`、换 ItemsSource、更新附加属性；验收：`multi-session` fmax 继续下降（基线 215） | P0 | M5 |
 
 ### 3.3 功能集成
 
-| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 依赖 |
-|---|---|---|---|---|
-| F1 SCM 内联 AI | `docs/site/content/docs/review/commit-push.mdx`：AI 提交信息 / PR 详情、pre-commit 失败内联 + Fix with AI、force-with-lease 标签、冲突处置、per-repo recipes | `SourceControlViewModel` 已有 pull / push / sync / fetch（`:470`–`:484`）、commit / amend（`:523`–`:569`）、撤销（`:575`）、stage / discard（`:579`–`:593`）、Stash / 标签，44 个 `[RelayCommand]`；`ShowConfirm`（`:804`）已覆盖破坏性操作。缺 `--force-with-lease`、PR、AI 生成、hook 失败内联 | 只补缺口：AI 走现有 ACP 会话；force-with-lease 作为独立动作并复用 `ShowConfirm`；验收：上游已前进场景的确认文案显示被替换提交数 | M2 会话服务；M3 `SourceControlPanelViewModel` |
-| F2 Diff 行内评论 | `docs/site/content/docs/review/annotate-ai-diff.mdx`：gutter、Shift 多行、`c`、评论漂移、批量 Send to agent | Diff 左栏有数据源切换（`MainWindowViewModel.cs:3771` / `:3779` / `:10653`），无评论模型 | `DiffAnnotation`（文件 / 行区间 / 锚定文本 / 状态）；批量发送复用 composer；验收：跨文件多条一次发送，漂移不落错行 | M3 `SessionStream` + `Composer` |
-| F3 注意力收件箱 | `workspace-attention-contract.ts` 的 `unreadTerminalTabs` / `unreadAgentCompletionPanes` / `readOnScreenAttention`；`agent-status-types.ts` 四态 | 会话 / 终端各自维护 `HasUnread` / `UnreadText` / `PendingPermission`；`FlashTaskbar` 只处理窗口级 | `AttentionService` 汇总来源 / 类型 / 工作区 / 时间 / 清除条件；「在屏即已读」；验收：三类同时出现时侧栏与任务栏计数一致 | M2 会话事件；M3 `SidebarViewModel` |
-| F4 历史跨来源扫描 | `src/main/ai-vault/discovery/session-scanner-roots.ts` 含 `grok-agent-host-daemon` 扫描根 | 已读 Grok `updates.jsonl`（`Services/GrokTranscriptLog.cs`；`done/2026-12-08-coax-transcript-grok-source.md`） | 核对 daemon 侧副本，按 cwd + 时间合并去重并提供 Resume；验收：同一会话只显示一条 | 无 |
-| F5 CLI 脚本面 | `docs/site/content/docs/cli/overview.mdx`：`worktree ps|create|current|set|rm`、`terminal list|read|send|wait --for tui-idle|create|split`、`file open|diff --staged|open-changed`、`tab profile`、`automations`、`artifacts`、`goto` / `snapshot` / `click` | 已有 `Coax.AcpHost` 与 `HostToolBridge` / `McpToolSurface`（745 行），无用户脚本契约 | 薄 CLI 转发到 host bridge；固定 JSON、退出码区分前置条件；验收：schema 契约测试、headless 不抢焦点 | 建议 M2 后 |
-| F6 自动化增强 | `docs/site/content/docs/cli/automations.mdx`：`--precheck` / `skipped_precheck` / `--reuse-session` / `--missed-run-grace-minutes` | `Services/AutomationService.cs` 829 行，已有定时与多工作区 | 补 precheck 与复用会话；错过宽限只记录；验收：precheck 非零不发消息并记录原因 | 无 |
-| F7 可恢复休眠 | `docs/site/content/docs/agents/hibernation.mdx` 默认关闭，8 条判据全满足才休眠 | 无休眠 / 唤醒；有 `MemoryGuard` 与 `LiveRows=400` | 只做内存告警候选识别与手动休眠；验收：RSS 下降、唤醒恢复会话流与草稿 | M2 会话生命周期；A1 |
-| F8 工具面 capability | `docs/reference/plugin-host-api.md` 1.10：`orca.host.call` + capability + 审计 | `Services/McpToolSurface.cs` 无来源身份、capability、审计 | 调用来源 + 白名单 + 审计行；写类工具默认授权；验收：未授权来源明确失败 | Phase 1 服务层 |
+| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 优先级 | 依赖 |
+|---|---|---|---|---|---|
+| F1 SCM 内联 AI | `docs/site/content/docs/review/commit-push.mdx`：AI 提交信息 / PR 详情、pre-commit 失败内联 + Fix with AI、force-with-lease 标签、冲突处置、per-repo recipes | `SourceControlViewModel` 已有 pull / push / sync / fetch（`:470`–`:484`）、commit / amend（`:523`–`:569`）、撤销（`:575`）、stage / discard（`:579`–`:593`）、Stash / 标签，44 个 `[RelayCommand]`；`ShowConfirm`（`:804`）已覆盖破坏性操作。缺 `--force-with-lease`、PR、AI 生成、hook 失败内联 | 只补缺口：AI 走现有 ACP 会话；force-with-lease 作为独立动作并复用 `ShowConfirm`；验收：上游已前进场景的确认文案显示被替换提交数 | P1（AI 提交信息 / force-with-lease）；P2（PR 详情 / recipes） | M2 会话服务；M3 `SourceControlPanelViewModel` |
+| F2 Diff 行内评论 | `docs/site/content/docs/review/annotate-ai-diff.mdx`：gutter、Shift 多行、`c`、评论漂移、批量 Send to agent | Diff 左栏有数据源切换（`MainWindowViewModel.cs:3771` / `:3779` / `:10653`），无评论模型 | `DiffAnnotation`（文件 / 行区间 / 锚定文本 / 状态）；批量发送复用 composer；验收：跨文件多条一次发送，漂移不落错行 | P1 | M3 `SessionStream` + `Composer` |
+| F3 注意力收件箱 | `workspace-attention-contract.ts` 的 `unreadTerminalTabs` / `unreadAgentCompletionPanes` / `readOnScreenAttention`；`agent-status-types.ts` 四态 | 会话 / 终端各自维护 `HasUnread` / `UnreadText` / `PendingPermission`；`FlashTaskbar` 只处理窗口级 | `AttentionService` 汇总来源 / 类型 / 工作区 / 时间 / 清除条件；「在屏即已读」；验收：三类同时出现时侧栏与任务栏计数一致 | P0 | M2 会话事件；M3 `SidebarViewModel` |
+| F4 历史跨来源扫描 | `src/main/ai-vault/discovery/session-scanner-roots.ts` 含 `grok-agent-host-daemon` 扫描根 | 已读 Grok `updates.jsonl`（`Services/GrokTranscriptLog.cs`；`done/2026-12-08-coax-transcript-grok-source.md`） | 核对 daemon 侧副本，按 cwd + 时间合并去重并提供 Resume；验收：同一会话只显示一条 | P1 | 无 |
+| F5 CLI 脚本面 | `docs/site/content/docs/cli/overview.mdx`：`worktree ps|create|current|set|rm`、`terminal list|read|send|wait --for tui-idle|create|split`、`file open|diff --staged|open-changed`、`tab profile`、`automations`、`artifacts`、`goto` / `snapshot` / `click` | 已有 `Coax.AcpHost` 与 `HostToolBridge` / `McpToolSurface`（745 行），无用户脚本契约 | 薄 CLI 转发到 host bridge；固定 JSON、退出码区分前置条件；验收：schema 契约测试、headless 不抢焦点 | P2 | 建议 M2 后 |
+| F6 自动化增强 | `docs/site/content/docs/cli/automations.mdx`：`--precheck` / `skipped_precheck` / `--reuse-session` / `--missed-run-grace-minutes` | `Services/AutomationService.cs` 829 行，已有定时与多工作区 | 补 precheck 与复用会话；错过宽限只记录；验收：precheck 非零不发消息并记录原因 | P2 | 无 |
+| F7 可恢复休眠 | `docs/site/content/docs/agents/hibernation.mdx` 默认关闭，8 条判据全满足才休眠 | 无休眠 / 唤醒；有 `MemoryGuard` 与 `LiveRows=400` | 只做内存告警候选识别与手动休眠；验收：RSS 下降、唤醒恢复会话流与草稿 | P2 | M2 会话生命周期；A1 |
+| F8 工具面 capability | `docs/reference/plugin-host-api.md` 1.10：`orca.host.call` + capability + 审计 | `Services/McpToolSurface.cs` 无来源身份、capability、审计 | 调用来源 + 白名单 + 审计行；写类工具默认授权；验收：未授权来源明确失败 | P0 | Phase 1 服务层 |
 
 ### 3.4 底层架构
 
-| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 依赖 |
-|---|---|---|---|---|
-| A1 独立 PTY 宿主 + warm reattach | `desktop-core-shutdown.ts:238-244` 正常退出保留 detached daemon，仅 dev parent 死亡时 shutdown | `Coax.AcpHost` 随父进程退出；`TerminalRestoreStore` 只恢复文本，明确「PTY 与进程状态不恢复」；BACKLOG N5 | PTY 移到独立宿主，窗口只渲染与转发；附着 / 分离协议；验收：关窗重开终端进程与输出仍在 | M2；M3 `WorkbenchViewModel`；D2 |
-| A2 布局所有权抽象 | `src/main/layout-owner/host-layout-owner.ts` 与 `layout-owner-switch.ts` 的 main / window 双路径 | 布局只有窗口内 `GridSplitter` + `LayoutStore` | 先拆「布局计算（纯函数）」与「布局应用」；不预引入双路径；验收：计算可单测 | D1 前置 |
-| A3 按功能切片 | `src/renderer/src/store/index.ts` 组合 60+ slice，外层写入策略 / 事务 | 15,272 行单文件 + 7 个类 | 即 §2.3 子 VM 拆分；验收：子 VM 可独立构造与单测，批量写入只失效一次 | 本方案主线 |
-| A4 IPC 契约集中 | 契约集中在 `src/shared`（layout / agent-status / tabs） | `Coax.AcpHost` NDJSON 与 `HostToolBridge` / `McpToolSurface` 各自解析 | 抽 `Contracts` 目录，带 schema 版本；验收：契约单测枚举全部消息 | Phase 5 |
-| A5 崩溃上报 | `src/main/crash-reporting`、`src/main/windows-dpapi` | 有 `MemoryGuard`，无本地崩溃转储 | 先做本地转储（环缓冲 + 最小 dump），默认不上报；验收：受控异常转储可打开且不含凭据 | Phase 5 |
-| A6 工程化基线 | `AGENTS.md` 测试纪律；Electron UI 走 CDP | `build.ps1 -Tests` 只覆盖 server；桌面端无 VM 单测 | 建 `desktop/Coax.Desktop.Tests`（xUnit），先覆盖纯函数与子 VM；UI 仍走 `probe.ps1` | Phase 0 |
+| 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 优先级 | 依赖 |
+|---|---|---|---|---|---|
+| A1 独立 PTY 宿主 + warm reattach | `desktop-core-shutdown.ts:238-244` 正常退出保留 detached daemon，仅 dev parent 死亡时 shutdown | `Coax.AcpHost` 随父进程退出；`TerminalRestoreStore` 只恢复文本，明确「PTY 与进程状态不恢复」；BACKLOG N5 | PTY 移到独立宿主，窗口只渲染与转发；附着 / 分离协议；验收：关窗重开终端进程与输出仍在 | P1 | M2；M3 `WorkbenchViewModel`；D2 |
+| A2 布局所有权抽象 | `src/main/layout-owner/host-layout-owner.ts` 与 `layout-owner-switch.ts` 的 main / window 双路径 | 布局只有窗口内 `GridSplitter` + `LayoutStore` | 先拆「布局计算（纯函数）」与「布局应用」；不预引入双路径；验收：计算可单测 | P2 | D1 前置 |
+| A3 按功能切片 | `src/renderer/src/store/index.ts` 组合 60+ slice，外层写入策略 / 事务 | 15,272 行单文件 + 7 个类 | 即 §2.3 子 VM 拆分；验收：子 VM 可独立构造与单测，批量写入只失效一次 | P0 | 本方案主线 |
+| A4 IPC 契约集中 | 契约集中在 `src/shared`（layout / agent-status / tabs） | `Coax.AcpHost` NDJSON 与 `HostToolBridge` / `McpToolSurface` 各自解析 | 抽 `Contracts` 目录，带 schema 版本；验收：契约单测枚举全部消息 | P2 | Phase 5 |
+| A5 崩溃上报 | `src/main/crash-reporting`、`src/main/windows-dpapi` | 有 `MemoryGuard`，无本地崩溃转储 | 先做本地转储（环缓冲 + 最小 dump），默认不上报；验收：受控异常转储可打开且不含凭据 | P2 | Phase 5 |
+| A6 工程化基线 | `AGENTS.md` 测试纪律；Electron UI 走 CDP | `build.ps1 -Tests` 只覆盖 server；桌面端无 VM 单测 | 建 `desktop/Coax.Desktop.Tests`（xUnit），先覆盖纯函数与子 VM；UI 仍走 `probe.ps1` | P0 | Phase 0 |
 
 ## 4. 相互影响矩阵
 
@@ -171,17 +173,17 @@ View (AXAML + 薄 code-behind)
 | D1 × `LayoutStore` | 每工作区 pane 树与现有「窗口一份宽度」冲突，持久化格式返工 | — | Phase 4 前先扩 `LayoutStore` 为每工作区，保留旧字段迁移 |
 | D4 冻结 × 子 VM 生命周期 | 冻结逻辑散落在各面板，重复实现 | 子 VM 拆分后才发现隐藏面板仍在跑 | 冻结接口放进 Phase 3 的子 VM 基类 |
 | F3 注意力 × 会话事件 | 仍需从窗口 VM 拉事件，形成反向依赖 | 拆完 VM 后注意力仍分散 | Phase 2 先把会话事件送到 `SessionHostAdapter` / 消息总线 |
-| F1 SCM AI × `ReviewLoopService` | AI 动作直接调服务，测试与权限难收口 | SCM 面板拆完仍无 AI 入口 | Phase 3e 同步落 `SourceControlPanelViewModel` 与 AI 指令 |
-| F2 评论 × Composer | 评论直接写窗口 VM 的排队字段 | 输入栏拆完再补评论，绑定二次改 | Phase 3c 先建 `DiffAnnotation`，再接 Composer |
-| A1 PTY × `TerminalViewModel` | 终端宿主生命周期继续绑窗口 | 拆完终端 VM 才发现进程随窗退出 | Phase 3f 或 Phase 5，前置 D2 的同帧 resize |
+| F1 SCM AI × `ReviewLoopService` | AI 动作直接调服务，测试与权限难收口 | SCM 面板拆完仍无 AI 入口 | Phase 3 第 6 步同步落 `SourceControlPanelViewModel` 与 AI 指令 |
+| F2 评论 × Composer | 评论直接写窗口 VM 的排队字段 | 输入栏拆完再补评论，绑定二次改 | Phase 3 第 3 步先建 `DiffAnnotation`，再接 Composer |
+| A1 PTY × `TerminalViewModel` | 终端宿主生命周期继续绑窗口 | 拆完终端 VM 才发现进程随窗退出 | Phase 3 第 7 步或 Phase 5，前置 D2 的同帧 resize |
 | PF4 布局重建 × M5 行为抽取 | 在 code-behind 里继续加刷新分支 | 抽完行为仍整树刷新 | 同属 Phase 4，先 PF4 再抽行为 |
-| PF1 懒挂载 × DetailsTabs | 页签 VM 构造散在 code-behind | 拆完 DetailsTabs 再补懒构造 | Phase 3b 一并做 |
+| PF1 懒挂载 × DetailsTabs | 页签 VM 构造散在 code-behind | 拆完 DetailsTabs 再补懒构造 | Phase 3 第 2 步一并做 |
 | A6 测试 × 全部 | 每项能力都缺回归 | 拆完无测试，回滚困难 | Phase 0 必须先建测试工程 |
 | F8 capability × DI | 工具面单例散落，授权点重复 | 服务边界完成后无统一注入点 | Phase 1/2 落地，早于功能面 |
 
 ## 5. 统一路线
 
-每个相位独立可合并；行为零变化的相位用同场景布局树与截图对照。
+每个相位独立可合并；行为零变化的相位用同场景布局树与截图对照。23 个编号全部有归属，§5.1 是逐条对照表。
 
 ### Phase 0 基线（M0 + A6）
 
@@ -204,31 +206,34 @@ View (AXAML + 薄 code-behind)
 
 ### Phase 3 子 VM 拆分（M3，逐项配能力）
 
-顺序与配对：
+顺序与配对（编号即 §4 引用里的步名）：
 
 1. `SidebarViewModel` + F3 注意力收件箱。
 2. `DetailsTabsViewModel` + PF1 懒挂载。
 3. `ComposerViewModel` + F2 评论模型。
 4. `SessionStreamViewModel` + PF2 虚拟化抽象。
-5. `SourceControlPanelViewModel` + F1 AI 提交信息 / force-with-lease。
-6. `WorkbenchViewModel` + A1 PTY 宿主（体量大可拆到 Phase 5）。
+5. `InspectorViewModel`：文件 / 符号 / 记忆 / MCP 工具面展示层，承接 Phase 1 的 F8 审计结果。
+6. `SourceControlPanelViewModel` + F1 AI 提交信息 / force-with-lease。
+7. `WorkbenchViewModel` + A1 PTY 宿主（体量大可拆到 Phase 5）。
 
 M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序、上下文统计、排队消息等纯逻辑累计 ≥ 80 例。
 
 每步：父 VM 行数单调下降、绑定同步改、`probe.ps1` 快档全绿、子 VM 有单测。退出：`MainWindowViewModel` < 8,000 行（阶段目标），Avalonia 引用清零。
 
-### Phase 4 布局与视图行为（M5 + PF4 + D1/D2/D4）
+### Phase 4 布局与视图行为（M5 + PF4 + D1/D2/D4 + PF3）
 
 1. PF4：布局重建收敛；`multi-session` fmax 继续下降。
 2. D2：列宽同帧同步终端。
 3. D4：隐藏面板冻结。
 4. D1：`LayoutStore` 每工作区 pane 树 → 页签组 → 左右分屏 → 拖拽。
+5. PF3：超预算切片记录来源标签，汇总到诊断面板；默认关闭，`--shot` 或诊断面板开启。
 
 退出：code-behind < 6,000 行；`FindControl` 计数下降；拖动 / 切换探针全绿；pane 树跨重启恢复。
 
-### Phase 5 独立能力（A1 剩余 + F5/F6/F7 + A2/A4/A5 + D3/D5）
+### Phase 5 独立能力（A1 剩余 + F4/F5/F6/F7 + A2/A4/A5 + D3/D5）
 
-- A1 若未在 3f 完成，先落 PTY 宿主；F7 休眠依赖它。
+- A1 若未在 Phase 3 第 7 步完成，先落 PTY 宿主；F7 休眠依赖它。
+- F4 历史跨来源扫描：核对 daemon 侧副本，按 cwd + 时间合并去重并提供 Resume。
 - F5 CLI、F6 自动化、A4 IPC 契约、A5 崩溃转储、A2 布局计算纯函数化、D3 状态色审计、D5 字素截断。
 - 退出：各能力有契约测试或探针；CLI / 自动化不抢焦点。
 
@@ -239,6 +244,34 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 - `probe.ps1 -Full` 一次、`Coax.Spike` 契约点、`-Live` 目视。
 - 文档收敛：本文件移入 `done/`，残留验收缺口进 `BACKLOG.md` §3。
 
+### 5.1 编号 → 相位对照（23/23）
+
+| 编号 | 相位 |
+|---|---|
+| D1 | Phase 4 第 4 步 |
+| D2 | Phase 4 第 2 步 |
+| D3 | Phase 5 |
+| D4 | Phase 4 第 3 步 |
+| D5 | Phase 5 |
+| PF1 | Phase 3 第 2 步 |
+| PF2 | Phase 3 第 4 步 |
+| PF3 | Phase 4 第 5 步 |
+| PF4 | Phase 4 第 1 步 |
+| F1 | Phase 3 第 6 步 |
+| F2 | Phase 3 第 3 步 |
+| F3 | Phase 2 前置 + Phase 3 第 1 步 |
+| F4 | Phase 5 |
+| F5 | Phase 5 |
+| F6 | Phase 5 |
+| F7 | Phase 5（依赖 A1） |
+| F8 | Phase 1 |
+| A1 | Phase 3 第 7 步 / Phase 5 |
+| A2 | Phase 5 |
+| A3 | Phase 3（主线） |
+| A4 | Phase 5 |
+| A5 | Phase 5 |
+| A6 | Phase 0 |
+
 ## 6. 验收与回归
 
 - 每相位：`pwsh -File build.ps1 -Dev -Fast` 退出码 0；相关 `probe.ps1 shot <场景>` 全绿；`build.ps1 -Tests` 含桌面端新用例。
@@ -247,6 +280,7 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 - AOT：`build.ps1` 发布 0 warning；重点检查 DI 注册、`ViewLocator`、消息类型裁剪。
 - 视觉 / 交互：真实宿主或 Mock 布局树证据；无头触发不了的只声明「样式已编译进产物」。
 - 性能：沿用 `done/2026-12-09-perf-scenes-triage.md` 的场景与读数口径，不新造指标名。
+- 覆盖核对：§5.1 的 23 条与 §3 编号逐条对齐；新增编号必须先补对照表。
 
 ## 7. 风险与回滚
 
@@ -257,6 +291,7 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 - 滚动锚定回归：已有 r2/r3 两轮修复，Phase 4 前先补探针断言；`TranscriptAutoScroll` 的 `RestoreAppliedPx` / `RestoreShortfallPx` 已可作为判据。
 - 每工作区 DI：`WorkspaceState` 懒构造与单例冲突，按工作区实例必须走工厂。
 - D1 与终端 resize 顺序：先 D2 再 D1，否则拖动期终端会出现一帧旧尺寸。
+- Inspector 与工具面：`McpToolSurface` 的审计在 Phase 1 落到服务层，Phase 3 第 5 步只接展示，不让 VM 重新解析工具消息。
 - 合并式重构的大 diff：严格按 Phase 合并，每个子 VM 独立回滚。
 
 **回滚**
@@ -288,3 +323,8 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 - 服务：`Services/McpToolSurface.cs`、`Services/AutomationService.cs`、`Services/TurnHistoryService.cs`、`Services/LayoutStore.cs`、`Services/UiWorkScheduler.cs`、`Services/GrokTranscriptLog.cs`、`Services/TerminalRestoreStore.cs`。
 - 控制：`Controls/TranscriptAutoScroll.cs`、`Controls/TranscriptVirtualizingPanel.cs`。
 - 构建：`desktop/Directory.Build.props`（`TrimMode=full`）、`build.ps1`、`run.ps1`、`scripts/agent/probe.ps1`。
+
+**归档底稿**
+
+- `docs/design/deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）。
+- `docs/design/deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号与优先级）。
