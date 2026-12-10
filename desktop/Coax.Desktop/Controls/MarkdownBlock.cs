@@ -76,6 +76,16 @@ public sealed class MarkdownBlock : ContentControl
     private string _builtText = "";
     private bool _parseComplete;
 
+    // 流式尾部复用：上一拍解析出的「末尾未封口段落」控件与其起始行。新文本以旧文本为前缀
+    // 且旧文本没有以空行收尾时，只重解析这一段，控件实例不重建（PF4：减少每次落盘的控件/布局分配）。
+    private SelectableTextBlock? _tailParagraph;
+    private int _tailParagraphStartLine = -1;
+    private int _paragraphStartLine = -1;
+    private SelectableTextBlock? _reuseParagraph;
+    private SelectableTextBlock? _lastFlushedParagraph;
+    private int _lastFlushedParagraphStartLine = -1;
+    private int _segmentStartLine;
+
     /// <summary>整篇重解析次数（G3）——增量追加不增加这个数。</summary>
     public int FullParses { get; private set; }
 
@@ -189,6 +199,32 @@ public sealed class MarkdownBlock : ContentControl
         var parseToken = _parseCts.Token;
         var text = AnsiText.Strip(Text).Replace("\r\n", "\n").Replace('\r', '\n');
 
+        // PF4：流式尾部（未封口段落）增量更新。旧文本是新文本的前缀、旧文本没有以空行收尾时，
+        // 从上一拍尾部段落的起始行重解析，并复用同一个 TextBlock——每次落盘不再新建控件树。
+        if (_parseComplete && _tailParagraph is not null && _tailParagraphStartLine >= 0 &&
+            text.Length > _builtText.Length &&
+            text.StartsWith(_builtText, StringComparison.Ordinal) &&
+            !_builtText.EndsWith("\n\n", StringComparison.Ordinal) &&
+            Content is StackPanel current && ReferenceEquals(current, panel) &&
+            panel.Children.Count > 0 && ReferenceEquals(panel.Children[^1], _tailParagraph))
+        {
+            var startChar = LineStartOffset(_builtText, _tailParagraphStartLine);
+            if (startChar >= 0)
+            {
+                panel.Children.RemoveAt(panel.Children.Count - 1);
+                _reuseParagraph = _tailParagraph;
+                _parseComplete = false;
+                _builtText = text;
+                AppendedParses++;
+                ResetBuffers();
+                _segmentStartLine = _tailParagraphStartLine;
+                var restLines = text[startChar..].Split('\n');
+                ProcessLines(restLines, 0, restLines.Length);
+                Finish();
+                return;
+            }
+        }
+
         // G3：流式正文只会在块封口后追加（旧文本是新文本的前缀、且旧文本以空行收尾）。
         // 这时复用已建好的面板，只解析新增的行；否则整篇重解析。
         if (_parseComplete && _builtText.Length > 0 &&
@@ -202,6 +238,7 @@ public sealed class MarkdownBlock : ContentControl
             _builtText = text;
             AppendedParses++;
             ResetBuffers();
+            _segmentStartLine = 0;
             var added = text[previousLength..];
             var addedLines = added.Split('\n');
             if (addedLines.Length <= ProgressiveLineLimit)
@@ -218,6 +255,10 @@ public sealed class MarkdownBlock : ContentControl
 
         FullParses++;
         _parseComplete = false;
+        _segmentStartLine = 0;
+        _tailParagraph = null;
+        _tailParagraphStartLine = -1;
+        _reuseParagraph = null;
         // 整篇重建会丢弃旧面板里的图片控件：取消上一代解码，把并发额度让给新出现的图。
         _imageCts.Cancel();
         _imageCts.Dispose();
@@ -254,20 +295,26 @@ public sealed class MarkdownBlock : ContentControl
             // 整段只有一张图片时按块级图片渲染（`![alt](path)`）。
             if (paragraph.Count == 1 && TryParseImage(paragraph[0].Trim(), out var alt, out var src))
             {
+                _reuseParagraph = null;
                 panel.Children.Add(BuildImage(alt, src));
                 paragraph.Clear();
                 return;
             }
             var joined = string.Join("\n", paragraph);
-            var tb = new SelectableTextBlock
+            var reuse = _reuseParagraph;
+            _reuseParagraph = null;
+            var tb = reuse ?? new SelectableTextBlock
             {
                 TextWrapping = TextWrapping.Wrap,
                 Classes = { "mdText" },
                 Focusable = false,
             };
+            if (reuse is not null) tb.Inlines!.Clear();
             AppendInlines(tb.Inlines!, joined);
             MarkInteractive(tb);
             panel.Children.Add(tb);
+            _lastFlushedParagraph = tb;
+            _lastFlushedParagraphStartLine = _paragraphStartLine;
             paragraph.Clear();
         }
 
@@ -415,8 +462,23 @@ public sealed class MarkdownBlock : ContentControl
                 continue;
             }
 
+            if (paragraph.Count == 0) _paragraphStartLine = lineIndex;
             paragraph.Add(line);
         }
+    }
+
+    /// <summary>行号 → 字符偏移（0 基）；行号越界返回 -1。</summary>
+    private static int LineStartOffset(string text, int line)
+    {
+        if (line <= 0) return 0;
+        var offset = 0;
+        for (var i = 0; i < line; i++)
+        {
+            var nl = text.IndexOf('\n', offset);
+            if (nl < 0) return -1;
+            offset = nl + 1;
+        }
+        return offset;
     }
 
     /// <summary>收尾：把最后一段围栏 / 公式 / 段落 / 表格落到面板（分块时只在最后一块后调用）。</summary>
@@ -426,8 +488,17 @@ public sealed class MarkdownBlock : ContentControl
         if (math is not null) panel.Children.Add(BuildMathBlock(string.Join("\n", math)));
         FlushParagraph();
         FlushTable();
+        _reuseParagraph = null;
         _parseComplete = true;
         _builtText = (Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+        // 末尾未封口段落（面板最后一项就是它）记下绝对起始行，供下一拍前缀追加时原位重解析。
+        _tailParagraph = panel.Children.Count > 0 &&
+                        ReferenceEquals(panel.Children[^1], _lastFlushedParagraph)
+            ? _lastFlushedParagraph
+            : null;
+        _tailParagraphStartLine = _tailParagraph is null
+            ? -1
+            : _segmentStartLine + _lastFlushedParagraphStartLine;
     }
 
     /// <summary>
