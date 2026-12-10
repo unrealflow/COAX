@@ -67,6 +67,7 @@ public sealed class WorkspaceState
             {
                 Services.StartTrace.Mark("panel.create:filetree");
                 _fileTree = new FileTreeViewModel(Cwd);
+                _fileTree.IsFrozen = !IsActive;
             }
             return _fileTree;
         }
@@ -95,6 +96,7 @@ public sealed class WorkspaceState
             {
                 Services.StartTrace.Mark("panel.create:sourcecontrol");
                 _sourceControl = new SourceControlViewModel(Cwd);
+                _sourceControl.IsFrozen = !IsActive;
             }
             return _sourceControl;
         }
@@ -128,6 +130,18 @@ public sealed class WorkspaceState
     /// <summary>自动化的构造需要窗口侧的「自动续跑 / 填入输入框」回调；由主视图模型注入工厂。</summary>
     public Func<AutomationPanelViewModel>? AutomationPanelFactory { get; set; }
 
+    /// <summary>D4：该工作区是否是窗口当前显示的那个。切走的面板冻结后台刷新。</summary>
+    internal bool IsActive;
+
+    /// <summary>D4：只冻结已构造的面板；未构造的等首次访问时按当时的活动性决定。
+    /// 查看器与 VPN 只有用户在面板内的显式刷新，不纳入冻结。</summary>
+    internal void SetPanelsFrozen(bool frozen)
+    {
+        if (_sourceControl is not null) _sourceControl.IsFrozen = frozen;
+        if (_automationPanel is not null) _automationPanel.IsFrozen = frozen;
+        if (_fileTree is not null) _fileTree.IsFrozen = frozen;
+    }
+
     public AutomationPanelViewModel AutomationPanel
     {
         get
@@ -137,6 +151,7 @@ public sealed class WorkspaceState
                 Services.StartTrace.Mark("panel.create:automation");
                 _automationPanel = AutomationPanelFactory?.Invoke()
                     ?? new AutomationPanelViewModel(Automation, Cwd);
+                _automationPanel.IsFrozen = !IsActive;
             }
             return _automationPanel;
         }

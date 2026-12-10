@@ -105,13 +105,32 @@ public sealed class TaskRow
 /// git 快照、上下文构建、文件建议、诊断占位、飞书推送、auto-continue 开关。
 /// 全部走 <see cref="AutomationService"/>，面板只做展示与触发。
 /// </summary>
-public sealed partial class AutomationPanelViewModel : ObservableObject
+public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFreezable
 {
     private readonly AutomationService _service;
     private readonly string _cwd;
     private readonly Func<bool>? _getAutoContinue;
     private readonly Action<bool>? _setAutoContinue;
     private readonly Action<string>? _applyPrompt;
+
+    /// <summary>D4：非活动工作区冻结——服务事件只置脏，切回来补一次。</summary>
+    private bool _frozen;
+    private bool _jobsDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _jobsDeferred)
+            {
+                _jobsDeferred = false;
+                RefreshJobs();
+            }
+        }
+    }
 
     public AutomationPanelViewModel(AutomationService service, string cwd,
         Func<bool>? autoContinueEnabled = null, Action<bool>? setAutoContinue = null,
@@ -122,7 +141,11 @@ public sealed partial class AutomationPanelViewModel : ObservableObject
         _getAutoContinue = autoContinueEnabled;
         _setAutoContinue = setAutoContinue;
         _applyPrompt = applyPrompt;
-        _service.Changed += () => RefreshJobs();
+        _service.Changed += () =>
+        {
+            if (_frozen) { _jobsDeferred = true; return; }
+            RefreshJobs();
+        };
         RefreshJobs();
         ReloadTasks();
         RefreshAutoContinue();

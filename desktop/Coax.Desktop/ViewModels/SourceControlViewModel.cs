@@ -13,11 +13,30 @@ namespace Coax.Desktop.ViewModels;
 /// 刷新分两段：status 快照先出列表（一条 git 进程），每行的 diff 在点开时才生成；
 /// 多个入口（页签切换 / 工作区切换 / 操作后刷新）并发刷新时合并成一次，避免重复跑 git。
 /// </summary>
-public partial class SourceControlViewModel : ObservableObject
+public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 {
     private readonly string _root;
     private readonly SemaphoreSlim _gitGate = new(1, 1);
     private readonly HashSet<ChangeEntry> _diffLoading = [];
+
+    /// <summary>D4：非活动工作区冻结——后台刷新只置脏，切回来补一次。</summary>
+    private bool _frozen;
+    private bool _refreshDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _refreshDeferred && _loaded)
+            {
+                _refreshDeferred = false;
+                _ = RefreshAsync();
+            }
+        }
+    }
 
     /// <summary>会话变更台账：Git 覆盖不到的观测条目（工作区外 / 非 Git / 被忽略）从这里补进列表。</summary>
     private ChangeTracker? _changes;
@@ -51,6 +70,7 @@ public partial class SourceControlViewModel : ObservableObject
         if (ReferenceEquals(_changes, changes)) return;
         _changes = changes;
         // 台账在回合里持续增长：页签已经打开过时跟着刷新，别等用户手动点刷新。
+        // 冻结工作区由 RefreshAsync 守卫置脏，不在这里分支。
         changes.Entries.CollectionChanged += (_, _) =>
         {
             if (_loaded) _ = RefreshAsync();
@@ -204,6 +224,12 @@ public partial class SourceControlViewModel : ObservableObject
     /// </summary>
     public async Task RefreshAsync()
     {
+        // D4：非活动工作区不跑 git 扫描，只记脏；解冻时补一次。
+        if (_frozen)
+        {
+            _refreshDeferred = true;
+            return;
+        }
         if (_refreshing)
         {
             _refreshAgain = true;
