@@ -267,6 +267,18 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private bool _draftEnabled = true;
 
+    /// <summary>F6：前置检查命令（PowerShell 语义）；空 = 不检查，非零退出跳过本次。</summary>
+    [ObservableProperty]
+    private string _draftPrecheck = "";
+
+    /// <summary>F6：到点直接续到当前空闲会话，而不是只填输入框。</summary>
+    [ObservableProperty]
+    private bool _draftReuseSession;
+
+    /// <summary>F6：错点超过该分钟数直接跳过；0 = 不启用宽限。</summary>
+    [ObservableProperty]
+    private string _draftGraceMinutes = "0";
+
     [ObservableProperty]
     private string _draftError = "";
 
@@ -303,6 +315,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftWeekday = (int)DateTime.Now.DayOfWeek;
         DraftCron = "0 9 * * *";
         DraftEnabled = true;
+        DraftPrecheck = "";
+        DraftReuseSession = false;
+        DraftGraceMinutes = "0";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -318,6 +333,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             string.Equals(w.Path, row.Workspace, StringComparison.OrdinalIgnoreCase));
         (DraftRepeatIndex, DraftTime, DraftWeekday, DraftCron) = ParseCron(row.Job.Cron);
         DraftEnabled = row.Enabled;
+        DraftPrecheck = row.Job.Precheck ?? "";
+        DraftReuseSession = row.Job.ReuseSession;
+        DraftGraceMinutes = row.Job.MissedRunGraceMinutes.ToString();
         DraftError = "";
         DrawerOpen = true;
     }
@@ -344,7 +362,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             return;
         }
         var id = EditingId.Length > 0 ? EditingId : NewId(name);
-        AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled);
+        var grace = int.TryParse(DraftGraceMinutes.Trim(), out var parsedGrace) ? Math.Max(0, parsedGrace) : 0;
+        AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled,
+            DraftPrecheck.Trim(), DraftReuseSession, grace);
         StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
         _toast?.Invoke(StatusText);
         DrawerOpen = false;

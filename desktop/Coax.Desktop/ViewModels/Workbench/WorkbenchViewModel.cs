@@ -157,7 +157,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject
             Color = tabColor ?? "",
             IconKey = tabIcon ?? "",
             Terminal = new TerminalViewModel(_host.Cwd, action => _host.Ui.Post(action),
-                _host.ShellIntegrationEnabled, picked, _host.Scheduler),
+                _host.ShellIntegrationEnabled, picked, _host.Scheduler, sessionId: id),
         };
         // 文本恢复（R6）：按页签位置回填上一次的滚动区文本，PTY 仍等可见时再起。
         if (restoreLines is { Count: > 0 }) row.Terminal.RestoreOutput(restoreLines);
@@ -303,7 +303,9 @@ public sealed partial class WorkbenchViewModel : ObservableObject
     {
         var index = TerminalsList.IndexOf(row);
         TerminalsList.Remove(row);
-        row.Terminal.Shutdown();
+        // A1：默认保留进程（分离），「重新打开已关闭的终端」可接回；关掉 parkOnClose 时照旧结束。
+        if (TerminalSettings.ParkOnClose) row.Terminal.Park(); else row.Terminal.Shutdown();
+        if (TerminalSettings.ParkOnClose) RememberClosedTerminal(row);
         if (string.Equals(ActiveTerminalIdValue, row.Id, StringComparison.Ordinal))
         {
             // 关掉活动页签后接住原位：优先右边一条，没有就左边一条（条上顺序与视觉一致）。
@@ -329,6 +331,50 @@ public sealed partial class WorkbenchViewModel : ObservableObject
         TerminalsList.Clear();
         ActiveTerminalIdValue = "";
         NotifyTerminalsChanged();
+    }
+
+    /// <summary>A1：最近关闭且可接回的终端页签（同工作区、进程可能仍在）。</summary>
+    private sealed record ClosedTerminal(string Id, string Title, string Cwd, string Color, string IconKey);
+
+    private readonly List<ClosedTerminal> _closedTerminals = [];
+
+    private const int MaxClosedTerminals = 10;
+
+    /// <summary>「重新打开已关闭的终端」是否可用。</summary>
+    [ObservableProperty]
+    private bool _hasClosedTerminal;
+
+    private void RememberClosedTerminal(TerminalTabRow row)
+    {
+        _closedTerminals.RemoveAll(c => string.Equals(c.Id, row.Id, StringComparison.Ordinal));
+        _closedTerminals.Add(new ClosedTerminal(row.Id, row.InitialTitle, _host.Cwd, row.Color, row.IconKey));
+        while (_closedTerminals.Count > MaxClosedTerminals) _closedTerminals.RemoveAt(0);
+        HasClosedTerminal = _closedTerminals.Count > 0;
+    }
+
+    /// <summary>
+    /// A1：重新打开最近关闭的终端。进程还在会话表里就接回（先回放分离期间的输出），
+    /// 已退出则按原 id / 标题 / 颜色起一个新 shell。
+    /// </summary>
+    [RelayCommand]
+    private void ReopenClosedTerminal()
+    {
+        while (_closedTerminals.Count > 0)
+        {
+            var closed = _closedTerminals[^1];
+            _closedTerminals.RemoveAt(_closedTerminals.Count - 1);
+            HasClosedTerminal = _closedTerminals.Count > 0;
+            // 切过工作区后不接回别的目录的页签：那里的终端有它自己的页签条。
+            if (!string.Equals(closed.Cwd, _host.Cwd, StringComparison.OrdinalIgnoreCase)) continue;
+            if (TerminalsList.Any(t => string.Equals(t.Id, closed.Id, StringComparison.Ordinal))) continue;
+            var row = CreateTerminalTab(closed.Title, null, null, closed.Id, closed.Color, closed.IconKey);
+            _host.Details.DetailsTab = 2;
+            _host.Details.DetailsOpen = true;
+            _host.TerminalOpen = true;
+            row.Terminal.EnsureStarted();
+            _host.Details.RefreshDetailsTabs();
+            return;
+        }
     }
 
     private void NotifyTerminalsChanged()

@@ -539,6 +539,9 @@ public sealed record CoaxPalette(
         // 文件引用（`path:line` 形态的行内代码）在参考端会变成锚点，取链接蓝 #6DB0F1。
         B("CoaxFileRefFg", Color.Parse("#6db0f1"));
 
+        // D3：状态色审计落点 —— 终端铃铛闪光 / 旧面板提示边框共用一支暖黄（不散落字面值）。
+        B("CoaxBell", Color.Parse("#e5c07b"));
+
         // ── 滚动条：nx `::-webkit-scrollbar{width:10px}`，thumb fg 22%
         //（2px 透明边把可见宽收成 6）、hover 34%。──
         B("CoaxScrollThumb", Over(Text, 0.22, bg));

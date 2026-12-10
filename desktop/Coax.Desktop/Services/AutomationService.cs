@@ -10,10 +10,16 @@ namespace Coax.Desktop.Services;
 /// 一条 cron 作业（对齐 cronConfig.ts 的形状；持久化到 <c>~/.chatacp/cron.json</c>）。
 /// <see cref="Workspace"/> 是触发目标工作区：进程内只应有一个调度所有者，作业按它投递到所属工作区。
 /// 旧文件没有该字段（空串）时按第一个驻留工作区处理。
+/// <para>F6：<see cref="Precheck"/> 非零退出时本次不投递；<see cref="ReuseSession"/> 让提醒直接续到当前会话；
+/// <see cref="MissedRunGraceMinutes"/> 超过多少分钟的错点直接跳过（只记录）。</para>
 /// </summary>
 public sealed record CronJob(
     string Id, string Cron, string Prompt, bool Enabled,
-    DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "", string Name = "");
+    DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "", string Name = "",
+    string? Precheck = null, bool ReuseSession = false, int MissedRunGraceMinutes = 0);
+
+/// <summary>一次被跳过的 cron 投递（F6：precheck 非零 / 错过宽限），供面板与日志展示。</summary>
+public sealed record CronSkipRecord(string JobId, string Workspace, string Reason, DateTimeOffset At);
 
 /// <summary>auto-continue 判定结果；<see cref="Continue"/> 为 true 时 <see cref="Prompt"/> 是要重发的提示。</summary>
 public sealed record AutoContinueDecision(bool Continue, string? Prompt, string Reason);
@@ -39,6 +45,8 @@ public sealed class AutomationService : IAsyncDisposable
     // ── cron 共享存储（进程级唯一调度所有者）──
     private static readonly object CronGate = new();
     private static readonly List<CronJob> CronJobs = [];
+    private const int SkipLogLimit = 50;
+    private static readonly List<CronSkipRecord> SkipLog = [];
     private static readonly List<WeakReference<AutomationService>> CronOwners = [];
     private static Timer? CronTimer;
     private static bool CronLoaded;
@@ -151,7 +159,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>新增或更新一条作业（按 id + 工作区定位）。返回落盘后的作业。</summary>
     public static CronJob UpsertJob(string id, string name, string cron, string prompt, string workspace,
-        bool enabled = true)
+        bool enabled = true, string? precheck = null, bool reuseSession = false, int missedRunGraceMinutes = 0)
     {
         CronJob job;
         lock (CronGate)
@@ -161,7 +169,9 @@ public sealed class AutomationService : IAsyncDisposable
             var index = CronJobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             var last = index >= 0 ? CronJobs[index].LastRun : null;
-            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron) : null, last, target, name);
+            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron) : null, last, target, name,
+                string.IsNullOrWhiteSpace(precheck) ? null : precheck.Trim(), reuseSession,
+                Math.Max(0, missedRunGraceMinutes));
             if (index >= 0) CronJobs[index] = job;
             else CronJobs.Add(job);
             PersistLocked();
@@ -271,6 +281,7 @@ public sealed class AutomationService : IAsyncDisposable
     private static void Tick()
     {
         List<CronJob> fired;
+        List<(CronJob Job, string Reason)> missed = [];
         try
         {
             var now = DateTimeOffset.Now;
@@ -282,11 +293,21 @@ public sealed class AutomationService : IAsyncDisposable
                 {
                     var job = CronJobs[i];
                     if (!job.Enabled || job.NextRun is null || now < job.NextRun.Value) continue;
+                    // F6：错点超过宽限只记录，不补发（避免休眠 / 断网恢复后一次性刷屏）。
+                    var overdue = now - job.NextRun.Value;
+                    if (job.MissedRunGraceMinutes > 0 && overdue > TimeSpan.FromMinutes(job.MissedRunGraceMinutes))
+                    {
+                        var rescheduled = job with { NextRun = NextOrNull(job.Cron) };
+                        CronJobs[i] = rescheduled;
+                        missed.Add((rescheduled,
+                            $"错过宽限（延迟 {overdue.TotalMinutes:F1} 分钟 > {job.MissedRunGraceMinutes}）"));
+                        continue;
+                    }
                     var updated = job with { LastRun = now, NextRun = NextOrNull(job.Cron) };
                     CronJobs[i] = updated;
                     fired.Add(updated);
                 }
-                if (fired.Count > 0) PersistLocked();
+                if (fired.Count > 0 || missed.Count > 0) PersistLocked();
             }
         }
         catch (Exception ex)
@@ -295,6 +316,7 @@ public sealed class AutomationService : IAsyncDisposable
             return;
         }
 
+        foreach (var (job, reason) in missed) RecordSkip(job, reason);
         if (fired.Count == 0) return;
         // 事件在锁外触发，避免订阅方回调里再进锁造成死锁。
         NotifyOwners();
@@ -306,9 +328,46 @@ public sealed class AutomationService : IAsyncDisposable
                 LogOwners($"[automation] cron {job.Id} 到点，但目标工作区未驻留（{job.Workspace}）");
                 continue;
             }
-            try { owner.JobFired?.Invoke(job); }
-            catch (Exception ex) { owner._log?.Invoke($"[automation] JobFired 处理异常：{ex.GetType().Name}"); }
+            // F6：precheck 非零不投递；进程由后台跑，避免拖慢下一轮计时。
+            if (!string.IsNullOrWhiteSpace(job.Precheck))
+            {
+                var target = owner;
+                _ = Task.Run(async () =>
+                {
+                    var code = await CronPrecheck.RunAsync(job.Precheck!, 60_000).ConfigureAwait(false);
+                    if (code != 0)
+                    {
+                        RecordSkip(job, $"precheck 退出码 {code}");
+                        return;
+                    }
+                    Fire(target, job);
+                });
+                continue;
+            }
+            Fire(owner, job);
         }
+    }
+
+    private static void Fire(AutomationService owner, CronJob job)
+    {
+        try { owner.JobFired?.Invoke(job); }
+        catch (Exception ex) { owner._log?.Invoke($"[automation] JobFired 处理异常：{ex.GetType().Name}"); }
+    }
+
+    /// <summary>最近被跳过的投递（F6：precheck 非零 / 错过宽限），面板与诊断共用。</summary>
+    public static IReadOnlyList<CronSkipRecord> RecentSkips
+    {
+        get { lock (CronGate) return SkipLog.ToList(); }
+    }
+
+    private static void RecordSkip(CronJob job, string reason)
+    {
+        lock (CronGate)
+        {
+            SkipLog.Add(new CronSkipRecord(job.Id, job.Workspace, reason, DateTimeOffset.Now));
+            if (SkipLog.Count > SkipLogLimit) SkipLog.RemoveRange(0, SkipLog.Count - SkipLogLimit);
+        }
+        LogOwners($"[automation] cron {job.Id} 跳过：{reason}");
     }
 
     /// <summary>到点作业的目标实例；旧作业（无工作区）交给第一个驻留工作区。</summary>
@@ -416,7 +475,10 @@ public sealed class AutomationService : IAsyncDisposable
                     enabled ? NextOrNull(cron) : null,
                     ParseTime(o["lastRun"]),
                     Str(o, "workspace") ?? "",
-                    Str(o, "name") ?? ""));
+                    Str(o, "name") ?? "",
+                    Str(o, "precheck"),
+                    o["reuseSession"] is JsonValue rv && rv.TryGetValue<bool>(out var reuse) && reuse,
+                    o["missedRunGraceMinutes"] is JsonValue mv && mv.TryGetValue<int>(out var grace) ? grace : 0));
             }
             return list;
         }
@@ -461,6 +523,9 @@ public sealed class AutomationService : IAsyncDisposable
                         ["enabled"] = job.Enabled,
                         ["lastRun"] = job.LastRun?.ToString("o"),
                         ["workspace"] = job.Workspace,
+                        ["precheck"] = job.Precheck,
+                        ["reuseSession"] = job.ReuseSession,
+                        ["missedRunGraceMinutes"] = job.MissedRunGraceMinutes,
                     });
                 }
 
