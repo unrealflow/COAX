@@ -94,7 +94,7 @@ internal static class TranscriptScenario
                 !runtime.HasTranscriptEarlier && runtime.ArchivedRemaining == 0,
                 $"earlier={runtime.HasTranscriptEarlier} archived={runtime.ArchivedRemaining} rows={runtime.Rows.Count}");
 
-            // ── 折叠底 / 受保护前缀（docs/design/todo/2026-12-09-history-fold-retention-chatacp-parity.md §6.1） ──
+            // ── 折叠底 / 受保护前缀（docs/design/done/2026-12-09-history-fold-retention-chatacp-parity.md §6.1） ──
             // 上限之内一行不裁：单回合 800 行（远超旧的 400 上限）也必须完整保留。
             var oneTurn = new SessionRuntime { LocalId = "fold-one-turn", Session = session };
             AddFoldTurn(oneTurn, "单回合", tools: 800);

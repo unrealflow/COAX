@@ -1,38 +1,31 @@
 # docs/design 索引
 
-> 最后整理：2026-12-10。目录按状态划分，71 篇文档：待实现 9 篇、已完成 48 篇、废弃 14 篇。
+> 最后整理：2026-12-10。目录按状态划分，73 篇文档：待实现 2 篇、已完成 54 篇、废弃 17 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 9 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 48 |
-| `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 14 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 54 |
+| `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 17 |
 
 本目录另有：
 
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（9）
+## 2. 待实现（2）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-10-orca-gui-reference-todo.md` | Orca GUI 架构与布局参考：显示 / 性能 / 功能集成 / 底层架构四类待办，每条带 Orca 证据、COAX 现状、验收口径与优先级 | 仅分析，代码未落地；Orca 快照 `957c478`；不触碰 ACP-Grok 连接基础 |
-| `todo/2026-12-10-coax-mvvm-improvement.md` | COAX 判定为「MVVM 骨架成立、边界越界」，给出 DI / ViewLocator / 子 VM 拆分与 M0–M6 迁移路线 | 仅分析；桌面端当前无 VM 单测工程；结论为不满足严格 MVVM |
-| `todo/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折；已展开的「显示更早」不再被预算裁回、新输入也不折回 | 已落地：build / Fold 单测 137 / Spike 15 项 / 全量折叠探针 31/31 全绿；载入回填 3 个回合与 30 Hz 流式落盘在复核轮补齐；真机 `-Live` 目视验收待办 |
-| `todo/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | 部分落地：P0-1 / P0-2 / P1-4 / P1-5 已完成；P0-3 未开始，40 s 目标未达成（fold 快档约 140 s） |
-| `todo/2026-12-09-perf-scenes-triage.md` | perf 场景实测与体验问题清单：已修项证据 + 未修项的复现路径与不修理由 | `multi-session` 部分修（30 Hz 流式落盘 + 分项诊断，fmax 269→215），根因指向布局重建（§4.2）；`settings-scroll` / `code-block` / `font-switch` 未修（§4）；严重项「载入后发送挂起」「思考结束回滚」已修（§5） |
-| `todo/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP | 方案与验收口径已定，代码未落地 |
-| `todo/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果、回合快照 | 需求 1 / 2 已落地；需求 3 按 §8 的「发送时基线 + 完成时 end」重做 |
-| `todo/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现、一致性验收通过；六格矩阵与 A 链实测见 §8 |
-| `todo/2026-12-08-history-banner-phantom-count.md` | 「显示更早」横幅条数虚高：新会话误报折叠历史 | 已失效：`SessionJournal` 已随 transcript 合入删除，正文留档 |
+| `todo/2026-12-10-coax-refactor-plan.md` | MVVM 边界收口 + Orca 形态借鉴的合并重构总纲：C1–C6 判定、目标架构、D1–D5 / PF1–PF4 / F1–F8 / A1–A6 清单、相互影响矩阵、Phase 0–6 统一路线 | 代码未动；合并自 `deprecated/2026-12-10-coax-mvvm-improvement.md` 与 `deprecated/2026-12-10-orca-gui-reference-todo.md`；不动 ACP-Grok 连接基础 |
+| `todo/2026-12-10-probe-headless-assertions.md` | 探针反馈环剩余项：P0-3 headless 布局 / 滚动断言（单场景 5–10 s）与单次探针 ≤ 40 s | 由 `done/2026-12-09-probe-feedback-loop.md` 拆分；P0-1 / P0-2 / P1-4 / P1-5 已归档 |
 
-其余证据缺口见 `BACKLOG.md` §3。
+其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（48）
+## 3. 已完成（54）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
@@ -40,10 +33,14 @@
 | `done/2026-12-10-semi-avalonia-migration.md` | 主题层切到 Semi.Avalonia：SukiUI 与 Fluent 清零，NativeAOT 无告警 | AOT 四份产物 exit 0 / 0 warning；依赖只剩 `Semi.Avalonia` + `Irihi.Avalonia.Shared`；Mock 124 PNG、fold 全量 35/35；未做 `-Live`；round-02 用送审源码重发 AOT（exe 02:35:57、两份日志 0 warning） |
 | `done/2026-12-10-transcript-scroll-up-pullback-r3.md` | 上翻被拽回第三轮：慢滚判据改为逐格匹配共同可见行，补布置锚定补偿的三处根因 | 旧产物重放 `worstReverse=553 @6→7 ⇒ ok=False`；慢滚 `reverseWorst=4.0 gaps=0 ok=True`；快速回放到顶 `held=True`；fold 全量 35/35 |
 | `done/2026-12-10-transcript-scroll-up-pullback-r2.md` | 上翻被拽回第二轮：夹回还原不再被自己写的留白上界截断 | 慢速断言只保留正向漂移，已被审查证明放过 553 px 逆向位移；判据与最终取证见 r3 |
+| `done/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | P0-1 / P0-2 / P1-4 / P1-5 已落地归档；剩余 P0-3 与 40 s 目标见 `todo/2026-12-10-probe-headless-assertions.md` |
+| `done/2026-12-09-perf-scenes-triage.md` | perf 场景实测与体验问题清单：已修项证据 + 未修项的复现路径与不修理由 | `multi-session` 部分修（fmax 269→215，根因指向布局重建）；`settings-scroll` / `code-block` / `font-switch` 暂缓（理由见 §4）；严重项「载入后发送挂起」「思考结束回滚」已修 |
+| `done/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折，展开后不回缩 | build / Fold 单测 137 / Spike 15 项 / 全量折叠探针 31/31；真机 `-Live` 目视待验（BACKLOG §3） |
 | `done/2026-12-09-thought-end-scroll-drift.md` | 思考结束后内容逐轮上移：跟随 / 跳底落点改按「内容末尾」计算，还原窗口内的增长记账后交还留白 | 构建 0/0；改动后 fold 快档两次 31/31 与 30/31（另一红为既有 `anchor.following` 时序项）；视觉待用户实测 |
 | `done/2026-12-09-transcript-scroll-up-pullback.md` | 会话流上翻被自动滚回：浏览态禁止自动写入越过用户最后位置，大收缩还原不截断、不以新底部兑现 | 真实会话回放 A/B：修复前 pullbacks=21、修复后 0；快档 4/4、全量 fold 35/35、build 0/0 |
 | `done/2026-12-09-chat-column-centered.md` | 右栏关闭时 Chat 内容列居中：会话流 / 粘性提示 / 变更条与输入卡同宽（877 封顶）同中线 | 1440 宽右栏关闭实测列宽 877、左缘 420 与输入卡一致；整轮 120 PNG / `err.txt` 0 字节 |
 | `done/2026-12-09-thought-end-scroll-jank.md` | 思考结束不再让会话流回滚：折叠三态保持原样，贴底收缩时补等量底部留白锚住视口，增长时回吐 | `thought.end` before/after 行顶与 offset 全等；`tool.click.collapse` / `scrollIntoView` 全绿；`follow.smooth` 8–9 个中间值 |
+| `done/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现并实测，六格矩阵与 A 链见 §8；COAX 内部 C 链 / DSH 未复测 |
 | `done/2026-12-08-coax-transcript-grok-source.md` | 会话历史改读 Grok 档案（B+）：移除 `SessionJournal`，载入 / 「显示更早」都走 `updates.jsonl` | `Coax.Spike transcript` + 201.9 MB 会话 mock 翻页取证 |
 | `done/2026-12-07-transcript-scroll-stability.md` | 会话流滚动稳定：点击折叠 / 滚轮 / 拖动不跳 | 局部重整、锚点与逐行高度面板已落地；mock 探针全绿，`-Live` 待验收 |
 | `done/2026-09-02-worker-server-dotnet-vue.md` | Worker Server v3 设计 | 面板与 ASP.NET 宿主部分已移除，`server/ChatACP.WorkerServer.Core` 仍在 |
@@ -73,6 +70,8 @@
 | `done/2026-12-08-coax-memory-vs-dsh-zcode.md` | 内存架构对照 dsh 桌面版 / ZCode：进程边界、真相归属、缓冲预算 | 参考：7 条问题 + 8 条建议；证据见 `docs/evidence/2026-12-08-memory`；ZCode 未采样、真机 GPU 与 WARP 对照未验证 |
 | `done/2026-12-08-coax-memory-round2.md` | 内存整改落地：子模块解耦、档案落盘、异步回读与回压 | 参考：`SessionMemoryBudget` 单一常量源；archive / journal / host Spike 与 588 例单测 |
 | `done/2026-12-08-coax-p1-p7-review-and-jank.md` | P1–P7 复核 + 架构级卡顿（六条通路）+ §7 以 AOT 为终态的取舍 | 参考：3 解决 / 3 部分 / 1 未动，12 条建议；异步=接线、解耦=有条件再做、不引入 R2R；AOT 只解 JIT 与启动、不解 GC 与内存；证据见 `docs/evidence/2026-12-08-jank`；AOT 22 场景与真实 agent 双通道已实测，真机 GPU 与 AOT 170 s GC 曲线未验证；§8 为 round-02 逐条响应 |
+| `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` | 正文文件引用、Grok 工具结果与工作区回合快照 | 需求 1 / 2 与 base→end 回合快照均已落地；`TurnHistoryServiceTests` 覆盖；真机取证见 BACKLOG §3 |
+| `done/2026-12-04-user-message-goal-toggle-parity.md` | 用户消息 Goal 开关对标 ChatACP d250131 | 2026-12-07 实现；未验证项见正文 §8.3 |
 | `done/2026-12-04-grok-build-fold-expand-parity.md` | Grok Build 折叠 / 展开对标（P0–P2） | 实现状态与未验证项见 §11；预览 / 展开视觉待目视 |
 | `done/2026-12-07-history-window-chatacp-parity.md` | 会话流历史窗口对齐 ChatACP（400 行 + 3 回合保护 + 固定步长） | 内存与 mock 回放见 §3；工具密集会话未量测 |
 | `done/2026-12-07-fold-collapse-chronological-order.md` | 折叠态会话流时序：思考随工具组折叠，展开恢复「工具 → 思考 → 工具」 | fold-thought-group-loop 终审 PASS；探针报告落盘时机与剪贴板项为遗留 P2 |
@@ -85,10 +84,13 @@
 | `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
 | `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
 
-## 4. 废弃（14）
+## 4. 废弃（17）
 
 | 文件 | 废弃原因 |
 |---|---|
+| `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `todo/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |
+| `deprecated/2026-12-10-orca-gui-reference-todo.md` | Orca GUI 参考 TODO；已合并进同一重构总纲，正文留作证据底稿 |
+| `deprecated/2026-12-08-history-banner-phantom-count.md` | 「显示更早」横幅条数虚高；`SessionJournal` 删除后该路径不复存在 |
 | `deprecated/2026-09-02-coax-usability-gap.md` | 旧 Vue 面板易用性分析与改进规格；面板已删除 |
 | `deprecated/2026-09-03-maturity-round2-gap.md` | Vue 面板 Round-2 差距与修复；面板已删除 |
 | `deprecated/2026-09-03-maturity-round3-gap.md` | Vue 面板 Round-3 shipped checklist；面板已删除 |
