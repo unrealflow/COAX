@@ -9527,6 +9527,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             bridge?.EffectiveToolNames ?? HostToolBridge.ToolNames)));
         SettingsFacts.Add(new ToolSection("agent 终端条目", "setting",
             $"{AgentTerminals.Count} 条（运行 {AgentTerminalRunningCount}）"));
+        // PF3：诊断面打开即启用按来源的长帧归因（默认关闭），并汇总当前时间片统计。
+        UiWorkScheduler.SourceAttributionEnabled = true;
+        SettingsFacts.Add(new ToolSection("UI 时间片（PF3）", "setting", UiWorkScheduler.Ui.Describe()));
 
         SettingsFacts.Add(new ToolSection("日志级别（log.level）", "setting",
             $"{_logLevel}（命令面板可切换）"));
