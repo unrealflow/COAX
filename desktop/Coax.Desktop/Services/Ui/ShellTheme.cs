@@ -140,8 +140,34 @@ public sealed partial class ShellTheme : ObservableObject
     private const int WallpaperCacheLimit = 3;
 
     /// <summary>
-    /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。
-    /// <paramref name="announce"/> 非空且本次真的重新应用时，把主题摘要交给它（宿主写日志 + toast）。
+    /// 探针：把一张真实壁纸同时贴到会话区与主区（只在内存里生效，不写设置 / 主题包）。
+    /// 解码完成后由 <see cref="UpdateChatWallpaperGeometry"/> 按 cover 重算画刷。
+    /// </summary>
+    public void ApplyProbeWallpaper(string path, double opacity = 0.85)
+    {
+        WallpaperOpacity = opacity;
+        WorkersWallpaperOpacity = opacity;
+        WallpaperWashOpacity = opacity * 0.55;
+        WorkersWallpaperWashOpacity = opacity * 0.55;
+        _wallpaperFocusX = 0.5;
+        _wallpaperFocusY = 0.5;
+        _workersFocusX = 0.5;
+        _workersFocusY = 0.5;
+        ApplyChatWallpaper(path);
+        ApplyWorkersWallpaper(path);
+    }
+
+    /// <summary>探针收尾：清掉内存里的壁纸，恢复无背景图主题。</summary>
+    public void ClearProbeWallpaper()
+    {
+        WallpaperOpacity = 8280 / 10000.0;
+        WorkersWallpaperOpacity = WallpaperOpacity;
+        ApplyChatWallpaper(null);
+        ApplyWorkersWallpaper(null);
+    }
+
+    /// <summary>
+    /// 应用主题。首次调用做完整解析；之后同 key 且已应用时直接返回（不读盘、不重解析）。    /// <paramref name="announce"/> 非空且本次真的重新应用时，把主题摘要交给它（宿主写日志 + toast）。
     /// </summary>
     public void Apply(string? name, bool force = false, Action<string>? announce = null)
     {

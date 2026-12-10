@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -66,6 +68,8 @@ public static class CrashDump
         System.IO.Directory.CreateDirectory(Directory);
         var path = Path.Combine(Directory,
             $"crash-{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}.json");
+        // A5: a real Windows minidump next to the JSON sidecar (openable by WinDbg / VS).
+        var minidump = TryWriteMinidump(path);
         var recent = new JsonArray();
         lock (Gate)
         {
@@ -85,11 +89,47 @@ public static class CrashDump
             ["processPath"] = Environment.ProcessPath,
             ["os"] = Environment.OSVersion.VersionString,
             ["runtime"] = Environment.Version.ToString(),
+            ["minidump"] = minidump,
             ["recent"] = recent,
         };
         var json = payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         AtomicFile.WriteAllText(path, json);
         return path;
+    }
+
+    private const int MiniDumpNormal = 0;
+
+    [DllImport("dbghelp.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MiniDumpWriteDump(
+        IntPtr hProcess, uint processId, IntPtr hFile, int dumpType,
+        IntPtr exceptionParam, IntPtr userStreamParam, IntPtr callbackParam);
+
+    /// <summary>
+    /// A5: write a minimal Windows dump (<c>.dmp</c>, MDMP header). Returns null on
+    /// non-Windows or when dbghelp refuses; the JSON sidecar still lands either way.
+    /// </summary>
+    public static string? TryWriteMinidump(string jsonPath)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var path = Path.ChangeExtension(jsonPath, ".dmp");
+        try
+        {
+            using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+            using var process = Process.GetCurrentProcess();
+            var ok = MiniDumpWriteDump(process.Handle, (uint)process.Id,
+                file.SafeFileHandle.DangerousGetHandle(), MiniDumpNormal,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (ok && file.Length > 0) return path;
+            file.Close();
+            File.Delete(path);
+            return null;
+        }
+        catch (Exception)
+        {
+            try { File.Delete(path); } catch (Exception) { /* 清理失败不拦转储 */ }
+            return null;
+        }
     }
 
     /// <summary>脱敏：token / bearer / api key / password / cookie 形态的值。</summary>

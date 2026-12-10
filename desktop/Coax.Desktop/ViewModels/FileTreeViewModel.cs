@@ -185,6 +185,15 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
     }
 
+    /// <summary>PF1: drop the expanded tree; the workspace rebuilds the panel on next access.</summary>
+    public void ReleaseResources()
+    {
+        _rootNode = null;
+        Rows.Clear();
+        Crumbs.Clear();
+        _gitDeferred = false;
+    }
+
     /// <summary>忽略的文件名。</summary>
     private static readonly HashSet<string> IgnoreFiles = new(StringComparer.OrdinalIgnoreCase)
     {

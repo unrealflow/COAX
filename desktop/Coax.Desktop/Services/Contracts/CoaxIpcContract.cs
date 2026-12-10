@@ -64,15 +64,46 @@ public static class CoaxIpcContract
         public const string Authenticate = "authenticate";
     }
 
-    /// <summary>宿主工具桥转发的工具名（与 <c>HostToolBridge</c> 白名单一致）。</summary>
+    /// <summary>宿主工具桥转发的工具名（与 <c>HostToolBridge.ToolNames</c> 白名单一致）。</summary>
     public static class Tools
     {
         public const string RunTerminal = "run_terminal";
         public const string TerminalCreate = "terminal_create";
+        public const string TerminalWaitForExit = "terminal_wait_for_exit";
         public const string TerminalOutput = "terminal_output";
+        public const string KillTerminal = "kill_terminal";
+        public const string ReleaseTerminal = "release_terminal";
+        public const string TerminalSnapshot = "terminal_snapshot";
+        public const string TerminalHistory = "terminal_history";
+        public const string TerminalSelection = "terminal_selection";
+        public const string TerminalLastCommand = "terminal_last_command";
+        public const string TerminalCwd = "terminal_cwd";
         public const string ListDir = "list_dir";
+        public const string CreateDirectory = "create_directory";
+        public const string FileSearch = "file_search";
         public const string GrepSearch = "grep_search";
+        public const string GetErrors = "get_errors";
+
+        /// <summary>F5：脚本面工具（CLI 转发）。</summary>
+        public const string Worktree = "worktree";
+        public const string Tab = "tab";
+        public const string Automations = "automations";
+        public const string Artifacts = "artifacts";
+        public const string GoTo = "goto";
+        public const string Snapshot = "snapshot";
+        public const string Click = "click";
     }
+
+    /// <summary>A4: complete host-tool enumeration; the contract test compares it to the bridge.</summary>
+    public static IReadOnlyList<string> ToolNames { get; } =
+    [
+        Tools.RunTerminal, Tools.TerminalCreate, Tools.TerminalWaitForExit, Tools.TerminalOutput,
+        Tools.KillTerminal, Tools.ReleaseTerminal, Tools.TerminalSnapshot, Tools.TerminalHistory,
+        Tools.TerminalSelection, Tools.TerminalLastCommand, Tools.TerminalCwd,
+        Tools.ListDir, Tools.CreateDirectory, Tools.FileSearch, Tools.GrepSearch, Tools.GetErrors,
+        Tools.Worktree, Tools.Tab, Tools.Automations, Tools.Artifacts, Tools.GoTo, Tools.Snapshot,
+        Tools.Click,
+    ];
 
     public static IReadOnlyList<IpcMessage> Messages { get; } =
     [
@@ -99,10 +130,6 @@ public static class CoaxIpcContract
         new("acp", Acp.SessionUpdate, "agent→client", SchemaVersion),
         new("acp", Acp.SessionLoad, "client→agent", SchemaVersion),
         new("acp", Acp.SessionList, "client→agent", SchemaVersion),
-        new("host.tools", Tools.RunTerminal, "agent→host", SchemaVersion),
-        new("host.tools", Tools.TerminalCreate, "agent→host", SchemaVersion),
-        new("host.tools", Tools.TerminalOutput, "agent→host", SchemaVersion),
-        new("host.tools", Tools.ListDir, "agent→host", SchemaVersion),
-        new("host.tools", Tools.GrepSearch, "agent→host", SchemaVersion),
+        .. ToolNames.Select(name => new IpcMessage("host.tools", name, "agent→host", SchemaVersion)),
     ];
 }

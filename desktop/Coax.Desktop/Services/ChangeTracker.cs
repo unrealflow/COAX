@@ -74,16 +74,33 @@ public partial class ChangeEntry : ObservableObject
     public static DiffPayload Compute(string? before, string after)
     {
         var diff = TextDiff.Compute(before, after);
+        var flat = new List<DiffLine>();
         var hunks = new List<HunkRow>();
         for (var i = 0; i < diff.Hunks.Count && i < diff.HunkSpans.Count; i++)
         {
             var span = diff.HunkSpans[i];
-            var lines = diff.Hunks[i].Select(line => new DiffLine(
-                line.Type, line.Type switch { "add" => "+", "del" => "-", _ => " " } + line.Text)).ToList();
+            if (flat.Count > 0) flat.Add(new DiffLine("gap", "\u22ef", null, null, flat.Count + 1));
+            var hunkLines = new List<DiffLine>();
+            var oldLine = span.OldStart;
+            var newLine = span.NewStart;
+            foreach (var line in diff.Hunks[i])
+            {
+                var kind = line.Type;
+                var row = new DiffLine(kind,
+                    (kind switch { "add" => "+", "del" => "-", _ => " " }) + line.Text,
+                    kind == "add" ? null : oldLine,
+                    kind == "del" ? null : newLine,
+                    flat.Count + 1);
+                flat.Add(row);
+                hunkLines.Add(row);
+                if (kind != "add") oldLine++;
+                if (kind != "del") newLine++;
+            }
             hunks.Add(new HunkRow(i, $"@@ -{span.OldStart},{span.OldCount} +{span.NewStart},{span.NewCount} @@",
-                lines, span));
+                hunkLines, span));
         }
-        return new DiffPayload(before, after, diff.Added, diff.Removed, BuildLines(diff), hunks);
+        if (flat.Count == 0) flat.Add(new DiffLine("ctx", "(\u5185\u5bb9\u65e0\u884c\u7ea7\u5dee\u5f02)", null, null, 1));
+        return new DiffPayload(before, after, diff.Added, diff.Removed, flat, hunks);
     }
 
     /// <summary>应用一份 diff（在 UI 线程调用）：占位行的 ± 计数与 Diff 面板内容一起就位。</summary>
@@ -328,25 +345,67 @@ public partial class ChangeEntry : ObservableObject
     private static IReadOnlyList<DiffLine> BuildLines(TextDiff.Result diff)
     {
         var lines = new List<DiffLine>();
-        foreach (var hunk in diff.Hunks)
+        for (var i = 0; i < diff.Hunks.Count && i < diff.HunkSpans.Count; i++)
         {
-            if (lines.Count > 0) lines.Add(new DiffLine("gap", "⋯"));
-            foreach (var line in hunk)
+            var span = diff.HunkSpans[i];
+            if (lines.Count > 0) lines.Add(new DiffLine("gap", "\u22ef", null, null, lines.Count + 1));
+            var oldLine = span.OldStart;
+            var newLine = span.NewStart;
+            foreach (var line in diff.Hunks[i])
             {
-                var prefix = line.Type switch { "add" => "+", "del" => "-", _ => " " };
-                lines.Add(new DiffLine(line.Type, prefix + line.Text));
+                var kind = line.Type;
+                lines.Add(new DiffLine(kind,
+                    (kind switch { "add" => "+", "del" => "-", _ => " " }) + line.Text,
+                    kind == "add" ? null : oldLine,
+                    kind == "del" ? null : newLine,
+                    lines.Count + 1));
+                if (kind != "add") oldLine++;
+                if (kind != "del") newLine++;
             }
         }
-        if (lines.Count == 0) lines.Add(new DiffLine("ctx", "(内容无行级差异)"));
+        if (lines.Count == 0) lines.Add(new DiffLine("ctx", "(\u5185\u5bb9\u65e0\u884c\u7ea7\u5dee\u5f02)", null, null, 1));
         return lines;
     }
 }
 
-public sealed record DiffLine(string Kind, string Text)
+public sealed partial class DiffLine : ObservableObject
 {
+    public DiffLine(string kind, string text)
+        : this(kind, text, null, null, 0)
+    {
+    }
+
+    public DiffLine(string kind, string text, int? oldLine, int? newLine, int displayIndex)
+    {
+        Kind = kind;
+        Text = text;
+        OldLine = oldLine;
+        NewLine = newLine;
+        DisplayIndex = displayIndex;
+    }
+
+    public string Kind { get; }
+    public string Text { get; }
+
+    /// <summary>old-file line number (1-based); null for added rows.</summary>
+    public int? OldLine { get; }
+
+    /// <summary>new-file line number (1-based); null for deleted rows.</summary>
+    public int? NewLine { get; }
+
+    /// <summary>1-based index in the flat diff list (what annotations anchor to).</summary>
+    public int DisplayIndex { get; }
+
+    public string OldNoText => OldLine?.ToString() ?? "";
+    public string NewNoText => NewLine?.ToString() ?? "";
+
     public bool IsAdd => Kind == "add";
     public bool IsDel => Kind == "del";
     public bool IsGap => Kind == "gap";
+
+    /// <summary>F2: range selection in the gutter (Shift+click extends).</summary>
+    [ObservableProperty]
+    private bool _isSelected;
 
     /// <summary>虚拟化面板未实现行的行高估值：11.5px 等宽单行、不换行。</summary>
     public double EstimatedRowHeight => 16;

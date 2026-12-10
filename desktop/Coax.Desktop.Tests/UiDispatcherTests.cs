@@ -1,5 +1,6 @@
 using System.Threading.Tasks;
 using Coax.Desktop;
+using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -15,6 +16,18 @@ public sealed class UiDispatcherTests
         Assert.NotNull(provider.GetRequiredService<IUiDispatcher>());
         Assert.NotNull(provider.GetRequiredService<IUiScheduler>());
         Assert.NotNull(provider.GetRequiredService<IClipboardService>());
+    }
+
+    [Fact]
+    public void CompositionRootResolvesEveryRegisteredService()
+    {
+        using var provider = AppServices.Build();
+        Assert.NotNull(provider.GetRequiredService<IWindowService>());
+        Assert.NotNull(provider.GetRequiredService<IDialogService>());
+        Assert.NotNull(provider.GetRequiredService<IAttentionService>());
+        Assert.NotNull(provider.GetRequiredService<MainViewModelFactory>());
+        Assert.Same(ProcessBudget.Shared, provider.GetRequiredService<ProcessBudget>());
+        Assert.Same(TerminalSessionRegistry.Shared, provider.GetRequiredService<TerminalSessionRegistry>());
     }
 
     [Fact]

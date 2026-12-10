@@ -67,4 +67,17 @@ public sealed class CoaxIpcContractTests
         Assert.NotEqual(PtyFrame.InputChar, PtyFrame.JournalChar);
         Assert.NotEqual(PtyFrame.End, PtyFrame.DataChar);
     }
+
+    [Fact]
+    public void HostToolContractMatchesBridgeWhitelist()
+    {
+        Assert.Equal(
+            Coax.Desktop.Services.HostToolBridge.ToolNames.OrderBy(n => n, StringComparer.Ordinal),
+            CoaxIpcContract.ToolNames.OrderBy(n => n, StringComparer.Ordinal));
+        var advertised = CoaxIpcContract.Messages
+            .Where(m => m.Channel == "host.tools")
+            .Select(m => m.Name)
+            .ToHashSet();
+        Assert.Equal(CoaxIpcContract.ToolNames.Count, advertised.Count);
+    }
 }

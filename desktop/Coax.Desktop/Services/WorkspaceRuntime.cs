@@ -17,6 +17,10 @@ public sealed class WorkspaceRuntimeOptions
     public required Func<JsonObject> AppSnapshot { get; init; }
     public required Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; init; }
 
+    /// <summary>F5：CLI 的 goto / click 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
+    public Action<string, string>? GoTo { get; init; }
+    public Func<string, bool>? Click { get; init; }
+
     public string? ExecutablePath { get; init; }
     public int MaxWorkers { get; init; }
     public bool WorkersEnabled { get; init; } = true;
@@ -99,6 +103,9 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         {
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
+            GoToTarget = options.GoTo,
+            ClickTarget = options.Click,
+            AppSnapshotFactory = options.AppSnapshot,
         };
         Bridge.PathSeen = options.PathSeen;
         Wci = new WciIndex(Cwd, message => log(message, "wci"));

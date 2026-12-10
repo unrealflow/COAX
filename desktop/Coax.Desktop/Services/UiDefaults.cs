@@ -12,5 +12,7 @@ public static class UiDefaults
 
     public static IUiScheduler Scheduler { get; set; } = AvaloniaUiScheduler.Shared;
 
-    public static IClipboardService Clipboard { get; set; } = AvaloniaClipboardService.Shared;
+    public static IClipboardService CopyPaste { get; set; } = AvaloniaClipboardService.Shared;
+
+    public static IWindowService Shell { get; set; } = AvaloniaWindowService.Shared;
 }

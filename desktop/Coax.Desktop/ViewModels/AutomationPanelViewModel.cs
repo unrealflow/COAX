@@ -141,15 +141,27 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         _getAutoContinue = autoContinueEnabled;
         _setAutoContinue = setAutoContinue;
         _applyPrompt = applyPrompt;
-        _service.Changed += () =>
-        {
-            if (_frozen) { _jobsDeferred = true; return; }
-            RefreshJobs();
-        };
+        _service.Changed += OnServiceChanged;
         RefreshJobs();
         ReloadTasks();
         RefreshAutoContinue();
         LoadValidation();
+    }
+
+    private void OnServiceChanged()
+    {
+        if (_frozen) { _jobsDeferred = true; return; }
+        RefreshJobs();
+    }
+
+    /// <summary>PF1: detach the service event and drop cron/task rows; next access rebuilds the panel.</summary>
+    public void ReleaseResources()
+    {
+        _service.Changed -= OnServiceChanged;
+        Jobs.Clear();
+        Reminders.Clear();
+        Tasks.Clear();
+        _jobsDeferred = false;
     }
 
     /// <summary>Validation 源下拉：脚本直跑 / tasks.json 任务。</summary>

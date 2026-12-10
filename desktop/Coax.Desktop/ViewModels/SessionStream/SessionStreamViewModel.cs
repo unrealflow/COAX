@@ -203,7 +203,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
 
     public bool ShowJumpBottom => !AtBottom || UnreadCount > 0;
 
-    /// <summary>是否有未读（`!UnreadCount` 在 Avalonia 绑定里对 int 无效，故单列一个 bool）。</summary>
+    /// <summary>是否有未读（`!UnreadCount` 在 UI 框架绑定里对 int 无效，故单列一个 bool）。</summary>
     public bool HasUnread => UnreadCount > 0;
 
     /// <summary>未读按钮上的文案（无未读时只显示箭头，与 nx 的纯图标态一致）。</summary>

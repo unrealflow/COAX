@@ -133,14 +133,113 @@ public sealed class WorkspaceState
     /// <summary>D4：该工作区是否是窗口当前显示的那个。切走的面板冻结后台刷新。</summary>
     internal bool IsActive;
 
-    /// <summary>D4：只冻结已构造的面板；未构造的等首次访问时按当时的活动性决定。
-    /// 查看器与 VPN 只有用户在面板内的显式刷新，不纳入冻结。</summary>
+    /// <summary>PF1: idle minutes before an off-screen workspace releases its panels.</summary>
+    internal const int HeavyPanelIdleMinutes = 10;
+
+    /// <summary>PF1: last time this workspace was on screen; drives heavy-panel release.</summary>
+    internal DateTime LastActiveUtc { get; set; } = DateTime.UtcNow;
+
+    /// <summary>PF1: how many lazily-built panels currently hold resources.</summary>
+    public int ConstructedPanelCount =>
+        ( _fileTree is null ? 0 : 1) + (_fileViewer is null ? 0 : 1) +
+        (_sourceControl is null ? 0 : 1) + (_vpnPanel is null ? 0 : 1) +
+        (_automationPanel is null ? 0 : 1);
+
+    public IReadOnlyList<string> ConstructedPanels()
+    {
+        var names = new List<string>(5);
+        if (_fileTree is not null) names.Add("filetree");
+        if (_fileViewer is not null) names.Add("fileviewer");
+        if (_sourceControl is not null) names.Add("sourcecontrol");
+        if (_vpnPanel is not null) names.Add("vpn");
+        if (_automationPanel is not null) names.Add("automation");
+        return names;
+    }
+
+    /// <summary>D4：只冻结已构造的面板；未构造的等首次访问时按当时的活动性决定。</summary>
     internal void SetPanelsFrozen(bool frozen)
     {
-        if (_sourceControl is not null) _sourceControl.IsFrozen = frozen;
-        if (_automationPanel is not null) _automationPanel.IsFrozen = frozen;
-        if (_fileTree is not null) _fileTree.IsFrozen = frozen;
+        var panels = new IPaneFreezable?[]
+        {
+            _fileTree, _fileViewer, _sourceControl, _vpnPanel, _automationPanel,
+        };
+        foreach (var panel in panels)
+            if (panel is not null) panel.IsFrozen = frozen;
+        // 窗口级面板（页签集合 / 工作台 / Agent 运行页）随工作区一起冻结：它们在切走后
+        // 只承载上一个工作区的残留状态，解冻时由各自的 IsFrozen setter 补一次投影。
+        foreach (var panel in _windowPanels) panel.IsFrozen = frozen;
     }
+
+    private readonly List<IPaneFreezable> _windowPanels = [];
+
+    /// <summary>D4：窗口拥有的面板在首次切换时挂到这里，纳入同一冻结集合。</summary>
+    internal void RegisterWindowPanels(params IPaneFreezable[] panels)
+    {
+        foreach (var panel in panels)
+            if (!_windowPanels.Contains(panel)) _windowPanels.Add(panel);
+    }
+
+    /// <summary>D4 probe: "name=frozen|live" for every constructed panel.</summary>
+    internal IReadOnlyList<string> FreezeStates()
+    {
+        var list = new List<string>(5);
+        if (_fileTree is not null) list.Add("filetree=" + (_fileTree.IsFrozen ? "frozen" : "live"));
+        if (_fileViewer is not null) list.Add("fileviewer=" + (_fileViewer.IsFrozen ? "frozen" : "live"));
+        if (_sourceControl is not null) list.Add("sourcecontrol=" + (_sourceControl.IsFrozen ? "frozen" : "live"));
+        if (_vpnPanel is not null) list.Add("vpn=" + (_vpnPanel.IsFrozen ? "frozen" : "live"));
+        if (_automationPanel is not null) list.Add("automation=" + (_automationPanel.IsFrozen ? "frozen" : "live"));
+        return list;
+    }
+
+    /// <summary>
+    /// PF1: release lazily-built panels of a workspace that stayed off screen for
+    /// <see cref="HeavyPanelIdleMinutes"/>. The getters rebuild them on next access.
+    /// </summary>
+    internal int ReleaseHeavyPanels()
+    {
+        if (IsActive) return 0;
+        var released = 0;        if (_fileTree is { } fileTree)
+        {
+            fileTree.ReleaseResources();
+            _fileTree = null;
+            FileTreeWired = false;
+            released++;
+        }
+        if (_fileViewer is { } viewer)
+        {
+            viewer.ReleaseResources();
+            _fileViewer = null;
+            FileViewerWired = false;
+            released++;
+        }
+        if (_sourceControl is { } scm)
+        {
+            scm.ReleaseResources();
+            _sourceControl = null;
+            SourceControlWired = false;
+            released++;
+        }
+        if (_vpnPanel is { } vpn)
+        {
+            vpn.ReleaseResources();
+            _vpnPanel = null;
+            released++;
+        }
+        if (_automationPanel is { } automation)
+        {
+            automation.ReleaseResources();
+            _automationPanel = null;
+            released++;
+        }
+        OrchestratorCard = null;
+        PanelsReleasedCount += released;
+        if (released > 0)
+            Services.StartTrace.Mark($"panel.release cwd={Cwd} count={released}");
+        return released;
+    }
+
+    /// <summary>PF1 probe: how many heavyweight panels this workspace dropped while idle.</summary>
+    internal int PanelsReleasedCount { get; private set; }
 
     public AutomationPanelViewModel AutomationPanel
     {

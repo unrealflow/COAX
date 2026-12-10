@@ -89,6 +89,8 @@
               <MenuItem Header="删除标签…" Command="{Binding DeleteTagCommand}" />
             </MenuItem>
             <Separator />
+            <MenuItem Header="拉取请求详情…" Command="{Binding ShowPullRequestDetailsCommand}" />
+            <MenuItem Header="运行仓库配方…" Command="{Binding RunRecipeCommand}" />
             <MenuItem Header="显示提交图" Command="{Binding ShowCommitGraphCommand}" />
             <MenuItem Header="回合快照…" Command="{Binding ShowTurnHistoryCommand}"
                       ToolTip.Tip="每轮用户输入后的工作区快照（独立影子 Git，保留 3 天）" />
@@ -158,6 +160,33 @@
                   IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
         </StackPanel>
       </StackPanel>
+    </Border>
+
+    <!-- PF2: commit graph rows are virtualized like the transcript (200 lines, viewport +/- one screen). -->
+    <Border DockPanel.Dock="Bottom" Classes="scmOutputBox" IsVisible="{Binding CommitGraphVisible}"
+            Margin="0,6,0,0" MaxHeight="240">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitGraphTitle}"
+                     VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起提交图"
+                  Command="{Binding CloseCommitGraphCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconX}" />
+          </Button>
+        </Grid>
+        <ItemsControl ItemsSource="{Binding CommitGraphRows}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:CommitGraphRow">
+              <TextBlock Classes="scmOutput" Text="{Binding Text}" TextWrapping="NoWrap" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </DockPanel>
     </Border>
 
     <!-- Git 输出：菜单里的命令与 stdout/stderr 落在这里；失败时自动展开。 -->

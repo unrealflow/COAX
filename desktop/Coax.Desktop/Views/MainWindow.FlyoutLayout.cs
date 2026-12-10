@@ -579,7 +579,9 @@ public partial class MainWindow : Window
     private void OnSessionAttention(SessionRuntime runtime, string kind)
     {
         // 静默取证：后台跑回合时不闪任务栏，不打搅正在用机器的人。
-        if (AttentionDecision(IsActive, Program.ShotQuiet) == "flash") FlashTaskbar();
+        if (AttentionDecision(IsActive, Program.ShotQuiet) != "flash") return;
+        // F3：任务栏与侧栏徽标读同一个收件箱计数；在屏已读的条目不会触发提示。
+        if (_vm is { AttentionCount: > 0 }) FlashTaskbar();
     }
 
     /// <summary>提示决策拆出来：探针可按入参断言四种分支，不必为了取证去抢窗口焦点。</summary>
@@ -1061,6 +1063,17 @@ public partial class MainWindow : Window
     /// </summary>
     private string _secondaryPaneKey = "";
 
+    /// <summary>
+    /// D1: a terminal View must have exactly one visual parent. Detach from the old panel
+    /// before attaching to the new one so PTY / view identity survives the move.
+    /// </summary>
+    private static void AttachExclusive(Panel host, Control view)
+    {
+        if (view.Parent is Panel previous && !ReferenceEquals(previous, host))
+            previous.Children.Remove(view);
+        if (!host.Children.Contains(view)) host.Children.Add(view);
+    }
+
     private void MaterializeSecondaryPane()
     {
         if (_vm is null) return;
@@ -1090,8 +1103,7 @@ public partial class MainWindow : Window
                 _terminalViews[viewKey] = view;
             }
             // 同一份控件实例：先从主组宿主摘下，再挂到副组。
-            FindNamed<Panel>("TerminalPaneHosts")?.Children.Remove(view);
-            host.Children.Add(view);
+            AttachExclusive(host, view);
             view.IsVisible = true;
             terminal.Terminal.Visible = true;
             terminal.Terminal.EnsureStarted();
@@ -1136,8 +1148,7 @@ public partial class MainWindow : Window
             }
             current.Add(view);
             if (!host.Children.Contains(view)) host.Children.Add(view);
-            var active = _vm.ShowTerminalPanel
-                && string.Equals(row.Id, _vm.ActiveTerminalId, StringComparison.Ordinal);
+            var active = _vm.ShowTerminalPanel                && string.Equals(row.Id, _vm.ActiveTerminalId, StringComparison.Ordinal);
             view.IsVisible = active;
             // 不可见页签只解析 VT、行集合按 4 Hz 同步（R7 节流）；切回时 VM 自己补齐。
             row.Terminal.Visible = active;
@@ -1492,6 +1503,12 @@ public partial class MainWindow : Window
     // 「列宽变了而窗口没变」= 用户拖了中缝，从而把新宽度采纳为偏好。
     private double _appliedDetailsWidth = -1;
     private double _appliedWindowWidth = -1;
+    /// <summary>PF4：上一次实际应用的布局签名；相同入参的重复调用只收敛不重写。</summary>
+    private LayoutSignature? _appliedLayoutSignature;
+
+    /// <summary>列宽应用的全部可观察入参（窗口宽 / 三列 / 最大化 / 覆盖层 / 折叠态）。</summary>
+    private readonly record struct LayoutSignature(double Width, double Sidebar, double Details, double DetailsMax,
+        bool Maximized, bool Overlay, double SidebarPreference, bool Collapsed, bool Narrow, bool NarrowExpanded);
     /// <summary>当前手势里 LayoutUpdated 采纳过多少次列宽（松手提交时一次性写进 trace）。</summary>
     private int _dragFrames;
 

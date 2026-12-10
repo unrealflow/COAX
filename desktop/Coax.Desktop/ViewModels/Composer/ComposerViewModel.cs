@@ -181,7 +181,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     internal bool TryAcceptLiveUsage(string node, long total, long nowMs) => LiveGate.TryAccept(node, total, nowMs);
 
-    // ── 上下文用量（ContextDonut；弧的几何仍留在窗口侧，子 VM 不引 Avalonia） ──
+    // ── 上下文用量（ContextDonut；弧的几何仍留在窗口侧，子 VM 不引 UI 框架） ──
 
     internal ContextUsage? TurnUsage => _turnUsage;
 

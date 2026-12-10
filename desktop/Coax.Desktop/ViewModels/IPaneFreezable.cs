@@ -9,4 +9,12 @@ public interface IPaneFreezable
 {
     /// <summary>冻结时后台刷新只置脏；解冻时若有脏标记补一次。</summary>
     bool IsFrozen { get; set; }
+
+    /// <summary>
+    /// PF1: drop background resources (watchers, heavy collections) so an inactive workspace
+    /// can rebuild the panel on next access. Default no-op for cheap panels.
+    /// </summary>
+    void ReleaseResources()
+    {
+    }
 }

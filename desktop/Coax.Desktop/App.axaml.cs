@@ -87,10 +87,7 @@ public partial class App : Application
             window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 StartTrace.Mark("vm.ctor.begin");
-                var vm = new MainWindowViewModel(cwd, Program.AutoRunPrompt,
-                    Services.GetRequiredService<IUiDispatcher>(),
-                    Services.GetRequiredService<IUiScheduler>(),
-                    Services.GetRequiredService<IAttentionService>());
+                var vm = Services.GetRequiredService<MainViewModelFactory>().Create(cwd, Program.AutoRunPrompt);
                 StartTrace.Mark("vm.ctor.done");
                 window.AttachViewModel(vm);
             }, Avalonia.Threading.DispatcherPriority.Background);

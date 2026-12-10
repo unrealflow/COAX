@@ -478,7 +478,7 @@ public partial class TerminalViewModel : ObservableObject
         _cwd = cwd;
         _post = post;
         _scheduler = scheduler ?? UiDefaults.Scheduler;
-        _clipboard = clipboard ?? UiDefaults.Clipboard;
+        _clipboard = clipboard ?? UiDefaults.CopyPaste;
         _sessionId = sessionId?.Trim() ?? "";
         _sessions = sessions ?? TerminalSessionRegistry.Shared;
         _profile = profile;

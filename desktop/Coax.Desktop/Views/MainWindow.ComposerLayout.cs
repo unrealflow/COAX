@@ -368,7 +368,6 @@ public partial class MainWindow : Window
     private void ApplyLayoutColumns()
     {
         if (_vm is null) return;
-        LayoutApplies++;
         var width = ClientSize.Width > 0 ? ClientSize.Width : Width;
         if (!double.IsFinite(width) || width <= 0) width = 1440;
         ApplyLayoutColumns(new LayoutDemand(width, _vm.SidebarCollapsed, _vm.DetailsOpen, _vm.DetailsMaximized));
@@ -408,6 +407,13 @@ public partial class MainWindow : Window
 
         var detailsMax = resolved.DetailsMax;
         var details = resolved.DetailsColumn;
+        // PF4：入参没变的重复调用直接收敛，不再整树重写列宽 / 重新同步面板。
+        var demandKey = new LayoutSignature(width, sidebar, details, detailsMax, resolved.Maximized,
+            overlay, sidebarPref, resolved.Collapsed, resolved.Narrow, _narrowExpanded);
+        if (_appliedLayoutSignature is { } applied && applied == demandKey && _appliedWindowWidth > 0)
+            return;
+        LayoutApplies++;
+        _appliedLayoutSignature = demandKey;
         if (_appliedWindowWidth <= 0)
         {
             StartTrace.Mark($"layout.first win={width:0.#} sidebar={sidebar:0.#} details={details:0.#} " +
@@ -940,9 +946,48 @@ public partial class MainWindow : Window
         var armed = _dragTabArmed;
         var point = e.GetPosition(this);
         ResetTabDrag();
-        if (!armed || id is null || _vm is null) return;
+        if (!armed || id is null) return;
+        ReleaseDetailsTabDrag(id, point);
+    }
+
+    /// <summary>
+    /// D1：拖组释放的落点判定。事件链与探针共用这一条路径——落点在另一组就换组，
+    /// 落在自己组的条上就排序；两边都不命中时不做任何事。
+    /// </summary>
+    private void ReleaseDetailsTabDrag(string id, Point point)
+    {
+        if (_vm is null) return;
+        var fromSecondary = _vm.Details.IsSecondaryTerminal(id);
+        var inSecondary = ContainsPoint(FindNamed<Control>("DetailsSecondaryGroup"), point);
+        var inPrimary = ContainsPoint(FindNamed<Control>("DetailsContent"), point);
+        // D1：单组时把页签拖到本组条右侧 25% 即拆组；拆组后拖回本组则并组。
+        if (!_vm.Details.GroupSplit && inPrimary &&
+            FindNamed<Control>("DetailsContent") is { } content &&
+            content.TranslatePoint(new Point(0, 0), this) is { } origin &&
+            point.X > origin.X + content.Bounds.Width * 0.75)
+        {
+            _vm.SplitDetailsTabCommand.Execute(id);
+            return;
+        }
+        if (inSecondary && !fromSecondary)
+        {
+            _vm.SplitDetailsTabCommand.Execute(id);
+            return;
+        }
+        if (inPrimary && fromSecondary)
+        {
+            _vm.Details.MergeSecondaryTab(id);
+            return;
+        }
         var target = TabIndexAt(point);
         if (target >= 0) _vm.MoveTerminalTab(id, target);
+    }
+
+    private bool ContainsPoint(Control? control, Point point)
+    {
+        if (control is not { IsEffectivelyVisible: true }) return false;
+        if (control.TranslatePoint(new Point(0, 0), this) is not { } origin) return false;
+        return new Rect(origin, control.Bounds.Size).Contains(point);
     }
 
     private void ResetTabDrag()
@@ -950,6 +995,18 @@ public partial class MainWindow : Window
         _dragTabId = null;
         _dragTabArmed = false;
         Cursor = Cursor.Default;
+    }
+
+    /// <summary>F2: diff gutter click — plain selects one row, Shift extends the range.</summary>
+    private void OnDiffLinePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
+        // Buttons inside the row (the "+" comment entry) handle their own click.
+        for (var v = e.Source as Visual; v is not null; v = v.GetVisualParent())
+            if (v is Button) return;
+        if (sender is not Control { DataContext: DiffLine line }) return;
+        _vm.SelectDiffLine(line, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
     }
 
     private static DetailsTabRow? FindTabRow(Visual? source)

@@ -218,6 +218,15 @@
                                 Data="{StaticResource IconChevronDown}" />
                 </StackPanel>
               </Button>
+              <Button Classes="railBtn" ToolTip.Tip="{Binding AttentionSummary}"
+                      IsVisible="{Binding HasAttention}"
+                      Command="{Binding DismissAttentionCommand}">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <ctl:CoaxIcon Data="{StaticResource IconActivity}" />
+                  <TextBlock Text="{Binding AttentionCountText}" FontSize="10"
+                             Foreground="{DynamicResource CoaxAccent}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
               <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
                       Command="{Binding TogglePaletteCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
@@ -3757,6 +3766,16 @@
           </Border>
           <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
             <Panel>
+              <!-- F2 gutter: Shift+click selects a range; the "+" comments the selection (or one row). -->
+              <Border Classes="diffGutterBar" IsVisible="{Binding HasDiffSelection}"
+                      VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,0,6,0">
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
+                  <TextBlock Classes="fieldDesc" Text="{Binding DiffSelectionText}" VerticalAlignment="Center" />
+                  <Button Classes="miniBtn create" Content="评论选中行"
+                          Command="{Binding CommentDiffSelectionCommand}" />
+                  <Button Classes="miniBtn" Content="清除" Command="{Binding ClearDiffSelectionCommand}" />
+                </StackPanel>
+              </Border>
               <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。卡列表按视口虚拟化；
                    单卡行数仍受 MaxDiffHunkLines 约束（卡内行不虚拟化）。 -->
               <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding HasDiffHunks}">
@@ -3793,11 +3812,23 @@
                         <ItemsControl ItemsSource="{Binding Lines}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="svc:DiffLine">
-                              <TextBlock Classes="diffLine"
-                                         Classes.add="{Binding IsAdd}"
-                                         Classes.del="{Binding IsDel}"
-                                         Classes.gap="{Binding IsGap}"
-                                         Text="{Binding Text}" />
+                              <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
+                                      PointerPressed="OnDiffLinePointerPressed">
+                                <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
+                                  <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
+                                  <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
+                                  <TextBlock Grid.Column="2" Classes="diffLine"
+                                             Classes.add="{Binding IsAdd}"
+                                             Classes.del="{Binding IsDel}"
+                                             Classes.gap="{Binding IsGap}"
+                                             Text="{Binding Text}" />
+                                  <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
+                                          ToolTip.Tip="评论这一行（Shift 选择多行）"
+                                          IsVisible="{Binding !IsGap}"
+                                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                                          CommandParameter="{Binding}" />
+                                </Grid>
+                              </Border>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -3816,11 +3847,23 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:DiffLine">
-                    <TextBlock Classes="diffLine"
-                               Classes.add="{Binding IsAdd}"
-                               Classes.del="{Binding IsDel}"
-                               Classes.gap="{Binding IsGap}"
-                               Text="{Binding Text}" />
+                    <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
+                            PointerPressed="OnDiffLinePointerPressed">
+                      <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
+                        <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
+                        <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
+                        <TextBlock Grid.Column="2" Classes="diffLine"
+                                   Classes.add="{Binding IsAdd}"
+                                   Classes.del="{Binding IsDel}"
+                                   Classes.gap="{Binding IsGap}"
+                                   Text="{Binding Text}" />
+                        <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
+                                ToolTip.Tip="评论这一行（Shift 选择多行）"
+                                IsVisible="{Binding !IsGap}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
