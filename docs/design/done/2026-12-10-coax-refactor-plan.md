@@ -333,7 +333,7 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 
 ### 10.1 规模与阶段收口
 
-- Phase 3–6 拆分后：`ViewModels/MainWindowViewModel.cs` 2,417 行（partial 8 个：Probes / Agent / Send / Session / History / Settings / Overlays / Inspector）；`Views/MainWindow.axaml.cs` 755 行（partial 7 个：Evidence / Probes / Lifecycle / FlyoutLayout / ComposerLayout / Probes2 / LayoutPersistence）。两者均低于 Phase 6 的 3,000 行目标。
+- Phase 3–6 拆分后：`ViewModels/MainWindowViewModel.cs` 2,444 行（2026-12-10 第 2 轮复核实测；partial 8 个：Probes / Agent / Send / Session / History / Settings / Overlays / Inspector）；`Views/MainWindow.axaml.cs` 758 行（partial 7 个：Evidence / Probes / Lifecycle / FlyoutLayout / ComposerLayout / Probes2 / LayoutPersistence）。两者均低于 Phase 6 的 3,000 行目标。
 - Phase 5 落地能力：A1（独立 `--pty-host` 宿主 + warm reattach）、F4、F5、F6、F7、A2、A4、A5、D3、D5（字素簇截断）。对应服务在 `Services/`：`PtyHostProtocol` / `PtyHostClient` / `PtyHostServer` / `PtyOutputFanout` / `TerminalReplaySanitizer` / `TerminalSessionRegistry` / `ReplayPrefixStream` / `TerminalHostPtyConnection`、`SessionDiscovery`、`CronPrecheck`、`AutomationService`、`HibernationService`、`LayoutMath`、`Contracts/CoaxIpcContract`、`CrashDump`、`CoaxCli`。
 
 ### 10.2 M6：ViewModels 去 Avalonia 依赖
@@ -379,9 +379,27 @@ View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自
 | `CliSurfaceTests` | `worktree / terminal / file / tab / automations / artifacts / goto / snapshot / click` 别名均映射到契约内工具，`--cli tools` 输出稳定 |
 | `HibernationTests` | 释放会话流行后 `Rows` 清空、`HibernationReleasedRows` 记录行数，`MarkTranscriptRestored` 复位 |
 
+第 2 轮复核（2026-12-10 22:00 前后）新增 / 更新：
+
+| 项 | 结果 |
+|---|---|
+| `dotnet test`（`build.ps1 -Dev -Fast -Tests -NoKill -NoElevate`） | server 628/628、desktop 169/169；新增 `CompositionRootTests`（3）、`CliSurfaceTests.PlanCommandFamiliesAreAllAdvertised`、`CrashDumpTests` 的 `.dmp` / `MDMP` / 双编码断言、`HibernationTests.WakeFromHibernation_ReloadsArchiveAndRestoresDraft_WithWorkingSetDrop` |
+| F5 CLI 面 | `CoaxCli` 映射 `terminal.list` / `terminal.read` / `terminal.split` / `file.open` / `file.diff` / `file.open-changed`；`HostToolBridge` 分发到 `FileOpenTarget` / `FileDiffTarget` / `OpenChangedTarget` / `TerminalListFactory` / `TerminalSplitTarget`，`MainWindowViewModel.BuildRuntime` 全部接线；`CoaxIpcContract.ToolNames` 同步；`CliSurfaceTests` 逐项断言总纲清单 |
+| A3 组合根 | `AppServices.Build()` 显式注册 `WorkspaceHost` / `WorkspaceServiceFactory` / `WorkspaceRuntimeFactory` / `SessionControllerFactory` / `OrchestratorServiceFactory` / `McpToolSurfaceFactory` / `SourceControlGateway`；`MainViewModelFactory` 注入五个工厂，`MainWindow.axaml.cs` 从容器取 `WorkspaceHost`，`WorkspaceRuntimeOptions.SurfaceFactory` 走 `McpToolSurfaceFactory`；`CompositionRootTests` 覆盖解析、每工作区自动化不共享、SCM 网关同源 |
+| A5 minidump | `CrashDump.TryWriteMinidump` 落盘后做二进制凭据抹除（UTF-8 + UTF-16LE），结果写入 `LastMinidumpScrubbed` 与 JSON 侧车 `minidumpScrubbed`；`CrashDumpTests` 强制断言 `.dmp` 存在、头四字节 `MDMP`、两种编码均不含 secret |
+| F7 休眠 | `HibernationService.Enter` 追加 `TrimWorkingSetNow`；`HibernationTests` 驻留 1,200 行 × 8 KB → 释放 → 强制 GC/LOH 压缩 → 断言 RSS 下降 ≥ 8 MB，唤醒走 `RestoreAfterHibernationAsync` 从磁盘档案重载 400 行并还原草稿 |
+| PF1 冷启动构造数 | `probe.ps1 shot freeze -Full` 6/6：`[FZ0b] pf1.coldstart constructed=3 panels='filetree,fileviewer,sourcecontrol' eagerBaseline=5`、`[FZ1b] ok=True cold=3 eager=5`、`[FZ3] released=5`（`artifacts/probe/r2-freeze`） |
+| PF2 5,000 行 diff | `probe.ps1 shot diff-5k -Full` 3/3：`[DP0] diffBuildMs=4.5 rows=5051`、`[DP1] firstFrameMs=623.7 realized=31`、`[DP2] p50=150.68 p95=229.54 max=236.54 realizedMax=32`、`[DP3] virtualized ok=True realized=32/5051`（`artifacts/probe/r2-diff5k`） |
+| 图片预览（mock） | `probe.ps1 shot visual -Full` 1/1：`[V2.11] long-seed rows=1840`、`[V2.10] pf-image ok=True renderedThumbs=1`（`artifacts/probe/r2-visual`） |
+| 图片预览（`-Live` 长会话） | `probe.ps1 shot visual -Live -Full -GrokHome …` 1/1：实发 agent 会话 `rows=242`，`66-long-history-image.png` 中可见「Coax 图片预览」缩略图（`artifacts/probe/r2-live-visual`） |
+| NativeAOT 发布 | `desktop/build-aot.ps1 -NoKill`：`Coax.Desktop.exe` 44.3 MB / `Coax.MockAgent.exe` 5.1 MB / `Coax.AcpHost.exe` 4.4 MB，`.publish-form-win-x64-aot.txt = aot`，`Generating native code` 三份均完成（`artifacts/win-x64-aot`） |
+| 全量探针 | `probe.ps1 shot fold -Full` 35/35，250.1 s（`artifacts/probe/r2-fold`） |
+| 并发用例 flake | `AgentsConfigTests.CasConflict_ExternalWriter_RetriesAndLands` 由固定 30 次改为有界重试到观测到 CAS 冲突；单跑 5/5 通过，全量 628/628 |
+
 `ViewModels/` 内 UI 框架字面量为 0（大小写敏感、单词边界口径 `\b(Avalonia|Dispatcher|Clipboard|MessageBox|TopLevel|Window)\b`，含注释）。该口径由 `desktop/Coax.Desktop.Tests/ViewModelUiLiteralTests.cs` 守卫：`UiDefaults.Clipboard` / `UiDefaults.Window` 已改名 `CopyPaste` / `Shell`，剩余注释中的框架名改为「UI 框架 / UI 线程」。原先按服务抽象白名单放行的口径已删除。
 
 ### 10.4 残留
 
 - 真实壁纸层由 `probe.ps1 shot wallpaper` 取证（进程内真实 PNG → 解码 → cover 摆位，两层 `ImageBrush`，`artifacts/probe/r1-wallpaper`）；带用户主题包的最终目视仍以实际主题为准。
-- `-Live` 回归已跑终端页与页签图标场景：`probe.ps1 shot terminal-pages -Live` 1/1，`artifacts/probe/r1-live-terminal`（`52-terminal-pages*.png` 三张截图）。主题 / 图片预览的 `-Live` 长会话仍建议用户侧复看一次。
+- `-Live` 回归已覆盖终端页、页签图标、主题恢复与图片预览长会话：`probe.ps1 shot terminal-pages -Live` 1/1（`artifacts/probe/r1-live-terminal`），`probe.ps1 shot visual -Live -Full` 1/1（`artifacts/probe/r2-live-visual`，`66-long-history-image.png` 可见缩略图）。
+- NativeAOT 产物已发布并留存形态标记（`artifacts/win-x64-aot`，`Coax.Desktop.exe` 44.3 MB）；`Coax.Spike` AOT 场景与 CI `aot-gate` 仍按推送前口径执行（全量 22 场景约 615 s）。
