@@ -52,6 +52,26 @@ public partial class MainWindowViewModel
         return true;
     }
 
+    /// <summary>F5: CLI goto — resolve a session by local or ACP id.</summary>
+    internal bool CliActivateSession(string id)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r =>
+            string.Equals(r.LocalId, id, StringComparison.Ordinal) ||
+            string.Equals(r.SessionId, id, StringComparison.Ordinal));
+        if (runtime is null) return false;
+        ActivateSession(runtime);
+        return true;
+    }
+
+    /// <summary>F5: CLI goto — open a file in the viewer (workspace-relative paths allowed).</summary>
+    internal bool CliOpenFile(string path)
+    {
+        var full = Path.IsPathRooted(path) ? path : Path.Combine(_state.Cwd, path);
+        if (!File.Exists(full)) return false;
+        FileViewer.Open(full);
+        return true;
+    }
+
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();
 
@@ -102,7 +122,7 @@ public partial class MainWindowViewModel
         SeedChangeForEvidence(new GrokFileWriteEvent(path, "# 旧\n", "# 新\n", DateTimeOffset.UtcNow));
 
     /// <summary>按 cwd 取驻留工作区（探针用）；未驻留返回 null。</summary>
-    private WorkspaceState? ProbeWorkspaceAt(string cwd)
+    internal WorkspaceState? ProbeWorkspaceAt(string cwd)
     {
         var full = WorkspaceLauncher.Normalize(cwd);
         return full is not null && _host?.Residents.TryGetValue(full, out var state) == true ? state : null;
@@ -742,12 +762,24 @@ public partial class MainWindowViewModel
         {
             foreach (var session in leavingWorkspace.Sessions) session.TrimInactive();
             // D4：切走的工作区面板冻结后台刷新（git 扫描 / 服务事件），切回来补一次。
+            leavingWorkspace.RegisterWindowPanels(Details, Workbench, AgentRuns);
             leavingWorkspace.SetPanelsFrozen(true);
             leavingWorkspace.IsActive = false;
+            leavingWorkspace.LastActiveUtc = DateTime.UtcNow;
+            // PF1: a workspace that stayed off screen releases its heavy panels and rebuilds on return.
+            var cutoff = DateTime.UtcNow.AddMinutes(-WorkspaceState.HeavyPanelIdleMinutes);
+            foreach (var idle in LiveSessions().Select(pair => pair.State)
+                         .Distinct()
+                         .Where(state => !ReferenceEquals(state, leavingWorkspace) &&
+                                         !state.IsActive && state.LastActiveUtc < cutoff)
+                         .ToList())
+                idle.ReleaseHeavyPanels();
         }
         SaveWorkspaceState();
         _state = state;
         state.IsActive = true;
+        state.LastActiveUtc = DateTime.UtcNow;
+        state.RegisterWindowPanels(Details, Workbench, AgentRuns);
         state.SetPanelsFrozen(false);
         ApplyWorkspaceState();
         UiMessages.WorkspaceChanged(_state.Cwd);
@@ -1087,6 +1119,19 @@ public partial class MainWindowViewModel
             ShellIntegration = ShellIntegrationEnabled,
             // 宿主 MCP 的目录 / 检索命中路径也进 Quick Open。
             PathSeen = path => QuickOpenService.Touch(state.Cwd, path),
+            // F5：CLI 的 goto / click 投到 UI 线程；headless 桌面可用，不抢焦点。
+            GoTo = (kind, id) => Post(() =>
+            {
+                if (kind is "file") CliOpenFile(id);
+                else CliActivateSession(id);
+            }),
+            Click = target =>
+            {
+                var handler = CliClickHandler;
+                if (handler is null) return false;
+                try { return _ui.InvokeAsync(() => handler(target)).GetAwaiter().GetResult(); }
+                catch (Exception) { return false; }
+            },
         });
         state.Runtime = runtime;
         // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。

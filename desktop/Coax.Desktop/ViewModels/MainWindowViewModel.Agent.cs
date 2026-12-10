@@ -431,7 +431,6 @@ public partial class MainWindowViewModel
 
     private void NotifyAttention(SessionRuntime runtime, string kind)
     {
-        if (ReferenceEquals(runtime, _activeSession)) return;
         var mapped = kind switch
         {
             "error" => AttentionKind.Error,
@@ -439,9 +438,13 @@ public partial class MainWindowViewModel
             "worker" => AttentionKind.Worker,
             _ => AttentionKind.Done,
         };
+        // F3: "on screen is read". An active session in a focused window clears its entry
+        // through the same Raise path; background sessions stay in the inbox.
+        var onScreen = ReferenceEquals(runtime, _activeSession) && _window.IsActive;
         _attention.Raise(new AttentionEntry(runtime.Workspace?.Cwd ?? "", runtime.LocalId, mapped,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), onScreen));
         UiMessages.AttentionChanged(runtime.Workspace?.Cwd ?? "", runtime.LocalId, mapped);
+        Sidebar.RefreshAttention();
         SessionAttention?.Invoke(runtime, kind);
     }
 
@@ -1388,7 +1391,7 @@ public partial class MainWindowViewModel
     {
         var session = runtime.Session;
         // 更新先入队再按批应用：历史回放一次推上万条，逐条 Post 会占满 Normal 优先级的
-        // Dispatcher 队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
+        // UI 线程队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
         session.Update += update => runtime.Controller.Enqueue(update);
         session.SessionNotification += note => Post(() => ApplyNotification(note, runtime));
         session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));

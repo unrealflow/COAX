@@ -1,4 +1,5 @@
 using System.Text;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using Coax.Desktop.ViewModels;
@@ -132,6 +133,66 @@ public partial class MainWindow
                       afterMerge.Item5 == "TerminalPaneHosts";
         Add($"[PD3] merge ok={mergeOk} groupSplit={afterMerge.Item1} secondaryTabs={afterMerge.Item2} " +
             $"pid={afterMerge.Item3} sameView={afterMerge.Item4} viewParent='{afterMerge.Item5}'");
+
+        // D1 原生拖放：单组时把页签拖到本组条右侧 25%（与真实 PointerReleased 同一条路径）。
+        var dropIntoSecondary = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (FindNamed<Control>("DetailsContent") is not { } content ||
+                content.TranslatePoint(new Point(content.Bounds.Width * 0.9, content.Bounds.Height * 0.5), this)
+                    is not { } point) return (default(Point), false);
+            return (point, true);
+        });
+        if (!dropIntoSecondary.Item2)
+        {
+            Add("[PD3b] native-drag ok=False drop-point=<null>");
+        }
+        else
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => ReleaseDetailsTabDrag(termId, dropIntoSecondary.Item1));
+            var dragSplit = false;
+            for (var i = 0; i < 50 && !dragSplit; i++)
+            {
+                await Task.Delay(100);
+                dragSplit = await Dispatcher.UIThread.InvokeAsync(() =>
+                    vm.Details.GroupSplit &&
+                    vm.SecondaryTabs.Any(t => string.Equals(t.Key, termId, StringComparison.Ordinal)));
+            }
+            var dragState = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var view = TerminalViewFor(termId);
+                var host = FindNamed<Panel>("SecondaryPaneHost");
+                return (ReferenceEquals(view, viewBefore), (view?.Parent as Control)?.Name ?? "",
+                    host?.Children.Count ?? -1, termRow?.Terminal.ChildPid ?? -1);
+            });
+            var dragOk = dragSplit && dragState.Item1 && dragState.Item4 == pidBefore &&
+                         dragState.Item2 == "SecondaryPaneHost" && dragState.Item3 == 1;
+            Add($"[PD3b] native-drag ok={dragOk} split={dragSplit} sameView={dragState.Item1} " +
+                $"pid={dragState.Item4} viewParent='{dragState.Item2}' hostChildren={dragState.Item3}");
+
+            // 再拖回主组：落在本组内容区，仍走同一条释放路径。
+            var dropIntoPrimary = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (FindNamed<Control>("DetailsContent") is not { } content ||
+                    content.TranslatePoint(new Point(content.Bounds.Width * 0.5, content.Bounds.Height * 0.5), this)
+                        is not { } point) return (default(Point), false);
+                return (point, true);
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => ReleaseDetailsTabDrag(termId, dropIntoPrimary.Item1));
+            var dragMerge = false;
+            for (var i = 0; i < 50 && !dragMerge; i++)
+            {
+                await Task.Delay(100);
+                dragMerge = await Dispatcher.UIThread.InvokeAsync(() => !vm.Details.GroupSplit);
+            }
+            var dragBack = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var view = TerminalViewFor(termId);
+                return (ReferenceEquals(view, viewBefore), (view?.Parent as Control)?.Name ?? "",
+                    termRow?.Terminal.ChildPid ?? -1);
+            });
+            Add($"[PD3c] native-drag-back ok={dragMerge && dragBack.Item1 && dragBack.Item3 == pidBefore} " +
+                $"merged={dragMerge} sameView={dragBack.Item1} pid={dragBack.Item3} viewParent='{dragBack.Item2}'");
+        }
 
         // 落盘 → 读回：pane 树第二叶挂该终端，比例随树保存；活主机按树恢复出同样的副组。
         await Dispatcher.UIThread.InvokeAsync(() => vm.SplitDetailsTabCommand.Execute(termId));

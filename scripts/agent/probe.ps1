@@ -41,7 +41,12 @@ $scenarios = [ordered]@{
     'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
     'source-control'   = @{ Env = 'COAX_PROBE_SOURCECONTROL';       Value = '1'; Autorun = '列出当前目录文件' }
     'panes'            = @{ Env = 'COAX_PROBE_PANES';              Value = '1'; Autorun = '列出当前目录文件' }
+    'attention'        = @{ Env = 'COAX_PROBE_ATTENTION';          Value = '1'; Autorun = '列出当前目录文件' }
+    'wallpaper'        = @{ Env = 'COAX_PROBE_WALLPAPER';          Value = '1'; Autorun = '列出当前目录文件' }
+    'freeze'           = @{ Env = 'COAX_PROBE_FREEZE';             Value = '1'; Autorun = '列出当前目录文件' }
+    'state-tokens'     = @{ Env = 'COAX_PROBE_STATE_TOKENS';       Value = '1'; Autorun = '列出当前目录文件' }
     'pty-park'         = @{ Env = 'COAX_PROBE_PTY_PARK';           Value = '1'; Autorun = '列出当前目录文件' }
+    'drag'             = @{ Env = 'COAX_PROBE_DRAG';               Value = '1'; Autorun = '列出当前目录文件' }
     'backlog'          = @{ Env = 'COAX_PROBE_BACKLOG';             Value = '1'; Autorun = '列出当前目录文件' }
     'sessions'         = @{ Env = 'COAX_PROBE_SESSIONS';            Value = '1'; Autorun = '列出当前目录文件' }
     'visual'           = @{ Env = 'COAX_PROBE_VISUAL';              Value = '1'; Autorun = '列出当前目录文件' }

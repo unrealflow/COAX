@@ -1800,6 +1800,13 @@ public partial class MainWindow : Window
         var panesApplied = PaneSyncs - panes0;
         Add($"[DR3b] d2.release-same-frame-sync ok={panesApplied >= 1 && LayoutApplies - applies0 >= 1} " +
             $"paneSyncs={panesApplied} applies={LayoutApplies - applies0}");
+        // PF4：入参未变的重复布局调用必须收敛（稳态后的第二次 / 第三次不重写列宽）。
+        await Dispatcher.UIThread.InvokeAsync(ApplyLayoutColumns);
+        var converges0 = LayoutApplies;
+        await Dispatcher.UIThread.InvokeAsync(ApplyLayoutColumns);
+        await Dispatcher.UIThread.InvokeAsync(ApplyLayoutColumns);
+        var redundant = LayoutApplies - converges0;
+        Add($"[DR6] pf4.layout-converges ok={redundant == 0} applies={redundant}");
         Add($"[DR4] before={before}");
         var gaps = await Dispatcher.UIThread.InvokeAsync(() => _frameGaps.OrderBy(x => x).ToList());
         var gapP95 = gaps.Count == 0 ? 0 : gaps[Math.Clamp((int)Math.Ceiling(gaps.Count * 0.95) - 1, 0, gaps.Count - 1)];

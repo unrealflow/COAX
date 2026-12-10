@@ -25,6 +25,12 @@ public interface IWorkbenchHost
 
     string Cwd { get; }
 
+    /// <summary>F3：终端输出到达时判断「在屏即已读」。</summary>
+    bool IsWindowActive { get; }
+
+    /// <summary>F3：后台终端新输出后按同一收件箱计数闪任务栏。</summary>
+    void RaiseAttentionWindowHint();
+
     bool ShellIntegrationEnabled { get; }
 
     bool TerminalOpen { get; set; }
@@ -55,13 +61,32 @@ public interface IWorkbenchHost
 /// 页签关闭确认、排序 / 颜色 / 图标、文本存档恢复，以及「Agent 运行」页的投影。
 /// 窗口 VM 保留同名转发属性 / 命令，AXAML 绑定与探针读取路径不变。
 /// </summary>
-public sealed partial class WorkbenchViewModel : ObservableObject
+public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezable
 {
     private readonly IWorkbenchHost _host;
+    private readonly IAttentionService _attention;
 
-    public WorkbenchViewModel(IWorkbenchHost host)
+    /// <summary>D4：非活动工作区期间不投影 Agent 运行页；解冻时补一次。</summary>
+    private bool _frozen;
+    private bool _deferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (value || !_deferred) return;
+            _deferred = false;
+            OnAgentTerminalsChanged();
+        }
+    }
+
+    public WorkbenchViewModel(IWorkbenchHost host, IAttentionService? attention = null)
     {
         _host = host;
+        _attention = attention ?? AttentionService.Shared;
         AgentTerminals = new(action => host.Ui.Post(action));
         // 注册表是窗口级单例：条目变化只刷新窗口级计数 / 摘要，不随工作区重建。
         AgentTerminals.Changed += OnAgentTerminalsChanged;
@@ -167,6 +192,9 @@ public sealed partial class WorkbenchViewModel : ObservableObject
         row.Terminal.TitleInputChanged += () => _host.Ui.Post(() => RefreshTerminalTabTitle(row));
         // 终端输出里的 path:line 链接：交给宿主打开到文件查看器（与正文文件引用同一条链）。
         row.Terminal.FileReferenceRequested += reference => _host.Ui.Post(() => _host.RaiseTerminalFileRef(reference));
+        // F3：终端输出 / bell 进统一注意力收件箱；当前页签且窗口在前台视为已读。
+        row.Terminal.Lines.CollectionChanged += (_, _) => RaiseTerminalAttention(row);
+        row.Terminal.BellReceived += () => RaiseTerminalAttention(row);
         // 失败命令 Quick Fix（R3/R8.3）：命令 + 输出作为上下文进会话输入框，由用户决定发送。
         row.Terminal.QuickFixRequested += context => _host.Ui.Post(() => _host.AppendToComposer(context));
         NotifyTerminalsChanged();
@@ -303,6 +331,8 @@ public sealed partial class WorkbenchViewModel : ObservableObject
     {
         var index = TerminalsList.IndexOf(row);
         TerminalsList.Remove(row);
+        // F3：关掉的页签不再占注意力。
+        _attention.Dismiss(_host.Cwd, "terminal:" + row.Id);
         // A1：默认保留进程（分离），「重新打开已关闭的终端」可接回；关掉 parkOnClose 时照旧结束。
         if (TerminalSettings.ParkOnClose) row.Terminal.Park(); else row.Terminal.Shutdown();
         if (TerminalSettings.ParkOnClose) RememberClosedTerminal(row);
@@ -327,7 +357,11 @@ public sealed partial class WorkbenchViewModel : ObservableObject
     public void CloseAllTerminalTabs()
     {
         if (TerminalsList.Count == 0) return;
-        foreach (var row in TerminalsList) row.Terminal.Shutdown();
+        foreach (var row in TerminalsList)
+        {
+            row.Terminal.Shutdown();
+            _attention.Dismiss(_host.Cwd, "terminal:" + row.Id);
+        }
         TerminalsList.Clear();
         ActiveTerminalIdValue = "";
         NotifyTerminalsChanged();
@@ -393,6 +427,20 @@ public sealed partial class WorkbenchViewModel : ObservableObject
 
     /// <summary>终端页签集合变化（新建 / 关闭 / 排序）后的通知。</summary>
     public void NotifyTerminalListsChanged() => NotifyTerminalsChanged();
+
+    /// <summary>
+    /// F3：后台终端有新输出 / bell 时记一条注意力；当前页签在屏且窗口在前台时同键清除。
+    /// 侧栏徽标与任务栏闪烁都读同一个 <see cref="IAttentionService"/>。
+    /// </summary>
+    private void RaiseTerminalAttention(TerminalTabRow row)
+    {
+        var onScreen = _host.IsWindowActive &&
+                       string.Equals(ActiveTerminalIdValue, row.Id, StringComparison.Ordinal) &&
+                       _host.Details.ShowTerminalPanel;
+        _attention.Raise(new AttentionEntry(_host.Cwd, "terminal:" + row.Id,
+            AttentionKind.Done, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), onScreen));
+        if (!onScreen) _host.RaiseAttentionWindowHint();
+    }
 
     /// <summary>工作区状态换了一份：页签集合整体换了引用，统一补发通知。</summary>
     public void NotifyRestored() => NotifyTerminalsChanged();
@@ -504,6 +552,11 @@ public sealed partial class WorkbenchViewModel : ObservableObject
 
     private void OnAgentTerminalsChanged()
     {
+        if (_frozen)
+        {
+            _deferred = true;
+            return;
+        }
         OnPropertyChanged(nameof(AgentTerminalRunningCount));
         OnPropertyChanged(nameof(HasAgentTerminals));
         OnPropertyChanged(nameof(AgentTerminalsRunning));
@@ -626,6 +679,11 @@ public sealed partial class WorkbenchViewModel : ObservableObject
     /// <summary>页面不可见时不投影：条目最多 200 条，隐藏页刷新纯属浪费。</summary>
     public void RefreshAgentRunPage()
     {
+        if (_frozen)
+        {
+            _deferred = true;
+            return;
+        }
         if (!_host.Details.ShowAgentRunsPanel) return;
         _agentRunSource.Raise();
     }

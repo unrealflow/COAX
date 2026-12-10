@@ -54,9 +54,24 @@ public interface IDetailsTabsHost
 /// 条上顺序：工作台 → 文件 → 终端 × N → 检查器 → Agent 运行 → 源代码管理；
 /// 集合按 <see cref="DetailsTabRow.Key"/> 就地合并，切换只改 <c>IsActive</c>，不重建条。
 /// </summary>
-public sealed partial class DetailsTabsViewModel : ObservableObject
+public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreezable
 {
     private readonly IDetailsTabsHost _host;
+
+    /// <summary>D4：非活动工作区的页签条刷新只置脏，切回时补一次。</summary>
+    private bool _frozen;
+    private bool _refreshDeferred;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (!value && _refreshDeferred) RefreshDetailsTabs();
+        }
+    }
 
     public DetailsTabsViewModel(IDetailsTabsHost host) => _host = host;
 
@@ -431,6 +446,13 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
     /// <summary>刷新页签条：就地合并集合、更新标题与高亮，并通知所有由它派生的可见性。</summary>
     public void RefreshDetailsTabs()
     {
+        // D4：冻结期间只记脏；解冻时由 IsFrozen setter 补一次。
+        if (_frozen)
+        {
+            _refreshDeferred = true;
+            return;
+        }
+        _refreshDeferred = false;
         DetailsTabRefreshes++;
         var desired = new List<DetailsTabRow>();
         if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "工作台", "IconLayers"));
@@ -620,6 +642,32 @@ public sealed partial class DetailsTabsViewModel : ObservableObject
         RefreshDetailsTabs();
         _host.NotifyMainPanels();
     }
+
+    /// <summary>D1: drag a secondary terminal tab back to the primary group.</summary>
+    public void MergeSecondaryTab(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        var refToDrop = _secondaryRefs.FirstOrDefault(
+            r => r.Kind == 2 && string.Equals(r.TerminalId, key, StringComparison.Ordinal));
+        if (refToDrop is null) return;
+        _secondaryRefs.Remove(refToDrop);
+        if (_secondaryRefs.Count == 0)
+        {
+            GroupSplit = false;
+            SecondaryActiveKind = -1;
+        }
+        else if (SecondaryActiveKind == 2 && SecondaryTabs.All(t => !string.Equals(t.Key, key, StringComparison.Ordinal)))
+        {
+            SecondaryActiveKind = (int)_secondaryRefs[0].Kind;
+        }
+        RefreshDetailsTabs();
+        _host.NotifyMainPanels();
+    }
+
+    /// <summary>D1: is this terminal currently owned by the secondary group?</summary>
+    public bool IsSecondaryTerminal(string? id) =>
+        !string.IsNullOrEmpty(id) && _secondaryRefs.Any(
+            r => r.Kind == 2 && string.Equals(r.TerminalId, id, StringComparison.Ordinal));
 
     /// <summary>D1：点副组页签条。</summary>
     [RelayCommand]

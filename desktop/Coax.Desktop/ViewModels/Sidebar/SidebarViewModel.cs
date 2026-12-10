@@ -45,8 +45,59 @@ public interface ISidebarHost
 public sealed partial class SidebarViewModel : ObservableObject
 {
     private readonly ISidebarHost _host;
+    private readonly IAttentionService _attention;
 
-    public SidebarViewModel(ISidebarHost host) => _host = host;
+    public SidebarViewModel(ISidebarHost host, IAttentionService? attention = null)
+    {
+        _host = host;
+        _attention = attention ?? AttentionService.Shared;
+        _attention.Changed += RefreshAttention;
+        RefreshAttention();
+    }
+
+    /// <summary>F3: the sidebar and the taskbar flash read the same inbox.</summary>
+    public ObservableCollection<AttentionEntry> AttentionEntries { get; } = [];
+
+    public int AttentionCount => AttentionEntries.Count;
+
+    public bool HasAttention => AttentionCount > 0;
+
+    public string AttentionCountText => AttentionCount > 99 ? "99+" : AttentionCount.ToString();
+
+    public string AttentionSummary => AttentionCount == 0
+        ? "没有待处理的注意力事件"
+        : string.Join("\n", AttentionEntries.Take(8).Select(e =>
+            $"{Path.GetFileName(e.Workspace.TrimEnd('\\', '/'))} · {e.Source} · {LabelOf(e.Kind)}"));
+
+    public void RefreshAttention()
+    {
+        AttentionEntries.Clear();
+        foreach (var entry in _attention.Entries.Where(e => string.Equals(e.Workspace, _host.Cwd, StringComparison.OrdinalIgnoreCase)))
+            AttentionEntries.Add(entry);
+        OnPropertyChanged(nameof(AttentionCount));
+        OnPropertyChanged(nameof(HasAttention));
+        OnPropertyChanged(nameof(AttentionCountText));
+        OnPropertyChanged(nameof(AttentionSummary));
+    }
+
+    /// <summary>Click the badge: mark this workspace's entries read.</summary>
+    [RelayCommand]
+    private void DismissAttention()
+    {
+        foreach (var entry in _attention.Entries
+                     .Where(e => string.Equals(e.Workspace, _host.Cwd, StringComparison.OrdinalIgnoreCase))
+                     .ToList())
+            _attention.Dismiss(entry.Workspace, entry.Source);
+        RefreshAttention();
+    }
+
+    private static string LabelOf(AttentionKind kind) => kind switch
+    {
+        AttentionKind.Done => "完成",
+        AttentionKind.Error => "失败",
+        AttentionKind.Permission => "等待确认",
+        _ => "worker",
+    };
 
     public ObservableCollection<WorkspaceRow> Workspaces { get; } = [];
 

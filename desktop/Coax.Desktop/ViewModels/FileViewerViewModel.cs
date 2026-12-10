@@ -99,10 +99,39 @@ public sealed partial class EditorTab : ObservableObject
 
 /// <summary>
 /// 文件查看器（对标 ZCode Code Viewer）：路径面包屑 + 行号 + 轻量语法高亮，
-/// Markdown 走 MarkdownBlock 渲染，图片走 Avalonia Bitmap 预览。
+/// Markdown 走 MarkdownBlock 渲染，图片走 Bitmap 预览。
 /// </summary>
-public partial class FileViewerViewModel : ObservableObject
+public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 {
+    // D4: an inactive workspace only marks the pending reload; unfreezing replays it once.
+    private bool _frozen;
+    private string? _deferredReloadPath;
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (value || _deferredReloadPath is not { } path) return;
+            _deferredReloadPath = null;
+            if (!string.Equals(_watchedPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            var keepFind = FindText;
+            if (ActiveTab is { } tab) tab.IsDirty = true;
+            LoadFile(path);
+            if (keepFind.Length > 0) FindText = keepFind;
+        }
+    }
+
+    /// <summary>PF1: detach the file watcher and drop preview buffers; tabs reopen lazily.</summary>
+    public void ReleaseResources()
+    {
+        DetachWatcher();
+        ClearPreviewBitmap();
+        if (ActiveTab is { } tab) tab.IsDirty = true;
+        Lines.Clear();
+    }
     private readonly IUiDispatcher _ui;
     private readonly IClipboardService _clipboard;
     // 各语言关键字（按需扩充）。
@@ -143,7 +172,7 @@ public partial class FileViewerViewModel : ObservableObject
     {
         Root = root;
         _ui = ui ?? UiDefaults.Ui;
-        _clipboard = clipboard ?? UiDefaults.Clipboard;
+        _clipboard = clipboard ?? UiDefaults.CopyPaste;
         Breadcrumbs = [];
         _ui = ui ?? UiDefaults.Ui;
     }
@@ -212,7 +241,7 @@ public partial class FileViewerViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowImage));
     }
 
-    // IsVisible 需要 bool：绑字符串在 Avalonia 里静默失效（错误提示永不出现）。
+    // IsVisible 需要 bool：绑字符串在 UI 框架里静默失效（错误提示永不出现）。
     public bool HasError => !string.IsNullOrEmpty(ErrorText);
 
     partial void OnErrorTextChanged(string? value) => OnPropertyChanged(nameof(HasError));
@@ -350,6 +379,11 @@ public partial class FileViewerViewModel : ObservableObject
             _ui.Post(() =>
             {
                 if (!string.Equals(_watchedPath, path, StringComparison.OrdinalIgnoreCase)) return;
+                if (_frozen)
+                {
+                    _deferredReloadPath = path;
+                    return;
+                }
                 if (!File.Exists(path))
                 {
                     ErrorText = "文件已被删除：" + path;

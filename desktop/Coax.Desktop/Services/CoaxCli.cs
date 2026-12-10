@@ -28,19 +28,32 @@ public static class CoaxCli
     private static readonly Dictionary<string, string> Aliases = new()
     {
         ["terminal.create"] = "terminal_create",
-        ["terminal.output"] = "terminal_output",
         ["terminal.wait"] = "terminal_wait_for_exit",
-        ["terminal.run"] = "run_terminal",
+        ["terminal.output"] = "terminal_output",
+        ["terminal.kill"] = "kill_terminal",
+        ["terminal.release"] = "release_terminal",
         ["terminal.snapshot"] = "terminal_snapshot",
         ["terminal.history"] = "terminal_history",
+        ["terminal.selection"] = "terminal_selection",
+        ["terminal.last-command"] = "terminal_last_command",
         ["terminal.cwd"] = "terminal_cwd",
-        ["terminal.kill"] = "kill_terminal",
+        ["terminal.run"] = "run_terminal",
         ["run"] = "run_terminal",
         ["dir"] = "list_dir",
         ["ls"] = "list_dir",
+        ["mkdir"] = "create_directory",
         ["grep"] = "grep_search",
         ["files"] = "file_search",
         ["errors"] = "get_errors",
+        ["worktree"] = "worktree",
+        ["wt"] = "worktree",
+        ["tab"] = "tab",
+        ["automations"] = "automations",
+        ["cron"] = "automations",
+        ["artifacts"] = "artifacts",
+        ["goto"] = "goto",
+        ["snapshot"] = "snapshot",
+        ["click"] = "click",
     };
 
     public static int Run(string[] args)
@@ -73,10 +86,33 @@ public static class CoaxCli
             arguments = tool switch
             {
                 "terminal_output" or "terminal_wait_for_exit" or "terminal_snapshot" or "terminal_cwd"
-                    => new JsonObject { ["terminalId"] = rest[1] },
+                    or "terminal_selection" or "terminal_last_command" or "terminal_history"
+                    or "kill_terminal" or "release_terminal" => new JsonObject { ["terminalId"] = rest[1] },
                 "run_terminal" => new JsonObject { ["command"] = rest[1] },
-                "list_dir" => new JsonObject { ["path"] = rest[1] },
+                "list_dir" or "create_directory" => new JsonObject { ["path"] = rest[1] },
                 "grep_search" or "file_search" => new JsonObject { ["query"] = rest[1] },
+                // F5：worktree <action> [path] [name]
+                "worktree" => new JsonObject
+                {
+                    ["action"] = rest.Length > 1 ? rest[1] : "ps",
+                    ["path"] = rest.Length > 2 ? rest[2] : null,
+                    ["name"] = rest.Length > 3 ? rest[3] : null,
+                },
+                "tab" => new JsonObject
+                {
+                    ["action"] = rest[1] is "list" or "profile" ? rest[1] : "profile",
+                    ["id"] = rest[1] is "list" or "profile"
+                        ? (rest.Length > 2 ? rest[2] : null)
+                        : rest[1],
+                },
+                "automations" => new JsonObject { ["action"] = rest.Length > 1 ? rest[1] : "list" },
+                "artifacts" => new JsonObject { ["path"] = rest.Length > 1 ? rest[1] : null },
+                "goto" => new JsonObject
+                {
+                    ["kind"] = rest.Length > 2 ? rest[1] : "session",
+                    ["id"] = rest.Length > 2 ? rest[2] : rest[1],
+                },
+                "click" => new JsonObject { ["target"] = rest[1] },
                 _ => arguments,
             };
         }
@@ -84,7 +120,7 @@ public static class CoaxCli
     }
 
     /// <summary>别名解析（未登记的动词按工具名原样转发）。</summary>
-    internal static string ToolFor(string verb) => Aliases.GetValueOrDefault(verb, verb);
+    public static string ToolFor(string verb) => Aliases.GetValueOrDefault(verb, verb);
 
     private static JsonObject Describe(string verb)
     {
@@ -109,9 +145,20 @@ public static class CoaxCli
         var aliases = new JsonArray();
         foreach (var (alias, tool) in Aliases.OrderBy(k => k.Key, StringComparer.Ordinal))
             aliases.AddNode((JsonNode)new JsonObject { ["alias"] = alias, ["tool"] = tool });
+        var tools = new JsonArray();
+        foreach (var name in HostToolBridge.ToolNames)
+            tools.Add((JsonNode)JsonValue.Create(name)!);
         return new JsonObject
         {
             ["bridge"] = HostToolBridge.SharedConfigPath,
+            ["exitCodes"] = new JsonObject
+            {
+                ["ok"] = ExitOk,
+                ["noBridge"] = ExitNoBridge,
+                ["toolError"] = ExitToolError,
+                ["badArgs"] = ExitBadArgs,
+            },
+            ["tools"] = tools,
             ["aliases"] = aliases,
         };
     }

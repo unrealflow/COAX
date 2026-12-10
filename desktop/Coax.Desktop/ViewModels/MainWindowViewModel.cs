@@ -277,6 +277,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
     private readonly IAttentionService _attention;
+    private readonly IWindowService _window;
 
     /// <summary>会话编排宿主门面：SessionController 只依赖它，不直接持有本窗口 VM。</summary>
     public ISessionControllerHost SessionHost { get; }
@@ -399,14 +400,16 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     }
 
     public MainWindowViewModel(string? cwd = null, string? autoRunPrompt = null,
-        IUiDispatcher? ui = null, IUiScheduler? scheduler = null, IAttentionService? attention = null)
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null, IAttentionService? attention = null,
+        IWindowService? window = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
         _ui = ui ?? UiDefaults.Ui;
         _scheduler = scheduler ?? UiDefaults.Scheduler;
         _attention = attention ?? AttentionService.Shared;
+        _window = window ?? UiDefaults.Shell;
         SessionHost = new SessionHostAdapter(this);
-        Sidebar = new SidebarViewModel(this);
+        Sidebar = new SidebarViewModel(this, _attention);
         Details = new DetailsTabsViewModel(this);
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
@@ -432,7 +435,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // D4：启动工作区是当前显示的那个，面板按活动状态构造。
         _state.IsActive = true;
         // 工作台在状态就位后构造：Agent 运行页的首次快照会读活动会话。
-        Workbench = new WorkbenchViewModel(this);
+        Workbench = new WorkbenchViewModel(this, _attention);
         Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         // 回放浮条的一秒一跳：状态恢复会读它，先建好。
         _replayTicker = _scheduler.Create(TimeSpan.FromSeconds(1), UpdateReplayBanner);
@@ -822,6 +825,20 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public ObservableCollection<WorkspaceRow> Workspaces => Sidebar.Workspaces;
 
+    // F3: sidebar reads the shared attention inbox; clicking the badge marks it read.
+    public int AttentionCount => Sidebar.AttentionCount;
+    public bool HasAttention => Sidebar.HasAttention;
+    public string AttentionCountText => Sidebar.AttentionCountText;
+    public string AttentionSummary => Sidebar.AttentionSummary;
+    public IRelayCommand DismissAttentionCommand => Sidebar.DismissAttentionCommand;
+
+    /// <summary>
+    /// F5: the window installs these while it is hooked, so the CLI's goto / click land on the
+    /// UI thread without bringing the window forward.
+    /// </summary>
+    public Func<string, bool>? CliClickHandler { get; set; }
+    public Action<string, string>? CliGoToHandler { get; set; }
+
     public Func<Task<string?>>? WorkspacePicker
     {
         get => Sidebar.WorkspacePicker;
@@ -917,7 +934,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public bool ContextDonutError => Composer.ContextDonutError;
     public string ContextDonutTitle => Composer.ContextDonutTitle;
 
-    /// <summary>环上的进度弧：子 VM 只出口径数值，几何留在窗口侧（ViewModels 内不引 Avalonia）。</summary>
+    /// <summary>环上的进度弧：子 VM 只出口径数值，几何留在窗口侧（ViewModels 内不引 UI 框架）。</summary>
     public object? ContextDonutArc => UiShapes.DonutArc(Composer.ContextDonutPercent);
 
     private void SetTurnUsage(ContextUsage? usage) => Composer.SetTurnUsage(usage);
@@ -943,6 +960,90 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (SelectedDiffFile is not { } entry) return null;
         return Composer.CaptureAnnotation(entry.Path, entry.DiffLines, startLine, endLine, text);
+    }
+
+    // F2 gutter selection: a plain click anchors one row, Shift+click extends the range.
+    [ObservableProperty]
+    private int _diffSelectionStart;
+
+    [ObservableProperty]
+    private int _diffSelectionEnd;
+
+    public bool HasDiffSelection => SelectedDiffFile is not null &&
+        DiffSelectionStart > 0 && DiffSelectionEnd >= DiffSelectionStart;
+
+    public int DiffSelectionCount => HasDiffSelection ? DiffSelectionEnd - DiffSelectionStart + 1 : 0;
+
+    public string DiffSelectionText => HasDiffSelection
+        ? $"评论选中 {DiffSelectionCount} 行"
+        : "评论选中行";
+
+    partial void OnDiffSelectionStartChanged(int value) => NotifyDiffSelectionChanged();
+
+    partial void OnDiffSelectionEndChanged(int value) => NotifyDiffSelectionChanged();
+
+    private void NotifyDiffSelectionChanged()
+    {
+        OnPropertyChanged(nameof(HasDiffSelection));
+        OnPropertyChanged(nameof(DiffSelectionCount));
+        OnPropertyChanged(nameof(DiffSelectionText));
+        CommentDiffSelectionCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>F2: select a diff row; Shift extends from the current anchor.</summary>
+    public void SelectDiffLine(DiffLine? line, bool extend)
+    {
+        if (line is null || line.IsGap || line.DisplayIndex <= 0) return;
+        if (SelectedDiffFile is not { } entry) return;
+        if (!extend || DiffSelectionStart <= 0)
+        {
+            DiffSelectionStart = line.DisplayIndex;
+            DiffSelectionEnd = line.DisplayIndex;
+        }
+        else if (line.DisplayIndex < DiffSelectionStart)
+        {
+            DiffSelectionEnd = DiffSelectionStart;
+            DiffSelectionStart = line.DisplayIndex;
+        }
+        else
+        {
+            DiffSelectionEnd = line.DisplayIndex;
+        }
+        foreach (var row in entry.DiffLines)
+            row.IsSelected = !row.IsGap &&
+                row.DisplayIndex >= DiffSelectionStart && row.DisplayIndex <= DiffSelectionEnd;
+        NotifyDiffSelectionChanged();
+    }
+
+    [RelayCommand]
+    private void ClearDiffSelection()
+    {
+        if (SelectedDiffFile is { } entry)
+            foreach (var row in entry.DiffLines) row.IsSelected = false;
+        DiffSelectionStart = 0;
+        DiffSelectionEnd = 0;
+    }
+
+    /// <summary>F2: comment the current range, or just this row when it is outside it.</summary>
+    [RelayCommand]
+    private void CommentDiffSelection()
+    {
+        if (!HasDiffSelection) return;
+        AddDiffAnnotation(DiffSelectionStart, DiffSelectionEnd);
+    }
+
+    /// <summary>F2: the gutter "+" button; comments the selection when the row belongs to it.</summary>
+    [RelayCommand]
+    private void CommentDiffLine(DiffLine? line)
+    {
+        if (line is null || line.IsGap) return;
+        if (HasDiffSelection && line.DisplayIndex >= DiffSelectionStart && line.DisplayIndex <= DiffSelectionEnd)
+        {
+            AddDiffAnnotation(DiffSelectionStart, DiffSelectionEnd);
+            return;
+        }
+        SelectDiffLine(line, extend: false);
+        AddDiffAnnotation(line.DisplayIndex, line.DisplayIndex);
     }
 
     /// <summary>F2：把评论队列一次发给 agent（跨文件合成一条，复用 composer 的草稿与发送链路）。</summary>
@@ -1045,25 +1146,39 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public HibernationCandidate HibernationCandidate =>
         Services.HibernationService.Evaluate(IsBusy, _activeSession?.LastUsedAt ?? DateTimeOffset.MinValue);
 
-    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存。会话流与终端进程原样保留。</summary>
+    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存；F7 同时释放会话流行（档案留在磁盘）。</summary>
     [RelayCommand]
     private void Hibernate()
     {
         if (Hibernating) return;
         var snapshot = Services.HibernationService.Enter(_activeSession?.SessionId, InputText);
+        var released = 0;
+        foreach (var runtime in _state.Sessions)
+        {
+            runtime.ReleaseTranscriptForHibernation();
+            released += runtime.HibernationReleasedRows;
+        }
         Hibernating = true;
-        AddAction($"已休眠：私有提交 {snapshot.PrivateMb} MB", "automation", "已进入休眠，唤醒可恢复草稿");
-        ShowToast($"已休眠（{snapshot.PrivateMb} MB），唤醒后草稿仍在");
+        var afterMb = Services.MemoryGuard.PrivateMb;
+        AddAction($"已休眠：私有提交 {snapshot.PrivateMb} → {afterMb} MB，释放 {released} 行会话流",
+            "automation", "已进入休眠，唤醒可恢复会话流与草稿");
+        ShowToast($"已休眠（{snapshot.PrivateMb} → {afterMb} MB），唤醒后会重载会话流");
     }
 
-    /// <summary>唤醒：把休眠时的草稿放回空输入框。</summary>
+    /// <summary>唤醒：从档案重载活动会话的会话流，并把休眠时的草稿放回空输入框。</summary>
     [RelayCommand]
-    private void WakeFromHibernation()
+    private async Task WakeFromHibernation()
     {
         var snapshot = Services.HibernationService.Wake();
         Hibernating = false;
         if (snapshot is { Draft.Length: > 0 } && InputText.Length == 0) InputText = snapshot.Draft;
-        AddAction("已唤醒", "automation", "已从休眠唤醒");
+        if (_activeSession is { HibernationReleased: true } session)
+        {
+            session.MarkTranscriptRestored();
+            if (session.HasTranscriptEarlier || session.ArchivedRemaining > 0)
+                await Stream.LoadEarlierCommand.ExecuteAsync(null);
+        }
+        AddAction("已唤醒：会话流已从档案重载", "automation", "已从休眠唤醒");
     }
 
     public const int AgentRunsTabKindValue = DetailsTabsViewModel.AgentRunsTabIndex;
@@ -1447,6 +1562,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     IUiDispatcher IWorkbenchHost.Ui => _ui;
     IUiScheduler IWorkbenchHost.Scheduler => _scheduler;
     WorkspaceState IWorkbenchHost.State => _state;
+    bool IWorkbenchHost.IsWindowActive => _window.IsActive;
+    void IWorkbenchHost.RaiseAttentionWindowHint() =>
+        _attention.FlashIfUnfocused(_window, FlashTaskbarEnabled && !Program.ShotQuiet);
     DetailsTabsViewModel IWorkbenchHost.Details => Details;
     string IWorkbenchHost.Cwd => Cwd;
     bool IWorkbenchHost.ShellIntegrationEnabled => ShellIntegrationEnabled;
@@ -1868,7 +1986,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public string? WallpaperPath => Theme.WallpaperPath;
 
-    /// <summary>主题包背景图（Avalonia 位图；无包时为 null）。</summary>
+    /// <summary>主题包背景图（位图；无包时为 null）。</summary>
     public object? Wallpaper => Theme.Wallpaper;
 
     public double WallpaperOpacity => Theme.WallpaperOpacity;
@@ -1950,7 +2068,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public IRelayCommand CopyInsTimelineCommand => Inspector.CopyInsTimelineCommand;
     public IRelayCommand OpenInsArchiveCommand => Inspector.OpenInsArchiveCommand;
 
-    /// <summary>用量条轨宽（由视图 SizeChanged 回读）：Avalonia 无百分比宽度绑定。</summary>
+    /// <summary>用量条轨宽（由视图 SizeChanged 回读）：UI 框架无百分比宽度绑定。</summary>
     [ObservableProperty]
     private double _insUsageTrackWidth;
 

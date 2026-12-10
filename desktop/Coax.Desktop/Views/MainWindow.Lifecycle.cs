@@ -485,6 +485,9 @@ public partial class MainWindow : Window
             ResetWorkspaceViewCaches();
         }
         _vm = vm;
+        // F5：CLI 的 goto / click 由窗口承接（UI 线程，headless 同样可用）。
+        vm.CliClickHandler = ClickControlFromCli;
+        vm.CliGoToHandler = GoToFromCli;
         _workspaces.SetActive(vm.State);
         // 左栏「工作区 → agent」树：VM 通过宿主看到所有驻留工作区的 agent 列表。
         vm.Host = _workspaces;

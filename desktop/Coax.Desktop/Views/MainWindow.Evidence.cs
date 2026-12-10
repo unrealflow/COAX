@@ -154,10 +154,42 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-10：D3 四态色 token 同位采样 + D5 字素簇样本截图。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_STATE_TOKENS") == "1")
+            {
+                await RunStateTokensProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-10：D4 非活动工作区冻结 / 会话流不冻结 + PF1 重面板释放。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_FREEZE") == "1")
+            {
+                await RunFreezeProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-10：D1 右栏主 / 副组分屏（拆组、终端不重建、跨重启恢复）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_PANES") == "1")
             {
                 await RunPanesProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-10：F3 会话 / 终端 / 权限等待统一注意力收件箱（侧栏与任务栏同源）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_ATTENTION") == "1")
+            {
+                await RunAttentionProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-10：D3 / 真实壁纸两层 ImageBrush 与 cover 摆位（进程内生成 PNG，不写设置）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_WALLPAPER") == "1")
+            {
+                await RunWallpaperProbeAsync(dir);
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }

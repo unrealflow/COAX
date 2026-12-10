@@ -1294,6 +1294,8 @@ public partial class MainWindowViewModel
         }
 
         runtime.Rows.Add(row);
+        // F3：需要用户决定的权限等待进入统一注意力收件箱（自动档位只留审计记录）。
+        if (auto is null) NotifyAttention(runtime, "permission");
         // 自动交互内容交给普通新尾行链路（OnRowsChanged → RequestNewTail）：跟随态追底，
         // 浏览态只累计未读，不改变阅读位置。
         if (!ReferenceEquals(runtime, _activeSession)) runtime.Unread++;
@@ -1370,6 +1372,8 @@ public partial class MainWindowViewModel
 
         var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         runtime.PendingPermissions[title] = tcs;
+        // F3：串行权限选择路径同样汇总到注意力收件箱，侧栏徽标与任务栏闪烁共用。
+        Post(() => NotifyAttention(runtime, "permission"));
         var toolCallId = request.ToolCallId;
         if (toolCallId is { Length: > 0 })
         {
@@ -1384,6 +1388,9 @@ public partial class MainWindowViewModel
             if (toolCallId is { Length: > 0 })
                 runtime.PendingInteractionCards.Remove(toolCallId);
             runtime.PendingPermissions.TryRemove(title, out _);
+            // F3：这条权限等待已经结算；没有其他待决权限时把会话条目从收件箱移除。
+            if (runtime.PendingPermissions.IsEmpty)
+                Post(() => _attention.Dismiss(runtime.Workspace?.Cwd ?? "", runtime.LocalId));
         }
     }
 
@@ -1862,6 +1869,10 @@ public partial class MainWindowViewModel
     partial void OnSelectedDiffFileChanged(ChangeEntry? value)
     {
         foreach (var c in DiffFiles) c.IsSelected = ReferenceEquals(c, value);
+        // F2: annotations belong to the file; drop the gutter range when switching files.
+        _diffSelectionStart = 0;
+        _diffSelectionEnd = 0;
+        NotifyDiffSelectionChanged();
         if (value is null)
         {
             DiffTitle = "";

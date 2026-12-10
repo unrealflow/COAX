@@ -38,6 +38,15 @@ public sealed class CrashDumpTests
             var json = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
             Assert.Equal(typeof(InvalidOperationException).FullName, json["exceptionType"]!.GetValue<string>());
             Assert.DoesNotContain("abc123", File.ReadAllText(path));
+            // A5: when dbghelp produced a dump, it must carry the MDMP header.
+            if (json["minidump"]?.GetValue<string>() is { Length: > 0 } dumpPath)
+            {
+                Assert.True(File.Exists(dumpPath));
+                var header = new byte[4];
+                using var stream = File.OpenRead(dumpPath);
+                Assert.Equal(4, stream.Read(header, 0, 4));
+                Assert.Equal("MDMP", System.Text.Encoding.ASCII.GetString(header));
+            }
         }
         finally
         {

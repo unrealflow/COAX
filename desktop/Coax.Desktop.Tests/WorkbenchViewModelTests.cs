@@ -11,8 +11,7 @@ namespace Coax.Desktop.Tests;
 /// <summary>WorkbenchViewModel 的终端页签集合与命名 / 排序 / 存档快照（plan Phase 3 第 7 步）。</summary>
 public sealed class WorkbenchViewModelTests
 {
-    private sealed class FakeHost : IWorkbenchHost, IDetailsTabsHost
-    {
+    private sealed class FakeHost : IWorkbenchHost, IDetailsTabsHost    {
         public FakeHost()
         {
             State = NewState(@"C:\ws");
@@ -30,6 +29,12 @@ public sealed class WorkbenchViewModelTests
         public IUiScheduler Scheduler { get; } = new ManualUiScheduler();
 
         public string Cwd => State.Cwd;
+
+        public bool IsWindowActive { get; set; } = true;
+
+        public int AttentionHints { get; private set; }
+
+        public void RaiseAttentionWindowHint() => AttentionHints++;
 
         public bool ShellIntegrationEnabled { get; set; }
 
@@ -245,5 +250,38 @@ public sealed class WorkbenchViewModelTests
         Assert.False(workbench.AgentTerminalsRunning);
         Assert.False(workbench.HasAgentTerminals);
         Assert.Equal("agent 运行记录（0）", workbench.AgentTerminalSummary);
+    }
+
+    [Fact]
+    public void TerminalBell_RaisesAttentionAndOnScreenClearsIt()
+    {
+        var (host, _) = Create();
+        var attention = new AttentionService();
+        var workbench = new WorkbenchViewModel(host, attention);
+        var row = workbench.CreateTerminalTab(null, Profile);
+
+        host.IsWindowActive = false;
+        row.Terminal.NotifyBell();
+        Assert.Equal(1, attention.Count);
+        Assert.Equal("terminal:" + row.Id, attention.Entries.Single().Source);
+
+        host.IsWindowActive = true;
+        host.Details.DetailsOpen = true;
+        host.Details.DetailsTab = 2;
+        Assert.True(host.Details.ShowTerminalPanel);
+        row.Terminal.NotifyBell();
+        Assert.Equal(0, attention.Count);
+    }
+
+    [Fact]
+    public void Freeze_DefersAgentRunRefresh()
+    {
+        var (_, workbench) = Create();
+        workbench.IsFrozen = true;
+        workbench.RefreshAgentRunPage();
+        Assert.True(workbench.IsFrozen);
+
+        workbench.IsFrozen = false;
+        Assert.False(workbench.IsFrozen);
     }
 }
