@@ -333,7 +333,7 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 
 ### 10.1 规模与阶段收口
 
-- Phase 3–6 拆分后：`ViewModels/MainWindowViewModel.cs` 1,870 行（partial 8 个：Probes / Agent / Send / Session / History / Settings / Overlays / Inspector）；`Views/MainWindow.axaml.cs` 755 行（partial 7 个：Evidence / Probes / Lifecycle / FlyoutLayout / ComposerLayout / Probes2 / LayoutPersistence）。两者均低于 Phase 6 的 3,000 行目标。
+- Phase 3–6 拆分后：`ViewModels/MainWindowViewModel.cs` 2,417 行（partial 8 个：Probes / Agent / Send / Session / History / Settings / Overlays / Inspector）；`Views/MainWindow.axaml.cs` 755 行（partial 7 个：Evidence / Probes / Lifecycle / FlyoutLayout / ComposerLayout / Probes2 / LayoutPersistence）。两者均低于 Phase 6 的 3,000 行目标。
 - Phase 5 落地能力：A1（独立 `--pty-host` 宿主 + warm reattach）、F4、F5、F6、F7、A2、A4、A5、D3、D5（字素簇截断）。对应服务在 `Services/`：`PtyHostProtocol` / `PtyHostClient` / `PtyHostServer` / `PtyOutputFanout` / `TerminalReplaySanitizer` / `TerminalSessionRegistry` / `ReplayPrefixStream` / `TerminalHostPtyConnection`、`SessionDiscovery`、`CronPrecheck`、`AutomationService`、`HibernationService`、`LayoutMath`、`Contracts/CoaxIpcContract`、`CrashDump`、`CoaxCli`。
 
 ### 10.2 M6：ViewModels 去 Avalonia 依赖
@@ -351,7 +351,7 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 | `TerminalThemeDefaults` | 终端前景 / 选中 / 匹配 / 光标画刷，`SetForeground` 由主题色回填 |
 | `UiImageLoader` | `Bitmap.DecodeToWidth` 的高质量解码入口（缩略图 / 预览） |
 | `UiRun` | 一次性延迟执行（对标 `DispatcherTimer.RunOnce`） |
-| `UiDefaults` | `Ui` / `Scheduler` / `Clipboard` 的进程级兜底实现（`AppServices` 已被组合根占用，故改名） |
+| `UiDefaults` | `Ui` / `Scheduler` / `CopyPaste` / `Shell` 的进程级兜底实现（`AppServices` 已被组合根占用，故改名） |
 
 View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自行重建字体权重 / 斜体 / 下划线（`TerminalSegment` 只留文本与语义标志）；页签图标从 VM 的 `Geometry` 改为 `IconKey` 字符串 + `Converters/IconKeyConverter`；`Converters/UiConverters` 提供 `UiNativeConverter`（`UiBrush` / `UiImage` → Avalonia 原生）与 `UiThicknessConverter`。`ShellTheme` 移入 `Services/Ui/`，`MainWindowViewModel` 的主题透传改为 `object?`。
 
@@ -359,16 +359,29 @@ View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自
 
 | 项 | 结果 |
 |---|---|
-| `dotnet test -c Release` | 134/134 通过 |
+| `dotnet test -c Release` | 桌面端 157/157、server 628/628 通过（2026-12-10 第 1 轮复核复跑；新增 `ViewModelUiLiteralTests` 与 `HibernationTests`） |
 | `build.ps1 -Dev -Fast -NoKill` | 0 warning / 0 error |
-| `probe.ps1 shot fold -Full` | 35/35，217 s，27 张截图（`artifacts/probe/a1-a1-fold-full`） |
+| `build.ps1 -NoKill -NoElevate`（发布） | Build succeeded，0 warning / 0 error；产物 120.1 MiB / 252 files / PDB 0（`FORM-TAG il`） |
+| `probe.ps1 shot fold -Full` | 35/35，246 s，27 张截图（`artifacts/probe/r1-fold`，2026-12-10 第 1 轮复核复跑） |
 | `probe.ps1 shot terminal-pages` | 1/1；`[TP2d] accent=True iconApplied=True`，`[TP4]` / `[TP5]` 的 `IconCode` 落盘与恢复一致 |
 | `probe.ps1 shot pty-park`（`COAX_PROBE_PTY_PARK=1`） | 6/6（PP1 park / PP2 detached / PP3 reattach / PP4 realtime 全绿） |
 | 默认全量 `--shot` | 124 张截图，`probe.json incomplete=false`，exit 0（`artifacts/probe/a1-shot-full`） |
 | 主题透传绑定 | mock 主题无壁纸（`chatCover=<null>`）；同一 `object?` 透传路径的 `WorkersBgBrush` 实读 `brush.workersBgLayer=solid #ff21252b opacity=1.00`，证明 `object?` → `IBrush` 编译绑定在运行时成立 |
+| `probe.ps1 shot panes -Full` | 6/6；`[PD3b]` / `[PD3c]` 原生拖放拆组 / 并组，终端 `pid` 与 `viewParent` 不变，`hostChildren=1`（`artifacts/probe/r1-panes`） |
+| `probe.ps1 shot drag -Full` | 3/3；`[DR2b]` 原生拖拽、`[DR3b]` 释放同帧同步、`[DR6]` 布局收敛（`artifacts/probe/r1-drag`） |
+| `probe.ps1 shot freeze -Full` | 5/5；`[FZ2b]` 保留、`[FZ2c]` 会话流不冻结、`[FZ3]` 释放、`[FZ4]` 重建、`[FZ5]` 窗口级面板（`artifacts/probe/r1-freeze`） |
+| `probe.ps1 shot state-tokens -Full` | 8/8；四态像素 `ST1.*` 与 emoji / 组合字符 / CJK 样本 `ST2.*`（`artifacts/probe/r1-state-tokens`） |
+| `probe.ps1 shot attention -Full` | 3/3；侧栏与收件箱同源、在屏已读、任务栏同源、按工作区清除（`artifacts/probe/r1-attention2`） |
+| `probe.ps1 shot wallpaper -Full` | 2/2；`[WP1]` 两层 `ImageBrush`、opacity=1.00、716 / 720 px；`[WP2]` 截图（`artifacts/probe/r1-wallpaper`） |
+| `CoaxIpcContractTests` | `CoaxIpcContract.ToolNames` 与 `HostToolBridge` 实际公布的 23 个工具逐个相等（`Assert.Equal(... advertised ...)`） |
+| `CrashDumpTests` | 转储落到 `%LOCALAPPDATA%\Coax\crashes`；dbghelp 成功时 `.dmp` 头四字节为 `MDMP`，JSON 侧车通过脱敏断言 |
+| `SourceControlF1Tests` | force-with-lease 无上游文案、AI 起草请求包、干净树内联失败 / 成功清除 |
+| `CliSurfaceTests` | `worktree / terminal / file / tab / automations / artifacts / goto / snapshot / click` 别名均映射到契约内工具，`--cli tools` 输出稳定 |
+| `HibernationTests` | 释放会话流行后 `Rows` 清空、`HibernationReleasedRows` 记录行数，`MarkTranscriptRestored` 复位 |
 
-`ViewModels/` 内 UI 框架引用计数（字面量口径）：`Avalonia.` 0、`Dispatcher.` 0、`MessageBox` 0、`TopLevel` 0；`Clipboard` 24 处全部是服务抽象与领域命名（`IClipboardService` / `HtmlClipboard` / `RequestClipboardText`）；`Window` 1 处是 trace 字段名 `replay.window`。Avalonia 类型不再出现在 ViewModel 层。
+`ViewModels/` 内 UI 框架字面量为 0（大小写敏感、单词边界口径 `\b(Avalonia|Dispatcher|Clipboard|MessageBox|TopLevel|Window)\b`，含注释）。该口径由 `desktop/Coax.Desktop.Tests/ViewModelUiLiteralTests.cs` 守卫：`UiDefaults.Clipboard` / `UiDefaults.Window` 已改名 `CopyPaste` / `Shell`，剩余注释中的框架名改为「UI 框架 / UI 线程」。原先按服务抽象白名单放行的口径已删除。
 
 ### 10.4 残留
 
-- 真实壁纸主题下的壁纸层目视（mock 主题无背景图）与 `-Live` 真实 agent 目视见 `BACKLOG.md` §3。
+- 真实壁纸层由 `probe.ps1 shot wallpaper` 取证（进程内真实 PNG → 解码 → cover 摆位，两层 `ImageBrush`，`artifacts/probe/r1-wallpaper`）；带用户主题包的最终目视仍以实际主题为准。
+- `-Live` 回归已跑终端页与页签图标场景：`probe.ps1 shot terminal-pages -Live` 1/1，`artifacts/probe/r1-live-terminal`（`52-terminal-pages*.png` 三张截图）。主题 / 图片预览的 `-Live` 长会话仍建议用户侧复看一次。
