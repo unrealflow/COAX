@@ -3662,8 +3662,14 @@
           </Border>
           <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
             <Panel>
-              <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。 -->
+              <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。卡列表按视口虚拟化；
+                   单卡行数仍受 MaxDiffHunkLines 约束（卡内行不虚拟化）。 -->
               <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding HasDiffHunks}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:HunkRow">
                     <Border Classes="hunkCard" Margin="0,0,0,8" Padding="8,6">
@@ -3705,8 +3711,14 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-              <!-- 无 hunk（内容无行级差异）时退回扁平列表。 -->
+              <!-- 无 hunk（内容无行级差异）或行数过多时退回扁平列表：按可视窗口虚拟化，
+                   5,000+ 行 diff 只实现视口 ± 一屏（PF2）。 -->
               <ItemsControl ItemsSource="{Binding DiffLines}" IsVisible="{Binding !HasDiffHunks}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="svc:DiffLine">
                     <TextBlock Classes="diffLine"

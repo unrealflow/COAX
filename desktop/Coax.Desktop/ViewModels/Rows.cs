@@ -86,6 +86,31 @@ public abstract partial class TranscriptRow : ObservableObject
     public virtual int EstimatedChars => 0;
 
     /// <summary>
+    /// 虚拟化面板未实现行的高度上界估值（像素）：折叠行只渲染一行标题，按全文长度估值会
+    /// 给出几千像素的上界、实现瞬间整行收缩把上方内容抬走。真实测量会回写面板缓存。
+    /// </summary>
+    public virtual double EstimatedRowHeight
+    {
+        get
+        {
+            var folded = this switch
+            {
+                ToolRow tool => tool.FoldMode == FoldMode.Collapsed,
+                ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
+                ToolBatchRow batch => !batch.IsOpen,
+                _ => false,
+            };
+            if (folded) return 27;
+
+            var chars = EstimatedChars;
+            if (chars <= 0) return 96;
+            // 会话内容列约 60 字符宽，13px 正文行高约 20px，行内边距合计约 40px。
+            var lines = (chars + 59) / 60;
+            return Math.Min(4000, 40 + lines * 20.0);
+        }
+    }
+
+    /// <summary>
     /// 被预算裁掉时留存的副本（落盘由 <see cref="SessionArchive"/> 承接）；返回 null 表示不可归档，
     /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
     /// </summary>

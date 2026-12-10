@@ -347,6 +347,9 @@ public sealed record DiffLine(string Kind, string Text)
     public bool IsAdd => Kind == "add";
     public bool IsDel => Kind == "del";
     public bool IsGap => Kind == "gap";
+
+    /// <summary>虚拟化面板未实现行的行高估值：11.5px 等宽单行、不换行。</summary>
+    public double EstimatedRowHeight => 16;
 }
 
 /// <summary>
@@ -369,6 +372,9 @@ public sealed partial class HunkRow : ObservableObject
     public string Header { get; }
 
     public IReadOnlyList<DiffLine> Lines { get; }
+
+    /// <summary>虚拟化面板未实现行的高度估值：头部 + 每行 16px + 卡片内边距。</summary>
+    public double EstimatedRowHeight => 44 + Lines.Count * 16.0;
 
     public TextDiff.HunkSpan Span { get; }
 
