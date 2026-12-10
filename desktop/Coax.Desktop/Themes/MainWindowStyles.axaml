@@ -471,6 +471,14 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <!-- 提交被 hook / pre-commit 拒绝：警示底色内联在提交框下方。 -->
+  <Style Selector="Border.scmCommitFailure">
+    <Setter Property="Background" Value="{DynamicResource CoaxWarnBg08}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder45}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,6" />
+  </Style>
   <Style Selector="Border.scmOutputBox">
     <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />

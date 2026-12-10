@@ -466,11 +466,51 @@ public partial class SourceControlViewModel : ObservableObject
         GitOutputVisible = true;
     }
 
+    /// <summary>提交失败（含 pre-commit / hook 拒绝）的要点：内联显示在提交框下方。</summary>
+    [ObservableProperty]
+    private string _commitFailureText = "";
+
+    /// <summary>
+    /// AI 起草提交说明（F1）：把打包好的提示交给宿主放进输入框，仍走现有 ACP 会话；
+    /// SCM 面板不持有 agent 会话，避免后台工作区直接驱动前台会话。
+    /// </summary>
+    public event Action<string>? AiDraftRequested;
+
     [RelayCommand]
     private Task Pull() => RunAndRefresh(["pull"], 180000);
 
     [RelayCommand]
     private Task Push() => RunAndRefresh(["push"], 180000);
+
+    /// <summary>
+    /// F1：force-with-lease 作为独立动作。确认文案带上游前进的提交数（会被替换掉的那几个），
+    /// 上游没有前进时说明只是一次普通覆盖。
+    /// </summary>
+    [RelayCommand]
+    private async Task ForcePush()
+    {
+        var ahead = CountRange("@{u}..HEAD");
+        var behind = CountRange("HEAD..@{u}");
+        if (ahead < 0 || behind < 0)
+        {
+            SetOutput("当前分支没有上游跟踪分支：先设置 upstream 再强制推送。");
+            return;
+        }
+        var hint = behind > 0
+            ? $"上游已有 {behind} 个提交不在本地：--force-with-lease 会用本地领先的 {ahead} 个提交覆盖远端，" +
+              $"丢弃远端这 {behind} 个提交。只在确认它们已被本地提交替换时使用。"
+            : $"用本地分支覆盖远端（--force-with-lease）；本地领先 {ahead} 个提交，远端没有新提交。";
+        ShowConfirm("强制推送（force-with-lease）", hint,
+            () => RunAndRefresh(["push", "--force-with-lease"], 180000));
+    }
+
+    /// <summary>`git rev-list --count &lt;range&gt;`；失败（无 upstream / 非仓库）返回 -1。</summary>
+    private int CountRange(string range)
+    {
+        var result = SourceControlService.RunResult(_root, ["rev-list", "--count", range], 5000);
+        if (!result.Ok) return -1;
+        return int.TryParse(result.Stdout.Trim(), out var count) ? count : -1;
+    }
 
     [RelayCommand]
     private async Task Sync()
@@ -519,6 +559,71 @@ public partial class SourceControlViewModel : ObservableObject
             },
             hasSecond: true);
 
+    /// <summary>
+    /// F1：AI 起草提交说明。把暂存区的文件清单 / stat / diff 打包成提示放进输入框，
+    /// 由现有 ACP 会话生成；没有暂存内容时退回工作树 diff。
+    /// </summary>
+    [RelayCommand]
+    private async Task DraftCommitMessage()
+    {
+        var stat = SourceControlService.RunResult(_root, ["diff", "--cached", "--stat"], 8000);
+        if (!stat.Ok || stat.Stdout.Trim().Length == 0)
+        {
+            stat = SourceControlService.RunResult(_root, ["diff", "--stat"], 8000);
+            if (!stat.Ok || stat.Stdout.Trim().Length == 0)
+            {
+                SetOutput("没有可用的变更：先暂存或修改文件再让 AI 起草提交说明。");
+                return;
+            }
+        }
+        var names = SourceControlService.RunResult(_root, ["diff", "--cached", "--name-status"], 8000);
+        if (!names.Ok || names.Stdout.Trim().Length == 0)
+            names = SourceControlService.RunResult(_root, ["diff", "--name-status"], 8000);
+        var patch = SourceControlService.RunResult(_root, ["diff", "--cached", "-U2"], 15000);
+        if (!patch.Ok || patch.Stdout.Trim().Length == 0)
+            patch = SourceControlService.RunResult(_root, ["diff", "-U2"], 15000);
+
+        var changed = CapBlock(names.Stdout.Trim(), 120);
+        var patchText = CapBlock(patch.Stdout.Trim(), 400);
+        var prompt =
+            "请为当前更改起草一条提交说明：\n" +
+            "- 首行简明概括（≤ 72 字符），需要时第二段列要点；\n" +
+            "- 用中文，语气与现有提交记录一致；\n" +
+            "- 只输出提交说明正文，不要代码块、不要解释。\n\n" +
+            $"分支：{(Branch.Length == 0 ? "未知" : Branch)}\n\n" +
+            "变更文件（name-status）：\n" + changed + "\n\n" +
+            "变更统计（diff --stat）：\n" + CapBlock(stat.Stdout.Trim(), 60) + "\n\n" +
+            "diff 预览（截断）：\n" + patchText;
+        AiDraftRequested?.Invoke(prompt);
+        SetOutput("已把「起草提交说明」的请求放进输入框：发送后由 agent 生成。");
+    }
+
+    /// <summary>提示用的代码块截断：按行保留，末尾标注总行数。</summary>
+    private static string CapBlock(string text, int maxLines)
+    {
+        var lines = text.Split('\n');
+        return lines.Length <= maxLines
+            ? text
+            : string.Join('\n', lines[..maxLines]) + $"\n…（共 {lines.Length} 行，已截断）";
+    }
+
+    /// <summary>提交失败时把 hook / pre-commit 的拒绝理由留在提交框下方（F1 内联）。</summary>
+    private void RecordCommitFailure(GitResult result)
+    {
+        var text = result.Text.Trim();
+        if (text.Length == 0) text = $"[exit {result.ExitCode}]";
+        var lines = text.Split('\n');
+        CommitFailureText = lines.Length <= 12 ? text : string.Join('\n', lines[..12]) + "\n…";
+        GitOutputVisible = true;
+    }
+
+    public bool HasCommitFailure => CommitFailureText.Length > 0;
+
+    partial void OnCommitFailureTextChanged(string value) => OnPropertyChanged(nameof(HasCommitFailure));
+
+    [RelayCommand]
+    private void DismissCommitFailure() => CommitFailureText = "";
+
     [RelayCommand]
     private async Task Commit()
     {
@@ -529,7 +634,15 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -542,9 +655,21 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var add = await GitAsync(["add", "-A"]);
-        if (!add.Ok) return;
+        if (!add.Ok)
+        {
+            RecordCommitFailure(add);
+            return;
+        }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -557,7 +682,15 @@ public partial class SourceControlViewModel : ObservableObject
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
@@ -567,7 +700,15 @@ public partial class SourceControlViewModel : ObservableObject
         var result = await RunAndRefresh(message.Length > 0
             ? ["commit", "--amend", "-m", message]
             : ["commit", "--amend", "--no-edit"]);
-        if (result.Ok) CommitMessage = "";
+        if (result.Ok)
+        {
+            CommitMessage = "";
+            CommitFailureText = "";
+        }
+        else
+        {
+            RecordCommitFailure(result);
+        }
     }
 
     [RelayCommand]
