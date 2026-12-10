@@ -1,6 +1,6 @@
 # SukiUI 主题切换工作单（dev2）
 
-> 已被 `done/2026-12-10-semi-avalonia-migration.md` 取代：主题层现为 `Semi.Avalonia 12.1.0.2`，
+> 状态：废弃。已被 `done/2026-12-10-semi-avalonia-migration.md` 取代：主题层现为 `Semi.Avalonia 12.1.0.2`，
 > SukiUI 与 Fluent 已从源码和依赖清单移除。本文保留为 SukiUI 阶段的实施记录。
 
 > 目标读者：在 `D:\SDK\COAX-dev2` 里接手实施的其他 Agent。
@@ -266,7 +266,7 @@ dotnet list desktop\Coax.Desktop\Coax.Desktop.csproj package --include-transitiv
 ## 6. 交付物
 
 1. dev2 上的代码改动（csproj、`packages.lock.json`、`App.axaml`、新增 `Themes/SukiCompat.axaml`、`CoaxControls.axaml`、`MainWindowStyles.axaml`/`MainWindow.axaml` 中重挂的选择器、`CoaxPalette.cs`）。
-2. `docs/design/2026-12-09-sukiui-theme-switch.md` 追加「实测结果」一节：构建退出码、截图路径、布局树对照、依赖清单、空闲 CPU 数值、仍未解决的视觉差异。
+2. `docs/design/deprecated/2026-12-09-sukiui-theme-switch.md` 追加「实测结果」一节：构建退出码、截图路径、布局树对照、依赖清单、空闲 CPU 数值、仍未解决的视觉差异。
 3. 一段可复核的结论：Fluent 引用清零的证据、SukiUI 生效的证据、布局未变的证据。
 
 ## 7. 实测结果
