@@ -30,7 +30,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         ["run_terminal", "terminal_create", "terminal_wait_for_exit", "terminal_output",
          "kill_terminal", "release_terminal", "terminal_snapshot", "terminal_history",
          "terminal_selection", "terminal_last_command", "terminal_cwd", "terminal_list",
-         "terminal_split"];
+         "terminal_split", "terminal_send"];
 
     /// <summary>F5：脚本面（worktree / tab / automations / artifacts / goto / snapshot / click）。</summary>
     private static readonly string[] ScriptTools =
@@ -85,6 +85,12 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>F5：terminal 命令族（页签集合与拆组都在窗口侧）。</summary>
     public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalListFactory { get; init; }
     public Action<string?>? TerminalSplitTarget { get; init; }
+
+    /// <summary>F5：<c>terminal send</c> — 向指定（缺省活动）终端页签写入原文。</summary>
+    public Func<string?, string, bool>? TerminalSendTarget { get; init; }
+
+    /// <summary>F5：<c>terminal wait --for tui-idle</c> — 读取页签的运行态与最近输出时刻。</summary>
+    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdleProbe { get; init; }
 
     /// <summary>
     /// agent 可读取当前终端（P3，默认开）。关闭后 <c>terminal_snapshot</c> 不再出现在
@@ -317,6 +323,8 @@ public sealed class HostToolBridge : IAsyncDisposable
             "file_open_changed" => FileOpenChanged(arguments),
             "terminal_list" => TerminalList(),
             "terminal_split" => TerminalSplit(arguments),
+            "terminal_send" => TerminalSend(arguments),
+            "terminal_wait_for_exit" => await TerminalWaitAsync(arguments, ct).ConfigureAwait(false),
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
             "terminal_history" => await TerminalHistoryAsync(arguments, ct).ConfigureAwait(false),
@@ -480,6 +488,54 @@ public sealed class HostToolBridge : IAsyncDisposable
             throw new AcpException("terminal_split: window not attached", "UNAVAILABLE");
         TerminalSplitTarget(id);
         return new JsonObject { ["ok"] = true, ["id"] = id };
+    }
+
+    /// <summary>F5 <c>terminal send</c>：把原文写入终端页签（缺省活动页签；不聚焦窗口）。</summary>
+    private JsonObject TerminalSend(JsonObject a)
+    {
+        var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
+        var text = Str(a, "text") ?? Str(a, "input") ?? Str(a, "data");
+        if (text is null) throw new AcpException("terminal_send: missing text", "INVALID_ARGUMENT");
+        if (TerminalSendTarget is null)
+            throw new AcpException("terminal_send: window not attached", "UNAVAILABLE");
+        var ok = TerminalSendTarget(id, text);
+        if (!ok) throw new AcpException("terminal_send: terminal not found: " + (id ?? "<active>"), "NOT_FOUND");
+        return new JsonObject { ["ok"] = true, ["terminalId"] = id, ["chars"] = text.Length };
+    }
+
+    /// <summary>
+    /// F5 <c>terminal wait --for tui-idle</c>：轮询页签运行态与最近输出时刻，连续
+    /// <c>quietMs</c>（默认 500）无输出即返回；超时（默认 30 s）抛 <c>TIMEOUT</c>。
+    /// 普通 <c>terminal wait</c> 仍转发 agent 的 <c>terminal/wait_for_exit</c>。
+    /// </summary>
+    private async Task<JsonObject> TerminalWaitAsync(JsonObject a, CancellationToken ct)
+    {
+        var mode = Str(a, "for") ?? Str(a, "mode");
+        if (mode is not ("tui-idle" or "idle"))
+            return await TerminalAsync("terminal_wait_for_exit", a, ct).ConfigureAwait(false);
+        if (TerminalIdleProbe is null)
+            throw new AcpException("terminal_wait_for_idle: window not attached", "UNAVAILABLE");
+        var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
+        var timeoutMs = Int(a, "timeoutMs") ?? 30_000;
+        var quietMs = Int(a, "quietMs") ?? 500;
+        var started = Environment.TickCount64;
+        while (Environment.TickCount64 - started <= timeoutMs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (running, lastOutput) = TerminalIdleProbe(id);
+            var quietFor = lastOutput <= 0 ? long.MaxValue : Environment.TickCount64 - lastOutput;
+            if (!running || quietFor >= quietMs)
+                return new JsonObject
+                {
+                    ["ok"] = true,
+                    ["terminalId"] = id,
+                    ["running"] = running,
+                    ["quietForMs"] = lastOutput <= 0 ? -1 : quietFor,
+                    ["waitedMs"] = Environment.TickCount64 - started,
+                };
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        throw new AcpException($"terminal_wait_for_idle: timed out after {timeoutMs} ms", "TIMEOUT");
     }
 
     // ─────────────────────── F5 脚本面 ───────────────────────

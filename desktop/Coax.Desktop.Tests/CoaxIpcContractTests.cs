@@ -1,3 +1,4 @@
+using System.Reflection;
 using Coax.Desktop.Services.Contracts;
 using Xunit;
 
@@ -59,9 +60,39 @@ public sealed class CoaxIpcContractTests
         Assert.Contains(HostBridgeContract.RouteHealth, names);
     }
 
+    /// <summary>
+    /// A4：契约表必须覆盖 <see cref="Coax.Acp.GrokProtocol"/> 声明的 ACP 方法全集
+    /// （客户端 → agent、agent → 客户端反向请求与通知，以及 <c>Vendor</c> 扩展）。
+    /// 反射直接读线上常量，避免测试只对少量硬编码名称放行。
+    /// </summary>
     [Fact]
-    public void FrameTerminatorsDoNotCollide()
+    public void AcpMessagesCoverEveryGrokProtocolMethod()
     {
+        var registered = CoaxIpcContract.Messages
+            .Where(m => m.Channel is "acp" or "acp.vendor")
+            .Select(m => m.Name)
+            .ToHashSet();
+
+        var declared = StringConstants(typeof(Coax.Acp.GrokProtocol))
+            .Concat(StringConstants(typeof(Coax.Acp.GrokProtocol.Vendor)))
+            .ToArray();
+
+        // 防止反射路径退化成一个空集合把断言真空通过。
+        Assert.True(declared.Length >= 35, $"declared={declared.Length}");
+        foreach (var name in declared)
+            Assert.Contains(name, registered);
+        Assert.Contains(Coax.Acp.GrokProtocol.SessionUpdate, registered);
+        Assert.Contains(Coax.Acp.GrokProtocol.TerminalWaitForExit, registered);
+        Assert.Contains(Coax.Acp.GrokProtocol.Vendor.ExitPlanMode, registered);
+    }
+
+    private static IEnumerable<string> StringConstants(Type type) =>
+        type.GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!);
+
+    [Fact]
+    public void FrameTerminatorsDoNotCollide()    {
         Assert.NotEqual(PtyFrame.DataChar, PtyFrame.ExitChar);
         Assert.NotEqual(PtyFrame.DataChar, PtyFrame.JournalChar);
         Assert.NotEqual(PtyFrame.InputChar, PtyFrame.JournalChar);

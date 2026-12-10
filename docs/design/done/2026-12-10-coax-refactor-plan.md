@@ -134,7 +134,7 @@ View (AXAML + 薄 code-behind)
 
 | 项 | Orca 证据 | COAX 现状 | 动作 / 验收 | 优先级 | 依赖 |
 |---|---|---|---|---|---|
-| PF1 面板按需挂载 | 渲染层 `React.lazy` / `Suspense` 分界（首轮克隆计数 53 处，未二次复核） | `WorkspaceState` 有面板工厂；Details 页签切换是否重复构造未审计 | 首次激活构造、失活保留；重面板失活超阈值释放可视树；验收：冷启动 VM 构造数下降 | P0 | M3 `DetailsTabsViewModel` |
+| PF1 面板按需挂载 | 渲染层 `React.lazy` / `Suspense` 分界（首轮克隆计数 53 处，未二次复核） | `WorkspaceState` 有面板工厂；Details 页签切换是否重复构造未审计 | 首次激活构造、失活保留；重面板失活超阈值释放可视树；验收：首次激活按需构造，冷启动只构造首屏面板（基线 `00a5e40` 实测 2 个，口径见 §10.3 第 3 轮），失活超阈值释放、切回重建 | P0 | M3 `DetailsTabsViewModel` |
 | PF2 虚拟化覆盖 | `@tanstack/react-virtual` 覆盖会话流、markdown 预览、combined diff | `TranscriptVirtualizingPanel`（`Controls/TranscriptVirtualizingPanel.cs:36`）只服务会话流 | 把逐行高度缓存抽象为基元，Diff / Git Graph 接入；验收：≥5,000 行 diff 首帧与滚动帧，只实现可视窗口 ± 一屏 | P1 | 可与 Phase 3 并行 |
 | PF3 长帧归因 | 主进程 worker threads、heap sample、crash reporting 独立 | `UiWorkScheduler` 已有 8 ms 切片与 `over8` / `over12`，无调用来源 | 超预算切片记录来源标签，汇总到诊断面板；默认关闭 | P2 | 无 |
 | PF4 布局重建收敛 | 布局由 store 派生，仅变更 pane 子树重渲染 | `perf-scenes-triage` §4.2 指向布局重建；code-behind 多处整树刷新 | 切会话 / 工作区改 `RowDefinition`、换 ItemsSource、更新附加属性；验收：`multi-session` fmax 继续下降（基线 215） | P0 | M5 |

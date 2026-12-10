@@ -64,4 +64,22 @@ public sealed class SessionDiscoveryTests
         var homes = SessionDiscovery.HomeCandidates();
         Assert.Equal(homes.Count, homes.Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
+
+    [Fact]
+    public void HomeCandidatesIncludeIsolatedOverride()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "coax-discovery-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(home, ".grok", "sessions"));
+        var previous = GrokSessionDisk.HomeOverride;
+        try
+        {
+            GrokSessionDisk.HomeOverride = home;
+            Assert.Contains(Path.GetFullPath(home), SessionDiscovery.HomeCandidates());
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            try { Directory.Delete(home, recursive: true); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
 }

@@ -76,27 +76,31 @@ public static class CrashDump
         if (stack.Length > StackLimitChars) stack = stack[..StackLimitChars];
         var minidump = TryWriteMinidump(path,
             ringSnapshot.Append(exception?.Message ?? "").Append(stack));
-        var recent = new JsonArray();
-        foreach (var line in ringSnapshot) recent.Add(line);
         var minidumpScrubbed = minidump is not null && LastMinidumpScrubbed;
-        var payload = new JsonObject
+        // NativeAOT：JsonArray.Add(string) 会落到反射式序列化（IL2026/IL3050），
+        // 侧车改用 Utf8JsonWriter 逐字段写，转储路径不再依赖 reflection serializer。
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {
-            ["schema"] = 1,
-            ["createdAt"] = DateTimeOffset.Now.ToString("o"),
-            ["context"] = context,
-            ["exceptionType"] = exception?.GetType().FullName,
-            ["message"] = Redact(exception?.Message ?? ""),
-            ["stack"] = Redact(stack),
-            ["processId"] = Environment.ProcessId,
-            ["processPath"] = Environment.ProcessPath,
-            ["os"] = Environment.OSVersion.VersionString,
-            ["runtime"] = Environment.Version.ToString(),
-            ["minidump"] = minidump,
-            ["minidumpScrubbed"] = minidumpScrubbed,
-            ["recent"] = recent,
-        };
-        var json = payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-        AtomicFile.WriteAllText(path, json);
+            writer.WriteStartObject();
+            writer.WriteNumber("schema", 1);
+            writer.WriteString("createdAt", DateTimeOffset.Now.ToString("o"));
+            writer.WriteString("context", context);
+            writer.WriteString("exceptionType", exception?.GetType().FullName);
+            writer.WriteString("message", Redact(exception?.Message ?? ""));
+            writer.WriteString("stack", Redact(stack));
+            writer.WriteNumber("processId", Environment.ProcessId);
+            writer.WriteString("processPath", Environment.ProcessPath);
+            writer.WriteString("os", Environment.OSVersion.VersionString);
+            writer.WriteString("runtime", Environment.Version.ToString());
+            writer.WriteString("minidump", minidump);
+            writer.WriteBoolean("minidumpScrubbed", minidumpScrubbed);
+            writer.WriteStartArray("recent");
+            foreach (var line in ringSnapshot) writer.WriteStringValue(line);
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        AtomicFile.WriteAllText(path, Encoding.UTF8.GetString(buffer.ToArray()));
         return path;
     }
 

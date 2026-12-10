@@ -27,6 +27,8 @@ public sealed class WorkspaceRuntimeOptions
     public Func<bool>? OpenChanged { get; init; }
     public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalList { get; init; }
     public Action<string?>? TerminalSplit { get; init; }
+    public Func<string?, string, bool>? TerminalSend { get; init; }
+    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdle { get; init; }
 
     public string? ExecutablePath { get; init; }
     public int MaxWorkers { get; init; }
@@ -121,6 +123,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             OpenChangedTarget = options.OpenChanged,
             TerminalListFactory = options.TerminalList,
             TerminalSplitTarget = options.TerminalSplit,
+            TerminalSendTarget = options.TerminalSend,
+            TerminalIdleProbe = options.TerminalIdle,
         };
         Bridge.PathSeen = options.PathSeen;
         Wci = new WciIndex(Cwd, message => log(message, "wci"));
