@@ -13,6 +13,7 @@ using ChatACP.WorkerServer.Core.Text;
 using ChatACP.WorkerServer.Core.Workers;
 using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
+using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
@@ -161,116 +162,6 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
     }.Where(part => !string.IsNullOrWhiteSpace(part)));
 }
 
-/// <summary>
-/// 左栏「工作区 → agent」树的一行。行下列的是该工作区**当前启动的 agent**（每个 agent 一条会话），
-/// 默认空；双击工作区行才起新 agent，具体历史会话由用户自己从「会话历史」里点开（见 §5.7.1）。
-/// </summary>
-public sealed partial class WorkspaceRow : ObservableObject
-{
-    public WorkspaceRow(string path, string displayName, bool isCurrent)
-    {
-        Path = path;
-        PathTail = TailOf(path);
-        RailGlyph = string.IsNullOrWhiteSpace(displayName)
-            ? "?"
-            : char.ToUpperInvariant(displayName.Trim()[0]).ToString();
-        _displayName = displayName;
-        _isCurrent = isCurrent;
-    }
-
-    public string Path { get; }
-
-    /// <summary>左栏副标题里的路径尾段（一级目录名）：同名工作区靠它区分。</summary>
-    public string PathTail { get; }
-
-    /// <summary>折叠成 56px rail 时的单字符图标（工作区名首字）。</summary>
-    public string RailGlyph { get; }
-
-    [ObservableProperty]
-    private string _displayName;
-
-    [ObservableProperty]
-    private bool _isCurrent;
-
-    /// <summary>目录已被移走 / 删除：条目保留并标灰，只影响提示文案。</summary>
-    [ObservableProperty]
-    private bool _isMissing;
-
-    /// <summary>该工作区当前启动的 agent（由宿主就地刷新，行的滚动位置与手势状态保持不动）。</summary>
-    public ObservableCollection<SessionTabRow> Agents { get; } = [];
-
-    public bool HasAgents => Agents.Count > 0;
-
-    /// <summary>该工作区有 agent 正在跑（左栏行尾的绿点）。</summary>
-    public bool HasRunning => Agents.Any(a => a.IsBusy);
-
-    public int RunningCount => Agents.Count(a => a.IsBusy);
-
-    public string AgentCountText => Agents.Count == 0 ? "双击启动 agent" : $"{Agents.Count} 个 agent";
-
-    /// <summary>副标题：路径尾段 + agent 数 + 运行中标记；空的非当前工作区也要把「双击启动」写出来。</summary>
-    public string MetaText => IsMissing
-        ? "目录不存在 · " + Path
-        : $"{PathTail} · {AgentCountText}" +
-          (RunningCount > 0 ? $" · {RunningCount} 运行中" : "") +
-          (IsCurrent ? " · 当前工作区" : "");
-
-    public string Tip => IsCurrent ? "当前工作区 · " + Path : Path;
-
-    /// <summary>就地替换 agent 列表：行本身不重建，左栏的滚动位置与双击状态都留在原处。</summary>
-    public void SetAgents(IEnumerable<SessionTabRow> agents)
-    {
-        // 会话行已就地复用：集合与顺序都没变的刷新直接返回，免得清空/回填触发
-        // 一整套集合事件与左栏重排（忙碌态 / 未读变化会反复走到这里）。
-        if (agents is IReadOnlyList<SessionTabRow> next && next.Count == Agents.Count)
-        {
-            var same = true;
-            for (var i = 0; i < next.Count; i++)
-            {
-                if (ReferenceEquals(next[i], Agents[i])) continue;
-                same = false;
-                break;
-            }
-            if (same) return;
-        }
-        foreach (var previous in Agents) previous.PropertyChanged -= OnAgentPropertyChanged;
-        Agents.Clear();
-        foreach (var agent in agents)
-        {
-            agent.PropertyChanged += OnAgentPropertyChanged;
-            Agents.Add(agent);
-        }
-        OnPropertyChanged(nameof(HasAgents));
-        OnPropertyChanged(nameof(HasRunning));
-        OnPropertyChanged(nameof(RunningCount));
-        OnPropertyChanged(nameof(AgentCountText));
-        OnPropertyChanged(nameof(MetaText));
-    }
-
-    private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is not (nameof(SessionTabRow.IsBusy) or nameof(SessionTabRow.Unread))) return;
-        OnPropertyChanged(nameof(HasRunning));
-        OnPropertyChanged(nameof(RunningCount));
-        OnPropertyChanged(nameof(AgentCountText));
-        OnPropertyChanged(nameof(MetaText));
-    }
-
-    private static string TailOf(string path)
-    {
-        var trimmed = path.TrimEnd('\\', '/');
-        var name = System.IO.Path.GetFileName(trimmed);
-        return string.IsNullOrEmpty(name) ? path : name;
-    }
-
-    partial void OnIsCurrentChanged(bool value)
-    {
-        OnPropertyChanged(nameof(MetaText));
-        OnPropertyChanged(nameof(Tip));
-    }
-
-    partial void OnIsMissingChanged(bool value) => OnPropertyChanged(nameof(MetaText));
-}
 
 /// <summary>
 /// 待发送的图片附件：ACP prompt content block 的 <c>{type:"image",mimeType,data}</c>，
@@ -386,7 +277,7 @@ public sealed partial class CommandItem(string name, string description, string 
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject
+public partial class MainWindowViewModel : ObservableObject, ISidebarHost
 {
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
@@ -564,6 +455,9 @@ public partial class MainWindowViewModel : ObservableObject
         _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
         _attention = attention ?? AttentionService.Shared;
         SessionHost = new SessionHostAdapter(this);
+        Sidebar = new SidebarViewModel(this);
+        // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
+        Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         AgentTerminals = new(action => Post(action));
         var ctorClock = Stopwatch.StartNew();
         // --cwd 指目录；不可用（被删 / 传了文件）时回退默认，恢复工作区也走这里。
@@ -1434,6 +1328,7 @@ public partial class MainWindowViewModel : ObservableObject
         SaveWorkspaceState();
         _state = state;
         ApplyWorkspaceState();
+        UiMessages.WorkspaceChanged(_state.Cwd);
         // 后台工作区的 cron 提醒已经逐条记进它的面板列表；切回来时按列表补放：
         // 每一条都落在「自动化 → cron 提醒」里可见，输入框仅在为空时取最后一条，草稿不动。
         var delivery = CronReminderDelivery.Build(_state.AutomationPanel.Reminders, InputText);
@@ -2163,10 +2058,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     public ObservableCollection<SessionListItem> Sessions => _state.SessionList;
 
-    /// <summary>
-    /// 左栏「工作区 → agent」树：最近使用 + 当前目录 + 已驻留工作区，每行挂该工作区当前启动的 agent。
-    /// </summary>
-    public ObservableCollection<WorkspaceRow> Workspaces { get; } = [];
+
 
     /// <summary>工作区切换请求：宿主把整个窗口切到该目录的运行时（进程内，不开新进程）。</summary>
     public event Action<string>? WorkspaceOpenRequested;
@@ -2221,205 +2113,76 @@ public partial class MainWindowViewModel : ObservableObject
         }, UiDispatchPriority.Background);
     }
 
-    /// <summary>宿主侧目录选择器（左栏「添加工作区」用）。</summary>
-    public Func<Task<string?>>? WorkspacePicker { get; set; }
 
-    /// <summary>正在重命名的工作区（左栏内联卡片）；null 表示卡片关闭。</summary>
-    [ObservableProperty]
-    private WorkspaceRow? _renamingWorkspace;
+    // ── 左栏工作区树：实现与绑定都在 SidebarViewModel，这里只保留转发面（plan §2.3 第 1 步） ──
+    public SidebarViewModel Sidebar { get; }
 
-    [ObservableProperty]
-    private string _renameWorkspaceName = "";
+    public ObservableCollection<WorkspaceRow> Workspaces => Sidebar.Workspaces;
 
-    public bool HasRenamingWorkspace => RenamingWorkspace is not null;
-
-    partial void OnRenamingWorkspaceChanged(WorkspaceRow? value) =>
-        OnPropertyChanged(nameof(HasRenamingWorkspace));
-
-    [RelayCommand]
-    private void OpenWorkspace(WorkspaceRow? row)
+    public Func<Task<string?>>? WorkspacePicker
     {
-        if (row is null) return;
-        // 目录被删 / 盘符不在：给可见反馈，不再静默返回。
-        if (row.IsMissing)
-        {
-            ReportWorkspaceProblem($"工作区目录不存在：{row.Path}");
-            return;
-        }
-        if (row.IsCurrent) return;
-        StartTrace.Mark($"workspace.open {row.Path}");
-        WorkspaceLauncher.Remember(row.Path);
-        WorkspaceOpenRequested?.Invoke(row.Path);
+        get => Sidebar.WorkspacePicker;
+        set => Sidebar.WorkspacePicker = value;
+    }
+
+    public WorkspaceRow? RenamingWorkspace
+    {
+        get => Sidebar.RenamingWorkspace;
+        set => Sidebar.RenamingWorkspace = value;
+    }
+
+    public string RenameWorkspaceName
+    {
+        get => Sidebar.RenameWorkspaceName;
+        set => Sidebar.RenameWorkspaceName = value;
+    }
+
+    public bool HasRenamingWorkspace => Sidebar.HasRenamingWorkspace;
+
+    public bool HasAnyAgents => Sidebar.HasAnyAgents;
+
+    public IRelayCommand<WorkspaceRow?> OpenWorkspaceCommand => Sidebar.OpenWorkspaceCommand;
+    public IRelayCommand<WorkspaceRow?> LaunchAgentCommand => Sidebar.LaunchAgentCommand;
+    public IRelayCommand NextWorkspaceCommand => Sidebar.NextWorkspaceCommand;
+    public IRelayCommand PreviousWorkspaceCommand => Sidebar.PreviousWorkspaceCommand;
+    public IAsyncRelayCommand AddWorkspaceCommand => Sidebar.AddWorkspaceCommand;
+    public IRelayCommand<WorkspaceRow?> RenameWorkspaceCommand => Sidebar.RenameWorkspaceCommand;
+    public IRelayCommand CancelRenameWorkspaceCommand => Sidebar.CancelRenameWorkspaceCommand;
+    public IRelayCommand ConfirmRenameWorkspaceCommand => Sidebar.ConfirmRenameWorkspaceCommand;
+    public IRelayCommand<WorkspaceRow?> RemoveWorkspaceCommand => Sidebar.RemoveWorkspaceCommand;
+    public IRelayCommand RefreshWorkspacesCommand => Sidebar.RefreshWorkspacesCommand;
+
+    private void LoadWorkspaces() => Sidebar.LoadWorkspaces();
+
+    public void SyncWorkspaceSelection() => Sidebar.SyncWorkspaceSelection();
+
+    // ── ISidebarHost：子 VM 的切换 / 目录选择 / 反馈都回到窗口 ──
+    IReadOnlyCollection<string> ISidebarHost.ResidentWorkspaces =>
+        (IReadOnlyCollection<string>?)_host?.Residents.Keys ?? Array.Empty<string>();
+
+    IReadOnlyList<SessionTabRow>? ISidebarHost.ResidentAgents(string path) =>
+        _host is not null && _host.Residents.TryGetValue(path, out var resident) ? resident.SessionTabs : null;
+
+    void ISidebarHost.RequestOpenWorkspace(string path) => WorkspaceOpenRequested?.Invoke(path);
+
+    void ISidebarHost.RequestLaunchAgent(string path) => AgentLaunchRequested?.Invoke(path);
+
+    Task<string?> ISidebarHost.PickWorkspaceAsync() => WorkspacePicker is { } picker
+        ? picker()
+        : Task.FromResult<string?>(null);
+
+    void ISidebarHost.ReportProblem(string message) => ReportWorkspaceProblem(message);
+
+    void ISidebarHost.OnWorkspaceRenamed()
+    {
+        OnPropertyChanged(nameof(WorkspaceName));
+        OnPropertyChanged(nameof(ShellTitle));
     }
 
     /// <summary>工作区入口的可见反馈（路径不存在 / 建立失败）；宿主侧也调它。</summary>
     public void ReportWorkspaceProblem(string message) => AddAction(message, "workspace", message);
 
-    /// <summary>Ctrl+Shift+] / Ctrl+Shift+[：按最近使用顺序在未缺失的工作区之间循环。</summary>
-    [RelayCommand]
-    private void NextWorkspace() => CycleWorkspace(1);
-
-    [RelayCommand]
-    private void PreviousWorkspace() => CycleWorkspace(-1);
-
-    private void CycleWorkspace(int delta)
-    {
-        var rows = Workspaces.Where(w => !w.IsMissing).ToList();
-        if (rows.Count < 2) return;
-        var index = rows.FindIndex(w => w.IsCurrent);
-        if (index < 0) index = 0;
-        OpenWorkspace(rows[(index + delta + rows.Count) % rows.Count]);
-    }
-
-    [RelayCommand]
-    private async Task AddWorkspaceAsync()
-    {
-        if (WorkspacePicker is null) return;
-        var path = await WorkspacePicker().ConfigureAwait(true);
-        if (string.IsNullOrWhiteSpace(path)) return;
-        WorkspaceLauncher.Remember(path);
-        WorkspaceOpenRequested?.Invoke(path);
-    }
-
-    [RelayCommand]
-    private void RenameWorkspace(WorkspaceRow? row)
-    {
-        if (row is null) return;
-        RenameWorkspaceName = row.DisplayName;
-        RenamingWorkspace = row;
-    }
-
-    [RelayCommand]
-    private void CancelRenameWorkspace()
-    {
-        RenamingWorkspace = null;
-        RenameWorkspaceName = "";
-    }
-
-    [RelayCommand]
-    private void ConfirmRenameWorkspace()
-    {
-        if (RenamingWorkspace is not { } row) return;
-        WorkspaceLauncher.Rename(row.Path, RenameWorkspaceName);
-        RenamingWorkspace = null;
-        RenameWorkspaceName = "";
-        LoadWorkspaces();
-        OnPropertyChanged(nameof(WorkspaceName));
-        OnPropertyChanged(nameof(ShellTitle));
-    }
-
-    /// <summary>只删注册项、不动磁盘目录；移除当前工作区时先切到邻居。</summary>
-    [RelayCommand]
-    private void RemoveWorkspace(WorkspaceRow? row)
-    {
-        if (row is null) return;
-        var fallback = Workspaces.FirstOrDefault(w => !w.IsMissing && w.Path != row.Path);
-        WorkspaceLauncher.Forget(row.Path);
-        if (row.IsCurrent)
-        {
-            WorkspaceOpenRequested?.Invoke(fallback?.Path ?? DefaultCwd());
-        }
-        LoadWorkspaces();
-    }
-
-    [RelayCommand]
-    private void RefreshWorkspaces() => LoadWorkspaces();
-
-    /// <summary>
-    /// 宿主切回某个驻留工作区时调用：只刷新「当前工作区」标记与各行的 agent 列表。
-    /// 切换是热路径，这里不回读 <c>coax-workspaces.json</c>；集合真变了（外部改文件、
-    /// 新驻留工作区不在表里）才退回完整刷新。
-    /// </summary>
-    public void SyncWorkspaceSelection()
-    {
-        var current = WorkspaceLauncher.Normalize(Cwd);
-        if (Host is not null)
-        {
-            foreach (var path in Host.Residents.Keys)
-            {
-                if (!Workspaces.Any(row => string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
-                {
-                    LoadWorkspaces();
-                    return;
-                }
-            }
-        }
-        foreach (var row in Workspaces)
-        {
-            row.IsCurrent = current is not null &&
-                            string.Equals(row.Path, current, StringComparison.OrdinalIgnoreCase);
-            if (Host is not null && Host.Residents.TryGetValue(row.Path, out var resident))
-                row.SetAgents(resident.SessionTabs);
-        }
-        OnPropertyChanged(nameof(HasAnyAgents));
-    }
-
-    private void LoadWorkspaces()
-    {
-        var current = WorkspaceLauncher.Normalize(Cwd);
-        var paths = new List<string>();
-        if (current is not null) paths.Add(current);
-        paths.AddRange(WorkspaceLauncher.List().Select(entry => entry.Path));
-        // 已驻留但不在「最近工作区」里的目录也要出现，否则切过去以后列表会丢掉它。
-        if (Host is not null) paths.AddRange(Host.Residents.Keys);
-
-        // 行序只按显示名字母序（同名回退到路径）：打开 / 切换工作区、点击会话都不挪动任何一行。
-        var present = paths
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(WorkspaceLauncher.DisplayName, WorkspaceLauncher.NameComparer)
-            .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        // 就地合并（不清空集合）：agent 每次增删 / 状态变化都会走到这里，整棵树重建会丢
-        // 左栏的滚动位置，也会让双击的第二次按下落到新控件上。这里只更新现有行的标记、
-        // agent 列表与行位次，行对象本身留在原处。
-        for (var i = Workspaces.Count - 1; i >= 0; i--)
-        {
-            if (!present.Contains(Workspaces[i].Path, StringComparer.OrdinalIgnoreCase))
-                Workspaces.RemoveAt(i);
-        }
-        for (var i = 0; i < present.Count; i++)
-        {
-            var path = present[i];
-            var row = Workspaces.FirstOrDefault(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
-            if (row is null)
-            {
-                row = new WorkspaceRow(path, WorkspaceLauncher.DisplayName(path), false);
-                Workspaces.Insert(Math.Min(i, Workspaces.Count), row);
-            }
-            var at = Workspaces.IndexOf(row);
-            if (at != i) Workspaces.Move(at, i);
-            row.DisplayName = WorkspaceLauncher.DisplayName(path);
-            row.IsMissing = !Directory.Exists(path);
-            row.IsCurrent = string.Equals(path, current, StringComparison.OrdinalIgnoreCase);
-            // 驻留工作区把它的会话标签原样搬过来；未驻留（还没切过去）的工作区是空行，
-            // 双击才起 agent。
-            if (Host is not null && Host.Residents.TryGetValue(path, out var resident))
-                row.SetAgents(resident.SessionTabs);
-            else
-                row.SetAgents(Array.Empty<SessionTabRow>());
-        }
-        OnPropertyChanged(nameof(HasAnyAgents));
-    }
-
-
-    /// <summary>树里是否有任何工作区起了 agent（空态提示用）。</summary>
-    public bool HasAnyAgents => Workspaces.Any(w => w.HasAgents);
-
-    /// <summary>双击工作区行：在该工作区起一个新 agent；宿主负责先切过去。</summary>
-    [RelayCommand]
-    private void LaunchAgent(WorkspaceRow? row)
-    {
-        if (row is null) return;
-        if (row.IsMissing)
-        {
-            ReportWorkspaceProblem($"工作区目录不存在：{row.Path}");
-            return;
-        }
-        WorkspaceLauncher.Remember(row.Path);
-        StartTrace.Mark($"agent.launch {row.Path}");
-        AgentLaunchRequested?.Invoke(row.Path);
-    }
+    string ISidebarHost.DefaultWorkspace => DefaultCwd();
 
     /// <summary>起一个新 agent（新会话）。宿主在切到目标工作区之后调用。</summary>
     public void StartNewAgent() { StartTrace.Mark("session.start.new-agent"); _ = CreateSessionAsync(null); }
@@ -6247,6 +6010,7 @@ public partial class MainWindowViewModel : ObservableObject
         };
         _attention.Raise(new AttentionEntry(runtime.Workspace?.Cwd ?? "", runtime.LocalId, mapped,
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        UiMessages.AttentionChanged(runtime.Workspace?.Cwd ?? "", runtime.LocalId, mapped);
         SessionAttention?.Invoke(runtime, kind);
     }
 
@@ -7030,6 +6794,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         _activeSession = runtime;
         _session = runtime.Session;
+        UiMessages.SessionActivated(runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId, runtime.Session.SessionId);
         // 草稿 / 待发图片 / 浮层都按会话换：输入框恢复这条会话自己的内容，A 的半句话不会发到 B。
         InputText = runtime.DraftText;
         PaletteOpen = false;
@@ -8385,7 +8150,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (showToast) ShowToast("会话进程额度已满，请先关闭或等待空闲会话");
     });
 
-    public Task<bool> EnforceSessionCapAsync(bool needSlot) => EnforceSessionCapAsync(needSlot: needSlot);
+    public Task<bool> EnforceSessionCapAsync(bool needSlot) => EnforceSessionCapAsync(idleOverride: null, needSlot: needSlot);
 
     public GrokSessionOptions BuildLaunchProfile(WorkspaceState workspace, AgentPreset? preset) =>
         BuildProfile(workspace, preset);

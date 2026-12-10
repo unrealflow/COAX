@@ -1,0 +1,117 @@
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// 左栏「工作区 → agent」树的一行。行下列的是该工作区**当前启动的 agent**（每个 agent 一条会话），
+/// 默认空；双击工作区行才起新 agent，具体历史会话由用户自己从「会话历史」里点开（见 §5.7.1）。
+/// </summary>
+public sealed partial class WorkspaceRow : ObservableObject
+{
+    public WorkspaceRow(string path, string displayName, bool isCurrent)
+    {
+        Path = path;
+        PathTail = TailOf(path);
+        RailGlyph = string.IsNullOrWhiteSpace(displayName)
+            ? "?"
+            : char.ToUpperInvariant(displayName.Trim()[0]).ToString();
+        _displayName = displayName;
+        _isCurrent = isCurrent;
+    }
+
+    public string Path { get; }
+
+    /// <summary>左栏副标题里的路径尾段（一级目录名）：同名工作区靠它区分。</summary>
+    public string PathTail { get; }
+
+    /// <summary>折叠成 56px rail 时的单字符图标（工作区名首字）。</summary>
+    public string RailGlyph { get; }
+
+    [ObservableProperty]
+    private string _displayName;
+
+    [ObservableProperty]
+    private bool _isCurrent;
+
+    /// <summary>目录已被移走 / 删除：条目保留并标灰，只影响提示文案。</summary>
+    [ObservableProperty]
+    private bool _isMissing;
+
+    /// <summary>该工作区当前启动的 agent（由宿主就地刷新，行的滚动位置与手势状态保持不动）。</summary>
+    public ObservableCollection<SessionTabRow> Agents { get; } = [];
+
+    public bool HasAgents => Agents.Count > 0;
+
+    /// <summary>该工作区有 agent 正在跑（左栏行尾的绿点）。</summary>
+    public bool HasRunning => Agents.Any(a => a.IsBusy);
+
+    public int RunningCount => Agents.Count(a => a.IsBusy);
+
+    public string AgentCountText => Agents.Count == 0 ? "双击启动 agent" : $"{Agents.Count} 个 agent";
+
+    /// <summary>副标题：路径尾段 + agent 数 + 运行中标记；空的非当前工作区也要把「双击启动」写出来。</summary>
+    public string MetaText => IsMissing
+        ? "目录不存在 · " + Path
+        : $"{PathTail} · {AgentCountText}" +
+          (RunningCount > 0 ? $" · {RunningCount} 运行中" : "") +
+          (IsCurrent ? " · 当前工作区" : "");
+
+    public string Tip => IsCurrent ? "当前工作区 · " + Path : Path;
+
+    /// <summary>就地替换 agent 列表：行本身不重建，左栏的滚动位置与双击状态都留在原处。</summary>
+    public void SetAgents(IEnumerable<SessionTabRow> agents)
+    {
+        // 会话行已就地复用：集合与顺序都没变的刷新直接返回，免得清空/回填触发
+        // 一整套集合事件与左栏重排（忙碌态 / 未读变化会反复走到这里）。
+        if (agents is IReadOnlyList<SessionTabRow> next && next.Count == Agents.Count)
+        {
+            var same = true;
+            for (var i = 0; i < next.Count; i++)
+            {
+                if (ReferenceEquals(next[i], Agents[i])) continue;
+                same = false;
+                break;
+            }
+            if (same) return;
+        }
+        foreach (var previous in Agents) previous.PropertyChanged -= OnAgentPropertyChanged;
+        Agents.Clear();
+        foreach (var agent in agents)
+        {
+            agent.PropertyChanged += OnAgentPropertyChanged;
+            Agents.Add(agent);
+        }
+        OnPropertyChanged(nameof(HasAgents));
+        OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(AgentCountText));
+        OnPropertyChanged(nameof(MetaText));
+    }
+
+    private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(SessionTabRow.IsBusy) or nameof(SessionTabRow.Unread))) return;
+        OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(AgentCountText));
+        OnPropertyChanged(nameof(MetaText));
+    }
+
+    private static string TailOf(string path)
+    {
+        var trimmed = path.TrimEnd('\\', '/');
+        var name = System.IO.Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(name) ? path : name;
+    }
+
+    partial void OnIsCurrentChanged(bool value)
+    {
+        OnPropertyChanged(nameof(MetaText));
+        OnPropertyChanged(nameof(Tip));
+    }
+
+    partial void OnIsMissingChanged(bool value) => OnPropertyChanged(nameof(MetaText));
+}
