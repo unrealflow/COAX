@@ -38,6 +38,17 @@ public static class GraphemeTruncation
         return builder.Append(ellipsis).ToString();
     }
 
+    /// <summary>取前 <paramref name="count"/> 个字素簇（头像首字母 / 缩写），不劈开代理对或 ZWJ 序列。</summary>
+    public static string Take(string? text, int count)
+    {
+        if (string.IsNullOrEmpty(text) || count <= 0) return string.Empty;
+        var builder = new StringBuilder(Math.Min(text.Length, count * 2));
+        var enumerator = StringInfo.GetTextElementEnumerator(text);
+        for (var i = 0; i < count && enumerator.MoveNext(); i++)
+            builder.Append((string)enumerator.Current);
+        return builder.ToString();
+    }
+
     /// <summary>整段文本的显示宽度：CJK / 全角 / emoji 占 2 列，组合符与连接控制符占 0 列。</summary>
     public static int DisplayWidth(string? text)
     {

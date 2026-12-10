@@ -55,7 +55,7 @@ public sealed partial class CronReminderRow : ObservableObject, ICronReminder
 
     public string Title => $"{AtText} · {JobId}";
 
-    public string Preview => Prompt.Length > 90 ? Prompt[..90] + "…" : Prompt;
+    public string Preview => GraphemeTruncation.Truncate(Prompt, 90);
 
     /// <summary>已经自动填进输入框（只在输入框为空时发生）。</summary>
     [ObservableProperty]

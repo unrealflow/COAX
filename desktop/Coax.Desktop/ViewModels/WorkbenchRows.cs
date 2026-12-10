@@ -184,11 +184,11 @@ public sealed partial class WorkerRow : ObservableObject
         }
         if (latin.Count >= 2)
         {
-            return $"{char.ToUpperInvariant(latin[0][0])}{char.ToUpperInvariant(latin[1][0])}";
+            return $"{Coax.Desktop.Services.GraphemeTruncation.Take(latin[0], 1).ToUpperInvariant()}{Coax.Desktop.Services.GraphemeTruncation.Take(latin[1], 1).ToUpperInvariant()}";
         }
         if (latin.Count == 1)
         {
-            return (latin[0].Length >= 2 ? latin[0][..2] : latin[0]).ToUpperInvariant();
+            return Coax.Desktop.Services.GraphemeTruncation.Take(latin[0], 2).ToUpperInvariant();
         }
         return cjk.Count > 0 ? string.Concat(cjk.Take(2)) : "?";
     }
