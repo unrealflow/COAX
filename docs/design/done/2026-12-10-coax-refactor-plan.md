@@ -1,6 +1,6 @@
 # 2026-12-10 COAX 重构总纲：MVVM 边界收口 + Orca 形态借鉴
 
-> 状态：实施中（Phase 0–2 与 PF3/D5/F8 已落地，Phase 3 起逐项推进）。文档合并来源：`deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）与 `deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号），正文保留两篇的全部待办编号与证据结论。
+> 状态：已完成（Phase 0–6 全部落地，23/23 编号收口；证据见 §10）。文档合并来源：`deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）与 `deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号），正文保留两篇的全部待办编号与证据结论。
 > 目标：把「MVVM 边界收口」与「Orca 启发的显示 / 性能 / 功能 / 架构改造」放进同一条分阶段路线，先立底座再落能力，避免两套重构互相返工。
 > 测量对象：`D:\SDK\COAX-dev2`（`dev2` worktree；主仓 `D:\SDK\COAX`），Avalonia 12.1.4、`CommunityToolkit.Mvvm` 8.4.2、.NET 10、NativeAOT；Orca 源码快照 `957c47801000becd89a992d85e3ccc0a8ea987f5`（2026-12-09）。
 > 规模口径：文件行数按总行数计，括号内为非空行数。`ViewModels/MainWindowViewModel.cs` 15,272（非空 13,582）、`Views/MainWindow.axaml.cs` 13,061（非空 12,321）、`Views/MainWindow.axaml` 4,160（非空 3,941）；计数为重构前基线（HEAD `00a5e40` 提交态，2026-12-10 量取）。
@@ -328,3 +328,47 @@ M4 单测补齐随上述拆分增量推进：行模型、折叠预算、排序�
 
 - `docs/design/deprecated/2026-12-10-coax-mvvm-improvement.md`（M0–M6、C1–C6）。
 - `docs/design/deprecated/2026-12-10-orca-gui-reference-todo.md`（D / PF / F / A 编号与优先级）。
+
+## 10. 落地记录与证据（2026-12-10 收尾）
+
+### 10.1 规模与阶段收口
+
+- Phase 3–6 拆分后：`ViewModels/MainWindowViewModel.cs` 1,870 行（partial 8 个：Probes / Agent / Send / Session / History / Settings / Overlays / Inspector）；`Views/MainWindow.axaml.cs` 755 行（partial 7 个：Evidence / Probes / Lifecycle / FlyoutLayout / ComposerLayout / Probes2 / LayoutPersistence）。两者均低于 Phase 6 的 3,000 行目标。
+- Phase 5 落地能力：A1（独立 `--pty-host` 宿主 + warm reattach）、F4、F5、F6、F7、A2、A4、A5、D3、D5（字素簇截断）。对应服务在 `Services/`：`PtyHostProtocol` / `PtyHostClient` / `PtyHostServer` / `PtyOutputFanout` / `TerminalReplaySanitizer` / `TerminalSessionRegistry` / `ReplayPrefixStream` / `TerminalHostPtyConnection`、`SessionDiscovery`、`CronPrecheck`、`AutomationService`、`HibernationService`、`LayoutMath`、`Contracts/CoaxIpcContract`、`CrashDump`、`CoaxCli`。
+
+### 10.2 M6：ViewModels 去 Avalonia 依赖
+
+新增 `Services/Ui/` 基元（UI 无关句柄与工厂）：
+
+| 类型 | 作用 |
+|---|---|
+| `UiColor` | RGBA 值对象，替代 `Avalonia.Media.Color` |
+| `UiBrush` | 画刷句柄：`Color` / `Opacity` + `Native`（Avalonia `IBrush`） |
+| `UiImage` | 位图句柄（`IDisposable`），`Native` 为 `Bitmap` |
+| `UiPaint` | `Solid` / `WithOpacity` / `ColorOf` |
+| `UiShapes` | `DonutArc` 圆环弧几何（原来在 `MainWindowViewModel`） |
+| `UiThickness` | 四边距值对象，绑定侧经 `UiThicknessConverter` 转 `Thickness` |
+| `TerminalThemeDefaults` | 终端前景 / 选中 / 匹配 / 光标画刷，`SetForeground` 由主题色回填 |
+| `UiImageLoader` | `Bitmap.DecodeToWidth` 的高质量解码入口（缩略图 / 预览） |
+| `UiRun` | 一次性延迟执行（对标 `DispatcherTimer.RunOnce`） |
+| `UiDefaults` | `Ui` / `Scheduler` / `Clipboard` 的进程级兜底实现（`AppServices` 已被组合根占用，故改名） |
+
+View 侧承接：`Controls/TerminalRowView` 从 `UiBrush.Native` 取画笔并自行重建字体权重 / 斜体 / 下划线（`TerminalSegment` 只留文本与语义标志）；页签图标从 VM 的 `Geometry` 改为 `IconKey` 字符串 + `Converters/IconKeyConverter`；`Converters/UiConverters` 提供 `UiNativeConverter`（`UiBrush` / `UiImage` → Avalonia 原生）与 `UiThicknessConverter`。`ShellTheme` 移入 `Services/Ui/`，`MainWindowViewModel` 的主题透传改为 `object?`。
+
+### 10.3 验收证据
+
+| 项 | 结果 |
+|---|---|
+| `dotnet test -c Release` | 134/134 通过 |
+| `build.ps1 -Dev -Fast -NoKill` | 0 warning / 0 error |
+| `probe.ps1 shot fold -Full` | 35/35，217 s，27 张截图（`artifacts/probe/a1-a1-fold-full`） |
+| `probe.ps1 shot terminal-pages` | 1/1；`[TP2d] accent=True iconApplied=True`，`[TP4]` / `[TP5]` 的 `IconCode` 落盘与恢复一致 |
+| `probe.ps1 shot pty-park`（`COAX_PROBE_PTY_PARK=1`） | 6/6（PP1 park / PP2 detached / PP3 reattach / PP4 realtime 全绿） |
+| 默认全量 `--shot` | 124 张截图，`probe.json incomplete=false`，exit 0（`artifacts/probe/a1-shot-full`） |
+| 主题透传绑定 | mock 主题无壁纸（`chatCover=<null>`）；同一 `object?` 透传路径的 `WorkersBgBrush` 实读 `brush.workersBgLayer=solid #ff21252b opacity=1.00`，证明 `object?` → `IBrush` 编译绑定在运行时成立 |
+
+`ViewModels/` 内 UI 框架引用计数（字面量口径）：`Avalonia.` 0、`Dispatcher.` 0、`MessageBox` 0、`TopLevel` 0；`Clipboard` 24 处全部是服务抽象与领域命名（`IClipboardService` / `HtmlClipboard` / `RequestClipboardText`）；`Window` 1 处是 trace 字段名 `replay.window`。Avalonia 类型不再出现在 ViewModel 层。
+
+### 10.4 残留
+
+- 真实壁纸主题下的壁纸层目视（mock 主题无背景图）与 `-Live` 真实 agent 目视见 `BACKLOG.md` §3。
