@@ -997,7 +997,10 @@ public partial class LegacyTerminalPanel : UserControl
         var duration = TerminalSettings.BellDuration;
         if (duration <= 0) return;
         var before = _body.BorderBrush;
-        _body.BorderBrush = new SolidColorBrush(Color.Parse("#e5c07b"));
+        _body.BorderBrush = Avalonia.Application.Current?.TryFindResource("CoaxBell", out var bell) == true &&
+                            bell is IBrush brush
+            ? brush
+            : new SolidColorBrush(Color.Parse("#e5c07b"));
         DispatcherTimer.RunOnce(() => { if (_body is not null) _body.BorderBrush = before; },
             TimeSpan.FromMilliseconds(duration), DispatcherPriority.Background);
     });

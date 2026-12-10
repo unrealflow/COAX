@@ -327,7 +327,16 @@
               <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftCron}"
                        IsVisible="{Binding IsCustom}" PlaceholderText="分 时 日 月 周，例如 0 9 * * 1-5" />
 
-              <CheckBox Content="创建后立即开启" IsChecked="{Binding DraftEnabled}" Margin="0,12,0,0"
+              <TextBlock Classes="fieldLabel" Text="前置检查（可选）" Margin="0,12,0,5" />
+              <TextBox Classes="field" Text="{Binding DraftPrecheck}"
+                       PlaceholderText="PowerShell 命令；退出码非 0 则跳过本次" />
+
+              <TextBlock Classes="fieldLabel" Text="错过宽限（分钟）" />
+              <TextBox Classes="field" Text="{Binding DraftGraceMinutes}" PlaceholderText="0 = 不启用" />
+
+              <CheckBox Content="到点直接续到当前空闲会话" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
+                        FontSize="12" />
+              <CheckBox Content="创建后立即开启" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
                         FontSize="12" />
             </StackPanel>
           </ScrollViewer>

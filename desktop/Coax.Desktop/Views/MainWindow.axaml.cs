@@ -884,6 +884,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-10：A1 独立终端宿主（关页签保留进程、暖附着回放）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_PTY_PARK") == "1")
+            {
+                await RunPtyParkProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-11-18 r22：backlog 复核探针（布局 / 工作区 / 会话）。只跑这一拍。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_BACKLOG") == "1")
             {
@@ -8301,25 +8309,23 @@ string ComposerChildren(string shellName)
     private void ApplyLayoutColumns(LayoutDemand demand)
     {
         var width = demand.Width;
-        var narrow = width < AutoCollapseBelow;
+        // A2：列宽解算是纯函数（Services/LayoutMath），这里只处理副作用。
+        var resolved = Services.LayoutMath.Resolve(width, _sidebarWidth, _detailsWidth, demand.SidebarCollapsed,
+            demand.DetailsOpen, demand.DetailsMaximized, _narrowExpanded);
+        var narrow = resolved.Narrow;
         if (!narrow) _narrowExpanded = false;
         // 窄窗手动展开 = 覆盖层：列宽仍是 56，侧栏 280 盖在中栏上（L5）。
-        var overlay = narrow && _narrowExpanded && !demand.SidebarCollapsed;
-        var collapsed = demand.SidebarCollapsed || (narrow && !_narrowExpanded);
+        var overlay = resolved.Overlay;
         // rail 与内容区的切换跟实际生效的折叠态走：窄窗自动收起时用户偏好仍是展开的，
         // 只绑 SidebarCollapsed 会让 56px 列里继续排着完整侧栏内容（宽内容被裁）。
-        if (_vm is { } railVm) railVm.SidebarRailShown = collapsed;
+        if (_vm is { } railVm) railVm.SidebarRailShown = resolved.Collapsed;
 
         // 用户偏好值 → 当前窗口可显示的侧栏宽；折叠态固定 rail。
-        var sidebarPref = collapsed
-            ? RailWidth
-            : Math.Clamp(_sidebarWidth, SidebarMin, SidebarMaxFor(width, 0));
-        var sidebar = overlay ? RailWidth : sidebarPref;
+        var sidebarPref = resolved.SidebarPreference;
+        var sidebar = resolved.SidebarColumn;
 
-        var detailsMax = DetailsMaxFor(width, sidebar);
-        var details = demand.DetailsOpen
-            ? Math.Clamp(_detailsWidth, DetailsMin, detailsMax)
-            : 0;
+        var detailsMax = resolved.DetailsMax;
+        var details = resolved.DetailsColumn;
         if (_appliedWindowWidth <= 0)
         {
             StartTrace.Mark($"layout.first win={width:0.#} sidebar={sidebar:0.#} details={details:0.#} " +
@@ -8328,7 +8334,7 @@ string ComposerChildren(string shellName)
         }
 
         // 右栏最大化：details 吃掉 center 的宽度，center 列压到 0（页签条仍在，可点回）。
-        if (demand.DetailsMaximized && demand.DetailsOpen)
+        if (resolved.Maximized)
         {
             _effectiveDetailsWidth = Math.Max(DetailsMin, width - sidebar - SplitterWidth);
             if (this.FindControl<Grid>("AppShell") is { } maximizedGrid &&
@@ -8354,24 +8360,6 @@ string ComposerChildren(string shellName)
             return;
         }
 
-        // 先让 details 让出溢出的宽度，再到整列关闭，最后才动 center。
-        var overflow = sidebar + CenterMin + details + SplitterWidth - width;
-        if (overflow > 0 && details > 0)
-        {
-            var shrink = Math.Min(overflow, Math.Max(0, details - DetailsMin));
-            details -= shrink;
-            overflow -= shrink;
-        }
-        if (overflow > 0 && details > 0)
-        {
-            // 整列关闭会释放它剩下的全部宽度：先扣掉这部分，再决定 sidebar 是否让位。
-            overflow = Math.Max(0, overflow - details);
-            details = 0;
-        }
-
-        // 手动展开的窄窗仍要装得下 center：超出就从 sidebar 里扣（保底侧栏内容宽）。
-        // 覆盖层模式下列宽已是 56，不再扣。
-        if (overflow > 0 && !overlay) sidebar = Math.Max(SidebarMin, sidebar - overflow);
         _effectiveDetailsWidth = details;
         ApplyComposerWidth(width, sidebar, details);
 
@@ -8422,7 +8410,7 @@ string ComposerChildren(string shellName)
             chatSplitter.IsVisible = details > 0;
 
         // 偏好是打开、窗口却放不下时给提示；用户主动关掉的不提示。
-        var suppressed = demand.DetailsOpen && details == 0;
+        var suppressed = resolved.DetailsSuppressed;
         SetLayoutHint(suppressed,
             suppressed ? "宽度不足，右栏已收起（加宽窗口或按 Ctrl+Alt+B 再展开）" : "");
         ApplyDetailsGroupColumns();
@@ -8676,7 +8664,12 @@ string ComposerChildren(string shellName)
             }
         }
         flyout.Items.Add(create);
+        if (_vm.HasClosedTerminal)
+            flyout.Items.Add(new MenuItem { Header = "重新打开已关闭的终端", Command = _vm.ReopenClosedTerminalCommand });
         flyout.Items.Add(new Separator());
+        flyout.Items.Add(_vm.Hibernating
+            ? new MenuItem { Header = "唤醒（恢复草稿）", Command = _vm.WakeFromHibernationCommand }
+            : new MenuItem { Header = "休眠（收内存）", Command = _vm.HibernateCommand });
         // D1：把页签拆到副组（右栏内左右分屏）；工作台 / 检查器固定在主组。
         if (row.Kind is not DetailsTabKind.Workbench and not DetailsTabKind.Inspector)
         {
@@ -8805,6 +8798,15 @@ string ComposerChildren(string shellName)
             plain.Click += (_, _) => _vm.NewTerminalTabCommand.Execute(null);
             flyout.Items.Add(plain);
         }
+        if (_vm.HasClosedTerminal)
+        {
+            flyout.Items.Add(new Separator());
+            flyout.Items.Add(new MenuItem { Header = "重新打开已关闭的终端", Command = _vm.ReopenClosedTerminalCommand });
+        }
+        flyout.Items.Add(new Separator());
+        flyout.Items.Add(_vm.Hibernating
+            ? new MenuItem { Header = "唤醒（恢复草稿）", Command = _vm.WakeFromHibernationCommand }
+            : new MenuItem { Header = "休眠（收内存）", Command = _vm.HibernateCommand });
         flyout.ShowAt(anchor);
     }
 

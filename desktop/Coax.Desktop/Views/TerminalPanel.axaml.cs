@@ -47,7 +47,7 @@ public partial class TerminalPanel : UserControl
     private bool _attachQueued;
     /// <summary>页签是否可见：隐藏时停光标动画与重绘，切回立即 Refresh（§11-12）。</summary>
     private bool _visible = true;
-    private SolidColorBrush? _bellBrush;
+    private IBrush? _bellBrush;
     /// <summary>控件模板就绪前 <c>Terminal</c> 不可用；这份设置等模板就绪后再交给控件。</summary>
     private TerminalOptions? _options;
     private XTerm.Terminal? _wiredTerminal;
@@ -314,7 +314,7 @@ public partial class TerminalPanel : UserControl
         if (duration <= 0 || _body is null) return;
         var body = _body;
         var before = body.BorderBrush;
-        _bellBrush ??= new SolidColorBrush(Color.Parse("#e5c07b"));
+        _bellBrush ??= Brush("CoaxBell") ?? new SolidColorBrush(Color.Parse("#e5c07b"));
         body.BorderBrush = _bellBrush;
         DispatcherTimer.RunOnce(
             () => { if (ReferenceEquals(_body, body)) body.BorderBrush = before; },
@@ -374,6 +374,9 @@ public partial class TerminalPanel : UserControl
         try
         {
             _control.AttachConnection(connection);
+            // A1 暖附着：分离期间的日志已作为读端首块入队（由控件的读循环解析）；
+            // 这里只把同一份文本喂给 OSC 133 文本源，让命令块 / quick fix 接上。
+            if (connection.ReplayText is { Length: > 0 } replay) _vm.FeedControlOutput(replay);
             _attached = true;
             AttachCount++;
             RegisterSurface(terminal);

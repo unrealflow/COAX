@@ -113,7 +113,14 @@ public sealed class TerminalHost : IDisposable
     /// </summary>
     public void StartForControl(TerminalStartOptions options) => StartCore(options, pumpOutput: false);
 
-    private void StartCore(TerminalStartOptions options, bool pumpOutput)
+    /// <summary>
+    /// A1 独立宿主模式：宿主自己起泵线程独占读端，原始字节交给 <paramref name="rawSink"/>。
+    /// 控件不直接读 conpty 流，避免分离 / 附着时两个读者抢同一条流。
+    /// </summary>
+    public void StartForHost(TerminalStartOptions options, Action<byte[], int> rawSink)
+        => StartCore(options, pumpOutput: true, rawSink: rawSink);
+
+    private void StartCore(TerminalStartOptions options, bool pumpOutput, Action<byte[], int>? rawSink = null)
     {
         lock (_gate)
         {
@@ -231,7 +238,7 @@ public sealed class TerminalHost : IDisposable
 
         ShellName = Path.GetFileNameWithoutExtension(shellPath);
         // 控件模式不启泵：读循环属于终端控件，两处同时读会把字节流拆散。
-        if (pumpOutput) _ = PumpOutputAsync(session);
+        if (pumpOutput) _ = PumpOutputAsync(session, rawSink);
         _ = WatchExitAsync(session);
         Trace($"pump+watch started gen={session.Gen} pump={pumpOutput}");
     }
@@ -433,7 +440,11 @@ public sealed class TerminalHost : IDisposable
         return ptr;
     }
 
-    private async Task PumpOutputAsync(Session session)
+    /// <summary>取证：泵读循环的读次数 / 最近一次异常（A1 独立宿主）。</summary>
+    public static long TotalPumpReads;
+    public static string? LastPumpError;
+
+    private async Task PumpOutputAsync(Session session, Action<byte[], int>? rawSink = null)
     {
         var stream = session.Output;
         if (stream is null) return;
@@ -448,6 +459,13 @@ public sealed class TerminalHost : IDisposable
                 var n = await stream.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
                 Trace($"pump read n={n}");
                 if (n <= 0) break;
+                TotalPumpReads++;
+                if (rawSink is not null)
+                {
+                    // A1：原始字节交给独立宿主（解码与分发在 PtyOutputFanout）。
+                    rawSink(buf[..n], n);
+                    continue;
+                }
                 DumpRawBytes(buf.AsSpan(0, n));
                 var text = DecodeChunk(decoder, buf.AsSpan(0, n));
                 if (text.Length > 0)
@@ -459,7 +477,7 @@ public sealed class TerminalHost : IDisposable
         }
         catch (IOException ex) { Trace("pump IOException " + ex.Message); /* conhost 关闭 */ }
         catch (ObjectDisposedException) { Trace("pump disposed"); /* 已释放 */ }
-        catch (Exception ex) { Trace("pump " + ex.GetType().Name + ": " + ex.Message); throw; }
+        catch (Exception ex) { LastPumpError = ex.GetType().Name + ": " + ex.Message; Trace("pump " + ex.GetType().Name + ": " + ex.Message); throw; }
         Trace($"pump exit gen={session.Gen}");
     }
 

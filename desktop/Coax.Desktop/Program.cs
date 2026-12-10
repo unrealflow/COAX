@@ -134,7 +134,22 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // A1：独立 PTY 宿主模式。窗口进程拉起本程序时带 --pty-host；这条分支不初始化 Avalonia，
+        // 也不参与单实例判定（宿主可以比窗口活得久）。
+        if (Array.IndexOf(args, PtyHostProtocol.HostSwitch) >= 0)
+        {
+            Environment.ExitCode = PtyHostServer.Run(args);
+            return;
+        }
+        // F5：薄 CLI（脚本面）。不初始化 Avalonia、不抢焦点，只转发宿主工具桥。
+        if (Array.IndexOf(args, Services.CoaxCli.Switch) >= 0)
+        {
+            Environment.ExitCode = Services.CoaxCli.Run(args);
+            return;
+        }
         StartTrace.Mark("process.start");
+        // A5：本地崩溃转储（默认不上报）；取证可用 COAX_CRASH_DIR 指向隔离目录。
+        Services.CrashDump.Install();
         // 交互进程要低延迟，但不能用 SustainedLowLatency 换内存：它把 gen2 一直压在后台，
         // 堆与 LOH 只涨不收（实测空闲堆 250 MB、私有提交 395 MB）。默认的 Interactive 仍走
         // 并发 gen2；真正的停顿由 MemoryGuard 在空闲窗口做一次压缩回收。
@@ -312,9 +327,19 @@ internal static class Program
         // PF3：取证运行默认开启按来源的长帧归因；正常运行保持关闭（诊断面打开时再启用）。
         if (ShotDirectory is { Length: > 0 }) Services.UiWorkScheduler.SourceAttributionEnabled = true;
         // ACP 宿主是 agent 的父进程：界面退出时一并收掉，父进程 watchdog 再兜一层。
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Coax.Acp.AcpHostTransport.Shutdown();
+        // A1 终端宿主相反：正常退出保留独立宿主（无会话时 30 分钟自行结束），重开窗口可接回；
+        // 只有取证运行在进程退出时清理，避免探针中途失败留下无人接管的 shell。
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
+            Coax.Acp.AcpHostTransport.Shutdown();
+        };
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
-        finally { Coax.Acp.AcpHostTransport.Shutdown(); }
+        finally
+        {
+            if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
+            Coax.Acp.AcpHostTransport.Shutdown();
+        }
         // 探针运行：把断言行汇总成 probe.json，并按「全绿 0 / 有红 1 / 未跑完 2」收口退出码。
         if (ProbeSummary.ProbeRequested && ShotDirectory is { Length: > 0 } probeDir)
             Environment.ExitCode = ProbeSummary.Commit(probeDir);

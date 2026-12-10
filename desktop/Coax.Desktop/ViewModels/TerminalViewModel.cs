@@ -385,7 +385,19 @@ public sealed record TerminalTextSnapshot(string Text, bool Truncated, int Cols,
 /// </summary>
 public partial class TerminalViewModel : ObservableObject
 {
-    private readonly TerminalHost _host = new();
+    private TerminalHost _host = new();
+
+    /// <summary>A1：控件模式下的会话（进程内或独立宿主里的同一条 PTY）。</summary>
+    private IPtySession? _ptySession;
+
+    /// <summary>A1：进程级会话表的 key（页签 id）。为空时退回「宿主随 VM 存活」的旧模型。</summary>
+    private readonly string _sessionId;
+
+    private readonly ITerminalSessionRegistry _sessions;
+
+    /// <summary>已分离：进程保留在会话表里，本 VM 不再持有读端。</summary>
+    private bool _detached;
+
     private readonly VtScreen _screen = new(120, 30);
 
     // ── 控件模式（P4）：VT 解析 / 缓冲 / 选区由 Iciclecreek TerminalControl 持有 ──
@@ -491,12 +503,15 @@ public partial class TerminalViewModel : ObservableObject
 
     public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false,
         TerminalProfileConfig? profile = null, IUiScheduler? scheduler = null,
-        IClipboardService? clipboard = null)
+        IClipboardService? clipboard = null, string? sessionId = null,
+        ITerminalSessionRegistry? sessions = null)
     {
         _cwd = cwd;
         _post = post;
         _scheduler = scheduler ?? AvaloniaUiScheduler.Shared;
         _clipboard = clipboard ?? AvaloniaClipboardService.Shared;
+        _sessionId = sessionId?.Trim() ?? "";
+        _sessions = sessions ?? TerminalSessionRegistry.Shared;
         _profile = profile;
         _nonce = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
         if (shellIntegration && TerminalSettings.ShellIntegration)
@@ -519,7 +534,7 @@ public partial class TerminalViewModel : ObservableObject
         // OSC 10/11/4 的查询回包：程序（如 nvim / 主题探测脚本）等这一行才继续。
         _screen.OscResponse += text =>
         {
-            if (!string.IsNullOrEmpty(text)) _ = _host.SendAsync(text);
+            if (!string.IsNullOrEmpty(text)) SendRaw(text);
         };
         _screen.ColorsChanged += () => OnPropertyChanged(nameof(DefaultBackgroundColor));
         if (_history is not null) _history.CommandChanged += _ => TitleInputChanged?.Invoke();
@@ -585,7 +600,7 @@ public partial class TerminalViewModel : ObservableObject
     public bool ShellIntegrationEnabled => _history is not null;
 
     /// <summary>子进程 pid（关闭确认文案 / 诊断用）。</summary>
-    public int ChildPid => _host.ChildPid;
+    public int ChildPid => _ptySession?.ChildPid ?? _host.ChildPid;
 
     public IReadOnlyList<TerminalCommandRecord> History(int maxCommands) =>
         _history?.Snapshot(maxCommands) ?? [];
@@ -688,10 +703,11 @@ public partial class TerminalViewModel : ObservableObject
     public string ShellText => ShellNameText + (Running ? " ●" : "");
 
     /// <summary>取证/诊断：宿主存活、子进程 pid、最近一次写入失败原因与 ConPTY 后端。</summary>
-    public string HostDiagnostics =>
-        $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}' " +
-        $"resizeHr=0x{_host.LastResizeHr:X8} size={_host.Columns}x{_host.RowsCount} " +
-        $"enhRc={_host.EnhanceResultText} " + ConPtyApi.Diagnostics;
+    public string HostDiagnostics => _ptySession is { } session
+        ? session.Diagnostics + " " + ConPtyApi.Diagnostics
+        : $"alive={_host.IsRunning} pid={_host.ChildPid} writeErr='{_host.LastWriteError}' " +
+          $"resizeHr=0x{_host.LastResizeHr:X8} size={_host.Columns}x{_host.RowsCount} " +
+          $"enhRc={_host.EnhanceResultText} " + ConPtyApi.Diagnostics;
 
     private string ShellNameText => _host.ShellName.Length == 0
         ? "?"
@@ -724,29 +740,38 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     /// <summary>
-    /// P4 控件模式启动：宿主不启泵，两端流经 <see cref="Services.TerminalHostPtyConnection"/> 交给终端控件。
+    /// P4/A1 控件模式启动：从会话表取得宿主与一条控件读端；宿主不在时启动，已分离时复用并回放日志。
     /// 返回的连接由面板 <c>AttachConnection</c>；失败返回 null，原因写在 <see cref="StatusText"/>。
     /// </summary>
     public Services.TerminalHostPtyConnection? StartControlSession(string? shellOverride = null)
     {
-        if (Running)
+        if (_controlConnection is { } pending)
         {
             // 已经被 EnsureStarted 起过：把那条连接交给面板，保证只有一个读者。
-            var pending = _controlConnection;
             _controlConnection = null;
             return pending;
         }
         try
         {
             var options = BuildStartOptions(shellOverride);
-            _host.StartForControl(options);
             ControlMode = true;
             Running = true;
-            _controlConnection = null;
             StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
             OnPropertyChanged(nameof(ShellText));
             OnPropertyChanged(nameof(TrustNotice));
-            return new Services.TerminalHostPtyConnection(_host);
+            if (_sessionId.Length > 0)
+            {
+                var lease = _sessions.Attach(_sessionId, ScreenTitle, _cwd, options);
+                _ptySession = lease.Session;
+                _detached = false;
+                // 独立宿主在首次启动时生成 nonce：重挂接沿用会话里那一个，OSC 133 标记才认得出。
+                if (_history is { } history && lease.Nonce is { Length: > 0 } nonce) history.Nonce = nonce;
+                return new Services.TerminalHostPtyConnection(lease.Session, lease.Reader, lease.Journal);
+            }
+            // 无会话 id（单测 / 直接构造）：退回「本机宿主 + 控件直读」的旧路径。
+            if (!_host.IsRunning) _host.StartForControl(options);
+            _ptySession = new LocalPtySession(_host);
+            return new Services.TerminalHostPtyConnection(_ptySession, _host.OutputStream ?? Stream.Null);
         }
         catch (Exception ex)
         {
@@ -792,11 +817,11 @@ public partial class TerminalViewModel : ObservableObject
         var text = Input;
         if (text.Length == 0) return;
         Input = "";
-        _ = _host.SendAsync(text + "\r");
+        SendRaw(text + "\r");
     }
 
     /// <summary>发送控制字符（如 \x03 = Ctrl+C 中断当前命令）。</summary>
-    public void SendControl(string control) => _ = _host.SendAsync(control);
+    public void SendControl(string control) => SendRaw(control);
 
     /// <summary>
     /// WT 式直通输入：按键/文本按原样写进 ConPTY，由 shell 自己处理 Tab 补全、
@@ -808,6 +833,17 @@ public partial class TerminalViewModel : ObservableObject
         // 控件模式由控件持有写端：VM 侧写入（agent、探针、历史回填）统一交给它，
         // 直写 host 会绕开控件的输入路径。
         if (ControlInputRequested is { } writer) { _ = writer(text); return; }
+        if (ControlMode && _ptySession is { } session)
+        {
+            try
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                session.WriterStream.Write(bytes, 0, bytes.Length);
+                session.WriterStream.Flush();
+            }
+            catch (Exception) { /* 会话已分离 */ }
+            return;
+        }
         _ = _host.SendAsync(text);
     }
 
@@ -831,7 +867,7 @@ public partial class TerminalViewModel : ObservableObject
         // 控件模式由控件持有写端：与 SendRaw 走同一条路径，绕开控件的输入管线会让 bracketed
         // paste / 输入态跟踪与实际按键不一致。
         if (ControlInputRequested is { } writer) { _ = writer(payload); return; }
-        _ = _host.SendAsync(payload);
+        SendRaw(payload);
     }
 
     /// <summary>bracketed paste 实际生效状态：shell 请求了 2004 且用户没有忽略（R1）。</summary>
@@ -854,11 +890,11 @@ public partial class TerminalViewModel : ObservableObject
         var cb = button;
         if (motion) cb += 32;
         if (_screen.MouseSgr)
-            _ = _host.SendAsync($"\x1b[<{cb};{col + 1};{row + 1}{(release ? 'm' : 'M')}");
+                SendRaw($"\x1b[<{cb};{col + 1};{row + 1}{(release ? 'm' : 'M')}");
         else
         {
             var legacy = release ? 3 : cb;
-            _ = _host.SendAsync("\x1b[M" + (char)(32 + legacy) + (char)(32 + Math.Clamp(col + 1, 1, 223)) +
+            SendRaw("\x1b[M" + (char)(32 + legacy) + (char)(32 + Math.Clamp(col + 1, 1, 223)) +
                                 (char)(32 + Math.Clamp(row + 1, 1, 223)));
         }
     }
@@ -873,7 +909,7 @@ public partial class TerminalViewModel : ObservableObject
     public void SendFocus(bool focused)
     {
         if (!Running) return;
-        _ = _host.SendAsync(focused ? "\x1b[I" : "\x1b[O");
+        SendRaw(focused ? "\x1b[I" : "\x1b[O");
     }
 
     [RelayCommand]
@@ -938,6 +974,8 @@ public partial class TerminalViewModel : ObservableObject
     [RelayCommand]
     private void Restart()
     {
+        if (ControlMode && _sessionId.Length > 0) _sessions.Kill(_sessionId);
+        _ptySession = null;
         _host.Stop();
         _screen.Reset();
         _history?.Clear();
@@ -963,9 +1001,33 @@ public partial class TerminalViewModel : ObservableObject
     [RelayCommand]
     private void Kill() => Restart();
 
+    /// <summary>
+    /// A1：关闭页签时把宿主交回会话表（进程保留，输出进日志），重新打开同一页签时接回。
+    /// 不可分离（自绘路径 / 无会话 id / 进程已退出）时退回 <see cref="Shutdown"/>。
+    /// </summary>
+    public void Park()
+    {
+        if (_detached) return;
+        if (!ControlMode || _sessionId.Length == 0 || _ptySession is null || !_ptySession.IsRunning)
+        {
+            Shutdown();
+            return;
+        }
+        _detached = true;
+        _sessions.Park(_sessionId);
+        _ptySession = null;
+        Running = false;
+        _controlConnection = null;
+        _hiddenTimer?.Stop();
+        _hiddenDirty = false;
+        StatusText = "已分离（进程保留，重新打开可接回）";
+    }
+
     public void Shutdown()
     {
-        _host.Dispose();
+        if (ControlMode && _sessionId.Length > 0) _sessions.Kill(_sessionId);
+        else _host.Dispose();
+        _ptySession = null;
         Running = false;
         _controlConnection = null;
         _hiddenTimer?.Stop();
@@ -1188,7 +1250,7 @@ public partial class TerminalViewModel : ObservableObject
         if (cols <= 0 || rows <= 0) return;
         if (cols == _screen.Cols && rows == _screen.Rows) return;
         _screen.Resize(cols, rows);
-        if (Running) _host.Resize(cols, rows);
+        if (Running) { if (_ptySession is { } session) session.Resize(cols, rows); else _host.Resize(cols, rows); }
         RenderScreen();
     }
 

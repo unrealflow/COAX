@@ -2325,6 +2325,42 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public bool HasTerminalTab => Workbench.HasTerminalTab;
 
+    /// <summary>A1：有可接回的已关闭终端（进程可能仍在）。</summary>
+    public bool HasClosedTerminal => Workbench.HasClosedTerminal;
+
+    public IRelayCommand ReopenClosedTerminalCommand => Workbench.ReopenClosedTerminalCommand;
+
+    // ── F7 可恢复休眠 ──
+
+    /// <summary>是否处于休眠态（只影响状态展示；会话与终端进程都不销毁）。</summary>
+    [ObservableProperty]
+    private bool _hibernating;
+
+    /// <summary>当前是否满足休眠候选（忙 / 空闲不足 / 内存不高都不算）。</summary>
+    public HibernationCandidate HibernationCandidate =>
+        Services.HibernationService.Evaluate(IsBusy, _activeSession?.LastUsedAt ?? DateTimeOffset.MinValue);
+
+    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存。会话流与终端进程原样保留。</summary>
+    [RelayCommand]
+    private void Hibernate()
+    {
+        if (Hibernating) return;
+        var snapshot = Services.HibernationService.Enter(_activeSession?.SessionId, InputText);
+        Hibernating = true;
+        AddAction($"已休眠：私有提交 {snapshot.PrivateMb} MB", "automation", "已进入休眠，唤醒可恢复草稿");
+        ShowToast($"已休眠（{snapshot.PrivateMb} MB），唤醒后草稿仍在");
+    }
+
+    /// <summary>唤醒：把休眠时的草稿放回空输入框。</summary>
+    [RelayCommand]
+    private void WakeFromHibernation()
+    {
+        var snapshot = Services.HibernationService.Wake();
+        Hibernating = false;
+        if (snapshot is { Draft.Length: > 0 } && InputText.Length == 0) InputText = snapshot.Draft;
+        AddAction("已唤醒", "automation", "已从休眠唤醒");
+    }
+
     public const int AgentRunsTabKindValue = DetailsTabsViewModel.AgentRunsTabIndex;
 
     /// <summary>打开某页签（页头按钮 / 快捷键 / 空态按钮）；实现见 DetailsTabsViewModel。</summary>
@@ -8492,7 +8528,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             try
             {
                 // 每个工作区只看第一页（100 条），避免为搜索把整盘摘要扫一遍。
-                foreach (var s in GrokSessionDisk.ListSessions(path, null).Sessions)
+                foreach (var s in Services.SessionDiscovery.ListSessions(path, null).Sessions)
                 {
                     var title = string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!;
                     if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 &&
@@ -8556,7 +8592,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             string? error = null;
             try
             {
-                var result = GrokSessionDisk.ListSessions(cwd, cursor);
+                var result = Services.SessionDiscovery.ListSessions(cwd, cursor);
                 next = result.NextCursor;
                 items = result.Sessions
                     .Where(s => scopeIds is null || scopeIds.Contains(s.SessionId))
@@ -11806,6 +11842,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         {
             InputText = job.Prompt;
             if (row is not null) row.Applied = true;
+            // F6 reuseSession：直接续到当前空闲会话，省掉一次手工回车；忙碌时仍只填草稿。
+            if (job.ReuseSession && !IsBusy && _activeSession is { Session.IsAlive: true })
+                _ = SendTextAsync(job.Prompt);
         }
         else
         {

@@ -66,6 +66,9 @@ public static class TerminalSettings
     /// <summary>关闭仍在运行的终端页签时先确认（R1）。</summary>
     public static bool CloseConfirm { get; private set; } = true;
 
+    /// <summary>A1：关闭页签时保留进程（分离），重新打开时接着用；关掉则照旧结束进程。</summary>
+    public static bool ParkOnClose { get; private set; } = true;
+
     /// <summary>忽略 shell 的 bracketed paste 请求（R1：<c>ignoreBracketedPasteMode</c>）。</summary>
     public static bool IgnoreBracketedPasteMode { get; private set; }
 
@@ -139,6 +142,7 @@ public static class TerminalSettings
         LineHeight = Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0);
         MinContrast = config.GetBool("terminal", "minContrast") ?? true;
         CloseConfirm = config.GetBool("terminal", "closeConfirm") ?? true;
+        ParkOnClose = config.GetBool("terminal", "parkOnClose") ?? true;
         IgnoreBracketedPasteMode = config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false;
         PasteWarning = config.GetBool("terminal", "pasteWarning") ?? true;
         BellDuration = Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000);
