@@ -277,7 +277,7 @@ public sealed partial class CommandItem(string name, string description, string 
 /// 主视图模型：把 <see cref="GrokSession"/> 的流式事件投影为对齐 ChatACP 的行集合，
 /// 并承载变更条 / 命令面板 / 会话历史 / inspector / 主题包 / 设置。
 /// </summary>
-public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost, ISessionStreamHost, IInspectorHost
+public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost, ISessionStreamHost, IInspectorHost, IWorkbenchHost
 {
     private readonly IUiDispatcher _ui;
     private readonly IUiScheduler _scheduler;
@@ -347,47 +347,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>
     /// 窗口级 agent 终端注册表（设计文档 §4.2）：与页签无关，所有工作区与 worker 共享；
-    /// 切工作区只换可见投影，不重建也不清空条目。
+    /// 切工作区只换可见投影，不重建也不清空条目。实现见 <see cref="WorkbenchViewModel"/>。
     /// </summary>
-    public AgentTerminals AgentTerminals { get; }
+    public AgentTerminals AgentTerminals => Workbench.AgentTerminals;
 
-    /// <summary>
-    /// 「Agent 运行」页（与文件 / 检查器 / 工作台同级）的视图模型。数据全部由本类投影：
-    /// 条目来自 <see cref="AgentTerminals"/>，页头来自当前会话；行对象由页面按 id 原地更新。
-    /// </summary>
-    public AgentRunPageViewModel AgentRuns { get; } = new();
-
-    private readonly AgentRunSourceAdapter _agentRunSource;
-    private readonly AgentRunActionsAdapter _agentRunActions;
-    private IUiTimer? _agentRunTicker;
-
-    /// <summary>注册表 + 会话头 → 页面快照。只读投影，不改注册表。</summary>
-    private sealed class AgentRunSourceAdapter : IAgentRunSource
-    {
-        private readonly MainWindowViewModel _owner;
-
-        public AgentRunSourceAdapter(MainWindowViewModel owner) => _owner = owner;
-
-        public AgentRunSessionSnapshot? Snapshot => _owner.BuildAgentRunSnapshot();
-
-        public event EventHandler? Changed;
-
-        public void Raise() => Changed?.Invoke(this, EventArgs.Empty);
-    }
-
-    /// <summary>页面上的按钮落到注册表：停止 / 展开输出 / 清除已完成。</summary>
-    private sealed class AgentRunActionsAdapter : IAgentRunActions
-    {
-        private readonly MainWindowViewModel _owner;
-
-        public AgentRunActionsAdapter(MainWindowViewModel owner) => _owner = owner;
-
-        public void StopTurn(string turnId) => _owner.AgentTerminals.Stop(turnId);
-
-        public void ToggleTurnOutput(string turnId) => _owner.ToggleAgentRunOutput(turnId);
-
-        public void ClearCompletedTurns() => _owner.AgentTerminals.ClearCompleted();
-    }
+    /// <summary>「Agent 运行」页（与文件 / 检查器 / 工作台同级）的视图模型，投影见 <see cref="WorkbenchViewModel"/>。</summary>
+    public AgentRunPageViewModel AgentRuns => Workbench.AgentRuns;
 
 
     // 运行时里的服务一律走属性转发：字段声明不会触发构建，读属性才会（由调用点决定是否有 agent）。
@@ -451,18 +416,19 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
         Inspector = new InspectorViewModel(this);
+        Workbench = new WorkbenchViewModel(this);
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
         Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Inspector.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+        Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Composer.PropertyChanged += (_, e) =>
         {
             OnPropertyChanged(e.PropertyName);
             if (e.PropertyName == nameof(CanSend)) SendCommand.NotifyCanExecuteChanged();
             if (e.PropertyName == nameof(ContextDonutPercent)) OnPropertyChanged(nameof(ContextDonutArc));
         };
-        AgentTerminals = new(action => Post(action));
         var ctorClock = Stopwatch.StartNew();
         // --cwd 指目录；不可用（被删 / 传了文件）时回退默认，恢复工作区也走这里。
         var startupCwd = WorkspaceLauncher.Normalize(cwd) ?? DefaultCwd();
@@ -495,8 +461,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         LoadFonts();
         LoadLogLevel();
         LoadAutoContinue();
-        // agent 终端条带：注册表是窗口级单例，条目变化只刷新窗口级计数 / 摘要。
-        AgentTerminals.Changed += OnAgentTerminalsChanged;
+        // agent 终端条带：注册表是窗口级单例，条目变化只刷新窗口级计数 / 摘要（订阅在 Workbench 里）。
         // 自动化任务数（左栏角标）随共享表变化；回调可能来自调度线程，统一回 UI。
         AutomationService.ChangedShared += () => Post(() =>
         {
@@ -504,10 +469,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
         });
         RefreshAutomationBadge();
-        // 独立「Agent 运行」页：注册表与会话头经适配器进页，后台线程的变更回到 UI 线程再投影。
-        _agentRunSource = new AgentRunSourceAdapter(this);
-        _agentRunActions = new AgentRunActionsAdapter(this);
-        AgentRuns.Attach(_agentRunSource, _agentRunActions, action => _ui.Post(action));
         TerminalSnapshotEnabled = _agentsConfig.GetBool("terminal", "snapshot") ?? true;
         ShellIntegrationEnabled = _agentsConfig.GetBool("terminal", "history") ?? false;
         ShowThinking = _agentsConfig.GetBool("ui", "showThinking") ?? true;
@@ -2335,18 +2296,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     }
 
 
-    // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，页签集合见 DetailsTabsViewModel） ──
-    private List<TerminalTabRow> _terminals => _state.Terminals;
-    private string _activeTerminalId
-    {
-        get => _state.ActiveTerminalId;
-        set => _state.ActiveTerminalId = value;
-    }
-    private int _terminalSeq
-    {
-        get => _state.TerminalSeq;
-        set => _state.TerminalSeq = value;
-    }
+    // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，集合与命令见 WorkbenchViewModel） ──
     /// <summary>页签条是否已经从布局清单恢复过（每个工作区只恢复一次，之后以用户操作为准）。</summary>
     private bool _paneStateApplied
     {
@@ -2354,15 +2304,18 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         set => _state.PaneStateApplied = value;
     }
 
+    /// <summary>工作台（终端页签 / Agent 运行页）：实现见 <see cref="WorkbenchViewModel"/>。</summary>
+    public WorkbenchViewModel Workbench { get; }
+
     /// <summary>打开的终端页签（按打开顺序）；关闭时先停掉该页签的 PTY 再移出。</summary>
-    public IReadOnlyList<TerminalTabRow> Terminals => _terminals;
+    public IReadOnlyList<TerminalTabRow> Terminals => Workbench.Terminals;
 
     /// <summary>当前选中的终端页签 id；没有终端页签时为空。</summary>
-    public string ActiveTerminalId => _activeTerminalId;
+    public string ActiveTerminalId => Workbench.ActiveTerminalId;
 
-    public bool HasTerminalTab => _terminals.Count > 0;
+    public bool HasTerminalTab => Workbench.HasTerminalTab;
 
-    private static readonly DetailsTabKind AgentRunsTabKind = (DetailsTabKind)AgentRunsTabIndex;
+    public const int AgentRunsTabKindValue = DetailsTabsViewModel.AgentRunsTabIndex;
 
     /// <summary>打开某页签（页头按钮 / 快捷键 / 空态按钮）；实现见 DetailsTabsViewModel。</summary>
     public void ShowPaneTab(int index) => Details.ShowPaneTab(index);
@@ -2406,28 +2359,27 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     // ── IDetailsTabsHost：页签集合的终端实例与主区联动回到窗口 ──
     string IDetailsTabsHost.Cwd => Cwd;
-    IReadOnlyList<TerminalTabRow> IDetailsTabsHost.TerminalTabs => _terminals;
-    string IDetailsTabsHost.ActiveTerminalId { get => _activeTerminalId; set => _activeTerminalId = value; }
+    IReadOnlyList<TerminalTabRow> IDetailsTabsHost.TerminalTabs => Workbench.Terminals;
+    string IDetailsTabsHost.ActiveTerminalId { get => Workbench.ActiveTerminalId; set => Workbench.SetActiveTerminal(value); }
     bool IDetailsTabsHost.PaneStateApplied { get => _paneStateApplied; set => _paneStateApplied = value; }
     bool IDetailsTabsHost.TerminalOpen { get => TerminalOpen; set => TerminalOpen = value; }
-    int IDetailsTabsHost.AgentRunningCount => AgentTerminalRunningCount;
+    int IDetailsTabsHost.AgentRunningCount => Workbench.AgentTerminalRunningCount;
     TerminalTabRow IDetailsTabsHost.CreateTerminalTab(string? title, TerminalProfileConfig? profile,
         IReadOnlyList<string>? restoreLines, string? tabId, string? tabColor, string? tabIcon) =>
-        CreateTerminalTab(title, profile, restoreLines, tabId, tabColor, tabIcon);
+        Workbench.CreateTerminalTab(title, profile, restoreLines, tabId, tabColor, tabIcon);
     void IDetailsTabsHost.EnsureTerminalStarted(TerminalTabRow row) => row.Terminal.EnsureStarted();
-    void IDetailsTabsHost.CloseTerminalTab(string? id) => CloseTerminalTab(id);
-    void IDetailsTabsHost.ForceCloseTerminalTab(TerminalTabRow row) => ForceCloseTerminalTab(row);
-    void IDetailsTabsHost.CloseAllTerminalTabs() => CloseAllTerminalTabs();
+    void IDetailsTabsHost.CloseTerminalTab(string? id) => Workbench.CloseTerminalTabCommand.Execute(id);
+    void IDetailsTabsHost.ForceCloseTerminalTab(TerminalTabRow row) => Workbench.ForceCloseTerminalTab(row);
+    void IDetailsTabsHost.CloseAllTerminalTabs() => Workbench.CloseAllTerminalTabs();
     void IDetailsTabsHost.RequestSourceControlRefresh() => _ = SourceControl.RefreshAsync();
     void IDetailsTabsHost.NotifyActiveTerminalChanged()
     {
-        OnPropertyChanged(nameof(ActiveTerminalId));
+        Workbench.NotifyActiveTerminalChanged();
         OnPropertyChanged(nameof(Terminal));
     }
     void IDetailsTabsHost.NotifyTerminalListsChanged()
     {
-        OnPropertyChanged(nameof(HasTerminalTab));
-        OnPropertyChanged(nameof(ActiveTerminalId));
+        Workbench.NotifyTerminalListsChanged();
         OnPropertyChanged(nameof(Terminal));
     }
     void IDetailsTabsHost.NotifyMainPanels() => NotifyMainPanels();
@@ -2542,8 +2494,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// 当前终端页签的视图模型。终端是唯一可多实例的右栏 kind，每个页签一份独立 PTY；
     /// 未选中任何终端页签时回落到工作区自带的那个（详情见 <see cref="TerminalTabs"/>）。
     /// </summary>
-    public TerminalViewModel Terminal =>
-        _terminals.FirstOrDefault(t => t.Id == _activeTerminalId)?.Terminal ?? Runtime.Terminal;
+    public TerminalViewModel Terminal => Workbench.ActiveTerminal ?? Runtime.Terminal;
 
     [ObservableProperty]
     private bool _sidePaneOpen;
@@ -2635,75 +2586,69 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public void SetPaneTabOpen(int kind, bool open) => Details.SetPaneTabOpen(kind, open);
 
     public void RefreshDetailsTabs() => Details.RefreshDetailsTabs();
-    /// <summary>新建一条终端页签并聚焦（终端是唯一可多实例的 kind）。</summary>
-    [RelayCommand]
-    private void NewTerminalTab()
-    {
-        var row = CreateTerminalTab();
-        DetailsPickerOpen = false;
-        DetailsTab = 2;
-        DetailsOpen = true;
-        TerminalOpen = true;
-        row.Terminal.EnsureStarted();
-    }
+    // ── 工作台（终端页签 / Agent 运行页）：实现见 WorkbenchViewModel，这里保留同名转发面 ──
 
-    /// <summary>按 profile 新建终端（页签条菜单 / 空态入口 / 右键菜单共用）。</summary>
-    [RelayCommand]
-    private void NewTerminalTabWithProfile(string? profileId)
-    {
-        var row = CreateTerminalTab(null, ProfileCatalog.Find(profileId));
-        DetailsPickerOpen = false;
-        DetailsTab = 2;
-        DetailsOpen = true;
-        TerminalOpen = true;
-        row.Terminal.EnsureStarted();
-    }
-
-    /// <summary>可选 profile（探测 + coax-terminal.json 配置）。首次访问才探测本机 shell。</summary>
-    public IReadOnlyList<TerminalProfileConfig> TerminalProfileChoices => ProfileCatalog.All;
-
-    public string DefaultTerminalProfileName => ProfileCatalog.Default?.Name ?? "默认";
-
-    private TerminalTabRow CreateTerminalTab(string? title = null, TerminalProfileConfig? profile = null,
-        IReadOnlyList<string>? restoreLines = null, string? tabId = null, string? tabColor = null,
-        string? tabIcon = null)
-    {
-        _terminalSeq++;
-        var name = string.IsNullOrWhiteSpace(title) ? "终端 " + _terminalSeq : title.Trim();
-        var picked = profile ?? ProfileCatalog.Default;
-        var id = string.IsNullOrWhiteSpace(tabId) ? "term-" + _terminalSeq : tabId.Trim();
-        // 存档 id 形如 term-N：序号继续往后取，避免新页签撞上恢复出来的 id。
-        if (id.StartsWith("term-", StringComparison.Ordinal) &&
-            int.TryParse(id.AsSpan(5), out var storedSeq) && storedSeq > _terminalSeq) _terminalSeq = storedSeq;
-        var row = new TerminalTabRow
-        {
-            Id = id,
-            // 标题按布局清单恢复，编号不再从 1 重数；没有存档时仍用「终端 N」。
-            Title = name,
-            InitialTitle = name,
-            Color = tabColor ?? "",
-            IconKey = tabIcon ?? "",
-            Terminal = new TerminalViewModel(Cwd, action => Post(action), ShellIntegrationEnabled, picked),
-        };
-        // 文本恢复（R6）：按页签位置回填上一次的滚动区文本，PTY 仍等可见时再起。
-        if (restoreLines is { Count: > 0 }) row.Terminal.RestoreOutput(restoreLines);
-        _terminals.Add(row);
-        _activeTerminalId = row.Id;
-        // 页签标题跟 shell 走：OSC 0/2 的窗口标题 / 前景命令 / cwd 变化 → 页签文字（VS Code 同义）。
-        row.Terminal.TitleInputChanged += () => Post(() => RefreshTerminalTabTitle(row));
-        // 终端输出里的 path:line 链接：交给宿主打开到文件查看器（与正文文件引用同一条链）。
-        row.Terminal.FileReferenceRequested += reference => Post(() => TerminalFileRefRequested?.Invoke(reference));
-        // 失败命令 Quick Fix（R3/R8.3）：命令 + 输出作为上下文进会话输入框，由用户决定发送。
-        row.Terminal.QuickFixRequested += context => Post(() => AppendToComposer(context));
-        OnPropertyChanged(nameof(Terminals));
-        OnPropertyChanged(nameof(ActiveTerminalId));
-        OnPropertyChanged(nameof(Terminal));
-        RefreshDetailsTabs();
-        return row;
-    }
-
-    /// <summary>终端行内文件链接（<c>path:line[:col]</c>）：宿主解析并打开。</summary>
+    /// <summary>终端输出里的 path:line 链接（<c>path:line[:col]</c>）：宿主解析并打开。</summary>
     public event Action<string>? TerminalFileRefRequested;
+
+    /// <summary>跨工作区跳转到某条运行记录（宿主负责先切工作区，再调 <see cref="FocusAgentTerminals"/>）。</summary>
+    public event Action<string, string?>? AgentTerminalFocusRequested;
+
+    /// <summary>条目输出抽屉刚展开：宿主据此把抽屉滚到底（逐条滚动条不在窗口 namescope 里）。</summary>
+    public event Action<AgentTerminalEntry>? AgentTerminalDrawerOpened;
+
+    public IReadOnlyList<TerminalProfileConfig> TerminalProfileChoices => Workbench.TerminalProfileChoices;
+
+    public string DefaultTerminalProfileName => Workbench.DefaultTerminalProfileName;
+
+    public string PendingCloseTerminalId
+    {
+        get => Workbench.PendingCloseTerminalId;
+        set => Workbench.PendingCloseTerminalId = value;
+    }
+
+    public string PendingCloseTerminalText
+    {
+        get => Workbench.PendingCloseTerminalText;
+        set => Workbench.PendingCloseTerminalText = value;
+    }
+
+    public bool HasPendingCloseTerminal => Workbench.HasPendingCloseTerminal;
+
+    public IRelayCommand NewTerminalTabCommand => Workbench.NewTerminalTabCommand;
+    public IRelayCommand NewTerminalTabWithProfileCommand => Workbench.NewTerminalTabWithProfileCommand;
+    public IRelayCommand<string?> CloseTerminalTabCommand => Workbench.CloseTerminalTabCommand;
+    public IRelayCommand ConfirmCloseTerminalCommand => Workbench.ConfirmCloseTerminalCommand;
+    public IRelayCommand CancelCloseTerminalCommand => Workbench.CancelCloseTerminalCommand;
+
+    public ObservableCollection<AgentTerminalEntry> AgentTerminalRuns => Workbench.AgentTerminalRuns;
+
+    public int AgentTerminalRunningCount => Workbench.AgentTerminalRunningCount;
+
+    public bool HasAgentTerminals => Workbench.HasAgentTerminals;
+
+    public bool AgentTerminalsRunning => Workbench.AgentTerminalsRunning;
+
+    public string AgentTerminalSummary => Workbench.AgentTerminalSummary;
+
+    public IRelayCommand OpenAgentTerminalsCommand => Workbench.OpenAgentTerminalsCommand;
+    public IRelayCommand<AgentTerminalEntry?> StopAgentTerminalCommand => Workbench.StopAgentTerminalCommand;
+    public IRelayCommand<AgentTerminalEntry?> ToggleAgentTerminalOutputCommand => Workbench.ToggleAgentTerminalOutputCommand;
+    public IRelayCommand ClearCompletedAgentTerminalsCommand => Workbench.ClearCompletedAgentTerminalsCommand;
+
+    public void FocusAgentTerminals(string? entryId) => Workbench.FocusAgentTerminals(entryId);
+
+    public void StopAgentRunPage() => Workbench.StopAgentRunPage();
+
+    public void CaptureTerminalRestore() => Workbench.CaptureTerminalRestore();
+
+    public void RenameTerminalTab(string? id, string title) => Workbench.RenameTerminalTab(id, title);
+
+    public void SetTerminalTabColor(string? id, string color) => Workbench.SetTerminalTabColor(id, color);
+
+    public void SetTerminalTabIcon(string? id, string iconKey) => Workbench.SetTerminalTabIcon(id, iconKey);
+
+    public void MoveTerminalTab(string? id, int targetIndex) => Workbench.MoveTerminalTab(id, targetIndex);
 
     /// <summary>
     /// 把终端 Quick Fix 的上下文追加到会话输入框（保留已有草稿；空草稿时不加分隔）。
@@ -2716,397 +2661,33 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         InputText = head.Length == 0 ? text : head.TrimEnd() + "\n\n" + text;
     }
 
-    /// <summary>
-    /// 终端页签标题：优先 shell 的窗口标题（OSC 0/2），其次前景命令，再次工作目录名；
-    /// 只在文字真的变了才重建页签条（标题随提示符刷新时不该每拍重排一次条）。
-    /// </summary>
-    private void RefreshTerminalTabTitle(TerminalTabRow row)
-    {
-        if (row.UserTitled) return;
-        var title = row.Terminal.ScreenTitle;
-        if (string.IsNullOrWhiteSpace(title)) title = row.Terminal.ForegroundCommand;
-        if (string.IsNullOrWhiteSpace(title)) title = Path.GetFileName(row.Terminal.WorkingDirectory);
-        if (string.IsNullOrWhiteSpace(title)) return;
-        title = title.Trim();
-        // shell 常把可执行文件全路径当标题：页签只留文件名（pwsh、node …），与 VS Code 的观感一致。
-        if (title.Contains('\\') || title.Contains('/')) title = Path.GetFileName(title);
-        if (title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) title = title[..^4];
-        if (string.IsNullOrWhiteSpace(title)) return;
-        if (title.Length > 40) title = title[..39] + "…";
-        if (string.Equals(row.Title, title, StringComparison.Ordinal)) return;
-        row.Title = title;
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>关闭一条终端页签：结束该 PTY；关的是当前页签时切到剩下的页签。</summary>
-    [RelayCommand]
-    private void CloseTerminalTab(string? id)
-    {
-        if (string.IsNullOrEmpty(id)) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is null) return;
-        // 注入 shell 集成时按 §9.3-11 用 ShellState == Running 判断：命令结束回到提示符就不再确认。
-        // 没有注入的页签 ShellState 不会变化，退回「终端进程还活着」这一层判断，确认不被关掉。
-        var busy = row.Terminal.ShellBusy;
-        if (TerminalSettings.CloseConfirm &&
-            (busy || (row.Terminal.Running && !row.Terminal.ShellIntegrationOn)))
-        {
-            PendingCloseTerminalId = row.Id;
-            PendingCloseTerminalText = busy
-                ? $"「{row.Title}」有命令正在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。"
-                : $"「{row.Title}」仍在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。";
-            return;
-        }
-        ForceCloseTerminalTab(row);
-    }
-
-    [ObservableProperty]
-    private string _pendingCloseTerminalId = "";
-
-    [ObservableProperty]
-    private string _pendingCloseTerminalText = "";
-
-    public bool HasPendingCloseTerminal => PendingCloseTerminalId.Length > 0;
-
-    partial void OnPendingCloseTerminalIdChanged(string value) =>
-        OnPropertyChanged(nameof(HasPendingCloseTerminal));
-
-    /// <summary>确认关闭：按待确认 id 真关。</summary>
-    [RelayCommand]
-    private void ConfirmCloseTerminal()
-    {
-        var id = PendingCloseTerminalId;
-        PendingCloseTerminalId = "";
-        PendingCloseTerminalText = "";
-        if (id.Length == 0) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is not null) ForceCloseTerminalTab(row);
-    }
-
-    [RelayCommand]
-    private void CancelCloseTerminal()
-    {
-        PendingCloseTerminalId = "";
-        PendingCloseTerminalText = "";
-    }
-
-    /// <summary>重命名终端页签（R1）：写 InitialTitle 并标记用户改名，shell 标题不再覆盖。</summary>
-    public void RenameTerminalTab(string? id, string title)
-    {
-        if (string.IsNullOrEmpty(id) || string.IsNullOrWhiteSpace(title)) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is null) return;
-        var name = title.Trim();
-        if (name.Length > 40) name = name[..39] + "…";
-        row.InitialTitle = name;
-        row.UserTitled = true;
-        row.Title = name;
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>页签颜色（R1）：<c>#RRGGBB</c>；空串恢复主题色。</summary>
-    public void SetTerminalTabColor(string? id, string color)
-    {
-        if (string.IsNullOrEmpty(id)) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is null) return;
-        var value = color.Trim();
-        row.Color = value.Length == 7 && value[0] == '#' && value[1..].All(Uri.IsHexDigit) ? value : "";
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>页签图标（R1）：资源键形如 <c>IconTerminal</c>；空串恢复默认终端图标。</summary>
-    public void SetTerminalTabIcon(string? id, string iconKey)
-    {
-        if (string.IsNullOrEmpty(id)) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is null) return;
-        var value = iconKey.Trim();
-        row.IconKey = value.StartsWith("Icon", StringComparison.Ordinal) && value.Length <= 32 ? value : "";
-        RefreshDetailsTabs();
-    }
-
-    /// <summary>页签色（null = 用主题色）。只接受 <c>#RRGGBB</c>。</summary>
-    private static IBrush? ParseAccent(string color)
-    {
-        if (color.Length != 7 || color[0] != '#' || !color[1..].All(Uri.IsHexDigit)) return null;
-        return new SolidColorBrush(Avalonia.Media.Color.Parse(color));
-    }
-
-    /// <summary>拖拽排序（R1）：把终端页签移动到目标下标（只动终端这一组，其余 kind 的位置不变）。</summary>
-    public void MoveTerminalTab(string? id, int targetIndex)
-    {
-        if (string.IsNullOrEmpty(id)) return;
-        var row = _terminals.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-        if (row is null) return;
-        var from = _terminals.IndexOf(row);
-        var to = Math.Clamp(targetIndex, 0, _terminals.Count - 1);
-        if (from == to) return;
-        _terminals.RemoveAt(from);
-        _terminals.Insert(to, row);
-        OnPropertyChanged(nameof(Terminals));
-        RefreshDetailsTabs();
-    }
-
-    private void ForceCloseTerminalTab(TerminalTabRow row)
-    {
-        var index = _terminals.IndexOf(row);
-        _terminals.Remove(row);
-        row.Terminal.Shutdown();
-        if (string.Equals(_activeTerminalId, row.Id, StringComparison.Ordinal))
-        {
-            // 关掉活动页签后接住原位：优先右边一条，没有就左边一条（条上顺序与视觉一致）。
-            var next = _terminals.Count == 0
-                ? null
-                : _terminals[Math.Clamp(index, 0, _terminals.Count - 1)];
-            _activeTerminalId = next?.Id ?? "";
-        }
-        OnPropertyChanged(nameof(Terminals));
-        OnPropertyChanged(nameof(ActiveTerminalId));
-        OnPropertyChanged(nameof(Terminal));
-        if (DetailsTab == 2)
-        {
-            if (_terminals.FirstOrDefault(t => string.Equals(t.Id, _activeTerminalId, StringComparison.Ordinal))
-                is { } next) next.Terminal.EnsureStarted();
-            else FocusNextOpenTab(2);
-        }
-        RefreshDetailsTabs();
-    }
-
-    private void CloseAllTerminalTabs()
-    {
-        if (_terminals.Count == 0) return;
-        foreach (var row in _terminals) row.Terminal.Shutdown();
-        _terminals.Clear();
-        _activeTerminalId = "";
-        OnPropertyChanged(nameof(Terminals));
-        OnPropertyChanged(nameof(ActiveTerminalId));
-        OnPropertyChanged(nameof(Terminal));
-    }
-
-    /// <summary>
-    /// 存档终端文本（R6）：退出 / 切走工作区时调用。按页签位置记最后 200 行，
-    /// 下次启动由 <see cref="CreateTerminalTab"/> 回填到滚动区。
-    /// </summary>
-    public void CaptureTerminalRestore()
-    {
-        var tabs = new List<(string?, string, IReadOnlyList<string>)>(_terminals.Count);
-        foreach (var row in _terminals)
-            tabs.Add((row.Id, row.InitialTitle, row.Terminal.SnapshotText(TerminalRestoreStore.MaxLines)));
-        TerminalRestoreStore.Save(Cwd, tabs);
-    }
-
-    // ── agent 终端条带（P1/P2：宿主 run_terminal + ACP terminal_* 的统一投影） ──
-
-    /// <summary>跨工作区跳转到某条运行记录（宿主负责先切工作区，再调 <see cref="FocusAgentTerminals"/>）。</summary>
-    public event Action<string, string?>? AgentTerminalFocusRequested;
-
-    /// <summary>条目输出抽屉刚展开：宿主据此把抽屉滚到底（逐条滚动条不在窗口 namescope 里）。</summary>
-    public event Action<AgentTerminalEntry>? AgentTerminalDrawerOpened;
-
-    public ObservableCollection<AgentTerminalEntry> AgentTerminalRuns => AgentTerminals.Entries;
-
-    public int AgentTerminalRunningCount => AgentTerminals.RunningCount;
-
-    public bool HasAgentTerminals => AgentTerminals.Count > 0;
-
-    /// <summary>页头 chip 的可见性（只在有运行项时出现）。</summary>
-    public bool AgentTerminalsRunning => AgentTerminalRunningCount > 0;
-
-    /// <summary>收起态的摘要：运行数 + 最近一条命令；无运行项时退化成记录数。</summary>
-    public string AgentTerminalSummary
-    {
-        get
-        {
-            var running = AgentTerminalRunningCount;
-            var latest = AgentTerminals.Entries.FirstOrDefault();
-            if (running > 0)
-                return latest is null
-                    ? $"{running} 个 agent 命令运行中"
-                    : $"{running} 个 agent 命令运行中 · 最近 {latest.EntryName}";
-            return $"agent 运行记录（{AgentTerminals.Count}）";
-        }
-    }
-
-    private void OnAgentTerminalsChanged()
-    {
-        OnPropertyChanged(nameof(AgentTerminalRunningCount));
-        OnPropertyChanged(nameof(HasAgentTerminals));
-        OnPropertyChanged(nameof(AgentTerminalsRunning));
-        OnPropertyChanged(nameof(AgentTerminalSummary));
-        // 页签条上的运行点只写一次布尔值：逐行输出不触发页签集合重建。
-        var busy = AgentTerminalRunningCount > 0;
-        foreach (var row in DetailsTabs)
-        {
-            if (row.Kind != AgentRunsTabKind) continue;
-            if (row.IsBusy != busy) row.IsBusy = busy;
-            break;
-        }
-        UpdateAgentRunTicker();
-        RefreshAgentRunPage();
-    }
-
-    /// <summary>页头 chip：定位最近一条运行记录（后台工作区先切过去）。</summary>
-    [RelayCommand]
-    private void OpenAgentTerminals()
-    {
-        var entry = AgentTerminals.Entries.FirstOrDefault(e => e.IsRunning)
-                    ?? AgentTerminals.Entries.FirstOrDefault();
-        if (entry?.WorkspaceId is { Length: > 0 } workspaceId &&
-            !string.Equals(workspaceId, _workspaceId, StringComparison.Ordinal))
-        {
-            var path = Host?.Residents.Values
-                .FirstOrDefault(s => string.Equals(s.WorkspaceId, workspaceId, StringComparison.Ordinal))?.Cwd;
-            if (path is not null)
-            {
-                AgentTerminalFocusRequested?.Invoke(path, entry.Id);
-                return;
-            }
-        }
-        FocusAgentTerminals(entry?.Id);
-    }
-
-    /// <summary>
-    /// 切到右栏的 agent 运行记录页；<paramref name="entryId"/> 非空时同时展开该条输出。
-    /// 页面是单例，用户终端仍留在各自的终端页签里，两者互不占用。
-    /// </summary>
-    public void FocusAgentTerminals(string? entryId)
-    {
-        AgentTerminalEntry? target = null;
-        if (entryId is not null)
-        {
-            target = AgentTerminals.Entries.FirstOrDefault(e =>
-                string.Equals(e.Id, entryId, StringComparison.Ordinal));
-            if (target is not null) target.IsExpanded = true;
-        }
-        DetailsPickerOpen = false;
-        DetailsOpen = true;
-        AgentRunsTabOpen = true;
-        DetailsTab = AgentRunsTabIndex;
-        // 这一页只承载 agent 记录；用户终端页签不受影响，也不因为跳转被打开。
-        RefreshDetailsTabs();
-        OnPropertyChanged(nameof(AgentTerminalSummary));
-        // 抽屉在页面模板里：等页面真的切过去再让宿主滚到底（宿主内部用 Background 档找滚动条）。
-        if (target is not null) AgentTerminalDrawerOpened?.Invoke(target);
-    }
-
-    /// <summary>当前会话 + 注册表 → 页面快照；条目顺序与注册表一致（新到旧）。</summary>
-    private AgentRunSessionSnapshot BuildAgentRunSnapshot()
-    {
-        var runtime = _activeSession;
-        var entries = AgentTerminals.Entries;
-        var turns = new List<AgentRunTurnSnapshot>(entries.Count);
-        foreach (var entry in entries)
-        {
-            turns.Add(new AgentRunTurnSnapshot
-            {
-                Id = entry.Id,
-                Title = entry.EntryName,
-                Detail = entry.Command,
-                OriginLabel = entry.OriginLabel,
-                WorkspaceLabel = entry.WorkspaceLabel,
-                State = entry.State switch
-                {
-                    AgentTerminalState.Running => AgentRunTurnState.Running,
-                    AgentTerminalState.Killed => AgentRunTurnState.Aborted,
-                    AgentTerminalState.TimedOut => AgentRunTurnState.TimedOut,
-                    AgentTerminalState.Exited => entry.IsOk ? AgentRunTurnState.Ok : AgentRunTurnState.Failed,
-                    _ => AgentRunTurnState.Failed,
-                },
-                ExitCode = entry.ExitCode,
-                StopRequested = entry.StopRequested,
-                StartedAt = entry.StartedAt,
-                Elapsed = entry.Elapsed,
-                OutputTail = entry.OutputTail,
-                // 抽屉文本交给页面按 OutputTail 现算并按引用缓存：每秒投影 200 条时不重复洗 ANSI。
-                DrawerText = null,
-                OutputBytes = entry.OutputBytes,
-                IsExpanded = entry.IsExpanded,
-                CanStop = entry.CanStop,
-            });
-        }
-
-        return new AgentRunSessionSnapshot
-        {
-            SessionId = runtime?.SessionId ?? ActiveSessionId ?? "",
-            Title = runtime?.Title ?? ActiveSessionTitle,
-            AgentName = runtime?.AgentName ?? "",
-            ModelName = runtime?.ModelName ?? "",
-            StatusText = runtime?.StatusText ?? "",
-            StatusState = runtime?.StatusState ?? "ready",
-            TurnSeq = runtime?.TurnSeq ?? 0,
-            Busy = runtime?.Busy ?? IsBusy,
-            AutoContinues = runtime is { AutoContinues: > 0 },
-            UsageText = runtime?.UsageText ?? "",
-            Turns = turns,
-        };
-    }
-
-    /// <summary>页面上的「展开输出」：切条目抽屉后重新投影（行按 id 复用，集合不动）。</summary>
-    private void ToggleAgentRunOutput(string turnId)
-    {
-        var entry = AgentTerminals.Entries.FirstOrDefault(e =>
-            string.Equals(e.Id, turnId, StringComparison.Ordinal));
-        if (entry is null) return;
-        ToggleAgentTerminalOutput(entry);
-    }
-
-    /// <summary>页面不可见时不投影：条目最多 200 条，隐藏页刷新纯属浪费。</summary>
-    private void RefreshAgentRunPage()
-    {
-        if (!ShowAgentRunsPanel) return;
-        _agentRunSource.Raise();
-    }
-
-    /// <summary>有运行中的命令时每秒投影一次，让「进行中 12s」这类文案走动。</summary>
-    private void UpdateAgentRunTicker()
-    {
-        var needed = AgentTerminalRunningCount > 0;
-        if (needed == (_agentRunTicker is not null)) return;
-        if (needed)
-        {
-            _agentRunTicker = _scheduler.Create(TimeSpan.FromSeconds(1), RefreshAgentRunPage);
-            _agentRunTicker.Start();
-        }
-        else
-        {
-            _agentRunTicker?.Stop();
-            _agentRunTicker = null;
-        }
-    }
-
-    /// <summary>窗口关闭：停掉「Agent 运行」页的每秒投影。</summary>
-    public void StopAgentRunPage()
-    {
-        if (_agentRunTicker is null) return;
-        _agentRunTicker.Stop();
-        _agentRunTicker = null;
-    }
-
-    [RelayCommand]
-    private void StopAgentTerminal(AgentTerminalEntry? entry)
-    {
-        if (entry is null) return;
-        AgentTerminals.Stop(entry.Id);
-    }
-
-    [RelayCommand]
-    private void ToggleAgentTerminalOutput(AgentTerminalEntry? entry)
-    {
-        if (entry is null) return;
-        entry.IsExpanded = !entry.IsExpanded;
-        if (entry.IsExpanded) AgentTerminalDrawerOpened?.Invoke(entry);
-        RefreshAgentRunPage();
-    }
-
-    [RelayCommand]
-    private void ClearCompletedAgentTerminals() => AgentTerminals.ClearCompleted();
-
     /// <summary>构造期先摆出页签条；PTY 不在这里启动，等终端页签第一次可见时再 EnsureStarted。</summary>
     private void InitTerminalTabs() => Details.RefreshDetailsTabs();
 
     /// <summary>页签条整表刷新次数（探针用：拖动中缝的手势里不该出现整表替换）。</summary>
     internal static long DetailsTabRefreshes => DetailsTabsViewModel.DetailsTabRefreshes;
+
+    // ── IWorkbenchHost：工作台的宿主回调落回窗口 ──
+    IUiDispatcher IWorkbenchHost.Ui => _ui;
+    IUiScheduler IWorkbenchHost.Scheduler => _scheduler;
+    WorkspaceState IWorkbenchHost.State => _state;
+    DetailsTabsViewModel IWorkbenchHost.Details => Details;
+    string IWorkbenchHost.Cwd => Cwd;
+    bool IWorkbenchHost.ShellIntegrationEnabled => ShellIntegrationEnabled;
+    bool IWorkbenchHost.TerminalOpen { get => TerminalOpen; set => TerminalOpen = value; }
+    bool IWorkbenchHost.IsBusy => IsBusy;
+    SessionRuntime? IWorkbenchHost.ActiveSessionRuntime => _activeSession;
+    string? IWorkbenchHost.ActiveSessionId => ActiveSessionId;
+    string IWorkbenchHost.ActiveSessionTitle => ActiveSessionTitle;
+    string? IWorkbenchHost.CwdOfWorkspace(string workspaceId) => Host?.Residents.Values
+        .FirstOrDefault(s => string.Equals(s.WorkspaceId, workspaceId, StringComparison.Ordinal))?.Cwd;
+    void IWorkbenchHost.RaiseTerminalFileRef(string reference) => TerminalFileRefRequested?.Invoke(reference);
+    void IWorkbenchHost.RaiseAgentTerminalFocusRequested(string path, string? entryId) =>
+        AgentTerminalFocusRequested?.Invoke(path, entryId);
+    void IWorkbenchHost.RaiseAgentTerminalDrawerOpened(AgentTerminalEntry entry) =>
+        AgentTerminalDrawerOpened?.Invoke(entry);
+    void IWorkbenchHost.AppendToComposer(string text) => AppendToComposer(text);
+
     public void ApplyPaneState(IReadOnlyList<int>? kinds, IReadOnlyList<string>? terminalTitles = null,
         int activeTerminal = -1, IReadOnlyList<string>? terminalIds = null,
         IReadOnlyList<string>? terminalColors = null, IReadOnlyList<string>? terminalIcons = null)
@@ -3123,7 +2704,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         for (var i = 0; i < terminals; i++)
         {
             var id = terminalIds is not null && i < terminalIds.Count ? terminalIds[i] : null;
-            CreateTerminalTab(terminalTitles is not null && i < terminalTitles.Count ? terminalTitles[i] : null,
+            Workbench.CreateTerminalTab(terminalTitles is not null && i < terminalTitles.Count ? terminalTitles[i] : null,
                 restoreLines: terminals > 0 ? TerminalRestoreStore.LoadFor(Cwd, id, i) : null,
                 tabId: string.IsNullOrWhiteSpace(id) ? null : id,
                 tabColor: terminalColors is not null && i < terminalColors.Count ? terminalColors[i] : null,
@@ -3132,10 +2713,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 多终端恢复：CreateTerminalTab 每次都把活动项改成刚建的那条，这里按布局里记的下标落回原位。
         if (terminals > 0)
         {
-            var index = activeTerminal >= 0 && activeTerminal < _terminals.Count
+            var index = activeTerminal >= 0 && activeTerminal < Terminals.Count
                 ? activeTerminal
-                : _terminals.Count - 1;
-            _activeTerminalId = _terminals[index].Id;
+                : Terminals.Count - 1;
+            Workbench.ActiveTerminalId = Terminals[index].Id;
             OnPropertyChanged(nameof(ActiveTerminalId));
             OnPropertyChanged(nameof(Terminal));
         }
@@ -3171,7 +2752,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var kinds = new List<int>();
         if (WorkbenchTabOpen) kinds.Add(0);
         if (FilesTabOpen) kinds.Add(1);
-        for (var i = 0; i < _terminals.Count; i++) kinds.Add(2);
+        for (var i = 0; i < Terminals.Count; i++) kinds.Add(2);
         if (InspectorTabOpen) kinds.Add(3);
         if (SourceControlTabOpen) kinds.Add(SourceControlTabIndex);
         if (AgentRunsTabOpen) kinds.Add(AgentRunsTabIndex);
@@ -3180,25 +2761,25 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>各终端页签的标题（顺序与 <see cref="Terminals"/> 一致），供布局清单落盘。</summary>
     public IReadOnlyList<string> TerminalTitlesSnapshot() =>
-        _terminals.Select(t => string.IsNullOrEmpty(t.InitialTitle) ? t.Title : t.InitialTitle).ToList();
+        Terminals.Select(t => string.IsNullOrEmpty(t.InitialTitle) ? t.Title : t.InitialTitle).ToList();
 
     /// <summary>各终端页签的稳定 id（顺序同上），文本恢复按它匹配。</summary>
-    public IReadOnlyList<string> TerminalIdsSnapshot() => _terminals.Select(t => t.Id).ToList();
+    public IReadOnlyList<string> TerminalIdsSnapshot() => Terminals.Select(t => t.Id).ToList();
 
     /// <summary>各终端页签的颜色（空串 = 主题色），供布局清单落盘。</summary>
-    public IReadOnlyList<string> TerminalColorsSnapshot() => _terminals.Select(t => t.Color).ToList();
+    public IReadOnlyList<string> TerminalColorsSnapshot() => Terminals.Select(t => t.Color).ToList();
 
     /// <summary>各终端页签的图标资源键（空串 = 默认图标）。</summary>
-    public IReadOnlyList<string> TerminalIconsSnapshot() => _terminals.Select(t => t.IconKey).ToList();
+    public IReadOnlyList<string> TerminalIconsSnapshot() => Terminals.Select(t => t.IconKey).ToList();
 
     /// <summary>活动终端在 <see cref="Terminals"/> 里的下标；没有终端页签时返回 -1。</summary>
     public int ActiveTerminalIndex()
     {
-        for (var i = 0; i < _terminals.Count; i++)
+        for (var i = 0; i < Terminals.Count; i++)
         {
-            if (string.Equals(_terminals[i].Id, _activeTerminalId, StringComparison.Ordinal)) return i;
+            if (string.Equals(Terminals[i].Id, Workbench.ActiveTerminalId, StringComparison.Ordinal)) return i;
         }
-        return _terminals.Count > 0 ? 0 : -1;
+        return Terminals.Count > 0 ? 0 : -1;
     }
 
     /// <summary>
@@ -3344,7 +2925,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(ShowInspectorPanel));
         OnPropertyChanged(nameof(ShowSourceControlPanel));
         OnPropertyChanged(nameof(ShowAgentRunsPanel));
-        RefreshAgentRunPage();
+        Workbench.RefreshAgentRunPage();
         OnPropertyChanged(nameof(ShowAutomationTab));
     }
 
@@ -4962,7 +4543,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         StatusState = runtime.StatusState;
         UsageText = runtime.UsageText;
         IsBusy = runtime.Busy;
-        RefreshAgentRunPage();
+        Workbench.RefreshAgentRunPage();
     }
 
     /// <summary>
