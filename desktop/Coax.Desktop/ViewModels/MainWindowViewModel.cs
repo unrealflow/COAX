@@ -1243,8 +1243,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         });
         // 回合快照：列表 / diff / 恢复都走工作区的影子 Git 服务。
         state.SourceControl.TurnHistoryRequested += () => Post(() =>
-        {
-            if (!ReferenceEquals(state, _state)) return;
+        {            if (!ReferenceEquals(state, _state)) return;
             OpenTurnHistoryCommand.Execute(null);
         });
         // diff 是点开后才在后台生成的：生成完再刷新一次正在展示的 Diff 面板。
@@ -1269,6 +1268,14 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             }
             FileViewer.Open(entry.Path);
             OpenFilesTab();
+        });
+        // F1：AI 起草提交说明走现有 ACP 会话——把请求放进该工作区的输入框，不另开 agent。
+        state.SourceControl.AiDraftRequested += prompt => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            InputText = prompt;
+            ComposerFocusRequested?.Invoke();
+            ShowToast("提交说明请求已填入输入框：发送后由 agent 起草");
         });
     }
 

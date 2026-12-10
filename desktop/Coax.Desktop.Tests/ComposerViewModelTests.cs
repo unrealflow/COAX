@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
@@ -34,6 +35,23 @@ public sealed class ComposerViewModelTests
         public void SetModelText(string value) => ModelText = value;
         public void OnComposerTextChanged(string value) => TextChanges.Add(value);
         public void NotifyCanSendChanged() => CanSendNotifications++;
+    }
+
+    /// <summary>临时文件可能仍被缩略图读取占用，重试几次再放弃。</summary>
+    private static void DeleteWithRetry(string path)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                File.Delete(path);
+                return;
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private static GrokModelInfo Model(string id, string? name = null) => new(
@@ -99,7 +117,7 @@ public sealed class ComposerViewModelTests
         }
         finally
         {
-            File.Delete(path);
+            DeleteWithRetry(path);
         }
     }
 
