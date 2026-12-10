@@ -1,4 +1,5 @@
 using Avalonia.Media;
+using Coax.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;

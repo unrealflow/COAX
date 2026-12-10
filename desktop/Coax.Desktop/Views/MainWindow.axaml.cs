@@ -876,6 +876,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-10：D1 右栏主 / 副组分屏（拆组、终端不重建、跨重启恢复）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_PANES") == "1")
+            {
+                await RunPanesProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-11-18 r22：backlog 复核探针（布局 / 工作区 / 会话）。只跑这一拍。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_BACKLOG") == "1")
             {
@@ -7166,6 +7174,17 @@ string ComposerChildren(string shellName)
             return;
         }
 
+        // D1：主 / 副组分屏尺寸与内容切换。HasSecondaryTabs 是列宽生效的最后一环：
+        // 拆组时 GroupSplit 先翻、副组集合在 RefreshDetailsTabs 里才填好，漏听它列宽会一直是 0。
+        if (e.PropertyName is "GroupSplit" or "GroupRatio" or "SecondaryActiveKind"
+            or nameof(MainWindowViewModel.HasSecondaryTabs))
+        {
+            ApplyDetailsGroupColumns();
+            MaterializePaneHosts();
+            if (e.PropertyName == "GroupRatio") SaveLayout();
+            return;
+        }
+
         // 懒加载面板的内容在第一次可见时才实例化；名字作用域属于模板，等一帧后按可视树补找。
         if (e.PropertyName is nameof(MainWindowViewModel.ShowInspectorPanel)
             or nameof(MainWindowViewModel.ShowWorkbenchPanel)
@@ -7372,6 +7391,10 @@ string ComposerChildren(string shellName)
             if (_vm.ShowSourceControlPanel && !ReferenceEquals(sourceHost.Content, _vm.SourceControl))
                 sourceHost.Content = _vm.SourceControl;
         }
+        // D1：副组内容按活动 kind 挂载（与主组不同料；终端复用同一视图实例）。
+        // 必须先于 SyncTerminalHosts：并组时这里先把副组宿主清空（摘下终端视图），
+        // 主组随后才能把同一实例挂回去，否则会撞「already has a visual parent」。
+        MaterializeSecondaryPane();
         // 终端页签的宿主按页签增删，不依赖当前是否可见（新页签要能被创建出来）。
         SyncTerminalHosts();
         // 启动时间线：workbench 内容模板在第一次可见时才展开，就绪标记打在挂载这一拍；
@@ -7422,6 +7445,59 @@ string ComposerChildren(string shellName)
     }
 
     /// <summary>
+    /// D1：副组内容宿主。按副组活动 kind 选模板；终端复用主组缓存的同一份视图实例
+    /// （从主组宿主摘下挂过来，PTY 与输出不重建）。活动项不变时不碰控件树。
+    /// </summary>
+    private string _secondaryPaneKey = "";
+
+    private void MaterializeSecondaryPane()
+    {
+        if (_vm is null) return;
+        if (FindNamed<Panel>("SecondaryPaneHost") is not { } host) return;
+        var terminal = _vm.ShowSecondaryTerminalPanel ? _vm.Details.SecondaryTerminalTab() : null;
+        var key = !_vm.Details.GroupSplit ? ""
+            : terminal is not null ? "terminal:" + terminal.Id
+            : _vm.ShowSecondaryFilesPanel ? "files"
+            : _vm.ShowSecondarySourceControlPanel ? "scm"
+            : _vm.ShowSecondaryAgentRunsPanel ? "agentruns"
+            : "none";
+        if (string.Equals(key, _secondaryPaneKey, StringComparison.Ordinal) && host.Children.Count > 0) return;
+        _secondaryPaneKey = key;
+        host.Children.Clear();
+        if (key.Length == 0 || key == "none") return;
+
+        if (terminal is not null)
+        {
+            var viewKey = TerminalViewKey(_vm.Cwd, terminal.Id);
+            if (!_terminalViews.TryGetValue(viewKey, out var view))
+            {
+                view = new ContentControl
+                {
+                    Content = terminal.Terminal,
+                    ContentTemplate = this.Resources["TerminalPaneTemplate"] as IDataTemplate,
+                };
+                _terminalViews[viewKey] = view;
+            }
+            // 同一份控件实例：先从主组宿主摘下，再挂到副组。
+            FindNamed<Panel>("TerminalPaneHosts")?.Children.Remove(view);
+            host.Children.Add(view);
+            view.IsVisible = true;
+            terminal.Terminal.Visible = true;
+            terminal.Terminal.EnsureStarted();
+            if (view.GetVisualDescendants().OfType<TerminalPanel>().FirstOrDefault() is { } panel)
+                panel.Visible = true;
+            return;
+        }
+
+        var templateKey = _vm.ShowSecondaryFilesPanel ? "SecondaryFilesTemplate"
+            : _vm.ShowSecondarySourceControlPanel ? "SecondarySourceControlTemplate"
+            : _vm.ShowSecondaryAgentRunsPanel ? "SecondaryAgentRunsTemplate"
+            : null;
+        if (templateKey is not null && this.Resources[templateKey] is IDataTemplate template)
+            host.Children.Add(new ContentControl { Content = _vm, ContentTemplate = template });
+    }
+
+    /// <summary>
     /// 按 VM 的终端页签集合增删内容宿主：新页签挂一个 <see cref="TerminalPanel"/>，
     /// 只有当前页签可见，关掉的页签连同视图一起移出。
     /// </summary>
@@ -7432,6 +7508,7 @@ string ComposerChildren(string shellName)
         var template = this.Resources["TerminalPaneTemplate"] as IDataTemplate;
         var workspace = TerminalViewKey(_vm.Cwd, "");
         var current = new HashSet<ContentControl>();
+        var secondaryTerms = _vm.Details.SecondaryTerminalIds;
         foreach (var row in _vm.Terminals)
         {
             var key = TerminalViewKey(_vm.Cwd, row.Id);
@@ -7439,6 +7516,12 @@ string ComposerChildren(string shellName)
             {
                 view = new ContentControl { Content = row.Terminal, ContentTemplate = template };
                 _terminalViews[key] = view;
+            }
+            // D1：拆到副组的终端由副组宿主接管，主组不重复挂载。
+            if (secondaryTerms.Contains(row.Id, StringComparer.Ordinal))
+            {
+                host.Children.Remove(view);
+                continue;
             }
             current.Add(view);
             if (!host.Children.Contains(view)) host.Children.Add(view);
@@ -8342,6 +8425,47 @@ string ComposerChildren(string shellName)
         var suppressed = demand.DetailsOpen && details == 0;
         SetLayoutHint(suppressed,
             suppressed ? "宽度不足，右栏已收起（加宽窗口或按 Ctrl+Alt+B 再展开）" : "");
+        ApplyDetailsGroupColumns();
+    }
+
+    /// <summary>
+    /// D1：右栏内部主 / 副组列宽。分屏关闭时副组两列收成 0，主组占满；
+    /// 比例来自 <see cref="DetailsTabsViewModel.GroupRatio"/>，拖动条释放时写回。
+    /// </summary>
+    private void ApplyDetailsGroupColumns()
+    {
+        if (this.FindControl<Grid>("DetailsGroupsGrid") is not { } grid || grid.ColumnDefinitions.Count < 3)
+            return;
+        var split = _vm?.Details.GroupSplit == true && _vm.Details.HasSecondaryTabs;
+        var ratio = split ? Math.Clamp(_vm!.Details.GroupRatio, 0.2, 0.8) : 0;
+        var cols = grid.ColumnDefinitions;
+        cols[0].Width = new GridLength(1 - ratio, GridUnitType.Star);
+        cols[1].Width = new GridLength(split ? SplitterWidth : 0);
+        cols[2].Width = new GridLength(ratio, GridUnitType.Star);
+        if (this.FindControl<GridSplitter>("DetailsGroupSplitter") is { } splitter)
+            splitter.IsVisible = split;
+    }
+
+    /// <summary>D1：组间拖动条释放：按新列宽写回比例并落盘。</summary>
+    private void OnDetailsGroupSplitterReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (this.FindControl<Grid>("DetailsGroupsGrid") is not { } grid || grid.ColumnDefinitions.Count < 3)
+            return;
+        var secondary = grid.ColumnDefinitions[2].ActualWidth;
+        var total = grid.Bounds.Width;
+        if (total > 1 && secondary > 0) _vm.Details.SetGroupRatio(secondary / total);
+        ApplyDetailsGroupColumns();
+        SaveLayout();
+        e.Handled = true;
+    }
+
+    private void OnDetailsGroupSplitterDoubleTapped(object? sender, TappedEventArgs? e)
+    {
+        _vm?.Details.SetGroupRatio(0.5);
+        ApplyDetailsGroupColumns();
+        SaveLayout();
+        if (e is not null) e.Handled = true;
     }
 
     /// <summary>
@@ -8553,6 +8677,15 @@ string ComposerChildren(string shellName)
         }
         flyout.Items.Add(create);
         flyout.Items.Add(new Separator());
+        // D1：把页签拆到副组（右栏内左右分屏）；工作台 / 检查器固定在主组。
+        if (row.Kind is not DetailsTabKind.Workbench and not DetailsTabKind.Inspector)
+        {
+            var split = new MenuItem { Header = "拆到右组", Command = _vm.SplitDetailsTabCommand, CommandParameter = row.Key };
+            flyout.Items.Add(split);
+            if (_vm.Details.GroupSplit)
+                flyout.Items.Add(new MenuItem { Header = "副组并回主组", Command = _vm.MergeDetailsGroupsCommand });
+            flyout.Items.Add(new Separator());
+        }
         var others = new MenuItem { Header = "关闭其他页签", Command = _vm.CloseOtherDetailsTabsCommand, CommandParameter = row.Key };
         var all = new MenuItem { Header = "全部关闭", Command = _vm.CloseAllDetailsTabsCommand };
         flyout.Items.Add(others);
@@ -11804,7 +11937,7 @@ string ComposerChildren(string shellName)
             // 显式空列表也不会被「设 DetailsTab 即打开」重新填上。
             vm.ApplyPaneLayoutState(workspace.DetailsKinds, workspace.DetailsTab, _layout.DetailsOpen,
                 workspace.DetailsTerminalTitles, workspace.DetailsActiveTerminal, workspace.DetailsTerminalIds,
-                workspace.DetailsTerminalColors, workspace.DetailsTerminalIcons);
+                workspace.DetailsTerminalColors, workspace.DetailsTerminalIcons, workspace.PaneTree);
             if (StartTrace.Enabled)
                 StartTrace.Mark($"layout.restore.panes {restoreClock.Elapsed.TotalMilliseconds:0.0}");
             // 切过去就写盘：SaveLayout 只在切走前跑，写的是上一块工作区；少了这一笔，
@@ -11865,6 +11998,8 @@ string ComposerChildren(string shellName)
         workspace.DetailsTerminalIcons = new List<string>(_vm.TerminalIconsSnapshot());
         workspace.DetailsActiveTerminal = _vm.ActiveTerminalIndex();
         // 每次写回记一笔来源：切工作区后宽度被改掉时，靠 caller 判断是谁在 Attach 之后写的新键。
+        // D1：主 / 副组分屏随工作区落盘（旧字段照写，兼容只读 DetailsKinds 的旧版本）。
+        workspace.PaneTree = _vm.Details.BuildPaneTree();
         TraceLayout($"save caller={caller} persist={persist} cwd={_vm.Cwd} " +
                     $"side={_sidebarWidth:0.#} details={_detailsWidth:0.#} " +
                     $"open={_vm.DetailsOpen} tab={_vm.DetailsTab}");
