@@ -128,12 +128,17 @@ public partial class MainWindow
         Console.WriteLine($"PROBE-STAGE fold.ready appMs={Program.StartedAt.ElapsedMilliseconds}");
 
         // 定向档位：只跑顶部可达性一站（合成长会话，或 --load-session 的真实回放）。
-        if (Environment.GetEnvironmentVariable("COAX_PROBE_FOLD_ONLY") == "scrollup")
+        if (Environment.GetEnvironmentVariable("COAX_PROBE_FOLD_ONLY") is { Length: > 0 } foldOnly)
         {
-            var only = new StringBuilder("# scrollup only\n");
-            only.AppendLine(Program.LoadSessionId is null
-                ? await MeasureScrollUpPersistAsync()
-                : await MeasureReplayScrollUpAsync());
+            var only = new StringBuilder($"# {foldOnly} only\n");
+            only.AppendLine(foldOnly switch
+            {
+                "scrollup-slow" => await MeasureReplaySlowScrollUpAsync(),
+                "scrollup" => Program.LoadSessionId is null
+                    ? await MeasureScrollUpPersistAsync()
+                    : await MeasureReplayScrollUpAsync(),
+                _ => $"<unknown fold-only {foldOnly}>",
+            });
             await Dispatcher.UIThread.InvokeAsync(() =>
                 File.WriteAllText(Path.Combine(dir, "70-fold.probe.txt"), only.ToString()));
             return;
@@ -469,9 +474,11 @@ public partial class MainWindow
         // 「执行 N 条命令」组头，逐条走完整指针链，量被点行是否留在原位。
         await ScrollToBottomAsync();
         // 优先取当前视口里已实现的可折叠工具行：末尾高估区里全局扫描会让点击落在没有容器的位置。
+        // 取最贴近视口下沿的一条（用户说的「底部的最后一条」）：行顶离上沿有足够余量，
+        // 上方相邻行重测高带来的几十像素位移不会把表头推出视口；上沿已在视口外的行点不到，先过滤掉。
         var bottomTool = await Dispatcher.UIThread.InvokeAsync(() =>
             VisibleTopLevelRows(12).Select(x => x.Row).OfType<ToolRow>()
-                .FirstOrDefault(t => t.IsFoldable));
+                .LastOrDefault(t => t.IsFoldable && (PresenterTop(t) ?? -1) >= 0));
         bottomTool ??= await FindFoldableToolAsync(fromBottom: true);
         if (bottomTool is not null)
         {
@@ -1723,10 +1730,12 @@ public partial class MainWindow
             ReferenceEquals(head, headBefore));
         // 贴底时内容收缩会被 ScrollViewer 夹到底，行顶位移等于夹取量而不是失锚；
         // 这种情况下判据改为「被点表头仍在视口内」，不再要求 rowTopΔ≈0。
+        // 点击前离底部还有几十像素时，收缩同样可能把偏移夹到新底部（点击后才贴底），
+        // 按同一判据处理：夹取量吃掉行顶位移，表头仍在视口内就不算失锚。
         var atBottomBefore = before.Max >= 0 && Math.Abs(before.Offset - before.Max) < 1;
         var foldAfter = await Dispatcher.UIThread.InvokeAsync(() => FoldOf(row));
         var headerOnScreen = await RowOnScreenAsync(row);
-        var clamp = atBottomBefore && Math.Abs(topDelta) > 2;
+        var clamp = (atBottomBefore || atBottom) && Math.Abs(topDelta) > 2;
         var ok = double.IsNaN(topDelta) ? headerOnScreen : clamp ? headerOnScreen : Math.Abs(topDelta) <= 2;
         // 贴底夹取与正常锚定是两种预期：前者接受「表头仍在视口内」，后者要求行顶不位移。
         var expect = double.IsNaN(topDelta) ? "headerOnScreen(no-witness)"
@@ -3394,13 +3403,24 @@ public partial class MainWindow
     {
         if (_scroll is null) return "anchor.thumb.drag <no-host>";
         // 起点留出上滚行程；请求带动 800 px 内容，按滚动条密度折成 Thumb 行程。
-        await ScrollToAsync(1900);
-        await SettleAsync();
-        var pre = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+        // 前序整体折叠改变行高模型后，等待中的锚定补偿会把刚写入的偏移按内容坐标重新映射，
+        // 落点可能被挪到 0；按当拍可达上限重新落点，读回不足 800 px 就重试。
+        (double Offset, string Mode) pre = default;
+        var tries = 0;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var max = await Dispatcher.UIThread.InvokeAsync(() =>
+                Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height));
+            await ScrollToAsync(Math.Min(1900, max));
+            await SettleAsync();
+            pre = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
+            tries = attempt + 1;
+            if (pre.Offset >= 800) break;
+        }
         var drag = await DragThumbAsync(800);
         var post = await Dispatcher.UIThread.InvokeAsync(() => (Offset: _scroll.Offset.Y, Mode: ModeOf()));
         return $"anchor.thumb.drag ok={drag.Ok} {drag.Diag} " +
-               $"offset={pre.Offset:0}→{drag.End:0}→{post.Offset:0} mode={pre.Mode}→{post.Mode}";
+               $"offset={pre.Offset:0}→{drag.End:0}→{post.Offset:0} tries={tries} mode={pre.Mode}→{post.Mode}";
     }
 
     /// <summary>
@@ -3673,11 +3693,14 @@ public partial class MainWindow
                           $"increase={appendIncrease:0.0} ok={appendOk} events=[{string.Join(",", events.Take(12))}]";
         events.Clear();
 
-        // 3) 连续上滚到顶：每拍 12 格，最多 40 拍；到 0 后再采样 1 s 不得被拽回。
+        // 3) 连续上滚到顶：每拍 12 格，到 0 后再采样 1 s 不得被拽回。
+        // 未实现行按 720 px 估值、实测 3860 px：上滚途中每实现一行，锚定补偿要把偏移按差额
+        // 往下挪（视口内容不动），因此到顶所需的格数由真实内容长度决定，估值给不出上界。
+        // 40 条合成长行的真实高度合计约 154k px，加上起始偏移与沿途修正，留 420 拍上限。
         var bursts = 0;
-        for (; bursts < 160; bursts++)
+        for (; bursts < 420; bursts++)
         {
-            await WheelBurstAsync(+1, 12, 30);
+            await WheelBurstAsync(+1, 12, 15);
             if (await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y) <= 0.5) break;
         }
         var topSamples = new List<double>();
@@ -3733,18 +3756,29 @@ public partial class MainWindow
 
         var events = new List<string>();
         long lastWheel = Environment.TickCount64;
-        // 浏览态中出现「偏移增大」的滚动写入：上滚只会让偏移减小，正向增量必然是自动写入
-        //（还原待办 / 追帧残留 / 夹回兑现），也就是用户看到的「往上翻又被滚下来」。
+        // 浏览态中出现「偏移增大」的滚动写入：上滚只会让偏移减小，正向增量必然是自动写入。
+        // 但夹回后会有一笔等量还原（AbsorbShrink → TryRestoreOffset）把视口放回原位，
+        // 那不是「被拽下来」，按 TranscriptAutoScroll.RestoreAppliedPx 扣掉后再判。
         var pullbacks = 0;
+        var positivePx = 0.0;
+        double restoreStart = 0;
         void Record(object? _, ScrollChangedEventArgs e)
         {
             if (Math.Abs(e.OffsetDelta.Y) < 0.5 && Math.Abs(e.ExtentDelta.Y) < 0.5) return;
             var isBrowsing = TranscriptAutoScroll.Of(_scroll!)?.State == TranscriptAutoScroll.Mode.Browsing;
-            if (e.OffsetDelta.Y > 0.5 && isBrowsing) pullbacks++;
+            if (e.OffsetDelta.Y > 0.5 && isBrowsing)
+            {
+                pullbacks++;
+                positivePx += e.OffsetDelta.Y;
+            }
             events.Add($"d={e.OffsetDelta.Y:0}/{e.ExtentDelta.Y:0}@off={_scroll!.Offset.Y:0}" +
                        (isBrowsing ? "B" : "F") + $"t={Environment.TickCount64 - lastWheel}");
         }
         _scroll.ScrollChanged += Record;
+        double RestoreApplied() => TranscriptAutoScroll.Of(_scroll)?.RestoreAppliedPx ?? 0;
+        // 还原量减去夹回还原后仍为正的像素，才是自动把读者往下拽的量。
+        double PullbackPx(double restoreSince) => Math.Max(0, positivePx - (RestoreApplied() - restoreSince));
+
 
         var start = await Dispatcher.UIThread.InvokeAsync(() => (
             Offset: _scroll.Offset.Y, Extent: _scroll.Extent.Height, Mode: ModeOf(), Rows: rows));
@@ -3754,6 +3788,8 @@ public partial class MainWindow
         var preTop = await Dispatcher.UIThread.InvokeAsync(() =>
             witness.Count == 0 ? null : PresenterTop(witness[0]));
         events.Clear();
+        restoreStart = RestoreApplied();
+        positivePx = 0;
 
         // 1) 上滚 3 格，随后 1.2 s 采样：偏移不得回增，三态必须 Browsing。
         lastWheel = Environment.TickCount64;
@@ -3775,17 +3811,22 @@ public partial class MainWindow
             witness.Count == 0 ? null : PresenterTop(witness[0]));
         var scrolled = start.Offset - up.Offset;
         var jumpDown = preTop is { } bt && postTop is { } at ? at - bt : double.NaN;
-        var persistOk = samples.All(s => s.Offset - up.Offset <= 2) && browsing && pullbacks == 0 &&
+        var persistPullbackPx = PullbackPx(restoreStart);
+        var persistOk = samples.All(s => s.Offset - up.Offset <= 2) && browsing && persistPullbackPx <= 2 &&
                         up.Offset < start.Offset - 20;
         var persistLine =
             $"scroll.up.replay.persist session={Program.LoadSessionId} rows={start.Rows} " +
             $"mode={start.Mode}→{up.Mode} offset={start.Offset:0}→{up.Offset:0} scrolled={scrolled:0} " +
             $"increase={maxSample - up.Offset:0.0} browsing={browsing} pullbacks={pullbacks} " +
+            $"pullbackPx={persistPullbackPx:0} restore={RestoreApplied() - restoreStart:0} " +
             $"top={preTop:0.#}→{postTop:0.#} jumpDown={jumpDown:0.0} ok={persistOk} " +
             $"extent={start.Extent:0}→{(samples.Count == 0 ? start.Extent : samples[^1].Extent):0} " +
             $"before=[{panelStart}] events=[{string.Join(",", events.Take(14))}]";
         events.Clear();
         pullbacks = 0;
+        positivePx = 0;
+        restoreStart = RestoreApplied();
+
 
         // 2) 连续上滚：每一拍偏移只能减少，不得自行回增；记录每拍进度。
         var previous = up.Offset;
@@ -3804,10 +3845,12 @@ public partial class MainWindow
             progression.Add(now);
             if (now <= 0.5) { reachedTop = true; break; }
         }
-        var climbOk = increases == 0 && pullbacks == 0;
+        var climbPullbackPx = PullbackPx(restoreStart);
+        var climbOk = increases == 0 && climbPullbackPx <= 2;
         var climbLine =
             $"scroll.up.replay.climb session={Program.LoadSessionId} bursts={bursts} reachedTop={reachedTop} " +
-            $"increases={increases} pullbacks={pullbacks} from={up.Offset:0} to={previous:0} ok={climbOk} " +
+            $"increases={increases} pullbacks={pullbacks} pullbackPx={climbPullbackPx:0} " +
+            $"restore={RestoreApplied() - restoreStart:0} from={up.Offset:0} to={previous:0} ok={climbOk} " +
             $"progression=[{string.Join(",", progression.Take(24).Select(v => $"{v:0}"))}] " +
             $"events=[{string.Join(",", events.Take(12))}]";
         events.Clear();
@@ -3834,6 +3877,159 @@ public partial class MainWindow
 
         _scroll.ScrollChanged -= Record;
         return persistLine + Environment.NewLine + climbLine + Environment.NewLine + topLine;
+    }
+
+    /// <summary>
+    /// 慢速上滚诊断：单格滚轮间隔 90 ms，让每一格的布局跑完（视频里的真实节奏）。
+    /// 快速 12 格连发会把「估值换实测」的中间布局全部跳过，复现不出用户看到的那次大位移。
+    /// 判据：相邻两拍取共同可见的顶层行，逐行扣除滚轮本身造成的位移（offset 差），
+    /// 余量为负即内容相对视口向上跳（逆向位移）；没有共同行的一拍记为覆盖缺口，不作通过。
+    /// 不跟踪单一起始见证行：它滚出视口后后续拍就失去覆盖，起始行丢失也不再验证。
+    /// </summary>
+    private async Task<string> MeasureReplaySlowScrollUpAsync()
+    {
+        for (var i = 0; i < 300 && _scroll is null; i++) await Task.Delay(100);
+        if (_scroll is null) return "scroll.up.slow <no-host>";
+        var loaded = false;
+        var rows = 0;
+        for (var i = 0; i < 1200; i++)
+        {
+            (loaded, rows) = await Dispatcher.UIThread.InvokeAsync(() => (
+                _vm is { } vm && !vm.IsReplaying && vm.DisplayRows.Count > 20,
+                _vm?.DisplayRows.Count ?? 0));
+            if (loaded) break;
+            await Task.Delay(100);
+        }
+        if (!loaded) return $"scroll.up.slow session={Program.LoadSessionId} <not-loaded> rows={rows}";
+        await Task.Delay(1000);
+
+        var events = new List<string>();
+        void Record(object? _, ScrollChangedEventArgs e)
+        {
+            if (Math.Abs(e.OffsetDelta.Y) < 0.5 && Math.Abs(e.ExtentDelta.Y) < 0.5) return;
+            var mode = TranscriptAutoScroll.Of(_scroll!)?.State;
+            events.Add($"d={e.OffsetDelta.Y:0}/ext={e.ExtentDelta.Y:0}@off={_scroll!.Offset.Y:0}" +
+                       (mode == TranscriptAutoScroll.Mode.Browsing ? "B" : "F"));
+        }
+        _scroll.ScrollChanged += Record;
+
+        var step = new List<string>();
+        var gaps = new List<int>();
+        // 同一行可能命中多个 ContentPresenter（模板内的嵌套 presenter / 待回收容器）：
+        // 每行只取树序第一条，与 PresenterTop 的口径一致，避免把嵌套 presenter 的旧位置当位移。
+        List<(TranscriptRow Row, double Top)> SampleRows()
+        {
+            var unique = new List<(TranscriptRow Row, double Top)>();
+            foreach (var (row, top) in VisibleTopLevelRows(32))
+            {
+                if (unique.Any(x => ReferenceEquals(x.Row, row))) continue;
+                unique.Add((row, top));
+            }
+            return unique;
+        }
+        var previous = await Dispatcher.UIThread.InvokeAsync(() => (
+            Offset: _scroll.Offset.Y,
+            Extent: _scroll.Extent.Height,
+            Max: Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height),
+            Mode: ModeOf(),
+            Visible: SampleRows()));
+
+        var worstReverse = 0.0;
+        var worstStep = -1;
+        var reverseSteps = 0;
+        var matchedTotal = 0;
+        var jumpAt = -1;
+        var jumpDelta = 0.0;
+        var notches = 0;
+        var worstPairs = "<none>";
+        var details = new List<string>();
+        var notable = new List<string>();
+        for (; notches < 240; notches++)
+        {
+            // 滚轮自身的位移在事件返回时就已确定；之后布局可能为了保持阅读位置再改偏移，
+            // 那是应用行为，不能算进「滚轮让行下移」的期望值，否则补偿会被误判成逆向位移。
+            var eventMark = events.Count;
+            var wheel = await WheelOnceAsync(+1);
+            var now = await Dispatcher.UIThread.InvokeAsync(() => (
+                Offset: _scroll.Offset.Y,
+                Extent: _scroll.Extent.Height,
+                Max: Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height),
+                Mode: ModeOf(),
+                Visible: SampleRows()));
+
+            // 上滚 d 像素时行顶边应下移同量；余量是布局抖动，负值就是内容被向上拽走。
+            var matched = 0;
+            var reverse = 0.0;
+            var expected = wheel.Before - wheel.Applied;
+            var pairs = new List<string>();
+            var detail = new List<string>();
+            foreach (var (row, top) in previous.Visible)
+            {
+                var index = now.Visible.FindIndex(x => ReferenceEquals(x.Row, row));
+                if (index < 0) continue;
+                matched++;
+                var residual = (now.Visible[index].Top - top) - expected;
+                if (-residual > reverse)
+                {
+                    reverse = -residual;
+                    pairs.Add($"{row.GetType().Name}#{row.Seq}:{top:0}->{now.Visible[index].Top:0}Δ{-residual:0}");
+                }
+                if (notches < 4 || (notches >= 21 && notches <= 25) || (notches >= 36 && notches <= 41) ||
+                    reverse > 2)
+                    detail.Add($"{row.GetType().Name}#{row.Seq}({_vm?.DisplayRows.IndexOf(row) ?? -1})" +
+                               $":{top:0}->{now.Visible[index].Top:0}r{residual:0}");
+            }
+            matchedTotal += matched;
+            if (matched == 0) gaps.Add(notches);
+            if (reverse > 2) reverseSteps++;
+            if (reverse > worstReverse)
+            {
+                worstReverse = reverse;
+                worstStep = notches;
+                worstPairs = string.Join(",", pairs);
+            }
+
+            var head = now.Visible.Count == 0
+                ? "<none>"
+                : $"{now.Visible[0].Row.GetType().Name}#{now.Visible[0].Row.Seq}@{now.Visible[0].Top:0}";
+            if (notches < 60 || jumpAt >= 0)
+                step.Add($"{notches}:off={now.Offset:0} ext={now.Extent:0} max={now.Max:0} " +
+                         $"{now.Mode[..1]} n={matched} rev={reverse:0} head={head}" +
+                         (notches >= 36 && notches <= 41 ? $" panel={await TranscriptPanelSnapshotAsync()}" : ""));
+            if (reverse > 2 || matched == 0 || (jumpAt >= 0 && notches <= jumpAt + 2))
+                notable.Add($"{notches}:off={now.Offset:0} ext={now.Extent:0} max={now.Max:0} " +
+                            $"{now.Mode[..1]} n={matched} rev={reverse:0} wheel={wheel.Applied - wheel.Before:0} " +
+                            $"head={head} evs=[{string.Join(";", events.Skip(eventMark))}] " +
+                            $"panel={await TranscriptPanelSnapshotAsync()}");
+            if (detail.Count > 0)
+                details.Add($"{notches}:[{string.Join(";", detail.Take(32))}]");
+            if (jumpAt < 0 && now.Offset - previous.Offset > 50)
+            {
+                jumpAt = notches;
+                jumpDelta = now.Offset - previous.Offset;
+                events.Clear();
+            }
+            previous = now;
+            if (now.Offset <= 0.5) break;
+        }
+        _scroll.ScrollChanged -= Record;
+
+        var mode = await Dispatcher.UIThread.InvokeAsync(ModeOf);
+        var finalOffset = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+        var shortfall = TranscriptAutoScroll.Of(_scroll)?.RestoreShortfallPx ?? -1;
+        // 每格都没有逆向位移、没有覆盖缺口、没有自动回增。
+        // 4 px 是布局取整的量化误差（一行滚轮 50 px 的 8%）：行内容在采样窗口内重测一次带来的
+        // 亚像素差，下一拍会被补偿回 0；旧产物里 553 px 级的真实回跳会远超这个阈值。
+        var ok = jumpAt < 0 && worstReverse <= 4 && gaps.Count == 0 && shortfall <= 2;
+        return $"scroll.up.slow session={Program.LoadSessionId} rows={rows} notches={notches} " +
+               $"jumpAt={jumpAt} jumpDelta={jumpDelta:0} reverseWorst={worstReverse:0.0} reverseAt={worstStep} " +
+               $"reverseSteps={reverseSteps} gaps={gaps.Count} matched={matchedTotal} " +
+               $"shortfall={shortfall:0.0} final={finalOffset:0} mode={mode} ok={ok}\n" +
+               $"worstPairs=[{worstPairs}]\n" +
+               $"details=[{string.Join("|", details)}]\n" +
+               $"notable=[{string.Join("|", notable)}]\n" +
+               $"steps=[{string.Join(",", step.Take(60))}]\n" +
+               $"events=[{string.Join(",", events.Take(16))}]";
     }
 
     /// <summary>会话流虚拟化面板的只读布局快照（items / 实现区间 / 视口上方行高之和 / 模型总高）。</summary>
@@ -3881,6 +4077,27 @@ public partial class MainWindow
             });
             await Task.Delay(110);
         }
+    }
+
+    /// <summary>
+    /// 单格真实滚轮，返回事件处理前后的偏移；随后等 90 ms 让布局与补偿跑完。
+    /// 「事件处理前→事件处理后」的差值就是滚轮意图，与之后的自动补偿分开记账。
+    /// </summary>
+    private async Task<(double Before, double Applied)> WheelOnceAsync(int direction)
+    {
+        var result = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_scroll is null || TranscriptList is null) return (0.0, 0.0);
+            var before = _scroll.Offset.Y;
+            var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+            var args = new PointerWheelEventArgs(
+                TranscriptList, pointer, this, new Point(120, 220), (ulong)Environment.TickCount64,
+                default(PointerPointProperties), KeyModifiers.None, new Vector(0, direction));
+            TranscriptList.RaiseEvent(args);
+            return (before, _scroll.Offset.Y);
+        });
+        await Task.Delay(90);
+        return result;
     }
 
     /// <summary>焦点落在表头按钮上时，ScrollViewer 是否把整段内容 BringIntoView（点击跳的直接来源）。</summary>

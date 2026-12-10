@@ -1,0 +1,70 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Semi.Avalonia → COAX 的量纲兼容层。
+
+    只处理「Semi 的全局默认值会把 COAX 现有布局带偏」的部分，具体控件外观仍留在
+    CoaxControls.axaml / MainWindowStyles.axaml。本文件必须排在 CoaxControls 之前：
+    Avalonia 同名属性按声明顺序取后者（不做特异性加权），各控件自己的规则才能覆盖这里。
+
+    依据（Semi.Avalonia 12.1.0.2 源码，commit b9b91a6）：
+    - Controls/Window.axaml 让窗口继承 SemiFontFamilyRegular（Inter 系）；
+    - Themes/Shared/Button.axaml 设 MinHeight=32 / Padding=12 0 / FontSize=14 / FontWeight=Bold；
+    - Themes/Shared/TextBox.axaml 设 MinHeight=32 / Padding=12 0 / CornerRadius=3；
+    - Controls/ComboBox.axaml 设 MinHeight=32、底为 Border#Background、箭头为 PathIcon#DropDownGlyph；
+    - Controls/CheckBox.axaml 的方框是 Border#NormalRectangle，勾是 PathIcon#CheckGlyph。
+  -->
+
+  <Styles.Resources>
+    <!-- 键盘焦点环：Semi 默认只有一圈 SemiColorPrimaryLightActive 的 2px 外环；
+         这里沿用 COAX 的两层描边（accent 外环 + 页底护边），所有可获得焦点的控件共用。 -->
+    <ControlTheme x:Key="{x:Type AdornerLayer}" TargetType="AdornerLayer">
+      <Setter Property="DefaultFocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderThickness="2" BorderBrush="{DynamicResource CoaxAccent}"
+                  CornerRadius="{StaticResource CoaxRadiusSm}">
+            <Border BorderThickness="1" BorderBrush="{DynamicResource CoaxBg}" />
+          </Border>
+        </FocusAdornerTemplate>
+      </Setter>
+    </ControlTheme>
+  </Styles.Resources>
+
+  <!-- 字体：Semi 的窗口默认族是 Inter；COAX 跟随 agents.json 的 ui 段（默认霞鹜文楷）。 -->
+  <Style Selector="TextBlock, SelectableTextBlock, TextBox, Button, RepeatButton, ToggleButton, RadioButton, SplitButton, ToggleSplitButton, DropDownButton, NumericUpDown, ComboBox">
+    <Setter Property="TextElement.FontFamily" Value="{DynamicResource CoaxFontUi}" />
+  </Style>
+
+  <!-- Button 默认量纲回到 COAX 档位：Semi 的 32 / 12,0 / 14 / Bold 会把 28px 图标钮撑开。 -->
+  <Style Selector="Button, RepeatButton, ToggleButton">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+
+  <!-- 无类按钮的悬停前景：Semi 默认把字色拉到 Primary，COAX 保持正文色。 -->
+  <Style Selector="Button:pointerover, Button:flyout-open">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <!-- 输入控件默认字号 / 高度：Semi 的 TextBox=14/32、ComboBox=32。各控件类规则在其后覆盖。 -->
+  <Style Selector="TextBox">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+
+  <Style Selector="CheckBox">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+  </Style>
+
+  <Style Selector="ComboBox">
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+</Styles>

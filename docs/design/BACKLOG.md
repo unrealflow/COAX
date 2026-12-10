@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2026-12-09。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2026-12-10。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -20,6 +20,20 @@
 | N4 | agent 深度：`terminal_selection` / `terminal_last_command` / `terminal_send`（审批）、失败 quick fix 联动 | 未排期 |
 | N5 | 性能规模化：独立 pty host、XON/XOFF、30 分钟长跑、终端诊断面板 | 未排期 |
 | N6 | 可访问性与国际化：屏幕阅读器文本提供者、命令态播报、高对比度、RTL | 未排期 |
+
+## 2.5 跨模块架构与显示（2026-12-10 分析导入）
+
+来源：`todo/2026-12-10-orca-gui-reference-todo.md` 与 `todo/2026-12-10-coax-mvvm-improvement.md`。只列已定优先级的前两批；P2 / 后续期条目留在来源文档。
+
+| 项 | 来源 | 批次 / 状态 |
+|---|---|---|
+| 布局重建收敛（`multi-session` 长帧根因） | Orca 文档 §3 PF4 | P0，未开始 |
+| 窗口 VM 拆分（子 VM + 组合根，前置 DI / ViewLocator） | Orca 文档 §5 A3；MVVM 文档 M2–M3 | P0，未开始 |
+| MCP 工具面 capability 白名单与调用审计 | Orca 文档 §4 F8 | P0，未开始 |
+| 统一注意力收件箱（会话 / 终端 / 权限等待） | Orca 文档 §4 F3 | P0，未开始 |
+| 桌面端 VM 单测工程 `Coax.Desktop.Tests` | MVVM 文档 M0 / M4 | P0，未开始 |
+| SCM 补 AI 生成提交信息 / PR 详情；push / pull / sync / fetch / amend 已有，补 `--force-with-lease` 语义 | Orca 文档 §4 F1 | P1–P2，未开始 |
+| 页签组与左右分屏 | Orca 文档 §2 D1；本文 §2 N1 | P1，与 N1 合并排期 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 

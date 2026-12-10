@@ -1,6 +1,5 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:suki="using:SukiUI.Controls"
         xmlns:ctl="using:Coax.Desktop.Controls">
   <!--
     设计系统对标 ChatACP webview-ui/src/next.css + media/acp-chat/shared/messages.css：
@@ -1404,14 +1403,15 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
   </Style>
 
-  <!-- `.top-btn.primary`：100% 宽 / 32 高 / radius 999 / accent 底 / 13px 500（参考实测高 32）。 -->
+  <!-- `.top-btn.primary`：100% 宽 / 32 高 / accent 底 / 13px 500（参考实测高 32）。
+       圆角取 12（2026-12-10 由 999 收方，和 suggestion chip 同档）。 -->
   <Style Selector="Button.newWorker">
     <Setter Property="Height" Value="32" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Padding" Value="0" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
@@ -1421,7 +1421,7 @@
 
   <Style Selector="Button.newWorker">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
 
@@ -1460,7 +1460,8 @@
     <Setter Property="Margin" Value="0,0,7,0" />
   </Style>
 
-  <!-- SukiUI 的 TextBox 自带 36 的 MinHeight 与 10,8 的内边距，会把 30 高的胶囊撑破，逐个清零。 -->
+  <!-- Semi 的 TextBox 自带 32 的 MinHeight 与 12,0 的内边距，会把 30 高的胶囊撑破；逐个清零。
+       hover / pressed 时模板 Border 会被主题改底，搜索框要求始终透明。 -->
   <Style Selector="TextBox.navSearch">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -1470,6 +1471,23 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="TextBox.navSearch /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+
+  <Style Selector="TextBox.navSearch:pointerover /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+
+  <Style Selector="TextBox.navSearch:pressed /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+
+  <Style Selector="TextBox.navSearch:focus /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
   </Style>
 
   <Style Selector="TextBox.navSearch /template/ TextBlock#PART_Placeholder">
@@ -1580,10 +1598,15 @@
   </Style>
 
   <!-- Coax 的 worker 进程绑定同一个 agent 可执行文件（WorkerPoolOptions.ExecutablePath），
-       Agent 这一格只作只读呈现；SukiUI 的禁用态会把 GlassCard 整体压到 ThemeDisabledOpacity，
+       Agent 这一格只作只读呈现；Semi 的禁用态会把底 / 边 / 字一起压灰，
        这里还原成常态配色。 -->
-  <Style Selector="ComboBox.popSelect:disabled /template/ suki|GlassCard#border">
-    <Setter Property="Opacity" Value="1" />
+  <Style Selector="ComboBox.popSelect:disabled">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
+  </Style>
+
+  <Style Selector="ComboBox.popSelect:disabled /template/ ContentPresenter#ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
   <Style Selector="ComboBox.popSelect:disabled">
@@ -1603,17 +1626,10 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <!-- SukiUI 的箭头是 ToggleButton 里的一张 12×12 图片，并自带 20/12 的左右内边距；
-       COAX 用叠加层画箭头（Path.selectChevron），这里藏掉图片但保留 26px 的箭头位，
-       否则字段比 Fluent 档位窄 26px。 -->
-  <Style Selector="ComboBox.popSelect /template/ ToggleButton#toggle Image">
+  <!-- Semi 的 ComboBox 箭头是 Grid 右列的一枚 12×12 PathIcon；COAX 用叠加层画箭头
+       （Path.selectChevron），这里藏掉模板箭头，右侧由 Padding 的 20px 占位。 -->
+  <Style Selector="ComboBox.popSelect /template/ PathIcon#DropDownGlyph">
     <Setter Property="IsVisible" Value="False" />
-  </Style>
-
-  <Style Selector="ComboBox.popSelect /template/ ToggleButton#toggle">
-    <Setter Property="Width" Value="26" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="MinWidth" Value="0" />
   </Style>
 
   <Style Selector="TextBox.popInput /template/ TextBlock#PART_Placeholder">
@@ -1629,15 +1645,15 @@
     <Setter Property="Padding" Value="6,0,0,0" />
   </Style>
 
-  <!-- SukiUI 的 CheckBox 方框是 GlassCard#border（模板固定 20×20），nx 的 `.check-row` 是
+  <!-- Semi 的 CheckBox 方框是 Border#NormalRectangle（默认 16×16），nx 的 `.check-row` 是
        15 高（勾在 11 的视框里）；行高由 CheckBox.popCheck 的 Height=19 承担，方框收成 15。 -->
-  <Style Selector="CheckBox.popCheck /template/ suki|GlassCard#border">
+  <Style Selector="CheckBox.popCheck /template/ Border#NormalRectangle">
     <Setter Property="Width" Value="15" />
     <Setter Property="Height" Value="15" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
   </Style>
 
-  <Style Selector="CheckBox.popCheck /template/ Path#checkMark">
+  <Style Selector="CheckBox.popCheck /template/ PathIcon#CheckGlyph">
     <Setter Property="Width" Value="11" />
     <Setter Property="Height" Value="11" />
     <Setter Property="HorizontalAlignment" Value="Center" />
@@ -1684,7 +1700,7 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg26}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="16,7" />
     <Setter Property="FontSize" Value="12.5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -2086,9 +2102,9 @@
     <Setter Property="MaxHeight" Value="200" />
   </Style>
 
-  <!-- SukiUI 的 TextBox 把底 / 描边 / 圆角画在 GlassCard 上，且 focus / pointerover 只改
-       BorderBrush。nx 的 `.composer-input` 不要底、不要边、不要圆角，三个态都清一次
-       （Avalonia 按声明顺序生效，hover / focus 仍要各自覆盖）。 -->
+  <!-- Semi 的 TextBox 在 :pointerover / :focus 时直接改模板 Border#PART_ContentPresenterBorder
+       的底与边（不走 TemplateBinding），控件级 setter 压不住这两个态。
+       nx 的 `.composer-input` 不要底、不要边、不要圆角，各个态都清一次。 -->
   <Style Selector="TextBox.composerInput">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -2110,9 +2126,30 @@
     <Setter Property="CornerRadius" Value="0" />
   </Style>
 
+  <Style Selector="TextBox.composerInput /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+
+  <Style Selector="TextBox.composerInput:pointerover /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+
+  <Style Selector="TextBox.composerInput:pressed /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+
+  <Style Selector="TextBox.composerInput:focus /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+
   <!-- nx `.composer-input::placeholder{color:var(nx-muted);opacity:.7}`（nx 的自定义属性前缀是双连字符，XML 注释里不能原样写）。
-       SukiUI 的占位符是独立的 TextBlock#PART_Placeholder，前景不跟 TextBox，
-       必须点名它，否则落到 SukiUI 默认的低对比灰，比参考更亮更抢眼。 -->
+       Semi 的占位符是独立的 TextBlock#PART_Placeholder，前景取 TextBoxPlaceholderForeground，
+       必须点名它，否则落到主题默认的低对比灰，比参考更亮更抢眼。 -->
   <Style Selector="TextBox.composerInput /template/ TextBlock#PART_Placeholder">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="Opacity" Value="0.7" />
@@ -2135,7 +2172,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
-  <!-- SukiUI 的 Button 底色由根 Border#RootBorder 承接控件属性，控件级 setter 即可按整块铺底。 -->
+  <!-- Semi 的 Button 模板根是 ContentPresenter#PART_ContentPresenter，控件级 setter 即可按整块铺底。 -->
   <Style Selector="Button.sendBtn">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="BorderThickness" Value="0" />
@@ -2913,7 +2950,8 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg22}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <!-- 2026-12-10 用户反馈：胶囊太圆，圆角收成 12px（nx radius-chip 档位），略方。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="14,7" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -2940,7 +2978,7 @@
 
   <Style Selector="Border.toastItem TextBlock">
     <Setter Property="FontSize" Value="12" />
-    <!-- toast 是 Coax 新增容器；不给前景就会落到 Fluent 默认（浅色变体下是近黑），深色面板上读不出来。 -->
+    <!-- toast 是 Coax 新增容器；不给前景就会落到主题默认（浅色变体下是近黑），深色面板上读不出来。 -->
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
@@ -3004,7 +3042,7 @@
   <Style Selector="Button.loadEarlier">
     <Setter Property="Padding" Value="10,6" />
     <Setter Property="FontSize" Value="12" />
-    <!-- nx `.load-earlier{border-radius:8px}`；Fluent Button 默认圆角 3，必须显式覆盖。 -->
+    <!-- nx `.load-earlier{border-radius:8px}`；Semi Button 默认圆角 3，必须显式覆盖。 -->
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanel55}" />
     <Setter Property="BorderThickness" Value="0" />
@@ -3198,39 +3236,25 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <!-- SukiUI 的 ComboBox 把底与边画在 GlassCard#border 上（.Discrete 直接读 SukiGlassCardBackground），
-       控件级 Background 不会生效；暗色主题下 GlassCard.BorderBrush 被液体渐变忽略，
-       所以 hover / focus 的强调描边改挂内层 Border#PART_ClipBorder。 -->
+  <!-- Semi 的 ComboBox 底 / 边由控件级 Background / BorderBrush 承接（模板 Border#Background
+       直接 TemplateBinding）；hover / focus 只换边框色。 -->
   <!-- nx `select:focus{box-shadow:0 0 0 1px accent 45%}`；`:hover{border-color:accent}`。 -->
-  <Style Selector="ComboBox.headerSelect:focus /template/ suki|GlassCard#border /template/ Border#PART_ClipBorder">
+  <Style Selector="ComboBox.headerSelect:focus">
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <Style Selector="ComboBox.headerSelect:pointerover /template/ suki|GlassCard#border /template/ Border#PART_ClipBorder">
+  <Style Selector="ComboBox.headerSelect:pointerover">
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
 
-  <!-- SukiUI 模板里的箭头是 ToggleButton 内的一张 12×12 图片，右端常驻占位并自带
-       20/12 的内边距，会撑出「文字—箭头」之间的大片空白。藏掉图片并把按钮收成零宽：
+  <!-- Semi 模板里的箭头是 Grid 右列的一枚 12×12 PathIcon；右侧由 Padding 的 20px 占位，
        箭头改由下面紧贴字段右缘的叠加层绘制（nx 的 select-chevron）。 -->
-  <Style Selector="ComboBox.headerSelect /template/ ToggleButton#toggle Image">
+  <Style Selector="ComboBox.headerSelect /template/ PathIcon#DropDownGlyph">
     <Setter Property="IsVisible" Value="False" />
   </Style>
 
-  <Style Selector="ComboBox.headerSelect /template/ ToggleButton#toggle">
-    <Setter Property="Width" Value="26" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="MinWidth" Value="0" />
-  </Style>
-
-  <Style Selector="ComboBox.chSelect /template/ ToggleButton#toggle Image">
+  <Style Selector="ComboBox.chSelect /template/ PathIcon#DropDownGlyph">
     <Setter Property="IsVisible" Value="False" />
-  </Style>
-
-  <Style Selector="ComboBox.chSelect /template/ ToggleButton#toggle">
-    <Setter Property="Width" Value="26" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="MinWidth" Value="0" />
   </Style>
 
   <!-- nx `select.header-select{background-position:right 4px center;background-size:12px 12px}`：
@@ -4019,21 +4043,22 @@
   </Style>
 
   <!-- nx `::-webkit-scrollbar-thumb{background:fg 22%}`，hover 到 34%。
-       SukiUI 的滚动条颜色画在 Thumb 模板内的 Border 上（Thumb 自身只负责命中区）。 -->
-  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarVertical">
-    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumb}" />
+       Semi 的滚动条 thumb 是一层 Border，底色取 Thumb 的 Foreground。 -->
+  <Style Selector="ScrollBar /template/ Thumb#thumb">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxScrollThumb}" />
   </Style>
 
-  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarHorizontal">
-    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumb}" />
+  <!-- Semi 的收起态 thumb 只有 2px；nx 的视觉宽是 6（10px 槽 - 2px 透明边）。 -->
+  <Style Selector="ScrollBar:vertical /template/ Thumb#thumb">
+    <Setter Property="Width" Value="6" />
   </Style>
 
-  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarVertical:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumbHover}" />
+  <Style Selector="ScrollBar:horizontal /template/ Thumb#thumb">
+    <Setter Property="Height" Value="6" />
   </Style>
 
-  <Style Selector="ScrollBar /template/ Thumb /template/ Border#ThumbBarHorizontal:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxScrollThumbHover}" />
+  <Style Selector="ScrollBar /template/ Thumb#thumb:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxScrollThumbHover}" />
   </Style>
 
   <!-- ══════════ 悬停反馈补齐（RQ5：鼠标移到按钮上要有反馈） ══════════
@@ -4048,7 +4073,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <!-- SukiUI 的 Button hover 只改描边与前景，不改底色；pathBtn 自带透明底，
+  <!-- Semi 的 Button hover 只改底与描边；pathBtn 自带透明底，
        这里显式补悬停底色，避免看起来像可点的死键。 -->
   <Style Selector="Button.pathBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />

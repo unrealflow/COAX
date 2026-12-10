@@ -1,5 +1,8 @@
 # SukiUI 主题切换工作单（dev2）
 
+> 已被 `done/2026-12-10-semi-avalonia-migration.md` 取代：主题层现为 `Semi.Avalonia 12.1.0.2`，
+> SukiUI 与 Fluent 已从源码和依赖清单移除。本文保留为 SukiUI 阶段的实施记录。
+
 > 目标读者：在 `D:\SDK\COAX-dev2` 里接手实施的其他 Agent。
 > 本文件是唯一验收基准；与 `AGENT.md` 冲突时，`AGENT.md` 的验证纪律优先。
 > 编写日期：2026-12-09。基线提交：`70a1b85`。

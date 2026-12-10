@@ -457,103 +457,66 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent62.A:X2}{accent62.R:X2}{accent62.G:X2}{accent62.B:X2}");
 
 
-        // ── SukiUI 主题层（7.0.1）──
-        // 键名与类型对齐 Theme/Index.axaml + ColorTheme/Dark.axaml：颜色键必须是 Color——
-        // SukiUI 在 GradientStop.Color 与 Pen.Brush 里直接消费它们，写成 SolidColorBrush 会类型不匹配；
-        // 阴影键是 BoxShadows。SukiTheme 构造时已按 ThemeColor=Blue 写入过 SukiPrimaryColor*，
-        // 这里晚于它执行，同名覆盖生效。
-        void C(string key, Color c) => res[key] = c;
+        // ── Semi.Avalonia 主题层（12.1.0.2）──
+        // 键名与类型对齐 Semi 的 Tokens/Palette/Dark.axaml：SemiColor* 全是 SolidColorBrush，
+        // 控件模板的 Background / BorderBrush / Foreground 直接消费，写成 Color 会类型不匹配。
+        // CoaxPalette.Apply 晚于 SemiTheme 的资源字典执行，Application.Resources 的同名覆盖生效。
         void D(string key, double d) => res[key] = d;
-        static Color Lighten(Color c, double amount)
+
+        // 表面：Background0 是窗口底，Background1/2 是面板与浮层；Fill 是叠在控件上的交互层。
+        // 一律用 alpha 画刷在本层合成，不按页面底色预混（AGENT §2）。
+        B("SemiColorBackground0", bg);
+        B("SemiColorBackground1", Panel);
+        B("SemiColorBackground2", PanelAlt);
+        B("SemiColorBackground3", PanelAlt);
+        B("SemiColorBackground4", PanelAlt);
+        B("SemiColorFill0", Alpha(Text, 0.12));
+        B("SemiColorFill1", Alpha(Text, 0.16));
+        B("SemiColorFill2", Alpha(Text, 0.20));
+        B("SemiColorBorder", Alpha(Text, 0.10));
+        B("SemiColorText0", Text);
+        B("SemiColorText1", Alpha(Text, 0.80));
+        B("SemiColorText2", Alpha(Text, 0.60));
+        B("SemiColorText3", Alpha(Text, 0.35));
+        B("SemiColorDisabledText", Alpha(Text, 0.42));
+        B("SemiColorDisabledFill", Alpha(Text, 0.04));
+        B("SemiColorDisabledBackground", PanelAlt);
+        B("SemiColorDisabledBorder", Line);
+        B("SemiColorWhite", Colors.White);
+        B("SemiColorBlack", Colors.Black);
+
+        // 语义色族：Semi 的 Primary / Secondary / Information 在 COAX 里收敛到同一个 accent；
+        // 每个族带 Pointerover / Active / Disabled 与 20/30/40% 的 Light 档位。
+        void Semantic(string baseName, Color c)
         {
-            amount = Math.Clamp(amount, 0, 1);
-            byte Lift(byte v) => (byte)Math.Clamp((int)(v + (255 - v) * amount), 0, 255);
-            return Color.FromArgb(c.A, Lift(c.R), Lift(c.G), Lift(c.B));
+            B(baseName, c);
+            B(baseName + "Pointerover", Mix(c, Colors.White, 0.16));
+            B(baseName + "Active", Mix(c, Colors.White, 0.28));
+            B(baseName + "Disabled", Over(c, 0.35, bg));
+            B(baseName + "Light", Alpha(c, 0.20));
+            B(baseName + "LightPointerover", Alpha(c, 0.30));
+            B(baseName + "LightActive", Alpha(c, 0.40));
         }
 
-        // 表面。COAX 的底色由各面板自己铺，SukiUI 的基础底保持透明。
-        C("SukiBackground", Colors.Transparent);
-        C("SukiLightBackground", Colors.Transparent);
-        C("SukiCardBackground", Panel);
-        C("SukiPopupBackground", Panel);
-        C("SukiDialogBackground", Panel);
-        C("SukiGlassCardBackground", Over(Text, 0.05, bg));
-        C("SukiGlassCardOpaqueBackground", PanelAlt);
-        C("ControlSukiGlassCardBackground", Over(Text, 0.14, bg));
-        C("SukiStrongBackground", PanelAlt);
-        C("SukiControlTouchBackground", PanelAlt);
+        Semantic("SemiColorPrimary", Accent);
+        Semantic("SemiColorSecondary", Accent);
+        Semantic("SemiColorTertiary", Muted);
+        Semantic("SemiColorInformation", RunningValue);
+        Semantic("SemiColorSuccess", OkValue);
+        Semantic("SemiColorWarning", WarnValue);
+        Semantic("SemiColorDanger", ErrValue);
 
-        // 描边。
-        C("SukiBorderBrush", Line);
-        C("SukiControlBorderBrush", Line);
-        C("SukiMediumBorderBrush", Over(Text, 0.22, bg));
-        C("SukiLightBorderBrush", Over(Text, 0.30, bg));
-        C("SukiMenuBorderBrush", Line);
-        C("GlassBorderBrush", Line);
-        // 暗色 GlassCard 的描边是液体渐变（PART_BorderCardDark 不接 TemplateBinding），
-        // 换成中性描边，避免输入框四周出现纯白渐变。
-        C("SukiLiquid1", Over(Text, 0.24, bg));
-        C("SukiLiquid2", Alpha(Line, 0.45));
+        // 窗口 / 浮层 / 焦点环：COAX 的底色由各面板自己铺，窗口默认底跟随页面底。
+        B("WindowDefaultBackground", bg);
+        B("WindowDefaultForeground", Text);
+        B("ComboBoxPopupBackground", Panel);
+        B("ComboBoxPopupBorderBrush", Line);
+        B("AdornerLayerBorderBrush", Alpha(Accent, 0.40));
+        B("AdornerLayerSolidBorderBrush", Text);
 
-        // 文字。SukiUI 的 Colors.xaml 是浅色值，暗色下会漏出黑字。
-        C("SukiText", Text);
-        C("SukiLowText", Muted);
-        C("SukiMuteText", Muted);
-        C("SukiDisabledText", Over(Text, 0.42, bg));
-        C("ThemeForegroundColor", Text);
-        B("ThemeForegroundBrush", Text);
-        C("ThemeBorderMidColor", Over(Text, 0.14, bg));
-        B("ThemeBorderMidBrush", Over(Text, 0.14, bg));
-        B("ErrorBrush", ErrValue);
-        C("ErrorColor", ErrValue);
-
-        // 强调色族：COAX 只有一个 accent，SukiUI 的 Primary 与 Accent 同源。
-        void AccentFamily(string baseName)
-        {
-            C(baseName, Accent);
-            C(baseName + "0", Color.FromArgb(0, Accent.R, Accent.G, Accent.B));
-            C(baseName + "1", Alpha(Accent, 0.005));
-            C(baseName + "3", Alpha(Accent, 0.03));
-            C(baseName + "5", Alpha(Accent, 0.05));
-            C(baseName + "7", Alpha(Accent, 0.07));
-            C(baseName + "10", Alpha(Accent, 0.10));
-            C(baseName + "15", Alpha(Accent, 0.15));
-            C(baseName + "20", Alpha(Accent, 0.20));
-            C(baseName + "25", Alpha(Accent, 0.25));
-            C(baseName + "50", Alpha(Accent, 0.50));
-            C(baseName + "75", Alpha(Accent, 0.75));
-            C(baseName + "120", Lighten(Accent, 0.70));
-            C(baseName + "150", Lighten(Accent, 1.0));
-        }
-
-        AccentFamily("SukiPrimaryColor");
-        AccentFamily("SukiAccentColor");
-        C("SukiPrimaryDarkColor", Mix(Accent, Colors.Black, 0.20));
-        C("SukiAccentDarkColor", Mix(Accent, Colors.Black, 0.20));
-
-        // 语义色：SukiUI 的按钮类 .Success/.Information/.Warning/.Danger 与状态条读这些键。
-        C("SukiSuccessColor", OkValue);
-        C("SukiSuccessMediumColor", OkValue);
-        C("SukiSuccessDarkColor", Mix(OkValue, Colors.Black, 0.22));
-        C("SukiSuccessForeground", Colors.White);
-        C("SukiInformationColor", RunningValue);
-        C("SukiInformationMediumColor", RunningValue);
-        C("SukiInformationDarkColor", Mix(RunningValue, Colors.Black, 0.22));
-        C("SukiInformationForeground", Colors.White);
-        C("SukiWarningColor", WarnValue);
-        C("SukiWarningMediumColor", WarnValue);
-        C("SukiWarningDarkColor", Mix(WarnValue, Colors.Black, 0.22));
-        C("SukiWarningForeground", Colors.White);
-        C("SukiDangerColor", ErrValue);
-        C("SukiDangerMediumColor", ErrValue);
-        C("SukiDangerDarkColor", Mix(ErrValue, Colors.Black, 0.22));
-        C("SukiDangerForeground", Colors.White);
-
-        // 透明度：COAX 的玻璃感由画刷自身 alpha 承担，GlassCard 不再整体乘一层。
-        D("GlassOpacity", 1.0);
-        D("ControlGlassOpacity", 1.0);
-        D("DiscreteControlGlassOpacity", 1.0);
+        // 禁用透明度与兼容键：模板读不到会落到 Semi 默认值。
         D("ThemeDisabledOpacity", 0.42);
+        B("ThemeForegroundBrush", Text);
 
         // ── 终端（内嵌 pwsh 面板）──
         // 右栏四类页签（工作台 / 文件 / 终端 / 检查器）是同一块第二主题表面：

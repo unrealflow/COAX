@@ -2668,9 +2668,9 @@
                                      对 `.toolbar-right{flex-shrink:0}`：左簇吃剩余宽度、右簇按内容取宽。
                                      这一簇必须用 Grid：横向 StackPanel 会给子元素无限宽，下拉量到自然宽后
                                      超出的部分直接顶到发送键底下（主输入栏之前就是这么叠上去 21px 的）。
-                                     三组下拉一律放 Auto 列：SukiUI 的 ComboBox 模板把箭头放进
-                                     `ToggleButton#toggle`（COAX 隐藏 12×12 图片后仍保留 26px 占位），
-                                     合计 26px 固定开销 —— 字段被压到「选中文字 + 26」以下时 `*` 列归零，
+                                     三组下拉一律放 Auto 列：Semi 的 ComboBox 模板把箭头放进
+                                     `PathIcon#DropDownGlyph`（COAX 隐藏后仍保留 Padding 的 20px 右内边距），
+                                     合计 20px 固定开销 —— 字段被压到「选中文字 + 20」以下时 `*` 列归零，
                                      选中值整块不可见（THINKING 之前在 `*` 列只拿到 58px，实测内容列 58-60 -> 0）。
                                      只读/可写徽章已挪到 worker 头部。 -->
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}"
