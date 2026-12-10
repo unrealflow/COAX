@@ -1,0 +1,790 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using ChatACP.WorkerServer.Core;
+using ChatACP.WorkerServer.Core.Acp;
+using ChatACP.WorkerServer.Core.Text;
+using ChatACP.WorkerServer.Core.Workers;
+using ChatACP.WorkerServer.Core.Workflow;
+using Coax.Acp;
+using Coax.Desktop.Messages;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
+using Coax.Desktop.Services.Orchestrator;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+
+namespace Coax.Desktop.ViewModels;
+
+public partial class MainWindowViewModel
+{
+    // ───────────────────────────── 额度 ─────────────────────────────
+
+    public async Task RefreshBillingAsync(GrokSession session)
+    {
+        try
+        {
+            var snap = await session.GetBillingAsync().ConfigureAwait(false);
+            Post(() =>
+            {
+                var config = Json.Obj(snap.Raw["config"]) ?? snap.Raw;
+                var percent = Json.Long(config["creditUsagePercent"]) ?? snap.UsedPercent ?? 0;
+                var tier = Json.StrOf(snap.Raw, "subscription_tier") ?? snap.Tier ?? "未知档位";
+                var period = Json.Obj(config["currentPeriod"]);
+                var type = Json.StrOf(period, "type") ?? "";
+                var end = Json.StrOf(period, "end");
+                var endText = "";
+                if (end is not null && DateTimeOffset.TryParse(end, out var when))
+                {
+                    endText = " · " + (when - DateTimeOffset.UtcNow).TotalDays.ToString("0.0") + " 天后重置";
+                }
+                QuotaPercent = percent;
+                InsUsageUnknown = percent <= 0;
+                QuotaText = $"{tier} · 已用 {percent:0.#}%{endText}";
+                QuotaTooltip = $"{tier} · {PeriodName(type)}已用 {percent:0.#}%{endText}";
+            });
+        }
+        catch (Exception ex)
+        {
+            Post(() =>
+            {
+                QuotaText = "额度读取失败：" + ex.Message;
+                QuotaTooltip = QuotaText;
+                InsUsageUnknown = true;
+            });
+        }
+    }
+
+    private static string PeriodName(string type) => type switch
+    {
+        "USAGE_PERIOD_TYPE_WEEKLY" => "周额度",
+        "USAGE_PERIOD_TYPE_MONTHLY" => "月额度",
+        "USAGE_PERIOD_TYPE_DAILY" => "日额度",
+        _ => type.Length > 0 ? type : "额度",
+    };
+
+    // ───────────────────────────── 会话历史 ─────────────────────────────
+
+    /// <summary>会话历史过滤词（标题 / sessionId 子串，大小写不敏感）。</summary>
+    [ObservableProperty]
+    private string _sessionFilter = "";
+
+    /// <summary>磁盘上还有下一页（100 条/页，游标来自 <see cref="GrokSessionListResult.NextCursor"/>）。</summary>
+    [ObservableProperty]
+    private bool _hasMoreSessions;
+
+    /// <summary>历史列表读取失败的原因（空表示正常）；面板据此在列表上方给出可读提示。</summary>
+    [ObservableProperty]
+    private string? _sessionLoadError;
+
+    public bool HasSessionLoadError => !string.IsNullOrEmpty(SessionLoadError);
+
+    partial void OnSessionLoadErrorChanged(string? value) =>
+        OnPropertyChanged(nameof(HasSessionLoadError));
+
+    /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>~/.chatacp/pinned-sessions.json</c> 的 Cwd 分桶。</summary>
+    private HashSet<string> _pinnedSessions => _state.PinnedSessions;
+
+    private string PinsPath => Path.Combine(SharedConfig.Home, "pinned-sessions.json");
+
+    /// <summary>按工作区加载置顶：每块工作区一份内存集合，切过去不会沿用上一块的标记。</summary>
+    private static void LoadPins(WorkspaceState state)
+    {
+        state.PinnedSessions.Clear();
+        try
+        {
+            var path = Path.Combine(SharedConfig.Home, "pinned-sessions.json");
+            if (!File.Exists(path)) return;
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject root) return;
+            if (root[state.Cwd] is JsonArray list)
+                foreach (var node in list)
+                    if (node is JsonValue v && v.TryGetValue<string>(out var id)) state.PinnedSessions.Add(id);
+        }
+        catch (Exception)
+        {
+            // 坏文件按「没有置顶」处理，不影响历史加载。
+        }
+    }
+
+    private void SavePins()
+    {
+        try
+        {
+            var root = File.Exists(PinsPath) && JsonNode.Parse(File.ReadAllText(PinsPath)) is JsonObject existing
+                ? existing
+                : new JsonObject();
+            var list = new JsonArray();
+            foreach (var id in _state.PinnedSessions) list.AddValue(id);
+            root[_state.Cwd] = list;
+            Directory.CreateDirectory(SharedConfig.Home);
+            File.WriteAllText(PinsPath, root.ToJsonString());
+        }
+        catch (Exception ex)
+        {
+            AddLog("保存置顶失败：" + ex.Message, "session");
+        }
+    }
+
+    /// <summary>重命名中的条目与其草稿标题（R2）；null 表示没有打开重命名条。</summary>
+    [ObservableProperty]
+    private SessionListItem? _renamingSession;
+
+    [ObservableProperty]
+    private string _renameSessionTitle = "";
+
+    public bool HasRenamingSession => RenamingSession is not null;
+
+    partial void OnRenamingSessionChanged(SessionListItem? value) =>
+        OnPropertyChanged(nameof(HasRenamingSession));
+
+    /// <summary>快捷键一览浮层（Ctrl+/）。</summary>
+    [ObservableProperty]
+    private bool _shortcutsOpen;
+
+    /// <summary>C4：非 null 时会话历史只显示该 worker 创建的磁盘会话。</summary>
+    [ObservableProperty]
+    private string? _historyWorkerId;
+
+    public bool IsWorkerHistory => HistoryWorkerId is not null;
+
+    public string HistoryTitle => HistoryWorkerId is null
+        ? "会话历史（~/.grok/sessions）"
+        : $"worker 会话历史（{SelectedWorker?.Label ?? HistoryWorkerId}）";
+
+    public string HistoryScopeText => HistoryWorkerId is null
+        ? ""
+        : $"范围：{HistoryWorkerId} 的会话（{WorkerSessionIds(HistoryWorkerId).Count} 个已知）；点条目挂回该 worker。";
+
+    partial void OnHistoryWorkerIdChanged(string? value)
+    {
+        LoadSessionCommand.NotifyCanExecuteChanged();
+        ResumeSessionCommand.NotifyCanExecuteChanged();
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(IsWorkerHistory));
+        OnPropertyChanged(nameof(HistoryTitle));
+        OnPropertyChanged(nameof(HistoryScopeText));
+    }
+
+    private HashSet<string> WorkerSessionIds(string workerId) =>
+        _workers.Sessions(workerId)
+            .Select(s => s.SessionId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .Select(id => id!)
+            .ToHashSet(StringComparer.Ordinal);
+
+    private string? HistoryActiveSessionId()
+    {
+        if (HistoryWorkerId is not { } workerId) return _session?.SessionId;
+        var activeLocal = WorkerSessionTabs.FirstOrDefault(t => t.IsActive)?.LocalId;
+        return _workers.Sessions(workerId)
+            .FirstOrDefault(s => activeLocal is not null && s.LocalId == activeLocal)?.SessionId;
+    }
+
+    public string SessionCountText => Sessions.Count == 0
+        ? "0 个会话"
+        : $"{Sessions.Count} 个会话" + (HasMoreSessions ? "（可加载更多）" : "");
+
+    partial void OnSessionFilterChanged(string value)
+    {
+        ApplySessionFilter();
+        if (SearchAllWorkspaces) QueueCrossWorkspaceSearch();
+    }
+
+    // ── 跨工作区搜索（P2）：会话历史浮层里可选，扫其它已注册工作区的磁盘摘要 ──
+
+    /// <summary>是否同时搜索其它工作区（只读磁盘摘要，不启动它们的运行时）。</summary>
+    [ObservableProperty]
+    private bool _searchAllWorkspaces;
+
+    public ObservableCollection<CrossWorkspaceHit> CrossWorkspaceHits { get; } = [];
+
+    public bool HasCrossWorkspaceHits => CrossWorkspaceHits.Count > 0;
+
+    /// <summary>跨工作区打开会话：宿主先切工作区，再按 sessionId 载入。</summary>
+    public event Action<string, string>? CrossWorkspaceSessionRequested;
+
+    private CancellationTokenSource? _crossSearchCts;
+
+    partial void OnSearchAllWorkspacesChanged(bool value) => QueueCrossWorkspaceSearch();
+
+    [RelayCommand]
+    private void OpenCrossWorkspaceHit(CrossWorkspaceHit? hit)
+    {
+        if (hit is null) return;
+        HistoryOpen = false;
+        CrossWorkspaceSessionRequested?.Invoke(hit.WorkspacePath, hit.SessionId);
+    }
+
+    /// <summary>按 sessionId 打开一条历史会话（跨工作区搜索的交接入口）。</summary>
+    public Task OpenSessionByIdAsync(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return Task.CompletedTask;
+        // 同一会话已经打开（或正在载入）时只切视图：再建一个运行时等于同一条历史重放多遍。
+        if (RuntimeWithSession(sessionId) is { } existing)
+        {
+            ActivateSession(existing);
+            return Task.CompletedTask;
+        }
+        // 本工作区已有活着的 agent 时复用连接：同一个进程 session/load，不额外起进程。
+        // 只有切换到「空工作区」再打开历史时才需要新建运行时来承载 session/load。
+        if (_activeSession is { } live && live.Session.IsAlive)
+        {
+            return LoadIntoAgentAsync(live, sessionId, null, replay: true);
+        }
+
+        if (!_loadingSessions.Add(sessionId)) return Task.CompletedTask;
+        return OpenLoadedAsync(sessionId);
+
+        async Task OpenLoadedAsync(string id)
+        {
+            try
+            {
+                await CreateSessionAsync(id, null).ConfigureAwait(false);
+            }
+            finally
+            {
+                _loadingSessions.Remove(id);
+            }
+        }
+    }
+
+    private async void QueueCrossWorkspaceSearch()
+    {
+        _crossSearchCts?.Cancel();
+        var needle = (SessionFilter ?? "").Trim();
+        if (!SearchAllWorkspaces || needle.Length < 2)
+        {
+            CrossWorkspaceHits.Clear();
+            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _crossSearchCts = cts;
+        var own = Cwd;
+        var workspaces = WorkspaceLauncher.List()
+            .Where(w => Directory.Exists(w.Path))
+            .Where(w => !string.Equals(w.Path, own, StringComparison.OrdinalIgnoreCase))
+            .Take(8)
+            .Select(w => (w.Path, Name: WorkspaceLauncher.DisplayName(w.Path)))
+            .ToArray();
+        if (workspaces.Length == 0)
+        {
+            CrossWorkspaceHits.Clear();
+            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+            return;
+        }
+
+        List<CrossWorkspaceHit> hits;
+        try
+        {
+            hits = await Task.Run(() => SearchAcrossWorkspaces(workspaces, needle, cts.Token), cts.Token)
+                .ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            return;
+        }
+        if (cts.IsCancellationRequested) return;
+        CrossWorkspaceHits.Clear();
+        foreach (var hit in hits) CrossWorkspaceHits.Add(hit);
+        OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+    }
+
+    private static List<CrossWorkspaceHit> SearchAcrossWorkspaces(
+        (string Path, string Name)[] workspaces, string needle, CancellationToken ct)
+    {
+        var hits = new List<CrossWorkspaceHit>();
+        foreach (var (path, name) in workspaces)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                // 每个工作区只看第一页（100 条），避免为搜索把整盘摘要扫一遍。
+                foreach (var s in Services.SessionDiscovery.ListSessions(path, null).Sessions)
+                {
+                    var title = string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!;
+                    if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        s.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+                    hits.Add(new CrossWorkspaceHit(path, name, s.SessionId, title,
+                        Short(s.UpdatedAt ?? s.CreatedAt)));
+                    if (hits.Count >= 30) return hits;
+                }
+            }
+            catch
+            {
+                // 单个工作区读不了（权限 / 目录被删）不影响其它工作区。
+            }
+        }
+        return hits;
+    }
+
+    partial void OnHasMoreSessionsChanged(bool value) => OnPropertyChanged(nameof(SessionCountText));
+
+    /// <summary>待确认删除的会话（两步删除：先选中，再点确认，避免误删磁盘历史）。</summary>
+    [ObservableProperty]
+    private SessionListItem? _pendingDeleteSession;
+
+    public bool HasPendingDeleteSession => PendingDeleteSession is not null;
+
+    public string PendingDeleteText => PendingDeleteSession is null
+        ? ""
+        : $"确认删除《{PendingDeleteSession.Title}》？磁盘目录会一并移除，不可恢复。";
+
+    partial void OnPendingDeleteSessionChanged(SessionListItem? value)
+    {
+        OnPropertyChanged(nameof(HasPendingDeleteSession));
+        OnPropertyChanged(nameof(PendingDeleteText));
+    }
+
+    private Task RefreshSessionsAsync(WorkspaceState? workspace = null)
+    {
+        return LoadSessionPageAsync(workspace ?? _state, cursor: null, append: false);
+    }
+
+    /// <summary>
+    /// 读一页历史。分页缓存、游标与加载态都挂在发起方工作区上，回包只写它自己；
+    /// 慢回包按代次丢弃，后发起的刷新不会被旧结果覆盖。
+    /// </summary>
+    private Task LoadSessionPageAsync(WorkspaceState workspace, string? cursor, bool append)
+    {
+        if (workspace.SessionsLoading) return Task.CompletedTask;
+        workspace.SessionsLoading = true;
+        var seq = ++workspace.SessionPageSeq;
+        var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
+        var pinned = new HashSet<string>(workspace.PinnedSessions, StringComparer.Ordinal);
+        var agentName = workspace.SelectedAgent?.DisplayName;
+        var cwd = workspace.Cwd;
+        return Task.Run(() =>
+        {
+            List<SessionListItem> items = [];
+            string? next = null;
+            string? error = null;
+            try
+            {
+                var result = Services.SessionDiscovery.ListSessions(cwd, cursor);
+                next = result.NextCursor;
+                items = result.Sessions
+                    .Where(s => scopeIds is null || scopeIds.Contains(s.SessionId))
+                    .Select(s => new SessionListItem(
+                        s.SessionId,
+                        string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!,
+                        Short(s.UpdatedAt ?? s.CreatedAt),
+                        s.NumMessages,
+                        s.ModelId,
+                        agentName) { IsPinned = pinned.Contains(s.SessionId) })
+                    .OrderByDescending(i => i.IsPinned)
+                    .ToList();
+            }
+            catch (Exception ex)
+            {
+                // 磁盘不可读 / 目录被删：保留旧页，把原因暴露到面板上方而不是静默空列表。
+                error = ex.Message;
+            }
+
+            Post(() =>
+            {
+                try
+                {
+                    // 工作区已发起更新的一代：旧回包只结束它自己的加载态，不动缓存与可见列表。
+                    if (seq != workspace.SessionPageSeq) return;
+                    if (error is null)
+                    {
+                        if (!append) workspace.SessionPage.Clear();
+                        workspace.SessionPage.AddRange(items);
+                        workspace.SessionCursor = next;
+                        workspace.HasMoreSessions = next is not null;
+                    }
+                    workspace.SessionLoadError = error;
+                    if (!ReferenceEquals(workspace, _state)) return;
+                    // 不在当前工作区：缓存已更新，切过去时 ApplyWorkspaceState 会重投影可见列表。
+                    HasMoreSessions = workspace.HasMoreSessions;
+                    SessionLoadError = error;
+                    ApplySessionFilter();
+                }
+                finally
+                {
+                    // 无论读取成败都要结束加载态，否则列表会永远停在「加载中」。
+                    workspace.SessionsLoading = false;
+                }
+            });
+        });
+    }
+    [RelayCommand]
+    private Task LoadMoreSessionsAsync() =>
+        _state.HasMoreSessions ? LoadSessionPageAsync(_state, _state.SessionCursor, append: true) : Task.CompletedTask;
+
+    /// <summary>会话历史默认过滤的阈值，与 ChatACP <c>historyList.tsx</c> 的 <c>numMessages &gt;= 5</c> 同源。</summary>
+    private const int MinHistoryMessages = 5;
+
+    private void ApplySessionFilter()
+    {
+        var needle = (SessionFilter ?? "").Trim();
+        var active = HistoryActiveSessionId();
+        var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
+        var page = _state.SessionPage;
+        var pinned = _state.PinnedSessions;
+        Sessions.Clear();
+        foreach (var item in page.OrderByDescending(i => i.IsPinned))
+        {
+            if (scopeIds is not null && !scopeIds.Contains(item.SessionId)) continue;
+            // ChatACP 的默认过滤：磁盘没记消息数（null）视为可见，显式少于 5 条的会话不进列表。
+            if (item.Messages is int messages && messages < MinHistoryMessages) continue;
+            item.IsPinned = pinned.Contains(item.SessionId);
+            if (needle.Length > 0
+                && item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0
+                && item.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+            item.IsActive = active is not null && string.Equals(item.SessionId, active, StringComparison.Ordinal);
+            Sessions.Add(item);
+        }
+        OnPropertyChanged(nameof(SessionCountText));
+    }
+
+    /// <summary>第一步：把条目挂到确认条上（不落盘）。</summary>
+    [RelayCommand]
+    private void RequestDeleteSession(SessionListItem? item)
+    {
+        PendingDeleteSession = item;
+    }
+
+    [RelayCommand]
+    private void CancelDeleteSession() => PendingDeleteSession = null;
+
+    /// <summary>R2：置顶 / 取消置顶（持久化后重排列表）。</summary>
+    [RelayCommand]
+    private void TogglePinSession(SessionListItem? item)
+    {
+        if (item is null) return;
+        if (!_pinnedSessions.Add(item.SessionId)) _pinnedSessions.Remove(item.SessionId);
+        item.IsPinned = _pinnedSessions.Contains(item.SessionId);
+        SavePins();
+        ApplySessionFilter();
+        AddAction(item.IsPinned ? $"已置顶《{item.Title}》" : $"已取消置顶《{item.Title}》", "session", "");
+    }
+
+    /// <summary>R2：把会话标题的编辑条挂到条目上（保存时才写磁盘）。</summary>
+    [RelayCommand]
+    private void RequestRenameSession(SessionListItem? item)
+    {
+        if (item is null) return;
+        RenamingSession = item;
+        RenameSessionTitle = item.Title;
+    }
+
+    [RelayCommand]
+    private void CancelRenameSession()
+    {
+        RenamingSession = null;
+        RenameSessionTitle = "";
+    }
+
+    [RelayCommand]
+    private void ConfirmRenameSession()
+    {
+        var item = RenamingSession;
+        var title = RenameSessionTitle.Trim();
+        if (item is null || title.Length == 0) return;
+        var ok = GrokSessionDisk.RenameSession(item.SessionId, title, Cwd);
+        RenamingSession = null;
+        AddLog(ok ? $"已重命名会话 {item.SessionId} → {title}" : $"重命名失败（未找到）: {item.SessionId}", "session");
+        if (ok) AddAction($"会话已重命名为《{title}》", "session", "会话标题已更新");
+        _ = RefreshSessionsAsync();
+    }
+
+    /// <summary>R2 / C16：快捷键一览（Ctrl+/ 打开，Esc 关闭）。</summary>
+    [RelayCommand]
+    private void ToggleShortcuts() => ShortcutsOpen = !ShortcutsOpen;
+
+    public IReadOnlyList<ShortcutRow> ShortcutList { get; } =
+    [
+        new("Enter", "发送消息（Shift+Enter 换行）"),
+        new("Ctrl+K", "命令面板"),
+        new("Ctrl+P", "快速打开文件（最近 / agent 读写优先）"),
+        new("Ctrl+H", "会话历史"),
+        new("Ctrl+N", "新建会话"),
+        new("Ctrl+B", "折叠 / 展开左侧栏"),
+        new("Ctrl+Shift+E", "文件面板（资源管理器 + 查看器）"),
+        new("E / Shift+E", "折叠当前行 / 全部折叠"),
+        new("l / h", "展开 / 收起当前行"),
+        new("Ctrl+E", "展开 / 收起全部思考（会话级粘性）"),
+        new("Ctrl+Shift+H", "显示 / 隐藏思考过程"),
+        new("r", "助手正文原始 Markdown"),
+        new("Ctrl+1..9", "切换打开的会话"),
+        new("Ctrl+Shift+[ / ]", "切换工作区"),
+        new("Ctrl+Alt+B", "折叠 / 展开右侧栏"),
+        new("Ctrl+W", "工作台面板"),
+        new("Ctrl+I", "Inspector 报文检查器"),
+        new("Ctrl+`", "终端面板"),
+        new("Ctrl+,", "设置"),
+        new("Ctrl+/", "快捷键一览"),
+        new("Ctrl+F", "文件内查找（文件查看器）"),
+        new("Ctrl+Shift+F", "文件树搜索"),
+        new("Esc", "关闭浮层 / 右侧栏当前页签"),
+    ];
+
+    /// <summary>第二步：真正删除磁盘会话目录，并刷新列表。</summary>
+    [RelayCommand]
+    private void ConfirmDeleteSession()
+    {
+        var item = PendingDeleteSession;
+        if (item is null) return;
+        var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
+        PendingDeleteSession = null;
+        AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到）: {item.SessionId}", "session");
+        if (ok) AddAction($"已删除会话 {item.Title}", "session", "会话已从磁盘移除");
+        _ = RefreshSessionsAsync();
+    }
+
+    private static string Short(string? iso)
+    {
+        if (iso is null || !DateTimeOffset.TryParse(iso, out var when)) return iso ?? "-";
+        return when.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    }
+
+    [RelayCommand(CanExecute = nameof(CanLoadSession))]
+    private async Task LoadSessionAsync(SessionListItem? item)
+    {
+        if (item is null) return;
+
+        // C4：worker 作用域下把磁盘会话挂回该 worker 的进程（session/load → 新标签页）。
+        if (HistoryWorkerId is { } workerId)
+        {
+            HistoryOpen = false;
+            try
+            {
+                var info = await _workers.LoadSessionAsync(workerId, item.SessionId).ConfigureAwait(false);
+                Post(() =>
+                {
+                    RefreshWorkerSessionTabs();
+                    AddAction($"worker {workerId} 已载入会话 {item.Title}", "worker",
+                        $"worker 会话已载入：{item.Title}");
+                    if (info is not null) SelectedWorker = Workers.FirstOrDefault(w => w.Id == workerId);
+                });
+            }
+            catch (Exception ex)
+            {
+                Post(() => AddLog($"worker 载入会话失败：{ex.Message}", "worker"));
+            }
+            return;
+        }
+
+        if (RuntimeWithSession(item.SessionId) is { } existing)
+        {
+            HistoryOpen = false;
+            ActivateSession(existing);
+            return;
+        }
+
+        // session/load 只能发给已建立的连接：本工作区没有在跑的 agent 就载不进来。入口此时是灰的
+        //（CanOpenHistory / CanLoadSession）；这里再兜一次，覆盖快捷键 / 代码调用。
+        var runtime = _activeSession;
+        if (runtime is null || !runtime.Session.IsAlive)
+        {
+            HistoryOpen = false;
+            ShowToast("当前工作区没有运行中的 agent，无法载入会话");
+            return;
+        }
+
+        HistoryOpen = false;
+        // 复用当前 agent 连接：在同一个进程上发 session/load 换掉这条连接的当前会话，
+        // 不再为一条历史新起 agent（旧实现走 CreateSessionAsync，每点一次都多一个进程）。
+        // 载入在飞时 LoadingSessionId 会让 RuntimeWithSession 命中，重复点击只切视图。
+        await LoadIntoAgentAsync(runtime, item.SessionId, item.Title, replay: true).ConfigureAwait(false);
+    }
+
+    /// <summary>正在载入（session/load 在飞）的会话 id，防止同一历史条目被重复点开。</summary>
+    private readonly HashSet<string> _loadingSessions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 回放进度浮条：session/load 期间整段历史由 agent 逐条推回，会话流几十秒是空的，
+    /// 一条不会变的「正在载入」提示会被当成卡死。浮条每秒刷新条数与秒数，让「还在动」可见。
+    /// </summary>
+    [ObservableProperty]
+    private bool _replayActive;
+
+    // 回放期渲染窗口冻结、会话流是空的：空态要跟着回放开关收起，避免「开始对话」叠在进度浮条上。
+    partial void OnReplayActiveChanged(bool value) => OnPropertyChanged(nameof(IsTranscriptEmpty));
+
+    [ObservableProperty]
+    private string _replayText = "";
+
+    private readonly IUiTimer _replayTicker;
+
+    /// <summary>回放浮条：有回放会话时每秒重算；条数为 0 也走秒数，避免「看着像卡死」。</summary>
+    public void UpdateReplayBanner()
+    {
+        var target = _activeSession;
+        if (target is null || !target.Replaying)
+        {
+            ReplayActive = false;
+            _replayTicker.Stop();
+            return;
+        }
+
+        var seconds = Math.Max(0, (int)(DateTimeOffset.UtcNow - target.ReplayStartedAt).TotalSeconds);
+        var count = target.ReplayCount > 0 ? $"已接收 {target.ReplayCount:N0} 条 · " : "";
+        ReplayActive = true;
+        ReplayText = $"{target.ReplayLabel}… {count}{seconds}s";
+        if (!_replayTicker.IsEnabled) _replayTicker.Start();
+    }
+
+    /// <summary>按 ACP sessionId 找已打开的会话（历史列表去重用）。</summary>
+    /// <summary>按 agent 侧 sessionId 找运行时；`session/load` 在飞的会话靠 <see cref="SessionRuntime.LoadingSessionId"/> 命中。</summary>
+    private SessionRuntime? RuntimeWithSession(string sessionId)
+        => string.IsNullOrEmpty(sessionId)
+            ? null
+            : _sessionRuntimes.FirstOrDefault(r =>
+                string.Equals(r.SessionId, sessionId, StringComparison.Ordinal) ||
+                string.Equals(r.LoadingSessionId, sessionId, StringComparison.Ordinal));
+
+    /// <summary>
+    /// 免重放续会：与 <see cref="LoadSessionAsync"/> 同样装上下文，但丢掉回放行，续会后会话流为空。
+    /// 对齐 ChatACP 历史列表的 resume 行内动作。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanLoadSession))]
+    private async Task ResumeSessionAsync(SessionListItem? item)
+    {
+        if (item is null) return;
+        // worker 作用域的续会仍走 worker 标签页（其历史本就不进主会话流）。
+        if (HistoryWorkerId is not null)
+        {
+            await LoadSessionAsync(item).ConfigureAwait(false);
+            return;
+        }
+        // 与载入同一条门槛：session/load 只能发给已建立的连接。
+        if (_activeSession is not { } runtime || !runtime.Session.IsAlive)
+        {
+            HistoryOpen = false;
+            ShowToast("当前工作区没有运行中的 agent，无法续接会话");
+            return;
+        }
+        HistoryOpen = false;
+        await LoadIntoAgentAsync(runtime, item.SessionId, item.Title, replay: false).ConfigureAwait(false);
+    }
+
+    /// <summary>当前工作区是否有在跑的 agent：主会话的 session/load 只作用于已建立的连接。</summary>
+    [ObservableProperty]
+    private bool _hasLiveAgent;
+
+    /// <summary>历史条目的「载入」能否点：worker 作用域挂回 worker 进程，主会话要求本工作区有 agent。</summary>
+    private bool CanLoadSession() => HistoryWorkerId is not null || HasLiveAgent;
+
+    /// <summary>按 agent 进程存活性刷新载入入口（建会话 / 进程退出 / 关会话都要过一遍）。</summary>
+    private void RefreshAgentAvailability()
+    {
+        var live = _sessionRuntimes.Any(r => r.Session.IsAlive);
+        if (live == HasLiveAgent) return;
+        HasLiveAgent = live;
+        LoadSessionCommand.NotifyCanExecuteChanged();
+        ResumeSessionCommand.NotifyCanExecuteChanged();
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
+        if (!live && HistoryWorkerId is null) HistoryOpen = false;
+    }
+
+    /// <summary>在已启动的连接上换会话：清空会话流与重放收尾编排归 <see cref="SessionController.LoadAsync"/>。</summary>
+    private Task LoadIntoAgentAsync(SessionRuntime runtime, string sessionId, string? title, bool replay)
+        => runtime.Controller.LoadAsync(sessionId, title ?? "", replay);
+    // ───────────────────────────── 导出 ─────────────────────────────
+
+    private async Task ExportAsync()
+    {
+        var dir = Path.Combine(SharedConfig.Home, "exports");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"coax-{DateTime.Now:yyyyMMdd-HHmmss}.md");
+
+        var sb = new StringBuilder();
+        // 头部字段与 ChatACP buildSessionExportMarkdown 同构（agent / session_id / title / exportedAt）；
+        // 会话流部分由 AppendTranscriptMarkdown 冻结成同一套标记。
+        sb.Append("# Coax session export\n\n");
+        sb.Append("- agent: ").Append(AgentText).Append('\n');
+        if (SessionText.Length > 0) sb.Append("- session_id: ").Append(SessionText).Append('\n');
+        if (ActiveSessionTitle.Length > 0) sb.Append("- title: ").Append(ActiveSessionTitle).Append('\n');
+        sb.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append("\n\n");
+
+        AppendTranscriptMarkdown(sb, Rows);
+
+        await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
+        Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));
+    }
+
+    /// <summary>
+    /// 会话流 → Markdown，版面冻结成与 ChatACP <c>shared/sessionExportMarkdown.ts</c> 相同的形状：
+    /// <c>## 👤 user</c> / <c>## 🤖 assistant</c> / <c>&gt; 💭 thought:</c> / <c>- 🔧 [status]</c> /
+    /// <c>### 📋 plan</c> / <c>&gt; ⚠️ error:</c>。工具行只留标签与状态（与基准 golden 一致）。
+    /// </summary>
+    private static void AppendTranscriptMarkdown(StringBuilder sb, IEnumerable<TranscriptRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            switch (row)
+            {
+                case UserRow u:
+                    sb.Append("## 👤 user\n\n").Append(u.Text).Append("\n\n");
+                    break;
+                case AssistantRow a:
+                    sb.Append("## 🤖 assistant\n\n").Append(a.Text).Append("\n\n");
+                    break;
+                case ThoughtRow t:
+                    var first = t.Text.Length == 0 ? "" : t.Text.Split('\n')[0];
+                    sb.Append("> 💭 thought: ").Append(first).Append("\n\n");
+                    break;
+                case ToolRow tool:
+                    sb.Append("- 🔧 [").Append(StatusSlug(tool.Status)).Append("] ")
+                      .Append(ToolLabel(tool)).Append('\n');
+                    break;
+                case PlanRow plan:
+                    sb.Append("\n### 📋 plan\n\n");
+                    foreach (var entry in plan.Entries)
+                    {
+                        sb.Append("- [").Append(entry.IsDone ? 'x' : ' ').Append("] ")
+                          .Append(entry.Content).Append('\n');
+                    }
+                    sb.Append('\n');
+                    break;
+                case ErrorRow e:
+                    sb.Append("> ⚠️ error: ").Append(e.Text).Append("\n\n");
+                    break;
+                case SystemRow s:
+                    sb.Append("> ⚠️ error: ").Append(s.Text).Append("\n\n");
+                    break;
+            }
+        }
+    }
+
+    /// <summary>工具状态归一成基准的短词（ok / run / error / pending）。</summary>
+    private static string StatusSlug(string? status) => status?.ToLowerInvariant() switch
+    {
+        "completed" or "complete" or "success" or "ok" => "ok",
+        "failed" or "error" => "error",
+        "pending" or "waiting" => "pending",
+        _ => "run",
+    };
+
+    /// <summary>工具行标签：标题里已经带路径时不重复拼（对齐 ChatACP 的 <c>Edit src/x.ts</c>）。</summary>
+    private static string ToolLabel(ToolRow tool)
+    {
+        if (string.IsNullOrWhiteSpace(tool.Path)) return tool.Title;
+        return tool.Title.Contains(tool.Path, StringComparison.Ordinal)
+            ? tool.Title
+            : tool.Title + " " + tool.Path;
+    }
+
+
+}
