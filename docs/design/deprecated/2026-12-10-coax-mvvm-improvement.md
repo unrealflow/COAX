@@ -2,7 +2,7 @@
 
 > 状态：废弃（已由 `todo/2026-12-10-coax-refactor-plan.md` 合并取代，2026-12-10；正文作为证据底稿保留）。
 > 结论：COAX 是「MVVM 骨架 + 越界实现」。View / ViewModel / Model 三分成立，但 ViewModel 直接依赖 Avalonia 类型与窗口级服务、无依赖注入、无 ViewLocator、窗口 VM 是 15,272 行的上帝对象，因此**不满足严格 MVVM**，需要按下文分阶段改进。
-> 测量对象：`D:\SDK\COAX`（Avalonia 12.1.4、`CommunityToolkit.Mvvm` 8.4.2、.NET 10、NativeAOT），2026-12-10。行号与计数取自当前工作区（含未提交的 Semi.Avalonia 迁移）；同名文件 HEAD 行数更低（15,272→13,582、13,061→12,316、4,160→3,941）。
+> 测量对象：`D:\SDK\COAX`（Avalonia 12.1.4、`CommunityToolkit.Mvvm` 8.4.2、.NET 10、NativeAOT），2026-12-10。行号与计数取自当前工作区（2026-12-10 工作树与 HEAD `00a5e40` 一致）；规模按总行数计，括号内为非空行数（`MainWindowViewModel.cs` 15,272 / 13,582、`MainWindow.axaml.cs` 13,061 / 12,321、`MainWindow.axaml` 4,160 / 3,941）。
 
 ## 0. 结论摘要
 
