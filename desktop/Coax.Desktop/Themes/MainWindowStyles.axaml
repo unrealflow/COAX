@@ -313,7 +313,7 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
     <Setter Property="Padding" Value="0" />
   </Style>
-  <!-- Fluent 的 TabItem 默认字号会盖过面板头的层次，这里压到 12px 并用下划线表示选中。 -->
+  <!-- Semi 的 TabItem 默认字号会盖过面板头的层次，这里压到 12px 并用下划线表示选中。 -->
   <Style Selector="TabControl.paneTabs > TabItem">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
     <Setter Property="MinHeight" Value="26" />

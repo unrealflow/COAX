@@ -2,6 +2,8 @@
 
 > 状态：已实现并验证。`build.ps1 -Dev -Fast` 0 Warning / 0 Error；快档 `scroll.up.*` 4/4；
 > 全量 fold 探针 35/35；真实会话回放对照：修复前 `pullbacks=21 / exit=1`，修复后 `pullbacks=0 / exit=0`。
+> 第二轮（2026-12-10）修复了本文遗漏的「还原被自己的留白上界截断」：
+> `2026-12-10-transcript-scroll-up-pullback-r2.md`。
 > 用户原话（2026-12-09）：`COAX-dev2 · Revise and implement SukiUI theme switch 2026-12-09 20-48-55.mp4`，
 > 如视频所示，当前我往上翻时会自动滚下来，始终翻不到上面去。
 > 前一轮「折叠当拍不回滚 / 思考结束逐轮上移」见

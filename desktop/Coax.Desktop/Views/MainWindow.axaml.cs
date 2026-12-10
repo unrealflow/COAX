@@ -7643,6 +7643,8 @@ string ComposerChildren(string shellName)
     /// <summary>按目标会话自己的阅读位置恢复会话流：贴底的重新钉底，浏览中的回到保存的偏移。</summary>
     private void RestoreTranscriptScroll(SessionRuntime? runtime)
     {
+        if (StartTrace.Enabled)
+            StartTrace.Mark($"scroll.restore.request atBottom={runtime?.AtBottom} offset={runtime?.ScrollOffset:0}");
         // 版面量完再定位：虚拟化面板这一拍的 Extent 还没定，直接写偏移会被夹到 0。
         Dispatcher.UIThread.Post(() =>
         {
@@ -7733,6 +7735,9 @@ string ComposerChildren(string shellName)
     /// </summary>
     private void QueueFollow(bool force, bool newTail)
     {
+        if (StartTrace.Enabled)
+            StartTrace.Mark($"follow.queue force={force} tail={newTail} atBottom={_vm?.AtBottom} " +
+                             $"state={TranscriptAutoScroll.Of(_scroll)?.State}");
         _followForced |= force;
         _followNewTail |= newTail;
         if (_followQueued) return;

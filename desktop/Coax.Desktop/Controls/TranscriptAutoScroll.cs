@@ -213,6 +213,17 @@ public sealed class TranscriptAutoScroll : IDisposable
     }
 
     /// <summary>
+    /// 虚拟化面板实测高度改写了视口上方的行高模型：等量挪动偏移，让读者正在看的行停在原屏幕位置。
+    /// 只在浏览态生效；跟随态由贴底逻辑自己收敛。写入记为自身写入，不当成用户意图抬高浏览上界。
+    /// </summary>
+    public static void CompensateContentShift(ScrollViewer? host, double shift)
+    {
+        if (host is null || Math.Abs(shift) < 0.5) return;
+        if (Live.TryGetValue(host, out var behavior) && !behavior._disposed)
+            behavior.ApplyContentShift(shift);
+    }
+
+    /// <summary>
     /// 用户主动改布局期间挂起尾部跟随：内容长高不追底、三态不被内容增长改写。
     /// 布局落定后由调用方 <see cref="ReleaseLayoutHold"/> 归还；结束时按最终几何重判 following / browsing。
     /// </summary>
@@ -425,6 +436,9 @@ public sealed class TranscriptAutoScroll : IDisposable
     private void SetMode(Mode next)
     {
         if (_mode == next) return;
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.mode {_mode}->{next} off={_host.Offset.Y:0} " +
+                                      $"max={MaxOffset:0} reserve={_shrinkReserve:0}");
         _mode = next;
         if (next == Mode.Browsing)
             _browseCeiling = _host.Offset.Y;
@@ -492,6 +506,12 @@ public sealed class TranscriptAutoScroll : IDisposable
     private void AbsorbShrink(double oldOffset)
     {
         if (oldOffset <= 0.5) return;
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.absorb old={oldOffset:0} now={_host.Offset.Y:0} max={MaxOffset:0} mode={_mode}");
+        // 夹回不是用户移动：还原目标就是夹回前的位置，浏览态上界不得低于它，
+        // 否则留白撑起来之后还原仍会被上界截住，读者停在夹回处——正是视频里的自动下滚。
+        if (_mode == Mode.Browsing && (double.IsNaN(_browseCeiling) || _browseCeiling < oldOffset))
+            _browseCeiling = oldOffset;
         _pendingRestoreOffset = oldOffset;
         _restoreAttempts = 0;
         if (!_restoreHooked)
@@ -528,6 +548,8 @@ public sealed class TranscriptAutoScroll : IDisposable
         {
             if (++_restoreAttempts > 12)
             {
+                if (Services.StartTrace.Enabled)
+                    Services.StartTrace.Mark($"scroll.restore.giveup target={target:0} max={max:0} mode={_mode}");
                 CancelPendingRestore();
                 // 浏览态绝不能「按可达偏移兑现」：那时可达偏移就是新的底部，
                 // 等于把读者从阅读位置拽回末尾。留白撑不起来就停在夹回后的位置。
@@ -538,8 +560,27 @@ public sealed class TranscriptAutoScroll : IDisposable
         }
 
         CancelPendingRestore();
-        WriteOffset(Math.Min(target, max));
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.restore target={target:0} max={max:0} mode={_mode}");
+        var want = Math.Min(target, max);
+        var from = _host.Offset.Y;
+        WriteOffset(want);
+        var got = _host.Offset.Y;
+        if (got - from > 1)
+            RestoreAppliedPx += got - from;
+        if (want - got > 1)
+        {
+            RestoreShortfallPx += want - got;
+            if (Services.StartTrace.Enabled)
+                Services.StartTrace.Mark($"scroll.restore.short want={want:0} got={got:0} lost={want - got:0}");
+        }
     }
+
+    /// <summary>夹回还原实际写回的像素累计；探针据此把「还原」从自动回增里扣掉（探针用）。</summary>
+    public double RestoreAppliedPx { get; private set; }
+
+    /// <summary>浏览态还原被上界截掉的像素累计；0 表示每次夹回都回到原位（探针用）。</summary>
+    public double RestoreShortfallPx { get; private set; }
 
     private void CancelPendingRestore()
     {
@@ -715,9 +756,31 @@ public sealed class TranscriptAutoScroll : IDisposable
         WriteOffset(_host.Offset.Y + delta * k);
     }
 
-    private void WriteOffset(double y)
+    /// <summary>面板行高模型变化落在视口上方时等量挪动偏移；内容收缩时目标在旧上限之内。</summary>
+    private void ApplyContentShift(double shift)
+    {
+        if (_mode != Mode.Browsing || _layoutHold > 0) return;
+        var from = _host.Offset.Y;
+        var target = Math.Max(0, from + shift);
+        if (Math.Abs(target - from) < 0.5) return;
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.compensate delta={shift:0} from={from:0} to={target:0} " +
+                                      $"max={MaxOffset:0} ceiling={_browseCeiling:0} mode={_mode}");
+        // 同一个阅读位置只是换了内容坐标：上界与待办还原目标都要跟着挪，否则后续自动写入会把它拉回去。
+        if (!double.IsNaN(_browseCeiling) && target > _browseCeiling)
+            _browseCeiling = target;
+        if (!double.IsNaN(_pendingRestoreOffset))
+            _pendingRestoreOffset += target - from;
+        _lastSelfOffset = target;
+        _host.Offset = new Vector(_host.Offset.X, target);
+    }
+
+    private void WriteOffset(double y, [System.Runtime.CompilerServices.CallerMemberName] string? source = null)
     {
         var clamped = Math.Clamp(y, 0, MaxOffset);
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.write src={source} req={y:0} from={_host.Offset.Y:0} " +
+                                      $"clamp={clamped:0} max={MaxOffset:0} ceil={_browseCeiling:0} mode={_mode}");
         // 浏览态：自动写入不得越过用户最后一次放下的位置。用户把视口往上挪了，
         // 任何延迟回调（还原待办、追帧残留、异步测高后的重定位）都不该把它拽回来。
         if (_mode == Mode.Browsing && !double.IsNaN(_browseCeiling))
@@ -942,10 +1005,20 @@ public sealed class TranscriptAutoScroll : IDisposable
         var reserveDelta = _shrinkReserve - _shrinkReserveSeen;
         _shrinkReserveSeen = _shrinkReserve;
         var contentDelta = e.ExtentDelta.Y - reserveDelta;
+        if (Services.StartTrace.Enabled)
+            Services.StartTrace.Mark($"scroll.changed d={e.OffsetDelta.Y:0} ext={e.ExtentDelta.Y:0} " +
+                                      $"cd={contentDelta:0} off={_host.Offset.Y:0} max={MaxOffset:0} " +
+                                      $"reserve={_shrinkReserve:0} ceiling={_browseCeiling:0} " +
+                                      $"self={_lastSelfOffset:0} mode={_mode} hold={_layoutHold}");
 
         // 驱动方（滚轮 / 拖动 / 滚动条）把视口挪了：浏览态的自动写入上限跟着用户的位置走。
         // 夹回（收缩把偏移顶到新底部）不算用户意图，不能借此抬高上限。
+        // 本拍自己追加的底部留白同样不是用户位移：吸收夹回的那一拍 ScrollChanged
+        // 是 d=0 / ext=+留白，若把它当用户移动，上界会被改写成夹回后的位置，
+        // 随后的还原就被这个被压低的上界挡住——读者因此停在夹回处（视频里的「被滚下来」）。
         if (_mode == Mode.Browsing
+            && Math.Abs(reserveDelta) < 0.5
+            && Math.Abs(e.OffsetDelta.Y) > 0.5
             && (double.IsNaN(_lastSelfOffset) || Math.Abs(_host.Offset.Y - _lastSelfOffset) > 0.5)
             && !(contentDelta < -0.5 && e.OffsetDelta.Y < -0.5))
         {

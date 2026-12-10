@@ -61,6 +61,9 @@ namespace Coax.Desktop.Controls
         private bool _isInLayout;
         private bool _isWaitingForViewportUpdate;
         private double _lastEstimatedElementSizeU = 25;
+        private double _traceExtent;
+        private double[]? _traceRowModel;
+        private ScrollViewer? _scrollHost;
         private TranscriptRealizedStackElements? _measureElements;
         private TranscriptRealizedStackElements? _realizedElements;
         private IScrollAnchorProvider? _scrollAnchorProvider;
@@ -82,6 +85,9 @@ namespace Coax.Desktop.Controls
         // 放大到几十倍，并把上一次实现过的超高行均值一直留在 _lastEstimatedElementSizeU 里。
         // 这里按行对象累积真实高度：已测量的行用精确值，未测量的行用 DefaultItemHeight。
         private const double DefaultItemHeight = 96;
+
+        /// <summary>折叠行的实际高度（单行标题栏）；未测量时按它估算，避免几千像素的上界被实测一次性收回。</summary>
+        private const double FoldedItemHeight = 27;
         private readonly Dictionary<object, double> _heights = new(ReferenceEqualityComparer.Instance);
 
         // ── 换页恢复 ──
@@ -189,6 +195,20 @@ namespace Coax.Desktop.Controls
                 // We need to set the lastEstimatedElementSizeU before calling CalculateDesiredSize()
                 _ = EstimateElementSizeU();
 
+                // 上一拍 ArrangeOverride 的真实行位（当时的实现区间），用来定位视口上沿压在哪一行。
+                // 缓存高度与排列位置曾长期分叉，直接读 Bounds 不依赖任何一侧的记账口径。
+                List<(int Index, double Top, double Height)>? arrangedBefore = null;
+                if (orientation == Orientation.Vertical && _realizedElements is { Count: > 0 } arrangedRange)
+                {
+                    arrangedBefore = new List<(int, double, double)>(arrangedRange.Count);
+                    for (var i = 0; i < arrangedRange.Count; i++)
+                    {
+                        var element = arrangedRange.Elements[i];
+                        if (element is null || element.Bounds.Height <= 0) continue;
+                        arrangedBefore.Add((arrangedRange.FirstIndex + i, element.Bounds.Top, element.Bounds.Height));
+                    }
+                }
+
                 // We handle horizontal and vertical layouts here so X and Y are abstracted to:
                 // - Horizontal layouts: U = horizontal, V = vertical
                 // - Vertical layouts: U = vertical, V = horizontal
@@ -211,6 +231,37 @@ namespace Coax.Desktop.Controls
                 _focusedElement?.Measure(availableSize);
 
                 RememberMeasuredHeights(items);
+
+                if (arrangedBefore is { Count: > 0 })
+                {
+                    // 视口上沿压在哪一行：按上一拍的真实行位找，取该行在新模型里的位置与旧行位之差。
+                    // 这段差就是「视口上沿的同一处内容」在这次重排里挪了多少，偏移补同样的量。
+                    var anchorIndex = -1;
+                    var anchorTop = 0.0;
+                    foreach (var (index, top, height) in arrangedBefore)
+                    {
+                        if (index < 0 || index >= items.Count) continue;
+                        if (top + height <= _viewport.Top) continue;
+                        anchorIndex = index;
+                        anchorTop = top;
+                        break;
+                    }
+                    if (anchorIndex >= 0)
+                    {
+                        var shift = SumItemHeights(items, 0, anchorIndex) - anchorTop;
+                        CompensateViewportShift(shift, anchorIndex, anchorIndex, anchorTop);
+                    }
+                    else if (Services.StartTrace.Enabled)
+                    {
+                        Services.StartTrace.Mark($"panel.compensate.past-end viewport={_viewport.Top:0} " +
+                                                  $"rows={arrangedBefore.Count} first={arrangedBefore[0].Index}");
+                    }
+                }
+                else if (Services.StartTrace.Enabled)
+                {
+                    Services.StartTrace.Mark($"panel.compensate.skip viewport={_viewport.Top:0} arranged=0 " +
+                                              $"realized={_realizedElements.FirstIndex}..{_realizedElements.LastIndex}");
+                }
 
                 return CalculateDesiredSize(orientation, items, viewport);
             }
@@ -747,9 +798,49 @@ namespace Coax.Desktop.Controls
             // 行高变化（高行收起）或实现区间平移时 extent 会反向漂移，滚动条和拖动落点随之跳动。
             // 列表被行窗口限制在几百行，每次布局累加一遍的成本可以忽略。
             var sizeU = SumItemHeights(items, 0, items.Count);
+            if (Services.StartTrace.Enabled && Math.Abs(sizeU - _traceExtent) > 1)
+            {
+                var first = _realizedElements?.FirstIndex ?? -1;
+                var before = first <= 0 ? 0.0 : SumItemHeights(items, 0, first);
+                Services.StartTrace.Mark($"panel.extent {_traceExtent:0}->{sizeU:0} cached={_heights.Count} " +
+                                          $"realized={first}..{_realizedElements?.LastIndex ?? -1} " +
+                                          $"before={before:0} viewport={_viewport.Top:0}..{_viewport.Bottom:0}");
+                TraceChangedRows(items);
+                _traceExtent = sizeU;
+            }
             var sizeV = viewport.measuredV;
 
             return orientation == Orientation.Horizontal ? new(sizeU, sizeV) : new(sizeV, sizeU);
+        }
+
+        /// <summary>行高模型两拍之间的逐行差（仅追踪态）：定位 extent 收缩来自哪一行、是缓存还是估算。</summary>
+        private void TraceChangedRows(IReadOnlyList<object?> items)
+        {
+            var model = new double[items.Count];
+            for (var i = 0; i < items.Count; i++)
+                model[i] = HeightOf(items[i]);
+            if (_traceRowModel is { } old && old.Length == model.Length)
+            {
+                for (var i = 0; i < model.Length; i++)
+                {
+                    if (Math.Abs(old[i] - model[i]) <= 1) continue;
+                    var item = items[i];
+                    var seq = item is TranscriptRow row ? $" seq={row.Seq}" : string.Empty;
+                    var extra = item switch
+                    {
+                        ToolRow tool => $" kind=ToolRow fold={tool.FoldMode}",
+                        ThoughtRow thought => $" kind=ThoughtRow fold={thought.FoldMode}",
+                        _ => $" kind={item?.GetType().Name}",
+                    };
+                    Services.StartTrace.Mark($"panel.model idx={i}{seq} {old[i]:0}->{model[i]:0} " +
+                                              $"cached={item is not null && _heights.ContainsKey(item)}{extra}");
+                }
+            }
+            else if (_traceRowModel is not null)
+            {
+                Services.StartTrace.Mark($"panel.model reset {_traceRowModel.Length}->{model.Length} rows");
+            }
+            _traceRowModel = model;
         }
 
         private Size EstimateDesiredSize(Orientation orientation, int itemCount)
@@ -770,6 +861,21 @@ namespace Coax.Desktop.Controls
             return DesiredSize;
         }
 
+        /// <summary>
+        /// 旧行高模型写入的文档位置已经被新测量改写：等量挪动偏移，让视口上沿下的阅读锚点保持不动。
+        /// 收缩在视口上方时这会把偏移往下减，而不是把读者留在原偏移从而看到内容整段上跳。
+        /// </summary>
+        private void CompensateViewportShift(double shift, int visibleIndex, int firstRealized, double firstOldU)
+        {
+            if (Math.Abs(shift) < 0.5) return;
+            _scrollHost ??= this.FindAncestorOfType<ScrollViewer>();
+            if (Services.StartTrace.Enabled)
+                Services.StartTrace.Mark($"panel.compensate shift={shift:0} viewport={_viewport.Top:0} " +
+                                          $"visible={visibleIndex} from={firstRealized}@{firstOldU:0} " +
+                                          $"host={_scrollHost is not null}");
+            TranscriptAutoScroll.CompensateContentShift(_scrollHost, shift);
+        }
+
         /// <summary>行在主轴上的高度：已测量过就用真实值，否则用默认估值。</summary>
         private double HeightOf(object? item)
         {
@@ -788,6 +894,18 @@ namespace Coax.Desktop.Controls
         {
             if (item is TranscriptRow row)
             {
+                // 折叠行只渲染一行标题。按全文长度估算会给出几千像素的上界，实测回填时整行收缩，
+                // 把视口上方的内容一次性抬走——慢速上翻时的回弹大半来自这批「估 4000、量出 27」。
+                var folded = row switch
+                {
+                    ToolRow tool => tool.FoldMode == Coax.Acp.FoldMode.Collapsed,
+                    ThoughtRow thought => thought.FoldMode == Coax.Acp.FoldMode.Collapsed,
+                    ToolBatchRow batch => !batch.IsOpen,
+                    _ => false,
+                };
+                if (folded)
+                    return FoldedItemHeight;
+
                 var chars = row.EstimatedChars;
                 if (chars > 0)
                 {
@@ -832,7 +950,15 @@ namespace Coax.Desktop.Controls
                     continue;
 
                 if (items[index] is { } item)
+                {
+                    if (Services.StartTrace.Enabled && _heights.TryGetValue(item, out var oldHeight) &&
+                        Math.Abs(oldHeight - sizeU) > 1)
+                    {
+                        var seq = item is TranscriptRow row ? $" seq={row.Seq}" : string.Empty;
+                        Services.StartTrace.Mark($"panel.row idx={index}{seq} {oldHeight:0}->{sizeU:0} first={first}");
+                    }
                     _heights[item] = sizeU;
+                }
             }
         }
 
@@ -944,36 +1070,12 @@ namespace Coax.Desktop.Controls
                 return;
             }
 
-            // If we have realised elements and a valid StartU then try to use this information to
-            // get the anchor element.
-            if (_realizedElements?.StartU is { } u && !double.IsNaN(u))
-            {
-                var orientation = Orientation;
-
-                for (var i = 0; i < _realizedElements.Elements.Count; ++i)
-                {
-                    if (_realizedElements.Elements[i] is not { } element)
-                        continue;
-
-                    var sizeU = orientation == Orientation.Horizontal ?
-                        element.DesiredSize.Width :
-                        element.DesiredSize.Height;
-                    var endU = u + sizeU;
-
-                    if (endU > viewportStartU && u < viewportEndU)
-                    {
-                        index = _realizedElements.FirstIndex + i;
-                        position = u;
-                        return;
-                    }
-
-                    u = endU;
-                }
-            }
-
-            // We don't have any realized elements in the requested viewport, or can't rely on
-            // StartU being valid. Walk the per-item height cache from the panel origin: real
-            // heights for rows measured before, DefaultItemHeight for rows seen for the first time.
+            // Anchor 一律从逐行高度缓存从头累加：已测量行用实测高度，未测量行用估算。
+            // 旧实现用 _realizedElements.StartU + DesiredSize 沿实现区间走，这份「排列位置」与
+            // 高度模型会长期分叉：行在实现窗口外换了内容后，缓存已经更新，StartU 仍带着上一次
+            // 排列的绝对位置；一旦该行重新实现并重排，位置整段跳变（慢滚里观测到的 553/663 px
+            // 就是旧排列位置向模型位置一次性对齐的那一段）。列表已被行窗口限制在数百行，
+            // 每次从原点累加与 CalculateDesiredSize 的全表累加同量级。
             var positionU = 0.0;
             var startIndex = 0;
 
@@ -1394,6 +1496,18 @@ namespace Coax.Desktop.Controls
             var oldViewportEnd = vertical ? _viewport.Bottom : _viewport.Right;
             var oldExtendedViewportStart = vertical ? _lastMeasuredExtendedViewport.Top : _lastMeasuredExtendedViewport.Left;
             var oldExtendedViewportEnd = vertical ? _lastMeasuredExtendedViewport.Bottom : _lastMeasuredExtendedViewport.Right;
+
+            // 隐藏桌面 / 合成器瞬时给出空视口时保持上一帧视口：整表按原点重排会让
+            // extent 先塌一截、滚动被夹到底部，正是「往上翻却跳回下方」的来源之一。
+            if (e.EffectiveViewport.Width <= 0 || e.EffectiveViewport.Height <= 0)
+            {
+                if (_viewport.Width > 0 && _viewport.Height > 0)
+                {
+                    if (Services.StartTrace.Enabled)
+                        Services.StartTrace.Mark($"panel.viewport.ignore empty keep={_viewport.Top:0}..{_viewport.Bottom:0}");
+                    return;
+                }
+            }
 
             // Update current viewport
             _viewport = e.EffectiveViewport.Intersect(new(Bounds.Size));
