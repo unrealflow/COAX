@@ -39,6 +39,11 @@ $mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
 $hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
+# AOT 工具链走 NuGet 运行时包，版本默认跟随本机 SDK。SDK 10.0.300 自带 ILCompiler 10.0.8，
+# 命中 GHSA-p3jp-9v83-76w9（NU1903，patched 10.0.14）。固定到 10.0.16（与 CI 的 SDK 10.0.405 一致），
+# 这样旧 SDK 也能取到已修复的 ILCompiler / NativeAOT 运行时包；SDK 升到更高补丁后再抬这个值。
+$runtimeFrameworkVersion = '10.0.16'
+
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop "Coax.Desktop\conpty\$Runtime\conpty.dll"
 if (-not (Test-Path -LiteralPath $conptyDll)) {
@@ -60,6 +65,7 @@ $publishArgs = @(
     # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
     # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
     "-p:NuGetLockFilePath=$desktopLock",
+    "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
     '-p:PublishAot=true',
     '-p:PublishTrimmed=true',
     '-p:TrimMode=full',
@@ -85,6 +91,7 @@ if (-not $SkipMockAgent) {
         # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
         # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
         "-p:NuGetLockFilePath=$mockLock",
+        "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
         '-p:PublishAot=true',
         '-p:PublishTrimmed=true',
         '-p:TrimMode=full',
@@ -114,6 +121,7 @@ if (-not $SkipMockAgent) {
         '--self-contained', 'true',
         # AOT 的隐式包写独立锁文件，不污染 IL 链路的 packages.lock.json。
         "-p:NuGetLockFilePath=$hostLock",
+        "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
         '-p:PublishAot=true',
         '-p:PublishTrimmed=true',
         '-p:TrimMode=full',
@@ -159,6 +167,7 @@ if (-not $SkipSpike) {
         # AOT 的隐式包（ILCompiler / ILLink）写进独立锁文件，不污染 IL 链路的 packages.lock.json：
         # 后者一旦多出这两项，IL 的 --locked-mode restore 会报 NU1004。
         "-p:NuGetLockFilePath=$spikeLock",
+        "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
         '-p:PublishAot=true',
         '-p:PublishTrimmed=true',
         '-p:TrimMode=full',
