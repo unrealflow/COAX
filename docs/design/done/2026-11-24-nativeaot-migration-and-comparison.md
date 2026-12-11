@@ -71,6 +71,8 @@
 
 要点：
 
+- **AOT 工具链固定 `RuntimeFrameworkVersion=10.0.16`**：`publish-aot.ps1` 的 Desktop / MockAgent / AcpHost / Spike 四处 `dotnet publish` 统一加 `-p:RuntimeFrameworkVersion=10.0.16`。SDK `10.0.300` 默认解析 `Microsoft.DotNet.ILCompiler 10.0.8`，命中 GHSA-p3jp-9v83-76w9（restore 报 `NU1903`），修复版本为 `10.0.14`；`10.0.16` 与 CI（`setup-dotnet 10.0.x`，当前 SDK 10.0.405）一致。实测旧 SDK 上固定后 `project.assets.json` 与 `artifacts\aot-lock\Coax.Desktop.lock.json` 均解析到 `10.0.16`，Desktop AOT 发布（`-SkipMockAgent -SkipSpike`）日志中 `warning` / `NU19` 行数为 0，产物 66.9 MiB。SDK 补丁升级后再抬这个值。
+
 - **不启用 `PublishSingleFile`**：AOT 产物本身就是原生单 exe；再叠加单文件会在首次启动解压原生库，并和随包 `conpty\` 目录语义冲突。
 - **PDB**：`StripSymbols=true` + 发布后删除残留 `*.pdb`。未开 `DebugType=none` 时探测目录曾达 283–291 MiB（`Coax.Desktop.pdb` 135 MB、`libSkiaSharp.pdb` 80 MB、`libHarfBuzzSharp.pdb` 20 MB）；收口后 64.99 MiB。
 - **不启用 `InvariantGlobalization` / `InvariantTimezone`**：二者把 `CurrentCulture` 固定成不变文化、`TimeZoneInfo.Local` 固定成 UTC。本机（en-US / China Standard Time）实测：界面里 `ToLocalTime()` 的时刻比真实时间早 8 小时，`date "D"` 由 `Friday, November 27, 2026` 退化为 `Friday, 27 November 2026`，百分比由 `50%` 变成 `50 %`，`StringComparer.CurrentCulture` 的排序也换了（`_x | A | á | b | 张 | 王` → `A | _x | b | á | 张 | 王`）。打开系统文化只多 0.23 MiB（37.89 → 38.12 MiB），不值得换这些行为差异。判据与结果见 §7.4。
