@@ -67,6 +67,10 @@ public static class CoaxFonts
         res["CoaxOverlayW640"] = TextScale.Point(640);
         res["CoaxOverlayW880"] = TextScale.Point(880);
         res["CoaxOverlayW980"] = TextScale.Point(980);
+        // 内容列上限与字号同倍率（基数见 MainWindow.FlyoutLayout 的 ComposerMaxWidthBase /
+        // ChatColumnMaxWidthBase）：XAML 的 MaxWidth 也要跟着放大，否则命令式写入的宽度被它夹回 952。
+        res["CoaxComposerMaxWidth"] = TextScale.Point(952);
+        res["CoaxChatColumnMaxWidth"] = TextScale.Point(920);
 
         // 浮层上限先给一个保守值；窗口起来后由 MainWindow 的 SizeChanged 按实际宽度更新。
         if (!res.ContainsKey("CoaxOverlayMaxW")) res["CoaxOverlayMaxW"] = 1200.0;
