@@ -7,7 +7,9 @@ namespace Coax.Spike;
 /// <c>terminal-decode</c>：终端输出解码的回归矩阵。钉住两条历史故障：
 /// 1) GB18030 取自 System.Text.Encoding.CodePages，未注册 provider 时静态初始化抛异常，
 ///    整个类型不可用、泵线程随之停摆（终端出现第一个非 ASCII 字符后永久无输出，grok 的 TUI 就是这样全黑）；
-/// 2) TUI 帧整段没有换行，若判定要等 4 KiB，小帧（--minimal / 增量重绘）会一直不出字。
+/// 2) TUI 帧整段没有换行，若判定要等 4 KiB，小帧（--minimal / 增量重绘）会一直不出字；
+/// 3) 读块正好停在完整汉字末尾时，判定若把该字的首字节留在样本里，合法 UTF-8 会被判成非法并落到
+///    GB18030，此后整场输出乱码（git 中文提交信息偶现乱码的根因）。
 /// </summary>
 internal static class TerminalDecodeScenario
 {
@@ -64,6 +66,23 @@ internal static class TerminalDecodeScenario
         var p2 = d4.Push(box.AsSpan(box.Length - 1));
         var joined = p1 + p2;
         Check("跨块 UTF-8 续接", joined.Contains('╭') && !joined.Contains('\uFFFD'), $"out='{joined}'");
+
+        // —— 4b) 读块以完整汉字结尾、且样本里已有换行：必须仍判 UTF-8 ——
+        // 判定只剔除续接字节、把首字节留在样本里时，合法前缀会被判成非法，落到 GB18030 后整段乱码。
+        var d4b = new TerminalTextDecoder();
+        var chinese = "docs: 补充并行工作区合并\r\n后回到同一基线";
+        var tailOut = d4b.Push(Encoding.UTF8.GetBytes(chinese));
+        Check("以完整汉字结尾判 UTF-8", tailOut == chinese, $"out='{tailOut}'");
+
+        // —— 4c) 管道切块正好停在汉字边界、换行在下一块（真实偶现的读块形态） ——
+        var d4c = new TerminalTextDecoder();
+        var line = "backup-pre-rebase e6c6691 docs: 补充并行工作区合并后回到同一基线的步骤\r\n";
+        var lineBytes = Encoding.UTF8.GetBytes(line);
+        var head = Encoding.UTF8.GetByteCount("backup-pre-rebase e6c6691 docs: 补充并行工作区合并后回到同一基线的步骤");
+        var partA = d4c.Push(lineBytes.AsSpan(0, head));
+        var partB = d4c.Push(lineBytes.AsSpan(head));
+        var joinedLine = partA + partB;
+        Check("汉字边界切块续接判 UTF-8", joinedLine == line, $"out='{joinedLine}'");
 
         // —— 5) 任意字节不抛异常（一次异常就能带走整条泵线程） ——
         var d5 = new TerminalTextDecoder();
