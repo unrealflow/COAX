@@ -141,7 +141,10 @@ public sealed class TerminalTextDecoder
         return false;
     }
 
-    /// <summary>去掉末尾最多 3 个仍可能属于同一 UTF-8 字符的字节，避免把拆包误判成 GB18030。</summary>
+    /// <summary>
+    /// 剔除末尾的多字节字符（完整字符与拆包残片都剔除，最多 4 个字节），只留确定完整的 UTF-8 前缀：
+    /// 样本以完整汉字结尾时若保留首字节，严格校验会失败，判定会误落到 GB18030。
+    /// </summary>
     private static ReadOnlySpan<byte> TrimIncompleteUtf8(byte[] bytes)
     {
         var end = bytes.Length;
@@ -157,7 +160,9 @@ public sealed class TerminalTextDecoder
                 >= 0xC0 => 2,
                 _ => 1,
             };
-            if (need > 1 && back + 1 < need) end--;                  // 序列还没收齐
+            // 多字节字符的首字节也要剔除：完整的尾字符留在样本里会让合法 UTF-8 前缀被判成非法，
+            // 判定随即落到 GB18030，整段中文变乱码（读块正好停在汉字末尾时偶现）。
+            if (need > 1) end--;
             break;
         }
         return bytes.AsSpan(0, end);
