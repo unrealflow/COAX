@@ -4168,7 +4168,7 @@ public partial class MainWindow
                    $"jumpRight={(jump is null || jumpAt is null ? -1 : jumpAt.Value.X + jump.Bounds.Width):0.#} " +
                    $"planRight={(plan is null || planAt is null ? -1 : planAt.Value.X + plan.Bounds.Width):0.#} " +
                    $"planVisible={plan?.IsEffectivelyVisible} " +
-                   $"expectedRightEdge={(paneMid < 0 ? -1 : paneMid + 877 / 2 - 14):0.#}";
+                   $"expectedRightEdge={(paneMid < 0 || header is null ? -1 : paneMid + ChatColumnWidthFor(header.Bounds.Width) / 2 - 14):0.#}";
         }));
 
         await CaptureAsync("00s-chat-column-wide", report);

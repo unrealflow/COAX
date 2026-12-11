@@ -62,13 +62,13 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 会话栏内容列：会话流 / 粘性提示 / 变更条与输入卡共用同一条居中列
-    /// （dsh 的 877 列；右栏打开时中栏 ≤ 909，这一列等价于铺满）。右侧浮动件按同一列的右缘定位。
+    /// 会话栏内容列：会话流 / 粘性提示 / 变更条共用一条居中列，封顶 <see cref="ChatColumnMaxWidth"/>（dsh 920）。
+    /// 输入卡单独封顶 952；右栏打开、中栏不足时这一列等价于铺满。右侧浮动件按同一列的右缘定位。
     /// </summary>
     private void ApplyChatColumnWidths(double chat, bool dragging)
     {
         if (!double.IsFinite(chat) || chat <= 0) return;
-        var width = ComposerWidthFor(chat);
+        var width = ChatColumnWidthFor(chat);
         // 拖动中与输入卡同样按 24px 量化，两者的中线才不会来回抖。
         if (dragging) width = Math.Round(width / 24) * 24;
         SetCardWidth(TranscriptColumn, width);
@@ -94,6 +94,9 @@ public partial class MainWindow : Window
 
     private static double ComposerWidthFor(double available) =>
         Math.Min(ComposerMaxWidth, Math.Max(0, available - ComposerSideInset));
+
+    private static double ChatColumnWidthFor(double available) =>
+        Math.Min(ChatColumnMaxWidth, Math.Max(0, available - ComposerSideInset));
 
     /// <summary>写宽度；初值是 NaN（未设过），所以非有限值必须先归到「要写」这一支。</summary>
     private static bool SetCardWidth(Control? target, double width)
