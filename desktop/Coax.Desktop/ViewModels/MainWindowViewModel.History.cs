@@ -700,7 +700,8 @@ public partial class MainWindowViewModel
 
     private async Task ExportAsync()
     {
-        var dir = Path.Combine(SharedConfig.Home, "exports");
+        // 导出落到当前工作区的 .vscode/exports，不再写 ~/.chatacp/exports。
+        var dir = Path.Combine(Cwd, ".vscode", "exports");
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, $"coax-{DateTime.Now:yyyyMMdd-HHmmss}.md");
 

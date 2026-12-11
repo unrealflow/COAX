@@ -1722,6 +1722,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// </summary>
     private void ProjectReviewGoal(WorkspaceState workspace, ReviewLoopState snapshot)
     {
+        workspace.ReviewLoopSnapshot = snapshot;
         var goal = snapshot.Goal;
         var next = goal is { MessageId: { Length: > 0 } id } ? FindGoalRow(workspace, id) : null;
         var previous = workspace.GoalRow;
@@ -1730,6 +1731,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         workspace.GoalRow = next;
         if (next is not null && goal is not null)
             next.ApplyGoal(goal.Status, GoalHintFor(snapshot));
+        if (ReferenceEquals(workspace, _state)) NotifyGoalChanged();
     }
 
     /// <summary>撤回行级 Goal 投影：只清回路会让旧气泡继续常亮（重启 / 载入历史时用）。</summary>
@@ -1763,12 +1765,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         {
             ReviewGoalStatus.Active when !snapshot.HasCarrier =>
                 "无可用 Reviewer：先在 Workers 面板创建 reviewer 或 designer+reviewer，目标会在下次正常回合结束时重试",
-            ReviewGoalStatus.Paused => goal.Reason switch
-            {
-                "MAX_ROUNDS" => "目标已暂停（轮次用尽）：点击目标开关继续",
-                "TAKEN_OVER" => "目标已暂停（已被接管）：点击目标开关继续",
-                _ => "目标已暂停（出错停止）：点击目标开关继续",
-            },
+            ReviewGoalStatus.Paused => ReviewGoalText.PausedHint(goal.Reason),
             _ => null,
         };
     }

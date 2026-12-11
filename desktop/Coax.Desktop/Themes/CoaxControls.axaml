@@ -51,6 +51,20 @@
     <Setter Property="ctl:CoaxTextRender.Hinting" Value="None" />
   </Style>
 
+  <!-- 工具提示（Semi 12.1.0.2）：默认 `ToolTipBackground = SemiColorTertiaryActive`
+       （浅灰）+ 黑/白字，与本仓全局 TextBlock 前景（CoaxFg）叠加后是浅底浅字，几乎读不出。
+       这里整块换成主题浮层底 + 正文色，深浅主题都保住对比度；内边距 10,6、最大宽 320 对齐
+       Semi 的浮层档，圆角取本仓的 CoaxRadiusSm（8）。 -->
+  <Style Selector="ToolTip">
+    <Setter Property="Background" Value="{DynamicResource CoaxToolTipBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolTipBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="MaxWidth" Value="320" />
+  </Style>
+
   <!-- ══════════ 页头 ══════════ -->
   <Style Selector="Border.header">
     <Setter Property="Background" Value="{DynamicResource CoaxHeaderBrush}" />
@@ -325,6 +339,20 @@
     <Setter Property="MaxWidth" Value="520" />
   </Style>
 
+  <!-- 目标气泡（ChatACP `.msg.user.is-goal`）：整框紫 22% 底 / 46% 边，标签与圆点转紫 82%；
+       取消态整体转灰（fg 7% / 24%，标签与圆点 muted）。这是「Goal 是否真的设上了」的主信号，
+       气泡右上角的 Goal 键只补充四态细节。Avalonia 同优先级样式按声明顺序取后者，
+       标签与圆点的目标态覆盖写在下方常规前景样式之后。 -->
+  <Style Selector="Border.bubble.user.is-goal">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBubbleBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBubbleBorder}" />
+  </Style>
+
+  <Style Selector="Border.bubble.user.is-goal-cancelled">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBubbleCancelledBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBubbleCancelledBorder}" />
+  </Style>
+
   <Style Selector="Border.bubble.agent">
     <Setter Property="Background" Value="{DynamicResource CoaxAgentBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAgentBorder}" />
@@ -353,6 +381,28 @@
 
   <Style Selector="Border.bubble.user TextBlock.bubbleLabel">
     <Setter Property="Foreground" Value="{DynamicResource CoaxUserLabel}" />
+  </Style>
+
+  <!-- 目标态覆盖必须写在常规前景之后（同优先级取后声明的样式）。
+       圆点不再在模板里写本地 Fill：本地值优先级高于样式，会让下面两条永远不生效。 -->
+  <Style Selector="Ellipse.userMark">
+    <Setter Property="Fill" Value="{DynamicResource CoaxUserLabel}" />
+  </Style>
+
+  <Style Selector="Ellipse.userMark.is-goal">
+    <Setter Property="Fill" Value="{DynamicResource CoaxPurple82}" />
+  </Style>
+
+  <Style Selector="Ellipse.userMark.is-goal-cancelled">
+    <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="Border.bubble.user.is-goal TextBlock.bubbleLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple82}" />
+  </Style>
+
+  <Style Selector="Border.bubble.user.is-goal-cancelled TextBlock.bubbleLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
   <!-- ══════════ spine 行（思考 / 工具）══════════
@@ -2676,6 +2726,142 @@
     <Setter Property="Background" Value="{DynamicResource CoaxRunning62}" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <!-- ══════════ Goal 浮层分区（ChatACP `.goal-head` / `.goal-origin` / `.goal-state` / `.plan-item.goal-item`）══════════
+       浮层里 Goal 是独立的一行：标题 + 来源徽标 + 状态丸，下面一条可点的目标行（点击切换四态），
+       再回到 Plan 列表。数据来自 ReviewLoop 的真实目标，不再拿计划首条冒充。 -->
+  <Style Selector="TextBlock.goalHead">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple80}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Border.goalOrigin">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="TextBlock.goalOriginText">
+    <Setter Property="FontSize" Value="9.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="Border.goalState">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateBg}" />
+  </Style>
+
+  <Style Selector="Border.goalState.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateDoneBg}" />
+  </Style>
+
+  <Style Selector="Border.goalState.paused">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStatePausedBg}" />
+  </Style>
+
+  <Style Selector="Border.goalState.cancelled">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateCancelledBg}" />
+  </Style>
+
+  <Style Selector="TextBlock.goalStateText">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
+  </Style>
+
+  <Style Selector="TextBlock.goalStateText.done">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+
+  <Style Selector="TextBlock.goalStateText.paused">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+
+  <Style Selector="TextBlock.goalStateText.cancelled">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="Button.goalRow">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="4,3" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.12" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+
+  <Style Selector="Button.goalRow:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxPurpleBg14}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder32}" />
+  </Style>
+
+  <Style Selector="Border.goalBox">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Margin" Value="0,3,0,0" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+
+  <Style Selector="Border.goalBox.active">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBoxActive}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBoxActiveBg}" />
+  </Style>
+
+  <Style Selector="Border.goalBox.paused">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBoxPaused}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBoxPausedBg}" />
+  </Style>
+
+  <Style Selector="Border.goalBox.cancelled">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBoxCancelled}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBoxCancelledBg}" />
+  </Style>
+
+  <Style Selector="Border.goalBox.done">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+  </Style>
+
+  <Style Selector="TextBlock.goalRowText">
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxLines" Value="2" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+
+  <Style Selector="TextBlock.goalRowText.done">
+    <Setter Property="Opacity" Value="0.62" />
+  </Style>
+
+  <Style Selector="TextBlock.goalRowText.cancelled">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+
+  <Style Selector="TextBlock.goalEmpty">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Margin" Value="2,2,0,2" />
   </Style>
 
   <!-- ══════════ 第三轮：nx 组件样式补齐 ══════════

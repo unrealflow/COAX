@@ -213,12 +213,8 @@ namespace Coax.Desktop.Controls
                 // - Vertical layouts: U = vertical, V = horizontal
                 var viewport = CalculateMeasureViewport(orientation, items);
 
-                // If the viewport is disjunct then we can recycle everything.
-                if (viewport.viewportIsDisjunct)
-                    _realizedElements.RecycleAllElements(_recycleElement);
-
-                // Do the measure, creating/recycling elements as necessary to fill the viewport. Don't
-                // write to _realizedElements yet, only _measureElements.
+                // 脱节（anchor 落在已实现区间外）时不整窗回收：RealizeElements 按 index 复用与新窗口
+                // 重叠的容器，只回收窗口外的那些；整窗回收会让边缘每跨一行都重建全部视口容器。
                 RealizeElements(items, availableSize, ref viewport);
 
                 // Now swap the measureElements and realizedElements collection.
@@ -776,17 +772,12 @@ namespace Coax.Desktop.Controls
                     out anchorU);
             }
 
-            // Check if the anchor element is not within the currently realized elements.
-            var disjunct = anchorIndex < _realizedElements.FirstIndex ||
-                anchorIndex > _realizedElements.LastIndex;
-
             return new MeasureViewport
             {
                 anchorIndex = anchorIndex,
                 anchorU = anchorU,
                 viewportUStart = viewportStart,
                 viewportUEnd = viewportEnd,
-                viewportIsDisjunct = disjunct,
             };
         }
 
@@ -1601,7 +1592,6 @@ namespace Coax.Desktop.Controls
             public double measuredV;
             public double realizedEndU;
             public int lastIndex;
-            public bool viewportIsDisjunct;
         }
     }
 }

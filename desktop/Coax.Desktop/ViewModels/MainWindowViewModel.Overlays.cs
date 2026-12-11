@@ -747,7 +747,8 @@ public partial class MainWindowViewModel
         var worker = SelectedWorker;
         if (worker is null) return;
 
-        var dir = Path.Combine(SharedConfig.Home, "exports");
+        // 导出落到当前工作区的 .vscode/exports，不再写 ~/.chatacp/exports。
+        var dir = Path.Combine(Cwd, ".vscode", "exports");
         Directory.CreateDirectory(dir);
         var slug = new string(worker.Label
             .Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray()).Trim('_');

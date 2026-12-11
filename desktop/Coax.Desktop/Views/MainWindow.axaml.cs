@@ -66,6 +66,12 @@ public partial class MainWindow : Window
     private int _scrollProbeLoadEarlierTries;
     /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
     private SessionRuntime? _scrollOwner;
+    /// <summary>会话流顶部 Goal/Plan 留白高度，与 `MainWindow.axaml` 里那条 Border 的 Height 同值。</summary>
+    private const double GoalSpacerHeight = 40;
+    private bool _goalSpacerVisible;
+    private double _goalSpacerShiftPending;
+    /// <summary>留白翻转时属于哪条会话：同帧换了宿主说明是切会话，滚动位置由恢复路径决定。</summary>
+    private SessionRuntime? _goalSpacerOwner;
     private Controls.TranscriptSelection? _transcriptSelection;
     private ScrollViewer? _workerTranscriptScroll;
     private System.Collections.Specialized.INotifyCollectionChanged? _workerTranscriptSource;

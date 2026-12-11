@@ -653,7 +653,7 @@ public partial class MainWindow : Window
     [
         "header", "brandTitle", "brandSubtitle", "agentLabel", "statusPill", "statusText", "iconBtn", "usageText",
         "fileMenuBtn", "composerInput", "paneTab",
-        "bubble", "user", "assistant", "bubbleLabel", "body", "msgCopy", "copied",
+        "bubble", "user", "assistant", "bubbleLabel", "userMark", "body", "msgCopy", "copied",
         "loadEarlier", "emptyState", "emptyArt", "emptyMark", "emptyTitle", "emptyHint",
         "emptyGlow", "emptyRing", "brandMark", "emptyBody", "suggestionChips", "suggestionChip",
         "rail", "bead", "batchBead", "statusLane", "toolSummary", "thoughtToggle", "toolDetail",

@@ -20,6 +20,38 @@ public enum ReviewGoalStatus
 public sealed record ReviewGoal(
     string? MessageId, string Text, ReviewGoalStatus Status, int Round, string? Reason);
 
+/// <summary>四态的中文标签与点击提示（气泡 Goal 键、浮层 Goal 行、胶囊共用一套文案）。</summary>
+public static class ReviewGoalText
+{
+    /// <summary>状态丸文案（对齐 ChatACP goalStateLabel）。</summary>
+    public static string StateLabel(ReviewGoalStatus status) => status switch
+    {
+        ReviewGoalStatus.Active => "进行中",
+        ReviewGoalStatus.Paused => "已暂停",
+        ReviewGoalStatus.Done => "已完成",
+        ReviewGoalStatus.Cancelled => "已取消",
+        _ => "未设置",
+    };
+
+    /// <summary>点击提示（对齐 ChatACP goalToggleTitle）。</summary>
+    public static string Tip(ReviewGoalStatus status) => status switch
+    {
+        ReviewGoalStatus.Active => "目标进行中（点击取消）",
+        ReviewGoalStatus.Paused => "目标已暂停（点击继续）",
+        ReviewGoalStatus.Done => "目标已完成（点击取消）",
+        ReviewGoalStatus.Cancelled => "目标已取消（点击重新启用）",
+        _ => "设为复核目标（此消息将成为后续回合的验收基准）",
+    };
+
+    /// <summary>暂停原因 → 提示行（气泡下方与浮层 Goal 行共用）。</summary>
+    public static string PausedHint(string? reason) => reason switch
+    {
+        "MAX_ROUNDS" => "目标已暂停（轮次用尽）：点击目标开关继续",
+        "TAKEN_OVER" => "目标已暂停（已被接管）：点击目标开关继续",
+        _ => "目标已暂停（出错停止）：点击目标开关继续",
+    };
+}
+
 /// <summary>一次点击 / 状态迁移要让回路做的动作。</summary>
 public enum ReviewGoalAction
 {
