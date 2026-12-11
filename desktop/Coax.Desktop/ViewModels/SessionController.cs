@@ -518,6 +518,8 @@ public sealed class SessionController
                                     ? runtime.TurnAssistantText
                                     : runtime.TurnAssistant.ToString());
                 NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
+                // 成功真实用户回合：把 Primary 输出交给本工作区的 turn 作业（失败回合不触发）。
+                if (ok) _host.OnPrimaryTurnCompleted(runtime, agentText, turnSeq);
             }
         }
 
@@ -1062,6 +1064,9 @@ public interface ISessionControllerHost
 
     /// <summary>没有续跑时的收尾：触发复核捕获并排空本会话队列。</summary>
     void OnTurnIdle(SessionRuntime runtime);
+
+    /// <summary>成功用户回合结束：把 Primary 输出交给自动化 turn 作业。</summary>
+    void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq);
 
     /// <summary>记录第 N 次续跑。</summary>
     void LogAutoContinueAttempt(int count, string prompt);

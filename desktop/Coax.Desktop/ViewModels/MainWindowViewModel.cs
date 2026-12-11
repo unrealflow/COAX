@@ -1778,7 +1778,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         var sb = new StringBuilder();
         sb.Append("# Coax session\n\n");
-        AppendTranscriptMarkdown(sb, runtime?.Rows ?? Rows);
+        TranscriptMarkdown.Append(sb, runtime?.Rows ?? Rows);
         return sb.ToString();
     }
 

@@ -304,6 +304,10 @@
               <TextBox Classes="field" Text="{Binding DraftPrompt}" AcceptsReturn="True" MinHeight="88"
                        TextWrapping="Wrap" PlaceholderText="说明要 agent 做什么、产出什么" />
 
+              <TextBlock Classes="fieldLabel" Text="触发方式" />
+              <ComboBox Classes="field" ItemsSource="{Binding TriggerOptions}"
+                        SelectedIndex="{Binding DraftTriggerIndex}" HorizontalAlignment="Stretch" />
+
               <TextBlock Classes="fieldLabel" Text="关联工作区" />
               <ComboBox Classes="field" ItemsSource="{Binding WorkspaceOptions}"
                         SelectedItem="{Binding DraftWorkspace}" HorizontalAlignment="Stretch">
@@ -314,8 +318,8 @@
                 </ComboBox.ItemTemplate>
               </ComboBox>
 
-              <TextBlock Classes="fieldLabel" Text="运行时间" />
-              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <TextBlock Classes="fieldLabel" Text="运行时间" IsVisible="{Binding ShowSchedule}" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowSchedule}">
                 <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding RepeatOptions}"
                           SelectedIndex="{Binding DraftRepeatIndex}" HorizontalAlignment="Stretch" />
                 <TextBox Grid.Column="1" Classes="field" Text="{Binding DraftTime}"
@@ -327,15 +331,33 @@
               <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftCron}"
                        IsVisible="{Binding IsCustom}" PlaceholderText="分 时 日 月 周，例如 0 9 * * 1-5" />
 
-              <TextBlock Classes="fieldLabel" Text="前置检查（可选）" Margin="0,12,0,5" />
+              <TextBlock Classes="fieldLabel" Text="前置检查（可选）" Margin="0,12,0,5"
+                         IsVisible="{Binding ShowSchedule}" />
               <TextBox Classes="field" Text="{Binding DraftPrecheck}"
+                       IsVisible="{Binding ShowSchedule}"
                        PlaceholderText="PowerShell 命令；退出码非 0 则跳过本次" />
 
-              <TextBlock Classes="fieldLabel" Text="错过宽限（分钟）" />
-              <TextBox Classes="field" Text="{Binding DraftGraceMinutes}" PlaceholderText="0 = 不启用" />
+              <TextBlock Classes="fieldLabel" Text="错过宽限（分钟）" IsVisible="{Binding ShowSchedule}" />
+              <TextBox Classes="field" Text="{Binding DraftGraceMinutes}"
+                       IsVisible="{Binding ShowSchedule}" PlaceholderText="0 = 不启用" />
+
+              <StackPanel IsVisible="{Binding IsTurnJob}" Margin="0,12,0,0">
+                <TextBlock Classes="fieldLabel" Text="执行目标（可选）" />
+                <TextBox Classes="field" Text="{Binding DraftTask}"
+                         PlaceholderText="tasks.json 的 label；与脚本二选一" />
+                <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftScript}"
+                         PlaceholderText="脚本命令；与任务二选一" />
+                <TextBlock Classes="fieldLabel" Text="喂给脚本的输入" />
+                <ComboBox Classes="field" ItemsSource="{Binding InputOptions}"
+                          SelectedIndex="{Binding DraftInputIndex}" HorizontalAlignment="Stretch" />
+              </StackPanel>
+
+              <TextBlock Classes="fieldLabel" Text="飞书渠道（可选）" />
+              <TextBox Classes="field" Text="{Binding DraftChannels}"
+                       PlaceholderText="渠道名，逗号分隔；空 = 全部默认渠道" />
 
               <CheckBox Content="到点直接续到当前空闲会话" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
-                        FontSize="12" />
+                        FontSize="12" IsVisible="{Binding ShowSchedule}" />
               <CheckBox Content="创建后立即开启" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
                         FontSize="12" />
             </StackPanel>

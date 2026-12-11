@@ -762,7 +762,7 @@ public partial class MainWindowViewModel
         sb.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append('\n');
         sb.Append("- worker: ").Append(worker.Id).Append(" (").Append(worker.Duty).Append(")\n");
         sb.Append("- cwd: ").Append(worker.Cwd).Append("\n\n");
-        AppendTranscriptMarkdown(sb, WorkerTranscript);
+        TranscriptMarkdown.Append(sb, WorkerTranscript);
 
         await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
         Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));

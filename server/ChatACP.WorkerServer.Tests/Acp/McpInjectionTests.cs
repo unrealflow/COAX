@@ -108,19 +108,19 @@ public class McpInjectionTests
     }
 
     [Fact]
-    public void Wci_Entry_Requires_Bridge_Coordinates()
+    public void Wci_Entry_Never_Injects_Retired_Query_Server()
     {
+        // chatacp-wci 已于 2026-12-08 在 ChatACP 退役，COAX 同步：任何配置都不再注入。
         var servers = AgentManager.BuildSessionMcpServers(Args(entry: new AgentEntry { Name = "test", Wci = true }));
-        var wci = Find(servers, "chatacp-wci");
-        Assert.NotNull(wci);
-        var env = EnvMap(wci!);
-        Assert.Equal("http://127.0.0.1:9999", env["CHATACP_WORKERS_URL"]);
-        Assert.Equal("bridge-tok", env["CHATACP_WORKERS_TOKEN"]);
+        Assert.Null(Find(servers, "chatacp-wci"));
+        // entry.wci 仍保留 host_context 自动带上语义。
+        Assert.NotNull(Find(servers, "chatacp-context"));
 
         var noBridge = AgentManager.BuildSessionMcpServers(Args(
             a => { a.BridgeUrl = ""; a.BridgeToken = ""; },
             entry: new AgentEntry { Name = "test", Wci = true }));
         Assert.Null(Find(noBridge, "chatacp-wci"));
+        Assert.Null(Find(noBridge, "chatacp-context"));
     }
 
     [Fact]

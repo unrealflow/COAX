@@ -119,6 +119,9 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void OnTurnIdle(SessionRuntime runtime) => _vm.OnTurnIdle(runtime);
 
+    public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) =>
+        _vm.OnPrimaryTurnCompleted(runtime, agentText, userTurnSeq);
+
     public void LogAutoContinueAttempt(int count, string prompt) => _vm.LogAutoContinueAttempt(count, prompt);
 
     public void OnLoadRejectedBusy() => _vm.OnLoadRejectedBusy();

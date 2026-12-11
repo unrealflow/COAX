@@ -17,6 +17,9 @@ public sealed class WorkspaceRuntimeOptions
     public required Func<JsonObject> AppSnapshot { get; init; }
     public required Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; init; }
 
+    /// <summary>session_export：(caller, workerId, cwd, includeThoughts, ct) → 导出结果 JSON。</summary>
+    public Func<string, string?, string?, bool, CancellationToken, Task<JsonObject>>? ExportSession { get; init; }
+
     /// <summary>F5：CLI 的 goto / click 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
     public Action<string, string>? GoTo { get; init; }
     public Func<string, bool>? Click { get; init; }
@@ -101,7 +104,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
         var log = options.Log;
         Memory = new MemoryStore(Cwd);
-        Changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore(), Memory);
+        Changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore());
         var terminalState = options.State;
         var workspaceName = WorkspaceLabel(Cwd);
         Bridge = new HostToolBridge(options.Session, Cwd, message => log(message, "bridge"),
@@ -185,6 +188,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             AskUser = options.AskUser,
             AppSnapshot = options.AppSnapshot,
             ChangeSnapshot = options.ChangeSnapshot,
+            ExportSession = options.ExportSession,
             ReadTerminal = (tabId, maxLines, includeScrollback, ct) =>
                 ReadTerminalAsync(options.Post, terminalState, tabId, maxLines, includeScrollback, ct),
             ReadTerminalHistory = (tabId, maxCommands, ct) =>

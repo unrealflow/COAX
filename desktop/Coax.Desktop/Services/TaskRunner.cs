@@ -17,10 +17,19 @@ public sealed record TaskDefinition(
     string? ShellExecutable);
 
 /// <summary>任务执行结果；<see cref="Output"/> 已合并 stdout 与 stderr。</summary>
-public sealed record TaskRunResult(bool Ok, int? ExitCode, string Output, string? Error, long DurationMs);
+/// <param name="LogPath">验证日志 <c>.chatacp/validation/last.log</c>（仅 <see cref="TaskRunOptions.LogLabel"/> 非空时写）。</param>
+public sealed record TaskRunResult(
+    bool Ok, int? ExitCode, string Output, string? Error, long DurationMs, string? LogPath = null);
 
 /// <summary>一次执行的预算：超时与日志上限（Alignment：<c>chatacp.validation.timeoutMs/maxLogBytes</c>）。</summary>
-public sealed record TaskRunOptions(int TimeoutMs = 600_000, int MaxLogBytes = 0)
+/// <param name="InputText">喂给脚本的正文（Primary 输出）；非空时走 stdin + 临时文件 + 环境变量三路。</param>
+/// <param name="InputLabel">临时输入文件名标签（默认 input）。</param>
+/// <param name="ExtraEnv">额外环境变量（如 <c>CHATACP_TURN_ID</c>）。</param>
+/// <param name="LogLabel">非空时把输出写成 <c>.chatacp/validation/&lt;label&gt;-&lt;ts&gt;.log</c> 与 <c>last.log</c>。</param>
+public sealed record TaskRunOptions(
+    int TimeoutMs = 600_000, int MaxLogBytes = 0,
+    string? InputText = null, string? InputLabel = null,
+    IReadOnlyDictionary<string, string>? ExtraEnv = null, string? LogLabel = null)
 {
     public static TaskRunOptions Default { get; } = new();
 }
@@ -31,6 +40,9 @@ public sealed record TaskRunOptions(int TimeoutMs = 600_000, int MaxLogBytes = 0
 /// </summary>
 public sealed class TaskRunner
 {
+    /// <summary>Windows 环境块上限 32767；留余量，超过只走文件与 stdin（对齐 ChatACP 8 KiB）。</summary>
+    private const int InlineInputMaxBytes = 8 * 1024;
+
     private readonly string _root;
     private readonly Action<string>? _log;
 
@@ -161,19 +173,31 @@ public sealed class TaskRunner
 
         var timeoutMs = options.TimeoutMs > 0 ? options.TimeoutMs : TaskRunOptions.Default.TimeoutMs;
         var workDir = ResolveCwd(cwd);
+        // 日志头用：cmd 走 /c 整行，process 走 exe + args；与真正启动的命令行一致。
+        var commandLine = args.Count == 0 ? command : command + " " + string.Join(' ', args);
         var psi = new ProcessStartInfo
         {
             WorkingDirectory = workDir,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            RedirectStandardInput = options.InputText is not null,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardInputEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
         if (env is not null)
         {
             foreach (var kv in env) psi.Environment[kv.Key] = Expand(kv.Value, env);
+        }
+        if (options.ExtraEnv is not null)
+        {
+            foreach (var kv in options.ExtraEnv) psi.Environment[kv.Key] = kv.Value;
+        }
+        if (options.InputText is not null)
+        {
+            PrepareInput(options, psi);
         }
 
         if (useShell)
@@ -215,6 +239,19 @@ public sealed class TaskRunner
 
         var outTask = process.StandardOutput.ReadToEndAsync();
         var errTask = process.StandardError.ReadToEndAsync();
+        if (options.InputText is not null)
+        {
+            // 先读 stdout / stderr 再写 stdin：只写不读会让子进程的输出管道塞满。
+            try
+            {
+                await process.StandardInput.WriteAsync(options.InputText).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[tasks] 写入 stdin 失败：{ex.GetType().Name}");
+            }
+        }
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeoutMs);
 
@@ -238,12 +275,85 @@ public sealed class TaskRunner
         {
             var reason = ct.IsCancellationRequested ? "已取消" : $"任务超时（{timeoutMs / 1000.0:0.#} 秒）";
             _log?.Invoke($"[tasks] {reason}：{command}");
-            return new TaskRunResult(false, null, merged, reason, sw.ElapsedMilliseconds);
+            return AttachLog(new TaskRunResult(false, null, merged, reason, sw.ElapsedMilliseconds));
         }
 
         var code = process.ExitCode;
         _log?.Invoke($"[tasks] exit={code} ({sw.ElapsedMilliseconds}ms)：{command}");
-        return new TaskRunResult(code == 0, code, merged, null, sw.ElapsedMilliseconds);
+        return AttachLog(new TaskRunResult(code == 0, code, merged, null, sw.ElapsedMilliseconds));
+
+        // 自动化作业执行时落一份验证日志：飞书卡片脚注与事后排查都指向 last.log。
+        TaskRunResult AttachLog(TaskRunResult result)
+        {
+            if (string.IsNullOrWhiteSpace(options.LogLabel)) return result;
+            try
+            {
+                var dir = Path.Combine(_root, ".chatacp", "validation");
+                Directory.CreateDirectory(dir);
+                var label = SanitizeLabel(options.LogLabel);
+                var stamp = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH-mm-ss-fff");
+                var archive = Path.Combine(dir, label + "-" + stamp + ".log");
+                var last = Path.Combine(dir, "last.log");
+                var body = result.Output.Length == 0
+                    ? ""
+                    : result.Output + (result.Output.EndsWith('\n') ? "" : "\n");
+                var text = "[chatacp] validation start " + DateTimeOffset.UtcNow.ToString("O") + "\n" +
+                           "[chatacp] cwd: " + workDir + "\n" +
+                           "[chatacp] command: " + commandLine + "\n" +
+                           body +
+                           "\n[chatacp] exitCode=" + (result.ExitCode?.ToString() ?? "null") + "\n" +
+                           (result.Error is null ? "" : "[chatacp] error: " + result.Error + "\n") +
+                           "[chatacp] durationMs=" + result.DurationMs + "\n";
+                var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+                File.WriteAllText(archive, text, utf8);
+                File.WriteAllText(last, text, utf8);
+                return result with { LogPath = last };
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[tasks] 写入验证日志失败：{ex.GetType().Name}");
+                return result;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 脚本输入三路投递（对齐 ChatACP <c>taskRunner.ts</c>）：临时文件路径、字节数、小文本内联。
+    /// stdin 由调用方在进程启动后写入。
+    /// </summary>
+    private void PrepareInput(TaskRunOptions options, ProcessStartInfo psi)
+    {
+        var text = options.InputText!;
+        var bytes = Encoding.UTF8.GetByteCount(text);
+        psi.Environment["CHATACP_PRIMARY_OUTPUT_BYTES"] = bytes.ToString();
+        try
+        {
+            var dir = Path.Combine(_root, ".chatacp", "validation");
+            Directory.CreateDirectory(dir);
+            var label = SanitizeLabel(options.InputLabel);
+            var path = Path.Combine(dir, $"primary-input-{label}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt");
+            File.WriteAllText(path, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            psi.Environment["CHATACP_PRIMARY_OUTPUT_FILE"] = path;
+            if (bytes <= InlineInputMaxBytes) psi.Environment["CHATACP_PRIMARY_OUTPUT"] = text;
+        }
+        catch (Exception ex)
+        {
+            // 文件写失败仍允许 stdin 送达，与 ChatACP 一致。
+            psi.Environment["CHATACP_PRIMARY_OUTPUT_ERROR"] = ex.Message;
+        }
+    }
+
+    /// <summary>文件名标签：只留 <c>[A-Za-z0-9_.-]</c>，最长 48（对齐 ChatACP sanitizeLabel）。</summary>
+    private static string SanitizeLabel(string? label)
+    {
+        var raw = string.IsNullOrWhiteSpace(label) ? "input" : label;
+        var chars = raw.Select(c =>
+            c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '.' or '-' or '_'
+                ? c
+                : '_').ToArray();
+        var safe = new string(chars).Trim('_');
+        if (safe.Length == 0) safe = "input";
+        return safe.Length > 48 ? safe[..48] : safe;
     }
 
     /// <summary>VS Code 变量展开：<c>${workspaceFolder}</c>、<c>${workspaceRoot}</c>、<c>${env:NAME}</c>。</summary>

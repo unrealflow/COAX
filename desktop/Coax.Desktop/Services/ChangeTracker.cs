@@ -472,16 +472,14 @@ public sealed class ChangeTracker
 {
     private readonly string _cwd;
     private readonly FsSnapshotStore _snapshots;
-    private readonly MemoryStore? _memory;
 
     /// <summary>变更台账的根目录（W5：只含本工作区的文件）。</summary>
     public string Cwd => _cwd;
 
-    public ChangeTracker(string cwd, FsSnapshotStore snapshots, MemoryStore? memory = null)
+    public ChangeTracker(string cwd, FsSnapshotStore snapshots)
     {
         _cwd = cwd;
         _snapshots = snapshots;
-        _memory = memory;
     }
 
     public ObservableCollection<ChangeEntry> Entries { get; } = [];
@@ -649,16 +647,6 @@ public sealed class ChangeTracker
         if (entry.Status == ChangeStatus.Kept) return;
         entry.Status = ChangeStatus.Kept;
         entry.Note = "已保留";
-
-        // E3：保留即一次决策，写进宿主记忆（host_context 的 memory_checkpoint），
-        // 后续 memory_search 能查到“这个改动被保留过”，无需重复确认。
-        var summary = $"保留改动 {entry.FileName}（+{entry.Added} -{entry.Removed}）";
-        if (_memory is not null && !_memory.All().Any(m => string.Equals(m.Summary, summary, StringComparison.Ordinal)))
-        {
-            // 记忆是决策的旁路证据：共享文件被别的进程占着写锁时不让「保留」失败。
-            try { _memory.Append(summary, "primary", [], []); }
-            catch (Exception ex) { StartTrace.Mark($"memory.append-skipped {ex.GetType().Name}"); }
-        }
 
         await Task.CompletedTask.ConfigureAwait(false);
         Resolved?.Invoke(entry, $"保留改动 {entry.FileName}（+{entry.Added} -{entry.Removed}）");

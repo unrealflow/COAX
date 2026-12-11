@@ -714,73 +714,78 @@ public partial class MainWindowViewModel
         if (ActiveSessionTitle.Length > 0) sb.Append("- title: ").Append(ActiveSessionTitle).Append('\n');
         sb.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append("\n\n");
 
-        AppendTranscriptMarkdown(sb, Rows);
+        TranscriptMarkdown.Append(sb, Rows);
 
         await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
         Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));
     }
 
-    /// <summary>
-    /// 会话流 → Markdown，版面冻结成与 ChatACP <c>shared/sessionExportMarkdown.ts</c> 相同的形状：
-    /// <c>## 👤 user</c> / <c>## 🤖 assistant</c> / <c>&gt; 💭 thought:</c> / <c>- 🔧 [status]</c> /
-    /// <c>### 📋 plan</c> / <c>&gt; ⚠️ error:</c>。工具行只留标签与状态（与基准 golden 一致）。
-    /// </summary>
-    private static void AppendTranscriptMarkdown(StringBuilder sb, IEnumerable<TranscriptRow> rows)
+    /// <summary>session_export MCP 入口：按 caller / workerId / cwd 取目标会话并落盘。</summary>
+    private async Task<JsonObject> ExportSessionFromMcpAsync(WorkspaceState state, string caller,
+        string? workerId, string? cwd, bool includeThoughts, CancellationToken ct)
     {
-        foreach (var row in rows)
+        var service = new SessionExportService(state.Cwd,
+            (role, id, targetCwd) => ResolveSessionForExport(state, role, id, targetCwd),
+            line => AddLog(line, "session-export"));
+        var result = await service.ExportAsync(caller, workerId, cwd, includeThoughts, ct).ConfigureAwait(false);
+        return new JsonObject
         {
-            switch (row)
-            {
-                case UserRow u:
-                    sb.Append("## 👤 user\n\n").Append(u.Text).Append("\n\n");
-                    break;
-                case AssistantRow a:
-                    sb.Append("## 🤖 assistant\n\n").Append(a.Text).Append("\n\n");
-                    break;
-                case ThoughtRow t:
-                    var first = t.Text.Length == 0 ? "" : t.Text.Split('\n')[0];
-                    sb.Append("> 💭 thought: ").Append(first).Append("\n\n");
-                    break;
-                case ToolRow tool:
-                    sb.Append("- 🔧 [").Append(StatusSlug(tool.Status)).Append("] ")
-                      .Append(ToolLabel(tool)).Append('\n');
-                    break;
-                case PlanRow plan:
-                    sb.Append("\n### 📋 plan\n\n");
-                    foreach (var entry in plan.Entries)
-                    {
-                        sb.Append("- [").Append(entry.IsDone ? 'x' : ' ').Append("] ")
-                          .Append(entry.Content).Append('\n');
-                    }
-                    sb.Append('\n');
-                    break;
-                case ErrorRow e:
-                    sb.Append("> ⚠️ error: ").Append(e.Text).Append("\n\n");
-                    break;
-                case SystemRow s:
-                    sb.Append("> ⚠️ error: ").Append(s.Text).Append("\n\n");
-                    break;
-            }
+            ["ok"] = result.Ok,
+            ["error"] = result.Error,
+            ["path"] = result.Path,
+            ["relativePath"] = result.RelativePath,
+            ["session_id"] = result.SessionId,
+            ["agent"] = result.AgentName,
+            ["records"] = result.Records,
+            ["bytes"] = result.Bytes,
+            ["exportedAt"] = result.ExportedAt,
+        };
+    }
+
+    /// <summary>primary → 自身会话；worker → 指定 / 焦点 worker 的会话。</summary>
+    private SessionExportSnapshot? ResolveSessionForExport(WorkspaceState state, string caller,
+        string? workerId, string? cwd)
+    {
+        var target = state;
+        if (!string.IsNullOrWhiteSpace(cwd))
+        {
+            var normalized = NormalizeExportPath(cwd);
+            target = _sessionRuntimes
+                .Select(r => r.Workspace)
+                .Where(w => w is not null)
+                .Select(w => w!)
+                .FirstOrDefault(w => string.Equals(NormalizeExportPath(w.Cwd), normalized,
+                    StringComparison.OrdinalIgnoreCase)) ?? state;
         }
+
+        var isWorker = string.Equals(caller, McpPolicy.WorkerCaller, StringComparison.Ordinal)
+                       || !string.IsNullOrWhiteSpace(workerId);
+        if (isWorker)
+        {
+            var pool = target.Runtime?.Workers;
+            if (pool is null) return null;
+            var item = workerId is { Length: > 0 }
+                ? pool.List().FirstOrDefault(w => string.Equals(w.WorkerId, workerId, StringComparison.Ordinal))
+                : pool.List().FirstOrDefault();
+            if (item is null) return null;
+            var localId = pool.ActiveSessionLocalId(item.WorkerId) ?? "";
+            var rows = pool.Messages(item.WorkerId, localId)
+                .Select(m => ToTranscriptRow(m, item.Cwd ?? target.Cwd)).ToList();
+            return new SessionExportSnapshot(item.AgentName, null, item.Label, rows,
+                item.WorkerId, item.Duty, item.Cwd);
+        }
+
+        var runtime = _sessionRuntimes.FirstOrDefault(r => ReferenceEquals(r, target.ActiveSession))
+                      ?? _sessionRuntimes.FirstOrDefault(r => ReferenceEquals(r.Workspace, target));
+        if (runtime is null) return null;
+        return new SessionExportSnapshot(AgentText, runtime.Session.SessionId, runtime.TrajectoryTitle,
+            runtime.Rows.ToList());
     }
 
-    /// <summary>工具状态归一成基准的短词（ok / run / error / pending）。</summary>
-    private static string StatusSlug(string? status) => status?.ToLowerInvariant() switch
+    private static string NormalizeExportPath(string path)
     {
-        "completed" or "complete" or "success" or "ok" => "ok",
-        "failed" or "error" => "error",
-        "pending" or "waiting" => "pending",
-        _ => "run",
-    };
-
-    /// <summary>工具行标签：标题里已经带路径时不重复拼（对齐 ChatACP 的 <c>Edit src/x.ts</c>）。</summary>
-    private static string ToolLabel(ToolRow tool)
-    {
-        if (string.IsNullOrWhiteSpace(tool.Path)) return tool.Title;
-        return tool.Title.Contains(tool.Path, StringComparison.Ordinal)
-            ? tool.Title
-            : tool.Title + " " + tool.Path;
+        try { return Path.GetFullPath(path).TrimEnd('\\', '/'); }
+        catch (Exception) { return path.TrimEnd('\\', '/'); }
     }
-
-
 }
+

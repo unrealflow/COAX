@@ -1296,7 +1296,7 @@ public partial class MainWindow : Window
                 await Task.Delay(300);
                 await ShotAsync(dir, "14e-untracked-diff");
 
-                // E3：Keep = 一次决策 → 写入宿主记忆；同一改动重复保留只留一条（防重复记忆）。
+                // E3：store.json 记忆写入已退役（2026-12-08 决策）：保留改动不再产生记忆条目。
                 var e3Root = Path.Combine(Path.GetTempPath(), "coax-e3-" + Guid.NewGuid().ToString("n")[..8]);
                 try
                 {
@@ -1305,7 +1305,7 @@ public partial class MainWindow : Window
                         Directory.CreateDirectory(e3Root);
                         var store = new Coax.Desktop.Services.MemoryStore(e3Root);
                         var tracker = new Coax.Desktop.Services.ChangeTracker(
-                            e3Root, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore(), store);
+                            e3Root, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore());
                         var file = Path.Combine(e3Root, "keep-note.md");
                         await File.WriteAllTextAsync(file, "after");
                         var entry = tracker.Record(new Coax.Acp.GrokFileWriteEvent(
@@ -1313,14 +1313,14 @@ public partial class MainWindow : Window
                         await tracker.KeepAsync(entry);
                         await tracker.KeepAsync(entry);
                         var entries = store.All();
-                        var summary = entries.FirstOrDefault()?.Summary ?? "";
                         var storeFile = Path.Combine(e3Root, ".vscode", ".wci", "memory", "store.json");
-                        var ok = entries.Count == 1 && summary.Contains("keep-note.md", StringComparison.Ordinal) &&
-                                 File.Exists(storeFile) && entry.Status.ToString() == "Kept";
+                        var ok = entries.Count == 0 && !File.Exists(storeFile) &&
+                                 entry.Status.ToString() == "Kept";
                         File.WriteAllText(Path.Combine(dir, "14d-keep-memory.probe.txt"),
-                            $"workdir={e3Root}\nentries={entries.Count}\nsummary='{summary}'\n" +
+                            $"workdir={e3Root}\nentries={entries.Count}\n" +
                             $"storeFile={storeFile}\nstoreExists={File.Exists(storeFile)}\n" +
-                            $"status={entry.Status}\nnote='{entry.Note}'\nassert={(ok ? "OK" : "FAIL")}\n");
+                            $"status={entry.Status}\nnote='{entry.Note}'\n" +
+                            $"assert={(ok ? "OK" : "FAIL")}\n");
                     });
                 }
                 finally

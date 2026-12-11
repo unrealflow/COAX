@@ -269,6 +269,8 @@ public static class TurnStopScenario
 
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) { }
 
+        public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) { }
+
         public void OnTurnFailed(SessionRuntime runtime, Exception ex) => Console.WriteLine("  [turn] " + ex.Message);
 
         public bool AutoContinueEnabled => NextAutoContinue is not null;
@@ -379,6 +381,7 @@ public static class TurnStopScenario
         public bool IsActive(SessionRuntime runtime) => false;
         public void ApplyRuntimeStatus(SessionRuntime runtime) { }
         public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) { }
+        public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) { }
         public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
         public void OnTurnIdle(SessionRuntime runtime) { }
 

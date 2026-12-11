@@ -18,6 +18,10 @@ public sealed class CronJobRow
         Enabled = job.Enabled;
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
         LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
+        TriggerText = job.IsTurn ? "Primary 回合后" : "定时";
+        TargetText = !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
+            : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
+            : "提醒";
     }
 
     public string Id { get; }
@@ -32,9 +36,13 @@ public sealed class CronJobRow
 
     public string LastText { get; }
 
+    public string TriggerText { get; }
+
+    public string TargetText { get; }
+
     public string EnabledText => Enabled ? "启用" : "停用";
 
-    public string MetaText => $"{Cron} · {EnabledText} · 下次={NextText} · 上次={LastText}";
+    public string MetaText => $"{TriggerText} · {TargetText} · {EnabledText} · 下次={NextText} · 上次={LastText}";
 }
 
 /// <summary>一条到点的 cron 提醒：逐条保存，草稿不被覆盖。</summary>
@@ -289,9 +297,10 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         get
         {
-            var agents = SharedConfig.Agents;
-            var webhook = agents.GetString("automation", "feishuWebhook") ?? agents.GetString("feishu", "webhook");
-            return string.IsNullOrWhiteSpace(webhook) ? "未配置（agents.json）" : "已配置";
+            var channels = FeishuCard.ResolveChannels();
+            if (channels.Count == 0) return "未配置（agents.json automation.channels / feishuWebhook）";
+            var names = string.Join("、", channels.Select(c => c.Name));
+            return $"已配置 {channels.Count} 个渠道：{names}";
         }
     }
 
@@ -303,6 +312,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         foreach (var job in _service.Jobs) Jobs.Add(new CronJobRow(job));
         if (selectedId is not null) SelectedJob = Jobs.FirstOrDefault(j => j.Id == selectedId) ?? Jobs.FirstOrDefault();
         StatusText = $"cron 作业 {Jobs.Count} 个（{Jobs.Count(j => j.Enabled)} 启用） · {CronPath}";
+        OnPropertyChanged(nameof(FeishuText));
     }
 
     [RelayCommand]
@@ -464,9 +474,9 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     [RelayCommand]
     private async Task PushFeishuAsync()
     {
-        StatusText = "飞书推送中…";
+        StatusText = "飞书卡片推送中…";
         var ok = await _service.PushFeishuAsync("Coax 自动化面板", $"cwd={_cwd} · 作业 {Jobs.Count} 个").ConfigureAwait(true);
-        StatusText = ok ? "飞书推送成功" : "飞书推送未执行（未配置 webhook 或请求失败，详见日志）";
+        StatusText = ok ? "飞书卡片已推送" : "飞书卡片未推送（未配置渠道或投递失败，详见日志）";
     }
 
     [RelayCommand]

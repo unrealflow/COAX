@@ -1219,6 +1219,8 @@ public partial class MainWindowViewModel
             AppSnapshot = () => BuildAppSnapshot(state),
             // 快照读 / Keep / Undo 都落在这份状态自己的台账上，后台工作区动不到当前工作区的改动。
             ChangeSnapshot = args => ChangeSnapshotFromMcpAsync(state, args),
+            ExportSession = (caller, workerId, cwd, includeThoughts, ct) =>
+                ExportSessionFromMcpAsync(state, caller, workerId, cwd, includeThoughts, ct),
             ExecutablePath = Program.AgentPath ?? (Program.UseMockAgent ? Program.ResolveMockAgent() : null),
             // worker 与 primary 会话同一条 leader 通道（对齐 ChatACP）：mock agent 不接，
             // 因为 leader 背后是真 grok；--no-leader / --leader-pipe / --leader-socket 一起生效。

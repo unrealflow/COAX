@@ -435,12 +435,21 @@ public sealed class McpBridge : IAsyncDisposable
                 ("action", "string", "list（默认）| keep | undo", false),
                 ("path", "string", "目标文件（缺省且 all=false 时不做任何改动）", false),
                 ("all", "boolean", "true = 对全部待审改动生效", false))),
-            ("search", "用 DeepSeek Search API 搜公网并取结构化结果（title / url / snippet / summary，可选正文）。当前事实、新闻、文档、发布信息用 search；仓库内代码用 wci_search。", Schema(
+            ("search", "用 DeepSeek Search API 搜公网并取结构化结果（title / url / snippet / summary，可选正文）。当前事实、新闻、文档、发布信息用 search；仓库内代码用 memory_search 或终端 grep。", Schema(
                 ("query", "string", "检索词，1–128 字符；支持 site: / -site: / -word / \"phrase\" / lang:zh,en / after: / before:", true),
                 ("count", "number", "返回条数 1–50（默认 10）", false),
                 ("needContent", "boolean", "为每条结果返回页面正文（默认 false）", false),
                 ("oriQuestion", "string", "用户原始问题（1–128 字符），帮助引擎理解意图", false),
                 ("localization", "string", "偏好本地化结果的 IP；留空 = 不指定", false))),
+            ("memory_search", "记忆目录 .vscode/.wci/memory 的字面子串检索：返回每次出现的 {file,line,column,text}；不是语义搜索，也不是正则。", Schema(
+                ("query", "string", "要查找的字面文本（1–256，默认不区分大小写）", true),
+                ("caseSensitive", "boolean", "区分大小写（默认 false）", false),
+                ("limit", "number", "最多返回条数 1–200（默认 50）", false),
+                ("cwd", "string", "工作区目录；缺省 = 当前会话工作区", false))),
+            ("session_export", "把调用方自己的会话导出成 Markdown，写到 <工作区>/sessions-export/session-export-<时间戳>.md。", Schema(
+                ("includeThoughts", "boolean", "包含思考过程（默认 true）", false),
+                ("workerId", "string", "worker 身份可指定导出哪只 worker 的焦点会话", false),
+                ("cwd", "string", "工作区目录；缺省 = 当前会话工作区", false))),
             ("terminal_snapshot", "读取用户终端页签的文本快照（视口 + 可选滚动缓冲），用于查看用户在终端里的输入与输出。", Schema(
                 ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false),
                 ("maxLines", "number", "最多返回行数 1–2000（默认 200）", false),
@@ -456,13 +465,9 @@ public sealed class McpBridge : IAsyncDisposable
                 ("tabId", "string", "终端页签 id；缺省 = 当前活动页签", false)))),
 
         "chatacp-context" => Defs(
-            ("host_context", "应用内上下文快照 / 记忆检索 / 记忆检查点。", Schema(
-                ("action", "string", "snapshot（默认）| memory_search | memory_checkpoint", false),
-                ("query", "string", "memory_search 的关键词", false),
-                ("queries", "array", "memory_search 批量关键词（≤12）", false),
-                ("summary", "string", "memory_checkpoint 的摘要", false),
-                ("checkpoints", "array", "批量检查点 [{summary, next[], blocked[]}]", false),
-                ("limit", "number", "memory_search 返回条数（默认 5）", false))),
+            ("host_context", "应用内上下文快照（当前工作区 / 文件 / 问题 / 会话状态）。", Schema(
+                ("action", "string", "snapshot（默认）", false),
+                ("cwd", "string", "工作区目录；缺省 = 当前会话工作区", false))),
             ("ask_user", "向用户发起结构化提问并等待回答。", Schema(
                 ("questions", "array",
                  "题目数组 [{key, question, type: select|multiselect|text|number|boolean, options[{value,label,description}], required, default}]",

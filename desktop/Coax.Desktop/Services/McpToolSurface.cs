@@ -13,6 +13,7 @@ public sealed class McpToolSurfaceOptions
 
     public required WciIndex Wci { get; init; }
 
+    /// <summary>已退役的 <c>store.json</c>（只读）：<c>host_context</c> 仅回报其路径与退役标记。</summary>
     public required MemoryStore Memory { get; init; }
 
     public required WorkerPool Workers { get; init; }
@@ -33,6 +34,9 @@ public sealed class McpToolSurfaceOptions
 
     /// <summary>Keep/Undo 快照联动：action = list | keep | undo（all 可选）。</summary>
     public Func<JsonObject, Task<JsonObject>>? ChangeSnapshot { get; init; }
+
+    /// <summary>session_export：(caller, workerId, cwd, includeThoughts) → 导出结果 JSON。</summary>
+    public Func<string, string?, string?, bool, CancellationToken, Task<JsonObject>>? ExportSession { get; init; }
 
     /// <summary>search：DeepSeek Search API（agents.json 顶层 search 块）。</summary>
     public WebSearch? Search { get; init; }
@@ -63,8 +67,8 @@ public sealed class McpToolSurfaceOptions
 /// MCP 工具面：把 <see cref="McpBridge"/> 的四个端点分发到具体实现。
 /// <list type="bullet">
 /// <item><c>chatacp-tools</c>：<c>view_image</c>、<c>browser</c>、<c>change_snapshot</c>（Keep/Undo 联动）。</item>
-/// <item><c>chatacp-context</c>：<c>host_context</c>（应用内快照 / 记忆检索 / 记忆检查点）、<c>ask_user</c>。</item>
-/// <item><c>chatacp-wci</c>：<c>wci_search</c>、<c>wci_extract</c>、<c>wci_related</c>。</item>
+/// <item><c>chatacp-context</c>：<c>host_context</c>（应用内快照）、<c>ask_user</c>。</item>
+/// <item><c>chatacp-wci</c>：<c>wci_search</c>、<c>wci_extract</c>、<c>wci_related</c>（会话不再注入，仅 HTTP 手动入口保留）。</item>
 /// <item><c>chatacp-workers</c>：<c>workers</c>（list / send / wait / sessions / stop / set_model / run_workflow）。</item>
 /// </list>
 /// 角色门控：worker 身份的调用方只允许 workers 的只读三 mode（list / wait / sessions），除非配置放开。
@@ -83,14 +87,16 @@ public sealed class McpToolSurface
     public string Cwd => _options.Cwd;
 
     public Task<JsonObject> ToolsAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
-        AuditedAsync("chatacp-tools", name, args, caller, () => ToolsCoreAsync(name, args, ct));
+        AuditedAsync("chatacp-tools", name, args, caller, () => ToolsCoreAsync(name, args, caller, ct));
 
-    private Task<JsonObject> ToolsCoreAsync(string name, JsonObject args, CancellationToken ct) => name switch
+    private Task<JsonObject> ToolsCoreAsync(string name, JsonObject args, string caller, CancellationToken ct) => name switch
     {
         "view_image" => ViewImageAsync(args, ct),
         "browser" => BrowserAsync(args, ct),
         "change_snapshot" => ChangeSnapshotAsync(args),
         "search" => SearchAsync(args, ct),
+        "memory_search" => MemorySearchAsync(args),
+        "session_export" => SessionExportAsync(args, caller, ct),
         "terminal_snapshot" => TerminalSnapshotAsync(args, ct),
         "terminal_history" => TerminalHistoryAsync(args, ct),
         "terminal_selection" => TerminalContextAsync(args, "selection", ct),
@@ -281,6 +287,55 @@ public sealed class McpToolSurface
         }
     }
 
+    /// <summary>memory_search：记忆目录字面检索（对齐 ChatACP 的参数与错误口径）。</summary>
+    private Task<JsonObject> MemorySearchAsync(JsonObject args)
+    {
+        var query = Json.StrOf(args, "query") ?? "";
+        if (query.Trim().Length == 0)
+            return Task.FromResult(Error("MEMORY_SEARCH_BAD_ARGS", "memory_search 需要非空 query"));
+        if (query.Length > 256)
+            return Task.FromResult(Error("MEMORY_SEARCH_BAD_ARGS", "query 最长 256 字符"));
+
+        var cwd = Json.StrOf(args, "cwd");
+        if (string.IsNullOrWhiteSpace(cwd)) cwd = null;
+        if (cwd is not null && !Path.IsPathRooted(cwd)) cwd = Path.Combine(_options.Cwd, cwd);
+        var limit = Math.Clamp(Json.IntOf(args, "limit") ?? 50, 1, 200);
+        var result = MemorySearch.Search(cwd ?? _options.Cwd, query,
+            Json.BoolOf(args, "caseSensitive") ?? false, limit);
+        return Task.FromResult(new JsonObject
+        {
+            ["ok"] = true,
+            ["status"] = result.Status,
+            ["query"] = result.Query,
+            ["matches"] = new JsonArray([.. result.Matches.Select(m => (JsonNode?)new JsonObject
+            {
+                ["file"] = m.File,
+                ["line"] = m.Line,
+                ["column"] = m.Column,
+                ["text"] = m.Text,
+            })]),
+            ["filesScanned"] = result.FilesScanned,
+            ["filesMatched"] = result.FilesMatched,
+            ["truncated"] = result.Truncated,
+            ["fallback"] = result.Fallback,
+        });
+    }
+
+    /// <summary>session_export：导出调用方自己的会话（primary 当前会话 / worker 焦点会话）。</summary>
+    private async Task<JsonObject> SessionExportAsync(JsonObject args, string caller, CancellationToken ct)
+    {
+        if (_options.ExportSession is null) return Error("session-export-unavailable", "session_export 服务未装配");
+        try
+        {
+            return await _options.ExportSession(caller, Json.StrOf(args, "workerId"),
+                Json.StrOf(args, "cwd"), Json.BoolOf(args, "includeThoughts") ?? true, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Error("session-export-failed", ex.Message);
+        }
+    }
+
     /// <summary>terminal_snapshot：字段与默认值跟宿主工具桥一致（tabId / maxLines 1..2000 / includeScrollback）。</summary>
     private async Task<JsonObject> TerminalSnapshotAsync(JsonObject args, CancellationToken ct)
     {
@@ -380,17 +435,13 @@ public sealed class McpToolSurface
                     // 决策 §11-2：不挂 LSP，Problems 段恒为空集并显式标注。
                     ["problems"] = new JsonArray(),
                     ["problemsNote"] = "不挂 LSP（§11-2 决策）：无语言服务器诊断来源，Problems 段恒为空集",
+                    // store.json 决策/检查点已退役（2026-12-08）：记忆检索走 memory_search 工具。
                     ["memory"] = new JsonObject
                     {
+                        ["dir"] = Path.Combine(_options.Cwd, MemorySearch.MemoryDirRel),
                         ["store"] = _options.Memory.Path0,
-                        ["count"] = _options.Memory.All().Count,
-                        ["recent"] = new JsonArray([.. _options.Memory.All().TakeLast(3).Reverse()
-                            .Select(m => (JsonNode?)new JsonObject
-                            {
-                                ["id"] = m.Id,
-                                ["at"] = m.At,
-                                ["summary"] = m.Summary,
-                            })]),
+                        ["storeRetired"] = true,
+                        ["note"] = "store.json 已退役；记忆目录检索请用工具 memory_search",
                     },
                 };
                 if (_options.AppSnapshot is not null)
@@ -399,59 +450,6 @@ public sealed class McpToolSurface
                     catch (Exception ex) { result["appError"] = ex.Message; }
                 }
                 return result;
-            }
-            case "memory_search":
-            {
-                var queries = new List<string>();
-                if (Json.StrOf(args, "query") is { Length: > 0 } single) queries.Add(single);
-                if (Json.Arr(args["queries"]) is { } arr)
-                {
-                    foreach (var item in arr.Take(12))
-                    {
-                        if (Json.Str(item) is { Length: > 0 } q) queries.Add(q);
-                    }
-                }
-                if (queries.Count == 0) return Error("HOST_CONTEXT_BAD_ARGS", "memory_search 需要 query 或 queries");
-
-                var limit = Json.IntOf(args, "limit") ?? 5;
-                var hits = new JsonObject();
-                foreach (var query in queries)
-                {
-                    hits[query] = new JsonArray([.. _options.Memory.Search(query, limit).Select(m => (JsonNode?)new JsonObject
-                    {
-                        ["id"] = m.Id,
-                        ["at"] = m.At,
-                        ["summary"] = m.Summary,
-                        ["next"] = new JsonArray([.. m.Next.Select(n => (JsonNode?)n)]),
-                        ["blocked"] = new JsonArray([.. m.Blocked.Select(n => (JsonNode?)n)]),
-                    })]);
-                }
-                return new JsonObject { ["ok"] = true, ["results"] = hits };
-            }
-            case "memory_checkpoint":
-            {
-                var recorded = new JsonArray();
-                var single = Json.StrOf(args, "summary");
-                if (single is { Length: > 0 })
-                {
-                    var entry = _options.Memory.Append(single, SessionIdOf(args),
-                        StringList(args["next"]), StringList(args["blocked"]));
-                    recorded.AddNode((JsonNode)new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
-                }
-                if (Json.Arr(args["checkpoints"]) is { } checkpoints)
-                {
-                    foreach (var item in checkpoints.Take(12))
-                    {
-                        if (item is not JsonObject cp) continue;
-                        var summary = Json.StrOf(cp, "summary");
-                        if (string.IsNullOrWhiteSpace(summary)) continue;
-                        var entry = _options.Memory.Append(summary!, SessionIdOf(cp),
-                            StringList(cp["next"]), StringList(cp["blocked"]));
-                        recorded.AddNode((JsonNode)new JsonObject { ["id"] = entry.Id, ["at"] = entry.At });
-                    }
-                }
-                if (recorded.Count == 0) return Error("HOST_CONTEXT_BAD_ARGS", "memory_checkpoint 需要 summary 或 checkpoints");
-                return new JsonObject { ["ok"] = true, ["recorded"] = recorded, ["store"] = _options.Memory.Path0 };
             }
             default:
                 return Error("HOST_CONTEXT_BAD_ACTION", "未知 action：" + action);
@@ -698,16 +696,10 @@ public sealed class McpToolSurface
 
     // ─────────────────────── session/new 装配 ───────────────────────
 
-    /// <summary>按角色产出 mcpServers（primary 全量；worker 默认无 workers 端点）。</summary>
+    /// <summary>按角色产出 mcpServers（primary 全量；worker 默认无 workers 端点）。chatacp-wci 已退役。</summary>
     public IReadOnlyList<JsonObject> FilterServers(IReadOnlyList<JsonObject> all, string role)
     {
-        var wanted = role switch
-        {
-            "worker-readonly" or "worker" => new[] { "chatacp-tools", "chatacp-context", "chatacp-wci" },
-            _ => _options.InjectMcpToPrimary
-                ? new[] { "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers" }
-                : new[] { "chatacp-tools", "chatacp-context", "chatacp-wci" },
-        };
+        var wanted = WantedServers(role, _options.InjectMcpToPrimary);
 
         var list = new List<JsonObject>();
         foreach (var server in all)
@@ -717,6 +709,15 @@ public sealed class McpToolSurface
         }
         return list;
     }
+
+    /// <summary>会话实际下发的内置端点名集合。</summary>
+    public static IReadOnlyList<string> WantedServers(string role, bool injectMcpToPrimary) => role switch
+    {
+        "worker-readonly" or "worker" => new[] { "chatacp-tools", "chatacp-context" },
+        _ => injectMcpToPrimary
+            ? new[] { "chatacp-tools", "chatacp-context", "chatacp-workers" }
+            : new[] { "chatacp-tools", "chatacp-context" },
+    };
 
     // ─────────────────────── 审计与 capability ───────────────────────
 
