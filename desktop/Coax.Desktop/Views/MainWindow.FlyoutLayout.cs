@@ -826,6 +826,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 顶部 Goal/Plan 留白翻转：浏览态补偿内容整体位移，详见 QueueGoalSpacerShift。
+        if (e.PropertyName is nameof(MainWindowViewModel.HasPlan)) QueueGoalSpacerShift();
+
         if (e.PropertyName != nameof(MainWindowViewModel.WorkersResources)) return;
         if (_vm is not null) ApplyWorkersResources(_vm);
     }
@@ -1350,6 +1353,33 @@ public partial class MainWindow : Window
             if (runtime is null || runtime.AtBottom) TranscriptAutoScroll.Rehydrate(_scroll);
             else TranscriptAutoScroll.RestoreBrowsing(_scroll, runtime.ScrollOffset);
         }, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 会话流顶部的 Goal/Plan 留白（`MainWindow.axaml` 的 40px Border）随 `HasPlan` 出现或消失时，
+    /// 内容在视口上方增减 40px。浏览态按差值等量挪偏移，让正在阅读的行停在原屏幕位置
+    /// （与虚拟化测高补偿同一入口）；跟随态交给贴底逻辑自己收敛。
+    /// 换会话 / 切工作区也会翻 `HasPlan`，但那边由 `RestoreTranscriptScroll` 自己定位，这里跳过。
+    /// </summary>
+    private void QueueGoalSpacerShift()
+    {
+        var visible = _vm?.HasPlan == true;
+        if (visible == _goalSpacerVisible) return;
+        if (_goalSpacerShiftPending == 0) _goalSpacerOwner = _scrollOwner;
+        _goalSpacerShiftPending += visible ? GoalSpacerHeight : -GoalSpacerHeight;
+        _goalSpacerVisible = visible;
+        LayoutUpdated -= OnGoalSpacerLayoutUpdated;
+        LayoutUpdated += OnGoalSpacerLayoutUpdated;
+    }
+
+    private void OnGoalSpacerLayoutUpdated(object? sender, EventArgs e)
+    {
+        LayoutUpdated -= OnGoalSpacerLayoutUpdated;
+        var shift = _goalSpacerShiftPending;
+        _goalSpacerShiftPending = 0;
+        // 同帧换了宿主（换会话）：目标偏移已经在恢复回调里写过，这里不能再挪 40px。
+        if (!ReferenceEquals(_scrollOwner, _goalSpacerOwner)) return;
+        TranscriptAutoScroll.CompensateContentShift(_scroll, shift);
     }
 
     private void OnCopyRequested(string text) =>

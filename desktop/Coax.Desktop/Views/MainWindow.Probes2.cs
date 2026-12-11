@@ -195,17 +195,17 @@ public partial class MainWindow : Window
             _vm.PlanEntries = plan.Entries;
             _vm.PlanSummary = $"计划 {plan.DoneCount}/{plan.TotalCount}";
             var goal = _vm.PlanEntries[0];
-            var text = _vm.GoalText;
+            var title = _vm.GoalPanelTitle;
+            var empty = _vm.ShowGoalEmpty;
             var hasPlan = _vm.HasPlan;
             _vm.ToggleGoalEntryCommand.Execute(goal);
             var cancelled = goal.Status;
-            var pillDim = _vm.GoalCancelled;
             var rowCancelled = plan.Entries[0].Status;
             _vm.ToggleGoalEntryCommand.Execute(goal);
             var restored = goal.Status;
             var rowRestored = plan.Entries[0].Status;
             _vm.GoalOpen = true;
-            return $"[V3.7] hasPlan={hasPlan} goal='{text}' cancelled='{cancelled}' pillDim={pillDim} " +
+            return $"[V3.7] hasPlan={hasPlan} title='{title}' goalEmpty={empty} cancelled='{cancelled}' " +
                    $"rowCancelled='{rowCancelled}' restored='{restored}' rowRestored='{rowRestored}' " +
                    $"open={_vm.GoalOpen} entries={_vm.PlanEntries.Count}";
         });

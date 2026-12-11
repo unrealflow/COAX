@@ -200,11 +200,15 @@
 
     <!-- 你 -->
     <DataTemplate x:DataType="vm:UserRow">
-      <Border Classes="bubble user">
+      <Border Classes="bubble user"
+              Classes.is-goal="{Binding IsGoal}"
+              Classes.is-goal-cancelled="{Binding IsGoalCancelled}">
         <Grid>
           <StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,6">
-              <Ellipse Width="6" Height="6" Fill="{DynamicResource CoaxUserLabel}"
+              <Ellipse Classes="userMark" Width="6" Height="6"
+                       Classes.is-goal="{Binding IsGoal}"
+                       Classes.is-goal-cancelled="{Binding IsGoalCancelled}"
                        VerticalAlignment="Center" />
               <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
             </StackPanel>

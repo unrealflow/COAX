@@ -183,6 +183,8 @@ public partial class TerminalPanel : UserControl
         };
         // OSC 133 的 shell 状态：命令执行中（Running）与空闲提示符分开，供关闭确认使用。
         _control.ShellStateChanged += (_, _) => SyncShellState();
+        // 排版完成才知道真实网格：同步给宿主，并留给下一个终端页签当创建尺寸。
+        _control.LayoutUpdated += (_, _) => SyncControlGrid();
         _control.ProcessExited += (_, e) => Dispatcher.UIThread.Post(() =>
         {
             if (_vm is null) return;
@@ -305,6 +307,21 @@ public partial class TerminalPanel : UserControl
     {
         if (_control is null || _vm is null) return;
         _vm.ShellBusy = _control.ShellState.ToString() == "Running";
+    }
+
+    /// <summary>
+    /// 排版后把控件网格交给 VM：新页签据此创建 PTY，运行中的宿主立即对齐。
+    /// 控件在 attach 之前就排过版，Iciclecreek 不会为后来接上的连接补一次 resize。
+    /// </summary>
+    private void SyncControlGrid()
+    {
+        var terminal = TryTerminal();
+        if (terminal is null || _vm is null) return;
+        var cols = terminal.Cols;
+        var rows = terminal.Rows;
+        if (cols <= 0 || rows <= 0) return;
+        _vm.NoteControlGrid(cols, rows);
+        _vm.SyncHostGrid(cols, rows);
     }
 
     /// <summary>视觉 bell：按 <see cref="TerminalSettings.BellDuration"/> 闪一次外框，0 = 不闪。</summary>

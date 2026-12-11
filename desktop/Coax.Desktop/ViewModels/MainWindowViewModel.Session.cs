@@ -1194,7 +1194,7 @@ public partial class MainWindowViewModel
         {
             PlanEntries = state.PlanEntries;
             PlanSummary = state.PlanSummary;
-            OnPropertyChanged(nameof(HasPlan));
+            NotifyGoalChanged();
         }
     }
 

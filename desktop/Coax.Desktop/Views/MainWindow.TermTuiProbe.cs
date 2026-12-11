@@ -29,7 +29,13 @@ public partial class MainWindow
         }
         try { File.WriteAllText(Path.Combine(dir, TermTuiProbeFile), ""); } catch { }
 
+        // 探针由首帧触发，VM 在窗口 Opened 后按 Background 优先级接管：先等一拍再取。
         var vm = _vm;
+        for (var i = 0; i < 100 && vm is null; i++)
+        {
+            await Task.Delay(100);
+            vm = _vm;
+        }
         if (vm is null)
         {
             Add("[TUI0] vm=<null>");
@@ -83,6 +89,11 @@ public partial class MainWindow
             $"hasOutput={tab.Terminal.HasOutput} alt={tab.Terminal.AlternateScreen}");
         Add($"[TUI1b] scroll {ScrollNow()}");
         Add($"[TUI1c] grid={tab.Terminal.GridText}");
+        Add("[TUI1f] " + (control is null
+            ? "ctl=<null>"
+            : $"ctl bounds={control.Bounds.Width:0.#}x{control.Bounds.Height:0.#} " +
+              $"char={control.CharWidth:0.##}x{control.CharHeight:0.##} " +
+              $"grid={control.Terminal.Cols}x{control.Terminal.Rows} host={tab.Terminal.HostDiagnostics}"));
         var rowView = panel.GetVisualDescendants().OfType<Controls.TerminalRowView>().FirstOrDefault();
         if (rowView is not null)
         {
@@ -136,6 +147,19 @@ public partial class MainWindow
         var count = await Dispatcher.UIThread.InvokeAsync(() => tab.Terminal.Lines.Count);
         var plain = await Dispatcher.UIThread.InvokeAsync(() => tab.Terminal.PlainText);
         Add($"[TUI2] cmd='{cmd}' alt={alt} lines={count} plainLen={plain.Length}");
+        Add("[TUI2g] " + (control is null
+            ? "ctl=<null>"
+            : $"ctl bounds={control.Bounds.Width:0.#}x{control.Bounds.Height:0.#} " +
+              $"char={control.CharWidth:0.##}x{control.CharHeight:0.##} " +
+              $"grid={control.Terminal.Cols}x{control.Terminal.Rows} host={tab.Terminal.HostDiagnostics}"));
+
+        // 创建尺寸：第二个页签应直接按已排版面板的字符网格起 PTY（OpenConsole 的 --width/--height 对齐）。
+        await Dispatcher.UIThread.InvokeAsync(() => vm.NewTerminalTabCommand.Execute(null));
+        if (vm.Terminals.Count >= 2)
+        {
+            var second = vm.Terminals[^1];
+            Add($"[TUI2h] secondTerm tab={second.Id} host={second.Terminal.HostDiagnostics}");
+        }
         Add($"[TUI2b] scroll {await Dispatcher.UIThread.InvokeAsync(ScrollNow)}");
         var tail = plain.Split('\n')
             .Select(line => line.TrimEnd())

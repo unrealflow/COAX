@@ -191,6 +191,9 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         // 存档 id 形如 term-N：序号继续往后取，避免新页签撞上恢复出来的 id。
         if (id.StartsWith("term-", StringComparison.Ordinal) &&
             int.TryParse(id.AsSpan(5), out var storedSeq) && storedSeq > TerminalSeq) TerminalSeq = storedSeq;
+        // 新页签按现有终端的字符网格起 PTY：右侧栏宽度相同，OpenConsole 的 --width/--height
+        // 与面板一致，不必等第一次排版后再 resize。
+        var gridHint = ActiveTerminal?.ControlGridHint;
         var row = new TerminalTabRow
         {
             Id = id,
@@ -200,7 +203,10 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
             Color = tabColor ?? "",
             IconKey = tabIcon ?? "",
             Terminal = new TerminalViewModel(_host.Cwd, action => _host.Ui.Post(action),
-                _host.ShellIntegrationEnabled, picked, _host.Scheduler, sessionId: id),
+                _host.ShellIntegrationEnabled, picked, _host.Scheduler, sessionId: id)
+            {
+                ControlGridHint = gridHint,
+            },
         };
         // 文本恢复（R6）：按页签位置回填上一次的滚动区文本，PTY 仍等可见时再起。
         if (restoreLines is { Count: > 0 }) row.Terminal.RestoreOutput(restoreLines);

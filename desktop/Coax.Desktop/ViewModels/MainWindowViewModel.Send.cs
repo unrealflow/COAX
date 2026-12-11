@@ -636,7 +636,7 @@ public partial class MainWindowViewModel
         {
             PlanEntries = session.PlanEntries;
             PlanSummary = "";
-            OnPropertyChanged(nameof(GoalText));
+            NotifyGoalChanged();
         }
     }
 

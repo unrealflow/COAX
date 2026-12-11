@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-10。目录按状态划分，73 篇文档：待实现 2 篇、已完成 54 篇、废弃 17 篇。
+> 最后整理：2026-12-10。目录按状态划分，74 篇文档：待实现 2 篇、已完成 55 篇、废弃 17 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 54 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 55 |
 | `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 17 |
 
 本目录另有：
@@ -25,10 +25,11 @@
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（54）
+## 3. 已完成（55）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-10-goal-chatacp-parity.md` | Goal 开关与浮层对齐 ChatACP：气泡整框变紫 / 取消转灰、目标键常亮，浮层新增真实 Goal 分区，工具提示换成可读的主题浮层底 | 四态回读与浮层 / 胶囊截图；工具提示资源对比 9.59:1；悬浮目视待 `-Live` |
 | `done/2026-12-10-chip-corner-radius.md` | 空态建议 chip 与「新建 Worker」的圆角由胶囊收成 12px（略方，参考 ChatACP） | 三处 `CornerRadius` 改 `CoaxRadiusMd`；Mock 120 PNG、style dump r=12、像素拟合 r≈12；未做 `-Live` |
 | `done/2026-12-10-semi-avalonia-migration.md` | 主题层切到 Semi.Avalonia：SukiUI 与 Fluent 清零，NativeAOT 无告警 | AOT 四份产物 exit 0 / 0 warning；依赖只剩 `Semi.Avalonia` + `Irihi.Avalonia.Shared`；Mock 124 PNG、fold 全量 35/35；未做 `-Live`；round-02 用送审源码重发 AOT（exe 02:35:57、两份日志 0 warning） |
 | `done/2026-12-10-transcript-scroll-up-pullback-r3.md` | 上翻被拽回第三轮：慢滚判据改为逐格匹配共同可见行，补布置锚定补偿的三处根因 | 旧产物重放 `worstReverse=553 @6→7 ⇒ ok=False`；慢滚 `reverseWorst=4.0 gaps=0 ok=True`；快速回放到顶 `held=True`；fold 全量 35/35 |
