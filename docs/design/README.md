@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-10。目录按状态划分，74 篇文档：待实现 2 篇、已完成 55 篇、废弃 17 篇。
+> 最后整理：2026-12-11。目录按状态划分，75 篇文档：待实现 2 篇、已完成 56 篇、废弃 17 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -39,7 +39,8 @@
 | `done/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折，展开后不回缩 | build / Fold 单测 137 / Spike 15 项 / 全量折叠探针 31/31；真机 `-Live` 目视待验（BACKLOG §3） |
 | `done/2026-12-09-thought-end-scroll-drift.md` | 思考结束后内容逐轮上移：跟随 / 跳底落点改按「内容末尾」计算，还原窗口内的增长记账后交还留白 | 构建 0/0；改动后 fold 快档两次 31/31 与 30/31（另一红为既有 `anchor.following` 时序项）；视觉待用户实测 |
 | `done/2026-12-09-transcript-scroll-up-pullback.md` | 会话流上翻被自动滚回：浏览态禁止自动写入越过用户最后位置，大收缩还原不截断、不以新底部兑现 | 真实会话回放 A/B：修复前 pullbacks=21、修复后 0；快档 4/4、全量 fold 35/35、build 0/0 |
-| `done/2026-12-09-chat-column-centered.md` | 右栏关闭时 Chat 内容列居中：会话流 / 粘性提示 / 变更条与输入卡同宽（877 封顶）同中线 | 1440 宽右栏关闭实测列宽 877、左缘 420 与输入卡一致；整轮 120 PNG / `err.txt` 0 字节 |
+| `done/2026-12-11-chat-max-width-parity.md` | 会话列宽对标 dsh 安装版：正文列封顶 920、输入卡封顶 952 | 见该文档 §3 实测与 diff |
+| `done/2026-12-09-chat-column-centered.md` | 右栏关闭时 Chat 内容列居中：会话流 / 粘性提示 / 变更条与输入卡同宽（当时 877 封顶）同中线 | 1440 宽右栏关闭实测列宽 877、左缘 420 与输入卡一致；整轮 120 PNG / `err.txt` 0 字节 |
 | `done/2026-12-09-thought-end-scroll-jank.md` | 思考结束不再让会话流回滚：折叠三态保持原样，贴底收缩时补等量底部留白锚住视口，增长时回吐 | `thought.end` before/after 行顶与 offset 全等；`tool.click.collapse` / `scrollIntoView` 全绿；`follow.smooth` 8–9 个中间值 |
 | `done/2026-12-08-three-stack-memory-benchmark.md` | 三栈内存 / 性能对比基准设计（Avalonia 原生 / Electron / Avalonia + WebView2） | 三套样例已实现并实测，六格矩阵与 A 链见 §8；COAX 内部 C 链 / DSH 未复测 |
 | `done/2026-12-08-coax-transcript-grok-source.md` | 会话历史改读 Grok 档案（B+）：移除 `SessionJournal`，载入 / 「显示更早」都走 `updates.jsonl` | `Coax.Spike transcript` + 201.9 MB 会话 mock 翻页取证 |

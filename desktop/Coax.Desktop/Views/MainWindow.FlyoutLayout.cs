@@ -1577,10 +1577,22 @@ public partial class MainWindow : Window
     private const double DetailsMin = 300;
     /// <summary>details 的默认宽度（双击中缝回到这里）：与 dsh 右栏同宽，容得下文件树 + 查看器。</summary>
     private const double DetailsDefault = 720;
-    /// <summary>输入卡的最大宽度：dsh 的输入卡在宽栏里也收到这一列（实测 877），居中显示。</summary>
-    private const double ComposerMaxWidth = 877;
-    /// <summary>输入卡与中栏左右缘的留白（16 + 16）。</summary>
-    private const double ComposerSideInset = 32;
+    /// <summary>输入卡的最大宽度基数：dsh 安装版在宽栏里封顶 952（正文列 920 + 两侧各 16），居中显示。</summary>
+    private const double ComposerMaxWidthBase = 952;
+    /// <summary>会话流正文列的最大宽度基数：dsh 安装版实测 920；输入卡比它宽 32（两侧各 16）。</summary>
+    private const double ChatColumnMaxWidthBase = 920;
+    /// <summary>输入卡与中栏左右缘的留白基数（16 + 16）。</summary>
+    private const double ComposerSideInsetBase = 32;
+    /// <summary>
+    /// 内容列随系统「文字大小」一起放大：Chromium（dsh）把 Windows 的 125% 文字缩放当成
+    /// 设备缩放系数，整列排版放大 1.25（920 CSS 列 → 1150 物理 px、16px 字 → 20px）。
+    /// COAX 的 Avalonia RenderScaling 仍是 1.0、只放大字号，列宽与留白必须按同一系数跟随，
+    /// 否则同一块最大化屏幕上 COAX 的列会比 dsh 窄一截（952 vs 1150 物理 px）。
+    /// </summary>
+    private static double WidthZoom => TextScale.Factor;
+    private static double ComposerMaxWidth => ComposerMaxWidthBase * WidthZoom;
+    private static double ChatColumnMaxWidth => ChatColumnMaxWidthBase * WidthZoom;
+    private static double ComposerSideInset => ComposerSideInsetBase * WidthZoom;
     /// <summary>输入卡窄于这个宽度就收掉工具条的微标签（只留下拉）。</summary>
     private const double CompactComposerBelow = 520;
     /// <summary>拖过这个宽度就整列收起（子树保持挂载）。</summary>

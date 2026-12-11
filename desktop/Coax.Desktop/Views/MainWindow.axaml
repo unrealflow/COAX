@@ -76,7 +76,7 @@
        右栏顶部是页签条；窗口三钮跟着右栏/会话栏的右缘走。
        主区四个面板互斥（Show*Panel 见 MainWindowViewModel）。
        侧栏列的来历：dsh 侧栏实测 280（<1024 收成 56 的 rail），中栏保底 400、右栏默认与上限 720；
-       输入卡宽 min(877, 中栏 − 32) 由 ApplyComposerWidth 写。 -->
+       输入卡宽 min(952, 中栏 − 32) 由 ApplyComposerWidth 写；正文列封顶 920。 -->
   <Grid x:Name="RootShell" RowDefinitions="0,*">
     <!-- 列几何只有一个宿主：AppShell（两个中缝、ChatSplitter、DetailsFrame 都在它里面）。
          这里以前也复制过一份一模一样的列定义，GridSplitter 拖动时只改 AppShell，两份就失步：
@@ -544,8 +544,8 @@
       <Grid Grid.Row="1">
     <!-- nx legacy `.messages` 的容器内边距是 12px（next.css 自身不带 padding，但它与 `.messages` 同元素；
          实测参考截图里脊柱轨距面板左缘 25px = 12 + 轨道中心 13）。
-         现在内容列是居中的定宽列（宽 877 / 窄栏时 = 中栏 - 32）：左右各 16 与输入卡的
-         16 外边距同值，窄栏时两边距都是 16，宽栏时列中线落在中栏中线上。
+         现在内容列是居中的定宽列（宽 920、输入卡 952 / 窄栏时 = 中栏 - 32）：列与输入卡
+         各留 16，窄栏时两边距都是 16，宽栏时列中线落在中栏中线上。
          nx 用 `scrollbar-gutter:stable` 常留滚动条槽位，Avalonia 的滚动条叠加在内容之上。 -->
     <!-- 点击会话流里的按钮会把焦点交给它；ScrollViewer 默认在焦点变化时 BringIntoView，
          表头只要半露在视口边缘就会把整段内容拽动（点击位置失锚）。
@@ -554,9 +554,9 @@
                   Background="{DynamicResource CoaxTranscriptGlow}"
                   BringIntoViewOnFocusChange="False"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <!-- 会话流内容列：与输入卡共用同一条居中栏（宽 877，实际宽度由 ApplyChatColumnWidths 按中栏宽写）。
+      <!-- 会话流内容列：居中定宽栏（宽 920，实际宽度由 ApplyChatColumnWidths 按中栏宽写）。
            宽栏时两侧留白，右栏打开时中栏 ≤ 909，这一栏等价于铺满。 -->
-      <DockPanel x:Name="TranscriptColumn" HorizontalAlignment="Center">
+      <DockPanel x:Name="TranscriptColumn" HorizontalAlignment="Center" MaxWidth="{DynamicResource CoaxChatColumnMaxWidth}">
         <!-- 浮在会话流右上角的 Goal / Plan 胶囊与第一行会重叠（截图 70-goal-active：
              胶囊压在用户气泡的「你」标签行上）。会话流在「有 Goal/Plan」时让出胶囊高度，
              滚动后这段留白随内容一起走，不占用常驻视口。 -->
@@ -905,14 +905,14 @@
       <!-- nx `.composer-shell{backdrop-filter:blur(var(chatacp-chrome-blur,12px)) saturate(1.2)}`。
            与玻璃壳同格同外边距，因此矩形与 22px 圆角都与壳一致。 -->
       <ctl:BackdropGlass x:Name="ComposerGlass" Classes="backdropGlass" Grid.Row="3" CornerRadius="{StaticResource CoaxRadiusXl}" Margin="16,4,16,18"
-                         MaxWidth="877" HorizontalAlignment="Center"
+                         MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center"
                          LayerName="ChatWallpaperLayer" Image="{Binding Wallpaper}"
                          MasterBrush="{Binding WallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
                          ArtOpacity="{Binding WallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
-      <!-- 输入卡最大宽 877 并居中：dsh 的输入卡即使中栏很宽也收在这一列里（实测 877），
+      <!-- 输入卡最大宽 952 并居中：dsh 安装版输入卡即使中栏很宽也封顶 952（正文列 920），
            不跟着栏宽无限拉长。 -->
       <Border Grid.Row="3" x:Name="ComposerShell" Classes="composerShell" Margin="16,4,16,18"
-              MaxWidth="877" HorizontalAlignment="Center">
+              MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center">
         <!-- Panel 只做叠放：抽屉要相对卡片内定位、向上盖住输入区（同 worker 卡 2407 的写法）。 -->
         <Panel>
         <DockPanel>
@@ -2765,12 +2765,12 @@
                            `.composer-shell{radius-card 22; glass}` 在主会话与工作台两处是同一套规则，
                            只有工具栏里的选择器内容不同。因此外边距、最大宽、居中、圆角都必须同值。 -->
                       <ctl:BackdropGlass x:Name="WorkerComposerGlass" Classes="backdropGlass" Grid.Row="2" CornerRadius="{StaticResource CoaxRadiusXl}" Margin="16,4,16,18"
-                                         MaxWidth="877" HorizontalAlignment="Center"
+                                         MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center"
                                          LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
                                          MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
                                          ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
                       <Border Grid.Row="2" x:Name="WorkerComposerShell" Classes="composerShell" Margin="16,4,16,18"
-                              MaxWidth="877" HorizontalAlignment="Center">
+                              MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center">
                         <Panel>
                         <DockPanel>
                             <!-- nx `.composer-toolbar`：左 = `.rw-badge`（可写/只读）+ `Mh` 的

@@ -3329,7 +3329,7 @@ string ComposerChildren(string shellName)
                 await ShotAsync(dir, "47-worker-wide");
 
                 // ── 输入卡宽度跟随窗口：分三种情形实测两张卡的实际宽度 ──
-                // 判据是「卡宽 == min(877, 容器宽-32)」；卡比栏慢一拍时误差会到几十像素。
+                // 判据是「输入卡 == min(952, 容器宽-32)、正文列 == min(920, 容器宽-32)」。
                 var composerResize = new List<string>();
                 void ProbeComposers(string stage)
                 {
@@ -3339,8 +3339,9 @@ string ComposerChildren(string shellName)
                     var workerShell = FindNamed<Border>("WorkerComposerShell");
                     var workerView = FindNamed<Grid>("WorkerView");
                     var expectedChat = header is null ? -1 : ComposerWidthFor(header.Bounds.Width);
+                    var expectedColumn = header is null ? -1 : ChatColumnWidthFor(header.Bounds.Width);
                     var expectedWorker = workerView is null ? -1 : ComposerWidthFor(workerView.Bounds.Width);
-                    // 会话流内容列与输入卡同一居中列：宽度相等、中线落在中栏中线上。
+                    // 会话流内容列与输入卡各自封顶（920 / 952），两者中线都落在中栏中线上。
                     var transcript = FindNamed<DockPanel>("TranscriptColumn");
                     var sticky = FindNamed<Border>("StickyPrompt");
                     var transcriptAt = transcript?.TranslatePoint(new Point(0, 0), this);
@@ -3349,7 +3350,7 @@ string ComposerChildren(string shellName)
                         $"[{stage}] window={Bounds.Width:0.#} header={(header?.Bounds.Width ?? -1):0.#} " +
                         $"chatExpected={expectedChat:0.#} chatGlass={(chatGlass?.Bounds.Width ?? -1):0.#} " +
                         $"chatShell={(chatShell?.Bounds.Width ?? -1):0.#} " +
-                        $"column={(transcript?.Bounds.Width ?? -1):0.#} " +
+                        $"columnExpected={expectedColumn:0.#} column={(transcript?.Bounds.Width ?? -1):0.#} " +
                         $"columnMid={(transcriptAt is null || transcript is null ? -1 : transcriptAt.Value.X + transcript.Bounds.Width / 2):0.#} " +
                         $"paneMid={(headerAt is null || header is null ? -1 : headerAt.Value.X + header.Bounds.Width / 2):0.#} " +
                         $"stickyW={(sticky?.Width ?? -1):0.#} " +
@@ -3357,11 +3358,11 @@ string ComposerChildren(string shellName)
                         $"workerShell={(workerShell?.Bounds.Width ?? -1):0.#} " +
                         $"workerVisible={workerShell?.IsEffectivelyVisible} " +
                         $"chatErr={(chatShell is null ? -1 : Math.Abs(chatShell.Bounds.Width - expectedChat)):0.##} " +
-                        $"columnErr={(transcript is null ? -1 : Math.Abs(transcript.Bounds.Width - expectedChat)):0.##} " +
+                        $"columnErr={(transcript is null ? -1 : Math.Abs(transcript.Bounds.Width - expectedColumn)):0.##} " +
                         $"workerErr={(workerShell is null ? -1 : Math.Abs(workerShell.Bounds.Width - expectedWorker)):0.##}");
                 }
 
-                // A. 右栏关闭：窗口缩放全部落到中栏，主输入卡必须跟着变（低于 877 封顶的几个档）。
+                // A. 右栏关闭：窗口缩放全部落到中栏，主输入卡必须跟着变（低于 952 封顶的几个档）。
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_vm is { DetailsOpen: true }) _vm.ToggleDetailsCommand.Execute(null);
