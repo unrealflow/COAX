@@ -1381,7 +1381,7 @@ public partial class MainWindowViewModel
     private IReadOnlyList<string> WantedMcpNames(WorkspaceState workspace)
     {
         var names = new List<string> { "chatacp-tools", "chatacp-context" };
-        if (workspace.Runtime?.Wci.Config.Enabled ?? true) names.Add("chatacp-wci");
+        // chatacp-wci 查询服务器已退役（对齐 ChatACP 2026-12-08），不再随索引开关注入。
         var workersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true;
         var injectToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true;
         var allowSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false;
@@ -1390,8 +1390,8 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// per-agent 的内置 MCP 白名单：<c>mcpTools</c> 管 chatacp-tools，<c>wci</c> 管 chatacp-wci，
-    /// <c>mcpWorkers</c> 管 chatacp-workers；未写（null）时沿用全局注入规则。
+    /// per-agent 的内置 MCP 白名单：<c>mcpTools</c> 管 chatacp-tools，<c>mcpWorkers</c> 管 chatacp-workers；
+    /// 未写（null）时沿用全局注入规则。chatacp-wci 已退役，不再参与过滤。
     /// </summary>
     private static bool AllowedForAgent(string? name, AgentPreset? agent)
     {
@@ -1399,7 +1399,6 @@ public partial class MainWindowViewModel
         return name switch
         {
             "chatacp-tools" => agent.McpTools ?? true,
-            "chatacp-wci" => agent.Wci ?? true,
             "chatacp-workers" => agent.McpWorkers ?? true,
             _ => true,
         };

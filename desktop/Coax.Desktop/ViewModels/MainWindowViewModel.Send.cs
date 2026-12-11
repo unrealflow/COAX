@@ -709,10 +709,7 @@ public partial class MainWindowViewModel
         try
         {
             if (state.Runtime is not { } runtime) return "";
-            var hits = runtime.Memory.Search(origin, 6);
-            if (hits.Count == 0) return "";
-            var text = string.Join("\n", hits.Select(h => "- " + h.Summary));
-            return text.Length <= budget ? text : text[..budget] + "\n…（摘录截断）";
+            return MemorySearch.ReadExcerpt(runtime.Cwd, origin, budget);
         }
         catch (Exception ex)
         {
@@ -1122,6 +1119,13 @@ public partial class MainWindowViewModel
         RefreshSessionTabs();
         NotifyAttention(runtime, "done");
     });
+
+    /// <summary>成功用户回合：把最终文本交给该会话所属工作区的自动化 turn 作业。</summary>
+    public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq)
+    {
+        var automation = runtime.Workspace?.Automation ?? _state.Automation;
+        _ = automation.OnPrimaryTurnAsync(agentText, userTurnSeq, runtime.Session.SessionId);
+    }
 
     public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
         => _automation.EvaluateAutoContinue(runtime.TurnAssistantText, stopReason, runtime.AutoContinues);

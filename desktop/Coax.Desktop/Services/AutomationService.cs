@@ -16,7 +16,21 @@ namespace Coax.Desktop.Services;
 public sealed record CronJob(
     string Id, string Cron, string Prompt, bool Enabled,
     DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "", string Name = "",
-    string? Precheck = null, bool ReuseSession = false, int MissedRunGraceMinutes = 0);
+    string? Precheck = null, bool ReuseSession = false, int MissedRunGraceMinutes = 0,
+    string Trigger = "cron", string? Task = null, string? Script = null,
+    string Input = "", IReadOnlyList<string>? Channels = null)
+{
+    /// <summary>Primary 回合后触发（<c>turn</c>）时不参与 cron 计时。</summary>
+    public bool IsTurn => string.Equals(Trigger, "turn", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>脚本输入模式；空串按触发方式归一化为 none / primaryOutput。</summary>
+    public string EffectiveInput =>
+        !string.IsNullOrEmpty(Input)
+            ? Input
+            : IsTurn
+                ? "primaryOutput"
+                : "none";
+}
 
 /// <summary>一次被跳过的 cron 投递（F6：precheck 非零 / 错过宽限），供面板与日志展示。</summary>
 public sealed record CronSkipRecord(string JobId, string Workspace, string Reason, DateTimeOffset At);
@@ -38,7 +52,6 @@ public sealed record GitSnapshot(bool Available, string? Head, string? Branch, i
 /// </summary>
 public sealed class AutomationService : IAsyncDisposable
 {
-    private static readonly HttpClient Http = new() { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
     private const int SchedulerIntervalMs = 20_000;
     private const int GitTimeoutMs = 20_000;
 
@@ -159,7 +172,9 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>新增或更新一条作业（按 id + 工作区定位）。返回落盘后的作业。</summary>
     public static CronJob UpsertJob(string id, string name, string cron, string prompt, string workspace,
-        bool enabled = true, string? precheck = null, bool reuseSession = false, int missedRunGraceMinutes = 0)
+        bool enabled = true, string? precheck = null, bool reuseSession = false, int missedRunGraceMinutes = 0,
+        string trigger = "cron", string? task = null, string? script = null, string input = "",
+        IReadOnlyList<string>? channels = null)
     {
         CronJob job;
         lock (CronGate)
@@ -169,9 +184,15 @@ public sealed class AutomationService : IAsyncDisposable
             var index = CronJobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             var last = index >= 0 ? CronJobs[index].LastRun : null;
-            job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron) : null, last, target, name,
+            var triggerKind = string.Equals(trigger, "turn", StringComparison.OrdinalIgnoreCase) ? "turn" : "cron";
+            job = new CronJob(id, cron, prompt, enabled,
+                enabled && triggerKind == "cron" ? NextOrNull(cron) : null, last, target, name,
                 string.IsNullOrWhiteSpace(precheck) ? null : precheck.Trim(), reuseSession,
-                Math.Max(0, missedRunGraceMinutes));
+                Math.Max(0, missedRunGraceMinutes), triggerKind,
+                string.IsNullOrWhiteSpace(task) ? null : task.Trim(),
+                string.IsNullOrWhiteSpace(script) ? null : script.Trim(),
+                string.IsNullOrWhiteSpace(input) ? "" : input.Trim(),
+                channels is { Count: > 0 } ? [.. channels] : null);
             if (index >= 0) CronJobs[index] = job;
             else CronJobs.Add(job);
             PersistLocked();
@@ -209,7 +230,7 @@ public sealed class AutomationService : IAsyncDisposable
             CronJobs[index] = job with
             {
                 Enabled = enabled,
-                NextRun = enabled ? NextOrNull(job.Cron) : null,
+                NextRun = enabled && !job.IsTurn ? NextOrNull(job.Cron) : null,
             };
             PersistLocked();
         }
@@ -234,6 +255,16 @@ public sealed class AutomationService : IAsyncDisposable
         NotifyOwners();
         var owner = OwnerFor(fired);
         if (owner is null) return false;
+        if (fired.IsTurn)
+        {
+            _ = owner.FireTurnJobAsync(fired);
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(fired.Task) || !string.IsNullOrWhiteSpace(fired.Script))
+        {
+            _ = Task.Run(() => owner.ExecuteCronJobAsync(fired));
+            return true;
+        }
         try { owner.JobFired?.Invoke(fired); }
         catch (Exception ex) { owner._log?.Invoke($"[automation] 手动触发异常：{ex.GetType().Name}"); }
         return true;
@@ -250,7 +281,7 @@ public sealed class AutomationService : IAsyncDisposable
             CronJobs[index] = job with
             {
                 Enabled = enabled,
-                NextRun = enabled ? NextOrNull(job.Cron, _log) : null,
+                NextRun = enabled && !job.IsTurn ? NextOrNull(job.Cron, _log) : null,
                 // 旧作业没有目标：启用时绑定到当前工作区，之后的触发不会再落到所有工作区。
                 Workspace = string.IsNullOrEmpty(job.Workspace) ? Normalize(_cwd) : job.Workspace,
             };
@@ -340,18 +371,178 @@ public sealed class AutomationService : IAsyncDisposable
                         RecordSkip(job, $"precheck 退出码 {code}");
                         return;
                     }
-                    Fire(target, job);
+                    Dispatch(target, job);
                 });
                 continue;
             }
-            Fire(owner, job);
+            Dispatch(owner, job);
         }
+    }
+
+    /// <summary>有 task / script 的 cron 作业跑脚本；否则维持提醒。</summary>
+    private static void Dispatch(AutomationService owner, CronJob job)
+    {
+        if (!string.IsNullOrWhiteSpace(job.Task) || !string.IsNullOrWhiteSpace(job.Script))
+        {
+            _ = Task.Run(() => owner.ExecuteCronJobAsync(job));
+            return;
+        }
+        Fire(owner, job);
     }
 
     private static void Fire(AutomationService owner, CronJob job)
     {
         try { owner.JobFired?.Invoke(job); }
         catch (Exception ex) { owner._log?.Invoke($"[automation] JobFired 处理异常：{ex.GetType().Name}"); }
+    }
+
+    // ─────────────────── turn 触发（cronScheduler.ts onPrimaryTurn） ───────────────────
+
+    /// <summary>最后一次成功 Primary 回合的输出（上限 200,000 字符，对齐 ChatACP）。</summary>
+    public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At);
+
+    private const int LastPrimaryOutputMax = 200_000;
+    private PrimaryTurnOutput? _lastPrimaryOutput;
+    private readonly SemaphoreSlim _turnGate = new(1, 1);
+
+    public PrimaryTurnOutput? LastPrimaryOutput
+    {
+        get { lock (CronGate) return _lastPrimaryOutput; }
+    }
+
+    /// <summary>
+    /// 成功用户回合结束：记录 Primary 输出，按启用顺序串行执行本工作区的 turn 作业。
+    /// 前一条失败不打断后一条；没有脚本目标的作业维持 <see cref="JobFired"/> 提醒。
+    /// </summary>
+    public async Task OnPrimaryTurnAsync(string agentText, int turnId, string? sessionId = null)
+    {
+        var text = agentText.Length > LastPrimaryOutputMax ? agentText[..LastPrimaryOutputMax] : agentText;
+        lock (CronGate) _lastPrimaryOutput = new PrimaryTurnOutput(text, turnId, sessionId, DateTimeOffset.Now);
+
+        List<CronJob> jobs;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            jobs = CronJobs.Where(j => j.Enabled && j.IsTurn && Owns(j)).ToList();
+        }
+        if (jobs.Count == 0) return;
+
+        await _turnGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            foreach (var job in jobs)
+            {
+                try
+                {
+                    await ExecuteTurnJobAsync(job, text, turnId, sessionId).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _log?.Invoke($"[automation] turn 作业 {job.Id} 异常：{ex.GetType().Name}");
+                }
+            }
+        }
+        finally
+        {
+            _turnGate.Release();
+        }
+    }
+
+    /// <summary>手动触发一条 turn 作业（不依赖调度）：用最近一次 Primary 输出作为正文。</summary>
+    public Task FireTurnJobAsync(CronJob job)
+    {
+        var last = LastPrimaryOutput;
+        return ExecuteTurnJobAsync(job, last?.Text ?? "", last?.TurnId ?? 0, last?.SessionId);
+    }
+
+    /// <summary>cron 到点的脚本作业；<c>input=primaryOutput</c> 时喂最近一次 Primary 输出。</summary>
+    public Task ExecuteCronJobAsync(CronJob job)
+    {
+        var primary = job.EffectiveInput == "primaryOutput" ? LastPrimaryOutput?.Text : null;
+        return ExecuteJobAsync(job, primary, null, null);
+    }
+
+    private Task ExecuteTurnJobAsync(CronJob job, string primaryText, int turnId, string? sessionId) =>
+        ExecuteJobAsync(job, primaryText, turnId, sessionId);
+
+    /// <summary>
+    /// 执行作业目标（tasks.json label 或脚本命令），喂入参、写验证日志，完成后按结果推送飞书卡片。
+    /// 没有 task / script 的 turn 作业维持提醒语义（<see cref="JobFired"/>）。
+    /// </summary>
+    private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId)
+    {
+        var hasTask = !string.IsNullOrWhiteSpace(job.Task);
+        var hasScript = !string.IsNullOrWhiteSpace(job.Script);
+        if (!hasTask && !hasScript)
+        {
+            if (turnId is not null) Fire(this, job);
+            return;
+        }
+
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CHATACP_JOB_ID"] = job.Id,
+        };
+        if (turnId is not null) env["CHATACP_TURN_ID"] = turnId.Value.ToString();
+        var options = new TaskRunOptions(
+            TimeoutMs: ValidationSettings.Load().TimeoutMs,
+            MaxLogBytes: 0,
+            InputText: job.EffectiveInput == "primaryOutput" ? primaryText : null,
+            InputLabel: job.Id,
+            ExtraEnv: env,
+            LogLabel: "cron-" + job.Id);
+
+        var started = Environment.TickCount64;
+        var result = hasTask
+            ? await _tasks.RunAsync(job.Task!, options).ConfigureAwait(false)
+            : await _tasks.RunCommandAsync(job.Script!, options).ConfigureAwait(false);
+        var ok = result.Ok && result.ExitCode == 0 && result.Error is null;
+        _log?.Invoke($"[automation] job {job.Id} exit={result.ExitCode?.ToString() ?? "-"} " +
+                     $"{(ok ? "ok" : "fail")} {Environment.TickCount64 - started}ms" +
+                     (result.Error is null ? "" : $" error={result.Error}"));
+
+        var body = string.IsNullOrWhiteSpace(primaryText)
+            ? $"作业已执行：exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
+            : primaryText!;
+        await DispatchCardAsync(job, ok ? FeishuCardStatus.Passed : FeishuCardStatus.Failed, body,
+            result.LogPath, sessionId, turnId, result.DurationMs).ConfigureAwait(false);
+    }
+
+    /// <summary>按作业声明的渠道推卡片；日志只记渠道结果，不出现密钥。</summary>
+    private async Task DispatchCardAsync(CronJob job, FeishuCardStatus status, string body, string? logPath,
+        string? sessionId, int? turnId, long durationMs)
+    {
+        var meta = new List<string>();
+        if (!string.IsNullOrWhiteSpace(sessionId)) meta.Add("session: " + sessionId);
+        var bits = new List<string>();
+        if (turnId is not null) bits.Add("turn #" + turnId);
+        bits.Add((durationMs / 1000.0).ToString("0.0") + "s");
+        meta.Add(string.Join(" · ", bits));
+
+        var title = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
+        var result = await FeishuCard.SendAsync(new FeishuCardOptions(
+            JobName: title,
+            Status: status,
+            FinalText: body,
+            LogPath: DisplayPath(logPath),
+            Meta: meta), job.Channels).ConfigureAwait(false);
+        _log?.Invoke(result.Ok
+            ? $"[automation] {job.Id} 飞书卡片已推送（{result.Via}）"
+            : $"[automation] {job.Id} 飞书卡片未推送：{result.Error}");
+    }
+
+    /// <summary>卡片脚注用工作区相对路径（正斜杠），不暴露机器路径前缀。</summary>
+    private string? DisplayPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var rel = Path.GetRelativePath(_cwd, path);
+            if (!rel.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(rel))
+                return rel.Replace('\\', '/');
+        }
+        catch (Exception) { /* 非预期路径原样返回 */ }
+        return path;
     }
 
     /// <summary>最近被跳过的投递（F6：precheck 非零 / 错过宽限），面板与诊断共用。</summary>
@@ -467,18 +658,28 @@ public sealed class AutomationService : IAsyncDisposable
                 var cron = Str(o, "cron");
                 if (id is null || cron is null) continue;
                 var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : true;
+                var trigger = string.Equals(Str(o, "trigger"), "turn", StringComparison.OrdinalIgnoreCase)
+                    ? "turn"
+                    : "cron";
+                var input = Str(o, "input") ?? "";
+                if (input is not ("none" or "primaryOutput")) input = "";
                 list.Add(new CronJob(
                     id,
                     cron,
                     Str(o, "prompt") ?? "继续",
                     enabled,
-                    enabled ? NextOrNull(cron) : null,
+                    enabled && trigger == "cron" ? NextOrNull(cron) : null,
                     ParseTime(o["lastRun"]),
                     Str(o, "workspace") ?? "",
                     Str(o, "name") ?? "",
                     Str(o, "precheck"),
                     o["reuseSession"] is JsonValue rv && rv.TryGetValue<bool>(out var reuse) && reuse,
-                    o["missedRunGraceMinutes"] is JsonValue mv && mv.TryGetValue<int>(out var grace) ? grace : 0));
+                    o["missedRunGraceMinutes"] is JsonValue mv && mv.TryGetValue<int>(out var grace) ? grace : 0,
+                    trigger,
+                    Str(o, "task"),
+                    Str(o, "script"),
+                    input,
+                    StringList(o["channels"])));
             }
             return list;
         }
@@ -526,6 +727,13 @@ public sealed class AutomationService : IAsyncDisposable
                         ["precheck"] = job.Precheck,
                         ["reuseSession"] = job.ReuseSession,
                         ["missedRunGraceMinutes"] = job.MissedRunGraceMinutes,
+                        ["trigger"] = job.Trigger,
+                        ["task"] = job.Task,
+                        ["script"] = job.Script,
+                        ["input"] = job.Input,
+                        ["channels"] = job.Channels is null
+                            ? null
+                            : new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))]),
                     });
                 }
 
@@ -796,40 +1004,19 @@ public sealed class AutomationService : IAsyncDisposable
     // ─────────────────────────── 飞书推送（feishuPush.ts） ───────────────────────────
 
     /// <summary>
-    /// POST 外部 webhook（<c>agents.json</c> 的 <c>automation.feishuWebhook</c> 或 <c>feishu.webhook</c>）。
-    /// 超时 8s；任何失败返回 false，绝不抛；日志不出现 webhook 明文。
+    /// 推送一张信息卡（面板「飞书推送」按钮 / automation 测试用）。
+    /// 渠道走 <c>automation.channels</c>，缺省回退到 <c>automation.feishuWebhook</c> / <c>feishu.webhook</c>。
+    /// 任何失败返回 false，绝不抛；日志不出现 webhook / appSecret。
     /// </summary>
     public async Task<bool> PushFeishuAsync(string title, string body, CancellationToken ct = default)
     {
-        try
-        {
-            var agents = SharedConfig.Agents;
-            var webhook = agents.GetString("automation", "feishuWebhook") ?? agents.GetString("feishu", "webhook");
-            if (string.IsNullOrWhiteSpace(webhook))
-            {
-                _log?.Invoke("[automation] 未配置飞书 webhook（agents.json automation.feishuWebhook / feishu.webhook）");
-                return false;
-            }
-
-            var payload = new JsonObject
-            {
-                ["msg_type"] = "text",
-                ["content"] = new JsonObject { ["text"] = title + "\n" + body },
-            };
-
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(8));
-            using var content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
-            using var response = await Http.PostAsync(webhook, content, cts.Token).ConfigureAwait(false);
-            _log?.Invoke($"[automation] 飞书推送 {(response.IsSuccessStatusCode ? "成功" : "失败")} status={(int)response.StatusCode}");
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            // 脱敏：异常文本可能带 webhook URL / token，只记类型名。
-            _log?.Invoke($"[automation] 飞书推送异常：{ex.GetType().Name}");
-            return false;
-        }
+        var result = await FeishuCard.SendAsync(
+            new FeishuCardOptions("panel", FeishuCardStatus.Info, body, Title: title,
+                Meta: ["via automation panel"]), null, ct).ConfigureAwait(false);
+        _log?.Invoke(result.Ok
+            ? $"[automation] 飞书卡片已推送（{result.Via}）"
+            : $"[automation] 飞书卡片未推送：{result.Error}");
+        return result.Ok;
     }
 
     // ─────────────────────────── 小工具 ───────────────────────────
@@ -876,6 +1063,13 @@ public sealed class AutomationService : IAsyncDisposable
 
     private static string? Str(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+
+    private static IReadOnlyList<string>? StringList(JsonNode? node) =>
+        node is JsonArray arr
+            ? [.. arr.OfType<JsonValue>()
+                .Select(v => v.TryGetValue<string>(out var s) ? s : "")
+                .Where(s => s.Length > 0)]
+            : null;
 
     private static DateTimeOffset? ParseTime(JsonNode? node)
     {

@@ -656,18 +656,9 @@ public sealed class AgentManager : IAgentManager
             ]));
         }
 
-        // wci：entry.wci === true 且 bridge 在线。
+        // wci 查询服务器已退役（2026-12-08 起 ChatACP 不再注入）：entry.wci 现在只保留
+        // host_context 的自动带上语义，见下方 wantContext。
         var wciWanted = entry.Wci == true;
-        var wciScript = script("wci-mcp.mjs");
-        if (wciWanted && haveBridge && exists(wciScript))
-        {
-            AddIfAbsent(Spec("chatacp-wci", "node", [wciScript!],
-            [
-                ("CHATACP_CWD", a.Cwd),
-                ("CHATACP_WORKERS_URL", a.BridgeUrl!),
-                ("CHATACP_WORKERS_TOKEN", a.BridgeToken!),
-            ]));
-        }
 
         // host_context：显式 mcpHostContext:true，或 WCI 开启自动带上；mcpHostContext:false 一票否决。
         var wantContext = entry.McpHostContext != false &&

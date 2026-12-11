@@ -23,10 +23,13 @@ public sealed class AutomationTaskRow
         Prompt = job.Prompt;
         PromptPreview = GraphemeTruncation.Truncate(job.Prompt.Replace('\n', ' ').Trim(), 110);
         Enabled = job.Enabled;
-        Schedule = AutomationPageViewModel.DescribeCron(job.Cron);
+        Schedule = job.IsTurn ? "Primary 回合后" : AutomationPageViewModel.DescribeCron(job.Cron);
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
         LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm") : "从未运行";
-        MetaText = $"{Schedule} · 下次 {NextText} · 上次 {LastText}";
+        TargetText = !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
+            : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
+            : "提醒";
+        MetaText = $"{Schedule} · {TargetText} · 下次 {NextText} · 上次 {LastText}";
     }
 
     public CronJob Job { get; }
@@ -54,6 +57,8 @@ public sealed class AutomationTaskRow
     public string NextText { get; }
 
     public string LastText { get; }
+
+    public string TargetText { get; }
 
     public string MetaText { get; }
 
@@ -221,7 +226,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     {
         if (row is null) return;
         StatusText = AutomationService.FireNow(row.Id, row.Workspace)
-            ? $"已触发「{row.Name}」：提示已送入输入框 / 提醒列表"
+            ? $"已触发「{row.Name}」：脚本作业已开始执行，提醒已投递"
             : $"触发失败：目标工作区未驻留（{row.WorkspaceName}）";
     }
 
@@ -279,6 +284,35 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private string _draftGraceMinutes = "0";
 
+    // ── 触发方式与脚本目标（对齐 ChatACP trigger / task / script / input / channels）──
+
+    public IReadOnlyList<string> TriggerOptions { get; } = ["定时", "Primary 回合后"];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTurnJob))]
+    [NotifyPropertyChangedFor(nameof(ShowSchedule))]
+    private int _draftTriggerIndex;
+
+    /// <summary>Primary 回合后触发：不参与 cron 计时，按回合串行执行。</summary>
+    public bool IsTurnJob => DraftTriggerIndex == 1;
+
+    public bool ShowSchedule => DraftTriggerIndex == 0;
+
+    [ObservableProperty]
+    private string _draftTask = "";
+
+    [ObservableProperty]
+    private string _draftScript = "";
+
+    public IReadOnlyList<string> InputOptions { get; } = ["不传输入", "Primary 输出"];
+
+    [ObservableProperty]
+    private int _draftInputIndex = 1;
+
+    /// <summary>飞书渠道名（逗号分隔）；空 = 全部默认渠道。</summary>
+    [ObservableProperty]
+    private string _draftChannels = "";
+
     [ObservableProperty]
     private string _draftError = "";
 
@@ -318,6 +352,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftPrecheck = "";
         DraftReuseSession = false;
         DraftGraceMinutes = "0";
+        DraftTriggerIndex = 0;
+        DraftTask = "";
+        DraftScript = "";
+        DraftInputIndex = 1;
+        DraftChannels = "";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -336,6 +375,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftPrecheck = row.Job.Precheck ?? "";
         DraftReuseSession = row.Job.ReuseSession;
         DraftGraceMinutes = row.Job.MissedRunGraceMinutes.ToString();
+        DraftTriggerIndex = row.Job.IsTurn ? 1 : 0;
+        DraftTask = row.Job.Task ?? "";
+        DraftScript = row.Job.Script ?? "";
+        DraftInputIndex = row.Job.EffectiveInput == "primaryOutput" ? 1 : 0;
+        DraftChannels = row.Job.Channels is { Count: > 0 } ? string.Join(", ", row.Job.Channels) : "";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -355,16 +399,41 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         if (name.Length == 0) { DraftError = "请填写任务名称"; return; }
         if (prompt.Length == 0) { DraftError = "请填写任务内容"; return; }
         if (DraftWorkspace is null) { DraftError = "请选择关联工作区"; return; }
-        var cron = BuildCron(out var error);
-        if (cron is null)
+
+        var cron = "";
+        if (!IsTurnJob)
         {
-            DraftError = error ?? "cron 表达式无效";
+            var built = BuildCron(out var error);
+            if (built is null)
+            {
+                DraftError = error ?? "cron 表达式无效";
+                return;
+            }
+            cron = built;
+        }
+
+        var task = DraftTask.Trim();
+        var script = DraftScript.Trim();
+        if (task.Length > 0 && script.Length > 0)
+        {
+            DraftError = "任务（tasks.json label）与脚本命令只能二选一";
             return;
         }
+
         var id = EditingId.Length > 0 ? EditingId : NewId(name);
         var grace = int.TryParse(DraftGraceMinutes.Trim(), out var parsedGrace) ? Math.Max(0, parsedGrace) : 0;
+        var channels = DraftChannels
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled,
-            DraftPrecheck.Trim(), DraftReuseSession, grace);
+            DraftPrecheck.Trim(), DraftReuseSession, grace,
+            trigger: IsTurnJob ? "turn" : "cron",
+            task: task,
+            script: script,
+            input: task.Length > 0 || script.Length > 0
+                ? (DraftInputIndex == 1 ? "primaryOutput" : "none")
+                : "",
+            channels: channels);
         StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
         _toast?.Invoke(StatusText);
         DrawerOpen = false;

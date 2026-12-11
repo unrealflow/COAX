@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-11。目录按状态划分，75 篇文档：待实现 2 篇、已完成 56 篇、废弃 17 篇。
+> 最后整理：2026-12-11。目录按状态划分，77 篇文档：待实现 2 篇、已完成 58 篇、废弃 17 篇。
 > 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 55 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 58 |
 | `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 17 |
 
 本目录另有：
@@ -20,15 +20,17 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-10-coax-refactor-plan.md` | MVVM 边界收口 + Orca 形态借鉴的合并重构总纲：C1–C6 判定、目标架构、D1–D5 / PF1–PF4 / F1–F8 / A1–A6 清单、相互影响矩阵、Phase 0–6 统一路线 | 代码未动；合并自 `deprecated/2026-12-10-coax-mvvm-improvement.md` 与 `deprecated/2026-12-10-orca-gui-reference-todo.md`；不动 ACP-Grok 连接基础 |
+| `todo/2026-12-11-coax-ui-remote-surface.md` | UI 远程操作面：复用宿主桥 `/call` 暴露 `ui.*` 动作，会话 / 文件 / SCM / 自动化 / 设置均可由 Agent 通过 HTTP 替代；可选 `/mcp/ui` 视图不自动注入；`ui.matrix` 量化覆盖率 | 代码未动；P0–P2 分批，危险动作默认确认 |
 | `todo/2026-12-10-probe-headless-assertions.md` | 探针反馈环剩余项：P0-3 headless 布局 / 滚动断言（单场景 5–10 s）与单次探针 ≤ 40 s | 由 `done/2026-12-09-probe-feedback-loop.md` 拆分；P0-1 / P0-2 / P1-4 / P1-5 已归档 |
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（55）
+## 3. 已完成（58）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-11-chatacp-latest-parity-batch.md` | ChatACP 最新功能对齐：T1 自动化 `trigger: turn` 与 Primary 输出三路输入 + 飞书卡片、T2 `memory_search`、T3 `session_export`、T4 退役 `chatacp-wci` 注入 | build 0/0；server 628 / desktop 188 全绿；Spike r1 28/28、r2 36 项 PASS；端到端 `tools/list` 与飞书送达未验证（§10.3） |
+| `done/2026-12-10-coax-refactor-plan.md` | MVVM 边界收口 + Orca 形态借鉴的合并重构总纲：C1–C6 判定、目标架构、D1–D5 / PF1–PF4 / F1–F8 / A1–A6 清单、相互影响矩阵、Phase 0–6 统一路线 | 已完成：Phase 0–6 全部落地，23/23 编号收口，证据见该文档 §10；合并自两篇 deprecated 文稿 |
 | `done/2026-12-10-goal-chatacp-parity.md` | Goal 开关与浮层对齐 ChatACP：气泡整框变紫 / 取消转灰、目标键常亮，浮层新增真实 Goal 分区，工具提示换成可读的主题浮层底 | 四态回读与浮层 / 胶囊截图；工具提示资源对比 9.59:1；悬浮目视待 `-Live` |
 | `done/2026-12-10-chip-corner-radius.md` | 空态建议 chip 与「新建 Worker」的圆角由胶囊收成 12px（略方，参考 ChatACP） | 三处 `CornerRadius` 改 `CoaxRadiusMd`；Mock 120 PNG、style dump r=12、像素拟合 r≈12；未做 `-Live` |
 | `done/2026-12-10-semi-avalonia-migration.md` | 主题层切到 Semi.Avalonia：SukiUI 与 Fluent 清零，NativeAOT 无告警 | AOT 四份产物 exit 0 / 0 warning；依赖只剩 `Semi.Avalonia` + `Irihi.Avalonia.Shared`；Mock 124 PNG、fold 全量 35/35；未做 `-Live`；round-02 用送审源码重发 AOT（exe 02:35:57、两份日志 0 warning） |
@@ -90,7 +92,7 @@
 
 | 文件 | 废弃原因 |
 |---|---|
-| `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `todo/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |
+| `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `done/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |
 | `deprecated/2026-12-10-orca-gui-reference-todo.md` | Orca GUI 参考 TODO；已合并进同一重构总纲，正文留作证据底稿 |
 | `deprecated/2026-12-08-history-banner-phantom-count.md` | 「显示更早」横幅条数虚高；`SessionJournal` 删除后该路径不复存在 |
 | `deprecated/2026-09-02-coax-usability-gap.md` | 旧 Vue 面板易用性分析与改进规格；面板已删除 |
