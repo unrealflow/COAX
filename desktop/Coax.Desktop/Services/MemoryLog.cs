@@ -1,0 +1,133 @@
+using System.Globalization;
+using System.IO;
+
+namespace Coax.Desktop.Services;
+
+/// <summary>
+/// 每小时一条的内存记录：进程启动后每满 1 小时写一行（不按整点，启动时不写）。
+/// 落盘 <c>%LOCALAPPDATA%\Coax\logs\memory-yyyyMMdd.log</c>，只保留最近 3 天
+/// （今天 / 昨天 / 前天），跨天时删掉更早的文件。
+/// <c>COAX_MEM_LOG=0</c> 关闭；<c>COAX_MEM_LOG_DIR</c> 覆盖目录；
+/// <c>COAX_MEM_LOG_INTERVAL_MS</c> 覆盖间隔（取证用，默认 3600000）。
+/// 每行制表符分隔，单位 MB：<c>时间 ws= pwsp= priv= comm= heap= frag= gap= avail= faults=</c>，
+/// 其中 <c>priv</c> 是专用字节（private commit），<c>pwsp=NA</c> 表示系统取不到专用工作集。
+/// </summary>
+internal static class MemoryLog
+{
+    private const long HourMs = 3_600_000;
+    private const long Mb = 1024 * 1024;
+    private const int KeepDays = 3;
+
+    private static readonly bool Enabled = Environment.GetEnvironmentVariable("COAX_MEM_LOG") != "0";
+    private static readonly string? Folder = ResolveFolder();
+    private static readonly long IntervalMs = ResolveInterval();
+
+    private static readonly object Gate = new();
+    private static long _nextTicks;
+    private static string _sweptDay = "";
+    private static bool _broken;
+
+    /// <summary>由 memory guard 的 250 ms 心跳调用；未到期时只是一次 TickCount 比较。</summary>
+    public static void Tick()
+    {
+        if (!Enabled || Folder is null) return;
+        var now = Environment.TickCount64;
+        if (_nextTicks == 0)
+        {
+            // 启动时只排期，不写第一条：首次落盘发生在启动满 1 小时之后。
+            SweepIfNewDay();
+            _nextTicks = now + IntervalMs;
+            return;
+        }
+        if (now < _nextTicks) return;
+        // 从上次落盘再排下一跳，系统休眠跨过多个间隔时不补写历史。
+        _nextTicks = now + IntervalMs;
+        SweepIfNewDay();
+        try { Append(MemoryGuard.ReadSnapshotForLog()); }
+        catch { /* 记录失败不影响收口 */ }
+    }
+
+    private static void Append(MemoryGuard.Snapshot snapshot)
+    {
+        lock (Gate)
+        {
+            if (_broken) return;
+            try
+            {
+                var now = DateTime.Now;
+                Directory.CreateDirectory(Folder!);
+                var path = Path.Combine(Folder!, $"memory-{now:yyyyMMdd}.log");
+                var fields = new[]
+                {
+                    now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                    $"ws={snapshot.WsMb}",
+                    $"pwsp={(snapshot.PwspMb < 0 ? "NA" : snapshot.PwspMb.ToString(CultureInfo.InvariantCulture))}",
+                    $"priv={snapshot.PrivateMb}",
+                    $"comm={snapshot.CommittedBytes / Mb}",
+                    $"heap={snapshot.HeapBytes / Mb}",
+                    $"frag={snapshot.FragBytes / Mb}",
+                    $"gap={snapshot.GapBytes / Mb}",
+                    $"avail={snapshot.AvailMb}",
+                    $"faults={snapshot.Faults}",
+                };
+                File.AppendAllText(path, string.Join('\t', fields) + Environment.NewLine);
+            }
+            catch
+            {
+                // 目录不可写时停在这一条，不再每小时重试。
+                _broken = true;
+            }
+        }
+    }
+
+    /// <summary>每天最多扫一次目录：删掉日期早于「今天 - 2 天」的 memory-yyyyMMdd.log。</summary>
+    private static void SweepIfNewDay()
+    {
+        var today = DateTime.Today;
+        var key = today.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        if (key == _sweptDay) return;
+        _sweptDay = key;
+        try
+        {
+            if (!Directory.Exists(Folder)) return;
+            var oldest = today.AddDays(-(KeepDays - 1));
+            const string prefix = "memory-";
+            foreach (var file in Directory.EnumerateFiles(Folder!, "memory-*.log"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (name.Length != prefix.Length + 8 || !name.StartsWith(prefix, StringComparison.Ordinal))
+                    continue;
+                if (!DateTime.TryParseExact(name[prefix.Length..], "yyyyMMdd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var day))
+                    continue;
+                if (day < oldest) File.Delete(file);
+            }
+        }
+        catch
+        {
+            // 清理失败不拦记录：下次跨天再试。
+        }
+    }
+
+    private static string? ResolveFolder()
+    {
+        try
+        {
+            var raw = Environment.GetEnvironmentVariable("COAX_MEM_LOG_DIR");
+            if (!string.IsNullOrWhiteSpace(raw)) return Path.GetFullPath(raw);
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Coax", "logs");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static long ResolveInterval()
+    {
+        var raw = Environment.GetEnvironmentVariable("COAX_MEM_LOG_INTERVAL_MS");
+        return long.TryParse(raw, out var ms) ? Math.Clamp(ms, 1_000, 24 * HourMs) : HourMs;
+    }
+}

@@ -221,7 +221,7 @@ public static class MemoryGuard
         return sizes;
     }
 
-    private readonly record struct Snapshot(
+    internal readonly record struct Snapshot(
         long PrivateMb,
         long WsMb,
         long PwspMb,
@@ -518,6 +518,7 @@ public static class MemoryGuard
         {
             Thread.Sleep(TickMs);
             try { Sample(); } catch { /* 计量失败不影响收口 */ }
+            try { MemoryLog.Tick(); } catch { }
             try { LogTick(); } catch { }
             try { ServicePending(); } catch { }
             try { MaybeCompactWhenIdle(); } catch { }
@@ -552,6 +553,9 @@ public static class MemoryGuard
             committed, heap, frag, Math.Max(0, committed - heap),
             alloc, Volatile.Read(ref _faults), Volatile.Read(ref _availMb));
     }
+
+    /// <summary>取证：每小时内存记录（<see cref="MemoryLog"/>）读一次当前读数。</summary>
+    internal static Snapshot ReadSnapshotForLog() => ReadSnapshot();
 
     private static void Sample()
     {
