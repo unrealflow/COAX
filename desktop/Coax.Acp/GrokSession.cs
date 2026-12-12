@@ -1499,6 +1499,7 @@ public sealed class GrokSession : IAsyncDisposable
         switch (method)
         {
             case GrokProtocol.SessionUpdate:
+            case GrokProtocol.XaiSessionUpdate:
             {
                 var update = GrokUpdate.Parse(parameters);
                 if (ShouldSuppressReplayFrame())

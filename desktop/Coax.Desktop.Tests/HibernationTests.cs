@@ -1,3 +1,7 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Acp;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
@@ -14,8 +18,8 @@ public sealed class HibernationSerialCollection
 }
 
 /// <summary>
-/// F7: hibernation releases the transcript, wake reloads it from the archive, restores the draft,
-/// and the release shows up as a managed-heap drop (in-process readings).
+/// F7: hibernation releases the transcript (no second copy on disk), wake reloads the tail page
+/// from the Grok source file, restores the draft, and the release shows up as a managed-heap drop.
 /// </summary>
 [Collection("hibernation-serial")]
 public sealed class HibernationTests
@@ -42,36 +46,27 @@ public sealed class HibernationTests
     }
 
     /// <summary>
-    /// F7 验收：真实会话流（约 2.4 MB 正文）休眠释放后托管堆下降；唤醒走 VM 命令同一条
-    /// <see cref="MainWindowViewModel.RestoreAfterHibernationAsync"/>，从磁盘档案重载行并放回草稿。
+    /// F7 验收：释放后行集合为空、托管堆下降（约 9.8 MB 正文）。历史只有源文件一份，
+    /// 释放不再等待额外写入，也不落第二份正文。
     /// </summary>
     [Fact]
-    public async Task WakeFromHibernation_ReloadsArchiveAndRestoresDraft()
+    public void Release_DropsHeapWithoutArchive()
     {
         var runtime = new SessionRuntime(new SynchronousUiDispatcher())
         {
             LocalId = "hib-heap",
             Session = null!,
         };
-
         // 驻留一段真实体量的正文：正文驻留托管堆，释放后才能看到托管堆下降。
         var line = new string('x', 8 * 1024);
         for (var i = 0; i < 1200; i++) runtime.Rows.Add(new AssistantRow($"{i:D4} {line}"));
-        var rows = runtime.Rows.Count;
-        Assert.True(rows >= 1200);
+        Assert.True(runtime.Rows.Count >= 1200);
 
-        var privateBefore = MemoryGuard.PrivateMb;
         var heapBefore = GC.GetTotalMemory(forceFullCollection: true);
-
-        var snapshot = HibernationService.Enter("hib-heap", "draft from hibernation");
+        var privateBefore = MemoryGuard.PrivateMb;
+        HibernationService.Enter("hib-heap", "draft");
         runtime.ReleaseTranscriptForHibernation();
-        Assert.Equal(rows, runtime.HibernationReleasedRows);
         Assert.Empty(runtime.Rows);
-        // 归档是后台写链：等它落成再断言，否则 Count 还是 0（生产路径在唤醒时早已写完）。
-        for (var i = 0; i < 200 && runtime.ArchivedRemaining == 0; i++) await Task.Delay(25);
-        Assert.True(runtime.ArchivedRemaining > 0, "released rows must land in the disk archive");
-        // 归档写链还在写盘时测进程提交，会把写缓冲算进来；先等它排空（生产路径同样在唤醒前写完）。
-        await runtime.WhenArchiveSettledAsync();
 
         for (var i = 0; i < 3; i++)
         {
@@ -80,29 +75,144 @@ public sealed class HibernationTests
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
         }
-        var privateAfter = MemoryGuard.PrivateMb;
         var heapAfter = GC.GetTotalMemory(forceFullCollection: true);
-
-        Assert.True(snapshot.PrivateMb >= 0);
-        // 托管堆下降是可归属断言；进程专用字节是共享量，只作观测、不设上限；手动换页已删除。
-        // 释放的 1200 行正文约 9.8 MB，托管堆应拿到其中大部分。
+        Console.WriteLine($"F7 privateMb={privateBefore}->{MemoryGuard.PrivateMb} " +
+                          $"heapMb={heapBefore / (1024 * 1024)}->{heapAfter / (1024 * 1024)}");
         Assert.True(heapBefore - heapAfter >= 6 * 1024 * 1024,
             $"managed heap must drop: before={heapBefore} after={heapAfter}");
-        Console.WriteLine($"F7 privateMb={privateBefore}->{privateAfter} " +
-                          $"heapMb={heapBefore / (1024 * 1024)}->{heapAfter / (1024 * 1024)} rows={rows}");
-
-        // 唤醒：与 WakeFromHibernationCommand 共用 RestoreAfterHibernationAsync。
-        var reloaded = 0;
-        var draft = await MainWindowViewModel.RestoreAfterHibernationAsync(runtime, async () =>
-        {
-            var page = await runtime.RevealArchivedAsync(400);
-            reloaded = page.Count;
-            Assert.NotEmpty(page);
-        });
-
-        Assert.Equal("draft from hibernation", draft);
-        Assert.True(reloaded > 0, "wake must reload transcript rows from the archive");
-        Assert.False(runtime.HibernationReleased);
-        Assert.False(HibernationService.IsHibernating);
+        HibernationService.Wake();
     }
+
+    /// <summary>
+    /// F7 验收：真实源文件（updates.jsonl）重载 400 行。唤醒走
+    /// <see cref="MainWindowViewModel.RestoreAfterHibernationAsync"/> + 「显示更早」，
+    /// 从源文件尾部重读被释放的那一页并放回草稿。全程不落第二份正文。
+    /// </summary>
+    [Fact]
+    public async Task WakeFromHibernation_ReloadsFromTranscriptSource()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "coax-hib-" + Guid.NewGuid().ToString("N"));
+        var cwd = Path.Combine(Path.GetTempPath(), "coax-hib-ws");
+        var sessionId = Guid.NewGuid().ToString();
+        var sessionDir = Path.Combine(home, ".grok", "sessions",
+            GrokSessionDisk.GrokEncodeDirName(cwd), sessionId);
+        Directory.CreateDirectory(sessionDir);
+        File.WriteAllText(Path.Combine(sessionDir, "summary.json"), new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = sessionId, ["cwd"] = cwd },
+            ["session_summary"] = "hibernation",
+            ["updated_at"] = "2026-12-12T00:00:00Z",
+            ["num_chat_messages"] = 420,
+        }.ToJsonString());
+        WriteUpdates(Path.Combine(sessionDir, "updates.jsonl"), sessionId, turns: 210);
+
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = home;
+        try
+        {
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "hib-source",
+                Session = null!,
+            };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = GrokTranscriptLog.Open(sessionId, cwd);
+            Assert.NotNull(runtime.Transcript);
+            await runtime.Transcript!.IndexReady;
+
+            // 首屏：从源文件尾部读一页（与产品载入同一条 Reveal 路径）。
+            runtime.TranscriptCursor = runtime.Transcript.Length;
+            await stream.LoadEarlierCommand.ExecuteAsync(null);
+            var rows = runtime.Rows.Count;
+            Assert.Equal(SessionRuntime.MaxRows, rows);
+            Assert.True(runtime.Rows.All(r => r.FromTranscript));
+            await runtime.Transcript.EnsureIndexedAsync();
+
+            // 释放前留档：目录文件集合 + 源文件哈希 + 逐行内容。
+            var filesBefore = SnapshotFiles(sessionDir);
+            var sourceHash = HashFile(Path.Combine(sessionDir, "updates.jsonl"));
+            var rowsBefore = SnapshotRows(runtime);
+
+            var snapshot = HibernationService.Enter("hib-source", "draft from hibernation");
+            runtime.ReleaseTranscriptForHibernation();
+            stream.ForgetDisplaySnapshot(runtime);
+            Assert.Equal(rows, runtime.HibernationReleasedRows);
+            Assert.Empty(runtime.Rows);
+            Assert.True(snapshot.PrivateMb >= 0);
+
+            // 释放不落第二份正文：目录文件集合与源文件字节不变（仅允许既有 sidecar 原样保留）。
+            Assert.Equal(filesBefore, SnapshotFiles(sessionDir));
+            Assert.Equal(sourceHash, HashFile(Path.Combine(sessionDir, "updates.jsonl")));
+
+            // 唤醒：与 WakeFromHibernationCommand 共用 RestoreAfterHibernationAsync。
+            var draft = await MainWindowViewModel.RestoreAfterHibernationAsync(runtime,
+                () => stream.LoadEarlierCommand.ExecuteAsync(null));
+
+            Assert.Equal("draft from hibernation", draft);
+            Assert.Equal(SessionRuntime.MaxRows, runtime.Rows.Count);
+            Assert.True(runtime.Rows.All(r => r.FromTranscript));
+            Assert.False(runtime.HibernationReleased);
+            Assert.False(HibernationService.IsHibernating);
+
+            // 唤醒同样不新增正文副本，源文件字节不变；行内容与释放前逐行一致。
+            Assert.Equal(filesBefore, SnapshotFiles(sessionDir));
+            Assert.Equal(sourceHash, HashFile(Path.Combine(sessionDir, "updates.jsonl")));
+            Assert.Equal(rowsBefore, SnapshotRows(runtime));
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            try { Directory.Delete(home, recursive: true); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
+
+    /// <summary>会话目录下每个文件的相对路径 + 内容哈希（证明没有新增正文副本）。</summary>
+    private static Dictionary<string, string> SnapshotFiles(string sessionDir) =>
+        Directory.GetFiles(sessionDir, "*", SearchOption.AllDirectories)
+            .Select(path => (Path.GetRelativePath(sessionDir, path), HashFile(path)))
+            .OrderBy(pair => pair.Item1, StringComparer.Ordinal)
+            .ToDictionary(pair => pair.Item1, pair => pair.Item2, StringComparer.Ordinal);
+
+    private static string HashFile(string path) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+
+    /// <summary>逐行身份 / 顺序 / 正文快照：唤醒后必须与释放前完全一致。</summary>
+    private static List<string> SnapshotRows(SessionRuntime runtime) =>
+        runtime.Rows.Select(row => row switch
+        {
+            UserRow user => $"user:{user.Text}",
+            AssistantRow assistant => $"assistant:{assistant.Text}",
+            ThoughtRow thought => $"thought:{thought.Text}",
+            _ => row.GetType().Name,
+        }).ToList();
+
+    /// <summary>写 420 条会话更新（user / agent 交替）：每两行一条消息，正文合计留在 LiveChars 预算内。</summary>
+    private static void WriteUpdates(string path, string sessionId, int turns)
+    {
+        var text = new string('h', 2100);
+        var sb = new StringBuilder();
+        for (var i = 0; i < turns; i++)
+        {
+            Emit(sb, sessionId, new JsonObject
+            {
+                ["sessionUpdate"] = "user_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"{i:D3} {text}" },
+            });
+            Emit(sb, sessionId, new JsonObject
+            {
+                ["sessionUpdate"] = "agent_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"{i:D3} {text}" },
+            });
+        }
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+    }
+
+    private static void Emit(StringBuilder sb, string sessionId, JsonObject update) =>
+        sb.Append(new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = "session/update",
+            ["params"] = new JsonObject { ["sessionId"] = sessionId, ["update"] = update },
+        }.ToJsonString()).Append('\n');
 }

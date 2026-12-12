@@ -108,14 +108,16 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         {
             var runtime = _host.ActiveSession;
             if (runtime is null) return 0;
-            if (runtime.Rows.Count == 0) return runtime.ArchivedRemaining;
-            return Math.Clamp(runtime.RowWindowStart, 0, runtime.Rows.Count) + runtime.ArchivedRemaining;
+            // 口径只看源文件游标：预算裁掉的页内行计入游标之前，横幅不会因裁剪次数虚高或少计。
+            var sourceHidden = runtime.Transcript is { } log ? log.LinesBefore(runtime.TranscriptCursor) : 0;
+            if (runtime.Rows.Count == 0) return sourceHidden;
+            return Math.Clamp(runtime.RowWindowStart, 0, runtime.Rows.Count) + sourceHidden;
         }
     }
 
     /// <summary>
-    /// 是否还有更早的行未显示：窗口起点在 0 之后、会话内档案还有行，或 Grok 的
-    /// <c>updates.jsonl</c> 游标之前还有更早的事件。
+    /// 是否还有更早的行未显示：窗口起点在 0 之后，或 Grok 的 <c>updates.jsonl</c> 游标之前
+    /// 还有更早的事件（唯一历史来源）。
     /// </summary>
     public bool HasEarlier => HiddenEarlierCount > 0 || _host.ActiveSession?.HasTranscriptEarlier == true;
 
@@ -125,8 +127,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     public string CompactionText => _host.ActiveSession?.CompactionSummary ?? "";
 
     public string CompactionTip => HasEarlier
-        ? "被折叠的历史仍可回看：点下方「显示更早」从磁盘档案分页读回。"
-        : "被折叠的历史仍保留在磁盘档案里。";
+        ? "被折叠的历史仍可回看：点下方「显示更早」从 Grok 会话档案分页读回。"
+        : "当前窗口之前没有更多历史。";
 
     /// <summary>「显示更早」按钮文案：给出本次步长与未显示总数（ChatACP 的 Header 文案）。</summary>
     public string LoadEarlierText
@@ -431,6 +433,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         ThoughtRow { IsRunning: false } => DisplayRowKind.Thought,
         ThoughtRow => DisplayRowKind.Break,
         TruncationRow => DisplayRowKind.Truncation,
+        // 上下文压缩卡是散文段边界：不并入工具组 / 思考组，也不进截断组（§4 折叠契约）。
+        CompactionRow => DisplayRowKind.Break,
         _ => DisplayRowKind.Break,
     };
 
@@ -672,6 +676,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         ToolBatchRow => TruncationRunContract.Slot.Claimed,
         ToolRow { FoldMode: FoldMode.Collapsed } => TruncationRunContract.Slot.Member,
         ThoughtRow { FoldMode: FoldMode.Collapsed } => TruncationRunContract.Slot.Member,
+        // 压缩卡永远单列：截断组在卡片处断开，不得把它塞进「N more」。
+        CompactionRow => TruncationRunContract.Slot.Break,
         _ => TruncationRunContract.Slot.Break,
     };
 
@@ -764,7 +770,28 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     }
 
     /// <summary>按当前窗口起点重建渲染窗口（回放收尾时重算首屏窗口，折叠 / 字号变化时沿用起点）。</summary>
-    public void RebuildDisplayWindow(SessionRuntime runtime) => RebuildDisplay(runtime);
+    public void RebuildDisplayWindow(SessionRuntime runtime)
+    {
+        RebuildDisplay(runtime);
+        // 索引未覆盖读页游标时横幅只报下界：后台建好后刷新一次（每个会话源只挂一次）。
+        if (runtime.Transcript is { } log && !log.IsIndexed(runtime.TranscriptCursor) &&
+            _indexRefreshRequested.Add(log))
+        {
+            _ = RefreshEarlierWhenIndexedAsync(runtime, log);
+        }
+    }
+
+    private readonly HashSet<GrokTranscriptLog> _indexRefreshRequested = [];
+
+    private async Task RefreshEarlierWhenIndexedAsync(SessionRuntime runtime, GrokTranscriptLog log)
+    {
+        try { await log.IndexReady.ConfigureAwait(false); }
+        catch (Exception) { return; }
+        await _host.Ui.InvokeAsync(() =>
+        {
+            if (ReferenceEquals(runtime, _host.ActiveSession)) NotifyEarlierChanged();
+        }).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 载入历史时尾部窗口不足 3 个用户回合：从 <see cref="SessionRuntime.TranscriptCursor"/> 之前
@@ -854,40 +881,20 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (_host.ActiveSession is not { } runtime || runtime.Replaying) return;
         var display = runtime.DisplayRows;
         var start = runtime.RowWindowStart;
-        if (display.Count == 0 && runtime.ArchivedRemaining == 0 && !runtime.HasTranscriptEarlier) return;
+        if (display.Count == 0 && !runtime.HasTranscriptEarlier) return;
 
         if (start <= 0)
         {
-            // 数据层已到顶（更早的行被行数 / 正文预算裁掉了）：从磁盘档案异步读回一页。
-            // 读盘期间可能切走会话 / 回放重开：回来后按运行时是否仍是当前会话重新判定。
-            var page = await runtime.RevealArchivedAsync(SessionRuntime.HistoryRevealStep).ConfigureAwait(true);
-            if (page.Count == 0)
-            {
-                // 会话内档案翻完：从 Grok 的 updates.jsonl 按游标继续向前读一页。
-                page = RevealTranscriptPage(runtime, SessionRuntime.HistoryRevealStep);
-            }
+            // 数据层已到顶：从 Grok 源文件按字节游标向前读一页（唯一历史来源，没有第二份档案）。
+            var page = RevealTranscriptPage(runtime, SessionRuntime.HistoryRevealStep);
             if (page.Count == 0) return;
-            if (!ReferenceEquals(runtime, _host.ActiveSession))
+            if (!ReferenceEquals(runtime, _host.ActiveSession) || runtime.Replaying)
             {
-                // 会话已切走：档案页按原位置归还（TakeTailAsync 已经把它从段文件里扣掉），
-                // 切回来还能继续翻；Grok 档案页没有缓存副本，直接丢弃。
-                if (page[0].RestoredFromTranscript is true) runtime.DiscardArchived(page);
-                else runtime.ReturnArchived(page);
+                // 会话已切走 / 回放重开：源文件没有被消费，释放这一页即可，下次从同一游标重读。
+                runtime.DiscardRevealed(page);
                 return;
             }
-            if (runtime.Replaying)
-            {
-                // 回放重开：行集合清空时档案已一并清掉，这一页属于已废弃的旧历史。
-                runtime.DiscardArchived(page);
-                return;
-            }
-            // 复活的是比现有行更早的历史：档案页取负数区间，重建窗口后仍按到达顺序排在最前；
-            // Grok 档案页在读取时已经分好负数序号。
-            if (page[0].RestoredFromTranscript is not true)
-            {
-                var headSeq = runtime.TakeHeadSeq(page.Count);
-                for (var i = 0; i < page.Count; i++) page[i].Seq = headSeq + i;
-            }
+            // 翻出的是比现有行更早的历史：读取时已经分好负数到达序号。
             runtime.SuppressRowEvents = true;
             try
             {
@@ -936,13 +943,14 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 「显示更早」翻到会话内档案之前：从 Grok 的 <c>updates.jsonl</c> 按游标向前读一页，
+    /// 「显示更早」：从 Grok 的 <c>updates.jsonl</c> 按字节游标向前读一页，
     /// 在临时运行时里重建这一页的行（复用同一条 Apply 渲染路径），只把最后一段插回会话流。
-    /// 档案是唯一历史来源，COAX 不落盘自己的副本。
+    /// 源文件是唯一历史来源，COAX 不落盘自己的副本。
     /// </summary>
     private List<TranscriptRow> RevealTranscriptPage(SessionRuntime runtime, int keep, bool reserveAsRevealed = true)
     {
         if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return [];
+        var revealWatch = System.Diagnostics.Stopwatch.StartNew();
         TranscriptSlice slice;
         try
         {
@@ -953,9 +961,19 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             _host.AddLog($"读取 Grok 会话档案失败：{ex.Message}", "agent");
             return [];
         }
+        if (slice.Failed)
+        {
+            // 回退扩读耗尽：StartOffset 是本次扫描起点（end−2 MB），不是进入本页前的游标。
+            // 写回会跳过两者之间的内容，因此必须保持游标 / 页尾不变，让下一次重试从同一位点开始。
+            _host.AddLog($"会话档案回退扩读失败：cursor={runtime.TranscriptCursor} " +
+                         $"scanStart={slice.StartOffset} pageEnd={slice.PageEnd}", "agent");
+            return [];
+        }
         if (slice.Count == 0)
         {
-            runtime.TranscriptCursor = 0;
+            // 空页只会在真实文件头出现（读取器返回非零扫描起点时已标记 Failed 并在上面返回）。
+            runtime.TranscriptPageEnd = runtime.TranscriptCursor;
+            runtime.TranscriptCursor = slice.StartOffset;
             NotifyEarlierChanged();
             return [];
         }
@@ -978,6 +996,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         var total = scratch.Rows.Count;
         if (total == 0)
         {
+            runtime.TranscriptPageEnd = runtime.TranscriptCursor;
             runtime.TranscriptCursor = slice.StartOffset;
             NotifyEarlierChanged();
             return [];
@@ -1006,11 +1025,21 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             // 历史页没有后续状态更新：运行中的工具 / 思考按「历史回放」收尾，不留在转圈态。
             if (row is ToolRow tool && tool.IsRunning) tool.Status = "历史回放";
             if (row is ThoughtRow thought && thought.IsRunning) thought.MarkDone();
-            row.RestoredFromTranscript = true;
-            row.RevealedFromArchive = false;
+            row.FromTranscript = true;
             rows.Add(row);
         }
+        // 每条保留行都记下源偏移：预算裁掉页头时，游标能推进到新的最早保留行。
+        for (var i = 0; i < rowCounts.Length; i++)
+        {
+            var from = i == 0 ? 0 : rowCounts[i - 1];
+            var to = rowCounts[i];
+            var offset = slice.OffsetOf(i);
+            for (var r = Math.Max(from, firstKept); r < to; r++) scratch.Rows[r].SourceOffset = offset;
+        }
+        runtime.TranscriptPageEnd = runtime.TranscriptCursor;
         runtime.TranscriptCursor = slice.OffsetOf(cut);
+        StartTrace.Mark($"transcript.reveal events={slice.Count} rows={rows.Count} " +
+                        $"bytes={slice.ByteLength} ms={revealWatch.Elapsed.TotalMilliseconds:0.0}");
 
         var headSeq = runtime.TakeHeadSeq(rows.Count);
         for (var i = 0; i < rows.Count; i++) rows[i].Seq = headSeq + i;
@@ -1095,6 +1124,15 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             _displaySnapshotRows.Add(row);
             _displaySnapshotSignatures.Add(DisplayRowSignature(row));
         }
+    }
+
+    /// <summary>休眠释放会话流后丢掉归一快照对行对象的引用：否则正文被快照拖住，托管堆不下降。</summary>
+    public void ForgetDisplaySnapshot(SessionRuntime runtime)
+    {
+        if (!ReferenceEquals(runtime, _displaySnapshotRuntime)) return;
+        _displaySnapshotRuntime = null;
+        _displaySnapshotRows.Clear();
+        _displaySnapshotSignatures.Clear();
     }
 
     /// <summary>变化区间（新窗口坐标）：前后缀按对象引用对齐，中间差异与同位置签名变化都算脏。</summary>

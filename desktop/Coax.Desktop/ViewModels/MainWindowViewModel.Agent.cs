@@ -1310,8 +1310,8 @@ public partial class MainWindowViewModel
         try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
         runtime.ClearPendingUpdates();
-        // 磁盘档案随会话关闭一起删掉：段文件在临时目录，不清理会随会话数累积。
-        runtime.DisposeArchive();
+        // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
+        runtime.ResetTranscript();
         await StopServicesIfIdleAsync(owner).ConfigureAwait(true);
 
         Post(() =>

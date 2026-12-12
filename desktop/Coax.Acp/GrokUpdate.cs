@@ -18,7 +18,23 @@ public enum GrokUpdateKind
     SessionInfoUpdate,
     /// <summary>Leader 广播：这条 tool call 的交互已被别的订阅者应答（本地关闭卡片，不再回包）。</summary>
     InteractionResolved,
+    /// <summary>上下文压缩完成（tokens_before / tokens_after / elapsed_ms）。摘要不在 wire 上。</summary>
+    AutoCompactCompleted,
+    /// <summary>压缩检查点标记（checkpoint_id / checkpoint_file）：磁盘摘要的定位锚。</summary>
+    CompactionCheckpoint,
 }
+
+/// <summary>
+/// 上下文压缩事件（<c>auto_compact_completed</c> / <c>compaction_checkpoint</c>）。
+/// 摘要正文不走 wire：completed 只带 token 数，checkpoint 只带文件路径，二者配对后读磁盘。
+/// </summary>
+public sealed record GrokCompaction(
+    long? TokensBefore,
+    long? TokensAfter,
+    long? ElapsedMs,
+    string? CheckpointId,
+    string? CheckpointFile,
+    JsonObject Payload);
 
 /// <summary>工具行（ChatACP 的 toolUi 依赖 <c>_meta["x.ai/tool"]</c> 做分类，实测该字段存在）。
 /// <see cref="Path"/> 是 nx <c>Lue()</c> 的结果：有它且未失败的工具行在 nx 里整行是按钮
@@ -42,7 +58,8 @@ public sealed record GrokUpdate(
     GrokToolCall? ToolCall,
     IReadOnlyList<JsonObject> Commands,
     JsonObject Payload,
-    JsonObject Meta)
+    JsonObject Meta,
+    GrokCompaction? Compaction = null)
 {
     public static GrokUpdate Parse(JsonObject parameters)
     {
@@ -92,7 +109,20 @@ public sealed record GrokUpdate(
                 update);
         }
 
-        return new GrokUpdate(ToKind(raw), raw, sessionId, text, tool, commands, update, meta);
+        GrokCompaction? compaction = null;
+        var kind = ToKind(raw);
+        if (kind is GrokUpdateKind.AutoCompactCompleted or GrokUpdateKind.CompactionCheckpoint)
+        {
+            compaction = new GrokCompaction(
+                Json.LongOf(update, "tokens_before"),
+                Json.LongOf(update, "tokens_after"),
+                Json.LongOf(update, "elapsed_ms"),
+                Json.StrOf(update, "checkpoint_id"),
+                Json.StrOf(update, "checkpoint_file"),
+                update);
+        }
+
+        return new GrokUpdate(kind, raw, sessionId, text, tool, commands, update, meta, compaction);
     }
 
     public static GrokUpdateKind ToKind(string raw) => raw switch
@@ -108,6 +138,8 @@ public sealed record GrokUpdate(
         GrokProtocol.UpdateKind.CurrentModeUpdate => GrokUpdateKind.CurrentModeUpdate,
         GrokProtocol.UpdateKind.ConfigOptionUpdate => GrokUpdateKind.ConfigOptionUpdate,
         GrokProtocol.UpdateKind.SessionInfoUpdate => GrokUpdateKind.SessionInfoUpdate,
+        GrokProtocol.UpdateKind.AutoCompactCompleted => GrokUpdateKind.AutoCompactCompleted,
+        GrokProtocol.UpdateKind.CompactionCheckpoint => GrokUpdateKind.CompactionCheckpoint,
         GrokProtocol.NotificationKind.InteractionResolved => GrokUpdateKind.InteractionResolved,
         _ => GrokUpdateKind.Unknown,
     };

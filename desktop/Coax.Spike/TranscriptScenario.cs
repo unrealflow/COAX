@@ -16,6 +16,8 @@ internal static class TranscriptScenario
     public static Task RunAsync(List<string> failures)
     {
         Console.WriteLine("=== 场景 transcript：Grok 档案尾部窗口 / 向前翻页 / 横幅口径 ===");
+        // 分配事件取证：覆盖本进程 transcript 场景的整个生命周期（夹具构造与读取分相位统计）。
+        using var alloc = new AllocationMonitor();
         var home = Path.Combine(Path.GetTempPath(), "coax", "transcript-spike", Guid.NewGuid().ToString("N"));
         // 档案目录按 cwd 编码：用固定临时路径，与仓库位置和本机盘符无关。
         var cwd = Path.Combine(Path.GetTempPath(), "coax-spike-workspace");
@@ -77,22 +79,22 @@ internal static class TranscriptScenario
             runtime.Transcript = log;
             runtime.TranscriptCursor = tail.OffsetOf(60);
             Check(failures, "TRANSCRIPT-EARLIER-FLAG",
-                runtime.HasTranscriptEarlier && runtime.ArchivedRemaining == 0,
-                $"earlier={runtime.HasTranscriptEarlier} archived={runtime.ArchivedRemaining} cursor={runtime.TranscriptCursor}");
+                runtime.HasTranscriptEarlier,
+                $"earlier={runtime.HasTranscriptEarlier} cursor={runtime.TranscriptCursor}");
             runtime.ResetTranscript();
             Check(failures, "TRANSCRIPT-RESET",
                 !runtime.HasTranscriptEarlier && runtime.TranscriptCursor == 0,
                 $"earlier={runtime.HasTranscriptEarlier} cursor={runtime.TranscriptCursor}");
 
-            // 新会话跑完一轮不应出现「显示更早」：裁剪只有内存档案，游标为 0。
+            // 新会话无磁盘 Transcript，预算裁剪只处理内存行，游标为 0。
             runtime.TranscriptCursor = 0;
             var assistant = new AssistantRow("一轮回复正文");
             assistant.Seq = runtime.NextRowSeq();
             runtime.Rows.Add(assistant);
             for (var i = 0; i < 10; i++) runtime.EnforceRowBudget();
             Check(failures, "TRANSCRIPT-NO-PHANTOM",
-                !runtime.HasTranscriptEarlier && runtime.ArchivedRemaining == 0,
-                $"earlier={runtime.HasTranscriptEarlier} archived={runtime.ArchivedRemaining} rows={runtime.Rows.Count}");
+                !runtime.HasTranscriptEarlier,
+                $"earlier={runtime.HasTranscriptEarlier} rows={runtime.Rows.Count}");
 
             // ── 折叠底 / 受保护前缀（docs/design/done/2026-12-09-history-fold-retention-chatacp-parity.md §6.1） ──
             // 上限之内一行不裁：单回合 800 行（远超旧的 400 上限）也必须完整保留。
@@ -109,13 +111,12 @@ internal static class TranscriptScenario
             for (var turn = 0; turn < 10; turn++) AddFoldTurn(threeTurns, $"第 {turn} 轮", tools: 199);
             var floorBefore = threeTurns.FoldFloor;
             for (var i = 0; i < 10; i++) threeTurns.EnforceRowBudget();
-            var archivedOk = WaitArchived(threeTurns, 400, 4000);
             var firstKept = (threeTurns.Rows.FirstOrDefault() as UserRow)?.Text ?? "";
             Check(failures, "FOLD-FLOOR-THREE-TURNS",
                 threeTurns.Rows.Count == SessionRuntime.ProtectedRowCeiling &&
-                threeTurns.TrimmedRows == 400 && firstKept == "第 2 轮用户输入" && archivedOk,
+                threeTurns.TrimmedRows == 400 && firstKept == "第 2 轮用户输入",
                 $"floorBefore={floorBefore} rows={threeTurns.Rows.Count} trimmed={threeTurns.TrimmedRows} " +
-                $"first='{firstKept}' archived={threeTurns.ArchivedRemaining} archivedOk={archivedOk} " +
+                $"first='{firstKept}' " +
                 $"floor={threeTurns.FoldFloor} protected={threeTurns.ProtectedStart}");
 
             // 巨型单回合也是「最近的用户回合」：受保护前缀不能被 1600 上限折掉（§4.1 硬承诺）。
@@ -183,19 +184,20 @@ internal static class TranscriptScenario
                 $"perRow={perRow:0} bytes total={afterBytes - beforeBytes} rows=2000 chains=windows");
 
             // 可选只读测量：COAX_TRANSCRIPT_REAL=<sessionId> 时读真实档案的尾部窗口。
-            GrokSessionDisk.HomeOverride = null;
-            if (Environment.GetEnvironmentVariable("COAX_TRANSCRIPT_REAL") is { Length: > 0 } real &&
-                GrokTranscriptLog.Open(real, null) is { } realLog)
-            {
-                var watch = System.Diagnostics.Stopwatch.StartNew();
-                var realSlice = realLog.ReadTail();
-                var realUpdates = 0;
-                for (var i = 0; i < realSlice.Count; i++) if (realSlice.ParseAt(i) is not null) realUpdates++;
-                Check(failures, "TRANSCRIPT-REAL-TAIL", realUpdates > 0,
-                    $"lines={realSlice.Count} updates={realUpdates} " +
-                    $"bytes={new FileInfo(realLog.Path).Length} start={realSlice.StartOffset} " +
-                    $"ms={watch.ElapsedMilliseconds}");
-            }
+            // 独立方法承载大对象，返回后局部引用全部失效，LOH 采样只反映读取路径本身。
+            RunRealMeasurement(failures, alloc);
+            RunBigEquivalence(home, cwd, failures, alloc);
+            // LOH 代理口径：先于 >2 MB 大行用例采样，避免把测试夹具正文算进读取路径。
+            var lohBytes = MeasureLoh();
+            Check(failures, "TRANSCRIPT-LOH", lohBytes >= 0 && lohBytes < 4 * 1024 * 1024,
+                $"lohBytes={lohBytes} heapBytes={GC.GetTotalMemory(false)} " +
+                $"totalAllocated={GC.GetTotalAllocatedBytes(false)}");
+            RunGiantLineCase(home, cwd, failures, alloc);
+            // 仅记录：大行夹具本身（2.5 MB 字符串）会留在 LOH，不代表读取路径分配。
+            Console.WriteLine($"TRANSCRIPT-LOH-AFTER-GIANT  info  lohBytes={MeasureLoh()}");
+            var life = alloc.Lifetime;
+            Console.WriteLine($"TRANSCRIPT-ALLOC-LIFETIME  info  maxEvent={life.MaxBytes} " +
+                              $"events={life.Events} threshold={4 * 1024 * 1024}");
         }
         catch (Exception ex)
         {
@@ -212,24 +214,231 @@ internal static class TranscriptScenario
         return Task.CompletedTask;
     }
 
+    /// <summary>真实档案只读测量（COAX_TRANSCRIPT_REAL=&lt;sessionId&gt;）；大对象留在本方法栈内。</summary>
+    private static void RunRealMeasurement(List<string> failures, AllocationMonitor alloc)
+    {
+        GrokSessionDisk.HomeOverride = null;
+        if (Environment.GetEnvironmentVariable("COAX_TRANSCRIPT_REAL") is not { Length: > 0 } real) return;
+        if (GrokTranscriptLog.Open(real, null) is not { } realLog) return;
+
+        var indexWatch = System.Diagnostics.Stopwatch.StartNew();
+        realLog.IndexReady.GetAwaiter().GetResult();
+        var indexMs = indexWatch.ElapsedMilliseconds;
+        alloc.ResetPhase();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var realSlice = realLog.ReadTail();
+        var realUpdates = 0;
+        for (var i = 0; i < realSlice.Count; i++) if (realSlice.ParseAt(i) is not null) realUpdates++;
+        Check(failures, "TRANSCRIPT-REAL-TAIL", realUpdates > 0,
+            $"lines={realSlice.Count} updates={realUpdates} pageBytes={realSlice.ByteLength} " +
+            $"window={realSlice.WindowBytes} extra={realSlice.ExtraBytes} " +
+            $"bytes={new FileInfo(realLog.Path).Length} start={realSlice.StartOffset} " +
+            $"idxMs={indexMs} anchors={realLog.IndexAnchors.Count} " +
+            $"ms={watch.ElapsedMilliseconds}");
+
+        // P1 验收：连续向前翻 20 页；单块 ≤ 256 KB，游标严格递减。
+        // 页字节可能突破 2 MB——窗口整个落在一条超长行内部时会向文件头回退扩读（P1-3），
+        // 此时 ByteLength = WindowBytes + ExtraBytes，全部计入，不再只留最后一次扫描。
+        var realCursor = realSlice.StartOffset;
+        var realPages = 0;
+        long maxPageBytes = 0;
+        long maxExtra = 0;
+        var realBounded = true;
+        while (realCursor > 0 && realPages < 20)
+        {
+            var page = realLog.ReadBefore(realCursor);
+            if (page.Count == 0) break;
+            maxPageBytes = Math.Max(maxPageBytes, page.ByteLength);
+            maxExtra = Math.Max(maxExtra, page.ExtraBytes);
+            if (page.MaxChunkBytes > GrokTranscriptLog.ChunkBytes) realBounded = false;
+            if (page.ChunkCount != (int)((page.ByteLength + GrokTranscriptLog.ChunkBytes - 1) /
+                GrokTranscriptLog.ChunkBytes)) realBounded = false;
+            if (realLog.PeakRentBytes > GrokTranscriptLog.ChunkBytes) realBounded = false;
+            if (page.StartOffset >= realCursor) break;
+            realCursor = page.StartOffset;
+            realPages++;
+        }
+        var readAlloc = alloc.Phase;
+        Check(failures, "TRANSCRIPT-REAL-PAGES", realPages == 20 && realBounded,
+            $"pages={realPages} maxPageBytes={maxPageBytes} maxExtra={maxExtra} " +
+            $"maxChunk={GrokTranscriptLog.ChunkBytes} peakRent={realLog.PeakRentBytes} cursor={realCursor}");
+        Check(failures, "TRANSCRIPT-ALLOC-READ",
+            readAlloc.Events > 0 && readAlloc.MaxBytes < 4 * 1024 * 1024,
+            $"maxEvent={readAlloc.MaxBytes} events={readAlloc.Events} threshold={4 * 1024 * 1024} " +
+            $"scope=tail+20pages+parse");
+    }
+
+    /// <summary>强制整代 / LOH 压缩后的 LOH 存活字节（代理口径）。</summary>
+    private static long MeasureLoh()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+        var info = GC.GetGCMemoryInfo();
+        return info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].SizeAfterBytes : -1;
+    }
+
+    /// <summary>
+    /// P1-3：前后普通行、中间一条 &gt;2 MB 合法事件。连续翻页必须拿回全部行，
+    /// 巨行只出现一次，游标最终回到真实文件头 0。
+    /// </summary>
+    private static void RunGiantLineCase(string home, string cwd, List<string> failures, AllocationMonitor alloc)
+    {
+        var giant = new string('G', 2_500_000);
+        var texts = new[] { "m0", "m1", giant, "m3", "m4" };
+        var id = Guid.NewGuid().ToString();
+        var dir = Path.Combine(home, ".grok", "sessions", GrokSessionDisk.GrokEncodeDirName(cwd), id);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "summary.json"), new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = id, ["cwd"] = cwd },
+            ["session_summary"] = "spike-giant",
+            ["updated_at"] = "2026-12-12T00:00:00Z",
+            ["num_chat_messages"] = texts.Length,
+        }.ToJsonString());
+        var file = Path.Combine(dir, "updates.jsonl");
+        var sb = new StringBuilder(giant.Length + 4096);
+        foreach (var text in texts) sb.Append(BigLine(text)).Append('\n');
+        File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
+
+        GrokSessionDisk.HomeOverride = home;
+        var log = GrokTranscriptLog.Open(id, cwd);
+        Check(failures, "TRANSCRIPT-GIANT-OPEN", log is not null, $"path={(log?.Path ?? "-")}");
+        if (log is null) return;
+        log.IndexReady.GetAwaiter().GetResult();
+
+        // 分配相位：只覆盖读页 + 逐行解析；夹具字符串构造在相位之外。
+        alloc.ResetPhase();
+        var cursor = log.Length;
+        var seen = new List<string>();
+        var pages = 0;
+        var monotonic = true;
+        var pageAccounting = true;
+        var maxWindow = 0L;
+        var maxExtra = 0L;
+        var giantPages = 0;
+        while (cursor > 0 && pages < 10)
+        {
+            var page = log.ReadBefore(cursor);
+            if (page.Count == 0) break;
+            if (page.StartOffset >= cursor) monotonic = false;
+            if (page.ByteLength != page.WindowBytes + page.ExtraBytes) pageAccounting = false;
+            if (page.ChunkCount != (int)((page.ByteLength + GrokTranscriptLog.ChunkBytes - 1) /
+                GrokTranscriptLog.ChunkBytes)) pageAccounting = false;
+            if (page.ExtraBytes > 0)
+            {
+                giantPages++;
+                maxExtra = Math.Max(maxExtra, page.ExtraBytes);
+            }
+            maxWindow = Math.Max(maxWindow, page.WindowBytes);
+            Console.WriteLine($"TRANSCRIPT-GIANT-PAGE  info  page={pages} lines={page.Count} " +
+                              $"window={page.WindowBytes} extra={page.ExtraBytes} bytes={page.ByteLength} " +
+                              $"chunks={page.ChunkCount} maxChunk={page.MaxChunkBytes}");
+            for (var i = 0; i < page.Count; i++)
+                if (page.ParseAt(i) is { } update) seen.Add(update.Text ?? "");
+            cursor = page.StartOffset;
+            pages++;
+        }
+        Check(failures, "TRANSCRIPT-GIANT-PAGES",
+            cursor == 0 && monotonic && seen.Count == texts.Length &&
+            seen.Count(text => text == giant) == 1 &&
+            giantPages == 1 && pageAccounting &&
+            log.PeakRentBytes <= GrokTranscriptLog.ChunkBytes,
+            $"pages={pages} lines={seen.Count} giant={seen.Count(t => t == giant)} " +
+            $"giantPages={giantPages} maxWindow={maxWindow} maxExtra={maxExtra} " +
+            $"peakRent={log.PeakRentBytes} cursor={cursor}");
+
+        // >256 KB 且跨块的行必须能完整解析。
+        var giantUpdate = seen.FirstOrDefault(text => text.Length > 256 * 1024);
+        Check(failures, "TRANSCRIPT-GIANT-PARSE", giantUpdate == giant,
+            $"parsed={(giantUpdate?.Length ?? -1)} expected={giant.Length}");
+
+        var giantAlloc = alloc.Phase;
+        // 仅记录：巨行正文物化（2.5 MB 字符 → 5 MB UTF-16 字符串）落在 LOH；GCAllocationTick
+        // 是预算采样，短相位可能整段不触发 tick，因此这里只记录、不对 ≤4 MB 下断言。
+        Console.WriteLine($"TRANSCRIPT-ALLOC-GIANT  info  maxEvent={giantAlloc.MaxBytes} " +
+                          $"events={giantAlloc.Events} scope=giant-line-parse sampling=budget");
+    }
+
+    /// <summary>合成 6 MB 档案：新旧路径 20 页逐行 / 逐游标等价（整段参考切行）。</summary>
+    private static void RunBigEquivalence(string home, string cwd, List<string> failures,
+        AllocationMonitor alloc)
+    {
+        const int lineCount = 30_000;
+        var bigId = Guid.NewGuid().ToString();
+        var bigDir = Path.Combine(home, ".grok", "sessions", GrokSessionDisk.GrokEncodeDirName(cwd), bigId);
+        Directory.CreateDirectory(bigDir);
+        File.WriteAllText(Path.Combine(bigDir, "summary.json"), new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = bigId, ["cwd"] = cwd },
+            ["session_summary"] = "spike-big",
+            ["updated_at"] = "2026-12-12T00:00:00Z",
+            ["num_chat_messages"] = lineCount,
+        }.ToJsonString());
+        var bigFile = Path.Combine(bigDir, "updates.jsonl");
+        {
+            var sb = new StringBuilder(lineCount * 200);
+            for (var i = 0; i < lineCount; i++) sb.Append(BigLine($"b{i:D5}-{new string('y', 120)}")).Append('\n');
+            File.WriteAllText(bigFile, sb.ToString(), new UTF8Encoding(false));
+        }
+        GrokSessionDisk.HomeOverride = home;
+        var bigLog = GrokTranscriptLog.Open(bigId, cwd);
+        Check(failures, "TRANSCRIPT-EQ-OPEN", bigLog is not null, $"path={(bigLog?.Path ?? "-")}");
+        if (bigLog is null) return;
+
+        bigLog.IndexReady.GetAwaiter().GetResult();
+        var (refStarts, refTexts) = ReferenceLines(File.ReadAllBytes(bigFile));
+        // 参考切行的整段字节数组在相位之外；只测量 20 页读页 + 逐行解析。
+        alloc.ResetPhase();
+        var eqCursor = bigLog.Length;
+        var eqPages = 0;
+        var equal = true;
+        var detail = "";
+        while (eqCursor > 0 && eqPages < 20)
+        {
+            var page = bigLog.ReadBefore(eqCursor);
+            if (page.Count == 0) break;
+            var firstLine = refStarts.IndexOf((int)page.StartOffset);
+            if (firstLine < 0 || page.PageEnd != eqCursor)
+            {
+                equal = false;
+                detail = $"page={eqPages} start={page.StartOffset} end={page.PageEnd}";
+                break;
+            }
+            for (var i = 0; i < page.Count; i++)
+            {
+                var line = firstLine + i;
+                if (line >= refStarts.Count || page.OffsetOf(i) != refStarts[line] ||
+                    page.ParseAt(i)?.Text != ReferenceText(refTexts[line]))
+                {
+                    equal = false;
+                    detail = $"page={eqPages} i={i} line={line} offset={page.OffsetOf(i)}";
+                    break;
+                }
+            }
+            if (!equal) break;
+            eqCursor = page.StartOffset;
+            eqPages++;
+        }
+        Check(failures, "TRANSCRIPT-EQ-PAGES", equal && eqPages == 20,
+            $"pages={eqPages} equal={equal} cursor={eqCursor} lines={refStarts.Count} {detail}");
+        var eqAlloc = alloc.Phase;
+        Check(failures, "TRANSCRIPT-ALLOC-EQ",
+            eqAlloc.Events > 0 && eqAlloc.MaxBytes < 4 * 1024 * 1024,
+            $"maxEvent={eqAlloc.MaxBytes} events={eqAlloc.Events} threshold={4 * 1024 * 1024} " +
+            $"scope=20pages+parse");
+    }
+
     /// <summary>追加一个用户回合：1 个 UserRow + <paramref name="tools"/> 个工具行。</summary>
     private static void AddFoldTurn(SessionRuntime runtime, string label, int tools)
     {
         runtime.Rows.Add(new UserRow($"{label}用户输入"));
         for (var i = 0; i < tools; i++)
             runtime.Rows.Add(new ToolRow($"{label}-{i}", "read_file", "read", $"{label} 工具 {i}"));
-    }
-
-    /// <summary>等后台档案批任务把裁掉的行计入计数（ApplyBatch 是异步写链）。</summary>
-    private static bool WaitArchived(SessionRuntime runtime, int expected, int timeoutMs)
-    {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        while (watch.ElapsedMilliseconds < timeoutMs)
-        {
-            if (runtime.ArchivedRemaining == expected) return true;
-            Thread.Sleep(25);
-        }
-        return runtime.ArchivedRemaining == expected;
     }
 
     /// <summary>写一份会话更新流：分片 / 思考 / 工具 / 计划 + 会被跳过的用量与非会话行。</summary>
@@ -282,6 +491,46 @@ internal static class TranscriptScenario
     }
 
     private static JsonObject Text(string text) => new() { ["type"] = "text", ["text"] = text };
+
+    private static string BigLine(string text) => new JsonObject
+    {
+        ["timestamp"] = 1,
+        ["method"] = "session/update",
+        ["params"] = new JsonObject
+        {
+            ["sessionId"] = "s",
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "agent_message_chunk",
+                ["content"] = Text(text),
+            },
+        },
+    }.ToJsonString();
+
+    /// <summary>参考正文：从整段切出的行 JSON 里取 <c>params.update.content.text</c>。</summary>
+    private static string ReferenceText(string json) =>
+        JsonNode.Parse(json)!["params"]!["update"]!["content"]!["text"]!.GetValue<string>();
+
+    /// <summary>整段参考切行：行首偏移与正文（尾部残行保留，与读取器同口径）。</summary>
+    private static (List<int> Starts, List<string> Texts) ReferenceLines(byte[] raw)
+    {
+        var starts = new List<int>();
+        var texts = new List<string>();
+        var cursor = 0;
+        while (cursor < raw.Length)
+        {
+            var nl = Array.IndexOf(raw, (byte)'\n', cursor);
+            var stop = nl < 0 ? raw.Length : nl;
+            if (stop > cursor)
+            {
+                starts.Add(cursor);
+                texts.Add(Encoding.UTF8.GetString(raw, cursor, stop - cursor));
+            }
+            if (nl < 0) break;
+            cursor = nl + 1;
+        }
+        return (starts, texts);
+    }
 
     private static void Check(List<string> failures, string name, bool ok, string detail)
     {

@@ -909,7 +909,7 @@ public partial class MainWindow
         report.AppendLine(await Dispatcher.UIThread.InvokeAsync(() => _vm!.ProbeWindowState()));
         await CaptureAsync("83-replay-top", report);
 
-        // 「显示更早」：数据层到顶后从裁剪档案复活一页，再滚到新顶部确认更早的行真的可见。
+        // 「显示更早」：数据层到顶后从 Grok 源文件翻回一页，再滚到新顶部确认更早的行真的可见。
         // 先走一次真实按钮点击：按下 / 松手之间不写偏移，翻页后原阅读行必须留在原位。
         var canLoadEarlier = await Dispatcher.UIThread.InvokeAsync(() => _vm?.HasEarlier ?? false);
         if (canLoadEarlier)

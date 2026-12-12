@@ -40,6 +40,7 @@ $scenarios = [ordered]@{
     'fold-restart'     = @{ Env = 'COAX_PROBE_FOLD';                Value = 'restart'; Autorun = '列出当前目录文件' }
     'chat-column'      = @{ Env = 'COAX_PROBE_CHAT_COLUMN';         Value = '1'; Autorun = '列出当前目录文件' }
     'md-cards'         = @{ Env = 'COAX_PROBE_MD_CARDS';           Value = '1'; Autorun = '列出当前目录文件' }
+    'compaction'       = @{ Env = 'COAX_PROBE_COMPACTION';         Value = '1'; Autorun = '列出当前目录文件' }
     'goal'             = @{ Env = 'COAX_PROBE_GOAL';                Value = '1'; Autorun = '列出当前目录文件' }
     'selection'        = @{ Env = 'COAX_PROBE_TRANSCRIPT_SELECTION'; Value = '1'; Autorun = '列出当前目录文件' }
     'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
@@ -161,6 +162,11 @@ switch ($Command) {
         $env:COAX_PROBE_FAST = if ($Full) { '0' } else { '1' }
         Set-Item -Path ("env:" + $spec.Env) -Value $spec.Value
         if (-not $Autorun) { $Autorun = $spec.Autorun }
+        # compaction 探针把会话复制进隔离 grok 根：未显式给 -GrokHome 时建临时目录。
+        if (-not $GrokHome -and $Scenario -eq 'compaction') {
+            $GrokHome = Join-Path $env:TEMP ("coax-probe-grok-" + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $GrokHome | Out-Null
+        }
 
         $runArgs = @{
             Dev      = $true

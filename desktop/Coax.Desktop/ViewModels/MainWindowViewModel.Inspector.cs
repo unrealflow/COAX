@@ -823,7 +823,7 @@ public partial class MainWindowViewModel
         ReleaseLeaderSession(runtime);
         try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
         runtime.ProcessLease = null;
-        try { runtime.DisposeArchive(); } catch (Exception) { /* 段文件在临时目录 */ }
+        runtime.ResetTranscript();
         try { await runtime.Session.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
         try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }

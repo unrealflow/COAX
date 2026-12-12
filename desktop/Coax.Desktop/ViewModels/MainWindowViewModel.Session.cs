@@ -246,6 +246,16 @@ public partial class MainWindowViewModel
                 ApplyPlan(update.Payload);
                 break;
 
+            // 压缩标记按会话入队：完成事件消费队首，旧卡不会被后面的压缩串摘要。
+            case GrokUpdateKind.CompactionCheckpoint:
+                if ((_renderTarget ?? _activeSession) is { } markerTarget)
+                    _compactionPairing.Observe(markerTarget, update.Compaction);
+                break;
+
+            case GrokUpdateKind.AutoCompactCompleted:
+                ApplyCompaction(update);
+                break;
+
             case GrokUpdateKind.AvailableCommandsUpdate:
                 if (TargetIsActive) ApplyCommands(update.Commands);
                 break;
@@ -507,6 +517,68 @@ public partial class MainWindowViewModel
         }
         NoteStreamedText(_thoughtRow);
         RequestFollow();
+    }
+
+    /// <summary>
+    /// 上下文压缩完成：先落一张 pending 卡（输出段边界，后续正文另起气泡），再后台读
+    /// 会话目录里的 checkpoint 回填摘要。摘要不走 wire，见 <see cref="CompactionCheckpoint"/>。
+    /// 与顶部条 <see cref="SessionRuntime.CompactionSummary"/>（行预算裁掉的历史摘要）无关。
+    /// </summary>
+    private void ApplyCompaction(GrokUpdate update)
+    {
+        var info = update.Compaction;
+        var runtime = _renderTarget ?? _activeSession;
+        var live = runtime?.Replaying != true;
+        // 去重签名（ChatACP：tokensBefore|tokensAfter|elapsedMs，15 s 内重复不再插卡），按会话隔离。
+        // 回放不做去重：档案里每次压缩各出一张。重复的完成事件会顺带清掉重试带来的重复标记。
+        var signature = $"{info?.TokensBefore}|{info?.TokensAfter}|{info?.ElapsedMs}";
+        var completion = _compactionPairing.Complete(runtime, signature, live, DateTime.UtcNow);
+        if (completion.Skip) return;
+        // 完成事件消费最近的前置 checkpoint 标记；多次压缩时旧卡按自己的文件读摘要。
+        var marker = completion.Marker;
+
+        // 输出段边界：后续 agent_message_chunk 必须另起一条气泡，不能续写卡片前正文。
+        FinalizeAssistantTail();
+        CloseThought();
+        var row = new CompactionRow(info?.TokensBefore, info?.TokensAfter, info?.ElapsedMs);
+        CurrentRows.Add(row);
+        RequestFollow();
+        var sessionId = update.SessionId is { Length: > 0 } id ? id : runtime?.SessionId;
+        _ = FillCompactionSummaryAsync(row, sessionId, runtime, live, marker);
+    }
+
+    /// <summary>后台回填压缩摘要；失败保留表头并把 Pending 归零，展开体显示空态。</summary>
+    private async Task FillCompactionSummaryAsync(CompactionRow row, string? sessionId,
+        SessionRuntime? runtime, bool live, CompactionMarker? marker)
+    {
+        try
+        {
+            var cwd = runtime?.Workspace?.Cwd;
+            var dir = string.IsNullOrEmpty(sessionId)
+                ? null
+                : SessionDiscovery.FindSessionDirectory(sessionId, cwd);
+            if (dir is null)
+            {
+                await _ui.InvokeAsync(() => row.Pending = false);
+                return;
+            }
+            var found = await CompactionCheckpoint.ReadAsync(dir, marker, CancellationToken.None);
+            // 记忆日志只在 live 回合写：回放重看历史不该再追加一条（ChatACP 同样只在事件里写）。
+            var memoryPath = live && found is not null
+                ? await CompactionMemoryLog.AppendAsync(cwd, sessionId, found, found.Summary,
+                    runtime?.AgentName, row.TokensBefore, row.TokensAfter, row.ElapsedMs)
+                : null;
+            await _ui.InvokeAsync(() =>
+            {
+                if (found is not null) row.Summary = found.Summary;
+                if (memoryPath is not null) row.MemoryPath = memoryPath;
+                row.Pending = false;
+            });
+        }
+        catch
+        {
+            try { await _ui.InvokeAsync(() => row.Pending = false); } catch { /* 会话已关 */ }
+        }
     }
 
     /// <summary>

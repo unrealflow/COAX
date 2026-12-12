@@ -42,6 +42,15 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// 上下文压缩卡的表头 Click：只切本行 <see cref="CompactionRow.IsOpen"/>。
+    /// 该卡不参与全局折叠 / 截断组（§4 折叠契约），因此不走 <see cref="MainWindow.ToggleRowFold"/>。
+    /// </summary>
+    private void OnCompactionHeaderClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: CompactionRow row }) row.IsOpen = !row.IsOpen;
+    }
+
     /// <summary>工具行的「打开」图标：打开文件 / Diff，不触发表头折叠。</summary>
     private void OnToolPathOpen(object? sender, PointerPressedEventArgs e)
     {

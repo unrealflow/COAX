@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using ChatACP.WorkerServer.Core.Text;
 using Coax.Acp;
 using Coax.Desktop.Services;
@@ -76,11 +77,17 @@ public abstract partial class TranscriptRow : ObservableObject
     {
     }
 
-    /// <summary>从 Grok 会话档案（<c>updates.jsonl</c>）读回的行：再次被裁时不再写会话内档案。</summary>
-    public bool RestoredFromTranscript { get; set; }
+    /// <summary>
+    /// 从 Grok 会话档案（<c>updates.jsonl</c>）翻页读回的行：唯一历史来源，没有会话内第二份副本。
+    /// 再次被预算裁掉时直接丢弃，需要时仍可从源文件重新翻回。
+    /// </summary>
+    public bool FromTranscript { get; set; }
 
-    /// <summary>从会话内档案复活的行：再次被裁时按原位置归还档案，历史不会因为翻页后裁剪而消失。</summary>
-    public bool RevealedFromArchive { get; set; }
+    /// <summary>
+    /// 这一行来自源文件的哪条事件（绝对字节偏移）；实时流行为 0。
+    /// 预算从头部裁行时把源游标推进到这里，被裁掉的页内行仍可被下一次「显示更早」读回。
+    /// </summary>
+    public long SourceOffset { get; set; }
 
     /// <summary>行内正文的字符数估算：会话按字节回收时用它做预算，行数达标也可能超量。</summary>
     public virtual int EstimatedChars => 0;
@@ -111,7 +118,7 @@ public abstract partial class TranscriptRow : ObservableObject
     }
 
     /// <summary>
-    /// 被预算裁掉时留存的副本（落盘由 <see cref="SessionArchive"/> 承接）；返回 null 表示不可归档，
+    /// 被预算裁掉时留存的可重建副本（序列化格式，供单测 / 诊断）；返回 null 表示不可快照，
     /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
     /// </summary>
     public virtual RowSnapshot? Snapshot() => null;
@@ -903,7 +910,7 @@ public sealed partial class ToolSection : ObservableObject
     public string Label { get; }
     public string Kind { get; }
 
-    /// <summary>图片段的本地路径（裁剪归档时随快照保留；正文段为 null）。</summary>
+    /// <summary>图片段的本地路径（预算裁剪时随快照保留；正文段为 null）。</summary>
     public string? ImagePath => _imagePath;
 
     private readonly string? _imagePath;
@@ -1103,22 +1110,7 @@ public sealed partial class ToolRow : TranscriptRow
         Chars = EstimatedChars,
     };
 
-    /// <summary>
-    /// 裁剪前拍快照：正文已经落盘时把文件所有权交给档案（<see cref="Snapshot"/> 之后
-    /// <see cref="ToolOutputStore.Dispose"/> 不再删除它），恢复时按路径回读全文。
-    /// </summary>
-    public RowSnapshot? SnapshotForArchive()
-    {
-        // 内存里还握着超过内联上限的全文时先落盘：档案记下文件位置，
-        // 恢复时才能拿回完整正文（内联段只保留了前 64000 字符）。
-        if (!_fullOutput.IsSpilled && _fullOutput.Length > SessionRuntime.MaxToolBodyChars)
-            _fullOutput.ForceSpill();
-        var snapshot = Snapshot();
-        if (snapshot?.OutputPath is not null) _fullOutput.Detach();
-        return snapshot;
-    }
-
-    /// <summary>复活归档工具行：接管档案里的全文文件，预览按需从文件首尾读取。</summary>
+    /// <summary>复活工具行：按快照记下的落盘路径接管全文文件，预览按需从文件首尾读取。</summary>
     internal void AdoptSpilledOutput(string path, int length)
     {
         _fullOutput.AdoptSpilled(path, length);
@@ -2605,6 +2597,129 @@ public sealed partial class PlanRow : TranscriptRow
         OnPropertyChanged(nameof(Summary));
         OnPropertyChanged(nameof(CountText));
     }
+}
+
+/// <summary>
+/// Grok 上下文压缩卡（<c>auto_compact_completed</c> + 磁盘 checkpoint 摘要），对齐 ChatACP
+/// <c>compactionCard.ts</c>。与顶部条 <see cref="SessionRuntime.CompactionSummary"/>
+/// （行预算裁掉的历史摘要）语义不同：这里代表 agent 的上下文窗口被压缩，摘要来自会话目录
+/// <c>compaction_checkpoints/*.json</c>，与「显示更早」的裁剪历史无关。
+/// </summary>
+public sealed partial class CompactionRow : TranscriptRow
+{
+    public CompactionRow(long? tokensBefore, long? tokensAfter, long? elapsedMs, bool pending = true,
+        string summary = "", string? memoryPath = null)
+    {
+        TokensBefore = tokensBefore;
+        TokensAfter = tokensAfter;
+        ElapsedMs = elapsedMs;
+        _pending = pending;
+        _summary = summary;
+        _memoryPath = memoryPath;
+    }
+
+    public long? TokensBefore { get; }
+
+    public long? TokensAfter { get; }
+
+    public long? ElapsedMs { get; }
+
+    [ObservableProperty]
+    private bool _pending;
+
+    /// <summary>checkpoint 里 <c>compaction_meta</c> 条目的正文（已去掉 lead 句子）。</summary>
+    [ObservableProperty]
+    private string _summary;
+
+    /// <summary>记忆日志的相对路径（<c>.vscode/.wci/memory/compactions.md</c>）。</summary>
+    [ObservableProperty]
+    private string? _memoryPath;
+
+    [ObservableProperty]
+    private bool _isOpen;
+
+    public override string Role => "compaction";
+
+    // 派生属性不会随源字段自动通知：摘要回填后展开体 / 空态必须立即出现。
+    partial void OnSummaryChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasSummary));
+        OnPropertyChanged(nameof(EmptyText));
+        OnPropertyChanged(nameof(EstimatedChars));
+    }
+
+    partial void OnPendingChanged(bool value) => OnPropertyChanged(nameof(EmptyText));
+
+    partial void OnMemoryPathChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasMemoryPath));
+        OnPropertyChanged(nameof(MemoryText));
+    }
+
+    /// <summary>表头 meta：<c>234.9k → 27.7k tokens · 41.2s</c>（与 ChatACP formatTokens 同规则）。</summary>
+    public string MetaText
+    {
+        get
+        {
+            var body = TokensAfter is { } after
+                ? TokensBefore is { } before && before > 0
+                    ? $"{FormatTokens(before)} → {FormatTokens(after)} tokens"
+                    : $"→ {FormatTokens(after)} tokens"
+                : "context window reset";
+            var secs = ElapsedMs is { } ms && ms >= 0
+                ? $" · {(ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)}s"
+                : "";
+            return body + secs;
+        }
+    }
+
+    public bool HasSummary => Summary.Length > 0;
+
+    public bool HasMemoryPath => MemoryPath is { Length: > 0 };
+
+    /// <summary>展开体的空态文案（读取中 / 摘要缺失）。</summary>
+    public string EmptyText => Pending
+        ? "Reading the compacted summary…"
+        : "Summary unavailable for this compaction.";
+
+    public string MemoryText => MemoryPath is { Length: > 0 } path ? $"Memory: {path}" : "";
+
+    /// <summary>
+    /// ChatACP <c>formatTokens</c>：≥1M 一位小数（去掉尾 .0）M，≥1000 一位小数 k，其余整数。
+    /// </summary>
+    public static string FormatTokens(long n)
+    {
+        var abs = Math.Abs(n);
+        if (abs >= 1_000_000)
+        {
+            var s = (n / 1_000_000.0).ToString("0.0", CultureInfo.InvariantCulture);
+            return s.EndsWith(".0", StringComparison.Ordinal) ? s[..^2] + "M" : s + "M";
+        }
+        if (abs >= 1000)
+        {
+            var s = (n / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
+            return s.EndsWith(".0", StringComparison.Ordinal) ? s[..^2] + "k" : s + "k";
+        }
+        return Math.Round((double)n).ToString(CultureInfo.InvariantCulture);
+    }
+
+    public override int EstimatedChars => Summary.Length + 96;
+
+    public override double EstimatedRowHeight => IsOpen ? 360 : 44;
+
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Compaction,
+        Seq = Seq,
+        TokensBefore = TokensBefore ?? -1,
+        TokensAfter = TokensAfter ?? -1,
+        ElapsedMs = ElapsedMs ?? -1,
+        Pending = Pending,
+        Summary = Summary,
+        MemoryPath = MemoryPath,
+        IsOpen = IsOpen,
+        Chars = EstimatedChars,
+    };
 }
 
 /// <summary>

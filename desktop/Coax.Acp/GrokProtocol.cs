@@ -39,6 +39,13 @@ public static class GrokProtocol
 
     // agent → 客户端（通知）
     public const string SessionUpdate = "session/update";
+
+    /// <summary>
+    /// 压缩事件的实测通知方法名（磁盘 <c>updates.jsonl</c> 同形）：载荷仍是
+    /// <c>params.update.sessionUpdate</c>，与 <see cref="SessionUpdate"/> 共用归一化。
+    /// </summary>
+    public const string XaiSessionUpdate = "_x.ai/session/update";
+
     public const string SessionNotification = "_x.ai/session_notification";
 
     public static class Vendor
@@ -85,6 +92,10 @@ public static class GrokProtocol
         public const string ConfigOptionUpdate = "config_option_update";
         /// <summary>实测出现：会话元信息刷新（模型、上下文、标题等）。</summary>
         public const string SessionInfoUpdate = "session_info_update";
+        /// <summary>上下文压缩完成：tokens_before / tokens_after / elapsed_ms（摘要不在 wire 上）。</summary>
+        public const string AutoCompactCompleted = "auto_compact_completed";
+        /// <summary>压缩检查点标记：checkpoint_id / checkpoint_file，用于定位磁盘上的摘要。</summary>
+        public const string CompactionCheckpoint = "compaction_checkpoint";
     }
 
     /// <summary><c>_x.ai/session_notification</c> 内的 <c>update.sessionUpdate</c> 取值（实测）。</summary>

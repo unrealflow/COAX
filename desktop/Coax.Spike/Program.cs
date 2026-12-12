@@ -238,11 +238,6 @@ if (scenario is "worker-baseline" or "wb")
     WorkerBaselineScenario.Run(failures);
 }
 
-if (scenario is "archive")
-{
-    await ArchiveScenario.RunAsync(failures);
-}
-
 if (scenario is "transcript" or "journal")
 {
     await TranscriptScenario.RunAsync(failures);

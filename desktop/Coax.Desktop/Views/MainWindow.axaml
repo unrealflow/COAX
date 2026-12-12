@@ -566,7 +566,9 @@
         <Border DockPanel.Dock="Top" Height="40" Background="Transparent"
                 IsHitTestVisible="False" IsVisible="{Binding HasPlan}" />
         <!-- 第三态：被行预算裁掉的历史只留一段有界摘要（轮数 / 工具计数 / 早期请求片段）。
-             展开仍走下面对磁盘档案分页的「显示更早」。 -->
+             展开仍走下面对磁盘档案分页的「显示更早」。
+             注意：这里不是 Grok 的上下文压缩卡（`CompactionRow`，auto_compact_completed + checkpoint
+             摘要），两者同名但语义不同；本段只表示本地裁剪掉的旧回合。 -->
         <TextBlock DockPanel.Dock="Top" Classes="compactionSummary"
                    Margin="12,10,12,0" TextWrapping="Wrap"
                    IsVisible="{Binding HasCompactionSummary}"
