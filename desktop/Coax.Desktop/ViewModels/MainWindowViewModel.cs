@@ -847,10 +847,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public IRelayCommand DismissAttentionCommand => Sidebar.DismissAttentionCommand;
 
     /// <summary>
-    /// F5: the window installs these while it is hooked, so the CLI's goto / click land on the
+    /// F5: the window installs these while it is hooked, so the CLI's goto lands on the
     /// UI thread without bringing the window forward.
     /// </summary>
-    public Func<string, bool>? CliClickHandler { get; set; }
     public Action<string, string>? CliGoToHandler { get; set; }
 
     public Func<Task<string?>>? WorkspacePicker

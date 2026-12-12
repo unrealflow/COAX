@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -99,7 +100,7 @@ public partial class MainWindow
             // 托管堆只作回滚数据占用的旁观量。
             Add("[step] T0-membase");
             var memBase = await ManagedMbAsync();
-            var wsBase = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+            var wsBase = MemoryGuard.WorkingSetMb;
             Add($"[TM0c] memBase={memBase:0.0} workingSetBaseMB={wsBase:0.0}");
             // 零页签空闲基线：判断空闲 CPU 是终端带来的还是应用本身的常驻循环。
             // 空态氛围动画（呼吸 3 轮 / 虚线环 1 轮 12 s）要先收敛，否则量到的是动画重绘而不是稳态。
@@ -640,7 +641,7 @@ public partial class MainWindow
             // ── T7 单页签内存：5000 行回滚 + 屏幕（工作集前后差为判据）──
             Add("[step] T7-memory");
             var memOne = await ManagedMbAsync();
-            var wsOne = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+            var wsOne = MemoryGuard.WorkingSetMb;
             Add($"[TM7] memory oneTab managedMB={memOne:0.0} baseMB={memBase:0.0} deltaMB={memOne - memBase:0.0} " +
                 $"workingSetMB={wsOne:0.0} wsBaseMB={wsBase:0.0} wsDeltaMB={wsOne - wsBase:0.0} " +
                 $"rows={first.Terminal.BufferRowCount} (目标 单页签工作集增量 ≤80 MB)");
@@ -722,7 +723,7 @@ public partial class MainWindow
                 $"fmax={(switchGaps.Count > 0 ? switchGaps[^1] : 0):0.0} gt33={switchGaps.Count(g => g > 33)}");
 
             var memFour = await ManagedMbAsync();
-            var wsFour = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+            var wsFour = MemoryGuard.WorkingSetMb;
             var totalRows = 0;
             foreach (var t in tabs) totalRows += t.Terminal.BufferRowCount;
             Add($"[TM8d] memory fourTabs managedMB={memFour:0.0} baseMB={memBase:0.0} " +

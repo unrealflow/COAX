@@ -1,34 +1,38 @@
 # docs/design 索引
 
-> 最后整理：2026-12-11。目录按状态划分，77 篇文档：待实现 2 篇、已完成 58 篇、废弃 17 篇。
-> 归档移动均为原文件搬移，正文逐字保留。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
+> 最后整理：2026-12-12。目录按状态划分，82 篇文档：待实现 3 篇、已完成 61 篇、废弃 18 篇。
+> 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 58 |
-| `deprecated/` | 废弃 | 目标代码已删除，或路线被后续方案取代 | 17 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 61 |
+| `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 18 |
 
 本目录另有：
 
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（2）
+## 2. 待实现（3）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-11-coax-ui-remote-surface.md` | UI 远程操作面：复用宿主桥 `/call` 暴露 `ui.*` 动作，会话 / 文件 / SCM / 自动化 / 设置均可由 Agent 通过 HTTP 替代；可选 `/mcp/ui` 视图不自动注入；`ui.matrix` 量化覆盖率 | 代码未动；P0–P2 分批，危险动作默认确认 |
-| `todo/2026-12-10-probe-headless-assertions.md` | 探针反馈环剩余项：P0-3 headless 布局 / 滚动断言（单场景 5–10 s）与单次探针 ≤ 40 s | 由 `done/2026-12-09-probe-feedback-loop.md` 拆分；P0-1 / P0-2 / P1-4 / P1-5 已归档 |
+| `todo/2026-12-12-compaction-card-todo.md` | 上下文压缩气泡对齐 ChatACP：独立橙色卡片、不进入折叠，摘要读会话目录 checkpoint | 方案与落点已定，代码未动（正文 §3） |
+| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | §7：观测面与 P0 前置已落地，P1–P5 未开始 |
+| `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-3 / P0-4 先取证；其余 P1 / P2 保留 |
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（58）
+## 3. 已完成（61）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-12-worker-fold-and-json-render-todo.md` | Worker 面板折叠与主 Chat 同步；输出 JSON 走 YAML 卡，表格铺满 | 真实宿主取证见正文 §6 |
+| `done/2026-12-12-markdown-table-fill-width-todo.md` | Markdown 表格铺满 Chat 宽度（方案 A，去掉 `HorizontalAlignment="Left"`） | `md-cards` 5/5：chat cards=2 tables=1 filled=1 host=366/table=366 |
+| `done/2026-12-11-coax-ui-remote-surface.md` | UI 远程操作面：宿主桥 `ui.*` 六动作、`click` 兼容层与覆盖率探针 | `ui-surface` 20/20、`a11y` 2/2（2026-12-12） |
 | `done/2026-12-11-chatacp-latest-parity-batch.md` | ChatACP 最新功能对齐：T1 自动化 `trigger: turn` 与 Primary 输出三路输入 + 飞书卡片、T2 `memory_search`、T3 `session_export`、T4 退役 `chatacp-wci` 注入 | build 0/0；server 628 / desktop 188 全绿；Spike r1 28/28、r2 36 项 PASS；端到端 `tools/list` 与飞书送达未验证（§10.3） |
 | `done/2026-12-10-coax-refactor-plan.md` | MVVM 边界收口 + Orca 形态借鉴的合并重构总纲：C1–C6 判定、目标架构、D1–D5 / PF1–PF4 / F1–F8 / A1–A6 清单、相互影响矩阵、Phase 0–6 统一路线 | 已完成：Phase 0–6 全部落地，23/23 编号收口，证据见该文档 §10；合并自两篇 deprecated 文稿 |
 | `done/2026-12-10-goal-chatacp-parity.md` | Goal 开关与浮层对齐 ChatACP：气泡整框变紫 / 取消转灰、目标键常亮，浮层新增真实 Goal 分区，工具提示换成可读的主题浮层底 | 四态回读与浮层 / 胶囊截图；工具提示资源对比 9.59:1；悬浮目视待 `-Live` |
@@ -36,7 +40,7 @@
 | `done/2026-12-10-semi-avalonia-migration.md` | 主题层切到 Semi.Avalonia：SukiUI 与 Fluent 清零，NativeAOT 无告警 | AOT 四份产物 exit 0 / 0 warning；依赖只剩 `Semi.Avalonia` + `Irihi.Avalonia.Shared`；Mock 124 PNG、fold 全量 35/35；未做 `-Live`；round-02 用送审源码重发 AOT（exe 02:35:57、两份日志 0 warning） |
 | `done/2026-12-10-transcript-scroll-up-pullback-r3.md` | 上翻被拽回第三轮：慢滚判据改为逐格匹配共同可见行，补布置锚定补偿的三处根因 | 旧产物重放 `worstReverse=553 @6→7 ⇒ ok=False`；慢滚 `reverseWorst=4.0 gaps=0 ok=True`；快速回放到顶 `held=True`；fold 全量 35/35 |
 | `done/2026-12-10-transcript-scroll-up-pullback-r2.md` | 上翻被拽回第二轮：夹回还原不再被自己写的留白上界截断 | 慢速断言只保留正向漂移，已被审查证明放过 553 px 逆向位移；判据与最终取证见 r3 |
-| `done/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | P0-1 / P0-2 / P1-4 / P1-5 已落地归档；剩余 P0-3 与 40 s 目标见 `todo/2026-12-10-probe-headless-assertions.md` |
+| `done/2026-12-09-probe-feedback-loop.md` | 探针反馈环提速：快探针开关 / 统一入口 / headless 布局断言 | P0-1 / P0-2 / P1-4 / P1-5 已落地归档；剩余 P0-3 与 40 s 目标已按规则丢弃，见 `deprecated/2026-12-10-probe-headless-assertions.md` |
 | `done/2026-12-09-perf-scenes-triage.md` | perf 场景实测与体验问题清单：已修项证据 + 未修项的复现路径与不修理由 | `multi-session` 部分修（fmax 269→215，根因指向布局重建）；`settings-scroll` / `code-block` / `font-switch` 暂缓（理由见 §4）；严重项「载入后发送挂起」「思考结束回滚」已修 |
 | `done/2026-12-09-history-fold-retention-chatacp-parity.md` | 会话流折叠对标 ChatACP：最近 3 个用户回合 + 至少 400 条不折，展开后不回缩 | build / Fold 单测 137 / Spike 15 项 / 全量折叠探针 31/31；真机 `-Live` 目视待验（BACKLOG §3） |
 | `done/2026-12-09-thought-end-scroll-drift.md` | 思考结束后内容逐轮上移：跟随 / 跳底落点改按「内容末尾」计算，还原窗口内的增长记账后交还留白 | 构建 0/0；改动后 fold 快档两次 31/31 与 30/31（另一红为既有 `anchor.following` 时序项）；视觉待用户实测 |
@@ -88,10 +92,11 @@
 | `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
 | `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
 
-## 4. 废弃（17）
+## 4. 废弃（18）
 
 | 文件 | 废弃原因 |
 |---|---|
+| `deprecated/2026-12-10-probe-headless-assertions.md` | 探针 P0-3 / 40 s 预算长期未开工；P0-3 的 in-process headless 路线未纳入现行快档 + 真实宿主探针，2026-12-12 按归档规则丢弃 |
 | `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `done/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |
 | `deprecated/2026-12-10-orca-gui-reference-todo.md` | Orca GUI 参考 TODO；已合并进同一重构总纲，正文留作证据底稿 |
 | `deprecated/2026-12-08-history-banner-phantom-count.md` | 「显示更早」横幅条数虚高；`SessionJournal` 删除后该路径不复存在 |
@@ -115,6 +120,6 @@ Vue 面板与 ASP.NET 宿主在提交 `8947029` 移除，上述 10 篇仅作历�
 ## 5. 新增与移动规则
 
 1. 文件名 `YYYY-MM-DD-<主题>.md`；标题下第一段写 `> 状态：…`（设计 / 实施中 / 已完成 / 废弃）。
-2. 新文档先放 `todo/`；代码落地并验收后移入 `done/`；目标代码删除或路线被取代后移入 `deprecated/`。
+2. 新文档先放 `todo/`；代码落地并验收后移入 `done/`；目标代码删除或路线被取代后移入 `deprecated/`；长期未开工的 todo（超过一个迭代周期）按 2026-12-12 归档规则移入 `deprecated/` 并写明原因。
 3. 移动时同步更新本索引与 `BACKLOG.md` 的路径，并检查源码注释中的引用。
 4. 需要继续跟踪的项写入 `BACKLOG.md`，设计文档只保留结论与证据。

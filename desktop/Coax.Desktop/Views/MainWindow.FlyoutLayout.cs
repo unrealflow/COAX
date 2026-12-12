@@ -64,7 +64,7 @@ public partial class MainWindow : Window
         }, TimeSpan.FromSeconds(atSec));
     }
 
-    /// <summary>取证：到点最小化，4 s 后还原；最小化期间的换页由 MemoryGuard 自己记录。</summary>
+    /// <summary>取证：到点最小化，4 s 后还原；最小化期间由系统回收工作集，MemoryGuard 只记录最小化标记。</summary>
     private void ScheduleMinimizeProbe(int atSec)
     {
         StartTrace.Mark($"memory.probe.minimize.schedule at={atSec}");
@@ -80,89 +80,6 @@ public partial class MainWindow : Window
                 StartTrace.Mark($"memory.probe.restore pwsp={MemoryGuard.PwspMb} ws={MemoryGuard.WorkingSetMb}");
             }, TimeSpan.FromSeconds(4));
         }, TimeSpan.FromSeconds(atSec));
-    }
-
-    private void OnPageTrimmedForScrollProbe()
-    {
-        // 每次换页都重新给「加载更早」三次预算：上一轮可能已经用光。
-        _scrollProbeLoadEarlierTries = 0;
-        StartTrace.Mark("memory.probe.scroll.schedule");
-        _ = ScrollAfterPageAsync(Program.MemSoakScrollProbeMs);
-    }
-
-    /// <summary>
-    /// 换页后隔一段时间上翻半个视口：产生一次真实的负向偏移，触发 <c>first=scroll</c>。
-    /// 最小化期间虚拟化面板会把 extent 收成视口高，恢复后要等重排把内容铺回来，所以按拍重试。
-    /// </summary>
-    private async Task ScrollAfterPageAsync(int delayMs)
-    {
-        await Task.Delay(delayMs).ConfigureAwait(false);
-        try
-        {
-            // 隐藏桌面上进程内改 WindowState 不触发重排：显式废掉布局，等面板把内容铺回来。
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                InvalidateMeasure();
-                _scroll?.InvalidateMeasure();
-            });
-            for (var attempt = 0; attempt < 12; attempt++)
-            {
-                var scrolled = await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    if (_scroll is not { } scroll) return false;
-                    var max = scroll.ScrollBarMaximum.Y;
-                    var before = scroll.Offset.Y;
-                    StartTrace.Mark($"memory.probe.scroll.geom max={max:0} offset={before:0} " +
-                                    $"extent={scroll.Extent.Height:0} viewport={scroll.Viewport.Height:0} " +
-                                    $"rows={_vm?.DisplayRows.Count ?? -1} total={_vm?.Rows.Count ?? -1}");
-                    if (max < 1)
-                    {
-                        // 首屏窗口往往足够铺出滚动范围；窗口被 A/B 调小时仍像用户一样先「显示更早」再上翻。
-                        // 回放中行窗口可能还是 0：等它铺出可见行再点，最多试三次。
-                        if (_vm is null || _vm.DisplayRows.Count == 0) return false;
-                        if (_scrollProbeLoadEarlierTries >= 3) return false;
-                        _scrollProbeLoadEarlierTries++;
-                        StartTrace.Mark($"memory.probe.scroll.loadEarlier try={_scrollProbeLoadEarlierTries}");
-                        _vm.LoadEarlierCommand.Execute(null);
-                        return false;
-                    }
-                    if (before < 1)
-                    {
-                        // 偏移在 0（未钉底）：先落到最底，下一拍再上翻，负向偏移才成立。
-                        scroll.Offset = new Vector(0, max);
-                        StartTrace.Mark($"memory.probe.scroll.pin {max:0}");
-                        return false;
-                    }
-                    var next = Math.Max(0, before - Math.Max(40, max * 0.2));
-                    if (Math.Abs(next - before) < 0.5) return false;
-                    var scrollClock = Stopwatch.StartNew();
-                    scroll.Offset = new Vector(0, next);
-                    Dispatcher.UIThread.Post(() => StartTrace.Mark(
-                        $"scroll.latency ms={scrollClock.Elapsed.TotalMilliseconds:0.0} " +
-                        $"from={before:0} to={next:0}"), DispatcherPriority.Render);
-                    StartTrace.Mark($"memory.probe.scroll {before:0}->{next:0} max={max:0} " +
-                                    $"rows={_vm?.DisplayRows.Count ?? -1} pwsp={MemoryGuard.PwspMb} " +
-                                    $"{MemoryGuard.Attribution()}");
-                    return true;
-                });
-                if (scrolled)
-                {
-                    // 回填不只发生在首帧：给 2 s 再看工作集把哪些内容铺回来。
-                    await Task.Delay(2000).ConfigureAwait(false);
-                    await Dispatcher.UIThread.InvokeAsync(() => StartTrace.Mark(
-                        $"memory.probe.scroll.after ms=2000 pwsp={MemoryGuard.PwspMb} " +
-                        $"ws={MemoryGuard.WorkingSetMb} rows={_vm?.DisplayRows.Count ?? -1} " +
-                        $"{MemoryGuard.Attribution()}"));
-                    return;
-                }
-                await Task.Delay(500).ConfigureAwait(false);
-            }
-            StartTrace.Mark("memory.probe.scroll.giveup");
-        }
-        catch (Exception ex)
-        {
-            StartTrace.Mark($"memory.probe.scroll.fail {ex.GetType().Name}");
-        }
     }
 
     /// <summary>
@@ -1219,8 +1136,6 @@ public partial class MainWindow : Window
     {
         if (_vm is null || _scroll is null) return;
         UpdateStickyPrompt();
-        // 换页后的首次上翻：滚轮 / 键盘触发的负向偏移，内容变长不算。
-        if (e.OffsetDelta.Y < -0.5) MemoryGuard.NoteScroll();
         // 状态只有一个写者：挂上 TranscriptAutoScroll 后由它的 StateChanged 投影（三态比几何更准，
         // 也覆盖「内容变长但用户没动」的情形）。这里只在行为还没挂上（模板未就绪）时用几何兜底，
         // 避免两条路径对同一个 AtBottom 各写一次。

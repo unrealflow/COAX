@@ -1,6 +1,6 @@
 # 2026-12-10 Orca GUI 架构参考 TODO
 
-> 状态：废弃（已由 `todo/2026-12-10-coax-refactor-plan.md` 合并取代，2026-12-10；正文作为证据底稿保留）。
+> 状态：废弃（已由 `done/2026-12-10-coax-refactor-plan.md` 合并取代，2026-12-10；正文作为证据底稿保留）。
 > 测量对象：Orca 源码快照 `957c47801000becd89a992d85e3ccc0a8ea987f5`（2026-12-09T16:33:40-08:00）对照 COAX `desktop/Coax.Desktop`（Avalonia 12.1.4 / .NET 10，2026-12-10）；COAX 行号与计数取自当前工作区（含未提交的 Semi.Avalonia 迁移），HEAD 行数更低
 > 边界：不动 COAX 通过 ACP 连接 Grok 的基础——`Coax.AcpHost` 的命名管道 NDJSON、`SessionController` 的 ACP 调用面、Grok `updates.jsonl` 档案读取。以下条目全部落在桌面壳层、面板、服务与构建链内。
 

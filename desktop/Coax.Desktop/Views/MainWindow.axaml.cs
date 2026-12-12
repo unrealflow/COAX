@@ -60,10 +60,8 @@ public partial class MainWindow : Window
     private bool _memSoakUp;
     private bool _memSoakImagesStarted;
     private bool _memSoakMinimizeScheduled;
-    private bool _memSoakScrollHooked;
     private bool _abRuntimeScheduled;
-    private bool _memSoakPageScheduled;
-    private int _scrollProbeLoadEarlierTries;
+    private bool _memSoakGcScheduled;
     /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
     private SessionRuntime? _scrollOwner;
     /// <summary>会话流顶部 Goal/Plan 留白高度，与 `MainWindow.axaml` 里那条 Border 的 Height 同值。</summary>
@@ -154,10 +152,13 @@ public partial class MainWindow : Window
         // 剪贴板 / 窗口服务需要一个窗口根：本窗口是主宿主，关闭时摘掉。
         AvaloniaClipboardService.Shared.RootProvider = () => TopLevel.GetTopLevel(this);
         AvaloniaWindowService.Shared.Attach(this);
+        // UI 远程操作面：宿主桥属于每工作区 Runtime，窗口自注册；关闭时摘掉。
+        UiActionRouter.Attach(this, () => _vm?.State.Cwd ?? Environment.CurrentDirectory);
         Closed += (_, _) =>
         {
             AvaloniaClipboardService.Shared.RootProvider = null;
             AvaloniaWindowService.Shared.Detach(this);
+            UiActionRouter.Detach(this);
         };
         // 定时器引用实例方法，字段初始化器里写不了（CS0236），放到构造里建。
         _anchorTimer = new DispatcherTimer(
@@ -291,9 +292,7 @@ public partial class MainWindow : Window
         Activated += (_, _) =>
         {
             MotionPolicy.RefreshSystem();
-            MemoryGuard.NoteFocus(focused: true);
         };
-        Deactivated += (_, _) => MemoryGuard.NoteFocus(focused: false);
         Opened += (_, _) =>
         {
             _windowOpened = true;

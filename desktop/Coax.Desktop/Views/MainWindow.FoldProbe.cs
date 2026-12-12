@@ -1824,20 +1824,25 @@ public partial class MainWindow
         await ScrollToAsync(fromBottom ? double.MaxValue : 0);
         for (var step = 0; step < 40; step++)
         {
-            if (await Dispatcher.UIThread.InvokeAsync(() => FindHeaderButton(row) is not null)) return true;
-            var moved = await Dispatcher.UIThread.InvokeAsync(() =>
+            // 判据是「表头整枚在视口内」：仅实现但停在视口外时，点击后内容补偿会把视口上方的行推移，
+            // 量到的 rowTopΔ 不是折叠行为而是补偿位移。
+            if (await HeaderOnScreenAsync(row)) return true;
+            var target = await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                if (_scroll is null) return (double?)null;
                 var max = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+                if (PresenterTopAny(row) is { } top)
+                    return Math.Clamp(_scroll.Offset.Y + top - 24, 0, max);
                 var delta = Math.Max(120, _scroll.Viewport.Height * 0.6);
-                var next = fromBottom ? Math.Max(0, _scroll.Offset.Y - delta) : Math.Min(max, _scroll.Offset.Y + delta);
-                if (Math.Abs(next - _scroll.Offset.Y) < 1) return false;
-                _scroll.Offset = new Vector(_scroll.Offset.X, next);
-                return true;
+                return fromBottom ? Math.Max(0, _scroll.Offset.Y - delta) : Math.Min(max, _scroll.Offset.Y + delta);
             });
-            if (!moved) return false;
+            if (target is not { } next) return false;
+            var before = await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Offset.Y ?? 0);
+            if (Math.Abs(next - before) < 1) return await HeaderOnScreenAsync(row);
+            await ScrollToAsync(next);
             await Task.Delay(140);
         }
-        return false;
+        return await HeaderOnScreenAsync(row);
     }
 
     /// <summary>把行交给虚拟化面板滚进视口（批内成员也能命中）。</summary>

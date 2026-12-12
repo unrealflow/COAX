@@ -73,13 +73,12 @@ public sealed class JsonTree : ContentControl
     private static bool TryBuild(string text, out List<List<Segment>> lines)
     {
         lines = [];
-        var trimmed = text.TrimStart();
-        if (trimmed.Length == 0 || trimmed.Length > MaxChars) return false;
-        if (trimmed[0] is not ('{' or '[')) return false;
-
+        if (text.Length > MaxChars) return false;
+        // Truncated tool bodies keep their parseable prefix; JsonText strips the inline note.
+        if (!JsonText.TryParse(text, out var json, out var truncated)) return false;
         try
         {
-            using var doc = JsonDocument.Parse(trimmed);
+            using var doc = JsonDocument.Parse(json);
             var budget = MaxLines;
             switch (doc.RootElement.ValueKind)
             {
@@ -95,6 +94,8 @@ public sealed class JsonTree : ContentControl
             }
 
             if (budget <= 0) lines.Add([new Segment("…", "tokComment")]);
+            if (truncated)
+                lines.Add([new Segment("（内联截断：仅渲染可解析的前缀）", "tokComment")]);
             return lines.Count > 0;
         }
         catch (JsonException)

@@ -2453,6 +2453,44 @@
     <Setter Property="BorderThickness" Value="0,0,0,1" />
   </Style>
 
+  <!-- ChatACP .json-card: same shell as mdCode, head strip + capped body. -->
+  <Style Selector="Border.mdJsonCard">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine70}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+
+  <Style Selector="Border.mdJsonHead">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine70}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="Padding" Value="10,2" />
+  </Style>
+
+  <Style Selector="TextBlock.mdJsonTitle">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.4" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="TextBlock.mdJsonMeta">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="TextBlock.mdJsonTail">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Padding" Value="10,6" />
+  </Style>
+
+  <Style Selector=":is(TextBlock).jsonTree">
+    <Setter Property="Padding" Value="10,8" />
+  </Style>
+
   <Style Selector="TextBlock.mdCodeLang">
     <!-- nx `.code-lang{font-size:.78em;font-weight:600;opacity:.6;text-transform:uppercase;
          letter-spacing:.04em}`（.78em 相对正文 13px ≈ 10.1px）。 -->
@@ -2530,7 +2568,6 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="ClipToBounds" Value="True" />
-    <Setter Property="HorizontalAlignment" Value="Left" />
   </Style>
 
   <Style Selector="Border.mdTableCellBox">

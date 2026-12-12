@@ -23,7 +23,7 @@
 
 ## 2.5 跨模块架构与显示（2026-12-10 分析导入）
 
-来源：`todo/2026-12-10-coax-refactor-plan.md`（合并自原 MVVM / Orca 两篇，均已归档到 `deprecated/`）。只列已定优先级的前两批；P2 / 后续期条目留在来源文档。
+来源：`done/2026-12-10-coax-refactor-plan.md`（合并自原 MVVM / Orca 两篇，均已归档到 `deprecated/`）。只列已定优先级的前两批；P2 / 后续期条目留在来源文档。
 
 | 项 | 来源 | 批次 / 状态 |
 |---|---|---|
@@ -119,12 +119,12 @@
 
 ## 11. 探针反馈环（2026-12-09）
 
-来源：`done/2026-12-09-probe-feedback-loop.md`；剩余项见 `todo/2026-12-10-probe-headless-assertions.md`。P0-1 / P0-2 / P1-4 / P1-5 已落地；用户同日决定 `AGENT.md` 默认不跑探针与 Spike。
+来源：`done/2026-12-09-probe-feedback-loop.md`；剩余项原见 `deprecated/2026-12-10-probe-headless-assertions.md`（2026-12-12 按归档规则丢弃）。P0-1 / P0-2 / P1-4 / P1-5 已落地；用户同日决定 `AGENT.md` 默认不跑探针与 Spike。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| P0-3 headless 布局 / 滚动断言 | headless `AppBuilder` + 真实 `MainWindow`，feed 脚本化 updates，单场景 5–10 s；先做可行性 | 未开始 |
-| 单次探针 ≤ 40 s | fold 快档实测约 140 s；大头是探针内部固定等待与虚拟化实现轮询；按比例缩放等待会在 `thought.end` 上产生假红 | 未达成 |
+| P0-3 headless 布局 / 滚动断言 | headless `AppBuilder` + 真实 `MainWindow`，feed 脚本化 updates，单场景 5–10 s；先做可行性 | 已丢弃（2026-12-12，未开工） |
+| 单次探针 ≤ 40 s | fold 快档实测约 140 s；大头是探针内部固定等待与虚拟化实现轮询；按比例缩放等待会在 `thought.end` 上产生假红 | 已丢弃（2026-12-12，未达成） |
 
 ## 12. 维护方式
 

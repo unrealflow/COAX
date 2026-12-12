@@ -301,6 +301,15 @@ public sealed class MarkdownBlock : ContentControl
                 return;
             }
             var joined = string.Join("\n", paragraph);
+            // 裸 JSON 段落（整段就是一份对象 / 数组）按卡渲染；其余段落保持原排版。
+            if (JsonCard.CanRender(joined))
+            {
+                _reuseParagraph = null;
+                panel.Children.Add(new JsonCard { Text = joined });
+                _lastFlushedParagraph = null;
+                paragraph.Clear();
+                return;
+            }
             var reuse = _reuseParagraph;
             _reuseParagraph = null;
             var tb = reuse ?? new SelectableTextBlock
@@ -527,12 +536,15 @@ public sealed class MarkdownBlock : ContentControl
         }, ct, null, "MarkdownBlock.progressive");
     }
 
-    /// <summary>围栏分发：mermaid 画图、math/latex/tex 公式，其余按代码块渲染。</summary>
+    /// <summary>围栏分发：mermaid 画图、math/latex/tex 公式、JSON 卡，其余按代码块渲染。</summary>
     private Control BuildFence(string language, List<string> body)
     {
         var lang = language.Trim().ToLowerInvariant();
         if (lang is "mermaid") return BuildMermaid(body);
         if (lang is "math" or "latex" or "tex") return BuildMathBlock(string.Join("\n", body));
+        // ```json 或语言留空的围栏，只要整段能解析就按 JSON 卡渲染（对齐 ChatACP 的围栏段）。
+        var fenced = string.Join("\n", body);
+        if (lang is "json" or "" && JsonCard.CanRender(fenced)) return new JsonCard { Text = fenced };
         return BuildCode(language, body);
     }
 

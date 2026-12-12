@@ -780,6 +780,12 @@ public partial class MainWindowViewModel
     /// </summary>
     public ObservableCollection<TranscriptRow> WorkerTranscript { get; } = [];
 
+    /// <summary>
+    /// Worker 面板的思考粘性档：与主会话同一语义，Ctrl+E 或思考结束时写这里，
+    /// 之后到达的已结束思考按这一档收起 / 展开。
+    /// </summary>
+    public FoldMode WorkerThinkingFoldMode { get; set; } = FoldMode.Collapsed;
+
     public bool HasWorkerTranscript => WorkerTranscript.Count > 0;
 
     /// <summary>空态文案（nx `.empty-state` 的 worker 变体）。</summary>
@@ -868,11 +874,18 @@ public partial class MainWindowViewModel
         _ => new SystemRow(m.Text),
     };
 
-    /// <summary>回放的思考按运行态落默认折叠档：运行中预览尾部，已结束收起（Grok 的 default_display_mode）。</summary>
-    private static ThoughtRow WorkerThought(ChatACP.WorkerServer.Core.WorkerMessageRecord m)
+    /// <summary>
+    /// 回放的思考按运行态落默认折叠档；记录首帧即 completed 时直接沿用会话粘性档
+    /// （Grok 的 default_display_mode）。
+    /// </summary>
+    private ThoughtRow WorkerThought(ChatACP.WorkerServer.Core.WorkerMessageRecord m)
     {
         var running = IsOpenStatus(m.Status);
-        return new ThoughtRow(m.Text) { IsRunning = running, FoldMode = FoldContract.ThoughtInitial(running) };
+        var initial = FoldContract.ThoughtInitial(running);
+        var fold = running
+            ? initial
+            : FoldContract.AfterThoughtDone(initial, WorkerThinkingFoldMode);
+        return new ThoughtRow(m.Text) { IsRunning = running, FoldMode = fold };
     }
 
     /// <summary>
@@ -930,7 +943,7 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>流式追加的更新：同一行原地改文本/状态，不重建行集合。</summary>
-    private static void UpdateWorkerRow(TranscriptRow row, ChatACP.WorkerServer.Core.WorkerMessageRecord m)
+    private void UpdateWorkerRow(TranscriptRow row, ChatACP.WorkerServer.Core.WorkerMessageRecord m)
     {
         switch (row)
         {
@@ -939,6 +952,10 @@ public partial class MainWindowViewModel
                 break;
             case ThoughtRow thought:
                 thought.Text = m.Text;
+                // Worker 记录也带 Status：结束态必须回写运行态与结束档，否则表头恒为「思考中」，
+                // Ctrl+E 的粘性档也不会作用到回放记录。
+                if (IsOpenStatus(m.Status)) thought.Resume();
+                else thought.MarkDone(WorkerThinkingFoldMode);
                 break;
             case ToolRow tool:
                 if (m.Label is { Length: > 0 }) tool.Title = m.Label;

@@ -18,6 +18,7 @@ public sealed class CliSurfaceTests
     [InlineData("goto", "goto")]
     [InlineData("snapshot", "snapshot")]
     [InlineData("click", "click")]
+    [InlineData("ui", "ui")]
     [InlineData("terminal.create", "terminal_create")]
     [InlineData("terminal.list", "terminal_list")]
     [InlineData("terminal.read", "terminal_output")]
@@ -48,7 +49,7 @@ public sealed class CliSurfaceTests
     {
         string[] verbs =
         [
-            "worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click",
+            "worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click", "ui",
         ];
         foreach (var verb in verbs) Assert.Contains(verb, CoaxIpcContract.ToolNames);
     }
@@ -67,7 +68,7 @@ public sealed class CliSurfaceTests
             "terminal_create", "terminal_list", "terminal_output", "terminal_wait_for_exit", "terminal_split",
             "terminal_send",
             "file_open", "file_diff", "file_open_changed",
-            "tab", "automations", "artifacts", "goto", "snapshot", "click",
+            "tab", "automations", "artifacts", "goto", "snapshot", "click", "ui",
         ];
         foreach (var tool in planTools)
         {

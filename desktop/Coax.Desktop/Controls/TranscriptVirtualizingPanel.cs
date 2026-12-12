@@ -1,4 +1,4 @@
-﻿// 派生自 Avalonia 12.1.4 src/Avalonia.Controls/VirtualizingStackPanel.cs
+// 派生自 Avalonia 12.1.4 src/Avalonia.Controls/VirtualizingStackPanel.cs
 // （MIT，Copyright (c) AvaloniaUI OÜ）。差异只有三处，都是为了修「行高方差极大时
 // extent 会按已实现行均值外推、并保留陈旧均值」的跳转：
 //   1) 增加逐行高度缓存 _heights：DesiredSize 的尾部按「每行缓存高度（未测量用默认值）」
@@ -89,11 +89,7 @@ namespace Coax.Desktop.Controls
         /// <summary>逐行高度缓存（PF2 基元）：会话流 / diff / 轨迹共用同一套 extent 模型。</summary>
         private readonly RowHeightCache _heights = new(EstimateHeight);
 
-        // ── 换页恢复 ──
-        // SetProcessWorkingSetSize(-1,-1) 后第一次布局会一次性回填近八千次缺页（实测 28.3 s 首帧）。
-        // 换页后几帧把可用视口按 35% → 60% → 85% → 100% 渐进扩大，缺页摊到多帧，首帧不再等全部回填。
-        private double _pageRecoverProgress = 1;
-        private long _pageRecoverSeenAt;
+        // 手动换页已删除（2026-12-12 用户规则）：视口始终按全量计算，不再分帧回填。
 
         static TranscriptVirtualizingPanel()
         {
@@ -163,18 +159,6 @@ namespace Coax.Desktop.Controls
 
             if (items.Count == 0)
                 return default;
-
-            // 换页后渐进回填：每次 Measure 把可用视口扩大一档，排下一帧继续。
-            var pageRecoverAt = MemoryGuard.PageRecoverAtTicks;
-            if (pageRecoverAt != _pageRecoverSeenAt)
-            {
-                _pageRecoverSeenAt = pageRecoverAt;
-                _pageRecoverProgress = 0.35;
-            }
-            else if (_pageRecoverProgress < 1)
-            {
-                _pageRecoverProgress = Math.Min(1, _pageRecoverProgress + 0.25);
-            }
 
             var orientation = Orientation;
 
@@ -263,9 +247,6 @@ namespace Coax.Desktop.Controls
             finally
             {
                 _isInLayout = false;
-                // 渐进回填还没到满视口：排下一帧继续扩大，避免一次性回填全部缺页。
-                if (_pageRecoverProgress < 1)
-                    Dispatcher.UIThread.Post(InvalidateMeasure, DispatcherPriority.Render);
             }
         }
 
@@ -748,8 +729,6 @@ namespace Coax.Desktop.Controls
             // Get the viewport in the orientation direction.
             var viewportStart = orientation == Orientation.Horizontal ? viewport.X : viewport.Y;
             var viewportEnd = orientation == Orientation.Horizontal ? viewport.Right : viewport.Bottom;
-            if (_pageRecoverProgress < 1)
-                viewportEnd = viewportStart + (viewportEnd - viewportStart) * _pageRecoverProgress;
 
             // Get or estimate the anchor element from which to start realization. If we are
             // scrolling to an element, use that as the anchor element. Otherwise, estimate the

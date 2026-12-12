@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -75,6 +76,9 @@ public sealed class TranscriptSelection
 
     /// <summary>当前是否有非空选区（探针与菜单启用态共用）。</summary>
     public bool HasSelection => _blocks.Any(b => b.SelectionStart != b.SelectionEnd);
+
+    /// <summary>探针：滚动条按下后这里必须保持 false。</summary>
+    internal bool DraggingForProbe => _dragging;
 
     /// <summary>选区文本，按可视顺序以换行拼接。</summary>
     public string SelectedText
@@ -183,6 +187,8 @@ public sealed class TranscriptSelection
         if (!point.Properties.IsLeftButtonPressed) return;
         if (FindAncestor<Button>(e.Source as Visual) is not null) return;
         if (FindAncestor<TextBox>(e.Source as Visual) is not null) return;
+        // 滚动条的 Thumb / Track 要自己接收按下：选区若在这里捕获指针，整条滚动条拖不动。
+        if (e.Source is Visual pressedSource && IsScrollBarHit(pressedSource, point.Position)) return;
 
         // 显式 markdown 链接按整块点击（MarkdownBlock.AttachLinkHandler）：让位给它，
         // 否则拖选会把链接点击吞掉。段落里的文件引用不受影响（拖选从普通文字起手）。
@@ -243,6 +249,22 @@ public sealed class TranscriptSelection
         PointerSelecting = true;
         e.Pointer.Capture(_host);
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// 按下点落在滚动条上（含行内嵌套滚动条）。事件源是 ScrollBar 模板里的 Thumb/Track 时，
+    /// 祖先判定就够；源落在模板外时按可视矩形兜底，避免把滚动条槽位当成文本。
+    /// </summary>
+    private bool IsScrollBarHit(Visual? source, Point hostPoint)
+    {
+        if (FindAncestor<ScrollBar>(source) is not null) return true;
+        foreach (var bar in _host.GetVisualDescendants().OfType<ScrollBar>())
+        {
+            if (!bar.IsEffectivelyVisible || bar.Bounds.Width <= 0 || bar.Bounds.Height <= 0) continue;
+            if (bar.TranslatePoint(new Point(0, 0), _host) is not { } origin) continue;
+            if (new Rect(origin, bar.Bounds.Size).Contains(hostPoint)) return true;
+        }
+        return false;
     }
 
     private void OnMoved(object? sender, PointerEventArgs e)

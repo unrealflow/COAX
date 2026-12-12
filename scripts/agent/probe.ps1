@@ -39,6 +39,7 @@ $scenarios = [ordered]@{
     'fold'             = @{ Env = 'COAX_PROBE_FOLD';                Value = '1'; Autorun = '列出当前目录文件' }
     'fold-restart'     = @{ Env = 'COAX_PROBE_FOLD';                Value = 'restart'; Autorun = '列出当前目录文件' }
     'chat-column'      = @{ Env = 'COAX_PROBE_CHAT_COLUMN';         Value = '1'; Autorun = '列出当前目录文件' }
+    'md-cards'         = @{ Env = 'COAX_PROBE_MD_CARDS';           Value = '1'; Autorun = '列出当前目录文件' }
     'goal'             = @{ Env = 'COAX_PROBE_GOAL';                Value = '1'; Autorun = '列出当前目录文件' }
     'selection'        = @{ Env = 'COAX_PROBE_TRANSCRIPT_SELECTION'; Value = '1'; Autorun = '列出当前目录文件' }
     'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
@@ -55,6 +56,7 @@ $scenarios = [ordered]@{
     'sessions'         = @{ Env = 'COAX_PROBE_SESSIONS';            Value = '1'; Autorun = '列出当前目录文件' }
     'visual'           = @{ Env = 'COAX_PROBE_VISUAL';              Value = '1'; Autorun = '列出当前目录文件' }
     'a11y'             = @{ Env = 'COAX_PROBE_A11Y';                Value = '1'; Autorun = '列出当前目录文件' }
+    'ui-surface'       = @{ Env = 'COAX_PROBE_UI';                  Value = '1'; Autorun = '' }
     'agent-terminals'  = @{ Env = 'COAX_PROBE_AGENT_TERMINALS';     Value = '1'; Autorun = '列出当前目录文件' }
     'terminal-pages'   = @{ Env = 'COAX_PROBE_TERMINAL_PAGES';      Value = '1'; Autorun = '列出当前目录文件' }
     'terminal-soak'    = @{ Env = 'COAX_PROBE_TERMINAL_SOAK';       Value = '10'; Autorun = '列出当前目录文件' }
@@ -111,6 +113,11 @@ switch ($Command) {
                     $assertions += @($j.assertions)
                     Write-Output ("ALL {0}: total={1} pass={2} fail={3} exit={4}" -f
                         $name, $j.total, $j.passed, $j.failed, $code)
+                    # 报告存在但没有可识别断言（或已标 incomplete）：按未跑完处理，不能算全绿。
+                    if ([int]$j.total -le 0 -or $j.incomplete -eq $true) {
+                        $missing += $name
+                        Write-Output ("ALL {0}: INCOMPLETE total={1}" -f $name, $j.total)
+                    }
                 }
                 else {
                     $missing += $name
@@ -185,8 +192,10 @@ switch ($Command) {
         }
         if ($Json) { Get-Content -Raw -LiteralPath $summary }
         else { Write-SummaryHint }
-        $json = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
-        if ($json.failed -gt 0) { exit 1 }
+        # 变量名避开 $Json 开关：参数变量带类型约束，赋 PSCustomObject 会抛转换错误。
+        $report = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
+        if ($report.incomplete -eq $true) { exit 2 }
+        if ($report.failed -gt 0) { exit 1 }
         exit 0
     }
 

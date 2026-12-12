@@ -20,8 +20,8 @@ namespace Coax.Desktop.Services;
 /// 保留增长触发；分配持续增长时用两个 5 s 窗口的净增长斜率复核，托管提交同步增长才回收，
 /// 托管稳定而私有提交上涨记为原生增长并跳过 GC。回收后空段未下降按 2 的幂退避。</para>
 ///
-/// <para>换页只作辅助：最小化、长时间失焦、大释放后的空闲窗口才执行，带 20 MB 迟滞后重新武装；
-/// 活动期默认不换页。紧急档默认关闭，由 <c>COAX_MEM_EMERGENCY_PAGE=1</c> 打开。</para>
+/// <para>手动换页整段删除（2026-12-12 用户规则）：不再向系统归还工作集页；
+/// 最小化只保留日志字段。工作集 / pwsp 退居观测口径，验收只认专用字节。</para>
 /// </summary>
 public static class MemoryGuard
 {
@@ -29,7 +29,7 @@ public static class MemoryGuard
     private const long Mb = 1024 * 1024;
 
     /// <summary>非压缩 gen2 的分配压力线（MB/s）。</summary>
-    private const double AllocRateTriggerMbPerSec = 6;
+    private const double AllocRateTriggerMbPerSec = 8;
 
     /// <summary>回收后保留增长达到这个量才认为分配压力在堆积。</summary>
     private const long RetainedGrowthTriggerBytes = 8 * Mb;
@@ -49,7 +49,14 @@ public static class MemoryGuard
     /// <summary>压缩回收前的 UI 空闲门槛（重新检查，不沿用 worker 启动时的状态）。</summary>
     private const int IdleCompactMs = 1000;
 
-    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(10);
+
+    /// <summary>维护回收前的 UI 空闲门槛：回合尾焰期不追加 gen2。</summary>
+    private const int IdleMaintenanceMs = 5000;
+
+    /// <summary>专用字节硬上限：超过后即使 gap/frag 未到线也允许压缩（P0-5）。</summary>
+    private static readonly long CommitCompactMb =
+        Math.Clamp(ReadEnvInt("COAX_MEM_COMMIT_COMPACT_MB", 600), 128, 16 * 1024);
 
     /// <summary>多窗口净增长：1 s 一个点，5 s 一个窗口，连续两个窗口都超过线才判持续增长。</summary>
     private const int SlopePointMs = 1000;
@@ -68,43 +75,14 @@ public static class MemoryGuard
     private static readonly long BusyCompactPrivateMb =
         Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_COMPACT_MB", 1024), 64, 16 * 1024);
 
-    /// <summary>
-    /// 回合 / 回放期间允许换页的私有提交高水位：长回合驻留涨到这条线就受控换一次页，
-    /// 把收尾一次性 release 后的回填压力摊到活动期；低于它不打扰正在看的流。
-    /// 取证可覆盖阈值（mock 峰值低于 900 MB），默认值不变。
-    /// </summary>
-    private static readonly long BusyPageHighWaterMb =
-        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_PAGE_MB", 900), 100, 16 * 1024);
-
-    private static readonly TimeSpan PageMinInterval = TimeSpan.FromSeconds(20);
-    private const long PageMinGainMb = 20;
-    private const int UnfocusedPageDelayMs = 6000;
-    private const int PageRequestLifeMs = 10_000;
-
-    /// <summary>可选紧急档：pwsp 连续超过这个值才换一次页（默认关闭）。</summary>
-    private const long EmergencyPwspMb = 450;
-    private const int EmergencyHoldMs = 30_000;
-
-    /// <summary>取证可覆盖紧急档阈值 / 持续时长，量恢复代价；默认值不变。</summary>
-    private static readonly long EmergencyPwspLimit =
-        Math.Clamp(ReadEnvInt("COAX_MEM_EMERGENCY_PWSP", (int)EmergencyPwspMb), 100, 2000);
-    private static readonly int EmergencyHoldLimit =
-        Math.Clamp(ReadEnvInt("COAX_MEM_EMERGENCY_HOLD_MS", EmergencyHoldMs), 1_000, 120_000);
-
     private static int ReadEnvInt(string name, int fallback)
     {
         var raw = Environment.GetEnvironmentVariable(name);
         return int.TryParse(raw, out var value) ? value : fallback;
     }
 
-    private static readonly bool EmergencyPage =
-        Environment.GetEnvironmentVariable("COAX_MEM_EMERGENCY_PAGE") == "1";
-
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetProcessHeap();
@@ -241,6 +219,7 @@ public static class MemoryGuard
 
     /// <summary>会话级收尾待办：会话键 → 代次；取消 / 失败只清本会话的条目。</summary>
     private static readonly object PendingLock = new();
+    private static readonly object SlopeLock = new();
     private static readonly Dictionary<string, long> PendingSessions = new(StringComparer.Ordinal);
     private static long _sessionGen;
 
@@ -271,20 +250,15 @@ public static class MemoryGuard
     private static long _allocRateX100;
     private static long _retainedBytes;
 
-    private static long _pageRequestTicks;
-    private static long _lastPageTicks;
-    private static long _pageBaselinePwsp;
+    /// <summary>最小化状态，只进日志；不再触发任何换页动作。</summary>
     private static int _windowMinimized;
-    private static int _focused = 1;
-    private static long _focusLostTicks;
-    private static long _overEmergencySince;
-    private static long _pageRecoverAt;
-    private static long _recoverInputMs = -1;
-    private static long _recoverLayoutMs = -1;
-    private static long _recoverFrameMs = -1;
-    private static long _scrollLoggedFor = -1;
 
     private static long _pwspMb = -1;
+    private static long _privateMb;
+    private static long _workingSetMb;
+    private static volatile bool _sampledOnce;
+    /// <summary>EX2 缓存刷新版本号：仅在 <see cref="RefreshProcessCounters"/> 读取成功时递增，供测试核对读数来源。</summary>
+    private static long _sampleVersion;
     private static long _faults;
     private static long _availMb;
     private static long _lastTickLogTicks;
@@ -295,12 +269,13 @@ public static class MemoryGuard
     /// </summary>
     public static Func<bool>? Busy { get; set; }
 
+    /// <summary>专用字节（MB）。未启动 worker 时先惰性采样一次，避免读到未初始化的 0。</summary>
     public static long PrivateMb
     {
         get
         {
-            try { return Process.GetCurrentProcess().PrivateMemorySize64 / Mb; }
-            catch { return 0; }
+            if (!_sampledOnce) Sample();
+            return Volatile.Read(ref _privateMb);
         }
     }
 
@@ -310,18 +285,16 @@ public static class MemoryGuard
     /// <summary>进程累计总缺页（硬 + 软），只作旁证。</summary>
     public static long PageFaultsTotal => Volatile.Read(ref _faults);
 
-    /// <summary>最近一次换页的 TickCount（0 = 还没换过）；会话流据此把回填摊到几帧。</summary>
-    public static long PageRecoverAtTicks => Volatile.Read(ref _pageRecoverAt);
-
     /// <summary>系统可用物理内存（MB）。</summary>
     public static long AvailableMb => Volatile.Read(ref _availMb);
 
+    /// <summary>工作集（MB）。未启动 worker 时先惰性采样一次，与专用字节同一次 EX2 调用。</summary>
     public static long WorkingSetMb
     {
         get
         {
-            try { return Process.GetCurrentProcess().WorkingSet64 / Mb; }
-            catch { return 0; }
+            if (!_sampledOnce) Sample();
+            return Volatile.Read(ref _workingSetMb);
         }
     }
 
@@ -340,8 +313,8 @@ public static class MemoryGuard
         catch { _heapAfterCollect = 0; }
         Sample();
         StartTrace.Mark($"memory.guard.start pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} " +
-                        $"tick={TickMs}ms emergency={(EmergencyPage ? 1 : 0)}");
-        if (PwspMb < 0) StartTrace.Mark("memory.pwsp.na gates=off");
+                        $"tick={TickMs}ms");
+        if (PwspMb < 0) StartTrace.Mark("memory.pwsp.na");
         new Thread(WorkerLoop)
         {
             IsBackground = true,
@@ -350,81 +323,26 @@ public static class MemoryGuard
         }.Start();
     }
 
-    /// <summary>最近一次键鼠输入；换页与压缩都要求一段安静窗口。</summary>
+    /// <summary>最近一次键鼠输入；压缩要求一段安静窗口。</summary>
     public static void NoteActivity()
     {
         Volatile.Write(ref _lastInputTicks, Environment.TickCount64);
-        NoteRecovery("input");
     }
 
     /// <summary>UI 布局收尾；用于判断「当前已空闲多久」。</summary>
     public static void NoteLayout()
     {
         Volatile.Write(ref _lastLayoutTicks, Environment.TickCount64);
-        NoteRecovery("layout");
     }
 
-    /// <summary>换页后的首个渲染拍（Render 优先级的回调）；与输入、布局一起收口。</summary>
-    public static void NotePaint() => NoteRecovery("frame");
-
-    /// <summary>换页后的首次用户滚动（上翻）；每次换页只记第一拍。</summary>
-    public static void NoteScroll()
-    {
-        var at = Volatile.Read(ref _lastPageTicks);
-        if (at == 0) return;
-        var logged = Volatile.Read(ref _scrollLoggedFor);
-        if (logged == at) return;
-        if (Interlocked.CompareExchange(ref _scrollLoggedFor, at, logged) != logged) return;
-        var ms = Environment.TickCount64 - at;
-        StartTrace.Mark($"memory.page.recover first=scroll ms={ms} " +
-                        $"pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} ws={WorkingSetMb} {Attribution()}");
-    }
-
-    /// <summary>换页后的首次输入 / 布局 / 渲染拍：每种只记第一拍，三样都到就收口。</summary>
-    private static void NoteRecovery(string kind)
-    {
-        var at = Volatile.Read(ref _pageRecoverAt);
-        if (at == 0) return;
-        var ms = Environment.TickCount64 - at;
-        var current = kind switch
-        {
-            "input" => Interlocked.CompareExchange(ref _recoverInputMs, ms, -1),
-            "layout" => Interlocked.CompareExchange(ref _recoverLayoutMs, ms, -1),
-            "frame" => Interlocked.CompareExchange(ref _recoverFrameMs, ms, -1),
-            _ => -1,
-        };
-        if (current != -1) return;
-        StartTrace.Mark($"memory.page.recover first={kind} ms={ms} " +
-                        $"pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} ws={WorkingSetMb} {Attribution()}");
-        if (Interlocked.Read(ref _recoverInputMs) >= 0 &&
-            Interlocked.Read(ref _recoverLayoutMs) >= 0 &&
-            Interlocked.Read(ref _recoverFrameMs) >= 0)
-            Volatile.Write(ref _pageRecoverAt, 0);
-    }
-
-    /// <summary>取证：一次换页完成后通知（恢复延迟探针用来主动触发首次滚动）。</summary>
-    public static event Action? PageTrimmed;
-
-    /// <summary>窗口最小化：立即允许一次换页，活动期规则让位。</summary>
+    /// <summary>窗口最小化只记日志字段；不再触发换页。</summary>
     public static void SetWindowMinimized(bool minimized)
     {
         Volatile.Write(ref _windowMinimized, minimized ? 1 : 0);
-        if (minimized) RequestPage();
     }
 
-    /// <summary>窗口激活状态；失焦 6 s 后允许换页。</summary>
-    public static void NoteFocus(bool focused)
-    {
-        Volatile.Write(ref _focused, focused ? 1 : 0);
-        Volatile.Write(ref _focusLostTicks, focused ? 0 : Environment.TickCount64);
-    }
-
-    /// <summary>外部触发（首帧后、切会话后）：投递一次合并收尾与换页，不阻塞调用线程。</summary>
-    public static void TrimIfHigh()
-    {
-        RequestFinishCollect();
-        RequestPage();
-    }
+    /// <summary>外部触发（首帧后、切会话后）：投递一次合并收尾，不阻塞调用线程。</summary>
+    public static void TrimIfHigh() => RequestFinishCollect();
 
     /// <summary>
     /// 图片解码完成后调用。计量由 250 ms worker 统一采集，这里不重复读计数器，
@@ -444,20 +362,13 @@ public static class MemoryGuard
     }
 
     /// <summary>
-    /// 显式收口：<c>force</c> 投递合并收尾并请求换页；否则只请求换页。
-    /// 两个动作都在后台执行，调用线程立即返回。
+    /// 显式收口：<c>force</c> 投递合并收尾；手动换页已删除（2026-12-12 用户规则）。
+    /// 收尾在后台执行，调用线程立即返回。
     /// </summary>
     public static void Trim(bool force = false)
     {
         if (force) RequestFinishCollect();
-        RequestPage();
     }
-
-    /// <summary>
-    /// F7 取证：同步把工作集页还给系统并立即回采读数。休眠与单测都走这一条，
-    /// 从而能断言「释放会话流后工作集下降」。只在显式收口路径调用。
-    /// </summary>
-    public static void TrimWorkingSetNow(string reason = "explicit") => TrimWorkingSet(reason);
 
     /// <summary>投递一次合并收尾（回放完成、大释放、切会话）。</summary>
     public static void RequestFinishCollect()
@@ -506,12 +417,6 @@ public static class MemoryGuard
         }
     }
 
-    private static void RequestPage()
-    {
-        Volatile.Write(ref _pageRequestTicks, Environment.TickCount64);
-        StartTrace.Mark($"memory.page.request pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} {Attribution()}");
-    }
-
     private static void WorkerLoop()
     {
         while (true)
@@ -523,8 +428,6 @@ public static class MemoryGuard
             try { ServicePending(); } catch { }
             try { MaybeCompactWhenIdle(); } catch { }
             try { MaybeMaintenanceCollect(); } catch { }
-            try { MaybePage(); } catch { }
-            try { MaybeEmergencyPage(); } catch { }
         }
     }
 
@@ -535,8 +438,17 @@ public static class MemoryGuard
     private static bool TryEnterGate() =>
         Interlocked.CompareExchange(ref _collecting, 1, 0) == 0;
 
-    private static Snapshot ReadSnapshot()
+    /// <param name="refreshCounters">
+    /// GC / WaitHeapSettled 之后必须为 true：EX2 缓存只由 <see cref="Sample"/> 与
+    /// <see cref="RefreshProcessCounters"/> 更新，不刷新就仍读回收前的专用字节 / 工作集。
+    /// </param>
+    private static Snapshot ReadSnapshot(bool refreshCounters = false) =>
+        ReadSnapshotCore(refreshCounters, out _);
+
+    /// <summary>同 <see cref="ReadSnapshot"/>，并回传本次 EX2 刷新是否成功（失败时读数为旧值）。</summary>
+    private static Snapshot ReadSnapshotCore(bool refreshCounters, out bool refreshed)
     {
+        refreshed = refreshCounters && RefreshProcessCounters();
         long committed = 0, heap = 0, frag = 0;
         try
         {
@@ -557,9 +469,13 @@ public static class MemoryGuard
     /// <summary>取证：每小时内存记录（<see cref="MemoryLog"/>）读一次当前读数。</summary>
     internal static Snapshot ReadSnapshotForLog() => ReadSnapshot();
 
-    private static void Sample()
+    /// <summary>
+    /// 只刷新 EX2 缓存读数（专用字节 / 工作集 / 专用工作集 / 缺页）。返回 EX2 是否读取成功；
+    /// 仅在成功时递增采样版本号，失败时读数保持旧值、版本号不动。
+    /// GC / WaitHeapSettled 之后必须显式调用一次，否则 <see cref="ReadSnapshot"/> 仍返回回收前的缓存值。
+    /// </summary>
+    private static bool RefreshProcessCounters()
     {
-        var now = Environment.TickCount64;
         var counters = new PROCESS_MEMORY_COUNTERS_EX2
         {
             cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>(),
@@ -573,7 +489,21 @@ public static class MemoryGuard
         {
             Volatile.Write(ref _pwspMb, -1);
         }
-        if (ok) Volatile.Write(ref _faults, counters.PageFaultCount);
+        if (ok)
+        {
+            Volatile.Write(ref _faults, counters.PageFaultCount);
+            Volatile.Write(ref _privateMb, (long)counters.PrivateUsage / Mb);
+            Volatile.Write(ref _workingSetMb, (long)counters.WorkingSetSize / Mb);
+            _sampledOnce = true;
+            Interlocked.Increment(ref _sampleVersion);
+        }
+        return ok;
+    }
+
+    private static void Sample()
+    {
+        var now = Environment.TickCount64;
+        RefreshProcessCounters();
 
         var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
         if (GlobalMemoryStatusEx(ref mem))
@@ -595,17 +525,20 @@ public static class MemoryGuard
         }
         catch { }
 
-        if (now - Volatile.Read(ref _lastSlopeTicks) >= SlopePointMs)
+        lock (SlopeLock)
         {
-            Volatile.Write(ref _lastSlopeTicks, now);
-            var i = Volatile.Read(ref _slopeIndex);
-            _slopeTicks[i] = now;
-            _slopePrivate[i] = PrivateMb;
-            try { _slopeCommitted[i] = GC.GetGCMemoryInfo().TotalCommittedBytes / Mb; }
-            catch { _slopeCommitted[i] = 0; }
-            Volatile.Write(ref _slopeIndex, (i + 1) % SlopeRingSize);
-            if (Volatile.Read(ref _slopeCount) < SlopeRingSize)
-                Volatile.Write(ref _slopeCount, Volatile.Read(ref _slopeCount) + 1);
+            if (now - Volatile.Read(ref _lastSlopeTicks) >= SlopePointMs)
+            {
+                Volatile.Write(ref _lastSlopeTicks, now);
+                var i = Volatile.Read(ref _slopeIndex);
+                _slopeTicks[i] = now;
+                _slopePrivate[i] = Volatile.Read(ref _privateMb);
+                try { _slopeCommitted[i] = GC.GetGCMemoryInfo().TotalCommittedBytes / Mb; }
+                catch { _slopeCommitted[i] = 0; }
+                Volatile.Write(ref _slopeIndex, (i + 1) % SlopeRingSize);
+                if (Volatile.Read(ref _slopeCount) < SlopeRingSize)
+                    Volatile.Write(ref _slopeCount, Volatile.Read(ref _slopeCount) + 1);
+            }
         }
 
         if (Volatile.Read(ref _maintEvalPending) == 1 && now >= _maintEvalAt)
@@ -647,12 +580,20 @@ public static class MemoryGuard
         var rate = Volatile.Read(ref _allocRateX100) / 100.0;
         StartTrace.Mark(
             $"memory.tick pwsp={(pwsp < 0 ? "NA" : pwsp.ToString())} ws={WorkingSetMb} mb={PrivateMb} " +
+            $"comm={CommittedMb()} " +
             $"gap={Math.Max(0, ReadGapBytes() / Mb)} frag={ReadFragBytes() / Mb} " +
             $"alloc={ReadAllocMb()} rate={rate:0.0} ret={Volatile.Read(ref _retainedBytes) / Mb} " +
             $"avail={AvailableMb} faults={PageFaultsTotal} gc={GcStat()} " +
             $"gcms={SafePauseMs()} busy={(Busy?.Invoke() == true ? 1 : 0)} " +
             $"min={(Volatile.Read(ref _windowMinimized) == 1 ? 1 : 0)} " +
             $"idle={Environment.TickCount64 - Math.Max(Volatile.Read(ref _lastInputTicks), Volatile.Read(ref _lastLayoutTicks))}");
+    }
+
+    /// <summary>GC 已提交总量（MB），与 <c>mb=</c> 同一观察口径。</summary>
+    private static long CommittedMb()
+    {
+        try { return GC.GetGCMemoryInfo().TotalCommittedBytes / Mb; }
+        catch { return 0; }
     }
 
     private static long ReadGapBytes()
@@ -683,6 +624,32 @@ public static class MemoryGuard
         catch { return 0; }
     }
 
+    /// <summary>后台 GC 未完成时 HeapSizeBytes 会继续下降；连续稳定采样或到预算再读。</summary>
+    private static void WaitHeapSettled(int budgetMs)
+    {
+        try
+        {
+            var started = Environment.TickCount64;
+            var last = GC.GetGCMemoryInfo().HeapSizeBytes;
+            var stable = 0;
+            while (Environment.TickCount64 - started < budgetMs)
+            {
+                Thread.Sleep(5);
+                var now = GC.GetGCMemoryInfo().HeapSizeBytes;
+                if (now < last)
+                {
+                    stable = 0;
+                    last = now;
+                    continue;
+                }
+                // 首轮就相等不算稳定：连续 3 次不降才认为后台回收已落地。
+                if (++stable >= 3) return;
+                last = now;
+            }
+        }
+        catch { }
+    }
+
     /// <summary>合并收尾：非压缩 gen2 + 终结器；压缩前重新确认空闲 ≥1 s。</summary>
     private static void ServicePending()
     {
@@ -706,7 +673,9 @@ public static class MemoryGuard
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
             var bgMs = clock.ElapsedMilliseconds;
             GC.WaitForPendingFinalizers();
-            var after = ReadSnapshot();
+            // 非阻塞回收可能还在后台：等堆停止收缩再读，否则 after 仍是回收前读数。
+            WaitHeapSettled(120);
+            var after = ReadSnapshot(refreshCounters: true);
             Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
             Volatile.Write(ref _lastFinishTicks, Environment.TickCount64);
             StartTrace.Mark(
@@ -719,7 +688,7 @@ public static class MemoryGuard
             Volatile.Write(ref _handledGen, handled);
             ClearSessionPending(sessionPending);
 
-            var overThreshold = after.GapBytes >= GapCompactBytes || after.FragBytes >= FragCompactBytes;
+            var overThreshold = OverCompactThreshold(after);
             if (!overThreshold)
             {
                 Volatile.Write(ref _compactWanted, 0);
@@ -765,7 +734,10 @@ public static class MemoryGuard
             }
         }
         var now = Environment.TickCount64;
-        // 3 / 6 / 12 / 24 s 四档：回放只有 8–9 s，首档仍要能赶上排空期。
+        // 尾焰期不回收：必须真正空闲 ≥5 s，避免回合结束时连做 gen2。
+        if (!IdleFor(IdleMaintenanceMs)) return;
+        // 收尾刚做过整堆回收时不追一次维护回收（禁止连续 gen2）。
+        if (now - Volatile.Read(ref _lastFinishTicks) < IdleMaintenanceMs) return;
         var interval = MaintenanceInterval.TotalMilliseconds * (1 << Math.Min(3, _maintenanceNoGain));
         if (now - Volatile.Read(ref _lastMaintenanceTicks) < interval) return;
         if (!TryEnterGate()) return;
@@ -776,8 +748,8 @@ public static class MemoryGuard
             var clock = Stopwatch.StartNew();
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.Default;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
-            GC.WaitForPendingFinalizers();
-            var after = ReadSnapshot();
+            WaitHeapSettled(120);
+            var after = ReadSnapshot(refreshCounters: true);
             Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
             Volatile.Write(ref _lastMaintenanceTicks, now);
             if (CompactDue(after)) MarkCompactWanted();
@@ -809,20 +781,23 @@ public static class MemoryGuard
         managedShare = 0;
         privateGain = 0;
         committedGain = 0;
-        if (Volatile.Read(ref _slopeCount) < SlopeRingSize) return false;
-        var index = Volatile.Read(ref _slopeIndex);
-        var last = (index - 1 + SlopeRingSize) % SlopeRingSize;
-        var mid = (index - 6 + SlopeRingSize) % SlopeRingSize;
-        var first = (index - 11 + SlopeRingSize) % SlopeRingSize;
-        var recentSec = (_slopeTicks[last] - _slopeTicks[mid]) / 1000.0;
-        var prevSec = (_slopeTicks[mid] - _slopeTicks[first]) / 1000.0;
-        if (recentSec <= 0 || prevSec <= 0) return false;
-        var recent = (_slopePrivate[last] - _slopePrivate[mid]) / recentSec;
-        var prev = (_slopePrivate[mid] - _slopePrivate[first]) / prevSec;
-        privateGain = _slopePrivate[last] - _slopePrivate[first];
-        committedGain = _slopeCommitted[last] - _slopeCommitted[first];
-        managedShare = privateGain > 0 ? (double)committedGain / privateGain : 0;
-        return recent >= NetGrowthMbPerSec && prev >= NetGrowthMbPerSec * 0.5;
+        lock (SlopeLock)
+        {
+            if (Volatile.Read(ref _slopeCount) < SlopeRingSize) return false;
+            var index = Volatile.Read(ref _slopeIndex);
+            var last = (index - 1 + SlopeRingSize) % SlopeRingSize;
+            var mid = (index - 6 + SlopeRingSize) % SlopeRingSize;
+            var first = (index - 11 + SlopeRingSize) % SlopeRingSize;
+            var recentSec = (_slopeTicks[last] - _slopeTicks[mid]) / 1000.0;
+            var prevSec = (_slopeTicks[mid] - _slopeTicks[first]) / 1000.0;
+            if (recentSec <= 0 || prevSec <= 0) return false;
+            var recent = (_slopePrivate[last] - _slopePrivate[mid]) / recentSec;
+            var prev = (_slopePrivate[mid] - _slopePrivate[first]) / prevSec;
+            privateGain = _slopePrivate[last] - _slopePrivate[first];
+            committedGain = _slopeCommitted[last] - _slopeCommitted[first];
+            managedShare = privateGain > 0 ? (double)committedGain / privateGain : 0;
+            return recent >= NetGrowthMbPerSec && prev >= NetGrowthMbPerSec * 0.5;
+        }
     }
 
     private static void LogNativeGrowth(long privateGain, long committedGain, double rate)
@@ -838,9 +813,14 @@ public static class MemoryGuard
     /// <summary>收尾时 UI 还忙、没来得及压缩的空段 / 碎片：等真正空闲 ≥1 s 再补一次。</summary>
     private static void MaybeCompactWhenIdle()
     {
+        // Commit overage is its own trigger: idle sessions can hold >600 MB with gap/frag clear
+        // and no turn-finish event to set the pending flag.
+        if (Volatile.Read(ref _compactWanted) == 0 && PrivateMb >= CommitCompactMb)
+            MarkCompactWanted();
         if (Volatile.Read(ref _compactWanted) == 0) return;
         var snapshot = ReadSnapshot();
-        var overThreshold = snapshot.GapBytes >= GapCompactBytes || snapshot.FragBytes >= FragCompactBytes;
+        // 与 ServicePending / CompactDue 同一超线口径：commit 超线也保留待办。
+        var overThreshold = OverCompactThreshold(snapshot);
         if (!overThreshold)
         {
             Volatile.Write(ref _compactWanted, 0);
@@ -875,12 +855,67 @@ public static class MemoryGuard
         }
     }
 
+    /// <summary>压缩回收的唯一超线口径：空段 / 碎片 / 专用字节任一超线即可，三条路径共用。</summary>
+    private static bool OverCompactThreshold(Snapshot snapshot) =>
+        snapshot.GapBytes >= GapCompactBytes ||
+        snapshot.FragBytes >= FragCompactBytes ||
+        snapshot.PrivateMb >= CommitCompactMb;
+
     private static bool CompactDue(Snapshot snapshot)
     {
-        if (snapshot.GapBytes < GapCompactBytes && snapshot.FragBytes < FragCompactBytes) return false;
+        if (!OverCompactThreshold(snapshot)) return false;
         var interval = CompactInterval.TotalMilliseconds * (1 << Math.Min(4, _compactNoGain));
         return Environment.TickCount64 - Volatile.Read(ref _lastCompactTicks) >= interval;
     }
+
+    /// <summary>
+    /// 单测：执行一次与 <see cref="ServicePending"/> 相同的收尾 GC，返回回收前读数、GC 后刷新读数、
+    /// 两侧采样版本号，以及本次 EX2 刷新是否成功。版本号递增即证明 after 来自 GC 后的新采样。
+    /// </summary>
+    internal static (Snapshot Before, Snapshot After, long BeforeVersion, long AfterVersion, bool Refreshed)
+        CollectOnceForTest(int waitBudgetMs = 120)
+    {
+        // 与 ServicePending 同一闸门；单测独占集合，等闸门而不是静默跳过。
+        var deadline = Environment.TickCount64 + 10_000;
+        while (!TryEnterGate())
+        {
+            if (Environment.TickCount64 >= deadline)
+                throw new TimeoutException("memory guard gate busy");
+            Thread.Sleep(1);
+        }
+        try
+        {
+            var before = ReadSnapshot();
+            var beforeVersion = Volatile.Read(ref _sampleVersion);
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.Default;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
+            GC.WaitForPendingFinalizers();
+            WaitHeapSettled(waitBudgetMs);
+            var after = ReadSnapshotCore(refreshCounters: true, out var refreshed);
+            var afterVersion = Volatile.Read(ref _sampleVersion);
+            return (before, after, beforeVersion, afterVersion, refreshed);
+        }
+        finally
+        {
+            Volatile.Write(ref _collecting, 0);
+        }
+    }
+
+    /// <summary>单测：验证 commit 超线可独立触发压缩（gap=frag=0）与冷却期行为。</summary>
+    internal static bool CompactDueForTest(long privateMb, long gapMb, long fragMb) =>
+        CompactDue(new Snapshot(privateMb, 0, -1, 0, 0, fragMb * Mb, gapMb * Mb, 0, 0, 0));
+
+    internal static void ResetCompactCooldownForTest() =>
+        Volatile.Write(ref _lastCompactTicks, 0);
+
+    internal static void MarkCompactCooldownForTest() =>
+        Volatile.Write(ref _lastCompactTicks, Environment.TickCount64);
+
+    internal static long CommitCompactMbForTest => CommitCompactMb;
+
+    internal static long GapCompactBytesForTest => GapCompactBytes;
+
+    internal static long FragCompactBytesForTest => FragCompactBytes;
 
     /// <summary>标记压缩待办：回合结束后由 <see cref="MaybeCompactWhenIdle"/> 补做。</summary>
     private static void MarkCompactWanted() => Volatile.Write(ref _compactWanted, 1);
@@ -902,9 +937,13 @@ public static class MemoryGuard
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
-        var after = ReadSnapshot();
+        var after = ReadSnapshot(refreshCounters: true);
         Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
-        var gain = (before.GapBytes + before.FragBytes) - (after.GapBytes + after.FragBytes);
+        var gapGain = (before.GapBytes + before.FragBytes) - (after.GapBytes + after.FragBytes);
+        var privateGain = (before.PrivateMb - after.PrivateMb) * Mb;
+        var gain = Math.Max(gapGain, privateGain);
+        // Commit-only triggers usually reclaim native pages; if neither gap/frag nor private drops,
+        // the next blocking gen2 would only add pauses. Back off (30 s × 2ⁿ, max 8 min).
         if (gain < CompactGainBytes) _compactNoGain = Math.Min(4, _compactNoGain + 1);
         else _compactNoGain = 0;
         Volatile.Write(ref _compactWanted, 0);
@@ -913,92 +952,9 @@ public static class MemoryGuard
             $"memory.gc.compact claim={before.PrivateMb}->{after.PrivateMb} " +
             $"gap={before.GapBytes / Mb}->{after.GapBytes / Mb} " +
             $"frag={before.FragBytes / Mb}->{after.FragBytes / Mb} " +
-            $"gain={gain / Mb} {reason} backoff={_compactNoGain} " +
+            $"priv={privateGain / Mb} gain={gain / Mb} {reason} backoff={_compactNoGain} " +
             $"ms={clock.ElapsedMilliseconds} pause={SafePauseMs() - pauseBefore:0} " +
             $"gcc2={GC.CollectionCount(2) - gc2Before} gc={GcStat()}");
     }
 
-    /// <summary>换页：只在这三个窗口执行。活动期默认不换页。</summary>
-    private static void MaybePage()
-    {
-        // 先压缩、后换页：压缩搬移会回填工作集，先换页等于白换。
-        // 压缩被回合挡住、或在冷却期时照常换页：给它「马上要做」的情况让路。
-        if (Volatile.Read(ref _compactWanted) != 0 && !DeferringCompaction() && IdleFor(IdleCompactMs))
-            return;
-        var now = Environment.TickCount64;
-        var busy = Busy?.Invoke() == true;
-        var requested = now - Volatile.Read(ref _pageRequestTicks) < PageRequestLifeMs;
-        var minimized = Volatile.Read(ref _windowMinimized) == 1;
-        // 活动期默认不换页；但回合驻留越过高水位时受控换一次，避免收尾后一次性回填。
-        if (!minimized && busy)
-        {
-            if (PrivateMb < BusyPageHighWaterMb) return;
-            if (now - Volatile.Read(ref _lastPageTicks) < PageMinInterval.TotalMilliseconds) return;
-            TrimWorkingSet("busy-highwater");
-            return;
-        }
-        var unfocused = Volatile.Read(ref _focused) == 0 &&
-                        now - Volatile.Read(ref _focusLostTicks) >= UnfocusedPageDelayMs;
-        if (!requested && !minimized && !unfocused) return;
-        if (now - Volatile.Read(ref _lastPageTicks) < PageMinInterval.TotalMilliseconds) return;
-        if (!minimized && !IdleFor(500)) return;
-
-        var pwsp = PwspMb;
-        var baseline = Volatile.Read(ref _pageBaselinePwsp);
-        if (!minimized && pwsp >= 0 && baseline > 0 && pwsp - baseline < PageMinGainMb) return;
-        TrimWorkingSet(minimized ? "minimized" : unfocused ? "unfocused" : "release");
-    }
-
-    /// <summary>紧急档（默认关闭）：pwsp 连续 30 s 超过 450 MB 才换一次，恢复延迟单独记录。</summary>
-    private static void MaybeEmergencyPage()
-    {
-        if (!EmergencyPage) return;
-        var pwsp = PwspMb;
-        if (pwsp < EmergencyPwspLimit)
-        {
-            Volatile.Write(ref _overEmergencySince, 0);
-            return;
-        }
-        var now = Environment.TickCount64;
-        var since = Volatile.Read(ref _overEmergencySince);
-        if (since == 0)
-        {
-            Volatile.Write(ref _overEmergencySince, now);
-            return;
-        }
-        if (now - since < EmergencyHoldLimit) return;
-        if (now - Volatile.Read(ref _lastPageTicks) < PageMinInterval.TotalMilliseconds) return;
-        TrimWorkingSet("emergency");
-    }
-
-    private static void TrimWorkingSet(string reason)
-    {
-        var pwspBefore = PwspMb;
-        var wsBefore = WorkingSetMb;
-        var faultsBefore = PageFaultsTotal;
-        try
-        {
-            SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
-        }
-        catch (Exception ex)
-        {
-            StartTrace.Mark($"memory.page.fail {reason} {ex.GetType().Name}");
-            return;
-        }
-        Sample();
-        var pwspAfter = PwspMb;
-        Volatile.Write(ref _pageBaselinePwsp, pwspAfter >= 0 ? pwspAfter : WorkingSetMb);
-        Volatile.Write(ref _lastPageTicks, Environment.TickCount64);
-        Volatile.Write(ref _pageRequestTicks, 0);
-        Volatile.Write(ref _overEmergencySince, 0);
-        Interlocked.Exchange(ref _recoverInputMs, -1);
-        Interlocked.Exchange(ref _recoverLayoutMs, -1);
-        Interlocked.Exchange(ref _recoverFrameMs, -1);
-        Volatile.Write(ref _pageRecoverAt, Environment.TickCount64);
-        StartTrace.Mark(
-            $"memory.page reason={reason} pwsp={(pwspBefore < 0 ? "NA" : pwspBefore.ToString())}->" +
-            $"{(pwspAfter < 0 ? "NA" : pwspAfter.ToString())} ws={wsBefore}->{WorkingSetMb} " +
-            $"faults=+{PageFaultsTotal - faultsBefore} avail={AvailableMb} {Attribution()}");
-        PageTrimmed?.Invoke();
-    }
 }

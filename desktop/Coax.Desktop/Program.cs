@@ -59,14 +59,14 @@ internal static class Program
     public static string AbRuntimeTarget { get; private set; } = "";
     public static int AbRuntimeAtSec { get; private set; }
 
-    /// <summary><c>--mem-soak-scroll-probe &lt;毫秒&gt;</c>：换页后等这么久再上翻一次，量首次滚动恢复。</summary>
+    /// <summary><c>--mem-soak-scroll-probe &lt;毫秒&gt;</c>：手动换页删除后的遗留开关，仅为命令行兼容保留，当前无触发点。</summary>
     public static int MemSoakScrollProbeMs { get; private set; }
 
     /// <summary><c>--mem-soak-second-session &lt;id&gt;</c>：首条回放开始后再并发载入一条会话。</summary>
     public static string? MemSoakSecondSession { get; private set; }
 
-    /// <summary><c>--mem-soak-page-at &lt;秒&gt;</c>：到点投递一次换页请求（不最小化，走 release 档）。</summary>
-    public static int MemSoakPageAt { get; private set; }
+    /// <summary><c>--mem-soak-gc-at &lt;秒&gt;</c>：到点投递一次收尾 GC 请求（不最小化）。</summary>
+    public static int MemSoakGcAt { get; private set; }
 
     /// <summary><c>--mem-soak-cancel-second</c>：并发载入第二条后立刻撤掉它的收尾待办。</summary>
     public static bool MemSoakCancelSecond { get; private set; }
@@ -245,8 +245,8 @@ internal static class Program
                 case "--mem-soak-second-session" when i + 1 < args.Length:
                     MemSoakSecondSession = args[++i];
                     break;
-                case "--mem-soak-page-at" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var soakPageAt)) MemSoakPageAt = Math.Max(1, soakPageAt);
+                case "--mem-soak-gc-at" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var soakGcAt)) MemSoakGcAt = Math.Max(1, soakGcAt);
                     break;
                 case "--mem-soak-cancel-second":
                     MemSoakCancelSecond = true;
@@ -350,7 +350,7 @@ internal static class Program
         "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
         or "--auto-elicit" or "--exit-after" or "--mem-soak-turns" or "--mem-soak-images" or "--shot" or "--shot-wait"
         or "--shot-timeline" or "--load-session" or "--grok-home" or "--mem-soak-minimize" or "--ab-runtime"
-        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-page-at";
+        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-gc-at";
 
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，

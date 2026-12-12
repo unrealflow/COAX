@@ -124,14 +124,14 @@ public static class FeishuCard
         var body = Truncate(NormalizeMarkdown(options.FinalText ?? ""));
         var elements = new JsonArray
         {
-            new JsonObject { ["tag"] = "markdown", ["content"] = body.Length > 0 ? body : "_(无输出)_" },
+            (JsonNode)new JsonObject { ["tag"] = "markdown", ["content"] = body.Length > 0 ? body : "_(无输出)_" },
         };
 
         var meta = (options.Meta ?? []).Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
         if (meta.Count > 0)
         {
-            elements.Add(new JsonObject { ["tag"] = "hr" });
-            elements.Add(new JsonObject
+            elements.Add((JsonNode)new JsonObject { ["tag"] = "hr" });
+            elements.Add((JsonNode)new JsonObject
             {
                 ["tag"] = "markdown",
                 ["content"] = "<font color='grey'>" + string.Join(" · ", meta) + "</font>",
@@ -139,7 +139,7 @@ public static class FeishuCard
         }
         if (!string.IsNullOrWhiteSpace(options.LogPath))
         {
-            elements.Add(new JsonObject
+            elements.Add((JsonNode)new JsonObject
             {
                 ["tag"] = "note",
                 ["elements"] = new JsonArray(new JsonObject

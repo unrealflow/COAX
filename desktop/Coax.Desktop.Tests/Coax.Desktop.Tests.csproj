@@ -19,7 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 内存验收（HibernationTests）按进程 RSS 断言，必须与其他集合同步执行。 -->
+    <!-- 内存验收（HibernationTests / MemoryGuardCompactTests）共享进程计数器，必须与其他集合同步执行。 -->
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

@@ -70,6 +70,7 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:FileTreeNode">
               <Button Classes="ftRow" Classes.dir="{Binding IsDir}"
+                      AutomationProperties.AutomationId="{Binding FullPath, StringFormat='file:{0}'}"
                       Classes.hasStatus="{Binding HasStatus}"
                       Classes.selected="{Binding IsSelected}"
                       Command="{Binding $parent[UserControl].((vm:FileTreeViewModel)DataContext).ActivateCommand}"

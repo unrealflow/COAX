@@ -703,6 +703,9 @@ public sealed class SessionRuntime
     /// <summary>F7: mark the run as reloaded; the stream fetches a page from the archive.</summary>
     public void MarkTranscriptRestored() => HibernationReleased = false;
 
+    /// <summary>测试 / 诊断：等休眠归档写链排空后再测进程内存。</summary>
+    internal Task WhenArchiveSettledAsync() => _archive.WhenSettledAsync();
+
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
     private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
     {

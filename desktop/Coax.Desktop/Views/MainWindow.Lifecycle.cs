@@ -173,7 +173,7 @@ public partial class MainWindow : Window
         // 接管前私有提交已经到 200 以上时先压一次，从低水位起步。
         if (MemoryGuard.PrivateMb >= 200)
         {
-            MemoryGuard.Trim(force: true);
+            MemoryGuard.RequestFinishCollect();
             StartTrace.Mark($"vm.dc.trim mb={MemoryGuard.PrivateMb}");
         }
         var noGcClock = Stopwatch.StartNew();
@@ -435,7 +435,6 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(
             () =>
             {
-                MemoryGuard.NotePaint();
                 StartTrace.Mark($"input.paint {kind} {Environment.TickCount64 - entered}ms");
             },
             DispatcherPriority.Render);
@@ -485,8 +484,7 @@ public partial class MainWindow : Window
             ResetWorkspaceViewCaches();
         }
         _vm = vm;
-        // F5：CLI 的 goto / click 由窗口承接（UI 线程，headless 同样可用）。
-        vm.CliClickHandler = ClickControlFromCli;
+        // F5：CLI 的 goto 由窗口承接（UI 线程，headless 同样可用）；click 走宿主桥的 ui.click。
         vm.CliGoToHandler = GoToFromCli;
         _workspaces.SetActive(vm.State);
         // 左栏「工作区 → agent」树：VM 通过宿主看到所有驻留工作区的 agent 列表。
@@ -571,17 +569,17 @@ public partial class MainWindow : Window
                 });
             _memSoakTimer.Start();
         }
-        // 取证：到点投递一次换页请求（release 档），给「首次滚动恢复」准备一次真实换页。
-        if (Program.MemSoakPageAt > 0 && !_memSoakPageScheduled)
+        // 取证：到点投递一次收尾 GC 请求，给「首次滚动恢复」准备一次真实回收。
+        if (Program.MemSoakGcAt > 0 && !_memSoakGcScheduled)
         {
-            _memSoakPageScheduled = true;
-            StartTrace.Mark($"memory.probe.page.schedule at={Program.MemSoakPageAt}");
+            _memSoakGcScheduled = true;
+            StartTrace.Mark($"memory.probe.gc.schedule at={Program.MemSoakGcAt}");
             DispatcherTimer.RunOnce(() =>
             {
-                StartTrace.Mark($"memory.probe.page.request pwsp={MemoryGuard.PwspMb} " +
+                StartTrace.Mark($"memory.probe.gc.request pwsp={MemoryGuard.PwspMb} " +
                                 $"private={MemoryGuard.PrivateMb}");
-                MemoryGuard.Trim();
-            }, TimeSpan.FromSeconds(Program.MemSoakPageAt));
+                MemoryGuard.RequestFinishCollect();
+            }, TimeSpan.FromSeconds(Program.MemSoakGcAt));
         }
         // 取证：运行时关掉艺术层 / 模糊（不重启进程），量背景层对专用工作集的贡献。
         if (!string.IsNullOrWhiteSpace(Program.AbRuntime) && !_abRuntimeScheduled)
@@ -589,18 +587,11 @@ public partial class MainWindow : Window
             _abRuntimeScheduled = true;
             ScheduleRuntimeAb(Program.AbRuntimeTarget, Program.AbRuntimeAtSec);
         }
-        // 取证：到点最小化 4 s 再还原，覆盖最小化换页与恢复后的首帧。
+        // 取证：到点最小化 4 s 再还原，覆盖最小化与恢复后的首帧。
         if (Program.MemSoakMinimizeAt > 0 && !_memSoakMinimizeScheduled)
         {
             _memSoakMinimizeScheduled = true;
             ScheduleMinimizeProbe(Program.MemSoakMinimizeAt);
-        }
-        // 取证：换页后由探针主动上翻一次，记录 first=scroll 的恢复耗时。
-        if (Program.MemSoakScrollProbeMs > 0 && !_memSoakScrollHooked)
-        {
-            _memSoakScrollHooked = true;
-            MemoryGuard.PageTrimmed -= OnPageTrimmedForScrollProbe;
-            MemoryGuard.PageTrimmed += OnPageTrimmedForScrollProbe;
         }
         // 恢复布局可能直接停在某个页签：首帧前只实例化当前可见的那一块面板。
         MaterializePaneHosts();

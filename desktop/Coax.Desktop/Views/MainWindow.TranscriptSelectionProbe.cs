@@ -1,10 +1,14 @@
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Desktop.Controls;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -107,7 +111,242 @@ public partial class MainWindow
         var clipLine = clip.Replace("\r", "").Replace("\n", "\\n");
         if (clipLine.Length > 120) clipLine = clipLine[..120] + "…";
         report.Append($"copied={copied} clipChars={clip.Length} clip={clipLine}\n");
+
+        var textPress = await ProbeTextSelectionPressAsync();
+        report.Append(textPress.Diag);
+
         await Dispatcher.UIThread.InvokeAsync(Flush);
+
+        var scrollbar = await ProbeScrollbarPressAsync();
+        report.Append(scrollbar.Diag);
+        await Dispatcher.UIThread.InvokeAsync(Flush);
+
         await ShotAsync(dir, "60-selection");
+    }
+
+    /// <summary>10 ms 步进轮询 UI 事实，上限 300 ms；不做固定 60 ms 等待。</summary>
+    private async Task<bool> WaitForUiAsync(Func<bool> condition, int timeoutMs = 300, int stepMs = 10)
+    {
+        var started = Environment.TickCount64;
+        do
+        {
+            if (await Dispatcher.UIThread.InvokeAsync(condition)) return true;
+            await Task.Delay(stepMs);
+        } while (Environment.TickCount64 - started < timeoutMs);
+
+        return await Dispatcher.UIThread.InvokeAsync(condition);
+    }
+
+    /// <summary>
+    /// 文本按下探针（回归护栏）：按下落在普通段落上时选区控制器仍要接管并捕获宿主，
+    /// 拖选要能产出非空文本。防止滚动条豁免把真实的拖选入口一起关掉。
+    /// </summary>
+    private async Task<(bool Ok, string Diag)> ProbeTextSelectionPressAsync()
+    {
+        if (_scroll is null || _transcriptSelection is null)
+            return (false, "textselection.press ok=False reason=no-host\n");
+
+        var setup = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var block = _scroll.GetVisualDescendants().OfType<SelectableTextBlock>()
+                .FirstOrDefault(b => b.IsEffectivelyVisible && b.Bounds.Width > 0 && b.Bounds.Height > 0);
+            if (block is null)
+                return (Block: (SelectableTextBlock?)null, From: default(Point), To: default(Point),
+                    Reason: "no-block");
+            if (block.TranslatePoint(default, this) is not { } origin)
+                return (Block: block, From: default(Point), To: default(Point), Reason: "no-origin");
+            var from = new Point(origin.X + block.Bounds.Width * 0.25, origin.Y + block.Bounds.Height * 0.5);
+            var to = new Point(origin.X + block.Bounds.Width * 0.75, origin.Y + block.Bounds.Height * 0.5);
+            return (Block: block, From: from, To: to, Reason: "ok");
+        });
+        if (setup.Block is null)
+            return (false, $"textselection.press ok=False reason={setup.Reason}\n");
+
+        var block = setup.Block;
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        var ts = (ulong)Environment.TickCount64;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+            block.RaiseEvent(new PointerPressedEventArgs(block, pointer, this, setup.From, ts,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                KeyModifiers.None)));
+        await WaitForUiAsync(() => pointer.Captured is not null);
+        var pressed = await Dispatcher.UIThread.InvokeAsync(() => (
+            Captured: pointer.Captured, Selecting: TranscriptSelection.PointerSelecting,
+            Dragging: _transcriptSelection.DraggingForProbe));
+        await Dispatcher.UIThread.InvokeAsync(() =>
+            block.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, block, pointer, this, setup.To, ts + 16,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other),
+                KeyModifiers.None)));
+        await WaitForUiAsync(() => _transcriptSelection.SelectedText.Length > 0);
+        var selected = await Dispatcher.UIThread.InvokeAsync(() => _transcriptSelection.SelectedText.Length);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+            block.RaiseEvent(new PointerReleasedEventArgs(block, pointer, this, setup.To, ts + 32,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                KeyModifiers.None, MouseButton.Left)));
+        await Dispatcher.UIThread.InvokeAsync(() => _transcriptSelection.Clear());
+
+        var capturedHost = pressed.Captured is not null && ReferenceEquals(pressed.Captured, _scroll);
+        var ok = capturedHost && pressed.Selecting && pressed.Dragging && selected > 0;
+        var diag =
+            $"textselection.press capturedHost={capturedHost} selecting={pressed.Selecting} " +
+            $"dragging={pressed.Dragging} selectedChars={selected}\n" +
+            $"textselection.press ok={ok}\n";
+        return (ok, diag);
+    }
+
+    /// <summary>
+    /// 滚动条按下探针：在宿主自己的纵向滚动条 Thumb 上合成按下 + 拖动，验证选区控制器
+    /// 不抢指针捕获，且 Track → ScrollBar.Value → ScrollViewer.Offset 的生产链路仍能带动偏移。
+    /// </summary>
+    private async Task<(bool Ok, string Diag)> ProbeScrollbarPressAsync()
+    {
+        if (_scroll is null || _transcriptSelection is null)
+            return (false, "scrollbar.drag ok=False reason=no-host\n");
+
+        bool OwnedByHost(Visual visual)
+        {
+            foreach (var ancestor in visual.GetVisualAncestors())
+            {
+                if (ReferenceEquals(ancestor, _scroll)) return true;
+                if (ancestor is ScrollViewer) return false;
+            }
+            return false;
+        }
+
+        var bar = await Dispatcher.UIThread.InvokeAsync(() =>
+            _scroll.GetVisualDescendants().OfType<ScrollBar>()
+                .FirstOrDefault(b => b.Orientation == Orientation.Vertical &&
+                                     b.Name == "PART_VerticalScrollBar" && OwnedByHost(b)));
+        if (bar is null) return (false, "scrollbar.drag ok=False reason=no-bar\n");
+
+        var wasAutoHide = bar.AllowAutoHide;
+        var originalHeight = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Height);
+        var originalOffset = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset);
+        var autoScrollWasEnabled = await Dispatcher.UIThread.InvokeAsync(() => TranscriptAutoScroll.GetEnabled(_scroll));
+
+        async Task<double> WaitOffsetAsync()
+        {
+            var last = double.NaN;
+            var started = Environment.TickCount64;
+            while (Environment.TickCount64 - started < 300)
+            {
+                var now = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+                if (!double.IsNaN(last) && Math.Abs(now - last) < 0.5) return now;
+                last = now;
+                await Task.Delay(10);
+            }
+            return last;
+        }
+
+        try
+        {
+            // 探针场景的会话可能短于视口：临时压低宿主高度，逼出真实滚动范围与 Thumb。
+            // 点击命中 / 指针捕获与视口高度无关，这段只负责让 Thumb 存在且可拖出偏移。
+            // 跟随态会持续把 Offset 拉回底部，测试期间关掉它，否则拖动的读数被写回盖住。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                TranscriptAutoScroll.SetEnabled(_scroll, false);
+                bar.AllowAutoHide = false;
+                bar.ApplyTemplate();
+                _scroll.Height = Math.Min(_scroll.Bounds.Height, 72);
+            });
+            await WaitOffsetAsync();
+            // 落到中段再拖：底/顶边界会把偏移夹住，读数就分不清是拖动还是布局落位。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var max = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+                _scroll.Offset = new Vector(0, max * 0.5);
+            });
+            await Task.Delay(120);
+            await WaitOffsetAsync();
+
+            var setup = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                _scroll.UpdateLayout();
+                bar.UpdateLayout();
+                var track = bar.GetVisualDescendants().OfType<Track>().FirstOrDefault();
+                var thumb = track?.Thumb ?? bar.GetVisualDescendants().OfType<Thumb>().FirstOrDefault();
+                if (thumb is null)
+                    return (Thumb: (Thumb?)null, Point: default(Point), Travel: 0.0, Reason: "no-thumb");
+                var origin = thumb.TranslatePoint(default, this);
+                if (origin is null)
+                    return (Thumb: thumb, Point: default(Point), Travel: 0.0, Reason: "no-origin");
+                var span = Math.Max(1, (track?.Bounds.Height ?? bar.Bounds.Height) - thumb.Bounds.Height);
+                var range = Math.Max(0, bar.Maximum - bar.Minimum);
+                var density = span <= 1 || range <= 0 ? 1 : range / span;
+                var travel = Math.Clamp(240 / Math.Max(0.01, density), 8, 96);
+                var point = new Point(origin.Value.X + Math.Max(2, thumb.Bounds.Width / 2),
+                    origin.Value.Y + Math.Max(2, thumb.Bounds.Height / 2));
+                return (Thumb: thumb, Point: point, Travel: travel,
+                    Reason: $"barMax={bar.Maximum:0.#} range={range:0.#} thumbH={thumb.Bounds.Height:0.#} " +
+                            $"thumbVisible={thumb.IsEffectivelyVisible} density={density:0.##} travel={travel:0.#}");
+            });
+            if (setup.Thumb is null)
+                return (false, $"scrollbar.drag ok=False reason={setup.Reason}\n");
+
+            var thumb = setup.Thumb;
+            var dragEvents = 0;
+            await Dispatcher.UIThread.InvokeAsync(() => thumb.DragDelta += (_, _) => dragEvents++);
+            var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+            var ts = (ulong)Environment.TickCount64;
+            var start = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                thumb.RaiseEvent(new PointerPressedEventArgs(thumb, pointer, this, setup.Point, ts,
+                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                    KeyModifiers.None)));
+            await WaitForUiAsync(() => pointer.Captured is not null);
+
+            var pressed = await Dispatcher.UIThread.InvokeAsync(() => (
+                Captured: pointer.Captured, Selecting: TranscriptSelection.PointerSelecting,
+                Dragging: _transcriptSelection.DraggingForProbe, Offset: _scroll.Offset.Y,
+                ThumbPressed: thumb.Classes.Contains(":pressed")));
+
+            const int steps = 6;
+            for (var i = 1; i <= steps; i++)
+            {
+                var at = new Point(setup.Point.X, setup.Point.Y - setup.Travel * i / steps);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    thumb.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, thumb, pointer, this, at,
+                        ts + (ulong)i * 16,
+                        new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other),
+                        KeyModifiers.None)));
+                await Task.Delay(30);
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                thumb.RaiseEvent(new PointerReleasedEventArgs(thumb, pointer, this,
+                    new Point(setup.Point.X, setup.Point.Y - setup.Travel), ts + 200,
+                    new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                    KeyModifiers.None, MouseButton.Left)));
+            var end = await WaitOffsetAsync();
+            var drags = await Dispatcher.UIThread.InvokeAsync(() => dragEvents);
+
+            var capturedByHost = pressed.Captured is not null && ReferenceEquals(pressed.Captured, _scroll);
+            var capturedName = pressed.Captured switch
+            {
+                Control c => c.GetType().Name + (string.IsNullOrEmpty(c.Name) ? "" : "#" + c.Name),
+                null => "<null>",
+                var other => other.GetType().Name,
+            };
+            var moved = Math.Abs(end - start);
+            var ok = !capturedByHost && !pressed.Selecting && !pressed.Dragging &&
+                     pressed.ThumbPressed && drags > 0 && moved >= 1;
+            var diag =
+                $"scrollbar.press captured={capturedName} capturedHost={capturedByHost} " +
+                $"selecting={pressed.Selecting} dragging={pressed.Dragging} thumbPressed={pressed.ThumbPressed}\n" +
+                $"scrollbar.drag offset={start:0.#}→{end:0.#} moved={moved:0.#} dragEvents={drags} {setup.Reason}\n" +
+                $"scrollbar.drag ok={ok}\n";
+            return (ok, diag);
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                bar.AllowAutoHide = wasAutoHide;
+                _scroll.Height = originalHeight;
+                _scroll.Offset = originalOffset;
+                TranscriptAutoScroll.SetEnabled(_scroll, autoScrollWasEnabled);
+            });
+        }
     }
 }
