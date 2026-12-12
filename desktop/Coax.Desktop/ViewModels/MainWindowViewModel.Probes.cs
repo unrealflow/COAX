@@ -1248,13 +1248,6 @@ public partial class MainWindowViewModel
                 if (kind is "file") CliOpenFile(id);
                 else CliActivateSession(id);
             }),
-            Click = target =>
-            {
-                var handler = CliClickHandler;
-                if (handler is null) return false;
-                try { return _ui.InvokeAsync(() => handler(target)).GetAwaiter().GetResult(); }
-                catch (Exception) { return false; }
-            },
             // F5：file / terminal 命令族。同样封送到 UI 线程，headless 下不抢焦点。
             FileOpen = path => Post(() => CliOpenFile(path)),
             FileDiff = (path, staged) =>

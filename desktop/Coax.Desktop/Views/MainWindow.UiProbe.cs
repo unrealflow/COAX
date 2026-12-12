@@ -1,0 +1,553 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia.Threading;
+using Coax.Acp;
+using Coax.Desktop.Services.Ui;
+
+namespace Coax.Desktop.Views;
+
+/// <summary>
+/// UI remote surface probe (design doc §8): drives <c>ui.*</c> on the real window,
+/// then asserts the returned tree / delta reflects the change.
+/// </summary>
+public partial class MainWindow
+{
+    private async Task RunUiProbeAsync(string dir)
+    {
+        var lines = new List<string>();
+        // 滚轮必须由真实事件链产生位移：关掉直接写 Offset 的兜底，探针本身验证这一条。
+        UiInputSimulator.AllowOffsetFallback = false;
+        var selfHandle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        var foregroundSelfSeen = 0;
+
+        async Task<JsonObject> Call(JsonObject args)
+        {
+            var op = Dispatcher.UIThread.InvokeAsync(
+                () => UiActionRouter.DispatchAsync(args, CancellationToken.None));
+            var result = await op.ConfigureAwait(true);
+            // The window must never take the foreground; other apps may change it between calls.
+            if (selfHandle != IntPtr.Zero && GetForegroundWindow() == selfHandle) foregroundSelfSeen++;
+            return result;
+        }
+
+        async Task<JsonObject> TreeAsync(bool bounds = false)
+        {
+            return await Call(new JsonObject
+            {
+                ["action"] = "ui.tree",
+                ["interactiveOnly"] = true,
+                ["includeValues"] = true,
+                ["includeBounds"] = bounds,
+            });
+        }
+
+        async Task<string> ExpectCode(JsonObject args)
+        {
+            try
+            {
+                var result = await Call(args);
+                return result["ok"]?.GetValue<bool>() == true ? "EXECUTED" : "NO-OK";
+            }
+            catch (AcpException ex)
+            {
+                return ex.Code ?? "";
+            }
+        }
+
+        static JsonObject? Find(JsonObject tree, string id)
+        {
+            if (tree["nodes"] is not JsonArray nodes) return null;
+            foreach (var node in nodes)
+                if (node is JsonObject obj && obj["id"]?.GetValue<string>() == id) return obj;
+            return null;
+        }
+
+        static JsonArray Nodes(JsonObject tree) =>
+            tree["nodes"] as JsonArray ?? new JsonArray();
+
+        static string? FirstId(JsonObject tree, string prefix) =>
+            Nodes(tree).Select(n => n?["id"]?.GetValue<string>())
+                .FirstOrDefault(id => id?.StartsWith(prefix) == true);
+
+        static long Rev(JsonObject tree) => tree["rev"]?.GetValue<long>() ?? -1;
+
+        static int Count(JsonObject? node, string field) =>
+            node?[field] is JsonArray array ? array.Count : 0;
+
+        // The file tree and right-rail tabs populate asynchronously after the window opens.
+        await Task.Delay(3000);
+
+        // Reused evidence dirs may restore a layout with the details pane closed, which leaves
+        // ChatSplitter hidden and the rail tabs unlaid; normalize the layout before measuring.
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is not { } vm) return;
+            vm.DetailsOpen = true;
+            vm.WorkbenchTabOpen = true;
+            vm.Details.ShowPaneTab(0);
+            vm.DetailsTab = 0;
+            // The file tree only fills on the first file open; the context-menu checks below
+            // address `file:` rows, so load the roots up front.
+            if (!vm.FileTree.Loaded) vm.FileTree.LoadRoots();
+        });
+        await Task.Delay(600);
+        var foregroundBefore = GetForegroundWindow();
+
+        var tree = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeValues"] = true,
+            ["includeBounds"] = true,
+        });
+        var composer = Find(tree, "ComposerInput");
+        lines.Add($"[UI] tree count={tree["count"]} rev={Rev(tree)} composer={composer is not null} " +
+                  $"ok={composer is not null}");
+        var since = Rev(tree);
+
+        // §8: AutomationIds converge on business keys; no `类型#序号` positional ids remain.
+        var typeSeqIds = Nodes(tree).Select(n => n?["id"]?.GetValue<string>())
+            .Where(id => id is not null && System.Text.RegularExpressions.Regex.IsMatch(
+                id, "^[A-Za-z][A-Za-z0-9]*#[0-9]+$"))
+            .ToList();
+        var unstable = Nodes(tree).Count(n => n?["unstable"]?.GetValue<bool>() == true);
+        lines.Add($"[UI] keys typeSeq={typeSeqIds.Count} unstable={unstable} " +
+                  $"ok={typeSeqIds.Count == 0}");
+
+        // §8: a disabled control answers NOT_INTERACTIVE; a scroll host is not a text input.
+        var disabledId = Nodes(tree)
+            .FirstOrDefault(n => n?["enabled"]?.GetValue<bool>() == false)
+            ?["id"]?.GetValue<string>();
+        var disabledCode = disabledId is null
+            ? "NO-DISABLED"
+            : await ExpectCode(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = disabledId,
+            });
+        var nonTextCode = await ExpectCode(new JsonObject
+        {
+            ["action"] = "ui.type",
+            ["target"] = "TranscriptScroll",
+            ["text"] = "x",
+        });
+        lines.Add($"[UI] not-interactive target={disabledId} disabled-click={disabledCode} " +
+                  $"type-on-scroll={nonTextCode} " +
+                  $"ok={disabledCode == "NOT_INTERACTIVE" && nonTextCode == "NOT_INTERACTIVE"}");
+
+        var typed = await Call(new JsonObject
+        {
+            ["action"] = "ui.type",
+            ["target"] = "ComposerInput",
+            // "slow" makes the mock stream in 320 ms chunks, so the turn keeps the UI changing
+            // through the whole settled-false window below.
+            ["text"] = "slow 列出当前目录文件",
+        });
+        var afterType = await TreeAsync();
+        var typedValue = Find(afterType, "ComposerInput")?["value"]?.GetValue<string>() ?? "";
+        lines.Add($"[UI] type settled={typed["settled"]} valueLen={typedValue.Length} " +
+                  $"ok={typedValue.EndsWith("列出当前目录文件", StringComparison.Ordinal)}");
+
+        // §3.4: value predicates force values into the capture even without includeValues.
+        var valueUntil = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["since"] = Rev(afterType),
+            ["waitMs"] = 3000,
+            ["until"] = new JsonObject { ["id"] = "ComposerInput", ["valueEquals"] = "slow 列出当前目录文件" },
+        });
+        lines.Add($"[UI] until-value timeout={valueUntil["timeout"]} " +
+                  $"ok={valueUntil["timeout"]?.GetValue<bool>() == false}");
+
+        // §8: Enter in the composer starts a mock turn; CancelButton appears and the input clears.
+        var entered = await Call(new JsonObject
+        {
+            ["action"] = "ui.key",
+            ["target"] = "ComposerInput",
+            ["key"] = "Enter",
+        });
+        // §8: settled:false while the turn streams. The mock's 90 s slow turn only mutates
+        // non-interactive text during the thinking phase, so retry at intervals and pass as soon
+        // as any window sees continuous interactive change. Every attempt must still return
+        // within maxMs instead of hanging the request.
+        var settleSeen = false;
+        var settleParts = new List<string>();
+        for (var attempt = 0; attempt < 4 && !settleSeen; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(6000);
+            var streaming = await Call(new JsonObject
+            {
+                ["action"] = "ui.scroll",
+                ["target"] = "TranscriptScroll",
+                ["deltaY"] = 0,
+                // Node text / value feed the stillness signature.
+                ["includeValues"] = true,
+                ["quietMs"] = 800,
+                ["maxMs"] = 3000,
+            });
+            var settled = streaming["settled"]?.GetValue<bool>() == true;
+            settleParts.Add($"#{attempt}:settled={settled},ms={streaming["tookMs"]}");
+            settleSeen = !settled;
+        }
+        lines.Add($"[UI] settled-false seen={settleSeen} [{string.Join(";", settleParts)}] " +
+                  $"ok={settleSeen}");
+
+        // The turn becomes busy only after the mock agent process starts; poll for its stop key.
+        var enterAt = Environment.TickCount64;
+        var afterEnter = await TreeAsync();
+        var cancelVisible = Find(afterEnter, "CancelButton") is not null;
+        var appearMs = 0L;
+        for (var wait = 0; wait < 50 && !cancelVisible; wait++)
+        {
+            await Task.Delay(200);
+            afterEnter = await TreeAsync();
+            cancelVisible = Find(afterEnter, "CancelButton") is not null;
+            if (cancelVisible) appearMs = Environment.TickCount64 - enterAt;
+        }
+        var composerAfter = Find(afterEnter, "ComposerInput")?["value"]?.GetValue<string>() ?? "?";
+        var enterCounts = entered["counts"] as JsonObject;
+        lines.Add($"[UI] enter settled={entered["settled"]} " +
+                  $"added={enterCounts?["added"]} changed={enterCounts?["changed"]} " +
+                  $"cancel={cancelVisible} appearMs={appearMs} composerLen={composerAfter.Length} " +
+                  $"ok={cancelVisible && composerAfter.Length == 0}");
+
+        // §8: one blocking request ends when the turn's busy state clears.
+        var turnStarted = Environment.TickCount64;
+        var finished = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["since"] = since,
+            ["waitMs"] = 120000,
+            ["until"] = new JsonObject { ["id"] = "CancelButton", ["disappear"] = true },
+        });
+        var turnMs = Environment.TickCount64 - turnStarted;
+        lines.Add($"[UI] turn timeout={finished["timeout"]} rev={Rev(finished)} ms={turnMs} " +
+                  $"ok={finished["timeout"]?.GetValue<bool>() != true && Rev(finished) > since}");
+
+        var key = await Call(new JsonObject
+        {
+            ["action"] = "ui.key",
+            ["target"] = "ComposerInput",
+            ["key"] = "Tab",
+        });
+        lines.Add($"[UI] key settled={key["settled"]} ok={key["ok"]?.GetValue<bool>() == true}");
+
+        // §8: clicking a right-rail tab moves the `selected` flag between tab rows.
+        // The pane was opened during setup so the tabs are laid out; `DetailsTab` starts at 0.
+        var tabClick = await Call(new JsonObject
+        {
+            ["action"] = "ui.click",
+            ["target"] = "tab:1",
+        });
+        await Task.Delay(150);
+        var afterTab = await TreeAsync();
+        var tab1Selected = Find(afterTab, "tab:1")?["selected"]?.GetValue<bool>() == true;
+        var tab0Selected = Find(afterTab, "tab:0")?["selected"]?.GetValue<bool>() == true;
+        var tabBack = await Call(new JsonObject
+        {
+            ["action"] = "ui.click",
+            ["target"] = "tab:0",
+        });
+        lines.Add($"[UI] click-tab settled={tabClick["settled"]} focus={tabClick["focus"]} " +
+                  $"tab1={tab1Selected} tab0={tab0Selected} back={tabBack["focus"]} " +
+                  $"ok={tabClick["ok"]?.GetValue<bool>() == true && tab1Selected && !tab0Selected}");
+
+        // §8: a wheel over the transcript changes its scroll offset.
+        var scrollTree = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeBounds"] = true,
+        });
+        var transcriptNode = Find(scrollTree, "TranscriptScroll");
+        var transcriptBounds = transcriptNode?["bounds"] as JsonArray;
+        var foundScroll = transcriptBounds is { Count: 4 };
+        double sx = 0, sy = 0;
+        if (foundScroll)
+        {
+            sx = transcriptBounds![0]!.GetValue<double>() + transcriptBounds[2]!.GetValue<double>() / 2;
+            sy = transcriptBounds[1]!.GetValue<double>() + transcriptBounds[3]!.GetValue<double>() / 2;
+        }
+        var scrollBefore = transcriptNode?["scrollOffset"]?.GetValue<double>() ?? 0;
+        var scrollAfterAt = scrollBefore;
+        var scrollAfterTarget = scrollBefore;
+        var atCounts = "";
+        var targetCounts = "";
+        var movedDy = 0.0;
+        if (foundScroll)
+        {
+            // The restored session may already sit at either end; the first direction that moves wins.
+            foreach (var dy in new[] { -400.0, 400.0 })
+            {
+                var atScroll = await Call(new JsonObject
+                {
+                    ["action"] = "ui.scroll",
+                    ["at"] = new JsonObject { ["x"] = sx, ["y"] = sy },
+                    ["deltaY"] = dy,
+                });
+                atCounts = atScroll["counts"]?.ToJsonString() ?? "null";
+                scrollAfterAt = Find(await TreeAsync(), "TranscriptScroll")?["scrollOffset"]
+                    ?.GetValue<double>() ?? scrollAfterAt;
+                if (Math.Abs(scrollAfterAt - scrollBefore) >= 8)
+                {
+                    movedDy = dy;
+                    break;
+                }
+            }
+
+            if (movedDy != 0)
+            {
+                var targetScroll = await Call(new JsonObject
+                {
+                    ["action"] = "ui.scroll",
+                    ["target"] = "TranscriptScroll",
+                    ["deltaY"] = -movedDy,
+                });
+                targetCounts = targetScroll["counts"]?.ToJsonString() ?? "null";
+                scrollAfterTarget = Find(await TreeAsync(), "TranscriptScroll")?["scrollOffset"]
+                    ?.GetValue<double>() ?? scrollAfterAt;
+            }
+        }
+        var scrollMoved = foundScroll &&
+            Math.Abs(scrollAfterAt - scrollBefore) >= 8 &&
+            Math.Abs(scrollAfterTarget - scrollAfterAt) >= 8;
+        lines.Add($"[UI] scroll at={sx:0},{sy:0} host={foundScroll} before={scrollBefore:0.0} " +
+                  $"at={scrollAfterAt:0.0} target={scrollAfterTarget:0.0} " +
+                  $"atCounts={atCounts} targetCounts={targetCounts} " +
+                  $"offsetChanged={scrollMoved} ok={scrollMoved}");
+
+        var delta = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["since"] = since,
+        });
+        lines.Add($"[UI] since={since} rev={Rev(delta)} stale={delta["staleRev"]} " +
+                  $"ok={Rev(delta) > since}");
+
+        // §8: drag moves the chat splitter; measure from a fresh tree so the layout normalized
+        // during setup is reflected instead of the startup snapshot.
+        var dragTree = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeBounds"] = true,
+        });
+        var dragBefore = Find(dragTree, "ChatSplitter")?["bounds"] as JsonArray;
+        var hasSplitter = dragBefore is { Count: 4 } &&
+            dragBefore[2]!.GetValue<double>() >= 2;
+        double cx = 0, cy = 0;
+        if (hasSplitter)
+        {
+            cx = dragBefore![0]!.GetValue<double>() + dragBefore[2]!.GetValue<double>() / 2;
+            cy = dragBefore[1]!.GetValue<double>() + dragBefore[3]!.GetValue<double>() / 2;
+        }
+
+        if (!hasSplitter)
+        {
+            lines.Add("[UI] drag splitter=missing ok=False");
+            lines.Add("[UI] drag-points splitter=missing ok=False");
+        }
+        else
+        {
+        var drag = await Call(new JsonObject
+        {
+            ["action"] = "ui.drag",
+            ["target"] = "ChatSplitter",
+            ["steps"] = 3,
+        });
+        var afterDrag = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeBounds"] = true,
+        });
+        var splitterAfter = Find(afterDrag, "ChatSplitter")?["bounds"] as JsonArray;
+        var moved = splitterAfter is { Count: 4 } && dragBefore is { Count: 4 } &&
+            Math.Abs(splitterAfter[0]!.GetValue<double>() - dragBefore[0]!.GetValue<double>()) >= 20;
+        var restore = await Call(new JsonObject
+        {
+            ["action"] = "ui.drag",
+            ["target"] = "ChatSplitter",
+            ["from"] = new JsonObject { ["x"] = cx + 40, ["y"] = cy },
+            ["to"] = new JsonObject { ["x"] = cx, ["y"] = cy },
+            ["steps"] = 3,
+        });
+        lines.Add($"[UI] drag settled={drag["settled"]} restore={restore["settled"]} " +
+                  $"moved={moved} ok={drag["ok"]?.GetValue<bool>() == true && moved}");
+
+        // §8: the documented from/to-only drag form resolves its start control from the point.
+        var pointsDrag = await Call(new JsonObject
+        {
+            ["action"] = "ui.drag",
+            ["from"] = new JsonObject { ["x"] = cx, ["y"] = cy },
+            ["to"] = new JsonObject { ["x"] = cx + 40, ["y"] = cy },
+            ["steps"] = 3,
+        });
+        var afterPoints = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeBounds"] = true,
+        });
+        var pointsSplitter = Find(afterPoints, "ChatSplitter")?["bounds"] as JsonArray;
+        var pointsMoved = pointsSplitter is { Count: 4 } && dragBefore is { Count: 4 } &&
+            Math.Abs(pointsSplitter[0]!.GetValue<double>() - dragBefore[0]!.GetValue<double>()) >= 20;
+        var restorePoints = await Call(new JsonObject
+        {
+            ["action"] = "ui.drag",
+            ["target"] = "ChatSplitter",
+            ["from"] = new JsonObject { ["x"] = cx + 40, ["y"] = cy },
+            ["to"] = new JsonObject { ["x"] = cx, ["y"] = cy },
+            ["steps"] = 3,
+        });
+        lines.Add($"[UI] drag-points settled={pointsDrag["settled"]} restore={restorePoints["settled"]} " +
+                  $"moved={pointsMoved} ok={pointsDrag["ok"]?.GetValue<bool>() == true && pointsMoved}");
+        }
+
+        // §8: the synchronous probe path and the ui.click path select the same tab.
+        var syncHit = await Dispatcher.UIThread.InvokeAsync(() => UiActionRouter.ClickSync("tab:0"));
+        var afterSync = await TreeAsync();
+        var syncFocused = string.Equals(Find(afterSync, "tab:0")?["focused"]?.ToString(), "true",
+            StringComparison.OrdinalIgnoreCase);
+        var clickBack = await Call(new JsonObject
+        {
+            ["action"] = "ui.click",
+            ["target"] = "tab:1",
+        });
+        var backFocused = clickBack["focus"]?.GetValue<string>() == "tab:1";
+        lines.Add($"[UI] click-parity sync={syncHit} focused={syncFocused} back={backFocused} " +
+                  $"ok={syncHit && syncFocused && backFocused}");
+
+        // §8: observe:"none" must not carry a diff body.
+        var quiet = await Call(new JsonObject
+        {
+            ["action"] = "ui.scroll",
+            ["target"] = "TranscriptScroll",
+            ["deltaY"] = 0,
+            ["observe"] = "none",
+        });
+        lines.Add($"[UI] observe-none hasDiff={quiet["diff"] is not null} " +
+                  $"ok={quiet["diff"] is null && quiet["rev"] is not null}");
+
+        // §8: right-click on a file-tree row opens its context menu.
+        // The menu is hosted by the file tree, so make the Files tab active first.
+        await Call(new JsonObject { ["action"] = "ui.click", ["target"] = "tab:1" });
+        await Task.Delay(300);
+        string? fileTarget = null;
+        for (var attempt = 0; attempt < 4 && fileTarget is null; attempt++)
+        {
+            fileTarget = FirstId(await TreeAsync(), "file:");
+            if (fileTarget is null) await Task.Delay(1000);
+        }
+        var menuItems = 0;
+        var menuOk = false;
+        var menuWentAway = false;
+        if (fileTarget is not null)
+        {
+            var menu = await Call(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = fileTarget,
+                ["button"] = "right",
+            });
+            menuItems = menu["diff"]?["added"] is JsonArray added
+                ? added.Count(n => n?["role"]?.GetValue<string>() == "MenuItem")
+                : 0;
+            menuOk = menu["ok"]?.GetValue<bool>() == true && menuItems > 0;
+
+            // §8: clicking a menu item takes effect (the menu goes away).
+            var copy = await Call(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = "复制路径",
+            });
+            menuWentAway = Count(copy["diff"] as JsonObject, "removed") > 0;
+        }
+        lines.Add($"[UI] right-click target={fileTarget ?? "<none>"} menuItems={menuItems} " +
+                  $"clicked={menuWentAway} ok={menuOk && menuWentAway}");
+
+        // §8: a dangerous target needs confirm; without it the router returns CONFIRM_REQUIRED.
+        var confirmCode = "";
+        if (fileTarget is not null)
+        {
+            await Call(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = fileTarget,
+                ["button"] = "right",
+            });
+            try
+            {
+                await Call(new JsonObject
+                {
+                    ["action"] = "ui.click",
+                    ["target"] = "删除到回收站",
+                });
+                confirmCode = "EXECUTED";
+            }
+            catch (AcpException ex)
+            {
+                confirmCode = ex.Code ?? "";
+            }
+        }
+        lines.Add($"[UI] confirm code={confirmCode} ok={confirmCode == "CONFIRM_REQUIRED"}");
+
+        try
+        {
+            await Call(new JsonObject { ["action"] = "ui.key", ["key"] = "Escape" });
+        }
+        catch (Exception)
+        {
+            // No focused element to receive Escape; the coordinate check below closes the menu
+            // through the click path if it is still open.
+        }
+        await Task.Delay(300);
+
+        // §8: a coordinate click must not bypass the danger check: the final hit control is
+        // checked, including the `target + at` form where the named target is harmless.
+        // CloseButton is visible, enabled and dangerous; a regression would close the window.
+        var boundsTree = await Call(new JsonObject
+        {
+            ["action"] = "ui.tree",
+            ["interactiveOnly"] = true,
+            ["includeBounds"] = true,
+        });
+        var closeNode = Nodes(boundsTree)
+            .FirstOrDefault(n => n?["id"]?.GetValue<string>() == "CloseButton");
+        var closeBounds = closeNode?["bounds"] as JsonArray;
+        if (closeBounds is { Count: 4 })
+        {
+            var dx = closeBounds[0]!.GetValue<double>() + closeBounds[2]!.GetValue<double>() / 2;
+            var dy = closeBounds[1]!.GetValue<double>() + closeBounds[3]!.GetValue<double>() / 2;
+            var targetAt = await ExpectCode(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = "HistoryButton",
+                ["at"] = new JsonObject { ["x"] = dx, ["y"] = dy },
+            });
+            var atOnly = await ExpectCode(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["at"] = new JsonObject { ["x"] = dx, ["y"] = dy },
+            });
+            lines.Add($"[UI] confirm-at target+at={targetAt} at={atOnly} " +
+                      $"ok={targetAt == "CONFIRM_REQUIRED" && atOnly == "CONFIRM_REQUIRED"}");
+        }
+        else
+        {
+            lines.Add("[UI] confirm-at CloseButton bounds missing ok=False");
+        }
+        await Task.Delay(300);
+        var foregroundAfter = GetForegroundWindow();
+        lines.Add($"[UI] foreground self={selfHandle} before={foregroundBefore} after={foregroundAfter} " +
+                  $"selfSeen={foregroundSelfSeen} ok={foregroundSelfSeen == 0}");
+
+        WriteProbe(dir, "71-ui.probe.txt", lines);
+    }
+}

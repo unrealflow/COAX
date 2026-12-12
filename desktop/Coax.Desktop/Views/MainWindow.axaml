@@ -124,7 +124,7 @@
                   Command="{Binding TogglePaletteCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
           </Button>
-          <Button x:Name="ThemeButton" Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
+          <Button x:Name="ThemeButton" AutomationProperties.AutomationId="ThemeButton" Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
                   Command="{Binding ToggleThemeMenuCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
           </Button>
@@ -148,7 +148,7 @@
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
-                <Button Classes="railBtn wsRailBtn" ToolTip.Tip="{Binding Tip}"
+                <Button Classes="railBtn wsRailBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}" ToolTip.Tip="{Binding Tip}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                         CommandParameter="{Binding}">
                   <TextBlock Classes="wsRailGlyph" Text="{Binding RailGlyph}" />
@@ -311,6 +311,7 @@
                          的 OnWorkspaceTreePressed）。行序稳定，双击不会落到别的行上。 -->
                     <Grid ColumnDefinitions="*,Auto">
                       <Button Grid.Column="0" Classes="rowBtn" Classes.active="{Binding IsCurrent}"
+                              AutomationProperties.AutomationId="{Binding Path, StringFormat='workspace:{0}'}"
                               Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                               CommandParameter="{Binding}" HorizontalAlignment="Stretch"
                               HorizontalContentAlignment="Left"
@@ -365,6 +366,7 @@
                           <Grid ColumnDefinitions="*,Auto">
                             <Button Grid.Column="0" Classes="rowBtn historyRow"
                                     Classes.active="{Binding IsActive}"
+                                    AutomationProperties.AutomationId="{Binding LocalId, StringFormat='agent:{0}'}"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenAgentCommand}"
                                     CommandParameter="{Binding}" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Left" ToolTip.Tip="{Binding Tip}">
@@ -486,7 +488,7 @@
                       Command="{Binding OpenAutomationCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconZap}" />
               </Button>
-              <Button x:Name="HistoryButton" Classes="iconBtn hdrIcon" ToolTip.Tip="会话历史 (Ctrl+H)"
+              <Button x:Name="HistoryButton" AutomationProperties.AutomationId="HistoryButton" Classes="iconBtn hdrIcon" ToolTip.Tip="会话历史 (Ctrl+H)"
                       Command="{Binding ToggleHistoryCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
               </Button>
@@ -521,7 +523,8 @@
                 <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
               </Button>
               <Button Classes="capBtn capClose" IsVisible="{Binding !DetailsOpen}"
-                      ToolTip.Tip="关闭" Click="OnCloseClick">
+                      AutomationProperties.AutomationId="CloseButton"
+                      ToolTip.Tip="关闭窗口" Click="OnCloseClick">
                 <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
               </Button>
             </StackPanel>
@@ -550,7 +553,7 @@
     <!-- 点击会话流里的按钮会把焦点交给它；ScrollViewer 默认在焦点变化时 BringIntoView，
          表头只要半露在视口边缘就会把整段内容拽动（点击位置失锚）。
          阅读位置的锚定交给行锚点与三态，这里关掉焦点滚动。 -->
-    <ScrollViewer x:Name="TranscriptScroll" Padding="16,14,16,18"
+    <ScrollViewer x:Name="TranscriptScroll" AutomationProperties.AutomationId="TranscriptScroll" Padding="16,14,16,18"
                   Background="{DynamicResource CoaxTranscriptGlow}"
                   BringIntoViewOnFocusChange="False"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -959,7 +962,7 @@
                 <!-- 下拉用 Panel 套一层叠加箭头：模板自带的箭头占位会撑开「文字—箭头」间距，
                      这里让模板箭头塌陷、由 nx 几何的 12×12 Path 贴右缘绘制（样式见 CoaxControls）。 -->
                 <Panel Grid.Column="2" IsVisible="{Binding ComposerModelInline}">
-                  <ComboBox x:Name="ComposerModelSelect" Classes="headerSelect" ItemsSource="{Binding Models}"
+                  <ComboBox x:Name="ComposerModelSelect" AutomationProperties.AutomationId="ComposerModelSelect" Classes="headerSelect" ItemsSource="{Binding Models}"
                             SelectedItem="{Binding SelectedModel}" PlaceholderText="模型"
                             ToolTip.Tip="切换会话模型（ACP session/set_model）" />
                   <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
@@ -971,7 +974,7 @@
                      与 nx 把空白留在最后一个选择器之后同形。 -->
                 <Panel Grid.Column="6" MinWidth="56" HorizontalAlignment="Left"
                        IsVisible="{Binding ComposerShowEffortGroup}">
-                  <ComboBox x:Name="ComposerEffortSelect" Classes="headerSelect" ItemsSource="{Binding ReasoningEfforts}"
+                  <ComboBox x:Name="ComposerEffortSelect" AutomationProperties.AutomationId="ComposerEffortSelect" Classes="headerSelect" ItemsSource="{Binding ReasoningEfforts}"
                             SelectedItem="{Binding SelectedReasoningEffort}" PlaceholderText="强度"
                             ToolTip.Tip="推理强度（ACP session/set_config_option: reasoning_effort）" />
                   <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
@@ -1008,7 +1011,7 @@
                 </Canvas>
               </Border>
               <!-- 复核入口只剩用户气泡上的 Goal 键：输入框这一排不再有「送审」盾牌。 -->
-              <Button Classes="sendBtn cancel" IsVisible="{Binding IsBusy}"
+              <Button Classes="sendBtn cancel" AutomationProperties.AutomationId="CancelButton" IsVisible="{Binding IsBusy}"
                       Command="{Binding CancelCommand}" ToolTip.Tip="停止">
                 <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2.2"
                               Data="{StaticResource IconSquare}" />
@@ -1019,7 +1022,7 @@
                    Coax 的 session 侧没有排队队列（`CanSend => !IsBusy && 非空`），所以这一格忙时整颗
                    让给停止键 —— 摆一颗点了会落空的发送键比少一颗键更糟。 -->
               <Border Classes="sendRing" Classes.active="{Binding CanSend}">
-                <Button Classes="sendBtn"
+                <Button Classes="sendBtn" AutomationProperties.AutomationId="SendButton"
                         Command="{Binding SendCommand}" ToolTip.Tip="{Binding SendTip}">
                   <ctl:CoaxIcon Width="15" Height="15" StrokeThickness="2.2"
                                 Data="{StaticResource IconArrowUp}" />
@@ -1108,7 +1111,7 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <TextBox Grid.Row="3" x:Name="ComposerInput" Classes="composerInput"
+          <TextBox Grid.Row="3" x:Name="ComposerInput" AutomationProperties.AutomationId="ComposerInput" Classes="composerInput"
                    Text="{Binding InputText}"
                    GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
                    AcceptsReturn="True" TextWrapping="Wrap"
@@ -1165,7 +1168,7 @@
     <!-- 主区竖线（会话栏 / 主区 的边界）：1px 视觉线 + 4px 拖动热区。 -->
     <Border Grid.Row="1" Grid.RowSpan="2" Grid.Column="2" Classes="panelSep"
             Width="1" HorizontalAlignment="Center" IsHitTestVisible="False" />
-    <GridSplitter x:Name="ChatSplitter" Grid.Row="1" Grid.RowSpan="2" Grid.Column="2"
+    <GridSplitter x:Name="ChatSplitter" AutomationProperties.AutomationId="ChatSplitter" Grid.Row="1" Grid.RowSpan="2" Grid.Column="2"
                   ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                   Background="Transparent" Cursor="SizeWestEast"
                   PointerReleased="OnDetailsSplitterReleased"
@@ -1234,6 +1237,7 @@
                       <Grid ColumnDefinitions="Auto,Auto">
                         <Button Grid.Column="0" Classes="detailsTab"
                                 Classes.active="{Binding IsActive}"
+                                AutomationProperties.AutomationId="{Binding Key, StringFormat='tab:{0}'}"
                                 Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectDetailsTabCommand}"
                                 CommandParameter="{Binding Key}"
                                 ToolTip.Tip="{Binding Title}">
@@ -1275,7 +1279,7 @@
                         VerticalAlignment="Center">
               <!-- 页签条上的唯一入口：+ ▾ 打开同一块页签面板（工作台 / 文件 / 检查器 / Agent 运行 / 新建终端）。
                    页签全关时的空态与这里是同一块面板，所以「新建终端」只在面板里出现一次。 -->
-              <Button x:Name="DetailsPageMenuButton" Classes="paneTab"
+              <Button x:Name="DetailsPageMenuButton" AutomationProperties.AutomationId="DetailsPageMenuButton" Classes="paneTab"
                       ToolTip.Tip="新建 / 打开页签：工作台、文件、检查器、Agent 运行、终端"
                       Command="{Binding ToggleDetailsPickerCommand}">
                 <StackPanel Orientation="Horizontal" Spacing="1">
@@ -1293,7 +1297,7 @@
                       Command="{Binding ToggleDetailsMaximizedCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconMaximize2}" />
               </Button>
-              <Button x:Name="DetailsCollapseButton" Classes="paneTab"
+              <Button x:Name="DetailsCollapseButton" AutomationProperties.AutomationId="DetailsCollapseButton" Classes="paneTab"
                       ToolTip.Tip="收起右栏 (Ctrl+Alt+B)"
                       Command="{Binding ToggleDetailsCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconPanelRight}" />
@@ -1306,7 +1310,9 @@
                 <Button Classes="capBtn" ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
                   <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
                 </Button>
-                <Button Classes="capBtn capClose" ToolTip.Tip="关闭" Click="OnCloseClick">
+                <Button Classes="capBtn capClose"
+                        AutomationProperties.AutomationId="CloseButton"
+                        ToolTip.Tip="关闭窗口" Click="OnCloseClick">
                   <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
                 </Button>
               </StackPanel>
@@ -2866,7 +2872,7 @@
                                                   Data="{StaticResource IconSquare}" />
                                   </Button>
                                   <Border Classes="sendRing" Classes.active="{Binding CanSendWorker}">
-                                    <Button Classes="sendBtn" IsEnabled="{Binding CanSendWorker}"
+                                    <Button Classes="sendBtn" AutomationProperties.AutomationId="WorkerSendButton" IsEnabled="{Binding CanSendWorker}"
                                             Command="{Binding SendWorkerCommand}" ToolTip.Tip="发送（Enter；Shift+Enter 换行）">
                                       <ctl:CoaxIcon Width="15" Height="15" StrokeThickness="2.2"
                                                     Data="{StaticResource IconArrowUp}" />
@@ -2876,7 +2882,7 @@
                               </Grid>
                             </Border>
                             <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
-                              <TextBox Grid.Column="0" x:Name="WorkerComposerInput" Classes="composerInput"
+                              <TextBox Grid.Column="0" x:Name="WorkerComposerInput" AutomationProperties.AutomationId="WorkerComposerInput" Classes="composerInput"
                                        Text="{Binding WorkerPrompt}"
                                        GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
                                        AcceptsReturn="True" TextWrapping="Wrap"
@@ -3347,6 +3353,7 @@
                           <Grid ColumnDefinitions="Auto,Auto">
                             <Button Grid.Column="0" Classes="detailsTab"
                                     Classes.active="{Binding IsActive}"
+                                    AutomationProperties.AutomationId="{Binding Key, StringFormat='tab2:{0}'}"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectSecondaryTabCommand}"
                                     CommandParameter="{Binding Key}"
                                     ToolTip.Tip="{Binding Title}">
@@ -4251,6 +4258,7 @@
                 <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
                   <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsActive}" />
                   <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
+                          AutomationProperties.AutomationId="{Binding SessionId, StringFormat='session:{0}'}"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LoadSessionCommand}"
                           CommandParameter="{Binding}">
                     <StackPanel Spacing="{StaticResource CoaxSpace2xs}">

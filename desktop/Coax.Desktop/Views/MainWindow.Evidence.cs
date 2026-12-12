@@ -106,6 +106,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-12：worker 折叠同步 / Markdown 表格铺满 / JSON 卡。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_MD_CARDS") == "1")
+            {
+                await RunUiCardsProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-04：用户消息 Goal 开关四态（active / paused / done / cancelled）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_GOAL") == "1")
             {
@@ -235,6 +243,13 @@ public partial class MainWindow : Window
             if (Environment.GetEnvironmentVariable("COAX_PROBE_A11Y") == "1")
             {
                 await RunA11yProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+            // UI remote surface (§8): ui.tree / type / key / click / scroll / since / drag.
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_UI") == "1")
+            {
+                await RunUiProbeAsync(dir);
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }

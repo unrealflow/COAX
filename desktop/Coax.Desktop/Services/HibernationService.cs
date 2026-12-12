@@ -40,14 +40,12 @@ public static class HibernationService
             $"空闲 {idle} 分钟、私有提交 {privateMb} MB，可休眠", privateMb, idle);
     }
 
-    /// <summary>进入休眠：记现场并收一轮内存。返回进入前的读数，用于核对 RSS 下降。</summary>
+    /// <summary>进入休眠：记现场并收一轮内存。返回进入前的专用字节读数，用于核对释放效果。</summary>
     public static HibernationSnapshot Enter(string? activeSessionId, string draft)
     {
         var snapshot = new HibernationSnapshot(activeSessionId, draft, DateTimeOffset.Now, MemoryGuard.PrivateMb);
         LastSnapshot = snapshot;
         IsHibernating = true;
-        MemoryGuard.Trim(force: true);
-        MemoryGuard.TrimWorkingSetNow("hibernate");
         MemoryGuard.RequestFinishCollect();
         return snapshot;
     }

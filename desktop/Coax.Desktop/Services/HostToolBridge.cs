@@ -32,9 +32,9 @@ public sealed class HostToolBridge : IAsyncDisposable
          "terminal_selection", "terminal_last_command", "terminal_cwd", "terminal_list",
          "terminal_split", "terminal_send"];
 
-    /// <summary>F5：脚本面（worktree / tab / automations / artifacts / goto / snapshot / click）。</summary>
+    /// <summary>F5：脚本面（worktree / tab / automations / artifacts / goto / snapshot / click / ui）。</summary>
     private static readonly string[] ScriptTools =
-        ["worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click"];
+        ["worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click", "ui"];
 
     /// <summary>宿主工具对 agent 单次返回的输出上限（run_terminal stdout+stderr 合计）。</summary>
     private const int RunTerminalOutputLimitBytes = 1024 * 1024;
@@ -74,8 +74,13 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     /// <summary>F5: window-side targets for the script surface (UI thread, no focus stealing).</summary>
     public Action<string, string>? GoToTarget { get; init; }
-    public Func<string, bool>? ClickTarget { get; init; }
     public Func<JsonObject>? AppSnapshotFactory { get; init; }
+
+    /// <summary>
+    /// UI 远程操作面（ui.tree / ui.click / ui.type / ui.key / ui.scroll / ui.drag）。
+    /// 窗口实例由 MainWindow 在构造时注册到 UiActionRouter；这里只转发。
+    /// </summary>
+    public Func<JsonObject, CancellationToken, Task<JsonObject>>? UiTarget { get; init; }
 
     /// <summary>F5：file 命令族落到窗口（打开查看器 / 切到 diff / 列出变更）。</summary>
     public Action<string>? FileOpenTarget { get; init; }
@@ -337,7 +342,8 @@ public sealed class HostToolBridge : IAsyncDisposable
             "artifacts" => Artifacts(arguments),
             "goto" => GoTo(arguments),
             "snapshot" => Snapshot(),
-            "click" => Click(arguments),
+            "click" => await ClickCompatAsync(arguments, ct).ConfigureAwait(false),
+            "ui" => await UiAsync(arguments, ct).ConfigureAwait(false),
             _ => await TerminalAsync(name, arguments, ct).ConfigureAwait(false),
         };
     }
@@ -698,14 +704,42 @@ public sealed class HostToolBridge : IAsyncDisposable
     private JsonObject Snapshot() =>
         AppSnapshotFactory?.Invoke() ?? throw new AcpException("snapshot: unavailable", "UNAVAILABLE");
 
-    /// <summary>按控件名触发一次点击（headless 桌面同样可用）。</summary>
-    private JsonObject Click(JsonObject a)
+    /// <summary>UI 动作转发：窗口注册在 UiActionRouter，桥只做白名单与错误映射。</summary>
+    private Task<JsonObject> UiAsync(JsonObject a, CancellationToken ct)
+    {
+        var target = UiTarget
+            ?? throw new AcpException("ui: window not attached", "UNAVAILABLE");
+        return target(a, ct);
+    }
+
+    /// <summary>
+    /// 兼容别名：旧 <c>click</c> 形状保持 <c>{ok,target}</c>，实现走 <c>ui.click</c>。
+    /// 找不到 / 歧义映射为 <c>ok:false</c>；其余错误原样抛出。
+    /// </summary>
+    private async Task<JsonObject> ClickCompatAsync(JsonObject a, CancellationToken ct)
     {
         var target = Str(a, "target") ?? Str(a, "control") ?? Str(a, "name")
             ?? throw new AcpException("click: missing target", "BAD_ARGUMENT");
-        if (ClickTarget is null) throw new AcpException("click: window not attached", "UNAVAILABLE");
-        var found = ClickTarget(target);
-        return new JsonObject { ["ok"] = found, ["target"] = target };
+        if (UiTarget is null) throw new AcpException("click: window not attached", "UNAVAILABLE");
+
+        try
+        {
+            var result = await UiTarget(new JsonObject
+            {
+                ["action"] = "ui.click",
+                ["target"] = target,
+                ["observe"] = "none",
+            }, ct).ConfigureAwait(false);
+            return new JsonObject
+            {
+                ["ok"] = true,
+                ["target"] = result["target"]?.GetValue<string>() ?? target,
+            };
+        }
+        catch (AcpException ex) when (ex.Code is "TARGET_NOT_FOUND" or "AMBIGUOUS_TARGET")
+        {
+            return new JsonObject { ["ok"] = false, ["target"] = target };
+        }
     }
 
     /// <summary>

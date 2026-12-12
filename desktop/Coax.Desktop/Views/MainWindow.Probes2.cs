@@ -72,6 +72,11 @@ public partial class MainWindow : Window
 
         var first = AccessibilityNames.Apply(this);
         lines.Add($"[G7] a11y first named={first.Named} missing={first.Missing.Count} :: {string.Join(" ", first.Missing.Take(10))}");
+        var coverage = AccessibilityNames.Coverage(this);
+        lines.Add($"[G7] ui-coverage main named={coverage.Named} interactive={coverage.Interactive} " +
+                  $"generated={coverage.Generated} missing={coverage.Missing.Count} " +
+                  $"excludeTemplated=True ok={coverage.Missing.Count == 0} :: " +
+                  string.Join(" ", coverage.Missing.Take(10)));
 
         // 触发元素必须真的能拿焦点：HistoryButton 在窄窗 / 收起态下不可见，Focus() 会静默失败，
         // 那样「关闭后焦点回到原处」就只能拿到 <none>，证明不了任何事。
@@ -126,6 +131,12 @@ public partial class MainWindow : Window
         lines.Add($"[G7] shift-tab focus={FocusLabel()} inside={Inside(card)}");
         var opened = AccessibilityNames.Apply(this);
         lines.Add($"[G7] a11y settings named={opened.Named} missing={opened.Missing.Count} :: {string.Join(" ", opened.Missing.Take(10))}");
+        var openedCoverage = AccessibilityNames.Coverage(this);
+        lines.Add($"[G7] ui-coverage settings named={openedCoverage.Named} " +
+                  $"interactive={openedCoverage.Interactive} generated={openedCoverage.Generated} " +
+                  $"missing={openedCoverage.Missing.Count} excludeTemplated=True " +
+                  $"ok={openedCoverage.Missing.Count == 0} :: " +
+                  string.Join(" ", openedCoverage.Missing.Take(10)));
         await ShotAsync(dir, "65-a11y-settings");
         await Dispatcher.UIThread.InvokeAsync(() => { if (_vm is not null) _vm.SettingsOpen = false; });
         await Task.Delay(600);

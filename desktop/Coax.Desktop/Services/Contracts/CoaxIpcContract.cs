@@ -125,6 +125,8 @@ public static class CoaxIpcContract
         public const string GoTo = "goto";
         public const string Snapshot = "snapshot";
         public const string Click = "click";
+        /// <summary>UI remote surface: ui.tree / ui.click / ui.type / ui.key / ui.scroll / ui.drag.</summary>
+        public const string Ui = "ui";
     }
 
     /// <summary>A4: complete host-tool enumeration; the contract test compares it to the bridge.</summary>
@@ -137,7 +139,7 @@ public static class CoaxIpcContract
         Tools.ListDir, Tools.CreateDirectory, Tools.FileSearch, Tools.GrepSearch, Tools.GetErrors,
         Tools.FileOpen, Tools.FileDiff, Tools.FileOpenChanged,
         Tools.Worktree, Tools.Tab, Tools.Automations, Tools.Artifacts, Tools.GoTo, Tools.Snapshot,
-        Tools.Click,
+        Tools.Click, Tools.Ui,
     ];
 
     public static IReadOnlyList<IpcMessage> Messages { get; } =

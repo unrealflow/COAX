@@ -6,13 +6,14 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- 警告视为错误：IL 基线与 AOT 发布都按失败处理，告警不再被忽略。 -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <!-- NativeAOT 只在显式 -p:PublishAot=true（build-aot.ps1 / publish-aot.ps1）时生效；
-       IL 基线链路保持原配置不变。 -->
+       IL 基线链路不附加下面这些 AOT 专属配置。 -->
   <PropertyGroup Condition="'$(PublishAot)' == 'true'">
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>

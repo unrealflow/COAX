@@ -406,6 +406,17 @@ public sealed class SessionArchive : IDisposable
         }
     }
 
+    /// <summary>测试 / 诊断：等当前写链（批量提交 + 落盘）排空。</summary>
+    internal async Task WhenSettledAsync()
+    {
+        Task batch;
+        lock (_lock) batch = _batchTail;
+        try { await batch.ConfigureAwait(false); } catch (Exception) { /* 写链各步自己兜底 */ }
+        Task write;
+        lock (_lock) write = _writeTail;
+        try { await write.ConfigureAwait(false); } catch (Exception) { }
+    }
+
     public void Dispose()
     {
         lock (_lock)

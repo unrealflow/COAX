@@ -56,7 +56,7 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:AgentRunTurnRow">
-                <StackPanel>
+                <StackPanel AutomationProperties.AutomationId="{Binding Id, StringFormat='turn:{0}'}">
                   <Grid RowDefinitions="Auto,Auto,Auto" Margin="0,2">
                     <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto"
                           ColumnSpacing="{StaticResource CoaxSpaceMd}">
@@ -66,6 +66,7 @@
                                  Text="{Binding Glyph}" VerticalAlignment="Center"
                                  ToolTip.Tip="{Binding IndexText}" />
                       <Button Grid.Column="1" Classes="agentTermCmd"
+                              AutomationProperties.AutomationId="{Binding Id, StringFormat='turn-open:{0}'}"
                               Command="{Binding $parent[UserControl].((vm:AgentRunPageViewModel)DataContext).ToggleTurnCommand}"
                               CommandParameter="{Binding}" ToolTip.Tip="{Binding Detail}">
                         <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />

@@ -61,6 +61,7 @@ public static class CoaxCli
         ["goto"] = "goto",
         ["snapshot"] = "snapshot",
         ["click"] = "click",
+        ["ui"] = "ui",
     };
 
     public static int Run(string[] args)

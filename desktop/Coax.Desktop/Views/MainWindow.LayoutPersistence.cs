@@ -594,6 +594,28 @@ public partial class MainWindow : Window
     private void ToggleAllFolds()
     {
         if (_vm is not { } vm) return;
+        // 焦点在右栏 worker 面板时，批量键作用于该面板的会话流（与主 Chat 同一套判定）。
+        if (WorkerPanelFocused())
+        {
+            var workerExpand = vm.WorkerTranscript.Any(row => row switch
+            {
+                ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
+                ToolRow tool => tool.IsFoldable && tool.FoldMode == FoldMode.Collapsed,
+                UserRow user => user.CanFold && !user.IsExpanded,
+                _ => false,
+            });
+            var workerMode = workerExpand ? FoldMode.Expanded : FoldMode.Collapsed;
+            foreach (var row in vm.WorkerTranscript)
+            {
+                switch (row)
+                {
+                    case ThoughtRow thought: thought.SetFoldMode(workerMode); break;
+                    case ToolRow tool: tool.SetFoldMode(workerMode); break;
+                    case UserRow user: user.IsExpanded = workerExpand; break;
+                }
+            }
+            return;
+        }
         BeginTranscriptAnchor(BulkAnchorRow());
         // Grok 只把 Collapsed 视为可展开：运行中的 Truncated（这里叫 Preview）不算折叠。
         var expand = vm.Rows.Any(row => row switch
@@ -607,10 +629,30 @@ public partial class MainWindow : Window
         vm.SetAllFolds(expand);
     }
 
+    /// <summary>焦点是否落在右栏 worker 面板（头 / 会话标签 / 会话流）内部。</summary>
+    private bool WorkerPanelFocused()
+    {
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+        for (var visual = focused; visual is not null; visual = visual.GetVisualParent())
+            if (string.Equals((visual as Control)?.Name, "WorkerView", StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     /// <summary>Ctrl+E：只切思考块（Grok 的 ExpandAllThinking；粘性态与截断组由 VM 统一处理）。</summary>
     private void ToggleAllThinking()
     {
         if (_vm is null) return;
+        if (WorkerPanelFocused())
+        {
+            var thoughts = _vm.WorkerTranscript.OfType<ThoughtRow>().ToList();
+            // 与主会话同一判定：存在 Collapsed 思考时展开，否则一律收起。
+            var workerExpand = thoughts.Any(t => t.FoldMode == FoldMode.Collapsed);
+            var workerTarget = workerExpand ? FoldMode.Expanded : FoldMode.Collapsed;
+            _vm.WorkerThinkingFoldMode = workerTarget;
+            foreach (var thought in thoughts) thought.SetFoldMode(workerTarget);
+            return;
+        }
         BeginTranscriptAnchor(BulkAnchorRow());
         _vm.ToggleAllThinkingCommand.Execute(null);
     }

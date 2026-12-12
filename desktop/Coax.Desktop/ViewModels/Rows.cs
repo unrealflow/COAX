@@ -1021,18 +1021,8 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>只认完整对象 / 数组：散落的 token 集合不能当 JSON 卡渲染。</summary>
     private static bool LooksLikeJson(string body)
     {
-        var trimmed = body.AsSpan().TrimStart();
-        if (trimmed.Length < 2 || (trimmed[0] != '{' && trimmed[0] != '[')) return false;
         if (body.Length > JsonProbeMaxChars) return false;
-        try
-        {
-            using var _ = System.Text.Json.JsonDocument.Parse(body);
-            return true;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return false;
-        }
+        return Coax.Desktop.Controls.JsonText.TryParse(body, out _, out _);
     }
 
     /// <summary>工具行按路径补图片段的判定（V3.6）。</summary>

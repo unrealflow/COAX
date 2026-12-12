@@ -1,5 +1,7 @@
 # COAX 桌面端 CPU / 内存对照 DeepSeek Harness 桌面版（2026-12-12）与优化 TODO
 
+> 状态：P0-1 / P0-2 / P0-5 / P1-1 已实现（2026-12-12，落点见 §2.0；P1-1 为删除手动换页）；P0-3 / P0-4 改为「先取证后设计」；其余 P1 / P2 保留。`fold` 全量 35/35（§6）；历史 34/35 红项是探针在视口外点击导致的补偿位移，已修，mock 行集随计时变化，以 `-Full` 读数为准。
+
 本轮由 agent 自行编译带 PDB 的开发版并启动取证。所有数值来自本机实时采样，未验证项在文末单列。
 
 ## 0. 测量口径
@@ -62,6 +64,9 @@ COAX 在内存两项上都低于 dsh：换页把常驻压到个位数 MB，commi
 - 归属（同一实例）：托管提交 `comm=166` MB，其中 heap 165、frag 2、`gap=0`；≥16 MB 的原生私有提交区段 6 个共 120 MB（23,20,20,19 MB 等）；其余约 200 MB 分布在 <16 MB 的小区段（GC 4 MB 段不落进大区段桶）。MemAttrib 在换页态给出 ws=177 / pwsp=154 / managed_committed=166 / managed_resident=141 / native_private_resident=11 / segments=45，即托管提交基本有效（压缩收益有限），大头是已提交但非常驻的原生记账。
 - 对照 dsh：全树专用字节 794.7–803.3 MB，而其 WS 只有 275–282 MB —— Electron 同样是提交记账远高于常驻，两者口径可比，COAX 该项仍低于 dsh（约 300–310 MB）。
 - 用户观察的「长时间实际 agent 运行后专用字节升至 1 GB」本会话未复现。已有证据上界：历史 real 117.7 MB 会话回放 private 峰值 426–501 MB（修复前旧链路 721.6 MB，见 `docs/evidence/2026-12-02-soak/README.md`）；mock 长跑 6 轮 700 s 为 253–257 MB。1 GB 比这些上界高 2–4 倍，说明长跑另有一条持续增长通路，候选是逐会话运行时 / 终端滚动缓冲 / 工具输出缓冲未释放、GC 懒提交段不归还、原生大区段随回合累积；本会话未定位到具体一条，列为 P1-5 复现项。
+- 口径规则（2026-12-12）：验收唯一标准是 **agent 运行时峰值专用字节**；`ws` / `pwsp` 只作观测，
+  禁止用换页（`TrimWorkingSet`）压低常驻来改善数字。后续实测把 1 GB 复现为 976 → 1069 MB
+  （`memory-20261212.log` 15:30 / 17:03），见 `2026-12-12-memory-architecture-todo.md` §0。
 
 ### 1.5 每小时内存记录（2026-12-12 已实现）
 
@@ -69,6 +74,7 @@ COAX 在内存两项上都低于 dsh：换页把常驻压到个位数 MB，commi
 - 时机：进程启动只排期、不写首条；之后每满 1 小时写一行（不取整点）。系统休眠跨过多个间隔时从上次落盘重新排期，不补写。
 - 落盘：`%LOCALAPPDATA%\Coax\logs\memory-yyyyMMdd.log`，一天一个文件，UTF-8 追加。
 - 字段（制表符分隔，单位 MB）：`时间 ws= pwsp= priv= comm= heap= frag= gap= avail= faults=`；`priv` 是专用字节，`pwsp=NA` 表示系统取不到专用工作集。
+- 口径：`priv` 的峰值是验收指标；`ws` / `pwsp` 只作观测，不参与验收。
 - 保留：启动时与每次跨天扫一遍目录，删掉日期早于「今天 − 2 天」的 `memory-yyyyMMdd.log`，即保留今天、昨天、前天。
 - 开关：默认常开；`COAX_MEM_LOG=0` 关闭，`COAX_MEM_LOG_DIR=<目录>` 换目录，`COAX_MEM_LOG_INTERVAL_MS=<毫秒>` 换间隔（取证用，钳在 1 s – 24 h）。
 - 验证（`COAX_MEM_LOG_INTERVAL_MS=2000`、`COAX_MEM_LOG_DIR=%TEMP%\coax-memlog-check`，开发版 PID 71628）：
@@ -82,41 +88,70 @@ COAX 在内存两项上都低于 dsh：换页把常驻压到个位数 MB，commi
 
 按收益/成本排序。每项都给验收口径；数值以本机同口径复测为准。
 
-### P0-1 去掉 MemoryGuard 里的全系统进程枚举
+### 2.0 本轮落地索引
+
+| 项 | 落点 | 状态 |
+|---|---|---|
+| P0-1 | `MemoryGuard.cs`：`_privateMb` / `_workingSetMb`、`Sample()` 缓存 EX2、`PrivateMb` / `WorkingSetMb` 只读缓存 | 已实现；`dotnet-stack` / CPU 待复测 |
+| P0-2 | `MemoryGuard.cs`：`MaintenanceInterval` 10 s、`IdleMaintenanceMs=5000`、`AllocRateTriggerMbPerSec=8`、维护路径移除 `GC.WaitForPendingFinalizers()`、收尾 5 s 内不追加 gen2 | 已实现；回合后 CPU 待复测 |
+| P0-5 | 并入 P0-1：`CommitCompactMb`（`COAX_MEM_COMMIT_COMPACT_MB`，默认 600）进入 `CompactDue`，`memory.tick` 增 `comm=` | 已实现；compact 收益待复测 |
+| P0-3 | 先取证：`ViewModels/SessionArchive.cs`、`ViewModels/Rows.cs`、`Controls/TranscriptVirtualizingPanel.cs` | 待取证，未改消息模型 |
+| P0-4 | 先取证：`Themes/CoaxControls.axaml`、`Views/MainWindow.axaml`、`Services/MotionPolicy.cs` | 待取证，未改动画节奏 |
+| P1-1 | 删除手动换页：`MemoryGuard.cs` 去掉 `SetProcessWorkingSetSize` / `TrimWorkingSet*` / `MaybePage` / `MaybeEmergencyPage` / `RequestPage` / `PageRecoverAtTicks` 与 `COAX_MEM_*PAGE*`；`Trim(force)` 只投递 `RequestFinishCollect` | 已实现；全仓 `rg` 零调用，210/210 全绿 |
+
+### P0-1 去掉 MemoryGuard 里的全系统进程枚举（含 P0-5 门闩）
 
 - 现状：`Process.GetCurrentProcess().WorkingSet64` / `PrivateMemorySize64` 7.0 ms/次（577 进程），分布在 `LogTick`、`ReadSnapshot`、`TrimWorkingSet`、slope 采样。
 - 做法：只读 `GetProcessMemoryInfo(EX2)` 已填的 `_pwspMb` 与新增缓存的 `WorkingSetSize` / `PrivateUsage` 字段；`Process` 仅保留一次启动期句柄（或彻底删除）。
+- 落地（2026-12-12）：`Sample()` 同一次 EX2 调用写入 `_faults`、`_privateMb`、`_workingSetMb`；`PrivateMb` / `WorkingSetMb` 改为 `Volatile.Read`，全仓不再有 `Process.GetCurrentProcess().WorkingSet64` / `PrivateMemorySize64`。P0-5 的 commit 门闩合并到 `CompactDue`。
 - 验收：空闲 `COAX_START_TRACE` 开启时 CPU ≤ 0.5 %（当前 2.0 %），关闭时 ≤ 0.3 %（当前 0.7–0.9 %）；`dotnet-stack` 采样中 `ProcessManager.GetProcessInfo` 归零。
 
 ### P0-2 回合后合并 GC / 终结器等待
 
 - 现状：mock 回合结束后 0–30 s 13.9 % 单核，`coax-memory-guard` 12.2 %；73 s 仍 2.0 %；持续约 1–2 min。
 - 做法：`MaybeMaintenanceCollect` 的触发条件收紧为真实分配速率（如 rate ≥ 8 MB/s）且空闲 ≥ 5 s；`GC.WaitForPendingFinalizers()` 移出守护线程（改在收尾/空闲窗口一次性执行）；`maybeMaintenance` 最小间隔 10–15 s，禁止连续 gen2。
+- 落地（2026-12-12）：`MaintenanceInterval` 3 s → 10 s；新增 `IdleMaintenanceMs=5000`，维护回收要求 UI 空闲 ≥ 5 s；收尾 GC 后 5 s 内跳过维护回收；`AllocRateTriggerMbPerSec` 6 → 8；`MaybeMaintenanceCollect` 不再调用 `GC.WaitForPendingFinalizers()`，终结器等待只保留在 `ServicePending` 的收尾窗口。
 - 验收：回合结束 10 s 内 CPU < 2 % 单核、30 s 内 < 1 %；`memory.gc.maint` 90 s 内 ≤ 1 次。
 
-### P0-3 收敛会话托管堆
+### P0-3 收敛会话托管堆（先取证后设计）
 
 - 现状：32.56 MB `updates.jsonl` → gen2 239 MB、托管提交 238–250 MB；小会话 65 MB；基线（空态样式机制）约 60 MB。
-- 做法：消息模型按窗口分块（只保留可视区 ±2 屏），离屏段落转回原始文本/JSON；字符串去重（同一条文本在 VM、渲染缓存、终端缓冲各存一份）；大附件走 `ImageLease` 之外的弱引用缓存。
+- 落点文件：`ViewModels/SessionArchive.cs`（原始 JSON 与回放游标）、`ViewModels/Rows.cs`（行模型与文本持有）、`Controls/TranscriptVirtualizingPanel.cs`（可视窗口与回收）、`Views/MainWindow.Transcript*.cs`（逐行渲染）。
+- 分片契约（设计前先定）：`SessionWindow { startIndex, endIndex, token }` 只覆盖可视区 ±2 屏；离屏行退化为 `(sessionPath, rowIndex)` 引用，按需重读 `updates.jsonl`；同一条文本在同一窗口内只保留一份字符串，行模型与渲染缓存共享引用。
+- 先取证再改模型：同一 32 MB 会话回放，记录 gen2 `HeapSizeBytes` 峰值、`TotalCommittedBytes`、可视区行数与同屏文本重复份数；确认大头在「整段常驻」还是「字符串重复」后再拆消息模型。
 - 验收：同一 32 MB 会话回放后 gen2 ≤ 120 MB、`dotnet-counters` `heap.size` 峰值 ≤ 150 MB；滚动回看时按需重建，不出现 >200 ms 卡顿。
 
-### P0-4 启动动画按焦点/可见性降载
+### P0-4 启动动画按焦点/可见性降载（先取证后设计）
 
 - 现状：启动后 8–20 s 约 26 % 单核；窗口不可见时同样跑完有限轮次。
-- 做法：动画仅在窗口可见且聚焦时推进；最小化/隐藏直接停在首帧；帧率降到 30 fps 或只在首屏 3 s 内 60 fps。
+- 落点文件：`Themes/CoaxControls.axaml`（入场 / 骨架 / 空态动画定义）、`Views/MainWindow.axaml`（`SidebarSkeleton`、`DetailsBodySkeleton`、空态块）、`Services/MotionPolicy.cs`（动画开关与时长）。
+- 先取证：`COAX_START_TRACE=…` 启动后 8–20 s 记录 `ui.motion.*` / `render` 拍点，按 `Animation` 名称统计触发次数，确认 26 % 来自骨架循环、入场过渡还是壁纸重绘；未定位到具体动画名之前不改节奏。
+- 设计方向：`MotionPolicy` 暴露 `WindowVisible` / `Focused`，隐藏态停在首帧、不推进有限轮次；可见态首屏 3 s 60 fps，其后 30 fps。
 - 验收：后台启动（窗口最小化/隐藏）CPU ≤ 1 %；可见启动 8–20 s ≤ 8 %。
 
-### P0-5 把专用字节纳入预算与门闩
+### P0-5（已并入 P0-1）把专用字节纳入预算与门闩
+
+> 2026-12-12 合并：缓存与门闩都在 P0-1 落地，本节保留验收口径，不再单独排期。
 
 - 现状：`MaybePage` / `MaybeMaintenanceCollect` 的忙碌门闩按 pwsp 判定（`COAX_MEM_BUSY_PAGE_MB=900`、`COAX_MEM_BUSY_COMPACT_MB=1024`），专用字节 490–543 MB 时门闩全开；换页把 pwsp 压到 0 也不会让专用字节回落。`PrivateMb` 每次仍走 `Process.GetCurrentProcess()`（7 ms），EX2 已经拿到的 `PrivateUsage` 没有缓存。
 - 做法：`Sample()` 里缓存 `counters.PrivateUsage` / `counters.WorkingSetSize`，`PrivateMb` / `WorkingSetMb` 直接读缓存（与 P0-1 合并）；新增 commit 门闩（例如专用字节 > 600 MB 或净增 > 150 MB 才触发 compact/段归还），并把 `memory.tick` 的 `mb=`/`comm=` 纳入日常观察。
+- 落地（2026-12-12）：`CompactDue` 增加 `snapshot.PrivateMb >= CommitCompactMb`（默认 600，`COAX_MEM_COMMIT_COMPACT_MB` 可覆盖）；`memory.tick` 增 `comm=`。
 - 验收：compact 前后专用字节有可测下降（GC 段归还可 ≥ 50 MB），或明确记录「commit 不随换页下降」为设计决定并写进文档；空闲 `mb=` 不再单调上涨（当前约 0.1 MB/min）。
 
-### P1-1 换页策略改为内存压力驱动
+### P1-1 删除手动换页（规则变更，2026-12-12，已实现）
 
-- 现状：未聚焦 6 s 后即换页，`ws 317→5`、`faults +4187`、7.9 s 后回填 312 MB；空闲常驻个位数 MB 的代价是回填抖动。
-- 做法：仅在系统可用内存低于阈值或 private commit 超上限时换页；可见窗口不因失焦换页；换页节流 ≥ 60 s。
-- 验收：可见未聚焦 10 分钟内不换页；`memory.page.reason` 为 `release` 的次数 ≤ 1/10 min；回填时首帧 < 100 ms。
+- 规则：禁止任何 `TrimWorkingSet` / `SetProcessWorkingSetSize` / `EmptyWorkingSet`，包括最小化、失焦、
+  busy-highwater 与 release 分支；`MaybePage` 整段删除，`COAX_MEM_BUSY_PAGE_MB` /
+  `COAX_MEM_EMERGENCY_*` 等换页开关一并移除。
+- 依据：trim 后专用字节 491 → 496 MB 不降（§1.4）；可见窗口每 20 s 掉约 500 MB 常驻再回填，
+  缺页 6k–16k/s，表现为 Chat 页卡顿（`2026-12-12-memory-architecture-todo.md` §0.1）。
+- 落地（2026-12-12）：`Services/MemoryGuard.cs` 删除 `SetProcessWorkingSetSize` P/Invoke、`TrimWorkingSet`、
+  `MaybePage`、`MaybeEmergencyPage`、`TrimWorkingSetNow`、`RequestPage`、`PageRecoverAtTicks` 与全部
+  `COAX_MEM_*PAGE*` 常量；`WorkerLoop` 不再调用换页；`Trim(force)` 只投递 `RequestFinishCollect`；
+  `_windowMinimized` 只作日志。`HibernationService` / `MainWindow.Lifecycle` / `TranscriptVirtualizingPanel`
+  与 `HibernationTests` 同步删除工作集归还与分帧回填。
+- 验收：`memory.page` 不再出现；`pwsp` 只作观测；**agent 运行时峰值专用字节是唯一门槛**，
+  不得以换页或压低常驻的方式改善该数字。
 
 ### P1-2 回放/流式渲染分片
 
@@ -188,3 +223,42 @@ $env:COAX_MEM_LOG_INTERVAL_MS = '2000'
 - 隐藏桌面走 WARP 的数值不适用于本机真实 GPU 路径；本轮全部在真实桌面采样。
 - 执行 `SW_SHOWNOACTIVATE` 短暂显示过 dsh 窗口，随后已恢复隐藏；未点击、未输入。
 - 每小时内存记录的默认 1 小时间隔没有实跑满 1 小时：触发、字段与 3 天清理用 `COAX_MEM_LOG_INTERVAL_MS=2000` 验证；跨天删除只预置了「前天 / 更早」两个文件，未跨真实日期边界。
+
+## 5. 复测记录（2026-12-12 晚，P0-1 / P0-2 / P0-5）
+
+口径：`artifacts\probe\bin\Coax.Desktop.exe`（Release、JIT、带 PDB），在隐藏桌面（lowlevel-computer-use
+`create_headless_desktop`）以独立 `--shot` 目录启动，窗口可见但无前台焦点；CPU 取
+`Process.TotalProcessorTime` 差值 / 墙钟，按单核百分比计。
+
+| 场景 | 窗口 | CPU（单核） | WS | 线程 |
+|---|---:|---:|---:|---:|
+| 空闲、`COAX_START_TRACE` 关 | 启动后 15–35 s，20 s 窗口 | 0.00 % | 204 MB | 160 |
+| 空闲、`COAX_START_TRACE` 开 | 启动后 13–33 s，20 s 窗口 | 0.39 % | 234 MB | 164 |
+| mock 回合（`--autorun perf`） | 5 s 一格，5–45 s | 14.06 / 18.12 / 16.56 / 12.19 / 13.44 / 18.44 / 13.75 / 13.75 / 68.75 % | 440 → 328 MB | — |
+| 回合结束、静置 | 后一段 20 s 窗口 | 0.00 % | 423 MB | — |
+
+- 0.00 % 与旧样本 0.7–0.9 % 的差异主要来自窗口所在桌面：隐藏桌面没有真实呈现循环，绝对值不能与可见桌面直接对照；
+  trace 开 / 关的 0.00 % vs 0.39 % 是同口径 A/B，说明 trace 钩子本身的代价在 0.4 个百分点内。
+- 回合期的 68.75 % 出现在第 45 s 一格，随后静置归零：形态与「回合收尾整堆回收 + 压缩」一致；
+  单格 5 s 内的峰值不作为持续 CPU 结论。
+- trace（125 条 `memory.tick`）里：`memory.gc.finish=1`、`memory.gc.compact=1`（启动后 5 s，181 ms，回收 29 MB）、
+  `memory.gc.maint=0`——静置期没有维护回收，符合「尾焰 5 s 内不追加 gen2」。
+- P0-5：`MemoryGuardCompactTests` 覆盖 `PrivateMb=CommitCompactMb+1、gap=frag=0` 触发与冷却；
+  `MaybeCompactWhenIdle` 在 `_compactWanted=0` 且 commit 超线时自行置待办，空闲高 commit 不再依赖回合收尾事件。
+- `ServicePending` 的非压缩 gen2 用 `blocking:false` 发起，随后 `WaitHeapSettled`（≤120 ms）等堆停止收缩再读
+  `after`，`_heapAfterCollect` / 保留增长不再记到回收前的读数；`memory.gc.finish` 的 `claim=before->after`
+  是两次采样：`before` 为回收前缓存读数，`after` 为 GC 后显式 `RefreshProcessCounters` 的新读数（EX2 读取成功才递增版本号）。
+- 仍未测：真实 agent 回合（消耗额度）、AOT 发布版、夜间跨小时内存日志、可见桌面下的完整回合曲线。
+
+## 6. 2026-12-12 复核整改
+
+- 改动：P1-1 手动换页整段删除（`MemoryGuard`、`HibernationService`、`MainWindow.Lifecycle`、`TranscriptVirtualizingPanel`、`HibernationTests`）；`Trim(force)` 只保留 `RequestFinishCollect`，`_windowMinimized` 只作日志；P2 另修 compact 收益口径（gap+frag 与 private 下降取大者，日志 `priv=`）、`ProbeSummary` 识别 `RESULT:`、`WaitHeapSettled` 连续稳定采样、斜率环加锁、`TerminalMetricsProbe` 三处工作集改读 `MemoryGuard.WorkingSetMb`、转录选区探针改 10 ms / 300 ms 轮询并在 `finally` 恢复 `_scroll.Offset`。
+- 取证：
+  - 全仓 `rg "TrimWorkingSet|SetProcessWorkingSetSize|EmptyWorkingSet|MaybePage" desktop server scripts` 无源码命中（仅历史文档保留说明）。
+  - `build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin`：exit 0，0 warning / 0 error，20.6 s。
+  - `dotnet test desktop/Coax.Desktop.Tests`：210/210 通过，含新增 `RESULT:` / `.assert.` / 重复 id / GC 后刷新用例。
+  - `probe.ps1 shot a11y -Full`：2/2（产物 `artifacts\probe\a11y`）；`md-cards -Full`：5/5（`artifacts\probe\md-cards`）；`ui-surface -Full`：20/20（`artifacts\probe\ui-surface`）。
+  - `fold`：`probe.ps1 shot fold -Full` 全量 35/35（`artifacts\probe\fold-r3`，342 s，PNG 27 张）。`tool.click.collapse` 已转绿：`offset=12100→12100 extent=13791→13671 rowTopΔ=0.0 clamp=False ok=True`。失败根因不是折叠逻辑，而是探针落点：`RealizeRowAsync` 只要求表头已实现、不要求落在视口内，在视口外点击后内容补偿（`panel.compensate shift=-120`）会把视口上方的行推移，量到的 +120 是补偿位移。改为按表头几何精确落位（presenter top 对齐 24 px）后再点击。
+  - 更早的 34/35 与 33/33 读数因 mock 行集随计时变化，阶段集不同；以本次全量 35/35 为验收证据。
+- 未验证：删除换页后的连续 10 分钟缺页 / `pwsp` 对照（规则接受常驻停在 500 MB 级）；可见桌面下的回合后 CPU、compact 收益与 1 GB 长跑复现均未重测。
+- 复审整改（同日）：休眠入口去掉重复的 `Trim(force: true)`，只保留 `RequestFinishCollect`；删除无调用点的 `ScrollAfterPageAsync` 与 `_scrollProbeLoadEarlierTries`；定时 GC 入口按语义改名 `--mem-soak-gc-at`（原 `--mem-soak-page-at`），遗留开关 `--mem-soak-scroll-probe` 注明无触发点，Lifecycle 日志改 `memory.probe.gc.*`，回合收尾注释同步；`fold` 探针落点改为表头精确落位。

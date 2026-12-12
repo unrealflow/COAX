@@ -1235,9 +1235,9 @@ public partial class MainWindowViewModel
         //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
         Post(() => OnSessionTurnEnd(runtime));
         Post(() => runtime.EnforceRowBudget());
-        // 回合收尾的最后一帧常把 WS 顶到 400+：这里立刻换页 + 压缩回收，
-        // 别等 15 s 后的巡检；两者同一路径，避免「先换页、后回收」把页又顶回去。
-        // 走线程池，别让换页/回收的同步段占住 UI 线程。
+        // 回合收尾的最后一帧常把 WS 顶到 400+：这里立刻收尾 GC + 压缩回收，
+        // 别等 15 s 后的巡检；两者同一路径，避免「先收尾、后回收」把峰值又顶回去。
+        // 走线程池，别让回收的同步段占住 UI 线程。
         _ = Task.Run(MemoryGuard.TrimIfHigh);
         // 无续跑才排空队列（排空发生在 finally 的 IsBusy=false 之后；IsBusy 保护防止与续跑并发）。
         Post(() => _ = runtime.Controller.DrainQueueAsync());

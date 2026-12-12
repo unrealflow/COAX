@@ -73,6 +73,30 @@ internal static class ProbeSummary
         }
 
         var names = reports.Select(path => Path.GetFileName(path)!).ToList();
+        if (passed + failed == 0)
+        {
+            // 有报告文件但没有一条可识别断言：探针没跑完，不能算全绿。
+            var incomplete = new JsonObject
+            {
+                ["probe"] = string.Join("+", names.Select(CleanName)),
+                ["dir"] = dir,
+                ["generatedAt"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
+                ["elapsedMs"] = Program.StartedAt.ElapsedMilliseconds,
+                ["reports"] = new JsonArray(names.Select(name => (JsonNode)JsonValue.Create(name)!).ToArray()),
+                ["total"] = 0,
+                ["passed"] = 0,
+                ["failed"] = 0,
+                ["incomplete"] = true,
+                ["assertions"] = assertions,
+            };
+            var incompletePath = Path.Combine(dir, FileName);
+            File.WriteAllText(incompletePath,
+                incomplete.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine("PROBE-INCOMPLETE 报告里没有可识别断言（缺少 ok= 或 .assert. 行）");
+            Console.WriteLine($"PROBE-JSON {incompletePath}");
+            return 2;
+        }
+
         var probeName = string.Join("+", names.Select(CleanName));
         var summary = new JsonObject
         {
@@ -121,6 +145,24 @@ internal static class ProbeSummary
             if (passAt < 0 && failAt < 0) return false;
             ok = passAt >= 0 && (failAt < 0 || passAt < failAt);
             return true;
+        }
+
+        var resultAt = text.IndexOf("RESULT:", StringComparison.Ordinal);
+        if (resultAt >= 0)
+        {
+            var verdict = text[(resultAt + "RESULT:".Length)..].TrimStart();
+            if (verdict.StartsWith("PASS", StringComparison.OrdinalIgnoreCase))
+            {
+                stage = resultAt > 0 ? text[..resultAt].Trim() : "RESULT";
+                ok = true;
+                return true;
+            }
+            if (verdict.StartsWith("FAIL", StringComparison.OrdinalIgnoreCase))
+            {
+                stage = resultAt > 0 ? text[..resultAt].Trim() : "RESULT";
+                ok = false;
+                return true;
+            }
         }
 
         var okAt = text.IndexOf(" ok=", StringComparison.Ordinal);

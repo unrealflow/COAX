@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Coax.Acp;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Services;
@@ -20,9 +21,8 @@ public sealed class WorkspaceRuntimeOptions
     /// <summary>session_export：(caller, workerId, cwd, includeThoughts, ct) → 导出结果 JSON。</summary>
     public Func<string, string?, string?, bool, CancellationToken, Task<JsonObject>>? ExportSession { get; init; }
 
-    /// <summary>F5：CLI 的 goto / click 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
+    /// <summary>F5：CLI 的 goto 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
     public Action<string, string>? GoTo { get; init; }
-    public Func<string, bool>? Click { get; init; }
 
     /// <summary>F5：file / terminal 命令族落到窗口（同样在 UI 线程，不抢焦点）。</summary>
     public Action<string>? FileOpen { get; init; }
@@ -119,7 +119,6 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
             GoToTarget = options.GoTo,
-            ClickTarget = options.Click,
             AppSnapshotFactory = options.AppSnapshot,
             FileOpenTarget = options.FileOpen,
             FileDiffTarget = options.FileDiff,
@@ -128,6 +127,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalSplitTarget = options.TerminalSplit,
             TerminalSendTarget = options.TerminalSend,
             TerminalIdleProbe = options.TerminalIdle,
+            UiTarget = UiActionRouter.DispatchAsync,
         };
         Bridge.PathSeen = options.PathSeen;
         Wci = new WciIndex(Cwd, message => log(message, "wci"));
