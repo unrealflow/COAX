@@ -87,6 +87,8 @@ public static class CoaxIpcContract
 
         // agent → 客户端（通知）
         public const string SessionUpdate = Coax.Acp.GrokProtocol.SessionUpdate;
+        /// <summary>xAI 扩展方法名的会话更新（上下文压缩事件实测走这条，载荷与 SessionUpdate 同形）。</summary>
+        public const string XaiSessionUpdate = Coax.Acp.GrokProtocol.XaiSessionUpdate;
         public const string SessionNotification = Coax.Acp.GrokProtocol.SessionNotification;
     }
 
@@ -184,6 +186,7 @@ public static class CoaxIpcContract
         new("acp", Acp.TerminalKill, "agent→client", SchemaVersion),
         new("acp", Acp.TerminalRelease, "agent→client", SchemaVersion),
         new("acp", Acp.SessionUpdate, "agent→client", SchemaVersion),
+        new("acp.vendor", Acp.XaiSessionUpdate, "agent→client", SchemaVersion),
         new("acp", Acp.SessionNotification, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionSetup, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.McpServersUpdated, "agent→client", SchemaVersion),

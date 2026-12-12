@@ -5,6 +5,25 @@ using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
+/// <summary>磁盘历史回放结果：显式区分「没有档案」「已回填」「读尾失败」。</summary>
+public enum TranscriptReplayStatus
+{
+    /// <summary>没有可读的 <c>updates.jsonl</c>：调用方走 agent 全量回放。</summary>
+    NoArchive,
+
+    /// <summary>已从磁盘回填会话流。</summary>
+    Restored,
+
+    /// <summary>读尾失败（未应用任何行）：调用方必须决定 agent 正文回放与分页边界。</summary>
+    ReadFailed,
+}
+
+/// <summary>回放结果：<paramref name="Applied"/> 为从磁盘应用的事件条数。</summary>
+public readonly record struct TranscriptReplayResult(TranscriptReplayStatus Status, int Applied)
+{
+    public static TranscriptReplayResult NoArchive => new(TranscriptReplayStatus.NoArchive, 0);
+}
+
 /// <summary>
 /// 会话的控制层：创建 / 载入 / 发送三段编排，加上每个会话自己的更新入队与时间片排空、回放收尾、输入队列续跑。
 /// <para>
@@ -163,13 +182,17 @@ public sealed class SessionController
         // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
         // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
         // 历史正文直接取 Grok 的 updates.jsonl：先按尾部窗口重建会话流，再让 agent 只恢复上下文。
-        var restored = 0;
+        var replayResult = TranscriptReplayResult.NoArchive;
         if (loadSessionId is not null)
         {
             runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
             if (runtime.Transcript is not null)
-                restored = await runtime.Controller.ReplayTranscriptAsync().ConfigureAwait(true);
+                // agent 载入会把整段历史再推一遍：读尾失败时游标归 0，避免磁盘分页重复读尾部。
+                replayResult = await runtime.Controller.ReplayTranscriptAsync(agentReplaysBody: true)
+                    .ConfigureAwait(true);
         }
+        var restored = replayResult.Applied;
+        var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
         runtime.Replaying = loadSessionId is not null && restored == 0;
         runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
         if (restored > 0) runtime.SuppressReplay = true;
@@ -177,7 +200,9 @@ public sealed class SessionController
         // 本地历史已回填时不加提示（行已经在屏幕上）。
         var replayNotice = loadSessionId is null || restored > 0
             ? null
-            : new SystemRow("正在载入历史会话…（重放历史消息）");
+            : replayReadFailed
+                ? new SystemRow("Grok 会话档案读取失败，本次由 agent 重放历史…")
+                : new SystemRow("正在载入历史会话…（重放历史消息）");
         host.OnSessionStarting(workspace, runtime, replayNotice);
         // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
         if (loadSessionId is not null && restored == 0) host.BeginReplayBanner(workspace, runtime);
@@ -281,30 +306,57 @@ public sealed class SessionController
     /// <summary>
     /// 从 Grok 的 <c>updates.jsonl</c> 尾部窗口重建会话流：与 live 回放共用
     /// <see cref="ISessionControllerHost.ApplyUpdate"/>，按 8 ms 时间片让出 UI。
-    /// 返回应用的事件条数；0 表示没有档案（调用方保留 agent 重放路径）。
+    /// 返回结果显式区分「没有档案」「已回填」「读尾失败」，调用方据此决定 agent 回放策略。
+    /// <paramref name="agentReplaysBody"/> 为 true 表示读尾失败后调用方会采信 agent 全量回放正文。
     /// </summary>
-    public async Task<int> ReplayTranscriptAsync()
+    public async Task<TranscriptReplayResult> ReplayTranscriptAsync(bool agentReplaysBody = false)
     {
-        if (Runtime.Transcript is not { } log) return 0;
+        if (Runtime.Transcript is not { } log) return TranscriptReplayResult.NoArchive;
         TranscriptSlice slice;
+        // 先取长度再读尾；catch 里不得再碰 log.Length（档案 Open 后被删除 / 权限变化会让长度读取本身抛错）。
+        var tailLength = 0L;
         try
         {
-            slice = log.ReadTail();
+            tailLength = log.Length;
+            slice = log.ReadTail(tailLength);
         }
         catch (Exception ex)
         {
             _host.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
-            return 0;
+            Runtime.TranscriptCursor = tailLength;
+            Runtime.TranscriptPageEnd = tailLength;
+            Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
+            return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
+        }
+
+        if (slice.Failed)
+        {
+            // 尾部窗口连一条完整行都没拿到（回退扩读耗尽）：不能把扫描起点当成页首游标写回，
+            // 否则会跳过其后的内容。先保留尾页位置作为磁盘重试点；
+            // 若调用方随后采信 agent 全量回放，则把游标归 0，避免尾部事件被再读一遍。
+            _host.PostAgentLog($"[session] Grok 档案尾部读取失败（未应用任何行）：{log.Path} " +
+                               $"cursor={Runtime.TranscriptCursor} tail={slice.PageEnd}");
+            Runtime.TranscriptCursor = slice.PageEnd;
+            Runtime.TranscriptPageEnd = slice.PageEnd;
+            Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
+            return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
         }
 
         Runtime.Replaying = true;
         Runtime.ReplayCount = 0;
+        // 游标先落到尾页起点：补齐 / 预算裁剪都从这里继续向前读。
+        Runtime.TranscriptCursor = slice.StartOffset;
+        Runtime.TranscriptPageEnd = slice.PageEnd;
         var sliceWatch = System.Diagnostics.Stopwatch.StartNew();
         var applied = 0;
         for (var i = 0; i < slice.Count; i++)
         {
             if (slice.ParseAt(i) is not { } update) continue;
+            var firstNew = Runtime.Rows.Count;
+            var sourceOffset = slice.OffsetOf(i);
             _host.ApplyUpdate(Runtime, update);
+            // 这一条事件物化出的行都记下源偏移：预算裁头行时游标能推进到最早保留行。
+            for (var r = firstNew; r < Runtime.Rows.Count; r++) Runtime.Rows[r].SourceOffset = sourceOffset;
             applied++;
             if (sliceWatch.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
             sliceWatch.Restart();
@@ -315,8 +367,6 @@ public sealed class SessionController
         FlushStreamingRows(Runtime);
         Runtime.AssistantRow?.FinalizeStreaming();
         Runtime.EnforceRowBudget();
-        // 游标必须先落到尾页起点：补齐函数从这个游标继续向前读。
-        Runtime.TranscriptCursor = slice.StartOffset;
         // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
         // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
         if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
@@ -325,8 +375,9 @@ public sealed class SessionController
         // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
         Runtime.SuppressReplay = true;
         StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
-                        $"chars={Runtime.RowChars} start={slice.StartOffset}");
-        return applied;
+                        $"chars={Runtime.RowChars} start={slice.StartOffset} cursor={Runtime.TranscriptCursor} " +
+                        $"heapMb={GC.GetTotalMemory(false) / 1048576} privMb={MemoryGuard.PrivateMb}");
+        return new TranscriptReplayResult(TranscriptReplayStatus.Restored, applied);
     }
 
     // ───────────────────────────── 载入 ─────────────────────────────
@@ -350,9 +401,12 @@ public sealed class SessionController
         _host.PrepareLoadState(runtime);
         // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
         runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
-        var restored = runtime.Transcript is null
-            ? 0
-            : await runtime.Controller.ReplayTranscriptAsync().ConfigureAwait(true);
+        var replayResult = runtime.Transcript is null
+            ? TranscriptReplayResult.NoArchive
+            // 读尾失败时按本次是否采信 agent 正文决定分页边界（见 OnTranscriptTailReadFailed）。
+            : await runtime.Controller.ReplayTranscriptAsync(agentReplaysBody: replay).ConfigureAwait(true);
+        var restored = replayResult.Applied;
+        var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
         // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
         runtime.LoadingSessionId = sessionId;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
@@ -374,9 +428,13 @@ public sealed class SessionController
         // 回放期会话流是空的，先给一行可见提示，收尾时移除；本地历史已回填时不加提示。
         var notice = restored > 0
             ? new SystemRow("已从 Grok 会话档案恢复最近消息，正在续接上下文…")
-            : new SystemRow(replay
-                ? "正在载入历史会话…（重放历史消息）"
-                : "正在续接历史会话…（装载上下文）");
+            : replayReadFailed
+                ? new SystemRow(replay
+                    ? "Grok 会话档案读取失败，本次由 agent 重放历史…"
+                    : "Grok 会话档案读取失败，未能恢复最近消息（可点「显示更早」重试）")
+                : new SystemRow(replay
+                    ? "正在载入历史会话…（重放历史消息）"
+                    : "正在续接历史会话…（装载上下文）");
         runtime.Rows.Add(notice);
         if (restored > 0) _host.RebuildDisplayWindow(runtime);
         StartTrace.Mark($"session.load.in-agent local={runtime.LocalId} target={sessionId} replay={(replay ? 1 : 0)}");

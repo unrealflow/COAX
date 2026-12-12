@@ -3,10 +3,10 @@ namespace Coax.Acp;
 /// <summary>
 /// 每会话内存预算的唯一来源（2026-12-08 内存对照 P4 / §4 建议 3）。
 /// <para>
-/// 统一降级顺序：<b>行对象先裁</b>（渲染窗口 → 磁盘档案）→ <b>进程字节租约超限继续裁</b>
+/// 统一降级顺序：<b>行对象先裁</b>（渲染窗口）→ <b>进程字节租约超限继续裁</b>
 /// （<see cref="PerSessionReservedBytes"/>）→ <b>工具正文落盘</b> → <b>摘要</b>
 /// （第三态由 <c>SessionRuntime.CompactionSummary</c> 维护，上限见 <see cref="SummaryChars"/>）。
-/// 各层预算由这里给出，避免「行 120 万字符 / 档案 150 万 / 回放 100 万」各写各的。
+/// 历史正文只有 Grok 的 <c>updates.jsonl</c> 一份，被裁的行不再另存。
 /// </para>
 /// </summary>
 public static class SessionMemoryBudget
@@ -50,30 +50,8 @@ public static class SessionMemoryBudget
     /// <summary>会话记录层正文总量上限（字符）。</summary>
     public const long TranscriptChars = 1_000_000;
 
-    /// <summary>磁盘档案保留的行数（档案不再占托管堆，只索引段文件）。</summary>
-    public const int ArchiveRows = 4_000;
-
-    /// <summary>磁盘档案单个段文件的行数：回收与回读都以段为粒度。</summary>
-    public const int ArchiveSegmentRows = 128;
-
-    /// <summary>磁盘档案单个段文件的正文预算：大行也能按段淘汰，不会一个段顶满总预算。</summary>
-    public const long ArchiveSegmentChars = 256_000;
-
-    /// <summary>磁盘档案保留的正文字符总量。</summary>
-    public const long ArchiveChars = 1_500_000;
-
     /// <summary>压缩摘要（第三态）的正文上限：只保留早期请求片段与工具计数。</summary>
     public const int SummaryChars = 1_000;
-
-
-    /// <summary>
-    /// 档案写链待写快照的行数上限：与档案自身行数上限同值，写链积压永远不会超过
-    /// 「档案本来允许保留的量」；慢盘时超出即丢弃最新快照，避免无界积压。
-    /// </summary>
-    public const int ArchivePendingRows = ArchiveRows;
-
-    /// <summary>档案写链待写快照的正文上限（字符）；与档案正文字符上限同值。</summary>
-    public const long ArchivePendingChars = ArchiveChars;
 
     /// <summary>每个终端的回滚行数。</summary>
     public const int TerminalScrollback = 5_000;

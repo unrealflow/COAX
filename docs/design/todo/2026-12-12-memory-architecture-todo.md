@@ -185,7 +185,14 @@
 
 ## 7. 本轮落地状态（2026-12-12）
 
-已落地的是 §3.5 的观测面与 §4 的 P0 前置项，P1–P5 的主体重构仍按阶段推进：
+**2026-12-13 收口**：代码层（稀疏索引 / 分块读 / 删除双档案 / 失败页不推进游标 / 页级记账 / 控制器入口回归）已落地并通过 Reviewer；三项硬门槛仍未达——任意历史位置首帧实测 46–122 ms（≤16 ms 未达）、巨行页源读 5 MB 记账（每页 ≤2 MB 未达）、全进程分配事件级证据缺失（当前只有 LOH 代理口径）。阻塞点在 P2 行模型原语化 / P3 增量解析；P5 需真实 3 天长跑。P1 状态保持未完成。
+
+已落地的是 §3.5 的观测面、§4 的 P0 前置项；**P1 仍为未完成**：读取层已无页级分配，记账与回退边界（第三轮）已整改，
+失败页不再推进游标、读尾失败与 agent 回放的分页边界已对齐（第四轮），读尾异常路径不再重抛（第五轮）；
+「任意历史位置首帧 ≤16 ms」本轮实测 46.3–122.3 ms 未达，性能门槛留给 P2 行模型 / P3 增量解析；
+「每页源读取 ≤2 MB」在含 >2 MB 单行的页上实测 5.0 MB（行边界扩读 + 回退探测），
+是否把巨行页列为产品例外需用户裁决；「进程生命周期内 >4 MB 托管分配为 0」目前只有读页相位的 GCAllocationTick 事件级读数。
+P2–P5 按阶段推进：
 
 | 项 | 落点 | 证据 |
 |---|---|---|
@@ -194,13 +201,221 @@
 | P0-2 收口回合后 GC | 同上：`MaintenanceInterval` 3 s → 10 s、`IdleMaintenanceMs=5000`、`AllocRateTriggerMbPerSec` 6 → 8、维护路径移除 `GC.WaitForPendingFinalizers()`、收尾 5 s 内不追加 gen2 | 同上 |
 | P0-5 commit 门闩 | 同上：`CompactDue` 增加 `PrivateMb >= CommitCompactMb`（默认 600，`COAX_MEM_COMMIT_COMPACT_MB` 覆盖）；`ServicePending`、`MaybeCompactWhenIdle`、`CompactDue` 共用 `OverCompactThreshold`；空闲时 `MaybeCompactWhenIdle` 在 commit 超线且无待办时自行置待办 | `MemoryGuardCompactTests`：`PrivateMb=CommitCompactMb+1、gap=frag=0` 触发 + 冷却；`git diff Services/MemoryGuard.cs` |
 | P0-立即：删除手动换页 | `Services/MemoryGuard.cs`：删除 `SetProcessWorkingSetSize` P/Invoke、`TrimWorkingSet`、`MaybePage`、`MaybeEmergencyPage`、`TrimWorkingSetNow`、`RequestPage`、`PageRecoverAtTicks` 与 `COAX_MEM_*PAGE*` 常量；`WorkerLoop` 不再调用换页；`Trim(force)` 只投递 `RequestFinishCollect`；`_windowMinimized` 只作日志。`HibernationService`、`MainWindow.Lifecycle`、`TranscriptVirtualizingPanel`、`HibernationTests` 同步收口 | 全仓 `rg "TrimWorkingSet\|SetProcessWorkingSetSize\|EmptyWorkingSet\|MaybePage"` 仅历史文档命中；`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` 0 warning / 0 error；`dotnet test desktop/Coax.Desktop.Tests` 210/210 |
-| P1 稀疏索引 + 映射窗口 | 未落地：`GrokTranscriptLog.WindowBytes` 仍为 24 MB 整段读；无 `updates.idx` | `Services/GrokTranscriptLog.cs:15` |
-| P1 删除 `SessionArchive` | 未落地：`ViewModels/SessionArchive.cs` 仍在，两套复活语义未合并 | 文件存在 + `Rows.cs` 引用 |
+| P1 稀疏索引 + 分块读 | 修复轮已落地，验收未完成：`TranscriptLineIndex` + `updates.idx`（每 64 行锚点，锚点逐一校验落在换行后，源文件截短自动重建）；`TranscriptSlice` 只存每行绝对 `(Offset, Length)` + 复用文件句柄，顺序扫描只用一块 256 KB 租缓冲（无页级 `new byte[]`），`ParseAt` 按行读：≤256 KB 一次租块，大行按 256 KB 分块拼 `ReadOnlySequence` 解析；单页 `WindowBytes=2 MB` / `WindowLines=800`；空窗口向文件头回退找行首，>2 MB 行不再吞掉更早历史；第三轮补齐 `ByteLength/WindowBytes/ExtraBytes` 全量记账与回退耗尽保护；第四轮失败页不再推进游标。298 MB 会话实测 `idxMs=2`、普通页 `extra=0` 且 ≤2 MB、`peakRent=262,144 B`，「任意历史位置首帧 ≤16 ms」实测 46.3–122.3 ms 未达；2.5 MB 单行页源读 5,000,620 B（window 2,500,154 + extra 2,500,466），超「每页 ≤2 MB」口径 | `GrokTranscriptLogTests` 11 例 + `TranscriptRevealTests` 6 例；`Spike transcript` 的 `TRANSCRIPT-GIANT-PAGE / ALLOC-* / EQ-PAGES / LOH / REAL-*`；原始日志见 §7.4 / §7.5 |
+| P1 删除 `SessionArchive` | 已落地：`SessionArchive.cs` 与 `ArchiveScenario.cs` 删除；`RestoredFromTranscript/RevealedFromArchive` 合并为 `FromTranscript`；被裁行直接丢弃；休眠从源文件重载，且测试断言目录无新增正文、源文件哈希不变、逐行内容一致 | `rg SessionArchive\|ArchivedRemaining` 无源码命中；`HibernationTests` / 245 单测 |
 | P2 行模型原语化 | 未落地：行仍是 `ObservableObject` 对象图 | `ViewModels/Rows.cs` |
 | P3 增量解析 | 未落地 | — |
 | P4 原生 / 合成归属 | 未落地：仅 `MemAttrib` 人工取证记录 | — |
 
 复测口径：P0-1 / P0-2 / P0-5 的本机带 PDB 开发版读数见 `2026-12-12-perf-cpu-memory-vs-dsh-todo.md` §5。未测边界：可见桌面下的回合后 CPU、真实 agent 长跑峰值 `priv`、AOT 产物。
+
+### 7.1 P1 落地与读数（2026-12-12）
+
+> 本小节是首轮落地时的读数；复审整改后的口径与数字以 §7.2 为准。
+
+- **稀疏行索引**：`Services/GrokTranscriptLog.cs` 新增 `TranscriptLineIndex`（sidecar `updates.idx`，每 64 行一条 `(lineNo, byteOffset, seq)`）。首次后台顺序扫描（可取消），之后按文件增长只追加尾部；块尾残行留到下次扫描；目录不可写时退化为内存索引、不抛错；sidecar 截断 / 格式不符时自动重建。
+- **分块随机读**：`ReadTail/ReadBefore` 改为 `RandomAccess.Read` 按 ≤256 KB 分段（一块一个精确长度数组，一页 2 MB 由 8 块拼成）；单页上限 `WindowBytes = 2 MB`、`WindowLines = 800`。索引有锚点时按锚点（真实行首）对齐；没有锚点时按 `SplitLines` 残行规则跳过首行半行，不丢页间内容。每页打 `transcript.page start= bytes= lines= chunks= maxChunk=`。
+- **删除复制层**：`ViewModels/SessionArchive.cs`、`Coax.Spike/ArchiveScenario.cs` 删除；`SessionRuntime` 去掉 `_archive`、`MaxArchivedRows/Chars`、`ArchivedRemaining`、`RevealArchivedAsync/ReturnArchived`；被预算裁掉的行直接丢弃。`RestoredFromTranscript/RevealedFromArchive` 合并为 `TranscriptRow.FromTranscript`；`SessionMemoryBudget` 删除 `ArchiveRows/ArchiveChars/ArchiveSegment*`；`Program.cs` 去掉 `SweepStale`；Spike 场景表与 `AGENT.md` 同步。
+- **横幅 / 翻页口径**：「显示更早」一律走 `RevealTranscriptPage`（源文件字节游标）；`HiddenEarlierCount = clamp(RowWindowStart) + GrokTranscriptLog.LinesBefore(TranscriptCursor)`，只看源文件，不再受裁剪次数影响。索引未覆盖游标时先报下界，后台建好后 `SessionStreamViewModel` 刷新一次。
+- **休眠**：`ReleaseTranscriptForHibernation` 清空行（不再落第二份正文），并把 `TranscriptCursor` 放到当前文件尾；唤醒由 `RestoreAfterHibernationAsync` 走 `LoadEarlierCommand`，从源文件重读该页。`Stream.ForgetDisplaySnapshot` 释放归一快照里的行引用（否则正文被快照拖住、托管堆不降）。
+- **取证**：
+  - `build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → exit 0，`0 Warning(s) / 0 Error(s)`。
+  - `dotnet test desktop/Coax.Desktop.Tests/Coax.Desktop.Tests.csproj --nologo` → `Failed: 0, Passed: 240, Total: 240`。新增 `GrokTranscriptLogTests` 5 例（锚点=真实行首、单页 ≤2 MB / 800 行、追加只补尾部、残行、不可写目录退化）；`HibernationTests` 改为「释放后 Rows 为空 + 托管堆下降」与「从源文件重载 400 行 + 草稿」。
+  - `Coax.Spike transcript`（`COAX_TRANSCRIPT_REAL=01a2559e-d8d3-7940-99b5-0353a1d0e882`，`updates.jsonl` 298,601,832 B）→ `RESULT: PASS`：`TRANSCRIPT-REAL-TAIL lines=199 updates=181 pageBytes=1,033,251 idxMs=751 anchors=449 ms=11`；`TRANSCRIPT-REAL-PAGES pages=20 maxPageBytes=2,097,152`，游标回退约 34 MB。
+  - 285 MB 会话 `run.ps1 -LoadSession … -Shot … -ShotExit`（`COAX_START_TRACE`）：`transcript.replay applied=211 rows=247 chars=720,585 heapMb=104 privMb=302`；读页 `transcript.page bytes=2,097,152 / 2,053,902 / 1,846,881 / 1,902,528 / 1,982,894`，全部 ≤ 2 MB；载入后 `memory.tick pwsp=393 ws=547 priv=476 comm=253 frag=94 loh=4/0`。
+  - 探针：`shot fold`（快档）`35/35`、`shot md-cards`（快档）`5/5`。
+- **未验证**（2026-12-12 复审后状态，读数见 §7.2）：
+  - 任意历史位置首帧 ≤ 16 ms：已量真实宿主，`transcript.reveal` 31.8–134.4 ms，**未达**；需要 P3 增量解析 / 解析移出 UI 线程才能收口。
+  - 「进程生命周期内 > 4 MB 托管分配为 0」：读页路径已无 >256 KB 单块；全进程只有 LOH 采样代理口径（Spike 强制压缩后 393,328 B，真实宿主流转态 `loh=4/0`），未做分配事件级取证。
+  - `LiveRows` / `LiveChars` 仍作为渲染预算保留（P2 行模型原语化后再按 §5 删除）；当前 400 行对象图仍是首屏堆大头。
+  - 真实 agent 长跑峰值 `priv`、AOT 产物未测。
+
+
+### 7.2 P1 复审整改（2026-12-12，修复轮）
+
+复审结论 `VERDICT:FAIL`（无 P0）。本轮只改 P1 与必须闭环的 P2，未触碰 P2/P3 行模型、流式解析与 P4。
+
+- **P1-1 偏移基准**：`TranscriptSlice` 改存分段块与绝对行区间，`OffsetOf(i)` 直接返回 `_lines[i].Start`（源文件绝对偏移），不再用「页首偏移 + 缓冲内偏移」重复加首行。新增 `OffsetOf_MatchesWholeFileReference_OnAnchoredAndUnalignedPages`：锚点页与非锚点页逐行对照整段切行结果。
+- **P1-2 预算裁剪与游标**：`TranscriptRow.SourceOffset` 在回放 / 翻页时记录事件绝对偏移；`TrimToCore` 丢弃头行后把 `TranscriptCursor` 推进到最早保留行（整页裁空时推到尾页 `TranscriptPageEnd`）。`ReplayTranscriptAsync` 先设尾页游标再回放，回放中裁剪不再被末尾赋值覆盖。新增 `TrimAdvancesSourceCursorToEarliestKeptRow`（超过 1600 受保护前缀后裁 400 行，横幅计数与游标一致）与 `TwentyPages_AreContiguousAndContentMatchesSource`（9000 行源文件连续 20 页 × 400 行：偏移递增、无重复、正文逐行一致、游标为真实行首）。
+- **P1-3 单块分配**：`ReadBytes`（`new byte[2 MB]`）删除，改为 `ReadChunks` 分段（每块 ≤256 KB，块数 = ⌈页字节/256 KB⌉）。`TranscriptSlice` 暴露 `ChunkCount` / `MaxChunkBytes`；单测断言 `MaxChunkBytes ≤ 256 KB` 且块数吻合。行解析：单块内零拷贝 `JsonNode.Parse(ReadOnlySpan<byte>)`，跨块才租一条行长的临时缓冲（避免 `JsonDocument` 生命周期被延迟消费的事件持有，曾导致 crash）。
+- **P1-4 生命周期取消**：`GrokTranscriptLog` 持有 `CancellationTokenSource`，首扫与 `WakeIndex` 共用；`Cancel()` 由 `SessionRuntime.Transcript` setter / `ResetTranscript` 在换源、清空时调用；`EnsureBuilt` 吞掉 `OperationCanceledException` 并落盘已完成部分。新增 `Cancellation_StopsScan_AndReopenRecoversFromSidecar`（12000 行取消后重开补全索引）。
+- **P1-5 截短与 sidecar 校验**：扫描前发现 `_scanCursor > 源长度` 即清空索引、截断 sidecar 并从头重建；sidecar 加载校验每条锚点行号 / 偏移 / 序号严格递增、偏移不越过 header、且锚点前一字节为换行（等长源替换也会失效重建）；修正了此前把隐式 `(0,0)` 当首条导致 sidecar 永不复用的错误。新增 `Truncation_RebuildsIndexAndSurvivesReopen`（截到 100 行、重追加到 150 行、写坏锚点后自动重建）。
+- **P1-6 取证口径**：
+  - Spike 新增 `TRANSCRIPT-EQ-PAGES`：合成 30,000 行（约 6 MB）档案，新读取器连续 20 页与「整段 `ReadAllBytes` + 切行」逐行 / 逐游标比对，全部相等。
+  - 新增 `TRANSCRIPT-LOH`（代理口径）：强制 LOH 压缩后存活 `393,328 B`（< 4 MB）。真实宿主载入后的流转态采样 `loh=4/0`。
+  - 真实宿主「任意历史位置首帧」：`transcript.reveal` 六次分别为 `96.7 / 38.5 / 65.0 / 134.4 / 131.9 / 31.8 ms`（含回填与用户翻页），**未达 ≤16 ms**；`first.frame` 启动 2.9 s 与历史位置无关。该项按原验收保持未完成，留给 P3 增量解析 / 解析离开 UI 线程。
+- **P2-1 死代码**：删除无调用方的 `ToolRow.SnapshotForArchive()`；`RowSnapshot` / `RowSnapshotJson` / `SessionRuntime` / `MainWindow.FoldProbe` 中「归档 / 档案预算 / 裁进档案」措辞改为快照 / 行预算 / 预算裁剪。`Snapshot()` 与 `AdoptSpilledOutput` 保留（压缩检查点恢复与持久日志仍用）。
+- **P2-2 休眠取证**：`HibernationTests` 增加会话目录「相对路径 + SHA256」快照、源 `updates.jsonl` 哈希、释放前 / 唤醒后逐行（身份 + 正文）对照；断言释放与唤醒均无新增正文文件、源文件字节不变。
+
+**原始日志**（`artifacts/` 被 `.gitignore` 忽略，保留在本机）：
+
+| 证据 | 路径 |
+|---|---|
+| 构建 | `artifacts/p1/2026-12-12/build.log` |
+| 全量单测 | `artifacts/p1/2026-12-12/test.log` |
+| Spike transcript（含真实 298 MB 会话） | `artifacts/p1/2026-12-12/spike-transcript.log` |
+| 真实宿主载入 + 翻页 trace | `artifacts/p1/2026-12-12/shot-load-trace.log`、`shot-load-run.log`、`shot-load/` |
+| md-cards 快档 | `artifacts/p1/2026-12-12/probe-md-cards.log` |
+| fold 快档 | `artifacts/p1/2026-12-12/probe-fold.log` |
+
+**本轮读数**：
+
+- 构建：`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → exit 0，`Build succeeded / 0 Warning(s) / 0 Error(s)`（`build.log`）。
+- 单测：`Passed: 245, Failed: 0, Total: 245`（24 s）；净增 5 例（偏移对照、预算裁剪游标、20 页连续性、取消恢复、截断重建）。
+- Spike：`RESULT: PASS`；`TRANSCRIPT-REAL-TAIL idxMs=9 anchors=449 lines=199 pageBytes=1,033,251`；`TRANSCRIPT-REAL-PAGES pages=20 maxPageBytes=2,097,152 maxChunk=262144`；`TRANSCRIPT-EQ-PAGES pages=20 equal=True`；`TRANSCRIPT-LOH lohBytes=393328`。
+- 真实宿主 298.6 MB 会话：`transcript.page ... chunks=4-8 maxChunk=262144`；`transcript.replay applied=181 rows=374 chars=916,844 start=297,568,581 cursor=293,886,023 heapMb=107 privMb=313`；载入后稳定 `memory.tick pwsp=443 ws=597 mb=532 comm=307 frag=17 loh=4/0`（`mb` 为专用提交）；翻页页字节 `1,795,378 / 1,887,180 / 1,846,881 / 1,902,528 / 1,982,894 / 1,356,596`，均 ≤2 MB。
+- 探针：`md-cards` 快档 5/5；`fold` 快档 35/35。
+
+**未验证 / 未达**：
+
+- 任意历史位置首帧 ≤16 ms：实测 31.8–134.4 ms，未达；属 P3 增量解析范围，P1 状态保持未完成。
+- 「全进程 >4 MB 托管分配为 0」只有 LOH 存活采样（<4 MB）与单块上限断言，未做分配事件级（ETW / `GCAllocationTick`）取证。
+- `LiveRows` / `LiveChars` 仍作为渲染预算保留（P2 范围）；真实 agent 长跑峰值 `priv`、AOT 产物未测。
+
+
+
+### 7.3 P1 复审第二轮整改（2026-12-12，读取层去页级分配）
+
+- **P1-2 单块 ≤256 KB**：`TranscriptSlice` 不再持有 2 MB 字节块，只存每行绝对 `(Offset, Length)` 与页尾；`ReadSlice` / `ScanLines` 复用**一块** ≤256 KB 的 `ArrayPool` 租缓冲顺序扫行（不再 `new byte[want]`，也不拼页级数组）；`ParseAt` 按行读：行 ≤256 KB 租一块一次 `RandomAccess.Read` 后 `JsonNode.Parse`；行 >256 KB 按固定 256 KB 租块分次读、拼 `ReadOnlySequence<byte>` 交给 `JsonDocument.Parse`，`RootElement.Clone()` 后再归一（存活于事件 → 不重演 document 生命周期崩溃）。`GrokTranscriptLog.PeakRentBytes` 记录全路径单块租用峰值。
+- **P1-3 跨页大行 / 空页游标**：`ReadSlice` 发现窗口空且未到文件头时，`FindLineStartBefore` 向文件头回退找到包含该位置的行首再扫，可跨多个窗口；`SessionStreamViewModel` 空页分支改为 `TranscriptCursor = slice.StartOffset`（读取器只在真实文件头返回空页），不再无条件清 0。新增 >256 KB 跨块解析、2.5 MB 巨行连续翻页、巨行经 `LoadEarlierCommand` 不中断三个回归。
+- **P2 注释**：`Rows.cs`「裁剪归档时随快照保留」→「预算裁剪时随快照保留」；`HibernationTests`「释放不再等归档写链」→「释放不再等待额外写入」。
+- **P2 状态**：未开始（本轮只处理 P1 与措辞）。
+
+**原始日志**（`artifacts/` 被忽略，保留本机）：
+
+| 证据 | 路径 |
+|---|---|
+| 构建 | `artifacts/p1/2026-12-12/build.log` |
+| 全量单测 | `artifacts/p1/2026-12-12/test.log` |
+| Spike transcript（真实 298 MB 会话 + 6 MB 等价 + 2.5 MB 巨行） | `artifacts/p1/2026-12-12/spike-transcript.log` |
+| 真实宿主载入 / 翻页 trace | `artifacts/p1/2026-12-12/shot-load-trace.log`、`shot-load/` |
+| md-cards / fold 快档 | `artifacts/p1/2026-12-12/probe-md-cards.log`、`probe-fold.log` |
+
+**本轮读数**：
+
+- 构建：`Build succeeded / 0 Warning(s) / 0 Error(s)`；单测 `Passed: 248, Failed: 0`（24 s，净增 3）。
+- Spike：`RESULT: PASS`；`TRANSCRIPT-REAL-TAIL idxMs=2 anchors=449 lines=199 pageBytes=1,033,251`；`TRANSCRIPT-REAL-PAGES pages=20 maxPageBytes=2,097,152 maxChunk=262144 peakRent=262144`；`TRANSCRIPT-EQ-PAGES pages=20 equal=True`；`TRANSCRIPT-LOH lohBytes=655,528`（先于巨行夹具采样）；`TRANSCRIPT-GIANT-PAGES pages=3 lines=5 giant=1 peakRent=262144 cursor=0`；`TRANSCRIPT-GIANT-PARSE parsed=2,500,000`。
+- 真实宿主 298.6 MB：`transcript.replay applied=181 rows=374 chars=916,844 start=297,568,581 cursor=293,886,023 heapMb=101 privMb=308`；页字节 1,033,251 / 1,795,378 / 1,887,180 / 1,846,881 / 1,902,528 / 1,982,894 / 1,356,596，`peakRent=262,144`；稳定 `memory.tick pwsp=455 ws=609 mb=541 comm=313 frag=31 loh=4/0`（`mb`=专用提交）。
+- 真实宿主首帧：`transcript.reveal` 100.5 / 41.9 / 95.6 / 110.1 / 109.5 / 15.0 ms，**未达 ≤16 ms**；阻塞点是单条事件 JSON 解析与行物化（P2 行模型 + P3 增量解析），不是读页分配。
+- 探针：`md-cards` 快档 5/5；`fold` 快档 35/35。
+- `git diff --check` 退出码 0。
+
+**未达 / 未验证**：
+
+- 「任意历史位置首帧 ≤16 ms」仍未达（本轮如实读数），P1 保持未完成；下一档需 P2 行模型原语化 / P3 增量解析。
+- 「>4 MB 托管分配为 0」仍只有 LOH 存活代理口径（655 KB 与流转态 `loh=4/0`）与单块租用 ≤256 KB 断言，未做分配事件级取证。
+- 真实 agent 长跑峰值专用字节、AOT 产物未测；`LiveRows` / `LiveChars` 仍作为渲染预算（P2 范围）。
+
+### 7.4 P1 复审第三轮整改（2026-12-12，记账与回退边界）
+
+- **P1-1 读页记账**：新增 `ReadMeter`，前向扫描、`FindLineStartBefore` 回退探测、扩窗后的重复扫描全部累计。
+  `TranscriptSlice.ByteLength` = 本次读页真实源读取总量；新增 `WindowBytes`（扫描终点 − 最终扫描起点）与
+  `ExtraBytes`（= ByteLength − WindowBytes，回退探测 / 重复扫描）。`transcript.page` 日志改为
+  `start= end= bytes= window= extra= lines= chunks= maxChunk= peakRent= failed=`。
+  普通页（无超长行）`extra=0`；2.5 MB 单行页实测 `window=2,500,154 extra=2,500,466 bytes=5,000,620 chunks=20`，
+  日志不再低报 I/O。是否允许巨行页超过「每页源读取 ≤2 MB」属验收口径，留给用户裁决；本轮不改门槛、不标 P1 完成。
+- **P1-2 回退上限**：`guard < 4096` 改为按文件大小推导（`⌈fileLen/256 KB⌉+2`），每次回退至少推进一块；
+  耗尽时 `TranscriptSlice.Failed=true` 且 `StartOffset` 保留非零扫描起点，不再构造假文件头 0。
+  `SessionStreamViewModel` 空页分支按 `slice.StartOffset` 回写并记录失败日志，游标不会被误清。
+  新增 `ReadSliceWithBackoff(end, limit)` 内部重载与 `BackoffExhaustion_DoesNotReportFakeFileHead`
+  （3 MB 单行 + 注入 0 步回退：断言 `Failed`、非零 `StartOffset`、记账与块数；随后正常路径仍可翻到真实 0）。
+- **P1-4 分配事件**：`Coax.Spike/AllocationMonitor.cs` 订阅 `Microsoft-Windows-DotNETRuntime` 的 GC 关键字，
+  读 `GCAllocationTick_V4` 的 `AllocationAmount64`，按相位统计最大单次分配事件。
+  - 真实 298.6 MB 会话读页 + 解析相位：`maxEvent=154,008 B events=29`（另一次运行 141,592 / 44）。
+  - 6 MB 等价档案 20 页相位：`maxEvent=262,168 B events=950`。
+  - 巨行解析相位：本次 `events=0`（GCAllocationTick 是预算采样，短相位可能不触发）；Spike 生命周期最大事件
+    16,860,024 B 全部来自测试夹具（`StringBuilder` / 编码 / 夹具字符串），不是读取路径。
+  - 真实宿主进程级（含 UI）事件未取证 → 该项仍未验证；P1 保持未完成。
+- **P1-3 首帧**：本轮未改解析 / 行物化路径，门槛不变。真实宿主 298.6 MB 会话
+  `transcript.reveal` = 104.2 / 52.9 / 46.3 / 122.3 / 97.4 ms（5 次），仍 **未达 ≤16 ms**；
+  阻塞点仍是单条事件 JSON 解析与行物化（P2 / P3）。
+- **P2 状态**：未开始（本轮只处理 P1 记账与边界）。
+
+**原始日志**（`artifacts/` 被忽略，保留本机）：
+
+| 证据 | 路径 |
+|---|---|
+| 构建 | `artifacts/p1/2026-12-12/build-r2.log` |
+| 全量单测 | `artifacts/p1/2026-12-12/test-r2.log` |
+| Spike 构建 / transcript（真实 298 MB + 6 MB 等价 + 2.5 MB 巨行 + 分配事件） | `artifacts/p1/2026-12-12/spike-build-r2b.log`、`spike-transcript-r2b.log` |
+| 分配事件原始 payload（含类型 / 大小，临时诊断） | `artifacts/p1/2026-12-12/spike-alloc-dump.log` |
+| 真实宿主载入 / 翻页 trace | `artifacts/p1/2026-12-12/shot-load-r2-trace.log`、`shot-load-r2-run.log`、`shot-load-r2/` |
+| md-cards / fold 快档 | `artifacts/p1/2026-12-12/probe-md-cards-r2.log`、`probe-fold-r2.log` |
+
+**本轮读数**：
+
+- 构建：`Build succeeded / 0 Warning(s) / 0 Error(s)`；Spike Release 构建同样 0/0。
+- 单测：`Passed: 249, Failed: 0`（24 s，净增 1：`BackoffExhaustion_DoesNotReportFakeFileHead`）。
+- Spike：`RESULT: PASS`；`TRANSCRIPT-REAL-TAIL window=1,033,251 extra=0`；`TRANSCRIPT-REAL-PAGES pages=20 maxPageBytes=2,097,152 maxExtra=0 peakRent=262,144`；
+  `TRANSCRIPT-ALLOC-READ maxEvent=154,008 events=29`；`TRANSCRIPT-ALLOC-EQ maxEvent=262,168 events=950`；
+  `TRANSCRIPT-EQ-PAGES pages=20 equal=True`；`TRANSCRIPT-GIANT-PAGES pages=3 lines=5 giant=1 giantPages=1 maxWindow=2,500,154 maxExtra=2,500,466`；
+  `TRANSCRIPT-GIANT-PARSE parsed=2,500,000`；`TRANSCRIPT-ALLOC-GIANT events=0 sampling=budget`；`TRANSCRIPT-ALLOC-LIFETIME maxEvent=16,860,024`（夹具）。
+- 真实宿主 298.6 MB：`transcript.replay applied=211 rows=247 chars=720,585 start=296,805,421 cursor=294,751,519 heapMb=109 privMb=308`；
+  页字节 2,097,152 / 2,053,902 / 865,496 / 1,846,881 / 1,902,528 / 1,982,894，全部 `extra=0`、`peakRent=262,144`；
+  稳定 `memory.tick pwsp=473 ws=628 mb=556 comm=328 frag=113 loh=4/0`（`mb`=专用提交）。
+- 首帧：`transcript.reveal` 104.2 / 52.9 / 46.3 / 122.3 / 97.4 ms，未达。
+- 探针：`md-cards` 快档 5/5；`fold` 快档 33/33、`failed=0`、`incomplete=false`（`thought.end.chase` 轮数按界面稳定度自适应，总数在 33–35 间浮动）。
+- `git diff --check` 退出码 0。
+
+**未达 / 未验证**：
+
+- 「任意历史位置首帧 ≤16 ms」未达，P1 保持未完成；需 P2 行模型 / P3 增量解析。
+- 「每页源读取 ≤2 MB」在含 >2 MB 单行的页上为 5,000,620 B（window 2.5 MB + 回退 2.5 MB）；等待用户确认是否列为巨行例外。
+- 「进程生命周期内 >4 MB 托管分配为 0」：读页相位事件级最大 154–262 KB；Spike 生命周期最大 16.8 MB 来自夹具；
+  真实宿主进程级 ETW 未取证，GCAllocationTick 为预算采样，不能证明「所有分配事件」。
+- 真实 agent 长跑峰值专用字节、AOT 产物未测；`LiveRows` / `LiveChars` 仍作为渲染预算（P2 范围）。
+
+### 7.5 P1 关闭缺口整改（2026-12-12，失败分支与计量入口）
+
+- **P1-1 失败页不推进游标**：`TranscriptSlice.Failed=true` 时 `SessionStreamViewModel.RevealTranscriptPage`
+  记录错误日志后立即返回，`TranscriptCursor` / `TranscriptPageEnd` 保持进入本页前的值（`StartOffset` 是
+  `end−2 MB` 的扫描起点，写回会跳过中间内容）。
+- **P1-1 读尾失败与 agent 回放的分页边界**：`ReplayTranscriptAsync` 改为返回 `TranscriptReplayResult`
+  （`NoArchive` / `Restored` / `ReadFailed`），调用方不再把 0 当唯一判据；`CreateAsync` 与
+  `LoadAsync(replay: true)` 明确传 `agentReplaysBody: true`，`LoadAsync(replay: false)` 与探针传 false。
+  读尾失败时控制器先把游标放到尾页作磁盘重试点，再由 `SessionRuntime.OnTranscriptTailReadFailed` 决定：
+  采信 agent 全量回放时游标归 0（正文由 agent 推送，磁盘分页不得再从文件尾重复读）；不采信时保留尾页重试。
+  新增 `TranscriptRevealTests.TailFailureWithAgentReplay_DoesNotReinsertTail`：读尾失败 → 边界归 0 →
+  agent 回放三条正文 → 「显示更早」不增行、巨行只一次。
+  另有 `FailedPageKeepsCursor_RetryRevealsEachRowOnce` 覆盖不采信 agent 正文、直接重试磁盘的路径。
+- **P2-2 计量入口**：`GrokTranscriptLog.RentBlock(int minimum)` 统一入口；`TranscriptLineIndex` 通过
+  构造参数注入 `rent`，`LinesBefore` / `ScanChunk` 不再直接 `ArrayPool.Rent`，
+  `PeakRentBytes` 覆盖读页、行解析与索引扫描（单测断言 ≤ `ChunkBytes`）。
+- **P2-2 注释**：`Failed` 注释改为「失败页的 StartOffset 是扫描起点，不得回写；边界由控制器按 agent 回放策略决定」；
+  `ChunkCount` / `MaxChunkBytes` 改为「本次读页累计逻辑块（含回退探测与重复扫描）」；
+  `TranscriptScenario` 的「裁剪只有内存档案」改为「新会话无磁盘 Transcript，预算裁剪只处理内存行」；
+  `Rows.cs` / `HibernationTests` 的「裁剪归档 / 归档写链」已在第二轮清除，本轮 `rg 归档` 无命中。
+- **P2 状态**：未开始（本轮只处理上述缺口）。
+
+**本轮读数**（`artifacts/p1/2026-12-12/build-r4.log`、`test-r4.log`）：
+
+- 构建：`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → exit 0，`0 Warning(s) / 0 Error(s)`。
+- 单测：`Passed: 251, Failed: 0`（24 s；净增 1 例完整链路回归；两条游标回归按名过滤 2/2 通过）。
+- 本轮未跑探针与 Spike（任务自测要求为构建 + 单测）；P1 性能门槛仍由 §7.4 读数记录，留给 P2/P3。
+- `git diff --check` 退出码 0；未做 git 写操作。
+
+### 7.6 P1 收尾整改（2026-12-12，ReadTail 异常路径）
+
+- **P1 ReadTail 异常不再重抛**：`GrokTranscriptLog` 新增 `ReadTail(long length)`；`ReplayTranscriptAsync`
+  在 `try` 内先取 `log.Length` 再读尾，`catch` 只使用已取得的 `tailLength`（读失败时为 0），
+  不再二次访问可能抛错的 `Length`。异常与 `Failed` 两条失败路径都走
+  `OnTranscriptTailReadFailed(agentReplaysBody)` 并返回 `TranscriptReplayStatus.ReadFailed`：
+  采信 agent 正文 → 游标 / 页尾归 0；不采信 → 保留已取得的尾页重试点。
+- **P2 注释**：`ChunkCount` / `MaxChunkBytes` 已改为「本次读页累计逻辑块（含回退探测与重复扫描）」，
+  `Failed` 注释已写明扫描起点不得回写（上轮落地，本轮核对无残留「顺序扫描」措辞）。
+- **新增控制器入口回归**：`TranscriptRevealTests.ReplayTranscriptAsync_DeletedFile_ReturnsReadFailed`
+  通过 `runtime.Controller.ReplayTranscriptAsync(...)` 驱动（`DispatchProxy` 测试宿主），
+  Open 后删除 `updates.jsonl`，分别对 `agentReplaysBody=true/false` 断言：
+  不抛异常、返回 `ReadFailed`、`Applied=0`、游标 / 页尾为 0、再次重试仍 `ReadFailed` 且不应用行、
+  之后「显示更早」不重复插入正文。原有手工流程测试保留为补充。
+- **P2 状态**：未开始。
+
+**本轮读数**（`artifacts/p1/2026-12-12/build-r5.log`、`test-r5.log`）：
+
+- 构建：`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → exit 0，`0 Warning(s) / 0 Error(s)`。
+- 单测：`Passed: 252, Failed: 0`（24 s；新增控制器入口回归按名过滤 1/1 通过）。
+- 未跑探针与 Spike（本轮自测要求为构建 + 单测）。
+- `git diff --check` 退出码 0；未做 git 写操作。
 
 ## 8. 2026-12-12 复核整改
 

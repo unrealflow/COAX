@@ -114,6 +114,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-12：上下文压缩卡（真实样本会话 + todo §0 两条事件；隔离 grok-home）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_COMPACTION") == "1")
+            {
+                await RunCompactionProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-04：用户消息 Goal 开关四态（active / paused / done / cancelled）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_GOAL") == "1")
             {

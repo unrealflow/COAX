@@ -93,7 +93,7 @@
 - 唯一入口是仓库根的 `build.ps1` 与 `run.ps1`；参数、默认产物与退出码以脚本头注释为准，本文件不复制。
 - 开发迭代用 `build.ps1 -Dev -Fast`；零额度调试用 `run.ps1`（默认 mock），实发用 `-Live`。
 - 本地迭代默认验证止于 `build.ps1 -Dev -Fast`；`probe.ps1` 与 `Coax.Spike` 默认都不跑，只在做验收证据或改动落在其覆盖点时显式运行。
-- `Coax.Spike` 的显式运行范围限在它已覆盖的契约点（折叠 `fold`、回合/内存 `pressure`、`vm`、归档 `archive`）。
+- `Coax.Spike` 的显式运行范围限在它已覆盖的契约点（折叠 `fold`、回合/内存 `pressure`、`vm`、会话档案 `transcript`）。
   全量 22 个场景只在推送远端前执行一次，耗时约 615 s，其中 `r2` 单项约 527 s（86 %），覆盖回合归属、
   队列背压/溢出、调度门闩与 cron 提醒；CI 的 `aot-gate` 在每次合并时仍跑全量。
 - server 单测同样不进默认迭代（`build.ps1 -Tests` 为显式开关）；改到 server 逻辑时按命名空间过滤跑对应用例，全量留给 CI。

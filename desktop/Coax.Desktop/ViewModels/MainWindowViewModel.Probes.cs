@@ -407,10 +407,10 @@ public partial class MainWindowViewModel
     /// <summary>V2.5：分页窗口状态（总行数 / 可见行数 / 是否还有更早 / 窗口起点）。</summary>
     internal string ProbeWindowState() =>
         $"rows={Rows.Count} shown={DisplayRows.Count} earlier={HasEarlier} hidden={HiddenEarlierCount} " +
-        $"archived={_activeSession?.ArchivedRemaining ?? 0} " +
+        $"sourceHidden={(_activeSession?.Transcript is { } src ? src.LinesBefore(_activeSession?.TranscriptCursor ?? 0) : 0)} " +
         $"floor={_activeSession?.FoldFloor ?? -1} protected={_activeSession?.ProtectedStart ?? -1} " +
         $"realized={_activeSession?.RealizedRenderRows ?? -1} chars={_activeSession?.RowChars ?? 0} " +
-        $"archivedChars={_activeSession?.ArchivedChars ?? 0} revealed={_activeSession?.RevealedRows ?? 0} " +
+        $"revealed={_activeSession?.RevealedRows ?? 0} " +
         $"transcriptCursor={_activeSession?.TranscriptCursor ?? -1} transcriptEarlier={_activeSession?.HasTranscriptEarlier ?? false} " +
         $"label='{LoadEarlierText}' start={_activeSession?.RowWindowStart ?? -1} " +
         $"first={(DisplayRows.Count > 0 ? RowsIndexOf(DisplayRows[0]) : -1)}";

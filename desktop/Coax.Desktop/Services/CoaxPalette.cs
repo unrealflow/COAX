@@ -108,6 +108,9 @@ public sealed record CoaxPalette(
     public static Color Running => Color.Parse("#2f81f7");
     public static Color Purple => Color.Parse("#a371f7");
 
+    /// <summary>上下文压缩橙（ChatACP <c>--nx-compact</c> = VSCode charts.orange，默认 #d18616）。</summary>
+    public static Color Compact => Color.Parse("#d18616");
+
     /// <summary>
     /// 助手气泡底：nx `.next-app .msg.assistant{background:color-mix(editor-inactiveSelectionBackground 42%,transparent)}`。
     /// 宿主不可得时用 VSCode 注册表默认的选中色底 #3a3d41（不透明，等效 alpha 走满 42%）。
@@ -197,6 +200,21 @@ public sealed record CoaxPalette(
         B("CoaxWarn", WarnValue);
         B("CoaxRunning", RunningValue);
         B("CoaxPurple", PurpleValue);
+
+        // 上下文压缩卡（ChatACP `.compaction-*`：橙色强调边 + 顶部 7% 渐变）。
+        var compact = Compact;
+        B("CoaxCompact", compact);
+        B("CoaxCompactEdge", Alpha(compact, 0.80));
+        B("CoaxCompactLine", Alpha(compact, 0.30));
+        B("CoaxCompactHair", Alpha(compact, 0.22));
+        B("CoaxCompactWash", Alpha(compact, 0.07));
+        // 渐变停靠点的 Color 属性要 Color 值，DynamicResource 传画笔会 InvalidCastException。
+        res["CoaxCompactWashColor"] = Alpha(compact, 0.07);
+        B("CoaxCompactTitle", Mix(compact, Text, 0.22));
+        B("CoaxCompactFade", Mix(compact, Text, 0.40));
+        B("CoaxCompactBody", Alpha(Text, 0.04));
+        // 卡片底色：ChatACP `color-mix(fg 3%)` 叠在页面底色上，渐变只覆盖上半截。
+        B("CoaxCompactBase", Alpha(Text, 0.03));
 
         // 用户气泡权威 = extension.js 注入的覆盖规则（它排在 nx 样式表之后，且带 !important）：
         //   `.messages .msg.user{background:color-mix(var(--chatacp-mix-accent) 28%,transparent) !important}`

@@ -709,6 +709,11 @@ public partial class MainWindow : Window
         "agentTermStrip", "agentTermSummary", "agentTermIcon",
         "agentTermRow", "agentTermCmd", "agentTermState", "agentTermMeta", "agentTermGlyph",
         "agentTermStop", "agentTermClear", "agentTermDrawer", "agentTermOutput", "agentRunChip",
+        // 上下文压缩卡：表头 / meta / 展开体 / 滚动区 / 空态 / Memory 的实际属性；
+        // 卡片是 probed 根，内部 mdText 随 underProbed 一起落盘（字号证据）。
+        "compactionRow", "compactionRail", "compactionHead", "compactionIcon", "compactionSpin",
+        "compactionTitle", "compactionMeta", "compactionBody", "compactionScroll",
+        "compactionEmpty", "compactionMemoryBox", "compactionMemory",
     ];
 
     /// <summary>dump 用的短文本（压掉换行、截断），让控件当前值可以直接读出来。

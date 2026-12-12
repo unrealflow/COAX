@@ -2727,6 +2727,116 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 
+  <!-- 上下文压缩卡（ChatACP `.compaction-*`，橙色 nx-compact 语义）。
+       几何对照：1px 橙 30% 全边 + 3px 橙 80% 左轨、圆角 6、顶部 7% 渐变、正文上限 320。 -->
+  <Style Selector="Border.compactionRow">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCompactLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusCompact}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,2" />
+    <Setter Property="Background">
+      <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+        <GradientStop Color="{DynamicResource CoaxCompactWashColor}" Offset="0" />
+        <GradientStop Color="Transparent" Offset="0.46" />
+      </LinearGradientBrush>
+    </Setter>
+  </Style>
+
+  <Style Selector="Border.compactionRail">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactEdge}" />
+    <Setter Property="CornerRadius" Value="6,0,0,6" />
+  </Style>
+
+  <Style Selector="Button.compactionHead">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="7,6,10,2" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+
+  <Style Selector="Button.compactionHead:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactWash}" />
+  </Style>
+
+  <Style Selector="ctl|CoaxIcon.compactionIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactBrush}" />
+  </Style>
+
+  <Style Selector="ctl|CoaxIcon.compactionSpin">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.compactionTitle">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.63" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactTitle}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="TextBlock.compactionMeta">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Border.compactionBody">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactBody}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCompactHair}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Margin" Value="7,4,10,8" />
+    <Setter Property="Padding" Value="7,9" />
+  </Style>
+
+  <Style Selector="ScrollViewer.compactionScroll">
+    <Setter Property="MaxHeight" Value="320" />
+    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+  </Style>
+
+  <!-- MarkdownBlock 内部的 mdText 不继承宿主字号：压缩摘要按 ChatACP `.compaction-body`
+       （font-size 11.5 / line-height 1.5）覆盖，避免列表 / 正文仍落在 13px 档。 -->
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdText">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+
+  <!-- 列表符号 / 任务框与正文同档：mdBullet / mdTask 是并列的 TextBlock，不继承 mdText 的字号。 -->
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdBullet">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdTask">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+
+  <Style Selector="TextBlock.compactionEmpty">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontStyle" Value="Italic" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+
+  <Style Selector="Border.compactionMemoryBox">
+    <Setter Property="Margin" Value="0,8,0,0" />
+    <Setter Property="Padding" Value="0,6,0,0" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+  </Style>
+
+  <Style Selector="TextBlock.compactionMemory">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactFade}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
   <Style Selector="Border.planBox">
     <Setter Property="Width" Value="12" />
     <Setter Property="Height" Value="12" />

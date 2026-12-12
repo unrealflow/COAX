@@ -1,31 +1,111 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using Coax.Acp;
 
 namespace Coax.Desktop.Services;
 
 /// <summary>
 /// Grok 侧的权威会话历史：<c>~/.grok/sessions/&lt;urlencoded-cwd&gt;/&lt;sessionId&gt;/updates.jsonl</c>。
-/// 每行一个 <c>session/update</c> 信封，字段与 stdio 收到的一致；COAX 不再保留自己的历史正文，
-/// 载入与「显示更早」都从这里按字节窗口倒序读（窗口按行对齐，只解压当前页）。
+/// 每行一个 <c>session/update</c> 信封。历史读取 = 稀疏行索引（<c>updates.idx</c>）+ 分块随机读：
+/// 普通页窗口最多 <see cref="WindowBytes"/> / <see cref="WindowLines"/>；窗口整体落在一条超长行内部时
+/// 按行边界向文件头扩读，扩读与重复扫描的字节计入 <see cref="TranscriptSlice.ExtraBytes"/>。
+/// 不再整段 <c>new byte[24MB]</c>。
 /// </summary>
 public sealed class GrokTranscriptLog
 {
-    /// <summary>单页读取的字节上限：够 400 行首屏，也不会把 200 MB 会话整段读进内存。</summary>
-    public const int WindowBytes = 24 * 1024 * 1024;
+    /// <summary>单页字节上限：视口 ± 1 屏，同时低于 LOH 阈值（4 MB）。</summary>
+    public const int WindowBytes = 2 * 1024 * 1024;
 
-    /// <summary>单页最多行数：极小分片的会话按行数再收一次口。</summary>
-    public const int WindowLines = 4000;
+    /// <summary>单页最多行数。</summary>
+    public const int WindowLines = 800;
+
+    /// <summary>稀疏索引步长：每 64 行记一条 <c>(lineNo, byteOffset, seq)</c>。</summary>
+    public const int IndexStride = 64;
+
+    /// <summary>建索引 / 分块读取的单块字节上限。</summary>
+    public const int ChunkBytes = 256 * 1024;
+
+    private readonly TranscriptLineIndex _index;
+    private readonly Task _indexTask;
+    private readonly CancellationTokenSource _cancel = new();
+    private readonly Lazy<SafeFileHandle> _dataHandle;
+    private int _peakRentBytes;
+    private int _indexWake;
 
     private GrokTranscriptLog(string sessionId, string path)
     {
         SessionId = sessionId;
         Path = path;
+        var dir = System.IO.Path.GetDirectoryName(path) ?? ".";
+        _index = new TranscriptLineIndex(path, System.IO.Path.Combine(dir, "updates.idx"), RentBlock);
+        _dataHandle = new Lazy<SafeFileHandle>(() => System.IO.File.OpenHandle(Path,
+            System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite),
+            LazyThreadSafetyMode.ExecutionAndPublication);
+        // 首次对已有文件做一次顺序扫描建索引：后台、可取消；读页不依赖它（有锚点就对齐，
+        // 没有锚点就按 SplitLines 残行规则跳过首行半行）。
+        _indexTask = Task.Run(() => _index.EnsureBuilt(_cancel.Token));
+    }
+
+    /// <summary>单测 / 探针：本实例租用过的最大单块字节数（含 ArrayPool 桶取整）。</summary>
+    internal int PeakRentBytes => Volatile.Read(ref _peakRentBytes);
+
+    /// <summary>单测：注入回退步数上限以模拟防御上限耗尽；null 时按文件大小推导。</summary>
+    internal int? BackoffLimitOverride { get; set; }
+
+    /// <summary>
+    /// 租一块 ≤ <see cref="ChunkBytes"/> 的缓冲；读页扫描、行解析与索引扫描共用它记录峰值
+    /// （<paramref name="minimum"/> 是本次至少需要的字节数，池化后可能更大但不超过单块上限）。
+    /// </summary>
+    private byte[] RentBlock(int minimum = ChunkBytes)
+    {
+        var request = Math.Clamp(minimum, 1, ChunkBytes);
+        var block = ArrayPool<byte>.Shared.Rent(request);
+        var seen = Volatile.Read(ref _peakRentBytes);
+        while (block.Length > seen)
+        {
+            var prior = Interlocked.CompareExchange(ref _peakRentBytes, block.Length, seen);
+            if (prior == seen) break;
+            seen = prior;
+        }
+        return block;
     }
 
     public string SessionId { get; }
 
     public string Path { get; }
+
+    /// <summary>稀疏索引建完（探针 / 单测等待；产品读页不等待）。</summary>
+    public Task IndexReady => _indexTask;
+
+    /// <summary>
+    /// 取消后台建索引 / 增量补尾：会话关闭、重载或应用退出时调用。
+    /// 取消只停扫描，不抛错；sidecar 保留已完成部分，重开时从断点继续。
+    /// </summary>
+    public void Cancel()
+    {
+        try { _cancel.Cancel(); }
+        catch (ObjectDisposedException) { /* 已取消 */ }
+    }
+
+    /// <summary>单测 / 探针：把索引补到当前文件长度并等待完成。</summary>
+    internal Task EnsureIndexedAsync(CancellationToken ct = default) =>
+        Task.Run(() => _index.EnsureBuilt(ct), ct);
+
+    /// <summary>单测：锚点快照 (lineNo, byteOffset)。</summary>
+    internal IReadOnlyList<(int Line, long Offset)> IndexAnchors => _index.AnchorSnapshot();
+
+    /// <summary>单测：索引已扫完的完整行数。</summary>
+    internal int IndexedLines => _index.LinesScanned;
+
+    /// <summary>单测：sidecar 是否可写（目录不可写时退化为内存索引）。</summary>
+    internal bool IndexPersisted => _index.Persisted;
+
+    /// <summary>当前文件长度：Grok 追加后随读随取。</summary>
+    public long Length => new System.IO.FileInfo(Path).Length;
 
     /// <summary>按会话 id 找 Grok 的 updates.jsonl；会话没有该文件时返回 null。</summary>
     public static GrokTranscriptLog? Open(string sessionId, string? cwd)
@@ -37,105 +117,820 @@ public sealed class GrokTranscriptLog
         return System.IO.File.Exists(file) ? new GrokTranscriptLog(sessionId, file) : null;
     }
 
+    /// <summary>游标之前有多少行源事件；索引尚未覆盖该位置时返回已完成前缀的下界。</summary>
+    public int LinesBefore(long offset) => _index.LinesBefore(offset);
+
+    /// <summary>索引是否已覆盖该字节位置（否则 <see cref="LinesBefore"/> 是下界）。</summary>
+    public bool IsIndexed(long offset) => _index.IsIndexed(offset);
+
     /// <summary>文件尾部的窗口（首屏载入）。</summary>
-    public TranscriptSlice ReadTail()
-    {
-        var end = new System.IO.FileInfo(Path).Length;
-        return ReadSlice(Math.Max(0, end - WindowBytes), end);
-    }
+    public TranscriptSlice ReadTail() => ReadTail(Length);
+
+    /// <summary>
+    /// 用调用方已取得的文件长度读尾：控制器在 <c>catch</c> 里不再二次读取
+    /// <see cref="Length"/>（档案可能已被删除 / 权限变化，长度读取本身会抛错）。
+    /// </summary>
+    internal TranscriptSlice ReadTail(long length) => ReadSlice(length);
 
     /// <summary>严格早于 <paramref name="beforeOffset"/> 的一页（「显示更早」）。</summary>
-    public TranscriptSlice ReadBefore(long beforeOffset) =>
-        ReadSlice(Math.Max(0, beforeOffset - WindowBytes), beforeOffset);
+    public TranscriptSlice ReadBefore(long beforeOffset) => ReadSlice(Math.Max(0, beforeOffset));
 
-    private TranscriptSlice ReadSlice(long start, long end)
+    private TranscriptSlice ReadSlice(long end) => ReadSlice(end, backoffLimit: BackoffLimitOverride);
+
+    /// <summary>单测：注入回退步数上限，验证耗尽时不会构造 <c>StartOffset=0</c> 的假文件头。</summary>
+    internal TranscriptSlice ReadSliceWithBackoff(long end, int backoffLimit) => ReadSlice(end, backoffLimit);
+
+    private TranscriptSlice ReadSlice(long end, int? backoffLimit)
     {
-        var buffer = ReadBytes(start, end);
-        var spans = SplitLines(buffer, start);
-        if (spans.Count > WindowLines)
-            spans.RemoveRange(0, spans.Count - WindowLines);
-        var sliceStart = spans.Count == 0 ? start + buffer.Length : start + spans[0].Offset;
-        return new TranscriptSlice(sliceStart, buffer, spans);
+        var fileLength = Length;
+        end = Math.Clamp(end, 0, fileLength);
+        var target = Math.Max(0, end - WindowBytes);
+        var aligned = _index.TryAnchorAtOrAfter(target, end, out var anchor);
+        var start = aligned ? anchor : target;
+        var lines = new List<(long Start, long Length)>(WindowLines);
+        var meter = new ReadMeter();
+        ScanLines(start, end, aligned, lines, meter);
+        // 窗口整个落在一条超长行内部时没有换行：向文件头回退到这条行的行首再扫，
+        // 直到拿到至少一行；只有到真实文件头（start=0）才停，不能把游标误清 0。
+        // 每次回退至少减小一个块，上限按文件大小推导；耗尽只可能是读取异常，
+        // 此时保留非零 start 并标记 failed。失败页的 StartOffset 是扫描起点，不能当页首游标回写；
+        // 分页边界由控制器按「是否改用 agent 全量回放」决定（见 SessionRuntime.OnTranscriptTailReadFailed）。
+        var maxSteps = backoffLimit ??
+            (int)Math.Min(int.MaxValue, fileLength / ChunkBytes + 2);
+        for (var step = 0; lines.Count == 0 && start > 0; step++)
+        {
+            if (step >= maxSteps) break;
+            var next = FindLineStartBefore(start, meter);
+            if (next >= start) break;
+            start = next;
+            lines.Clear();
+            ScanLines(start, end, true, lines, meter);
+        }
+        var failed = lines.Count == 0 && start > 0;
+        var slice = new TranscriptSlice(this, start, lines, end, meter.Bytes, meter.Chunks, meter.MaxChunk, failed);
+        if (failed)
+            StartTrace.Mark($"transcript.page error=backoff-exhausted start={start} end={end} " +
+                            $"bytes={meter.Bytes} steps={maxSteps}");
+        StartTrace.Mark($"transcript.page start={start} end={end} bytes={slice.ByteLength} " +
+                        $"window={slice.WindowBytes} extra={slice.ExtraBytes} lines={slice.Count} " +
+                        $"chunks={slice.ChunkCount} maxChunk={slice.MaxChunkBytes} " +
+                        $"peakRent={PeakRentBytes} failed={failed}");
+        WakeIndex();
+        return slice;
     }
 
-    private byte[] ReadBytes(long start, long end)
+    /// <summary>每次读页后让索引把新追加的尾部补上（增量、后台、同一时刻只跑一个）。</summary>
+    private void WakeIndex()
     {
-        using var stream = new System.IO.FileStream(Path, System.IO.FileMode.Open, System.IO.FileAccess.Read,
-            System.IO.FileShare.ReadWrite);
-        var length = (int)Math.Max(0, end - start);
-        var buffer = new byte[length];
-        stream.Seek(start, System.IO.SeekOrigin.Begin);
+        if (_cancel.IsCancellationRequested) return;
+        if (Interlocked.CompareExchange(ref _indexWake, 1, 0) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try { _index.EnsureBuilt(_cancel.Token); }
+            finally { Interlocked.Exchange(ref _indexWake, 0); }
+        });
+    }
+
+    /// <summary>一次读页内所有 <c>RandomAccess.Read</c> 的累计：前向扫描、回退找行首、重复扫描都计入。</summary>
+    private sealed class ReadMeter
+    {
+        public long Bytes;
+        public int Chunks;
+        public int MaxChunk;
+
+        public void Add(int got)
+        {
+            if (got <= 0) return;
+            Bytes += got;
+            Chunks++;
+            if (got > MaxChunk) MaxChunk = got;
+        }
+    }
+
+    /// <summary>
+    /// 从 <paramref name="start"/> 顺序扫到 <paramref name="end"/>，只收集行区间（最后 800 行），
+    /// 全程复用一块 ≤256 KB 的租用缓冲，不产生页级大块。
+    /// </summary>
+    private void ScanLines(long start, long end, bool aligned, List<(long Start, long Length)> lines,
+        ReadMeter meter)
+    {
+        if (end <= start) return;
+        var handle = _dataHandle.Value;
+        var block = RentBlock();
+        try
+        {
+            var queue = new Queue<(long Start, long Length)>(WindowLines + 1);
+            var pos = start;
+            var skipping = start > 0 && !aligned;
+            long? open = null;
+            while (pos < end)
+            {
+                var want = (int)Math.Min(ChunkBytes, end - pos);
+                var got = ReadExact(handle, block, want, pos);
+                if (got <= 0) break;
+                meter.Add(got);
+                var chunkStart = pos;
+                var i = 0;
+                if (skipping)
+                {
+                    var firstNewline = Array.IndexOf(block, (byte)'\n', 0, got);
+                    if (firstNewline < 0)
+                    {
+                        pos += got;
+                        if (got < want) break;
+                        continue;
+                    }
+                    skipping = false;
+                    i = firstNewline + 1;
+                }
+                while (i < got)
+                {
+                    open ??= chunkStart + i;
+                    var nl = Array.IndexOf(block, (byte)'\n', i, got - i);
+                    if (nl < 0)
+                    {
+                        i = got;
+                        break;
+                    }
+                    var stop = chunkStart + nl;
+                    AddLine(queue, open.Value, stop - open.Value);
+                    open = null;
+                    i = nl + 1;
+                }
+                pos += got;
+                if (got < want) break;
+            }
+            // 尾部半行照旧保留（SplitLines 残行行为）；索引不计它，下次读页从它继续。
+            if (open is { } tail && pos > tail) AddLine(queue, tail, pos - tail);
+            lines.AddRange(queue);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(block);
+        }
+    }
+
+    private static void AddLine(Queue<(long Start, long Length)> lines, long start, long length)
+    {
+        if (length <= 0) return;
+        if (lines.Count >= WindowLines) lines.Dequeue();
+        lines.Enqueue((start, length));
+    }
+
+    /// <summary>向前找包含 <paramref name="offset"/> 的行的行首（返回换行后一字节；文件头返回 0）。</summary>
+    private long FindLineStartBefore(long offset, ReadMeter meter)
+    {
+        var handle = _dataHandle.Value;
+        var block = RentBlock();
+        try
+        {
+            var pos = offset;
+            while (pos > 0)
+            {
+                var from = Math.Max(0, pos - ChunkBytes);
+                var got = ReadExact(handle, block, (int)(pos - from), from);
+                meter.Add(got);
+                for (var i = got - 1; i >= 0; i--)
+                    if (block[i] == (byte)'\n') return from + i + 1;
+                pos = from;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(block);
+        }
+        return 0;
+    }
+
+    private static int ReadExact(SafeFileHandle handle, byte[] buffer, int length, long offset)
+    {
         var read = 0;
         while (read < length)
         {
-            var n = stream.Read(buffer, read, length - read);
+            var n = System.IO.RandomAccess.Read(handle, buffer.AsSpan(read, length - read), offset + read);
             if (n <= 0) break;
             read += n;
         }
-        if (read < length) Array.Resize(ref buffer, read);
-        return buffer;
+        return read;
     }
 
-    /// <summary>按 UTF-8 字节切行：起点不在行首时丢掉残行，返回每行的字节区间。</summary>
-    private static List<(int Offset, int Length)> SplitLines(byte[] buffer, long start)
+    /// <summary>
+    /// 解析单条事件行：≤256 KB 租一块 256 KB 缓冲一次读入；大行按固定 256 KB 租块分次读，
+    /// 拼 <see cref="ReadOnlySequence{T}"/> 交给 <see cref="JsonDocument"/>，任何单块都不超过 256 KB。
+    /// </summary>
+    internal GrokUpdate? ParseLine(long start, int length)
     {
-        var spans = new List<(int Offset, int Length)>();
-        var cursor = 0;
-        if (start > 0)
-        {
-            var nl = Array.IndexOf(buffer, (byte)'\n');
-            if (nl < 0) return spans;
-            cursor = nl + 1;
-        }
-        while (cursor < buffer.Length)
-        {
-            var nl = Array.IndexOf(buffer, (byte)'\n', cursor);
-            var stop = nl < 0 ? buffer.Length : nl;
-            if (stop > cursor) spans.Add((cursor, stop - cursor));
-            if (nl < 0) break;
-            cursor = nl + 1;
-        }
-        return spans;
-    }
-}
-
-/// <summary>一段按行对齐的 <c>updates.jsonl</c> 字节窗口；行在解析时才解码。</summary>
-public sealed class TranscriptSlice
-{
-    private readonly byte[] _buffer;
-    private readonly List<(int Offset, int Length)> _spans;
-
-    internal TranscriptSlice(long startOffset, byte[] buffer, List<(int Offset, int Length)> spans)
-    {
-        StartOffset = startOffset;
-        _buffer = buffer;
-        _spans = spans;
-    }
-
-    /// <summary>窗口第一行的绝对字节偏移（下一次「显示更早」的游标）。</summary>
-    public long StartOffset { get; }
-
-    public int Count => _spans.Count;
-
-    /// <summary>第 <paramref name="index"/> 行的绝对字节偏移。</summary>
-    public long OffsetOf(int index) => StartOffset + _spans[index].Offset;
-
-    /// <summary>解析第 <paramref name="index"/> 行为 <see cref="GrokUpdate"/>；非会话更新或坏行返回 null。</summary>
-    public GrokUpdate? ParseAt(int index)
-    {
-        var (offset, length) = _spans[index];
+        if (length <= 0) return null;
         try
         {
-            var text = Encoding.UTF8.GetString(_buffer, offset, length);
-            if (JsonNode.Parse(text) is not JsonObject root) return null;
-            if (Json.StrOf(root, "method") != "session/update") return null;
-            if (Json.Obj(root["params"]) is not JsonObject parameters) return null;
-            var update = GrokUpdate.Parse(parameters);
-            return update.Kind is GrokUpdateKind.Unknown or GrokUpdateKind.UsageUpdate ? null : update;
+            var handle = _dataHandle.Value;
+            if (length <= ChunkBytes)
+            {
+                var block = RentBlock();
+                try
+                {
+                    if (ReadExact(handle, block, length, start) < length) return null;
+                    return ParseRoot(JsonNode.Parse(block.AsSpan(0, length)) as JsonObject);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(block);
+                }
+            }
+            var blocks = new List<byte[]>((length + ChunkBytes - 1) / ChunkBytes);
+            Segment? first = null;
+            Segment? last = null;
+            try
+            {
+                var read = 0;
+                while (read < length)
+                {
+                    var want = Math.Min(ChunkBytes, length - read);
+                    var block = RentBlock();
+                    blocks.Add(block);
+                    var got = ReadExact(handle, block, want, start + read);
+                    if (got < want) return null;
+                    var memory = block.AsMemory(0, got);
+                    if (first is null) first = last = new Segment(memory);
+                    else last = last!.Append(memory);
+                    read += got;
+                }
+                var sequence = new ReadOnlySequence<byte>(first!, 0, last!, last!.Memory.Length);
+                using var document = JsonDocument.Parse(sequence);
+                // Clone 脱离 document 生命周期：GrokUpdate 会延迟访问 JsonObject（曾因此崩溃）。
+                return ParseRoot(JsonObject.Create(document.RootElement.Clone()));
+            }
+            finally
+            {
+                foreach (var block in blocks) ArrayPool<byte>.Shared.Return(block);
+            }
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>把会话更新信封归一成 <see cref="GrokUpdate"/>；非会话更新、用量与坏行返回 null。</summary>
+    internal static GrokUpdate? ParseRoot(JsonObject? root)
+    {
+        if (root is null) return null;
+        // 压缩事件走 xAI 扩展方法名 `_x.ai/session/update`；其余仍是 ACP `session/update`。
+        // 方法名只约束「是不是会话更新」，具体 kind 由 GrokUpdate.Parse 归一后再过滤 Unknown。
+        if (!(Json.StrOf(root, "method") ?? "").EndsWith("session/update", StringComparison.Ordinal))
+            return null;
+        if (Json.Obj(root["params"]) is not JsonObject parameters) return null;
+        var update = GrokUpdate.Parse(parameters);
+        return update.Kind is GrokUpdateKind.Unknown or GrokUpdateKind.UsageUpdate ? null : update;
+    }
+
+    /// <summary><see cref="ReadOnlySequence{T}"/> 的分段节点：各块是独立租用缓冲，不复制整行。</summary>
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(ReadOnlyMemory<byte> memory) => Memory = memory;
+
+        public Segment Append(ReadOnlyMemory<byte> memory)
+        {
+            var next = new Segment(memory) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
+        }
+    }
+}
+
+/// <summary>一段按行对齐的 <c>updates.jsonl</c> 字节窗口：只存每行绝对偏移与长度，正文解析时才读。</summary>
+public sealed class TranscriptSlice
+{
+    private readonly GrokTranscriptLog? _owner;
+    private readonly byte[]? _inline;
+    private readonly long _inlineStart;
+    private readonly List<(long Start, long Length)> _lines;
+
+    internal TranscriptSlice(GrokTranscriptLog owner, long start, List<(long Start, long Length)> lines,
+        long windowEnd, long bytes, int chunks, int maxChunk, bool failed)
+    {
+        _owner = owner;
+        _lines = lines;
+        PageEnd = windowEnd;
+        // 空页带出的 start 即本次扫描起点：只有真实文件头才是 0；回退耗尽时保留非零位置。
+        StartOffset = lines.Count == 0 ? start : lines[0].Start;
+        WindowBytes = Math.Max(0, windowEnd - start);
+        ByteLength = bytes;
+        ChunkCount = chunks;
+        MaxChunkBytes = maxChunk;
+        Failed = failed;
+    }
+
+    /// <summary>单测 / 诊断构造：一段连续缓冲（不读文件，直接按行区间解析）。</summary>
+    internal TranscriptSlice(long startOffset, byte[] buffer, List<(int Offset, int Length)> spans)
+    {
+        _inline = buffer;
+        _inlineStart = startOffset;
+        _lines = spans.Select(s => (startOffset + s.Offset, (long)s.Length)).ToList();
+        PageEnd = startOffset + buffer.Length;
+        StartOffset = _lines.Count == 0 ? startOffset : _lines[0].Start;
+        WindowBytes = buffer.Length;
+        ByteLength = buffer.Length;
+        ChunkCount = 1;
+        MaxChunkBytes = buffer.Length;
+    }
+
+    /// <summary>窗口第一行的绝对字节偏移（下一次「显示更早」的游标）；空页保留本次扫描起点，真实文件头为 0。</summary>
+    public long StartOffset { get; }
+
+    /// <summary>这次读页覆盖到的源文件位置（页尾）：整页被预算裁掉时游标推到这里。</summary>
+    public long PageEnd { get; }
+
+    public int Count => _lines.Count;
+
+    /// <summary>这次读页实际从源文件读到的字节数：前向扫描 + 回退找行首 + 重复扫描，全部计入。</summary>
+    public long ByteLength { get; }
+
+    /// <summary>页窗口覆盖的字节数（扫描终点 − 最终扫描起点）；巨行扩窗时可能超过 2 MB。</summary>
+    public long WindowBytes { get; }
+
+    /// <summary>超出窗口的额外源读取（回退探测与重复扫描）：<see cref="ByteLength"/> − <see cref="WindowBytes"/>。</summary>
+    public long ExtraBytes => Math.Max(0, ByteLength - WindowBytes);
+
+    /// <summary>
+    /// 回退扩读未能拿到任何行（非真实文件头）。失败页的 <see cref="StartOffset"/> 是扫描起点，
+    /// 调用方不得据此回写游标；分页边界由控制器按 agent 回放策略决定。
+    /// </summary>
+    public bool Failed { get; }
+
+    /// <summary>本次读页累计的逻辑块数（含回退探测与重复扫描）。</summary>
+    public int ChunkCount { get; }
+
+    /// <summary>本次读页累计的单块最大实际字节数（≤ 256 KB）。</summary>
+    public int MaxChunkBytes { get; }
+
+    /// <summary>第 <paramref name="index"/> 行的绝对字节偏移（相对源文件）。</summary>
+    public long OffsetOf(int index) => _lines[index].Start;
+
+    /// <summary>解析第 <paramref name="index"/> 行为 <see cref="GrokUpdate"/>；非会话更新或坏行返回 null。</summary>
+    public GrokUpdate? ParseAt(int index)
+    {
+        var (start, length) = _lines[index];
+        if (length <= 0 || length > int.MaxValue) return null;
+        if (_owner is { } owner) return owner.ParseLine(start, (int)length);
+        if (_inline is null) return null;
+        try
+        {
+            return GrokTranscriptLog.ParseRoot(
+                JsonNode.Parse(_inline.AsSpan((int)(start - _inlineStart), (int)length)) as JsonObject);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// <c>updates.jsonl</c> 的稀疏行索引：每 <see cref="GrokTranscriptLog.IndexStride"/> 行记一条
+/// <c>(lineNo, byteOffset, seq)</c>。sidecar <c>updates.idx</c> 只存偏移不存正文；
+/// 目录不可写时退化为内存索引，不抛错。首次对已有文件顺序扫描，之后按文件增长只追加尾部。
+/// </summary>
+internal sealed class TranscriptLineIndex
+{
+    private readonly string _source;
+    private readonly string _sidecar;
+    /// <summary>租块入口：由 <see cref="GrokTranscriptLog"/> 注入，索引扫描与读页共用峰值计量。</summary>
+    private readonly Func<int, byte[]> _rent;
+    private readonly object _lock = new();
+    private readonly object _buildLock = new();
+    private readonly List<Anchor> _anchors = [new(0, 0, 0)];
+    /// <summary>最后一个完整行的起点（行对齐）：sidecar 的恢复位置。</summary>
+    private long _scanOffset;
+    /// <summary>已读到的字节位置：可能停在行中间（超大行），下次从这里接着扫。</summary>
+    private long _scanCursor;
+    private int _scanLine;
+    private int _flushed;
+    private bool _loaded;
+    private bool _persist;
+    private int _nextSeq = 1;
+
+    private readonly record struct Anchor(int Line, long Offset, int Seq);
+
+    public TranscriptLineIndex(string source, string sidecar, Func<int, byte[]> rent)
+    {
+        _source = source;
+        _sidecar = sidecar;
+        _rent = rent;
+    }
+
+    /// <summary>索引覆盖的字节位置（已完成扫描到这里的行）。</summary>
+    public bool IsIndexed(long offset)
+    {
+        lock (_lock) return _loaded && offset <= _scanOffset;
+    }
+
+    /// <summary>索引里圈定的目标页起点（行首）：取 ≥ <paramref name="target"/> 的最小锚点。</summary>
+    public bool TryAnchorAtOrAfter(long target, long end, out long offset)
+    {
+        lock (_lock)
+        {
+            offset = 0;
+            if (target <= 0) return true;
+            foreach (var anchor in _anchors)
+            {
+                if (anchor.Offset < target) continue;
+                if (anchor.Offset >= end) return false;
+                offset = anchor.Offset;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 游标之前的行数：从最近的前置锚点数到 <paramref name="offset"/>。
+    /// 索引还只扫到 <see cref="_scanOffset"/> 时返回已完成前缀的下界。
+    /// </summary>
+    public int LinesBefore(long offset)
+    {
+        int line;
+        long from;
+        bool exact;
+        lock (_lock)
+        {
+            line = 0;
+            from = 0;
+            for (var i = _anchors.Count - 1; i >= 0; i--)
+            {
+                if (_anchors[i].Offset > offset) continue;
+                line = _anchors[i].Line;
+                from = _anchors[i].Offset;
+                break;
+            }
+            exact = _loaded && offset <= _scanOffset;
+        }
+        if (!exact || from >= offset) return line;
+        // 锚点之后最多跨 64 个完整行；分块数换行，不把整段读进托管堆。
+        var counted = 0;
+        using var handle = System.IO.File.OpenHandle(_source, System.IO.FileMode.Open,
+            System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+        var pending = offset - from;
+        var cursor = from;
+        while (pending > 0)
+        {
+            var want = (int)Math.Min(GrokTranscriptLog.ChunkBytes, pending);
+            var chunk = _rent(want);
+            try
+            {
+                var n = System.IO.RandomAccess.Read(handle, chunk.AsSpan(0, want), cursor);
+                if (n <= 0) break;
+                for (var i = 0; i < n; i++)
+                    if (chunk[i] == (byte)'\n') counted++;
+                cursor += n;
+                pending -= n;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(chunk);
+            }
+        }
+        return line + counted;
+    }
+
+    /// <summary>后台顺序扫描：先恢复已有 sidecar，再按文件增长只追加尾部（块尾残行留到下次）。</summary>
+    public void EnsureBuilt(CancellationToken ct)
+    {
+        // 初始建索引与读页后的增量补尾可能同时触发：串行化，后来者直接看到已扫完。
+        lock (_buildLock)
+        {
+            try
+            {
+                ScanLocked(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消是正常生命周期（会话关闭 / 应用退出），不向 IndexReady 传播异常。
+                FlushLocked();
+            }
+        }
+    }
+
+    private void ScanLocked(CancellationToken ct)
+    {
+        lock (_lock) { if (!_loaded) LoadLocked(); }
+        var sinceFlush = 0;
+        while (true)
+        {
+            if (ct.IsCancellationRequested) { FlushLocked(); return; }
+            long length;
+            try { length = new System.IO.FileInfo(_source).Length; }
+            catch (Exception) { FlushLocked(); return; }
+            lock (_lock)
+            {
+                // 源文件运行中被截短：旧锚点全部失效，清空后从头重建。
+                if (_scanCursor > length)
+                {
+                    var stale = _scanCursor;
+                    ResetLocked();
+                    StartTrace.Mark($"transcript.index truncated cursor={stale} length={length}");
+                }
+                if (_scanCursor >= length) { FlushLocked(); return; }
+            }
+            if (!ScanChunk(ct))
+            {
+                FlushLocked();
+                return;
+            }
+            sinceFlush++;
+            if (sinceFlush >= 16)
+            {
+                FlushLocked();
+                sinceFlush = 0;
+            }
+        }
+    }
+
+    /// <summary>源文件截短 / sidecar 失效：清空内存索引、截断 sidecar 并从头扫。</summary>
+    private void ResetLocked()
+    {
+        _anchors.Clear();
+        _anchors.Add(new Anchor(0, 0, 0));
+        _scanOffset = 0;
+        _scanCursor = 0;
+        _scanLine = 0;
+        _flushed = 1;
+        _nextSeq = 1;
+        if (!_persist) return;
+        try
+        {
+            using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.Create,
+                System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
+            stream.Write(Encoding.ASCII.GetBytes(Header(0, 0, 1)));
+        }
+        catch (Exception) { _persist = false; }
+    }
+
+    /// <summary>读一块（≤ 256 KB），登记跨过的行；跨块的大行在下次扫描里继续。</summary>
+    private bool ScanChunk(CancellationToken ct)
+    {
+        long from;
+        int want;
+        lock (_lock)
+        {
+            from = _scanCursor;
+            var length = new System.IO.FileInfo(_source).Length;
+            want = (int)Math.Min(GrokTranscriptLog.ChunkBytes, Math.Max(0, length - from));
+        }
+        if (want <= 0) return false;
+        var chunk = _rent(want);
+        try
+        {
+            using var handle = System.IO.File.OpenHandle(_source, System.IO.FileMode.Open,
+                System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+            var read = 0;
+            while (read < want)
+            {
+                var n = System.IO.RandomAccess.Read(handle, chunk.AsSpan(read, want - read), from + read);
+                if (n <= 0) break;
+                read += n;
+            }
+            if (read <= 0) return false;
+            ct.ThrowIfCancellationRequested();
+            var line = 0;
+            var lineStart = -1L;
+            var cursor = 0;
+            var newAnchors = new List<Anchor>();
+            lock (_lock) line = _scanLine;
+            while (cursor < read)
+            {
+                var nl = Array.IndexOf(chunk, (byte)'\n', cursor, read - cursor);
+                if (nl < 0) break;
+                line++;
+                var next = from + nl + 1;
+                lineStart = next;
+                if (line % GrokTranscriptLog.IndexStride == 0)
+                    newAnchors.Add(new Anchor(line, next, 0));
+                cursor = nl + 1;
+            }
+            lock (_lock)
+            {
+                foreach (var anchor in newAnchors)
+                    _anchors.Add(anchor with { Seq = _nextSeq++ });
+                _scanLine = line;
+                _scanCursor = from + read;
+                if (lineStart >= 0) _scanOffset = lineStart;
+            }
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
+    }
+
+    /// <summary>把新增锚点追加到 sidecar，并原地改写定宽头（行对齐长度 / 行号 / 序号）。</summary>
+    private void FlushLocked()
+    {
+        if (!_persist) return;
+        Anchor[] pending;
+        long scanOffset;
+        int scanLine;
+        int nextSeq;
+        lock (_lock)
+        {
+            if (_flushed >= _anchors.Count) return;
+            // 第一条锚点 (0,0) 是隐含的，不写进 sidecar。
+            var start = Math.Max(1, _flushed);
+            if (start >= _anchors.Count) { _flushed = _anchors.Count; return; }
+            pending = _anchors.Skip(start).ToArray();
+            scanOffset = _scanOffset;
+            scanLine = _scanLine;
+            nextSeq = _nextSeq;
+        }
+        try
+        {
+            using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.OpenOrCreate,
+                System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite);
+            var header = Encoding.ASCII.GetBytes(Header(scanOffset, scanLine, nextSeq));
+            stream.Seek(0, System.IO.SeekOrigin.Begin);
+            stream.Write(header);
+            stream.Seek(0, System.IO.SeekOrigin.End);
+            var text = new StringBuilder();
+            foreach (var anchor in pending)
+                text.Append(anchor.Line).Append(',').Append(anchor.Offset).Append(',')
+                    .Append(anchor.Seq).Append('\n');
+            stream.Write(Encoding.ASCII.GetBytes(text.ToString()));
+            stream.Flush();
+            lock (_lock) _flushed = _anchors.Count;
+        }
+        catch (Exception)
+        {
+            // 目录被收回 / 只读：本次起退化为内存索引，历史读取不受影响。
+            lock (_lock) _persist = false;
+        }
+    }
+
+    private static string Header(long offset, int lines, int nextSeq) =>
+        $"coax-idx 1 len={offset:D20} lines={lines:D10} seq={nextSeq:D10}\n";
+
+    /// <summary>读 sidecar；缺失 / 格式不符 / 源文件被截断时从头重建（内存索引，尽量落盘）。</summary>
+    private void LoadLocked()
+    {
+        _loaded = true;
+        try
+        {
+            var sourceLength = new System.IO.FileInfo(_source).Length;
+            if (System.IO.File.Exists(_sidecar))
+            {
+                var lines = System.IO.File.ReadAllLines(_sidecar);
+                if (lines.Length > 0 && lines[0].StartsWith("coax-idx 1 ", StringComparison.Ordinal))
+                {
+                    var header = ParseHeader(lines[0]);
+                    var anchors = new List<Anchor>(lines.Length);
+                    var ok = header is { } h && h.Offset <= sourceLength;
+                    if (ok)
+                    {
+                        for (var i = 1; i < lines.Length; i++)
+                        {
+                            var parts = lines[i].Split(',');
+                            if (parts.Length != 3) { ok = false; break; }
+                            if (!int.TryParse(parts[0], out var lineNo) ||
+                                !long.TryParse(parts[1], out var offset) ||
+                                !int.TryParse(parts[2], out var seq))
+                            { ok = false; break; }
+                            anchors.Add(new Anchor(lineNo, offset, seq));
+                        }
+                        // 锚点单调、序号递增、每一条都落在真实行首，且不越过 header 的扫描位置。
+                        if (ok && !ValidateAnchors(anchors, header!.Value, sourceLength)) ok = false;
+                    }
+                    if (ok && header is { } parsed)
+                    {
+                        _anchors.Clear();
+                        _anchors.Add(new Anchor(0, 0, 0));
+                        foreach (var anchor in anchors)
+                            if (anchor.Offset > 0) _anchors.Add(anchor);
+                        _scanOffset = parsed.Offset;
+                        _scanCursor = parsed.Offset;
+                        _scanLine = parsed.Lines;
+                        _nextSeq = Math.Max(parsed.NextSeq, _anchors[^1].Seq + 1);
+                        _flushed = _anchors.Count;
+                        _persist = TryPersist();
+                        return;
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // sidecar 坏掉：按没有索引处理，下面重建（内存）。
+        }
+        _anchors.Clear();
+        _anchors.Add(new Anchor(0, 0, 0));
+        _scanOffset = 0;
+        _scanCursor = 0;
+        _scanLine = 0;
+        _flushed = 1;
+        _nextSeq = 1;
+        _persist = TryPersist();
+        if (_persist)
+        {
+            try
+            {
+                using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.Create,
+                    System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
+                stream.Write(Encoding.ASCII.GetBytes(Header(0, 0, 1)));
+            }
+            catch (Exception) { _persist = false; }
+        }
+    }
+
+    /// <summary>
+    /// sidecar 锚点校验：行号 / 偏移 / 序号严格递增，偏移不越过 header，且每条锚点前一字节确实是换行。
+    /// 源文件被替换成等长的另一份内容时，旧锚点会在这里失效并从源重建。
+    /// </summary>
+    private bool ValidateAnchors(List<Anchor> anchors, (long Offset, int Lines, int NextSeq) header, long sourceLength)
+    {
+        if (header.Offset > sourceLength) return false;
+        var previous = new Anchor(0, 0, 0);
+        try
+        {
+            using var handle = System.IO.File.OpenHandle(_source, System.IO.FileMode.Open,
+                System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+            foreach (var anchor in anchors)
+            {
+                if (anchor.Line <= previous.Line || anchor.Offset <= previous.Offset) return false;
+                if (anchor.Seq <= previous.Seq || anchor.Seq >= header.NextSeq) return false;
+                if (anchor.Line % GrokTranscriptLog.IndexStride != 0) return false;
+                if (anchor.Offset <= 0 || anchor.Offset > header.Offset) return false;
+                if (anchor.Line > header.Lines) return false;
+                var byteAt = new byte[1];
+                if (System.IO.RandomAccess.Read(handle, byteAt, anchor.Offset - 1) != 1) return false;
+                if (byteAt[0] != (byte)'\n') return false;
+                previous = anchor;
+            }
+            if (header.Offset > 0)
+            {
+                var byteAt = new byte[1];
+                if (System.IO.RandomAccess.Read(handle, byteAt, header.Offset - 1) != 1) return false;
+                if (byteAt[0] != (byte)'\n') return false;
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>测试 / 诊断：当前锚点快照 (lineNo, byteOffset)。</summary>
+    public IReadOnlyList<(int Line, long Offset)> AnchorSnapshot()
+    {
+        lock (_lock) return _anchors.Select(a => (a.Line, a.Offset)).ToList();
+    }
+
+    /// <summary>测试 / 诊断：索引已扫完的完整行数。</summary>
+    public int LinesScanned
+    {
+        get { lock (_lock) return _scanLine; }
+    }
+
+    /// <summary>测试 / 诊断：sidecar 是否可写。</summary>
+    public bool Persisted
+    {
+        get { lock (_lock) return _persist; }
+    }
+
+    /// <summary>目录可写才落 sidecar；不可写时静默退化为内存索引。</summary>
+    private bool TryPersist()
+    {
+        try
+        {
+            using var probe = new System.IO.FileStream(_sidecar, System.IO.FileMode.OpenOrCreate,
+                System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static (long Offset, int Lines, int NextSeq)? ParseHeader(string line)
+    {
+        // 定宽头：coax-idx 1 len=<20> lines=<10> seq=<10>
+        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 5 || parts[0] != "coax-idx" || parts[1] != "1") return null;
+        var offset = 0L;
+        var lines = 0;
+        var seq = 1;
+        foreach (var part in parts)
+        {
+            if (!part.Contains('=')) continue;
+            var kv = part.Split('=', 2);
+            if (kv.Length != 2) continue;
+            switch (kv[0])
+            {
+                case "len": if (!long.TryParse(kv[1], out offset)) return null; break;
+                case "lines": if (!int.TryParse(kv[1], out lines)) return null; break;
+                case "seq": if (!int.TryParse(kv[1], out seq)) return null; break;
+            }
+        }
+        return (offset, lines, seq);
     }
 }

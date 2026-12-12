@@ -319,6 +319,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         set { if (RenderState is { } state) state.UserRow = value; }
     }
 
+    /// <summary>压缩事件配对：按会话隔离的标记队列与 15 s 同签名去重（重试不重复插卡）。</summary>
+    private readonly Services.CompactionPairing _compactionPairing = new();
+
     /// <summary>本回合累积的助手文本（auto-continue 判定输入；跨 await 读，字符串赋值是原子操作）。</summary>
     private string _turnAssistantText
     {
@@ -1159,7 +1162,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public HibernationCandidate HibernationCandidate =>
         Services.HibernationService.Evaluate(IsBusy, _activeSession?.LastUsedAt ?? DateTimeOffset.MinValue);
 
-    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存；F7 同时释放会话流行（档案留在磁盘）。</summary>
+    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存；F7 同时释放会话流行（源文件不动）。</summary>
     [RelayCommand]
     private void Hibernate()
     {
@@ -1169,6 +1172,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         foreach (var runtime in _state.Sessions)
         {
             runtime.ReleaseTranscriptForHibernation();
+            Stream.ForgetDisplaySnapshot(runtime);
             released += runtime.HibernationReleasedRows;
         }
         Hibernating = true;
@@ -1178,7 +1182,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         ShowToast($"已休眠（{snapshot.PrivateMb} → {afterMb} MB），唤醒后会重载会话流");
     }
 
-    /// <summary>唤醒：从档案重载活动会话的会话流，并把休眠时的草稿放回空输入框。</summary>
+    /// <summary>唤醒：从 Grok 源文件重载活动会话的会话流，并把休眠时的草稿放回空输入框。</summary>
     [RelayCommand]
     private async Task WakeFromHibernation()
     {
@@ -1186,12 +1190,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             () => Stream.LoadEarlierCommand.ExecuteAsync(null));
         Hibernating = false;
         if (draft is { Length: > 0 } && InputText.Length == 0) InputText = draft;
-        AddAction("已唤醒：会话流已从档案重载", "automation", "已从休眠唤醒");
+        AddAction("已唤醒：会话流已从源文件重载", "automation", "已从休眠唤醒");
     }
 
     /// <summary>
     /// F7 唤醒的共享实现：命令与单测走同一条路径。取消休眠标记、放回草稿，
-    /// 并在会话流已被释放时通过 <paramref name="reloadEarlier"/> 从磁盘档案重载。
+    /// 并在会话流已被释放时通过 <paramref name="reloadEarlier"/> 从 Grok 源文件重载。
     /// </summary>
     internal static async Task<string?> RestoreAfterHibernationAsync(SessionRuntime? session,
         Func<Task>? reloadEarlier)
@@ -1200,8 +1204,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (session is { HibernationReleased: true })
         {
             session.MarkTranscriptRestored();
-            if (reloadEarlier is not null &&
-                (session.HasTranscriptEarlier || session.ArchivedRemaining > 0))
+            if (reloadEarlier is not null && session.HasTranscriptEarlier)
                 await reloadEarlier();
         }
         return snapshot?.Draft;

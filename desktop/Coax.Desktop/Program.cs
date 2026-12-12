@@ -319,10 +319,6 @@ internal static class Program
         }
         StartPipeServer();
 
-        // 会话档案目录的崩溃残留只在启动时清：单实例已确定，24 小时前的目录不会属于当前会话。
-        try { Coax.Desktop.ViewModels.SessionArchive.SweepStale(); }
-        catch (Exception) { /* 清理失败不拦启动 */ }
-
         StartTrace.Mark("instance.ready");
         // PF3：取证运行默认开启按来源的长帧归因；正常运行保持关闭（诊断面打开时再启用）。
         if (ShotDirectory is { Length: > 0 }) Services.UiWorkScheduler.SourceAttributionEnabled = true;

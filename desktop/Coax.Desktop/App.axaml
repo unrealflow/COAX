@@ -51,6 +51,8 @@
       <CornerRadius x:Key="CoaxRadiusLg">16</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusXl">22</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusPill">999</CornerRadius>
+      <!-- 上下文压缩卡外壳：ChatACP `.compaction-card` 圆角 6；展开体仍是 CoaxRadiusSm（8）。 -->
+      <CornerRadius x:Key="CoaxRadiusCompact">6</CornerRadius>
       <!-- 消息动作钮（编辑 / 重放 / Goal / 复制）：nx radius-sm = 6，与气泡 12 不同档，单独成键。 -->
       <CornerRadius x:Key="CoaxRadiusMsgAction">6</CornerRadius>
       <!-- 气泡尾角：三圆角 + 一个 4px 尾角指向说话者，是气泡的语义形状，不参与四级圆角统一。 -->
@@ -664,6 +666,45 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <!-- 上下文压缩卡（Grok auto_compact_completed，对齐 ChatACP compactionCard）：
+         橙色强调边、默认收起；摘要来自会话目录 checkpoint，展开体 Markdown 上限 320。 -->
+    <DataTemplate x:DataType="vm:CompactionRow">
+      <Border Classes="compactionRow">
+        <Grid ColumnDefinitions="3,*" Background="{DynamicResource CoaxCompactBase}">
+          <Border Grid.Column="0" Classes="compactionRail" />
+          <StackPanel Grid.Column="1" Margin="9,0,0,0">
+            <Button Classes="compactionHead" Click="OnCompactionHeaderClick"
+                    ToolTip.Tip="Show the summary the agent kept after compaction">
+              <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.9"
+                              Classes="compactionIcon" Data="{StaticResource IconLayers}" />
+                <TextBlock Grid.Column="1" Classes="compactionTitle" Text="CONTEXT COMPACTED" />
+                <TextBlock Grid.Column="2" Classes="compactionMeta" Text="{Binding MetaText}"
+                           TextTrimming="CharacterEllipsis" />
+                <ctl:CoaxIcon Grid.Column="3" Width="12" Height="12" StrokeThickness="2"
+                              Classes="spin compactionSpin"
+                              Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding Pending}" />
+                <ctl:CoaxIcon Grid.Column="4" Classes="chev"
+                              Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+              </Grid>
+            </Button>
+            <Border Classes="compactionBody" IsVisible="{Binding IsOpen}">
+              <StackPanel>
+                <ScrollViewer Classes="compactionScroll" MaxHeight="320" IsVisible="{Binding HasSummary}">
+                  <ctl:MarkdownBlock Text="{Binding Summary}" />
+                </ScrollViewer>
+                <TextBlock Classes="compactionEmpty" Text="{Binding EmptyText}"
+                           IsVisible="{Binding !HasSummary}" />
+                <Border Classes="compactionMemoryBox" IsVisible="{Binding HasMemoryPath}">
+                  <TextBlock Classes="compactionMemory" Text="{Binding MemoryText}" />
+                </Border>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </Grid>
       </Border>

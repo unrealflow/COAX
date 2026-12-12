@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-12。目录按状态划分，82 篇文档：待实现 3 篇、已完成 61 篇、废弃 18 篇。
+> 最后整理：2026-12-12。目录按状态划分，82 篇文档：待实现 2 篇、已完成 62 篇、废弃 18 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 61 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 62 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 18 |
 
 本目录另有：
@@ -16,20 +16,20 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（3）
+## 2. 待实现（2）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-12-compaction-card-todo.md` | 上下文压缩气泡对齐 ChatACP：独立橙色卡片、不进入折叠，摘要读会话目录 checkpoint | 方案与落点已定，代码未动（正文 §3） |
-| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | §7：观测面与 P0 前置已落地，P1–P5 未开始 |
+| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | §7：P1 代码层已落地、三项硬门槛未达；P2–P5 未完成 |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-3 / P0-4 先取证；其余 P1 / P2 保留 |
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（61）
+## 3. 已完成（62）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-12-compaction-card-todo.md` | 上下文压缩气泡对齐 ChatACP：独立橙色卡片、不进入折叠，摘要读会话目录 checkpoint | `shot compaction -Full` 7/7、`md-cards` 5/5、`fold` 35/35；`dotnet test` 全量通过；Reviewer PASS |
 | `done/2026-12-12-worker-fold-and-json-render-todo.md` | Worker 面板折叠与主 Chat 同步；输出 JSON 走 YAML 卡，表格铺满 | 真实宿主取证见正文 §6 |
 | `done/2026-12-12-markdown-table-fill-width-todo.md` | Markdown 表格铺满 Chat 宽度（方案 A，去掉 `HorizontalAlignment="Left"`） | `md-cards` 5/5：chat cards=2 tables=1 filled=1 host=366/table=366 |
 | `done/2026-12-11-coax-ui-remote-surface.md` | UI 远程操作面：宿主桥 `ui.*` 六动作、`click` 兼容层与覆盖率探针 | `ui-surface` 20/20、`a11y` 2/2（2026-12-12） |

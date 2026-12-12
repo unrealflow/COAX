@@ -2,7 +2,7 @@ using Coax.Acp;
 
 namespace Coax.Desktop.ViewModels;
 
-/// <summary>可归档的行种类。批行 / 截断组是渲染容器，不进 <see cref="SessionRuntime.Rows"/>，无需快照。</summary>
+/// <summary>可快照的行种类。批行 / 截断组是渲染容器，不进 <see cref="SessionRuntime.Rows"/>，无需快照。</summary>
 public enum RowSnapshotKind
 {
     User,
@@ -13,6 +13,8 @@ public enum RowSnapshotKind
     System,
     Log,
     Error,
+    /// <summary>Grok 上下文压缩卡（auto_compact_completed + 磁盘 checkpoint 摘要）。</summary>
+    Compaction,
 }
 
 /// <summary>工具段的最小副本（标签 / 种类 / 正文 / 图片路径）。</summary>
@@ -25,9 +27,8 @@ public sealed record ImageRefSnapshot(string FilePath, string MimeType, long Byt
 public sealed record PlanEntrySnapshot(string Content, string Status, string Priority);
 
 /// <summary>
-/// 被行数 / 正文预算裁掉的一行：只保留重建所需的正文与元信息。
-/// 行对象（批容器 / 段 / 图片）在裁剪时释放；用户点「显示更早」时按页复活成
-/// <see cref="TranscriptRow"/> 并重新插到 <see cref="SessionRuntime.Rows"/> 头部。
+/// 行的可重建副本（正文与元信息）。行对象（批容器 / 段 / 图片）在裁剪时释放；
+/// 副本用于单测 / 诊断与折叠回归，产品不再把它落成第二份会话历史。
 /// </summary>
 public sealed record RowSnapshot
 {
@@ -52,8 +53,7 @@ public sealed record RowSnapshot
 
     /// <summary>
     /// 工具正文全文的落盘位置（仅在正文超过内存上限时存在）。
-    /// 归档时文件由 <see cref="SessionArchive"/> 接管，恢复时按这个路径回读全文，
-    /// 不再退回到被 64K 内联上限截断的段正文。
+    /// 落盘文件随行对象生命周期管理，按这个路径回读全文，不退回到 64K 内联截断。
     /// </summary>
     public string? OutputPath { get; init; }
 
@@ -65,8 +65,17 @@ public sealed record RowSnapshot
     public IReadOnlyList<PlanEntrySnapshot> PlanEntries { get; init; } = [];
     public string Category { get; init; } = "event";
 
-    /// <summary>本行正文的字符量（与 <see cref="TranscriptRow.EstimatedChars"/> 同口径，供档案预算使用）。</summary>
+    /// <summary>本行正文的字符量（与 <see cref="TranscriptRow.EstimatedChars"/> 同口径，供行预算使用）。</summary>
     public int Chars { get; init; }
+
+    // ── 上下文压缩卡 ──
+    public long TokensBefore { get; init; }
+    public long TokensAfter { get; init; }
+    public long ElapsedMs { get; init; }
+    public string Summary { get; init; } = "";
+    public bool Pending { get; init; }
+    public string? MemoryPath { get; init; }
+    public bool IsOpen { get; init; }
 
     /// <summary>把快照复活成行：折叠态、工具段与计划条目都按裁剪时的读数恢复。</summary>
     public TranscriptRow Restore() => Kind switch
@@ -79,6 +88,11 @@ public sealed record RowSnapshot
             PlanEntries.Select(p => new PlanEntryViewModel(p.Content, p.Status, p.Priority))),
         RowSnapshotKind.Log => new LogRow(Text, Category),
         RowSnapshotKind.Error => new ErrorRow(Text),
+        RowSnapshotKind.Compaction => new CompactionRow(
+            TokensBefore >= 0 ? TokensBefore : null,
+            TokensAfter >= 0 ? TokensAfter : null,
+            ElapsedMs >= 0 ? ElapsedMs : null,
+            Pending, Summary, MemoryPath) { IsOpen = IsOpen },
         _ => new SystemRow(Text),
     };
 
@@ -112,7 +126,7 @@ public sealed record RowSnapshot
         row.DiffSection = row.FindSection("diff");
         row.OutputSection = row.FindSection("output");
         row.ImageSection = row.FindSection("image");
-        // 全文按归档时记下的落盘位置回读；文件缺失时退回内联段（截断到 64K）。
+        // 全文按快照记下的落盘位置回读；文件缺失时退回内联段（截断到 64K）。
         if (OutputPath is { Length: > 0 } path && System.IO.File.Exists(path))
             row.AdoptSpilledOutput(path, OutputLength);
         else if (row.OutputSection?.Body is { Length: > 0 } body)

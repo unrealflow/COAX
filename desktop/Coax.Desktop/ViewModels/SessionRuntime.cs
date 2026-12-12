@@ -54,49 +54,66 @@ public sealed class SessionRuntime
     /// <summary>因上限被丢弃的行数（诊断 / 取证）。</summary>
     public int TrimmedRows { get; private set; }
 
-    /// <summary>
-    /// 被行数 / 正文预算裁掉的行（按原顺序，按段落在磁盘 NDJSON 上）。
-    /// 「显示更早」把尾部一页异步读回、复活成行重新插回 <see cref="Rows"/>，因此更早的历史
-    /// 不再受 <see cref="MaxRows"/> 限制，也不再占用托管堆里的正文预算。
-    /// </summary>
-    private readonly SessionArchive _archive = new();
-
-    /// <summary>档案正文预算（磁盘上的字符量；由 <see cref="SessionArchive"/> 执行）。</summary>
-    public const int MaxArchivedChars = (int)Coax.Acp.SessionMemoryBudget.ArchiveChars;
-
-    /// <summary>档案行数上限（由 <see cref="SessionArchive"/> 执行）。</summary>
-    public const int MaxArchivedRows = Coax.Acp.SessionMemoryBudget.ArchiveRows;
-
-    /// <summary>档案正文总量（字符）。</summary>
-    public long ArchivedChars => _archive.Chars;
-
-    // ── Grok 会话档案（跨重启的历史来源） ──
+    // ── Grok 会话档案（唯一历史来源） ──
 
     /// <summary>
     /// 本会话在 Grok 磁盘上的更新流：载入时读尾部窗口，翻页时按游标继续向前读。
     /// COAX 不保存自己的历史正文，档案就是 <c>~/.grok/sessions/.../updates.jsonl</c>。
     /// </summary>
-    public GrokTranscriptLog? Transcript { get; set; }
+    public GrokTranscriptLog? Transcript
+    {
+        get => _transcript;
+        set
+        {
+            if (ReferenceEquals(_transcript, value)) return;
+            // 换源（重载 / 切会话）时取消上一份的后台建索引，不让扫描跟着旧文件跑。
+            _transcript?.Cancel();
+            _transcript = value;
+        }
+    }
+
+    private GrokTranscriptLog? _transcript;
 
     /// <summary>当前窗口第一行的绝对字节偏移：「显示更早」从这里向前读，0 表示已到档案头。</summary>
     public long TranscriptCursor { get; set; }
 
+    /// <summary>
+    /// 已读回页的源文件尾偏移：预算把整页行都裁掉时，游标推到这里，
+    /// 下一次「显示更早」仍能读回这一页（而不是永久跳过）。
+    /// </summary>
+    internal long TranscriptPageEnd { get; set; }
+
     /// <summary>档案里游标之前还有更早的事件。</summary>
     public bool HasTranscriptEarlier => Transcript is not null && TranscriptCursor > 0;
+
+    /// <summary>
+    /// 磁盘读尾失败后的分页边界。若随后采信 agent 全量回放，正文由 agent 推送，
+    /// 游标必须归 0：否则「显示更早」会从文件尾再读一遍，把已回放的尾部事件重复插入。
+    /// 不采信 agent 正文时保留尾页游标（<see cref="TranscriptPageEnd"/>）作为磁盘重试点。
+    /// </summary>
+    internal void OnTranscriptTailReadFailed(bool agentReplaysBody)
+    {
+        if (!agentReplaysBody) return;
+        TranscriptCursor = 0;
+        TranscriptPageEnd = 0;
+    }
 
     /// <summary>重置档案游标（会话关闭 / 行集合清空）。</summary>
     public void ResetTranscript()
     {
+        var previous = Transcript;
         Transcript = null;
         TranscriptCursor = 0;
+        TranscriptPageEnd = 0;
+        previous?.Cancel();
     }
 
     // ── 摘要（第三态） ──
-    // 行对象被裁掉后，除了进磁盘档案，还会在这里留一份有界的提取式摘要：
+    // 行对象被预算裁掉时在这里留一份有界的提取式摘要：
     // 轮数 / 工具调用计数 / 早期用户请求片段。它不替代历史，只让「被折叠的那段」在 UI 上
     // 有一个可读的落点；模型侧上下文压缩由 agent 负责，协议 seam 见 GrokProtocol.Vendor.SessionCompact。
 
-    /// <summary>被压缩（裁进档案）的用户回合数。</summary>
+    /// <summary>被预算裁掉的用户回合数。</summary>
     public int CompactedTurns { get; private set; }
 
     /// <summary>被压缩的工具调用数。</summary>
@@ -178,7 +195,7 @@ public sealed class SessionRuntime
         _lastCompactionTurns = 0;
     }
 
-    /// <summary>从档案复活并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
+    /// <summary>从源文件翻回并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
     public int RevealedRows { get; private set; }
 
     /// <summary>复活行占用的正文量：行数 / 正文字符预算都按它临时抬高，翻页后不会立刻被裁回去。</summary>
@@ -192,7 +209,7 @@ public sealed class SessionRuntime
 
     /// <summary>
     /// 折叠底：倒数第 <see cref="HistoryProtectedTurns"/> 个用户行及其之后整段（ChatACP <c>keepFrom</c>），
-    /// 与「尾部至少保留 <see cref="HistoryWindowKeep"/> 行」取更靠前者。起点之前的行才可以裁进档案。
+    /// 与「尾部至少保留 <see cref="HistoryWindowKeep"/> 行」取更靠前者。起点之前的行才可以被预算裁掉。
     /// </summary>
     public int FoldFloor
     {
@@ -237,8 +254,7 @@ public sealed class SessionRuntime
     /// <summary>虚拟化面板实际实现渲染的行数（视图每帧布局收尾写入；0 = 视图未就绪）。</summary>
     public int RealizedRenderRows { get; set; }
 
-    /// <summary>本进程档案里还有多少行可翻；档案翻完后继续向 Grok 的 <c>updates.jsonl</c> 前翻。</summary>
-    public int ArchivedRemaining => _archive.Count;
+
 
     private int _nextRowSeq;
     private int _headRowSeq;
@@ -271,49 +287,10 @@ public sealed class SessionRuntime
     }
 
     /// <summary>
-    /// 「显示更早」：把档案尾部（离当前窗口最近的）一页异步读回并从 <see cref="Rows"/> 头部插回。
-    /// 调用方负责在插入期间挂起显示同步并重建渲染窗口。
+    /// 丢弃已从源文件翻出、但还没插回会话流的一页（等待期间切走会话 / 回放重开）。
+    /// 源文件本身不消费，下次还能从同一字节游标重读，因此这里只释放行对象与复活预算。
     /// </summary>
-    public async Task<List<TranscriptRow>> RevealArchivedAsync(int count, CancellationToken ct = default)
-    {
-        var page = await _archive.TakeTailAsync(count, ct).ConfigureAwait(true);
-        if (page.Count == 0) return [];
-
-        var rows = new List<TranscriptRow>(page.Count);
-        foreach (var snapshot in page)
-        {
-            var row = snapshot.Restore();
-            // 来自会话内档案：再次被裁时按原位置归还。
-            row.RevealedFromArchive = true;
-            rows.Add(row);
-        }
-        RevealedRows += rows.Count;
-        RevealedChars += rows.Sum(r => (long)r.EstimatedChars);
-        return rows;
-    }
-
-    /// <summary>
-    /// 「显示更早」等待读盘期间会话被切走：把这一页归还档案。
-    /// <see cref="SessionArchive.TakeTailAsync"/> 已经从档案扣掉并重写段文件，直接 Dispose 会永久丢历史；
-    /// 归还后下一次切回来还能翻到同一批行。
-    /// </summary>
-    public void ReturnArchived(IReadOnlyList<TranscriptRow> rows)
-    {
-        if (rows.Count == 0) return;
-        var chars = rows.Sum(r => (long)r.EstimatedChars);
-        var batch = new List<SessionArchive.ArchiveBatchItem>(rows.Count);
-        foreach (var row in rows)
-            if (SnapshotForArchive(row) is { } snapshot) batch.Add(new(snapshot, Restore: true));
-        // 正文所有权移交（File.Move）与段落盘都在后台批任务里，UI 线程不等 IO。
-        _archive.ApplyBatch(batch);
-        ReleaseRevealedBudget(rows.Count, chars);
-    }
-
-    /// <summary>
-    /// 回放重开时丢弃已读出的一页（档案已随行集合清空，旧历史不再有效）。
-    /// 同样要撤回复活预算，否则预算会被一页已释放的行永久抬高。
-    /// </summary>
-    public void DiscardArchived(IReadOnlyList<TranscriptRow> rows)
+    public void DiscardRevealed(IReadOnlyList<TranscriptRow> rows)
     {
         if (rows.Count == 0) return;
         var chars = rows.Sum(r => (long)r.EstimatedChars);
@@ -321,7 +298,7 @@ public sealed class SessionRuntime
         ReleaseRevealedBudget(rows.Count, chars);
     }
 
-    /// <summary>RevealArchivedAsync 已把这页计入复活预算；归还 / 丢弃时一并撤回。</summary>
+    /// <summary>RevealTranscriptPage 已把这页计入复活预算；丢弃时一并撤回。</summary>
     private void ReleaseRevealedBudget(int rows, long chars)
     {
         RevealedRows = Math.Max(0, RevealedRows - rows);
@@ -366,7 +343,7 @@ public sealed class SessionRuntime
             if (Rows[i].IsAbsorbed) Rows.RemoveAt(i);
     }
 
-    /// <summary>裁剪时先留副本再释放行；档案按段落在磁盘上，超过行 / 正文预算从最旧段丢弃。</summary>
+    /// <summary>裁剪：超过行 / 正文预算的行从头部直接丢弃（源文件仍在，可重新翻页）。</summary>
     private void TrimToCore(int keep, bool keepProtected = true)
     {
         var target = Math.Max(0, keep);
@@ -374,13 +351,12 @@ public sealed class SessionRuntime
         var floor = ProtectedStart;
         var protectedCount = keepProtected ? Rows.Count - floor : 0;
         var trimmedBefore = TrimmedRows;
-        List<SessionArchive.ArchiveBatchItem>? batch = null;
         // 每次只删头部一行，CollectionChanged 会同步扣减重量。
-        // 头部先是被「显示更早」复活的历史（RevealedRows 行）：裁到它们时只降回档案，不算常规裁剪。
+        // 头部先是被「显示更早」翻出的历史（RevealedRows 行）：裁到它们时只撤回预算。
         while (Rows.Count > protectedCount && (Rows.Count > target || RowChars > CharLimit))
         {
             var row = Rows[0];
-            // 已并入更早思考的行：正文不再重复归档，直接丢弃。
+            // 已并入更早思考的行：正文不再重复计入摘要，直接丢弃。
             if (row.IsAbsorbed)
             {
                 Rows.RemoveAt(0);
@@ -400,52 +376,35 @@ public sealed class SessionRuntime
             }
             RemoveFromDisplay(DisplayRows, row);
             if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
-            // 档案页按原位置归还；常规行追加到档案尾部。Grok 档案页裁回去不再写回（档案仍在原文件）。
-            // 快照按裁剪顺序入批，由档案在后台串行落地：UI 线程不等序列化与写盘。
-            if (!fromReveal)
-            {
-                if (SnapshotForArchive(row) is { } snapshot)
-                    (batch ??= []).Add(new SessionArchive.ArchiveBatchItem(snapshot, Restore: false));
-            }
-            else if (row.RevealedFromArchive)
-            {
-                if (SnapshotForArchive(row) is { } snapshot)
-                    (batch ??= []).Add(new SessionArchive.ArchiveBatchItem(snapshot, Restore: true));
-            }
             Rows.RemoveAt(0);
             // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
             if (RowWindowStart > 0) RowWindowStart--;
             row.Dispose();
             TrimmedRows++;
         }
-        if (batch is not null) _archive.ApplyBatch(batch);
         // 受保护段自己也放不下正文预算：不静默折回，留诊断（方案 §4.2 第 4 步）。
         if (Rows.Count == protectedCount && RowChars > CharLimit)
-            StartTrace.Mark($"memory.trim.protected floor={floor} rows={Rows.Count} chars={RowChars} limit={CharLimit} archived={_archive.Count}");
+            StartTrace.Mark($"memory.trim.protected floor={floor} rows={Rows.Count} chars={RowChars} limit={CharLimit}");
         if (TrimmedRows != trimmedBefore)
-            StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows}");
+        {
+            // 页内行被预算裁掉时把源游标推进到新的最早保留行：这些行不在 Rows 里，
+            // 但 LinesBefore(cursor) 仍把它们计入「显示更早」，下一次翻页也能读回，不再永久跳过。
+            if (Rows.Count > 0)
+            {
+                var earliest = Rows[0].SourceOffset;
+                if (earliest > TranscriptCursor) TranscriptCursor = earliest;
+            }
+            else if (TranscriptPageEnd > TranscriptCursor) TranscriptCursor = TranscriptPageEnd;
+            StartTrace.Mark($"memory.trim rows={Rows.Count} chars={RowChars} trimmed={TrimmedRows} " +
+                            $"cursor={TranscriptCursor}");
+        }
     }
 
-    /// <summary>
-    /// 工具行快照同时交出处盘全文的所有权（档案接管文件）；
-    /// 其它行按常规快照归档。
-    /// </summary>
-    private static RowSnapshot? SnapshotForArchive(TranscriptRow row) =>
-        row is ToolRow tool ? tool.SnapshotForArchive() : row.Snapshot();
-
-    /// <summary>关闭 / 重置会话时丢弃档案（删掉段文件）。</summary>
-    public void ClearArchive()
+    /// <summary>行集合清空时撤回复活预算（会话重开 / 重置）。</summary>
+    public void ResetRevealed()
     {
-        _archive.Clear();
         RevealedRows = 0;
         RevealedChars = 0;
-    }
-
-    /// <summary>会话关闭：释放档案目录（临时目录下的段文件随会话一起收尾）。</summary>
-    public void DisposeArchive()
-    {
-        _archive.Dispose();
-        ResetTranscript();
     }
 
     /// <summary>当前保留行的正文总量（字符，诊断 / 取证）。</summary>
@@ -457,8 +416,7 @@ public sealed class SessionRuntime
     /// 全会话保留的正文总量上限（字符）：行数达标也可能被几行大工具输出撑爆。
     /// 真实会话回放（117 MB / 2.4 万条更新）实测：4M 字符时托管活堆到 184 MB，
     /// 收尾重建渲染窗口后又涨 50 MB，直接撞 240 MB 硬上限 OOM；压到 1.6M 后活堆约 75 MB。
-    /// 超过上限的旧行在这里丢弃；「显示更早」先翻 <see cref="Rows"/>，到顶后再从
-    /// <see cref="SessionArchive"/> 异步读回（档案在磁盘上，仍受 <see cref="MaxArchivedChars"/> 限制）。
+    /// 超过上限的旧行在这里丢弃；「显示更早」从 Grok 源文件的字节游标重新翻页。
     /// </summary>
     public const int MaxRowCharsTotal = (int)Coax.Acp.SessionMemoryBudget.LiveChars;
 
@@ -490,7 +448,7 @@ public sealed class SessionRuntime
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             Interlocked.Exchange(ref _rowChars, 0);
-            ClearArchive();
+            ResetRevealed();
             ResetRowSeq();
             ResetTranscript();
             ResetCompactionSummary();
@@ -676,8 +634,9 @@ public sealed class SessionRuntime
     public bool HibernationReleased { get; private set; }
 
     /// <summary>
-    /// F7: archive every visible row (protection ignored) and release the collections.
-    /// The archive segment files stay on disk; waking reloads the newest page from them.
+    /// F7: drop every visible row (protection ignored) and release the collections.
+    /// 历史只有 Grok 源文件这一份：不落第二份正文；唤醒时把游标放到当前文件尾，
+    /// 「显示更早」从源文件重读被释放的那一页。
     /// </summary>
     public void ReleaseTranscriptForHibernation()
     {
@@ -697,14 +656,17 @@ public sealed class SessionRuntime
         TrimToCore(0, keepProtected: false);
         DisplayRows.Clear();
         RowWindowStart = 0;
+        // 唤醒时从源文件尾重读被释放的那一页：游标放到当前文件长度。
+        if (Transcript is { } log)
+        {
+            try { TranscriptCursor = log.Length; }
+            catch (Exception) { /* 源文件被删：保持原游标 */ }
+        }
         StartTrace.Mark($"hibernate.release rows={HibernationReleasedRows} left={Rows.Count} chars={RowChars}");
     }
 
-    /// <summary>F7: mark the run as reloaded; the stream fetches a page from the archive.</summary>
+    /// <summary>F7: mark the run as reloaded; the stream fetches a page from the source file.</summary>
     public void MarkTranscriptRestored() => HibernationReleased = false;
-
-    /// <summary>测试 / 诊断：等休眠归档写链排空后再测进程内存。</summary>
-    internal Task WhenArchiveSettledAsync() => _archive.WhenSettledAsync();
 
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
     private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
