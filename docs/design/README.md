@@ -20,8 +20,8 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | §7：P1 代码层已落地、三项硬门槛未达；P2–P5 未完成 |
-| `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-3 / P0-4 先取证；其余 P1 / P2 保留 |
+| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | §7：P1 代码层已落地、三项硬门槛未达；「显示更早」已加后台预取（§7.7 分相埋点 + 11 ms 预取证据）；P2–P5 未完成 |
+| `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-4 代码层取证完成（26 % 不能归因 XAML 动画）；P0-3 先取证；其余 P1 / P2 保留 |
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 

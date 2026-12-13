@@ -1,6 +1,6 @@
 # COAX 桌面端 CPU / 内存对照 DeepSeek Harness 桌面版（2026-12-12）与优化 TODO
 
-> 状态：P0-1 / P0-2 / P0-5 / P1-1 已实现（2026-12-12，落点见 §2.0；P1-1 为删除手动换页）；P0-3 / P0-4 改为「先取证后设计」；其余 P1 / P2 保留。`fold` 全量 35/35（§6）；历史 34/35 红项是探针在视口外点击导致的补偿位移，已修，mock 行集随计时变化，以 `-Full` 读数为准。P0-3 / P0-4 仍待取证，P1 / P2 未完成。
+> 状态：P0-1 / P0-2 / P0-5 / P1-1 已实现（2026-12-12，落点见 §2.0；P1-1 为删除手动换页）；P0-3 / P0-4 改为「先取证后设计」；其余 P1 / P2 保留。`fold` 全量 35/35（§6）；历史 34/35 红项是探针在视口外点击导致的补偿位移，已修，mock 行集随计时变化，以 `-Full` 读数为准。P0-4 完成代码层取证（2026-12-13）：启动 8–20 s 的 26 % 不能归因到 XAML 动画，待真实桌面埋点；P0-3 仍待取证，P1 / P2 未完成。
 
 本轮由 agent 自行编译带 PDB 的开发版并启动取证。所有数值来自本机实时采样，未验证项在文末单列。
 
@@ -96,7 +96,7 @@ COAX 在内存两项上都低于 dsh：换页把常驻压到个位数 MB，commi
 | P0-2 | `MemoryGuard.cs`：`MaintenanceInterval` 10 s、`IdleMaintenanceMs=5000`、`AllocRateTriggerMbPerSec=8`、维护路径移除 `GC.WaitForPendingFinalizers()`、收尾 5 s 内不追加 gen2 | 已实现；回合后 CPU 待复测 |
 | P0-5 | 并入 P0-1：`CommitCompactMb`（`COAX_MEM_COMMIT_COMPACT_MB`，默认 600）进入 `CompactDue`，`memory.tick` 增 `comm=` | 已实现；compact 收益待复测 |
 | P0-3 | 先取证：`ViewModels/SessionArchive.cs`、`ViewModels/Rows.cs`、`Controls/TranscriptVirtualizingPanel.cs` | 待取证，未改消息模型 |
-| P0-4 | 先取证：`Themes/CoaxControls.axaml`、`Views/MainWindow.axaml`、`Services/MotionPolicy.cs` | 待取证，未改动画节奏 |
+| P0-4 | 先取证：`Themes/CoaxControls.axaml`、`Views/MainWindow.axaml`、`Services/MotionPolicy.cs` | 代码层取证完成（2026-12-13）：骨架静态无动画、装饰循环已限 3 / 1 轮、无限循环只随运行态；启动 26 % 的归属待真实桌面埋点复测，未改节奏 |
 | P1-1 | 删除手动换页：`MemoryGuard.cs` 去掉 `SetProcessWorkingSetSize` / `TrimWorkingSet*` / `MaybePage` / `MaybeEmergencyPage` / `RequestPage` / `PageRecoverAtTicks` 与 `COAX_MEM_*PAGE*`；`Trim(force)` 只投递 `RequestFinishCollect` | 已实现；全仓 `rg` 零调用，210/210 全绿 |
 
 ### P0-1 去掉 MemoryGuard 里的全系统进程枚举（含 P0-5 门闩）
@@ -128,6 +128,15 @@ COAX 在内存两项上都低于 dsh：换页把常驻压到个位数 MB，commi
 - 先取证：`COAX_START_TRACE=…` 启动后 8–20 s 记录 `ui.motion.*` / `render` 拍点，按 `Animation` 名称统计触发次数，确认 26 % 来自骨架循环、入场过渡还是壁纸重绘；未定位到具体动画名之前不改节奏。
 - 设计方向：`MotionPolicy` 暴露 `WindowVisible` / `Focused`，隐藏态停在首帧、不推进有限轮次；可见态首屏 3 s 60 fps，其后 30 fps。
 - 验收：后台启动（窗口最小化/隐藏）CPU ≤ 1 %；可见启动 8–20 s ≤ 8 %。
+- 取证记录（2026-12-13，代码层）：
+  - `Views/MainWindow.axaml` 的 `SidebarSkeleton` / `ChatSkeleton` / `DetailsBodySkeleton` / `DetailsTabSkeleton`
+    都是静态占位（固定高度 / 宽度 + 主题底色），没有 `Style.Animations`。
+  - `Themes/CoaxControls.axaml` 的装饰性循环已限定轮次：空态辉光 / 品牌标记 3 轮（2.4 s / 3.2 s），
+    虚线环 1 轮（12 s），`statusPill.running` 光晕 3 轮（1.4 s）；全仓只剩两处无限循环——
+    `Border.bead.running ctl|CoaxIcon`（1.4 s，工具运行态）与 `ctl|CoaxIcon.spin`（0.9 s，运行态图标），
+    都只在回合 / 工具运行期间挂类，空闲启动不应命中。
+  - 因此「启动 8–20 s 约 26 % 单核」不能归因到 XAML 动画；待查加载任务（`updates.idx` 首扫、壁纸 / 字体、
+    QuickOpen 索引）。真实桌面复测前不改节奏，也不新增 `ui.motion` 埋点。
 
 ### P0-5（已并入 P0-1）把专用字节纳入预算与门闩
 

@@ -163,6 +163,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         OnPropertyChanged(nameof(HasCompactionSummary));
         OnPropertyChanged(nameof(CompactionText));
         OnPropertyChanged(nameof(CompactionTip));
+        // 还有更早历史时后台预取下一页：点「显示更早」只做行物化与插入，UI 不阻塞在 I/O 与 JSON 上。
+        if (_host.ActiveSession is { } active) PrefetchEarlierPage(active);
     }
 
     /// <summary>
@@ -886,7 +888,22 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (start <= 0)
         {
             // 数据层已到顶：从 Grok 源文件按字节游标向前读一页（唯一历史来源，没有第二份档案）。
-            var page = RevealTranscriptPage(runtime, SessionRuntime.HistoryRevealStep);
+            // 读取与 JSON 解析放后台线程；命中预取时点击只等行物化与插入。
+            if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return;
+            var cursor = runtime.TranscriptCursor;
+            var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
+            var (read, error) = await FetchEarlierPageAsync(log, cursor);
+            var fetchMs = fetchWatch.Elapsed.TotalMilliseconds;
+            if (error is not null)
+            {
+                _host.AddLog($"读取 Grok 会话档案失败：{error}", "agent");
+                return;
+            }
+            if (read is null) return;
+            // 读取期间会话切换 / 预算裁剪推进了游标：这一页已经过期，丢弃后从新游标重读。
+            if (!ReferenceEquals(runtime.Transcript, log) || runtime.TranscriptCursor != cursor) return;
+            var page = ApplyEarlierPage(runtime, read, SessionRuntime.HistoryRevealStep, true, fetchMs);
+            PrefetchEarlierPage(runtime);
             if (page.Count == 0) return;
             if (!ReferenceEquals(runtime, _host.ActiveSession) || runtime.Replaying)
             {
@@ -951,16 +968,87 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     {
         if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return [];
         var revealWatch = System.Diagnostics.Stopwatch.StartNew();
-        TranscriptSlice slice;
+        TranscriptPageRead read;
         try
         {
-            slice = log.ReadBefore(runtime.TranscriptCursor);
+            read = ReadEarlierPage(log, runtime.TranscriptCursor);
         }
         catch (Exception ex)
         {
             _host.AddLog($"读取 Grok 会话档案失败：{ex.Message}", "agent");
             return [];
         }
+        var readMs = revealWatch.Elapsed.TotalMilliseconds;
+        return ApplyEarlierPage(runtime, read, keep, reserveAsRevealed, readMs);
+    }
+
+    /// <summary>一页历史：源文件切片 + 逐条事件的 JSON 解析结果。只读源文件，不触碰运行时，可在后台线程执行。</summary>
+    private sealed record TranscriptPageRead(
+        TranscriptSlice Slice, GrokUpdate?[] Updates, double ReadMs, double ParseMs);
+
+    private static TranscriptPageRead ReadEarlierPage(GrokTranscriptLog log, long cursor)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var slice = log.ReadBefore(cursor);
+        var readMs = watch.Elapsed.TotalMilliseconds;
+        watch.Restart();
+        var updates = new GrokUpdate?[slice.Count];
+        for (var i = 0; i < slice.Count; i++) updates[i] = slice.ParseAt(i);
+        return new TranscriptPageRead(slice, updates, readMs, watch.Elapsed.TotalMilliseconds);
+    }
+
+    // 预取：载入 / 翻页后后台读下一页，点击「显示更早」时 UI 线程只做行物化与插入。
+    // 失败页 / 空页不缓存：回退上限等策略可能随后改变，必须让下一次点击重新读。
+    private Task<TranscriptPageRead?>? _earlierReadTask;
+    private long _earlierReadCursor = -1;
+    private GrokTranscriptLog? _earlierReadLog;
+
+    /// <summary>取一页历史：命中预取（或预取在飞）就直接用，否则后台读取 + 解析，UI 线程不阻塞在 I/O 与 JSON 上。</summary>
+    private async Task<(TranscriptPageRead? Read, string? Error)> FetchEarlierPageAsync(GrokTranscriptLog log, long cursor)
+    {
+        if (_earlierReadTask is { } task && _earlierReadCursor == cursor && ReferenceEquals(_earlierReadLog, log))
+        {
+            if (await task.ConfigureAwait(true) is { } cached)
+            {
+                _earlierReadTask = null;
+                return (cached, null);
+            }
+        }
+        try
+        {
+            return (await Task.Run(() => ReadEarlierPage(log, cursor)).ConfigureAwait(true), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    private void PrefetchEarlierPage(SessionRuntime runtime)
+    {
+        // 回放 / 载入期间游标还会被预算裁剪推进，预取必然作废；收尾后再取。
+        if (runtime.Replaying || runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return;
+        var cursor = runtime.TranscriptCursor;
+        if (_earlierReadCursor == cursor && ReferenceEquals(_earlierReadLog, log)) return;
+        _earlierReadCursor = cursor;
+        _earlierReadLog = log;
+        _earlierReadTask = Task.Run(() =>
+        {
+            var read = ReadEarlierPage(log, cursor);
+            return read.Slice.Failed || read.Slice.Count == 0 ? null : read;
+        });
+    }
+
+    /// <summary>
+    /// 把已读好的一页物化成行：临时运行时承接渲染（不占进程额度、不动当前会话流），
+    /// 只返回最后一截 <paramref name="keep"/> 行并推进游标。必须在 UI 线程调用。
+    /// </summary>
+    private List<TranscriptRow> ApplyEarlierPage(SessionRuntime runtime, TranscriptPageRead read,
+        int keep, bool reserveAsRevealed, double fetchMs)
+    {
+        var slice = read.Slice;
+        var uiWatch = System.Diagnostics.Stopwatch.StartNew();
+        var applyMs = 0.0;
         if (slice.Failed)
         {
             // 回退扩读耗尽：StartOffset 是本次扫描起点（end−2 MB），不是进入本页前的游标。
@@ -989,10 +1077,16 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         var rowCounts = new int[slice.Count];
         for (var i = 0; i < slice.Count; i++)
         {
-            if (slice.ParseAt(i) is { } update) _host.ApplyTranscriptUpdate(update, scratch);
+            if (read.Updates[i] is { } update)
+            {
+                _host.ApplyTranscriptUpdate(update, scratch);
+                applyMs += uiWatch.Elapsed.TotalMilliseconds;
+                uiWatch.Restart();
+            }
             rowCounts[i] = scratch.Rows.Count;
         }
         scratch.AssistantRow?.FinalizeStreaming();
+        var buildWatch = System.Diagnostics.Stopwatch.StartNew();
         var total = scratch.Rows.Count;
         if (total == 0)
         {
@@ -1038,8 +1132,11 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         }
         runtime.TranscriptPageEnd = runtime.TranscriptCursor;
         runtime.TranscriptCursor = slice.OffsetOf(cut);
+        var uiMs = uiWatch.Elapsed.TotalMilliseconds;
         StartTrace.Mark($"transcript.reveal events={slice.Count} rows={rows.Count} " +
-                        $"bytes={slice.ByteLength} ms={revealWatch.Elapsed.TotalMilliseconds:0.0}");
+                        $"bytes={slice.ByteLength} ms={fetchMs + uiMs:0.0} fetch={fetchMs:0.0} ui={uiMs:0.0} " +
+                        $"read={read.ReadMs:0.0} parse={read.ParseMs:0.0} apply={applyMs:0.0} " +
+                        $"build={buildWatch.Elapsed.TotalMilliseconds:0.0}");
 
         var headSeq = runtime.TakeHeadSeq(rows.Count);
         for (var i = 0; i < rows.Count; i++) rows[i].Seq = headSeq + i;

@@ -102,6 +102,8 @@ public sealed class SessionRuntime
     public void ResetTranscript()
     {
         var previous = Transcript;
+        if (previous is not null)
+            Services.StartTrace.Mark($"transcript.reset cursor={TranscriptCursor} rows={Rows.Count} local={LocalId}");
         Transcript = null;
         TranscriptCursor = 0;
         TranscriptPageEnd = 0;

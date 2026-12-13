@@ -417,6 +417,27 @@ P2–P5 按阶段推进：
 - 未跑探针与 Spike（本轮自测要求为构建 + 单测）。
 - `git diff --check` 退出码 0；未做 git 写操作。
 
+### 7.7 「显示更早」预取与 reveal 分相（2026-12-13）
+
+- **分相埋点**：`transcript.reveal events= rows= bytes= ms= fetch= ui= read= parse= apply= build=`。
+  `read` 为源文件读取，`parse` 为逐条事件 JSON 解析（两者在后台线程完成并计入 `fetch`）；
+  `ui` 为 UI 线程物化 `apply`、取行与记源偏移 `build` 的总耗时；`ms = fetch + ui`。
+  命中预取时 `fetch≈0`，`ms` 即 UI 侧耗时。
+- **预取**：`SessionStreamViewModel.NotifyEarlierChanged` 后按当前游标后台读一页
+  （`ReadEarlierPage` = `ReadBefore` + `ParseAt`），失败页 / 空页不缓存（回退上限等策略可能随后改变）；
+  点击「显示更早」命中预取时只执行 `ApplyEarlierPage`（物化 + 插入）。后台读取期间会话切换或
+  预算裁剪推进了游标时丢弃该页，从新游标重读；回放 / 载入期间不预取。
+- **证据**（本机，真实 117.8 MB 会话 `01a142a2-2a99-7030-aed1-cae61a084be5`）：
+  `transcript.replay applied=426 rows=210 chars=418,776 cursor=121,605,059` 之后 11 ms 出现
+  `transcript.page start=119,666,595 end=121,605,059 bytes=1,938,464 window=1,938,464 extra=0 lines=387`，
+  即预取读页在后台发生；同一轮 `earlier.changed has=True hidden=23,555 cursor=121,605,059`（临时埋点，已移除）。
+- **回归**：`TranscriptRevealTests` / `GrokTranscriptLogTests` / `HibernationTests` 20/20 通过
+  （含失败页不推进游标、逐行偏移对照、截断重建、取消恢复）。
+- **未验证**：隐藏桌面的窗口截图不重绘（`rendered_ok:true` 但两张图像素完全相同），无法用截图定位
+  「显示更早」按钮；命中预取后 UI 侧耗时（`ms=` 是否 ≤16 ms）需在真实桌面复测。P1 保持未完成。
+- **巨行页口径**（用户裁决 2026-12-13，按推荐执行）：含单条 > 2 MB 事件的页按事件实际大小读取，
+  登记为**产品例外**；「每页源读取 ≤ 2 MB」只约束普通页，`window=` / `extra=` 记账保留。
+
 ## 8. 2026-12-12 复核整改
 
 - 改动：P0-立即（删除手动换页）落地。`Services/MemoryGuard.cs` 删除 `SetProcessWorkingSetSize` P/Invoke、`TrimWorkingSet`、`MaybePage`、`MaybeEmergencyPage`、`TrimWorkingSetNow`、`RequestPage`、`PageRecoverAtTicks` 与 `COAX_MEM_*PAGE*` 常量；`WorkerLoop` 去掉换页调用；`Trim(force)` 只投递 `RequestFinishCollect`；`_windowMinimized` 只作日志。`HibernationService`、`MainWindow.Lifecycle`、`TranscriptVirtualizingPanel`、`HibernationTests`、`MemoryGuardCompactTests` 同步收口。
