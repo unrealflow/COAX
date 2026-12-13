@@ -371,7 +371,9 @@ public partial class MainWindow
             ["checkpoint_id"] = ReplaySecondCheckpoint,
             ["compacted_history"] = new JsonArray
             {
-                new JsonObject
+                // 显式转成 JsonNode：集合初始化器会优先绑定 JsonArray.Add<T>(T)，
+                // 传 JsonObject 时命中非基元重载，触发 IL2026 / IL3050（AOT 把裁剪告警当错误）。
+                (JsonNode)new JsonObject
                 {
                     ["type"] = "user",
                     ["synthetic_reason"] = "compaction_meta",
