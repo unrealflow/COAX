@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Xunit;
 
@@ -525,6 +527,276 @@ public sealed class GrokTranscriptLogTests
         {
             GrokSessionDisk.HomeOverride = previous;
             Cleanup(fixture.Home);
+        }
+    }
+
+    [Fact]
+    public void FastPath_MatchesDom_ForContentObjectAndMetas()
+    {
+        var json = ChunkLine("agent_message_chunk", "hello-fast", "content-object",
+            totalTokens: 43_210, paramsHide: true, updateHide: true);
+        var bytes = Encoding.UTF8.GetBytes(json);
+
+        var fast = GrokTranscriptLog.TryParseTextChunkFast(bytes);
+        var dom = GrokTranscriptLog.ParseRoot(JsonNode.Parse(bytes) as JsonObject);
+
+        AssertSameUpdate(dom, fast);
+        Assert.Equal(43_210L, fast!.Meta["totalTokens"]!.GetValue<long>());
+        Assert.True(fast.Meta["hideFromScrollback"]!.GetValue<bool>());
+        Assert.True(fast.Payload["_meta"]!["hideFromScrollback"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void FastPath_MatchesDom_ForContentTextAndUpdateText()
+    {
+        foreach (var (source, json) in new[]
+                 {
+                     ("content-text", ChunkLine("agent_thought_chunk", "content-body", "content-text")),
+                     ("update-text", ChunkLine("user_message_chunk", "update-body", "update-text")),
+                 })
+        {
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var fast = GrokTranscriptLog.TryParseTextChunkFast(bytes);
+            var dom = GrokTranscriptLog.ParseRoot(JsonNode.Parse(bytes) as JsonObject);
+            AssertSameUpdate(dom, fast);
+            Assert.Equal(source == "content-text" ? "content-body" : "update-body", fast!.Text);
+        }
+    }
+
+    [Fact]
+    public void FastPath_RejectsUnknownKeysAndNonTextKinds()
+    {
+        foreach (var json in new[]
+                 {
+                     ChunkLine("agent_message_chunk", "x", "content-object", unknown: "params"),
+                     ChunkLine("agent_message_chunk", "x", "content-object", unknown: "update"),
+                     ChunkLine("agent_message_chunk", "x", "content-object", unknown: "paramsMeta"),
+                     ChunkLine("agent_message_chunk", "x", "content-object", unknown: "updateMeta"),
+                     ChunkLine("agent_message_chunk", "x", "content-extra"),
+                     ChunkLine("tool_call", "x", "content-object"),
+                 })
+        {
+            var bytes = Encoding.UTF8.GetBytes(json);
+            Assert.Null(GrokTranscriptLog.TryParseTextChunkFast(bytes));
+        }
+    }
+
+    [Fact]
+    public async Task FastPath_LargeLineAcrossChunkBoundary_MatchesDom()
+    {
+        var text = new string('F', 400_000);
+        var json = ChunkLine("agent_message_chunk", text, "content-object",
+            totalTokens: 1, updateHide: true);
+        var bytes = Encoding.UTF8.GetBytes(json);
+        Assert.True(bytes.Length > GrokTranscriptLog.ChunkBytes);
+
+        var fast = GrokTranscriptLog.TryParseTextChunkFast(Segmented(bytes, GrokTranscriptLog.ChunkBytes));
+        var dom = GrokTranscriptLog.ParseRoot(JsonNode.Parse(bytes) as JsonObject);
+        AssertSameUpdate(dom, fast);
+        Assert.Equal(text, fast!.Text);
+
+        // 通过文件读取走 ParseLine 的大行分支：仍是 256 KB 租块 + ReadOnlySequence。
+        var fixture = Fixture([ChunkLine("agent_message_chunk", text, "content-object", totalTokens: 2)]);
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+            var parsed = log.ReadTail().ParseAt(0);
+            Assert.NotNull(parsed);
+            Assert.Equal(text, parsed!.Text);
+            Assert.True(log.PeakRentBytes <= GrokTranscriptLog.ChunkBytes);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
+    [Fact]
+    public async Task ParseLine_FallsBackToDom_OnFastPathMisses()
+    {
+        var noMeta = new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = "session/update",
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = "s",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = "no-meta" },
+                },
+            },
+        }.ToJsonString();
+        var contentArray = new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = "session/update",
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = "s",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_thought_chunk",
+                    ["content"] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = "text", ["text"] = "array-content",
+                    }),
+                },
+                ["_meta"] = new JsonObject { ["totalTokens"] = 5 },
+            },
+        }.ToJsonString();
+        var noText = new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = "session/update",
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = "s",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "user_message_chunk",
+                    ["_meta"] = new JsonObject { ["modelId"] = "m" },
+                },
+                ["_meta"] = new JsonObject { ["totalTokens"] = 6 },
+            },
+        }.ToJsonString();
+        var rootUnknown = JsonNode.Parse(ChunkLine("agent_message_chunk", "root-extra", "content-object"))!
+            .AsObject();
+        rootUnknown["futureRoot"] = 1;
+        var updateMetaUnknown = JsonNode.Parse(ChunkLine("agent_message_chunk", "meta-extra",
+            "content-object", updateHide: true))!.AsObject();
+        updateMetaUnknown["params"]!["update"]!["_meta"]!["futureMeta"] = 1;
+
+        var lines = new[]
+        {
+            noMeta, contentArray, noText, rootUnknown.ToJsonString(), updateMetaUnknown.ToJsonString(),
+        };
+        foreach (var line in lines)
+            Assert.Null(GrokTranscriptLog.TryParseTextChunkFast(Encoding.UTF8.GetBytes(line)));
+
+        var fixture = Fixture(lines);
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+            var slice = log.ReadTail();
+            Assert.Equal(lines.Length, slice.Count);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var dom = GrokTranscriptLog.ParseRoot(JsonNode.Parse(lines[i]) as JsonObject);
+                AssertSameUpdate(dom, slice.ParseAt(i));
+            }
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
+    private static void AssertSameUpdate(GrokUpdate? dom, GrokUpdate? fast)
+    {
+        Assert.NotNull(dom);
+        Assert.NotNull(fast);
+        Assert.Equal(dom!.Kind, fast!.Kind);
+        Assert.Equal(dom.RawKind, fast.RawKind);
+        Assert.Equal(dom.SessionId, fast.SessionId);
+        Assert.Equal(dom.Text, fast.Text);
+        Assert.True(JsonNode.DeepEquals(dom.Meta, fast.Meta),
+            $"Meta differs: dom={dom.Meta.ToJsonString()} fast={fast.Meta.ToJsonString()}");
+        Assert.True(JsonNode.DeepEquals(dom.Payload, fast.Payload),
+            $"Payload differs: dom={dom.Payload.ToJsonString()} fast={fast.Payload.ToJsonString()}");
+    }
+
+    /// <summary>合成文本分片：params / update / 两处 _meta 都带已知键，便于差分。</summary>
+    private static string ChunkLine(string kind, string text, string source,
+        long totalTokens = 7, bool paramsHide = false, bool updateHide = false, string? unknown = null)
+    {
+        var update = new JsonObject { ["sessionUpdate"] = kind };
+        switch (source)
+        {
+            case "content-object":
+                update["content"] = new JsonObject { ["type"] = "text", ["text"] = text };
+                break;
+            case "content-text":
+                update["content"] = new JsonObject { ["text"] = text };
+                break;
+            case "update-text":
+                update["text"] = text;
+                break;
+            case "content-extra":
+                update["content"] = new JsonObject
+                {
+                    ["type"] = "text", ["text"] = text, ["resource"] = "file://x",
+                };
+                break;
+        }
+        if (updateHide || unknown == "updateMeta")
+        {
+            update["_meta"] = new JsonObject
+            {
+                ["hideFromScrollback"] = true,
+                ["modelId"] = "m",
+                ["promptIndex"] = 3,
+            };
+            if (unknown == "updateMeta") update["_meta"]!["futureMeta"] = 1;
+        }
+        if (unknown == "update") update["futureField"] = 1;
+        var paramsMeta = new JsonObject
+        {
+            ["totalTokens"] = totalTokens,
+            ["eventId"] = "e",
+            ["hideFromScrollback"] = paramsHide,
+        };
+        if (unknown == "paramsMeta") paramsMeta["futureMeta"] = 1;
+        var parameters = new JsonObject
+        {
+            ["sessionId"] = "s",
+            ["update"] = update,
+            ["_meta"] = paramsMeta,
+        };
+        if (unknown == "params") parameters["futureParam"] = 1;
+        return new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["timestamp_us"] = 1_000_000,
+            ["method"] = "session/update",
+            ["params"] = parameters,
+        }.ToJsonString();
+    }
+
+    /// <summary>把完整行切成 ≤ <paramref name="chunk"/> 的多个段，模拟大行的 ReadOnlySequence。</summary>
+    private static ReadOnlySequence<byte> Segmented(byte[] bytes, int chunk)
+    {
+        BufferSegment? first = null;
+        BufferSegment? last = null;
+        for (var offset = 0; offset < bytes.Length; offset += chunk)
+        {
+            var memory = bytes.AsMemory(offset, Math.Min(chunk, bytes.Length - offset));
+            if (first is null) first = last = new BufferSegment(memory);
+            else last = last!.Append(memory);
+        }
+        return new ReadOnlySequence<byte>(first!, 0, last!, last!.Memory.Length);
+    }
+
+    private sealed class BufferSegment : ReadOnlySequenceSegment<byte>
+    {
+        public BufferSegment(ReadOnlyMemory<byte> memory) => Memory = memory;
+
+        public BufferSegment Append(ReadOnlyMemory<byte> memory)
+        {
+            var next = new BufferSegment(memory) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
         }
     }
 

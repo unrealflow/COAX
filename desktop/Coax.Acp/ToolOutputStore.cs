@@ -89,6 +89,9 @@ public sealed class ToolOutputStore : IDisposable
             _memory = "";
             _previewSource = null;
             _queuedWrite = null;
+            // 接管了新路径：旧写任务与它对应的等待信号都不再描述当前正文。
+            _pendingWrite = null;
+            _drainTcs = null;
             Length = length;
         }
     }
@@ -116,6 +119,8 @@ public sealed class ToolOutputStore : IDisposable
         {
             if (_disposed || _path is not null || _memory.Length == 0) return;
             var text = _memory;
+            // 不超过预览预算的正文落盘省不下内存：缓存会把它整份留下。
+            if (text.Length <= 2 * PreviewSliceChars + PreviewMarker.Length) return;
             var path = Path.Combine(
                 _directory ?? Path.Combine(Path.GetTempPath(), "coax", "tool-output"),
                 Guid.NewGuid().ToString("N") + ".txt");
@@ -151,7 +156,9 @@ public sealed class ToolOutputStore : IDisposable
             Length = text.Length;
             _previewSource = null;
 
-            if (text.Length <= _memoryLimit)
+            // 预览预算下限：不超过首尾预览源的正文落盘也省不下托管堆，反而让缓存持有第二份全文。
+            if (text.Length <= _memoryLimit ||
+                text.Length <= 2 * PreviewSliceChars + PreviewMarker.Length)
             {
                 _memory = text;
                 // 新的小正文已取代排队中的落盘内容：写线程排空即结束。
@@ -164,6 +171,8 @@ public sealed class ToolOutputStore : IDisposable
             }
 
             _memory = "";
+            // 排队写盘时先把首尾预览折好：UI 不必等后台写完成，缓存也不持有全文。
+            _previewSource = BuildPreviewSource(text);
             var path = _path ??= Path.Combine(
                 _directory ?? Path.Combine(Path.GetTempPath(), "coax", "tool-output"),
                 Guid.NewGuid().ToString("N") + ".txt");
@@ -198,6 +207,7 @@ public sealed class ToolOutputStore : IDisposable
         }
         catch (Exception)
         {
+            // 完整正文不可读时退回内存段（落盘后为空串）；预览缓存只服务预览 API。
             return InMemoryText;
         }
     }
@@ -221,11 +231,23 @@ public sealed class ToolOutputStore : IDisposable
         }
         catch (Exception)
         {
+            // 完整正文不可读时退回内存段（落盘后为空串）；预览缓存只服务预览 API。
             return InMemoryText;
         }
     }
 
-    /// <summary>诊断 / 探针用：同步等待落盘后取预览源。UI 路径用 <see cref="TryReadPreviewSource"/> / <see cref="ReadPreviewSourceAsync"/>。</summary>
+    /// <summary>缓存按默认预算折好；调用方要求更小预算时直接在片段上再折一次。</summary>
+    private string? CachedPreviewSource(int headChars, int tailChars)
+    {
+        if (_previewSource is not { } cached) return null;
+        if (headChars >= PreviewSliceChars && tailChars >= PreviewSliceChars) return cached;
+        return BuildPreviewSource(
+            cached,
+            Math.Clamp(headChars, 0, PreviewSliceChars),
+            Math.Clamp(tailChars, 0, PreviewSliceChars));
+    }
+
+    /// <summary>诊断 / 探针用：优先返回已折好的缓存；没有缓存时等待落盘后读取。UI 路径用 <see cref="TryReadPreviewSource"/> / <see cref="ReadPreviewSourceAsync"/>。</summary>
     public string ReadPreviewSource(
         int headChars = PreviewSliceChars, int tailChars = PreviewSliceChars)
     {
@@ -233,7 +255,7 @@ public sealed class ToolOutputStore : IDisposable
         Task? pending;
         lock (_gate)
         {
-            if (_previewSource is { } cached) return cached;
+            if (CachedPreviewSource(headChars, tailChars) is { } cached) return cached;
             path = _path;
             pending = _pendingWrite;
             if (path is null) return _previewSource = _memory;
@@ -250,8 +272,8 @@ public sealed class ToolOutputStore : IDisposable
     }
 
     /// <summary>
-    /// 预览源的非阻塞读取：只返回已在内存里的片段。正文刚改动、后台写任务还没完成时返回
-    /// null，调用方改走 <see cref="ReadPreviewSourceAsync"/>，不在 UI 线程等文件。
+    /// 预览源的非阻塞读取：正文刚改动、后台写任务还没完成时返回排队前折好的缓存；
+    /// 不在 UI 线程等文件。
     /// </summary>
     public string? TryReadPreviewSource(
         int headChars = PreviewSliceChars, int tailChars = PreviewSliceChars)
@@ -259,9 +281,10 @@ public sealed class ToolOutputStore : IDisposable
         string path;
         lock (_gate)
         {
-            if (_previewSource is { } cached) return cached;
+            if (CachedPreviewSource(headChars, tailChars) is { } cached) return cached;
             if (_path is not { } spilled) return _previewSource = _memory;
-            if (_pendingWrite is { IsCompleted: false }) return null;
+            // 排队写盘前已折好预览；若缓存仍缺失则说明当前正文不属于这次 pending，返回 null。
+            if (_pendingWrite is { IsCompleted: false }) return _previewSource;
             path = spilled;
         }
         var source = ReadPreviewFromFile(path, headChars, tailChars);
@@ -277,7 +300,7 @@ public sealed class ToolOutputStore : IDisposable
         Task? pending;
         lock (_gate)
         {
-            if (_previewSource is { } cached) return cached;
+            if (CachedPreviewSource(headChars, tailChars) is { } cached) return cached;
             path = _path;
             pending = _pendingWrite;
             if (path is null) return _previewSource = _memory;

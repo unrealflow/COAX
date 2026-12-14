@@ -30,7 +30,10 @@ public sealed class ToolOutputStoreTests : IDisposable
         Assert.True(preview.Length <= 1024 + 1024 + ToolOutputStore.PreviewMarker.Length);
         Assert.StartsWith(new string('a', 1024), preview, StringComparison.Ordinal);
         Assert.EndsWith("TAIL", preview, StringComparison.Ordinal);
-        Assert.Equal(preview.Length, store.PreviewSourceLength);
+        Assert.Equal(preview.Length, store.ReadPreviewSource(headChars: 1024, tailChars: 1024).Length);
+        Assert.Equal(
+            ToolOutputStore.BuildPreviewSource(text).Length,
+            store.PreviewSourceLength);
 
         Assert.Equal(text, store.Read());
         Assert.Equal(text, await store.ReadAsync());
@@ -50,11 +53,25 @@ public sealed class ToolOutputStoreTests : IDisposable
     }
 
     [Fact]
+    public void TextWithinPreviewBudgetStaysInMemoryEvenIfLimitIsSmaller()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 4, directory: _dir);
+        // 不超过首尾预览预算：落盘省不下内存，缓存还会持有整份正文，因此强制留在内存。
+        var text = new string('m',
+            ToolOutputStore.PreviewSliceChars * 2 + ToolOutputStore.PreviewMarker.Length);
+        store.Set(text);
+
+        Assert.False(store.IsSpilled);
+        Assert.Equal(text, store.InMemoryText);
+        Assert.Equal(text, store.Read());
+    }
+
+    [Fact]
     public void LaterWriteWinsWhenSizedCrossesTheSpillLimit()
     {
         using var store = new ToolOutputStore(memoryLimit: 64, directory: _dir);
-        var first = new string('x', 5000);
-        var second = new string('y', 7000);
+        var first = new string('x', 40_000);
+        var second = new string('y', 50_000);
 
         store.Set(first);
         store.Set(second);
@@ -67,7 +84,7 @@ public sealed class ToolOutputStoreTests : IDisposable
     public async Task ShrinkingBackToMemoryDropsTheSpillFile()
     {
         using var store = new ToolOutputStore(memoryLimit: 64, directory: _dir);
-        store.Set(new string('z', 5000));
+        store.Set(new string('z', 40_000));
         Assert.True(store.IsSpilled);
 
         store.Set("small");
@@ -103,7 +120,7 @@ public sealed class ToolOutputStoreTests : IDisposable
         // 连续大正文只保留单槽待写：写线程排空后读到的是最后一份。
         for (var i = 0; i < 20; i++)
         {
-            latest = new string((char)('a' + i % 26), 4000 + i);
+            latest = new string((char)('a' + i % 26), 40_000 + i);
             store.Set(latest);
         }
 
@@ -136,5 +153,76 @@ public sealed class ToolOutputStoreTests : IDisposable
         var source = store.TryReadPreviewSource(headChars: 512, tailChars: 512);
         Assert.NotNull(source);
         Assert.True(source!.Length <= 512 + 512 + ToolOutputStore.PreviewMarker.Length);
+    }
+
+    [Fact]
+    public void LargeSetExposesPreviewBeforeDrain()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 1024, directory: _dir);
+        var text = new string('a', 200_000) + "TAIL";
+
+        store.Set(text);
+
+        // 写盘还没完成也必须能拿到预览，且与默认预算的折叠结果一致。
+        Assert.Equal(ToolOutputStore.BuildPreviewSource(text), store.TryReadPreviewSource());
+    }
+
+    [Fact]
+    public void ConsecutiveSetsReplacePreviewImmediately()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 256, directory: _dir);
+        var first = new string('x', 80_000) + "FIRST";
+        var second = new string('y', 90_000) + "SECOND";
+
+        store.Set(first);
+        store.Set(second);
+
+        Assert.Equal(ToolOutputStore.BuildPreviewSource(second), store.TryReadPreviewSource());
+    }
+
+    [Fact]
+    public async Task PreviewStaysConsistentAcrossDrain()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 1024, directory: _dir);
+        var text = new string('z', 120_000) + "TAIL";
+        store.Set(text);
+
+        var beforeDrain = store.TryReadPreviewSource();
+        Assert.NotNull(beforeDrain);
+
+        await store.ReadAsync();
+
+        Assert.Equal(beforeDrain, store.ReadPreviewSource());
+        Assert.Equal(ToolOutputStore.BuildPreviewSource(text), store.ReadPreviewSource());
+    }
+
+    [Fact]
+    public async Task ReadFallsBackToPreviewAfterSpillFileIsDeleted()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 64, directory: _dir);
+        var text = new string('d', 60_000) + "END";
+        var expectedPreview = ToolOutputStore.BuildPreviewSource(text);
+
+        store.Set(text);
+        Assert.Equal(expectedPreview, store.TryReadPreviewSource());
+        await store.ReadAsync();
+
+        Directory.Delete(_dir, recursive: true);
+
+        // 文件没了：完整正文 Read 退回内存段（落盘后为空串），不拿预览冒充；预览 API 仍可用。
+        Assert.Equal("", store.Read());
+        Assert.Equal("", await store.ReadAsync());
+        Assert.Equal(expectedPreview, store.TryReadPreviewSource());
+    }
+
+    [Fact]
+    public void DisposeBeforeDrainReleasesSpillFile()
+    {
+        var store = new ToolOutputStore(memoryLimit: 64, directory: _dir);
+        store.Set(new string('q', 80_000));
+        store.Dispose();
+
+        Assert.False(store.IsSpilled);
+        Assert.Empty(Directory.Exists(_dir) ? Directory.GetFiles(_dir) : []);
     }
 }

@@ -1033,6 +1033,189 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     /// <summary>表头下的正文：尾部预览与展开共用同一个 Markdown 控件（TailClipHost 负责裁切）。</summary>
     public bool ShowThoughtBody => FoldMode != FoldMode.Collapsed;
 
+    private const int PreviewSliceChars = 16 * 1024;
+    private const int PreviewSliceMaxFallbackChars = 32 * 1024;
+    private const int PreviewStructuralLookbackChars = 4 * 1024;
+    private const int PreviewFenceLookbackChars = 8 * 1024;
+    private const int PreviewTableHeaderLookbackChars = 8 * 1024;
+    private string? _previewMarkdown;
+
+    /// <summary>交给 MarkdownBlock 的正文：折叠 / 预览态只整形尾部切片，展开态始终用完整 Text。</summary>
+    public string DisplayMarkdown => IsPreview ? PreviewMarkdown : Text;
+
+    /// <summary>尾部 Markdown 切片；懒构建并缓存，Text 变化时由 OnTextChanged 失效。</summary>
+    public string PreviewMarkdown
+    {
+        get
+        {
+            if (_previewMarkdown is { } cached) return cached;
+            _previewMarkdown = BuildPreviewMarkdown(Text);
+            return _previewMarkdown;
+        }
+    }
+
+    /// <summary>
+    /// 取尾部约 16K 字符：起点只对齐 4K 内的空行段落边界，超出预算就落到下一行行首；
+    /// 落在未闭合 ``` / ~~~ 内时回退开栏，开栏超过 8K 则回落全文；
+    /// 列表 / 引用只回退 4K 内的同类行首，表格必须回到 8K 内的表头。
+    /// 回退后超过 32K、或不足 4 个换行时回落完整 Text。
+    /// </summary>
+    private static string BuildPreviewMarkdown(string text)
+    {
+        if (text.Length <= PreviewSliceChars) return text;
+        var start = text.Length - PreviewSliceChars;
+
+        // 回退预算与结构回退共用 4K：否则长列表里没有空行时会被拉回整个列表之前的边界。
+        var back = text.LastIndexOf("\n\n", start, StringComparison.Ordinal);
+        var forward = text.IndexOf("\n\n", start, StringComparison.Ordinal);
+        var backStart = back >= 0 && start - back - 2 <= PreviewStructuralLookbackChars ? back + 2 : -1;
+        var forwardStart = forward >= 0 && forward + 2 - start <= PreviewStructuralLookbackChars ? forward + 2 : -1;
+        if (backStart >= 0 && forwardStart >= 0)
+            start = start - backStart <= forwardStart - start ? backStart : forwardStart;
+        else if (backStart >= 0)
+            start = backStart;
+        else if (forwardStart >= 0)
+            start = forwardStart;
+        else
+        {
+            // 没有 4K 内的空行边界：从下一行行首起，避免从半行中间起渲染。
+            var nextLine = text.IndexOf('\n', start);
+            if (nextLine < 0) return text;
+            start = nextLine + 1;
+        }
+
+        if (IsInsideFence(text, start, out var fenceStart))
+        {
+            if (start - fenceStart > PreviewFenceLookbackChars) return text;
+            start = fenceStart;
+        }
+        if (!AlignStructuralStart(text, start, out var aligned)) return text;
+        start = Math.Max(0, aligned);
+
+        if (text.Length - start > PreviewSliceMaxFallbackChars) return text;
+        var newlines = 0;
+        for (var i = start; i < text.Length; i++)
+            if (text[i] == '\n') newlines++;
+        if (newlines < 4) return text;
+        return text[start..];
+    }
+
+    /// <summary>start 之前最后一个行首围栏是否仍未闭合；``` 与 ~~~ 分开配对，返回开栏行首位置。</summary>
+    private static bool IsInsideFence(string text, int position, out int fenceStart)
+    {
+        fenceStart = -1;
+        var inFence = false;
+        var fenceChar = '\0';
+        var lineStart = 0;
+        while (lineStart < position)
+        {
+            var lineEnd = text.IndexOf('\n', lineStart);
+            if (lineEnd < 0) lineEnd = text.Length;
+            var marker = FenceChar(text, lineStart, Math.Min(lineEnd, position));
+            if (marker != '\0')
+            {
+                if (!inFence)
+                {
+                    inFence = true;
+                    fenceChar = marker;
+                    fenceStart = lineStart;
+                }
+                else if (marker == fenceChar)
+                {
+                    inFence = false;
+                    fenceChar = '\0';
+                }
+            }
+            if (lineEnd >= position) break;
+            lineStart = lineEnd + 1;
+        }
+        return inFence;
+    }
+
+    /// <summary>行首是否是 ``` 或 ~~~ 围栏；返回围栏字符，否则 '\0'。</summary>
+    private static char FenceChar(string text, int start, int end)
+    {
+        var i = start;
+        while (i < end && (text[i] == ' ' || text[i] == '\t')) i++;
+        if (i + 2 >= end) return '\0';
+        var c = text[i];
+        return c is '`' or '~' && text[i + 1] == c && text[i + 2] == c ? c : '\0';
+    }
+
+    private enum StructuralKind
+    {
+        None,
+        UnorderedList,
+        OrderedList,
+        Quote,
+        Table,
+    }
+
+    /// <summary>
+    /// 列表 / 引用只回退 4K 内最近的同类行首；起点已在条目行首时不再拉回整块。
+    /// 表格必须回到 8K 内的表头，否则返回 false 让调用方回落完整 Text。
+    /// </summary>
+    private static bool AlignStructuralStart(string text, int position, out int aligned)
+    {
+        aligned = Math.Clamp(position, 0, text.Length);
+        var kind = StructuralKindOf(text, aligned);
+        if (kind == StructuralKind.None) return true;
+
+        if (kind == StructuralKind.Table)
+        {
+            var header = aligned;
+            while (true)
+            {
+                var previous = PreviousLineStart(text, header);
+                if (previous < 0 || StructuralKindOf(text, previous) != StructuralKind.Table) break;
+                header = previous;
+            }
+            if (aligned - header > PreviewTableHeaderLookbackChars) return false;
+            aligned = header;
+            return true;
+        }
+
+        var scan = aligned;
+        while (scan >= 0 && aligned - scan <= PreviewStructuralLookbackChars)
+        {
+            if (StructuralKindOf(text, scan) == kind)
+            {
+                aligned = scan;
+                return true;
+            }
+            scan = PreviousLineStart(text, scan);
+        }
+        return true;
+    }
+
+    private static int PreviousLineStart(string text, int lineStart)
+    {
+        if (lineStart <= 0) return -1;
+        var i = lineStart - 1;
+        if (i >= 0 && text[i] == '\n') i--;
+        while (i >= 0 && text[i] != '\n') i--;
+        return i + 1;
+    }
+
+    private static StructuralKind StructuralKindOf(string text, int lineStart)
+    {
+        if (lineStart >= text.Length) return StructuralKind.None;
+        var end = text.IndexOf('\n', lineStart);
+        if (end < 0) end = text.Length;
+        var i = lineStart;
+        while (i < end && (text[i] == ' ' || text[i] == '\t')) i++;
+        if (i >= end) return StructuralKind.None;
+        if (text[i] == '>') return StructuralKind.Quote;
+        if (text[i] == '|') return StructuralKind.Table;
+        if ((text[i] is '-' or '*' or '+') && i + 1 < end && (text[i + 1] is ' ' or '\t'))
+            return StructuralKind.UnorderedList;
+        var digitStart = i;
+        while (i < end && text[i] is >= '0' and <= '9') i++;
+        if (i > digitStart && i + 1 < end && (text[i] is '.' or ')') && (text[i + 1] is ' ' or '\t'))
+            return StructuralKind.OrderedList;
+        return StructuralKind.None;
+    }
+
     public string HeadText => IsRunning
         ? "思考中"
         : DurationSeconds is { } seconds
@@ -1059,12 +1242,20 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 
     partial void OnIsRunningChanged(bool value) => OnPropertyChanged(nameof(HeadText));
 
+    partial void OnTextChanged(string value)
+    {
+        _previewMarkdown = null;
+        OnPropertyChanged(nameof(PreviewMarkdown));
+        OnPropertyChanged(nameof(DisplayMarkdown));
+    }
+
     partial void OnFoldModeChanged(FoldMode value)
     {
         OnPropertyChanged(nameof(IsExpanded));
         OnPropertyChanged(nameof(IsPreview));
         OnPropertyChanged(nameof(IsCollapsed));
         OnPropertyChanged(nameof(ShowThoughtBody));
+        OnPropertyChanged(nameof(DisplayMarkdown));
     }
 }
 

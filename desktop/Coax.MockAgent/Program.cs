@@ -523,6 +523,17 @@ internal static class Program
                        "1. 比例字体折行由文本布局决定\n" +
                        "2. 尾部窗口只保留最后三个正文行\n" +
                        "最后一行作为尾部锚点：**markdown tail anchor** 与 `tail-code`。";
+            // 长思考：超过 16K 折叠切片预算，尾部带列表 + 围栏，用来验证宿主侧只整形尾部切片。
+            var longThought = new StringBuilder("\n\n## 折叠预览长样本\n\n");
+            for (var i = 0; i < 38; i++)
+                longThought.Append(i + 1).Append(". 长段 ").Append(i + 1).Append("：")
+                    .Append(new string((char)('a' + i % 26), 620)).Append('\n');
+            longThought.Append("\n```text\n");
+            for (var i = 0; i < 30; i++)
+                longThought.Append("tail-code-").Append(i.ToString("00")).Append(" = ")
+                    .Append(new string('z', 40)).Append('\n');
+            longThought.Append("```\n\n**长思考尾部锚点**：thought-tail-anchor-long。");
+            thought += longThought.ToString();
             foreach (var chunk in Chunk(thought, 6))
             {
                 await UpdateAsync(new JsonObject

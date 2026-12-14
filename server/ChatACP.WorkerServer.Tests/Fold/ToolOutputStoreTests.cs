@@ -25,7 +25,7 @@ public sealed class ToolOutputStoreTests : IDisposable
     public void SpillsLargeTextAndReadsItBack()
     {
         using var store = new ToolOutputStore(memoryLimit: 16, directory: _directory);
-        var text = string.Concat(Enumerable.Repeat("0123456789", 200)) + "\nLAST-LINE";
+        var text = string.Concat(Enumerable.Repeat("0123456789", 4000)) + "\nLAST-LINE";
         store.Set(text);
 
         Assert.True(store.IsSpilled);
@@ -38,18 +38,20 @@ public sealed class ToolOutputStoreTests : IDisposable
     public async Task ReplacingSpilledTextKeepsTheSameFile()
     {
         using var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
-        await store.SetAsync("first-output");
+        var first = new string('f', 40_000);
+        var second = new string('s', 45_000);
+        await store.SetAsync(first);
         var files = Directory.GetFiles(_directory);
-        await store.SetAsync("second-output");
+        await store.SetAsync(second);
         Assert.Equal(files.Length, Directory.GetFiles(_directory).Length);
-        Assert.Equal("second-output", store.Read());
+        Assert.Equal(second, store.Read());
     }
 
     [Fact]
     public async Task DisposeRemovesTheSpillFile()
     {
         var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
-        await store.SetAsync("spilled output");
+        await store.SetAsync(new string('q', 40_000));
         Assert.True(store.IsSpilled);
         store.Dispose();
         Assert.False(store.IsSpilled);

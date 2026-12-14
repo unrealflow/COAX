@@ -259,7 +259,17 @@ public partial class MainWindow
             _vm?.DisplayRows.OfType<ToolRow>().LastOrDefault(t => t.Name == "probe_tail"));
         if (tool is not null)
         {
-            if (await RealizeRowAsync(tool, fromBottom: true))
+            var toolRealized = await RealizeRowAsync(tool, fromBottom: true);
+            if (!toolRealized)
+            {
+                // 长思考抬高会话后，虚拟化可能把末尾工具留在缓存区外：先让面板 BringIntoView 再复扫。
+                var brought = await BringRowIntoViewAsync(tool);
+                await SettleAsync();
+                toolRealized = brought && await RealizeRowAsync(tool, fromBottom: true);
+                report.AppendLine($"tool.realize.retry brought={brought} realized={toolRealized} " +
+                                  $"onScreen={await RowOnScreenAsync(tool)}");
+            }
+            if (toolRealized)
             {
                 report.AppendLine(await ClickHeaderMeasuredAsync("tool.click.collapse", tool));
                 await SettleAsync();
@@ -298,7 +308,13 @@ public partial class MainWindow
             }
             else
             {
-                report.AppendLine("tool=<not realized>");
+                var onScreen = await RowOnScreenAsync(tool);
+                var diag = await Dispatcher.UIThread.InvokeAsync(() =>
+                    $"presenter={FindRowPresenter(tool) is not null} " +
+                    $"header={FindHeaderButton(tool) is not null} top={PresenterTopAny(tool)?.ToString("0.0") ?? "null"} " +
+                    $"offset={(_scroll?.Offset.Y ?? -1):0.0} extent={(_scroll?.Extent.Height ?? -1):0.0} " +
+                    $"viewport={(_scroll?.Viewport.Height ?? -1):0.0} inDisplay={_vm?.DisplayRows.Contains(tool)}");
+                report.AppendLine($"tool=<not realized> onScreen={onScreen} {diag}");
             }
         }
         else
@@ -1822,7 +1838,8 @@ public partial class MainWindow
     {
         if (_scroll is null) return false;
         await ScrollToAsync(fromBottom ? double.MaxValue : 0);
-        for (var step = 0; step < 40; step++)
+        // 长思考行会把会话高度抬到 20K+；末尾工具从底部向上扫时要留足够的 0.6 屏步数。
+        for (var step = 0; step < 80; step++)
         {
             // 判据是「表头整枚在视口内」：仅实现但停在视口外时，点击后内容补偿会把视口上方的行推移，
             // 量到的 rowTopΔ 不是折叠行为而是补偿位移。
@@ -1833,8 +1850,11 @@ public partial class MainWindow
                 var max = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
                 if (PresenterTopAny(row) is { } top)
                     return Math.Clamp(_scroll.Offset.Y + top - 24, 0, max);
+                // 首拍 extent 可能还没把新行长算进来；停在 0 时先跳到当前 max，之后再向上扫。
+                if (fromBottom)
+                    return _scroll.Offset.Y <= 0 ? max : Math.Max(0, _scroll.Offset.Y - Math.Max(120, _scroll.Viewport.Height * 0.6));
                 var delta = Math.Max(120, _scroll.Viewport.Height * 0.6);
-                return fromBottom ? Math.Max(0, _scroll.Offset.Y - delta) : Math.Min(max, _scroll.Offset.Y + delta);
+                return Math.Min(max, _scroll.Offset.Y + delta);
             });
             if (target is not { } next) return false;
             var before = await Dispatcher.UIThread.InvokeAsync(() => _scroll?.Offset.Y ?? 0);
@@ -2412,12 +2432,29 @@ public partial class MainWindow
             if (visibleText.Length > 160) visibleText = "…" + visibleText[^160..];
             var ellipsis = host.GetVisualDescendants().OfType<TextBlock>()
                 .FirstOrDefault(t => t.Classes.Contains("thoughtTailEllipsis"));
+            // 宿主侧尾部一致性：控件拿到的是切片，最后一块可见文本必须是完整正文的尾部。
+            var normalizedTail = string.Join(" ", row.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim()).Where(s => s.Length > 0));
+            // MarkdownBlock 的 TextBlock 是渲染后的纯文本：行内强调标记不在 PlainText 里。
+            var plainTail = normalizedTail.Replace("**", "").Replace("__", "").Replace("`", "");
+            var lastVisible = visible.Count > 0 ? visible[^1] : "";
+            var sliced = row.PreviewMarkdown.Length < row.Text.Length;
+            var ratio = row.Text.Length == 0 ? 0d : (double)row.PreviewMarkdown.Length / row.Text.Length;
+            var tailOk = markdown is not null
+                && markdown.Text == row.DisplayMarkdown
+                && lastVisible.Length > 0
+                && plainTail.EndsWith(lastVisible, StringComparison.Ordinal)
+                && sliced
+                && ratio <= 0.85;
             return $"{stage} tailClip visible={host.IsEffectivelyVisible} clip={host.IsClipped} " +
                    $"ellipsis={ellipsis?.IsEffectivelyVisible} " +
                    $"bounds={host.Bounds.Width:0}x{host.Bounds.Height:0} " +
                    $"tailHeight={host.TailHeight:0.#} lines={host.TailLines} " +
                    $"contentHeight={host.ContentHeight:0.#} markdownChars={markdown?.Text?.Length ?? -1} " +
-                   $"visibleText=\"{visibleText}\"";
+                   $"visibleText=\"{visibleText}\"\n" +
+                   $"{stage}.thought.preview.tail ok={tailOk} " +
+                   $"textChars={row.Text.Length} previewChars={row.PreviewMarkdown.Length} " +
+                   $"ratio={ratio:0.###} sliced={sliced} lastVisible=\"{lastVisible}\"";
         });
         report.AppendLine(line);
     }
