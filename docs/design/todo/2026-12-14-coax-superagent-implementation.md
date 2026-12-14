@@ -1,6 +1,9 @@
 # COAX 实现 Super-agent 的方案分析（2026-12-14）
 
 > 状态：方案分析，未改代码。目标是把「Super-agent」作为 COAX 工作区级的新控制面实现，而不是在现有聊天窗口上再加一个多会话列表。
+>
+> 2026-12-14 底座决策：Router / Worker 的 agent 运行时改用 **Microsoft Agent Framework（MAF）**，不再使用 Grok ACP 会话。
+> 依据与本轮实测见 §10；§3–§6 中涉及 ACP 的选型段落以 §10 为准，普通 Chat / Orchestrator 的 Grok ACP 会话保持不变。
 
 ## 0. 参考与证据基线
 
@@ -117,7 +120,7 @@ flowchart TB
 - **Router 层**：常驻、全局连续、只做交互/路由/跨任务协调，不执行具体任务。默认不挂 shell。
 - **Worker 层**：每个 Ticket 一个上下文隔离的 Worker Session，挂完整执行工具，只向 Router 报告。
 
-物理上前两步都在 COAX 桌面进程内，Router/Worker 的 agent 进程仍由 `Coax.AcpHost` 持有（已有进程边界）。Phase 4 把 `Coax.Superagent` core 放进一个 headless host 进程（支持无父进程常驻），桌面退化为客户端。
+物理上前两步都在 COAX 桌面进程内；§10 决策后 Router/Worker 由 MAF 在进程内驱动，`Coax.AcpHost` 只服务于普通 Chat / Orchestrator 的 Grok 会话。Phase 4 把 `Coax.Superagent` core 与 MAF 运行时放进一个 headless host 进程（支持无父进程常驻），桌面退化为客户端。
 
 ### 3.2 领域模型（照搬文章/prototype 的最小集合）
 
@@ -197,7 +200,7 @@ desktop/Coax.Desktop/Views/
   SuperagentPage.axaml
 ```
 
-`Coax.Superagent` 不引用 `Coax.Desktop`；`Coax.Desktop` 通过 ports 注入 `WorkerPool`、`GrokSession`、`AgentTerminals`、`IAttentionService`。这样同一套 core 以后可以给 `Coax.SuperagentHost`（headless）复用。
+`Coax.Superagent` 不引用 `Coax.Desktop`；`Coax.Desktop` 通过 ports 注入执行器、工具实现、终端与 `IAttentionService`（§10 后执行器是 MAF `MafTicketExecutor`，不再注入 `GrokSession`）。这样同一套 core 以后可以给 `Coax.SuperagentHost`（headless）复用。
 
 ### 4.2 Store：先 JSONL，不引入数据库
 
@@ -365,7 +368,7 @@ Watchdog 必须是**主系统之外**的独立循环，不能只挂在 `PassSche
 
 - 独立 Watchdog loop + 健康面板。
 - Effect/Outbox 的退避、重启补偿、最大 age 告警。
-- Session resume 可选：优先用 `GrokSession.LoadSessionAsync` 恢复 Worker 会话；失败则新建 + recovery note。
+- Session resume：Store 的 Assignment 状态 + 首条 recovery note（§10：MAF 无 ACP 会话可载入，进程内 `AgentSession` 不跨重启）。
 - 验收：模拟 leader 断连、Source 连续失败、Worker 卡死、Outbox 卡住；Watchdog 能记录/恢复或明确报告。
 
 ### Phase 4：多信道 / 存算分离（后续）
@@ -375,6 +378,8 @@ Watchdog 必须是**主系统之外**的独立循环，不能只挂在 `PassSche
 - 远程执行环境：复用 `PtyHostServer` / `AcpHostTransport` 的进程边界，把执行环境留在地面，Agent Loop 在云端/服务端；先做本地 daemon，不做跨公网 A2A。
 
 ## 6. 风险与必须先验证的前提
+
+> 2026-12-14：本节的 ACP 相关风险（全双工、leader、每 Ticket 一个 ACP 进程、ACP 恢复）在 §10 的 MAF 底座下作废，保留作历史记录；MAF 底座的新风险见 §10.6。
 
 | 风险 | 说明 | 验证方式 |
 |---|---|---|
@@ -411,9 +416,81 @@ COAX 已经具备实现 Super-agent 的关键底座：ACP 会话、Worker 池、
 最短路径是：
 
 1. 先移植 dsh-superagent 的 `core` 不变量与状态机（纯 C#、内存测试）；
-2. 用 COAX 的 `WorkerPool` + `GrokSession` 做 `AcpTicketExecutor`，补每 Ticket 目录和输入队列；
-3. 用新的 `chatacp-superagent` MCP endpoint 给 Router/Worker 最小工具面；
+2. 用 MAF `HarnessAgent` 做 `MafTicketExecutor`（每个 Assignment 一个 agent），补每 Ticket 目录、输入队列与 `MafTranscriptAdapter`（§10 替换原 `AcpTicketExecutor` 方案）；
+3. 把 `SuperagentTools` 作为 MAF 的 `AIFunction` 工具集给 Router/Worker（`chatacp-superagent` MCP 端点共用同一实现，供普通 Chat 与外部调用）；
 4. 用 Superagent 页面承载需要人的信息，而不是把 Worker 进度倒进聊天；
 5. 最后加 GitHub Source/Channel 与独立 Watchdog，再考虑 headless host 和存算分离。
 
 这样做的 MVP 能在 2-3 周内交付可验证的闭环；完整形态（GitHub + Watchdog + 恢复 + headless）大约 5-7 周。最重要的验收标准不是能自动干活，而是文章反复强调的那条：**只消耗必要的人类注意力，并且在需要人时把问题准确送到人面前。**
+
+## 10. 底座决策：改用 Microsoft Agent Framework（2026-12-14）
+
+### 10.1 决策
+
+- 用户指令：Super-agent 使用 MAF，不使用 Grok ACP。
+- 结论：可行。Router / Worker 的 agent 循环、工具调用与回合内状态由 MAF 在 `Coax.Desktop` 进程内驱动；
+  Store、领域模型、Watchdog、页面结构沿用 §3–§4 的设计。普通 Chat / Orchestrator / Worker 的 Grok ACP 会话不受影响。
+- 外部前置：MAF 不读取 Grok CLI 的登录态，Super-agent 需要自己的模型凭据（OpenAI 兼容端点 + API key）。
+
+### 10.2 本轮实测证据（2026-12-14）
+
+探针工程为临时 net10.0 console（`%TEMP%\maf-harness-probe`，测完已删除），包版本 1.29.0。
+
+| 验证项 | 配置 | 结果 |
+|---|---|---|
+| 核心 agent + typed tool | `Microsoft.Agents.AI`，`ChatClientAgent` + `AIFunctionFactory.Create` | NativeAOT 原生 exe 完成 FunctionCall → 本地工具 → FunctionResult 闭环 |
+| Harness | `Microsoft.Agents.AI.Harness`，`chatClient.AsHarnessAgent(...)` | `HarnessAgent` 创建与 `RunAsync` 在 AOT 下通过 |
+| OpenAI 兼容 provider | `Microsoft.Agents.AI.OpenAI`，`OpenAIClientOptions.Endpoint` 指向本地假端点 | AOT 下完成 chat/completions 请求与 JSON 解析 |
+| 工具回合 | 假端点返回 `tool_calls`，本地工具执行后第二次请求返回文本 | 输出 `RESULT: tool-ok` / `TOOLRESULTS: echo:hi`，AOT 下通过 |
+| Coax AOT 口径 | `PublishAot=true`、`PublishTrimmed=true`、`TrimMode=full`、`EnableTrimAnalyzer=true`、`EnableAotAnalyzer=true`、`JsonSerializerIsReflectionEnabledByDefault=false` | 发布成功，0 条 IL2026 / IL3050 / IL2104 警告 |
+
+- 上游已知缺口：`Microsoft.Agents.AI.Workflows.Declarative` 在 NativeAOT 下 `DeclarativeWorkflowBuilder.Build` 崩
+  （issue #9430，1.25.0 复现，仍 open）。Super-agent 不使用 declarative workflows，也不引入 `Workflows`、`Hosting`、`AG-UI` 包。
+- 未测：Anthropic / Foundry / Gemini provider 包；真实 xAI 端点（本机无 `XAI_API_KEY`）；`RunStreamingAsync` 的 AOT 表现。
+
+### 10.3 运行时映射
+
+| 原方案（ACP） | MAF 方案 |
+|---|---|
+| Router = 常驻 `GrokSession` | Router = 每工作区一个常驻 `HarnessAgent` |
+| Worker = `WorkerPool` 中的 ACP 会话 | Worker = 每个 Assignment 一个 `HarnessAgent`，并发由 `superagent.maxActiveAssignments` 控制 |
+| 工具 = `chatacp-superagent` MCP 端点 | 工具 = 进程内 `AIFunctionFactory.Create` 包装的服务方法；MCP 端点与 MAF 共用同一实现类 `SuperagentTools` |
+| Worker 文件 / 终端 = Grok 内置工具 + ACP 事件 | Worker 工具由 Coax 实现：读写编辑走 `AtomicFile` + 差异事件，命令走 `TaskRunner` / `PtyHostClient`，Ticket 目录外拒绝 |
+| 会话流 = ACP `session/update` | 新增 `MafTranscriptAdapter`：把 `AgentResponseUpdate`（TextContent / FunctionCallContent / FunctionResultContent）投影成 Coax 现有消息模型 |
+| 恢复 = `GrokSession.LoadSessionAsync` | Store 的 Assignment 状态 + 首条 recovery note；MAF `AgentSession` 只保留进程内历史，不跨重启 |
+
+### 10.4 与 ACP 方案相比要新建的东西
+
+1. `IChatClient` 工厂：读取 `superagent.model { baseUrl, apiKeyEnv, router, worker }`；默认 `https://api.x.ai/v1` + `XAI_API_KEY`，允许任何 OpenAI 兼容端点。
+2. `SuperagentTools`：`superagent_read` / `route` / `eval` / `eval_decide` / `ticket_*` / `reply` 等作为 C# 方法；
+   MCP 的 `chatacp-superagent` 端点与 MAF 工具共用实现，审计仍走 `McpPolicy` 口径。
+3. Worker 执行工具：文件读写编辑（原子写 + 审计 + 差异事件）、grep、命令执行、终端读写；只允许 Ticket 目录。
+4. `MafTranscriptAdapter` 与 Ticket 详情数据源：Worker 的工具调用与文本进入详情页，不进入聊天流。
+5. 取消与 steering：MAF 用 `CancellationToken` 取消在途回合；同 Thread 追问在 Worker 忙碌时入队，替代 ACP 的 cancel + 重发语义。
+6. Harness 收敛：关闭 OpenTelemetry、托管 web search、Agent Skills、内置 todo provider（Coax 已有 TODO 体系）；compaction 仅在配置预算时开启。
+7. `chatacp-superagent` MCP 端点保留给普通 Chat 与外部调用，不再充当 Router / Worker 的唯一工具通道。
+
+### 10.5 凭据与配置
+
+- 配置块放在用户级（`agents.json` 旁的 superagent 段或 `%LOCALAPPDATA%\Coax\superagent.json`），工作区运行状态不写用户级文件。
+- key 从环境变量读取（默认 `XAI_API_KEY`），设置页可改端点与模型；默认模型 `grok-4.6`。
+- xAI 官方文档给出 OpenAI 兼容的 `base_url=https://api.x.ai/v1`（本轮探针走 Chat Completions；官方同时提供 Responses API）。
+- Grok CLI 的 OAuth 登录态与 MAF 不互通；不把 CLI token 当 API key 使用。
+
+### 10.6 新风险
+
+| 风险 | 说明 | 缓解 |
+|---|---|---|
+| 无凭据 | 没有 key 时 Super-agent 不能启动 | 设置页与健康面板显示「模型未配置」；支持任意 OpenAI 兼容端点 |
+| 进程内崩溃隔离 | ACP 方案每个 agent 是独立进程，MAF 在同一进程 | 工具内部捕获异常并返回结构化错误；Watchdog 监控长任务；后续可把 Super-agent 移入 headless host |
+| 依赖体积与内存 | Harness 默认自带 OTel、skills、todo、web search、compaction | 逐项 `Disable*`，按角色开启；压测 1/4/8 并发并记录私有提交 |
+| 审批与权限 | Coax 的权限 UI 面向 ACP `request_permission` | Super-agent 用 Mandate 授权；写工具在函数内校验执行目录；需要人的动作走 `superagent_report(blocked)` + Router 提问 |
+| 上游 AOT 回归 | MAF 迭代快，declarative workflows 已出现 AOT 缺陷 | 锁定 1.29.0；CI 增加 MAF 的 `PublishAot` 冒烟；升级前重跑 §10.2 探针 |
+
+### 10.7 实施顺序（替换 §5 的 Phase 1）
+
+1. Phase 0 不变：领域内核与 Store 与运行时无关。
+2. Phase 1a：`IChatClient` 工厂 + `SuperagentTools` + `MafTicketExecutor` 最小闭环（accept → Worker 执行 → report）。
+3. Phase 1b：`MafTranscriptAdapter` + Superagent 页面（Overview / Tickets / Ticket 详情）。
+4. Phase 1c：Worker 执行工具（文件、grep、命令）与 Ticket 目录隔离验收。
+5. Phase 2 起不变：GitHub Source / Channel 继续走 `gh` / `lark-cli` 子进程。
