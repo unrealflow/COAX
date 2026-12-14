@@ -68,6 +68,11 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
     <!-- P4：终端渲染/交互层（XTerm.NET + Porta.Pty 随包带传递依赖）。回退开关 COAX_TERMINAL_LEGACY=1。 -->
     <PackageReference Include="Iciclecreek.Avalonia.Terminal" Version="4.1.4" />
+    <!-- Super-agent 底座：Microsoft Agent Framework 核心（1.29.0 已按本仓库 AOT 口径实测）。
+         只引核心包：Microsoft.Agents.AI.Anthropic 在 TrimMode=full 下带 IL2104/IL3053，
+         且 AnthropicChatClient 内部反射序列化会在 JsonSerializerIsReflectionEnabledByDefault=false 时抛异常，
+         Messages 协议改由 Services/Superagent/AnthropicMessagesChatClient 手工读写 JSON。 -->
+    <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0" />
   </ItemGroup>
 
   <ItemGroup>
