@@ -185,7 +185,7 @@
 
 ## 7. 本轮落地状态（2026-12-12）
 
-> 2026-12-14 合入：row-memory 最终报告（`docs/design/done/2026-12-14-avalonia-row-memory-final-report.md`）与 1.5x TODO（`docs/design/todo/2026-12-14-avalonia-row-memory-1.5x-todo.md`）已入库；结论是折叠预览切片单项收益对 1 GB 峰值约 0.3%–0.7%（可动上限 <2%），主赛道仍是 P2/P3/P4。
+> 2026-12-14 合入：row-memory 最终报告（`docs/design/done/2026-12-14-avalonia-row-memory-final-report.md`）与 1.5x 研究（`docs/design/done/2026-12-14-avalonia-row-memory-1.5x-todo.md`）已入库；结论是折叠预览切片单项收益对 1 GB 峰值约 0.3%–0.7%（可动上限 <2%），主赛道仍是 P2/P3/P4。
 
 **2026-12-14 状态摘要**：P2 折叠思考尾部切片、P3 三类文本分片 `Utf8JsonReader` 快路径、P4 工具正文默认落盘已部分落地；P1 三项硬门槛、P2 `RenderRow` 切片化、P3 全量增量解析、P4 终端 / 图片 / 合成面仍未完成。
 
