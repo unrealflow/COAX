@@ -470,12 +470,24 @@ COAX 已经具备实现 Super-agent 的关键底座：ACP 会话、Worker 池、
 6. Harness 收敛：关闭 OpenTelemetry、托管 web search、Agent Skills、内置 todo provider（Coax 已有 TODO 体系）；compaction 仅在配置预算时开启。
 7. `chatacp-superagent` MCP 端点保留给普通 Chat 与外部调用，不再充当 Router / Worker 的唯一工具通道。
 
-### 10.5 凭据与配置
+### 10.5 模型来源、协议与凭据（2026-12-15 修订）
 
-- 配置块放在用户级（`agents.json` 旁的 superagent 段或 `%LOCALAPPDATA%\Coax\superagent.json`），工作区运行状态不写用户级文件。
-- key 从环境变量读取（默认 `XAI_API_KEY`），设置页可改端点与模型；默认模型 `grok-4.6`。
-- xAI 官方文档给出 OpenAI 兼容的 `base_url=https://api.x.ai/v1`（本轮探针走 Chat Completions；官方同时提供 Responses API）。
-- Grok CLI 的 OAuth 登录态与 MAF 不互通；不把 CLI token 当 API key 使用。
+- **默认协议：Anthropic Messages**（`POST {base}/v1/messages`，`x-api-key` + `anthropic-version`）。Super-agent 的模型目录只收录自定义的 Anthropic 协议端点；OpenAI 协议的自定义模型暂不进入默认目录（后续可扩展第二适配器）。
+- **来源一：Grok 配置** `%USERPROFILE%\.grok\config.toml`
+  - `[model.<key>]` 表；只有同时设置了 `base_url` 且 `api_backend = "messages"` 的条目算自定义模型。仅覆盖内置模型字段（例如只写 `api_key`）的表直接忽略，`grok-4.7` 等内置/预取模型不进入目录。
+  - 凭据：`api_key`，或 `env_key`（字符串/数组，取第一个非空环境变量）。
+  - 其余字段：`name` / `context_window` / `reasoning_effort` / `extra_headers`。
+- **来源二：dsh 配置** `%USERPROFILE%\.dsh\settings.yaml`
+  - 结构 `llm-pi-ai.providers.<id>`：`api: 'anthropic-messages'`、`baseURL`、`apiKey` / `apiKeyEnv`、`models[]`（`id` / `name` / `contextWindow` / `reasoningEfforts`）。
+  - 活跃文件可能是 `settings.yaml.imported` 或最新的 `settings.yaml.*.bak`（本机 2026-12-15 只有备份）：读取顺序 `settings.yaml` → `settings.yaml.imported` → 含 `llm-pi-ai:` 的最新 `.bak`。
+  - 凭据：`apiKey` 优先；否则按 `apiKeyEnv` 从 `%USERPROFILE%\.dsh\.credentials.yaml` 的 `refs` 解析，再退回同名环境变量。
+- **去重**：按 `(协议, 规范化 baseURL, 模型 id)` 合并两条来源；`baseURL` 规范化（小写 host、去尾斜杠、保留路径，`/v1` 不重复拼接），模型 id 精确匹配（两类配置里都是 `CLAUDE-MYFLICKER-*` 大写形式）。显示名、contextWindow、reasoningEfforts 取有值的一方并标注来源。
+- **选择与持久化**：`~/.chatacp/agents.json` 的 `superagent.model`（模型 key）指定默认；缺省取目录第一项（按来源优先级 Grok → dsh，再按显示名）。目录只读，不回写 Grok/dsh 配置。
+- **协议适配器**：不使用 `Microsoft.Agents.AI.Anthropic`。2026-12-15 实测该包在 Coax 口径（`PublishAot=true` + `TrimMode=full` + `JsonSerializerIsReflectionEnabledByDefault=false`）下：
+  - 发布产生 `IL2104` / `IL3053`（`Anthropic.dll` 自带 trim/AOT 警告）；
+  - 原生 exe 运行到 `AnthropicChatClient.CreateMessageParams` 直接抛 `InvalidOperationException: Reflection-based serialization has been disabled for this application`。
+  - 因此改为自实现 `AnthropicMessagesChatClient : IChatClient`：`HttpClient` + `JsonNode`/`JsonDocument` 手工读写 Messages 请求/响应（含 `tool_use` / `tool_result` / `thinking` 块），不依赖任何反射序列化。
+- 环境变量 key 照旧支持；Grok CLI 的 OAuth 登录态与 MAF 不互通，不把 CLI token 当 API key 使用。
 
 ### 10.6 新风险
 
