@@ -879,17 +879,10 @@ public partial class MainWindowViewModel
 
         if (result.Text.Length > 0 && isUpdate)
         {
-            // 完整正文原样保留（大输出由行内落临时文件），内联段只裁显示；
-            // 「查看全文 / 复制全文」从完整正文取，和这里的内联前缀不是同一份。
+            // 完整正文原样保留（大输出由行内落临时文件）；内联段只保存相对全文的区间，
+            // 64K 以内与全文同引用，超过 64K 也不再复制前缀（M3）。全文已落盘时段落挂独立前缀。
             row.SetFullOutput(result.Text);
-            var inline = CapToolBody(result.Text);
-            // 原地改正文：整段替换会重建详情容器（滚动位置归零）并重复解析 JSON。
-            if (row.OutputSection is { } section) section.UpdateBody(inline);
-            else
-            {
-                row.OutputSection = new ToolSection("输出", "output", inline);
-                row.Sections.Add(row.OutputSection);
-            }
+            row.BindOutputBody(result.Text);
             // WebSearch：引用网站按域名计入动词组（Grok verb_group.rs 的 sources）。
             if (!row.IsFailed && row.CollectsWebSources)
             {
@@ -1087,7 +1080,7 @@ public partial class MainWindowViewModel
     private static string CapToolBody(string text) =>
         text.Length <= SessionRuntime.MaxToolBodyChars
             ? text
-            : text[..SessionRuntime.MaxToolBodyChars] + "\n\n…（内联仅显示前 64000 字符，点「查看全文」看完整输出）";
+            : text[..SessionRuntime.MaxToolBodyChars] + ToolRow.InlineTruncationNote;
 
     public ObservableCollection<TrajectoryRow> Trajectory { get; } = [];
 
@@ -1949,6 +1942,7 @@ public partial class MainWindowViewModel
         {
             DiffTitle = "";
             DiffLines.Clear();
+            DiffSplitRows.Clear();
             DiffHunks.Clear();
             DiffDisplayNote = "";
             OnPropertyChanged(nameof(HasDiffHunks));
@@ -1966,6 +1960,7 @@ public partial class MainWindowViewModel
     {
         DiffTitle = $"{value.FileName}  ({value.Folder})   +{value.Added} -{value.Removed}";
         DiffLines.Clear();
+        DiffSplitRows.Clear();
         DiffHunks.Clear();
 
         if (!value.DiffReady)
@@ -1975,22 +1970,28 @@ public partial class MainWindowViewModel
             return;
         }
 
+        // 扁平行视图按需拼出（M6），这里取一次快照给三条路径共享。
+        var lines = value.DiffLines;
         var hunkLines = value.Hunks.Sum(h => h.Lines.Count);
         if (hunkLines <= MaxDiffHunkLines)
         {
             // hunk 视图：每块可单独审核。行总数有界，卡内行列表不做虚拟化。
             foreach (var hunk in value.Hunks) DiffHunks.Add(hunk);
-            foreach (var line in value.DiffLines) DiffLines.Add(line);
+            foreach (var line in lines) DiffLines.Add(line);
             DiffDisplayNote = "";
+            // 无 hunk（内容无行级差异 / diff 不可用说明行）时卡列表不可见，正文走扁平列表。
+            if (DiffHunks.Count == 0)
+                foreach (var row in DiffSplitRow.Build(lines)) DiffSplitRows.Add(row);
         }
         else
         {
             // 大 diff：hunk 卡里的行列表无法虚拟化，改用按行虚拟化的扁平列表（PF2）。
-            foreach (var line in value.DiffLines) DiffLines.Add(line);
-            DiffDisplayNote = $"diff 较大：按可视窗口虚拟化渲染（共 {value.DiffLines.Count} 行）";
+            foreach (var line in lines) DiffLines.Add(line);
+            foreach (var row in DiffSplitRow.Build(lines)) DiffSplitRows.Add(row);
+            DiffDisplayNote = $"diff 较大：按可视窗口虚拟化渲染（共 {lines.Count} 行）";
         }
         OnPropertyChanged(nameof(HasDiffHunks));
-        Composer.ReanchorAnnotations(value.Path, value.DiffLines);
+        Composer.ReanchorAnnotations(value.Path, lines);
     }
 
     [RelayCommand]

@@ -332,6 +332,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private Dictionary<string, ToolRow> _toolRows => RenderState?.ToolRows ?? EmptyToolRows;
     private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
     private IUiTimer? _idleReclaimTimer;
+    private IUiTimer? _rowStatsTimer;
     private readonly SharedConfig _autoContinueConfig = SharedConfig.AutoContinue;
     /// <summary>
     /// 工作区运行时（PTY / WCI / worker 池 / MCP / 宿主工具桥）。空工作区不建：
@@ -347,6 +348,44 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>取证 / 诊断入口：确保当前工作区运行时已建（宿主工具桥与终端快照委托都在里面）。</summary>
     public WorkspaceRuntime EnsureRuntimeForProbe() => Runtime;
+
+    /// <summary>
+    /// M8：在 UI 线程汇总各工作区的行模型计数，写进 <see cref="RowModelStats"/> 缓存。
+    /// 后台的每小时内存日志只读缓存，不枚举 ObservableCollection；这里只计数，不改容量策略。
+    /// </summary>
+    private void CaptureRowModelStats()
+    {
+        var sessions = 0;
+        var rows = 0;
+        var realized = 0;
+        long chars = 0;
+        long toolChars = 0;
+        long ledgerBytes = 0;
+        var seen = new HashSet<WorkspaceState>();
+        if (Host is { } host)
+            foreach (var state in host.Residents.Values)
+                Accumulate(state);
+        Accumulate(_state);
+
+        RowModelStats.Update(new RowModelStats.Snapshot(sessions, rows, chars, toolChars, ledgerBytes, realized));
+
+        void Accumulate(WorkspaceState state)
+        {
+            if (!seen.Add(state)) return;
+            foreach (var runtime in state.Sessions)
+            {
+                sessions++;
+                rows += runtime.Rows.Count;
+                chars += runtime.RowChars;
+                toolChars += runtime.ToolOutputChars;
+                realized += runtime.RealizedRenderRows;
+            }
+            if (state.Runtime is { } built)
+                foreach (var entry in built.Changes.Entries)
+                    // 台账正文按 UTF-16 记账：字符数 × 2 字节（先宽化，超大条目不会溢出 int）。
+                    ledgerBytes += (long)entry.EstimatedChars * sizeof(char);
+        }
+    }
 
 
     /// <summary>
@@ -426,14 +465,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _mcpSurfaces = mcpSurfaces ?? new McpToolSurfaceFactory();
         _runtimeFactory = runtimeFactory ?? new WorkspaceRuntimeFactory();
         SessionHost = new SessionHostAdapter(this);
-        Sidebar = new SidebarViewModel(this, _attention);
         Details = new DetailsTabsViewModel(this);
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
         Inspector = new InspectorViewModel(this);
 
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
-        Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Inspector.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
@@ -451,6 +488,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _state = CreateWorkspaceState(startupCwd);
         // D4：启动工作区是当前显示的那个，面板按活动状态构造。
         _state.IsActive = true;
+        // 侧栏构造时就会按当前工作区刷新注意力收件箱（读 ISidebarHost.Cwd），
+        // 必须等 _state 就位后再建，否则启动即空引用。
+        Sidebar = new SidebarViewModel(this, _attention);
+        Sidebar.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         // 工作台在状态就位后构造：Agent 运行页的首次快照会读活动会话。
         Workbench = new WorkbenchViewModel(this, _attention);
         Workbench.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
@@ -589,6 +630,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // E1：空闲回收不只在「新建会话」时触发；后台驻留的会话也要按空闲阈值定期释放。
         _idleReclaimTimer = _scheduler.Create(TimeSpan.FromMinutes(1), () => _ = EnforceSessionCapAsync());
         _idleReclaimTimer.Start();
+        // M8：每小时内存日志要读行模型计数；UI 线程按分钟刷新缓存，后台线程只读缓存。
+        _rowStatsTimer = _scheduler.Create(TimeSpan.FromMinutes(1), CaptureRowModelStats);
+        _rowStatsTimer.Start();
+        CaptureRowModelStats();
         // 内存兜底：有回合进行时跳过；空闲且私有提交超过高水位时做一次带 LOH 压缩的 gen2 回收。
         MemoryGuard.Busy = () => _activeSession?.Busy == true || ReplayActive;
         MemoryGuard.Start();
@@ -1344,6 +1389,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public ObservableCollection<AgentPreset> AgentOptions { get; } = [];
 
     public ObservableCollection<DiffLine> DiffLines { get; } = [];
+
+    /// <summary>并排 diff 视图的行序列（扁平列表，hunk 视图不用它）。</summary>
+    public ObservableCollection<DiffSplitRow> DiffSplitRows { get; } = [];
 
     /// <summary>hunk 级视图：每块可单独接受 / 取消接受 / 还原（审核标记，不改 Git index）。</summary>
     public ObservableCollection<HunkRow> DiffHunks { get; } = [];

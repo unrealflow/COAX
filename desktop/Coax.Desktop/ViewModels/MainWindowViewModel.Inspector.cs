@@ -787,6 +787,7 @@ public partial class MainWindowViewModel
     {
         ExitTrace.Mark($"ws.shutdown.begin {state.Cwd}");
         _idleReclaimTimer?.Stop();
+        _rowStatsTimer?.Stop();
         // 该工作区的 agent 命令先请求停止（窗口级注册表保留条目；别的工作区不受影响）。
         AgentTerminals.StopWorkspace(state.WorkspaceId);
 

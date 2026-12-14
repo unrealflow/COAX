@@ -727,8 +727,8 @@ public partial class MainWindow : Window
                     // 选输入是 JSON、输出又短的一条：详情整体能落进视口，JSON 的 token 色才在画面上。
                     detailRow = _vm.DisplayRows.OfType<ToolRow>()
                         .Where(r => FindPresenter(this, r) is not null
-                            && r.Sections.Any(s => s.Kind == "input" && s.Body.Length > 2 && s.Body.Length < 400))
-                        .OrderBy(r => r.Sections.Where(s => s.Kind == "output").Sum(s => s.Body.Length))
+                            && r.Sections.Any(s => s.Kind == "input" && s.BodyLength > 2 && s.BodyLength < 400))
+                        .OrderBy(r => r.Sections.Where(s => s.Kind == "output").Sum(s => s.BodyLength))
                         .FirstOrDefault();
                     if (detailRow is null) return;
                     detailRow.SetFoldMode(FoldMode.Expanded);

@@ -11,6 +11,8 @@ namespace Coax.Desktop.Services;
 /// <c>COAX_MEM_LOG_INTERVAL_MS</c> 覆盖间隔（取证用，默认 3600000）。
 /// 每行制表符分隔，单位 MB：<c>时间 ws= pwsp= priv= comm= heap= frag= gap= avail= faults=</c>，
 /// 其中 <c>priv</c> 是专用字节（private commit），<c>pwsp=NA</c> 表示系统取不到专用工作集。
+/// 行模型段（M8）追加 <c>sessions= rows= chars= toolChars= ledgerBytes= realized=</c>；
+/// 这些读数来自 UI 线程按分钟刷新的 <see cref="RowModelStats"/> 缓存。
 /// </summary>
 internal static class MemoryLog
 {
@@ -57,20 +59,7 @@ internal static class MemoryLog
                 var now = DateTime.Now;
                 Directory.CreateDirectory(Folder!);
                 var path = Path.Combine(Folder!, $"memory-{now:yyyyMMdd}.log");
-                var fields = new[]
-                {
-                    now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                    $"ws={snapshot.WsMb}",
-                    $"pwsp={(snapshot.PwspMb < 0 ? "NA" : snapshot.PwspMb.ToString(CultureInfo.InvariantCulture))}",
-                    $"priv={snapshot.PrivateMb}",
-                    $"comm={snapshot.CommittedBytes / Mb}",
-                    $"heap={snapshot.HeapBytes / Mb}",
-                    $"frag={snapshot.FragBytes / Mb}",
-                    $"gap={snapshot.GapBytes / Mb}",
-                    $"avail={snapshot.AvailMb}",
-                    $"faults={snapshot.Faults}",
-                };
-                File.AppendAllText(path, string.Join('\t', fields) + Environment.NewLine);
+                File.AppendAllText(path, BuildLine(now, snapshot, RowModelStats.Read()) + Environment.NewLine);
             }
             catch
             {
@@ -79,6 +68,27 @@ internal static class MemoryLog
             }
         }
     }
+
+    /// <summary>一行日志（制表符分隔）：进程内存读数 + M8 行模型计数。</summary>
+    /// <remarks>所有数值一律 <see cref="CultureInfo.InvariantCulture"/>：日志要跨区域可解析。</remarks>
+    internal static string BuildLine(DateTime now, MemoryGuard.Snapshot snapshot, RowModelStats.Snapshot rowModel) =>
+        string.Join('\t',
+            now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            $"ws={snapshot.WsMb.ToString(CultureInfo.InvariantCulture)}",
+            $"pwsp={(snapshot.PwspMb < 0 ? "NA" : snapshot.PwspMb.ToString(CultureInfo.InvariantCulture))}",
+            $"priv={snapshot.PrivateMb.ToString(CultureInfo.InvariantCulture)}",
+            $"comm={(snapshot.CommittedBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"heap={(snapshot.HeapBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"frag={(snapshot.FragBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"gap={(snapshot.GapBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"avail={snapshot.AvailMb.ToString(CultureInfo.InvariantCulture)}",
+            $"faults={snapshot.Faults.ToString(CultureInfo.InvariantCulture)}",
+            $"sessions={rowModel.Sessions.ToString(CultureInfo.InvariantCulture)}",
+            $"rows={rowModel.Rows.ToString(CultureInfo.InvariantCulture)}",
+            $"chars={rowModel.Chars.ToString(CultureInfo.InvariantCulture)}",
+            $"toolChars={rowModel.ToolChars.ToString(CultureInfo.InvariantCulture)}",
+            $"ledgerBytes={rowModel.LedgerBytes.ToString(CultureInfo.InvariantCulture)}",
+            $"realized={rowModel.Realized.ToString(CultureInfo.InvariantCulture)}");
 
     /// <summary>每天最多扫一次目录：删掉日期早于「今天 - 2 天」的 memory-yyyyMMdd.log。</summary>
     private static void SweepIfNewDay()

@@ -48,6 +48,7 @@
 | leader 双进程与真实断线（`F-LDR-4/5`） | `done/2026-11-24-chatacp-latest-commits-parity-round2.md` §10 | 双进程实例 + 断线重连场景 | 待取证 |
 | 真实壁纸下拖动期的帧耗 | `done/2026-11-26-coax-defect-audit-r26.md` §3 | 真实壁纸 + 拖动采样 | 待取证 |
 | 内存 §7 / §8 列出的未验证项 | `2026-12-03-memory.md` §7 / §8 | 按各条口径复测 | 待取证 |
+| 行模型小时日志的三块拆分 | `done/2026-12-14-memory-growth-vs-dsh-todo.md` §9.3 | 真实实例积累整点日志后，核对 `sessions / rows / chars / toolChars / ledgerBytes` | 待日志 |
 | 折叠预览 / 展开、双击表头、`e` / `E` / `Ctrl+E` 的真实宿主行为 | `done/2026-12-04-grok-build-fold-expand-parity.md` §11 | 键盘 / 双击探针与展开态截图 | 待取证 |
 | 粘性提示头、finish flash、选中反白的可见效果 | 同上 §11 | 长会话滚动截图 + 像素采样 | 待取证 |
 | 真实 agent 下反向 `fs/*` 请求计数为 0；正文引用 / 行号高亮 / 回退搜索的目视效果 | `done/2026-12-04-file-refs-grok-tool-results-turn-history.md` §7 | `-Live` 会话 wire log + 真实宿主点击 | 待取证 |

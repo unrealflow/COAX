@@ -461,6 +461,14 @@ public sealed class SessionRuntime
             foreach (TranscriptRow row in added) Interlocked.Add(ref _rowChars, row.EstimatedChars);
         if (e.OldItems is { } removed)
             foreach (TranscriptRow row in removed) Interlocked.Add(ref _rowChars, -row.EstimatedChars);
+        // 新行插在流式行之后：前一行这一段正文到此结束，释放它的累积缓冲，
+        // 正文只留 Text 一份（M1）。迟到的分片会从 Text 懒重建缓冲。
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
+            && e.NewStartingIndex > 0 && e.NewStartingIndex < Rows.Count)
+        {
+            var previous = Rows[e.NewStartingIndex - 1];
+            if (previous is IStreamingRow streaming) streaming.EndStreaming();
+        }
         // 单个工具正文各自有 8M 字符上限，多个工具叠加仍会顶满会话；
         // 合计超预算时从最旧的行开始强制落盘，再按新的占用上报进程额度。
         EnforceToolOutputBudget();
@@ -553,7 +561,13 @@ public sealed class SessionRuntime
         Interlocked.Exchange(ref _rowChars, total);
     }
 
-    /// <summary>工具正文在内存里直接持有的字符数（落盘后为 0）：行正文预算只算内联段，这里补上全文。</summary>
+    /// <summary>工具全文仍由 <see cref="Coax.Acp.ToolOutputStore"/> 在内存里持有的字符数（落盘后为 0），供 M8 观测。</summary>
+    public long ToolOutputChars => OwnedOutputChars();
+
+    /// <summary>
+    /// 工具全文仍由 store 持有的字符数（落盘后为 0）：行正文预算只算内联段（≤64K），这里补上全文。
+    /// 落盘后输出段改挂的是独立内联前缀，已计入 <see cref="EstimatedChars"/>。
+    /// </summary>
     private long OwnedOutputChars()
     {
         long owned = 0;

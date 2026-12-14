@@ -75,6 +75,8 @@ public abstract partial class TranscriptRow : ObservableObject
     /// <summary>行被会话流丢弃时释放部署在行上的图片（G4：此前没有释放路径）。</summary>
     public virtual void Dispose()
     {
+        // 还没收尾的流式行被预算裁掉时，顺带放掉累积缓冲。
+        (this as IStreamingRow)?.EndStreaming();
     }
 
     /// <summary>
@@ -142,6 +144,12 @@ public interface IStreamingRow
 
     /// <summary>把攒下的分片写回 <c>Text</c>；文本长度没变时不动（不触发重建）。</summary>
     void FlushStreaming();
+
+    /// <summary>
+    /// 这一段流式正文到此结束：先把分片落盘到 <c>Text</c>，再释放累积缓冲的引用。
+    /// 之后 <c>Text</c> 是唯一正文；迟到的分片会从 <c>Text</c> 懒重建缓冲，不会丢已有正文。
+    /// </summary>
+    void EndStreaming();
 }
 
 /// <summary>
@@ -188,7 +196,8 @@ public enum UserRowSource
 
 public sealed partial class UserRow : TranscriptRow, IStreamingRow
 {
-    private readonly System.Text.StringBuilder _stream = new();
+    /// <summary>流式累积缓冲：只在继续追加时创建，段结束后释放，正文只由 <see cref="Text"/> 持有。</summary>
+    private System.Text.StringBuilder? _stream;
     private bool _truncated;
     private int _flushed;
 
@@ -204,10 +213,10 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
             _truncated = true;
         }
         _text = text;
-        _stream.Append(text);
-        _flushed = _stream.Length;
+        _flushed = text.Length;
         UpdateFold();
-        Images = new ObservableCollection<ImageAttachment>(images ?? []);
+        // 无图行不分配集合：会话回放大头是文本行，空集合按行累计也是可观的固定开销（M5）。
+        if (images is { Count: > 0 }) _images = new ObservableCollection<ImageAttachment>(images);
     }
 
     /// <summary>发送时分配的消息标识（<c>u:{LocalId}:{seq}</c> / <c>h:{LocalId}:{seq}</c>）；回放行没有 id，不参与 Goal 绑定。</summary>
@@ -223,26 +232,51 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     public bool CanBeGoal => Source == UserRowSource.User && HasText && MessageId is not null;
 
     /// <inheritdoc />
-    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+    public void AppendStreaming(string chunk)
+    {
+        // 续写时从 Text 重建缓冲：收尾后缓冲已释放，这一段正文不能被新分片覆盖。
+        if (_stream is null)
+        {
+            _stream = new System.Text.StringBuilder(Text.Length + 64);
+            _stream.Append(Text);
+            _flushed = _stream.Length;
+        }
+        StreamCap.Append(_stream, chunk, ref _truncated);
+    }
 
     /// <inheritdoc />
     public void FlushStreaming()
     {
-        if (_stream.Length == _flushed) return;
-        _flushed = _stream.Length;
-        var text = AnsiText.Strip(_stream.ToString());
+        if (_stream is not { } stream || stream.Length == _flushed) return;
+        _flushed = stream.Length;
+        var text = AnsiText.Strip(stream.ToString());
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
         if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
     }
 
+    /// <inheritdoc />
+    public void EndStreaming()
+    {
+        if (_stream is null) return;
+        FlushStreaming();
+        _stream = null;
+        _flushed = 0;
+    }
+
     [ObservableProperty]
     private string _text;
 
-    /// <summary>这条消息带出去的附图：气泡里回显缩略图（V3.4）。</summary>
-    public ObservableCollection<ImageAttachment> Images { get; }
-    public bool HasImages => Images.Count > 0;
+    /// <summary>这条消息带出去的附图：气泡里回显缩略图（V3.4）。无图行共享同一个只读空集合，
+    /// 模板的 ItemsSource 绑定读一次不会逐行分配（M5）。集合只在构造时填充。</summary>
+    public IReadOnlyList<ImageAttachment> Images => _images ?? NoImages;
+
+    private static readonly IReadOnlyList<ImageAttachment> NoImages = Array.Empty<ImageAttachment>();
+
+    private ObservableCollection<ImageAttachment>? _images;
+
+    public bool HasImages => _images is { Count: > 0 };
 
     public bool HasText => Text.Length > 0;
 
@@ -386,8 +420,11 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
 public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
 {
-    private readonly System.Text.StringBuilder _stream = new();
-    private readonly StreamingMarkdown.Scanner _scanner = new();
+    /// <summary>流式累积缓冲：收尾后释放，正文只由 <see cref="Text"/> 与分段区间持有。</summary>
+    private System.Text.StringBuilder? _stream;
+
+    /// <summary>增量切分器：收尾后释放，围栏状态转存到 <see cref="_tailInFence"/>。</summary>
+    private StreamingMarkdown.Scanner? _scanner = new();
     private bool _truncated;
     private bool _finalized;
     private int _flushed;
@@ -402,8 +439,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
             _truncated = true;
         }
         _text = text;
-        _stream.Append(text);
-        _flushed = _stream.Length;
+        _flushed = text.Length;
         SplitStreaming();
     }
 
@@ -411,6 +447,12 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     public void AppendStreaming(string chunk)
     {
         if (_finalized) return;
+        if (_stream is null)
+        {
+            _stream = new System.Text.StringBuilder(Text.Length + 64);
+            _stream.Append(Text);
+            _flushed = _stream.Length;
+        }
         StreamCap.Append(_stream, chunk, ref _truncated);
     }
 
@@ -419,13 +461,22 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     {
         if (_finalized) return;
         // 没有新分片就不重写整串（时间片可能在同一份缓冲上被排到两次）。
-        if (_stream.Length == _flushed) return;
-        _flushed = _stream.Length;
-        var text = AnsiText.Strip(_stream.ToString());
+        if (_stream is not { } stream || stream.Length == _flushed) return;
+        _flushed = stream.Length;
+        var text = AnsiText.Strip(stream.ToString());
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
         if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
+    }
+
+    /// <inheritdoc />
+    public void EndStreaming()
+    {
+        if (_finalized || _stream is null) return;
+        FlushStreaming();
+        _stream = null;
+        _flushed = 0;
     }
 
     [ObservableProperty]
@@ -449,34 +500,77 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         Chars = EstimatedChars,
     };
 
+    /// <summary>切分结果的正文来源（当前 Text 实例）：下面的区间都相对它。</summary>
+    private string _splitSource = "";
+
+    /// <summary>已封口段是 [0, _bodyLength)。</summary>
+    private int _bodyLength;
+
+    /// <summary>未封口尾部是 [_tailStart, _tailStart + _tailLength)。</summary>
+    private int _tailStart;
+    private int _tailLength;
+
+    /// <summary>尾部交给 Markdown 渲染器的头段长度（相对 _tailStart）。</summary>
+    private int _tailMarkdownLength;
+
+    /// <summary>收尾把 TailText 清零（渲染结构保持），不改变已切定的头段 / 续段区间。</summary>
+    private bool _tailCleared;
+
+    private string Slice(int start, int length)
+    {
+        if (length <= 0) return "";
+        var source = _splitSource;
+        if (start < 0 || start + length > source.Length) return "";
+        return source.Substring(start, length);
+    }
+
+    /// <summary>同一区间在两份文本里是否逐字符相同（同长改写检测，不分配字符串）。</summary>
+    private static bool SameRange(
+        string? before, int beforeStart, int beforeLength, string after, int afterStart, int afterLength)
+    {
+        if (beforeLength != afterLength) return false;
+        if (beforeLength <= 0) return true;
+        if (before is null || beforeStart < 0 || afterStart < 0
+            || beforeStart + beforeLength > before.Length
+            || afterStart + afterLength > after.Length) return false;
+        return before.AsSpan(beforeStart, beforeLength).SequenceEqual(after.AsSpan(afterStart, afterLength));
+    }
+
+    private int EffectiveMarkdownLength => Math.Min(_tailMarkdownLength, _tailLength);
+
+    private int EffectiveRestLength => Math.Max(0, _tailLength - EffectiveMarkdownLength);
+
     /// <summary>已封口部分（以空行分段、不在代码围栏内）：流式期间这段文本不再变化，</summary>
-    /// <remarks>MarkdownBlock 因此不会重建已渲染的块（V2.7）。</remarks>
-    public string BodyText { get; private set; } = "";
+    /// <remarks>MarkdownBlock 因此不会重建已渲染的块（V2.7）。只存区间，读取时从 Text 切片（M2）。</remarks>
+    public string BodyText => Slice(0, _bodyLength);
 
     /// <summary>尾部未封口部分（纯文本回退用）：流式期间整串都写这里。</summary>
-    public string TailText { get; private set; } = "";
+    public string TailText => _tailCleared ? "" : Slice(_tailStart, _tailLength);
 
     /// <summary>
     /// 尾部走 Markdown 渲染器的那份文本：上限之内就是整段尾部；
     /// 超过上限时截到上限前最后一个换行为止，剩下的进 <see cref="TailPlainRest"/>。
     /// 头段一旦切定就不再变化，已渲染的行不会因为超出上限而整体重排。
     /// </summary>
-    public string TailMarkdown { get; private set; } = "";
+    public string TailMarkdown => Slice(_tailStart, EffectiveMarkdownLength);
 
     /// <summary>超出上限后接在头段下面的纯文本续段（代码围栏内用等宽字体）。</summary>
-    public string TailPlainRest { get; private set; } = "";
+    public string TailPlainRest => Slice(_tailStart + EffectiveMarkdownLength, EffectiveRestLength);
 
     public override int EstimatedChars =>
-        Math.Max(Text.Length, BodyText.Length + TailText.Length) + TailPlainRest.Length;
+        Math.Max(Text.Length, _bodyLength + (_tailCleared ? 0 : _tailLength)) + EffectiveRestLength;
 
-    public bool HasTail => TailText.Length > 0;
+    public bool HasTail => !_tailCleared && _tailLength > 0;
 
-    public bool HasMarkdownTail => TailMarkdown.Length > 0;
+    public bool HasMarkdownTail => EffectiveMarkdownLength > 0;
 
-    public bool HasPlainTail => TailPlainRest.Length > 0;
+    public bool HasPlainTail => EffectiveRestLength > 0;
 
     /// <summary>续段是否落在未闭合的代码围栏里（决定续段用等宽字体）。</summary>
-    public bool TailPlainMono => TailPlainRest.Length > 0 && _scanner.InFence;
+    public bool TailPlainMono => EffectiveRestLength > 0 && _tailInFence;
+
+    /// <summary>切分时记录的围栏状态：收尾释放切分器后仍要能判断续段字体。</summary>
+    private bool _tailInFence;
 
     /// <summary>尾部交给 Markdown 渲染器的长度上限；超过后余量转纯文本续段，收尾并入正文时一次性定稿。</summary>
     public const int TailMarkdownCap = 4096;
@@ -488,27 +582,72 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         var text = Text;
         // 同一次文本（引用相同）不重复切分：收尾与分片写回常落在同一串上。
         if (ReferenceEquals(text, _splitFor)) return;
+        var oldText = _splitFor;
         _splitFor = text;
-        var (body, tail) = _scanner.Scan(text);
-        if (body != BodyText)
+        _splitSource = text;
+        var oldTailStart = _tailStart;
+        var oldTailLength = _tailCleared ? 0 : _tailLength;
+        var oldInFence = _tailInFence;
+        var oldMarkdown = EffectiveMarkdownLength;
+        var oldRest = EffectiveRestLength;
+        int bodyLength;
+        int tailStart;
+        int tailLength;
+        bool inFence;
+        if (_scanner is { } scanner)
         {
-            BodyText = body;
-            OnPropertyChanged(nameof(BodyText));
+            (bodyLength, tailStart, tailLength) = scanner.ScanRanges(text);
+            inFence = scanner.InFence;
         }
-        if (tail == TailText) return;
-        TailText = tail;
-        // 尾部也走 Markdown 渲染器（此前整段是纯文本，收尾时标题 / 列表 / 行内格式才一次性成型）。
-        // 上限之内逐片刷新；超过上限时把前 4 KB 固定在 Markdown 渲染器里，余量转纯文本续段，
-        // 这样已经渲染出来的行不会再换一次形。
-        SplitTail(tail);
-        OnPropertyChanged(nameof(TailText));
-        OnPropertyChanged(nameof(HasTail));
+        else
+        {
+            // 收尾后切分器已释放（M5）：正文仍可能被替换（迟到分片、worker 行改写），
+            // 区间必须跟着新串重算，否则界面停在旧区间指向的文本上。
+            (bodyLength, tailStart, tailLength, inFence) = StreamingMarkdown.ScanRangesOnce(text);
+            // 头段切点原先落在旧串的换行处，新串里要重切一次。
+            _tailHeadFrozen = -1;
+        }
+        _tailInFence = inFence;
+        var bodyChanged = !SameRange(oldText, 0, _bodyLength, text, 0, bodyLength);
+        _bodyLength = bodyLength;
+        if (bodyChanged)
+            OnPropertyChanged(nameof(BodyText));
+        _tailStart = tailStart;
+        _tailLength = tailLength;
+        _tailCleared = false;
+        SplitTail(tailLength);
+        // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
+        // 只比长度会把这一片丢掉（收尾之后没有后续分片来纠正）。
+        if (!SameRange(oldText, oldTailStart, oldTailLength, text, tailStart, tailLength))
+        {
+            OnPropertyChanged(nameof(TailText));
+            OnPropertyChanged(nameof(HasTail));
+        }
+        if (!SameRange(oldText, oldTailStart, oldMarkdown, text, tailStart, EffectiveMarkdownLength))
+        {
+            OnPropertyChanged(nameof(TailMarkdown));
+        }
+        if (EffectiveMarkdownLength != oldMarkdown)
+            OnPropertyChanged(nameof(HasMarkdownTail));
+        if (!SameRange(oldText, oldTailStart + oldMarkdown, oldRest,
+                text, tailStart + EffectiveMarkdownLength, EffectiveRestLength))
+        {
+            OnPropertyChanged(nameof(TailPlainRest));
+            OnPropertyChanged(nameof(TailPlainMono));
+        }
+        else if (inFence != oldInFence)
+        {
+            // 续段正文字面没变、但围栏状态翻了（闭合 / 换行发生在其它区间）：字体仍要切。
+            OnPropertyChanged(nameof(TailPlainMono));
+        }
+        if (EffectiveRestLength != oldRest)
+            OnPropertyChanged(nameof(HasPlainTail));
         // 取证：尾部改走 Markdown；只记第一帧，避免每 chunk 写盘。
-        if (tail.Length > 0 && !_tailMarked)
+        if (tailLength > 0 && !_tailMarked)
         {
             _tailMarked = true;
             Coax.Desktop.Services.StartTrace.Mark(
-                $"assistant.tail len={tail.Length} body={body.Length} text={Text.Length}");
+                $"assistant.tail len={tailLength} body={bodyLength} text={text.Length}");
         }
     }
 
@@ -523,40 +662,24 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     /// MarkdownBlock 只解析这一次；余量走纯文本续段，已渲染的内容不会重新换形，
     /// 也不会因为每来一行就重解析一次 4 KB 头段。
     /// </summary>
-    private void SplitTail(string tail)
+    private void SplitTail(int tailLength)
     {
-        string markdown;
-        string rest;
-        if (tail.Length <= TailMarkdownCap)
+        if (tailLength <= TailMarkdownCap)
         {
             _tailHeadFrozen = -1;
-            markdown = tail;
-            rest = "";
+            _tailMarkdownLength = tailLength;
+            return;
         }
-        else
+        if (_tailHeadFrozen < 0 || _tailHeadFrozen > tailLength)
         {
-            if (_tailHeadFrozen < 0 || _tailHeadFrozen > tail.Length)
-            {
-                var cut = tail.LastIndexOf('\n', TailMarkdownCap - 1);
-                _tailHeadFrozen = cut < 0 ? TailMarkdownCap : cut + 1;
-            }
-            markdown = tail[.._tailHeadFrozen];
-            rest = tail[_tailHeadFrozen..];
+            // 在上限内的尾部区间里找最后一个换行：绝对下标 [tailStart, tailStart + cap)。
+            var from = _tailStart + TailMarkdownCap - 1;
+            var cut = from < _splitSource.Length
+                ? _splitSource.LastIndexOf('\n', from, TailMarkdownCap)
+                : -1;
+            _tailHeadFrozen = cut < _tailStart ? TailMarkdownCap : cut - _tailStart + 1;
         }
-
-        if (!string.Equals(markdown, TailMarkdown, StringComparison.Ordinal))
-        {
-            TailMarkdown = markdown;
-            OnPropertyChanged(nameof(TailMarkdown));
-            OnPropertyChanged(nameof(HasMarkdownTail));
-        }
-        if (!string.Equals(rest, TailPlainRest, StringComparison.Ordinal))
-        {
-            TailPlainRest = rest;
-            OnPropertyChanged(nameof(TailPlainRest));
-            OnPropertyChanged(nameof(HasPlainTail));
-            OnPropertyChanged(nameof(TailPlainMono));
-        }
+        _tailMarkdownLength = _tailHeadFrozen;
     }
 
     /// <summary>回合收尾：只封口分片缓冲，保留流式期间已经渲染的正文 / 尾部结构。</summary>
@@ -568,13 +691,15 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         // 定稿后 Text 就是最终文本，分片缓冲不再需要。不释放的话每一行都常驻两份正文，
         // 大历史回放按「行数 × 正文长度」翻倍。
         _finalized = true;
-        _stream.Clear();
+        _stream = null;
         _flushed = 0;
-        if (TailText.Length == 0) return;
+        // 切分器只在流式期间需要；围栏状态已转存到 _tailInFence。
+        _scanner = null;
+        if (_tailLength == 0 || _tailCleared) return;
         // 不再把整条正文回写成 BodyText：那会让 MarkdownBlock 在收尾这一拍重建整行的所有块，
         // 实测单条 6.8 KB 正文一次性分配 57 MB，把私有提交顶到 339 MB。
         // 封口段 + 尾部（Markdown 头段 / 纯文本续段）与流式期间是同一份渲染结构，收尾保持不变。
-        TailText = "";
+        _tailCleared = true;
         OnPropertyChanged(nameof(TailText));
         OnPropertyChanged(nameof(HasTail));
         Coax.Desktop.Services.StartTrace.Mark(
@@ -608,6 +733,35 @@ public static class StreamingMarkdown
     }
 
     /// <summary>
+    /// 一次性区间扫描：与 <see cref="Scanner.ScanRanges"/> 同一判定。
+    /// 收尾后切分器已释放，正文再被替换时用它重算一次区间。
+    /// </summary>
+    public static (int BodyLength, int TailStart, int TailLength, bool InFence) ScanRangesOnce(string text)
+    {
+        var inFence = false;
+        var lastClosedSep = -1;
+        var next = 0;
+        while (true)
+        {
+            var nl = text.IndexOf('\n', next);
+            if (nl < 0) break;
+            var line = text.AsSpan(next, nl - next);
+            var trimmed = line.TrimStart();
+            if (trimmed.Length >= 3 && trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`')
+                inFence = !inFence;
+            else if (!inFence && line.Trim().Length == 0)
+                lastClosedSep = nl;
+            next = nl + 1;
+        }
+
+        var closedSep = lastClosedSep;
+        if (!inFence && text.AsSpan(next).Trim().Length == 0) closedSep = text.Length;
+        if (closedSep < 0) return (0, 0, text.Length, inFence);
+        if (closedSep >= text.Length - 1) return (text.Length, text.Length, 0, inFence);
+        return (closedSep, closedSep + 1, text.Length - closedSep - 1, inFence);
+    }
+
+    /// <summary>
     /// 增量切分器：流式追加时只扫描新增的整行，已封口段不重新拷贝。
     /// 结果与 <see cref="Split"/> 逐字符一致（空行分段、代码围栏内不切），
     /// 但每帧只重建尾部，长回合不再每 8ms 复制一遍全文。
@@ -625,6 +779,16 @@ public static class StreamingMarkdown
         public bool InFence => _inFence;
 
         public (string Body, string Tail) Scan(string text)
+        {
+            var (bodyLength, tailStart, tailLength) = ScanRanges(text);
+            return (text[..bodyLength], text.Substring(tailStart, tailLength));
+        }
+
+        /// <summary>
+        /// 与 <see cref="Scan"/> 同一判定，只回传区间：调用方按区间切 <c>Text</c>，
+        /// 流式期间不为已封口段和尾部各复制一份正文（M2）。
+        /// </summary>
+        public (int BodyLength, int TailStart, int TailLength) ScanRanges(string text)
         {
             // 增量状态建立在「已扫过的前缀没变」这个前提上。流式文本偶有同长替换 / 尾部重写
             // （ANSI 序列跨片补齐、超长截断标记），这时只看长度会把旧结论当新结论用。
@@ -654,9 +818,9 @@ public static class StreamingMarkdown
             // 它是空白且不在围栏内时，整段都算已封口。它不写进 _lastClosedSep（下一次追加可能改变它）。
             var closedSep = _lastClosedSep;
             if (!_inFence && text.AsSpan(_next).Trim().Length == 0) closedSep = text.Length;
-            if (closedSep < 0) return ("", text);
-            if (closedSep >= text.Length - 1) return (text, "");
-            return (text[..closedSep], text[(closedSep + 1)..]);
+            if (closedSep < 0) return (0, 0, text.Length);
+            if (closedSep >= text.Length - 1) return (text.Length, text.Length, 0);
+            return (closedSep, closedSep + 1, text.Length - closedSep - 1);
         }
 
         private void Reset()
@@ -710,7 +874,8 @@ internal static class FoldPreview
 
 public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 {
-    private readonly System.Text.StringBuilder _stream = new();
+    /// <summary>流式累积缓冲：结束 / 合并后释放，正文只由 <see cref="Text"/> 持有。</summary>
+    private System.Text.StringBuilder? _stream;
     private bool _truncated;
     private int _flushed;
     private DateTime? _startedAt;
@@ -725,24 +890,42 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _truncated = true;
         }
         _text = text;
-        _stream.Append(text);
-        _flushed = _stream.Length;
+        _flushed = text.Length;
         if (timed) _startedAt = DateTime.UtcNow;
     }
 
     /// <inheritdoc />
-    public void AppendStreaming(string chunk) => StreamCap.Append(_stream, chunk, ref _truncated);
+    public void AppendStreaming(string chunk)
+    {
+        // 已结束的行被迟到的分片续写：从 Text 重建缓冲，接在已有正文后面。
+        if (_stream is null)
+        {
+            _stream = new System.Text.StringBuilder(Text.Length + 64);
+            _stream.Append(Text);
+            _flushed = _stream.Length;
+        }
+        StreamCap.Append(_stream, chunk, ref _truncated);
+    }
 
     /// <inheritdoc />
     public void FlushStreaming()
     {
-        if (_stream.Length == _flushed) return;
-        _flushed = _stream.Length;
-        var text = AnsiText.Strip(_stream.ToString());
+        if (_stream is not { } stream || stream.Length == _flushed) return;
+        _flushed = stream.Length;
+        var text = AnsiText.Strip(stream.ToString());
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
         if (string.Equals(text, Text, StringComparison.Ordinal)) return;
         Text = text;
+    }
+
+    /// <inheritdoc />
+    public void EndStreaming()
+    {
+        if (_stream is null) return;
+        FlushStreaming();
+        _stream = null;
+        _flushed = 0;
     }
 
     [ObservableProperty]
@@ -798,6 +981,9 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         if (_endedAt is not null) return;
         _endedAt = DateTime.UtcNow;
         IsRunning = false;
+        // 结束的这一段不再追加：落盘分片并释放累积缓冲，正文只留 Text 一份。
+        // 后续迟到分片会经过 AppendStreaming 从 Text 重建缓冲。
+        EndStreaming();
         // Grok finish_running_with_time：已展开的保持，其余套用粘性思考态（默认忽略手动折叠）。
         FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
         OnPropertyChanged(nameof(HeadText));
@@ -810,7 +996,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     public void Absorb(ThoughtRow next)
     {
         if (ReferenceEquals(this, next)) return;
-        next.FlushStreaming();
+        next.EndStreaming();
         var merged = Text + next.Text;
         if (merged.Length > StreamCap.MaxChars)
         {
@@ -818,9 +1004,9 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _truncated = true;
         }
         Text = merged;
-        _stream.Clear();
-        _stream.Append(merged);
-        _flushed = _stream.Length;
+        // 合并后的 Text 是权威正文：缓冲直接丢掉，下次追加再从 Text 重建。
+        _stream = null;
+        _flushed = 0;
         if (next._startedAt is { } nextStart && (_startedAt is null || nextStart < _startedAt))
             _startedAt = nextStart;
         if (next._endedAt is { } nextEnd && (_endedAt is null || nextEnd > _endedAt))
@@ -917,18 +1103,91 @@ public sealed partial class ToolSection : ObservableObject
     private bool _thumbnailRequested;
     private bool _discarded;
 
+    /// <summary>独立正文（与全文无关的段：输入 / diff / 说明）。</summary>
+    private string _body = "";
+
+    /// <summary>区间正文的来源（工具全文）；非 null 时 <see cref="Body"/> 从它切片。</summary>
+    private string? _bodySource;
+    private int _bodyOffset;
+    private int _bodyLength;
+
+    /// <summary>区间正文后的固定提示（内联截断说明）：不占源正文，读取时拼接。</summary>
+    private string _bodySuffix = "";
+
+    /// <summary>
+    /// 区间正文的绑定缓存：<c>JsonTree</c> / <c>CodeText</c> 会各读一次 <see cref="Body"/>，
+    /// 不缓存就会为每条更新各分配一份 64K 以上的 LOH 字符串。
+    /// 只在绑定读取时写入；JSON 判定走不缓存的 <see cref="MaterializeBody"/>，折叠行不常驻副本。
+    /// 源串不可变，换区间 / 换正文时置空即可。
+    /// </summary>
+    private string? _bodyView;
+
     /// <summary>
     /// 正文：工具输出随 <c>tool_call_update</c> 增长，原地换值即可，
     /// 不再整段替换段对象（那会重建详情容器、滚动位置归零，并重复解析 JSON）。
+    /// 输出段只保存相对全文的区间，不复制一份内联前缀（M3）。
     /// </summary>
-    [ObservableProperty]
-    private string _body;
+    public string Body
+    {
+        get
+        {
+            if (_bodySource is null) return _body;
+            // 只有绑定读取才写缓存：JSON 判定走不进缓存的 MaterializeBody，
+            // 否则折叠状态的大 JSON 行也会常驻一份 ≤64K 内联副本（M3 要省的正是这份）。
+            return _bodyView ??= MaterializeBody();
+        }
+    }
+
+    /// <summary>按当前区间切出正文；截断到源串剩余长度，区间后接固定说明。</summary>
+    private string MaterializeBody()
+    {
+        if (_bodySource is not { } source) return _body;
+        var available = Math.Max(0, source.Length - _bodyOffset);
+        var length = Math.Min(_bodyLength, available);
+        if (length <= 0) return _bodySuffix;
+        return _bodySuffix.Length == 0
+            ? source.Substring(_bodyOffset, length)
+            : string.Concat(source.AsSpan(_bodyOffset, length), _bodySuffix);
+    }
+
+    /// <summary>正文的字符数（不物化区间正文）。</summary>
+    public int BodyLength
+    {
+        get
+        {
+            if (_bodySource is not { } source) return _body.Length;
+            var available = Math.Max(0, source.Length - _bodyOffset);
+            return Math.Min(_bodyLength, available) + _bodySuffix.Length;
+        }
+    }
+
+    /// <summary>
+    /// 把正文换成一个区间：输出段与全文共用同一份字符串，64K 内联前缀不再复制。
+    /// <paramref name="suffix"/> 是区间之后固定显示的说明（例如内联截断提示）。
+    /// </summary>
+    public void SetBodySlice(string source, int offset, int length, string suffix = "")
+    {
+        if (_bodySource is not null && ReferenceEquals(_bodySource, source)
+            && _bodyOffset == offset && _bodyLength == length
+            && string.Equals(_bodySuffix, suffix, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _bodySource = source;
+        _bodyOffset = Math.Max(0, offset);
+        _bodyLength = Math.Max(0, length);
+        _bodySuffix = suffix;
+        _body = "";
+        _bodyView = null;
+        RefreshJson();
+        NotifyBodyChanged();
+    }
 
     /// <summary>正文是完整 JSON 对象 / 数组（V2.10）：详情改走缩进树，不再铺原始大括号文本。</summary>
     [ObservableProperty]
     private bool _isJson;
 
-    public bool HasBody => Body.Length > 0;
+    public bool HasBody => BodyLength > 0;
 
     /// <summary>非 JSON 正文才交给 <c>CodeText</c>；JSON 由 <c>JsonTree</c> 单独渲染。</summary>
     public bool ShowRawBody => HasBody && !IsJson;
@@ -936,31 +1195,98 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>退出 JSON 时再做整段确认的正文上限：超过它只做 O(尾) 检查。</summary>
     private const int JsonExitProbeMaxChars = 64 * 1024;
 
-    /// <summary>换一段正文（工具输出追加）。JSON 判定双向维护：正文可能先以完整 JSON 出现，
+    /// <summary>换一段独立正文（输入 / diff / 说明）。JSON 判定双向维护：正文可能先以完整 JSON 出现，
     /// 再随追加变成「JSON + 其他文本」，只做 false→true 会让详情停在 JSON 树里。
     /// 退出判定先看尾部闭合符（O(尾)），小正文再整段解析确认；大正文每片全解析会反噬。</summary>
     public void UpdateBody(string body)
     {
-        if (string.Equals(Body, body, StringComparison.Ordinal)) return;
-        Body = body;
+        if (_bodySource is null && string.Equals(_body, body, StringComparison.Ordinal)) return;
+        _bodySource = null;
+        _bodyOffset = 0;
+        _bodyLength = 0;
+        _bodySuffix = "";
+        _body = body;
+        _bodyView = null;
+        RefreshJson();
+        NotifyBodyChanged();
+    }
+
+    /// <summary>
+    /// JSON 判定：首尾闭合符用区间扫描，整段解析只在上限内做，探测路径不写 <see cref="_bodyView"/>。
+    /// 区间被截断（没到源串末尾或自带说明）时尾部字符落在 token 中间，不能据此判定退出：
+    /// 那样每次更新都会在 true / false 之间翻转，落盘改挂前缀后更是只能停在 false。
+    /// </summary>
+    private void RefreshJson()
+    {
+        var length = BodyLength;
+        if (length == 0)
+        {
+            IsJson = false;
+            return;
+        }
+        // 落盘后段挂的是独立内联前缀（截断说明接在末尾），同样算截断正文。
+        var truncated = _bodySuffix.Length > 0
+            || (_bodySource is { } s
+                ? _bodyOffset + _bodyLength < s.Length
+                : _body.EndsWith(ToolRow.InlineTruncationNote, StringComparison.Ordinal));
+        var head = FirstVisibleChar();
+        var tail = LastVisibleChar();
         if (IsJson)
         {
-            var tail = body.AsSpan().TrimEnd();
-            if (tail.Length == 0 || (tail[^1] != '}' && tail[^1] != ']'))
+            if (!truncated && (head is not ('{' or '[') || tail is '\0' or not ('}' or ']')))
             {
                 IsJson = false;
             }
-            else if (body.Length <= JsonExitProbeMaxChars && !LooksLikeJson(body))
+            // 未截断正文按 64K 复查；截断正文没有可信的尾部闭合符，改用解析预算（256K）内的
+            // 整段确认——内联上限加尾注会比 64K 多出千余字符，不能靠这点余量。
+            else if (length <= (truncated ? JsonProbeMaxChars : JsonExitProbeMaxChars)
+                && !LooksLikeJson(MaterializeBody()))
             {
                 // 闭合符对得上也可能已经不是一份文档：`{...}{...}`、括号不配对。
                 IsJson = false;
             }
+            return;
         }
-        if (!IsJson && body.Length is > 0 and <= JsonProbeMaxChars && LooksLikeJson(body)) IsJson = true;
+        // 首字符不是括号的正文（执行日志等）不物化整段去解析：流式更新期每次都切一份 64K 会反噬。
+        // 结尾不做闭合符判定：内联段按 64K 截断，末尾常带截断标记，由 LooksLikeJson 自己修补。
+        if (length <= JsonProbeMaxChars && head is ('{' or '[') && LooksLikeJson(MaterializeBody()))
+        {
+            IsJson = true;
+        }
     }
 
-    partial void OnBodyChanged(string value)
+    /// <summary>正文第一个非空白字符；区间正文只扫区间首部，不复制全文。</summary>
+    private char FirstVisibleChar()
     {
+        if (_bodySource is not { } source)
+        {
+            var span = _body.AsSpan().TrimStart();
+            return span.Length == 0 ? '\0' : span[0];
+        }
+        var end = Math.Min(_bodyOffset + _bodyLength, source.Length);
+        for (var i = Math.Max(0, _bodyOffset); i < end; i++)
+            if (!char.IsWhiteSpace(source[i])) return source[i];
+        return '\0';
+    }
+
+    /// <summary>正文最后一个非空白字符；区间正文只扫区间尾部，不复制全文。</summary>
+    private char LastVisibleChar()
+    {
+        if (_bodySource is not { } source)
+        {
+            var span = _body.AsSpan().TrimEnd();
+            return span.Length == 0 ? '\0' : span[^1];
+        }
+        var end = Math.Min(_bodyOffset + _bodyLength, source.Length);
+        for (var i = end - 1; i >= _bodyOffset; i--)
+            if (!char.IsWhiteSpace(source[i])) return source[i];
+        return '\0';
+    }
+
+    private void NotifyBodyChanged()
+    {
+        OnPropertyChanged(nameof(Body));
+        OnPropertyChanged(nameof(BodyLength));
         OnPropertyChanged(nameof(HasBody));
         OnPropertyChanged(nameof(ShowRawBody));
     }
@@ -1114,6 +1440,7 @@ public sealed partial class ToolRow : TranscriptRow
     internal void AdoptSpilledOutput(string path, int length)
     {
         _fullOutput.AdoptSpilled(path, length);
+        _outputVersion++;
         _outputPreview = "";
         _outputPreviewValid = false;
         _previewSource = null;
@@ -1180,7 +1507,7 @@ public sealed partial class ToolRow : TranscriptRow
         get
         {
             var chars = Title.Length + Path.Length;
-            foreach (var section in Sections) chars += section.Body.Length;
+            foreach (var section in Sections) chars += section.BodyLength;
             return chars;
         }
     }
@@ -1205,6 +1532,9 @@ public sealed partial class ToolRow : TranscriptRow
     private string? _previewSource;
     private bool _previewSourceValid;
 
+    /// <summary>全文替换代际：异步预览读盘回来时据此丢弃已被新正文取代的结果。</summary>
+    private int _outputVersion;
+
     /// <summary>Diff 预览缓存：段正文每次更新会换一个 string 实例，按引用失效即可。</summary>
     private string? _diffPreviewSource;
     private string _diffPreview = "";
@@ -1212,10 +1542,10 @@ public sealed partial class ToolRow : TranscriptRow
     public void SetFullOutput(string text)
     {
         _fullOutput.Set(text);
-        // 预览只显示首尾若干视觉行：预览源始终按首尾片段裁剪。
-        // 未落盘正文可达 8M 字符，原样交给预览控件会让测量期的折行吃掉整个帧预算。
-        _previewSource = ToolOutputStore.BuildPreviewSource(text);
-        _previewSourceValid = true;
+        _outputVersion++;
+        // 预览不再常驻 32K 副本：PreviewText / PreviewSource 按需从内存全文或落盘文件取（M3）。
+        _previewSource = null;
+        _previewSourceValid = false;
         // 折叠推迟到 PreviewText 首次读取：SetFullOutput 在 UI 线程，结果只有
         // ShowsChevron 与探针会读，没必要每条流式更新都折一遍。
         _outputPreviewValid = false;
@@ -1224,6 +1554,56 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(HasPreview));
         OnPropertyChanged(nameof(ShowsChevron));
         OnPropertyChanged(nameof(HasMoreOutput));
+    }
+
+    /// <summary>内联段超过 64K 时的提示：接在区间正文后面，不占全文。</summary>
+    public const string InlineTruncationNote = "\n\n…（内联仅显示前 64000 字符，点「查看全文」看完整输出）";
+
+    /// <summary>
+    /// 把输出段正文接到全文上：段只保存区间，64K 内联不再复制一份前缀（M3）。
+    /// 段不存在时一并创建，与原来的「输出」段位置一致。
+    /// 全文已落盘时（store 只放掉自己那份引用）段改挂独立前缀：
+    /// 否则行存活期间整份 8M 级正文都被这个区间钉住，落盘等于没释放。
+    /// </summary>
+    public void BindOutputBody(string fullText)
+    {
+        if (_fullOutput.IsSpilled)
+        {
+            BindOutputBodyCopy(InlineBodyCopy(fullText));
+            return;
+        }
+        var inlineLength = Math.Min(fullText.Length, SessionRuntime.MaxToolBodyChars);
+        var suffix = fullText.Length > SessionRuntime.MaxToolBodyChars ? InlineTruncationNote : "";
+        if (OutputSection is { } section)
+        {
+            section.SetBodySlice(fullText, 0, inlineLength, suffix);
+            return;
+        }
+        var created = new ToolSection("输出", "output", "");
+        created.SetBodySlice(fullText, 0, inlineLength, suffix);
+        OutputSection = created;
+        Sections.Add(created);
+    }
+
+    /// <summary>内联段正文（上限内原样，超出时截断 + 说明）：落盘后段持有的是这份独立正文。</summary>
+    private static string InlineBodyCopy(string text)
+    {
+        var inlineLength = Math.Min(text.Length, SessionRuntime.MaxToolBodyChars);
+        var suffix = text.Length > SessionRuntime.MaxToolBodyChars ? InlineTruncationNote : "";
+        if (inlineLength == text.Length && suffix.Length == 0) return text;
+        return inlineLength == 0 ? suffix : string.Concat(text.AsSpan(0, inlineLength), suffix);
+    }
+
+    private void BindOutputBodyCopy(string body)
+    {
+        if (OutputSection is { } section)
+        {
+            section.UpdateBody(body);
+            return;
+        }
+        var created = new ToolSection("输出", "output", body);
+        OutputSection = created;
+        Sections.Add(created);
     }
 
     /// <summary>完整正文（落盘时按需回填），供「查看全文 / 复制全文」。</summary>
@@ -1257,9 +1637,7 @@ public sealed partial class ToolRow : TranscriptRow
             if (!_outputPreviewValid)
             {
                 // 预览只取首尾视觉行：优先用有界的预览源，不为算预览把落盘全文读回 UI 线程。
-                var source = _previewSourceValid
-                    ? _previewSource ?? ""
-                    : _fullOutput.TryReadPreviewSource();
+                var source = TryBoundedPreviewSource();
                 if (source is null)
                 {
                     // 绑定可能先读 PreviewText 再读 PreviewSource：这里同样起一次后台加载。
@@ -1288,34 +1666,42 @@ public sealed partial class ToolRow : TranscriptRow
         get
         {
             if (DiffSection?.Body is { } diff) return diff;
-            if (!_previewSourceValid && !_previewSourceLoading)
+            // 内存里直接按首尾切片给（不常驻副本）；落盘后走缓存的首尾片段。
+            var source = TryBoundedPreviewSource();
+            if (source is not null) return source;
+            if (!_previewSourceLoading)
             {
-                // 内存里能直接拿到就同步返回；正文刚落盘时交给后台读，绑定先显示空。
                 _previewSourceLoading = true;
-                if (_fullOutput.TryReadPreviewSource() is { } ready)
-                {
-                    _previewSource = ToolOutputStore.BuildPreviewSource(ready);
-                    _previewSourceValid = true;
-                    _previewSourceLoading = false;
-                }
-                else
-                {
-                    _ = LoadPreviewSourceAsync();
-                    return "";
-                }
+                _ = LoadPreviewSourceAsync();
             }
-            return _previewSource ?? "";
+            return "";
         }
+    }
+
+    /// <summary>
+    /// 有界的预览源：内存正文按首尾预算现切（不常驻 32K 副本）；落盘正文取缓存片段。
+    /// 落盘写链未完成时返回 null，调用方改走异步读取。
+    /// </summary>
+    private string? TryBoundedPreviewSource()
+    {
+        if (_previewSourceValid) return _previewSource ?? "";
+        if (!_fullOutput.IsSpilled)
+        {
+            var text = _fullOutput.InMemoryText;
+            return text.Length == 0 ? "" : ToolOutputStore.BuildPreviewSource(text);
+        }
+        return _fullOutput.TryReadPreviewSource();
     }
 
     private bool _previewSourceLoading;
 
     private async Task LoadPreviewSourceAsync()
     {
+        var version = _outputVersion;
         var source = await _fullOutput.ReadPreviewSourceAsync().ConfigureAwait(true);
         _previewSourceLoading = false;
-        // 读盘期间又写入过正文：以 SetFullOutput 的新源为准，不覆盖。
-        if (_previewSourceValid) return;
+        // 读盘期间又写入过正文：以新源为准，不覆盖。
+        if (version != _outputVersion) return;
         _previewSource = ToolOutputStore.BuildPreviewSource(source);
         _previewSourceValid = true;
         OnPropertyChanged(nameof(PreviewSource));
@@ -1323,23 +1709,32 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(HasPreview));
     }
 
-    /// <summary>预览源当前持有的字符数（探针核对落盘后不再持有全文）。</summary>
+    /// <summary>已缓存预览源的字符数（未缓存为 0）：内存正文的预览是按需切片，不常驻副本。</summary>
     public int PreviewSourceChars => _previewSource?.Length ?? 0;
 
     /// <summary>完整正文是否已落盘（内存里只留预览片段）。</summary>
     public bool OutputSpilled => _fullOutput.IsSpilled;
 
-    /// <summary>工具正文在内存里直接持有的字符数（落盘后为 0），供进程字节预算按实际占用记账。</summary>
+    /// <summary>
+    /// store 内存段直接持有的字符数（落盘后为 0）。输出段的内联前缀按行的
+    /// <see cref="EstimatedChars"/> 计入保留行正文，不在这里重复计。
+    /// </summary>
     public int OutputMemoryChars => _fullOutput.InMemoryText.Length;
 
     /// <summary>
     /// 会话级工具正文合计超过预算时，把本行还留在内存的正文落盘。
     /// 预览片段在落盘时就从内存折好，UI 不需要为这次降级再读一次文件。
+    /// 落盘只释放 store 自己那份引用：输出段仍按区间引用全文时先改挂独立前缀，
+    /// 否则整份正文在行存活期间无法回收。
     /// </summary>
     public void SpillOutputToDisk()
     {
-        if (OutputMemoryChars == 0) return;
+        if (_fullOutput.IsSpilled) return;
+        var text = _fullOutput.InMemoryText;
+        if (text.Length == 0) return;
+        if (OutputSection is { } section) section.UpdateBody(InlineBodyCopy(text));
         _fullOutput.ForceSpill();
+        _outputVersion++;
         _previewSource = null;
         _previewSourceValid = false;
         OnPropertyChanged(nameof(PreviewSource));
@@ -1348,8 +1743,10 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(HasMoreOutput));
     }
 
-    /// <summary>WebSearch 的引用网站（按域名去重）；空时动词组头退回调用次数。</summary>
-    public HashSet<string> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>WebSearch 的引用网站（按域名去重）；空时动词组头退回调用次数。仅 WebSearch 行创建。</summary>
+    public HashSet<string> Sources => _sources ??= new(StringComparer.OrdinalIgnoreCase);
+
+    private HashSet<string>? _sources;
 
     /// <summary>
     /// 这条工具结果是否带「引用网站」口径：只有 WebSearch 按网站去重，普通 WebFetch 仍按调用次数
@@ -1452,6 +1849,7 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(PreviewMaxLines));
         OnPropertyChanged(nameof(IsFoldable));
         OnPropertyChanged(nameof(ShowsChevron));
+        OnPropertyChanged(nameof(IsOpenActionRow));
         OnPropertyChanged(nameof(CollectsWebSources));
         // 预览按工具类型取预算：类型晚到时让下一次读取重算（落盘正文也在这里回填一次）。
         _outputPreviewValid = false;
@@ -1469,6 +1867,12 @@ public sealed partial class ToolRow : TranscriptRow
 
     /// <summary>折叠头右侧的「打开」按钮：只对拿到路径且未失败的行显示。</summary>
     public bool CanOpenPath => IsPathAction;
+
+    /// <summary>
+    /// 整行单击即开 Diff 的行（ChatACP 的 <c>.tool-row--action</c>）：edit / write 拿到路径且未失败。
+    /// 这类行不画折叠箭头，点击不再展开工具参数。
+    /// </summary>
+    public bool IsOpenActionRow => KindTag is "edit" or "write" && IsPathAction;
 
     /// <summary>
     /// 可折叠性按 Grok 的 <c>is_foldable</c>（规则集中在 <see cref="ToolClassContract.IsFoldable"/>）：
@@ -1490,8 +1894,8 @@ public sealed partial class ToolRow : TranscriptRow
     /// <summary>h / Left 的收起目标：Other / SentMessage 运行中保留尾部预览（Grok 的 collapse_mode）。</summary>
     public FoldMode CollapseTarget() => FoldContract.CollapseTarget(KindKey, IsRunning);
 
-    /// <summary>nx 只在可展开的工具行上画 chevron。</summary>
-    public bool ShowsChevron => IsFoldable;
+    /// <summary>nx 只在可展开的工具行上画 chevron；整行开 Diff 的行没有折叠箭头。</summary>
+    public bool ShowsChevron => IsFoldable && !IsOpenActionRow;
 
     /// <summary>路径行被点击（nx 的 <c>Re.openFile</c> / <c>Re.openDiff</c>），由宿主决定开哪个面。</summary>
     public event Action<ToolRow>? Activated;
@@ -1535,6 +1939,7 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(IsUnknownStatus));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(IsPathAction));
+        OnPropertyChanged(nameof(IsOpenActionRow));
         OnPropertyChanged(nameof(IsFoldable));
         OnPropertyChanged(nameof(ShowsChevron));
         if (IsCompleted || IsFailed || IsCancelled)
@@ -1555,6 +1960,7 @@ public sealed partial class ToolRow : TranscriptRow
     {
         OnPropertyChanged(nameof(IsPathAction));
         OnPropertyChanged(nameof(CanOpenPath));
+        OnPropertyChanged(nameof(IsOpenActionRow));
         OnPropertyChanged(nameof(ShowsChevron));
     }
 }

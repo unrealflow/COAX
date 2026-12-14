@@ -1,0 +1,241 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Coax.Acp;
+using Coax.Desktop.ViewModels;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace Coax.Desktop.Tests;
+
+/// <summary>
+/// 单条消息的常驻托管字节工装（docs/design/done/2026-12-14-memory-growth-vs-dsh-todo.md §6）。
+/// 每条样例行都用独立字符串实例构造，按批量平均抵消对象头与对齐误差；
+/// 读数口径是 <see cref="GC.GetTotalMemory(bool)"/> 前后的差值，行对象保持存活。
+/// 全部用例与其它内存用例同集合串行执行（xunit.runner.json 关闭集合并行）。
+/// 上限按实测值留 10–15% 余量（<see cref="GC.GetTotalMemory(bool)"/> 是近似读数）。
+/// </summary>
+[Collection("hibernation-serial")]
+public sealed class RowMemoryTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public RowMemoryTests(ITestOutputHelper output) => _output = output;
+
+    private const int TwoK = 2_000;
+
+    private static long BytesPerRow(Func<TranscriptRow> factory, int count = 64)
+    {
+        var rows = new TranscriptRow[count];
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var before = GC.GetTotalMemory(forceFullCollection: true);
+        for (var i = 0; i < count; i++) rows[i] = factory();
+        var after = GC.GetTotalMemory(forceFullCollection: true);
+        GC.KeepAlive(rows);
+        return (after - before) / count;
+    }
+
+    private long Report(string name, Func<TranscriptRow> factory, long ceiling)
+    {
+        var bytes = BytesPerRow(factory);
+        _output.WriteLine($"{name,-34} {bytes,8:N0} B");
+        Assert.True(bytes > 0, $"{name} measured {bytes}");
+        Assert.True(bytes <= ceiling, $"{name} = {bytes} B, ceiling {ceiling} B");
+        return bytes;
+    }
+
+    private static string Text(int chars, char fill = 'x') => new(fill, chars);
+
+    /// <summary>2,000 字符的两段正文：第一段以空行封口，第二段留在尾部。</summary>
+    private static string DualSegment(int chars)
+    {
+        var half = chars / 2 - 1;
+        return new string('a', half) + "\n\n" + new string('b', chars - half - 2);
+    }
+
+    [Fact]
+    public void UserRow_TwoThousandChars()
+    {
+        // 文本 2,000 字符占 4,000 B；余量是行对象与折叠预览。
+        Report("user 2K", () => new UserRow(Text(TwoK)), 4_950);
+    }
+
+    [Fact]
+    public void ThoughtRow_TwoThousandChars_AfterDone()
+    {
+        Report("thought 2K done", () =>
+        {
+            var row = new ThoughtRow(Text(TwoK));
+            row.MarkDone();
+            return row;
+        }, 4_620);
+    }
+
+    [Fact]
+    public void AssistantRow_TwoThousandChars_SingleSegment()
+    {
+        Report("assistant 2K single", () =>
+        {
+            var row = new AssistantRow(Text(TwoK));
+            row.FinalizeStreaming();
+            return row;
+        }, 4_620);
+    }
+
+    [Fact]
+    public void AssistantRow_TwoThousandChars_DualSegment()
+    {
+        Report("assistant 2K dual", () =>
+        {
+            var row = new AssistantRow(DualSegment(TwoK));
+            row.FinalizeStreaming();
+            return row;
+        }, 4_620);
+    }
+
+    private static ToolRow BuildTool(string full, int inlineChars, string? baseline)
+    {
+        _ = inlineChars;
+        var row = new ToolRow("call", "read", "read", "src/app.cs");
+        // 真实链路：全文进 ToolOutputStore，输出段按区间引用全文（M3）。
+        row.SetFullOutput(full);
+        row.BindOutputBody(full);
+        row.Status = "completed";
+        if (baseline is not null) row.ResultBaseline = baseline;
+        // 走一遍绑定路径：预览文本在真实界面里会被读取。
+        _ = row.PreviewText;
+        _ = row.PreviewSource;
+        return row;
+    }
+
+    [Fact]
+    public void ToolRow_TwoThousandChars()
+    {
+        // 2 KB 正文 + 折叠预览（有界，PreviewText 需要）；M3 落地后实测 6.0 KB。
+        Report("tool 2K", () => BuildTool(Text(TwoK), 64_000, null), 6_730);
+    }
+
+    [Fact]
+    public void ToolRow_TwoThousandChars_WithBaseline()
+    {
+        Report("tool 2K + baseline", () => BuildTool(Text(TwoK), 64_000, Text(TwoK, 'r')), 11_220);
+    }
+
+    [Fact]
+    public void ToolRow_SixtyFourKChars()
+    {
+        Report("tool 64K", () => BuildTool(Text(64_000), 64_000, null), 145_600);
+    }
+
+    [Fact]
+    public void ToolRow_TwoHundredKChars()
+    {
+        // 正文 400,000 B + 行对象；实测约 402 KB，上限留出 GC 近似读数的抖动。
+        Report("tool 200K", () => BuildTool(Text(200_000), 64_000, null), 450_600);
+    }
+
+    /// <summary>M7：大 JSON 工具行只留正文区间与 IsJson 布尔，解析树随控件实现 / 释放。</summary>
+    [Fact]
+    public void ToolRow_LargeJson_KeepsSingleBodyCopy()
+    {
+        var json = "{\"items\":[" + string.Join(",", Enumerable.Range(0, 10_000).Select(i => "{\"i\":" + i + "}")) + "]}";
+        Assert.InRange(json.Length, 100_000, SessionRuntime.MaxToolBodyChars * 2);
+        var row = BuildTool(json, 64_000, null);
+        Assert.True(row.OutputSection!.IsJson);
+        // 全文 ~109K 字符在 ToolOutputStore 里只有一份；JSON 判定是布尔且不写段缓存，
+        // 上限只容得下行对象，多一份 ≤64K 内联副本就会超。
+        Report("tool JSON 109K", () => BuildTool(json, 64_000, null), 2_215);
+    }
+
+    [Fact]
+    public void ToolRow_TwoHundredKChars_WithInlineAndBaseline()
+    {
+        Report("tool 200K + inline + baseline",
+            () => BuildTool(Text(200_000), 64_000, Text(200_000, 'r')), 898_300);
+    }
+
+    [Fact]
+    public void ReadBaseline_SharesOneInstanceBetweenRowAndTracker()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "coax-rowmem-" + Guid.NewGuid().ToString("n")[..8]);
+        System.IO.Directory.CreateDirectory(root);
+        try
+        {
+            var tracker = new Coax.Desktop.Services.ChangeTracker(root,
+                new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore());
+            var path = System.IO.Path.Combine(root, "big.cs");
+            var baseline = Text(200_000, 'r');
+            tracker.NoteRead(path, baseline);
+            var row = BuildTool(Text(200_000), 64_000, tracker.BaselineOf(path));
+            Assert.Same(baseline, row.ResultBaseline);
+            Assert.Same(baseline, tracker.BaselineOf(path));
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(root, true); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>编辑台账：200 KB 文件里的局部编辑只留写前文本 + 小块 patch。</summary>
+    [Fact]
+    public void ChangeEntry_TwoHundredKChars_LocalizedEdit()
+    {
+        var beforeLines = Enumerable.Range(0, 5_000)
+            .Select(i => "row-" + i.ToString("D5") + new string('a', 32))
+            .ToArray();
+        var afterLines = (string[])beforeLines.Clone();
+        for (var i = 2_490; i < 2_510; i++) afterLines[i] = "row-" + i.ToString("D5") + new string('b', 32);
+        var before = string.Join('\n', beforeLines) + "\n";
+        var after = string.Join('\n', afterLines) + "\n";
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var start = GC.GetTotalMemory(forceFullCollection: true);
+        var entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
+        var bytes = GC.GetTotalMemory(forceFullCollection: true) - start;
+        GC.KeepAlive(entry);
+        _output.WriteLine($"change entry 200K edit {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        // before 由条目持有；这里只计 hunk 行结构与新增行文本。
+        Assert.True(bytes <= 8_120, $"change entry = {bytes} B");
+        Assert.Equal(20, entry.Added);
+        Assert.Equal(20, entry.Removed);
+        Assert.Single(entry.Hunks);
+        Assert.Equal(
+            Coax.Desktop.Services.ChangeEntry.SplitLines(after),
+            Coax.Desktop.Services.ChangeEntry.SplitLines(entry.After));
+    }
+
+    /// <summary>
+    /// 最坏形态：200 KB 整文件重写。TextDiff 的 DP 上限会退化成整体替换，
+    /// 新增行文本必须留存（After 按需重建），上限只按这一份 + 行结构记。
+    /// </summary>
+    [Fact]
+    public void ChangeEntry_TwoHundredKChars_Rewrite()
+    {
+        var before = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('a', 32))) + "\n";
+        var after = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('b', 32))) + "\n";
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var start = GC.GetTotalMemory(forceFullCollection: true);
+        var entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
+        var bytes = GC.GetTotalMemory(forceFullCollection: true) - start;
+        GC.KeepAlive(entry);
+        _output.WriteLine($"change entry 200K rewrite {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        Assert.True(bytes <= 1_653_300, $"change entry = {bytes} B");
+        Assert.Equal(
+            Coax.Desktop.Services.ChangeEntry.SplitLines(after),
+            Coax.Desktop.Services.ChangeEntry.SplitLines(entry.After));
+    }
+
+    [Fact]
+    public void EmptyToolRow_BaseBytes()
+    {
+        Report("tool empty", () => new ToolRow("call", "read", "read", "x"), 652);
+    }
+}
+
+
+

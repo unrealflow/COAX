@@ -103,6 +103,19 @@ if (-not $skipBuild) {
             if ($running.Count -eq 0) { break }
             Start-Sleep -Milliseconds 250
         }
+        # 提权实例的 Path 读不到，上面的匹配会漏掉它们；exe 仍被映射时给一条可执行的提示，
+        # 否则发布清理会以一串 Access denied 失败。
+        if (Test-Path -LiteralPath $exe) {
+            try {
+                $h = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $h.Dispose()
+            }
+            catch {
+                Write-Output "BUILD-BLOCKED $exe 仍被占用（多为提权实例留下的进程）"
+                Write-Output "提示：请先手动关闭正在运行的 Coax 窗口（含提权实例）后再试"
+                exit 3
+            }
+        }
     }
 }
 

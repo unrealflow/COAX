@@ -501,22 +501,14 @@
           </ItemsControl>
         </StackPanel>
         <Border Grid.Column="2" Classes="statusLane">
-          <Grid ColumnDefinitions="*,*">
-            <Panel Grid.Column="0">
-              <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
-                            IsVisible="{Binding IsCompleted}" />
-              <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
-                            IsVisible="{Binding IsFailed}" />
-              <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
-                            Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
-            </Panel>
-            <Button Grid.Column="1" Classes="iconBtn batchCopy" Width="18" Height="18" Padding="0"
-                    HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="复制本组摘要"
-                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolBatchCommand}"
-                    CommandParameter="{Binding}">
-              <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconCopy}" />
-            </Button>
-          </Grid>
+          <Panel>
+            <ctl:CoaxIcon Classes="status ok" Data="{StaticResource IconCircleCheck}"
+                          IsVisible="{Binding IsCompleted}" />
+            <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
+                          IsVisible="{Binding IsFailed}" />
+            <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
+                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+          </Panel>
         </Border>
       </Grid>
     </DataTemplate>

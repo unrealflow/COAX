@@ -64,6 +64,48 @@
     <DataTemplate x:Key="SecondaryAgentRunsTemplate" x:DataType="vm:MainWindowViewModel">
       <views:AgentRunPageView DataContext="{Binding AgentRuns}" />
     </DataTemplate>
+    <!-- 并排 diff 的一行：左 = 写前、右 = 写后（VS Code 拆分视图），hunk 卡与扁平大 diff 共用。 -->
+    <DataTemplate x:Key="DiffSplitRowTemplate" x:DataType="svc:DiffSplitRow">
+      <Panel>
+        <Grid ColumnDefinitions="34,*,15,34,*" MinHeight="17" IsVisible="{Binding !IsGap}">
+          <Border Grid.Column="0" Classes="diffSplitNo" Classes.add="{Binding LeftAdd}"
+                  Classes.del="{Binding LeftDel}" Classes.selected="{Binding Left.IsSelected}">
+            <TextBlock Classes="diffGutter" Text="{Binding LeftNoText}" />
+          </Border>
+          <Border Grid.Column="1" Classes="diffSplitCell" Classes.add="{Binding LeftAdd}"
+                  Classes.del="{Binding LeftDel}" Classes.selected="{Binding Left.IsSelected}"
+                  PointerPressed="OnDiffSplitLeftPressed">
+            <Grid ColumnDefinitions="*,18">
+              <TextBlock Grid.Column="0" Classes="diffLine" Text="{Binding LeftText}" TextWrapping="Wrap" />
+              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding HasLeft}"
+                      ToolTip.Tip="评论这一行（Shift 选择多行）"
+                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                      CommandParameter="{Binding Left}" />
+            </Grid>
+          </Border>
+          <Border Grid.Column="2" Classes="diffSplitDivider" />
+          <TextBlock Grid.Column="2" Classes="diffSplitMark" Text="→" IsVisible="{Binding IsReplaced}" />
+          <Border Grid.Column="3" Classes="diffSplitNo" Classes.add="{Binding RightAdd}"
+                  Classes.del="{Binding RightDel}" Classes.selected="{Binding Right.IsSelected}">
+            <TextBlock Classes="diffGutter" Text="{Binding RightNoText}" />
+          </Border>
+          <Border Grid.Column="4" Classes="diffSplitCell" Classes.add="{Binding RightAdd}"
+                  Classes.del="{Binding RightDel}" Classes.selected="{Binding Right.IsSelected}"
+                  PointerPressed="OnDiffSplitRightPressed">
+            <Grid ColumnDefinitions="*,18">
+              <TextBlock Grid.Column="0" Classes="diffLine" Text="{Binding RightText}" TextWrapping="Wrap" />
+              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding HasRight}"
+                      ToolTip.Tip="评论这一行（Shift 选择多行）"
+                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
+                      CommandParameter="{Binding Right}" />
+            </Grid>
+          </Border>
+        </Grid>
+        <Border Classes="diffSplitGap" IsVisible="{Binding IsGap}">
+          <TextBlock Classes="diffLine gap" Text="⋯" HorizontalAlignment="Center" />
+        </Border>
+      </Panel>
+    </DataTemplate>
   </Window.Resources>
 
   <!-- ══════════ 三栏面板样式（左导航 rail / SidePane / 终端 / 文件树 / 文件查看器 / Diff / @提及）══════════ -->
@@ -3798,12 +3840,14 @@
       </DockPanel>
     </Border>
 
-    <!-- diff：左 = 变更文件列表，右 = 统一 diff（对标 ZCode DiffViewer 文件列表 + 逐文件展开）。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640" Width="{DynamicResource CoaxOverlayW980}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
-               svc:FocusTrap.IsEnabled="True"
-            HorizontalAlignment="Center" VerticalAlignment="Center"
-            Classes.shown="{Binding DiffOpen}"
-            IsVisible="{Binding DiffOpen}" ZIndex="21">
+    <!-- diff：左 = 变更文件列表，右 = 并排双栏（写前 / 写后，对标 VS Code 拆分视图）。
+         面板占主窗口宽高的 0.8 倍：外层三行三列栅格取中间格。 -->
+    <Grid Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="21" IsVisible="{Binding DiffOpen}"
+          ColumnDefinitions="0.1*,0.8*,0.1*" RowDefinitions="0.1*,0.8*,0.1*">
+      <Border Grid.Row="1" Grid.Column="1" Classes="overlayCard"
+              svc:FocusTrap.IsEnabled="True"
+              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+              Classes.shown="{Binding DiffOpen}">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding DiffTitle}" />
@@ -3843,7 +3887,7 @@
               </ItemsControl>
             </ScrollViewer>
           </Border>
-          <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+          <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <Panel>
               <!-- F2 gutter: Shift+click selects a range; the "+" comments the selection (or one row). -->
               <Border Classes="diffGutterBar" IsVisible="{Binding HasDiffSelection}"
@@ -3888,29 +3932,8 @@
                         </Grid>
                         <TextBlock Classes="fieldDesc" Text="{Binding StatusText}"
                                    IsVisible="{Binding HasStatus}" />
-                        <ItemsControl ItemsSource="{Binding Lines}">
-                          <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="svc:DiffLine">
-                              <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
-                                      PointerPressed="OnDiffLinePointerPressed">
-                                <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
-                                  <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
-                                  <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
-                                  <TextBlock Grid.Column="2" Classes="diffLine"
-                                             Classes.add="{Binding IsAdd}"
-                                             Classes.del="{Binding IsDel}"
-                                             Classes.gap="{Binding IsGap}"
-                                             Text="{Binding Text}" />
-                                  <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
-                                          ToolTip.Tip="评论这一行（Shift 选择多行）"
-                                          IsVisible="{Binding !IsGap}"
-                                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
-                                          CommandParameter="{Binding}" />
-                                </Grid>
-                              </Border>
-                            </DataTemplate>
-                          </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <ItemsControl ItemsSource="{Binding SplitRows}"
+                                      ItemTemplate="{StaticResource DiffSplitRowTemplate}" />
                       </StackPanel>
                     </Border>
                   </DataTemplate>
@@ -3918,39 +3941,20 @@
               </ItemsControl>
               <!-- 无 hunk（内容无行级差异）或行数过多时退回扁平列表：按可视窗口虚拟化，
                    5,000+ 行 diff 只实现视口 ± 一屏（PF2）。 -->
-              <ItemsControl ItemsSource="{Binding DiffLines}" IsVisible="{Binding !HasDiffHunks}">
+              <ItemsControl ItemsSource="{Binding DiffSplitRows}" IsVisible="{Binding !HasDiffHunks}"
+                            ItemTemplate="{StaticResource DiffSplitRowTemplate}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
                     <ctl:TranscriptVirtualizingPanel CacheLength="0" />
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="svc:DiffLine">
-                    <Border Classes="diffLineRow" Classes.selected="{Binding IsSelected}"
-                            PointerPressed="OnDiffLinePointerPressed">
-                      <Grid ColumnDefinitions="34,34,*,Auto" ColumnSpacing="{StaticResource CoaxSpace2xs}">
-                        <TextBlock Grid.Column="0" Classes="diffGutter" Text="{Binding OldNoText}" />
-                        <TextBlock Grid.Column="1" Classes="diffGutter" Text="{Binding NewNoText}" />
-                        <TextBlock Grid.Column="2" Classes="diffLine"
-                                   Classes.add="{Binding IsAdd}"
-                                   Classes.del="{Binding IsDel}"
-                                   Classes.gap="{Binding IsGap}"
-                                   Text="{Binding Text}" />
-                        <Button Grid.Column="3" Classes="miniBtn diffCommentBtn" Content="+"
-                                ToolTip.Tip="评论这一行（Shift 选择多行）"
-                                IsVisible="{Binding !IsGap}"
-                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
-                                CommandParameter="{Binding}" />
-                      </Grid>
-                    </Border>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
               </ItemsControl>
             </Panel>
           </ScrollViewer>
         </Grid>
       </DockPanel>
-    </Border>
+      </Border>
+    </Grid>
 
 
 
