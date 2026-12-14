@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-12。目录按状态划分，82 篇文档：待实现 2 篇、已完成 62 篇、废弃 18 篇。
+> 最后整理：2026-12-14。目录按状态划分，83 篇文档：待实现 2 篇、已完成 63 篇、废弃 18 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -25,10 +25,11 @@
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
-## 3. 已完成（62）
+## 3. 已完成（63）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-14-memory-growth-vs-dsh-todo.md` | 单条消息的底层内存机制：M1–M8 全部落地，文本行收尾为单份正文、助手分段区间引用、工具全文只由 store 持有一份（落盘后输出段改挂 ≤64K 内联前缀）、编辑台账去 `After`、行模型观测 | 37 条相关单测通过；`probe.ps1 shot fold` 33/33；2K 文本行 4.1–4.4 KB、64K 工具 130 KB；三块拆分待日志积累 |
 | `done/2026-12-12-compaction-card-todo.md` | 上下文压缩气泡对齐 ChatACP：独立橙色卡片、不进入折叠，摘要读会话目录 checkpoint | `shot compaction -Full` 7/7、`md-cards` 5/5、`fold` 35/35；`dotnet test` 全量通过；Reviewer PASS |
 | `done/2026-12-12-worker-fold-and-json-render-todo.md` | Worker 面板折叠与主 Chat 同步；输出 JSON 走 YAML 卡，表格铺满 | 真实宿主取证见正文 §6 |
 | `done/2026-12-12-markdown-table-fill-width-todo.md` | Markdown 表格铺满 Chat 宽度（方案 A，去掉 `HorizontalAlignment="Left"`） | `md-cards` 5/5：chat cards=2 tables=1 filled=1 host=366/table=366 |
@@ -123,3 +124,4 @@ Vue 面板与 ASP.NET 宿主在提交 `8947029` 移除，上述 10 篇仅作历�
 2. 新文档先放 `todo/`；代码落地并验收后移入 `done/`；目标代码删除或路线被取代后移入 `deprecated/`；长期未开工的 todo（超过一个迭代周期）按 2026-12-12 归档规则移入 `deprecated/` 并写明原因。
 3. 移动时同步更新本索引与 `BACKLOG.md` 的路径，并检查源码注释中的引用。
 4. 需要继续跟踪的项写入 `BACKLOG.md`，设计文档只保留结论与证据。
+

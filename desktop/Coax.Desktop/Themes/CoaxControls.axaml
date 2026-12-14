@@ -252,15 +252,6 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg14}" />
   </Style>
 
-  <!-- 工具批组头的复制钮：常驻但弱化，hover 行时回到正常亮度。 -->
-  <Style Selector="Button.batchCopy">
-    <Setter Property="Opacity" Value="0.45" />
-  </Style>
-
-  <Style Selector="Grid:pointerover Button.batchCopy">
-    <Setter Property="Opacity" Value="1" />
-  </Style>
-
   <Style Selector="Button.iconBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
@@ -3925,6 +3916,58 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
   </Style>
 
+  <!-- 并排 diff（VS Code 拆分视图）：左栏写前、右栏写后，增删用底色区分，选区两栏同高亮。 -->
+  <Style Selector="Border.diffSplitNo">
+    <Setter Property="Padding" Value="0,0,4,0" />
+  </Style>
+
+  <Style Selector="Border.diffSplitNo.add">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitNo.del">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitNo.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell">
+    <Setter Property="Padding" Value="4,0,2,0" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell.add">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell.del">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+  </Style>
+
+  <Style Selector="Border.diffSplitDivider">
+    <Setter Property="Width" Value="1" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <!-- CoaxCardBorder 是 CoaxPalette 里定义的 fg 14% 边框色；CoaxCardLine 全仓没有定义，写了会静默为空。 -->
+    <Setter Property="Background" Value="{DynamicResource CoaxCardBorder}" />
+  </Style>
+
+  <Style Selector="TextBlock.diffSplitMark">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Border.diffSplitGap">
+    <Setter Property="Padding" Value="0,2" />
+  </Style>
+
   <Style Selector="TextBlock.diffGutter">
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
     <Setter Property="FontSize" Value="10.5" />
@@ -3942,6 +3985,14 @@
   </Style>
 
   <Style Selector="Border.diffLineRow:pointerover Button.diffCommentBtn">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell:pointerover Button.diffCommentBtn">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <Style Selector="Border.diffSplitCell.selected Button.diffCommentBtn">
     <Setter Property="Opacity" Value="1" />
   </Style>
 

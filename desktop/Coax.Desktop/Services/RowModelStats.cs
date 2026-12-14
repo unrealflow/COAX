@@ -1,0 +1,26 @@
+namespace Coax.Desktop.Services;
+
+/// <summary>
+/// 行模型观测（M8）：UI 线程按分钟把各工作区的会话 / 行 / 字符 / 台账计数写进缓存，
+/// 后台的 <see cref="MemoryLog"/> 只读这份缓存，不跨线程枚举 ObservableCollection。
+/// 只做计数，不改任何容量策略。
+/// </summary>
+public static class RowModelStats
+{
+    /// <summary>一次采样的汇总；<c>Chars</c> / <c>ToolChars</c> 是字符数，<c>LedgerBytes</c> 是估算字节。</summary>
+    public readonly record struct Snapshot(
+        int Sessions, int Rows, long Chars, long ToolChars, long LedgerBytes, int Realized);
+
+    private static readonly object Gate = new();
+    private static Snapshot _current;
+
+    public static void Update(Snapshot snapshot)
+    {
+        lock (Gate) _current = snapshot;
+    }
+
+    public static Snapshot Read()
+    {
+        lock (Gate) return _current;
+    }
+}

@@ -54,7 +54,7 @@ public partial class MainWindow
         var panel = await Dispatcher.UIThread.InvokeAsync(() =>
             this.GetVisualDescendants().OfType<Controls.TranscriptVirtualizingPanel>()
                 .FirstOrDefault(p => p.GetVisualDescendants().OfType<Border>()
-                    .Any(b => b.Classes.Contains("diffLineRow"))));
+                    .Any(b => b.Classes.Contains("diffLineRow") || b.Classes.Contains("diffSplitCell"))));
         var scroll = await Dispatcher.UIThread.InvokeAsync(() =>
             panel?.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault());
         var realized = await Dispatcher.UIThread.InvokeAsync(() => panel?.GetRealizedElements().Count ?? -1);

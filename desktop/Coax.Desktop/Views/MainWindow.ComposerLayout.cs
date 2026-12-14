@@ -1000,16 +1000,22 @@ public partial class MainWindow : Window
         Cursor = Cursor.Default;
     }
 
-    /// <summary>F2: diff gutter click — plain selects one row, Shift extends the range.</summary>
-    private void OnDiffLinePointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnDiffSplitLeftPressed(object? sender, PointerPressedEventArgs e) =>
+        OnDiffSplitSidePressed(sender, e, left: true);
+
+    private void OnDiffSplitRightPressed(object? sender, PointerPressedEventArgs e) =>
+        OnDiffSplitSidePressed(sender, e, left: false);
+
+    /// <summary>并排 diff 左 / 右栏的 gutter 点击：与会话流同一套选区语义（Shift 扩选）。</summary>
+    private void OnDiffSplitSidePressed(object? sender, PointerPressedEventArgs e, bool left)
     {
         if (_vm is null) return;
         if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
-        // Buttons inside the row (the "+" comment entry) handle their own click.
+        // 行内的「+」评论钮自己处理点击。
         for (var v = e.Source as Visual; v is not null; v = v.GetVisualParent())
             if (v is Button) return;
-        if (sender is not Control { DataContext: DiffLine line }) return;
-        _vm.SelectDiffLine(line, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+        if (sender is not Control { DataContext: DiffSplitRow row }) return;
+        _vm.SelectDiffLine(left ? row.Left : row.Right, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
     }
 
     private static DetailsTabRow? FindTabRow(Visual? source)

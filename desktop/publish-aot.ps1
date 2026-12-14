@@ -52,7 +52,35 @@ if (-not (Test-Path -LiteralPath $conptyDll)) {
 }
 
 if (-not (Test-Path $project)) { Write-Output "MISSING-PROJECT $project"; exit 2 }
-if ((Test-Path $out) -and -not $NoClean) { Remove-Item $out -Recurse -Force }
+
+# 上一次实例的进程退出后，它的映射与 ConPTY 子进程的句柄要几秒才真正释放；
+# 立刻递归删除会报 Access denied。这里退避重试，锁仍在时按「产物被占用」退出（与 build.ps1 同一码）。
+function Remove-PublishedTree([string]$Path) {
+    for ($i = 0; ; $i++) {
+        try {
+            Remove-Item $Path -Recurse -Force -ErrorAction Stop
+            return
+        }
+        catch {
+            if ($i -ge 39) {
+                $locked = @(Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                        try {
+                            $h = [IO.File]::Open($_.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                            $h.Dispose(); $false
+                        }
+                        catch { $true }
+                    } | ForEach-Object { $_.FullName })
+                Write-Output ("PACKAGE-LOCKED {0} 条文件仍被占用，等待 10 s 后仍无法删除" -f $locked.Count)
+                foreach ($f in $locked) { Write-Output "LOCKED $f" }
+                Write-Output "提示：占用多为提权实例留下的进程（普通权限结束不掉），可先结束它们再重发"
+                exit 3
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
+if ((Test-Path $out) -and -not $NoClean) { Remove-PublishedTree $out }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 # NativeAOT 参数集中在 desktop\Directory.Build.props（Condition PublishAot=true）。
@@ -157,7 +185,7 @@ if (-not $SkipMockAgent) {
 if (-not $SkipSpike) {
     $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
     $spikeOut = "$out-spike"
-    if ((Test-Path $spikeOut) -and -not $NoClean) { Remove-Item $spikeOut -Recurse -Force }
+    if ((Test-Path $spikeOut) -and -not $NoClean) { Remove-PublishedTree $spikeOut }
     New-Item -ItemType Directory -Force -Path $spikeOut | Out-Null
     $spikeArgs = @(
         'publish', $spikeProject,

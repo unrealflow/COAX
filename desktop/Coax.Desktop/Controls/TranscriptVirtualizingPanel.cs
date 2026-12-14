@@ -857,6 +857,7 @@ namespace Coax.Desktop.Controls
             TranscriptRow row => row.EstimatedRowHeight,
             Coax.Desktop.Services.HunkRow hunk => hunk.EstimatedRowHeight,
             Coax.Desktop.Services.DiffLine line => line.EstimatedRowHeight,
+            Coax.Desktop.Services.DiffSplitRow split => split.EstimatedRowHeight,
             _ => DefaultItemHeight,
         };
 

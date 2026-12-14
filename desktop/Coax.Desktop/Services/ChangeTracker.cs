@@ -21,12 +21,15 @@ public enum ChangeStatus
 public partial class ChangeEntry : ObservableObject
 {
     private string? _before;
+    private string? _afterFallback;
+    private IReadOnlyList<DiffLine>? _noteLines;
     private int _added;
     private int _removed;
     private bool _statsReady;
     private bool _diffReady = true;
-    private IReadOnlyList<DiffLine> _diffLines = [];
     private IReadOnlyList<HunkRow> _hunks = [];
+    /// <summary>条目持有的字符数缓存：只在正文 / hunk 写入点重算（详见 <see cref="EstimatedChars"/>）。</summary>
+    private long _estimatedChars;
 
     public ChangeEntry(string absolutePath, string? before, string after)
         : this(absolutePath, before, after, baselineKnown: true, source: "", computeDiff: true)
@@ -42,8 +45,9 @@ public partial class ChangeEntry : ObservableObject
         if (!computeDiff)
         {
             _before = before;
-            After = after;
+            _afterFallback = after;
             _diffReady = false;
+            RecomputeEstimatedChars();
             return;
         }
         Apply(Compute(before, after));
@@ -66,32 +70,50 @@ public partial class ChangeEntry : ObservableObject
     public static ChangeEntry Pending(string absolutePath, string gitCode, string gitFolder, string gitPath) =>
         new(absolutePath, gitCode, gitFolder, gitPath);
 
-    /// <summary>在后台算好的 diff 结果：内容、± 计数与 Diff 面板的两种行视图。</summary>
+    /// <summary>在后台算好的 diff 结果：± 计数与 hunk 视图。写后正文与扁平行视图按需重建。</summary>
     public sealed record DiffPayload(
-        string? Before, string After, int Added, int Removed,
-        IReadOnlyList<DiffLine> Lines, IReadOnlyList<HunkRow> Hunks);
+        string? Before, int Added, int Removed, IReadOnlyList<HunkRow> Hunks);
 
     public static DiffPayload Compute(string? before, string after)
     {
         var diff = TextDiff.Compute(before, after);
-        var flat = new List<DiffLine>();
-        var hunks = new List<HunkRow>();
+        var oldLines = before is null ? null : IndexLines(before);
+        var hunks = new List<HunkRow>(diff.Hunks.Count);
+        var display = 0;
         for (var i = 0; i < diff.Hunks.Count && i < diff.HunkSpans.Count; i++)
         {
             var span = diff.HunkSpans[i];
-            if (flat.Count > 0) flat.Add(new DiffLine("gap", "\u22ef", null, null, flat.Count + 1));
-            var hunkLines = new List<DiffLine>();
+            if (i > 0) display++; // 两块之间的折叠行
+            var hunkLines = new List<DiffLine>(diff.Hunks[i].Count);
             var oldLine = span.OldStart;
             var newLine = span.NewStart;
             foreach (var line in diff.Hunks[i])
             {
                 var kind = line.Type;
-                var row = new DiffLine(kind,
-                    (kind switch { "add" => "+", "del" => "-", _ => " " }) + line.Text,
-                    kind == "add" ? null : oldLine,
-                    kind == "del" ? null : newLine,
-                    flat.Count + 1);
-                flat.Add(row);
+                DiffLine row;
+                if (before is null)
+                {
+                    // 无写前基线：旧行只有空内容，整行由条目留存。
+                    row = DiffLine.Owned(kind, line.Text,
+                        kind switch { "add" => '+', "del" => '-', _ => ' ' },
+                        kind == "add" ? null : oldLine,
+                        kind == "del" ? null : newLine,
+                        ++display);
+                }
+                else if (kind == "add")
+                {
+                    // 新增行是唯一必须留存的正文；其余行引用写前文本的区间。
+                    row = DiffLine.Owned(kind, line.Text, '+', null, newLine, ++display);
+                }
+                else
+                {
+                    var (offset, length) = oldLines![oldLine - 1];
+                    row = DiffLine.FromSource(kind, kind == "del" ? '-' : ' ', before, offset, length,
+                        kind == "del" ? null : oldLine,
+                        kind == "del" ? null : newLine,
+                        ++display);
+                }
+
                 hunkLines.Add(row);
                 if (kind != "add") oldLine++;
                 if (kind != "del") newLine++;
@@ -99,22 +121,22 @@ public partial class ChangeEntry : ObservableObject
             hunks.Add(new HunkRow(i, $"@@ -{span.OldStart},{span.OldCount} +{span.NewStart},{span.NewCount} @@",
                 hunkLines, span));
         }
-        if (flat.Count == 0) flat.Add(new DiffLine("ctx", "(\u5185\u5bb9\u65e0\u884c\u7ea7\u5dee\u5f02)", null, null, 1));
-        return new DiffPayload(before, after, diff.Added, diff.Removed, flat, hunks);
+        return new DiffPayload(before, diff.Added, diff.Removed, hunks);
     }
 
     /// <summary>应用一份 diff（在 UI 线程调用）：占位行的 ± 计数与 Diff 面板内容一起就位。</summary>
     public void Apply(DiffPayload payload)
     {
         _before = payload.Before;
-        After = payload.After;
+        _afterFallback = null;
+        _noteLines = null;
         _added = payload.Added;
         _removed = payload.Removed;
         _statsReady = true;
-        _diffLines = payload.Lines;
         _hunks = payload.Hunks;
         _diffReady = true;
         Note = null;
+        RecomputeEstimatedChars();
         OnPropertyChanged(nameof(DiffReady));
         OnPropertyChanged(nameof(Added));
         OnPropertyChanged(nameof(Removed));
@@ -141,9 +163,10 @@ public partial class ChangeEntry : ObservableObject
     public void MarkDiffUnavailable(string note)
     {
         _diffReady = true;
-        _diffLines = [new DiffLine("ctx", note)];
+        _noteLines = [new DiffLine("ctx", note)];
         _hunks = [];
         Note = note;
+        RecomputeEstimatedChars();
         OnPropertyChanged(nameof(DiffReady));
         OnPropertyChanged(nameof(DiffLines));
         OnPropertyChanged(nameof(Hunks));
@@ -219,7 +242,54 @@ public partial class ChangeEntry : ObservableObject
         OnPropertyChanged(nameof(ShowUndoBlocked));
     }
 
-    public string After { get; private set; } = "";
+    /// <summary>
+    /// 写后正文按需重建：hunk 视图里 ctx / del 行引用写前文本，add 行留存自身内容，
+    /// 不再常驻整份写后字符串（M6）。没有 hunk 时优先用构造时给的写后正文
+    /// （跳过 diff 或 diff 不可用），否则内容未变，写前即写后。
+    /// </summary>
+    public string After => _hunks.Count > 0 ? RebuildAfter() : _afterFallback ?? _before ?? "";
+
+    private string RebuildAfter()
+    {
+        if (_before is null)
+        {
+            // 无写前基线：旧侧是空文本（SplitLines("") = 一行空内容），diff 里的 ctx 行
+            // 就是新文件里的空行。只收 add 行会丢掉这些空行，条目的 After 与磁盘不一致，
+            // 撤销时被当成「写入后被外部修改」而拒绝删除。
+            var lines = new List<string>();
+            foreach (var hunk in _hunks)
+            foreach (var line in hunk.Lines)
+                if (line.Kind != "del")
+                    lines.Add(line.Content);
+            return string.Join("\n", lines);
+        }
+
+        var oldLines = SplitLines(_before);
+        var result = new List<string>(oldLines.Count + 8);
+        var cursor = 0;
+        foreach (var hunk in _hunks)
+        {
+            var start = Math.Clamp(hunk.Span.OldStart - 1, 0, oldLines.Count);
+            while (cursor < start) result.Add(oldLines[cursor++]);
+            foreach (var line in hunk.Lines)
+            {
+                switch (line.Kind)
+                {
+                    case "add":
+                        result.Add(line.Content);
+                        break;
+                    case "del":
+                        if (cursor < oldLines.Count) cursor++;
+                        break;
+                    default:
+                        if (cursor < oldLines.Count) result.Add(oldLines[cursor++]);
+                        break;
+                }
+            }
+        }
+        while (cursor < oldLines.Count) result.Add(oldLines[cursor++]);
+        return string.Join("\n", result);
+    }
 
     public string FileName => System.IO.Path.GetFileName(Path);
 
@@ -303,7 +373,44 @@ public partial class ChangeEntry : ObservableObject
 
     public bool DiffReady => _diffReady;
 
-    public IReadOnlyList<DiffLine> DiffLines => _diffLines;
+    /// <summary>
+    /// Diff 面板的扁平行视图：hunk 行 + 块间折叠行，按需拼出、不常驻（M6）。
+    /// hunk 视图只加一次快照；扁平模式按可视窗口虚拟化渲染。
+    /// </summary>
+    public IReadOnlyList<DiffLine> DiffLines
+    {
+        get
+        {
+            if (_noteLines is { } note) return note;
+            if (_hunks.Count == 0) return [NoDiffLine()];
+            var count = _hunks.Count - 1;
+            foreach (var hunk in _hunks) count += hunk.Lines.Count;
+            var flat = new List<DiffLine>(count);
+            for (var i = 0; i < _hunks.Count; i++)
+            {
+                if (i > 0) flat.Add(new DiffLine("gap", "\u22ef", null, null, flat.Count + 1));
+                foreach (var line in _hunks[i].Lines) flat.Add(line);
+            }
+            return flat;
+        }
+    }
+
+    /// <summary>
+    /// 无行级差异的占位行：按条目缓存一份。`DiffLine.IsSelected` 是可观察属性，
+    /// 面板持有 `DiffLines` 的快照、选区命令却重新取一遍列表再写选中态，
+    /// 两者必须落到同一实例；条目之间不共享，否则选中态互相串。
+    /// </summary>
+    private DiffLine? _noDiffLine;
+
+    private DiffLine NoDiffLine()
+    {
+        if (_noDiffLine is { } line) return line;
+        _noDiffLine = new DiffLine("ctx", NoDiffText, null, null, 1);
+        return _noDiffLine;
+    }
+
+    /// <summary>占位行文本。</summary>
+    private const string NoDiffText = "(\u5185\u5bb9\u65e0\u884c\u7ea7\u5dee\u5f02)";
 
     /// <summary>hunk 级视图（Stage / Unstage / Revert 的操作单元）。</summary>
     public IReadOnlyList<HunkRow> Hunks => _hunks;
@@ -337,39 +444,54 @@ public partial class ChangeEntry : ObservableObject
     public string? BeforeText => _before;
 
     /// <summary>
+    /// 条目实际持有的字符数（M8 观测）：写前文本 + 未算 diff 时的写后文本 + 新增行
+    /// （ctx / del 行引用写前文本，不重复计）。
+    /// 缓存值只读；<see cref="Apply"/> / <see cref="MarkDiffUnavailable"/> / 构造（跳过 diff）时重算，
+    /// 这三处之外正文与 hunk 不再变化。
+    /// </summary>
+    public long EstimatedChars => _estimatedChars;
+
+    private void RecomputeEstimatedChars()
+    {
+        long chars = (_before?.Length ?? 0) + (_afterFallback?.Length ?? 0);
+        foreach (var hunk in _hunks)
+        foreach (var line in hunk.Lines)
+            chars += line.OwnedChars;
+        _estimatedChars = chars;
+    }
+
+    /// <summary>
     /// 台账基线里已经吸收了外部修改（hunk 还原时把磁盘现值带回了整份文件）。
     /// 这种条目不再允许整文件撤销：写回写前内容会覆盖那些不属于本次写入的修改。
     /// </summary>
     public bool ExternalEditsAbsorbed { get; init; }
 
-    private static IReadOnlyList<DiffLine> BuildLines(TextDiff.Result diff)
+    /// <summary>按 <see cref="SplitLines"/> 的口径记每行在原文里的区间（去掉行尾 \r）。</summary>
+    private static (int Offset, int Length)[] IndexLines(string text)
     {
-        var lines = new List<DiffLine>();
-        for (var i = 0; i < diff.Hunks.Count && i < diff.HunkSpans.Count; i++)
+        var spans = new List<(int Offset, int Length)>();
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
         {
-            var span = diff.HunkSpans[i];
-            if (lines.Count > 0) lines.Add(new DiffLine("gap", "\u22ef", null, null, lines.Count + 1));
-            var oldLine = span.OldStart;
-            var newLine = span.NewStart;
-            foreach (var line in diff.Hunks[i])
-            {
-                var kind = line.Type;
-                lines.Add(new DiffLine(kind,
-                    (kind switch { "add" => "+", "del" => "-", _ => " " }) + line.Text,
-                    kind == "add" ? null : oldLine,
-                    kind == "del" ? null : newLine,
-                    lines.Count + 1));
-                if (kind != "add") oldLine++;
-                if (kind != "del") newLine++;
-            }
+            if (text[i] != '\n') continue;
+            var end = i;
+            while (end > start && text[end - 1] == '\r') end--;
+            spans.Add((start, end - start));
+            start = i + 1;
         }
-        if (lines.Count == 0) lines.Add(new DiffLine("ctx", "(\u5185\u5bb9\u65e0\u884c\u7ea7\u5dee\u5f02)", null, null, 1));
-        return lines;
+        if (start < text.Length || text.Length == 0) spans.Add((start, text.Length - start));
+        return spans.ToArray();
     }
 }
 
 public sealed partial class DiffLine : ObservableObject
 {
+    private readonly string _text;
+    private readonly string? _source;
+    private readonly int _offset;
+    private readonly int _length;
+    private readonly char _sign;
+
     public DiffLine(string kind, string text)
         : this(kind, text, null, null, 0)
     {
@@ -378,14 +500,69 @@ public sealed partial class DiffLine : ObservableObject
     public DiffLine(string kind, string text, int? oldLine, int? newLine, int displayIndex)
     {
         Kind = kind;
-        Text = text;
+        _text = text;
         OldLine = oldLine;
         NewLine = newLine;
         DisplayIndex = displayIndex;
     }
 
+    private DiffLine(string kind, char sign, string? source, int offset, int length, string text,
+        int? oldLine, int? newLine, int displayIndex)
+    {
+        Kind = kind;
+        _sign = sign;
+        _source = source;
+        _offset = offset;
+        _length = length;
+        _text = text;
+        OldLine = oldLine;
+        NewLine = newLine;
+        DisplayIndex = displayIndex;
+    }
+
+    /// <summary>整行正文由条目留存（新增行 / 无基线时的旧行）。</summary>
+    internal static DiffLine Owned(string kind, string text, char sign, int? oldLine, int? newLine,
+        int displayIndex) =>
+        new(kind, sign, null, 0, text.Length, text, oldLine, newLine, displayIndex);
+
+    /// <summary>ctx / del 行只记写前文本的区间，渲染与取正文时才切片（M6）。</summary>
+    internal static DiffLine FromSource(string kind, char sign, string source, int offset, int length,
+        int? oldLine, int? newLine, int displayIndex) =>
+        new(kind, sign, source, offset, length, "", oldLine, newLine, displayIndex);
+
     public string Kind { get; }
-    public string Text { get; }
+
+    /// <summary>行正文（带 +/-/空格 前缀）；懒行在每次读取时从写前文本切片。</summary>
+    public string Text
+    {
+        get
+        {
+            if (_source is null) return _sign == '\0' ? _text : Compose(_sign, _text);
+            return string.Create(_length + 1, this, static (span, self) =>
+            {
+                span[0] = self._sign;
+                self._source!.AsSpan(self._offset, self._length).CopyTo(span[1..]);
+            });
+        }
+    }
+
+    /// <summary>本行独占的字符数（含前缀）；引用写前文本的 ctx / del 行不计。</summary>
+    public int OwnedChars => _source is null ? _text.Length + 1 : 0;
+
+    /// <summary>
+    /// 去掉前缀的正文（重建写后内容与 hunk 还原用）。`Text` 在无前缀行上返回整串，
+    /// 这里也返回原文，两边对同一个实例给出同一行内容。
+    /// </summary>
+    internal string Content => _source is not null
+        ? _source.Substring(_offset, _length)
+        : _text;
+
+    private static string Compose(char sign, string text) => string.Create(text.Length + 1, (sign, text),
+        static (span, state) =>
+        {
+            span[0] = state.sign;
+            state.text.AsSpan().CopyTo(span[1..]);
+        });
 
     /// <summary>old-file line number (1-based); null for added rows.</summary>
     public int? OldLine { get; }
@@ -412,6 +589,90 @@ public sealed partial class DiffLine : ObservableObject
 }
 
 /// <summary>
+/// 并排 diff 的一行：左 = 写前（旧行），右 = 写后（新行）。
+/// 上下文行两侧共享同一个 <see cref="DiffLine"/>；同一变更块里的删 / 增行按序配对，
+/// 多出的一侧留空表示占位。行内容按侧长自动换行，左右在同一栅格行里天然对齐。
+/// </summary>
+public sealed class DiffSplitRow
+{
+    private DiffSplitRow(DiffLine? left, DiffLine? right, bool isGap)
+    {
+        Left = left;
+        Right = right;
+        IsGap = isGap;
+    }
+
+    /// <summary>写前侧的行；null = 该侧是本行占位。</summary>
+    public DiffLine? Left { get; }
+
+    /// <summary>写后侧的行；null = 该侧是本行占位。</summary>
+    public DiffLine? Right { get; }
+
+    /// <summary>两个 hunk 之间的省略行（扁平 diff 的 <c>gap</c>）。</summary>
+    public bool IsGap { get; }
+
+    public bool HasLeft => Left is not null;
+    public bool HasRight => Right is not null;
+
+    public string LeftNoText => Left?.OldNoText ?? "";
+    public string RightNoText => Right?.NewNoText ?? "";
+
+    /// <summary>去掉 +/-/空格 前缀后的单行正文（两侧同口径）。</summary>
+    public string LeftText => Left is null || IsGap ? "" : Left.Content;
+    public string RightText => Right is null || IsGap ? "" : Right.Content;
+
+    public bool LeftAdd => Left?.IsAdd == true;
+    public bool LeftDel => Left?.IsDel == true;
+    public bool RightAdd => Right?.IsAdd == true;
+    public bool RightDel => Right?.IsDel == true;
+
+    /// <summary>同行即删又增：中间沟槽画 VS Code 的修改箭头。</summary>
+    public bool IsReplaced => Left is not null && Right is not null && Left.IsDel && Right.IsAdd;
+
+    /// <summary>换行后的行高无法预估：给单行基准，实测后由虚拟化面板回写。</summary>
+    public double EstimatedRowHeight => 17;
+
+    /// <summary>把统一的 diff 行序列配对成并排行：ctx 两侧同源，连续增删块按序左右配对。</summary>
+    public static IReadOnlyList<DiffSplitRow> Build(IReadOnlyList<DiffLine> lines)
+    {
+        var rows = new List<DiffSplitRow>(lines.Count);
+        var i = 0;
+        while (i < lines.Count)
+        {
+            var line = lines[i];
+            if (line.IsGap)
+            {
+                rows.Add(new DiffSplitRow(null, null, isGap: true));
+                i++;
+                continue;
+            }
+            if (!line.IsAdd && !line.IsDel)
+            {
+                rows.Add(new DiffSplitRow(line, line, isGap: false));
+                i++;
+                continue;
+            }
+            var dels = new List<DiffLine>();
+            var adds = new List<DiffLine>();
+            while (i < lines.Count && (lines[i].IsAdd || lines[i].IsDel))
+            {
+                if (lines[i].IsDel) dels.Add(lines[i]);
+                else adds.Add(lines[i]);
+                i++;
+            }
+            for (var k = 0; k < Math.Max(dels.Count, adds.Count); k++)
+            {
+                rows.Add(new DiffSplitRow(
+                    k < dels.Count ? dels[k] : null,
+                    k < adds.Count ? adds[k] : null,
+                    isGap: false));
+            }
+        }
+        return rows;
+    }
+}
+
+/// <summary>
 /// 一个 diff hunk：头部范围 + 行 + 行级操作状态。
 /// 接受 / 取消接受只改审核标记（本地文件已落盘，不触碰 Git index）；
 /// 还原把这一块改回写前内容（只动这一块，检查磁盘上的当前位置是否仍是这一块的写入结果）。
@@ -431,6 +692,15 @@ public sealed partial class HunkRow : ObservableObject
     public string Header { get; }
 
     public IReadOnlyList<DiffLine> Lines { get; }
+
+    /// <summary>
+    /// 并排视图的行序列（上下文两侧同源，增删按块配对）。
+    /// 与扁平视图同一口径按需拼出：构造 hunk 卡时为每个 hunk 常驻一份副本会撞内存工装上限，
+    /// 只有真正展开该卡时才物化，之后同一条目内复用。
+    /// </summary>
+    public IReadOnlyList<DiffSplitRow> SplitRows => _splitRows ??= DiffSplitRow.Build(Lines);
+
+    private IReadOnlyList<DiffSplitRow>? _splitRows;
 
     /// <summary>虚拟化面板未实现行的高度估值：头部 + 每行 16px + 卡片内边距。</summary>
     public double EstimatedRowHeight => 44 + Lines.Count * 16.0;
@@ -829,7 +1099,7 @@ public sealed class ChangeTracker
             var addSeen = 0;
             foreach (var line in hunk.Lines)
             {
-                var text = line.Text.Length > 0 ? line.Text[1..] : "";
+                var text = line.Content;
                 switch (line.Kind)
                 {
                     case "del":

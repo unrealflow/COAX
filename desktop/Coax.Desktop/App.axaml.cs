@@ -27,6 +27,12 @@ public partial class App : Application
     private void OnFoldHeaderClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control control || control.DataContext is not { } context) return;
+        // edit / write 拿到路径的行是整行动作行（ChatACP `.tool-row--action`）：单击开 Diff。
+        if (context is ToolRow { IsOpenActionRow: true } action)
+        {
+            action.OpenPathCommand.Execute(null);
+            return;
+        }
         if (TopLevel.GetTopLevel(control) is MainWindow window)
         {
             window.ToggleRowFold(context);
