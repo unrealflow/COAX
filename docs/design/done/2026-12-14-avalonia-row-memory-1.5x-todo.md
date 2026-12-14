@@ -2,7 +2,7 @@
 
 > 复核：main 22c8dab「单条消息内存整改 M1–M8」已合入；本文件的收益预估已按该基线修订。
 
-> 状态：执行中（P0–P3 首轮数据已出；Markdown 渲染改造与最终复测进行中）。仓库：`D:\SDK\COAX-dev2`（分支 `dev2`）。
+> 状态：已完成（2026-12-14 收口：§13.6 最终矩阵达成 1.5x，§15.1 状态表；迁回产品部分见 §15.3，用户提示头段切片与长段行窗口化转入 BACKLOG）。仓库：`D:\SDK\COAX-dev2`（分支 `dev2`）。
 > 范围：只在 `TestSpace/rowmem` 临时项目里验证，不改 `desktop/Coax.Desktop` 与 server 源码。
 > 验收口径 (2026-12-14 修订): 1.5x 只约束总专用字节增量, 即同一进程 T1-T0 的 PROCESS_MEMORY_COUNTERS_EX2.PrivateUsage (private commit, 进程树求和) 增量;
 > pwsp, working set 与托管堆增量只作跟踪与归因, 不作为硬门槛; 所有结论标注会话 ID, 构建版本 (IL/AOT), 样本数, 环境与来源.
@@ -397,7 +397,7 @@ TestSpace/rowmem/
 
 | 文件 | 内容 |
 |---|---|
-| `docs/design/todo/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 本文，研究方案 |
+| `docs/design/done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 本文，研究方案 |
 | `docs/design/done/2026-12-14-avalonia-row-memory-research.md` | 研究过程：会话选取、归一化、IL / AOT 构建、假设、cell、原始数值、失败路径、决策 |
 | `docs/design/done/2026-12-14-avalonia-row-memory-final-report.md` | 最终报告：逐会话 × 版本目标对实际、逐 cell 表、选定机制、porting 注意、未验证项 |
 | `TestSpace/rowmem/` | 临时项目与复现脚本（gitignored，不并入产品） |

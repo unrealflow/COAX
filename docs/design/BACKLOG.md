@@ -37,8 +37,8 @@
 | 文档 | 待跟踪项 | 现状 |
 |---|---|---|
 | `todo/2026-12-12-memory-architecture-todo.md` | 内存架构 P1 三项硬门槛 / P2 行模型原语化 / P3 增量解析 / P4 原生归属 / P5 真实 3 天长跑 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘，终端 / 图片 / 合成未完成（§7.10–§7.13） |
-| `todo/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 折叠思考预览只整形切片（row-memory） | 已落地 2026-12-14，见 §7.11；fold 探针 26,202 → 16,244（ratio 0.62）；未测 1 GB `priv`；用户提示头段未做 |
-| `todo/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 长段行窗口化（row-memory） | 待评估：先做原型测量，不达标放弃 |
+| `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 折叠思考预览只整形切片（row-memory） | 已落地 2026-12-14，见 §7.11；fold 探针 26,202 → 16,244（ratio 0.62）；未测 1 GB `priv`；用户提示头段未做 |
+| `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 长段行窗口化（row-memory） | 待评估：先做原型测量，不达标放弃 |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | P0-3 / P0-4 待取证；其余 P1 / P2 未完成 | 见该文 §2 表与文首状态 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
