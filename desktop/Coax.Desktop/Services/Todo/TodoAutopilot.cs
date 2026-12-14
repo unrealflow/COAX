@@ -104,6 +104,7 @@ public sealed class TodoClock : ITodoClock
 public sealed class TodoAutopilot : IAsyncDisposable
 {
     private const int MaxLoopIterationsPerTick = 12;
+    private const int MaxSessionStartFailures = 5;
     private static readonly TimeSpan SessionRetryBackoff = TimeSpan.FromMinutes(1);
 
     private readonly string _cwd;
@@ -115,6 +116,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private readonly TodoEvidenceVerifier _verifier;
     private readonly string _instanceId = "autopilot-" + Guid.NewGuid().ToString("N")[..10];
     private readonly Dictionary<string, DateTimeOffset> _retryAfter = new(StringComparer.Ordinal);
+    private string? _sessionFailTodoId;
+    private int _sessionFailStreak;
 
     private readonly object _gate = new();
     private readonly CancellationTokenSource _shutdown = new();
@@ -255,10 +258,16 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     private async Task LoopAsync(CancellationToken ct)
     {
-        _store.LoadAndMigrate();
+        var migrated = false;
         while (!ct.IsCancellationRequested)
         {
             var settings = _settings();
+            // enabled=false 时连迁移都不做：崩溃遗留的 Running 不在关闭状态被改写成磁盘。
+            if (settings.Enabled && !migrated)
+            {
+                _store.LoadAndMigrate();
+                migrated = true;
+            }
             var delay = TimeSpan.FromSeconds(settings.TickSeconds);
             try
             {
@@ -491,6 +500,17 @@ public sealed class TodoAutopilot : IAsyncDisposable
             if (idle < TimeSpan.FromMinutes(settings.IdleMinutes)) _yieldAfterCurrent = true;
         }
 
+        // 会话启动失败后的冷却：这条路径也必须认退避，否则已认领的条目会每拍重试并堵住队头。
+        if (InBackoff(item.Id))
+        {
+            lock (_gate)
+            {
+                _phase = TodoAutopilotPhase.WaitingForWorkspace;
+                _reason = "等待重试 · " + item.ShortId + "（会话启动冷却）";
+            }
+            return;
+        }
+
         var (busy, busyReason) = _host.WorkspaceBusy(item.LocalSessionId);
         if (busy)
         {
@@ -564,14 +584,22 @@ public sealed class TodoAutopilot : IAsyncDisposable
             try { created = await _host.CreateSessionAsync(request, ct).ConfigureAwait(false); }
             catch (Exception ex)
             {
+                var reason = "建会话失败：" + ex.Message;
+                _host.Log("[todo] " + reason, "todo");
+                if (BlockAfterSessionFailures(item, reason)) return false;
                 Backoff(item.Id);
-                _store.Pause(item.Id, "建会话失败：" + ex.Message, "system");
-                _host.Notify(new TodoNotification("TODO 会话启动失败", ex.Message, true, item.Id));
+                lock (_gate)
+                {
+                    _phase = TodoAutopilotPhase.WaitingForWorkspace;
+                    _reason = "让位 · " + reason;
+                }
+                Raise();
                 return false;
             }
             if (created is null)
             {
-                // 额度 / 内存是瞬时资源条件（§22.3）：只让位 + 退避，不改条目状态、不打扰用户。
+                // 额度 / 内存是瞬时资源条件（§22.3）：让位 + 退避；连续多次起不来才停机交给人。
+                if (BlockAfterSessionFailures(item, "会话额度不足或启动失败")) return false;
                 Backoff(item.Id);
                 lock (_gate)
                 {
@@ -581,6 +609,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 Raise();
                 return false;
             }
+            ResetSessionStartFailures();
             localId = created.LocalId;
             grokId = created.GrokSessionId ?? grokId;
             if (!_store.BindSession(item.Id, localId, grokId))
@@ -746,7 +775,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _noProgressStreak++;
             if (_noProgressStreak >= 2)
             {
-                Stop(after, "连续两回合无进展（git 指纹未变且没有新的文件证据）");
+                Stop(after, "连续两回合无进展（工作区指纹未变且没有新的文件证据）");
                 return true;
             }
         }
@@ -776,6 +805,56 @@ public sealed class TodoAutopilot : IAsyncDisposable
         lock (_gate) _retryAfter[todoId] = _clock.UtcNow + SessionRetryBackoff;
     }
 
+    private int NoteSessionStartFailure(string todoId)
+    {
+        lock (_gate)
+        {
+            if (string.Equals(_sessionFailTodoId, todoId, StringComparison.Ordinal))
+            {
+                _sessionFailStreak++;
+            }
+            else
+            {
+                _sessionFailTodoId = todoId;
+                _sessionFailStreak = 1;
+            }
+            return _sessionFailStreak;
+        }
+    }
+
+    private void ResetSessionStartFailures()
+    {
+        lock (_gate)
+        {
+            _sessionFailTodoId = null;
+            _sessionFailStreak = 0;
+        }
+    }
+
+    /// <summary>
+    /// 会话连续启动失败到上限就把条目停成 Blocked 并只通知一次，返回 true 表示已停机。
+    /// 否则条目会一直 Running、堵住队头，且页面误显示为「进行中」。
+    /// </summary>
+    private bool BlockAfterSessionFailures(TodoItem item, string reason)
+    {
+        var streak = NoteSessionStartFailure(item.Id);
+        if (streak < MaxSessionStartFailures) return false;
+        _store.Block(item.Id, $"连续 {streak} 次无法启动会话：{reason}", "autopilot");
+        _host.Notify(new TodoNotification("TODO 已阻塞",
+            $"{item.ShortId} {item.EffectiveTitle}：连续 {streak} 次无法启动会话（{reason}）", true, item.Id));
+        lock (_gate)
+        {
+            _activeTodoId = null;
+            _activeAttempt = 0;
+            _sessionFailTodoId = null;
+            _sessionFailStreak = 0;
+            _phase = TodoAutopilotPhase.Running;
+            _reason = $"会话启动连续失败，{item.ShortId} 已阻塞";
+        }
+        Raise();
+        return true;
+    }
+
     private void Stop(TodoItem item, string reason)
     {
         _store.Block(item.Id, reason, "autopilot");
@@ -803,7 +882,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     // ───────────────────────────── 进度与指纹 ─────────────────────────────
 
-    private async Task<string> FingerprintAsync(CancellationToken ct)
+    private async Task<string?> FingerprintAsync(CancellationToken ct)
     {
         try
         {
@@ -817,8 +896,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
     /// <summary>
     /// 非 git 工作区的进展指纹：工作区文件的最新 mtime，跳过状态目录与构建产物。
     /// 早先只扫 `.wci/todo`，会把调度器自己的写盘算成进展，第三道停机闸永不触发。
+    /// 遍历被截断或读盘失败时返回 null（未知），调用方按「有进展」处理，避免误判阻塞。
     /// </summary>
-    private string FileFingerprint()
+    private string? FileFingerprint()
     {
         var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -830,7 +910,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var pending = new Stack<string>();
             pending.Push(_cwd);
             var visited = 0;
-            while (pending.Count > 0 && visited < 20_000)
+            while (pending.Count > 0)
             {
                 var dir = pending.Pop();
                 IEnumerable<string> entries;
@@ -838,7 +918,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 catch (Exception) { continue; }
                 foreach (var entry in entries)
                 {
-                    if (++visited >= 20_000) break;
+                    if (++visited > 20_000) return null;
                     var name = System.IO.Path.GetFileName(entry);
                     if (skip.Contains(name)) continue;
                     if (System.IO.Directory.Exists(entry)) { pending.Push(entry); continue; }
@@ -848,14 +928,16 @@ public sealed class TodoAutopilot : IAsyncDisposable
             }
             return "nongit|" + latest.Ticks;
         }
-        catch (Exception) { return "nongit"; }
+        catch (Exception) { return null; }
     }
 
     /// <summary>本回合是否有进展：git 指纹变了，或本回合之后出现了新的文件证据 / note 事件。</summary>
-    private async Task<bool> ProgressedAsync(TodoItem item, DateTimeOffset turnStarted, string fingerprintBefore,
+    private async Task<bool> ProgressedAsync(TodoItem item, DateTimeOffset turnStarted, string? fingerprintBefore,
         CancellationToken ct)
     {
         var after = await FingerprintAsync(ct).ConfigureAwait(false);
+        // 指纹不完整（非 git 大工作区截断 / 读盘失败）：按有进展处理，不能据此停机。
+        if (fingerprintBefore is null || after is null) return true;
         if (!string.Equals(fingerprintBefore, after, StringComparison.Ordinal)) return true;
         var fileTouched = item.Evidence.Any(e => e.Kind == TodoEvidenceKind.File && e.Path is { Length: > 0 }
             && FileIsFresh(e.Path!, turnStarted));

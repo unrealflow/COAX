@@ -80,6 +80,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         IsOpen = true;
         Subscribe();
         _dirty = false;
+        _lastFullRefreshAt = DateTimeOffset.UtcNow;
         Refresh();
         if (!_frozen) _timer.Start();
     }
@@ -118,10 +119,16 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         _ui.Post(FlushDirty, UiDispatchPriority.Background);
     }
 
+    private DateTimeOffset _lastFullRefreshAt = DateTimeOffset.MinValue;
+    private static readonly TimeSpan MinFullRefreshInterval = TimeSpan.FromSeconds(1);
+
     private void FlushDirty()
     {
         if (!_dirty || _frozen || !IsOpen) return;
+        // Raise 每拍 / 每次工具调用都会置脏：整表读盘解析限到 1 s 一次，计时器兜底。
+        if (DateTimeOffset.UtcNow - _lastFullRefreshAt < MinFullRefreshInterval) return;
         _dirty = false;
+        _lastFullRefreshAt = DateTimeOffset.UtcNow;
         Refresh();
     }
 
@@ -129,7 +136,14 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private void OnTick()
     {
         if (_frozen || !IsOpen) return;
-        if (_dirty) { _dirty = false; Refresh(); return; }
+        if (_dirty)
+        {
+            if (DateTimeOffset.UtcNow - _lastFullRefreshAt < MinFullRefreshInterval) return;
+            _dirty = false;
+            _lastFullRefreshAt = DateTimeOffset.UtcNow;
+            Refresh();
+            return;
+        }
         RefreshHeader();
     }
 

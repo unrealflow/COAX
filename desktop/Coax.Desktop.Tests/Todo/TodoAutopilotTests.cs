@@ -270,6 +270,24 @@ public sealed class TodoAutopilotTests : IDisposable
     }
 
     [Fact]
+    public async Task Repeated_Session_Start_Failures_Block_The_Item()
+    {
+        var id = AddItem();
+        _host.DenySession = true;
+        var autopilot = NewAutopilot();
+        // 每次跨过 1 分钟退避再跑一拍；连续 5 次起不来应停机并把原因交给人，避免队头无限重试。
+        for (var i = 0; i < 5; i++)
+        {
+            await autopilot.TickOnceAsync(_settings);
+            _clock.UtcNow += TimeSpan.FromMinutes(2);
+        }
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Blocked, item.Status);
+        Assert.Contains("无法启动会话", item.BlockedReason ?? "");
+        Assert.Single(_host.Notifications);
+    }
+
+    [Fact]
     public async Task Shift_Limit_Stops_After_Configured_Items()
     {
         AddItem("a", 0);

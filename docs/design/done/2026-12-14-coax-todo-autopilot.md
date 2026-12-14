@@ -1000,9 +1000,9 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 | 项 | 结果 |
 |---|---|
 | 编译 | `pwsh -File build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → 0 warning / 0 error |
-| 单测 | `dotnet test desktop/Coax.Desktop.Tests` → 340 passed / 0 failed |
+| 单测 | `dotnet test desktop/Coax.Desktop.Tests` → 341 passed / 0 failed |
 | 视觉 | mock 真实宿主（`run.ps1 --mock --shot`）种三条不同状态的 TODO 后打开顶层页：截图见本轮 `artifacts/probe/todo3/todo-page.png`，可读快照 `todo-page.probe.txt`（pageOpen=true、1 需你处理 / 2 待做、行数与状态一致）；临时探针代码已在提交前移除 |
-| acrew 复核 | 第一轮：designer+reviewer 只读核对仓库后追加 §22，按 §22 全部落地；第二轮实现复核 FAIL（P0 1 / P1 6），整改见 §23.5 |
+| acrew 复核 | 第一轮：designer+reviewer 只读核对仓库后追加 §22，按 §22 全部落地；第二轮实现复核 FAIL（P0 1 / P1 6），整改见 §23.5；第二轮复审 FAIL（P0 0 / P1 1），整改见 §23.6 |
 
 ### 23.3 顺带修复
 
@@ -1028,6 +1028,19 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 | P1-4 | 打开 TODO 页不建运行时，文案与实现相反 | `OpenTodoPage` 按需 `BuildRuntime(_state)`；`WorkspaceRuntime` 始终创建调度器，仅 `enabled=true` 时自动 `Start`（设置里开启后立即可用） |
 | P1-5 | 额度满把条目 `Pause` 成 `system` 状态并弹注意力 | 只置 `WaitingForWorkspace` + 1 分钟退避，不改条目状态；新增 `Quota_Full_Yield_Does_Not_Pause_Or_Notify` |
 | P1-6 | 队列不跟随自动驾驶 / MCP 变化 | 调度器 `Changed`（含 `todo_note` 新增的 `Raise()`）驱动脏标记，UI 计时器合并整表刷新 |
-| 覆盖补强 | §19 第 2、3（部分）、7（第三道闸）无断言 | 新增 `Disabled_Autopilot_Does_Not_Touch_The_Queue`、`Quota_Full_Yield_Does_Not_Pause_Or_Notify`、`Turn_Without_Progress_Blocks_After_Two_Rounds_Without_Git` |
+| 覆盖补强 | §19 第 2、7（第三道闸）无断言 | 新增 `Disabled_Autopilot_Does_Not_Touch_The_Queue`、`Quota_Full_Yield_Does_Not_Pause_Or_Notify`、`Turn_Without_Progress_Blocks_After_Two_Rounds_Without_Git`、`Repeated_Session_Start_Failures_Block_The_Item`；§19 第 3 条（六个忙口径）与第 4 条（人回来后不认领新项）仍无逐项断言 |
 
 未处理（保留 P2 建议）：损坏隔离在 UI 线程取锁、事件尾读全量文件、`regex:` 无超时、`todo.paused` data 自由文本、「宿主将重新执行」UI 标记。
+
+### 23.6 第二轮复审整改（acrew designer+reviewer，2026-12-14）
+
+复审结论：FAIL（P0 0 / P1 1），其余为 P2 建议。已整改；build 0 warning / 0 error，341 单测全绿。
+
+| 编号 | 问题 | 整改 |
+|---|---|---|
+| P1-1 | 额度满 / 建会话失败后条目保持 `Running` 且 `ContinueRunningAsync` 不认退避：每拍重试、队头被永久堵住、无升级路径 | `ContinueRunningAsync` 先查 `InBackoff`；连续 5 次启动失败把条目转 `Blocked`（原因写明次数与原始错误）、通知一次并清活动项；新增 `Repeated_Session_Start_Failures_Block_The_Item` |
+| P2-1 | 非 git 指纹遍历到 2 万条目截断后仍当「未变」，会误判 `Blocked`；`Stop` 文案写死「git」 | 截断 / 读盘失败返回 `null`，`ProgressedAsync` 按未知 fail-open；停机文案改为「工作区指纹未变」 |
+| P2-2 | 每次 `Changed` 都在 UI 线程做整表读盘解析 | 整表刷新节流到 ≥1 s，500 ms 计时器兜底；`Open()` 立即刷一次 |
+| P2-3 | `OpenTodoPage` 建运行时后两处注释仍写「首个 agent / 终端」 | 同步 `WorkspaceRuntime` 与 `BuildRuntime` 注释（含 TODO 页与 §22.9） |
+| P2-4 | `enabled=false` 时 `LoopAsync` 仍先 `LoadAndMigrate` 写盘 | 迁移挪到 `settings.Enabled` 之后，关闭状态零写盘 |
+| P2-5 | §23.5 覆盖声明与实际不符 | 更正为 disabled / 额度满 / 连续启动失败 / 非 git 无进展；六个忙口径与第 4 条明确标为未覆盖 |

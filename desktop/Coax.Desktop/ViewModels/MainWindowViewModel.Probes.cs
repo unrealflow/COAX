@@ -1212,7 +1212,7 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// 建该工作区的运行时（终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP / 记忆与变更台账）。
-    /// 只有真的起 agent、开终端或发服务请求时才走到这里；空工作区切过去只换视图与布局（§九 X1）。
+    /// 只有真的起 agent、开终端、打开 TODO 页或发服务请求时才走到这里；空工作区切过去只换视图与布局（§九 X1）。
     /// </summary>
     private WorkspaceRuntime BuildRuntime(WorkspaceState state)
     {
