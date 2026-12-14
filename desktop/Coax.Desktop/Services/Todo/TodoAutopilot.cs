@@ -141,7 +141,6 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private int _shiftCompleted;
     private DateTimeOffset? _shiftStartedAt;
 
-    private string? _progressFingerprint;
     private int _noProgressStreak;
     private string? _pendingRejection;
 
@@ -743,8 +742,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
         if (after.Status is TodoStatus.Done or TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled)
         {
-            _progressFingerprint = null;
             _noProgressStreak = 0;
+            _pendingRejection = null;
             CompleteShiftStep(after);
             return true;
         }
@@ -783,7 +782,6 @@ public sealed class TodoAutopilot : IAsyncDisposable
         {
             _noProgressStreak = 0;
         }
-        _progressFingerprint = await FingerprintAsync(ct).ConfigureAwait(false);
 
         if (outcome.Cancelled)
         {
@@ -839,7 +837,19 @@ public sealed class TodoAutopilot : IAsyncDisposable
     {
         var streak = NoteSessionStartFailure(item.Id);
         if (streak < MaxSessionStartFailures) return false;
-        _store.Block(item.Id, $"连续 {streak} 次无法启动会话：{reason}", "autopilot");
+        // 建会话在途时条目可能已被用户取消 / 被 agent 阻塞 / 删除：先复核状态，别覆盖别人的结论。
+        var current = _store.Get(item.Id);
+        if (current is null ||
+            current.Status is not (TodoStatus.Running or TodoStatus.Pending or TodoStatus.Paused))
+        {
+            ResetSessionStartFailures();
+            return false;
+        }
+        if (!_store.Block(item.Id, $"连续 {streak} 次无法启动会话：{reason}", "autopilot"))
+        {
+            ResetSessionStartFailures();
+            return false;
+        }
         _host.Notify(new TodoNotification("TODO 已阻塞",
             $"{item.ShortId} {item.EffectiveTitle}：连续 {streak} 次无法启动会话（{reason}）", true, item.Id));
         lock (_gate)
@@ -848,7 +858,10 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _activeAttempt = 0;
             _sessionFailTodoId = null;
             _sessionFailStreak = 0;
-            _phase = TodoAutopilotPhase.Running;
+            // 跨条目状态一起清，避免下个项目带上上一项的驳回文案 / 无进展计数。
+            _noProgressStreak = 0;
+            _pendingRejection = null;
+            _phase = TodoAutopilotPhase.WaitingForWorkspace;
             _reason = $"会话启动连续失败，{item.ShortId} 已阻塞";
         }
         Raise();

@@ -931,7 +931,7 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 ### 22.6 脏工作区（修订 §7.2 第 12 步 / §10.2）
 
 - 工作区脏且 `allowDirtyStart=false`：**不改任何 TODO 状态**，只落 `autopilot.refused` 事件，阶段置 `WaitingForWorkspace(工作区有未提交改动)`，下一拍重试。
-- `Blocked` 只来自：agent 自报阻塞、证据连续失败、回合上限、连续无进展。
+- `Blocked` 只来自：agent 自报阻塞、证据连续失败、回合上限、连续无进展、连续 5 次会话启动失败（§23.6）。
 - `allowDirtyStart=true` 时照常认领，`DirtyAtStart=true`，kickoff prompt 提示 diff 可能混入他人改动。
 
 ### 22.7 字段与 JSON（修订 §3.1 / §4.2）
@@ -1044,3 +1044,5 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 | P2-3 | `OpenTodoPage` 建运行时后两处注释仍写「首个 agent / 终端」 | 同步 `WorkspaceRuntime` 与 `BuildRuntime` 注释（含 TODO 页与 §22.9） |
 | P2-4 | `enabled=false` 时 `LoopAsync` 仍先 `LoadAndMigrate` 写盘 | 迁移挪到 `settings.Enabled` 之后，关闭状态零写盘 |
 | P2-5 | §23.5 覆盖声明与实际不符 | 更正为 disabled / 额度满 / 连续启动失败 / 非 git 无进展；六个忙口径与第 4 条明确标为未覆盖 |
+
+复审结论：PASS（P0 0 / P1 0）。PASS 后顺手处理三条 P2：`BlockAfterSessionFailures` 先复核条目状态并检查 `Block` 返回值（避免覆盖用户取消 / agent 阻塞）；升级时一并清 `_noProgressStreak` / `_pendingRejection`；删除只写字段 `_progressFingerprint` 及其每回合白跑的一次全工作区指纹遍历。§22.6 的 `Blocked` 来源同步补上「连续 5 次会话启动失败」。
