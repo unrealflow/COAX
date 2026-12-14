@@ -314,6 +314,244 @@ public sealed class GrokTranscriptLog
         return read;
     }
 
+    private static readonly HashSet<string> ParamsMetaKeys = new()
+    {
+        "totalTokens", "requestTrimmedTokens", "eventId", "agentTimestampMs", "promptId",
+        "streamStartMs", "turnStartMs", "updateType", "chunkId", "hideFromScrollback",
+    };
+
+    private static readonly HashSet<string> UpdateMetaKeys = new()
+    {
+        "hideFromScrollback", "modelId", "promptIndex", "syntheticPrompt",
+    };
+
+    private readonly record struct FastChunk(
+        GrokUpdateKind Kind, string RawKind, string Text, JsonObject Payload);
+
+    /// <summary>
+    /// 三类文本分片的快路径：完整行已在单块租用缓冲里时直接消费 span。
+    /// 只有键全部命中白名单且字段类型正确才返回；其余情况返回 null 交给 DOM 路径。
+    /// </summary>
+    internal static GrokUpdate? TryParseTextChunkFast(ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: true, state: default);
+            return TryParseTextChunkRoot(ref reader);
+        }
+        catch (Exception)
+        {
+            // 快路径只做优化：任何异常都交回 DOM 路径，不能在外层吞掉整行。
+            return null;
+        }
+    }
+
+    /// <summary>大行：各 256 KB 租块拼成的序列，直接交给 <see cref="Utf8JsonReader"/>，不复制整行。</summary>
+    internal static GrokUpdate? TryParseTextChunkFast(ReadOnlySequence<byte> sequence)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(sequence, isFinalBlock: true, state: default);
+            return TryParseTextChunkRoot(ref reader);
+        }
+        catch (Exception)
+        {
+            // 快路径只做优化：任何异常都交回 DOM 路径，不能在外层吞掉整行。
+            return null;
+        }
+    }
+
+    private static GrokUpdate? TryParseTextChunkRoot(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+        string? method = null;
+        string? sessionId = null;
+        JsonObject? meta = null;
+        FastChunk? chunk = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.GetString();
+            if (!reader.Read()) return null;
+            switch (name)
+            {
+                case "method":
+                    if (reader.TokenType != JsonTokenType.String) return null;
+                    method = reader.GetString();
+                    break;
+                case "timestamp":
+                case "timestamp_us":
+                    if (reader.TokenType != JsonTokenType.Number) return null;
+                    break;
+                case "params":
+                    if (!TryReadParams(ref reader, out sessionId, out meta, out chunk)) return null;
+                    break;
+                default:
+                    return null;
+            }
+        }
+        if (reader.TokenType != JsonTokenType.EndObject || reader.Read()) return null;
+        if (method is null || !method.EndsWith("session/update", StringComparison.Ordinal)) return null;
+        if (sessionId is null || meta is null || chunk is not { } parsed) return null;
+        return new GrokUpdate(parsed.Kind, parsed.RawKind, sessionId, parsed.Text, null, [], parsed.Payload, meta);
+    }
+
+    private static bool TryReadParams(ref Utf8JsonReader reader, out string? sessionId,
+        out JsonObject? meta, out FastChunk? chunk)
+    {
+        sessionId = null;
+        meta = null;
+        chunk = null;
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        var sawSession = false;
+        var sawUpdate = false;
+        var sawMeta = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.GetString();
+            if (!reader.Read()) return false;
+            switch (name)
+            {
+                case "sessionId":
+                    if (reader.TokenType != JsonTokenType.String) return false;
+                    sessionId = reader.GetString();
+                    sawSession = true;
+                    break;
+                case "update":
+                    if (!TryReadUpdate(ref reader, out var parsed)) return false;
+                    chunk = parsed;
+                    sawUpdate = true;
+                    break;
+                case "_meta":
+                    if (!TryReadMeta(ref reader, ParamsMetaKeys, out var parsedMeta)) return false;
+                    meta = parsedMeta;
+                    sawMeta = true;
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return reader.TokenType == JsonTokenType.EndObject && sawSession && sawUpdate && sawMeta;
+    }
+
+    private static bool TryReadUpdate(ref Utf8JsonReader reader, out FastChunk parsed)
+    {
+        parsed = default;
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        string? raw = null;
+        string? contentText = null;
+        string? updateText = null;
+        JsonObject? content = null;
+        JsonObject? updateMeta = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.GetString();
+            if (!reader.Read()) return false;
+            switch (name)
+            {
+                case "sessionUpdate":
+                    if (reader.TokenType != JsonTokenType.String) return false;
+                    raw = reader.GetString();
+                    break;
+                case "content":
+                    if (!TryReadContent(ref reader, out content, out contentText)) return false;
+                    break;
+                case "text":
+                    if (reader.TokenType != JsonTokenType.String) return false;
+                    updateText = reader.GetString();
+                    break;
+                case "_meta":
+                    if (!TryReadMeta(ref reader, UpdateMetaKeys, out var parsedMeta)) return false;
+                    updateMeta = parsedMeta;
+                    break;
+                default:
+                    return false;
+            }
+        }
+        if (reader.TokenType != JsonTokenType.EndObject || raw is null) return false;
+        if (raw is not (GrokProtocol.UpdateKind.AgentMessageChunk
+            or GrokProtocol.UpdateKind.AgentThoughtChunk
+            or GrokProtocol.UpdateKind.UserMessageChunk)) return false;
+        var text = contentText ?? updateText;
+        if (text is null) return false;
+        var payload = new JsonObject { ["sessionUpdate"] = raw };
+        if (content is not null) payload["content"] = content;
+        if (updateText is not null) payload["text"] = updateText;
+        if (updateMeta is not null) payload["_meta"] = updateMeta;
+        parsed = new FastChunk(GrokUpdate.ToKind(raw), raw, text, payload);
+        return true;
+    }
+
+    /// <summary>只接受单块文本对象：键限 type / text，text 必须是字符串；其他形状回落 DOM。</summary>
+    private static bool TryReadContent(ref Utf8JsonReader reader, out JsonObject? content, out string? text)
+    {
+        content = null;
+        text = null;
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        string? type = null;
+        string? value = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.GetString();
+            if (name is not ("type" or "text")) return false;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.String) return false;
+            if (name == "type") type = reader.GetString();
+            else value = reader.GetString();
+        }
+        if (reader.TokenType != JsonTokenType.EndObject || value is null) return false;
+        var obj = new JsonObject();
+        if (type is not null) obj["type"] = type;
+        obj["text"] = value;
+        content = obj;
+        text = value;
+        return true;
+    }
+
+    /// <summary>白名单对象的原始值：字符串 / 数字 / 布尔 / null；出现对象或数组即回落。</summary>
+    private static bool TryReadMeta(ref Utf8JsonReader reader, HashSet<string> allowed, out JsonObject meta)
+    {
+        meta = new JsonObject();
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var name = reader.GetString();
+            if (name is null || !allowed.Contains(name)) return false;
+            if (!reader.Read() || !TryReadPrimitive(ref reader, out var value)) return false;
+            meta[name] = value;
+        }
+        return reader.TokenType == JsonTokenType.EndObject;
+    }
+
+    private static bool TryReadPrimitive(ref Utf8JsonReader reader, out JsonNode? value)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.String:
+                value = JsonValue.Create(reader.GetString());
+                return true;
+            case JsonTokenType.Number:
+                if (reader.TryGetInt64(out var l)) value = JsonValue.Create(l);
+                else if (reader.TryGetDouble(out var d)) value = JsonValue.Create(d);
+                else
+                {
+                    value = null;
+                    return false;
+                }
+                return true;
+            case JsonTokenType.True:
+                value = JsonValue.Create(true);
+                return true;
+            case JsonTokenType.False:
+                value = JsonValue.Create(false);
+                return true;
+            case JsonTokenType.Null:
+                value = null;
+                return true;
+            default:
+                value = null;
+                return false;
+        }
+    }
+
     /// <summary>
     /// 解析单条事件行：≤256 KB 租一块 256 KB 缓冲一次读入；大行按固定 256 KB 租块分次读，
     /// 拼 <see cref="ReadOnlySequence{T}"/> 交给 <see cref="JsonDocument"/>，任何单块都不超过 256 KB。
@@ -330,7 +568,9 @@ public sealed class GrokTranscriptLog
                 try
                 {
                     if (ReadExact(handle, block, length, start) < length) return null;
-                    return ParseRoot(JsonNode.Parse(block.AsSpan(0, length)) as JsonObject);
+                    var span = block.AsSpan(0, length);
+                    if (TryParseTextChunkFast(span) is { } fast) return fast;
+                    return ParseRoot(JsonNode.Parse(span) as JsonObject);
                 }
                 finally
                 {
@@ -356,6 +596,7 @@ public sealed class GrokTranscriptLog
                     read += got;
                 }
                 var sequence = new ReadOnlySequence<byte>(first!, 0, last!, last!.Memory.Length);
+                if (TryParseTextChunkFast(sequence) is { } fast) return fast;
                 using var document = JsonDocument.Parse(sequence);
                 // Clone 脱离 document 生命周期：GrokUpdate 会延迟访问 JsonObject（曾因此崩溃）。
                 return ParseRoot(JsonObject.Create(document.RootElement.Clone()));

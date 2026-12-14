@@ -352,7 +352,7 @@
                   IsVisible="{Binding ShowThoughtBody}">
             <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
                               TailHeight="{DynamicResource CoaxThoughtTailHeight}">
-              <ctl:MarkdownBlock Text="{Binding Text}"
+              <ctl:MarkdownBlock Text="{Binding DisplayMarkdown}"
                                 BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
             </ctl:TailClipHost>
           </Border>
@@ -489,7 +489,7 @@
                             IsVisible="{Binding ShowThoughtBody}">
                       <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
                                         TailHeight="{DynamicResource CoaxThoughtTailHeight}">
-                        <ctl:MarkdownBlock Text="{Binding Text}"
+                        <ctl:MarkdownBlock Text="{Binding DisplayMarkdown}"
                                           BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
                       </ctl:TailClipHost>
                     </Border>

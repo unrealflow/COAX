@@ -26,15 +26,20 @@ public static class SessionMemoryBudget
     /// <summary>工具正文内联段上限（再多也保留，内联只截断）。</summary>
     public const int ToolBodyChars = 64_000;
 
-    /// <summary>工具正文在内存里直接持有的字符上限；更大落盘。</summary>
-    public const int ToolOutputMemoryChars = 8 * 1024 * 1024;
+    /// <summary>
+    /// 工具正文在内存里直接持有的字符上限；更大落盘，只留首尾预览。
+    /// 128K 高于落盘后的稳态构成（≤64K 内联展示段 + 2×16K 预览 ≈ 96K 字符）；
+    /// 降到 64K 会让 64–96K 的正文在落盘后反而多付一份内联段。
+    /// </summary>
+    public const int ToolOutputMemoryChars = 128 * 1024;
 
     /// <summary>工具正文落盘后预览片段的首 / 尾字符预算。</summary>
     public const int ToolOutputPreviewChars = 16 * 1024;
 
     /// <summary>
     /// 会话内所有工具正文在内存里直接持有的字符合计上限。
-    /// 单个工具正文在 8M 字符以内都留在内存；多个工具叠加超过这里时，从最旧的行开始强制落盘。
+    /// 单行默认超过 <see cref="ToolOutputMemoryChars"/> 即落盘；多个工具叠加超过这里时，
+    /// 从最旧的行开始强制落盘。
     /// </summary>
     public const int ToolOutputSessionChars = 8 * 1024 * 1024;
 

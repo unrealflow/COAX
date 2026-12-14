@@ -185,6 +185,10 @@
 
 ## 7. 本轮落地状态（2026-12-12）
 
+> 2026-12-14 合入：row-memory 最终报告（`docs/design/done/2026-12-14-avalonia-row-memory-final-report.md`）与 1.5x TODO（`docs/design/todo/2026-12-14-avalonia-row-memory-1.5x-todo.md`）已入库；结论是折叠预览切片单项收益对 1 GB 峰值约 0.3%–0.7%（可动上限 <2%），主赛道仍是 P2/P3/P4。
+
+**2026-12-14 状态摘要**：P2 折叠思考尾部切片、P3 三类文本分片 `Utf8JsonReader` 快路径、P4 工具正文默认落盘已部分落地；P1 三项硬门槛、P2 `RenderRow` 切片化、P3 全量增量解析、P4 终端 / 图片 / 合成面仍未完成。
+
 **2026-12-13 收口**：代码层（稀疏索引 / 分块读 / 删除双档案 / 失败页不推进游标 / 页级记账 / 控制器入口回归）已落地并通过 Reviewer；三项硬门槛仍未达——任意历史位置首帧实测 46–122 ms（≤16 ms 未达）、巨行页源读 5 MB 记账（每页 ≤2 MB 未达）、全进程分配事件级证据缺失（当前只有 LOH 代理口径）。阻塞点在 P2 行模型原语化 / P3 增量解析；P5 需真实 3 天长跑。P1 状态保持未完成。
 
 已落地的是 §3.5 的观测面、§4 的 P0 前置项；**P1 仍为未完成**：读取层已无页级分配，记账与回退边界（第三轮）已整改，
@@ -203,9 +207,9 @@ P2–P5 按阶段推进：
 | P0-立即：删除手动换页 | `Services/MemoryGuard.cs`：删除 `SetProcessWorkingSetSize` P/Invoke、`TrimWorkingSet`、`MaybePage`、`MaybeEmergencyPage`、`TrimWorkingSetNow`、`RequestPage`、`PageRecoverAtTicks` 与 `COAX_MEM_*PAGE*` 常量；`WorkerLoop` 不再调用换页；`Trim(force)` 只投递 `RequestFinishCollect`；`_windowMinimized` 只作日志。`HibernationService`、`MainWindow.Lifecycle`、`TranscriptVirtualizingPanel`、`HibernationTests` 同步收口 | 全仓 `rg "TrimWorkingSet\|SetProcessWorkingSetSize\|EmptyWorkingSet\|MaybePage"` 仅历史文档命中；`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` 0 warning / 0 error；`dotnet test desktop/Coax.Desktop.Tests` 210/210 |
 | P1 稀疏索引 + 分块读 | 修复轮已落地，验收未完成：`TranscriptLineIndex` + `updates.idx`（每 64 行锚点，锚点逐一校验落在换行后，源文件截短自动重建）；`TranscriptSlice` 只存每行绝对 `(Offset, Length)` + 复用文件句柄，顺序扫描只用一块 256 KB 租缓冲（无页级 `new byte[]`），`ParseAt` 按行读：≤256 KB 一次租块，大行按 256 KB 分块拼 `ReadOnlySequence` 解析；单页 `WindowBytes=2 MB` / `WindowLines=800`；空窗口向文件头回退找行首，>2 MB 行不再吞掉更早历史；第三轮补齐 `ByteLength/WindowBytes/ExtraBytes` 全量记账与回退耗尽保护；第四轮失败页不再推进游标。298 MB 会话实测 `idxMs=2`、普通页 `extra=0` 且 ≤2 MB、`peakRent=262,144 B`，「任意历史位置首帧 ≤16 ms」实测 46.3–122.3 ms 未达；2.5 MB 单行页源读 5,000,620 B（window 2,500,154 + extra 2,500,466），超「每页 ≤2 MB」口径 | `GrokTranscriptLogTests` 11 例 + `TranscriptRevealTests` 6 例；`Spike transcript` 的 `TRANSCRIPT-GIANT-PAGE / ALLOC-* / EQ-PAGES / LOH / REAL-*`；原始日志见 §7.4 / §7.5 |
 | P1 删除 `SessionArchive` | 已落地：`SessionArchive.cs` 与 `ArchiveScenario.cs` 删除；`RestoredFromTranscript/RevealedFromArchive` 合并为 `FromTranscript`；被裁行直接丢弃；休眠从源文件重载，且测试断言目录无新增正文、源文件哈希不变、逐行内容一致 | `rg SessionArchive\|ArchivedRemaining` 无源码命中；`HibernationTests` / 245 单测 |
-| P2 行模型原语化 | 未落地：行仍是 `ObservableObject` 对象图 | `ViewModels/Rows.cs` |
-| P3 增量解析 | 未落地 | — |
-| P4 原生 / 合成归属 | 未落地：仅 `MemAttrib` 人工取证记录 | — |
+| P2 行模型原语化 | 部分落地（M1–M8 已完成；RenderRow 切片化未开始）：行仍是 `ObservableObject` 对象图，但正文重复副本、助手分段、工具段与变更台账已收敛 | §7.8；`ViewModels/Rows.cs` |
+| P3 增量解析 | 部分落地：三类文本分片 Utf8JsonReader 快路径 + 差分测试；工具/图片/JSON 仍走 DOM；`LOHThreshold=4MB` 未移除（见 §7.12） | `GrokTranscriptLogTests` 快路径差分用例 |
+| P4 原生 / 合成归属 | 部分落地：工具正文 >128K 默认落盘、预览即时；终端回滚 / 图片 / 合成面 A/B 未完成 | 见 §7.10；MemAttrib 仍为现有归属手段 |
 
 复测口径：P0-1 / P0-2 / P0-5 的本机带 PDB 开发版读数见 `2026-12-12-perf-cpu-memory-vs-dsh-todo.md` §5。未测边界：可见桌面下的回合后 CPU、真实 agent 长跑峰值 `priv`、AOT 产物。
 
@@ -437,6 +441,145 @@ P2–P5 按阶段推进：
   「显示更早」按钮；命中预取后 UI 侧耗时（`ms=` 是否 ≤16 ms）需在真实桌面复测。P1 保持未完成。
 - **巨行页口径**（用户裁决 2026-12-13，按推荐执行）：含单条 > 2 MB 事件的页按事件实际大小读取，
   登记为**产品例外**；「每页源读取 ≤ 2 MB」只约束普通页，`window=` / `extra=` 记账保留。
+
+### 7.8 P2 前半落地（M1–M8，2026-12-14）
+
+来源与证据：`docs/design/done/2026-12-14-memory-growth-vs-dsh-todo.md` §9。M1–M8 已全部落地，P2 由「未落地」变为「部分落地」；
+`RenderRow` 切片化（`readonly struct` + 映射段切片）**尚未开始**，行仍是可变 `ObservableObject` 对象图。
+
+| 项 | 落点 | 已完成事实 |
+|---|---|---|
+| M1 文本行收尾单份正文 | `Rows.cs` 的 `UserRow` / `ThoughtRow` / `AssistantRow` | 收尾把正文交给 `Text` 后释放流缓冲引用；续写时从 `Text` 懒重建缓冲，不再保留双份 |
+| M2 助手分段区间引用 | `AssistantRow` | 头段 / 续段只存 `(start, length, kind)`，绑定读取时从 `Text` 切片；流式分块行为不变 |
+| M3 工具正文单一持有 | `ToolRow` / `ToolSection` / `ToolOutputStore` | 全文只在 store 一份；输出段存相对全文的区间，预览按首尾预算现切；落盘后输出段改挂 ≤64K 独立内联前缀，不再钉住全文 |
+| M4 读基线单一所有者 | `ToolRow.ResultBaseline` / `ChangeTracker.NoteRead` | 行与快照表共享同一 string 实例（`Assert.Same` 钉住） |
+| M5 行对象瘦身 | `ToolRow.Sources` / `UserRow.Images` / `AssistantRow._scanner` / `UserRow.FoldPreview` | 懒创建；`_scanner` 收尾释放并转存围栏布尔；`FoldPreview` 只在 `CanFold` 时计算 |
+| M6 变更台账紧凑化 | `ChangeTracker.ChangeEntry` / `DiffPayload` / `DiffLine` | 条目不再常驻 `After`，按 hunk 从 `Before` 重建；无行级差异的 `DiffLines` 按条目缓存一份（§9.4.2 回调）；新增 `EstimatedChars` / `DiffLine.OwnedChars` |
+| M7 派生解析不常驻 | `ToolSection.IsJson` / `JsonCard` / `RowSnapshot` | JSON 只留布尔；`JsonTree` 随控件物化 / 回收；快照与行共享正文引用 |
+| M8 度量 | `RowModelStats` / `MemoryLog` / `MainWindowViewModel` | 每小时日志追加 `sessions= rows= chars= toolChars= ledgerBytes= realized=`（§9.4 已去掉每分钟 `rowmodel` trace）；UI 线程写缓存，后台只读 |
+
+工装读数（`RowMemoryTests`，`GC.GetTotalMemory(true)` 前后差，64 条平均，摘自 §9.1）：
+
+- 用户 2K 8,704 → 4,439 B（−49%）；思考 2K 8,389 → 4,120 B（−51%）；助手 2K 单段 / 双段均为 4,120 B。
+- 工具 64K 194,280 → 130,032 B（−33%）；工具 200K 594,441 → 402,368 B（−32%）。
+- 大 JSON 工具行 109K 1,976 B；编辑 200K 局部改动 7,248 B，全量重写 1,476,152 B。
+
+验证（§9.2 读数，时点为 Round 2/4 整改之前；后续 §9.4 / §9.4.1 / §9.4.2 调整了实现与测试上限，本节未重跑）：
+
+- `dotnet test`（`RowMemoryTests` / `RowRangeSemanticsTests` / `ChangeEntryCompactTests` / `RowModelStatsTests`）37/37；
+  完整 `Coax.Desktop.Tests` 289/289。
+- `probe.ps1 shot`（`fold` 快档）33/33，exit 0；探针 `Coax.Desktop` Release 构建 0 warning / 0 error。
+
+仍未验证（§9.3）：真实宿主里逐行的常驻字节没有 CLRMD 归属；小时日志新字段尚未等到真实实例整点采样；
+`JsonTree` 回收依赖虚拟化面板释放已实现行，大 JSON 未单独计时。
+
+### 7.9 P1 三项门槛复测方法（未复测前不得写成达标）
+
+**P1 仍为未完成。** 本节只定义复测口径；按此口径产出新读数前，三项门槛不得写成「已达标」。
+
+- **会话与探针**：同一条 225 MB 级会话、同一探针（`probe.ps1 shot <场景> -Full` 或本文约定的真实宿主 trace 入口）。
+- **采样**：5 次重复取中位数 + MAD，同时保留原始序列；不用平均值掩盖单次抖动。
+- **门槛 1「任意历史位置首帧 ≤16 ms」**：同一会话至少覆盖前 / 中 / 后三段历史位置，首帧耗时取 5 次中位数；
+  MAD 需能分辨 16 ms 目标，否则该次判定写「噪声不足」。
+- **门槛 2「普通页源读取 ≤2 MB」**：按 `transcript.page` 的 `window=` / `extra=` / `bytes=` 记账；
+  巨行页（单条事件 >2 MB）按 2026-12-13 用户裁决列为**产品例外**，不计入普通页门槛，记账保留。
+- **门槛 3「>4 MB 托管分配为 0」**：需事件级证据（ETW / `GCAllocationTick` 的分配事件）覆盖真实宿主进程；
+  仅有 LOH 存活采样或单块租用上限不够。
+- **结论格式**：三项分别写「实测值 / 中位 / MAD / 判定」；未取得事件级证据的一项写「未验证」。
+
+### 7.10 P4 前置：工具正文默认落盘（128K，2026-12-14）
+
+- **改动**：`SessionMemoryBudget.ToolOutputMemoryChars` 从 8M 降到 `128 * 1024`；`ToolOutputSessionChars` 仍 8M，
+  `ToolBodyChars` 64K、`ToolOutputPreviewChars` 16K 不变。`ToolOutputStore` 逻辑未改：上轮已保证落盘预览排队时立即可读、
+  `Read` 失败不拿预览冒充全文。
+- **阈值依据**：落盘后单行稳态约 ≤64K 内联展示段 + 2×16K 首尾预览 ≈96K 字符；128K 高于该盈亏平衡点。
+  若降到 64K，64–96K 的正文会在落盘后仍多付一份 ≤64K 内联段。
+- **测试证据**（2026-12-14，`GC.GetTotalMemory(true)` 64 条平均，实测）：
+  - tool 64K 130,000 B（留内存）；tool 128K 264,159 B（留内存）；tool 128K+1 205,044 B（落盘）。
+  - tool 200K 208,423 B（落盘）；tool 200K + baseline 602,279 B（落盘）；tool JSON 109K 2,040 B（留内存）。
+  - `RowRangeSemanticsTests` 的手动落盘用例从约 200 KB 改为约 100 KB，仍高于 64K 内联上限、低于 128K 自动落盘阈值。
+  - `RowMemoryTests` + `RowRangeSemanticsTests` 28/28；`ToolOutputStoreTests` 18/18；
+    `probe.ps1 shot fold` 35/35（exit 0，fast 档，286.1 s）。此后 fold 断言增至 36（见 §7.11 / §7.13），35/35 是该轮历史读数。
+- **P4 状态：未完成。** 本轮只落工具正文所有权；终端回滚、图片、合成面归因与后端 A/B 仍待做。
+
+### 7.11 折叠态思考只整形尾部切片（2026-12-14）
+
+- **改动**：`ThoughtRow` 新增 `DisplayMarkdown`（Preview 时取 `PreviewMarkdown`，其余取完整 `Text`）与懒构建缓存的
+  `PreviewMarkdown`；`OnTextChanged` / `OnFoldModeChanged` 通知绑定。`App.axaml` 两处 `ThoughtRow` 模板的
+  `MarkdownBlock` 改绑 `DisplayMarkdown`，仍共用同一个 `MarkdownBlock + TailClipHost`。展开态、复制、导出、快照继续读 `Text`。
+  切片模块删除无引用的 `IsFenceLine`（围栏判定统一走 `FenceChar` / `IsInsideFence`）。
+- **切片预算（当前真实常量）**：`PreviewSliceChars` = 16,384；`PreviewSliceMaxFallbackChars` = 32,768；
+  `PreviewStructuralLookbackChars` = 4,096（列表 / 引用同类行首、空行段落的回退预算）；
+  `PreviewFenceLookbackChars` = 8,192；`PreviewTableHeaderLookbackChars` = 8,192。短于 `PreviewSliceChars` 的正文不切片。
+- **回落规则**：起点取 `Text.Length - PreviewSliceChars`，只对齐 4,096 内的空行段落边界，超出预算就落到下一行行首。
+  落在未闭合 ``` / ~~~ 内时：开栏距起点 ≤ 8,192 回退到开栏，否则回落完整 `Text`。
+  列表（无序 / 有序）与引用块：只回退到 4,096 内最近的同类行（列表项 / `>` 行）行首，找不到就保留当前行首，不拉回整块。
+  表格：必须回到表头，表头距起点 > 8,192 时回落完整 `Text`（不渲染半张表）。
+  最终仍回落完整 `Text` 的条件：回退后切片 > 32,768、或切片内换行 < 4。Markdown 标记原样保留，不换纯文本。
+- **单测**：`ThoughtPreviewTests` 9/9——40K 正文预览短于全文且包含末 1,024 字符、展开等于全文、<4K 不切片、
+  ``` / ~~~ 围栏回退、松散列表从条目行起且缩到 ≤85%、开栏超 8K 回落全文、表格尾部从表头起、表头超 8K 回落全文、`Text` 更新后缓存失效。
+- **宿主证据**：mock 长思考含 38 条、每条约 630 字符的列表（>4K 字符）加尾部围栏与锚点。
+  `ReportThoughtPreviewAsync` 断言 `MarkdownBlock.Text == DisplayMarkdown`、最后可见文本等于完整 `Text` 尾部、`sliced=true`
+  且 `previewChars <= textChars * 0.85`，并输出 textChars / previewChars / ratio。本次
+  `72b-thought-truncated.thought.preview.tail ok=True textChars=26202 previewChars=16244 ratio=0.62 sliced=True`，
+  节省 9,958 字符（约 38.0%）。上一版同一用例为 textChars=19,892 / previewChars=19,381（2.6%），收益接近零。
+- **验证**：`build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` exit 0（0 warning / 0 error）；
+  `dotnet test desktop/Coax.Desktop.Tests --filter ThoughtPreviewTests` 9/9；
+  `pwsh -File scripts/agent/probe.ps1 shot fold -Full` 36/36，exit 0，292.1 s（PROBE-WALL）。
+- **收益口径**：引用 `docs/design/done/2026-12-14-avalonia-row-memory-final-report.md` §7.4 的 3–7 MiB（0.3%–0.7% 峰值），
+  **未在本机 1 GB 真实会话实测**。3–7 MiB 与 final-report 的 19.49 MiB 实验室口径无关（后者是实验室全量物化，COAX 已行级虚拟化）。
+- **仍未验证**：真实思考正文中列表 / 引用 / 表格 / 围栏形态占比与回落全文的频率；流式期间每次 `Text` 变化都会重建切片，
+  `IsInsideFence` 从文首到起点的 O(n) 扫描未单独计量；1 GB 会话下的实际内存节省。
+- **状态：P2/P3 主体未完成。** 本轮只处理折叠思考预览的切片收益与结构安全；`RenderRow` 切片化、增量解析等仍未开始。
+
+### 7.12 P3-lite 文本分片快路径（2026-12-14）
+
+- **范围与入口**：`Services/GrokTranscriptLog.cs` 新增 `TryParseTextChunkFast(ReadOnlySpan<byte>)` 与
+  `TryParseTextChunkFast(ReadOnlySequence<byte>)`。`ParseLine` 读单块（≤256 KB）行时先喂 span；大行按 256 KB 租块拼成序列后先喂 sequence。
+  命中即返回 `GrokUpdate`，未命中再走原有 `JsonNode` / `JsonDocument` DOM 路径。快路径只覆盖
+  `sessionUpdate` 为 `agent_message_chunk` / `agent_thought_chunk` / `user_message_chunk`、正文为字符串的三类文本分片。
+- **白名单条件**（任一层不符或类型不对即返回 null）：
+  - 根对象只允许 `method`（字符串，且以 `session/update` 结尾）、`timestamp` / `timestamp_us`（数字）、`params`（对象）；
+    未知键直接回落。
+  - `params` 只允许 `sessionId`（字符串）、`update`（对象）、`_meta`（对象）。`_meta` 键限 `ParamsMetaKeys`：
+    `totalTokens` / `requestTrimmedTokens` / `eventId` / `agentTimestampMs` / `promptId` / `streamStartMs` /
+    `turnStartMs` / `updateType` / `chunkId` / `hideFromScrollback`；值必须是字符串 / 数字 / 布尔 / null，出现对象或数组即回落。
+  - `update` 只允许 `sessionUpdate` / `content` / `text` / `_meta`；`content` 只允许 `type` / `text` 且都必须是字符串。
+    update `_meta` 键限 `UpdateMetaKeys`：`hideFromScrollback` / `modelId` / `promptIndex` / `syntheticPrompt`。
+  - `Utf8JsonReader` 抛异常时同样返回 null，交回 DOM 路径，整行不丢。
+- **等价性保证**：命中后构造与 DOM 路径同形的 `GrokUpdate`（`Kind` / `RawKind` / `SessionId` / `Text` / `Payload` / `Meta`），
+  payload 保留 `sessionUpdate`、`content`、`text`、`_meta` 的原值。
+- **差分测试**：`GrokTranscriptLogTests` 的 `FastPath_MatchesDom_ForContentObjectAndMetas`、
+  `FastPath_MatchesDom_ForContentTextAndUpdateText`、`FastPath_RejectsUnknownKeysAndNonTextKinds`、
+  `FastPath_LargeLineAcrossChunkBoundary_MatchesDom`、`ParseLine_FallsBackToDom_OnFastPathMisses`
+  逐字段 `DeepEquals` 对照 DOM 结果，覆盖 content 对象 / 文本两种形态、两处 `_meta`、400 KB 大行跨块、未知键与缺字段回退。
+- **未做全量替换的原因**：工具调用 / 计划 / 图片 / JSON 正文等分片的载荷形状多且带嵌套对象；本轮白名单只覆盖文本分片，
+  其他类型与未知键继续走 DOM，优先保证解析结果与旧路径逐字段一致。`LOHThreshold=4MB` 补丁仍未移除。
+- **验证**：本轮定向单测 25/25、ToolOutput 18/18；收尾全量桌面 304/304、server 634/634（见 §7.13）。
+  定向命令：`dotnet test desktop/Coax.Desktop.Tests --filter "FullyQualifiedName~GrokTranscriptLogTests|FullyQualifiedName~ThoughtPreviewTests"`
+  → 25/25；`dotnet test server/ChatACP.WorkerServer.Tests --filter "FullyQualifiedName~ToolOutputStoreTests"` → 18/18。
+- **未验证**：真实会话中的快路径命中率；快路径对回放 CPU / 首帧的收益（未做同会话 A/B）；LOH 分配是否下降。
+
+### 7.13 本轮独立验收（2026-12-14）
+
+- **独立主测读数**：
+  - 全量 build / 单测（2026-12-14 20:33 之后）：`pwsh -File build.ps1 -Dev -Fast -NoKill` → exit 0，0 Warning / 0 Error。
+  - 全量单测（2026-12-14 20:33 之后）：`dotnet test desktop/Coax.Desktop.Tests` 全量 → Passed 304 / Failed 0。
+  - 全量单测（2026-12-14 20:33 之后）：`dotnet test server/ChatACP.WorkerServer.Tests` 全量 → Passed 634 / Failed 0。
+  - `probe.ps1 shot fold -Full` → 36/36；产物时间 2026-12-14 20:29:02；长思考切片 `textChars=26202 / previewChars=16244 / ratio=0.62`。
+  - `git diff --check` → 0。
+- **本轮四刀**：
+  - P4 前置：`ToolOutputStore` 落盘时立即构建预览，`TryReadPreviewSource` 不再等文件（§7.10）。
+  - P3-lite：三类文本分片 `Utf8JsonReader` 白名单快路径 + DOM 差分测试（§7.12）。
+  - P4 工具正文：`ToolOutputMemoryChars` 8M → 128K，>128K 默认落盘，内存保留 ≤64K 内联段 + 32K 预览（§7.10）。
+  - P2 折叠思考：`ThoughtRow.DisplayMarkdown` 折叠态只渲染尾部切片，fold 探针 26,202 → 16,244（§7.11）。
+- **仍未完成**：P1 三项硬门槛（首帧 ≤16 ms、每页源读 ≤2 MB、>4 MB 托管分配为 0）；P2 `RenderRow` 行模型原语化；
+  P3 全量增量解析与 `LOHThreshold` 移除；P4 终端回滚 / 图片 / 合成面与后端 A/B；P5 真实 3 天长跑。
+- **未验证**：真实 1 GB 会话 `priv` 前后对照未做——工作区已有 2 个用户 AOT 实例持有单实例互斥体，
+  按安全规则未结束用户会话；回放期临时文件数量、AOT 产物、真机 GPU / 合成面未验证。
+- **收益口径**：折叠切片与工具正文均为结构性节省；折叠切片对 1 GB 峰值仍引用 final-report §7.4 的 3–7 MiB（0.3%–0.7%），
+  **未在本机 1 GB 真实会话实测**，与 final-report 的 19.49 MiB 实验室全量物化口径无关。
+
 
 ## 8. 2026-12-12 复核整改
 

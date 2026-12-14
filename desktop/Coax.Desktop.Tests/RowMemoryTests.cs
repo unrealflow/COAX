@@ -24,22 +24,98 @@ public sealed class RowMemoryTests
 
     private const int TwoK = 2_000;
 
-    private static long BytesPerRow(Func<TranscriptRow> factory, int count = 64)
+    private static long BytesPerRow(Func<TranscriptRow> factory, int count = 64,
+        bool? expectSpilled = null, Action<TranscriptRow>? inspect = null)
     {
         var rows = new TranscriptRow[count];
+        var filesBefore = ToolOutputFiles();
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         var before = GC.GetTotalMemory(forceFullCollection: true);
         for (var i = 0; i < count; i++) rows[i] = factory();
+        if (expectSpilled is { } expected)
+            Assert.Equal(expected, Assert.IsType<ToolRow>(rows[0]).OutputSpilled);
+        inspect?.Invoke(rows[0]);
+        // 落盘写线程在排队时持有全文：等本次新建文件写完再读数，避免把待写字符串算进行成本。
+        if (rows.Any(row => row is ToolRow { OutputSpilled: true }))
+            WaitForToolOutputWrites(filesBefore);
         var after = GC.GetTotalMemory(forceFullCollection: true);
         GC.KeepAlive(rows);
+        // ToolRow 的落盘释放是后台任务：先等本用例新建的临时文件删完，避免写线程的大字符串影响下一条读数。
+        foreach (var row in rows) row?.Dispose();
+        WaitForToolOutputCleanup(filesBefore);
         return (after - before) / count;
     }
 
-    private long Report(string name, Func<TranscriptRow> factory, long ceiling)
+    /// <summary>最多等 2 s，直到本次新建的落盘文件大小连续稳定（写任务已结束）。</summary>
+    private static void WaitForToolOutputWrites(HashSet<string> filesBefore)
     {
-        var bytes = BytesPerRow(factory);
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        Dictionary<string, long>? previous = null;
+        var stable = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            var current = ToolOutputSizes(filesBefore);
+            if (current.Count > 0 && previous is not null && SameSizes(previous, current))
+                stable++;
+            else
+                stable = 0;
+            if (stable >= 3) return;
+            previous = current;
+            System.Threading.Thread.Sleep(25);
+        }
+    }
+
+    /// <summary>本进程工具落盘目录的文件名快照；只观察，不删除。</summary>
+    private static HashSet<string> ToolOutputFiles()
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "coax", "tool-output");
+        if (!System.IO.Directory.Exists(dir)) return new HashSet<string>();
+        return System.IO.Directory.EnumerateFiles(dir)
+            .Select(System.IO.Path.GetFileName)
+            .Where(name => name is not null)
+            .Select(name => name!)
+            .ToHashSet();
+    }
+
+    /// <summary>本次新建文件的名字 → 字节数；已存在文件不参与稳定性判定。</summary>
+    private static Dictionary<string, long> ToolOutputSizes(HashSet<string> filesBefore)
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "coax", "tool-output");
+        var sizes = new Dictionary<string, long>();
+        if (!System.IO.Directory.Exists(dir)) return sizes;
+        foreach (var path in System.IO.Directory.EnumerateFiles(dir))
+        {
+            var name = System.IO.Path.GetFileName(path);
+            if (name is null || filesBefore.Contains(name)) continue;
+            try { sizes[name] = new System.IO.FileInfo(path).Length; }
+            catch (System.IO.IOException) { /* 另一进程刚删掉：忽略 */ }
+        }
+        return sizes;
+    }
+
+    private static bool SameSizes(Dictionary<string, long> left, Dictionary<string, long> right) =>
+        left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out var size) && size == pair.Value);
+
+    /// <summary>最多等 2 s，直到本用例新建的落盘文件全部由 store.Dispose 删除。</summary>
+    private static void WaitForToolOutputCleanup(HashSet<string> filesBefore)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!ToolOutputFiles().Any(name => !filesBefore.Contains(name))) return;
+            System.Threading.Thread.Sleep(25);
+        }
+        var residual = ToolOutputFiles().Count(name => !filesBefore.Contains(name));
+        Assert.True(residual <= 4,
+            $"{residual} tool-output files still present 2 s after dispose");
+    }
+
+    private long Report(string name, Func<TranscriptRow> factory, long ceiling,
+        bool? expectSpilled = null, Action<TranscriptRow>? inspect = null)
+    {
+        var bytes = BytesPerRow(factory, expectSpilled: expectSpilled, inspect: inspect);
         _output.WriteLine($"{name,-34} {bytes,8:N0} B");
         Assert.True(bytes > 0, $"{name} measured {bytes}");
         Assert.True(bytes <= ceiling, $"{name} = {bytes} B, ceiling {ceiling} B");
@@ -126,14 +202,26 @@ public sealed class RowMemoryTests
     [Fact]
     public void ToolRow_SixtyFourKChars()
     {
-        Report("tool 64K", () => BuildTool(Text(64_000), 64_000, null), 145_600);
+        // 64K 仍低于 128K 默认阈值：留内存，实测 130 KB。
+        Report("tool 64K", () => BuildTool(Text(64_000), 64_000, null), 145_600, expectSpilled: false);
     }
 
     [Fact]
     public void ToolRow_TwoHundredKChars()
     {
-        // 正文 400,000 B + 行对象；实测约 402 KB，上限留出 GC 近似读数的抖动。
-        Report("tool 200K", () => BuildTool(Text(200_000), 64_000, null), 450_600);
+        // 默认 128K 阈值：200K 正文落盘，内存只留 ≤64K 内联段 + 32K 预览；实测约 208 KB。
+        Report("tool 200K", () => BuildTool(Text(200_000), 64_000, null), 234_000, expectSpilled: true);
+    }
+
+    [Fact]
+    public void ToolRow_DefaultThreshold_128K()
+    {
+        var limit = SessionMemoryBudget.ToolOutputMemoryChars;
+        // 128K 留内存：实测约 264 KB（正文 256 KB + 64K 内联段）。
+        Report("tool 128K", () => BuildTool(Text(limit), 64_000, null), 296_000, expectSpilled: false);
+
+        // 128K+1 落盘：实测约 205 KB（内联段 + 预览）。
+        Report("tool 128K+1", () => BuildTool(Text(limit + 1), 64_000, null), 230_000, expectSpilled: true);
     }
 
     /// <summary>M7：大 JSON 工具行只留正文区间与 IsJson 布尔，解析树随控件实现 / 释放。</summary>
@@ -142,9 +230,21 @@ public sealed class RowMemoryTests
     {
         var json = "{\"items\":[" + string.Join(",", Enumerable.Range(0, 10_000).Select(i => "{\"i\":" + i + "}")) + "]}";
         Assert.InRange(json.Length, 100_000, SessionRuntime.MaxToolBodyChars * 2);
-        var row = BuildTool(json, 64_000, null);
-        Assert.True(row.OutputSection!.IsJson);
-        // 全文 ~109K 字符在 ToolOutputStore 里只有一份；JSON 判定是布尔且不写段缓存，
+        // 全文 ~109K 字符在 ToolOutputStore 里只有一份；JSON 判定是布尔且不写段缓存。
+        // 先建一条样例触发惰性初始化，再测量 64 条；样例同样释放并等临时文件删除。
+        var filesBefore = ToolOutputFiles();
+        var probe = BuildTool(json, 64_000, null);
+        try
+        {
+            Assert.False(probe.OutputSpilled);
+            Assert.True(probe.OutputSection!.IsJson);
+        }
+        finally
+        {
+            probe.Dispose();
+            WaitForToolOutputCleanup(filesBefore);
+        }
+
         // 上限只容得下行对象，多一份 ≤64K 内联副本就会超。
         Report("tool JSON 109K", () => BuildTool(json, 64_000, null), 2_215);
     }
@@ -152,8 +252,9 @@ public sealed class RowMemoryTests
     [Fact]
     public void ToolRow_TwoHundredKChars_WithInlineAndBaseline()
     {
+        // 全文落盘后仍保留 64K 内联段与 200K 读基线；实测约 602 KB。
         Report("tool 200K + inline + baseline",
-            () => BuildTool(Text(200_000), 64_000, Text(200_000, 'r')), 898_300);
+            () => BuildTool(Text(200_000), 64_000, Text(200_000, 'r')), 675_000, expectSpilled: true);
     }
 
     [Fact]
@@ -168,9 +269,18 @@ public sealed class RowMemoryTests
             var path = System.IO.Path.Combine(root, "big.cs");
             var baseline = Text(200_000, 'r');
             tracker.NoteRead(path, baseline);
+            var filesBefore = ToolOutputFiles();
             var row = BuildTool(Text(200_000), 64_000, tracker.BaselineOf(path));
-            Assert.Same(baseline, row.ResultBaseline);
-            Assert.Same(baseline, tracker.BaselineOf(path));
+            try
+            {
+                Assert.Same(baseline, row.ResultBaseline);
+                Assert.Same(baseline, tracker.BaselineOf(path));
+            }
+            finally
+            {
+                row.Dispose();
+                WaitForToolOutputCleanup(filesBefore);
+            }
         }
         finally
         {

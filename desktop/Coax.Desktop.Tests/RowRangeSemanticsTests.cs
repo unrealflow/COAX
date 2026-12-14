@@ -160,7 +160,7 @@ public sealed class RowRangeSemanticsTests
     public void ToolRow_SpillToDisk_RebindsSectionToInlinePrefix()
     {
         var line = new string('q', 99);
-        var full = string.Join("\n", Enumerable.Repeat(line, 2_000)); // 约 200 KB
+        var full = string.Join("\n", Enumerable.Repeat(line, 1_000)); // 约 100 KB，高于内联上限、低于 128K 默认落盘阈值
         Assert.True(full.Length > SessionRuntime.MaxToolBodyChars);
         var row = new ToolRow("call", "read", "read", "src/app.cs");
         row.SetFullOutput(full);
