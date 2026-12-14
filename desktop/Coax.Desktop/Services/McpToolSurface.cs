@@ -61,15 +61,23 @@ public sealed class McpToolSurfaceOptions
 
     /// <summary>agents.json workers.allowWorkerSpawn（worker 身份可否再派 worker）。</summary>
     public bool AllowWorkerSpawn { get; init; }
+
+    /// <summary>
+    /// chatacp-todo 的工具实现（由 <see cref="Todo.TodoAutopilot"/> 提供）。
+    /// 工作区还没起运行时为 null：端点照常初始化、tools/list 为空，不会广告一堆空工具。
+    /// </summary>
+    public Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? Todo { get; init; }
 }
 
 /// <summary>
-/// MCP 工具面：把 <see cref="McpBridge"/> 的四个端点分发到具体实现。
+/// MCP 工具面：把 <see cref="McpBridge"/> 的五个端点分发到具体实现。
 /// <list type="bullet">
 /// <item><c>chatacp-tools</c>：<c>view_image</c>、<c>browser</c>、<c>change_snapshot</c>（Keep/Undo 联动）。</item>
 /// <item><c>chatacp-context</c>：<c>host_context</c>（应用内快照）、<c>ask_user</c>。</item>
 /// <item><c>chatacp-wci</c>：<c>wci_search</c>、<c>wci_extract</c>、<c>wci_related</c>（会话不再注入，仅 HTTP 手动入口保留）。</item>
 /// <item><c>chatacp-workers</c>：<c>workers</c>（list / send / wait / sessions / stop / set_model / run_workflow）。</item>
+/// <item><c>chatacp-todo</c>：<c>todo_list</c>、<c>todo_get</c>、<c>todo_note</c>、<c>todo_complete</c>、
+/// <c>todo_block</c>、<c>todo_append_check</c>（TODO 自动驾驶，只下发 primary）。</item>
 /// </list>
 /// 角色门控：worker 身份的调用方只允许 workers 的只读三 mode（list / wait / sessions），除非配置放开。
 /// </summary>
@@ -116,6 +124,8 @@ public sealed class McpToolSurface
         "terminal_history" => _options.TerminalHistoryEnabled && _options.ReadTerminalHistory is not null,
         "terminal_selection" or "terminal_last_command" or "terminal_cwd" =>
             _options.ReadTerminalContext is not null,
+        "todo_list" or "todo_get" or "todo_note" or "todo_complete" or "todo_block" or "todo_append_check" =>
+            _options.Todo is not null,
         _ => true,
     };
 
@@ -149,6 +159,23 @@ public sealed class McpToolSurface
 
     public Task<JsonObject> WorkersAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
         AuditedAsync("chatacp-workers", name, args, caller, () => WorkersCoreAsync(name, args, caller, ct));
+
+    // ───────────────────────── chatacp-todo ─────────────────────────
+
+    public Task<JsonObject> TodoAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-todo", name, args, caller, () => TodoCoreAsync(name, args, caller, ct));
+
+    private Task<JsonObject> TodoCoreAsync(string name, JsonObject args, string caller, CancellationToken ct)
+    {
+        if (_options.Todo is null)
+            return Task.FromResult(Error("TODO_DISABLED", "该工作区没有 TODO 工具面（运行时未建立）"));
+        // §22.1：worker 身份只读（list / get）；写工具在 McpPolicy 已拒，这里再加一道，防止放开
+        // allowWorkerSpawn 后 worker 顺手改队列。
+        if (string.Equals(caller, McpPolicy.WorkerCaller, StringComparison.Ordinal)
+            && name is not ("todo_list" or "todo_get"))
+            return Task.FromResult(Error("TODO_READONLY", "worker 身份只能读 TODO 队列"));
+        return _options.Todo(name, args, caller, ct);
+    }
 
     private async Task<JsonObject> WorkersCoreAsync(string name, JsonObject args, string caller, CancellationToken ct)
     {
@@ -715,7 +742,7 @@ public sealed class McpToolSurface
     {
         "worker-readonly" or "worker" => new[] { "chatacp-tools", "chatacp-context" },
         _ => injectMcpToPrimary
-            ? new[] { "chatacp-tools", "chatacp-context", "chatacp-workers" }
+            ? new[] { "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo" }
             : new[] { "chatacp-tools", "chatacp-context" },
     };
 

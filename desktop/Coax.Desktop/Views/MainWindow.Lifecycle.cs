@@ -430,6 +430,8 @@ public partial class MainWindow : Window
     {
         // 有键鼠活动时把压缩回收往后推：回收只发生在安静窗口，不打断滚动 / 打字。
         MemoryGuard.NoteActivity();
+        // TODO 自动驾驶的「COAX 内交互」源：OS 探测失败时也能判定应用正在被使用。
+        Coax.Desktop.Services.Todo.UserActivityProbe.Shared.Touch();
         if (!StartTrace.Enabled) return;
         var entered = Environment.TickCount64;
         Dispatcher.UIThread.Post(

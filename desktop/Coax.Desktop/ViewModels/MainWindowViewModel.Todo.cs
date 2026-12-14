@@ -1,0 +1,219 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Todo;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// 工作区 TODO 自动驾驶的窗口侧接线：宿主机（建会话 / 发宿主回合 / 忙闲闸门 / git / 通知）
+/// 与顶层 TODO 页的开关。调度器在后台线程，所有会话操作经 <c>IUiDispatcher</c> 封送到界面线程。
+/// </summary>
+public sealed class TodoWorkspaceHost : ITodoAutopilotHost
+{
+    private readonly MainWindowViewModel _owner;
+    private readonly WorkspaceState _state;
+
+    internal TodoWorkspaceHost(MainWindowViewModel owner, WorkspaceState state)
+    {
+        _owner = owner;
+        _state = state;
+    }
+
+    public string WorkspaceLabel => WorkspaceRuntime.WorkspaceLabel(_state.Cwd);
+
+    public string WorkspaceId => _state.WorkspaceId;
+
+    public (bool Busy, string Reason) WorkspaceBusy(string? exceptLocalSessionId) =>
+        _owner.OwnerWorkspaceBusy(_state, exceptLocalSessionId);
+
+    public bool IsSessionBusy(string localSessionId) => _owner.OwnerSessionBusy(_state, localSessionId);
+
+    public Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct) =>
+        _owner.OwnerCreateTodoSessionAsync(_state, request, ct);
+
+    public Task<TodoTurnOutcome> SendTurnAsync(string localSessionId, string label, string prompt,
+        CancellationToken ct) => _owner.OwnerSendTodoTurnAsync(localSessionId, label, prompt, ct);
+
+    public Task CancelTurnAsync(string localSessionId) => _owner.OwnerCancelTodoTurnAsync(localSessionId);
+
+    public Task SetSessionModelAsync(string localSessionId, string model, CancellationToken ct) =>
+        _owner.OwnerSetTodoModelAsync(localSessionId, model, ct);
+
+    public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) =>
+        _owner.OwnerCaptureGitAsync(_state, ct);
+
+    public void Notify(TodoNotification notification) => _owner.OwnerNotifyTodo(_state, notification);
+
+    public void Log(string message, string category) => _owner.OwnerLog(message, category);
+}
+
+public sealed partial class MainWindowViewModel
+{
+    // ── TODO 页（工作区级顶层页） ──
+
+    /// <summary>TODO 页的视图模型：按工作区懒建，切工作区按目标工作区重建投影。</summary>
+    public TodoPageViewModel? TodoPage => _state.TodoPage;
+
+    /// <summary>TODO 页是否覆盖主区（按工作区记住，切回来仍是同一个状态）。</summary>
+    public bool TodoPageOpen => _state.TodoPageOpen;
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private void OpenTodoPage()
+    {
+        if (_state.TodoPage is null)
+        {
+            _state.TodoPage = new TodoPageViewModel(_state.TodoStore,
+                () => _state.Runtime?.Autopilot,
+                id => Post(() => CliActivateSession(id)),
+                CloseTodoPage, _ui, _scheduler);
+        }
+        _state.TodoPageOpen = true;
+        _state.TodoPage.Open();
+        OnPropertyChanged(nameof(TodoPage));
+        OnPropertyChanged(nameof(TodoPageOpen));
+        // 打开页面即启动调度循环（enabled=false 时循环只报 Disabled，不写盘）。
+        _ = Task.Run(() => _state.Runtime?.Autopilot?.Start());
+        // 顶层页覆盖主区：先把浮层与右栏拾取器收起，避免遮罩压住页面。
+        PaletteOpen = false;
+        DetailsPickerOpen = false;
+    }
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private void CloseTodoPage()
+    {
+        _state.TodoPageOpen = false;
+        _state.TodoPage?.ClosePage();
+        OnPropertyChanged(nameof(TodoPageOpen));
+    }
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private void ToggleTodoPage()
+    {
+        if (TodoPageOpen) CloseTodoPage();
+        else OpenTodoPage();
+    }
+
+    /// <summary>建该工作区的 TODO 宿主机（运行时构造时取一次）。</summary>
+    internal ITodoAutopilotHost? CreateTodoHost(WorkspaceState state) => new TodoWorkspaceHost(this, state);
+
+    // ── 宿主端口实现 ──
+
+    /// <summary>六个忙口径（§6.1）：会话 / worker / 细调等待 / workflow / 编排 / 复核。</summary>
+    internal (bool Busy, string Reason) OwnerWorkspaceBusy(WorkspaceState state, string? exceptLocalSessionId) =>
+        _ui.InvokeAsync(() =>
+        {
+            if (state.Sessions.Any(s => s.Busy && !string.Equals(s.LocalId, exceptLocalSessionId,
+                    StringComparison.Ordinal)))
+                return (true, "会话回合进行中");
+            var runtime = state.Runtime;
+            if (runtime is not null)
+            {
+                if (runtime.Workers.List().Any(w => w.Busy)) return (true, "worker 回合进行中");
+                if (runtime.Workers.AnyWorkflowWait()) return (true, "worker 细调等待中");
+                if (runtime.Workflows.AnyRunning()) return (true, "workflow 运行中");
+            }
+            if (state.Orchestrator?.Active == true || state.OrchestratorPlanning is not null)
+                return (true, "编排进行中");
+            if (state.ReviewLoop is { Active: true } loop
+                && loop.Snapshot().Phase is ReviewLoopPhase.Capturing or ReviewLoopPhase.Waiting)
+                return (true, "复核回路进行中");
+            return (false, "");
+        }).GetAwaiter().GetResult();
+
+    internal bool OwnerSessionBusy(WorkspaceState state, string localSessionId) =>
+        _ui.InvokeAsync(() => state.Sessions
+                .FirstOrDefault(s => string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal))?.Busy == true)
+            .GetAwaiter().GetResult();
+
+    internal void OwnerLog(string message, string category) => AddLog(message, category);
+
+    internal async Task<TodoCreatedSession?> OwnerCreateTodoSessionAsync(WorkspaceState workspace,
+        TodoSessionRequest request, CancellationToken ct)
+    {
+        return await _ui.InvokeAsync(async () =>
+        {
+            // §22.3：自动驾驶不替用户回收会话。额度满 / 内存预留不足直接让位，由调度器退避。
+            if (LiveAgentCount() >= SessionCap) return null;
+            if (!ProcessBudget.Shared.HasHeadroom(Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes))
+                return null;
+            AgentPreset? preset = null;
+            if (!string.IsNullOrWhiteSpace(request.AgentPreset))
+            {
+                try
+                {
+                    preset = AgentCatalog.Load(out _).FirstOrDefault(p =>
+                        string.Equals(p.Id, request.AgentPreset, StringComparison.OrdinalIgnoreCase));
+                }
+                catch (Exception) { /* 配置坏了：按默认预设起，不挡自动驾驶 */ }
+            }
+            var runtime = await SessionController.CreateAsync(SessionHost, workspace, request.LoadSessionId,
+                request.Title, null, null, preset);
+            if (runtime is null) return null;
+            if (!string.IsNullOrWhiteSpace(request.Model) && !ct.IsCancellationRequested)
+            {
+                try { await runtime.Session.SetModelAsync(request.Model!, ct); }
+                catch (Exception ex) { AddLog($"TODO 会话设置模型失败：{ex.Message}", "todo"); }
+            }
+            return new TodoCreatedSession(runtime.LocalId,
+                runtime.Session.SessionId is { Length: > 0 } id ? id : null);
+        });
+    }
+
+    internal Task<TodoTurnOutcome> OwnerSendTodoTurnAsync(string localSessionId, string label, string prompt,
+        CancellationToken ct) => _ui.InvokeAsync(async () =>
+    {
+        var runtime = _state.Sessions.FirstOrDefault(s =>
+            string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
+        if (runtime is null) return TodoTurnOutcome.Fail("会话已关闭");
+        var result = await runtime.Controller.SendHostAsync(label, prompt, hideOutput: false, ct);
+        if (result.Ok) return new TodoTurnOutcome(true, false, null, result.Text);
+        if (string.Equals(result.Error, "PRIMARY_BUSY", StringComparison.Ordinal))
+            return new TodoTurnOutcome(false, false, result.Error, null) { Busy = true };
+        return new TodoTurnOutcome(false, result.Cancelled, result.Error, result.Text);
+    });
+
+    internal Task OwnerCancelTodoTurnAsync(string localSessionId) => _ui.InvokeAsync(async () =>
+    {
+        var runtime = _state.Sessions.FirstOrDefault(s =>
+            string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
+        if (runtime is not null) await runtime.Session.CancelAsync();
+    });
+
+    internal Task OwnerSetTodoModelAsync(string localSessionId, string model, CancellationToken ct) =>
+        _ui.InvokeAsync(async () =>
+        {
+            var runtime = _state.Sessions.FirstOrDefault(s =>
+                string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
+            if (runtime is not null) await runtime.Session.SetModelAsync(model, ct);
+        });
+
+    internal async Task<TodoGitState> OwnerCaptureGitAsync(WorkspaceState state, CancellationToken ct)
+    {
+        var snapshot = await state.Automation.CaptureGitSnapshotAsync(ct);
+        return new TodoGitState(snapshot.Available, snapshot.Head ?? "", snapshot.Branch ?? "",
+            snapshot.ChangedFiles, snapshot.Porcelain ?? "");
+    }
+
+    internal void OwnerNotifyTodo(WorkspaceState state, TodoNotification notification)
+    {
+        var source = "todo:" + (notification.TodoId ?? "autopilot");
+        _attention.Raise(new AttentionEntry(state.Cwd, source,
+            notification.Attention ? AttentionKind.Error : AttentionKind.Done,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        if (!notification.Attention) return;
+        var title = notification.Title;
+        var detail = notification.Detail;
+        Post(() =>
+        {
+            ShowToast(title);
+            AddLog($"{title}：{detail}", "todo");
+        });
+    }
+
+    private int SessionCap => Math.Max(1, _agentsConfig.GetInt("sessions", "maxSessions")
+        ?? _agentsConfig.GetInt("workers", "maxAgentProcesses") ?? 6);
+}

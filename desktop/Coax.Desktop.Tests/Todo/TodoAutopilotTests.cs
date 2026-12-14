@@ -1,0 +1,337 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Coax.Desktop.Services.Todo;
+using Xunit;
+
+namespace Coax.Desktop.Tests.Todo;
+
+/// <summary>
+/// 调度器判定（设计文档 §7.2 / §19）：空闲闸门、互斥让位、认领与会话、续跑、停机闸、脏工作区、D1 连续消费。
+/// 用假时钟 / 假用户活动 / 假宿主机，不碰真 agent 与真 git。
+/// </summary>
+public sealed class TodoAutopilotTests : IDisposable
+{
+    private readonly string _dir;
+    private readonly TodoStore _store;
+    private readonly FakeProbe _probe = new();
+    private readonly FakeHost _host = new();
+    private readonly FakeClock _clock = new();
+    private readonly TodoSettings _settings;
+
+    public TodoAutopilotTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "coax-todo-auto-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        _settings = TodoSettings.Default with
+        {
+            Enabled = true,
+            IdleMinutes = 30,
+            TickSeconds = 10,
+            MaxTurnsPerTodo = 4,
+            MaxVerificationFailures = 2,
+            MaxTodosPerShift = 20,
+            AllowDirtyStart = false,
+            AllowHostRerunCommands = true,
+        };
+        _store = new TodoStore(_dir, () => _settings);
+        _probe.Idle = TimeSpan.FromMinutes(45);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (Exception) { /* 临时目录被占用 */ }
+    }
+
+    private TodoAutopilot NewAutopilot() =>
+        new(_dir, _store, _probe, _host, () => _settings, _clock);
+
+    private string AddItem(string title = "登录页 Safari 白屏", int order = 0)
+    {
+        _store.AddTodo(title, "正文", null, null, order, TodoOrigin.Manual, out var created, out var error);
+        Assert.Null(error);
+        return created!.Id;
+    }
+
+    [Fact]
+    public async Task Idle_Below_Threshold_Does_Not_Start_Anything()
+    {
+        AddItem();
+        _probe.Idle = TimeSpan.FromMinutes(5);
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(TodoAutopilotPhase.WaitingForIdle, autopilot.Snapshot().Phase);
+        Assert.Empty(_host.Sessions);
+        Assert.Equal(TodoStatus.Pending, _store.Load().Items[0].Status);
+    }
+
+    [Fact]
+    public async Task Other_Execution_Body_Busy_Yields_Without_Claiming()
+    {
+        AddItem();
+        _host.Busy = (true, "会话回合进行中");
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(TodoAutopilotPhase.WaitingForWorkspace, autopilot.Snapshot().Phase);
+        Assert.Empty(_host.Sessions);
+        Assert.Equal(TodoStatus.Pending, _store.Load().Items[0].Status);
+    }
+
+    [Fact]
+    public async Task Takeover_Creates_Dedicated_Session_And_Sends_Kickoff()
+    {
+        var id = AddItem();
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        var session = Assert.Single(_host.Sessions);
+        Assert.StartsWith("[TODO] ", session.Request.Title, StringComparison.Ordinal);
+        Assert.NotEmpty(_host.Turns);
+        Assert.All(_host.Turns, t => Assert.Equal(session.Created.LocalId, t.LocalId));
+        Assert.Contains("todo_complete", _host.Turns[0].Prompt);
+        var item = _store.Get(id)!;
+        Assert.NotEqual(TodoStatus.Pending, item.Status);
+        Assert.Equal(session.Created.LocalId, item.LocalSessionId);
+        Assert.True(item.Attempts >= 1);
+    }
+
+    [Fact]
+    public async Task Continue_Turns_Reuse_The_Same_Session_And_Respect_Max_Turns()
+    {
+        var id = AddItem();
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 2 });
+        Assert.Single(_host.Sessions);
+        Assert.Equal(2, _host.Turns.Count);
+        Assert.All(_host.Turns, t => Assert.Equal(_host.Turns[0].LocalId, t.LocalId));
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Blocked, item.Status);
+        Assert.Equal(2, item.Attempts);
+    }
+
+    [Fact]
+    public async Task Primary_Busy_Turn_Is_A_Yield_Not_A_Failure()
+    {
+        var id = AddItem();
+        _host.AlwaysBusy = true;
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        var item = _store.Get(id)!;
+        Assert.Equal(0, item.Attempts);
+        Assert.Equal(TodoStatus.Running, item.Status);
+        Assert.Equal(TodoAutopilotPhase.WaitingForWorkspace, autopilot.Snapshot().Phase);
+        Assert.Equal(0, item.VerificationFailures);
+    }
+
+    [Fact]
+    public async Task Dirty_Workspace_Refuses_Without_Changing_Todo_State()
+    {
+        var id = AddItem();
+        _host.Git = new TodoGitState(true, "head", "main", 2, " M a.cs");
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Pending, item.Status);
+        Assert.Equal(0, item.Attempts);
+        Assert.Equal(TodoAutopilotPhase.WaitingForWorkspace, autopilot.Snapshot().Phase);
+        Assert.Empty(_host.Sessions);
+        Assert.Contains(_store.RecentEvents(20), e => e.Kind == "autopilot.refused");
+    }
+
+    [Fact]
+    public async Task Dirty_Workspace_Allows_Takeover_When_Configured()
+    {
+        var id = AddItem();
+        _host.Git = new TodoGitState(true, "head", "main", 2, " M a.cs");
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { AllowDirtyStart = true, MaxTurnsPerTodo = 1 });
+        var item = _store.Get(id)!;
+        Assert.True(item.DirtyAtStart);
+        Assert.NotEmpty(_host.Sessions);
+    }
+
+    [Fact]
+    public async Task Blocked_Item_Does_Not_Block_The_Queue_Head()
+    {
+        var blocked = AddItem("卡住的一项", 0);
+        _store.Claim(blocked, out _);
+        _store.Block(blocked, "需要人介入", "agent");
+        var next = AddItem("可做的一项", 1);
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 1 });
+        var session = Assert.Single(_host.Sessions);
+        Assert.Contains("可做的一项", session.Request.Title);
+        Assert.Equal(TodoStatus.Blocked, _store.Get(blocked)!.Status);
+        Assert.NotEqual(TodoStatus.Pending, _store.Get(next)!.Status);
+    }
+
+    [Fact]
+    public async Task Evidence_Rejection_Keeps_Item_Running_And_Blocks_After_Limit()
+    {
+        var id = AddItem();
+        var autopilot = NewAutopilot();
+        _host.OnTurn = async (localId, label, prompt) =>
+        {
+            var result = await autopilot.CompleteToolAsync(id, "done", null,
+                [new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "missing.txt" }], CancellationToken.None);
+            Assert.False((bool)result["ok"]!);
+        };
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 4 });
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Blocked, item.Status);
+        Assert.Contains("证据", item.BlockedReason ?? "");
+        Assert.True(item.VerificationFailures >= 2);
+    }
+
+    [Fact]
+    public async Task Verified_Completion_Starts_Next_Todo_In_A_New_Session()
+    {
+        var file = Path.Combine(_dir, "done.txt");
+        var first = AddItem("第一项", 0);
+        var second = AddItem("第二项", 1);
+        var third = AddItem("第三项", 2);
+        var autopilot = NewAutopilot();
+        _host.OnTurn = async (localId, label, prompt) =>
+        {
+            var current = _store.CurrentRunning();
+            if (current is null) return;
+            var path = "done-" + current.Id + ".txt";
+            await File.WriteAllTextAsync(Path.Combine(_dir, path), "ok");
+            await autopilot.CompleteToolAsync(current.Id, "完成", "交接", [new TodoEvidence
+            {
+                Kind = TodoEvidenceKind.File,
+                Path = path,
+            }], CancellationToken.None);
+        };
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(TodoStatus.Done, _store.Get(first)!.Status);
+        Assert.Equal(TodoStatus.Done, _store.Get(second)!.Status);
+        Assert.Equal(TodoStatus.Done, _store.Get(third)!.Status);
+        Assert.Equal(3, _host.Sessions.Count);
+        Assert.Equal(3, _host.Sessions.Select(s => s.Created.LocalId).Distinct().Count());
+        Assert.Equal(TodoAutopilotPhase.Idle, autopilot.Snapshot().Phase);
+    }
+
+    [Fact]
+    public async Task Restart_Recovery_Continues_Paused_Item_With_Recovery_Prompt()
+    {
+        var id = AddItem();
+        _store.Claim(id, out _);
+        _store.BindSession(id, "", "grok-old-session");
+        _store.Pause(id, "crash", "system");
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 1 });
+        var session = Assert.Single(_host.Sessions);
+        Assert.Equal("grok-old-session", session.Request.LoadSessionId);
+        Assert.Contains("没有正常结束", _host.Turns[0].Prompt);
+        Assert.NotEqual(TodoStatus.Paused, _store.Get(id)!.Status);
+    }
+
+    [Fact]
+    public async Task Shift_Limit_Stops_After_Configured_Items()
+    {
+        AddItem("a", 0);
+        AddItem("b", 1);
+        AddItem("c", 2);
+        var autopilot = NewAutopilot();
+        _host.OnTurn = async (localId, label, prompt) =>
+        {
+            var current = _store.CurrentRunning();
+            if (current is null) return;
+            var path = "shift-" + current.Id + ".txt";
+            await File.WriteAllTextAsync(Path.Combine(_dir, path), "ok");
+            await autopilot.CompleteToolAsync(current.Id, "完成", null, [new TodoEvidence
+            {
+                Kind = TodoEvidenceKind.File,
+                Path = path,
+            }], CancellationToken.None);
+        };
+        await autopilot.TickOnceAsync(_settings with { MaxTodosPerShift = 2 });
+        Assert.Equal(2, _host.Sessions.Count);
+        Assert.Single(_store.Load().Items, i => i.Status == TodoStatus.Pending);
+        Assert.Contains("上限", autopilot.Snapshot().Reason);
+    }
+
+    // ── 假实现 ──
+
+    private sealed class FakeProbe : IUserActivityProbe
+    {
+        public TimeSpan Idle { get; set; } = TimeSpan.FromMinutes(45);
+
+        public DateTimeOffset LastUserActivityUtc => DateTimeOffset.UtcNow - Idle;
+
+        public bool IsScreenLocked => false;
+
+        public void Touch() => Idle = TimeSpan.Zero;
+    }
+
+    private sealed class FakeClock : ITodoClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow;
+
+        public Task DelayAsync(TimeSpan delay, CancellationToken ct)
+        {
+            UtcNow += delay;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeHost : ITodoAutopilotHost
+    {
+        public List<(TodoCreatedSession Created, TodoSessionRequest Request)> Sessions { get; } = [];
+
+        public List<(string LocalId, string Label, string Prompt)> Turns { get; } = [];
+
+        public (bool Busy, string Reason) Busy { get; set; } = (false, "");
+
+        public bool AlwaysBusy { get; set; }
+
+        public TodoGitState Git { get; set; } = new(false, "", "", 0, "");
+
+        public string? StoredSession { get; set; }
+
+        /// <summary>每个回合的副动作（例如代为调用 todo_complete）；null = 只记一笔。</summary>
+        public Func<string, string, string, Task>? OnTurn { get; set; }
+
+        public string WorkspaceLabel => "test";
+
+        public string WorkspaceId => "ws-test";
+
+        public (bool Busy, string Reason) WorkspaceBusy(string? exceptLocalSessionId) => Busy;
+
+        public bool IsSessionBusy(string localSessionId) => false;
+
+        public Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct)
+        {
+            var created = new TodoCreatedSession("session-" + (Sessions.Count + 1), StoredSession);
+            Sessions.Add((created, request));
+            return Task.FromResult<TodoCreatedSession?>(created);
+        }
+
+        public async Task<TodoTurnOutcome> SendTurnAsync(string localSessionId, string label, string prompt,
+            CancellationToken ct)
+        {
+            Turns.Add((localSessionId, label, prompt));
+            if (AlwaysBusy) return new TodoTurnOutcome(false, false, "PRIMARY_BUSY", null) { Busy = true };
+            if (OnTurn is not null) await OnTurn(localSessionId, label, prompt);
+            return new TodoTurnOutcome(true, false, null, null);
+        }
+
+        public Task CancelTurnAsync(string localSessionId) => Task.CompletedTask;
+
+        public Task SetSessionModelAsync(string localSessionId, string model, CancellationToken ct) =>
+            Task.CompletedTask;
+
+        public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) => Task.FromResult(Git);
+
+        public void Notify(TodoNotification notification)
+        {
+        }
+
+        public void Log(string message, string category)
+        {
+        }
+    }
+}

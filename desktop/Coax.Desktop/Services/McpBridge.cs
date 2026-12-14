@@ -12,7 +12,8 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// MCP 桥（plan §4.6 / §4-10）：HTTP 监听与每请求调度已经移到 <c>Coax.AcpHost</c>，
 /// 本类只在桌面进程里跑命名管道服务，把宿主转发来的 JSON-RPC 请求分发到工具面。
-/// 四个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/wci</c>、<c>/mcp/workers</c> 不变。
+/// 五个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/wci</c>、<c>/mcp/workers</c>、
+/// <c>/mcp/todo</c> 各自独立。
 ///
 /// 协议面：JSON-RPC 2.0 单发与批量；方法 <c>initialize</c>、<c>notifications/initialized</c>、
 /// <c>ping</c>、<c>tools/list</c>、<c>tools/call</c>。SSE 与鉴权仍在桌面侧按同一口径决定，
@@ -28,6 +29,7 @@ public sealed class McpBridge : IAsyncDisposable
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _context;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _wci;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _workers;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _todo;
     private readonly Action<string>? _log;
     private CancellationTokenSource _cts = new();
     private NamedPipeServerStream? _pipeServer;
@@ -44,6 +46,7 @@ public sealed class McpBridge : IAsyncDisposable
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> context,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> wci,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> workers,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> todo,
         Action<string>? log = null)
     {
         _cwd = cwd;
@@ -52,6 +55,7 @@ public sealed class McpBridge : IAsyncDisposable
         _context = context;
         _wci = wci;
         _workers = workers;
+        _todo = todo;
         _log = log;
     }
 
@@ -62,7 +66,8 @@ public sealed class McpBridge : IAsyncDisposable
 
     public bool Running => _running;
 
-    public IReadOnlyList<string> Endpoints { get; } = ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers"];
+    public IReadOnlyList<string> Endpoints { get; } =
+        ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers", "/mcp/todo"];
 
     /// <summary>端点清单（url / token / pid / listenerPid / endpoints），供外部探针与 CLI 发现 MCP 服务。</summary>
     public static string ManifestPath => Path.Combine(
@@ -175,7 +180,8 @@ public sealed class McpBridge : IAsyncDisposable
                 0 => "chatacp-tools",
                 1 => "chatacp-context",
                 2 => "chatacp-wci",
-                _ => "chatacp-workers",
+                3 => "chatacp-workers",
+                _ => "chatacp-todo",
             };
             if (names is not null && !names.Contains(name, StringComparer.Ordinal)) continue;
             list.Add(new JsonObject
@@ -275,8 +281,11 @@ public sealed class McpBridge : IAsyncDisposable
             return (401, new JsonObject { ["error"] = "unauthorized" }, false);
 
         var payload = JsonNode.Parse(body);
-        var handler = index switch { 0 => _tools, 1 => _context, 2 => _wci, _ => _workers };
-        var serverName = new[] { "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers" }[index];
+        var handler = index switch { 0 => _tools, 1 => _context, 2 => _wci, 3 => _workers, _ => _todo };
+        var serverName = new[]
+        {
+            "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers", "chatacp-todo",
+        }[index];
 
         JsonNode? response = payload is JsonArray batch
             ? await HandleBatchAsync(batch, serverName, handler, caller, ct).ConfigureAwait(false)
@@ -417,7 +426,7 @@ public sealed class McpBridge : IAsyncDisposable
         }
     }
 
-    /// <summary>四个端点的工具清单（名字与 ChatACP 的四个 MCP server 对齐）。</summary>
+    /// <summary>五个端点的工具清单（名字与 ChatACP 的四个 MCP server 对齐，另加 todo 自动驾驶）。</summary>
     public static JsonArray ToolDefinitions(string serverName) => serverName switch
     {
         "chatacp-tools" => Defs(
@@ -493,7 +502,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("depth", "number", "跳数（默认 1，最大 3）", false),
                 ("limit", "number", "条数上限（默认 20）", false)))),
 
-        _ => Defs(
+        "chatacp-workers" => Defs(
             ("workers", "worker 池：list / send / wait / sessions / stop / set_model / run_workflow。", Schema(
                 ("action", "string", "list | send | wait | sessions | stop | set_model | run_workflow", true),
                 ("id", "string", "worker id（send/wait/stop/set_model）", false),
@@ -505,6 +514,34 @@ public sealed class McpBridge : IAsyncDisposable
                 ("wait", "boolean", "run_workflow：等终态（默认 false，按下即返回运行态）", false),
                 ("notifyPrimaryOnComplete", "boolean", "run_workflow 完成时通知 primary", false),
                 ("timeoutMs", "number", "wait / run_workflow 的超时", false)))),
+
+        "chatacp-todo" => Defs(
+            ("todo_list", "本工作区 TODO 队列摘要（按状态 / 顺序分页）。只读。", Schema(
+                ("status", "string", "pending | running | paused | done | blocked | failed | cancelled", false),
+                ("limit", "number", "条数上限 1–100（默认 20）", false),
+                ("offset", "number", "跳过条数（默认 0）", false))),
+            ("todo_get", "读单项详情：原文 / 验收条件 / 机器检查项 / 证据 / 交接 / 最近事件。只读。", Schema(
+                ("id", "string", "TODO id（todo-xxxxxxxx）", true))),
+            ("todo_note", "追加一条进展 / 决策（写事件），可附带 addAsTodo 建议新条目。仅当前进行中的项。", Schema(
+                ("id", "string", "TODO id", true),
+                ("text", "string", "进展或决策正文", true),
+                ("addAsTodo", "boolean", "另建一条 agent 建议条目（人可在面板里删除）", false))),
+            ("todo_complete", "自报完成；宿主会真的执行检查项 / 复核证据，未通过不计完成。仅当前进行中的项。", Schema(
+                ("id", "string", "TODO id", true),
+                ("summary", "string", "一句话总结", false),
+                ("handoff", "string", "交给下一项的交接说明", false),
+                ("evidence", "array",
+                 "[{kind: file|command|grep|note, path?, contains?, minBytes?, command?, expectExit?, pattern?, paths?, text?}]",
+                 true))),
+            ("todo_block", "自报阻塞：写清卡在哪、需要人做什么。仅当前进行中的项。", Schema(
+                ("id", "string", "TODO id", true),
+                ("reason", "string", "阻塞原因", true),
+                ("need", "string", "需要人做什么", false))),
+            ("todo_append_check", "建议一条机器可核对的检查项（只会让完成更难）。仅当前进行中的项。", Schema(
+                ("id", "string", "TODO id", true),
+                ("check", "object", "{kind: command|fileContains, command?, expectExit?, path?, pattern?, expect?}", true)))),
+
+        _ => new JsonArray(),
     };
 
     private static JsonArray Defs(params (string Name, string Description, JsonObject Schema)[] items)

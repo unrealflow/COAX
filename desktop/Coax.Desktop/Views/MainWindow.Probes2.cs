@@ -325,6 +325,7 @@ public partial class MainWindow : Window
                     : new JsonObject { ["ok"] = true }),
                 (_, _, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _, _) => Task.FromResult(new JsonObject()),
+                (_, _, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _, _) => Task.FromResult(new JsonObject()));
             var call = new JsonObject
             {

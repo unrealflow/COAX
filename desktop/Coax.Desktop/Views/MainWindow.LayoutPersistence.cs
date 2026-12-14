@@ -1258,6 +1258,16 @@ public partial class MainWindow : Window
         {
             // 灯箱在最上层，Esc 先关它；窗口隧道段先于浮层内部处理器，必须在这里转交。
             if (ImageLightbox.CloseTop(this)) { e.Handled = true; return; }
+            // TODO 页同样盖住主区：先收抽屉，再关整页。
+            if (_vm.TodoPageOpen)
+            {
+                if (_vm.TodoPage is { DrawerOpen: true } todo) todo.CloseDrawerCommand.Execute(null);
+                else if (_vm.TodoPage is { SettingsOpen: true } settings) settings.CloseSettingsCommand.Execute(null);
+                else if (_vm.TodoPage is { ImportOpen: true } import) import.CloseImportCommand.Execute(null);
+                else _vm.CloseTodoPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
             // 自动化任务页盖住主区：先收抽屉，再关整页，最后才落到右栏页签。
             if (_vm.AutomationPageOpen)
             {

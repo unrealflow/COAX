@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Coax.Acp;
+using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 
@@ -72,6 +73,12 @@ public sealed class WorkspaceRuntimeOptions
 
     /// <summary>新终端页签是否注入 shell 集成（P4）。</summary>
     public bool ShellIntegration { get; init; }
+
+    /// <summary>
+    /// TODO 自动驾驶的宿主端口（窗口侧实现：建会话 / 发宿主回合 / 忙闲 / git / 通知）。
+    /// 返回 null 表示该工作区不起调度器（探针与极简宿主）。
+    /// </summary>
+    public Func<ITodoAutopilotHost?>? TodoHost { get; init; }
 }
 
 /// <summary>
@@ -105,6 +112,14 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         var log = options.Log;
         Memory = new MemoryStore(Cwd);
         Changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore());
+        // TODO 自动驾驶：存储挂在 WorkspaceState（无会话也能当持久面板用），调度器归运行时。
+        Todo = options.State.TodoStore;
+        if (options.TodoHost?.Invoke() is { } todoHost)
+        {
+            Autopilot = new TodoAutopilot(Cwd, Todo, UserActivityProbe.Shared, todoHost,
+                null, null);
+            if (TodoPolicy.Read().Enabled) Autopilot.Start();
+        }
         var terminalState = options.State;
         var workspaceName = WorkspaceLabel(Cwd);
         Bridge = new HostToolBridge(options.Session, Cwd, message => log(message, "bridge"),
@@ -199,6 +214,9 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,
             InjectMcpToPrimary = options.InjectMcpToPrimary,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
+            Todo = Autopilot is null
+                ? null
+                : (name, args, caller, ct) => Autopilot.McpAsync(name, args, caller, ct),
         };
         Surface = options.SurfaceFactory is { } surfaceFactory
             ? surfaceFactory(surfaceOptions, message => log(message, "mcp"))
@@ -206,7 +224,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
         Mcp = new McpBridge(Cwd, NewToken(),
             Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,
-            message => log(message, "mcp"))
+            Surface.TodoAsync, message => log(message, "mcp"))
         {
             ToolFilter = Surface.ToolEnabled,
         };
@@ -244,6 +262,12 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
     public McpBridge Mcp { get; }
 
+    /// <summary>本工作区的 TODO 持久化（与面板共用同一实例）。</summary>
+    public TodoStore Todo { get; }
+
+    /// <summary>TODO 自动驾驶调度器；宿主未提供时为 null（只当持久面板用）。</summary>
+    public TodoAutopilot? Autopilot { get; }
+
     public bool PrimaryCreateLock { get; }
 
     /// <summary>设置页切换「agent 可读取当前终端」时立即作用于已启动的桥（/health 与分发同一口径）。</summary>
@@ -280,6 +304,11 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // TODO 自动驾驶先收尾：取消在途回合、释放租约，再停会话宿主与其它服务。
+        if (Autopilot is not null)
+        {
+            try { await Autopilot.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
+        }
         // 先掐掉所有等待中的快照读取：UI 线程随后会停，闭包可能永远不执行。
         try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
         try { TurnHistory.Dispose(); } catch (Exception) { /* 退出期竞态 */ }

@@ -60,4 +60,27 @@ public sealed class McpSurfaceParityTests
         Assert.DoesNotContain("chatacp-workers", McpToolSurface.WantedServers("worker", true));
         Assert.DoesNotContain("chatacp-workers", McpToolSurface.WantedServers("worker-readonly", true));
     }
+
+    [Fact]
+    public void Todo_Server_Advertises_The_Six_Autopilot_Tools()
+    {
+        Assert.Equal(
+            ["todo_list", "todo_get", "todo_note", "todo_complete", "todo_block", "todo_append_check"],
+            ToolNames("chatacp-todo"));
+    }
+
+    [Fact]
+    public void Wanted_Servers_Gate_Todo_To_Primary_And_Inject_Config()
+    {
+        Assert.Contains("chatacp-todo", McpToolSurface.WantedServers("primary", true));
+        Assert.DoesNotContain("chatacp-todo", McpToolSurface.WantedServers("primary", false));
+        Assert.DoesNotContain("chatacp-todo", McpToolSurface.WantedServers("worker", true));
+        Assert.DoesNotContain("chatacp-todo", McpToolSurface.WantedServers("worker-readonly", true));
+    }
+
+    [Fact]
+    public void Unknown_Server_Has_No_Tools()
+    {
+        Assert.Empty(ToolNames("chatacp-unknown"));
+    }
 }
