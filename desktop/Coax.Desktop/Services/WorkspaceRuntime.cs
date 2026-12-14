@@ -85,7 +85,7 @@ public sealed class WorkspaceRuntimeOptions
 /// 单个工作区的服务容器（§5 P0-1）：一切按 <c>Cwd</c> 构造、随工作区走的重资源都在这里
 /// （终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP 宿主 / 记忆与变更台账）。
 /// 文件树与文件查看器是视图层状态，自动化调度与 VPN 客户端是进程内对象，都不进这里。
-/// 空工作区不建本对象：<see cref="MainWindowViewModel"/> 在首个 agent / 终端请求时才构造它（§九 X1）。
+/// 空工作区不建本对象：<see cref="MainWindowViewModel"/> 在首个 agent / 终端请求 / 打开 TODO 页时才构造它（§九 X1、§22.9）。
 /// </summary>
 public sealed class WorkspaceRuntime : IAsyncDisposable
 {
