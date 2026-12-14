@@ -1000,9 +1000,9 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 | 项 | 结果 |
 |---|---|
 | 编译 | `pwsh -File build.ps1 -Dev -Fast -NoKill -OutDir artifacts/preflight/bin` → 0 warning / 0 error |
-| 单测 | `dotnet test desktop/Coax.Desktop.Tests` → 337 passed / 0 failed |
+| 单测 | `dotnet test desktop/Coax.Desktop.Tests` → 340 passed / 0 failed |
 | 视觉 | mock 真实宿主（`run.ps1 --mock --shot`）种三条不同状态的 TODO 后打开顶层页：截图见本轮 `artifacts/probe/todo3/todo-page.png`，可读快照 `todo-page.probe.txt`（pageOpen=true、1 需你处理 / 2 待做、行数与状态一致）；临时探针代码已在提交前移除 |
-| acrew 复核 | designer+reviewer 只读核对仓库后追加 §22；按 §22 全部落地 |
+| acrew 复核 | 第一轮：designer+reviewer 只读核对仓库后追加 §22，按 §22 全部落地；第二轮实现复核 FAIL（P0 1 / P1 6），整改见 §23.5 |
 
 ### 23.3 顺带修复
 
@@ -1014,3 +1014,20 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 - 真 Grok 会话的端到端回合（真实 agent 调 `todo_complete`）未跑：单测使用假宿主覆盖判定链路，mock agent 不产生工具调用。
 - 真机键鼠制造 30 分钟 idle 的场景未实测；阈值逻辑由注入时钟单测覆盖。
 - 页面在 1440×900 mock 下目视通过；窄窗 / 主题切换未逐一截图。
+
+### 23.5 第二轮复核整改（acrew designer+reviewer，2026-12-14）
+
+复核结论：FAIL（P0 1 / P1 6）。已逐项修复；整改后 `build.ps1 -Dev -Fast` 0 warning / 0 error，340 单测全绿。
+
+| 编号 | 问题 | 整改 |
+|---|---|---|
+| P0-1 | `TodoPageViewModel` 把调度线程的 `Changed` 直接接到 UI 刷新，跨线程写绑定属性 | 事件只置脏标记并 `_ui.Post(FlushDirty)`；500 ms UI 计时器合并刷新；订阅实例记字段，`ClosePage` / 冻结时按同一实例退订 |
+| P1-1 | 后台工作区的 TODO 宿主用「当前」工作区会话表查会话 | `OwnerSendTodoTurnAsync` / `OwnerCancelTodoTurnAsync` / `OwnerSetTodoModelAsync` 增加 `WorkspaceState` 形参，宿主传自己的 `_state` |
+| P1-2 | 非 git 工作区指纹只扫 `.wci/todo`，调度器自己的写盘被当成进展，第三道停机闸恒不触发 | 指纹改为工作区最新 mtime，跳过 `.wci` / `.git` / `bin` / `obj` / `node_modules` / `.vs` / `artifacts`，上限 2 万条目；新增 `Turn_Without_Progress_Blocks_After_Two_Rounds_Without_Git` |
+| P1-3 | `BeginTurn` / `NoteVerificationFailure` 写盘失败被当成成功 | `BeginTurn == 0` 不发回合、退避并让位；证据计数落盘失败返回 `TODO_WRITE_FAILED`；`NoteTurnEnded` / `BindSession` 失败写日志 |
+| P1-4 | 打开 TODO 页不建运行时，文案与实现相反 | `OpenTodoPage` 按需 `BuildRuntime(_state)`；`WorkspaceRuntime` 始终创建调度器，仅 `enabled=true` 时自动 `Start`（设置里开启后立即可用） |
+| P1-5 | 额度满把条目 `Pause` 成 `system` 状态并弹注意力 | 只置 `WaitingForWorkspace` + 1 分钟退避，不改条目状态；新增 `Quota_Full_Yield_Does_Not_Pause_Or_Notify` |
+| P1-6 | 队列不跟随自动驾驶 / MCP 变化 | 调度器 `Changed`（含 `todo_note` 新增的 `Raise()`）驱动脏标记，UI 计时器合并整表刷新 |
+| 覆盖补强 | §19 第 2、3（部分）、7（第三道闸）无断言 | 新增 `Disabled_Autopilot_Does_Not_Touch_The_Queue`、`Quota_Full_Yield_Does_Not_Pause_Or_Notify`、`Turn_Without_Progress_Blocks_After_Two_Rounds_Without_Git` |
+
+未处理（保留 P2 建议）：损坏隔离在 UI 线程取锁、事件尾读全量文件、`regex:` 无超时、`todo.paused` data 自由文本、「宿主将重新执行」UI 标记。

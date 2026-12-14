@@ -571,14 +571,20 @@ public sealed class TodoAutopilot : IAsyncDisposable
             }
             if (created is null)
             {
+                // 额度 / 内存是瞬时资源条件（§22.3）：只让位 + 退避，不改条目状态、不打扰用户。
                 Backoff(item.Id);
-                _store.Pause(item.Id, "会话额度不足或启动失败", "system");
-                _host.Notify(new TodoNotification("TODO 会话未启动", "进程额度不足或 agent 启动失败", true, item.Id));
+                lock (_gate)
+                {
+                    _phase = TodoAutopilotPhase.WaitingForWorkspace;
+                    _reason = "让位 · 进程额度已满或会话启动失败";
+                }
+                Raise();
                 return false;
             }
             localId = created.LocalId;
             grokId = created.GrokSessionId ?? grokId;
-            _store.BindSession(item.Id, localId, grokId);
+            if (!_store.BindSession(item.Id, localId, grokId))
+                _host.Log("[todo] 会话绑定落盘失败（队列写入被拒），下轮可能重复建会话", "todo");
             if (!string.IsNullOrWhiteSpace(settings.SessionModel))
             {
                 try { await _host.SetSessionModelAsync(localId, settings.SessionModel!, ct).ConfigureAwait(false); }
@@ -604,6 +610,19 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return false;
         }
         var attempt = _store.BeginTurn(item.Id);
+        if (attempt == 0)
+        {
+            // 写盘失败（锁超时 / 队列被隔离）：本轮不发回合，退避后再试，避免绕过回合上限闸门。
+            Backoff(item.Id);
+            _host.Log("[todo] 记录回合开始失败（队列写入被拒），本回合不发", "todo");
+            lock (_gate)
+            {
+                _phase = TodoAutopilotPhase.WaitingForWorkspace;
+                _reason = "让位 · TODO 队列写入失败";
+            }
+            Raise();
+            return false;
+        }
         item = _store.Get(item.Id) ?? item;
         var prompt = BuildPrompt(item, settings, continuing, recovery, dirtyAtStart);
         var label = $"[TODO] {item.ShortId} · 回合 {Math.Max(attempt, 1)}/{settings.MaxTurnsPerTodo}";
@@ -639,7 +658,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate) _turnCts = null;
             cts.Dispose();
         }
-        _store.NoteTurnEnded(item.Id);
+        if (!_store.NoteTurnEnded(item.Id))
+            _host.Log("[todo] 回合结束时间落盘失败（队列写入被拒）", "todo");
         var after = _store.Get(item.Id);
         if (after is null) return true;
 
@@ -794,16 +814,38 @@ public sealed class TodoAutopilot : IAsyncDisposable
         return FileFingerprint();
     }
 
+    /// <summary>
+    /// 非 git 工作区的进展指纹：工作区文件的最新 mtime，跳过状态目录与构建产物。
+    /// 早先只扫 `.wci/todo`，会把调度器自己的写盘算成进展，第三道停机闸永不触发。
+    /// </summary>
     private string FileFingerprint()
     {
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".wci", ".git", "bin", "obj", "node_modules", ".vs", "artifacts",
+        };
         try
         {
-            var latest = System.IO.Directory
-                .EnumerateFiles(System.IO.Path.Combine(_cwd, ".wci", "todo"), "*",
-                    System.IO.SearchOption.AllDirectories)
-                .Select(System.IO.File.GetLastWriteTimeUtc)
-                .DefaultIfEmpty(DateTime.MinValue)
-                .Max();
+            var latest = DateTime.MinValue;
+            var pending = new Stack<string>();
+            pending.Push(_cwd);
+            var visited = 0;
+            while (pending.Count > 0 && visited < 20_000)
+            {
+                var dir = pending.Pop();
+                IEnumerable<string> entries;
+                try { entries = System.IO.Directory.EnumerateFileSystemEntries(dir); }
+                catch (Exception) { continue; }
+                foreach (var entry in entries)
+                {
+                    if (++visited >= 20_000) break;
+                    var name = System.IO.Path.GetFileName(entry);
+                    if (skip.Contains(name)) continue;
+                    if (System.IO.Directory.Exists(entry)) { pending.Push(entry); continue; }
+                    var mtime = System.IO.File.GetLastWriteTimeUtc(entry);
+                    if (mtime > latest) latest = mtime;
+                }
+            }
             return "nongit|" + latest.Ticks;
         }
         catch (Exception) { return "nongit"; }
@@ -1009,6 +1051,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             if (_store.AddTodo(first, text, null, null, item.Order, TodoOrigin.Agent, out var added, out addError))
                 created = added?.Id;
         }
+        Raise();
         return new JsonObject
         {
             ["ok"] = true, ["id"] = id, ["noted"] = true,
@@ -1033,6 +1076,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
         if (!verification.Passed)
         {
             var failures = _store.NoteVerificationFailure(id, verification.Failures);
+            if (failures == 0)
+            {
+                // 计数没落盘：不能当作「已驳回」，否则证据失败闸门永远不会触发。
+                _host.Log("[todo] 证据失败计数落盘失败（队列写入被拒）", "todo");
+                return Error("TODO_WRITE_FAILED", "证据计数落盘失败（队列可能被隔离或锁超时），请稍后重试");
+            }
             var detail = verification.Failures.Count == 0 ? "证据未通过" : string.Join("\n", verification.Failures);
             if (failures >= settings.MaxVerificationFailures)
             {

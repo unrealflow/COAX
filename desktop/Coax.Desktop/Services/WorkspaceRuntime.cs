@@ -116,6 +116,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         Todo = options.State.TodoStore;
         if (options.TodoHost?.Invoke() is { } todoHost)
         {
+            // 调度器与 enabled 解耦：页面打开 / 设置里开启后可直接 Start，不必重建运行时；
+            // enabled=false 时循环只报 Disabled，不写盘。
             Autopilot = new TodoAutopilot(Cwd, Todo, UserActivityProbe.Shared, todoHost,
                 null, null);
             if (TodoPolicy.Read().Enabled) Autopilot.Start();

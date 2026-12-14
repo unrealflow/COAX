@@ -36,12 +36,13 @@ public sealed class TodoWorkspaceHost : ITodoAutopilotHost
         _owner.OwnerCreateTodoSessionAsync(_state, request, ct);
 
     public Task<TodoTurnOutcome> SendTurnAsync(string localSessionId, string label, string prompt,
-        CancellationToken ct) => _owner.OwnerSendTodoTurnAsync(localSessionId, label, prompt, ct);
+        CancellationToken ct) => _owner.OwnerSendTodoTurnAsync(_state, localSessionId, label, prompt, ct);
 
-    public Task CancelTurnAsync(string localSessionId) => _owner.OwnerCancelTodoTurnAsync(localSessionId);
+    public Task CancelTurnAsync(string localSessionId) =>
+        _owner.OwnerCancelTodoTurnAsync(_state, localSessionId);
 
     public Task SetSessionModelAsync(string localSessionId, string model, CancellationToken ct) =>
-        _owner.OwnerSetTodoModelAsync(localSessionId, model, ct);
+        _owner.OwnerSetTodoModelAsync(_state, localSessionId, model, ct);
 
     public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) =>
         _owner.OwnerCaptureGitAsync(_state, ct);
@@ -64,6 +65,12 @@ public sealed partial class MainWindowViewModel
     [CommunityToolkit.Mvvm.Input.RelayCommand]
     private void OpenTodoPage()
     {
+        // 打开页面就要有调度器：空工作区在首个 agent / 终端之前没有运行时，这里按需建一份（§22.9）。
+        if (_state.Runtime is null)
+        {
+            try { _state.Runtime = BuildRuntime(_state); }
+            catch (Exception ex) { AddLog("TODO 页启动工作区运行时失败：" + ex.Message, "todo"); }
+        }
         if (_state.TodoPage is null)
         {
             _state.TodoPage = new TodoPageViewModel(_state.TodoStore,
@@ -163,10 +170,11 @@ public sealed partial class MainWindowViewModel
         });
     }
 
-    internal Task<TodoTurnOutcome> OwnerSendTodoTurnAsync(string localSessionId, string label, string prompt,
-        CancellationToken ct) => _ui.InvokeAsync(async () =>
+    internal Task<TodoTurnOutcome> OwnerSendTodoTurnAsync(WorkspaceState workspace, string localSessionId,
+        string label, string prompt, CancellationToken ct) => _ui.InvokeAsync(async () =>
     {
-        var runtime = _state.Sessions.FirstOrDefault(s =>
+        // 会话集合必须取发起方工作区：后台工作区的调度器不能查「当前」工作区的会话表。
+        var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
         if (runtime is null) return TodoTurnOutcome.Fail("会话已关闭");
         var result = await runtime.Controller.SendHostAsync(label, prompt, hideOutput: false, ct);
@@ -176,17 +184,18 @@ public sealed partial class MainWindowViewModel
         return new TodoTurnOutcome(false, result.Cancelled, result.Error, result.Text);
     });
 
-    internal Task OwnerCancelTodoTurnAsync(string localSessionId) => _ui.InvokeAsync(async () =>
+    internal Task OwnerCancelTodoTurnAsync(WorkspaceState workspace, string localSessionId) => _ui.InvokeAsync(async () =>
     {
-        var runtime = _state.Sessions.FirstOrDefault(s =>
+        var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
         if (runtime is not null) await runtime.Session.CancelAsync();
     });
 
-    internal Task OwnerSetTodoModelAsync(string localSessionId, string model, CancellationToken ct) =>
+    internal Task OwnerSetTodoModelAsync(WorkspaceState workspace, string localSessionId, string model,
+        CancellationToken ct) =>
         _ui.InvokeAsync(async () =>
         {
-            var runtime = _state.Sessions.FirstOrDefault(s =>
+            var runtime = workspace.Sessions.FirstOrDefault(s =>
                 string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
             if (runtime is not null) await runtime.Session.SetModelAsync(model, ct);
         });
