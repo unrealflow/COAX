@@ -26,7 +26,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private readonly IUiDispatcher _ui;
     private readonly IUiTimer _timer;
     private bool _frozen;
-    private bool _subscribed;
+    private TodoAutopilot? _subscribed;
 
     public TodoPageViewModel(TodoStore store, Func<TodoAutopilot?> autopilot,
         Action<string>? openSession = null, Action? close = null,
@@ -58,6 +58,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             }
             else
             {
+                Subscribe();
                 Refresh();
                 if (IsOpen) _timer.Start();
             }
@@ -78,6 +79,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         IsOpen = true;
         Subscribe();
+        _dirty = false;
         Refresh();
         if (!_frozen) _timer.Start();
     }
@@ -87,36 +89,49 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         IsOpen = false;
         _timer.Stop();
+        Unsubscribe();
     }
 
     private void Subscribe()
     {
-        if (_subscribed) return;
-        if (_autopilot() is { } autopilot)
-        {
-            autopilot.Changed += OnTick;
-            _subscribed = true;
-        }
+        if (_subscribed is not null) return;
+        _subscribed = _autopilot();
+        if (_subscribed is not null) _subscribed.Changed += OnAutopilotChanged;
     }
 
     private void Unsubscribe()
     {
-        if (!_subscribed) return;
-        if (_autopilot() is { } autopilot) autopilot.Changed -= OnTick;
-        _subscribed = false;
+        // 运行时重建后 _autopilot() 已是新实例：退订必须用订阅时的那个。
+        if (_subscribed is { } autopilot) autopilot.Changed -= OnAutopilotChanged;
+        _subscribed = null;
     }
 
     private volatile bool _dirty;
 
+    /// <summary>调度线程触发：只置脏标记，由 UI 线程合并刷新（这里不碰绑定属性）。</summary>
+    private void OnAutopilotChanged() => MarkDirty();
+
+    /// <summary>队列在别处被改（调度器 / MCP / 别的页面）：置脏标记并在 UI 线程刷一次。</summary>
+    public void MarkDirty()
+    {
+        _dirty = true;
+        _ui.Post(FlushDirty, UiDispatchPriority.Background);
+    }
+
+    private void FlushDirty()
+    {
+        if (!_dirty || _frozen || !IsOpen) return;
+        _dirty = false;
+        Refresh();
+    }
+
+    /// <summary>500 ms 计时器（UI 线程）：有脏标记就整体刷新，否则只刷状态条。</summary>
     private void OnTick()
     {
         if (_frozen || !IsOpen) return;
         if (_dirty) { _dirty = false; Refresh(); return; }
         RefreshHeader();
     }
-
-    /// <summary>队列在别处被改（MCP / 别的页面）：只置脏标记，下一拍刷新。</summary>
-    public void MarkDirty() => _dirty = true;
 
     // ── 列表 ──
 

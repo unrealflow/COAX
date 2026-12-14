@@ -230,6 +230,46 @@ public sealed class TodoAutopilotTests : IDisposable
     }
 
     [Fact]
+    public async Task Disabled_Autopilot_Does_Not_Touch_The_Queue()
+    {
+        AddItem();
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { Enabled = false });
+        Assert.Equal(TodoAutopilotPhase.Disabled, autopilot.Snapshot().Phase);
+        Assert.Empty(_host.Sessions);
+        Assert.Equal(TodoStatus.Pending, _store.Load().Items[0].Status);
+    }
+
+    [Fact]
+    public async Task Quota_Full_Yield_Does_Not_Pause_Or_Notify()
+    {
+        var id = AddItem();
+        _host.DenySession = true;
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(TodoAutopilotPhase.WaitingForWorkspace, autopilot.Snapshot().Phase);
+        Assert.Empty(_host.Turns);
+        Assert.Empty(_host.Notifications);
+        var item = _store.Get(id)!;
+        Assert.NotEqual(TodoStatus.Paused, item.Status);
+        Assert.Equal(TodoStatus.Running, item.Status);
+    }
+
+    [Fact]
+    public async Task Turn_Without_Progress_Blocks_After_Two_Rounds_Without_Git()
+    {
+        var id = AddItem();
+        // 假时钟必须晚于 Store 的事件时间戳，否则「回合前写入的事件」会被当成回合内进展。
+        _clock.UtcNow = DateTimeOffset.UtcNow.AddMinutes(5);
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 4 });
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Blocked, item.Status);
+        Assert.Contains("无进展", item.BlockedReason ?? "");
+        Assert.Equal(2, _host.Turns.Count);
+    }
+
+    [Fact]
     public async Task Shift_Limit_Stops_After_Configured_Items()
     {
         AddItem("a", 0);
@@ -292,6 +332,11 @@ public sealed class TodoAutopilotTests : IDisposable
 
         public string? StoredSession { get; set; }
 
+        /// <summary>模拟额度 / 内存不足：建会话返回 null。</summary>
+        public bool DenySession { get; set; }
+
+        public List<TodoNotification> Notifications { get; } = [];
+
         /// <summary>每个回合的副动作（例如代为调用 todo_complete）；null = 只记一笔。</summary>
         public Func<string, string, string, Task>? OnTurn { get; set; }
 
@@ -305,6 +350,7 @@ public sealed class TodoAutopilotTests : IDisposable
 
         public Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct)
         {
+            if (DenySession) return Task.FromResult<TodoCreatedSession?>(null);
             var created = new TodoCreatedSession("session-" + (Sessions.Count + 1), StoredSession);
             Sessions.Add((created, request));
             return Task.FromResult<TodoCreatedSession?>(created);
@@ -326,9 +372,7 @@ public sealed class TodoAutopilotTests : IDisposable
 
         public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) => Task.FromResult(Git);
 
-        public void Notify(TodoNotification notification)
-        {
-        }
+        public void Notify(TodoNotification notification) => Notifications.Add(notification);
 
         public void Log(string message, string category)
         {
