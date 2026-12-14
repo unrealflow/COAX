@@ -83,6 +83,9 @@ public sealed class WorkflowEventSink : IWorkerEventSink
     public WorkflowRun? Run(string workflowId) =>
         _runs.TryGetValue(workflowId, out var run) ? CloneRun(run) : null;
 
+    /// <summary>只读：是否有 workflow 正在写盘（paused 是等恢复，不算忙）。</summary>
+    public bool AnyRunning() => _runs.Values.Any(run => run.Status == "running");
+
     public string? Script(string workflowId) =>
         _scripts.TryGetValue(workflowId, out var script) ? script : null;
 
@@ -288,6 +291,9 @@ public sealed class WorkflowRunner : IAsyncDisposable
     public void Stop(string workflowId) => _engine.Stop(workflowId);
 
     public WorkflowRun? Run(string workflowId) => _sink.Run(workflowId);
+
+    /// <summary>只读：是否有 workflow 正在写盘（含编排派发的次要任务）。</summary>
+    public bool AnyRunning() => _sink.AnyRunning();
 
     public string? ScriptText(string workflowId) => _sink.Script(workflowId);
 

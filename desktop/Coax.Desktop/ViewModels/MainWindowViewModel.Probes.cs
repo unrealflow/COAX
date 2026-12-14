@@ -879,6 +879,8 @@ public partial class MainWindowViewModel
         // 切走的工作区里的会话也按后台口径收口：多工作区驻留时不让每条会话都带满量会话流。
         if (_state is { } leavingWorkspace)
         {
+            // TODO 页的轮询计时器只服务可见页面：切走就停，切回来按工作区的开关恢复。
+            if (leavingWorkspace.TodoPageOpen) leavingWorkspace.TodoPage?.ClosePage();
             foreach (var session in leavingWorkspace.Sessions) session.TrimInactive();
             // D4：切走的工作区面板冻结后台刷新（git 扫描 / 服务事件），切回来补一次。
             leavingWorkspace.RegisterWindowPanels(Details, Workbench, AgentRuns);
@@ -901,6 +903,12 @@ public partial class MainWindowViewModel
         state.RegisterWindowPanels(Details, Workbench, AgentRuns);
         state.SetPanelsFrozen(false);
         ApplyWorkspaceState();
+        if (state.TodoPageOpen)
+        {
+            // 深闲释放（PF1）会把页面实例也收掉：切回来按开关重建，否则 ContentControl 是空的。
+            if (state.TodoPage is null) OpenTodoPageCommand.Execute(null);
+            else state.TodoPage.Open();
+        }
         UiMessages.WorkspaceChanged(_state.Cwd);
         // 后台工作区的 cron 提醒已经逐条记进它的面板列表；切回来时按列表补放：
         // 每一条都落在「自动化 → cron 提醒」里可见，输入框仅在为空时取最后一条，草稿不动。
@@ -1054,6 +1062,9 @@ public partial class MainWindowViewModel
 
         OnPropertyChanged(nameof(SelectedAgent));
         OnPropertyChanged(nameof(AgentText));
+        // TODO 页按工作区：切换后内容与开关都要按目标工作区重投影。
+        OnPropertyChanged(nameof(TodoPage));
+        OnPropertyChanged(nameof(TodoPageOpen));
 
         OnPropertyChanged(nameof(SessionFilter));
         OnPropertyChanged(nameof(HasMoreSessions));
@@ -1263,6 +1274,8 @@ public partial class MainWindowViewModel
             },
             // tui-idle：桥线程按 100 ms 轮询，这里只读运行态与最近输出时刻。
             TerminalIdle = id => _ui.InvokeAsync(() => CliTerminalIdleState(id)).GetAwaiter().GetResult(),
+            // TODO 自动驾驶：调度器需要的会话 / 忙闲 / git 端口都由窗口侧实现。
+            TodoHost = () => CreateTodoHost(state),
         });
         state.Runtime = runtime;
         // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。

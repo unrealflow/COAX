@@ -15,6 +15,7 @@ public sealed class ViewLocator : IDataTemplate
     private static readonly Dictionary<Type, Func<Control>> Views = new()
     {
         [typeof(AutomationPageViewModel)] = () => new AutomationPageView(),
+        [typeof(TodoPageViewModel)] = () => new TodoPageView(),
         [typeof(QuickOpenViewModel)] = () => new QuickOpenView(),
         [typeof(AgentRunPageViewModel)] = () => new AgentRunPageView(),
         [typeof(FileViewerViewModel)] = () => new FileViewerPanel(),

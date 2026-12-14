@@ -28,6 +28,11 @@
     <DataTemplate x:Key="AutomationPageTemplate" x:DataType="vm:AutomationPageViewModel">
       <views:AutomationPageView />
     </DataTemplate>
+
+    <!-- 工作区级 TODO 页：覆盖会话栏 + 右栏，左栏保留。 -->
+    <DataTemplate x:Key="TodoPageTemplate" x:DataType="vm:TodoPageViewModel">
+      <views:TodoPageView />
+    </DataTemplate>
     <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
     <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
       <views:QuickOpenView />
@@ -187,6 +192,10 @@
                        VerticalAlignment="Top" IsVisible="{Binding HasAutomationBadge}" />
             </Panel>
           </Button>
+          <Button Classes="railBtn" ToolTip.Tip="TODO 队列与自动驾驶"
+                  Command="{Binding ToggleTodoPageCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconListChecks}" />
+          </Button>
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
@@ -301,6 +310,21 @@
                   <TextBlock Text="{Binding AutomationTaskCountText}" FontSize="10"
                              Foreground="{DynamicResource CoaxAccent}" />
                 </Border>
+              </Grid>
+            </Button>
+
+            <!-- 顶层入口：TODO 队列 + 自动驾驶（按当前工作区）。 -->
+            <Button Classes="rowBtn automationNav" Classes.active="{Binding TodoPageOpen}"
+                    Margin="10,0,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Command="{Binding ToggleTodoPageCommand}"
+                    ToolTip.Tip="TODO 队列：无人值守时由自动驾驶串行执行">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                              Data="{StaticResource IconListChecks}" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Text="TODO" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+                  <TextBlock Classes="toolKind" Text="队列 · 自动驾驶 · 证据复核" />
+                </StackPanel>
               </Grid>
             </Button>
 
@@ -475,6 +499,12 @@
                     ZIndex="10" IsVisible="{Binding AutomationPageOpen}"
                     Content="{Binding AutomationPage}"
                     ContentTemplate="{StaticResource AutomationPageTemplate}" />
+
+    <!-- TODO 顶层页：按当前工作区绑定；Content 首次打开才由 VM 创建。 -->
+    <ContentControl x:Name="TodoPageHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
+                    ZIndex="10" IsVisible="{Binding TodoPageOpen}"
+                    Content="{Binding TodoPage}"
+                    ContentTemplate="{StaticResource TodoPageTemplate}" />
 
     <!-- 会话栏：会话流 / 变更条 / 输入卡三行（对标 nx `.transcript` + `.changes` + `.composer` 的纵向堆叠） -->
     <!-- 右栏最大化 / 窄窗覆盖时这一列会被压到 0 宽，但子元素（空态 hero、变更条、输入卡）仍按

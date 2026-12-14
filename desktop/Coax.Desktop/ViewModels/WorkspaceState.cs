@@ -133,6 +133,21 @@ public sealed class WorkspaceState
     /// <summary>D4：该工作区是否是窗口当前显示的那个。切走的面板冻结后台刷新。</summary>
     internal bool IsActive;
 
+    // ── TODO 工作区队列 ──
+    private Services.Todo.TodoStore? _todoStore;
+
+    /// <summary>
+    /// TODO 持久化（<c>.wci/todo/</c>）：与运行时里的调度器共用同一实例，
+    /// 懒加载使「没有会话也能当持久面板用」。构造不读盘，首次 Load 才读。
+    /// </summary>
+    public Services.Todo.TodoStore TodoStore => _todoStore ??= new Services.Todo.TodoStore(Cwd);
+
+    /// <summary>TODO 顶层页的视图模型；首次打开才建（工作区级，随工作区保存开关状态）。</summary>
+    public TodoPageViewModel? TodoPage;
+
+    /// <summary>TODO 顶层页是否覆盖主区（按工作区记住）。</summary>
+    public bool TodoPageOpen;
+
     /// <summary>PF1: idle minutes before an off-screen workspace releases its panels.</summary>
     internal const int HeavyPanelIdleMinutes = 10;
 
@@ -143,16 +158,17 @@ public sealed class WorkspaceState
     public int ConstructedPanelCount =>
         ( _fileTree is null ? 0 : 1) + (_fileViewer is null ? 0 : 1) +
         (_sourceControl is null ? 0 : 1) + (_vpnPanel is null ? 0 : 1) +
-        (_automationPanel is null ? 0 : 1);
+        (_automationPanel is null ? 0 : 1) + (TodoPage is null ? 0 : 1);
 
     public IReadOnlyList<string> ConstructedPanels()
     {
-        var names = new List<string>(5);
+        var names = new List<string>(6);
         if (_fileTree is not null) names.Add("filetree");
         if (_fileViewer is not null) names.Add("fileviewer");
         if (_sourceControl is not null) names.Add("sourcecontrol");
         if (_vpnPanel is not null) names.Add("vpn");
         if (_automationPanel is not null) names.Add("automation");
+        if (TodoPage is not null) names.Add("todo");
         return names;
     }
 
@@ -161,7 +177,7 @@ public sealed class WorkspaceState
     {
         var panels = new IPaneFreezable?[]
         {
-            _fileTree, _fileViewer, _sourceControl, _vpnPanel, _automationPanel,
+            _fileTree, _fileViewer, _sourceControl, _vpnPanel, _automationPanel, TodoPage,
         };
         foreach (var panel in panels)
             if (panel is not null) panel.IsFrozen = frozen;
@@ -182,12 +198,13 @@ public sealed class WorkspaceState
     /// <summary>D4 probe: "name=frozen|live" for every constructed panel.</summary>
     internal IReadOnlyList<string> FreezeStates()
     {
-        var list = new List<string>(5);
+        var list = new List<string>(6);
         if (_fileTree is not null) list.Add("filetree=" + (_fileTree.IsFrozen ? "frozen" : "live"));
         if (_fileViewer is not null) list.Add("fileviewer=" + (_fileViewer.IsFrozen ? "frozen" : "live"));
         if (_sourceControl is not null) list.Add("sourcecontrol=" + (_sourceControl.IsFrozen ? "frozen" : "live"));
         if (_vpnPanel is not null) list.Add("vpn=" + (_vpnPanel.IsFrozen ? "frozen" : "live"));
         if (_automationPanel is not null) list.Add("automation=" + (_automationPanel.IsFrozen ? "frozen" : "live"));
+        if (TodoPage is not null) list.Add("todo=" + (TodoPage.IsFrozen ? "frozen" : "live"));
         return list;
     }
 
@@ -229,6 +246,12 @@ public sealed class WorkspaceState
         {
             automation.ReleaseResources();
             _automationPanel = null;
+            released++;
+        }
+        if (TodoPage is { } todoPage)
+        {
+            todoPage.ReleaseResources();
+            TodoPage = null;
             released++;
         }
         OrchestratorCard = null;

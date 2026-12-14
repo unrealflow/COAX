@@ -41,6 +41,22 @@ public sealed class McpPolicyTests
     }
 
     [Fact]
+    public void TodoToolsReadOnlyExceptListAndGet()
+    {
+        Assert.False(McpPolicy.RequiresWrite("chatacp-todo", "todo_list", new JsonObject()));
+        Assert.False(McpPolicy.RequiresWrite("chatacp-todo", "todo_get",
+            new JsonObject { ["id"] = "todo-1" }));
+        Assert.True(McpPolicy.RequiresWrite("chatacp-todo", "todo_note",
+            new JsonObject { ["id"] = "todo-1", ["text"] = "x" }));
+        Assert.True(McpPolicy.RequiresWrite("chatacp-todo", "todo_complete",
+            new JsonObject { ["id"] = "todo-1" }));
+        Assert.True(McpPolicy.RequiresWrite("chatacp-todo", "todo_block",
+            new JsonObject { ["id"] = "todo-1" }));
+        Assert.True(McpPolicy.RequiresWrite("chatacp-todo", "todo_append_check",
+            new JsonObject { ["id"] = "todo-1" }));
+    }
+
+    [Fact]
     public void WorkerCallerReadOnlyByDefault()
     {
         Assert.False(McpPolicy.CanWrite(McpPolicy.WorkerCaller, allowWorkerSpawn: false));
@@ -86,6 +102,7 @@ public sealed class McpPolicyTests
     public async Task BridgeSeparatesPrimaryAndWorkerTokens()
     {
         await using var bridge = new McpBridge(Environment.CurrentDirectory, "probe-token",
+            (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),

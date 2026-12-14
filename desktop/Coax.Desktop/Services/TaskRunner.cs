@@ -183,10 +183,12 @@ public sealed class TaskRunner
             RedirectStandardInput = options.InputText is not null,
             UseShellExecute = false,
             CreateNoWindow = true,
-            StandardInputEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        // StandardInputEncoding 只在 stdin 被重定向时才允许设置，否则 Process.Start 直接抛
+        // InvalidOperationException（不写 stdin 的命令全部启动失败）。
+        if (psi.RedirectStandardInput) psi.StandardInputEncoding = Encoding.UTF8;
         if (env is not null)
         {
             foreach (var kv in env) psi.Environment[kv.Key] = Expand(kv.Value, env);

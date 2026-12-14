@@ -1,0 +1,729 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Todo;
+using Coax.Desktop.Services.Ui;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// 工作区级「TODO」顶层页（设计文档 §13）：自动驾驶状态条 + 队列分区 + 新建 / 编辑抽屉。
+/// 数据源是 <see cref="TodoStore"/>（<c>.wci/todo/queue.json</c>），写操作统一放到后台线程
+/// （写盘会在锁上阻塞轮询，UI 线程不取锁）。
+/// </summary>
+public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
+{
+    private readonly TodoStore _store;
+    private readonly Func<TodoAutopilot?> _autopilot;
+    private readonly Action<string>? _openSession;
+    private readonly Action? _close;
+    private readonly IUiDispatcher _ui;
+    private readonly IUiTimer _timer;
+    private bool _frozen;
+    private bool _subscribed;
+
+    public TodoPageViewModel(TodoStore store, Func<TodoAutopilot?> autopilot,
+        Action<string>? openSession = null, Action? close = null,
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
+    {
+        _store = store;
+        _autopilot = autopilot;
+        _openSession = openSession;
+        _close = close;
+        _ui = ui ?? UiDefaults.Ui;
+        _timer = (scheduler ?? UiDefaults.Scheduler).Create(TimeSpan.FromMilliseconds(500), OnTick);
+        _timer.Stop();
+        Refresh();
+    }
+
+    // ── 生命周期 ──
+
+    public bool IsFrozen
+    {
+        get => _frozen;
+        set
+        {
+            if (_frozen == value) return;
+            _frozen = value;
+            if (value)
+            {
+                _timer.Stop();
+                Unsubscribe();
+            }
+            else
+            {
+                Refresh();
+                if (IsOpen) _timer.Start();
+            }
+        }
+    }
+
+    public void ReleaseResources()
+    {
+        _timer.Stop();
+        Unsubscribe();
+    }
+
+    /// <summary>页面是否可见：可见时每 500 ms 刷一次调度器快照（倒计时 / 当前项）。</summary>
+    public bool IsOpen { get; private set; }
+
+    /// <summary>顶层页打开时调用：刷一次并挂上调度器变化与轮询计时器。</summary>
+    public void Open()
+    {
+        IsOpen = true;
+        Subscribe();
+        Refresh();
+        if (!_frozen) _timer.Start();
+    }
+
+    /// <summary>页面关闭（或切走）时调用。</summary>
+    public void ClosePage()
+    {
+        IsOpen = false;
+        _timer.Stop();
+    }
+
+    private void Subscribe()
+    {
+        if (_subscribed) return;
+        if (_autopilot() is { } autopilot)
+        {
+            autopilot.Changed += OnTick;
+            _subscribed = true;
+        }
+    }
+
+    private void Unsubscribe()
+    {
+        if (!_subscribed) return;
+        if (_autopilot() is { } autopilot) autopilot.Changed -= OnTick;
+        _subscribed = false;
+    }
+
+    private volatile bool _dirty;
+
+    private void OnTick()
+    {
+        if (_frozen || !IsOpen) return;
+        if (_dirty) { _dirty = false; Refresh(); return; }
+        RefreshHeader();
+    }
+
+    /// <summary>队列在别处被改（MCP / 别的页面）：只置脏标记，下一拍刷新。</summary>
+    public void MarkDirty() => _dirty = true;
+
+    // ── 列表 ──
+
+    public ObservableCollection<TodoRowViewModel> NeedsYou { get; } = [];
+
+    public ObservableCollection<TodoRowViewModel> Running { get; } = [];
+
+    public ObservableCollection<TodoRowViewModel> Pending { get; } = [];
+
+    public ObservableCollection<TodoRowViewModel> Done { get; } = [];
+
+    [ObservableProperty]
+    private bool _showDone;
+
+    [ObservableProperty]
+    private string _statusText = "";
+
+    [ObservableProperty]
+    private string _loadErrorText = "";
+
+    public bool HasLoadError => LoadErrorText.Length > 0;
+
+    [ObservableProperty]
+    private string _phaseText = "自动驾驶：未启动";
+
+    [ObservableProperty]
+    private string _phaseHint = "";
+
+    [ObservableProperty]
+    private string _statsText = "";
+
+    [ObservableProperty]
+    private string _idleText = "";
+
+    [ObservableProperty]
+    private string _autopilotToggleText = "自动驾驶已关闭";
+
+    [ObservableProperty]
+    private bool _autopilotEnabled;
+
+    public bool HasNeedsYou => NeedsYou.Count > 0;
+
+    public bool HasRunning => Running.Count > 0;
+
+    public bool HasPending => Pending.Count > 0;
+
+    public bool HasDone => Done.Count > 0;
+
+    public bool IsEmpty => !HasNeedsYou && !HasRunning && !HasPending;
+
+    public string DoneHeader => $"已完成 ({Done.Count})";
+
+    public string NeedsYouHeader => $"需你处理 ({NeedsYou.Count})";
+
+    public string RunningHeader => $"进行中 ({Running.Count})";
+
+    public string PendingHeader => $"待做 ({Pending.Count})";
+
+    partial void OnShowDoneChanged(bool value) => Refresh();
+
+    [RelayCommand]
+    private void ToggleDone() => ShowDone = !ShowDone;
+
+    [RelayCommand]
+    private void Close() => _close?.Invoke();
+
+    [RelayCommand]
+    private void Refresh()
+    {
+        if (_frozen) return;
+        var snapshot = _store.Load();
+        LoadErrorText = snapshot.LoadError ?? "";
+        var autopilot = _autopilot();
+        NeedsYou.Clear();
+        Running.Clear();
+        Pending.Clear();
+        Done.Clear();
+        var ordered = snapshot.Items
+            .OrderBy(i => i.Status is TodoStatus.Done ? 1 : 0)
+            .ThenBy(i => i.Order)
+            .ThenBy(i => i.CreatedAt)
+            .ToList();
+        foreach (var item in ordered)
+        {
+            var row = new TodoRowViewModel(item, autopilot);
+            switch (item.Status)
+            {
+                case TodoStatus.Running:
+                    Running.Add(row);
+                    break;
+                case TodoStatus.Done:
+                    Done.Add(row);
+                    break;
+                case TodoStatus.Blocked:
+                case TodoStatus.Failed:
+                    NeedsYou.Add(row);
+                    break;
+                default:
+                    Pending.Add(row);
+                    break;
+            }
+        }
+        StatsText = snapshot.LoadError is null ? snapshot.Stats.Summary : "队列不可用（已隔离）";
+        OnPropertyChanged(nameof(HasNeedsYou));
+        OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(HasPending));
+        OnPropertyChanged(nameof(HasDone));
+        OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(HasLoadError));
+        OnPropertyChanged(nameof(DoneHeader));
+        OnPropertyChanged(nameof(NeedsYouHeader));
+        OnPropertyChanged(nameof(RunningHeader));
+        OnPropertyChanged(nameof(PendingHeader));
+        RefreshHeader();
+    }
+
+    private void RefreshHeader()
+    {
+        var settings = TodoPolicy.Read();
+        AutopilotEnabled = settings.Enabled;
+        AutopilotToggleText = settings.Enabled ? "自动驾驶已开启" : "自动驾驶已关闭（配置 todoAutopilot.enabled）";
+        var autopilot = _autopilot();
+        if (autopilot is null)
+        {
+            PhaseText = settings.Enabled ? "自动驾驶：本工作区运行时未建立" : "自动驾驶：已关闭";
+            PhaseHint = "起一个 agent 或打开本页后，工作区运行时会承载调度器。";
+            IdleText = "";
+            return;
+        }
+        var snapshot = autopilot.Snapshot();
+        PhaseText = "自动驾驶：" + DescribePhase(snapshot.Phase);
+        PhaseHint = snapshot.Reason;
+        var idle = TimeSpan.FromSeconds(Math.Max(0, snapshot.IdleSeconds));
+        IdleText = $"当前空闲 {(int)idle.TotalMinutes} 分钟 · 阈值 {settings.IdleMinutes} 分钟";
+        if (snapshot.NextCheckAtUtc is { } next)
+        {
+            var wait = next - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero) IdleText += $" · 下一拍 {(int)Math.Ceiling(wait.TotalSeconds)} s";
+        }
+        if (snapshot.LastError is { Length: > 0 } error) PhaseHint += " · 最近错误：" + error;
+    }
+
+    private static string DescribePhase(TodoAutopilotPhase phase) => phase switch
+    {
+        TodoAutopilotPhase.Disabled => "已关闭",
+        TodoAutopilotPhase.WaitingForIdle => "等待接管",
+        TodoAutopilotPhase.WaitingForWorkspace => "让位（等待工作区空闲）",
+        TodoAutopilotPhase.Running => "执行中",
+        TodoAutopilotPhase.FinishingThenYield => "执行中 · 本项完成后暂停",
+        TodoAutopilotPhase.Paused => "已暂停（人工）",
+        TodoAutopilotPhase.Idle => "空闲（队列为空）",
+        TodoAutopilotPhase.FollowOtherInstance => "另一实例在调度",
+        _ => phase.ToString(),
+    };
+
+    // ── 自动驾驶控制 ──
+
+    [RelayCommand]
+    private void TakeoverNow()
+    {
+        if (_autopilot() is not { } autopilot)
+        {
+            StatusText = "本工作区运行时未建立：先起一个 agent";
+            return;
+        }
+        autopilot.TakeoverNow();
+        StatusText = "已请求立即接管（仍遵守互斥与回合上限）";
+        RefreshHeader();
+    }
+
+    [RelayCommand]
+    private void PauseAutopilot()
+    {
+        if (_autopilot() is not { } autopilot) return;
+        autopilot.Pause();
+        StatusText = "已暂停：当前回合跑完后停止";
+        RefreshHeader();
+    }
+
+    [RelayCommand]
+    private void ResumeAutopilot()
+    {
+        if (_autopilot() is not { } autopilot) return;
+        autopilot.Resume();
+        StatusText = "已恢复：等待下一次接管";
+        RefreshHeader();
+    }
+
+    [RelayCommand]
+    private void InterruptAutopilot()
+    {
+        if (_autopilot() is not { } autopilot) return;
+        autopilot.Interrupt();
+        StatusText = "已中断在途回合";
+        RefreshHeader();
+    }
+
+    // ── 行操作 ──
+
+    [RelayCommand]
+    private async Task RetryAsync(TodoRowViewModel? row)
+    {
+        if (row is null) return;
+        var error = await WriteAsync(store => { store.Requeue(row.Id, out var e); return e; });
+        StatusText = error ?? $"已重新入队 {row.ShortId}（按顺序等待接管）";
+    }
+
+    [RelayCommand]
+    private async Task CancelTodoAsync(TodoRowViewModel? row)
+    {
+        if (row is null) return;
+        var error = await WriteAsync(store => store.Cancel(row.Id, "user") ? null : "取消失败");
+        StatusText = error ?? $"已取消 {row.ShortId}";
+    }
+
+    [RelayCommand]
+    private async Task DeleteTodoAsync(TodoRowViewModel? row)
+    {
+        if (row is null) return;
+        var error = await WriteAsync(store => { store.DeleteTodo(row.Id, out var e); return e; });
+        StatusText = error ?? $"已删除 {row.ShortId}";
+    }
+
+    [RelayCommand]
+    private async Task MoveUpAsync(TodoRowViewModel? row) => await MoveAsync(row, -1);
+
+    [RelayCommand]
+    private async Task MoveDownAsync(TodoRowViewModel? row) => await MoveAsync(row, +1);
+
+    private async Task MoveAsync(TodoRowViewModel? row, int delta)
+    {
+        if (row is null) return;
+        var items = _store.Load().Items
+            .Where(i => i.Status is TodoStatus.Pending or TodoStatus.Paused)
+            .OrderBy(i => i.Order).ThenBy(i => i.CreatedAt).ToList();
+        var index = items.FindIndex(i => i.Id == row.Id);
+        if (index < 0) return;
+        var target = index + delta;
+        if (target < 0 || target >= items.Count) return;
+        // 交换两行的顺序字段；相同的 Order 用位次补齐，避免整队重排。
+        for (var i = 0; i < items.Count; i++) items[i].Order = i;
+        (items[index].Order, items[target].Order) = (items[target].Order, items[index].Order);
+        var moved = items[index];
+        var neighbour = items[target];
+        var error = await WriteAsync(store =>
+        {
+            if (!store.UpdateTodo(moved.Id, item => item.Order = moved.Order, out var first))
+                return first ?? "顺序写入失败";
+            if (!store.UpdateTodo(neighbour.Id, item => item.Order = neighbour.Order, out var second))
+                return second ?? "顺序写入失败";
+            return null;
+        });
+        StatusText = error ?? "顺序已更新";
+    }
+
+    [RelayCommand]
+    private void OpenSession(TodoRowViewModel? row)
+    {
+        if (row is null || !row.HasSession) return;
+        _openSession?.Invoke(row.SessionLocalId);
+    }
+
+    // ── 新建 / 编辑抽屉 ──
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DrawerTitle))]
+    private bool _drawerOpen;
+
+    [ObservableProperty]
+    private string _editingId = "";
+
+    [ObservableProperty]
+    private string _draftTitle = "";
+
+    [ObservableProperty]
+    private string _draftBody = "";
+
+    [ObservableProperty]
+    private string _draftAcceptance = "";
+
+    [ObservableProperty]
+    private string _draftChecks = "";
+
+    [ObservableProperty]
+    private string _draftHandoff = "";
+
+    [ObservableProperty]
+    private int _draftOrder;
+
+    [ObservableProperty]
+    private string _draftError = "";
+
+    public string DrawerTitle => EditingId.Length > 0 ? "编辑 TODO" : "新建 TODO";
+
+    public string ChecksHint =>
+        "每行一条，例如：command: dotnet test --filter Login => 0\nfile: src/Auth/LoginView.axaml contains TODO";
+
+    [RelayCommand]
+    private void NewTodo()
+    {
+        EditingId = "";
+        DraftTitle = "";
+        DraftBody = "";
+        DraftAcceptance = "";
+        DraftChecks = "";
+        DraftHandoff = "";
+        DraftOrder = NextOrder();
+        DraftError = "";
+        DrawerOpen = true;
+    }
+
+    [RelayCommand]
+    private void EditTodo(TodoRowViewModel? row)
+    {
+        if (row is null) return;
+        var item = row.Item;
+        EditingId = item.Id;
+        DraftTitle = item.Title;
+        DraftBody = item.Body;
+        DraftAcceptance = item.Acceptance ?? "";
+        DraftChecks = FormatChecks(item.Checks);
+        DraftHandoff = item.Handoff ?? "";
+        DraftOrder = item.Order;
+        DraftError = "";
+        DrawerOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseDrawer()
+    {
+        DrawerOpen = false;
+        DraftError = "";
+    }
+
+    [RelayCommand]
+    private async Task SaveAsync()
+    {
+        var title = DraftTitle.Trim();
+        var body = DraftBody.Trim();
+        if (title.Length == 0 && body.Length == 0) { DraftError = "标题与原文至少填一项"; return; }
+        if (!TryParseChecks(DraftChecks, out var checks, out var checkError))
+        {
+            DraftError = checkError ?? "检查项格式不对";
+            return;
+        }
+        var acceptance = string.IsNullOrWhiteSpace(DraftAcceptance) ? null : DraftAcceptance.Trim();
+        var handoff = string.IsNullOrWhiteSpace(DraftHandoff) ? null : DraftHandoff.Trim();
+        string? error;
+        if (EditingId.Length > 0)
+        {
+            var id = EditingId;
+            var order = Math.Max(0, DraftOrder);
+            error = await WriteAsync(store => store.UpdateTodo(id, item =>
+            {
+                item.Title = title;
+                item.Body = body;
+                item.Acceptance = acceptance;
+                item.Checks = [.. checks.Select(c => c.Clone())];
+                item.Handoff = handoff;
+                item.Order = order;
+            }, out var e) ? null : e ?? "保存失败");
+        }
+        else
+        {
+            var order = Math.Max(0, DraftOrder);
+            error = await WriteAsync(store =>
+            {
+                if (!store.AddTodo(title, body, acceptance, checks, order, TodoOrigin.Manual,
+                        out _, out var e)) return e ?? "写入失败";
+                return null;
+            });
+        }
+        if (error is not null)
+        {
+            DraftError = error;
+            return;
+        }
+        StatusText = EditingId.Length > 0 ? "已保存" : "已加入队列";
+        DrawerOpen = false;
+        Refresh();
+    }
+
+    // ── Markdown 粘贴导入 ──
+
+    [ObservableProperty]
+    private bool _importOpen;
+
+    [ObservableProperty]
+    private string _importText = "";
+
+    [ObservableProperty]
+    private string _importError = "";
+
+    [RelayCommand]
+    private void OpenImport()
+    {
+        ImportText = "";
+        ImportError = "";
+        ImportOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseImport() => ImportOpen = false;
+
+    [RelayCommand]
+    private async Task ImportAsync()
+    {
+        var lines = ImportText.Replace("\r", "").Split('\n');
+        var titles = new List<string>();
+        foreach (var line in lines)
+        {
+            var match = Regex.Match(line, @"^\s*(?:[-*+]|\d+[.)])\s*\[(?: |x|X)\]\s+(.+)$");
+            if (match.Success && match.Groups[1].Value.Trim() is { Length: > 0 } title) titles.Add(title);
+        }
+        if (titles.Count == 0)
+        {
+            ImportError = "没有识别到 Markdown 复选框行（- [ ] 内容）";
+            return;
+        }
+        var order = NextOrder();
+        string? error = null;
+        await Task.Run(() =>
+        {
+            foreach (var title in titles.Take(200))
+            {
+                _store.AddTodo(title, title, null, null, order++, TodoOrigin.Manual, out _, out var e);
+                if (e is not null) error = e;
+            }
+        });
+        if (error is not null)
+        {
+            ImportError = error;
+            return;
+        }
+        ImportOpen = false;
+        StatusText = $"已导入 {titles.Count} 条";
+        Refresh();
+    }
+
+    // ── 设置抽屉 ──
+
+    [ObservableProperty]
+    private bool _settingsOpen;
+
+    [ObservableProperty]
+    private bool _settingsEnabled;
+
+    [ObservableProperty]
+    private string _settingsIdleMinutes = "30";
+
+    [ObservableProperty]
+    private string _settingsMaxTurns = "6";
+
+    [ObservableProperty]
+    private string _settingsSessionModel = "";
+
+    [ObservableProperty]
+    private string _settingsAgentPreset = "";
+
+    [ObservableProperty]
+    private string _settingsQuietHours = "";
+
+    [ObservableProperty]
+    private bool _settingsAllowDirtyStart;
+
+    [ObservableProperty]
+    private bool _settingsAllowHostRerun = true;
+
+    [ObservableProperty]
+    private string _settingsError = "";
+
+    [RelayCommand]
+    private void OpenSettings()
+    {
+        var settings = TodoPolicy.Read();
+        SettingsEnabled = settings.Enabled;
+        SettingsIdleMinutes = settings.IdleMinutes.ToString();
+        SettingsMaxTurns = settings.MaxTurnsPerTodo.ToString();
+        SettingsAllowDirtyStart = settings.AllowDirtyStart;
+        SettingsAllowHostRerun = settings.AllowHostRerunCommands;
+        SettingsSessionModel = settings.SessionModel ?? "";
+        SettingsAgentPreset = settings.AgentPreset ?? "";
+        SettingsQuietHours = settings.QuietHours ?? "";
+        SettingsError = "";
+        SettingsOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseSettings() => SettingsOpen = false;
+
+    [RelayCommand]
+    private void SaveSettings()
+    {
+        var current = TodoPolicy.Read();
+        if (!int.TryParse(SettingsIdleMinutes.Trim(), out var idle) || idle is < 1 or > 240)
+        {
+            SettingsError = "空闲阈值应为 1–240 分钟";
+            return;
+        }
+        if (!int.TryParse(SettingsMaxTurns.Trim(), out var turns) || turns is < 1 or > 20)
+        {
+            SettingsError = "回合上限应为 1–20";
+            return;
+        }
+        try
+        {
+            TodoPolicy.Save(current with
+            {
+                Enabled = SettingsEnabled,
+                IdleMinutes = idle,
+                MaxTurnsPerTodo = turns,
+                AllowDirtyStart = SettingsAllowDirtyStart,
+                AllowHostRerunCommands = SettingsAllowHostRerun,
+                SessionModel = string.IsNullOrWhiteSpace(SettingsSessionModel) ? null : SettingsSessionModel.Trim(),
+                AgentPreset = string.IsNullOrWhiteSpace(SettingsAgentPreset) ? null : SettingsAgentPreset.Trim(),
+                QuietHours = TodoPolicy.NormalizeQuietHours(SettingsQuietHours),
+            });
+        }
+        catch (Exception ex)
+        {
+            SettingsError = "写入失败：" + ex.Message;
+            return;
+        }
+        if (SettingsEnabled) _ = Task.Run(() => _autopilot()?.Start());
+        SettingsOpen = false;
+        StatusText = SettingsEnabled ? "设置已保存，自动驾驶已开启" : "设置已保存，自动驾驶已关闭";
+        RefreshHeader();
+    }
+
+    // ── 工具 ──
+
+    private async Task<string?> WriteAsync(Func<TodoStore, string?> op)
+    {
+        string? error = null;
+        await Task.Run(() => error = op(_store));
+        Refresh();
+        return error;
+    }
+
+    private int NextOrder()
+    {
+        var items = _store.Load().Items.Where(i => i.Status == TodoStatus.Pending);
+        return items.Select(i => i.Order).DefaultIfEmpty(0).Max() + 1;
+    }
+
+    private static string FormatChecks(IReadOnlyList<TodoCheck> checks) =>
+        string.Join("\n", checks.Select(c => c.Kind == TodoCheckKind.Command
+            ? $"command: {c.Command} => {c.ExpectExit ?? 0}"
+            : $"file: {c.Path} {(c.Expect == TodoExpectation.Absent ? "absent" : "contains")} {c.Pattern}"));
+
+    private static bool TryParseChecks(string text, out List<TodoCheck> checks, out string? error)
+    {
+        checks = [];
+        error = null;
+        foreach (var raw in text.Replace("\r", "").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (line.StartsWith("command:", StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = line["command:".Length..].Trim();
+                var expect = 0;
+                var arrow = rest.LastIndexOf("=>", StringComparison.Ordinal);
+                if (arrow >= 0)
+                {
+                    var tail = rest[(arrow + 2)..].Trim();
+                    if (int.TryParse(tail, out var parsed)) expect = parsed;
+                    rest = rest[..arrow].Trim();
+                }
+                if (rest.Length == 0)
+                {
+                    error = "command 检查项缺少命令";
+                    return false;
+                }
+                checks.Add(new TodoCheck { Kind = TodoCheckKind.Command, Command = rest, ExpectExit = expect });
+                continue;
+            }
+            if (line.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = line["file:".Length..].Trim();
+                var expectAbsent = rest.Contains(" absent ", StringComparison.OrdinalIgnoreCase);
+                var separator = expectAbsent ? " absent " : " contains ";
+                var at = rest.IndexOf(separator, StringComparison.OrdinalIgnoreCase);
+                if (at < 0)
+                {
+                    error = "file 检查项应写成：file: <路径> contains|absent <文本>";
+                    return false;
+                }
+                var path = rest[..at].Trim();
+                var pattern = rest[(at + separator.Length)..].Trim();
+                if (path.Length == 0 || pattern.Length == 0)
+                {
+                    error = "file 检查项的路径与文本都要填";
+                    return false;
+                }
+                checks.Add(new TodoCheck
+                {
+                    Kind = TodoCheckKind.FileContains,
+                    Path = path,
+                    Pattern = pattern,
+                    Expect = expectAbsent ? TodoExpectation.Absent : TodoExpectation.Present,
+                });
+                continue;
+            }
+            error = "无法识别的检查项：" + line;
+            return false;
+        }
+        return true;
+    }
+}

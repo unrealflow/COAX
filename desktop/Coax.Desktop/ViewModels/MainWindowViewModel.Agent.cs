@@ -675,9 +675,11 @@ public partial class MainWindowViewModel
         StartTrace.Mark($"session.autostart.reload.close stale={stale.Count}");
     }
 
-    private Task<bool> CreateSessionAsync(string? loadSessionId, string? title = null,
-        string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null)
-        => SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt, replacing);
+    private async Task<bool> CreateSessionAsync(string? loadSessionId, string? title = null,
+        string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
+        AgentPreset? agentPreset = null)
+        => await SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt,
+            replacing, agentPreset) is not null;
 
     /// <summary>恢复失败：把旧会话项放回原来的位置，保留它的排队消息、会话流与标签。</summary>
     private void RestoreReclaimedRuntime(WorkspaceState workspace, SessionRuntime old, int index, Exception error)
@@ -1386,6 +1388,8 @@ public partial class MainWindowViewModel
         var injectToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true;
         var allowSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false;
         if (workersEnabled && (injectToPrimary || allowSpawn)) names.Add("chatacp-workers");
+        // TODO 自动驾驶工具面只下发 primary（worker 身份按写工具拒绝）。
+        names.Add("chatacp-todo");
         return names;
     }
 

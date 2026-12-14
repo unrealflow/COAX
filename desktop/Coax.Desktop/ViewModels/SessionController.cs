@@ -134,28 +134,30 @@ public sealed class SessionController
     /// 返回 false 表示没有起进程（进程额度已满 / 启动失败），调用方据此保持原状态。
     /// </para>
     /// </summary>
-    public static async Task<bool> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
+    /// <returns>建好的会话运行时；null 表示没有起进程（额度已满 / 启动失败）。</returns>
+    public static async Task<SessionRuntime?> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
         string? loadSessionId, string? title = null, string? autoRunPrompt = null,
-        SessionRuntime? replacing = null)
+        SessionRuntime? replacing = null, AgentPreset? agentPreset = null)
     {
         StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd}");
         // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
         // 后台工作区建会话时不能读页头当前值（那是另一个工作区的选择）。
-        var preset = replacing?.AgentPreset ?? workspace.SelectedAgent ?? host.CurrentAgentPreset;
+        // 自动驾驶显式带 preset：与页头选择无关，也不回写页头。
+        var preset = agentPreset ?? replacing?.AgentPreset ?? workspace.SelectedAgent ?? host.CurrentAgentPreset;
         // 客户端级硬上限：所有驻留工作区的会话一起算，先回收空闲会话，仍无位置就不起进程。
         // 不在这里 ConfigureAwait(false)：紧接着要改会话列表与活动会话，必须留在 UI 线程。
         if (!await host.EnforceSessionCapAsync(needSlot: true))
         {
             if (replacing is not null) replacing.Rehydrating = false;
             host.OnSessionCapReached(showToast: true);
-            return false;
+            return null;
         }
         // 进程额度与每会话内存预算一起占：字节预算满时和进程满额走同一条失败 / 回收路径。
         if (!ProcessBudget.Shared.TryAcquire(out var lease, SessionMemoryBudget.PerSessionReservedBytes))
         {
             if (replacing is not null) replacing.Rehydrating = false;
             host.OnSessionCapReached(showToast: false);
-            return false;
+            return null;
         }
 
         host.RememberAgentPreset(workspace, preset);
@@ -280,7 +282,7 @@ public sealed class SessionController
             // 恢复成功才退役旧项：新连接已经可用，排队消息与续跑计数迁到新会话。
             if (replacing is not null)
                 await host.RetireReplacedRuntimeAsync(workspace, replacing, runtime).ConfigureAwait(true);
-            return true;
+            return runtime;
         }
         catch (Exception ex)
         {
@@ -296,10 +298,10 @@ public sealed class SessionController
                 try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
                 try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
                 await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
-                return false;
+                return null;
             }
             host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
-            return false;
+            return null;
         }
     }
 

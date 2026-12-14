@@ -167,6 +167,19 @@ public sealed class WorkerPool : IAsyncDisposable
     public IReadOnlyList<WorkerListItem> List() =>
         _slots.Values.OrderBy(s => s.Id, StringComparer.Ordinal).Select(ToListItem).ToList();
 
+    /// <summary>只读：是否有 worker 正处于 workflow / 编排派发的细调等待（工作区在写盘）。</summary>
+    public bool AnyWorkflowWait()
+    {
+        foreach (var slot in _slots.Values)
+        {
+            lock (slot)
+            {
+                if (slot.WorkflowWait) return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// 复核回路的数据接缝：只暴露 List / Resolve / Create / Send / Remove，
     /// 回路拿不到整池，服务级测试也只需脚本化这五个动作。

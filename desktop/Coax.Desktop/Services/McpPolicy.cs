@@ -27,6 +27,8 @@ public static class McpPolicy
     {
         if (server == "chatacp-workers") return tool == "workers" && IsMutatingWorkerAction(args);
         if (server == "chatacp-wci") return tool == "wci_search" && IsMutatingWciMode(args);
+        // TODO 自动驾驶：list / get 只读，其余（note / complete / block / append_check）都会写队列。
+        if (server == "chatacp-todo") return tool is not ("todo_list" or "todo_get");
         if (server == "chatacp-tools")
         {
             if (tool == "change_snapshot") return (Json.StrOf(args, "action") ?? "list") != "list";
