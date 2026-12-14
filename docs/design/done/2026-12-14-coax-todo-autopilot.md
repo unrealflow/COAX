@@ -1045,4 +1045,4 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 | P2-4 | `enabled=false` 时 `LoopAsync` 仍先 `LoadAndMigrate` 写盘 | 迁移挪到 `settings.Enabled` 之后，关闭状态零写盘 |
 | P2-5 | §23.5 覆盖声明与实际不符 | 更正为 disabled / 额度满 / 连续启动失败 / 非 git 无进展；六个忙口径与第 4 条明确标为未覆盖 |
 
-复审结论：PASS（P0 0 / P1 0）。PASS 后顺手处理三条 P2：`BlockAfterSessionFailures` 先复核条目状态并检查 `Block` 返回值（避免覆盖用户取消 / agent 阻塞）；升级时一并清 `_noProgressStreak` / `_pendingRejection`；删除只写字段 `_progressFingerprint` 及其每回合白跑的一次全工作区指纹遍历。§22.6 的 `Blocked` 来源同步补上「连续 5 次会话启动失败」。
+复审结论：PASS（P0 0 / P1 0）。PASS 后顺手处理三条 P2：`BlockAfterSessionFailures` 先复核条目状态并检查 `Block` 返回值（避免覆盖用户取消 / agent 阻塞）；升级时一并清 `_noProgressStreak` / `_pendingRejection`；删除只写字段 `_progressFingerprint` 及其每回合白跑的一次全工作区指纹遍历。§22.6 的 `Blocked` 来源同步补上「连续 5 次会话启动失败」。收尾提交 `c6d6386` 的 delta 复审同样 PASS；唯一残留是两条 bail-out 分支沿用调用方通用文案，状态条最多 10 s 后自动纠正（纯显示层）。
