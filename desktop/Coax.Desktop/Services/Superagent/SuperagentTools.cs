@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Enumeration;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services.Todo;
@@ -111,13 +109,11 @@ public sealed class SuperagentTools
 {
     public const int DefaultMaxBytes = 256 * 1024;
     public const int MaxReadBytes = 1024 * 1024;
-    public const int DefaultGrepResults = 50;
-    public const int MaxGrepResults = 200;
+    public const int DefaultGrepResults = SuperagentGrep.DefaultLimit;
+    public const int MaxGrepResults = SuperagentGrep.MaxLimit;
     public const int MaxTodos = 50;
     public const int DefaultAutomationLimit = 100;
     public const int MaxAutomationRows = 500;
-
-    private static readonly string[] SkippedDirectories = [".git", "bin", "obj", "node_modules", ".vs", "artifacts"];
 
     private readonly ISuperagentToolHost _host;
     private readonly CoaxCommandRegistry _registry;
@@ -147,7 +143,8 @@ public sealed class SuperagentTools
             "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
         AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
         AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
-        AIFunctionFactory.Create(GrepAsync, "grep", "在工作区内按正则搜索文件内容。"),
+        AIFunctionFactory.Create(GrepAsync, "grep",
+            "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。"),
         AIFunctionFactory.Create(CreateSessionAsync, "create_session",
             "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
             "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
@@ -320,77 +317,34 @@ public sealed class SuperagentTools
         }
     }
 
+    /// <summary>内容检索：默认走 ripgrep（尊重 .gitignore），rg 缺失时按 COAX_GREP_ENGINE 报错或回退内置扫描器。</summary>
     internal async Task<string> GrepAsync(string workspace, string pattern,
         string? glob = null, int maxResults = DefaultGrepResults, CancellationToken ct = default)
     {
         if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
-        Regex regex;
-        try { regex = new Regex(pattern, RegexOptions.Compiled, TimeSpan.FromMilliseconds(250)); }
-        catch (Exception ex) { return Fail("PATTERN_INVALID", "正则无效：" + ex.Message); }
 
-        var limit = Math.Clamp(maxResults, 1, MaxGrepResults);
-        var hits = new JsonArray();
-        try
-        {
-            foreach (var file in EnumerateFiles(root, glob))
-            {
-                if (hits.Count >= limit) break;
-                if (ct.IsCancellationRequested) break;
-                FileInfo info;
-                try { info = new FileInfo(file); } catch (Exception) { continue; }
-                if (!info.Exists || info.Length > 8 * 1024 * 1024) continue;
-                string text;
-                try { text = File.ReadAllText(file, Encoding.UTF8); } catch (Exception) { continue; }
-                var lines = text.Split('\n');
-                for (var i = 0; i < lines.Length && hits.Count < limit; i++)
-                {
-                    if (!regex.IsMatch(lines[i])) continue;
-                    hits.Add((JsonNode)new JsonObject
-                    {
-                        ["path"] = Path.GetRelativePath(root, file).Replace('\\', '/'),
-                        ["line"] = i + 1,
-                        ["text"] = lines[i].Length <= 400 ? lines[i] : lines[i][..400] + "…",
-                    });
-                }
-            }
-            return Ok(new JsonObject { ["matches"] = hits, ["truncated"] = hits.Count >= limit });
-        }
-        catch (Exception ex)
-        {
-            return Fail("GREP_FAILED", "搜索失败：" + ex.Message);
-        }
-    }
+        var outcome = await SuperagentGrep.SearchAsync(root, pattern, glob, maxResults, ct).ConfigureAwait(false);
+        if (outcome.ErrorCode is { } code) return Fail(code, outcome.ErrorMessage ?? code);
 
-    private static IEnumerable<string> EnumerateFiles(string root, string? glob)
-    {
-        // 根的真实路径只解析一次；每个目录项再按真实路径校验（§4.2 符号链接边界）。
-        var realRoot = SuperagentPaths.RealRoot(root);
-        if (realRoot is null) yield break;
-        var stack = new Stack<string>();
-        stack.Push(root);
-        while (stack.Count > 0)
+        var matches = new JsonArray();
+        foreach (var hit in outcome.Hits)
         {
-            var dir = stack.Pop();
-            IEnumerable<string> entries;
-            try { entries = Directory.EnumerateFileSystemEntries(dir); }
-            catch (Exception) { continue; }
-            foreach (var entry in entries)
+            matches.Add((JsonNode)new JsonObject
             {
-                if (!SuperagentPaths.IsEntryInside(root, realRoot, entry)) continue;
-                if (Directory.Exists(entry))
-                {
-                    var name = Path.GetFileName(entry);
-                    if (SkippedDirectories.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-                    stack.Push(entry);
-                    continue;
-                }
-                if (!string.IsNullOrEmpty(glob) &&
-                    !FileSystemName.MatchesSimpleExpression(glob, Path.GetFileName(entry), ignoreCase: true))
-                    continue;
-                yield return entry;
-            }
+                ["path"] = hit.Path,
+                ["line"] = hit.Line,
+                ["text"] = hit.Text,
+            });
         }
+        var data = new JsonObject
+        {
+            ["matches"] = matches,
+            ["truncated"] = outcome.Truncated,
+            ["engine"] = outcome.Engine,
+        };
+        if (!string.IsNullOrEmpty(outcome.Warning)) data["warning"] = outcome.Warning;
+        return Ok(data);
     }
 
     // ───────────────────────────── 会话 ─────────────────────────────
