@@ -120,10 +120,12 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 
 - 单例 `SuperagentSession`：`AnthropicMessagesChatClient` + MAF `ChatClientAgent`；不用 `HarnessAgent`（避免 OTel / skills / 内置 todo 副作用）。
 - 系统提示：全局身份、工作区清单（label/path/active）、可用工具、硬约束（不读会话正文、每轮最多建 1 个、不伪造消息）。
-- 工具（首批 3 个）：
+- 工具（首批 4 个）：
   1. `list_workspaces()` → `[{label, path, active, busy, sessionCount}]`。
   2. `list_recent_sessions(workspace, limit=5)` → `[{id, title, updatedAt}]`，只读元数据。
-  3. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
+  3. `list_todos(workspace, status="needs-you", limit=20)` → `[{id, title, status, updatedAt, blockedReason}]`；
+     `status` 支持 `needs-you` / `pending` / `running` / `done` / `all`，只读、不返回正文，最多 50 条。
+  4. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
      `SendHostAsync`，沿用该工作区默认 `AgentPreset` / 模型与现有标题生成。
 - 单轮单请求：输入栏在回合进行中禁用发送，保留停止按钮；停止走现有取消路径。
 - 失败一律以内联助手消息呈现：模型未配置、工作区不存在、会话上限、额度满、创建失败；不建半成品会话、不重试。
@@ -154,7 +156,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 新建会话 | `SessionController.CreateAsync` + `SendHostAsync` + 现有 `AgentPreset` / 模型默认 |
 | 会话显示 / 输入 | 现有 Chat 视图、消息模型、输入栏、模型菜单、停止按钮 |
 | 自动标题 | 现有会话标题生成与替换管线 |
-| TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 口径 |
+| TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 口径（只读；写接口不暴露给 Super agent） |
 | 注意力 | 现有 `IAttentionService` |
 | 持久化 | 现有 `AtomicFile` |
 
@@ -181,6 +183,7 @@ Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发
   - 启动自动拉起：侧栏入口可见，Chat 可切到 Super。
   - 种一条 `Blocked` TODO：Super 会话出现提示、注意力中心新增、入口未读。
   - 说「在 COAX 新建会话修 X」：COAX 新增一条首条用户消息为 X 的普通会话，Chat 自动切过去；无第二套会话实现。
+  - 说「TODO 现在怎么样」：`list_todos` 返回状态列表，不包含正文；写操作一律拒绝。
   - 标题：截断 → 自动标题到达后替换。
   - 结果回报：派发会话起一个普通回合并完成，5 分钟内不操作 Coax → 会话行图标「等待回报」→「已回报」，Super 会话出现状态 +
     最后消息 + 链接；点击链接右侧栏文件面板打开 Markdown。
