@@ -77,6 +77,27 @@ public sealed class LayoutMathTests
     }
 
     [Fact]
+    public void MainPanelActiveReleasesDetailsColumnAndRestoresPreference()
+    {
+        var page = LayoutMath.Resolve(1600, 280, 720, sidebarCollapsed: false, detailsOpen: true,
+            detailsMaximized: false, narrowExpanded: false, mainPanelActive: true);
+
+        Assert.Equal(0, page.DetailsColumn, 0.5);
+        Assert.False(page.DetailsSuppressed);
+        Assert.False(page.Maximized);
+
+        // 顶层页期间最大化偏好不参与（返回 Conversation 后按原偏好恢复）。
+        var maximized = LayoutMath.Resolve(1600, 280, 720, sidebarCollapsed: false, detailsOpen: true,
+            detailsMaximized: true, narrowExpanded: false, mainPanelActive: true);
+        Assert.Equal(0, maximized.DetailsColumn, 0.5);
+        Assert.False(maximized.Maximized);
+
+        var back = LayoutMath.Resolve(1600, 280, 720, sidebarCollapsed: false, detailsOpen: true,
+            detailsMaximized: false, narrowExpanded: false, mainPanelActive: false);
+        Assert.Equal(720, back.DetailsColumn, 0.5);
+    }
+
+    [Fact]
     public void ClosedDetailsLeavesNoSuppressedHint()
     {
         var r = LayoutMath.Resolve(1600, 280, 720, sidebarCollapsed: false, detailsOpen: false,

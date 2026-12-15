@@ -93,6 +93,9 @@ public sealed class WorkbenchViewModelTests
 
         public void NotifyMainPanels() { }
 
+        public void ShowConversationPanel() { }
+        public bool MainPanelActive { get; set; }
+
         public void FlushTrajectoryIfDirty() { }
     }
 

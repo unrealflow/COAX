@@ -39,9 +39,12 @@ public static class LayoutMath
     /// <summary>
     /// 解析一帧的列宽。入参来自偏好值（持久化 / 拖动中）与窗口状态，输出不含任何副作用。
     /// <paramref name="narrowExpanded"/> 只在窄窗有意义：用户手动展开 = 覆盖层。
+    /// <paramref name="mainPanelActive"/>：顶层页（TODO / 自动化）占据主区时释放右栏列宽；
+    /// 不改 <paramref name="detailsOpen"/> 偏好，返回 Conversation 后按原偏好恢复。
     /// </summary>
     public static ResolvedLayout Resolve(double width, double sidebarPref, double detailsPref,
-        bool sidebarCollapsed, bool detailsOpen, bool detailsMaximized, bool narrowExpanded)
+        bool sidebarCollapsed, bool detailsOpen, bool detailsMaximized, bool narrowExpanded,
+        bool mainPanelActive = false)
     {
         if (!double.IsFinite(width) || width <= 0) width = 1440;
         var narrow = width < AutoCollapseBelow;
@@ -53,6 +56,11 @@ public static class LayoutMath
         var sidebar = overlay ? RailWidth : preference;
 
         var detailsMax = DetailsMaxFor(width, sidebar);
+
+        // 顶层页：中栏吃满剩余宽度，右栏列宽 0；最大化与收缩链都不参与（偏好保持原值）。
+        if (mainPanelActive)
+            return new ResolvedLayout(narrow, overlay, collapsed, false, preference, sidebar, 0, detailsMax, false);
+
         var details = detailsOpen ? Math.Clamp(detailsPref, DetailsMin, detailsMax) : 0;
 
         if (detailsMaximized && detailsOpen)

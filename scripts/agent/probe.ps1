@@ -63,6 +63,9 @@ $scenarios = [ordered]@{
     'terminal-soak'    = @{ Env = 'COAX_PROBE_TERMINAL_SOAK';       Value = '10'; Autorun = '列出当前目录文件' }
     'term-parity'      = @{ Env = 'COAX_PROBE_TERM_PARITY';         Value = '1'; Autorun = '列出当前目录文件' }
     'superagent'       = @{ Env = 'COAX_PROBE_SUPERAGENT';          Value = '1'; Autorun = '' }
+    'mainpanel'        = @{ Env = 'COAX_PROBE_MAINPANEL';          Value = '1'; Autorun = '' }
+    # 绑定 TODO 的派发（§3.3.1）：临工作区 + 真实 TodoStore，mock agent 不触网。
+    'todo-bound'       = @{ Env = 'COAX_PROBE_TODO_BOUND';          Value = '1'; Autorun = '' }
     # 真实模型档：仍走 COAX_PROBE_SUPERAGENT，但 Live=1 时回落真实模型目录 / 客户端（消耗 token，人工触发）。
     'superagent-live'  = @{ Env = 'COAX_PROBE_SUPERAGENT'; Value = '1';
                             ExtraEnv = @{ 'COAX_PROBE_SUPERAGENT_LIVE' = '1' }; Autorun = '' }
@@ -201,10 +204,10 @@ switch ($Command) {
         $code = $LASTEXITCODE
         # Super agent 探针：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
         # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-superagent-<8位hex>）补一次。
-        if ($Scenario -in @('superagent', 'superagent-live')) {
+        if ($Scenario -in @('superagent', 'superagent-live', 'todo-bound', 'mainpanel')) {
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
             foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
-                         Where-Object { $_.Name -match '^coax-superagent-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
+                         Where-Object { $_.Name -match '^coax-(?:superagent|mainpanel)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
                 # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
                 $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
                 if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }

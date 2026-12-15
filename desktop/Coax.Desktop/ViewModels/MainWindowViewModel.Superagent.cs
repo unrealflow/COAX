@@ -158,6 +158,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost
     [RelayCommand]
     private void ActivateSuperAgent()
     {
+        // 面板路由 §5.5：顶层页打开时任何会话类入口先回 Conversation，再切表面。
+        ShowMainPanel(MainPanel.Conversation);
         if (_superSurfaceActive)
         {
             // 已在 Super 表面：只把滚动 / 选区交给视图，不重写任何一份草稿。
@@ -394,31 +396,99 @@ public partial class MainWindowViewModel : ISuperagentToolHost
 
     void ISuperagentToolHost.SuperagentResetCreateLimit() => _superCreateSessionCount = 0;
 
-    async Task<SuperagentCreatedSessionInfo?> ISuperagentToolHost.SuperagentCreateSessionAsync(
-        string workspace, string prompt)
+    string? ISuperagentToolHost.SuperagentLatestUserText => _superSession?.LastUserText;
+
+    async Task<SuperagentSessionDispatch> ISuperagentToolHost.SuperagentCreateSessionAsync(
+        string workspace, string task, string? todoId)
     {
         // 每轮最多 1 个（§1）：工具与 coax_do("session.create") 都从这里过。
         if (_superCreateSessionCount >= 1)
         {
             AddLog("Super agent 本轮已创建过会话：限额 1 个/轮，请等本轮结束或用户发新消息", "superagent");
-            return null;
+            return new SuperagentSessionDispatch(null, "LIMIT_CREATE_SESSION", "一轮最多创建 1 个会话");
         }
-        if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(workspace).ConfigureAwait(true) is null)
-            return null;
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path)
+            return new SuperagentSessionDispatch(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        // 认领按目标工作区自己的队列判定（进入工作区之前），失败即返回，不接管自动驾驶会话。
+        return await CreateBoundSessionAsync(path, task, todoId).ConfigureAwait(true);
+    }
+
+    private async Task<SuperagentSessionDispatch> CreateBoundSessionAsync(string path, string task, string? todoId)
+    {
+        var store = TodoStoreFor(path);
+        TodoItem? claimedTodo = null;
+        if (!string.IsNullOrWhiteSpace(todoId))
+        {
+            var claim = SuperagentBoundTodoLifecycle.Claim(store, todoId, OtherTodoStores(path));
+            if (claim.Item is not { } item)
+                return new SuperagentSessionDispatch(null, claim.ErrorCode, claim.Message);
+            claimedTodo = item;
+        }
+
+        if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(path).ConfigureAwait(true) is null)
+        {
+            if (claimedTodo is not null) SuperagentBoundTodoLifecycle.Rollback(store, claimedTodo.Id);
+            return new SuperagentSessionDispatch(null, "WORKSPACE_NOT_FOUND", "工作区不可进入：" + path);
+        }
+
         var state = _state;
-        var title = TruncateTitle(prompt);
+        var title = TruncateTitle(task);
         // 与用户点击工作区新建完全同一条路径：真实用户回合由 autoRunPrompt 发出（host.IsActive 已为 true）。
         var runtime = await SessionController.CreateAsync(SessionHost, state,
-            loadSessionId: null, title: title, autoRunPrompt: prompt).ConfigureAwait(true);
-        if (runtime is null) return null;
+            loadSessionId: null, title: title, autoRunPrompt: task).ConfigureAwait(true);
+        if (runtime is null)
+        {
+            // 认领后建会话失败：回滚到 Paused，绝不留下 Running。
+            if (claimedTodo is not null) SuperagentBoundTodoLifecycle.Rollback(store, claimedTodo.Id);
+            return new SuperagentSessionDispatch(null, "SESSION_CREATE_FAILED",
+                "会话未创建（额度已满或 agent 启动失败）");
+        }
+
         _superCreateSessionCount++;
+        if (claimedTodo is not null)
+        {
+            runtime.BoundTodoId = claimedTodo.Id;
+            // CreateAsync 返回时首回合已经结束：立刻按「回合结束」口径回收一次，条目不能停在 Running。
+            // 后续 OnTurnEnded 看到 BoundTodoId=null 不再回收（幂等）。
+            ReclaimBoundTodo(runtime);
+        }
         var created = new SuperagentCreatedSessionInfo(
-            runtime.SessionId, runtime.LocalId, runtime.TrajectoryTitle, state.Cwd);
+            runtime.SessionId, runtime.LocalId, runtime.TrajectoryTitle, path,
+            claimedTodo?.Id, claimedTodo is not null);
         // 派发会话跟踪：每个助手回合结束开 5 分钟观察窗（结果回报）。
         TrackDispatchedSession(state, runtime, title);
         if (_superRuntime is { } super && !super.Replaying)
-            super.Rows.Add(new SystemRow($"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}）"));
-        return created;
+            super.Rows.Add(new SystemRow(claimedTodo is not null
+                ? $"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}，执行 TODO {claimedTodo.ShortId}）"
+                : $"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}）"));
+        return new SuperagentSessionDispatch(created, null, null);
+    }
+
+    private TodoStore TodoStoreFor(string path) =>
+        Host?.Residents.TryGetValue(path, out var resident) == true
+            ? resident.TodoStore
+            : new TodoStore(path, log: message => AddLog(message, "superagent"));
+
+    /// <summary>其它已知工作区的 TODO 队列：只在目标工作区找不到 id 时用于区分 WORKSPACE_MISMATCH。</summary>
+    private IEnumerable<TodoStore> OtherTodoStores(string path)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path };
+        if (Host is { } host)
+        {
+            foreach (var (key, resident) in host.Residents)
+            {
+                var full = WorkspaceLauncher.Normalize(key) ?? key;
+                if (seen.Add(full)) yield return resident.TodoStore;
+            }
+        }
+        IReadOnlyList<WorkspaceEntry> entries;
+        try { entries = WorkspaceLauncher.List(); }
+        catch (Exception) { yield break; }
+        foreach (var entry in entries)
+        {
+            if (WorkspaceLauncher.Normalize(entry.Path) is not { } full || !seen.Add(full)) continue;
+            yield return new TodoStore(full);
+        }
     }
 
     async Task<bool> ISuperagentToolHost.SuperagentSendMessageAsync(string sessionId, string text)
@@ -487,6 +557,57 @@ public partial class MainWindowViewModel : ISuperagentToolHost
                 item.Id, item.EffectiveTitle, item.Status.ToString().ToLowerInvariant(),
                 item.UpdatedAt, item.BlockedReason))
             .ToList();
+    }
+
+    SuperagentTodoWriteResult ISuperagentToolHost.SuperagentCreateTodo(string workspace, string title, string body,
+        string? acceptance, IReadOnlyList<TodoCheck>? checks, int? order)
+    {
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path)
+            return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var store = Host?.Residents.TryGetValue(path, out var resident) == true
+            ? resident.TodoStore
+            : new TodoStore(path, log: message => AddLog(message, "superagent"));
+        var settings = TodoPolicy.Read();
+        var snapshot = store.Load();
+        if (snapshot.LoadError is not null)
+            return new(null, "TODO_WRITE_FAILED", "TODO 队列不可读：" + snapshot.LoadError);
+        if (snapshot.Items.Count(item => item.Status == TodoStatus.Pending) >= settings.MaxPendingItems)
+            return new(null, "TODO_LIMIT", $"待做条目已达上限 {settings.MaxPendingItems}");
+        var orderValue = order ?? snapshot.Items
+            .Where(item => item.Status == TodoStatus.Pending)
+            .Select(item => item.Order)
+            .DefaultIfEmpty(0)
+            .Max() + 1;
+        if (!store.AddTodo(title, body, acceptance, checks, orderValue, TodoOrigin.Agent,
+                out var created, out var error) || created is null)
+        {
+            var code = error?.Contains("上限") == true ? "TODO_LIMIT" : "TODO_WRITE_FAILED";
+            return new(null, code, error ?? "写入失败");
+        }
+        return new(new SuperagentTodoCreatedInfo(
+            created.Id, created.EffectiveTitle, created.Status.ToString().ToLowerInvariant(),
+            created.Order, created.BodyTruncated), null, null);
+    }
+
+    IReadOnlyList<CronJob> ISuperagentToolHost.SuperagentListAutomations() => AutomationService.AllJobs;
+
+    SuperagentAutomationWriteResult ISuperagentToolHost.SuperagentCreateAutomation(string workspace, string id,
+        string name, string prompt, string trigger, string cron, bool enabled)
+    {
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path)
+            return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        try
+        {
+            // 本批不暴露 task / script / precheck / channels / reuseSession：默认 channels=[]。
+            var job = AutomationService.UpsertJob(id, name, cron, prompt, path, enabled,
+                trigger: trigger, channels: []);
+            return new(job, null, null);
+        }
+        catch (Exception ex)
+        {
+            AddLog("Super agent 写入自动化失败：" + ex.Message, "superagent");
+            return new(null, "AUTOMATION_WRITE_FAILED", ex.Message);
+        }
     }
 
     private SessionRuntime? FindRuntime(string sessionId)

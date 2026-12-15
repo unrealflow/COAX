@@ -39,6 +39,8 @@ public sealed class PaneTreeTests
         public void NotifyActiveTerminalChanged() { }
         public void NotifyTerminalListsChanged() { }
         public void NotifyMainPanels() { }
+        public void ShowConversationPanel() { }
+        public bool MainPanelActive { get; set; }
         public void FlushTrajectoryIfDirty() { }
     }
 

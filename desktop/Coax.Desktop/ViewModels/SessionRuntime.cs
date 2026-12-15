@@ -960,6 +960,12 @@ public sealed class SessionRuntime
     public string SessionId { get; set; } = "";
 
     /// <summary>
+    /// 派发会话绑定的 TODO（设计文档 §3.3.1）：非空表示本会话是该条目的执行者。
+    /// 只用于回合结束回收；认领与置位在窗口的 <c>create_session(todoId)</c> 路径里。
+    /// </summary>
+    public string? BoundTodoId { get; set; }
+
+    /// <summary>
     /// 本次运行时要载入的历史会话 id（`session/load` 在飞期间 <see cref="SessionId"/> 还是空串）；
     /// 同一会话被重复点开时靠它命中已有运行时，不会再起一个 agent。
     /// </summary>

@@ -29,7 +29,7 @@
       <views:AutomationPageView />
     </DataTemplate>
 
-    <!-- 工作区级 TODO 页：覆盖会话栏 + 右栏，左栏保留。 -->
+    <!-- 工作区级 TODO 页：主面板路由下只占中栏（见 MainPanelHost）。 -->
     <DataTemplate x:Key="TodoPageTemplate" x:DataType="vm:TodoPageViewModel">
       <views:TodoPageView />
     </DataTemplate>
@@ -192,7 +192,8 @@
                        VerticalAlignment="Top" IsVisible="{Binding HasAutomationBadge}" />
             </Panel>
           </Button>
-          <Button Classes="railBtn" ToolTip.Tip="TODO 队列与自动驾驶"
+          <Button Classes="railBtn todoRailBtn" ToolTip.Tip="TODO 队列与自动驾驶"
+                  Classes.automationActive="{Binding TodoPageOpen}"
                   Command="{Binding ToggleTodoPageCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconListChecks}" />
           </Button>
@@ -371,13 +372,13 @@
             <TextBlock Classes="insNavSection" Text="工作区" Margin="2,6,0,0" />
             <!-- Super agent：工作区列表上方的全局会话入口；点击把 Chat 切到 Super 会话。 -->
             <Button Classes="rowBtn automationNav" Classes.active="{Binding IsSuperSurface}"
-                    Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Margin="0,2,8,4" Padding="8,5" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                     AutomationProperties.AutomationId="superEntryBtn"
                     x:Name="superEntryBtn"
                     Command="{Binding ActivateSuperAgentCommand}"
                     ToolTip.Tip="Super agent：全局会话（建会话、跟进 TODO、操作 Coax）">
               <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.8"
                               Data="{StaticResource IconSparkles}" />
                 <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="Super agent" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
@@ -527,23 +528,18 @@
                HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="True"
                IsHitTestVisible="False" />
 
-    <!-- 顶层自动化任务页：覆盖会话栏 + 右栏，左栏保留。Content 首次打开才由 VM 创建，
-         空 Content 时模板不实例化，空闲时不占控件 / 样式内存。 -->
-    <ContentControl x:Name="AutomationPageHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
-                    ZIndex="10" IsVisible="{Binding AutomationPageOpen}"
-                    Content="{Binding AutomationPage}"
-                    ContentTemplate="{StaticResource AutomationPageTemplate}" />
+    <!-- 顶层页不再用跨列覆盖层：中栏唯一宿主 MainPanelHost 在下面（与 Chat 子树同级、同列），
+         互斥由 VM 的 MainPanel 控制；右栏列宽由布局入参 MainPanelActive 释放。 -->
 
-    <!-- TODO 顶层页：按当前工作区绑定；Content 首次打开才由 VM 创建。 -->
-    <ContentControl x:Name="TodoPageHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
-                    ZIndex="10" IsVisible="{Binding TodoPageOpen}"
-                    Content="{Binding TodoPage}"
-                    ContentTemplate="{StaticResource TodoPageTemplate}" />
-
+    <!-- 主面板路由（面板路由文档 §5.2）：中栏只有一个宿主，Conversation / TODO / 自动化互斥。
+         Chat 子树常驻（IsVisible 切换）：滚动位置、草稿、输入历史与终端状态都不丢；
+         两个页面只占中栏，不再 ColumnSpan / ZIndex 盖住右栏。 -->
+    <Grid x:Name="MainPanelHost" Grid.Row="1" Grid.Column="1">
     <!-- 会话栏：会话流 / 变更条 / 输入卡三行（对标 nx `.transcript` + `.changes` + `.composer` 的纵向堆叠） -->
     <!-- 右栏最大化 / 窄窗覆盖时这一列会被压到 0 宽，但子元素（空态 hero、变更条、输入卡）仍按
          自己量到的宽度画：不裁就涂到右栏和侧栏上。裁在这一层，卡的内外边距与投影都不受影响。 -->
-    <Grid Grid.Row="1" Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto" ClipToBounds="True">
+    <Grid x:Name="ConversationPanel" RowDefinitions="Auto,*,Auto,Auto" ClipToBounds="True"
+          IsVisible="{Binding IsConversationPanel}">
       <!-- Chat 面板自己的顶栏：空态一行（40，dsh 空会话头），会话态两行（76 = 标题行 + Chat/Trajectory 页签）。
            标题行固定 40 高，它底边那条线是与右栏页签条共用的横线；页签行在线的下方。
            右栏关着时最右是「打开右栏」的 ⊟ 与窗口三钮；右栏打开后这两组都移到右栏顶栏最右
@@ -620,19 +616,7 @@
                 <ctl:CoaxIcon Data="{StaticResource IconPanelRight}" />
               </Button>
               <!-- 右栏收起时自绘窗口三钮落在会话面板右缘（右栏打开时它们在右栏页签条右端）。 -->
-              <Button Classes="capBtn" IsVisible="{Binding !DetailsOpen}"
-                      ToolTip.Tip="最小化" Click="OnMinimizeClick">
-                <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconMinus}" />
-              </Button>
-              <Button Classes="capBtn" IsVisible="{Binding !DetailsOpen}"
-                      ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
-                <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
-              </Button>
-              <Button Classes="capBtn capClose" IsVisible="{Binding !DetailsOpen}"
-                      AutomationProperties.AutomationId="CloseButton"
-                      ToolTip.Tip="关闭窗口" Click="OnCloseClick">
-                <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
-              </Button>
+              <ctl:WindowCaptionButtons x:Name="ChatWindowButtons" IsVisible="{Binding !DetailsOpen}" />
             </StackPanel>
           </Grid>
           <!-- 标题行底边：与右栏页签条底边同一条横线（都在 y=40）。页头在会话态长到 76，
@@ -1255,6 +1239,19 @@
       </Border>
     </Grid>
 
+    <!-- TODO 顶层页：页宿主只占中栏；Content 首次打开才由 VM 创建。 -->
+    <ContentControl x:Name="TodoPageHost" AutomationProperties.AutomationId="mainPanel:todo"
+                    IsVisible="{Binding TodoPageOpen}"
+                    Content="{Binding TodoPage}"
+                    ContentTemplate="{StaticResource TodoPageTemplate}" />
+
+    <!-- 顶层自动化任务页：跨工作区；与 TODO 互斥，只占中栏。 -->
+    <ContentControl x:Name="AutomationPageHost" AutomationProperties.AutomationId="mainPanel:automation"
+                    IsVisible="{Binding AutomationPageOpen}"
+                    Content="{Binding AutomationPage}"
+                    ContentTemplate="{StaticResource AutomationPageTemplate}" />
+    </Grid>
+
     <!-- 布局提示：右栏因窗口太窄被收缩链整列收掉时，给一个可读出口，
          避免「页签还亮着 / 快捷键按下去了，但面板不见」。不拦截点击。 -->
     <Border x:Name="LayoutHint" Grid.Row="1" Grid.Column="1" Classes="card"
@@ -1273,9 +1270,10 @@
             PointerReleased="OnSidebarSplitterReleased"
             DoubleTapped="OnSidebarSplitterDoubleTapped" />
 
-    <!-- 主区竖线（会话栏 / 主区 的边界）：1px 视觉线 + 4px 拖动热区。 -->
+    <!-- 主区竖线（会话栏 / 主区 的边界）：1px 视觉线 + 4px 拖动热区。顶层页释放列宽时整列一起收起。 -->
     <Border Grid.Row="1" Grid.RowSpan="2" Grid.Column="2" Classes="panelSep"
-            Width="1" HorizontalAlignment="Center" IsHitTestVisible="False" />
+            Width="1" HorizontalAlignment="Center" IsHitTestVisible="False"
+            IsVisible="{Binding !MainPanelActive}" />
     <GridSplitter x:Name="ChatSplitter" AutomationProperties.AutomationId="ChatSplitter" Grid.Row="1" Grid.RowSpan="2" Grid.Column="2"
                   ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                   Background="Transparent" Cursor="SizeWestEast"
@@ -1294,7 +1292,7 @@
             PointerPressed="OnSidebarScrimPressed" />
 
     <Border Grid.Row="1" Grid.Column="3" x:Name="DetailsFrame" Classes="detailsFrame"
-            IsVisible="{Binding DetailsOpen}">
+            IsVisible="{Binding DetailsPanelVisible}">
       <!-- 第二主题只铺在这个外框里：矩形 = 右栏实际可见区域（不含中缝列），
            所以主题分界线永远落在 DetailsFrame 左边缘、跟随中缝拖动，
            壁纸 cover 的 focus 也按面板自己的视口求值（与 nx 每个面板各自一张底图一致）。 -->
@@ -1411,19 +1409,8 @@
                 <ctl:CoaxIcon Data="{StaticResource IconPanelRight}" />
               </Button>
               <!-- 右栏打开时自绘窗口三钮在这条页签条的右端（窗口右缘）；收起时它们回到 Chat 顶栏右端。 -->
-              <StackPanel x:Name="DetailsWindowButtons" Orientation="Horizontal" Spacing="0" Margin="4,0,0,0">
-                <Button Classes="capBtn" ToolTip.Tip="最小化" Click="OnMinimizeClick">
-                  <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconMinus}" />
-                </Button>
-                <Button Classes="capBtn" ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
-                  <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
-                </Button>
-                <Button Classes="capBtn capClose"
-                        AutomationProperties.AutomationId="CloseButton"
-                        ToolTip.Tip="关闭窗口" Click="OnCloseClick">
-                  <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
-                </Button>
-              </StackPanel>
+              <ctl:WindowCaptionButtons x:Name="DetailsWindowButtons" Margin="4,0,0,0"
+                                        VerticalAlignment="Center" />
             </StackPanel>
           </Grid>
         </Border>

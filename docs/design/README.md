@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-15。目录按状态划分，90 篇文档：待实现 4 篇、已完成 67 篇、废弃 19 篇。
+> 最后整理：2026-12-15。目录按状态划分，92 篇文档：待实现 4 篇、已完成 69 篇、废弃 19 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 67 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 69 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
 
 本目录另有：
@@ -20,8 +20,8 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | 产品决策已逐项确认（入口/自动拉起/通知渠道/标题/模型/持久化）；模型层已落地（`854bf39` / `ee2d47b`），会话与入口待实现。旧的多 Ticket 方案归档为 deprecated |
-| `todo/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面分批补全：P0 基础闭环、P1 免费域、P2 Coax UI 与授权域 | P0 = 工作区/会话/TODO/聊天；P1 = Automation/工作流/TODO 写/聊天编辑；P2 = 终端/文件/SCM/设置/工作区管理（需本轮授权） |
+| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | 产品决策已逐项确认；B0–B6、TODO/Automation 查询创建、`todoId` 绑定执行、主面板路由已落地；`web_search` 与 P1/P2 命令面待补。旧的多 Ticket 方案归档为 deprecated |
+| `todo/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面分批补全：P0 基础闭环、P1 免费域、P2 Coax UI 与授权域 | P0 已落地（14 工具 + `todoId` 绑定 + TODO/Automation 查询创建）；`web_search` 与 P1/P2 待补 |
 | `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘、终端/图片/合成未完成（§7.10 / §7.11 / §7.12 / §7.13） |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-4 代码层取证完成（26 % 不能归因 XAML 动画）；P0-3 先取证；其余 P1 / P2 保留 |
 
@@ -29,10 +29,12 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（67）
+## 3. 已完成（68）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-15-todo-complete-http-default.md` | TODO 上报默认走宿主工具桥纯 HTTP（`todo_complete` / `todo_block` / `todo_note`），并修复 AOT 包缺 `Coax.AcpHost.exe` 导致 MCP 端点全挂 | dev 隐藏桌面实测 `/call` 完成 + `todo_note`，队列 `done`；`publish-aot.ps1 -SkipMockAgent` 旁路发布含宿主；运行中旧包需重建重启；单测未运行（用户要求） |
+| `done/2026-12-15-coax-main-panel-routing.md` | TODO / 自动化页从 ZIndex 覆盖层改为主面板路由：互斥、右栏释放列宽、页面占中栏、42px 标题条 + 窗口三钮、导航回 Conversation | `mainpanel` 15/15、`superagent` 16/16、`ui-surface` 20/20；相关单测 138 通过；窄窗 1024/980 与切工作区重绑有读数；真实模型与标题拖动未验证 |
 | `done/2026-12-14-coax-todo-autopilot.md` | 工作区 TODO 自动驾驶：持久队列 + 串行调度 + 自有会话 + 宿主证据复核 + MCP `chatacp-todo` + 顶层页面 | build 0/0；desktop 337 单测全绿；mock 真实宿主种三条 TODO 截图与快照核对；AOT P/Invoke、真 Grok 端到端与窄窗目视未验证（§23） |
 | `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | Avalonia 行内存降到 Electron 1.5x 以内：真实 Grok 会话 + IL/AOT 双版本，window private commit 全部通过 1.5x，交互与 Markdown 渲染保留 | 研究验收已收口（§13.6 / §15）；折叠思考切片已迁回 main（ratio 0.62）；用户提示头段与长段行窗口化留在 BACKLOG；可迁移收益仍按 3–7 MiB（0.3%–0.7% 峰值）口径 |
 | `done/2026-12-14-avalonia-row-memory-final-report.md` | Avalonia 行内存最终报告（验收结论，研究域）：交互保留 + Markdown 渲染下，三会话 window private commit 均 ≤ 1.5x Electron（IL 0.86 / 1.06 / 1.19，AOT 0.74 / 0.96 / 1.08） | 240 行 mdrow 19.49 MiB 为实验室全量物化口径，**不能作为 COAX 收益引用**（COAX 已行级虚拟化）；§7.4 折叠切片已在 main 落地，见 memory TODO §7.11；视口内整形收益约 7–10×；像素 parity 与真机 GPU 未验证 |

@@ -59,11 +59,11 @@ public sealed partial class MainWindowViewModel
     /// <summary>TODO 页的视图模型：按工作区懒建，切工作区按目标工作区重建投影。</summary>
     public TodoPageViewModel? TodoPage => _state.TodoPage;
 
-    /// <summary>TODO 页是否覆盖主区（按工作区记住，切回来仍是同一个状态）。</summary>
-    public bool TodoPageOpen => _state.TodoPageOpen;
+    /// <summary>TODO 页是否占据主区：派生自主面板（窗口级，不再按工作区写盘）。</summary>
+    public bool TodoPageOpen => CurrentMainPanel == MainPanel.Todo;
 
-    [CommunityToolkit.Mvvm.Input.RelayCommand]
-    private void OpenTodoPage()
+    /// <summary>按需建当前工作区的 TODO 页视图模型；首次打开页面才有实例。</summary>
+    private void EnsureTodoPage()
     {
         // 打开页面就要有调度器：空工作区在首个 agent / 终端之前没有运行时，这里按需建一份（§22.9）。
         if (_state.Runtime is null)
@@ -78,31 +78,23 @@ public sealed partial class MainWindowViewModel
                 id => Post(() => CliActivateSession(id)),
                 CloseTodoPage, _ui, _scheduler);
         }
-        _state.TodoPageOpen = true;
-        _state.TodoPage.Open();
         OnPropertyChanged(nameof(TodoPage));
-        OnPropertyChanged(nameof(TodoPageOpen));
-        // 打开页面即启动调度循环（enabled=false 时循环只报 Disabled，不写盘）。
-        _ = Task.Run(() => _state.Runtime?.Autopilot?.Start());
-        // 顶层页覆盖主区：先把浮层与右栏拾取器收起，避免遮罩压住页面。
-        PaletteOpen = false;
-        DetailsPickerOpen = false;
     }
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private void OpenTodoPage() => ShowMainPanel(MainPanel.Todo);
 
     [CommunityToolkit.Mvvm.Input.RelayCommand]
     private void CloseTodoPage()
     {
-        _state.TodoPageOpen = false;
-        _state.TodoPage?.ClosePage();
-        OnPropertyChanged(nameof(TodoPageOpen));
+        // 页面自己的关闭回调：当前主面板是 TODO 就回 Conversation，否则只停它的刷新计时器。
+        if (CurrentMainPanel == MainPanel.Todo) ShowMainPanel(MainPanel.Conversation);
+        else _state.TodoPage?.ClosePage();
     }
 
     [CommunityToolkit.Mvvm.Input.RelayCommand]
-    private void ToggleTodoPage()
-    {
-        if (TodoPageOpen) CloseTodoPage();
-        else OpenTodoPage();
-    }
+    private void ToggleTodoPage() =>
+        ShowMainPanel(CurrentMainPanel == MainPanel.Todo ? MainPanel.Conversation : MainPanel.Todo);
 
     /// <summary>建该工作区的 TODO 宿主机（运行时构造时取一次）。</summary>
     internal ITodoAutopilotHost? CreateTodoHost(WorkspaceState state) => new TodoWorkspaceHost(this, state);

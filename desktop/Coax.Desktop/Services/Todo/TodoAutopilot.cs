@@ -99,7 +99,7 @@ public sealed class TodoClock : ITodoClock
 
 /// <summary>
 /// 工作区 TODO 自动驾驶（设计文档 §7）：一条串行调度循环，认领 → 建专用会话 → 发 Kickoff →
-/// 等回合结束 → agent 通过 MCP 工具自报 → 宿主复核 → 续跑或下一项。
+/// 等回合结束 → agent 通过宿主工具桥的 HTTP 入口自报 → 宿主复核 → 续跑或下一项。
 /// </summary>
 public sealed class TodoAutopilot : IAsyncDisposable
 {
@@ -991,6 +991,18 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var dirty = dirtyAtStart
                 ? "\n注意：本项开始前工作区已有未提交改动，diff 可能混入他人的工作。\n"
                 : "";
+            // 提示词里给一份可直接照抄的请求体；避免在原始插值字符串里堆字面量大括号。
+            var completeBody = new JsonObject
+            {
+                ["name"] = "todo_complete",
+                ["arguments"] = new JsonObject
+                {
+                    ["id"] = item.Id,
+                    ["summary"] = "一句话总结",
+                    ["evidence"] = new JsonArray(
+                        (JsonNode)new JsonObject { ["kind"] = "file", ["path"] = "相对工作区路径" }),
+                },
+            }.ToJsonString();
             return $"""
 你在执行本工作区 TODO 队列中的一项（本项最多 {total} 回合）。工作区：{_host.WorkspaceLabel}
 {dirty}
@@ -1010,13 +1022,20 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 【流水线规则 —— 必须遵守】
 1. 只做这一项，不要顺手改其它 TODO 的东西。
-2. 完成后必须调用 MCP 工具 todo_complete（id={item.Id}），evidence 要能被宿主复核：
-   - 文件类：path 必须真实存在，且在本项开始后被改动；
-   - 命令类：命令必须真的能跑通（宿主会重新执行一次）。
+2. 完成后必须调用 todo_complete（id={item.Id}）。默认通道是宿主工具桥的纯 HTTP 入口：
+   先读 ~/.chatacp/host-bridge.json（不存在时读 ~/.chatacp/host-bridge.coax.json）取 url / token，
+   再 POST <url>/call，Header "Authorization: Bearer <token>"，body（照抄下面这份，替换内容）：
+   {completeBody}
+   evidence 要能被宿主复核：
+   - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
+   - 命令类：kind=command + command + expectExit，命令必须真的能跑通（宿主会重新执行一次）。
+   用 curl.exe 或 PowerShell Invoke-RestMethod 都可以；返回 "ok":true 才算完成，
+   返回 "ok":false 表示被驳回，按 message 修正后重新提交。
    没有证据的「完成」不算完成，会被驳回并计入一次校验失败。
-3. 做不了就调 todo_block，写清卡在哪、需要人做什么；不要硬试第 {Math.Max(0, total - item.Attempts)} 遍。
+3. 做不了就调 todo_block（同一通道，name=todo_block，arguments 含 id / reason / need），
+   写清卡在哪、需要人做什么；不要硬试第 {Math.Max(0, total - item.Attempts)} 遍。
 4. 不要问「要不要继续」——宿主会自动续跑你。
-5. 发现的新问题用 todo_note 记下来，不要现在就修。
+5. 发现的新问题用 todo_note（同一通道，name=todo_note，arguments 含 id / text）记下来，不要现在就修。
 """;
         }
 
@@ -1037,7 +1056,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 【上一轮证据】{evidence}
 【上一轮交接】{item.Handoff ?? "（无）"}
 
-完成后调用 todo_complete（id={item.Id}）；做不了就 todo_block 并说明原因。
+完成后调用 todo_complete（id={item.Id}；HTTP 通道见首回合说明）；做不了就 todo_block 并说明原因。
 """;
         }
 
@@ -1050,7 +1069,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 {reject}
 
-这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete（id={item.Id}），
+这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete（id={item.Id}；HTTP 通道见首回合说明），
 或者 todo_block 说明为什么做不完。仍是本项第 {item.Attempts}/{total} 回合，不要从头重来。
 """;
         }
@@ -1058,7 +1077,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         return $"""
 继续本项 TODO（第 {item.Attempts}/{total} 回合）。标题：{item.EffectiveTitle}（id={item.Id}）
 
-上次回合结束时没有收到 todo_complete 或 todo_block。请接着做，不要从头重来：
+上次回合结束时没有收到 todo_complete 或 todo_block。请接着做，不要从头重来（HTTP 通道见首回合说明）：
 先看一眼当前工作区状态（git status / 相关文件），再决定下一步。
 
 提醒：本项剩下的回合数是 {Math.Max(0, total - item.Attempts + 1)}。如果判断做不完，请立刻 todo_block 并说明原因。

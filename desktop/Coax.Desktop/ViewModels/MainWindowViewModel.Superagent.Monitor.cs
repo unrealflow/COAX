@@ -150,6 +150,35 @@ public partial class MainWindowViewModel
             runtime.SessionId.Length > 0 ? runtime.SessionId : null, title);
     }
 
+    /// <summary>
+    /// 绑定 TODO 的执行会话回合结束回收（§3.3.1）：终态只清绑定；仍是 Running 时按 attempt 上限
+    /// 转 Blocked 或 Paused，避免永久占住 Running。派发返回时与 <c>OnTurnEnded</c> 共用这一处，
+    /// 谁先看到 <c>BoundTodoId</c> 谁收口，后者幂等跳过。
+    /// </summary>
+    internal void ReclaimBoundTodo(SessionRuntime runtime)
+    {
+        var store = (runtime.Workspace ?? _state).TodoStore;
+        var result = SuperagentBoundTodoLifecycle.Reconcile(runtime, store, TodoPolicy.Read().MaxTurnsPerTodo);
+        if (result is null) return;
+        switch (result.End)
+        {
+            case SuperagentBoundTodoEnd.Completed:
+                AddLog($"派发会话已提交 TODO {result.TodoId}：{result.StatusAfter?.ToString().ToLowerInvariant()}",
+                    "superagent");
+                break;
+            case SuperagentBoundTodoEnd.Paused:
+                AddLog($"派发会话结束未提交完成：TODO {result.TodoId} 转 Paused（attempt {result.Attempts}）",
+                    "superagent");
+                break;
+            case SuperagentBoundTodoEnd.Blocked:
+                AddLog($"派发会话结束未提交完成：TODO {result.TodoId} 超过回合上限，转 Blocked（attempt {result.Attempts}）",
+                    "superagent");
+                break;
+        }
+        if (result.Error is { Length: > 0 } error)
+            AddLog($"绑定 TODO {result.TodoId} 回收写盘失败：{error}", "superagent");
+    }
+
     private void RefreshDispatchReportRows()
     {
         if (Host is { } host)

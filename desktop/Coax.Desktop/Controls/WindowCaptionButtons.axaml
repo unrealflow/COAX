@@ -1,0 +1,25 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             x:Class="Coax.Desktop.Controls.WindowCaptionButtons">
+
+  <!--
+    自绘窗口三钮（最小化 / 最大化 / 关闭）。面板路由文档 §5.4：
+    ChatHeader、DetailsFrame、TODO 页与自动化页的标题条共用这一份，三钮的图标、尺寸与命令只在这里定义一次。
+    宿主是哪个 Window 由 code-behind 取 TopLevel，页面宿主与主窗口内都能直接用。
+  -->
+  <StackPanel Orientation="Horizontal" Spacing="0">
+    <Button AutomationProperties.AutomationId="CaptionMinimize" Classes="capBtn"
+            ToolTip.Tip="最小化" Click="OnMinimizeClick">
+      <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconMinus}" />
+    </Button>
+    <Button AutomationProperties.AutomationId="CaptionMaximize" Classes="capBtn"
+            ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
+      <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
+    </Button>
+    <Button AutomationProperties.AutomationId="CloseButton" Classes="capBtn capClose"
+            ToolTip.Tip="关闭窗口" Click="OnCloseClick">
+      <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
+    </Button>
+  </StackPanel>
+</UserControl>

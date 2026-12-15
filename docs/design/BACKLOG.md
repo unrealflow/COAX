@@ -40,6 +40,7 @@
 | `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 折叠思考预览只整形切片（row-memory） | 已落地 2026-12-14，见 §7.11；fold 探针 26,202 → 16,244（ratio 0.62）；未测 1 GB `priv`；用户提示头段未做 |
 | `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 长段行窗口化（row-memory） | 待评估：先做原型测量，不达标放弃 |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | P0-3 / P0-4 待取证；其余 P1 / P2 未完成 | 见该文 §2 表与文首状态 |
+| `done/2026-12-15-coax-main-panel-routing.md` | TODO / 自动化页从覆盖层改为主面板路由：互斥、右栏释放列宽、页面占中栏、窗口三钮可见 | 已落地 2026-12-15：build 0/0、`mainpanel` 15/15、相关单测 138；见该文 §6/§9 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 

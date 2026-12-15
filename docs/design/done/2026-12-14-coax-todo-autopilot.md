@@ -576,6 +576,13 @@ tick():
 
 按 `McpPolicy` 既有模式：caller 身份由 `McpBridge` 的 Bearer token 决定，写操作走 `AuditedAsync` 落审计；正文不入审计，只记 `todoId` 与动作。
 
+### 11.4 2026-12-15 补记：默认上报通道改为宿主工具桥（纯 HTTP）
+
+MCP 端点整体依赖 `Coax.AcpHost.exe` 承载 HTTP 监听；AOT 发布包漏掉宿主时 agent 侧注入全部握手失败。
+现在 `todo_complete` / `todo_block` / `todo_note` 同时挂在宿主工具桥（进程内 loopback `POST /call`），
+自动驾驶提示词默认走这条通道；`chatacp-todo` 的工具实现、注入与权限矩阵保持不变。
+详见 `2026-12-15-todo-complete-http-default.md`。
+
 ---
 
 ## 12. 配置

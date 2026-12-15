@@ -7,7 +7,7 @@
              x:DataType="vm:AutomationPageViewModel">
 
   <!--
-    顶层自动化任务页：由左栏入口打开，占满会话栏 + 右栏（左栏保持可见）。
+    顶层自动化任务页：由左栏入口打开；主面板路由下只占中栏（左栏保留、右栏释放列宽）。
     列表 / 筛选 / 搜索 / 新建抽屉都在这里；不写死颜色，全部走 Coax* 主题键。
   -->
   <UserControl.Styles>
@@ -38,9 +38,17 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,*" Background="{DynamicResource CoaxBg}">
+  <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
+    <!-- 窗口标题条（面板路由文档 §5.4）：42px 与 ExtendClientAreaTitleBarHeightHint 对齐，
+         右侧复用窗口三钮；空白处是窗口拖动区（与 ChatHeader 同一套手势）。 -->
+    <Border Grid.Row="0" Height="42" Background="Transparent"
+            ctl:WindowDragRegion.IsEnabled="True">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
+        <ctl:WindowCaptionButtons Grid.Column="1" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
     <!-- ── 页头 ── -->
-    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
       <StackPanel Grid.Column="0" Spacing="5">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <TextBlock Classes="pageTitle" Text="自动化任务" />
@@ -68,7 +76,7 @@
     </Grid>
 
     <!-- ── 列表 + 抽屉 ── -->
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
       <DockPanel Grid.Column="0" Margin="0,0,16,0">
         <!-- 筛选 / 搜索 -->
         <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,12">

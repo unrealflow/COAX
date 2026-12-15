@@ -10,6 +10,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -223,10 +224,42 @@ public partial class MainWindow
                 $"statusPill={entered.StatusVisible} pill='{entered.Pill}' status='{entered.Status}' " +
                 $"unread={entered.Unread} ready={entered.Ready}");
 
+            // ───────── SA2b：能力挂载（真实组合根装配，不触网） ─────────
+            var toolNames = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentToolNames);
+            var commands = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentCommands);
+            var commandNames = commands.Select(c => c.Name).ToList();
+            var sessionCommand = commands.FirstOrDefault(c =>
+                string.Equals(c.Name, "session.create", StringComparison.Ordinal));
+            var sessionParams = sessionCommand.Params ?? [];
+            Check("SA2b/tools",
+                toolNames.Contains("create_todo") && toolNames.Contains("create_automation") &&
+                toolNames.Contains("list_automations") && toolNames.Contains("create_session"),
+                $"tools=[{string.Join(',', toolNames)}]");
+            Check("SA2b/commands",
+                commandNames.Contains("todo.create") && commandNames.Contains("automation.list") &&
+                commandNames.Contains("automation.create") && sessionParams.Contains("task") &&
+                sessionParams.Contains("todoId"),
+                $"commands=[{string.Join(',', commandNames)}] " +
+                $"session.create.params=[{string.Join(',', sessionParams)}]");
+
             // 以下为替身专属断言（SA3 草稿 / SA4 停止 / SA5 图标三态 / SA6 自动继续）。
             // Live 档不跑：它们依赖替身回复与伪造的应用内时刻，真实模式只会浪费 token。
             if (!live)
             {
+                // ───────── SA2b（写）：TODO 走真实 state.TodoStore（临时工作区，退出即删） ─────────
+                var todoWrite = await Dispatcher.UIThread.InvokeAsync(() =>
+                    ((ISuperagentToolHost)vm).SuperagentCreateTodo(
+                        probeWs, "探针 TODO", "验证 state.TodoStore 写入与 order 追加", null, null, null));
+                var todoStored = await Dispatcher.UIThread.InvokeAsync(() =>
+                    vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Load().Items
+                        .Where(i => i.Origin == TodoOrigin.Agent)
+                        .ToList() ?? []);
+                Check("SA2b/todo-write",
+                    todoWrite.Created is { } writtenTodo && writtenTodo.Status == "pending" && writtenTodo.Order == 1 &&
+                    todoStored.Any(i => i.Id == writtenTodo.Id && i.Title == "探针 TODO"),
+                    $"created={todoWrite.Created?.Id ?? "-"} status={todoWrite.Created?.Status ?? "-"} " +
+                    $"order={todoWrite.Created?.Order} stored={todoStored.Count}");
+
             // ───────── SA3：草稿不串 ─────────
             await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "super-draft");
             await Task.Delay(120);

@@ -678,6 +678,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (e.PropertyName is nameof(MainWindowViewModel.MainPanelActive))
+        {
+            // 顶层页释放 / 恢复右栏列宽：只重排列，不写盘（DetailsOpen 偏好原样保留）。
+            SyncNarrowChrome();
+            ApplyLayoutColumns();
+            return;
+        }
+
         if (e.PropertyName is nameof(MainWindowViewModel.DetailsOpen)
             or nameof(MainWindowViewModel.DetailsTab)
             or nameof(MainWindowViewModel.DetailsMaximized)
@@ -1451,9 +1459,10 @@ public partial class MainWindow : Window
     /// <summary>PF4：上一次实际应用的布局签名；相同入参的重复调用只收敛不重写。</summary>
     private LayoutSignature? _appliedLayoutSignature;
 
-    /// <summary>列宽应用的全部可观察入参（窗口宽 / 三列 / 最大化 / 覆盖层 / 折叠态）。</summary>
+    /// <summary>列宽应用的全部可观察入参（窗口宽 / 三列 / 最大化 / 覆盖层 / 折叠态 / 顶层页）。</summary>
     private readonly record struct LayoutSignature(double Width, double Sidebar, double Details, double DetailsMax,
-        bool Maximized, bool Overlay, double SidebarPreference, bool Collapsed, bool Narrow, bool NarrowExpanded);
+        bool Maximized, bool Overlay, double SidebarPreference, bool Collapsed, bool Narrow, bool NarrowExpanded,
+        bool MainPanelActive);
     /// <summary>当前手势里 LayoutUpdated 采纳过多少次列宽（松手提交时一次性写进 trace）。</summary>
     private int _dragFrames;
 

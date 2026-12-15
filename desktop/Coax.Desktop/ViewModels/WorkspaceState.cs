@@ -142,11 +142,8 @@ public sealed class WorkspaceState
     /// </summary>
     public Services.Todo.TodoStore TodoStore => _todoStore ??= new Services.Todo.TodoStore(Cwd);
 
-    /// <summary>TODO 顶层页的视图模型；首次打开才建（工作区级，随工作区保存开关状态）。</summary>
+    /// <summary>TODO 顶层页的视图模型；首次打开才建（工作区级内容，页面开合是窗口级主面板）。</summary>
     public TodoPageViewModel? TodoPage;
-
-    /// <summary>TODO 顶层页是否覆盖主区（按工作区记住）。</summary>
-    public bool TodoPageOpen;
 
     /// <summary>PF1: idle minutes before an off-screen workspace releases its panels.</summary>
     internal const int HeavyPanelIdleMinutes = 10;

@@ -228,29 +228,22 @@ public sealed class CoaxCommandRegistry
             });
 
         registry.Register(
-            new CoaxCommandDescriptor("session.create", "在目标工作区新建会话并发送首条 prompt", "session",
+            new CoaxCommandDescriptor("session.create", "在目标工作区新建会话并发送整理后的 task（真实用户回合）", "session",
                 [
                     new("workspace", "string", true, "工作区路径或显示名"),
-                    new("prompt", "string", true, "首条用户消息"),
+                    new("task", "string", true,
+                        "由 Super 整理的可执行任务说明（目标 / 范围 / 验收 / 约束）；可引用用户原文但不得只做转发"),
+                    new("todoId", "string", false,
+                        "绑定该 TODO（仅 Pending / Paused）：认领后由本会话执行，完成后在会话内 todo_complete"),
                 ], RequiresApproval: false, Destructive: false),
-            async (args, _) =>
+            async (args, ct) =>
             {
                 var workspace = args["workspace"]!.GetValue<string>();
-                var prompt = args["prompt"]!.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(prompt)) return CoaxCommandResult.Failure("PROMPT_REQUIRED");
-                // 与工具面共用同一限额（§1 每轮最多 1 个会话）。
-                var allowed = await host.Ui.InvokeAsync(() => host.SuperagentCanCreateSession).ConfigureAwait(false);
-                if (!allowed) return CoaxCommandResult.Failure("LIMIT_CREATE_SESSION");
-                var created = await host.Ui.InvokeAsync(
-                    () => host.SuperagentCreateSessionAsync(workspace, prompt)).ConfigureAwait(false);
-                if (created is null) return CoaxCommandResult.Failure("SESSION_CREATE_FAILED");
-                return CoaxCommandResult.Success(new JsonObject
-                {
-                    ["sessionId"] = created.SessionId,
-                    ["localId"] = created.LocalId,
-                    ["title"] = created.Title,
-                    ["workspace"] = created.Workspace,
-                });
+                var task = args["task"]!.GetValue<string>();
+                var todoId = args["todoId"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+                // 与工具面共用同一实现：限额、TASK_COPY_REJECTED 与 TODO 认领都在核心里。
+                return ToResult(await SuperagentTools.CreateSessionCoreAsync(host, workspace, task, todoId, ct)
+                    .ConfigureAwait(false));
             });
 
         registry.Register(
@@ -311,5 +304,79 @@ public sealed class CoaxCommandRegistry
                 }
                 return CoaxCommandResult.Success(new JsonObject { ["workspace"] = path, ["todos"] = array });
             });
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.create", "新建一条工作区 TODO（origin=agent，默认 Pending）", "todo",
+                [
+                    new("workspace", "string", true, "工作区路径或显示名"),
+                    new("title", "string", false, "标题（与 body 至少一项非空）"),
+                    new("body", "string", false, "正文（与 title 至少一项非空）"),
+                    new("acceptance", "string", false, "验收说明"),
+                    new("checksJson", "string", false,
+                        "JSON 数组：{kind:\"command\",command,expectExit?} 或 " +
+                        "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}"),
+                    new("order", "int", false, "排序号（默认追加末尾）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, ct) =>
+            {
+                var workspace = args["workspace"]!.GetValue<string>();
+                var title = args["title"] is JsonValue t && t.TryGetValue<string>(out var titleText) ? titleText : null;
+                var body = args["body"] is JsonValue b && b.TryGetValue<string>(out var bodyText) ? bodyText : null;
+                var acceptance = args["acceptance"] is JsonValue a && a.TryGetValue<string>(out var acceptanceText)
+                    ? acceptanceText
+                    : null;
+                var checksJson = args["checksJson"] is JsonValue c && c.TryGetValue<string>(out var checksText)
+                    ? checksText
+                    : null;
+                var order = args["order"] is JsonValue o && o.TryGetValue<int>(out var orderNumber) ? orderNumber : (int?)null;
+                return ToResult(await SuperagentTools.CreateTodoCoreAsync(host, workspace, title, body, acceptance,
+                    checksJson, order, ct).ConfigureAwait(false));
+            });
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.list", "只读列出自动作业（不返回 prompt/task/script 正文）", "automation",
+                [
+                    new("workspace", "string", false, "按工作区过滤"),
+                    new("enabled", "bool", false, "按启用状态过滤"),
+                    new("limit", "int", false, "返回条数（默认 100，最多 500）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, ct) =>
+            {
+                var workspace = args["workspace"] is JsonValue w && w.TryGetValue<string>(out var value) ? value : null;
+                var enabled = args["enabled"] is JsonValue e && e.TryGetValue<bool>(out var flag) ? flag : (bool?)null;
+                var limit = args["limit"] is JsonValue l && l.TryGetValue<int>(out var count)
+                    ? count
+                    : SuperagentTools.DefaultAutomationLimit;
+                return ToResult(await SuperagentTools.ListAutomationsCoreAsync(host, workspace, enabled, limit, ct)
+                    .ConfigureAwait(false));
+            });
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.create", "新建自动化作业（默认启用、channels=[]）", "automation",
+                [
+                    new("workspace", "string", true, "工作区路径或显示名"),
+                    new("name", "string", true, "作业名称"),
+                    new("prompt", "string", true, "触发时发送的提示词"),
+                    new("scheduleKind", "string", true, "cron / turn"),
+                    new("cron", "string", false, "5 段 cron（scheduleKind=cron 时必填）"),
+                    new("enabled", "bool", false, "是否启用（默认 true）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, ct) =>
+            {
+                var workspace = args["workspace"]!.GetValue<string>();
+                var name = args["name"]!.GetValue<string>();
+                var prompt = args["prompt"]!.GetValue<string>();
+                var kind = args["scheduleKind"]!.GetValue<string>();
+                var cron = args["cron"] is JsonValue c && c.TryGetValue<string>(out var value) ? value : null;
+                var enabled = args["enabled"] is JsonValue e && e.TryGetValue<bool>(out var flag) ? flag : true;
+                return ToResult(await SuperagentTools.CreateAutomationCoreAsync(host, workspace, name, prompt, kind,
+                    cron, enabled, ct).ConfigureAwait(false));
+            });
     }
+
+    /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。</summary>
+    private static CoaxCommandResult ToResult(SuperagentOutcome outcome) =>
+        outcome.Error is null
+            ? CoaxCommandResult.Success(outcome.Data)
+            : CoaxCommandResult.Failure(outcome.Error);
 }

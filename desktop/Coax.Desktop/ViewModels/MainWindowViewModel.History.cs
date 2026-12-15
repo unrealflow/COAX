@@ -221,6 +221,8 @@ public partial class MainWindowViewModel
     public Task OpenSessionByIdAsync(string sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return Task.CompletedTask;
+        // 面板路由 §5.5：历史 / 跨工作区搜索选中会话是导航动作，先回 Conversation。
+        ShowMainPanel(MainPanel.Conversation);
         // 同一会话已经打开（或正在载入）时只切视图：再建一个运行时等于同一条历史重放多遍。
         if (RuntimeWithSession(sessionId) is { } existing)
         {
