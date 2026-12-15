@@ -25,6 +25,10 @@ public sealed class ComposerViewModelTests
         public ContextBudget.LiveUsageGate? LiveUsageGate => ActiveSession?.LiveUsageGate;
         public ObservableCollection<ImageAttachment> IdleImages { get; } = [];
         public IReadOnlyList<SessionRuntime> SessionRuntimes => [];
+        public bool IsSuperSurface { get; set; }
+        public string? SuperModelName { get; set; }
+        public List<string> SuperModelSelections { get; } = [];
+        public void ApplySuperModel(string displayName) => SuperModelSelections.Add(displayName);
         public List<string> TextChanges { get; } = [];
         public int CanSendNotifications { get; private set; }
         public string ModelText { get; private set; } = "";

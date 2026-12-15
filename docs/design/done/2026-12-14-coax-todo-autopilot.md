@@ -945,6 +945,17 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 
 - 采用**工作区级顶层页**（覆盖会话栏 + 右栏，左栏保留），结构对齐 `AutomationPage`：`ContentControl` + `IsVisible` 开关 + `DataTemplate`，但内容按当前工作区绑定。
 - 文件：`ViewModels/Todo/TodoPageViewModel.cs`、`ViewModels/Todo/TodoRowViewModel.cs`、`Views/TodoPageView.axaml`；`ViewLocator` 登记。
+
+#### 22.8.1 与自动化任务页共用外壳（2026-12-15）
+
+- 新增 `Themes/PagePanels.axaml`：`pageTitle` / `pageSub` / `meta` / `sectionHeader` / `itemTitle` / `itemDesc` /
+  `listCard` / `itemIcon` / `tool` / `statusPill` / `statusChip` / `field` / `fieldLabel` / `pageDrawer` /
+  `drawerFooter` 等类只维护一份，`AutomationPageView` 与 `TodoPageView` 通过 `UserControl.Styles` 的
+  `StyleInclude` 共用。
+- TODO 页几何对齐自动化任务：页头 `28,22,28,0`，列表 `28,16,28,0` + 右侧抽屉 16 间距；卡片 `Padding 14,11`、
+  `Margin 0,0,0,8`、30×30 图标槽、标题行右侧状态胶囊与短 id；抽屉统一 380 宽、`CoaxPanelAlt` 底、顶部标题 +
+  关闭按钮、底部分隔线与「取消 / 保存」；空态加入主操作按钮；状态文案移到列表底部。
+- 真实宿主截图（隐藏桌面，1440×900）：TODO 页头、四类卡片、新建抽屉均与自动化任务页同壳；见本轮会话截图。
 - `TodoPageViewModel` 实现 `IPaneFreezable`，并同步 `WorkspaceState` 的五处硬编码集合（`ConstructedPanelCount` / `ConstructedPanels` / `SetPanelsFrozen` / `FreezeStates` / `ReleaseHeavyPanels`）。
 
 ### 22.9 生命周期（修订 §7.1）

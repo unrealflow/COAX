@@ -11,71 +11,7 @@
     列表 / 筛选 / 搜索 / 新建抽屉都在这里；不写死颜色，全部走 Coax* 主题键。
   -->
   <UserControl.Styles>
-    <Style Selector="TextBlock.pageTitle">
-      <Setter Property="FontSize" Value="20" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    </Style>
-    <Style Selector="TextBlock.pageSub">
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    </Style>
-    <Style Selector="TextBlock.label">
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-      <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
-    <Style Selector="TextBlock.taskName">
-      <Setter Property="FontSize" Value="13" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-    </Style>
-    <Style Selector="TextBlock.taskDesc">
-      <Setter Property="FontSize" Value="11.5" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
-      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-    </Style>
-    <Style Selector="TextBlock.meta">
-      <Setter Property="FontSize" Value="10.5" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-    </Style>
-
-    <Style Selector="Border.taskCard">
-      <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
-      <Setter Property="Padding" Value="14,11" />
-      <Setter Property="Margin" Value="0,0,0,8" />
-    </Style>
-    <Style Selector="Border.taskCard:pointerover">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
-    </Style>
-
-    <Style Selector="Button.tool">
-      <Setter Property="Height" Value="26" />
-      <Setter Property="Padding" Value="10,0" />
-      <Setter Property="FontSize" Value="11.5" />
-      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
-      <Setter Property="BorderThickness" Value="1" />
-    </Style>
-    <Style Selector="Button.tool:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-    </Style>
-    <Style Selector="Button.tool.primary">
-      <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
-      <Setter Property="BorderBrush" Value="Transparent" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-    <Style Selector="Button.tool.primary:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
-    </Style>
+    <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
 
     <!-- 筛选器：横向 ListBox，选中项加底；不画滚动条。 -->
     <Style Selector="ListBox.filterBox">
@@ -99,50 +35,6 @@
     </Style>
     <Style Selector="ListBox.filterBox ListBoxItem:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
-    </Style>
-
-    <!-- 卡片上的状态胶囊直接可点：开启 / 暂停无需进「⋯」菜单。 -->
-    <Style Selector="Button.statusPill">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-      <Setter Property="Padding" Value="8,1" />
-      <Setter Property="MinHeight" Value="0" />
-      <Setter Property="FontSize" Value="10.5" />
-    </Style>
-    <Style Selector="Button.statusPill.on">
-      <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-    </Style>
-    <Style Selector="Button.statusPill:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
-    </Style>
-    <Style Selector="Button.statusPill.on:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
-    </Style>
-    <Style Selector="Border.wsChip">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
-      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-      <Setter Property="Padding" Value="7,1" />
-    </Style>
-
-    <Style Selector="TextBox.field">
-      <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
-      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="Padding" Value="9,6" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    </Style>
-    <Style Selector="ComboBox.field">
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="MinHeight" Value="30" />
-    </Style>
-    <Style Selector="TextBlock.fieldLabel">
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-      <Setter Property="Margin" Value="0,12,0,5" />
     </Style>
   </UserControl.Styles>
 
@@ -204,27 +96,26 @@
             <ItemsControl ItemsSource="{Binding Tasks}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:AutomationTaskRow">
-                  <Border Classes="taskCard" AutomationProperties.AutomationId="{Binding Id, StringFormat='job:{0}'}">
+                  <Border Classes="listCard" AutomationProperties.AutomationId="{Binding Id, StringFormat='job:{0}'}">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                      <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8"
-                              Background="{DynamicResource CoaxFg05}" VerticalAlignment="Top">
+                      <Border Grid.Column="0" Classes="itemIcon">
                         <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
                                       VerticalAlignment="Center" Data="{StaticResource IconZap}" />
                       </Border>
                       <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                         <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                          <TextBlock Grid.Column="0" Classes="taskName" Text="{Binding Name}" />
+                          <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
                           <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
                                   Content="{Binding EnabledText}"
                                   AutomationProperties.AutomationId="{Binding Id, StringFormat='job-toggle:{0}'}"
                                   ToolTip.Tip="点击开启 / 暂停"
                                   Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
                                   CommandParameter="{Binding}" />
-                          <Border Grid.Column="3" Classes="wsChip" VerticalAlignment="Center">
+                          <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
                             <TextBlock Classes="meta" Text="{Binding WorkspaceName}" />
                           </Border>
                         </Grid>
-                        <TextBlock Classes="taskDesc" Text="{Binding PromptPreview}" />
+                        <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" />
                         <TextBlock Classes="meta" Text="{Binding MetaText}" />
                       </StackPanel>
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
@@ -276,18 +167,14 @@
       </DockPanel>
 
       <!-- 新建 / 编辑抽屉 -->
-      <Border Grid.Column="1" Width="380" IsVisible="{Binding DrawerOpen}"
-              Background="{DynamicResource CoaxPanelAlt}" BorderBrush="{DynamicResource CoaxLine}"
-              BorderThickness="1" CornerRadius="{StaticResource CoaxRadiusMd}" Margin="0,0,0,16">
+      <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding DrawerOpen}">
         <DockPanel>
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Text="{Binding DrawerTitle}" FontSize="13" FontWeight="SemiBold"
-                       Foreground="{DynamicResource CoaxFg}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
                     Command="{Binding CloseDrawerCommand}" />
           </Grid>
-          <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource CoaxLine}" BorderThickness="0,1,0,0"
-                  Padding="16,10">
+          <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
               <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="11"
                          Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"

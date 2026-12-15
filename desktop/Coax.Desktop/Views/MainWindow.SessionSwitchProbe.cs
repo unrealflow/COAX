@@ -51,6 +51,7 @@ public partial class MainWindow
             }
         }
         OrchestratorPanelProbeWire();
+        SuperagentProbeWire();
     }
 
     private static async Task SessionSwitchProbeBootstrapAsync()

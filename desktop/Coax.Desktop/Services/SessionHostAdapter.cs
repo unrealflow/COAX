@@ -115,7 +115,7 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void OnTurnFailed(SessionRuntime runtime, Exception ex) => _vm.OnTurnFailed(runtime, ex);
 
-    public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) => _vm.OnTurnEnded(runtime, reviewChain, userTurnSeq);
+    public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) => _vm.OnTurnEnded(runtime, reviewChain, userTurnSeq, info);
 
     public void OnTurnIdle(SessionRuntime runtime) => _vm.OnTurnIdle(runtime);
 

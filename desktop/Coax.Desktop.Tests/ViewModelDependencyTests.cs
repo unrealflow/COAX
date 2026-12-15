@@ -41,7 +41,7 @@ public sealed class ViewModelDependencyTests
             "UiDefaults.CopyPaste", "UiDefaults.Shell", "ContextBudget.ResolveWindow", "ProbeWindowState",
             "WindowId", "WindowStart", "WindowPinned", "WindowKeep", "WindowTokens", "ContextWindow",
             "RowWindow", "DisplayWindow", "AttachWindow", "DetachWindow", "MainWindowViewModel",
-            "WindowService", "WindowRequested", "WindowChanged",
+            "WindowService", "WindowRequested", "WindowChanged", "ReportWindow",
             "IsWindowActive", "RaiseAttentionWindowHint", "RegisterWindowPanels", "WindowPanels",
         ];
         var offenders = new List<string>();

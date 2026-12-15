@@ -162,11 +162,11 @@ public sealed partial class MainWindowViewModel
             if (runtime is null) return null;
             if (!string.IsNullOrWhiteSpace(request.Model) && !ct.IsCancellationRequested)
             {
-                try { await runtime.Session.SetModelAsync(request.Model!, ct); }
+                try { await runtime.Session!.SetModelAsync(request.Model!, ct); }
                 catch (Exception ex) { AddLog($"TODO 会话设置模型失败：{ex.Message}", "todo"); }
             }
             return new TodoCreatedSession(runtime.LocalId,
-                runtime.Session.SessionId is { Length: > 0 } id ? id : null);
+                runtime.Session!.SessionId is { Length: > 0 } id ? id : null);
         });
     }
 
@@ -177,7 +177,7 @@ public sealed partial class MainWindowViewModel
         var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
         if (runtime is null) return TodoTurnOutcome.Fail("会话已关闭");
-        var result = await runtime.Controller.SendHostAsync(label, prompt, hideOutput: false, ct);
+        var result = await runtime.Controller!.SendHostAsync(label, prompt, hideOutput: false, ct);
         if (result.Ok) return new TodoTurnOutcome(true, false, null, result.Text);
         if (string.Equals(result.Error, "PRIMARY_BUSY", StringComparison.Ordinal))
             return new TodoTurnOutcome(false, false, result.Error, null) { Busy = true };
@@ -188,7 +188,7 @@ public sealed partial class MainWindowViewModel
     {
         var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
-        if (runtime is not null) await runtime.Session.CancelAsync();
+        if (runtime is not null) await runtime.Session!.CancelAsync();
     });
 
     internal Task OwnerSetTodoModelAsync(WorkspaceState workspace, string localSessionId, string model,
@@ -197,7 +197,7 @@ public sealed partial class MainWindowViewModel
         {
             var runtime = workspace.Sessions.FirstOrDefault(s =>
                 string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
-            if (runtime is not null) await runtime.Session.SetModelAsync(model, ct);
+            if (runtime is not null) await runtime.Session!.SetModelAsync(model, ct);
         });
 
     internal async Task<TodoGitState> OwnerCaptureGitAsync(WorkspaceState state, CancellationToken ct)

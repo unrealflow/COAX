@@ -422,8 +422,25 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // §5 流式压力：mock agent 一次回放 N 轮历史（COAX_MOCK_HISTORY 或按会话 id 兜底 3000），
-            // 采样积压字节、队列年龄、帧间隔与行数。默认不跑。
+            // Super agent §9 验收（MainWindow.SuperagentProbe.cs）：入口 / 进入 / 草稿不串 / 发送停止 /
+            // 回报图标三态 / 自动继续不抢焦点。替身 IChatClient 只在 COAX_PROBE_SUPERAGENT=1 时注入。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_SUPERAGENT") == "1")
+            {
+                try
+                {
+                    await RunSuperagentProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    WriteSuperagentProbeReport(dir,
+                        "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                        (ex.StackTrace ?? "") + "\n");
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // §5 流式压力：mock agent 一次回放 N 轮历史（COAX_MOCK_HISTORY 或按会话 id 兜底 3000），            // 采样积压字节、队列年龄、帧间隔与行数。默认不跑。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_STREAM") == "1")
             {
                 await RunStreamProbeAsync(dir);

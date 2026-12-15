@@ -12,6 +12,7 @@ using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
+using Coax.Desktop.Services.Superagent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -31,11 +32,12 @@ public partial class MainWindowViewModel
         var text = InputText?.Trim() ?? "";
         // 编排运行 / 复核期间的用户发送是细调（取消在途通道回合、采纳下一用户回合），
         // 规划期仍按接管处理（D9）。判定必须在发送前做：这条消息随后照常发出。
-        HandleOrchestrationSend(text);
+        // Super 表面不属于任何工作区编排：不参与接管判定。
+        if (!IsSuperSurface) HandleOrchestrationSend(text);
         // 钉住发送目标：自动建会话要等 agent 起来，期间用户可能切到别的工作区 / 会话，
-        // 消息必须落在发起发送的那条会话上，而不是解析到切换后的 _activeSession。
+        // 消息必须落在发起发送的那条会话上，而不是解析到切换后的 ChatSurface。
         var ownerState = _state;
-        var origin = _activeSession;
+        var origin = ChatSurface;
         if (images.Count > 0) Composer.ClearPendingImages();
         // 空工作区（默认不启动 agent）：首条消息就地起一个 agent，再把这一轮发出去。
         // 顺序与 dsh 的 blank session 一致——先建会话（session/new），再送 prompt。
@@ -76,12 +78,14 @@ public partial class MainWindowViewModel
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
         bool revisionEligible = true, bool reviewChain = false)
     {
-        var runtime = target ?? _activeSession;
-        if (runtime is not null && ReferenceEquals(runtime, _activeSession))
+        var runtime = target ?? ChatSurface;
+        if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
             Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
-        return runtime is null
-            ? Task.CompletedTask
-            : runtime.Controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain);
+        if (runtime is null) return Task.CompletedTask;
+        if (runtime.IsSuperagent) return SendSuperagentAsync(text);
+        return runtime.Controller is { } controller
+            ? controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain)
+            : Task.CompletedTask;
     }
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
@@ -206,7 +210,7 @@ public partial class MainWindowViewModel
 
         if (!llmPlanned)
         {
-            var reply = await session.Controller
+            var reply = await session.Controller!
                 .SendHostAsync("[orchestrator · 规划] 正在生成计划…", planPrompt, hideOutput: true, planCt)
                 .ConfigureAwait(true);
             if (PlanningCancelled())
@@ -257,7 +261,7 @@ public partial class MainWindowViewModel
             }
             else
             {
-                var repaired = await session.Controller
+                var repaired = await session.Controller!
                     .SendHostAsync("[orchestrator · 规划修正] 计划未通过校验，正在修正…", repairPrompt,
                         hideOutput: true, planCt)
                     .ConfigureAwait(true);
@@ -395,7 +399,7 @@ public partial class MainWindowViewModel
             ClearGoal = () => ClearOrchestratorGoal(state),
             CancelPrimaryAsync = () => CancelOrchestratorPrimaryAsync(state),
             CancelReviewAsync = () => CancelOrchestratorReviewAsync(state),
-            CurrentUserTurnSeq = () => state.OrchestratorSession?.Controller.UserTurnSeq ?? 0,
+            CurrentUserTurnSeq = () => state.OrchestratorSession?.Controller!.UserTurnSeq ?? 0,
             WaitForUserTurnAsync = (afterSeq, timeoutMs) => WaitForOrchestratorUserTurnAsync(state, afterSeq, timeoutMs),
             GoalAllowed = () => OrchestratorPolicy.Read(_agentsConfig).GoalFromPlan,
             KeepPlans = () => OrchestratorPolicy.Read(_agentsConfig).KeepPlans,
@@ -413,7 +417,7 @@ public partial class MainWindowViewModel
         if (session is null) return Task.CompletedTask;
         return _ui.InvokeAsync(async () =>
         {
-            try { await session.Session.CancelAsync().ConfigureAwait(true); }
+            try { await session.Session!.CancelAsync().ConfigureAwait(true); }
             catch (Exception ex) { AddLog("编排细调取消主任务失败：" + ex.Message, "orchestrator"); }
         });
     }
@@ -432,7 +436,7 @@ public partial class MainWindowViewModel
     {
         var session = state.OrchestratorSession;
         if (session is null) return null;
-        var record = await session.Controller.WaitForUserTurnAsync(afterSeq, timeoutMs).ConfigureAwait(false);
+        var record = await session.Controller!.WaitForUserTurnAsync(afterSeq, timeoutMs).ConfigureAwait(false);
         // 合并进主任务结果的是这一回合的助手交付（ChatACP `text: s.agentText`）；
         // 用户原话只作为诊断字段随行，不能当成交付写进复核材料。
         return record is null
@@ -448,7 +452,7 @@ public partial class MainWindowViewModel
             var session = state.OrchestratorSession;
             if (session is null) return new OrchestratorPrimaryOutcome(false, null, "NO_SESSION", false);
             if (session.Busy) return new OrchestratorPrimaryOutcome(false, null, "PRIMARY_BUSY", false);
-            var turn = await session.Controller
+            var turn = await session.Controller!
                 .SendHostAsync("[orchestrator · 主任务] Primary 正在执行…", text, hideOutput: false, ct)
                 .ConfigureAwait(true);
             if (turn.Cancelled) return new OrchestratorPrimaryOutcome(false, turn.Text, "已取消", true);
@@ -849,7 +853,7 @@ public partial class MainWindowViewModel
     {
         await _ui.InvokeAsync(async () =>
         {
-            runtime.ModelName = runtime.Session.Models.FirstOrDefault()?.Name ?? "?";
+            runtime.ModelName = runtime.Session!.Models.FirstOrDefault()?.Name ?? "?";
             // 强度写回会话自己的字段：回收恢复按 LaunchProfile / EffortId 重建，不跟随页头当前值。
             runtime.EffortId ??= runtime.LaunchProfile?.ReasoningEffort;
             runtime.StatusPill = "就绪";
@@ -865,7 +869,7 @@ public partial class MainWindowViewModel
             StartTrace.Mark($"replay.drain.begin pending={runtime.PendingUpdates.PendingCount} " +
                             $"bytes={runtime.PendingBytes} age={runtime.PendingAge.TotalMilliseconds:0}ms " +
                             $"queue={runtime.PendingUpdates.Describe()}");
-            await runtime.Controller.DrainAsync();
+            await runtime.Controller!.DrainAsync();
             StartTrace.Mark($"replay.drain.end rows={runtime.Rows.Count} {UiWorkScheduler.Ui.Describe()} " +
                             $"bytes={runtime.PendingBytes} queue={runtime.PendingUpdates.Describe()}");
             // 磁盘档案已经重建了会话流：agent 重放行到这里为止一律丢弃，随后按正常流继续。
@@ -1124,7 +1128,7 @@ public partial class MainWindowViewModel
     public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq)
     {
         var automation = runtime.Workspace?.Automation ?? _state.Automation;
-        _ = automation.OnPrimaryTurnAsync(agentText, userTurnSeq, runtime.Session.SessionId);
+        _ = automation.OnPrimaryTurnAsync(agentText, userTurnSeq, runtime.Session!.SessionId);
     }
 
     public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
@@ -1146,8 +1150,9 @@ public partial class MainWindowViewModel
         NotifyAttention(runtime, "error");
     });
 
-    public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) => Post(() =>
+    public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) => Post(() =>
     {
+        // 回合序号只在链尾由 OnSessionTurnEnd 推进（AgentRun 页「第 N 轮」与回报文档共用）；这里只读。
         // 复核捕获只认用户回合与回路自己的返工回合；auto-continue / 普通宿主注入结束不触发。
         runtime.LastTurnReview = reviewChain;
         // 回合结束：Grok 的 finish_turn 先收尾思考（含空块之外的计时 / 折叠态）。
@@ -1158,7 +1163,21 @@ public partial class MainWindowViewModel
         runtime.EnforceRowBudget();
         StartTrace.Mark($"memory.turn rows={runtime.Rows.Count} tools={runtime.ToolRows.Count} " +
                         $"chars={runtime.RowChars} trimmed={runtime.TrimmedRows}");
-        if (ReferenceEquals(runtime, _activeSession)) IsBusy = false;
+        if (ReferenceEquals(runtime, ChatSurface)) IsBusy = false;
+        // 派发会话每个助手回合结束开 5 分钟观察窗（用户回合与宿主回合同一口径）。
+        // 回合标识由跟踪器按会话单调编号：链内每个回合各开一窗，与 SessionRuntime.TurnSeq（链级）解耦。
+        _dispatchTracker?.NoteTurnEnded(
+            runtime.Workspace?.Cwd ?? _state.Cwd,
+            runtime.LocalId,
+            runtime.SessionId,
+            runtime.TrajectoryTitle,
+            info.Kind switch
+            {
+                TurnOutcomeKind.Cancelled => DispatchedTurnStatus.Cancelled,
+                TurnOutcomeKind.Failed => DispatchedTurnStatus.Failed,
+                _ => DispatchedTurnStatus.Completed,
+            },
+            runtime.AssistantRow?.Text ?? runtime.TurnAssistantText);
         // 回合快照的 end 在 OnTurnIdle 拍：auto-continue 的中间段不单独成轮。
     });
 
@@ -1240,7 +1259,7 @@ public partial class MainWindowViewModel
         // 走线程池，别让回收的同步段占住 UI 线程。
         _ = Task.Run(MemoryGuard.TrimIfHigh);
         // 无续跑才排空队列（排空发生在 finally 的 IsBusy=false 之后；IsBusy 保护防止与续跑并发）。
-        Post(() => _ = runtime.Controller.DrainQueueAsync());
+        Post(() => _ = runtime.Controller!.DrainQueueAsync());
     }
 
     public void LogAutoContinueAttempt(int count, string prompt) =>

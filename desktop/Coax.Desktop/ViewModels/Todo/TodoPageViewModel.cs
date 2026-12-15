@@ -239,12 +239,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 case TodoStatus.Done:
                     Done.Add(row);
                     break;
-                case TodoStatus.Blocked:
-                case TodoStatus.Failed:
-                    NeedsYou.Add(row);
-                    break;
                 default:
-                    Pending.Add(row);
+                    if (TodoNeedsYou.IsNeedsYou(item.Status)) NeedsYou.Add(row);
+                    else Pending.Add(row);
                     break;
             }
         }

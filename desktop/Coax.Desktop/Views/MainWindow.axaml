@@ -196,6 +196,15 @@
                   Command="{Binding ToggleTodoPageCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconListChecks}" />
           </Button>
+          <!-- Super agent：工作区列表上方的全局会话入口（与工作区同级并列，rail 折叠态同样常驻）。 -->
+          <Button Classes="railBtn" x:Name="superRailBtn" AutomationProperties.AutomationId="superRailBtn"
+                  ToolTip.Tip="Super agent：全局会话" Command="{Binding ActivateSuperAgentCommand}">
+            <Panel>
+              <ctl:CoaxIcon Data="{StaticResource IconSparkles}" />
+              <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
+                       VerticalAlignment="Top" IsVisible="{Binding HasSuperagentUnread}" />
+            </Panel>
+          </Button>
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
@@ -360,6 +369,27 @@
               </Grid>
             </Border>
             <TextBlock Classes="insNavSection" Text="工作区" Margin="2,6,0,0" />
+            <!-- Super agent：工作区列表上方的全局会话入口；点击把 Chat 切到 Super 会话。 -->
+            <Button Classes="rowBtn automationNav" Classes.active="{Binding IsSuperSurface}"
+                    Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    AutomationProperties.AutomationId="superEntryBtn"
+                    x:Name="superEntryBtn"
+                    Command="{Binding ActivateSuperAgentCommand}"
+                    ToolTip.Tip="Super agent：全局会话（建会话、跟进 TODO、操作 Coax）">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                              Data="{StaticResource IconSparkles}" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Text="Super agent" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+                  <TextBlock Classes="toolKind" Text="全局会话 · 建会话与跟进" />
+                </StackPanel>
+                <Border Grid.Column="2" IsVisible="{Binding HasSuperagentUnread}"
+                        Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
+                        Padding="6,1" VerticalAlignment="Center">
+                  <TextBlock Text="新" FontSize="10" Foreground="{DynamicResource CoaxAccent}" />
+                </Border>
+              </Grid>
+            </Button>
           </StackPanel>
 
           <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,4,0,0">
@@ -440,8 +470,12 @@
                                 <Ellipse Grid.Column="0" Classes="historyDot"
                                          Classes.active="{Binding IsActive}" VerticalAlignment="Center" />
                                 <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpace2xs}">
-                                  <TextBlock Text="{Binding Title}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
-                                             TextTrimming="CharacterEllipsis" />
+                                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ReportGlyph}" IsVisible="{Binding HasReport}"
+                                               FontSize="10" ToolTip.Tip="{Binding ReportTip}" VerticalAlignment="Center" />
+                                  </Grid>
                                   <TextBlock Classes="toolKind" Text="{Binding Status}"
                                              TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
@@ -523,7 +557,7 @@
                        FontWeight="SemiBold" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Cwd}" />
             <!-- 状态胶囊（原全局顶栏里的那一枚）：会话级状态，跟着会话面板走。 -->
-            <Border Grid.Column="1" Classes="statusPill" Classes.running="{Binding StatusRunning}"
+            <Border Grid.Column="1" x:Name="ChatStatusPill" Classes="statusPill" Classes.running="{Binding StatusRunning}"
                     Classes.error="{Binding StatusError}" HorizontalAlignment="Left"
                     VerticalAlignment="Center" ToolTip.Tip="{Binding StatusTip}">
               <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceSm}">
@@ -1186,10 +1220,10 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <TextBox Grid.Row="3" x:Name="ComposerInput" AutomationProperties.AutomationId="ComposerInput" Classes="composerInput"
-                   Text="{Binding InputText}"
+                   Text="{Binding InputText}" IsEnabled="{Binding ComposerInputEnabled}"
                    GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
                    AcceptsReturn="True" TextWrapping="Wrap"
-                   PlaceholderText="给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）" />
+                   PlaceholderText="{Binding ComposerPlaceholderText}" />
         </Grid>
         </DockPanel>
         <!-- nx `.config-drawer{position:absolute;bottom:calc(100% + 6px);left:0;right:0;z-index:30}`：

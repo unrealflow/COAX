@@ -259,13 +259,13 @@ public static class TurnStopScenario
                 { Images = images, RevisionEligible = revisionEligible, ReviewChain = reviewChain });
 
         public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
-            runtime.Controller.SendAsync(message.Text, images: message.Images,
+            runtime.Controller!.SendAsync(message.Text, images: message.Images,
                 revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain);
 
-        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) =>
+        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) =>
             runtime.LastTurnReview = reviewChain;
 
-        public void OnTurnIdle(SessionRuntime runtime) => _ = runtime.Controller.DrainQueueAsync();
+        public void OnTurnIdle(SessionRuntime runtime) => _ = runtime.Controller?.DrainQueueAsync();
 
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) { }
 
@@ -380,7 +380,7 @@ public static class TurnStopScenario
     {
         public bool IsActive(SessionRuntime runtime) => false;
         public void ApplyRuntimeStatus(SessionRuntime runtime) { }
-        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq) { }
+        public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) { }
         public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) { }
         public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
         public void OnTurnIdle(SessionRuntime runtime) { }

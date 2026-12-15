@@ -10,6 +10,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -23,7 +24,7 @@ public partial class MainWindowViewModel
     // ─────────────── 2026-11-18 r22 backlog 取证入口（仅 --shot 探针） ───────────────
 
     internal IReadOnlyList<string> ProbeSessions() => _sessionRuntimes.Select(r =>
-        $"{r.LocalId} id='{r.SessionId}' pid={(r.Session.ProcessId?.ToString() ?? "-")} " +
+        $"{r.LocalId} id='{r.SessionId}' pid={(r.Session!.ProcessId?.ToString() ?? "-")} " +
         $"busy={r.Busy} rows={r.Rows.Count} " +
         $"unread={r.Unread} reclaimed={r.Reclaimed} state='{r.StatusState}' title='{r.TrajectoryTitle}'").ToList();
 
@@ -61,6 +62,60 @@ public partial class MainWindowViewModel
         if (runtime is null) return false;
         ActivateSession(runtime);
         return true;
+    }
+
+    /// <summary>探针：把一条工作区会话登记进派发观察窗（与 Super <c>create_session</c> 后的登记同一处）。</summary>
+    internal bool ProbeTrackDispatchedSession(string localId)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return false;
+        TrackDispatchedSession(_state, runtime, runtime.TrajectoryTitle);
+        return true;
+    }
+
+    /// <summary>探针：结束一个助手回合，为它开一个观察窗（真实回合结束时走同一处）。</summary>
+    internal void ProbeNoteDispatchedTurnEnded(string localId, DispatchedTurnStatus status, string lastAssistant)
+    {
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
+        if (runtime is null) return;
+        _dispatchTracker?.NoteTurnEnded(_state.Cwd, runtime.LocalId, runtime.SessionId,
+            runtime.TrajectoryTitle, status, lastAssistant);
+    }
+
+    /// <summary>探针：换一个秒级短窗口观察窗；<paramref name="seconds"/> &lt;= 0 恢复默认 5 分钟。</summary>
+    internal void ProbeDispatchTtl(int seconds) =>
+        AttachDispatchTracker(seconds > 0 ? TimeSpan.FromSeconds(seconds) : null);
+
+    /// <summary>
+    /// 探针：停掉某个驻留工作区的调度器并释放 TODO 写锁（临时工作区删目录前调用；
+    /// 自动驾驶的心跳会短暂持有 <c>autopilot.lease.lock</c>）。
+    /// </summary>
+    internal async Task ProbeReleaseWorkspaceAsync(string path)
+    {
+        var normalized = WorkspaceLauncher.Normalize(path);
+        if (normalized is null) return;
+        IEnumerable<WorkspaceState> states = Host is { } host ? host.Residents.Values : [_state];
+        foreach (var state in states)
+        {
+            if (!string.Equals(WorkspaceLauncher.Normalize(state.Cwd), normalized,
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (state.Runtime?.Autopilot is { } autopilot)
+            {
+                try { await autopilot.DisposeAsync().ConfigureAwait(true); }
+                catch (Exception) { /* 退出期竞态 */ }
+            }
+        }
+    }
+
+    /// <summary>探针：离开 Super 表面并投影回当前工作区会话（Live 档收尾用，不建会话）。</summary>
+    internal void ProbeLeaveSuperSurface()
+    {
+        if (!_superSurfaceActive) return;
+        DeactivateSuperSurface();
+        SuperSurfaceRouting.EnterComposer(Composer, _activeSession);
+        RestoreSessionSurface();
+        SessionViewChanged?.Invoke(_activeSession);
     }
 
     /// <summary>F5: CLI goto — open a file in the viewer (workspace-relative paths allowed).</summary>
@@ -353,7 +408,7 @@ public partial class MainWindowViewModel
 
     /// <summary>给后台工作区的会话发一轮（不切视图）：验证回合产物 / 用量不落到当前会话。</summary>
     internal Task ProbeSendInAsync(string cwd, string localId, string text) =>
-        ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.Controller.SendAsync(text)
+        ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.Controller!.SendAsync(text)
         ?? Task.CompletedTask;
 
     /// <summary>等后台会话的回合结束（Busy 落下）。</summary>
@@ -393,7 +448,7 @@ public partial class MainWindowViewModel
     {
         var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
         if (runtime is null) return "none";
-        var c = runtime.Controller;
+        var c = runtime.Controller!;
         return $"apply={c.DiagApplyCount}/{c.DiagApplyAllocBytes / 1048576.0:0.0}MB/{c.DiagApplyMs:0}ms " +
                $"flush={c.DiagFlushCount}/{c.DiagFlushAllocBytes / 1048576.0:0.0}MB/{c.DiagFlushMs:0}ms";
     }
@@ -401,7 +456,7 @@ public partial class MainWindowViewModel
     internal void ResetFlushDiagFor(string localId)
     {
         var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
-        runtime?.Controller.ResetDiag();
+        runtime?.Controller!.ResetDiag();
     }
 
     /// <summary>V2.5：分页窗口状态（总行数 / 可见行数 / 是否还有更早 / 窗口起点）。</summary>
@@ -654,10 +709,10 @@ public partial class MainWindowViewModel
     internal bool ProbePidAlive(string localId)
     {
         var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
-        if (runtime is null || runtime.Session.ProcessId is not > 0) return false;
+        if (runtime is null || runtime.Session!.ProcessId is not > 0) return false;
         try
         {
-            using var proc = System.Diagnostics.Process.GetProcessById(runtime.Session.ProcessId!.Value);
+            using var proc = System.Diagnostics.Process.GetProcessById(runtime.Session!.ProcessId!.Value);
             return !proc.HasExited;
         }
         catch
@@ -943,9 +998,17 @@ public partial class MainWindowViewModel
         s.SidePaneTab = SidePaneTab;
         s.TerminalOpen = TerminalOpen;
         s.WorkbenchNavCollapsed = WorkbenchNavCollapsed;
-        Composer.SaveTo(s);
+        // Super 表面显示时输入栏 / 滚动 / 未读属于 Super 运行时，不能写进工作区状态；
+        // 工作区会话那份草稿在切进 Super 时已收进它自己的运行时，这里按它落盘。
+        if (!_superSurfaceActive) Composer.SaveTo(s);
+        else if (_activeSession is { } background)
+        {
+            s.InputText = background.DraftText;
+            s.UnreadCount = background.Unread;
+            s.AtBottom = background.AtBottom;
+        }
         // 草稿与滚动位置按会话各记一份：切回来时恢复的是这条会话自己的，不会把 A 的草稿带进 B。
-        if (_activeSession is { } activeDraft)
+        if (!_superSurfaceActive && _activeSession is { } activeDraft)
         {
             activeDraft.DraftText = InputText;
             activeDraft.AtBottom = AtBottom;
@@ -972,8 +1035,11 @@ public partial class MainWindowViewModel
         s.WorkflowMainMode = WorkflowMainMode;
         s.CreateForceNew = CreateForceNew;
         s.WorkerPrompt = WorkerPrompt;
-        s.UnreadCount = UnreadCount;
-        s.AtBottom = AtBottom;
+        if (!_superSurfaceActive)
+        {
+            s.UnreadCount = UnreadCount;
+            s.AtBottom = AtBottom;
+        }
         s.ShowTrajectoryView = ShowTrajectoryView;
 
     }
@@ -995,6 +1061,8 @@ public partial class MainWindowViewModel
     {
         var s = _state;
         var stateClock = Stopwatch.StartNew();
+        // 切工作区离开 Super 表面：必须赶在 Composer.RestoreFrom 覆盖输入栏之前收下 Super 的草稿 / 滚动。
+        DeactivateSuperSurface();
         RestoringState = true;
         // 恢复期间抑制下拉的程序化赋值：不能因为换工作区给 agent 发一次 set_config_option。
         _applyingState = true;
@@ -1196,7 +1264,7 @@ public partial class MainWindowViewModel
         SessionText = string.IsNullOrEmpty(runtime.SessionId) ? runtime.LocalId : runtime.SessionId;
         ActiveSessionTitle = runtime.Title;
         ApplyRuntimeStatus(runtime);
-        Composer.ReplaceModels(runtime.Session.Models, runtime);
+        Composer.ReplaceModels(runtime.Session is { } session ? session.Models : [], runtime);
         // 控件的选区在 ItemsSource Reset 的那一拍被清掉，同一拍再推值会被吞掉（实测切工作区后
         // VM 已是目标模型、ComboBox 仍 index=-1）；排到布局之后清空再落位一次才被接受。
         Composer.ScheduleReplayModelSelection(runtime);

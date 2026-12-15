@@ -149,8 +149,16 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private async Task CancelAsync()
     {
-        if (_session is null) return;
-        await _session.CancelAsync().ConfigureAwait(false);
+        var surface = ChatSurface;
+        if (surface is null) return;
+        if (SuperSurfaceRouting.RoutesStopToSuper(surface))
+        {
+            // Super 的回合取消源由 SuperagentSession 持有；取消后它自己落一条系统提示并收尾。
+            _superSession?.Cancel();
+            return;
+        }
+        if (surface.Session is not { } session) return;
+        await session.CancelAsync().ConfigureAwait(false);
         Post(() =>
         {
             StatusPill = "就绪";

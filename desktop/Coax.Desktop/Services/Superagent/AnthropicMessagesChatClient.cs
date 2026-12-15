@@ -169,8 +169,10 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             ["max_tokens"] = maxTokens,
         };
 
-        AppendSamplingOptions(body, options);
-        AppendReasoning(body, options);
+        // 采样参数与 thinking 是同一个决策：thinking enabled 时服务端拒绝 temperature / top_p / top_k，
+        // 所以先定 reasoning，再决定是否写采样参数。
+        ApplyThinkingOrSampling(body, options, maxTokens);
+        AppendStopSequences(body, options);
 
         if (BuildSystem(options, messages) is { } system) body["system"] = system;
 
@@ -202,45 +204,62 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         return body;
     }
 
-    private static void AppendSamplingOptions(JsonObject body, ChatOptions? options)
+    private static void AppendStopSequences(JsonObject body, ChatOptions? options)
     {
+        if (options?.StopSequences is not { Count: > 0 } stops) return;
+        var array = new JsonArray();
+        foreach (var stop in stops)
+        {
+            if (!string.IsNullOrEmpty(stop)) array.Add((JsonNode)JsonValue.Create(stop));
+        }
+        if (array.Count > 0) body["stop_sequences"] = array;
+    }
+
+    /// <summary>
+    /// <see cref="ReasoningOptions.Effort"/> 与采样参数二选一写进请求体。
+    /// <para>
+    /// thinking enabled 时 Anthropic 拒绝 <c>temperature</c> / <c>top_p</c> / <c>top_k</c>，
+    /// 因此启用 reasoning 就整段省略采样参数；<c>stop_sequences</c> 不受影响，另行追加。
+    /// </para>
+    /// <para>
+    /// Effort 映射：low=2048 / medium=8192 / high=16384；None 明确关闭；
+    /// ExtraHigh 的 budget 没有公认档位，不猜、不发，调用方要更高预算请走 provider 专属字段。
+    /// <c>budget_tokens</c> 必须小于 <c>max_tokens</c>：超出时下调到 <c>max_tokens - 1</c>，
+    /// 预留空间不足（max_tokens ≤ 1）时给出可读错误，绝不下发非法请求。
+    /// </para>
+    /// </summary>
+    private static void ApplyThinkingOrSampling(JsonObject body, ChatOptions? options, int maxTokens)
+    {
+        var effort = options?.Reasoning?.Effort;
+        int? requestedBudget = effort switch
+        {
+            ReasoningEffort.Low => 2048,
+            ReasoningEffort.Medium => 8192,
+            ReasoningEffort.High => 16384,
+            _ => null,
+        };
+
+        if (requestedBudget is { } budget)
+        {
+            if (maxTokens <= 1)
+                throw new InvalidOperationException(
+                    $"thinking 需要 max_tokens 至少为 2（当前 {maxTokens}），budget_tokens 无法小于 max_tokens。");
+
+            body["thinking"] = new JsonObject
+            {
+                ["type"] = "enabled",
+                ["budget_tokens"] = Math.Min(budget, maxTokens - 1),
+            };
+            return;
+        }
+
+        if (effort == ReasoningEffort.None)
+            body["thinking"] = new JsonObject { ["type"] = "disabled" };
+
         if (options is null) return;
         if (options.Temperature is { } temperature) body["temperature"] = (double)temperature;
         if (options.TopP is { } topP) body["top_p"] = (double)topP;
         if (options.TopK is { } topK) body["top_k"] = topK;
-        if (options.StopSequences is { Count: > 0 } stops)
-        {
-            var array = new JsonArray();
-            foreach (var stop in stops)
-            {
-                if (!string.IsNullOrEmpty(stop)) array.Add((JsonNode)JsonValue.Create(stop));
-            }
-            if (array.Count > 0) body["stop_sequences"] = array;
-        }
-    }
-
-    /// <summary>
-    /// <see cref="ReasoningOptions.Effort"/> → Anthropic <c>thinking</c> 块。
-    /// 映射只在 M.E.AI 的档位上做：low=2048 / medium=8192 / high=16384；None 明确关闭；
-    /// ExtraHigh 的 budget 没有公认档位，不猜、不发，调用方要更高预算请走 provider 专属字段。
-    /// </summary>
-    private static void AppendReasoning(JsonObject body, ChatOptions? options)
-    {
-        switch (options?.Reasoning?.Effort)
-        {
-            case ReasoningEffort.Low:
-                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 2048 };
-                break;
-            case ReasoningEffort.Medium:
-                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 8192 };
-                break;
-            case ReasoningEffort.High:
-                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 16384 };
-                break;
-            case ReasoningEffort.None:
-                body["thinking"] = new JsonObject { ["type"] = "disabled" };
-                break;
-        }
     }
 
     /// <summary>MAF 首轮会下 <see cref="RequiredChatToolMode"/>；必须在协议层兑现，否则退化为自由文本。</summary>

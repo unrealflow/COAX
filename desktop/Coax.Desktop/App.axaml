@@ -910,6 +910,17 @@
       <TextBlock Classes="usageText" Text="{Binding Text}" Margin="4,0" />
     </DataTemplate>
 
+    <!-- Super 提示（TODO 需你处理 / 派发结果回报）：文案 + 一个可点动作 -->
+    <DataTemplate x:DataType="vm:SuperagentNoticeRow">
+      <Border Classes="card">
+        <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
+          <TextBlock Classes="cardDesc" Text="{Binding Text}" TextWrapping="Wrap" />
+          <Button Classes="optionBtn" Content="{Binding ActionText}" IsVisible="{Binding HasAction}"
+                  HorizontalAlignment="Left" Command="{Binding ActivateCommand}" />
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+
     <DataTemplate x:DataType="vm:LogRow">
       <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="4,0">
         <TextBlock Classes="toolKind" Text="{Binding Category}" />
