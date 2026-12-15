@@ -362,7 +362,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     }
 
     /// <summary>文本 + 每张图一个 ACP <c>image</c> 块（与主会话同一形状：<c>{type,mimeType,data}</c>）。</summary>
-    private static IReadOnlyList<JsonObject> BuildPromptBlocks(string text, IReadOnlyList<WorkerMessageImage> images)
+    internal static IReadOnlyList<JsonObject> BuildPromptBlocks(string text, IReadOnlyList<WorkerMessageImage> images)
     {
         var blocks = new List<JsonObject>(1 + images.Count);
         if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
@@ -381,7 +381,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     }
 
     /// <summary><c>data:image/png;base64,xxx</c> → <c>xxx</c>。</summary>
-    private static string? DataOfDataUrl(string? dataUrl)
+    internal static string? DataOfDataUrl(string? dataUrl)
     {
         if (string.IsNullOrEmpty(dataUrl)) return null;
         var comma = dataUrl.IndexOf(",", StringComparison.Ordinal);
@@ -392,7 +392,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     /// 回显副本：丢掉 <see cref="WorkerMessageImage.Data"/>（全量 base64），只留 MIME 与可重解缩略图的 dataUrl。
     /// 主会话的 <c>ImageAttachment.ForEcho</c> 是同一口径。
     /// </summary>
-    private static List<WorkerMessageImage> EchoImages(IReadOnlyList<WorkerMessageImage> images)
+    internal static List<WorkerMessageImage> EchoImages(IReadOnlyList<WorkerMessageImage> images)
     {
         var echo = new List<WorkerMessageImage>(images.Count);
         foreach (var image in images)

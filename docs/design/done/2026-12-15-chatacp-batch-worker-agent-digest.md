@@ -1,6 +1,6 @@
 # Worker 面板附图 + cron 交给 agent + 压缩记忆合并（2026-12-15）
 
-> 状态：已完成（代码 + 22 例单测 + 探针 58-context-window.probe.txt；面板附图只有静态取证，未做真机粘贴验收）。
+> 状态：已完成（代码 + 29 例单测 + 探针 58-context-window.probe.txt；面板附图只有静态取证，未做真机粘贴验收）。
 
 本篇收纳同一轮 ChatACP 对齐里三件互相独立的事，都是「最后几次版本更新里有、COAX 没有」的部分。
 参照锚点：ChatACP d91a12a（workers 粘贴发图 / agentFinalText）、54a7c14（runAgent / agentPrompt）、
@@ -96,12 +96,13 @@ store.md，随后按已消费的字节截断日志（是截断不是重写：模
 
 | 测试 | 例数 | 覆盖 |
 |---|---|---|
+| WorkerImagePayloadTests | 7 | content blocks 形状（文本 + N 图 / 纯图不发空文本块）/ dataUrl 回落 / 无字节跳过 / MIME 兜底 / 回显丢弃全量 base64 |
 | TurnAnswerSegmentTests | 6 | 最后一段正文 / 工具收尾回退 / 连续段合并 / 不跨上轮 / 空行兜底 / 思考行不算回答 |
 | CronAgentPromptTests | 6 | {logPath} 替换（大小写不敏感）/ 缺路径补提示行 / 空路径 / 超时归一 / ShouldRun |
 | CompactionLogFormatTests | 5 | 条目切分丢文件头 / 空日志 / 切批容量 / 单条超容量仍成批 / 预算口径 |
 | CompactionDigestRunnerTests | 5 | 端到端（本地 HttpListener 桩）：写 store.md + 清空已消费日志 / LLM 失败两文件不动 / 条数不够不打模型 / 未配置跳过 / 合并期间追加的尾巴保留 |
 
-全量：`dotnet test` 391 例（原 369 + 22）全绿；`dotnet build` 0 error；
+全量：`dotnet test` 398 例（原 369 + 29）全绿；`dotnet build` 0 error；
 标准 `-Shot` 回归 120 PNG / `err.txt` 0 字节（`32-diagram-math`、`35-validation` 两条为既有环境相关红）。
 
 ## 6. 未做 / 明确不做
