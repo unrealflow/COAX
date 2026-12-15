@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-14。目录按状态划分，88 篇文档：待实现 3 篇、已完成 67 篇、废弃 18 篇。
+> 最后整理：2026-12-15。目录按状态划分，89 篇文档：待实现 3 篇、已完成 67 篇、废弃 19 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
 | `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 67 |
-| `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 18 |
+| `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
 
 本目录另有：
 
@@ -20,7 +20,7 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-14-coax-superagent-implementation.md` | Super-agent 方案分析：双层架构、事件驱动、Mandate / Ticket、Watchdog 与分阶段路线 | Phase 1 的 TODO 自动驾驶已单独落地（见 done 同名条目）；Router / 外部 Source 与常驻 host 仍在 todo |
+| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF，识别意图并派发创建普通 Grok ACP 会话 | 模型层已落地（`854bf39` / `ee2d47b`：Anthropic Messages + Grok/dsh 自定义模型目录）；会话与页面待实现。旧的多 Ticket 方案归档为 deprecated |
 | `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘、终端/图片/合成未完成（§7.10 / §7.11 / §7.12 / §7.13） |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-4 代码层取证完成（26 % 不能归因 XAML 动画）；P0-3 先取证；其余 P1 / P2 保留 |
 
@@ -100,10 +100,11 @@
 | `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
 | `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
 
-## 4. 废弃（18）
+## 4. 废弃（19）
 
 | 文件 | 废弃原因 |
 |---|---|
+| `deprecated/2026-12-14-coax-superagent-implementation.md` | 多 Ticket / Router / Worker / Watchdog 的 Super-agent 方案；2026-12-15 被单一全局会话方案取代，§10.2 / §10.5 的 MAF 与模型层实测继续有效 |
 | `deprecated/2026-12-10-probe-headless-assertions.md` | 探针 P0-3 / 40 s 预算长期未开工；P0-3 的 in-process headless 路线未纳入现行快档 + 真实宿主探针，2026-12-12 按归档规则丢弃 |
 | `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `done/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |
 | `deprecated/2026-12-10-orca-gui-reference-todo.md` | Orca GUI 参考 TODO；已合并进同一重构总纲，正文留作证据底稿 |

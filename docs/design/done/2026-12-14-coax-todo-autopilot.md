@@ -2,7 +2,7 @@
 
 > 状态：**已实现并回归（首版全量落地，2026-12-14）**。本文是实现契约，不是调研笔记；§22 是 acrew 复核后对原稿的修订，冲突处以 §22 为准；§23 是本轮验收记录。
 > 日期：2026-12-14　基线：`D:\SDK\COAX` main（由 `D:\SDK\COAX-dev2` HEAD `d2ed620` 移入）
-> 关联：`docs/design/todo/2026-12-14-coax-superagent-implementation.md`（Super-agent 总纲；本文是其 Phase 1 的一个特化子集，先落地）
+> 关联：`docs/design/todo/2026-12-15-coax-superagent-single-session.md`（Super-agent 现行范围：单一全局会话；本文是其 TODO 子集，先落地）。旧的多 Ticket 总纲已归档为 `deprecated/2026-12-14-coax-superagent-implementation.md`。
 > 决策已定（用户 2026-12-14 拍板）：
 > 1. 完成判定 = **agent 自报 + 宿主证据校验**（不做 reviewer 复核门）
 > 2. 让位策略 = **已开始的跑完，不开新任务；电脑 30 分钟无任何用户操作则接管**

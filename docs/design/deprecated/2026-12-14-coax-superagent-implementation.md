@@ -1,5 +1,9 @@
 # COAX 实现 Super-agent 的方案分析（2026-12-14）
 
+> 状态：已废弃。2026-12-15 被 `todo/2026-12-15-coax-superagent-single-session.md` 取代：
+> 范围收缩为**单一全局 Super agent 会话**，只负责识别意图并派发创建普通会话，派发出的会话走原有 Grok ACP。
+> 本文的 Router / Worker / Ticket / Mandate / Watchdog / 常驻 host 方案不实施；§10.2 / §10.5 的 MAF 与模型层实测证据继续有效。
+
 > 状态：方案分析，未改代码。目标是把「Super-agent」作为 COAX 工作区级的新控制面实现，而不是在现有聊天窗口上再加一个多会话列表。
 >
 > 2026-12-14 底座决策：Router / Worker 的 agent 运行时改用 **Microsoft Agent Framework（MAF）**，不再使用 Grok ACP 会话。
