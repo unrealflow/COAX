@@ -3101,7 +3101,11 @@ public sealed partial class ElicitationCardRow : TranscriptRow
     private void Decline()
     {
         if (IsResolved) return;
-        _respond(this, "decline", new Dictionary<string, object?>());
+        // 已填的答案一并回传：宿主据此把内容暂存回输入卡，而不是让用户重新打一遍
+        // （dsh 0.3.0-rc.1「提问卡片提前关闭时已填写的答案丢失」的同类修复）。
+        _respond(this, "decline", Fields.Any(f => f.HasAnswer)
+            ? Fields.ToDictionary(f => f.Name, f => f.Value)
+            : new Dictionary<string, object?>());
     }
 
     private void SyncNavigation()

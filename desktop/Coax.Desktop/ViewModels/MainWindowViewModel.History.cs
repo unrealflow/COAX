@@ -93,6 +93,8 @@ public partial class MainWindowViewModel
     private static void LoadPins(WorkspaceState state)
     {
         state.PinnedSessions.Clear();
+        state.ArchivedSessions.Clear();
+        foreach (var id in SessionArchiveStore.Load(SharedConfig.Home, state.Cwd)) state.ArchivedSessions.Add(id);
         try
         {
             var path = Path.Combine(SharedConfig.Home, "pinned-sessions.json");
@@ -125,6 +127,76 @@ public partial class MainWindowViewModel
         {
             AddLog("保存置顶失败：" + ex.Message, "session");
         }
+    }
+
+    // ── 归档（dsh 0.2.3-alpha.4「工作区菜单可归档该工作区全部会话」） ──
+
+    /// <summary>当前工作区的归档集合（<see cref="WorkspaceState.ArchivedSessions"/> 的转发）。</summary>
+    private HashSet<string> _archivedSessions => _state.ArchivedSessions;
+
+    /// <summary>历史列表是否显示已归档会话（默认隐藏，与 dsh 的默认口径一致）。</summary>
+    [ObservableProperty]
+    private bool _showArchivedSessions;
+
+    partial void OnShowArchivedSessionsChanged(bool value) => ApplySessionFilter();
+
+    /// <summary>界面上「归档 / 取消归档」的那半个按钮文案由行内状态决定。</summary>
+    public static string ArchiveTip(bool archived) => archived ? "取消归档" : "归档（隐藏，不删磁盘会话）";
+
+    [RelayCommand]
+    private void ArchiveSession(SessionListItem? item)
+    {
+        if (item is null) return;
+        var archived = ArchiveSessions([item.SessionId]);
+        if (archived == 0) return;
+        ApplySessionFilter();
+        ShowToast("已归档 1 个会话");
+        AddAction("已归档会话：" + item.SessionId, "session", "会话已归档");
+    }
+
+    [RelayCommand]
+    private void UnarchiveSession(SessionListItem? item)
+    {
+        if (item is null) return;
+        if (!_archivedSessions.Remove(item.SessionId)) return;
+        SessionArchiveStore.Save(SharedConfig.Home, _state.Cwd, _archivedSessions);
+        ApplySessionFilter();
+        ShowToast("已取消归档");
+    }
+
+    /// <summary>
+    /// 归档当前工作区里所有「未归档且在列表口径内」的会话：与「归档所有会话」菜单同义。
+    /// 只归档已加载页（磁盘摘要本来就在分页里），分页之外的会话下次加载后再归档。
+    /// </summary>
+    [RelayCommand]
+    private void ArchiveAllSessions()
+    {
+        var ids = _state.SessionPage
+            .Where(item => !_archivedSessions.Contains(item.SessionId))
+            .Select(item => item.SessionId)
+            .ToList();
+        if (ids.Count == 0)
+        {
+            ShowToast("没有可归档的会话");
+            return;
+        }
+        var added = ArchiveSessions(ids);
+        ApplySessionFilter();
+        ShowToast($"已归档 {added} 个会话");
+        AddAction($"已归档 {added} 个会话", "session", "会话已归档");
+    }
+
+    /// <summary>把 id 批量写进归档集（内存 + 磁盘一致后才算成功）。</summary>
+    private int ArchiveSessions(IReadOnlyList<string> ids)
+    {
+        var before = _archivedSessions.Count;
+        foreach (var id in ids) _archivedSessions.Add(id);
+        var added = _archivedSessions.Count - before;
+        if (added == 0) return 0;
+        // 以内存集为准落盘：Store.Add 的返回值在「集合同步」的路径上不可靠，
+        // 磁盘只应反映 VM 当前这一份（切工作区时它本来就是按分桶加载的）。
+        SessionArchiveStore.Save(SharedConfig.Home, _state.Cwd, _archivedSessions);
+        return added;
     }
 
     /// <summary>重命名中的条目与其草稿标题（R2）；null 表示没有打开重命名条。</summary>
@@ -442,16 +514,41 @@ public partial class MainWindowViewModel
             // ChatACP 的默认过滤：磁盘没记消息数（null）视为可见，显式少于 5 条的会话不进列表。
             if (item.Messages is int messages && messages < MinHistoryMessages) continue;
             item.IsPinned = pinned.Contains(item.SessionId);
-            if (needle.Length > 0
-                && item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0
-                && item.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                continue;
-            }
+            item.IsArchived = _archivedSessions.Contains(item.SessionId);
+            // 归档态默认折叠在列表之外；用户显式打开「显示已归档」时才回到列表（dsh 口径）。
+            if (item.IsArchived && !ShowArchivedSessions) continue;
+            if (needle.Length > 0 && !SessionMatchesFilter(item, needle)) continue;
             item.IsActive = active is not null && string.Equals(item.SessionId, active, StringComparison.Ordinal);
             Sessions.Add(item);
         }
         OnPropertyChanged(nameof(SessionCountText));
+    }
+
+    /// <summary>
+    /// 会话历史过滤：sessionId 按子串（精确，便于粘贴 id 定位），标题先子串再退化到模糊子序列，
+    /// 这样拼错一个字母 / 少打几个字母仍能找到（dsh 0.2.3-alpha.1 的搜索改进）。
+    /// </summary>
+    private static bool SessionMatchesFilter(SessionListItem item, string needle) =>
+        item.SessionId.Contains(needle, StringComparison.OrdinalIgnoreCase)
+        || item.Title.Contains(needle, StringComparison.OrdinalIgnoreCase)
+        || FuzzyMatcher.Matches(item.Title, needle);
+
+    /// <summary>
+    /// 复制会话 ID（历史行按钮 / 命令面板）：ACP session id 是粘贴进 CLI、日志与 MCP 的唯一句柄，
+    /// 之前只能从行内小字肉眼抄。复制的写盘由视图执行（见 <see cref="CopyRequested"/>）。
+    /// </summary>
+    [RelayCommand]
+    private void CopySessionId(SessionListItem? item)
+    {
+        var id = item?.SessionId ?? SessionText;
+        if (string.IsNullOrWhiteSpace(id) || string.Equals(id, "unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowToast("当前没有会话 ID 可复制");
+            return;
+        }
+        CopyRequested?.Invoke(id);
+        ShowToast("已复制会话 ID");
+        AddAction("已复制会话 ID：" + id, "session", "session id 已复制");
     }
 
     /// <summary>第一步：把条目挂到确认条上（不落盘）。</summary>
@@ -533,6 +630,8 @@ public partial class MainWindowViewModel
         new("Ctrl+/", "快捷键一览"),
         new("Ctrl+F", "文件内查找（文件查看器）"),
         new("Ctrl+Shift+F", "文件树搜索"),
+        new("Ctrl+Shift+C", "复制文件预览的整份内容"),
+        new("Ctrl+Shift+U", "当前会话标记已读 / 未读"),
         new("Esc", "关闭浮层 / 右侧栏当前页签"),
     ];
 
@@ -790,4 +889,3 @@ public partial class MainWindowViewModel
         catch (Exception) { return path.TrimEnd('\\', '/'); }
     }
 }
-

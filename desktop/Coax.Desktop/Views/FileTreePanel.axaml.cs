@@ -39,6 +39,24 @@ public partial class FileTreePanel : UserControl
         }
     }
 
+    /// <summary>
+    /// 把焦点落到本面板的筛选框（Ctrl+Shift+F）。按本面板的可视子树找，不用窗口级
+    /// <c>FindNamed</c> / 全窗扫描：副组页里还有一份同名 <c>FtFilter</c>，全窗扫描可能抓到那一份；
+    /// 面板宿主是懒挂载的，第一次调用时控件可能还没生成，这里按帧重试到出现为止。
+    /// </summary>
+    public void FocusFilter(int attempt = 0) => Dispatcher.UIThread.Post(() =>
+    {
+        var box = this.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Name == "FtFilter");
+        if (box is null || !this.IsEffectivelyVisible)
+        {
+            if (attempt < 8) FocusFilter(attempt + 1);
+            return;
+        }
+        box.Focus();
+        box.SelectAll();
+    }, attempt == 0 ? DispatcherPriority.Background : DispatcherPriority.Loaded);
+
     private void OnInlineEditRequested(FileTreeNode node)
     {
         Dispatcher.UIThread.Post(() =>

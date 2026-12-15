@@ -693,7 +693,15 @@
                 <TextBlock Classes="compactionEmpty" Text="{Binding EmptyText}"
                            IsVisible="{Binding !HasSummary}" />
                 <Border Classes="compactionMemoryBox" IsVisible="{Binding HasMemoryPath}">
-                  <TextBlock Classes="compactionMemory" Text="{Binding MemoryText}" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                    <TextBlock Grid.Column="0" Classes="compactionMemory" Text="{Binding MemoryText}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <!-- 在右栏打开整份压缩记忆（dsh 0.2.3-alpha.1「可从对话中的压缩记录预览上下文压缩摘要」）。 -->
+                    <Button Grid.Column="1" Classes="miniBtn" Content="在右栏查看"
+                            ToolTip.Tip="在文件查看器里打开压缩记忆（全部压缩记录）"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenCompactionMemoryCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
                 </Border>
               </StackPanel>
             </Border>

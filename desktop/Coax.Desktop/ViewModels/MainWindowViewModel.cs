@@ -143,6 +143,9 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
     /// <summary>是否置顶（R2：<c>~/.chatacp/pinned-sessions.json</c>，按 cwd 分桶）。</summary>
     public bool IsPinned { get; set; }
 
+    /// <summary>是否已归档（<c>~/.chatacp/archived-sessions.json</c>，按 cwd 分桶）。</summary>
+    public bool IsArchived { get; set; }
+
     public string PinGlyph => IsPinned ? "★" : "☆";
 
     public string PinTip => IsPinned ? "取消置顶" : "置顶";
@@ -179,7 +182,17 @@ public sealed class ImageAttachment : System.ComponentModel.INotifyPropertyChang
 
     public string Label => System.IO.Path.GetFileName(FilePath);
 
-    public string MetaText => $"{MimeType} · {Bytes / 1024.0:0.#} KB";
+    /// <summary>进 prompt 的那份像素尺寸（0 = 未读到）。</summary>
+    public int PixelWidth { get; init; }
+
+    public int PixelHeight { get; init; }
+
+    /// <summary>是否在发送前被缩过图（磁盘原文件不变）。</summary>
+    public bool Scaled { get; init; }
+
+    public string MetaText => $"{MimeType} · {Bytes / 1024.0:0.#} KB" +
+        (Scaled && PixelWidth > 0 ? $" · {PixelWidth}×{PixelHeight}" : "") +
+        (Scaled ? "（已缩图）" : "");
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
@@ -528,6 +541,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         LoadFonts();
         LoadLogLevel();
         LoadAutoContinue();
+        // 计算机操作（复用 dsh 桌面版 cua-mcp）：默认关闭，读回后探测一次安装。
+        LoadComputerUse();
         // agent 终端条带：注册表是窗口级单例，条目变化只刷新窗口级计数 / 摘要（订阅在 Workbench 里）。
         // 自动化任务数（左栏角标）随共享表变化；回调可能来自调度线程，统一回 UI。
         AutomationService.ChangedShared += () => Post(() =>
@@ -1386,6 +1401,39 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             return;
         }
         AgentCloseRequested?.Invoke(agent.WorkspacePath, agent.LocalId);
+    }
+
+    /// <summary>
+    /// 手动切换一个会话的「已读 / 未读」（dsh 0.2.3-alpha.3「可在菜单或快捷键里标记已读 / 未读」）。
+    /// 未读状态由运行时持有，行上的值每次刷新都从运行时重投影，所以只改行会被覆盖。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleSessionUnread(SessionTabRow? tab)
+    {
+        if (tab is null) return;
+        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == tab.LocalId);
+        if (runtime is null) return;
+        runtime.Unread = runtime.Unread > 0 ? 0 : 1;
+        UpdateSessionTab(runtime);
+        ShowToast(runtime.Unread > 0 ? "已标记为未读" : "已标记为已读");
+    }
+
+    /// <summary>
+    /// 停止某个工作区里所有运行中的 agent（折叠 rail 的工作区入口 / 展开态行的菜单）。
+    /// 跨工作区的项交给宿主切过去再关，与 <see cref="CloseAgent"/> 同一条路径。
+    /// </summary>
+    [RelayCommand]
+    private void StopWorkspaceAgents(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        var running = row.Agents.Where(a => a.IsBusy).ToList();
+        if (running.Count == 0)
+        {
+            ShowToast("该工作区没有运行中的 agent");
+            return;
+        }
+        foreach (var agent in running) CloseAgent(agent);
+        ShowToast($"已停止 {running.Count} 个 agent");
     }
 
     /// <summary>按 LocalId 激活 agent（宿主跨工作区打开时用）。</summary>

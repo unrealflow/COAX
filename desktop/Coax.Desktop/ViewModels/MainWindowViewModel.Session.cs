@@ -1412,6 +1412,9 @@ public partial class MainWindowViewModel
         {
             row.IsResolved = true;
             row.ResolvedText = "已在其他窗口处理";
+            // 被别的窗口接管 / 取消时，本窗口已填但未提交的内容同样不能丢（只对活动会话回灌草稿，
+            // 后台会话的用户看不到这行提示，回灌会把别人的草稿冲掉）。
+            if (ReferenceEquals(runtime, _activeSession)) StashElicitationAnswers(row);
         }
     }
 
@@ -1492,10 +1495,16 @@ public partial class MainWindowViewModel
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         var toolCallId = Json.StrOf(parameters, "toolCallId") ?? Json.StrOf(parameters, "tool_call_id")
             ?? Json.StrOf(Json.Obj(parameters["params"]) ?? new JsonObject(), "toolCallId");
+        // 卡片实例要在「提前关闭」的结算路径里拿得到：那条路径不走 respond 回调。
+        ElicitationCardRow? card = null;
         if (toolCallId is { Length: > 0 })
         {
-            runtime.PendingInteractionCards[toolCallId] =
-                () => tcs.TrySetResult(new JsonObject { ["action"] = "cancel" });
+            runtime.PendingInteractionCards[toolCallId] = () =>
+            {
+                // 卡片被提前关闭（切换会话 / 请求被接管）：先把已填内容暂存回草稿，再结算为 cancel。
+                if (card is { } pending) Post(() => StashElicitationAnswers(pending));
+                tcs.TrySetResult(new JsonObject { ["action"] = "cancel" });
+            };
         }
         Post(() =>
         {
@@ -1503,10 +1512,13 @@ public partial class MainWindowViewModel
             {
                 r.IsResolved = true;
                 r.ResolvedText = action == "accept" ? "已提交" : action == "decline" ? "已拒绝" : "已取消";
+                // 未提交（拒绝 / 取消）但已填内容：暂存到输入卡，避免用户重填（dsh 0.3.0-rc.1 同类修复）。
+                if (action != "accept") StashElicitationAnswers(r);
                 tcs.TrySetResult(action == "accept"
                     ? new JsonObject { ["action"] = "accept", ["content"] = ToJson(answers) }
                     : new JsonObject { ["action"] = action });
             });
+            card = row;
             runtime.Rows.Add(row);
             // 同 ShowPermissionCard：自动表单只走新尾行链路，浏览态不拽底。
             if (!ReferenceEquals(runtime, _activeSession)) runtime.Unread++;
@@ -1520,6 +1532,35 @@ public partial class MainWindowViewModel
             if (toolCallId is { Length: > 0 })
                 runtime.PendingInteractionCards.Remove(toolCallId);
         }
+    }
+
+    /// <summary>
+    /// 未提交就结束的提问卡片：把已填内容暂存回输入卡草稿。
+    /// 对应 dsh 0.3.0-rc.1「提问卡片提前关闭时已填写的答案丢失 … 丢失内容暂存至草稿框」；
+    /// 这里只做提问卡片这一半（排队消息的丢失由队列编辑入口负责）。
+    /// </summary>
+    private void StashElicitationAnswers(ElicitationCardRow row)
+    {
+        var answered = row.Fields.Where(field => field.HasAnswer).ToList();
+        if (answered.Count == 0) return;
+        var builder = new StringBuilder();
+        builder.Append("（以下为未提交的提问内容，可直接修改后发送）");
+        foreach (var field in answered)
+        {
+            var text = field.Value switch
+            {
+                null => "",
+                string value => value,
+                bool value => value ? "是" : "否",
+                System.Collections.IEnumerable list => string.Join("、",
+                    list.Cast<object?>().Select(item => item?.ToString() ?? "")),
+                var value => value.ToString() ?? "",
+            };
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            builder.Append('\n').Append("- ").Append(field.Title).Append("：").Append(text.Trim());
+        }
+        Composer.AppendDraftBlock(builder.ToString());
+        ShowToast("已把未提交的提问内容暂存到输入框");
     }
 
     /// <summary>审批卡里展示的计划摘要上限（对齐 ChatACP <c>PLAN_EXCERPT_CHARS</c>）。</summary>
@@ -1838,6 +1879,25 @@ public partial class MainWindowViewModel
     /// <summary>宿主在外部入口（文件树点击）打开文件后调用：把文件页签纳入页签条并展开侧栏。</summary>
     public void ShowFilesPane() => OpenFilesTab();
 
+    /// <summary>
+    /// 压缩卡的「在右栏查看」：把压缩记忆日志（<c>.vscode/.wci/memory/compactions.md</c>）开进文件查看器。
+    /// 复用现成的打开链路，不另造面板：这份日志本来就是全部压缩记录的 Markdown 汇总。
+    /// </summary>
+    [RelayCommand]
+    private void OpenCompactionMemory(CompactionRow? row)
+    {
+        var relative = row?.MemoryPath is { Length: > 0 } path ? path : CompactionMemoryLog.RelativePath;
+        var full = ResolveToolPath(relative, Cwd);
+        if (!File.Exists(full))
+        {
+            ShowToast("尚未生成压缩记忆：" + relative);
+            return;
+        }
+        FileViewer.Open(full);
+        OpenFilesTab();
+        ShowToast("已在右栏打开压缩记忆");
+    }
+
     /// <summary>切到 details 的文件页签（保持其它页签挂载）。</summary>
     private void OpenFilesTab()
     {
@@ -1856,6 +1916,26 @@ public partial class MainWindowViewModel
     {
         if (!FileTree.Loaded) FileTree.LoadRoots();
         if (FileViewer.ActiveTab is { } active) FileTree.RevealAndSelect(active.Path);
+    }
+
+    /// <summary>
+    /// 正文里的目录链接（<c>[docs](docs/)</c>）：在侧栏文件树里展开到目标目录，而不是当成文件打开。
+    /// 对应 dsh 0.2.3-alpha.4「回复中指向目录的 Markdown 链接会在侧栏打开目录」。
+    /// 指向工作区外 / 不存在的目录时返回 false，由调用方回退到文件解析链。
+    /// </summary>
+    public bool TryRevealDirectoryLink(string absolutePath)
+    {
+        if (string.IsNullOrWhiteSpace(absolutePath) || !Directory.Exists(absolutePath)) return false;
+        var rel = Path.GetRelativePath(Cwd, absolutePath);
+        if (rel.StartsWith("..", StringComparison.Ordinal))
+        {
+            // 工作区外的目录也能展开（工作树外树只读浏览），但相对路径要按根重新算。
+            rel = absolutePath;
+        }
+        OpenFilesTab();
+        FileTree.Reveal(rel.Replace('\\', '/'));
+        ShowToast("已在文件树展开 " + Path.GetFileName(absolutePath.TrimEnd('\\', '/')));
+        return true;
     }
 
     /// <summary>

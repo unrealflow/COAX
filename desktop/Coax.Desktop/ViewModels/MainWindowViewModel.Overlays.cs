@@ -171,15 +171,20 @@ public partial class MainWindowViewModel
     {
         var query = (PaletteQuery ?? "").Trim().TrimStart('/');
         PaletteHits.Clear();
+        // 模糊匹配（dsh 0.2.3-alpha.1「输入 cpt 可找到 /compact」）：名字按权重排序，说明命中折价排在后面。
+        // 查询为空时保持注册顺序；同分时 LINQ 的稳定排序让注册顺序不被扰动。
+        var scored = new List<(CommandItem Item, int Score)>();
         foreach (var item in AllCommands())
         {
-            if (query.Length == 0
-                || item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || item.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
+            var score = query.Length == 0 ? 1 : FuzzyMatcher.Score(item.Name, query);
+            if (query.Length > 0)
             {
-                PaletteHits.Add(item);
+                var described = FuzzyMatcher.Score(item.Description, query);
+                if (described > 0) score = Math.Max(score, Math.Max(1, described - 150));
             }
+            if (score > 0) scored.Add((item, score));
         }
+        foreach (var (item, _) in scored.OrderByDescending(row => row.Score)) PaletteHits.Add(item);
         // 面板打开 / 查询变化后默认选中第一条：ChatACP 的 palette 让 Enter 直接执行高亮项。
         SelectPaletteRow(PaletteHits.Count > 0 ? 0 : -1);
     }
@@ -223,6 +228,18 @@ public partial class MainWindowViewModel
         yield return new CommandItem("新会话", "清空会话流并重开会话", "app");
         yield return new CommandItem("重启 agent", "杀掉当前 agent 进程并重新握手", "app");
         yield return new CommandItem("会话历史", "读取 ~/.grok/sessions 的历史会话", "app");
+        yield return new CommandItem("复制会话 ID", "把当前会话的 ACP session id 复制到剪贴板", "app");
+        yield return new CommandItem("归档所有会话", "把当前工作区已加载的会话全部归档（历史列表里收起）", "app");
+        yield return new CommandItem(ShowArchivedSessions ? "隐藏已归档会话" : "显示已归档会话",
+            "会话历史列表是否包含已归档会话", "app");
+        // 工作区切换：按名称 / 路径模糊匹配（dsh 0.2.3-alpha.1「新建会话时可按名称或目录路径搜索工作区」）。
+        foreach (var workspace in Workspaces)
+        {
+            yield return new CommandItem(
+                "切换到工作区：" + workspace.DisplayName,
+                workspace.Path,
+                "workspace");
+        }
         yield return new CommandItem("导出 Markdown", "把当前会话流导出为 Markdown", "app");
         yield return new CommandItem("报文检查器", "查看上下行 JSON-RPC 报文", "app");
         yield return new CommandItem("输出日志", "检查器的 app 通道：界面 / MCP / 桥的日志", "app");
@@ -230,6 +247,11 @@ public partial class MainWindowViewModel
         yield return new CommandItem("设置", "批准档位 / 主题包 / 写守卫 / auto-continue", "app");
         yield return new CommandItem(ShowThinking ? "隐藏思考过程" : "显示思考过程",
             "会话流里的思考块整体显示 / 隐藏（Grok 的 show_thinking_blocks）", "app");
+        yield return new CommandItem(
+            ComputerUseEnabled ? "关闭计算机操作（Computer Use）" : "开启计算机操作（Computer Use）",
+            "让 agent 通过 dsh 桌面版自带的 cua-mcp 操作本机桌面（复用安装，不另装一套）", "app");
+        yield return new CommandItem("重新检测 Computer Use",
+            ComputerUseDetail, "app");
         yield return new CommandItem("取消回合", "发送 session/cancel", "app");
         foreach (var c in Commands) yield return c;
     }
@@ -241,6 +263,10 @@ public partial class MainWindowViewModel
             case "新会话": _ = RestartAsync(null); break;
             case "重启 agent": _ = RestartAsync(null); break;
             case "会话历史": ToggleHistory(); break;
+            case "复制会话 ID": CopySessionId(null); break;
+            case "归档所有会话": ArchiveAllSessions(); break;
+            case "显示已归档会话": ShowArchivedSessions = true; break;
+            case "隐藏已归档会话": ShowArchivedSessions = false; break;
             case "导出 Markdown": _ = ExportAsync(); break;
             case "报文检查器": ToggleInspector(); break;
             case "输出日志": ShowLog(); break;
@@ -249,6 +275,18 @@ public partial class MainWindowViewModel
             case "显示思考过程":
             case "隐藏思考过程": ToggleThinkingVisibility(); break;
             case "取消回合": _ = CancelAsync(); break;
+            case "开启计算机操作（Computer Use）":
+            case "关闭计算机操作（Computer Use）": ToggleComputerUse(); break;
+            case "重新检测 Computer Use": RefreshComputerUse(); break;
+            default:
+                // 工作区切换项按前缀识别：候选由 <see cref="AllCommands"/> 按当前工作区列表生成，
+                // 名称里的工作区显示名就是唯一键（同名工作区由路径尾段区分，见 WorkspaceRow）。
+                if (name.StartsWith("切换到工作区：", StringComparison.Ordinal)
+                    && Workspaces.FirstOrDefault(w => name == "切换到工作区：" + w.DisplayName) is { } target)
+                {
+                    OpenWorkspaceCommand.Execute(target);
+                }
+                break;
         }
     }
 

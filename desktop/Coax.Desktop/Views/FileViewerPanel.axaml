@@ -66,6 +66,16 @@
         <!-- 编码角标：读盘时按 BOM / UTF-8 校验 / GB18030 检测，切换页签时由 VM 清空。 -->
         <TextBlock Classes="fieldDesc" Text="{Binding EncodingLabel}" VerticalAlignment="Center"
                    Margin="0,0,6,0" ToolTip.Tip="按字节检测到的文件编码" />
+        <TextBlock Classes="fieldDesc" Text="{Binding CopiedNotice}" VerticalAlignment="Center"
+                   Margin="0,0,6,0" IsVisible="{Binding HasCopiedNotice}" />
+        <Button Classes="iconBtn" ToolTip.Tip="把当前文件作为引用加入对话草稿"
+                Command="{Binding RequestAddToChatCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconMessageSquarePlus}" />
+        </Button>
+        <Button Classes="iconBtn" ToolTip.Tip="复制整份内容 (Ctrl+Shift+C)"
+                Command="{Binding CopyContentCommand}">
+          <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
+        </Button>
         <Button Classes="iconBtn" ToolTip.Tip="在文件中查找 (Ctrl+F)"
                 Command="{Binding ToggleFindCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconSearch}" />

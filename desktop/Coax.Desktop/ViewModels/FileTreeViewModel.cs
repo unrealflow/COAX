@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -151,6 +151,10 @@ public partial class FileTreeNode : ObservableObject
     private void MenuCopyRel() { Owner?.CopyRelPathOf(this); }
     [RelayCommand]
     private void MenuExplorer() { Owner?.RevealInExplorerOf(this); }
+
+    /// <summary>把这条路径作为 <c>@相对路径</c> 引用插进对话草稿（不自动发送）。</summary>
+    [RelayCommand]
+    private void MenuAddToChat() { Owner?.RequestAddToChat(this); }
     [RelayCommand]
     private void EditCommit() { Owner?.CommitEdit(this); }
     [RelayCommand]
@@ -224,6 +228,14 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     /// <summary>双击文件打开（发给 FileViewer）。</summary>
     public event Action<string>? FileOpened;
 
+    /// <summary>
+    /// 右键「添加到对话」：把该路径作为引用插进输入卡（dsh 0.2.3-alpha.1「添加到对话」）。
+    /// 只插引用、聚焦输入卡，不自动发送 —— 用户还能继续补话。
+    /// </summary>
+    public event Action<string>? AddToChatRequested;
+
+    internal void RequestAddToChat(FileTreeNode node) => AddToChatRequested?.Invoke(node.FullPath);
+
     /// <summary>刷新后由宿主刷新 Git 状态。</summary>
     public event Action? Refreshed;
 
@@ -291,11 +303,13 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         // 广度优先：根 / 浅层目录先扫，深目录不抢扫描预算（docs、TestSpace 这类大目录会在浅层命中之后）。
         const int maxScan = 60000;
         const int maxHits = 300;
-        var hits = new List<(string, string)>();
+        // 先按子串 / 模糊子序列收候选（比命中上限多收一倍），再按分数截断：
+        // 单纯「先到先得」会让模糊命中永远排在字母序前面，快速打开也拿不到最相关的那一批。
+        var hits = new List<(string Path, string Rel, int Score)>();
         var pending = new Queue<string>();
         pending.Enqueue(root);
         var scanned = 0;
-        while (pending.Count > 0 && hits.Count < maxHits && scanned < maxScan)
+        while (pending.Count > 0 && hits.Count < maxHits * 2 && scanned < maxScan)
         {
             var dir = pending.Dequeue();
             IEnumerable<string> subDirs;
@@ -315,11 +329,10 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 var name = Path.GetFileName(file);
                 if (IgnoreFiles.Contains(name)) continue;
                 var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
-                if (rel.Contains(query, StringComparison.OrdinalIgnoreCase))
-                {
-                    hits.Add((file, rel));
-                    if (hits.Count >= maxHits) break;
-                }
+                var score = FuzzyMatcher.Score(rel, query);
+                if (score <= 0) continue;
+                hits.Add((file, rel, score));
+                if (hits.Count >= maxHits * 2) break;
             }
             foreach (var sub in subDirs)
             {
@@ -329,8 +342,13 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 pending.Enqueue(sub);
             }
         }
-        hits.Sort((a, b) => string.Compare(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase));
-        return hits;
+        hits.Sort((a, b) =>
+        {
+            var byScore = b.Score.CompareTo(a.Score);
+            return byScore != 0 ? byScore : string.Compare(a.Rel, b.Rel, StringComparison.OrdinalIgnoreCase);
+        });
+        if (hits.Count > maxHits) hits.RemoveRange(maxHits, hits.Count - maxHits);
+        return hits.Select(h => (h.Path, h.Rel)).ToList();
     }
 
     /// <summary>Keyboard target for F2 / Delete / Shift+F10; set when a row is clicked or toggled.</summary>

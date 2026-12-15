@@ -2585,6 +2585,25 @@ public partial class MainWindow : Window
                 });
                 await Task.Delay(700);
                 await ShotAsync(dir, "39b-filetree-search");
+                var filterDiagnostics = new List<string>();
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var panels = this.GetVisualDescendants().OfType<Views.FileTreePanel>().ToList();
+                    var boxes = this.GetVisualDescendants().OfType<TextBox>()
+                        .Where(t => t.Name == "FtFilter").ToList();
+                    filterDiagnostics.Add($"panels={panels.Count} visible=" +
+                        string.Join(",", panels.Select(p => p.IsEffectivelyVisible)));
+                    filterDiagnostics.Add($"filters={boxes.Count} " + string.Join(",",
+                        boxes.Select(b => $"vis={b.IsEffectivelyVisible}/focusable={b.Focusable}/attached={b.IsAttachedToVisualTree()}/focused={b.IsFocused}")));
+                    var target = boxes.FirstOrDefault(b => b.IsEffectivelyVisible) ?? boxes.FirstOrDefault();
+                    filterDiagnostics.Add($"target={(target is null ? "none" : "found")}");
+                    if (target is not null)
+                    {
+                        filterDiagnostics.Add($"focus0={target.Focus()}");
+                        filterDiagnostics.Add($"isFocusedNow={target.IsFocused}");
+                    }
+                });
+                await Task.Delay(400);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
@@ -2595,6 +2614,7 @@ public partial class MainWindow : Window
                         $"handled={c16Handled}\nfocusedName={(focused as Control)?.Name}\n" +
                         $"focusedIsFilter={ReferenceEquals(focused, filter)}\n" +
                         $"filesOpen={_vm?.ShowFilesPanel}\nshortcutListed={_vm?.ShortcutList.Any(s => s.Keys == "Ctrl+Shift+F")}\n" +
+                        string.Join("\n", filterDiagnostics) + "\n" +
                         $"assert={(ok ? "OK" : "FAIL")}\n");
                 });
 
@@ -4241,6 +4261,30 @@ string ComposerChildren(string shellName)
             await Dispatcher.UIThread.InvokeAsync(() =>
                 File.WriteAllText(Path.Combine(dir, "51-theme.probe.txt"), string.Join("\n", themeProbe) + "\n"));
 
+            // 计算机操作（复用 dsh 桌面版 cua-mcp）：探测结果 + 实际下发进 session/new 的 MCP 条目。
+            // 只读 + 写一份清单文件，不真的操作桌面（cua_run_code 会动鼠标，取证不该冒这个风险）。
+            var cuaProbe = new List<string>();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_vm is null) return;
+                var wasEnabled = _vm.ComputerUseEnabled;
+                _vm.RefreshComputerUseCommand.Execute(null);
+                cuaProbe.Add($"enabled={wasEnabled}");
+                cuaProbe.Add($"consent={_vm.ComputerUseConsent}");
+                cuaProbe.Add($"status={_vm.ComputerUseText}");
+                cuaProbe.Add($"detail={_vm.ComputerUseDetail}");
+                cuaProbe.Add($"tools={_vm.ComputerUseTools}");
+                var servers = _vm.BuildSessionMcpServers(_vm.Workspace, "primary");
+                cuaProbe.Add("sessionServers=" + string.Join(",", servers.Select(s => (string?)s["name"])));
+                // 探测成功就用手上的会话参数拼一遍（关闭状态也拼，便于确认这条链路本身可用）；
+                // 探测失败时说明这台机器没装桌面版。
+                var entry = _vm.DetectedComputerUse is { } install
+                    ? DshComputerUse.BuildServerEntry(install, _vm.Cwd, _vm.ComputerUseConsent)
+                    : null;
+                cuaProbe.Add("entry=" + (entry is null ? "(未探测到 dsh 桌面版)" : entry.ToJsonString()));
+                File.WriteAllText(Path.Combine(dir, "43-computer-use.probe.txt"),
+                    string.Join("\n", cuaProbe) + "\n");
+            });
             await Dispatcher.UIThread.InvokeAsync(() => _vm?.NoteUi($"界面取证完成（{dir}）"));
         }
         catch (Exception ex)

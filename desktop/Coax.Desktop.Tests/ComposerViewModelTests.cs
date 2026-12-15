@@ -126,6 +126,72 @@ public sealed class ComposerViewModelTests
     }
 
     [Fact]
+    public void InsertAtCaret_InsertsAtKnownCaretWithSeparators()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.InputText = "看这里再看那里";
+        composer.CaretIndex = 3;
+        composer.InsertAtCaret("@src/a.cs");
+
+        Assert.Equal("看这里 @src/a.cs 再看那里", composer.InputText);
+        // 插入后光标停在新插入段之后，连续插入不会互相叠在一起。
+        Assert.Equal("看这里 @src/a.cs".Length, composer.CaretIndex);
+    }
+
+    [Fact]
+    public void InsertAtCaret_UnknownCaretAppendsAtEnd()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.InputText = "已有草稿";
+        composer.CaretIndex = -1;
+        composer.InsertAtCaret("@src/b.cs");
+
+        Assert.Equal("已有草稿 @src/b.cs", composer.InputText);
+    }
+
+    [Fact]
+    public void InsertAtCaret_EmptyDraftHasNoLeadingSpace()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.CaretIndex = 0;
+        composer.InsertAtCaret("@src/c.cs");
+        Assert.Equal("@src/c.cs", composer.InputText);
+    }
+
+    [Fact]
+    public void AppendDraftBlock_KeepsExistingDraftAndSeparatesParagraphs()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.AppendDraftBlock("第一段");
+        Assert.Equal("第一段", composer.InputText);
+
+        composer.AppendDraftBlock("第二段");
+        Assert.Equal("第一段\n\n第二段", composer.InputText);
+    }
+
+    [Fact]
+    public void InsertMention_UsesCaretAndTrimsTrailingSpace()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+
+        composer.InputText = "改一下";
+        composer.CaretIndex = 0;
+        composer.InsertMention(Path.Combine(host.Cwd, "src", "a.cs"));
+
+        Assert.StartsWith("@src/a.cs ", composer.InputText);
+        Assert.Contains("改一下", composer.InputText);
+    }
+
+    [Fact]
     public void ComposeAnnotationsForSend_GroupsAcrossFilesAndAppendsToDraft()
     {
         var host = new FakeHost();

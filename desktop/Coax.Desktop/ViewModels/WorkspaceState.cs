@@ -337,6 +337,12 @@ public sealed class WorkspaceState
     /// <summary>本工作区的置顶会话 id：持久化按 Cwd 分桶，切工作区不会把 A 的标记写到 B。</summary>
     public readonly HashSet<string> PinnedSessions = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 本工作区已归档的会话 id（<c>~/.chatacp/archived-sessions.json</c> 的 Cwd 分桶）。
+    /// 归档只影响历史列表可见性，不删磁盘会话、不动 ACP。
+    /// </summary>
+    public readonly HashSet<string> ArchivedSessions = new(StringComparer.Ordinal);
+
     // ── 回放 ──
     // 免重放续会的抑制标记挂在 SessionRuntime 上：它属于单条会话的载入过程，
     // 不该随工作区存档搬动（并行载入时会互相清除）。

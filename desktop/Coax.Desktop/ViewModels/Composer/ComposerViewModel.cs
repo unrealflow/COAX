@@ -142,6 +142,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(ImageCountText));
         OnPropertyChanged(nameof(CanSend));
         _host.NotifyCanSendChanged();
+        // 切会话只退出浏览态；条目本身留在各自会话上（不再清空 = 本会话历史）。
         InputHistory.Reset();
         AdoptQueue(runtime?.Queue);
     }
@@ -213,9 +214,15 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>
     /// composer 的 ↑/↓ 历史回合输入（ChatACP <c>Composer.tsx</c> C17 语义）：
     /// 发送被接受（含忙碌 FIFO 入队）时入栈，切会话退出浏览态。
+    /// <para>
+    /// 历史挂在会话上（<see cref="SessionRuntime.InputHistory"/>），因此「本会话」语义成立
+    /// （dsh 0.2.3-alpha.1）；没有活动会话时用一份兜底实例，保证窗口级调用方不会拿到 null。
     /// 工作台响应卡（Worker composer）用独立的一份，两张输入卡的回合不互相串。
+    /// </para>
     /// </summary>
-    public InputHistory InputHistory { get; } = new();
+    public InputHistory InputHistory => _host.ActiveSession?.InputHistory ?? _fallbackInputHistory;
+
+    private readonly InputHistory _fallbackInputHistory = new();
 
     /// <summary>Worker 响应卡的历史：与主 Chat 分开，避免 ↑ 取到另一张卡的回合。</summary>
     public InputHistory WorkerInputHistory { get; } = new();
@@ -571,15 +578,31 @@ public sealed partial class ComposerViewModel : ObservableObject
             if (!info.Exists) { _host.AddLog($"图片不存在：{path}", "attach"); return; }
             if (info.Length > MaxImageBytes) { _host.AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return; }
             if (target.Count >= MaxImages) { _host.AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
-            var (bytes, base64) = await Task.Run(() =>
+            var (bytes, base64, scaledWidth, scaledHeight, scaled) = await Task.Run(() =>
             {
                 var raw = File.ReadAllBytes(path);
-                return (raw, Convert.ToBase64String(raw));
+                var base64 = Convert.ToBase64String(raw);
+                // 发送前整形（尺寸 / 字节双阈值）：磁盘原文件不动，只有进 prompt 的这份缩过。
+                var width = 0;
+                var height = 0;
+                if (AgentContentPolicy.TryReadPixelSize(raw, out var w, out var h))
+                {
+                    width = w;
+                    height = h;
+                }
+                var shaped = ImageSendPolicy.Apply(raw, base64, width, height,
+                    ImageSendPolicy.For(width, height, raw.LongLength));
+                return (shaped.Bytes, shaped.Base64, shaped.Width, shaped.Height, shaped.Scaled);
             }).ConfigureAwait(true);
             // 并发边界：多个附加请求都能在 await 前通过上面的计数检查，回到 UI 线程后
             // 必须按目标队列再判一次，否则并发附加（连续粘贴/拖入 9 张）会突破上限。
             if (target.Count >= MaxImages) { _host.AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
-            var attachment = new ImageAttachment(path, mime, base64, bytes.LongLength);
+            var attachment = new ImageAttachment(path, mime, base64, bytes.LongLength)
+            {
+                PixelWidth = scaledWidth,
+                PixelHeight = scaledHeight,
+                Scaled = scaled,
+            };
             target.Add(attachment);
             attachment.BeginLoadThumb();
             if (!ReferenceEquals(target, PendingImages)) return;
@@ -650,10 +673,35 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// </summary>
     public void InsertMention(string path)
     {
-        var rel = Path.GetRelativePath(_host.Cwd, path).Replace('\\', '/');
+        InsertAtCaret(MentionPath(path).TrimEnd());
+    }
+
+    /// <summary>
+    /// 输入卡光标（由窗口在选区变化时回写）：插入引用按它落点；<c>-1</c> 表示未知，插入退回末尾。
+    /// dsh 0.2.3-alpha.1 把「添加到对话 / 拖会话到输入框」都定义成「在当前光标处插入引用」。
+    /// </summary>
+    public int CaretIndex { get; set; } = -1;
+
+    /// <summary>
+    /// 在光标处插入一段文本（引用 / 片段）：插点两侧按需补一个空格，避免与相邻文字粘连；
+    /// 未知光标（<c>CaretIndex &lt; 0</c>）时追加到末尾，与旧行为一致。插入后光标停在插入段之后。
+    /// </summary>
+    public void InsertAtCaret(string insertion)
+    {
+        if (string.IsNullOrEmpty(insertion)) return;
         var head = InputText ?? "";
-        if (head.Length > 0 && !char.IsWhiteSpace(head[^1])) head += " ";
-        InputText = head + "@" + rel + " ";
+        var caret = CaretIndex;
+        if (caret < 0 || caret > head.Length) caret = head.Length;
+        var before = head[..caret];
+        var after = head[caret..];
+        var builder = new StringBuilder(before);
+        if (before.Length > 0 && !char.IsWhiteSpace(before[^1])) builder.Append(' ');
+        builder.Append(insertion);
+        var stop = builder.Length;
+        if (after.Length > 0 && !char.IsWhiteSpace(after[0])) builder.Append(' ');
+        builder.Append(after);
+        InputText = builder.ToString();
+        CaretIndex = stop;
         MentionOpen = false;
         _mentionSeq++; // 使在途查询过期
     }
@@ -854,16 +902,49 @@ public sealed partial class ComposerViewModel : ObservableObject
     private void ApplyMention(MentionHit? hit)
     {
         if (hit is null) return;
-        var at = InputText.LastIndexOf('@');
+        var value = InputText ?? "";
+        // 定位「光标所在」的那个 @token，而不是全文最后一个：光标停在前面某段时，
+        // 替换最后一个会把别处的引用改掉（dsh 0.2.3-alpha.1 的「字符顺序打乱 / 光标错位」同一根因）。
+        var caret = CaretIndex < 0 || CaretIndex > value.Length ? value.Length : CaretIndex;
+        var at = MentionTokenStart(value, caret);
+        if (at < 0) at = value.LastIndexOf('@');
         if (at < 0) return;
         var end = at + 1;
-        while (end < InputText.Length && !char.IsWhiteSpace(InputText[end])) end++;
+        while (end < value.Length && !char.IsWhiteSpace(value[end])) end++;
         // 只替换 @token 这一段：token 后面还有正文时（例如 “@foo 再看这里”）保留原样。
-        InputText = InputText[..at] + "@" + hit.Path + " " + InputText[end..];
+        var before = value[..at];
+        var after = value[end..];
+        InputText = before + "@" + hit.Path + " " + after;
+        // 光标必须落在新 token 之后：原生 TextBox 会按旧偏移留在 token 中间，
+        // 接着敲键就表现为「字符插进路径里 / 顺序乱」。视图按 ComposerFocusAt 落位。
+        CaretIndex = before.Length + 1 + hit.Path.Length + 1;
         MentionOpen = false;
         _mentionSeq++; // 使在途查询过期
         SelectMentionRow(-1);
+        _host.Post(() => FocusRequested?.Invoke(CaretIndex));
     }
+
+    /// <summary>
+    /// 光标位置（不含）往左找最近的 <c>@token</c> 起点：中间不能跨过空白，
+    /// 且 <c>@</c> 前必须是行首或空白。没有则 -1。
+    /// </summary>
+    internal static int MentionTokenStart(string value, int caret)
+    {
+        for (var i = caret - 1; i >= 0; i--)
+        {
+            if (char.IsWhiteSpace(value[i])) return -1;
+            if (value[i] != '@') continue;
+            if (i == 0 || char.IsWhiteSpace(value[i - 1])) return i;
+            return -1;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// 光标归位请求（参数 = 目标插入符位置）：输入卡由宿主视图订阅。
+    /// 文本被程序化改写后必须显式落位，否则原生 TextBox 保留旧偏移。
+    /// </summary>
+    public event Action<int>? FocusRequested;
 
     /// <summary>
     /// nx ContextDonut：本回合已用上下文占模型窗口的百分比
@@ -957,6 +1038,18 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (anchor is null) return null;
         var relative = Path.GetRelativePath(_host.Cwd, path).Replace('\\', '/');
         return Annotations.Add(path, relative, start, end, anchor, text);
+    }
+
+    /// <summary>
+    /// 把一段独立内容追加到草稿末尾（与已有草稿之间留一个空行）。用于把「没提交就关掉」的表单答案
+    /// 暂存回输入卡（dsh 0.3.0-rc.1：提问卡片提前关闭时已填写的内容不丢）。
+    /// </summary>
+    public void AppendDraftBlock(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var head = (InputText ?? "").TrimEnd();
+        InputText = head.Length == 0 ? text : head + "\n\n" + text;
+        CaretIndex = InputText.Length;
     }
 
     /// <summary>把评论并入输入框（批量发送复用 composer 的草稿与发送链路）。</summary>

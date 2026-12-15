@@ -361,7 +361,7 @@ public sealed class MarkdownBlock : ContentControl
                 var trimmedMath = line.Trim();
                 if (trimmedMath.EndsWith("$$", StringComparison.Ordinal))
                 {
-                    var tail = trimmedMath[..^2];
+                    var tail = MarkdownSyntax.ClosingLineTail(line);
                     if (tail.Trim().Length > 0) math.Add(tail);
                     panel.Children.Add(BuildMathBlock(string.Join("\n", math)));
                     math = null;
@@ -391,10 +391,19 @@ public sealed class MarkdownBlock : ContentControl
                 {
                     panel.Children.Add(BuildMathBlock(rest[..^2].Trim()));
                 }
-                else
+                else if (MarkdownSyntax.FindMathFenceClose(lines, lineIndex + 1, end) >= 0 || end < lines.Count)
                 {
+                    // 有封口行（或这一片只是分块边界，封口行落在下一片）：进入公式态，由下一轮收尾。
                     math = [];
                     if (rest.Trim().Length > 0) math.Add(rest);
+                }
+                else
+                {
+                    // 未闭合的 `$$`：整段不渲染成公式，按普通正文逐行处理。
+                    // dsh 0.2.3-alpha.4 修的就是这一类「未闭合 `$$` 让后续正文显示异常」；
+                    // 此前这里会进入公式态并把后面全部正文吞进 MathView。
+                    if (paragraph.Count == 0) _paragraphStartLine = lineIndex;
+                    paragraph.Add(line);
                 }
                 continue;
             }
@@ -494,7 +503,14 @@ public sealed class MarkdownBlock : ContentControl
     private void Finish()
     {
         if (fence is not null) panel.Children.Add(BuildFence(fence, fenceBody));
-        if (math is not null) panel.Children.Add(BuildMathBlock(string.Join("\n", math)));
+        // 走到收尾仍未封口的 `$$`：正文原样落成段落，不再当成公式（否则后续正文整段错排）。
+        if (math is not null)
+        {
+            if (paragraph.Count == 0) _paragraphStartLine = System.Math.Max(0, _segmentStartLine);
+            paragraph.Add("$$");
+            foreach (var line in math) paragraph.Add(line);
+            math = null;
+        }
         FlushParagraph();
         FlushTable();
         _reuseParagraph = null;
@@ -791,6 +807,12 @@ public sealed class MarkdownBlock : ContentControl
         return grid;
     }
 
+    /// <summary>达到这个列数的表格改用「固定列宽 + 表内横向滚动」。</summary>
+    private const int WideTableColumns = 5;
+
+    /// <summary>宽表每列的最小宽度（像素）：再窄中文单元格只剩逐字折行。</summary>
+    private const double WideTableCellMinWidth = 168;
+
     /// <summary>
     /// 真实表格：首行表头（随后紧跟的 `|---|:--:|` 分隔行丢弃），逐格加右侧/下侧 1px 分隔线。
     /// 旧实现把整张表投进等宽代码块，窄列与中文都无法对齐。
@@ -806,11 +828,17 @@ public sealed class MarkdownBlock : ContentControl
         var columns = parsed.Max(c => c.Count);
         if (columns == 0) return new Border();
 
+        // 宽表（5 列以上）先按固定最小列宽排版，再套一层横向滚动：等分星列在窄窗口里会把每列
+        // 压到 56px 以下，单元格只能逐字符折行，右侧还会被 ClipToBounds 裁掉。
+        // dsh 0.3.0-rc.1 的口径是「优先在正文内换行，仍放不下时表格内横向滚动」，这里是后半段。
+        var scrollable = columns >= WideTableColumns;
+
         var grid = new Grid();
         for (var c = 0; c < columns; c++)
         {
-            // 等分列宽：表格在查看器与聊天正文里都能按容器宽度折行，不产生横向溢出。
-            grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            grid.ColumnDefinitions.Add(scrollable
+                ? new ColumnDefinition(WideTableCellMinWidth, GridUnitType.Pixel)
+                : new ColumnDefinition(1, GridUnitType.Star));
         }
 
         var row = 0;
@@ -838,6 +866,16 @@ public sealed class MarkdownBlock : ContentControl
 
         AddRow(header, true);
         foreach (var cells in bodyRows) AddRow(cells, false);
+        if (scrollable)
+        {
+            var scroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                Content = grid,
+            };
+            return new Border { Classes = { "mdTable" }, Child = scroll };
+        }
         return new Border { Classes = { "mdTable" }, Child = grid };
     }
 
@@ -1168,7 +1206,7 @@ public sealed class MarkdownBlock : ContentControl
             // 行内公式：嵌入真实 MathView。Unicode 上下标靠字体字形，缺字会渲染成点。
             if (text[i] == '$')
             {
-                var mathEnd = FindInlineMathEnd(text, i);
+                var mathEnd = MarkdownSyntax.FindInlineMathEnd(text, i);
                 if (mathEnd > i)
                 {
                     Flush();
@@ -1327,23 +1365,6 @@ public sealed class MarkdownBlock : ContentControl
         }
     }
 
-    /// <summary>
-    /// 行内 <c>$…$</c> 的收尾定位：按 GitHub 规则要求开符号后非空白、收符号前非空白且后面不是数字，
-    /// 避免把价格写法（<c>$5 and $6</c>）误判为公式。找不到返回 -1。
-    /// </summary>
-    private static int FindInlineMathEnd(string text, int open)
-    {
-        if (open + 1 >= text.Length) return -1;
-        if (char.IsWhiteSpace(text[open + 1]) || text[open + 1] == '$') return -1;
-        for (var i = open + 2; i < text.Length; i++)
-        {
-            if (text[i] != '$') continue;
-            if (char.IsWhiteSpace(text[i - 1])) continue;
-            if (i + 1 < text.Length && char.IsDigit(text[i + 1])) continue;
-            return i;
-        }
-        return -1;
-    }
 }
 
 /// <summary>正文里点中文件引用时抛出：<see cref="Reference"/> 是 `path:line[-line]` 原文。</summary>

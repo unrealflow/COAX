@@ -954,6 +954,12 @@ public sealed class SessionRuntime
     /// <summary>最近一次成为当前会话的时间（进程上限的回收顺序，不参与列表排序）。</summary>
     public DateTimeOffset LastUsedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    /// <summary>
+    /// 这条会话自己的 ↑/↓ 输入历史（dsh 0.2.3-alpha.1：召回「本会话」已发送文本）。
+    /// 挂在会话上而不是窗口上：切到别的会话再按 ↑ 不该冒出另一条会话的提问。
+    /// </summary>
+    public Coax.Desktop.Services.InputHistory InputHistory { get; } = new();
+
     /// <summary>页头 / 标签显示标题；历史会话用磁盘标题，新会话为空。</summary>
     public string Title { get; set; } = "";
 
