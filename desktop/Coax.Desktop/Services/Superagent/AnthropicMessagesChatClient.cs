@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -80,17 +81,14 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         ApplyHeaders(request);
 
-        using var response = await _http
-            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            // 只带状态码、模型显示名与截断正文；请求头里的 key 不进入异常。
-            var detail = text.Length <= MaxErrorBodyChars ? text : text[..MaxErrorBodyChars] + "…";
+            // 状态码 + 脱敏后的截断正文；请求头里的 key 不进入异常。
             throw new InvalidOperationException(
-                $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{detail}");
+                $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{RedactBody(text)}");
         }
 
         return ParseResponse(text);
@@ -157,12 +155,22 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
     private JsonObject BuildRequestBody(IReadOnlyList<ChatMessage> messages, ChatOptions? options)
     {
-        var maxTokens = options?.MaxOutputTokens is int declared && declared > 0 ? declared : DefaultMaxTokens;
+        if (options?.ResponseFormat is ChatResponseFormat format && format is not ChatResponseFormatText)
+            throw new NotSupportedException(
+                "Anthropic Messages 适配器不支持结构化 ResponseFormat；需要结构化输出请用工具模式（tool_choice）。");
+
+        // 请求级 max_tokens 优先；其次模型配置的 max_completion_tokens；最后 8192。
+        var maxTokens = options?.MaxOutputTokens is int declared && declared > 0
+            ? declared
+            : _model.MaxOutputTokens ?? DefaultMaxTokens;
         var body = new JsonObject
         {
             ["model"] = options?.ModelId is { Length: > 0 } modelId ? modelId : _model.ModelId,
             ["max_tokens"] = maxTokens,
         };
+
+        AppendSamplingOptions(body, options);
+        AppendReasoning(body, options);
 
         if (BuildSystem(options, messages) is { } system) body["system"] = system;
 
@@ -180,22 +188,85 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         }
         body["messages"] = turns;
 
-        var tools = BuildTools(options);
-        if (tools.Count > 0)
+        // ToolMode.None 时整段省略 tools / tool_choice，避免服务端把工具再暴露给模型。
+        if (options?.ToolMode is not NoneChatToolMode)
         {
-            body["tools"] = tools;
-            body["tool_choice"] = new JsonObject { ["type"] = "auto" };
+            var tools = BuildTools(options);
+            if (tools.Count > 0)
+            {
+                body["tools"] = tools;
+                body["tool_choice"] = BuildToolChoice(options?.ToolMode, options?.AllowMultipleToolCalls);
+            }
         }
 
         return body;
     }
 
+    private static void AppendSamplingOptions(JsonObject body, ChatOptions? options)
+    {
+        if (options is null) return;
+        if (options.Temperature is { } temperature) body["temperature"] = (double)temperature;
+        if (options.TopP is { } topP) body["top_p"] = (double)topP;
+        if (options.TopK is { } topK) body["top_k"] = topK;
+        if (options.StopSequences is { Count: > 0 } stops)
+        {
+            var array = new JsonArray();
+            foreach (var stop in stops)
+            {
+                if (!string.IsNullOrEmpty(stop)) array.Add((JsonNode)JsonValue.Create(stop));
+            }
+            if (array.Count > 0) body["stop_sequences"] = array;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ReasoningOptions.Effort"/> → Anthropic <c>thinking</c> 块。
+    /// 映射只在 M.E.AI 的档位上做：low=2048 / medium=8192 / high=16384；None 明确关闭；
+    /// ExtraHigh 的 budget 没有公认档位，不猜、不发，调用方要更高预算请走 provider 专属字段。
+    /// </summary>
+    private static void AppendReasoning(JsonObject body, ChatOptions? options)
+    {
+        switch (options?.Reasoning?.Effort)
+        {
+            case ReasoningEffort.Low:
+                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 2048 };
+                break;
+            case ReasoningEffort.Medium:
+                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 8192 };
+                break;
+            case ReasoningEffort.High:
+                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = 16384 };
+                break;
+            case ReasoningEffort.None:
+                body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                break;
+        }
+    }
+
+    /// <summary>MAF 首轮会下 <see cref="RequiredChatToolMode"/>；必须在协议层兑现，否则退化为自由文本。</summary>
+    private static JsonObject BuildToolChoice(ChatToolMode? mode, bool? allowMultipleToolCalls)
+    {
+        var choice = mode switch
+        {
+            RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new JsonObject
+            {
+                ["type"] = "tool",
+                ["name"] = name,
+            },
+            RequiredChatToolMode => new JsonObject { ["type"] = "any" },
+            // null / Auto 以及自定义子类都按自动选择处理（协议只认 auto）。
+            _ => new JsonObject { ["type"] = "auto" },
+        };
+        if (allowMultipleToolCalls == false) choice["disable_parallel_tool_use"] = true;
+        return choice;
+    }
+
     private static string? BuildSystem(ChatOptions? options, IReadOnlyList<ChatMessage> messages)
     {
-        if (options?.Instructions is { } instructions && !string.IsNullOrWhiteSpace(instructions))
-            return instructions.Trim();
-
         var parts = new List<string>();
+        if (options?.Instructions is { } instructions && !string.IsNullOrWhiteSpace(instructions))
+            parts.Add(instructions.Trim());
+
         foreach (var message in messages)
         {
             if (message.Role != ChatRole.System) continue;
@@ -228,13 +299,17 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                     });
                     break;
                 case FunctionResultContent result when !assistant:
-                    blocks.Add((JsonNode)new JsonObject
+                {
+                    var block = new JsonObject
                     {
                         ["type"] = "tool_result",
                         ["tool_use_id"] = result.CallId,
                         ["content"] = ResultText(result.Result),
-                    });
+                    };
+                    if (result.Exception is not null) block["is_error"] = true;
+                    blocks.Add((JsonNode)block);
                     break;
+                }
                 // TextReasoningContent / UsageContent / 其它：回写不需要（thinking 的 signature 也没有保留）。
             }
         }
@@ -253,6 +328,10 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         return node;
     }
 
+    /// <summary>
+    /// 把函数实参转成 JSON：JSON 类型深拷贝后直传；字符串 / 数字 / 布尔按标量；其它 <see cref="IEnumerable"/>
+    /// 转数组；剩余未知类型退化为字符串（工具参数来自模型，宁可让服务端看到文本也不要抛）。
+    /// </summary>
     private static JsonNode? ToJsonNode(object? value) => value switch
     {
         null => null,
@@ -265,8 +344,16 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         double number => JsonValue.Create(number),
         float number => JsonValue.Create(number),
         decimal number => JsonValue.Create(number),
+        IEnumerable sequence => ToJsonArray(sequence),
         _ => JsonValue.Create(value.ToString()),
     };
+
+    private static JsonArray ToJsonArray(IEnumerable sequence)
+    {
+        var array = new JsonArray();
+        foreach (var item in sequence) array.Add(ToJsonNode(item));
+        return array;
+    }
 
     private static string ResultText(object? result) => result switch
     {
@@ -301,7 +388,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         return tools;
     }
 
-    private static ChatResponse ParseResponse(string text)
+    private ChatResponse ParseResponse(string text)
     {
         JsonDocument document;
         try
@@ -320,53 +407,130 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         using (document)
         {
             var root = document.RootElement;
-            var contents = new List<AIContent>();
+            // 某些网关/代理会以 HTTP 200 返回错误信封，不能当正常回合读。
+            if (IsErrorPayload(root)) throw CreateError(root);
+            return MapResponse(root);
+        }
+    }
 
-            if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+    private static ChatResponse MapResponse(JsonElement root)
+    {
+        var contents = new List<AIContent>();
+
+        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in content.EnumerateArray())
             {
-                foreach (var block in content.EnumerateArray())
+                switch (GetString(block, "type"))
                 {
-                    switch (GetString(block, "type"))
-                    {
-                        case "text":
-                            contents.Add(new TextContent(GetString(block, "text") ?? ""));
-                            break;
-                        case "thinking":
-                            // Microsoft.Extensions.AI 11.0.1 起提供 TextReasoningContent（AOT 下可正常类型判定）。
-                            contents.Add(new TextReasoningContent(GetString(block, "thinking") ?? ""));
-                            break;
-                        case "tool_use":
-                            contents.Add(ParseToolUse(block));
-                            break;
-                        // redacted_thinking / server_tool_use 等：本轮忽略。
-                    }
+                    case "text":
+                        contents.Add(new TextContent(GetString(block, "text") ?? ""));
+                        break;
+                    case "thinking":
+                        // Microsoft.Extensions.AI 11.0.1 起提供 TextReasoningContent（AOT 下可正常类型判定）。
+                        contents.Add(new TextReasoningContent(GetString(block, "thinking") ?? ""));
+                        break;
+                    case "tool_use":
+                        contents.Add(ParseToolUse(block));
+                        break;
+                    // redacted_thinking / server_tool_use 等：本轮忽略。
                 }
             }
-
-            UsageDetails? usage = null;
-            if (root.TryGetProperty("usage", out var usageJson) && usageJson.ValueKind == JsonValueKind.Object)
-            {
-                var input = GetLong(usageJson, "input_tokens");
-                var output = GetLong(usageJson, "output_tokens");
-                usage = new UsageDetails
-                {
-                    InputTokenCount = input,
-                    OutputTokenCount = output,
-                    TotalTokenCount = input is not null || output is not null ? (input ?? 0) + (output ?? 0) : null,
-                    CachedInputTokenCount = GetLong(usageJson, "cache_read_input_tokens"),
-                };
-                contents.Add(new UsageContent(usage));
-            }
-
-            var message = new ChatMessage(ChatRole.Assistant, contents);
-            var response = new ChatResponse(message)
-            {
-                ResponseId = GetString(root, "id"),
-                FinishReason = MapFinishReason(GetString(root, "stop_reason")),
-            };
-            response.Usage = usage;
-            return response;
         }
+
+        UsageDetails? usage = null;
+        if (root.TryGetProperty("usage", out var usageJson) && usageJson.ValueKind == JsonValueKind.Object)
+        {
+            var input = GetLong(usageJson, "input_tokens");
+            var output = GetLong(usageJson, "output_tokens");
+            usage = new UsageDetails
+            {
+                InputTokenCount = input,
+                OutputTokenCount = output,
+                TotalTokenCount = input is not null || output is not null ? (input ?? 0) + (output ?? 0) : null,
+                CachedInputTokenCount = GetLong(usageJson, "cache_read_input_tokens"),
+            };
+            if (GetLong(usageJson, "cache_creation_input_tokens") is { } cacheCreation)
+            {
+                usage.AdditionalCounts ??= new AdditionalPropertiesDictionary<long>();
+                usage.AdditionalCounts["cache_creation_input_tokens"] = cacheCreation;
+            }
+            contents.Add(new UsageContent(usage));
+        }
+
+        var message = new ChatMessage(ChatRole.Assistant, contents);
+        var response = new ChatResponse(message)
+        {
+            ResponseId = GetString(root, "id"),
+            FinishReason = MapFinishReason(GetString(root, "stop_reason")),
+        };
+        response.Usage = usage;
+        return response;
+    }
+
+    private static bool IsErrorPayload(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return false;
+        if (GetString(root, "type") == "error") return true;
+        return root.TryGetProperty("error", out var error) &&
+               (error.ValueKind is JsonValueKind.Object or JsonValueKind.String);
+    }
+
+    private InvalidOperationException CreateError(JsonElement root)
+    {
+        var parts = new List<string>();
+        if (root.TryGetProperty("error", out var error))
+        {
+            if (error.ValueKind == JsonValueKind.Object)
+            {
+                AppendDetail(parts, GetString(error, "type"));
+                AppendDetail(parts, GetString(error, "message"));
+            }
+            else if (error.ValueKind == JsonValueKind.String)
+            {
+                AppendDetail(parts, error.GetString());
+            }
+        }
+        if (parts.Count == 0)
+        {
+            AppendDetail(parts, GetString(root, "type"));
+            AppendDetail(parts, GetString(root, "message"));
+        }
+
+        var detail = parts.Count == 0 ? "未知错误载荷" : string.Join(": ", parts);
+        return new InvalidOperationException(Redact("Anthropic Messages 返回错误载荷：" + detail));
+    }
+
+    private static void AppendDetail(List<string> parts, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value)) parts.Add(value.Trim());
+    }
+
+    /// <summary>错误正文先脱敏再截断：响应体回显 api key / 认证头时不能带进异常。</summary>
+    private string RedactBody(string text)
+    {
+        var redacted = Redact(text);
+        return redacted.Length <= MaxErrorBodyChars ? redacted : redacted[..MaxErrorBodyChars] + "…";
+    }
+
+    private string Redact(string text)
+    {
+        foreach (var secret in KnownSecrets()) text = text.Replace(secret, "<redacted>", StringComparison.Ordinal);
+        return text;
+    }
+
+    private IEnumerable<string> KnownSecrets()
+    {
+        var secrets = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_model.ApiKey)) secrets.Add(_model.ApiKey);
+        foreach (var (name, value) in _model.ExtraHeaders)
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            if (string.Equals(name, "x-api-key", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "authorization", StringComparison.OrdinalIgnoreCase))
+                secrets.Add(value);
+        }
+        return secrets.Distinct(StringComparer.Ordinal).OrderByDescending(secret => secret.Length);
     }
 
     private static FunctionCallContent ParseToolUse(JsonElement block)

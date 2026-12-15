@@ -430,7 +430,7 @@ COAX 已经具备实现 Super-agent 的关键底座：ACP 会话、Worker 池、
 - 用户指令：Super-agent 使用 MAF，不使用 Grok ACP。
 - 结论：可行。Router / Worker 的 agent 循环、工具调用与回合内状态由 MAF 在 `Coax.Desktop` 进程内驱动；
   Store、领域模型、Watchdog、页面结构沿用 §3–§4 的设计。普通 Chat / Orchestrator / Worker 的 Grok ACP 会话不受影响。
-- 外部前置：MAF 不读取 Grok CLI 的登录态，Super-agent 需要自己的模型凭据（OpenAI 兼容端点 + API key）。
+- 外部前置：MAF 不读取 Grok CLI 的登录态，Super-agent 使用自己的模型凭据；默认从 Grok / dsh 配置的自定义模型目录里选 Anthropic Messages 端点（§10.5）。
 
 ### 10.2 本轮实测证据（2026-12-14）
 
@@ -461,7 +461,7 @@ COAX 已经具备实现 Super-agent 的关键底座：ACP 会话、Worker 池、
 
 ### 10.4 与 ACP 方案相比要新建的东西
 
-1. `IChatClient` 工厂：读取 `superagent.model { baseUrl, apiKeyEnv, router, worker }`；默认 `https://api.x.ai/v1` + `XAI_API_KEY`，允许任何 OpenAI 兼容端点。
+1. `IChatClient` 工厂：`superagent.model` 选择 `SuperagentModelCatalog` 条目；默认 Anthropic Messages，目录只收 Grok / dsh 配置里的自定义端点（§10.5）。
 2. `SuperagentTools`：`superagent_read` / `route` / `eval` / `eval_decide` / `ticket_*` / `reply` 等作为 C# 方法；
    MCP 的 `chatacp-superagent` 端点与 MAF 工具共用实现，审计仍走 `McpPolicy` 口径。
 3. Worker 执行工具：文件读写编辑（原子写 + 审计 + 差异事件）、grep、命令执行、终端读写；只允许 Ticket 目录。
@@ -493,7 +493,7 @@ COAX 已经具备实现 Super-agent 的关键底座：ACP 会话、Worker 池、
 
 | 风险 | 说明 | 缓解 |
 |---|---|---|
-| 无凭据 | 没有 key 时 Super-agent 不能启动 | 设置页与健康面板显示「模型未配置」；支持任意 OpenAI 兼容端点 |
+| 无凭据 | 目录里没有可用 Anthropic Messages 模型（或全部缺 key）时 Super-agent 不能启动 | 设置页与健康面板显示「模型未配置」；诊断列出读取的配置文件与被跳过的条目 |
 | 进程内崩溃隔离 | ACP 方案每个 agent 是独立进程，MAF 在同一进程 | 工具内部捕获异常并返回结构化错误；Watchdog 监控长任务；后续可把 Super-agent 移入 headless host |
 | 依赖体积与内存 | Harness 默认自带 OTel、skills、todo、web search、compaction | 逐项 `Disable*`，按角色开启；压测 1/4/8 并发并记录私有提交 |
 | 审批与权限 | Coax 的权限 UI 面向 ACP `request_permission` | Super-agent 用 Mandate 授权；写工具在函数内校验执行目录；需要人的动作走 `superagent_report(blocked)` + Router 提问 |
