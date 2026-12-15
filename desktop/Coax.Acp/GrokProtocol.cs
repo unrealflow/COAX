@@ -53,6 +53,12 @@ public static class GrokProtocol
         public const string SessionSetup = "_x.ai/session/setup";
         public const string McpServersUpdated = "_x.ai/mcp/servers_updated";
 
+        /// <summary>
+        /// 会话有效上下文窗口（含用户在 grok 里选的 context-window override）：
+        /// 响应 <c>{context:{total,used}}</c>。未实现该扩展的 agent 返回 method_not_found。
+        /// </summary>
+        public const string SessionInfo = "x.ai/session/info";
+
         /// <summary>重新下发当前会话的 MCP 列表（握手自愈）。</summary>
         public const string McpServersUpdateMethod = "x.ai/session/update_mcp_servers";
         public const string McpInitialized = "_x.ai/mcp_initialized";

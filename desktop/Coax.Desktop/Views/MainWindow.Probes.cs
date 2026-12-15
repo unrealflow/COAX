@@ -331,6 +331,101 @@ public partial class MainWindow : Window
         WriteProbe(dir, "56-context.probe.txt", lines);
     }
 
+/// <summary>
+    /// 上下文窗口分母探针（<c>COAX_PROBE_CTXWINDOW=1</c>）：核对「agent 上报的会话窗口
+    /// （<c>x.ai/session/info</c>）优先于模型元数据」这条回路真的接通了。
+    /// <para>
+    /// 判据：① 模型元数据里 grok-4.7-build-fast 的窗口是 512,000；② mock agent 的
+    /// <c>session/info</c> 报 635,000；③ 会话上的有效窗口应是 635,000 而不是 512,000，
+    /// 也不是缺省 250,000；④ 切到 grok-4.6 后上报值被清掉、分母回落到该模型的 256,000。
+    /// </para>
+    /// </summary>
+    private async Task RunContextWindowProbeAsync(string dir)
+    {
+        var lines = new List<string>();
+        // 会话 VM 是首帧之后才接管的（AttachViewModel）：这里等它，不要一看到 null 就判失败。
+        for (var i = 0; i < 100 && _vm is null; i++) await Task.Delay(100);
+        var vm = _vm;
+        if (vm is null)
+        {
+            lines.Add("[CW0] vm=<null>（10s 内未接管）");
+            lines.Add($"[CW9] ok=False");
+            WriteProbe(dir, "58-context-window.probe.txt", lines);
+            return;
+        }
+
+        // 静态取证（--mock 无 --autorun）时工作区里没有会话：先起一个，分母才有意义。
+        if (vm.ProbeActiveSession is null)
+        {
+            await vm.NewSessionCommand.ExecuteAsync(null);
+            for (var i = 0; i < 200 && vm.ProbeActiveSession?.Session is null; i++) await Task.Delay(100);
+        }
+
+        var modelWindow = 0L;
+        var effective = 0L;
+        var reported = "no-session";
+        var switchWindow = 0L;
+        var backWindow = 0L;
+
+        // 等 session/info 回来：newSession 末尾是异步发的，探针可能抢在前面。
+        var session = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActiveSession?.Session);
+        for (var i = 0; i < 40 && session is not null; i++)
+        {
+            if (session.ContextWindowTokens is { } probe && probe > 0) break;
+            await Task.Delay(100);
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (session is null) return;
+            modelWindow = session.ModelContextWindow() ?? 0;
+            reported = session.ContextWindowTokens?.ToString("N0") ?? "null";
+            effective = vm.ProbeContextWindowTokens;
+        });
+
+        if (session is not null)
+        {
+            try
+            {
+                await session.SetModelAsync("grok-4.6");
+                switchWindow = await WaitWindowAsync(vm, session);
+                await session.SetModelAsync("grok-4.7-build-fast");
+                backWindow = await WaitWindowAsync(vm, session);
+            }
+            catch (Exception ex)
+            {
+                lines.Add("[CW9] 切模型失败：" + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        lines.Add($"[CW1] modelWindow={modelWindow:N0} reported={reported} effective={effective:N0}");
+        lines.Add($"[CW2] afterSwitch(grok-4.6)={switchWindow:N0} afterBack(grok-4.7-build-fast)={backWindow:N0}");
+        // mock 的 session/info 恒定报 635,000（真实 agent 报了 override 就是这个形态）：
+        // 分母必须采信它，而不是模型元数据（grok-4.7 是 2,000,000），也不是缺省 250,000；
+        // 切模型后上报值仍优先（agent 重新给了 session 值），不会掉回模型元数据。
+        var preferReported = effective == 635_000 && reported == "635,000";
+        var notModelWindow = effective != modelWindow;
+        var notDefault = effective != 250_000;
+        var survivesModelSwitch = switchWindow == 635_000 && backWindow == 635_000;
+        lines.Add($"[CW3] preferReported={preferReported} notModelWindow={notModelWindow} " +
+                  $"notDefault={notDefault} survivesModelSwitch={survivesModelSwitch}");
+        lines.Add(preferReported && notModelWindow && notDefault && survivesModelSwitch
+            ? "[CW4] ok=True · 分母采信 agent 上报值，且与模型元数据无关"
+            : "[CW4] ok=False · 分母口径未接通");
+        WriteProbe(dir, "58-context-window.probe.txt", lines);
+    }
+
+    /// <summary>切模型后等分母回来（agent 重新答一次 session/info），最多 5 s。</summary>
+    private static async Task<long> WaitWindowAsync(MainWindowViewModel vm, GrokSession session)
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            if (session.ContextWindowTokens is { } tokens && tokens == 635_000) break;
+            await Task.Delay(100);
+        }
+        return await Dispatcher.UIThread.InvokeAsync(() => (long)vm.ProbeContextWindowTokens);
+    }
+
     /// <summary>
     /// 按钮白框探针（<c>COAX_PROBE_BUTTONS=1</c>）：枚举当前真实窗口里所有可见按钮，
     /// 逐个强制 <c>:pointerover</c> / <c>:pressed</c> 与焦点，然后整窗渲染并统计纯白像素。

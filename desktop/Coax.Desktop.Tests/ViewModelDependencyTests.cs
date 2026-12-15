@@ -43,6 +43,9 @@ public sealed class ViewModelDependencyTests
             "RowWindow", "DisplayWindow", "AttachWindow", "DetachWindow", "MainWindowViewModel",
             "WindowService", "WindowRequested", "WindowChanged", "ReportWindow",
             "IsWindowActive", "RaiseAttentionWindowHint", "RegisterWindowPanels", "WindowPanels",
+            // 上下文用量分母（token 窗口），不是 UI 窗口：ContextBudget.ModelWindow /
+            // ComposerViewModel._contextWindow / ContextWindowTokens。
+            "ContextWindow", "ModelWindow",
         ];
         var offenders = new List<string>();
         foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))

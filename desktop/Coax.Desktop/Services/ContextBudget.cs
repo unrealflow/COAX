@@ -51,11 +51,30 @@ public static class ContextBudget
         sessionUpdate is not null && LiveNodes.Contains(sessionUpdate);
 
     /// <summary>
-    /// 分母：<c>chatacp.contextWindow</c> 的等价实现（四舍五入、非正数回落 250000）。
-    /// Coax 侧没有这个配置项，调用方传 null 即与 ChatACP 默认值一致。
+    /// 分母优先级（对齐 ChatACP 0.24.6 WIP 的 <c>contextWindowForUi</c>）：
+    /// agent 上报的会话窗口（<c>session/new</c> 模型 <c>_meta</c> 或 <c>x.ai/session/info</c>）
+    /// → 配置项 <c>chatacp.contextWindow</c> → 缺省 250000。Coax 没有这个配置项，传 null 即缺省。
     /// </summary>
-    public static int ResolveWindow(int? configuredTokens) =>
-        configuredTokens is { } n && n > 0 ? n : DefaultContextWindowTokens;
+    public static int ResolveWindow(int? configuredTokens, int? reportedTokens = null) =>
+        reportedTokens is { } reported && reported > 0
+            ? reported
+            : configuredTokens is { } n && n > 0
+                ? n
+                : DefaultContextWindowTokens;
+
+    /// <summary>
+    /// 模型 catalog 的窗口（tokens）：<c>_meta.contextWindows</c> 最大值，其次 <c>totalContextTokens</c>；
+    /// 都没有返回 null。与 <c>Coax.Acp.GrokSession.ModelContextWindow</c> 同一口径的纯函数版本（可单测）。
+    /// </summary>
+    public static int? ModelWindow(IReadOnlyList<int>? contextWindows, int? totalContextTokens)
+    {
+        if (contextWindows is { Count: > 0 })
+        {
+            var max = contextWindows.Max();
+            if (max > 0) return max;
+        }
+        return totalContextTokens is { } total && total > 0 ? total : null;
+    }
 
     /// <summary>
     /// 环的分子：本回合上下文用量 = <c>totalTokens</c>，缺失时退回 <c>inputTokens</c>。

@@ -1104,6 +1104,9 @@ public sealed class GrokSession : IAsyncDisposable
                 : "?"));
         Emit($"session/new -> {created.SessionId} (models={Models.Count}, modes={Modes.Count}, " +
              $"mcpServers={servers.Count}[{serverNames}])");
+        // 新会话的有效窗口先按模型元数据算；异步问一次 agent 的 session/info（可能带 override）。
+        SetSessionContextWindow(null);
+        _ = RefreshContextWindowAsync();
         await ApplyLeaderSessionOptionsAsync(ct).ConfigureAwait(false);
         return created;
     }
@@ -1192,6 +1195,9 @@ public sealed class GrokSession : IAsyncDisposable
             if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
             LoadedCwd = loadCwd;
             Emit($"session/load -> {SessionId} (cwd={loadCwd}, modes={Modes.Count}, mcpServers={servers.Count})");
+            // 载回的会话有自己的有效窗口（可能带 override）：先按模型元数据，再异步问一次。
+            SetSessionContextWindow(null);
+            _ = RefreshContextWindowAsync();
             return created;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -1327,6 +1333,8 @@ public sealed class GrokSession : IAsyncDisposable
         var parsed = GrokPromptResult.Parse(result);
         _transcript.AddPromptResult(parsed);
         Emit($"prompt -> stopReason={parsed.StopReason} tokens={parsed.Usage?.TotalTokens?.ToString() ?? "?"}");
+        // 回合结束问一次会话窗口：override（如 grok-4.7 的 500k）只在这个扩展里可见。
+        _ = RefreshContextWindowAsync();
         return parsed;
     }
 
@@ -1366,6 +1374,8 @@ public sealed class GrokSession : IAsyncDisposable
         }, 30_000, ct).ConfigureAwait(false);
         CurrentModelId = modelId;
         Emit($"session/set_model -> {modelId}");
+        SetSessionContextWindow(null);
+        _ = RefreshContextWindowAsync();
     }
 
     /// <summary>切会话模式（ACP <c>session/set_mode</c>）。</summary>
@@ -1406,7 +1416,109 @@ public sealed class GrokSession : IAsyncDisposable
             ["value"] = new JsonObject { ["value"] = value },
         }, 30_000, ct).ConfigureAwait(false);
         Emit($"session/set_config_option {configId}={value}");
+        // 模型选择走配置项时窗口同样可变；其余配置项不动分母（模型 id 由调用方维护）。
+        if (configId.Contains("model", StringComparison.OrdinalIgnoreCase))
+        {
+            SetSessionContextWindow(null);
+            _ = RefreshContextWindowAsync();
+        }
         return result;
+    }
+
+    // ─────────────────────── 上下文窗口（x.ai/session/info） ───────────────────────
+
+    /// <summary>agent 明确上报的会话窗口（含 override）；null 表示未上报，调用方回落模型元数据 / 配置值。</summary>
+    private int? _sessionContextWindow;
+
+    /// <summary>扩展方法不可用（非 grok / agent 未实现）：整场只试一次，别每回合刷错误日志。</summary>
+    private bool _sessionInfoUnavailable;
+
+    /// <summary>并发去重：同一时刻只发一个 <c>x.ai/session/info</c>。</summary>
+    private Task<int?>? _contextWindowRefresh;
+
+    /// <summary>窗口变化（含「从有到无」）：主输入栏 / worker 环的分母随之刷新。</summary>
+    public event Action<int?>? ContextWindowChanged;
+
+    /// <summary>
+    /// 模型 catalog 里该模型声明的窗口（tokens）：<c>_meta.contextWindows</c> 的最大值，
+    /// 其次 <c>_meta.totalContextTokens</c>（与 ChatACP <c>modelContextWindows</c> 同口径）。
+    /// <c>modelId</c> 缺省用当前模型；模型不在 catalog 里返回 null。
+    /// </summary>
+    public int? ModelContextWindow(string? modelId = null)
+    {
+        var id = modelId ?? CurrentModelId;
+        if (string.IsNullOrEmpty(id)) return null;
+        var model = Models.FirstOrDefault(m => string.Equals(m.ModelId, id, StringComparison.Ordinal));
+        if (model is null) return null;
+        if (model.ContextWindows.Count > 0)
+        {
+            var max = model.ContextWindows.Max();
+            if (max > 0) return max;
+        }
+        return model.TotalContextTokens is { } total && total > 0 ? total : null;
+    }
+
+    /// <summary>
+    /// 本会话有效窗口：agent 报的 session 值（会反映 override）优先，其次模型元数据；
+    /// 都没有返回 null —— 调用方再回落 <c>chatacp.contextWindow</c> 等价缺省（250000）。
+    /// </summary>
+    public int? ContextWindowTokens => _sessionContextWindow ?? ModelContextWindow();
+
+    /// <summary>写入 agent 上报的会话窗口；非法值按「未上报」处理并广播。</summary>
+    public void SetSessionContextWindow(int? tokens)
+    {
+        var next = tokens is { } n && n > 0 ? (int?)n : null;
+        if (_sessionContextWindow == next) return;
+        _sessionContextWindow = next;
+        Safe(() => ContextWindowChanged?.Invoke(ContextWindowTokens), "ContextWindowChanged");
+    }
+
+    /// <summary>
+    /// 向 agent 读一次本会话有效窗口（Grok <c>x.ai/session/info</c>）。
+    /// 尽力而为：agent 未实现该扩展 / 超时都只记日志并保持当前缓存；并发调用共享同一个请求。
+    /// </summary>
+    public Task<int?> RefreshContextWindowAsync(int timeoutMs = 4_000, CancellationToken ct = default)
+    {
+        if (_contextWindowRefresh is { } inflight) return inflight;
+        var target = SessionId;
+        if (target is null || !_client.IsAlive || _sessionInfoUnavailable) return Task.FromResult(ContextWindowTokens);
+        var task = RefreshContextWindowCoreAsync(target, timeoutMs, ct);
+        _contextWindowRefresh = task;
+        return task;
+    }
+
+    private async Task<int?> RefreshContextWindowCoreAsync(string target, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _client.RequestAsync(GrokProtocol.Vendor.SessionInfo,
+                new JsonObject { ["sessionId"] = target }, timeoutMs, ct).ConfigureAwait(false);
+            // ACP 扩展响应可能把载荷包在 {result: …} 信封里（ChatACP unwrapExtResult 同理）。
+            var payload = Json.Obj(result) ?? new JsonObject();
+            if (payload["result"] is JsonObject wrapped) payload = wrapped;
+            var context = Json.Obj(payload["context"]);
+            var total = Json.IntOf(context, "total");
+            var used = Json.IntOf(context, "used");
+            SetSessionContextWindow(total);
+            if (total is { } window && window > 0)
+                Emit($"x.ai/session/info -> context.total={window:N0} used={used?.ToString("N0") ?? "?"}");
+            return ContextWindowTokens;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // method_not_found / 超时 / 非 grok：本次保持缓存，之后不再重试。
+            _sessionInfoUnavailable = true;
+            Emit($"x.ai/session/info unavailable: {ex.Message}");
+            return ContextWindowTokens;
+        }
+        finally
+        {
+            _contextWindowRefresh = null;
+        }
     }
 
     /// <summary>额度查询（<c>_x.ai/billing</c>，15s 超时）。</summary>

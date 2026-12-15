@@ -284,6 +284,25 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private string _draftGraceMinutes = "0";
 
+    // ── agent 段（ChatACP cronScheduler runAgent / agentPrompt / agentTimeoutMs，54a7c14）──
+
+    /// <summary>脚本跑完后把日志<b>路径</b>交给 agent 分析，卡片正文换成 agent 的结论。</summary>
+    [ObservableProperty]
+    private bool _draftRunAgent;
+
+    /// <summary>交给 agent 的提示词模板；<c>{logPath}</c> 会被替换成本次日志路径。</summary>
+    [ObservableProperty]
+    private string _draftAgentPrompt = "";
+
+    /// <summary>agent 段超时（分钟，界面上按分钟填，落盘是毫秒）；空 = 默认 3 分钟。</summary>
+    [ObservableProperty]
+    private string _draftAgentTimeoutMinutes = "";
+
+    /// <summary>agent 段只对脚本/任务作业有意义（turn 作业的卡片正文本来就是 Primary 输出）。</summary>
+    public bool ShowAgentSegment => !IsTurnJob;
+
+    partial void OnDraftTriggerIndexChanged(int value) => OnPropertyChanged(nameof(ShowAgentSegment));
+
     // ── 触发方式与脚本目标（对齐 ChatACP trigger / task / script / input / channels）──
 
     public IReadOnlyList<string> TriggerOptions { get; } = ["定时", "Primary 回合后"];
@@ -357,6 +376,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftScript = "";
         DraftInputIndex = 1;
         DraftChannels = "";
+        DraftRunAgent = false;
+        DraftAgentPrompt = "";
+        DraftAgentTimeoutMinutes = "";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -380,6 +402,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftScript = row.Job.Script ?? "";
         DraftInputIndex = row.Job.EffectiveInput == "primaryOutput" ? 1 : 0;
         DraftChannels = row.Job.Channels is { Count: > 0 } ? string.Join(", ", row.Job.Channels) : "";
+        DraftRunAgent = row.Job.RunAgent;
+        DraftAgentPrompt = row.Job.AgentPrompt ?? "";
+        DraftAgentTimeoutMinutes = row.Job.AgentTimeoutMs is { } ms && ms > 0
+            ? (ms / 60_000.0).ToString("0.##")
+            : "";
         DraftError = "";
         DrawerOpen = true;
     }
@@ -425,6 +452,23 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var channels = DraftChannels
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var agentPrompt = DraftAgentPrompt.Trim();
+        if (DraftRunAgent && !IsTurnJob && agentPrompt.Length == 0)
+        {
+            DraftError = "开启「交给 agent 分析」时必须填写 agent 提示词（可用 {logPath}）";
+            return;
+        }
+        var agentTimeoutMs = 0;
+        if (DraftAgentTimeoutMinutes.Trim().Length > 0)
+        {
+            if (!double.TryParse(DraftAgentTimeoutMinutes.Trim(), out var minutes) || minutes <= 0)
+            {
+                DraftError = "agent 超时请填正数分钟（留空 = 默认 10 分钟）";
+                return;
+            }
+            agentTimeoutMs = (int)Math.Round(minutes * 60_000);
+        }
+
         AutomationService.UpsertJob(id, name, cron, prompt, DraftWorkspace.Path, DraftEnabled,
             DraftPrecheck.Trim(), DraftReuseSession, grace,
             trigger: IsTurnJob ? "turn" : "cron",
@@ -433,7 +477,10 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             input: task.Length > 0 || script.Length > 0
                 ? (DraftInputIndex == 1 ? "primaryOutput" : "none")
                 : "",
-            channels: channels);
+            channels: channels,
+            runAgent: DraftRunAgent && !IsTurnJob,
+            agentPrompt: agentPrompt,
+            agentTimeoutMs: agentTimeoutMs > 0 ? agentTimeoutMs : null);
         StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
         _toast?.Invoke(StatusText);
         DrawerOpen = false;

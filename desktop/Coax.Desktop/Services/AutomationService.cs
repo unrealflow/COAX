@@ -18,8 +18,12 @@ public sealed record CronJob(
     DateTimeOffset? NextRun, DateTimeOffset? LastRun, string Workspace = "", string Name = "",
     string? Precheck = null, bool ReuseSession = false, int MissedRunGraceMinutes = 0,
     string Trigger = "cron", string? Task = null, string? Script = null,
-    string Input = "", IReadOnlyList<string>? Channels = null)
+    string Input = "", IReadOnlyList<string>? Channels = null,
+    bool RunAgent = false, string? AgentPrompt = null, int? AgentTimeoutMs = null)
 {
+    /// <summary>脚本跑完后是否把日志路径交给 agent 分析（<see cref="CronAgentChannel"/>）。</summary>
+    public bool HasAgentSegment => CronAgentPrompt.ShouldRun(RunAgent, AgentPrompt);
+
     /// <summary>Primary 回合后触发（<c>turn</c>）时不参与 cron 计时。</summary>
     public bool IsTurn => string.Equals(Trigger, "turn", StringComparison.OrdinalIgnoreCase);
 
@@ -122,6 +126,12 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>到点事件：谁订阅谁负责真正跑，服务本身只负责计时与重算 NextRun。</summary>
     public event Action<CronJob>? JobFired;
 
+    /// <summary>
+    /// agent 段通道：由窗口注入（把提示词投给本工作区的会话，等回合结束取最终回答）。
+    /// 未注入（无窗口 / 探针无 UI）时 agent 段按 <c>skipped: agent 通道未就绪</c> 处理，不静默跑空。
+    /// </summary>
+    public Func<CronAgentRequest, CancellationToken, Task<CronAgentResult>>? RunAgentPrompt { get; set; }
+
     // ─────────────────────────── cron（cronScheduler.ts + cronConfig.ts） ───────────────────────────
 
     public CronJob AddJob(string id, string cron, string prompt, bool enabled = true)
@@ -174,7 +184,8 @@ public sealed class AutomationService : IAsyncDisposable
     public static CronJob UpsertJob(string id, string name, string cron, string prompt, string workspace,
         bool enabled = true, string? precheck = null, bool reuseSession = false, int missedRunGraceMinutes = 0,
         string trigger = "cron", string? task = null, string? script = null, string input = "",
-        IReadOnlyList<string>? channels = null)
+        IReadOnlyList<string>? channels = null, bool runAgent = false, string? agentPrompt = null,
+        int? agentTimeoutMs = null)
     {
         CronJob job;
         lock (CronGate)
@@ -192,7 +203,10 @@ public sealed class AutomationService : IAsyncDisposable
                 string.IsNullOrWhiteSpace(task) ? null : task.Trim(),
                 string.IsNullOrWhiteSpace(script) ? null : script.Trim(),
                 string.IsNullOrWhiteSpace(input) ? "" : input.Trim(),
-                channels is { Count: > 0 } ? [.. channels] : null);
+                channels is { Count: > 0 } ? [.. channels] : null,
+                runAgent,
+                string.IsNullOrWhiteSpace(agentPrompt) ? null : agentPrompt,
+                agentTimeoutMs is { } t && t > 0 ? t : null);
             if (index >= 0) CronJobs[index] = job;
             else CronJobs.Add(job);
             PersistLocked();
@@ -501,11 +515,91 @@ public sealed class AutomationService : IAsyncDisposable
                      $"{(ok ? "ok" : "fail")} {Environment.TickCount64 - started}ms" +
                      (result.Error is null ? "" : $" error={result.Error}"));
 
+        // ── agent 段（ChatACP cronScheduler runAgent）：脚本跑完后让 agent 看日志，卡片发它的结论 ──
+        if (!job.IsTurn && job.RunAgent)
+        {
+            await RunAgentSegmentAsync(job, ok, result.LogPath, sessionId, turnId, result.DurationMs)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var body = string.IsNullOrWhiteSpace(primaryText)
             ? $"作业已执行：exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
             : primaryText!;
         await DispatchCardAsync(job, ok ? FeishuCardStatus.Passed : FeishuCardStatus.Failed, body,
             result.LogPath, sessionId, turnId, result.DurationMs).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>runAgent=true</c> 的脚本作业收尾：把日志<b>路径</b>交给 agent，卡片正文换成 agent 的最终回答。
+    /// 空模板 / 通道未注备 / 超时 / 失败都以 <c>skipped: …</c> 落卡片，不留下空白正文。
+    /// </summary>
+    private async Task RunAgentSegmentAsync(CronJob job, bool taskOk, string? logPath,
+        string? sessionId, int? turnId, long durationMs)
+    {
+        if (!job.HasAgentSegment)
+        {
+            _log?.Invoke($"[automation] {job.Id} runAgent=true 但 agentPrompt 为空，跳过 agent");
+            await DispatchCardAsync(job, FeishuCardStatus.Error,
+                "skipped: runAgent=true 但 agentPrompt 为空", logPath, sessionId, turnId, durationMs)
+                .ConfigureAwait(false);
+            return;
+        }
+        if (RunAgentPrompt is not { } channel)
+        {
+            _log?.Invoke($"[automation] {job.Id} agent 通道未就绪，跳过 agent");
+            await DispatchCardAsync(job, FeishuCardStatus.Error,
+                "skipped: agent 通道未就绪（无窗口宿主）", logPath, sessionId, turnId, durationMs)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var timeoutMs = CronAgentPrompt.ResolveTimeout(job.AgentTimeoutMs);
+        var prompt = CronAgentPrompt.Compose(job.AgentPrompt ?? "", logPath ?? "");
+        _log?.Invoke($"[automation] {job.Id} agent 段开始（超时 {timeoutMs / 1000}s，日志={(logPath is null ? "无" : "有")}）");
+
+        CronAgentResult agent;
+        using var cts = new CancellationTokenSource(timeoutMs);
+        try
+        {
+            agent = await channel(new CronAgentRequest(job.Id, _cwd, prompt, logPath ?? "", timeoutMs), cts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            agent = new CronAgentResult(false, null, "agent timeout", true);
+        }
+        catch (Exception ex)
+        {
+            agent = new CronAgentResult(false, null, ex.GetType().Name + ": " + ex.Message, false);
+        }
+
+        FeishuCardStatus status;
+        string body;
+        if (agent.TimedOut)
+        {
+            status = FeishuCardStatus.Error;
+            body = string.IsNullOrWhiteSpace(agent.FinalText)
+                ? $"skipped: agent timeout ({timeoutMs / 1000}s)"
+                : agent.FinalText!;
+            _log?.Invoke($"[automation] {job.Id} agent 段超时（{timeoutMs / 1000}s）");
+        }
+        else if (!agent.Ok)
+        {
+            status = FeishuCardStatus.Error;
+            body = string.IsNullOrWhiteSpace(agent.FinalText)
+                ? "skipped: " + (agent.Error ?? "agent 失败")
+                : agent.FinalText!;
+            _log?.Invoke($"[automation] {job.Id} agent 段失败：{agent.Error}");
+        }
+        else
+        {
+            status = taskOk ? FeishuCardStatus.Passed : FeishuCardStatus.Failed;
+            body = agent.FinalText ?? "";
+            _log?.Invoke($"[automation] {job.Id} agent 段完成（{body.Length} 字）");
+        }
+
+        await DispatchCardAsync(job, status, body, logPath, sessionId, turnId, durationMs).ConfigureAwait(false);
     }
 
     /// <summary>按作业声明的渠道推卡片；日志只记渠道结果，不出现密钥。</summary>
@@ -679,7 +773,12 @@ public sealed class AutomationService : IAsyncDisposable
                     Str(o, "task"),
                     Str(o, "script"),
                     input,
-                    StringList(o["channels"])));
+                    StringList(o["channels"]),
+                    o["runAgent"] is JsonValue av && av.TryGetValue<bool>(out var runAgent) && runAgent,
+                    Str(o, "agentPrompt"),
+                    o["agentTimeoutMs"] is JsonValue tv && tv.TryGetValue<int>(out var timeoutMs) && timeoutMs > 0
+                        ? timeoutMs
+                        : null));
             }
             return list;
         }
@@ -734,6 +833,10 @@ public sealed class AutomationService : IAsyncDisposable
                         ["channels"] = job.Channels is null
                             ? null
                             : new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))]),
+                        // agent 段（54a7c14）：只在非默认时才落盘，旧文件的键形状保持不变。
+                        ["runAgent"] = job.RunAgent ? true : null,
+                        ["agentPrompt"] = job.AgentPrompt,
+                        ["agentTimeoutMs"] = job.AgentTimeoutMs,
                     });
                 }
 

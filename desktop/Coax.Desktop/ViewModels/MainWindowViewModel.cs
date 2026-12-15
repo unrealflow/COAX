@@ -1035,6 +1035,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     internal long ProbeTurnUsed => Composer.ProbeTurnUsed;
     internal int ProbeContextWindow => Composer.ProbeContextWindow;
+
+    /// <summary>探针口：本会话的上下文分母（agent 上报值优先于模型元数据）。</summary>
+    internal int ProbeContextWindowTokens => Composer.ProbeContextWindowTokens;
+
+    /// <summary>探针口：当前活动会话（取证要直接读 <see cref="GrokSession"/> 的窗口字段）。</summary>
+    internal SessionRuntime? ProbeActiveSession => _activeSession;
     internal void ProbeResetLiveUsage() => Composer.ProbeResetLiveUsage();
     internal void ProbeApplyPromptUsage(JsonObject raw) => Composer.ProbeApplyPromptUsage(raw);
     internal bool ProbeApplyLiveUsage(string node, long total, long nowMs) => Composer.ProbeApplyLiveUsage(node, total, nowMs);

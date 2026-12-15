@@ -250,6 +250,20 @@
                           SelectedIndex="{Binding DraftInputIndex}" HorizontalAlignment="Stretch" />
               </StackPanel>
 
+              <!-- agent 段（ChatACP cronScheduler runAgent）：脚本跑完后把日志路径交给 agent，
+                   卡片正文换成 agent 的结论。仅定时作业可见（turn 作业正文本来就是 Primary 输出）。 -->
+              <StackPanel IsVisible="{Binding ShowAgentSegment}" Margin="0,12,0,0">
+                <CheckBox Content="脚本跑完后交给 agent 分析日志" IsChecked="{Binding DraftRunAgent}"
+                          FontSize="12" />
+                <TextBlock Classes="fieldLabel" Text="agent 提示词" Margin="0,8,0,5"
+                           IsVisible="{Binding DraftRunAgent}" />
+                <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
+                         TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
+                         PlaceholderText="例如：读一下 {logPath}，把失败用例归类并给出下一步" />
+                <TextBlock Classes="fieldLabel" Text="agent 超时（分钟，留空 = 3）" IsVisible="{Binding DraftRunAgent}" />
+                <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
+                         IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
+              </StackPanel>
               <TextBlock Classes="fieldLabel" Text="飞书渠道（可选）" />
               <TextBox Classes="field" Text="{Binding DraftChannels}"
                        PlaceholderText="渠道名，逗号分隔；空 = 全部默认渠道" />

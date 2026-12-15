@@ -968,6 +968,8 @@ public partial class MainWindowViewModel
         // 不打开文件面板的工作区不建这三份视图模型，启动路径少一段构造与订阅。
         // cron 到点：逐条记进本工作区的提醒列表；当前工作区顺手处理（输入框为空才填），
         // 后台工作区只入列，切回来时逐条展示。
+        // cron 的 agent 段（runAgent）：日志路径交给本工作区会话，最终回答进飞书卡片。
+        WireCronAgent(state);
         state.Automation.JobFired += job => Post(() =>
         {
             state.AutomationPanel.AddReminder(job);

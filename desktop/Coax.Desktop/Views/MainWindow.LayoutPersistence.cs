@@ -1326,10 +1326,11 @@ public partial class MainWindow : Window
 
         // 粘贴：剪贴板里有文件/位图时转成 @路径 引用（ChatACP 的粘贴文件解析），
         // 否则按纯文本粘到光标处。必须在隧道段拦截，这里拿不到 async 的默认粘贴时机。
-        if (ctrl && e.Key == Key.V && e.Source is TextBox { Name: "ComposerInput" } composer)
+        // 主输入卡与 worker 响应卡都要拦：后者粘贴图片时直接进 worker 的附件队列。
+        if (ctrl && e.Key == Key.V && e.Source is TextBox { } composer && ComposerOf(composer) is { } pane)
         {
             e.Handled = true;
-            _ = PasteAndReportAsync(_vm, composer);
+            _ = PasteAndReportAsync(_vm, pane);
             return;
         }
 
@@ -1391,6 +1392,9 @@ public partial class MainWindow : Window
         return null;
     }
 
+    /// <summary>这张输入卡是不是 worker 响应卡（粘贴 / 附件落点不同）。</summary>
+    private static bool IsWorkerComposer(TextBox box) => box.Name == "WorkerComposerInput";
+
     /// <summary>该输入卡自己的历史：主 Chat 与 Worker 响应卡互不串。</summary>
     private InputHistory HistoryFor(TextBox box) =>
         ReferenceEquals(box, FindNamed<TextBox>("WorkerComposerInput")) ? _vm!.WorkerInputHistory : _vm!.InputHistory;
@@ -1450,15 +1454,22 @@ public partial class MainWindow : Window
     internal static async Task<string> PasteDataIntoComposerAsync(
         MainWindowViewModel vm, TextBox input, IAsyncDataTransfer data)
     {
+        // worker 响应卡：粘贴图片按附件直达（ChatACP d91a12a 的面板粘贴语义），不再转成 @路径。
+        var worker = IsWorkerComposer(input);
         try
         {
             var files = await data.TryGetFilesAsync();
             if (files is { Length: > 0 })
             {
-                var mentions = files
+                var paths = files
                     .Select(f => f.TryGetLocalPath())
                     .Where(p => !string.IsNullOrEmpty(p))
-                    .Select(p => vm.MentionPath(p!))
+                    .Select(p => p!)
+                    .ToList();
+                if (worker && paths.Count > 0 && vm.AddWorkerImages(paths) == paths.Count)
+                    return "";
+                var mentions = paths
+                    .Select(p => vm.MentionPath(p))
                     .Where(s => s.Length > 0)
                     .ToList();
                 if (mentions.Count > 0)
@@ -1473,6 +1484,11 @@ public partial class MainWindow : Window
             {
                 var path = Path.Combine(Path.GetTempPath(), $"coax-paste-{DateTime.Now:HHmmssfff}.png");
                 bitmap.Save(path, PngBitmapEncoderOptions.Default);
+                if (worker)
+                {
+                    vm.AddWorkerImage(path);
+                    return "";
+                }
                 var mention = vm.MentionPath(path);
                 if (mention.Length > 0) InsertText(input, mention);
                 return "";

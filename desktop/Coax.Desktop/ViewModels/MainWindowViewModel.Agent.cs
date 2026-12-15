@@ -370,8 +370,16 @@ public partial class MainWindowViewModel
 
     public object? WorkerDonutArc => UiShapes.DonutArc(WorkerDonutPercent);
 
-    /// <summary>worker 焦点会话的分母：与主会话同一口径（ChatACP <c>chatacp.contextWindow</c> 缺省值）。</summary>
-    private static int WorkerContextWindowTokens() => ContextBudget.ResolveWindow(null);
+    /// <summary>
+    /// worker 焦点会话的分母：优先该 worker 当前模型在 catalog 里声明的窗口
+    /// （<c>_meta.contextWindows</c> 最大值 / <c>totalContextTokens</c>），否则回落缺省 250000。
+    /// 与主会话同一口径（<see cref="ContextBudget.ResolveWindow"/>）。
+    /// </summary>
+    private int WorkerContextWindowTokens()
+    {
+        var info = WorkerModelInfo();
+        return ContextBudget.ResolveWindow(null, ContextBudget.ModelWindow(info?.ContextWindows, info?.TotalContextTokens));
+    }
 
     /// <summary>worker 焦点会话的用量变化时刷新环（值相同不重复通知）。</summary>
     private void SetWorkerTurnTokens(long tokens)
@@ -1174,6 +1182,8 @@ public partial class MainWindowViewModel
         // 目标会话的用量重新投影；没有记录时回到 0，实时门控也从这一刻重新起算。
         Composer.ResetLiveUsageGate();
         SetTurnUsage(runtime.TurnUsage);
+        // 分母也跟着会话走：A 的模型窗口不能拿来当 B 的分母。
+        Composer.SetContextWindow(runtime.ContextWindowTokens ?? runtime.Session.ContextWindowTokens);
         // 输入队列按会话分开：切会话时输入框下的排队条换成目标会话自己的队列。
         Composer.AdoptQueue(runtime.Queue);
         runtime.LastUsedAt = DateTimeOffset.UtcNow;
@@ -1199,6 +1209,17 @@ public partial class MainWindowViewModel
         AtBottom = runtime.AtBottom;
         // 切到 / 切离一个正在回放的会话：浮条跟着当前会话走。
         UpdateReplayBanner();
+    }
+
+    /// <summary>
+    /// agent 上报的会话窗口变化：记在会话上（切回来仍是准的），当前会话立即换分母。
+    /// agent 不支持该扩展时 <paramref name="tokens"/> 为 null，分母回落缺省 250000。
+    /// </summary>
+    private void ApplySessionContextWindow(SessionRuntime runtime, int? tokens)
+    {
+        runtime.ContextWindowTokens = tokens is { } n && n > 0 ? (int?)n : null;
+        if (!ReferenceEquals(runtime, _activeSession)) return;
+        Composer.SetContextWindow(runtime.ContextWindowTokens);
     }
 
     /// <summary>
@@ -1524,6 +1545,9 @@ public partial class MainWindowViewModel
         // UI 线程队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
         session.Update += update => runtime.Controller!.Enqueue(update);
         session.SessionNotification += note => Post(() => ApplyNotification(note, runtime));
+        // 分母随 agent 上报的窗口走（模型元数据 / x.ai/session/info 的 override）。
+        session.ContextWindowChanged += tokens => Post(() => ApplySessionContextWindow(runtime, tokens));
+        ApplySessionContextWindow(runtime, session.ContextWindowTokens);
         session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
         session.ModelsChanged += models => Post(() =>
         {

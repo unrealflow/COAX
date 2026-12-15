@@ -56,6 +56,12 @@ public sealed class SessionRuntime
     /// </summary>
     public ContextUsage? TurnUsage { get; set; }
 
+    /// <summary>
+    /// 本会话 agent 上报的有效上下文窗口（tokens）：<c>session/new</c> 模型元数据给下限，
+    /// <c>x.ai/session/info</c> 反映 context-window override。null = agent 未上报，分母回落缺省 250000。
+    /// </summary>
+    public int? ContextWindowTokens { get; set; }
+
     /// <summary>单会话保留的行上限；超出后从头部丢弃（G4：此前无上限）。
     /// 真实会话回放实测 663 行就占约 42 MB 托管堆（每行约 63 KB 的对象图），
     /// 400 行既覆盖首屏回顾，也让真实会话的私有提交留在 300 MB 以内。</summary>

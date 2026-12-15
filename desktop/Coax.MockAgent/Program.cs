@@ -203,6 +203,23 @@ internal static class Program
                     Reply(id, BillingResult());
                     return;
 
+                case "x.ai/session/info":
+                    // 上下文窗口分母（Grok 扩展）：真实 agent 把有效窗口包在 {result:{context:{total,used}}}。
+                    // 635,000 = 模型元数据里 grok-4.7-build-fast 的 512,000 之外再抬一档，
+                    // 桌面端应优先采信这里的 total 而不是模型元数据。
+                    Reply(id, new JsonObject
+                    {
+                        ["result"] = new JsonObject
+                        {
+                            ["context"] = new JsonObject
+                            {
+                                ["total"] = SessionContextWindowTokens,
+                                ["used"] = 12_345,
+                            },
+                        },
+                    });
+                    return;
+
                 case "session/prompt":
                     await RunPromptAsync(id, p).ConfigureAwait(false);
                     return;
@@ -291,6 +308,9 @@ internal static class Program
     };
 
     private static JsonObject Mode(string id, string name) => new() { ["id"] = id, ["name"] = name };
+
+    /// <summary>本会话上报的上下文窗口（<c>x.ai/session/info</c> 的 context.total）。</summary>
+    private const int SessionContextWindowTokens = 635_000;
 
     private static JsonObject ModelState() => new()
     {

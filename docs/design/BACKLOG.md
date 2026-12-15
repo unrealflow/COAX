@@ -82,6 +82,9 @@
 | 工具提示悬浮态目视（主题浮层底 + 正文色的实际观感） | `done/2026-12-10-goal-chatacp-parity.md` §4 | 样式已编译进产物 + 资源对比度 9.59:1；弹层是独立 PopupRoot，整窗截图抓不到 | 待取证 |
 | 宽表（≥5 列）表内横向滚动的目视效果 | `done/2026-12-14-dsh-0.3.0-parity.md` §4 | 含 6 列表格的 Markdown 在窄窗下的截图（缩到 900 宽再抓） | 待取证 |
 | 图片发送前缩图的真实效果 | 同文 §5 | 一张 >1 MiB 照片附加后的 `MetaText`（应显示「已缩图」与目标像素）与 agent 侧收到的字节数 | 待取证 |
+| worker 面板附图的真机粘贴（Ctrl+V 位图 / 拖入文件 → worker 回合带上图片） | `done/2026-12-15-chatacp-batch-worker-agent-digest.md` §1 | 一次前台桌面回归：粘贴后 chip 出现、回合请求里带 image 块 | 待取证 |
+| cron `runAgent` 段的真实 agent 回路（脚本失败 → agent 读日志 → 卡片写 agent 结论） | 同文 §2 | 真实 agent + 一个会失败的脚本，核对卡片正文是 agent 的话而不是 exit 码 | 待取证 |
+| 压缩日志合并进 `store.md` 的真实 LLM 效果（40k 目标 / 80k 硬上限 / 分批） | 同文 §4 | 真实 `wci.llm` + 一份 >10 条的日志，核对成品长度与章节结构 | 待取证 |
 
 ## 4. 明确不做（not-planned）
 
