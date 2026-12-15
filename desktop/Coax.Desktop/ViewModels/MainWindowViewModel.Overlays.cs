@@ -1528,13 +1528,24 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(CanSendWorker));
     }
 
-    /// <summary>发送前把待发图片转成 worker 侧的载荷（MIME + base64）。</summary>
+    /// <summary>
+    /// 发送前把待发图片转成 worker 侧的载荷：<c>Data</c>（base64）只给 prompt 用，
+    /// <c>DataUrl</c> 记本机路径——回显行据此解码缩略图，不用把全量字节留在 transcript 里。
+    /// </summary>
     private IReadOnlyList<WorkerMessageImage> WorkerImagePayload()
     {
         var list = new List<WorkerMessageImage>(WorkerPendingImages.Count);
         foreach (var image in WorkerPendingImages)
         {
-            list.Add(new WorkerMessageImage { MimeType = image.MimeType, Data = image.Base64 });
+            var dataUrl = "";
+            try { dataUrl = new Uri(image.FilePath).AbsoluteUri; }
+            catch (Exception) { dataUrl = ""; }
+            list.Add(new WorkerMessageImage
+            {
+                MimeType = image.MimeType,
+                Data = image.Base64,
+                DataUrl = dataUrl.Length > 0 ? dataUrl : null,
+            });
         }
         return list;
     }
