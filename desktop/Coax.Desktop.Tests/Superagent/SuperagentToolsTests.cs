@@ -70,13 +70,13 @@ public sealed class SuperagentToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task CreateSession_Rejects_Unknown_Workspace_And_Empty_Prompt()
+    public async Task CreateSession_Rejects_Unknown_Workspace_And_Empty_Task()
     {
         var unknown = Parse(await _tools.CreateSessionAsync("missing", "x"));
         Assert.Equal("WORKSPACE_NOT_FOUND", unknown["error"]!.GetValue<string>());
 
         var empty = Parse(await _tools.CreateSessionAsync("ws", "  "));
-        Assert.Equal("PROMPT_REQUIRED", empty["error"]!.GetValue<string>());
+        Assert.Equal("TASK_REQUIRED", empty["error"]!.GetValue<string>());
         Assert.Equal(0, _host.CreateCalls);
     }
 
@@ -156,11 +156,11 @@ public sealed class SuperagentToolsTests : IDisposable
     {
         _tools.BeginTurn();
         var first = Parse(await _tools.DoAsync("session.create",
-            JsonDocument.Parse("""{"workspace":"ws","prompt":"一"}""").RootElement.Clone()));
+            JsonDocument.Parse("""{"workspace":"ws","task":"修复登录页"}""").RootElement.Clone()));
         Assert.True(first["ok"]!.GetValue<bool>());
 
         var second = Parse(await _tools.DoAsync("session.create",
-            JsonDocument.Parse("""{"workspace":"ws","prompt":"二"}""").RootElement.Clone()));
+            JsonDocument.Parse("""{"workspace":"ws","task":"再建一个独立会话"}""").RootElement.Clone()));
         Assert.False(second["ok"]!.GetValue<bool>());
         Assert.Equal("LIMIT_CREATE_SESSION", second["error"]!.GetValue<string>());
         Assert.Equal(1, _host.CreateCalls);

@@ -18,8 +18,10 @@ public sealed class SidebarViewModelTests
         public List<string> Opened { get; } = [];
         public List<string> Launched { get; } = [];
         public List<string> Problems { get; } = [];
+        public int ConversationRequests { get; private set; }
         public void RequestOpenWorkspace(string path) => Opened.Add(path);
         public void RequestLaunchAgent(string path) => Launched.Add(path);
+        public void ShowConversationPanel() => ConversationRequests++;
         public Task<string?> PickWorkspaceAsync() => Task.FromResult<string?>(null);
         public void ReportProblem(string message) => Problems.Add(message);
         public void OnWorkspaceRenamed() { }
@@ -102,6 +104,8 @@ public sealed class SidebarViewModelTests
 
         sidebar.OpenWorkspaceCommand.Execute(current);
         Assert.Empty(host.Opened);
+        // 点当前工作区不重开工作区，只把主面板收回 Conversation（面板路由 §5.5）。
+        Assert.Equal(1, host.ConversationRequests);
 
         sidebar.OpenWorkspaceCommand.Execute(other);
         Assert.Equal([@"C:\ws-c"], host.Opened);

@@ -129,6 +129,11 @@ public static class CoaxIpcContract
         public const string Click = "click";
         /// <summary>UI remote surface: ui.tree / ui.click / ui.type / ui.key / ui.scroll / ui.drag.</summary>
         public const string Ui = "ui";
+
+        /// <summary>TODO 上报（宿主工具桥的纯 HTTP 入口，与 MCP chatacp-todo 同一实现）。</summary>
+        public const string TodoComplete = "todo_complete";
+        public const string TodoBlock = "todo_block";
+        public const string TodoNote = "todo_note";
     }
 
     /// <summary>A4: complete host-tool enumeration; the contract test compares it to the bridge.</summary>
@@ -142,6 +147,7 @@ public static class CoaxIpcContract
         Tools.FileOpen, Tools.FileDiff, Tools.FileOpenChanged,
         Tools.Worktree, Tools.Tab, Tools.Automations, Tools.Artifacts, Tools.GoTo, Tools.Snapshot,
         Tools.Click, Tools.Ui,
+        Tools.TodoComplete, Tools.TodoBlock, Tools.TodoNote,
     ];
 
     public static IReadOnlyList<IpcMessage> Messages { get; } =

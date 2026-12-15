@@ -471,7 +471,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Inspector = new InspectorViewModel(this);
 
         // 子 VM 的属性变更转发到窗口：AXAML 的绑定仍挂在窗口 VM 的同名转发属性上。
-        Details.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
+        Details.PropertyChanged += (_, e) =>
+        {
+            OnPropertyChanged(e.PropertyName);
+            // 右栏外框还要叠加「顶层页释放列宽」：DetailsOpen 变化时补一次派生属性。
+            if (e.PropertyName is nameof(DetailsTabsViewModel.DetailsOpen))
+                OnPropertyChanged(nameof(DetailsPanelVisible));
+        };
         Stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
         Inspector.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
 
@@ -1287,9 +1293,20 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     IReadOnlyList<SessionTabRow>? ISidebarHost.ResidentAgents(string path) =>
         _host is not null && _host.Residents.TryGetValue(path, out var resident) ? resident.SessionTabs : null;
 
-    void ISidebarHost.RequestOpenWorkspace(string path) => WorkspaceOpenRequested?.Invoke(path);
+    void ISidebarHost.RequestOpenWorkspace(string path)
+    {
+        // 面板路由 §5.5：切工作区是导航动作，先回 Conversation；面板类型由调用方决定是否保持。
+        ShowMainPanel(MainPanel.Conversation);
+        WorkspaceOpenRequested?.Invoke(path);
+    }
 
-    void ISidebarHost.RequestLaunchAgent(string path) => AgentLaunchRequested?.Invoke(path);
+    void ISidebarHost.ShowConversationPanel() => ShowMainPanel(MainPanel.Conversation);
+
+    void ISidebarHost.RequestLaunchAgent(string path)
+    {
+        ShowMainPanel(MainPanel.Conversation);
+        AgentLaunchRequested?.Invoke(path);
+    }
 
     Task<string?> ISidebarHost.PickWorkspaceAsync() => WorkspacePicker is { } picker
         ? picker()
@@ -1334,6 +1351,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(Terminal));
     }
     void IDetailsTabsHost.NotifyMainPanels() => NotifyMainPanels();
+    void IDetailsTabsHost.ShowConversationPanel() => ShowMainPanel(MainPanel.Conversation);
     void IDetailsTabsHost.FlushTrajectoryIfDirty() => FlushTrajectoryIfDirty();
 
     /// <summary>起一个新 agent（新会话）。宿主在切到目标工作区之后调用。</summary>
@@ -1344,6 +1362,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private void OpenAgent(SessionTabRow? agent)
     {
         if (agent is null) return;
+        // 面板路由 §5.5：左栏会话入口先回 Conversation，再按原逻辑切视图。
+        ShowMainPanel(MainPanel.Conversation);
         StartTrace.Mark($"agent.open {agent.LocalId} ws={agent.WorkspacePath}");
         if (string.IsNullOrEmpty(agent.WorkspacePath)
             || string.Equals(agent.WorkspacePath, Cwd, StringComparison.OrdinalIgnoreCase))
@@ -1846,10 +1866,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>工作台页签里「自动化」那一个的下标（`TabControl#WorkbenchTabs` 的第 5 个 TabItem）。</summary>
     private const int AutomationTabIndex = 4;
 
-    /// <summary>顶层自动化任务页是否覆盖主区（左栏保留）。</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowAutomationTab))]
-    private bool _automationPageOpen;
+    /// <summary>顶层自动化任务页是否占据主区（派生自主面板，窗口级）。</summary>
+    public bool AutomationPageOpen => CurrentMainPanel == MainPanel.Automation;
 
     /// <summary>
     /// 自动化页的视图模型。首次打开才创建：页面的列表 / 抽屉 / 样式不进入空闲堆。

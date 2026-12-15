@@ -28,6 +28,9 @@ public interface ISidebarHost
 
     void RequestLaunchAgent(string path);
 
+    /// <summary>导航类动作前回到 Conversation 主面板（面板路由文档 §5.5）。</summary>
+    void ShowConversationPanel();
+
     Task<string?> PickWorkspaceAsync();
 
     void ReportProblem(string message);
@@ -129,7 +132,12 @@ public sealed partial class SidebarViewModel : ObservableObject
             _host.ReportProblem($"工作区目录不存在：{row.Path}");
             return;
         }
-        if (row.IsCurrent) return;
+        // 点当前工作区：不重开工作区，只把主面板收回 Conversation（顶层页打开时这是退出入口）。
+        if (row.IsCurrent)
+        {
+            _host.ShowConversationPanel();
+            return;
+        }
         StartTrace.Mark($"workspace.open {row.Path}");
         WorkspaceLauncher.Remember(row.Path);
         _host.RequestOpenWorkspace(row.Path);

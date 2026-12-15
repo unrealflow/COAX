@@ -46,6 +46,12 @@ public interface IDetailsTabsHost
 
     void NotifyMainPanels();
 
+    /// <summary>导航类右栏动作前回到 Conversation 主面板（面板路由文档 §5.5）。</summary>
+    void ShowConversationPanel();
+
+    /// <summary>当前是否停在顶层页（TODO / 自动化）：顶层页打开时右栏动作先回 Conversation。</summary>
+    bool MainPanelActive { get; }
+
     void FlushTrajectoryIfDirty();
 }
 
@@ -248,7 +254,12 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
 
     /// <summary>收起 / 展开 details 列（Ctrl+Alt+B）；展开时回到上一个页签。</summary>
     [RelayCommand]
-    private void ToggleDetails() => DetailsOpen = !DetailsOpen;
+    private void ToggleDetails()
+    {
+        // 面板路由 §5.5：顶层页打开时先无条件回 Conversation，再执行展开 / 收起（DetailsOpen 已为 true 也要回）。
+        if (_host.MainPanelActive) _host.ShowConversationPanel();
+        DetailsOpen = !DetailsOpen;
+    }
 
     /// <summary>右栏最大化：临时占满主区，center 收成 0 宽（右栏页签条仍可点回）。</summary>
     [RelayCommand]
@@ -263,6 +274,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     private void OpenDetailsTab(string? kind)
     {
         if (!int.TryParse(kind, out var value) || value is < 0 or > SourceControlTabIndex) return;
+        _host.ShowConversationPanel();
         ShowPaneTab(value);
     }
 
@@ -273,6 +285,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     [RelayCommand]
     private void ToggleDetailsPicker()
     {
+        if (!DetailsPickerOpen) _host.ShowConversationPanel();
         DetailsPickerOpen = !DetailsPickerOpen;
         DetailsOpen = true;
         _host.NotifyMainPanels();
@@ -307,6 +320,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     private void SelectDetailsTab(string? key)
     {
         if (string.IsNullOrEmpty(key)) return;
+        _host.ShowConversationPanel();
         DetailsPickerOpen = false;
         // 单例 kind 的编号到源代码管理为止（5）；终端实例 id 是字符串，落到下面的终端分支。
         if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)

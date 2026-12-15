@@ -533,6 +533,16 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         0 => "日", 1 => "一", 2 => "二", 3 => "三", 4 => "四", 5 => "五", 6 => "六", _ => "?",
     };
 
+    /// <summary>
+    /// 页面离开主区（切到 TODO / 会话）：停掉短时刷新计时器；共享表再变更会按需重启。
+    /// 页面实例保留，切回来只刷新列表，不重建。
+    /// </summary>
+    public void ClosePage()
+    {
+        _refreshTimer.Stop();
+        _dirty = false;
+    }
+
     [RelayCommand]
     private void Close() => _close();
 }

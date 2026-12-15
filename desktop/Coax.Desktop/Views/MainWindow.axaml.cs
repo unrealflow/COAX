@@ -443,14 +443,7 @@ public partial class MainWindow : Window
         return src;
     }
 
-    // TITLEBAR: 系统 chrome 关闭后的拖拽 / 双击最大化 / 三钮。
-
-    private void OnMinimizeClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-
-    private void OnMaximizeClick(object? sender, RoutedEventArgs e) =>
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-
-    private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
+    // TITLEBAR: 系统 chrome 关闭后的拖拽 / 双击最大化；窗口三钮本体在 Controls/WindowCaptionButtons。
 
     /// <summary>「退出 Coax」菜单：明确要求退出，不走托盘。</summary>
     private void OnQuitClick(object? sender, RoutedEventArgs e)

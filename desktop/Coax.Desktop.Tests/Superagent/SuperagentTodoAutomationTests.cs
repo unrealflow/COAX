@@ -1,0 +1,246 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
+using Coax.Desktop.Services.Ui;
+using Xunit;
+
+namespace Coax.Desktop.Tests.Superagent;
+
+/// <summary>
+/// 命令面 §1.2：create_session 的 task 复制护栏、create_todo、create_automation、list_automations。
+/// 工具面与 <c>coax_do</c> 走同一套核心（<see cref="SuperagentTools"/> 的 Core 方法）。
+/// </summary>
+public sealed class SuperagentTodoAutomationTests : IDisposable
+{
+    private const string UserMessage = "帮我在 docs 工作区建个会话，让它把 README 里的 TODO 清一遍";
+
+    private const string OrganizedTask =
+        "目标：清理 README 中的 TODO。范围：仅 README.md。验收：TODO 段落为空且链接有效。约束：不改其它文档。";
+
+    private readonly string _root;
+    private readonly FakeSuperagentToolHost _host;
+    private readonly CoaxCommandRegistry _registry;
+    private readonly SuperagentTools _tools;
+
+    public SuperagentTodoAutomationTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), "coax-superagent-todo-auto-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_root);
+        _host = new FakeSuperagentToolHost(_root);
+        _registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());
+        CoaxCommandRegistry.RegisterSuperagentP0(_registry, _host);
+        _tools = new SuperagentTools(_host, _registry);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, true); } catch (Exception) { }
+    }
+
+    [Fact]
+    public async Task CreateSession_Rejects_A_Verbatim_Copy_Of_The_Latest_User_Message()
+    {
+        _host.LastUserText = UserMessage;
+        _tools.BeginTurn();
+
+        // 空白归一化后完全相同：换行 / 多余空格也算复制。
+        var copy = Parse(await _tools.CreateSessionAsync("ws",
+            "  帮我在\ndocs 工作区建个会话，让它把 README 里的 TODO 清一遍  "));
+        Assert.False(copy["ok"]!.GetValue<bool>());
+        Assert.Equal("TASK_COPY_REJECTED", copy["error"]!.GetValue<string>());
+        Assert.Equal(0, _host.CreateCalls);
+
+        // coax_do 路径同样经过护栏，且不消耗限额。
+        var viaDo = Parse(await _tools.DoAsync("session.create",
+            JsonDocument.Parse("""{"workspace":"ws","task":"帮我在 docs 工作区建个会话，让它把 README 里的 TODO 清一遍"}""")
+                .RootElement.Clone()));
+        Assert.Equal("TASK_COPY_REJECTED", viaDo["error"]!.GetValue<string>());
+
+        // 注册表直调路径也经过同一核心。
+        var viaRegistry = await _registry.ExecuteAsync("session.create",
+            new JsonObject { ["workspace"] = "ws", ["task"] = UserMessage }, approved: false);
+        Assert.False(viaRegistry.Ok);
+        Assert.Equal("TASK_COPY_REJECTED", viaRegistry.Error);
+        Assert.Equal(0, _host.CreateCalls);
+    }
+
+    [Fact]
+    public async Task CreateSession_Accepts_An_Organized_Task()
+    {
+        _host.LastUserText = UserMessage;
+        _tools.BeginTurn();
+
+        var ok = Parse(await _tools.CreateSessionAsync("ws", OrganizedTask));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        Assert.Equal("sess-1", ok["data"]!["sessionId"]!.GetValue<string>());
+        Assert.Equal(1, _host.CreateCalls);
+    }
+
+    [Fact]
+    public async Task CreateTodo_Rejects_Empty_Arguments_And_Invalid_Checks()
+    {
+        Assert.Equal("TODO_BAD_ARGS", Parse(await _tools.CreateTodoAsync("ws"))["error"]!.GetValue<string>());
+        Assert.Equal("TODO_BAD_ARGS",
+            Parse(await _tools.CreateTodoAsync("ws", "  ", "\n"))["error"]!.GetValue<string>());
+        Assert.Equal("TODO_BAD_ARGS", Parse(await _tools.CreateTodoAsync("ws", "标题", "正文", checksJson: "not json"))
+            ["error"]!.GetValue<string>());
+        Assert.Equal("TODO_BAD_ARGS",
+            Parse(await _tools.CreateTodoAsync("ws", "标题", "正文", checksJson: """[{"kind":"command"}]"""))
+                ["error"]!.GetValue<string>());
+        Assert.Equal("TODO_BAD_ARGS",
+            Parse(await _tools.CreateTodoAsync("ws", "标题", "正文",
+                checksJson: """[{"kind":"fileContains","path":"a.txt"}]"""))["error"]!.GetValue<string>());
+        Assert.Empty(_host.CreatedTodos);
+    }
+
+    [Fact]
+    public async Task CreateTodo_Writes_An_Agent_Item_With_Checks_And_Appends_Order()
+    {
+        var store = new TodoStore(_root);
+        store.AddTodo("已有", "正文", null, null, 7, TodoOrigin.Manual, out _, out _);
+
+        var ok = Parse(await _tools.CreateTodoAsync("ws", "修登录", "定位 401 并补测试", "登录成功且测试通过",
+            """[{"kind":"command","command":"dotnet test","expectExit":0},{"kind":"fileContains","path":"a.txt","pattern":"ok","expect":"absent"}]"""));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        Assert.Equal("pending", ok["data"]!["status"]!.GetValue<string>());
+        Assert.Equal(8, ok["data"]!["order"]!.GetValue<int>());
+
+        var item = Assert.Single(_host.CreatedTodos);
+        Assert.Equal(TodoOrigin.Agent, item.Origin);
+        Assert.Equal("修登录", item.Title);
+        Assert.Equal(2, item.Checks.Count);
+        Assert.Equal(TodoCheckKind.Command, item.Checks[0].Kind);
+        Assert.Equal("dotnet test", item.Checks[0].Command);
+        Assert.Equal(0, item.Checks[0].ExpectExit);
+        Assert.Equal(TodoCheckKind.FileContains, item.Checks[1].Kind);
+        Assert.Equal(TodoExpectation.Absent, item.Checks[1].Expect);
+    }
+
+    [Fact]
+    public async Task CreateTodo_Stops_At_The_TodoPolicy_Pending_Limit()
+    {
+        _host.TodoSettings = TodoSettings.Default with { MaxPendingItems = 1 };
+        var store = new TodoStore(_root, () => _host.TodoSettings!);
+        store.AddTodo("占位", "占位", null, null, 1, TodoOrigin.Manual, out _, out _);
+
+        var full = Parse(await _tools.CreateTodoAsync("ws", "第二条", "正文"));
+        Assert.Equal("TODO_LIMIT", full["error"]!.GetValue<string>());
+        Assert.Empty(_host.CreatedTodos);
+    }
+
+    [Fact]
+    public async Task CreateTodo_Reports_Unknown_Workspace()
+    {
+        var result = Parse(await _tools.CreateTodoAsync("missing", "标题", "正文"));
+        Assert.Equal("WORKSPACE_NOT_FOUND", result["error"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Validates_Cron_And_Schedule_Kind()
+    {
+        var badCron = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "cron", "不是 cron"));
+        Assert.Equal("AUTOMATION_BAD_CRON", badCron["error"]!.GetValue<string>());
+
+        var missingCron = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "cron"));
+        Assert.Equal("AUTOMATION_BAD_ARGS", missingCron["error"]!.GetValue<string>());
+
+        var badKind = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "weekly"));
+        Assert.Equal("AUTOMATION_BAD_ARGS", badKind["error"]!.GetValue<string>());
+
+        var blankName = Parse(await _tools.CreateAutomationAsync("ws", "  ", "总结昨天", "turn"));
+        Assert.Equal("AUTOMATION_BAD_ARGS", blankName["error"]!.GetValue<string>());
+        Assert.Empty(_host.AutomationWrites);
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Creates_Turn_Job_With_Slug_Id()
+    {
+        var ok = Parse(await _tools.CreateAutomationAsync("ws", "回合后跟进", "跟进未完成的 TODO", "turn"));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        var data = ok["data"]!;
+        Assert.Equal("turn", data["trigger"]!.GetValue<string>());
+        Assert.Equal("", data["cron"]!.GetValue<string>());
+        Assert.True(data["enabled"]!.GetValue<bool>());
+        Assert.Null(data["nextRun"]);
+        Assert.StartsWith("回合后跟进-", data["id"]!.GetValue<string>());
+        Assert.Equal("turn::回合后跟进", Assert.Single(_host.AutomationWrites));
+        Assert.Equal(_root, data["workspace"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Creates_Cron_Job_With_Next_Run()
+    {
+        var ok = Parse(await _tools.CreateAutomationAsync("ws", "daily", "总结昨天", "cron", "0 9 * * *"));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        var data = ok["data"]!;
+        Assert.Equal("cron", data["trigger"]!.GetValue<string>());
+        Assert.Equal("0 9 * * *", data["cron"]!.GetValue<string>());
+        Assert.NotNull(data["nextRun"]);
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Reports_Unknown_Workspace()
+    {
+        var result = Parse(await _tools.CreateAutomationAsync("missing", "daily", "总结昨天", "cron", "0 9 * * *"));
+        Assert.Equal("WORKSPACE_NOT_FOUND", result["error"]!.GetValue<string>());
+        Assert.Empty(_host.AutomationWrites);
+    }
+
+    [Fact]
+    public async Task ListAutomations_Filters_And_Never_Returns_Bodies()
+    {
+        _host.Automations.Add(new CronJob("a", "0 9 * * *", "机密提示词 A", true,
+            DateTimeOffset.Parse("2026-12-16T01:00:00Z"), null, _root, "每天九点"));
+        _host.Automations.Add(new CronJob("b", "", "机密提示词 B", false, null, null, "/other", "回合后",
+            Trigger: "turn"));
+
+        var all = Parse(await _tools.ListAutomationsAsync());
+        Assert.True(all["ok"]!.GetValue<bool>());
+        Assert.Equal(2, all["data"]!["automations"]!.AsArray().Count);
+        foreach (var row in all["data"]!["automations"]!.AsArray())
+        {
+            var obj = row!.AsObject();
+            Assert.False(obj.ContainsKey("prompt"));
+            Assert.False(obj.ContainsKey("task"));
+            Assert.False(obj.ContainsKey("script"));
+        }
+
+        var byWorkspace = Parse(await _tools.ListAutomationsAsync("ws"));
+        Assert.Equal("a", Assert.Single(byWorkspace["data"]!["automations"]!.AsArray())!["id"]!.GetValue<string>());
+
+        var disabled = Parse(await _tools.ListAutomationsAsync(null, enabled: false));
+        Assert.Equal("b", Assert.Single(disabled["data"]!["automations"]!.AsArray())!["id"]!.GetValue<string>());
+
+        var unknown = Parse(await _tools.ListAutomationsAsync("missing"));
+        Assert.Equal("WORKSPACE_NOT_FOUND", unknown["error"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Todo_Create_And_Automation_List_Are_Registered_As_Commands()
+    {
+        var created = Parse(await _tools.DoAsync("todo.create",
+            JsonDocument.Parse("""{"workspace":"ws","title":"通过命令建","body":"正文"}""").RootElement.Clone()));
+        Assert.True(created["ok"]!.GetValue<bool>());
+        Assert.Equal("pending", created["data"]!["status"]!.GetValue<string>());
+
+        _host.Automations.Add(new CronJob("x", "0 9 * * *", "prompt", true, null, null, _root, "X"));
+        var listed = Parse(await _tools.DoAsync("automation.list",
+            JsonDocument.Parse("""{"limit":10}""").RootElement.Clone()));
+        Assert.True(listed["ok"]!.GetValue<bool>());
+        Assert.Equal("x", Assert.Single(listed["data"]!["automations"]!.AsArray())!["id"]!.GetValue<string>());
+
+        var automation = Parse(await _tools.DoAsync("automation.create",
+            JsonDocument.Parse("""{"workspace":"ws","name":"每日","prompt":"总结","scheduleKind":"cron","cron":"0 9 * * *"}""")
+                .RootElement.Clone()));
+        Assert.True(automation["ok"]!.GetValue<bool>());
+        Assert.Equal("cron", automation["data"]!["trigger"]!.GetValue<string>());
+    }
+
+    private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
+}

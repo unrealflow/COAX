@@ -1841,6 +1841,8 @@ public partial class MainWindowViewModel
     /// <summary>切到 details 的文件页签（保持其它页签挂载）。</summary>
     private void OpenFilesTab()
     {
+        // 面板路由 §5.5：打开文件 / 回报文档都要先在 Conversation 里露出右栏。
+        ShowMainPanel(MainPanel.Conversation);
         ShowPaneTab(1);
         SidePaneOpen = true;
         EnsureFileTreeLoaded();

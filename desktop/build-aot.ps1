@@ -45,9 +45,11 @@ $testProject = Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.Worker
 if (-not (Test-Path $publishScript)) { Write-Output "MISSING-PROJECT $publishScript"; exit 2 }
 
 # ── 未变跳过：源码时间戳 + 形态标记 + 产物齐备 ─────────────────────────────
+# 宿主恒为必需：MCP 的 HTTP 监听由它承载，缺了 agent 侧注入的端点全部连不上。
+# -SkipMockAgent 只决定 mock 是否必需。
 $needMock = -not $SkipMockAgent.IsPresent
-$required = @($exe)
-if ($needMock) { $required += $mockExe; $required += $hostExe }
+$required = @($exe, $hostExe)
+if ($needMock) { $required += $mockExe }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
 $formPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
 $haveForm = if (Test-Path -LiteralPath $formPath) { (Get-Content -LiteralPath $formPath -Raw).Trim() } else { '' }

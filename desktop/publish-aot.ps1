@@ -8,6 +8,7 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
     pwsh -File desktop\publish-aot.ps1 -OutputDir D:\coax-aot   # 指定输出目录
     pwsh -File desktop\publish-aot.ps1 -NoClean                 # 保留上次输出目录
     pwsh -File desktop\publish-aot.ps1 -MaxSizeMB 160           # 体积闸门（默认 160 MiB）
+    pwsh -File desktop\publish-aot.ps1 -SkipAcpHost             # 不发布 ACP 宿主（MCP 端点随之不可用）
 
 产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
@@ -20,6 +21,7 @@ param(
     [int]$MaxSizeMB = 160,
     [switch]$NoClean,
     [switch]$SkipMockAgent,
+    [switch]$SkipAcpHost,
     [switch]$SkipSpike
 )
 
@@ -140,7 +142,9 @@ if (-not $SkipMockAgent) {
 
 # ACP 宿主（§4-7）：agent 进程的父进程。AOT 发布同样合并进主包根目录，
 # 让 artifacts\win-x64-aot\Coax.Desktop.exe 旁边的 Coax.AcpHost.exe 可直接被解析到。
-if (-not $SkipMockAgent) {
+# 独立开关：-SkipMockAgent 只影响 mock。宿主同时承载 MCP 的 HTTP 监听，
+# 一起跳过会让 agent 侧注入的 MCP 端点连不上（2026-12-15 实测）。
+if (-not $SkipAcpHost) {
     $hostOut = Join-Path $out 'acphost'
     $hostArgs = @(
         'publish', $hostProject,
@@ -179,6 +183,12 @@ if (-not $SkipMockAgent) {
     }
     Remove-Item -LiteralPath $hostOut -Recurse -Force
     Write-Output ("ACPHOST-MERGE added={0}" -f $added)
+}
+else {
+    # 缺宿主是明确的功能降级：MCP 端点没有 HTTP 监听，控制台告警 + 包内告警文件供事后复核。
+    $warning = "ACPHOST-MERGE-SKIPPED by -SkipAcpHost：发布包内没有 Coax.AcpHost.exe，MCP 端点不可用"
+    Write-Output "WARNING $warning"
+    Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。

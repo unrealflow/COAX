@@ -70,6 +70,12 @@ public sealed class SuperagentSession
     public bool Available => _configured;
 
     /// <summary>
+    /// 最近一条真实用户消息（自动继续轮不算）：<c>create_session</c> 的 task 不得原样复制它
+    /// （命令面 §1 的 TASK_COPY_REJECTED 护栏）。启动恢复时取最后一条用户回合。
+    /// </summary>
+    public string? LastUserText { get; private set; }
+
+    /// <summary>
     /// 重新读取 <c>superagent.model</c> 与模型目录，只更新「能否发送」与显示名；
     /// 已装配的 agent 在下一轮由 <see cref="EnsureAgent"/> 按新的 Key 重建（选择下一轮生效）。
     /// </summary>
@@ -97,7 +103,12 @@ public sealed class SuperagentSession
         if (Busy || string.IsNullOrWhiteSpace(prompt)) return false;
         // 用户亲自发消息：自动继续链清零；自动继续轮不清零（同一入口由参数区分）。
         // 口径：按下发送即清零——模型未配置 / 装配失败也清零（用户确实发起了这一轮）。
-        if (!autoContinue) _onUserMessage?.Invoke();
+        if (!autoContinue)
+        {
+            _onUserMessage?.Invoke();
+            // 复制护栏只认真实用户消息：自动继续轮不改写最近用户文本。
+            LastUserText = prompt;
+        }
         if (!EnsureAgent())
         {
             await AppendSystemAsync(_missingCredentials
@@ -362,10 +373,15 @@ public sealed class SuperagentSession
                                (workspace.Busy ? " · 运行中" : "") +
                                $" · {workspace.SessionCount} 个会话");
         }
-        builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / read_file / list_dir / grep / create_session / send_message / stop_turn / coax_capabilities / coax_do。");
+        builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / list_automations / read_file / list_dir / grep / " +
+                           "create_session / send_message / stop_turn / create_todo / create_automation / coax_capabilities / coax_do。");
         builder.AppendLine("硬约束：");
         builder.AppendLine("- 不读会话正文，只用 list_recent_sessions 的标题与更新时间识别会话。");
-        builder.AppendLine("- 每轮最多创建 1 个会话；create_session 的首条消息必须是用户的真实请求。");
+        builder.AppendLine("- 每轮最多创建 1 个会话。create_session 的参数是 task：必须由你整理成可执行任务说明" +
+                           "（目标 / 范围 / 验收 / 约束），可以引用用户原文，但不得只做转发；与用户最新消息完全相同会被拒绝（TASK_COPY_REJECTED）。");
+        builder.AppendLine("- create_session 可选 todoId：传了会先认领该 TODO（仅 Pending / Paused）并成为执行者，" +
+                           "完成后由该会话调 todo_complete；认领失败（TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / " +
+                           "TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）不建会话。不传 todoId 是普通派发。");
         builder.AppendLine("- 不伪造用户消息，不声称发布了不存在的命令结果；失败就如实说明。");
         builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
         return builder.ToString();
@@ -429,6 +445,7 @@ public sealed class SuperagentSession
                 _runtime.Rows.Add(turn.Auto
                     ? new SystemRow(Cap(turn.Prompt, 400))
                     : new UserRow(turn.Prompt));
+                if (!turn.Auto) LastUserText = turn.Prompt;
                 _history.Add(new ChatMessage(ChatRole.User, turn.Prompt));
             }
             var index = 0;

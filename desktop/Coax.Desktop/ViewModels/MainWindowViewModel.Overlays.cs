@@ -1301,7 +1301,10 @@ public partial class MainWindowViewModel
     /// 右侧工作台里的旧自动化面板仍保留，作为底层调度工具。
     /// </summary>
     [RelayCommand]
-    private void OpenAutomation()
+    private void OpenAutomation() => ShowMainPanel(MainPanel.Automation);
+
+    /// <summary>按需建自动化页视图模型并刷新列表；跨工作区，切工作区只刷新不重建。</summary>
+    private void EnsureAutomationPage()
     {
         if (AutomationPage is null)
         {
@@ -1314,22 +1317,21 @@ public partial class MainWindowViewModel
                 _scheduler);
         }
         AutomationPage.RefreshCommand.Execute(null);
-        AutomationPageOpen = true;
-        // 顶层页覆盖主区：先把浮层与右栏拾取器收起，避免遮罩压住页面。
-        PaletteOpen = false;
-        DetailsPickerOpen = false;
         RefreshAutomationBadge();
+        OnPropertyChanged(nameof(AutomationPage));
     }
 
     [RelayCommand]
-    private void CloseAutomationPage() => AutomationPageOpen = false;
-
-    [RelayCommand]
-    private void ToggleAutomationPage()
+    private void CloseAutomationPage()
     {
-        if (AutomationPageOpen) CloseAutomationPage();
-        else OpenAutomation();
+        // 页面自己的关闭回调：当前主面板是自动化就回 Conversation，否则只停它的刷新计时器。
+        if (CurrentMainPanel == MainPanel.Automation) ShowMainPanel(MainPanel.Conversation);
+        else AutomationPage?.ClosePage();
     }
+
+    [RelayCommand]
+    private void ToggleAutomationPage() =>
+        ShowMainPanel(CurrentMainPanel == MainPanel.Automation ? MainPanel.Conversation : MainPanel.Automation);
 
     private void RefreshAutomationBadge()
     {

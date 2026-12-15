@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
+using Coax.Desktop.Services;
 using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.Tests.Superagent;
@@ -22,12 +25,29 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
 
     public int CreateCalls { get; private set; }
 
+    /// <summary>最近一条真实用户消息（create_session 复制护栏）；测试按需设置。</summary>
+    public string? LastUserText { get; set; }
+
+    /// <summary>TODO 上限 / 截断口径；null 用 <see cref="TodoPolicy.Read"/>。</summary>
+    public TodoSettings? TodoSettings { get; set; }
+
+    /// <summary>写入成功的 TODO（测试断言用）。</summary>
+    public List<TodoItem> CreatedTodos { get; } = [];
+
+    /// <summary>自动化只读列表（测试注入）。</summary>
+    public List<CronJob> Automations { get; } = [];
+
+    /// <summary>自动化写入请求（测试断言用）。</summary>
+    public List<string> AutomationWrites { get; } = [];
+
     private int _created;
 
     /// <summary>与窗口实现同口径：每轮最多 1 个会话。</summary>
     public bool SuperagentCanCreateSession => _created < 1;
 
     public void SuperagentResetCreateLimit() => _created = 0;
+
+    string? ISuperagentToolHost.SuperagentLatestUserText => LastUserText;
 
     public IReadOnlyList<SuperagentWorkspaceInfo> SuperagentListWorkspaces() =>
         [new SuperagentWorkspaceInfo(Root, "ws", true, false, 1)];
@@ -53,14 +73,24 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
             ? null
             : SuperagentListWorkspaces()[0]);
 
-    public Task<SuperagentCreatedSessionInfo?> SuperagentCreateSessionAsync(string workspace, string prompt)
+    /// <summary>create_session 的落点覆盖：注入认领失败等错误码（null 走替身成功路径）。</summary>
+    public SuperagentSessionDispatch? DispatchOverride { get; set; }
+
+    /// <summary>最近一次 create_session 收到的 todoId（null 表示普通派发）。</summary>
+    public string? LastTodoId { get; private set; }
+
+    public Task<SuperagentSessionDispatch> SuperagentCreateSessionAsync(string workspace, string task, string? todoId)
     {
+        LastTodoId = todoId;
         if (SuperagentResolveWorkspace(workspace) is null || !SuperagentCanCreateSession)
-            return Task.FromResult<SuperagentCreatedSessionInfo?>(null);
+            return Task.FromResult(new SuperagentSessionDispatch(null, "SESSION_CREATE_FAILED", "替身拒绝"));
+        if (DispatchOverride is { } injected) return Task.FromResult(injected);
         _created++;
         CreateCalls++;
-        return Task.FromResult<SuperagentCreatedSessionInfo?>(
-            new SuperagentCreatedSessionInfo("sess-" + CreateCalls, "local-" + CreateCalls, prompt, Root));
+        var claimed = !string.IsNullOrWhiteSpace(todoId);
+        return Task.FromResult(new SuperagentSessionDispatch(
+            new SuperagentCreatedSessionInfo("sess-" + CreateCalls, "local-" + CreateCalls, task, Root,
+                claimed ? todoId : null, claimed), null, null));
     }
 
     public Task<bool> SuperagentSendMessageAsync(string sessionId, string text) =>
@@ -74,4 +104,44 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
 
     public IReadOnlyList<SuperagentTodoInfo> SuperagentListTodos(string workspace, string status, int limit) =>
         [new SuperagentTodoInfo("t1", "修登录", "blocked", DateTimeOffset.Parse("2026-12-15T10:00:00Z"), "回合上限")];
+
+    public SuperagentTodoWriteResult SuperagentCreateTodo(string workspace, string title, string body,
+        string? acceptance, IReadOnlyList<TodoCheck>? checks, int? order)
+    {
+        if (SuperagentResolveWorkspace(workspace) is not { } path)
+            return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var settings = TodoSettings ?? TodoPolicy.Read();
+        var store = new TodoStore(path, () => settings);
+        var snapshot = store.Load();
+        if (snapshot.LoadError is not null)
+            return new(null, "TODO_WRITE_FAILED", "TODO 队列不可读：" + snapshot.LoadError);
+        if (snapshot.Items.Count(item => item.Status == TodoStatus.Pending) >= settings.MaxPendingItems)
+            return new(null, "TODO_LIMIT", $"待做条目已达上限 {settings.MaxPendingItems}");
+        var orderValue = order ?? snapshot.Items
+            .Where(item => item.Status == TodoStatus.Pending)
+            .Select(item => item.Order)
+            .DefaultIfEmpty(0)
+            .Max() + 1;
+        if (!store.AddTodo(title, body, acceptance, checks, orderValue, TodoOrigin.Agent,
+                out var created, out var error) || created is null)
+            return new(null, "TODO_WRITE_FAILED", error ?? "写入失败");
+        CreatedTodos.Add(created);
+        return new(new SuperagentTodoCreatedInfo(created.Id, created.EffectiveTitle,
+            created.Status.ToString().ToLowerInvariant(), created.Order, created.BodyTruncated), null, null);
+    }
+
+    public IReadOnlyList<CronJob> SuperagentListAutomations() => Automations;
+
+    public SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
+        string prompt, string trigger, string cron, bool enabled)
+    {
+        if (SuperagentResolveWorkspace(workspace) is not { } path)
+            return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        AutomationWrites.Add(trigger + ":" + cron + ":" + name);
+        var job = new CronJob(id, cron, prompt, enabled,
+            enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
+            null, path, name, Trigger: trigger);
+        Automations.Add(job);
+        return new(job, null, null);
+    }
 }

@@ -98,6 +98,14 @@ public partial class MainWindow : Window
                 await DumpTokenColorsAsync(dir, "00-main");
             }
 
+            // 2026-12-15：主面板路由（TODO / 自动化）——右栏释放列宽、互斥、返回恢复。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_MAINPANEL") == "1")
+            {
+                await RunMainPanelProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-09：宽栏 + 右栏关闭时会话内容列居中（会话流与输入卡同列）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_CHAT_COLUMN") == "1")
             {
@@ -433,6 +441,23 @@ public partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     WriteSuperagentProbeReport(dir,
+                        "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                        (ex.StackTrace ?? "") + "\n");
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // §3.3.1 绑定 TODO 的派发（MainWindow.TodoBoundProbe.cs）：认领 / 绑定 / 互斥 / 提交 / 回合结束回收。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_BOUND") == "1")
+            {
+                try
+                {
+                    await RunTodoBoundProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    WriteTodoBoundProbeReport(dir,
                         "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
                         (ex.StackTrace ?? "") + "\n");
                 }

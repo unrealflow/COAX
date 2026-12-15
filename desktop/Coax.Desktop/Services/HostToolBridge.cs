@@ -16,7 +16,8 @@ namespace Coax.Desktop.Services;
 /// 文件类只保留目录 / 检索与空诊断；文件读写由 agent 自带的工具完成（Grok 走 <c>read_file</c> /
 /// <c>write</c> 并在 <c>tool_call_update</c> 回报结果），宿主桥不再提供 <c>read_file</c> / <c>write_file</c>。
 /// 终端工具复用 <see cref="GrokTerminalBridge"/>；<c>get_errors</c> 按决策 §11-2 不挂 LSP，
-/// 返回空诊断集并在返回体标注。
+/// 返回空诊断集并在返回体标注。<c>todo_complete</c> / <c>todo_block</c> 转发给本工作区的
+/// <c>TodoAutopilot</c>（与 MCP <c>chatacp-todo</c> 同一实现），没有 MCP 注入的会话也能走这条 HTTP 入口。
 /// </summary>
 public sealed class HostToolBridge : IAsyncDisposable
 {
@@ -36,6 +37,12 @@ public sealed class HostToolBridge : IAsyncDisposable
     private static readonly string[] ScriptTools =
         ["worktree", "tab", "automations", "artifacts", "goto", "snapshot", "click", "ui"];
 
+    /// <summary>
+    /// TODO 上报（纯 HTTP 入口）：与 MCP <c>chatacp-todo</c> 共用 <c>TodoAutopilot.McpAsync</c>，
+    /// 因此没有 MCP 注入的会话也能走 <c>POST /call</c> 完成 / 阻塞条目。
+    /// </summary>
+    private static readonly string[] TodoTools = ["todo_complete", "todo_block", "todo_note"];
+
     /// <summary>宿主工具对 agent 单次返回的输出上限（run_terminal stdout+stderr 合计）。</summary>
     private const int RunTerminalOutputLimitBytes = 1024 * 1024;
 
@@ -48,6 +55,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private readonly Func<string?, int, bool, CancellationToken, Task<JsonObject>>? _readTerminal;
     private readonly Func<string?, int, CancellationToken, Task<JsonObject>>? _readTerminalHistory;
     private readonly Func<string?, CancellationToken, Task<JsonObject>>? _readTerminalContext;
+    private readonly Func<string, JsonObject, CancellationToken, Task<JsonObject>>? _todo;
     private CancellationTokenSource _cts = new();
     private HttpListener? _listener;
     private Task? _loop;
@@ -59,7 +67,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         string? workspaceName = null,
         Func<string?, int, bool, CancellationToken, Task<JsonObject>>? readTerminal = null,
         Func<string?, int, CancellationToken, Task<JsonObject>>? readTerminalHistory = null,
-        Func<string?, CancellationToken, Task<JsonObject>>? readTerminalContext = null)
+        Func<string?, CancellationToken, Task<JsonObject>>? readTerminalContext = null,
+        Func<string, JsonObject, CancellationToken, Task<JsonObject>>? todo = null)
     {
         _session = session;
         _cwd = cwd;
@@ -70,6 +79,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         _readTerminal = readTerminal;
         _readTerminalHistory = readTerminalHistory;
         _readTerminalContext = readTerminalContext;
+        _todo = todo;
     }
 
     /// <summary>F5: window-side targets for the script surface (UI thread, no focus stealing).</summary>
@@ -125,17 +135,18 @@ public sealed class HostToolBridge : IAsyncDisposable
     public bool Running => _listener?.IsListening == true;
 
     /// <summary>工具名清单（白名单全集，供自检与设置事实表复用）。</summary>
-    public static IReadOnlyList<string> ToolNames => [.. FileTools, .. TerminalTools, .. ScriptTools];
+    public static IReadOnlyList<string> ToolNames => [.. FileTools, .. TerminalTools, .. ScriptTools, .. TodoTools];
 
     /// <summary>本次实例实际广告 / 接受的工具：受「agent 可读取当前终端」与 P4 开关约束。</summary>
     public IReadOnlyList<string> EffectiveToolNames
     {
         get
         {
-            if (TerminalSnapshotEnabled && TerminalHistoryEnabled) return ToolNames;
+            if (TerminalSnapshotEnabled && TerminalHistoryEnabled && _todo is not null) return ToolNames;
             var names = new List<string>(ToolNames.Count);
             foreach (var name in ToolNames)
             {
+                if (name is "todo_complete" or "todo_block" or "todo_note" && _todo is null) continue;
                 if (name == "terminal_snapshot" && !TerminalSnapshotEnabled) continue;
                 if (name == "terminal_history" && !TerminalHistoryEnabled) continue;
                 // R8 上下文三件套跟随「agent 读终端」开关；最近命令还需命令历史。
@@ -344,8 +355,19 @@ public sealed class HostToolBridge : IAsyncDisposable
             "snapshot" => Snapshot(),
             "click" => await ClickCompatAsync(arguments, ct).ConfigureAwait(false),
             "ui" => await UiAsync(arguments, ct).ConfigureAwait(false),
+            "todo_complete" or "todo_block" or "todo_note" => await TodoAsync(name, arguments, ct).ConfigureAwait(false),
             _ => await TerminalAsync(name, arguments, ct).ConfigureAwait(false),
         };
+    }
+
+    /// <summary>
+    /// TODO 上报：转发给本工作区的 <c>TodoAutopilot</c>。与 MCP <c>chatacp-todo</c> 同一方法，
+    /// 证据复核、进行中校验与落盘语义完全一致。
+    /// </summary>
+    private Task<JsonObject> TodoAsync(string name, JsonObject arguments, CancellationToken ct)
+    {
+        var todo = _todo ?? throw new AcpException("todo: 工作区未装配 TODO 调度器", "UNAVAILABLE");
+        return todo(name, arguments, ct);
     }
 
     /// <summary>宿主工具检索 / 列目录命中的路径（Quick Open 的「最近」索引）。</summary>

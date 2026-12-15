@@ -56,6 +56,8 @@ public partial class MainWindowViewModel
     /// <summary>F5: CLI goto — resolve a session by local or ACP id.</summary>
     internal bool CliActivateSession(string id)
     {
+        // 面板路由 §5.5：TODO「会话」/ 回报链接与 CLI goto 都是导航动作，先回 Conversation。
+        ShowMainPanel(MainPanel.Conversation);
         var runtime = _sessionRuntimes.FirstOrDefault(r =>
             string.Equals(r.LocalId, id, StringComparison.Ordinal) ||
             string.Equals(r.SessionId, id, StringComparison.Ordinal));
@@ -85,6 +87,19 @@ public partial class MainWindowViewModel
     /// <summary>探针：换一个秒级短窗口观察窗；<paramref name="seconds"/> &lt;= 0 恢复默认 5 分钟。</summary>
     internal void ProbeDispatchTtl(int seconds) =>
         AttachDispatchTracker(seconds > 0 ? TimeSpan.FromSeconds(seconds) : null);
+
+    /// <summary>探针：某会话绑定的 TODO（<c>create_session(todoId)</c> 之后）；未绑定返回空串。</summary>
+    internal string ProbeBoundTodoOf(string cwd, string localId) =>
+        ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.BoundTodoId ?? "";
+
+    /// <summary>探针：确保某工作区的运行时已建（TODO 调度器挂在运行时上）。</summary>
+    internal WorkspaceRuntime? ProbeRuntimeOf(string cwd) =>
+        ProbeWorkspaceAt(cwd) is { } state ? state.Runtime ?? BuildRuntime(state) : null;
+
+    /// <summary>探针：某工作区自己的 TODO 页实例标识与打开状态（切工作区后按所属 state 重绑）。</summary>
+    internal (string Id, bool Open)? ProbeTodoPageOf(string cwd) =>
+        ProbeWorkspaceAt(cwd)?.TodoPage is { } page ? (page.GetHashCode().ToString("X8"), page.IsOpen) : null;
+
 
     /// <summary>
     /// 探针：停掉某个驻留工作区的调度器并释放 TODO 写锁（临时工作区删目录前调用；
@@ -117,6 +132,24 @@ public partial class MainWindowViewModel
         RestoreSessionSurface();
         SessionViewChanged?.Invoke(_activeSession);
     }
+
+    /// <summary>探针：真实组合根装配出的 Super 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
+    internal IReadOnlyList<string> ProbeSuperagentToolNames =>
+        _superTools is { } tools
+            ? tools.CreateTools()
+                .Where(t => t is Microsoft.Extensions.AI.AIFunction)
+                .Select(t => ((Microsoft.Extensions.AI.AIFunction)t).Name)
+                .Where(name => name.Length > 0)
+                .ToList()
+            : [];
+
+    /// <summary>探针：Super 会话登记的命令面（名称 + 参数名），用于核对 session.create 的 task 参数。</summary>
+    internal IReadOnlyList<(string Name, IReadOnlyList<string> Params)> ProbeSuperagentCommands =>
+        _superRegistry is { } registry
+            ? registry.Describe()
+                .Select(d => (d.Name, (IReadOnlyList<string>)d.Params.Select(p => p.Name).ToList()))
+                .ToList()
+            : [];
 
     /// <summary>F5: CLI goto — open a file in the viewer (workspace-relative paths allowed).</summary>
     internal bool CliOpenFile(string path)
@@ -934,8 +967,8 @@ public partial class MainWindowViewModel
         // 切走的工作区里的会话也按后台口径收口：多工作区驻留时不让每条会话都带满量会话流。
         if (_state is { } leavingWorkspace)
         {
-            // TODO 页的轮询计时器只服务可见页面：切走就停，切回来按工作区的开关恢复。
-            if (leavingWorkspace.TodoPageOpen) leavingWorkspace.TodoPage?.ClosePage();
+            // TODO 页的轮询计时器只服务可见页面：页面保持打开，但切走时先停旧工作区这份。
+            if (CurrentMainPanel == MainPanel.Todo) leavingWorkspace.TodoPage?.ClosePage();
             foreach (var session in leavingWorkspace.Sessions) session.TrimInactive();
             // D4：切走的工作区面板冻结后台刷新（git 扫描 / 服务事件），切回来补一次。
             leavingWorkspace.RegisterWindowPanels(Details, Workbench, AgentRuns);
@@ -958,11 +991,16 @@ public partial class MainWindowViewModel
         state.RegisterWindowPanels(Details, Workbench, AgentRuns);
         state.SetPanelsFrozen(false);
         ApplyWorkspaceState();
-        if (state.TodoPageOpen)
+        // 主面板是窗口级选择：切工作区保持页面，内容按新工作区重绑（TODO）/ 刷新（自动化）。
+        if (CurrentMainPanel == MainPanel.Todo)
         {
-            // 深闲释放（PF1）会把页面实例也收掉：切回来按开关重建，否则 ContentControl 是空的。
+            // 深闲释放（PF1）会把页面实例也收掉：新工作区没有实例时走按需创建路径。
             if (state.TodoPage is null) OpenTodoPageCommand.Execute(null);
             else state.TodoPage.Open();
+        }
+        else if (CurrentMainPanel == MainPanel.Automation)
+        {
+            AutomationPage?.RefreshCommand.Execute(null);
         }
         UiMessages.WorkspaceChanged(_state.Cwd);
         // 后台工作区的 cron 提醒已经逐条记进它的面板列表；切回来时按列表补放：
@@ -1110,6 +1148,8 @@ public partial class MainWindowViewModel
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.scalars {stateClock.Elapsed.TotalMilliseconds:0.0}");
 
         OnPropertyChanged(nameof(DetailsOpen));
+        // 外框可见性 = DetailsOpen && !MainPanelActive：切工作区是直接写字段再补通知，这里一并补。
+        OnPropertyChanged(nameof(DetailsPanelVisible));
         OnPropertyChanged(nameof(DetailsMaximized));
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.g0a {stateClock.Elapsed.TotalMilliseconds:0.0}");
         OnPropertyChanged(nameof(DetailsTab));

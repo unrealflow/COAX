@@ -170,12 +170,20 @@ public sealed class CoaxCommandRegistryTests : IDisposable
 
         var names = registry.Describe().Select(d => d.Name).ToList();
         Assert.Equal(
-            new[] { "session.create", "session.list", "session.send", "session.stop", "todo.list", "workspace.list" },
+            new[]
+            {
+                "automation.create", "automation.list", "session.create", "session.list", "session.send",
+                "session.stop", "todo.create", "todo.list", "workspace.list",
+            },
             names.Order().ToArray());
         foreach (var descriptor in registry.Describe())
         {
             Assert.False(descriptor.RequiresApproval, descriptor.Name);
             Assert.False(descriptor.Destructive, descriptor.Name);
         }
+        // §3.3.1：create_session 的绑定参数与工具面同步（todoId 可选）。
+        var sessionCreate = registry.Describe().Single(d => d.Name == "session.create");
+        Assert.Equal(new[] { "workspace", "task", "todoId" },
+            sessionCreate.Params.Select(p => p.Name).ToArray());
     }
 }

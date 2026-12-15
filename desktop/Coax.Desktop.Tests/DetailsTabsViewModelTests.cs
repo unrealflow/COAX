@@ -50,6 +50,16 @@ public sealed class DetailsTabsViewModelTests
 
         public void NotifyMainPanels() { }
 
+        public int ConversationRequests { get; private set; }
+
+        public bool MainPanelActive { get; set; }
+
+        public void ShowConversationPanel()
+        {
+            ConversationRequests++;
+            MainPanelActive = false;
+        }
+
         public void FlushTrajectoryIfDirty() { }
     }
 
@@ -148,5 +158,51 @@ public sealed class DetailsTabsViewModelTests
         Assert.Equal(["term-1"], details.DetailsTabs.Select(t => t.Key));
         Assert.Equal(2, details.DetailsTab);
         Assert.False(details.FilesTabOpen);
+    }
+
+    [Fact]
+    public void NavigationActions_RequestConversationMainPanel()
+    {
+        // 面板路由 §5.5：点页签 / 页签面板 / 展开右栏 / 空态入口都是导航动作，先回 Conversation。
+        var host = new FakeHost();
+        var details = new DetailsTabsViewModel(host);
+        details.DetailsOpen = false;
+
+        details.SelectDetailsTabCommand.Execute("3");
+        Assert.Equal(1, host.ConversationRequests);
+
+        details.OpenDetailsTabCommand.Execute("1");
+        Assert.Equal(2, host.ConversationRequests);
+
+        details.ToggleDetailsPickerCommand.Execute(null);
+        Assert.Equal(3, host.ConversationRequests);
+
+        // 顶层页打开时展开 / 收起右栏都先回 Conversation；没有页面时只切右栏、不发导航请求。
+        host.MainPanelActive = true;
+        details.DetailsOpen = false;
+        details.ToggleDetailsCommand.Execute(null);
+        Assert.Equal(4, host.ConversationRequests);
+        Assert.False(host.MainPanelActive);
+        Assert.True(details.DetailsOpen);
+
+        // 收起右栏（已无页面）不是导航：不重复回 Conversation。
+        details.ToggleDetailsCommand.Execute(null);
+        Assert.Equal(4, host.ConversationRequests);
+    }
+
+    [Fact]
+    public void ToggleDetails_Returns_To_Conversation_Before_Collapsing_When_A_Page_Is_Open()
+    {
+        // 顶层页打开时右栏本来就不显示（DetailsPanelVisible=false），DetailsOpen 仍是 true；
+        // Ctrl+Alt+B 必须先回 Conversation，再把这一个状态翻成收起。
+        var host = new FakeHost { MainPanelActive = true };
+        var details = new DetailsTabsViewModel(host);
+        details.DetailsOpen = true;
+
+        details.ToggleDetailsCommand.Execute(null);
+
+        Assert.Equal(1, host.ConversationRequests);
+        Assert.False(host.MainPanelActive);
+        Assert.False(details.DetailsOpen);
     }
 }

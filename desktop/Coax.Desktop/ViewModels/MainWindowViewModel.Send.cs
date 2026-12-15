@@ -1178,6 +1178,8 @@ public partial class MainWindowViewModel
                 _ => DispatchedTurnStatus.Completed,
             },
             runtime.AssistantRow?.Text ?? runtime.TurnAssistantText);
+        // 绑定 TODO 的执行会话：与派发观察窗同一个回合结束信号，只在这里收口一次（§3.3.1）。
+        ReclaimBoundTodo(runtime);
         // 回合快照的 end 在 OnTurnIdle 拍：auto-continue 的中间段不单独成轮。
     });
 

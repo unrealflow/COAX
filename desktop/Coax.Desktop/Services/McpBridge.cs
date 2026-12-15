@@ -69,6 +69,19 @@ public sealed class McpBridge : IAsyncDisposable
     public IReadOnlyList<string> Endpoints { get; } =
         ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers", "/mcp/todo"];
 
+    /// <summary>
+    /// HTTP 监听是否可用（由 <c>Coax.AcpHost</c> 子进程承载）。宿主缺失或已退出时为 false：
+    /// 此时端点连不上，不能再把 URL 注入给 agent。
+    /// </summary>
+    public bool HttpListening
+    {
+        get
+        {
+            try { return _running && _relay is { HasExited: false }; }
+            catch (Exception) { return false; }
+        }
+    }
+
     /// <summary>端点清单（url / token / pid / listenerPid / endpoints），供外部探针与 CLI 发现 MCP 服务。</summary>
     public static string ManifestPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp", "mcp.coax.json");
@@ -117,6 +130,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ["token"] = _token,
                 ["pid"] = Environment.ProcessId,
                 ["listenerPid"] = _relay is { HasExited: false } relay ? relay.Id : null,
+                ["listening"] = HttpListening,
                 ["pipe"] = _pipeName,
                 ["endpoints"] = new JsonArray([.. Endpoints.Select(e => (JsonNode?)(Url + e))]),
                 ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -171,6 +185,12 @@ public sealed class McpBridge : IAsyncDisposable
     public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null,
         string caller = McpPolicy.PrimaryCaller)
     {
+        // 宿主缺失 / 已退出时端点没有 HTTP 监听：注入只会让 agent 反复握手失败。
+        if (!HttpListening)
+        {
+            _log?.Invoke("MCP 端点未下发：HTTP 监听不可用（Coax.AcpHost 缺失或已退出）");
+            return [];
+        }
         var bearer = TokenFor(caller);
         var list = new List<JsonObject>();
         for (var i = 0; i < Endpoints.Count; i++)

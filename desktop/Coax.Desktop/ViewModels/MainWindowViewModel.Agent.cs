@@ -1299,6 +1299,8 @@ public partial class MainWindowViewModel
     private void ActivateSessionTab(SessionTabRow? tab)
     {
         if (tab is null) return;
+        // 面板路由 §5.5：页签是导航动作，先回 Conversation。
+        ShowMainPanel(MainPanel.Conversation);
         var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == tab.LocalId);
         if (runtime is not null)
         {

@@ -15,9 +15,17 @@
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,*" Background="{DynamicResource CoaxBg}">
+  <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
+    <!-- 窗口标题条（面板路由文档 §5.4）：42px 与 ExtendClientAreaTitleBarHeightHint 对齐，
+         右侧复用窗口三钮；空白处是窗口拖动区（与 ChatHeader 同一套手势）。 -->
+    <Border Grid.Row="0" Height="42" Background="Transparent"
+            ctl:WindowDragRegion.IsEnabled="True">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
+        <ctl:WindowCaptionButtons Grid.Column="1" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
     <!-- ── 页头 ── -->
-    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
       <StackPanel Grid.Column="0" Spacing="5">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <TextBlock Classes="pageTitle" Text="TODO" />
@@ -51,7 +59,7 @@
     </Grid>
 
     <!-- ── 列表 + 抽屉 ── -->
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
       <DockPanel Grid.Column="0" Margin="0,0,16,0">
         <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10" />
 

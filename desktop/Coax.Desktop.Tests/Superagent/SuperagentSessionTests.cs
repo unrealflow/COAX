@@ -61,6 +61,7 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Equal("completed", tool.Status);
         var assistant = Assert.Single(runtime.Rows.OfType<AssistantRow>());
         Assert.Equal("旧回答", assistant.Text);
+        Assert.Equal("旧问题", session.LastUserText);
         Assert.Same(runtime, session.Runtime);
         Assert.False(runtime.Busy);
     }
@@ -123,12 +124,15 @@ public sealed class SuperagentSessionTests : IDisposable
 
         await session.SendAsync("用户消息");
         Assert.True(chain.CanRun);
+        Assert.Equal("用户消息", session.LastUserText);
         Assert.Equal(1, chain.TryBegin());
 
         chain.TryBegin();
         chain.TryBegin();
         Assert.False(chain.CanRun);
         Assert.False(await session.SendAsync("自动处理", autoContinue: true));
+        // 自动继续轮不得覆盖「最近真实用户消息」（create_session 复制护栏读它）。
+        Assert.Equal("用户消息", session.LastUserText);
         Assert.False(chain.CanRun);
     }
 

@@ -2,6 +2,9 @@
 
 > 状态：B0–B6 已落地；designer+reviewer 终审 PASS（2026-12-15）；P1/P2 命令面待补。
 > 2026-12-15 增补：网络搜索复用现有 `WebSearch` / `chatacp-tools/search`，Superagent 直接工具 `web_search` 待实现（§4.2 / §4.4）。
+> 2026-12-15 首批增补：查询 + 创建 TODO / Automation —— `list_todos`、`list_automations`、`create_todo`、
+> `create_automation` 已实现；`web_search` 待实现；Automation 列表与新建提前到 P0。
+> 2026-12-15 确认并实现：`create_session(workspace, task, todoId?)` 已支持绑定 TODO 执行者（Claim / 首回合自动回收，§3.3.1）。
 > 基线：远程 `origin/main` = `db90d15`。本地在该基线上有 **17** 个提交（HEAD `93954d3`）：
 > TODO 自动驾驶（已完成）、Super agent 模型层（已落地）、本设计与命令面文档的多次扩写。
 > 旧的多 Ticket / Router / Worker 方案归档为 `deprecated/2026-12-14-coax-superagent-implementation.md`，
@@ -98,12 +101,34 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 ### 3.3 派发
 
 1. Super agent 调 `list_workspaces` / `list_recent_sessions` 识别目标（口述不清时先反问）。
-2. 调 `create_session(workspace, prompt)`：走与用户点击工作区新建**完全相同**的路径
-   （`SessionController.CreateAsync(host, workspace, loadSessionId: null, title: <prompt 截断>, …)`），
-   首条消息是**真实用户回合**（`Controller.SendAsync(prompt)`，落用户气泡、占用户回合号），不是 `SendHostAsync`。
+2. 调 `create_session(workspace, task)`：走与用户点击工作区新建**完全相同**的路径
+   （`SessionController.CreateAsync(host, workspace, loadSessionId: null, title: <task 截断>, …)`）。
+   传输上 `task` 是**真实用户回合**（`Controller.SendAsync(task)`，落用户气泡、占用户回合号），不是 `SendHostAsync`；
+   内容上 `task` 必须由 Super agent 整理成可执行任务说明（目标 / 范围 / 验收 / 约束），可以引用用户原文，
+   但**不得逐字转发**——与最近一条用户消息按空白归一化后完全相同则返回 `TASK_COPY_REJECTED`。
    目标工作区不是当前工作区时，先切到该工作区再发（`CreateAsync` 的 `autoRunPrompt` 只在 `host.IsActive(runtime)` 时生效）。
 3. Chat 自动切到新会话；Super 会话里留一条「已创建：<工作区> · <标题>」，可点回 Super。
 4. 标题先显示首条 prompt 截断；现有自动标题（`SessionInfoUpdate.title`）到达后替换。
+
+### 3.3.1 绑定 TODO 的派发（`todoId`）
+
+`create_session(workspace, task, todoId?)`。传 `todoId` 时进入“派发会话即执行者”模式：
+
+1. **认领**：读取条目，只接受 `Pending` / `Paused`；`TodoStore.Claim` 置 `Running` 并写 `todo.claimed`。
+   已是 `Running` 返回 `TODO_ALREADY_RUNNING`；其它状态返回 `TODO_NOT_CLAIMABLE`；id 不存在返回 `TODO_UNKNOWN_ID`；
+   条目不属于该工作区返回 `WORKSPACE_MISMATCH`。
+2. **绑定**：`SessionRuntime` 记 `BoundTodoId`；认领成功后 `BeginTurn` 计一次 attempt。返回
+   `{sessionId, todoId, claimed:true}`。
+3. **互斥**：认领后条目是 `Running`，自动驾驶的 `NextRunnable`（只取 Pending/Paused）不会再认领；
+   认领失败时不接管自动驾驶的会话，直接报错。
+4. **回收**：订阅该会话的回合结束——
+   - 条目已 `Done / Blocked / Failed / Cancelled`：正常结束，计入完成统计；
+   - 仍是 `Running`：按 attempt 上限转 `Blocked`（超 `MaxTurnsPerTodo`）或 `Paused`（未提交完成，可继续），
+     写 `todo.bound-session-ended`；避免永久占住 Running。
+5. **边界**：显式派发不跑自动驾驶的脏工作区闸门与 shift 限额；执行会话仍通过 `chatacp-todo` MCP 调
+   `todo_complete`，宿主照常执行检查项 / 复核证据。`todo_complete` 当前只校验“有 Running 条目且 id 匹配”，
+   不校验调用会话；绑定是产品语义，不是安全边界。
+6. 每轮最多 1 个 `create_session` 的限额不变；绑定与不绑定共用同一计数器。
 
 ### 3.4 TODO 提示
 
@@ -192,9 +217,9 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 终端 | 列出标签、读取输出、新建 / 关闭标签、输入命令执行 | 读取免费；执行需授权 | P2 |
 | 文件 | 读、列目录、搜索、打开文件、新建 / 重命名 / 删除（回收站）、保存编辑 | 读免费；写需授权 | 读走 §4 的直接工具（P0）；注册表命令 P2 |
 | 源代码管理 | 变更列表、打开 diff、保留 / 撤销、提交 | 读免费；写需授权 | P2 |
-| Automation | 列表 / 新建 / 编辑 / 删除 / 启停 / 立即运行 / 校验 | **全部免费** | P1 |
+| Automation | 列表 / 新建 / 编辑 / 删除 / 启停 / 立即运行 / 校验 | **全部免费** | 列表 + 新建 P0；其余 P1 |
 | 工作流 | 列表 / 运行 / 等待 / 停止 / 新建 / 导入 / 导出 / 重命名 / 删除 | **全部免费** | P1 |
-| TODO | 列表 / 新增 / 编辑 / 删除 / 暂停 / 恢复 / 重试 / 取消 / 打开页面 | **全部免费** | 只读列表 P0；写 P1 |
+| TODO | 列表 / 新增 / 编辑 / 删除 / 暂停 / 恢复 / 重试 / 取消 / 打开页面 | **全部免费** | 只读列表 + 新增 P0；其余 P1 |
 | 网络搜索 | 公网检索（与 `chatacp-tools/search` 同一 `WebSearch` 实现） | 免费 | P0 |
 | 设置 | 主题、字体、动效、审批模式、AutoContinue、终端快照、Shell 集成、Agent 配置、壁纸 | 读取免费；修改需授权 | P2 |
 | 聊天 | 发送、停止、编辑 / 重放 / 复制消息、保留 / 撤销变更、diff 操作 | **全部免费** | 发送 / 停止 P0；其余 P1 |
@@ -247,7 +272,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
   工具 → `CoaxCommandRegistry` 或直接只读工具 → `FunctionResultContent` 回填。
   `create_session` → 目标 `WorkspaceState` → `SessionController.CreateAsync` → 回合结束钩子 → `DispatchedSessionTracker`。
 
-### 4.2 工具（首批 12 个，全部 P0）
+### 4.2 工具（首批 15 个：14 个已实现 + `web_search` 待实现，均为 P0）
 
 1. `list_workspaces()` → `[{label, path, active, busy, sessionCount}]`（来源：驻留工作区 + `WorkspaceLauncher.List()`）。
 2. `list_recent_sessions(workspace, limit=5)` → `[{id, title, updatedAt}]`，只读元数据。
@@ -260,11 +285,19 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 7. `web_search(query, count=10, needContent=false, oriQuestion=null, localization=null)` → `{query, count, results[]}`；
    复用现有 `WebSearch.RunAsync`（DeepSeek Search API，配置 `agents.json` 顶层 `search`）；`query` 1–128 字符、
    `count` 1–50、默认 `needContent=false`；未配置 apiKey 时不向模型广告、强制调用返回 `search-config`。
-8. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；真实用户回合，见 §3.3。
+8. `create_session(workspace, task, todoId=null)` → `{sessionId, title, workspace, todoId?}`；`task` 由 Super agent 整理成任务说明，
+   作为真实用户回合发送；逐字复制最近用户消息被拒（`TASK_COPY_REJECTED`）。传 `todoId` 时先 Claim 并绑定执行者，见 §3.3.1。
 9. `send_message(sessionId, text)` → 对已存在会话追加用户消息并发送。
 10. `stop_turn(sessionId)` → 等价 Chat 停止按钮。
 11. `coax_capabilities(domain=null)` → 已登记命令摘要，免费。
-12. `coax_do(name, params)` → 执行注册表命令；本批只登记 P0 免费命令（会话新建 / 发送 / 停止 / 列出、TODO 只读列表）。
+12. `coax_do(name, params)` → 执行注册表命令；本批只登记 P0 免费命令（会话新建 / 发送 / 停止 / 列出、TODO 查询 / 新建、Automation 查询 / 新建）。
+13. `create_todo(workspace, title, body=null, acceptance=null, checksJson=null, order=null)` → `{id, title, status, order}`；
+    复用 `TodoStore.AddTodo`（`Origin=Agent`）；标题与正文至少一项；`checksJson` 先解析为 `TodoCheck[]`；
+    正文截断、待做上限、checks 校验沿用 `TodoPolicy`。
+14. `create_automation(workspace, name, prompt, scheduleKind, cron=null, enabled=true)` → `{id, name, cron, trigger, workspace, enabled, nextRun}`；
+    复用 `AutomationService.UpsertJob`；`scheduleKind` = `cron` / `turn`，cron 由 `CronExpression` 校验。
+15. `list_automations(workspace=null, enabled=null, limit=100)` → `[{id, name, cron, trigger, workspace, enabled, lastRun, nextRun}]`；
+    只读 `AutomationService.AllJobs`；不返回 task / script / prompt 正文，默认最多 100 条。
 
 - 路径安全：每次调用把 `workspace` 解析到已知工作区根，`Path.GetFullPath` 后必须仍在根内；符号链接按真实路径再校验。
 - 用户明确允许读取密钥类文件（`.env`、`*.pem`、`*.key` 等），不做屏蔽；代价是这些内容可能进入模型上下文与本地 Super 历史。
@@ -297,6 +330,26 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 - **不新增 MCP 端点**：本批把同一能力接到 Superagent 工具面即可；命令面细节见
   `todo/2026-12-15-coax-superagent-command-surface.md` §1.1。
 
+### 4.5 查询与创建 TODO / Automation（首批）
+
+- 查询：
+  - `list_todos(workspace, status, limit)`：只读元数据，不读正文；`needs-you` 与 TODO 页同口径。
+  - `list_automations(workspace?, enabled?, limit?)`：只读 `AutomationService.AllJobs`，按工作区 / 启用态过滤，
+    返回 id / name / cron / trigger / workspace / enabled / lastRun / nextRun；不返回 prompt / task / script 正文。
+- `create_todo(workspace, title, body, acceptance?, checksJson?, order?)`：
+  - 走 `TodoStore.AddTodo(..., TodoOrigin.Agent, ...)`，写 `.wci/todo/queue.json`，落 `todo.created`（actor=`agent`）。
+  - `title` 与 `body` 至少一项非空；`checksJson` 是可解析为 `TodoCheck[]` 的 JSON 字符串（command / fileContains），
+    服务端按 TODO 页同规则校验。
+  - 默认 `Pending`、`order` 追加末尾；正文超过 `TodoPolicy.MaxBodyBytes` 截断；达到 `MaxPendingItems` 返回 `TODO_LIMIT`。
+  - 创建后进入现有 TODO 监视与自动驾驶口径；Super 不自动派发。
+- `create_automation(workspace, name, prompt, scheduleKind, cron?, enabled?)`：
+  - 走 `AutomationService.UpsertJob`；`scheduleKind=cron` 时 `cron` 必填并由 `CronExpression` 校验；`scheduleKind=turn` 不参与 cron 计时。
+  - 默认 `enabled=true`、`channels=[]`；`id` 由服务端按名称 slug + 时间戳生成，工作区内唯一。
+  - 首批不暴露 `task` / `script` / `precheck` / `channels` / `reuseSession`；这些留给 P1 编辑命令。
+  - 自动化会在未来无人值守时执行 prompt；权限免费，但必须写审计行。
+- 两者都要求 `workspace` 为已知工作区；失败返回结构化错误，不留下半成品。详细参数与错误码见
+  `todo/2026-12-15-coax-superagent-command-surface.md` §1.2。
+
 ## 5. TODO 监视实现口径
 
 - 数据源：各工作区 `.wci/todo/queue.json`（`TodoStore.Load`）；`LoadError` 非空时跳过该工作区并记一条诊断。
@@ -314,7 +367,8 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 会话显示 / 输入 | 现有 Chat 视图、消息模型、输入栏、模型菜单、停止按钮（按 §3.1 路由） |
 | 新建会话 | `SessionController.CreateAsync` + `Controller.SendAsync` + 现有 `AgentPreset` / 模型默认 |
 | 自动标题 | 现有 `SessionInfoUpdate.title` 管线 |
-| TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 谓词（只读；写接口不暴露给 Super agent） |
+| TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 谓词；只读 + 新建（`Origin=Agent`），编辑 / 删除等留 P1 |
+| Automation | `AutomationService.AllJobs`（只读查询）+ `UpsertJob`（cron / turn，默认启用）；首批只查与建，不编辑 |
 | 注意力 | 现有 `IAttentionService`（同键覆盖，见 §3.4） |
 | 只读文件 | 直接读工作区文件系统（`Path.GetFullPath` + 根校验）；不经过 Grok 工具，也不写盘 |
 | 网络搜索 | 现有 `WebSearch.RunAsync`（`Services/WebSearch.cs`）+ 已注入的 `chatacp-tools/search` MCP；Super 直接工具与 MCP 共用实现 |
@@ -336,8 +390,9 @@ Anthropic SSE 逐字流式（本批）。
 - **B1** 宿主表面：窗口级 Chat 表面槽位、入口（rail + 树）、切换与草稿/滚动保留、输入栏与模型菜单路由、停止路由、
   `SessionRuntime` 可空化与 Super 内存上限。
 - **B2** `SuperagentSession`：MAF agent、持久化、模型切换与 `superagent` 配置段、错误呈现。
-- **B3** P0 工具与 `CoaxCommandRegistry`（§4.2 的 12 个工具 + 审计；`web_search` 复用现有 `WebSearch`，
-  与 `chatacp-tools/search` 同一实现）。
+- **B3** P0 工具与 `CoaxCommandRegistry`（§4.2 的 15 个工具 + 审计；`web_search` 复用现有 `WebSearch`，
+  与 `chatacp-tools/search` 同一实现；`list_automations` / `create_todo` / `create_automation` 复用
+  `AutomationService.AllJobs` / `TodoStore.AddTodo` / `AutomationService.UpsertJob`）。
 - **B4** TODO 监视与提示（公共谓词 + 会话提示 + 注意力 + 未读）。
 - **B5** 结果回报：观察窗、会话行状态图标、Markdown 文档、跨工作区打开链。
 - **B6** 自动继续（最多 3 轮、无授权不执行）+ mock 宿主验收 + acrew designer+reviewer 复核。
@@ -351,10 +406,20 @@ Anthropic SSE 逐字流式（本批）。
   - 启动自动拉起：两处入口可见，Chat 可切到 Super；切到工作区会话再切回，草稿与滚动位置保留。
   - 种一条 `Blocked` TODO：Super 会话出现提示、注意力中心新增（同键覆盖，不出现两条）、入口未读。
   - 种一条 `Paused` TODO：**不**触发提示。
-  - 说「在 COAX 新建会话修 X」：COAX 新增一条首条用户消息为 X 的普通会话（真实用户回合），Chat 自动切过去；无第二套会话实现。
+  - 说「在 COAX 新建会话修 X」：Super 先整理任务说明，再以真实用户回合建会话；目标会话首条消息是任务说明，
+    不是用户原话逐字；逐字复制返回 `TASK_COPY_REJECTED`；Chat 自动切过去；无第二套会话实现。
   - 说「TODO 现在怎么样」：`list_todos` 返回状态列表，不包含正文；写操作一律拒绝。
   - 说「搜一下最新的 X」：`web_search` 返回结构化 `results`，工具行显示 query / count；未配置 apiKey 时
     不广告该工具，强制调用如实返回 `search-config`；与 `chatacp-tools/search` 使用同一 `WebSearch` 实现。
+  - 说「给 <工作区> 新建一个 TODO：…」：`create_todo` 成功，`queue.json` 新增 `origin=agent`、`status=pending` 的条目，
+    TODO 页立即可见；标题与正文都为空时被拒；待做达到上限时返回 `TODO_LIMIT`，不落半条。
+  - 说「跑一下这个 TODO：…」：`create_session(workspace, task, todoId)` 认领为 `Running` 并绑定执行者；
+    执行会话内 `todo_complete` 通过宿主复核后变 `Done`；会话结束仍未提交则按 attempt 上限转 `Paused` 或 `Blocked`；
+    同一 TODO 不会被自动驾驶重复认领；`todoId` 非法 / 已 Running / 跨工作区分别返回对应错误码。
+  - 说「加一个每天 9 点的自动化：…」：`create_automation` 成功，Automation 页出现启用任务，cron 与工作区正确；
+    非法 cron 返回 `AUTOMATION_BAD_CRON`；`{kind:"turn"}` 创建 Primary 回合后任务。
+  - 说「现在有哪些自动化任务？」：`list_automations` 返回启用 / 停用任务，按工作区过滤正确；
+    只含 id / name / cron / 状态 / 时间，不含 prompt 正文。
   - 说「读一下 AGENTS.md，按规则在 COAX 建会话」：`read_file` 成功、派发成功；`../../` 与绝对路径被拒；密钥类文件可读。
   - 说「给刚才那个会话追问一句」「停掉它」：`send_message` / `stop_turn` 生效。
   - 标题：截断 → 自动标题到达后替换。
@@ -378,6 +443,10 @@ Anthropic SSE 逐字流式（本批）。
 | `COAX_SUPERAGENT_TODO_POLL_SECONDS` | 把 TODO 监视轮询从 30 s 压到秒级 | 保留：验收专用 |
 | `SuperagentScanTodoNow()` | 立即扫一遍 TODO 队列（只读），mock / 探针入口 | 保留：探针与单测 |
 | `SuperagentTouchInput(at)` / `SuperagentInputClock.OverrideLastInput(at)` | 伪造应用内最后输入时刻，驱动「已取消回报」 | 保留：探针与单测（`OverrideLastInput` 是时钟 API） |
+| `COAX_PROBE_MAINPANEL=1` | 主面板路由验收（TODO / 自动化互斥、右栏释放与恢复、导航回 Conversation、1024/980 窄窗、窗口三钮最小化）；报告 `90-mainpanel.probe.txt`，场景 `probe.ps1 shot mainpanel` | 保留：面板路由默认真实宿主验收档 |
+| `COAX_PROBE_MAINPANEL_OUT` | 探针报告目录（缺省 `--shot` 目录，再缺省 `%TEMP%\coax-mainpanel-out-*`） | 保留：自接线路径取证 |
+| `COAX_PROBE_MAINPANEL_EXIT=1` | 无 `--shot` 的自接线路径跑完即关窗 | 保留：探针退出 |
+| `COAX_PROBE_TODO_BOUND=1` | TODO 绑定派发验收（Claim / 绑定 / 首回合自动回收 / 首回合 Done 保持）；报告 `90-todo-bound.probe.txt`，场景 `probe.ps1 shot todo-bound` | 保留：绑定链路验收档 |
 
 ### 9.2 本轮实跑（2026-12-15）
 
@@ -387,9 +456,17 @@ Anthropic SSE 逐字流式（本批）。
   `list_workspaces` 工具行 completed，助手回复 44 字符，5/5 PASS；未创建会话。
 - `publish-aot.ps1 -SkipMockAgent -SkipSpike`：exit 0，产物 75.1 MiB，日志无 IL 警告。
 - 真实模型端点只做了这一轮只读验证；TODO 提示、回报链接点击、标题替换仍由单测覆盖，未在真实宿主逐项目视。
+- 面板 + Superagent 能力批（同日）：`build` 0/0；全量单测 474/474；`mainpanel` 15/15、`superagent` 16/16、
+  `ui-surface` 20/20；窄窗 1024/980 页面宿主 ≤ 中栏，右栏返回恢复 `details=720`、页签 2/2；切工作区重绑有读数。
+- TODO 绑定批（同日）：过滤单测 167/167；`todo-bound` 11/11。`create_session(…, todoId)` 认领后首回合自动回收：
+  `status=Paused attempts=1 reason=派发会话结束未提交完成`，事件 `created→claimed→turn.started→paused→bound-session-ended`；
+  首回合完成时 `status=Done`、`paused=0`；自动驾驶 `NextRunnable` 不含已认领条目。
+- AOT（同日终态）：`publish-aot.ps1 -SkipMockAgent -SkipSpike` exit 0，75.4 MiB，日志 0 条 IL 警告。
 
 ### 9.3 已知残余（P2，不阻塞本批）
 
+- `todo_complete` 只校验“有 Running 条目且 id 匹配”，不校验调用会话；`todoId` 绑定是产品语义，不是安全边界。
+- 42px 页面标题条高度在 TODO 页、自动化页、探针与 `ExtendClientAreaTitleBarHeightHint` 各写一份字面量；未抽主题资源。
 - `PERMISSION_DENIED` 返回码未实现：权限卡 UI 未启用，当前只返回 `PERMISSION_REQUIRED` / `PERMISSION_REQUIRED_AUTO`。
 - 从 Super 返回会话时模型下拉的选中项未在真实宿主断言，`ProjectSessionSurface` 未补 `ScheduleReplayModelSelection`；可能出现一拍 `SelectedIndex=-1`。
 - `superagent-live` 人工档把完整工具面交给真实模型，探针不阻断写类工具、也不断言会话集合未变；本次实际只调了 `list_workspaces`。

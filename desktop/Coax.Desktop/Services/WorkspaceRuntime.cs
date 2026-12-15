@@ -131,7 +131,11 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             (tabId, maxCommands, ct) =>
                 ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct),
             (tabId, ct) =>
-                ReadTerminalContextAsync(options.Post, terminalState, tabId, ct))
+                ReadTerminalContextAsync(options.Post, terminalState, tabId, ct),
+            // TODO 上报走宿主工具桥的纯 HTTP 入口：没有 MCP 注入的 agent 也能 todo_complete / todo_block。
+            Autopilot is null
+                ? null
+                : (name, args, ct) => Autopilot.McpAsync(name, args, "host-bridge", ct))
         {
             TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
             TerminalHistoryEnabled = options.TerminalHistoryEnabled,

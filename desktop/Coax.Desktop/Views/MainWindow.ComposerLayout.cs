@@ -373,11 +373,13 @@ public partial class MainWindow : Window
         if (_vm is null) return;
         var width = ClientSize.Width > 0 ? ClientSize.Width : Width;
         if (!double.IsFinite(width) || width <= 0) width = 1440;
-        ApplyLayoutColumns(new LayoutDemand(width, _vm.SidebarCollapsed, _vm.DetailsOpen, _vm.DetailsMaximized));
+        ApplyLayoutColumns(new LayoutDemand(width, _vm.SidebarCollapsed, _vm.DetailsOpen, _vm.DetailsMaximized,
+            _vm.MainPanelActive));
     }
 
     /// <summary>列布局的入参：从 VM 取（稳态）或从 <see cref="LayoutStore"/> 取（Show 之前）。</summary>
-    private readonly record struct LayoutDemand(double Width, bool SidebarCollapsed, bool DetailsOpen, bool DetailsMaximized);
+    private readonly record struct LayoutDemand(
+        double Width, bool SidebarCollapsed, bool DetailsOpen, bool DetailsMaximized, bool MainPanelActive);
 
     /// <summary>
     /// S0：窗口创建 / Show 之前按布局清单写一次列宽（此时还没有 VM）。VM 接管后走
@@ -387,7 +389,7 @@ public partial class MainWindow : Window
     {
         var width = _layout.WindowWidth;
         if (!double.IsFinite(width) || width <= 0) width = 1440;
-        ApplyLayoutColumns(new LayoutDemand(width, _layout.SidebarCollapsed, _layout.DetailsOpen, false));
+        ApplyLayoutColumns(new LayoutDemand(width, _layout.SidebarCollapsed, _layout.DetailsOpen, false, false));
     }
 
     private void ApplyLayoutColumns(LayoutDemand demand)
@@ -395,7 +397,7 @@ public partial class MainWindow : Window
         var width = demand.Width;
         // A2：列宽解算是纯函数（Services/LayoutMath），这里只处理副作用。
         var resolved = Services.LayoutMath.Resolve(width, _sidebarWidth, _detailsWidth, demand.SidebarCollapsed,
-            demand.DetailsOpen, demand.DetailsMaximized, _narrowExpanded);
+            demand.DetailsOpen, demand.DetailsMaximized, _narrowExpanded, demand.MainPanelActive);
         var narrow = resolved.Narrow;
         if (!narrow) _narrowExpanded = false;
         // 窄窗手动展开 = 覆盖层：列宽仍是 56，侧栏 280 盖在中栏上（L5）。
@@ -412,7 +414,7 @@ public partial class MainWindow : Window
         var details = resolved.DetailsColumn;
         // PF4：入参没变的重复调用直接收敛，不再整树重写列宽 / 重新同步面板。
         var demandKey = new LayoutSignature(width, sidebar, details, detailsMax, resolved.Maximized,
-            overlay, sidebarPref, resolved.Collapsed, resolved.Narrow, _narrowExpanded);
+            overlay, sidebarPref, resolved.Collapsed, resolved.Narrow, _narrowExpanded, demand.MainPanelActive);
         if (_appliedLayoutSignature is { } applied && applied == demandKey && _appliedWindowWidth > 0)
             return;
         LayoutApplies++;
@@ -464,8 +466,9 @@ public partial class MainWindow : Window
             cols[1].Width = new GridLength(1, GridUnitType.Star);
             // 软下限：硬 MinWidth 在缩窗时会把整列顶出窗口；下限由上面的收缩链负责。
             cols[1].MinWidth = 0;
-            // 从最大化还原时把中缝列恢复成 4px，否则拖动柄会留在 0 宽。
-            cols[2].Width = new GridLength(SplitterWidth);
+            // 从最大化还原时把中缝列恢复成 4px，否则拖动柄会留在 0 宽；
+            // 顶层页占主区时整列（视觉线 + 拖动热区）一起释放，中栏吃满剩余宽度。
+            cols[2].Width = new GridLength(demand.MainPanelActive ? 0 : SplitterWidth);
             // details 列硬下限为 0：拖动中允许越过折叠阈值，收起与否由释放事件决定。
             cols[3].Width = new GridLength(details);
             cols[3].MinWidth = 0;
@@ -709,7 +712,7 @@ public partial class MainWindow : Window
         var wasDetached = _detailsDetached;
         _detailsWindow = null;
         _detailsDetached = false;
-        if (this.FindControl<StackPanel>("DetailsWindowButtons") is { } buttons) buttons.IsVisible = true;
+        if (this.FindControl<Control>("DetailsWindowButtons") is { } buttons) buttons.IsVisible = true;
         if (!_shutdownStarted && frame.Parent is null &&
             this.FindControl<Grid>("AppShell") is { } shell)
         {

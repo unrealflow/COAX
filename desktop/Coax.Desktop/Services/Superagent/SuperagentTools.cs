@@ -23,8 +23,29 @@ public sealed record SuperagentRecentSessionInfo(string Id, string Title, DateTi
 /// <summary>TODO 只读元数据（不返回正文）。</summary>
 public sealed record SuperagentTodoInfo(string Id, string Title, string Status, DateTimeOffset UpdatedAt, string? BlockedReason);
 
-/// <summary><c>create_session</c> 的结果。</summary>
-public sealed record SuperagentCreatedSessionInfo(string SessionId, string LocalId, string Title, string Workspace);
+/// <summary><c>create_session</c> 的结果；<see cref="TodoId"/> 非空表示已认领该 TODO 并由本会话执行。</summary>
+public sealed record SuperagentCreatedSessionInfo(string SessionId, string LocalId, string Title, string Workspace,
+    string? TodoId, bool Claimed);
+
+/// <summary><c>create_session</c> 的落点：<see cref="ErrorCode"/> 为 null 表示会话已创建。</summary>
+public sealed record SuperagentSessionDispatch(SuperagentCreatedSessionInfo? Created, string? ErrorCode, string? Message);
+
+/// <summary><c>create_todo</c> 写入后的摘要（不返回正文）。</summary>
+public sealed record SuperagentTodoCreatedInfo(string Id, string Title, string Status, int Order, bool BodyTruncated);
+
+/// <summary><c>create_todo</c> 的落点结果；<see cref="ErrorCode"/> 为 null 表示已写入。</summary>
+public sealed record SuperagentTodoWriteResult(SuperagentTodoCreatedInfo? Created, string? ErrorCode, string? Message);
+
+/// <summary><c>create_automation</c> 的落点结果；<see cref="ErrorCode"/> 为 null 表示已写入。</summary>
+public sealed record SuperagentAutomationWriteResult(CronJob? Job, string? ErrorCode, string? Message);
+
+/// <summary>工具与注册表共用的操作结果：<see cref="Error"/> 为 null 表示成功。</summary>
+public sealed record SuperagentOutcome(JsonNode? Data, string? Error, string? Message)
+{
+    public static SuperagentOutcome Ok(JsonNode? data = null) => new(data, null, null);
+
+    public static SuperagentOutcome Fail(string error, string message) => new(null, error, message);
+}
 
 /// <summary>
 /// Super 工具面（设计文档 §4.2）对窗口的依赖。所有成员在 UI 线程调用；
@@ -48,7 +69,17 @@ public interface ISuperagentToolHost
     /// <summary>新回合开始：重置 create_session 限额。</summary>
     void SuperagentResetCreateLimit();
 
-    Task<SuperagentCreatedSessionInfo?> SuperagentCreateSessionAsync(string workspace, string prompt);
+    /// <summary>
+    /// 用户最新一条真实消息原文（自动继续轮不算）；没有则 null。
+    /// <c>create_session</c> 的 task 复制护栏读它。
+    /// </summary>
+    string? SuperagentLatestUserText { get; }
+
+    /// <summary>
+    /// 新建会话并立刻发送 task。传 <paramref name="todoId"/> 时先认领该 TODO 并绑定执行者
+    /// （认领失败返回 TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）。
+    /// </summary>
+    Task<SuperagentSessionDispatch> SuperagentCreateSessionAsync(string workspace, string task, string? todoId);
 
     Task<bool> SuperagentSendMessageAsync(string sessionId, string text);
 
@@ -57,11 +88,24 @@ public interface ISuperagentToolHost
     IReadOnlyList<SuperagentRecentSessionInfo> SuperagentListRecentSessions(string workspace, int limit);
 
     IReadOnlyList<SuperagentTodoInfo> SuperagentListTodos(string workspace, string status, int limit);
+
+    /// <summary>写入该工作区 TODO（不切工作区）；参数已由工具层校验，上限 / 截断沿用 TodoPolicy。</summary>
+    SuperagentTodoWriteResult SuperagentCreateTodo(string workspace, string title, string body,
+        string? acceptance, IReadOnlyList<TodoCheck>? checks, int? order);
+
+    /// <summary>全部工作区的自动化作业（只读 <see cref="AutomationService.AllJobs"/>）。</summary>
+    IReadOnlyList<CronJob> SuperagentListAutomations();
+
+    /// <summary>新增 / 更新自动化作业（复用 <see cref="AutomationService.UpsertJob"/>）。</summary>
+    SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
+        string prompt, string trigger, string cron, bool enabled);
 }
 
 /// <summary>
-/// 首批 11 个 P0 工具（设计文档 §4.2 / 命令面 §1）。只读文件工具直接读工作区文件系统，
+/// 首批 P0 工具（设计文档 §4.2 / 命令面 §1）：只读文件工具直接读工作区文件系统，
 /// 写入 / 终端 / UI 操作一律走 <see cref="CoaxCommandRegistry"/> 的 <c>coax_do</c>。
+/// <c>create_session</c> / <c>create_todo</c> / <c>create_automation</c> / <c>list_automations</c>
+/// 的核心实现同时被注册表复用，两条路径不复制业务逻辑。
 /// </summary>
 public sealed class SuperagentTools
 {
@@ -70,6 +114,8 @@ public sealed class SuperagentTools
     public const int DefaultGrepResults = 50;
     public const int MaxGrepResults = 200;
     public const int MaxTodos = 50;
+    public const int DefaultAutomationLimit = 100;
+    public const int MaxAutomationRows = 500;
 
     private static readonly string[] SkippedDirectories = [".git", "bin", "obj", "node_modules", ".vs", "artifacts"];
 
@@ -97,12 +143,25 @@ public sealed class SuperagentTools
         AIFunctionFactory.Create(ListWorkspacesAsync, "list_workspaces", "列出工作区（label/path/active/busy/sessionCount）。"),
         AIFunctionFactory.Create(ListRecentSessionsAsync, "list_recent_sessions", "列出某工作区最近会话的标题与更新时间（不读正文）。"),
         AIFunctionFactory.Create(ListTodosAsync, "list_todos", "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed。"),
+        AIFunctionFactory.Create(ListAutomationsAsync, "list_automations",
+            "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
         AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
         AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
         AIFunctionFactory.Create(GrepAsync, "grep", "在工作区内按正则搜索文件内容。"),
-        AIFunctionFactory.Create(CreateSessionAsync, "create_session", "在目标工作区新建会话并立刻发送首条 prompt（真实用户回合）。"),
+        AIFunctionFactory.Create(CreateSessionAsync, "create_session",
+            "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
+            "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
+            "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete；" +
+            "不传则是普通派发。"),
         AIFunctionFactory.Create(SendMessageAsync, "send_message", "向已打开的会话追加一条用户消息并发送。"),
         AIFunctionFactory.Create(StopTurnAsync, "stop_turn", "停止会话正在进行的回合（等价 Chat 停止按钮）。"),
+        AIFunctionFactory.Create(CreateTodoAsync, "create_todo",
+            "新建一条工作区 TODO（origin=agent，默认 Pending，order 追加末尾）。title 与 body 至少一项；" +
+            "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
+            "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
+        AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
+            "新建自动化作业（默认 enabled=true、channels=[]）。scheduleKind=cron 时 cron 必填 " +
+            "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。"),
         AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
         AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
     ];
@@ -129,7 +188,7 @@ public sealed class SuperagentTools
 
     internal async Task<string> ListRecentSessionsAsync(string workspace, int limit = 5, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is not { } path)
+        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } path)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         var count = Math.Clamp(limit, 1, 20);
         var rows = await _host.Ui.InvokeAsync(
@@ -150,7 +209,7 @@ public sealed class SuperagentTools
     internal async Task<string> ListTodosAsync(string workspace, string status = "needs-you",
         int limit = 20, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is not { } path)
+        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } path)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         var count = Math.Clamp(limit, 1, MaxTodos);
         var rows = await _host.Ui.InvokeAsync(
@@ -175,7 +234,7 @@ public sealed class SuperagentTools
     internal async Task<string> ReadFileAsync(string workspace, string path,
         int maxBytes = DefaultMaxBytes, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is not { } root)
+        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (!SuperagentPaths.TryResolve(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
@@ -229,7 +288,7 @@ public sealed class SuperagentTools
 
     internal async Task<string> ListDirAsync(string workspace, string path = ".", CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is not { } root)
+        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (!SuperagentPaths.TryResolve(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
@@ -264,7 +323,7 @@ public sealed class SuperagentTools
     internal async Task<string> GrepAsync(string workspace, string pattern,
         string? glob = null, int maxResults = DefaultGrepResults, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is not { } root)
+        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         Regex regex;
         try { regex = new Regex(pattern, RegexOptions.Compiled, TimeSpan.FromMilliseconds(250)); }
@@ -336,25 +395,44 @@ public sealed class SuperagentTools
 
     // ───────────────────────────── 会话 ─────────────────────────────
 
-    internal async Task<string> CreateSessionAsync(string workspace, string prompt, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(prompt))
-            return Fail("PROMPT_REQUIRED", "prompt 不能为空");
-        if (!_host.SuperagentCanCreateSession)
-            return Fail("LIMIT_CREATE_SESSION", "一轮最多创建 1 个会话；请等本轮结束或用户发新消息");
-        if ((await ResolveWorkspaceAsync(workspace).ConfigureAwait(false)) is null)
-            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+    internal async Task<string> CreateSessionAsync(string workspace, string task, string? todoId = null,
+        CancellationToken ct = default) =>
+        Render(await CreateSessionCoreAsync(_host, workspace, task, todoId, ct).ConfigureAwait(false));
 
-        var created = await _host.Ui.InvokeAsync(
-            () => _host.SuperagentCreateSessionAsync(workspace, prompt)).ConfigureAwait(false);
-        if (created is null)
-            return Fail("SESSION_CREATE_FAILED", "会话未创建（额度已满或 agent 启动失败）");
-        return Ok(new JsonObject
+    /// <summary>
+    /// create_session 的唯一实现：工具与 <c>coax_do("session.create")</c> 都走这里，
+    /// 复制护栏（TASK_COPY_REJECTED）与 TODO 认领不会在某条路径上漏掉。
+    /// </summary>
+    internal static async Task<SuperagentOutcome> CreateSessionCoreAsync(
+        ISuperagentToolHost host, string workspace, string task, string? todoId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(task))
+            return SuperagentOutcome.Fail("TASK_REQUIRED", "task 不能为空");
+        var latest = await host.Ui.InvokeAsync(() => host.SuperagentLatestUserText).ConfigureAwait(false);
+        if (SuperagentTaskText.IsCopyOf(task, latest))
+            return SuperagentOutcome.Fail("TASK_COPY_REJECTED",
+                "task 与用户最新消息完全相同：请整理成可执行任务说明（目标 / 范围 / 验收 / 约束），" +
+                "可以引用用户原文，但不得只做转发");
+        if (!await host.Ui.InvokeAsync(() => host.SuperagentCanCreateSession).ConfigureAwait(false))
+            return SuperagentOutcome.Fail("LIMIT_CREATE_SESSION", "一轮最多创建 1 个会话；请等本轮结束或用户发新消息");
+        if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is not { } path)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+
+        var boundTodoId = string.IsNullOrWhiteSpace(todoId) ? null : todoId.Trim();
+        var dispatch = await host.Ui.InvokeAsync(
+            () => host.SuperagentCreateSessionAsync(path, task, boundTodoId)).ConfigureAwait(false);
+        if (dispatch.Created is not { } created)
+            return SuperagentOutcome.Fail(dispatch.ErrorCode ?? "SESSION_CREATE_FAILED",
+                dispatch.Message ?? "会话未创建（额度已满或 agent 启动失败）");
+        return SuperagentOutcome.Ok(new JsonObject
         {
             ["sessionId"] = created.SessionId,
             ["localId"] = created.LocalId,
             ["title"] = created.Title,
             ["workspace"] = created.Workspace,
+            ["todoId"] = created.TodoId,
+            ["claimed"] = created.Claimed,
         });
     }
 
@@ -377,6 +455,152 @@ public sealed class SuperagentTools
         return ok ? Ok(new JsonObject { ["sessionId"] = sessionId, ["cancelled"] = true })
                   : Fail("SESSION_NOT_FOUND", "没有匹配该 id 的已打开会话");
     }
+
+    // ───────────────────────────── TODO / Automation（命令面 §1.2） ─────────────────────────────
+
+    internal async Task<string> ListAutomationsAsync(string? workspace = null, bool? enabled = null,
+        int limit = DefaultAutomationLimit, CancellationToken ct = default) =>
+        Render(await ListAutomationsCoreAsync(_host, workspace, enabled, limit, ct).ConfigureAwait(false));
+
+    internal static async Task<SuperagentOutcome> ListAutomationsCoreAsync(ISuperagentToolHost host,
+        string? workspace, bool? enabled, int limit, CancellationToken ct = default)
+    {
+        string? path = null;
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            path = await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false);
+            if (path is null)
+                return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        }
+        var jobs = await host.Ui.InvokeAsync(host.SuperagentListAutomations).ConfigureAwait(false);
+        var filtered = jobs
+            .Where(job => enabled is not { } want || job.Enabled == want)
+            .Where(job => path is null || SameWorkspace(job.Workspace, path))
+            .ToList();
+        var cap = Math.Clamp(limit, 1, MaxAutomationRows);
+        var rows = new JsonArray();
+        foreach (var job in filtered.Take(cap))
+        {
+            // 只投影元数据：prompt / task / script 正文留给 P1 的查询命令。
+            rows.Add((JsonNode)new JsonObject
+            {
+                ["id"] = job.Id,
+                ["name"] = job.Name,
+                ["cron"] = job.Cron,
+                ["trigger"] = job.Trigger,
+                ["workspace"] = job.Workspace,
+                ["enabled"] = job.Enabled,
+                ["lastRun"] = job.LastRun?.ToString("O"),
+                ["nextRun"] = job.NextRun?.ToString("O"),
+            });
+        }
+        return SuperagentOutcome.Ok(new JsonObject
+        {
+            ["automations"] = rows,
+            ["truncated"] = filtered.Count > cap,
+        });
+    }
+
+    internal async Task<string> CreateTodoAsync(string workspace, string? title = null, string? body = null,
+        string? acceptance = null, string? checksJson = null, int? order = null, CancellationToken ct = default) =>
+        Render(await CreateTodoCoreAsync(_host, workspace, title, body, acceptance, checksJson, order, ct)
+            .ConfigureAwait(false));
+
+    internal static async Task<SuperagentOutcome> CreateTodoCoreAsync(ISuperagentToolHost host,
+        string workspace, string? title, string? body, string? acceptance, string? checksJson, int? order,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))
+            return SuperagentOutcome.Fail("TODO_BAD_ARGS", "title 与 body 至少一项非空");
+        if (!SuperagentChecks.TryParse(checksJson, out var checks, out var checksError))
+            return SuperagentOutcome.Fail("TODO_BAD_ARGS", checksError ?? "checksJson 无效");
+        if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is not { } path)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var cleanTitle = title?.Trim() ?? "";
+        var cleanBody = body ?? "";
+        var access = string.IsNullOrWhiteSpace(acceptance) ? null : acceptance.Trim();
+        var written = await host.Ui.InvokeAsync(
+            () => host.SuperagentCreateTodo(path, cleanTitle, cleanBody, access, checks, order)).ConfigureAwait(false);
+        if (written.Created is not { } created)
+            return SuperagentOutcome.Fail(written.ErrorCode ?? "TODO_WRITE_FAILED", written.Message ?? "写入失败");
+        return SuperagentOutcome.Ok(new JsonObject
+        {
+            ["id"] = created.Id,
+            ["title"] = created.Title,
+            ["status"] = created.Status,
+            ["order"] = created.Order,
+        });
+    }
+
+    internal async Task<string> CreateAutomationAsync(string workspace, string name, string prompt,
+        string scheduleKind, string? cron = null, bool enabled = true, CancellationToken ct = default) =>
+        Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled, ct)
+            .ConfigureAwait(false));
+
+    internal static async Task<SuperagentOutcome> CreateAutomationCoreAsync(ISuperagentToolHost host,
+        string workspace, string name, string prompt, string scheduleKind, string? cron, bool enabled,
+        CancellationToken ct = default)
+    {
+        var cleanName = name?.Trim() ?? "";
+        var cleanPrompt = prompt?.Trim() ?? "";
+        if (cleanName.Length == 0)
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "name 不能为空");
+        if (cleanPrompt.Length == 0)
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空");
+        var kind = (scheduleKind ?? "").Trim().ToLowerInvariant();
+        string schedule;
+        switch (kind)
+        {
+            case "cron":
+                schedule = cron?.Trim() ?? "";
+                if (schedule.Length == 0)
+                    return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind=cron 时 cron 必填");
+                if (!CronExpression.TryParse(schedule, out _, out var cronError))
+                    return SuperagentOutcome.Fail("AUTOMATION_BAD_CRON", cronError ?? "cron 表达式无效");
+                break;
+            case "turn":
+                schedule = "";
+                break;
+            default:
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind 只能是 cron 或 turn");
+        }
+        if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is not { } path)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+
+        var id = AutomationId(cleanName);
+        var written = await host.Ui.InvokeAsync(
+            () => host.SuperagentCreateAutomation(path, id, cleanName, cleanPrompt, kind, schedule, enabled))
+            .ConfigureAwait(false);
+        if (written.Job is not { } job)
+            return SuperagentOutcome.Fail(written.ErrorCode ?? "AUTOMATION_WRITE_FAILED", written.Message ?? "写入失败");
+        return SuperagentOutcome.Ok(new JsonObject
+        {
+            ["id"] = job.Id,
+            ["name"] = job.Name,
+            ["cron"] = job.Cron,
+            ["trigger"] = job.Trigger,
+            ["workspace"] = job.Workspace,
+            ["enabled"] = job.Enabled,
+            ["nextRun"] = job.NextRun?.ToString("O"),
+        });
+    }
+
+    /// <summary>
+    /// 与 Automation 页同规则的 id：名称 slug（字母数字前 16 个，小写）+ 时间戳。
+    /// 精确到毫秒，避免同名作业在同一秒内互相覆盖（命令面要求重复调用新增而不是覆盖）。
+    /// </summary>
+    internal static string AutomationId(string name)
+    {
+        var slug = new string(name.Where(char.IsLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
+        if (slug.Length == 0) slug = "task";
+        return $"{slug}-{DateTime.Now:yyyyMMddHHmmssfff}";
+    }
+
+    /// <summary>作业的工作区标注比较：空的（旧数据 / 全局）不参与按工作区过滤。</summary>
+    private static bool SameWorkspace(string jobWorkspace, string path) =>
+        !string.IsNullOrWhiteSpace(jobWorkspace) &&
+        string.Equals(jobWorkspace.Trim().TrimEnd('\\', '/'), path.Trim().TrimEnd('\\', '/'),
+            StringComparison.OrdinalIgnoreCase);
 
     // ───────────────────────────── 命令注册表 ─────────────────────────────
 
@@ -423,11 +647,15 @@ public sealed class SuperagentTools
 
     // ───────────────────────────── 公共 ─────────────────────────────
 
-    private async Task<string?> ResolveWorkspaceAsync(string workspace)
+    internal static async Task<string?> ResolveWorkspaceAsync(ISuperagentToolHost host, string workspace)
     {
         if (string.IsNullOrWhiteSpace(workspace)) return null;
-        return await _host.Ui.InvokeAsync(() => _host.SuperagentResolveWorkspace(workspace)).ConfigureAwait(false);
+        return await host.Ui.InvokeAsync(() => host.SuperagentResolveWorkspace(workspace)).ConfigureAwait(false);
     }
+
+    private static string Render(SuperagentOutcome outcome) => outcome.Error is null
+        ? Ok(outcome.Data as JsonObject ?? new JsonObject())
+        : Fail(outcome.Error, outcome.Message ?? outcome.Error);
 
     private static string Ok(JsonObject data) =>
         new JsonObject { ["ok"] = true, ["data"] = data }.ToJsonString();
