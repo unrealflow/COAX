@@ -383,6 +383,22 @@ public partial class MainWindow : Window
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
+            // 上下文窗口分母：agent 上报的 x.ai/session/info 是否真的被采信（模型元数据 → 会话上报）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_CTXWINDOW") == "1")
+            {
+                try
+                {
+                    await RunContextWindowProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => File.WriteAllText(
+                        Path.Combine(dir, "58-context-window.probe.txt"),
+                        "[CW-ERR] " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace));
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
             // 按钮白框：逐按钮强制 hover / pressed / focus 三种伪类，量整窗与控件外环的纯白像素。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_BUTTONS") == "1")
             {

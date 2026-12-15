@@ -2929,6 +2929,15 @@
                                      只读/可写徽章已挪到 worker 头部。 -->
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}"
                                             VerticalAlignment="Center" ClipToBounds="True">
+                                  <!-- nx WorkersApp 的附件键：与主输入栏同形（图片走 ACP image 块直传，
+                                       粘贴 / 拖入也走同一条判定，见 OnComposerPaste）。 -->
+                                  <Button Classes="iconBtn" Width="26" Height="26"
+                                          IsVisible="{Binding WorkerHeadVisible}"
+                                          ToolTip.Tip="给这个 worker 附加图片（PNG/JPEG/GIF/WebP，走 ACP image 块直传）"
+                                          Command="{Binding AttachWorkerImageCommand}">
+                                    <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.9"
+                                                  Data="{StaticResource IconImage}" />
+                                  </Button>
                                   <!-- nx `.toolbar-pickers{gap:8px}`：三组「LABEL + 下拉」之间 8、组内 6。
                                        卡太窄时不再让 ClipToBounds 把尾部的组裁成半个下拉，改成 nx
                                        `.config-more-btn` 的语义：尾部组折进浮层（见 ApplyWorkerComposerFit）。 -->
@@ -3015,6 +3024,35 @@
                                 </StackPanel>
                               </Grid>
                             </Border>
+                            <!-- 待发图片：与主输入卡同一套缩略图 chip（发送前可单张移除）。 -->
+                            <ItemsControl ItemsSource="{Binding WorkerPendingImages}" Margin="10,4,10,0"
+                                          IsVisible="{Binding HasWorkerPendingImages}">
+                              <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                  <WrapPanel />
+                                </ItemsPanelTemplate>
+                              </ItemsControl.ItemsPanel>
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ImageAttachment">
+                                  <Border Classes="card" Padding="6,3" Margin="0,0,6,4">
+                                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                                      <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
+                                              ToolTip.Tip="点击预览大图" Click="OnPendingImageClick"
+                                              IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
+                                        <Image Source="{Binding Thumb, Converter={x:Static cx:UiNativeConverter.Instance}}"
+                                               Width="26" Height="26" Stretch="UniformToFill" />
+                                      </Button>
+                                      <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
+                                      <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
+                                      <TextBlock Classes="toolKind" Text="{Binding MetaText}" VerticalAlignment="Center" />
+                                      <Button Classes="miniBtn" Content="移除"
+                                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveWorkerImageCommand}"
+                                              CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                  </Border>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                             <Grid ColumnDefinitions="*,Auto" Margin="10,6,10,2">
                               <TextBox Grid.Column="0" x:Name="WorkerComposerInput" AutomationProperties.AutomationId="WorkerComposerInput" Classes="composerInput"
                                        Text="{Binding WorkerPrompt}"

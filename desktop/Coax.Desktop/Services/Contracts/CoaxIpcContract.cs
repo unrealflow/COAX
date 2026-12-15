@@ -208,6 +208,7 @@ public static class CoaxIpcContract
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.TaskCompleted, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.AskUserQuestion, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionCompact, "client→agent", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionInfo, "client→agent", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.ExitPlanMode, "agent→client", SchemaVersion),
         .. ToolNames.Select(name => new IpcMessage("host.tools", name, "agent→host", SchemaVersion)),
     ];

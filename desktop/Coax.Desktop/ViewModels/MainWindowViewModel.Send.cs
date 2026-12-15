@@ -1124,11 +1124,15 @@ public partial class MainWindowViewModel
         NotifyAttention(runtime, "done");
     });
 
-    /// <summary>成功用户回合：把最终文本交给该会话所属工作区的自动化 turn 作业。</summary>
+    /// <summary>
+    /// 成功用户回合：把**回答段**（最后一段正文，见 <see cref="TurnAnswerSegment"/>）交给该会话
+    /// 所属工作区的自动化 turn 作业。整回合文本仍留在 <see cref="UserTurnRecord"/> 里。
+    /// </summary>
     public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq)
     {
         var automation = runtime.Workspace?.Automation ?? _state.Automation;
-        _ = automation.OnPrimaryTurnAsync(agentText, userTurnSeq, runtime.Session!.SessionId);
+        var finalText = TurnAnswerSegment.Of(runtime.Rows, agentText);
+        _ = automation.OnPrimaryTurnAsync(finalText, userTurnSeq, runtime.Session!.SessionId);
     }
 
     public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)

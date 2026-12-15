@@ -330,7 +330,9 @@ public partial class MainWindowViewModel
                 }
                 break;
             case "model_changed":
-                if (Json.StrOf(note.Payload["update"] as JsonObject ?? note.Payload, "model_id") is { } id)
+            {
+                var update = Json.Obj(note.Payload["update"]) ?? note.Payload;
+                if (Json.StrOf(update, "model_id") is { } id)
                 {
                     var name = state?.Session!.Models.FirstOrDefault(m => m.ModelId == id)?.Name ?? id;
                     if (state is not null) state.ModelName = name;
@@ -340,7 +342,20 @@ public partial class MainWindowViewModel
                         Composer.SyncModelMeta();
                     }
                 }
+                // 上下文窗口：用户在 grok 里选的 override 是权威；没选则回到模型默认，重问一次会话。
+                if (state is not null)
+                {
+                    if (Json.IntOf(update, "context_window_selection") is { } chosen && chosen > 0)
+                    {
+                        state.Session.SetSessionContextWindow(chosen);
+                    }
+                    else
+                    {
+                        _ = state.Session.RefreshContextWindowAsync();
+                    }
+                }
                 break;
+            }
         }
     }
 
@@ -547,6 +562,26 @@ public partial class MainWindowViewModel
         _ = FillCompactionSummaryAsync(row, sessionId, runtime, live, marker);
     }
 
+    /// <summary>
+    /// 压缩日志 → 持久记忆文档的后台合并。纯旁路：任何失败都只记日志，
+    /// 不影响压缩卡本身（两个文件保持原样，下次压缩再试）。
+    /// </summary>
+    private async Task RunCompactionDigestAsync(string cwd)
+    {
+        try
+        {
+            var options = CompactionDigestOptions.FromSharedConfig();
+            var result = await new CompactionDigestRunner(options, m => AddLog(m, "compaction"))
+                .RunAsync(cwd).ConfigureAwait(false);
+            if (!result.Ran && result.Reason is not ("too_few_entries" or "disabled" or "llm_unconfigured"))
+                AddLog($"压缩记忆合并跳过：{result.Reason}", "compaction");
+        }
+        catch (Exception ex)
+        {
+            AddLog("压缩记忆合并异常：" + ex.GetType().Name + ": " + ex.Message, "compaction");
+        }
+    }
+
     /// <summary>后台回填压缩摘要；失败保留表头并把 Pending 归零，展开体显示空态。</summary>
     private async Task FillCompactionSummaryAsync(CompactionRow row, string? sessionId,
         SessionRuntime? runtime, bool live, CompactionMarker? marker)
@@ -574,6 +609,10 @@ public partial class MainWindowViewModel
                 if (memoryPath is not null) row.MemoryPath = memoryPath;
                 row.Pending = false;
             });
+            // 日志攒够了就合并进 store.md（ChatACP compactionDigest）：后台跑，
+            // 失败只留日志不写文件，下一次压缩再试（服务内部有失败退避）。
+            if (memoryPath is not null && !string.IsNullOrWhiteSpace(cwd))
+                _ = RunCompactionDigestAsync(cwd);
         }
         catch
         {

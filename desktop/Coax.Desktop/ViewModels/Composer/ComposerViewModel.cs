@@ -544,8 +544,11 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     // ── 图片直传（nx `images[]`：走 ACP content block，不落盘）──
 
-    private const int MaxImages = 8;
-    private const long MaxImageBytes = 10 * 1024 * 1024;
+    internal const int MaxImages = 8;
+    internal const long MaxImageBytes = 10 * 1024 * 1024;
+
+    /// <summary>一张消息最多几张图（worker 面板共用同一上限）。</summary>
+    internal const int MaxImagesPerMessage = MaxImages;
 
     /// <summary>
     /// 待发送图片（发送成功后清空）。按会话各存一份：切换会话 / 工作区时连同草稿一起换，
@@ -617,6 +620,35 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 同步读盘构造一张图片附件（不落进任何队列）：worker 面板复用同一套
+    /// 扩展名 / 体积 / 缩图规则，只是目标队列不同。失败返回 null 并已记日志。
+    /// </summary>
+    internal ImageAttachment? BuildImageAttachment(string path)
+    {
+        var mime = ImageMimeOf(path);
+        if (mime is null) { _host.AddLog($"不支持的图片格式：{path}", "attach"); return null; }
+        var info = new FileInfo(path);
+        if (!info.Exists) { _host.AddLog($"图片不存在：{path}", "attach"); return null; }
+        if (info.Length > MaxImageBytes) { _host.AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return null; }
+        var raw = File.ReadAllBytes(path);
+        var base64 = Convert.ToBase64String(raw);
+        var width = 0;
+        var height = 0;
+        if (AgentContentPolicy.TryReadPixelSize(raw, out var w, out var h))
+        {
+            width = w;
+            height = h;
+        }
+        var shaped = ImageSendPolicy.Apply(raw, base64, width, height,
+            ImageSendPolicy.For(width, height, raw.LongLength));
+        return new ImageAttachment(path, mime, shaped.Base64, shaped.Bytes.LongLength)
+        {
+            PixelWidth = shaped.Width,
+            PixelHeight = shaped.Height,
+            Scaled = shaped.Scaled,
+        };
+    }
     private static string? ImageMimeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png",
@@ -1011,10 +1043,31 @@ public sealed partial class ComposerViewModel : ObservableObject
         tokens > 0 ? new ContextUsage(null, null, null, tokens, null, null, null) : null);
 
     /// <summary>
-    /// 分母与 ChatACP <c>chatacp.contextWindow</c> 对齐：缺省 250000，非正数回落 250000。
-    /// Coax 目前没有这个配置项，传 null 即与 ChatACP 未配置时同值。
+    /// 分母：优先 agent 为本会话上报的窗口（含 context-window override），否则回落
+    /// <c>chatacp.contextWindow</c> 等价缺省（250000，非正数同样回落）。
     /// </summary>
-    private static int ContextWindowTokens() => ContextBudget.ResolveWindow(null);
+    private int ContextWindowTokens() => ContextBudget.ResolveWindow(null, _contextCeilingTokens);
+
+    /// <summary>本会话 agent 上报的窗口（tokens）；null = 未上报。</summary>
+    private int? _contextCeilingTokens;
+
+    /// <summary>
+    /// 换分母（agent 上报 / 切会话 / 模型切换）。只影响环的百分比与标题，不动分子。
+    /// </summary>
+    public void SetContextWindow(int? tokens)
+    {
+        var next = tokens is { } n && n > 0 ? (int?)n : null;
+        if (_contextCeilingTokens == next) return;
+        _contextCeilingTokens = next;
+        OnPropertyChanged(nameof(ContextDonutPercent));
+        OnPropertyChanged(nameof(ContextDonutOk));
+        OnPropertyChanged(nameof(ContextDonutWarn));
+        OnPropertyChanged(nameof(ContextDonutError));
+        OnPropertyChanged(nameof(ContextDonutTitle));
+    }
+
+    /// <summary>取证：当前分母（agent 上报值或缺省）。</summary>
+    internal int ProbeContextWindowTokens => ContextWindowTokens();
 
     // ── F2：diff 行内评论（plan F2） ──
 

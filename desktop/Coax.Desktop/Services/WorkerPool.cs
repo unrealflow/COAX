@@ -102,8 +102,8 @@ public sealed class WorkerPool : IAsyncDisposable
         /// </summary>
         public bool WorkflowWait;
 
-        /// <summary>细调期间排队的面板输入（由 <see cref="SendAsync"/> 逐条采纳）。</summary>
-        public List<string>? RevisionQueue;
+        /// <summary>细调期间排队的面板输入（由 <see cref="SendAsync"/> 逐条采纳；图片随文本一起排队）。</summary>
+        public List<WorkerPanelInput>? RevisionQueue;
 
         /// <summary>在途回合的取消源（面板细调取消它，回合按 cancelled 结算后由细调循环接续）。</summary>
         public CancellationTokenSource? ActiveTurnCts;
@@ -153,7 +153,16 @@ public sealed class WorkerPool : IAsyncDisposable
     /// <summary>worker 会话的报文抓取（workerId, direction, rawJson）：Inspector 的 worker 通道用（§4.13）。</summary>
     public event Action<string, string, string>? Wire;
 
-    /// <summary>一次 worker 回合完成（父代理据此注入回 primary）。</summary>
+    /// <summary>
+/// 一条面板输入：文本 + 可选附图（ACP image 块）。
+/// 细调排队要连同图片一起保存：只留文本的话，排队期间粘贴的图片会在接续回合丢掉。
+/// </summary>
+public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageImage>? Images = null)
+{
+    /// <summary>只有文本、没有附图（绝大多数调用）。</summary>
+    public static WorkerPanelInput TextOnly(string text) => new(text);
+}
+/// <summary>一次 worker 回合完成（父代理据此注入回 primary）。</summary>
     public event Action<WorkerCompletionNotice>? Completed;
 
     public static IReadOnlyList<WorkerDutyInfo> Duties => WorkerDuty.ListDutyPresets();
@@ -352,6 +361,50 @@ public sealed class WorkerPool : IAsyncDisposable
         }
     }
 
+    /// <summary>文本 + 每张图一个 ACP <c>image</c> 块（与主会话同一形状：<c>{type,mimeType,data}</c>）。</summary>
+    private static IReadOnlyList<JsonObject> BuildPromptBlocks(string text, IReadOnlyList<WorkerMessageImage> images)
+    {
+        var blocks = new List<JsonObject>(1 + images.Count);
+        if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+        foreach (var image in images)
+        {
+            var data = image.Data ?? DataOfDataUrl(image.DataUrl);
+            if (string.IsNullOrEmpty(data)) continue;
+            blocks.Add(new JsonObject
+            {
+                ["type"] = "image",
+                ["mimeType"] = image.MimeType ?? "image/png",
+                ["data"] = data,
+            });
+        }
+        return blocks;
+    }
+
+    /// <summary><c>data:image/png;base64,xxx</c> → <c>xxx</c>。</summary>
+    private static string? DataOfDataUrl(string? dataUrl)
+    {
+        if (string.IsNullOrEmpty(dataUrl)) return null;
+        var comma = dataUrl.IndexOf(",", StringComparison.Ordinal);
+        return comma < 0 ? null : dataUrl[(comma + 1)..];
+    }
+
+    /// <summary>
+    /// 回显副本：丢掉 <see cref="WorkerMessageImage.Data"/>（全量 base64），只留 MIME 与可重解缩略图的 dataUrl。
+    /// 主会话的 <c>ImageAttachment.ForEcho</c> 是同一口径。
+    /// </summary>
+    private static List<WorkerMessageImage> EchoImages(IReadOnlyList<WorkerMessageImage> images)
+    {
+        var echo = new List<WorkerMessageImage>(images.Count);
+        foreach (var image in images)
+        {
+            echo.Add(new WorkerMessageImage
+            {
+                MimeType = image.MimeType,
+                DataUrl = image.DataUrl,
+            });
+        }
+        return echo;
+    }
     /// <summary>把一条记录同时写进聚合列表与它所属会话的列表。</summary>
     private static void AddMessage(Slot slot, string? localId, WorkerMessageRecord record)
     {
@@ -551,17 +604,18 @@ public sealed class WorkerPool : IAsyncDisposable
     /// </summary>
     public async Task<JsonObject> SendAsync(
         string workerId, string prompt, string notifyMode = WorkerNotifyMode.Primary,
-        CancellationToken ct = default, bool workflowTurn = false)
+        CancellationToken ct = default, bool workflowTurn = false,
+        IReadOnlyList<WorkerMessageImage>? images = null)
     {
         var slot = Require(workerId);
 
         if (!workflowTurn && slot.WorkflowWait)
         {
             // 步骤回合正等着这个会话：这条面板输入是细调。入队并取消在途回合，
-            // 由下方细调循环把它当作同一步的下一条回合发出。
+            // 由下方细调循环把它当作同一步的下一条回合发出（图片一起排队）。
             lock (slot)
             {
-                (slot.RevisionQueue ??= []).Add(prompt);
+                (slot.RevisionQueue ??= []).Add(new WorkerPanelInput(prompt, images));
                 slot.LastActiveAt = Now();
             }
             CancelActiveTurn(slot);
@@ -577,23 +631,25 @@ public sealed class WorkerPool : IAsyncDisposable
                 ["stopReason"] = "workflow-revision",
                 ["assistantText"] = "",
                 ["writtenFiles"] = new JsonArray(),
+                ["images"] = images?.Count ?? 0,
             };
         }
 
         if (!workflowTurn)
-            return await SendTurnAsync(slot, workerId, prompt, notifyMode, ct).ConfigureAwait(false);
+            return await SendTurnAsync(slot, workerId, prompt, notifyMode, ct, images).ConfigureAwait(false);
 
         slot.WorkflowWait = true;
         try
         {
             var text = prompt;
+            var turnImages = images;
             var revisions = 0;
             for (;;)
             {
-                var result = await SendTurnAsync(slot, workerId, text, notifyMode, ct).ConfigureAwait(false);
+                var result = await SendTurnAsync(slot, workerId, text, notifyMode, ct, turnImages).ConfigureAwait(false);
                 // 回合结算后再排一次队：既覆盖「回合中点发送」，也覆盖
                 // 「刚落定瞬间点发送」这个窗口，输入都不会丢。
-                string? revision;
+                WorkerPanelInput? revision;
                 lock (slot)
                 {
                     if (slot.RevisionQueue is { Count: > 0 } queue)
@@ -609,7 +665,8 @@ public sealed class WorkerPool : IAsyncDisposable
                 if (revision is null) return result;
                 revisions++;
                 if (revisions > MaxWorkerRevisions) return result;
-                text = revision;
+                text = revision.Text;
+                turnImages = revision.Images;
                 _log?.Invoke($"[worker {workerId}] 已把面板细调作为同一步的下一回合（{revisions}/{MaxWorkerRevisions}）");
             }
         }
@@ -631,7 +688,8 @@ public sealed class WorkerPool : IAsyncDisposable
     }
 
     private async Task<JsonObject> SendTurnAsync(
-        Slot slot, string workerId, string prompt, string notifyMode, CancellationToken ct)
+        Slot slot, string workerId, string prompt, string notifyMode, CancellationToken ct,
+        IReadOnlyList<WorkerMessageImage>? images = null)
     {
         if (!WorkerNotifyMode.IsValid(notifyMode)) notifyMode = WorkerNotifyMode.Primary;
         slot.NotifyMode = notifyMode;
@@ -666,6 +724,9 @@ public sealed class WorkerPool : IAsyncDisposable
                     Kind = "message",
                     Text = prompt,
                     Source = "mcp",
+                    // 回显只留缩略图定位（MimeType + dataUrl），全量 base64 只进 prompt，
+                    // 否则每张图都会跟着 snapshot / SSE 复制好几遍。
+                    Images = images is { Count: > 0 } ? EchoImages(images) : null,
                 });
             }
             Changed?.Invoke(workerId);
@@ -676,7 +737,10 @@ public sealed class WorkerPool : IAsyncDisposable
             GrokPromptResult result;
             try
             {
-                result = await slot.Session.PromptAsync(promptSessionId, text, turnCts.Token).ConfigureAwait(false);
+                result = images is { Count: > 0 }
+                    ? await slot.Session.PromptAsync(promptSessionId, BuildPromptBlocks(text, images), turnCts.Token)
+                        .ConfigureAwait(false)
+                    : await slot.Session.PromptAsync(promptSessionId, text, turnCts.Token).ConfigureAwait(false);
             }
             finally
             {

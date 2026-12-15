@@ -585,7 +585,8 @@ public partial class MainWindowViewModel
     public bool SelectedWorkerBusy => SelectedWorker?.Busy ?? false;
 
     /// <summary>发送键可用性（nx `send-btn` 的 disabled 判定：草稿非空）。</summary>
-    public bool CanSendWorker => SelectedWorker is not null && !string.IsNullOrWhiteSpace(WorkerPrompt);
+    public bool CanSendWorker => SelectedWorker is not null &&
+        (!string.IsNullOrWhiteSpace(WorkerPrompt) || WorkerPendingImages.Count > 0);
 
     partial void OnWorkerPromptChanged(string value) => OnPropertyChanged(nameof(CanSendWorker));
 
@@ -912,7 +913,10 @@ public partial class MainWindowViewModel
     /// <summary>把 worker 的 transcript 记录映射成会话流行（与主会话共用行模板）。</summary>
     private TranscriptRow ToTranscriptRow(ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd) => m.Kind switch
     {
-        "message" => m.Role == "user" ? new UserRow(m.Text) : new AssistantRow(m.Text),
+        // 用户消息带图：走主会话同一行模板（UserRow.Images 缩略图）。
+        "message" => m.Role == "user"
+            ? new UserRow(m.Text, WorkerEchoImages(m.Images))
+            : new AssistantRow(m.Text),
         "thought" => WorkerThought(m),
         "tool" => ToToolRow(m, cwd),
         "plan" => new PlanRow(WorkerPlanEntries(m)),
@@ -1156,6 +1160,12 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(SelectedWorkerBusy));
         OnPropertyChanged(nameof(CanSendWorker));
         SetWorkerTurnTokens(selected is null ? 0 : _workers.ActiveSessionUsage(selected.Id)?.TotalTokens ?? 0);
+        // 模型可能刚换过：分母（模型窗口）随之刷新，环的百分比与标题一起重算。
+        OnPropertyChanged(nameof(WorkerDonutPercent));
+        OnPropertyChanged(nameof(WorkerDonutOk));
+        OnPropertyChanged(nameof(WorkerDonutWarn));
+        OnPropertyChanged(nameof(WorkerDonutError));
+        OnPropertyChanged(nameof(WorkerDonutTitle));
     }
 
     /// <summary>切换 worker 焦点会话（nx 的 focusSession）。</summary>
@@ -1227,6 +1237,12 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(SelectedWorkerIsAuto));
         OnPropertyChanged(nameof(WorkerHeadVisible));
         StopWorkerCommand.NotifyCanExecuteChanged();
+        // 附图只属于原 worker：切走时清掉，A 的图不能跟着发给 B。
+        if (WorkerPendingImages.Count > 0)
+        {
+            WorkerPendingImages.Clear();
+            NotifyWorkerImages();
+        }
         foreach (var row in Workers) row.IsSelected = ReferenceEquals(row, value);
     }
 
@@ -1426,20 +1442,155 @@ public partial class MainWindowViewModel
         }
     }
 
+    // ── worker 面板附图（对齐 ChatACP d91a12a：面板粘贴 / 附加图片 → ACP image 块） ──
+
+    /// <summary>
+    /// 待发给当前 worker 的图片。
+    /// <para>
+    /// 只属于这张响应卡：切 worker 时清空（A 的图不能跟着发给 B），发送后清空。
+    /// 图片走 ACP <c>image</c> 块直传；回显侧只保留缩略图（全量 base64 只进 prompt）。
+    /// </para>
+    /// </summary>
+    public ObservableCollection<ImageAttachment> WorkerPendingImages { get; } = [];
+
+    public bool HasWorkerPendingImages => WorkerPendingImages.Count > 0;
+
+    /// <summary>附加图片（面板按钮 / 拖入 / 粘贴共用）。</summary>
+    [RelayCommand]
+    private async Task AttachWorkerImageAsync()
+    {
+        if (FilePicker is null)
+        {
+            ShowToast("当前环境没有文件选择器");
+            return;
+        }
+        try
+        {
+            var path = await FilePicker().ConfigureAwait(true);
+            if (!string.IsNullOrWhiteSpace(path)) AddWorkerImage(path!);
+        }
+        catch (Exception ex)
+        {
+            ShowToast("选择图片失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 把一张图片加进 worker 草稿。复用主输入栏的读盘 / 缩图 / 上限逻辑
+    /// （<see cref="ComposerViewModel.AddImageAttachmentAsync"/> 的同一套规则），只是落到另一个队列。
+    /// </summary>
+    internal void AddWorkerImage(string path)
+    {
+        try
+        {
+            var attachment = Composer.BuildImageAttachment(path);
+            if (attachment is null) return;
+            if (WorkerPendingImages.Count >= ComposerViewModel.MaxImagesPerMessage)
+            {
+                AddLog($"最多 {ComposerViewModel.MaxImagesPerMessage} 张图片", "attach");
+                return;
+            }
+            WorkerPendingImages.Add(attachment);
+            attachment.BeginLoadThumb();
+            NotifyWorkerImages();
+        }
+        catch (Exception ex)
+        {
+            AddLog("附加图片失败：" + ex.Message, "attach");
+        }
+    }
+
+    /// <summary>拖入 / 粘贴的文件里挑出图片附加（其余仍按 @路径 走主输入栏那条路）。</summary>
+    internal int AddWorkerImages(IEnumerable<string> paths)
+    {
+        var added = 0;
+        foreach (var path in paths)
+        {
+            if (!AgentContentPolicy.IsImageExtension(path)) continue;
+            var before = WorkerPendingImages.Count;
+            AddWorkerImage(path);
+            if (WorkerPendingImages.Count > before) added++;
+        }
+        return added;
+    }
+
+    [RelayCommand]
+    private void RemoveWorkerImage(ImageAttachment? image)
+    {
+        if (image is null) return;
+        WorkerPendingImages.Remove(image);
+        NotifyWorkerImages();
+    }
+
+    private void NotifyWorkerImages()
+    {
+        OnPropertyChanged(nameof(HasWorkerPendingImages));
+        OnPropertyChanged(nameof(CanSendWorker));
+    }
+
+    /// <summary>发送前把待发图片转成 worker 侧的载荷（MIME + base64）。</summary>
+    private IReadOnlyList<WorkerMessageImage> WorkerImagePayload()
+    {
+        var list = new List<WorkerMessageImage>(WorkerPendingImages.Count);
+        foreach (var image in WorkerPendingImages)
+        {
+            list.Add(new WorkerMessageImage { MimeType = image.MimeType, Data = image.Base64 });
+        }
+        return list;
+    }
+
+    /// <summary>worker 回显：记录里的缩略图位（mime + dataUrl）→ 行上的 <see cref="ImageAttachment"/>。</summary>
+    private static IReadOnlyList<ImageAttachment> WorkerEchoImages(
+        IReadOnlyList<ChatACP.WorkerServer.Core.WorkerMessageImage>? images)
+    {
+        if (images is not { Count: > 0 }) return [];
+        var echo = new List<ImageAttachment>(images.Count);
+        foreach (var image in images)
+        {
+            var path = LocalPathOf(image.DataUrl);
+            if (path.Length == 0) continue;
+            // base64 留空：回显只需要缩略图与文件名，全量字节由 agent 侧持有。
+            var attachment = new ImageAttachment(path, image.MimeType ?? "image/png", "", 0);
+            attachment.BeginLoadThumb();
+            echo.Add(attachment);
+        }
+        return echo;
+    }
+
+    /// <summary><c>file:///D:/x/y.png</c> → 本地路径；普通绝对路径原样返回。</summary>
+    private static string LocalPathOf(string? dataUrl)
+    {
+        if (string.IsNullOrWhiteSpace(dataUrl)) return "";
+        if (dataUrl.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            try { return new Uri(dataUrl).LocalPath; }
+            catch (Exception) { return ""; }
+        }
+        return dataUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? "" : dataUrl;
+    }
     [RelayCommand]
     private async Task SendWorkerAsync()
     {
-        if (SelectedWorker is null || string.IsNullOrWhiteSpace(WorkerPrompt)) return;
+        if (SelectedWorker is null) return;
+        // 纯图片消息合法（对齐 ChatACP：文本可以为空，只要有图）。
+        if (string.IsNullOrWhiteSpace(WorkerPrompt) && WorkerPendingImages.Count == 0) return;
         var id = SelectedWorker.Id;
         var prompt = WorkerPrompt;
+        var images = WorkerImagePayload();
         WorkerPrompt = "";
+        if (images.Count > 0)
+        {
+            WorkerPendingImages.Clear();
+            NotifyWorkerImages();
+        }
         // 响应卡的历史独立于主 Chat：↑ 只在这张卡里翻它自己的回合。
-        WorkerInputHistory.Remember(prompt);
+        if (prompt.Length > 0) WorkerInputHistory.Remember(prompt);
         try
         {
             _ = Task.Run(async () =>
             {
-                var result = await _workers.SendAsync(id, prompt).ConfigureAwait(false);
+                var result = await _workers.SendAsync(id, prompt, WorkerNotifyMode.Primary, default,
+                    workflowTurn: false, images: images).ConfigureAwait(false);
                 var ok = result["ok"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
                 var queued = result["queued"] is JsonValue qv && qv.TryGetValue<bool>(out var qf) && qf;
                 Post(() => AddLog(queued
@@ -1448,7 +1599,10 @@ public partial class MainWindowViewModel
                         ? $"worker {id} 回合完成"
                         : $"worker {id} 回合失败：" + (Json.StrOf(result, "message") ?? "未知"), "bridge"));
             });
-            AddAction($"已投递到 worker {id}（完成走通知，面板/日志可见）", "bridge", $"已投递到 worker {id}");
+            AddAction(images.Count > 0
+                    ? $"已投递到 worker {id}（附 {images.Count} 张图；完成走通知，面板/日志可见）"
+                    : $"已投递到 worker {id}（完成走通知，面板/日志可见）",
+                "bridge", $"已投递到 worker {id}");
         }
         catch (Exception ex)
         {
