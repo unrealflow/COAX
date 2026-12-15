@@ -34,6 +34,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 回报文档 | 存到该工作区 `.wci/superagent/reports/`；点击在右侧栏切换到文件面板并打开该文档 |
 | 回报状态图标 | 显示在被派发的会话行上：等待回报 / 已取消回报 / 已回报 |
 | 自动继续 | 收到回报后自动让 Super agent 跑，最多 3 轮；不切换当前界面，只亮 Super 入口标记 |
+| 直接工具边界 | **只读**文件工具（`read_file` / `list_dir` / `grep`，限定在工作区内，允许读密钥类文件）；不提供写入与终端 |
 
 ## 2. 基线与现状对照（相对 `origin/main`）
 
@@ -120,13 +121,20 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 
 - 单例 `SuperagentSession`：`AnthropicMessagesChatClient` + MAF `ChatClientAgent`；不用 `HarnessAgent`（避免 OTel / skills / 内置 todo 副作用）。
 - 系统提示：全局身份、工作区清单（label/path/active）、可用工具、硬约束（不读会话正文、每轮最多建 1 个、不伪造消息）。
-- 工具（首批 4 个）：
+- 工具（首批 7 个）：
   1. `list_workspaces()` → `[{label, path, active, busy, sessionCount}]`。
   2. `list_recent_sessions(workspace, limit=5)` → `[{id, title, updatedAt}]`，只读元数据。
   3. `list_todos(workspace, status="needs-you", limit=20)` → `[{id, title, status, updatedAt, blockedReason}]`；
      `status` 支持 `needs-you` / `pending` / `running` / `done` / `all`，只读、不返回正文，最多 50 条。
-  4. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
+  4. `read_file(workspace, path, maxBytes=262144)` → 文本内容或截断标记；路径按工作区根解析，拒绝越界（`..`、绝对路径、符号链接逃逸）。
+  5. `list_dir(workspace, path=".")` → `[{name, type, size, updatedAt}]`，只列一层。
+  6. `grep(workspace, pattern, glob=null, maxResults=50)` → `[{path, line, text}]`；默认跳过 `.git` / `bin` / `obj` /
+     `node_modules` / `.vs` / `artifacts`，可显式要求包含。
+  7. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
      `SendHostAsync`，沿用该工作区默认 `AgentPreset` / 模型与现有标题生成。
+- 文件工具是**只读**：不提供写文件、删除、重命名、终端/命令执行。需要改动时由 Super agent 派发普通会话，在 ACP 会话里完成。
+- 路径安全：每次调用把 `workspace` 解析到已知工作区根，`Path.GetFullPath` 后必须仍在根内；符号链接按真实路径再校验。
+- 用户明确允许读取密钥类文件（`.env`、`*.pem`、`*.key` 等），不做屏蔽；代价是这些内容可能进入模型上下文与本地 Super 历史。
 - 单轮单请求：输入栏在回合进行中禁用发送，保留停止按钮；停止走现有取消路径。
 - 失败一律以内联助手消息呈现：模型未配置、工作区不存在、会话上限、额度满、创建失败；不建半成品会话、不重试。
 
@@ -158,6 +166,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 自动标题 | 现有会话标题生成与替换管线 |
 | TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 口径（只读；写接口不暴露给 Super agent） |
 | 注意力 | 现有 `IAttentionService` |
+| 只读文件 | 直接读工作区文件系统（`Path.GetFullPath` + 根校验）；不经过 Grok 工具，也不写盘 |
 | 持久化 | 现有 `AtomicFile` |
 
 Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发的会话全部走 Grok ACP。
@@ -184,6 +193,8 @@ Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发
   - 种一条 `Blocked` TODO：Super 会话出现提示、注意力中心新增、入口未读。
   - 说「在 COAX 新建会话修 X」：COAX 新增一条首条用户消息为 X 的普通会话，Chat 自动切过去；无第二套会话实现。
   - 说「TODO 现在怎么样」：`list_todos` 返回状态列表，不包含正文；写操作一律拒绝。
+  - 说「读一下 AGENTS.md，按规则在 COAX 建会话」：`read_file` 成功、派发成功；`../../` 与绝对路径被拒；
+    工具清单里不存在 `write_file` / `run_terminal`。密钥类文件可读（用户明确允许）。
   - 标题：截断 → 自动标题到达后替换。
   - 结果回报：派发会话起一个普通回合并完成，5 分钟内不操作 Coax → 会话行图标「等待回报」→「已回报」，Super 会话出现状态 +
     最后消息 + 链接；点击链接右侧栏文件面板打开 Markdown。
@@ -204,3 +215,5 @@ Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发
 | 自动继续费用 / 连环派发 | 每链最多 3 轮；用户发言清零；每轮最多 1 个新会话；回报只在用户 5 分钟无操作时触发 |
 | 观察窗误判 | 以 Coax 窗口内输入事件为准；图标明确显示等待/取消/已回报；进程重启丢弃未完成窗 |
 | 回报文档膨胀 | 只存最后一回合，单文件上限 2 MB；旧文件按 50 份轮转 |
+| 只读文件泄漏密钥 | 用户明确选择允许（不做屏蔽）；Super 历史本地存储；仍限定工作区根、拒绝越界与符号链接逃逸 |
+| 大文件 / grep 拖慢 UI | 读取默认 256 KB 截断；grep 默认跳过构建目录、最多 50 条；全部在后台线程执行 |
