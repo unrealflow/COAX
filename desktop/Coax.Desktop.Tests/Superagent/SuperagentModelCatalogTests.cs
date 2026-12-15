@@ -32,6 +32,7 @@ public sealed class SuperagentModelCatalogTests
         api_key = "sk-grok"
         api_backend = "messages"
         context_window = 262144
+        max_completion_tokens = 128000
 
         [model.myflickerbridge-claude-myflicker-gpt-6-sol.extra_headers]
         x-api-key = "sk-grok"
@@ -68,6 +69,7 @@ public sealed class SuperagentModelCatalogTests
         Assert.Equal("http://127.0.0.1:17889/v1", model.BaseUrl);
         Assert.Equal(SuperagentModel.SourceGrok, model.Source);
         Assert.Equal(262144, model.ContextWindow);
+        Assert.Equal(128000, model.MaxOutputTokens);
         Assert.Equal("sk-grok", model.ApiKey);
         Assert.Equal("2023-06-01", model.ExtraHeaders["anthropic-version"]);
         Assert.Equal(1, diagnostics.Skipped["grok-builtin-override"]);
@@ -195,6 +197,44 @@ public sealed class SuperagentModelCatalogTests
         var models = SuperagentModelCatalog.Parse("[[[", "llm-pi-ai:\n  providers: [oops", "refs: [", null, null, out var diagnostics);
         Assert.Empty(models);
         Assert.Equal(SuperagentCatalogDiagnostics.Empty.Skipped.Count, diagnostics.Skipped.Count);
+    }
+
+    [Fact]
+    public void Deep_Yaml_Stops_At_Depth_Limit_Instead_Of_Overflowing()
+    {
+        var builder = new System.Text.StringBuilder("llm-pi-ai:\n");
+        for (var i = 0; i < 80; i++)
+            builder.Append(new string(' ', 2 + i * 2)).Append("k").Append(i).Append(":\n");
+
+        var models = SuperagentModelCatalog.Parse(null, builder.ToString(), null, null, null, out var diagnostics);
+        Assert.Empty(models);
+        Assert.Contains("dsh-yaml-depth-limit", diagnostics.Skipped.Keys);
+    }
+
+    [Fact]
+    public void Unterminated_Toml_Value_Stops_At_Next_Table_Header()
+    {
+        const string toml = """
+            [model.broken]
+            model = "BROKEN"
+            base_url = "http://127.0.0.1:17889/v1"
+            api_backend = "messages"
+            env_key = ["COAX_A",
+
+            [model.ok]
+            model = "CLAUDE_5"
+            base_url = "http://127.0.0.1:17889/v1"
+            api_backend = "messages"
+            api_key = "sk-ok"
+            """;
+
+        var models = SuperagentModelCatalog.Parse(toml, null, null, null, null, out var diagnostics);
+        Assert.Equal(2, models.Count);
+        var ok = Assert.Single(models, m => m.ModelId == "CLAUDE_5");
+        Assert.Equal("sk-ok", ok.ApiKey);
+        var broken = Assert.Single(models, m => m.ModelId == "BROKEN");
+        Assert.Null(broken.ApiKey);
+        Assert.Equal(1, diagnostics.Skipped["grok-unterminated-value"]);
     }
 
     [Fact]

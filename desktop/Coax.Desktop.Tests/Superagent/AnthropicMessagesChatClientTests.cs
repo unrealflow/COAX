@@ -28,7 +28,7 @@ public sealed class AnthropicMessagesChatClientTests
             {"type": "thinking", "thinking": "先看 a.txt"},
             {"type": "tool_use", "id": "toolu_01", "name": "superagent_read", "input": {"path": "a.txt", "line": 3}}
           ],
-          "usage": {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5}
+          "usage": {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7}
         }
         """;
 
@@ -60,6 +60,7 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Equal(34, usage.OutputTokenCount);
         Assert.Equal(46, usage.TotalTokenCount);
         Assert.Equal(5, usage.CachedInputTokenCount);
+        Assert.Equal(7, usage.AdditionalCounts!["cache_creation_input_tokens"]);
 
         Assert.Equal(ChatFinishReason.ToolCalls, response.FinishReason);
         Assert.Equal("msg_01", response.ResponseId);
@@ -106,7 +107,7 @@ public sealed class AnthropicMessagesChatClientTests
         var body = JsonNode.Parse(stub.RequestBody!)!;
         Assert.Equal("CLAUDE-TEST", body["model"]!.GetValue<string>());
         Assert.Equal(1234, body["max_tokens"]!.GetValue<int>());
-        Assert.Equal("覆盖用的系统指令", body["system"]!.GetValue<string>());
+        Assert.Equal("覆盖用的系统指令\n\n你是 Router", body["system"]!.GetValue<string>());
 
         var turns = body["messages"]!.AsArray();
         Assert.Equal(3, turns.Count);
@@ -200,7 +201,189 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Contains(only.Contents, c => c is FunctionCallContent { Name: "superagent_read" });
     }
 
-    private static SuperagentModel TestModel(string baseUrl = "http://127.0.0.1:17889/v1") => new(
+    [Fact]
+    public async Task Tool_Mode_Is_Mapped_To_ToolChoice()
+    {
+        var tools = TestTools();
+
+        var auto = await SendAndReadBodyAsync(new ChatOptions { Tools = tools, ToolMode = ChatToolMode.Auto });
+        Assert.Equal("auto", auto["tool_choice"]!["type"]!.GetValue<string>());
+        Assert.Null(auto["tool_choice"]!["disable_parallel_tool_use"]);
+
+        var requireAny = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Tools = tools,
+            ToolMode = ChatToolMode.RequireAny,
+            AllowMultipleToolCalls = false,
+        });
+        Assert.Equal("any", requireAny["tool_choice"]!["type"]!.GetValue<string>());
+        Assert.True(requireAny["tool_choice"]!["disable_parallel_tool_use"]!.GetValue<bool>());
+
+        var requireSpecific = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Tools = tools,
+            ToolMode = ChatToolMode.RequireSpecific("superagent_read"),
+        });
+        Assert.Equal("tool", requireSpecific["tool_choice"]!["type"]!.GetValue<string>());
+        Assert.Equal("superagent_read", requireSpecific["tool_choice"]!["name"]!.GetValue<string>());
+
+        var none = await SendAndReadBodyAsync(new ChatOptions { Tools = tools, ToolMode = ChatToolMode.None });
+        Assert.Null(none["tools"]);
+        Assert.Null(none["tool_choice"]);
+    }
+
+    [Fact]
+    public async Task Sampling_And_Reasoning_Options_Are_Mapped()
+    {
+        var body = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Temperature = 0.2f,
+            TopP = 0.9f,
+            TopK = 40,
+            StopSequences = ["<END>", "DONE"],
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.High },
+        });
+        Assert.Equal(0.2, body["temperature"]!.GetValue<double>(), 4);
+        Assert.Equal(0.9, body["top_p"]!.GetValue<double>(), 4);
+        Assert.Equal(40, body["top_k"]!.GetValue<int>());
+        var stops = body["stop_sequences"]!.AsArray();
+        Assert.Equal(2, stops.Count);
+        Assert.Equal("<END>", stops[0]!.GetValue<string>());
+        Assert.Equal("DONE", stops[1]!.GetValue<string>());
+        Assert.Equal("enabled", body["thinking"]!["type"]!.GetValue<string>());
+        Assert.Equal(16384, body["thinking"]!["budget_tokens"]!.GetValue<int>());
+
+        var disabled = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.None },
+        });
+        Assert.Equal("disabled", disabled["thinking"]!["type"]!.GetValue<string>());
+        Assert.Null(disabled["thinking"]!["budget_tokens"]);
+
+        var absent = await SendAndReadBodyAsync(new ChatOptions());
+        Assert.Null(absent["thinking"]);
+        Assert.Null(absent["temperature"]);
+        Assert.Null(absent["stop_sequences"]);
+    }
+
+    [Fact]
+    public async Task Structured_Response_Format_Is_Rejected()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { ResponseFormat = ChatResponseFormat.Json }));
+        Assert.Null(stub.Request);
+    }
+
+    [Fact]
+    public async Task Tool_Result_Exception_Is_Marked_Error()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        await client.GetResponseAsync([
+            new ChatMessage(ChatRole.Assistant, new List<AIContent>
+            {
+                new FunctionCallContent("toolu_01", "superagent_read", new Dictionary<string, object?> { ["path"] = "a.txt" }),
+            }),
+            new ChatMessage(ChatRole.Tool, new List<AIContent>
+            {
+                new FunctionResultContent("toolu_01", "boom") { Exception = new InvalidOperationException("boom") },
+            }),
+        ]);
+
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        var toolResult = body["messages"]!.AsArray()[1]!["content"]!.AsArray()[0]!;
+        Assert.Equal("tool_result", toolResult["type"]!.GetValue<string>());
+        Assert.True(toolResult["is_error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Http_200_Error_Payload_Throws()
+    {
+        const string errorPayload = """
+            {"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}
+            """;
+        var stub = new StubHandler(_ => JsonResponse(errorPayload));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]));
+        Assert.Contains("invalid_request_error", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("bad request", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Error_Payload_Redacts_Api_Key_And_Header_Secrets()
+    {
+        const string errorPayload = """
+            {"type":"error","error":{"type":"authentication_error","message":"key test-key rejected; header-secret also bad"}}
+            """;
+        var stub = new StubHandler(_ => JsonResponse(errorPayload));
+        var model = TestModel(extraHeaders: new Dictionary<string, string> { ["x-api-key"] = "header-secret" });
+        using var client = new AnthropicMessagesChatClient(model, stub);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]));
+        Assert.DoesNotContain("test-key", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("header-secret", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("<redacted>", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Instructions_And_System_Messages_Are_Concatenated()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        await client.GetResponseAsync(
+            [
+                new ChatMessage(ChatRole.System, "系统约束"),
+                new ChatMessage(ChatRole.System, "第二条系统消息"),
+                new ChatMessage(ChatRole.User, "hi"),
+            ],
+            new ChatOptions { Instructions = "路由指令" });
+
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        Assert.Equal("路由指令\n\n系统约束\n\n第二条系统消息", body["system"]!.GetValue<string>());
+        Assert.Single(body["messages"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task Model_MaxOutputTokens_Is_The_Default_MaxTokens()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(maxOutputTokens: 32000), stub);
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Equal(32000, JsonNode.Parse(stub.RequestBody!)!["max_tokens"]!.GetValue<int>());
+
+        var stub2 = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client2 = new AnthropicMessagesChatClient(TestModel(maxOutputTokens: 32000), stub2);
+        await client2.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], new ChatOptions { MaxOutputTokens = 500 });
+        Assert.Equal(500, JsonNode.Parse(stub2.RequestBody!)!["max_tokens"]!.GetValue<int>());
+    }
+
+    private static List<AITool> TestTools() =>
+    [
+        AIFunctionFactory.Create((Func<string, string>)(path => "contents:" + path), "superagent_read", "读取文件"),
+    ];
+
+    private static async Task<JsonObject> SendAndReadBodyAsync(ChatOptions? options)
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options);
+        return JsonNode.Parse(stub.RequestBody!)!.AsObject();
+    }
+
+    private static SuperagentModel TestModel(
+        string baseUrl = "http://127.0.0.1:17889/v1",
+        int? maxOutputTokens = null,
+        IReadOnlyDictionary<string, string>? extraHeaders = null) => new(
         Key: "test|CLAUDE-TEST",
         DisplayName: "MyFlicker Test",
         ModelId: "CLAUDE-TEST",
@@ -208,8 +391,9 @@ public sealed class AnthropicMessagesChatClientTests
         ApiKey: "test-key",
         ApiKeyEnv: null,
         ContextWindow: 200000,
+        MaxOutputTokens: maxOutputTokens,
         ReasoningEfforts: new Dictionary<string, string>(),
-        ExtraHeaders: new Dictionary<string, string>(),
+        ExtraHeaders: extraHeaders ?? new Dictionary<string, string>(),
         Source: SuperagentModel.SourceGrok);
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)

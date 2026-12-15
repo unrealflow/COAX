@@ -247,7 +247,16 @@ public static class SuperagentModelCatalog
                 if (!text.Contains("llm-pi-ai:", StringComparison.Ordinal)) continue;
 
                 var dshSkipped = new Dictionary<string, int>(StringComparer.Ordinal);
-                var dshDrafts = ParseDsh(text, env, credentials, dshSkipped);
+                List<Draft> dshDrafts;
+                try
+                {
+                    dshDrafts = ParseDsh(text, env, credentials, dshSkipped);
+                }
+                catch (Exception ex)
+                {
+                    Count(skipped, "dsh-parse-error:" + ex.GetType().Name);
+                    continue;
+                }
                 if (dshDrafts.Count == 0)
                 {
                     Count(skipped, "dsh-empty-settings");
@@ -280,6 +289,7 @@ public static class SuperagentModelCatalog
         ApiKey: draft.ApiKey,
         ApiKeyEnv: draft.ApiKeyEnv,
         ContextWindow: draft.ContextWindow,
+        MaxOutputTokens: draft.MaxOutputTokens,
         ReasoningEfforts: draft.ReasoningEfforts,
         ExtraHeaders: draft.ExtraHeaders,
         Source: draft.FromGrok ? (draft.FromDsh ? SuperagentModel.SourceMerged : SuperagentModel.SourceGrok) : SuperagentModel.SourceDsh);
@@ -292,6 +302,7 @@ public static class SuperagentModelCatalog
         if (string.IsNullOrWhiteSpace(target.ApiKey)) target.ApiKey = extra.ApiKey;
         if (string.IsNullOrWhiteSpace(target.ApiKeyEnv)) target.ApiKeyEnv = extra.ApiKeyEnv;
         if (target.ContextWindow is null) target.ContextWindow = extra.ContextWindow;
+        if (target.MaxOutputTokens is null) target.MaxOutputTokens = extra.MaxOutputTokens;
         if (target.ReasoningEfforts.Count == 0)
         {
             foreach (var kv in extra.ReasoningEfforts) target.ReasoningEfforts[kv.Key] = kv.Value;
@@ -303,7 +314,8 @@ public static class SuperagentModelCatalog
     private static List<Draft> ParseGrok(string toml, Func<string, string?> env, Dictionary<string, int> skipped)
     {
         var list = new List<Draft>();
-        var root = TomlLite.Parse(toml);
+        var root = TomlLite.Parse(toml, out var unterminated);
+        if (unterminated > 0) Count(skipped, "grok-unterminated-value", unterminated);
         if (Get(root, "model") is not Dictionary<string, object?> tables) return list;
 
         foreach (var kv in tables)
@@ -357,6 +369,7 @@ public static class SuperagentModelCatalog
             if (draft.ApiKey is null && !string.IsNullOrWhiteSpace(envValue)) draft.ApiKey = envValue;
 
             draft.ContextWindow = PositiveInt(Get(table, "context_window"));
+            draft.MaxOutputTokens = PositiveInt(Get(table, "max_completion_tokens"));
             var effort = Str(table, "reasoning_effort");
             if (!string.IsNullOrWhiteSpace(effort)) draft.ReasoningEfforts["default"] = effort.Trim();
             ReadHeaders(Get(table, "extra_headers"), draft.ExtraHeaders);
@@ -373,7 +386,9 @@ public static class SuperagentModelCatalog
         Dictionary<string, int> skipped)
     {
         var list = new List<Draft>();
-        if (YamlLite.Parse(yaml) is not Dictionary<string, object?> root) return list;
+        var parsed = YamlLite.Parse(yaml, out var depthLimitHit);
+        if (depthLimitHit) Count(skipped, "dsh-yaml-depth-limit");
+        if (parsed is not Dictionary<string, object?> root) return list;
         if (Get(root, "llm-pi-ai") is not Dictionary<string, object?> llm) return list;
         if (Get(llm, "providers") is not Dictionary<string, object?> providers) return list;
 
@@ -460,7 +475,9 @@ public static class SuperagentModelCatalog
 
         try
         {
-            if (YamlLite.Parse(yaml) is not Dictionary<string, object?> root) return refs;
+            var parsed = YamlLite.Parse(yaml, out var depthLimitHit);
+            if (depthLimitHit) Count(skipped, "dsh-credentials-depth-limit");
+            if (parsed is not Dictionary<string, object?> root) return refs;
             if (Get(root, "refs") is not Dictionary<string, object?> declared) return refs;
             foreach (var kv in declared)
             {
@@ -628,7 +645,10 @@ public static class SuperagentModelCatalog
     }
 
     private static void Count(Dictionary<string, int> counts, string reason)
-        => counts[reason] = counts.TryGetValue(reason, out var n) ? n + 1 : 1;
+        => Count(counts, reason, 1);
+
+    private static void Count(Dictionary<string, int> counts, string reason, int amount)
+        => counts[reason] = counts.TryGetValue(reason, out var n) ? n + amount : amount;
 
     private static void MergeCounts(Dictionary<string, int> target, Dictionary<string, int> extra)
     {
@@ -646,6 +666,7 @@ public static class SuperagentModelCatalog
         public string? ApiKey { get; set; }
         public string? ApiKeyEnv { get; set; }
         public int? ContextWindow { get; set; }
+        public int? MaxOutputTokens { get; set; }
         public Dictionary<string, string> ReasoningEfforts { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> ExtraHeaders { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -673,8 +694,12 @@ public static class SuperagentModelCatalog
 /// </summary>
 internal static class TomlLite
 {
-    public static Dictionary<string, object?> Parse(string text)
+    public static Dictionary<string, object?> Parse(string text) => Parse(text, out _);
+
+    /// <summary><paramref name="unterminatedValues"/> 统计「续行到下一个表头仍未闭合」的值个数。</summary>
+    public static Dictionary<string, object?> Parse(string text, out int unterminatedValues)
     {
+        unterminatedValues = 0;
         var root = new Dictionary<string, object?>(StringComparer.Ordinal);
         var current = root;
         var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -703,9 +728,17 @@ internal static class TomlLite
             var valueText = line[(equals + 1)..].Trim();
             while (!IsValueComplete(valueText) && index < lines.Length)
             {
+                // 多行数组 / inline table 续行；遇到下一个表头说明值没写完，停止并让调用方计诊断。
+                var next = StripComment(lines[index]).TrimStart();
+                if (next.StartsWith("[", StringComparison.Ordinal))
+                {
+                    unterminatedValues++;
+                    break;
+                }
                 valueText += "\n" + StripComment(lines[index]);
                 index++;
             }
+            if (!IsValueComplete(valueText)) continue;
             Assign(current, path, ParseValue(valueText));
         }
 
@@ -948,14 +981,28 @@ internal static class TomlLite
 /// </summary>
 internal static class YamlLite
 {
+    private const int MaxDepth = 64;
+
     private readonly record struct Entry(int Indent, string Text);
 
-    public static object? Parse(string text)
+    private sealed class ParseState
+    {
+        public bool DepthLimitHit;
+    }
+
+    public static object? Parse(string text) => Parse(text, out _);
+
+    /// <summary><paramref name="depthLimitHit"/> 为真时说明嵌套超过 64 层，已返回截断后的部分结果。</summary>
+    public static object? Parse(string text, out bool depthLimitHit)
     {
         var lines = ReadEntries(text);
+        depthLimitHit = false;
         if (lines.Count == 0) return null;
         var index = 0;
-        return ParseBlock(lines, ref index, lines[0].Indent);
+        var state = new ParseState();
+        var result = ParseBlock(lines, ref index, lines[0].Indent, state, 0);
+        depthLimitHit = state.DepthLimitHit;
+        return result;
     }
 
     private static List<Entry> ReadEntries(string text)
@@ -972,23 +1019,30 @@ internal static class YamlLite
         return result;
     }
 
-    private static object? ParseBlock(List<Entry> lines, ref int index, int indent)
+    private static object? ParseBlock(List<Entry> lines, ref int index, int indent, ParseState state, int depth)
     {
+        if (depth >= MaxDepth)
+        {
+            state.DepthLimitHit = true;
+            return null;
+        }
         if (index >= lines.Count || lines[index].Indent < indent) return null;
         var actualIndent = lines[index].Indent;
-        if (IsSequence(lines[index].Text)) return ParseSequence(lines, ref index, actualIndent);
-        return ParseMapping(lines, ref index, actualIndent);
+        if (IsSequence(lines[index].Text)) return ParseSequence(lines, ref index, actualIndent, state, depth);
+        return ParseMapping(lines, ref index, actualIndent, state, depth);
     }
 
-    private static Dictionary<string, object?> ParseMapping(List<Entry> lines, ref int index, int indent)
+    private static Dictionary<string, object?> ParseMapping(
+        List<Entry> lines, ref int index, int indent, ParseState state, int depth)
     {
         var map = new Dictionary<string, object?>(StringComparer.Ordinal);
         while (index < lines.Count && lines[index].Indent == indent && !IsSequence(lines[index].Text))
-            ParseEntry(lines, ref index, map);
+            ParseEntry(lines, ref index, map, state, depth);
         return map;
     }
 
-    private static void ParseEntry(List<Entry> lines, ref int index, Dictionary<string, object?> map)
+    private static void ParseEntry(
+        List<Entry> lines, ref int index, Dictionary<string, object?> map, ParseState state, int depth)
     {
         var entry = lines[index];
         var (key, rest) = SplitKeyValue(entry.Text);
@@ -1000,11 +1054,12 @@ internal static class YamlLite
             return;
         }
         map[key] = index < lines.Count && lines[index].Indent > entry.Indent
-            ? ParseBlock(lines, ref index, lines[index].Indent)
+            ? ParseBlock(lines, ref index, lines[index].Indent, state, depth + 1)
             : null;
     }
 
-    private static List<object?> ParseSequence(List<Entry> lines, ref int index, int indent)
+    private static List<object?> ParseSequence(
+        List<Entry> lines, ref int index, int indent, ParseState state, int depth)
     {
         var list = new List<object?>();
         while (index < lines.Count && lines[index].Indent == indent && IsSequence(lines[index].Text))
@@ -1015,7 +1070,7 @@ internal static class YamlLite
             if (rest.Length == 0)
             {
                 list.Add(index < lines.Count && lines[index].Indent > entry.Indent
-                    ? ParseBlock(lines, ref index, lines[index].Indent)
+                    ? ParseBlock(lines, ref index, lines[index].Indent, state, depth + 1)
                     : null);
                 continue;
             }
@@ -1034,7 +1089,7 @@ internal static class YamlLite
             }
             else if (index < lines.Count && lines[index].Indent > entry.Indent + 1)
             {
-                item[key] = ParseBlock(lines, ref index, lines[index].Indent);
+                item[key] = ParseBlock(lines, ref index, lines[index].Indent, state, depth + 1);
             }
             else
             {
@@ -1043,7 +1098,7 @@ internal static class YamlLite
 
             // 同一列表项的后续键（比 "- " 更深，且还没到下一个 "- "）。
             while (index < lines.Count && lines[index].Indent > entry.Indent && !IsSequence(lines[index].Text))
-                ParseEntry(lines, ref index, item);
+                ParseEntry(lines, ref index, item, state, depth + 1);
 
             list.Add(item);
         }

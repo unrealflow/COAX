@@ -9,8 +9,17 @@ namespace Coax.Desktop.Services.Superagent;
 /// </summary>
 public static class SuperagentClientFactory
 {
-    /// <summary>每次新建一份客户端（内部持有自己的 <see cref="System.Net.Http.HttpClient"/>，调用方负责 Dispose）。</summary>
-    public static IChatClient CreateIChatClient(SuperagentModel model) => new AnthropicMessagesChatClient(model);
+    /// <summary>
+    /// 共享连接池：所有 Super-agent 客户端复用一份 <see cref="System.Net.Http.HttpClient"/>（10 分钟超时）。
+    /// 客户端不拥有它，<c>Dispose</c> 不会释放；需要隔离连接池时走注入构造。
+    /// </summary>
+    private static readonly System.Net.Http.HttpClient SharedHttp = new()
+    {
+        Timeout = TimeSpan.FromMinutes(10),
+    };
+
+    /// <summary>新建客户端，默认复用 <see cref="SharedHttp"/>。</summary>
+    public static IChatClient CreateIChatClient(SuperagentModel model) => new AnthropicMessagesChatClient(model, SharedHttp);
 
     /// <summary>
     /// 创建一个单轮 agent：模型 id 走客户端默认值，工具走 <c>ChatOptions.Tools</c>。
@@ -33,7 +42,7 @@ public static class SuperagentClientFactory
         }
         catch (Exception)
         {
-            // 装配失败时把 HttpClient 一并释放，避免调用方拿不到实例却漏掉连接池。
+            // 装配失败时释放客户端；默认走共享 HttpClient，不会被一并释放。
             chatClient.Dispose();
             throw;
         }

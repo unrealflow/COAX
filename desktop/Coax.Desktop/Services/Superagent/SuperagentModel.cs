@@ -16,6 +16,7 @@ public sealed record SuperagentModel(
     string? ApiKey,
     string? ApiKeyEnv,
     int? ContextWindow,
+    int? MaxOutputTokens,
     IReadOnlyDictionary<string, string> ReasoningEfforts,
     IReadOnlyDictionary<string, string> ExtraHeaders,
     string Source)
