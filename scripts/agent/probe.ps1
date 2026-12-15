@@ -62,6 +62,10 @@ $scenarios = [ordered]@{
     'terminal-pages'   = @{ Env = 'COAX_PROBE_TERMINAL_PAGES';      Value = '1'; Autorun = '列出当前目录文件' }
     'terminal-soak'    = @{ Env = 'COAX_PROBE_TERMINAL_SOAK';       Value = '10'; Autorun = '列出当前目录文件' }
     'term-parity'      = @{ Env = 'COAX_PROBE_TERM_PARITY';         Value = '1'; Autorun = '列出当前目录文件' }
+    'superagent'       = @{ Env = 'COAX_PROBE_SUPERAGENT';          Value = '1'; Autorun = '' }
+    # 真实模型档：仍走 COAX_PROBE_SUPERAGENT，但 Live=1 时回落真实模型目录 / 客户端（消耗 token，人工触发）。
+    'superagent-live'  = @{ Env = 'COAX_PROBE_SUPERAGENT'; Value = '1';
+                            ExtraEnv = @{ 'COAX_PROBE_SUPERAGENT_LIVE' = '1' }; Autorun = '' }
 }
 
 function Write-SummaryHint {
@@ -96,6 +100,11 @@ switch ($Command) {
             $assertions = @(); $missing = @()
             foreach ($entry in $scenarios.GetEnumerator()) {
                 $name = [string]$entry.Key
+                # 真实模型档会消耗 token：只在人工指定场景时跑，不参与 all 汇总。
+                if ($name -eq 'superagent-live') {
+                    Write-Output "ALL ${name}: SKIPPED (real-model probe, manual only)"
+                    continue
+                }
                 $sdir = Join-Path $Dir $name
                 $childArgs = @('shot', $name, '-Dir', $sdir, '-NoBuild')
                 if ($Full) { $childArgs += '-Full' }
@@ -161,6 +170,12 @@ switch ($Command) {
 
         $env:COAX_PROBE_FAST = if ($Full) { '0' } else { '1' }
         Set-Item -Path ("env:" + $spec.Env) -Value $spec.Value
+        # 场景可附带额外环境变量（例如 superagent-live 的 COAX_PROBE_SUPERAGENT_LIVE=1）。
+        if ($spec.ExtraEnv) {
+            foreach ($extra in $spec.ExtraEnv.GetEnumerator()) {
+                Set-Item -Path ("env:" + $extra.Key) -Value $extra.Value
+            }
+        }
         if (-not $Autorun) { $Autorun = $spec.Autorun }
         # compaction 探针把会话复制进隔离 grok 根：未显式给 -GrokHome 时建临时目录。
         if (-not $GrokHome -and $Scenario -eq 'compaction') {
@@ -184,6 +199,20 @@ switch ($Command) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $repo 'run.ps1') @runArgs
         $code = $LASTEXITCODE
+        # Super agent 探针：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
+        # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-superagent-<8位hex>）补一次。
+        if ($Scenario -in @('superagent', 'superagent-live')) {
+            $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+            foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
+                         Where-Object { $_.Name -match '^coax-superagent-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
+                # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
+                $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
+                if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                Write-Output ("CLEANUP superagent-workspace {0}" -f $probeFull)
+                try { Remove-Item -LiteralPath $probeFull -Recurse -Force -ErrorAction Stop }
+                catch { Write-Output ("CLEANUP-FAILED {0} :: {1}" -f $probeFull, $_.Exception.Message) }
+            }
+        }
         Write-Output ("PROBE-WALL {0:N1}s scenario={1} fast={2} dir={3} exit={4}" -f
             $clock.Elapsed.TotalSeconds, $Scenario, (-not $Full), $Dir, $code)
         Write-SummaryHint

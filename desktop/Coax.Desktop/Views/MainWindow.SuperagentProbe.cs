@@ -1,0 +1,519 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.ViewModels;
+
+namespace Coax.Desktop.Views;
+
+/// <summary>
+/// Super agent 真实宿主探针（<c>COAX_PROBE_SUPERAGENT=1</c>）：按设计文档 §9 的验收项，
+/// 在窗口 VM 上跑入口 / 进入 Super / 草稿不串 / 发送与停止 / 回报图标三态 / 自动继续不抢焦点。
+/// <list type="number">
+/// <item>两处入口（rail + 展开树）都在、Command 已绑定。</item>
+/// <item>进入 Super：Chat 表面切到 Super、状态条与输入栏可见、入口未读清零。</item>
+/// <item>草稿不串：Super 留草稿 → 点回当前会话 → 输入框是该会话草稿、发送目标仍是它；再进 Super 草稿仍在。</item>
+/// <item>发送与停止：替身 IChatClient（注入、不触网）首轮延迟回复 → UserRow + AssistantRow；
+/// 第二轮阻塞后执行停止命令 → SystemRow「已取消当前回合」且 Busy=false。</item>
+/// <item>回报图标三态：短窗口观察窗驱动 等待 → 已取消 → 已回报，读会话行的 ReportGlyph / ReportTip。</item>
+/// <item>自动继续：回报写入后自动跑 Super 一轮，界面仍停在当前工作区会话。</item>
+/// </list>
+/// 报告写 <c>90-superagent.probe.txt</c>，断言行走 <c>[名].assert.<项> pass/fail</c>，由 ProbeSummary 汇总。
+/// 临时工作区建在 %TEMP% GUID 目录，收尾切回原工作区并删除。
+/// <para>
+/// <c>COAX_PROBE_SUPERAGENT_LIVE=1</c> 时只跑 SA1 / SA2 / SA4L（真实模型一轮）/ SA7：模型目录与客户端回落生产实现，
+/// 会消耗 token，仅由人工触发；替身专属的 SA3 / SA4-stop / SA5 / SA6 跳过。
+/// </para>
+/// </summary>
+public partial class MainWindow
+{
+    private const string SuperagentProbeFile = "90-superagent.probe.txt";
+    private const string SuperagentProbeTrigger = "COAX_PROBE_SUPERAGENT";
+    private const string SuperagentProbeOut = "COAX_PROBE_SUPERAGENT_OUT";
+    private const string SuperagentProbeExit = "COAX_PROBE_SUPERAGENT_EXIT";
+
+    /// <summary>
+    /// 自带触发（无 <c>--shot</c> 目录时）：窗口出现、VM 就位后再跑。
+    /// 有 <c>--shot</c> 目录时跳过，交给 <c>CaptureEvidenceAsync</c> 的分发，避免两条路径并发。
+    /// </summary>
+    private static void SuperagentProbeWire()
+    {
+        if (Environment.GetEnvironmentVariable(SuperagentProbeTrigger) != "1" ||
+            Program.ShotDirectory is { Length: > 0 })
+            return;
+        try
+        {
+            Dispatcher.UIThread.Post(() => _ = SuperagentProbeBootstrapAsync(), DispatcherPriority.Background);
+        }
+        catch (Exception)
+        {
+            // 非 Avalonia 宿主（设计器 / 单测直接 new MainWindow）：探针不接。
+        }
+    }
+
+    private static async Task SuperagentProbeBootstrapAsync()
+    {
+        var dir = SuperagentProbeResolveOutDir();
+        Directory.CreateDirectory(dir);
+        Console.WriteLine("[superagent-probe] out=" + dir);
+        try
+        {
+            for (var i = 0; i < 900; i++)
+            {
+                if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime
+                        { MainWindow: MainWindow window } &&
+                    window._vm is { } vm && !string.IsNullOrWhiteSpace(vm.Cwd))
+                {
+                    try
+                    {
+                        await window.RunSuperagentProbeAsync(dir);
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteSuperagentProbeReport(dir,
+                            "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                            (ex.StackTrace ?? "") + "\n");
+                    }
+                    finally
+                    {
+                        var exit = Program.ShotExit ||
+                                   Environment.GetEnvironmentVariable(SuperagentProbeExit) == "1";
+                        if (exit) Dispatcher.UIThread.Post(window.Close);
+                    }
+                    return;
+                }
+                await Task.Delay(100);
+            }
+            WriteSuperagentProbeReport(dir, "[FATAL] 90 s 内没有等到 MainWindow 的 VM\n");
+        }
+        catch (Exception ex)
+        {
+            WriteSuperagentProbeReport(dir, "[FATAL] bootstrap " + ex.GetType().Name + ": " + ex.Message + "\n");
+        }
+    }
+
+    private static string SuperagentProbeResolveOutDir()
+    {
+        var dir = Environment.GetEnvironmentVariable(SuperagentProbeOut);
+        if (string.IsNullOrWhiteSpace(dir)) dir = Program.ShotDirectory;
+        if (string.IsNullOrWhiteSpace(dir))
+            dir = Path.Combine(Path.GetTempPath(), "coax-superagent-out-" + Guid.NewGuid().ToString("N")[..8]);
+        return Path.GetFullPath(dir);
+    }
+
+    private static void WriteSuperagentProbeReport(string dir, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, SuperagentProbeFile), text);
+        }
+        catch (Exception)
+        {
+            // 证据目录不可写不影响应用退出。
+        }
+    }
+
+    // ───────────────────────────── 探针主体 ─────────────────────────────
+
+    private async Task RunSuperagentProbeAsync(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var lines = new List<string>();
+        var passed = 0;
+        var failed = 0;
+        void Add(string text) => lines.Add(text);
+        void Check(string id, bool ok, string detail)
+        {
+            if (ok) passed++;
+            else failed++;
+            Add($"[{id}].assert.{id[(id.IndexOf('/') + 1)..]} {(ok ? "pass" : "fail")} {detail}");
+        }
+        void Save() => WriteProbe(dir, SuperagentProbeFile, lines);
+
+        var vm = _vm;
+        // --shot 路径的首帧可能先于 Opened 的 VM 构造：等它就位再跑（与其它探针同口径）。
+        for (var i = 0; i < 200 && (vm is null || string.IsNullOrWhiteSpace(vm.Cwd)); i++)
+        {
+            await Task.Delay(100);
+            vm = _vm;
+        }
+        if (vm is null)
+        {
+            Add("[FATAL] vm=<null>");
+            failed++;
+            Add($"[SA9] RESULT: {(failed == 0 ? "PASS" : "FAIL")} pass={passed} fail={failed}");
+            Save();
+            return;
+        }
+
+        var live = SuperagentProbeInjection.Live;
+        var original = vm.Cwd;
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        // Live 档不建临时工作区 / 会话：只跑入口、进入、真实回合与恢复；prompt 明确不建会话。
+        var probeWs = live ? "" : Path.Combine(Path.GetTempPath(), "coax-superagent-" + tag);
+
+        Add("# Coax Super agent 真实宿主探针（§9）");
+        Add($"time={DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId}");
+        Add($"mode={(live ? "live（真实模型，消耗 token）" : "stub（替身客户端，不触网）")}");
+        Add($"startCwd={original}");
+        Add(live ? "probeWorkspace=<none>" : $"probeWorkspace={probeWs}");
+        Add($"trigger={SuperagentProbeTrigger}=1 live={live} outDir={dir}");
+        Save();
+
+        try
+        {
+            // ───────── SA1：两处入口 ─────────
+            var rail = this.FindControl<Button>("superRailBtn");
+            var entry = this.FindControl<Button>("superEntryBtn");
+            Check("SA1/entry",
+                rail is not null && entry is not null && rail.Command is not null && entry.Command is not null,
+                $"rail={rail is not null} railCmd={rail?.Command is not null} " +
+                $"entry={entry is not null} entryCmd={entry?.Command is not null}");
+
+            var localId = "";
+            // ───────── 夹具：临时工作区 + 一条会话 + 预置草稿（仅替身档） ─────────
+            if (!live)
+            {
+                Directory.CreateDirectory(probeWs);
+                await OpenWorkspaceInProcessAsync(probeWs, null);
+                await SuperagentProbeWaitAsync(() =>
+                    _vm is { } v && string.Equals(v.Cwd, probeWs, StringComparison.OrdinalIgnoreCase), 15000);
+                await vm.ProbeNewSessionAsync();
+                await vm.ProbeWaitReadyAsync(90000);
+                await SuperagentProbeWaitAsync(() => _vm?.HasSession == true, 30000);
+                localId = vm.ProbeActiveLocalId;
+                Add($"[SA0] fixture local='{localId}' sessionId='{vm.ProbeSessionIdOf(localId)}'");
+                await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "ws-draft");
+                await Task.Delay(120);
+                var seeded = await Dispatcher.UIThread.InvokeAsync(() => vm.InputText);
+                Add($"[SA0] seed-draft='{seeded}'");
+            }
+            else
+            {
+                Add($"[SA0] live: skip fixture, workspace='{original}' hasSession={vm.HasSession} " +
+                    $"ready={vm.SuperagentReady}");
+            }
+
+            // ───────── SA2：进入 Super ─────────
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
+            await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.IsSuperagent == true, 8000);
+            await Task.Delay(250);
+            var entered = await Dispatcher.UIThread.InvokeAsync(() => (
+                Ok: vm.ChatSurface?.IsSuperagent == true,
+                Surface: vm.IsSuperSurface,
+                Pill: vm.StatusPill,
+                Status: vm.StatusText,
+                Unread: vm.SuperagentUnread,
+                ComposerVisible: this.FindControl<Border>("ComposerShell")?.IsEffectivelyVisible == true,
+                StatusVisible: this.FindControl<Border>("ChatStatusPill")?.IsEffectivelyVisible == true,
+                Ready: vm.SuperagentReady));
+            Check("SA2/enter",
+                entered.Ok && entered.Surface && entered.ComposerVisible && entered.StatusVisible &&
+                entered.Pill.Length > 0 && entered.Unread == 0,
+                $"super={entered.Ok}/{entered.Surface} composer={entered.ComposerVisible} " +
+                $"statusPill={entered.StatusVisible} pill='{entered.Pill}' status='{entered.Status}' " +
+                $"unread={entered.Unread} ready={entered.Ready}");
+
+            // 以下为替身专属断言（SA3 草稿 / SA4 停止 / SA5 图标三态 / SA6 自动继续）。
+            // Live 档不跑：它们依赖替身回复与伪造的应用内时刻，真实模式只会浪费 token。
+            if (!live)
+            {
+            // ───────── SA3：草稿不串 ─────────
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "super-draft");
+            await Task.Delay(120);
+            Check("SA3/draft-super",
+                await Dispatcher.UIThread.InvokeAsync(() => vm.ChatSurface?.DraftText == "super-draft"),
+                $"draft='{await Dispatcher.UIThread.InvokeAsync(() => vm.ChatSurface?.DraftText ?? "")}'");
+
+            // 点回「当前活动工作区会话」：真实 ActivateSessionTab 路径（页签命令）。
+            var tab = await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.SessionTabs.FirstOrDefault(t => string.Equals(t.LocalId, localId, StringComparison.Ordinal)));
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSessionTabCommand.Execute(tab));
+            await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == false, 8000);
+            await Task.Delay(250);
+            var back = await Dispatcher.UIThread.InvokeAsync(() => (
+                Text: vm.InputText,
+                Local: vm.ChatSurface?.LocalId ?? "",
+                Super: vm.ChatSurface?.IsSuperagent ?? false,
+                CanSend: vm.CanSend,
+                ComposerEnabled: vm.ComposerInputEnabled));
+            Check("SA3/draft-return",
+                back.Text == "ws-draft" && !back.Super &&
+                string.Equals(back.Local, localId, StringComparison.Ordinal),
+                $"input='{back.Text}' expect='ws-draft' target='{back.Local}' expect='{localId}' " +
+                $"super={back.Super} canSend={back.CanSend} composerEnabled={back.ComposerEnabled}");
+
+            // 再进 Super：自己的草稿仍在（不会被工作区会话的草稿顶掉）。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
+            await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.IsSuperagent == true, 8000);
+            await Task.Delay(180);
+            Check("SA3/draft-restore",
+                await Dispatcher.UIThread.InvokeAsync(() => vm.InputText == "super-draft"),
+                $"input='{await Dispatcher.UIThread.InvokeAsync(() => vm.InputText)}' expect='super-draft'");
+
+            // ───────── SA4：发送与停止（替身 IChatClient，不触网） ─────────
+            var superRuntime = vm.ChatSurface;
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "probe-super-send");
+            await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+            var replied = await SuperagentProbeWaitAsync(() =>
+                _vm?.ChatSurface?.Rows.OfType<AssistantRow>()
+                    .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
+                20000);
+            var sendRows = await Dispatcher.UIThread.InvokeAsync(() => (
+                User: superRuntime?.Rows.OfType<UserRow>()
+                    .Any(u => u.Text == "probe-super-send") == true,
+                Assistant: superRuntime?.Rows.OfType<AssistantRow>()
+                    .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
+                Busy: superRuntime?.Busy == true));
+            Check("SA4/send", replied && sendRows.User && sendRows.Assistant && !sendRows.Busy,
+                $"userRow={sendRows.User} assistantRow={sendRows.Assistant} replied={replied} busy={sendRows.Busy}");
+
+            // 第二轮：替身阻塞，停止键取消在途回合。
+            SuperagentProbeInjection.Client.Block = true;
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "probe-super-block");
+            await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+            var busy = await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.Busy == true, 10000);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.CancelCommand.Execute(null));
+            var stopped = await SuperagentProbeWaitAsync(() =>
+                _vm?.ChatSurface is { Busy: false } surface &&
+                surface.Rows.OfType<SystemRow>().Any(s => s.Text.Contains("已取消当前回合", StringComparison.Ordinal)),
+                20000);
+            var afterStop = await Dispatcher.UIThread.InvokeAsync(() => (
+                Busy: superRuntime?.Busy == true,
+                CancelRow: superRuntime?.Rows.OfType<SystemRow>()
+                    .Any(s => s.Text.Contains("已取消当前回合", StringComparison.Ordinal)) == true));
+            Check("SA4/stop", busy && stopped && !afterStop.Busy && afterStop.CancelRow,
+                $"busyBeforeStop={busy} cancelRow={afterStop.CancelRow} busyAfter={afterStop.Busy}");
+            SuperagentProbeInjection.Client.Block = false;
+
+            // ───────── SA5：回报图标三态（短窗口观察窗） ─────────
+            // 回到工作区会话表面：会话行图标只在工作区页签上显示。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSessionTabCommand.Execute(tab));
+            await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == false, 8000);
+            await Task.Delay(150);
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.ProbeDispatchTtl(3);
+                vm.ProbeTrackDispatchedSession(localId);
+                vm.ProbeNoteDispatchedTurnEnded(localId, DispatchedTurnStatus.Completed, "探针回合已完成");
+            });
+            var waiting = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "⏳", 8000);
+            var waitingTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
+            Check("SA5/waiting", waiting && waitingTip.Contains("等待回报", StringComparison.Ordinal),
+                $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' tip='{waitingTip}'");
+
+            // 应用内输入落在观察窗内 → 已取消。
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                MainWindowViewModel.SuperagentTouchInput(DateTimeOffset.UtcNow));
+            var cancelled = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "⊘", 8000);
+            var cancelledTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
+            Check("SA5/cancelled", cancelled && cancelledTip.Contains("已取消回报", StringComparison.Ordinal),
+                $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' " +
+                $"tip='{cancelledTip}'");
+
+            // 再结束一轮：观察窗内无操作 → 已回报（同时触发回报写入与自动继续）。
+            var unreadBefore = await Dispatcher.UIThread.InvokeAsync(() => vm.SuperagentUnread);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.ProbeNoteDispatchedTurnEnded(localId, DispatchedTurnStatus.Completed, "第二段已完成"));
+            var reported = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "✓", 15000);
+            var reportedTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
+            Check("SA5/reported", reported && reportedTip.Contains("已回报", StringComparison.Ordinal),
+                $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' " +
+                $"tip='{reportedTip}'");
+
+            // ───────── SA6：自动继续不抢焦点 ─────────
+            var auto = await SuperagentProbeWaitAsync(() =>
+                _vm is { } v && v.SuperagentUnread > unreadBefore, 20000);
+            await Task.Delay(400);
+            var focus = await Dispatcher.UIThread.InvokeAsync(() => (
+                Super: vm.IsSuperSurface,
+                Local: vm.ChatSurface?.LocalId ?? "",
+                Unread: vm.SuperagentUnread));
+            Check("SA6/auto-continue",
+                auto && !focus.Super && string.Equals(focus.Local, localId, StringComparison.Ordinal),
+                $"unread {unreadBefore}->{focus.Unread} surface={focus.Super} target='{focus.Local}' " +
+                $"expect='{localId}'");
+
+            // 恢复默认观察窗时长（本进程内）。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeDispatchTtl(0));
+
+            // 收尾：先关掉临时工作区的会话。mock agent 以工作区为 cwd，进程不退会占住目录句柄，
+            // 后面删临时目录就会 IOException；这与验收无关，但要保证探针自己清干净。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.CloseSessionTabCommand.Execute(tab));
+            var closed = await SuperagentProbeWaitAsync(() =>
+                _vm is { } v && v.ProbeRowCount(localId) < 0, 15000);
+            Add($"[CLEANUP] close-session closed={closed}");
+            }
+            else
+            {
+                // ───────── SA4L：真实模型回合（消耗 token，只在人工触发时跑） ─────────
+                // 固定 prompt：要求先调 list_workspaces，再一句话回答数量；明确不建会话。
+                const string livePrompt = "只调用 list_workspaces 工具，然后用一句话说明工作区数量。不要创建会话。";
+                var liveRuntime = vm.ChatSurface;
+                var liveClock = Stopwatch.StartNew();
+                await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = livePrompt);
+                await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+                var deadline = Environment.TickCount64 + 120_000;
+                var sawUser = false;
+                var sawTool = false;
+                var sawAssistant = false;
+                var liveBusy = true;
+                while (Environment.TickCount64 < deadline)
+                {
+                    var snap = await Dispatcher.UIThread.InvokeAsync(() => (
+                        User: liveRuntime?.Rows.OfType<UserRow>()
+                            .Any(u => u.Text == livePrompt) == true,
+                        Tool: liveRuntime?.Rows.OfType<ToolRow>()
+                            .Any(t => t.Name.Contains("list_workspaces", StringComparison.OrdinalIgnoreCase)) == true,
+                        Assistant: liveRuntime?.Rows.OfType<AssistantRow>()
+                            .Any(a => a.Text.Trim().Length > 0) == true,
+                        Busy: liveRuntime?.Busy == true));
+                    sawUser = snap.User;
+                    sawTool = snap.Tool;
+                    sawAssistant = snap.Assistant;
+                    liveBusy = snap.Busy;
+                    if (sawUser && sawTool && sawAssistant && !snap.Busy) break;
+                    // 回合已收尾、助手已回复但没调工具：不必空等到 120 s，直接按失败判据收口。
+                    if (sawUser && sawAssistant && !snap.Busy) break;
+                    await Task.Delay(500);
+                }
+                // 未调工具时如实 fail，并在 detail 里给出最后可见行，便于判断模型行为。
+                var visible = await Dispatcher.UIThread.InvokeAsync(() =>
+                    string.Join(",", liveRuntime?.Rows.TakeLast(12).Select(row => row switch
+                    {
+                        UserRow => "user",
+                        AssistantRow a => $"assistant(len={a.Text.Length})",
+                        ToolRow t => "tool:" + t.Name + "(" + t.Status + ")",
+                        ThoughtRow => "thought",
+                        SystemRow s => "system:" + (s.Text.Length > 60 ? s.Text[..60] : s.Text),
+                        ErrorRow e => "error:" + (e.Text.Length > 60 ? e.Text[..60] : e.Text),
+                        _ => row.GetType().Name,
+                    }) ?? []));
+                Check("SA4L/live", sawUser && sawAssistant && sawTool,
+                    $"userRow={sawUser} assistantRow={sawAssistant} toolRow(list_workspaces)={sawTool} " +
+                    $"busy={liveBusy} elapsed={liveClock.Elapsed.TotalSeconds:0.0}s " +
+                    $"prompt='{livePrompt}' rows=[{visible}]");
+                Add($"[SA4L] finished elapsed={liveClock.Elapsed.TotalSeconds:0.0}s " +
+                    $"surface='{liveRuntime?.LocalId}' model='{liveRuntime?.ModelName}'");
+            }
+        }
+        catch (Exception ex)
+        {
+            Add($"[FATAL] {ex.GetType().Name}: {ex.Message}");
+            Add(ex.StackTrace ?? "");
+            failed++;
+        }
+        finally
+        {
+            if (live)
+            {
+                // Live 档：离开 Super 表面、投影回当前工作区（不建会话），再清临时存储根。
+                try { await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeLeaveSuperSurface()); }
+                catch (Exception ex)
+                {
+                    Add($"[CLEANUP] leave-super failed {ex.GetType().Name}: {ex.Message}");
+                }
+                await Task.Delay(300);
+                try { SuperagentProbeInjection.Reset(); } catch (Exception) { /* 无替身客户端 */ }
+                // 回合落盘在后台线程：等一拍再删临时存储根，避免句柄竞态。
+                await Task.Delay(800);
+                var liveStoreCleanup = SuperagentProbeInjection.Cleanup();
+                var back = await Dispatcher.UIThread.InvokeAsync(() => !vm.IsSuperSurface);
+                Add($"[CLEANUP] mode=live leaveSuper={back} store={liveStoreCleanup}");
+                Check("SA7/restore", back && (liveStoreCleanup is "deleted" or "absent"),
+                    $"superSurface={!back} store='{liveStoreCleanup}' cwd='{vm.Cwd}'");
+            }
+            else
+            {
+                // 回原工作区并删临时目录；探针注入与短窗口都在退出前复位。
+                try
+                {
+                    if (_vm is not null && !string.Equals(_vm.Cwd, original, StringComparison.OrdinalIgnoreCase) &&
+                        Directory.Exists(original))
+                    {
+                        await OpenWorkspaceInProcessAsync(original, null);
+                        await Task.Delay(600);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Add($"[CLEANUP] back-to-origin failed {ex.GetType().Name}: {ex.Message}");
+                }
+
+                try { WorkspaceLauncher.Forget(probeWs); } catch (Exception) { /* 注册表不可写 */ }
+                try { _vm?.RefreshWorkspacesCommand.Execute(null); } catch (Exception) { /* 退出前的刷新 */ }
+
+                // 自动驾驶心跳会短暂握住 .wci/todo/autopilot.lease.lock：先停调度器再删目录。
+                try { await vm.ProbeReleaseWorkspaceAsync(probeWs); } catch (Exception) { /* 已停止 */ }
+                var storeCleanup = SuperagentProbeInjection.Cleanup();
+                var deleted = SuperagentProbeTryDelete(probeWs);
+                Add($"[CLEANUP] workspace={probeWs} delete={deleted} store={storeCleanup}");
+                Check("SA7/restore",
+                    !string.Equals(_vm?.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&
+                    (deleted is "deleted" or "absent"),
+                    $"cwd='{_vm?.Cwd}' probeWsDir='{deleted}' store='{storeCleanup}'");
+            }
+
+            Add($"[SA9] RESULT: {(failed == 0 ? "PASS" : "FAIL")} pass={passed} fail={failed}");
+            Save();
+        }
+    }
+
+    // ───────────────────────────── 夹具与小工具 ─────────────────────────────
+
+    private static async Task<bool> SuperagentProbeWaitAsync(Func<bool?> condition, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        while (Environment.TickCount64 < deadline)
+        {
+            if (await Dispatcher.UIThread.InvokeAsync(condition) is true) return true;
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    private static string SuperagentProbeGlyph(MainWindowViewModel vm, string localId) =>
+        vm.SessionTabs.FirstOrDefault(t => string.Equals(t.LocalId, localId, StringComparison.Ordinal))
+            ?.ReportGlyph ?? "";
+
+    private static string SuperagentProbeTip(MainWindowViewModel vm, string localId) =>
+        vm.SessionTabs.FirstOrDefault(t => string.Equals(t.LocalId, localId, StringComparison.Ordinal))
+            ?.ReportTip ?? "";
+
+    /// <summary>只删本探针在 %TEMP% 下建的夹具目录；句柄还开着时留给退出后的外部清理。</summary>
+    private static string SuperagentProbeTryDelete(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var temp = Path.GetFullPath(Path.GetTempPath());
+        if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+            !full.Contains("coax-superagent-", StringComparison.Ordinal))
+            return "refused";
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            try
+            {
+                if (!Directory.Exists(full)) return "absent";
+                foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(file, FileAttributes.Normal);
+                Directory.Delete(full, recursive: true);
+                return "deleted";
+            }
+            catch (Exception ex)
+            {
+                if (attempt == 7) return "failed:" + ex.GetType().Name + ":" + ex.Message;
+                Thread.Sleep(300);
+            }
+        }
+        return "failed";
+    }
+}

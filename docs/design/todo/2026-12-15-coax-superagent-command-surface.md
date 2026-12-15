@@ -1,6 +1,7 @@
 # COAX Super agent 命令面补全（2026-12-15）
 
-> 状态：待实现（分批补全）。主文档：`todo/2026-12-15-coax-superagent-single-session.md`。
+> 状态：待实现（分批补全）。主文档：`todo/2026-12-15-coax-superagent-single-session.md`
+> （已复核修订，B0–B6；主文档与本文冲突时以主文档为准）。
 > 用户决定的授权口径：**会话 / Automation / 工作流 / TODO / 聊天全部免费**；终端执行、文件写入、工作区增删改、
 > SCM 写、设置修改需要「本轮授权」。Coax UI 类能力整体延后，先做基础闭环。
 
@@ -10,15 +11,51 @@
 |---|---|---|---|
 | 列出工作区 | `list_workspaces` | 免费 | label / path / active / busy / sessionCount |
 | 最近会话 | `list_recent_sessions(workspace, limit)` | 免费 | 只返回 id / title / updatedAt |
-| 新建会话 | `create_session(workspace, prompt)` | 免费 | 复用 `SessionController.CreateAsync` + `SendHostAsync`；首条消息即时发送 |
-| 列出 TODO | `list_todos(workspace, status, limit)` | 免费 | 只读元数据；`needs-you` 默认 |
+| 新建会话 | `create_session(workspace, prompt)` | 免费 | 复用 `SessionController.CreateAsync` + `Controller.SendAsync`；真实用户回合，首条消息即时发送 |
 | 发送消息 | `send_message(sessionId, text)` | 免费 | 对已存在会话追加用户消息并发送 |
 | 停止回合 | `stop_turn(sessionId)` | 免费 | 等价 Chat 停止按钮 |
+| 列出 TODO | `list_todos(workspace, status, limit)` | 免费 | 只读元数据；`needs-you` = `Blocked or Failed`（与 TODO 页分区一致） |
+| 读文件 | `read_file(workspace, path, maxBytes)` | 免费 | 只读，工作区根内；允许读密钥类文件 |
+| 列目录 | `list_dir(workspace, path)` | 免费 | 只读，只列一层 |
+| 搜索 | `grep(workspace, pattern, glob, maxResults)` | 免费 | 只读，默认跳过构建目录 |
+| 网络搜索 | `web_search(query, count, needContent, oriQuestion, localization)` | 免费 | 复用现有 `WebSearch`（DeepSeek Search API）；MCP 侧 `chatacp-tools/search` 已存在，Super 直接工具待接 |
 | 能力清单 | `coax_capabilities(domain?)` | 免费 | 注册表摘要 |
-| 执行命令 | `coax_do(name, params)` | 按命令 | 本批只登记免费域命令 |
+| 执行命令 | `coax_do(name, params)` | 按命令 | 本批只登记 P0 免费命令（会话新建 / 发送 / 停止 / 列出、TODO 只读列表） |
 | 注册表基础设施 | `CoaxCommandRegistry` | — | 显式登记、参数校验、UI 线程、审计 |
 
-P0 的验收闭环：识别工作区 → 建会话并发送 → 追问 / 停止 → 回答 TODO 现状。不做终端、文件写、UI 导航。
+P0 的验收闭环：识别工作区 → 建会话并发送 → 追问 / 停止 → 回答 TODO 现状 → 读文件 / 搜索 → 一次网络搜索。
+不做终端、文件写、UI 导航。
+
+## 1.1 网络搜索（MCP 已有；Superagent 直接工具待接）
+
+### 现状
+
+- 实现：`desktop/Coax.Desktop/Services/WebSearch.cs`，契约对齐 ChatACP `src/acp-module/bridge/search.ts`。
+- 协议：`POST <baseUrl>/v1/tools/search`，`Authorization: Bearer <apiKey>`，JSON 体
+  `{query, count, need_content, ori_question?, localization?}`。
+- 配置：`~/.chatacp/agents.json` 顶层 `search` 块：`baseUrl`（默认 `https://api.deepseek.com`）、`apiKey`、
+  `count`（默认 10，上限 50）、`needContent`（默认 false）、`localization`、`timeoutMs`（默认 60000，下限 1000）。
+  `baseUrl` 支持根域名、`…/v1`、完整 `…/tools/search` 三种写法。**apiKey 只在宿主进程内读取，不下发给 agent 进程。**
+- MCP 注入：`chatacp-tools` 的 `search` 工具（`McpBridge.ToolDefinitions` + `McpToolSurface.ToolsCoreAsync`）。
+  `WantedServers` 给 primary 下发 `chatacp-tools / chatacp-context / chatacp-workers / chatacp-todo`，
+  worker 下发 `chatacp-tools / chatacp-context`。未装配 `WebSearch` 时 `ToolEnabled("search")=false`，
+  `tools/list` 不广告、调用被拒。审计走 `.wci/host/mcp-audit.jsonl`（记录参数键与体积，不落 query 正文）。
+- 返回：`{query, count, results[]}`；单条结果字段 `rerank_score / title / url / snippet / summary / content /
+  site_name / site_icon / date / authority`。错误：`{error, message}`，code 为
+  `search-config | search-query | search-http | search-response | search-timeout | search-failed`。
+- 限制：`query` 1–128 字符（按 rune 计）；`count` 1–50；HTTP 401 / 402 / 429 错误文案带提示。
+
+### Superagent 直接工具（本批待接）
+
+- 工具名 `web_search`，与 MCP 的 `search` 同一实现（复用 `WebSearch.RunAsync`），不复制请求逻辑。
+- 参数与 MCP 一致：`query`（必填）、`count`、`needContent`、`oriQuestion`、`localization`。
+- 权限：免费（只读外部网络）。不做站点白名单；由模型自行判断是否搜索。
+- 装配：`SuperagentSession` 持有一个 `WebSearch` 实例（配置是全局 `agents.json`，与工作区无关）；
+  未配置 apiKey 时不向模型广告该工具，`coax_capabilities` 显示 `search: unavailable`；强制调用返回 `search-config`。
+- 结果注入：工具行只显示 `query / count / 耗时`；结果 JSON 作为工具结果回填，`needContent=true` 时按
+  单条 `content` 上限截断（建议 16 KB），避免一次搜索塞满上下文。
+- 验收：mock 替身断言参数与结果映射；真实档只做一次 `web_search`（与既有 `superagent-live` 同一纪律，人工触发、单轮）。
+- 不在本批：搜索结果的引用网站聚合、按域名去重、搜索历史面板。Super 行只保留 query/count。
 
 ## 2. P1：免费域补全（第二批）
 

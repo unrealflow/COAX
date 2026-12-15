@@ -233,7 +233,7 @@ public sealed class AnthropicMessagesChatClientTests
     }
 
     [Fact]
-    public async Task Sampling_And_Reasoning_Options_Are_Mapped()
+    public async Task Sampling_Options_Are_Mapped_When_Reasoning_Is_Off()
     {
         var body = await SendAndReadBodyAsync(new ChatOptions
         {
@@ -241,7 +241,6 @@ public sealed class AnthropicMessagesChatClientTests
             TopP = 0.9f,
             TopK = 40,
             StopSequences = ["<END>", "DONE"],
-            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.High },
         });
         Assert.Equal(0.2, body["temperature"]!.GetValue<double>(), 4);
         Assert.Equal(0.9, body["top_p"]!.GetValue<double>(), 4);
@@ -250,8 +249,7 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Equal(2, stops.Count);
         Assert.Equal("<END>", stops[0]!.GetValue<string>());
         Assert.Equal("DONE", stops[1]!.GetValue<string>());
-        Assert.Equal("enabled", body["thinking"]!["type"]!.GetValue<string>());
-        Assert.Equal(16384, body["thinking"]!["budget_tokens"]!.GetValue<int>());
+        Assert.Null(body["thinking"]);
 
         var disabled = await SendAndReadBodyAsync(new ChatOptions
         {
@@ -264,6 +262,59 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Null(absent["thinking"]);
         Assert.Null(absent["temperature"]);
         Assert.Null(absent["stop_sequences"]);
+    }
+
+    [Fact]
+    public async Task Thinking_Excludes_Sampling_Options()
+    {
+        var body = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Temperature = 0.2f,
+            TopP = 0.9f,
+            TopK = 40,
+            StopSequences = ["<END>"],
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.High },
+        });
+        Assert.Equal("enabled", body["thinking"]!["type"]!.GetValue<string>());
+        Assert.Null(body["temperature"]);
+        Assert.Null(body["top_p"]);
+        Assert.Null(body["top_k"]);
+
+        // stop_sequences 与 thinking 不冲突，仍然下发。
+        Assert.Single(body["stop_sequences"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task Thinking_Budget_Stays_Below_MaxTokens()
+    {
+        // 默认 max_tokens=8192，Medium 的 8192 必须下调到 8191。
+        var medium = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.Medium },
+        });
+        Assert.Equal(8192, medium["max_tokens"]!.GetValue<int>());
+        Assert.Equal(8191, medium["thinking"]!["budget_tokens"]!.GetValue<int>());
+
+        var capped = await SendAndReadBodyAsync(new ChatOptions
+        {
+            MaxOutputTokens = 2000,
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.High },
+        });
+        Assert.Equal(2000, capped["max_tokens"]!.GetValue<int>());
+        Assert.Equal(1999, capped["thinking"]!["budget_tokens"]!.GetValue<int>());
+
+        // 没有空间放下 budget 时给出可读错误，请求不发出。
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions
+            {
+                MaxOutputTokens = 1,
+                Reasoning = new ReasoningOptions { Effort = ReasoningEffort.Low },
+            }));
+        Assert.Contains("max_tokens", ex.Message, StringComparison.Ordinal);
+        Assert.Null(stub.Request);
     }
 
     [Fact]

@@ -825,9 +825,9 @@ public partial class MainWindowViewModel
         try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
         runtime.ProcessLease = null;
         runtime.ResetTranscript();
-        try { await runtime.Session.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
-        try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await runtime.Session!.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
+        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
     }
 
     private static async Task StopRuntimeAsync(WorkspaceRuntime? runtime)

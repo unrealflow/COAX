@@ -1,0 +1,162 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    顶层页面共用外壳：AutomationPageView / TodoPageView 通过各自 UserControl.Styles 里的
+    StyleInclude 引用同一份。页头、列表卡、工具按钮、状态胶囊、输入框与抽屉只在这里改一次。
+  -->
+  <Style Selector="TextBlock.pageTitle">
+    <Setter Property="FontSize" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.pageSub">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.meta">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="TextBlock.sectionHeader">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Margin" Value="0,14,0,8" />
+  </Style>
+  <Style Selector="TextBlock.itemTitle">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="TextBlock.itemDesc">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    <Setter Property="MaxLines" Value="2" />
+  </Style>
+  <Style Selector="TextBlock.blockReason">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxDanger}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
+  <Style Selector="Border.listCard">
+    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="14,11" />
+    <Setter Property="Margin" Value="0,0,0,8" />
+  </Style>
+  <Style Selector="Border.listCard:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+  </Style>
+  <Style Selector="Border.itemIcon">
+    <Setter Property="Width" Value="30" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+
+  <Style Selector="Button.tool">
+    <Setter Property="Height" Value="26" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.tool:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.tool.primary">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.tool.primary:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
+  </Style>
+
+  <!-- 可点的状态胶囊（自动化任务：开启 / 暂停）。 -->
+  <Style Selector="Button.statusPill">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="FontSize" Value="10.5" />
+  </Style>
+  <Style Selector="Button.statusPill.on">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Button.statusPill:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
+  </Style>
+  <Style Selector="Button.statusPill.on:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
+  </Style>
+
+  <!-- 只读状态 / 标签胶囊（TODO 状态、工作区名）。 -->
+  <Style Selector="Border.statusChip">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="7,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusChip.running">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+  <Style Selector="Border.statusChip.blocked">
+    <Setter Property="Background" Value="{DynamicResource CoaxDanger16}" />
+  </Style>
+  <Style Selector="Border.statusChip.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+  </Style>
+
+  <Style Selector="TextBox.field">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Padding" Value="9,6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="ComboBox.field">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="MinHeight" Value="30" />
+  </Style>
+  <Style Selector="TextBlock.fieldLabel">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Margin" Value="0,12,0,5" />
+  </Style>
+
+  <Style Selector="Border.pageDrawer">
+    <Setter Property="Width" Value="380" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Margin" Value="0,0,0,16" />
+  </Style>
+  <Style Selector="TextBlock.drawerTitle">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.drawerFooter">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+    <Setter Property="Padding" Value="16,10" />
+  </Style>
+</Styles>

@@ -184,6 +184,9 @@ public partial class MainWindow : Window
             RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(KeyDownEvent, (_, _) => MarkInput("key"),
             RoutingStrategies.Tunnel, handledEventsToo: true);
+        // Super 派发会话的回报观察窗只认窗口内输入（§3.6）：补上滚轮这一路。
+        AddHandler(PointerWheelChangedEvent, (_, _) => MarkInput("wheel"),
+            RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
         // 启动骨架（S0）：窗口首帧就是三栏，不再用整窗遮罩盖住半成品。
         // COAX_UI_SKELETON=0 保留旧路径（三栏延后到 VM 接管后再接回布局）。
         if (this.FindControl<Border>("StartupVeil") is { } startupVeil)

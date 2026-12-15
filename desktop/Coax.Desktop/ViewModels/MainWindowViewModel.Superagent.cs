@@ -1,0 +1,523 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
+using Coax.Desktop.Services.Ui;
+using CommunityToolkit.Mvvm.Input;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// Super agent 的全局会话（设计文档 §3.1 / §4.1）：窗口级「Chat 表面」槽位 + 会话运行时。
+/// <para>
+/// Super 运行时不进任何 <see cref="WorkspaceState.Sessions"/>、不走会话注册 / <c>Hook</c>、不占进程租约；
+/// 面板（文件树 / 源代码管理 / 终端 / TODO / 右栏页签）仍绑 <see cref="_state"/>，这里只换中栏会话流与输入栏。
+/// </para>
+/// <para>
+/// 本文件同时是 <see cref="ISuperagentToolHost"/> 的窗口实现：工具只经这里触达工作区与会话，
+/// 所有成员在 UI 线程调用（工具侧负责封送）。
+/// </para>
+/// </summary>
+public partial class MainWindowViewModel : ISuperagentToolHost
+{
+    /// <summary>Super 运行时的本地 id：不进工作区会话列表，只在窗口级槽位里。</summary>
+    private const string SuperLocalId = "super";
+
+    private const string SuperTitle = "Super agent";
+
+    /// <summary>新建会话的默认标题：首条 prompt 截断（自动标题到达后由现有管线替换）。</summary>
+    private const int SuperSessionTitleChars = 60;
+
+    private SessionRuntime? _superRuntime;
+    private bool _superSurfaceActive;
+    private SuperagentSession? _superSession;
+    private SuperagentStore? _superStore;
+    private SuperagentTools? _superTools;
+    private CoaxCommandRegistry? _superRegistry;
+
+    /// <summary>本轮已创建的会话数：工具与 <c>coax_do("session.create")</c> 共用（§1 每轮最多 1 个）。</summary>
+    private int _superCreateSessionCount;
+
+    /// <summary>
+    /// 中栏当前显示的会话：<c>_superSurfaceActive</c> 时是 Super 全局会话，否则是工作区活动会话。
+    /// <c>_activeSession</c> 语义不变（永远是 <see cref="WorkspaceState.ActiveSession"/>），
+    /// <see cref="WorkspaceState.SaveWorkspaceState"/> / 页签 / 复核回路不会把 Super 当成工作区会话。
+    /// </summary>
+    public SessionRuntime? ChatSurface => _superSurfaceActive ? _superRuntime : _activeSession;
+
+    /// <summary>中栏表面是否是 Super 全局会话。</summary>
+    public bool IsSuperSurface => _superSurfaceActive;
+
+    /// <summary>Super 会话已就绪（模型与凭据齐备）；未创建时为 false，输入禁用由 <see cref="ComposerInputEnabled"/> 承担。</summary>
+    public bool SuperagentReady => _superSession is { Available: true };
+
+    /// <summary>Super 表面未配置模型：发送键禁用，输入栏显示提示。</summary>
+    private bool SuperagentInputBlocked => _superSurfaceActive && _superSession is { Available: false };
+
+    /// <summary>输入框是否可编辑：Super 表面缺模型 / 凭据时禁用。</summary>
+    public bool ComposerInputEnabled => !SuperagentInputBlocked;
+
+    /// <summary>输入框占位文案：Super 表面缺模型时给出设置口径。</summary>
+    public string ComposerPlaceholderText => SuperagentInputBlocked
+        ? "Super agent 模型未配置：在 ~/.chatacp/agents.json 的 superagent.model 选择可用模型"
+        : "给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）";
+
+    /// <summary>Super 表面的未读数（入口标记用；跨工作区可见性由它承担）。</summary>
+    public int SuperagentUnread => _superRuntime?.Unread ?? 0;
+
+    public bool HasSuperagentUnread => SuperagentUnread > 0;
+
+    /// <summary>Super 表面且回合进行中：发送键禁用（不排队），停止键保留。</summary>
+    public bool IsSuperBusy => _superSurfaceActive && _superRuntime?.Busy == true;
+
+    // ───────────────────────────── 运行时装配 ─────────────────────────────
+
+    /// <summary>
+    /// <c>superagent.enabled</c>（默认 true）时启动即创建 / 恢复 Super 会话；不自动切表面。
+    /// TODO 监视由后续批次在同一个运行时上挂。
+    /// </summary>
+    internal void StartSuperagentIfEnabled()
+    {
+        if (!SuperagentPolicy.Read().Enabled) return;
+        EnsureSuperRuntime();
+    }
+
+    /// <summary>创建（或复用）Super 运行时、命令注册表、工具与回合运行时；恢复本地历史。</summary>
+    private SessionRuntime EnsureSuperRuntime()
+    {
+        if (_superRuntime is { } existing) return existing;
+
+        var runtime = CreateSuperRuntime();
+        RegisterSuperRuntime(runtime);
+
+        _superStore ??= SuperagentProbeInjection.CreateStore();
+        _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "superagent"));
+        _superTools = new SuperagentTools(this, _superRegistry);
+        CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
+        _superSession = new SuperagentSession(runtime, _ui, this, _superTools, _superStore,
+            OnSuperSessionChanged, line => AddLog(line, "superagent"),
+            onUserMessage: _superAutoContinue.OnUserMessage,
+            catalog: SuperagentProbeInjection.CatalogProvider,
+            clientFactory: SuperagentProbeInjection.ClientFactoryProvider);
+        runtime.StatusText = _superSession.Available
+            ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · 全局会话")
+            : "Super agent · 模型未配置";
+        OnPropertyChanged(nameof(SuperagentReady));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        return runtime;
+    }
+
+    /// <summary>回合运行时的状态 / 忙碌变化：页头与发送键按当前表面刷新。</summary>
+    private void OnSuperSessionChanged()
+    {
+        if (!_ui.CheckAccess())
+        {
+            _ui.Post(OnSuperSessionChanged);
+            return;
+        }
+        if (_superRuntime is not { } runtime) return;
+        ApplyRuntimeStatus(runtime);
+        SendCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(SuperagentReady));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        if (runtime.ModelName.Length > 0 && ReferenceEquals(ChatSurface, runtime)) ModelText = runtime.ModelName;
+    }
+
+    /// <summary>
+    /// 注册窗口级 Super 运行时：只订阅行集合（会话流由窗口渲染），
+    /// 不进入工作区会话列表、不经过 <c>Hook</c>、不占进程额度。
+    /// </summary>
+    internal void RegisterSuperRuntime(SessionRuntime runtime)
+    {
+        if (_superRuntime is { } existing && ReferenceEquals(existing, runtime)) return;
+        if (_superRuntime is { } previous) previous.Rows.CollectionChanged -= OnSuperRowsChanged;
+        _superRuntime = runtime;
+        runtime.Rows.CollectionChanged += OnSuperRowsChanged;
+    }
+
+    private void OnSuperRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_superRuntime is not { } runtime) return;
+        // 后台回合的新行点亮入口未读；正在看 Super 时不累计。
+        // 提示行（TODO / 回报）由 MarkSuperagentUnread 自己累计，这里跳过，避免同一行 +2。
+        if (e.Action == NotifyCollectionChangedAction.Add && runtime.Busy &&
+            e.NewItems is { } added && added.Cast<object>().Any(item => item is not SuperagentNoticeRow))
+            NoteSuperagentRowArrived(runtime);
+        OnRowsChanged(runtime, e);
+    }
+
+    /// <summary>入口（rail + 展开树）点击：把 Chat 切到 Super 会话；首次点击才创建运行时。</summary>
+    [RelayCommand]
+    private void ActivateSuperAgent()
+    {
+        if (_superSurfaceActive)
+        {
+            // 已在 Super 表面：只把滚动 / 选区交给视图，不重写任何一份草稿。
+            if (_superRuntime is { } current) SessionViewChanged?.Invoke(current);
+            return;
+        }
+
+        if (_activeSession is { } leaving)
+        {
+            CaptureLeavingState(leaving);
+            leaving.TrimInactive();
+        }
+
+        var runtime = EnsureSuperRuntime();
+        runtime.LastUsedAt = DateTimeOffset.UtcNow;
+        ShowSuperSurface(runtime);
+    }
+
+    /// <summary>
+    /// 离开 Super 表面（点工作区会话 / 切工作区）：草稿、滚动与页头状态写回 Super 运行时。
+    /// 必须在输入栏被换回工作区会话之前调用。
+    /// </summary>
+    internal void DeactivateSuperSurface()
+    {
+        if (!_superSurfaceActive) return;
+        _superSurfaceActive = false;
+        if (_superRuntime is { } runtime)
+        {
+            CaptureLeavingState(runtime);
+            runtime.TrimInactive();
+        }
+        OnPropertyChanged(nameof(IsSuperSurface));
+        OnPropertyChanged(nameof(IsSuperBusy));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        SendCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>首次进入 Super 表面时创建运行时：没有 ACP 连接，但有自己的草稿 / 队列 / 行预算。</summary>
+    private SessionRuntime CreateSuperRuntime()
+    {
+        var models = SuperagentModelCatalog.Load();
+        var selected = SuperagentModelCatalog.TryGet(SuperagentPolicy.Read().ModelKey ?? "")
+                       ?? models.FirstOrDefault();
+        return new SessionRuntime(_ui)
+        {
+            LocalId = SuperLocalId,
+            IsSuperagent = true,
+            Title = SuperTitle,
+            // 没有进程租约：用单会话常量作为独立字节上限，行预算 / 落盘路径照常生效。
+            StandaloneByteBudget = SessionMemoryBudget.PerSessionReservedBytes,
+            ModelName = selected?.DisplayName ?? "",
+            StatusPill = "就绪",
+            StatusText = models.Count == 0 ? "模型未配置" : "全局会话",
+            StatusState = "ready",
+        };
+    }
+
+    /// <summary>把中栏与输入栏投影到 Super 运行时（与 <c>ActivateSession</c> 切会话同口径）。</summary>
+    private void ShowSuperSurface(SessionRuntime runtime)
+    {
+        _superSurfaceActive = true;
+        Services.StartTrace.Mark($"super.activate local={runtime.LocalId}");
+        _session = null;
+
+        // 草稿 / 待发图片 / 浮层按表面换：重新点开时恢复上次的草稿与浏览位置。
+        SuperSurfaceRouting.EnterComposer(Composer, runtime);
+        PaletteOpen = false;
+        if (GoalOpen) GoalOpen = false;
+        OnPropertyChanged(nameof(HasSession));
+        OnPropertyChanged(nameof(IsSuperSurface));
+        OnPropertyChanged(nameof(IsSuperBusy));
+        OnPropertyChanged(nameof(SuperagentReady));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        Composer.ResetLiveUsageGate();
+        SetTurnUsage(runtime.TurnUsage);
+        Composer.AdoptQueue(runtime.Queue);
+        PlanEntries = runtime.PlanEntries;
+        PlanSummary = runtime.PlanSummary;
+        OnPropertyChanged(nameof(Rows));
+        OnPropertyChanged(nameof(DisplayRows));
+        OnPropertyChanged(nameof(IsTranscriptEmpty));
+        NotifyEarlierChanged();
+        NotifyGoalChanged();
+        NotifyOrchestratorPanel();
+        SessionText = runtime.LocalId;
+        ActiveSessionTitle = runtime.Title;
+        ApplyRuntimeStatus(runtime);
+        // 模型菜单来源按表面切换：Super 用模型目录的显示名，选择写回 agents.json 的 superagent.model。
+        ModelText = runtime.ModelName;
+        Composer.ReplaceModels(SuperModelInfos(), runtime);
+        ProjectCommands(runtime.Commands);
+        RefreshTrajectory();
+        SuperSurfaceRouting.MarkSeen(runtime);
+        OnPropertyChanged(nameof(SuperagentUnread));
+        OnPropertyChanged(nameof(HasSuperagentUnread));
+        UnreadCount = 0;
+        // 滚动位置随表面恢复；草稿 / 待发图片由 SuperSurfaceRouting.EnterComposer 换，页头由 ApplyRuntimeStatus 投影。
+        AtBottom = SuperSurfaceRouting.Restore(runtime).AtBottom;
+        SendCommand.NotifyCanExecuteChanged();
+        RefreshSessionTabs();
+        UpdateReplayBanner();
+        SessionViewChanged?.Invoke(runtime);
+    }
+
+    /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。</summary>
+    private async Task SendSuperagentAsync(string text)
+    {
+        if (_superSession is not { } session) return;
+        if (!session.Available)
+        {
+            ShowToast("Super agent 模型未配置：检查 ~/.grok/config.toml 或 .dsh/settings.yaml 的模型与 key");
+            return;
+        }
+        if (Composer.HasPendingImages)
+        {
+            Composer.ClearPendingImages();
+            ShowToast("Super 会话暂不支持图片：已忽略待发图片");
+        }
+        InputText = "";
+        if (_superRuntime is { } runtime) runtime.DraftText = "";
+        // 用户亲自发消息的清零由 SuperagentSession 在开回合时回调 _superAutoContinue（见 EnsureSuperRuntime）。
+        await session.SendAsync(text).ConfigureAwait(true);
+    }
+
+    /// <summary>Super 模型菜单的数据源：目录项映射成 ACP 模型条目（只用于显示名与选中回读）。</summary>
+    private static IReadOnlyList<GrokModelInfo> SuperModelInfos()
+    {
+        var models = SuperagentModelCatalog.Load();
+        var list = new List<GrokModelInfo>(models.Count);
+        foreach (var model in models)
+        {
+            list.Add(new GrokModelInfo(
+                ModelId: model.Key,
+                Name: model.DisplayName,
+                Description: null,
+                TotalContextTokens: model.ContextWindow,
+                AgentType: null,
+                SupportsReasoningEffort: false,
+                ReasoningEffort: null,
+                Efforts: [],
+                ContextWindows: []));
+        }
+        return list;
+    }
+
+    /// <summary>Super 表面模型菜单切换：写 <c>superagent.model</c>（存目录项 <c>Key</c>），下一轮生效。</summary>
+    private void ApplySuperModel(string displayName)
+    {
+        var model = SuperagentModelCatalog.Load().FirstOrDefault(m =>
+            string.Equals(m.DisplayName, displayName, StringComparison.Ordinal) ||
+            string.Equals(m.Key, displayName, StringComparison.Ordinal));
+        if (model is null)
+        {
+            ShowToast("Super agent 模型目录里没有该模型");
+            return;
+        }
+
+        SuperagentPolicy.SaveModel(model.Key);
+        _superSession?.RefreshModel();
+        if (_superRuntime is { } runtime)
+        {
+            runtime.ModelName = model.DisplayName;
+            runtime.StatusText = _superSession is { Available: false }
+                ? "Super agent · 模型未配置"
+                : "Super agent · " + model.DisplayName;
+            if (ReferenceEquals(ChatSurface, runtime)) ModelText = model.DisplayName;
+        }
+        OnPropertyChanged(nameof(SuperagentReady));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        SendCommand.NotifyCanExecuteChanged();
+        ShowToast($"Super agent 模型已切换为 {model.DisplayName}（下一轮生效）");
+    }
+
+    // ───────────────────────────── ISuperagentToolHost ─────────────────────────────
+
+    IUiDispatcher ISuperagentToolHost.Ui => _ui;
+
+    IReadOnlyList<SuperagentWorkspaceInfo> ISuperagentToolHost.SuperagentListWorkspaces()
+    {
+        var rows = Workspaces;
+        var list = new List<SuperagentWorkspaceInfo>(rows.Count);
+        foreach (var row in rows)
+        {
+            var state = Host?.Residents.TryGetValue(row.Path, out var resident) == true ? resident : null;
+            list.Add(new SuperagentWorkspaceInfo(
+                row.Path,
+                row.DisplayName,
+                string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), WorkspaceLauncher.Normalize(row.Path), StringComparison.OrdinalIgnoreCase),
+                state?.Sessions.Any(s => s.Busy) == true,
+                state?.Sessions.Count ?? 0));
+        }
+        return list;
+    }
+
+    string? ISuperagentToolHost.SuperagentResolveWorkspace(string workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace)) return null;
+        var wanted = workspace.Trim();
+        foreach (var row in Workspaces)
+        {
+            var full = WorkspaceLauncher.Normalize(row.Path);
+            if (full is null) continue;
+            if (string.Equals(full, WorkspaceLauncher.Normalize(wanted), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(row.DisplayName, wanted, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(WorkspaceLauncher.NameOf(new WorkspaceEntry { Path = full }), wanted,
+                    StringComparison.OrdinalIgnoreCase))
+                return full;
+        }
+        // 驻留但不在注册表里的工作区（外部打开过）：以驻留键兜底。
+        if (Host?.Residents.Keys.FirstOrDefault(key =>
+                string.Equals(key, WorkspaceLauncher.Normalize(wanted), StringComparison.OrdinalIgnoreCase)) is { } resident)
+            return resident;
+        return null;
+    }
+
+    async Task<SuperagentWorkspaceInfo?> ISuperagentToolHost.SuperagentEnterWorkspaceAsync(string workspace)
+    {
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path) return null;
+        if (!string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase))
+        {
+            if (Host is not { } host) return null;
+            WorkspaceLauncher.Remember(path);
+            var state = host.Ensure(path);
+            AttachWorkspace(state);
+            host.SetActive(state);
+        }
+        return WorkspaceInfoOf(path);
+    }
+
+    bool ISuperagentToolHost.SuperagentCanCreateSession => _superCreateSessionCount < 1;
+
+    void ISuperagentToolHost.SuperagentResetCreateLimit() => _superCreateSessionCount = 0;
+
+    async Task<SuperagentCreatedSessionInfo?> ISuperagentToolHost.SuperagentCreateSessionAsync(
+        string workspace, string prompt)
+    {
+        // 每轮最多 1 个（§1）：工具与 coax_do("session.create") 都从这里过。
+        if (_superCreateSessionCount >= 1)
+        {
+            AddLog("Super agent 本轮已创建过会话：限额 1 个/轮，请等本轮结束或用户发新消息", "superagent");
+            return null;
+        }
+        if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(workspace).ConfigureAwait(true) is null)
+            return null;
+        var state = _state;
+        var title = TruncateTitle(prompt);
+        // 与用户点击工作区新建完全同一条路径：真实用户回合由 autoRunPrompt 发出（host.IsActive 已为 true）。
+        var runtime = await SessionController.CreateAsync(SessionHost, state,
+            loadSessionId: null, title: title, autoRunPrompt: prompt).ConfigureAwait(true);
+        if (runtime is null) return null;
+        _superCreateSessionCount++;
+        var created = new SuperagentCreatedSessionInfo(
+            runtime.SessionId, runtime.LocalId, runtime.TrajectoryTitle, state.Cwd);
+        // 派发会话跟踪：每个助手回合结束开 5 分钟观察窗（结果回报）。
+        TrackDispatchedSession(state, runtime, title);
+        if (_superRuntime is { } super && !super.Replaying)
+            super.Rows.Add(new SystemRow($"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}）"));
+        return created;
+    }
+
+    async Task<bool> ISuperagentToolHost.SuperagentSendMessageAsync(string sessionId, string text)
+    {
+        if (FindRuntime(sessionId) is not { } runtime) return false;
+        if (runtime.Controller is not { } controller) return false;
+        await controller.SendAsync(text).ConfigureAwait(true);
+        return true;
+    }
+
+    async Task<bool> ISuperagentToolHost.SuperagentStopTurnAsync(string sessionId)
+    {
+        if (FindRuntime(sessionId) is not { } runtime) return false;
+        if (runtime.Session is not { } session) return false;
+        await session.CancelAsync().ConfigureAwait(true);
+        return true;
+    }
+
+    IReadOnlyList<SuperagentRecentSessionInfo> ISuperagentToolHost.SuperagentListRecentSessions(
+        string workspace, int limit)
+    {
+        var page = SessionDiscovery.ListSessions(workspace, null);
+        return page.Sessions
+            .Take(Math.Clamp(limit, 1, 20))
+            .Select(s => new SuperagentRecentSessionInfo(
+                s.SessionId,
+                string.IsNullOrWhiteSpace(s.Title) ? s.SessionId : s.Title,
+                DateTimeOffset.TryParse(s.UpdatedAt ?? s.CreatedAt, out var at) ? at : DateTimeOffset.MinValue))
+            .ToList();
+    }
+
+    IReadOnlyList<SuperagentTodoInfo> ISuperagentToolHost.SuperagentListTodos(
+        string workspace, string status, int limit)
+    {
+        var store = new TodoStore(workspace, log: message => AddLog(message, "superagent"));
+        var snapshot = store.Load();
+        if (snapshot.LoadError is not null)
+        {
+            AddLog("TODO 队列不可用：" + snapshot.LoadError, "superagent");
+            return [];
+        }
+
+        var includeAll = string.Equals(status, "all", StringComparison.OrdinalIgnoreCase);
+        TodoStatus? wanted = null;
+        if (!includeAll && !string.Equals(status, "needs-you", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var candidate in Enum.GetValues<TodoStatus>())
+            {
+                if (string.Equals(candidate.ToString(), status, StringComparison.OrdinalIgnoreCase))
+                {
+                    wanted = candidate;
+                    break;
+                }
+            }
+            if (wanted is null) return [];
+        }
+
+        return snapshot.Items
+            .Where(item => includeAll
+                || (wanted is { } single ? item.Status == single : TodoNeedsYou.IsNeedsYou(item.Status)))
+            .OrderBy(item => item.Status is TodoStatus.Done ? 1 : 0)
+            .ThenBy(item => item.Order)
+            .ThenBy(item => item.CreatedAt)
+            .Take(Math.Clamp(limit, 1, SuperagentTools.MaxTodos))
+            .Select(item => new SuperagentTodoInfo(
+                item.Id, item.EffectiveTitle, item.Status.ToString().ToLowerInvariant(),
+                item.UpdatedAt, item.BlockedReason))
+            .ToList();
+    }
+
+    private SessionRuntime? FindRuntime(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return null;
+        IEnumerable<SessionRuntime> sessions = Host is { } host
+            ? host.Residents.Values.SelectMany(state => state.Sessions)
+            : _state.Sessions;
+        return sessions.FirstOrDefault(r =>
+            string.Equals(r.SessionId, sessionId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.LocalId, sessionId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.LoadingSessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private SuperagentWorkspaceInfo WorkspaceInfoOf(string path)
+    {
+        var row = Workspaces.FirstOrDefault(r =>
+            string.Equals(WorkspaceLauncher.Normalize(r.Path), path, StringComparison.OrdinalIgnoreCase));
+        var state = Host?.Residents.TryGetValue(path, out var resident) == true ? resident : null;
+        return new SuperagentWorkspaceInfo(
+            path,
+            row?.DisplayName ?? Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar)),
+            string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase),
+            state?.Sessions.Any(s => s.Busy) == true,
+            state?.Sessions.Count ?? 0);
+    }
+
+    private static string TruncateTitle(string prompt)
+    {
+        var line = prompt.Replace('\r', ' ').Split('\n', 2)[0].Trim();
+        if (line.Length == 0) return "Super 派发的会话";
+        return line.Length <= SuperSessionTitleChars ? line : line[..SuperSessionTitleChars] + "…";
+    }
+}

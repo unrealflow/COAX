@@ -68,14 +68,14 @@ public partial class MainWindowViewModel
         {
             // 先排空队列再解除抑制：更新是批量排空的，若在 await 之后立刻清标志，
             // 还没应用的旧回放行会在之后漏进会话流。
-            await runtime.Controller.DrainAsync();
+            await runtime.Controller!.DrainAsync();
             runtime.SuppressReplay = false;
             runtime.Rows.Remove(notice);
             runtime.LoadingSessionId = "";
             runtime.ReplayCount = 0;
             runtime.Replaying = false;
             // 以返回 id 为准（Grok 的 load 顶层为空，真值在 _meta.sessionId）。
-            runtime.SessionId = runtime.Session.SessionId ?? sessionId;
+            runtime.SessionId = runtime.Session!.SessionId ?? sessionId;
             // 跨工作区交接只带 sessionId，标题由回放里的 SessionInfoUpdate 给。
             if (!string.IsNullOrWhiteSpace(title)) runtime.Title = title;
             runtime.Unread = 0;
@@ -128,7 +128,7 @@ public partial class MainWindowViewModel
     {
         await _ui.InvokeAsync(async () =>
         {
-            await runtime.Controller.DrainAsync();
+            await runtime.Controller!.DrainAsync();
             runtime.SuppressReplay = false;
             runtime.Replaying = false;
             runtime.ReplayCount = 0;
@@ -332,7 +332,7 @@ public partial class MainWindowViewModel
             case "model_changed":
                 if (Json.StrOf(note.Payload["update"] as JsonObject ?? note.Payload, "model_id") is { } id)
                 {
-                    var name = state?.Session.Models.FirstOrDefault(m => m.ModelId == id)?.Name ?? id;
+                    var name = state?.Session!.Models.FirstOrDefault(m => m.ModelId == id)?.Name ?? id;
                     if (state is not null) state.ModelName = name;
                     if (active)
                     {

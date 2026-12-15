@@ -27,7 +27,22 @@ public sealed class SessionRuntime
     /// <summary>本会话自己的实时用量节流门：后台回合的实时值不推进当前会话的去重基线。</summary>
     public ContextBudget.LiveUsageGate LiveUsageGate { get; } = new();
 
-    public required GrokSession Session { get; init; }
+    /// <summary>
+    /// 本会话的 ACP 连接。Super agent 的全局会话没有 ACP 连接（<see cref="IsSuperagent"/> 为 true 时为 null），
+    /// 读取它之前按表面判定。
+    /// </summary>
+    public GrokSession? Session { get; init; }
+
+    /// <summary>
+    /// 会话控制层（更新入队 / 排空 / 回放收尾）。Super 全局会话由自己的运行时驱动，这里为 null。
+    /// </summary>
+    public SessionController? Controller { get; set; }
+
+    /// <summary>
+    /// Super agent 的全局会话（设计文档 §3.1）：不进任何 <see cref="WorkspaceState.Sessions"/>、
+    /// 不走会话注册与 <c>Hook</c>、不占进程额度；只借用会话流的渲染与分页能力。
+    /// </summary>
+    public bool IsSuperagent { get; init; }
 
     /// <summary>
     /// 本会话的子代理生命周期（attempt_id + 通知序号去重）：
@@ -595,11 +610,19 @@ public sealed class SessionRuntime
     }
 
     /// <summary>
+    /// 独立字节上限：Super 全局会话不占进程租约，用这一份常量承接行预算（否则
+    /// <see cref="ReportMemoryUsage"/> 恒为 <see cref="long.MaxValue"/>，裁行路径永不触发）。
+    /// 0 表示该会话走进程租约。
+    /// </summary>
+    public long StandaloneByteBudget { get; init; }
+
+    /// <summary>
     /// 把本会话的实际正文占用上报进程额度：租约预留随用量升降，空闲会话因此让出字节额度。
     /// 返回租约实际授予的字节数；小于估算占用时由调用方继续裁行。
     /// </summary>
     private long ReportMemoryUsage(long chars)
     {
+        if (StandaloneByteBudget > 0) return StandaloneByteBudget;
         if (ProcessLease is not { } lease) return long.MaxValue;
         return lease.ReportBytes(EstimateBytes(chars, Rows.Count));
     }
@@ -855,12 +878,6 @@ public sealed class SessionRuntime
     public const int MaxToolBodyChars = Coax.Acp.SessionMemoryBudget.ToolBodyChars;
 
     /// <summary>
-    /// 该会话的控制层：更新入队 / 时间片排空 / 回放收尾 / 队列续跑都归它，
-    /// 创建运行时由视图模型注入（<see cref="SessionController"/>）。
-    /// </summary>
-    public SessionController Controller { get; set; } = null!;
-
-    /// <summary>
     /// 该会话自己的回合中输入队列：后台会话完成后排空它自己的队列，
     /// 不会把别的会话排队消息发到当前会话上。
     /// </summary>
@@ -1018,6 +1035,18 @@ public sealed partial class SessionTabRow : ObservableObject
 
     [ObservableProperty]
     private string _status = "空闲";
+
+    /// <summary>派发会话的回报状态图标（等待 / 取消 / 已回报，空 = 不显示）。</summary>
+    [ObservableProperty]
+    private string _reportGlyph = "";
+
+    /// <summary>回报状态悬停文案。</summary>
+    [ObservableProperty]
+    private string _reportTip = "";
+
+    public bool HasReport => ReportGlyph.Length > 0;
+
+    partial void OnReportGlyphChanged(string value) => OnPropertyChanged(nameof(HasReport));
 
     private string _tip;
 

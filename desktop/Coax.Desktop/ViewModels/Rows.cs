@@ -2714,6 +2714,53 @@ public sealed partial class ErrorRow(string text) : TranscriptRow
         new() { Kind = RowSnapshotKind.Error, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
+/// <summary>Super 提示行的动作：打开 TODO 页 / 打开回报文档。</summary>
+public enum SuperagentNoticeAction
+{
+    None,
+    Todo,
+    Report,
+}
+
+/// <summary>
+/// Super 会话提示行（设计文档 §3.4 / §3.6）：TODO「需你处理」与派发会话结果回报。
+/// 文案 + 一个可点动作；动作由宿主挂 <see cref="Activated"/> 后执行（先切工作区再开面板）。
+/// </summary>
+public sealed partial class SuperagentNoticeRow : TranscriptRow
+{
+    public SuperagentNoticeRow(string text, string? actionText = null,
+        SuperagentNoticeAction action = SuperagentNoticeAction.None, string? target = null)
+    {
+        Text = text;
+        ActionText = actionText ?? "";
+        Action = action;
+        Target = target ?? "";
+    }
+
+    public string Text { get; }
+
+    public string ActionText { get; }
+
+    public SuperagentNoticeAction Action { get; }
+
+    /// <summary>动作目标：TODO 页为工作区 cwd，回报文档为绝对路径。</summary>
+    public string Target { get; }
+
+    public bool HasAction => Action != SuperagentNoticeAction.None && Target.Length > 0;
+
+    public event Action<SuperagentNoticeRow>? Activated;
+
+    [RelayCommand]
+    private void Activate() => Activated?.Invoke(this);
+
+    public override int EstimatedChars => Text.Length + ActionText.Length;
+
+    public override string Role => "system";
+
+    public override RowSnapshot? Snapshot() =>
+        new() { Kind = RowSnapshotKind.System, Seq = Seq, Text = Text, Chars = EstimatedChars };
+}
+
 // ───────────────────────────── 卡片：权限 / 提问 ─────────────────────────────
 
 public sealed partial class PermissionOptionViewModel : ObservableObject

@@ -635,8 +635,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _rowStatsTimer.Start();
         CaptureRowModelStats();
         // 内存兜底：有回合进行时跳过；空闲且私有提交超过高水位时做一次带 LOH 压缩的 gen2 回收。
-        MemoryGuard.Busy = () => _activeSession?.Busy == true || ReplayActive;
+        MemoryGuard.Busy = () => _activeSession?.Busy == true || _superRuntime?.Busy == true || ReplayActive;
         MemoryGuard.Start();
+        // Super agent 全局会话：enabled 默认 true，启动即恢复本地历史（不自动切表面）。
+        StartSuperagentIfEnabled();
+        // TODO 监视 / 派发结果观察窗与 Super 的自动拉起解耦：关掉也照常提示。
+        StartSuperagentMonitor();
         StartTrace.Mark($"vm.ctor.end {ctorClock.Elapsed.TotalMilliseconds:0.0}");
     }
 
@@ -718,25 +722,25 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         set => _state.ActiveSession = value;
     }
 
-    /// <summary>当前活动会话的 agent 侧 sessionId（无会话 / 未就绪时为空）；L8 持久化用。</summary>
-    public string? ActiveSessionId => _activeSession?.SessionId is { Length: > 0 } id ? id : null;
+    /// <summary>中栏当前显示的会话的 agent 侧 sessionId（无会话 / 未就绪时为空）；L8 持久化用。</summary>
+    public string? ActiveSessionId => ChatSurface?.SessionId is { Length: > 0 } id ? id : null;
 
     /// <summary>
-    /// 是否有活动会话。中栏页头据此在空态 40 与会话态 76 之间切换，
+    /// 中栏是否有会话。中栏页头据此在空态 40 与会话态 76 之间切换，
     /// 并决定 Chat / Trajectory 页签是否出现（dsh 的空会话页头同样只有一行标题）。
     /// </summary>
-    public bool HasSession => _activeSession is not null;
+    public bool HasSession => ChatSurface is not null;
 
-    /// <summary>当前会话是否仍在回放历史（探针等待 session/load 收尾用）。</summary>
-    public bool IsReplaying => _activeSession?.Replaying == true;
+    /// <summary>中栏会话是否仍在回放历史（探针等待 session/load 收尾用）。</summary>
+    public bool IsReplaying => ChatSurface?.Replaying == true;
 
     /// <summary>Apply 期间指向被更新的会话：后台会话的流写进自己的集合。</summary>
     private SessionRuntime? _renderTarget;
 
     private static readonly ObservableCollection<TranscriptRow> EmptyRows = [];
 
-    /// <summary>当前会话的全量行（绑定的是分页视图 <see cref="DisplayRows"/>）。</summary>
-    public ObservableCollection<TranscriptRow> Rows => _activeSession?.Rows ?? EmptyRows;
+    /// <summary>中栏会话的全量行（绑定的是分页视图 <see cref="DisplayRows"/>）；Super 表面接自己的运行时。</summary>
+    public ObservableCollection<TranscriptRow> Rows => ChatSurface?.Rows ?? EmptyRows;
 
     /// <summary>写入目标的全量行：Apply 处理后台会话时不能落到当前视图的集合。</summary>
     private ObservableCollection<TranscriptRow> CurrentRows => RenderState?.Rows ?? EmptyRows;
@@ -942,7 +946,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public string InputText { get => Composer.InputText; set => Composer.InputText = value; }
     public InputHistory InputHistory => Composer.InputHistory;
     public InputHistory WorkerInputHistory => Composer.WorkerInputHistory;
-    public bool CanSend => Composer.CanSend;
+    /// <summary>
+    /// 发送键可执行性：草稿非空；Super 表面回合进行中或模型未配置时禁用（不排队），停止键仍在。
+    /// ACP 会话的排队语义不变。
+    /// </summary>
+    public bool CanSend => Composer.CanSend && !IsSuperBusy && !SuperagentInputBlocked;
     public string SendTip => Composer.SendTip;
     public bool HasDraft => Composer.HasDraft;
 
@@ -1126,22 +1134,25 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     string IComposerHost.Cwd => Cwd;
     bool IComposerHost.IsBusy => IsBusy;
     bool IComposerHost.IsApplyingState => _applyingState;
-    SessionRuntime? IComposerHost.ActiveSession => _activeSession;
-    GrokSession? IComposerHost.Session => _session;
-    ContextBudget.LiveUsageGate? IComposerHost.LiveUsageGate => (_renderTarget ?? _activeSession)?.LiveUsageGate;
+    SessionRuntime? IComposerHost.ActiveSession => ChatSurface;
+    GrokSession? IComposerHost.Session => ChatSurface?.Session;
+    ContextBudget.LiveUsageGate? IComposerHost.LiveUsageGate => (_renderTarget ?? ChatSurface)?.LiveUsageGate;
     ObservableCollection<ImageAttachment> IComposerHost.IdleImages => _state.PendingImages;
     IReadOnlyList<SessionRuntime> IComposerHost.SessionRuntimes => _sessionRuntimes;
+    bool IComposerHost.IsSuperSurface => IsSuperSurface;
+    string? IComposerHost.SuperModelName => _superRuntime?.ModelName;
     void IComposerHost.Post(Action action) => Post(action);
     void IComposerHost.PostLoaded(Action action) => _ui.Post(action, UiDispatchPriority.Loaded);
     void IComposerHost.ShowToast(string text) => ShowToast(text);
     void IComposerHost.AddLog(string text, string category) => AddLog(text, category);
     void IComposerHost.SetModelText(string value) => ModelText = value;
+    void IComposerHost.ApplySuperModel(string displayName) => ApplySuperModel(displayName);
     void IComposerHost.NotifyCanSendChanged() => SendCommand.NotifyCanExecuteChanged();
 
     // ── ISessionStreamHost：会话流的窗口侧接线 ──
 
     IUiDispatcher ISessionStreamHost.Ui => _ui;
-    SessionRuntime? ISessionStreamHost.ActiveSession => _activeSession;
+    SessionRuntime? ISessionStreamHost.ActiveSession => ChatSurface;
     bool ISessionStreamHost.ShowThinking => ShowThinking;
     bool ISessionStreamHost.ReplayActive => ReplayActive;
     void ISessionStreamHost.RequestNewTail() => RequestNewTail();
@@ -1167,7 +1178,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     void IComposerHost.OnComposerTextChanged(string value)
     {
         // 草稿按会话记：setter 每敲一次就同步到当前会话，切换标签 / 工作区时不丢也不串。
-        if (!_applyingState && _activeSession is { } draftOwner) draftOwner.DraftText = value;
+        if (!_applyingState && ChatSurface is { } draftOwner) draftOwner.DraftText = value;
         // 输入以 “/” 开头时自动展开命令面板（对齐 ChatACP 的 slash palette）。
         if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
         else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
@@ -1994,7 +2005,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                         }));
             // leader 共享实例的连接状态只在日志里看不到，补进悬停提示（审计 D-20）。
             if (_state.ActiveSession is { } leaderSession
-                && leaderSession.Session.LeaderAddress is { Length: > 0 } address)
+                && leaderSession.Session?.LeaderAddress is { Length: > 0 } address)
                 tip += Environment.NewLine + "leader 共享实例：" + address + LeaderOwnerText(leaderSession);
             return tip;
         }
@@ -2007,8 +2018,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private string LeaderOwnerText(SessionRuntime runtime)
     {
         var store = runtime.LeaderClaims ?? _state.LeaderClaims;
-        var sessionId = runtime.Session.SessionId;
-        var cwd = runtime.LeaderClaimCwd ?? runtime.Session.LoadedCwd ?? runtime.Session.Cwd;
+        var sessionId = runtime.Session!.SessionId;
+        var cwd = runtime.LeaderClaimCwd ?? runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
         if (store is null || string.IsNullOrEmpty(sessionId)) return "";
         try
         {

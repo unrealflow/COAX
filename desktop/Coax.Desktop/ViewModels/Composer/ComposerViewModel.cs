@@ -28,6 +28,15 @@ public interface IComposerHost
 
     SessionRuntime? ActiveSession { get; }
 
+    /// <summary>中栏表面是否是 Super 全局会话（模型菜单与推理强度按表面切换）。</summary>
+    bool IsSuperSurface { get; }
+
+    /// <summary>Super 表面当前选中的模型显示名；ACP 表面为 null。</summary>
+    string? SuperModelName { get; }
+
+    /// <summary>Super 表面切换模型：写 <c>superagent.model</c>，下一轮生效。</summary>
+    void ApplySuperModel(string displayName);
+
     /// <summary>活动会话的 ACP 连接（模型 / 命令清单 / 输入历史都从它读）。</summary>
     GrokSession? Session { get; }
 
@@ -326,10 +335,17 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private async Task ApplyModelAsync(string? name)
     {
+        if (_host.IsSuperSurface)
+        {
+            // Super 没有 ACP session/set_model：选择写回 agents.json，下一轮生效（同值不重复写盘）。
+            if (string.IsNullOrWhiteSpace(name) ||
+                string.Equals(_host.SuperModelName, name, StringComparison.Ordinal)) return;
+            _host.ApplySuperModel(name);
+            return;
+        }
         // 回包写回发起时那条会话：await 期间切走，不能把 A 的模型写进 B 的页头。
         var runtime = _host.ActiveSession;
-        if (runtime is null || runtime.Session.SessionId is null || string.IsNullOrWhiteSpace(name)) return;
-        var session = runtime.Session;
+        if (runtime?.Session is not { } session || session.SessionId is null || string.IsNullOrWhiteSpace(name)) return;
         var model = session.Models.FirstOrDefault(m =>
             string.Equals(m.Name, name, StringComparison.Ordinal) ||
             string.Equals(m.ModelId, name, StringComparison.Ordinal));
@@ -370,10 +386,17 @@ public sealed partial class ComposerViewModel : ObservableObject
         SelectedModel = wanted;
     }
 
-    /// <summary>按当前会话的模型 id / 文案从 <see cref="Models"/> 里取应选中的名字；取不到用第一项。</summary>
+    /// <summary>按当前表面 / 会话的模型 id / 文案从 <see cref="Models"/> 里取应选中的名字；取不到用第一项。</summary>
     private string ResolveModelSelection()
     {
         if (Models.Count == 0) return "";
+        if (_host.IsSuperSurface)
+        {
+            // Super：选中项就是模型目录里那一项的显示名（写坏的配置回落到第一项）。
+            return _host.SuperModelName is { Length: > 0 } superName && Models.Contains(superName)
+                ? superName
+                : Models[0];
+        }
         var id = _host.Session?.CurrentModelId;
         return
             _host.Session?.Models.FirstOrDefault(m => string.Equals(m.ModelId, id, StringComparison.Ordinal))?.Name
@@ -402,9 +425,10 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
     }
 
-    /// <summary>当前模型的信息（<c>_meta</c> 里的上下文窗口与推理强度取值域）。</summary>
+    /// <summary>当前模型的信息（<c>_meta</c> 里的上下文窗口与推理强度取值域）；Super 没有 ACP <c>_meta</c>。</summary>
     private GrokModelInfo? CurrentModelInfo()
     {
+        if (_host.IsSuperSurface) return null;
         var models = _host.Session?.Models;
         if (models is null || models.Count == 0) return null;
         var id = _host.Session!.CurrentModelId;
@@ -423,6 +447,15 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// </summary>
     public void SyncModelMeta()
     {
+        if (_host.IsSuperSurface)
+        {
+            // Super 的推理强度尚未进命令面（§3.5 只定义模型菜单）：整组隐藏，避免拿 ACP 的空域误导。
+            ReasoningEfforts.Clear();
+            HasReasoningEffort = false;
+            OnPropertyChanged(nameof(ContextDonutPercent));
+            OnPropertyChanged(nameof(ContextDonutTitle));
+            return;
+        }
         var info = CurrentModelInfo();
         var efforts = EffortsOf(info);
         ReasoningEfforts.Clear();
@@ -447,9 +480,9 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>会话级推理强度：文档口径 <c>session/set_config_option{configId:"reasoning_effort"}</c>。</summary>
     private async Task ApplyReasoningEffortAsync(string? label)
     {
+        if (_host.IsSuperSurface) return; // Super 的推理强度不在本批命令面
         var runtime = _host.ActiveSession;
-        if (_effortSync || runtime is null || string.IsNullOrWhiteSpace(label)) return;
-        var session = runtime.Session;
+        if (_effortSync || runtime?.Session is not { } session || string.IsNullOrWhiteSpace(label)) return;
         var efforts = EffortsOf(CurrentModelInfo());
         var effort = efforts.FirstOrDefault(e =>
             string.Equals(LabelOf(e), label, StringComparison.Ordinal) ||

@@ -142,6 +142,8 @@ public partial class MainWindow : Window
             catch (Exception) { /* 退出期竞态 */ }
             // 注册表是窗口级的：关窗最后统一停计时器并清句柄（运行项已在 ShutdownAllAsync 里请求停止）。
             _vm?.StopAgentRunPage();
+            // Super 监视与观察窗：进程退出丢弃未完成的回报窗，不补报。
+            try { _vm?.StopSuperagentMonitor(); } catch (Exception) { /* 退出期竞态 */ }
         try { _vm?.AgentTerminals.Dispose(); } catch (Exception) { /* 退出期竞态 */ }
             ExitTrace.Mark("close.cleanup.done");
 
@@ -432,6 +434,8 @@ public partial class MainWindow : Window
         MemoryGuard.NoteActivity();
         // TODO 自动驾驶的「COAX 内交互」源：OS 探测失败时也能判定应用正在被使用。
         Coax.Desktop.Services.Todo.UserActivityProbe.Shared.Touch();
+        // Super 回报观察窗：只认应用内输入时间戳（不混入 OS 级 Idle）。
+        Coax.Desktop.Services.Superagent.SuperagentInputClock.Shared.Touch();
         if (!StartTrace.Enabled) return;
         var entered = Environment.TickCount64;
         Dispatcher.UIThread.Post(

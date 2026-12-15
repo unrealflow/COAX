@@ -726,8 +726,8 @@ public partial class MainWindowViewModel
         });
         old.ProcessLease?.Dispose();
         old.ProcessLease = null;
-        try { await old.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await old.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         Post(() =>
         {
             if (!ReferenceEquals(workspace, _state)) return;
@@ -811,8 +811,8 @@ public partial class MainWindowViewModel
         ReleaseLeaderSession(victim);
         victim.ProcessLease?.Dispose();
         victim.ProcessLease = null;
-        try { await victim.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await victim.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await victim.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await victim.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         var label = victim.TrajectoryTitle;
         Post(() =>
         {
@@ -896,12 +896,12 @@ public partial class MainWindowViewModel
     /// </summary>
     public void ClaimLeaderSession(SessionRuntime runtime)
     {
-        var sessionId = runtime.Session.SessionId;
+        var sessionId = runtime.Session!.SessionId;
         var store = _state.LeaderClaims;
-        if (store is null || runtime.Session.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
+        if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
         // session/load 后真实 cwd 可能与启动 cwd 不同（跨工作区交接）：claim 键必须跟它走，
         // 否则两个窗口各写一份 owner、同时驱动同一 leader 会话（审计 D-04）。
-        var cwd = runtime.Session.LoadedCwd ?? runtime.Session.Cwd;
+        var cwd = runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
         var previousCwd = runtime.LeaderClaimCwd;
         if (!string.IsNullOrEmpty(previousCwd) && !string.Equals(previousCwd, cwd, StringComparison.Ordinal))
         {
@@ -1054,7 +1054,7 @@ public partial class MainWindowViewModel
         });
         try
         {
-            await runtime.Session.DetachLeaderAsync("takeover by " + byWindowId).ConfigureAwait(false);
+            await runtime.Session!.DetachLeaderAsync("takeover by " + byWindowId).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1068,12 +1068,12 @@ public partial class MainWindowViewModel
     {
         runtime.LeaderClaimWatch?.Dispose();
         runtime.LeaderClaimWatch = null;
-        var sessionId = runtime.Session.SessionId;
+        var sessionId = runtime.Session!.SessionId;
         var store = runtime.LeaderClaims ?? _state.LeaderClaims;
         runtime.LeaderClaims = null;
-        if (store is null || runtime.Session.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
+        if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
         // 按登记时的键释放（载入后的真实 cwd 可能与启动 cwd 不同）。
-        var claimCwd = runtime.LeaderClaimCwd ?? runtime.Session.LoadedCwd ?? runtime.Session.Cwd;
+        var claimCwd = runtime.LeaderClaimCwd ?? runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
         runtime.LeaderClaimCwd = null;
         try { store.Release(sessionId, claimCwd); }
         catch (Exception ex) { AddLog($"leader 会话归属释放失败（{sessionId}）：{ex.Message}", "agent"); }
@@ -1081,7 +1081,24 @@ public partial class MainWindowViewModel
     }
 
 
-    /// <summary>切到某个会话：只换视图，连接与会话流留在原处继续收流。</summary>
+    /// <summary>
+    /// 离场会话收下草稿、滚动与页头状态；切会话与切 Super 表面共用同一口径。
+    /// 调用时输入栏必须仍显示该会话（<see cref="ChatSurface"/> 指向它）。
+    /// </summary>
+    private void CaptureLeavingState(SessionRuntime runtime)
+    {
+        SuperSurfaceRouting.Capture(runtime, new SurfaceSnapshot(
+            InputText, AtBottom, StatusPill, StatusText, StatusState,
+            UsageText, IsBusy, ActiveSessionTitle, Composer.TurnUsage));
+        // id 以 ACP 连接返回的为准；页头文本可能已被 agent 推来的标题替换。
+        if (runtime.Session?.SessionId is { Length: > 0 } sessionId) runtime.SessionId = sessionId;
+    }
+
+    /// <summary>
+    /// 切到某个会话：只换视图，连接与会话流留在原处继续收流。
+    /// 页签（<see cref="ActivateSessionTab"/>）、左栏（<see cref="ActivateAgent"/>）、历史、CLI goto 与
+    /// 从 Super 表面点回会话都汇到这一处；换输入栏统一走 <see cref="ProjectSessionSurface"/>。
+    /// </summary>
     public void ActivateSession(SessionRuntime runtime)
     {
         if (!_sessionRuntimes.Contains(runtime)) return;
@@ -1091,35 +1108,51 @@ public partial class MainWindowViewModel
             return;
         }
         StartTrace.Mark($"session.activate {runtime.LocalId} title={runtime.TrajectoryTitle}");
+        // 点任何工作区会话都离开 Super 表面；Super 的草稿 / 滚动在换输入栏之前收下。
+        var wasSuper = _superSurfaceActive;
+        DeactivateSuperSurface();
         if (ReferenceEquals(runtime, _activeSession))
         {
+            if (wasSuper)
+            {
+                // 从 Super 表面点回当前工作区会话：与普通切会话同一条投影。草稿 / 待发图片 / 队列 /
+                // 输入历史都换成这条会话自己的，Super 的半句话不会留在它的输入框里。
+                ProjectSessionSurface(runtime);
+                SessionViewChanged?.Invoke(runtime);
+            }
             RefreshSessionTabs();
             return;
         }
 
-        if (_activeSession is { } old)
+        if (_activeSession is { } old && !wasSuper)
         {
-            old.DraftText = InputText;
-            old.AtBottom = AtBottom;
-            old.StatusPill = StatusPill;
-            old.StatusText = StatusText;
-            old.StatusState = StatusState;
-            old.UsageText = UsageText;
-            old.Busy = IsBusy;
-            old.Title = ActiveSessionTitle;
-            // id 以 ACP 连接返回的为准；页头文本可能已被 agent 推来的标题替换。
-            if (old.Session.SessionId is { Length: > 0 } oldSessionId) old.SessionId = oldSessionId;
-            // 圆环随会话走：切走前把当前用量留在原会话上。
-            old.TurnUsage = Composer.TurnUsage;
+            // 从 Super 表面切来时 ACP 那份草稿 / 状态在切走那一刻已经写过，不能拿 Super 的输入覆盖它。
+            CaptureLeavingState(old);
             // 后台会话只留最近一段：切回来仍能接着往上翻，旧画面不再占着整份正文与工具输出。
             old.TrimInactive();
         }
+        else if (_activeSession is { } inactive)
+        {
+            inactive.TrimInactive();
+        }
 
         _activeSession = runtime;
+        UiMessages.SessionActivated(runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId, runtime.Session!.SessionId);
+        ProjectSessionSurface(runtime);
+        RefreshSessionTabs();
+        SessionViewChanged?.Invoke(runtime);
+    }
+
+    /// <summary>
+    /// 把一个工作区会话投影到中栏 / 输入栏 / 页头：普通切会话与从 Super 点回同一会话共用这一份收口。
+    /// 输入栏必须经 <see cref="SuperSurfaceRouting.EnterComposer"/> 换面，否则 Super 的草稿会留在
+    /// 工作区会话的输入框里、回车发错目标，并在下次切走时覆盖该会话自己的草稿。
+    /// </summary>
+    private void ProjectSessionSurface(SessionRuntime runtime)
+    {
         _session = runtime.Session;
-        UiMessages.SessionActivated(runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId, runtime.Session.SessionId);
         // 草稿 / 待发图片 / 浮层都按会话换：输入框恢复这条会话自己的内容，A 的半句话不会发到 B。
-        Composer.SwitchToSession(runtime);
+        SuperSurfaceRouting.EnterComposer(Composer, runtime);
         PaletteOpen = false;
         if (GoalOpen) GoalOpen = false;
         OnPropertyChanged(nameof(HasSession));
@@ -1141,7 +1174,7 @@ public partial class MainWindowViewModel
         ActiveSessionTitle = runtime.Title;
         ApplyRuntimeStatus(runtime);
 
-        Composer.ReplaceModels(runtime.Session.Models, runtime);
+        Composer.ReplaceModels(runtime.Session is { } session ? session.Models : [], runtime);
         ProjectCommands(runtime.Commands);
         SyncSessionAgent(runtime);
 
@@ -1149,10 +1182,8 @@ public partial class MainWindowViewModel
         runtime.Unread = 0;
         UnreadCount = 0;
         AtBottom = runtime.AtBottom;
-        RefreshSessionTabs();
         // 切到 / 切离一个正在回放的会话：浮条跟着当前会话走。
         UpdateReplayBanner();
-        SessionViewChanged?.Invoke(runtime);
     }
 
     /// <summary>
@@ -1168,10 +1199,10 @@ public partial class MainWindowViewModel
         QuotaTooltip = "订阅额度：agent 启动后读取";
     }
 
-    /// <summary>把运行时的状态档映射到页头（只对当前会话调用）。</summary>
+    /// <summary>把运行时的状态档映射到页头（只对中栏当前表面调用）。</summary>
     public void ApplyRuntimeStatus(SessionRuntime runtime)
     {
-        if (!ReferenceEquals(runtime, _activeSession)) return;
+        if (!ReferenceEquals(runtime, ChatSurface)) return;
         StatusPill = runtime.StatusPill;
         StatusText = runtime.StatusText;
         StatusState = runtime.StatusState;
@@ -1199,7 +1230,7 @@ public partial class MainWindowViewModel
     /// 旧实现每次清空重填，标签条整体重建，左栏 agent 列表也跟着换一批对象，
     /// 会话切换与忙碌态更新都要白付一次整表布局。
     /// </summary>
-    private static void RefreshSessionTabsFor(WorkspaceState state)
+    private void RefreshSessionTabsFor(WorkspaceState state)
     {
         var tabs = state.SessionTabs;
         var existing = new Dictionary<string, SessionTabRow>(tabs.Count, StringComparer.Ordinal);
@@ -1232,6 +1263,7 @@ public partial class MainWindowViewModel
             row.Tip = runtime.SessionId.Length > 0
                 ? $"{runtime.LocalId} · {runtime.SessionId}"
                 : runtime.LocalId;
+            ApplyDispatchReportState(row, state.Cwd, runtime.LocalId);
         }
 
         // 已关闭的会话语义行从尾部删（前面已按新顺序排好）。
@@ -1259,6 +1291,7 @@ public partial class MainWindowViewModel
         row.IsBusy = runtime.Busy;
         row.Unread = runtime.Unread;
         row.Status = runtime.Busy ? "运行中" : runtime.StatusState == "error" ? "错误" : "空闲";
+        ApplyDispatchReportState(row, runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId);
     }
 
     /// <summary>左栏点会话标签：切视图（后台会话继续收流）；别的工作区的标签交给宿主切过去。</summary>
@@ -1308,8 +1341,8 @@ public partial class MainWindowViewModel
         ReleaseLeaderSession(runtime);
         runtime.ProcessLease?.Dispose();
         runtime.ProcessLease = null;
-        try { await runtime.Session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await runtime.Session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
         runtime.ClearPendingUpdates();
         // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
@@ -1466,10 +1499,10 @@ public partial class MainWindowViewModel
 
     private void Hook(SessionRuntime runtime)
     {
-        var session = runtime.Session;
+        var session = runtime.Session!;
         // 更新先入队再按批应用：历史回放一次推上万条，逐条 Post 会占满 Normal 优先级的
         // UI 线程队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
-        session.Update += update => runtime.Controller.Enqueue(update);
+        session.Update += update => runtime.Controller!.Enqueue(update);
         session.SessionNotification += note => Post(() => ApplyNotification(note, runtime));
         session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
         session.ModelsChanged += models => Post(() =>
@@ -1529,7 +1562,7 @@ public partial class MainWindowViewModel
             Post(() => DismissInteractionCard(runtime, toolCallId));
         session.LeaderReconnecting += () => Post(() =>
         {
-            AddLog($"leader 会话 {runtime.Session.SessionId} 连接断开，正在重连（新消息排队）", "agent");
+            AddLog($"leader 会话 {runtime.Session!.SessionId} 连接断开，正在重连（新消息排队）", "agent");
             runtime.StatusPill = "重连中";
             runtime.StatusText = "leader 连接断开，正在重连";
             runtime.StatusState = "running";
@@ -1537,17 +1570,17 @@ public partial class MainWindowViewModel
         });
         session.LeaderReconnected += () => Post(() =>
         {
-            AddLog($"leader 会话 {runtime.Session.SessionId} 已重连并重放（{runtime.Session.LeaderAddress}）", "agent");
+            AddLog($"leader 会话 {runtime.Session!.SessionId} 已重连并重放（{runtime.Session!.LeaderAddress}）", "agent");
             runtime.StatusPill = "就绪";
             runtime.StatusText = "leader 连接已恢复";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             // 重连期排队的新消息在这里补发（SendAsync 把重连当忙碌）。
-            _ = runtime.Controller.DrainQueueAsync();
+            _ = runtime.Controller!.DrainQueueAsync();
         });
         session.LeaderReconnectGaveUp += () => Post(() =>
         {
-            AddLog($"leader 会话 {runtime.Session.SessionId} 重连预算耗尽，会话不可用", "error");
+            AddLog($"leader 会话 {runtime.Session!.SessionId} 重连预算耗尽，会话不可用", "error");
             runtime.Busy = false;
             runtime.StatusPill = "错误";
             runtime.StatusText = "leader 重连失败";
@@ -1558,7 +1591,7 @@ public partial class MainWindowViewModel
         // §4-7：agent 宿主进程退出只影响子进程，界面进程按退避重启宿主并回载会话。
         session.HostReconnecting += () => Post(() =>
         {
-            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主已退出，正在重启并回载（新消息排队）", "agent");
+            AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已退出，正在重启并回载（新消息排队）", "agent");
             runtime.StatusPill = "恢复中";
             runtime.StatusText = "agent 宿主已退出，正在恢复";
             runtime.StatusState = "running";
@@ -1566,16 +1599,16 @@ public partial class MainWindowViewModel
         });
         session.HostReconnected += () => Post(() =>
         {
-            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主已恢复", "agent");
+            AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已恢复", "agent");
             runtime.StatusPill = "就绪";
             runtime.StatusText = "agent 宿主已恢复";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
-            _ = runtime.Controller.DrainQueueAsync();
+            _ = runtime.Controller!.DrainQueueAsync();
         });
         session.HostReconnectGaveUp += () => Post(() =>
         {
-            AddLog($"会话 {runtime.Session.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
+            AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
             runtime.Busy = false;
             runtime.StatusPill = "错误";
             runtime.StatusText = "agent 宿主恢复失败";
@@ -1642,9 +1675,9 @@ public partial class MainWindowViewModel
             workspace.Sessions.Remove(old);
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;
             ReleaseLeaderSession(old);
-            try { await old.Session.StopAsync().ConfigureAwait(false); }
+            try { await old.Session!.StopAsync().ConfigureAwait(false); }
             catch { /* 进程可能已退出 */ }
-            try { await old.Session.DisposeAsync().ConfigureAwait(false); }
+            try { await old.Session!.DisposeAsync().ConfigureAwait(false); }
             catch { /* 同上 */ }
         }
         Post(() =>

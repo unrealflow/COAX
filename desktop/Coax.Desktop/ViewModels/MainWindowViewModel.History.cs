@@ -229,7 +229,7 @@ public partial class MainWindowViewModel
         }
         // 本工作区已有活着的 agent 时复用连接：同一个进程 session/load，不额外起进程。
         // 只有切换到「空工作区」再打开历史时才需要新建运行时来承载 session/load。
-        if (_activeSession is { } live && live.Session.IsAlive)
+        if (_activeSession is { } live && live.Session?.IsAlive == true)
         {
             return LoadIntoAgentAsync(live, sessionId, null, replay: true);
         }
@@ -590,7 +590,7 @@ public partial class MainWindowViewModel
         // session/load 只能发给已建立的连接：本工作区没有在跑的 agent 就载不进来。入口此时是灰的
         //（CanOpenHistory / CanLoadSession）；这里再兜一次，覆盖快捷键 / 代码调用。
         var runtime = _activeSession;
-        if (runtime is null || !runtime.Session.IsAlive)
+        if (runtime is null || runtime.Session?.IsAlive != true)
         {
             HistoryOpen = false;
             ShowToast("当前工作区没有运行中的 agent，无法载入会话");
@@ -664,7 +664,7 @@ public partial class MainWindowViewModel
             return;
         }
         // 与载入同一条门槛：session/load 只能发给已建立的连接。
-        if (_activeSession is not { } runtime || !runtime.Session.IsAlive)
+        if (_activeSession is not { } runtime || runtime.Session?.IsAlive != true)
         {
             HistoryOpen = false;
             ShowToast("当前工作区没有运行中的 agent，无法续接会话");
@@ -684,7 +684,7 @@ public partial class MainWindowViewModel
     /// <summary>按 agent 进程存活性刷新载入入口（建会话 / 进程退出 / 关会话都要过一遍）。</summary>
     private void RefreshAgentAvailability()
     {
-        var live = _sessionRuntimes.Any(r => r.Session.IsAlive);
+        var live = _sessionRuntimes.Any(r => r.Session?.IsAlive == true);
         if (live == HasLiveAgent) return;
         HasLiveAgent = live;
         LoadSessionCommand.NotifyCanExecuteChanged();
@@ -695,7 +695,7 @@ public partial class MainWindowViewModel
 
     /// <summary>在已启动的连接上换会话：清空会话流与重放收尾编排归 <see cref="SessionController.LoadAsync"/>。</summary>
     private Task LoadIntoAgentAsync(SessionRuntime runtime, string sessionId, string? title, bool replay)
-        => runtime.Controller.LoadAsync(sessionId, title ?? "", replay);
+        => runtime.Controller!.LoadAsync(sessionId, title ?? "", replay);
     // ───────────────────────────── 导出 ─────────────────────────────
 
     private async Task ExportAsync()
@@ -778,7 +778,7 @@ public partial class MainWindowViewModel
         var runtime = _sessionRuntimes.FirstOrDefault(r => ReferenceEquals(r, target.ActiveSession))
                       ?? _sessionRuntimes.FirstOrDefault(r => ReferenceEquals(r.Workspace, target));
         if (runtime is null) return null;
-        return new SessionExportSnapshot(AgentText, runtime.Session.SessionId, runtime.TrajectoryTitle,
+        return new SessionExportSnapshot(AgentText, runtime.Session!.SessionId, runtime.TrajectoryTitle,
             runtime.Rows.ToList());
     }
 

@@ -1,0 +1,49 @@
+using System;
+using System.Text.Json.Nodes;
+
+namespace Coax.Desktop.Services.Superagent;
+
+/// <summary>
+/// <c>agents.json</c> 的 <c>superagent</c> 段（设计文档 §3.2 / §3.5）。
+/// 每次读取重读文件；写只动本段（与 <see cref="Coax.Desktop.Services.Todo.TodoPolicy"/> 同一范式）。
+/// </summary>
+public sealed record SuperagentSettings(bool Enabled, string? ModelKey)
+{
+    public const string Section = "superagent";
+
+    /// <summary>自动拉起默认开（§1 产品决策）。</summary>
+    public static SuperagentSettings Default { get; } = new(Enabled: true, ModelKey: null);
+}
+
+public static class SuperagentPolicy
+{
+    /// <summary>读一次配置；缺字段用默认值（enabled=true；model 缺失返回 null，由调用方回落目录首项）。</summary>
+    public static SuperagentSettings Read()
+    {
+        SharedConfig? config = null;
+        try { config = SharedConfig.Agents; }
+        catch (Exception) { /* 读不到配置就按默认；模型缺失时会话仍可见、输入禁用 */ }
+        if (config is null) return SuperagentSettings.Default;
+        return new SuperagentSettings(
+            config.GetBool(SuperagentSettings.Section, "enabled") ?? true,
+            Trim(config.GetString(SuperagentSettings.Section, "model")));
+    }
+
+    /// <summary>写自动拉起开关。</summary>
+    public static void SaveEnabled(bool enabled)
+    {
+        var config = SharedConfig.Agents;
+        config.Set(JsonValue.Create(enabled), SuperagentSettings.Section, "enabled");
+        config.Save();
+    }
+
+    /// <summary>写当前选择的模型 <c>Key</c>（<c>&lt;identityBaseUrl&gt;|&lt;modelId&gt;</c>），下一轮生效。</summary>
+    public static void SaveModel(string key)
+    {
+        var config = SharedConfig.Agents;
+        config.Set(JsonValue.Create(key), SuperagentSettings.Section, "model");
+        config.Save();
+    }
+
+    private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}

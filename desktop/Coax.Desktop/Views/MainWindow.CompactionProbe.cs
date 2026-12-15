@@ -429,7 +429,7 @@ public partial class MainWindow
             return runtime.Transcript is null ? -1 : 0;
         });
         if (applied < 0) return (false, "transcript=<null>");
-        var replayResult = await runtime.Controller.ReplayTranscriptAsync();
+        var replayResult = await runtime.Controller!.ReplayTranscriptAsync();
         if (replayResult.Applied > 0)
             await Dispatcher.UIThread.InvokeAsync(() => vm.SessionHost.RebuildDisplayWindow(runtime));
 
