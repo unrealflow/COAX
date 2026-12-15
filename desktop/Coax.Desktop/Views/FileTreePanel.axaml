@@ -57,6 +57,9 @@
               <MenuItem Header="重命名" Command="{Binding ContextRow.MenuRenameCommand}" />
               <MenuItem Header="删除到回收站" Command="{Binding ContextRow.MenuDeleteCommand}" />
               <Separator />
+              <MenuItem Header="添加到对话" Command="{Binding ContextRow.MenuAddToChatCommand}"
+                        ToolTip.Tip="把该路径作为 @引用插进输入卡（不发送）" />
+              <Separator />
               <MenuItem Header="复制路径" Command="{Binding ContextRow.MenuCopyPathCommand}" />
               <MenuItem Header="复制相对路径" Command="{Binding ContextRow.MenuCopyRelCommand}" />
               <MenuItem Header="在资源管理器中显示" Command="{Binding ContextRow.MenuExplorerCommand}" />

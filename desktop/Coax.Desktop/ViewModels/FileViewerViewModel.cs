@@ -427,6 +427,19 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     /// <summary>「在文件树中定位」菜单项：宿主展开文件面板并选中。</summary>
     public event Action<string>? RevealInTreeRequested;
 
+    /// <summary>
+    /// 「添加到对话」：把当前预览的文件作为引用插到输入卡光标处（dsh 0.2.3-alpha.1
+    /// 「支持将侧栏会话、指定文件作为引用添加到对话草稿」）。事件只报路径，插引用仍是宿主的活。
+    /// </summary>
+    public event Action<string>? AddToChatRequested;
+
+    [RelayCommand]
+    public void RequestAddToChat(EditorTab? tab)
+    {
+        var target = tab ?? ActiveTab;
+        if (target is not null) AddToChatRequested?.Invoke(target.Path);
+    }
+
     [ObservableProperty]
     private EditorTab? _activeTab;
 
@@ -610,6 +623,47 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     public void CopyNameOf(EditorTab? tab)
     {
         if (tab is not null) _ = _clipboard.SetTextAsync(tab.Name);
+    }
+
+    /// <summary>「已复制」提示（按钮旁短暂显示，1.8 s 后自清）。</summary>
+    [ObservableProperty]
+    private string _copiedNotice = "";
+
+    public bool HasCopiedNotice => CopiedNotice.Length > 0;
+
+    partial void OnCopiedNoticeChanged(string value) => OnPropertyChanged(nameof(HasCopiedNotice));
+
+    /// <summary>
+    /// 一键复制整份预览正文（dsh 0.3.0-alpha.1 的 CodeMirror 预览「一键复制」）。
+    /// 优先用页签缓存，缓存被预算丢掉时临时读盘；图片 / 空页签没有可复制的正文。
+    /// </summary>
+    [RelayCommand]
+    public void CopyContent(EditorTab? tab)
+    {
+        tab ??= ActiveTab;
+        if (tab is null) return;
+        string? text = tab.CachedMarkdown;
+        if (text is null && tab.CachedLines is { Count: > 0 } lines)
+            text = string.Join("\n", lines.Select(line => line.Source));
+        if (text is null)
+        {
+            try
+            {
+                if (File.Exists(tab.Path)) text = File.ReadAllText(tab.Path);
+            }
+            catch (Exception ex)
+            {
+                ErrorText = "读取失败：" + ex.Message;
+                return;
+            }
+        }
+        if (string.IsNullOrEmpty(text)) return;
+        _ = _clipboard.SetTextAsync(text);
+        CopiedNotice = $"已复制 {tab.Name}（{text.Length} 字符）";
+        _ = Task.Delay(1800).ContinueWith(_ => _ui.Post(() =>
+        {
+            if (CopiedNotice.StartsWith("已复制 " + tab.Name, StringComparison.Ordinal)) CopiedNotice = "";
+        }));
     }
 
     public void RevealInExplorerOf(EditorTab? tab)

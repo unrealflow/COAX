@@ -495,6 +495,21 @@ public partial class MainWindowViewModel
     public event Action? ComposerFocusRequested;
 
     /// <summary>
+    /// 焦点交回 composer 并把光标落在指定位置（null = 末尾）。
+    /// 「添加到对话 / 拖会话到输入框」插入引用后必须停在新插入段之后，不能像
+    /// <see cref="ComposerFocusRequested"/> 那样无条件跳到末尾。
+    /// </summary>
+    public event Action<int?>? ComposerFocusWithCaretRequested;
+
+    /// <summary>把焦点与光标一起交给输入卡（插入引用后的落点）。</summary>
+    public void FocusComposerAt(int? caret)
+    {
+        if (caret is { } index) Composer.CaretIndex = index;
+        if (ComposerFocusWithCaretRequested is { } focus) focus(caret);
+        else ComposerFocusRequested?.Invoke();
+    }
+
+    /// <summary>
     /// 后台会话需要用户注意（回合完成 / 失败 / 进程退出）。宿主在窗口失焦时闪任务栏；
     /// 由 <c>agents.json</c> 的 <c>ui.flashTaskbar</c>（缺省 true）控制开关。
     /// </summary>
@@ -1396,18 +1411,21 @@ public partial class MainWindowViewModel
             .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
             .ToList();
         var preset = agent?.McpServers;
-        if (preset is null || preset.Count == 0) return servers;
-
         var merged = new List<JsonObject>(servers);
         var names = new HashSet<string>(
             servers.Select(s => Json.StrOf(s, "name") ?? "").Where(n => n.Length > 0),
             StringComparer.OrdinalIgnoreCase);
-        foreach (var server in preset)
+        if (preset is not null)
         {
-            var name = Json.StrOf(server, "name") ?? "";
-            if (name.Length > 0 && !names.Add(name)) continue;
-            merged.Add(server.DeepClone().AsObject());
+            foreach (var server in preset)
+            {
+                var name = Json.StrOf(server, "name") ?? "";
+                if (name.Length > 0 && !names.Add(name)) continue;
+                merged.Add(server.DeepClone().AsObject());
+            }
         }
+        // 计算机操作（dsh 桌面版 cua-mcp）：只给 primary 挂，worker 不操作整机桌面。
+        if (role == "primary") AppendComputerUseServer(merged, workspace.Cwd);
         return merged;
     }
 

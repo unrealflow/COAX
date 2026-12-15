@@ -826,6 +826,22 @@ public partial class MainWindowViewModel
     {
         if (state.FileTreeWired) return;
         state.FileTreeWired = true;
+        // 「添加到对话」：把路径插进输入卡光标处并聚焦，不自动发送（dsh 0.2.3-alpha.1）。
+        state.FileTree.AddToChatRequested += file => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            Composer.InsertAtCaret(Composer.MentionPath(file).TrimEnd());
+            FocusComposerAt(Composer.CaretIndex);
+            AddAction("已加入对话：" + Path.GetFileName(file), "chat", "已插入文件引用");
+        });
+        // 右键「复制路径 / 复制相对路径」：原实现只发事件、全仓没有订阅方，
+        // 菜单点了没有任何效果（真 bug）。这里落到进程级剪贴板实现上。
+        state.FileTree.RequestClipboardText += text => Post(() =>
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _ = Coax.Desktop.Services.UiDefaults.CopyPaste.SetTextAsync(text);
+            AddAction("已复制：" + text, "files", "已复制路径");
+        });
         // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
         state.FileTree.FileOpened += file => Post(() =>
         {
@@ -853,6 +869,14 @@ public partial class MainWindowViewModel
         {
             if (!ReferenceEquals(state, _state)) return;
             if (state.FileTree.Loaded || ShowFilesPanel) state.FileTree.RevealAndSelect(path);
+        });
+        // 「添加到对话」：查看器页签 / 工具条的同一入口，插到输入卡光标处并聚焦，不自动发送。
+        state.FileViewer.AddToChatRequested += path => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            Composer.InsertAtCaret(Composer.MentionPath(path).TrimEnd());
+            FocusComposerAt(Composer.CaretIndex);
+            AddAction("已加入对话：" + Path.GetFileName(path), "chat", "已插入文件引用");
         });
         // 「在文件树中定位」：展开文件面板并选中目标，即使树从未加载也执行。
         state.FileViewer.RevealInTreeRequested += path => Post(() =>

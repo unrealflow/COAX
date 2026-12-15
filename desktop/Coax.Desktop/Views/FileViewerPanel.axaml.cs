@@ -110,6 +110,15 @@ public partial class FileViewerPanel : UserControl
             e.Handled = true;
             vm.ToggleFindCommand.Execute(null);
             if (vm.FindOpen) FocusFind();
+            return;
+        }
+
+        // Ctrl+Shift+C：复制整份内容（与终端「复制」同键位口径）。
+        if (e.Key == Key.C && e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            e.Handled = true;
+            vm.CopyContent(null);
         }
     }
 
@@ -166,9 +175,12 @@ public partial class FileViewerPanel : UserControl
         menu.Items.Add(Item("关闭右侧页签", () => vm.CloseTabsToRight(tab)));
         menu.Items.Add(Item("关闭全部", () => vm.CloseAllTabsCommand.Execute(null)));
         menu.Items.Add(new Separator());
+        menu.Items.Add(Item("添加到对话", () => vm.RequestAddToChat(tab)));
+        menu.Items.Add(new Separator());
         menu.Items.Add(Item("复制路径", () => vm.CopyPathOf(tab)));
         menu.Items.Add(Item("复制相对路径", () => vm.CopyRelativePathOf(tab)));
         menu.Items.Add(Item("复制文件名", () => vm.CopyNameOf(tab)));
+        menu.Items.Add(Item("复制全部内容", () => vm.CopyContent(tab)));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("在文件树中定位", () => vm.RequestRevealInTree(tab)));
         menu.Items.Add(Item("在资源管理器中显示", () => vm.RevealInExplorerOf(tab)));

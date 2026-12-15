@@ -462,6 +462,7 @@ public partial class MainWindow : Window
         vm.FollowRequested -= OnFollowRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
+        vm.ComposerFocusWithCaretRequested -= OnComposerFocusWithCaretRequested;
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
         vm.CopyRequested -= OnCopyRequested;
         vm.NewTailRequested -= OnNewTailRequested;
@@ -649,6 +650,10 @@ public partial class MainWindow : Window
         vm.SessionViewChanged += OnSessionViewChanged;
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
         vm.ComposerFocusRequested += OnComposerFocusRequested;
+        vm.ComposerFocusWithCaretRequested -= OnComposerFocusWithCaretRequested;
+        vm.ComposerFocusWithCaretRequested += OnComposerFocusWithCaretRequested;
+        // 输入卡光标（插入引用落点）：一次接管，随窗口生命周期。
+        HookComposerCaret();
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
         vm.FileTreeSearchFocusRequested += OnFileTreeSearchFocusRequested;
         vm.CopyRequested -= OnCopyRequested;

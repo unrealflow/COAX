@@ -531,6 +531,13 @@ public partial class MainWindow : Window
     /// 正文文件引用（<c>path:line[-line]</c>）：去掉行号后按工作区根解析，交给文件查看器打开。
     /// 引用指向不存在的文件时什么也不做（参考端也只是链接失效）。
     /// </summary>
+    /// <summary>相对路径拼绝对路径；非法路径返回空串（交给后续回退链）。</summary>
+    private static string SafeCombine(string baseDir, string relative)
+    {
+        try { return Path.GetFullPath(Path.Combine(baseDir, relative)); }
+        catch (Exception) { return ""; }
+    }
+
     private void OnMarkdownFileRef(object? sender, FileRefEventArgs e)
     {
         if (e.Reference.Length == 0) return;
@@ -546,14 +553,15 @@ public partial class MainWindow : Window
 
     private async void OpenFileReference(string reference)
     {
-        if (_vm is null || reference.Length == 0) return;
+        // 方法里有 await：字段 _vm 在每个 await 之后都算「可能被改过」，先取本地快照。
+        if (_vm is not { } vm || reference.Length == 0) return;
         var parsed = FileRefParser.TryParse(reference, out var fileRef)
             ? fileRef
             : new FileRef(reference.Trim(), null, null, null, reference.Trim());
         var raw = parsed.Path;
         if (raw.Length == 0) return;
 
-        var baseDir = _vm.Cwd is { Length: > 0 } cwd ? cwd : Environment.CurrentDirectory;
+        var baseDir = vm.Cwd is { Length: > 0 } cwd ? cwd : Environment.CurrentDirectory;
         string? path = null;
         if (Path.IsPathRooted(raw))
         {
@@ -572,16 +580,24 @@ public partial class MainWindow : Window
             }
         }
 
+        // 目录链接（[docs](docs/)）：侧栏文件树展开到该目录，不当成文件去打开。
+        // dsh 0.2.3-alpha.4 的同类修复；此前这类链接 100% 落到「找不到」。
+        if (path is null && vm.TryRevealDirectoryLink(
+                Path.IsPathRooted(raw) ? raw : SafeCombine(baseDir, raw)))
+        {
+            return;
+        }
+
         // 直接路径不存在：按工作区索引做「路径后缀 → 文件名」回退（对齐 ChatACP 的 Go to File）。
         path ??= await QuickOpenService.ResolveAsync(baseDir, raw);
         if (path is null)
         {
-            _vm.ShowToast($"找不到 {reference}");
+            vm.ShowToast($"找不到 {reference}");
             return;
         }
 
         QuickOpenService.Touch(baseDir, path);
-        OpenFileIn(_vm, path, parsed.StartLine, parsed.EndLine, parsed.Column);
+        OpenFileIn(vm, path, parsed.StartLine, parsed.EndLine, parsed.Column);
     }
 
     /// <summary>

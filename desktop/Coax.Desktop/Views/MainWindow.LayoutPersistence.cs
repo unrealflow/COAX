@@ -355,6 +355,48 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Input);
     }
 
+    /// <summary>
+    /// 焦点交给输入卡并把光标落在指定位置（null = 末尾）：「添加到对话 / 插入引用」之后
+    /// 必须停在新插入段之后，不能像 <see cref="OnComposerFocusRequested"/> 那样无条件跳到末尾。
+    /// </summary>
+    private void OnComposerFocusWithCaretRequested(int? caret)
+    {
+        if (this.FindControl<TextBox>("ComposerInput") is not { } input) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            input.Focus();
+            var length = input.Text?.Length ?? 0;
+            var at = Math.Clamp(caret ?? length, 0, length);
+            input.SelectionStart = at;
+            input.SelectionEnd = at;
+            input.CaretIndex = at;
+        }, DispatcherPriority.Input);
+    }
+
+    /// <summary>
+    /// 把输入卡的光标位置回写给 VM：插入引用按它落点（dsh 0.2.3-alpha.1「在当前光标处插入」）。
+    /// TextBox 没有 SelectionChanged 事件，选区变化只能靠属性变更通知。
+    /// </summary>
+    private void HookComposerCaret()
+    {
+        var box = this.FindControl<TextBox>("ComposerInput");
+        if (ReferenceEquals(box, _composerCaretBox)) return;
+        if (_composerCaretBox is not null)
+            _composerCaretBox.PropertyChanged -= OnComposerSelectionChanged;
+        _composerCaretBox = box;
+        if (box is not null) box.PropertyChanged += OnComposerSelectionChanged;
+    }
+
+    private TextBox? _composerCaretBox;
+
+    private void OnComposerSelectionChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (_vm is not { } vm || sender is not TextBox box) return;
+        if (e.Property != TextBox.SelectionStartProperty && e.Property != TextBox.SelectionEndProperty) return;
+        // 主动作是「记住用户把光标放在哪」：之后从文件树 / 会话栏插入引用时用它。
+        vm.Composer.CaretIndex = box.CaretIndex;
+    }
+
     // ── agent 终端条带（P1/P2）：跨工作区跳转 + 输出抽屉自动滚到底 ──
 
     private void OnAgentTerminalFocusRequested(string path, string? entryId) =>
@@ -449,14 +491,44 @@ public partial class MainWindow : Window
         vm.ShowFilesPane();
     }
 
-    private void OnFileTreeSearchFocusRequested() => Dispatcher.UIThread.Post(() =>
+    private void OnFileTreeSearchFocusRequested()
     {
-        var filter = this.GetVisualDescendants().OfType<TextBox>()
-            .FirstOrDefault(t => t.Name == "FtFilter");
-        if (filter is null) return;
-        filter.Focus();
-        filter.SelectAll();
-    }, DispatcherPriority.Background);
+        // 面板宿主的 Content 只在可见时才赋值：刚打开文件页签的这一拍文件树视图还没挂上，
+        // 先补一次宿主挂载，再交给面板自己聚焦（面板内部按帧重试到筛选框出现）。
+        MaterializePaneHosts();
+        var panel = this.GetVisualDescendants().OfType<FileTreePanel>()
+            .FirstOrDefault(p => p.IsEffectivelyVisible);
+        if (panel is not null)
+        {
+            panel.FocusFilter();
+            return;
+        }
+        TryFocusFileTreeFilter(0);
+    }
+
+    /// <summary>
+    /// 把焦点落到文件树筛选框。<c>FtFilter</c> 在懒加载模板里：第一次打开文件页签的那一拍
+    /// 可视树里还没有它（原实现 Background 一拍找不到就直接 return，焦点留在输入卡，
+    /// 探针 39b 长期是这个结果）。这里按帧重试几次，找到即聚焦。
+    /// </summary>
+    private void TryFocusFileTreeFilter(int attempt)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            // 只认右栏「文件」页签里那一个筛选框：副组页（SecondaryFilesTemplate）里还有一份
+            // 同名 FtFilter，按可视树 FirstOrDefault 可能抓到那一份，焦点就落到别的窗口去了。
+            var scope = FindNamed<ContentControl>("FilesTreeHost") is { } host ? (Visual)host : this;
+            var filter = scope.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(t => t.Name == "FtFilter" && t.IsEffectivelyVisible);
+            if (filter is null)
+            {
+                if (attempt < 6) TryFocusFileTreeFilter(attempt + 1);
+                return;
+            }
+            filter.Focus();
+            filter.SelectAll();
+        }, attempt == 0 ? DispatcherPriority.Background : DispatcherPriority.Loaded);
+    }
 
     /// <summary>焦点是否落在终端面板内（决定 Ctrl+Shift+F 归终端搜索还是文件树搜索）。</summary>
     private bool IsTerminalFocused()
@@ -1173,6 +1245,13 @@ public partial class MainWindow : Window
         if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.H)
         {
             _vm.ToggleThinkingVisibilityCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        // Ctrl+Shift+U：手动切换当前会话的已读 / 未读（dsh 0.2.3-alpha.3）。
+        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.U)
+        {
+            _vm.ToggleSessionUnreadCommand.Execute(_vm.SessionTabs.FirstOrDefault(t => t.IsActive));
             e.Handled = true;
             return;
         }

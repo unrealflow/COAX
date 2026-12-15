@@ -1899,6 +1899,24 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
+  <!-- 折叠 rail 的工作区角标：运行中 agent 数（dsh 0.3.0-alpha.1「收起时仍能看出在进行的工作」）。 -->
+  <Style Selector="Border.railRunBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxOk}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="3,0" />
+    <Setter Property="MinWidth" Value="13" />
+    <Setter Property="MinHeight" Value="13" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.railRunBadge > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxBg}" />
+    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
   <!-- 工作区行尾的运行中标记（W2）：6px 圆点，有 agent 忙时亮起。 -->
   <Style Selector="Ellipse.wsRunDot">
     <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />

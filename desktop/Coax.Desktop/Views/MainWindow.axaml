@@ -209,10 +209,33 @@
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
-                <Button Classes="railBtn wsRailBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}" ToolTip.Tip="{Binding Tip}"
+                <Button Classes="railBtn wsRailBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}"
+                        ToolTip.Tip="{Binding MetaText}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                         CommandParameter="{Binding}">
-                  <TextBlock Classes="wsRailGlyph" Text="{Binding RailGlyph}" />
+                  <Panel>
+                    <TextBlock Classes="wsRailGlyph" Text="{Binding RailGlyph}" />
+                    <!-- 折叠态也要能看出「这个工作区有 N 个 agent 在跑」：运行中数量作角标（dsh 0.3.0-alpha.1）。 -->
+                    <Border Classes="railRunBadge" IsVisible="{Binding HasRunning}"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0">
+                      <TextBlock Text="{Binding RunningCount}" FontSize="9" />
+                    </Border>
+                  </Panel>
+                  <Button.ContextFlyout>
+                    <MenuFlyout>
+                      <MenuItem Header="打开工作区"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
+                                CommandParameter="{Binding}" />
+                      <MenuItem Header="新建 agent"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LaunchAgentCommand}"
+                                CommandParameter="{Binding}" />
+                      <Separator />
+                      <MenuItem Header="停止运行中的 agent"
+                                IsEnabled="{Binding HasRunning}"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).StopWorkspaceAgentsCommand}"
+                                CommandParameter="{Binding}" />
+                    </MenuFlyout>
+                  </Button.ContextFlyout>
                 </Button>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
@@ -437,6 +460,9 @@
                             <MenuItem Header="重命名…"
                                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RenameWorkspaceCommand}"
                                       CommandParameter="{Binding}" />
+                            <MenuItem Header="归档所有会话"
+                                      ToolTip.Tip="把本工作区已加载的会话全部归档：历史列表默认不再显示，磁盘会话不删"
+                                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ArchiveAllSessionsCommand}" />
                             <MenuItem Header="从列表移除"
                                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveWorkspaceCommand}"
                                       CommandParameter="{Binding}" />
@@ -487,6 +513,19 @@
                                              Foreground="{DynamicResource CoaxAccent}" />
                                 </Border>
                               </Grid>
+                              <Button.ContextFlyout>
+                                <MenuFlyout>
+                                  <MenuItem Header="标记已读 / 未读"
+                                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleSessionUnreadCommand}"
+                                            CommandParameter="{Binding}" />
+                                  <MenuItem Header="复制会话 ID"
+                                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopySessionIdCommand}" />
+                                  <Separator />
+                                  <MenuItem Header="结束这个 agent"
+                                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseAgentCommand}"
+                                            CommandParameter="{Binding}" />
+                                </MenuFlyout>
+                              </Button.ContextFlyout>
                             </Button>
                             <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="结束这个 agent"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseAgentCommand}"
@@ -3635,6 +3674,28 @@
                         Command="{Binding ToggleTerminalSnapshotCommand}" />
               </Grid>
               <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="计算机操作" />
+                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseText}" />
+                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
+                        Command="{Binding ToggleComputerUseCommand}" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="Computer Use" />
+                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseDetail}"
+                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ComputerUseDetail}" />
+                <Button Grid.Column="2" Classes="optionBtn" Content="重新检测"
+                        Command="{Binding RefreshComputerUseCommand}" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="CUA 授权" />
+                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseConsent}"
+                           ToolTip.Tip="allow = 整场直接授权；elicit = 每个请求由客户端询问（多数 ACP agent 不转发询问）" />
+                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
+                        Command="{Binding ToggleComputerUseConsentCommand}" />
+              </Grid>
+              <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,4"
+                         Text="「计算机操作」直接复用 dsh 桌面版的 cua-mcp（同一个 stdio MCP server，工具为 cua_get_api_reference / cua_run_code / cua_reset），不额外安装第二套输入与截图工具；原生助手用安装目录里已编译的 dsh-cua-windows.exe。默认开启：装好桌面版即可用，agent 可通过程序操作本机鼠标键盘与应用（会话级、绑定当前工作区）；关掉会写回 agents.json，切换会重启当前会话。" />
+              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="终端命令历史" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ShellIntegrationText}"
                            TextTrimming="CharacterEllipsis" />
@@ -4254,6 +4315,9 @@
           <CheckBox Content="同时搜索其它工作区的会话" FontSize="11"
                     IsChecked="{Binding SearchAllWorkspaces}"
                     ToolTip.Tip="只读其它工作区的磁盘摘要；点结果会切到该工作区再载入会话" />
+          <CheckBox Content="显示已归档会话" FontSize="11"
+                    IsChecked="{Binding ShowArchivedSessions}"
+                    ToolTip.Tip="归档只是把它从列表里收起来；磁盘会话仍然存在，随时可以取消归档" />
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding SessionCountText}"
                        VerticalAlignment="Center" />
@@ -4312,7 +4376,7 @@
               <DataTemplate x:DataType="vm:SessionListItem">
                 <!-- nx `.history-row{border-radius:8px}` + `.history-dot{7×7;fg 18%}`；
                      active = accent 14% 底 + ok 点（3px ok 16% 光环）。 -->
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto">
                   <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsActive}" />
                   <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
                           AutomationProperties.AutomationId="{Binding SessionId, StringFormat='session:{0}'}"
@@ -4340,7 +4404,24 @@
                           CommandParameter="{Binding}">
                     <ctl:CoaxIcon Data="{StaticResource IconTrash2}" Width="13" Height="13" />
                   </Button>
-                  <Button Grid.Column="5" Classes="iconBtn" ToolTip.Tip="免重放续接（只装载上下文）"
+                  <Button Grid.Column="5" Classes="iconBtn" ToolTip.Tip="复制会话 ID"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopySessionIdCommand}"
+                          CommandParameter="{Binding}">
+                    <ctl:CoaxIcon Data="{StaticResource IconCopy}" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="6" Classes="iconBtn" ToolTip.Tip="归档会话（仅从列表收起）"
+                          IsVisible="{Binding !IsArchived}"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ArchiveSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <ctl:CoaxIcon Data="{StaticResource IconArchive}" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="6" Classes="iconBtn" ToolTip.Tip="取消归档"
+                          IsVisible="{Binding IsArchived}"
+                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UnarchiveSessionCommand}"
+                          CommandParameter="{Binding}">
+                    <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="7" Classes="iconBtn" ToolTip.Tip="免重放续接（只装载上下文）"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ResumeSessionCommand}"
                           CommandParameter="{Binding}">
                     <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" Width="13" Height="13" />
