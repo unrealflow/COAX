@@ -22,7 +22,14 @@ public sealed class CronJobRow
         TargetText = !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
             : "提醒";
+        // agent 段（ChatACP runAgent）：作业行要能一眼看出「这条会由 agent 分析日志」。
+        AgentText = job.HasAgentSegment
+            ? "agent 分析"
+            : job.RunAgent ? "agent（未配提示词）" : "";
     }
+
+    /// <summary>agent 段标签；空串表示这条作业不发 agent。</summary>
+    public string AgentText { get; }
 
     public string Id { get; }
 
@@ -42,7 +49,9 @@ public sealed class CronJobRow
 
     public string EnabledText => Enabled ? "启用" : "停用";
 
-    public string MetaText => $"{TriggerText} · {TargetText} · {EnabledText} · 下次={NextText} · 上次={LastText}";
+    public string MetaText => $"{TriggerText} · {TargetText}" +
+        (AgentText.Length > 0 ? " · " + AgentText : "") +
+        $" · {EnabledText} · 下次={NextText} · 上次={LastText}";
 }
 
 /// <summary>一条到点的 cron 提醒：逐条保存，草稿不被覆盖。</summary>
