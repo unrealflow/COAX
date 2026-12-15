@@ -36,8 +36,8 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 回报状态图标 | 显示在被派发的会话行上：等待回报 / 已取消回报 / 已回报 |
 | 自动继续 | 收到回报后自动让 Super agent 跑，最多 3 轮；不切换当前界面，只亮 Super 入口标记 |
 | 直接工具边界 | **只读**文件工具（`read_file` / `list_dir` / `grep`，限定在工作区内，允许读密钥类文件）；写入、终端与全部 UI 操作通过统一命令注册表执行 |
-| 操作面 | 覆盖用户在 Coax 内的全部操作：工作区、会话、视图与面板、终端、文件、源代码管理、Automation、工作流、TODO、设置；不含退出应用与系统休眠 |
-| 权限模型 | 只读与视图导航直接执行；写 / 破坏性操作首次触发时弹一次「本轮操作授权」，Super 进入空闲或用户发新消息即失效；建会话、建 Automation 不在此列 |
+| 操作面 | 覆盖用户在 Coax 内的全部操作；**分阶段落地**：首批仅实现 Super agent 基础闭环（工作区/会话/TODO/聊天），其余命令见 `todo/2026-12-15-coax-superagent-command-surface.md`。不含退出应用与系统休眠 |
+| 权限模型 | 会话、Automation、工作流、TODO、聊天：**全部免费**；终端执行、文件写入、工作区增删改、SCM 写、设置修改：首次触发弹一次「本轮操作授权」；只读与视图导航免费；Super 进入空闲或用户发新消息即失效 |
 | 自动轮次权限 | 用户离开后的自动继续轮**不能**执行需授权的操作；停下并在 Super 会话提示用户回来批准 |
 
 ## 2. 基线与现状对照（相对 `origin/main`）
@@ -133,22 +133,24 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 
 | 域 | 代表性命令 | 授权 |
 |---|---|---|
-| 工作区 | 列出 / 切换 / 添加 / 移除 / 重命名、信任当前工作区 | 列出、切换免费；其余需授权 |
-| 会话 | 列出 / 切换 / 新建 / 发送 / 停止 / 关闭 / 重命名 / 固定 / 删除 / 恢复历史 | 新建免费；其余需授权 |
-| 视图与面板 | 切换侧栏、打开右侧栏终端 / 文件 / 源代码管理 / TODO / Inspector / Automation / Worker、打开设置 / 命令面板 / 历史 | 免费 |
-| 终端 | 列出标签、读取输出、新建 / 关闭标签、输入命令执行 | 读取免费；命令执行需授权 |
-| 文件 | 读、列目录、搜索、打开文件、新建文件 / 目录、重命名、删除（回收站）、保存编辑 | 读免费；写需授权 |
-| 源代码管理 | 变更列表、打开 diff、保留 / 撤销文件或 hunk、提交 | 读免费；写需授权 |
-| Automation | 列表 / 新建 / 编辑 / 删除 / 启停 / 立即运行 / 校验 | 新建免费；其余需授权 |
-| 工作流 | 列表 / 运行 / 等待 / 停止 / 新建 / 导入 / 导出 / 重命名 / 删除 | 列表、读取免费；其余需授权 |
-| TODO | 列表 / 新增 / 编辑 / 删除 / 暂停 / 恢复 / 重试 / 取消 / 打开页面 | 列表、打开页面免费；写需授权 |
-| 设置 | 主题、字体、动效、审批模式、AutoContinue、终端快照、Shell 集成、Agent 配置、壁纸 | 读取免费；修改需授权 |
-| 聊天 | 发送、停止、编辑 / 重放 / 复制消息、保留 / 撤销变更、diff 操作 | 发送、停止免费；其余需授权 |
+| 工作区 | 列出 / 切换 / 添加 / 移除 / 重命名、信任当前工作区 | 列出、切换免费；添加 / 移除 / 重命名 / 信任需授权（**延后**） |
+| 会话 | 列出 / 切换 / 新建 / 发送 / 停止 / 关闭 / 重命名 / 固定 / 删除 / 恢复历史 | **全部免费** |
+| 视图与面板 | 切换侧栏、打开右侧栏终端 / 文件 / 源代码管理 / TODO / Inspector / Automation / Worker、打开设置 / 命令面板 / 历史 | 免费（**延后**） |
+| 终端 | 列出标签、读取输出、新建 / 关闭标签、输入命令执行 | 读取免费；执行需授权（**延后**） |
+| 文件 | 读、列目录、搜索、打开文件、新建文件 / 目录、重命名、删除（回收站）、保存编辑 | 读免费；写需授权（**延后**） |
+| 源代码管理 | 变更列表、打开 diff、保留 / 撤销文件或 hunk、提交 | 读免费；写需授权（**延后**） |
+| Automation | 列表 / 新建 / 编辑 / 删除 / 启停 / 立即运行 / 校验 | **全部免费** |
+| 工作流 | 列表 / 运行 / 等待 / 停止 / 新建 / 导入 / 导出 / 重命名 / 删除 | **全部免费** |
+| TODO | 列表 / 新增 / 编辑 / 删除 / 暂停 / 恢复 / 重试 / 取消 / 打开页面 | **全部免费** |
+| 设置 | 主题、字体、动效、审批模式、AutoContinue、终端快照、Shell 集成、Agent 配置、壁纸 | 读取免费；修改需授权（**延后**） |
+| 聊天 | 发送、停止、编辑 / 重放 / 复制消息、保留 / 撤销变更、diff 操作 | **全部免费** |
+
+首批实现范围见 `todo/2026-12-15-coax-superagent-command-surface.md` 的 P0 清单；标记「延后」的域本批只登记、不实现。
 
 授权流程：
 
 1. 活动回合内首次调用 `requiresApproval` 命令时，Super 会话插入权限卡：
-   「允许 Super 在本轮操作 Coax？范围：终端命令 / 文件写入 / 工作区与会话管理 / 设置」，
+   「允许 Super 在本轮操作 Coax？范围：终端命令 / 文件写入 / 工作区管理 / 设置 / SCM 写」，
    按钮：允许本轮 / 拒绝。破坏性命令在卡内单独列明。
 2. 允许后，本活动回合及其连续工具调用不再询问；Super 头部状态条显示「操作权限：已授权（本轮）」，可手动撤销。
 3. 失效：Super 进入空闲（回合结束且无自动继续）、用户发送新消息、应用退出、手动撤销。
@@ -175,13 +177,13 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
   5. `list_dir(workspace, path=".")` → `[{name, type, size, updatedAt}]`，只列一层。
   6. `grep(workspace, pattern, glob=null, maxResults=50)` → `[{path, line, text}]`；默认跳过 `.git` / `bin` / `obj` /
      `node_modules` / `.vs` / `artifacts`，可显式要求包含。
-  7. `terminal_read(tab=null)` → `[{tabId, title, workspace, text(尾部 ≤64 KB), running}]`；只读，免费。
-  8. `terminal_exec(tab=null, command, cwd?)` → 向现有标签输入并回车，或在工作区新建标签执行；**需本轮授权**。
-  9. `coax_capabilities(domain=null)` → 命令注册表摘要，免费。
-  10. `coax_do(name, params)` → 执行注册表命令；`requiresApproval` 的命令走权限卡。
-  11. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
-      `SendHostAsync`，沿用该工作区默认 `AgentPreset` / 模型与现有标题生成。
-- 文件**读取**由上面 4–6 直接提供；文件**写入/删除/重命名**与其余 UI 操作一律走 `coax_do`，不在工具层重复实现。
+  7. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
+     `SendHostAsync`，沿用该工作区默认 `AgentPreset` / 模型与现有标题生成。
+  8. `coax_capabilities(domain=null)` → 已登记命令摘要，免费。
+  9. `coax_do(name, params)` → 执行注册表命令；本批只登记免费域（会话 / Automation / 工作流 / TODO / 聊天）。
+  10. `terminal_read(tab=null)` → 终端输出尾部（≤64 KB），免费；**延后批次**。
+  11. `terminal_exec(tab=null, command, cwd?)` → 终端执行，**需本轮授权**；**延后批次**。
+- **本批（MVP）只实现 1–9**；10–11 与工作区/文件/SCM/设置/视图命令在命令面 TODO 中按优先级补全。
 - 路径安全：每次调用把 `workspace` 解析到已知工作区根，`Path.GetFullPath` 后必须仍在根内；符号链接按真实路径再校验。
 - 用户明确允许读取密钥类文件（`.env`、`*.pem`、`*.key` 等），不做屏蔽；代价是这些内容可能进入模型上下文与本地 Super 历史。
 - 单轮单请求：输入栏在回合进行中禁用发送，保留停止按钮；停止走现有取消路径。
@@ -230,12 +232,13 @@ Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发
 1. 修模型层 2 个 P1（thinking/sampling 互斥、`budget_tokens` < `max_tokens`）。
 2. `SuperagentSession`：MAF agent、持久化、模型切换、错误呈现。
 3. 入口与 Chat 切换：工作区列表上方入口、未读标记、启动自动拉起 / 首次点击拉起。
-4. 操作能力层：`CoaxCommandRegistry`（分域显式登记、参数校验、UI 线程执行）、`coax_capabilities` / `coax_do`、
-   本轮授权卡与失效规则、审计记录。
-5. 高频工具：`create_session`、`list_*`、只读文件、`terminal_read` / `terminal_exec`。
+4. 操作能力层（P0）：`CoaxCommandRegistry` + 工作区 / 会话 / TODO / 聊天免费命令、`coax_capabilities` / `coax_do`、
+   审计；不实现终端、文件写与 UI 导航。
+5. 高频工具：`create_session`、`list_*`、`send_message`、`stop_turn`。
 6. TODO 监视与提示（会话 + 注意力 + 未读）。
 7. 结果回报：5 分钟观察窗、会话行状态图标、Markdown 文档与文件面板打开。
 8. 自动继续（最多 3 轮、无授权不执行）+ mock 宿主验收 + acrew designer+reviewer 复核。
+9. P1 / P2 命令按 `todo/2026-12-15-coax-superagent-command-surface.md` 分批补全，不阻塞前 8 步。
 
 ## 9. 验收
 
