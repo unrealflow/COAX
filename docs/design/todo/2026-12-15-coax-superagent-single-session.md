@@ -1,78 +1,148 @@
-# COAX Super agent：单一全局会话（2026-12-15）
+# COAX Super agent：一个全局会话（2026-12-15）
 
-> 状态：方案更新，待实现。本文取代 `deprecated/2026-12-14-coax-superagent-implementation.md` 的多 Ticket / Router / Worker 方案。
-> 模型层（Anthropic Messages + Grok/dsh 自定义模型目录）已先行落地：`854bf39`、`ee2d47b`。
+> 状态：方案已定，待实现。
+> 基线：远程 `origin/main` = `db90d15`（本机 fetch 于 2026-12-15）。本地在该基线上有 11 个提交：
+> TODO 自动驾驶（已完成，acrew PASS）、Super agent 模型层（已落地，复审遗留 2 个 P1）、文档。
+> 旧的多 Ticket / Router / Worker 方案归档为 `deprecated/2026-12-14-coax-superagent-implementation.md`，
+> 但其中**模型层与 TODO 自动驾驶保留**，作为本方案的数据源与能力底座。
 
-## 1. 范围
+## 0. 一句话
 
-- 只增加**一个全局的 Super agent 会话**。它在整个应用里唯一存在，不随工作区切换，不进任何工作区的会话列表。
-- 只有这个会话使用 Microsoft Agent Framework（MAF）驱动；其余会话、Orchestrator、Worker 全部维持原样。
-- Super agent 的主要工作：**识别用户意图，并派发创建 Session**。创建出的会话与用户点击工作区「新建会话」得到的完全一致：
-  走原有 Grok ACP 链路，出现在该工作区原有的会话列表与历史里，后续对话由现有 Chat 界面负责。
-- 不做：Router / Worker 双层编排、Ticket / Mandate、Watchdog、外部 Source、常驻 headless host、TODO 自动派发、
-  Super agent 专属工作区或第二套会话实现。旧方案已在归档稿写明作废。
+Super agent 是聊天区里的一个**全局会话**：入口在工作区列表上方，点击后 Chat 切到它。
+它只做两件事——看见 TODO 进入「需你处理」时提醒你；按你的话在指定工作区**新建一个普通会话**并把首条消息发出去。
 
-## 2. 形态
+## 1. 产品决策（2026-12-15 用户逐项确认）
 
-- 入口：左侧 rail 增加「Super」按钮，打开一个单例页面（与 TODO 页同级的顶层页，不占工作区布局）。
-- 单会话：全局一份对话历史，存 `%LOCALAPPDATA%\Coax\superagent\session.jsonl`（原子写 + 启动恢复），
-  与 `~/.grok` / 工作区会话档案分开。
-- 交互：页面顶部一句说明「告诉我在哪个工作区做什么」；输入 → MAF agent → 工具调用 → 结果回到该页。
-  消息渲染复用现有消息组件，不新增工具卡片类型。
-- 模型：Super agent 自身使用模型目录里选中的条目（`agents.json` 的 `superagent.model`，缺省目录第一条）；
-  它创建的普通会话使用该工作区原有的默认模型 / `AgentPreset`，两者互不影响。
+| 维度 | 决定 |
+|---|---|
+| 入口 | 工作区列表上方、与工作区同级并列的全局入口；点击把 Chat 切到 Super agent 会话 |
+| 形态 | 就是一个会话，复用现有 Chat 视图与输入栏；不做独立页、浮层或抽屉 |
+| 自动拉起 | 设置里提供开关，**默认开**。开：COAX 启动即创建/恢复 Super 会话并开始监视 TODO；关：首次点击入口才拉起 |
+| TODO 职责 | 监视 TODO，**只在「需你处理」时**主动提示；不自动派发 |
+| 提示渠道 | Super 会话内追加提示 + 注意力中心各一条；入口显示未读标记 |
+| 派发后 | 自动切换 Chat 到新会话；Super 会话保留，可随时切回 |
+| 确认 | 直接创建，不弹确认 |
+| 首条消息 | 创建后立即发送，等价用户手动新建后马上输入并回车 |
+| 新会话标题 | 默认用首条 prompt 截断；现有自动标题到达后替换；一直没到达则保持截断 |
+| 新会话模型 | 沿用该工作区默认（与用户点击新建完全一致） |
+| 可读会话信息 | 工作区清单 + 各工作区最近会话的**标题与更新时间**；不读正文 |
+| Super 自身模型 | 在 Super 会话的模型菜单里按会话切换（per chat），选择持久化 |
+| 历史 | 本地持久化，进程重启恢复 |
+| 批量 | 一轮最多创建 **1 个**会话 |
 
-## 3. 运行时
+## 2. 基线与现状对照（相对 `origin/main`）
 
-- `SuperagentSession`：进程内单例，`AnthropicMessagesChatClient` + MAF `ChatClientAgent`（首批不用 `HarnessAgent`，
-  避免 OTel / skills / 内置 todo 的副作用），系统提示带工作区清单与行为约束。
-- 首批工具三个：
-  1. `list_workspaces()`：只读，返回 `[{label, path, active, busy, sessionCount}]`，用于识别用户说的「哪个工作区」。
-  2. `list_sessions(workspace)`：只读，返回该工作区最近会话的 `{id, title, updatedAt}`，用于「接着上次那个」。
-  3. `create_session(workspace, prompt, title?, open?)`：写操作，走与点击新建完全相同的路径：
-     `SessionController.CreateAsync`（沿用该工作区的默认 `AgentPreset` / 模型）→ `SendHostAsync(prompt)` 作为首条用户消息 →
-     会话出现在该工作区、进入历史 → 返回 `{sessionId, label, workspace}`。
-- 一轮最多 3 次 `create_session`；超额返回结构化错误，让 Super agent 先与用户确认。
-- 同一轮相同 `(workspace, prompt)` 的重复调用合并为一次（幂等）。
-- 工具执行结果只回给 Super agent 与页面；不伪造助手消息、不绕过 `SessionController`。
+| 项 | 状态 | 去留 |
+|---|---|---|
+| `origin/main` `db90d15` | 基线，无 Super agent 相关代码 | 基线 |
+| TODO 自动驾驶（`124d9b5`…`c6d6386`） | 已实现、三轮 acrew 复核 PASS | **保留**：Super agent 的 TODO 监视直接读它的队列与 NeedsYou 口径 |
+| `SuperagentModelCatalog` + `AnthropicMessagesChatClient`（`854bf39`、`ee2d47b`） | 已实现，构建 / 365 单测 / AOT 0 警告通过 | **保留**：Super 自身模型来源 |
+| 模型层复审遗留 2 个 P1 | 未修 | 实施第 1 步修掉（thinking 与 sampling 互斥、`budget_tokens` < `max_tokens`） |
+| 多 Ticket / Router / Worker / Watchdog 编排 | 不实施 | 归档；不占本方案范围 |
+| Super agent 会话运行时 / 入口 / TODO 监视 / 派发工具 / 持久化 | 未实现 | 本方案主体 |
 
-## 4. 一致性与失败
+## 3. 交互细节
 
-- 新建会话必须复用用户路径：同一个 `CreateAsync`、同一套默认 preset / 模型、同一条 transcript 管线、同一份历史写入。
-- 工作区识别：label 精确匹配（忽略大小写），也接受 path；缺少目标时返回候选列表让用户确认。
-- 失败：模型未配置 / key 缺失 → 页面禁用发送并提示；工作区不存在 / 未就绪 → 候选列表；
-  会话上限或额度满 → 结构化错误原样告知用户，不建半成品会话、不重试。
-- 会话上限、进程额度、忙判定沿用原 `SessionController` / 宿主逻辑，本功能不新增预算口径。
+### 3.1 入口与切换
 
-## 5. 模型层（已落地）
+- 侧栏工作区列表上方新增一行「Super Agent」，与工作区同级；不加入任何工作区的会话列表。
+- 点击后 Chat 区切到 Super 会话，效果与点击某个普通会话一致：中间会话区换成 Super 内容，输入栏可用。
+- Super 会话没有工作区绑定：文件树、源代码管理、终端等跟随当前工作区的其他面板不因它改变。
+- 切走再切回保留当前滚动位置与输入草稿。
 
-- 默认协议 Anthropic Messages；自实现 `AnthropicMessagesChatClient : IChatClient`。MAF 官方 Anthropic 适配器在
-  Coax 的 AOT 口径下带 IL2104/IL3053 且运行期反射序列化被禁用，不可用（实测见归档稿 §10.5）。
-- `SuperagentModelCatalog` 只读 Grok / dsh 配置里的**自定义**模型：`[model.*]` 需要 `base_url` 且
-  `api_backend = "messages"`；dsh 取 `llm-pi-ai.providers.*` 中 `api: anthropic-messages`。
-  内置模型（`grok-4.7` 等）与其他协议条目跳过；两来源按 `(协议, 规范化 baseURL, 模型 id)` 去重。
-- 明文 key 不落日志、不进 `ToString` / 诊断；请求错误正文脱敏。
-- 复审遗留（下一批修）：thinking 启用时不得同时发 `temperature` / `top_p` / `top_k`；`budget_tokens` 必须小于 `max_tokens`。
+### 3.2 启动与恢复
 
-## 6. 页面
+- `superagent.enabled`（默认 true）为 true 时，应用启动即创建（或从磁盘恢复）Super 会话，并启动 TODO 监视。
+- 为 false 时，仅首次点击入口才创建/恢复；监视同时启动（监视本身零模型调用）。
+- 模型未配置或 key 缺失时，会话仍可打开，但输入栏禁用并给出设置提示。
 
-- rail「Super」入口 + 顶层页面：单会话 transcript、输入栏、Super agent 模型选择、状态条（模型是否可用 / 目录条数）。
-- 创建成功后在对话里给一条可点击的「已创建：<工作区> · <标题>」；点击切到该工作区并激活该会话（复用现有激活路径）。
-- 不做工作区页签，不进入工作区布局持久化。
+### 3.3 派发
 
-## 7. 验收
+用户说「在 COAX 新建会话修一下登录」「让 dsh 那个工作区开个会话整理日志」：
 
-- 单测：目录 / 客户端（已有）+ 工具层（工作区枚举、创建会话调用真实路径的可替身断言、限额、幂等、失败文案）。
-- 宿主：mock 运行打开「Super」→ 输入「在 COAX 新建会话做 X」→ 断言 COAX 工作区新增一条首条用户消息为 X 的普通会话，
-  且 Super 页出现创建结果；确认没有第二套会话实现、没有绕过历史写入。
-- 真机：Grok ACP 可用时，创建出的会话可继续对话，模型 / 工具面与用户点击新建一致。
-- AOT 冒烟：`publish-aot.ps1 -SkipMockAgent -SkipSpike` 0 条 IL 警告。
-- 文档：本索引、`BACKLOG.md` 同步。
+1. Super agent 调 `list_workspaces` / `list_recent_sessions` 识别目标（口述不清时先反问）。
+2. 调 `create_session(workspace, prompt)`：走与用户点击工作区新建**完全相同**的路径，
+   首条用户消息就是 `prompt`，随后立即发送。
+3. Chat 自动切到新会话；Super 会话里留一条「已创建：<工作区> · <标题>」，可点回 Super。
+4. 新会话的标题先显示首条 prompt 截断；现有自动标题到达后替换。
+
+### 3.4 TODO 提示
+
+- 监视口径与 TODO 页「需你处理」一致：`Blocked` / 需要人确认的 `Paused` / 证据或回合失败到上限等。
+- 进入「需你处理」时：Super 会话追加一条系统提示（工作区、条目、为什么需要人、可点跳转）；
+  同时写一条注意力中心记录；入口亮未读标记。
+- 去重键 `(workspace, todoId, status, updatedAt)`：同一状态只提示一次，状态变化后可再次提示。
+- 不自动建会话、不自动执行 TODO。
+
+### 3.5 模型与历史
+
+- Super 自身模型在输入栏模型菜单切换；菜单来源是 Grok/dsh 自定义模型目录（Anthropic Messages），
+  选择写回 `agents.json` 的 `superagent.model`，下一轮生效。
+- Super 会话历史存 `%LOCALAPPDATA%\Coax\superagent\`（原子写，启动恢复）；与工作区 `.wci`、`~/.grok` 档案分开。
+- 历史裁剪：保留最近 200 条消息 + 每条工具结果 ≤64 KB 的内联前缀（与现有消息内存口径一致）。
+
+## 4. 运行时
+
+- 单例 `SuperagentSession`：`AnthropicMessagesChatClient` + MAF `ChatClientAgent`；不用 `HarnessAgent`（避免 OTel / skills / 内置 todo 副作用）。
+- 系统提示：全局身份、工作区清单（label/path/active）、可用工具、硬约束（不读会话正文、每轮最多建 1 个、不伪造消息）。
+- 工具（首批 3 个）：
+  1. `list_workspaces()` → `[{label, path, active, busy, sessionCount}]`。
+  2. `list_recent_sessions(workspace, limit=5)` → `[{id, title, updatedAt}]`，只读元数据。
+  3. `create_session(workspace, prompt)` → `{sessionId, title, workspace}`；复用 `SessionController.CreateAsync` +
+     `SendHostAsync`，沿用该工作区默认 `AgentPreset` / 模型与现有标题生成。
+- 单轮单请求：输入栏在回合进行中禁用发送，保留停止按钮；停止走现有取消路径。
+- 失败一律以内联助手消息呈现：模型未配置、工作区不存在、会话上限、额度满、创建失败；不建半成品会话、不重试。
+
+## 5. TODO 监视实现口径
+
+- 数据源：各工作区 `.wci/todo/queue.json`（`TodoStore.Load`）；不要求工作区运行时已建立。
+- 触发：优先订阅 `TodoAutopilot.Changed`；跨实例写入用 30 s 低频轮询兜底。
+- 只读，不调用 TODO 写接口；提示记录写 Super 状态文件，避免重启后重复提示。
+- NeedsYou 口径与 TODO 页一致，不新增第二套判断。
+
+## 6. 与现有代码的复用（禁止第二套实现）
+
+| 能力 | 复用 |
+|---|---|
+| 新建会话 | `SessionController.CreateAsync` + `SendHostAsync` + 现有 `AgentPreset` / 模型默认 |
+| 会话显示 / 输入 | 现有 Chat 视图、消息模型、输入栏、模型菜单、停止按钮 |
+| 自动标题 | 现有会话标题生成与替换管线 |
+| TODO 数据 | `TodoStore` / `TodoAutopilot` / TODO 页 NeedsYou 口径 |
+| 注意力 | 现有 `IAttentionService` |
+| 持久化 | 现有 `AtomicFile` |
+
+Super agent 自身的会话不进 Grok ACP、不写 `~/.grok` 历史；它派发的会话全部走 Grok ACP。
+
+## 7. 非目标
+
+多 Ticket 编排、Worker 池、Watchdog、外部 Source、headless host、批量 >1、自动派发、Super 专属工作区、第二套会话实现。
 
 ## 8. 实施顺序
 
-1. 文档更新与旧方案归档（本次）。
-2. 修模型层复审的两个 P1。
-3. `SuperagentSession` + 三个工具 + rail 页面。
-4. mock 宿主验收 + acrew designer+reviewer 复核。
-5. 延后项：多步确认、跨工作区批量创建、Super agent 记忆压缩。
+1. 修模型层 2 个 P1（thinking/sampling 互斥、`budget_tokens` < `max_tokens`）。
+2. `SuperagentSession`：MAF agent、持久化、模型切换、错误呈现。
+3. 入口与 Chat 切换：工作区列表上方入口、未读标记、启动自动拉起 / 首次点击拉起。
+4. 工具：`list_workspaces` / `list_recent_sessions` / `create_session`（与用户路径一致）。
+5. TODO 监视与提示（会话 + 注意力 + 未读）。
+6. mock 宿主验收 + acrew designer+reviewer 复核。
+
+## 9. 验收
+
+- 单测：模型层（已有）+ Super 会话持久化/恢复、模型切换、工具限额、创建路径断言（替身）、TODO 去重。
+- mock 宿主：
+  - 启动自动拉起：侧栏入口可见，Chat 可切到 Super。
+  - 种一条 `Blocked` TODO：Super 会话出现提示、注意力中心新增、入口未读。
+  - 说「在 COAX 新建会话修 X」：COAX 新增一条首条用户消息为 X 的普通会话，Chat 自动切过去；无第二套会话实现。
+  - 标题：截断 → 自动标题到达后替换。
+- 真机：创建出的会话可继续对话，模型 / 工具面与用户点击新建一致。
+- AOT：`publish-aot.ps1 -SkipMockAgent -SkipSpike` 0 条 IL 警告。
+- 复核：acrew designer+reviewer PASS。
+
+## 10. 风险
+
+| 风险 | 缓解 |
+|---|---|
+| 后台监视消耗 | 只读本地队列 + 低频轮询，零模型调用；提示只在 NeedsYou 触发 |
+| 模型端点不稳定 | 内联错误 + 重试仅由用户发起；不自动重放 |
+| 全局会话与工作区会话混淆 | 入口与列表严格分区；Super 会话无工作区绑定 |
+| 与 TODO 页口径漂移 | 直接复用同一 NeedsYou 判定，禁止复制逻辑 |

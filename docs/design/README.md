@@ -20,7 +20,7 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF，识别意图并派发创建普通 Grok ACP 会话 | 模型层已落地（`854bf39` / `ee2d47b`：Anthropic Messages + Grok/dsh 自定义模型目录）；会话与页面待实现。旧的多 Ticket 方案归档为 deprecated |
+| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | 产品决策已逐项确认（入口/自动拉起/通知渠道/标题/模型/持久化）；模型层已落地（`854bf39` / `ee2d47b`），会话与入口待实现。旧的多 Ticket 方案归档为 deprecated |
 | `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘、终端/图片/合成未完成（§7.10 / §7.11 / §7.12 / §7.13） |
 | `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-4 代码层取证完成（26 % 不能归因 XAML 动画）；P0-3 先取证；其余 P1 / P2 保留 |
 
