@@ -60,7 +60,9 @@ public sealed record SuperagentCompaction(
 public sealed record SuperagentSnapshot(
     IReadOnlyList<SuperagentTurn> Turns,
     IReadOnlyList<SuperagentCompaction> Compactions,
-    string? AgentSessionJson);
+    string? AgentSessionJson,
+    /// <summary>序列化这份 agent session 时使用的模型 Key（旧 schema 为 null）：换模型后不还原。</summary>
+    string? AgentSessionModel = null);
 
 /// <summary>
 /// Super 全局会话的本地存储（设计文档 §3.5）：<c>%LOCALAPPDATA%\Coax\superagent\</c>。
@@ -112,7 +114,8 @@ public sealed class SuperagentStore
             return new SuperagentSnapshot(
                 ReadTurns(root["turns"] as JsonArray),
                 ReadCompactions(root["compactions"] as JsonArray),
-                Str(root, "agentSession"));
+                Str(root, "agentSession"),
+                Str(root, "agentSessionModel"));
         }
         catch (Exception)
         {
@@ -196,12 +199,13 @@ public sealed class SuperagentStore
     public void SaveTurns(IReadOnlyList<SuperagentTurn> turns)
     {
         var snapshot = LoadSnapshot();
-        SaveSession(turns, snapshot.Compactions, snapshot.AgentSessionJson);
+        SaveSession(turns, snapshot.Compactions, snapshot.AgentSessionJson, snapshot.AgentSessionModel);
     }
 
     /// <summary>写完整会话（schema v3）：回合、压缩摘要与 MAF agent session 序列化 JSON。</summary>
     public void SaveSession(IReadOnlyList<SuperagentTurn> turns,
-        IReadOnlyList<SuperagentCompaction>? compactions = null, string? agentSessionJson = null)
+        IReadOnlyList<SuperagentCompaction>? compactions = null, string? agentSessionJson = null,
+        string? agentSessionModel = null)
     {
         var trimmed = TrimTurns(turns);
         var array = new JsonArray();
@@ -234,6 +238,7 @@ public sealed class SuperagentStore
             ["turns"] = array,
             ["compactions"] = WriteCompactions(compactions ?? []),
             ["agentSession"] = agentSessionJson,
+            ["agentSessionModel"] = agentSessionJson is null ? null : agentSessionModel,
         };
         lock (Gate) AtomicFile.WriteAllText(_readTurnsPath, root.ToJsonString(WriteOptions));
     }
