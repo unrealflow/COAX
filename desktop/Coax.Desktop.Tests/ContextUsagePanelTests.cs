@@ -77,7 +77,9 @@ public sealed class ContextUsagePanelTests
         Assert.Equal("Context 用量 · 1,000 / 250,000 (0%)", snapshot.Title);
         Assert.True(snapshot.HasTurn);
         Assert.False(snapshot.ShowModel);
-        Assert.False(snapshot.ShowTurnCache);
+        // 有回合用量就固定显示 Cache 行：未上报时文本为占位符 –，不能靠隐藏行让用户猜。
+        Assert.True(snapshot.ShowTurnCache);
+        Assert.Equal("–", snapshot.TurnCacheText);
         Assert.False(snapshot.ShowTurnInput);
         Assert.False(snapshot.ShowTurnOutput);
         Assert.False(snapshot.ShowTurnReasoning);

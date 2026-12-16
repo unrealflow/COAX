@@ -114,8 +114,8 @@ public static class ContextUsagePanel
     private static string N(int? value) =>
         value is { } number ? number.ToString("N0", Invariant) : "";
 
-    private static string Rate(double? rate) =>
-        rate is { } number ? (number * 100).ToString("0.0", Invariant) + "%" : "";
+    private static string? Rate(double? rate) =>
+        rate is { } number ? (number * 100).ToString("0.0", Invariant) + "%" : null;
 
     /// <summary>
     /// Cache 命中率：输入已知但缓存读取未上报时返回 <see langword="null"/>（显示 –），
