@@ -142,6 +142,8 @@ internal sealed class FakeDispatch : IWorkflowWorkerDispatch, IWorkflowPrimaryNo
     public List<WorkerListItem> IdleWorkers { get; } = [];
     public List<(string Tool, JsonObject Args)> ToolCalls { get; } = [];
     public int DelayMs { get; set; } = 15;
+    /// <summary>门闩：非空时 agent 调用在返回前 await 它，用来把「运行中」窗口钉住（固定 Delay 在 CI 负载下会提前结束）。</summary>
+    public Task? RespondGate { get; set; }
     public int MaxInFlight { get; private set; }
     public Func<string, JsonObject, HostToolShape>? ToolResponder { get; set; }
 
@@ -171,6 +173,7 @@ internal sealed class FakeDispatch : IWorkflowWorkerDispatch, IWorkflowPrimaryNo
         try
         {
             if (DelayMs > 0) await Task.Delay(DelayMs, ct);
+            if (RespondGate is { } gate) await gate.WaitAsync(ct);
             ct.ThrowIfCancellationRequested();
             return _responder(workflowName, prompt, duty);
         }

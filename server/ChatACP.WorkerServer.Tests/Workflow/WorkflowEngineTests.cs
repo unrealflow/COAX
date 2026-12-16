@@ -192,7 +192,10 @@ public class WorkflowEngineTests
     public async Task Second_run_while_running_is_workflow_busy()
     {
         using var env = new TestEnv();
-        env.Dispatch.DelayMs = 3_000;
+        // 固定 Delay 在 CI 负载下可能先跑完，第二个 RunAsync 就不再 busy：用门闩把首个 run 钉在运行中。
+        env.Dispatch.DelayMs = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        env.Dispatch.RespondGate = gate.Task;
         const string script = """
             let meta = #{ name: "busy", description: "busy test" };
             let r = agent("x", #{ duty: "designer" });
@@ -215,6 +218,7 @@ public class WorkflowEngineTests
                 CancellationToken.None));
         Assert.Equal(ErrorCodes.WorkflowBusy, mcpSecond.Code);
 
+        gate.TrySetResult();
         env.Engine.Stop(slot.WorkflowId);
         await first;
     }
