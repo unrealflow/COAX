@@ -31,19 +31,33 @@ public static class SuperagentClientFactory
         string? name = null,
         string? instructions = null)
     {
-        var chatClient = CreateIChatClient(model);
+        return CreateAgent(model, new ChatClientAgentOptions
+        {
+            Name = string.IsNullOrWhiteSpace(name) ? model.DisplayName : name,
+            ChatOptions = new ChatOptions
+            {
+                Instructions = instructions,
+                Tools = tools?.ToList(),
+            },
+        });
+    }
+
+    /// <summary>
+    /// 用 <see cref="ChatClientAgentOptions"/> 装配 agent：tools / instructions（<c>ChatOptions</c>）、
+    /// <c>AIContextProviders</c> 与 <c>UseProvidedChatClientAsIs</c> 都由调用方显式给出。
+    /// </summary>
+    public static AIAgent CreateAgent(SuperagentModel model, ChatClientAgentOptions options,
+        IChatClient? chatClient = null)
+    {
+        var client = chatClient ?? CreateIChatClient(model);
         try
         {
-            return chatClient.AsAIAgent(
-                instructions: instructions,
-                name: string.IsNullOrWhiteSpace(name) ? model.DisplayName : name,
-                description: null,
-                tools: tools?.ToList());
+            return client.AsAIAgent(options);
         }
         catch (Exception)
         {
             // 装配失败时释放客户端；默认走共享 HttpClient，不会被一并释放。
-            chatClient.Dispose();
+            if (chatClient is null) client.Dispose();
             throw;
         }
     }

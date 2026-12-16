@@ -24,7 +24,7 @@ namespace Coax.Desktop.ViewModels;
 /// 所有成员在 UI 线程调用（工具侧负责封送）。
 /// </para>
 /// </summary>
-public partial class MainWindowViewModel : ISuperagentToolHost
+public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentCommandHost
 {
     /// <summary>Super 运行时的本地 id：不进工作区会话列表，只在窗口级槽位里。</summary>
     private const string SuperLocalId = "super";
@@ -100,6 +100,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "superagent"));
         _superTools = new SuperagentTools(this, _superRegistry);
         CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
+        CoaxCommandRegistry.RegisterSuperagentP1(_superRegistry, this);
         _superSession = new SuperagentSession(runtime, _ui, this, _superTools, _superStore,
             OnSuperSessionChanged, line => AddLog(line, "superagent"),
             onUserMessage: _superAutoContinue.OnUserMessage,

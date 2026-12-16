@@ -117,7 +117,11 @@ public sealed class SuperagentTools
 
     private readonly ISuperagentToolHost _host;
     private readonly CoaxCommandRegistry _registry;
+    private readonly WebSearch _webSearch = new();
     private bool _autoTurn;
+
+    /// <summary>search.apiKey 已配置：<c>web_search</c> 才进入工具清单。</summary>
+    public bool SearchAvailable => WebSearch.IsConfigured();
 
     public SuperagentTools(ISuperagentToolHost host, CoaxCommandRegistry registry)
     {
@@ -134,34 +138,44 @@ public sealed class SuperagentTools
     }
 
     /// <summary>交给 MAF 的工具清单。</summary>
-    public IReadOnlyList<AITool> CreateTools() =>
-    [
-        AIFunctionFactory.Create(ListWorkspacesAsync, "list_workspaces", "列出工作区（label/path/active/busy/sessionCount）。"),
-        AIFunctionFactory.Create(ListRecentSessionsAsync, "list_recent_sessions", "列出某工作区最近会话的标题与更新时间（不读正文）。"),
-        AIFunctionFactory.Create(ListTodosAsync, "list_todos", "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed。"),
-        AIFunctionFactory.Create(ListAutomationsAsync, "list_automations",
-            "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
-        AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
-        AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
-        AIFunctionFactory.Create(GrepAsync, "grep",
-            "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。"),
-        AIFunctionFactory.Create(CreateSessionAsync, "create_session",
-            "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
-            "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
-            "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete；" +
-            "不传则是普通派发。"),
-        AIFunctionFactory.Create(SendMessageAsync, "send_message", "向已打开的会话追加一条用户消息并发送。"),
-        AIFunctionFactory.Create(StopTurnAsync, "stop_turn", "停止会话正在进行的回合（等价 Chat 停止按钮）。"),
-        AIFunctionFactory.Create(CreateTodoAsync, "create_todo",
-            "新建一条工作区 TODO（origin=agent，默认 Pending，order 追加末尾）。title 与 body 至少一项；" +
-            "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
-            "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
-        AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
-            "新建自动化作业（默认 enabled=true、channels=[]）。scheduleKind=cron 时 cron 必填 " +
-            "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。"),
-        AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
-        AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
-    ];
+    public IReadOnlyList<AITool> CreateTools()
+    {
+        var tools = new List<AITool>
+        {
+            AIFunctionFactory.Create(ListWorkspacesAsync, "list_workspaces", "列出工作区（label/path/active/busy/sessionCount）。"),
+            AIFunctionFactory.Create(ListRecentSessionsAsync, "list_recent_sessions", "列出某工作区最近会话的标题与更新时间（不读正文）。"),
+            AIFunctionFactory.Create(ListTodosAsync, "list_todos", "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed。"),
+            AIFunctionFactory.Create(ListAutomationsAsync, "list_automations",
+                "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
+            AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
+            AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
+            AIFunctionFactory.Create(GrepAsync, "grep",
+                "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。"),
+            AIFunctionFactory.Create(CreateSessionAsync, "create_session",
+                "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
+                "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
+                "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete；" +
+                "不传则是普通派发。"),
+            AIFunctionFactory.Create(SendMessageAsync, "send_message", "向已打开的会话追加一条用户消息并发送。"),
+            AIFunctionFactory.Create(StopTurnAsync, "stop_turn", "停止会话正在进行的回合（等价 Chat 停止按钮）。"),
+            AIFunctionFactory.Create(CreateTodoAsync, "create_todo",
+                "新建一条工作区 TODO（origin=agent，默认 Pending，order 追加末尾）。title 与 body 至少一项；" +
+                "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
+                "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
+            AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
+                "新建自动化作业（默认 enabled=true、channels=[]）。scheduleKind=cron 时 cron 必填 " +
+                "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。"),
+            AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
+            AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
+        };
+        if (SearchAvailable)
+        {
+            tools.Add(AIFunctionFactory.Create(WebSearchAsync, "web_search",
+                "用 DeepSeek Search API 搜索外部网页；query 必填（≤128 字符），count ≤50，" +
+                "needContent=true 时返回正文摘要（单条按 16 KB 截断）。"));
+        }
+        return tools;
+    }
 
     // ───────────────────────────── 工作区 / 会话 / TODO ─────────────────────────────
 
@@ -345,6 +359,36 @@ public sealed class SuperagentTools
         };
         if (!string.IsNullOrEmpty(outcome.Warning)) data["warning"] = outcome.Warning;
         return Ok(data);
+    }
+
+    // ───────────────────────────── 网络搜索（B0） ─────────────────────────────
+
+    /// <summary>与 MCP <c>chatacp-tools/search</c> 同一实现：直接复用 <see cref="WebSearch.RunAsync"/>。</summary>
+    internal async Task<string> WebSearchAsync(string query, int? count = null, bool? needContent = null,
+        string? oriQuestion = null, string? localization = null, CancellationToken ct = default)
+    {
+        if (!SearchAvailable)
+            return Fail("search-config", "未配置 search.apiKey：在 agents.json 顶层 search 块填写");
+        var args = new JsonObject { ["query"] = query };
+        if (count is { } wanted) args["count"] = wanted;
+        if (needContent is { } wantContent) args["needContent"] = wantContent;
+        if (!string.IsNullOrWhiteSpace(oriQuestion)) args["oriQuestion"] = oriQuestion;
+        if (!string.IsNullOrWhiteSpace(localization)) args["localization"] = localization;
+        var result = await _webSearch.RunAsync(args, ct).ConfigureAwait(false);
+        if (result["error"] is JsonValue error && error.TryGetValue<string>(out var code))
+            return Fail(code, result["message"]?.GetValue<string>() ?? code);
+        if (result["results"] is JsonArray results)
+        {
+            // 单条正文按 16 KB 截断，避免一次搜索塞满上下文。
+            foreach (var item in results)
+            {
+                if (item is not JsonObject row) continue;
+                if (row["content"] is JsonValue content && content.TryGetValue<string>(out var body) &&
+                    body.Length > 16 * 1024)
+                    row["content"] = body[..(16 * 1024)] + "…";
+            }
+        }
+        return Ok(result);
     }
 
     // ───────────────────────────── 会话 ─────────────────────────────
@@ -584,7 +628,11 @@ public sealed class SuperagentTools
                 ["params"] = paramArray,
             });
         }
-        return Task.FromResult(Ok(new JsonObject { ["commands"] = array }));
+        return Task.FromResult(Ok(new JsonObject
+        {
+            ["commands"] = array,
+            ["search"] = SearchAvailable ? "available" : "unavailable",
+        }));
     }
 
     internal async Task<string> DoAsync(string name, System.Text.Json.JsonElement? parameters = null,

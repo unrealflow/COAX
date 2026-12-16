@@ -24,6 +24,13 @@ public sealed class WebSearch
 
     public WebSearch(Action<string>? log = null) => _log = log;
 
+    /// <summary>是否配置了 search.apiKey：未配置时不向模型广告 web_search。</summary>
+    public static bool IsConfigured()
+    {
+        try { return Config.Read().ApiKey.Length > 0; }
+        catch (Exception) { return false; }
+    }
+
     public async Task<JsonObject> RunAsync(JsonObject args, CancellationToken ct)
     {
         var cfg = Config.Read();

@@ -11,12 +11,16 @@ namespace Coax.Desktop.Services;
 /// <para>
 /// 字段顺序固定：标题 → 回合用量（模型 / Cache 命中率 / 输入 / 输出 / 推理）→
 /// 会话累计（Cache 命中率 / 总 / 缓存创建 / 轮次 / 模型调用）→ 按模型。
-/// 后端没给的字段（<c>null</c> / 0 的有意义可选项）不显示，不用占位符冒充数值。
+/// 后端没给的字段（<c>null</c> / 0 的有意义可选项）不显示，不用占位符冒充数值；
+/// 例外是 Cache 命中率：有回合用量时固定显示，网关未上报显示 <c>–</c>。
 /// </para>
 /// </summary>
 public static class ContextUsagePanel
 {
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+    /// <summary>网关没有上报时的占位符（不能用 0.0% 冒充真实命中率）。</summary>
+    private const string Unknown = "–";
 
     public static ContextUsagePanelSnapshot Build(ContextUsage? usage, int windowTokens)
     {
@@ -27,7 +31,7 @@ public static class ContextUsagePanel
 
         if (usage is null) return ContextUsagePanelSnapshot.Empty(title);
 
-        var turnCache = ContextBudget.CacheHitRate(usage.InputTokens, usage.CachedReadTokens);
+        var turnCache = CacheRate(usage.InputTokens, usage.CachedReadTokens);
         var inputText = usage.InputTokens is { } input
             ? usage.CachedReadTokens is { } cached && cached >= 0
                 ? $"{N(input)}（缓存读取 {N(cached)}）"
@@ -37,7 +41,7 @@ public static class ContextUsagePanel
         var session = usage.Session;
         var sessionCache = session is null
             ? null
-            : ContextBudget.CacheHitRate(session.InputTokens, session.CachedReadTokens);
+            : CacheRate(session.InputTokens, session.CachedReadTokens);
 
         IReadOnlyList<ContextUsagePanelModelRow> models = session?.ModelUsage is { Count: > 0 } map
             ? map.Select(pair => new ContextUsagePanelModelRow(pair.Key, ModelValue(pair.Value))).ToList()
@@ -48,8 +52,9 @@ public static class ContextUsagePanel
             HasTurn: true,
             ShowModel: !string.IsNullOrWhiteSpace(usage.ModelId),
             ModelText: usage.ModelId ?? "",
-            ShowTurnCache: turnCache is not null,
-            TurnCacheText: Rate(turnCache),
+            // 有回合用量就固定显示 Cache 行：网关未上报时显示 –，不能靠隐藏行让用户猜。
+            ShowTurnCache: true,
+            TurnCacheText: Rate(turnCache) ?? Unknown,
             ShowTurnInput: usage.InputTokens is not null,
             TurnInputText: inputText,
             ShowTurnOutput: usage.OutputTokens is not null,
@@ -57,8 +62,8 @@ public static class ContextUsagePanel
             ShowTurnReasoning: usage.ReasoningTokens is { } reasoning && reasoning > 0,
             TurnReasoningText: N(usage.ReasoningTokens),
             HasSession: session is not null,
-            ShowSessionCache: sessionCache is not null,
-            SessionCacheText: Rate(sessionCache),
+            ShowSessionCache: session is not null,
+            SessionCacheText: Rate(sessionCache) ?? Unknown,
             ShowSessionTotal: session is not null &&
                               (session.TotalTokens is not null || session.InputTokens is not null ||
                                session.OutputTokens is not null),
@@ -111,6 +116,15 @@ public static class ContextUsagePanel
 
     private static string Rate(double? rate) =>
         rate is { } number ? (number * 100).ToString("0.0", Invariant) + "%" : "";
+
+    /// <summary>
+    /// Cache 命中率：输入已知但缓存读取未上报时返回 <see langword="null"/>（显示 –），
+    /// 不能沿用 <see cref="ContextBudget.CacheHitRate"/> 把未知折成 0%。
+    /// </summary>
+    private static double? CacheRate(long? inputTokens, long? cachedReadTokens) =>
+        inputTokens is { } input && input > 0 && cachedReadTokens is { } cached && cached >= 0
+            ? Math.Min(1, cached / (double)input)
+            : null;
 
     /// <summary>ChatACP <c>fmtDur</c>：≥60s 用 min、≥1s 用 s、其余 ms（一位小数）。</summary>
     private static string Duration(int milliseconds) => milliseconds switch

@@ -374,6 +374,343 @@ public sealed class CoaxCommandRegistry
             });
     }
 
+    // ───────────────────────────── P1：免费命令面（B2） ─────────────────────────────
+
+    /// <summary>
+    /// 登记 B2 的 P1 免费命令：会话、Automation、工作流、TODO 写操作与聊天动作。
+    /// 参数校验由注册表前缀完成，handler 只负责目标存在性与 UI 线程封送。
+    /// </summary>
+    public static void RegisterSuperagentP1(CoaxCommandRegistry registry, ISuperagentCommandHost host)
+    {
+        registry.Register(
+            new CoaxCommandDescriptor("context.compact", "压缩 Super agent 上下文（与自动压缩同一策略）", "context",
+                [], RequiresApproval: false, Destructive: false),
+            async (_, ct) => ToResult(await host.CompactContextAsync(ct).ConfigureAwait(false)));
+
+        // ── 会话 ──
+        registry.Register(
+            new CoaxCommandDescriptor("session.activate", "切换到已打开会话；未打开时从历史载入", "session",
+                [
+                    new("workspace", "string", true, "工作区路径或显示名"),
+                    new("sessionId", "string", true, "ACP sessionId 或本地标签 id"),
+                    new("replay", "bool", false, "未打开时是否回放历史（默认 false = 续会）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionActivateAsync(
+                Text(args, "workspace")!, Text(args, "sessionId")!, Bool(args, "replay") ?? false)
+                .ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.close", "关闭会话（终止 ACP 进程并释放运行时）", "session",
+                [
+                    new("sessionId", "string", true, "ACP sessionId 或本地标签 id"),
+                    new("workspace", "string", false, "工作区（跨工作区关闭时）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionCloseAsync(
+                Text(args, "workspace"), Text(args, "sessionId")!).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.rename", "重命名磁盘会话标题", "session",
+                [
+                    new("workspace", "string", true, "会话所属工作区"),
+                    new("sessionId", "string", true, "ACP sessionId"),
+                    new("title", "string", true, "新标题"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionRenameAsync(
+                Text(args, "workspace")!, Text(args, "sessionId")!, Text(args, "title")!).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.pin", "置顶 / 取消置顶会话（省略 pinned 则切换）", "session",
+                [
+                    new("sessionId", "string", true, "ACP sessionId"),
+                    new("workspace", "string", false, "会话所属工作区（默认当前）"),
+                    new("pinned", "bool", false, "true 置顶 / false 取消；省略则切换"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionSetPinnedAsync(
+                Text(args, "workspace"), Text(args, "sessionId")!, Bool(args, "pinned")).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.delete", "删除磁盘会话目录（不可恢复）", "session",
+                [
+                    new("workspace", "string", true, "会话所属工作区"),
+                    new("sessionId", "string", true, "ACP sessionId"),
+                ], RequiresApproval: false, Destructive: true),
+            async (args, _) => ToResult(await host.SessionDeleteAsync(
+                Text(args, "workspace")!, Text(args, "sessionId")!).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.restore", "从磁盘恢复历史会话（回放或续会）", "session",
+                [
+                    new("workspace", "string", true, "会话所属工作区"),
+                    new("sessionId", "string", true, "ACP sessionId"),
+                    new("replay", "bool", false, "true 回放历史（默认），false 免重放续会"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionRestoreAsync(
+                Text(args, "workspace")!, Text(args, "sessionId")!, Bool(args, "replay") ?? true)
+                .ConfigureAwait(false)));
+
+        // ── Automation ──
+        registry.Register(
+            new CoaxCommandDescriptor("automation.edit", "编辑自动化作业（省略字段保持原值）", "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "作业所属工作区（默认全部中查找）"),
+                    new("name", "string", false, "名称"),
+                    new("prompt", "string", false, "提示词"),
+                    new("cron", "string", false, "5 段 cron"),
+                    new("scheduleKind", "string", false, "cron / turn"),
+                    new("enabled", "bool", false, "启用状态"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.AutomationEditAsync(
+                Text(args, "id")!, Text(args, "workspace"), Text(args, "name"), Text(args, "prompt"),
+                Text(args, "cron"), Text(args, "scheduleKind"), Bool(args, "enabled")).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.delete", "删除自动化作业", "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "作业所属工作区"),
+                ], RequiresApproval: false, Destructive: true),
+            async (args, _) => ToResult(await host.AutomationDeleteAsync(
+                Text(args, "id")!, Text(args, "workspace")).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.enable", "启停自动化作业", "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "作业所属工作区"),
+                    new("enabled", "bool", true, "true 启用 / false 停用"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.AutomationSetEnabledAsync(
+                Text(args, "id")!, Text(args, "workspace"), Bool(args, "enabled")!.Value).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.run", "立即触发一次自动化作业（不改下次计划）", "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "作业所属工作区"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.AutomationRunAsync(
+                Text(args, "id")!, Text(args, "workspace")).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.validate", "校验自动化作业字段（不落盘）", "automation",
+                [
+                    new("id", "string", false, "已有作业 id（省略则校验传入字段）"),
+                    new("workspace", "string", false, "作业所属工作区"),
+                    new("name", "string", false, "名称"),
+                    new("prompt", "string", false, "提示词"),
+                    new("cron", "string", false, "5 段 cron"),
+                    new("scheduleKind", "string", false, "cron / turn"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.AutomationValidateAsync(
+                Text(args, "id"), Text(args, "workspace"), Text(args, "name"), Text(args, "prompt"),
+                Text(args, "cron"), Text(args, "scheduleKind")).ConfigureAwait(false)));
+
+        // ── 工作流 ──
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.list", "列出脚本库（名称 / 存储 / 状态）", "workflow",
+                [
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                    new("storage", "string", false, "global / workspace"),
+                    new("filter", "string", false, "名称或路径过滤"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowList(
+                Text(args, "workspace"), Text(args, "storage"), Text(args, "filter")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.run", "运行脚本", "workflow",
+                [
+                    new("name", "string", true, "脚本名（Stem）"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                    new("input", "string", false, "输入正文"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.WorkflowRunAsync(
+                Text(args, "workspace"), Text(args, "name")!, Text(args, "input")).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.wait", "等待工作流结束", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                    new("timeoutMs", "int", false, "超时毫秒（默认 30000）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.WorkflowWaitAsync(
+                Text(args, "workspace"), Text(args, "name")!, Int(args, "timeoutMs") ?? 30_000)
+                .ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.stop", "请求停止工作流", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowStop(
+                Text(args, "workspace"), Text(args, "name")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.create", "新建脚本", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                    new("storage", "string", false, "global / workspace / auto"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowCreate(
+                Text(args, "workspace"), Text(args, "name")!, Text(args, "storage")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.import", "从 .rhai 文件导入脚本", "workflow",
+                [
+                    new("path", "string", true, "脚本文件绝对路径"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowImport(
+                Text(args, "workspace"), Text(args, "path")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.export", "导出脚本到文件", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowExport(
+                Text(args, "workspace"), Text(args, "name")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.rename", "重命名脚本", "workflow",
+                [
+                    new("name", "string", true, "当前脚本名"),
+                    new("newName", "string", true, "新脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowRename(
+                Text(args, "workspace"), Text(args, "name")!, Text(args, "newName")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.delete", "删除脚本", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                ], RequiresApproval: false, Destructive: true),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowDelete(
+                Text(args, "workspace"), Text(args, "name")!))));
+
+        // ── TODO ──
+        registry.Register(
+            new CoaxCommandDescriptor("todo.edit", "编辑 TODO（省略字段保持原值）", "todo",
+                [
+                    new("workspace", "string", true, "工作区"),
+                    new("id", "string", true, "TODO id"),
+                    new("title", "string", false, "标题"),
+                    new("body", "string", false, "正文"),
+                    new("acceptance", "string", false, "验收说明"),
+                    new("checksJson", "string", false, "检查项 JSON 数组"),
+                    new("order", "int", false, "排序号"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoEdit(
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "title"), Text(args, "body"),
+                Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.delete", "删除 TODO", "todo",
+                [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
+                RequiresApproval: false, Destructive: true),
+            (args, _) => Task.FromResult(ToResult(host.TodoDelete(
+                Text(args, "workspace")!, Text(args, "id")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.pause", "暂停 TODO", "todo",
+                [
+                    new("workspace", "string", true, "工作区"),
+                    new("id", "string", true, "TODO id"),
+                    new("reason", "string", false, "暂停原因"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoPause(
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "reason")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.resume", "恢复 TODO 到 Pending（暂停 / 阻塞 / 失败）", "todo",
+                [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoResume(
+                Text(args, "workspace")!, Text(args, "id")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.retry", "重试 TODO（与恢复同义）", "todo",
+                [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoResume(
+                Text(args, "workspace")!, Text(args, "id")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.cancel", "取消 TODO", "todo",
+                [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoCancel(
+                Text(args, "workspace")!, Text(args, "id")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.move", "上移 / 下移 TODO 排序", "todo",
+                [
+                    new("workspace", "string", true, "工作区"),
+                    new("id", "string", true, "TODO id"),
+                    new("direction", "string", true, "up / down"),
+                    new("steps", "int", false, "移动格数（默认 1）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoMove(
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "direction")!, Int(args, "steps") ?? 1))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.open", "打开 TODO 页面", "todo",
+                [new("workspace", "string", false, "工作区（默认当前）")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoOpen(Text(args, "workspace")))));
+
+        // ── 聊天 ──
+        registry.Register(
+            new CoaxCommandDescriptor("chat.edit", "把最近一条用户 / 助手消息放回输入框（或返回正文）", "chat",
+                [
+                    new("target", "string", false, "user / assistant（默认 user）"),
+                    new("text", "string", false, "替换后的正文；省略只读取"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.ChatEdit(Text(args, "text"), Text(args, "target")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.replay", "原样重发当前会话最近一条用户消息", "chat",
+                [], RequiresApproval: false, Destructive: false),
+            (_, _) => Task.FromResult(ToResult(host.ChatReplay())));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.copy", "复制当前会话最近一条消息到剪贴板并返回正文", "chat",
+                [new("target", "string", false, "user / assistant（默认 assistant）")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.ChatCopy(Text(args, "target")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.keep", "保留当前会话全部未应用的变更", "chat",
+                [], RequiresApproval: false, Destructive: false),
+            async (_, _) => ToResult(await host.ChatKeepAsync().ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.undo", "撤销当前会话全部未应用的变更", "chat",
+                [], RequiresApproval: false, Destructive: false),
+            async (_, _) => ToResult(await host.ChatUndoAsync().ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.diff", "打开变更 diff（省略 file 取第一条未决）", "chat",
+                [new("file", "string", false, "文件路径")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.ChatDiff(Text(args, "file")))));
+    }
+
+    private static string? Text(JsonObject args, string name) =>
+        args[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static bool? Bool(JsonObject args, string name) =>
+        args[name] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : null;
+
+    private static int? Int(JsonObject args, string name) =>
+        args[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
+
     /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。</summary>
     private static CoaxCommandResult ToResult(SuperagentOutcome outcome) =>
         outcome.Error is null
