@@ -347,11 +347,11 @@ public partial class MainWindowViewModel
                 {
                     if (Json.IntOf(update, "context_window_selection") is { } chosen && chosen > 0)
                     {
-                        state.Session.SetSessionContextWindow(chosen);
+                        state.Session!.SetSessionContextWindow(chosen);
                     }
                     else
                     {
-                        _ = state.Session.RefreshContextWindowAsync();
+                        _ = state.Session!.RefreshContextWindowAsync();
                     }
                 }
                 break;
