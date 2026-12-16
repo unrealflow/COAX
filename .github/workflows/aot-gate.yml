@@ -20,6 +20,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # 单测先跑：几分钟内暴露逻辑回归，不用等 10 分钟的 AOT 发布。
+      - name: server 单测
+        shell: pwsh
+        run: dotnet test server/ChatACP.WorkerServer.Tests -c Release
+
+      - name: desktop 单测
+        shell: pwsh
+        run: dotnet test desktop/Coax.Desktop.Tests -c Release
+
       - name: NativeAOT publish（含 analyzer / trim / 体积闸门）
         shell: pwsh
         run: pwsh -File desktop/publish-aot.ps1 -MaxSizeMB 160
@@ -31,18 +40,19 @@ jobs:
           $spike = Join-Path $PWD 'artifacts/win-x64-aot-spike/Coax.Spike.exe'
           if (-not (Test-Path -LiteralPath $spike)) { throw "missing $spike" }
           $failed = @()
+          # 场景名必须与 Coax.Spike 的分派一致：未知名字会让 Spike 直接失败，
+          # 不再静默返回 PASS（2026-12-16 移除了早已删除的 archive）。
+          # 只跑离线场景：不读真实 grok、不消耗模型额度。
+          # terminal-control-parity 需要本地 IL 版 Coax.Desktop.exe 与可见桌面（拉窗口做控件验收），
+          # 这个 job 只发布 AOT 产物，跑不了该场景；它仍按 AGENT §7 在本地/推送前手工执行。
           foreach ($scenario in @(
-            'fold', 'archive', 'pressure', 'vm', 'palette', 'journal',
+            'fold', 'pressure', 'vm', 'palette', 'journal',
             'r1', 'r2', 'r3', 'ctx', 'culture',
             'terminal-decode', 'terminal-vt', 'terminal-resize', 'terminal-size',
-            'terminal-instances', 'terminal-control-parity', 'terminal-input-history',
+            'terminal-instances', 'terminal-input-history',
             'terminal-echo', 'termtitle', 'agent-terminal', 'worker-baseline')) {
             Write-Output "=== spike $scenario ==="
             & $spike $scenario
             if ($LASTEXITCODE -ne 0) { $failed += $scenario }
           }
           if ($failed.Count -gt 0) { throw "AOT spike failed: $($failed -join ', ')" }
-
-      - name: server 单测
-        shell: pwsh
-        run: dotnet test server/ChatACP.WorkerServer.Tests -c Release
