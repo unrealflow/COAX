@@ -1,6 +1,6 @@
 # COAX Super agent：一个全局会话（2026-12-15）
 
-> 状态：B0–B6 已落地；designer+reviewer 终审 PASS（2026-12-15）；P1/P2 命令面待补。
+> 状态：已完成（2026-12-16 归档）。B0–B6 已落地，designer+reviewer 终审 PASS（2026-12-15）；`web_search` 已实现；P1 命令面全部登记（`done/2026-12-15-coax-superagent-command-surface.md`），对标补齐见 `done/2026-12-16-superagent-grok-build-parity.md`；P2 授权域记入 `BACKLOG.md` §2.12。
 > 2026-12-15 增补：网络搜索复用现有 `WebSearch` / `chatacp-tools/search`，Superagent 直接工具 `web_search` 待实现（§4.2 / §4.4）。
 > 2026-12-15 首批增补：查询 + 创建 TODO / Automation —— `list_todos`、`list_automations`、`create_todo`、
 > `create_automation` 已实现；`web_search` 待实现；Automation 列表与新建提前到 P0。
@@ -41,7 +41,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 | 回报状态图标 | 显示在被派发的会话行上：等待回报 / 已取消回报 / 已回报 |
 | 自动继续 | 收到回报后自动让 Super agent 跑，最多 3 轮；不切换当前界面，只亮 Super 入口标记 |
 | 直接工具边界 | **只读**文件工具（`read_file` / `list_dir` / `grep`，限定在工作区内，允许读密钥类文件）+ 网络搜索（`web_search`，公网只读）；写入、终端与全部 UI 操作通过统一命令注册表执行 |
-| 操作面 | 覆盖用户在 Coax 内的全部操作；**分阶段落地**：首批仅实现 Super agent 基础闭环（工作区/会话/TODO/聊天），其余命令见 `todo/2026-12-15-coax-superagent-command-surface.md`。不含退出应用与系统休眠 |
+| 操作面 | 覆盖用户在 Coax 内的全部操作；**分阶段落地**：首批仅实现 Super agent 基础闭环（工作区/会话/TODO/聊天），其余命令见 `done/2026-12-15-coax-superagent-command-surface.md`。不含退出应用与系统休眠 |
 | 权限模型 | 会话、Automation、工作流、TODO、聊天：**全部免费**；终端执行、文件写入、工作区增删改、SCM 写、设置修改：首次触发弹一次「本轮操作授权」；只读与视图导航免费；Super 进入空闲或用户发新消息即失效 |
 | 自动轮次权限 | 用户离开后的自动继续轮**不能**执行需授权的操作；停下并在 Super 会话提示用户回来批准 |
 
@@ -328,7 +328,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 - **Super 直接工具**：`web_search`，复用 `WebSearch.RunAsync`；未配置 apiKey 时不广告，强制调用返回 `search-config`。
   工具行只显示 query / count / 耗时；`needContent=true` 时单条正文按 16 KB 截断，避免塞满上下文。
 - **不新增 MCP 端点**：本批把同一能力接到 Superagent 工具面即可；命令面细节见
-  `todo/2026-12-15-coax-superagent-command-surface.md` §1.1。
+  `done/2026-12-15-coax-superagent-command-surface.md` §1.1。
 
 ### 4.5 查询与创建 TODO / Automation（首批）
 
@@ -348,7 +348,7 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
   - 首批不暴露 `task` / `script` / `precheck` / `channels` / `reuseSession`；这些留给 P1 编辑命令。
   - 自动化会在未来无人值守时执行 prompt；权限免费，但必须写审计行。
 - 两者都要求 `workspace` 为已知工作区；失败返回结构化错误，不留下半成品。详细参数与错误码见
-  `todo/2026-12-15-coax-superagent-command-surface.md` §1.2。
+  `done/2026-12-15-coax-superagent-command-surface.md` §1.2。
 
 ## 5. TODO 监视实现口径
 
@@ -396,7 +396,7 @@ Anthropic SSE 逐字流式（本批）。
 - **B4** TODO 监视与提示（公共谓词 + 会话提示 + 注意力 + 未读）。
 - **B5** 结果回报：观察窗、会话行状态图标、Markdown 文档、跨工作区打开链。
 - **B6** 自动继续（最多 3 轮、无授权不执行）+ mock 宿主验收 + acrew designer+reviewer 复核。
-- P1 / P2 命令按 `todo/2026-12-15-coax-superagent-command-surface.md` 分批补全，不阻塞 B0–B6。
+- P1 / P2 命令按 `done/2026-12-15-coax-superagent-command-surface.md` 分批补全，不阻塞 B0–B6。
 
 ## 9. 验收（P0 范围）
 
@@ -522,9 +522,9 @@ P1 / P2 的验收（Automation、工作流、TODO 写、聊天编辑、终端授
 ## 11. 未实现项清单（本批之后）
 
 > 2026-12-16 全面对标 Grok Build 与分批补齐见
-> `todo/2026-12-16-superagent-grok-build-parity.md`；本节只保留主文档范围内的残余。
+> `done/2026-12-16-superagent-grok-build-parity.md`；本节只保留主文档范围内的残余。
 
-- Anthropic SSE 逐字流式（工作区未提交改动已实现，待验收后回填）。
-- P1：会话其余命令、Automation、工作流、TODO 写、聊天编辑 / 撤销。
+- Anthropic SSE 逐字流式：已落地，验收见 `done/2026-12-15-superagent-reasoning-streaming.md`。
+- P1：会话 / Automation / 工作流 / TODO 写 / 聊天基础命令已登记；剩余「接受 / 拒绝 hunk、清空选择」与跨工作区搜索结果见命令面文档。
 - P2：终端（读 / 执行）、文件写、源代码管理、工作区增删改、设置修改、视图与导航。
 - 权限卡 UI（本批不触发需授权命令，但注册表与 `PERMISSION_*` 返回码先落）。

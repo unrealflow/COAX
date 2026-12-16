@@ -1,40 +1,38 @@
 # docs/design 索引
 
-> 最后整理：2026-12-16。目录按状态划分，103 篇文档：待实现 6 篇、已完成 78 篇、废弃 19 篇。
+> 最后整理：2026-12-16。目录按状态划分，103 篇文档：待实现 0 篇、已完成 83 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 6 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 78 |
-| `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 0 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 83 |
+| `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 20 |
 
 本目录另有：
 
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（6）
+## 2. 待实现（0）
 
-| 文件 | 结论 | 备注 |
-|---|---|---|
-| `todo/2026-12-16-markdownview-textlayout-todo.md` | MarkdownView：纯 `TextLayout` 单控件渲染，每条输出 / 思考正文一个自绘控件，不再组合子控件 | 待实现；参考 `centwon/AvaloniaRichEditor`；25 项功能保全矩阵、M0–M7 分批与探针验收见正文 §5–§7 |
-| `todo/2026-12-16-superagent-grok-build-parity.md` | Super agent 对标 Grok Build 的能力审查与分批补齐：用量与 Cache 命中率常显、MAF 压缩管线自动压缩、`AgentSession` 底座、免费命令面 P1；工具审批降为 P2，Plan/Execute 不做 | 待实现；首轮两条需求与全面对标见正文 §0–§6；哪些用 MAF、哪些自研见 §5；根因与取证见 §2 / §7 / §8 |
-| `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | 产品决策已逐项确认；B0–B6、TODO/Automation 查询创建、`todoId` 绑定执行、主面板路由已落地；`web_search` 与 P1/P2 命令面待补。旧的多 Ticket 方案归档为 deprecated |
-| `todo/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面分批补全：P0 基础闭环、P1 免费域、P2 Coax UI 与授权域 | P0 已落地（14 工具 + `todoId` 绑定 + TODO/Automation 查询创建）；`web_search` 与 P1/P2 待补 |
-| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘、终端/图片/合成未完成（§7.10 / §7.11 / §7.12 / §7.13） |
-| `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | CPU / 内存对照 dsh 与优化 TODO | P0-1 / P0-2 / P0-5 / P1-1 已实现；P0-4 代码层取证完成（26 % 不能归因 XAML 动画）；P0-3 先取证；其余 P1 / P2 保留 |
+本轮无待实现文档。内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（78）
+## 3. 已完成（83）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，稀疏索引 + 分块随机读，行模型 M1–M8，工具正文 >128K 落盘，压缩分级与诊断面 | 2026-12-16 归档（§11）：P0 全部落地；P1 读取层落地、三项性能门槛未达；P2 `RenderRow` / P3 全量增量解析 / P4 终端图片合成 / P5 长跑未做，残项见 BACKLOG §2.13；归档复核 build 0/0、定向单测 42/42 |
+| `done/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面：会话 / Automation / 工作流 / TODO / 聊天（P0 + P1）；工作区、视图导航、终端执行、文件写、SCM 写、设置归 P2 | 注册表 51 条命令；P1 收尾 7 条（`session.search` / `automation.refresh` / `todo.autopilot` / `workflow.validate` / `chat.*-hunk` / `chat.clear-selection`）；`SuperagentCommandSurfaceTests` 4 例；P2 记入 BACKLOG §2.12 |
+| `done/2026-12-16-superagent-grok-build-parity.md` | Super agent 对标 Grok Build：用量与 Cache 命中率常显、MAF 自动压缩、`AgentSession` 底座、免费命令面 P1 | B0 / B1 / B2 落地；`SuperagentCompactionTests` 4 例；`superagent` 探针 19/19（SA10 压缩卡）；B3–B5 记入 BACKLOG §2.12 |
+| `done/2026-12-16-markdownview-textlayout-todo.md` | MarkdownView：纯 `TextLayout` 单控件渲染，每条输出 / 思考正文一个自绘控件，不再组合子控件 | 实现已落地：旧 `MarkdownBlock` 删除、全部宿主切换；`md-cards` 5/5、`selection` 2/2 已留档（§7.5）；内存 A/B 与 `-Live` 目视待补（BACKLOG §3） |
+| `done/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | B0–B6 落地；`web_search` 与 P1 命令面大部分已登记；剩余 P1 缺口、P2 授权域见命令面对标文档；旧多 Ticket 方案在 deprecated |
 | `done/2026-12-16-coax-workbench-refactor.md` | 工作台重构：删除 WCI 页面 / 索引服务 / `chatacp-wci` MCP 端点与三个工具；工作台去掉内层页签条与标题，只留 Workers / Workflow；轨迹 / 自动化页签删除，自动化提醒与验证迁为顶层页抽屉，旁观并入空态，VPN 提为右栏第 6 号页签 | W1–W7 全部落地；`build.ps1 -Dev -Fast` 0 warning / 0 error；按用户确认不跑单测；右键目录 `.wci/*` 与 `wci.llm` 配置保留 |
 | `done/2026-12-15-todo-panel-cross-workspace-aggregation.md` | TODO 面板改为跨工作区聚合：每行显式工作区胶囊（label 与 `list_workspaces` 同源）、工作区 / 状态筛选可叠加、单工作区读取失败可见、合并顺序稳定 | `todo-aggregate` 探针 7/7（13 行 / 3 工作区、失败横幅与顺序稳定有读数）；`mainpanel` 15/15；聚合单测 6/6；全量 599 通过 + 1 项与本次无关的 MCP 环境失败；列表每刷新按工作区各读一次 `queue.json` |
 | `done/2026-12-15-superagent-reasoning-streaming.md` | Super agent 思考 / 正文接真 SSE 增量交付；回合内按到达顺序持久化思考 / 工具 / 正文段，刷新完整回放 | 单测 146 通过；`superagent` 探针 18/18（`SA4/thought-stream` thoughtWhileBusy=True）；真实第三方端点未跑 |
@@ -114,10 +112,11 @@
 | `done/2026-12-15-computer-use-bridge.md` | 计算机操作（Computer Use）：COAX **复用 dsh 桌面版自带的 `cua-mcp` stdio MCP server**（`cua_get_api_reference` / `cua_run_code` / `cua_reset` + 随包的原生助手 `dsh-cua-windows.exe`），不实现第二套输入 / 截图 / AX 栈 | 真实 stdio 握手 `dsh_cua 0.3.0-rc.2`，三工具与 16.7 KB API 参考实测；`DshComputerUseTests` 8 例；探针 `43-computer-use.probe.txt`；真机点击类验收见该文 §6 |
 | `done/2026-12-14-dsh-0.3.0-parity.md` | dsh 0.3.0 发布说明对齐：输入区（本会话 ↑ 召回 / 光标处插引用 / 提问答案回灌）、会话面板（归档全会话 / 已读未读 / 复制 ID / 收起态角标与停止）、Markdown（`$` 金额、未闭合 `$$`、宽表内横向滚动、目录链接）、文件预览（一键复制 / 加到对话 / 压缩记忆右栏预览 / 发送前缩图）、模糊搜索（`cpt`→`/compact`） | 新增 7 个测试类，`dotnet test` 353 通过；`shots-accept` EXIT 0 / 120 PNG / err 0 B，`39b` 焦点断言 OK；未采纳项与遗留见该文 §7 / §8 |
 
-## 4. 废弃（19）
+## 4. 废弃（20）
 
 | 文件 | 废弃原因 |
 |---|---|
+| `deprecated/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | 被内存架构文档取代：P1-4 诊断导出落地，P0-3 / P1-2 / P1-5 并入内存文档；P0-4 证据缺口入 BACKLOG §3；字体 / 后端 / A-B 不做 |
 | `deprecated/2026-12-14-coax-superagent-implementation.md` | 多 Ticket / Router / Worker / Watchdog 的 Super-agent 方案；2026-12-15 被单一全局会话方案取代，§10.2 / §10.5 的 MAF 与模型层实测继续有效 |
 | `deprecated/2026-12-10-probe-headless-assertions.md` | 探针 P0-3 / 40 s 预算长期未开工；P0-3 的 in-process headless 路线未纳入现行快档 + 真实宿主探针，2026-12-12 按归档规则丢弃 |
 | `deprecated/2026-12-10-coax-mvvm-improvement.md` | MVVM 现状与改进方案；已合并进 `done/2026-12-10-coax-refactor-plan.md`，正文留作证据底稿 |

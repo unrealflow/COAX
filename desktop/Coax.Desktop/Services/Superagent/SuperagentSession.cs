@@ -100,6 +100,9 @@ public sealed class SuperagentSession
 
     public SessionRuntime Runtime => _runtime;
 
+    /// <summary>探针：已完成回合数（压缩触发门槛是 3）。</summary>
+    internal int TurnCountForProbe => _turns.Count;
+
     /// <summary>模型与凭据齐备；否则输入禁用但仍保留会话。</summary>
     public bool Available => _configured;
 

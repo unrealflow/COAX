@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using ChatACP.WorkerServer.Core;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Text;
@@ -150,6 +152,18 @@ public partial class MainWindowViewModel
                 .Select(d => (d.Name, (IReadOnlyList<string>)d.Params.Select(p => p.Name).ToList()))
                 .ToList()
             : [];
+
+    /// <summary>探针：Super 运行时与压缩读数（SA10）。</summary>
+    internal SessionRuntime? ProbeSuperagentRuntime => _superSession?.Runtime;
+
+    internal int ProbeSuperagentTurnCount => _superSession?.TurnCountForProbe ?? 0;
+
+    internal int ProbeSuperagentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
+
+    internal Task<SuperagentOutcome> ProbeSuperagentCompactAsync(CancellationToken ct = default) =>
+        _superSession is { } session
+            ? session.CompactContextAsync(ct)
+            : Task.FromResult(SuperagentOutcome.Fail("SUPERAGENT_DISABLED", "Super agent 未启用"));
 
     /// <summary>F5: CLI goto — open a file in the viewer (workspace-relative paths allowed).</summary>
     internal bool CliOpenFile(string path)

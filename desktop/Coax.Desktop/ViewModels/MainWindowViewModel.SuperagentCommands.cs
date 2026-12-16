@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +22,9 @@ namespace Coax.Desktop.ViewModels;
 public partial class MainWindowViewModel : ISuperagentCommandHost
 {
     IUiDispatcher ISuperagentCommandHost.Ui => _ui;
+
+    /// <summary>清空会话流选区：选区协调器挂在窗口上，VM 只发请求。</summary>
+    public event Action? TranscriptSelectionClearRequested;
 
     public Task<SuperagentOutcome> CompactContextAsync(CancellationToken ct)
     {
@@ -541,6 +545,29 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         }
     }
 
+    SuperagentOutcome ISuperagentCommandHost.WorkflowValidate(string? workspace, string name, bool deep)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        try
+        {
+            var diagnostics = _workflows.Validate(id, deep);
+            return diagnostics.Ok
+                ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = diagnostics.Name ?? name,
+                    ["description"] = diagnostics.Description,
+                    ["valid"] = true,
+                })
+                : SuperagentOutcome.Fail("WORKFLOW_INVALID", diagnostics.Error ?? "脚本校验失败");
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_VALIDATE_FAILED", ex.Message);
+        }
+    }
+
     private SuperagentOutcome? EnsureWorkflowWorkspace(string? workspace)
     {
         if (string.IsNullOrWhiteSpace(workspace)) return null;
@@ -735,9 +762,17 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     async Task<SuperagentOutcome> ISuperagentCommandHost.ChatCopyAsync(string? target)
     {
         var assistant = !string.Equals(target, "user", StringComparison.OrdinalIgnoreCase);
-        var text = assistant
-            ? LastTranscriptRow("assistant", user: false) is AssistantRow assistantRow ? assistantRow.Text : null
-            : LastTranscriptRow("user", user: true) is UserRow userRow ? userRow.Text : null;
+        string? text;
+        if (string.Equals(target, "tool", StringComparison.OrdinalIgnoreCase))
+        {
+            text = _activeSession?.Rows.OfType<ToolRow>().LastOrDefault()?.ReadFullOutput();
+        }
+        else
+        {
+            text = assistant
+                ? LastTranscriptRow("assistant", user: false) is AssistantRow assistantRow ? assistantRow.Text : null
+                : LastTranscriptRow("user", user: true) is UserRow userRow ? userRow.Text : null;
+        }
         if (string.IsNullOrWhiteSpace(text))
             return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可复制的消息");
         // 与菜单复制同一条重试链路：剪贴板被占用时返回失败，不向模型报假成功。
@@ -783,6 +818,181 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             ["opened"] = true,
         });
     }
+
+    SuperagentOutcome ISuperagentCommandHost.ChatAcceptHunk(string? file, int? index)
+    {
+        if (FindChangeEntry(file) is not { } entry)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "当前会话没有未决变更");
+        if (index is { } position)
+        {
+            var hunks = entry.Hunks;
+            if (position < 0 || position >= hunks.Count)
+                return SuperagentOutcome.Fail("CHAT_BAD_HUNK", $"hunk 序号越界（0..{hunks.Count - 1}）");
+            hunks[position].IsAccepted = true;
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["file"] = entry.Path,
+                ["index"] = position,
+                ["accepted"] = 1,
+            });
+        }
+        foreach (var hunk in entry.Hunks) hunk.IsAccepted = true;
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["file"] = entry.Path,
+            ["accepted"] = entry.Hunks.Count,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.ChatRejectHunkAsync(string? file, int? index)
+    {
+        if (FindChangeEntry(file) is not { } entry)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "当前会话没有未决变更");
+        var hunks = entry.Hunks.ToList();
+        if (index is { } position)
+        {
+            if (position < 0 || position >= hunks.Count)
+                return SuperagentOutcome.Fail("CHAT_BAD_HUNK", $"hunk 序号越界（0..{hunks.Count - 1}）");
+            hunks = [hunks[position]];
+        }
+        if (hunks.Count == 0)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "该变更没有可拒绝的 hunk");
+        var current = entry;
+        var reverted = 0;
+        foreach (var hunk in hunks)
+        {
+            var fresh = await _changes.RevertHunkAsync(current, hunk).ConfigureAwait(true);
+            if (fresh is null) continue;
+            current = fresh;
+            reverted++;
+            if (!ReferenceEquals(fresh, entry)) SelectedDiffFile = fresh;
+        }
+        OnPropertyChanged(nameof(ChangeTitle));
+        OnPropertyChanged(nameof(HasChanges));
+        return reverted == 0
+            ? SuperagentOutcome.Fail("CHAT_REVERT_FAILED", "hunk 没有撤回成功")
+            : SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["file"] = current.Path,
+                ["reverted"] = reverted,
+            });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.ChatClearSelection()
+    {
+        TranscriptSelectionClearRequested?.Invoke();
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["cleared"] = true });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoSetAutopilot(bool enabled)
+    {
+        try
+        {
+            TodoPolicy.Save(TodoPolicy.Read() with { Enabled = enabled });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", ex.Message);
+        }
+        // 关闭时只改配置：调度循环留在原处，下一拍照 Disabled 让位；开启时确保循环已启动。
+        if (enabled) _ = Task.Run(() => _state.Runtime?.Autopilot?.Start());
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["enabled"] = enabled });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.AutomationRefresh()
+    {
+        if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["jobs"] = AutomationService.AllJobs.Count,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionSearchAsync(string query, string? workspace, int limit)
+    {
+        var needle = (query ?? "").Trim();
+        if (needle.Length < 2)
+            return SuperagentOutcome.Fail("SESSION_SEARCH_BAD_ARGS", "query 至少 2 个字符");
+        var count = Math.Clamp(limit, 1, 50);
+        string? only = null;
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            only = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+            if (only is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        }
+        var roots = new List<(string Path, string Name)>();
+        if (only is null)
+        {
+            roots.Add((_state.Cwd, WorkspaceLauncher.DisplayName(_state.Cwd)));
+            foreach (var entry in WorkspaceLauncher.List())
+            {
+                if (string.Equals(entry.Path, _state.Cwd, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Directory.Exists(entry.Path)) continue;
+                roots.Add((entry.Path, WorkspaceLauncher.DisplayName(entry.Path)));
+                if (roots.Count >= 8) break;
+            }
+        }
+        else
+        {
+            roots.Add((only, WorkspaceLauncher.DisplayName(only)));
+        }
+
+        List<SuperagentSessionHit> hits;
+        try
+        {
+            hits = await Task.Run(() => SearchSessionRoots(roots, needle, count)).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("SESSION_SEARCH_FAILED", ex.Message);
+        }
+        var array = new System.Text.Json.Nodes.JsonArray();
+        foreach (var hit in hits)
+        {
+            array.Add((System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+            {
+                ["workspace"] = hit.Workspace,
+                ["workspaceLabel"] = hit.WorkspaceLabel,
+                ["sessionId"] = hit.SessionId,
+                ["title"] = hit.Title,
+                ["updatedAt"] = hit.UpdatedAt,
+            });
+        }
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["query"] = needle,
+            ["hits"] = array,
+        });
+    }
+
+    private static List<SuperagentSessionHit> SearchSessionRoots(
+        IReadOnlyList<(string Path, string Name)> roots, string needle, int limit)
+    {
+        var hits = new List<SuperagentSessionHit>();
+        foreach (var (path, name) in roots)
+        {
+            // 每个工作区只看第一页（100 条），避免为一次搜索把整盘摘要扫一遍。
+            foreach (var session in SessionDiscovery.ListSessions(path, null).Sessions)
+            {
+                var title = string.IsNullOrWhiteSpace(session.Title) ? "(未命名会话)" : session.Title!;
+                if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    session.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+                hits.Add(new SuperagentSessionHit(path, name, session.SessionId, title,
+                    session.UpdatedAt ?? session.CreatedAt));
+                if (hits.Count >= limit) return hits;
+            }
+        }
+        return hits;
+    }
+
+    private ChangeEntry? FindChangeEntry(string? file) =>
+        string.IsNullOrWhiteSpace(file)
+            ? _changes.Entries.FirstOrDefault()
+            : _changes.Entries.FirstOrDefault(candidate =>
+                string.Equals(candidate.Path, file, StringComparison.OrdinalIgnoreCase));
 
     private TranscriptRow? LastTranscriptRow(string? target, bool user)
     {

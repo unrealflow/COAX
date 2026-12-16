@@ -599,7 +599,7 @@ TestSpace/rowmem/
 ### 15.2 本研究已关闭
 
 本文的验收目标（Avalonia 行内存降到 Electron 1.5 倍以内）已在 §13.6 关闭，可在文档头标记为完成。
-后续若继续内存治理，入口是 `docs/design/todo/2026-12-12-memory-architecture-todo.md` 的 P2–P5，
+后续若继续内存治理，入口是 `docs/design/done/2026-12-12-memory-architecture-todo.md` 的 §11 与 `BACKLOG.md` §2.13，
 不是本文。
 
 ### 15.3 迁回产品状态（2026-12-14）

@@ -4,6 +4,10 @@ using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.Services.Superagent;
 
+/// <summary>跨工作区会话搜索命中（只读磁盘摘要）。</summary>
+public sealed record SuperagentSessionHit(
+    string Workspace, string WorkspaceLabel, string SessionId, string Title, string? UpdatedAt);
+
 /// <summary>
 /// B1/B2 命令面的宿主入口：每条命令只在这里做参数→现有 ViewModel / Service 的接线，
 /// 不复制业务逻辑。实现统一在 UI 线程执行（注册表负责封送）。
@@ -29,7 +33,13 @@ public interface ISuperagentCommandHost
 
     Task<SuperagentOutcome> SessionRestoreAsync(string workspace, string sessionId, bool replay);
 
+    /// <summary>跨工作区按标题 / id 搜索会话（只读磁盘摘要，不启动其它工作区运行时）。</summary>
+    Task<SuperagentOutcome> SessionSearchAsync(string query, string? workspace, int limit);
+
     // ── Automation ──
+
+    /// <summary>刷新自动化页数据（页面未挂载时只回读作业数）。</summary>
+    SuperagentOutcome AutomationRefresh();
 
     Task<SuperagentOutcome> AutomationEditAsync(string id, string? workspace, string? name, string? prompt,
         string? cron, string? scheduleKind, bool? enabled);
@@ -63,6 +73,9 @@ public interface ISuperagentCommandHost
 
     SuperagentOutcome WorkflowDelete(string? workspace, string name);
 
+    /// <summary>校验脚本（Rhair 语法 / 元数据）；deep=true 额外检查动作与工具名。</summary>
+    SuperagentOutcome WorkflowValidate(string? workspace, string name, bool deep);
+
     // ── TODO ──
 
     SuperagentOutcome TodoEdit(string workspace, string id, string? title, string? body, string? acceptance,
@@ -94,4 +107,18 @@ public interface ISuperagentCommandHost
     Task<SuperagentOutcome> ChatUndoAsync();
 
     SuperagentOutcome ChatDiff(string? file);
+
+    /// <summary>把变更的 hunk 标为已接受；省略 index 时处理该文件全部 hunk。</summary>
+    SuperagentOutcome ChatAcceptHunk(string? file, int? index);
+
+    /// <summary>拒绝（撤回）变更的 hunk；省略 index 时处理该文件全部 hunk。</summary>
+    Task<SuperagentOutcome> ChatRejectHunkAsync(string? file, int? index);
+
+    /// <summary>清空会话流文本选区。</summary>
+    SuperagentOutcome ChatClearSelection();
+
+    // ── TODO 设置 ──
+
+    /// <summary>写回 agents.json 的 todoAutopilot.enabled 并启动调度循环。</summary>
+    SuperagentOutcome TodoSetAutopilot(bool enabled);
 }

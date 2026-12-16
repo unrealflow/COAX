@@ -594,6 +594,16 @@ public sealed class CoaxCommandRegistry
             (args, _) => Task.FromResult(ToResult(host.WorkflowDelete(
                 Text(args, "workspace"), Text(args, "name")!))));
 
+        registry.Register(
+            new CoaxCommandDescriptor("workflow.validate", "校验脚本（语法 / 元数据 / 工具名）", "workflow",
+                [
+                    new("name", "string", true, "脚本名"),
+                    new("workspace", "string", false, "工作区（默认当前）"),
+                    new("deep", "bool", false, "深度校验（默认 true）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.WorkflowValidate(
+                Text(args, "workspace"), Text(args, "name")!, Bool(args, "deep") ?? true))));
+
         // ── TODO ──
         registry.Register(
             new CoaxCommandDescriptor("todo.edit", "编辑 TODO（省略字段保持原值）", "todo",
@@ -680,8 +690,8 @@ public sealed class CoaxCommandRegistry
             async (_, _) => ToResult(await host.ChatReplayAsync().ConfigureAwait(false)));
 
         registry.Register(
-            new CoaxCommandDescriptor("chat.copy", "复制当前会话最近一条消息到剪贴板并返回正文", "chat",
-                [new("target", "string", false, "user / assistant（默认 assistant）")],
+            new CoaxCommandDescriptor("chat.copy", "复制当前会话最近一条消息 / 工具输出到剪贴板并返回正文", "chat",
+                [new("target", "string", false, "user / assistant / tool（默认 assistant）")],
                 RequiresApproval: false, Destructive: false),
             async (args, _) => ToResult(await host.ChatCopyAsync(Text(args, "target")).ConfigureAwait(false)));
 
@@ -700,6 +710,48 @@ public sealed class CoaxCommandRegistry
                 [new("file", "string", false, "文件路径")],
                 RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.ChatDiff(Text(args, "file")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.accept-hunk", "把变更的 hunk 标为已接受（省略 index 处理该文件全部 hunk）", "chat",
+                [
+                    new("file", "string", false, "文件路径（默认第一条未决变更）"),
+                    new("index", "int", false, "hunk 序号（从 0 开始）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.ChatAcceptHunk(Text(args, "file"), Int(args, "index")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.reject-hunk", "拒绝（撤回）变更的 hunk（省略 index 处理该文件全部 hunk）", "chat",
+                [
+                    new("file", "string", false, "文件路径（默认第一条未决变更）"),
+                    new("index", "int", false, "hunk 序号（从 0 开始）"),
+                ], RequiresApproval: false, Destructive: true),
+            async (args, _) => ToResult(await host.ChatRejectHunkAsync(Text(args, "file"), Int(args, "index"))
+                .ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("chat.clear-selection", "清空会话流文本选区", "chat",
+                [], RequiresApproval: false, Destructive: false),
+            (_, _) => Task.FromResult(ToResult(host.ChatClearSelection())));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.autopilot", "开启 / 关闭 TODO 自动驾驶（写 agents.json todoAutopilot.enabled）", "todo",
+                [new("enabled", "bool", true, "是否开启")], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoSetAutopilot(Bool(args, "enabled") ?? false))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.refresh", "刷新自动化页数据（跨工作区作业列表）", "automation",
+                [], RequiresApproval: false, Destructive: false),
+            (_, _) => Task.FromResult(ToResult(host.AutomationRefresh())));
+
+        registry.Register(
+            new CoaxCommandDescriptor("session.search", "跨工作区按标题 / 会话 id 搜索会话（只读摘要）", "session",
+                [
+                    new("query", "string", true, "搜索词（至少 2 个字符）"),
+                    new("workspace", "string", false, "只搜该工作区（默认全部已登记工作区）"),
+                    new("limit", "int", false, "最多返回条数（默认 10，上限 50）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.SessionSearchAsync(
+                Text(args, "query") ?? "", Text(args, "workspace"), Int(args, "limit") ?? 10).ConfigureAwait(false)));
     }
 
     private static string? Text(JsonObject args, string name) =>

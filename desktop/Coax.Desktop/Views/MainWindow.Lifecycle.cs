@@ -457,6 +457,7 @@ public partial class MainWindow : Window
         vm.WorkspaceOpenRequested -= OnWorkspaceOpenRequested;
         vm.SessionAttention -= OnSessionAttention;
         vm.CrossWorkspaceSessionRequested -= OnCrossWorkspaceSessionRequested;
+        vm.TranscriptSelectionClearRequested -= OnTranscriptSelectionClearRequested;
         vm.PropertyChanged -= OnViewModelPropertyChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.FollowRequested -= OnFollowRequested;
@@ -523,6 +524,8 @@ public partial class MainWindow : Window
         vm.SessionAttention += OnSessionAttention;
         vm.CrossWorkspaceSessionRequested -= OnCrossWorkspaceSessionRequested;
         vm.CrossWorkspaceSessionRequested += OnCrossWorkspaceSessionRequested;
+        vm.TranscriptSelectionClearRequested -= OnTranscriptSelectionClearRequested;
+        vm.TranscriptSelectionClearRequested += OnTranscriptSelectionClearRequested;
         // 第二次启动可能在窗口建好之前就把请求发过来了（管道线程先于窗口）；这里补收。
         if (!_pendingForwardTaken)
         {

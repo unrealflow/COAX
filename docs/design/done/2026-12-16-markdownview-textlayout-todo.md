@@ -1,6 +1,6 @@
 # MarkdownView：纯 TextLayout 单控件 Markdown 渲染（2026-12-16）
 
-> 状态：待实现（分批）。本文只写方案与验收，未改代码。
+> 状态：已完成（2026-12-16 归档）。实现已落地：`Controls/MarkdownView.cs` 单控件自绘，旧 `MarkdownBlock` 已删除，全部宿主改挂 `MarkdownView`。`md-cards` 5/5 与 `selection` 2/2 已留档（§7.5）；内存 A/B 与 `-Live` 目视尚未取证，缺口记入 `docs/design/BACKLOG.md` §3。
 > 需求原话：「参考 https://github.com/centwon/AvaloniaRichEditor，写一个 TODO 文档：
 > 纯 TextLayout 路线实现 MarkdownView，需要保留现有的所有完整功能」。
 > 基线：`D:\SDK\COAX` 工作树（2026-12-16，HEAD `f442961` + 未提交改动），Avalonia 12.1.4 / net10.0。
@@ -358,6 +358,12 @@ internal interface ITranscriptTextTarget
 - 选区色像素采样等于 `CoaxTextSelection`；空白区、列表、表格单元不出现选区断层。
 - 字体反锯齿：字素 `R−B` 标准差在参考带（3–6）。
 - 真机 `-Live` 长会话目视一轮（含思考折叠 / 展开）。
+
+### 7.5 本轮取证（2026-12-16）
+
+- `pwsh -File scripts/agent/probe.ps1 shot md-cards -Full`：5/5 通过（`artifacts\probe-md-cards-r1`），表格铺满、JSON 卡与图片占位有读数。
+- `pwsh -File scripts/agent/probe.ps1 shot selection -Full`：2/2 通过（`artifacts\probe-selection-r3`）。探针自身修了两处：文本目标在自绘 `MarkdownView` 上兜底；`PointerSelecting` 采样移到按下并移动之后（按下瞬间恒为 false）。
+- 未跑：`fold` / `a11y` / `compaction` / `sessions` / `chat-column` 全量回归；§7.3 内存 A/B 与 §7.4 `-Live` 视觉对照、像素采样。
 
 ## 8. 风险与未决问题
 

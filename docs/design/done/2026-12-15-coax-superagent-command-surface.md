@@ -1,6 +1,6 @@
 # COAX Super agent 命令面补全（2026-12-15）
 
-> 状态：待实现（分批补全）。主文档：`todo/2026-12-15-coax-superagent-single-session.md`
+> 状态：已完成（2026-12-16 归档）。P0 与 P1 全部登记（注册表 51 条命令）；P2 授权域按后续期记入 `docs/design/BACKLOG.md` §2.12。主文档：`done/2026-12-15-coax-superagent-single-session.md`
 > （已复核修订，B0–B6；主文档与本文冲突时以主文档为准）。
 > 用户决定的授权口径：**会话 / Automation / 工作流 / TODO / 聊天全部免费**；终端执行、文件写入、工作区增删改、
 > SCM 写、设置修改需要「本轮授权」。Coax UI 类能力整体延后，先做基础闭环。
@@ -157,3 +157,22 @@ P2 的每一条都要先确认对应 ViewModel 方法可被无副作用地调用
   P0 覆盖这三条闭环。
 - Automation 编辑 / 删除 / 启停 / 立即运行、工作流、TODO 其余写操作免费但不属于首日闭环，放第二批可减少一次性改动面。
 - Coax UI 操作（加工作区、开面板、终端、文件写）权限与线程约束最复杂，放最后逐条补，避免阻塞基础功能。
+
+
+## 6. 收尾记录（2026-12-16）
+
+本批补齐 P1 剩余命令并归档：
+
+| 命令 | 说明 |
+|---|---|
+| `session.search` | 跨工作区按标题 / 会话 id 搜索（当前工作区 + 已登记工作区，每区第一页 100 条，最多 50 条命中） |
+| `automation.refresh` | 刷新自动化页（页面未挂载时只回读作业数） |
+| `todo.autopilot` | 写 `agents.json` 的 `todoAutopilot.enabled` 并启动调度循环 |
+| `workflow.validate` | `WorkflowEngine.Validate(workflowId, deep)`，返回语法 / 元数据诊断 |
+| `chat.accept-hunk` / `chat.reject-hunk` | 标记接受 / 撤回（`RevertHunkAsync`）一条或整文件的 hunk；后者 `destructive: true` |
+| `chat.clear-selection` | 窗口事件清空会话流选区（选区协调器挂在窗口上） |
+| `chat.copy(target=tool)` | 复制最近一条工具输出 |
+
+验收：`build.ps1 -Dev -Fast` 0 warning / 0 error；`SuperagentCommandSurfaceTests` 4 例通过（命令存在、参数校验先于 handler、类型校验、未知参数拒绝）。
+
+P2 范围（工作区管理、视图导航、终端执行、文件写、SCM 写、设置修改）需要「本轮授权」与权限卡，本轮明确不做，记入 `docs/design/BACKLOG.md` §2.12。

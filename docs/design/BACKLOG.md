@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2026-12-14（第二版，含 dsh 0.3.0 对齐轮）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2026-12-16（TODO 文档审计：归档 2 篇、补验收缺口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -36,10 +36,10 @@
 
 | 文档 | 待跟踪项 | 现状 |
 |---|---|---|
-| `todo/2026-12-12-memory-architecture-todo.md` | 内存架构 P1 三项硬门槛 / P2 行模型原语化 / P3 增量解析 / P4 原生归属 / P5 真实 3 天长跑 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘，终端 / 图片 / 合成未完成（§7.10–§7.13） |
+| `done/2026-12-12-memory-architecture-todo.md` | 内存架构（2026-12-16 归档）：P1 三项性能门槛 / P2 行模型原语化 / P3 增量解析 / P4 原生归属 / P5 真实 3 天长跑 | 主目标已落地，验收在 2026-12-16 结束，结论见该文 §11；残余项逐条列在 §2.13 |
 | `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 折叠思考预览只整形切片（row-memory） | 已落地 2026-12-14，见 §7.11；fold 探针 26,202 → 16,244（ratio 0.62）；未测 1 GB `priv`；用户提示头段未做 |
 | `done/2026-12-14-avalonia-row-memory-1.5x-todo.md` | 长段行窗口化（row-memory） | 待评估：先做原型测量，不达标放弃 |
-| `todo/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | P0-3 / P0-4 待取证；其余 P1 / P2 未完成 | 见该文 §2 表与文首状态 |
+| `deprecated/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` | 已归档（2026-12-16）：P1-4 诊断导出落地；P0-3 / P1-2 / P1-5 并入内存文档；其余见其 §7 | 见该文 §7 归档裁决 |
 | `done/2026-12-15-coax-main-panel-routing.md` | TODO / 自动化页从覆盖层改为主面板路由：互斥、右栏释放列宽、页面占中栏、窗口三钮可见 | 已落地 2026-12-15：build 0/0、`mainpanel` 15/15、相关单测 138；见该文 §6/§9 |
 
 ## 2.7 dsh 0.3.0 对齐轮（2026-12-14）
@@ -65,30 +65,32 @@
 
 ## 2.9 Super agent 对标 Grok Build（2026-12-16）
 
-来源：`todo/2026-12-16-superagent-grok-build-parity.md`（由首轮上下文用量工作单扩写，文件名同步改为能力对标）。
+来源：`done/2026-12-16-superagent-grok-build-parity.md`（由首轮上下文用量工作单扩写，2026-12-16 归档）。
 只列需要跨批次跟踪的项；MAF/自研归属与完整矩阵见该文 §4 / §5。
 
 | 项 | 来源 | 状态 |
 |---|---|---|
-| Cache 命中率行常显 + `message_delta` 输入合并 | 同文 §7 | B0，待实现 |
-| 自动上下文压缩（MAF 压缩管线 + schema v3 压缩卡） | 同文 §8 | B1，待实现 |
-| `AgentSession` 持有 / 序列化与 `ChatClientAgentOptions` 注入 | 同文 §5.3 | B0，待实现 |
-| 工具审批卡（当前基本不使用） | 同文 §6 B3 | P2，按需；与授权域同批 |
-| 命令面 P1（会话 / Automation / 工作流 / TODO / 聊天） | 同文 §6 B2 | B2，待实现 |
-| 命令面 P2（工作区 / 视图 / 终端 / 文件 / SCM / 设置） | 同文 §6 B3 | B3，按需 |
+| Cache 命中率行常显 + `message_delta` 输入合并 | 同文 §7 | B0 已实现（面板行常显 + 传输层合并） |
+| 自动上下文压缩（MAF 压缩管线 + schema v3 压缩卡） | 同文 §8 | B1 已落地（`SuperagentCompactionTests` 4 例；`superagent` 探针 SA10 压缩卡 19/19） |
+| `AgentSession` 持有 / 序列化与 `ChatClientAgentOptions` 注入 | 同文 §5.3 | B0 已落地（`_agentSession` + `AgentSessionJson`） |
+| 工具审批卡（当前基本不使用） | 同文 §6 B3 | 后续期，见 §2.12 |
+| 命令面 P1（会话 / Automation / 工作流 / TODO / 聊天） | 同文 §6 B2 | 已完成（51 条命令；`SuperagentCommandSurfaceTests` 4 例） |
+| 命令面 P2（工作区 / 视图 / 终端 / 文件 / SCM / 设置） | 同文 §6 B3 | 后续期，见 §2.12 |
+| 后台任务 / Loop（`LoopAgent` + 循环求值器） | 同文 §6 B4 | 后续期，见 §2.12 |
+| 文件记忆 / 技能 / 评估（MAF providers） | 同文 §6 B5 | 后续期，见 §2.12 |
 
 ## 2.10 Markdown 单控件（纯 TextLayout，2026-12-16）
 
-来源：`todo/2026-12-16-markdownview-textlayout-todo.md`。参考 `centwon/AvaloniaRichEditor`，把每条输出 / 思考正文收敛成一个自绘 `MarkdownView`。
+来源：`done/2026-12-16-markdownview-textlayout-todo.md`（2026-12-16 归档：实现已落地，验收缺口见 §3）。参考 `centwon/AvaloniaRichEditor`，把每条输出 / 思考正文收敛成一个自绘 `MarkdownView`。
 
 | 项 | 状态 |
 |---|---|
-| 解析器抽出（`MarkdownParser`）+ 块模型 | 未开始 |
-| 纯 `TextLayout` 排版 / 绘制 / 高度缓存 / 块起点裁剪 | 未开始 |
-| 代码围栏 / 表格 / 图片 / 公式 / Mermaid / JSON 自绘 | 未开始 |
-| 跨目标选区协调器（`ITranscriptTextTarget`）与复制格式 | 未开始 |
-| PF4 / 增量 / 分片流式对账 | 未开始 |
-| 探针 / 单测 / 内存 A/B / 无障碍收口，删除旧 `MarkdownBlock` | 未开始 |
+| 解析器抽出（`MarkdownParser`）+ 块模型 | 已实现（验收见 done 文档） |
+| 纯 `TextLayout` 排版 / 绘制 / 高度缓存 / 块起点裁剪 | 已实现（验收见 done 文档） |
+| 代码围栏 / 表格 / 图片 / 公式 / Mermaid / JSON 自绘 | 已实现（验收见 done 文档） |
+| 跨目标选区协调器（`ITranscriptTextTarget`）与复制格式 | 已实现（验收见 done 文档） |
+| PF4 / 增量 / 分片流式对账 | 已实现（验收见 done 文档） |
+| 探针 / 单测 / 内存 A/B / 无障碍收口，删除旧 `MarkdownBlock` | 已实现（验收见 done 文档） |
 
 ## 2.11 工作台重构（2026-12-16）
 
@@ -104,6 +106,33 @@
 | W6 VPN 提为右栏同级页签 | 已实现 |
 | W7 单测 / 探针 / 取证更新 | 已实现（按用户确认只做编译验证，未跑单测） |
 
+## 2.12 后续期（本轮不做，2026-12-16）
+
+Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令、审计与审批口径见
+`done/2026-12-15-coax-superagent-command-surface.md` 与 `done/2026-12-16-superagent-grok-build-parity.md`。
+
+| 项 | 来源 | 状态 |
+|---|---|---|
+| P2 授权域：工作区增删改、终端执行、文件写、SCM 写、设置修改 | 命令面 §3 | 需权限卡与「本轮授权」，按需再开 |
+| 工具审批（`ToolApprovalAgent` / `ApprovalRequiredAIFunction`） | 对标文档 §5 / §6 B3 | 与 P2 同批 |
+| 后台任务 / Loop、文件记忆 / 技能 / 评估 | 对标文档 §6 B4 / B5 | 可选，按用户需求再评估 |
+| Super 子 agent 并行、会话 fork / rewind / export | 对标文档 §4.1 / §4.2 | P2 评估 |
+
+## 2.13 内存架构残余（2026-12-16 归档）
+
+来源：`done/2026-12-12-memory-architecture-todo.md` §11。主目标（唯一源、删双档案、稀疏索引 + 分块读、工具正文落盘）已落地；下表是仍未完成与未验证的项，按该文 §9.2 的证据门槛排序。
+
+| 项 | 内容 | 状态 / 门槛 |
+|---|---|---|
+| P5 长跑峰值 | 真实 agent 8 h × 3 天，整点读 `memory-*.log` | 未验证：现有读数峰值 `priv` 786–1097 MB，门槛 <600 MB；需要实发额度与连续实例 |
+| P1 首帧 ≤16 ms | 同一 225 MB 级会话前 / 中 / 后三段，5 次中位数 + MAD | 未达：实测 15.0–134.4 ms；阻塞在单条事件 JSON 解析与行物化 |
+| P1 >4 MB 分配为 0 | 真实宿主进程的 `GCAllocationTick` 事件级证据 | 未验证：读页相位 `maxEvent=154,008 B`，进程级未取证 |
+| P2 `RenderRow` 原语化 | 历史行只读切片，不再建每行对象图 | 未开始：先取 IL 实例 `dotnet-gcdump` 存活对象排名（`RowObjectBytes` 4 KB/行 × 1899 行 ≈ 7.6 MB，行壳不是 `heap` 主体） |
+| P3 全量增量解析 | 工具 / 计划 / 图片 / JSON 分片进 `Utf8JsonReader`，移除 `LOHThreshold` 补丁 | 未开始：先做同会话 A/B；两轮 `LOHThreshold` 回默认 A/B 都是收益不成立 |
+| P4 原生归属 | 终端回滚环形文件、图片纹理直通、合成面 / 后端 A/B | 未开始：先补子系统计数器；`big=` 含托管 LOH，不能单独当原生归因 |
+| 会话驻留策略 | 非活跃工作区释放行，切回按视口重建 | 待取证：冷启动首小时 `sessions/rows/chars` 与 `priv` 对照 |
+| 压缩 / 碎片复测 | §10 三项修复后的 `lastPause` ≤150 ms、`frag` ≤60 MB、`realized` 约 2 屏 | 单测已绿（`RowModelStatsTests` / `MemoryGuardCompactTests`）；真实会话读数未取 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 
 | 项 | 来源 | 需要的证据 | 状态 |
@@ -112,7 +141,7 @@
 | SCM 真实 HTTPS / SSH 远端与凭据失败分支 | `done/2026-11-30-scm-list-tree-menu.md` §7 | 真实远端仓库的拉取 / 推送 / 凭据失败 | 待取证 |
 | leader 双进程与真实断线（`F-LDR-4/5`） | `done/2026-11-24-chatacp-latest-commits-parity-round2.md` §10 | 双进程实例 + 断线重连场景 | 待取证 |
 | 真实壁纸下拖动期的帧耗 | `done/2026-11-26-coax-defect-audit-r26.md` §3 | 真实壁纸 + 拖动采样 | 待取证 |
-| 内存 §7 / §8 列出的未验证项 | `2026-12-03-memory.md` §7 / §8 | 按各条口径复测 | 待取证 |
+| 内存 §7 / §8 列出的未验证项 | `done/2026-12-03-memory.md` §7 / §8 | 按各条口径复测 | 待取证 |
 | 行模型小时日志的三块拆分 | `done/2026-12-14-memory-growth-vs-dsh-todo.md` §9.3 | 真实实例积累整点日志后，核对 `sessions / rows / chars / toolChars / ledgerBytes` | 待日志 |
 | 折叠预览 / 展开、双击表头、`e` / `E` / `Ctrl+E` 的真实宿主行为 | `done/2026-12-04-grok-build-fold-expand-parity.md` §11 | 键盘 / 双击探针与展开态截图 | 待取证 |
 | 粘性提示头、finish flash、选中反白的可见效果 | 同上 §11 | 长会话滚动截图 + 像素采样 | 待取证 |
@@ -126,13 +155,20 @@
 | worker 面板附图的真机粘贴（Ctrl+V 位图 / 拖入文件 → worker 回合带上图片） | `done/2026-12-15-chatacp-batch-worker-agent-digest.md` §1 | 一次前台桌面回归：粘贴后 chip 出现、回合请求里带 image 块 | 待取证 |
 | cron `runAgent` 段的真实 agent 回路（脚本失败 → agent 读日志 → 卡片写 agent 结论） | 同文 §2 | 真实 agent + 一个会失败的脚本，核对卡片正文是 agent 的话而不是 exit 码 | 待取证 |
 | 压缩日志合并进 `store.md` 的真实 LLM 效果（40k 目标 / 80k 硬上限 / 分批） | 同文 §4 | 真实 `wci.llm` + 一份 >10 条的日志，核对成品长度与章节结构 | 待取证 |
+| 启动 8–20 s 约 26 % 单核的归因 | `deprecated/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` §7 | 真实桌面 `COAX_START_TRACE` 按动画 / 索引 / 壁纸分类计数 | 待取证 |
+| Super agent P1 写命令的真实宿主执行（hunk / 跨工作区搜索 / TODO 开关） | `done/2026-12-15-coax-superagent-command-surface.md` §6 | 一次 `-Live` / mock 宿主执行并回读目标状态 | 待取证（参数契约已有单测） |
+| MarkdownView 内存 A/B 与 `-Live` 视觉对照（各类型块、选区像素） | `done/2026-12-16-markdownview-textlayout-todo.md` §7.3 / §7.4 | 三条真实会话同位置 A/B + 改动前后同位置截图 | 待取证（`md-cards` 5/5、`selection` 2/2 已留档） |
 
 ## 4. 明确不做（not-planned）
 
 | 项 | 决定与来源 |
 |---|---|
+| 字体子集化 / 渲染后端与驱动线程池对比 / dsh 同规模 A-B | `deprecated/2026-12-12-perf-cpu-memory-vs-dsh-todo.md` §7：映射页不计入 `priv`，驱动线程不可回收，dsh 无同规模长会话 |
+| Super agent 沙箱 / Hooks / 插件 / Dashboard / Headless-ACP / 媒体生成 | `done/2026-12-16-superagent-grok-build-parity.md` §4.2 / §4.3 判定「不需要：角色不匹配」，2026-12-16 审计归档 |
+| Super agent 引入 `Microsoft.Agents.AI.Workflows` / `Hosting` / `AG-UI` / Anthropic provider | 同文 §1.2：NativeAOT 不兼容（Workflows.Declarative issue #9430；Anthropic provider IL2104 / IL3053） |
+| MarkdownView 的编辑 / 光标 / IME / 撤销 / 分页 / 导出 / 第三方包 | `done/2026-12-16-markdownview-textlayout-todo.md` §1.2 非目标，2026-12-16 审计归档 |
 | dsh 本体、扩展机制、音乐面板 | 2026-11-14 用户决定；原台账四条 `not-planned` 记录，见 `done/parity-gap-backlog.md` |
-| Super agent 的 Plan/Execute 模式 | 2026-12-16 用户决定完全不实现，见 `todo/2026-12-16-superagent-grok-build-parity.md` §0 / §4。 |
+| Super agent 的 Plan/Execute 模式 | 2026-12-16 用户决定完全不实现，见 `done/2026-12-16-superagent-grok-build-parity.md` §0 / §4。 |
 | 文件面板页签拖拽排序、分屏、Pin、Share、File History、Reopen Editor With | 依赖多窗口或编辑器组，2026-12-03 明确本轮不做，见 `done/2026-12-03-file-panel-menus-reveal.md` §1 / §5 |
 | 终端 `terminal_send` | ~~2026-11-20 设计决策第 2 条明确不做~~ → **2026-12-10 第 3 轮复核裁决作废**：总纲 §3.3 F5 要求完整 CLI 面，已实现 `terminal.send`（`HostToolBridge.TerminalTools` + `CoaxCli` 别名 + `CoaxIpcContract.Tools.TerminalSend`），旧 not-planned 决定不再适用，见 `done/2026-12-10-coax-refactor-plan.md` §10.3 第 3 轮。 |
 

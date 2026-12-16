@@ -1,5 +1,10 @@
 # COAX 内存架构整改（2026-12-12）
 
+> 状态：已归档（2026-12-16，验收结束）。P0 全部落地；P1 读取层（稀疏索引 / 分块读 / 删除双档案 / 页级记账）落地，
+> 三项性能门槛实测未达；P2 的 M1–M8 与折叠思考切片落地、`RenderRow` 未开始；P3 文本分片快路径落地、全量增量解析与
+> `LOHThreshold` 保留；P4 工具正文 >128K 落盘，终端 / 图片 / 合成面未做；P5 真实 3 天长跑未验证。
+> 归档结论见 §11，残余优化项跟踪在 `BACKLOG.md` §2.6 / §2.13。
+
 > 立场：上一轮建议（调水位、延后压缩、按类型设上限）是症状管理，会牺牲用户可见内容与响应性。
 > 本文件按根的架构重写。修正一处关键判断：会话历史的唯一源已经存在——Grok 的
 > `~/.grok/sessions/<cwd>/<sessionId>/updates.jsonl`，`GrokTranscriptLog` 已在读它。
@@ -659,6 +664,7 @@ P2–P5 按阶段推进：
   - 区段分布：`big=个数/合计MB 各段`（≥16 MB 私有提交区段，按大小降序，最多 32 段）。**含托管 LOH**，不能单独当原生归因（2026-12-16 实测：256 MB `byte[]` 计为 `1/256 256`）。
 - 验证：`build.ps1 -Dev -Fast -NoKill` exit 0（0 warning / 0 error）；`RowModelStatsTests` 3/3；mock 实例以 `COAX_MEM_LOG_INTERVAL_MS=1000` 写临时目录，13 行字段完整（例：`priv=341 ... big=3/161 129,16,16`），`err.txt` 0 字节。
 - 取证限制：当前运行实例正是本会话宿主，不能为取证结束它；AOT 进程无诊断 IPC，`dotnet-gcdump collect` 实测 30 s 超时。新字段与真实会话读数要等下次重启后才有；② 的存活对象排名仍需 IL 开发实例取一次。
+- 诊断导出（2026-12-16）：`pwsh -File scripts/agent/perf-dump.ps1 [-ProcessId <pid>]` 在 10 s 预算内落盘 EX2 内存、逐线程 CPU / 名称、`MemAttrib` JSON 与 `dotnet-stack`（IL 档）；AOT 实例缺失项如实标注。
 - 执行顺序：④（GC 参数 A/B，便宜）→ ①（`big=` 定向原生）→ ②（存活对象构成，决定是否重构）→ ③（后台驻留）。每步只保留经同一会话对照证实为正的改动；未取证前不改数据模型、不改产品档位。
 
 ### 9.5 新构建首小时读数（2026-12-16 12:21，新实例 11:21 启动）
@@ -791,3 +797,33 @@ P2–P5 按阶段推进：
 - `dotnet test --filter "RowModelStatsTests|MemoryGuardCompactTests"`：8/8。
 - 滚动与折叠行为用 `probe.ps1 shot fold` 复验：`probe.json` 显示 `total=36 / passed=36 / failed=0 / incomplete=false`（含折叠、行内锚点、拖动滚动条、思考结束回滚、滚动入视口）。
 - 三项均只改默认路径，无新 UI、无新增用户开关；失败可回退单个提交。
+
+## 11. 归档裁决（2026-12-16）
+
+> 结论：本文件三条主目标（删掉第二份会话档案、历史读取改为按字节随机访问、工具正文所有权收到落盘）已落地并被
+> 仪表读数覆盖。三项 P1 性能门槛与 P5 长跑门槛未达，按 §7.9 的口径如实记为未达，不用它们继续挂住本文件。
+> 剩余优化项依赖「先取证再改模型」（§9.2 ②），转入 `BACKLOG.md` §2.13 跟踪。
+
+### 11.1 分阶段终态
+
+| 阶段 | 终态 | 依据 |
+|---|---|---|
+| P0-立即 / P0 / P0-1 / P0-2 / P0-5 | 已落地：手动换页路径整段删除、小时日志与逐字段诊断、回合后 GC 收口、commit 门闩 | §7 表、§8、§9.4 |
+| P1 | 读取层已落地；门槛未达：首帧 15.0–134.4 ms（≤16 ms）、巨行页按 2026-12-13 用户裁决列产品例外、>4 MB 分配只有事件级抽样（读页相位 `maxEvent=154,008 B`，真实宿主进程未取证） | §7.1–§7.9 |
+| P2 | M1–M8、折叠思考尾部切片、`realized` 窗口降半屏已落地；`RenderRow` 切片化未开始——`RowObjectBytes` 4 KB/行 × 1899 行 ≈ 7.6 MB，稳态 `heap` 主体不在行壳（§9.2 ②） | §7.8 / §7.11 / §9.2 / §10.2 |
+| P3 | 三类文本分片 `Utf8JsonReader` 快路径 + DOM 差分测试落地；工具 / 计划 / 图片 / JSON 仍走 DOM；`LOHThreshold=4 MB` 保留（两次 A/B 均为「回默认收益不成立」） | §7.12；`done/2026-12-03-memory.md` §7.5.2 |
+| P4 | 工具正文 >128K 默认落盘、预览即时；终端回滚环形文件、图片纹理直通、合成面与后端 A/B 未做 | §7.10 / §9.2 ① |
+| P5 | 未验证：没有 8 h × 3 天真实 agent 长跑。整点读数峰值 `priv` 786–1097 MB，高于 600 MB 门槛 | §9.5 / §9.7 / §9.9 |
+
+### 11.2 归档本轮复核（2026-12-16）
+
+- 构建：`pwsh -File build.ps1 -Dev -Fast -NoKill -Force -OutDir artifacts/preflight/bin` → exit 0，0 Warning / 0 Error（24.7 s）。
+- 定向单测：`dotnet test desktop/Coax.Desktop.Tests --filter "FullyQualifiedName~RowModelStatsTests|FullyQualifiedName~MemoryGuardCompactTests|FullyQualifiedName~ThoughtPreviewTests|FullyQualifiedName~GrokTranscriptLogTests|FullyQualifiedName~TranscriptRevealTests|FullyQualifiedName~HibernationTests"` → Passed 42 / Failed 0（6 s）。覆盖读取层、双档案删除后的休眠重载、折叠切片、压缩分级与 `logfmt=5` 字段。
+- 探针：§10.4 记录的 `probe.ps1 shot fold` 全量 36/36（2026-12-16，三项修复合入后）；本轮未重跑探针。
+- 未验证：真实 agent 长跑峰值 `priv`、`ConserveMemory` 9 / 7 的真实会话 A/B、IL 实例 `dotnet-gcdump` 存活对象排名、AOT 产物、真机 GPU 与合成面。
+
+### 11.3 阻塞理由与下一步
+
+- 首帧门槛与 P2 `RenderRow`、P3 全量增量解析属同一条改造：`transcript.reveal` 的耗时集中在单条事件 JSON 解析与行物化，读页分配已不在关键路径（§7.3 / §7.4）。未取得存活对象构成前改数据模型属于盲改，所以本文件停在「读取层已收口」。
+- P5 需要真实 3 天长跑与实发额度；本机取证实例同时是会话宿主，不能为采样重启。
+- P4 的终端 / 图片 / 合成面要先有子系统计数器：`big=` 含托管 LOH（2026-12-16 实测 256 MB `byte[]` 计为一段），`priv − comm` 只能给原生总量，拆不到具体归属。

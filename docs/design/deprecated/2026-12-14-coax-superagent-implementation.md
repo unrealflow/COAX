@@ -1,6 +1,6 @@
 # COAX 实现 Super-agent 的方案分析（2026-12-14）
 
-> 状态：已废弃。2026-12-15 被 `todo/2026-12-15-coax-superagent-single-session.md` 取代。
+> 状态：已废弃。2026-12-15 被 `done/2026-12-15-coax-superagent-single-session.md` 取代。
 > 仅多 Ticket / Router / Worker / Mandate / Watchdog / 常驻 host 编排作废；
 > **模型层（§10.2 / §10.5）与已落地的 TODO 自动驾驶保留**，作为单一全局会话方案的数据源与模型底座。
 

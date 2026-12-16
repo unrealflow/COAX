@@ -164,10 +164,13 @@ public partial class MainWindow
 
         var setup = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var block = _scroll.GetVisualDescendants().OfType<SelectableTextBlock>()
+            // Markdown 正文已由 MarkdownView 自绘：优先找旧的可选中文本块，找不到就落在自绘目标上。
+            var block = (Control?)_scroll.GetVisualDescendants().OfType<SelectableTextBlock>()
+                .FirstOrDefault(b => b.IsEffectivelyVisible && b.Bounds.Width > 0 && b.Bounds.Height > 0);
+            block ??= _scroll.GetVisualDescendants().OfType<MarkdownView>()
                 .FirstOrDefault(b => b.IsEffectivelyVisible && b.Bounds.Width > 0 && b.Bounds.Height > 0);
             if (block is null)
-                return (Block: (SelectableTextBlock?)null, From: default(Point), To: default(Point),
+                return (Block: (Control?)null, From: default(Point), To: default(Point),
                     Reason: "no-block");
             if (block.TranslatePoint(default, this) is not { } origin)
                 return (Block: block, From: default(Point), To: default(Point), Reason: "no-origin");
@@ -194,6 +197,9 @@ public partial class MainWindow
                 new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other),
                 KeyModifiers.None)));
         await WaitForUiAsync(() => _transcriptSelection.SelectedText.Length > 0);
+        // PointerSelecting 的语义是「指针拖拽已接管」（移动超过 4px 才置位）；
+        // 按下瞬间恒为 false，采样必须放在移动之后。
+        var selectingAfterMove = await Dispatcher.UIThread.InvokeAsync(() => TranscriptSelection.PointerSelecting);
         var selected = await Dispatcher.UIThread.InvokeAsync(() => _transcriptSelection.SelectedText.Length);
         await Dispatcher.UIThread.InvokeAsync(() =>
             block.RaiseEvent(new PointerReleasedEventArgs(block, pointer, this, setup.To, ts + 32,
@@ -202,9 +208,9 @@ public partial class MainWindow
         await Dispatcher.UIThread.InvokeAsync(() => _transcriptSelection.Clear());
 
         var capturedHost = pressed.Captured is not null && ReferenceEquals(pressed.Captured, _scroll);
-        var ok = capturedHost && pressed.Selecting && pressed.Dragging && selected > 0;
+        var ok = capturedHost && pressed.Dragging && selectingAfterMove && selected > 0;
         var diag =
-            $"textselection.press capturedHost={capturedHost} selecting={pressed.Selecting} " +
+            $"textselection.press capturedHost={capturedHost} selecting={selectingAfterMove} " +
             $"dragging={pressed.Dragging} selectedChars={selected}\n" +
             $"textselection.press ok={ok}\n";
         return (ok, diag);

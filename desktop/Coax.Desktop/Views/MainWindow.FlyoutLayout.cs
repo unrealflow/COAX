@@ -503,6 +503,8 @@ public partial class MainWindow : Window
         if (_vm is { AttentionCount: > 0 }) FlashTaskbar();
     }
 
+    private void OnTranscriptSelectionClearRequested() => _transcriptSelection?.Clear();
+
     /// <summary>提示决策拆出来：探针可按入参断言四种分支，不必为了取证去抢窗口焦点。</summary>
     private string AttentionDecision(bool focused, bool quiet, bool? enabled = null)
     {

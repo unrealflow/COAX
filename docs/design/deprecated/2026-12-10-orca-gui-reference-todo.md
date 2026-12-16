@@ -91,7 +91,7 @@
 ### PF4 布局重建收敛（已知根因）
 
 - **Orca 证据**：布局由 store 派生、selector 粒度细，仅变更的 pane 子树重渲染；`SYNC_FIT_PANES_EVENT` 避免终端二次布局。
-- **COAX 现状**：`docs/design/todo/2026-12-09-perf-scenes-triage.md` §4.2 把 `multi-session` 的剩余卡顿指向布局重建；`MainWindow.axaml.cs` 13,061 行内存在多处整树刷新路径。
+- **COAX 现状**：`docs/design/done/2026-12-09-perf-scenes-triage.md` §4.2 把 `multi-session` 的剩余卡顿指向布局重建；`MainWindow.axaml.cs` 13,061 行内存在多处整树刷新路径。
 - **建议动作**：把「切会话 / 切工作区」的刷新从重建可视树收敛为改 `RowDefinition`、换 ItemsSource、更新附加属性；对稳定子树使用 `IsVisible` 切换而非重新模板化。
 - **验收**：`multi-session` 场景 fmax 继续下降（当前基线 215）；布局树 diff 显示切换时节点数量稳定。
 - **优先级**：P0
@@ -231,6 +231,6 @@
 ## 8. 验收口径
 
 - 每条落地时必须附本轮工具输出：`build.ps1 -Dev -Fast` 退出码、相关 `probe.ps1` 场景 JSON / 布局树、必要时 Mock `--shot` 截图。
-- 性能条目沿用 `docs/design/todo/2026-12-09-perf-scenes-triage.md` 的场景与读数口径，不新造指标名。
+- 性能条目沿用 `docs/design/done/2026-12-09-perf-scenes-triage.md` 的场景与读数口径，不新造指标名。
 - 安全类条目（F1 / F8）必须给出「未授权 / 前置不满足」的失败路径演示。
 - 只声明「样式已编译进产物」的条目不等于验收通过；视觉与交互以真实宿主或 Mock 布局树证据为准。

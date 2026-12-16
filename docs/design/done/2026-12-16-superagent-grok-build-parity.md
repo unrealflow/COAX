@@ -1,9 +1,8 @@
 # Super agent：对标 Grok Build 的能力审查与分批补齐（2026-12-16）
 
-> 状态：待实现（分批）。本文由首轮工作单「上下文用量 Cache 命中率与自动上下文压缩」扩写，
-> 文件名同步改为能力对标。
+> 状态：已完成（2026-12-16 归档）。B0 / B1 / B2 已落地：用量与 Cache 行、MAF 自动压缩（schema v3 + 压缩卡）、P1 免费命令面；B1 单测 4 例与 `superagent` 探针 19/19。B3 授权域 / 工具审批与 B4 / B5 可选能力记入 `docs/design/BACKLOG.md` §2.12。
 > 2026-12-16 用户决定：工具审批降为 P2（目前基本不使用）；Plan/Execute 模式不做。
-> 本轮只更新文档，未改代码。需求原话：「1. Super agnet的context用量为什么没有显示Cache命中率？需要显示
+> 本轮已补齐 B0–B2 实现与验收（2026-12-16，§12）；B3–B5 记入 BACKLOG §2.12。需求原话：「1. Super agnet的context用量为什么没有显示Cache命中率？需要显示
 > 2. Super agnet会话是否有自动上下文压缩？若没有则需要支持」；本轮追加要求：「目标任务不限于我提的两个，
 > 应该全面对标Grok Build，分析哪些功能是Super agent应该需要的，做一次全面审查和补齐，
 > 文档中需要说明哪些功能可以使用MAF的相关组件，哪些需要自行实现」。
@@ -480,3 +479,28 @@ AOT 说明：MAF 核心包与 Harness 曾在 1.29.0 做过 AOT 探针（工具�
 5. 摘要调用使用当前 Super 模型（推荐，不新增配置）还是允许 `superagent.compactionModel`？
 6. 摘要落点：`session.json` 的 `compactions` 数组（推荐）还是单独文件？
 7. B3 的授权域与工具审批是否进入当前范围？默认只做 B0–B2（用量、压缩、免费命令面）；B3 按需，B4/B5 另批。
+
+
+## 12. 落地与验收（2026-12-16）
+
+### 12.1 B0 用量可见
+
+- 传输层：`AnthropicMessagesChatClient` 在 `message_start` / `message_delta` / 非流式三条路径合并 `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`，后到的非空值优先。
+- 展示层：`ContextUsagePanel` 有回合用量时固定渲染 Cache 行，网关未上报显示 `–`；会话累计同口径。
+- 验收：`AnthropicMessagesChatClientTests`、`ContextUsagePanelTests` 通过；`superagent` 探针 SA2b 覆盖模型目录与命令面。
+
+### 12.2 B1 自动上下文压缩
+
+- 引擎：`PipelineCompactionStrategy`（工具结果折叠 → MAF 摘要 → 截断），预算 = `ContextWindow − MaxOutputTokens`；发送前 ≥90% 同步压缩，回合收尾 ≥70% 后台压缩，失败两次冷却 3 回合 / 10 分钟。
+- 产品层：`SuperagentCompaction` 落 `session.json`（schema v3）；`CompactionRow` 插入摘要边界；`BuildMessages` = system → 最新摘要 → 边界后回合；手动入口 `context.compact`。
+- 验收：`SuperagentCompactionTests` 4 例通过（摘要落库 + 压缩卡、重启恢复、无早期回合拒绝、失败不留摘要）；`probe.ps1 shot superagent -Full` → 19/19、EXIT 0（`artifacts/probe-superagent-r6`，SA10 `turns=3 card=True stored=True`）。
+
+### 12.3 B2 免费命令面
+
+注册表 51 条命令，分域：workspace 1 / session 11 / automation 8 / workflow 10 / todo 10 / chat 10 / context 1。
+`SuperagentCommandSurfaceTests` 覆盖新增 7 条命令的登记与参数契约。
+
+### 12.4 后续期与不做
+
+- B3（P2 授权域、工具审批）、B4（后台任务 / Loop）、B5（文件记忆 / 技能 / 评估）：记入 BACKLOG §2.12，按需再开。
+- Plan/Execute、沙箱、Hooks、Dashboard、Headless、媒体生成：BACKLOG §4 not-planned。

@@ -143,6 +143,11 @@ public static class DshComputerUse
     /// 注意 <c>DSH_CUA_WORKSPACE</c> 是必填项（profile 启动时创建该目录并把程序的工作目录与
     /// workspace-write 根都落在那里），所以每条条目都绑定发起会话的工作区。
     /// </para>
+    /// <para>
+    /// <c>DSH_PERMISSION_MODE</c> 固定为 <c>read-only</c>：缺省 <c>workspace-write</c> 会在启动程序前
+    /// 给工作区写 windows-acl 授权，未提权的客户端进程没有改 DACL 的权限，整次调用直接失败。
+    /// read-only 不签发写入授权，Computer Use 的观察与操作不受影响。
+    /// </para>
     /// </summary>
     public static JsonObject BuildServerEntry(DshCuaInstall install, string workspace, string consent)
     {
@@ -157,6 +162,7 @@ public static class DshComputerUse
             (JsonNode)new JsonObject { ["name"] = "DSH_HOME", ["value"] = install.Home },
             (JsonNode)new JsonObject { ["name"] = "DSH_CUA_WORKSPACE", ["value"] = workspace },
             (JsonNode)new JsonObject { ["name"] = "DSH_CUA_CONSENT", ["value"] = IsConsentMode(consent) ? consent : "allow" },
+            (JsonNode)new JsonObject { ["name"] = "DSH_PERMISSION_MODE", ["value"] = "read-only" },
         };
 
         return new JsonObject

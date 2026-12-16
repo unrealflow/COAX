@@ -315,15 +315,16 @@ public partial class MainWindow
             var superRuntime = vm.ChatSurface;
             await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "probe-super-send");
             await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
-            var replied = await SuperagentProbeWaitAsync(() =>
-                _vm?.ChatSurface?.Rows.OfType<AssistantRow>()
-                    .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
-                20000);
+            // 先观察「忙碌中已经出现思考行」，再等回合收尾：反过来等正文会把忙碌窗口等掉。
             var thoughtStreamed = await SuperagentProbeWaitAsync(() =>
                 _vm?.ChatSurface is { Busy: true } surface &&
                 surface.Rows.OfType<ThoughtRow>().Any(t => t.Text.Contains(
                     SuperagentProbeChatClient.ProbeThought, StringComparison.Ordinal)),
                 10000);
+            var replied = await SuperagentProbeWaitAsync(() =>
+                _vm?.ChatSurface?.Rows.OfType<AssistantRow>()
+                    .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
+                20000);
             var sendRows = await Dispatcher.UIThread.InvokeAsync(() => (
                 User: superRuntime?.Rows.OfType<UserRow>()
                     .Any(u => u.Text == "probe-super-send") == true,
@@ -403,6 +404,31 @@ public partial class MainWindow
                 auto && !focus.Super && string.Equals(focus.Local, localId, StringComparison.Ordinal),
                 $"unread {unreadBefore}->{focus.Unread} surface={focus.Super} target='{focus.Local}' " +
                 $"expect='{localId}'");
+
+            // ───────── SA10：手动压缩（替身摘要）─────────
+            // 压缩门槛是 3 个已完成回合：必要时补一轮 seed，再走 context.compact 同一入口。
+            await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.Busy != true, 15000);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
+            await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == true, 8000);
+            var turnsBefore = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentTurnCount);
+            if (turnsBefore < 3)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "probe-compact-seed");
+                await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+                await SuperagentProbeWaitAsync(() =>
+                    _vm?.ChatSurface is { Busy: false } surface &&
+                    surface.Rows.OfType<UserRow>().Any(u => u.Text == "probe-compact-seed"), 20000);
+            }
+            var turns = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentTurnCount);
+            var compactOutcome = await vm.ProbeSuperagentCompactAsync();
+            var card = await SuperagentProbeWaitAsync(() =>
+                _vm?.ProbeSuperagentRuntime?.Rows.OfType<CompactionRow>().Any(row => !row.Pending) == true, 15000);
+            // 落盘在后台线程：压缩卡先可见，摘要稍后写入；给 5 s 等文件真的落地。
+            var stored = await SuperagentProbeWaitAsync(() => _vm?.ProbeSuperagentStoredCompactions > 0, 5000);
+            Check("SA10/compaction", turns >= 3 && compactOutcome.Error is null && card && stored,
+                $"turns={turns} error='{compactOutcome.Error}' card={card} stored={stored}");
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSessionTabCommand.Execute(tab));
+            await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == false, 8000);
 
             // 恢复默认观察窗时长（本进程内）。
             await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeDispatchTtl(0));

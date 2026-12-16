@@ -1,6 +1,6 @@
 # COAX 桌面端 CPU / 内存对照 DeepSeek Harness 桌面版（2026-12-12）与优化 TODO
 
-> 状态：P0-1 / P0-2 / P0-5 / P1-1 已实现（2026-12-12，落点见 §2.0；P1-1 为删除手动换页）；P0-3 / P0-4 改为「先取证后设计」；其余 P1 / P2 保留。`fold` 全量 35/35（§6）；历史 34/35 红项是探针在视口外点击导致的补偿位移，已修，mock 行集随计时变化，以 `-Full` 读数为准。P0-4 完成代码层取证（2026-12-13）：启动 8–20 s 的 26 % 不能归因到 XAML 动画，待真实桌面埋点；P0-3 仍待取证，P1 / P2 未完成。
+> 状态：已废弃（2026-12-16 归档）。P0-1 / P0-2 / P0-5 / P1-1 已实现；P1-4 诊断导出落地（`scripts/agent/perf-dump.ps1`）；P0-3 / P1-2 / P1-5 并入 `done/2026-12-12-memory-architecture-todo.md`；P0-4 取证缺口与不做的项见 §7。
 
 本轮由 agent 自行编译带 PDB 的开发版并启动取证。所有数值来自本机实时采样，未验证项在文末单列。
 
@@ -271,3 +271,22 @@ $env:COAX_MEM_LOG_INTERVAL_MS = '2000'
   - 更早的 34/35 与 33/33 读数因 mock 行集随计时变化，阶段集不同；以本次全量 35/35 为验收证据。
 - 未验证：删除换页后的连续 10 分钟缺页 / `pwsp` 对照（规则接受常驻停在 500 MB 级）；可见桌面下的回合后 CPU、compact 收益与 1 GB 长跑复现均未重测。
 - 复审整改（同日）：休眠入口去掉重复的 `Trim(force: true)`，只保留 `RequestFinishCollect`；删除无调用点的 `ScrollAfterPageAsync` 与 `_scrollProbeLoadEarlierTries`；定时 GC 入口按语义改名 `--mem-soak-gc-at`（原 `--mem-soak-page-at`），遗留开关 `--mem-soak-scroll-probe` 注明无触发点，Lifecycle 日志改 `memory.probe.gc.*`，回合收尾注释同步；`fold` 探针落点改为表头精确落位。
+
+
+## 7. 归档裁决（2026-12-16）
+
+| 项 | 裁决 | 依据 |
+|---|---|---|
+| P0-4 启动 8–20 s 约 26 % 单核 | 证据缺口转 `BACKLOG.md` §3 | 代码层已排除 XAML 动画；剩余归因需要真实桌面 `COAX_START_TRACE` 埋点，本轮不抢前台窗口 |
+| P1-3 字体子集化 | 不做 | 映射页不计入唯一验收口径 `priv`；LXGW 字重是产品视觉选择 |
+| P2-1 渲染后端 / 驱动线程池 | 不做 | NVIDIA UMD / ANGLE 线程由驱动创建、进程不可回收；收益不确定 |
+| P2-2 dsh 同规模 A/B | 不做 | 本机 dsh 无同规模长会话，量级不可比 |
+| P0-3 / P1-2 / P1-5 | 并入内存架构文档 | 会话托管堆、回放分片、长跑 commit 增长已由该文档 §9 接管 |
+
+### 7.1 P1-4 诊断导出
+
+- 落点：`scripts/agent/perf-dump.ps1`。`-ProcessId` 缺省取最新 `Coax.Desktop`，`-OutDir` 缺省 `%TEMP%`，`-BudgetSeconds` 默认 10。
+- 报告内容：EX2 `ws / pwsp / private commit / pagefile / faults`；逐线程 `id / cpu ms / state / wait reason / GetThreadDescription`；
+  `MemAttrib.exe` 的 JSON 归属摘要；`dotnet-stack report` 托管栈（仅 IL；AOT 无诊断 IPC）。
+- 冒烟（2026-12-16，pwsh 进程）：一次运行落盘 10 s 内 19.5 KB 报告，线程名与 CPU、MemAttrib、托管栈齐全。
+- 限制：AOT 实例的 MemAttrib / dotnet-stack 会失败或为空，报告如实写 `missing` / 空；需要完整托管归属时先起开发版实例。
