@@ -152,6 +152,22 @@ public static class MemoryGuard
     }
 
     /// <summary>
+    /// 小时日志用：≥16 MB 私有提交区段的「个数/合计/前四段」摘要（MB）。
+    /// 每小时一次：枚举虚拟内存约数十毫秒，跑在 memory guard 后台线程。
+    /// </summary>
+    public static string BigPrivateRegionsSummary()
+    {
+        var sizes = LargePrivateRegionsMb();
+        long total = 0;
+        foreach (var size in sizes) total += size;
+        // 每小时一条，最多列 32 段，防病态进程把日志撑长。
+        var listed = sizes.Count > 32 ? sizes.GetRange(0, 32) : sizes;
+        return sizes.Count == 0
+            ? "0/0 -"
+            : $"{sizes.Count}/{total} {string.Join(',', listed)}";
+    }
+
+    /// <summary>
     /// 取证：把当前占用拆成托管提交、窗口级软渲染帧缓冲（≥16 MB 的私有提交区段）与其他原生。
     /// GC 区段为 4 MB，不会落进大区段桶。
     /// </summary>
@@ -209,7 +225,15 @@ public static class MemoryGuard
         long GapBytes,
         long AllocBytes,
         long Faults,
-        long AvailMb);
+        long AvailMb,
+        long PrivatePeakMb = 0,
+        long WsPeakMb = 0,
+        int Threads = 0,
+        int Handles = 0,
+        double CpuSeconds = 0,
+        int Gc0 = 0,
+        int Gc1 = 0,
+        int Gc2 = 0);
 
     private static int _started;
     private static int _collecting;
@@ -261,6 +285,9 @@ public static class MemoryGuard
     private static long _sampleVersion;
     private static long _faults;
     private static long _availMb;
+    /// <summary>进程启动以来的专用提交 / 工作集峰值（EX2 的 PeakPagefileUsage / PeakWorkingSetSize）。</summary>
+    private static long _privatePeakMb;
+    private static long _wsPeakMb;
     private static long _lastTickLogTicks;
 
     /// <summary>
@@ -463,11 +490,35 @@ public static class MemoryGuard
         return new Snapshot(
             PrivateMb, WorkingSetMb, Volatile.Read(ref _pwspMb),
             committed, heap, frag, Math.Max(0, committed - heap),
-            alloc, Volatile.Read(ref _faults), Volatile.Read(ref _availMb));
+            alloc, Volatile.Read(ref _faults), Volatile.Read(ref _availMb),
+            Volatile.Read(ref _privatePeakMb), Volatile.Read(ref _wsPeakMb));
     }
 
     /// <summary>取证：每小时内存记录（<see cref="MemoryLog"/>）读一次当前读数。</summary>
-    internal static Snapshot ReadSnapshotForLog() => ReadSnapshot();
+    internal static Snapshot ReadSnapshotForLog()
+    {
+        var snapshot = ReadSnapshot();
+        var threads = 0;
+        var handles = 0;
+        double cpuSeconds = 0;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            threads = process.Threads.Count;
+            handles = process.HandleCount;
+            cpuSeconds = process.TotalProcessorTime.TotalSeconds;
+        }
+        catch { /* 进程查询失败不影响记录 */ }
+        return snapshot with
+        {
+            Threads = threads,
+            Handles = handles,
+            CpuSeconds = cpuSeconds,
+            Gc0 = GC.CollectionCount(0),
+            Gc1 = GC.CollectionCount(1),
+            Gc2 = GC.CollectionCount(2),
+        };
+    }
 
     /// <summary>
     /// 只刷新 EX2 缓存读数（专用字节 / 工作集 / 专用工作集 / 缺页）。返回 EX2 是否读取成功；
@@ -494,6 +545,8 @@ public static class MemoryGuard
             Volatile.Write(ref _faults, counters.PageFaultCount);
             Volatile.Write(ref _privateMb, (long)counters.PrivateUsage / Mb);
             Volatile.Write(ref _workingSetMb, (long)counters.WorkingSetSize / Mb);
+            Volatile.Write(ref _privatePeakMb, (long)counters.PeakPagefileUsage / Mb);
+            Volatile.Write(ref _wsPeakMb, (long)counters.PeakWorkingSetSize / Mb);
             _sampledOnce = true;
             Interlocked.Increment(ref _sampleVersion);
         }

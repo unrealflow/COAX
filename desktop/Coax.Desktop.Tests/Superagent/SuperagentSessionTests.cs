@@ -189,6 +189,265 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Contains(runtime.Rows.OfType<SystemRow>(), row => row.Text.Contains("已取消当前回合"));
     }
 
+    [Fact]
+    public async Task Turn_Usage_Comes_From_Streamed_UsageContent()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-usage", "用量模型", "model-usage", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var client = new UsageChatClient();
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model], clientFactory: _ => client);
+        Assert.True(session.Available);
+
+        Assert.True(await session.SendAsync("第一问"));
+        var first = runtime.TurnUsage;
+        Assert.NotNull(first);
+        // Anthropic：input_tokens 不含缓存读写，上下文用量 = 输入 + 缓存读取 + 缓存创建。
+        Assert.Equal("用量模型", first!.ModelId);
+        Assert.Equal(160, first.InputTokens);
+        Assert.Equal(20, first.OutputTokens);
+        Assert.Equal(160, first.TotalTokens);
+        Assert.Equal(30, first.CachedReadTokens);
+        Assert.Equal(1, first.Session!.ModelCalls);
+        Assert.Equal(1, first.Session.NumTurns);
+        Assert.Equal(1500, first.Session.ApiDurationMs);
+        Assert.Equal(160, first.Session.ModelUsage!["用量模型"].InputTokens);
+
+        Assert.True(await session.SendAsync("第二问"));
+        var second = runtime.TurnUsage;
+        Assert.Equal(160, second!.TotalTokens); // 第二回合的环仍是本回合用量
+        Assert.Equal(2, second.Session!.ModelCalls);
+        Assert.Equal(2, second.Session.NumTurns);
+        Assert.Equal(320, second.Session.TotalTokens); // 会话累计按回合累加
+        Assert.Equal(40, second.Session.OutputTokens);
+    }
+
+    [Fact]
+    public async Task Turn_Usage_Restores_From_Store()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-restore", "用量模型", "model-usage", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var store = new SuperagentStore(_storeRoot);
+        var firstRuntime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var session = new SuperagentSession(firstRuntime, ui, host, tools, store,
+            catalog: () => [model], clientFactory: _ => new UsageChatClient());
+        Assert.True(await session.SendAsync("落盘用量"));
+
+        // RecordTurn 异步写盘：等 session.json 出现 usage 字段。
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(store.SessionPath) &&
+                File.ReadAllText(store.SessionPath).Contains("\"usage\"", StringComparison.Ordinal))
+                break;
+            await Task.Delay(20);
+        }
+
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var restored = new SuperagentSession(runtime, ui, host, tools, store,
+            catalog: () => [model], clientFactory: _ => new UsageChatClient());
+        _ = restored;
+        Assert.NotNull(runtime.TurnUsage);
+        Assert.Equal(160, runtime.TurnUsage!.TotalTokens);
+        Assert.Equal(160, runtime.TurnUsage.Session!.TotalTokens);
+        Assert.Equal(1, runtime.TurnUsage.Session.ModelCalls);
+        Assert.Equal(1, runtime.TurnUsage.Session.NumTurns);
+        Assert.Equal(1500, runtime.TurnUsage.Session.ApiDurationMs);
+    }
+
+    /// <summary>每次调用都回一条正文 + usage：覆盖 MAF 把 UsageContent 随 update 透传的链路。</summary>
+    private sealed class UsageChatClient : IChatClient
+    {
+        private static readonly ChatClientMetadata Metadata = new("usage");
+        private int _calls;
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "答复")));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            _calls++;
+            var counts = new AdditionalPropertiesDictionary<long>
+            {
+                ["cache_creation_input_tokens"] = 10,
+                ["api_duration_ms"] = 1500,
+            };
+            var contents = new List<AIContent>
+            {
+                new TextContent("答复" + _calls),
+                new UsageContent(new UsageDetails
+                {
+                    InputTokenCount = 120,
+                    OutputTokenCount = 20,
+                    TotalTokenCount = 140,
+                    CachedInputTokenCount = 30,
+                    AdditionalCounts = counts,
+                }),
+            };
+            yield return new ChatResponseUpdate(ChatRole.Assistant, contents)
+            {
+                FinishReason = ChatFinishReason.Stop,
+            };
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(IChatClient) ? this
+            : serviceType == typeof(ChatClientMetadata) ? Metadata
+            : null;
+
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task Reasoning_Streams_Before_The_Turn_Ends()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-stream", "流式模型", "model-stream", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model], clientFactory: _ => new SlowReasoningChatClient());
+        Assert.True(session.Available);
+
+        var send = session.SendAsync("想一想");
+        ThoughtRow? thought = null;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            thought = runtime.Rows.OfType<ThoughtRow>().FirstOrDefault();
+            if (thought is { Text.Length: > 0 }) break;
+            await Task.Delay(5);
+        }
+
+        // 第一个思考分片到达时回合仍在进行：证明不是收尾后一次性投影。
+        Assert.NotNull(thought);
+        Assert.True(runtime.Busy, "思考分片到达时回合应仍在进行");
+        Assert.Equal("先看", thought!.Text);
+        Assert.True(thought!.IsRunning);
+
+        Assert.True(await send.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("先看 a.txt", thought.Text);
+        Assert.False(thought.IsRunning);
+        Assert.Single(runtime.Rows.OfType<ThoughtRow>());
+        var assistant = Assert.Single(runtime.Rows.OfType<AssistantRow>());
+        Assert.Equal("结论", assistant.Text);
+    }
+
+    [Fact]
+    public void Restores_Ordered_Segments_Including_Thought()
+    {
+        var store = new SuperagentStore(_storeRoot);
+        store.SaveTurns([
+            new SuperagentTurn("旧问题", "最终答复", [], DateTimeOffset.UtcNow, Segments:
+            [
+                new SuperagentSegment(SuperagentSegmentKind.Thought, "第一段思考"),
+                new SuperagentSegment(SuperagentSegmentKind.Tool, "工具输出", "read_file"),
+                new SuperagentSegment(SuperagentSegmentKind.Thought, "第二段思考"),
+                new SuperagentSegment(SuperagentSegmentKind.Assistant, "最终答复"),
+            ]),
+        ]);
+
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        _ = new SuperagentSession(runtime, ui, host, tools, store);
+
+        var sequence = runtime.Rows.Select(row => row switch
+        {
+            UserRow user => "user:" + user.Text,
+            ThoughtRow thought => "thought:" + thought.Text,
+            ToolRow tool => "tool:" + tool.Name + ":" + tool.Status,
+            AssistantRow assistant => "assistant:" + assistant.Text,
+            _ => "other",
+        }).ToList();
+
+        // 思考 / 工具 / 正文按落盘顺序回放，正文不再单独重复一次。
+        Assert.Equal(new[]
+        {
+            "user:旧问题",
+            "thought:第一段思考",
+            "tool:read_file:completed",
+            "thought:第二段思考",
+            "assistant:最终答复",
+        }, sequence);
+    }
+
+    /// <summary>先交一段思考、停顿后再续写并给出正文 / 用量：覆盖增量可见性。</summary>
+    private sealed class SlowReasoningChatClient : IChatClient
+    {
+        private static readonly ChatClientMetadata Metadata = new("slow-reasoning");
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent("先看")]);
+            await Task.Delay(250, cancellationToken);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent(" a.txt")]);
+            await Task.Delay(20, cancellationToken);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent("结论")]);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new UsageDetails
+            {
+                InputTokenCount = 10,
+                OutputTokenCount = 2,
+                TotalTokenCount = 12,
+            })]);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(IChatClient) ? this
+            : serviceType == typeof(ChatClientMetadata) ? Metadata
+            : null;
+
+        public void Dispose() { }
+    }
+
     /// <summary>阻塞到取消的聊天客户端：覆盖发送 / 停止键取消的完整回合生命周期（不触网）。</summary>
     private sealed class BlockingChatClient : IChatClient
     {

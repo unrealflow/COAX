@@ -41,6 +41,9 @@ public sealed class TodoStore
     }
 
     public string RootDir => Path.Combine(_cwd, ".wci", "todo");
+
+    /// <summary>本队列所属工作区根（聚合面板据此标注归属）。</summary>
+    public string WorkspacePath => _cwd;
     public string QueuePath => Path.Combine(RootDir, "queue.json");
     public string EventsPath => Path.Combine(RootDir, "events.jsonl");
     public string SessionsPath => Path.Combine(RootDir, "sessions.json");

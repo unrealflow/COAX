@@ -116,9 +116,14 @@ internal sealed class SuperagentProbeChatClient : IChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (Block) await Task.Delay(Timeout.Infinite, cancellationToken);
-        else await Task.Delay(DelayMs, cancellationToken);
+        else await Task.Delay(DelayMs / 2, cancellationToken);
+        // 先交付一段思考，停顿后再给正文：真实宿主可观察到回合中途的思考行。
+        yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent(ProbeThought)]);
+        if (!Block) await Task.Delay(DelayMs / 2, cancellationToken);
         yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent(ProbeReply)]);
     }
+
+    public const string ProbeThought = "探针思考：先确认工作区状态。";
 
     public const string ProbeReply = "探针回复：已收到 Super agent 消息。";
 

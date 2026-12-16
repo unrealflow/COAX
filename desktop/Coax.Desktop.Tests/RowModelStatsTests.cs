@@ -56,4 +56,54 @@ public sealed class RowModelStatsTests
         RowModelStats.Update(snapshot);
         Assert.Equal(snapshot, RowModelStats.Read());
     }
+
+    [Fact]
+    public void MemoryLogLine_CarriesDiagnosticFields()
+    {
+        var mem = new MemoryGuard.Snapshot(
+            PrivateMb: 650, WsMb: 460, PwspMb: 340, CommittedBytes: 300_000_000,
+            HeapBytes: 300_000_000, FragBytes: 3_000_000, GapBytes: 0,
+            AllocBytes: 8L * 1024 * 1024 * 1024, Faults: 4_000_000, AvailMb: 24_000,
+            PrivatePeakMb: 712, WsPeakMb: 790, Threads: 42, Handles: 1300,
+            CpuSeconds: 321.5, Gc0: 120, Gc1: 3, Gc2: 1);
+        var rows = new RowModelStats.Snapshot(
+            Sessions: 8, Rows: 1899, Chars: 4_924_650, ToolChars: 2_519_966,
+            LedgerBytes: 6_196_304, Realized: 17,
+            ToolRows: 640, ThoughtRows: 210, BatchRows: 35, OtherRows: 1014,
+            BackgroundSessions: 5, BackgroundRows: 900,
+            Terms: 3, TermLines: 4200);
+
+        var saved = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ar-SA");
+            var line = MemoryLog.BuildLine(new DateTime(2026, 12, 16, 10, 0, 0), mem, rows, "12/438 96,80,64");
+
+            var fields = line.Split('\t').Skip(1)
+                .Select(pair => pair.Split('=', 2))
+                .ToDictionary(pair => pair[0], pair => pair[1]);
+            Assert.Equal("640", fields["toolRows"]);
+            Assert.Equal("210", fields["thoughtRows"]);
+            Assert.Equal("35", fields["batchRows"]);
+            Assert.Equal("1014", fields["otherRows"]);
+            Assert.Equal("5", fields["bgSessions"]);
+            Assert.Equal("900", fields["bgRows"]);
+            Assert.Equal("3", fields["terms"]);
+            Assert.Equal("4200", fields["termLines"]);
+            Assert.Equal("712", fields["privPeak"]);
+            Assert.Equal("790", fields["wsPeak"]);
+            Assert.Equal("42", fields["threads"]);
+            Assert.Equal("1300", fields["handles"]);
+            Assert.Equal("321.5", fields["cpuSec"]);
+            Assert.Equal("120/3/1", fields["gc"]);
+            Assert.Equal("8192", fields["alloc"]);
+            Assert.Equal("12/438 96,80,64", fields["big"]);
+            Assert.Contains("/", fields["imgCache"]);
+            Assert.Contains("/", fields["imgDecode"]);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+    }
 }

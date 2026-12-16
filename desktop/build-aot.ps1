@@ -7,6 +7,7 @@
     pwsh -File desktop\build-aot.ps1 -Runtime win-arm64
     pwsh -File desktop\build-aot.ps1 -OutputDir D:\coax-aot
     pwsh -File desktop\build-aot.ps1 -Force               # 忽略未变判断，强制重发
+    pwsh -File desktop\build-aot.ps1 -SkipMockAgent -SkipSpike  # 只发运行所需：Desktop + AcpHost
     pwsh -File desktop\build-aot.ps1 -Tests               # 发布通过后跑 server 单测
     pwsh -File desktop\build-aot.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent / Coax.AcpHost
     pwsh -File desktop\build-aot.ps1 -NoKill              # 产物被占用时不结束实例，退出码 3
@@ -15,6 +16,7 @@
     artifacts\win-x64-aot\Coax.Desktop.exe      原生 AOT、自包含、无 PDB
     artifacts\win-x64-aot\Coax.MockAgent.exe    AOT mock（--mock 零额度）
     artifacts\win-x64-aot\Coax.AcpHost.exe      AOT ACP 宿主（agent 进程隔离）
+    artifacts\win-x64-aot-spike\Coax.Spike.exe  bench 用的无头场景运行器（默认发，-SkipSpike 可跳过）
 
 退出码与 build.ps1 一致：0 成功（含跳过）；1 编译/单测/发布失败；2 缺少工程文件；3 产物被占用。
 #>
@@ -24,6 +26,7 @@ param(
     [string]$OutputDir = '',
     [int]$MaxSizeMB = 160,
     [switch]$SkipMockAgent,
+    [switch]$SkipSpike,
     [switch]$Kill,
     [switch]$NoKill,
     [switch]$Force,
@@ -135,6 +138,7 @@ else {
         OutputDir      = $out
         MaxSizeMB      = $MaxSizeMB
         SkipMockAgent  = $SkipMockAgent.IsPresent
+        SkipSpike      = $SkipSpike.IsPresent
     }
     & $publishScript @publishParams
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }

@@ -260,6 +260,24 @@ public partial class MainWindow
                     $"created={todoWrite.Created?.Id ?? "-"} status={todoWrite.Created?.Status ?? "-"} " +
                     $"order={todoWrite.Created?.Order} stored={todoStored.Count}");
 
+                // ───────── SA2c：「新会话」按当前表面分流（Super 视图 → Super 会话） ─────────
+                var wsSessionsBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+                    vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1);
+                await Dispatcher.UIThread.InvokeAsync(async () =>
+                    await vm.NewSessionCommand.ExecuteAsync(null));
+                await SuperagentProbeWaitAsync(() => _vm is { } v && v.ChatSurface?.IsSuperagent == true, 8000);
+                await Task.Delay(200);
+                var newSession = await Dispatcher.UIThread.InvokeAsync(() => (
+                    Super: vm.IsSuperSurface && vm.ChatSurface?.IsSuperagent == true,
+                    Sessions: vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1,
+                    Rows: vm.ChatSurface?.Rows.Count ?? -1,
+                    Enabled: vm.ComposerInputEnabled));
+                Check("SA2c/new-session-context",
+                    newSession.Super && newSession.Sessions == wsSessionsBefore &&
+                    newSession.Rows == 0 && newSession.Enabled,
+                    $"super={newSession.Super} wsSessions={wsSessionsBefore}->{newSession.Sessions} " +
+                    $"rows={newSession.Rows} composerEnabled={newSession.Enabled}");
+
             // ───────── SA3：草稿不串 ─────────
             await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "super-draft");
             await Task.Delay(120);
@@ -301,14 +319,23 @@ public partial class MainWindow
                 _vm?.ChatSurface?.Rows.OfType<AssistantRow>()
                     .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
                 20000);
+            var thoughtStreamed = await SuperagentProbeWaitAsync(() =>
+                _vm?.ChatSurface is { Busy: true } surface &&
+                surface.Rows.OfType<ThoughtRow>().Any(t => t.Text.Contains(
+                    SuperagentProbeChatClient.ProbeThought, StringComparison.Ordinal)),
+                10000);
             var sendRows = await Dispatcher.UIThread.InvokeAsync(() => (
                 User: superRuntime?.Rows.OfType<UserRow>()
                     .Any(u => u.Text == "probe-super-send") == true,
                 Assistant: superRuntime?.Rows.OfType<AssistantRow>()
                     .Any(a => a.Text.Contains(SuperagentProbeChatClient.ProbeReply, StringComparison.Ordinal)) == true,
+                Thought: superRuntime?.Rows.OfType<ThoughtRow>().Any(t => t.Text.Contains(
+                    SuperagentProbeChatClient.ProbeThought, StringComparison.Ordinal)) == true,
                 Busy: superRuntime?.Busy == true));
             Check("SA4/send", replied && sendRows.User && sendRows.Assistant && !sendRows.Busy,
                 $"userRow={sendRows.User} assistantRow={sendRows.Assistant} replied={replied} busy={sendRows.Busy}");
+            Check("SA4/thought-stream", thoughtStreamed && sendRows.Thought,
+                $"thoughtWhileBusy={thoughtStreamed} thoughtRow={sendRows.Thought}");
 
             // 第二轮：替身阻塞，停止键取消在途回合。
             SuperagentProbeInjection.Client.Block = true;

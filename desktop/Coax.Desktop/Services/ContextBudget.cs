@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using Coax.Acp;
 
@@ -127,7 +128,10 @@ public static class ContextBudget
     {
         if (meta is null) return null;
 
-        var session = Json.Obj(meta["usage"]) is { } cum
+        var cumulative = Json.Obj(meta["usage"]);
+        var modelUsage = ParseModelUsage(cumulative is null ? null : Json.Obj(cumulative["modelUsage"]));
+
+        var session = cumulative is { } cum
             ? new ContextSessionUsage(
                 LongAny(cum, "inputTokens", "input_tokens"),
                 LongAny(cum, "outputTokens", "output_tokens"),
@@ -137,7 +141,8 @@ public static class ContextBudget
                 LongAny(cum, "reasoningTokens", "reasoning_tokens"),
                 Json.IntOf(cum, "modelCalls"),
                 Json.IntOf(cum, "apiDurationMs"),
-                Json.IntOf(cum, "numTurns"))
+                Json.IntOf(cum, "numTurns"),
+                modelUsage)
             : null;
 
         return new ContextUsage(
@@ -205,6 +210,28 @@ public static class ContextBudget
     /// 接进输入栏就会与 ChatACP 的数字分叉（中英混排、代码、JSON 的偏差远大于展示精度）。
     /// </summary>
     public static long ApproximateTokensFromChars(long chars) => chars <= 0 ? 0 : (chars + 3) / 4;
+
+    /// <summary>会话累计里的按模型拆分（<c>_meta.usage.modelUsage</c>）；没有任何数值时返回 null。</summary>
+    private static IReadOnlyDictionary<string, ContextModelUsage>? ParseModelUsage(JsonObject? raw)
+    {
+        if (raw is null) return null;
+        var map = new Dictionary<string, ContextModelUsage>(raw.Count, StringComparer.Ordinal);
+        foreach (var (key, node) in raw)
+        {
+            if (Json.Obj(node) is not { } model) continue;
+            var parsed = new ContextModelUsage(
+                LongAny(model, "inputTokens", "input_tokens"),
+                LongAny(model, "outputTokens", "output_tokens"),
+                Json.LongOf(model, "totalTokens"),
+                LongAny(model, "cachedReadTokens", "cache_read_input_tokens"),
+                Json.LongOf(model, "cacheCreationTokens"),
+                LongAny(model, "reasoningTokens", "reasoning_tokens"),
+                Json.IntOf(model, "modelCalls"),
+                Json.IntOf(model, "apiDurationMs"));
+            if (parsed.HasAny) map[key] = parsed;
+        }
+        return map.Count > 0 ? map : null;
+    }
 
     private static long? LongAny(JsonObject o, string camel, string snake) =>
         Json.LongOf(o, camel) ?? Json.LongOf(o, snake);
@@ -275,7 +302,24 @@ public sealed record ContextSessionUsage(
     long? ReasoningTokens,
     int? ModelCalls,
     int? ApiDurationMs,
-    int? NumTurns);
+    int? NumTurns,
+    IReadOnlyDictionary<string, ContextModelUsage>? ModelUsage = null);
+
+/// <summary>按模型拆分的累计用量（<c>_meta.usage.modelUsage[]</c>）。全部字段缺失时 <see cref="HasAny"/> 为 false。</summary>
+public sealed record ContextModelUsage(
+    long? InputTokens,
+    long? OutputTokens,
+    long? TotalTokens,
+    long? CachedReadTokens,
+    long? CacheCreationTokens,
+    long? ReasoningTokens,
+    int? ModelCalls,
+    int? ApiDurationMs)
+{
+    public bool HasAny => InputTokens is not null || OutputTokens is not null || TotalTokens is not null ||
+                          CachedReadTokens is not null || CacheCreationTokens is not null ||
+                          ReasoningTokens is not null || ModelCalls is not null || ApiDurationMs is not null;
+}
 
 /// <summary>宿主算好、webview 直接用的三个数（ChatACP <c>UsageDisplay</c>）。</summary>
 public readonly record struct UsageDisplay(

@@ -104,7 +104,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost
             OnSuperSessionChanged, line => AddLog(line, "superagent"),
             onUserMessage: _superAutoContinue.OnUserMessage,
             catalog: SuperagentProbeInjection.CatalogProvider,
-            clientFactory: SuperagentProbeInjection.ClientFactoryProvider);
+            clientFactory: SuperagentProbeInjection.ClientFactoryProvider,
+            streamed: OnSuperStreamed);
         runtime.StatusText = _superSession.Available
             ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · 全局会话")
             : "Super agent · 模型未配置";
@@ -112,6 +113,20 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
         return runtime;
+    }
+
+    /// <summary>
+    /// Super 回合的流式分片：与普通会话的 AppendThought / AppendAssistant 共用同一个「跟随到底」节流；
+    /// 只在用户仍停在底部、且 Super 表面是当前视图时触发。
+    /// </summary>
+    private void OnSuperStreamed()
+    {
+        if (!_ui.CheckAccess())
+        {
+            _ui.Post(OnSuperStreamed);
+            return;
+        }
+        if (_superSurfaceActive && _superRuntime is { Busy: true, Replaying: false }) RequestFollow();
     }
 
     /// <summary>回合运行时的状态 / 忙碌变化：页头与发送键按当前表面刷新。</summary>
@@ -124,6 +139,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         }
         if (_superRuntime is not { } runtime) return;
         ApplyRuntimeStatus(runtime);
+        if (ReferenceEquals(ChatSurface, runtime)) SetTurnUsage(runtime.TurnUsage);
         SendCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(SuperagentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));
@@ -212,6 +228,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost
             // 没有进程租约：用单会话常量作为独立字节上限，行预算 / 落盘路径照常生效。
             StandaloneByteBudget = SessionMemoryBudget.PerSessionReservedBytes,
             ModelName = selected?.DisplayName ?? "",
+            ContextWindowTokens = selected?.ContextWindow,
             StatusPill = "就绪",
             StatusText = models.Count == 0 ? "模型未配置" : "全局会话",
             StatusState = "ready",
@@ -236,6 +253,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
         Composer.ResetLiveUsageGate();
+        Composer.SetContextWindow(runtime.ContextWindowTokens);
         SetTurnUsage(runtime.TurnUsage);
         Composer.AdoptQueue(runtime.Queue);
         PlanEntries = runtime.PlanEntries;
@@ -264,6 +282,39 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         RefreshSessionTabs();
         UpdateReplayBanner();
         SessionViewChanged?.Invoke(runtime);
+    }
+
+    /// <summary>
+    /// 「新会话」的上下文分流：Super 表面开一段新的全局 Super 对话；工作区表面沿用原来的建会话。
+    /// rail / 页头 / 左栏「新 agent」/ Ctrl+N 共用这一处，类型只由当前 Chat 表面决定。
+    /// </summary>
+    internal async Task NewSessionInContextAsync()
+    {
+        if (!_superSurfaceActive)
+        {
+            await CreateSessionAsync(null).ConfigureAwait(true);
+            return;
+        }
+        await StartSuperagentConversationAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>Super 表面「新会话」：仍是同一个全局 Super 会话，换一段空对话；不碰工作区与会话列表。</summary>
+    private async Task StartSuperagentConversationAsync()
+    {
+        var runtime = EnsureSuperRuntime();
+        if (_superSession is not { } session)
+        {
+            ShowSuperSurface(runtime);
+            return;
+        }
+        if (!await session.StartNewConversationAsync().ConfigureAwait(true))
+        {
+            ShowToast("Super agent 的当前回合还没停下，稍后再开新会话");
+            return;
+        }
+        // 投影到中栏 / 输入栏：行已清空、草稿已清，输入框可立即发首条消息。
+        ShowSuperSurface(runtime);
+        AddLog("Super agent 已开始新会话", "superagent");
     }
 
     /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。</summary>
@@ -324,10 +375,15 @@ public partial class MainWindowViewModel : ISuperagentToolHost
         if (_superRuntime is { } runtime)
         {
             runtime.ModelName = model.DisplayName;
+            runtime.ContextWindowTokens = model.ContextWindow;
             runtime.StatusText = _superSession is { Available: false }
                 ? "Super agent · 模型未配置"
                 : "Super agent · " + model.DisplayName;
-            if (ReferenceEquals(ChatSurface, runtime)) ModelText = model.DisplayName;
+            if (ReferenceEquals(ChatSurface, runtime))
+            {
+                ModelText = model.DisplayName;
+                Composer.SetContextWindow(model.ContextWindow);
+            }
         }
         OnPropertyChanged(nameof(SuperagentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));

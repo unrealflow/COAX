@@ -3447,6 +3447,87 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
   </Style>
 
+  <!-- ══════════ 上下文用量 hover 面板（nx ContextDonut 的 `.context-popover`）══════════
+       nx 权威值：min-width 240 / max-width 340 / padding 8 10 / radius menu / font 11 / line-height 1.5；
+       底色 editorWidget，边 line 90%，shadow-pop + inset-highlight。进场 `nx-pop-in .13s ease-out`，
+       与浮层族共用同一套过渡（基态停在 from 值，`.shown` 推到 to 值）。 -->
+  <Style Selector="Border.contextPopover">
+    <Setter Property="MinWidth" Value="240" />
+    <Setter Property="MaxWidth" Value="340" />
+    <Setter Property="Padding" Value="8,10" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel92}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
+    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 0 #2E000000, 0 16 40 0 #3D000000" />
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="RenderTransform" Value="translate(0px,4px) scale(0.98)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.13">
+          <DoubleTransition.Easing>
+            <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+          </DoubleTransition.Easing>
+        </DoubleTransition>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.13">
+          <TransformOperationsTransition.Easing>
+            <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+          </TransformOperationsTransition.Easing>
+        </TransformOperationsTransition>
+      </Transitions>
+    </Setter>
+  </Style>
+
+  <Style Selector="Border.contextPopover.shown">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="RenderTransform" Value="none" />
+  </Style>
+
+  <Style Selector="TextBlock.contextTitle">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="Margin" Value="0,0,0,4" />
+    <Setter Property="LineHeight" Value="17" />
+  </Style>
+
+  <Style Selector="TextBlock.contextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="Margin" Value="0,2,0,3" />
+  </Style>
+
+  <Style Selector="Border.contextSep">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    <Setter Property="Margin" Value="0,5" />
+  </Style>
+
+  <Style Selector="Grid.contextRow">
+    <Setter Property="Margin" Value="0,1" />
+  </Style>
+
+  <Style Selector="TextBlock.contextKey">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="LineHeight" Value="16.5" />
+  </Style>
+
+  <Style Selector="TextBlock.contextValue">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="LineHeight" Value="16.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="TextAlignment" Value="Right" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="Margin" Value="12,0,0,0" />
+  </Style>
+
+  <Style Selector="TextBlock.contextValue.strong">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
   <Style Selector="Ellipse.donutTrack">
     <Setter Property="Width" Value="12" />
     <Setter Property="Height" Value="12" />

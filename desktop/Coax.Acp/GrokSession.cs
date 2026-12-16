@@ -1416,6 +1416,13 @@ public sealed class GrokSession : IAsyncDisposable
             ["value"] = new JsonObject { ["value"] = value },
         }, 30_000, ct).ConfigureAwait(false);
         Emit($"session/set_config_option {configId}={value}");
+        // 响应是完整、更新后的 configOptions：先落盘再广播，下拉的选中值与服务端一致。
+        var options = GrokConfigOption.ParseList(result["configOptions"]);
+        if (options.Count > 0)
+        {
+            ConfigOptions = options;
+            Safe(() => SessionConfigChanged?.Invoke(), "SessionConfigChanged");
+        }
         // 模型选择走配置项时窗口同样可变；其余配置项不动分母（模型 id 由调用方维护）。
         if (configId.Contains("model", StringComparison.OrdinalIgnoreCase))
         {

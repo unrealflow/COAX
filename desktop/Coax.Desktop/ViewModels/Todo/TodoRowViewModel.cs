@@ -11,8 +11,22 @@ namespace Coax.Desktop.ViewModels;
 public sealed class TodoRowViewModel
 {
     public TodoRowViewModel(TodoItem item, TodoAutopilot? autopilot)
+        : this(item, autopilot, null, false)
+    {
+    }
+
+    /// <param name="workspace">聚合面板里的来源工作区；单工作区调用传 null 时显示「未知」。</param>
+    /// <param name="isCurrentWorkspace">是否为窗口当前显示的工作区（只影响提示文案）。</param>
+    public TodoRowViewModel(TodoItem item, TodoAutopilot? autopilot, TodoWorkspaceSource? workspace,
+        bool isCurrentWorkspace)
     {
         Item = item;
+        Source = workspace;
+        WorkspaceLabel = workspace?.SafeLabel ?? "未知";
+        WorkspacePath = workspace?.Path ?? "";
+        IsCurrentWorkspace = isCurrentWorkspace;
+        WorkspaceTip = (WorkspacePath.Length > 0 ? WorkspacePath : WorkspaceLabel) +
+                       (isCurrentWorkspace ? " · 当前工作区" : "");
         Id = item.Id;
         ShortId = item.ShortId;
         Title = item.EffectiveTitle;
@@ -65,6 +79,19 @@ public sealed class TodoRowViewModel
     }
 
     public TodoItem Item { get; }
+
+    /// <summary>聚合面板的归属来源（跨工作区写入走它的 store）；单工作区显式为 null。</summary>
+    public TodoWorkspaceSource? Source { get; }
+
+    /// <summary>所属工作区的 label，与工作区清单 / list_workspaces 一致。</summary>
+    public string WorkspaceLabel { get; }
+
+    public string WorkspacePath { get; }
+
+    public bool IsCurrentWorkspace { get; }
+
+    /// <summary>胶囊的悬停提示：完整路径，必要时补「当前工作区」。</summary>
+    public string WorkspaceTip { get; }
 
     public string Id { get; }
 

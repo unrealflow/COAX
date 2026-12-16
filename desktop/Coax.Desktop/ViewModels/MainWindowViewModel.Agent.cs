@@ -1554,6 +1554,12 @@ public partial class MainWindowViewModel
             if (!ReferenceEquals(runtime, _activeSession)) return;
             Composer.ReplaceModels(models, runtime);
         });
+        session.SessionConfigChanged += () => Post(() =>
+        {
+            if (!ReferenceEquals(runtime, _activeSession)) return;
+            // 推理强度取值域与当前值随 config_option_update 漂移（其它端改动 / 切换后落定）。
+            Composer.SyncModelMeta();
+        });
         session.LiveSessionsChanged += live => _ = RefreshSessionsAsync(runtime.Workspace);
         session.FileWritten += written => Post(() =>
         {

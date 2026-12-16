@@ -98,6 +98,14 @@ public partial class MainWindow : Window
                 await DumpTokenColorsAsync(dir, "00-main");
             }
 
+            // 2026-12-15：TODO 面板跨工作区聚合（归属标签 / 工作区与状态筛选 / 失败提示 / 顺序）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_AGGREGATE") == "1")
+            {
+                await RunTodoAggregateProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-15：主面板路由（TODO / 自动化）——右栏释放列宽、互斥、返回恢复。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_MAINPANEL") == "1")
             {
@@ -395,6 +403,22 @@ public partial class MainWindow : Window
                     await Dispatcher.UIThread.InvokeAsync(() => File.WriteAllText(
                         Path.Combine(dir, "58-context-window.probe.txt"),
                         "[CW-ERR] " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace));
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+            // 输入栏上下文用量 hover 面板：开合、字段、窄窗夹取、Super 会话。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_CTXPANEL") == "1")
+            {
+                try
+                {
+                    await RunContextPanelProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => File.WriteAllText(
+                        Path.Combine(dir, "59-context-panel.probe.txt"),
+                        "[CP-ERR] " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace));
                 }
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;

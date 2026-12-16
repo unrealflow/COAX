@@ -10,9 +10,12 @@ NativeAOT 一键启动脚本（与仓库根 run.ps1 的 IL 基线并列）。
     pwsh -File desktop\run-aot.ps1 -AutoRun "你好"
     pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot -ShotWait 30 -ShotExit -Wait
     pwsh -File desktop\run-aot.ps1 -NoBuild             # 跳过自动 AOT 发布
+    pwsh -File desktop\run-aot.ps1 -Live -WithSpike     # 实发，并连带发 Spike 无头运行器
 
 默认使用 `artifacts\win-x64-aot\Coax.Desktop.exe`（原生 AOT、无 PDB）。包体缺失、源码比包体新、
 或形态标记不是 aot 时自动调用 desktop\build-aot.ps1 重新发布。
+自动发布只编本次运行消费的产物：Desktop 与 AcpHost 恒发，MockAgent 仅 `--mock` 时发，
+Coax.Spike（bench 用的场景运行器）仅在 `-WithSpike` 时发。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
 取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt。
 #>
@@ -35,6 +38,7 @@ param(
     [switch]$Quiet,
     [switch]$NoBuild,
     [switch]$ForceBuild,
+    [switch]$WithSpike,
     [switch]$Wait
 )
 
@@ -83,6 +87,8 @@ if ($needBuild -and (-not $NoBuild)) {
         Configuration = $Configuration
         Runtime       = $Runtime
         OutputDir     = $out
+        SkipMockAgent = -not $useMock
+        SkipSpike     = -not $WithSpike.IsPresent
     }
     & (Join-Path $desktop 'build-aot.ps1') @buildParams
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }

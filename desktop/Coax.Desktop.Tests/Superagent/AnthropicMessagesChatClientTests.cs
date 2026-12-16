@@ -184,8 +184,137 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.DoesNotContain("test-key", ex.Message, StringComparison.Ordinal);
     }
 
+    private const string SsePrefix = """
+        event: message_start
+        data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","usage":{"input_tokens":12,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}}}
+
+        """;
+
     [Fact]
-    public async Task Streaming_Reuses_NonStreaming_Response()
+    public async Task Streaming_Emits_Reasoning_And_Text_Deltas_As_They_Arrive()
+    {
+        var stub = new SseHandler(
+            (0, SsePrefix),
+            (0, """
+                event: content_block_start
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先看"}}
+
+                """),
+            (180, """
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" a.txt"}}
+
+                event: content_block_stop
+                data: {"type":"content_block_stop","index":0}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"结论"}}
+
+                event: content_block_stop
+                data: {"type":"content_block_stop","index":1}
+
+                event: message_delta
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}
+
+                event: message_stop
+                data: {"type":"message_stop"}
+
+                """));
+
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var updates = new List<(ChatResponseUpdate Update, DateTimeOffset At)>();
+        var reasoning = new StringBuilder();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add((update, DateTimeOffset.UtcNow));
+            foreach (var content in update.Contents)
+            {
+                if (content is TextReasoningContent chunk) reasoning.Append(chunk.Text);
+            }
+        }
+
+        Assert.Equal("先看 a.txt", reasoning.ToString());
+        var firstReasoning = updates.FindIndex(pair => pair.Update.Contents.Any(c => c is TextReasoningContent));
+        Assert.True(firstReasoning >= 0);
+        var last = updates[^1];
+        // 第一段思考在流还开着的时候已经交付：与最后一段的到达间隔覆盖注入的 180 ms 停顿。
+        Assert.True((last.At - updates[firstReasoning].At).TotalMilliseconds >= 120,
+            "思考分片应在流未结束时到达，而不是收尾后一次性出现");
+
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        Assert.True(body["stream"]!.GetValue<bool>());
+        Assert.Equal("text/event-stream", stub.Request!.Headers.GetValues("accept").Single());
+
+        var usage = Assert.Single(updates.Select(pair => pair.Update).SelectMany(u => u.Contents).OfType<UsageContent>())
+            .Details;
+        Assert.Equal(12, usage.InputTokenCount);
+        Assert.Equal(9, usage.OutputTokenCount);
+        Assert.Equal(21, usage.TotalTokenCount);
+        Assert.Equal(5, usage.CachedInputTokenCount);
+        Assert.Equal(7, usage.AdditionalCounts!["cache_creation_input_tokens"]);
+        Assert.Equal(ChatFinishReason.Stop, last.Update.FinishReason);
+        Assert.Equal("msg_stream", last.Update.ResponseId);
+    }
+
+    [Fact]
+    public async Task Streaming_Assembles_Tool_Use_From_Input_Json_Deltas()
+    {
+        var stub = new SseHandler((0, """
+            event: message_start
+            data: {"type":"message_start","message":{"id":"msg_tool","usage":{"input_tokens":3}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_s","name":"superagent_read","input":{}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a."}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"txt\",\"line\":3}"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":0}
+
+            event: message_delta
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+            """));
+
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var contents = new List<AIContent>();
+        ChatResponseUpdate? last = null;
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            contents.AddRange(update.Contents);
+            last = update;
+        }
+
+        var call = Assert.Single(contents.OfType<FunctionCallContent>());
+        Assert.Equal("toolu_s", call.CallId);
+        Assert.Equal("superagent_read", call.Name);
+        var path = Assert.IsType<System.Text.Json.JsonElement>(call.Arguments!["path"]);
+        Assert.Equal("a.txt", path.GetString());
+        var line = Assert.IsType<System.Text.Json.JsonElement>(call.Arguments!["line"]);
+        Assert.Equal(3, line.GetInt32());
+        Assert.NotNull(last);
+        Assert.Equal(ChatFinishReason.ToolCalls, last!.FinishReason);
+
+        var usage = Assert.Single(contents.OfType<UsageContent>()).Details;
+        Assert.Equal(3, usage.InputTokenCount);
+        Assert.Equal(4, usage.OutputTokenCount);
+    }
+
+    [Fact]
+    public async Task Streaming_Falls_Back_To_Json_When_Endpoint_Ignores_Stream()
     {
         var stub = new StubHandler(_ => JsonResponse(ToolResponse));
         using var client = new AnthropicMessagesChatClient(TestModel(), stub);
@@ -199,6 +328,46 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Equal(ChatFinishReason.ToolCalls, only.FinishReason);
         Assert.Contains(only.Contents, c => c is TextContent { Text: "我先读文件" });
         Assert.Contains(only.Contents, c => c is FunctionCallContent { Name: "superagent_read" });
+        Assert.True(JsonNode.Parse(stub.RequestBody!)!["stream"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Streaming_Error_Event_Throws_And_Redacts()
+    {
+        var stub = new SseHandler((0, """
+            event: message_start
+            data: {"type":"message_start","message":{"id":"msg_err"}}
+
+            event: error
+            data: {"type":"error","error":{"type":"overloaded_error","message":"busy test-key"}}
+
+            """));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+            {
+            }
+        });
+        Assert.Contains("overloaded_error", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-key", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("<redacted>", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Streaming_Empty_Stream_Fails_With_Visible_Error()
+    {
+        var stub = new SseHandler();
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+            {
+            }
+        });
+        Assert.Contains("SSE", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -451,6 +620,104 @@ public sealed class AnthropicMessagesChatClientTests
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),
     };
+
+    /// <summary>按时间间隔写出多段 SSE 文本的替身端点：验证分片在流未结束时即到达。</summary>
+    private sealed class SseHandler : HttpMessageHandler
+    {
+        private readonly IReadOnlyList<(int DelayMs, string Text)> _frames;
+
+        public SseHandler(params (int DelayMs, string Text)[] frames) => _frames = frames;
+
+        public HttpRequestMessage? Request { get; private set; }
+
+        public string? RequestBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Request = request;
+            RequestBody = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            var stream = new ChannelStream();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    foreach (var (delay, text) in _frames)
+                    {
+                        if (delay > 0) await Task.Delay(delay, CancellationToken.None);
+                        // C# 原始字符串会吃掉收尾换行：这里补足事件分隔的空行。
+                        stream.Write(text.EndsWith('\n') ? text + "\n" : text + "\n\n");
+                    }
+                }
+                finally
+                {
+                    stream.Complete();
+                }
+            });
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+            response.Content.Headers.ContentType =
+                new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        }
+    }
+
+    /// <summary>无阻塞读的字节通道：写入端可以按真实时间间隔追加，HTTP 读取端逐块消费。</summary>
+    private sealed class ChannelStream : Stream
+    {
+        private readonly System.Threading.Channels.Channel<byte[]> _channel =
+            System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        private byte[]? _current;
+        private int _offset;
+
+        public void Write(string text) => _channel.Writer.TryWrite(Encoding.UTF8.GetBytes(text));
+
+        public void Complete() => _channel.Writer.TryComplete();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!await EnsureAsync(cancellationToken)) return 0;
+            var take = Math.Min(buffer.Length, _current!.Length - _offset);
+            _current.AsSpan(_offset, take).CopyTo(buffer.Span);
+            _offset += take;
+            return take;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).GetAwaiter().GetResult();
+
+        private async ValueTask<bool> EnsureAsync(CancellationToken cancellationToken)
+        {
+            if (_current is not null && _offset < _current.Length) return true;
+            _current = null;
+            _offset = 0;
+            while (await _channel.Reader.WaitToReadAsync(cancellationToken))
+            {
+                if (_channel.Reader.TryRead(out var chunk) && chunk.Length > 0)
+                {
+                    _current = chunk;
+                    _offset = 0;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     /// <summary>记录请求并按回调返回响应；不打开任何端口。</summary>
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

@@ -1,0 +1,115 @@
+using System.Text.Json.Nodes;
+using Coax.Desktop.Services;
+using Xunit;
+
+namespace Coax.Desktop.Tests;
+
+/// <summary>
+/// 输入栏上下文用量 hover 面板：字段顺序 / 缺失字段 / 数值来源与 ChatACP ContextDonut 对齐。
+/// </summary>
+public sealed class ContextUsagePanelTests
+{
+    private static JsonObject Meta(string usageJson) => new()
+    {
+        ["_meta"] = JsonNode.Parse(usageJson),
+    };
+
+    [Fact]
+    public void Snapshot_Matches_ChatAcp_Popover_Fields_And_Formats()
+    {
+        var usage = ContextBudget.FromPromptResult(Meta("""
+        {
+          "modelId": "deepseek-v4.1-flash",
+          "inputTokens": 115102,
+          "outputTokens": 798,
+          "totalTokens": 150888,
+          "cachedReadTokens": 112433,
+          "reasoningTokens": 190,
+          "usage": {
+            "inputTokens": 633965,
+            "outputTokens": 5121,
+            "totalTokens": 639086,
+            "cachedReadTokens": 609000,
+            "modelCalls": 6,
+            "apiDurationMs": 72000,
+            "numTurns": 6,
+            "modelUsage": {
+              "deepseek-v4.1-flash": {
+                "inputTokens": 633965,
+                "outputTokens": 5121,
+                "totalTokens": 639086,
+                "modelCalls": 6,
+                "apiDurationMs": 72000
+              }
+            }
+          }
+        }
+        """));
+
+        Assert.NotNull(usage);
+        var snapshot = ContextUsagePanel.Build(usage, 262144);
+        Assert.Equal("Context 用量 · 150,888 / 262,144 (58%)", snapshot.Title);
+        Assert.True(snapshot.ShowModel);
+        Assert.Equal("deepseek-v4.1-flash", snapshot.ModelText);
+        Assert.Equal("97.7%", snapshot.TurnCacheText);
+        Assert.Equal("115,102（缓存读取 112,433）", snapshot.TurnInputText);
+        Assert.Equal("798", snapshot.TurnOutputText);
+        Assert.Equal("190", snapshot.TurnReasoningText);
+        Assert.True(snapshot.HasSession);
+        Assert.Equal("96.1%", snapshot.SessionCacheText);
+        Assert.Equal("639,086（输入 633,965 / 输出 5,121）", snapshot.SessionTotalText);
+        Assert.Equal("6", snapshot.SessionTurnsText);
+        Assert.Equal("6 · API 耗时 1.2min", snapshot.SessionCallsText);
+        Assert.True(snapshot.HasModels);
+        var model = Assert.Single(snapshot.Models);
+        Assert.Equal("deepseek-v4.1-flash", model.Name);
+        Assert.Equal("输入 633,965 · 输出 5,121 · 调用 6 · 1.2min", model.Value);
+    }
+
+    [Fact]
+    public void Snapshot_Hides_Fields_The_Backend_Did_Not_Return()
+    {
+        var usage = ContextBudget.FromPromptResult(Meta("""
+        { "totalTokens": 1000 }
+        """));
+
+        var snapshot = ContextUsagePanel.Build(usage, 250000);
+        Assert.Equal("Context 用量 · 1,000 / 250,000 (0%)", snapshot.Title);
+        Assert.True(snapshot.HasTurn);
+        Assert.False(snapshot.ShowModel);
+        Assert.False(snapshot.ShowTurnCache);
+        Assert.False(snapshot.ShowTurnInput);
+        Assert.False(snapshot.ShowTurnOutput);
+        Assert.False(snapshot.ShowTurnReasoning);
+        Assert.False(snapshot.HasSession);
+        Assert.False(snapshot.HasModels);
+        Assert.Empty(snapshot.Models);
+    }
+
+    [Fact]
+    public void PromptMeta_Parses_ModelUsage_And_Session_Cumulative()
+    {
+        var usage = ContextBudget.FromPromptResult(Meta("""
+        {
+          "totalTokens": 1000,
+          "usage": {
+            "inputTokens": 900,
+            "outputTokens": 100,
+            "totalTokens": 1000,
+            "modelCalls": 2,
+            "apiDurationMs": 1500,
+            "modelUsage": {
+              "model-a": { "inputTokens": 600, "outputTokens": 60, "modelCalls": 1 },
+              "model-b": { "inputTokens": 300, "outputTokens": 40, "modelCalls": 1 }
+            }
+          }
+        }
+        """));
+
+        Assert.NotNull(usage?.Session?.ModelUsage);
+        Assert.Equal(2, usage!.Session!.ModelUsage!.Count);
+        Assert.Equal(600, usage.Session.ModelUsage["model-a"].InputTokens);
+        Assert.Equal(2, usage.Session.ModelCalls);
+        Assert.Equal(1500, usage.Session.ApiDurationMs);
+    }
+}

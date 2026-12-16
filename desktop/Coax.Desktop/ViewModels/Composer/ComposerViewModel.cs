@@ -75,7 +75,14 @@ public sealed partial class ComposerViewModel : ObservableObject
 {
     private readonly IComposerHost _host;
 
-    public ComposerViewModel(IComposerHost host) => _host = host;
+    public ComposerViewModel(IComposerHost host)
+    {
+        _host = host;
+        ContextPanel.Update(null, ContextBudget.ResolveWindow(null, null));
+    }
+
+    /// <summary>hover 详细面板的数据源；环与面板共用 <see cref="_turnUsage"/>。</summary>
+    public ContextUsagePanelViewModel ContextPanel { get; } = new();
 
     partial void OnInputTextChanged(string value)
     {
@@ -178,6 +185,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         Models.Clear();
         ReasoningEfforts.Clear();
+        _effortIds.Clear();
         HasReasoningEffort = false;
     }
 
@@ -322,6 +330,12 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>当前生效的推理强度 id（会话级，重启时经 <c>--reasoning-effort</c> 复用）。</summary>
     private string? _effortId;
 
+    /// <summary>推理强度在会话 configOptions 里的 id（grok 为 reasoning_effort）。</summary>
+    private string _effortOptionId = "reasoning_effort";
+
+    /// <summary>下拉标签 → ACP 取值 id（configOptions 的 name/value 或模型元数据的 label/id）。</summary>
+    private readonly Dictionary<string, string> _effortIds = new(StringComparer.Ordinal);
+
     /// <summary>抑制下拉的程序化赋值（同步取值域时不应触发一次 set_config_option）。</summary>
     private bool _effortSync;
 
@@ -448,9 +462,17 @@ public sealed partial class ComposerViewModel : ObservableObject
     private static string LabelOf(GrokReasoningEffort effort) =>
         string.IsNullOrWhiteSpace(effort.Label) ? effort.Id : effort.Label!;
 
+    /// <summary>ACP 会话配置项里的推理强度项：grok 用 <c>reasoning_effort</c>，旧 ACP 用 <c>thought_level</c> 分类。</summary>
+    private static GrokConfigOption? EffortOptionOf(IReadOnlyList<GrokConfigOption> options) =>
+        options.FirstOrDefault(o => string.Equals(o.Id, "reasoning_effort", StringComparison.Ordinal))
+        ?? options.FirstOrDefault(o => string.Equals(o.Category, "thought_level", StringComparison.OrdinalIgnoreCase))
+        ?? options.FirstOrDefault(o => string.Equals(o.Id, "thought_level", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
-    /// 把当前模型的推理强度取值域同步到 composer 下拉。模型不声明
-    /// <c>supportsReasoningEffort</c> 时整组隐藏（与 grok 文档「不支持的模型上丢弃该选项」一致）。
+    /// 把推理强度取值域同步到 composer 下拉。取值域以 ACP 会话配置项为准（<c>session/new</c> 的
+    /// <c>configOptions</c>，与 ChatACP 的 <c>SessionPickers</c> 同源）；模型元数据
+    /// <c>_meta.reasoningEfforts</c> 只在配置项缺席时兜底 —— 桥接模型通常只报配置项。
+    /// 没有取值域时整组隐藏。
     /// </summary>
     public void SyncModelMeta()
     {
@@ -458,31 +480,66 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             // Super 的推理强度尚未进命令面（§3.5 只定义模型菜单）：整组隐藏，避免拿 ACP 的空域误导。
             ReasoningEfforts.Clear();
+            _effortIds.Clear();
             HasReasoningEffort = false;
             OnPropertyChanged(nameof(ContextDonutPercent));
             OnPropertyChanged(nameof(ContextDonutTitle));
             return;
         }
+
         var info = CurrentModelInfo();
+        var option = EffortOptionOf(_host.Session?.ConfigOptions ?? []);
         var efforts = EffortsOf(info);
         ReasoningEfforts.Clear();
-        foreach (var e in efforts)
+        _effortIds.Clear();
+        string? currentId = null;
+        if (option is not null && option.Options.Count > 1)
         {
-            if (string.IsNullOrWhiteSpace(e.Id)) continue;
-            var label = LabelOf(e);
-            if (!ReasoningEfforts.Contains(label)) ReasoningEfforts.Add(label);
+            // 服务端已给出取值域：标签取 options[].name，下发用 options[].value。
+            _effortOptionId = option.Id;
+            foreach (var choice in option.Options)
+            {
+                if (string.IsNullOrWhiteSpace(choice.Value)) continue;
+                var label = string.IsNullOrWhiteSpace(choice.Name) ? choice.Value : choice.Name!;
+                if (_effortIds.ContainsKey(label)) continue;
+                _effortIds[label] = choice.Value;
+                ReasoningEfforts.Add(label);
+            }
+            currentId = option.CurrentValue;
         }
-        HasReasoningEffort = info?.SupportsReasoningEffort == true && ReasoningEfforts.Count > 0;
-        _effortId ??= info?.ReasoningEffort
+        else
+        {
+            _effortOptionId = "reasoning_effort";
+            foreach (var e in efforts)
+            {
+                if (string.IsNullOrWhiteSpace(e.Id)) continue;
+                var label = LabelOf(e);
+                if (_effortIds.ContainsKey(label)) continue;
+                _effortIds[label] = e.Id;
+                ReasoningEfforts.Add(label);
+            }
+            currentId = info?.ReasoningEffort ?? efforts.FirstOrDefault(e => e.IsDefault)?.Id;
+        }
+
+        HasReasoningEffort = ReasoningEfforts.Count > 0;
+        _effortId = currentId ?? _effortId
             ?? efforts.FirstOrDefault(e => e.IsDefault)?.Id
             ?? efforts.FirstOrDefault()?.Id;
-        var current = efforts.FirstOrDefault(e => string.Equals(e.Id, _effortId, StringComparison.Ordinal));
+        if (_host.ActiveSession is { } runtime && !string.IsNullOrWhiteSpace(_effortId)) runtime.EffortId = _effortId;
+        // 会话里记的是 id（high），下拉里放的是标签（High）：按映射反查一次。
+        string? selected = null;
+        foreach (var (label, id) in _effortIds)
+        {
+            if (!string.Equals(id, _effortId, StringComparison.Ordinal)) continue;
+            selected = label;
+            break;
+        }
         _effortSync = true;
-        SelectedReasoningEffort = current is null ? null : LabelOf(current);
+        SelectedReasoningEffort = selected;
         _effortSync = false;
         OnPropertyChanged(nameof(ContextDonutPercent));
         OnPropertyChanged(nameof(ContextDonutTitle));
-        }
+    }
 
     /// <summary>会话级推理强度：文档口径 <c>session/set_config_option{configId:"reasoning_effort"}</c>。</summary>
     private async Task ApplyReasoningEffortAsync(string? label)
@@ -490,20 +547,20 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (_host.IsSuperSurface) return; // Super 的推理强度不在本批命令面
         var runtime = _host.ActiveSession;
         if (_effortSync || runtime?.Session is not { } session || string.IsNullOrWhiteSpace(label)) return;
-        var efforts = EffortsOf(CurrentModelInfo());
-        var effort = efforts.FirstOrDefault(e =>
-            string.Equals(LabelOf(e), label, StringComparison.Ordinal) ||
-            string.Equals(e.Id, label, StringComparison.Ordinal));
-        if (effort is null || string.Equals(runtime.EffortId, effort.Id, StringComparison.Ordinal)) return;
+        // 下拉标签 → 下发 id；控件里已经是 id 时按原样发。
+        var effortId = _effortIds.TryGetValue(label, out var mapped) && !string.IsNullOrWhiteSpace(mapped)
+            ? mapped
+            : label;
+        if (string.Equals(runtime.EffortId, effortId, StringComparison.Ordinal)) return;
         try
         {
-            await session.SetConfigOptionAsync("reasoning_effort", effort.Id).ConfigureAwait(false);
+            await session.SetConfigOptionAsync(_effortOptionId, effortId).ConfigureAwait(false);
             // 强度先落会话：恢复路径读 runtime.EffortId，不依赖窗口当前字段。
-            runtime.EffortId = effort.Id;
+            runtime.EffortId = effortId;
             _host.Post(() =>
             {
                 if (!ReferenceEquals(runtime, _host.ActiveSession)) return;
-                _effortId = effort.Id;
+                _effortId = effortId;
                 _host.ShowToast($"推理强度已切换为 {label}");
             });
         }
@@ -516,7 +573,6 @@ public sealed partial class ComposerViewModel : ObservableObject
             });
         }
     }
-
 
     // ── 附件（nx `.attach-btn`：把文件以 @路径 插进输入）──
 
@@ -1015,6 +1071,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _turnUsage = usage;
         // WorkspaceState 按标量落盘（切工作区 / 重启恢复仍只存一个数）。
         _turnTokens = ContextBudget.TurnUsed(usage) ?? 0;
+        ContextPanel.Update(usage, ContextWindowTokens());
         OnPropertyChanged(nameof(ContextDonutPercent));
         OnPropertyChanged(nameof(ContextDonutOk));
         OnPropertyChanged(nameof(ContextDonutWarn));
@@ -1059,6 +1116,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         var next = tokens is { } n && n > 0 ? (int?)n : null;
         if (_contextCeilingTokens == next) return;
         _contextCeilingTokens = next;
+        ContextPanel.Update(_turnUsage, ContextWindowTokens());
         OnPropertyChanged(nameof(ContextDonutPercent));
         OnPropertyChanged(nameof(ContextDonutOk));
         OnPropertyChanged(nameof(ContextDonutWarn));
