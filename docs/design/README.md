@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-15。目录按状态划分，92 篇文档：待实现 4 篇、已完成 69 篇、废弃 19 篇。
+> 最后整理：2026-12-15。目录按状态划分，96 篇文档：待实现 4 篇、已完成 73 篇、废弃 19 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,12 +8,12 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 69 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 73 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
 
 本目录另有：
 
-- `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、验收缺口、明确不做）。
+- `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、验收缺口、明确不做）。
 - `README.md`：本索引。
 
 ## 2. 待实现（4）
@@ -29,7 +29,7 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（68）
+## 3. 已完成（73）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
@@ -102,6 +102,10 @@
 | `done/2026-12-07-review-round01-scroll-cards.md` | 会话流滚动复核整改：自动卡片不拽底、末行底边判到底 | 真实宿主读数见 §3；点击指针链 / OS 级滚轮未验证 |
 | `done/2026-12-07-parallel-dev-workspace.md` | 并行开发工作区：`dev2` worktree、构建/实例/取证隔离与合并流程 | `dev2` 构建 0 错误；双实例长时间并发未验证 |
 | `done/parity-gap-backlog.md` | 历史可判定台账 | 71 项 `[x]`、0 项 `[ ]`、4 项 `not-planned`，已关闭 |
+| `done/2026-12-15-chatacp-batch-worker-agent-digest.md` | 三件 ChatACP 对齐：worker 面板粘贴发图（`d91a12a`）、cron `runAgent` / `agentPrompt` + 回答段 `agentFinalText`（`54a7c14` / `d91a12a`）、压缩日志合并进 `store.md`（`compactionDigest.ts`） | 29 例单测（含本地 `HttpListener` 桩的端到端合并）；全量 398 例；面板附图仅静态取证 |
+| `done/2026-12-15-context-window-denominator.md` | 上下文用量分母三级口径：agent 上报的 `x.ai/session/info` → 模型元数据 `contextWindows` / `totalContextTokens` → 缺省 250,000；此前分母写死 250,000，换到 512k / 2M 档后百分比失真 | `ContextWindowTests` 6 例；探针 `58-context-window.probe.txt` ok=True（上报 635k 胜过模型 2M） |
+| `done/2026-12-15-computer-use-bridge.md` | 计算机操作（Computer Use）：COAX **复用 dsh 桌面版自带的 `cua-mcp` stdio MCP server**（`cua_get_api_reference` / `cua_run_code` / `cua_reset` + 随包的原生助手 `dsh-cua-windows.exe`），不实现第二套输入 / 截图 / AX 栈 | 真实 stdio 握手 `dsh_cua 0.3.0-rc.2`，三工具与 16.7 KB API 参考实测；`DshComputerUseTests` 8 例；探针 `43-computer-use.probe.txt`；真机点击类验收见该文 §6 |
+| `done/2026-12-14-dsh-0.3.0-parity.md` | dsh 0.3.0 发布说明对齐：输入区（本会话 ↑ 召回 / 光标处插引用 / 提问答案回灌）、会话面板（归档全会话 / 已读未读 / 复制 ID / 收起态角标与停止）、Markdown（`$` 金额、未闭合 `$$`、宽表内横向滚动、目录链接）、文件预览（一键复制 / 加到对话 / 压缩记忆右栏预览 / 发送前缩图）、模糊搜索（`cpt`→`/compact`） | 新增 7 个测试类，`dotnet test` 353 通过；`shots-accept` EXIT 0 / 120 PNG / err 0 B，`39b` 焦点断言 OK；未采纳项与遗留见该文 §7 / §8 |
 
 ## 4. 废弃（19）
 
