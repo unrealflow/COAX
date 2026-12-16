@@ -417,9 +417,10 @@
           </StackPanel>
 
           <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-            <TextBlock Grid.Column="0" Classes="fieldDesc"
-                       Text="双击工作区启动 agent；右键可重命名 / 移除"
-                       TextWrapping="Wrap" VerticalAlignment="Center" />
+            <!-- 上一行提示改成本进程内存占用读数：5 s 刷新一次，code-behind 直写，不走绑定。 -->
+            <TextBlock Grid.Column="0" x:Name="MemoryUsageText" Classes="fieldDesc"
+                       Text="内存占用 —"
+                       VerticalAlignment="Center" />
           </Grid>
 
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
