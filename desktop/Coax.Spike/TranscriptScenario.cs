@@ -392,6 +392,10 @@ internal static class TranscriptScenario
 
         bigLog.IndexReady.GetAwaiter().GetResult();
         var (refStarts, refTexts) = ReferenceLines(File.ReadAllBytes(bigFile));
+        // 温一遍读页 + 解析：IL 下第一次调用会把 JIT 分配记进相位（实测首跑 8.4 MB、次跑 262 KB），
+        // 预算只该衡量稳态分配。
+        var warm = bigLog.ReadBefore(bigLog.Length);
+        if (warm.Count > 0) _ = warm.ParseAt(0);
         // 参考切行的整段字节数组在相位之外；只测量 20 页读页 + 逐行解析。
         alloc.ResetPhase();
         var eqCursor = bigLog.Length;
@@ -427,10 +431,16 @@ internal static class TranscriptScenario
         Check(failures, "TRANSCRIPT-EQ-PAGES", equal && eqPages == 20,
             $"pages={eqPages} equal={equal} cursor={eqCursor} lines={refStarts.Count} {detail}");
         var eqAlloc = alloc.Phase;
-        Check(failures, "TRANSCRIPT-ALLOC-EQ",
-            eqAlloc.Events > 0 && eqAlloc.MaxBytes < 4 * 1024 * 1024,
-            $"maxEvent={eqAlloc.MaxBytes} events={eqAlloc.Events} threshold={4 * 1024 * 1024} " +
-            $"scope=20pages+parse");
+        // NativeAOT 不产出 GCAllocationTick（CI 实测 events=0、maxEvent=0）：预算断言只在 IL 下有意义，
+        // 否则每次 AOT 发布都会误报。功能等价性（EQ-PAGES）照常断言。
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            Console.WriteLine($"TRANSCRIPT-ALLOC-EQ  info  AOT 无 GCAllocationTick，跳过预算断言 " +
+                              $"events={eqAlloc.Events} maxEvent={eqAlloc.MaxBytes}");
+        else
+            Check(failures, "TRANSCRIPT-ALLOC-EQ",
+                eqAlloc.Events > 0 && eqAlloc.MaxBytes < 4 * 1024 * 1024,
+                $"maxEvent={eqAlloc.MaxBytes} events={eqAlloc.Events} threshold={4 * 1024 * 1024} " +
+                $"scope=20pages+parse");
     }
 
     /// <summary>追加一个用户回合：1 个 UserRow + <paramref name="tools"/> 个工具行。</summary>
