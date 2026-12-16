@@ -30,6 +30,9 @@ public sealed class TerminalManager : IDisposable
         public string? ExitSignal;
         public readonly TaskCompletionSource<(int? Code, string? Signal)> ExitTcs =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>输出泵已排空（EOF 或进程退出后管道关闭）；标记退出前等它，避免读到半截输出。</summary>
+        public readonly TaskCompletionSource OutputDrained =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly object Lock = new();
     }
 
@@ -274,11 +277,18 @@ public sealed class TerminalManager : IDisposable
 
     private async Task PumpOutputAsync(ManagedTerminal m)
     {
-        var proc = m.Process;
-        if (proc is null) return;
-        var stdoutTask = PumpStreamAsync(proc.StandardOutput, m);
-        var stderrTask = PumpStreamAsync(proc.StandardError, m);
-        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        try
+        {
+            var proc = m.Process;
+            if (proc is null) return;
+            var stdoutTask = PumpStreamAsync(proc.StandardOutput, m);
+            var stderrTask = PumpStreamAsync(proc.StandardError, m);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        }
+        finally
+        {
+            m.OutputDrained.TrySetResult();
+        }
     }
 
     private async Task PumpStreamAsync(StreamReader reader, ManagedTerminal m)
@@ -338,6 +348,10 @@ public sealed class TerminalManager : IDisposable
             code = proc.HasExited ? proc.ExitCode : null;
         }
         catch { /* killed / disposed */ }
+        // 进程退出不等于输出已读完：管道里剩余的字节要等泵线程 EOF。
+        // 先等排空再标记退出，terminal/output 才不会读到空结果；孙进程仍占着管道时最多等 2 s。
+        try { await m.OutputDrained.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        catch (TimeoutException) { /* 保持退出及时 */ }
         MarkExited(m, code, null);
         await Task.CompletedTask.ConfigureAwait(false);
     }
