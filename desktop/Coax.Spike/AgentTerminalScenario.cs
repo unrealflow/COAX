@@ -621,7 +621,9 @@ public static class AgentTerminalScenario
     private static async Task ToolGateAssertionsAsync(List<string> failures)
     {
         Console.WriteLine("== 工具白名单（§8.1 / §8.3 / §9）==");
-        await using var bridge = new HostToolBridge(() => null, ".");
+        // 「全开」必须真的全开：todo 工具只在有 todo handler 时广告，缺省构造会少 3 个。
+        await using var bridge = new HostToolBridge(() => null, ".",
+            todo: (_, _, _) => Task.FromResult(new JsonObject()));
         var ct = CancellationToken.None;
 
         var names = bridge.EffectiveToolNames;
