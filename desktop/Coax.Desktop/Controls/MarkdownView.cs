@@ -132,6 +132,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         {
             _selfDragging = false;
             _selfPointer = null;
+            _barLayout = null;
+            _barVertical = false;
+            _barPointer = null;
         }, RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
@@ -378,6 +381,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (!HasSelection) return "";
         var (first, firstChar, last, lastChar) = SelectionRange();
         var parts = new List<string>();
+        SelectionEntry? lastTable = null;
         for (var i = first; i <= last; i++)
         {
             var entry = _entries[i];
@@ -392,7 +396,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 var language = fence.Language.Trim();
                 text = "```" + language + "\n" + text + "\n```";
             }
-            parts.Add(text);
+            // 表格同一行的单元格用制表符分隔（可直接粘进表格软件）；其余块按行拼接。
+            if (entry.Block is MdTable && lastTable?.Block == entry.Block && lastTable.Row == entry.Row)
+                parts[^1] += "\t" + text;
+            else
+                parts.Add(text);
+            lastTable = entry.Block is MdTable ? entry : null;
         }
         return string.Join("\n", parts);
     }
@@ -1880,11 +1889,16 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private BlockLayout? _hoverLayout;
     private int _activeButton = -1;
+    private BlockLayout? _barLayout;
+    private bool _barVertical;
+    private IPointer? _barPointer;
 
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         var local = e.GetPosition(this);
+        // 自绘滚动条先于按钮 / 选区接管按下：抓条拖动不能同时起选区。
+        if (BeginBarDrag(local, e)) return;
         if (TryHitButton(local, out var button))
         {
             _activeButton = IndexOfButton(button);
@@ -1912,6 +1926,92 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
         // 会话流外（文件查看器 / 压缩摘要）没有协调器：控件自己接管拖选。
         if (!TranscriptSelection.IsHostedBy(this)) BeginSelfSelection(local, e);
+    }
+
+    /// <summary>按下点是否落在自绘滚动条上：会话流协调器据此让出选区。</summary>
+    internal bool IsBarHit(Point hostPoint) => TryBarRect(ToLocal(hostPoint), out _, out _);
+
+    /// <summary>命中自绘滚动条（代码围栏 / 宽表 / 宽公式的横向条，JSON 卡的纵向条）。</summary>
+    private bool TryBarRect(Point local, out BlockLayout? layout, out bool vertical)
+    {
+        foreach (var candidate in _layouts.Values)
+        {
+            if (candidate.Block is MdJsonBlock && candidate.VMax > 0 && candidate.BodyHeight > 1)
+            {
+                var track = new Rect(candidate.Width - 7, TopOf(candidate.Block) + 30, 3, candidate.BodyHeight - 8);
+                if (InflateBar(track).Contains(local))
+                {
+                    layout = candidate;
+                    vertical = true;
+                    return true;
+                }
+            }
+            if (candidate.HMax > 0)
+            {
+                var barY = candidate.Kind == BlockKind.Code
+                    ? TopOf(candidate.Block) + candidate.BodyY + candidate.BodyHeight + 4
+                    : TopOf(candidate.Block) + candidate.Height - 7;
+                var track = new Rect(1, barY, Math.Max(1, candidate.Width - 2), 3);
+                if (InflateBar(track).Contains(local))
+                {
+                    layout = candidate;
+                    vertical = false;
+                    return true;
+                }
+            }
+        }
+        layout = null;
+        vertical = false;
+        return false;
+    }
+
+    /// <summary>3px 的细条要放大命中区：按下落在条附近的 6×8 区域都算抓条。</summary>
+    private static Rect InflateBar(Rect rect) => new(rect.X - 3, rect.Y - 4, rect.Width + 6, rect.Height + 8);
+
+    private bool BeginBarDrag(Point local, PointerPressedEventArgs e)
+    {
+        if (!TryBarRect(local, out var layout, out var vertical) || layout is null) return false;
+        _barLayout = layout;
+        _barVertical = vertical;
+        _barPointer = e.Pointer;
+        e.Pointer.Capture(this);
+        DragBar(local);
+        e.Handled = true;
+        return true;
+    }
+
+    /// <summary>thumb 中心跟随指针：按条内相对位置换算偏移，点击条即跳转。</summary>
+    private void DragBar(Point local)
+    {
+        if (_barLayout is not { } layout) return;
+        if (_barVertical)
+        {
+            var trackY = TopOf(layout.Block) + 30;
+            var trackH = layout.BodyHeight - 8;
+            if (trackH <= 0 || layout.Body is null) return;
+            var visible = Math.Max(16, trackH * trackH / (layout.Body.Height + 16));
+            var maxY = Math.Max(0, trackH - visible);
+            var t = Math.Clamp((local.Y - (trackY + visible / 2)) / Math.Max(1, maxY), 0, 1);
+            layout.VOffset = t * layout.VMax;
+        }
+        else
+        {
+            var trackW = Math.Max(1, layout.Width - 2);
+            var visible = trackW * trackW / Math.Max(1, layout.HMax + trackW);
+            var thumb = Math.Max(24, visible);
+            var maxX = Math.Max(1, trackW - thumb);
+            var t = Math.Clamp((local.X - (1 + thumb / 2)) / maxX, 0, 1);
+            layout.HOffset = t * layout.HMax;
+        }
+        InvalidateVisual();
+    }
+
+    private void EndBarDrag()
+    {
+        _barLayout = null;
+        _barVertical = false;
+        if (ReferenceEquals(_barPointer?.Captured, this)) _barPointer?.Capture(null);
+        _barPointer = null;
     }
 
     private bool _selfDragging;
@@ -1988,6 +2088,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private void OnMoved(object? sender, PointerEventArgs e)
     {
         var local = e.GetPosition(this);
+        if (_barLayout is not null)
+        {
+            DragBar(local);
+            e.Handled = true;
+            return;
+        }
         if (_selfDragging)
         {
             if (TryHitEntry(local, out var entry, out var character))
@@ -2018,6 +2124,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void OnReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (_barLayout is not null)
+        {
+            EndBarDrag();
+            e.Handled = true;
+            return;
+        }
         if (!_selfDragging) return;
         _selfDragging = false;
         if (ReferenceEquals(_selfPointer?.Captured, this)) _selfPointer?.Capture(null);

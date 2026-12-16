@@ -186,7 +186,8 @@ public sealed class TranscriptSelection
         if (e.Source is Visual pressedSource && IsScrollBarHit(pressedSource, point.Position)) return;
         // MarkdownView 的复制按钮 / 图片 / 链接自己处理点击：这里让位，避免起手即建选区。
         if (FindAncestor<MarkdownView>(e.Source as Visual) is { } view &&
-            (view.IsInteractivePress(point.Position) || view.IsLinkHit(point.Position)))
+            (view.IsInteractivePress(point.Position) || view.IsLinkHit(point.Position) ||
+             view.IsBarHit(point.Position)))
             return;
 
         // 显式 markdown 链接按整块点击：让位给它，否则拖选会把链接点击吞掉。
