@@ -104,3 +104,12 @@
 - 每轮的取证数值、A/B 结论、作废的量测写进 `docs/design/` 或提交说明。
 - 本文件只增删通用规则，不追加轮次日志、批次名、单次像素值或版本号。
 - 提交前扫一遍 diff 里的临时调试开关、噪声日志、写死参数，逐项交用户确认去留。
+
+## 9. Git 历史（只允许线性）
+
+- 合入其他分支一律 rebase，禁止 `git merge`（含 `--no-ff`）；主线的 first-parent 链不得出现 merge 提交。
+  提交或推送前用 `git log --oneline --graph` 确认无分叉。
+- `dev2` 等并行工作树先在自身分支 rebase 到主线，再由主线接收；合入后执行
+  `git -C D:\SDK\COAX-dev2 merge --ff-only main`，让两边停在同一线性基线。
+- 已推送的 merge 提交需要消除时：先建 `backup/pre-linear-<日期>` 并推到 origin，
+  再 `git rebase` 重写，最后用 `git push --force-with-lease` 覆盖 `origin/main`。
