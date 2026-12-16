@@ -641,9 +641,16 @@ public partial class MainWindowViewModel
     {
         var item = PendingDeleteSession;
         if (item is null) return;
-        var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
         PendingDeleteSession = null;
-        AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到）: {item.SessionId}", "session");
+        // 运行中的会话仍被 agent 进程写盘：先关页签再删，避免留下跑着但历史里没有的会话。
+        if (FindRuntime(item.SessionId) is { } live)
+        {
+            ShowToast($"会话仍在运行（{live.LocalId}）：先关闭页签再删除");
+            AddLog($"拒绝删除运行中的会话 {item.SessionId}", "session");
+            return;
+        }
+        var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
+        AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到或目录被占用）: {item.SessionId}", "session");
         if (ok) AddAction($"已删除会话 {item.Title}", "session", "会话已从磁盘移除");
         _ = RefreshSessionsAsync();
     }

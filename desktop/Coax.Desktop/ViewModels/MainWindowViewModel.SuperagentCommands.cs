@@ -120,8 +120,12 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     {
         var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
         if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        // 运行中的会话仍被 agent 进程写盘：先关页签再删除，避免删掉正在写的目录。
+        if (FindRuntime(sessionId) is { } live)
+            return SuperagentOutcome.Fail("SESSION_OPEN",
+                $"会话仍在页签中运行（{live.LocalId}）：先关闭会话再删除");
         if (!GrokSessionDisk.DeleteSession(sessionId, path))
-            return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话");
+            return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话（或目录被占用无法删除）");
         AddLog($"已删除会话 {sessionId}", "session");
         AddAction($"已删除会话 {sessionId}", "session", "会话已从磁盘移除");
         await RefreshSessionsAsync().ConfigureAwait(true);
@@ -416,6 +420,10 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
         if (string.IsNullOrWhiteSpace(path)) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "path 不能为空");
         if (!System.IO.File.Exists(path)) return SuperagentOutcome.Fail("WORKFLOW_FILE_NOT_FOUND", "文件不存在：" + path);
+        // 免费域没有审批卡：只允许导入已注册工作区内的脚本，避免模型把任意磁盘文件引入库并运行。
+        if (!IsInsideRegisteredWorkspace(path))
+            return SuperagentOutcome.Fail("WORKFLOW_PATH_NOT_ALLOWED",
+                "只允许导入已注册工作区内的脚本：" + path);
         try
         {
             var result = _workflows.Import(path);
@@ -431,6 +439,41 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         {
             return SuperagentOutcome.Fail("WORKFLOW_IMPORT_FAILED", ex.Message);
         }
+    }
+
+    /// <summary>导入边界：已注册工作区（当前 / 会话列表 / 驻留）之下的文件才允许。</summary>
+    private bool IsInsideRegisteredWorkspace(string path)
+    {
+        string full;
+        try
+        {
+            full = System.IO.Path.GetFullPath(path);
+            // 符号链接按最终目标判定，避免工作区内的链接把外部脚本带进来。
+            if (System.IO.File.GetAttributes(full).HasFlag(System.IO.FileAttributes.ReparsePoint) &&
+                System.IO.File.ResolveLinkTarget(full, true)?.FullName is { } target)
+                full = target;
+            full = full.TrimEnd('\\', '/');
+        }
+        catch (Exception) { return false; }
+
+        static bool Under(string candidate, string root)
+        {
+            var normalized = (WorkspaceLauncher.Normalize(root) ?? "").TrimEnd('\\', '/');
+            if (normalized.Length == 0) return false;
+            return string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase) ||
+                   candidate.StartsWith(normalized + System.IO.Path.DirectorySeparatorChar,
+                       StringComparison.OrdinalIgnoreCase) ||
+                   candidate.StartsWith(normalized + System.IO.Path.AltDirectorySeparatorChar,
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (Under(full, _state.Cwd)) return true;
+        foreach (var row in Workspaces)
+            if (!string.IsNullOrWhiteSpace(row.Path) && Under(full, row.Path)) return true;
+        if (Host is { } host)
+            foreach (var root in host.Residents.Keys)
+                if (Under(full, root)) return true;
+        return false;
     }
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowExport(string? workspace, string name)
@@ -675,19 +718,21 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         });
     }
 
-    SuperagentOutcome ISuperagentCommandHost.ChatReplay()
+    async Task<SuperagentOutcome> ISuperagentCommandHost.ChatReplayAsync()
     {
         if (LastTranscriptRow("user", user: true) is not UserRow row || string.IsNullOrWhiteSpace(row.Text))
             return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可重放的用户消息");
-        _ = SendTextAsync(row.Text);
-        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
-        {
-            ["text"] = row.Text,
-            ["sent"] = true,
-        });
+        var sent = await SendTextAsync(row.Text).ConfigureAwait(true);
+        return sent
+            ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["text"] = row.Text,
+                ["sent"] = true,
+            })
+            : SuperagentOutcome.Fail("CHAT_SEND_FAILED", "消息没有发出：会话忙碌 / 模型未配置 / 目标不可发送");
     }
 
-    SuperagentOutcome ISuperagentCommandHost.ChatCopy(string? target)
+    async Task<SuperagentOutcome> ISuperagentCommandHost.ChatCopyAsync(string? target)
     {
         var assistant = !string.Equals(target, "user", StringComparison.OrdinalIgnoreCase);
         var text = assistant
@@ -695,23 +740,30 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             : LastTranscriptRow("user", user: true) is UserRow userRow ? userRow.Text : null;
         if (string.IsNullOrWhiteSpace(text))
             return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可复制的消息");
-        CopyRequested?.Invoke(text);
-        ShowToast("已复制到剪贴板");
-        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
-        {
-            ["text"] = text,
-            ["copied"] = true,
-        });
+        // 与菜单复制同一条重试链路：剪贴板被占用时返回失败，不向模型报假成功。
+        var copied = await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true);
+        ShowToast(copied ? "已复制到剪贴板" : "复制失败：剪贴板被占用，请稍后重试");
+        return copied
+            ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["text"] = text,
+                ["copied"] = true,
+            })
+            : SuperagentOutcome.Fail("COPY_FAILED", "剪贴板写入失败（可能被其它进程占用）");
     }
 
     async Task<SuperagentOutcome> ISuperagentCommandHost.ChatKeepAsync()
     {
+        if (_changes.Entries.Count == 0)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "当前会话没有未决变更");
         await KeepAllAsync().ConfigureAwait(true);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["kept"] = true });
     }
 
     async Task<SuperagentOutcome> ISuperagentCommandHost.ChatUndoAsync()
     {
+        if (_changes.Entries.Count == 0)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "当前会话没有未决变更");
         await UndoAllAsync().ConfigureAwait(true);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["undone"] = true });
     }

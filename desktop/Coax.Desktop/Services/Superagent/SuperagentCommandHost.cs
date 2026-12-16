@@ -84,9 +84,10 @@ public interface ISuperagentCommandHost
 
     SuperagentOutcome ChatEdit(string? text, string? target);
 
-    SuperagentOutcome ChatReplay();
+    Task<SuperagentOutcome> ChatReplayAsync();
 
-    SuperagentOutcome ChatCopy(string? target);
+    /// <summary>写剪贴板并等待真实结果：占用 / 未挂载时返回失败，不报假成功。</summary>
+    Task<SuperagentOutcome> ChatCopyAsync(string? target);
 
     Task<SuperagentOutcome> ChatKeepAsync();
 

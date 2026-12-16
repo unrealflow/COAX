@@ -558,9 +558,9 @@ public sealed class CoaxCommandRegistry
                 Text(args, "workspace"), Text(args, "name")!, Text(args, "storage")))));
 
         registry.Register(
-            new CoaxCommandDescriptor("workflow.import", "从 .rhai 文件导入脚本", "workflow",
+            new CoaxCommandDescriptor("workflow.import", "从 .rhai 文件导入脚本（文件须在已注册工作区内）", "workflow",
                 [
-                    new("path", "string", true, "脚本文件绝对路径"),
+                    new("path", "string", true, "脚本文件绝对路径（须在该工作区内）"),
                     new("workspace", "string", false, "工作区（默认当前）"),
                 ], RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.WorkflowImport(
@@ -677,13 +677,13 @@ public sealed class CoaxCommandRegistry
         registry.Register(
             new CoaxCommandDescriptor("chat.replay", "原样重发当前会话最近一条用户消息", "chat",
                 [], RequiresApproval: false, Destructive: false),
-            (_, _) => Task.FromResult(ToResult(host.ChatReplay())));
+            async (_, _) => ToResult(await host.ChatReplayAsync().ConfigureAwait(false)));
 
         registry.Register(
             new CoaxCommandDescriptor("chat.copy", "复制当前会话最近一条消息到剪贴板并返回正文", "chat",
                 [new("target", "string", false, "user / assistant（默认 assistant）")],
                 RequiresApproval: false, Destructive: false),
-            (args, _) => Task.FromResult(ToResult(host.ChatCopy(Text(args, "target")))));
+            async (args, _) => ToResult(await host.ChatCopyAsync(Text(args, "target")).ConfigureAwait(false)));
 
         registry.Register(
             new CoaxCommandDescriptor("chat.keep", "保留当前会话全部未应用的变更", "chat",

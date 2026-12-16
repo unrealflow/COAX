@@ -318,14 +318,14 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         AddLog("Super agent 已开始新会话", "superagent");
     }
 
-    /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。</summary>
-    private async Task SendSuperagentAsync(string text)
+    /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。返回是否开了回合。</summary>
+    private async Task<bool> SendSuperagentAsync(string text)
     {
-        if (_superSession is not { } session) return;
+        if (_superSession is not { } session) return false;
         if (!session.Available)
         {
             ShowToast("Super agent 模型未配置：检查 ~/.grok/config.toml 或 .dsh/settings.yaml 的模型与 key");
-            return;
+            return false;
         }
         if (Composer.HasPendingImages)
         {
@@ -335,7 +335,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         InputText = "";
         if (_superRuntime is { } runtime) runtime.DraftText = "";
         // 用户亲自发消息的清零由 SuperagentSession 在开回合时回调 _superAutoContinue（见 EnsureSuperRuntime）。
-        await session.SendAsync(text).ConfigureAwait(true);
+        return await session.SendAsync(text).ConfigureAwait(true);
     }
 
     /// <summary>Super 模型菜单的数据源：目录项映射成 ACP 模型条目（只用于显示名与选中回读）。</summary>

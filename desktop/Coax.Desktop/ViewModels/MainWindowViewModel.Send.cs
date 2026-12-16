@@ -73,19 +73,20 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// 发送入口：目标会话在调用时解析（显式 target 或当前会话），回合编排归 <see cref="SessionController.SendAsync"/>。
+    /// 返回是否真正派发（忙碌入队 / 模型未配置等由各目标自己的返回值决定）。
     /// </summary>
-    private Task SendTextAsync(string text, bool autoContinue = false,
+    private async Task<bool> SendTextAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
         bool revisionEligible = true, bool reviewChain = false)
     {
         var runtime = target ?? ChatSurface;
         if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
             Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
-        if (runtime is null) return Task.CompletedTask;
-        if (runtime.IsSuperagent) return SendSuperagentAsync(text);
-        return runtime.Controller is { } controller
-            ? controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain)
-            : Task.CompletedTask;
+        if (runtime is null) return false;
+        if (runtime.IsSuperagent) return await SendSuperagentAsync(text);
+        if (runtime.Controller is not { } controller) return false;
+        await controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain);
+        return true;
     }
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
