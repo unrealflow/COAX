@@ -14,15 +14,28 @@ namespace Coax.Desktop.Services;
 /// 行模型段（M8）追加 <c>sessions= rows= chars= toolChars= ledgerBytes= realized=</c>；
 /// 这些读数来自 UI 线程按分钟刷新的 <see cref="RowModelStats"/> 缓存。
 /// 尾段诊断字段：<c>toolRows / thoughtRows / batchRows / otherRows</c>、<c>bgSessions / bgRows</c>、
-/// <c>terms / termLines</c>、<c>privPeak / wsPeak</c>（进程启动以来 EX2 峰值）、
-/// <c>threads / handles / cpuSec / gc=0/1/2 / alloc</c>、<c>imgCache=entries/MB/hits/misses</c>、
-/// <c>imgDecode=decodes/offscreen/evictions/holds/blocked</c>、<c>big=个数/合计MB 各段</c>。
+/// <c>terms / termLines / termChars</c>、<c>pending / pendingBytes / spillBytes / spilling / stalls / pendingAge</c>、
+/// <c>applied / enqueued / appliedBytes / updText / updTool / updMeta / updCompact</c>、<c>diffChars</c>、<c>privPeak / privMax / wsPeak</c>（进程峰值与区间峰值）、
+/// <c>threads / handles / cpuSec / gc=0/1/2 / gcPause / layouts / live / alloc / allocUi / allocBg / compact / lastGain / lastPause / lastAge</c>、
+/// <c>imgCache=entries/MB/hits/misses</c>、<c>imgDecode=decodes/offscreen/evictions/holds/blocked</c>、
+/// <c>big=个数/合计MB 各段</c>（含托管 LOH）。
+/// 每行尾部固定带 <c>logfmt=4 ver=&lt;ProductVersion&gt; form=aot|il up=&lt;秒&gt; pid=&lt;进程&gt;</c>：
+/// 缺 <c>logfmt</c> 的行是 2026-12-16 之前的旧格式；跨版本对比先对齐 <c>ver</c> 与 <c>form</c>，
+/// <c>up</c> 变小说明进程已重启。
 /// </summary>
 internal static class MemoryLog
 {
+    /// <summary>行格式版本：字段集合变化时递增。缺 <c>logfmt</c> 的行是 2026-12-16 之前的旧格式。</summary>
+    internal const int FormatVersion = 4;
+
     private const long HourMs = 3_600_000;
     private const long Mb = 1024 * 1024;
     private const int KeepDays = 3;
+
+    /// <summary>构建标识（ProductVersion，含 git 提交）；<c>form</c> 区分 AOT / IL。</summary>
+    private static readonly string BuildVersion = ReadBuildVersion();
+    private static readonly string RuntimeForm =
+        System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? "il" : "aot";
 
     private static readonly bool Enabled = Environment.GetEnvironmentVariable("COAX_MEM_LOG") != "0";
     private static readonly string? Folder = ResolveFolder();
@@ -113,7 +126,23 @@ internal static class MemoryLog
             $"bgRows={rowModel.BackgroundRows.ToString(CultureInfo.InvariantCulture)}",
             $"terms={rowModel.Terms.ToString(CultureInfo.InvariantCulture)}",
             $"termLines={rowModel.TermLines.ToString(CultureInfo.InvariantCulture)}",
+            $"termChars={rowModel.TermChars.ToString(CultureInfo.InvariantCulture)}",
+            $"pending={rowModel.PendingRows.ToString(CultureInfo.InvariantCulture)}",
+            $"pendingBytes={rowModel.PendingBytes.ToString(CultureInfo.InvariantCulture)}",
+            $"spillBytes={rowModel.SpillBytes.ToString(CultureInfo.InvariantCulture)}",
+            $"spilling={rowModel.Spilling.ToString(CultureInfo.InvariantCulture)}",
+            $"stalls={rowModel.Stalls.ToString(CultureInfo.InvariantCulture)}",
+            $"pendingAge={rowModel.PendingAgeMs.ToString(CultureInfo.InvariantCulture)}",
+            $"applied={rowModel.Applied.ToString(CultureInfo.InvariantCulture)}",
+            $"enqueued={rowModel.Enqueued.ToString(CultureInfo.InvariantCulture)}",
+            $"appliedBytes={(rowModel.AppliedBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"updText={rowModel.TextUpdates.ToString(CultureInfo.InvariantCulture)}",
+            $"updTool={rowModel.ToolUpdates.ToString(CultureInfo.InvariantCulture)}",
+            $"updMeta={rowModel.MetaUpdates.ToString(CultureInfo.InvariantCulture)}",
+            $"updCompact={rowModel.CompactUpdates.ToString(CultureInfo.InvariantCulture)}",
+            $"diffChars={rowModel.DiffChars.ToString(CultureInfo.InvariantCulture)}",
             $"privPeak={snapshot.PrivatePeakMb.ToString(CultureInfo.InvariantCulture)}",
+            $"privMax={snapshot.IntervalPrivPeakMb.ToString(CultureInfo.InvariantCulture)}",
             $"wsPeak={snapshot.WsPeakMb.ToString(CultureInfo.InvariantCulture)}",
             $"threads={snapshot.Threads.ToString(CultureInfo.InvariantCulture)}",
             $"handles={snapshot.Handles.ToString(CultureInfo.InvariantCulture)}",
@@ -121,7 +150,16 @@ internal static class MemoryLog
             $"gc={snapshot.Gc0.ToString(CultureInfo.InvariantCulture)}/" +
             $"{snapshot.Gc1.ToString(CultureInfo.InvariantCulture)}/" +
             $"{snapshot.Gc2.ToString(CultureInfo.InvariantCulture)}",
+            $"gcPause={snapshot.GcPauseMs.ToString("0", CultureInfo.InvariantCulture)}",
+            $"layouts={snapshot.Layouts.ToString(CultureInfo.InvariantCulture)}",
+            $"live={(snapshot.LiveBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
             $"alloc={(snapshot.AllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"allocUi={(rowModel.UiAllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"allocBg={(Math.Max(0, snapshot.AllocBytes - rowModel.UiAllocBytes) / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"compact={snapshot.CompactCount.ToString(CultureInfo.InvariantCulture)}",
+            $"lastGain={snapshot.CompactGainMb.ToString(CultureInfo.InvariantCulture)}",
+            $"lastPause={snapshot.CompactPauseMs.ToString(CultureInfo.InvariantCulture)}",
+            $"lastAge={snapshot.CompactAgeSec.ToString(CultureInfo.InvariantCulture)}",
             $"imgCache={entries.ToString(CultureInfo.InvariantCulture)}/" +
             $"{(cacheBytes / Mb).ToString(CultureInfo.InvariantCulture)}/" +
             $"{hits.ToString(CultureInfo.InvariantCulture)}/{misses.ToString(CultureInfo.InvariantCulture)}",
@@ -130,7 +168,43 @@ internal static class MemoryLog
             $"{evictions.ToString(CultureInfo.InvariantCulture)}/" +
             $"{holds.ToString(CultureInfo.InvariantCulture)}/" +
             $"{blocked.ToString(CultureInfo.InvariantCulture)}",
-            $"big={bigRegions}");
+            $"big={bigRegions}",
+            $"logfmt={FormatVersion.ToString(CultureInfo.InvariantCulture)}",
+            $"ver={BuildVersion}",
+            $"form={RuntimeForm}",
+            $"up={UpSeconds.ToString(CultureInfo.InvariantCulture)}",
+            $"pid={Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}");
+    }
+
+    /// <summary>本进程启动以来的秒数：重启边界与「这条数据来自哪个实例」。</summary>
+    private static long UpSeconds
+    {
+        get
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                return (long)Math.Max(0, (DateTime.Now - process.StartTime).TotalSeconds);
+            }
+            catch { return 0; }
+        }
+    }
+
+    /// <summary>构建标识：ProductVersion（含 git 提交）；AOT 与 IL 都写在 exe 版本资源里。</summary>
+    private static string ReadBuildVersion()
+    {
+        try
+        {
+            var path = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(path))
+            {
+                var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                var text = info.ProductVersion ?? info.FileVersion;
+                if (!string.IsNullOrWhiteSpace(text)) return text;
+            }
+        }
+        catch { }
+        return "unknown";
     }
 
     /// <summary>每天最多扫一次目录：删掉日期早于「今天 - 2 天」的 memory-yyyyMMdd.log。</summary>

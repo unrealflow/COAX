@@ -362,6 +362,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>取证 / 诊断入口：确保当前工作区运行时已建（宿主工具桥与终端快照委托都在里面）。</summary>
     public WorkspaceRuntime EnsureRuntimeForProbe() => Runtime;
 
+    private long _uiAllocLast;
+    private long _uiAllocTotal;
+
     /// <summary>
     /// M8：在 UI 线程汇总各工作区的行模型计数，写进 <see cref="RowModelStats"/> 缓存。
     /// 后台的每小时内存日志只读缓存，不枚举 ObservableCollection；这里只计数，不改容量策略。
@@ -382,6 +385,25 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var backgroundRows = 0;
         var terms = 0;
         var termLines = 0;
+        long pendingRows = 0;
+        long pendingBytes = 0;
+        long spillBytes = 0;
+        var spilling = 0;
+        long stalls = 0;
+        long pendingAgeMs = 0;
+        long diffChars = 0;
+        long termChars = 0;
+        long applied = 0;
+        long enqueued = 0;
+        long appliedBytes = 0;
+        long textUpdates = 0;
+        long toolUpdates = 0;
+        long metaUpdates = 0;
+        long compactUpdates = 0;
+        // UI 线程累计分配：与进程总分配对照，拆开「流式应用 / 后端」与「布局渲染」的 churn。
+        var uiAllocNow = GC.GetAllocatedBytesForCurrentThread();
+        if (uiAllocNow >= _uiAllocLast) _uiAllocTotal += uiAllocNow - _uiAllocLast;
+        _uiAllocLast = uiAllocNow;
         var seen = new HashSet<WorkspaceState>();
         if (Host is { } host)
             foreach (var state in host.Residents.Values)
@@ -391,7 +413,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         RowModelStats.Update(new RowModelStats.Snapshot(
             sessions, rows, chars, toolChars, ledgerBytes, realized,
             toolRows, thoughtRows, batchRows, otherRows,
-            backgroundSessions, backgroundRows, terms, termLines));
+            backgroundSessions, backgroundRows, terms, termLines,
+            pendingRows, pendingBytes, spillBytes, spilling, stalls, pendingAgeMs, diffChars, termChars,
+            applied, enqueued,
+            appliedBytes, textUpdates, toolUpdates, metaUpdates, compactUpdates,
+            _uiAllocTotal));
 
         void Accumulate(WorkspaceState state, bool background)
         {
@@ -408,12 +434,29 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                     backgroundSessions++;
                     backgroundRows += runtime.Rows.Count;
                 }
+                var queue = runtime.PendingUpdates;
+                pendingRows += queue.Count;
+                pendingBytes += queue.Bytes;
+                spillBytes += queue.SpillBytes;
+                if (queue.Spilling) spilling = 1;
+                stalls += queue.Stalls;
+                applied += queue.AppliedCount;
+                enqueued += queue.EnqueuedCount;
+                appliedBytes += queue.AppliedBytes;
+                textUpdates += queue.TextUpdates;
+                toolUpdates += queue.ToolUpdates;
+                metaUpdates += queue.MetaUpdates;
+                compactUpdates += queue.CompactUpdates;
+                pendingAgeMs = Math.Max(pendingAgeMs, (long)queue.Age.TotalMilliseconds);
                 foreach (var row in runtime.Rows)
                 {
                     switch (row)
                     {
                         case ToolBatchRow: batchRows++; break;
-                        case ToolRow: toolRows++; break;
+                        case ToolRow tool:
+                            toolRows++;
+                            if (tool.DiffSection?.Body is { } diffBody) diffChars += diffBody.Length;
+                            break;
                         case ThoughtRow: thoughtRows++; break;
                         default: otherRows++; break;
                     }
@@ -425,6 +468,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                 {
                     terms++;
                     termLines += tab.Terminal.Lines.Count;
+                    foreach (var line in tab.Terminal.Lines) termChars += line.Text.Length;
                 }
             }
             catch { /* 终端正在拆除：计数跳过 */ }

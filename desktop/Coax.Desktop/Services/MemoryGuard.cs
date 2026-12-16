@@ -152,8 +152,8 @@ public static class MemoryGuard
     }
 
     /// <summary>
-    /// 小时日志用：≥16 MB 私有提交区段的「个数/合计/前四段」摘要（MB）。
-    /// 每小时一次：枚举虚拟内存约数十毫秒，跑在 memory guard 后台线程。
+    /// 小时日志用：≥16 MB 私有提交区段的「个数/合计/前四段…（最多 32 段）」摘要（MB）。
+    /// 含托管 LOH（2026-12-16 实测：256 MB byte[] → 1/256），不能单独当原生归因。
     /// </summary>
     public static string BigPrivateRegionsSummary()
     {
@@ -168,8 +168,8 @@ public static class MemoryGuard
     }
 
     /// <summary>
-    /// 取证：把当前占用拆成托管提交、窗口级软渲染帧缓冲（≥16 MB 的私有提交区段）与其他原生。
-    /// GC 区段为 4 MB，不会落进大区段桶。
+    /// 取证：把当前占用拆成托管提交、≥16 MB 私有提交区段与其余部分。
+    /// 大区段包含托管 LOH（实测 256 MB <c>byte[]</c> 计为 1 段 / 256 MB），原生总量仍用 <c>priv − comm</c> 估计。
     /// </summary>
     public static string Attribution()
     {
@@ -233,7 +233,15 @@ public static class MemoryGuard
         double CpuSeconds = 0,
         int Gc0 = 0,
         int Gc1 = 0,
-        int Gc2 = 0);
+        int Gc2 = 0,
+        long IntervalPrivPeakMb = 0,
+        long LiveBytes = 0,
+        double GcPauseMs = 0,
+        long CompactCount = 0,
+        long CompactGainMb = 0,
+        long CompactPauseMs = 0,
+        long CompactAgeSec = 0,
+        long Layouts = 0);
 
     private static int _started;
     private static int _collecting;
@@ -249,6 +257,7 @@ public static class MemoryGuard
 
     private static long _lastInputTicks;
     private static long _lastLayoutTicks;
+    private static long _layoutCount;
     private static long _lastFinishTicks;
     private static long _lastMaintenanceTicks;
     private static long _lastCompactTicks;
@@ -288,6 +297,12 @@ public static class MemoryGuard
     /// <summary>进程启动以来的专用提交 / 工作集峰值（EX2 的 PeakPagefileUsage / PeakWorkingSetSize）。</summary>
     private static long _privatePeakMb;
     private static long _wsPeakMb;
+    /// <summary>两条小时记录之间的专用提交最大值；<see cref="TakeIntervalPrivateMaxMb"/> 读取即清零。</summary>
+    private static long _privIntervalMaxMb;
+    private static long _compactCount;
+    private static long _lastCompactGainMb;
+    private static long _lastCompactPauseMs;
+    private static long _lastCompactAtTicks;
     private static long _lastTickLogTicks;
 
     /// <summary>
@@ -360,6 +375,7 @@ public static class MemoryGuard
     public static void NoteLayout()
     {
         Volatile.Write(ref _lastLayoutTicks, Environment.TickCount64);
+        Interlocked.Increment(ref _layoutCount);
     }
 
     /// <summary>窗口最小化只记日志字段；不再触发换页。</summary>
@@ -517,7 +533,30 @@ public static class MemoryGuard
             Gc0 = GC.CollectionCount(0),
             Gc1 = GC.CollectionCount(1),
             Gc2 = GC.CollectionCount(2),
+            IntervalPrivPeakMb = TakeIntervalPrivateMaxMb(),
+            LiveBytes = ReadLiveBytes(),
+            GcPauseMs = ReadGcPauseMs(),
+            CompactCount = Volatile.Read(ref _compactCount),
+            CompactGainMb = Volatile.Read(ref _lastCompactGainMb),
+            CompactPauseMs = Volatile.Read(ref _lastCompactPauseMs),
+            CompactAgeSec = _lastCompactAtTicks == 0
+                ? -1
+                : Math.Max(0, (Environment.TickCount64 - _lastCompactAtTicks) / 1000),
+            Layouts = Interlocked.Read(ref _layoutCount),
         };
+    }
+
+    /// <summary>进程启动以来专用提交的区间峰值；读取即清零（每小时日志用）。</summary>
+    internal static long TakeIntervalPrivateMaxMb() => Interlocked.Exchange(ref _privIntervalMaxMb, 0);
+
+    private static long ReadLiveBytes()
+    {
+        try { return GC.GetTotalMemory(false); } catch { return 0; }
+    }
+
+    private static double ReadGcPauseMs()
+    {
+        try { return GC.GetTotalPauseDuration().TotalMilliseconds; } catch { return 0; }
     }
 
     /// <summary>
@@ -542,11 +581,14 @@ public static class MemoryGuard
         }
         if (ok)
         {
+            var privateMb = (long)counters.PrivateUsage / Mb;
             Volatile.Write(ref _faults, counters.PageFaultCount);
-            Volatile.Write(ref _privateMb, (long)counters.PrivateUsage / Mb);
+            Volatile.Write(ref _privateMb, privateMb);
             Volatile.Write(ref _workingSetMb, (long)counters.WorkingSetSize / Mb);
             Volatile.Write(ref _privatePeakMb, (long)counters.PeakPagefileUsage / Mb);
             Volatile.Write(ref _wsPeakMb, (long)counters.PeakWorkingSetSize / Mb);
+            if (privateMb > Volatile.Read(ref _privIntervalMaxMb))
+                Volatile.Write(ref _privIntervalMaxMb, privateMb);
             _sampledOnce = true;
             Interlocked.Increment(ref _sampleVersion);
         }
@@ -1001,12 +1043,17 @@ public static class MemoryGuard
         else _compactNoGain = 0;
         Volatile.Write(ref _compactWanted, 0);
         var reason = gain < CompactGainBytes ? "no-gain" : "gain";
+        var pauseMs = SafePauseMs() - pauseBefore;
+        Interlocked.Increment(ref _compactCount);
+        Volatile.Write(ref _lastCompactGainMb, gain / Mb);
+        Volatile.Write(ref _lastCompactPauseMs, (long)pauseMs);
+        _lastCompactAtTicks = now;
         StartTrace.Mark(
             $"memory.gc.compact claim={before.PrivateMb}->{after.PrivateMb} " +
             $"gap={before.GapBytes / Mb}->{after.GapBytes / Mb} " +
             $"frag={before.FragBytes / Mb}->{after.FragBytes / Mb} " +
             $"priv={privateGain / Mb} gain={gain / Mb} {reason} backoff={_compactNoGain} " +
-            $"ms={clock.ElapsedMilliseconds} pause={SafePauseMs() - pauseBefore:0} " +
+            $"ms={clock.ElapsedMilliseconds} pause={pauseMs:0} " +
             $"gcc2={GC.CollectionCount(2) - gc2Before} gc={GcStat()}");
     }
 

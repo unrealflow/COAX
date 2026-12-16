@@ -57,6 +57,15 @@ public sealed class PendingUpdateQueue : IDisposable
 
     private long _bytes;
     private long _oldestTicks;
+    /// <summary>累计入队 / 出队条数（诊断：与分配 churn 对照）。</summary>
+    private long _enqueued;
+    private long _applied;
+    /// <summary>累计应用的估算字节与按类计数（诊断：流式正文 / 工具 / 元数据的比例）。</summary>
+    private long _appliedBytes;
+    private long _updText;
+    private long _updTool;
+    private long _updMeta;
+    private long _updCompact;
 
     private FileStream? _spillWriter;
     private long _spillLength;
@@ -118,6 +127,21 @@ public sealed class PendingUpdateQueue : IDisposable
     {
         get { lock (_gate) return _bytes; }
     }
+
+    /// <summary>累计入队条数（含合并进上一条的分片）。</summary>
+    public long EnqueuedCount => Interlocked.Read(ref _enqueued);
+
+    /// <summary>累计出队（应用到会话流）条数。</summary>
+    public long AppliedCount => Interlocked.Read(ref _applied);
+
+    /// <summary>累计应用的估算字节（正文 + 工具输入，UTF-16）。</summary>
+    public long AppliedBytes => Interlocked.Read(ref _appliedBytes);
+
+    /// <summary>按类累计：流式正文（消息 / 思考 / 用户分片）、工具调用、压缩、其余元数据。</summary>
+    public long TextUpdates => Interlocked.Read(ref _updText);
+    public long ToolUpdates => Interlocked.Read(ref _updTool);
+    public long MetaUpdates => Interlocked.Read(ref _updMeta);
+    public long CompactUpdates => Interlocked.Read(ref _updCompact);
 
     /// <summary>已落盘未读回的字节数（诊断用）。</summary>
     public long SpillBytes
@@ -191,6 +215,7 @@ public sealed class PendingUpdateQueue : IDisposable
         lock (_gate)
         {
             if (_disposed) return;
+            _enqueued++;
             if (_oldestTicks == 0) _oldestTicks = Environment.TickCount64;
 
             // 1) 限流：积压总量超过硬上限时等消费方推进（最多 BackpressureWait）。
@@ -289,6 +314,27 @@ public sealed class PendingUpdateQueue : IDisposable
             // 头索引出队：只推进 _head，攒够一批（或刚好排空）再压缩一次，避免每条都搬移剩余元素。
             update = _items[_head];
             _head++;
+            _applied++;
+            _appliedBytes += EstimateBytes(update);
+            switch (update.Kind)
+            {
+                case GrokUpdateKind.AgentMessageChunk:
+                case GrokUpdateKind.AgentThoughtChunk:
+                case GrokUpdateKind.UserMessageChunk:
+                    _updText++;
+                    break;
+                case GrokUpdateKind.ToolCall:
+                case GrokUpdateKind.ToolCallUpdate:
+                    _updTool++;
+                    break;
+                case GrokUpdateKind.AutoCompactCompleted:
+                case GrokUpdateKind.CompactionCheckpoint:
+                    _updCompact++;
+                    break;
+                default:
+                    _updMeta++;
+                    break;
+            }
             if (_head == _items.Count || _head >= CompactHeadThreshold) CompactHeadLocked();
             _bytes -= EstimateBytes(update);
             if (_bytes < 0) _bytes = 0;

@@ -65,13 +65,20 @@ public sealed class RowModelStatsTests
             HeapBytes: 300_000_000, FragBytes: 3_000_000, GapBytes: 0,
             AllocBytes: 8L * 1024 * 1024 * 1024, Faults: 4_000_000, AvailMb: 24_000,
             PrivatePeakMb: 712, WsPeakMb: 790, Threads: 42, Handles: 1300,
-            CpuSeconds: 321.5, Gc0: 120, Gc1: 3, Gc2: 1);
+            CpuSeconds: 321.5, Gc0: 120, Gc1: 3, Gc2: 1,
+            IntervalPrivPeakMb: 720, LiveBytes: 400L * 1024 * 1024, GcPauseMs: 1200,
+            CompactCount: 4, CompactGainMb: 28, CompactPauseMs: 96, CompactAgeSec: 600, Layouts: 1234);
         var rows = new RowModelStats.Snapshot(
             Sessions: 8, Rows: 1899, Chars: 4_924_650, ToolChars: 2_519_966,
             LedgerBytes: 6_196_304, Realized: 17,
             ToolRows: 640, ThoughtRows: 210, BatchRows: 35, OtherRows: 1014,
             BackgroundSessions: 5, BackgroundRows: 900,
-            Terms: 3, TermLines: 4200);
+            Terms: 3, TermLines: 4200,
+            PendingRows: 12, PendingBytes: 3456, SpillBytes: 789, Spilling: 1,
+            Stalls: 5, PendingAgeMs: 4321, DiffChars: 6500, TermChars: 123456,
+            Applied: 5000, Enqueued: 5200,
+            AppliedBytes: 45L * 1024 * 1024, TextUpdates: 120, ToolUpdates: 30,
+            MetaUpdates: 12, CompactUpdates: 2, UiAllocBytes: 3L * 1024 * 1024 * 1024);
 
         var saved = CultureInfo.CurrentCulture;
         try
@@ -91,13 +98,43 @@ public sealed class RowModelStatsTests
             Assert.Equal("3", fields["terms"]);
             Assert.Equal("4200", fields["termLines"]);
             Assert.Equal("712", fields["privPeak"]);
+            Assert.Equal("720", fields["privMax"]);
             Assert.Equal("790", fields["wsPeak"]);
             Assert.Equal("42", fields["threads"]);
             Assert.Equal("1300", fields["handles"]);
             Assert.Equal("321.5", fields["cpuSec"]);
             Assert.Equal("120/3/1", fields["gc"]);
             Assert.Equal("8192", fields["alloc"]);
+            Assert.Equal("1200", fields["gcPause"]);
+            Assert.Equal("1234", fields["layouts"]);
+            Assert.Equal("400", fields["live"]);
+            Assert.Equal("4", fields["compact"]);
+            Assert.Equal("28", fields["lastGain"]);
+            Assert.Equal("96", fields["lastPause"]);
+            Assert.Equal("600", fields["lastAge"]);
+            Assert.Equal("12", fields["pending"]);
+            Assert.Equal("3456", fields["pendingBytes"]);
+            Assert.Equal("789", fields["spillBytes"]);
+            Assert.Equal("1", fields["spilling"]);
+            Assert.Equal("5", fields["stalls"]);
+            Assert.Equal("4321", fields["pendingAge"]);
+            Assert.Equal("5000", fields["applied"]);
+            Assert.Equal("5200", fields["enqueued"]);
+            Assert.Equal("45", fields["appliedBytes"]);
+            Assert.Equal("120", fields["updText"]);
+            Assert.Equal("30", fields["updTool"]);
+            Assert.Equal("12", fields["updMeta"]);
+            Assert.Equal("2", fields["updCompact"]);
+            Assert.Equal("3072", fields["allocUi"]);
+            Assert.Equal("5120", fields["allocBg"]);
+            Assert.Equal("6500", fields["diffChars"]);
+            Assert.Equal("123456", fields["termChars"]);
             Assert.Equal("12/438 96,80,64", fields["big"]);
+            Assert.Equal(MemoryLog.FormatVersion.ToString(CultureInfo.InvariantCulture), fields["logfmt"]);
+            Assert.False(string.IsNullOrWhiteSpace(fields["ver"]));
+            Assert.Contains(fields["form"], new[] { "il", "aot" });
+            Assert.True(long.TryParse(fields["up"], out _));
+            Assert.Equal(Environment.ProcessId.ToString(CultureInfo.InvariantCulture), fields["pid"]);
             Assert.Contains("/", fields["imgCache"]);
             Assert.Contains("/", fields["imgDecode"]);
         }

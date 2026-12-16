@@ -12,7 +12,13 @@ public static class RowModelStats
         int Sessions, int Rows, long Chars, long ToolChars, long LedgerBytes, int Realized,
         int ToolRows = 0, int ThoughtRows = 0, int BatchRows = 0, int OtherRows = 0,
         int BackgroundSessions = 0, int BackgroundRows = 0,
-        int Terms = 0, int TermLines = 0);
+        int Terms = 0, int TermLines = 0,
+        long PendingRows = 0, long PendingBytes = 0, long SpillBytes = 0, int Spilling = 0,
+        long Stalls = 0, long PendingAgeMs = 0, long DiffChars = 0, long TermChars = 0,
+        long Applied = 0, long Enqueued = 0,
+        long AppliedBytes = 0, long TextUpdates = 0, long ToolUpdates = 0,
+        long MetaUpdates = 0, long CompactUpdates = 0,
+        long UiAllocBytes = 0);
 
     private static readonly object Gate = new();
     private static Snapshot _current;

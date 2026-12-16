@@ -617,7 +617,7 @@ P2–P5 按阶段推进：
 **① 原生常驻归因与收口（P4）——预估收益最大**
 
 - 证据：`priv − comm` 稳态 325–379 MB，是 600 MB 门槛剩余 31–112 MB 空间的主要对手；P4 的终端回滚、图片纹理、合成面与后端 A/B 均未落地。
-- 动作：真实宿主开启 `COAX_START_TRACE` 跑一次含图片与长终端的会话，读 `MemoryGuard.Attribution()` 的 `big=` 区段；按区段最小化（图片解码位图池化与释放时机、终端回滚按行窗口、WARP 与 GPU 合成面 A/B）。
+- 动作：真实宿主读 `big=` 只能看「大块提交分布」，混合托管与原生的结论；原生总量用 `priv − comm`，逐子系统归因靠图片缓存、终端缓冲等计数器（见 §9.4），合成面与字体需要另加计数。
 - 预估收益：未归因前不给目标值；每回收 100 MB 直接体现在峰值 `priv`。
 - 验收：同一会话改动前后 `priv` 峰值与 p95、`big=` 区段对照。
 
@@ -650,11 +650,92 @@ P2–P5 按阶段推进：
 
 ### 9.4 执行状态（2026-12-16）
 
-- 已落地：小时日志的行尾诊断段（`MemoryLog`，输出频率仍为每小时一条）：
-  - 行模型拆分：`toolRows / thoughtRows / batchRows / otherRows`、`bgSessions / bgRows`、`terms / termLines`。
-  - 进程：`privPeak / wsPeak`（EX2 `PeakPagefileUsage` / `PeakWorkingSetSize`，进程启动以来精确峰值）、`threads / handles / cpuSec`、`gc=0/1/2`、`alloc`。
+- 已落地：内存日志的行尾诊断段（`MemoryLog`，`run-aot.ps1` 默认 10 分钟一条，见 §9.7）：
+  - 行模型拆分：`toolRows / thoughtRows / batchRows / otherRows`、`bgSessions / bgRows`、`terms / termLines / termChars`、`diffChars`。
+  - 积压队列：`pending / pendingBytes / spillBytes / spilling / stalls / pendingAge`（`PendingUpdateQueue` 现有计数）、`applied / enqueued / appliedBytes`、`updText / updTool / updMeta / updCompact`（累计应用条数与估算字节，按类拆分）。
+  - 进程：`privPeak / privMax / wsPeak`（进程峰值与区间采样峰值）、`threads / handles / cpuSec`、`gc=0/1/2`、`gcPause`、`layouts`（累计布局次数）、`live`（`GC.GetTotalMemory(false)`）、`alloc / allocUi / allocBg`（进程总 / UI 线程 / 其余线程累计分配）。
+  - 压缩：`compact`（次数）、`lastGain / lastPause / lastAge`（最近一次收益 MB / 停顿 ms / 距今秒）。
   - 图片：`imgCache=entries/MB/hits/misses`、`imgDecode=decodes/offscreen/evictions/holds/blocked`（`ImageDecoder` 既有计数）。
-  - 原生：`big=个数/合计MB 各段`（≥16 MB 私有提交区段，按大小降序，最多 32 段）。
+  - 区段分布：`big=个数/合计MB 各段`（≥16 MB 私有提交区段，按大小降序，最多 32 段）。**含托管 LOH**，不能单独当原生归因（2026-12-16 实测：256 MB `byte[]` 计为 `1/256 256`）。
 - 验证：`build.ps1 -Dev -Fast -NoKill` exit 0（0 warning / 0 error）；`RowModelStatsTests` 3/3；mock 实例以 `COAX_MEM_LOG_INTERVAL_MS=1000` 写临时目录，13 行字段完整（例：`priv=341 ... big=3/161 129,16,16`），`err.txt` 0 字节。
 - 取证限制：当前运行实例正是本会话宿主，不能为取证结束它；AOT 进程无诊断 IPC，`dotnet-gcdump collect` 实测 30 s 超时。新字段与真实会话读数要等下次重启后才有；② 的存活对象排名仍需 IL 开发实例取一次。
 - 执行顺序：④（GC 参数 A/B，便宜）→ ①（`big=` 定向原生）→ ②（存活对象构成，决定是否重构）→ ③（后台驻留）。每步只保留经同一会话对照证实为正的改动；未取证前不改数据模型、不改产品档位。
+
+### 9.5 新构建首小时读数（2026-12-16 12:21，新实例 11:21 启动）
+
+| 字段 | 读数 |
+|---|---|
+| `priv` / `privPeak` / `wsPeak` | 937 / **1097** / 865 MB |
+| `comm` / `heap` / `frag` / `gap` | 586 / 547 / 110 / 39 MB |
+| 会话 / 行 / 字符 | 1 / 986 / 2.87 M（`toolChars` 1.35 M，`realized` 48） |
+| 行类型 | `toolRows=589`、`thoughtRows=371`、`batchRows=0`、`otherRows=26` |
+| 终端 / 图片 | `terms=0`、`imgCache=0/0/0/0` |
+| 分配 / GC / CPU | `alloc=50,733 MB`、`gc=3156/2517/341`、`cpuSec=511`（60 分钟） |
+| 大区段 | `big=11/453`（107,83,51,47,34,27,26,23,19,18,18） |
+
+- 结论：1 GB 在首小时即复现（峰值 1097 MB），`frag=110 MB` 超过 P5 的 60 MB 门槛；本会话没有终端与图片缓存，图片 / 终端不是这次的大头。
+- 托管侧：`heap=547 MB` 对应 2.87 M 字符（正文约 5.7 MB UTF-16），说明大头不在正文字符串；`alloc≈14 MB/s`、gen0 3156 次/小时指向高频短命分配（解析 / 绑定 / 回放管线），需下一个空闲小时看 `frag` 是否被收尾压缩回收。
+- 原生估计：`priv − comm = 351 MB`；`big=453 MB` 含托管大对象（实测 256 MB 数组计入），不能当原生拆分证据。
+- 口径提醒：该小时处于活跃回合（本会话），读数包含回放与流式峰值；空闲小时的对照才用于排名。
+
+### 9.6 排查字段索引（2026-12-16 追加）
+
+| 要回答的问题 | 看这些字段 |
+|---|---|
+| 是不是回放 / 流式积压把内存顶起来 | `pending` `pendingBytes` `spillBytes` `spilling` `stalls` `pendingAge`；`applied` 与 `alloc` 的比值看每条更新分摊多少分配 |
+| 分配 churn 来自 UI 还是后端 | `allocUi`（UI 线程累计）与 `allocBg = alloc − allocUi`，两行相减得区间分配 |
+| 流式处理是否放大分配 | `appliedBytes`（应用更新的估算正文字节）与 `allocBg` 的比值；`updText / updTool / updMeta / updCompact` 看哪类事件多 |
+| 是不是 UI 布局在空转 | `layouts`（与 `allocUi` / `cpuSec` 同区间对照） |
+| 托管堆是不是活的还是没回收 | `live`（`GC.GetTotalMemory(false)`）与 `heap`；两者接近说明 `heap` 基本是存活量 |
+| 压缩有没有跑、回收了多少、停顿多久 | `compact` `lastGain` `lastPause` `lastAge`（-1 = 本进程还没压缩过）、`gcPause`（累计） |
+| 分配churn 与 CPU 成本 | `alloc`（累计分配 MB）、`gc=0/1/2`、`cpuSec` |
+| 行模型哪类占得多 | `toolRows` `thoughtRows` `batchRows` `otherRows`、`chars` `toolChars` `diffChars` |
+| 图片位图是否常驻 | `imgCache=entries/MB/hits/misses`、`imgDecode` |
+| 终端滚回是否占内存 | `terms` `termLines` `termChars` |
+| 后台工作区驻留 | `bgSessions` `bgRows` |
+| 峰值（P5 口径） | `privPeak`（进程启动以来）、`privMax`（本区间采样最大值）、`wsPeak` |
+| 原生总量 | `priv − comm`（`big=` 含托管 LOH，不能单独当原生） |
+
+所有读数按 `COAX_MEM_LOG_INTERVAL_MS` 定期写一行（`run-aot.ps1` 默认 600000，即 10 分钟；显式设置时以调用方为准），跑在 memory guard 后台线程；`alloc` / `gcPause` / `cpuSec` / `layouts` 是累计值，相邻两行相减即得该区间量。`allocUi` 从首次 UI 汇总开始累计（启动后约 1 分钟内），与 `alloc` 存在分钟级错位。
+
+### 9.7 第二组读数：14:14 新实例首小时（13:14 启动）
+
+| 字段 | 12:21 实例 | 14:14 实例 |
+|---|---:|---:|
+| `priv` / `privPeak` / `privMax` | 937 / 1097 / — | 564 / 825 / 824 |
+| `comm` / `heap` / `frag` / `gap` | 586 / 547 / 110 / 39 | 248 / 226 / 33 / 22 |
+| 会话 / 行 / 字符 | 1 / 986 / 2.87 M | 2 / 601 / 1.75 M |
+| `pending` / `pendingBytes` / `spills` | — | 0 / 0 / 0 |
+| `live` | — | 203 MB |
+| `alloc`（小时累计） | 50.7 GB | **107.5 GB** |
+| `gc=0/1/2` | 3156/2517/341 | 6088/732/107 |
+| `gcPause` | — | 15.4 s |
+| 压缩 | — | `compact=14`、`lastGain=162 MB`、`lastPause=174 ms`、`lastAge=30 s` |
+| `diffChars` / `termChars` / 图片 | — / — / 0 | 21,288 / 0 / 0 |
+| `big` | 11/453（107,83,51,47,…） | 2/228（210,18） |
+| 行类型 | 589 / 371 / 0 / 26 | 342 / 246 / 0 / 13 |
+
+- **规模下来了，churn 翻倍**：行数减半、`heap` 547→226 MB，但小时分配 50.7→107.5 GB、gen0 3156→6088。剩余峰值 825 MB 由分配压力与碎片推动，常住内容不是主因。
+- **积压为 0**：`pending=0`、`spillBytes=0`，回放 / 流式积压不是这小时的大头。
+- **存活量 203 MB 与正文无关**：正文约 3.5 MB UTF-16、`diffChars` 21 K 字符，`live=203 MB` 说明大头在行壳之外（渲染树、绑定、缓存或未回收垃圾）；需要一次 IL 实例的存活对象排名来定位。
+- **压缩有效但超时**：`compact=14`、最近一次回收 162 MB，停顿 174 ms，超过 P5 的 ≤150 ms 门槛；压缩频率由碎片阈值驱动。
+- **大块原生区段消失**：`big` 从 453 MB / 11 段降到 228 MB / 2 段（且含托管 LOH）；`priv − comm = 316 MB` 的原生占用现在散落在 <16 MB 区段，逐段归因要靠子系统计数器。
+- 终端 0、图片 0 再次确认这两项不是当前大头。
+- 运行脚本：`desktop\run-aot.ps1` 启动时默认 `COAX_MEM_LOG_INTERVAL_MS=600000`（10 分钟一条）；调用方显式设置时以调用方为准。
+
+### 9.8 版本与格式标记（2026-12-16）
+
+- 每行尾部固定追加：`logfmt=4`（字段集合版本）、`ver=<ProductVersion>`（含 git 提交，如 `1.0.0+31f3391…`）、`form=aot|il`、`up=<进程启动秒数>`、`pid=<进程>`。
+- 判读规则：
+  - 缺 `logfmt` 的行是 2026-12-16 之前的旧格式，只有基础与行模型字段；对比前先确认字段是否存在。
+  - 只在 `ver` 与 `form` 相同的行之间做 A/B；跨版本只比较基础字段（`priv / comm / heap / frag / rows / chars`）。
+  - `up` 变小即进程已重启；同一 `pid` 且 `up` 递增才是同一实例的连续数据。
+  - 字段只追加不删，`logfmt` 递增表示可用字段变多；解析器按 `key=value` 取，不依赖列序。
+- 每个新 `ver` 视为新基线：旧版本的问题可能已消失，新版本也可能引入新问题。切换版本后按下面清单重验一遍，不沿用上一版的结论：
+  1. P5 峰值：`privPeak` / `privMax` < 600 MB。
+  2. 碎片：`frag` 峰值 < 60 MB；`compact` 的 `lastPause` ≤ 150 ms。
+  3. 分配 churn：`alloc` 区间增量与 `allocBg / appliedBytes` 比值；`gc=2` 的区间增量。
+  4. 积压：`pendingBytes` / `stalls` / `spilling` 是否出现非零。
+  5. 归属：`terms/termChars`、`imgCache`、`diffChars`、`bgRows` 是否变大；原生量 `priv − comm`。
+  6. 内容基线同时记录：`sessions / rows / chars`，避免把「会话更重」误判成「版本变差」。
+- 内置保留期是 3 天；跨版本对比只看最近 3 天内出现过的 `ver`，更早的版本已无法复查。
