@@ -274,7 +274,7 @@ public partial class MainWindowViewModel
             if (rt is null) { list.Add($"{path} runtime=<null>"); continue; }
             var paths = rt.Changes.Entries.Select(e => e.Path).ToList();
             var underRoot = paths.Count(p => p.StartsWith(path, StringComparison.OrdinalIgnoreCase));
-            list.Add($"{path} runtime={rt.WorkspaceId} wci='{rt.Wci.Root}' changes={paths.Count}/{underRoot} " +
+            list.Add($"{path} runtime={rt.WorkspaceId} changes={paths.Count}/{underRoot} " +
                      $"workers='{rt.Workers.WorkspaceId}' wf='{rt.Workflows.WorkspaceId}@{rt.Workflows.Cwd}' " +
                      $"sessions={state.Sessions.Count}");
         }
@@ -1070,7 +1070,6 @@ public partial class MainWindowViewModel
         s.Runtime = _state.Runtime;
         s.ReviewLoop = _state.ReviewLoop;
         Details.SaveTo(s);
-        s.WorkbenchTab = WorkbenchTab;
         s.SidePaneOpen = SidePaneOpen;
         s.SidePaneTab = SidePaneTab;
         s.TerminalOpen = TerminalOpen;
@@ -1103,9 +1102,6 @@ public partial class MainWindowViewModel
         s.WorkflowPathInput = WorkflowPathInput;
         s.WorkflowInput = WorkflowInput;
         s.WorkflowStatusText = WorkflowStatusText;
-        s.WciQuery = WciQuery;
-        s.WciStatusText = WciStatusText;
-        s.WciExtractText = WciExtractText;
         s.WorkerFilter = WorkerFilter;
         s.SelectedWorker = SelectedWorker;
         s.SelectedWorkflow = SelectedWorkflow;
@@ -1150,7 +1146,6 @@ public partial class MainWindowViewModel
             _sidePaneOpen = s.SidePaneOpen;
             _terminalOpen = s.TerminalOpen;
             _workbenchNavCollapsed = s.WorkbenchNavCollapsed;
-            _workbenchTab = s.WorkbenchTab;
             _sidePaneTab = s.SidePaneTab;
 
 
@@ -1170,9 +1165,6 @@ public partial class MainWindowViewModel
             _workflowPathInput = s.WorkflowPathInput;
             _workflowInput = s.WorkflowInput;
             _workflowStatusText = s.WorkflowStatusText;
-            _wciQuery = s.WciQuery;
-            _wciStatusText = s.WciStatusText;
-            _wciExtractText = s.WciExtractText;
             _workerFilter = s.WorkerFilter;
             _selectedWorker = s.SelectedWorker;
             _selectedWorkflow = s.SelectedWorkflow;
@@ -1198,7 +1190,6 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(InspectorTabOpen));
         OnPropertyChanged(nameof(SourceControlTabOpen));
         OnPropertyChanged(nameof(AgentRunsTabOpen));
-        OnPropertyChanged(nameof(WorkbenchTab));
         OnPropertyChanged(nameof(SidePaneOpen));
         OnPropertyChanged(nameof(SidePaneTab));
         OnPropertyChanged(nameof(TerminalOpen));
@@ -1225,9 +1216,6 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(WorkflowPathInput));
         OnPropertyChanged(nameof(WorkflowInput));
         OnPropertyChanged(nameof(WorkflowStatusText));
-        OnPropertyChanged(nameof(WciQuery));
-        OnPropertyChanged(nameof(WciStatusText));
-        OnPropertyChanged(nameof(WciExtractText));
         OnPropertyChanged(nameof(WorkerFilter));
         OnPropertyChanged(nameof(SelectedWorker));
         OnPropertyChanged(nameof(SelectedWorkflow));
@@ -1300,10 +1288,6 @@ public partial class MainWindowViewModel
         WorkerInputHistory.Reset();
         // 活动会话换了一条：宿主据此清选区、按目标会话恢复会话流滚动位置。
         SessionViewChanged?.Invoke(_activeSession);
-        // WCI 命中与查询词同属一块工作区：切回来恢复本工作区的列表，别让上一块仓库的文件名
-        // 留在这块工作区的面板上（输入框已经是本工作区的词）。
-        WciHits.Clear();
-        foreach (var hit in s.WciHits) WciHits.Add(hit);
         // worker 池 / workflow 目录 / 检查器通道都是按工作区建的运行时，窗口级列表要在切过来之后
         // 按本工作区的运行时重建；排到本帧之后，切换关键路径上不加目录扫描。
         QueueWorkspaceRuntimeProjection();
@@ -1358,7 +1342,7 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 建该工作区的运行时（终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP / 记忆与变更台账）。
+    /// 建该工作区的运行时（终端 PTY / worker 池 / workflow / 宿主工具桥 / MCP / 记忆与变更台账）。
     /// 只有真的起 agent、开终端、打开 TODO 页或发服务请求时才走到这里；空工作区切过去只换视图与布局（§九 X1）。
     /// </summary>
     private WorkspaceRuntime BuildRuntime(WorkspaceState state)

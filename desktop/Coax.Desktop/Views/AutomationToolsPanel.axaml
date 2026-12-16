@@ -1,0 +1,119 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             x:Class="Coax.Desktop.Views.AutomationToolsPanel"
+             x:DataType="vm:AutomationPanelViewModel">
+
+  <!-- 自动化页的「提醒 / 验证 / 快照」抽屉：从顶层页打开，数据仍按当前工作区。
+       只保留旧右栏自动化面板里页面还没有的三块能力，其余任务列表由顶层页承担。 -->
+  <UserControl.Styles>
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    </Style>
+  </UserControl.Styles>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="10" Margin="0,4,0,0">
+
+      <!-- ── cron 提醒：到点逐条入列；点「填入输入框」才覆盖草稿 ── -->
+      <Border Classes="card">
+        <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="cron 提醒" />
+            <TextBlock Grid.Column="1" Classes="fieldDesc"
+                       Text="{Binding Reminders.Count, StringFormat='{}{0} 条'}" />
+          </Grid>
+          <Panel Grid.Row="1">
+            <ListBox ItemsSource="{Binding Reminders}" SelectedItem="{Binding SelectedReminder}"
+                     MaxHeight="150">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:CronReminderRow">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                               FontSize="{DynamicResource CoaxFsChrome}" />
+                    <TextBlock Classes="fieldDesc" Text="{Binding Preview}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="fieldDesc" Text="{Binding StateText}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Classes="fieldDesc" IsVisible="{Binding !HasReminders}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Text="（暂无 cron 提醒 · 到点后逐条入列）" />
+          </Panel>
+          <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
+            <Button Classes="optionBtn" Content="填入输入框" Command="{Binding ApplyReminderCommand}" />
+            <Button Classes="optionBtn" Content="清空提醒" Command="{Binding ClearRemindersCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- ── Validation（chatacp.validation.*）── -->
+      <Border Classes="card">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <CheckBox Grid.Column="0" Content="启用 Validation" IsChecked="{Binding ValidationEnabled}" />
+            <TextBlock Grid.Column="1" Classes="fieldDesc" Margin="10,0,0,0"
+                       Text="task 走 tasks.json；script 直跑命令" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+              <Button Classes="optionBtn" Content="运行验证" Command="{Binding RunValidationCommand}" />
+              <Button Classes="optionBtn" Content="保存" Command="{Binding SaveValidationCommand}" />
+            </StackPanel>
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,120,*,Auto">
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="source" />
+            <ComboBox Grid.Column="1" Margin="6,0,10,0" ItemsSource="{Binding ValidationSources}"
+                      SelectedItem="{Binding ValidationSource}" />
+            <TextBox Grid.Column="2" Classes="field" Text="{Binding ValidationTask}"
+                     PlaceholderText="tasks.json 的 label（source=task）" />
+            <Button Grid.Column="3" Classes="optionBtn" Content="用选中任务" Margin="6,0,0,0"
+                    Command="{Binding UseSelectedTaskCommand}" />
+          </Grid>
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,80,Auto,90">
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="script" />
+            <TextBox Grid.Column="1" Classes="field" Margin="6,0,10,0" Text="{Binding ValidationScript}"
+                     PlaceholderText="source=script 时执行的命令" />
+            <TextBlock Grid.Column="2" Classes="fieldLabel" Text="timeoutMs" Margin="0,0,4,0" />
+            <TextBox Grid.Column="3" Classes="field" Text="{Binding ValidationTimeoutMs}" />
+            <TextBlock Grid.Column="4" Classes="fieldLabel" Text="maxLog" Margin="10,0,4,0" />
+            <TextBox Grid.Column="5" Classes="field" Text="{Binding ValidationMaxLogBytes}" />
+          </Grid>
+          <Border Grid.Row="3" Classes="wfLog">
+            <TextBlock Classes="mono" Text="{Binding ValidationOutput}" TextWrapping="Wrap" MaxHeight="120" />
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- ── git 快照 ── -->
+      <Border Classes="card">
+        <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="git 快照" />
+            <Button Grid.Column="1" Classes="optionBtn" Content="刷新快照"
+                    Command="{Binding GitSnapshotCommand}" />
+          </Grid>
+          <TextBlock Grid.Row="1" Classes="fieldDesc"
+                     Text="只读：HEAD / 分支 / 变更文件 / porcelain 摘要。" />
+          <Border Grid.Row="2" Classes="wfLog">
+            <TextBlock Classes="mono" Text="{Binding GitText}" TextWrapping="Wrap" MaxHeight="140" />
+          </Border>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

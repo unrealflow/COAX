@@ -522,7 +522,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // 多会话 / 多工作区的视图状态归属（草稿 / 待发图 / WCI / 左导航列表）。
+            // 多会话 / 多工作区的视图状态归属（草稿 / 待发图 / 工作台过滤 / 左导航列表）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_SESSIONLEAK") == "1")
             {
                 await RunSessionIsolationProbeAsync(dir);
@@ -912,7 +912,6 @@ public partial class MainWindow : Window
                 {
                     _vm.RefreshWorkflowsCommand.Execute(null);
                     _vm.SelectedWorkflow = _vm.Workflows.FirstOrDefault();
-                    _vm.WorkbenchTab = 0;
                     // 右栏主视图切到 workflow 编辑器（nx `setMainMode("editor")`）。
                     _vm.WorkflowMainMode = true;
                 });
@@ -928,7 +927,7 @@ public partial class MainWindow : Window
                 await DumpTreeAsync(dir, "01c-wf-stopped");
                 await DumpStylesAsync(dir, "01c-wf-stopped");
 
-                // 面板懒加载后工作台只在可见时实例化：取证前先切到工作台，再读页签数。
+                // 面板懒加载后工作台只在可见时实例化：取证前先切到工作台。
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     _vm.DetailsOpen = true;
@@ -936,53 +935,18 @@ public partial class MainWindow : Window
                     _vm.WorkbenchTabOpen = true;
                     _vm.WorkbenchOpen = true;
                     MaterializePaneHosts();
+                    _vm.RefreshWorkersCommand.Execute(null);
+                    _vm.RefreshWorkflowsCommand.Execute(null);
                 });
-                await Task.Delay(400);
-
-                var tabs = 0;
-                await Dispatcher.UIThread.InvokeAsync(() => tabs = WorkbenchTabs?.ItemCount ?? 0);
-                for (var i = 0; i < tabs; i++)
-                {
-                    var index = i;
-                    var name = "tab";
-                    await Dispatcher.UIThread.InvokeAsync(() =>
-                    {
-                        _vm.WorkbenchTab = index;
-                        name = (WorkbenchTabs?.ContainerFromIndex(index) as TabItem)?.Header?.ToString() ?? $"tab{index}";
-                        // 取证前置：等价于手点该页签上的按钮，把内容造出来（仅 --shot 路径）。
-                        switch (index)
-                        {
-                            case 0:
-                                _vm.RefreshWorkersCommand.Execute(null);
-                                _vm.RefreshWorkflowsCommand.Execute(null);
-                                break;
-                            case 1:
-                                _vm.WciQuery = "GrokSession";
-                                _vm.WciSearchCommand.Execute(null);
-                                _vm.WciOutlineCommand.Execute(null);
-                                break;
-                            case 3:
-                                _vm.VpnPanel.RefreshCommand.Execute(null);
-                                break;
-                            case 4:
-                                _vm.AutomationPanel.RefreshAutoContinue();
-                                _vm.AutomationPanel.ReloadTasksCommand.Execute(null);
-                                _vm.AutomationPanel.GitSnapshotCommand.Execute(null);
-                                break;
-                        }
-                    });
-                    await Task.Delay(420);
-                    var shotName = $"{index + 1:00}-{Sanitize(name)}";
-                    await ShotAsync(dir, shotName);
-                    await DumpTreeAsync(dir, shotName);
-                    await DumpStylesAsync(dir, shotName);
-                }
+                await Task.Delay(420);
+                await ShotAsync(dir, "01-workbench");
+                await DumpTreeAsync(dir, "01-workbench");
+                await DumpStylesAsync(dir, "01-workbench");
                 // 「新建 Worker」弹层（nx `Gs` portal）：等价于手点导航栏那枚主键，
                 // 取证弹层的落点（按钮下 6px、右缘对齐、min-width 280）与各字段类名。
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     _vm.WorkbenchOpen = true;
-                    _vm.WorkbenchTab = 0;
                     _vm.CreateForceNew = false;
                     _vm.ToggleCreateWorkerCommand.Execute(null);
                 });
@@ -999,7 +963,6 @@ public partial class MainWindow : Window
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     _vm.WorkbenchOpen = true;
-                    _vm.WorkbenchTab = 0;
                     _vm.SelectWorkerCommand.Execute(_vm.Workers.FirstOrDefault());
                 });
                 await Task.Delay(700);
@@ -2014,8 +1977,7 @@ public partial class MainWindow : Window
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_vm is null) return;
-                    if (!_vm.ShowWorkbenchPanel) _vm.ToggleWorkbenchCommand.Execute(null);
-                    _vm.WorkbenchTab = 3;
+                    _vm.ShowTrajectoryTabCommand.Execute(null);
                     _vm.RefreshTrajectory();
                 });
                 await Task.Delay(600);
@@ -2025,7 +1987,7 @@ public partial class MainWindow : Window
                 {
                     if (_vm is null) return;
                     File.WriteAllText(Path.Combine(dir, "29-trajectory.probe.txt"),
-                        $"tab={_vm.WorkbenchTab}\nrows={_vm.Trajectory.Count}\nhasRows={_vm.HasTrajectory}\n" +
+                        $"rows={_vm.Trajectory.Count}\nhasRows={_vm.HasTrajectory}\n" +
                         $"countText='{_vm.TrajectoryCountText}'\n" +
                         "first=" + (_vm.Trajectory.FirstOrDefault() is { } t ? $"{t.Time}|{t.Title}|{t.Kind}|{t.Status}" : "") + "\n");
                 });
@@ -2035,7 +1997,6 @@ public partial class MainWindow : Window
                 {
                     if (_vm is null) return;
                     if (!_vm.ShowWorkbenchPanel) _vm.ToggleWorkbenchCommand.Execute(null);
-                    _vm.WorkbenchTab = 0;
                     _vm.WorkflowMainMode = true;
                     _vm.SelectedWorkflow = _vm.Workflows.FirstOrDefault();
                 });
@@ -2385,13 +2346,12 @@ public partial class MainWindow : Window
                 var disabledValidation = await new Coax.Desktop.Services.ValidationSettings(
                     false, "script", "", "echo NOPE", 8000, 4096).RunAsync(ws);
 
-                // 旧右栏工作台里的「自动化」页签（验证面板挂在那里）；顶层页走 52a 单独取证。
+                // 顶层自动化页的「提醒 / 验证 / git 快照」抽屉。
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    _vm?.OpenDetailsTabCommand.Execute("0");
                     if (_vm is null) return;
-                    _vm.WorkbenchOpen = true;
-                    _vm.WorkbenchTab = 4;
+                    _vm.OpenAutomationCommand.Execute(null);
+                    if (_vm.AutomationPage is { } page) page.ToolsOpen = true;
                 });
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -3224,7 +3184,6 @@ string ComposerChildren(string shellName)
                     if (_vm is null) return;
                     _vm.DetailsOpen = true;
                     _vm.DetailsTab = 0;
-                    _vm.WorkbenchTab = 0;
                     _detailsWidth = DetailsDefault;
                     _sidebarWidth = SidebarDefault;
                     ApplyLayoutColumns();
@@ -3320,7 +3279,6 @@ string ComposerChildren(string shellName)
                     if (_vm is null) return;
                     _vm.DetailsTab = 0;
                     _vm.DetailsOpen = true;
-                    _vm.WorkbenchTab = 0;
                     if (_vm.Workers.Count == 0) _vm.CreateWorkerCommand.Execute(null);
                 });
                 await Task.Delay(3000);
@@ -3334,7 +3292,7 @@ string ComposerChildren(string shellName)
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     zoneLines.Add($"workers={_vm?.Workers.Count} selected={_vm?.SelectedWorker?.Id ?? "<none>"} " +
-                                  $"workflowMode={_vm?.WorkflowMainMode} workbenchTab={_vm?.WorkbenchTab} " +
+                                  $"workflowMode={_vm?.WorkflowMainMode} " +
                                   $"workerView={_vm?.WorkerViewVisible}");
                     zoneLines.Add(ComposerGeometry("ComposerShell", "chat-composer"));
                     zoneLines.Add(ComposerGeometry("WorkerComposerShell", "worker-composer"));
@@ -3371,7 +3329,6 @@ string ComposerChildren(string shellName)
                     if (_vm is null) return;
                     _vm.DetailsOpen = true;
                     _vm.DetailsTab = 0;
-                    _vm.WorkbenchTab = 0;
                     _detailsWidth = 520;
                     _sidebarWidth = 340;
                     ApplyLayoutColumns();

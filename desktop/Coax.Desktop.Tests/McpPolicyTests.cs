@@ -34,10 +34,6 @@ public sealed class McpPolicyTests
             new JsonObject { ["action"] = "list" }));
         Assert.True(McpPolicy.RequiresWrite("chatacp-workers", "workers",
             new JsonObject { ["action"] = "send" }));
-        Assert.False(McpPolicy.RequiresWrite("chatacp-wci", "wci_search",
-            new JsonObject { ["mode"] = "discover" }));
-        Assert.True(McpPolicy.RequiresWrite("chatacp-wci", "wci_search",
-            new JsonObject { ["mode"] = "flush" }));
     }
 
     [Fact]
@@ -102,7 +98,6 @@ public sealed class McpPolicyTests
     public async Task BridgeSeparatesPrimaryAndWorkerTokens()
     {
         await using var bridge = new McpBridge(Environment.CurrentDirectory, "probe-token",
-            (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),

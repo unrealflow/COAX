@@ -301,7 +301,8 @@ public sealed class WorkspaceState
     public bool SourceControlTabOpen;
     /// <summary>agent 运行记录页是否在页签条上（单例页面，与文件 / 检查器 / 工作台同级）。</summary>
     public bool AgentRunsTabOpen;
-    public int WorkbenchTab;
+    /// <summary>VPN 页签是否在条上（窗口级单例页面）。</summary>
+    public bool VpnTabOpen;
     public bool SidePaneOpen;
     public int SidePaneTab;
     public bool TerminalOpen;
@@ -356,14 +357,6 @@ public sealed class WorkspaceState
     public string WorkflowPathInput = "";
     public string WorkflowInput = "";
     public string WorkflowStatusText = "未运行";
-    public string WciQuery = "";
-    public string WciStatusText = "输入关键词后搜索（discover）";
-    public string WciExtractText = "";
-    /// <summary>
-    /// WCI 命中列表按工作区存一份：索引是按工作区建的，查询词与命中必须一起换，
-    /// 否则切回来后输入框是本工作区的词、列表还是上一块仓库的文件。
-    /// </summary>
-    public List<WciHitRow> WciHits = [];
     public string WorkerFilter = "";
     public WorkerRow? SelectedWorker;
     public WorkflowRow? SelectedWorkflow;

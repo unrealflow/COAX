@@ -26,7 +26,6 @@ public static class McpPolicy
     public static bool RequiresWrite(string server, string tool, JsonObject args)
     {
         if (server == "chatacp-workers") return tool == "workers" && IsMutatingWorkerAction(args);
-        if (server == "chatacp-wci") return tool == "wci_search" && IsMutatingWciMode(args);
         // TODO 自动驾驶：list / get 只读，其余（note / complete / block / append_check）都会写队列。
         if (server == "chatacp-todo") return tool is not ("todo_list" or "todo_get");
         if (server == "chatacp-tools")
@@ -49,12 +48,6 @@ public static class McpPolicy
     {
         var action = Json.StrOf(args, "action") ?? "list";
         return action is "send" or "stop" or "set_model" or "run_workflow";
-    }
-
-    private static bool IsMutatingWciMode(JsonObject args)
-    {
-        var mode = Json.StrOf(args, "mode") ?? "discover";
-        return mode is "flush" or "seedIndex" or "clearCache";
     }
 }
 

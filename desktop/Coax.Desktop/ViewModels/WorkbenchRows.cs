@@ -375,22 +375,3 @@ public sealed partial class SpectatorRow : ObservableObject
 
     public string MetaText => $"{Status} · {Messages.Count} 条 · {ToolLineId}";
 }
-
-/// <summary>WCI 视图的一行（discover 命中的文件）。</summary>
-public sealed partial class WciHitRow : ObservableObject
-{
-    public WciHitRow(string path, int score, string symbols)
-    {
-        Path = path;
-        Score = score;
-        SymbolsText = symbols;
-    }
-
-    public string Path { get; }
-
-    public int Score { get; }
-
-    public string SymbolsText { get; }
-
-    public string MetaText => $"score={Score}" + (SymbolsText.Length > 0 ? " · " + SymbolsText : "");
-}

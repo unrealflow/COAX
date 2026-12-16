@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-16。目录按状态划分，102 篇文档：待实现 6 篇、已完成 77 篇、废弃 19 篇。
+> 最后整理：2026-12-16。目录按状态划分，103 篇文档：待实现 6 篇、已完成 78 篇、废弃 19 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 6 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 77 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 78 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
 
 本目录另有：
@@ -31,10 +31,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（77）
+## 3. 已完成（78）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-16-coax-workbench-refactor.md` | 工作台重构：删除 WCI 页面 / 索引服务 / `chatacp-wci` MCP 端点与三个工具；工作台去掉内层页签条与标题，只留 Workers / Workflow；轨迹 / 自动化页签删除，自动化提醒与验证迁为顶层页抽屉，旁观并入空态，VPN 提为右栏第 6 号页签 | W1–W7 全部落地；`build.ps1 -Dev -Fast` 0 warning / 0 error；按用户确认不跑单测；右键目录 `.wci/*` 与 `wci.llm` 配置保留 |
 | `done/2026-12-15-todo-panel-cross-workspace-aggregation.md` | TODO 面板改为跨工作区聚合：每行显式工作区胶囊（label 与 `list_workspaces` 同源）、工作区 / 状态筛选可叠加、单工作区读取失败可见、合并顺序稳定 | `todo-aggregate` 探针 7/7（13 行 / 3 工作区、失败横幅与顺序稳定有读数）；`mainpanel` 15/15；聚合单测 6/6；全量 599 通过 + 1 项与本次无关的 MCP 环境失败；列表每刷新按工作区各读一次 `queue.json` |
 | `done/2026-12-15-superagent-reasoning-streaming.md` | Super agent 思考 / 正文接真 SSE 增量交付；回合内按到达顺序持久化思考 / 工具 / 正文段，刷新完整回放 | 单测 146 通过；`superagent` 探针 18/18（`SA4/thought-stream` thoughtWhileBusy=True）；真实第三方端点未跑 |
 | `done/2026-12-15-composer-reasoning-effort-config-options.md` | Chat 输入栏 REASONING EFFORT 取值域改由 ACP `configOptions` 驱动（模型元数据兜底），切换走 `set_config_option(reasoning_effort)` | mock 全量：MODEL `items=3` + EFFORT `items=5` 同排内联、`sel=high`；build 0/0、Composer VM 单测 11 通过；真机点选未做 |

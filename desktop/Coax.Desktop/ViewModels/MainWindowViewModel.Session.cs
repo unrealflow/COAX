@@ -1150,8 +1150,8 @@ public partial class MainWindowViewModel
 
     public string TrajectoryCountText => $"{Trajectory.Count} 次工具调用";
 
-    /// <summary>轨迹列表当前是否有人看：中栏 Trajectory 页签，或右栏工作台里的那枚「轨迹」页签。</summary>
-    private bool TrajectoryOnScreen => ShowTrajectoryView || ShowWorkbenchPanel;
+    /// <summary>轨迹列表当前是否有人看：中栏 Trajectory 页签。</summary>
+    private bool TrajectoryOnScreen => ShowTrajectoryView;
 
     /// <summary>视图不可见期间来过工具更新：切回轨迹时补一次重建，避免看到旧快照。</summary>
     private bool _trajectoryDirty;

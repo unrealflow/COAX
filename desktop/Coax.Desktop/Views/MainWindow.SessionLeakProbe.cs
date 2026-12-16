@@ -14,7 +14,7 @@ namespace Coax.Desktop.Views;
 /// <list type="number">
 /// <item>同一工作区两条会话的草稿与待发图互不串，切回各自恢复。</item>
 /// <item>切到另一块工作区再切回，活动会话恢复自己的草稿，而不是上一块工作区残留的那份。</item>
-/// <item>WCI 查询词与命中列表成对换（查询按工作区，列表不再留着上一块仓库的文件）。</item>
+/// <item>工作台过滤词按工作区保存，切走再切回恢复本工作区的值。</item>
 /// <item>切进还没建运行时的工作区时 worker / workflow 投影收起，不留可点的旧行。</item>
 /// <item>后台工作区建会话不改当前视图；change_snapshot 的读 / Keep 只动发起方台账。</item>
 /// <item>置顶、历史分页缓存、检查器通道、复核回路按工作区；后台回合不推进当前用量圆环。</item>
@@ -169,28 +169,12 @@ public partial class MainWindow
             Check("B4/a-s1-image-restored", vm.PendingImages.Count == 1,
                 $"images={vm.PendingImages.Count}");
 
-            // ── C. WCI 查询词与命中列表按工作区成对 ──
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                vm.WciQuery = "AlphaWidget";
-                vm.WciSearchCommand.Execute(null);
-            });
-            var hitsA = vm.WciHits.Count;
-            Add($"[INFO] C/hits-a={hitsA} query='{vm.WciQuery}'");
+            // ── C. 工作台过滤词按工作区保存：切走再切回恢复本工作区的值 ──
+            await Dispatcher.UIThread.InvokeAsync(() => vm.WorkerFilter = "AlphaWidget");
             await OpenWorkspaceInProcessAsync(wsB, null);
-            if (hitsA > 0)
-            {
-                Check("C1/b-hits-cleared", vm.WciHits.Count == 0,
-                    $"hits={vm.WciHits.Count} expect=0");
-            }
-            Check("C2/b-query-not-leaked", vm.WciQuery != "AlphaWidget", $"query='{vm.WciQuery}'");
+            Check("C1/b-filter-not-leaked", vm.WorkerFilter != "AlphaWidget", $"filter='{vm.WorkerFilter}'");
             await OpenWorkspaceInProcessAsync(wsA, null);
-            Check("C3/a-query-restored", vm.WciQuery == "AlphaWidget", $"query='{vm.WciQuery}'");
-            if (hitsA > 0)
-            {
-                Check("C4/a-hits-restored", vm.WciHits.Count == hitsA,
-                    $"hits={vm.WciHits.Count} expect={hitsA}");
-            }
+            Check("C2/a-filter-restored", vm.WorkerFilter == "AlphaWidget", $"filter='{vm.WorkerFilter}'");
 
             // ── D. 切进还没建运行时的工作区：worker / workflow 投影收起 ──
             await OpenWorkspaceInProcessAsync(wsA, null);

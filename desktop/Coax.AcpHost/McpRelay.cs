@@ -54,7 +54,7 @@ internal static class McpRelay
             {
                 ["ok"] = true,
                 ["endpoints"] = new JsonArray([
-                    "/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers",
+                    "/mcp/tools", "/mcp/context", "/mcp/workers", "/mcp/todo",
                 ]),
             }, parentPid).ConfigureAwait(false);
             return;

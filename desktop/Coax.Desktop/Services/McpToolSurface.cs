@@ -11,8 +11,6 @@ public sealed class McpToolSurfaceOptions
 {
     public required string Cwd { get; init; }
 
-    public required WciIndex Wci { get; init; }
-
     /// <summary>已退役的 <c>store.json</c>（只读）：<c>host_context</c> 仅回报其路径与退役标记。</summary>
     public required MemoryStore Memory { get; init; }
 
@@ -74,7 +72,6 @@ public sealed class McpToolSurfaceOptions
 /// <list type="bullet">
 /// <item><c>chatacp-tools</c>：<c>view_image</c>、<c>browser</c>、<c>change_snapshot</c>（Keep/Undo 联动）。</item>
 /// <item><c>chatacp-context</c>：<c>host_context</c>（应用内快照）、<c>ask_user</c>。</item>
-/// <item><c>chatacp-wci</c>：<c>wci_search</c>、<c>wci_extract</c>、<c>wci_related</c>（会话不再注入，仅 HTTP 手动入口保留）。</item>
 /// <item><c>chatacp-workers</c>：<c>workers</c>（list / send / wait / sessions / stop / set_model / run_workflow）。</item>
 /// <item><c>chatacp-todo</c>：<c>todo_list</c>、<c>todo_get</c>、<c>todo_note</c>、<c>todo_complete</c>、
 /// <c>todo_block</c>、<c>todo_append_check</c>（TODO 自动驾驶，只下发 primary）。</item>
@@ -138,24 +135,6 @@ public sealed class McpToolSurface
         "ask_user" => await AskUserAsync(args, ct).ConfigureAwait(false),
         _ => Error("unknown-tool", "chatacp-context 无此工具：" + name),
     };
-
-    public Task<JsonObject> WciAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
-        AuditedAsync("chatacp-wci", name, args, caller, () => WciCoreAsync(name, args, ct));
-
-    private async Task<JsonObject> WciCoreAsync(string name, JsonObject args, CancellationToken ct)
-    {
-        switch (name)
-        {
-            case "wci_search":
-                return WciSearch(args);
-            case "wci_extract":
-                return await WciExtractAsync(args, ct).ConfigureAwait(false);
-            case "wci_related":
-                return WciRelated(args);
-            default:
-                return Error("unknown-tool", "chatacp-wci 无此工具：" + name);
-        }
-    }
 
     public Task<JsonObject> WorkersAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
         AuditedAsync("chatacp-workers", name, args, caller, () => WorkersCoreAsync(name, args, caller, ct));
@@ -455,9 +434,7 @@ public sealed class McpToolSurface
                     ["cwd"] = _options.Cwd,
                     ["workspace"] = new JsonObject
                     {
-                        ["root"] = _options.Wci.Root,
-                        ["files"] = _options.Wci.FileCount,
-                        ["segments"] = _options.Wci.SegmentCount,
+                        ["root"] = _options.Cwd,
                     },
                     // 决策 §11-2：不挂 LSP，Problems 段恒为空集并显式标注。
                     ["problems"] = new JsonArray(),
@@ -498,102 +475,6 @@ public sealed class McpToolSurface
         {
             return Error("ask-user-failed", ex.Message);
         }
-    }
-
-    // ────────────────────────── chatacp-wci ──────────────────────────
-
-    private JsonObject WciSearch(JsonObject args)
-    {
-        var mode = (Json.StrOf(args, "mode") ?? "discover").ToLowerInvariant();
-        switch (mode)
-        {
-            case "outline":
-            {
-                var paths = PathsOf(args);
-                if (paths.Count == 0) return Error("WCI_BAD_ARGS", "outline 需要 path 或 paths");
-                return _options.Wci.Outline([.. paths], Json.IntOf(args, "maxPerFile") ?? 40);
-            }
-            case "symbols":
-            {
-                var query = Json.StrOf(args, "query");
-                if (string.IsNullOrWhiteSpace(query)) return Error("WCI_BAD_ARGS", "symbols 需要 query");
-                return _options.Wci.Symbols(query, Json.IntOf(args, "limit") ?? 20);
-            }
-            case "keywords":
-            {
-                var path = Json.StrOf(args, "path");
-                if (string.IsNullOrWhiteSpace(path)) return Error("WCI_BAD_ARGS", "keywords 需要 path");
-                return _options.Wci.Keywords(path, Json.IntOf(args, "limit") ?? 30);
-            }
-            case "stats":
-                return _options.Wci.Stats();
-            case "flush":
-                return _options.Wci.Flush();
-            case "seedindex":
-                return _options.Wci.SeedIndex();
-            case "clearcache":
-                return _options.Wci.ClearCache();
-            case "discover":
-                break;
-            default:
-                return Error("WCI_BAD_MODE",
-                    "未知 mode：" + mode + "（discover | outline | symbols | keywords | stats | flush | seedIndex | clearCache）");
-        }
-
-        var queries = new List<string>();
-        if (Json.StrOf(args, "query") is { Length: > 0 } q) queries.Add(q);
-        if (Json.Arr(args["queries"]) is { } arr)
-        {
-            foreach (var item in arr.Take(12))
-            {
-                if (Json.Str(item) is { Length: > 0 } s) queries.Add(s);
-            }
-        }
-        if (queries.Count == 0) return Error("WCI_BAD_ARGS", "discover 需要 query 或 queries");
-
-        var limit = Json.IntOf(args, "limit") ?? 8;
-        if (queries.Count == 1) return _options.Wci.Discover(queries[0], limit);
-        var batch = new JsonObject { ["status"] = "ok", ["batch"] = true };
-        var items = new JsonArray();
-        foreach (var query in queries)
-        {
-            items.AddNode((JsonNode)new JsonObject { ["query"] = query, ["result"] = _options.Wci.Discover(query, limit) });
-        }
-        batch["items"] = items;
-        return batch;
-    }
-
-    private async Task<JsonObject> WciExtractAsync(JsonObject args, CancellationToken ct)
-    {
-        var ids = new List<string>();
-        if (Json.StrOf(args, "segmentId") is { Length: > 0 } id) ids.Add(id);
-        if (Json.Arr(args["segmentIds"]) is { } arr)
-        {
-            foreach (var item in arr.Take(12))
-            {
-                if (Json.Str(item) is { Length: > 0 } s) ids.Add(s);
-            }
-        }
-        if (ids.Count == 0) return Error("WCI_BAD_ARGS", "extract 需要 segmentId 或 segmentIds");
-        var result = _options.Wci.Extract([.. ids], Json.IntOf(args, "maxChars") ?? 12_000);
-        if (Json.BoolOf(args, "summarize") != true) return result;
-
-        // 摘要走 wci.llm（直连 HTTP），失败按条回传 error，不影响已提取的正文。
-        var summaries = new JsonArray();
-        foreach (var segmentId in ids.Take(3))
-        {
-            summaries.AddNode(await _options.Wci.SummarizeAsync(segmentId, ct).ConfigureAwait(false));
-        }
-        result["summaries"] = summaries;
-        return result;
-    }
-
-    private JsonObject WciRelated(JsonObject args)
-    {
-        var paths = PathsOf(args);
-        if (paths.Count == 0) return Error("WCI_BAD_ARGS", "related 需要 path 或 paths");
-        var depth = Math.Clamp(Json.IntOf(args, "depth") ?? 1, 1, 3);
-        return _options.Wci.Related([.. paths], depth, Json.IntOf(args, "limit") ?? 20);
     }
 
     // ─────────────────────── chatacp-workers ───────────────────────
@@ -723,7 +604,7 @@ public sealed class McpToolSurface
 
     // ─────────────────────── session/new 装配 ───────────────────────
 
-    /// <summary>按角色产出 mcpServers（primary 全量；worker 默认无 workers 端点）。chatacp-wci 已退役。</summary>
+    /// <summary>按角色产出 mcpServers（primary 全量；worker 默认无 workers 端点）。</summary>
     public IReadOnlyList<JsonObject> FilterServers(IReadOnlyList<JsonObject> all, string role)
     {
         var wanted = WantedServers(role, _options.InjectMcpToPrimary);
@@ -789,20 +670,6 @@ public sealed class McpToolSurface
     public event Action<McpAuditEntry>? AuditRecorded;
 
     // ─────────────────────────── 小工具 ────────────────────────────────────
-
-    private static IReadOnlyList<string> PathsOf(JsonObject args)
-    {
-        var paths = new List<string>();
-        if (Json.StrOf(args, "path") is { Length: > 0 } p) paths.Add(p);
-        if (Json.Arr(args["paths"]) is { } arr)
-        {
-            foreach (var item in arr.Take(12))
-            {
-                if (Json.Str(item) is { Length: > 0 } s) paths.Add(s);
-            }
-        }
-        return paths;
-    }
 
     private static List<string> StringList(JsonNode? node)
     {

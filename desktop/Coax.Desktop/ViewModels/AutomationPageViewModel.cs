@@ -82,16 +82,19 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private readonly Action<string>? _toast;
     private readonly IUiDispatcher _ui;
     private readonly IUiTimer _refreshTimer;
+    private readonly Func<AutomationPanelViewModel?>? _activeToolsPanel;
     private List<AutomationTaskRow> _all = [];
 
     public AutomationPageViewModel(Func<IReadOnlyList<AutomationWorkspaceOption>> workspaces,
         Func<string> currentCwd, Action close, Action<string>? toast = null,
-        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null,
+        Func<AutomationPanelViewModel?>? activeToolsPanel = null)
     {
         _workspaces = workspaces;
         _currentCwd = currentCwd;
         _close = close;
         _toast = toast;
+        _activeToolsPanel = activeToolsPanel;
         _ui = ui ?? UiDefaults.Ui;
         // 共享表可能从调度线程变更：只置脏标记，由 UI 定时器合并刷新（连续增删只刷一次）。
         AutomationService.ChangedShared += MarkDirty;
@@ -201,7 +204,20 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(EmptyTitle));
         OnPropertyChanged(nameof(CountText));
+        OnPropertyChanged(nameof(ToolsPanel));
     }
+
+    /// <summary>当前工作区的提醒 / 验证 / 快照面板；切工作区后由 Refresh 重新广播。</summary>
+    public AutomationPanelViewModel? ToolsPanel => _activeToolsPanel?.Invoke();
+
+    [ObservableProperty]
+    private bool _toolsOpen;
+
+    [RelayCommand]
+    private void ToggleTools() => ToolsOpen = !ToolsOpen;
+
+    [RelayCommand]
+    private void CloseTools() => ToolsOpen = false;
 
     private static string WorkspaceName(IReadOnlyDictionary<string, string> names, string path)
     {

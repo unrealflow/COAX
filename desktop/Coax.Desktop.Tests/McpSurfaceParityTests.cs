@@ -29,16 +29,6 @@ public sealed class McpSurfaceParityTests
     }
 
     [Fact]
-    public void Wci_Manual_Entry_Still_Defines_Tools()
-    {
-        // 会话不再注入 chatacp-wci，但 HTTP 手动入口保留。
-        var names = ToolNames("chatacp-wci");
-        Assert.Contains("wci_search", names);
-        Assert.Contains("wci_extract", names);
-        Assert.Contains("wci_related", names);
-    }
-
-    [Fact]
     public void Wanted_Servers_Exclude_Retired_Wci_Server()
     {
         foreach (var role in new[] { "primary", "worker", "worker-readonly", "worker-full" })

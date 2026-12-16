@@ -1420,7 +1420,7 @@ public partial class MainWindowViewModel
     /// session/new 的 MCP 列表：内置端点按角色过滤后在前，预设 <c>mcpServers</c> 追加在后，
     /// 同名（忽略大小写）以内置为准，避免 agent 侧出现两个同名服务器。
     /// </summary>
-    /// <param name="workspace">发起建会话的工作区：MCP / WCI 开关取它的运行时。</param>
+    /// <param name="workspace">发起建会话的工作区：MCP 开关取它的运行时。</param>
     /// <param name="role">primary | worker-readonly | worker-full。</param>
     /// <param name="agent">按哪个预设过滤（恢复已回收会话时传原预设，不读页头当前选择）。</param>
     public IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role,
@@ -1457,7 +1457,6 @@ public partial class MainWindowViewModel
     private IReadOnlyList<string> WantedMcpNames(WorkspaceState workspace)
     {
         var names = new List<string> { "chatacp-tools", "chatacp-context" };
-        // chatacp-wci 查询服务器已退役（对齐 ChatACP 2026-12-08），不再随索引开关注入。
         var workersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true;
         var injectToPrimary = _agentsConfig.GetBool("workers", "injectMcpToPrimary") ?? true;
         var allowSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false;
@@ -1469,7 +1468,7 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// per-agent 的内置 MCP 白名单：<c>mcpTools</c> 管 chatacp-tools，<c>mcpWorkers</c> 管 chatacp-workers；
-    /// 未写（null）时沿用全局注入规则。chatacp-wci 已退役，不再参与过滤。
+    /// 未写（null）时沿用全局注入规则。
     /// </summary>
     private static bool AllowedForAgent(string? name, AgentPreset? agent)
     {

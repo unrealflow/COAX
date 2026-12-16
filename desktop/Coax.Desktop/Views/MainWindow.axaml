@@ -38,7 +38,7 @@
       <views:QuickOpenView />
     </DataTemplate>
     <!-- D1 副组内容模板：code-behind 按副组活动 kind 选这几份之一。
-         工作台与检查器固定在主组（整屏页面级内容），副组只承载轻量页。 -->
+         工作台、检查器与 VPN 固定在主组（整屏页面级内容），副组只承载轻量页。 -->
     <DataTemplate x:Key="SecondaryFilesTemplate" x:DataType="vm:MainWindowViewModel">
       <Grid ColumnDefinitions="260,4,*">
         <ContentControl Grid.Column="0" Margin="10,8,8,8" Content="{Binding FileTree}">
@@ -624,8 +624,8 @@
             </Border>
             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                         HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Button Classes="iconBtn hdrIcon automationBtn" Classes.isActive="{Binding ShowAutomationTab}"
-                      ToolTip.Tip="Automation / 验证（打开右栏工作台的「自动化」视图）"
+              <Button Classes="iconBtn hdrIcon automationBtn" Classes.isActive="{Binding AutomationPageOpen}"
+                      ToolTip.Tip="自动化任务（顶层页）"
                       Command="{Binding OpenAutomationCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconZap}" />
               </Button>
@@ -1524,6 +1524,17 @@
             </ContentControl>
           </Border>
 
+          <!-- ══════════ VPN / mihomo（进程级单例，窗口级页签）══════════ -->
+          <Border x:Name="VpnPane" Classes="paneMain" IsVisible="{Binding ShowVpnPanel}">
+            <ContentControl x:Name="VpnHost">
+              <ContentControl.ContentTemplate>
+                <DataTemplate x:DataType="vm:VpnPanelViewModel">
+                  <views:VpnPanel />
+                </DataTemplate>
+              </ContentControl.ContentTemplate>
+            </ContentControl>
+          </Border>
+
           <!-- 终端：每个页签一份独立 PTY。宿主 ContentControl 由 code-behind 按活动页签动态挂载，
                切换终端页签只改可见性，其余终端的视图与 PTY 都留在原处。
                这一页只承载用户自己的 shell；agent 执行的命令在「Agent 运行」页（同级单例页面）。 -->
@@ -2234,13 +2245,14 @@
             </ContentControl>
           </Border>
 
-          <!-- 工作台：Workers / Workflow · WCI 视图 · 旁观 · VPN（plan §4.7–§4.10、§4.15）
+          <!-- 工作台：Workers / Workflow（plan §4.7–§4.10、§4.15）
                nx 侧是整屏两栏 app（DOM 根 `next-app workers-app`、`.workers-layout{248px 1fr}`），
-               所以这里也占满窗口且方角；WCI / 旁观 / VPN / 自动化四个页签是 nx bundle 里没有的 Coax 聚合视图。 -->
+               所以这里也占满窗口且方角；旁观并入空态、VPN 提为右栏页签、自动化走顶层主面板，
+               三者都不再是工作台内页签。 -->
           <Border Classes="paneApp" x:Name="WorkbenchPane"
                   HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                   IsVisible="{Binding ShowWorkbenchPanel}">
-            <!-- 内容绑当前工作区（Content 即 VM）：切工作区自动换 worker / VPN；不可见时不量测，
+            <!-- 内容绑当前工作区（Content 即 VM）：切工作区自动换 worker；不可见时不量测，
                  模板不展开，首帧不再解析整棵 workers 视图。 -->
             <ContentControl x:Name="WorkbenchHost" Content="{Binding}">
               <ContentControl.Styles>
@@ -2513,13 +2525,11 @@
                    + 它内部的 8×8 `navBrandDot`，点一下即刷新 worker 列表），worker / 旁观计数进
                    `Workers` 节头与其 ToolTip；参考里 `Workers` 段头没有动作键，动作键只剩
                    `Workflows` 段头右端那一枚 `.mini-btn`。 -->
-              <TabControl Classes="paneTabs" x:Name="WorkbenchTabs" SelectedIndex="{Binding WorkbenchTab}">
-                <!-- ── Workers / Workflow ── -->
-                <TabItem Header="Workers / Workflow">
+              <!-- 工作台只保留 Workers / Workflow：没有内层页签条，内容直接挂在这里。 -->
                   <!-- nx `.workers-layout{grid-template-columns:248px 1fr}` + `.workers-nav`
                        （panel 82% 底、line 82% 右边线、8/8/12 内边距）：左栏固定 248，右栏自适应；
                        窄栏里的表单改纵向与换行排布，避免横向溢出。 -->
-                  <Grid ColumnDefinitions="Auto,*" Margin="0,8,0,0">
+                  <Grid x:Name="WorkbenchContent" ColumnDefinitions="Auto,*" Margin="0,8,0,0">
                     <!-- 收起态的 56px 窄轨（nx `.workers-app.is-nav-collapsed`）：新建键 + 头像 + 展开键。 -->
                     <Border Grid.Column="0" Classes="navRailBar" IsVisible="{Binding WorkbenchNavRailShown}">
                       <DockPanel>
@@ -2901,6 +2911,45 @@
                           <Border Classes="emptyKbd"><TextBlock Text="Shift+Enter" /></Border>
                           <TextBlock Classes="emptyKeyHint" Text="换行" />
                         </StackPanel>
+                        <!-- 旁观：子代理只读镜像（原工作台页签，未选 worker 时在这里可见）。 -->
+                        <Border Margin="0,16,0,0" Padding="10,8" MaxWidth="560"
+                                Background="{DynamicResource CoaxFg03}" BorderBrush="{DynamicResource CoaxLine80}"
+                                BorderThickness="1" CornerRadius="{StaticResource CoaxRadiusSm}"
+                                IsVisible="{Binding !WorkerHeadVisible}">
+                          <StackPanel Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto">
+                              <TextBlock Grid.Column="0" Classes="fieldLabel" Text="旁观" />
+                              <TextBlock Grid.Column="1" Classes="fieldDesc"
+                                         Text="{Binding Spectators.Count, StringFormat='{}{0} 条'}" />
+                            </Grid>
+                            <TextBlock Classes="fieldDesc" Text="子代理只读镜像；只读、不参与写盘与审批。" />
+                            <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto">
+                              <ItemsControl ItemsSource="{Binding Spectators}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:SpectatorRow">
+                                    <Border Classes="changeRow" Margin="0,0,0,4">
+                                      <StackPanel>
+                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold"
+                                                   FontSize="{DynamicResource CoaxFsChrome}" />
+                                        <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
+                                        <ItemsControl ItemsSource="{Binding Messages}">
+                                          <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="system:String">
+                                              <TextBlock Classes="mono" FontSize="10.5" Text="{Binding}"
+                                                         TextWrapping="Wrap" Margin="0,1" />
+                                            </DataTemplate>
+                                          </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                      </StackPanel>
+                                    </Border>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </ScrollViewer>
+                            <TextBlock Classes="fieldDesc" IsVisible="{Binding !Spectators.Count}"
+                                       Text="（暂无旁观流 · worker 回合开始时出现）" />
+                          </StackPanel>
+                        </Border>
                       </StackPanel>
 
                       <!-- 与主输入卡同一几何：nx 的 `.composer{padding:4px 16px 18px}` 与
@@ -3280,151 +3329,6 @@
                       </StackPanel>
                     </Grid>
                   </Grid>
-                </TabItem>
-
-                <!-- ── WCI 视图 ── -->
-                <TabItem Header="WCI 视图">
-                  <Grid RowDefinitions="Auto,*" Margin="0,8,0,0">
-                    <!-- 查询卡：与 VPN / 自动化 同一支 `.card`（底 / 边 / 圆角 / 投影全取主题）。 -->
-                    <Border Grid.Row="0" Classes="card">
-                      <Grid RowDefinitions="Auto,Auto,Auto">
-                        <TextBlock Grid.Row="0" Classes="fieldLabel" Text="wci_search（discover：路径/文件名/符号打分）" />
-                        <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
-                          <TextBox Classes="field" Text="{Binding WciQuery}" PlaceholderText="关键词，如 GrokSession"
-                                   MinWidth="220" Margin="0,0,6,6" />
-                          <Button Classes="optionBtn" Content="搜索" Margin="0,0,6,6" Command="{Binding WciSearchCommand}" />
-                          <Button Classes="optionBtn" Content="outline" Margin="0,0,6,6" Command="{Binding WciOutlineCommand}" />
-                          <Button Classes="optionBtn" Content="symbols" Margin="0,0,6,6" Command="{Binding WciSymbolsCommand}" />
-                          <Button Classes="optionBtn" Content="keywords" Margin="0,0,6,6" Command="{Binding WciKeywordsCommand}" />
-                          <Button Classes="optionBtn" Content="related" Margin="0,0,6,6" Command="{Binding WciRelatedCommand}" />
-                          <Button Classes="optionBtn" Content="stats" Margin="0,0,6,6" Command="{Binding WciStatsCommand}" />
-                          <Button Classes="optionBtn" Content="flush" Margin="0,0,6,6" Command="{Binding WciFlushCommand}" />
-                          <Button Classes="optionBtn" Content="seedIndex" Margin="0,0,6,6" Command="{Binding WciSeedIndexCommand}" />
-                          <Button Classes="optionBtn" Content="clearCache" Margin="0,0,6,6" Command="{Binding WciClearCacheCommand}" />
-                        </WrapPanel>
-                        <TextBlock Grid.Row="2" Classes="fieldDesc" Text="{Binding WciStatusText}" Margin="0,2,0,0" />
-                      </Grid>
-                    </Border>
-                    <!-- 结果区：左右两张同高卡，各自内部滚动。JSON 落到主题卡片上之后，
-                         壁纸不再从字缝里透出来；两块随面板高度铺满，底部不再留一段空壁纸。 -->
-                    <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="{StaticResource CoaxSpaceLg}" Margin="0,10,0,0">
-                      <Border Grid.Column="0" Classes="card">
-                        <Grid RowDefinitions="Auto,*">
-                          <TextBlock Grid.Row="0" Classes="fieldLabel"
-                                     Text="{Binding WciHits.Count, StringFormat='命中 {0} 条'}" />
-                          <Panel Grid.Row="1" Margin="0,6,0,0">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                              <ItemsControl ItemsSource="{Binding WciHits}">
-                                <ItemsControl.ItemTemplate>
-                                  <DataTemplate x:DataType="vm:WciHitRow">
-                                    <StackPanel Margin="0,2">
-                                      <TextBlock Classes="mono" FontSize="11" Text="{Binding Path}" TextWrapping="Wrap" />
-                                      <TextBlock Classes="toolKind" Text="{Binding MetaText}" />
-                                    </StackPanel>
-                                  </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                              </ItemsControl>
-                            </ScrollViewer>
-                            <TextBlock Classes="wfLogEmpty" IsVisible="{Binding !WciHits.Count}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       Text="（还没有命中 · 输入关键词后点「搜索」）" />
-                          </Panel>
-                        </Grid>
-                      </Border>
-                      <Border Grid.Column="1" Classes="card">
-                        <Grid RowDefinitions="Auto,*">
-                          <TextBlock Grid.Row="0" Classes="fieldLabel" Text="wci_extract / wci_related 输出" />
-                          <!-- 关闭横向滚动：否则 TextBlock 拿到无限宽，TextWrapping 不生效导致 JSON 溢出面板。 -->
-                          <ScrollViewer Grid.Row="1" Margin="0,6,0,0" VerticalScrollBarVisibility="Auto"
-                                        HorizontalScrollBarVisibility="Disabled">
-                            <TextBlock Classes="mono" FontSize="10.5" Text="{Binding WciExtractText}" TextWrapping="Wrap" />
-                          </ScrollViewer>
-                        </Grid>
-                      </Border>
-                    </Grid>
-                  </Grid>
-                </TabItem>
-
-                <!-- ── 旁观 ── -->
-                <TabItem Header="旁观">
-                  <Grid RowDefinitions="Auto,Auto,*" Margin="0,8,0,0">
-                    <TextBlock Grid.Row="0" Classes="fieldLabel" Text="子代理只读旁观（worker 回合的流式镜像）" />
-                    <TextBlock Grid.Row="1" Classes="fieldDesc" Margin="0,4,0,0"
-                               Text="SpectatorStore 对应实现：只读、不参与写盘与审批。" />
-                    <!-- 滚动区随面板高度铺满（原先固定 400 高，卡片下方留一段空壁纸）。 -->
-                    <ScrollViewer Grid.Row="2" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto">
-                      <ItemsControl ItemsSource="{Binding Spectators}">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="vm:SpectatorRow">
-                            <Border Classes="changeRow" Margin="0,0,0,4">
-                              <StackPanel>
-                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="{DynamicResource CoaxFsChrome}" />
-                                <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
-                                <ItemsControl ItemsSource="{Binding Messages}">
-                                  <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="system:String">
-                                      <TextBlock Classes="mono" FontSize="10.5" Text="{Binding}"
-                                                 TextWrapping="Wrap" Margin="0,1" />
-                                    </DataTemplate>
-                                  </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                              </StackPanel>
-                            </Border>
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                    </ScrollViewer>
-                  </Grid>
-                </TabItem>
-
-                <!-- ── C13 轨迹：工具调用时间线（时刻 / 标题 / 类别 / 状态 / 目标）── -->
-                <TabItem Header="轨迹">
-                  <Grid RowDefinitions="Auto,Auto,*" Margin="0,8,0,0">
-                    <TextBlock Grid.Row="0" Classes="fieldLabel" Text="{Binding TrajectoryCountText}" />
-                    <TextBlock Grid.Row="1" Classes="fieldDesc" Margin="0,4,0,0"
-                               Text="按会话流顺序列出每次工具调用；路径类调用可直接在 diff / 文件视图里继续查看。" />
-                    <Panel Grid.Row="2" Margin="0,8,0,0">
-                      <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasTrajectory}">
-                        <ItemsControl ItemsSource="{Binding Trajectory}">
-                          <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                              <ctl:TranscriptVirtualizingPanel CacheLength="1" />
-                            </ItemsPanelTemplate>
-                          </ItemsControl.ItemsPanel>
-                          <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:TrajectoryRow">
-                              <Border Classes="changeRow" Margin="0,0,0,4">
-                                <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
-                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                                    <TextBlock Grid.Column="0" Classes="mono" Text="{Binding Time}" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
-                                               FontSize="{DynamicResource CoaxFsChrome}" TextTrimming="CharacterEllipsis" />
-                                  </Grid>
-                                  <TextBlock Classes="fieldDesc" Text="{Binding MetaText}"
-                                             TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                              </Border>
-                            </DataTemplate>
-                          </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                      </ScrollViewer>
-                      <TextBlock Classes="wfLogEmpty" IsVisible="{Binding !HasTrajectory}"
-                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                 Text="（本会话还没有工具调用）" />
-                    </Panel>
-                  </Grid>
-                </TabItem>
-
-                <!-- ── VPN / mihomo（plan §4.10）── -->
-                <TabItem Header="VPN">
-                  <views:VpnPanel DataContext="{Binding VpnPanel}" Margin="0,8,0,0" />
-                </TabItem>
-
-                <!-- ── 自动化（plan §4.9）── -->
-                <TabItem Header="自动化">
-                  <views:AutomationPanel DataContext="{Binding AutomationPanel}" Margin="0,8,0,0" />
-                </TabItem>
-              </TabControl>
               </DockPanel>
             </Panel>
                 </DataTemplate>
@@ -3433,7 +3337,7 @@
           </Border>
 
           <!-- 空态 / 新建页签入口：页签全关时自动出现；页签条上的「+ ▾」也打开同一块面板。
-               六颗按钮共用一张网格：前三行（工作台 / 文件、源代码管理 / 检查器、Agent 运行）、
+               按钮共用一张网格：工作台 / 文件、源代码管理 / 检查器、Agent 运行 / VPN，
                末行整宽「新建终端」。列宽用 * 而不是 Auto，文字长短不影响按钮宽度。 -->
           <Border Classes="detailsEmpty" IsVisible="{Binding ShowDetailsEmpty}">
             <StackPanel MaxWidth="320" HorizontalAlignment="Stretch"
@@ -3441,7 +3345,7 @@
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="emptyTitle" Text="右栏" />
                 <TextBlock Classes="emptyBody"
-                           Text="工作台、文件、源代码管理、检查器、Agent 运行各一份；&#10;终端可以开多条。" />
+                           Text="工作台、文件、源代码管理、检查器、Agent 运行、VPN 各一份；&#10;终端可以开多条。" />
               </StackPanel>
               <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto"
                     ColumnSpacing="{StaticResource CoaxSpaceSm}"
@@ -3474,11 +3378,18 @@
                     <TextBlock Text="检查器" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
-                <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Classes="panePick"
+                <Button Grid.Row="2" Grid.Column="0" Classes="panePick"
                         Command="{Binding OpenDetailsTabCommand}" CommandParameter="4">
                   <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Data="{StaticResource IconZap}" />
                     <TextBlock Text="Agent 运行" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <Button Grid.Row="2" Grid.Column="1" Classes="panePick"
+                        Command="{Binding OpenDetailsTabCommand}" CommandParameter="6">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                    <ctl:CoaxIcon Data="{StaticResource IconGlobe}" />
+                    <TextBlock Text="VPN" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
                 <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto">
@@ -3503,7 +3414,7 @@
         </Panel>
 
         <!-- D1 副组：拆出的页签在这里排一条自己的签条，内容宿主由 code-behind 按活动 kind 挂载。
-             只支持文件 / 终端 / Agent 运行 / 源代码管理；工作台与检查器固定在主组。 -->
+             只支持文件 / 终端 / Agent 运行 / 源代码管理；工作台、检查器与 VPN 固定在主组。 -->
         <GridSplitter x:Name="DetailsGroupSplitter" Grid.Column="1" ResizeDirection="Columns"
                       ResizeBehavior="PreviousAndNext" Background="Transparent" Cursor="SizeWestEast"
                       IsVisible="{Binding GroupSplit}"

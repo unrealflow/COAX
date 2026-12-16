@@ -93,6 +93,26 @@ public sealed class DetailsTabsViewModelTests
     }
 
     [Fact]
+    public void VpnTab_OpensAfterAgentRuns_AndPanelVisibilityFollowsSelection()
+    {
+        var details = new DetailsTabsViewModel(new FakeHost());
+        details.DetailsOpen = true;
+        details.VpnTabOpen = true;
+        details.RefreshDetailsTabs();
+
+        Assert.Contains(details.DetailsTabs, t => t.Key == "6" && t.Title == "VPN");
+        details.DetailsTab = DetailsTabsViewModel.VpnTabIndex;
+        Assert.True(details.ShowVpnPanel);
+
+        details.DetailsTab = 0;
+        Assert.False(details.ShowVpnPanel);
+
+        details.SetPaneTabOpen(DetailsTabsViewModel.VpnTabIndex, false);
+        Assert.False(details.VpnTabOpen);
+        Assert.DoesNotContain(details.DetailsTabs, t => t.Key == "6");
+    }
+
+    [Fact]
     public void ShowPanel_RequiresOpenAndSelectedAndTabOnStrip()
     {
         var details = new DetailsTabsViewModel(new FakeHost());

@@ -17,6 +17,9 @@ public enum DetailsTabKind
 
     /// <summary>源代码管理（git 变更列表 → Diff）。编号 5：4 留给 Agent 运行页。</summary>
     SourceControl = 5,
+
+    /// <summary>VPN / mihomo 面板（进程级单例，窗口级页签）。</summary>
+    Vpn = 6,
 }
 
 /// <summary>
