@@ -168,7 +168,8 @@ public sealed class SuperagentSession
             _runtime.StatusPill = "运行中";
             _runtime.StatusText = "Super agent · " + ModelName;
             _runtime.StatusState = "running";
-            _runtime.TurnUsage = null;
+            // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
+            // 普通 ACP 会话同样保留上一回合用量；发一次消息就让输入栏环 / hover 面板归零是回归。
         });
         _changed?.Invoke();
 
