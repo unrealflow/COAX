@@ -1183,7 +1183,7 @@ public partial class MainWindowViewModel
         Composer.ResetLiveUsageGate();
         SetTurnUsage(runtime.TurnUsage);
         // 分母也跟着会话走：A 的模型窗口不能拿来当 B 的分母。
-        Composer.SetContextWindow(runtime.ContextWindowTokens ?? runtime.Session.ContextWindowTokens);
+        Composer.SetContextWindow(runtime.ContextWindowTokens ?? runtime.Session!.ContextWindowTokens);
         // 输入队列按会话分开：切会话时输入框下的排队条换成目标会话自己的队列。
         Composer.AdoptQueue(runtime.Queue);
         runtime.LastUsedAt = DateTimeOffset.UtcNow;

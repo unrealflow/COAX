@@ -50,7 +50,7 @@ public partial class MainWindowViewModel
 
         var label = "cron: " + request.JobId;
         AddLog($"cron {request.JobId} 交给 agent 分析日志（超时 {request.TimeoutMs / 1000}s）", "automation");
-        var turn = await runtime.Controller
+        var turn = await runtime.Controller!
             .SendHostAsync(label, request.Prompt, hideOutput: false, ct)
             .ConfigureAwait(true);
         // 卡片正文取回答段（最后一个工具之后的正文），整回合过程叙述不进飞书。
