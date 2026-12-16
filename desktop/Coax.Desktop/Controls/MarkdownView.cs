@@ -90,6 +90,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private CancellationTokenSource _imageCts = new();
     private double _lastWidth;
     private double _contentHeight;
+    /// <summary>上次绘制覆盖的块区间（内容坐标）：视口移出这个区间才需要重绘。</summary>
+    private double _drawnTop;
+    private double _drawnBottom = -1;
     private int _themeStamp;
     private ThemeStyle _style;
     private long _frameStamp;
@@ -122,6 +125,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         Focusable = true;
         KeyboardNavigation.SetIsTabStop(this, false);
         ClipToBounds = false;
+        // 滚动 / 虚拟化重排只平移控件，不会重绘未标脏的控件；绘制按视口剪切后要靠这个事件补画。
+        EffectiveViewportChanged += OnEffectiveViewportChanged;
         _style = LoadStyle();
         ResourcesChanged += (_, _) => OnThemeResourcesChanged();
         ActualThemeVariantChanged += (_, _) => OnThemeResourcesChanged();
@@ -824,6 +829,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             }
         }
         // 选区条目换了实例：排版缓存里的 TextItem 持有旧条目，必须按新条目重建。
+        // 高度缓存可以保留：Render 会对进入视口却缺排版的块按需 GetLayout 补建，
+        // 因此流式追加 / 视口外回收后不会出现「有高度、没绘制」的空块。
         _entryByBlock.Clear();
         _entryByCell.Clear();
         _entryIndex.Clear();
@@ -893,6 +900,20 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private double ResolveWidth(double available) =>
         double.IsFinite(available) && available > 0 ? Math.Floor(available) : _lastWidth > 0 ? _lastWidth : 600;
+
+    /// <summary>
+    /// 视口（窗口 → 本控件本地坐标的可见矩形）变化时补画：滚动 / 行重排只平移控件，未标脏的控件
+    /// 不会重跑 <see cref="Render"/>，按视口剪掉的块就一直没有绘制命令，表现为正文整片空白。
+    /// 上次绘制已经覆盖新视口时不重绘，小幅滚动仍由 ±200px 预绘余量承担。
+    /// </summary>
+    private void OnEffectiveViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        if (_tops.Count == 0) return;
+        var clip = e.EffectiveViewport.Intersect(new Rect(Bounds.Size));
+        if (clip.Width <= 0 || clip.Height <= 0) return;
+        if (clip.Top >= _drawnTop - 0.5 && clip.Bottom <= _drawnBottom + 0.5) return;
+        InvalidateVisual();
+    }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -1605,6 +1626,19 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     // ─────────────────────────── 绘制 ───────────────────────────
 
+    /// <summary>记下这一帧实际产生绘制命令的块区间（内容坐标），供视口变化时判断是否需要补画。</summary>
+    private void RecordDrawnRange(int start, int end)
+    {
+        if (start < 0 || end < start || start >= _tops.Count || end >= _tops.Count || end >= _blockHeights.Count)
+        {
+            _drawnTop = 0;
+            _drawnBottom = -1;
+            return;
+        }
+        _drawnTop = _tops[start];
+        _drawnBottom = _tops[end] + _blockHeights[end];
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -1614,10 +1648,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         using (context.PushTextOptions(TextOptions.GetTextOptions(this)))
         {
             var (start, end) = VisibleBlockRange();
+            RecordDrawnRange(start, end);
             for (var i = start; i <= end && i < _parser.Blocks.Count; i++)
             {
                 var block = _parser.Blocks[i];
-                if (!_layouts.TryGetValue(block, out var layout)) continue;
+                // 高度缓存命中时排版可能已被回收：这里补建，否则刚进视口的块会被静默跳过。
+                var layout = GetLayout(block, width);
                 var y = _tops.Count > i ? _tops[i] : 0;
                 DrawBlock(context, layout, y, width);
             }
@@ -1626,6 +1662,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 context.DrawRectangle(null, _style.FocusPen,
                     new Rect(0.5, 0.5, Math.Max(0, width - 1), Math.Max(0, _contentHeight - 1)), 4, 4);
             }
+            // Render 会补建刚进视口的排版；滚动期间 Measure 不一定再跑，这里按上限回收。
+            if (_layouts.Count > LayoutKeep) TrimLayouts();
         }
     }
 
@@ -2075,14 +2113,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         var text = GetSelectedText();
         if (text.Length == 0) return;
-        try
-        {
-            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
-        }
-        catch
-        {
-            // 剪贴板被占用时静默（会话流协调器会把 false 报给探针）。
-        }
+        // 与菜单复制同一条重试链路：剪贴板被占用时不静默失败。
+        await UiDefaults.CopyPaste.TrySetTextAsync(text);
     }
 
     private void OnMoved(object? sender, PointerEventArgs e)
@@ -2119,6 +2151,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                    TryHitInlineTarget(local, out _) ||
                    TryHitImage(local, out _);
         Cursor = hand ? new Cursor(StandardCursorType.Hand) : null;
+        // 离开复制按钮就复位「已复制 / 复制失败」，避免按钮长期停在反馈文案上。
+        if (previous is { Feedback: not null } && !ReferenceEquals(previous, _hoverLayout))
+            previous.Feedback = null;
         if (!ReferenceEquals(previous, _hoverLayout)) InvalidateVisual();
     }
 
@@ -2401,22 +2436,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             InvalidateVisual();
             return;
         }
-        try
-        {
-            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-            {
-                await clipboard.SetTextAsync(layout.CopyText);
-                layout.Feedback = "已复制";
-            }
-            else
-            {
-                layout.Feedback = "复制失败";
-            }
-        }
-        catch
-        {
-            layout.Feedback = "复制失败";
-        }
+        // 与菜单复制同一条重试链路：占用 / 未挂载时直接给出可见失败。
+        layout.Feedback = await UiDefaults.CopyPaste.TrySetTextAsync(layout.CopyText) ? "已复制" : "复制失败";
         InvalidateVisual();
     }
 

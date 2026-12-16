@@ -6,6 +6,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Desktop.Services;
 
 namespace Coax.Desktop.Controls;
 
@@ -122,18 +123,8 @@ public sealed class TranscriptSelection
     {
         var text = SelectedText;
         if (text.Length == 0) return false;
-        var clipboard = TopLevel.GetTopLevel(_host)?.Clipboard;
-        if (clipboard is null) return false;
-        try
-        {
-            await clipboard.SetTextAsync(text);
-            return true;
-        }
-        catch (Exception)
-        {
-            // Win32 的 OpenClipboard 会被其他进程短暂占用（CLIPBRD_E_CANT_OPEN）；复制失败按 false 上报。
-            return false;
-        }
+        // 与菜单 / 控件复制共用 IClipboardService 的重试链路。
+        return await UiDefaults.CopyPaste.TrySetTextAsync(text);
     }
 
     /// <summary>选中全部已实体目标的全部块（Ctrl+A 在会话流内的语义）。</summary>
