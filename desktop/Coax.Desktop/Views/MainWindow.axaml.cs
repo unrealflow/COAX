@@ -39,6 +39,9 @@ public partial class MainWindow : Window
     // ── 会话流滚动锚定：用户改折叠 / 补历史时，把正在读的那一行钉在视口原位 ──
     private readonly List<(TranscriptRow Row, double Top)> _anchorRows = [];
     private readonly DispatcherTimer _anchorTimer;
+    /// <summary>左栏底部内存读数：5 s 刷新一次。</summary>
+    private readonly DispatcherTimer _memoryReadoutTimer;
+    private TextBlock? _memoryReadoutText;
     private bool _anchorActive;
     private bool _anchorPrepend;
     private double _anchorOffset;
@@ -149,6 +152,9 @@ public partial class MainWindow : Window
         // A3：工作区宿主来自组合根（每进程一份），窗口构造时不自行 new。
         _workspaces = App.Services.GetRequiredService<WorkspaceHost>();
         InitializeComponent();
+        // 左栏内存占用读数：5 s 一次，读的是进程专用字节（展示文案不提口径）。
+        _memoryReadoutTimer = new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background,
+            (_, _) => UpdateMemoryReadout());
         // 剪贴板 / 窗口服务需要一个窗口根：本窗口是主宿主，关闭时摘掉。
         AvaloniaClipboardService.Shared.RootProvider = () => TopLevel.GetTopLevel(this);
         AvaloniaWindowService.Shared.Attach(this);
@@ -156,6 +162,7 @@ public partial class MainWindow : Window
         UiActionRouter.Attach(this, () => _vm?.State.Cwd ?? Environment.CurrentDirectory);
         Closed += (_, _) =>
         {
+            _memoryReadoutTimer.Stop();
             AvaloniaClipboardService.Shared.RootProvider = null;
             AvaloniaWindowService.Shared.Detach(this);
             UiActionRouter.Detach(this);
@@ -163,6 +170,8 @@ public partial class MainWindow : Window
         // 定时器引用实例方法，字段初始化器里写不了（CS0236），放到构造里建。
         _anchorTimer = new DispatcherTimer(
             TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) => AnchorTick());
+        // 左栏内存占用读数：取 x:Name 控件（名称生成器字段被自定义 InitializeComponent 遮住）。
+        _memoryReadoutText = this.FindControl<TextBlock>("MemoryUsageText");
         // 本类自写的 InitializeComponent 只做 AvaloniaXamlLoader.Load，XAML 名称生成器的字段
         // 赋值步骤被它遮住；直接引用的 x:Name 控件在这里按名取一次，否则字段恒为 null
         //（粘性提示头曾因此整段逻辑空转）。
@@ -299,6 +308,8 @@ public partial class MainWindow : Window
         Opened += (_, _) =>
         {
             _windowOpened = true;
+            _memoryReadoutTimer.Start();
+            UpdateMemoryReadout();
             Hook();
             StartTrace.Mark("window.opened");
             // 首帧之后再做不挡窗口的服务预热；优先级压到 Background，让渲染与输入先跑。
@@ -751,6 +762,14 @@ public partial class MainWindow : Window
     private long _lastFrameStamp;
     /// <summary>同一段采样的旧刻度（TickCount64）：与 round-01…04 的历史读数同口径，用于对照。</summary>
     private long _lastFrameTick;
+
+    /// <summary>左栏底部内存读数（专用字节口径，5 s 一拍；展示文案不提口径）。</summary>
+    private void UpdateMemoryReadout()
+    {
+        if (_memoryReadoutText is not { } text) return;
+        var mb = MemoryGuard.PrivateMb;
+        text.Text = mb > 0 ? $"内存占用 {mb:N0} MB" : "内存占用 —";
+    }
 
     /// <summary>
     /// 取证模式：等待 <c>--shot-wait</c> 秒（外部探针可先经 MCP 造状态），
