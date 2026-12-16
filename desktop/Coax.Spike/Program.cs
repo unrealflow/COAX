@@ -15,10 +15,20 @@ var cwd = args.Length > 1
 
 Directory.CreateDirectory(cwd);
 Console.WriteLine($"cwd        : {cwd}");
-Console.WriteLine($"grok       : {GrokLocation.ResolveExecutable()}");
-Console.WriteLine($"grok ver   : {GrokLocation.TryGetVersion(GrokLocation.ResolveExecutable())}");
+// CI 上没有 grok：banner 不能因此抛出；离线场景（fold / vm / terminal-* 等）不依赖它。
+var grok = TryGrok();
+Console.WriteLine($"grok       : {grok ?? "(not found; 只有真实对话场景需要)"}");
+if (grok is not null) Console.WriteLine($"grok ver   : {GrokLocation.TryGetVersion(grok)}");
 Console.WriteLine($"scenario   : {scenario}");
 Console.WriteLine();
+
+// 未知场景必须显式失败：CI 列表里写错名字时不能静默返回 PASS。
+if (!IsKnownScenario(scenario))
+{
+    Console.WriteLine("RESULT: FAIL");
+    Console.WriteLine($" - unknown scenario: {scenario}");
+    return 1;
+}
 
 var failures = new List<string>();
 
@@ -416,6 +426,34 @@ static string Compact(string s, int max)
     var flat = s.Replace('\r', ' ').Replace('\n', ' ');
     return flat.Length <= max ? flat : flat[..max] + "…";
 }
+
+/// <summary>grok 不在本机时返回 null：离线场景不依赖它，真实对话场景会在自己的路径上报错。</summary>
+static string? TryGrok()
+{
+    try { return GrokLocation.ResolveExecutable(); }
+    catch (FileNotFoundException) { return null; }
+}
+
+/// <summary>已实现的场景名（含别名）：与下面的分派分支同步，未列出的名字直接失败。</summary>
+static bool IsKnownScenario(string name) =>
+    name is "all" or "basic" or "bridge" or "billing" or "t1" or "t2" or "t1t2" or "t2t1"
+        or "r1" or "r2" or "r3" or "r1r2" or "r1r2r3"
+        or "turn" or "orc" or "orchestrator"
+        or "recovery" or "recovery-real"
+        or "pressure" or "quickopen" or "vm" or "palette"
+        or "ctx" or "context-stats"
+        or "termtitle" or "tt"
+        or "terminal-instances" or "ti" or "agent-terminal" or "at"
+        or "terminal-input-history" or "ih"
+        or "terminal-perf" or "tp" or "terminal-perf-legacy" or "tpl"
+        or "terminal-resize" or "trz" or "terminal-conpty" or "tc"
+        or "terminal-echo" or "te" or "terminal-vt" or "tvt"
+        or "terminal-decode" or "tdec" or "terminal-tui" or "ttui"
+        or "terminal-size" or "tsz"
+        or "terminal-control-parity" or "tcp" or "parity"
+        or "culture" or "cult" or "view_image" or "view-image" or "vi"
+        or "worker-baseline" or "wb" or "transcript" or "journal"
+        or "host" or "fold";
 
 static string FindRepoRoot()
 {
