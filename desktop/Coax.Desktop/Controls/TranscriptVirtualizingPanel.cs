@@ -1064,6 +1064,7 @@ namespace Coax.Desktop.Controls
             Size availableSize,
             ref MeasureViewport viewport)
         {
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
             Debug.Assert(_measureElements is not null);
             Debug.Assert(_realizedElements is not null);
             Debug.Assert(items.Count > 0);
@@ -1146,6 +1147,7 @@ namespace Coax.Desktop.Controls
 
             // We can now recycle elements before the first element.
             _realizedElements.RecycleElementsBefore(index + 1, _recycleElement);
+            UiAllocStats.NoteRealize(GC.GetAllocatedBytesForCurrentThread() - allocBefore);
         }
 
         private Control GetOrCreateElement(IReadOnlyList<object?> items, int index)
