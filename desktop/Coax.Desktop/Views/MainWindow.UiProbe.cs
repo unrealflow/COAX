@@ -5,6 +5,9 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Coax.Acp;
 using Coax.Desktop.Services.Ui;
 
@@ -472,6 +475,118 @@ public partial class MainWindow
         lines.Add($"[UI] right-click target={fileTarget ?? "<none>"} menuItems={menuItems} " +
                   $"clicked={menuWentAway} ok={menuOk && menuWentAway}");
 
+        // 复制路径：目录内文件与根级文件都要把绝对路径写进剪贴板抽象，失败要有可见提示。
+        // 取证环境的 OS 剪贴板可能被其它进程独占（Get-Clipboard 同样失败），
+        // 这里用进程内剪贴板验证「菜单 → 事件 → 写入」整条链路，OS 写入另由 live 复核。
+        var probeClipboard = new InMemoryClipboardService();
+        var originalClipboard = Coax.Desktop.Services.UiDefaults.CopyPaste;
+        Coax.Desktop.Services.UiDefaults.CopyPaste = probeClipboard;
+        try
+        {
+            async Task<string?> CopyViaMenuAsync(string target)
+            {
+                await Call(new JsonObject
+                {
+                    ["action"] = "ui.click",
+                    ["target"] = target,
+                    ["button"] = "right",
+                });
+                await Call(new JsonObject { ["action"] = "ui.click", ["target"] = "复制路径" });
+                await Task.Delay(250);
+                return probeClipboard.Text;
+            }
+
+            static bool HasTopLevelFiles(string dir)
+            {
+                try { return System.IO.Directory.EnumerateFiles(dir).Any(); }
+                catch (Exception) { return false; }
+            }
+
+            // 根节点行的 AutomationId 也是 file:<根目录>；复制验证要落在真实文件上。
+            var rootFileTarget = fileTarget;
+            if (rootFileTarget is not null && !System.IO.File.Exists(rootFileTarget["file:".Length..]))
+            {
+                rootFileTarget = Nodes(await TreeAsync())
+                    .Select(n => n?["id"]?.GetValue<string>())
+                    .FirstOrDefault(id => id?.StartsWith("file:", StringComparison.Ordinal) == true
+                        && System.IO.File.Exists(id["file:".Length..]));
+            }
+            var expectedRoot = rootFileTarget?["file:".Length..];
+            var clipRoot = rootFileTarget is null ? null : await CopyViaMenuAsync(rootFileTarget);
+            var rootCopied = expectedRoot is not null &&
+                string.Equals(clipRoot, expectedRoot, StringComparison.OrdinalIgnoreCase) &&
+                System.IO.Path.IsPathFullyQualified(clipRoot!);
+            lines.Add($"[UI] copy-path root expected='{expectedRoot}' clip='{clipRoot}' ok={rootCopied}");
+
+            // 展开一个「顶层就有文件」的子目录，再对目录内的文件复制路径（用户报告的失效场景）。
+            string? nestedExpected = null;
+            string? clipNested = null;
+            if (rootFileTarget is not null)
+            {
+                var rootPath = _vm?.Cwd ?? "";
+                var dirTargets = Nodes(await TreeAsync())
+                    .Select(n => n?["id"]?.GetValue<string>())
+                    .Where(id => id?.StartsWith("file:", StringComparison.Ordinal) == true)
+                    .Select(id => id!["file:".Length..])
+                    .Where(path => !string.Equals(path, rootPath, StringComparison.OrdinalIgnoreCase)
+                        && System.IO.Directory.Exists(path)
+                        && HasTopLevelFiles(path))
+                    .Take(3)
+                    .ToList();
+                foreach (var dirPath in dirTargets)
+                {
+                    await Call(new JsonObject { ["action"] = "ui.click", ["target"] = "file:" + dirPath });
+                    // 目录枚举在后台线程：轮询到子文件行出现为止，而不是固定等待。
+                    for (var attempt = 0; attempt < 10 && nestedExpected is null; attempt++)
+                    {
+                        await Task.Delay(200);
+                        foreach (var node in Nodes(await TreeAsync()))
+                        {
+                            var id = node?["id"]?.GetValue<string>();
+                            if (id?.StartsWith("file:", StringComparison.Ordinal) != true) continue;
+                            var path = id["file:".Length..];
+                            if (System.IO.File.Exists(path) &&
+                                path.StartsWith(dirPath + System.IO.Path.DirectorySeparatorChar,
+                                    StringComparison.OrdinalIgnoreCase))
+                            {
+                                nestedExpected = path;
+                                break;
+                            }
+                        }
+                    }
+                    if (nestedExpected is not null) break;
+                }
+                if (nestedExpected is not null)
+                    clipNested = await CopyViaMenuAsync("file:" + nestedExpected);
+            }
+            var nestedCopied = nestedExpected is not null &&
+                string.Equals(clipNested, nestedExpected, StringComparison.OrdinalIgnoreCase) &&
+                System.IO.Path.IsPathFullyQualified(clipNested!);
+            lines.Add($"[UI] copy-path nested expected='{nestedExpected}' clip='{clipNested}' " +
+                      $"ok={nestedExpected is not null && nestedCopied}");
+
+            // 复制失败必须可见：把剪贴板换成「始终失败」，右键菜单同一条路径要弹出失败提示。
+            var failingToast = false;
+            if (nestedExpected is not null)
+            {
+                Coax.Desktop.Services.UiDefaults.CopyPaste = new ProbeFailingClipboard();
+                // 之前真实 OS 写入失败也可能留下同款 toast：先清空，避免把旧提示当成本轮反馈。
+                await Dispatcher.UIThread.InvokeAsync(() => _vm?.Toasts.Clear());
+                await CopyViaMenuAsync("file:" + nestedExpected);
+                for (var attempt = 0; attempt < 12 && !failingToast; attempt++)
+                {
+                    await Task.Delay(100);
+                    failingToast = await Dispatcher.UIThread.InvokeAsync(() =>
+                        _vm?.Toasts.Any(t => t.Text.StartsWith("复制路径失败", StringComparison.Ordinal)) == true);
+                }
+            }
+            lines.Add($"[UI] copy-path feedback row='{nestedExpected}' toast={failingToast} ok={failingToast}");
+        }
+        finally
+        {
+            Coax.Desktop.Services.UiDefaults.CopyPaste = originalClipboard;
+        }
+
         // §8: a dangerous target needs confirm; without it the router returns CONFIRM_REQUIRED.
         var confirmCode = "";
         if (fileTarget is not null)
@@ -549,5 +664,13 @@ public partial class MainWindow
                   $"selfSeen={foregroundSelfSeen} ok={foregroundSelfSeen == 0}");
 
         WriteProbe(dir, "71-ui.probe.txt", lines);
+    }
+
+    /// <summary>探针用：模拟剪贴板被占用（TrySetTextAsync 恒 false），验证失败提示可见。</summary>
+    private sealed class ProbeFailingClipboard : IClipboardService
+    {
+        public Task SetTextAsync(string text) => Task.CompletedTask;
+        public Task<bool> TrySetTextAsync(string text) => Task.FromResult(false);
+        public Task<string?> GetTextAsync() => Task.FromResult<string?>(null);
     }
 }

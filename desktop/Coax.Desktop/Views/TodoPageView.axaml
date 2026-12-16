@@ -61,12 +61,33 @@
     <!-- ── 列表 + 抽屉 ── -->
     <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
       <DockPanel Grid.Column="0" Margin="0,0,16,0">
+        <!-- 筛选：跨工作区聚合后按工作区 / 状态收窄（含「仅当前工作区」）；
+             纯前端可见性，数据读取始终覆盖全部工作区，可与状态筛选叠加。 -->
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,12">
+          <ComboBox Grid.Column="0" ItemsSource="{Binding WorkspaceFilters}"
+                    SelectedIndex="{Binding WorkspaceFilterIndex}"
+                    MinWidth="168" Height="28" FontSize="11.5" VerticalAlignment="Center"
+                    ToolTip.Tip="按工作区筛选；「仅当前工作区」只看正在显示的工作区" />
+          <ListBox Grid.Column="1" Classes="filterBox" Margin="12,0,0,0"
+                   ItemsSource="{Binding StatusFilters}" SelectedIndex="{Binding StatusFilterIndex}">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+          </ListBox>
+        </Grid>
+
         <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10" />
 
         <Border DockPanel.Dock="Top" IsVisible="{Binding HasLoadError}" Margin="0,0,0,10"
                 Background="{DynamicResource CoaxDanger16}"
                 CornerRadius="{StaticResource CoaxRadiusSm}" Padding="10,7">
-          <TextBlock Classes="blockReason" Text="{Binding LoadErrorText}" />
+          <StackPanel Spacing="3">
+            <TextBlock Classes="meta" Foreground="{DynamicResource CoaxDanger}"
+                       Text="部分工作区读取失败：失败工作区的条目可能缺失，其它工作区照常显示。" />
+            <TextBlock Classes="blockReason" Text="{Binding LoadErrorText}" />
+          </StackPanel>
         </Border>
 
         <Panel>
@@ -90,6 +111,10 @@
                               <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
                               <Border Grid.Column="1" Classes="statusChip blocked">
                                 <TextBlock Classes="meta" Text="{Binding StatusText}" />
+                              </Border>
+                              <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
+                                      ToolTip.Tip="{Binding WorkspaceTip}">
+                                <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
                               </Border>
                               <Border Grid.Column="3" Classes="statusChip">
                                 <TextBlock Classes="meta" Text="{Binding ShortId}" />
@@ -149,6 +174,10 @@
                               <Border Grid.Column="1" Classes="statusChip running">
                                 <TextBlock Classes="meta" Text="{Binding StatusText}" />
                               </Border>
+                              <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
+                                      ToolTip.Tip="{Binding WorkspaceTip}">
+                                <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                              </Border>
                               <Border Grid.Column="3" Classes="statusChip">
                                 <TextBlock Classes="meta" Text="{Binding ShortId}" />
                               </Border>
@@ -202,9 +231,15 @@
                               <Border Grid.Column="1" Classes="statusChip">
                                 <TextBlock Classes="meta" Text="{Binding StatusText}" />
                               </Border>
-                              <Border Grid.Column="2" Classes="statusChip" IsVisible="{Binding HasChecks}">
-                                <TextBlock Classes="meta" Text="验收" />
-                              </Border>
+                              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                          HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Border Classes="statusChip" IsVisible="{Binding HasChecks}">
+                                  <TextBlock Classes="meta" Text="验收" />
+                                </Border>
+                                <Border Classes="statusChip" ToolTip.Tip="{Binding WorkspaceTip}">
+                                  <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                                </Border>
+                              </StackPanel>
                               <Border Grid.Column="3" Classes="statusChip">
                                 <TextBlock Classes="meta" Text="{Binding ShortId}" />
                               </Border>
@@ -266,6 +301,10 @@
                               <Border Grid.Column="1" Classes="statusChip done">
                                 <TextBlock Classes="meta" Text="{Binding StatusText}" />
                               </Border>
+                              <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
+                                      ToolTip.Tip="{Binding WorkspaceTip}">
+                                <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                              </Border>
                               <Border Grid.Column="3" Classes="statusChip">
                                 <TextBlock Classes="meta" Text="{Binding ShortId}" />
                               </Border>
@@ -294,10 +333,10 @@
               <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Data="{StaticResource IconListChecks}" />
             </Border>
-            <TextBlock Text="队列为空" FontSize="13" FontWeight="SemiBold"
+            <TextBlock Text="{Binding EmptyTitle}" FontSize="13" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-            <TextBlock Classes="pageSub" HorizontalAlignment="Center"
-                       Text="新建一条 TODO；无人操作 30 分钟后自动驾驶会接管（agents.json todoAutopilot.enabled）。" />
+            <TextBlock Classes="pageSub" HorizontalAlignment="Center" MaxWidth="420"
+                       TextWrapping="Wrap" TextAlignment="Center" Text="{Binding EmptyHint}" />
             <Button Classes="tool primary" Content="新建 TODO" HorizontalAlignment="Center"
                     Command="{Binding NewTodoCommand}" Margin="0,4,0,0" />
           </StackPanel>

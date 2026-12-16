@@ -212,6 +212,16 @@ public sealed record TodoQueueSnapshot(
 
 public sealed record TodoEventRecord(DateTimeOffset At, string Kind, string? TodoId, string Actor, string? Data);
 
+/// <summary>
+/// TODO 聚合面板的一个工作区来源。<see cref="Label"/> 与 <c>list_workspaces</c> 同源
+/// （<c>WorkspaceLauncher.DisplayName</c>），<see cref="Path"/> 是规范化后的工作区根。
+/// </summary>
+public sealed record TodoWorkspaceSource(string Path, string Label, TodoStore Store)
+{
+    /// <summary>归属展示用：标签为空时按「未知」显示，不猜路径名。</summary>
+    public string SafeLabel => string.IsNullOrWhiteSpace(Label) ? "未知" : Label;
+}
+
 /// <summary>证据校验的单条结果。</summary>
 public sealed record TodoEvidenceCheck(
     string Kind,

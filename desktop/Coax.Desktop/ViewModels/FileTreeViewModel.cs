@@ -809,7 +809,15 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         if (parent is not null) Rescan(parent);
     }
 
-    public void CopyPathOf(FileTreeNode? node) { if (node is not null) RequestClipboardText?.Invoke(node.FullPath); }
+    public void CopyPathOf(FileTreeNode? node)
+    {
+        if (node is null) return;
+        // 复制绝对路径（Windows 反斜杠）：粘贴进终端 / 编辑器即可使用。
+        var path = node.FullPath;
+        try { path = Path.GetFullPath(path); }
+        catch (Exception) { /* 非法路径字符等：退回枚举得到的原字符串 */ }
+        RequestClipboardText?.Invoke(path);
+    }
     public void CopyRelPathOf(FileTreeNode? node)
     {
         if (node is null) return;

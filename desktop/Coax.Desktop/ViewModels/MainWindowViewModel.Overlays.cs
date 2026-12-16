@@ -260,7 +260,11 @@ public partial class MainWindowViewModel
     {
         switch (name)
         {
-            case "新会话": _ = RestartAsync(null); break;
+            case "新会话":
+                // Super 表面按当前上下文开 Super 对话；工作区表面保持原「重启当前会话」语义。
+                if (_superSurfaceActive) _ = StartSuperagentConversationAsync();
+                else _ = RestartAsync(null);
+                break;
             case "重启 agent": _ = RestartAsync(null); break;
             case "会话历史": ToggleHistory(); break;
             case "复制会话 ID": CopySessionId(null); break;

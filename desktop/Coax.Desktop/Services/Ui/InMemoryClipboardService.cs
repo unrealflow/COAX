@@ -17,5 +17,11 @@ public sealed class InMemoryClipboardService : IClipboardService
         return Task.CompletedTask;
     }
 
+    public Task<bool> TrySetTextAsync(string text)
+    {
+        SetTextAsync(text);
+        return Task.FromResult(true);
+    }
+
     public Task<string?> GetTextAsync() => Task.FromResult(Text);
 }

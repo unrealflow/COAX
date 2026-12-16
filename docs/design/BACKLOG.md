@@ -63,6 +63,33 @@
 | `elicit`（每次询问）在 ACP agent 上的可行性 | 同文 §7.2 | 待评估：需要 agent 侧实现 MCP elicitation 转发；当前默认 `allow` |
 | 非 Windows（macOS provider）下的探测与权限引导 | 同文 §7.5 | 未排期：现有探测只覆盖 Windows 桌面版安装布局 |
 
+## 2.9 Super agent 对标 Grok Build（2026-12-16）
+
+来源：`todo/2026-12-16-superagent-grok-build-parity.md`（由首轮上下文用量工作单扩写，文件名同步改为能力对标）。
+只列需要跨批次跟踪的项；MAF/自研归属与完整矩阵见该文 §4 / §5。
+
+| 项 | 来源 | 状态 |
+|---|---|---|
+| Cache 命中率行常显 + `message_delta` 输入合并 | 同文 §7 | B0，待实现 |
+| 自动上下文压缩（MAF 压缩管线 + schema v3 压缩卡） | 同文 §8 | B1，待实现 |
+| `AgentSession` 持有 / 序列化与 `ChatClientAgentOptions` 注入 | 同文 §5.3 | B0，待实现 |
+| 工具审批卡（当前基本不使用） | 同文 §6 B3 | P2，按需；与授权域同批 |
+| 命令面 P1（会话 / Automation / 工作流 / TODO / 聊天） | 同文 §6 B2 | B2，待实现 |
+| 命令面 P2（工作区 / 视图 / 终端 / 文件 / SCM / 设置） | 同文 §6 B3 | B3，按需 |
+
+## 2.10 Markdown 单控件（纯 TextLayout，2026-12-16）
+
+来源：`todo/2026-12-16-markdownview-textlayout-todo.md`。参考 `centwon/AvaloniaRichEditor`，把每条输出 / 思考正文收敛成一个自绘 `MarkdownView`。
+
+| 项 | 状态 |
+|---|---|
+| 解析器抽出（`MarkdownParser`）+ 块模型 | 未开始 |
+| 纯 `TextLayout` 排版 / 绘制 / 高度缓存 / 块起点裁剪 | 未开始 |
+| 代码围栏 / 表格 / 图片 / 公式 / Mermaid / JSON 自绘 | 未开始 |
+| 跨目标选区协调器（`ITranscriptTextTarget`）与复制格式 | 未开始 |
+| PF4 / 增量 / 分片流式对账 | 未开始 |
+| 探针 / 单测 / 内存 A/B / 无障碍收口，删除旧 `MarkdownBlock` | 未开始 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 
 | 项 | 来源 | 需要的证据 | 状态 |
@@ -91,6 +118,7 @@
 | 项 | 决定与来源 |
 |---|---|
 | dsh 本体、扩展机制、音乐面板 | 2026-11-14 用户决定；原台账四条 `not-planned` 记录，见 `done/parity-gap-backlog.md` |
+| Super agent 的 Plan/Execute 模式 | 2026-12-16 用户决定完全不实现，见 `todo/2026-12-16-superagent-grok-build-parity.md` §0 / §4。 |
 | 文件面板页签拖拽排序、分屏、Pin、Share、File History、Reopen Editor With | 依赖多窗口或编辑器组，2026-12-03 明确本轮不做，见 `done/2026-12-03-file-panel-menus-reveal.md` §1 / §5 |
 | 终端 `terminal_send` | ~~2026-11-20 设计决策第 2 条明确不做~~ → **2026-12-10 第 3 轮复核裁决作废**：总纲 §3.3 F5 要求完整 CLI 面，已实现 `terminal.send`（`HostToolBridge.TerminalTools` + `CoaxCli` 别名 + `CoaxIpcContract.Tools.TerminalSend`），旧 not-planned 决定不再适用，见 `done/2026-12-10-coax-refactor-plan.md` §10.3 第 3 轮。 |
 

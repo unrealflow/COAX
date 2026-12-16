@@ -13,13 +13,34 @@ namespace Coax.Desktop.Services.Superagent;
 /// <summary>一次 Super 回合里调用过的工具（持久化 / 回放用，输出按工具内联上限截断）。</summary>
 public sealed record SuperagentStoredTool(string Name, string Output);
 
+/// <summary>回合内一段连续内容的种类：思考 / 正文 / 工具调用。</summary>
+public enum SuperagentSegmentKind
+{
+    Thought,
+    Assistant,
+    Tool,
+}
+
+/// <summary>
+/// 回合内的顺序段（刷新回放用）。<see cref="Text"/> 对思考与正文是拼接后的整段，
+/// 对工具是输出；<see cref="Name"/> 只对工具有效，<see cref="CallId"/> 只在本轮内存里用于回填工具输出。
+/// </summary>
+public sealed record SuperagentSegment(
+    SuperagentSegmentKind Kind,
+    string Text,
+    string? Name = null,
+    string? CallId = null,
+    bool Failed = false);
+
 /// <summary>一次 Super 回合：用户请求、助手最终回复与工具摘要。<see cref="Auto"/> 标记自动继续轮（恢复时不当用户消息渲染）。</summary>
 public sealed record SuperagentTurn(
     string Prompt,
     string Reply,
     IReadOnlyList<SuperagentStoredTool> Tools,
     DateTimeOffset At,
-    bool Auto = false);
+    bool Auto = false,
+    ContextUsage? Usage = null,
+    IReadOnlyList<SuperagentSegment>? Segments = null);
 
 /// <summary>
 /// Super 全局会话的本地存储（设计文档 §3.5）：<c>%LOCALAPPDATA%\Coax\superagent\</c>。
@@ -30,7 +51,7 @@ public sealed record SuperagentTurn(
 /// </summary>
 public sealed class SuperagentStore
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
     private const int MaxNoticeKeys = 500;
 
     private static readonly object Gate = new();
@@ -82,7 +103,8 @@ public sealed class SuperagentStore
                 }
                 var when = DateTimeOffset.TryParse(Str(turn, "at"), out var parsed) ? parsed : DateTimeOffset.UtcNow;
                 var auto = turn["auto"] is JsonValue flag && flag.TryGetValue<bool>(out var isAuto) && isAuto;
-                turns.Add(new SuperagentTurn(Str(turn, "prompt") ?? "", Str(turn, "reply") ?? "", tools, when, auto));
+                turns.Add(new SuperagentTurn(Str(turn, "prompt") ?? "", Str(turn, "reply") ?? "", tools, when, auto,
+                    ReadUsage(turn["usage"] as JsonObject), ReadSegments(turn["segments"] as JsonArray)));
             }
             return turns;
         }
@@ -116,6 +138,8 @@ public sealed class SuperagentStore
                 ["tools"] = tools,
                 ["at"] = turn.At.ToString("O"),
                 ["auto"] = turn.Auto,
+                ["usage"] = WriteUsage(turn.Usage),
+                ["segments"] = WriteSegments(turn.Segments),
             });
         }
         var root = new JsonObject
@@ -138,9 +162,20 @@ public sealed class SuperagentStore
             var turn = turns[i];
             var turnChars = Math.Min(turn.Prompt.Length, SessionRuntime.MaxRowChars)
                             + Math.Min(turn.Reply.Length, SessionRuntime.MaxRowChars);
-            foreach (var tool in turn.Tools)
-                turnChars += Math.Min(tool.Output.Length, SessionRuntime.MaxToolBodyChars);
-            var turnRows = 1 + 1 + turn.Tools.Count;
+            var turnRows = 2;
+            if (turn.Segments is { Count: > 0 } segments)
+            {
+                // 新 schema：段已经按真实顺序包含思考 / 正文 / 工具，不再按 tools 重复计数。
+                turnRows += segments.Count;
+                foreach (var segment in segments)
+                    turnChars += Math.Min(segment.Text.Length, SessionRuntime.MaxRowChars);
+            }
+            else
+            {
+                turnRows += turn.Tools.Count;
+                foreach (var tool in turn.Tools)
+                    turnChars += Math.Min(tool.Output.Length, SessionRuntime.MaxToolBodyChars);
+            }
             if (keep.Count > 0 &&
                 (rows + turnRows > SessionRuntime.MaxRows || chars + turnChars > SessionRuntime.MaxRowCharsTotal))
                 break;
@@ -198,6 +233,96 @@ public sealed class SuperagentStore
     }
 
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = false };
+
+    /// <summary>回合用量落盘：只存本回合与本次调用计数，恢复时会话累计再逐回合累加。</summary>
+    private static JsonNode? WriteUsage(ContextUsage? usage)
+    {
+        if (usage is null) return null;
+        return new JsonObject
+        {
+            ["modelId"] = usage.ModelId,
+            ["inputTokens"] = usage.InputTokens,
+            ["outputTokens"] = usage.OutputTokens,
+            ["totalTokens"] = usage.TotalTokens,
+            ["cachedReadTokens"] = usage.CachedReadTokens,
+            ["reasoningTokens"] = usage.ReasoningTokens,
+            ["modelCalls"] = usage.Session?.ModelCalls,
+            ["apiDurationMs"] = usage.Session?.ApiDurationMs,
+        };
+    }
+
+    private static ContextUsage? ReadUsage(JsonObject? usage)
+    {
+        if (usage is null) return null;
+        var input = Long(usage, "inputTokens");
+        var output = Long(usage, "outputTokens");
+        var total = Long(usage, "totalTokens");
+        var cached = Long(usage, "cachedReadTokens");
+        var reasoning = Long(usage, "reasoningTokens");
+        var calls = Int(usage, "modelCalls");
+        var apiMs = Int(usage, "apiDurationMs");
+        if (input is null && output is null && total is null && cached is null && reasoning is null &&
+            calls is null && apiMs is null && Str(usage, "modelId") is null)
+            return null;
+        var session = new ContextSessionUsage(input, output, total, cached, null, reasoning, calls, apiMs, 1);
+        return new ContextUsage(Str(usage, "modelId"), input, output, total, cached, reasoning, session);
+    }
+
+    private static JsonArray? WriteSegments(IReadOnlyList<SuperagentSegment>? segments)
+    {
+        if (segments is not { Count: > 0 }) return null;
+        var array = new JsonArray();
+        foreach (var segment in segments)
+        {
+            var max = segment.Kind == SuperagentSegmentKind.Tool
+                ? SessionRuntime.MaxToolBodyChars
+                : SessionRuntime.MaxRowChars;
+            var node = new JsonObject
+            {
+                ["kind"] = KindName(segment.Kind),
+                ["text"] = Cap(segment.Text, max),
+            };
+            if (!string.IsNullOrEmpty(segment.Name)) node["name"] = segment.Name;
+            if (segment.Failed) node["failed"] = true;
+            array.Add((JsonNode)node);
+        }
+        return array;
+    }
+
+    private static IReadOnlyList<SuperagentSegment>? ReadSegments(JsonArray? array)
+    {
+        if (array is not { Count: > 0 }) return null;
+        var segments = new List<SuperagentSegment>(array.Count);
+        foreach (var node in array)
+        {
+            if (node is not JsonObject segment) continue;
+            if (ParseKind(Str(segment, "kind")) is not { } kind) continue;
+            segments.Add(new SuperagentSegment(kind, Str(segment, "text") ?? "", Str(segment, "name"),
+                null, segment["failed"] is JsonValue flag && flag.TryGetValue<bool>(out var failed) && failed));
+        }
+        return segments.Count > 0 ? segments : null;
+    }
+
+    private static string KindName(SuperagentSegmentKind kind) => kind switch
+    {
+        SuperagentSegmentKind.Thought => "thought",
+        SuperagentSegmentKind.Assistant => "assistant",
+        _ => "tool",
+    };
+
+    private static SuperagentSegmentKind? ParseKind(string? kind) => kind switch
+    {
+        "thought" => SuperagentSegmentKind.Thought,
+        "assistant" => SuperagentSegmentKind.Assistant,
+        "tool" => SuperagentSegmentKind.Tool,
+        _ => null,
+    };
+
+    private static long? Long(JsonObject node, string name) =>
+        node[name] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;
+
+    private static int? Int(JsonObject node, string name) =>
+        node[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
     private static string? Str(JsonObject node, string name) =>
         node[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;

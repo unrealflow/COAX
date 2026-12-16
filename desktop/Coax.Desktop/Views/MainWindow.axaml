@@ -1130,7 +1130,9 @@
               <!-- nx `.context-donut{height:26px;border-radius:8px;padding:0 6px;color:muted}`：
                    16×16 视框、r=6、stroke 3、rotate(-90) 的环画在 26px 高圆角热区里，
                    hover 时给 fg 10% 底（`.context-donut:hover`）。 -->
-              <Border Classes="donutHit" Width="24" ToolTip.Tip="{Binding ContextDonutTitle}">
+              <Border x:Name="ContextDonutHit" Classes="donutHit" Width="24"
+                      PointerEntered="OnContextDonutPointerEntered"
+                      PointerExited="OnContextDonutPointerExited">
                 <Canvas Width="16" Height="16" VerticalAlignment="Center">
                   <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
                   <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
@@ -3576,6 +3578,19 @@
       <ContentControl Content="{Binding QuickOpen}" ContentTemplate="{StaticResource QuickOpenTemplate}"
                       HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,88,0,0" />
     </Grid>
+
+    <!-- 输入栏上下文用量 hover 面板：与 ContextDonut 同一份 Composer.ContextPanel 快照，
+         Super 全局会话与普通会话共用（输入卡与环是同一套控件）。只读、不参与命中测试，
+         不抢输入框焦点；位置由 code-behind 按环的右缘 / 顶缘算并夹在视口内。
+         放在覆盖层之外：启动时不预装 660 行覆盖层，hover 不能依赖 OverlayHost.Content 已装载。 -->
+    <Canvas x:Name="ContextPanelLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
+      <Border x:Name="ContextUsagePopover" Classes="contextPopover" Width="340"
+              IsHitTestVisible="False"
+              Classes.shown="{Binding ContextPanelOpen}"
+              IsVisible="{Binding ContextPanelOpen}">
+        <views:ContextUsagePanel DataContext="{Binding Composer.ContextPanel}" />
+      </Border>
+    </Canvas>
 
     <!-- 覆盖层整带（遮罩 / 命令面板 / 快捷键 / 设置 / 历史 / 四个锚定弹层 / toast）
          约 660 行 XAML，首帧时全部不可见却要逐个实例化，属于纯粹的启动常数成本。

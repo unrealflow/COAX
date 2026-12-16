@@ -521,7 +521,10 @@ P1 / P2 的验收（Automation、工作流、TODO 写、聊天编辑、终端授
 
 ## 11. 未实现项清单（本批之后）
 
-- Anthropic SSE 逐字流式。
+> 2026-12-16 全面对标 Grok Build 与分批补齐见
+> `todo/2026-12-16-superagent-grok-build-parity.md`；本节只保留主文档范围内的残余。
+
+- Anthropic SSE 逐字流式（工作区未提交改动已实现，待验收后回填）。
 - P1：会话其余命令、Automation、工作流、TODO 写、聊天编辑 / 撤销。
 - P2：终端（读 / 执行）、文件写、源代码管理、工作区增删改、设置修改、视图与导航。
 - 权限卡 UI（本批不触发需授权命令，但注册表与 `PERMISSION_*` 返回码先落）。

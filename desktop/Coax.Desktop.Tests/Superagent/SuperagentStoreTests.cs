@@ -103,6 +103,33 @@ public sealed class SuperagentStoreTests : IDisposable
     }
 
     [Fact]
+    public void Segments_Round_Trip_In_Arrival_Order()
+    {
+        var store = new SuperagentStore(_root);
+        var at = DateTimeOffset.UtcNow;
+        store.SaveTurns([
+            new SuperagentTurn("问题", "答复", [], at, Segments:
+            [
+                new SuperagentSegment(SuperagentSegmentKind.Thought, "先想"),
+                new SuperagentSegment(SuperagentSegmentKind.Tool, "工具输出", "read_file"),
+                new SuperagentSegment(SuperagentSegmentKind.Assistant, "答复"),
+            ]),
+        ]);
+
+        var loaded = Assert.Single(store.LoadTurns());
+        Assert.NotNull(loaded.Segments);
+        var segments = loaded.Segments!;
+        Assert.Equal(3, segments.Count);
+        Assert.Equal(SuperagentSegmentKind.Thought, segments[0].Kind);
+        Assert.Equal("先想", segments[0].Text);
+        Assert.Equal(SuperagentSegmentKind.Tool, segments[1].Kind);
+        Assert.Equal("read_file", segments[1].Name);
+        Assert.Equal("工具输出", segments[1].Text);
+        Assert.Equal(SuperagentSegmentKind.Assistant, segments[2].Kind);
+        Assert.Equal("答复", segments[2].Text);
+    }
+
+    [Fact]
     public void Notified_Keys_Are_Deduplicated_Across_Instances()
     {
         var store = new SuperagentStore(_root);

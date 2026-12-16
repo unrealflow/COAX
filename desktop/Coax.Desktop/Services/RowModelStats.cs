@@ -9,7 +9,10 @@ public static class RowModelStats
 {
     /// <summary>一次采样的汇总；<c>Chars</c> / <c>ToolChars</c> 是字符数，<c>LedgerBytes</c> 是估算字节。</summary>
     public readonly record struct Snapshot(
-        int Sessions, int Rows, long Chars, long ToolChars, long LedgerBytes, int Realized);
+        int Sessions, int Rows, long Chars, long ToolChars, long LedgerBytes, int Realized,
+        int ToolRows = 0, int ThoughtRows = 0, int BatchRows = 0, int OtherRows = 0,
+        int BackgroundSessions = 0, int BackgroundRows = 0,
+        int Terms = 0, int TermLines = 0);
 
     private static readonly object Gate = new();
     private static Snapshot _current;

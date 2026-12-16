@@ -374,15 +374,26 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         long chars = 0;
         long toolChars = 0;
         long ledgerBytes = 0;
+        var toolRows = 0;
+        var thoughtRows = 0;
+        var batchRows = 0;
+        var otherRows = 0;
+        var backgroundSessions = 0;
+        var backgroundRows = 0;
+        var terms = 0;
+        var termLines = 0;
         var seen = new HashSet<WorkspaceState>();
         if (Host is { } host)
             foreach (var state in host.Residents.Values)
-                Accumulate(state);
-        Accumulate(_state);
+                Accumulate(state, background: !ReferenceEquals(state, _state));
+        Accumulate(_state, background: false);
 
-        RowModelStats.Update(new RowModelStats.Snapshot(sessions, rows, chars, toolChars, ledgerBytes, realized));
+        RowModelStats.Update(new RowModelStats.Snapshot(
+            sessions, rows, chars, toolChars, ledgerBytes, realized,
+            toolRows, thoughtRows, batchRows, otherRows,
+            backgroundSessions, backgroundRows, terms, termLines));
 
-        void Accumulate(WorkspaceState state)
+        void Accumulate(WorkspaceState state, bool background)
         {
             if (!seen.Add(state)) return;
             foreach (var runtime in state.Sessions)
@@ -392,7 +403,31 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                 chars += runtime.RowChars;
                 toolChars += runtime.ToolOutputChars;
                 realized += runtime.RealizedRenderRows;
+                if (background)
+                {
+                    backgroundSessions++;
+                    backgroundRows += runtime.Rows.Count;
+                }
+                foreach (var row in runtime.Rows)
+                {
+                    switch (row)
+                    {
+                        case ToolBatchRow: batchRows++; break;
+                        case ToolRow: toolRows++; break;
+                        case ThoughtRow: thoughtRows++; break;
+                        default: otherRows++; break;
+                    }
+                }
             }
+            try
+            {
+                foreach (var tab in state.Terminals)
+                {
+                    terms++;
+                    termLines += tab.Terminal.Lines.Count;
+                }
+            }
+            catch { /* 终端正在拆除：计数跳过 */ }
             if (state.Runtime is { } built)
                 foreach (var entry in built.Changes.Entries)
                     // 台账正文按 UTF-16 记账：字符数 × 2 字节（先宽化，超大条目不会溢出 int）。
@@ -560,7 +595,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         DetailsOpen = true;
         DetailsTab = 1;
 
-        NewSessionCommand = new AsyncRelayCommand(() => CreateSessionAsync(null));
+        NewSessionCommand = new AsyncRelayCommand(NewSessionInContextAsync);
         RestartCommand = new AsyncRelayCommand(() => RestartAsync(null));
         ExportCommand = new AsyncRelayCommand(ExportAsync);
         RefreshHistoryCommand = new AsyncRelayCommand(() => RefreshSessionsAsync());
@@ -2200,6 +2235,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     [ObservableProperty]
     private string _usageText = "";
+
+    /// <summary>
+    /// 输入栏上下文用量 hover 面板是否展开。视图在鼠标进入环后延迟置 true，
+    /// 移出立即置 false；浮层带按环的右缘定位（窄窗夹取 / 上方不够时翻到下方）。
+    /// </summary>
+    [ObservableProperty]
+    private bool _contextPanelOpen;
 
     // ── Inspector 头 / 详情卡（实现见 InspectorViewModel） ──
 

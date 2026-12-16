@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-15。目录按状态划分，96 篇文档：待实现 4 篇、已完成 73 篇、废弃 19 篇。
+> 最后整理：2026-12-16。目录按状态划分，102 篇文档：待实现 6 篇、已完成 77 篇、废弃 19 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 73 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 6 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 77 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 19 |
 
 本目录另有：
@@ -16,10 +16,12 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（4）
+## 2. 待实现（6）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `todo/2026-12-16-markdownview-textlayout-todo.md` | MarkdownView：纯 `TextLayout` 单控件渲染，每条输出 / 思考正文一个自绘控件，不再组合子控件 | 待实现；参考 `centwon/AvaloniaRichEditor`；25 项功能保全矩阵、M0–M7 分批与探针验收见正文 §5–§7 |
+| `todo/2026-12-16-superagent-grok-build-parity.md` | Super agent 对标 Grok Build 的能力审查与分批补齐：用量与 Cache 命中率常显、MAF 压缩管线自动压缩、`AgentSession` 底座、免费命令面 P1；工具审批降为 P2，Plan/Execute 不做 | 待实现；首轮两条需求与全面对标见正文 §0–§6；哪些用 MAF、哪些自研见 §5；根因与取证见 §2 / §7 / §8 |
 | `todo/2026-12-15-coax-superagent-single-session.md` | 单一全局 Super agent 会话：唯一使用 MAF；工作区列表上方入口、TODO NeedsYou 监视、派发创建普通 Grok ACP 会话 | 产品决策已逐项确认；B0–B6、TODO/Automation 查询创建、`todoId` 绑定执行、主面板路由已落地；`web_search` 与 P1/P2 命令面待补。旧的多 Ticket 方案归档为 deprecated |
 | `todo/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面分批补全：P0 基础闭环、P1 免费域、P2 Coax UI 与授权域 | P0 已落地（14 工具 + `todoId` 绑定 + TODO/Automation 查询创建）；`web_search` 与 P1/P2 待补 |
 | `todo/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，翻页与行物化重构 | P1 未完成；P2 M1–M8 + 折叠思考切片已落地、RenderRow 未开始；P3 文本分片快路径部分落地；P4 工具正文 >128K 落盘、终端/图片/合成未完成（§7.10 / §7.11 / §7.12 / §7.13） |
@@ -29,10 +31,14 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（73）
+## 3. 已完成（77）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-15-todo-panel-cross-workspace-aggregation.md` | TODO 面板改为跨工作区聚合：每行显式工作区胶囊（label 与 `list_workspaces` 同源）、工作区 / 状态筛选可叠加、单工作区读取失败可见、合并顺序稳定 | `todo-aggregate` 探针 7/7（13 行 / 3 工作区、失败横幅与顺序稳定有读数）；`mainpanel` 15/15；聚合单测 6/6；全量 599 通过 + 1 项与本次无关的 MCP 环境失败；列表每刷新按工作区各读一次 `queue.json` |
+| `done/2026-12-15-superagent-reasoning-streaming.md` | Super agent 思考 / 正文接真 SSE 增量交付；回合内按到达顺序持久化思考 / 工具 / 正文段，刷新完整回放 | 单测 146 通过；`superagent` 探针 18/18（`SA4/thought-stream` thoughtWhileBusy=True）；真实第三方端点未跑 |
+| `done/2026-12-15-composer-reasoning-effort-config-options.md` | Chat 输入栏 REASONING EFFORT 取值域改由 ACP `configOptions` 驱动（模型元数据兜底），切换走 `set_config_option(reasoning_effort)` | mock 全量：MODEL `items=3` + EFFORT `items=5` 同排内联、`sel=high`；build 0/0、Composer VM 单测 11 通过；真机点选未做 |
+| `done/2026-12-15-file-tree-copy-path.md` | 文件浏览器右键「复制路径」：改为带重试的剪贴板写入 + 失败 toast；根级与子目录文件走同一路径，复制绝对路径 | `ui-surface` 23/23；`71-ui.probe.txt` 根级 `.gitattributes`、子目录 `.git\COMMIT_EDITMSG` 与失败提示三条 ok=True；OS 剪贴板在本会话被系统级占用（进程外 `Get-Clipboard` 也失败），探针用 `InMemoryClipboardService` 验证链路 |
 | `done/2026-12-15-todo-complete-http-default.md` | TODO 上报默认走宿主工具桥纯 HTTP（`todo_complete` / `todo_block` / `todo_note`），并修复 AOT 包缺 `Coax.AcpHost.exe` 导致 MCP 端点全挂 | dev 隐藏桌面实测 `/call` 完成 + `todo_note`，队列 `done`；`publish-aot.ps1 -SkipMockAgent` 旁路发布含宿主；运行中旧包需重建重启；单测未运行（用户要求） |
 | `done/2026-12-15-coax-main-panel-routing.md` | TODO / 自动化页从 ZIndex 覆盖层改为主面板路由：互斥、右栏释放列宽、页面占中栏、42px 标题条 + 窗口三钮、导航回 Conversation | `mainpanel` 15/15、`superagent` 16/16、`ui-surface` 20/20；相关单测 138 通过；窄窗 1024/980 与切工作区重绑有读数；真实模型与标题拖动未验证 |
 | `done/2026-12-14-coax-todo-autopilot.md` | 工作区 TODO 自动驾驶：持久队列 + 串行调度 + 自有会话 + 宿主证据复核 + MCP `chatacp-todo` + 顶层页面 | build 0/0；desktop 337 单测全绿；mock 真实宿主种三条 TODO 截图与快照核对；AOT P/Invoke、真 Grok 端到端与窄窗目视未验证（§23） |

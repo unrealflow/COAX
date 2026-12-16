@@ -20,6 +20,9 @@ namespace Coax.Desktop.ViewModels;
 public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 {
     private readonly TodoStore _store;
+    private readonly TodoWorkspaceSource _selfSource;
+    private readonly Func<IReadOnlyList<TodoWorkspaceSource>>? _workspaces;
+    private readonly Func<string?>? _currentWorkspace;
     private readonly Func<TodoAutopilot?> _autopilot;
     private readonly Action<string>? _openSession;
     private readonly Action? _close;
@@ -30,9 +33,15 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public TodoPageViewModel(TodoStore store, Func<TodoAutopilot?> autopilot,
         Action<string>? openSession = null, Action? close = null,
-        IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
+        IUiDispatcher? ui = null, IUiScheduler? scheduler = null,
+        Func<IReadOnlyList<TodoWorkspaceSource>>? workspaces = null,
+        Func<string?>? currentWorkspace = null)
     {
         _store = store;
+        _selfSource = new TodoWorkspaceSource(store.WorkspacePath,
+            WorkspaceLauncher.DisplayName(store.WorkspacePath), store);
+        _workspaces = workspaces;
+        _currentWorkspace = currentWorkspace;
         _autopilot = autopilot;
         _openSession = openSession;
         _close = close;
@@ -194,7 +203,48 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public bool HasDone => Done.Count > 0;
 
-    public bool IsEmpty => !HasNeedsYou && !HasRunning && !HasPending;
+    /// <summary>筛完后没有任何条目（已完成也算）：显示空态文案。</summary>
+    public bool IsEmpty => !HasNeedsYou && !HasRunning && !HasPending && !HasDone;
+
+    /// <summary>当前是否套了工作区或状态筛选（空态文案据此区分「本来就没有」与「被筛掉」）。</summary>
+    public bool IsFiltered => WorkspaceFilterIndex > 0 || StatusFilterIndex > 0;
+
+    [ObservableProperty]
+    private string _emptyTitle = "队列为空";
+
+    [ObservableProperty]
+    private string _emptyHint = "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管（agents.json todoAutopilot.enabled）。";
+
+    // ── 筛选（纯前端可见性；读取始终覆盖全部工作区） ──
+
+    /// <summary>工作区筛选项：前两项固定（全部 / 仅当前），其后是各工作区 label（与工作区清单一致）。</summary>
+    public ObservableCollection<string> WorkspaceFilters { get; } = ["全部工作区", "仅当前工作区"];
+
+    /// <summary>具体工作区筛选项对应的规范化路径，下标 = <see cref="WorkspaceFilterIndex"/> - 2。</summary>
+    private readonly List<string> _workspaceFilterPaths = [];
+
+    [ObservableProperty]
+    private int _workspaceFilterIndex;
+
+    /// <summary>筛选清单重建中：索引回填不再触发一次整表 Refresh。</summary>
+    private bool _rebuildingFilters;
+
+    public ObservableCollection<string> StatusFilters { get; } =
+        ["全部状态", "待做", "进行中", "需你处理", "已完成"];
+
+    [ObservableProperty]
+    private int _statusFilterIndex;
+
+    partial void OnWorkspaceFilterIndexChanged(int value)
+    {
+        if (_rebuildingFilters) return;
+        Refresh();
+    }
+
+    partial void OnStatusFilterIndexChanged(int value) => Refresh();
+
+    /// <summary>筛前条目总数（判断空态是「本来就没有」还是「被筛掉」）。</summary>
+    private int _totalUnfiltered;
 
     public string DoneHeader => $"已完成 ({Done.Count})";
 
@@ -216,22 +266,59 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private void Refresh()
     {
         if (_frozen) return;
-        var snapshot = _store.Load();
-        LoadErrorText = snapshot.LoadError ?? "";
+        var current = CurrentWorkspacePath();
+        var sources = OrderedSources(Sources(out var providerError));
+        RebuildWorkspaceFilters(sources);
+
+        var errors = new List<string>();
+        if (providerError is { Length: > 0 })
+            errors.Add("工作区清单读取失败：" + providerError);
+
         var autopilot = _autopilot();
+        var all = new List<TodoRowViewModel>();
+        foreach (var source in sources)
+        {
+            TodoQueueSnapshot snapshot;
+            try
+            {
+                snapshot = source.Store.Load();
+            }
+            catch (Exception ex)
+            {
+                // 单个工作区读失败不能拖垮整页：记下来，继续读其它工作区。
+                errors.Add($"{source.SafeLabel}：{ex.Message}");
+                continue;
+            }
+            if (snapshot.LoadError is { Length: > 0 } error)
+                errors.Add($"{source.SafeLabel}：{error}");
+            var isCurrent = SamePath(source.Path, current);
+            foreach (var item in snapshot.Items)
+                all.Add(new TodoRowViewModel(item, isCurrent ? autopilot : null, source, isCurrent));
+        }
+
+        _totalUnfiltered = all.Count;
+        LoadErrorText = string.Join("\n", errors);
+        StatsText = BuildStats(all, sources.Count, errors.Count);
+
+        // 确定且稳定的顺序：工作区（label → 路径）→ 工作区内 order → 更新时间（新在前）→ id 兜底。
+        // 分区按状态分组；同一分组内保持这份顺序，因此多次刷新之间不会抖动。
+        var ordered = all
+            .Where(MatchesWorkspaceFilter)
+            .Where(MatchesStatusFilter)
+            .OrderBy(row => row.WorkspaceLabel, WorkspaceLauncher.NameComparer)
+            .ThenBy(row => row.WorkspacePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(row => row.Order)
+            .ThenByDescending(row => row.Item.UpdatedAt)
+            .ThenBy(row => row.Id, StringComparer.Ordinal)
+            .ToList();
+
         NeedsYou.Clear();
         Running.Clear();
         Pending.Clear();
         Done.Clear();
-        var ordered = snapshot.Items
-            .OrderBy(i => i.Status is TodoStatus.Done ? 1 : 0)
-            .ThenBy(i => i.Order)
-            .ThenBy(i => i.CreatedAt)
-            .ToList();
-        foreach (var item in ordered)
+        foreach (var row in ordered)
         {
-            var row = new TodoRowViewModel(item, autopilot);
-            switch (item.Status)
+            switch (row.Status)
             {
                 case TodoStatus.Running:
                     Running.Add(row);
@@ -240,23 +327,144 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                     Done.Add(row);
                     break;
                 default:
-                    if (TodoNeedsYou.IsNeedsYou(item.Status)) NeedsYou.Add(row);
+                    if (TodoNeedsYou.IsNeedsYou(row.Status)) NeedsYou.Add(row);
                     else Pending.Add(row);
                     break;
             }
         }
-        StatsText = snapshot.LoadError is null ? snapshot.Stats.Summary : "队列不可用（已隔离）";
+        var hiddenByFilter = _totalUnfiltered > 0 && ordered.Count == 0;
+        EmptyTitle = hiddenByFilter ? "没有匹配的 TODO" : "队列为空";
+        EmptyHint = hiddenByFilter
+            ? "当前工作区 / 状态筛选下没有条目；切回「全部状态」或「全部工作区」可看到其它条目。"
+            : "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管（agents.json todoAutopilot.enabled）。";
         OnPropertyChanged(nameof(HasNeedsYou));
         OnPropertyChanged(nameof(HasRunning));
         OnPropertyChanged(nameof(HasPending));
         OnPropertyChanged(nameof(HasDone));
         OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(IsFiltered));
         OnPropertyChanged(nameof(HasLoadError));
         OnPropertyChanged(nameof(DoneHeader));
         OnPropertyChanged(nameof(NeedsYouHeader));
         OnPropertyChanged(nameof(RunningHeader));
         OnPropertyChanged(nameof(PendingHeader));
         RefreshHeader();
+    }
+
+    // ── 跨工作区来源与筛选 ──
+
+    /// <summary>
+    /// 聚合来源：窗口注入的工作区清单；没有注入（单工作区调用方）或清单为空时退回本页的 store。
+    /// 这里不新增数据源，只读各工作区既有的 <see cref="TodoStore"/>。
+    /// </summary>
+    private IReadOnlyList<TodoWorkspaceSource> Sources(out string? providerError)
+    {
+        providerError = null;
+        if (_workspaces is { } provider)
+        {
+            try
+            {
+                var list = provider();
+                if (list.Count > 0) return list;
+                providerError = "窗口未返回任何工作区";
+            }
+            catch (Exception ex)
+            {
+                providerError = ex.Message;
+            }
+        }
+        return [_selfSource];
+    }
+
+    private static List<TodoWorkspaceSource> OrderedSources(IReadOnlyList<TodoWorkspaceSource> sources) =>
+        sources
+            .OrderBy(source => source.SafeLabel, WorkspaceLauncher.NameComparer)
+            .ThenBy(source => source.Path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private string CurrentWorkspacePath() =>
+        _currentWorkspace?.Invoke() is { Length: > 0 } path ? path : _selfSource.Path;
+
+    private static bool SamePath(string left, string right) =>
+        left.Length > 0 && right.Length > 0 &&
+        string.Equals(left.TrimEnd('\\', '/'), right.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 重建工作区筛选项并保住用户当前的选择（按路径找回）：读取语义不随筛选变化。
+    /// 回填索引时置 <see cref="_rebuildingFilters"/>，避免再触发一次 Refresh。
+    /// </summary>
+    private void RebuildWorkspaceFilters(IReadOnlyList<TodoWorkspaceSource> sources)
+    {
+        var mode = WorkspaceFilterIndex;
+        string? selectedPath = mode >= 2 && mode - 2 < _workspaceFilterPaths.Count
+            ? _workspaceFilterPaths[mode - 2]
+            : null;
+
+        _workspaceFilterPaths.Clear();
+        var labels = new List<string>(2 + sources.Count) { "全部工作区", "仅当前工作区" };
+        foreach (var source in sources)
+        {
+            _workspaceFilterPaths.Add(source.Path);
+            labels.Add(source.SafeLabel);
+        }
+        if (!LabelsEqual(WorkspaceFilters, labels))
+        {
+            WorkspaceFilters.Clear();
+            foreach (var label in labels) WorkspaceFilters.Add(label);
+        }
+
+        var index = mode;
+        if (mode >= 2)
+        {
+            index = 0;
+            if (selectedPath is not null)
+            {
+                var slot = _workspaceFilterPaths.FindIndex(path =>
+                    string.Equals(path, selectedPath, StringComparison.OrdinalIgnoreCase));
+                if (slot >= 0) index = slot + 2;
+            }
+        }
+        if (index != WorkspaceFilterIndex)
+        {
+            _rebuildingFilters = true;
+            try { WorkspaceFilterIndex = index; }
+            finally { _rebuildingFilters = false; }
+        }
+    }
+
+    private static bool LabelsEqual(IReadOnlyList<string> current, IReadOnlyList<string> next)
+    {
+        if (current.Count != next.Count) return false;
+        for (var i = 0; i < next.Count; i++)
+            if (!string.Equals(current[i], next[i], StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    private bool MatchesWorkspaceFilter(TodoRowViewModel row)
+    {
+        var index = WorkspaceFilterIndex;
+        if (index <= 0) return true;
+        if (index == 1) return row.IsCurrentWorkspace;
+        var slot = index - 2;
+        return slot < _workspaceFilterPaths.Count &&
+               SamePath(row.WorkspacePath, _workspaceFilterPaths[slot]);
+    }
+
+    private bool MatchesStatusFilter(TodoRowViewModel row) => StatusFilterIndex switch
+    {
+        1 => row.Status is TodoStatus.Pending or TodoStatus.Paused,
+        2 => row.Status == TodoStatus.Running,
+        3 => TodoNeedsYou.IsNeedsYou(row.Status),
+        4 => row.Status == TodoStatus.Done,
+        _ => true,
+    };
+
+    private static string BuildStats(IReadOnlyList<TodoRowViewModel> rows, int workspaceCount, int failedCount)
+    {
+        var text = TodoQueueStats.Of(rows.Select(row => row.Item)).Summary;
+        if (workspaceCount > 1) text += $" · {workspaceCount} 个工作区";
+        if (failedCount > 0) text += $" · {failedCount} 个读取失败";
+        return text;
     }
 
     private void RefreshHeader()
@@ -346,7 +554,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private async Task RetryAsync(TodoRowViewModel? row)
     {
         if (row is null) return;
-        var error = await WriteAsync(store => { store.Requeue(row.Id, out var e); return e; });
+        var error = await WriteAsync(StoreOf(row), store => { store.Requeue(row.Id, out var e); return e; });
         StatusText = error ?? $"已重新入队 {row.ShortId}（按顺序等待接管）";
     }
 
@@ -354,7 +562,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private async Task CancelTodoAsync(TodoRowViewModel? row)
     {
         if (row is null) return;
-        var error = await WriteAsync(store => store.Cancel(row.Id, "user") ? null : "取消失败");
+        var error = await WriteAsync(StoreOf(row), store => store.Cancel(row.Id, "user") ? null : "取消失败");
         StatusText = error ?? $"已取消 {row.ShortId}";
     }
 
@@ -362,7 +570,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private async Task DeleteTodoAsync(TodoRowViewModel? row)
     {
         if (row is null) return;
-        var error = await WriteAsync(store => { store.DeleteTodo(row.Id, out var e); return e; });
+        var error = await WriteAsync(StoreOf(row), store => { store.DeleteTodo(row.Id, out var e); return e; });
         StatusText = error ?? $"已删除 {row.ShortId}";
     }
 
@@ -375,7 +583,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private async Task MoveAsync(TodoRowViewModel? row, int delta)
     {
         if (row is null) return;
-        var items = _store.Load().Items
+        // 排序在归属工作区内进行：别的工作区的 order 不改动。
+        var store = StoreOf(row);
+        var items = store.Load().Items
             .Where(i => i.Status is TodoStatus.Pending or TodoStatus.Paused)
             .OrderBy(i => i.Order).ThenBy(i => i.CreatedAt).ToList();
         var index = items.FindIndex(i => i.Id == row.Id);
@@ -387,11 +597,11 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         (items[index].Order, items[target].Order) = (items[target].Order, items[index].Order);
         var moved = items[index];
         var neighbour = items[target];
-        var error = await WriteAsync(store =>
+        var error = await WriteAsync(store, s =>
         {
-            if (!store.UpdateTodo(moved.Id, item => item.Order = moved.Order, out var first))
+            if (!s.UpdateTodo(moved.Id, item => item.Order = moved.Order, out var first))
                 return first ?? "顺序写入失败";
-            if (!store.UpdateTodo(neighbour.Id, item => item.Order = neighbour.Order, out var second))
+            if (!s.UpdateTodo(neighbour.Id, item => item.Order = neighbour.Order, out var second))
                 return second ?? "顺序写入失败";
             return null;
         });
@@ -413,6 +623,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     [ObservableProperty]
     private string _editingId = "";
+
+    /// <summary>正在编辑的条目所属队列（聚合面板里可能不是本工作区）；null = 本工作区。</summary>
+    private TodoStore? _editingStore;
 
     [ObservableProperty]
     private string _draftTitle = "";
@@ -444,6 +657,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private void NewTodo()
     {
         EditingId = "";
+        _editingStore = null;
         DraftTitle = "";
         DraftBody = "";
         DraftAcceptance = "";
@@ -460,6 +674,8 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (row is null) return;
         var item = row.Item;
         EditingId = item.Id;
+        // 编辑跨工作区的条目必须写回它自己的队列。
+        _editingStore = StoreOf(row);
         DraftTitle = item.Title;
         DraftBody = item.Body;
         DraftAcceptance = item.Acceptance ?? "";
@@ -495,7 +711,8 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         {
             var id = EditingId;
             var order = Math.Max(0, DraftOrder);
-            error = await WriteAsync(store => store.UpdateTodo(id, item =>
+            var target = _editingStore ?? _store;
+            error = await WriteAsync(target, store => store.UpdateTodo(id, item =>
             {
                 item.Title = title;
                 item.Body = body;
@@ -508,7 +725,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         else
         {
             var order = Math.Max(0, DraftOrder);
-            error = await WriteAsync(store =>
+            error = await WriteAsync(_store, store =>
             {
                 if (!store.AddTodo(title, body, acceptance, checks, order, TodoOrigin.Manual,
                         out _, out var e)) return e ?? "写入失败";
@@ -674,10 +891,13 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     // ── 工具 ──
 
-    private async Task<string?> WriteAsync(Func<TodoStore, string?> op)
+    /// <summary>该行归属工作区的队列；没有来源信息（单工作区调用）时退回本工作区。</summary>
+    private TodoStore StoreOf(TodoRowViewModel row) => row.Source?.Store ?? _store;
+
+    private async Task<string?> WriteAsync(TodoStore store, Func<TodoStore, string?> op)
     {
         string? error = null;
-        await Task.Run(() => error = op(_store));
+        await Task.Run(() => error = op(store));
         Refresh();
         return error;
     }

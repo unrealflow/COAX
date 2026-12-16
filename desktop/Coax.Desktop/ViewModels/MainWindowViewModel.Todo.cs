@@ -62,6 +62,40 @@ public sealed partial class MainWindowViewModel
     /// <summary>TODO 页是否占据主区：派生自主面板（窗口级，不再按工作区写盘）。</summary>
     public bool TodoPageOpen => CurrentMainPanel == MainPanel.Todo;
 
+    /// <summary>聚合视图的队列缓存：已驻留工作区复用它的 <c>state.TodoStore</c>，其余按需建一份。</summary>
+    private readonly Dictionary<string, TodoStore> _todoStores = new(StringComparer.OrdinalIgnoreCase);
+
+    private TodoStore TodoStoreForWorkspace(string path)
+    {
+        if (string.Equals(path, _state.Cwd, StringComparison.OrdinalIgnoreCase)) return _state.TodoStore;
+        if (Host is { } host && host.Residents.TryGetValue(path, out var resident)) return resident.TodoStore;
+        if (_todoStores.TryGetValue(path, out var cached)) return cached;
+        var store = new TodoStore(path, log: message => AddLog(message, "todo"));
+        _todoStores[path] = store;
+        return store;
+    }
+
+    /// <summary>
+    /// TODO 面板的全系统工作区来源。行集与 <c>list_workspaces</c> 相同（工作区清单 + 驻留 + 当前），
+    /// label 同源 <c>WorkspaceLauncher.DisplayName</c>，每次刷新重读，改名即时生效。
+    /// </summary>
+    internal IReadOnlyList<TodoWorkspaceSource> TodoWorkspaceSources()
+    {
+        var rows = Workspaces;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<TodoWorkspaceSource>(rows.Count + 1);
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrWhiteSpace(row.Path) || !seen.Add(row.Path)) continue;
+            list.Add(new TodoWorkspaceSource(row.Path, WorkspaceLauncher.DisplayName(row.Path),
+                TodoStoreForWorkspace(row.Path)));
+        }
+        var current = _state.Cwd;
+        if (current.Length > 0 && seen.Add(current))
+            list.Add(new TodoWorkspaceSource(current, WorkspaceLauncher.DisplayName(current), _state.TodoStore));
+        return list;
+    }
+
     /// <summary>按需建当前工作区的 TODO 页视图模型；首次打开页面才有实例。</summary>
     private void EnsureTodoPage()
     {
@@ -76,7 +110,8 @@ public sealed partial class MainWindowViewModel
             _state.TodoPage = new TodoPageViewModel(_state.TodoStore,
                 () => _state.Runtime?.Autopilot,
                 id => Post(() => CliActivateSession(id)),
-                CloseTodoPage, _ui, _scheduler);
+                CloseTodoPage, _ui, _scheduler,
+                TodoWorkspaceSources, () => _state.Cwd);
         }
         OnPropertyChanged(nameof(TodoPage));
     }

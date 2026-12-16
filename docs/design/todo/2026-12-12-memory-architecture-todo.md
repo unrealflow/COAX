@@ -590,3 +590,71 @@ P2–P5 按阶段推进：
   - `dotnet test desktop/Coax.Desktop.Tests` → 210/210；`HibernationTests` 不再断言工作集下降，保留托管堆下降 ≥6 MB、行释放与唤醒重载。
   - 探针：`a11y -Full` 2/2、`md-cards -Full` 5/5、`ui-surface -Full` 20/20；`fold -Full` 35/35（含 `tool.click.collapse`，`rowTopΔ=0.0`；此前 34/35 的 +120 是探针在视口外点击引起的补偿位移，已改为表头精确落位后点击）。
 - 未验证：连续 10 分钟「无人为压低常驻」的缺页 / `pwsp` 曲线；真实 agent 长跑峰值 `priv`。
+
+## 9. 2026-12-16 复核：按收益排序的优化项
+
+> 口径：`%LOCALAPPDATA%\Coax\logs\memory-20261215.log`（21:57 起）与 `memory-20261216.log`（至 09:57），
+> 同一进程约 12-15 20:57 启动、12-16 10:26 换新实例。`priv` 为唯一验收口径，`ws` / `pwsp` 只作观测。
+> 本节收益均为预估，落地后按同一口径复测；未复测前 P5 保持「未完成」。
+
+### 9.1 复核读数
+
+| 项 | 数值 | 备注 |
+|---|---|---|
+| `priv` 峰值 / 稳态 | 712 / 625–684 MB | 峰值在 12-15 23:57 载入会话时，全部高于 P5 的 600 MB 门槛 |
+| `comm` = `heap` | 300–305 MB | 稳态；`gap=0` |
+| 原生部分（`priv − comm`） | 308–379 MB（稳态 325–379） | 占稳态 `priv` 的 52–55 % |
+| 行模型 | 8 会话 / 1899 行 / 4.92 M 字符 | 行壳预算 4 KB/行（合计约 7.6 MB）；`heap` 构成见 §9.4 |
+| `frag` | 0–3 MB，载入时 30 MB | P5 门槛 60 MB |
+| 缺页 | 60–116 /s | P0 / P4 门槛 1.5–2k/s |
+| 空闲增长 | 00:57→09:57 `priv` 684→631，行 / 字符计数不变 | 本窗口未复现 1 GB，未发现持续增长 |
+
+载入成本：21:57→00:57 字符 0.55 M→4.92 M，`priv` +214 MB、`comm` +143 MB；
+其中 22:57→23:57 单小时 `priv` +230 MB、`comm` +175 MB、`frag` 9→30 MB，随后收尾回收 `comm` 44 MB、`frag` 归零。
+
+### 9.2 优化项（按预估收益排序）
+
+**① 原生常驻归因与收口（P4）——预估收益最大**
+
+- 证据：`priv − comm` 稳态 325–379 MB，是 600 MB 门槛剩余 31–112 MB 空间的主要对手；P4 的终端回滚、图片纹理、合成面与后端 A/B 均未落地。
+- 动作：真实宿主开启 `COAX_START_TRACE` 跑一次含图片与长终端的会话，读 `MemoryGuard.Attribution()` 的 `big=` 区段；按区段最小化（图片解码位图池化与释放时机、终端回滚按行窗口、WARP 与 GPU 合成面 A/B）。
+- 预估收益：未归因前不给目标值；每回收 100 MB 直接体现在峰值 `priv`。
+- 验收：同一会话改动前后 `priv` 峰值与 p95、`big=` 区段对照。
+
+**② 行模型原语化（P2）——量级待取证（原「180 MB」预估作废）**
+
+- 证据：行壳预算 `SessionMemoryBudget.RowObjectBytes = 4 KB/行`，1899 行合计约 7.6 MB；已实现渲染行才按 `RowRenderBytes = 63 KB` 计（`realized=17`）。因此稳态 `heap=300 MB` 的主体不在行壳，存活对象构成未知。
+- 已排除的口径：`heap` 是 GC 上一次回收后的堆大小，只能证明「托管侧有 300 MB」，不能证明 300 MB 都是行模型；按 4.92 M 字符折算的 64 B/字符只能当上界。
+- 动作：先用 IL 开发实例 + `dotnet-gcdump` 取存活对象构成（AOT 进程无诊断 IPC，2026-12-16 实测 `dotnet-gcdump collect` 30 s 超时），按类型排名决定是否仍需行模型原语化；未取得构成前不改数据模型。
+- 预估收益：待取证，不再写死数字。
+- 验收：`RowMemoryTests` + 首屏 `heap` 探针读数、滚动 16 ms。
+
+**③ 会话驻留策略——量级待取证**
+
+- 证据：`RowModelStats` 汇总所有工作区驻留实例的行（`ViewModels/MainWindowViewModel.cs` 377–395），启动即载入 8 个会话；22:57→23:57 单小时载入 4 个会话带来 `priv` +230 MB。
+- 口径修正：行壳只有 4 KB/行，单纯释放后台会话的行最多回收几 MB；主要是每行还持有工具正文（≤64 K 内联 + 128 K 存储阈值）、diff（≤200 K）与终端缓冲，收益按这些正文计。
+- 动作：只让活跃工作区持有行模型；非活跃工作区休眠时释放行、保留索引与游标，切回时按视口重建。
+- 预估收益：待取证；以行壳口径的「100 MB」预估作废。
+- 验收：冷启动首小时 `sessions/rows/chars` 与 `priv` 对照；切工作区后 rows 下降、切回首帧 ≤16 ms。
+
+**④ LOH 与缺页（收益未定，先做 A/B）**
+
+- 证据：载入小时 `frag` 9→30 MB、`comm` +175 MB；09:57 出现 `ws` +315 MB、`pwsp` +215 MB 而 `priv` 仅 +6 MB 的换入尖峰，归因未验证。
+- 动作：`System.GC.ConserveMemory` 9 与 7 的真实会话 A/B（它只控制 GC 归还空闲托管页的积极性，与已禁止的 `TrimWorkingSet` / `EmptyWorkingSet` 无关；降档仅作缺页归因，若 `priv` 上升则不采用）；移除 `LOHThreshold` 补丁后 `frag` / `comm` 对照；归因 09:57 的映射页换入。
+- 预估收益：主要改善 `frag`、缺页与 CPU，`priv` 收益小，排在①②③之后。
+
+### 9.3 验收口径补充
+
+- 小时记录本身证明不了「采样瞬间之外的峰值」，但 `privPeak` / `wsPeak` 是进程自带的启动以来峰值，可直接当 P5 的峰值口径；区间内分布仍需 `COAX_MEM_LOG_INTERVAL_MS=30000` 的秒级采样。
+- 上述 ①②③ 均为结构性收益预估，须用同一条真实会话产出改动前后对照表，写入 `docs/design/` 后再改 P5 状态。
+
+### 9.4 执行状态（2026-12-16）
+
+- 已落地：小时日志的行尾诊断段（`MemoryLog`，输出频率仍为每小时一条）：
+  - 行模型拆分：`toolRows / thoughtRows / batchRows / otherRows`、`bgSessions / bgRows`、`terms / termLines`。
+  - 进程：`privPeak / wsPeak`（EX2 `PeakPagefileUsage` / `PeakWorkingSetSize`，进程启动以来精确峰值）、`threads / handles / cpuSec`、`gc=0/1/2`、`alloc`。
+  - 图片：`imgCache=entries/MB/hits/misses`、`imgDecode=decodes/offscreen/evictions/holds/blocked`（`ImageDecoder` 既有计数）。
+  - 原生：`big=个数/合计MB 各段`（≥16 MB 私有提交区段，按大小降序，最多 32 段）。
+- 验证：`build.ps1 -Dev -Fast -NoKill` exit 0（0 warning / 0 error）；`RowModelStatsTests` 3/3；mock 实例以 `COAX_MEM_LOG_INTERVAL_MS=1000` 写临时目录，13 行字段完整（例：`priv=341 ... big=3/161 129,16,16`），`err.txt` 0 字节。
+- 取证限制：当前运行实例正是本会话宿主，不能为取证结束它；AOT 进程无诊断 IPC，`dotnet-gcdump collect` 实测 30 s 超时。新字段与真实会话读数要等下次重启后才有；② 的存活对象排名仍需 IL 开发实例取一次。
+- 执行顺序：④（GC 参数 A/B，便宜）→ ①（`big=` 定向原生）→ ②（存活对象构成，决定是否重构）→ ③（后台驻留）。每步只保留经同一会话对照证实为正的改动；未取证前不改数据模型、不改产品档位。

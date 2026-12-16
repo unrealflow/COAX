@@ -130,6 +130,30 @@
     <Setter Property="Padding" Value="9,6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
+
+  <!-- 筛选器：横向 ListBox，选中项加底；不画滚动条。自动化页与 TODO 页共用。 -->
+  <Style Selector="ListBox.filterBox">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem">
+    <Setter Property="Padding" Value="10,5" />
+    <Setter Property="Margin" Value="0,0,4,0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem:selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg16}" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+  </Style>
   <Style Selector="ComboBox.field">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="MinHeight" Value="30" />

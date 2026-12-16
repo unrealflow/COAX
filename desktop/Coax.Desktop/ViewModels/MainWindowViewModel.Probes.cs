@@ -835,13 +835,9 @@ public partial class MainWindowViewModel
             AddAction("已加入对话：" + Path.GetFileName(file), "chat", "已插入文件引用");
         });
         // 右键「复制路径 / 复制相对路径」：原实现只发事件、全仓没有订阅方，
-        // 菜单点了没有任何效果（真 bug）。这里落到进程级剪贴板实现上。
-        state.FileTree.RequestClipboardText += text => Post(() =>
-        {
-            if (string.IsNullOrEmpty(text)) return;
-            _ = Coax.Desktop.Services.UiDefaults.CopyPaste.SetTextAsync(text);
-            AddAction("已复制：" + text, "files", "已复制路径");
-        });
+        // 菜单点了没有任何效果（真 bug）。这里落到进程级剪贴板实现上，
+        // 带重试与失败提示：剪贴板被其它进程占用时不能静默。
+        state.FileTree.RequestClipboardText += text => Post(() => _ = CopyFileTreeTextAsync(text));
         // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
         state.FileTree.FileOpened += file => Post(() =>
         {
@@ -855,6 +851,23 @@ public partial class MainWindowViewModel
             FileViewer.Open(file);
             OpenFilesTab();
         });
+    }
+
+    /// <summary>
+    /// 文件树的复制族（绝对路径 / 相对路径）：带重试地写剪贴板；失败弹 toast，
+    /// 不再出现「菜单点了、剪贴板没变」的静默状态。
+    /// </summary>
+    private async Task CopyFileTreeTextAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var copied = await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true);
+        if (copied)
+        {
+            AddAction("已复制：" + text, "files", "已复制路径");
+            return;
+        }
+        AddAction("复制路径失败：" + text, "files", "");
+        ShowToast("复制路径失败：剪贴板被其它程序占用或不可用，请重试");
     }
 
     /// <summary>首次用到查看器时接线（幂等）。</summary>

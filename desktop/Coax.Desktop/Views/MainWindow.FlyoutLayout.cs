@@ -216,6 +216,7 @@ public partial class MainWindow : Window
         foreach (var name in new[]
                  {
                      "CreateWorkerPopover", "WorkerHeadMenu", "HistoryPopover", "ThemeMenuPopover",
+                     "ContextUsagePopover",
                  })
         {
             if (Flyout(name) is not { } flyout) continue;
@@ -246,6 +247,7 @@ public partial class MainWindow : Window
         _vm.NoteRealizedTranscriptRows(CountRealizedTranscriptRows());
         if (_vm.IsCreateWorkerOpen || _vm.IsWorkerMenuOpen || _vm.HistoryOpen || _vm.ThemeMenuOpen)
             PlaceFlyouts();
+        if (_vm.ContextPanelOpen) PlaceContextPanel();
     }
 
     private TranscriptVirtualizingPanel? _transcriptPanel;
@@ -811,6 +813,86 @@ public partial class MainWindow : Window
             PlaceFlyoutBeside(Flyout("ThemeMenuPopover"),
                 PickAnchor("ThemeButton"));
         }
+        if (_vm.ContextPanelOpen) PlaceContextPanel();
+    }
+
+    // ── 输入栏上下文用量 hover 面板 ──
+    //
+    // ChatACP 的 `.donut-wrap` 在鼠标进入时立即开、移出立即关；这里给开启加 140 ms 的
+    // 「停留」延迟，指针只是掠过时不弹层。面板本身 IsHitTestVisible=False，不开新窗口、
+    // 不抢焦点，也不会让 donut 收到假的 PointerExited。
+    private DispatcherTimer? _contextPanelTimer;
+    private Border? _contextDonutAnchor;
+    private bool _contextDonutHovered;
+
+    private void OnContextDonutPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _contextDonutHovered = true;
+        _contextPanelTimer?.Stop();
+        _contextPanelTimer = new DispatcherTimer(
+            TimeSpan.FromMilliseconds(140), DispatcherPriority.Input,
+            (_, _) =>
+            {
+                _contextPanelTimer?.Stop();
+                _contextPanelTimer = null;
+                if (_vm is null || !_contextDonutHovered) return;
+                _vm.ContextPanelOpen = true;
+                PlaceContextPanel();
+            });
+        _contextPanelTimer.Start();
+    }
+
+    private void OnContextDonutPointerExited(object? sender, PointerEventArgs e)
+    {
+        _contextDonutHovered = false;
+        _contextPanelTimer?.Stop();
+        _contextPanelTimer = null;
+        if (_vm is not null) _vm.ContextPanelOpen = false;
+    }
+
+    /// <summary>
+    /// 面板贴着环的水平中心 / 右缘、落在环上方 6px；上方不够时翻到环下方。
+    /// 宽度夹到视口内（340 上限），left 也夹在 4..视口−宽−4，窄窗不会横向溢出。
+    /// </summary>
+    private void PlaceContextPanel()
+    {
+        if (_vm is null) return;
+        if (Flyout("ContextUsagePopover") is not { } panel) return;
+        if (_contextDonutAnchor is null || !_contextDonutAnchor.IsAttachedToVisualTree())
+            _contextDonutAnchor = FindNamed<Border>("ContextDonutHit");
+        if (_contextDonutAnchor is not { IsEffectivelyVisible: true } anchor)
+        {
+            _vm.ContextPanelOpen = false;
+            return;
+        }
+        if (anchor.Bounds.Width <= 0) return;
+
+        var width = Math.Min(340, Math.Max(240, Bounds.Width - 8));
+        if (Math.Abs(panel.Width - width) > 0.5) panel.Width = width;
+        var at = anchor.TranslatePoint(new Point(anchor.Bounds.Width, 0), this);
+        if (at is null) return;
+        var left = Math.Clamp(at.Value.X - width, 4, Math.Max(4, Bounds.Width - width - 4));
+
+        var height = panel.Bounds.Height;
+        double top;
+        if (height > 0)
+        {
+            var above = at.Value.Y - height - 6;
+            top = above >= 4
+                ? above
+                : Math.Clamp(at.Value.Y + anchor.Bounds.Height + 6, 4,
+                    Math.Max(4, Bounds.Height - height - 4));
+        }
+        else
+        {
+            // 首次打开还没量到高度：先落在上方，LayoutUpdated 再夹一次。
+            top = at.Value.Y;
+        }
+
+        var curLeft = Canvas.GetLeft(panel);
+        var curTop = Canvas.GetTop(panel);
+        if (double.IsNaN(curLeft) || Math.Abs(curLeft - left) > 0.5) Canvas.SetLeft(panel, left);
+        if (double.IsNaN(curTop) || Math.Abs(curTop - top) > 0.5) Canvas.SetTop(panel, top);
     }
 
     /// <summary>

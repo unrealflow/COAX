@@ -13,6 +13,10 @@ namespace Coax.Desktop.Services;
 /// 其中 <c>priv</c> 是专用字节（private commit），<c>pwsp=NA</c> 表示系统取不到专用工作集。
 /// 行模型段（M8）追加 <c>sessions= rows= chars= toolChars= ledgerBytes= realized=</c>；
 /// 这些读数来自 UI 线程按分钟刷新的 <see cref="RowModelStats"/> 缓存。
+/// 尾段诊断字段：<c>toolRows / thoughtRows / batchRows / otherRows</c>、<c>bgSessions / bgRows</c>、
+/// <c>terms / termLines</c>、<c>privPeak / wsPeak</c>（进程启动以来 EX2 峰值）、
+/// <c>threads / handles / cpuSec / gc=0/1/2 / alloc</c>、<c>imgCache=entries/MB/hits/misses</c>、
+/// <c>imgDecode=decodes/offscreen/evictions/holds/blocked</c>、<c>big=个数/合计MB 各段</c>。
 /// </summary>
 internal static class MemoryLog
 {
@@ -59,7 +63,8 @@ internal static class MemoryLog
                 var now = DateTime.Now;
                 Directory.CreateDirectory(Folder!);
                 var path = Path.Combine(Folder!, $"memory-{now:yyyyMMdd}.log");
-                File.AppendAllText(path, BuildLine(now, snapshot, RowModelStats.Read()) + Environment.NewLine);
+                File.AppendAllText(path, BuildLine(now, snapshot, RowModelStats.Read(),
+                    MemoryGuard.BigPrivateRegionsSummary()) + Environment.NewLine);
             }
             catch
             {
@@ -72,7 +77,13 @@ internal static class MemoryLog
     /// <summary>一行日志（制表符分隔）：进程内存读数 + M8 行模型计数。</summary>
     /// <remarks>所有数值一律 <see cref="CultureInfo.InvariantCulture"/>：日志要跨区域可解析。</remarks>
     internal static string BuildLine(DateTime now, MemoryGuard.Snapshot snapshot, RowModelStats.Snapshot rowModel) =>
-        string.Join('\t',
+        BuildLine(now, snapshot, rowModel, bigRegions: null);
+
+    /// <summary>同上，并在尾部追加 <c>big=</c>（≥16 MB 私有提交区段）与进程 / 图片缓存的旁证字段。</summary>
+    internal static string BuildLine(DateTime now, MemoryGuard.Snapshot snapshot, RowModelStats.Snapshot rowModel,
+        string? bigRegions)
+    {
+        var line = string.Join('\t',
             now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
             $"ws={snapshot.WsMb.ToString(CultureInfo.InvariantCulture)}",
             $"pwsp={(snapshot.PwspMb < 0 ? "NA" : snapshot.PwspMb.ToString(CultureInfo.InvariantCulture))}",
@@ -89,6 +100,38 @@ internal static class MemoryLog
             $"toolChars={rowModel.ToolChars.ToString(CultureInfo.InvariantCulture)}",
             $"ledgerBytes={rowModel.LedgerBytes.ToString(CultureInfo.InvariantCulture)}",
             $"realized={rowModel.Realized.ToString(CultureInfo.InvariantCulture)}");
+        if (string.IsNullOrEmpty(bigRegions)) return line;
+
+        var (hits, misses, entries, cacheBytes) = ImageDecoder.DescribeSharedCache();
+        var (decodes, offscreen, evictions, holds, blocked) = ImageDecoder.DescribeOwnership();
+        return string.Join('\t', line,
+            $"toolRows={rowModel.ToolRows.ToString(CultureInfo.InvariantCulture)}",
+            $"thoughtRows={rowModel.ThoughtRows.ToString(CultureInfo.InvariantCulture)}",
+            $"batchRows={rowModel.BatchRows.ToString(CultureInfo.InvariantCulture)}",
+            $"otherRows={rowModel.OtherRows.ToString(CultureInfo.InvariantCulture)}",
+            $"bgSessions={rowModel.BackgroundSessions.ToString(CultureInfo.InvariantCulture)}",
+            $"bgRows={rowModel.BackgroundRows.ToString(CultureInfo.InvariantCulture)}",
+            $"terms={rowModel.Terms.ToString(CultureInfo.InvariantCulture)}",
+            $"termLines={rowModel.TermLines.ToString(CultureInfo.InvariantCulture)}",
+            $"privPeak={snapshot.PrivatePeakMb.ToString(CultureInfo.InvariantCulture)}",
+            $"wsPeak={snapshot.WsPeakMb.ToString(CultureInfo.InvariantCulture)}",
+            $"threads={snapshot.Threads.ToString(CultureInfo.InvariantCulture)}",
+            $"handles={snapshot.Handles.ToString(CultureInfo.InvariantCulture)}",
+            $"cpuSec={snapshot.CpuSeconds.ToString("0.0", CultureInfo.InvariantCulture)}",
+            $"gc={snapshot.Gc0.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{snapshot.Gc1.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{snapshot.Gc2.ToString(CultureInfo.InvariantCulture)}",
+            $"alloc={(snapshot.AllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"imgCache={entries.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{(cacheBytes / Mb).ToString(CultureInfo.InvariantCulture)}/" +
+            $"{hits.ToString(CultureInfo.InvariantCulture)}/{misses.ToString(CultureInfo.InvariantCulture)}",
+            $"imgDecode={decodes.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{offscreen.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{evictions.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{holds.ToString(CultureInfo.InvariantCulture)}/" +
+            $"{blocked.ToString(CultureInfo.InvariantCulture)}",
+            $"big={bigRegions}");
+    }
 
     /// <summary>每天最多扫一次目录：删掉日期早于「今天 - 2 天」的 memory-yyyyMMdd.log。</summary>
     private static void SweepIfNewDay()
