@@ -46,7 +46,7 @@ public sealed class JsonTree : ContentControl
             TextWrapping = TextWrapping.Wrap,
             Classes = { "mono", "jsonTree" },
         };
-        if (!TryBuild(text, out var lines))
+        if (!TryBuildLines(text, out var lines))
         {
             block.Text = text;
             Content = block;
@@ -68,9 +68,13 @@ public sealed class JsonTree : ContentControl
         Content = block;
     }
 
-    private readonly record struct Segment(string Text, string? Class);
+    internal readonly record struct Segment(string Text, string? Class);
 
-    private static bool TryBuild(string text, out List<List<Segment>> lines)
+    /// <summary>
+    /// 树行（YAML 形状）的公共构造入口：<see cref="JsonTree"/> 自己用，MarkdownView 也直接按行排版，
+    /// 不再为 JSON 卡生成文本子控件。
+    /// </summary>
+    internal static bool TryBuildLines(string text, out List<List<Segment>> lines)
     {
         lines = [];
         if (text.Length > MaxChars) return false;

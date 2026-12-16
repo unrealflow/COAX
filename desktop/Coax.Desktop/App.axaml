@@ -239,7 +239,7 @@
             <SelectableTextBlock Classes="mdText promptPreview" Text="{Binding Text}"
                                  IsVisible="{Binding IsPromptCollapsed}" Focusable="False"
                                  TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
-            <ctl:MarkdownBlock Text="{Binding Text}" IsVisible="{Binding ShowFullText}" />
+            <ctl:MarkdownView Text="{Binding Text}" IsVisible="{Binding ShowFullText}" />
             <Button Classes="miniBtn promptFold" Content="展开全文" HorizontalAlignment="Left"
                     IsVisible="{Binding IsPromptCollapsed}" Command="{Binding ToggleFoldCommand}" />
             <Button Classes="miniBtn promptFold" Content="收起" HorizontalAlignment="Left"
@@ -298,12 +298,12 @@
       <Border Classes="bubble agent">
         <Grid>
           <StackPanel IsVisible="{Binding ShowRendered}">
-            <!-- 已封口块：文本不变则 MarkdownBlock 不重建（V2.7）。 -->
-            <ctl:MarkdownBlock Text="{Binding BodyText}" />
+            <!-- 已封口块：文本不变则 MarkdownView 不重建（V2.7）。 -->
+            <ctl:MarkdownView Text="{Binding BodyText}" />
             <!-- 尾部未封口：上限之内用同一个渲染器，标题 / 列表 / 行内格式化在流式期间就已是最终形态，
                  收尾时不再从纯文本换形；超过上限（流式代码围栏可以长到几十 KB）退回纯文本，
                  避免每片都重解析整段。 -->
-            <ctl:MarkdownBlock Text="{Binding TailMarkdown}" IsVisible="{Binding HasMarkdownTail}" />
+            <ctl:MarkdownView Text="{Binding TailMarkdown}" IsVisible="{Binding HasMarkdownTail}" />
             <SelectableTextBlock Classes="mdText" Classes.mdPlainMono="{Binding TailPlainMono}"
                                  Focusable="False" TextWrapping="Wrap" Text="{Binding TailPlainRest}"
                                  IsVisible="{Binding HasPlainTail}" />
@@ -352,7 +352,7 @@
                   IsVisible="{Binding ShowThoughtBody}">
             <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
                               TailHeight="{DynamicResource CoaxThoughtTailHeight}">
-              <ctl:MarkdownBlock Text="{Binding DisplayMarkdown}"
+              <ctl:MarkdownView Text="{Binding DisplayMarkdown}"
                                 BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
             </ctl:TailClipHost>
           </Border>
@@ -489,7 +489,7 @@
                             IsVisible="{Binding ShowThoughtBody}">
                       <ctl:TailClipHost Classes="thoughtTailClip" ClipTail="{Binding IsPreview}"
                                         TailHeight="{DynamicResource CoaxThoughtTailHeight}">
-                        <ctl:MarkdownBlock Text="{Binding DisplayMarkdown}"
+                        <ctl:MarkdownView Text="{Binding DisplayMarkdown}"
                                           BasePath="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Cwd}" />
                       </ctl:TailClipHost>
                     </Border>
@@ -688,7 +688,7 @@
             <Border Classes="compactionBody" IsVisible="{Binding IsOpen}">
               <StackPanel>
                 <ScrollViewer Classes="compactionScroll" MaxHeight="320" IsVisible="{Binding HasSummary}">
-                  <ctl:MarkdownBlock Text="{Binding Summary}" />
+                  <ctl:MarkdownView Text="{Binding Summary}" />
                 </ScrollViewer>
                 <TextBlock Classes="compactionEmpty" Text="{Binding EmptyText}"
                            IsVisible="{Binding !HasSummary}" />

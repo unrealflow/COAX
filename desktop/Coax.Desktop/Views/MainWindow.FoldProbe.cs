@@ -1187,24 +1187,26 @@ public partial class MainWindow
         // 四级 / 五级标题就在它上方 165px 内，三档同框。
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var anchor = this.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(t => t.Classes.Contains("mdH6"))
-                ?? this.GetVisualDescendants().OfType<TextBlock>()
-                    .FirstOrDefault(t => t.Classes.Contains("mdH4"));
-            anchor?.BringIntoView();
-            // BringIntoView 只保证六级标题贴住视口下沿，H6 会被最后一行挤出画面：再往下一屏 60px，
-            // 让 H4–H6 三档同框。
             var scroll = this.GetVisualDescendants().OfType<ScrollViewer>()
                 .FirstOrDefault(s => s.Name == "MarkdownScroll");
-            if (scroll is not null)
-                scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + 60);
+            var view = this.GetVisualDescendants().OfType<MarkdownView>()
+                .FirstOrDefault(v => v.IsEffectivelyVisible);
+            if (scroll is null || view is null) return;
+            var target = view.ProbeHeadings.FirstOrDefault(h => h.Level == 6);
+            if (target.Bounds.Height <= 0) target = view.ProbeHeadings.FirstOrDefault(h => h.Level == 4);
+            if (target.Bounds.Height <= 0) return;
+            var origin = view.TranslatePoint(target.Bounds.TopLeft, scroll);
+            if (origin is not { } point) return;
+            // 标题贴住视口下沿会被最后一行挤出画面：再往下一屏 60px，让 H4–H6 三档同框。
+            scroll.Offset = new Vector(scroll.Offset.X,
+                Math.Max(0, scroll.Offset.Y + point.Y - scroll.Viewport.Height * 0.75));
         });
         await Task.Delay(500);
         var headings = await Dispatcher.UIThread.InvokeAsync(() =>
-            string.Join(" ", this.GetVisualDescendants().OfType<TextBlock>()
-                .Where(t => t.Classes.Any(c => c is "mdH1" or "mdH2" or "mdH3" or "mdH4" or "mdH5" or "mdH6"))
-                .Select(t => $"{t.Classes.First(c => c.StartsWith("mdH"))}={t.FontSize:0.#}px" +
-                             $"@({t.Bounds.X:0},{t.Bounds.Y:0})")));
+            string.Join(" ", this.GetVisualDescendants().OfType<MarkdownView>()
+                .Where(v => v.IsEffectivelyVisible)
+                .SelectMany(v => v.ProbeHeadings)
+                .Select(h => $"mdH{h.Level}={h.FontSize:0.#}px@({h.Bounds.X:0},{h.Bounds.Y:0})")));
         report.AppendLine($"markdown.headings {headings}");
         await CaptureAsync("80-markdown-h4h6", report);
     }
@@ -2414,17 +2416,17 @@ public partial class MainWindow
             if (presenter is null) return $"{stage} thought-geometry=<row-not-realized>";
             var host = presenter.GetVisualDescendants().OfType<TailClipHost>().FirstOrDefault();
             if (host is null) return $"{stage} thought-geometry=<no-tail-host>";
-            var markdown = host.GetVisualDescendants().OfType<MarkdownBlock>().FirstOrDefault();
-            // 窗口内实际可见的文本块（按翻译到 host 的 Y 排序）：核对显示的是正文真实末尾。
+            var markdown = host.GetVisualDescendants().OfType<MarkdownView>().FirstOrDefault();
+            // 窗口内实际可见的块（按翻译到 host 的 Y 排序）：核对显示的是正文真实末尾。
             var visible = new List<string>();
             if (markdown is not null)
             {
-                visible = markdown.GetVisualDescendants().OfType<TextBlock>()
-                    .Select(t => (Block: t, Origin: t.TranslatePoint(new Point(0, 0), host)))
+                visible = markdown.ProbeBlocks
+                    .Select(b => (Block: b, Origin: markdown.TranslatePoint(b.Bounds.TopLeft, host)))
                     .Where(x => x.Origin is { } origin &&
                                 origin.Y < host.Bounds.Height && origin.Y + x.Block.Bounds.Height > 0)
                     .OrderBy(x => x.Origin!.Value.Y)
-                    .Select(x => PlainText(x.Block).Replace("\n", " ").Trim())
+                    .Select(x => x.Block.Text.Replace("\n", " ").Trim())
                     .Where(text => text.Length > 0)
                     .ToList();
             }

@@ -147,34 +147,33 @@ public partial class MainWindow : Window
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var body = "# 标题\n\n第一段。\n\n";
-            var streamed = new MarkdownBlock { Width = 600 };
+            var streamed = new MarkdownView { Width = 600 };
             streamed.Text = body;
             for (var i = 0; i < 5; i++)
             {
                 body += $"段落 {i}：增量解析对照。\n\n";
                 streamed.Text = body;
             }
-            var oneShot = new MarkdownBlock { Width = 600, Text = body };
-            var a = MarkdownText(streamed.Content);
-            var b = MarkdownText(oneShot.Content);
-            lines.Add($"[G3] md content={streamed.Content?.GetType().Name} children={(streamed.Content as Panel)?.Children.Count} full={streamed.FullParses} appended={streamed.AppendedParses} " +
-                      $"raw={MarkdownText(streamed.Content).Length} " +
-                      $"oneShot={oneShot.FullParses}/{(oneShot.Content as Panel)?.Children.Count} " +
+            var oneShot = new MarkdownView { Width = 600, Text = body };
+            var a = streamed.PlainText;
+            var b = oneShot.PlainText;
+            lines.Add($"[G3] md kind=MarkdownView blocks={streamed.BlockCount} full={streamed.FullParses} appended={streamed.AppendedParses} " +
+                      $"raw={a.Length} " +
+                      $"oneShot={oneShot.FullParses}/{oneShot.BlockCount} " +
                       $"oneShotFull={oneShot.FullParses} equal={a == b} len={a.Length} tail='{ShortText(a)}'");
         });
         // G1 / G2：长文档解析走 background 档，统计分片耗时；再验证低档可被 blocking 抢占、取消项不执行。
-        MarkdownBlock? longDoc = null;
+        MarkdownView? longDoc = null;
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var body = new System.Text.StringBuilder();
             for (var i = 0; i < 1200; i++) body.Append("- 长文档条目 ").Append(i).Append("：分片解析对照。\n");
-            longDoc = new MarkdownBlock { Width = 600, Text = body.ToString() };
+            longDoc = new MarkdownView { Width = 600, Text = body.ToString() };
         });
         await Task.Delay(1800);
         var parseStats = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var longPanel = longDoc?.Content as Panel;
-            return $"rows={longPanel?.Children.Count ?? -1} full={longDoc?.FullParses ?? -1} {UiWorkScheduler.Ui.Describe()}";
+            return $"rows={longDoc?.BlockCount ?? -1} full={longDoc?.FullParses ?? -1} {UiWorkScheduler.Ui.Describe()}";
         });
         lines.Add($"[G1] longParse {parseStats}");
 
@@ -445,27 +444,6 @@ public partial class MainWindow : Window
                (ReferenceEquals(focused, root) || focused.GetVisualAncestors().Contains(root));
     }
 
-    /// <summary>把 MarkdownBlock 的块树摊平成文本，用于对比增量解析与整篇解析的结果。</summary>
-    private static string MarkdownText(object? content)
-    {
-        static string WalkInline(Inline? inline) => inline switch
-        {
-            Run run => run.Text ?? "",
-            Span span => string.Concat(span.Inlines.Select(WalkInline)),
-            LineBreak => "\n",
-            _ => "",
-        };
-        static string Walk(object? node) => node switch
-        {
-            TextBlock { Text: { } text } => text,
-            TextBlock { Inlines: { } inlines } => string.Concat(inlines.Select(WalkInline)),
-            TextBlock => "",
-            Panel panel => string.Join("\n", panel.Children.Select(Walk)),
-            ContentControl contentControl => Walk(contentControl.Content),
-            _ => "",
-        };
-        return Walk(content);
-    }
     /// <summary>装饰性无限循环（G5）：动效关闭时应全部不可见。</summary>
     private static bool IsLoopDecoration(Control control) =>
         control.Classes.Contains("emptyMarkGlow") || control.Classes.Contains("emptyMarkRing") ||
