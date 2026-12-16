@@ -184,10 +184,11 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                                     if (message.TryGetProperty("usage", out var usage) &&
                                         usage.ValueKind == JsonValueKind.Object)
                                     {
-                                        inputTokens = GetLong(usage, "input_tokens") ?? inputTokens;
-                                        cacheReadTokens = GetLong(usage, "cache_read_input_tokens") ?? cacheReadTokens;
-                                        cacheCreationTokens = GetLong(usage, "cache_creation_input_tokens") ?? cacheCreationTokens;
-                                        outputTokens = GetLong(usage, "output_tokens") ?? outputTokens;
+                                        var fields = ReadUsage(usage);
+                                        inputTokens = fields.Input ?? inputTokens;
+                                        outputTokens = fields.Output ?? outputTokens;
+                                        cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
+                                        cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
                                     }
                                 }
                                 break;
@@ -253,7 +254,14 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                                     finishReason = MapFinishReason(GetString(stopDelta, "stop_reason")) ?? finishReason;
                                 if (root.TryGetProperty("usage", out var finalUsage) &&
                                     finalUsage.ValueKind == JsonValueKind.Object)
-                                    outputTokens = GetLong(finalUsage, "output_tokens") ?? outputTokens;
+                                {
+                                    // 网关常在 message_delta 才补齐输入 / 缓存：后到的非空值优先。
+                                    var fields = ReadUsage(finalUsage);
+                                    inputTokens = fields.Input ?? inputTokens;
+                                    outputTokens = fields.Output ?? outputTokens;
+                                    cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
+                                    cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
+                                }
                                 break;
 
                             case "ping":
@@ -746,16 +754,17 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         UsageDetails? usage = null;
         if (root.TryGetProperty("usage", out var usageJson) && usageJson.ValueKind == JsonValueKind.Object)
         {
-            var input = GetLong(usageJson, "input_tokens");
-            var output = GetLong(usageJson, "output_tokens");
+            var fields = ReadUsage(usageJson);
             usage = new UsageDetails
             {
-                InputTokenCount = input,
-                OutputTokenCount = output,
-                TotalTokenCount = input is not null || output is not null ? (input ?? 0) + (output ?? 0) : null,
-                CachedInputTokenCount = GetLong(usageJson, "cache_read_input_tokens"),
+                InputTokenCount = fields.Input,
+                OutputTokenCount = fields.Output,
+                TotalTokenCount = fields.Input is not null || fields.Output is not null
+                    ? (fields.Input ?? 0) + (fields.Output ?? 0)
+                    : null,
+                CachedInputTokenCount = fields.CacheRead,
             };
-            if (GetLong(usageJson, "cache_creation_input_tokens") is { } cacheCreation)
+            if (fields.CacheCreation is { } cacheCreation)
             {
                 usage.AdditionalCounts ??= new AdditionalPropertiesDictionary<long>();
                 usage.AdditionalCounts["cache_creation_input_tokens"] = cacheCreation;
@@ -868,6 +877,35 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
             ? number
             : null;
+
+    /// <summary>
+    /// usage 字段族：Anthropic 原生 snake_case、网关 camelCase 与 OpenAI 兼容别名都走这里。
+    /// 缺字段返回 <see langword="null"/>（未上报），显式 0 原样保留。
+    /// </summary>
+    private static UsageFields ReadUsage(JsonElement usage) => new(
+        LongAny(usage, "input_tokens", "inputTokens", "prompt_tokens", "promptTokens"),
+        LongAny(usage, "output_tokens", "outputTokens", "completion_tokens", "completionTokens"),
+        LongAny(usage, "cache_read_input_tokens", "cacheReadInputTokens", "cache_read_tokens", "cacheReadTokens")
+            ?? NestedLong(usage, "prompt_tokens_details", "cached_tokens")
+            ?? NestedLong(usage, "input_tokens_details", "cached_tokens"),
+        LongAny(usage, "cache_creation_input_tokens", "cacheCreationInputTokens",
+            "cache_creation_tokens", "cacheCreationTokens"));
+
+    private static long? LongAny(JsonElement element, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (GetLong(element, name) is { } value) return value;
+        }
+        return null;
+    }
+
+    private static long? NestedLong(JsonElement element, string parent, string name)
+        => element.TryGetProperty(parent, out var nested) && nested.ValueKind == JsonValueKind.Object
+            ? GetLong(nested, name)
+            : null;
+
+    private readonly record struct UsageFields(long? Input, long? Output, long? CacheRead, long? CacheCreation);
 
     private static int? GetInt(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)

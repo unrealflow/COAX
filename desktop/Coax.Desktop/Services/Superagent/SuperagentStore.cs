@@ -43,6 +43,26 @@ public sealed record SuperagentTurn(
     IReadOnlyList<SuperagentSegment>? Segments = null);
 
 /// <summary>
+/// 一次上下文压缩（schema v3）：摘要覆盖 <see cref="FromAt"/>–<see cref="ToAt"/> 的回合，
+/// 恢复时按 <see cref="At"/> 顺序插入压缩卡与摘要边界。
+/// </summary>
+public sealed record SuperagentCompaction(
+    DateTimeOffset At,
+    string Summary,
+    DateTimeOffset FromAt,
+    DateTimeOffset ToAt,
+    long? TokensBefore,
+    long? TokensAfter,
+    string? Model,
+    long ElapsedMs);
+
+/// <summary>session.json 的一次完整读取：回合、压缩摘要与 MAF agent session 序列化状态。</summary>
+public sealed record SuperagentSnapshot(
+    IReadOnlyList<SuperagentTurn> Turns,
+    IReadOnlyList<SuperagentCompaction> Compactions,
+    string? AgentSessionJson);
+
+/// <summary>
 /// Super 全局会话的本地存储（设计文档 §3.5）：<c>%LOCALAPPDATA%\Coax\superagent\</c>。
 /// <para>
 /// <c>session.json</c> 是对话回合（原子写，崩溃只留临时文件）；<c>state.json</c> 是跨重启的提示去重键。
@@ -51,7 +71,7 @@ public sealed record SuperagentTurn(
 /// </summary>
 public sealed class SuperagentStore
 {
-    public const int SchemaVersion = 2;
+    public const int SchemaVersion = 3;
     private const int MaxNoticeKeys = 500;
 
     private static readonly object Gate = new();
@@ -77,46 +97,111 @@ public sealed class SuperagentStore
     // ───────────────────────────── 会话回合 ─────────────────────────────
 
     /// <summary>读回全部回合；文件缺失 / 损坏时返回空并隔离损坏文件（不覆盖原字节）。</summary>
-    public IReadOnlyList<SuperagentTurn> LoadTurns()
+    public IReadOnlyList<SuperagentTurn> LoadTurns() => LoadSnapshot().Turns;
+
+    /// <summary>读回回合、压缩摘要与 agent session 状态（schema v2 没有后两者时按空处理）。</summary>
+    public SuperagentSnapshot LoadSnapshot()
     {
         try
         {
-            if (!File.Exists(_readTurnsPath)) return [];
+            if (!File.Exists(_readTurnsPath)) return new SuperagentSnapshot([], [], null);
             var text = File.ReadAllText(_readTurnsPath, new UTF8Encoding(false));
-            if (string.IsNullOrWhiteSpace(text)) return [];
+            if (string.IsNullOrWhiteSpace(text)) return new SuperagentSnapshot([], [], null);
             var root = JsonNode.Parse(text) as JsonObject;
-            if (root?["turns"] is not JsonArray array) return [];
-            var turns = new List<SuperagentTurn>(array.Count);
-            foreach (var node in array)
-            {
-                if (node is not JsonObject turn) continue;
-                var tools = new List<SuperagentStoredTool>();
-                if (turn["tools"] is JsonArray toolsArray)
-                {
-                    foreach (var toolNode in toolsArray)
-                    {
-                        if (toolNode is not JsonObject tool) continue;
-                        tools.Add(new SuperagentStoredTool(
-                            Str(tool, "name") ?? "",
-                            Str(tool, "output") ?? ""));
-                    }
-                }
-                var when = DateTimeOffset.TryParse(Str(turn, "at"), out var parsed) ? parsed : DateTimeOffset.UtcNow;
-                var auto = turn["auto"] is JsonValue flag && flag.TryGetValue<bool>(out var isAuto) && isAuto;
-                turns.Add(new SuperagentTurn(Str(turn, "prompt") ?? "", Str(turn, "reply") ?? "", tools, when, auto,
-                    ReadUsage(turn["usage"] as JsonObject), ReadSegments(turn["segments"] as JsonArray)));
-            }
-            return turns;
+            if (root is null) return new SuperagentSnapshot([], [], null);
+            return new SuperagentSnapshot(
+                ReadTurns(root["turns"] as JsonArray),
+                ReadCompactions(root["compactions"] as JsonArray),
+                Str(root, "agentSession"));
         }
         catch (Exception)
         {
             AtomicFile.TryQuarantine(_readTurnsPath);
-            return [];
+            return new SuperagentSnapshot([], [], null);
         }
     }
 
-    /// <summary>写回合列表（调用方已按预算裁剪；这里再兜一次按预算截断）。</summary>
+    private static List<SuperagentTurn> ReadTurns(JsonArray? array)
+    {
+        var turns = new List<SuperagentTurn>(array?.Count ?? 0);
+        if (array is null) return turns;
+        foreach (var node in array)
+        {
+            if (node is not JsonObject turn) continue;
+            var tools = new List<SuperagentStoredTool>();
+            if (turn["tools"] is JsonArray toolsArray)
+            {
+                foreach (var toolNode in toolsArray)
+                {
+                    if (toolNode is not JsonObject tool) continue;
+                    tools.Add(new SuperagentStoredTool(
+                        Str(tool, "name") ?? "",
+                        Str(tool, "output") ?? ""));
+                }
+            }
+            var when = DateTimeOffset.TryParse(Str(turn, "at"), out var parsed) ? parsed : DateTimeOffset.UtcNow;
+            var auto = turn["auto"] is JsonValue flag && flag.TryGetValue<bool>(out var isAuto) && isAuto;
+            turns.Add(new SuperagentTurn(Str(turn, "prompt") ?? "", Str(turn, "reply") ?? "", tools, when, auto,
+                ReadUsage(turn["usage"] as JsonObject), ReadSegments(turn["segments"] as JsonArray)));
+        }
+        return turns;
+    }
+
+    private static List<SuperagentCompaction> ReadCompactions(JsonArray? array)
+    {
+        var compactions = new List<SuperagentCompaction>(array?.Count ?? 0);
+        if (array is null) return compactions;
+        foreach (var node in array)
+        {
+            if (node is not JsonObject compaction) continue;
+            var summary = Str(compaction, "summary") ?? "";
+            if (summary.Length == 0) continue;
+            var at = TimeOf(compaction, "at");
+            compactions.Add(new SuperagentCompaction(
+                at, summary,
+                TimeOf(compaction, "fromAt", at),
+                TimeOf(compaction, "toAt", at),
+                Long(compaction, "tokensBefore"),
+                Long(compaction, "tokensAfter"),
+                Str(compaction, "model"),
+                Long(compaction, "elapsedMs") ?? 0));
+        }
+        return compactions;
+    }
+
+    private static DateTimeOffset TimeOf(JsonObject node, string name, DateTimeOffset? fallback = null) =>
+        DateTimeOffset.TryParse(Str(node, name), out var parsed) ? parsed : fallback ?? DateTimeOffset.UtcNow;
+
+    private static JsonArray WriteCompactions(IReadOnlyList<SuperagentCompaction> compactions)
+    {
+        var array = new JsonArray();
+        foreach (var compaction in compactions)
+        {
+            array.Add((JsonNode)new JsonObject
+            {
+                ["at"] = compaction.At.ToString("O"),
+                ["summary"] = compaction.Summary,
+                ["fromAt"] = compaction.FromAt.ToString("O"),
+                ["toAt"] = compaction.ToAt.ToString("O"),
+                ["tokensBefore"] = compaction.TokensBefore,
+                ["tokensAfter"] = compaction.TokensAfter,
+                ["model"] = compaction.Model,
+                ["elapsedMs"] = compaction.ElapsedMs,
+            });
+        }
+        return array;
+    }
+
+    /// <summary>写回合列表（调用方已按预算裁剪；这里再兜一次按预算截断），保留已有摘要与 agent 状态。</summary>
     public void SaveTurns(IReadOnlyList<SuperagentTurn> turns)
+    {
+        var snapshot = LoadSnapshot();
+        SaveSession(turns, snapshot.Compactions, snapshot.AgentSessionJson);
+    }
+
+    /// <summary>写完整会话（schema v3）：回合、压缩摘要与 MAF agent session 序列化 JSON。</summary>
+    public void SaveSession(IReadOnlyList<SuperagentTurn> turns,
+        IReadOnlyList<SuperagentCompaction>? compactions = null, string? agentSessionJson = null)
     {
         var trimmed = TrimTurns(turns);
         var array = new JsonArray();
@@ -147,6 +232,8 @@ public sealed class SuperagentStore
             ["v"] = SchemaVersion,
             ["updatedAt"] = DateTimeOffset.UtcNow.ToString("O"),
             ["turns"] = array,
+            ["compactions"] = WriteCompactions(compactions ?? []),
+            ["agentSession"] = agentSessionJson,
         };
         lock (Gate) AtomicFile.WriteAllText(_readTurnsPath, root.ToJsonString(WriteOptions));
     }
@@ -245,6 +332,7 @@ public sealed class SuperagentStore
             ["outputTokens"] = usage.OutputTokens,
             ["totalTokens"] = usage.TotalTokens,
             ["cachedReadTokens"] = usage.CachedReadTokens,
+            ["cacheCreationTokens"] = usage.Session?.CacheCreationTokens,
             ["reasoningTokens"] = usage.ReasoningTokens,
             ["modelCalls"] = usage.Session?.ModelCalls,
             ["apiDurationMs"] = usage.Session?.ApiDurationMs,
@@ -258,13 +346,14 @@ public sealed class SuperagentStore
         var output = Long(usage, "outputTokens");
         var total = Long(usage, "totalTokens");
         var cached = Long(usage, "cachedReadTokens");
+        var creation = Long(usage, "cacheCreationTokens");
         var reasoning = Long(usage, "reasoningTokens");
         var calls = Int(usage, "modelCalls");
         var apiMs = Int(usage, "apiDurationMs");
         if (input is null && output is null && total is null && cached is null && reasoning is null &&
             calls is null && apiMs is null && Str(usage, "modelId") is null)
             return null;
-        var session = new ContextSessionUsage(input, output, total, cached, null, reasoning, calls, apiMs, 1);
+        var session = new ContextSessionUsage(input, output, total, cached, creation, reasoning, calls, apiMs, 1);
         return new ContextUsage(Str(usage, "modelId"), input, output, total, cached, reasoning, session);
     }
 

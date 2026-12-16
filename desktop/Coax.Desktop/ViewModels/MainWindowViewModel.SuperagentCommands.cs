@@ -1,0 +1,748 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using ChatACP.WorkerServer.Core.Acp;
+using ChatACP.WorkerServer.Core.Workflow;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
+using Coax.Desktop.Services.Ui;
+using Coax.Desktop.ViewModels;
+
+namespace Coax.Desktop.ViewModels;
+
+/// <summary>
+/// B1/B2 命令面的窗口实现：每条命令只做目标解析与既有 ViewModel / Service 接线，
+/// 业务写入仍复用会话、Automation、WorkflowRunner、TodoStore 与变更台账。
+/// </summary>
+public partial class MainWindowViewModel : ISuperagentCommandHost
+{
+    IUiDispatcher ISuperagentCommandHost.Ui => _ui;
+
+    public Task<SuperagentOutcome> CompactContextAsync(CancellationToken ct)
+    {
+        EnsureSuperRuntime();
+        return _superSession is { } session
+            ? session.CompactContextAsync(ct)
+            : Task.FromResult(SuperagentOutcome.Fail("SUPERAGENT_DISABLED", "Super agent 未启用"));
+    }
+
+    // ───────────────────────────── 会话 ─────────────────────────────
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionActivateAsync(
+        string workspace, string sessionId, bool replay)
+    {
+        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!await EnterWorkspaceAsync(path).ConfigureAwait(true))
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_ENTERED", "工作区不可进入：" + workspace);
+
+        if (FindRuntime(sessionId) is { } runtime)
+        {
+            ShowMainPanel(MainPanel.Conversation);
+            ActivateSession(runtime);
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["sessionId"] = runtime.SessionId.Length > 0 ? runtime.SessionId : runtime.LocalId,
+                ["localId"] = runtime.LocalId,
+                ["active"] = true,
+            });
+        }
+        return await RestoreSessionAsync(path, sessionId, replay).ConfigureAwait(true);
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionCloseAsync(string? workspace, string sessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+            if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+            if (!await EnterWorkspaceAsync(path).ConfigureAwait(true))
+                return SuperagentOutcome.Fail("WORKSPACE_NOT_ENTERED", "工作区不可进入：" + workspace);
+        }
+        if (FindRuntime(sessionId) is not { } runtime)
+            return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "没有匹配该 id 的已打开会话");
+        var localId = runtime.LocalId;
+        await CloseSessionTabAsync(new SessionTabRow(localId, runtime.TrajectoryTitle)).ConfigureAwait(true);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["localId"] = localId,
+            ["closed"] = FindRuntime(sessionId) is null,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionRenameAsync(
+        string workspace, string sessionId, string title)
+    {
+        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var clean = title.Trim();
+        if (clean.Length == 0) return SuperagentOutcome.Fail("TITLE_REQUIRED", "标题不能为空");
+        if (!GrokSessionDisk.RenameSession(sessionId, clean, path))
+            return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话");
+        AddLog($"已重命名会话 {sessionId} → {clean}", "session");
+        AddAction($"会话已重命名为《{clean}》", "session", "会话标题已更新");
+        await RefreshSessionsAsync().ConfigureAwait(true);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["title"] = clean,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionSetPinnedAsync(
+        string? workspace, string sessionId, bool? pinned)
+    {
+        var path = string.IsNullOrWhiteSpace(workspace)
+            ? _state.Cwd
+            : ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!await EnterWorkspaceAsync(path).ConfigureAwait(true))
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_ENTERED", "工作区不可进入：" + workspace);
+        var desired = pinned ?? !_pinnedSessions.Contains(sessionId);
+        if (desired) _pinnedSessions.Add(sessionId);
+        else _pinnedSessions.Remove(sessionId);
+        SavePins();
+        ApplySessionFilter();
+        AddAction(desired ? $"已置顶会话 {sessionId}" : $"已取消置顶会话 {sessionId}", "session", "");
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["pinned"] = desired,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.SessionDeleteAsync(string workspace, string sessionId)
+    {
+        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!GrokSessionDisk.DeleteSession(sessionId, path))
+            return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话");
+        AddLog($"已删除会话 {sessionId}", "session");
+        AddAction($"已删除会话 {sessionId}", "session", "会话已从磁盘移除");
+        await RefreshSessionsAsync().ConfigureAwait(true);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["deleted"] = true,
+        });
+    }
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.SessionRestoreAsync(
+        string workspace, string sessionId, bool replay)
+    {
+        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null)
+            return Task.FromResult(SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace));
+        return RestoreSessionAsync(path, sessionId, replay);
+    }
+
+    private async Task<SuperagentOutcome> RestoreSessionAsync(string workspacePath, string sessionId, bool replay)
+    {
+        if (!await EnterWorkspaceAsync(workspacePath).ConfigureAwait(true))
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_ENTERED", "工作区不可进入");
+        if (FindRuntime(sessionId) is { } existing)
+        {
+            ShowMainPanel(MainPanel.Conversation);
+            ActivateSession(existing);
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["sessionId"] = sessionId,
+                ["localId"] = existing.LocalId,
+                ["restored"] = true,
+            });
+        }
+        var disk = SessionDiscovery.ListSessions(workspacePath, null).Sessions
+            .FirstOrDefault(session => string.Equals(session.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+        if (disk is null) return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "磁盘上没有该会话");
+        var item = new SessionListItem(disk.SessionId,
+            string.IsNullOrWhiteSpace(disk.Title) ? disk.SessionId : disk.Title, disk.UpdatedAt ?? "", null, null);
+        if (replay) await LoadSessionAsync(item).ConfigureAwait(true);
+        else await ResumeSessionAsync(item).ConfigureAwait(true);
+        var runtime = FindRuntime(sessionId);
+        if (runtime is null)
+            return SuperagentOutcome.Fail("SESSION_LOAD_FAILED", "当前工作区没有运行中的 agent，无法载入会话");
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["localId"] = runtime.LocalId,
+            ["replay"] = replay,
+        });
+    }
+
+    private async Task<bool> EnterWorkspaceAsync(string workspacePath)
+    {
+        if (string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), workspacePath, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(workspacePath).ConfigureAwait(true) is not null;
+    }
+
+    // ───────────────────────────── Automation ─────────────────────────────
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationEditAsync(string id, string? workspace,
+        string? name, string? prompt, string? cron, string? scheduleKind, bool? enabled)
+    {
+        if (FindAutomation(id, workspace) is not { } job)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        var trigger = string.IsNullOrWhiteSpace(scheduleKind)
+            ? job.Trigger
+            : scheduleKind.Trim().ToLowerInvariant();
+        if (trigger is not ("cron" or "turn"))
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind 只能是 cron 或 turn"));
+        var newName = string.IsNullOrWhiteSpace(name) ? job.Name : name.Trim();
+        var newPrompt = prompt ?? job.Prompt;
+        if (newName.Length == 0) return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "name 不能为空"));
+        if (newPrompt.Trim().Length == 0 && string.IsNullOrWhiteSpace(job.Task) && string.IsNullOrWhiteSpace(job.Script))
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空"));
+        var newCron = string.IsNullOrWhiteSpace(cron) ? job.Cron : cron.Trim();
+        if (trigger == "cron")
+        {
+            if (newCron.Length == 0)
+                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "cron 作业必须提供 cron"));
+            if (!CronExpression.TryParse(newCron, out _, out var error))
+                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_CRON", error ?? "cron 表达式无效"));
+        }
+        try
+        {
+            var updated = AutomationService.UpsertJob(job.Id, newName, trigger == "turn" ? "" : newCron, newPrompt,
+                job.Workspace, enabled ?? job.Enabled, job.Precheck, job.ReuseSession, job.MissedRunGraceMinutes,
+                trigger, job.Task, job.Script, job.Input, job.Channels, job.RunAgent, job.AgentPrompt,
+                job.AgentTimeoutMs);
+            return Task.FromResult(SuperagentOutcome.Ok(AutomationJson(updated)));
+        }
+        catch (Exception ex)
+        {
+            AddLog("Super agent 编辑自动化失败：" + ex.Message, "superagent");
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_WRITE_FAILED", ex.Message));
+        }
+    }
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationDeleteAsync(string id, string? workspace)
+    {
+        if (FindAutomation(id, workspace) is not { } job)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        if (!AutomationService.DeleteJob(job.Id, job.Workspace))
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_DELETE_FAILED", "删除失败"));
+        return Task.FromResult(SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = job.Id,
+            ["workspace"] = job.Workspace,
+            ["deleted"] = true,
+        }));
+    }
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationSetEnabledAsync(
+        string id, string? workspace, bool enabled)
+    {
+        if (FindAutomation(id, workspace) is not { } job)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        AutomationService.SetJobEnabled(job.Id, job.Workspace, enabled);
+        return Task.FromResult(SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = job.Id,
+            ["workspace"] = job.Workspace,
+            ["enabled"] = enabled,
+        }));
+    }
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationRunAsync(string id, string? workspace)
+    {
+        if (FindAutomation(id, workspace) is not { } job)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        var fired = AutomationService.FireNow(job.Id, job.Workspace);
+        return Task.FromResult(fired
+            ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["id"] = job.Id,
+                ["workspace"] = job.Workspace,
+                ["fired"] = true,
+            })
+            : SuperagentOutcome.Fail("AUTOMATION_TRIGGER_FAILED", "目标工作区未驻留，触发失败"));
+    }
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationValidateAsync(string? id, string? workspace,
+        string? name, string? prompt, string? cron, string? scheduleKind)
+    {
+        CronJob? job = null;
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            job = FindAutomation(id, workspace);
+            if (job is null) return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        }
+        var trigger = string.IsNullOrWhiteSpace(scheduleKind) ? job?.Trigger ?? "cron" : scheduleKind.Trim().ToLowerInvariant();
+        var issues = new List<string>();
+        if (trigger is not ("cron" or "turn")) issues.Add("scheduleKind 只能是 cron 或 turn");
+        var jobName = string.IsNullOrWhiteSpace(name) ? job?.Name ?? "" : name.Trim();
+        if (jobName.Length == 0) issues.Add("name 不能为空");
+        var jobPrompt = prompt ?? job?.Prompt ?? "";
+        if (jobPrompt.Trim().Length == 0 && string.IsNullOrWhiteSpace(job?.Task) && string.IsNullOrWhiteSpace(job?.Script))
+            issues.Add("prompt 不能为空（脚本作业可只填 script）");
+        if (trigger == "cron")
+        {
+            var expression = string.IsNullOrWhiteSpace(cron) ? job?.Cron ?? "" : cron.Trim();
+            if (expression.Length == 0) issues.Add("cron 作业必须提供 cron");
+            else if (!CronExpression.TryParse(expression, out _, out var error)) issues.Add(error ?? "cron 表达式无效");
+        }
+        if (issues.Count > 0)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_INVALID", string.Join("；", issues)));
+        return Task.FromResult(SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["valid"] = true,
+            ["trigger"] = trigger,
+        }));
+    }
+
+    private static string? NormalizeWorkspace(string? workspace) =>
+        WorkspaceLauncher.Normalize(workspace ?? "");
+
+    private static CronJob? FindAutomation(string id, string? workspace)
+    {
+        var target = string.IsNullOrWhiteSpace(workspace) ? null : NormalizeWorkspace(workspace);
+        return AutomationService.AllJobs.FirstOrDefault(job =>
+            string.Equals(job.Id, id, StringComparison.OrdinalIgnoreCase) &&
+            (target is null || string.Equals(NormalizeWorkspace(job.Workspace), target, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static System.Text.Json.Nodes.JsonObject AutomationJson(CronJob job) => new()
+    {
+        ["id"] = job.Id,
+        ["name"] = job.Name,
+        ["cron"] = job.Cron,
+        ["trigger"] = job.Trigger,
+        ["workspace"] = job.Workspace,
+        ["enabled"] = job.Enabled,
+        ["lastRun"] = job.LastRun?.ToString("O"),
+        ["nextRun"] = job.NextRun?.ToString("O"),
+    };
+
+    // ───────────────────────────── 工作流 ─────────────────────────────
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowList(string? workspace, string? storage, string? filter)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        var entries = _workflows.Catalog();
+        var needle = filter?.Trim() ?? "";
+        var rows = new System.Text.Json.Nodes.JsonArray();
+        foreach (var entry in entries)
+        {
+            if (!string.IsNullOrWhiteSpace(storage) &&
+                !string.Equals(entry.Storage, storage.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (needle.Length > 0 &&
+                !entry.Stem.Contains(needle, StringComparison.OrdinalIgnoreCase) &&
+                !(entry.ScriptFile?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false))
+                continue;
+            rows.Add((System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = entry.Stem,
+                ["path"] = entry.ScriptFile,
+                ["storage"] = entry.Storage,
+            });
+        }
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["workflows"] = rows,
+            ["workspace"] = _state.Cwd,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.WorkflowRunAsync(
+        string? workspace, string name, string? input)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        EnsureServicesStarted();
+        var result = await _workflows.RunAsync(id, string.IsNullOrWhiteSpace(input) ? null : input, false)
+            .ConfigureAwait(true);
+        if (result["error"] is not null)
+            return SuperagentOutcome.Fail("WORKFLOW_RUN_FAILED", Json.StrOf(result, "message") ?? "运行失败");
+        return SuperagentOutcome.Ok(result);
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.WorkflowWaitAsync(
+        string? workspace, string name, int timeoutMs)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        var result = await _workflows.WaitAsync(id, Math.Clamp(timeoutMs, 1_000, 600_000)).ConfigureAwait(true);
+        return result["error"] is not null
+            ? SuperagentOutcome.Fail("WORKFLOW_WAIT_FAILED", Json.StrOf(result, "message") ?? "等待失败")
+            : SuperagentOutcome.Ok(result);
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowStop(string? workspace, string name)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        _workflows.Stop(id);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["name"] = name,
+            ["stopped"] = true,
+        });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowCreate(string? workspace, string name, string? storage)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        var clean = name.Trim();
+        if (clean.Length == 0) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "脚本名不能为空");
+        try
+        {
+            var result = _workflows.CreateIn(clean, string.IsNullOrWhiteSpace(storage) ? "auto" : storage.Trim());
+            RefreshWorkflows();
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = clean,
+                ["storage"] = result.Storage,
+                ["workflowId"] = result.WorkflowId,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_CREATE_FAILED", ex.Message);
+        }
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowImport(string? workspace, string path)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (string.IsNullOrWhiteSpace(path)) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "path 不能为空");
+        if (!System.IO.File.Exists(path)) return SuperagentOutcome.Fail("WORKFLOW_FILE_NOT_FOUND", "文件不存在：" + path);
+        try
+        {
+            var result = _workflows.Import(path);
+            RefreshWorkflows();
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = result.MetaName,
+                ["path"] = path,
+                ["workflowId"] = result.WorkflowId,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_IMPORT_FAILED", ex.Message);
+        }
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowExport(string? workspace, string name)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        try
+        {
+            var path = _workflows.Export(id);
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = name,
+                ["path"] = path,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_EXPORT_FAILED", ex.Message);
+        }
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowRename(
+        string? workspace, string name, string newName)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        var clean = newName.Trim();
+        if (clean.Length == 0) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "新脚本名不能为空");
+        try
+        {
+            _workflows.Rename(id, name, clean);
+            RefreshWorkflows();
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["from"] = name,
+                ["to"] = clean,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_RENAME_FAILED", ex.Message);
+        }
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.WorkflowDelete(string? workspace, string name)
+    {
+        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (ResolveWorkflowId(name) is not { } id)
+            return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
+        try
+        {
+            _workflows.Delete(id);
+            RefreshWorkflows();
+            return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = name,
+                ["deleted"] = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SuperagentOutcome.Fail("WORKFLOW_DELETE_FAILED", ex.Message);
+        }
+    }
+
+    private SuperagentOutcome? EnsureWorkflowWorkspace(string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace)) return null;
+        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        return string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : SuperagentOutcome.Fail("WORKSPACE_NOT_ACTIVE", "工作流按当前工作区操作：先切到该工作区");
+    }
+
+    private string? ResolveWorkflowId(string name)
+    {
+        var clean = name.Trim();
+        if (clean.Length == 0) return null;
+        var entry = _workflows.Catalog().FirstOrDefault(candidate =>
+            string.Equals(candidate.Stem, clean, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(candidate.ScriptFile, clean, StringComparison.OrdinalIgnoreCase));
+        if (entry is null) return null;
+        try { return _workflows.Select(entry.Stem).WorkflowId; }
+        catch (Exception) { return null; }
+    }
+
+    // ───────────────────────────── TODO ─────────────────────────────
+
+    SuperagentOutcome ISuperagentCommandHost.TodoEdit(string workspace, string id, string? title,
+        string? body, string? acceptance, string? checksJson, int? order)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (store.Get(id) is not { } item)
+            return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
+        var cleanTitle = string.IsNullOrWhiteSpace(title) ? item.Title : title.Trim();
+        var cleanBody = body ?? item.Body;
+        if (cleanTitle.Length == 0 && cleanBody.Trim().Length == 0)
+            return SuperagentOutcome.Fail("TODO_BAD_ARGS", "标题与正文至少一项非空");
+        IReadOnlyList<TodoCheck>? checks = null;
+        if (!string.IsNullOrWhiteSpace(checksJson))
+        {
+            if (!SuperagentChecks.TryParse(checksJson, out var parsed, out var error))
+                return SuperagentOutcome.Fail("TODO_BAD_ARGS", error ?? "checksJson 无效");
+            checks = parsed;
+        }
+        if (!store.UpdateTodo(id, changed =>
+            {
+                changed.Title = cleanTitle;
+                changed.Body = cleanBody;
+                if (acceptance is not null)
+                    changed.Acceptance = string.IsNullOrWhiteSpace(acceptance) ? null : acceptance.Trim();
+                if (checks is not null) changed.Checks = [.. checks.Select(check => check.Clone())];
+                if (order is { } position) changed.Order = Math.Max(0, position);
+            }, out var updateError))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", updateError ?? "写入失败");
+        return SuperagentOutcome.Ok(TodoJson(store.Get(id)!));
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoDelete(string workspace, string id)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (store.Get(id) is null) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
+        if (!store.DeleteTodo(id, out var error))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", error ?? "删除失败");
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["id"] = id, ["deleted"] = true });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoPause(string workspace, string id, string? reason)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (store.Get(id) is null) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
+        if (!store.Pause(id, string.IsNullOrWhiteSpace(reason) ? "由 Super agent 暂停" : reason.Trim()))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", "暂停失败");
+        return SuperagentOutcome.Ok(TodoJson(store.Get(id)!));
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoResume(string workspace, string id)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (store.Get(id) is null) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
+        if (!store.Requeue(id, out var error))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", error ?? "恢复失败");
+        return SuperagentOutcome.Ok(TodoJson(store.Get(id)!));
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoCancel(string workspace, string id)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (store.Get(id) is null) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
+        if (!store.Cancel(id))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", "取消失败");
+        return SuperagentOutcome.Ok(TodoJson(store.Get(id)!));
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoMove(string workspace, string id, string direction, int steps)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var delta = string.Equals(direction, "up", StringComparison.OrdinalIgnoreCase) ? -1
+            : string.Equals(direction, "down", StringComparison.OrdinalIgnoreCase) ? 1
+            : 0;
+        if (delta == 0) return SuperagentOutcome.Fail("TODO_BAD_ARGS", "direction 只能是 up / down");
+        var items = store.Load().Items
+            .Where(item => item.Status is TodoStatus.Pending or TodoStatus.Paused)
+            .OrderBy(item => item.Order).ThenBy(item => item.CreatedAt).ToList();
+        var index = items.FindIndex(item => item.Id == id);
+        if (index < 0) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不在可排序队列中：" + id);
+        var target = Math.Clamp(index + delta * Math.Max(1, steps), 0, items.Count - 1);
+        if (target == index) return SuperagentOutcome.Ok(TodoJson(items[index]));
+        for (var i = 0; i < items.Count; i++) items[i].Order = i;
+        (items[index].Order, items[target].Order) = (items[target].Order, items[index].Order);
+        var moved = items[index];
+        var neighbour = items[target];
+        string? error = null;
+        if (!store.UpdateTodo(moved.Id, item => item.Order = moved.Order, out error) ||
+            !store.UpdateTodo(neighbour.Id, item => item.Order = neighbour.Order, out error))
+            return SuperagentOutcome.Fail("TODO_WRITE_FAILED", error ?? "顺序写入失败");
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = id,
+            ["order"] = moved.Order,
+            ["moved"] = true,
+        });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.TodoOpen(string? workspace)
+    {
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+            if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+            if (!string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase))
+                return SuperagentOutcome.Fail("WORKSPACE_NOT_ACTIVE", "TODO 页按当前工作区打开：先切到该工作区");
+        }
+        ShowMainPanel(MainPanel.Todo);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["workspace"] = _state.Cwd,
+            ["opened"] = true,
+        });
+    }
+
+    private TodoStore? ResolveTodoStore(string workspace)
+    {
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path) return null;
+        return TodoStoreForWorkspace(path);
+    }
+
+    private static System.Text.Json.Nodes.JsonObject TodoJson(TodoItem item) => new()
+    {
+        ["id"] = item.Id,
+        ["title"] = item.EffectiveTitle,
+        ["status"] = item.Status.ToString().ToLowerInvariant(),
+        ["order"] = item.Order,
+        ["updatedAt"] = item.UpdatedAt.ToString("O"),
+    };
+
+    // ───────────────────────────── 聊天 ─────────────────────────────
+
+    SuperagentOutcome ISuperagentCommandHost.ChatEdit(string? text, string? target)
+    {
+        if (LastTranscriptRow(target, user: true) is not UserRow row)
+            return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有用户消息");
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            InputText = text;
+            ComposerFocusRequested?.Invoke();
+            ShowToast("已载入到输入框，编辑后发送");
+        }
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["text"] = row.Text,
+            ["applied"] = !string.IsNullOrWhiteSpace(text),
+        });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.ChatReplay()
+    {
+        if (LastTranscriptRow("user", user: true) is not UserRow row || string.IsNullOrWhiteSpace(row.Text))
+            return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可重放的用户消息");
+        _ = SendTextAsync(row.Text);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["text"] = row.Text,
+            ["sent"] = true,
+        });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.ChatCopy(string? target)
+    {
+        var assistant = !string.Equals(target, "user", StringComparison.OrdinalIgnoreCase);
+        var text = assistant
+            ? LastTranscriptRow("assistant", user: false) is AssistantRow assistantRow ? assistantRow.Text : null
+            : LastTranscriptRow("user", user: true) is UserRow userRow ? userRow.Text : null;
+        if (string.IsNullOrWhiteSpace(text))
+            return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可复制的消息");
+        CopyRequested?.Invoke(text);
+        ShowToast("已复制到剪贴板");
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["text"] = text,
+            ["copied"] = true,
+        });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.ChatKeepAsync()
+    {
+        await KeepAllAsync().ConfigureAwait(true);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["kept"] = true });
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.ChatUndoAsync()
+    {
+        await UndoAllAsync().ConfigureAwait(true);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject { ["undone"] = true });
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.ChatDiff(string? file)
+    {
+        var entry = string.IsNullOrWhiteSpace(file)
+            ? _changes.Entries.FirstOrDefault()
+            : _changes.Entries.FirstOrDefault(candidate =>
+                string.Equals(candidate.Path, file, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+            return SuperagentOutcome.Fail("CHAT_NO_CHANGE", "当前会话没有未决变更");
+        ShowDiff(entry);
+        return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
+        {
+            ["path"] = entry.Path,
+            ["opened"] = true,
+        });
+    }
+
+    private TranscriptRow? LastTranscriptRow(string? target, bool user)
+    {
+        var runtime = _activeSession;
+        if (runtime is null) return null;
+        var wantUser = user || string.Equals(target, "user", StringComparison.OrdinalIgnoreCase);
+        for (var i = runtime.Rows.Count - 1; i >= 0; i--)
+        {
+            var row = runtime.Rows[i];
+            if (wantUser && row is UserRow) return row;
+            if (!wantUser && row is AssistantRow) return row;
+        }
+        return null;
+    }
+}
