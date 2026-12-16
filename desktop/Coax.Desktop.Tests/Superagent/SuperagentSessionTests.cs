@@ -216,7 +216,8 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Equal("用量模型", first!.ModelId);
         Assert.Equal(160, first.InputTokens);
         Assert.Equal(20, first.OutputTokens);
-        Assert.Equal(160, first.TotalTokens);
+        // 总 tokens 按 ACP 口径取输入 + 输出（120+30+10 = 160，再加输出 20）。
+        Assert.Equal(180, first.TotalTokens);
         Assert.Equal(30, first.CachedReadTokens);
         Assert.Equal(1, first.Session!.ModelCalls);
         Assert.Equal(1, first.Session.NumTurns);
@@ -225,10 +226,10 @@ public sealed class SuperagentSessionTests : IDisposable
 
         Assert.True(await session.SendAsync("第二问"));
         var second = runtime.TurnUsage;
-        Assert.Equal(160, second!.TotalTokens); // 第二回合的环仍是本回合用量
+        Assert.Equal(180, second!.TotalTokens); // 第二回合的环仍是本回合用量
         Assert.Equal(2, second.Session!.ModelCalls);
         Assert.Equal(2, second.Session.NumTurns);
-        Assert.Equal(320, second.Session.TotalTokens); // 会话累计按回合累加
+        Assert.Equal(360, second.Session.TotalTokens); // 会话累计按回合累加：两回合 (160+20) × 2
         Assert.Equal(40, second.Session.OutputTokens);
     }
 
@@ -272,8 +273,8 @@ public sealed class SuperagentSessionTests : IDisposable
             catalog: () => [model], clientFactory: _ => new UsageChatClient());
         _ = restored;
         Assert.NotNull(runtime.TurnUsage);
-        Assert.Equal(160, runtime.TurnUsage!.TotalTokens);
-        Assert.Equal(160, runtime.TurnUsage.Session!.TotalTokens);
+        Assert.Equal(180, runtime.TurnUsage!.TotalTokens); // 输入 160 + 输出 20
+        Assert.Equal(180, runtime.TurnUsage.Session!.TotalTokens);
         Assert.Equal(1, runtime.TurnUsage.Session.ModelCalls);
         Assert.Equal(1, runtime.TurnUsage.Session.NumTurns);
         Assert.Equal(1500, runtime.TurnUsage.Session.ApiDurationMs);

@@ -108,9 +108,11 @@ public sealed class McpPolicyTests
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }),
             (_, _, _, _) => Task.FromResult(new JsonObject { ["ok"] = true }));
 
-        var primary = bridge.BuildMcpServers(["chatacp-tools"], McpPolicy.PrimaryCaller);
-        var worker = bridge.BuildMcpServers(["chatacp-tools"], McpPolicy.WorkerCaller);
+        var primary = bridge.BuildServerEntries(["chatacp-tools"], McpPolicy.PrimaryCaller);
+        var worker = bridge.BuildServerEntries(["chatacp-tools"], McpPolicy.WorkerCaller);
         Assert.NotEqual(BearerOf(primary[0]), BearerOf(worker[0]));
+        // 未启动 / 无 AcpHost 时公开入口不下发端点，避免 agent 反复握手失败。
+        Assert.Empty(bridge.BuildMcpServers(["chatacp-tools"], McpPolicy.PrimaryCaller));
 
         var body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
         var (okStatus, _) = await bridge.HandleForProbeAsync("/mcp/tools", "probe-token", body);

@@ -191,6 +191,16 @@ public sealed class McpBridge : IAsyncDisposable
             _log?.Invoke("MCP 端点未下发：HTTP 监听不可用（Coax.AcpHost 缺失或已退出）");
             return [];
         }
+        return BuildServerEntries(names, caller);
+    }
+
+    /// <summary>
+    /// 构造端点条目，不做监听门禁：调用方需自行确认 HTTP 可用（测试 / 探针校验 Bearer
+    /// 与端点过滤时无需启动 AcpHost）。
+    /// </summary>
+    internal IReadOnlyList<JsonObject> BuildServerEntries(
+        IReadOnlyCollection<string>? names, string caller)
+    {
         var bearer = TokenFor(caller);
         var list = new List<JsonObject>();
         for (var i = 0; i < Endpoints.Count; i++)
