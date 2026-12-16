@@ -761,3 +761,33 @@ P2–P5 按阶段推进：
 - **峰值与碎片口径**：本进程 `privPeak=786`（>600 门槛），`frag` 峰值 45 MB（<60 门槛）；原生 `priv−comm` 311–378 MB，稳定。
 - **无积压、无终端、无图片**：`pending=0` 全程；`terms=0`、`imgCache=0`。流式事件量 `updText/updTool/updMeta` 累计 20,760 / 1,618 / 503（16:53）。
 - 二级结论：14:14 那条的 107 GB/h 属于活跃小时；本序列显示稳态 churn 约 0.95 MB/s，优化目标应放在启动/回放段的 UI 分配与过度压缩，而不是稳态解析。
+
+## 10. 2026-12-16 三项修复（dev2）
+
+> 依据 15:33–16:53 的 10 分钟序列（同一 pid / `ver`）：压缩 1.2 次/分、停顿 157–234 ms 超标；UI 线程占分配 91–97 %，每次布局 1.2–3.2 MB；`realized` 常驻 123–128 行（视口 × 3）。
+
+### 10.1 ④ 压缩策略
+
+- LOH 搬移条件化：`frag ≥ COAX_MEM_LOH_COMPACT_MB`（默认 24 MB）才 `compacting:true` + LOH `CompactOnce`；否则用非压缩 blocking gen2。低于该量时碎片不值得搬移，只回收空段。
+- 停顿守卫：单次停顿 > `COAX_MEM_COMPACT_PAUSE_BUDGET_MS`（默认 150）→ 下次间隔指数退避（最多 ×4）；回到预算一半以内复位。
+- 阈值/间隔可 A/B：`COAX_MEM_GAP_COMPACT_MB`、`COAX_MEM_FRAG_COMPACT_MB`、`COAX_MEM_COMPACT_INTERVAL_MS`、`COAX_MEM_COMMIT_COMPACT_MB`、`COAX_MEM_LOH_COMPACT_MB`、`COAX_MEM_COMPACT_PAUSE_BUDGET_MS`。
+- 验收：同一会话前后对照 `lastPause` ≤150 ms、`frag` 峰值 ≤60 MB、`privPeak` 不高于 786+20 MB；`memory.gc.compact` trace 新增 `loh=` 与 `backoff=a+b`。
+
+### 10.2 ② realized 行窗口
+
+- `MainWindow.axaml` 主会话流 `TranscriptVirtualizingPanel` 的 `CacheLength` 1 → 0.5：视口上下各留半屏，常驻 realize 由约 3 屏降到 2 屏（预估 -33 % 布局树）。
+- 依据：面板按逐行高度缓存计算 extent，并复用与新窗口重叠的容器；`CacheLength` 只影响预取，不改变视口内容与滚动位置。
+- 验收：`realized` 从 123–128 降到 ~80–90；滚动探针无 16 ms 以上长帧、无露白；`mdAlloc / mdRebuilds` 下降。
+
+### 10.3 ③ UI 分配细分
+
+- 新增 `UiAllocStats`：在 `MarkdownView.Rebuild`（整段重建）与虚拟化面板 `RealizeElements`（创建/度量行容器）前后读 `GC.GetAllocatedBytesForCurrentThread`，累计次数与字节。
+- 日志字段（`logfmt=5`）：`mdRebuilds / mdAlloc / rowRealizes / rowRealize`；两项都是累计值，相邻行相减得到区间量。
+- 用途：区分「每次布局 1.2 MB」来自 Markdown 重建还是行容器创建；若 `mdAlloc` 占大头，下一步做增量排版，若 `rowRealize` 占大头，下一步做容器复用。
+
+### 10.4 验证
+
+- `build.ps1 -Dev -Fast -NoKill`：exit 0，0 warning / 0 error。
+- `dotnet test --filter "RowModelStatsTests|MemoryGuardCompactTests"`：8/8。
+- 滚动与折叠行为用 `probe.ps1 shot fold` 复验：`probe.json` 显示 `total=36 / passed=36 / failed=0 / incomplete=false`（含折叠、行内锚点、拖动滚动条、思考结束回滚、滚动入视口）。
+- 三项均只改默认路径，无新 UI、无新增用户开关；失败可回退单个提交。

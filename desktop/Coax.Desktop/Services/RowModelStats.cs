@@ -18,7 +18,8 @@ public static class RowModelStats
         long Applied = 0, long Enqueued = 0,
         long AppliedBytes = 0, long TextUpdates = 0, long ToolUpdates = 0,
         long MetaUpdates = 0, long CompactUpdates = 0,
-        long UiAllocBytes = 0);
+        long UiAllocBytes = 0,
+        long MdRebuilds = 0, long MdAllocBytes = 0, long RowRealizes = 0, long RowRealizeBytes = 0);
 
     private static readonly object Gate = new();
     private static Snapshot _current;

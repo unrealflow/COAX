@@ -557,6 +557,19 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     public void Rebuild()
     {
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            RebuildCore();
+        }
+        finally
+        {
+            UiAllocStats.NoteMarkdown(GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        }
+    }
+
+    private void RebuildCore()
+    {
         _rebuildGeneration++;
         var generation = _rebuildGeneration;
         _parseCts?.Cancel();

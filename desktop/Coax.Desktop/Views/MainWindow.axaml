@@ -718,9 +718,9 @@
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
                  面板与原版 VirtualizingStackPanel 的唯一差别是 extent 按「逐行高度缓存」累加：
                  会话流行高从 20px 到几十万 px（展开的工具输出），按已实现行均值外推会把
-                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=1：视口上下各留 1 个视口的余量，
-                 避免边缘跨行整窗重建。 -->
-            <ctl:TranscriptVirtualizingPanel CacheLength="1" />
+                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=0.5：视口上下各留半屏余量，
+                 实测常驻 realize 从 3 屏降到 2 屏（约 -33% 布局树），跨行仍复用重叠容器。 -->
+            <ctl:TranscriptVirtualizingPanel CacheLength="0.5" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>

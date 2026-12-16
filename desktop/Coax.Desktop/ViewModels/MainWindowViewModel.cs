@@ -410,6 +410,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                 Accumulate(state, background: !ReferenceEquals(state, _state));
         Accumulate(_state, background: false);
 
+        var uiAlloc = UiAllocStats.Read();
         RowModelStats.Update(new RowModelStats.Snapshot(
             sessions, rows, chars, toolChars, ledgerBytes, realized,
             toolRows, thoughtRows, batchRows, otherRows,
@@ -417,7 +418,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             pendingRows, pendingBytes, spillBytes, spilling, stalls, pendingAgeMs, diffChars, termChars,
             applied, enqueued,
             appliedBytes, textUpdates, toolUpdates, metaUpdates, compactUpdates,
-            _uiAllocTotal));
+            _uiAllocTotal,
+            uiAlloc.MarkdownCount, uiAlloc.MarkdownBytes, uiAlloc.RealizeCount, uiAlloc.RealizeBytes));
 
         void Accumulate(WorkspaceState state, bool background)
         {

@@ -16,17 +16,17 @@ namespace Coax.Desktop.Services;
 /// 尾段诊断字段：<c>toolRows / thoughtRows / batchRows / otherRows</c>、<c>bgSessions / bgRows</c>、
 /// <c>terms / termLines / termChars</c>、<c>pending / pendingBytes / spillBytes / spilling / stalls / pendingAge</c>、
 /// <c>applied / enqueued / appliedBytes / updText / updTool / updMeta / updCompact</c>、<c>diffChars</c>、<c>privPeak / privMax / wsPeak</c>（进程峰值与区间峰值）、
-/// <c>threads / handles / cpuSec / gc=0/1/2 / gcPause / layouts / live / alloc / allocUi / allocBg / compact / lastGain / lastPause / lastAge</c>、
+/// <c>threads / handles / cpuSec / gc=0/1/2 / gcPause / layouts / live / alloc / allocUi / allocBg / mdRebuilds / mdAlloc / rowRealizes / rowRealize / compact / lastGain / lastPause / lastAge</c>、
 /// <c>imgCache=entries/MB/hits/misses</c>、<c>imgDecode=decodes/offscreen/evictions/holds/blocked</c>、
 /// <c>big=个数/合计MB 各段</c>（含托管 LOH）。
-/// 每行尾部固定带 <c>logfmt=4 ver=&lt;ProductVersion&gt; form=aot|il up=&lt;秒&gt; pid=&lt;进程&gt;</c>：
+/// 每行尾部固定带 <c>logfmt=5 ver=&lt;ProductVersion&gt; form=aot|il up=&lt;秒&gt; pid=&lt;进程&gt;</c>：
 /// 缺 <c>logfmt</c> 的行是 2026-12-16 之前的旧格式；跨版本对比先对齐 <c>ver</c> 与 <c>form</c>，
 /// <c>up</c> 变小说明进程已重启。
 /// </summary>
 internal static class MemoryLog
 {
     /// <summary>行格式版本：字段集合变化时递增。缺 <c>logfmt</c> 的行是 2026-12-16 之前的旧格式。</summary>
-    internal const int FormatVersion = 4;
+    internal const int FormatVersion = 5;
 
     private const long HourMs = 3_600_000;
     private const long Mb = 1024 * 1024;
@@ -156,6 +156,10 @@ internal static class MemoryLog
             $"alloc={(snapshot.AllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
             $"allocUi={(rowModel.UiAllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
             $"allocBg={(Math.Max(0, snapshot.AllocBytes - rowModel.UiAllocBytes) / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"mdRebuilds={rowModel.MdRebuilds.ToString(CultureInfo.InvariantCulture)}",
+            $"mdAlloc={(rowModel.MdAllocBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
+            $"rowRealizes={rowModel.RowRealizes.ToString(CultureInfo.InvariantCulture)}",
+            $"rowRealize={(rowModel.RowRealizeBytes / Mb).ToString(CultureInfo.InvariantCulture)}",
             $"compact={snapshot.CompactCount.ToString(CultureInfo.InvariantCulture)}",
             $"lastGain={snapshot.CompactGainMb.ToString(CultureInfo.InvariantCulture)}",
             $"lastPause={snapshot.CompactPauseMs.ToString(CultureInfo.InvariantCulture)}",

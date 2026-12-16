@@ -35,10 +35,20 @@ public static class MemoryGuard
     private const long RetainedGrowthTriggerBytes = 8 * Mb;
 
     /// <summary>已提交但不在堆里的空段到这个量就允许压缩回收。</summary>
-    private const long GapCompactBytes = 8 * Mb;
+    private static readonly long GapCompactBytes =
+        Math.Clamp(ReadEnvInt("COAX_MEM_GAP_COMPACT_MB", 8), 1, 256) * Mb;
 
     /// <summary>堆内碎片到这个量就允许压缩回收。</summary>
-    private const long FragCompactBytes = 12 * Mb;
+    private static readonly long FragCompactBytes =
+        Math.Clamp(ReadEnvInt("COAX_MEM_FRAG_COMPACT_MB", 12), 1, 256) * Mb;
+
+    /// <summary>只有碎片到这个量才做 LOH 搬移；低于它用非压缩 gen2，减少搬移停顿。</summary>
+    private static readonly long LohCompactBytes =
+        Math.Clamp(ReadEnvInt("COAX_MEM_LOH_COMPACT_MB", 24), 4, 256) * Mb;
+
+    /// <summary>单次压缩停顿预算；超过后拉长下次压缩间隔（P5 门槛 150 ms）。</summary>
+    private static readonly int CompactPauseBudgetMs =
+        Math.Clamp(ReadEnvInt("COAX_MEM_COMPACT_PAUSE_BUDGET_MS", 150), 50, 1000);
 
     /// <summary>压缩回收至少要还回这个量才算有收益。</summary>
     private const long CompactGainBytes = 2 * Mb;
@@ -65,7 +75,11 @@ public static class MemoryGuard
 
     /// <summary>原生增长分流：托管提交涨幅占私有提交涨幅低于这个比例，判为原生增长。</summary>
     private const double NativeManagedShare = 0.25;
-    private static readonly TimeSpan CompactInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CompactInterval = TimeSpan.FromMilliseconds(
+        Math.Clamp(ReadEnvInt("COAX_MEM_COMPACT_INTERVAL_MS", 30_000), 5_000, 600_000));
+
+    /// <summary>停顿超预算后的额外退避指数（与 no-gain 退避叠加，上限 2）。</summary>
+    private static int _compactPauseBackoff;
 
     /// <summary>
     /// 回合 / 回放期间让路的压力上限：私有提交到这个量就允许打断回合做一次压缩。
@@ -959,7 +973,8 @@ public static class MemoryGuard
     private static bool CompactDue(Snapshot snapshot)
     {
         if (!OverCompactThreshold(snapshot)) return false;
-        var interval = CompactInterval.TotalMilliseconds * (1 << Math.Min(4, _compactNoGain));
+        var backoff = Math.Min(4, _compactNoGain) + Math.Min(2, _compactPauseBackoff);
+        var interval = CompactInterval.TotalMilliseconds * (1 << Math.Min(6, backoff));
         return Environment.TickCount64 - Volatile.Read(ref _lastCompactTicks) >= interval;
     }
 
@@ -1021,7 +1036,7 @@ public static class MemoryGuard
     /// </summary>
     private static bool DeferringCompaction() => PrivateMb < BusyCompactPrivateMb;
 
-    /// <summary>压缩 gen2：搬移期会让托管线程暂停，只在空闲 ≥1 s 后执行，并记录暂停与收益。</summary>
+    /// <summary>压缩 gen2：碎片到线才做 LOH 搬移，否则用非压缩 gen2；只在空闲 ≥1 s 后执行。</summary>
     private static void Compact(Snapshot before)
     {
         var now = Environment.TickCount64;
@@ -1029,8 +1044,10 @@ public static class MemoryGuard
         var pauseBefore = SafePauseMs();
         var gc2Before = GC.CollectionCount(2);
         var clock = Stopwatch.StartNew();
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        var loh = before.FragBytes >= LohCompactBytes;
+        GCSettings.LargeObjectHeapCompactionMode =
+            loh ? GCLargeObjectHeapCompactionMode.CompactOnce : GCLargeObjectHeapCompactionMode.Default;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: loh);
         GC.WaitForPendingFinalizers();
         var after = ReadSnapshot(refreshCounters: true);
         Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
@@ -1044,6 +1061,9 @@ public static class MemoryGuard
         Volatile.Write(ref _compactWanted, 0);
         var reason = gain < CompactGainBytes ? "no-gain" : "gain";
         var pauseMs = SafePauseMs() - pauseBefore;
+        // 停顿超预算就拉长下次间隔；回到预算一半以内才复位。
+        if (pauseMs > CompactPauseBudgetMs) _compactPauseBackoff = Math.Min(2, _compactPauseBackoff + 1);
+        else if (pauseMs < CompactPauseBudgetMs / 2) _compactPauseBackoff = 0;
         Interlocked.Increment(ref _compactCount);
         Volatile.Write(ref _lastCompactGainMb, gain / Mb);
         Volatile.Write(ref _lastCompactPauseMs, (long)pauseMs);
@@ -1052,7 +1072,8 @@ public static class MemoryGuard
             $"memory.gc.compact claim={before.PrivateMb}->{after.PrivateMb} " +
             $"gap={before.GapBytes / Mb}->{after.GapBytes / Mb} " +
             $"frag={before.FragBytes / Mb}->{after.FragBytes / Mb} " +
-            $"priv={privateGain / Mb} gain={gain / Mb} {reason} backoff={_compactNoGain} " +
+            $"priv={privateGain / Mb} gain={gain / Mb} {reason} loh={(loh ? 1 : 0)} " +
+            $"backoff={_compactNoGain}+{_compactPauseBackoff} " +
             $"ms={clock.ElapsedMilliseconds} pause={pauseMs:0} " +
             $"gcc2={GC.CollectionCount(2) - gc2Before} gc={GcStat()}");
     }

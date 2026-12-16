@@ -78,7 +78,9 @@ public sealed class RowModelStatsTests
             Stalls: 5, PendingAgeMs: 4321, DiffChars: 6500, TermChars: 123456,
             Applied: 5000, Enqueued: 5200,
             AppliedBytes: 45L * 1024 * 1024, TextUpdates: 120, ToolUpdates: 30,
-            MetaUpdates: 12, CompactUpdates: 2, UiAllocBytes: 3L * 1024 * 1024 * 1024);
+            MetaUpdates: 12, CompactUpdates: 2, UiAllocBytes: 3L * 1024 * 1024 * 1024,
+            MdRebuilds: 40, MdAllocBytes: 12L * 1024 * 1024,
+            RowRealizes: 300, RowRealizeBytes: 20L * 1024 * 1024);
 
         var saved = CultureInfo.CurrentCulture;
         try
@@ -127,6 +129,10 @@ public sealed class RowModelStatsTests
             Assert.Equal("2", fields["updCompact"]);
             Assert.Equal("3072", fields["allocUi"]);
             Assert.Equal("5120", fields["allocBg"]);
+            Assert.Equal("40", fields["mdRebuilds"]);
+            Assert.Equal("12", fields["mdAlloc"]);
+            Assert.Equal("300", fields["rowRealizes"]);
+            Assert.Equal("20", fields["rowRealize"]);
             Assert.Equal("6500", fields["diffChars"]);
             Assert.Equal("123456", fields["termChars"]);
             Assert.Equal("12/438 96,80,64", fields["big"]);
