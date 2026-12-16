@@ -110,15 +110,19 @@ public static class CultureScenario
 
             if (!string.Equals(longDate, row.LongDate, StringComparison.Ordinal))
                 failures.Add($"culture: {row.Name} 长日期 '{longDate}' != '{row.LongDate}'");
-            if (!string.Equals(number, row.Number, StringComparison.Ordinal))
+            // 分组空白由系统 NLS 数据版本决定（U+00A0 / U+202F 都出现过）：只比较数字与分隔符。
+            if (!string.Equals(NormalizeSpaces(number), NormalizeSpaces(row.Number), StringComparison.Ordinal))
                 failures.Add($"culture: {row.Name} 数字 '{number}' != '{row.Number}'");
             if (!string.Equals(percent, row.Percent, StringComparison.Ordinal))
                 failures.Add($"culture: {row.Name} 百分比 '{percent}' != '{row.Percent}'");
         }
     }
 
-    private static void RunTimeZones(List<string> failures)
-    {
+    /// <summary>各 Unicode 空白折成普通空格：分组分隔符随 Windows NLS 数据版本在 U+00A0 / U+202F 间变化。</summary>
+    private static string NormalizeSpaces(string text) =>
+        text.Replace('\u00A0', ' ').Replace('\u202F', ' ').Replace('\u2009', ' ');
+
+    private static void RunTimeZones(List<string> failures)    {
         Console.WriteLine("--- 时区数据库（12:00Z 换算到各时区）---");
         var instant = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
         foreach (var row in ZoneMatrix)

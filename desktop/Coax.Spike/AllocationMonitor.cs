@@ -16,6 +16,8 @@ internal sealed class AllocationMonitor : EventListener
     private long _lifeEvents;
     private long _phaseMax;
     private long _phaseEvents;
+    /// <summary>相位起点（event 时间戳口径）。运行时的分配 tick 会异步投递，晚到的旧事件按时间戳剔除。</summary>
+    private long _phaseStartTicks;
 
     public readonly record struct Snapshot(long MaxBytes, long Events);
 
@@ -27,6 +29,7 @@ internal sealed class AllocationMonitor : EventListener
 
     public void ResetPhase()
     {
+        Interlocked.Exchange(ref _phaseStartTicks, DateTime.UtcNow.Ticks);
         Interlocked.Exchange(ref _phaseMax, 0);
         Interlocked.Exchange(ref _phaseEvents, 0);
     }
@@ -59,8 +62,10 @@ internal sealed class AllocationMonitor : EventListener
         if (amount <= 0) return;
 
         Bump(ref _lifeMax, amount);
-        Bump(ref _phaseMax, amount);
         Interlocked.Increment(ref _lifeEvents);
+        // 异步投递的旧事件（相位开始前写入）不计入本相位。
+        if (e.TimeStamp.Ticks < Interlocked.Read(ref _phaseStartTicks)) return;
+        Bump(ref _phaseMax, amount);
         Interlocked.Increment(ref _phaseEvents);
     }
 
