@@ -81,11 +81,14 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
 
     public DetailsTabsViewModel(IDetailsTabsHost host) => _host = host;
 
-    /// <summary>源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理）。</summary>
+    /// <summary>源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理 / 6 VPN）。</summary>
     public const int SourceControlTabIndex = 5;
 
     /// <summary>agent 运行记录页的下标：枚举 <see cref="DetailsTabKind"/> 只声明到检查器，运行记录页复用同一个 int 空间。</summary>
     public const int AgentRunsTabIndex = 4;
+
+    /// <summary>VPN 页签的下标（窗口级单例；追加在 5 之后，避免改动既有页签编号）。</summary>
+    public const int VpnTabIndex = 6;
 
     private static readonly DetailsTabKind AgentRunsTabKind = (DetailsTabKind)AgentRunsTabIndex;
 
@@ -116,6 +119,9 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     [ObservableProperty]
     private bool _agentRunsTabOpen;
 
+    [ObservableProperty]
+    private bool _vpnTabOpen;
+
     /// <summary>布局恢复期间抑制「设 DetailsTab 即打开该页签」的副作用。</summary>
     private bool _suppressTabAutoOpen;
 
@@ -133,6 +139,8 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         DetailsOpen && !DetailsPickerOpen && DetailsTab == SourceControlTabIndex && SourceControlTabOpen;
 
     public bool ShowAgentRunsPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == AgentRunsTabIndex && AgentRunsTabOpen;
+
+    public bool ShowVpnPanel => DetailsOpen && !DetailsPickerOpen && DetailsTab == VpnTabIndex && VpnTabOpen;
 
     private bool HasTerminalTab => _host.TerminalTabs.Count > 0;
 
@@ -194,7 +202,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     /// <summary>右栏里还有任何页签（空态按钮组的反面）。</summary>
     public bool HasAnyDetailsTab =>
         WorkbenchTabOpen || FilesTabOpen || HasTerminalTab || InspectorTabOpen
-        || SourceControlTabOpen || AgentRunsTabOpen || HasSecondaryTabs;
+        || SourceControlTabOpen || AgentRunsTabOpen || VpnTabOpen || HasSecondaryTabs;
 
     /// <summary>页签条上的 kind 当前是否在条上；终端按「有没有终端页签」判定。</summary>
     public bool IsPaneTabOpen(int kind) => kind switch
@@ -205,6 +213,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         3 => InspectorTabOpen,
         4 => AgentRunsTabOpen,
         SourceControlTabIndex => SourceControlTabOpen,
+        VpnTabIndex => VpnTabOpen,
         _ => false,
     };
 
@@ -215,12 +224,12 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         _suppressTabAutoOpen = true;
         try
         {
-            var target = Math.Clamp(tab, 0, SourceControlTabIndex);
+            var target = Math.Clamp(tab, 0, VpnTabIndex);
             // 旧布局文件没有页签集合：目标 kind 不在条上就退到条上的第一个，
             // 否则面板全隐藏、空态又被「有条」挡住，右栏会读作一块空白。
             if (!IsPaneTabOpen(target))
             {
-                var first = Enumerable.Range(0, SourceControlTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
+                var first = Enumerable.Range(0, VpnTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
                 if (first >= 0) target = first;
             }
             DetailsTab = target;
@@ -242,6 +251,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
             case 3: InspectorTabOpen = open; break;
             case 4: AgentRunsTabOpen = open; break;
             case SourceControlTabIndex: SourceControlTabOpen = open; break;
+            case VpnTabIndex: VpnTabOpen = open; break;
             case 2:
                 // 终端没有单一开关：收起这个 kind 等于关掉本工作区的全部终端页签。
                 if (!open) _host.CloseAllTerminalTabs();
@@ -269,11 +279,11 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         DetailsMaximized = !DetailsMaximized;
     }
 
-    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 5 源代码管理）。</summary>
+    /// <summary>空态按钮组：按 kind 打开页签（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理 / 6 VPN）。</summary>
     [RelayCommand]
     private void OpenDetailsTab(string? kind)
     {
-        if (!int.TryParse(kind, out var value) || value is < 0 or > SourceControlTabIndex) return;
+        if (!int.TryParse(kind, out var value) || value is < 0 or > VpnTabIndex) return;
         _host.ShowConversationPanel();
         ShowPaneTab(value);
     }
@@ -323,7 +333,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         _host.ShowConversationPanel();
         DetailsPickerOpen = false;
         // 单例 kind 的编号到源代码管理为止（5）；终端实例 id 是字符串，落到下面的终端分支。
-        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= VpnTabIndex)
         {
             ShowPaneTab(kind);
             return;
@@ -348,7 +358,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     private void CloseDetailsTabCore(string? key, bool force)
     {
         if (string.IsNullOrEmpty(key)) return;
-        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= VpnTabIndex)
         {
             if (kind == 2)
             {
@@ -391,7 +401,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
 
     public void ClosePaneTabAt(int kind)
     {
-        if (kind is < 0 or > SourceControlTabIndex) return;
+        if (kind is < 0 or > VpnTabIndex) return;
         SetPaneTabOpen(kind, false);
         FocusNextOpenTab(kind);
         RefreshDetailsTabs();
@@ -405,7 +415,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     {
         if (DetailsTab != closingKind) return;
         // 编号空间到源代码管理为止：收掉一个页签后要能落到它上面。
-        var next = Enumerable.Range(0, SourceControlTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
+        var next = Enumerable.Range(0, VpnTabIndex + 1).FirstOrDefault(IsPaneTabOpen, -1);
         if (next >= 0) DetailsTab = next;
     }
 
@@ -432,7 +442,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     {
         // 切到某页签即把它放回页签条：× / 快捷键收起的页签，用页头按钮还能叫回来。
         // 按布局恢复时跳过（ApplyPaneLayoutState）：显式空页签列表要留在空态。
-        if (!_suppressTabAutoOpen && value is >= 0 and <= SourceControlTabIndex)
+        if (!_suppressTabAutoOpen && value is >= 0 and <= VpnTabIndex)
         {
             // 布局恢复可能直接停在终端页签：没有终端页签时补一条（PTY 在页签可见时才启动）。
             if (value == 2 && !HasTerminalTab) _host.CreateTerminalTab();
@@ -443,7 +453,6 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         }
         RefreshDetailsTabs();
         _host.NotifyMainPanels();
-        // 右栏切到工作台时「轨迹」页签可能重新可见：把隐藏期间记账的那次重建补上。
         _host.FlushTrajectoryIfDirty();
     }
 
@@ -456,6 +465,8 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     partial void OnSourceControlTabOpenChanged(bool value) => RefreshDetailsTabs();
 
     partial void OnAgentRunsTabOpenChanged(bool value) => RefreshDetailsTabs();
+
+    partial void OnVpnTabOpenChanged(bool value) => RefreshDetailsTabs();
 
     /// <summary>刷新页签条：就地合并集合、更新标题与高亮，并通知所有由它派生的可见性。</summary>
     public void RefreshDetailsTabs()
@@ -498,6 +509,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
                 IsBusy = _host.AgentRunningCount > 0,
             });
         }
+        if (VpnTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Vpn, "VPN", "IconGlobe"));
 
         foreach (var row in desired) row.IsActive = IsDetailsTabActive(row);
 
@@ -567,6 +579,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
                 3 => ("检查器", "IconActivity"),
                 AgentRunsTabIndex => ("Agent 运行", "IconZap"),
                 SourceControlTabIndex => ("源代码管理", "IconGitBranch"),
+                VpnTabIndex => ("VPN", "IconGlobe"),
                 _ => ("", ""),
             };
             if (icon.Length == 0) continue;
@@ -617,7 +630,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
     {
         if (string.IsNullOrEmpty(key)) return;
         PaneTabRef? refToMove = null;
-        if (int.TryParse(key, out var kind) && kind is >= 0 and <= SourceControlTabIndex)
+        if (int.TryParse(key, out var kind) && kind is >= 0 and <= VpnTabIndex)
         {
             if (kind is 0 or 3) return; // 工作台 / 检查器固定在主组（整屏页面级内容）。
             if (_secondaryRefs.Any(r => r.Kind == kind)) return;
@@ -738,6 +751,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         }
         if (InspectorTabOpen) primaryTabs.Add(new PaneTabRef { Kind = 3 });
         if (AgentRunsTabOpen) primaryTabs.Add(new PaneTabRef { Kind = AgentRunsTabIndex });
+        if (VpnTabOpen) primaryTabs.Add(new PaneTabRef { Kind = VpnTabIndex });
 
         var primary = PaneNode.Leaf(primaryTabs, Math.Max(0, DetailsTab));
         if (!GroupSplit || _secondaryRefs.Count == 0) return primary;
@@ -775,6 +789,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         InspectorTabOpen = kinds.Contains(3);
         SourceControlTabOpen = kinds.Contains(SourceControlTabIndex);
         AgentRunsTabOpen = kinds.Contains(AgentRunsTabIndex);
+        VpnTabOpen = kinds.Contains(VpnTabIndex);
         RefreshSecondaryTabs();
     }
 
@@ -783,7 +798,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         if (desired.Count == 0) return;
         bool Has(int kind) => desired.Any(r => (int)r.Kind == kind);
         if (DetailsTab == 2 && HasTerminalTab && Has(2)) return;
-        if (DetailsTab is not 2 and >= 0 and <= SourceControlTabIndex && Has(DetailsTab)) return;
+        if (DetailsTab is not 2 and >= 0 and <= VpnTabIndex && Has(DetailsTab)) return;
 
         var fallback = desired[0];
         var targetKind = (int)fallback.Kind;
@@ -805,6 +820,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
             DetailsTabKind.Files => DetailsTab == 1,
             DetailsTabKind.Inspector => DetailsTab == 3,
             DetailsTabKind.SourceControl => DetailsTab == SourceControlTabIndex,
+            DetailsTabKind.Vpn => DetailsTab == VpnTabIndex,
             _ => DetailsTab == 2 && string.Equals(row.TerminalId, _host.ActiveTerminalId, StringComparison.Ordinal),
         };
     }
@@ -830,6 +846,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         s.InspectorTabOpen = InspectorTabOpen;
         s.SourceControlTabOpen = SourceControlTabOpen;
         s.AgentRunsTabOpen = AgentRunsTabOpen;
+        s.VpnTabOpen = VpnTabOpen;
         s.PaneTree = BuildPaneTree();
     }
 
@@ -844,6 +861,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         _inspectorTabOpen = s.InspectorTabOpen;
         _sourceControlTabOpen = s.SourceControlTabOpen;
         _agentRunsTabOpen = s.AgentRunsTabOpen;
+        _vpnTabOpen = s.VpnTabOpen;
         // 页签恢复不能触发「设页签即放回条上」的副作用：条上的集合由布局清单决定。
         _suppressTabAutoOpen = true;
         try { _detailsTab = s.DetailsTab; }
@@ -857,6 +875,7 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         OnPropertyChanged(nameof(InspectorTabOpen));
         OnPropertyChanged(nameof(SourceControlTabOpen));
         OnPropertyChanged(nameof(AgentRunsTabOpen));
+        OnPropertyChanged(nameof(VpnTabOpen));
         RestorePaneTree(s.PaneTree);
     }
 #pragma warning restore MVVMTK0034

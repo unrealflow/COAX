@@ -294,15 +294,13 @@ public partial class MainWindowViewModel
         }
     }
 
-    // ═══════════ 工作台：Workers / Workflow / WCI / Spectator（plan §4.6–§4.8、§4.15）═══════════
+    // ═══════════ 工作台：Workers / Workflow / Spectator（plan §4.6–§4.8、§4.15）═══════════
 
     public ObservableCollection<WorkerRow> Workers { get; } = [];
 
     public ObservableCollection<WorkflowRow> Workflows { get; } = [];
 
     public ObservableCollection<SpectatorRow> Spectators { get; } = [];
-
-    public ObservableCollection<WciHitRow> WciHits { get; } = [];
 
     /// <summary>duty 药丸（Core 的四固定职责；文案取 nx `nk` 短表、提示取 `WorkerDutyInfo.Summary`）。</summary>
     public ObservableCollection<DutyPillRow> DutyOptions { get; } =
@@ -315,16 +313,6 @@ public partial class MainWindowViewModel
 
     [ObservableProperty]
     private bool _workbenchOpen;
-
-    [ObservableProperty]
-    private int _workbenchTab;
-
-    partial void OnWorkbenchTabChanged(int value)
-    {
-        OnPropertyChanged(nameof(ShowAutomationTab));
-        // 工作台内部切页签也可能切到「轨迹」：把隐藏期间记账的那次重建补上。
-        FlushTrajectoryIfDirty();
-    }
 
     [ObservableProperty]
     private string _workerDuty = "designer";
@@ -388,15 +376,6 @@ public partial class MainWindowViewModel
     private string _workflowStatusText = "未运行";
 
     [ObservableProperty]
-    private string _wciQuery = "";
-
-    [ObservableProperty]
-    private string _wciStatusText = "输入关键词后搜索（discover）";
-
-    [ObservableProperty]
-    private string _wciExtractText = "";
-
-    [ObservableProperty]
     private string _automationText = "未启动";
 
     public string McpEndpointText => _state.Runtime is { Mcp.Running: true } runtime
@@ -408,10 +387,12 @@ public partial class MainWindowViewModel
         ? $"MCP {runtime.Mcp.Endpoints.Count} 路已就绪"
         : "MCP 未启动";
 
-    /// <summary>工作台 VPN 页签的面板（plan §4.10）。</summary>
-    public VpnPanelViewModel VpnPanel => _state.VpnPanel;
+    private VpnPanelViewModel? _vpnPanel;
 
-    /// <summary>工作台自动化页签的面板（plan §4.9）。</summary>
+    /// <summary>VPN 页签的面板（进程级服务，窗口级单例）。</summary>
+    public VpnPanelViewModel VpnPanel => _vpnPanel ??= new VpnPanelViewModel(_state.Vpn, _ui);
+
+    /// <summary>自动化页「提醒 / 验证 / 快照」抽屉的面板（plan §4.9）。</summary>
     public AutomationPanelViewModel AutomationPanel => _state.AutomationPanel;
 
     /// <summary>空工作区没有运行时：状态一律读作「未启动」，不为了画这颗珠子去建运行时。</summary>
@@ -1372,7 +1353,8 @@ public partial class MainWindowViewModel
                 CloseAutomationPage,
                 ShowToast,
                 _ui,
-                _scheduler);
+                _scheduler,
+                () => _state.AutomationPanel);
         }
         AutomationPage.RefreshCommand.Execute(null);
         RefreshAutomationBadge();

@@ -23,7 +23,7 @@ public sealed class ViewLocator : IDataTemplate
         [typeof(SourceControlViewModel)] = () => new SourceControlPanel(),
         [typeof(TerminalViewModel)] = () => new TerminalPanel(),
         [typeof(VpnPanelViewModel)] = () => new VpnPanel(),
-        [typeof(AutomationPanelViewModel)] = () => new AutomationPanel(),
+        [typeof(AutomationPanelViewModel)] = () => new AutomationToolsPanel(),
     };
 
     public bool Match(object? data) => data is not null && Views.ContainsKey(data.GetType());

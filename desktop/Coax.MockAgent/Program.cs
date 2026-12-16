@@ -727,10 +727,6 @@ internal static class Program
                     {
                         ["name"] = "chatacp-context", ["tools"] = 4, ["running"] = true,
                     },
-                    (JsonNode)new JsonObject
-                    {
-                        ["name"] = "chatacp-wci", ["tools"] = 3, ["running"] = true,
-                    },
                 },
                 ["workspace"] = new JsonObject
                 {

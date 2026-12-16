@@ -746,6 +746,8 @@ public partial class MainWindow : Window
             or nameof(MainWindowViewModel.ShowWorkbenchPanel)
             or nameof(MainWindowViewModel.ShowFilesPanel)
             or nameof(MainWindowViewModel.ShowSourceControlPanel)
+            or nameof(MainWindowViewModel.ShowVpnPanel)
+            or nameof(MainWindowViewModel.VpnPanel)
             or nameof(MainWindowViewModel.FileTree)
             or nameof(MainWindowViewModel.FileViewer)
             or nameof(MainWindowViewModel.SourceControl)
@@ -764,7 +766,7 @@ public partial class MainWindow : Window
             {
                 MaterializePaneHosts();
                 HookInspectorUsage();
-                _ = WorkbenchTabs;
+                _ = WorkbenchContent;
             }, DispatcherPriority.Loaded);
             return;
         }
@@ -1030,6 +1032,11 @@ public partial class MainWindow : Window
             if (_vm.ShowSourceControlPanel && !ReferenceEquals(sourceHost.Content, _vm.SourceControl))
                 sourceHost.Content = _vm.SourceControl;
         }
+        if (FindNamed<ContentControl>("VpnHost") is { } vpnHost)
+        {
+            if (_vm.ShowVpnPanel && !ReferenceEquals(vpnHost.Content, _vm.VpnPanel))
+                vpnHost.Content = _vm.VpnPanel;
+        }
         // D1：副组内容按活动 kind 挂载（与主组不同料；终端复用同一视图实例）。
         // 必须先于 SyncTerminalHosts：并组时这里先把副组宿主清空（摘下终端视图），
         // 主组随后才能把同一实例挂回去，否则会撞「already has a visual parent」。
@@ -1050,7 +1057,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void ResetWorkspaceViewCaches()
     {
-        _workbenchTabs = null;
+        _workbenchContent = null;
         _insUsageBar = null;
         // 浮层锚点跟着页签 / 工作台模板走：切工作区后旧实例可能还在（只是不可见），
         // 名字相同但角色不同，缓存一律作废，按需重解。

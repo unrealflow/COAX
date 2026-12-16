@@ -12,8 +12,7 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// MCP 桥（plan §4.6 / §4-10）：HTTP 监听与每请求调度已经移到 <c>Coax.AcpHost</c>，
 /// 本类只在桌面进程里跑命名管道服务，把宿主转发来的 JSON-RPC 请求分发到工具面。
-/// 五个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/wci</c>、<c>/mcp/workers</c>、
-/// <c>/mcp/todo</c> 各自独立。
+/// 四个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/workers</c>、<c>/mcp/todo</c> 各自独立。
 ///
 /// 协议面：JSON-RPC 2.0 单发与批量；方法 <c>initialize</c>、<c>notifications/initialized</c>、
 /// <c>ping</c>、<c>tools/list</c>、<c>tools/call</c>。SSE 与鉴权仍在桌面侧按同一口径决定，
@@ -27,7 +26,6 @@ public sealed class McpBridge : IAsyncDisposable
     private readonly string _cwd;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _tools;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _context;
-    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _wci;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _workers;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _todo;
     private readonly Action<string>? _log;
@@ -44,7 +42,6 @@ public sealed class McpBridge : IAsyncDisposable
         string token,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> tools,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> context,
-        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> wci,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> workers,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> todo,
         Action<string>? log = null)
@@ -53,7 +50,6 @@ public sealed class McpBridge : IAsyncDisposable
         _token = token;
         _tools = tools;
         _context = context;
-        _wci = wci;
         _workers = workers;
         _todo = todo;
         _log = log;
@@ -67,7 +63,7 @@ public sealed class McpBridge : IAsyncDisposable
     public bool Running => _running;
 
     public IReadOnlyList<string> Endpoints { get; } =
-        ["/mcp/tools", "/mcp/context", "/mcp/wci", "/mcp/workers", "/mcp/todo"];
+        ["/mcp/tools", "/mcp/context", "/mcp/workers", "/mcp/todo"];
 
     /// <summary>
     /// HTTP 监听是否可用（由 <c>Coax.AcpHost</c> 子进程承载）。宿主缺失或已退出时为 false：
@@ -179,7 +175,7 @@ public sealed class McpBridge : IAsyncDisposable
     /// <summary>构造 session/new 的 mcpServers 数组（type=http + Bearer 头）。</summary>
     /// <param name="names">
     /// 只下发这些端点（顺序不变）；null = 全量。调用方按「该 agent 真会用」过滤：
-    /// 关掉的 WCI 索引、关掉或不可派的 worker 池不再挂空端点，少几项 agent 侧 initialize 探活。
+    /// 关掉或不可派的 worker 池不再挂空端点，少几项 agent 侧 initialize 探活。
     /// </param>
     /// <param name="caller">agent 身份（primary / worker）：决定 Bearer 与工具面写能力。</param>
     public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null,
@@ -209,8 +205,7 @@ public sealed class McpBridge : IAsyncDisposable
             {
                 0 => "chatacp-tools",
                 1 => "chatacp-context",
-                2 => "chatacp-wci",
-                3 => "chatacp-workers",
+                2 => "chatacp-workers",
                 _ => "chatacp-todo",
             };
             if (names is not null && !names.Contains(name, StringComparer.Ordinal)) continue;
@@ -311,10 +306,10 @@ public sealed class McpBridge : IAsyncDisposable
             return (401, new JsonObject { ["error"] = "unauthorized" }, false);
 
         var payload = JsonNode.Parse(body);
-        var handler = index switch { 0 => _tools, 1 => _context, 2 => _wci, 3 => _workers, _ => _todo };
+        var handler = index switch { 0 => _tools, 1 => _context, 2 => _workers, _ => _todo };
         var serverName = new[]
         {
-            "chatacp-tools", "chatacp-context", "chatacp-wci", "chatacp-workers", "chatacp-todo",
+            "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo",
         }[index];
 
         JsonNode? response = payload is JsonArray batch
@@ -511,26 +506,6 @@ public sealed class McpBridge : IAsyncDisposable
                 ("questions", "array",
                  "题目数组 [{key, question, type: select|multiselect|text|number|boolean, options[{value,label,description}], required, default}]",
                  true)))),
-
-        "chatacp-wci" => Defs(
-            ("wci_search", "工作区索引检索：discover（找候选文件）/ outline（列可提取作用域）/ symbols（符号命中）/ keywords（文件词频）/ stats（索引统计）/ flush（增量重扫并落盘）/ seedIndex（强制读落盘缓存）/ clearCache（删缓存，下次查询重建）。", Schema(
-                ("mode", "string", "discover（默认）| outline | symbols | keywords | stats | flush | seedIndex | clearCache", true),
-                ("query", "string", "discover / symbols 的关键词", false),
-                ("queries", "array", "discover 批量关键词（≤12）", false),
-                ("path", "string", "outline / keywords 的文件", false),
-                ("paths", "array", "outline 的批量文件", false),
-                ("maxPerFile", "number", "outline 每文件段数（默认 40）", false),
-                ("limit", "number", "条数上限", false))),
-            ("wci_extract", "按 segmentId 提取完整作用域（活盘哈希校验）；summarize=true 时附摘要（wci.llm 直连 HTTP）。", Schema(
-                ("segmentId", "string", "outline 返回的 id", false),
-                ("segmentIds", "array", "批量 id（≤12）", false),
-                ("maxChars", "number", "单条上限（默认 12000）", false),
-                ("summarize", "boolean", "为提取的作用域生成摘要（需 wci.llm 配置）", false))),
-            ("wci_related", "邻居推荐：静态 import/using 通道 + 历史共读图（cooccurrence）。", Schema(
-                ("path", "string", "种子文件", false),
-                ("paths", "array", "批量种子", false),
-                ("depth", "number", "跳数（默认 1，最大 3）", false),
-                ("limit", "number", "条数上限（默认 20）", false)))),
 
         "chatacp-workers" => Defs(
             ("workers", "worker 池：list / send / wait / sessions / stop / set_model / run_workflow。", Schema(

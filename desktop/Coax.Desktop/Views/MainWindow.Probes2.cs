@@ -324,7 +324,6 @@ public partial class MainWindow : Window
                     : new JsonObject { ["ok"] = true }),
                 (_, _, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _, _) => Task.FromResult(new JsonObject()),
-                (_, _, _, _) => Task.FromResult(new JsonObject()),
                 (_, _, _, _) => Task.FromResult(new JsonObject()));
             var call = new JsonObject
             {
@@ -2602,7 +2601,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 2026-11-18 r22：工作区段取证（W1 / W2 / W5 / W6）。
-    /// 两个工作区各起一个会话，核对运行时边界互不串（cwd / WCI 根 / 变更台账 / worker / workflow），
+    /// 两个工作区各起一个会话，核对运行时边界互不串（cwd / 变更台账 / worker / workflow），
     /// 以及全局面（agents.json 哈希、配置代数）在切换前后一致。
     /// </summary>
     private async Task RunWorkspaceProbeAsync(string dir)

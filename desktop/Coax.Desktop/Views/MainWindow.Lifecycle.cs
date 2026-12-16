@@ -608,7 +608,7 @@ public partial class MainWindow : Window
             MaterializePaneHosts();
             // 切工作区后检查器面板是新模板实例：用量条的 SizeChanged 要重新挂上。
             HookInspectorUsage();
-            _ = WorkbenchTabs;
+            _ = WorkbenchContent;
         }, DispatcherPriority.Loaded);
         // 工作台页签与检查器用量条都在懒加载模板里：切工作区时由 ResetWorkspaceViewCaches
         // 清掉旧引用，等新面板可见时再按可视树补找。

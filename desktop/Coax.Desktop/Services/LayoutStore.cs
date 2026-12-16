@@ -10,11 +10,11 @@ namespace Coax.Desktop.Services;
 public sealed class LayoutState
 {
     /// <summary>
-    /// 右栏页签编号空间的上界：0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理。
+    /// 右栏页签编号空间的上界：0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理 / 6 VPN。
     /// 与 <c>MainWindowViewModel.SourceControlTabIndex</c> 是同一条序列；这里留一份独立常量是因为
     /// 读坏布局文件时必须先能规范化，不能反过来构造视图模型。加页签时两处一起改。
     /// </summary>
-    internal const int MaxDetailsKind = 5;
+    internal const int MaxDetailsKind = 6;
 
     public double SidebarWidth { get; set; } = 280;
 
@@ -264,9 +264,9 @@ public static class LayoutStore
         var terminals = 0;
         foreach (var kind in kinds)
         {
-            // 4 = agent 运行记录页、5 = 源代码管理页（都是单例）：坏文件里重复的只收一条。
+            // 4 = agent 运行记录页、5 = 源代码管理页、6 = VPN（都是单例）：坏文件里重复的只收一条。
             if (kind is < 0 or > LayoutState.MaxDetailsKind) continue;
-            if (kind is 4 or 5 && clean.Contains(kind)) continue;
+            if (kind is 4 or 5 or 6 && clean.Contains(kind)) continue;
             if (kind == 2 && terminals++ >= 32) continue;
             clean.Add(kind);
         }

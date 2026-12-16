@@ -57,7 +57,6 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(DetailsPanelVisible));
             OnPropertyChanged(nameof(TodoPageOpen));
             OnPropertyChanged(nameof(AutomationPageOpen));
-            OnPropertyChanged(nameof(ShowAutomationTab));
         }
 
         if (panel == MainPanel.Conversation) return;

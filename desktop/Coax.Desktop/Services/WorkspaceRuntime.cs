@@ -83,7 +83,7 @@ public sealed class WorkspaceRuntimeOptions
 
 /// <summary>
 /// 单个工作区的服务容器（§5 P0-1）：一切按 <c>Cwd</c> 构造、随工作区走的重资源都在这里
-/// （终端 PTY / WCI / worker 池 / workflow / 宿主工具桥 / MCP 宿主 / 记忆与变更台账）。
+/// （终端 PTY / worker 池 / workflow / 宿主工具桥 / MCP 宿主 / 记忆与变更台账）。
 /// 文件树与文件查看器是视图层状态，自动化调度与 VPN 客户端是进程内对象，都不进这里。
 /// 空工作区不建本对象：<see cref="MainWindowViewModel"/> 在首个 agent / 终端请求 / 打开 TODO 页时才构造它（§九 X1、§22.9）。
 /// </summary>
@@ -151,7 +151,6 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             UiTarget = UiActionRouter.DispatchAsync,
         };
         Bridge.PathSeen = options.PathSeen;
-        Wci = new WciIndex(Cwd, message => log(message, "wci"));
 
         // 需求 3：每轮用户输入后的工作区快照（影子 Git，独立 GIT_DIR，不碰真实仓库）。
         TurnHistory = new TurnHistoryService(Cwd, message => log(message, "turn"));
@@ -199,7 +198,6 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         var surfaceOptions = new McpToolSurfaceOptions
         {
             Cwd = Cwd,
-            Wci = Wci,
             Memory = Memory,
             Workers = Workers,
             Workflows = Workflows,
@@ -229,7 +227,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             : new McpToolSurface(surfaceOptions, message => log(message, "mcp"));
 
         Mcp = new McpBridge(Cwd, NewToken(),
-            Surface.ToolsAsync, Surface.ContextAsync, Surface.WciAsync, Surface.WorkersAsync,
+            Surface.ToolsAsync, Surface.ContextAsync, Surface.WorkersAsync,
             Surface.TodoAsync, message => log(message, "mcp"))
         {
             ToolFilter = Surface.ToolEnabled,
@@ -248,8 +246,6 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     public ChangeTracker Changes { get; }
 
     public HostToolBridge Bridge { get; }
-
-    public WciIndex Wci { get; }
 
     /// <summary>回合快照（影子 Git：refs / index / objects 全在用户目录，不污染真实仓库）。</summary>
     public TurnHistoryService TurnHistory { get; }

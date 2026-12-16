@@ -651,7 +651,7 @@ public partial class MainWindow : Window
                 ? quickHost
                 : _vm?.AutomationPageOpen == true && this.FindControl<Control>("AutomationPageHost") is { } automationHost
                     ? automationHost
-                    : WorkbenchTabs is not null && _vm?.WorkbenchOpen == true ? WorkbenchTabs : this;
+                    : WorkbenchContent is not null && _vm?.WorkbenchOpen == true ? WorkbenchContent : this;
             var sb = new System.Text.StringBuilder();
             var lines = 0;
             void Walk(Visual v, int depth)

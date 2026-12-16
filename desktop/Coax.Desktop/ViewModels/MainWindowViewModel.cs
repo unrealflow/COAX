@@ -348,7 +348,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private IUiTimer? _rowStatsTimer;
     private readonly SharedConfig _autoContinueConfig = SharedConfig.AutoContinue;
     /// <summary>
-    /// 工作区运行时（PTY / WCI / worker 池 / MCP / 宿主工具桥）。空工作区不建：
+    /// 工作区运行时（PTY / worker 池 / MCP / 宿主工具桥）。空工作区不建：
     /// 切过去只换视图与布局（§九 X1），首个 agent、首条终端请求或服务请求才走到 <see cref="BuildRuntime"/>。
     /// </summary>
     /// <summary>当前显示的工作区状态（服务 / 会话 / 右栏状态）。切工作区只换这一份引用。</summary>
@@ -493,7 +493,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     // 运行时里的服务一律走属性转发：字段声明不会触发构建，读属性才会（由调用点决定是否有 agent）。
     private HostToolBridge _bridge => Runtime.Bridge;
     private MemoryStore _memory => Runtime.Memory;
-    private WciIndex _wci => Runtime.Wci;
     private WorkerPool _workers => Runtime.Workers;
     private WorkflowRunner _workflows => Runtime.Workflows;
     private McpToolSurface _surface => Runtime.Surface;
@@ -1696,6 +1695,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public bool ShowAgentRunsPanel => Details.ShowAgentRunsPanel;
 
+    public bool ShowVpnPanel => Details.ShowVpnPanel;
+
     public bool HasAnyDetailsTab => Details.HasAnyDetailsTab;
 
     /// <summary>源代码管理页在 DetailsTab 序列里的下标（0 工作台 / 1 文件 / 2 终端 / 3 检查器 / 4 Agent 运行 / 5 源代码管理）。</summary>
@@ -1996,9 +1997,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         return sb.ToString();
     }
 
-    /// <summary>工作台页签里「自动化」那一个的下标（`TabControl#WorkbenchTabs` 的第 5 个 TabItem）。</summary>
-    private const int AutomationTabIndex = 4;
-
     /// <summary>顶层自动化任务页是否占据主区（派生自主面板，窗口级）。</summary>
     public bool AutomationPageOpen => CurrentMainPanel == MainPanel.Automation;
 
@@ -2041,9 +2039,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (e.PropertyName is nameof(QuickOpenViewModel.IsOpen)) OnPropertyChanged(nameof(QuickOpenOpen));
     }
 
-    /// <summary>主区正停在工作台的「自动化」页签，或顶层自动化页打开（页头 Automation 键的 isActive）。</summary>
-    public bool ShowAutomationTab => AutomationPageOpen || (ShowWorkbenchPanel && WorkbenchTab == AutomationTabIndex);
-
     partial void OnSidePaneOpenChanged(bool value) => NotifyMainPanels();
 
     partial void OnTerminalOpenChanged(bool value) => NotifyMainPanels();
@@ -2057,8 +2052,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(ShowInspectorPanel));
         OnPropertyChanged(nameof(ShowSourceControlPanel));
         OnPropertyChanged(nameof(ShowAgentRunsPanel));
+        OnPropertyChanged(nameof(ShowVpnPanel));
         Workbench.RefreshAgentRunPage();
-        OnPropertyChanged(nameof(ShowAutomationTab));
     }
 
     /// <summary>收起 details 列（宽度归零、子树保持挂载）；再打开时回到上一个 tab。</summary>
@@ -2150,9 +2145,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                         {
                             0 => "chatacp-tools",
                             1 => "chatacp-context",
-                            2 => "chatacp-wci",
-                            3 => "chatacp-workers",
-                            _ => "mcp",
+                            2 => "chatacp-workers",
+                            _ => "chatacp-todo",
                         }));
             // leader 共享实例的连接状态只在日志里看不到，补进悬停提示（审计 D-20）。
             if (_state.ActiveSession is { } leaderSession

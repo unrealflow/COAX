@@ -67,7 +67,6 @@ public partial class MainWindowViewModel
         Spectators.Clear();
         // 空工作区没有通道行可点：上一块工作区的报文桶一并丢掉（归档文件仍在盘上）。
         Inspector.Reset();
-        WciHits.Clear();
         // 选中项置空会顺带清掉会话标签 / 转录 / 编排下拉（它们在选中项为空时提前返回）。
         SelectedWorker = null;
         SelectedWorkflow = null;
@@ -352,115 +351,6 @@ public partial class MainWindowViewModel
         if (SelectedWorkflow is null) return;
         var diag = _workflows.Validate(SelectedWorkflow.Id);
         AddLog($"workflow {SelectedWorkflow.Id} 校验={(diag.Ok ? "通过" : "失败：" + diag.Error)}", "workflow");
-    }
-
-    [RelayCommand]
-    private void WciSearch()
-    {
-        if (string.IsNullOrWhiteSpace(WciQuery)) return;
-        var result = _wci.Discover(WciQuery, 10);
-        WciHits.Clear();
-        _state.WciHits.Clear();
-        if (Json.Arr(result["items"]) is { } items)
-        {
-            foreach (var item in items.OfType<JsonObject>())
-            {
-                var symbols = Json.Arr(item["symbols"]) is { } arr
-                    ? string.Join(", ", arr.Take(5).Select(s => Json.Str(s) ?? "").Where(s => s.Length > 0))
-                    : "";
-                var hit = new WciHitRow(Json.StrOf(item, "path") ?? "", Json.IntOf(item, "score") ?? 0, symbols);
-                WciHits.Add(hit);
-                // 命中跟着工作区存：切走再切回来恢复的是本工作区的列表。
-                _state.WciHits.Add(hit);
-            }
-        }
-        WciStatusText = $"{WciHits.Count} 个命中 · 索引 {_wci.FileCount} 文件 / {_wci.SegmentCount} 作用域";
-    }
-
-    [RelayCommand]
-    private void WciOutline()
-    {
-        var paths = WciHits.Count > 0
-            ? WciHits.Take(6).Select(h => h.Path).ToArray()
-            : (string.IsNullOrWhiteSpace(WciQuery) ? [] : [WciQuery]);
-        if (paths.Length == 0) return;
-        var result = _wci.Outline(paths, 20);
-        WciExtractText = result.ToJsonString();
-        WciStatusText = "outline → 右侧 JSON（segmentId 可直接用于 wci_extract）";
-    }
-
-    /// <summary>WCI symbols 视图：按符号名命中索引里的作用域。</summary>
-    [RelayCommand]
-    private void WciSymbols()
-    {
-        if (string.IsNullOrWhiteSpace(WciQuery)) return;
-        var result = _wci.Symbols(WciQuery, 30);
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"symbols({WciQuery}) → {Json.Arr(result["items"])?.Count ?? 0} 个作用域";
-    }
-
-    /// <summary>WCI keywords 视图：对首个命中文件做标识符词频。</summary>
-    [RelayCommand]
-    private void WciKeywords()
-    {
-        var path = WciHits.FirstOrDefault()?.Path ?? WciQuery;
-        if (string.IsNullOrWhiteSpace(path)) return;
-        var result = _wci.Keywords(path, 30);
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"keywords({path}) → {Json.Arr(result["items"])?.Count ?? 0} 个关键词";
-    }
-
-    /// <summary>WCI stats：索引规模、落盘路径、共读图规模、摘要 LLM 配置。</summary>
-    [RelayCommand]
-    private void WciStats()
-    {
-        var result = _wci.Stats();
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"stats：{Json.IntOf(result, "files") ?? 0} 文件 / {Json.IntOf(result, "segments") ?? 0} 作用域 · " +
-                        $"缓存={(Json.BoolOf(result, "loadedFromCache") == true ? "是" : "否")}";
-    }
-
-    /// <summary>WCI flush：只重扫 size/mtime 变化的文件并原子落盘。</summary>
-    [RelayCommand]
-    private void WciFlush()
-    {
-        var result = _wci.Flush();
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"flush：扫描 {Json.IntOf(result, "scanned") ?? 0} · 刷新 {Json.IntOf(result, "refreshed") ?? 0} · " +
-                        $"移除 {Json.IntOf(result, "removed") ?? 0} · 落盘={(Json.BoolOf(result, "storeWritten") == true ? "成功" : "失败")}";
-    }
-
-    /// <summary>WCI clearCache：删掉落盘索引与共读图，内存索引在下次查询时重建。</summary>
-    [RelayCommand]
-    private void WciClearCache()
-    {
-        var result = _wci.ClearCache();
-        WciExtractText = result.ToJsonString();
-        var count = Json.Arr(result["removed"])?.Count ?? 0;
-        WciStatusText = $"clearCache：删除 {count} 个索引文件；下次查询重建";
-    }
-
-    /// <summary>WCI seedIndex：强制重新读取落盘索引（元数据未变则零扫描复用）。</summary>
-    [RelayCommand]
-    private void WciSeedIndex()
-    {
-        var result = _wci.SeedIndex();
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"seedIndex：{(Json.BoolOf(result, "seeded") == true ? "命中落盘缓存" : "需要重建")} · " +
-                        $"{Json.IntOf(result, "files") ?? 0} 文件 / {Json.IntOf(result, "segments") ?? 0} 作用域";
-    }
-
-    /// <summary>WCI related：静态邻居 + 历史共读图。</summary>
-    [RelayCommand]
-    private void WciRelated()
-    {
-        var paths = WciHits.Count > 0
-            ? WciHits.Take(3).Select(h => h.Path).ToArray()
-            : (string.IsNullOrWhiteSpace(WciQuery) ? [] : [WciQuery]);
-        if (paths.Length == 0) return;
-        var result = _wci.Related(paths, 1, 20);
-        WciExtractText = result.ToJsonString();
-        WciStatusText = $"related({paths[0]}) → {Json.Arr(result["items"])?.Count ?? 0} 条邻居";
     }
 
     private string DescribeAutomation()

@@ -73,13 +73,13 @@ public partial class MainWindow : Window
     private Controls.TranscriptSelection? _transcriptSelection;
     private ScrollViewer? _workerTranscriptScroll;
     private System.Collections.Specialized.INotifyCollectionChanged? _workerTranscriptSource;
-    private TabControl? _workbenchTabs;
+    private Control? _workbenchContent;
 
     /// <summary>
-    /// 工作台页签：面板内容改成懒加载模板后名字作用域属于模板，首帧 FindControl 拿不到，
+    /// 工作台内容根：面板内容改成懒加载模板后名字作用域属于模板，首帧 FindControl 拿不到，
     /// 第一次打开时按可视树补找。
     /// </summary>
-    private TabControl? WorkbenchTabs => _workbenchTabs ??= FindNamed<TabControl>("WorkbenchTabs");
+    private Control? WorkbenchContent => _workbenchContent ??= FindNamed<Control>("WorkbenchContent");
     private MainWindowViewModel? _vm;
     /// <summary>S0 队列：VM 未接管时输入卡里回车的内容，按回车顺序排队，接管后逐条发出（§11-8）。</summary>
     private readonly Queue<string> _queuedComposerTexts = new();

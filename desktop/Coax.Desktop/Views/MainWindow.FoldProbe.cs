@@ -671,7 +671,6 @@ public partial class MainWindow
             _vm.DetailsPickerOpen = false;
             _vm.DetailsTab = 0;
             _vm.WorkbenchTabOpen = true;
-            _vm.WorkbenchTab = 0;
         });
         await Task.Delay(700);
         report.AppendLine("panels.worker-view " + await DescribeTranscriptPanelsAsync());

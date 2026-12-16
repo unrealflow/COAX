@@ -3,6 +3,7 @@
              xmlns:vm="using:Coax.Desktop.ViewModels"
              xmlns:ctl="using:Coax.Desktop.Controls"
              xmlns:conv="using:Avalonia.Data.Converters"
+             xmlns:views="using:Coax.Desktop.Views"
              x:Class="Coax.Desktop.Views.AutomationPageView"
              x:DataType="vm:AutomationPageViewModel">
 
@@ -37,6 +38,13 @@
         <TextBlock Classes="pageSub" Text="按计划让 agent 在关联工作区里执行任务；到点后进入输入框 / 提醒列表。" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Classes="tool" Command="{Binding ToggleToolsCommand}"
+                ToolTip.Tip="提醒 / 验证 / git 快照（当前工作区）">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconListChecks}" />
+            <TextBlock Text="提醒与验证" />
+          </StackPanel>
+        </Button>
         <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="关闭自动化页 (Esc)">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconX}" />
@@ -254,5 +262,31 @@
         </DockPanel>
       </Border>
     </Grid>
+
+    <!-- ── 提醒 / 验证 / git 快照抽屉（当前工作区）── -->
+    <Border Grid.Row="1" Grid.RowSpan="2" IsVisible="{Binding ToolsOpen}" ZIndex="10"
+            Background="#AA000000" Padding="28,16">
+      <Border MaxWidth="760" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+              Background="{DynamicResource CoaxPanel}" BorderBrush="{DynamicResource CoaxLine}"
+              BorderThickness="1" CornerRadius="{StaticResource CoaxRadiusLg}" Padding="14,12">
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Classes="fieldLabel" Text="提醒 · 验证 · git 快照" />
+              <TextBlock Classes="fieldDesc" Text="按当前工作区；关闭后回到任务列表。" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="optionBtn" Content="关闭"
+                    Command="{Binding CloseToolsCommand}" />
+          </Grid>
+          <ContentControl Content="{Binding ToolsPanel}">
+            <ContentControl.ContentTemplate>
+              <DataTemplate x:DataType="vm:AutomationPanelViewModel">
+                <views:AutomationToolsPanel />
+              </DataTemplate>
+            </ContentControl.ContentTemplate>
+          </ContentControl>
+        </DockPanel>
+      </Border>
+    </Border>
   </Grid>
 </UserControl>
