@@ -157,7 +157,7 @@
       <!-- Markdown 预览（复用 md 渲染） -->
       <ScrollViewer x:Name="MarkdownScroll" IsVisible="{Binding ShowMarkdown}" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled">
-        <ctl:MarkdownBlock Text="{Binding MarkdownText}" BasePath="{Binding MarkdownBasePath}" />
+        <ctl:MarkdownView Text="{Binding MarkdownText}" BasePath="{Binding MarkdownBasePath}" />
       </ScrollViewer>
 
       <!-- 图片预览：解码宽度按本 ScrollViewer 的视口回填（SetImageViewport），不整张原图解码。 -->

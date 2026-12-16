@@ -1,0 +1,2641 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using Avalonia;
+using Avalonia.Automation.Peers;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.TextFormatting;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ChatACP.WorkerServer.Core.Text;
+using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.ViewModels;
+
+namespace Coax.Desktop.Controls;
+
+/// <summary>
+/// 会话正文的 Markdown 渲染：一条输出只有一个 <see cref="MarkdownView"/>，所有文字由
+/// <see cref="TextLayout"/> 整形并自绘，代码底 / 表格网格 / 图片 / 块公式 / Mermaid / JSON 卡
+/// 都在同一个控件的 <see cref="Render"/> 里画出，不再产生文本子控件。
+/// <para>
+/// 颜色 / 字号 / 圆角只读主题资源（<c>md*</c> 对应的 <c>Coax*</c> 令牌），主题或资源变化后
+/// 失效排版与绘图缓存；流式追加保留 PF4 尾部复用、增量追加与分片解析语义。
+/// </para>
+/// </summary>
+public sealed class MarkdownView : Control, ITranscriptTextTarget
+{
+    public static readonly StyledProperty<string?> TextProperty =
+        AvaloniaProperty.Register<MarkdownView, string?>(nameof(Text));
+
+    /// <summary>相对路径基准目录（图片等）。为空时按进程工作目录解析。</summary>
+    public static readonly StyledProperty<string?> BasePathProperty =
+        AvaloniaProperty.Register<MarkdownView, string?>(nameof(BasePath));
+
+    /// <summary>正文基准字号；0 表示跟随主题 <c>CoaxFsChat</c>（压缩摘要宿主可覆盖为 11.5）。</summary>
+    public static readonly StyledProperty<double> FontSizeProperty =
+        AvaloniaProperty.Register<MarkdownView, double>(nameof(FontSize));
+
+    /// <summary>正文基准行高；0 表示跟随主题 <c>CoaxFsChatLine</c>（压缩摘要宿主可覆盖为 17.3）。</summary>
+    public static readonly StyledProperty<double> LineHeightProperty =
+        AvaloniaProperty.Register<MarkdownView, double>(nameof(LineHeight));
+
+    public static readonly RoutedEvent<FileRefEventArgs> FileRefInvokedEvent =
+        RoutedEvent.Register<MarkdownView, FileRefEventArgs>(nameof(FileRefInvoked), RoutingStrategies.Bubble);
+
+    /// <summary>首次装载（新建控件、内容一次性到位）走到这个行数仍同步解析。</summary>
+    private const int FullParseLineLimit = 2000;
+
+    /// <summary>流式追加超过这个行数就分片解析。</summary>
+    private const int ProgressiveLineLimit = 400;
+
+    private const int ProgressiveSubChunkLines = 20;
+    private const int ProgressiveSliceMs = 5;
+
+    /// <summary>块间距（旧 StackPanel Spacing=6）。</summary>
+    private const double BlockGap = 6;
+
+    /// <summary>折叠摘要 / 压缩卡的行内纵向留白上限。</summary>
+    private const double JsonBodyMaxHeight = 340;
+
+    /// <summary>排版缓存上限与回收阈值（每个 layout 约 28–39 KB）。</summary>
+    private const int LayoutKeep = 128;
+
+    private const double EdgePx = 28;
+
+    private readonly MarkdownParser _parser = new();
+    private readonly List<string> _lines = [];
+    private readonly List<SelectionEntry> _entries = [];
+    private readonly Dictionary<object, InlineModel> _models = new();
+    private readonly Dictionary<MdBlock, SelectionEntry> _entryByBlock = new();
+    private readonly Dictionary<(MdBlock Block, int Row, int Column), SelectionEntry> _entryByCell = new();
+    private readonly Dictionary<SelectionEntry, int> _entryIndex = new();
+    private readonly Dictionary<MdBlock, BlockLayout> _layouts = new();
+    private readonly Dictionary<MdBlock, HeightEntry> _heights = new();
+    private readonly Dictionary<MdBlock, ImageState> _images = new();
+    private readonly List<double> _tops = [];
+    private readonly List<double> _blockHeights = [];
+
+    private string _builtText = "";
+    private bool _parseComplete;
+    private int _rebuildGeneration;
+    private CancellationTokenSource? _parseCts;
+    private CancellationTokenSource _imageCts = new();
+    private double _lastWidth;
+    private double _contentHeight;
+    private int _themeStamp;
+    private ThemeStyle _style;
+    private long _frameStamp;
+    private string _plainText = "";
+
+    /// <summary>整篇重解析次数（G3）——增量追加不增加这个数。</summary>
+    public int FullParses { get; private set; }
+
+    /// <summary>流式追加只解析新增块的次数（G3）。</summary>
+    public int AppendedParses { get; private set; }
+
+    static MarkdownView()
+    {
+        TextProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.Rebuild());
+        BasePathProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnBasePathChanged());
+        FontSizeProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
+        LineHeightProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
+    }
+
+    private void OnTypographyChanged()
+    {
+        _layouts.Clear();
+        _heights.Clear();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    public MarkdownView()
+    {
+        Focusable = true;
+        KeyboardNavigation.SetIsTabStop(this, false);
+        ClipToBounds = false;
+        _style = LoadStyle();
+        ResourcesChanged += (_, _) => OnThemeResourcesChanged();
+        ActualThemeVariantChanged += (_, _) => OnThemeResourcesChanged();
+        AddHandler(PointerPressedEvent, OnPressed, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerMovedEvent, OnMoved, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, OnReleased, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerCaptureLostEvent, (_, _) =>
+        {
+            _selfDragging = false;
+            _selfPointer = null;
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    public event EventHandler<FileRefEventArgs>? FileRefInvoked
+    {
+        add => AddHandler(FileRefInvokedEvent, value);
+        remove => RemoveHandler(FileRefInvokedEvent, value);
+    }
+
+    public string? Text
+    {
+        get => GetValue(TextProperty);
+        set => SetValue(TextProperty, value);
+    }
+
+    public string? BasePath
+    {
+        get => GetValue(BasePathProperty);
+        set => SetValue(BasePathProperty, value);
+    }
+
+    public double FontSize
+    {
+        get => GetValue(FontSizeProperty);
+        set => SetValue(FontSizeProperty, value);
+    }
+
+    public double LineHeight
+    {
+        get => GetValue(LineHeightProperty);
+        set => SetValue(LineHeightProperty, value);
+    }
+
+    // ─────────────────────────── 探针 / 协调器入口 ───────────────────────────
+
+    public int BlockCount => _entries.Count;
+
+    internal double ContentHeight => _contentHeight;
+
+    /// <summary>块顺序拼接的纯文本（G3 流式 / 整篇对账）。</summary>
+    internal string PlainText => _plainText;
+
+    internal string SelectedText => GetSelectedText();
+
+    internal IReadOnlyList<BlockProbe> ProbeBlocks
+    {
+        get
+        {
+            var list = new List<BlockProbe>(_parser.Blocks.Count);
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                var block = _parser.Blocks[i];
+                if (!_layouts.TryGetValue(block, out var layout)) continue;
+                var y = i < _tops.Count ? _tops[i] : 0;
+                list.Add(new BlockProbe(KindOf(block), BlockText(block), new Rect(0, y, layout.Width, layout.Height)));
+            }
+            return list;
+        }
+    }
+
+    internal IReadOnlyList<Rect> ProbeTableRects
+    {
+        get
+        {
+            var list = new List<Rect>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                if (_parser.Blocks[i] is not MdTable table || !_layouts.TryGetValue(table, out var layout)) continue;
+                list.Add(new Rect(0, i < _tops.Count ? _tops[i] : 0, Math.Max(layout.Width, layout.TableWidth), layout.Height));
+            }
+            return list;
+        }
+    }
+
+    internal int ProbeJsonCards => _parser.Blocks.Count(b => b is MdJsonBlock);
+
+    internal int ProbeCodeFences => _parser.Blocks.Count(b => b is MdCodeFence);
+
+    /// <summary>Mermaid 图摘要（32-diagram-math 探针）：复用解析器的节点 / 边统计。</summary>
+    internal IReadOnlyList<MermaidProbe> ProbeMermaids
+    {
+        get
+        {
+            var list = new List<MermaidProbe>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                if (_parser.Blocks[i] is not MdMermaidBlock block) continue;
+                var diagram = MermaidParser.Parse(block.Source, 12);
+                list.Add(new MermaidProbe(
+                    block.Source, diagram.Nodes.Count, diagram.Edges.Count,
+                    string.Join("|", diagram.Nodes.Select(n => n.Label)),
+                    string.Join("|", diagram.Edges.Select(e => e.Label)),
+                    diagram.Participants.Count,
+                    string.Join("|", diagram.Participants.Select(p => p.Label)),
+                    diagram.Messages.Count,
+                    string.Join("|", diagram.Messages.Select(m => m.Text)),
+                    BlockBounds(i)));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>块公式摘要（同探针）：LaTeX / 排版树 / 盒尺寸。</summary>
+    internal IReadOnlyList<MathProbe> ProbeMathBlocks
+    {
+        get
+        {
+            var list = new List<MathProbe>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                if (_parser.Blocks[i] is not MdMathBlock block) continue;
+                var box = MathParser.Parse(block.Latex, 17, true);
+                list.Add(new MathProbe(block.Latex, true, box.Describe(), FormattableString.Invariant($"{box.W:0.#}x{box.H:0.#}@{box.B:0.#}"),
+                    BlockBounds(i)));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>行内公式摘要（同探针）：逐片段解析成可绘制盒。</summary>
+    internal IReadOnlyList<MathProbe> ProbeInlineMath
+    {
+        get
+        {
+            var list = new List<MathProbe>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                var block = _parser.Blocks[i];
+                var inlines = block switch
+                {
+                    MdParagraph paragraph => paragraph.Inlines,
+                    MdHeading heading => heading.Inlines,
+                    MdListItem item => item.Inlines,
+                    MdQuote quote => quote.Inlines,
+                    _ => null,
+                };
+                if (inlines is null) continue;
+                foreach (var inline in inlines)
+                {
+                    if (inline.Kind != MdInlineKind.Math) continue;
+                    var box = MathParser.Parse(inline.Text, 14, false);
+                    list.Add(new MathProbe(inline.Text, false, box.Describe(),
+                        FormattableString.Invariant($"{box.W:0.#}x{box.H:0.#}@{box.B:0.#}"), BlockBounds(i)));
+                }
+            }
+            return list;
+        }
+    }
+
+    private Rect BlockBounds(int index)
+    {
+        var y = index >= 0 && index < _tops.Count ? _tops[index] : 0;
+        var height = index >= 0 && index < _blockHeights.Count ? _blockHeights[index] : 0;
+        return new Rect(0, y, _lastWidth > 0 ? _lastWidth : Bounds.Width, height);
+    }
+
+    internal IReadOnlyList<int> ProbeHeadingLevels =>
+        _parser.Blocks.OfType<MdHeading>().Select(h => h.Level).ToList();
+
+    /// <summary>标题枚举（fold 探针的 H4–H6 同框）：级别 / 字号 / 控件内矩形 / 文本。</summary>
+    internal IReadOnlyList<HeadingProbe> ProbeHeadings
+    {
+        get
+        {
+            var list = new List<HeadingProbe>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                if (_parser.Blocks[i] is not MdHeading heading) continue;
+                var level = Math.Clamp(heading.Level, 1, 6);
+                var y = i < _tops.Count ? _tops[i] : 0;
+                var height = i < _blockHeights.Count ? _blockHeights[i] : 0;
+                list.Add(new HeadingProbe(level, _style.Headings[level - 1],
+                    new Rect(0, y, _lastWidth > 0 ? _lastWidth : Bounds.Width, height),
+                    ModelText(heading.Inlines)));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>当前指针落点的块 / 字符（协调器走与拖拽完全相同的路径）。</summary>
+    public bool TryHit(Point point, out TextTargetHit hit)
+    {
+        if (TryHitEntry(ToLocal(point), out var entry, out var character))
+        {
+            hit = new TextTargetHit(this, entry, character);
+            return true;
+        }
+        hit = default;
+        return false;
+    }
+
+    public void ApplySelection(TextTargetHit anchor, TextTargetHit focus)
+    {
+        if (anchor.Target != this || focus.Target != this) return;
+        var a = Math.Clamp(anchor.BlockIndex, 0, Math.Max(0, _entries.Count - 1));
+        var b = Math.Clamp(focus.BlockIndex, 0, Math.Max(0, _entries.Count - 1));
+        if (_entries.Count == 0) return;
+        if (a == b)
+        {
+            _selAnchorBlock = a;
+            _selFocusBlock = a;
+            _selAnchorChar = Math.Min(anchor.CharIndex, _entries[a].Length);
+            _selFocusChar = Math.Min(focus.CharIndex, _entries[a].Length);
+        }
+        else if (a < b)
+        {
+            _selAnchorBlock = a;
+            _selAnchorChar = Math.Min(anchor.CharIndex, _entries[a].Length);
+            _selFocusBlock = b;
+            _selFocusChar = Math.Min(focus.CharIndex, _entries[b].Length);
+        }
+        else
+        {
+            _selAnchorBlock = b;
+            _selAnchorChar = Math.Min(focus.CharIndex, _entries[b].Length);
+            _selFocusBlock = a;
+            _selFocusChar = Math.Min(anchor.CharIndex, _entries[a].Length);
+        }
+        InvalidateVisual();
+    }
+
+    public void ClearSelection()
+    {
+        if (!HasSelection) return;
+        _selAnchorBlock = 0;
+        _selFocusBlock = 0;
+        _selAnchorChar = 0;
+        _selFocusChar = 0;
+        InvalidateVisual();
+    }
+
+    public void SelectAll()
+    {
+        if (_entries.Count == 0) return;
+        _selAnchorBlock = 0;
+        _selAnchorChar = 0;
+        _selFocusBlock = _entries.Count - 1;
+        _selFocusChar = _entries[^1].Length;
+        InvalidateVisual();
+    }
+
+    public string GetSelectedText()
+    {
+        if (!HasSelection) return "";
+        var (first, firstChar, last, lastChar) = SelectionRange();
+        var parts = new List<string>();
+        for (var i = first; i <= last; i++)
+        {
+            var entry = _entries[i];
+            var start = i == first ? firstChar : 0;
+            var end = i == last ? lastChar : entry.Length;
+            if (end <= start) continue;
+            var text = entry.Slice(start, end - start);
+            if (text.Length == 0) continue;
+            // 代码围栏被完整覆盖时补带语言标识的三反引号（设计 §11-7）。
+            if (entry.Block is MdCodeFence fence && start == 0 && end == entry.Length)
+            {
+                var language = fence.Language.Trim();
+                text = "```" + language + "\n" + text + "\n```";
+            }
+            parts.Add(text);
+        }
+        return string.Join("\n", parts);
+    }
+
+    public int GetBlockLength(int blockIndex) =>
+        blockIndex >= 0 && blockIndex < _entries.Count ? _entries[blockIndex].Length : 0;
+
+    public string GetBlockText(int blockIndex) =>
+        blockIndex >= 0 && blockIndex < _entries.Count ? _entries[blockIndex].Text : "";
+
+    public Rect? GetBlockRect(int blockIndex)
+    {
+        if (blockIndex < 0 || blockIndex >= _entries.Count) return null;
+        var entry = _entries[blockIndex];
+        if (!_layouts.TryGetValue(entry.Block, out var layout)) return null;
+        if (!TryItem(layout, entry, out var item)) return null;
+        var y = TopOf(entry.Block) + item.Y;
+        var x = item.X - layout.HOffset;
+        var rect = new Rect(x, y, Math.Max(1, item.Layout.Width), Math.Max(item.Layout.Height, 1));
+        return ToHost(rect);
+    }
+
+    private Point ToLocal(Point hostPoint)
+    {
+        if (this.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault() is { } host &&
+            host.TranslatePoint(hostPoint, this) is { } local)
+        {
+            return local;
+        }
+        return hostPoint;
+    }
+
+    private Rect ToHost(Rect rect)
+    {
+        if (this.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault() is { } host &&
+            this.TranslatePoint(rect.TopLeft, host) is { } origin)
+        {
+            return new Rect(origin, rect.Size);
+        }
+        return rect;
+    }
+
+    internal bool HasSelection =>
+        _selAnchorBlock != _selFocusBlock || _selAnchorChar != _selFocusChar;
+
+    internal bool IsLinkHit(Point hostPoint)
+    {
+        var local = ToLocal(hostPoint);
+        return TryHitInlineTarget(local, out _);
+    }
+
+    internal bool IsInteractivePress(Point hostPoint)
+    {
+        var local = ToLocal(hostPoint);
+        foreach (var layout in _layouts.Values)
+        {
+            if (layout.CopyButton.Width > 0 && layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block))).Contains(local)) return true;
+            if (layout.ImageRect is { } image && image.Translate(new Vector(0, TopOf(layout.Block))).Contains(local)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>复制按钮（内部虚拟焦点 / 无障碍子节点）的几何与文案。</summary>
+    internal IReadOnlyList<VirtualButton> VirtualButtons
+    {
+        get
+        {
+            var list = new List<VirtualButton>();
+            var index = 0;
+            foreach (var layout in _layouts.Values)
+            {
+                if (layout.CopyButton.Width <= 0) continue;
+                list.Add(new VirtualButton(index++, layout.Kind == BlockKind.Json ? "复制 JSON" : "复制代码"));
+            }
+            return list;
+        }
+    }
+
+    internal void InvokeVirtualButton(int index)
+    {
+        var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+        if (index < 0 || index >= buttons.Count) return;
+        _ = CopyBlockAsync(buttons[index]);
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new MarkdownViewAutomationPeer(this);
+
+    internal string AutomationSummary
+    {
+        get
+        {
+            var text = _plainText.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (text.Length == 0) return "Markdown";
+            return text.Length <= 240 ? text : text[..240] + "…";
+        }
+    }
+
+    internal string AutomationText => _plainText;
+
+    internal Rect ButtonRect(int index)
+    {
+        var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+        if (index < 0 || index >= buttons.Count) return default;
+        var layout = buttons[index];
+        var origin = layout.CopyButton;
+        if (TopLevel.GetTopLevel(this) is { } top && this.TranslatePoint(new Point(origin.X, origin.Y), top) is { } p)
+            return new Rect(p, origin.Size);
+        return origin;
+    }
+
+    // ─────────────────────────── 解析 ───────────────────────────
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (!_parseComplete) Rebuild();
+        RestartImages();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _parseCts?.Cancel();
+        _parseCts?.Dispose();
+        _parseCts = null;
+        ReleaseImages();
+    }
+
+    private void OnThemeResourcesChanged()
+    {
+        _themeStamp++;
+        _style = LoadStyle();
+        _layouts.Clear();
+        _heights.Clear();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private void OnBasePathChanged()
+    {
+        if (_parser.Blocks.All(b => b is not MdImage)) return;
+        ReleaseImages();
+        foreach (var block in _parser.Blocks.Where(b => b is MdImage)) _layouts.Remove(block);
+        _heights.Clear();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    public void Rebuild()
+    {
+        _rebuildGeneration++;
+        var generation = _rebuildGeneration;
+        _parseCts?.Cancel();
+        _parseCts?.Dispose();
+        _parseCts = new CancellationTokenSource();
+        var token = _parseCts.Token;
+        var text = AnsiText.Strip(Text).Replace("\r\n", "\n").Replace('\r', '\n');
+        if (_parseComplete && string.Equals(text, _builtText, StringComparison.Ordinal)) return;
+        var wasComplete = _parseComplete;
+        _parseComplete = false;
+
+        // PF4：流式尾部（未封口段落）增量更新。旧文本是新文本的前缀、旧文本没有以空行收尾时，
+        // 从上一拍尾部段落的起始行重解析；块对象身份与排版缓存保留前缀。
+        if (wasComplete && _parser.TailParagraphStartLine >= 0 &&
+            text.Length > _builtText.Length &&
+            text.StartsWith(_builtText, StringComparison.Ordinal) &&
+            !_builtText.EndsWith("\n\n", StringComparison.Ordinal))
+        {
+            var startLine = _parser.TailParagraphStartLine;
+            ReplaceLines(text);
+            if (startLine < _lines.Count)
+            {
+                _parser.Rewind(startLine);
+                _parser.ParseLines(_lines, startLine, _lines.Count);
+                _parser.Finish(_lines);
+                AppendedParses++;
+                OnParsed(text, append: true);
+                return;
+            }
+        }
+
+        // G3：流式正文只会在块封口后追加（旧文本是新文本的前缀、且旧文本以空行收尾）。
+        if (wasComplete && _builtText.Length > 0 &&
+            text.Length > _builtText.Length &&
+            text.StartsWith(_builtText, StringComparison.Ordinal) &&
+            _builtText.EndsWith("\n\n", StringComparison.Ordinal))
+        {
+            var previousLines = _builtText.Split('\n').Length;
+            var addedLines = text[_builtText.Length..].Split('\n').Length;
+            ReplaceLines(text);
+            AppendedParses++;
+            var start = Math.Max(0, previousLines - 1);
+            if (addedLines <= ProgressiveLineLimit)
+            {
+                _parser.ParseLines(_lines, start, _lines.Count);
+                _parser.Finish(_lines);
+                OnParsed(text, append: true);
+            }
+            else
+            {
+                BuildProgressive(start, generation, token, text);
+            }
+            return;
+        }
+
+        FullParses++;
+        _parseCts ??= new CancellationTokenSource();
+        _parser.Reset();
+        ReplaceLines(text);
+        ReleaseImagesForMissingBlocks(reset: true);
+        ClearSelection();
+        if (_lines.Count <= FullParseLineLimit)
+        {
+            _parser.ParseLines(_lines, 0, _lines.Count);
+            _parser.Finish(_lines);
+            OnParsed(text, append: false);
+            return;
+        }
+        BuildProgressive(0, generation, token, text);
+    }
+
+    private void ReplaceLines(string text)
+    {
+        _lines.Clear();
+        _lines.AddRange(text.Split('\n'));
+        _builtText = text;
+    }
+
+    private void BuildProgressive(int start, int generation, CancellationToken ct, string text)
+    {
+        var index = start;
+        UiWorkScheduler.Ui.Post(UiWorkTier.Background, () =>
+        {
+            if (ct.IsCancellationRequested || generation != _rebuildGeneration) return true;
+            var started = Stopwatch.GetTimestamp();
+            do
+            {
+                var end = Math.Min(_lines.Count, index + ProgressiveSubChunkLines);
+                _parser.ParseLines(_lines, index, end);
+                index = end;
+            }
+            while (index < _lines.Count &&
+                   Stopwatch.GetElapsedTime(started).TotalMilliseconds < ProgressiveSliceMs);
+            BuildEntries();
+            InvalidateMeasure();
+            InvalidateVisual();
+            if (index < _lines.Count) return false;
+            _parser.Finish(_lines);
+            OnParsed(text, append: false);
+            return true;
+        }, ct, null, "MarkdownView.progressive");
+    }
+
+    private void OnParsed(string text, bool append)
+    {
+        _parseComplete = true;
+        _builtText = text;
+        ClearSelection();
+        BuildEntries();
+        ReleaseImagesForMissingBlocks(reset: false);
+        _plainText = BuildPlainText();
+        if (!append) _heights.Clear();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private void ReleaseImagesForMissingBlocks(bool reset)
+    {
+        var live = new HashSet<MdBlock>(_parser.Blocks);
+        var stale = _images.Keys.Where(b => !live.Contains(b)).ToList();
+        foreach (var block in stale)
+        {
+            _images[block].Dispose();
+            _images.Remove(block);
+            _heights.Remove(block);
+        }
+        foreach (var block in _layouts.Keys.Where(b => !live.Contains(b)).ToList()) _layouts.Remove(block);
+        foreach (var block in _heights.Keys.Where(b => !live.Contains(b)).ToList()) _heights.Remove(block);
+        if (reset) ReleaseImages();
+    }
+
+    private void ReleaseImages()
+    {
+        foreach (var state in _images.Values) state.Dispose();
+        _images.Clear();
+        foreach (var block in _parser.Blocks)
+        {
+            if (block is not MdImage) continue;
+            _layouts.Remove(block);
+            _heights.Remove(block);
+        }
+    }
+
+    private void RestartImages()
+    {
+        if (!_parseComplete) return;
+        foreach (var block in _parser.Blocks)
+        {
+            if (block is not MdImage) continue;
+            _images.Remove(block);
+            _layouts.Remove(block);
+            _heights.Remove(block);
+        }
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    // ─────────────────────────── 模型 → 选区条目 ───────────────────────────
+
+    private sealed class SelectionEntry(MdBlock block, int row, int column, InlineModel? model, string? code)
+    {
+        public MdBlock Block { get; } = block;
+        public int Row { get; } = row;
+        public int Column { get; } = column;
+        public InlineModel? Model { get; } = model;
+        public string? Code { get; } = code;
+        public int Length => Code?.Length ?? Model?.LayoutLength ?? 0;
+        public string Text => Code ?? Model?.LayoutText ?? "";
+
+        public string Slice(int start, int length) =>
+            Code is { } code
+                ? code.Substring(Math.Clamp(start, 0, code.Length), Math.Clamp(length, 0, code.Length - Math.Clamp(start, 0, code.Length)))
+                : Model?.Slice(start, length) ?? "";
+    }
+
+    private sealed class InlineModel(List<ModelSegment> segments, string plainText, string layoutText, int layoutLength)
+    {
+        public List<ModelSegment> Segments { get; } = segments;
+        public string PlainText { get; } = plainText;
+        public string LayoutText { get; } = layoutText;
+        public int LayoutLength { get; } = layoutLength;
+
+        public string Slice(int start, int length)
+        {
+            if (length <= 0) return "";
+            var end = start + length;
+            var builder = new StringBuilder();
+            foreach (var segment in Segments)
+            {
+                var segEnd = segment.LayoutStart + segment.LayoutLength;
+                if (segEnd <= start || segment.LayoutStart >= end) continue;
+                if (segment.IsMath)
+                {
+                    builder.Append(segment.Text);
+                    continue;
+                }
+                var localStart = Math.Max(start, segment.LayoutStart) - segment.LayoutStart;
+                var localEnd = Math.Min(end, segEnd) - segment.LayoutStart;
+                builder.Append(segment.Text.AsSpan(localStart, localEnd - localStart));
+            }
+            return builder.ToString();
+        }
+    }
+
+    private sealed class ModelSegment
+    {
+        public int LayoutStart;
+        public int LayoutLength;
+        public bool IsMath;
+        public string Text = "";
+        public MdInline? Source;
+        public TokenKind? Token;
+    }
+
+    private void BuildEntries()
+    {
+        _entries.Clear();
+        _models.Clear();
+        _blockIndices.Clear();
+        for (var i = 0; i < _parser.Blocks.Count; i++) _blockIndices[_parser.Blocks[i]] = i;
+        foreach (var block in _parser.Blocks)
+        {
+            switch (block)
+            {
+                case MdParagraph paragraph:
+                {
+                    var model = BuildModel(paragraph.Inlines);
+                    _models[block] = model;
+                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    break;
+                }
+                case MdHeading heading:
+                {
+                    var model = BuildModel(heading.Inlines);
+                    _models[block] = model;
+                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    break;
+                }
+                case MdListItem list:
+                {
+                    var model = BuildModel(list.Inlines);
+                    _models[block] = model;
+                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    break;
+                }
+                case MdQuote quote:
+                {
+                    var model = BuildModel(quote.Inlines);
+                    _models[block] = model;
+                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    break;
+                }
+                case MdCodeFence fence:
+                    _entries.Add(new SelectionEntry(block, -1, -1, null, fence.Code));
+                    break;
+                case MdTable table:
+                {
+                    for (var r = 0; r < table.Rows.Count; r++)
+                    {
+                        var row = table.Rows[r];
+                        for (var c = 0; c < row.Cells.Count; c++)
+                        {
+                            var model = BuildModel(row.Cells[c]);
+                            _models[TableCellKey(block, r, c)] = model;
+                            _entries.Add(new SelectionEntry(block, r, c, model, null));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        // 选区条目换了实例：排版缓存里的 TextItem 持有旧条目，必须按新条目重建。
+        _entryByBlock.Clear();
+        _entryByCell.Clear();
+        _entryIndex.Clear();
+        for (var i = 0; i < _entries.Count; i++)
+        {
+            var entry = _entries[i];
+            _entryIndex[entry] = i;
+            if (entry.Row < 0) _entryByBlock[entry.Block] = entry;
+            else _entryByCell[(entry.Block, entry.Row, entry.Column)] = entry;
+        }
+        _layouts.Clear();
+    }
+
+    private static object TableCellKey(MdBlock block, int row, int column) => (block, row, column);
+
+    private static InlineModel BuildModel(IReadOnlyList<MdInline> inlines)
+    {
+        var segments = new List<ModelSegment>();
+        var plain = new StringBuilder();
+        var layout = new StringBuilder();
+        var offset = 0;
+        foreach (var inline in inlines)
+        {
+            var segment = new ModelSegment { LayoutStart = offset, Source = inline };
+            if (inline.Kind == MdInlineKind.Math)
+            {
+                segment.IsMath = true;
+                segment.LayoutLength = 1;
+                segment.Text = inline.Text;
+                plain.Append(inline.Text);
+                layout.Append('\uFFFC');
+            }
+            else
+            {
+                segment.LayoutLength = inline.Text.Length;
+                segment.Text = inline.Text;
+                plain.Append(inline.Text);
+                layout.Append(inline.Text);
+            }
+            offset += segment.LayoutLength;
+            segments.Add(segment);
+        }
+        return new InlineModel(segments, plain.ToString(), layout.ToString(), offset);
+    }
+
+    private (int first, int firstChar, int last, int lastChar) SelectionRange()
+    {
+        var a = _selAnchorBlock;
+        var b = _selFocusBlock;
+        if (a < b) return (a, _selAnchorChar, b, _selFocusChar);
+        if (a > b) return (b, _selFocusChar, a, _selAnchorChar);
+        var start = Math.Min(_selAnchorChar, _selFocusChar);
+        var end = Math.Max(_selAnchorChar, _selFocusChar);
+        return (a, start, a, end);
+    }
+
+    // ─────────────────────────── 布局 ───────────────────────────
+
+    private int _selAnchorBlock;
+    private int _selFocusBlock;
+    private int _selAnchorChar;
+    private int _selFocusChar;
+
+    private double BaseFontSize => FontSize > 0 ? FontSize : _style.Chat;
+
+    private double BaseLineHeight => LineHeight > 0 ? LineHeight : _style.ChatLine;
+
+    private double ResolveWidth(double available) =>
+        double.IsFinite(available) && available > 0 ? Math.Floor(available) : _lastWidth > 0 ? _lastWidth : 600;
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        _frameStamp++;
+        var width = ResolveWidth(availableSize.Width);
+        if (Math.Abs(width - _lastWidth) > 0.01)
+        {
+            _lastWidth = width;
+            _layouts.Clear();
+            _heights.Clear();
+        }
+        var blocks = _parser.Blocks;
+        _tops.Clear();
+        _blockHeights.Clear();
+        var y = 0d;
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            var block = blocks[i];
+            var (top, bottom) = Margins(block);
+            var height = GetHeight(block, width);
+            _tops.Add(y + top);
+            _blockHeights.Add(height);
+            y += top + height + bottom + (i < blocks.Count - 1 ? BlockGap : 0);
+        }
+        _contentHeight = y;
+        TrimLayouts();
+        return new Size(width, Math.Max(0, y));
+    }
+
+    private void TrimLayouts()
+    {
+        if (_layouts.Count <= LayoutKeep) return;
+        var (start, end) = VisibleBlockRange();
+        var stale = new List<MdBlock>();
+        for (var i = 0; i < _parser.Blocks.Count; i++)
+        {
+            if (i >= start && i <= end) continue;
+            var block = _parser.Blocks[i];
+            if (_images.ContainsKey(block)) continue;
+            stale.Add(block);
+        }
+        foreach (var block in stale) _layouts.Remove(block);
+    }
+
+    private (int start, int end) VisibleBlockRange()
+    {
+        if (_tops.Count == 0) return (0, -1);
+        if (VisibleClip() is not { } clip) return (0, _tops.Count - 1);
+        var start = 0;
+        while (start < _tops.Count && _tops[start] + _blockHeights[start] < clip.Top - 200) start++;
+        var end = _tops.Count - 1;
+        while (end >= 0 && _tops[end] > clip.Bottom + 200) end--;
+        return (start, Math.Max(start, end));
+    }
+
+    private Rect? VisibleClip()
+    {
+        if (Bounds.Width <= 0 || Bounds.Height <= 0) return null;
+        var clip = new Rect(0, 0, Bounds.Width, Bounds.Height);
+        foreach (var ancestor in this.GetVisualAncestors())
+        {
+            if (ancestor is not Visual visual || visual.Bounds.Width <= 0 || visual.Bounds.Height <= 0) continue;
+            if (visual.TranslatePoint(default, this) is not { } origin) continue;
+            var rect = new Rect(origin, visual.Bounds.Size);
+            if (rect.Intersects(clip)) clip = clip.Intersect(rect);
+        }
+        return clip;
+    }
+
+    private double TopOf(MdBlock block)
+    {
+        var index = IndexOf(block);
+        return index >= 0 && index < _tops.Count ? _tops[index] : 0;
+    }
+
+    private readonly Dictionary<MdBlock, int> _blockIndices = new();
+
+    private int IndexOf(MdBlock block) =>
+        _blockIndices.TryGetValue(block, out var index) ? index : -1;
+
+    private double GetHeight(MdBlock block, double width)
+    {
+        if (_heights.TryGetValue(block, out var existing) &&
+            Math.Abs(existing.Width - width) < 0.01 && existing.Stamp == _themeStamp)
+        {
+            return existing.Height;
+        }
+        return GetLayout(block, width).Height;
+    }
+
+    private BlockLayout GetLayout(MdBlock block, double width)
+    {
+        if (_layouts.TryGetValue(block, out var existing) &&
+            Math.Abs(existing.Width - width) < 0.01 && existing.Stamp == _themeStamp)
+        {
+            existing.Used = _frameStamp;
+            return existing;
+        }
+        var layout = BuildBlock(block, width);
+        layout.Used = _frameStamp;
+        layout.Stamp = _themeStamp;
+        _layouts[block] = layout;
+        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
+        return layout;
+    }
+
+    private sealed class HeightEntry(double width, int stamp, double height)
+    {
+        public double Width { get; } = width;
+        public int Stamp { get; } = stamp;
+        public double Height { get; } = height;
+    }
+
+    private enum BlockKind
+    {
+        Paragraph,
+        Heading,
+        List,
+        Quote,
+        Code,
+        Table,
+        Image,
+        Rule,
+        Math,
+        Mermaid,
+        Json,
+    }
+
+    private sealed class BlockLayout(MdBlock block, BlockKind kind)
+    {
+        public MdBlock Block { get; } = block;
+        public BlockKind Kind { get; } = kind;
+        public int Stamp;
+        public long Used;
+        public double Width;
+        public double CardWidth;
+        public double Height;
+        public double HOffset;
+        public double HMax;
+        public double VOffset;
+        public double VMax;
+        public readonly List<TextItem> Items = [];
+        public readonly List<TextItem> Cells = [];
+        public double[] ColumnWidths = [];
+        public double[] RowTops = [];
+        public double TableWidth;
+        public double Indent;
+        public TextLayout? MarkerLayout;
+        public double MarkerX;
+        public double MarkerWidth;
+        public IBrush? MarkerBrush;
+        public TextLayout? Body;
+        public double BodyX;
+        public double BodyY;
+        public double BodyWidth;
+        public double BodyHeight;
+        public string CopyText = "";
+        public string CopyLabel = "";
+        public string? Feedback;
+        public Rect CopyButton;
+        public FormattedText? HintText;
+        public TextLayout? JsonHeaderTitle;
+        public TextLayout? JsonHeaderMeta;
+        public TextLayout? JsonTail;
+        public ImageState? Image;
+        public Rect? ImageRect;
+        public Rect? AltRect;
+        public MBox? MathBox;
+        public double MathX;
+        public double MathY;
+        public Diagram? Diagram;
+        public double DiagramScale = 1;
+        public double DiagramX;
+        public double DiagramY;
+    }
+
+    private sealed class TextItem(MdBlock block, TextLayout layout, SelectionEntry? entry)
+    {
+        public MdBlock Block { get; } = block;
+        public TextLayout Layout { get; } = layout;
+        public SelectionEntry? Entry { get; } = entry;
+        public double X;
+        public double Y;
+    }
+
+    private BlockLayout BuildBlock(MdBlock block, double width)
+    {
+        var layout = block switch
+        {
+            MdParagraph paragraph => BuildParagraph(paragraph, width),
+            MdHeading heading => BuildHeading(heading, width),
+            MdListItem list => BuildList(list, width),
+            MdQuote quote => BuildQuote(quote, width),
+            MdCodeFence fence => BuildCode(fence, width),
+            MdTable table => BuildTable(table, width),
+            MdImage image => BuildImage(image, width),
+            MdRule rule => BuildRule(rule, width),
+            MdMathBlock math => BuildMathBlock(math, width),
+            MdMermaidBlock mermaid => BuildMermaid(mermaid, width),
+            MdJsonBlock json => BuildJson(json, width),
+            _ => new BlockLayout(block, BlockKind.Paragraph) { Width = width },
+        };
+        layout.Width = width;
+        return layout;
+    }
+
+    private BlockLayout BuildParagraph(MdParagraph block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Paragraph);
+        var model = _models[block];
+        var text = BuildTextLayout(model, width, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap);
+        var item = new TextItem(block, text, EntryOf(block));
+        layout.Items.Add(item);
+        layout.Height = text.Height;
+        return layout;
+    }
+
+    private BlockLayout BuildHeading(MdHeading block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Heading);
+        var model = _models[block];
+        var level = Math.Clamp(block.Level, 1, 6);
+        var size = _style.Headings[level - 1];
+        var weight = level switch { 1 or 2 or 3 or 4 => FontWeight.SemiBold, 5 => FontWeight.Medium, _ => FontWeight.Normal };
+        var brush = level switch { 5 => _style.Muted, 6 => _style.Muted65, _ => _style.Fg };
+        _ = brush;
+        var text = BuildTextLayout(model, width, size, new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN,
+            TextWrapping.Wrap, brush);
+        var item = new TextItem(block, text, EntryOf(block));
+        layout.Items.Add(item);
+        layout.Height = text.Height;
+        return layout;
+    }
+
+    private BlockLayout BuildList(MdListItem block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.List);
+        var model = _models[block];
+        var indent = block.Indent * 4.0;
+        var markerWidth = 16.0;
+        var bodyWidth = Math.Max(1, width - indent - markerWidth);
+        var marker = BuildTextLayout(BuildModel([MdInline.TextRun(block.Marker)]), markerWidth, BaseFontSize,
+            NormalTypeface(), BaseLineHeight, TextWrapping.NoWrap);
+        var body = BuildTextLayout(model, bodyWidth, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap);
+        var item = new TextItem(block, body, EntryOf(block));
+        item.X = indent + markerWidth;
+        layout.Items.Add(item);
+        layout.Indent = indent;
+        layout.MarkerLayout = marker;
+        layout.MarkerX = indent;
+        layout.MarkerWidth = markerWidth;
+        layout.MarkerBrush = block.IsTask ? _style.Task : _style.Muted;
+        layout.Height = Math.Max(body.Height, marker.Height);
+        return layout;
+    }
+
+    private BlockLayout BuildQuote(MdQuote block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Quote);
+        var model = _models[block];
+        var bodyWidth = Math.Max(1, width - 13);
+        var body = BuildTextLayout(model, bodyWidth, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap,
+            _style.Muted);
+        var item = new TextItem(block, body, EntryOf(block));
+        item.X = 13;
+        item.Y = 2;
+        layout.Items.Add(item);
+        layout.Body = body;
+        layout.BodyX = 13;
+        layout.BodyY = 2;
+        layout.BodyWidth = bodyWidth;
+        layout.Height = body.Height + 4;
+        return layout;
+    }
+
+    private BlockLayout BuildCode(MdCodeFence block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Code);
+        var body = BuildCodeLayout(block);
+        const double headerHeight = 24;
+        var bodyHeight = body.Height + 20;
+        layout.Height = 2 + headerHeight + bodyHeight;
+        layout.Body = body;
+        layout.BodyX = 12;
+        layout.BodyY = 1 + headerHeight + 10;
+        layout.BodyWidth = Math.Max(1, width - 2);
+        layout.BodyHeight = bodyHeight;
+        layout.HMax = Math.Max(0, body.WidthIncludingTrailingWhitespace + 24 - width);
+        layout.CopyText = block.Code;
+        layout.CopyLabel = "复制";
+        var codeItem = new TextItem(block, body, EntryOf(block)) { X = 12, Y = layout.BodyY };
+        layout.Items.Add(codeItem);
+        var labelWidth = TextWidth(block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE", 10,
+            FontWeight.SemiBold);
+        layout.HintText = MakeFormatted(block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE", 10,
+            FontWeight.SemiBold, _style.Muted);
+        var buttonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        layout.CopyButton = new Rect(width - buttonWidth - 8, 1 + (headerHeight - 18) / 2, buttonWidth, 18);
+        _ = labelWidth;
+        return layout;
+    }
+
+    private TextLayout BuildCodeLayout(MdCodeFence block)
+    {
+        var code = block.Code;
+        var model = BuildCodeModel(code, block.Language);
+        return BuildTextLayout(model, double.PositiveInfinity, _style.Code, MonoTypeface(), double.NaN,
+            TextWrapping.NoWrap, null, noWrap: true);
+    }
+
+    private InlineModel BuildCodeModel(string code, string language)
+    {
+        var segments = new List<ModelSegment>();
+        var plain = new StringBuilder();
+        var layout = new StringBuilder();
+        var offset = 0;
+        void Add(string text, TokenKind? token = null)
+        {
+            if (text.Length == 0) return;
+            segments.Add(new ModelSegment
+            {
+                LayoutStart = offset,
+                LayoutLength = text.Length,
+                Text = text,
+                Source = MdInline.TextRun(text),
+                Token = token,
+            });
+            plain.Append(text);
+            layout.Append(text);
+            offset += text.Length;
+        }
+
+        var lang = TokenLang(language);
+        if (lang is null || code.Length >= CodeText.ChunkedHighlightChars)
+        {
+            Add(code);
+        }
+        else
+        {
+            var lines = code.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (i > 0) Add("\n");
+                foreach (var token in FileViewerViewModel.Scan(lines[i], lang))
+                    Add(token.Text, token.Kind == TokenKind.Plain ? null : token.Kind);
+            }
+        }
+        return new InlineModel(segments, plain.ToString(), layout.ToString(), offset);
+    }
+
+    private BlockLayout BuildTable(MdTable block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Table);
+        var columns = Math.Max(1, block.Columns);
+        var wide = columns >= 5;
+        var available = Math.Max(1, width - 2);
+        var columnWidth = wide ? 168 : Math.Max(56, Math.Floor(available / columns));
+        layout.TableWidth = columnWidth * columns;
+        layout.HMax = Math.Max(0, layout.TableWidth - available);
+        layout.ColumnWidths = new double[columns];
+        for (var c = 0; c < columns; c++) layout.ColumnWidths[c] = columnWidth;
+
+        var rowTops = new List<double>(block.Rows.Count);
+        var y = 0d;
+        var cellWidth = Math.Max(1, columnWidth - 16);
+        for (var r = 0; r < block.Rows.Count; r++)
+        {
+            var row = block.Rows[r];
+            var rowHeight = 24d;
+            var rowCells = new List<TextItem>();
+            for (var c = 0; c < columns; c++)
+            {
+                var inlines = c < row.Cells.Count ? row.Cells[c] : [];
+                var model = _models[TableCellKey(block, r, c)];
+                var size = row.IsHeader ? _style.TableHead : _style.TableCell;
+                var weight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                var text = BuildTextLayout(model, cellWidth, size,
+                    new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN, TextWrapping.Wrap, _style.Fg);
+                var entry = EntryOf(block, r, c);
+                var item = new TextItem(block, text, entry)
+                {
+                    X = c * columnWidth + 8,
+                    Y = y + 5,
+                };
+                rowCells.Add(item);
+                layout.Cells.Add(item);
+                layout.Items.Add(item);
+                rowHeight = Math.Max(rowHeight, text.Height + 10);
+                _ = inlines;
+            }
+            rowTops.Add(y);
+            y += rowHeight;
+        }
+        layout.RowTops = rowTops.ToArray();
+        layout.Height = y + 2;
+        return layout;
+    }
+
+    private BlockLayout BuildImage(MdImage block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Image);
+        var state = EnsureImage(block);
+        if (state is { Failed: false, Bitmap: null })
+        {
+            // 解码中：占位高度按源图宽高比，换入位图不顶动下方内容。
+            var natural = state.PixelWidth > 0 ? state.PixelWidth : AgentContentPolicy.DecodeWidth;
+            var aspect = state.PixelWidth > 0 && state.PixelHeight > 0 ? (double)state.PixelHeight / state.PixelWidth : 0.6;
+            var imageWidth = Math.Min(width, natural);
+            imageWidth = Math.Max(imageWidth, 1);
+            var imageHeight = Math.Max(imageWidth * aspect, 96);
+            if (imageHeight > 420)
+            {
+                imageHeight = 420;
+                imageWidth = Math.Min(imageWidth, 420 / aspect);
+            }
+            layout.Height = imageHeight;
+            layout.ImageRect = new Rect(0, 0, imageWidth, imageHeight);
+            layout.Image = state;
+            return layout;
+        }
+        if (state is { Bitmap: { } } and not { Failed: true })
+        {
+            var pixelWidth = state.Bitmap.PixelSize.Width;
+            var pixelHeight = state.Bitmap.PixelSize.Height;
+            var aspect = pixelWidth > 0 && pixelHeight > 0 ? (double)pixelHeight / pixelWidth : 0.6;
+            var imageWidth = Math.Min(width, Math.Max(1, pixelWidth > 0 ? pixelWidth : AgentContentPolicy.DecodeWidth));
+            var imageHeight = Math.Max(imageWidth * aspect, 96);
+            if (imageHeight > 420)
+            {
+                imageHeight = 420;
+                imageWidth = Math.Min(imageWidth, 420 / aspect);
+            }
+            layout.Height = imageHeight;
+            layout.ImageRect = new Rect(0, 0, imageWidth, imageHeight);
+            layout.Image = state;
+            return layout;
+        }
+        // alt 回退：只有文案，没有图片盒。
+        var alt = BuildTextLayout(BuildModel([MdInline.TextRun(block.Alt, MdInlineStyle.ImageAlt)]), width,
+            Math.Max(9, _style.Chat * 0.92), NormalTypeface(), double.NaN, TextWrapping.Wrap, _style.Muted);
+        layout.Height = alt.Height;
+        layout.AltRect = new Rect(0, 0, Math.Min(width, alt.Width + 2), alt.Height);
+        return layout;
+    }
+
+    private BlockLayout BuildRule(MdRule block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Rule);
+        layout.Height = 1;
+        return layout;
+    }
+
+    private BlockLayout BuildMathBlock(MdMathBlock block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Math);
+        var box = MathParser.Parse(block.Latex, 17, true);
+        layout.MathBox = box;
+        layout.MathX = 14;
+        layout.MathY = 8;
+        layout.HMax = Math.Max(0, box.W + 28 + 2 - width);
+        layout.Height = box.H + 16 + 2;
+        return layout;
+    }
+
+    private BlockLayout BuildMermaid(MdMermaidBlock block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Mermaid);
+        var diagram = MermaidParser.Parse(block.Source, 12);
+        layout.Diagram = diagram;
+        var chartWidth = Math.Max(10, diagram.W + 4);
+        var chartHeight = Math.Max(10, diagram.H + 4);
+        var scale = width > 26 && chartWidth > width - 26 ? (width - 26) / chartWidth : 1;
+        layout.DiagramScale = scale;
+        layout.DiagramX = 12;
+        layout.DiagramY = 10;
+        layout.CardWidth = Math.Min(width, chartWidth * scale + 26);
+        layout.Height = chartHeight * scale + 22;
+        return layout;
+    }
+
+    private BlockLayout BuildJson(MdJsonBlock block, double width)
+    {
+        var layout = new BlockLayout(block, BlockKind.Json);
+        var model = BuildJsonModel(block.Json);
+        var body = BuildTextLayout(model, Math.Max(1, width - 20), _style.Code, MonoTypeface(), double.NaN,
+            TextWrapping.Wrap, _style.Fg);
+        layout.Body = body;
+        layout.BodyX = 10;
+        layout.BodyY = 26 + 8;
+        layout.BodyWidth = Math.Max(1, width - 20);
+        layout.BodyHeight = Math.Min(body.Height + 16, JsonBodyMaxHeight);
+        layout.VMax = Math.Max(0, body.Height + 16 - JsonBodyMaxHeight);
+        var tail = block.Truncated
+            ? BuildTextLayout(BuildModel([MdInline.TextRun("已截断：只渲染能解析的前缀，完整内容见「查看全文」", MdInlineStyle.ImageAlt)]),
+                Math.Max(1, width - 20), 11, NormalTypeface(), double.NaN, TextWrapping.Wrap, _style.Muted)
+            : null;
+        layout.JsonTail = tail;
+        layout.Height = 2 + 26 + layout.BodyHeight + (tail?.Height ?? 0) + (tail is null ? 0 : 6);
+        layout.CopyText = block.Json;
+        layout.CopyLabel = "复制";
+        layout.JsonHeaderTitle = BuildTextLayout(BuildModel([MdInline.TextRun("JSON")]), width, 10, NormalTypeface(),
+            double.NaN, TextWrapping.NoWrap, _style.Muted);
+        layout.JsonHeaderMeta = BuildTextLayout(BuildModel([MdInline.TextRun(JsonText.Describe(block.Json), MdInlineStyle.ImageAlt)]),
+            width, 11, NormalTypeface(), double.NaN, TextWrapping.NoWrap, _style.Muted);
+        var buttonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        layout.CopyButton = new Rect(width - buttonWidth - 8, 5, buttonWidth, 18);
+        return layout;
+    }
+
+    private InlineModel BuildJsonModel(string json)
+    {
+        if (!JsonTree.TryBuildLines(json, out var lines)) return BuildModel([MdInline.TextRun(json)]);
+        var segments = new List<ModelSegment>();
+        var plain = new StringBuilder();
+        var layout = new StringBuilder();
+        var offset = 0;
+        void Add(string text, string? cls)
+        {
+            if (text.Length == 0) return;
+            var (style, token) = cls switch
+            {
+                "tokKeyword" => (MdInlineStyle.Normal, TokenKind.Keyword),
+                "tokString" => (MdInlineStyle.Normal, TokenKind.String),
+                "tokComment" => (MdInlineStyle.Normal, TokenKind.Comment),
+                "tokNumber" => (MdInlineStyle.Normal, TokenKind.Number),
+                "tokSymbol" => (MdInlineStyle.Normal, TokenKind.Symbol),
+                _ => (MdInlineStyle.Normal, (TokenKind?)null),
+            };
+            var inline = MdInline.TextRun(text, style);
+            segments.Add(new ModelSegment
+            {
+                LayoutStart = offset,
+                LayoutLength = text.Length,
+                Text = text,
+                Source = inline,
+                Token = token,
+            });
+            plain.Append(text);
+            layout.Append(text);
+            offset += text.Length;
+        }
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (i > 0) Add("\n", null);
+            foreach (var segment in lines[i]) Add(segment.Text, segment.Class);
+        }
+        return new InlineModel(segments, plain.ToString(), layout.ToString(), offset);
+    }
+
+    private SelectionEntry? EntryOf(MdBlock block) =>
+        _entryByBlock.TryGetValue(block, out var entry) ? entry : null;
+
+    private SelectionEntry? EntryOf(MdBlock block, int row, int column) =>
+        _entryByCell.TryGetValue((block, row, column), out var entry) ? entry : null;
+
+    private static (double top, double bottom) Margins(MdBlock block) => block switch
+    {
+        MdHeading heading => heading.Level switch
+        {
+            1 or 2 => (4, 2),
+            3 => (3, 2),
+            4 => (3, 1),
+            _ => (2, 1),
+        },
+        MdImage => (2, 2),
+        _ => (0, 0),
+    };
+
+    // ─────────────────────────── 排版构造 ───────────────────────────
+
+    private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
+        double lineHeight, TextWrapping wrap, IBrush? fallback = null, bool noWrap = false)
+    {
+        var entries = new List<SourceEntry>(model.Segments.Count);
+        var offset = 0;
+        foreach (var segment in model.Segments)
+        {
+            var inline = segment.Source;
+            if (segment.IsMath)
+            {
+                var box = MathParser.Parse(segment.Text, Math.Max(8, size), false);
+                entries.Add(new SourceEntry(offset, null, null, new InlineMathRun(box, _style.Fg)));
+                offset += 1;
+                continue;
+            }
+
+            var props = RunProperties(inline, segment.Token, size, typeface, fallback);
+            entries.Add(new SourceEntry(offset, segment.Text, props, null));
+            offset += segment.Text.Length;
+        }
+        var paragraph = new GenericTextParagraphProperties(
+            new GenericTextRunProperties(typeface, size, null, fallback ?? _style.Fg),
+            TextAlignment.Left,
+            wrap,
+            lineHeight,
+            0);
+        var source = new ModelRunSource(entries, offset);
+        var maxWidth = noWrap ? double.PositiveInfinity : Math.Max(1, width);
+        return new TextLayout(source, paragraph, null, maxWidth, double.PositiveInfinity, 0);
+    }
+
+    private TextRunProperties RunProperties(MdInline? inline, TokenKind? token, double size, Typeface typeface,
+        IBrush? fallback)
+    {
+        var style = inline?.Style ?? MdInlineStyle.Normal;
+        var brush = fallback ?? _style.Fg;
+        var weight = typeface.Weight;
+        var fontStyle = typeface.Style;
+        TextDecorationCollection? decorations = null;
+        var familyTypeface = typeface;
+        var runSize = size;
+        if (token is { } kind)
+        {
+            brush = kind switch
+            {
+                TokenKind.Keyword => _style.TokKeyword,
+                TokenKind.String => _style.TokString,
+                TokenKind.Comment => _style.TokComment,
+                TokenKind.Number => _style.TokNumber,
+                TokenKind.Symbol => _style.TokSymbol,
+                _ => brush,
+            };
+        }
+        if (inline is { IsFileRef: true }) brush = _style.FileRefFg;
+        switch (style)
+        {
+            case MdInlineStyle.Bold:
+                weight = FontWeight.SemiBold;
+                break;
+            case MdInlineStyle.Italic:
+                fontStyle = FontStyle.Italic;
+                break;
+            case MdInlineStyle.Strikethrough:
+                decorations = TextDecorations.Strikethrough;
+                break;
+            case MdInlineStyle.Code:
+                familyTypeface = new Typeface(_style.Mono, FontStyle.Normal, FontWeight.Normal);
+                runSize = _style.InlineCode;
+                if (inline is not { IsFileRef: true }) brush = _style.InlineCodeFg;
+                break;
+            case MdInlineStyle.Link:
+                decorations = TextDecorations.Underline;
+                if (inline is not { IsFileRef: true }) brush = _style.Link;
+                break;
+            case MdInlineStyle.ImageAlt:
+                if (inline is not { IsFileRef: true }) brush = _style.Muted;
+                break;
+        }
+        var effective = new Typeface(familyTypeface.FontFamily,
+            style == MdInlineStyle.Italic ? FontStyle.Italic : fontStyle,
+            weight);
+        return new GenericTextRunProperties(effective, Math.Max(1, runSize), decorations, brush);
+    }
+
+    private sealed class SourceEntry(int start, string? text, TextRunProperties? props, DrawableTextRun? run)
+    {
+        public int Start { get; } = start;
+        public string? Text { get; } = text;
+        public TextRunProperties? Props { get; } = props;
+        public DrawableTextRun? Run { get; } = run;
+    }
+
+    private sealed class ModelRunSource(List<SourceEntry> entries, int length) : ITextSource
+    {
+        public TextRun? GetTextRun(int index)
+        {
+            if (index < 0 || index >= length) return null;
+            for (var i = entries.Count - 1; i >= 0; i--)
+            {
+                var entry = entries[i];
+                if (index < entry.Start) continue;
+                if (entry.Run is { } run) return index == entry.Start ? run : null;
+                var local = index - entry.Start;
+                return local < entry.Text!.Length
+                    ? new TextCharacters(entry.Text.AsMemory(local), entry.Props!)
+                    : null;
+            }
+            return null;
+        }
+    }
+
+    private sealed class InlineMathRun(MBox box, IBrush brush) : DrawableTextRun
+    {
+        private readonly Pen _pen = new(brush, 1);
+        private readonly IBrush _brush = brush;
+        private readonly GenericTextRunProperties _properties = new(
+            new Typeface(MathParser.MathFont), 12, null, brush, null, BaselineAlignment.Baseline);
+
+        public override Size Size => new(box.W + 2, box.H + 2);
+
+        /// <summary>公式盒的基线（像素）：文字行的基线减去它即公式盒顶点的绘制位置。</summary>
+        public override double Baseline => box.B + 1;
+
+        public override TextRunProperties? Properties => _properties;
+
+        public override ReadOnlyMemory<char> Text => "\uFFFC".AsMemory();
+
+        public override void Draw(DrawingContext context, Point origin)
+        {
+            box.Draw(context, _brush, _pen, origin.X + 1, origin.Y + box.B + 1);
+        }
+    }
+
+    private InlineMathRun MathRun(string latex, double size) =>
+        new(MathParser.Parse(latex, Math.Max(8, size), false), _style.Fg);
+
+    private Typeface NormalTypeface() => new(_style.Ui, FontStyle.Normal, FontWeight.Normal);
+
+    private Typeface MonoTypeface() => new(_style.Mono, FontStyle.Normal, FontWeight.Normal);
+
+    // ─────────────────────────── 绘制 ───────────────────────────
+
+    public override void Render(DrawingContext context)
+    {
+        base.Render(context);
+        _frameStamp++;
+        var width = _lastWidth > 0 ? _lastWidth : Bounds.Width;
+        if (width <= 0 || _parser.Blocks.Count == 0) return;
+        using (context.PushTextOptions(TextOptions.GetTextOptions(this)))
+        {
+            var (start, end) = VisibleBlockRange();
+            for (var i = start; i <= end && i < _parser.Blocks.Count; i++)
+            {
+                var block = _parser.Blocks[i];
+                if (!_layouts.TryGetValue(block, out var layout)) continue;
+                var y = _tops.Count > i ? _tops[i] : 0;
+                DrawBlock(context, layout, y, width);
+            }
+            if (IsFocused && (HasSelection || _activeButton >= 0))
+            {
+                context.DrawRectangle(null, _style.FocusPen,
+                    new Rect(0.5, 0.5, Math.Max(0, width - 1), Math.Max(0, _contentHeight - 1)), 4, 4);
+            }
+        }
+    }
+
+    private void DrawBlock(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        switch (layout.Kind)
+        {
+            case BlockKind.Paragraph:
+                DrawTextBlock(context, layout, y, null);
+                break;
+            case BlockKind.Heading:
+                DrawTextBlock(context, layout, y, null);
+                break;
+            case BlockKind.List:
+                DrawList(context, layout, y);
+                break;
+            case BlockKind.Quote:
+                DrawQuote(context, layout, y);
+                break;
+            case BlockKind.Code:
+                DrawCode(context, layout, y, width);
+                break;
+            case BlockKind.Table:
+                DrawTable(context, layout, y, width);
+                break;
+            case BlockKind.Image:
+                DrawImage(context, layout, y, width);
+                break;
+            case BlockKind.Rule:
+                context.FillRectangle(_style.Line, new Rect(0, y, width, 1));
+                break;
+            case BlockKind.Math:
+                DrawMath(context, layout, y, width);
+                break;
+            case BlockKind.Mermaid:
+                DrawMermaid(context, layout, y);
+                break;
+            case BlockKind.Json:
+                DrawJson(context, layout, y, width);
+                break;
+        }
+    }
+
+    private void DrawTextBlock(DrawingContext context, BlockLayout layout, double y, IBrush? background)
+    {
+        var item = layout.Items[0];
+        DrawSelection(context, layout, item, y);
+        item.Layout.Draw(context, new Point(item.X, y + item.Y));
+        _ = background;
+    }
+
+    private void DrawList(DrawingContext context, BlockLayout layout, double y)
+    {
+        if (layout.MarkerLayout is { } marker)
+        {
+            var brush = layout.MarkerBrush ?? _style.Muted;
+            using (context.PushOpacity(0.9))
+            {
+                marker.Draw(context, new Point(layout.MarkerX, y));
+            }
+            _ = brush;
+        }
+        var item = layout.Items[0];
+        DrawSelection(context, layout, item, y);
+        item.Layout.Draw(context, new Point(item.X, y + item.Y));
+    }
+
+    private void DrawQuote(DrawingContext context, BlockLayout layout, double y)
+    {
+        var bodyHeight = Math.Max(1, layout.Height - 4);
+        context.FillRectangle(_style.Accent, new Rect(0, y, 3, layout.Height));
+        DrawSelection(context, layout, layout.Items[0], y);
+        layout.Body!.Draw(context, new Point(layout.BodyX, y + layout.BodyY));
+        _ = bodyHeight;
+    }
+
+    private void DrawSelection(DrawingContext context, BlockLayout layout, TextItem item, double blockY)
+    {
+        if (!HasSelection) return;
+        if (!SelectionRangeFor(item, out var start, out var length) || length <= 0) return;
+        var origin = new Point(item.X - layout.HOffset, blockY + item.Y);
+        foreach (var rect in item.Layout.HitTestTextRange(start, length))
+        {
+            context.FillRectangle(_style.Selection, rect.Translate(origin));
+        }
+    }
+
+    private bool SelectionRangeFor(TextItem item, out int start, out int length)
+    {
+        start = 0;
+        length = 0;
+        if (item.Entry is not { } entry) return false;
+        if (!_entryIndex.TryGetValue(entry, out var index)) return false;
+        var (first, firstChar, last, lastChar) = SelectionRange();
+        if (index < first || index > last) return false;
+        var from = index == first ? firstChar : 0;
+        var to = index == last ? lastChar : entry.Length;
+        if (to <= from) return false;
+        start = from;
+        length = to - from;
+        return true;
+    }
+
+    private void DrawCode(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        var outer = new Rect(0, y, width, layout.Height);
+        context.DrawRectangle(_style.ToolBg, _style.ToolPen, outer, _style.Radius, _style.Radius);
+        using (context.PushClip(new RoundedRect(outer, _style.Radius)))
+        {
+            var header = new Rect(1, y + 1, width - 2, 22);
+            context.FillRectangle(_style.Fg08, header);
+            context.DrawLine(_style.Line70Pen, new Point(1, header.Bottom), new Point(width - 1, header.Bottom));
+            if (layout.HintText is { } hint)
+                context.DrawText(hint, new Point(10, y + 6));
+            DrawCopyButton(context, layout, y, _hoverLayout == layout);
+            if (layout.Body is { } body)
+            {
+                var bodyTop = y + layout.BodyY;
+                using (context.PushClip(new Rect(1, bodyTop, width - 2, layout.BodyHeight)))
+                {
+                    DrawSelection(context, layout, layout.Items[0], y);
+                    body.Draw(context, new Point(layout.BodyX - layout.HOffset, bodyTop));
+                }
+                DrawHorizontalBar(context, layout, y, width, layout.BodyY + layout.BodyHeight + 4);
+            }
+        }
+    }
+
+    private void DrawCopyButton(DrawingContext context, BlockLayout layout, double y, bool hover)
+    {
+        if (layout.CopyButton.Width <= 0) return;
+        var rect = layout.CopyButton.Translate(new Vector(0, y));
+        var background = hover ? _style.Fg12 : _style.Fg08;
+        context.DrawRectangle(background, _style.Line70Pen, rect, 6, 6);
+        var label = CopyLabel(layout);
+        var text = MakeFormatted(label, 11, FontWeight.Normal, _style.Muted);
+        context.DrawText(text, new Point(rect.Center.X - text.Width / 2, rect.Center.Y - text.Height / 2));
+    }
+
+    private string CopyLabel(BlockLayout layout) => layout.Feedback ?? layout.CopyLabel;
+
+    private void DrawHorizontalBar(DrawingContext context, BlockLayout layout, double y, double width, double barY)
+    {
+        if (layout.HMax <= 0) return;
+        var track = new Rect(1, barY, width - 2, 3);
+        context.FillRectangle(_style.Fg08, track);
+        var visible = (width - 2) * (width - 2) / Math.Max(1, layout.HMax + width - 2);
+        var thumbWidth = Math.Max(24, visible);
+        var maxX = Math.Max(1, width - 2 - thumbWidth);
+        var x = 1 + maxX * (layout.HMax <= 0 ? 0 : layout.HOffset / layout.HMax);
+        context.FillRectangle(_style.Muted45, new Rect(x, barY, thumbWidth, 3));
+    }
+
+    private void DrawTable(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        var outer = new Rect(0, y, width, layout.Height);
+        context.DrawRectangle(null, _style.Line70Pen, outer, _style.Radius, _style.Radius);
+        using (context.PushClip(new RoundedRect(outer, _style.Radius)))
+        {
+            var headerHeight = layout.RowTops.Length > 0
+                ? (layout.RowTops.Length > 1 ? layout.RowTops[1] : layout.Height - 2)
+                : 0;
+            if (headerHeight > 0)
+                context.FillRectangle(_style.Fg07, new Rect(1, y + 1, outer.Width - 2, headerHeight - 1));
+            var offset = layout.HOffset;
+            for (var r = 0; r < layout.RowTops.Length; r++)
+            {
+                var rowTop = y + 1 + layout.RowTops[r];
+                var rowBottom = r + 1 < layout.RowTops.Length
+                    ? y + 1 + layout.RowTops[r + 1]
+                    : y + layout.Height - 1;
+                for (var c = 0; c < layout.ColumnWidths.Length; c++)
+                {
+                    var left = 1 + c * layout.ColumnWidths[c] - offset;
+                    var right = left + layout.ColumnWidths[c];
+                    if (right < 1 || left > width) continue;
+                    context.DrawLine(_style.Line70Pen, new Point(right, rowTop), new Point(right, rowBottom));
+                    context.DrawLine(_style.Line70Pen, new Point(left, rowBottom), new Point(right, rowBottom));
+                }
+            }
+            foreach (var cell in layout.Cells)
+            {
+                DrawSelection(context, layout, cell, y);
+                cell.Layout.Draw(context, new Point(cell.X - offset, y + 1 + cell.Y));
+            }
+        }
+        DrawHorizontalBar(context, layout, y, width, y + layout.Height - 7);
+    }
+
+    private void DrawImage(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        if (layout.Image is { Bitmap: { } } state && layout.ImageRect is { } rect)
+        {
+            context.DrawImage(state.Bitmap, new Rect(rect.X, y + rect.Y, rect.Width, rect.Height));
+            return;
+        }
+        _ = width;
+        _ = y;
+    }
+
+    private void DrawMath(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        var box = layout.MathBox!;
+        var outer = new Rect(0, y, Math.Min(width, box.W + 30), layout.Height);
+        context.DrawRectangle(_style.ToolBg, _style.ToolPen, outer, _style.Radius, _style.Radius);
+        using (context.PushClip(new RoundedRect(outer, _style.Radius)))
+        {
+            using (context.PushTransform(Matrix.CreateTranslation(layout.MathX - layout.HOffset, y + layout.MathY)))
+            {
+                box.Draw(context, _style.Fg, _style.FgPen, 1, box.B + 1);
+            }
+        }
+        DrawHorizontalBar(context, layout, y, width, y + layout.Height - 7);
+    }
+
+    private void DrawMermaid(DrawingContext context, BlockLayout layout, double y)
+    {
+        var diagram = layout.Diagram!;
+        var outer = new Rect(0, y, Math.Max(1, layout.CardWidth), layout.Height);
+        context.DrawRectangle(_style.ToolBg, _style.ToolPen, outer, _style.Radius, _style.Radius);
+        using (context.PushClip(new RoundedRect(outer, _style.Radius)))
+        {
+            using (context.PushTransform(Matrix.CreateScale(layout.DiagramScale, layout.DiagramScale) *
+                                         Matrix.CreateTranslation(layout.DiagramX, y + layout.DiagramY)))
+            {
+                diagram.Draw(context, _style.Fg, _style.Line, _style.Fg05, _style.Muted);
+            }
+        }
+    }
+
+    private void DrawJson(DrawingContext context, BlockLayout layout, double y, double width)
+    {
+        var outer = new Rect(0, y, width, layout.Height);
+        context.DrawRectangle(null, _style.Line70Pen, outer, _style.Radius, _style.Radius);
+        using (context.PushClip(new RoundedRect(outer, _style.Radius)))
+        {
+            context.FillRectangle(_style.Fg08, new Rect(1, y + 1, width - 2, 25));
+            context.DrawLine(_style.Line70Pen, new Point(1, y + 26), new Point(width - 1, y + 26));
+            layout.JsonHeaderTitle?.Draw(context, new Point(10, y + 5));
+            layout.JsonHeaderMeta?.Draw(context, new Point(46, y + 5));
+            DrawCopyButton(context, layout, y, _hoverLayout == layout);
+            var bodyTop = y + 26;
+            using (context.PushClip(new Rect(1, bodyTop, width - 2, layout.BodyHeight)))
+            {
+                layout.Body!.Draw(context, new Point(layout.BodyX, bodyTop + 8 - layout.VOffset));
+            }
+            if (layout.VMax > 0)
+            {
+                var track = new Rect(width - 7, bodyTop + 4, 3, layout.BodyHeight - 8);
+                context.FillRectangle(_style.Fg08, track);
+                var visible = Math.Max(16, track.Height * track.Height / (layout.Body!.Height + 16));
+                var maxY = Math.Max(0, track.Height - visible);
+                var thumbY = track.Y + maxY * (layout.VMax <= 0 ? 0 : layout.VOffset / layout.VMax);
+                context.FillRectangle(_style.Muted45, new Rect(track.X, thumbY, 3, visible), 1.5f);
+            }
+            layout.JsonTail?.Draw(context, new Point(10, y + 26 + layout.BodyHeight + 3));
+        }
+    }
+
+    // ─────────────────────────── 交互 ───────────────────────────
+
+    private BlockLayout? _hoverLayout;
+    private int _activeButton = -1;
+
+    private void OnPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        var local = e.GetPosition(this);
+        if (TryHitButton(local, out var button))
+        {
+            _activeButton = IndexOfButton(button);
+            Focus();
+            _ = CopyBlockAsync(button);
+            e.Handled = true;
+            return;
+        }
+        if (TryHitImage(local, out var image))
+        {
+            var state = image.Image!;
+            if (state.Bitmap is { } bitmap)
+            {
+                ImageLightbox.Show(TopLevel.GetTopLevel(this), bitmap, state.Path);
+                e.Handled = true;
+            }
+            return;
+        }
+        if (TranscriptSelection.PointerSelecting) return;
+        if (TryHitInlineTarget(local, out var target))
+        {
+            InvokeTarget(target);
+            e.Handled = true;
+            return;
+        }
+        // 会话流外（文件查看器 / 压缩摘要）没有协调器：控件自己接管拖选。
+        if (!TranscriptSelection.IsHostedBy(this)) BeginSelfSelection(local, e);
+    }
+
+    private bool _selfDragging;
+    private IPointer? _selfPointer;
+
+    private void BeginSelfSelection(Point local, PointerPressedEventArgs e)
+    {
+        if (ContextMenu is null)
+        {
+            ContextMenu = new ContextMenu();
+            var copy = new MenuItem { Header = "复制" };
+            copy.Click += (_, _) => _ = CopySelectionToClipboardAsync();
+            var selectAll = new MenuItem { Header = "全选" };
+            selectAll.Click += (_, _) => SelectAll();
+            ContextMenu.Items.Add(copy);
+            ContextMenu.Items.Add(selectAll);
+        }
+        if (!TryHitEntry(local, out var entry, out var character)) return;
+        if (e.ClickCount >= 3)
+        {
+            _selAnchorBlock = _selFocusBlock = entry;
+            _selAnchorChar = 0;
+            _selFocusChar = GetBlockLength(entry);
+        }
+        else if (e.ClickCount == 2)
+        {
+            SelectWordAt(entry, character);
+        }
+        else
+        {
+            _selAnchorBlock = _selFocusBlock = entry;
+            _selAnchorChar = _selFocusChar = character;
+        }
+        _selfDragging = true;
+        _selfPointer = e.Pointer;
+        e.Pointer.Capture(this);
+        Focus();
+        InvalidateVisual();
+        e.Handled = true;
+    }
+
+    private void SelectWordAt(int entryIndex, int character)
+    {
+        var text = GetBlockText(entryIndex);
+        if (text.Length == 0) return;
+        var index = Math.Clamp(character, 0, text.Length - 1);
+        var start = index;
+        while (start > 0 && IsWordChar(text[start - 1])) start--;
+        var end = index;
+        while (end < text.Length && IsWordChar(text[end])) end++;
+        if (start == end && end < text.Length) end++;
+        _selAnchorBlock = _selFocusBlock = entryIndex;
+        _selAnchorChar = start;
+        _selFocusChar = end;
+    }
+
+    private static bool IsWordChar(char c) =>
+        char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/';
+
+    private async Task CopySelectionToClipboardAsync()
+    {
+        var text = GetSelectedText();
+        if (text.Length == 0) return;
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
+        }
+        catch
+        {
+            // 剪贴板被占用时静默（会话流协调器会把 false 报给探针）。
+        }
+    }
+
+    private void OnMoved(object? sender, PointerEventArgs e)
+    {
+        var local = e.GetPosition(this);
+        if (_selfDragging)
+        {
+            if (TryHitEntry(local, out var entry, out var character))
+            {
+                _selFocusBlock = entry;
+                _selFocusChar = character;
+                InvalidateVisual();
+            }
+            e.Handled = true;
+            return;
+        }
+        var previous = _hoverLayout;
+        _hoverLayout = null;
+        foreach (var layout in _layouts.Values)
+        {
+            if (layout.CopyButton.Width > 0 && layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block))).Contains(local))
+            {
+                _hoverLayout = layout;
+                break;
+            }
+        }
+        var hand = _hoverLayout is not null ||
+                   TryHitInlineTarget(local, out _) ||
+                   TryHitImage(local, out _);
+        Cursor = hand ? new Cursor(StandardCursorType.Hand) : null;
+        if (!ReferenceEquals(previous, _hoverLayout)) InvalidateVisual();
+    }
+
+    private void OnReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_selfDragging) return;
+        _selfDragging = false;
+        if (ReferenceEquals(_selfPointer?.Captured, this)) _selfPointer?.Capture(null);
+        _selfPointer = null;
+        e.Handled = true;
+    }
+
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        base.OnPointerWheelChanged(e);
+        var local = e.GetPosition(this);
+        foreach (var layout in _layouts.Values)
+        {
+            var top = TopOf(layout.Block);
+            var rect = new Rect(0, top, layout.Width, layout.Height);
+            if (!rect.Contains(local)) continue;
+            if (layout.Kind == BlockKind.Json && layout.VMax > 0)
+            {
+                layout.VOffset = Math.Clamp(layout.VOffset - e.Delta.Y * 48, 0, layout.VMax);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            if (layout.HMax > 0)
+            {
+                layout.HOffset = Math.Clamp(layout.HOffset - e.Delta.Y * 48, 0, layout.HMax);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) &&
+            !e.KeyModifiers.HasFlag(KeyModifiers.Shift) &&
+            !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            if (e.Key == Key.A)
+            {
+                SelectAll();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.C)
+            {
+                _ = CopySelectionToClipboardAsync();
+                e.Handled = true;
+                return;
+            }
+        }
+        if (_activeButton >= 0)
+        {
+            if (e.Key == Key.Tab)
+            {
+                var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+                if (buttons.Count > 0)
+                {
+                    var current = Math.Clamp(_activeButton, 0, buttons.Count - 1);
+                    _activeButton = e.KeyModifiers.HasFlag(KeyModifiers.Shift)
+                        ? (current - 1 + buttons.Count) % buttons.Count
+                        : (current + 1) % buttons.Count;
+                    e.Handled = true;
+                    return;
+                }
+            }
+            if (e.Key is Key.Enter or Key.Space)
+            {
+                var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+                if (_activeButton < buttons.Count) _ = CopyBlockAsync(buttons[_activeButton]);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape)
+            {
+                _activeButton = -1;
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+        }
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        _activeButton = -1;
+        InvalidateVisual();
+    }
+
+    private bool TryHitButton(Point local, out BlockLayout layout)
+    {
+        foreach (var candidate in _layouts.Values)
+        {
+            if (candidate.CopyButton.Width <= 0) continue;
+            var rect = candidate.CopyButton.Translate(new Vector(0, TopOf(candidate.Block)));
+            if (!rect.Contains(local)) continue;
+            layout = candidate;
+            return true;
+        }
+        layout = null!;
+        return false;
+    }
+
+    private int IndexOfButton(BlockLayout layout) =>
+        _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList().IndexOf(layout);
+
+    private bool TryHitImage(Point local, out BlockLayout layout)
+    {
+        foreach (var candidate in _layouts.Values)
+        {
+            if (candidate.ImageRect is not { } rect) continue;
+            var translated = rect.Translate(new Vector(0, TopOf(candidate.Block)));
+            if (!translated.Contains(local)) continue;
+            layout = candidate;
+            return true;
+        }
+        layout = null!;
+        return false;
+    }
+
+    private bool TryHitInlineTarget(Point local, out MdInline target)
+    {
+        foreach (var layout in _layouts.Values)
+        {
+            var top = TopOf(layout.Block);
+            foreach (var item in layout.Items)
+            {
+                var origin = new Point(item.X - layout.HOffset, top + item.Y);
+                var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
+                if (!rect.Contains(local)) continue;
+                var hit = item.Layout.HitTestPoint(local - origin);
+                if (!hit.IsInside) continue;
+                foreach (var segment in item.Entry?.Model?.Segments ?? Enumerable.Empty<ModelSegment>())
+                {
+                    if (hit.TextPosition < segment.LayoutStart ||
+                        hit.TextPosition >= segment.LayoutStart + segment.LayoutLength) continue;
+                    if (segment.Source is not { } inline) break;
+                    if (inline.Target is { Length: > 0 } || inline.IsFileRef)
+                    {
+                        target = inline;
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+        target = null!;
+        return false;
+    }
+
+    private bool TryHitEntry(Point point, out int entryIndex, out int character)
+    {
+        var bestIndex = -1;
+        var bestChar = 0;
+        var bestDistance = double.MaxValue;
+        for (var i = 0; i < _entries.Count; i++)
+        {
+            var entry = _entries[i];
+            if (!_layouts.TryGetValue(entry.Block, out var layout)) continue;
+            if (!TryItem(layout, entry, out var item)) continue;
+            var origin = new Point(item.X - layout.HOffset, TopOf(entry.Block) + item.Y);
+            var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
+            if (rect.Contains(point))
+            {
+                var hit = item.Layout.HitTestPoint(point - origin);
+                entryIndex = i;
+                character = Math.Clamp(hit.TextPosition, 0, entry.Length);
+                return true;
+            }
+            var dx = point.X < rect.Left ? rect.Left - point.X : point.X > rect.Right ? point.X - rect.Right : 0;
+            var dy = point.Y < rect.Top ? rect.Top - point.Y : point.Y > rect.Bottom ? point.Y - rect.Bottom : 0;
+            var distance = dx * dx + dy * dy;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            bestIndex = i;
+            bestChar = point.Y > rect.Center.Y ? entry.Length : 0;
+        }
+        entryIndex = bestIndex;
+        character = bestChar;
+        return bestIndex >= 0;
+    }
+
+    private static bool TryItem(BlockLayout layout, SelectionEntry entry, out TextItem item)
+    {
+        foreach (var candidate in layout.Items)
+        {
+            if (ReferenceEquals(candidate.Entry, entry))
+            {
+                item = candidate;
+                return true;
+            }
+        }
+        item = null!;
+        return false;
+    }
+
+    private void InvokeTarget(MdInline inline)
+    {
+        if (inline.Target is { Length: > 0 } link) OpenLinkTarget(link);
+        else if (inline.IsFileRef)
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = inline.Text });
+    }
+
+    /// <summary>
+    /// 链接目标分派：<c>http(s)</c> / <c>mailto</c> 交给系统浏览器；文件路径（含行号）抛
+    /// <see cref="FileRefInvokedEvent"/>，由窗口按工作区解析。
+    /// </summary>
+    private void OpenLinkTarget(string target)
+    {
+        var value = target.Trim();
+        if (value.Length == 0) return;
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps ||
+             uri.Scheme == Uri.UriSchemeMailto))
+        {
+            OpenExternal(uri);
+            return;
+        }
+        if (uri is { IsFile: true })
+        {
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = uri.LocalPath });
+            return;
+        }
+        if (FileRefParser.LooksLikeFileRef(value) || value.Contains('/') || value.Contains('\\'))
+        {
+            RaiseEvent(new FileRefEventArgs(FileRefInvokedEvent) { Reference = value });
+            return;
+        }
+        OpenExternal(value);
+    }
+
+    private void OpenExternal(string value)
+    {
+        try
+        {
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps ||
+                 uri.Scheme == Uri.UriSchemeMailto))
+            {
+                OpenExternal(uri);
+            }
+        }
+        catch
+        {
+            // 外部链接失败不影响正文。
+        }
+    }
+
+    private async void OpenExternal(Uri uri)
+    {
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) await launcher.LaunchUriAsync(uri);
+        }
+        catch
+        {
+            // 启动器不可用时静默。
+        }
+    }
+
+    private async Task CopyBlockAsync(BlockLayout layout)
+    {
+        if (layout.CopyText.Length == 0)
+        {
+            layout.Feedback = "复制失败";
+            InvalidateVisual();
+            return;
+        }
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(layout.CopyText);
+                layout.Feedback = "已复制";
+            }
+            else
+            {
+                layout.Feedback = "复制失败";
+            }
+        }
+        catch
+        {
+            layout.Feedback = "复制失败";
+        }
+        InvalidateVisual();
+    }
+
+    // ─────────────────────────── 图片 ───────────────────────────
+
+    private sealed class ImageState(string path, string alt)
+    {
+        public string Path { get; } = path;
+        public string Alt { get; } = alt;
+        public int PixelWidth;
+        public int PixelHeight;
+        public bool Failed;
+        public Bitmap? Bitmap;
+        public ImageDecoder.ImageLease? Lease;
+        public CancellationTokenSource? Cts;
+        public int Generation;
+
+        public void Dispose()
+        {
+            Cts?.Cancel();
+            Cts?.Dispose();
+            Cts = null;
+            Lease?.Dispose();
+            Lease = null;
+            Bitmap = null;
+        }
+    }
+
+    private ImageState? EnsureImage(MdImage block)
+    {
+        if (_images.TryGetValue(block, out var existing)) return existing;
+        var path = ResolveLocalPath(block.Source);
+        var state = new ImageState(path ?? "", block.Alt);
+        if (path is null || !AgentContentPolicy.AllowImagePath(path, BasePath, out _))
+        {
+            state.Failed = true;
+            _images[block] = state;
+            return state;
+        }
+        var (pixelWidth, pixelHeight) = ProbePixelSize(path);
+        state.PixelWidth = pixelWidth;
+        state.PixelHeight = pixelHeight;
+        _images[block] = state;
+        StartImage(state, block, path);
+        return state;
+    }
+
+    private void StartImage(ImageState state, MdImage block, string path)
+    {
+        state.Cts?.Cancel();
+        state.Cts?.Dispose();
+        state.Cts = CancellationTokenSource.CreateLinkedTokenSource(_imageCts.Token);
+        var generation = ++state.Generation;
+        _ = LoadImageAsync(state, block, path, generation, state.Cts.Token);
+    }
+
+    private async Task LoadImageAsync(ImageState state, MdImage block, string path, int generation, CancellationToken ct)
+    {
+        var (bitmap, lease) = await ImageDecoder.AcquireSharedToWidthAsync(path, AgentContentPolicy.DecodeWidth, ct)
+            .ConfigureAwait(true);
+        if (ct.IsCancellationRequested || generation != state.Generation)
+        {
+            lease?.Dispose();
+            return;
+        }
+        if (bitmap is null)
+        {
+            state.Failed = true;
+            lease?.Dispose();
+        }
+        else
+        {
+            state.Lease?.Dispose();
+            state.Lease = lease;
+            state.Bitmap = bitmap;
+            if (state.PixelWidth <= 0 || state.PixelHeight <= 0)
+            {
+                state.PixelWidth = bitmap.PixelSize.Width;
+                state.PixelHeight = bitmap.PixelSize.Height;
+            }
+        }
+        if (state.Bitmap is not null && TopLevel.GetTopLevel(this) is null)
+        {
+            state.Lease?.Dispose();
+            state.Lease = null;
+            state.Bitmap = null;
+            ImageDecoder.NoteOffscreenDecode();
+        }
+        _heights.Remove(block);
+        _layouts.Remove(block);
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    private static (int Width, int Height) ProbePixelSize(string path)
+    {
+        try
+        {
+            var head = new byte[32 * 1024];
+            using var stream = File.OpenRead(path);
+            var read = 0;
+            while (read < head.Length)
+            {
+                var n = stream.Read(head, read, head.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return AgentContentPolicy.TryReadPixelSize(new ReadOnlySpan<byte>(head, 0, read), out var w, out var h)
+                ? (w, h) : (0, 0);
+        }
+        catch (Exception)
+        {
+            return (0, 0);
+        }
+    }
+
+    private string? ResolveLocalPath(string source)
+    {
+        var src = source.Trim();
+        if (src.Length == 0) return null;
+        if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            src.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        src = Uri.UnescapeDataString(src);
+        if (Path.IsPathRooted(src)) return src;
+        var baseDir = string.IsNullOrWhiteSpace(BasePath) ? Environment.CurrentDirectory : BasePath!;
+        return Path.GetFullPath(Path.Combine(baseDir, src));
+    }
+
+    private Point? TranslateFromHost(Point hostPoint) => ToLocal(hostPoint);
+
+    // ─────────────────────────── 文本辅助 ───────────────────────────
+
+    private string BuildPlainText()
+    {
+        var parts = new List<string>();
+        foreach (var block in _parser.Blocks)
+        {
+            var text = BlockText(block);
+            if (text.Length > 0) parts.Add(text);
+        }
+        return string.Join("\n", parts);
+    }
+
+    private static string BlockText(MdBlock block)
+    {
+        return block switch
+        {
+            MdParagraph paragraph => ModelText(paragraph.Inlines),
+            MdHeading heading => ModelText(heading.Inlines),
+            MdListItem list => ModelText(list.Inlines),
+            MdQuote quote => ModelText(quote.Inlines),
+            MdCodeFence fence => fence.Code,
+            MdTable table => string.Join("\n",
+                table.Rows.SelectMany(r => r.Cells).Select(ModelText)),
+            MdImage image => image.Alt,
+            MdMathBlock math => math.Latex,
+            MdMermaidBlock mermaid => mermaid.Source,
+            MdJsonBlock json => json.Json,
+            _ => "",
+        };
+    }
+
+    private static string ModelText(IReadOnlyList<MdInline> inlines)
+    {
+        var builder = new StringBuilder();
+        foreach (var inline in inlines) builder.Append(inline.Text);
+        return builder.ToString();
+    }
+
+    private static string KindOf(MdBlock block) => block switch
+    {
+        MdParagraph => "paragraph",
+        MdHeading => "heading",
+        MdListItem => "list",
+        MdQuote => "quote",
+        MdCodeFence => "code",
+        MdTable => "table",
+        MdImage => "image",
+        MdRule => "rule",
+        MdMathBlock => "math",
+        MdMermaidBlock => "mermaid",
+        MdJsonBlock => "json",
+        _ => "unknown",
+    };
+
+    private static string? TokenLang(string language) => language.Trim().ToLowerInvariant() switch
+    {
+        "cs" or "csharp" or "c#" or "dotnet" => "cs",
+        "ts" or "tsx" or "typescript" or "js" or "jsx" or "mjs" or "javascript" => "ts",
+        "json" or "jsonc" => "json",
+        "py" or "python" => "py",
+        "sh" or "bash" or "zsh" or "shell" or "console" or "ps1" or "powershell" or "pwsh" => "sh",
+        "xml" or "html" or "htm" or "axaml" or "xaml" or "csproj" or "svg" => "xml",
+        _ => null,
+    };
+
+    private double TextWidth(string text, double size, FontWeight weight) =>
+        new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(_style.Ui, FontStyle.Normal, weight), size, _style.Fg).Width;
+
+    private FormattedText MakeFormatted(string text, double size, FontWeight weight, IBrush brush) =>
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(_style.Ui, FontStyle.Normal, weight), size, brush);
+
+    // ─────────────────────────── 主题资源 ───────────────────────────
+
+    private sealed class ThemeStyle
+    {
+        public FontFamily Ui = FontFamily.Default;
+        public FontFamily Mono = FontFamily.Default;
+        public double Chat = 13;
+        public double ChatLine = 20.8;
+        public double Code = 12;
+        public double InlineCode = 12;
+        public double TableCell = 12.5;
+        public double TableHead = 12;
+        public double[] Headings = [17, 15, 13.5, 13, 12.5, 12];
+        public IBrush Fg = Brushes.Gainsboro;
+        public IBrush Muted = Brushes.Gray;
+        public IBrush Muted65 = Brushes.Gray;
+        public IBrush Muted45 = Brushes.DimGray;
+        public IBrush Accent = Brushes.DodgerBlue;
+        public IBrush Line = Brushes.DimGray;
+        public IBrush Line70 = Brushes.DimGray;
+        public IBrush Fg05 = Brushes.Transparent;
+        public IBrush Fg07 = Brushes.Transparent;
+        public IBrush Fg08 = Brushes.Transparent;
+        public IBrush Fg12 = Brushes.Transparent;
+        public IBrush ToolBg = Brushes.Transparent;
+        public IBrush ToolBorder = Brushes.DimGray;
+        public IBrush InlineCodeFg = Brushes.Goldenrod;
+        public IBrush FileRefFg = Brushes.DeepSkyBlue;
+        public IBrush Link = Brushes.DeepSkyBlue;
+        public IBrush Task = Brushes.MediumPurple;
+        public IBrush Selection = Brushes.Transparent;
+        public IBrush TokKeyword = Brushes.SteelBlue;
+        public IBrush TokString = Brushes.IndianRed;
+        public IBrush TokComment = Brushes.SeaGreen;
+        public IBrush TokNumber = Brushes.DarkSeaGreen;
+        public IBrush TokSymbol = Brushes.Khaki;
+        public double Radius = 8;
+        public Pen ToolPen = new(Brushes.DimGray, 1);
+        public Pen Line70Pen = new(Brushes.DimGray, 1);
+        public Pen FgPen = new(Brushes.Gainsboro, 1);
+        public Pen FocusPen = new(Brushes.DodgerBlue, 1);
+    }
+
+    internal void SelectVirtualButton(int index) => InvokeVirtualButton(index);
+
+    internal void FocusVirtualButton(int index) => _activeButton = index;
+
+    private ThemeStyle LoadStyle()
+    {
+        var style = new ThemeStyle();
+        style.Ui = Res<FontFamily>("CoaxFontUi", style.Ui);
+        style.Mono = Res<FontFamily>("CoaxFontMono", style.Mono);
+        style.Chat = Res<double>("CoaxFsChat", style.Chat);
+        style.ChatLine = Res<double>("CoaxFsChatLine", style.ChatLine);
+        style.Code = Res<double>("CoaxFsCode", style.Code);
+        style.InlineCode = Res<double>("CoaxFsInlineCode", style.InlineCode);
+        style.Headings[0] = Res<double>("CoaxFsH1", style.Headings[0]);
+        style.Headings[1] = Res<double>("CoaxFsH2", style.Headings[1]);
+        style.Headings[2] = Res<double>("CoaxFsH3", style.Headings[2]);
+        style.Headings[3] = Res<double>("CoaxFsH4", style.Headings[3]);
+        style.Headings[4] = Res<double>("CoaxFsH5", style.Headings[4]);
+        style.Headings[5] = Res<double>("CoaxFsH6", style.Headings[5]);
+        style.Fg = Res<IBrush>("CoaxFg", style.Fg);
+        style.Muted = Res<IBrush>("CoaxMuted", style.Muted);
+        style.Muted65 = Res<IBrush>("CoaxMuted65", style.Muted65);
+        style.Muted45 = Res<IBrush>("CoaxMuted45", style.Muted45);
+        style.Accent = Res<IBrush>("CoaxAccent", style.Accent);
+        style.Line = Res<IBrush>("CoaxLine", style.Line);
+        style.Line70 = Res<IBrush>("CoaxLine70", style.Line70);
+        style.Fg05 = Res<IBrush>("CoaxFg05", style.Fg05);
+        style.Fg07 = Res<IBrush>("CoaxFg07", style.Fg07);
+        style.Fg08 = Res<IBrush>("CoaxFg08", style.Fg08);
+        style.Fg12 = Res<IBrush>("CoaxFg12", style.Fg12);
+        style.ToolBg = Res<IBrush>("CoaxToolDetailBg", style.ToolBg);
+        style.ToolBorder = Res<IBrush>("CoaxToolBorder", style.ToolBorder);
+        style.InlineCodeFg = Res<IBrush>("CoaxInlineCodeFg", style.InlineCodeFg);
+        style.FileRefFg = Res<IBrush>("CoaxFileRefFg", style.FileRefFg);
+        style.Link = Res<IBrush>("CoaxLink", style.Link);
+        style.Task = Res<IBrush>("CoaxPurple82", style.Task);
+        style.Selection = Res<IBrush>("CoaxTextSelection", style.Selection);
+        style.TokKeyword = Res<IBrush>("CoaxTokKeyword", style.TokKeyword);
+        style.TokString = Res<IBrush>("CoaxTokString", style.TokString);
+        style.TokComment = Res<IBrush>("CoaxTokComment", style.TokComment);
+        style.TokNumber = Res<IBrush>("CoaxTokNumber", style.TokNumber);
+        style.TokSymbol = Res<IBrush>("CoaxTokSymbol", style.TokSymbol);
+        var radius = Res<CornerRadius>("CoaxRadiusSm", new CornerRadius(8));
+        style.Radius = radius.TopLeft;
+        style.ToolPen = new Pen(style.ToolBorder, 1);
+        style.Line70Pen = new Pen(style.Line70, 1);
+        style.FgPen = new Pen(style.Fg, 1);
+        style.FocusPen = new Pen(style.Accent, 1);
+        return style;
+    }
+
+    private T Res<T>(string key, T fallback)
+    {
+        if (TryGetResource(key, null, out var value) && value is T typed) return typed;
+        if (Application.Current is { } app && app.TryGetResource(key, null, out var appValue) && appValue is T appTyped)
+            return appTyped;
+        return fallback;
+    }
+
+    // ─────────────────────────── 只读几何类型 ───────────────────────────
+
+    internal readonly record struct BlockProbe(string Kind, string Text, Rect Bounds);
+
+    internal readonly record struct MermaidProbe(
+        string Source, int NodeCount, int EdgeCount, string NodeLabels, string EdgeLabels,
+        int ParticipantCount, string ParticipantLabels, int MessageCount, string MessageLabels, Rect Bounds);
+
+    internal readonly record struct MathProbe(string Latex, bool Display, string Layout, string Metrics, Rect Bounds);
+
+    internal readonly record struct HeadingProbe(int Level, double FontSize, Rect Bounds, string Text);
+
+    internal readonly record struct VirtualButton(int Index, string Name);
+}
+
+/// <summary>正文里点中文件引用时抛出：<see cref="Reference"/> 是 `path:line[-line]` 原文。</summary>
+public sealed class FileRefEventArgs : RoutedEventArgs
+{
+    public FileRefEventArgs(RoutedEvent routedEvent) : base(routedEvent)
+    {
+    }
+
+    public string Reference { get; init; } = "";
+}

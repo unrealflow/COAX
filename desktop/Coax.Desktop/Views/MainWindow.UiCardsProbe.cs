@@ -109,28 +109,25 @@ public partial class MainWindow
         await Task.Delay(800);
         var chat = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var blocks = this.GetVisualDescendants().OfType<MarkdownBlock>()
+            var blocks = this.GetVisualDescendants().OfType<MarkdownView>()
                 .Where(b => b.IsEffectivelyVisible).ToList();
-            var cards = this.GetVisualDescendants().OfType<JsonCard>()
-                .Where(c => c.IsEffectivelyVisible).ToList();
-            var trees = cards.Select(c => c.GetVisualDescendants().OfType<JsonTree>().Count()).ToList();
+            var cards = blocks.Sum(b => b.ProbeJsonCards);
             var parts = new List<string>();
             var tables = 0;
             var filled = 0;
             foreach (var block in blocks)
             {
-                foreach (var table in block.GetVisualDescendants().OfType<Border>()
-                             .Where(b => b.Classes.Contains("mdTable")))
+                foreach (var table in block.ProbeTableRects)
                 {
                     tables++;
-                    if (Math.Abs(table.Bounds.Width - block.Bounds.Width) <= 2) filled++;
-                    parts.Add($"host={block.Bounds.Width:0.#}/table={table.Bounds.Width:0.#}");
+                    if (Math.Abs(table.Width - block.Bounds.Width) <= 2) filled++;
+                    parts.Add($"host={block.Bounds.Width:0.#}/table={table.Width:0.#}");
                 }
             }
 
-            var cardsOk = cards.Count == 2 && trees.Count == 2 && trees.All(n => n >= 1);
+            var cardsOk = cards == 2;
             var tablesOk = tables >= 1 && filled == tables;
-            return $"blocks={blocks.Count} cards={cards.Count} trees=[{string.Join(",", trees)}] " +
+            return $"blocks={blocks.Count} cards={cards} " +
                    $"tables={tables} filled={filled} cardsOk={cardsOk} tablesOk={tablesOk} " +
                    $"[{string.Join(";", parts)}]";
         });
@@ -154,20 +151,19 @@ public partial class MainWindow
         await Task.Delay(1200);
         var viewer = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var blocks = this.GetVisualDescendants().OfType<MarkdownBlock>()
+            var blocks = this.GetVisualDescendants().OfType<MarkdownView>()
                 .Where(b => b.IsEffectivelyVisible).ToList();
             var parts = new List<string>();
             var fills = 0;
             var tables = 0;
             foreach (var block in blocks)
             {
-                foreach (var table in block.GetVisualDescendants().OfType<Border>()
-                             .Where(b => b.Classes.Contains("mdTable")))
+                foreach (var table in block.ProbeTableRects)
                 {
                     tables++;
-                    var delta = Math.Abs(table.Bounds.Width - block.Bounds.Width);
+                    var delta = Math.Abs(table.Width - block.Bounds.Width);
                     if (delta <= 2) fills++;
-                    parts.Add($"host={block.Bounds.Width:0.#}/table={table.Bounds.Width:0.#}");
+                    parts.Add($"host={block.Bounds.Width:0.#}/table={table.Width:0.#}");
                 }
             }
 

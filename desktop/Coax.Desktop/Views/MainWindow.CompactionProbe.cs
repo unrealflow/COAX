@@ -230,7 +230,7 @@ public partial class MainWindow
                 var scroll = this.GetVisualDescendants().OfType<ScrollViewer>()
                     .FirstOrDefault(s => s.Classes.Contains("compactionScroll") && s.IsEffectivelyVisible);
                 if (scroll is null) return "scroll=<none>";
-                var block = scroll.GetVisualDescendants().OfType<MarkdownBlock>()
+                var block = scroll.GetVisualDescendants().OfType<MarkdownView>()
                     .FirstOrDefault(b => b.IsEffectivelyVisible);
                 var open = _vm?.Rows.OfType<CompactionRow>().FirstOrDefault()?.IsOpen ?? false;
                 return $"open={open} scroll=True h={scroll.Bounds.Height:0.#} " +

@@ -48,7 +48,11 @@ public partial class MainWindow
                 .OfType<SelectableTextBlock>()
                 .Where(b => b.IsEffectivelyVisible && b.Bounds.Width > 0 && b.Bounds.Height > 0)
                 .ToList();
-            report.Append($"blocks={blocks.Count} controllerBlocks={_transcriptSelection.BlockCountForProbe}\n");
+            var views = _scroll.GetVisualDescendants()
+                .OfType<MarkdownView>()
+                .Where(v => v.IsEffectivelyVisible && v.Bounds.Width > 0 && v.Bounds.Height > 0)
+                .ToList();
+            report.Append($"blocks={blocks.Count} markdownViews={views.Count} controllerBlocks={_transcriptSelection.BlockCountForProbe}\n");
             static string BrushText(IBrush? brush) =>
                 brush is Avalonia.Media.ISolidColorBrush solid ? solid.Color.ToString() : (brush?.ToString() ?? "<null>");
             var res = Application.Current?.Resources;
@@ -57,7 +61,7 @@ public partial class MainWindow
                 $"accent45={BrushText(res?["CoaxAccent45"] as IBrush)} selectionBg={BrushText(res?["CoaxSelectionBg"] as IBrush)} " +
                 $"highlight={BrushText(res?["CoaxHighlight"] as IBrush)} agentBg={BrushText(res?["CoaxAgentBg"] as IBrush)} " +
                 $"textSelection={BrushText(res?["CoaxTextSelection"] as IBrush)} " +
-                $"blockSelBrush={BrushText(blocks[0].SelectionBrush)}\n");
+                $"blockSelBrush={BrushText(blocks.Count > 0 ? blocks[0].SelectionBrush : null)}\n");
             foreach (var b in blocks.Take(12))
             {
                 var cls = b.Classes.Count == 0 ? "<none>" : string.Join('.', b.Classes);
@@ -68,16 +72,28 @@ public partial class MainWindow
                 report.Append($"  {cls}\t{fg}\t{text}\n");
             }
 
-            if (blocks.Count < 3) return false;
-            // 起点在第一块左 10%，终点在第三块 60%：跨段 + 中间块整块选中。
-            Point PointOf(SelectableTextBlock block, double fx, double fy)
+            // MarkdownView 内部块优先（跨段 + 中间块整块）；没有足够块时退回 SelectableTextBlock。
+            var view = views.FirstOrDefault(v => v.BlockCount >= 3);
+            Point from;
+            Point to;
+            if (view is not null)
             {
-                var origin = block.TranslatePoint(new Point(0, 0), _scroll) ?? new Point();
-                return new Point(origin.X + block.Bounds.Width * fx, origin.Y + block.Bounds.Height * fy);
+                static Point PointOf(Rect rect, double fx, double fy) =>
+                    new(rect.X + rect.Width * fx, rect.Y + rect.Height * fy);
+                from = PointOf(view.GetBlockRect(0)!.Value, 0.1, 0.5);
+                to = PointOf(view.GetBlockRect(2)!.Value, 0.6, 0.5);
             }
-
-            var from = PointOf(blocks[0], 0.1, 0.5);
-            var to = PointOf(blocks[2], 0.6, 0.5);
+            else
+            {
+                if (blocks.Count < 3) return false;
+                Point PointOf(SelectableTextBlock block, double fx, double fy)
+                {
+                    var origin = block.TranslatePoint(new Point(0, 0), _scroll) ?? new Point();
+                    return new Point(origin.X + block.Bounds.Width * fx, origin.Y + block.Bounds.Height * fy);
+                }
+                from = PointOf(blocks[0], 0.1, 0.5);
+                to = PointOf(blocks[2], 0.6, 0.5);
+            }
             report.Append($"from={from.X:0.#},{from.Y:0.#} to={to.X:0.#},{to.Y:0.#}\n");
             return _transcriptSelection.SelectForProbe(from, to);
         });

@@ -2107,18 +2107,18 @@ public partial class MainWindow : Window
                 await DumpTreeAsync(dir, "32-diagram-math");
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    var diagrams = this.GetVisualDescendants().OfType<Coax.Desktop.Controls.MermaidView>()
+                    var views = this.GetVisualDescendants().OfType<Coax.Desktop.Controls.MarkdownView>()
                         .Where(v => v.IsEffectivelyVisible).ToList();
-                    var formulas = this.GetVisualDescendants().OfType<Coax.Desktop.Controls.MathView>()
-                        .Where(v => v.IsEffectivelyVisible).ToList();
+                    var diagrams = views.SelectMany(v => v.ProbeMermaids).ToList();
+                    var formulas = views.SelectMany(v => v.ProbeMathBlocks).ToList();
                     var display = formulas.Where(f => f.Display).ToList();
-                    var inlineMath = formulas.Where(f => !f.Display).ToList();
+                    var inlineMath = views.SelectMany(v => v.ProbeInlineMath).ToList();
                     var mdRuns = this.GetVisualDescendants().OfType<TextBlock>()
                         .Where(t => t.Inlines is not null)
                         .SelectMany(t => t.Inlines!.OfType<Avalonia.Controls.Documents.Run>())
                         .Where(r => r.Classes.Contains("mdMath")).ToList();
 
-                    string Detail(Coax.Desktop.Controls.MermaidView v)
+                    string Detail(Coax.Desktop.Controls.MarkdownView.MermaidProbe v)
                     {
                         var src = (v.Source ?? "").TrimStart();
                         return src.StartsWith("flowchart", StringComparison.Ordinal)
@@ -2126,21 +2126,25 @@ public partial class MainWindow : Window
                             : $"sequence participants={v.ParticipantCount} labels=[{v.ParticipantLabels}] messages={v.MessageCount} messageLabels=[{v.MessageLabels}]";
                     }
 
-                    var flow = diagrams.FirstOrDefault(d => (d.Source ?? "").TrimStart().StartsWith("flowchart", StringComparison.Ordinal));
-                    var seq = diagrams.FirstOrDefault(d => (d.Source ?? "").TrimStart().StartsWith("sequenceDiagram", StringComparison.Ordinal));
-                    var flowOk = flow is not null && flow.NodeCount == 5 && flow.EdgeCount == 4 &&
-                                 flow.EdgeLabels.Contains("是") && flow.EdgeLabels.Contains("否") &&
-                                 flow.NodeLabels.Contains("已确认?") && flow.NodeLabels.Contains("追问");
-                    var seqOk = seq is not null && seq.ParticipantCount == 2 && seq.MessageCount == 3 &&
-                                !seq.ParticipantLabels.Contains("R-");
+                    var flow = diagrams.Cast<Coax.Desktop.Controls.MarkdownView.MermaidProbe?>()
+                        .FirstOrDefault(d => d is { } v && (v.Source ?? "").TrimStart().StartsWith("flowchart", StringComparison.Ordinal));
+                    var seq = diagrams.Cast<Coax.Desktop.Controls.MarkdownView.MermaidProbe?>()
+                        .FirstOrDefault(d => d is { } v && (v.Source ?? "").TrimStart().StartsWith("sequenceDiagram", StringComparison.Ordinal));
+                    var flowOk = flow is { } f && f.NodeCount == 5 && f.EdgeCount == 4 &&
+                                 f.EdgeLabels.Contains("是") && f.EdgeLabels.Contains("否") &&
+                                 f.NodeLabels.Contains("已确认?") && f.NodeLabels.Contains("追问");
+                    var seqOk = seq is { } s && s.ParticipantCount == 2 && s.MessageCount == 3 &&
+                                !s.ParticipantLabels.Contains("R-");
 
-                    var frac = display.FirstOrDefault(m => (m.Latex ?? "").Contains("sqrt", StringComparison.Ordinal));
-                    var sum = display.FirstOrDefault(m => (m.Latex ?? "").Contains("sum", StringComparison.Ordinal));
-                    var fracOk = frac is not null && frac.Layout.Contains("F(K0.88(") &&
-                                 frac.Layout.Contains("Q(K1(") && frac.Layout.Contains("T(ab)") &&
-                                 frac.Layout.Contains("T(≥)") && frac.Layout.Contains("/K0.88(R(T(2)))");
-                    var sumOk = sum is not null && sum.Layout.Contains("B(T(Σ),^K0.7(R(T(n))),_K0.7(") &&
-                                sum.Layout.Contains("T(i),T(=),F(") && sum.Layout.Contains("T(2)))");
+                    var frac = display.Cast<Coax.Desktop.Controls.MarkdownView.MathProbe?>()
+                        .FirstOrDefault(m => m is { } v && (v.Latex ?? "").Contains("sqrt", StringComparison.Ordinal));
+                    var sum = display.Cast<Coax.Desktop.Controls.MarkdownView.MathProbe?>()
+                        .FirstOrDefault(m => m is { } v && (v.Latex ?? "").Contains("sum", StringComparison.Ordinal));
+                    var fracOk = frac is { } fr && fr.Layout.Contains("F(K0.88(") &&
+                                 fr.Layout.Contains("Q(K1(") && fr.Layout.Contains("T(ab)") &&
+                                 fr.Layout.Contains("T(≥)") && fr.Layout.Contains("/K0.88(R(T(2)))");
+                    var sumOk = sum is { } su && su.Layout.Contains("B(T(Σ),^K0.7(R(T(n))),_K0.7(") &&
+                                su.Layout.Contains("T(i),T(=),F(") && su.Layout.Contains("T(2)))");
                     var inlineOk = inlineMath.Count == 3 && inlineMath.All(m => m.Layout.Length > 0) && mdRuns.Count == 0;
 
                     File.WriteAllText(Path.Combine(dir, "32-diagram-math.probe.txt"),

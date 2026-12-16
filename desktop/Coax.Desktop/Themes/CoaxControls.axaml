@@ -2546,7 +2546,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFileRefFg}" />
   </Style>
 
-  <!-- 围栏代码的 token 配色（MarkdownBlock 的 BuildCode 给每段 Run 挂类）。 -->
+  <!-- 围栏代码的 token 配色（MarkdownView 的 BuildCode 给每段 Run 挂类）。 -->
   <Style Selector="Run.tokKeyword">
     <Setter Property="Foreground" Value="{DynamicResource CoaxTokKeyword}" />
   </Style>
@@ -2808,7 +2808,13 @@
   </Style>
 
   <!-- MarkdownBlock 内部的 mdText 不继承宿主字号：压缩摘要按 ChatACP `.compaction-body`
-       （font-size 11.5 / line-height 1.5）覆盖，避免列表 / 正文仍落在 13px 档。 -->
+       （font-size 11.5 / line-height 1.5）覆盖，避免列表 / 正文仍落在 13px 档。
+       MarkdownView 是自绘控件，字号 / 行高只能走控件属性；资源读取口径保持同一份令牌。 -->
+  <Style Selector="ScrollViewer.compactionScroll ctl|MarkdownView">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+
   <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdText">
     <Setter Property="FontSize" Value="11.5" />
     <Setter Property="LineHeight" Value="17.3" />

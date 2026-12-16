@@ -219,8 +219,8 @@ public partial class MainWindow : Window
         // 上次退出时是最大化：Win32 在 Show 时应用 _showWindowState，第一帧就是最大化，不会先弹普通窗口。
         if (_layout.Maximized) WindowState = WindowState.Maximized;
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
-        // 正文里的 `path:line` 文件引用：MarkdownBlock 命中后冒泡到窗口，统一开在文件查看器里。
-        AddHandler(MarkdownBlock.FileRefInvokedEvent, OnMarkdownFileRef);
+        // 正文里的 `path:line` 文件引用：MarkdownView 命中后冒泡到窗口，统一开在文件查看器里。
+        AddHandler(MarkdownView.FileRefInvokedEvent, OnMarkdownFileRef);
         // 折叠短键（e / E / Ctrl+E / l / h）作用在最近一次点过表头的行上。
         AddHandler(PointerPressedEvent, OnFoldPointerTarget, RoutingStrategies.Tunnel);
         // GridSplitter 自己吃掉拖拽指针：松手 / 丢失捕获都要以 handledEventsToo 再收一遍，

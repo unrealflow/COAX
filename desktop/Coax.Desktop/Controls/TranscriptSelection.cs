@@ -10,23 +10,16 @@ using Avalonia.VisualTree;
 namespace Coax.Desktop.Controls;
 
 /// <summary>
-/// 会话流的跨块文本选区。Avalonia 的 <see cref="SelectableTextBlock"/> 只在单块内接收拖选；
-/// 这里把一次拖拽换算成「起始块 + 结束块」之间的多块选区，各块仍用自带的高亮绘制，
-/// 复制时按视觉顺序拼接。
-///
-/// 统一口径：
-/// <list type="bullet">
-/// <item>命中：与 SelectableTextBlock 自己一致，<c>TextLayout.HitTestPoint(position - Padding)</c>。</item>
-/// <item>顺序：可视树深度优先（会话流是纵向栈，等价于文档顺序）。虚拟化只收录已实体的行，
-///   也就是用户能选到的可见内容。</item>
-/// <item>焦点：叶子块全部 <c>Focusable=false</c>，选区不靠焦点存活；宿主 ScrollViewer 收焦点后
-///   Ctrl+C / Ctrl+A 才由这里接管。</item>
-/// </list>
+/// 会话流的跨目标文本选区协调器。<see cref="MarkdownView"/> 与仍为 SelectableTextBlock 的折叠提示 /
+/// 纯文本续段 / raw markdown 都是 <see cref="ITranscriptTextTarget"/>：首尾目标内部分选、中间目标整块，
+/// 复制按视觉顺序以换行拼接。
+/// <para>
+/// 命中统一走目标的 <c>TryHit</c>（宿主坐标）；焦点由宿主 ScrollViewer 持有，Ctrl+C / Ctrl+A
+/// 由这里接管。拖拽期间置 <see cref="PointerSelecting"/>，正文里的文件引用 / 链接点击据此让位。
+/// </para>
 /// </summary>
 public sealed class TranscriptSelection
 {
-    private sealed record Hit(SelectableTextBlock Block, int Index);
-
     /// <summary>拖到视口边缘多少像素内开始自动滚动。</summary>
     private const double EdgePx = 28;
 
@@ -35,9 +28,10 @@ public sealed class TranscriptSelection
 
     private readonly ScrollViewer _host;
     private readonly DispatcherTimer _edgeTimer;
-    private readonly List<SelectableTextBlock> _blocks = [];
-    private Hit? _anchor;
-    private Hit? _focus;
+    private readonly List<ITranscriptTextTarget> _targets = [];
+    private readonly Dictionary<SelectableTextBlock, SelectableTextTarget> _adapters = new();
+    private TextTargetHit? _anchor;
+    private TextTargetHit? _focus;
     private Point _lastPoint;
     private Point _pressedAt;
     private double _edgeDelta;
@@ -50,7 +44,7 @@ public sealed class TranscriptSelection
         _host = host;
         host.Focusable = true;
 
-        // Tunnel：先于 SelectableTextBlock 自己的指针逻辑接管，避免它把指针捕获到单块上。
+        // Tunnel：先于文本目标自己的指针逻辑接管；滚动条与图片 / 复制按钮由目标自己处理。
         host.AddHandler(InputElement.PointerPressedEvent, OnPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
         host.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         host.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -68,14 +62,24 @@ public sealed class TranscriptSelection
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, TranscriptSelection>
         Attached = new();
 
+    /// <summary>控件是否在已挂协调器的会话流宿主里（文件查看器 / 压缩摘要里没有）。</summary>
+    public static bool IsHostedBy(Visual visual)
+    {
+        foreach (var ancestor in visual.GetVisualAncestors())
+        {
+            if (ancestor is ScrollViewer scroll && Attached.TryGetValue(scroll, out _)) return true;
+        }
+        return false;
+    }
+
     /// <summary>
-    /// 这次指针按下已由会话流选区接管。MarkdownBlock 的行内文件引用点击据此让位：
+    /// 这次指针拖拽已由会话流选区接管。MarkdownView 的文件引用 / 链接点击据此让位：
     /// 否则拖选的起手点落在一个 `path:line` 上时会同时打开文件。
     /// </summary>
     public static bool PointerSelecting { get; private set; }
 
     /// <summary>当前是否有非空选区（探针与菜单启用态共用）。</summary>
-    public bool HasSelection => _blocks.Any(b => b.SelectionStart != b.SelectionEnd);
+    public bool HasSelection => _targets.Any(t => t.GetSelectedText().Length > 0);
 
     /// <summary>探针：滚动条按下后这里必须保持 false。</summary>
     internal bool DraggingForProbe => _dragging;
@@ -85,26 +89,22 @@ public sealed class TranscriptSelection
     {
         get
         {
+            CollectTargets();
             var parts = new List<string>();
-            foreach (var block in _blocks)
+            foreach (var target in _targets)
             {
-                if (block.SelectionStart == block.SelectionEnd) continue;
-                var text = block.SelectedText;
+                var text = target.GetSelectedText();
                 if (text.Length > 0) parts.Add(text);
             }
             return string.Join("\n", parts);
         }
     }
 
-    /// <summary>清空全部块的选区（点击空白、切换会话、重新开始拖拽前）。</summary>
+    /// <summary>清空全部目标的选区（点击空白、切换会话、重新开始拖拽前）。</summary>
     public void Clear()
     {
-        foreach (var block in _blocks)
-        {
-            if (block.SelectionStart == 0 && block.SelectionEnd == 0) continue;
-            block.SelectionStart = 0;
-            block.SelectionEnd = 0;
-        }
+        CollectTargets();
+        foreach (var target in _targets) target.ClearSelection();
         _anchor = null;
         _focus = null;
     }
@@ -136,18 +136,15 @@ public sealed class TranscriptSelection
         }
     }
 
-    /// <summary>选中已实体的全部块（Ctrl+A 在会话流内的语义）。</summary>
+    /// <summary>选中全部已实体目标的全部块（Ctrl+A 在会话流内的语义）。</summary>
     public void SelectAll()
     {
-        CollectBlocks();
-        if (_blocks.Count == 0) return;
-        foreach (var block in _blocks)
-        {
-            block.SelectionStart = 0;
-            block.SelectionEnd = TextOf(block).Length;
-        }
-        _anchor = new Hit(_blocks[0], 0);
-        _focus = new Hit(_blocks[^1], TextOf(_blocks[^1]).Length);
+        CollectTargets();
+        if (_targets.Count == 0) return;
+        foreach (var target in _targets) target.SelectAll();
+        _anchor = new TextTargetHit(_targets[0], 0, 0);
+        var last = _targets[^1];
+        _focus = new TextTargetHit(last, Math.Max(0, last.BlockCount - 1), last.GetBlockLength(Math.Max(0, last.BlockCount - 1)));
         _host.Focus();
     }
 
@@ -158,8 +155,8 @@ public sealed class TranscriptSelection
     {
         get
         {
-            CollectBlocks();
-            return _blocks.Count;
+            CollectTargets();
+            return _targets.Sum(t => t.BlockCount);
         }
     }
 
@@ -169,10 +166,8 @@ public sealed class TranscriptSelection
     /// </summary>
     internal bool SelectForProbe(Point from, Point to)
     {
-        CollectBlocks();
-        var a = HitAt(from);
-        var b = HitAt(to);
-        if (a is null || b is null) return false;
+        CollectTargets();
+        if (HitAt(from) is not { } a || HitAt(to) is not { } b) return false;
         _anchor = a;
         _focus = b;
         Apply(a, b);
@@ -189,9 +184,12 @@ public sealed class TranscriptSelection
         if (FindAncestor<TextBox>(e.Source as Visual) is not null) return;
         // 滚动条的 Thumb / Track 要自己接收按下：选区若在这里捕获指针，整条滚动条拖不动。
         if (e.Source is Visual pressedSource && IsScrollBarHit(pressedSource, point.Position)) return;
+        // MarkdownView 的复制按钮 / 图片 / 链接自己处理点击：这里让位，避免起手即建选区。
+        if (FindAncestor<MarkdownView>(e.Source as Visual) is { } view &&
+            (view.IsInteractivePress(point.Position) || view.IsLinkHit(point.Position)))
+            return;
 
-        // 显式 markdown 链接按整块点击（MarkdownBlock.AttachLinkHandler）：让位给它，
-        // 否则拖选会把链接点击吞掉。段落里的文件引用不受影响（拖选从普通文字起手）。
+        // 显式 markdown 链接按整块点击：让位给它，否则拖选会把链接点击吞掉。
         if (e.Source is Visual source &&
             FindAncestor<SelectableTextBlock>(source) is { } sourceBlock &&
             sourceBlock.Classes.Contains("mdLinkBlock"))
@@ -200,16 +198,17 @@ public sealed class TranscriptSelection
             return;
         }
 
-        _lastPoint = e.GetPosition(_host);
+        _lastPoint = point.Position;
         _pressedAt = _lastPoint;
         _moved = false;
         _pointer = e.Pointer;
         _dragging = true;
-        CollectBlocks();
-        if (_blocks.Count == 0) return;
+        PointerSelecting = false;
+        CollectTargets();
+        if (_targets.Count == 0) return;
 
         var hit = HitAt(_lastPoint);
-        if (hit is null)
+        if (hit is not { } target)
         {
             Clear();
             return;
@@ -217,7 +216,7 @@ public sealed class TranscriptSelection
 
         if (e.ClickCount >= 3)
         {
-            SelectWholeBlock(hit.Block);
+            SelectWholeBlock(target);
             e.Pointer.Capture(_host);
             e.Handled = true;
             return;
@@ -225,28 +224,27 @@ public sealed class TranscriptSelection
 
         if (e.ClickCount == 2)
         {
-            SelectWord(hit);
+            SelectWord(target);
             e.Pointer.Capture(_host);
             e.Handled = true;
             return;
         }
 
         if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _anchor is { } anchor &&
-            _blocks.Contains(anchor.Block))
+            _targets.Contains(anchor.Target))
         {
-            _focus = hit;
-            Apply(anchor, hit);
+            _focus = target;
+            Apply(anchor, target);
         }
         else
         {
             Clear();
-            _anchor = hit;
-            _focus = hit;
-            Apply(hit, hit);
+            _anchor = target;
+            _focus = target;
+            Apply(target, target);
         }
 
         _dragging = true;
-        PointerSelecting = true;
         e.Pointer.Capture(_host);
         e.Handled = true;
     }
@@ -272,12 +270,16 @@ public sealed class TranscriptSelection
         if (!_dragging || _anchor is not { } anchor) return;
         var position = e.GetPosition(_host);
         _lastPoint = position;
-        if (!_moved && Distance(position, _pressedAt) > 4) _moved = true;
+        if (!_moved && Distance(position, _pressedAt) > 4)
+        {
+            _moved = true;
+            PointerSelecting = true;
+        }
 
         var hit = HitAt(position);
-        if (hit is null) return;
-        _focus = hit;
-        Apply(anchor, hit);
+        if (hit is not { } target) return;
+        _focus = target;
+        Apply(anchor, target);
 
         // 边缘自动滚动：先记方向，定时器在指针不动时也继续推进。
         var height = _host.Viewport.Height;
@@ -328,126 +330,123 @@ public sealed class TranscriptSelection
         {
             _focus = hit;
             Apply(anchor, hit);
-        }
-    }
+        }    }
 
     // ─────────────────────────── 选区换算 ───────────────────────────
 
-    private void CollectBlocks()
+    private void CollectTargets()
     {
-        _blocks.Clear();
-        _blocks.AddRange(_host.GetVisualDescendants()
-            .OfType<SelectableTextBlock>()
-            .Where(b => b.IsEffectivelyVisible && b.Bounds.Width > 0 && b.Bounds.Height > 0));
-    }
-
-    /// <summary>把宿主坐标换成某块内的字符位置；落在块间的空隙时按纵向距离取最近的块。</summary>
-    private Hit? HitAt(Point hostPoint)
-    {
-        SelectableTextBlock? nearest = null;
-        var nearestDistance = double.MaxValue;
-        foreach (var block in _blocks)
+        _targets.Clear();
+        foreach (var visual in _host.GetVisualDescendants())
         {
-            if (block.TranslatePoint(new Point(0, 0), _host) is not { } origin) continue;
-            var bounds = new Rect(origin, block.Bounds.Size);
-            if (bounds.Contains(hostPoint))
+            if (visual is MarkdownView view)
             {
-                var local = hostPoint - origin - new Point(block.Padding.Left, block.Padding.Top);
-                var index = block.TextLayout.HitTestPoint(local).TextPosition;
-                return new Hit(block, Math.Clamp(index, 0, TextOf(block).Length));
+                if (IsVisible(view)) _targets.Add(view);
+                continue;
             }
-
-            var dx = hostPoint.X < bounds.Left ? bounds.Left - hostPoint.X
-                : hostPoint.X > bounds.Right ? hostPoint.X - bounds.Right
-                : 0;
-            var dy = hostPoint.Y < bounds.Top ? bounds.Top - hostPoint.Y
-                : hostPoint.Y > bounds.Bottom ? hostPoint.Y - bounds.Bottom
-                : 0;
-            var distance = dx * dx + dy * dy;
-            if (distance >= nearestDistance) continue;
-            nearestDistance = distance;
-            nearest = block;
+            if (visual is SelectableTextBlock text &&
+                IsVisible(text) &&
+                !text.GetVisualAncestors().Any(a => a is MarkdownView))
+            {
+                if (!_adapters.TryGetValue(text, out var adapter))
+                {
+                    adapter = new SelectableTextTarget(text, _host);
+                    _adapters[text] = adapter;
+                }
+                _targets.Add(adapter);
+            }
         }
-
-        if (nearest is null) return null;
-        // 块间的空隙：从上方进入落到行尾，从下方进入落到行首，纵向选择才连续。
-        if (nearest.TranslatePoint(new Point(0, 0), _host) is not { } nearOrigin) return null;
-        var atEnd = hostPoint.Y > nearOrigin.Y + nearest.Bounds.Height / 2;
-        return new Hit(nearest, atEnd ? TextOf(nearest).Length : 0);
     }
 
-    /// <summary>按首尾两块落选区，中间块整块选中。</summary>
-    private void Apply(Hit a, Hit b)
-    {
-        var ia = _blocks.IndexOf(a.Block);
-        var ib = _blocks.IndexOf(b.Block);
-        if (ia < 0 || ib < 0) return;
+    private static bool IsVisible(Control control) =>
+        control.IsEffectivelyVisible && control.Bounds.Width > 0 && control.Bounds.Height > 0;
 
-        foreach (var block in _blocks)
+    /// <summary>把宿主坐标换成某目标内的块 / 字符；落在目标间空隙时按纵向距离取最近的块。</summary>
+    private TextTargetHit? HitAt(Point hostPoint)
+    {
+        TextTargetHit? best = null;
+        var bestDistance = double.MaxValue;
+        foreach (var target in _targets)
         {
-            if (block.SelectionStart == 0 && block.SelectionEnd == 0) continue;
-            block.SelectionStart = 0;
-            block.SelectionEnd = 0;
+            if (!target.TryHit(hostPoint, out var hit)) continue;
+            var rect = target.GetBlockRect(hit.BlockIndex);
+            if (rect is { } bounds && bounds.Contains(hostPoint)) return hit;
+            var distance = rect is { } r ? Distance(hostPoint, r) : double.MaxValue;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            best = hit;
         }
+        return best;
+    }
+
+    /// <summary>按首尾目标落选区，中间目标整块选中。</summary>
+    private void Apply(TextTargetHit a, TextTargetHit b)
+    {
+        CollectTargets();
+        var ia = _targets.IndexOf(a.Target);
+        var ib = _targets.IndexOf(b.Target);
+        if (ia < 0 || ib < 0) return;
+        foreach (var target in _targets) target.ClearSelection();
 
         if (ia == ib)
         {
-            var start = Math.Min(a.Index, b.Index);
-            var end = Math.Max(a.Index, b.Index);
-            a.Block.SelectionStart = start;
-            a.Block.SelectionEnd = end;
+            a.Target.ApplySelection(a, b);
             return;
         }
 
         var first = ia < ib ? a : b;
         var last = ia < ib ? b : a;
-        first.Block.SelectionStart = first.Index;
-        first.Block.SelectionEnd = TextOf(first.Block).Length;
-        last.Block.SelectionStart = 0;
-        last.Block.SelectionEnd = last.Index;
+        var firstLastBlock = Math.Max(0, first.Target.BlockCount - 1);
+        first.Target.ApplySelection(first,
+            new TextTargetHit(first.Target, firstLastBlock, first.Target.GetBlockLength(firstLastBlock)));
+        last.Target.ApplySelection(new TextTargetHit(last.Target, 0, 0), last);
 
         var from = Math.Min(ia, ib) + 1;
         var to = Math.Max(ia, ib);
-        for (var i = from; i < to; i++)
-        {
-            _blocks[i].SelectionStart = 0;
-            _blocks[i].SelectionEnd = TextOf(_blocks[i]).Length;
-        }
+        for (var i = from; i < to; i++) _targets[i].SelectAll();
     }
 
-    private void SelectWord(Hit hit)
+    private void SelectWord(TextTargetHit hit)
     {
-        var text = TextOf(hit.Block);
+        var text = hit.Target.GetBlockText(hit.BlockIndex);
         if (text.Length == 0) return;
-        var index = Math.Clamp(hit.Index, 0, text.Length - 1);
+        var index = Math.Clamp(hit.CharIndex, 0, text.Length - 1);
         var start = index;
         while (start > 0 && IsWordChar(text[start - 1])) start--;
         var end = index;
         while (end < text.Length && IsWordChar(text[end])) end++;
         if (start == end && end < text.Length) end++;
-        _anchor = new Hit(hit.Block, start);
-        _focus = new Hit(hit.Block, end);
-        Apply(_anchor, _focus);
+        var anchor = new TextTargetHit(hit.Target, hit.BlockIndex, start);
+        var focus = new TextTargetHit(hit.Target, hit.BlockIndex, end);
+        _anchor = anchor;
+        _focus = focus;
+        Apply(anchor, focus);
     }
 
-    private void SelectWholeBlock(SelectableTextBlock block)
+    private void SelectWholeBlock(TextTargetHit hit)
     {
-        var length = TextOf(block).Length;
-        _anchor = new Hit(block, 0);
-        _focus = new Hit(block, length);
-        Apply(_anchor, _focus);
+        var length = hit.Target.GetBlockLength(hit.BlockIndex);
+        var anchor = new TextTargetHit(hit.Target, hit.BlockIndex, 0);
+        var focus = new TextTargetHit(hit.Target, hit.BlockIndex, length);
+        _anchor = anchor;
+        _focus = focus;
+        Apply(anchor, focus);
     }
 
     private static bool IsWordChar(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/';
 
-    private static string TextOf(SelectableTextBlock block) =>
-        block.Inlines is { Count: > 0 } inlines ? inlines.Text ?? "" : block.Text ?? "";
-
     private static double Distance(Point a, Point b)
     {
         var dx = a.X - b.X;
         var dy = a.Y - b.Y;
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static double Distance(Point point, Rect rect)
+    {
+        var dx = point.X < rect.Left ? rect.Left - point.X : point.X > rect.Right ? point.X - rect.Right : 0;
+        var dy = point.Y < rect.Top ? rect.Top - point.Y : point.Y > rect.Bottom ? point.Y - rect.Bottom : 0;
         return Math.Sqrt(dx * dx + dy * dy);
     }
 
@@ -495,5 +494,63 @@ public sealed class TranscriptSelection
         menu.Items.Add(selectAll);
         menu.Opening += (_, _) => copy.IsEnabled = HasSelection;
         return menu;
+    }
+
+    // ─────────────────────────── SelectableTextBlock 适配器 ───────────────────────────
+
+    private sealed class SelectableTextTarget(SelectableTextBlock block, ScrollViewer host) : ITranscriptTextTarget
+    {
+        public int BlockCount => 1;
+
+        public bool TryHit(Point hostPoint, out TextTargetHit hit)
+        {
+            hit = default;
+            var rect = GetBlockRect(0);
+            if (rect is not { } bounds) return false;
+            var local = host.TranslatePoint(hostPoint, block) ?? default;
+            var index = block.TextLayout?.HitTestPoint(local - new Point(block.Padding.Left, block.Padding.Top))
+                .TextPosition ?? 0;
+            var length = GetBlockLength(0);
+            if (!bounds.Contains(hostPoint))
+            {
+                index = hostPoint.Y > bounds.Center.Y ? length : 0;
+            }
+            hit = new TextTargetHit(this, 0, Math.Clamp(index, 0, length));
+            return true;
+        }
+
+        public void ApplySelection(TextTargetHit anchor, TextTargetHit focus)
+        {
+            if (anchor.Target != this || focus.Target != this) return;
+            block.SelectionStart = Math.Clamp(Math.Min(anchor.CharIndex, focus.CharIndex), 0, GetBlockLength(0));
+            block.SelectionEnd = Math.Clamp(Math.Max(anchor.CharIndex, focus.CharIndex), 0, GetBlockLength(0));
+        }
+
+        public void ClearSelection()
+        {
+            if (block.SelectionStart == 0 && block.SelectionEnd == 0) return;
+            block.SelectionStart = 0;
+            block.SelectionEnd = 0;
+        }
+
+        public void SelectAll()
+        {
+            block.SelectionStart = 0;
+            block.SelectionEnd = GetBlockLength(0);
+        }
+
+        public string GetSelectedText() => block.SelectedText;
+
+        public string GetBlockText(int blockIndex) => TextOf(block);
+
+        public int GetBlockLength(int blockIndex) => TextOf(block).Length;
+
+        public Rect? GetBlockRect(int blockIndex) =>
+            block.TranslatePoint(new Point(0, 0), host) is { } origin
+                ? new Rect(origin, block.Bounds.Size)
+                : null;
+
+        private static string TextOf(SelectableTextBlock text) =>
+            text.Inlines is { Count: > 0 } inlines ? inlines.Text ?? "" : text.Text ?? "";
     }
 }
