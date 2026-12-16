@@ -16,6 +16,7 @@ NativeAOT 一键启动脚本（与仓库根 run.ps1 的 IL 基线并列）。
 或形态标记不是 aot 时自动调用 desktop\build-aot.ps1 重新发布。
 自动发布只编本次运行消费的产物：Desktop 与 AcpHost 恒发，MockAgent 仅 `--mock` 时发，
 Coax.Spike（bench 用的场景运行器）仅在 `-WithSpike` 时发。
+内存记录（memory-yyyyMMdd.log）默认 10 分钟一条；调用方显式给 COAX_MEM_LOG_INTERVAL_MS 时按调用方。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
 取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt。
 #>
@@ -43,6 +44,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 内存记录改为 10 分钟一条：一小时太稀疏，排查峰值 / 分配 churn / 压缩时看不出区间。
+# 显式设置 COAX_MEM_LOG_INTERVAL_MS 时以调用方为准。
+if ([string]::IsNullOrWhiteSpace($env:COAX_MEM_LOG_INTERVAL_MS)) {
+    $env:COAX_MEM_LOG_INTERVAL_MS = '600000'
+}
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
