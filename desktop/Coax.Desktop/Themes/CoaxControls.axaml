@@ -2462,15 +2462,6 @@
     <Setter Property="BorderThickness" Value="0,0,0,1" />
   </Style>
 
-  <!-- ChatACP .json-card: same shell as mdCode, head strip + capped body. -->
-  <Style Selector="Border.mdJsonCard">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine70}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="ClipToBounds" Value="True" />
-  </Style>
-
   <Style Selector="Border.mdJsonHead">
     <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine70}" />
