@@ -386,7 +386,7 @@ GPU 与软件光栅的差值（145–153 MB）与旧构建一致，说明默认�
   `privMax=319 @up=1038 / privPeak=325（启动期 up=5）/ heap=70 / cpuSec=34.6`。
   注意：AOT 锁文件若来自官方包时代，第一次发布会报 NU1403；删掉
   `artifacts\aot-lock\Coax.Desktop.lock.json` 后重跑即可（该目录是产物，不入库）。
-- 复核：`dotnet test desktop\Coax.Desktop.Tests` 643 用例全绿（53 s）；
+- 复核：`dotnet test desktop\Coax.Desktop.Tests` 691 用例全绿（38 s，rebase 到 2026-12-18 主干后）；
   `probe.ps1 shot fold -Full` 36/36（默认软件光栅）。
 
 ## 7. 结论与下一步
