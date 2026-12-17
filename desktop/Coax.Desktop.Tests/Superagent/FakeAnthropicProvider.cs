@@ -12,11 +12,13 @@ using System.Threading.Tasks;
 namespace Coax.Desktop.Tests.Superagent;
 
 /// <summary>
-/// 本地假 Anthropic Messages Provider：按“精确前缀”模拟 prompt cache，
-/// 并把每次请求的 system / tools / messages 规范化为稳定文本后计算最长公共前缀。
+/// 本地假 Anthropic Messages Provider：先按官方桥的链路把请求改写成 OpenAI chat / Kuaishou 固定字段体，
+/// 再在改写后的请求上按“精确前缀”模拟 prompt cache（桥丢弃的字段不参与前缀）。
 /// <para>
-/// cache_read = 与上一条请求共享的前缀（按字符数 / 4 折算 token），
-/// input = 本次新增部分。Super agent 与 Grok Build 各自独立命名空间，互不污染。
+/// Provider 自身口径：prompt = 完整前缀，cached = 与任一历史请求共享的前缀，均按字符数 / 4 折算 token；
+/// Anthropic 门面返回 input_tokens = prompt - cached、cache_read_input_tokens = cached，
+/// 与桥的实测日志（pt / cached 分开）及 Grok Build 的归一化一致。
+/// Super agent 与 Grok Build 各自独立命名空间，互不污染。
 /// </para>
 /// <para>
 /// 回合脚本：请求里还没有 tool_result 时返回 <c>read_file</c> 的 tool_use；
@@ -34,6 +36,9 @@ internal sealed class FakeAnthropicProvider : IDisposable
     private bool _measuring;
     private readonly string _baseUrl;
     private int _toolCallSeq;
+
+    /// <summary>测试输出钩子：记录收到的请求形状与桥拒绝原因。</summary>
+    public Action<string>? Log { get; set; }
 
     public FakeAnthropicProvider()
     {
@@ -107,8 +112,9 @@ internal sealed class FakeAnthropicProvider : IDisposable
             {
                 await HandleAsync(context).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                Log?.Invoke("handler error: " + error);
                 try
                 {
                     context.Response.StatusCode = 500;
@@ -187,8 +193,27 @@ internal sealed class FakeAnthropicProvider : IDisposable
 
         using var document = JsonDocument.Parse(body);
         var root = document.RootElement;
+        Log?.Invoke($"POST {path} bytes={body.Length} stream={root.TryGetProperty("stream", out var s) && s.ValueKind == JsonValueKind.True} " +
+                    $"system={(root.TryGetProperty("system", out var sysNode) && sysNode.ValueKind != JsonValueKind.Null)} " +
+                    $"tools={(root.TryGetProperty("tools", out var rawTools0) && rawTools0.ValueKind == JsonValueKind.Array ? rawTools0.GetArrayLength() : 0)} " +
+                    $"max_tokens={(root.TryGetProperty("max_tokens", out var mt) ? mt.GetRawText() : "<none>")} " +
+                    $"roles={(root.TryGetProperty("messages", out var msgs) && msgs.ValueKind == JsonValueKind.Array ? string.Join(',', msgs.EnumerateArray().Select(m => m.TryGetProperty("role", out var r) ? r.GetString() : "?")) : "<none>")}");
+        JsonObject upstream;
+        try
+        {
+            // 与官方桥一致：先把 Anthropic 请求改写成 OpenAI chat / Kuaishou 固定字段体。
+            // 桥丢弃的字段不参与上游缓存，也就不能影响这里的前缀命中。
+            upstream = FakeAnthropicBridge.Translate(root);
+        }
+        catch (FakeAnthropicBridge.BridgeException error)
+        {
+            Log?.Invoke("bridge rejected: " + error.Message);
+            WriteBridgeError(response, error.Message);
+            return;
+        }
+
         var ns = NamespaceOf(path);
-        var canonical = Canonical(root);
+        var canonical = FakeAnthropicBridge.Canonicalize(upstream);
         int cachedChars;
         lock (_gate)
         {
@@ -208,36 +233,40 @@ internal sealed class FakeAnthropicProvider : IDisposable
         var promptTokens = Tokens(canonical.Length);
         var cachedTokens = Math.Min(promptTokens, Tokens(cachedChars));
         var inputTokens = Math.Max(0, promptTokens - cachedTokens);
-        var hasTools = root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array &&
-                       tools.GetArrayLength() > 0;
-        var toolCount = hasTools ? tools.GetArrayLength() : 0;
+        var toolsNode = upstream["tools"] as JsonArray;
+        var toolCount = toolsNode?.Count ?? 0;
+        var hasTools = toolCount > 0;
         var cacheBlocks = CountCacheBlocks(root);
         lock (_gate)
         {
+            // Provider 自身口径：prompt 是完整前缀，cached 是其中的命中子集（与 Grok Build 的
+            // prompt_tokens / cached_prompt_tokens 同义）。桥的 Anthropic 门面把「未命中」部分
+            // 映射到 input_tokens、命中映射到 cache_read_input_tokens；两者相加才是完整 prompt。
             _requests.Add(new FakeRequest(ns, path, hasTools, toolCount, cacheBlocks,
-                promptTokens, cachedTokens, canonical, _measuring));
+                promptTokens, cachedTokens, inputTokens, canonical, _measuring));
         }
 
         var stream = root.TryGetProperty("stream", out var streamNode) && streamNode.ValueKind == JsonValueKind.True;
         var lastHasToolResult = LastMessageHasToolResult(root);
-        var readFile = hasTools ? FindTool(tools, "read_file") : null;
+        var rawTools = root.TryGetProperty("tools", out var toolList) ? toolList : default;
+        var readFile = hasTools ? FindTool(rawTools, "read_file") : null;
 
         if (!lastHasToolResult && readFile is { } tool)
         {
             var id = "toolu_fake_" + Interlocked.Increment(ref _toolCallSeq);
             var input = BuildReadFileInput(tool);
             if (stream)
-                WriteToolUseSse(response, id, "read_file", input, inputTokens, cachedTokens);
+                WriteToolUseSse(response, id, "read_file", input, promptTokens, cachedTokens);
             else
-                WriteToolUseJson(response, id, "read_file", input, inputTokens, cachedTokens);
+                WriteToolUseJson(response, id, "read_file", input, promptTokens, cachedTokens);
             return;
         }
 
         var text = "第 " + CountAssistantTurns(root) + " 回合完成";
         if (stream)
-            WriteTextSse(response, text, inputTokens, cachedTokens);
+            WriteTextSse(response, text, promptTokens, cachedTokens);
         else
-            WriteTextJson(response, text, inputTokens, cachedTokens);
+            WriteTextJson(response, text, promptTokens, cachedTokens);
     }
 
     private static string NamespaceOf(string path)
@@ -338,83 +367,6 @@ internal sealed class FakeAnthropicProvider : IDisposable
         return count;
     }
 
-    private static string Canonical(JsonElement root)
-    {
-        var builder = new StringBuilder();
-        if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
-        {
-            builder.Append("tools");
-            // Grok 每次 -p 是独立进程，工具表的哈希顺序可能变化；真实会话在同一进程内稳定。
-            // 按名字排序后再算前缀，避免把进程间顺序抖动误算成缓存未命中。
-            foreach (var tool in tools.EnumerateArray()
-                         .OrderBy(t => TextOf(t, "name"), StringComparer.Ordinal))
-            {
-                builder.Append('\u0001').Append(TextOf(tool, "name"));
-                builder.Append('\u0001').Append(TextOf(tool, "description"));
-                if (tool.TryGetProperty("input_schema", out var schema)) builder.Append('\u0001').Append(schema.GetRawText());
-                if (tool.TryGetProperty("cache_control", out _)) builder.Append('\u0001').Append("cache");
-            }
-        }
-        if (root.TryGetProperty("system", out var system)) AppendSystem(builder, system);
-        if (root.TryGetProperty("messages", out var messages) && messages.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var message in messages.EnumerateArray())
-            {
-                builder.Append('\u0002').Append(TextOf(message, "role"));
-                if (!message.TryGetProperty("content", out var content)) continue;
-                if (content.ValueKind == JsonValueKind.String)
-                {
-                    builder.Append('\u0003').Append(content.GetString());
-                    continue;
-                }
-                if (content.ValueKind != JsonValueKind.Array) continue;
-                foreach (var block in content.EnumerateArray()) AppendBlock(builder, block);
-            }
-        }
-        return builder.ToString();
-    }
-
-    private static void AppendSystem(StringBuilder builder, JsonElement system)
-    {
-        if (system.ValueKind == JsonValueKind.String)
-        {
-            builder.Append('\u0004').Append(system.GetString());
-            return;
-        }
-        if (system.ValueKind != JsonValueKind.Array) return;
-        foreach (var block in system.EnumerateArray())
-        {
-            if (block.TryGetProperty("type", out var type) && type.GetString() == "text")
-                builder.Append('\u0004').Append(TextOf(block, "text"));
-        }
-    }
-
-    private static void AppendBlock(StringBuilder builder, JsonElement block)
-    {
-        builder.Append('\u0005').Append(TextOf(block, "type"));
-        switch (TextOf(block, "type"))
-        {
-            case "text":
-                builder.Append('\u0006').Append(TextOf(block, "text"));
-                break;
-            case "tool_use":
-                builder.Append('\u0006').Append(TextOf(block, "id"));
-                builder.Append('\u0006').Append(TextOf(block, "name"));
-                if (block.TryGetProperty("input", out var input)) builder.Append('\u0006').Append(input.GetRawText());
-                break;
-            case "tool_result":
-                builder.Append('\u0006').Append(TextOf(block, "tool_use_id"));
-                if (block.TryGetProperty("content", out var content)) builder.Append('\u0006').Append(content.GetRawText());
-                break;
-            default:
-                builder.Append('\u0006').Append(block.GetRawText());
-                break;
-        }
-    }
-
-    private static string TextOf(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
-
     private static int LongestCommonPrefix(string a, string b)
     {
         var max = Math.Min(a.Length, b.Length);
@@ -426,17 +378,21 @@ internal sealed class FakeAnthropicProvider : IDisposable
     /// <summary>粗粒度 token 折算：4 字符 ≈ 1 token；只用于两端同一口径的对比。</summary>
     private static int Tokens(int chars) => chars <= 0 ? 0 : (chars + 3) / 4;
 
-    private void WriteTextJson(HttpListenerResponse response, string text, int inputTokens, int cachedTokens) =>
+    private void WriteTextJson(HttpListenerResponse response, string text, int promptTokens, int cachedTokens) =>
         WriteJson(response, MessageBody(new object[] { new { type = "text", text } }, "end_turn",
-            inputTokens, cachedTokens));
+            promptTokens, cachedTokens));
 
     private void WriteToolUseJson(HttpListenerResponse response, string id, string name,
-        Dictionary<string, string> input, int inputTokens, int cachedTokens) =>
+        Dictionary<string, string> input, int promptTokens, int cachedTokens) =>
         WriteJson(response, MessageBody(
             new object[] { new { type = "tool_use", id, name, input } },
-            "tool_use", inputTokens, cachedTokens));
+            "tool_use", promptTokens, cachedTokens));
 
-    private static object MessageBody(object[] content, string stopReason, int inputTokens, int cachedTokens) => new
+    /// <summary>
+    /// 与官方桥一致：上游 <c>prompt_tokens</c>（未命中部分）成为 Anthropic <c>input_tokens</c>，
+    /// <c>cached_tokens</c> 成为 <c>cache_read_input_tokens</c>；完整 prompt = 两者之和。
+    /// </summary>
+    private static object MessageBody(object[] content, string stopReason, int promptTokens, int cachedTokens) => new
     {
         id = "msg_fake",
         type = "message",
@@ -447,15 +403,15 @@ internal sealed class FakeAnthropicProvider : IDisposable
         stop_sequence = (string?)null,
         usage = new
         {
-            input_tokens = inputTokens,
+            input_tokens = Math.Max(0, promptTokens - cachedTokens),
             cache_read_input_tokens = cachedTokens,
             cache_creation_input_tokens = 0,
             output_tokens = 8,
         },
     };
 
-    private void WriteTextSse(HttpListenerResponse response, string text, int inputTokens, int cachedTokens) =>
-        WriteSse(response, inputTokens, cachedTokens, writer =>
+    private void WriteTextSse(HttpListenerResponse response, string text, int promptTokens, int cachedTokens) =>
+        WriteSse(response, promptTokens, cachedTokens, writer =>
         {
             WriteEvent(writer, "content_block_start",
                 new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
@@ -465,8 +421,8 @@ internal sealed class FakeAnthropicProvider : IDisposable
         }, "end_turn");
 
     private void WriteToolUseSse(HttpListenerResponse response, string id, string name,
-        Dictionary<string, string> input, int inputTokens, int cachedTokens) =>
-        WriteSse(response, inputTokens, cachedTokens, writer =>
+        Dictionary<string, string> input, int promptTokens, int cachedTokens) =>
+        WriteSse(response, promptTokens, cachedTokens, writer =>
         {
             WriteEvent(writer, "content_block_start",
                 new
@@ -485,7 +441,7 @@ internal sealed class FakeAnthropicProvider : IDisposable
             WriteEvent(writer, "content_block_stop", new { type = "content_block_stop", index = 0 });
         }, "tool_use");
 
-    private void WriteSse(HttpListenerResponse response, int inputTokens, int cachedTokens,
+    private void WriteSse(HttpListenerResponse response, int promptTokens, int cachedTokens,
         Action<StreamWriter> writeContent, string stopReason)
     {
         response.StatusCode = 200;
@@ -504,13 +460,8 @@ internal sealed class FakeAnthropicProvider : IDisposable
                 role = "assistant",
                 model = "fake-model",
                 content = Array.Empty<object>(),
-                usage = new
-                {
-                    input_tokens = inputTokens,
-                    cache_read_input_tokens = cachedTokens,
-                    cache_creation_input_tokens = 0,
-                    output_tokens = 1,
-                },
+                // 官方桥的 message_start 先给 0，真实用量在 message_delta 补齐。
+                usage = new { input_tokens = 0, output_tokens = 0 },
             },
         });
         writeContent(writer);
@@ -518,7 +469,13 @@ internal sealed class FakeAnthropicProvider : IDisposable
         {
             type = "message_delta",
             delta = new { stop_reason = stopReason, stop_sequence = (string?)null },
-            usage = new { output_tokens = 8 },
+            usage = new
+            {
+                input_tokens = Math.Max(0, promptTokens - cachedTokens),
+                output_tokens = 8,
+                cache_read_input_tokens = cachedTokens,
+                cache_creation_input_tokens = 0,
+            },
         });
         WriteEvent(writer, "message_stop", new { type = "message_stop" });
     }
@@ -552,6 +509,21 @@ internal sealed class FakeAnthropicProvider : IDisposable
         response.OutputStream.Close();
     }
 
+    /// <summary>官方桥拒绝的请求返回 400 + Anthropic 错误体；假上游同样不静默接受。</summary>
+    private static void WriteBridgeError(HttpListenerResponse response, string message)
+    {
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            type = "error",
+            error = new { type = "invalid_request_error", message },
+        }));
+        response.StatusCode = 400;
+        response.ContentType = "application/json";
+        response.ContentLength64 = bytes.Length;
+        response.OutputStream.Write(bytes, 0, bytes.Length);
+        response.OutputStream.Close();
+    }
+
     public void Dispose()
     {
         try { _cts.Cancel(); } catch (Exception) { }
@@ -568,8 +540,12 @@ internal sealed record FakeRequest(
     bool HasTools,
     int ToolCount,
     int CacheBlocks,
+    /// <summary>Provider 自身口径的完整 prompt（= Grok Build 的 prompt_tokens）。</summary>
     int PromptTokens,
+    /// <summary>Provider 自身口径的命中子集（= Grok Build 的 cached_prompt_tokens）。</summary>
     int CachedTokens,
+    /// <summary>桥的 Anthropic 门面发给客户端的 input_tokens（未命中部分）。</summary>
+    int FacadeInputTokens,
     string Canonical,
     bool Measured)
 {

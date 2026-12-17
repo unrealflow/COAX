@@ -537,26 +537,37 @@ AOT 说明：MAF 核心包与 Harness 曾在 1.29.0 做过 AOT 探针（工具�
 
 ### 13.4 假 Provider 对照测试
 
-`FakeAnthropicProvider`（`HttpListener`，SSE 流式）按「与任一历史请求的最长公共前缀」模拟缓存，
-按命名空间隔离 Super（`/super/v1/messages`）与 Grok（`/v1/messages`），
-请求规范化覆盖 tools（按名字排序，消除 Grok 每回合独立进程的工具表顺序抖动）、system 与 messages。
-`SuperagentGrokCacheParityTests` 让两端各跑 16 个预热回合把上下文养到同一量级，再开测量窗口跑 3 个回合，
-每回合一次 `read_file` 工具循环。结果：
+假 Provider 先按官方桥（`Old/official_anthropic.py` + `Old/official_body.py`）把 Anthropic 请求改写成
+OpenAI chat / Kuaishou 固定字段体，再做前缀缓存模拟：
 
-| 端 | 测量请求 | 命中率 |
-|---|---|---|
-| Grok Build（grok 1.0.112，`-c` 续会话） | 6 | 80.91% |
-| Super agent | 6 | 99.86% |
+- 丢弃桥不消费的字段：`metadata`、`top_k`、未知 message/tool 字段；`cache_control` 提升到 message 级；
+- 固定 `mode=agent`、`sessionId/chatId=cli-default-*`、`round=0`、默认 `temperature=1`、默认 thinking 10k；
+- 强制 `tool_choice` 直接 400（与桥一致）；
+- 缓存前缀按真实 prompt 顺序 tools → system → messages → 生成参数拼装，剔除 `cache_control` 指令。
 
-Super 每条请求的 `cache_control` 断点数为 2（system + 最后一条消息），断言通过。
-另加不依赖 Grok 的回归用例 `SuperagentSessionTests.Later_Turns_Send_Only_New_Messages_And_A_Stable_System_Prompt`：
-第二轮客户端请求中 system 只出现一次且与播种轮完全一致、不含工作区清单；用户消息为「历史一次 + 新消息」，
-不重复第一轮正文。`Restored_Session_Keeps_The_System_Prompt_Once` 覆盖重启恢复：增量请求仍从持久化历史带一次 system。
-同轮 `Superagent` 过滤单测 171/171 通过；桌面端全量 630/630；测试工程 0 warning / 0 error。
-Grok 侧的低命中样本来自每个 `-p` 是新进程、工具表顺序与标题 / 摘要辅助请求写入的前缀共同作用，
-真实长会话的命中区间仍以 13.1 的日志为准。
+`SuperagentGrokCacheParityTests` 两端各跑 16 个预热回合，再测量 3 个回合（每回合一次 `read_file` 工具循环）。
+命中率只读 Provider 自己的计数：`Σcached / Σprompt`，与 Grok Build 的
+`cached_prompt_tokens / prompt_tokens` 同义；不引用客户端二次换算。结果为：
+
+| 端 | 测量请求 | Provider prompt | Provider cached | 命中率 |
+|---|---|---|---|---|
+| Grok Build（grok 1.0.112，`-c` 续会话） | 6 | 260,058 | 211,106 | 81.18% |
+| Super agent | 6 | 194,105 | 185,348 | 99.85% |
+
+桥的 `/v1/messages` 实测日志（2026-12-17，`pt=21062, cached=32768`）确认 `input_tokens` 是未命中部分，
+`cache_read_input_tokens` 是命中部分，二者之和为完整 prompt；假 Provider 的 Anthropic 门面按同一口径返回，
+测试同时断言 `facade input + cached == provider prompt`。
+
+新增 `FakeAnthropicBridgeTests` 3 例：未知字段丢弃、强制 `tool_choice` 拒绝、`cache_control` 不参与前缀。
+不依赖 Grok 的回归用例继续保留：`Later_Turns_Send_Only_New_Messages_And_A_Stable_System_Prompt` 断言第二轮
+system 只出现一次且不含工作区清单；`Restored_Session_Keeps_The_System_Prompt_Once` 覆盖重启恢复。
+`Superagent` 过滤单测 174/174 通过；桌面端全量 633/633；测试工程 0 warning / 0 error。
+Grok 每个 `-p` 是新进程，回合首个请求需要重建会话，命中率自然低于回合内后续调用（约 58–66% 对 99.9%）；
+真实长会话区间以 13.1 的日志为准。
 
 ### 13.5 限制
 
-- 假 Provider 的 token 折算为 4 字符 ≈ 1 token，只用于两端同一口径的对比；数值不能当作真实网关的绝对命中率。
+- 假 Provider 的 token 折算为 4 字符 ≈ 1 token、缓存按字节前缀而非真实 token 块对齐，只用于两端同一口径的对比；
+  数值不能当作真实网关的绝对命中率。
+- 桥翻译覆盖请求字段与 usage 口径；上游模型行为、限流与真实缓存 TTL 未模拟。
 - 本轮未对真实第三方端点复测；上线后以日志中的 cache 字段复核。

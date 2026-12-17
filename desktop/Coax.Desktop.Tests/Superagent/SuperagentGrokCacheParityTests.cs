@@ -17,10 +17,12 @@ namespace Coax.Desktop.Tests.Superagent;
 
 /// <summary>
 /// 用本地假 Anthropic Provider 实测：同一模型、同一网关口径下，Super agent 的 prompt cache 命中率
-/// 不得低于 Grok Build。两端各跑 3 个回合，每回合一次 read_file 工具循环（2 次模型调用）。
+/// 不得低于 Grok Build。两端各跑 16 个预热回合把上下文养到同一量级，再测量 3 个回合，
+/// 每回合一次 read_file 工具循环（2 次模型调用）。
 /// <para>
-/// 命中率 = Σ cache_read_input_tokens / Σ prompt tokens，只统计带工具定义的主对话请求；
-/// Grok 的 title / summary 辅助请求不计入（它们使用不同的 system，单独服务会话管理）。
+/// 命中率只读 Provider 自身的计数：Σ cached / Σ prompt，与 Grok Build 的
+/// cached_prompt_tokens / prompt_tokens 同义；只统计带工具定义的主对话请求，
+/// Grok 的 title / summary 辅助请求不计入。
 /// </para>
 /// </summary>
 public sealed class SuperagentGrokCacheParityTests : IDisposable
@@ -62,6 +64,7 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         }
 
         using var provider = new FakeAnthropicProvider();
+        provider.Log = line => _output.WriteLine("  " + line);
         _output.WriteLine("fake provider = " + provider.BaseUrl);
 
         var grokRate = await RunGrokAsync(grok, provider);
@@ -125,7 +128,12 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         var requests = provider.ConversationRequests("default").ToArray();
         _output.WriteLine($"Grok measured requests: {requests.Length}");
         foreach (var request in requests)
-            _output.WriteLine($"  grok prompt={request.PromptTokens} cached={request.CachedTokens} rate={request.HitRate:P1}");
+            _output.WriteLine($"  grok provider prompt={request.PromptTokens} cached={request.CachedTokens} " +
+                              $"rate={request.HitRate:P1} facade input={request.FacadeInputTokens}");
+        _output.WriteLine($"  grok total prompt={requests.Sum(r => (long)r.PromptTokens)} " +
+                          $"cached={requests.Sum(r => (long)r.CachedTokens)}");
+        Assert.All(requests, request => Assert.Equal(request.PromptTokens,
+            request.FacadeInputTokens + request.CachedTokens));
         return Aggregate(requests);
     }
 
@@ -195,9 +203,15 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         _output.WriteLine("Super measured requests: " + requests.Length + ", cache breakpoints per request: " +
                           string.Join(", ", requests.Select(r => r.CacheBlocks)));
         foreach (var request in requests)
-            _output.WriteLine($"  super prompt={request.PromptTokens} cached={request.CachedTokens} rate={request.HitRate:P1} tail={Tail(request.Canonical)}");
+            _output.WriteLine($"  super provider prompt={request.PromptTokens} cached={request.CachedTokens} " +
+                              $"rate={request.HitRate:P1} facade input={request.FacadeInputTokens} " +
+                              $"tail={Tail(request.Canonical)}");
+        _output.WriteLine($"  super total prompt={requests.Sum(r => (long)r.PromptTokens)} " +
+                          $"cached={requests.Sum(r => (long)r.CachedTokens)}");
         Assert.All(requests, request => Assert.True(request.CacheBlocks >= 2,
             "每条 Super 请求都应在 system 与最后一条消息上带 cache_control"));
+        Assert.All(requests, request => Assert.Equal(request.PromptTokens,
+            request.FacadeInputTokens + request.CachedTokens));
         return Aggregate(requests);
     }
 
@@ -236,7 +250,10 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         if (!process.WaitForExit((int)timeout.TotalMilliseconds))
         {
             try { process.Kill(true); } catch (Exception) { }
-            throw new TimeoutException($"grok 运行超时：{string.Join(' ', arguments)}");
+            var timedOut = stdout.Wait(1000) ? await stdout : "<pending>";
+            var timedErr = stderr.Wait(1000) ? await stderr : "<pending>";
+            throw new TimeoutException(
+                $"grok 运行超时：{string.Join(' ', arguments)}\nstdout:\n{timedOut}\nstderr:\n{timedErr}");
         }
         var standardOutput = await stdout;
         var standardError = await stderr;
