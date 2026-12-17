@@ -607,12 +607,14 @@ public sealed class SessionController
     // ───────────────────────────── 宿主回合 ─────────────────────────────
 
     /// <summary>
-    /// 宿主发起的回合（编排规划 / 主任务）：不落用户气泡，只加一条来源提示行。
+    /// 宿主发起的回合（编排规划 / 主任务）：默认不落用户气泡，只加一条来源提示行。
+    /// <paramref name="promptVisible"/> 为 true 时，再经 <see cref="ISessionControllerHost.OnSendBegin"/>
+    /// 落一条与手动发送同形的用户行，正文就是实际发给 agent 的提示词（TODO kickoff / 续跑）。
     /// 与普通发送共用忙碌检查与会话流状态，但不参与 auto-continue（编排回合不续跑）。
     /// 必须在 UI 线程调用；取消走 <see cref="GrokSession.CancelAsync"/>。
     /// </summary>
     public async Task<HostTurnResult> SendHostAsync(string label, string text, bool hideOutput = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool promptVisible = false)
     {
         var runtime = Runtime;
         // leader 重连拥有连接期间，宿主回合先等它收敛（ChatACP ensureReady）。
@@ -628,18 +630,27 @@ public sealed class SessionController
         if (runtime.Busy) return new HostTurnResult(false, null, "PRIMARY_BUSY", false);
 
         runtime.Busy = true;
-        runtime.AssistantRow?.FinalizeStreaming();
-        runtime.AssistantRow = null;
-        runtime.ThoughtRow = null;
-        runtime.ToolRows.Clear();
-        runtime.TurnAssistantText = "";
-        runtime.TurnAssistant.Clear();
         runtime.SuppressAssistantOutput = hideOutput;
         runtime.Rows.Add(new SystemRow(label));
-        runtime.StatusPill = "工作中";
-        runtime.StatusText = "工作中";
-        runtime.StatusState = "running";
-        if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+        if (promptVisible)
+        {
+            // 与手动发送同一个用户行入口；注入不写输入历史、不清草稿、不自动钉底。
+            _host.OnSendBegin(runtime, text, [], 0, revisionEligible: false,
+                recordInput: false, pinBottom: false);
+        }
+        else
+        {
+            runtime.AssistantRow?.FinalizeStreaming();
+            runtime.AssistantRow = null;
+            runtime.ThoughtRow = null;
+            runtime.ToolRows.Clear();
+            runtime.TurnAssistantText = "";
+            runtime.TurnAssistant.Clear();
+            runtime.StatusPill = "工作中";
+            runtime.StatusText = "工作中";
+            runtime.StatusState = "running";
+            if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+        }
 
         // 宿主回合同样拍基线：Undo 只回退本回合的写盘。
         await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
@@ -1126,8 +1137,10 @@ public interface ISessionControllerHost
     /// <summary>回合开始：清输入框、定状态、落用户行。</summary>
     /// <param name="userTurnSeq">本次用户回合序号（0 = 宿主注入 / 续跑，不占用户回合号）。</param>
     /// <param name="revisionEligible">是否计入「真实用户回合」（编排细调只采纳这类回合）。</param>
+    /// <param name="recordInput">写 ↑ 历史 / 清草稿；宿主注入传 false，长提示词不污染输入历史。</param>
+    /// <param name="pinBottom">发送即钉底；宿主注入传 false，不打断正在浏览历史的用户。</param>
     void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-        int userTurnSeq, bool revisionEligible);
+        int userTurnSeq, bool revisionEligible, bool recordInput = true, bool pinBottom = true);
 
     /// <summary>
     /// 真正开回合时拍工作区基线（必须早于 agent 写盘）。排队消息在出队后调用；

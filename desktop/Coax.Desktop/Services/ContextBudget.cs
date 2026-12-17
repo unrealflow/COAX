@@ -11,7 +11,9 @@ namespace Coax.Desktop.Services;
 /// <list type="bullet">
 /// <item><c>src/acp-module/usage/usageStats.ts</c> 的 <c>turnUsedTokens</c> / <c>toUsageDisplay</c>：
 ///   环的分子是本回合已用上下文，即 ACP <c>_meta.totalTokens</c>，缺失时才退回 <c>_meta.inputTokens</c>；
-///   会话累计（<c>_meta.usage.totalTokens</c>）只进弹层「会话累计」，不进环。</item>
+///   会话累计（<c>_meta.usage.totalTokens</c>）只进弹层「会话累计」，不进环。
+///   Super 回合内 MAF 会连续请求（工具循环），分子取<b>最后一次</b>调用的 prompt，见 <see cref="ContextTokens"/>；
+///   每次调用的累加和（成本口径）只进弹层的回合输入 / 输出。</item>
 /// <item><c>src/shared/config.ts</c> 的 <c>getContextWindow</c>：分母是配置项
 ///   <c>chatacp.contextWindow</c>，缺省 250000，四舍五入、非正数回落 250000。</item>
 /// <item><c>webview-ui/src/chat/components/ContextDonut.tsx</c>：
@@ -78,10 +80,19 @@ public static class ContextBudget
     }
 
     /// <summary>
-    /// 环的分子：本回合上下文用量 = <c>totalTokens</c>，缺失时退回 <c>inputTokens</c>。
-    /// 两个字段都没有时返回 null（ChatACP 此时保持 0%、不画弧）。
+    /// 本回合 token 总数（成本口径）：ACP <c>_meta.totalTokens</c>，缺失时退回 <c>inputTokens</c>。
+    /// 环 / 标题的分子请用 <see cref="ContextTokens"/>；两者在 ACP 路径上取同一个字段，
+    /// Super 路径的输入 / 输出累加只走本方法，不进上下文占用。
     /// </summary>
     public static long? TurnUsed(ContextUsage? usage) => usage?.TotalTokens ?? usage?.InputTokens;
+
+    /// <summary>
+    /// 环 / 标题的分子：上下文占用量 = <b>最近一次</b> API 调用的 prompt tokens。
+    /// 回合内工具循环会多次请求，Super 把「最后一次」口径写进 <c>TotalTokens</c>
+    /// （成本累加留在 <c>InputTokens</c> / <c>OutputTokens</c>）；ACP 的 <c>_meta.totalTokens</c>
+    /// 本来就是上下文口径，两路同义。都缺失时返回 null（保持 0%、不画弧）。
+    /// </summary>
+    public static long? ContextTokens(ContextUsage? usage) => usage?.TotalTokens ?? usage?.InputTokens;
 
     /// <summary>
     /// 百分比：<c>used &gt; 0 ? clamp(round(used / max * 100), 0, 100) : 0</c>。
@@ -176,7 +187,7 @@ public static class ContextBudget
     /// <summary>输入栏那一行悬浮文案；数值与 <see cref="Percent"/> 同源，不会被 UI 二次舍入。</summary>
     public static string Title(ContextUsage? usage, int windowTokens)
     {
-        var used = TurnUsed(usage);
+        var used = ContextTokens(usage);
         if (used is not { } n || n <= 0) return "上下文用量：本回合尚未产生用量";
         return $"上下文：本回合 {n:N0} / {ResolveWindow(windowTokens):N0} tokens（{Percent(n, windowTokens):0}%）";
     }

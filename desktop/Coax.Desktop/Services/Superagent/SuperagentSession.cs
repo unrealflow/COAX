@@ -60,11 +60,15 @@ public sealed class SuperagentSession
     private int _compactionCooldownTurn;
 
     // ── 上下文用量（输入栏环 / hover 面板）──
-    // MAF 把 Anthropic 的 usage 折成 UsageContent 随 update 回来；这里按 API 调用累加成
-    // 本回合 + 会话累计，口径与 ACP 的 _meta（totalTokens=本回合上下文、usage=会话累计）一致。
+    // MAF 把 Anthropic 的 usage 折成 UsageContent 随 update 回来。本回合有工具循环时会有多次调用：
+    // 成本口径（输入 / 输出 / Cache）按调用累加，对应 ACP 的 usage 子对象；
+    // 上下文口径只取「最近一次调用的 prompt」（_lastPromptTokens），写进 ContextUsage.TotalTokens，
+    // 对应 ACP 的 _meta.totalTokens。两者不能相加混用，否则环随工具调用次数线性膨胀。
     private readonly object _usageGate = new();
     private readonly Dictionary<string, SuperagentModelUsage> _sessionModels = new(StringComparer.Ordinal);
     private long _turnInput, _turnOutput, _turnApiMs;
+    /// <summary>最近一次 API 调用的 prompt tokens（上下文占用）：只覆盖、不累加。</summary>
+    private long _lastPromptTokens;
     private long? _turnCached, _turnCacheCreation;
     private int _turnCalls;
     private bool _turnCounted;
@@ -132,6 +136,12 @@ public sealed class SuperagentSession
     }
 
     public bool Busy => _runtime.Busy;
+
+    /// <summary>最近一次回合结束时刻（UTC）；尚未跑过回合为 null。延迟派发队列据此计算空闲。</summary>
+    public DateTimeOffset? LastTurnEndedAt { get; private set; }
+
+    /// <summary>回合结束（完成 / 取消 / 异常）。可能在非 UI 线程触发，订阅方自行回到 UI。</summary>
+    public event Action? TurnEnded;
 
     public string ModelName => _model?.DisplayName ?? "";
 
@@ -377,6 +387,9 @@ public sealed class SuperagentSession
                 ScheduleBackgroundCompaction(conversation);
             }
             _changed?.Invoke();
+            LastTurnEndedAt = DateTimeOffset.UtcNow;
+            try { TurnEnded?.Invoke(); }
+            catch (Exception) { /* 订阅方的失败不掩盖回合结果 */ }
         }
         return true;
     }
@@ -415,6 +428,7 @@ public sealed class SuperagentSession
         {
             _sessionModels.Clear();
             _turnInput = _turnOutput = _turnApiMs = 0;
+            _lastPromptTokens = 0;
             _turnCached = _turnCacheCreation = null;
             _turnCalls = 0;
             _turnCounted = false;
@@ -622,6 +636,7 @@ public sealed class SuperagentSession
         lock (_usageGate)
         {
             _turnInput = _turnOutput = _turnApiMs = 0;
+            _lastPromptTokens = 0;
             _turnCached = _turnCacheCreation = null;
             _turnCalls = 0;
             _turnCounted = false;
@@ -632,8 +647,8 @@ public sealed class SuperagentSession
 
     /// <summary>
     /// 一次模型调用的 usage（可能一个用户回合里多次：MAF 的工具循环会连续请求）：
-    /// 累加到本回合与会话累计，并推给输入栏环 / hover 面板。
-    /// Anthropic 的 <c>input_tokens</c> 不含缓存读写，上下文用量取三者之和。
+    /// 成本口径累加到本回合与会话累计；上下文口径只记最后一次调用的 prompt。
+    /// Anthropic 的 <c>input_tokens</c> 不含缓存读写，prompt 取三者之和。
     /// </summary>
     private void CaptureUsage(UsageDetails details)
     {
@@ -651,6 +666,8 @@ public sealed class SuperagentSession
         lock (_usageGate)
         {
             _turnCalls++;
+            // 上下文占用 = 最近一次调用的 prompt；成本累加留在下面几个字段。
+            _lastPromptTokens = prompt;
             _turnInput += prompt;
             _turnOutput += output;
             _turnCached = Sum(_turnCached, cached);
@@ -683,7 +700,7 @@ public sealed class SuperagentSession
                 model,
                 _turnInput,
                 _turnOutput,
-                _turnInput + _turnOutput,
+                _lastPromptTokens,
                 _turnCached,
                 null,
                 SessionSnapshotLocked());
@@ -694,7 +711,7 @@ public sealed class SuperagentSession
                     null, _turnCalls, _turnApiMs > 0 ? ClampMs(_turnApiMs) : null),
             };
             _turnPersistUsage = new ContextUsage(
-                model, _turnInput, _turnOutput, _turnInput + _turnOutput, _turnCached, null,
+                model, _turnInput, _turnOutput, _lastPromptTokens, _turnCached, null,
                 new ContextSessionUsage(_turnInput, _turnOutput, _turnInput + _turnOutput, _turnCached, _turnCacheCreation,
                     null, _turnCalls, _turnApiMs > 0 ? ClampMs(_turnApiMs) : null, 1, perTurnModel));
         }
@@ -710,6 +727,34 @@ public sealed class SuperagentSession
             _runtime.TurnUsage = usage;
             _changed?.Invoke();
         });
+    }
+
+    /// <summary>
+    /// 取证：按生产 <see cref="CaptureUsage"/> 路径喂一个「工具循环」（N 次调用，每次同一 prompt），
+    /// 让输入栏环 / hover 面板拿到与本回合真实多次请求同源的用量。只给探针用。
+    /// </summary>
+    internal void ProbeFeedToolLoop(int calls, long prompt, long output)
+    {
+        ResetTurnUsage();
+        for (var i = 0; i < calls; i++)
+        {
+            CaptureUsage(new UsageDetails
+            {
+                InputTokenCount = prompt,
+                OutputTokenCount = output,
+                TotalTokenCount = prompt + output,
+            });
+        }
+    }
+
+    /// <summary>取证读数：本回合调用次数 / 累计输入（成本）/ 最近一次 prompt（上下文）/ 环的分子。</summary>
+    internal (int Calls, long Input, long LastPrompt, long? Context) ProbeUsageSnapshot
+    {
+        get
+        {
+            lock (_usageGate)
+                return (_turnCalls, _turnInput, _lastPromptTokens, _turnUsage?.TotalTokens);
+        }
     }
 
     private ContextSessionUsage SessionSnapshotLocked()
@@ -816,6 +861,7 @@ public sealed class SuperagentSession
                 AddCompactionRow(_compactions[compactionIndex++]);
             if (turn.Usage is { } storedUsage)
             {
+                // 会话累计始终按成本口径累加；旧格式（Total 是累加和）不影响这里。
                 AccumulatePersistedUsage(storedUsage);
                 _turnPersistUsage = storedUsage;
             }
@@ -887,11 +933,23 @@ public sealed class SuperagentSession
         ContextUsage? restored;
         lock (_usageGate)
         {
-            _turnUsage = _turnPersistUsage is { } last ? last with { Session = SessionSnapshotLocked() } : null;
+            _turnUsage = _turnPersistUsage is { } last
+                ? IsLegacyUsage(last)
+                    // 旧格式的最后一次 prompt 不可还原：按「上下文未知」恢复，环不拿成本累加和冒充。
+                    ? last with { InputTokens = null, TotalTokens = null, Session = SessionSnapshotLocked() }
+                    : last with { Session = SessionSnapshotLocked() }
+                : null;
             restored = _turnUsage;
         }
         _runtime.TurnUsage = restored;
     }
+
+    /// <summary>
+    /// 本次修复前的落盘把成本累加和写进 <c>TotalTokens</c>。新口径下 Total 是最后一次 prompt，
+    /// 恒 ≤ 本回合累计输入；出现 <c>Total &gt; Input</c> 即旧格式（多出的部分是输出）。
+    /// </summary>
+    private static bool IsLegacyUsage(ContextUsage usage) =>
+        usage.InputTokens is { } input && usage.TotalTokens is { } total && total > input;
 
     /// <summary>压缩卡：复用 <see cref="CompactionRow"/>，与逐回合投影顺序一致地插入摘要边界。</summary>
     private void AddCompactionRow(SuperagentCompaction compaction) =>
@@ -1088,14 +1146,20 @@ public sealed class SuperagentSession
         return Task.FromResult(EstimateTokens(messages) >= InputBudget() * 0.9);
     }
 
-    /// <summary>回合收尾 ≥70% 输入预算且可压缩回合 ≥4 时后台压缩，不阻塞下一轮输入。</summary>
+    /// <summary>
+    /// 后台压缩门槛（上下文口径）：可压缩回合 ≥ 4 且<b>最近一次 prompt</b> ≥ 70% 输入预算。
+    /// 回合内工具循环的累加输入只进成本展示；拿累加和判门槛会让压缩提前击穿。
+    /// </summary>
+    internal static bool ShouldScheduleCompaction(long contextTokens, int inputBudget, int turnCount) =>
+        turnCount - CompactionKeepTurns >= 4 && contextTokens >= inputBudget * 0.7;
+
+    /// <summary>回合收尾达到门槛时后台压缩，不阻塞下一轮输入。</summary>
     private void ScheduleBackgroundCompaction(int conversation)
     {
         if (!CompactionAllowed()) return;
-        if (_turns.Count - CompactionKeepTurns < 4) return;
-        long turnInput;
-        lock (_usageGate) turnInput = _turnInput;
-        if (turnInput < InputBudget() * 0.7) return;
+        long contextTokens;
+        lock (_usageGate) contextTokens = _lastPromptTokens;
+        if (!ShouldScheduleCompaction(contextTokens, InputBudget(), _turns.Count)) return;
         _ = Task.Run(async () =>
         {
             try

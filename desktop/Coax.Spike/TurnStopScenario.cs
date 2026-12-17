@@ -232,7 +232,7 @@ public static class TurnStopScenario
         }
 
         public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-            int userTurnSeq, bool revisionEligible)
+            int userTurnSeq, bool revisionEligible, bool recordInput = true, bool pinBottom = true)
         {
             var isUserTurn = revisionEligible && userTurnSeq > 0;
             runtime.AssistantRow?.FinalizeStreaming();
@@ -434,7 +434,7 @@ public static class TurnStopScenario
         public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             long totalBytes, long limitBytes) => throw Unsupported();
         public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-            int userTurnSeq, bool revisionEligible) => throw Unsupported();
+            int userTurnSeq, bool revisionEligible, bool recordInput = true, bool pinBottom = true) => throw Unsupported();
         public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) =>
             Task.CompletedTask;
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => throw Unsupported();

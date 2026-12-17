@@ -1043,7 +1043,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         get
         {
-            if (ContextBudget.TurnUsed(_turnUsage) is not { } used || used <= 0) return 0;
+            if (ContextBudget.ContextTokens(_turnUsage) is not { } used || used <= 0) return 0;
             return ContextBudget.Percent(used, ContextWindowTokens());
         }
     }
@@ -1069,8 +1069,8 @@ public sealed partial class ComposerViewModel : ObservableObject
     public void SetTurnUsage(ContextUsage? usage)
     {
         _turnUsage = usage;
-        // WorkspaceState 按标量落盘（切工作区 / 重启恢复仍只存一个数）。
-        _turnTokens = ContextBudget.TurnUsed(usage) ?? 0;
+        // WorkspaceState 按标量落盘（切工作区 / 重启恢复仍只存一个数）：存上下文口径。
+        _turnTokens = ContextBudget.ContextTokens(usage) ?? 0;
         ContextPanel.Update(usage, ContextWindowTokens());
         OnPropertyChanged(nameof(ContextDonutPercent));
         OnPropertyChanged(nameof(ContextDonutOk));
@@ -1080,7 +1080,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
 
     // ── 取证（COAX_PROBE_CTX）：只暴露读数与最小注入面，不改生产路径 ──
-    internal long ProbeTurnUsed => ContextBudget.TurnUsed(_turnUsage) ?? 0;
+    internal long ProbeTurnUsed => ContextBudget.ContextTokens(_turnUsage) ?? 0;
 
     internal int ProbeContextWindow => ContextWindowTokens();
 

@@ -96,6 +96,23 @@ public sealed partial class MainWindowViewModel
         return list;
     }
 
+    /// <summary>
+    /// 按工作区取承载 TODO 调度器的运行时。只有已建立运行时的工作区才能直接启动；
+    /// 从未打开过的工作区没有运行时，返回 null 由页面提示先切换过去。
+    /// </summary>
+    internal TodoAutopilot? TodoAutopilotForWorkspace(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (string.Equals(path.TrimEnd('\\', '/'), _state.Cwd.TrimEnd('\\', '/'),
+                StringComparison.OrdinalIgnoreCase))
+            return _state.Runtime?.Autopilot;
+        var normalized = WorkspaceLauncher.Normalize(path);
+        if (normalized is null) return null;
+        return Host?.Residents.TryGetValue(normalized, out var resident) == true
+            ? resident.Runtime?.Autopilot
+            : null;
+    }
+
     /// <summary>按需建当前工作区的 TODO 页视图模型；首次打开页面才有实例。</summary>
     private void EnsureTodoPage()
     {
@@ -111,7 +128,7 @@ public sealed partial class MainWindowViewModel
                 () => _state.Runtime?.Autopilot,
                 id => Post(() => CliActivateSession(id)),
                 CloseTodoPage, _ui, _scheduler,
-                TodoWorkspaceSources, () => _state.Cwd);
+                TodoWorkspaceSources, () => _state.Cwd, TodoAutopilotForWorkspace);
         }
         OnPropertyChanged(nameof(TodoPage));
     }
@@ -204,7 +221,9 @@ public sealed partial class MainWindowViewModel
         var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
         if (runtime is null) return TodoTurnOutcome.Fail("会话已关闭");
-        var result = await runtime.Controller!.SendHostAsync(label, prompt, hideOutput: false, ct);
+        // 提示词要像手动发送一样出现在会话流：promptVisible 让宿主回合复用 OnSendBegin 落用户行。
+        var result = await runtime.Controller!.SendHostAsync(label, prompt, hideOutput: false, ct,
+            promptVisible: true);
         if (result.Ok) return new TodoTurnOutcome(true, false, null, result.Text);
         if (string.Equals(result.Error, "PRIMARY_BUSY", StringComparison.Ordinal))
             return new TodoTurnOutcome(false, false, result.Error, null) { Busy = true };

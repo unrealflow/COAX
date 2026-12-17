@@ -331,6 +331,27 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(ShowTree));
         Loading = false;
         _loaded = true;
+        _ = PrefetchDiffsAsync(generation);
+    }
+
+    /// <summary>
+    /// 列表出来后按顺序在后台预取前若干条的 diff：用户点左栏时不至于先等一条 git 子进程。
+    /// 串行执行（不并发跑一堆 LCS），大改动文件留给点开时按需生成；列表重建会换代终止。
+    /// </summary>
+    private async Task PrefetchDiffsAsync(int generation)
+    {
+        const int maxEntries = 30;
+        const int maxChangedLines = 4000;
+        var prefetched = 0;
+        foreach (var entry in Changes.ToList())
+        {
+            if (generation != _generation || _frozen) return;
+            if (prefetched >= maxEntries) return;
+            if (entry.DiffReady || entry.GitPath.Length == 0) continue;
+            if (entry.StatsReady && entry.Added + entry.Removed > maxChangedLines) continue;
+            prefetched++;
+            await LoadDiffAsync(entry, staged: false);
+        }
     }
 
     /// <summary>

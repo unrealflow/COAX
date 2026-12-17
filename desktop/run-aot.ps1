@@ -10,10 +10,17 @@ NativeAOT 一键启动脚本（与仓库根 run.ps1 的 IL 基线并列）。
     pwsh -File desktop\run-aot.ps1 -AutoRun "你好"
     pwsh -File desktop\run-aot.ps1 -Shot $env:TEMP\coax-aot-shot -ShotWait 30 -ShotExit -Wait
     pwsh -File desktop\run-aot.ps1 -NoBuild             # 跳过自动 AOT 发布
+    pwsh -File desktop\run-aot.ps1 -Live -StageDir D:\coax-aot-stage  # 从中间目录取最新包
+    pwsh -File desktop\run-aot.ps1 -Live -NoStage       # 不读中间目录，按启动目录自身判断
+    pwsh -File desktop\run-aot.ps1 -NoElevate           # 包被提权实例锁住时不弹 UAC（默认会申请提权清理）
     pwsh -File desktop\run-aot.ps1 -Live -WithSpike     # 实发，并连带发 Spike 无头运行器
 
 默认使用 `artifacts\win-x64-aot\Coax.Desktop.exe`（原生 AOT、无 PDB）。包体缺失、源码比包体新、
-或形态标记不是 aot 时自动调用 desktop\build-aot.ps1 重新发布。
+或形态标记不是 aot 时自动调用 desktop\build-aot.ps1 重新发布。普通权限清理后仍被占用时，
+默认申请管理员权限（UAC）结束残留进程；无人值守场景加 -NoElevate 关闭。
+中间目录默认 `artifacts\<Runtime>-aot-stage`：agent 用 desktop\build-aot-stage.ps1 校验发布后，
+启动目录缺失 / 过期或 stage 比启动目录新时，build-aot.ps1 只把 stage 复制到启动目录，不再重编；
+`-NoStage` 关闭该行为，`-StageDir` 指定其它目录。
 自动发布只编本次运行消费的产物：Desktop 与 AcpHost 恒发，MockAgent 仅 `--mock` 时发，
 Coax.Spike（bench 用的场景运行器）仅在 `-WithSpike` 时发。
 内存记录（memory-yyyyMMdd.log）默认 10 分钟一条；调用方显式给 COAX_MEM_LOG_INTERVAL_MS 时按调用方。
@@ -38,8 +45,11 @@ param(
     [switch]$ShotExit,
     [switch]$Quiet,
     [switch]$NoBuild,
+    [switch]$NoElevate,
     [switch]$ForceBuild,
     [switch]$WithSpike,
+    [string]$StageDir = '',
+    [switch]$NoStage,
     [switch]$Wait
 )
 
@@ -57,6 +67,17 @@ $mockExe = Join-Path $out 'Coax.MockAgent.exe'
 $hostExe = Join-Path $out 'Coax.AcpHost.exe'
 $formTagPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
 
+# 中间目录：agent 的 AOT 校验产物落这里，启动目录只复制不重编。
+$stage = if ($NoStage.IsPresent) { '' }
+    elseif ($StageDir) { $StageDir }
+    else { Join-Path $repo "artifacts\$Runtime-aot-stage" }
+if ($stage) {
+    $trailing = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $stage = [IO.Path]::GetFullPath($stage).TrimEnd($trailing)
+    $outFull = [IO.Path]::GetFullPath($out).TrimEnd($trailing)
+    if ([string]::Equals($stage, $outFull, [StringComparison]::OrdinalIgnoreCase)) { $stage = '' }
+}
+
 # --agent-path 优先于 --mock（见 Program.cs）；显式给了 agent 就不再挂 mock。
 $useMock = (-not $Live) -and (-not $AgentPath)
 
@@ -68,8 +89,16 @@ if ($Shot) {
     New-Item -ItemType Directory -Force -Path $env:CHATACP_HOME | Out-Null
 }
 
-$needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe)) -or
-    ($useMock -and -not (Test-Path $hostExe)) -or $ForceBuild.IsPresent
+$needBuild = (-not (Test-Path $exe)) -or (-not (Test-Path $hostExe)) -or
+    ($useMock -and -not (Test-Path $mockExe)) -or $ForceBuild.IsPresent
+# stage 比启动目录新时也要走 build-aot：它会把 stage 复制过来，不重编。
+if ((-not $needBuild) -and $stage) {
+    $stageExe = Join-Path $stage 'Coax.Desktop.exe'
+    if (Test-Path -LiteralPath $stageExe) {
+        $stageStamp = (Get-Item -LiteralPath $stageExe).LastWriteTimeUtc
+        if ($stageStamp -gt (Get-Item -LiteralPath $exe).LastWriteTimeUtc) { $needBuild = $true }
+    }
+}
 if ((-not $needBuild) -and (-not $NoBuild)) {
     $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
     if ($haveForm -ne 'aot') {
@@ -81,7 +110,7 @@ if ((-not $needBuild) -and (-not $NoBuild)) {
     $stamp = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
     $newest = Get-ChildItem $roots -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -in '.cs', '.axaml' -and $_.FullName -notmatch '\\(bin|obj|bin-zombie-locked)\\' } |
+        Where-Object { $_.Extension -in '.cs', '.axaml', '.csproj', '.props', '.targets' -and $_.FullName -notmatch '\\(bin|obj)[^\\]*\\' } |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if ($newest -and $newest.LastWriteTimeUtc -gt $stamp) {
         Write-Output "STALE $($newest.FullName)"
@@ -95,7 +124,9 @@ if ($needBuild -and (-not $NoBuild)) {
         OutputDir     = $out
         SkipMockAgent = -not $useMock
         SkipSpike     = -not $WithSpike.IsPresent
+        Elevate       = -not $NoElevate.IsPresent
     }
+    if ($stage) { $buildParams.StageDir = $stage }
     & (Join-Path $desktop 'build-aot.ps1') @buildParams
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }
@@ -107,7 +138,7 @@ if ($useMock -and -not (Test-Path $mockExe)) {
     Write-Output "MISSING-MOCK $mockExe  （AOT 包需要同目录的 Coax.MockAgent.exe）"
     exit 2
 }
-if ($useMock -and -not (Test-Path $hostExe)) {
+if (-not (Test-Path $hostExe)) {
     Write-Output "MISSING-HOST $hostExe  （AOT 包需要同目录的 Coax.AcpHost.exe）"
     exit 2
 }

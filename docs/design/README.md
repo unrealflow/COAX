@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-16。目录按状态划分，103 篇文档：待实现 0 篇、已完成 83 篇、废弃 20 篇。
+> 最后整理：2026-12-17。目录按状态划分，107 篇文档：待实现 2 篇、已完成 85 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 0 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 83 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 85 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 20 |
 
 本目录另有：
@@ -16,18 +16,25 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（0）
+## 2. 待实现（2）
 
-本轮无待实现文档。内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
+| 文件 | 结论 | 备注 |
+|---|---|---|
+| `todo/2026-12-16-automation-superagent-target.md` | 自动化任务目标直选 Super Agent：目标下拉加 sentinel `@super`，到点经窗口 Hook 发一轮 Super 回合，Super 忙时排队并在用户离开 10 分钟后派发；不新增字段或开关 | 代码已落地（2026-12-16，`build.ps1 -Dev -Fast` 0 warning / 0 error，按用户要求未跑测试）；单测与 `automation-super` 探针待补（含延迟派发队列） |
+| `todo/2026-12-17-feishu-notification-channels-schedule.md` | Primary 回合飞书推送与定时启停：三条自动化任务（跨工作区 Primary 推送、21:00 启用任务 1、10:00 停用任务 1，直接启停任务 1 本身）；跨工作区脚本仅允许绝对路径；「通知渠道」作为与自动化、TODO 同级的并列面板，支持渠道 CRUD 与逐渠道测试，渠道存 `~/.chatacp/coax-channels.jsonc`（JSONC） | 代码已落地（2026-12-17，两工程编译 0 error；真实飞书 OpenAPI 送达已验证 `via=openapi`；回环端点验证 webhook 投递）；「所有工作区」仅 Primary 可选；旧版全局开关设计已删除 |
+
+内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
 
 其余证据缺口与暂缓项见 `BACKLOG.md` §2.5 / §3。
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（83）
+## 3. 已完成（85）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-17-super-context-surface-no-stomp.md` | Super 表面上中栏上下文环 / 标题 / 分母只由 Super 写：后台工作区会话的实时用量、回合结束用量与窗口上报不再覆盖同一个环 | 修复前探针红灯 `used=12345 window=262144`，修复后 `context-panel` 8/8（`super-no-stomp ok=True used=20000 window=400000`）；Superagent 单测 168、Context / Composer 25；build 0/0 |
+| `done/2026-12-17-super-context-usage.md` | Super agent 上下文用量口径：环 / 标题的分子改为最后一次 API 调用的 prompt，成本累加只进面板回合行；后台压缩门槛改用上下文口径；旧落盘按「上下文未知」恢复 | build 0/0；Superagent 单测 166 全绿；Context / Composer 25 全绿；`context-panel` 探针 7/7（`used=20000` / `calls=5` / `input=100000`）；真实模型回合未跑 |
 | `done/2026-12-12-memory-architecture-todo.md` | 内存架构整改：只保留 Grok 历史源，去掉双档案，稀疏索引 + 分块随机读，行模型 M1–M8，工具正文 >128K 落盘，压缩分级与诊断面 | 2026-12-16 归档（§11）：P0 全部落地；P1 读取层落地、三项性能门槛未达；P2 `RenderRow` / P3 全量增量解析 / P4 终端图片合成 / P5 长跑未做，残项见 BACKLOG §2.13；归档复核 build 0/0、定向单测 42/42 |
 | `done/2026-12-15-coax-superagent-command-surface.md` | Super agent 命令面：会话 / Automation / 工作流 / TODO / 聊天（P0 + P1）；工作区、视图导航、终端执行、文件写、SCM 写、设置归 P2 | 注册表 51 条命令；P1 收尾 7 条（`session.search` / `automation.refresh` / `todo.autopilot` / `workflow.validate` / `chat.*-hunk` / `chat.clear-selection`）；`SuperagentCommandSurfaceTests` 4 例；P2 记入 BACKLOG §2.12 |
 | `done/2026-12-16-superagent-grok-build-parity.md` | Super agent 对标 Grok Build：用量与 Cache 命中率常显、MAF 自动压缩、`AgentSession` 底座、免费命令面 P1 | B0 / B1 / B2 落地；`SuperagentCompactionTests` 4 例；`superagent` 探针 19/19（SA10 压缩卡）；B3–B5 记入 BACKLOG §2.12 |

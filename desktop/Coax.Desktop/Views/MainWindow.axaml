@@ -33,6 +33,10 @@
     <DataTemplate x:Key="TodoPageTemplate" x:DataType="vm:TodoPageViewModel">
       <views:TodoPageView />
     </DataTemplate>
+    <!-- 通知渠道并列页：与自动化 / TODO 同一套主面板路由。 -->
+    <DataTemplate x:Key="NotificationChannelsPageTemplate" x:DataType="vm:NotificationChannelsPageViewModel">
+      <views:NotificationChannelsPageView />
+    </DataTemplate>
     <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
     <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
       <views:QuickOpenView />
@@ -81,8 +85,9 @@
                   Classes.del="{Binding LeftDel}" Classes.selected="{Binding Left.IsSelected}"
                   PointerPressed="OnDiffSplitLeftPressed">
             <Grid ColumnDefinitions="*,18">
-              <TextBlock Grid.Column="0" Classes="diffLine" Text="{Binding LeftText}" TextWrapping="Wrap" />
-              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding HasLeft}"
+              <ctl:TokenText Grid.Column="0" Classes="diffLineText" Line="{Binding LeftText}" Tone="{Binding LeftTone}"
+                             Language="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DiffLanguage}" />
+              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding CanCommentLeft}"
                       ToolTip.Tip="评论这一行（Shift 选择多行）"
                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
                       CommandParameter="{Binding Left}" />
@@ -98,8 +103,9 @@
                   Classes.del="{Binding RightDel}" Classes.selected="{Binding Right.IsSelected}"
                   PointerPressed="OnDiffSplitRightPressed">
             <Grid ColumnDefinitions="*,18">
-              <TextBlock Grid.Column="0" Classes="diffLine" Text="{Binding RightText}" TextWrapping="Wrap" />
-              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding HasRight}"
+              <ctl:TokenText Grid.Column="0" Classes="diffLineText" Line="{Binding RightText}" Tone="{Binding RightTone}"
+                             Language="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DiffLanguage}" />
+              <Button Grid.Column="1" Classes="miniBtn diffCommentBtn" Content="+" IsVisible="{Binding CanCommentRight}"
                       ToolTip.Tip="评论这一行（Shift 选择多行）"
                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommentDiffLineCommand}"
                       CommandParameter="{Binding Right}" />
@@ -196,6 +202,12 @@
                   Classes.automationActive="{Binding TodoPageOpen}"
                   Command="{Binding ToggleTodoPageCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconListChecks}" />
+          </Button>
+          <Button Classes="railBtn channelsRailBtn" ToolTip.Tip="通知渠道"
+                  AutomationProperties.AutomationId="channelsRailBtn"
+                  Classes.automationActive="{Binding ChannelsPageOpen}"
+                  Command="{Binding ToggleChannelsPageCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconBell}" />
           </Button>
           <!-- Super agent：工作区列表上方的全局会话入口（与工作区同级并列，rail 折叠态同样常驻）。 -->
           <Button Classes="railBtn" x:Name="superRailBtn" AutomationProperties.AutomationId="superRailBtn"
@@ -357,6 +369,22 @@
                 <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="TODO" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
                   <TextBlock Classes="toolKind" Text="队列 · 自动驾驶 · 证据复核" />
+                </StackPanel>
+              </Grid>
+            </Button>
+
+            <!-- 顶层入口：通知渠道（与自动化 / TODO 并列）。 -->
+            <Button Classes="rowBtn automationNav" Classes.active="{Binding ChannelsPageOpen}"
+                    AutomationProperties.AutomationId="channelsNav"
+                    Margin="10,0,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Command="{Binding ToggleChannelsPageCommand}"
+                    ToolTip.Tip="通知渠道：飞书开关、渠道管理与逐渠道测试">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                              Data="{StaticResource IconBell}" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Text="通知渠道" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+                  <TextBlock Classes="toolKind" Text="飞书 · 渠道管理 · 测试" />
                 </StackPanel>
               </Grid>
             </Button>
@@ -1292,6 +1320,13 @@
                     IsVisible="{Binding AutomationPageOpen}"
                     Content="{Binding AutomationPage}"
                     ContentTemplate="{StaticResource AutomationPageTemplate}" />
+
+    <!-- 通知渠道并列页：与自动化 / TODO 互斥，只占中栏。 -->
+    <ContentControl x:Name="NotificationChannelsPageHost"
+                    AutomationProperties.AutomationId="mainPanel:channels"
+                    IsVisible="{Binding ChannelsPageOpen}"
+                    Content="{Binding NotificationChannelsPage}"
+                    ContentTemplate="{StaticResource NotificationChannelsPageTemplate}" />
     </Grid>
 
     <!-- 布局提示：右栏因窗口太窄被收缩链整列收掉时，给一个可读出口，
@@ -3926,9 +3961,12 @@
               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
               Classes.shown="{Binding DiffOpen}">
       <DockPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
           <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding DiffTitle}" />
-          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="关闭"
+          <Button Grid.Column="1" Classes="miniBtn" Content="{Binding DiffViewToggleText}"
+                  ToolTip.Tip="整篇文件含未改动行；只看改动按 hunk 审核"
+                  Command="{Binding ToggleDiffFullFileCommand}" />
+          <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="关闭"
                   Command="{Binding CloseOverlaysCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
@@ -3978,7 +4016,7 @@
               </Border>
               <!-- hunk 级视图：每块可单独接受 / 取消接受 / 还原。卡列表按视口虚拟化；
                    单卡行数仍受 MaxDiffHunkLines 约束（卡内行不虚拟化）。 -->
-              <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding HasDiffHunks}">
+              <ItemsControl ItemsSource="{Binding DiffHunks}" IsVisible="{Binding ShowDiffHunks}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
                     <ctl:TranscriptVirtualizingPanel CacheLength="0" />
@@ -4018,7 +4056,7 @@
               </ItemsControl>
               <!-- 无 hunk（内容无行级差异）或行数过多时退回扁平列表：按可视窗口虚拟化，
                    5,000+ 行 diff 只实现视口 ± 一屏（PF2）。 -->
-              <ItemsControl ItemsSource="{Binding DiffSplitRows}" IsVisible="{Binding !HasDiffHunks}"
+              <ItemsControl ItemsSource="{Binding DiffSplitRows}" IsVisible="{Binding ShowDiffSplitRows}"
                             ItemTemplate="{StaticResource DiffSplitRowTemplate}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
@@ -4026,6 +4064,18 @@
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
               </ItemsControl>
+              <!-- 整篇文件：未改动行也列出，左右行号连续；行模板与 hunk 视图共用（逐 token 着色）。 -->
+              <ItemsControl ItemsSource="{Binding DiffFullRows}" IsVisible="{Binding HasDiffFullRows}"
+                            ItemTemplate="{StaticResource DiffSplitRowTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <ctl:TranscriptVirtualizingPanel CacheLength="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <!-- .md 整篇文件：走 Markdown 渲染器（标题 / 列表 / 代码块）。 -->
+              <ctl:MarkdownView IsVisible="{Binding DiffShowMarkdown}"
+                                Text="{Binding DiffMarkdownText}" BasePath="{Binding DiffMarkdownBasePath}" />
             </Panel>
           </ScrollViewer>
         </Grid>

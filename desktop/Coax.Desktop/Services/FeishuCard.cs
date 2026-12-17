@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace Coax.Desktop.Services;
 
-/// <summary>飞书投递渠道（<c>agents.json</c> 的 <c>automation.channels</c>；单 webhook 走兼容路径）。</summary>
+/// <summary>飞书投递渠道（<c>~/.chatacp/coax-channels.jsonc</c>）。</summary>
 public sealed record FeishuChannel(
     string Name,
     string? Webhook = null,
@@ -14,7 +14,8 @@ public sealed record FeishuChannel(
     string? ChatId = null,
     string? AppId = null,
     string? AppSecret = null,
-    string Domain = "feishu")
+    string Domain = "feishu",
+    bool Enabled = true)
 {
     public bool HasOpenApi =>
         !string.IsNullOrWhiteSpace(ChatId) &&
@@ -59,44 +60,21 @@ public static class FeishuCard
 
     private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
 
-    /// <summary>读取渠道：显式数组优先，缺省时回退到单 webhook 配置。</summary>
+    /// <summary>读取显式渠道数组（含停用项）；管理面板用它展示，投递侧再过滤停用。</summary>
+    public static IReadOnlyList<FeishuChannel> ReadConfigured() =>
+        Services.Notifications.FeishuChannelStore.List();
+
+    /// <summary>读取渠道：显式点名可包含停用项（面板测试），未点名时只发启用渠道。</summary>
     public static IReadOnlyList<FeishuChannel> ResolveChannels(IReadOnlyList<string>? wanted = null)
     {
-        var agents = SharedConfig.Agents;
-        var list = new List<FeishuChannel>();
-        if (agents.Root["automation"]?["channels"] is JsonArray array)
-        {
-            foreach (var item in array)
-            {
-                if (item is not JsonObject o) continue;
-                var name = Str(o, "name");
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                list.Add(new FeishuChannel(
-                    name!,
-                    Str(o, "webhook"),
-                    Str(o, "signSecret"),
-                    Str(o, "chatId"),
-                    Str(o, "appId"),
-                    Str(o, "appSecret"),
-                    string.Equals(Str(o, "domain"), "lark", StringComparison.OrdinalIgnoreCase) ? "lark" : "feishu"));
-            }
-        }
-        if (list.Count == 0)
-        {
-            var webhook = agents.GetString("automation", "feishuWebhook") ?? agents.GetString("feishu", "webhook");
-            if (!string.IsNullOrWhiteSpace(webhook))
-            {
-                list.Add(new FeishuChannel("default",
-                    webhook,
-                    agents.GetString("feishu", "signSecret")));
-            }
-        }
+        var list = ReadConfigured().ToList();
         if (wanted is { Count: > 0 })
         {
-            list = list.Where(c => wanted.Any(w =>
+            // 管理面板的「测试」显式点名：停用渠道也要能发出去验证。
+            return list.Where(c => wanted.Any(w =>
                 string.Equals(w, c.Name, StringComparison.OrdinalIgnoreCase))).ToList();
         }
-        return list;
+        return list.Where(c => c.Enabled).ToList();
     }
 
     /// <summary>构建并投递；返回首个成功渠道。无渠道配置时 <c>Ok=false</c> 且不打扰调用方。</summary>
@@ -514,7 +492,4 @@ public static class FeishuCard
         if (!s.Contains('-') || !s.All(c => c is '|' or ' ' or ':' or '-')) return false;
         return s.TrimStart('|').TrimStart().StartsWith("---");
     }
-
-    private static string? Str(JsonObject o, string key) =>
-        o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
 }

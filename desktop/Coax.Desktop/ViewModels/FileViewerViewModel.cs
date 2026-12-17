@@ -1005,6 +1005,9 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         Kind = PreviewKind.Empty;
     }
 
+    /// <summary>按扩展名推断语言键；Diff 面板与代码块着色共用（<c>txt</c> = 只做通用 token）。</summary>
+    public static string LanguageOf(string path) => KindOf(path);
+
     private static string KindOf(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();

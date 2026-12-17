@@ -53,6 +53,20 @@ public interface ISuperagentCommandHost
     Task<SuperagentOutcome> AutomationValidateAsync(string? id, string? workspace, string? name, string? prompt,
         string? cron, string? scheduleKind);
 
+    // ── 通知渠道 ──
+
+    /// <summary>列出渠道（名称 / 类型 / 端点摘要 / 启用状态），不返回 secret。</summary>
+    SuperagentOutcome NotificationChannelsList();
+
+    /// <summary>按名称新增 / 更新渠道；省略字段保持原值。</summary>
+    SuperagentOutcome NotificationChannelUpsert(string name, string? domain, string? webhook,
+        string? signSecret, string? chatId, string? appId, string? appSecret, bool? enabled);
+
+    SuperagentOutcome NotificationChannelDelete(string name);
+
+    /// <summary>向指定渠道发一张测试卡片；返回 via / 耗时 / 脱敏错误。</summary>
+    Task<SuperagentOutcome> NotificationChannelTestAsync(string name);
+
     // ── 工作流 ──
 
     SuperagentOutcome WorkflowList(string? workspace, string? storage, string? filter);

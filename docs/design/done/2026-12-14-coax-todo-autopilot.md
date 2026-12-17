@@ -909,7 +909,7 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 
 ### 22.3 会话与回合（修订 §2.3 / §7.2 / §8）
 
-- **全部回合走 `SessionController.SendHostAsync(label, text, hideOutput:false, ct)`**：kickoff 也是宿主回合（不占用户回合号、不触发 auto-continue、不进用户气泡）；被驳回的完成也用同一入口注入。
+- **全部回合走 `SessionController.SendHostAsync(label, text, hideOutput:false, ct, promptVisible:true)`**：kickoff 是宿主回合（不占用户回合号、不触发 auto-continue），但提示词经 `OnSendBegin` 落一条与手动发送同形的可见用户行（2026-12-17 修订；原先只加 `SystemRow(label)`，提示词不进会话流）；被驳回的完成也用同一入口注入。
 - **必须在 UI 线程发起**：`SessionController.CreateAsync`（静态）与 `SendHostAsync` 的注释都要求 UI 线程。调度器在后台线程，**发起方向同样封送**：`ITodoAutopilotHost.CreateSessionAsync` / `SendTurnAsync` 由窗口侧经 `IUiDispatcher.InvokeAsync` / `Post` 完成，调度器只 await 结果。
 - **`PRIMARY_BUSY`**：`SendHostAsync` 遇自身会话忙时直接返回 `PRIMARY_BUSY`（不入队）。调度器把这一回合当作「让位」处理：置 `WaitingForWorkspace(自身会话忙)`，不追加失败、不触发停机闸。
 - **自己是否在跑**：调度器用 `SessionRuntime.Busy` 直读（不依赖不存在的 `TurnEnded` 事件）；「上一回合已结束」= 本次 `await SendTurnAsync` 已返回。
@@ -991,7 +991,7 @@ TodoPanelViewModel + 证据明细、`weakEvidence` 徽标、撤销本项
 
 | 项 | 决策 |
 |---|---|
-| kickoff 形态 | 宿主回合（`SendHostAsync`），非用户气泡 |
+| kickoff 形态 | 宿主回合（`SendHostAsync` + `promptVisible:true`）：保留 `[TODO] … 回合 n/m` 来源行，提示词经 `OnSendBegin` 落成可见用户行（2026-12-17 修订） |
 | `todo_append_check` | 直接生效（只能让完成更难，fail-closed），不设人工确认中间态 |
 | `needsReview` | 字段预留，本轮不接 `ReviewLoopService` |
 | 拖拽排序 / 批量导入 | 本轮实现「顺序字段 + 面板上/下移 + Markdown checkbox 粘贴导入」；不做自由拖拽 |

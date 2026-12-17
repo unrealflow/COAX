@@ -135,6 +135,31 @@ public partial class MainWindowViewModel
         SessionViewChanged?.Invoke(_activeSession);
     }
 
+    /// <summary>
+    /// 探针：模拟工作区活动会话的一次实时 usage 更新（走生产 <c>Apply</c> 路由）。
+    /// 用于核对「中栏显示 Super 时，后台会话不得改写输入栏的用量环」。
+    /// </summary>
+    internal bool ProbeApplyWorkspaceLiveUsage(long totalTokens)
+    {
+        if (_activeSession is not { } target) return false;
+        target.LiveUsageGate.ResetForTurn();
+        Apply(GrokUpdate.Parse(new JsonObject
+        {
+            ["sessionId"] = target.SessionId,
+            ["update"] = new JsonObject { ["sessionUpdate"] = "tool_call" },
+            ["_meta"] = new JsonObject { ["totalTokens"] = totalTokens },
+        }), target);
+        return true;
+    }
+
+    /// <summary>探针：模拟工作区活动会话上报新的上下文窗口（走生产 ApplySessionContextWindow）。</summary>
+    internal bool ProbeApplyWorkspaceContextWindow(int tokens)
+    {
+        if (_activeSession is not { } target) return false;
+        ApplySessionContextWindow(target, tokens);
+        return true;
+    }
+
     /// <summary>探针：真实组合根装配出的 Super 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
     internal IReadOnlyList<string> ProbeSuperagentToolNames =>
         _superTools is { } tools
@@ -157,6 +182,16 @@ public partial class MainWindowViewModel
     internal SessionRuntime? ProbeSuperagentRuntime => _superSession?.Runtime;
 
     internal int ProbeSuperagentTurnCount => _superSession?.TurnCountForProbe ?? 0;
+
+    /// <summary>
+    /// 探针：按生产用量采集路径喂一个「工具循环」（N 次调用、同一 prompt），
+    /// 用来核对环的分子取最后一次 prompt 而不是累加和。
+    /// </summary>
+    internal void ProbeSuperagentFeedToolLoop(int calls, long prompt, long output) =>
+        _superSession?.ProbeFeedToolLoop(calls, prompt, output);
+
+    internal (int Calls, long Input, long LastPrompt, long? Context) ProbeSuperagentUsage =>
+        _superSession?.ProbeUsageSnapshot ?? default;
 
     internal int ProbeSuperagentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
 

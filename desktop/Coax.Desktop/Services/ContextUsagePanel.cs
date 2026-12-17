@@ -24,7 +24,7 @@ public static class ContextUsagePanel
 
     public static ContextUsagePanelSnapshot Build(ContextUsage? usage, int windowTokens)
     {
-        var used = ContextBudget.TurnUsed(usage) ?? 0;
+        var used = ContextBudget.ContextTokens(usage) ?? 0;
         var window = ContextBudget.ResolveWindow(windowTokens);
         var percent = ContextBudget.Percent(used, window);
         var title = $"Context 用量 · {N(used)} / {N(window)} ({percent:0}%)";

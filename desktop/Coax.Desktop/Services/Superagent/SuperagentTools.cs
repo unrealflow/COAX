@@ -15,8 +15,13 @@ namespace Coax.Desktop.Services.Superagent;
 /// <summary>Super agent 可识别的驻留 / 已登记工作区（设计文档 §4.2 的 <c>list_workspaces</c>）。</summary>
 public sealed record SuperagentWorkspaceInfo(string Path, string Label, bool Active, bool Busy, int SessionCount);
 
-/// <summary>最近会话的只读元数据（不读正文）。</summary>
-public sealed record SuperagentRecentSessionInfo(string Id, string Title, DateTimeOffset UpdatedAt);
+/// <summary>
+/// 最近会话的只读元数据（不读正文）。<see cref="Busy"/> 表示该会话正在跑回合；
+/// <see cref="Unread"/> 是 UI 层「自上次激活后新增且未查看」的行数（未打开的会话按 0 计）。
+/// <see cref="Status"/>：running / unread / idle。
+/// </summary>
+public sealed record SuperagentRecentSessionInfo(string Id, string Title, DateTimeOffset UpdatedAt,
+    bool Busy = false, int Unread = 0, string Status = "idle");
 
 /// <summary>TODO 只读元数据（不返回正文）。</summary>
 public sealed record SuperagentTodoInfo(string Id, string Title, string Status, DateTimeOffset UpdatedAt, string? BlockedReason);
@@ -96,7 +101,8 @@ public interface ISuperagentToolHost
 
     /// <summary>新增 / 更新自动化作业（复用 <see cref="AutomationService.UpsertJob"/>）。</summary>
     SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
-        string prompt, string trigger, string cron, bool enabled);
+        string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels = null,
+        CronJobAction? action = null);
 }
 
 /// <summary>
@@ -163,8 +169,11 @@ public sealed class SuperagentTools
                 "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
                 "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
             AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
-                "新建自动化作业（默认 enabled=true、channels=[]）。scheduleKind=cron 时 cron 必填 " +
-                "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。"),
+                "新建自动化作业（默认 enabled=true、channels=[] 即全部默认渠道）。scheduleKind=cron 时 cron 必填 " +
+                "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。" +
+                "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的 Primary 回合，仅 turn）；" +
+                "channels 指定飞书渠道名。" +
+                "action=jobToggle 时创建「启停 Primary 作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
             AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
             AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
         };
@@ -212,6 +221,9 @@ public sealed class SuperagentTools
                 ["id"] = row.Id,
                 ["title"] = row.Title,
                 ["updatedAt"] = row.UpdatedAt.ToString("O"),
+                ["busy"] = row.Busy,
+                ["unread"] = row.Unread,
+                ["status"] = row.Status,
             });
         }
         return Ok(new JsonObject { ["workspace"] = path, ["sessions"] = array });
@@ -530,21 +542,27 @@ public sealed class SuperagentTools
         });
     }
 
+    // NativeAOT：AIFunctionFactory 用 AIJsonUtilities 的源生成上下文解析参数元数据，
+    // 该上下文只有 IEnumerable<string>、没有 string[]；写成 string[] 会在 AOT 下抛 NoMetadataForType。
     internal async Task<string> CreateAutomationAsync(string workspace, string name, string prompt,
-        string scheduleKind, string? cron = null, bool enabled = true, CancellationToken ct = default) =>
-        Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled, ct)
-            .ConfigureAwait(false));
+        string scheduleKind, string? cron = null, bool enabled = true, IEnumerable<string>? channels = null,
+        string? action = null, string? targetJobId = null, bool? targetEnabled = null,
+        CancellationToken ct = default) =>
+        Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled,
+            channels?.ToList(), action, targetJobId, targetEnabled, ct).ConfigureAwait(false));
 
     internal static async Task<SuperagentOutcome> CreateAutomationCoreAsync(ISuperagentToolHost host,
         string workspace, string name, string prompt, string scheduleKind, string? cron, bool enabled,
-        CancellationToken ct = default)
+        IReadOnlyList<string>? channels = null, string? action = null, string? targetJobId = null,
+        bool? targetEnabled = null, CancellationToken ct = default)
     {
         var cleanName = name?.Trim() ?? "";
-        var cleanPrompt = prompt?.Trim() ?? "";
         if (cleanName.Length == 0)
             return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "name 不能为空");
-        if (cleanPrompt.Length == 0)
-            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空");
+        var cleanAction = string.IsNullOrWhiteSpace(action) ? "prompt" : action.Trim().ToLowerInvariant();
+        if (cleanAction is not ("prompt" or "jobtoggle"))
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "action 只能是 prompt 或 jobToggle");
+        var jobToggle = cleanAction == "jobtoggle";
         var kind = (scheduleKind ?? "").Trim().ToLowerInvariant();
         string schedule;
         switch (kind)
@@ -557,18 +575,83 @@ public sealed class SuperagentTools
                     return SuperagentOutcome.Fail("AUTOMATION_BAD_CRON", cronError ?? "cron 表达式无效");
                 break;
             case "turn":
+                if (jobToggle)
+                    return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "启停作业动作只支持定时触发");
                 schedule = "";
                 break;
             default:
                 return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind 只能是 cron 或 turn");
         }
-        if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is not { } path)
+
+        if (jobToggle)
+        {
+            if (string.IsNullOrWhiteSpace(targetJobId))
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "action=jobToggle 时 targetJobId 必填");
+            var target = host.SuperagentListAutomations().FirstOrDefault(j =>
+                string.Equals(j.Id, targetJobId.Trim(), StringComparison.Ordinal)
+                && j.IsTurn && AutomationService.IsAllWorkspacesTarget(j.Workspace));
+            if (target is null)
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS",
+                    "targetJobId 必须指向一个 @all 的 Primary 作业");
+            var toggleId = AutomationId(cleanName);
+            var toggleAction = new CronJobAction(CronJobAction.JobToggle, target.Id, targetEnabled ?? true);
+            var writtenToggle = await host.Ui.InvokeAsync(
+                () => host.SuperagentCreateAutomation(AutomationService.ControlTarget, toggleId, cleanName,
+                    "启停 Primary 作业", "cron", schedule, enabled, null, toggleAction)).ConfigureAwait(false);
+            if (writtenToggle.Job is not { } toggleJob)
+                return SuperagentOutcome.Fail(writtenToggle.ErrorCode ?? "AUTOMATION_WRITE_FAILED",
+                    writtenToggle.Message ?? "写入失败");
+            return SuperagentOutcome.Ok(new JsonObject
+            {
+                ["id"] = toggleJob.Id,
+                ["name"] = toggleJob.Name,
+                ["cron"] = toggleJob.Cron,
+                ["trigger"] = toggleJob.Trigger,
+                ["workspace"] = toggleJob.Workspace,
+                ["enabled"] = toggleJob.Enabled,
+                ["action"] = "jobToggle",
+                ["targetJobId"] = target.Id,
+                ["targetEnabled"] = targetEnabled ?? true,
+                ["nextRun"] = toggleJob.NextRun?.ToString("O"),
+            });
+        }
+
+        var cleanPrompt = prompt?.Trim() ?? "";
+        if (cleanPrompt.Length == 0)
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空");
+        string path;
+        if (AutomationService.IsAllWorkspacesTarget(workspace))
+        {
+            if (kind != "turn")
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@all 只支持 Primary 回合触发");
+            path = AutomationService.AllWorkspacesTarget;
+        }
+        else if (AutomationService.IsSuperTarget(workspace))
+        {
+            if (kind != "cron")
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@super 只支持定时触发");
+            path = AutomationService.SuperTarget;
+        }
+        else if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is { } resolved)
+        {
+            path = resolved;
+        }
+        else
+        {
             return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        }
+
+        // 渠道：去空白、去重（大小写不敏感）；空数组沿用「全部默认渠道」语义。
+        var cleanChannels = channels?
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var id = AutomationId(cleanName);
         var written = await host.Ui.InvokeAsync(
-            () => host.SuperagentCreateAutomation(path, id, cleanName, cleanPrompt, kind, schedule, enabled))
-            .ConfigureAwait(false);
+            () => host.SuperagentCreateAutomation(path, id, cleanName, cleanPrompt, kind, schedule, enabled,
+                cleanChannels, null)).ConfigureAwait(false);
         if (written.Job is not { } job)
             return SuperagentOutcome.Fail(written.ErrorCode ?? "AUTOMATION_WRITE_FAILED", written.Message ?? "写入失败");
         return SuperagentOutcome.Ok(new JsonObject
@@ -579,6 +662,10 @@ public sealed class SuperagentTools
             ["trigger"] = job.Trigger,
             ["workspace"] = job.Workspace,
             ["enabled"] = job.Enabled,
+            ["action"] = "prompt",
+            ["channels"] = job.Channels is { Count: > 0 }
+                ? new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))])
+                : new JsonArray(),
             ["nextRun"] = job.NextRun?.ToString("O"),
         });
     }

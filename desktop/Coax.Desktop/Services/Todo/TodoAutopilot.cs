@@ -137,6 +137,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private bool _interruptRequested;
     private bool _yieldAfterCurrent;
     private bool _manualTakeover;
+    /// <summary>用户点「启动」指定的条目：优先于队列顺序；自动驾驶关闭时只跑这一条。</summary>
+    private string? _manualStartTodoId;
     private bool _shiftExhausted;
     private int _shiftCompleted;
     private DateTimeOffset? _shiftStartedAt;
@@ -191,11 +193,56 @@ public sealed class TodoAutopilot : IAsyncDisposable
         lock (_gate)
         {
             _manualTakeover = true;
+            _manualStartTodoId = null;
             _pauseByUser = false;
             _reason = "已收到立即接管";
         }
         Start();
         Raise();
+    }
+
+    /// <summary>
+    /// 手动启动指定条目：跳过空闲阈值与队列顺序，优先执行这一条；自动驾驶关闭时只跑这一条，
+    /// 结束后回到关闭状态。仍遵守工作区互斥、脏工作区闸门与回合上限。
+    /// </summary>
+    /// <returns>请求被拒绝时的提示；已受理返回 null。</returns>
+    public async Task<string?> StartTodoAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return "缺少 TODO id";
+        TodoItem? item = null;
+        string? error = null;
+        // 队列读 / 回队写都在后台线程：页面命令从 UI 线程发起，不能在这里等文件锁。
+        await Task.Run(() =>
+        {
+            try { item = _store.Get(id); }
+            catch (Exception ex) { error = "读取队列失败：" + ex.Message; return; }
+            if (item is null) { error = "条目不存在"; return; }
+            if (item.Status is TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled)
+            {
+                // 直接启动需处理的条目：先回队列，再按指定条目认领。
+                if (!_store.Requeue(id, out var requeueError))
+                {
+                    error = requeueError ?? "重新入队失败";
+                    return;
+                }
+                item = _store.Get(id);
+            }
+        }).ConfigureAwait(true);
+        if (error is not null) return error;
+        if (item is null) return "条目不存在";
+        if (item.Status == TodoStatus.Running) return "该条目正在执行";
+        if (item.Status == TodoStatus.Done) return "该条目已完成；先点「重试」再启动";
+        lock (_gate)
+        {
+            _manualStartTodoId = id;
+            _manualTakeover = true;
+            _pauseByUser = false;
+            _interruptRequested = false;
+            _reason = "已收到启动请求 · " + item.ShortId;
+        }
+        Start();
+        Raise();
+        return null;
     }
 
     public void Pause()
@@ -204,6 +251,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         {
             _pauseByUser = true;
             _interruptRequested = false;
+            _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.Paused;
             _reason = "已暂停（人工）";
         }
@@ -218,6 +266,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         {
             _pauseByUser = true;
             _interruptRequested = true;
+            _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.Paused;
             _reason = "已暂停（人工中断）";
             cts = _turnCts;
@@ -233,6 +282,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _pauseByUser = false;
             _interruptRequested = false;
             _manualTakeover = true;
+            _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.WaitingForIdle;
             _reason = "已恢复，等待下一次接管";
         }
@@ -287,14 +337,24 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     private async Task TickAsync(TodoSettings settings, CancellationToken ct)
     {
+        string? requestedId;
+        lock (_gate) requestedId = _manualStartTodoId;
+        // 自动驾驶关闭时，用户点「启动」的那一次仍然执行：只跑指定条目，结束后回到关闭状态。
+        var oneShotStart = !settings.Enabled && requestedId is { Length: > 0 };
         // 关掉时零写盘、零租约：不因「默认关闭」而每 10 秒摸一次工作区。
-        if (!settings.Enabled)
+        if (!settings.Enabled && !oneShotStart)
         {
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.Disabled;
                 _reason = "自动驾驶已关闭（agents.json todoAutopilot.enabled=false）";
                 _idleSeconds = _probe.Idle.TotalSeconds;
+            }
+            // 一次性启动后又被暂停 / 关掉：租约要交还，避免挡住别的实例。
+            if (_leaseOwned)
+            {
+                _store.ReleaseLease(_instanceId);
+                _leaseOwned = false;
             }
             return;
         }
@@ -320,9 +380,30 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var running = _store.CurrentRunning();
             if (running is not null)
             {
+                // 关闭状态下的一次性启动不接续别的在途条目：等它结束，指定条目仍在队列里等。
+                if (oneShotStart && !string.Equals(running.Id, requestedId, StringComparison.Ordinal))
+                {
+                    lock (_gate)
+                    {
+                        _phase = TodoAutopilotPhase.WaitingForWorkspace;
+                        _reason = "等待在途条目结束 · " + running.ShortId;
+                    }
+                    return;
+                }
                 await ContinueRunningAsync(running, settings, idle, ct).ConfigureAwait(false);
                 var after = _store.Get(running.Id);
                 if (after?.Status == TodoStatus.Running && !_pauseByUser) continue;
+                if (oneShotStart)
+                {
+                    FinishOneShot("单条启动已结束（自动驾驶关闭）");
+                }
+                return;
+            }
+
+            lock (_gate) requestedId = _manualStartTodoId;
+            if (oneShotStart && requestedId is null)
+            {
+                FinishOneShot("单条启动已结束（自动驾驶关闭）");
                 return;
             }
 
@@ -338,7 +419,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 lock (_gate)
                 {
-                    _manualTakeover = false;
+                    // 指定条目的启动请求要跨过这一步：刚点按钮时 idle 一定低于阈值。
+                    if (_manualStartTodoId is null) _manualTakeover = false;
                     _shiftExhausted = false;
                     _shiftCompleted = 0;
                     _shiftStartedAt = null;
@@ -396,7 +478,31 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 return;
             }
 
-            var next = _store.NextRunnable();
+            TodoItem? next = null;
+            lock (_gate) requestedId = _manualStartTodoId;
+            if (requestedId is { Length: > 0 })
+            {
+                next = _store.Get(requestedId);
+                if (next is null || next.Status is not (TodoStatus.Pending or TodoStatus.Paused))
+                {
+                    // 请求已失效（被完成 / 删除 / 改状态）：清掉，避免每拍重试。
+                    lock (_gate)
+                    {
+                        if (string.Equals(_manualStartTodoId, requestedId, StringComparison.Ordinal))
+                        {
+                            _manualStartTodoId = null;
+                            _manualTakeover = false;
+                        }
+                    }
+                    next = null;
+                    if (oneShotStart)
+                    {
+                        FinishOneShot("启动请求已失效（条目已处理或不存在）");
+                        return;
+                    }
+                }
+            }
+            next ??= _store.NextRunnable();
             if (next is null)
             {
                 lock (_gate)
@@ -432,7 +538,16 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var claimed = _store.Claim(next.Id, out var claimError);
             if (claimed is null)
             {
-                lock (_gate) _lastError = claimError ?? "认领失败";
+                lock (_gate)
+                {
+                    _lastError = claimError ?? "认领失败";
+                    if (string.Equals(_manualStartTodoId, next.Id, StringComparison.Ordinal))
+                    {
+                        _manualStartTodoId = null;
+                        _manualTakeover = false;
+                    }
+                }
+                if (oneShotStart) return;
                 continue;
             }
             var wasPaused = next.Status == TodoStatus.Paused;
@@ -443,6 +558,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _manualTakeover = false;
+                if (string.Equals(_manualStartTodoId, claimed.Id, StringComparison.Ordinal))
+                    _manualStartTodoId = null;
                 _activeTodoId = claimed.Id;
                 _activeAttempt = claimed.Attempts;
                 _yieldAfterCurrent = false;
@@ -456,6 +573,19 @@ public sealed class TodoAutopilot : IAsyncDisposable
             if (now?.Status == TodoStatus.Running && !_pauseByUser) continue;
             if (now?.Status is TodoStatus.Paused) return;
         }
+    }
+
+    /// <summary>关闭状态下的一次性启动收尾：回落关闭态，并交还调度租约。</summary>
+    private void FinishOneShot(string reason)
+    {
+        lock (_gate)
+        {
+            _phase = TodoAutopilotPhase.Disabled;
+            _reason = reason;
+        }
+        if (!_leaseOwned) return;
+        _store.ReleaseLease(_instanceId);
+        _leaseOwned = false;
     }
 
     private bool EnsureLease(TodoSettings settings)

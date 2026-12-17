@@ -130,6 +130,36 @@ public partial class MainWindow
             superOpened = await WaitContextPanelUiAsync(() => vm.ContextPanelOpen && panel.IsVisible, 1200);
             superTitle = vm.Composer.ContextPanel.Snapshot.Title;
         }
+        // 上下文口径回归：5 次工具调用（各 20k prompt / 1k output）按生产 CaptureUsage 路径喂进去，
+        // 环的分子必须是最后一次 prompt（20,000），不是累加和（100,000）加输出。
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentFeedToolLoop(5, 20_000, 1_000));
+        var contextSynced = await WaitContextPanelUiAsync(() => vm.ProbeTurnUsed == 20_000, 2000);
+        var superUsage = vm.ProbeSuperagentUsage;
+        var superWindow = vm.ProbeContextWindow;
+        var superPct = vm.ContextDonutPercent;
+        var contextOk = contextSynced && superUsage.Calls == 5 && superUsage.LastPrompt == 20_000 &&
+                        superUsage.Input == 100_000 && superUsage.Context == 20_000 &&
+                        superPct is > 0 and <= 100;
+        Trace($"superContext synced={contextSynced} used={vm.ProbeTurnUsed} pct={superPct:0}");
+        lines.Add($"CTXPANEL.super-context ok={contextOk} used={vm.ProbeTurnUsed} window={superWindow} " +
+                  $"calls={superUsage.Calls} lastPrompt={superUsage.LastPrompt} input={superUsage.Input} " +
+                  $"context={superUsage.Context} pct={superPct:0}");
+
+        // 抗串写回归：中栏显示 Super 时，工作区活动会话的实时用量 / 窗口上报不得改写同一个环。
+        // 修复前这两条会分别把分子改成 12,345、把分母改成 262,144，环在两路数据间来回跳。
+        var stomp = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var usedApplied = vm.ProbeApplyWorkspaceLiveUsage(12_345);
+            var usedAfter = vm.ProbeTurnUsed;
+            var windowApplied = vm.ProbeApplyWorkspaceContextWindow(262_144);
+            return (UsedApplied: usedApplied, UsedAfter: usedAfter, WindowApplied: windowApplied,
+                WindowAfter: vm.ProbeContextWindow);
+        });
+        var noStompOk = (!stomp.UsedApplied || stomp.UsedAfter == 20_000) &&
+                        (!stomp.WindowApplied || stomp.WindowAfter == superWindow);
+        Trace($"superNoStomp ok={noStompOk} used={stomp.UsedAfter} window={stomp.WindowAfter}");
+        lines.Add($"CTXPANEL.super-no-stomp ok={noStompOk} usedApplied={stomp.UsedApplied} " +
+                  $"used={stomp.UsedAfter} windowApplied={stomp.WindowApplied} window={stomp.WindowAfter}");
         Trace($"superOpened={superOpened} title='{superTitle}'");
         lines.Add($"CTXPANEL.super-hover-opens ok={superReady && superOpened} " +
                   $"surface={vm.IsSuperSurface} open={vm.ContextPanelOpen} title='{superTitle}'");

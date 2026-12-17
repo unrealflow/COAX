@@ -125,6 +125,10 @@
                             <TextBlock Classes="blockReason" Text="{Binding BlockedText}" IsVisible="{Binding HasBlocked}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Classes="tool" Content="启动" IsVisible="{Binding CanStart}"
+                                    ToolTip.Tip="立即启动这条 TODO（跳过空闲阈值）"
+                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
+                                    CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="重试"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
                                     CommandParameter="{Binding}" />
@@ -248,6 +252,10 @@
                             <TextBlock Classes="meta" Text="{Binding MetaText}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Button Classes="tool" Content="启动" IsVisible="{Binding CanStart}"
+                                    ToolTip.Tip="立即启动这条 TODO（跳过空闲阈值）"
+                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
+                                    CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="↑" IsVisible="{Binding CanMove}"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveUpCommand}"
                                     CommandParameter="{Binding}" />
@@ -285,7 +293,7 @@
               <StackPanel IsVisible="{Binding HasDone}">
                 <Button Classes="tool" HorizontalAlignment="Left" Margin="0,12,0,6"
                         Content="{Binding DoneHeader}" Command="{Binding ToggleDoneCommand}" />
-                <ItemsControl ItemsSource="{Binding Done}" IsVisible="{Binding ShowDone}">
+                <ItemsControl x:Name="DoneList" ItemsSource="{Binding Done}" IsVisible="{Binding ShowDone}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:TodoRowViewModel">
                       <Border Classes="listCard">
@@ -315,6 +323,19 @@
                             <Button Classes="tool" Content="重试"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
                                     CommandParameter="{Binding}" />
+                            <Button Classes="tool" Content="⋯">
+                              <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                  <MenuItem Header="打开会话" IsVisible="{Binding HasSession}"
+                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
+                                            CommandParameter="{Binding}" />
+                                  <Separator />
+                                  <MenuItem Header="删除"
+                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).DeleteTodoCommand}"
+                                            CommandParameter="{Binding}" />
+                                </MenuFlyout>
+                              </Button.Flyout>
+                            </Button>
                           </StackPanel>
                         </Grid>
                       </Border>

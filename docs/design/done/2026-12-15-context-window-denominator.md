@@ -60,8 +60,22 @@ ChatACP 的 `config.ts` 注释这一轮也改成了同一口径（「仅作为 a
 
 ## 5. 已知边界
 
-- 非 Grok agent（kimi / codex-acp）不实现 `x.ai/session/info`：第一次调用报 `method_not_found` 后
+- 非 Grok agent（kimi / codex-acp）不实现 `x.ai/session/info`：调用报 `method_not_found`（-32601）后
   该会话**永久跳过**（`_sessionInfoUnavailable`），不再每回合打一次注定失败的 RPC。分母落到模型元数据。
+  超时 / 通道重建这类瞬态失败不置位（2026-12-17 修订），下一回合 / 切模型时照常重试。
 - `x.ai/session/info` 只用来读分母，**不用**它的 `used`：`used` 与回合末 `_meta.totalTokens` 口径不同，
   混用会让环在回合中途跳变。`used` 只进日志。
 - 分母变了，**不重算历史回合的百分比**：环只反映当前回合，历史卡片上的注释保持写入时的值。
+
+## 6. 2026-12-17 补丁：不答 / 答得慢时的分母兜底
+
+- 症状：agent 不答 `x.ai/session/info` 时分母停在 250,000。旧证据（`artifacts/probe/ctxwin2`，mock 回 -32601）：
+  `[CW1] modelWindow=2,000,000 reported=2,000,000 effective=250,000` —— 会话级缓存已拿到模型窗口，
+  输入栏没拿到：`SetSessionContextWindow(null)` 值没变不广播，模型元数据到达时也没有投影点。
+- 修复：`ApplySessionReadyAsync` 与 `Hook` 的 `ModelsChanged` 各补一次
+  `ApplySessionContextWindow(runtime, Session.ContextWindowTokens)`；`_sessionInfoUnavailable` 只对
+  `-32601 / method not found` 置位。
+- 证据：旧 mock（12/04，早于该扩展）经 `-AgentPath` + `-NoLeader` 直连：
+  `[CW1] modelWindow=2,000,000 reported=2,000,000 effective=2,000,000`、`[CW4] ok=True`（兜底分支）；
+  新 mock 正常路径 `reported=635,000 effective=635,000` 仍 `ok=True`；`probe.ps1 shot context-panel -Full` 8/8；
+  `ContextWindow|ContextUsagePanel` 单测 9/9；`build.ps1 -Dev -Fast` 0 warning / 0 error。

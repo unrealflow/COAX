@@ -54,6 +54,7 @@ public partial class MainWindow
         SuperagentProbeWire();
         MainPanelProbeWire();
         TodoBoundProbeWire();
+        AutomationSuperProbeWire();
     }
 
     private static async Task SessionSwitchProbeBootstrapAsync()

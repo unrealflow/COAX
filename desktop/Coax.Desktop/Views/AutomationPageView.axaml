@@ -38,6 +38,13 @@
         <TextBlock Classes="pageSub" Text="按计划让 agent 在关联工作区里执行任务；到点后进入输入框 / 提醒列表。" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Classes="tool" Command="{Binding OpenChannelsCommand}"
+                ToolTip.Tip="通知渠道：飞书开关、渠道管理与测试">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconBell}" />
+            <TextBlock Text="通知渠道" />
+          </StackPanel>
+        </Button>
         <Button Classes="tool" Command="{Binding ToggleToolsCommand}"
                 ToolTip.Tip="提醒 / 验证 / git 快照（当前工作区）">
           <StackPanel Orientation="Horizontal" Spacing="6">
@@ -183,23 +190,59 @@
               <TextBlock Classes="fieldLabel" Text="任务名称" Margin="0,4,0,5" />
               <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="例如：每日会话摘要" />
 
-              <TextBlock Classes="fieldLabel" Text="任务内容" />
+              <TextBlock Classes="fieldLabel" Text="作业动作" />
+              <ComboBox Classes="field" ItemsSource="{Binding ActionOptions}"
+                        SelectedIndex="{Binding DraftActionIndex}" HorizontalAlignment="Stretch" />
+
+              <TextBlock Classes="fieldLabel" Text="任务内容" IsVisible="{Binding ShowPrompt}" />
               <TextBox Classes="field" Text="{Binding DraftPrompt}" AcceptsReturn="True" MinHeight="88"
-                       TextWrapping="Wrap" PlaceholderText="说明要 agent 做什么、产出什么" />
+                       TextWrapping="Wrap" PlaceholderText="说明要 agent 做什么、产出什么"
+                       IsVisible="{Binding ShowPrompt}" />
 
-              <TextBlock Classes="fieldLabel" Text="触发方式" />
+              <StackPanel IsVisible="{Binding IsJobToggleJob}" Margin="0,12,0,0">
+                <TextBlock Classes="fieldLabel" Text="目标 Primary 作业" />
+                <ComboBox Classes="field" ItemsSource="{Binding TargetJobOptions}"
+                          SelectedItem="{Binding DraftTargetJob}" HorizontalAlignment="Stretch">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AutomationJobOption">
+                      <TextBlock Text="{Binding Display}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,6,0,0"
+                           IsVisible="{Binding !HasTargetJobs}"
+                           Text="还没有「所有工作区」的 Primary 作业；先在「提示词 / 脚本」动作里创建一个。" />
+                <TextBlock Classes="fieldLabel" Text="到点动作" />
+                <ComboBox Classes="field" ItemsSource="{Binding TargetEnabledOptions}"
+                          SelectedIndex="{Binding DraftTargetEnabledIndex}" HorizontalAlignment="Stretch" />
+                <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,8,0,0"
+                           Text="到点直接启用 / 停用目标作业本身，不发送提示词、不跑脚本。" />
+              </StackPanel>
+
+              <TextBlock Classes="fieldLabel" Text="触发方式" IsVisible="{Binding ShowTrigger}" />
               <ComboBox Classes="field" ItemsSource="{Binding TriggerOptions}"
-                        SelectedIndex="{Binding DraftTriggerIndex}" HorizontalAlignment="Stretch" />
+                        SelectedIndex="{Binding DraftTriggerIndex}" HorizontalAlignment="Stretch"
+                        IsVisible="{Binding ShowTrigger}" />
 
-              <TextBlock Classes="fieldLabel" Text="关联工作区" />
-              <ComboBox Classes="field" ItemsSource="{Binding WorkspaceOptions}"
-                        SelectedItem="{Binding DraftWorkspace}" HorizontalAlignment="Stretch">
+              <TextBlock Classes="fieldLabel" Text="关联工作区" IsVisible="{Binding ShowWorkspace}" />
+              <ComboBox Classes="field" ItemsSource="{Binding WorkspaceChoices}"
+                        SelectedItem="{Binding DraftWorkspace}" HorizontalAlignment="Stretch"
+                        IsVisible="{Binding ShowWorkspace}">
                 <ComboBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:AutomationWorkspaceOption">
                     <TextBlock Text="{Binding Display}" />
                   </DataTemplate>
                 </ComboBox.ItemTemplate>
               </ComboBox>
+              <Button Classes="optionBtn" Content="使用「Primary 回合推飞书」预设"
+                      Command="{Binding UsePrimaryTurnPresetCommand}" HorizontalAlignment="Left"
+                      IsVisible="{Binding ShowWorkspace}" Margin="0,8,0,0" />
+              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                         Text="任务内容会作为一条用户消息发给 Super agent；Super 忙时排队，用户离开 10 分钟后派发。"
+                         IsVisible="{Binding IsSuperTarget}" />
+              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                         Text="「所有工作区」只用于 Primary 回合：任一工作区的 Primary 成功回合都会触发本作业。"
+                         IsVisible="{Binding IsCrossWorkspaceTarget}" />
 
               <TextBlock Classes="fieldLabel" Text="运行时间" IsVisible="{Binding ShowSchedule}" />
               <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowSchedule}">
@@ -215,16 +258,16 @@
                        IsVisible="{Binding IsCustom}" PlaceholderText="分 时 日 月 周，例如 0 9 * * 1-5" />
 
               <TextBlock Classes="fieldLabel" Text="前置检查（可选）" Margin="0,12,0,5"
-                         IsVisible="{Binding ShowSchedule}" />
+                         IsVisible="{Binding ShowCronOptions}" />
               <TextBox Classes="field" Text="{Binding DraftPrecheck}"
-                       IsVisible="{Binding ShowSchedule}"
+                       IsVisible="{Binding ShowCronOptions}"
                        PlaceholderText="PowerShell 命令；退出码非 0 则跳过本次" />
 
-              <TextBlock Classes="fieldLabel" Text="错过宽限（分钟）" IsVisible="{Binding ShowSchedule}" />
+              <TextBlock Classes="fieldLabel" Text="错过宽限（分钟）" IsVisible="{Binding ShowCronOptions}" />
               <TextBox Classes="field" Text="{Binding DraftGraceMinutes}"
-                       IsVisible="{Binding ShowSchedule}" PlaceholderText="0 = 不启用" />
+                       IsVisible="{Binding ShowCronOptions}" PlaceholderText="0 = 不启用" />
 
-              <StackPanel IsVisible="{Binding IsTurnJob}" Margin="0,12,0,0">
+              <StackPanel IsVisible="{Binding ShowTaskTarget}" Margin="0,12,0,0">
                 <TextBlock Classes="fieldLabel" Text="执行目标（可选）" />
                 <TextBox Classes="field" Text="{Binding DraftTask}"
                          PlaceholderText="tasks.json 的 label；与脚本二选一" />
@@ -249,12 +292,12 @@
                 <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
                          IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
               </StackPanel>
-              <TextBlock Classes="fieldLabel" Text="飞书渠道（可选）" />
-              <TextBox Classes="field" Text="{Binding DraftChannels}"
+              <TextBlock Classes="fieldLabel" Text="飞书渠道（可选）" IsVisible="{Binding ShowChannels}" />
+              <TextBox Classes="field" Text="{Binding DraftChannels}" IsVisible="{Binding ShowChannels}"
                        PlaceholderText="渠道名，逗号分隔；空 = 全部默认渠道" />
 
               <CheckBox Content="到点直接续到当前空闲会话" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
-                        FontSize="12" IsVisible="{Binding ShowSchedule}" />
+                        FontSize="12" IsVisible="{Binding ShowCronOptions}" />
               <CheckBox Content="创建后立即开启" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
                         FontSize="12" />
             </StackPanel>

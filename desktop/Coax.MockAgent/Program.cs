@@ -204,6 +204,14 @@ internal static class Program
                     return;
 
                 case "x.ai/session/info":
+                    // 取证开关：模拟 agent 不支持该扩展，桌面端的分母应回落到模型元数据。
+                    // 只在直接 stdio 驱动 mock 时生效——桌面端拉起 agent 走 GrokLaunchProfile 的
+                    // env 白名单，探针验证兜底请用不支持该扩展的旧 mock 二进制（-AgentPath）。
+                    if (Environment.GetEnvironmentVariable("COAX_MOCK_NO_SESSION_INFO") == "1")
+                    {
+                        ReplyError(id, -32601, "method not found: " + method);
+                        return;
+                    }
                     // 上下文窗口分母（Grok 扩展）：真实 agent 把有效窗口包在 {result:{context:{total,used}}}。
                     // 635,000 = 模型元数据里 grok-4.7-build-fast 的 512,000 之外再抬一档，
                     // 桌面端应优先采信这里的 total 而不是模型元数据。

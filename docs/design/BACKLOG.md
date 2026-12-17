@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2026-12-16（TODO 文档审计：归档 2 篇、补验收缺口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2026-12-17（新增 Primary 回合飞书推送与定时启停待实现）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -132,6 +132,30 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | P4 原生归属 | 终端回滚环形文件、图片纹理直通、合成面 / 后端 A/B | 未开始：先补子系统计数器；`big=` 含托管 LOH，不能单独当原生归因 |
 | 会话驻留策略 | 非活跃工作区释放行，切回按视口重建 | 待取证：冷启动首小时 `sessions/rows/chars` 与 `priv` 对照 |
 | 压缩 / 碎片复测 | §10 三项修复后的 `lastPause` ≤150 ms、`frag` ≤60 MB、`realized` 约 2 屏 | 单测已绿（`RowModelStatsTests` / `MemoryGuardCompactTests`）；真实会话读数未取 |
+
+## 2.14 自动化目标直选 Super Agent（2026-12-16）
+
+来源：`todo/2026-12-16-automation-superagent-target.md`。代码已落地（2026-12-16，编译 0 warning / 0 error，未跑测试）；验收项待补。2026-12-16 修订：Super 忙时不再跳过，改为延迟队列，用户 / Super 空闲 10 分钟后派发。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 下拉与 sentinel | 「关联工作区」首位加「Super Agent」，`CronJob.Workspace` 存 `@super` | 已实现（编译通过，未跑测试） |
+| 到点派发 | `OwnerFor` sentinel 分支 + 窗口静态 Hook 发 Super 回合；模型未就绪 / 无窗口记跳过 | 已实现（编译通过，未跑测试） |
+| 延迟派发队列 | Super 忙时入队（按 `jobId` 合并），Super 回合结束且用户 / Super 空闲 ≥ `dispatchIdleMinutes`（默认 10，`dispatchRequireUserIdle` 默认 true）后派发；持久化、24 h 过期、上限 20 | 已实现（编译通过，未跑测试） |
+| 保存校验与展示 | Super 目标隐藏不适用字段并兜底拒绝；列表显示「Super Agent」 | 已实现（编译通过，未跑测试） |
+| 验收 | `AutomationSuperTargetTests` / `SuperagentDispatchQueueTests` + `probe.ps1 shot automation-super -Full`（AS1–AS11） | 待补：单测 / 探针未写未跑 |
+
+## 2.15 Primary 回合飞书推送与定时启停（2026-12-17）
+
+来源：`todo/2026-12-17-feishu-notification-channels-schedule.md`。三任务模型代码已落地（2026-12-17），编译与渠道投递链路已验证；旧版全局通知开关设计已删除。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 任务 1 | `primary-turn`：`trigger=turn`、`workspace=@all`、`input=primaryOutput`、`channels`；跨所有工作区 Primary 回合推卡片；脚本仅允许绝对路径 | 已实现 |
+| 任务 2 / 3 | `primary-turn-on` / `primary-turn-off`：cron `0 21 * * *` / `0 10 * * *`，`action=jobToggle` 直接启停任务 1 | 已实现 |
+| 工作区规则 | 「所有工作区」只对 Primary 开放；任务 2 / 3 使用内部 `@control`，不暴露工作区选择 | 已实现 |
+| 渠道管理 | 与自动化、TODO 同级的「通知渠道」并列面板：列表 / 增删改 / 启停 / 逐渠道测试，写回 `~/.chatacp/coax-channels.jsonc`（JSONC，支持注释） | 已实现 |
+| 验收 | 两工程编译 0 error；真实飞书 OpenAPI 送达 `via=openapi`；回环端点验证 webhook 投递；真实宿主目视未做 | 部分完成 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 

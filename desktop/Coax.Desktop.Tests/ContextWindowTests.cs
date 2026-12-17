@@ -53,4 +53,21 @@ public sealed class ContextWindowTests
         Assert.Contains("50,000", title);
         Assert.Contains("10%", title);
     }
+
+    [Fact]
+    public void ContextTokens_Reads_The_Last_Prompt_And_Ignores_Output()
+    {
+        // 一次调用 prompt=20,000 / output=1,000：上下文 20,000，不是 21,000。
+        var single = new ContextUsage("m", 20_000, 1_000, 20_000, null, null, null);
+        Assert.Equal(20_000, ContextBudget.ContextTokens(single));
+
+        // 同一回合 5 次调用各 20k：成本输入 100,000，上下文仍是最后一次的 20,000。
+        var loop = new ContextUsage("m", 100_000, 5_000, 20_000, null, null, null);
+        Assert.Equal(20_000, ContextBudget.ContextTokens(loop));
+
+        // TotalTokens 缺失才退回 InputTokens（ACP 旧字段形态）；都没有时为 null。
+        var noTotal = new ContextUsage("m", 20_000, 1_000, null, null, null, null);
+        Assert.Equal(20_000, ContextBudget.ContextTokens(noTotal));
+        Assert.Null(ContextBudget.ContextTokens(null));
+    }
 }

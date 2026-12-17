@@ -206,12 +206,13 @@ public partial class MainWindowViewModel
         if (ContextBudget.LiveTotalOf(update.Meta) is { } liveTotal
             && Composer.TryAcceptLiveUsage(update.RawKind, liveTotal, Environment.TickCount64))
         {
-            // 后台会话的实时用量写回它自己的 TurnUsage；只有当前会话才更新圆环与窗口字段。
+            // 后台会话的实时用量写回它自己的 TurnUsage；只有中栏正在显示的表面才更新圆环与窗口字段。
             var target = _renderTarget ?? _activeSession;
-            var baseline = ReferenceEquals(target, _activeSession) ? Composer.TurnUsage : target?.TurnUsage;
+            var onScreen = target is not null && ProjectsToComposer(target);
+            var baseline = onScreen ? Composer.TurnUsage : target?.TurnUsage;
             var merged = ContextBudget.MergeLive(baseline, liveTotal);
             if (target is not null) target.TurnUsage = merged;
-            if (ReferenceEquals(target, _activeSession)) SetTurnUsage(merged);
+            if (onScreen) SetTurnUsage(merged);
         }
 
         switch (update.Kind)
@@ -310,7 +311,8 @@ public partial class MainWindowViewModel
     private void ApplyNotificationCore(GrokSessionNotification note, SessionRuntime? target = null)
     {
         var state = target ?? _activeSession;
-        var active = target is null || ReferenceEquals(state, _activeSession);
+        // 页头 / 输入栏投影只认中栏显示的表面：Super 表面下后台会话的通知不能改写它。
+        var active = state is not null && ProjectsToComposer(state);
         if (note.Subagent is { } subagent)
         {
             ApplySubagent(subagent, state);
@@ -390,7 +392,7 @@ public partial class MainWindowViewModel
 
         if (state.Replaying) return;
         NormalizeDisplayRuns(state.DisplayRows, state);
-        if (ReferenceEquals(state, _activeSession))
+        if (ProjectsToComposer(state))
         {
             RefreshTrajectory();
             RequestFollow();
@@ -710,8 +712,10 @@ public partial class MainWindowViewModel
         _assistantRow = null;
     }
 
-    /// <summary>Apply 的目标就是当前视图（决定是否触发滚动 / 全局状态）。</summary>
-    private bool TargetIsActive => _renderTarget is null || ReferenceEquals(_renderTarget, _activeSession);
+    /// <summary>Apply 的目标就是当前显示的视图（决定是否触发滚动 / 全局状态）；Super 表面下后台会话不算。</summary>
+    private bool TargetIsActive => _renderTarget is null
+        ? ReferenceEquals(_activeSession, ChatSurface)
+        : ProjectsToComposer(_renderTarget);
 
     /// <summary>terminal / execute 类工具：气泡名走 ChatACP execute 分支的命名口径。</summary>
     private static bool IsTerminalTool(GrokToolCall call)
@@ -2062,58 +2066,206 @@ public partial class MainWindowViewModel
         if (value is null)
         {
             DiffTitle = "";
-            DiffLines.Clear();
-            DiffSplitRows.Clear();
+            ClearDiffCollections();
+            DiffShowMarkdown = false;
+            DiffMarkdownText = "";
             DiffHunks.Clear();
             DiffDisplayNote = "";
             OnPropertyChanged(nameof(HasDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffSplitRows));
             return;
         }
         FillDiffView(value);
     }
 
     /// <summary>
-    /// 把一条变更的 diff 填进覆盖层。超过 <see cref="MaxDiffDisplayLines"/> 行时退回扁平列表并截断：
-    /// 嵌套 ItemsControl 不虚拟化，几万行 TextBlock 会把窗口卡住（大 lockfile 打开 diff 即可复现）。
-    /// hunk 视图因此只对中等大小的 diff 开放，hunk 操作按钮的语义不受影响。
+    /// 把一条变更的 diff 填进覆盖层。超过 <see cref="MaxDiffHunkLines"/> 行时退回扁平列表（按视口虚拟化）：
+    /// 嵌套 ItemsControl 不虚拟化，几千行 TextBlock 会把窗口卡住。
+    /// <para>
+    /// 行序列由条目缓存（<see cref="ChangeEntry.SplitRows"/> / <see cref="ChangeEntry.BuildFullRows"/>），
+    /// 切回同一文件不再重建；整份赋值而非逐行 Add，避免每行一次集合通知。
+    /// </para>
     /// </summary>
     private void FillDiffView(ChangeEntry value)
     {
+        var clock = Stopwatch.StartNew();
+        var marks = new List<(string Name, double Ms)>(6);
+        void Mark(string name)
+        {
+            marks.Add((name, clock.Elapsed.TotalMilliseconds));
+            clock.Restart();
+        }
+
         DiffTitle = $"{value.FileName}  ({value.Folder})   +{value.Added} -{value.Removed}";
-        DiffLines.Clear();
-        DiffSplitRows.Clear();
-        DiffHunks.Clear();
+        DiffLanguage = FileViewerViewModel.LanguageOf(value.Path);
+        Mark("meta");
 
         if (!value.DiffReady)
         {
+            ClearDiffCollections();
+            DiffHunks.Clear();
+            DiffShowMarkdown = false;
+            DiffMarkdownText = "";
             DiffDisplayNote = value.Note ?? "正在生成 diff…";
             OnPropertyChanged(nameof(HasDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffSplitRows));
+            ProbeLastDiffFillMs = clock.Elapsed.TotalMilliseconds + SumMarks(marks);
+            ProbeLastDiffFillRows = 0;
+            ProbeLastDiffPhases = string.Join(' ', marks.Select(m => m.Name + '=' + m.Ms.ToString("0.0")));
             return;
         }
 
         // 扁平行视图按需拼出（M6），这里取一次快照给三条路径共享。
         var lines = value.DiffLines;
         var hunkLines = value.Hunks.Sum(h => h.Lines.Count);
+        Mark("lines");
+
+        if (DiffFullFile)
+        {
+            ClearDiffCollections();
+            DiffHunks.Clear();
+            Mark("clear");
+            DiffDisplayNote = ShowFullFile(value);
+            Mark("full");
+            OnPropertyChanged(nameof(HasDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffSplitRows));
+            ProbeLastDiffFillMs = SumMarks(marks);
+            ProbeLastDiffFillRows = DiffFullRows.Count;
+            ProbeLastDiffPhases = string.Join(' ', marks.Select(m => m.Name + '=' + m.Ms.ToString("0.0")));
+            return;
+        }
+
+        DiffShowMarkdown = false;
+        DiffMarkdownText = "";
         if (hunkLines <= MaxDiffHunkLines)
         {
             // hunk 视图：每块可单独审核。行总数有界，卡内行列表不做虚拟化。
-            foreach (var hunk in value.Hunks) DiffHunks.Add(hunk);
-            foreach (var line in lines) DiffLines.Add(line);
+            SyncFullRows([]);
+            Mark("fullRows");
+            SyncDiffLines(lines);
+            Mark("linesSet");
+            if (DiffHunks.Count != value.Hunks.Count ||
+                !ReferenceEquals(DiffHunks.FirstOrDefault(), value.Hunks.FirstOrDefault()))
+            {
+                DiffHunks.Clear();
+                foreach (var hunk in value.Hunks) DiffHunks.Add(hunk);
+            }
+            Mark("hunks");
             DiffDisplayNote = "";
             // 无 hunk（内容无行级差异 / diff 不可用说明行）时卡列表不可见，正文走扁平列表。
-            if (DiffHunks.Count == 0)
-                foreach (var row in DiffSplitRow.Build(lines)) DiffSplitRows.Add(row);
+            SyncSplitRows(DiffHunks.Count == 0 ? value.SplitRows : []);
         }
         else
         {
             // 大 diff：hunk 卡里的行列表无法虚拟化，改用按行虚拟化的扁平列表（PF2）。
-            foreach (var line in lines) DiffLines.Add(line);
-            foreach (var row in DiffSplitRow.Build(lines)) DiffSplitRows.Add(row);
+            SyncFullRows([]);
+            Mark("fullRows");
+            SyncDiffLines(lines);
+            Mark("linesSet");
+            SyncSplitRows(value.SplitRows);
+            Mark("splitRows");
+            if (DiffHunks.Count > 0) DiffHunks.Clear();
             DiffDisplayNote = $"diff 较大：按可视窗口虚拟化渲染（共 {lines.Count} 行）";
         }
+        Mark("rows");
         OnPropertyChanged(nameof(HasDiffHunks));
+        OnPropertyChanged(nameof(ShowDiffHunks));
+        OnPropertyChanged(nameof(ShowDiffSplitRows));
+        Mark("notify");
         Composer.ReanchorAnnotations(value.Path, lines);
+        Mark("anchor");
+        ProbeLastDiffFillMs = SumMarks(marks);
+        ProbeLastDiffFillRows = DiffSplitRows.Count;
+        ProbeLastDiffPhases = string.Join(' ', marks.Select(m => m.Name + '=' + m.Ms.ToString("0.0")));
     }
+
+    private static double SumMarks(List<(string Name, double Ms)> marks) => marks.Sum(m => m.Ms);
+
+    /// <summary>切文件时超过这个行数整份换集合：逐行 Add 到已绑定控件在万行级会明显更慢。</summary>
+    private const int DiffInPlaceRowLimit = 4_000;
+
+    /// <summary>清空三条 diff 行集合（切到加载中 / 空选中 / 整篇 Markdown）。</summary>
+    private void ClearDiffCollections()
+    {
+        DiffLinesSource = null;
+        DiffLines.Clear();
+        DiffSplitRowsSource = null;
+        DiffSplitRows = [];
+        DiffFullRowsSource = null;
+        DiffFullRows = [];
+        OnPropertyChanged(nameof(HasDiffFullRows));
+    }
+
+    private void SyncDiffLines(IReadOnlyList<DiffLine> lines)
+    {
+        if (ReferenceEquals(DiffLinesSource, lines)) return;
+        DiffLinesSource = lines;
+        DiffLines.Clear();
+        foreach (var line in lines) DiffLines.Add(line);
+    }
+
+    private void SyncSplitRows(IReadOnlyList<DiffSplitRow> rows)
+    {
+        if (ReferenceEquals(DiffSplitRowsSource, rows)) return;
+        DiffSplitRowsSource = rows;
+        if (rows.Count > DiffInPlaceRowLimit)
+        {
+            DiffSplitRows = new ObservableCollection<DiffSplitRow>(rows);
+            return;
+        }
+        DiffSplitRows.Clear();
+        foreach (var row in rows) DiffSplitRows.Add(row);
+    }
+
+    private void SyncFullRows(IReadOnlyList<DiffSplitRow> rows)
+    {
+        if (!ReferenceEquals(DiffFullRowsSource, rows))
+        {
+            DiffFullRowsSource = rows;
+            if (rows.Count > DiffInPlaceRowLimit)
+            {
+                DiffFullRows = new ObservableCollection<DiffSplitRow>(rows);
+            }
+            else
+            {
+                DiffFullRows.Clear();
+                foreach (var row in rows) DiffFullRows.Add(row);
+            }
+        }
+        OnPropertyChanged(nameof(HasDiffFullRows));
+    }
+
+    /// <summary>整篇文件视图：普通文本走并排行（未改动行可见），Markdown 走渲染器。返回说明文案。</summary>
+    private string ShowFullFile(ChangeEntry value)
+    {
+        if (IsMarkdownPath(value.Path))
+        {
+            DiffMarkdownText = value.After;
+            DiffMarkdownBasePath = Path.GetDirectoryName(value.Path) ?? "";
+            DiffShowMarkdown = DiffMarkdownText.Length > 0;
+            return DiffShowMarkdown
+                ? "整篇文件 · Markdown 渲染（改动行着色仅在「只看改动」里显示）"
+                : "Markdown 正文为空";
+        }
+
+        SyncFullRows(value.BuildFullRows());
+        DiffShowMarkdown = false;
+        DiffMarkdownText = "";
+        var total = ChangeEntry.SplitLines(value.After).Count;
+        return $"整篇文件（共 {total} 行；未改动行按上下文显示，左右行号连续）";
+    }
+
+    private static bool IsMarkdownPath(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".md" or ".markdown" or ".mdx";
+    }
+
+    [RelayCommand]
+    private void ToggleDiffFullFile() => DiffFullFile = !DiffFullFile;
 
     [RelayCommand]
     private void AcceptDiffHunk(HunkRow? hunk)

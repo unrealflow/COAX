@@ -101,7 +101,9 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, long totalBytes, long limitBytes) => _vm.OnImagesRejected(runtime, text, images, totalBytes, limitBytes);
 
-    public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible) => _vm.OnSendBegin(runtime, text, images, userTurnSeq, revisionEligible);
+    public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible,
+        bool recordInput = true, bool pinBottom = true) =>
+        _vm.OnSendBegin(runtime, text, images, userTurnSeq, revisionEligible, recordInput, pinBottom);
 
     public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) => _vm.CaptureTurnBaselineAsync(runtime, text, userTurn);
 

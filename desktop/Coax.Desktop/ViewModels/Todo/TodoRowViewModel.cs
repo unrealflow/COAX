@@ -49,6 +49,8 @@ public sealed class TodoRowViewModel
         IsTerminal = item.IsTerminal;
         CanRetry = item.Status is TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Paused
                    or TodoStatus.Cancelled;
+        CanStart = item.Status is TodoStatus.Pending or TodoStatus.Paused or TodoStatus.Blocked
+                   or TodoStatus.Failed or TodoStatus.Cancelled;
         CanCancel = item.Status is TodoStatus.Pending or TodoStatus.Running or TodoStatus.Paused;
         CanMove = item.Status is TodoStatus.Pending or TodoStatus.Paused;
         SessionLocalId = item.LocalSessionId ?? "";
@@ -129,6 +131,9 @@ public sealed class TodoRowViewModel
     public bool IsTerminal { get; }
 
     public bool CanRetry { get; }
+
+    /// <summary>可被用户直接启动（待做 / 暂停 / 需你处理）；进行中与已完成不显示启动。</summary>
+    public bool CanStart { get; }
 
     public bool CanCancel { get; }
 

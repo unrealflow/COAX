@@ -738,6 +738,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         // 内存兜底：有回合进行时跳过；空闲且私有提交超过高水位时做一次带 LOH 压缩的 gen2 回收。
         MemoryGuard.Busy = () => _activeSession?.Busy == true || _superRuntime?.Busy == true || ReplayActive;
         MemoryGuard.Start();
+        // 自动化目标 @super：先装 cron 钩子与延迟队列，Super 忙时也能排队。
+        StartSuperDispatchQueue();
         // Super agent 全局会话：enabled 默认 true，启动即恢复本地历史（不自动切表面）。
         StartSuperagentIfEnabled();
         // TODO 监视 / 派发结果观察窗与 Super 的自动拉起解耦：关掉也照常提示。
@@ -1553,10 +1555,97 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>页头 AGENT 下拉的候选：`~/.chatacp/agents.json` 的 `agents` 段（+ 本地覆盖项）。</summary>
     public ObservableCollection<AgentPreset> AgentOptions { get; } = [];
 
+    /// <summary>
+    /// 当前 diff 的扁平行快照（选区命令与注释锚点按它定位）。
+    /// 增量同步进同一个集合：整份换 ItemsSource 会销毁并重建视口里的行容器，
+    /// 比按行追加贵一个数量级（本机实测 5k 行 90ms vs 0.5ms）。同一条目缓存的列表直接跳过。
+    /// </summary>
     public ObservableCollection<DiffLine> DiffLines { get; } = [];
 
-    /// <summary>并排 diff 视图的行序列（扁平列表，hunk 视图不用它）。</summary>
-    public ObservableCollection<DiffSplitRow> DiffSplitRows { get; } = [];
+    /// <summary>
+    /// 并排 diff 视图的行序列（扁平列表，hunk 视图不用它）。
+    /// 大列表整份换成新集合（一次属性变更）；小列表原地同步，保留行容器的复用。
+    /// </summary>
+    public ObservableCollection<DiffSplitRow> DiffSplitRows
+    {
+        get => _diffSplitRows;
+        private set
+        {
+            if (ReferenceEquals(_diffSplitRows, value)) return;
+            _diffSplitRows = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private ObservableCollection<DiffSplitRow> _diffSplitRows = [];
+
+    /// <summary>整篇文件视图的行序列（含未改动行，按需构建）；与 <see cref="DiffSplitRows"/> 互斥。</summary>
+    public ObservableCollection<DiffSplitRow> DiffFullRows
+    {
+        get => _diffFullRows;
+        private set
+        {
+            if (ReferenceEquals(_diffFullRows, value)) return;
+            _diffFullRows = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasDiffFullRows));
+        }
+    }
+
+    private ObservableCollection<DiffSplitRow> _diffFullRows = [];
+
+    /// <summary>已同步进集合的来源列表：同一条目切回来时内容完全一致，无需再次追加。</summary>
+    internal IReadOnlyList<DiffLine>? DiffLinesSource { get; set; }
+
+    internal IReadOnlyList<DiffSplitRow>? DiffSplitRowsSource { get; set; }
+
+    internal IReadOnlyList<DiffSplitRow>? DiffFullRowsSource { get; set; }
+
+    /// <summary>整篇文件视图开关：hunk 视图（只看改动） ↔ 整篇文件（含未改动行）。</summary>
+    [ObservableProperty]
+    private bool _diffFullFile;
+
+    /// <summary>整篇文件视图里 <c>.md</c> 走 Markdown 渲染（此时不显示 DiffFullRows）。</summary>
+    [ObservableProperty]
+    private bool _diffShowMarkdown;
+
+    [ObservableProperty]
+    private string _diffMarkdownText = "";
+
+    [ObservableProperty]
+    private string _diffMarkdownBasePath = "";
+
+    /// <summary>当前 diff 文件的着色语言键（TokenText 逐行走同一个分词器）。</summary>
+    [ObservableProperty]
+    private string _diffLanguage = "";
+
+    public bool HasDiffFullRows => DiffFullFile && !DiffShowMarkdown && DiffFullRows.Count > 0;
+
+    public bool HasDiffLanguage => DiffLanguage.Length > 0;
+
+    /// <summary>标题栏切换钮文案：当前整篇就提示回到改动视图。</summary>
+    public string DiffViewToggleText => DiffFullFile ? "只看改动" : "整篇文件";
+
+    /// <summary>hunk 视图（含 hunk 卡或扁平改动行）在整篇文件模式下隐藏。</summary>
+    public bool ShowDiffHunks => !DiffFullFile && HasDiffHunks;
+
+    public bool ShowDiffSplitRows => !DiffFullFile && !HasDiffHunks;
+
+    partial void OnDiffFullFileChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DiffViewToggleText));
+        if (SelectedDiffFile is { } entry) FillDiffView(entry);
+        else
+        {
+            OnPropertyChanged(nameof(HasDiffFullRows));
+            OnPropertyChanged(nameof(ShowDiffHunks));
+            OnPropertyChanged(nameof(ShowDiffSplitRows));
+        }
+    }
+
+    partial void OnDiffShowMarkdownChanged(bool value) => OnPropertyChanged(nameof(HasDiffFullRows));
+
+    partial void OnDiffLanguageChanged(string value) => OnPropertyChanged(nameof(HasDiffLanguage));
 
     /// <summary>hunk 级视图：每块可单独接受 / 取消接受 / 还原（审核标记，不改 Git index）。</summary>
     public ObservableCollection<HunkRow> DiffHunks { get; } = [];
@@ -1575,9 +1664,17 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>
     /// hunk 卡片视图的行数上限：卡内行列表不做虚拟化，超过后改用按行虚拟化的扁平列表。
-    /// 800 行让单个巨型 hunk 不会在卡片里一次实现几千个行控件。
+    /// 200 行 ≈ 40ms 的首帧，且卡内行不虚拟化：切走时销毁整卡也要几十毫秒。
     /// </summary>
-    private const int MaxDiffHunkLines = 800;
+    private const int MaxDiffHunkLines = 200;
+
+    /// <summary>探针读数：上次 <see cref="FillDiffView"/> 的 UI 线程耗时（不含 git / LCS）。</summary>
+    internal double ProbeLastDiffFillMs { get; private set; }
+
+    internal int ProbeLastDiffFillRows { get; private set; }
+
+    /// <summary>探针读数：上次 <see cref="FillDiffView"/> 各阶段耗时（meta / lines / rows / notify / anchor）。</summary>
+    internal string ProbeLastDiffPhases { get; private set; } = "";
 
     public ObservableCollection<ToolSection> SettingsFacts { get; } = [];
 

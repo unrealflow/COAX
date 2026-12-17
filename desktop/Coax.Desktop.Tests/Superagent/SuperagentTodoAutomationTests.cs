@@ -1,13 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
+using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace Coax.Desktop.Tests.Superagent;
@@ -240,6 +244,109 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
                 .RootElement.Clone()));
         Assert.True(automation["ok"]!.GetValue<bool>());
         Assert.Equal("cron", automation["data"]!["trigger"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ListRecentSessions_Includes_Busy_Unread_And_Status()
+    {
+        _host.RecentSessions.Clear();
+        _host.RecentSessions.Add(new SuperagentRecentSessionInfo("run-1", "正在跑", DateTimeOffset.Parse("2026-12-16T10:00:00Z"),
+            Busy: true, Unread: 0, Status: "running"));
+        _host.RecentSessions.Add(new SuperagentRecentSessionInfo("done-1", "已完成未查看", DateTimeOffset.Parse("2026-12-16T09:00:00Z"),
+            Busy: false, Unread: 3, Status: "unread"));
+
+        var result = Parse(await _tools.ListRecentSessionsAsync("ws", 10));
+        Assert.True(result["ok"]!.GetValue<bool>());
+        var sessions = result["data"]!["sessions"]!.AsArray();
+        Assert.Equal(2, sessions.Count);
+        Assert.True(sessions[0]!["busy"]!.GetValue<bool>());
+        Assert.Equal("running", sessions[0]!["status"]!.GetValue<string>());
+        Assert.Equal(3, sessions[1]!["unread"]!.GetValue<int>());
+        Assert.Equal("unread", sessions[1]!["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Persists_Channels()
+    {
+        var ok = Parse(await _tools.CreateAutomationAsync("ws", "夜间巡检", "汇总会话", "cron", "30 23 * * *",
+            channels: ["qa", "ops", " qa "]));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        Assert.Equal(new[] { "qa", "ops" }, _host.LastAutomationChannels);
+        Assert.Equal(new[] { "qa", "ops" }, ok["data"]!["channels"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Without_Channels_Keeps_Default_Semantics()
+    {
+        var ok = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "cron", "0 9 * * *"));
+        Assert.True(ok["ok"]!.GetValue<bool>());
+        Assert.Null(_host.LastAutomationChannels);
+        Assert.Empty(ok["data"]!["channels"]!.AsArray());
+        Assert.Null(Assert.Single(_host.Automations).Channels);
+    }
+
+    [Fact]
+    public async Task CreateAutomation_Accepts_Super_And_All_Workspaces_Targets()
+    {
+        var super = Parse(await _tools.CreateAutomationAsync(AutomationService.SuperTarget, "Super 巡检", "汇总",
+            "cron", "30 23 * * *", channels: ["qa"]));
+        Assert.True(super["ok"]!.GetValue<bool>());
+        Assert.Equal(AutomationService.SuperTarget, super["data"]!["workspace"]!.GetValue<string>());
+        Assert.Equal(new[] { "qa" }, super["data"]!["channels"]!.AsArray().Select(n => n!.GetValue<string>()));
+
+        var all = Parse(await _tools.CreateAutomationAsync(AutomationService.AllWorkspacesTarget, "全部巡检", "汇总",
+            "cron", "30 23 * * *", channels: ["qa"]));
+        Assert.True(all["ok"]!.GetValue<bool>());
+        Assert.Equal(AutomationService.AllWorkspacesTarget, all["data"]!["workspace"]!.GetValue<string>());
+
+        var turn = Parse(await _tools.CreateAutomationAsync(AutomationService.AllWorkspacesTarget, "全部巡检", "汇总", "turn"));
+        Assert.Equal("AUTOMATION_BAD_ARGS", turn["error"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Automation_Create_Command_Accepts_Channels_Array()
+    {
+        var created = Parse(await _tools.DoAsync("automation.create",
+            JsonDocument.Parse("""{"workspace":"@all","name":"夜间巡检","prompt":"汇总","scheduleKind":"cron","cron":"30 23 * * *","channels":["qa","ops"]}""")
+                .RootElement.Clone()));
+        Assert.True(created["ok"]!.GetValue<bool>());
+        Assert.Equal(new[] { "qa", "ops" }, _host.LastAutomationChannels);
+        Assert.Equal(AutomationService.AllWorkspacesTarget, created["data"]!["workspace"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CreateAutomation_ToolSignature_Resolves_With_SourceGenerated_Json_Context_Only()
+    {
+        // 复刻 NativeAOT：只保留 M.E.AI 的源生成上下文，不带反射回退。
+        // 参数类型必须在该上下文里（IEnumerable<string> 在，string[] 不在），否则创建工具时抛异常。
+        var aotOptions = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions)
+        {
+            TypeInfoResolver = AIJsonUtilities.DefaultOptions.TypeInfoResolverChain[0],
+        };
+        var method = typeof(SuperagentTools).GetMethod(nameof(SuperagentTools.CreateAutomationAsync),
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        var tool = AIFunctionFactory.Create(method!, _tools,
+            new AIFunctionFactoryOptions { SerializerOptions = aotOptions });
+
+        var schema = tool.JsonSchema.GetRawText();
+        Assert.Contains("\"channels\"", schema);
+        Assert.Contains("\"array\"", schema);
+
+        // 再用模型侧的同形态参数（JSON 数组）走一次封送，确认 AOT 上下文能把它解成 IEnumerable<string>。
+        var arguments = new AIFunctionArguments(new Dictionary<string, object?>
+        {
+            ["workspace"] = "ws",
+            ["name"] = "夜间巡检",
+            ["prompt"] = "汇总",
+            ["scheduleKind"] = "cron",
+            ["cron"] = "30 23 * * *",
+            ["channels"] = JsonDocument.Parse("[\"qa\",\"ops\"]").RootElement.Clone(),
+        });
+        var raw = await tool.InvokeAsync(arguments, CancellationToken.None);
+        Assert.NotNull(raw);
+        Assert.Equal(new[] { "qa", "ops" }, _host.LastAutomationChannels);
     }
 
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();

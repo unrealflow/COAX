@@ -908,6 +908,9 @@ public partial class MainWindowViewModel
                     : "选择一种方式登录（ACP authenticate）";
                 ApplyRuntimeStatus(runtime);
             }
+            // 分母兜底：建会话时输入栏先于模型元数据投影（那时分母为 null），而 session/info
+            // 失败一次后该会话不再重问；这里补一次「上报值 ?? 模型窗口」，分母不会一直停在缺省 250000。
+            ApplySessionContextWindow(runtime, runtime.Session!.ContextWindowTokens);
             RefreshSessionTabs();
             AddLog($"会话 {runtime.SessionId} 已建立（{workspace.Cwd}）", "agent");
         });
@@ -1017,7 +1020,8 @@ public partial class MainWindowViewModel
     });
 
     public void OnSendBegin(SessionRuntime runtime, string text,
-        IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible)
+        IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible,
+        bool recordInput = true, bool pinBottom = true)
     {
         // 只有真实用户回合能设复核目标：宿主注入 / 续跑落成 h{n}，不进「用户原话」回退。
         // id 带会话标识：用户回合计号按会话自增，只用 u{seq} 会让不同会话的 u1 撞车。
@@ -1028,20 +1032,23 @@ public partial class MainWindowViewModel
         var source = isUserTurn ? UserRowSource.User : UserRowSource.Host;
         // 只有活动会话的发送才收起当前浮层：后台会话（队列续跑 / 另一工作区）发出去的消息
         // 不该关掉用户正在看的命令面板。
-        if (ReferenceEquals(runtime, _activeSession)) PaletteOpen = false;
+        if (recordInput && ReferenceEquals(runtime, _activeSession)) PaletteOpen = false;
         runtime.Busy = true;
         runtime.TurnStamp++;
         runtime.LastPrompt = text;
         Post(() =>
         {
-            InputHistory.Remember(text);
-            // 草稿按会话清：这条会话的文字已经发出去了，别的会话的草稿不动。
-            runtime.DraftText = "";
+            if (recordInput)
+            {
+                InputHistory.Remember(text);
+                // 草稿按会话清：这条会话的文字已经发出去了，别的会话的草稿不动。
+                runtime.DraftText = "";
+            }
             runtime.StatusPill = "工作中";
             runtime.StatusText = "工作中";
             runtime.StatusState = "running";
             var active = ReferenceEquals(runtime, _activeSession);
-            if (active) InputText = "";
+            if (recordInput && active) InputText = "";
             if (active) ApplyRuntimeStatus(runtime);
             var shown = text;
             runtime.AssistantRow?.FinalizeStreaming();
@@ -1054,6 +1061,7 @@ public partial class MainWindowViewModel
             runtime.TurnAssistantText = "";
             runtime.TurnAssistant.Clear();
             RefreshSessionTabs();
+            if (!pinBottom) return;
             // 发送即重新钉底（ChatACP 在发送时把 following 重新拉起来），上一次浏览位置不再保留。
             // 只对当前会话生效：后台会话的发送不改变用户正在浏览的位置。
             runtime.AtBottom = true;
@@ -1117,7 +1125,7 @@ public partial class MainWindowViewModel
         // 权威值先落到会话上：后台会话结束时也要留着，切回来才能复算。
         runtime.TurnUsage = usage;
         runtime.LiveUsageGate.ObserveFinal(ContextBudget.TurnUsed(usage), Environment.TickCount64);
-        if (ReferenceEquals(runtime, _activeSession)) SetTurnUsage(usage);
+        if (ProjectsToComposer(runtime)) SetTurnUsage(usage);
         if (runtime.AssistantRow is null)
             runtime.Rows.Add(new SystemRow("(本回合无文本输出)"));
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);

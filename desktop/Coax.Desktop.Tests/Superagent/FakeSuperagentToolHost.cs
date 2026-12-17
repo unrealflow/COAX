@@ -40,6 +40,13 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
     /// <summary>自动化写入请求（测试断言用）。</summary>
     public List<string> AutomationWrites { get; } = [];
 
+    /// <summary>最近一次 create_automation 收到的渠道（null 表示未传）。</summary>
+    public IReadOnlyList<string>? LastAutomationChannels { get; private set; }
+
+    /// <summary>list_recent_sessions 的替身数据（可按测试改写）。</summary>
+    public List<SuperagentRecentSessionInfo> RecentSessions { get; } =
+        [new SuperagentRecentSessionInfo("s1", "标题", DateTimeOffset.Parse("2026-12-15T10:00:00Z"))];
+
     private int _created;
 
     /// <summary>与窗口实现同口径：每轮最多 1 个会话。</summary>
@@ -100,7 +107,7 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
         Task.FromResult(sessionId is "s1" or "local-1");
 
     public IReadOnlyList<SuperagentRecentSessionInfo> SuperagentListRecentSessions(string workspace, int limit) =>
-        [new SuperagentRecentSessionInfo("s1", "标题", DateTimeOffset.Parse("2026-12-15T10:00:00Z"))];
+        RecentSessions.Take(Math.Clamp(limit, 1, 20)).ToList();
 
     public IReadOnlyList<SuperagentTodoInfo> SuperagentListTodos(string workspace, string status, int limit) =>
         [new SuperagentTodoInfo("t1", "修登录", "blocked", DateTimeOffset.Parse("2026-12-15T10:00:00Z"), "回合上限")];
@@ -133,14 +140,30 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
     public IReadOnlyList<CronJob> SuperagentListAutomations() => Automations;
 
     public SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
-        string prompt, string trigger, string cron, bool enabled)
+        string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels = null,
+        CronJobAction? action = null)
     {
+        if (AutomationService.IsGlobalTarget(workspace))
+        {
+            LastAutomationChannels = channels;
+            AutomationWrites.Add(trigger + ":" + cron + ":" + name);
+            var globalJob = new CronJob(id, cron, prompt, enabled,
+                enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
+                null, AutomationService.IsAllWorkspacesTarget(workspace)
+                    ? AutomationService.AllWorkspacesTarget
+                    : AutomationService.SuperTarget, name, Trigger: trigger,
+                Channels: channels is { Count: > 0 } ? [.. channels] : null);
+            Automations.Add(globalJob);
+            return new(globalJob, null, null);
+        }
         if (SuperagentResolveWorkspace(workspace) is not { } path)
             return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        LastAutomationChannels = channels;
         AutomationWrites.Add(trigger + ":" + cron + ":" + name);
         var job = new CronJob(id, cron, prompt, enabled,
             enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
-            null, path, name, Trigger: trigger);
+            null, path, name, Trigger: trigger,
+            Channels: channels is { Count: > 0 } ? [.. channels] : null);
         Automations.Add(job);
         return new(job, null, null);
     }

@@ -354,23 +354,32 @@ public sealed class CoaxCommandRegistry
         registry.Register(
             new CoaxCommandDescriptor("automation.create", "新建自动化作业（默认启用、channels=[]）", "automation",
                 [
-                    new("workspace", "string", true, "工作区路径或显示名"),
+                    new("workspace", "string", true, "工作区路径或显示名；@super（仅 cron）/ @all（仅 Primary turn）"),
                     new("name", "string", true, "作业名称"),
-                    new("prompt", "string", true, "触发时发送的提示词"),
+                    new("prompt", "string", false, "触发时发送的提示词（action=prompt 时必填）"),
                     new("scheduleKind", "string", true, "cron / turn"),
                     new("cron", "string", false, "5 段 cron（scheduleKind=cron 时必填）"),
                     new("enabled", "bool", false, "是否启用（默认 true）"),
+                    new("channels", "array", false, "飞书渠道名数组（空 = 全部默认渠道）"),
+                    new("action", "string", false, "prompt / jobToggle（默认 prompt）"),
+                    new("targetJobId", "string", false, "action=jobToggle 时的目标 @all turn 作业 id"),
+                    new("targetEnabled", "bool", false, "action=jobToggle 时 true 打开 / false 关闭"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, ct) =>
             {
                 var workspace = args["workspace"]!.GetValue<string>();
                 var name = args["name"]!.GetValue<string>();
-                var prompt = args["prompt"]!.GetValue<string>();
+                var prompt = Text(args, "prompt") ?? "";
                 var kind = args["scheduleKind"]!.GetValue<string>();
                 var cron = args["cron"] is JsonValue c && c.TryGetValue<string>(out var value) ? value : null;
                 var enabled = args["enabled"] is JsonValue e && e.TryGetValue<bool>(out var flag) ? flag : true;
+                var channels = args["channels"] is JsonArray array
+                    ? array.Select(node => node?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s))
+                        .Select(s => s!).ToList()
+                    : null;
                 return ToResult(await SuperagentTools.CreateAutomationCoreAsync(host, workspace, name, prompt, kind,
-                    cron, enabled, ct).ConfigureAwait(false));
+                    cron, enabled, channels, Text(args, "action"), Text(args, "targetJobId"),
+                    Bool(args, "targetEnabled"), ct).ConfigureAwait(false));
             });
     }
 
@@ -506,6 +515,39 @@ public sealed class CoaxCommandRegistry
                 Text(args, "id"), Text(args, "workspace"), Text(args, "name"), Text(args, "prompt"),
                 Text(args, "cron"), Text(args, "scheduleKind")).ConfigureAwait(false)));
 
+        // ── 通知渠道（飞书） ──
+        registry.Register(
+            new CoaxCommandDescriptor("notification.channels.list", "列出飞书渠道（名称 / 类型 / 端点摘要）", "notification",
+                [], RequiresApproval: false, Destructive: false),
+            (_, _) => Task.FromResult(ToResult(host.NotificationChannelsList())));
+
+        registry.Register(
+            new CoaxCommandDescriptor("notification.channels.upsert", "新增 / 更新飞书渠道（省略字段保持原值）", "notification",
+                [
+                    new("name", "string", true, "渠道名（键）"),
+                    new("domain", "string", false, "feishu / lark"),
+                    new("webhook", "string", false, "Webhook 地址"),
+                    new("signSecret", "string", false, "Webhook 签名密钥"),
+                    new("chatId", "string", false, "群 chatId"),
+                    new("appId", "string", false, "OpenAPI appId"),
+                    new("appSecret", "string", false, "OpenAPI appSecret"),
+                    new("enabled", "bool", false, "启用状态"),
+                ], RequiresApproval: true, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.NotificationChannelUpsert(
+                Text(args, "name")!, Text(args, "domain"), Text(args, "webhook"), Text(args, "signSecret"),
+                Text(args, "chatId"), Text(args, "appId"), Text(args, "appSecret"), Bool(args, "enabled")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("notification.channels.delete", "删除飞书渠道", "notification",
+                [new("name", "string", true, "渠道名")], RequiresApproval: true, Destructive: true),
+            (args, _) => Task.FromResult(ToResult(host.NotificationChannelDelete(Text(args, "name")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("notification.channels.test", "向指定飞书渠道发测试卡片", "notification",
+                [new("name", "string", true, "渠道名")], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.NotificationChannelTestAsync(Text(args, "name")!)
+                .ConfigureAwait(false)));
+
         // ── 工作流 ──
         registry.Register(
             new CoaxCommandDescriptor("workflow.list", "列出脚本库（名称 / 存储 / 状态）", "workflow",
@@ -621,7 +663,7 @@ public sealed class CoaxCommandRegistry
                 Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))));
 
         registry.Register(
-            new CoaxCommandDescriptor("todo.delete", "删除 TODO", "todo",
+            new CoaxCommandDescriptor("todo.delete", "删除 TODO（任意状态，含已完成 / 待做 / 阻塞）", "todo",
                 [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
                 RequiresApproval: false, Destructive: true),
             (args, _) => Task.FromResult(ToResult(host.TodoDelete(

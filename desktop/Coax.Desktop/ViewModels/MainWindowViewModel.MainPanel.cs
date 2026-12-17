@@ -24,7 +24,7 @@ public sealed partial class MainWindowViewModel
     public bool DetailsPanelVisible => DetailsOpen && !MainPanelActive;
 
     /// <summary>
-    /// 主面板统一入口：TODO 与自动化互斥；Conversation 收口两个页面（停刷新计时器）。
+    /// 主面板统一入口：TODO / 自动化 / 通知渠道互斥；Conversation 收口所有页面（停刷新计时器）。
     /// 打开页面同时收起浮层与右栏拾取器，避免浮层压在页面之上。
     /// </summary>
     public void ShowMainPanel(MainPanel panel)
@@ -42,6 +42,11 @@ public sealed partial class MainWindowViewModel
                 EnsureAutomationPage();
                 _state.TodoPage?.ClosePage();
                 break;
+            case MainPanel.Channels:
+                EnsureNotificationChannelsPage();
+                _state.TodoPage?.ClosePage();
+                AutomationPage?.ClosePage();
+                break;
             case MainPanel.Conversation:
                 _state.TodoPage?.ClosePage();
                 AutomationPage?.ClosePage();
@@ -57,6 +62,7 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(DetailsPanelVisible));
             OnPropertyChanged(nameof(TodoPageOpen));
             OnPropertyChanged(nameof(AutomationPageOpen));
+            OnPropertyChanged(nameof(ChannelsPageOpen));
         }
 
         if (panel == MainPanel.Conversation) return;

@@ -51,6 +51,13 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     /// </summary>
     public SessionRuntime? ChatSurface => _superSurfaceActive ? _superRuntime : _activeSession;
 
+    /// <summary>
+    /// 这个运行时的用量 / 状态是否该投影到输入栏与页头：只认中栏正在显示的表面。
+    /// 工作区会话在 Super 表面下继续收流，但它的用量 / 分母不能写进同一个环，
+    /// 否则两路数据互相覆盖，环与标题来回跳。
+    /// </summary>
+    private bool ProjectsToComposer(SessionRuntime runtime) => ReferenceEquals(runtime, ChatSurface);
+
     /// <summary>中栏表面是否是 Super 全局会话。</summary>
     public bool IsSuperSurface => _superSurfaceActive;
 
@@ -107,6 +114,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             catalog: SuperagentProbeInjection.CatalogProvider,
             clientFactory: SuperagentProbeInjection.ClientFactoryProvider,
             streamed: OnSuperStreamed);
+        // 回合结束立刻补一次延迟派发出队尝试（设计文档 2026-12-16 §4.2）。
+        _superSession.TurnEnded += OnSuperTurnEnded;
         runtime.StatusText = _superSession.Available
             ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · 全局会话")
             : "Super agent · 模型未配置";
@@ -568,12 +577,32 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         string workspace, int limit)
     {
         var page = SessionDiscovery.ListSessions(workspace, null);
+        // 未读数与忙标记只在已打开会话的运行时里：跨驻留工作区按会话 id 找。
+        IEnumerable<SessionRuntime> sessions;
+        if (Host?.Residents.TryGetValue(workspace, out var resident) == true) sessions = resident.Sessions;
+        else if (string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), workspace, StringComparison.OrdinalIgnoreCase))
+            sessions = _state.Sessions;
+        else sessions = [];
+        var runtimes = sessions
+            .Where(r => !string.IsNullOrEmpty(r.SessionId) || !string.IsNullOrEmpty(r.LoadingSessionId))
+            .ToList();
         return page.Sessions
             .Take(Math.Clamp(limit, 1, 20))
-            .Select(s => new SuperagentRecentSessionInfo(
-                s.SessionId,
-                string.IsNullOrWhiteSpace(s.Title) ? s.SessionId : s.Title,
-                DateTimeOffset.TryParse(s.UpdatedAt ?? s.CreatedAt, out var at) ? at : DateTimeOffset.MinValue))
+            .Select(s =>
+            {
+                var runtime = runtimes.FirstOrDefault(r =>
+                    string.Equals(r.SessionId, s.SessionId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(r.LoadingSessionId, s.SessionId, StringComparison.OrdinalIgnoreCase));
+                var busy = runtime?.Busy == true;
+                var unread = runtime?.Unread ?? 0;
+                return new SuperagentRecentSessionInfo(
+                    s.SessionId,
+                    string.IsNullOrWhiteSpace(s.Title) ? s.SessionId : s.Title,
+                    DateTimeOffset.TryParse(s.UpdatedAt ?? s.CreatedAt, out var at) ? at : DateTimeOffset.MinValue,
+                    busy,
+                    unread,
+                    busy ? "running" : unread > 0 ? "unread" : "idle");
+            })
             .ToList();
     }
 
@@ -649,15 +678,20 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     IReadOnlyList<CronJob> ISuperagentToolHost.SuperagentListAutomations() => AutomationService.AllJobs;
 
     SuperagentAutomationWriteResult ISuperagentToolHost.SuperagentCreateAutomation(string workspace, string id,
-        string name, string prompt, string trigger, string cron, bool enabled)
+        string name, string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels,
+        CronJobAction? action)
     {
-        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path)
-            return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        string path;
+        if (AutomationService.IsSuperTarget(workspace)) path = AutomationService.SuperTarget;
+        else if (AutomationService.IsAllWorkspacesTarget(workspace)) path = AutomationService.AllWorkspacesTarget;
+        else if (AutomationService.IsControlTarget(workspace)) path = AutomationService.ControlTarget;
+        else if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is { } resolved) path = resolved;
+        else return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         try
         {
-            // 本批不暴露 task / script / precheck / channels / reuseSession：默认 channels=[]。
+            // 渠道随作业落盘；空数组沿用「全部默认渠道」语义。
             var job = AutomationService.UpsertJob(id, name, cron, prompt, path, enabled,
-                trigger: trigger, channels: []);
+                trigger: trigger, channels: channels, action: action);
             return new(job, null, null);
         }
         catch (Exception ex)

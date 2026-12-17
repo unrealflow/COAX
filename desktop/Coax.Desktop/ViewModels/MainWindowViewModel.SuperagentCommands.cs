@@ -201,6 +201,14 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             : scheduleKind.Trim().ToLowerInvariant();
         if (trigger is not ("cron" or "turn"))
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind 只能是 cron 或 turn"));
+        if (AutomationService.IsAllWorkspacesTarget(job.Workspace) && trigger != "turn")
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@all 只支持 Primary 回合触发"));
+        if (AutomationService.IsSuperTarget(job.Workspace) && trigger != "cron")
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@super 只支持定时触发"));
+        if (job.Action is not null && trigger != "cron")
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "启停作业只支持定时触发"));
+        if (AutomationService.ValidateCrossWorkspaceScript(job.Workspace, job.Script) is { } scriptError)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_SCRIPT_PATH", scriptError));
         var newName = string.IsNullOrWhiteSpace(name) ? job.Name : name.Trim();
         var newPrompt = prompt ?? job.Prompt;
         if (newName.Length == 0) return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "name 不能为空"));
@@ -219,7 +227,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             var updated = AutomationService.UpsertJob(job.Id, newName, trigger == "turn" ? "" : newCron, newPrompt,
                 job.Workspace, enabled ?? job.Enabled, job.Precheck, job.ReuseSession, job.MissedRunGraceMinutes,
                 trigger, job.Task, job.Script, job.Input, job.Channels, job.RunAgent, job.AgentPrompt,
-                job.AgentTimeoutMs);
+                job.AgentTimeoutMs, job.Action);
             return Task.FromResult(SuperagentOutcome.Ok(AutomationJson(updated)));
         }
         catch (Exception ex)

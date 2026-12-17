@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -94,6 +95,26 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
         Assert.Equal("UNKNOWN_PARAM: extra", selection.Error);
     }
 
+    [Fact]
+    public async Task Todo_Delete_Stays_Reachable_For_Done_Items()
+    {
+        var registry = Registry(out var host);
+        var descriptor = Assert.Single(registry.Describe("todo"), entry => entry.Name == "todo.delete");
+        Assert.True(descriptor.Destructive);
+        Assert.Contains("已完成", descriptor.Description);
+
+        var seen = new List<string>();
+        host.TodoDeleteHandler = (workspace, id) =>
+        {
+            seen.Add(workspace + "/" + id);
+            return SuperagentOutcome.Ok(new JsonObject { ["id"] = id, ["deleted"] = true });
+        };
+        var result = await registry.ExecuteAsync("todo.delete",
+            new JsonObject { ["workspace"] = "ws", ["id"] = "t-done" }, approved: false, CancellationToken.None);
+        Assert.True(result.Ok);
+        Assert.Equal(["ws/t-done"], seen);
+    }
+
     private CoaxCommandRegistry Registry(out NotFoundCommandHost host)
     {
         host = new NotFoundCommandHost();
@@ -127,6 +148,11 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
         public Task<SuperagentOutcome> AutomationRunAsync(string id, string? workspace) => Async();
         public Task<SuperagentOutcome> AutomationValidateAsync(string? id, string? workspace, string? name,
             string? prompt, string? cron, string? scheduleKind) => Async();
+        public SuperagentOutcome NotificationChannelsList() => Sync();
+        public SuperagentOutcome NotificationChannelUpsert(string name, string? domain, string? webhook,
+            string? signSecret, string? chatId, string? appId, string? appSecret, bool? enabled) => Sync();
+        public SuperagentOutcome NotificationChannelDelete(string name) => Sync();
+        public Task<SuperagentOutcome> NotificationChannelTestAsync(string name) => Async();
         public SuperagentOutcome WorkflowList(string? workspace, string? storage, string? filter) => Sync();
         public Task<SuperagentOutcome> WorkflowRunAsync(string? workspace, string name, string? input) => Async();
         public Task<SuperagentOutcome> WorkflowWaitAsync(string? workspace, string name, int timeoutMs) => Async();
@@ -139,7 +165,10 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
         public SuperagentOutcome WorkflowValidate(string? workspace, string name, bool deep) => Sync();
         public SuperagentOutcome TodoEdit(string workspace, string id, string? title, string? body,
             string? acceptance, string? checksJson, int? order) => Sync();
-        public SuperagentOutcome TodoDelete(string workspace, string id) => Sync();
+        public SuperagentOutcome TodoDelete(string workspace, string id) =>
+            TodoDeleteHandler is { } handler ? handler(workspace, id) : Sync();
+        /// <summary>只为命令面测试：默认任何 handler 调用都视为测试写错。</summary>
+        public Func<string, string, SuperagentOutcome>? TodoDeleteHandler { get; set; }
         public SuperagentOutcome TodoPause(string workspace, string id, string? reason) => Sync();
         public SuperagentOutcome TodoResume(string workspace, string id) => Sync();
         public SuperagentOutcome TodoCancel(string workspace, string id) => Sync();

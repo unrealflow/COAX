@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Coax.Desktop.Services.Notifications;
 
 namespace Coax.Desktop.Services;
 
@@ -19,7 +20,8 @@ public sealed record CronJob(
     string? Precheck = null, bool ReuseSession = false, int MissedRunGraceMinutes = 0,
     string Trigger = "cron", string? Task = null, string? Script = null,
     string Input = "", IReadOnlyList<string>? Channels = null,
-    bool RunAgent = false, string? AgentPrompt = null, int? AgentTimeoutMs = null)
+    bool RunAgent = false, string? AgentPrompt = null, int? AgentTimeoutMs = null,
+    CronJobAction? Action = null)
 {
     /// <summary>脚本跑完后是否把日志路径交给 agent 分析（<see cref="CronAgentChannel"/>）。</summary>
     public bool HasAgentSegment => CronAgentPrompt.ShouldRun(RunAgent, AgentPrompt);
@@ -35,6 +37,47 @@ public sealed record CronJob(
                 ? "primaryOutput"
                 : "none";
 }
+
+/// <summary>
+/// 到点执行的动作（2026-12-17）：任务 2 / 3 用 <c>jobToggle</c> 直接启停任务 1。
+/// 不跑脚本、不开 agent 回合；首版只接受 <c>jobToggle</c>。
+/// </summary>
+public sealed record CronJobAction(string Kind, string TargetId, bool Enabled)
+{
+    public const string JobToggle = "jobToggle";
+
+    public static CronJobAction? Parse(JsonNode? node)
+    {
+        if (node is not JsonObject o) return null;
+        var kind = o["kind"] is JsonValue kv && kv.TryGetValue<string>(out var k) ? k : null;
+        if (string.IsNullOrWhiteSpace(kind)) return null;
+        var target = o["targetId"] is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+        var enabled = o["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var flag) && flag;
+        return new CronJobAction(kind.Trim(), target?.Trim() ?? "", enabled);
+    }
+
+    public JsonObject ToJson() => new()
+    {
+        ["kind"] = Kind,
+        ["targetId"] = TargetId,
+        ["enabled"] = Enabled,
+    };
+}
+
+/// <summary>目标为 Super agent 的一次到点派发的去向。</summary>
+public enum CronSuperOutcome
+{
+    /// <summary>已在 Super 会话开了一轮回合。</summary>
+    Sent,
+
+    /// <summary>Super 正在跑回合 / 暂未接受：已进入延迟派发队列。</summary>
+    Queued,
+
+    /// <summary>无窗口宿主 / 模型未就绪 / 提示词为空：本拍到点放弃。</summary>
+    Unavailable,
+}
+
+public sealed record CronSuperDispatch(CronSuperOutcome Outcome, string? Reason = null);
 
 /// <summary>一次被跳过的 cron 投递（F6：precheck 非零 / 错过宽限），供面板与日志展示。</summary>
 public sealed record CronSkipRecord(string JobId, string Workspace, string Reason, DateTimeOffset At);
@@ -67,6 +110,52 @@ public sealed class AutomationService : IAsyncDisposable
     private static readonly List<WeakReference<AutomationService>> CronOwners = [];
     private static Timer? CronTimer;
     private static bool CronLoaded;
+
+    /// <summary>自动化目标直选 Super Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
+    public const string SuperTarget = "@super";
+
+    /// <summary>所有工作区的 sentinel：只用于 Primary turn 作业（2026-12-17 决策）。</summary>
+    public const string AllWorkspacesTarget = "@all";
+
+    /// <summary>全局控制作业（启停其它作业）的内部 sentinel；界面不显示工作区。</summary>
+    public const string ControlTarget = "@control";
+
+    /// <summary>目标是否是 Super agent（大小写不敏感，忽略尾部分隔符）。</summary>
+    public static bool IsSuperTarget(string? workspace) =>
+        !string.IsNullOrWhiteSpace(workspace) &&
+        string.Equals(workspace.Trim().TrimEnd('\\', '/'), SuperTarget, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>目标是否是「所有工作区」（仅 Primary turn 有效）。</summary>
+    public static bool IsAllWorkspacesTarget(string? workspace) =>
+        !string.IsNullOrWhiteSpace(workspace) &&
+        string.Equals(workspace.Trim().TrimEnd('\\', '/'), AllWorkspacesTarget, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>目标是否是全局控制作业（启停其它作业）。</summary>
+    public static bool IsControlTarget(string? workspace) =>
+        !string.IsNullOrWhiteSpace(workspace) &&
+        string.Equals(workspace.Trim().TrimEnd('\\', '/'), ControlTarget, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>跨工作区目标：只含 @all（Primary turn）。</summary>
+    public static bool IsCrossWorkspaceTarget(string? workspace) => IsAllWorkspacesTarget(workspace);
+
+    /// <summary>
+    /// 跨工作区作业的脚本路径校验：相对路径会随触发工作区变化，只允许绝对路径。
+    /// 返回 null 表示通过；否则返回可直接展示的错误文案。
+    /// </summary>
+    public static string? ValidateCrossWorkspaceScript(string? workspace, string? script)
+    {
+        if (string.IsNullOrWhiteSpace(script) || !IsCrossWorkspaceTarget(workspace)) return null;
+        var path = script.Trim();
+        return Path.IsPathFullyQualified(path)
+            ? null
+            : "跨工作区作业的 script 必须是绝对路径（例如 D:\\repo\\scripts\\primary-output.ps1）";
+    }
+
+    /// <summary>到点是否交给 Super 回合派发（只剩 @super）。</summary>
+    public static bool IsGlobalTarget(string? workspace) => IsSuperTarget(workspace);
+
+    /// <summary>cron 目标为 Super 时的派发去向（窗口注入；生产只有一个窗口）。</summary>
+    public static Func<CronJob, CancellationToken, Task<CronSuperDispatch>>? SuperTurn { get; set; }
 
     private readonly string _cwd;
     private readonly Action<string>? _log;
@@ -106,8 +195,9 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>该实例是否负责这条作业（作业未标工作区时按「本工作区」显示）。</summary>
     private bool Owns(CronJob job) =>
-        string.IsNullOrEmpty(job.Workspace)
-        || string.Equals(Normalize(job.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase);
+        !IsGlobalTarget(job.Workspace)
+        && (string.IsNullOrEmpty(job.Workspace)
+            || string.Equals(Normalize(job.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>任务执行器（<c>.vscode/tasks.json</c> 的 shell/process 任务；面板直接驱动）。</summary>
     public TaskRunner Tasks => _tasks;
@@ -146,6 +236,7 @@ public sealed class AutomationService : IAsyncDisposable
             job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron, _log) : null, last, Normalize(_cwd));
             if (index >= 0) CronJobs[index] = job;
             else CronJobs.Add(job);
+            DeletedKeys.Remove(CronKey(job));
             PersistLocked();
         }
         NotifyOwners();
@@ -158,8 +249,13 @@ public sealed class AutomationService : IAsyncDisposable
         lock (CronGate)
         {
             EnsureCronLoadedLocked();
+            var keys = CronJobs.Where(j => j.Id == id && Owns(j)).Select(CronKey).ToList();
             removed = CronJobs.RemoveAll(j => j.Id == id && Owns(j)) > 0;
-            if (removed) PersistLocked();
+            if (removed)
+            {
+                foreach (var key in keys) DeletedKeys.Add(key);
+                PersistLocked();
+            }
         }
         if (removed) NotifyOwners();
         return removed;
@@ -185,8 +281,10 @@ public sealed class AutomationService : IAsyncDisposable
         bool enabled = true, string? precheck = null, bool reuseSession = false, int missedRunGraceMinutes = 0,
         string trigger = "cron", string? task = null, string? script = null, string input = "",
         IReadOnlyList<string>? channels = null, bool runAgent = false, string? agentPrompt = null,
-        int? agentTimeoutMs = null)
+        int? agentTimeoutMs = null, CronJobAction? action = null)
     {
+        if (ValidateCrossWorkspaceScript(workspace, script) is { } scriptError)
+            throw new ArgumentException(scriptError, nameof(script));
         CronJob job;
         lock (CronGate)
         {
@@ -206,9 +304,11 @@ public sealed class AutomationService : IAsyncDisposable
                 channels is { Count: > 0 } ? [.. channels] : null,
                 runAgent,
                 string.IsNullOrWhiteSpace(agentPrompt) ? null : agentPrompt,
-                agentTimeoutMs is { } t && t > 0 ? t : null);
+                agentTimeoutMs is { } t && t > 0 ? t : null,
+                action);
             if (index >= 0) CronJobs[index] = job;
             else CronJobs.Add(job);
+            DeletedKeys.Remove(CronKey(job));
             PersistLocked();
         }
         NotifyOwners();
@@ -225,7 +325,12 @@ public sealed class AutomationService : IAsyncDisposable
             var target = Normalize(workspace);
             removed = CronJobs.RemoveAll(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase)) > 0;
-            if (removed) PersistLocked();
+            if (removed)
+            {
+                // 写盘时会重新读磁盘合并；不记墓碑的话，刚删掉的作业会被磁盘副本加回来。
+                DeletedKeys.Add(target + "|" + id);
+                PersistLocked();
+            }
         }
         if (removed) NotifyOwners();
         return removed;
@@ -267,6 +372,31 @@ public sealed class AutomationService : IAsyncDisposable
             PersistLocked();
         }
         NotifyOwners();
+        if (fired.Action is { } action) { _ = Task.Run(() => ApplyJobAction(fired, action)); return true; }
+        if (IsAllWorkspacesTarget(fired.Workspace) && !fired.IsTurn) return false;
+        if (fired.IsTurn && IsAllWorkspacesTarget(fired.Workspace))
+        {
+            AutomationService? primaryOwner = null;
+            lock (CronGate)
+            {
+                foreach (var reference in CronOwners)
+                {
+                    if (reference.TryGetTarget(out var candidate) && candidate.LastPrimaryOutput is not null)
+                    {
+                        primaryOwner = candidate;
+                        break;
+                    }
+                }
+            }
+            if (primaryOwner is null) return false;
+            _ = primaryOwner.FireTurnJobAsync(fired);
+            return true;
+        }
+        if (IsGlobalTarget(fired.Workspace))
+        {
+            _ = Task.Run(() => DispatchSuperAsync(fired));
+            return true;
+        }
         var owner = OwnerFor(fired);
         if (owner is null) return false;
         if (fired.IsTurn)
@@ -367,6 +497,22 @@ public sealed class AutomationService : IAsyncDisposable
         NotifyOwners();
         foreach (var job in fired)
         {
+            // 启停作业动作不依赖工作区 / agent：全局执行，不参与 @super / @all 的派发匹配。
+            if (job.Action is { } action)
+            {
+                _ = Task.Run(() => ApplyJobAction(job, action));
+                continue;
+            }
+            if (IsAllWorkspacesTarget(job.Workspace) && !job.IsTurn)
+            {
+                RecordSkip(job, "@all 只支持 Primary 触发");
+                continue;
+            }
+            if (IsGlobalTarget(job.Workspace))
+            {
+                _ = Task.Run(() => DispatchSuperAsync(job));
+                continue;
+            }
             var owner = OwnerFor(job);
             if (owner is null)
             {
@@ -391,6 +537,47 @@ public sealed class AutomationService : IAsyncDisposable
             }
             Dispatch(owner, job);
         }
+    }
+
+    /// <summary>Super 目标到点：交给窗口注入的 Hook；本方法只做日志与跳过记录。</summary>
+    private static async Task DispatchSuperAsync(CronJob job)
+    {
+        if (SuperTurn is not { } hook)
+        {
+            RecordSkip(job, "Super agent 通道未就绪（无窗口宿主）");
+            return;
+        }
+        try
+        {
+            var result = await hook(job, CancellationToken.None).ConfigureAwait(false);
+            switch (result.Outcome)
+            {
+                case CronSuperOutcome.Sent:
+                    LogOwners($"[automation] cron {job.Id} 到点 → Super agent 已开回合");
+                    break;
+                case CronSuperOutcome.Queued:
+                    LogOwners($"[automation] cron {job.Id} 到点 → Super agent 忙，已排队");
+                    break;
+                default:
+                    RecordSkip(job, result.Reason ?? "Super agent 未就绪");
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordSkip(job, "Super agent 派发异常：" + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>延迟队列丢弃条目（过期 / 超上限）时上报，自动化面板的跳过记录可见。</summary>
+    public static void ReportSuperSkip(string jobId, string reason)
+    {
+        lock (CronGate)
+        {
+            SkipLog.Add(new CronSkipRecord(jobId, SuperTarget, reason, DateTimeOffset.Now));
+            if (SkipLog.Count > SkipLogLimit) SkipLog.RemoveRange(0, SkipLog.Count - SkipLogLimit);
+        }
+        LogOwners($"[automation] cron {jobId} 跳过：{reason}");
     }
 
     /// <summary>有 task / script 的 cron 作业跑脚本；否则维持提醒。</summary>
@@ -437,7 +624,7 @@ public sealed class AutomationService : IAsyncDisposable
         lock (CronGate)
         {
             EnsureCronLoadedLocked();
-            jobs = CronJobs.Where(j => j.Enabled && j.IsTurn && Owns(j)).ToList();
+            jobs = CronJobs.Where(j => j.Enabled && j.IsTurn && (Owns(j) || IsAllWorkspacesTarget(j.Workspace))).ToList();
         }
         if (jobs.Count == 0) return;
 
@@ -469,9 +656,51 @@ public sealed class AutomationService : IAsyncDisposable
         return ExecuteTurnJobAsync(job, last?.Text ?? "", last?.TurnId ?? 0, last?.SessionId);
     }
 
+    /// <summary>执行启停作业动作：不跑 task / script / agent，只切换目标作业的 enabled。</summary>
+    private static void ApplyJobAction(CronJob job, CronJobAction action)
+    {
+        try
+        {
+            if (!string.Equals(action.Kind, CronJobAction.JobToggle, StringComparison.OrdinalIgnoreCase))
+            {
+                LogOwners($"[automation] {job.Id} 动作类型不受支持：{action.Kind}");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(action.TargetId)
+                || string.Equals(action.TargetId, job.Id, StringComparison.Ordinal))
+            {
+                LogOwners($"[automation] {job.Id} 启停目标无效：{action.TargetId}");
+                return;
+            }
+            CronJob? target;
+            lock (CronGate)
+            {
+                EnsureCronLoadedLocked();
+                target = CronJobs.FirstOrDefault(j => string.Equals(j.Id, action.TargetId, StringComparison.Ordinal)
+                    && IsAllWorkspacesTarget(j.Workspace));
+            }
+            if (target is null)
+            {
+                LogOwners($"[automation] {job.Id} 启停目标不存在：{action.TargetId}");
+                return;
+            }
+            SetJobEnabled(target.Id, target.Workspace, action.Enabled);
+            LogOwners($"[automation] {job.Id} 已{(action.Enabled ? "启用" : "停用")}作业 {target.Id}");
+        }
+        catch (Exception ex)
+        {
+            LogOwners($"[automation] {job.Id} 启停动作失败：{ex.GetType().Name}");
+        }
+    }
+
     /// <summary>cron 到点的脚本作业；<c>input=primaryOutput</c> 时喂最近一次 Primary 输出。</summary>
     public Task ExecuteCronJobAsync(CronJob job)
     {
+        if (job.Action is { } action)
+        {
+            ApplyJobAction(job, action);
+            return Task.CompletedTask;
+        }
         var primary = job.EffectiveInput == "primaryOutput" ? LastPrimaryOutput?.Text : null;
         return ExecuteJobAsync(job, primary, null, null);
     }
@@ -481,7 +710,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// 执行作业目标（tasks.json label 或脚本命令），喂入参、写验证日志，完成后按结果推送飞书卡片。
-    /// 没有 task / script 的 turn 作业维持提醒语义（<see cref="JobFired"/>）。
+    /// 没有 task / script 的 turn 作业：有渠道或 <c>@all</c> 时直接推 Primary 输出，否则维持提醒语义。
     /// </summary>
     private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId)
     {
@@ -489,7 +718,18 @@ public sealed class AutomationService : IAsyncDisposable
         var hasScript = !string.IsNullOrWhiteSpace(job.Script);
         if (!hasTask && !hasScript)
         {
-            if (turnId is not null) Fire(this, job);
+            // Primary 全工作区推送：无脚本时直接推回答段；空渠道 = 全部启用渠道。
+            if (turnId is not null
+                && (job.Channels is { Count: > 0 } || IsAllWorkspacesTarget(job.Workspace))
+                && !string.IsNullOrWhiteSpace(primaryText))
+            {
+                await DispatchCardAsync(job, FeishuCardStatus.Passed, primaryText!, null, sessionId, turnId, 0)
+                    .ConfigureAwait(false);
+            }
+            else if (turnId is not null)
+            {
+                Fire(this, job);
+            }
             return;
         }
 
@@ -625,6 +865,18 @@ public sealed class AutomationService : IAsyncDisposable
             : $"[automation] {job.Id} 飞书卡片未推送：{result.Error}");
     }
 
+    /// <summary>
+    /// 按作业声明的渠道推一张卡片（Super / 跨工作区回合复用）。
+    /// 走 <see cref="FeishuCard.SendAsync"/> 的三路投递；返回结果供调用方记日志。
+    /// </summary>
+    public static Task<FeishuPushResult> PushCardAsync(CronJob job, FeishuCardStatus status, string body,
+        IReadOnlyList<string>? meta = null) =>
+        FeishuCard.SendAsync(new FeishuCardOptions(
+            JobName: string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name,
+            Status: status,
+            FinalText: body,
+            Meta: meta), job.Channels);
+
     /// <summary>卡片脚注用工作区相对路径（正斜杠），不暴露机器路径前缀。</summary>
     private string? DisplayPath(string? path)
     {
@@ -710,6 +962,10 @@ public sealed class AutomationService : IAsyncDisposable
 
     private static string Normalize(string path)
     {
+        // Super / 所有工作区 / 控制作业目标是 sentinel，不是路径：原样返回。
+        if (IsSuperTarget(path)) return SuperTarget;
+        if (IsAllWorkspacesTarget(path)) return AllWorkspacesTarget;
+        if (IsControlTarget(path)) return ControlTarget;
         try { return Path.GetFullPath(path).TrimEnd('\\', '/'); }
         catch (Exception) { return path.TrimEnd('\\', '/'); }
     }
@@ -778,7 +1034,8 @@ public sealed class AutomationService : IAsyncDisposable
                     Str(o, "agentPrompt"),
                     o["agentTimeoutMs"] is JsonValue tv && tv.TryGetValue<int>(out var timeoutMs) && timeoutMs > 0
                         ? timeoutMs
-                        : null));
+                        : null,
+                    CronJobAction.Parse(o["action"])));
             }
             return list;
         }
@@ -804,7 +1061,12 @@ public sealed class AutomationService : IAsyncDisposable
             for (var attempt = 1; ; attempt++)
             {
                 var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
-                foreach (var job in ReadDiskJobsLocked()) byKey[CronKey(job)] = job;
+                foreach (var job in ReadDiskJobsLocked())
+                {
+                    var key = CronKey(job);
+                    if (DeletedKeys.Contains(key)) continue;
+                    byKey[key] = job;
+                }
                 foreach (var job in CronJobs) byKey[CronKey(job)] = job;
 
                 var diskRev = ReadDiskRevLocked();
@@ -837,6 +1099,7 @@ public sealed class AutomationService : IAsyncDisposable
                         ["runAgent"] = job.RunAgent ? true : null,
                         ["agentPrompt"] = job.AgentPrompt,
                         ["agentTimeoutMs"] = job.AgentTimeoutMs,
+                        ["action"] = job.Action?.ToJson(),
                     });
                 }
 
@@ -846,9 +1109,14 @@ public sealed class AutomationService : IAsyncDisposable
 
                 // 换名后再读版次：无 rev 的覆盖、文件被删、读取失败都算冲突，重新合并。
                 var after = ReadDiskRevLocked();
-                if (after == rev) return;
+                if (after == rev)
+                {
+                    DeletedKeys.Clear();
+                    return;
+                }
                 if (attempt >= maxAttempts)
                 {
+                    DeletedKeys.Clear();
                     LogOwners($"[automation] cron.json 写入后版次不一致（diskRev={after} expected={rev}），保留本次内容");
                     return;
                 }
@@ -867,6 +1135,9 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>共享 cron 文件的版次（本地最后读到 / 写下的值）。</summary>
     private static long CronRev;
+
+    /// <summary>已从内存删除、等待写盘时从磁盘合并里剔除的键（workspace|id）。</summary>
+    private static readonly HashSet<string> DeletedKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private static long ReadDiskRevLocked()
     {
@@ -1108,7 +1379,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// 推送一张信息卡（面板「飞书推送」按钮 / automation 测试用）。
-    /// 渠道走 <c>automation.channels</c>，缺省回退到 <c>automation.feishuWebhook</c> / <c>feishu.webhook</c>。
+    /// 渠道走 <c>~/.chatacp/coax-channels.jsonc</c>（COAX 独立配置，不读 agents.json）。
     /// 任何失败返回 false，绝不抛；日志不出现 webhook / appSecret。
     /// </summary>
     public async Task<bool> PushFeishuAsync(string title, string body, CancellationToken ct = default)

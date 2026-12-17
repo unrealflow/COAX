@@ -216,8 +216,8 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Equal("用量模型", first!.ModelId);
         Assert.Equal(160, first.InputTokens);
         Assert.Equal(20, first.OutputTokens);
-        // 总 tokens 按 ACP 口径取输入 + 输出（120+30+10 = 160，再加输出 20）。
-        Assert.Equal(180, first.TotalTokens);
+        // 上下文口径：环的分子 = 最后一次调用的 prompt（120+30+10 = 160），不含输出。
+        Assert.Equal(160, first.TotalTokens);
         Assert.Equal(30, first.CachedReadTokens);
         Assert.Equal(1, first.Session!.ModelCalls);
         Assert.Equal(1, first.Session.NumTurns);
@@ -226,11 +226,113 @@ public sealed class SuperagentSessionTests : IDisposable
 
         Assert.True(await session.SendAsync("第二问"));
         var second = runtime.TurnUsage;
-        Assert.Equal(180, second!.TotalTokens); // 第二回合的环仍是本回合用量
+        Assert.Equal(160, second!.TotalTokens); // 第二回合的环取本回合最后一次 prompt，不含输出
         Assert.Equal(2, second.Session!.ModelCalls);
         Assert.Equal(2, second.Session.NumTurns);
         Assert.Equal(360, second.Session.TotalTokens); // 会话累计按回合累加：两回合 (160+20) × 2
         Assert.Equal(40, second.Session.OutputTokens);
+    }
+
+    [Fact]
+    public void Tool_Loop_Context_Uses_The_Last_Prompt_Not_The_Cumulative_Input()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-loop", "用量模型", "model-loop", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model]);
+
+        // 一次调用 prompt=20k / output=1k：环的分子是 20k，不是 21k。
+        session.ProbeFeedToolLoop(calls: 1, prompt: 20_000, output: 1_000);
+        var single = session.ProbeUsageSnapshot;
+        Assert.Equal(20_000, single.LastPrompt);
+        Assert.Equal(20_000, single.Context);
+        Assert.Equal(20_000L, runtime.TurnUsage!.TotalTokens!.Value);
+
+        // 同一回合 5 次调用各 20k：上下文仍是最后一次的 20k；成本输入才是累加和 100k。
+        session.ProbeFeedToolLoop(calls: 5, prompt: 20_000, output: 1_000);
+        var loop = session.ProbeUsageSnapshot;
+        Assert.Equal(5, loop.Calls);
+        Assert.Equal(100_000, loop.Input);
+        Assert.Equal(20_000, loop.LastPrompt);
+        Assert.Equal(20_000, loop.Context);
+        Assert.Equal(20_000L, runtime.TurnUsage!.TotalTokens!.Value);
+        Assert.Equal(100_000L, runtime.TurnUsage!.InputTokens!.Value);
+        Assert.Equal(5_000L, runtime.TurnUsage!.OutputTokens!.Value);
+        // 会话累计仍是成本口径：本回合两次喂数（1 + 5 次调用）都累加。
+        Assert.Equal(6, runtime.TurnUsage!.Session!.ModelCalls);
+    }
+
+    [Fact]
+    public void Compaction_Threshold_Uses_Context_Not_Cumulative_Input()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-threshold", "用量模型", "model-threshold", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model]);
+
+        // 输入预算 128k：5 次调用各 20k → 累计输入 100k（>70%），真实上下文 20k（<30%）。
+        session.ProbeFeedToolLoop(calls: 5, prompt: 20_000, output: 1_000);
+        var usage = session.ProbeUsageSnapshot;
+        const int budget = 128_000;
+        Assert.True(usage.Input >= budget * 0.7);
+        Assert.True(usage.Context!.Value < budget * 0.3);
+        Assert.False(SuperagentSession.ShouldScheduleCompaction(usage.Context!.Value, budget, turnCount: 8));
+
+        // 上下文到 70% 才调度；可压缩回合不足（保留 2 + 至少 4）同样不调度。
+        Assert.True(SuperagentSession.ShouldScheduleCompaction(100_000, budget, turnCount: 8));
+        Assert.True(SuperagentSession.ShouldScheduleCompaction(100_000, budget, turnCount: 6));
+        Assert.False(SuperagentSession.ShouldScheduleCompaction(100_000, budget, turnCount: 5));
+    }
+
+    [Fact]
+    public async Task Tool_Loop_Emits_One_Usage_Per_Client_Call()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-maf-loop", "用量模型", "model-maf-loop", "http://127.0.0.1:1",
+            "sk-test", null, 800_000, 8_192,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var client = new ToolCallingUsageChatClient(prompt1: 500_000, prompt2: 520_000);
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model], clientFactory: _ => client);
+
+        Assert.True(await session.SendAsync("看看工作区"));
+
+        var snapshot = session.ProbeUsageSnapshot;
+        // MAF 的工具循环里每个客户端调用只上报一次 usage：不能额外把「整轮汇总」当第四次调用塞进来。
+        Assert.Equal(2, client.Calls);
+        Assert.Equal(2, snapshot.Calls);
+        Assert.Equal(1_020_000, snapshot.Input);
+        Assert.Equal(520_000, snapshot.LastPrompt);
+        Assert.Equal(520_000L, runtime.TurnUsage!.TotalTokens!.Value);
+        Assert.Contains(runtime.Rows.OfType<ToolRow>(), row => row.Name == "list_workspaces");
     }
 
     [Fact]
@@ -273,11 +375,41 @@ public sealed class SuperagentSessionTests : IDisposable
             catalog: () => [model], clientFactory: _ => new UsageChatClient());
         _ = restored;
         Assert.NotNull(runtime.TurnUsage);
-        Assert.Equal(180, runtime.TurnUsage!.TotalTokens); // 输入 160 + 输出 20
+        Assert.Equal(160, runtime.TurnUsage!.TotalTokens); // 上下文口径随回合落盘恢复（不含输出）
         Assert.Equal(180, runtime.TurnUsage.Session!.TotalTokens);
         Assert.Equal(1, runtime.TurnUsage.Session.ModelCalls);
         Assert.Equal(1, runtime.TurnUsage.Session.NumTurns);
         Assert.Equal(1500, runtime.TurnUsage.Session.ApiDurationMs);
+    }
+
+    [Fact]
+    public void Legacy_Persisted_Usage_Does_Not_Show_Cumulative_Cost_In_The_Ring()
+    {
+        // 修复前落盘：Total = 输入累加和 + 输出（105,000 > 100,000），最后一次 prompt 已丢失。
+        var store = new SuperagentStore(_storeRoot);
+        store.SaveTurns([
+            new SuperagentTurn("旧问题", "旧回答", [], DateTimeOffset.UtcNow,
+                Usage: new ContextUsage("旧模型", 100_000, 5_000, 105_000, null, null, null)),
+        ]);
+
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        _ = new SuperagentSession(runtime, ui, host, tools, store);
+
+        Assert.NotNull(runtime.TurnUsage);
+        // 上下文未知：环按 0% 处理，不拿旧累加和冒充。
+        Assert.Null(runtime.TurnUsage!.TotalTokens);
+        Assert.Null(ContextBudget.ContextTokens(runtime.TurnUsage));
+        // 会话累计仍是成本口径。
+        Assert.Equal(105_000, runtime.TurnUsage.Session!.TotalTokens);
+        Assert.Equal(100_000, runtime.TurnUsage.Session.InputTokens);
     }
 
     /// <summary>每次调用都回一条正文 + usage：覆盖 MAF 把 UsageContent 随 update 透传的链路。</summary>
@@ -413,6 +545,76 @@ public sealed class SuperagentSessionTests : IDisposable
             "thought:第二段思考",
             "assistant:最终答复",
         }, sequence);
+    }
+
+    /// <summary>
+    /// 工具循环：第一次调用回 `list_workspaces` 工具调用 + usage，第二次带上工具结果回正文 + usage。
+    /// 用来观察 MAF 一回合内每个客户端调用各自上报一次 usage 的序列。
+    /// </summary>
+    private sealed class ToolCallingUsageChatClient : IChatClient
+    {
+        private static readonly ChatClientMetadata Metadata = new("tool-loop-usage");
+        private readonly long _prompt1;
+        private readonly long _prompt2;
+
+        public ToolCallingUsageChatClient(long prompt1, long prompt2)
+        {
+            _prompt1 = prompt1;
+            _prompt2 = prompt2;
+        }
+
+        public int Calls { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            if (Calls == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                [
+                    new FunctionCallContent("call-1", "list_workspaces",
+                        new Dictionary<string, object?>()),
+                    new UsageContent(new UsageDetails
+                    {
+                        InputTokenCount = _prompt1,
+                        OutputTokenCount = 100,
+                        TotalTokenCount = _prompt1 + 100,
+                    }),
+                ])
+                {
+                    FinishReason = ChatFinishReason.ToolCalls,
+                };
+                yield break;
+            }
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant,
+            [
+                new TextContent("工作区已列出"),
+                new UsageContent(new UsageDetails
+                {
+                    InputTokenCount = _prompt2,
+                    OutputTokenCount = 50,
+                    TotalTokenCount = _prompt2 + 50,
+                }),
+            ])
+            {
+                FinishReason = ChatFinishReason.Stop,
+            };
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(IChatClient) ? this
+            : serviceType == typeof(ChatClientMetadata) ? Metadata
+            : null;
+
+        public void Dispose() { }
     }
 
     /// <summary>先交一段思考、停顿后再续写并给出正文 / 用量：覆盖增量可见性。</summary>

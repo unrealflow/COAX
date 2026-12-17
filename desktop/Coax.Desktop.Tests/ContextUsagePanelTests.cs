@@ -89,6 +89,17 @@ public sealed class ContextUsagePanelTests
     }
 
     [Fact]
+    public void Title_Uses_Context_While_Turn_Rows_Keep_Cost_Accumulation()
+    {
+        // Super 工具循环：3 次调用各 20k prompt / 1k output。成本输入 60,000，上下文仍是 20,000。
+        var usage = new ContextUsage("super-model", 60_000, 3_000, 20_000, null, null, null);
+        var snapshot = ContextUsagePanel.Build(usage, 128_000);
+        Assert.Equal("Context 用量 · 20,000 / 128,000 (16%)", snapshot.Title);
+        Assert.Equal("60,000", snapshot.TurnInputText);
+        Assert.Equal("3,000", snapshot.TurnOutputText);
+    }
+
+    [Fact]
     public void PromptMeta_Parses_ModelUsage_And_Session_Cumulative()
     {
         var usage = ContextBudget.FromPromptResult(Meta("""

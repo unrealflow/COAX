@@ -3993,6 +3993,22 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
 
+  <!-- TokenText 是 TextBlock 子类，Avalonia 的类型选择器按具体类型匹配：
+       diffLine 的字体 / 字号 / 增删前景色要给 TokenText 单独写一条，否则行正文退回界面字体。 -->
+  <Style Selector="ctl|TokenText.diffLine">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
+  <Style Selector="ctl|TokenText.diffLine.add">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+
+  <Style Selector="ctl|TokenText.diffLine.del">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+
   <!-- F2 gutter: line numbers + comment entry; selected rows share one range highlight. -->
   <Style Selector="Border.diffGutterBar">
     <Setter Property="Background" Value="{DynamicResource CoaxPanelBg}" />

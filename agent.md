@@ -91,6 +91,8 @@
 ## 7. 构建与运行
 
 - 唯一入口是仓库根的 `build.ps1` 与 `run.ps1`；参数、默认产物与退出码以脚本头注释为准，本文件不复制。
+- AOT 校验用 `desktop\build-aot-stage.ps1` 发到 `artifacts\<Runtime>-aot-stage`；`desktop\run-aot.ps1 -Live`
+  只把该目录复制到启动目录，stage 不存在、过期或比启动目录旧时才重编。
 - 开发迭代用 `build.ps1 -Dev -Fast`；零额度调试用 `run.ps1`（默认 mock），实发用 `-Live`。
 - 本地迭代默认验证止于 `build.ps1 -Dev -Fast`；`probe.ps1` 与 `Coax.Spike` 默认都不跑，只在做验收证据或改动落在其覆盖点时显式运行。
 - `Coax.Spike` 的显式运行范围限在它已覆盖的契约点（折叠 `fold`、回合/内存 `pressure`、`vm`、会话档案 `transcript`）。

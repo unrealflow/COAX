@@ -1,0 +1,194 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:conv="using:Avalonia.Data.Converters"
+             x:Class="Coax.Desktop.Views.NotificationChannelsPageView"
+             x:DataType="vm:NotificationChannelsPageViewModel">
+
+  <!--
+    顶层「通知渠道」页：与自动化任务 / TODO 同一套并列面板与样式（PagePanels.axaml）。
+    左侧渠道列表，右侧新建 / 编辑抽屉；回合推送由自动化任务控制。
+  -->
+  <UserControl.Styles>
+    <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
+    <!-- 窗口标题条：与 TODO / 自动化页同一几何。 -->
+    <Border Grid.Row="0" Height="42" Background="Transparent"
+            ctl:WindowDragRegion.IsEnabled="True">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
+        <ctl:WindowCaptionButtons Grid.Column="1" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <!-- ── 页头 ── -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
+      <StackPanel Grid.Column="0" Spacing="5">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock Classes="pageTitle" Text="通知渠道" />
+          <Border Background="{DynamicResource CoaxFg05}" CornerRadius="{StaticResource CoaxRadiusPill}"
+                  Padding="8,2" VerticalAlignment="Center">
+            <TextBlock Classes="meta" Text="{Binding CountText}" />
+          </Border>
+        </StackPanel>
+        <TextBlock Classes="pageSub"
+                   Text="管理飞书投递渠道；测试卡片会直接发送到对应渠道，回合推送由自动化任务控制。" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Classes="tool" Content="刷新" Command="{Binding RefreshCommand}" />
+        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="关闭通知渠道页 (Esc)">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconX}" />
+            <TextBlock Text="关闭" />
+          </StackPanel>
+        </Button>
+        <Button Classes="tool primary" Command="{Binding NewChannelCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2" Data="{StaticResource IconPlus}" />
+            <TextBlock Text="新建渠道" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- ── 列表 + 抽屉 ── -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
+      <DockPanel Grid.Column="0" Margin="0,0,16,0">
+        <TextBlock DockPanel.Dock="Top" Classes="meta"
+                   Text="按渠道名在自动化任务里引用；空渠道表示全部启用渠道。配置文件：~/.chatacp/coax-channels.jsonc（JSONC，支持注释）。" Margin="2,0,0,10" />
+        <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10"
+                   TextWrapping="Wrap" />
+
+        <Panel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Channels}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:NotificationChannelRow">
+                  <Border Classes="listCard"
+                          AutomationProperties.AutomationId="{Binding Name, StringFormat='channel:{0}'}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                      <Border Grid.Column="0" Classes="itemIcon">
+                        <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                      VerticalAlignment="Center" Data="{StaticResource IconBell}" />
+                      </Border>
+                      <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
+                          <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                  Content="{Binding EnabledText}"
+                                  AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
+                                  ToolTip.Tip="点击启用 / 停用"
+                                  Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
+                            <TextBlock Classes="meta" Text="{Binding Kind}" />
+                          </Border>
+                        </Grid>
+                        <TextBlock Classes="itemDesc" Text="{Binding Endpoint}" />
+                        <TextBlock Classes="meta" Text="{Binding TestText}" IsVisible="{Binding HasTestText}"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                  VerticalAlignment="Center">
+                        <Button Classes="tool" Content="测试"
+                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
+                                IsEnabled="{Binding !IsTesting}"
+                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Classes="tool" Content="编辑"
+                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
+                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Classes="tool" Content="⋯">
+                          <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                              <MenuItem Header="{Binding ToggleText}"
+                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                                        CommandParameter="{Binding}" />
+                              <Separator />
+                              <MenuItem Header="删除渠道"
+                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).DeleteCommand}"
+                                        CommandParameter="{Binding}" />
+                            </MenuFlyout>
+                          </Button.Flyout>
+                        </Button>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <!-- 空态 -->
+          <StackPanel IsVisible="{Binding IsEmpty}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Spacing="10" Margin="0,60,0,0">
+            <Border Width="56" Height="56" CornerRadius="16" Background="{DynamicResource CoaxFg05}"
+                    HorizontalAlignment="Center">
+              <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Data="{StaticResource IconBell}" />
+            </Border>
+            <TextBlock Text="还没有通知渠道" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
+            <TextBlock Text="先配置一个 webhook 或飞书 chatId，再点「测试」确认可达。"
+                       Classes="pageSub" HorizontalAlignment="Center" />
+            <Button Classes="tool primary" Content="新建渠道" HorizontalAlignment="Center"
+                    Command="{Binding NewChannelCommand}" Margin="0,4,0,0" />
+          </StackPanel>
+        </Panel>
+      </DockPanel>
+
+      <!-- 新建 / 编辑抽屉 -->
+      <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding DrawerOpen}">
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
+            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    Command="{Binding CloseDrawerCommand}" />
+          </Grid>
+          <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="11"
+                         Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
+                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
+                      HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
+              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="保存"
+                      Command="{Binding SaveCommand}" />
+            </Grid>
+          </Border>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
+            <StackPanel>
+              <TextBlock Classes="fieldLabel" Text="渠道名" Margin="0,4,0,5" />
+              <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="例如：qa" />
+
+              <TextBlock Classes="fieldLabel" Text="飞书域" />
+              <ComboBox Classes="field" ItemsSource="{Binding DomainOptions}"
+                        SelectedIndex="{Binding DraftDomainIndex}" HorizontalAlignment="Stretch" />
+
+              <TextBlock Classes="fieldLabel" Text="Webhook（任选其一）" />
+              <TextBox Classes="field" Text="{Binding DraftWebhook}"
+                       PlaceholderText="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+              <TextBlock Classes="fieldLabel" Text="签名密钥（可选）" />
+              <TextBox Classes="field" Text="{Binding DraftSignSecret}" PasswordChar="●"
+                       PlaceholderText="webhook 开启签名时填写" />
+
+              <TextBlock Classes="fieldLabel" Text="群 chatId（lark-cli / OpenAPI）" />
+              <TextBox Classes="field" Text="{Binding DraftChatId}" PlaceholderText="oc_…" />
+              <TextBlock Classes="fieldLabel" Text="应用 appId（OpenAPI）" />
+              <TextBox Classes="field" Text="{Binding DraftAppId}" PlaceholderText="cli_…" />
+              <TextBlock Classes="fieldLabel" Text="应用 appSecret（OpenAPI）" />
+              <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●" />
+
+              <CheckBox Content="启用该渠道" IsChecked="{Binding DraftEnabled}" FontSize="12" Margin="0,14,0,0" />
+              <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
+                         Text="至少填写 webhook 或 chatId。OpenAPI 需要 chatId + appId + appSecret 三项同时填写；lark-cli 只认 chatId，用本机已有登录。" />
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

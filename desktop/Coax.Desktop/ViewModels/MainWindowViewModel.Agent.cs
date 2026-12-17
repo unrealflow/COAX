@@ -1218,7 +1218,7 @@ public partial class MainWindowViewModel
     private void ApplySessionContextWindow(SessionRuntime runtime, int? tokens)
     {
         runtime.ContextWindowTokens = tokens is { } n && n > 0 ? (int?)n : null;
-        if (!ReferenceEquals(runtime, _activeSession)) return;
+        if (!ProjectsToComposer(runtime)) return;
         Composer.SetContextWindow(runtime.ContextWindowTokens);
     }
 
@@ -1550,7 +1550,10 @@ public partial class MainWindowViewModel
         session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
         session.ModelsChanged += models => Post(() =>
         {
-            if (!ReferenceEquals(runtime, _activeSession)) return;
+            // 分母按「上报值 ?? 模型元数据」重投影（含后台会话的缓存）：agent 不答
+            // session/info 时，模型目录一变就得靠这一层把环从缺省 250,000 拉回模型窗口。
+            ApplySessionContextWindow(runtime, session.ContextWindowTokens);
+            if (!ProjectsToComposer(runtime)) return;
             Composer.ReplaceModels(models, runtime);
         });
         session.SessionConfigChanged += () => Post(() =>

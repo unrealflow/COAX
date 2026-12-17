@@ -28,6 +28,11 @@ public partial class ChangeEntry : ObservableObject
     private bool _statsReady;
     private bool _diffReady = true;
     private IReadOnlyList<HunkRow> _hunks = [];
+    /// <summary>扁平 / 整篇视图的行序列缓存：切换文件回来时不必重建（条目内容写定后不再变化）。</summary>
+    private IReadOnlyList<DiffSplitRow>? _splitRows;
+    private IReadOnlyList<DiffSplitRow>? _fullRows;
+    /// <summary>扁平行快照缓存：切文件回来不重复建 1 万个 DiffLine（分配与 GC 都会落在 UI 线程）。</summary>
+    private IReadOnlyList<DiffLine>? _flatLines;
     /// <summary>条目持有的字符数缓存：只在正文 / hunk 写入点重算（详见 <see cref="EstimatedChars"/>）。</summary>
     private long _estimatedChars;
 
@@ -135,6 +140,9 @@ public partial class ChangeEntry : ObservableObject
         _statsReady = true;
         _hunks = payload.Hunks;
         _diffReady = true;
+        _splitRows = null;
+        _fullRows = null;
+        _flatLines = null;
         Note = null;
         RecomputeEstimatedChars();
         OnPropertyChanged(nameof(DiffReady));
@@ -165,6 +173,9 @@ public partial class ChangeEntry : ObservableObject
         _diffReady = true;
         _noteLines = [new DiffLine("ctx", note)];
         _hunks = [];
+        _splitRows = null;
+        _fullRows = null;
+        _flatLines = null;
         Note = note;
         RecomputeEstimatedChars();
         OnPropertyChanged(nameof(DiffReady));
@@ -293,6 +304,9 @@ public partial class ChangeEntry : ObservableObject
 
     public string FileName => System.IO.Path.GetFileName(Path);
 
+    /// <summary>探针读数：构造期算 diff 的耗时（LCS / 分段）。</summary>
+    internal double LastBuildMs { get; set; }
+
     public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
 
     /// <summary>git 状态码（porcelain XY；空 = 来自 agent 写入台账，没有 git 状态）。</summary>
@@ -381,8 +395,9 @@ public partial class ChangeEntry : ObservableObject
     {
         get
         {
-            if (_noteLines is { } note) return note;
-            if (_hunks.Count == 0) return [NoDiffLine()];
+            if (_flatLines is { } cached) return cached;
+            if (_noteLines is { } note) return _flatLines = note;
+            if (_hunks.Count == 0) return _flatLines = [NoDiffLine()];
             var count = _hunks.Count - 1;
             foreach (var hunk in _hunks) count += hunk.Lines.Count;
             var flat = new List<DiffLine>(count);
@@ -391,7 +406,7 @@ public partial class ChangeEntry : ObservableObject
                 if (i > 0) flat.Add(new DiffLine("gap", "\u22ef", null, null, flat.Count + 1));
                 foreach (var line in _hunks[i].Lines) flat.Add(line);
             }
-            return flat;
+            return _flatLines = flat;
         }
     }
 
@@ -414,6 +429,64 @@ public partial class ChangeEntry : ObservableObject
 
     /// <summary>hunk 级视图（Stage / Unstage / Revert 的操作单元）。</summary>
     public IReadOnlyList<HunkRow> Hunks => _hunks;
+
+    /// <summary>扁平 diff 的并排行（hunk 行 + 块间 gap）；同一条目内复用，切回文件不重建。</summary>
+    public IReadOnlyList<DiffSplitRow> SplitRows => _splitRows ??= DiffSplitRow.Build(DiffLines);
+
+    /// <summary>
+    /// 整篇文件视图的并排行：未改动行也保留，行号连续。
+    /// 按 hunk 的 <see cref="TextDiff.HunkSpan"/> 走旧文件与新文件：hunk 之间补上下文行，
+    /// hunk 内部沿用统一的并排配对，因此新增 / 删除行的着色与 hunk 视图一致。
+    /// </summary>
+    public IReadOnlyList<DiffSplitRow> BuildFullRows()
+    {
+        if (_fullRows is { } cached) return cached;
+        if (_noteLines is { } note)
+        {
+            _fullRows = DiffSplitRow.Build(note);
+            return _fullRows;
+        }
+
+        var afterLines = SplitLines(After);
+        List<string> oldLines = _before is null ? [] : SplitLines(_before);
+        var rows = new List<DiffSplitRow>(afterLines.Count + 16);
+        var oldCursor = 0;
+        var oldNo = 1;
+        var newNo = 1;
+
+        void AddContext()
+        {
+            if (oldCursor >= oldLines.Count || newNo - 1 >= afterLines.Count) return;
+            var text = afterLines[newNo - 1];
+            var line = new DiffLine("ctx", text, oldNo, newNo, 0);
+            rows.Add(new DiffSplitRow(line, line, isGap: false, isContext: true));
+            oldCursor++;
+            oldNo++;
+            newNo++;
+        }
+
+        foreach (var hunk in _hunks)
+        {
+            var span = hunk.Span;
+            var start = Math.Clamp(span.OldStart - 1, 0, oldLines.Count);
+            while (oldCursor < start && newNo - 1 < afterLines.Count) AddContext();
+            foreach (var row in DiffSplitRow.Build(hunk.Lines)) rows.Add(row);
+            oldCursor = Math.Min(oldLines.Count, start + span.OldCount);
+            oldNo = span.OldStart + span.OldCount;
+            newNo = span.NewStart + span.NewCount;
+        }
+        while (oldCursor < oldLines.Count && newNo - 1 < afterLines.Count) AddContext();
+        // 容错：写后内容比 hunk 覆盖的范围长（理论上不该出现）时补尾部新增行。
+        while (newNo - 1 < afterLines.Count)
+        {
+            var line = new DiffLine("add", afterLines[newNo - 1], null, newNo, 0);
+            rows.Add(new DiffSplitRow(null, line, isGap: false, isContext: true));
+            newNo++;
+        }
+
+        _fullRows = rows;
+        return _fullRows;
+    }
 
     [ObservableProperty]
     private ChangeStatus _status = ChangeStatus.Pending;
@@ -595,11 +668,12 @@ public sealed partial class DiffLine : ObservableObject
 /// </summary>
 public sealed class DiffSplitRow
 {
-    private DiffSplitRow(DiffLine? left, DiffLine? right, bool isGap)
+    internal DiffSplitRow(DiffLine? left, DiffLine? right, bool isGap, bool isContext = false)
     {
         Left = left;
         Right = right;
         IsGap = isGap;
+        IsContext = isContext;
     }
 
     /// <summary>写前侧的行；null = 该侧是本行占位。</summary>
@@ -611,8 +685,16 @@ public sealed class DiffSplitRow
     /// <summary>两个 hunk 之间的省略行（扁平 diff 的 <c>gap</c>）。</summary>
     public bool IsGap { get; }
 
+    /// <summary>整篇文件视图里未改动的上下文行：两侧同源、没有行级评论锚点。</summary>
+    public bool IsContext { get; }
+
     public bool HasLeft => Left is not null;
     public bool HasRight => Right is not null;
+
+    /// <summary>上下文行不提供评论锚点（注释按 hunk 扁平序列定位，整篇视图没有稳定锚点）。</summary>
+    public bool CanCommentLeft => HasLeft && !IsContext;
+
+    public bool CanCommentRight => HasRight && !IsContext;
 
     public string LeftNoText => Left?.OldNoText ?? "";
     public string RightNoText => Right?.NewNoText ?? "";
@@ -625,6 +707,11 @@ public sealed class DiffSplitRow
     public bool LeftDel => Left?.IsDel == true;
     public bool RightAdd => Right?.IsAdd == true;
     public bool RightDel => Right?.IsDel == true;
+
+    /// <summary>行内逐 token 着色时的底色语义（TokenText 的 add / del）。</summary>
+    public string? LeftTone => LeftAdd ? "add" : LeftDel ? "del" : null;
+
+    public string? RightTone => RightAdd ? "add" : RightDel ? "del" : null;
 
     /// <summary>同行即删又增：中间沟槽画 VS Code 的修改箭头。</summary>
     public bool IsReplaced => Left is not null && Right is not null && Left.IsDel && Right.IsAdd;

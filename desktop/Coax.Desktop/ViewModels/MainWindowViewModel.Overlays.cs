@@ -1348,13 +1348,19 @@ public partial class MainWindowViewModel
         if (AutomationPage is null)
         {
             AutomationPage = new AutomationPageViewModel(
-                () => Workspaces.Select(w => new AutomationWorkspaceOption(w.Path, w.DisplayName)).ToList(),
+                () =>
+                {
+                    // 只返回真实工作区；@all / @super 由自动化页按触发方式追加，避免两者出现在同一触发方式下。
+                    return Workspaces
+                        .Select(w => new AutomationWorkspaceOption(w.Path, w.DisplayName)).ToList();
+                },
                 () => Cwd,
                 CloseAutomationPage,
                 ShowToast,
                 _ui,
                 _scheduler,
-                () => _state.AutomationPanel);
+                () => _state.AutomationPanel,
+                OpenChannelsPage);
         }
         AutomationPage.RefreshCommand.Execute(null);
         RefreshAutomationBadge();

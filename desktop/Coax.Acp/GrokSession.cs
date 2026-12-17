@@ -1517,9 +1517,11 @@ public sealed class GrokSession : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // method_not_found / 超时 / 非 grok：本次保持缓存，之后不再重试。
-            _sessionInfoUnavailable = true;
-            Emit($"x.ai/session/info unavailable: {ex.Message}");
+            // 只有「agent 未实现该扩展」（非 grok / 老版本）才整场跳过：超时、通道重建这类瞬态
+            // 失败必须保留重试，否则建会话时一次 4 s 超时就让分母整场停在缺省 250,000。
+            var permanent = IsMethodNotFound(ex);
+            if (permanent) _sessionInfoUnavailable = true;
+            Emit($"x.ai/session/info unavailable: {ex.Message} (permanent={permanent})");
             return ContextWindowTokens;
         }
         finally
@@ -1527,6 +1529,11 @@ public sealed class GrokSession : IAsyncDisposable
             _contextWindowRefresh = null;
         }
     }
+
+    /// <summary>agent 明确表示没有该方法（JSON-RPC -32601 / method not found）。</summary>
+    private static bool IsMethodNotFound(Exception ex) =>
+        ex is AcpProtocolException { RpcCode: -32601 } ||
+        ex.Message.Contains("method not found", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>额度查询（<c>_x.ai/billing</c>，15s 超时）。</summary>
     public async Task<GrokBillingSnapshot> GetBillingAsync(CancellationToken ct = default)

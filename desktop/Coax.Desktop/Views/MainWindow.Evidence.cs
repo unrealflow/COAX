@@ -98,6 +98,22 @@ public partial class MainWindow : Window
                 await DumpTokenColorsAsync(dir, "00-main");
             }
 
+            // 2026-12-16：自动化目标 Super / 全部工作区（channels 落盘、10 分钟门禁、忙时入队）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_AUTOMATION_SUPER") == "1")
+            {
+                await RunAutomationSuperProbeAsync(dir, _vm!);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
+            // 2026-12-17：TODO 已完成分区的删除入口（造 Done → ⋯ 删除 → 计数减一 → 分区隐藏）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_DELETE") == "1")
+            {
+                await RunTodoDeleteProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-15：TODO 面板跨工作区聚合（归属标签 / 工作区与状态筛选 / 失败提示 / 顺序）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_AGGREGATE") == "1")
             {
@@ -2679,7 +2695,7 @@ public partial class MainWindow : Window
                 {
                     if (_vm?.AutomationPage is not { } page) return;
                     qaProbe.Add($"drawer={page.DrawerOpen} title='{page.DrawerTitle}' " +
-                        $"workspaces={page.WorkspaceOptions.Count} cron='{page.DraftCron}'");
+                        $"workspaces={page.WorkspaceChoices.Count} cron='{page.DraftCron}'");
                     page.DraftName = "shot 新建任务";
                     page.DraftPrompt = "整理今天的构建失败并给出修复建议";
                     page.DraftRepeatIndex = 1;

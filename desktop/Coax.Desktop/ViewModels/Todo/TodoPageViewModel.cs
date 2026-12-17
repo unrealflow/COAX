@@ -24,6 +24,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private readonly Func<IReadOnlyList<TodoWorkspaceSource>>? _workspaces;
     private readonly Func<string?>? _currentWorkspace;
     private readonly Func<TodoAutopilot?> _autopilot;
+    private readonly Func<string, TodoAutopilot?>? _autopilotFor;
     private readonly Action<string>? _openSession;
     private readonly Action? _close;
     private readonly IUiDispatcher _ui;
@@ -35,7 +36,8 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         Action<string>? openSession = null, Action? close = null,
         IUiDispatcher? ui = null, IUiScheduler? scheduler = null,
         Func<IReadOnlyList<TodoWorkspaceSource>>? workspaces = null,
-        Func<string?>? currentWorkspace = null)
+        Func<string?>? currentWorkspace = null,
+        Func<string, TodoAutopilot?>? autopilotFor = null)
     {
         _store = store;
         _selfSource = new TodoWorkspaceSource(store.WorkspacePath,
@@ -43,6 +45,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         _workspaces = workspaces;
         _currentWorkspace = currentWorkspace;
         _autopilot = autopilot;
+        _autopilotFor = autopilotFor;
         _openSession = openSession;
         _close = close;
         _ui = ui ?? UiDefaults.Ui;
@@ -613,6 +616,37 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (row is null || !row.HasSession) return;
         _openSession?.Invoke(row.SessionLocalId);
+    }
+
+    /// <summary>
+    /// 直接启动某条 TODO：在它所属工作区立即交给自动驾驶（跳过空闲阈值与队列顺序）；
+    /// 自动驾驶关闭时只跑这一条。未打开的工作区没有运行时，提示先切过去。
+    /// </summary>
+    [RelayCommand]
+    private async Task StartTodoAsync(TodoRowViewModel? row)
+    {
+        if (row is null) return;
+        if (row.Status == TodoStatus.Running)
+        {
+            StatusText = $"{row.ShortId} 正在执行";
+            return;
+        }
+        if (row.Status == TodoStatus.Done)
+        {
+            StatusText = $"{row.ShortId} 已完成；先点「重试」再启动";
+            return;
+        }
+        var autopilot = _autopilotFor is { } resolve ? resolve(row.WorkspacePath) : _autopilot();
+        if (autopilot is null)
+        {
+            StatusText = row.IsCurrentWorkspace
+                ? "本工作区运行时未建立：先起一个 agent"
+                : $"工作区「{row.WorkspaceLabel}」尚未打开：先切换到该工作区";
+            return;
+        }
+        var error = await autopilot.StartTodoAsync(row.Id);
+        StatusText = error ?? $"已请求启动 {row.ShortId}（跳过空闲阈值）";
+        if (error is null) RefreshHeader();
     }
 
     // ── 新建 / 编辑抽屉 ──

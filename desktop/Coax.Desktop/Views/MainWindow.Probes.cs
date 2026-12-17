@@ -407,11 +407,18 @@ public partial class MainWindow : Window
         var notModelWindow = effective != modelWindow;
         var notDefault = effective != 250_000;
         var survivesModelSwitch = switchWindow == 635_000 && backWindow == 635_000;
+        // 兜底口径：agent 不答 session/info 时（旧 mock 二进制 / COAX_MOCK_NO_SESSION_INFO=1
+        // 直接驱动 mock），分母必须回落到模型元数据，不能停在缺省 250000。
+        var noReported = reported == modelWindow.ToString("N0");
+        var fallbackOk = effective == modelWindow && effective != 250_000;
         lines.Add($"[CW3] preferReported={preferReported} notModelWindow={notModelWindow} " +
-                  $"notDefault={notDefault} survivesModelSwitch={survivesModelSwitch}");
-        lines.Add(preferReported && notModelWindow && notDefault && survivesModelSwitch
-            ? "[CW4] ok=True · 分母采信 agent 上报值，且与模型元数据无关"
-            : "[CW4] ok=False · 分母口径未接通");
+                  $"notDefault={notDefault} survivesModelSwitch={survivesModelSwitch} noReported={noReported}");
+        var cw4Ok = noReported ? fallbackOk : preferReported && notModelWindow && notDefault && survivesModelSwitch;
+        lines.Add(noReported
+            ? $"[CW4] ok={cw4Ok} · agent 未上报窗口，分母回落模型元数据 {modelWindow:N0}（effective={effective:N0}）"
+            : cw4Ok
+                ? "[CW4] ok=True · 分母采信 agent 上报值，且与模型元数据无关"
+                : "[CW4] ok=False · 分母口径未接通");
         WriteProbe(dir, "58-context-window.probe.txt", lines);
     }
 

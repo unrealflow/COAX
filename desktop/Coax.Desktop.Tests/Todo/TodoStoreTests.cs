@@ -162,4 +162,24 @@ public sealed class TodoStoreTests : IDisposable
         Assert.Equal(3, item.Order);
         Assert.Null(item.BlockedReason);
     }
+
+    /// <summary>
+    /// 删除对状态不设限：已完成（Done）条目同样能删，事件落 <c>todo.deleted</c>。
+    /// 固定契约，防止将来给 <see cref="TodoStore.DeleteTodo"/> 加状态限制时静默破坏用户 / Super agent 清理历史。
+    /// </summary>
+    [Fact]
+    public void Delete_Removes_Done_Item_And_Logs_Event()
+    {
+        var store = NewStore();
+        Assert.True(store.AddTodo("已完成的项", "正文", null, null, 0, TodoOrigin.Manual, out var created,
+            out var addError), addError);
+        var id = created!.Id;
+        Assert.True(store.UpdateTodo(id, item => item.Status = TodoStatus.Done, out var editError), editError);
+
+        Assert.True(store.DeleteTodo(id, out var deleteError), deleteError);
+        Assert.Null(deleteError);
+        Assert.Null(NewStore().Get(id));
+        var events = store.RecentEventsFor(id, 20);
+        Assert.Contains(events, e => e.Kind == "todo.deleted" && e.Actor == "user");
+    }
 }
