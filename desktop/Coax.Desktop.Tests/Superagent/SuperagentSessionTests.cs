@@ -457,6 +457,56 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Single(second, message => message.Role == ChatRole.Assistant);
     }
 
+    [Fact]
+    public async Task Restored_Session_Keeps_The_System_Prompt_Once()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var store = new SuperagentStore(_storeRoot);
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-restore-delta", "恢复模型", "model-restore-delta",
+            "http://127.0.0.1:1", "sk-test", null, 100_000, 1_000,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var firstRuntime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var firstClient = new RecordingChatClient();
+        var first = new SuperagentSession(firstRuntime, ui, host, tools, store,
+            catalog: () => [model], clientFactory: _ => firstClient);
+        Assert.True(await first.SendAsync("重启前的问题"));
+
+        // agent session 异步落盘：等非空 JSON 出现后再恢复。
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(store.SessionPath) &&
+                File.ReadAllText(store.SessionPath).Contains("\"agentSession\":\"", StringComparison.Ordinal))
+                break;
+            await Task.Delay(20);
+        }
+
+        var secondRuntime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var secondClient = new RecordingChatClient();
+        var second = new SuperagentSession(secondRuntime, ui, host, tools, store,
+            catalog: () => [model], clientFactory: _ => secondClient);
+        Assert.True(await second.SendAsync("重启后的问题"));
+
+        // 恢复后走增量路径，system 必须来自持久化的历史且只出现一次。
+        var request = Assert.Single(secondClient.Requests);
+        var system = Assert.Single(request, message => message.Role == ChatRole.System);
+        Assert.Contains("Super agent", system.Text);
+        Assert.DoesNotContain("工作区清单", system.Text);
+        Assert.StartsWith("重启后的问题", request.Last(message => message.Role == ChatRole.User).Text);
+    }
+
     /// <summary>每次调用都回一条正文 + usage：覆盖 MAF 把 UsageContent 随 update 透传的链路。</summary>
     private sealed class UsageChatClient : IChatClient
     {
