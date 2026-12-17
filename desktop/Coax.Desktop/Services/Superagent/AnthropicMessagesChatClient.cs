@@ -471,7 +471,9 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         if (BuildSystem(options, messages) is { } system)
         {
             // system 放在数组块里才能挂 cache_control：tools + system 构成请求最前面的稳定前缀。
-            body["system"] = new JsonArray
+            // 用 JsonArray(JsonNode[]) 构造：集合初始化器会命中 JsonArray.Add<T>(T)，该重载带
+            // RequiresUnreferencedCode / RequiresDynamicCode，AOT 发布（IL2026 / IL3050）会直接失败。
+            body["system"] = new JsonArray(new JsonNode[]
             {
                 (JsonNode)new JsonObject
                 {
@@ -479,7 +481,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                     ["text"] = system,
                     ["cache_control"] = new JsonObject { ["type"] = "ephemeral" },
                 },
-            };
+            });
         }
 
         var turns = new JsonArray();
