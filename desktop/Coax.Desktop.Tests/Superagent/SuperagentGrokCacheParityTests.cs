@@ -134,6 +134,11 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
                           $"cached={requests.Sum(r => (long)r.CachedTokens)}");
         Assert.All(requests, request => Assert.Equal(request.PromptTokens,
             request.FacadeInputTokens + request.CachedTokens));
+        for (var i = 1; i < requests.Length; i++)
+        {
+            if (requests[i].HitRate < 0.9)
+                _output.WriteLine($"  divergence[{i}]: " + DescribeDivergence(requests[i - 1], requests[i]));
+        }
         return Aggregate(requests);
     }
 
@@ -221,6 +226,30 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         return tail.Replace('\u0001', '|').Replace('\u0002', '|').Replace('\u0003', '|')
             .Replace('\u0004', '|').Replace('\u0005', '|').Replace('\u0006', '|')
             .Replace('\r', ' ').Replace('\n', ' ');
+    }
+
+    /// <summary>打印相邻两条请求的首个分歧点：回合首请求为何无法复用上一回合的前缀。</summary>
+    private static string DescribeDivergence(FakeRequest previous, FakeRequest request)
+    {
+        var length = CommonPrefix(previous.Canonical, request.Canonical);
+        return $"lcp={length}/{request.Canonical.Length} " +
+               $"prev=[{Window(previous.Canonical, length)}] cur=[{Window(request.Canonical, length)}]";
+    }
+
+    private static int CommonPrefix(string left, string right)
+    {
+        var max = Math.Min(left.Length, right.Length);
+        var index = 0;
+        while (index < max && left[index] == right[index]) index++;
+        return index;
+    }
+
+    private static string Window(string text, int offset)
+    {
+        var start = Math.Max(0, offset - 90);
+        var end = Math.Min(text.Length, offset + 130);
+        return text[start..end].Replace('\u0001', '|').Replace('\u0002', '|').Replace('\u0003', '|')
+            .Replace('\u0004', '|').Replace('\r', ' ').Replace('\n', ' ');
     }
 
     private static double Aggregate(IReadOnlyList<FakeRequest> requests)

@@ -571,3 +571,54 @@ Grok 每个 `-p` 是新进程，回合首个请求需要重建会话，命中率
   数值不能当作真实网关的绝对命中率。
 - 桥翻译覆盖请求字段与 usage 口径；上游模型行为、限流与真实缓存 TTL 未模拟。
 - 本轮未对真实第三方端点复测；上线后以日志中的 cache 字段复核。
+
+## 14. 压缩前后、命中率差距归因与真实端点短测（2026-12-17）
+
+### 14.1 长会话压缩前后的缓存命中率（假 Provider，3 次）
+
+模型窗口 40K、max output 512；每轮 15K 字符预热把上下文推到 90% 阈值，压缩后只发短回合。
+`SuperagentCompactionCacheTests` 连跑 3 次，结果：
+
+| 次数 | 压缩前 | 重播种首调 | 同轮第二次 | 压缩稳定后 |
+|---|---|---|---|---|
+| 1 | 94.65% | 16.65% | 99.42% | 99.53% |
+| 2 | 94.01% | 16.65% | 99.42% | 99.53% |
+| 3 | 94.01% | 16.65% | 99.42% | 99.53% |
+
+压缩链路在小窗口下会排队两次（后台压缩 + 发送前压缩），每次重播种都只剩 system/tools 前缀；
+同一回合的第二次调用立即恢复到 99.4%，压缩队列稳定后的短回合为 99.5%。
+测试断言：重播种低于压缩前 20 个百分点、同轮第二次与稳定后均高于 95%。
+
+### 14.2 为什么 Super 99.85% 远高于 Grok 81.18%
+
+对 Grok 每回合首个请求与上一回合最后一条请求做逐字符比对，首个分歧点固定在旧工具结果：
+
+```
+lcp=108186/173334
+prev: …</user_query>"}]|assistant|[]|tool|[{"type":"text","text":"1→first line\nsecond line\n"}]|…
+cur : …</user_query>"}]|assistant|[]|tool|[{"type":"text","text":"[Tool result omitted — too old]"}]|…
+```
+
+- Grok 每个 `-p` 是新进程；重建会话时把旧工具结果替换为 `[Tool result omitted — too old]`，
+  因此回合首个请求只能复用替换点之前的前缀（58–66%）。同回合第二次调用使用进程内的完整历史，命中 99.9%。
+- Super 单进程、增量发送；旧工具结果不改写，只有显式压缩才重播种（14.1 的 16.65%），
+  所以每个回合都能复用约 99.8% 的前缀。
+- 这是 Grok 的上下文收敛策略（用旧工具结果换上下文空间），不是缓存实现差异；
+  Grok 的工具表（24 个）与 system 也更大，替换点更靠前。
+
+### 14.3 真实端点短测（MyFlicker bridge 17889）
+
+`RealProviderCacheComparisonTests` 默认跳过，`COAX_REAL_CACHE_TEST=1` 才跑；2 个回合，每回合一次 read_file。
+用量取两端从 SSE 归一化的 Provider 数据：prompt 是完整 prompt，cached 是命中子集。
+
+| 模型 | 端 | 调用 | prompt | cached | 命中率 |
+|---|---|---|---|---|---|
+| DeepSeek-V4 Flash 0731 | Grok Build | 5 | 84,757 | 73,472 | 86.69% |
+| DeepSeek-V4 Flash 0731 | Super agent | 4 | 10,536 | 9,728 | 92.33% |
+| DeepSeek-V4.1 Flash Public | Grok Build | 4 | 65,306 | 54,528 | 83.50% |
+| DeepSeek-V4.1 Flash Public | Super agent | 4 | 10,086 | 9,216 | 91.37% |
+
+- 0731 首次跑遇到桥的流式 502（`stream_error status=502`），重试后正常；桥 access log 只对非流式请求写 usage 行，
+  流式测量以客户端侧归一化用量为准（Super `TurnUsage.Session`、Grok 临时 `GROK_HOME` 的 `unified.jsonl`）。
+- 短测只有 2 个回合，首调冷启动权重大；Super 的 system / 工具面更小，prompt 总量约为 Grok 的 1/8–1/6，
+  命中率不能直接外推到长会话。模型可用 `COAX_REAL_MODEL_ID` / `COAX_REAL_GROK_KEY` 覆盖。
