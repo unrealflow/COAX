@@ -412,6 +412,51 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.Equal(100_000, runtime.TurnUsage.Session.InputTokens);
     }
 
+    [Fact]
+    public async Task Later_Turns_Send_Only_New_Messages_And_A_Stable_System_Prompt()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-delta", "增量模型", "model-delta", "http://127.0.0.1:1",
+            "sk-test", null, 100_000, 1_000,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var client = new RecordingChatClient();
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model], clientFactory: _ => client);
+        Assert.True(session.Available);
+
+        Assert.True(await session.SendAsync("第一问"));
+        Assert.True(await session.SendAsync("第二问"));
+
+        Assert.Equal(2, client.Requests.Count);
+        var first = client.Requests[0];
+        var second = client.Requests[1];
+
+        // system 只在播种轮出现一次；第二轮由 MAF 历史前置，不能整段重放。
+        var firstSystem = Assert.Single(first, message => message.Role == ChatRole.System);
+        var secondSystem = Assert.Single(second, message => message.Role == ChatRole.System);
+        Assert.Equal(firstSystem.Text, secondSystem.Text);
+        // 工作区清单属于实时环境快照，不得混进 system，否则每轮前缀都会变化。
+        Assert.DoesNotContain("工作区清单", secondSystem.Text);
+
+        // 第二轮 = 一次历史 + 新消息；历史正文不得被再送一遍。
+        var firstUser = Assert.Single(first, message => message.Role == ChatRole.User);
+        Assert.StartsWith("第一问", firstUser.Text);
+        var secondUsers = second.Where(message => message.Role == ChatRole.User)
+            .Select(message => message.Text).ToArray();
+        Assert.Equal(2, secondUsers.Length);
+        Assert.StartsWith("第一问", secondUsers[0]);
+        Assert.Equal("第二问", secondUsers[1]);
+        Assert.Single(second, message => message.Role == ChatRole.Assistant);
+    }
+
     /// <summary>每次调用都回一条正文 + usage：覆盖 MAF 把 UsageContent 随 update 透传的链路。</summary>
     private sealed class UsageChatClient : IChatClient
     {
@@ -672,6 +717,33 @@ public sealed class SuperagentSessionTests : IDisposable
             serviceType == typeof(IChatClient) ? this
             : serviceType == typeof(ChatClientMetadata) ? Metadata
             : null;
+
+        public void Dispose() { }
+    }
+
+    /// <summary>记录每次调用实际收到的消息：断言历史只前置一次、system 与正文不重复。</summary>
+    private sealed class RecordingChatClient : IChatClient
+    {
+        public List<IReadOnlyList<ChatMessage>> Requests { get; } = [];
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "答复")));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Requests.Add(messages.ToList());
+            await Task.CompletedTask;
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent("答复")])
+            {
+                FinishReason = ChatFinishReason.Stop,
+            };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(IChatClient) ? this : null;
 
         public void Dispose() { }
     }

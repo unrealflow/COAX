@@ -549,7 +549,9 @@ AOT 说明：MAF 核心包与 Harness 曾在 1.29.0 做过 AOT 探针（工具�
 | Super agent | 6 | 99.86% |
 
 Super 每条请求的 `cache_control` 断点数为 2（system + 最后一条消息），断言通过。
-同轮 `Superagent` 过滤单测 169/169 通过；`build.ps1` 对应测试工程 0 warning / 0 error。
+另加不依赖 Grok 的回归用例 `SuperagentSessionTests.Later_Turns_Send_Only_New_Messages_And_A_Stable_System_Prompt`：
+第二轮客户端请求中 system 只出现一次且与播种轮完全一致、不含工作区清单；用户消息为「历史一次 + 新消息」，
+不重复第一轮正文。同轮 `Superagent` 过滤单测 170/170 通过；`build.ps1` 对应测试工程 0 warning / 0 error。
 Grok 侧的低命中样本来自每个 `-p` 是新进程、工具表顺序与标题 / 摘要辅助请求写入的前缀共同作用，
 真实长会话的命中区间仍以 13.1 的日志为准。
 
