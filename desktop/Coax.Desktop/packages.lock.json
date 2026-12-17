@@ -4,9 +4,9 @@
     "net10.0": {
       "Avalonia": {
         "type": "Direct",
-        "requested": "[12.1.4, )",
-        "resolved": "12.1.4",
-        "contentHash": "Vlz+ebY0PBVsTFXAPIpM+7ySgezMtyJ3GMMGmccHwxXXjgLF2x5+NMwO4AqrdM/lrUPZremnYNO6MSg1r1vuxw==",
+        "requested": "[12.1.4.1, )",
+        "resolved": "12.1.4.1",
+        "contentHash": "QN33C12ub6ZV7qkHzhGphZRpkuN6plbBySUcD/1lFmvpD2rcofrdb28JwDh9MS69oicajdhQFzL9uUQknnWF1w==",
         "dependencies": {
           "Avalonia.BuildServices": "11.3.2",
           "Avalonia.Remote.Protocol": "12.1.4",

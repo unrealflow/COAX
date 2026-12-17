@@ -105,7 +105,7 @@ if ($outFull) {
 }
 $stampPath = Join-Path $repo "artifacts\.build-stamp-$variant.txt"
 
-$sourceExtensions = @('.cs', '.axaml', '.csproj', '.props', '.targets', '.slnx', '.json', '.resx', '.ico', '.png', '.svg', '.ttf', '.ps1')
+$sourceExtensions = @('.cs', '.axaml', '.csproj', '.props', '.targets', '.slnx', '.json', '.resx', '.ico', '.png', '.svg', '.ttf', '.ps1', '.config', '.nupkg')
 $sourceFiles = @()
 foreach ($root in @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))) {
     if (Test-Path -LiteralPath $root) {
@@ -114,6 +114,9 @@ foreach ($root in @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatAC
             })
     }
 }
+# 根目录的 NuGet.config 决定 Avalonia 本地补丁源是否生效：改了它必须重编，否则会沿用未打补丁的旧产物。
+$rootNuGetConfig = Join-Path $repo 'NuGet.config'
+if (Test-Path -LiteralPath $rootNuGetConfig) { $sourceFiles += Get-Item -LiteralPath $rootNuGetConfig }
 if ($MyInvocation.MyCommand.Path) { $sourceFiles += Get-Item -LiteralPath $MyInvocation.MyCommand.Path }
 $sourceFiles = @($sourceFiles | Sort-Object FullName -Unique)
 

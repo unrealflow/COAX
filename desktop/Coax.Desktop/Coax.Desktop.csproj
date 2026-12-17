@@ -58,7 +58,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.4" />
+    <PackageReference Include="Avalonia" Version="12.1.4.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
     <!-- 主题层：Semi.Avalonia 12.1.0.2 提供完整控件主题（暗/亮两套），替换此前的主题包。 -->
     <PackageReference Include="Semi.Avalonia" Version="12.1.0.2" />

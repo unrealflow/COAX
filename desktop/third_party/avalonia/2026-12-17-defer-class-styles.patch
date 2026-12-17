@@ -1,0 +1,170 @@
+diff --git a/src/Avalonia.Base/StyledElement.cs b/src/Avalonia.Base/StyledElement.cs
+index e458ecf..8e64a54 100644
+--- a/src/Avalonia.Base/StyledElement.cs
++++ b/src/Avalonia.Base/StyledElement.cs
+@@ -89,6 +89,8 @@ public class StyledElement : Animatable,
+         private bool _templatedParentThemeApplied;
+         private AvaloniaObject? _templatedParent;
+         private bool _dataContextUpdating;
++        private bool _classRestylePending;
++        private bool _classRestyleRunning;
+         private ControlTheme? _implicitTheme;
+         private ResourcesChangedEventArgs _lastResourcesChangedEventArgs;
+ 
+@@ -179,7 +181,19 @@ public string? Name
+         /// that share a common purpose to be easily selected.
+         /// </para>
+         /// </remarks>
+-        public Classes Classes => _classes ??= new();
++        public Classes Classes
++        {
++            get
++            {
++                if (_classes is null)
++                {
++                    _classes = new Classes();
++                    _classes.CollectionChanged += OnClassesCollectionChanged;
++                }
++
++                return _classes;
++            }
++        }
+ 
+         /// <summary>
+         /// Gets or sets the control's data context.
+@@ -389,6 +403,7 @@ public bool ApplyStyling()
+ 
+                     if (!_stylesApplied)
+                     {
++                        _classRestylePending = false;
+                         ApplyStyles(this);
+                         _stylesApplied = true;
+                     }
+@@ -671,8 +686,52 @@ internal virtual void OnTemplatedParentControlThemeChanged()
+             return null;
+         }
+ 
+-        internal virtual void InvalidateStyles(bool recurse)
++        /// <summary>
++        /// COAX：有「类型匹配、类不匹配」的顶层样式被跳过时置位；等控件的普通类真正变化后重跑一次样式。
++        /// 伪类切换（:pointerover 等）不触发重跑，避免悬停时整棵控件重样式化。
++        /// </summary>
++        internal void RequestClassRestyle() => _classRestylePending = true;
++
++        private void OnClassesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
++        {
++            if (!_classRestylePending || _classRestyleRunning) return;
++            if (!HasRegularClassChange(e)) return;
++            // 初始化完成前由 EndInit 统一样式化；已样式化的控件在这里按新类重建一次。
++            if (_initCount > 0 || !_stylesApplied) return;
++
++            _classRestyleRunning = true;
++            try
++            {
++                InvalidateStyles(recurse: false);
++                ApplyStyling();
++            }
++            finally
++            {
++                _classRestyleRunning = false;
++            }
++        }
++
++        private static bool HasRegularClassChange(NotifyCollectionChangedEventArgs e)
+         {
++            static bool HasReal(IList? items)
++            {
++                if (items is null) return false;
++
++                for (var i = 0; i < items.Count; i++)
++                {
++                    if (items[i] is string s && (s.Length == 0 || s[0] != ':'))
++                        return true;
++                }
++
++                return false;
++            }
++
++            return e.Action == NotifyCollectionChangedAction.Reset ||
++                   HasReal(e.NewItems) ||
++                   HasReal(e.OldItems);
++        }
++
++        internal virtual void InvalidateStyles(bool recurse)        {
+             var values = GetValueStore();
+             values.BeginStyling();
+             try { values.RemoveFrames(FrameType.Style); }
+diff --git a/src/Avalonia.Base/Styling/StyleSettings.cs b/src/Avalonia.Base/Styling/StyleSettings.cs
+new file mode 100644
+index 0000000..c4575e7
+--- /dev/null
++++ b/src/Avalonia.Base/Styling/StyleSettings.cs
+@@ -0,0 +1,20 @@
++namespace Avalonia.Styling;
++
++/// <summary>
++/// 样式系统行为开关。默认值保持 Avalonia 原有语义，应用需要显式开启。
++/// </summary>
++public static class StyleSettings
++{
++    /// <summary>
++    /// 开启后，顶层「具体类型或 <c>:is(...)</c> + 普通类」选择器在附加阶段不再为每个控件建立
++    /// <c>StyleClassActivator</c>：类不匹配时不建样式帧，类匹配时直接附加并在类变化后重跑一次样式。
++    /// 伪类（<c>:pointerover</c> 等）与嵌套选择器不受影响。
++    /// </summary>
++    /// <remarks>
++    /// Avalonia 默认行为是「类型匹配就建激活器」，在样式多、控件多时会产生
++    /// 大量 <c>StyleInstance</c> / <c>DynamicResourceExpression</c>（COAX 实测占堆 76%）。
++    /// 该开关把成本收敛到控件真正拥有的类上；依赖 <c>StyleClassActivator</c> 高级语义
++    /// （例如在样式附加前直接调用 <c>Style.TryAttach</c>、再改 <c>Classes</c>）的调用方不要开启。
++    /// </remarks>
++    public static bool DeferClassOnlyStyles { get; set; }
++}
+diff --git a/src/Avalonia.Base/Styling/TypeNameAndClassSelector.cs b/src/Avalonia.Base/Styling/TypeNameAndClassSelector.cs
+index 4f78d91..183cb62 100644
+--- a/src/Avalonia.Base/Styling/TypeNameAndClassSelector.cs
++++ b/src/Avalonia.Base/Styling/TypeNameAndClassSelector.cs
+@@ -120,6 +120,22 @@ private protected override SelectorMatch Evaluate(StyledElement control, IStyle?
+             {
+                 if (subscribe)
+                 {
++                    // COAX 内存优化：顶层的「具体类型 + 普通类」选择器在类当前不存在时不建 StyleInstance，
++                    // 只给控件打一个「类变化后需要重跑样式」的标记。否则每个控件都会为全站同类型的每条
++                    // 类样式各建一条帧（实测一个 TextBlock 238 条，它真正拥有的类只有 0–1 个）。
++                    // 伪类（:pointerover 等）不在此列：它们高频变化，必须保留激活器语义。
++                    if (StyleSettings.DeferClassOnlyStyles && CanDefer && parent is null && !HasPseudoClass)
++                    {
++                        // 类不匹配时跳过建帧；匹配时也不建激活器。两种情况都要在类变化后重跑样式，
++                        // 否则「去掉类」不会撤销已经应用的 setter。
++                        control.RequestClassRestyle();
++
++                        if (!StyleClassActivator.AreClassesMatching(control.Classes, _classes))
++                            return SelectorMatch.NeverThisInstance;
++
++                        return Name == null ? SelectorMatch.AlwaysThisType : SelectorMatch.AlwaysThisInstance;
++                    }
++
+                     var observable = new StyleClassActivator(control.Classes, _classes);
+ 
+                     return new SelectorMatch(observable);
+@@ -134,6 +150,20 @@ private protected override SelectorMatch Evaluate(StyledElement control, IStyle?
+             return Name == null ? SelectorMatch.AlwaysThisType : SelectorMatch.AlwaysThisInstance;
+         }
+ 
++        /// <summary>只有「单段、无 #Name」的选择器才允许延迟附加（具体类型与 :is 都算）。</summary>
++        private bool CanDefer => _previous is null && _targetType is not null && Name is null;
++
++        private bool HasPseudoClass
++        {
++            get
++            {
++                if (_classes is null) return false;
++                foreach (var c in _classes)
++                    if (c.Length > 0 && c[0] == ':') return true;
++                return false;
++            }
++        }
++
+         private protected override Selector? MovePrevious() => _previous;
+         private protected override Selector? MovePreviousOrParent() => _previous;
+ 

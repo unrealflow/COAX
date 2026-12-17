@@ -69,7 +69,24 @@ public partial class App : Application
     public override void Initialize()
     {
         StartTrace.Mark("app.init.begin");
+        // 框架内存优化（本地 Avalonia 12.1.4 补丁）：顶层「类型 + 普通类」选择器按类延迟附加，
+        // 避免每个控件为全站同类型的每条类样式各建一条 StyleInstance / DynamicResourceExpression。
+        // 默认关闭以保持 Avalonia 原语义；COAX 在 UI 启动前显式开启。详见
+        // docs/design/todo/2026-12-17-style-frame-attribution-todo.md 与 desktop/third_party/avalonia。
+        Avalonia.Styling.StyleSettings.DeferClassOnlyStyles = true;
         AvaloniaXamlLoader.Load(this);
+        // 内存取证开关：去掉应用级样式（保留 Semi 控件主题），隔离「每个元素 × 每个同类选择器
+        // 各建一条 StyleInstance」的成本。只在设置环境变量时生效。
+        if (Environment.GetEnvironmentVariable("COAX_NO_APP_STYLES") == "1")
+        {
+            // 三个 StyleInclude 会被摊平成恰好是 Avalonia.Styling.Styles 的节点；SemiTheme 是
+            // 它自己的子类，按精确类型过滤只摘掉应用自己的样式表，保留控件主题。
+            for (var i = Styles.Count - 1; i >= 0; i--)
+            {
+                if (Styles[i].GetType() == typeof(Avalonia.Styling.Styles))
+                    Styles.RemoveAt(i);
+            }
+        }
         StartTrace.Mark("app.xaml.loaded");
     }
 

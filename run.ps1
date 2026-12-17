@@ -90,8 +90,13 @@ if ((-not $needBuild) -and (-not $NoBuild)) {
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
     $newest = Get-ChildItem $roots -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -in '.cs', '.axaml' -and $_.FullName -notmatch '\\(bin|obj|bin-zombie-locked)\\' } |
+        Where-Object { $_.Extension -in '.cs', '.axaml', '.config', '.nupkg' -and $_.FullName -notmatch '\\(bin|obj|bin-zombie-locked)\\' } |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    # 根 NuGet.config 与本地 Avalonia 补丁包同样决定产物是否已打补丁，时间基线要算上它们。
+    foreach ($extra in @((Join-Path $repo 'NuGet.config'))) {
+        $item = Get-Item -LiteralPath $extra -ErrorAction SilentlyContinue
+        if ($item -and (-not $newest -or $item.LastWriteTimeUtc -gt $newest.LastWriteTimeUtc)) { $newest = $item }
+    }
     if ($newest -and $stamp -and $newest.LastWriteTimeUtc -gt $stamp.LastWriteTimeUtc) {
         Write-Output "STALE $($newest.FullName)"
         $needBuild = $true
