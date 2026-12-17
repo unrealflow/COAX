@@ -653,7 +653,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         //（发送消息 / 双击工作区 / 会话动作）或命令行取证开关下才启动。
         // 默认不启动任何 agent：工作区默认是「空工作区」，双击工作区行或发出首条消息才起 agent。
         // `--autorun` 仍按命令行语义直接起一轮（无人值守取证脚本依赖这条）。
-        if (!string.IsNullOrWhiteSpace(autoRunPrompt))
+        if (!string.IsNullOrWhiteSpace(Program.MemReplaySession))
+        {
+            // 取证：空会话 + 按真实节奏重放档案（复现流式 churn 峰值），优先于 autorun / load-session。
+            StartTrace.Mark("session.autostart.mem-replay");
+            _ = StartPacedReplayAsync(Program.MemReplaySession!);
+        }
+        else if (!string.IsNullOrWhiteSpace(autoRunPrompt))
         {
             StartTrace.Mark("session.autostart.autorun");
             _ = StartAutoRunAsync(autoRunPrompt);

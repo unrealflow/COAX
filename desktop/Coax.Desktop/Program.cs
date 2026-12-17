@@ -71,6 +71,28 @@ internal static class Program
     /// <summary><c>--mem-soak-cancel-second</c>：并发载入第二条后立刻撤掉它的收尾待办。</summary>
     public static bool MemSoakCancelSecond { get; private set; }
 
+    /// <summary>
+    /// <c>--mem-replay &lt;sessionId&gt;</c>：取证钩子，用一条空的 mock 会话按真实事件节奏重放
+    /// Grok 档案的尾部窗口（走与 live 相同的 <c>ApplyUpdate</c> 路径）。静态 <c>--load-session</c>
+    /// 一次性灌完所有事件，看不到流式 churn 造成的峰值；这个开关用来复现「一边流式一边涨」。
+    /// </summary>
+    public static string? MemReplaySession { get; private set; }
+
+    /// <summary><c>--mem-replay-per-min &lt;n&gt;</c>：重放速率（事件 / 分钟），默认 20。</summary>
+    public static int MemReplayPerMinute { get; private set; } = 20;
+
+    /// <summary><c>--mem-replay-minutes &lt;n&gt;</c>：重放时长（分钟），默认 30；期间循环使用尾部窗口。</summary>
+    public static int MemReplayMinutes { get; private set; } = 30;
+
+    /// <summary><c>--mem-replay-gap-ms &lt;ms&gt;</c>：事件之间的固定间隔；0 表示按 <see cref="MemReplayPerMinute"/> 计算。</summary>
+    public static int MemReplayGapMs { get; private set; }
+
+    /// <summary>
+    /// <c>--mem-replay-all</c>：从文件尾按 <c>ReadBefore</c> 逐页回翻到文件头，重放整份档案
+    /// （默认只重放尾部窗口）。用于复现 1 GB 级别的长会话：行数 / 字符数由真实档案决定。
+    /// </summary>
+    public static bool MemReplayAll { get; private set; }
+
     /// <summary><c>--shot &lt;dir&gt;</c>：界面取证模式，按工作台页签逐屏渲染 PNG 到该目录。</summary>
     public static string? ShotDirectory { get; private set; }
 
@@ -251,6 +273,21 @@ internal static class Program
                 case "--mem-soak-cancel-second":
                     MemSoakCancelSecond = true;
                     break;
+                case "--mem-replay" when i + 1 < args.Length:
+                    MemReplaySession = args[++i];
+                    break;
+                case "--mem-replay-per-min" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var replayPerMin)) MemReplayPerMinute = Math.Max(1, replayPerMin);
+                    break;
+                case "--mem-replay-minutes" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var replayMinutes)) MemReplayMinutes = Math.Max(1, replayMinutes);
+                    break;
+                case "--mem-replay-gap-ms" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out var replayGap)) MemReplayGapMs = Math.Max(0, replayGap);
+                    break;
+                case "--mem-replay-all":
+                    MemReplayAll = true;
+                    break;
                 case "--shot" when i + 1 < args.Length:
                     ShotDirectory = args[++i];
                     break;
@@ -346,7 +383,8 @@ internal static class Program
         "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
         or "--auto-elicit" or "--exit-after" or "--mem-soak-turns" or "--mem-soak-images" or "--shot" or "--shot-wait"
         or "--shot-timeline" or "--load-session" or "--grok-home" or "--mem-soak-minimize" or "--ab-runtime"
-        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-gc-at";
+        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-gc-at"
+        or "--mem-replay" or "--mem-replay-per-min" or "--mem-replay-minutes" or "--mem-replay-gap-ms";
 
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，
@@ -521,12 +559,49 @@ internal static class Program
             // GPU 渲染：GLES 经 ANGLE 落到 D3D11。驱动 / 远程桌面 / 虚拟机不可用时按顺序回退软件光栅。
             .With(new Win32PlatformOptions
             {
-                RenderingMode = new[]
-                {
-                    Win32RenderingMode.AngleEgl,
-                    Win32RenderingMode.Software,
-                },
+                RenderingMode = RenderModes(),
+                CompositionMode = CompositionModes(),
+            })
+            .With(new SkiaOptions
+            {
+                // 默认 28 MB（Avalonia 自带）。取证开关 COAX_GPU_CACHE_MB 用来验证
+                // Skia GPU 资源缓存与原生私有提交的关系。
+                MaxGpuResourceSizeBytes = GpuResourceBytes(),
             })
             .WithInterFont()
             .LogToTrace();
+
+    /// <summary>
+    /// 渲染后端：默认软件光栅（内存优先，整档重放峰值约 268 MB）。
+    /// <c>COAX_RENDER=angle|gpu|vulkan|wgl</c> 切到 GPU 后端（ANGLE→D3D11 默认，峰值约 405 MB，
+    /// 常规场景帧耗低 0.9–5.4 ms）；<c>COAX_RENDER=software</c> 与默认等价。
+    /// </summary>
+    private static IReadOnlyList<Win32RenderingMode> RenderModes() =>
+        Environment.GetEnvironmentVariable("COAX_RENDER") switch
+        {
+            "angle" or "gpu" => new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
+            "vulkan" => new[] { Win32RenderingMode.Vulkan, Win32RenderingMode.Software },
+            "wgl" => new[] { Win32RenderingMode.Wgl, Win32RenderingMode.Software },
+            "software" => new[] { Win32RenderingMode.Software },
+            _ => new[] { Win32RenderingMode.Software },
+        };
+
+    /// <summary>取证开关：Skia GPU 资源缓存上限（MB）；未设置时用 Avalonia 默认值。</summary>
+    private static long? GpuResourceBytes() =>
+        int.TryParse(Environment.GetEnvironmentVariable("COAX_GPU_CACHE_MB"), out var mb) && mb > 0
+            ? mb * 1024L * 1024L
+            : new SkiaOptions().MaxGpuResourceSizeBytes;
+
+    private static IReadOnlyList<Win32CompositionMode> CompositionModes() =>
+        Environment.GetEnvironmentVariable("COAX_COMPOSE") switch
+        {
+            "redirection" => new[] { Win32CompositionMode.RedirectionSurface },
+            "dxgi" => new[] { Win32CompositionMode.LowLatencyDxgiSwapChain },
+            "direct" => new[] { Win32CompositionMode.DirectComposition },
+            _ => new[]
+            {
+                Win32CompositionMode.WinUIComposition,
+                Win32CompositionMode.RedirectionSurface,
+            },
+        };
 }
