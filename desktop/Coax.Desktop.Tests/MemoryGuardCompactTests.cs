@@ -1,6 +1,8 @@
 using Coax.Desktop.Services;
 using Xunit;
 
+using CollectionMode = System.GCCollectionMode;
+
 namespace Coax.Desktop.Tests;
 
 /// <summary>
@@ -11,6 +13,29 @@ namespace Coax.Desktop.Tests;
 [Collection("hibernation-serial")]
 public sealed class MemoryGuardCompactTests
 {
+    [Fact]
+    public void DefaultGatesStayInsideThe500MbPeakBudget()
+    {
+        // 2026-12-16：长回放默认 1024 MB 让路 → 全程 compact=0、privPeak 578 MB。
+        // 默认门槛必须落在 500 MB 目标以内，否则回合中永远不会触发压缩。
+        Assert.True(MemoryGuard.CommitCompactMbForTest <= 440,
+            $"commit gate {MemoryGuard.CommitCompactMbForTest} MB exceeds the peak budget");
+        Assert.True(MemoryGuard.BusyCompactPrivateMbForTest <= 430,
+            $"busy gate {MemoryGuard.BusyCompactPrivateMbForTest} MB exceeds the peak budget");
+        Assert.True(MemoryGuard.GapCompactBytesForTest / (1024 * 1024) <= 4);
+        Assert.True(MemoryGuard.FragCompactBytesForTest / (1024 * 1024) <= 6);
+    }
+
+    [Fact]
+    public void BusyDeferralReleasesAtTheGate()
+    {
+        var gate = MemoryGuard.BusyCompactPrivateMbForTest;
+        Assert.True(MemoryGuard.DeferringCompactionForTest(gate - 1),
+            "below the busy gate the turn keeps priority");
+        Assert.False(MemoryGuard.DeferringCompactionForTest(gate),
+            "at the busy gate compaction may interrupt the turn");
+    }
+
     [Fact]
     public void CommitAloneSchedulesCompaction()
     {
@@ -43,6 +68,43 @@ public sealed class MemoryGuardCompactTests
         MemoryGuard.ResetCompactCooldownForTest();
         Assert.True(MemoryGuard.CompactDueForTest(0, 0, fragMb));
         MemoryGuard.ResetCompactCooldownForTest();
+    }
+
+    [Fact]
+    public void PauseInsideBudgetKeepsTheBaseInterval()
+    {
+        // 2026-12-16 回归：130–143 ms 的常见停顿在预算 150 ms 内，曾经因为只在
+        // 「预算一半以内」复位而永久停在 60 s 间隔，回放峰值因此多攒 60 MB。
+        const int budget = 150;
+        Assert.Equal(0, MemoryGuard.NextPauseBackoff(1, 130, budget));
+        Assert.Equal(0, MemoryGuard.NextPauseBackoff(2, 149, budget));
+        Assert.Equal(1, MemoryGuard.NextPauseBackoff(0, 151, budget));
+        Assert.Equal(1, MemoryGuard.NextPauseBackoff(0, 400, budget));
+        Assert.Equal(2, MemoryGuard.NextPauseBackoff(1, 400, budget));
+        Assert.Equal(2, MemoryGuard.NextPauseBackoff(2, 400, budget));
+        var baseMs = MemoryGuard.CompactIntervalMsForTest(0, 0);
+        Assert.Equal(baseMs * 2, MemoryGuard.CompactIntervalMsForTest(0, 1));
+    }
+
+    [Fact]
+    public void CompactModeAvoidsAggressiveWithoutLohCompaction()
+    {
+        // 2026-12-16：`Aggressive` + `compacting:false` 在运行时抛 Argument_AggressiveGCRequiresCompacting，
+        // 660 s 回放里 7 次压缩因此整段失败（压缩间隔被拖到批次末尾，privPeak 512 → 517）。
+        Assert.Equal(CollectionMode.Aggressive, MemoryGuard.CompactMode(lohCompaction: true));
+        Assert.Equal(CollectionMode.Forced, MemoryGuard.CompactMode(lohCompaction: false));
+        Assert.Throws<ArgumentException>(() =>
+            GC.Collect(GC.MaxGeneration, CollectionMode.Aggressive, blocking: true, compacting: false));
+    }
+
+    [Fact]
+    public void EmergencyCompactWaitsOneFrameInsteadOfOneSecond()
+    {
+        // 2026-12-16：批次内布局间隔 25–125 ms，1 s 门槛把压缩推到回合结束（priv 489 → 505 MB）。
+        var commit = MemoryGuard.CommitCompactMbForTest;
+        Assert.Equal(1000, MemoryGuard.CompactIdleGateMsForTest(commit - 1));
+        Assert.Equal(250, MemoryGuard.CompactIdleGateMsForTest(commit));
+        Assert.Equal(250, MemoryGuard.CompactIdleGateMsForTest(commit + 60));
     }
 
     [Fact]

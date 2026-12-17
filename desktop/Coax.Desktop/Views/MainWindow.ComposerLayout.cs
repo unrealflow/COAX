@@ -682,7 +682,7 @@ public partial class MainWindow : Window
         if (shell.Children.IndexOf(frame) < 0) return;
 
         shell.Children.Remove(frame);
-        if (this.FindControl<StackPanel>("DetailsWindowButtons") is { } buttons) buttons.IsVisible = false;
+        if (this.FindControl<Control>("DetailsWindowButtons") is { } buttons) buttons.IsVisible = false;
         if (this.FindControl<Border>("SidebarScrim") is { } scrim) scrim.IsVisible = false;
         _detailsDetached = true;
 

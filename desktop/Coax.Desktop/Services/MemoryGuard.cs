@@ -36,15 +36,20 @@ public static class MemoryGuard
 
     /// <summary>已提交但不在堆里的空段到这个量就允许压缩回收。</summary>
     private static readonly long GapCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_GAP_COMPACT_MB", 8), 1, 256) * Mb;
+        Math.Clamp(ReadEnvInt("COAX_MEM_GAP_COMPACT_MB", 4), 1, 256) * Mb;
 
     /// <summary>堆内碎片到这个量就允许压缩回收。</summary>
     private static readonly long FragCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_FRAG_COMPACT_MB", 12), 1, 256) * Mb;
+        Math.Clamp(ReadEnvInt("COAX_MEM_FRAG_COMPACT_MB", 6), 1, 256) * Mb;
 
-    /// <summary>只有碎片到这个量才做 LOH 搬移；低于它用非压缩 gen2，减少搬移停顿。</summary>
+    /// <summary>
+    /// 只有碎片到这个量才做 LOH 搬移；低于它用非压缩 gen2，减少搬移停顿。
+    /// 2026-12-16 实测：门槛 24 MB 与压缩触发线 6 MB 不匹配——frag 在 6–24 MB 时压缩只做非 LOH 回收，
+    /// 三次分别只回收 0/0/2 MB（`g2f` 21–23 MB 留在 LOH），被判 no-gain 后间隔翻倍到 60–240 s，
+    /// 660 s soak 的 `privPeak` 因此漂到 516 MB。调到 12 MB 后同样的 frag 走 LOH 搬移。
+    /// </summary>
     private static readonly long LohCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_LOH_COMPACT_MB", 24), 4, 256) * Mb;
+        Math.Clamp(ReadEnvInt("COAX_MEM_LOH_COMPACT_MB", 12), 4, 256) * Mb;
 
     /// <summary>单次压缩停顿预算；超过后拉长下次压缩间隔（P5 门槛 150 ms）。</summary>
     private static readonly int CompactPauseBudgetMs =
@@ -64,9 +69,13 @@ public static class MemoryGuard
     /// <summary>维护回收前的 UI 空闲门槛：回合尾焰期不追加 gen2。</summary>
     private const int IdleMaintenanceMs = 5000;
 
-    /// <summary>专用字节硬上限：超过后即使 gap/frag 未到线也允许压缩（P0-5）。</summary>
+    /// <summary>
+    /// 专用字节硬上限：超过后即使 gap/frag 未到线也允许压缩（P0-5）。
+    /// 2026-12-16：450 时 660 s soak 的批次尖峰仍到 505 MB（压缩前最后一秒 +16 MB），
+    /// 触发点提前到 440 用来吃掉这段延迟；门槛以下仍只做非压缩回收。
+    /// </summary>
     private static readonly long CommitCompactMb =
-        Math.Clamp(ReadEnvInt("COAX_MEM_COMMIT_COMPACT_MB", 600), 128, 16 * 1024);
+        Math.Clamp(ReadEnvInt("COAX_MEM_COMMIT_COMPACT_MB", 440), 128, 16 * 1024);
 
     /// <summary>多窗口净增长：1 s 一个点，5 s 一个窗口，连续两个窗口都超过线才判持续增长。</summary>
     private const int SlopePointMs = 1000;
@@ -81,13 +90,19 @@ public static class MemoryGuard
     /// <summary>停顿超预算后的额外退避指数（与 no-gain 退避叠加，上限 2）。</summary>
     private static int _compactPauseBackoff;
 
+    /// <summary>上一次回放大批量应用时的非阻塞 gen2 时间戳（5 s 节流）。</summary>
+    private static long _lastReliefTicks = Environment.TickCount64;
+
     /// <summary>
     /// 回合 / 回放期间让路的压力上限：私有提交到这个量就允许打断回合做一次压缩。
     /// 只按时间兜底会在正常回合中途制造停顿，按驻留量兜底则平时一直让路、只在真正吃内存时打断。
-    /// 取证可覆盖阈值（mock 峰值低于 1024 MB），默认值不变。
+    /// 2026-12-16：默认 1024 时长回放全程 `compact=0`，`privPeak` 578 MB、`frag` 92 MB；
+    /// 调到 440 后同一 workload 峰值 501–505 MB、`frag` 2 MB、`lastPause` 120–174 ms（预算 150）。
+    /// 2026-12-16 第二批：与 `CommitCompactMb` 一起下移到 430，让回合中允许打断的点只比硬上限早 10 MB。
+    /// 取证可覆盖阈值。
     /// </summary>
     private static readonly long BusyCompactPrivateMb =
-        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_COMPACT_MB", 1024), 64, 16 * 1024);
+        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_COMPACT_MB", 430), 64, 16 * 1024);
 
     private static int ReadEnvInt(string name, int fallback)
     {
@@ -410,12 +425,29 @@ public static class MemoryGuard
     }
 
     /// <summary>
-    /// 大批量应用更新（历史回放 / 积压排空）时每片调用。回收触发统一由 worker 的
-    /// <c>allocRate</c> / 保留增长决定；这里保留调用点，不再每次投递整堆收尾——
-    /// 否则流式输出每出现一次 250 ms 停顿就会插一次整堆回收。
+    /// 大批量应用更新（历史回放 / 积压排空）时每片调用：离容量线还远时什么都不做；
+    /// 接近容量线时投递一次**非阻塞** gen2，只回收垃圾、不做压缩，因此不占 UI 线程。
+    /// 没有这一跳时，一个 146 行的页会在 5 s 内把专用提交推高约 90 MB，直到下一次真正空闲
+    /// 才由收尾回收（2026-12-16 影子 A/B：`privPeak` 515 MB）。5 s 节流避免每片都投递。
     /// </summary>
     public static void RelieveHeapPressure(bool replayCeiling = false)
     {
+        var gate = CommitCompactMb - (replayCeiling ? 20 : 80);
+        if (PrivateMb < gate) return;
+        var now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _lastReliefTicks) < 5_000) return;
+        if (!TryEnterGate()) return;
+        try
+        {
+            Volatile.Write(ref _lastReliefTicks, now);
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.Default;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
+            StartTrace.Mark($"memory.gc.relief mb={PrivateMb} ceiling={replayCeiling}");
+        }
+        finally
+        {
+            Volatile.Write(ref _collecting, 0);
+        }
     }
 
     /// <summary>
@@ -491,6 +523,14 @@ public static class MemoryGuard
     private static bool IdleFor(int milliseconds) =>
         Environment.TickCount64 - Math.Max(
             Volatile.Read(ref _lastInputTicks), Volatile.Read(ref _lastLayoutTicks)) >= milliseconds;
+
+    /// <summary>
+    /// 压缩前的 UI 空闲门槛：平时等 1 s，避免压缩打断回合；专用字节越过硬上限时只等一帧的
+    /// 250 ms，让压缩落进流式批次之间的空隙。2026-12-16 实测：批次内布局间隔 25–125 ms，
+    /// 1 s 门槛把压缩一直推到回合结束（`priv` 489 → 505 MB 之后才压），峰值因此多出 ~15 MB。
+    /// </summary>
+    private static int CompactIdleGateMs(Snapshot snapshot) =>
+        snapshot.PrivateMb >= CommitCompactMb ? IdleStartMs : IdleCompactMs;
 
     private static bool TryEnterGate() =>
         Interlocked.CompareExchange(ref _collecting, 1, 0) == 0;
@@ -687,6 +727,7 @@ public static class MemoryGuard
         Volatile.Write(ref _lastTickLogTicks, now);
         var pwsp = PwspMb;
         var rate = Volatile.Read(ref _allocRateX100) / 100.0;
+        var split = UiAllocStats.Read();
         StartTrace.Mark(
             $"memory.tick pwsp={(pwsp < 0 ? "NA" : pwsp.ToString())} ws={WorkingSetMb} mb={PrivateMb} " +
             $"comm={CommittedMb()} " +
@@ -695,7 +736,9 @@ public static class MemoryGuard
             $"avail={AvailableMb} faults={PageFaultsTotal} gc={GcStat()} " +
             $"gcms={SafePauseMs()} busy={(Busy?.Invoke() == true ? 1 : 0)} " +
             $"min={(Volatile.Read(ref _windowMinimized) == 1 ? 1 : 0)} " +
-            $"idle={Environment.TickCount64 - Math.Max(Volatile.Read(ref _lastInputTicks), Volatile.Read(ref _lastLayoutTicks))}");
+            $"idle={Environment.TickCount64 - Math.Max(Volatile.Read(ref _lastInputTicks), Volatile.Read(ref _lastLayoutTicks))} " +
+            $"md={split.MarkdownBytes / Mb} mdN={split.MarkdownCount} measure={split.MeasureBytes / Mb} " +
+            $"render={split.RenderBytes / Mb} realize={split.RealizeBytes / Mb} realizeN={split.RealizeCount}");
     }
 
     /// <summary>GC 已提交总量（MB），与 <c>mb=</c> 同一观察口径。</summary>
@@ -815,7 +858,7 @@ public static class MemoryGuard
         }
         catch (Exception ex)
         {
-            StartTrace.Mark($"memory.gc.finish.fail {ex.GetType().Name} sessions={sessionPending.Length}");
+            StartTrace.Mark($"memory.gc.finish.fail {ex.GetType().Name} {ex.Message} sessions={sessionPending.Length}");
         }
         finally
         {
@@ -922,7 +965,7 @@ public static class MemoryGuard
     /// <summary>收尾时 UI 还忙、没来得及压缩的空段 / 碎片：等真正空闲 ≥1 s 再补一次。</summary>
     private static void MaybeCompactWhenIdle()
     {
-        // Commit overage is its own trigger: idle sessions can hold >600 MB with gap/frag clear
+        // Commit overage is its own trigger: idle sessions can hold >440 MB with gap/frag clear
         // and no turn-finish event to set the pending flag.
         if (Volatile.Read(ref _compactWanted) == 0 && PrivateMb >= CommitCompactMb)
             MarkCompactWanted();
@@ -937,14 +980,14 @@ public static class MemoryGuard
         }
         // 冷却期内保留标记：等退避到点再压，压缩前不换页。
         if (!CompactDue(snapshot)) return;
-        if (!IdleFor(IdleCompactMs)) return;
+        if (!IdleFor(CompactIdleGateMs(snapshot))) return;
         // 回合 / 回放进行中不阻塞 UI 线程：标记留到回合结束后再处理；
         // 私有提交超过 BusyCompactPrivateMb 后照常补做。
         if (Busy?.Invoke() == true && DeferringCompaction()) return;
         if (!TryEnterGate()) return;
         try
         {
-            if (!IdleFor(IdleCompactMs)) return;
+            if (!IdleFor(CompactIdleGateMs(snapshot))) return;
             var current = ReadSnapshot();
             if (!CompactDue(current))
             {
@@ -956,7 +999,7 @@ public static class MemoryGuard
         }
         catch (Exception ex)
         {
-            StartTrace.Mark($"memory.gc.compact.fail {ex.GetType().Name}");
+            StartTrace.Mark($"memory.gc.compact.fail {ex.GetType().Name} {ex.Message}");
         }
         finally
         {
@@ -973,10 +1016,14 @@ public static class MemoryGuard
     private static bool CompactDue(Snapshot snapshot)
     {
         if (!OverCompactThreshold(snapshot)) return false;
-        var backoff = Math.Min(4, _compactNoGain) + Math.Min(2, _compactPauseBackoff);
-        var interval = CompactInterval.TotalMilliseconds * (1 << Math.Min(6, backoff));
+        var interval = CompactIntervalMs(_compactNoGain, _compactPauseBackoff);
         return Environment.TickCount64 - Volatile.Read(ref _lastCompactTicks) >= interval;
     }
+
+    /// <summary>压缩冷却间隔：基础 30 s，按 no-gain / 超预算停顿的档位翻倍。</summary>
+    private static long CompactIntervalMs(int noGain, int pauseBackoff) =>
+        (long)(CompactInterval.TotalMilliseconds *
+               (1 << Math.Min(6, Math.Min(4, noGain) + Math.Min(2, pauseBackoff))));
 
     /// <summary>
     /// 单测：执行一次与 <see cref="ServicePending"/> 相同的收尾 GC，返回回收前读数、GC 后刷新读数、
@@ -1023,7 +1070,19 @@ public static class MemoryGuard
 
     internal static long CommitCompactMbForTest => CommitCompactMb;
 
+    internal static long BusyCompactPrivateMbForTest => BusyCompactPrivateMb;
+
+    /// <summary>单测入口：回合中是否让路只取决于当前私有提交与兜底阈值。</summary>
+    internal static bool DeferringCompactionForTest(long privateMb) => privateMb < BusyCompactPrivateMb;
+
     internal static long GapCompactBytesForTest => GapCompactBytes;
+
+    internal static long CompactIntervalMsForTest(int noGain, int pauseBackoff) =>
+        CompactIntervalMs(noGain, pauseBackoff);
+
+    /// <summary>单测入口：压缩前的 UI 空闲门槛（硬上限内侧一等 250 ms）。</summary>
+    internal static int CompactIdleGateMsForTest(long privateMb) =>
+        CompactIdleGateMs(new Snapshot(privateMb, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 
     internal static long FragCompactBytesForTest => FragCompactBytes;
 
@@ -1036,6 +1095,22 @@ public static class MemoryGuard
     /// </summary>
     private static bool DeferringCompaction() => PrivateMb < BusyCompactPrivateMb;
 
+    /// <summary>
+    /// 压缩回收的收集模式：只有搬 LOH 时才用 <c>Aggressive</c>；
+    /// <c>Aggressive</c> 与 <c>compacting:false</c> 组合会被运行时拒绝，整段压缩等于空转。
+    /// </summary>
+    internal static GCCollectionMode CompactMode(bool lohCompaction) =>
+        lohCompaction ? GCCollectionMode.Aggressive : GCCollectionMode.Forced;
+
+    /// <summary>
+    /// 压缩停顿的退避档位：停顿超预算就加一档，预算内直接复位。
+    /// 2026-12-16 实测：常见停顿 130–143 ms 落在预算 150 之内，进不了「预算一半」区间，
+    /// 于是一次 172 ms 的超预算之后间隔永久停在 60 s（22:14:14 → 22:15:23 间隔 69 s），
+    /// 流式批次在这 60 s 里把私有提交从 411 MB 推到 512 MB 才等到下一次压缩。
+    /// </summary>
+    internal static int NextPauseBackoff(int current, double pauseMs, int budgetMs) =>
+        pauseMs > budgetMs ? Math.Min(2, current + 1) : 0;
+
     /// <summary>压缩 gen2：碎片到线才做 LOH 搬移，否则用非压缩 gen2；只在空闲 ≥1 s 后执行。</summary>
     private static void Compact(Snapshot before)
     {
@@ -1047,7 +1122,10 @@ public static class MemoryGuard
         var loh = before.FragBytes >= LohCompactBytes;
         GCSettings.LargeObjectHeapCompactionMode =
             loh ? GCLargeObjectHeapCompactionMode.CompactOnce : GCLargeObjectHeapCompactionMode.Default;
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: loh);
+        // Aggressive 只允许与 compacting:true 搭配：`Aggressive` + `compacting:false` 会抛
+        // Argument_AggressiveGCRequiresCompacting（2026-12-16 实测 660 s 回放里 7 次压缩因此整段失败，
+        // 压缩被拖到批次末尾，`privPeak` 512 → 517）。不搬 LOH 时用 Forced 做整堆回收。
+        GC.Collect(GC.MaxGeneration, CompactMode(loh), blocking: true, compacting: loh);
         GC.WaitForPendingFinalizers();
         var after = ReadSnapshot(refreshCounters: true);
         Volatile.Write(ref _heapAfterCollect, after.HeapBytes);
@@ -1061,9 +1139,7 @@ public static class MemoryGuard
         Volatile.Write(ref _compactWanted, 0);
         var reason = gain < CompactGainBytes ? "no-gain" : "gain";
         var pauseMs = SafePauseMs() - pauseBefore;
-        // 停顿超预算就拉长下次间隔；回到预算一半以内才复位。
-        if (pauseMs > CompactPauseBudgetMs) _compactPauseBackoff = Math.Min(2, _compactPauseBackoff + 1);
-        else if (pauseMs < CompactPauseBudgetMs / 2) _compactPauseBackoff = 0;
+        _compactPauseBackoff = NextPauseBackoff(_compactPauseBackoff, pauseMs, CompactPauseBudgetMs);
         Interlocked.Increment(ref _compactCount);
         Volatile.Write(ref _lastCompactGainMb, gain / Mb);
         Volatile.Write(ref _lastCompactPauseMs, (long)pauseMs);
