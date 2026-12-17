@@ -129,7 +129,7 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | P1 >4 MB 分配为 0 | 真实宿主进程的 `GCAllocationTick` 事件级证据 | 未验证：读页相位 `maxEvent=154,008 B`，进程级未取证 |
 | P2 `RenderRow` 原语化 | 历史行只读切片，不再建每行对象图 | 未开始：先取 IL 实例 `dotnet-gcdump` 存活对象排名（`RowObjectBytes` 4 KB/行 × 1899 行 ≈ 7.6 MB，行壳不是 `heap` 主体） |
 | P3 全量增量解析 | 工具 / 计划 / 图片 / JSON 分片进 `Utf8JsonReader`，移除 `LOHThreshold` 补丁 | 未开始：先做同会话 A/B；两轮 `LOHThreshold` 回默认 A/B 都是收益不成立 |
-| P4 原生归属 | 终端回滚环形文件、图片纹理直通、合成面 / 后端 A/B | 未开始：先补子系统计数器；`big=` 含托管 LOH，不能单独当原生归因 |
+| P4 原生归属 | 终端回滚环形文件、图片纹理直通、合成面 / 后端 A/B | 部分完成：渲染后端 A/B（软件 / ANGLE / Vulkan）与 `vmregions` / `private-by-module` 模块分解见 `todo/2026-12-17-style-frame-attribution-todo.md` §4.3、§2.4；终端回滚与图片纹理直通未做 |
 | 会话驻留策略 | 非活跃工作区释放行，切回按视口重建 | 待取证：冷启动首小时 `sessions/rows/chars` 与 `priv` 对照 |
 | 压缩 / 碎片复测 | §10 三项修复后的 `lastPause` ≤150 ms、`frag` ≤60 MB、`realized` 约 2 屏 | 单测已绿（`RowModelStatsTests` / `MemoryGuardCompactTests`）；真实会话读数未取 |
 
@@ -156,6 +156,20 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | 工作区规则 | 「所有工作区」只对 Primary 开放；任务 2 / 3 使用内部 `@control`，不暴露工作区选择 | 已实现 |
 | 渠道管理 | 与自动化、TODO 同级的「通知渠道」并列面板：列表 / 增删改 / 启停 / 逐渠道测试，写回 `~/.chatacp/coax-channels.jsonc`（JSONC，支持注释） | 已实现 |
 | 验收 | 两工程编译 0 error；真实飞书 OpenAPI 送达 `via=openapi`；回环端点验证 webhook 投递；真实宿主目视未做 | 部分完成 |
+
+## 2.16 内存峰值 ≤500 MB（2026-12-16）
+
+来源：`todo/2026-12-16-memory-peak-500mb-todo.md`。目标：录制会话回放的进程峰值专用提交 ≤500 MB，且用户完全无感；开工前先把每块内存去向对账到 ±5%。测试与取证全程 mock、零额度，不调用真实 LLM（禁止 `-Live` / `superagent-live`）。与 §2.13 并行，§2.13 的长跑 / 首帧 / 原生归属可作为本单的证据来源。
+
+| 阶段 | 内容 | 状态 / 门槛 |
+|---|---|---|
+| S0 归因闭合 | 5 个采样点把 `priv` 拆到 B1–B11 各块（托管活对象 / 原生 / 峰值瞬态 / UI churn / 队列 / 图片 / 终端） | 部分完成：IL 冷启动加载完成点 0.1%、AOT 流式与稳态点 0%（B1 取 `heap` 上界）；剩余 4 个点未取 |
+| S1 低风险收口 | 峰值预算（B5）、原生大头（B4）、UI churn 拆解落地 | 已落地门槛与压缩路径（`busy` 1024→430、`commit` 600→440、`frag` 12→6、`gap` 8→4、LOH 24→12、`RelieveHeapPressure`、`Aggressive`+`compacting:false` 空转修复、硬上限内侧 250 ms 空闲门槛）；AOT 660 s soak 578 → 505 MB，未到 ≤500 |
+| S2 样式与托管层 | 行模型 / Markdown 布局 / 缓存 / 样式帧的有界化（B1 / B3） | 已落地：`MarkdownView` 离树释放 + 追加复用（`MarkdownAppendPolicy`）、回收池上限 2、面板 `CacheLength` 0.25、样式按区作用域化、折叠行不物化详情/批成员；整档 1,600 行 / 672 万字符重放 heap 396 → 75–115 |
+| S3 长跑 | 8 h 单次 → 3 天连续（录制会话回放，mock） | 未开始：要求 `privPeak` 与区间 `privMax` ≤500，GC 停顿占比不高于 0.56%；已有 30 分钟现场口径 325 MB、1,200 s 319/325 MB |
+| S4 验收 | A/B、探针、视觉对照归档 | 部分：fold 36/36、diff-5k 3/3、selection 2/2、md-cards 探针 4/5（直接驱动 5/5，既有竞态） |
+
+基线（2802b4d，pid 110920）：现场 `privPeak=1097` MB（前 20 分钟 1008）、稳态 635–675 MB。同负载（1,600 行 / 672 万字符）重放：改动前 725 → 作用域化 515 → 框架补丁 405（AOT GPU）/ 268（AOT 软件光栅）MB。补丁以本地 NuGet 包 `Avalonia 12.1.4.1` 接入，说明见 `todo/2026-12-17-style-frame-attribution-todo.md`。
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 
