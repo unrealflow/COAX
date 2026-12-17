@@ -55,6 +55,9 @@ namespace Coax.Desktop.Controls
         private static readonly object s_itemIsItsOwnContainer = new object();
         private readonly Action<Control, int> _recycleElement;
         private readonly Action<Control> _recycleElementOnItemRemoved;
+
+        /// <summary>每类模板的回收池上限：只够覆盖下一次同向滚动，多余的容器不常驻。</summary>
+        private const int RecyclePoolPerKey = 2;
         private readonly Action<Control, int, int> _updateElementIndex;
         private int _scrollToIndex = -1;
         private Control? _scrollToElement;
@@ -1340,6 +1343,9 @@ namespace Coax.Desktop.Controls
                 _recyclePool.Add(recycleKey, pool);
             }
 
+            // 每类模板只留少量备用容器：视口外滚过的行容器若全部入池，会连同 Markdown 解析结果
+            // 一起常驻到进程结束。超出的直接丢弃，由 GC 回收，后续需要时再按模板新建。
+            if (pool.Count >= RecyclePoolPerKey) return;
             pool.Push(element);
         }
 

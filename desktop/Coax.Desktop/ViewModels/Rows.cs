@@ -1678,6 +1678,7 @@ public sealed partial class ToolRow : TranscriptRow
         OnPropertyChanged(nameof(IsExpanded));
         OnPropertyChanged(nameof(IsPreview));
         OnPropertyChanged(nameof(IsCollapsed));
+        OnPropertyChanged(nameof(VisibleSections));
         if (value == FoldMode.Expanded) EnsureThumbnails();
     }
 
@@ -1692,6 +1693,14 @@ public sealed partial class ToolRow : TranscriptRow
     private string _path = "";
 
     public ObservableCollection<ToolSection> Sections { get; } = [];
+
+    /// <summary>
+    /// 展开态才物化详情段：折叠行的 <c>JsonTree</c> / <c>CodeText</c> / 图片模板若照样创建，
+    /// 单条工具行就是十几个控件（每个控件主题 ~65 个 StyleInstance），长会话里会占几百 MB。
+    /// </summary>
+    public ObservableCollection<ToolSection> VisibleSections => IsExpanded ? Sections : EmptySections;
+
+    private static readonly ObservableCollection<ToolSection> EmptySections = [];
 
     public override int EstimatedChars
     {
@@ -2250,6 +2259,15 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private bool _isOpen;
 
     /// <summary>
+    /// 展开态才物化成员列表：折叠时绑定空集合，否则 ItemsControl 会把批内每条工具行都建成
+    /// 控件（每条约 10 个控件 × 主题 ~65 个 StyleInstance），长会话里折叠批次常驻即占几百 MB。
+    /// 展开后仍绑回 <see cref="Entries"/>，集合变更照常通知。
+    /// </summary>
+    public ObservableCollection<TranscriptRow> VisibleEntries => IsOpen ? Entries : EmptyEntries;
+
+    private static readonly ObservableCollection<TranscriptRow> EmptyEntries = [];
+
+    /// <summary>
     /// 摘要文案：按工具动词分桶（读取 / 搜索 / 列出 / 抓取 / 执行 / 修改 / 其它），
     /// 运行中用现在时（`正在读取 …`），完成用过去时；任一失败追加 ` · N 个失败`。
     /// </summary>
@@ -2383,6 +2401,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
     partial void OnIsOpenChanged(bool value)
     {
         if (Items.Count > 0) Items[0].GroupOpen = value;
+        OnPropertyChanged(nameof(VisibleEntries));
     }
 
     /// <summary>组头「复制本组摘要」：标签 + 每条成员标题与状态。</summary>

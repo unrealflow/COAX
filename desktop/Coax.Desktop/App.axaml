@@ -388,7 +388,7 @@
                             Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
             </Grid>
           </Button>
-          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding Entries}" Margin="0,2,-49,3"
+          <ItemsControl Classes="toolBatchList" ItemsSource="{Binding VisibleEntries}" Margin="0,2,-49,3"
                         IsVisible="{Binding IsOpen}">
             <ItemsControl.DataTemplates>
               <DataTemplate x:DataType="vm:ToolRow">
@@ -423,7 +423,7 @@
                     </Border>
                     <Border Classes="toolDetail batchDetail" IsVisible="{Binding IsExpanded}">
                       <StackPanel>
-                        <ItemsControl ItemsSource="{Binding Sections}">
+                        <ItemsControl ItemsSource="{Binding VisibleSections}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:ToolSection">
                               <StackPanel Margin="0,0,0,8">
@@ -548,7 +548,7 @@
           </Border>
           <Border Classes="toolDetail" IsVisible="{Binding IsExpanded}">
             <StackPanel>
-              <ItemsControl ItemsSource="{Binding Sections}">
+              <ItemsControl ItemsSource="{Binding VisibleSections}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:ToolSection">
                     <StackPanel Margin="0,0,0,8">

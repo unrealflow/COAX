@@ -67,7 +67,10 @@
           </ItemsControl.ContextMenu>
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
-              <StackPanel />
+              <!-- 非虚拟化的 StackPanel 会把上千行全部物化：每行 ~10 个控件，且每个控件都要对
+                   应用级样式里的每个同类选择器建一条 StyleInstance/类监听，长仓库下常驻数百 MB。
+                   行高固定，直接交给虚拟化面板，只物化视口内的行。 -->
+              <VirtualizingStackPanel CacheLength="0.5" />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
