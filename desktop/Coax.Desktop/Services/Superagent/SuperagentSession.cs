@@ -48,6 +48,13 @@ public sealed class SuperagentSession
     private AIAgent? _agent;
     private ChatClientAgentSession? _agentSession;
     private string? _agentSessionJson;
+    /// <summary>
+    /// 会话历史由 <see cref="ChatClientAgentSession"/> 持有：首轮 / 压缩后 / 换模型时用完整重放播种一次，
+    /// 之后每轮只送新消息。重复送整段历史会让 system 与正文每轮多一份，缓存前缀从第 0 个 token 失效。
+    /// </summary>
+    private bool _sessionNeedsSeed = true;
+    /// <summary>已经送进模型的环境快照；未变化时不再重复发送，避免每轮多出几十个未命中 token。</summary>
+    private string? _sentEnvironmentSnapshot;
     private SuperagentModel? _model;
     private string? _modelKey;
     private bool _missingCredentials;
@@ -130,9 +137,11 @@ public sealed class SuperagentSession
         _modelKey = null;
         _agent = null;
         // agent session 状态按模型 / provider 序列化：换模型后不得把旧状态交给新 agent。
-        // 回合正文在 _turns 里，下一轮按最新摘要重新构建模型上下文，不依赖这份状态。
+        // 换模型后清空会话历史，下一轮用 BuildMessages 重新播种。
         _agentSession = null;
         _agentSessionJson = null;
+        _sessionNeedsSeed = true;
+        _sentEnvironmentSnapshot = null;
     }
 
     public bool Busy => _runtime.Busy;
@@ -198,6 +207,8 @@ public sealed class SuperagentSession
         ThoughtRow? thought = null;
         string? failure = null;
         var turnRowStart = 0;
+        var requestSent = false;
+        var seededThisTurn = false;
 
         // 按真实到达顺序记录思考 / 正文 / 工具段：刷新后按同一顺序回放，思考不丢。
         var segments = new List<SuperagentSegment>();
@@ -252,14 +263,21 @@ public sealed class SuperagentSession
                     : new UserRow(prompt));
             });
 
-            var messages = BuildMessages(prompt);
-            if (await ShouldCompactBeforeSendAsync(messages))
+            var replay = BuildMessages(prompt);
+            if (await ShouldCompactBeforeSendAsync(replay))
             {
                 await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · 正在压缩上下文…");
                 await CompactAsync(manual: false, ct, expectedEpoch: conversation);
-                messages = BuildMessages(prompt);
+                replay = BuildMessages(prompt);
             }
-            await foreach (var update in _agent!.RunStreamingAsync(messages, _agentSession, null, ct).ConfigureAwait(false))
+            // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
+            // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
+            seededThisTurn = _sessionNeedsSeed;
+            var requestMessages = _sessionNeedsSeed
+                ? replay
+                : BuildDeltaMessages(prompt);
+            requestSent = true;
+            await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, null, ct).ConfigureAwait(false))
             {
                 if (ct.IsCancellationRequested) break;
                 foreach (var content in update.Contents)
@@ -357,6 +375,13 @@ public sealed class SuperagentSession
         }
         finally
         {
+            // 请求已交给会话（MAF 会把输入消息并入历史）：下一轮起只送新消息。
+            if (requestSent && _agentSession is not null &&
+                conversation == Volatile.Read(ref _conversationEpoch))
+            {
+                if (seededThisTurn) _sentEnvironmentSnapshot = BuildEnvironmentSnapshot();
+                _sessionNeedsSeed = false;
+            }
             // 回合结束（完成 / 取消 / 异常）都要收口当前思考与正文段。
             await CloseThoughtAsync();
             await CloseAssistantAsync();
@@ -423,6 +448,8 @@ public sealed class SuperagentSession
         _turnRowStarts.Clear();
         _agentSession = null;
         _agentSessionJson = null;
+        _sessionNeedsSeed = true;
+        _sentEnvironmentSnapshot = null;
         LastUserText = null;
         lock (_usageGate)
         {
@@ -582,12 +609,52 @@ public sealed class SuperagentSession
             if (turn.Reply.Length > 0) messages.Add(new ChatMessage(ChatRole.Assistant, turn.Reply));
         }
         if (!string.IsNullOrWhiteSpace(currentPrompt))
-            messages.Add(new ChatMessage(ChatRole.User, currentPrompt));
+            messages.Add(new ChatMessage(ChatRole.User,
+                AppendEnvironment(currentPrompt, BuildEnvironmentSnapshot())));
         return messages;
     }
 
-    /// <summary>系统提示：全局身份、工作区清单、工具与硬约束（§4.1）。</summary>
+    /// <summary>
+    /// 追加型回合只送新消息。环境快照只在变化时附带：未变化时重复发送会让每轮多出几十个
+    /// 未命中 token，长期会话的 Cache 命中率被这部分拖低。
+    /// </summary>
+    private List<ChatMessage> BuildDeltaMessages(string prompt)
+    {
+        var snapshot = BuildEnvironmentSnapshot();
+        var text = prompt;
+        if (!string.IsNullOrWhiteSpace(snapshot) &&
+            !string.Equals(snapshot, _sentEnvironmentSnapshot, StringComparison.Ordinal))
+        {
+            _sentEnvironmentSnapshot = snapshot;
+            text = AppendEnvironment(prompt, snapshot);
+        }
+        return [new ChatMessage(ChatRole.User, text)];
+    }
+
+    private static string AppendEnvironment(string prompt, string snapshot) =>
+        string.IsNullOrWhiteSpace(snapshot) ? prompt : prompt + "\n\n【环境快照】\n" + snapshot;
+
+    /// <summary>系统提示：全局身份、工具与硬约束（§4.1）。内容在会话内保持稳定，不放实时状态。</summary>
     private string BuildSystemPrompt()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("你是 Coax 桌面端的 Super agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
+        builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / list_automations / read_file / list_dir / grep / " +
+                           "web_search / create_session / send_message / stop_turn / create_todo / create_automation / coax_capabilities / coax_do。");
+        builder.AppendLine("硬约束：");
+        builder.AppendLine("- 不读会话正文，只用 list_recent_sessions 的标题与更新时间识别会话。");
+        builder.AppendLine("- 每轮最多创建 1 个会话。create_session 的参数是 task：必须由你整理成可执行任务说明" +
+                           "（目标 / 范围 / 验收 / 约束），可以引用用户原文，但不得只做转发；与用户最新消息完全相同会被拒绝（TASK_COPY_REJECTED）。");
+        builder.AppendLine("- create_session 可选 todoId：传了会先认领该 TODO（仅 Pending / Paused）并成为执行者，" +
+                           "完成后由该会话调 todo_complete；认领失败（TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / " +
+                           "TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）不建会话。不传 todoId 是普通派发。");
+        builder.AppendLine("- 不伪造用户消息，不声称发布了不存在的命令结果；失败就如实说明。");
+        builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
+        return builder.ToString();
+    }
+
+    /// <summary>实时环境快照：工作区清单与搜索可用性。只进本轮用户消息，不进 system。</summary>
+    private string BuildEnvironmentSnapshot()
     {
         IReadOnlyList<SuperagentWorkspaceInfo> workspaces;
         try
@@ -602,7 +669,6 @@ public sealed class SuperagentSession
         }
 
         var builder = new StringBuilder();
-        builder.AppendLine("你是 Coax 桌面端的 Super agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
         builder.AppendLine("工作区清单（label · path · 当前 · 运行中 · 会话数）：");
         foreach (var workspace in workspaces)
         {
@@ -611,20 +677,8 @@ public sealed class SuperagentSession
                                (workspace.Busy ? " · 运行中" : "") +
                                $" · {workspace.SessionCount} 个会话");
         }
-        builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / list_automations / read_file / list_dir / grep / " +
-                           (_tools.SearchAvailable ? "web_search / " : "") +
-                           "create_session / send_message / stop_turn / create_todo / create_automation / coax_capabilities / coax_do。");
         if (!_tools.SearchAvailable)
             builder.AppendLine("- search: unavailable（未配置 agents.json 顶层 search.apiKey，web_search 不在工具清单里）。");
-        builder.AppendLine("硬约束：");
-        builder.AppendLine("- 不读会话正文，只用 list_recent_sessions 的标题与更新时间识别会话。");
-        builder.AppendLine("- 每轮最多创建 1 个会话。create_session 的参数是 task：必须由你整理成可执行任务说明" +
-                           "（目标 / 范围 / 验收 / 约束），可以引用用户原文，但不得只做转发；与用户最新消息完全相同会被拒绝（TASK_COPY_REJECTED）。");
-        builder.AppendLine("- create_session 可选 todoId：传了会先认领该 TODO（仅 Pending / Paused）并成为执行者，" +
-                           "完成后由该会话调 todo_complete；认领失败（TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / " +
-                           "TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）不建会话。不传 todoId 是普通派发。");
-        builder.AppendLine("- 不伪造用户消息，不声称发布了不存在的命令结果；失败就如实说明。");
-        builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
         return builder.ToString();
     }
 
@@ -845,10 +899,13 @@ public sealed class SuperagentSession
     private void LoadPersisted()
     {
         var snapshot = _store.LoadSnapshot();
-        // agent session 状态按模型序列化：换了模型就不还原，回合正文仍按 _turns 重建上下文。
+        // agent session 状态按模型序列化：换了模型就不还原，下一轮用 _turns 重新播种。
         var sameModel = string.IsNullOrWhiteSpace(snapshot.AgentSessionModel)
                         || string.Equals(snapshot.AgentSessionModel, _model?.Key, StringComparison.Ordinal);
         _agentSessionJson = sameModel ? snapshot.AgentSessionJson : null;
+        // 有可恢复的会话历史时只送新消息；没有则首轮整段播种。
+        _sessionNeedsSeed = string.IsNullOrWhiteSpace(_agentSessionJson);
+        _sentEnvironmentSnapshot = null;
         if (!sameModel && !string.IsNullOrWhiteSpace(snapshot.AgentSessionJson))
             _log?.Invoke($"Super agent 会话状态来自模型 {snapshot.AgentSessionModel}，当前模型不同：按新会话继续");
         _compactions.AddRange(snapshot.Compactions.OrderBy(c => c.ToAt).ThenBy(c => c.At));
@@ -1140,10 +1197,18 @@ public sealed class SuperagentSession
     }
 
     /// <summary>发送前估算 ≥90% 输入预算时同步压缩一次。</summary>
-    private Task<bool> ShouldCompactBeforeSendAsync(List<ChatMessage> messages)
+    private Task<bool> ShouldCompactBeforeSendAsync(List<ChatMessage> replay)
     {
         if (_turns.Count < 3 || !CompactionAllowed()) return Task.FromResult(false);
-        return Task.FromResult(EstimateTokens(messages) >= InputBudget() * 0.9);
+        // 会话已有历史时，实际上下文 = 上一次调用的 prompt + 本轮新增消息；
+        // 整段重放只用于播种，拿它估算会漏掉工具轨迹。
+        long context;
+        lock (_usageGate) context = _lastPromptTokens;
+        if (context > 0 && replay.Count > 0)
+            context += EstimateTokens([replay[^1]]);
+        else
+            context = EstimateTokens(replay);
+        return Task.FromResult(context >= InputBudget() * 0.9);
     }
 
     /// <summary>
@@ -1262,6 +1327,11 @@ public sealed class SuperagentSession
                     tokensBefore, tokensAfter, model.DisplayName, clock.ElapsedMilliseconds);
                 _compactions.Add(created);
                 if (_compactions.Count > 10) _compactions.RemoveRange(0, _compactions.Count - 10);
+                // 摘要替换了历史边界：旧会话历史不能再复用，下一轮用摘要 + 保留回合重新播种。
+                _agentSession = null;
+                _agentSessionJson = null;
+                _sessionNeedsSeed = true;
+                _sentEnvironmentSnapshot = null;
                 ResetCompactionFailures();
                 // 压缩卡落在摘要边界：最近保留回合的第一行之前；边界回合已被 memory budget 裁掉时退到末尾。
                 var keepFrom = _turns.Select(turn => turn.At).FirstOrDefault(at => at > created.ToAt);

@@ -468,7 +468,19 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         ApplyThinkingOrSampling(body, options, maxTokens);
         AppendStopSequences(body, options);
 
-        if (BuildSystem(options, messages) is { } system) body["system"] = system;
+        if (BuildSystem(options, messages) is { } system)
+        {
+            // system 放在数组块里才能挂 cache_control：tools + system 构成请求最前面的稳定前缀。
+            body["system"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = system,
+                    ["cache_control"] = new JsonObject { ["type"] = "ephemeral" },
+                },
+            };
+        }
 
         var turns = new JsonArray();
         foreach (var message in messages)
@@ -483,6 +495,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             });
         }
         body["messages"] = turns;
+        MarkCacheBreakpoint(turns);
 
         // ToolMode.None 时整段省略 tools / tool_choice，避免服务端把工具再暴露给模型。
         if (options?.ToolMode is not NoneChatToolMode)
@@ -554,6 +567,19 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         if (options.Temperature is { } temperature) body["temperature"] = (double)temperature;
         if (options.TopP is { } topP) body["top_p"] = (double)topP;
         if (options.TopK is { } topK) body["top_k"] = topK;
+    }
+
+    /// <summary>
+    /// Anthropic Messages 的 prompt cache 以 content block 为断点：在最后一块打 ephemeral，
+    /// 下一次调用（回合内工具循环 / 下一回合）可以复用整段前缀。
+    /// Grok Build 的 messages 后端同样在 system 与最后一条用户文本上打断点。
+    /// </summary>
+    private static void MarkCacheBreakpoint(JsonArray turns)
+    {
+        if (turns.Count == 0 || turns[^1] is not JsonObject lastTurn) return;
+        if (lastTurn["content"] is not JsonArray blocks || blocks.Count == 0) return;
+        if (blocks[^1] is not JsonObject lastBlock) return;
+        lastBlock["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
     }
 
     /// <summary>MAF 首轮会下 <see cref="RequiredChatToolMode"/>；必须在协议层兑现，否则退化为自由文本。</summary>
@@ -673,7 +699,14 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         null => "",
         string text => text,
         JsonNode node => node.ToJsonString(),
-        JsonElement element => element.ValueKind is JsonValueKind.Undefined ? "" : element.GetRawText(),
+        // MAF 把函数返回的 string 包成 JsonElement(String)。GetRawText 会带引号并二次转义，
+        // 模型看到的是 "\"{\\\"ok\\\":true...\""，既费 token 又难读。
+        JsonElement element => element.ValueKind switch
+        {
+            JsonValueKind.Undefined => "",
+            JsonValueKind.String => element.GetString() ?? "",
+            _ => element.GetRawText(),
+        },
         Exception failure => "error: " + failure.Message,
         _ => result.ToString() ?? "",
     };

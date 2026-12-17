@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,7 +87,8 @@ public sealed class AnthropicMessagesChatClientTests
             }),
             new(ChatRole.Tool, new List<AIContent>
             {
-                new FunctionResultContent("toolu_01", "contents:a.txt"),
+                // 与 MAF 实际行为一致：函数返回的 string 被包成 JsonElement(String)。
+                new FunctionResultContent("toolu_01", JsonSerializer.SerializeToElement("contents:a.txt")),
             }),
         };
 
@@ -107,7 +109,10 @@ public sealed class AnthropicMessagesChatClientTests
         var body = JsonNode.Parse(stub.RequestBody!)!;
         Assert.Equal("CLAUDE-TEST", body["model"]!.GetValue<string>());
         Assert.Equal(1234, body["max_tokens"]!.GetValue<int>());
-        Assert.Equal("覆盖用的系统指令\n\n你是 Router", body["system"]!.GetValue<string>());
+        var system = body["system"]!.AsArray();
+        Assert.Single(system);
+        Assert.Equal("覆盖用的系统指令\n\n你是 Router", system[0]!["text"]!.GetValue<string>());
+        Assert.Equal("ephemeral", system[0]!["cache_control"]!["type"]!.GetValue<string>());
 
         var turns = body["messages"]!.AsArray();
         Assert.Equal(3, turns.Count);
@@ -124,6 +129,8 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Equal("tool_result", toolResult["type"]!.GetValue<string>());
         Assert.Equal("toolu_01", toolResult["tool_use_id"]!.GetValue<string>());
         Assert.Equal("contents:a.txt", toolResult["content"]!.GetValue<string>());
+        // 最后一块打缓存断点：下一次工具循环 / 下一回合可以复用整段前缀。
+        Assert.Equal("ephemeral", toolResult["cache_control"]!["type"]!.GetValue<string>());
 
         var tool = body["tools"]!.AsArray()[0]!;
         Assert.Equal("superagent_read", tool["name"]!.GetValue<string>());
@@ -144,7 +151,9 @@ public sealed class AnthropicMessagesChatClientTests
         ]);
 
         var body = JsonNode.Parse(stub.RequestBody!)!;
-        Assert.Equal("你是 Router", body["system"]!.GetValue<string>());
+        var system = body["system"]!.AsArray();
+        Assert.Single(system);
+        Assert.Equal("你是 Router", system[0]!["text"]!.GetValue<string>());
         var turns = body["messages"]!.AsArray();
         Assert.Single(turns);
         Assert.Null(body["tools"]);
@@ -568,7 +577,7 @@ public sealed class AnthropicMessagesChatClientTests
             new ChatOptions { Instructions = "路由指令" });
 
         var body = JsonNode.Parse(stub.RequestBody!)!;
-        Assert.Equal("路由指令\n\n系统约束\n\n第二条系统消息", body["system"]!.GetValue<string>());
+        Assert.Equal("路由指令\n\n系统约束\n\n第二条系统消息", body["system"]!.AsArray()[0]!["text"]!.GetValue<string>());
         Assert.Single(body["messages"]!.AsArray());
     }
 

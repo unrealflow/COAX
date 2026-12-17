@@ -295,11 +295,12 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
         Assert.Equal(new[] { "qa" }, super["data"]!["channels"]!.AsArray().Select(n => n!.GetValue<string>()));
 
         var all = Parse(await _tools.CreateAutomationAsync(AutomationService.AllWorkspacesTarget, "全部巡检", "汇总",
-            "cron", "30 23 * * *", channels: ["qa"]));
+            "turn", channels: ["qa"]));
         Assert.True(all["ok"]!.GetValue<bool>());
         Assert.Equal(AutomationService.AllWorkspacesTarget, all["data"]!["workspace"]!.GetValue<string>());
 
-        var turn = Parse(await _tools.CreateAutomationAsync(AutomationService.AllWorkspacesTarget, "全部巡检", "汇总", "turn"));
+        // @super 只支持定时触发；@all 只支持 Primary 回合触发。
+        var turn = Parse(await _tools.CreateAutomationAsync(AutomationService.SuperTarget, "全部巡检", "汇总", "turn"));
         Assert.Equal("AUTOMATION_BAD_ARGS", turn["error"]!.GetValue<string>());
     }
 
@@ -307,11 +308,11 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
     public async Task Automation_Create_Command_Accepts_Channels_Array()
     {
         var created = Parse(await _tools.DoAsync("automation.create",
-            JsonDocument.Parse("""{"workspace":"@all","name":"夜间巡检","prompt":"汇总","scheduleKind":"cron","cron":"30 23 * * *","channels":["qa","ops"]}""")
+            JsonDocument.Parse("""{"workspace":"@super","name":"夜间巡检","prompt":"汇总","scheduleKind":"cron","cron":"30 23 * * *","channels":["qa","ops"]}""")
                 .RootElement.Clone()));
         Assert.True(created["ok"]!.GetValue<bool>());
         Assert.Equal(new[] { "qa", "ops" }, _host.LastAutomationChannels);
-        Assert.Equal(AutomationService.AllWorkspacesTarget, created["data"]!["workspace"]!.GetValue<string>());
+        Assert.Equal(AutomationService.SuperTarget, created["data"]!["workspace"]!.GetValue<string>());
     }
 
     [Fact]

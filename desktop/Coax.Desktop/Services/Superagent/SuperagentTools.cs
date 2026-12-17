@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -731,7 +733,7 @@ public sealed class SuperagentTools
             : null;
         var result = await _registry.ExecuteAsync(name, args, approved: false, ct, autoContinue: _autoTurn)
             .ConfigureAwait(false);
-        return result.ToJson().ToJsonString();
+        return result.ToJson().ToJsonString(ResultJson);
     }
 
     // ───────────────────────────── 公共 ─────────────────────────────
@@ -742,13 +744,23 @@ public sealed class SuperagentTools
         return await host.Ui.InvokeAsync(() => host.SuperagentResolveWorkspace(workspace)).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 工具结果直接进模型上下文：中文按原字符输出，不转 <c>\uXXXX</c>。
+    /// 默认 <see cref="JsonSerializer"/> 编码器会把每个非 ASCII 字符膨胀成 6 个字符，
+    /// 读取中文文件时单个结果就能多出几万 token。
+    /// </summary>
+    private static readonly JsonSerializerOptions ResultJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     private static string Render(SuperagentOutcome outcome) => outcome.Error is null
         ? Ok(outcome.Data as JsonObject ?? new JsonObject())
         : Fail(outcome.Error, outcome.Message ?? outcome.Error);
 
     private static string Ok(JsonObject data) =>
-        new JsonObject { ["ok"] = true, ["data"] = data }.ToJsonString();
+        new JsonObject { ["ok"] = true, ["data"] = data }.ToJsonString(ResultJson);
 
     private static string Fail(string code, string message) =>
-        new JsonObject { ["ok"] = false, ["error"] = code, ["message"] = message }.ToJsonString();
+        new JsonObject { ["ok"] = false, ["error"] = code, ["message"] = message }.ToJsonString(ResultJson);
 }

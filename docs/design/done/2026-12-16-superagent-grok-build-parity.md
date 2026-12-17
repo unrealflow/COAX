@@ -504,3 +504,56 @@ AOT 说明：MAF 核心包与 Harness 曾在 1.29.0 做过 AOT 探针（工具�
 
 - B3（P2 授权域、工具审批）、B4（后台任务 / Loop）、B5（文件记忆 / 技能 / 评估）：记入 BACKLOG §2.12，按需再开。
 - Plan/Execute、沙箱、Hooks、Dashboard、Headless、媒体生成：BACKLOG §4 not-planned。
+
+## 13. Prompt cache 前缀对齐（2026-12-17）
+
+### 13.1 现象与口径
+
+真实 Super 会话（`%LOCALAPPDATA%\Coax\superagent\session.json`）第 1 轮输入 2,311,729 / 命中 2,138,368（92.5%），
+第 2 轮 1,071,200 / 877,824（81.9%）。同机 Grok Build（`~/.grok/logs/unified.jsonl`）单次调用 94.5%–99.6%，
+跨回合首个调用 98.5%。口径均为 `cache_read_input_tokens / (input_tokens + cache_read_input_tokens)`。
+
+### 13.2 根因
+
+1. **每轮重放整段历史 + MAF 默认历史提供者再前置一次。** `ChatClientAgentSession` 已持有历史，
+   `LoadChatHistoryAsync` 会把存储历史前置到传入的 messages；`BuildMessages` 又按 `_turns` 全量重建，
+   system 与正文每轮各多一份，前缀从第 0 个 token 起变化。
+2. **system 混入实时环境快照。** 工作区清单与搜索状态每轮重新拼接，system 不稳定。
+3. **工具结果二次转义。** MAF 把函数返回的 `string` 包成 `JsonElement(String)`，
+   `GetRawText()` 产出 `"\"{\\\"ok\\\":true...\""`，模型侧多一层引号与反斜杠。
+4. **中文结果按 `\uXXXX` 输出。** 工具结果直接进上下文，默认序列化器把每个非 ASCII 字符膨胀成 6 个字符。
+5. **请求没有显式 `cache_control`。** Anthropic Messages 需要 content block 断点；缺失时只能依赖网关自动缓存。
+
+### 13.3 修复
+
+- `SuperagentSession`：新增 `_sessionNeedsSeed`。首轮 / 压缩后 / 换模型时用 `BuildMessages` 完整播种一次，
+  之后每轮只送新消息（`BuildDeltaMessages`）。system 只保留身份、工具清单与硬约束；
+  工作区清单与搜索可用性移到用户消息尾部的环境快照，内容未变化时不再重复附加（`_sentEnvironmentSnapshot`）。
+  压缩成功后清空 `_agentSession` 并要求重新播种；发送前压缩估算改用「上次调用 prompt + 本轮新增消息」。
+- `AnthropicMessagesChatClient`：`system` 改为 text block 并挂 `cache_control: ephemeral`；
+  最后一条消息的最后一个 content block 也挂断点（回合内工具循环与下一回合都能复用前缀）。
+  `ResultText` 对 `JsonValueKind.String` 取 `GetString()`，去掉二次转义。
+- `SuperagentTools`：工具结果与 `ok / fail` 信封统一用 `UnsafeRelaxedJsonEscaping`，中文按原字符输出。
+
+### 13.4 假 Provider 对照测试
+
+`FakeAnthropicProvider`（`HttpListener`，SSE 流式）按「与任一历史请求的最长公共前缀」模拟缓存，
+按命名空间隔离 Super（`/super/v1/messages`）与 Grok（`/v1/messages`），
+请求规范化覆盖 tools（按名字排序，消除 Grok 每回合独立进程的工具表顺序抖动）、system 与 messages。
+`SuperagentGrokCacheParityTests` 让两端各跑 16 个预热回合把上下文养到同一量级，再开测量窗口跑 3 个回合，
+每回合一次 `read_file` 工具循环。结果：
+
+| 端 | 测量请求 | 命中率 |
+|---|---|---|
+| Grok Build（grok 1.0.112，`-c` 续会话） | 6 | 80.91% |
+| Super agent | 6 | 99.86% |
+
+Super 每条请求的 `cache_control` 断点数为 2（system + 最后一条消息），断言通过。
+同轮 `Superagent` 过滤单测 169/169 通过；`build.ps1` 对应测试工程 0 warning / 0 error。
+Grok 侧的低命中样本来自每个 `-p` 是新进程、工具表顺序与标题 / 摘要辅助请求写入的前缀共同作用，
+真实长会话的命中区间仍以 13.1 的日志为准。
+
+### 13.5 限制
+
+- 假 Provider 的 token 折算为 4 字符 ≈ 1 token，只用于两端同一口径的对比；数值不能当作真实网关的绝对命中率。
+- 本轮未对真实第三方端点复测；上线后以日志中的 cache 字段复核。

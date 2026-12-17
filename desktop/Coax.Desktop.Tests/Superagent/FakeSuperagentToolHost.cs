@@ -143,15 +143,18 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
         string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels = null,
         CronJobAction? action = null)
     {
-        if (AutomationService.IsGlobalTarget(workspace))
+        // 与生产宿主一致：@super / @all / @control 都是 sentinel，不解析成工作区路径。
+        var target = AutomationService.IsSuperTarget(workspace) ? AutomationService.SuperTarget
+            : AutomationService.IsAllWorkspacesTarget(workspace) ? AutomationService.AllWorkspacesTarget
+            : AutomationService.IsControlTarget(workspace) ? AutomationService.ControlTarget
+            : null;
+        if (target is not null)
         {
             LastAutomationChannels = channels;
             AutomationWrites.Add(trigger + ":" + cron + ":" + name);
             var globalJob = new CronJob(id, cron, prompt, enabled,
                 enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
-                null, AutomationService.IsAllWorkspacesTarget(workspace)
-                    ? AutomationService.AllWorkspacesTarget
-                    : AutomationService.SuperTarget, name, Trigger: trigger,
+                null, target, name, Trigger: trigger, Action: action,
                 Channels: channels is { Count: > 0 } ? [.. channels] : null);
             Automations.Add(globalJob);
             return new(globalJob, null, null);
