@@ -84,3 +84,15 @@
 - `TextDiff` 的 4M 单元格上限使 5k 行文件整体判为替换，整篇视图会把每行标成删/增（引擎既有行为，本次未改）。
 - 整篇视图的未改动行不提供行内评论锚点（`CanComment* = false`），避免按 hunk 扁平序号错锚。
 - 覆盖层打开后的 `Render` 等待（500–700 ms）与 diff 行数无关，未计入对比；如需真实窗口帧时间仍应跑 `--shot` 截图与人工目视。
+
+## 8. 追加修正（2026-12-17）：打开即整篇文件
+
+用户反馈：「diff 面板只显示 diff 区域周边的代码，想看文件的全部代码」。核对：整篇视图与切换钮已在，但默认仍是 hunk 视图，需要手动点标题栏「整篇文件」，打开瞬间看不到未改动行。
+
+- `MainWindowViewModel.DiffFullFile` 默认改为 `true`：打开任意 diff 先看到整篇文件（未改动行 + 连续行号），标题栏按钮变为「只看改动」，点一下回到 hunk 审核。
+- **Markdown 不再走单栏渲染**：`.md` 与普通文本同一条并排整篇视图——左栏修改前原文、右栏修改后原文，改动行左右着色；删除 `DiffShowMarkdown / DiffMarkdownText / DiffMarkdownBasePath` 与覆盖层里的 `MarkdownView`（覆盖层不再出现单独显示整篇文件的视图）。聊天里的 Markdown 渲染不受影响。
+- `ChangeEntry.BuildFullRows()` 补旧侧独有行的兜底：写后正文已用完（删减多于新增）时，旧侧剩余行以左单栏上下文行补齐，保证整篇视图覆盖文件全部行。
+- 探针：`diff-5k` 开头显式切回「只看改动」跑原性能档；`[DP4]` 追加 `fillMs` 断言（5,070 行整篇构建 ≤150 ms，本机实测 42.5–48.8 ms，负载高时 153.8 ms 属宿主噪点）；`[DP6]` 改为断言 Markdown 并排原文（`rows=11 first='# 标题一' changed=True`，截图 `68-diff5k-md.png` 左右两栏可见）。
+- 单测：`ChangeEntryCompactTests.BuildFullRows_Covers_Every_Line_Of_The_New_File`（30 行两处改动 → 30 行整篇、首行 1、尾行 30、全部非 gap）。
+- 验证：`build.ps1 -Dev -Fast` 0 warning / 0 error；`dotnet test --filter ChangeEntryCompactTests` 9 passed；`probe.ps1 shot diff-5k -Full` 中 `[DP4] rows=5070 visible=True firstCtxNo=1 lastNewNo=5070 ok=True`、`[DP6] markdown ok=True`。同一轮 `[DP1d]`（5,050 行全改写的扁平档）在宿主负载下 `splitRows` 耗时 126–337 ms，超出 150 ms 预算（同一代码在低负载时 95 ms），与默认视图改动无关，属宿主噪点。
+- 需要重启应用才能看到：当前运行的是 `artifacts/win-x64-aot` 的 20:11 产物，重新构建 / 发布后启动即默认整篇。

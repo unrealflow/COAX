@@ -370,6 +370,19 @@ public sealed class CompactionCardTests
     }
 
     [Fact]
+    public void ReplaySuppression_DropsCompactionEvents()
+    {
+        // 磁盘档案已回填卡片后，agent 的 session/load 会重推整段历史：压缩事件必须随正文一起丢，
+        // 否则每次载入都会在列表末尾追加一遍重复的压缩卡（并污染后续压缩的 checkpoint 配对）。
+        Assert.True(SessionRuntime.DropsDuringReplay(GrokUpdateKind.AutoCompactCompleted));
+        Assert.True(SessionRuntime.DropsDuringReplay(GrokUpdateKind.CompactionCheckpoint));
+        Assert.True(SessionRuntime.DropsDuringReplay(GrokUpdateKind.AgentMessageChunk));
+        Assert.True(SessionRuntime.DropsDuringReplay(GrokUpdateKind.ToolCall));
+        Assert.False(SessionRuntime.DropsDuringReplay(GrokUpdateKind.UsageUpdate));
+        Assert.False(SessionRuntime.DropsDuringReplay(GrokUpdateKind.SessionInfoUpdate));
+    }
+
+    [Fact]
     public async Task MemoryLog_AppendsOncePerCheckpoint()
     {
         var root = Path.Combine(Path.GetTempPath(), "coax-compaction-" + Guid.NewGuid().ToString("N"));

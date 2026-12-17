@@ -289,6 +289,16 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         {
             case System.Collections.Specialized.NotifyCollectionChangedAction.Add
                 when e.NewItems is { } added:
+                // 中段插入（Super agent 压缩卡按摘要边界 Insert）不能按到达顺序追到窗口末尾：
+                // 全量行已经按真实时序落在中间，逐行追加会让条目无视时间总排到最后。
+                // 插入稀有，整窗按新集合重建，顺序与折叠归一都重新算。
+                if (e.NewStartingIndex >= 0 && e.NewStartingIndex + added.Count < runtime.Rows.Count)
+                {
+                    if (runtime.RowWindowStart > e.NewStartingIndex) runtime.RowWindowStart += added.Count;
+                    RebuildDisplay(runtime);
+                    if (active && AtBottom) _host.RequestNewTail();
+                    break;
+                }
                 foreach (var item in added.OfType<TranscriptRow>()) AppendDisplayRow(runtime, item);
                 // 窗口头冻结（ChatACP 的 2026-09-08 方案）：流式新增不重算窗口，只在用户输入时按
                 // 「尾部 400 行 + 倒数第 3 个用户回合起」重算；窗口起点稳定，行 key 不平移。

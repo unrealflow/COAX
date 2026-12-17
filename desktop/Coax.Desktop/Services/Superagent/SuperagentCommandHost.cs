@@ -41,8 +41,20 @@ public interface ISuperagentCommandHost
     /// <summary>刷新自动化页数据（页面未挂载时只回读作业数）。</summary>
     SuperagentOutcome AutomationRefresh();
 
-    Task<SuperagentOutcome> AutomationEditAsync(string id, string? workspace, string? name, string? prompt,
-        string? cron, string? scheduleKind, bool? enabled);
+    /// <summary>单条作业的完整字段（含 prompt / task / script / input / precheck 等正文）。</summary>
+    SuperagentOutcome AutomationGet(string id, string? workspace);
+
+    /// <summary>
+    /// 编辑作业：省略字段保持原值。<see cref="SuperagentAutomationEdit.Workspace"/> 只用于定位；
+    /// 改目标工作区走 <see cref="SuperagentAutomationEdit.Target"/>，且目标必须与触发方式匹配。
+    /// </summary>
+    Task<SuperagentOutcome> AutomationEditAsync(SuperagentAutomationEdit edit);
+
+    /// <summary>单条作业最近的跳过 / 失败原因与最近一次执行日志尾部。</summary>
+    Task<SuperagentOutcome> AutomationLogsAsync(string id, string? workspace, int limit);
+
+    /// <summary>读取宿主配置（白名单 <c>~/.chatacp/cron.json</c> / <c>coax-channels.jsonc</c>），返回前脱敏。</summary>
+    SuperagentOutcome ConfigRead(string target);
 
     Task<SuperagentOutcome> AutomationDeleteAsync(string id, string? workspace);
 
@@ -91,6 +103,15 @@ public interface ISuperagentCommandHost
     SuperagentOutcome WorkflowValidate(string? workspace, string name, bool deep);
 
     // ── TODO ──
+
+    /// <summary>单条 TODO 详情（正文按 TodoPolicy 上限截断，附最近事件）。</summary>
+    SuperagentOutcome TodoGet(string workspace, string id);
+
+    /// <summary>
+    /// 把 TODO 标为 Done：只执行条目自带的机器检查项，全部通过才落状态；
+    /// 没有检查项返回 TODO_NO_EVIDENCE，任一失败返回 TODO_CHECK_FAILED 且状态不变。
+    /// </summary>
+    Task<SuperagentOutcome> TodoCompleteAsync(string workspace, string id, string? summary, CancellationToken ct);
 
     SuperagentOutcome TodoEdit(string workspace, string id, string? title, string? body, string? acceptance,
         string? checksJson, int? order);

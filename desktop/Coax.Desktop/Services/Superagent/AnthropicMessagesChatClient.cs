@@ -473,7 +473,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             // system 放在数组块里才能挂 cache_control：tools + system 构成请求最前面的稳定前缀。
             body["system"] = new JsonArray
             {
-                new JsonObject
+                (JsonNode)new JsonObject
                 {
                     ["type"] = "text",
                     ["text"] = system,

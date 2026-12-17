@@ -141,7 +141,7 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
 
     public SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
         string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels = null,
-        CronJobAction? action = null)
+        CronJobAction? action = null, SuperagentAutomationFields? fields = null)
     {
         // 与生产宿主一致：@super / @all / @control 都是 sentinel，不解析成工作区路径。
         var target = AutomationService.IsSuperTarget(workspace) ? AutomationService.SuperTarget
@@ -155,7 +155,12 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
             var globalJob = new CronJob(id, cron, prompt, enabled,
                 enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
                 null, target, name, Trigger: trigger, Action: action,
-                Channels: channels is { Count: > 0 } ? [.. channels] : null);
+                Channels: channels is { Count: > 0 } ? [.. channels] : null,
+                Precheck: fields?.Precheck, Task: fields?.Task, Script: fields?.Script,
+                Input: fields?.Input ?? "", ReuseSession: fields?.ReuseSession ?? false,
+                MissedRunGraceMinutes: fields?.MissedRunGraceMinutes ?? 0,
+                RunAgent: fields?.RunAgent ?? false, AgentPrompt: fields?.AgentPrompt,
+                AgentTimeoutMs: fields?.AgentTimeoutMs);
             Automations.Add(globalJob);
             return new(globalJob, null, null);
         }
@@ -166,7 +171,12 @@ internal sealed class FakeSuperagentToolHost : ISuperagentToolHost
         var job = new CronJob(id, cron, prompt, enabled,
             enabled && trigger != "turn" ? DateTimeOffset.Parse("2026-12-16T00:00:00Z") : null,
             null, path, name, Trigger: trigger,
-            Channels: channels is { Count: > 0 } ? [.. channels] : null);
+            Channels: channels is { Count: > 0 } ? [.. channels] : null,
+            Precheck: fields?.Precheck, Task: fields?.Task, Script: fields?.Script,
+            Input: fields?.Input ?? "", ReuseSession: fields?.ReuseSession ?? false,
+            MissedRunGraceMinutes: fields?.MissedRunGraceMinutes ?? 0,
+            RunAgent: fields?.RunAgent ?? false, AgentPrompt: fields?.AgentPrompt,
+            AgentTimeoutMs: fields?.AgentTimeoutMs);
         Automations.Add(job);
         return new(job, null, null);
     }

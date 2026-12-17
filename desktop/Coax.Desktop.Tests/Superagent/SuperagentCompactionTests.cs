@@ -67,6 +67,51 @@ public sealed class SuperagentCompactionTests : IDisposable
     }
 
     [Fact]
+    public async Task Consecutive_Compactions_Keep_Boundary_Order_After_Restart()
+    {
+        var (session, runtime, store) = Open(SeedTurns(5), ModelLarge);
+
+        Assert.Null((await session.CompactContextAsync(CancellationToken.None)).Error);
+        Assert.True(await WaitUntilAsync(() => store.LoadSnapshot().Compactions.Count == 1),
+            "第一次压缩摘要没有在 5 s 内落盘");
+
+        Assert.True(await session.SendAsync("第6问"));
+        Assert.Null((await session.CompactContextAsync(CancellationToken.None)).Error);
+        Assert.True(await WaitUntilAsync(() => store.LoadSnapshot().Compactions.Count == 2),
+            "第二次压缩摘要没有在 5 s 内落盘");
+
+        AssertBoundaryOrder(runtime, "live");
+
+        // 刷新 / 重启：按落盘回合与压缩记录重建，卡必须停在同一边界。
+        var ui = new SynchronousUiDispatcher();
+        var restoredRuntime = NewRuntime(ui);
+        var restoredHost = new FakeSuperagentToolHost(_workspace);
+        var restoredTools = new SuperagentTools(restoredHost, new CoaxCommandRegistry(ui));
+        _ = new SuperagentSession(restoredRuntime, ui, restoredHost, restoredTools, store,
+            catalog: () => [ModelLarge], clientFactory: _ => _client);
+
+        AssertBoundaryOrder(restoredRuntime, "restart");
+    }
+
+    /// <summary>两张卡分别落在第 4 / 第 5 问之前（第一次压缩覆盖第 1–3 问，第二次覆盖第 1–4 问）。</summary>
+    private static void AssertBoundaryOrder(SessionRuntime runtime, string phase)
+    {
+        var rows = runtime.Rows.ToList();
+        var cards = rows.Select((row, index) => (row, index))
+            .Where(pair => pair.row is CompactionRow)
+            .Select(pair => pair.index)
+            .ToList();
+        var q4 = rows.FindIndex(row => row is UserRow user && user.Text == "第4问");
+        var q5 = rows.FindIndex(row => row is UserRow user && user.Text == "第5问");
+
+        Assert.True(q4 > 0 && q5 > q4, $"{phase}: 回合顺序异常 q4={q4} q5={q5}");
+        Assert.Equal(2, cards.Count);
+        Assert.True(cards[0] < q4, $"{phase}: 第一张卡应在第 4 问之前 cards={string.Join(",", cards)} q4={q4}");
+        Assert.True(cards[1] > q4 && cards[1] < q5,
+            $"{phase}: 第二张卡应在第 4 问之后、第 5 问之前 cards={string.Join(",", cards)} q4={q4} q5={q5}");
+    }
+
+    [Fact]
     public async Task Compaction_Restores_Summary_And_Card_After_Restart()
     {
         var (session, _, store) = Open(SeedTurns(3));
@@ -112,7 +157,7 @@ public sealed class SuperagentCompactionTests : IDisposable
     }
 
     private (SuperagentSession Session, SessionRuntime Runtime, SuperagentStore Store) Open(
-        IReadOnlyList<SuperagentTurn> turns)
+        IReadOnlyList<SuperagentTurn> turns, SuperagentModel? model = null)
     {
         var store = new SuperagentStore(_storeRoot);
         store.SaveTurns(turns);
@@ -121,7 +166,7 @@ public sealed class SuperagentCompactionTests : IDisposable
         var host = new FakeSuperagentToolHost(_workspace);
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var session = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [Model], clientFactory: _ => _client);
+            catalog: () => [model ?? Model], clientFactory: _ => _client);
         return (session, runtime, store);
     }
 
@@ -135,6 +180,9 @@ public sealed class SuperagentCompactionTests : IDisposable
     private static SuperagentModel Model => new("key-compact", "压缩模型", "model-compact",
         "http://127.0.0.1:1", "sk-test", null, 1000, 100,
         new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+
+    /// <summary>大窗口模型：压缩用例不因发送前门槛（90% 输入预算）自动触发额外压缩。</summary>
+    private static SuperagentModel ModelLarge => Model with { ContextWindow = 200_000 };
 
     private static IReadOnlyList<SuperagentTurn> SeedTurns(int count)
     {

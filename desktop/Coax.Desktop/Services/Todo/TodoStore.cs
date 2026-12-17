@@ -375,7 +375,7 @@ public sealed class TodoStore
     }
 
     public bool Complete(string id, IReadOnlyList<TodoEvidence> evidence, string? handoff, string? summary,
-        bool weakEvidence)
+        bool weakEvidence, string actor = "agent")
     {
         var ok = Mutate(items =>
         {
@@ -390,7 +390,7 @@ public sealed class TodoStore
             item.WeakEvidence = weakEvidence;
             item.BlockedReason = null;
             return true;
-        }, "todo.completed", id, "agent", summary);
+        }, "todo.completed", id, actor, summary);
         return ok;
     }
 
@@ -457,6 +457,54 @@ public sealed class TodoStore
             item.UpdatedAt = _now();
             return true;
         }, "todo.resumed", id, "user");
+    }
+
+    /// <summary>
+    /// 人点「重试」：等价于删除旧条目并新建一条同内容的 TODO。
+    /// 新条目回合数、校验失败计数、会话绑定与证据全部归零，旧回合上限不会继续生效。
+    /// </summary>
+    public bool RetryAsNew(string id, out TodoItem? created, out string? error)
+    {
+        created = null;
+        error = null;
+        var newId = NewId();
+        var written = Mutate((items, ctx) =>
+        {
+            var index = items.FindIndex(i => i.Id == id);
+            if (index < 0) { ctx.Error = "unknown todo id"; return false; }
+            var source = items[index];
+            if (source.Status == TodoStatus.Running) { ctx.Error = "进行中的条目不重试"; return false; }
+            if (source.Status == TodoStatus.Pending) { ctx.Error = "待做条目已在队列中"; return false; }
+            var maxPending = _settings().MaxPendingItems;
+            if (items.Count(i => i.Status == TodoStatus.Pending) >= maxPending)
+            {
+                ctx.Error = $"待做条目已达上限 {maxPending}";
+                return false;
+            }
+            var now = _now();
+            items[index] = new TodoItem
+            {
+                Id = newId,
+                Title = source.Title,
+                Body = source.Body,
+                Acceptance = source.Acceptance,
+                Checks = [.. source.Checks.Select(c => c.Clone())],
+                Status = TodoStatus.Pending,
+                Order = source.Order,
+                Origin = source.Origin,
+                CreatedAt = now,
+                UpdatedAt = now,
+                BodyTruncated = source.BodyTruncated,
+            };
+            return true;
+        }, "todo.retried", newId, out error, "user", "old=" + id);
+        if (!written)
+        {
+            if (error is null) error = "写入失败";
+            return false;
+        }
+        created = Get(newId);
+        return created is not null;
     }
 
     public bool AppendCheck(string id, TodoCheck check) =>

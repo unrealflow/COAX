@@ -60,6 +60,26 @@ public sealed class SessionStreamViewModelTests
     }
 
     [Fact]
+    public void MidListInsert_KeepsModelOrderInDisplay()
+    {
+        var (_, stream, runtime) = Build();
+        runtime.Rows.Add(new UserRow("q1"));
+        runtime.Rows.Add(new AssistantRow("a1"));
+        runtime.Rows.Add(new UserRow("q2"));
+        runtime.Rows.Add(new AssistantRow("a2"));
+
+        // Super agent 的压缩卡按摘要边界插在全量集合中间；窗口必须按集合顺序显示，不能追到末尾。
+        runtime.Rows.Insert(2, new CompactionRow(100, 10, 500, pending: false, summary: "摘要"));
+
+        Assert.Collection(stream.DisplayRows,
+            row => Assert.IsType<UserRow>(row),
+            row => Assert.IsType<AssistantRow>(row),
+            row => Assert.IsType<CompactionRow>(row),
+            row => Assert.IsType<UserRow>(row),
+            row => Assert.IsType<AssistantRow>(row));
+    }
+
+    [Fact]
     public void AdjacentToolRows_FoldIntoOneBatch()
     {
         var (_, stream, runtime) = Build();

@@ -4064,7 +4064,7 @@
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
               </ItemsControl>
-              <!-- 整篇文件：未改动行也列出，左右行号连续；行模板与 hunk 视图共用（逐 token 着色）。 -->
+              <!-- 整篇文件：未改动行也列出，左右行号连续；Markdown 同样按原文并排（不再单栏渲染）。 -->
               <ItemsControl ItemsSource="{Binding DiffFullRows}" IsVisible="{Binding HasDiffFullRows}"
                             ItemTemplate="{StaticResource DiffSplitRowTemplate}">
                 <ItemsControl.ItemsPanel>
@@ -4073,9 +4073,6 @@
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
               </ItemsControl>
-              <!-- .md 整篇文件：走 Markdown 渲染器（标题 / 列表 / 代码块）。 -->
-              <ctl:MarkdownView IsVisible="{Binding DiffShowMarkdown}"
-                                Text="{Binding DiffMarkdownText}" BasePath="{Binding DiffMarkdownBasePath}" />
             </Panel>
           </ScrollViewer>
         </Grid>

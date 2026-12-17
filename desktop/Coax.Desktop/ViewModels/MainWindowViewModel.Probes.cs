@@ -178,6 +178,12 @@ public partial class MainWindowViewModel
                 .ToList()
             : [];
 
+    /// <summary>探针：按真实注册表执行一条命令（从后台线程调用，经 IUiDispatcher 封送回 UI）。</summary>
+    internal Task<CoaxCommandResult> ProbeSuperagentDoAsync(string name, System.Text.Json.Nodes.JsonObject? args = null) =>
+        _superRegistry is { } registry
+            ? registry.ExecuteAsync(name, args, approved: false)
+            : Task.FromResult(CoaxCommandResult.Failure("SUPERAGENT_DISABLED"));
+
     /// <summary>探针：Super 运行时与压缩读数（SA10）。</summary>
     internal SessionRuntime? ProbeSuperagentRuntime => _superSession?.Runtime;
 
@@ -1001,6 +1007,10 @@ public partial class MainWindowViewModel
     private WorkspaceState CreateWorkspaceState(string path)
     {
         var automation = _workspaceServices.CreateAutomation(path, message => AddLog(message, "automation"));
+        // 手动「直接运行」turn 作业：从该工作区已激活且最近回合完成的会话取最后一条回答。
+        automation.TurnRunNowInputProvider = workspace => _ui.CheckAccess()
+            ? Task.FromResult(LastCompletedTurnForAutomationOnUi(workspace))
+            : _ui.InvokeAsync(() => LastCompletedTurnForAutomationOnUi(workspace));
         var vpn = VpnService.Shared(path, message => AddLog(message, "vpn"));
         // 面板的「填入输入框」回调要按工作区判定是不是当前视图；state 还没构造完，用托管变量承接。
         WorkspaceState? panelOwner = null;

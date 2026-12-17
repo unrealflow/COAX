@@ -103,6 +103,24 @@ public sealed class ChangeEntryCompactTests
     }
 
     [Fact]
+    public void BuildFullRows_Covers_Every_Line_Of_The_New_File()
+    {
+        // 用户口径：整篇文件视图必须从第 1 行到最后一行连续，不能被 hunk 周边裁掉。
+        var (before, after) = TwoHunkSample();
+        var entry = new ChangeEntry("/tmp/hunks.cs", before, after);
+        var rows = entry.BuildFullRows();
+
+        Assert.Equal(30, rows.Count);
+        Assert.Equal("1", rows[0].LeftNoText);
+        Assert.Equal("30", rows[^1].RightNoText);
+        Assert.All(rows, r => Assert.False(r.IsGap));
+        Assert.All(rows, r => Assert.NotNull(r.Left));
+        Assert.Equal("line-30", rows[^1].Right!.Content);
+        Assert.Contains(rows, r => r.RightNoText == "2" && r.LeftTone == "del");
+        Assert.Contains(rows, r => r.RightNoText == "28" && r.LeftTone == "del");
+    }
+
+    [Fact]
     public void EmptyDiff_PlaceholderLines_AreDistinctPerEntry()
     {
         // 无行级差异的占位行由选区逻辑写 IsSelected：面板快照与选区命令必须落到同一实例，

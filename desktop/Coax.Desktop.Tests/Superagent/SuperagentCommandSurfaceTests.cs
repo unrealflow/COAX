@@ -141,8 +141,10 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
         public Task<SuperagentOutcome> SessionRestoreAsync(string workspace, string sessionId, bool replay) => Async();
         public Task<SuperagentOutcome> SessionSearchAsync(string query, string? workspace, int limit) => Async();
         public SuperagentOutcome AutomationRefresh() => Sync();
-        public Task<SuperagentOutcome> AutomationEditAsync(string id, string? workspace, string? name,
-            string? prompt, string? cron, string? scheduleKind, bool? enabled) => Async();
+        public SuperagentOutcome AutomationGet(string id, string? workspace) => Sync();
+        public Task<SuperagentOutcome> AutomationLogsAsync(string id, string? workspace, int limit) => Async();
+        public SuperagentOutcome ConfigRead(string target) => Sync();
+        public Task<SuperagentOutcome> AutomationEditAsync(SuperagentAutomationEdit edit) => Async();
         public Task<SuperagentOutcome> AutomationDeleteAsync(string id, string? workspace) => Async();
         public Task<SuperagentOutcome> AutomationSetEnabledAsync(string id, string? workspace, bool enabled) => Async();
         public Task<SuperagentOutcome> AutomationRunAsync(string id, string? workspace) => Async();
@@ -165,6 +167,9 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
         public SuperagentOutcome WorkflowValidate(string? workspace, string name, bool deep) => Sync();
         public SuperagentOutcome TodoEdit(string workspace, string id, string? title, string? body,
             string? acceptance, string? checksJson, int? order) => Sync();
+        public SuperagentOutcome TodoGet(string workspace, string id) => Sync();
+        public Task<SuperagentOutcome> TodoCompleteAsync(string workspace, string id, string? summary,
+            CancellationToken ct) => Async();
         public SuperagentOutcome TodoDelete(string workspace, string id) =>
             TodoDeleteHandler is { } handler ? handler(workspace, id) : Sync();
         /// <summary>只为命令面测试：默认任何 handler 调用都视为测试写错。</summary>

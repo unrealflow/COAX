@@ -465,17 +465,32 @@ public partial class ChangeEntry : ObservableObject
             newNo++;
         }
 
+        // 写后正文已用完（删减多）时，剩余旧侧行只在左边显示，保证整篇视图仍覆盖旧文件全部行。
+        void AddOldOnly()
+        {
+            if (oldCursor >= oldLines.Count) return;
+            var line = new DiffLine("ctx", oldLines[oldCursor], oldNo, null, 0);
+            rows.Add(new DiffSplitRow(line, null, isGap: false, isContext: true));
+            oldCursor++;
+            oldNo++;
+        }
+
         foreach (var hunk in _hunks)
         {
             var span = hunk.Span;
             var start = Math.Clamp(span.OldStart - 1, 0, oldLines.Count);
-            while (oldCursor < start && newNo - 1 < afterLines.Count) AddContext();
+            while (oldCursor < start)
+            {
+                if (newNo - 1 < afterLines.Count) AddContext();
+                else AddOldOnly();
+            }
             foreach (var row in DiffSplitRow.Build(hunk.Lines)) rows.Add(row);
             oldCursor = Math.Min(oldLines.Count, start + span.OldCount);
             oldNo = span.OldStart + span.OldCount;
             newNo = span.NewStart + span.NewCount;
         }
         while (oldCursor < oldLines.Count && newNo - 1 < afterLines.Count) AddContext();
+        while (oldCursor < oldLines.Count) AddOldOnly();
         // 容错：写后内容比 hunk 覆盖的范围长（理论上不该出现）时补尾部新增行。
         while (newNo - 1 < afterLines.Count)
         {

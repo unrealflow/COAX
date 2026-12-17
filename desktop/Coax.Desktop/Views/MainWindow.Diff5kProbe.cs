@@ -32,6 +32,9 @@ public partial class MainWindow
             return;
         }
 
+        // 面板默认整篇文件：性能档先切回「只看改动」，DP4 再验证整篇视图与行数覆盖。
+        await Dispatcher.UIThread.InvokeAsync(() => vm.DiffFullFile = false);
+
         // 三档：<1k / ~5k / >5k。改动点每 100 行一处，其余是上下文行（整篇文件视图要能看到它们）。
         var code = BuildEntry(dir, "probe-diff-small.cs", 600);
         // hunk 卡片路径（行数在 MaxDiffHunkLines 之内）：每 20 行一处改动，卡内行不虚拟化。
@@ -113,10 +116,11 @@ public partial class MainWindow
             vm.DiffFullRows.FirstOrDefault(r => r.Left is not null)?.LeftNoText ?? "",
             vm.DiffFullRows.Count > 0 ? vm.DiffFullRows[^1].RightNoText : "",
             vm.DiffFullRows.Count(r => r.IsContext), vm.DiffFullRows.Count(r => r.Left is not null),
-            vm.DiffFullRows.Count > 0 ? vm.DiffFullRows[0].LeftTone ?? "none" : "empty"));
+            vm.DiffFullRows.Count > 0 ? vm.DiffFullRows[0].LeftTone ?? "none" : "empty",
+            vm.ProbeLastDiffFillMs));
         Add($"[DP4] full-file rows={full.Item1} visible={full.Item2} firstCtxNo={full.Item3} lastNewNo={full.Item4} " +
-            $"ctx={full.Item5} hasLeft={full.Item6} firstTone={full.Item7} " +
-            $"ok={full.Item1 >= 5050 && full.Item3 == "1" && full.Item4 == "5070"}");
+            $"ctx={full.Item5} hasLeft={full.Item6} firstTone={full.Item7} fillMs={full.Item8:0.0} " +
+            $"ok={full.Item1 >= 5050 && full.Item3 == "1" && full.Item4 == "5070" && full.Item8 <= 150}");
 
         // 改动前后的对照口径：旧实现每次切文件重建行序列并逐行 Add 进 ObservableCollection。
         var legacy = Stopwatch.StartNew();
@@ -152,16 +156,17 @@ public partial class MainWindow
         Add($"[DP5] tokens runs={token.Item1} classes={string.Join(',', token.Item2)} font={token.Item3} " +
             $"distinctColors={colors} ok={token.Item1 > 0 && colors >= 3}");
 
-        // Markdown：整篇文件视图走渲染器，标题 / 列表 / 代码块由 MarkdownView 呈现。
+        // Markdown：与普通文本同一条并排整篇视图（左 = 修改前原文，右 = 修改后原文），不再单栏渲染。
         var md = new ChangeEntry(Path.Combine(dir, "probe-diff.md"),
             "# 标题一\n\n正文段落。\n\n- 列表项一\n- 列表项二\n\n```cs\nvar x = 1; // note\n```\n",
             "# 标题一\n\n正文段落已改。\n\n- 列表项一\n- 列表项二\n- 列表项三\n\n```cs\nvar x = 2; // note\n```\n");
         await Dispatcher.UIThread.InvokeAsync(() => vm.CliShowDiffEntry(md));
         await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Render);
-        var mdShown = await Dispatcher.UIThread.InvokeAsync(() => (vm.DiffShowMarkdown, vm.DiffMarkdownText.Length,
-            this.GetVisualDescendants().OfType<MarkdownView>().Any(m => m.IsVisible)));
-        Add($"[DP6] markdown shown={mdShown.Item1} chars={mdShown.Item2} control={mdShown.Item3} " +
-            $"ok={mdShown.Item1 && mdShown.Item3 && mdShown.Item2 > 0}");
+        var mdShown = await Dispatcher.UIThread.InvokeAsync(() => (vm.DiffFullFile, vm.DiffFullRows.Count,
+            vm.DiffFullRows.FirstOrDefault()?.Left?.Content ?? "",
+            vm.DiffFullRows.Any(r => r.Right?.Content.Contains("正文段落已改") == true)));
+        Add($"[DP6] markdown full={mdShown.Item1} rows={mdShown.Item2} first='{mdShown.Item3}' changed={mdShown.Item4} " +
+            $"ok={mdShown.Item1 && mdShown.Item2 >= 10 && mdShown.Item3 == "# 标题一" && mdShown.Item4}");
 
         // 含 git 子进程的口径：临时仓库里 5,000 行文件的完整 LoadDiff（git show + 读盘 + LCS）。
         var gitMs = MeasureGitDiff(dir);
@@ -169,7 +174,7 @@ public partial class MainWindow
 
         if (!ProbeSummary.Fast)
         {
-            // 当前选中 md 且处于整篇文件模式：Markdown 渲染证据。
+            // 当前选中 md 且处于整篇文件模式：Markdown 原文左右并排的证据。
             await ShotAsync(dir, "68-diff5k-md");
             // 切到 5k 代码文件：先在整篇文件模式看未改动行与连续行号。
             await Dispatcher.UIThread.InvokeAsync(() => vm.SelectedDiffFile = mid);

@@ -356,7 +356,7 @@ public sealed class CoaxCommandRegistry
                 [
                     new("workspace", "string", true, "工作区路径或显示名；@super（仅 cron）/ @all（仅 Primary turn）"),
                     new("name", "string", true, "作业名称"),
-                    new("prompt", "string", false, "触发时发送的提示词（action=prompt 时必填）"),
+                    new("prompt", "string", false, "触发时发送的提示词（脚本 / 任务作业可为空）"),
                     new("scheduleKind", "string", true, "cron / turn"),
                     new("cron", "string", false, "5 段 cron（scheduleKind=cron 时必填）"),
                     new("enabled", "bool", false, "是否启用（默认 true）"),
@@ -364,6 +364,15 @@ public sealed class CoaxCommandRegistry
                     new("action", "string", false, "prompt / jobToggle（默认 prompt）"),
                     new("targetJobId", "string", false, "action=jobToggle 时的目标 @all turn 作业 id"),
                     new("targetEnabled", "bool", false, "action=jobToggle 时 true 打开 / false 关闭"),
+                    new("precheck", "string", false, "前置检查命令（非零退出时本次不投递）"),
+                    new("task", "string", false, "任务提示（与 script 二选一）"),
+                    new("script", "string", false, "脚本路径"),
+                    new("input", "string", false, "脚本输入：none / primaryOutput（默认 none）"),
+                    new("reuseSession", "bool", false, "提醒直接续到当前会话"),
+                    new("missedRunGraceMinutes", "int", false, "错点宽限分钟（0 = 直接跳过）"),
+                    new("runAgent", "bool", false, "脚本跑完后交给 agent 分析"),
+                    new("agentPrompt", "string", false, "agent 段提示词模板"),
+                    new("agentTimeoutMs", "int", false, "agent 段超时毫秒"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, ct) =>
             {
@@ -373,13 +382,10 @@ public sealed class CoaxCommandRegistry
                 var kind = args["scheduleKind"]!.GetValue<string>();
                 var cron = args["cron"] is JsonValue c && c.TryGetValue<string>(out var value) ? value : null;
                 var enabled = args["enabled"] is JsonValue e && e.TryGetValue<bool>(out var flag) ? flag : true;
-                var channels = args["channels"] is JsonArray array
-                    ? array.Select(node => node?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s))
-                        .Select(s => s!).ToList()
-                    : null;
+                var channels = Channels(args);
                 return ToResult(await SuperagentTools.CreateAutomationCoreAsync(host, workspace, name, prompt, kind,
                     cron, enabled, channels, Text(args, "action"), Text(args, "targetJobId"),
-                    Bool(args, "targetEnabled"), ct).ConfigureAwait(false));
+                    Bool(args, "targetEnabled"), AutomationFields(args), ct).ConfigureAwait(false));
             });
     }
 
@@ -458,20 +464,70 @@ public sealed class CoaxCommandRegistry
                 .ConfigureAwait(false)));
 
         // ── Automation ──
+        // 宿主 TODO 的 fileContains 按字面量匹配（TodoEvidenceVerifier.Matches）：固定字符串 automation\.get 保留在此。
         registry.Register(
-            new CoaxCommandDescriptor("automation.edit", "编辑自动化作业（省略字段保持原值）", "automation",
+            new CoaxCommandDescriptor("automation.get", "读取单条作业的完整字段（含 prompt / task / script 正文）", "automation",
                 [
                     new("id", "string", true, "作业 id"),
-                    new("workspace", "string", false, "作业所属工作区（默认全部中查找）"),
+                    new("workspace", "string", false, "按工作区消歧（默认全部中查找）"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.AutomationGet(
+                Text(args, "id")!, Text(args, "workspace")))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.logs",
+                "读取单条作业最近的跳过 / 失败原因（precheck 非零、错过宽限等）与最近一次执行日志尾部",
+                "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "按工作区消歧（默认全部中查找）"),
+                    new("limit", "int", false, "最多返回的跳过记录数（默认 20，上限 200）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, _) => ToResult(await host.AutomationLogsAsync(
+                Text(args, "id")!, Text(args, "workspace"), Int(args, "limit") ?? 20).ConfigureAwait(false)));
+
+        registry.Register(
+            new CoaxCommandDescriptor("config.read",
+                "读取宿主配置：仅 ~/.chatacp/cron.json 与 coax-channels.jsonc；appSecret / signSecret / webhook 脱敏",
+                "config",
+                [new("target", "string", true, "cron.json 或 coax-channels.jsonc")],
+                RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.ConfigRead(Text(args, "target")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("automation.edit",
+                "编辑自动化作业（省略字段保持原值）。注意：workspace 只用于定位作业；" +
+                "改目标工作区用 target（@super 仅 cron，@all 仅 Primary turn，或已登记工作区路径），不传保持原目标",
+                "automation",
+                [
+                    new("id", "string", true, "作业 id"),
+                    new("workspace", "string", false, "定位作业的工作区（默认全部中查找；不是改目标）"),
+                    new("target", "string", false, "改目标工作区：@super / @all / 已登记工作区路径或显示名"),
                     new("name", "string", false, "名称"),
-                    new("prompt", "string", false, "提示词"),
+                    new("prompt", "string", false, "提示词（传空串清除；存在 task / script 时可为空）"),
                     new("cron", "string", false, "5 段 cron"),
                     new("scheduleKind", "string", false, "cron / turn"),
                     new("enabled", "bool", false, "启用状态"),
+                    new("channels", "array", false, "飞书渠道名数组（传 [] 清空 = 全部默认渠道；省略保持原值）"),
+                    new("precheck", "string", false, "前置检查命令（传空串清除）"),
+                    new("task", "string", false, "任务提示（传空串清除）"),
+                    new("script", "string", false, "脚本路径（传空串清除）"),
+                    new("input", "string", false, "脚本输入：none / primaryOutput（传空串清除）"),
+                    new("reuseSession", "bool", false, "提醒直接续到当前会话"),
+                    new("missedRunGraceMinutes", "int", false, "错点宽限分钟（0 = 直接跳过）"),
+                    new("runAgent", "bool", false, "脚本跑完后交给 agent 分析"),
+                    new("agentPrompt", "string", false, "agent 段提示词模板（传空串清除）"),
+                    new("agentTimeoutMs", "int", false, "agent 段超时毫秒（<=0 清除）"),
                 ], RequiresApproval: false, Destructive: false),
-            async (args, _) => ToResult(await host.AutomationEditAsync(
+            async (args, _) => ToResult(await host.AutomationEditAsync(new SuperagentAutomationEdit(
                 Text(args, "id")!, Text(args, "workspace"), Text(args, "name"), Text(args, "prompt"),
-                Text(args, "cron"), Text(args, "scheduleKind"), Bool(args, "enabled")).ConfigureAwait(false)));
+                Text(args, "cron"), Text(args, "scheduleKind"), Bool(args, "enabled"),
+                Target: Text(args, "target"), Channels: Channels(args),
+                Precheck: Text(args, "precheck"), Task: Text(args, "task"), Script: Text(args, "script"),
+                Input: Text(args, "input"), ReuseSession: Bool(args, "reuseSession"),
+                MissedRunGraceMinutes: Int(args, "missedRunGraceMinutes"), RunAgent: Bool(args, "runAgent"),
+                AgentPrompt: Text(args, "agentPrompt"), AgentTimeoutMs: Int(args, "agentTimeoutMs")))
+                .ConfigureAwait(false)));
 
         registry.Register(
             new CoaxCommandDescriptor("automation.delete", "删除自动化作业", "automation",
@@ -648,6 +704,28 @@ public sealed class CoaxCommandRegistry
 
         // ── TODO ──
         registry.Register(
+            new CoaxCommandDescriptor("todo.get", "读取单条 TODO 详情（正文 / 验收 / 检查项 / 证据 / 交接 / 最近事件）", "todo",
+                [
+                    new("workspace", "string", true, "工作区"),
+                    new("id", "string", true, "TODO id"),
+                ], RequiresApproval: false, Destructive: false),
+            (args, _) => Task.FromResult(ToResult(host.TodoGet(
+                Text(args, "workspace")!, Text(args, "id")!))));
+
+        registry.Register(
+            new CoaxCommandDescriptor("todo.complete",
+                "把 TODO 标为 Done：宿主执行条目自带的机器检查项，全部通过才落状态；" +
+                "无检查项返回 TODO_NO_EVIDENCE，检查失败返回 TODO_CHECK_FAILED（状态不变）",
+                "todo",
+                [
+                    new("workspace", "string", true, "工作区"),
+                    new("id", "string", true, "TODO id"),
+                    new("summary", "string", false, "完成说明（写入事件与摘要）"),
+                ], RequiresApproval: false, Destructive: false),
+            async (args, ct) => ToResult(await host.TodoCompleteAsync(
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "summary"), ct).ConfigureAwait(false)));
+
+        registry.Register(
             new CoaxCommandDescriptor("todo.edit", "编辑 TODO（省略字段保持原值）", "todo",
                 [
                     new("workspace", "string", true, "工作区"),
@@ -805,9 +883,34 @@ public sealed class CoaxCommandRegistry
     private static int? Int(JsonObject args, string name) =>
         args[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
-    /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。</summary>
+    /// <summary>channels 参数：未传返回 null（保持原值），空数组返回空列表（清空 = 全部默认渠道）。</summary>
+    private static IReadOnlyList<string>? Channels(JsonObject args) =>
+        args["channels"] is JsonArray array
+            ? array.Select(node => node?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s!).ToList()
+            : null;
+
+    /// <summary>automation.create / edit 共用的可选字段；全未传时返回 null。</summary>
+    private static SuperagentAutomationFields? AutomationFields(JsonObject args)
+    {
+        var fields = new SuperagentAutomationFields(
+            Precheck: Text(args, "precheck"),
+            Task: Text(args, "task"),
+            Script: Text(args, "script"),
+            Input: Text(args, "input"),
+            ReuseSession: Bool(args, "reuseSession"),
+            MissedRunGraceMinutes: Int(args, "missedRunGraceMinutes"),
+            RunAgent: Bool(args, "runAgent"),
+            AgentPrompt: Text(args, "agentPrompt"),
+            AgentTimeoutMs: Int(args, "agentTimeoutMs"));
+        return fields == new SuperagentAutomationFields() ? null : fields;
+    }
+
+    /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。失败时保留明细 data。</summary>
     private static CoaxCommandResult ToResult(SuperagentOutcome outcome) =>
         outcome.Error is null
             ? CoaxCommandResult.Success(outcome.Data)
-            : CoaxCommandResult.Failure(outcome.Error);
+            : outcome.Data is null
+                ? CoaxCommandResult.Failure(outcome.Error)
+                : new CoaxCommandResult(false, outcome.Data, outcome.Error, null);
 }

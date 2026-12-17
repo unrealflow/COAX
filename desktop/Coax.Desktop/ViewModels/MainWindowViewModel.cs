@@ -1601,25 +1601,19 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     internal IReadOnlyList<DiffSplitRow>? DiffFullRowsSource { get; set; }
 
-    /// <summary>整篇文件视图开关：hunk 视图（只看改动） ↔ 整篇文件（含未改动行）。</summary>
+    /// <summary>
+    /// 整篇文件视图开关：默认整篇（含未改动行，打开 diff 就能看到文件全部代码），
+    /// 点标题栏按钮切到「只看改动」按 hunk 审核。
+    /// </summary>
     [ObservableProperty]
-    private bool _diffFullFile;
-
-    /// <summary>整篇文件视图里 <c>.md</c> 走 Markdown 渲染（此时不显示 DiffFullRows）。</summary>
-    [ObservableProperty]
-    private bool _diffShowMarkdown;
-
-    [ObservableProperty]
-    private string _diffMarkdownText = "";
-
-    [ObservableProperty]
-    private string _diffMarkdownBasePath = "";
+    private bool _diffFullFile = true;
 
     /// <summary>当前 diff 文件的着色语言键（TokenText 逐行走同一个分词器）。</summary>
     [ObservableProperty]
     private string _diffLanguage = "";
 
-    public bool HasDiffFullRows => DiffFullFile && !DiffShowMarkdown && DiffFullRows.Count > 0;
+    /// <summary>整篇视图：左右两栏分别是修改前 / 修改后的完整正文（Markdown 也按原文并排）。</summary>
+    public bool HasDiffFullRows => DiffFullFile && DiffFullRows.Count > 0;
 
     public bool HasDiffLanguage => DiffLanguage.Length > 0;
 
@@ -1642,8 +1636,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             OnPropertyChanged(nameof(ShowDiffSplitRows));
         }
     }
-
-    partial void OnDiffShowMarkdownChanged(bool value) => OnPropertyChanged(nameof(HasDiffFullRows));
 
     partial void OnDiffLanguageChanged(string value) => OnPropertyChanged(nameof(HasDiffLanguage));
 

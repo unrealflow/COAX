@@ -557,8 +557,20 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private async Task RetryAsync(TodoRowViewModel? row)
     {
         if (row is null) return;
-        var error = await WriteAsync(StoreOf(row), store => { store.Requeue(row.Id, out var e); return e; });
-        StatusText = error ?? $"已重新入队 {row.ShortId}（按顺序等待接管）";
+        TodoItem? created = null;
+        var error = await WriteAsync(StoreOf(row), store =>
+        {
+            store.RetryAsNew(row.Id, out created, out var e);
+            return e;
+        });
+        if (error is not null)
+        {
+            StatusText = error;
+            return;
+        }
+        StatusText = created is null
+            ? "重试失败：条目不存在"
+            : $"已重建 {row.ShortId} → {created.ShortId}（新条目，回合数归零）";
     }
 
     [RelayCommand]

@@ -193,10 +193,11 @@ public partial class MainWindowViewModel
     {
         // 「免重放续会」：session/load 的回放行直接丢弃，只保留 agent 侧上下文。
         // 标记挂在这条会话上：并行载入的另一条会话收尾时不会把本会话的抑制状态清掉。
+        // 压缩事件一并丢弃：磁盘档案已按真实时序回填卡片，agent 的 session/load 会把整段历史
+        // （含 compaction_checkpoint / auto_compact_completed）再推一遍，放行会把重复卡片追加到末尾，
+        // 还会让重放的标记配走后续 live 完成事件的 checkpoint。
         if ((_renderTarget ?? _activeSession) is { SuppressReplay: true }
-            && update.Kind is GrokUpdateKind.UserMessageChunk
-                or GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
-                or GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate or GrokUpdateKind.Plan)
+            && SessionRuntime.DropsDuringReplay(update.Kind))
         {
             return;
         }
@@ -2067,8 +2068,6 @@ public partial class MainWindowViewModel
         {
             DiffTitle = "";
             ClearDiffCollections();
-            DiffShowMarkdown = false;
-            DiffMarkdownText = "";
             DiffHunks.Clear();
             DiffDisplayNote = "";
             OnPropertyChanged(nameof(HasDiffHunks));
@@ -2105,8 +2104,6 @@ public partial class MainWindowViewModel
         {
             ClearDiffCollections();
             DiffHunks.Clear();
-            DiffShowMarkdown = false;
-            DiffMarkdownText = "";
             DiffDisplayNote = value.Note ?? "正在生成 diff…";
             OnPropertyChanged(nameof(HasDiffHunks));
             OnPropertyChanged(nameof(ShowDiffHunks));
@@ -2138,8 +2135,6 @@ public partial class MainWindowViewModel
             return;
         }
 
-        DiffShowMarkdown = false;
-        DiffMarkdownText = "";
         if (hunkLines <= MaxDiffHunkLines)
         {
             // hunk 视图：每块可单独审核。行总数有界，卡内行列表不做虚拟化。
@@ -2238,30 +2233,15 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(HasDiffFullRows));
     }
 
-    /// <summary>整篇文件视图：普通文本走并排行（未改动行可见），Markdown 走渲染器。返回说明文案。</summary>
+    /// <summary>
+    /// 整篇文件视图：左右两栏分别是修改前 / 修改后的完整正文（Markdown 也按原文并排，
+    /// 不再切到单栏渲染）。返回标题栏说明文案。
+    /// </summary>
     private string ShowFullFile(ChangeEntry value)
     {
-        if (IsMarkdownPath(value.Path))
-        {
-            DiffMarkdownText = value.After;
-            DiffMarkdownBasePath = Path.GetDirectoryName(value.Path) ?? "";
-            DiffShowMarkdown = DiffMarkdownText.Length > 0;
-            return DiffShowMarkdown
-                ? "整篇文件 · Markdown 渲染（改动行着色仅在「只看改动」里显示）"
-                : "Markdown 正文为空";
-        }
-
         SyncFullRows(value.BuildFullRows());
-        DiffShowMarkdown = false;
-        DiffMarkdownText = "";
         var total = ChangeEntry.SplitLines(value.After).Count;
         return $"整篇文件（共 {total} 行；未改动行按上下文显示，左右行号连续）";
-    }
-
-    private static bool IsMarkdownPath(string path)
-    {
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".md" or ".markdown" or ".mdx";
     }
 
     [RelayCommand]

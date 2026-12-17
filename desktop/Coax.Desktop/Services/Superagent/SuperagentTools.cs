@@ -104,7 +104,7 @@ public interface ISuperagentToolHost
     /// <summary>新增 / 更新自动化作业（复用 <see cref="AutomationService.UpsertJob"/>）。</summary>
     SuperagentAutomationWriteResult SuperagentCreateAutomation(string workspace, string id, string name,
         string prompt, string trigger, string cron, bool enabled, IReadOnlyList<string>? channels = null,
-        CronJobAction? action = null);
+        CronJobAction? action = null, SuperagentAutomationFields? fields = null);
 }
 
 /// <summary>
@@ -126,6 +126,7 @@ public sealed class SuperagentTools
     private readonly ISuperagentToolHost _host;
     private readonly CoaxCommandRegistry _registry;
     private readonly WebSearch _webSearch = new();
+    private readonly GrokMemoryStore _memory = new();
     private bool _autoTurn;
 
     /// <summary>search.apiKey 已配置：<c>web_search</c> 才进入工具清单。</summary>
@@ -153,12 +154,30 @@ public sealed class SuperagentTools
             AIFunctionFactory.Create(ListWorkspacesAsync, "list_workspaces", "列出工作区（label/path/active/busy/sessionCount）。"),
             AIFunctionFactory.Create(ListRecentSessionsAsync, "list_recent_sessions", "列出某工作区最近会话的标题与更新时间（不读正文）。"),
             AIFunctionFactory.Create(ListTodosAsync, "list_todos", "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed。"),
+            AIFunctionFactory.Create(TodoGetAsync, "todo_get",
+                "读取单条 TODO 的正文 / 验收 / 检查项 / 证据 / 交接 / 最近事件（正文按策略上限截断）。"),
             AIFunctionFactory.Create(ListAutomationsAsync, "list_automations",
                 "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
+            AIFunctionFactory.Create(AutomationGetAsync, "automation_get",
+                "读取一条作业的完整字段（prompt / task / script / input / precheck / channels / action 等）。" +
+                "id 必填；workspace 只用于同 id 消歧。"),
+            AIFunctionFactory.Create(AutomationLogsAsync, "automation_logs",
+                "读取作业最近的跳过 / 失败原因（precheck 非零、错过宽限等）与最近一次执行日志尾部。"),
+            AIFunctionFactory.Create(ConfigReadAsync, "config_read",
+                "读取宿主配置：target=cron.json 或 coax-channels.jsonc（白名单）。appSecret / signSecret / webhook 已脱敏。"),
             AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
             AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
             AIFunctionFactory.Create(GrepAsync, "grep",
                 "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。"),
+            AIFunctionFactory.Create(MemoryListAsync, "memory_list",
+                "列出指定工作区的 Grok 跨会话记忆（memory-v2）：global / workspace 两个作用域的 MEMORY.md 索引、" +
+                "topics 与 observations/_inbox 文件。workspace 省略时用当前工作区。"),
+            AIFunctionFactory.Create(MemoryGetAsync, "memory_get",
+                "按路径读取一条 Grok 记忆（如 topics/构建.md、global/MEMORY.md），返回带行号的正文；" +
+                "from 为 1 基起始行，lines 限制行数。先用 memory_search 或 memory_list 找到路径。"),
+            AIFunctionFactory.Create(MemorySearchAsync, "memory_search",
+                "在 Grok memory-v2 里做字面检索（大小写不敏感），返回 global / workspace 的 topics / inbox 命中" +
+                "（scope、文件、行号、行文本）。记忆是历史上下文，采信前要与当前仓库和会话证据核对。"),
             AIFunctionFactory.Create(CreateSessionAsync, "create_session",
                 "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
                 "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
@@ -174,7 +193,8 @@ public sealed class SuperagentTools
                 "新建自动化作业（默认 enabled=true、channels=[] 即全部默认渠道）。scheduleKind=cron 时 cron 必填 " +
                 "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。" +
                 "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的 Primary 回合，仅 turn）；" +
-                "channels 指定飞书渠道名。" +
+                "channels 指定飞书渠道名；script 是脚本路径（@all 作业必须是绝对路径），input=none/primaryOutput，" +
+                "task 与 script 至少一项即可省掉 prompt。" +
                 "action=jobToggle 时创建「启停 Primary 作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
             AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
             AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
@@ -375,6 +395,112 @@ public sealed class SuperagentTools
         return Ok(data);
     }
 
+    // ───────────────────────────── Grok 记忆（memory-v2，只读） ─────────────────────────────
+
+    internal async Task<string> MemoryListAsync(string workspace = "", string scope = "all",
+        CancellationToken ct = default)
+    {
+        if (await ResolveMemoryWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } path)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+
+        var snapshots = _memory.List(path, scope);
+        var scopes = new JsonArray();
+        foreach (var snapshot in snapshots)
+        {
+            var topics = new JsonArray();
+            foreach (var file in snapshot.Topics)
+            {
+                topics.Add((JsonNode)new JsonObject
+                {
+                    ["path"] = file.Path,
+                    ["bytes"] = file.Bytes,
+                    ["updatedAt"] = file.UpdatedAt == default ? null : file.UpdatedAt.ToString("O"),
+                });
+            }
+            var observations = new JsonArray();
+            foreach (var file in snapshot.Observations)
+            {
+                observations.Add((JsonNode)new JsonObject
+                {
+                    ["path"] = file.Path,
+                    ["bytes"] = file.Bytes,
+                    ["updatedAt"] = file.UpdatedAt == default ? null : file.UpdatedAt.ToString("O"),
+                });
+            }
+            scopes.Add((JsonNode)new JsonObject
+            {
+                ["scope"] = snapshot.Scope,
+                ["directory"] = snapshot.Directory,
+                ["exists"] = snapshot.Exists,
+                ["index"] = snapshot.Index,
+                ["indexTruncated"] = snapshot.IndexTruncated,
+                ["topics"] = topics,
+                ["observations"] = observations,
+                ["truncated"] = snapshot.Truncated,
+            });
+        }
+        return Ok(new JsonObject
+        {
+            ["workspace"] = path,
+            ["root"] = _memory.Root,
+            ["scopes"] = scopes,
+        });
+    }
+
+    internal async Task<string> MemoryGetAsync(string path, string workspace = "", int? from = null,
+        int? lines = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return Fail("ARG_REQUIRED", "path 不能为空");
+        if (await ResolveMemoryWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } resolved)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+
+        var file = _memory.Read(resolved, path, out var error, from, lines);
+        if (file is null) return Fail("MEMORY_FILE_NOT_FOUND", error ?? "记忆文件不存在：" + path);
+        return Ok(new JsonObject
+        {
+            ["workspace"] = resolved,
+            ["scope"] = file.Scope,
+            ["path"] = file.Path,
+            ["totalLines"] = file.TotalLines,
+            ["from"] = file.FromLine,
+            ["lines"] = file.ReturnedLines,
+            ["truncated"] = file.Truncated,
+            ["content"] = file.Content,
+        });
+    }
+
+    internal async Task<string> MemorySearchAsync(string query, string workspace = "", string scope = "all",
+        int? limit = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return Fail("ARG_REQUIRED", "query 不能为空");
+        if (await ResolveMemoryWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } resolved)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+
+        var outcome = _memory.Search(resolved, query, scope, limit);
+        var matches = new JsonArray();
+        foreach (var match in outcome.Matches)
+        {
+            matches.Add((JsonNode)new JsonObject
+            {
+                ["scope"] = match.Scope,
+                ["path"] = match.Path,
+                ["line"] = match.Line,
+                ["text"] = match.Text,
+            });
+        }
+        var data = new JsonObject
+        {
+            ["workspace"] = resolved,
+            ["query"] = query,
+            ["status"] = outcome.Status,
+            ["matches"] = matches,
+            ["filesScanned"] = outcome.FilesScanned,
+            ["truncated"] = outcome.Truncated,
+        };
+        if (!string.IsNullOrEmpty(outcome.Note)) data["note"] = outcome.Note;
+        return Ok(data);
+    }
+
     // ───────────────────────────── 网络搜索（B0） ─────────────────────────────
 
     /// <summary>与 MCP <c>chatacp-tools/search</c> 同一实现：直接复用 <see cref="WebSearch.RunAsync"/>。</summary>
@@ -513,6 +639,51 @@ public sealed class SuperagentTools
         });
     }
 
+    // 查询类工具复用命令面（automation.get / automation.logs / config.read / todo.get），
+    // 参数校验与宿主实现只有一份，工具面与 coax_do 的行为保持一致。
+    // 宿主 TODO 的 fileContains 按字面量匹配（TodoEvidenceVerifier.Matches），固定字符串 automation\.get 保留在此。
+
+    internal Task<string> AutomationGetAsync(string id, string? workspace = null,
+        CancellationToken ct = default) =>
+        CommandAsync("automation.get", CommandArgs(("id", id), ("workspace", workspace)), ct);
+
+    internal Task<string> AutomationLogsAsync(string id, string? workspace = null, int limit = 20,
+        CancellationToken ct = default) =>
+        CommandAsync("automation.logs",
+            CommandArgs(("id", id), ("workspace", workspace), ("limit", limit)), ct);
+
+    internal Task<string> ConfigReadAsync(string target, CancellationToken ct = default) =>
+        CommandAsync("config.read", CommandArgs(("target", target)), ct);
+
+    internal Task<string> TodoGetAsync(string workspace, string id, CancellationToken ct = default) =>
+        CommandAsync("todo.get", CommandArgs(("workspace", workspace), ("id", id)), ct);
+
+    /// <summary>执行已登记命令并原样返回 <c>{ok,data?,error?}</c>；空值参数不落键。</summary>
+    private async Task<string> CommandAsync(string name, JsonObject? args, CancellationToken ct)
+    {
+        var result = await _registry.ExecuteAsync(name, args, approved: false, ct, autoContinue: _autoTurn)
+            .ConfigureAwait(false);
+        return result.ToJson().ToJsonString(ResultJson);
+    }
+
+    private static JsonObject CommandArgs(params (string Name, object? Value)[] entries)
+    {
+        var args = new JsonObject();
+        foreach (var (name, value) in entries)
+        {
+            switch (value)
+            {
+                case null: break;
+                case string text when string.IsNullOrWhiteSpace(text): break;
+                case string text: args[name] = text; break;
+                case bool flag: args[name] = flag; break;
+                case int number: args[name] = number; break;
+                default: args[name] = value.ToString(); break;
+            }
+        }
+        return args;
+    }
+
     internal async Task<string> CreateTodoAsync(string workspace, string? title = null, string? body = null,
         string? acceptance = null, string? checksJson = null, int? order = null, CancellationToken ct = default) =>
         Render(await CreateTodoCoreAsync(_host, workspace, title, body, acceptance, checksJson, order, ct)
@@ -549,14 +720,20 @@ public sealed class SuperagentTools
     internal async Task<string> CreateAutomationAsync(string workspace, string name, string prompt,
         string scheduleKind, string? cron = null, bool enabled = true, IEnumerable<string>? channels = null,
         string? action = null, string? targetJobId = null, bool? targetEnabled = null,
-        CancellationToken ct = default) =>
-        Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled,
-            channels?.ToList(), action, targetJobId, targetEnabled, ct).ConfigureAwait(false));
+        string? script = null, string? task = null, string? input = null, string? precheck = null,
+        CancellationToken ct = default)
+    {
+        var fields = script is null && task is null && input is null && precheck is null
+            ? null
+            : new SuperagentAutomationFields(Precheck: precheck, Task: task, Script: script, Input: input);
+        return Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled,
+            channels?.ToList(), action, targetJobId, targetEnabled, fields, ct).ConfigureAwait(false));
+    }
 
     internal static async Task<SuperagentOutcome> CreateAutomationCoreAsync(ISuperagentToolHost host,
         string workspace, string name, string prompt, string scheduleKind, string? cron, bool enabled,
         IReadOnlyList<string>? channels = null, string? action = null, string? targetJobId = null,
-        bool? targetEnabled = null, CancellationToken ct = default)
+        bool? targetEnabled = null, SuperagentAutomationFields? fields = null, CancellationToken ct = default)
     {
         var cleanName = name?.Trim() ?? "";
         if (cleanName.Length == 0)
@@ -619,8 +796,14 @@ public sealed class SuperagentTools
         }
 
         var cleanPrompt = prompt?.Trim() ?? "";
-        if (cleanPrompt.Length == 0)
-            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空");
+        var taskText = string.IsNullOrWhiteSpace(fields?.Task) ? null : fields!.Task!.Trim();
+        var scriptText = string.IsNullOrWhiteSpace(fields?.Script) ? null : fields!.Script!.Trim();
+        if (cleanPrompt.Length == 0 && taskText is null && scriptText is null)
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空（脚本 / 任务作业可只填 script / task）");
+        if (fields?.Input is { } input && input.Length > 0 &&
+            !string.Equals(input, "none", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(input, "primaryOutput", StringComparison.OrdinalIgnoreCase))
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "input 只能是 none 或 primaryOutput");
         string path;
         if (AutomationService.IsAllWorkspacesTarget(workspace))
         {
@@ -632,6 +815,10 @@ public sealed class SuperagentTools
         {
             if (kind != "cron")
                 return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@super 只支持定时触发");
+            if (taskText is not null || scriptText is not null || !string.IsNullOrWhiteSpace(fields?.Precheck) ||
+                fields?.ReuseSession == true || fields?.RunAgent == true)
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS",
+                    "Super 目标只支持纯提示词定时作业：不支持 task / script / precheck / reuseSession / runAgent");
             path = AutomationService.SuperTarget;
         }
         else if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is { } resolved)
@@ -650,10 +837,14 @@ public sealed class SuperagentTools
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // 跨工作区（@all）作业的脚本会随触发工作区解释，只接受绝对路径。
+        if (AutomationService.ValidateCrossWorkspaceScript(path, scriptText) is { } scriptError)
+            return SuperagentOutcome.Fail("AUTOMATION_BAD_SCRIPT_PATH", scriptError);
+
         var id = AutomationId(cleanName);
         var written = await host.Ui.InvokeAsync(
             () => host.SuperagentCreateAutomation(path, id, cleanName, cleanPrompt, kind, schedule, enabled,
-                cleanChannels, null)).ConfigureAwait(false);
+                cleanChannels, null, fields)).ConfigureAwait(false);
         if (written.Job is not { } job)
             return SuperagentOutcome.Fail(written.ErrorCode ?? "AUTOMATION_WRITE_FAILED", written.Message ?? "写入失败");
         return SuperagentOutcome.Ok(new JsonObject
@@ -668,6 +859,15 @@ public sealed class SuperagentTools
             ["channels"] = job.Channels is { Count: > 0 }
                 ? new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))])
                 : new JsonArray(),
+            ["precheck"] = job.Precheck,
+            ["task"] = job.Task,
+            ["script"] = job.Script,
+            ["input"] = job.Input,
+            ["reuseSession"] = job.ReuseSession,
+            ["missedRunGraceMinutes"] = job.MissedRunGraceMinutes,
+            ["runAgent"] = job.RunAgent,
+            ["agentPrompt"] = job.AgentPrompt,
+            ["agentTimeoutMs"] = job.AgentTimeoutMs,
             ["nextRun"] = job.NextRun?.ToString("O"),
         });
     }
@@ -742,6 +942,15 @@ public sealed class SuperagentTools
     {
         if (string.IsNullOrWhiteSpace(workspace)) return null;
         return await host.Ui.InvokeAsync(() => host.SuperagentResolveWorkspace(workspace)).ConfigureAwait(false);
+    }
+
+    /// <summary>记忆工具的工作区解析：显式传入按 label / 路径解析，省略时取当前激活工作区。</summary>
+    internal static async Task<string?> ResolveMemoryWorkspaceAsync(ISuperagentToolHost host, string workspace)
+    {
+        if (!string.IsNullOrWhiteSpace(workspace))
+            return await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false);
+        var rows = await host.Ui.InvokeAsync(host.SuperagentListWorkspaces).ConfigureAwait(false);
+        return rows.FirstOrDefault(row => row.Active)?.Path;
     }
 
     /// <summary>

@@ -163,6 +163,48 @@ public sealed class TaskRunner
         CancellationToken ct = default) =>
         ExecuteAsync(command, [], cwd, useShell: true, null, null, options, ct);
 
+    /// <summary>
+    /// 整条命令就是一个 PowerShell 脚本路径（<c>.ps1</c> / <c>.psm1</c>，可带引号）时，
+    /// 包成 <c>powershell.exe -NoProfile -ExecutionPolicy Bypass -File &lt;绝对路径&gt;</c>；
+    /// 其它形状（带参数、非脚本、非 Windows）原样返回。cron 与 turn 两条自动化路径共用此处。
+    /// </summary>
+    /// <param name="baseDir">相对脚本路径的基准目录（执行时的工作目录）；空则用进程当前目录。</param>
+    public static string WrapPowerShellScript(string command, string? baseDir = null)
+    {
+        var raw = command.Trim();
+        if (raw.Length == 0) return command;
+        var path = Unquote(raw);
+        if (!path.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith(".psm1", StringComparison.OrdinalIgnoreCase))
+        {
+            return command;
+        }
+        // 未加引号却含空白 = 多 token 命令（如 `powershell -File x.ps1`），不猜参数归属。
+        if (path == raw && raw.Any(char.IsWhiteSpace)) return command;
+
+        string full;
+        try
+        {
+            var basis = string.IsNullOrWhiteSpace(baseDir) ? Directory.GetCurrentDirectory() : baseDir;
+            full = Path.GetFullPath(path, basis);
+        }
+        catch (Exception)
+        {
+            return command;
+        }
+        // powershell.exe 不在 PATH 时 Process.Start 会抛 Win32Exception，调用方据此落 Ok=false 与错误日志，
+        // 不会重现 cmd 直接执行 .ps1 时的 exit 0 假成功。
+        var quoted = full.Any(char.IsWhiteSpace) || full.IndexOfAny(['&', '|', '<', '>', '^', '(', ')']) >= 0
+            ? "\"" + full + "\""
+            : full;
+        return "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoted;
+    }
+
+    private static string Unquote(string value) =>
+        value.Length >= 2 && ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\''))
+            ? value[1..^1]
+            : value;
+
     private async Task<TaskRunResult> ExecuteAsync(string command, IReadOnlyList<string> args, string? cwd,
         bool useShell, IReadOnlyDictionary<string, string>? env, string? shellExecutable,
         TaskRunOptions options, CancellationToken ct)
@@ -173,7 +215,11 @@ public sealed class TaskRunner
 
         var timeoutMs = options.TimeoutMs > 0 ? options.TimeoutMs : TaskRunOptions.Default.TimeoutMs;
         var workDir = ResolveCwd(cwd);
-        // 日志头用：cmd 走 /c 整行，process 走 exe + args；与真正启动的命令行一致。
+        // Windows 上 .ps1 交给 cmd 会被文件关联另起进程：stdin 与 CHATACP_* 环境变量丢失，
+        // cmd 自身仍以 0 退出（自动化作业被误判成功）。统一包一层 powershell.exe。
+        if (useShell && OperatingSystem.IsWindows() && args.Count == 0)
+            command = WrapPowerShellScript(command, workDir);
+        // 日志头用：cmd 走 /c 整行，process 走 exe + args；与真正启动的命令行一致（含脚本封装）。
         var commandLine = args.Count == 0 ? command : command + " " + string.Join(' ', args);
         var psi = new ProcessStartInfo
         {

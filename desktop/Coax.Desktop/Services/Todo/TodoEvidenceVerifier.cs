@@ -63,7 +63,8 @@ public sealed class TodoEvidenceVerifier
                     var result = await _tasks.RunCommandAsync(command,
                         new TaskRunOptions(TimeoutMs: CheckTimeoutMs), _cwd, ct).ConfigureAwait(false);
                     var expect = check.ExpectExit ?? 0;
-                    var ok = result.Ok && result.ExitCode == expect && !result.Output.Contains("Task Canceled", StringComparison.Ordinal);
+                    // 非零期望（如「必须找不到某字符串」）时非零退出正是预期结果：只比对退出码。
+                    var ok = result.ExitCode == expect && !result.Output.Contains("Task Canceled", StringComparison.Ordinal);
                     var detail = $"exit={result.ExitCode?.ToString() ?? "-"} expect={expect} ms={result.DurationMs}" +
                                  (string.IsNullOrEmpty(result.Error) ? "" : " err=" + result.Error);
                     checks.Add(new TodoEvidenceCheck("check.command", command, ok, true, detail));
@@ -182,7 +183,8 @@ public sealed class TodoEvidenceVerifier
                 var result = await _tasks.RunCommandAsync(command, new TaskRunOptions(TimeoutMs: timeout), _cwd, ct)
                     .ConfigureAwait(false);
                 var expect = evidence.ExpectExit ?? 0;
-                var ok = result.Ok && result.ExitCode == expect;
+                // 同检查项：非零期望时只认退出码，result.Ok 仅表示 exit=0。
+                var ok = result.ExitCode == expect;
                 var detail = $"exit={result.ExitCode?.ToString() ?? "-"} expect={expect} ms={result.DurationMs}" +
                              (string.IsNullOrEmpty(result.Error) ? "" : " err=" + result.Error) +
                              "（宿主重新执行）";

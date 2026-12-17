@@ -269,14 +269,16 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             ? action is not null
                 ? $"已执行「{row.Name}」：目标 {action.TargetId} → {(action.Enabled ? "打开" : "关闭")}"
                 : allTurn
-                    ? $"已用最近一次 Primary 输出推送「{row.Name}」"
+                    ? $"已用激活会话的最后一条回答推送「{row.Name}」"
                 : superTarget
                     ? $"已请求派发「{row.Name}」：Super agent 空闲时开回合，忙则排队"
+                : row.Job.IsTurn
+                    ? $"已触发「{row.Name}」：使用激活会话的最后一条回答（无会话时用默认正文）"
                     : $"已触发「{row.Name}」：脚本作业已开始执行，提醒已投递"
             : action is not null
                 ? $"触发失败：「{row.Name}」启停动作未执行"
                 : allTurn
-                    ? $"触发失败：「{row.Name}」没有可用的 Primary 输出"
+                    ? $"触发失败：「{row.Name}」没有驻留工作区可提供会话输入"
                 : superTarget
                     ? $"触发失败：「{row.Name}」未派发（Super agent 未就绪或作业已停用）"
                     : $"触发失败：目标工作区未驻留（{row.WorkspaceName}）";

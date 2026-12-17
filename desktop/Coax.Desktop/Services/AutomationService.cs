@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -376,18 +377,26 @@ public sealed class AutomationService : IAsyncDisposable
         if (IsAllWorkspacesTarget(fired.Workspace) && !fired.IsTurn) return false;
         if (fired.IsTurn && IsAllWorkspacesTarget(fired.Workspace))
         {
+            // @all 没有自己的所属工作区：优先交给有最近 Primary 输出的实例，否则交给任意注入了
+            // 会话输入提供者的实例（它能看到所有驻留工作区的会话），最后退回首个驻留实例。
             AutomationService? primaryOwner = null;
+            AutomationService? fallback = null;
             lock (CronGate)
             {
                 foreach (var reference in CronOwners)
                 {
-                    if (reference.TryGetTarget(out var candidate) && candidate.LastPrimaryOutput is not null)
+                    if (!reference.TryGetTarget(out var candidate)) continue;
+                    fallback ??= candidate;
+                    if (candidate.LastPrimaryOutput is not null)
                     {
                         primaryOwner = candidate;
                         break;
                     }
+                    if (primaryOwner is null && candidate.TurnRunNowInputProvider is not null)
+                        primaryOwner = candidate;
                 }
             }
+            primaryOwner ??= fallback;
             if (primaryOwner is null) return false;
             _ = primaryOwner.FireTurnJobAsync(fired);
             return true;
@@ -585,7 +594,15 @@ public sealed class AutomationService : IAsyncDisposable
     {
         if (!string.IsNullOrWhiteSpace(job.Task) || !string.IsNullOrWhiteSpace(job.Script))
         {
-            _ = Task.Run(() => owner.ExecuteCronJobAsync(job));
+            // 执行异常必须落地：Task.Run 里未观察的异常会让作业「到点但无日志、无产物」。
+            _ = Task.Run(async () =>
+            {
+                try { await owner.ExecuteCronJobAsync(job).ConfigureAwait(false); }
+                catch (Exception ex)
+                {
+                    owner._log?.Invoke($"[automation] cron {job.Id} 执行异常：{ex.GetType().Name}: {ex.Message}");
+                }
+            });
             return;
         }
         Fire(owner, job);
@@ -600,11 +617,23 @@ public sealed class AutomationService : IAsyncDisposable
     // ─────────────────── turn 触发（cronScheduler.ts onPrimaryTurn） ───────────────────
 
     /// <summary>最后一次成功 Primary 回合的输出（上限 200,000 字符，对齐 ChatACP）。</summary>
-    public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At);
+    public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At,
+        string? AgentName = null);
 
     private const int LastPrimaryOutputMax = 200_000;
     private PrimaryTurnOutput? _lastPrimaryOutput;
     private readonly SemaphoreSlim _turnGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> _runningTurnJobs = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 手动「直接运行」turn 作业时取脚本正文的来源：参数是作业目标工作区（含 <c>@all</c>）。
+    /// 窗口宿主注入后，从该工作区已激活且最近回合完成的会话里取最后一条回答；返回 null 表示没有可用会话。
+    /// 未注入（无窗口 / 探针）时回退到进程内最近一次 Primary 输出。
+    /// </summary>
+    public Func<string, Task<PrimaryTurnOutput?>>? TurnRunNowInputProvider { get; set; }
+
+    /// <summary>没有激活会话、也没有历史 Primary 输出时，手动运行喂给脚本的默认正文。</summary>
+    public const string DefaultTurnRunNowInput = "（无激活会话）";
 
     public PrimaryTurnOutput? LastPrimaryOutput
     {
@@ -615,10 +644,14 @@ public sealed class AutomationService : IAsyncDisposable
     /// 成功用户回合结束：记录 Primary 输出，按启用顺序串行执行本工作区的 turn 作业。
     /// 前一条失败不打断后一条；没有脚本目标的作业维持 <see cref="JobFired"/> 提醒。
     /// </summary>
-    public async Task OnPrimaryTurnAsync(string agentText, int turnId, string? sessionId = null)
+    public async Task OnPrimaryTurnAsync(string agentText, int turnId, string? sessionId = null,
+        string? agentName = null)
     {
-        var text = agentText.Length > LastPrimaryOutputMax ? agentText[..LastPrimaryOutputMax] : agentText;
-        lock (CronGate) _lastPrimaryOutput = new PrimaryTurnOutput(text, turnId, sessionId, DateTimeOffset.Now);
+        // 比对 ChatACP：落盘的 lastPrimaryOutput 截断到 200K，但本回合触发的作业拿到完整正文。
+        var text = agentText;
+        var stored = text.Length > LastPrimaryOutputMax ? text[..LastPrimaryOutputMax] : text;
+        lock (CronGate)
+            _lastPrimaryOutput = new PrimaryTurnOutput(stored, turnId, sessionId, DateTimeOffset.Now, agentName);
 
         List<CronJob> jobs;
         lock (CronGate)
@@ -635,7 +668,7 @@ public sealed class AutomationService : IAsyncDisposable
             {
                 try
                 {
-                    await ExecuteTurnJobAsync(job, text, turnId, sessionId).ConfigureAwait(false);
+                    await ExecuteTurnJobAsync(job, text, turnId, sessionId, agentName).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -649,11 +682,38 @@ public sealed class AutomationService : IAsyncDisposable
         }
     }
 
-    /// <summary>手动触发一条 turn 作业（不依赖调度）：用最近一次 Primary 输出作为正文。</summary>
-    public Task FireTurnJobAsync(CronJob job)
+    /// <summary>
+    /// 手动触发一条 turn 作业（不依赖调度）：先问窗口宿主「该工作区已激活且最近回合完成的会话」最后一条回答，
+    /// 没有就用默认正文；未注入宿主（无窗口 / 探针）时回退到进程内最近一次 Primary 输出。
+    /// </summary>
+    public async Task FireTurnJobAsync(CronJob job)
     {
-        var last = LastPrimaryOutput;
-        return ExecuteTurnJobAsync(job, last?.Text ?? "", last?.TurnId ?? 0, last?.SessionId);
+        PrimaryTurnOutput? source;
+        string text;
+        var fallbackInput = false;
+        if (TurnRunNowInputProvider is { } provider)
+        {
+            try
+            {
+                source = await provider(job.Workspace).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[automation] turn {job.Id} 手动运行取会话输入失败：{ex.GetType().Name}");
+                source = null;
+            }
+            fallbackInput = string.IsNullOrEmpty(source?.Text);
+            text = fallbackInput ? DefaultTurnRunNowInput : source!.Text;
+        }
+        else
+        {
+            source = LastPrimaryOutput;
+            fallbackInput = string.IsNullOrEmpty(source?.Text);
+            text = fallbackInput ? DefaultTurnRunNowInput : source!.Text;
+        }
+        await ExecuteTurnJobAsync(job, text, source?.TurnId ?? 0, source?.SessionId, source?.AgentName,
+                fallbackInput)
+            .ConfigureAwait(false);
     }
 
     /// <summary>执行启停作业动作：不跑 task / script / agent，只切换目标作业的 enabled。</summary>
@@ -705,26 +765,74 @@ public sealed class AutomationService : IAsyncDisposable
         return ExecuteJobAsync(job, primary, null, null);
     }
 
-    private Task ExecuteTurnJobAsync(CronJob job, string primaryText, int turnId, string? sessionId) =>
-        ExecuteJobAsync(job, primaryText, turnId, sessionId);
+    /// <summary>
+    /// 执行一条 turn 作业：同一作业上一次仍在跑时跳过（对齐 ChatACP <c>sj.running</c> 的门闩，避免串行队列堆重复运行）；
+    /// 开跑前把 lastRun 写回共享表，自动化页能看到最近一次触发时间。
+    /// </summary>
+    private async Task ExecuteTurnJobAsync(CronJob job, string primaryText, int turnId, string? sessionId,
+        string? agentName = null, bool fallbackInput = false)
+    {
+        var key = job.Id + "|" + Normalize(job.Workspace);
+        if (!_runningTurnJobs.TryAdd(key, 0))
+        {
+            _log?.Invoke($"[automation] turn 作业 {job.Id} 上一次仍在运行，跳过本次触发");
+            return;
+        }
+        try
+        {
+            MarkJobRun(job);
+            await ExecuteJobAsync(job, primaryText, turnId, sessionId, agentName, fallbackInput)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _runningTurnJobs.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>把一次 turn 触发的 lastRun 写回进程级共享表（与 cron / 手动触发同一字段）。</summary>
+    private static void MarkJobRun(CronJob job)
+    {
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(job.Workspace);
+            var index = CronJobs.FindIndex(j => j.Id == job.Id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return;
+            CronJobs[index] = CronJobs[index] with { LastRun = DateTimeOffset.Now };
+            PersistLocked();
+        }
+        NotifyOwners();
+    }
 
     /// <summary>
     /// 执行作业目标（tasks.json label 或脚本命令），喂入参、写验证日志，完成后按结果推送飞书卡片。
     /// 没有 task / script 的 turn 作业：有渠道或 <c>@all</c> 时直接推 Primary 输出，否则维持提醒语义。
     /// </summary>
-    private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId)
+    private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId,
+        string? agentName = null, bool fallbackInput = false)
     {
         var hasTask = !string.IsNullOrWhiteSpace(job.Task);
         var hasScript = !string.IsNullOrWhiteSpace(job.Script);
         if (!hasTask && !hasScript)
         {
             // Primary 全工作区推送：无脚本时直接推回答段；空渠道 = 全部启用渠道。
+            // 空正文也推占位（对齐 ChatACP turn 作业），避免「回合完成但没有卡片」的静默。
+            // 例外：手动运行且没有任何会话回答时，默认正文只是脚本输入，不拿它冒充推送内容。
             if (turnId is not null
-                && (job.Channels is { Count: > 0 } || IsAllWorkspacesTarget(job.Workspace))
-                && !string.IsNullOrWhiteSpace(primaryText))
+                && (job.Channels is { Count: > 0 } || IsAllWorkspacesTarget(job.Workspace)))
             {
-                await DispatchCardAsync(job, FeishuCardStatus.Passed, primaryText!, null, sessionId, turnId, 0)
-                    .ConfigureAwait(false);
+                if (fallbackInput)
+                {
+                    _log?.Invoke($"[automation] turn {job.Id} 没有可用的会话回答，跳过本次推送");
+                }
+                else
+                {
+                    await DispatchCardAsync(job, FeishuCardStatus.Passed, TurnCardBody(primaryText), null,
+                            sessionId, turnId, 0, agentName)
+                        .ConfigureAwait(false);
+                }
             }
             else if (turnId is not null)
             {
@@ -754,6 +862,9 @@ public sealed class AutomationService : IAsyncDisposable
         _log?.Invoke($"[automation] job {job.Id} exit={result.ExitCode?.ToString() ?? "-"} " +
                      $"{(ok ? "ok" : "fail")} {Environment.TickCount64 - started}ms" +
                      (result.Error is null ? "" : $" error={result.Error}"));
+        // 脚本 exit=0 却一个字都没打印：多半根本没执行（cmd 直接跑 .ps1 的旧假成功），留一行可观测信号。
+        if (ok && hasScript && string.IsNullOrWhiteSpace(result.Output))
+            _log?.Invoke($"[automation] job {job.Id} 脚本 exit=0 但无任何输出（可能未真正执行）");
 
         // ── agent 段（ChatACP cronScheduler runAgent）：脚本跑完后让 agent 看日志，卡片发它的结论 ──
         if (!job.IsTurn && job.RunAgent)
@@ -763,12 +874,20 @@ public sealed class AutomationService : IAsyncDisposable
             return;
         }
 
-        var body = string.IsNullOrWhiteSpace(primaryText)
-            ? $"作业已执行：exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
-            : primaryText!;
+        var body = turnId is not null
+            ? TurnCardBody(primaryText)
+            : string.IsNullOrWhiteSpace(primaryText)
+                ? $"作业已执行：exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
+                : primaryText!;
         await DispatchCardAsync(job, ok ? FeishuCardStatus.Passed : FeishuCardStatus.Failed, body,
-            result.LogPath, sessionId, turnId, result.DurationMs).ConfigureAwait(false);
+            result.LogPath, sessionId, turnId, result.DurationMs, agentName).ConfigureAwait(false);
     }
+
+    /// <summary>turn 作业的卡片正文：Primary 没有文本时用与 ChatACP 相同的占位，不吞掉这次推送。</summary>
+    private const string EmptyTurnBody = "_(本轮 Primary 无文本输出)_";
+
+    private static string TurnCardBody(string? primaryText) =>
+        string.IsNullOrWhiteSpace(primaryText) ? EmptyTurnBody : primaryText;
 
     /// <summary>
     /// <c>runAgent=true</c> 的脚本作业收尾：把日志<b>路径</b>交给 agent，卡片正文换成 agent 的最终回答。
@@ -844,10 +963,11 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>按作业声明的渠道推卡片；日志只记渠道结果，不出现密钥。</summary>
     private async Task DispatchCardAsync(CronJob job, FeishuCardStatus status, string body, string? logPath,
-        string? sessionId, int? turnId, long durationMs)
+        string? sessionId, int? turnId, long durationMs, string? agentName = null)
     {
         var meta = new List<string>();
         if (!string.IsNullOrWhiteSpace(sessionId)) meta.Add("session: " + sessionId);
+        if (!string.IsNullOrWhiteSpace(agentName)) meta.Add("agent: " + agentName);
         var bits = new List<string>();
         if (turnId is not null) bits.Add("turn #" + turnId);
         bits.Add((durationMs / 1000.0).ToString("0.0") + "s");
@@ -1005,12 +1125,26 @@ public sealed class AutomationService : IAsyncDisposable
             {
                 if (item is not JsonObject o) continue;
                 var id = Str(o, "id");
-                var cron = Str(o, "cron");
-                if (id is null || cron is null) continue;
-                var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : true;
+                if (id is null)
+                {
+                    LogOwners("[automation] cron.json 跳过一条无 id 的作业");
+                    continue;
+                }
+                // 触发方式先读：turn 作业合法地没有 cron 表达式，写盘形状是 "cron":""（键缺失同为空）。
+                // 这个形状必须读得回来——写出的空串若被当「缺字段」丢弃，重启后就从内存消失，
+                // 下一次整表写回会把磁盘上的这条一并抹掉。
                 var trigger = string.Equals(Str(o, "trigger"), "turn", StringComparison.OrdinalIgnoreCase)
                     ? "turn"
                     : "cron";
+                var cronText = Str(o, "cron");
+                // turn 作业空串合法；cron 作业缺表达式才算损坏，跳过但留下可追的日志。
+                if (cronText is null && trigger != "turn")
+                {
+                    LogOwners($"[automation] cron.json 跳过作业 {id}：trigger=cron 但缺少 cron 表达式");
+                    continue;
+                }
+                var cron = cronText ?? "";
+                var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : true;
                 var input = Str(o, "input") ?? "";
                 if (input is not ("none" or "primaryOutput")) input = "";
                 list.Add(new CronJob(
@@ -1079,6 +1213,7 @@ public sealed class AutomationService : IAsyncDisposable
                     array.AddNode((JsonNode)new JsonObject
                     {
                         ["id"] = job.Id,
+                        // 形状与 ReadDiskJobsLocked 成对：turn 作业写空串，读取侧允许空串。
                         ["cron"] = job.Cron,
                         ["prompt"] = job.Prompt,
                         ["name"] = job.Name,

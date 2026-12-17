@@ -913,6 +913,17 @@ public sealed class SessionRuntime
     public bool SuppressReplay { get; set; }
 
     /// <summary>
+    /// 回放期整条丢弃的更新种类：磁盘档案已按真实时序回填会话流时，agent 的 session/load 会把
+    /// 整段历史（正文 / 工具 / 计划 / 压缩事件）再推一遍。压缩事件必须一起丢：放行会把重复卡片
+    /// 追加到末尾，并让重放的标记配走后续 live 完成事件的 checkpoint。
+    /// </summary>
+    public static bool DropsDuringReplay(GrokUpdateKind kind) =>
+        kind is GrokUpdateKind.UserMessageChunk
+            or GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
+            or GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate or GrokUpdateKind.Plan
+            or GrokUpdateKind.CompactionCheckpoint or GrokUpdateKind.AutoCompactCompleted;
+
+    /// <summary>
     /// 本会话自己的 auto-continue 续跑计数：归属会话而不是工作区 / 活动视图，
     /// 后台会话续跑、切标签、切工作区都不会把计数串到别的会话上。
     /// </summary>

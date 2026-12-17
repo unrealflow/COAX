@@ -115,7 +115,7 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 |---|---|---|
 | P2 授权域：工作区增删改、终端执行、文件写、SCM 写、设置修改 | 命令面 §3 | 需权限卡与「本轮授权」，按需再开 |
 | 工具审批（`ToolApprovalAgent` / `ApprovalRequiredAIFunction`） | 对标文档 §5 / §6 B3 | 与 P2 同批 |
-| 后台任务 / Loop、文件记忆 / 技能 / 评估 | 对标文档 §6 B4 / B5 | 可选，按用户需求再评估 |
+| 后台任务 / Loop、技能 / 评估；文件记忆写（捕获 / dream） | 对标文档 §6 B4 / B5 | 记忆读取已落地（2026-12-18：`memory_list` / `memory_get` / `memory_search`，只读 Grok memory-v2）；其余按需再评估 |
 | Super 子 agent 并行、会话 fork / rewind / export | 对标文档 §4.1 / §4.2 | P2 评估 |
 
 ## 2.13 内存架构残余（2026-12-16 归档）

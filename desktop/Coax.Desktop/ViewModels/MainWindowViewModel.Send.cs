@@ -1141,7 +1141,8 @@ public partial class MainWindowViewModel
     {
         var automation = runtime.Workspace?.Automation ?? _state.Automation;
         var finalText = TurnAnswerSegment.Of(runtime.Rows, agentText);
-        _ = automation.OnPrimaryTurnAsync(finalText, userTurnSeq, runtime.Session!.SessionId);
+        _ = automation.OnPrimaryTurnAsync(finalText, userTurnSeq, runtime.Session!.SessionId,
+            runtime.AgentName);
     }
 
     public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)

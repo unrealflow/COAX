@@ -191,44 +191,74 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     // ───────────────────────────── Automation ─────────────────────────────
 
-    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationEditAsync(string id, string? workspace,
-        string? name, string? prompt, string? cron, string? scheduleKind, bool? enabled)
+    SuperagentOutcome ISuperagentCommandHost.AutomationGet(string id, string? workspace)
     {
-        if (FindAutomation(id, workspace) is not { } job)
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
-        var trigger = string.IsNullOrWhiteSpace(scheduleKind)
-            ? job.Trigger
-            : scheduleKind.Trim().ToLowerInvariant();
-        if (trigger is not ("cron" or "turn"))
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "scheduleKind 只能是 cron 或 turn"));
-        if (AutomationService.IsAllWorkspacesTarget(job.Workspace) && trigger != "turn")
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@all 只支持 Primary 回合触发"));
-        if (AutomationService.IsSuperTarget(job.Workspace) && trigger != "cron")
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@super 只支持定时触发"));
-        if (job.Action is not null && trigger != "cron")
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "启停作业只支持定时触发"));
-        if (AutomationService.ValidateCrossWorkspaceScript(job.Workspace, job.Script) is { } scriptError)
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_SCRIPT_PATH", scriptError));
-        var newName = string.IsNullOrWhiteSpace(name) ? job.Name : name.Trim();
-        var newPrompt = prompt ?? job.Prompt;
-        if (newName.Length == 0) return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "name 不能为空"));
-        if (newPrompt.Trim().Length == 0 && string.IsNullOrWhiteSpace(job.Task) && string.IsNullOrWhiteSpace(job.Script))
-            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "prompt 不能为空"));
-        var newCron = string.IsNullOrWhiteSpace(cron) ? job.Cron : cron.Trim();
-        if (trigger == "cron")
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
+            return SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业");
+        return SuperagentOutcome.Ok(SuperagentAutomationCapability.Detail(job));
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.AutomationLogsAsync(string id, string? workspace,
+        int limit)
+    {
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
+            return SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业");
+        // @all 的 Primary 作业在触发工作区落日志：扫描全部已登记工作区；具体工作区只看自己。
+        IReadOnlyList<string> roots;
+        if (string.IsNullOrWhiteSpace(job.Workspace) || AutomationService.IsCrossWorkspaceTarget(job.Workspace))
         {
-            if (newCron.Length == 0)
-                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "cron 作业必须提供 cron"));
-            if (!CronExpression.TryParse(newCron, out _, out var error))
-                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_CRON", error ?? "cron 表达式无效"));
+            roots = await _ui.InvokeAsync(() =>
+                (IReadOnlyList<string>)((ISuperagentToolHost)this).SuperagentListWorkspaces()
+                    .Select(row => row.Path).ToList()).ConfigureAwait(true);
         }
+        else
+        {
+            roots = [job.Workspace];
+        }
+        return SuperagentOutcome.Ok(
+            SuperagentAutomationLogs.Rows(job, AutomationService.RecentSkips, roots, limit));
+    }
+
+    SuperagentOutcome ISuperagentCommandHost.ConfigRead(string target) => SuperagentConfigRead.Read(target);
+
+    Task<SuperagentOutcome> ISuperagentCommandHost.AutomationEditAsync(SuperagentAutomationEdit edit)
+    {
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, edit.Id, edit.Workspace) is not { } job)
+            return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+
+        var targetPath = job.Workspace;
+        if (!string.IsNullOrWhiteSpace(edit.Target))
+        {
+            if (job.Action is not null)
+                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "启停作业不能改目标工作区"));
+            targetPath = ResolveAutomationTarget(edit.Target!);
+            if (targetPath is null)
+                return Task.FromResult(SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND",
+                    "目标工作区不存在：" + edit.Target));
+        }
+
+        var (next, errorCode, message) = SuperagentAutomationCapability.Merge(job, edit, targetPath);
+        if (next is null)
+            return Task.FromResult(SuperagentOutcome.Fail(errorCode ?? "AUTOMATION_BAD_ARGS",
+                message ?? "自动化作业字段无效"));
         try
         {
-            var updated = AutomationService.UpsertJob(job.Id, newName, trigger == "turn" ? "" : newCron, newPrompt,
-                job.Workspace, enabled ?? job.Enabled, job.Precheck, job.ReuseSession, job.MissedRunGraceMinutes,
-                trigger, job.Task, job.Script, job.Input, job.Channels, job.RunAgent, job.AgentPrompt,
-                job.AgentTimeoutMs, job.Action);
-            return Task.FromResult(SuperagentOutcome.Ok(AutomationJson(updated)));
+            var updated = AutomationService.UpsertJob(next.Id, next.Name, next.Cron, next.Prompt, targetPath,
+                next.Enabled, next.Precheck, next.ReuseSession, next.MissedRunGraceMinutes, next.Trigger,
+                next.Task, next.Script, next.Input, next.Channels, next.RunAgent, next.AgentPrompt,
+                next.AgentTimeoutMs, next.Action);
+            var moved = !string.Equals(SuperagentAutomationCapability.NormalizeKey(job.Workspace),
+                SuperagentAutomationCapability.NormalizeKey(targetPath), StringComparison.OrdinalIgnoreCase);
+            if (moved && !AutomationService.DeleteJob(job.Id, job.Workspace))
+            {
+                // 新目标已落盘但旧副本删不掉：回滚新副本，避免同一 id 出现两条作业。
+                AutomationService.DeleteJob(updated.Id, targetPath);
+                return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_WRITE_FAILED",
+                    "目标已写入，但旧工作区的副本删除失败，已回滚"));
+            }
+            if (moved)
+                AddLog($"Super agent 改写作业目标：{job.Id} {job.Workspace} → {targetPath}（审计）", "superagent");
+            return Task.FromResult(SuperagentOutcome.Ok(SuperagentAutomationCapability.Detail(updated)));
         }
         catch (Exception ex)
         {
@@ -237,9 +267,18 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         }
     }
 
+    /// <summary>target 参数解析：sentinel 原样透传（@control 交给 Merge 拒绝），其余按已登记工作区解析。</summary>
+    private string? ResolveAutomationTarget(string target)
+    {
+        if (AutomationService.IsSuperTarget(target)) return AutomationService.SuperTarget;
+        if (AutomationService.IsAllWorkspacesTarget(target)) return AutomationService.AllWorkspacesTarget;
+        if (AutomationService.IsControlTarget(target)) return AutomationService.ControlTarget;
+        return ((ISuperagentToolHost)this).SuperagentResolveWorkspace(target);
+    }
+
     Task<SuperagentOutcome> ISuperagentCommandHost.AutomationDeleteAsync(string id, string? workspace)
     {
-        if (FindAutomation(id, workspace) is not { } job)
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
         if (!AutomationService.DeleteJob(job.Id, job.Workspace))
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_DELETE_FAILED", "删除失败"));
@@ -254,7 +293,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     Task<SuperagentOutcome> ISuperagentCommandHost.AutomationSetEnabledAsync(
         string id, string? workspace, bool enabled)
     {
-        if (FindAutomation(id, workspace) is not { } job)
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
         AutomationService.SetJobEnabled(job.Id, job.Workspace, enabled);
         return Task.FromResult(SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
@@ -267,7 +306,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     Task<SuperagentOutcome> ISuperagentCommandHost.AutomationRunAsync(string id, string? workspace)
     {
-        if (FindAutomation(id, workspace) is not { } job)
+        if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
         var fired = AutomationService.FireNow(job.Id, job.Workspace);
         return Task.FromResult(fired
@@ -286,7 +325,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         CronJob? job = null;
         if (!string.IsNullOrWhiteSpace(id))
         {
-            job = FindAutomation(id, workspace);
+            job = SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace);
             if (job is null) return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
         }
         var trigger = string.IsNullOrWhiteSpace(scheduleKind) ? job?.Trigger ?? "cron" : scheduleKind.Trim().ToLowerInvariant();
@@ -311,29 +350,6 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             ["trigger"] = trigger,
         }));
     }
-
-    private static string? NormalizeWorkspace(string? workspace) =>
-        WorkspaceLauncher.Normalize(workspace ?? "");
-
-    private static CronJob? FindAutomation(string id, string? workspace)
-    {
-        var target = string.IsNullOrWhiteSpace(workspace) ? null : NormalizeWorkspace(workspace);
-        return AutomationService.AllJobs.FirstOrDefault(job =>
-            string.Equals(job.Id, id, StringComparison.OrdinalIgnoreCase) &&
-            (target is null || string.Equals(NormalizeWorkspace(job.Workspace), target, StringComparison.OrdinalIgnoreCase)));
-    }
-
-    private static System.Text.Json.Nodes.JsonObject AutomationJson(CronJob job) => new()
-    {
-        ["id"] = job.Id,
-        ["name"] = job.Name,
-        ["cron"] = job.Cron,
-        ["trigger"] = job.Trigger,
-        ["workspace"] = job.Workspace,
-        ["enabled"] = job.Enabled,
-        ["lastRun"] = job.LastRun?.ToString("O"),
-        ["nextRun"] = job.NextRun?.ToString("O"),
-    };
 
     // ───────────────────────────── 工作流 ─────────────────────────────
 
@@ -599,6 +615,29 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     }
 
     // ───────────────────────────── TODO ─────────────────────────────
+
+    SuperagentOutcome ISuperagentCommandHost.TodoGet(string workspace, string id)
+    {
+        if (ResolveTodoStore(workspace) is not { } store)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        return SuperagentTodoDetail.Get(store, id, TodoPolicy.Read().MaxBodyBytes);
+    }
+
+    async Task<SuperagentOutcome> ISuperagentCommandHost.TodoCompleteAsync(string workspace, string id,
+        string? summary, CancellationToken ct)
+    {
+        if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } path)
+            return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        var outcome = await SuperagentTodoDetail.CompleteAsync(TodoStoreForWorkspace(path), path, id, summary,
+            TodoPolicy.Read, line => AddLog(line, "todo"), ct).ConfigureAwait(true);
+        if (outcome.Error is null)
+        {
+            // 审计区分：命令面的完成只认机器检查项，日志写明来源。
+            AddLog($"Super agent 将 TODO {id} 标为 Done（工作区 {path}）", "superagent");
+            AddAction($"已完成 TODO {id}", "todo", "机器检查项全部通过");
+        }
+        return outcome;
+    }
 
     SuperagentOutcome ISuperagentCommandHost.TodoEdit(string workspace, string id, string? title,
         string? body, string? acceptance, string? checksJson, int? order)

@@ -38,8 +38,11 @@ public sealed class SuperagentSession
 
     private readonly List<SuperagentTurn> _turns = [];
     private readonly List<SuperagentCompaction> _compactions = [];
-    /// <summary>每个回合在会话流里的起始行号：压缩卡按摘要边界插入 / 回放用。</summary>
-    private readonly Dictionary<DateTimeOffset, int> _turnRowStarts = new();
+    /// <summary>
+    /// 每个回合在会话流里的首行对象：压缩卡按摘要边界插入 / 回放用。
+    /// 存对象而不是行号：压缩卡插入与行预算裁头都会让绝对下标漂移，连续压缩时旧下标会插错位置。
+    /// </summary>
+    private readonly Dictionary<DateTimeOffset, TranscriptRow> _turnAnchors = new();
     private readonly object _saveGate = new();
     private long _saveEpoch;
     /// <summary>对话代次：「新会话」自增；在途回合收尾时据此丢弃上一段对话的落盘。</summary>
@@ -206,7 +209,7 @@ public sealed class SuperagentSession
         AssistantRow? assistant = null;
         ThoughtRow? thought = null;
         string? failure = null;
-        var turnRowStart = 0;
+        TranscriptRow? turnAnchor = null;
         var requestSent = false;
         var seededThisTurn = false;
 
@@ -257,10 +260,11 @@ public sealed class SuperagentSession
             // 自动继续产生的 Super 消息折叠成一条摘要；历史仍按真实用户消息进入模型上下文。
             await _ui.InvokeAsync(() =>
             {
-                turnRowStart = _runtime.Rows.Count;
-                _runtime.Rows.Add(autoContinue
-                    ? new SystemRow("自动处理：收到派发会话的结果回报，正在跟进…")
-                    : new UserRow(prompt));
+                var row = autoContinue
+                    ? (TranscriptRow)new SystemRow("自动处理：收到派发会话的结果回报，正在跟进…")
+                    : new UserRow(prompt);
+                turnAnchor = row;
+                _runtime.Rows.Add(row);
             });
 
             var replay = BuildMessages(prompt);
@@ -408,7 +412,7 @@ public sealed class SuperagentSession
             // 用户在回合收尾前点了「新会话」：上一段对话的回合不再写进新对话。
             if (conversation == Volatile.Read(ref _conversationEpoch))
             {
-                RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnRowStart);
+                RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor);
                 ScheduleBackgroundCompaction(conversation);
             }
             _changed?.Invoke();
@@ -445,7 +449,7 @@ public sealed class SuperagentSession
         Interlocked.Increment(ref _conversationEpoch);
         _turns.Clear();
         _compactions.Clear();
-        _turnRowStarts.Clear();
+        _turnAnchors.Clear();
         _agentSession = null;
         _agentSessionJson = null;
         _sessionNeedsSeed = true;
@@ -640,6 +644,7 @@ public sealed class SuperagentSession
         var builder = new StringBuilder();
         builder.AppendLine("你是 Coax 桌面端的 Super agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
         builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / list_automations / read_file / list_dir / grep / " +
+                           "memory_list / memory_get / memory_search / " +
                            "web_search / create_session / send_message / stop_turn / create_todo / create_automation / coax_capabilities / coax_do。");
         builder.AppendLine("硬约束：");
         builder.AppendLine("- 不读会话正文，只用 list_recent_sessions 的标题与更新时间识别会话。");
@@ -649,6 +654,8 @@ public sealed class SuperagentSession
                            "完成后由该会话调 todo_complete；认领失败（TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / " +
                            "TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）不建会话。不传 todoId 是普通派发。");
         builder.AppendLine("- 不伪造用户消息，不声称发布了不存在的命令结果；失败就如实说明。");
+        builder.AppendLine("- memory_* 只读 Grok memory-v2（global / 指定工作区）；记忆是历史上下文，" +
+                           "采信前用当前仓库或会话证据核对。");
         builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
         return builder.ToString();
     }
@@ -914,7 +921,9 @@ public sealed class SuperagentSession
         for (var t = 0; t < turns.Count; t++)
         {
             var turn = turns[t];
-            while (compactionIndex < _compactions.Count && _compactions[compactionIndex].ToAt <= turn.At)
+            // 摘要边界在被压缩段的最后一回合之后：卡落在第一个晚于它的保留回合之前，
+            // 与 live 的 ResolveCompactionInsertIndex 同口径（用 < 而不是 <=，否则刷新后卡会提前一个回合）。
+            while (compactionIndex < _compactions.Count && _compactions[compactionIndex].ToAt < turn.At)
                 AddCompactionRow(_compactions[compactionIndex++]);
             if (turn.Usage is { } storedUsage)
             {
@@ -922,7 +931,7 @@ public sealed class SuperagentSession
                 AccumulatePersistedUsage(storedUsage);
                 _turnPersistUsage = storedUsage;
             }
-            _turnRowStarts[turn.At] = _runtime.Rows.Count;
+            var turnStart = _runtime.Rows.Count;
             if (turn.Prompt.Length > 0)
             {
                 // 自动继续轮恢复成系统摘要：重启后也不得伪装成用户消息（§4.1 硬约束）。
@@ -978,6 +987,8 @@ public sealed class SuperagentSession
                 if (turn.Reply.Length > 0)
                     _runtime.Rows.Add(new AssistantRow(turn.Reply));
             }
+            // 压缩卡插入按首行对象定位：恢复后与 live 用同一套锚点规则。
+            if (_runtime.Rows.Count > turnStart) _turnAnchors[turn.At] = _runtime.Rows[turnStart];
             _turns.Add(turn);
         }
         while (compactionIndex < _compactions.Count)
@@ -1014,6 +1025,24 @@ public sealed class SuperagentSession
             compaction.TokensBefore, compaction.TokensAfter, compaction.ElapsedMs,
             pending: false, summary: compaction.Summary));
 
+    /// <summary>
+    /// 压缩卡插入点：第一个晚于 <paramref name="compactedThrough"/> 的保留回合的首行之前。
+    /// 按行对象定位，压缩卡插入与行预算裁头都不会让这个位置漂移；边界回合的首行已被裁掉时，
+    /// 它之前的行也都不在集合里，返回 0（落在当前最早保留行之前）。没有更晚的保留回合时追加到末尾。
+    /// </summary>
+    private int ResolveCompactionInsertIndex(DateTimeOffset compactedThrough)
+    {
+        var keepFrom = _turns.Select(turn => (DateTimeOffset?)turn.At)
+            .FirstOrDefault(at => at > compactedThrough);
+        if (keepFrom is null) return _runtime.Rows.Count;
+        if (_turnAnchors.TryGetValue(keepFrom.Value, out var anchor))
+        {
+            var index = _runtime.Rows.IndexOf(anchor);
+            if (index >= 0) return index;
+        }
+        return 0;
+    }
+
     /// <summary>恢复落盘回合的用量：逐回合累加到会话累计（旧版本没有 usage 字段的回合跳过）。</summary>
     private void AccumulatePersistedUsage(ContextUsage usage)
     {
@@ -1046,7 +1075,7 @@ public sealed class SuperagentSession
 
     private void RecordTurn(string prompt, string reply, List<SuperagentStoredTool> tools, bool auto,
         ContextUsage? usage = null, IReadOnlyList<SuperagentSegment>? segments = null, int conversation = 0,
-        int rowStart = -1)
+        TranscriptRow? anchor = null)
     {
         var at = DateTimeOffset.UtcNow;
         _turns.Add(new SuperagentTurn(
@@ -1054,16 +1083,16 @@ public sealed class SuperagentSession
             Cap(reply, SessionRuntime.MaxRowChars),
             tools, at, auto, usage,
             segments is { Count: > 0 } ? segments.ToList() : null));
-        if (rowStart >= 0) _turnRowStarts[at] = rowStart;
+        if (anchor is not null) _turnAnchors[at] = anchor;
         var trimmed = SuperagentStore.TrimTurns(_turns);
         _turns.Clear();
         _turns.AddRange(trimmed);
-        // 已裁掉回合的行起点不再需要：只有压缩卡插入会按保留回合查找。
-        if (_turnRowStarts.Count > trimmed.Count)
+        // 已裁掉回合的首行锚点不再需要：只有压缩卡插入会按保留回合查找。
+        if (_turnAnchors.Count > trimmed.Count)
         {
             var live = new HashSet<DateTimeOffset>(trimmed.Select(turn => turn.At));
-            foreach (var key in _turnRowStarts.Keys.Where(key => !live.Contains(key)).ToList())
-                _turnRowStarts.Remove(key);
+            foreach (var key in _turnAnchors.Keys.Where(key => !live.Contains(key)).ToList())
+                _turnAnchors.Remove(key);
         }
 
         var snapshot = _turns.ToList();
@@ -1333,12 +1362,9 @@ public sealed class SuperagentSession
                 _sessionNeedsSeed = true;
                 _sentEnvironmentSnapshot = null;
                 ResetCompactionFailures();
-                // 压缩卡落在摘要边界：最近保留回合的第一行之前；边界回合已被 memory budget 裁掉时退到末尾。
-                var keepFrom = _turns.Select(turn => turn.At).FirstOrDefault(at => at > created.ToAt);
-                var insertAt = keepFrom != default && _turnRowStarts.TryGetValue(keepFrom, out var start)
-                    ? start
-                    : int.MaxValue;
-                _runtime.Rows.Insert(Math.Clamp(insertAt, 0, _runtime.Rows.Count),
+                // 压缩卡落在摘要边界：最近保留回合的第一行之前；边界回合已被 memory budget 裁掉时
+                // 它之前的行都不在集合里，卡落在当前最早保留行之前。
+                _runtime.Rows.Insert(ResolveCompactionInsertIndex(created.ToAt),
                     new CompactionRow(
                         created.TokensBefore, created.TokensAfter, created.ElapsedMs,
                         pending: false, summary: created.Summary));

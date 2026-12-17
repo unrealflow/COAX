@@ -233,12 +233,16 @@ public partial class MainWindow
             var sessionParams = sessionCommand.Params ?? [];
             Check("SA2b/tools",
                 toolNames.Contains("create_todo") && toolNames.Contains("create_automation") &&
-                toolNames.Contains("list_automations") && toolNames.Contains("create_session"),
+                toolNames.Contains("list_automations") && toolNames.Contains("create_session") &&
+                toolNames.Contains("memory_list") && toolNames.Contains("memory_get") &&
+                toolNames.Contains("memory_search"),
                 $"tools=[{string.Join(',', toolNames)}]");
             Check("SA2b/commands",
                 commandNames.Contains("todo.create") && commandNames.Contains("automation.list") &&
                 commandNames.Contains("automation.create") && sessionParams.Contains("task") &&
-                sessionParams.Contains("todoId"),
+                sessionParams.Contains("todoId") &&
+                commandNames.Contains("todo.get") && commandNames.Contains("todo.complete") &&
+                commandNames.Contains("automation.get"),
                 $"commands=[{string.Join(',', commandNames)}] " +
                 $"session.create.params=[{string.Join(',', sessionParams)}]");
 
@@ -277,6 +281,65 @@ public partial class MainWindow
                     newSession.Rows == 0 && newSession.Enabled,
                     $"super={newSession.Super} wsSessions={wsSessionsBefore}->{newSession.Sessions} " +
                     $"rows={newSession.Rows} composerEnabled={newSession.Enabled}");
+
+                // ───────── SA2d：automation 能力补齐（真实注册表：create → get → edit → get → delete） ─────────
+                var probeAutomationId = "";
+                try
+                {
+                    var created = await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.create",
+                        new System.Text.Json.Nodes.JsonObject
+                        {
+                            ["workspace"] = probeWs,
+                            ["name"] = "探针自动化",
+                            ["prompt"] = "探针提示词",
+                            ["scheduleKind"] = "cron",
+                            ["cron"] = "0 9 * * *",
+                            ["channels"] = new System.Text.Json.Nodes.JsonArray("qa", "ops"),
+                            ["precheck"] = "git status --porcelain",
+                        }));
+                    probeAutomationId = created.Data is System.Text.Json.Nodes.JsonObject createdData
+                        ? createdData["id"]?.GetValue<string>() ?? ""
+                        : "";
+                    var detail = probeAutomationId.Length == 0
+                        ? null
+                        : await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.get",
+                            new System.Text.Json.Nodes.JsonObject { ["id"] = probeAutomationId }));
+                    var edited = probeAutomationId.Length == 0
+                        ? null
+                        : await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.edit",
+                            new System.Text.Json.Nodes.JsonObject
+                            {
+                                ["id"] = probeAutomationId,
+                                ["channels"] = new System.Text.Json.Nodes.JsonArray("ops"),
+                            }));
+                    var reread = probeAutomationId.Length == 0
+                        ? null
+                        : await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.get",
+                            new System.Text.Json.Nodes.JsonObject { ["id"] = probeAutomationId }));
+                    var detailData = detail?.Data as System.Text.Json.Nodes.JsonObject;
+                    var rereadData = reread?.Data as System.Text.Json.Nodes.JsonObject;
+                    var channels = rereadData?["channels"] as System.Text.Json.Nodes.JsonArray;
+                    var channelNames = channels?.Select(node => node?.GetValue<string>() ?? "").ToList() ?? [];
+                    Check("SA2d/automation-detail",
+                        created.Ok && detail is { Ok: true } && edited is { Ok: true } && reread is { Ok: true } &&
+                        detailData?["prompt"]?.GetValue<string>() == "探针提示词" &&
+                        detailData?["precheck"]?.GetValue<string>() == "git status --porcelain" &&
+                        channelNames is ["ops"] &&
+                        rereadData?["prompt"]?.GetValue<string>() == "探针提示词",
+                        $"created={created.Ok}/{probeAutomationId} edit={edited?.Ok} " +
+                        $"getPrompt='{detailData?["prompt"]?.GetValue<string>()}' " +
+                        $"channels=[{string.Join(',', channelNames)}]");
+                }
+                finally
+                {
+                    if (probeAutomationId.Length > 0)
+                        await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.delete",
+                            new System.Text.Json.Nodes.JsonObject
+                            {
+                                ["id"] = probeAutomationId,
+                                ["workspace"] = probeWs,
+                            }));
+                }
 
             // ───────── SA3：草稿不串 ─────────
             await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "super-draft");
