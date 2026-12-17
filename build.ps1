@@ -301,6 +301,13 @@ if ($devMode -and -not $skipBuild) {
     dotnet build @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
+    # --mock 依赖 Coax.MockAgent.exe：开发模式也编一次（增量几乎无耗时），
+    # 否则新 clone 直接 `run.ps1 -Dev` 会因缺 agent 反复触发构建。
+    if (-not $outFull) {
+        dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+        if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+    }
+
     $outputs = [ordered]@{
         'Coax.Desktop'   = $devExePath
         'Coax.MockAgent' = $mockExePath
