@@ -1,0 +1,1687 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="Border.statusPill">
+    <Setter Property="Background" Value="{DynamicResource CoaxStatusPillBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxChipBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="MaxWidth" Value="220" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusPill Border.statusHalo">
+    <Setter Property="Width" Value="13" />
+    <Setter Property="Height" Value="13" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusPill Ellipse.statusDot">
+    <Setter Property="Width" Value="7" />
+    <Setter Property="Height" Value="7" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.statusText">
+    <!-- nx `.status-pill{font-size:12px;font-weight:600;line-height:1.2}`：12×1.2 = 14.4，
+         行盒收紧后胶囊高 = 14.4 + 上下 padding 8 + 边 2 = 24.4。 -->
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LineHeight" Value="14.4" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.sendBtn ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+  </Style>
+  <Style Selector="Button.sendBtn.cancel ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status.err">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.replayBanner">
+    <!-- 历史回放浮条：会话流底部居中的小胶囊，含静态圆点与「已接收 N 条 · Ns」。 -->
+    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="12,7" />
+    <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
+  </Style>
+  <Style Selector="Border.replayBanner TextBlock.replayText">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.stickyPrompt">
+    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="Opacity" Value="0.96" />
+    <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
+  </Style>
+  <Style Selector="Border.stickyPrompt TextBlock.stickyPromptText">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.rowSub.paused">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="TextBlock.changeBlocked">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.changes">
+    <Setter Property="Background" Value="{DynamicResource CoaxChangesBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+    <Setter Property="Padding" Value="12,8" />
+    <Setter Property="BoxShadow" Value="0 -6 16 #0000001f" />
+  </Style>
+  <Style Selector="Border.changesIcon">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <!-- 面板里的图标块用中性底；绿色只留给真正的状态点与操作按钮。 -->
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.changesIcon ctl|CoaxIcon">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="StrokeThickness" Value="2.1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.changesTitle">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.changeRow">
+    <Setter Property="Background" Value="{DynamicResource CoaxChangeBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxChangeBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,6" />
+  </Style>
+  <Style Selector="Button.pathBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <!-- nx `.change-path{font-family:mono;font-size:11px;color:textLink}`。 -->
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxLink}" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+  <Style Selector="TextBlock.delta">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.composerShell">
+    <Setter Property="Background" Value="{DynamicResource CoaxComposerBg}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXl}" />
+    <!-- nx `.composer-shell{border:none}`：玻璃壳的边界由 1px 玻璃边缘 + inset 高光 + 投影 + 焦点环表达。
+         参考实现没有这道边，但卡片四周只有 16 / 18px 页边距，三层外投影大部分被窗口裁掉，
+         半透明底与壁纸又混在一起 —— 那边「无边 + 只靠外投影」在整窗实测里读不出卡片轮廓。
+         这里补一道 1px 亮边（主题前景 16%），轮廓先立住，投影负责「浮起来」。 -->
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxComposerEdge}" />
+    <!-- nx `.composer-shell{box-shadow:0 1px #fff 5% inset, 0 1px 2px #00000038, 0 6px 20px #00000047, 0 16px 40px #0000002e}`。
+         Avalonia 的 8 位十六进制是 #AARRGGBB；CSS 的 #00000038 直接抄过来 alpha 会变成 00（整条投影不可见，
+         输入卡因此没有悬浮感）。这里把 alpha 放到最前，并把近层收紧到 2 / 8 / 18 —— 18px 正是壳下沿到窗口底
+         的页边距，再大的模糊半径只会被裁掉，看不到也不增加层次。 -->
+    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #14FFFFFF, 0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000" />
+  </Style>
+  <Style Selector="Border.composerShell.hasFocus">
+    <!-- nx `.composer-shell:focus-within`：accent 14% 的 3px 焦点环替掉 inset 高光，投影三层保留。 -->
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxComposerFocusShadow}" />
+  </Style>
+  <Style Selector="TextBox.composerInput">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsInput}" />
+    <Setter Property="Padding" Value="2,4" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="MaxHeight" Value="200" />
+  </Style>
+  <Style Selector="TextBox.composerInput">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="0" />
+  </Style>
+  <Style Selector="TextBox.composerInput:pointerover">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="0" />
+  </Style>
+  <Style Selector="TextBox.composerInput:focus">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="0" />
+  </Style>
+  <Style Selector="TextBox.composerInput /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBox.composerInput:pointerover /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBox.composerInput:pressed /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBox.composerInput:focus /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="TextBox.composerInput /template/ TextBlock#PART_Placeholder">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0.7" />
+    <!-- 占位符不参与换行：右栏里的 worker 输入卡只有 200 出头宽，长占位文案按 Wrap 量成
+         三行，会把 textarea 从 34 撑到 61、把工具条顶出圆角壳。nx 的 placeholder 是单行溢出。 -->
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="Button.sendBtn">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.sendBtn">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="Button.sendBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxSendHover}" />
+  </Style>
+  <Style Selector="Button.sendBtn:pressed">
+    <Setter Property="Background" Value="{DynamicResource CoaxSendHover}" />
+  </Style>
+  <Style Selector="Button.sendBtn:disabled">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+  <Style Selector="Border.sendRing">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.sendBtn.cancel">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.sendBtn.cancel">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  </Style>
+  <Style Selector="Button.sendBtn.cancel:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg34}" />
+  </Style>
+  <Style Selector="Button.sendBtn.cancel:pointerover">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="Border.planPill">
+    <Setter Property="Height" Value="28" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPurple13}" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="BoxShadow" Value="0 4 12 #0000002e, 0 16 40 #0000003d" />
+  </Style>
+  <Style Selector="TextBlock.planPill">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <!-- nx `.plan-bubble{color:color-mix(purple 82%, fg)}`。 -->
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple82}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.planTitle">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.63" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple80}" />
+  </Style>
+  <Style Selector="TextBlock.planText">
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.planText.done">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.planText.cancelled">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextDecorations" Value="Strikethrough" />
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="Border.goalPanel">
+    <Setter Property="MaxWidth" Value="{DynamicResource CoaxOverlayW430}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="10,8" />
+    <Setter Property="BoxShadow" Value="0 4 12 #0000002e, 0 16 40 #0000003d" />
+  </Style>
+  <Style Selector="Button.goalEntry">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="4,2" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+  <Style Selector="Border.planBox.done">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+  </Style>
+  <Style Selector="TextBlock.goalHead">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple80}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.goalOrigin">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.goalOriginText">
+    <Setter Property="FontSize" Value="9.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.goalState">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateBg}" />
+  </Style>
+  <Style Selector="Border.goalState.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateDoneBg}" />
+  </Style>
+  <Style Selector="Border.goalState.paused">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStatePausedBg}" />
+  </Style>
+  <Style Selector="Border.goalState.cancelled">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateCancelledBg}" />
+  </Style>
+  <Style Selector="TextBlock.goalStateText">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
+  </Style>
+  <Style Selector="TextBlock.goalStateText.done">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.goalStateText.paused">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="TextBlock.goalStateText.cancelled">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.goalRow">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="4,3" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.12" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.goalRow:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxPurpleBg14}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder32}" />
+  </Style>
+  <Style Selector="Border.goalBox">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Margin" Value="0,3,0,0" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.goalBox.paused">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBoxPaused}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBoxPausedBg}" />
+  </Style>
+  <Style Selector="Border.goalBox.cancelled">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBoxCancelled}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBoxCancelledBg}" />
+  </Style>
+  <Style Selector="Border.goalBox.done">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+  </Style>
+  <Style Selector="TextBlock.goalRowText">
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxLines" Value="2" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="TextBlock.goalRowText.done">
+    <Setter Property="Opacity" Value="0.62" />
+  </Style>
+  <Style Selector="TextBlock.goalRowText.cancelled">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="TextBlock.goalEmpty">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Margin" Value="2,2,0,2" />
+  </Style>
+  <Style Selector="Button.msgGoal.done">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Button.msgGoal.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgDone}" />
+  </Style>
+  <Style Selector="Button.msgGoal.paused">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Button.msgGoal.paused">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgPaused}" />
+  </Style>
+  <Style Selector="Button.msgGoal.cancelled">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.msgGoal.cancelled">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgCancelled}" />
+  </Style>
+  <Style Selector="TextBlock.goalHint">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Margin" Value="0,4,0,0" />
+  </Style>
+  <Style Selector="TextBlock.goalHint.paused">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="StackPanel.emptyState">
+    <Setter Property="MaxWidth" Value="360" />
+    <Setter Property="Spacing" Value="8" />
+    <Setter Property="Margin" Value="16,28,16,40" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Panel.emptyArt">
+    <Setter Property="Width" Value="156" />
+    <Setter Property="Height" Value="156" />
+    <Setter Property="Margin" Value="0,0,0,12" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Ellipse.emptyGlow">
+    <Setter Property="Width" Value="150" />
+    <Setter Property="Height" Value="125" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxMarkGlow}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <!-- nx `@keyframes nx-breathe{0%,100%{opacity:.6}50%{opacity:1}}`，3.2s 循环。
+         nx 是 `infinite`；Avalonia 12 的 CPU 合成器下常驻无限氛围动画实测把空闲占用抬到
+         ~18 % 单核（§1.1 要求 ≤1 %），这里限定 3 轮后停在末帧：首屏观感保留，静止后不再重绘。 -->
+    <Style.Animations>
+      <Animation Duration="0:0:3.2" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
+                 Easing="CubicEaseOut">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="0.6" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="0.6" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="Ellipse.emptyRing">
+    <Setter Property="Width" Value="155" />
+    <Setter Property="Height" Value="155" />
+    <Setter Property="Stroke" Value="{DynamicResource CoaxFg30}" />
+    <Setter Property="StrokeThickness" Value="1.5" />
+    <Setter Property="StrokeDashArray" Value="3,3" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Setter Property="RenderTransform">
+      <RotateTransform />
+    </Setter>
+    <Style.Animations>
+      <Animation Duration="0:0:12" IterationCount="1" FillMode="Forward" PlaybackDirection="Normal">
+        <KeyFrame Cue="0%">
+          <Setter Property="RotateTransform.Angle" Value="0" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="RotateTransform.Angle" Value="360" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="ctl|CoaxIcon.brandMark">
+    <Setter Property="Width" Value="92" />
+    <Setter Property="Height" Value="92" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxBrandBrush}" />
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Setter Property="RenderTransform">
+      <ScaleTransform />
+    </Setter>
+    <!-- nx `.empty-core{animation:nx-core 2.4s ease-in-out infinite}`：
+         `@keyframes nx-core{0%,100%{opacity:.95;scale(1)}50%{opacity:.58;scale(.92)}}`。
+         同 `nx-breathe`：限定 3 轮后停在末帧，避免空闲时持续重绘。 -->
+    <Style.Animations>
+      <Animation Duration="0:0:2.4" IterationCount="3" FillMode="Forward" PlaybackDirection="Normal"
+                 Easing="CubicEaseInOut">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="0.95" />
+          <Setter Property="ScaleTransform.ScaleX" Value="1" />
+          <Setter Property="ScaleTransform.ScaleY" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.58" />
+          <Setter Property="ScaleTransform.ScaleX" Value="0.92" />
+          <Setter Property="ScaleTransform.ScaleY" Value="0.92" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="0.95" />
+          <Setter Property="ScaleTransform.ScaleX" Value="1" />
+          <Setter Property="ScaleTransform.ScaleY" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="TextBlock.emptyTitle">
+    <Setter Property="FontSize" Value="15" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.emptyBody">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="LineHeight" Value="19" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="TextAlignment" Value="Center" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
+    <Setter Property="Margin" Value="0,4,0,2" />
+  </Style>
+  <Style Selector="ItemsControl.suggestionChips">
+    <Setter Property="Width" Value="360" />
+    <Setter Property="MaxWidth" Value="360" />
+    <Setter Property="Margin" Value="0,10,0,0" />
+  </Style>
+  <Style Selector="Button.suggestionChip">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg22}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <!-- 2026-12-10 用户反馈：胶囊太圆，圆角收成 12px（nx radius-chip 档位），略方。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="14,7" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.suggestionChip:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+  </Style>
+  <Style Selector="Button.jumpBottom">
+    <Setter Property="Width" Value="30" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel78}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.jumpWrap">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BoxShadow" Value="0 4 14 #00000047" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Bottom" />
+    <Setter Property="Margin" Value="0,0,14,16" />
+  </Style>
+  <Style Selector="Button.jumpBottom:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Button.jumpBottom:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent22}" />
+  </Style>
+  <Style Selector="Button.jumpBottom.hasUnread">
+    <Setter Property="Width" Value="NaN" />
+    <Setter Property="MinWidth" Value="30" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+  </Style>
+  <Style Selector="Rectangle.dashed">
+    <Setter Property="Stroke" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="StrokeThickness" Value="1" />
+    <Setter Property="StrokeDashArray" Value="4,3" />
+    <Setter Property="RadiusX" Value="8" />
+    <Setter Property="RadiusY" Value="8" />
+    <Setter Property="Fill" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.loadEarlier">
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="FontSize" Value="12" />
+    <!-- nx `.load-earlier{border-radius:8px}`；Semi Button 默认圆角 3，必须显式覆盖。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel55}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.loadEarlier:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.loadEarlier:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
+  </Style>
+  <Style Selector="TextBlock.compactionSummary">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="Border.usagePill">
+    <Setter Property="Height" Value="28" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.usagePill TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Ellipse.usageDot">
+    <Setter Property="Width" Value="7" />
+    <Setter Property="Height" Value="7" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.donutHit">
+    <Setter Property="Height" Value="26" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="6,0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.donutHit:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+  </Style>
+  <Style Selector="Ellipse.donutTrack">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="Fill" Value="Transparent" />
+    <Setter Property="Stroke" Value="{DynamicResource CoaxRingTrack}" />
+    <Setter Property="StrokeThickness" Value="3" />
+  </Style>
+  <Style Selector="Path.donutArc">
+    <Setter Property="Fill" Value="Transparent" />
+    <Setter Property="Stroke" Value="{DynamicResource CoaxOk}" />
+    <Setter Property="StrokeThickness" Value="3" />
+    <Setter Property="StrokeLineCap" Value="Round" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+  <Style Selector="Path.donutArc.warn">
+    <Setter Property="Stroke" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Path.donutArc.err">
+    <Setter Property="Stroke" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Button.sendBtn:pressed">
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Setter Property="RenderTransform">
+      <ScaleTransform ScaleX="0.94" ScaleY="0.94" />
+    </Setter>
+  </Style>
+  <Style Selector="Border.composerToolbar">
+    <Setter Property="Padding" Value="10,2,10,8" />
+  </Style>
+  <Style Selector="Button.configMoreBtn">
+    <!-- 不再固定 26：内容 = 14 图标 + 3 间距 + 计数角标（半宽约 17），26 会把角标裁成半个。
+         宽度交给内容，MinWidth 保住只有图标时的圆点尺寸。 -->
+    <Setter Property="MinWidth" Value="26" />
+    <Setter Property="Height" Value="26" />
+    <Setter Property="Padding" Value="0,0,5,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.configMoreBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+  </Style>
+  <Style Selector="Border.configMoreCount">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="3,0" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Border.configMoreCount TextBlock">
+    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="LineHeight" Value="13" />
+  </Style>
+  <Style Selector="Border.configDrawer">
+    <Setter Property="Background" Value="{DynamicResource CoaxMenuBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="10,10" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxMsgShadow}" />
+    <Setter Property="MinWidth" Value="180" />
+    <Setter Property="ZIndex" Value="40" />
+  </Style>
+  <Style Selector="Ellipse.rowDot.err">
+    <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Ellipse.rowDot.done">
+    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.microLabel">
+    <!-- nx `.agent-label{font-size:10px;letter-spacing:.05em}` 不设字重（继承 body 的 400）：
+         早前照「看起来挺粗」写成 9.5px/DemiBold，实测参考里这些标签是常规字重、
+         10px 加 .05em 字距，笔画细而清晰。 -->
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="LetterSpacing" Value="0.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMicroLabel}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.pill.ok">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
+  </Style>
+  <Style Selector="Border.pill.ok TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+  </Style>
+  <Style Selector="Border.pill.warn">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder45}" />
+  </Style>
+  <Style Selector="Border.pill.warn TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Button.pathBtn:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.pathBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.stillMark">
+    <Setter Property="Width" Value="54" />
+    <Setter Property="Height" Value="54" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxBrandBrush}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.stillMark.big">
+    <Setter Property="Width" Value="92" />
+    <Setter Property="Height" Value="92" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk65}" />
+  </Style>
+  <Style Selector="Button.agentRunChip">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Padding" Value="8,2" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Border.chatHeader">
+    <Setter Property="Height" Value="40" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <!-- 分界线画在标题行（40）的底边，由页头内部的 1px Border 承担：
+         会话态页头 76 高（标题行 + Chat/Trajectory 页签行），但三栏共用的那条横线始终在 40。 -->
+  </Style>
+  <Style Selector="Border.chatHeader.session">
+    <Setter Property="Height" Value="76" />
+  </Style>
+  <Style Selector="Button.chatTab">
+    <Setter Property="Height" Value="28" />
+    <Setter Property="MinWidth" Value="64" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.queuedChip">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,5" />
+    <Setter Property="Margin" Value="0,0,0,1" />
+  </Style>
+  <Style Selector="TextBlock.queuedText">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="FontSize" Value="12.5" />
+  </Style>
+  <Style Selector="TextBox.queuedEdit">
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="Padding" Value="4,1" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="MaxHeight" Value="64" />
+  </Style>
+  <Style Selector="Border.mentionPop">
+    <Setter Property="Background" Value="{DynamicResource CoaxMenuBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="5" />
+    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
+  </Style>
+  <Style Selector="TextBlock.mentionPath">
+    <Setter Property="FontSize" Value="11.5" />
+  </Style>
+  <Style Selector="Border.statusPill.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning35}" />
+  </Style>
+  <Style Selector="Border.statusPill.running Border.statusHalo">
+    <Setter Property="Background" Value="{DynamicResource CoaxRunningBg20}" />
+    <Style.Animations>
+      <!-- 脉动只播三轮：无限循环会让「运行中」整窗持续重绘，隐藏桌面 / 软渲染下每个
+           重绘帧都提交一张系统内存表面（真实会话回放时会与回放重绘叠加）。 -->
+      <Animation Duration="0:0:1.4" IterationCount="3" PlaybackDirection="Normal">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.7" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="Border.statusPill.running Ellipse.statusDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.statusPill.error">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+  </Style>
+  <Style Selector="Border.statusPill.error Border.statusHalo">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+  </Style>
+  <Style Selector="Border.statusPill.error Ellipse.statusDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.statusPill.error TextBlock.statusText">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.bubble">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="14,9" />
+    <Setter Property="BorderThickness" Value="1" />
+    <!-- `.msg{box-shadow:0 1px 0 color-mix(in srgb, nx-fg 4%,transparent)}`。 -->
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxMsgShadow}" />
+  </Style>
+  <Style Selector="Border.bubble.user">
+    <Setter Property="Background" Value="{DynamicResource CoaxUserBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxUserBorder}" />
+    <!-- `.msg.user{align-self:flex-end;max-width:min(100%,520px);border-bottom-right-radius:4px}`。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusBubbleUser}" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="MaxWidth" Value="520" />
+  </Style>
+  <Style Selector="Border.bubble.user.is-goal">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBubbleBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBubbleBorder}" />
+  </Style>
+  <Style Selector="Border.bubble.user.is-goal-cancelled">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBubbleCancelledBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGoalBubbleCancelledBorder}" />
+  </Style>
+  <Style Selector="Border.bubble.agent">
+    <Setter Property="Background" Value="{DynamicResource CoaxAgentBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAgentBorder}" />
+    <!-- `.msg.agent{align-self:stretch;max-width:100%;border-bottom-left-radius:4px}`。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusBubbleAgent}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="Border.msgThumb">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxUserBorder}" />
+    <Setter Property="ClipToBounds" Value="True" />
+    <Setter Property="Background" Value="{DynamicResource CoaxUserBg}" />
+  </Style>
+  <Style Selector="TextBlock.bubbleLabel">
+    <!-- `.msg .label{font-size:10px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}`。 -->
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.4" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxLabel}" />
+    <Setter Property="Margin" Value="0,0,0,6" />
+  </Style>
+  <Style Selector="Border.bubble.user TextBlock.bubbleLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxUserLabel}" />
+  </Style>
+  <Style Selector="Ellipse.userMark">
+    <Setter Property="Fill" Value="{DynamicResource CoaxUserLabel}" />
+  </Style>
+  <Style Selector="Ellipse.userMark.is-goal">
+    <Setter Property="Fill" Value="{DynamicResource CoaxPurple82}" />
+  </Style>
+  <Style Selector="Ellipse.userMark.is-goal-cancelled">
+    <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.bubble.user.is-goal TextBlock.bubbleLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple82}" />
+  </Style>
+  <Style Selector="Border.bubble.user.is-goal-cancelled TextBlock.bubbleLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.rail">
+    <Setter Property="Width" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxRailColor}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <!-- nx `.spine-gut:before{top:-8px;height:9px}`：轨道在行顶上方多出 8px，
+         行距 12px 时与下一行的下溢段接上，形成连续竖线。 -->
+    <Setter Property="Margin" Value="0,-8,0,-8" />
+  </Style>
+  <Style Selector="Border.bead">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine70}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Margin" Value="0,1,0,0" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.bead ctl|CoaxIcon">
+    <Setter Property="Width" Value="11" />
+    <Setter Property="Height" Value="11" />
+    <Setter Property="StrokeThickness" Value="1.9" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.bead.read">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Border.bead.read ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.bead.search">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder}" />
+  </Style>
+  <Style Selector="Border.bead.search ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
+  </Style>
+  <Style Selector="Border.bead.write">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder}" />
+  </Style>
+  <Style Selector="Border.bead.write ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Border.bead.execute">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder}" />
+  </Style>
+  <Style Selector="Border.bead.execute ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Border.bead.think">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMuted45}" />
+  </Style>
+  <Style Selector="Border.bead.think ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.bead.thinkRun">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Border.bead.thinkRun ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.bead.running ctl|CoaxIcon">
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Setter Property="RenderTransform">
+      <ScaleTransform />
+    </Setter>
+    <Style.Animations>
+      <Animation Duration="0:0:1.4" IterationCount="Infinite" PlaybackDirection="Normal">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="1" />
+          <Setter Property="ScaleTransform.ScaleX" Value="1" />
+          <Setter Property="ScaleTransform.ScaleY" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.7" />
+          <Setter Property="ScaleTransform.ScaleX" Value="0.85" />
+          <Setter Property="ScaleTransform.ScaleY" Value="0.85" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="1" />
+          <Setter Property="ScaleTransform.ScaleX" Value="1" />
+          <Setter Property="ScaleTransform.ScaleY" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="Border.statusLane">
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+    <Setter Property="Margin" Value="0,4,3,0" />
+    <Setter Property="MinWidth" Value="14" />
+    <Setter Property="MinHeight" Value="14" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status">
+    <Setter Property="Width" Value="13" />
+    <Setter Property="Height" Value="13" />
+    <Setter Property="StrokeThickness" Value="2.1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status.run">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="TextBlock.statusRaw">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.spin">
+    <Setter Property="RenderTransform">
+      <RotateTransform />
+    </Setter>
+    <Style.Animations>
+      <Animation Duration="0:0:0.9" IterationCount="Infinite" PlaybackDirection="Normal">
+        <KeyFrame Cue="0%">
+          <Setter Property="RotateTransform.Angle" Value="0" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="RotateTransform.Angle" Value="360" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="TextBlock.toolLabel">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="LetterSpacing" Value="0.345" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.thoughtHead">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsThoughtMeta}" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="LetterSpacing" Value="0.315" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.thoughtTailEllipsis">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontUi}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="LineHeight" Value="{DynamicResource CoaxFsChatLine}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Button.thoughtToggle">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <!-- nx `.spine-row .thought-head{padding:2px 6px 2px 0}`：左内边距 0。 -->
+    <Setter Property="Padding" Value="0,2,6,2" />
+    <Setter Property="MinHeight" Value="20" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <!-- nx `.thought-toggle` 是 flex：标题 + 预览（`flex:1`）+ 尾部箭头，箭头贴内容列右缘。
+         内容居左时 Grid 只取内容宽，`*` 没有余量可吃，箭头会跟着预览文字走（实测在 588 宽的行里
+         比工具行右移 20px）。 -->
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="Button.thoughtToggle:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+  </Style>
+  <Style Selector="Border.thoughtBody">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg0535}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine45}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="9,7" />
+    <Setter Property="Margin" Value="0,3,0,3" />
+  </Style>
+  <Style Selector="Border.thoughtBody.tail">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,1,0,0" />
+  </Style>
+  <Style Selector="Button.toolSummary">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <!-- nx `.spine-row .tool-summary{padding:2px 6px 2px 0}`：左内边距 0。 -->
+    <Setter Property="Padding" Value="0,2,6,2" />
+    <Setter Property="MinHeight" Value="20" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <!-- 内容也要拉伸：nx 的标签靠 `flex:1` 吃掉余量、尾部箭头贴右缘；
+         内容居左时 Grid 只取内容宽，`*` 列没有余量可吃，箭头会跟着文字走。 -->
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="Button.toolSummary:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.chev">
+    <Setter Property="Width" Value="11" />
+    <Setter Property="Height" Value="11" />
+    <Setter Property="StrokeThickness" Value="2.2" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted70}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.toolDetail">
+    <Setter Property="Background" Value="{DynamicResource CoaxToolDetailBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="9,7" />
+    <Setter Property="Margin" Value="0,4,0,3" />
+  </Style>
+  <Style Selector="Border.toolDetail.toolPreviewCard">
+    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="Margin" Value="0,3,0,3" />
+  </Style>
+  <Style Selector=":is(TextBlock).toolPreviewText">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+    <!-- 预览在视图模型里已按显示宽度预折行；这里不再软换行，视觉行预算由 MaxLines 兜底。 -->
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="Grid.spineRow.collapsed">
+    <Setter Property="Opacity" Value="0.88" />
+  </Style>
+  <Style Selector="Grid.spineRow.collapsed:pointerover">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.pathOpen">
+    <Setter Property="Width" Value="11" />
+    <Setter Property="Height" Value="11" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.pathOpen:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector=":is(SelectableTextBlock).rawMarkdown">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector=":is(SelectableTextBlock).promptPreview">
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="Grid.spineRow.finished">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+  <Style Selector="Border.toolImage">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
+    <Setter Property="ClipToBounds" Value="True" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+  <Style Selector=":is(TextBlock).mono">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="ItemsControl.toolBatchList">
+    <!-- nx：批列表上 2 / 右 -49 / 下 3，靠负右边距借出宽度，让批内状态列
+         对齐外层 40px 状态列。 -->
+    <Setter Property="Margin" Value="0,2,-49,3" />
+  </Style>
+  <Style Selector="Grid.toolBatchItem">
+    <!-- nx：批内行三列为 16px / 1fr / 40px、列间距 8、内边距 0 -->
+    <Setter Property="ColumnSpacing" Value="8" />
+    <Setter Property="MinHeight" Value="18" />
+  </Style>
+  <Style Selector="Border.bead.batchBead">
+    <!-- nx：批内珠子 15×15、无描边无底色、上外边距 2 -->
+    <Setter Property="Width" Value="15" />
+    <Setter Property="Height" Value="15" />
+    <Setter Property="Margin" Value="2,2,0,0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.bead.batchBead ctl|CoaxIcon">
+    <!-- nx：批内珠子图标 10×10 -->
+    <Setter Property="Width" Value="10" />
+    <Setter Property="Height" Value="10" />
+    <Setter Property="StrokeThickness" Value="1.9" />
+  </Style>
+  <Style Selector="Border.bead.batchHead">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMuted45}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.running ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Button.toolSummary.batchSummary">
+    <!-- nx：批内摘要按钮内边距与外边距为 0、字重 400。右内边距保留 6：
+         批行的折叠箭头要和普通工具行落在同一 x（否则右缘差 6px）。 -->
+    <Setter Property="Padding" Value="0,1,6,1" />
+    <Setter Property="MinHeight" Value="18" />
+    <Setter Property="FontWeight" Value="Normal" />
+  </Style>
+  <Style Selector="TextBlock.toolLabel.batchLabel">
+    <!-- nx `@29250`（批内 `.tool-label{font-size:11px;color:muted}`）与 `@29136`（批内
+         `.tool-summary{font-weight:400}`）：11px、弱化色、字重 400。
+         这里只覆盖字号与颜色时字重会从 `TextBlock.toolLabel` 继承 500，必须补一条。 -->
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.cardTitle">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.cardDesc">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.cardPath">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.rowSub.running">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.rowSub.error">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector=":is(TextBlock).mdText">
+    <!-- nx 的 body 字号取编辑器字号变量（默认 13px），`.next-app .md-body{line-height:1.6}`：
+         正文 13px、行高 20.8（13×1.6）。继承 Window 的 14px 会比参考大一档。 -->
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="LineHeight" Value="{DynamicResource CoaxFsChatLine}" />
+  </Style>
+  <Style Selector=":is(TextBlock).mdText.mdPlainMono">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
+  </Style>
+  <Style Selector=":is(TextBlock).jsonTree">
+    <Setter Property="Padding" Value="10,8" />
+  </Style>
+  <Style Selector="Border.planRow">
+    <Setter Property="Background" Value="{DynamicResource CoaxPlanBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxPurpleBorder32}" />
+    <!-- nx `.plan-row{border:1px solid purple 32%; border-left:3px solid purple 85%}`：
+         左边 3px 由列内的 Border.planRail 画，故这里只留上/右/下三边。 -->
+    <Setter Property="BorderThickness" Value="0,1,1,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,1" />
+  </Style>
+  <Style Selector="Border.planRail">
+    <Setter Property="Background" Value="{DynamicResource CoaxPurple85}" />
+    <Setter Property="CornerRadius" Value="5,0,0,5" />
+  </Style>
+  <Style Selector="Border.planCount">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.planCountText">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.21" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.compactionRow">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCompactLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusCompact}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Margin" Value="0,2" />
+    <Setter Property="Background">
+      <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+        <GradientStop Color="{DynamicResource CoaxCompactWashColor}" Offset="0" />
+        <GradientStop Color="Transparent" Offset="0.46" />
+      </LinearGradientBrush>
+    </Setter>
+  </Style>
+  <Style Selector="Border.compactionRail">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactEdge}" />
+    <Setter Property="CornerRadius" Value="6,0,0,6" />
+  </Style>
+  <Style Selector="Button.compactionHead">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="7,6,10,2" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.compactionHead:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactWash}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.compactionIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactBrush}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.compactionSpin">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactBrush}" />
+  </Style>
+  <Style Selector="TextBlock.compactionTitle">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.63" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactTitle}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.compactionMeta">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.compactionBody">
+    <Setter Property="Background" Value="{DynamicResource CoaxCompactBody}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCompactHair}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Margin" Value="7,4,10,8" />
+    <Setter Property="Padding" Value="7,9" />
+  </Style>
+  <Style Selector="ScrollViewer.compactionScroll">
+    <Setter Property="MaxHeight" Value="320" />
+    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+  </Style>
+  <Style Selector="ScrollViewer.compactionScroll ctl|MarkdownView">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdText">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdBullet">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+  <Style Selector="ScrollViewer.compactionScroll :is(TextBlock).mdTask">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="LineHeight" Value="17.3" />
+  </Style>
+  <Style Selector="TextBlock.compactionEmpty">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontStyle" Value="Italic" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.compactionMemoryBox">
+    <Setter Property="Margin" Value="0,8,0,0" />
+    <Setter Property="Padding" Value="0,6,0,0" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+  </Style>
+  <Style Selector="TextBlock.compactionMemory">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxCompactFade}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="Border.planBox">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Margin" Value="0,3,0,0" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.planBox.doing">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning62}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxRunning16}" />
+  </Style>
+  <Style Selector="Border.planBox ctl|CoaxIcon">
+    <Setter Property="Width" Value="9" />
+    <Setter Property="Height" Value="9" />
+    <Setter Property="StrokeThickness" Value="2.6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Border.planBox Border.planDot">
+    <Setter Property="Width" Value="6" />
+    <Setter Property="Height" Value="6" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxRunning62}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.msgCopy">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMsgAction}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.bubble:pointerover Button.msgCopy">
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="Button.msgCopy:pointerover">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.msgCopy:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
+  </Style>
+  <Style Selector="Button.msgCopy.copied">
+    <Setter Property="Opacity" Value="0.9" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Button.msgCopy.copied">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg10}" />
+  </Style>
+  <Style Selector="Button.msgGoal">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMsgAction}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.msgGoal">
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.bubble:pointerover Button.msgGoal">
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="Button.msgGoal:pointerover">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.msgGoal:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
+  </Style>
+  <Style Selector="Ellipse.rowDot.running">
+    <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Border.elicProgress">
+    <!-- nx `.elic-progress{padding:1px 8px;border-radius:999px;border:1px solid accent 40%;background:accent 16%}` -->
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent40}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+  <Style Selector="TextBlock.elicProgressText">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="ItemsControl.elicDots">
+    <Setter Property="Margin" Value="0,0,0,8" />
+  </Style>
+  <Style Selector="Border.elicDotRing">
+    <!-- nx 用 `box-shadow:0 0 0 2px accent 30%` 画当前题外环；这里用 2px 边框做出同一几何（点外再厚 2px）。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="2" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Border.elicDotRing.elicDotRingCurrent">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent30}" />
+  </Style>
+  <Style Selector="Button.elicDot">
+    <!-- nx `.elic-dot{18×18;padding:0;border-radius:50%;border-color:fg 30%;font-size:10px;color:muted}` -->
+    <Setter Property="Width" Value="18" />
+    <Setter Property="Height" Value="18" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg30}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.elicDot:pointerover">
+    <!-- nx `.elic-dot:hover{border-color:accent;color:fg}` -->
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="TextBlock.Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.elicDot.elicDotAnswered">
+    <!-- nx：已答题的题号点用 accent 描边 + accent 26% 底 + accent 字色 -->
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Button.elicDot.elicDotCurrent">
+    <!-- nx：当前题的题号点 accent 实心 + accent-fg 字色 + 700 -->
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+  <Style Selector="ScrollViewer.elicBody">
+    <!-- nx `.elic-body{max-height:min(46vh,420px);overflow-y:auto}`；46vh 按常见窗口高度取上限 420。 -->
+    <Setter Property="MaxHeight" Value="420" />
+  </Style>
+  <Style Selector="StackPanel.elicField">
+    <!-- nx `.elic-field{flex-direction:column;gap:3px;margin-bottom:8px;font-size:12px}` -->
+    <Setter Property="Spacing" Value="3" />
+    <Setter Property="Margin" Value="0,0,0,8" />
+  </Style>
+  <Style Selector="TextBlock.elicLabel">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.elicDesc">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBox.elicInput">
+    <!-- nx `input.elic-input{height:28px;padding:0 8px;font-size:12px;border:1px solid line 90%}` -->
+    <Setter Property="Height" Value="28" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="CheckBox.elicCheck">
+    <!-- nx `.elic-checks{gap:4px}` / `.elic-check-row{padding:3px 6px;radius-chip;font-size:12px}` -->
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Padding" Value="6,3" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Border.elicOptionRing">
+    <!-- nx：选中选项的外环 `0 0 0 1px accent 45%`，这里用 1px 边框做同一几何。 -->
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Border.elicOptionRing.elicOptionRingActive">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+  </Style>
+  <Style Selector="Button.elicOption">
+    <!-- nx `.elic-option{padding:6px 9px;font-size:12px;line-height:1.45;radius-chip(12)}` -->
+    <Setter Property="Padding" Value="9,6" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+  <Style Selector="Button.elicOption:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg28}" />
+  </Style>
+  <Style Selector="Button.elicOption">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  </Style>
+  <Style Selector="Border.elicOptionRing.elicOptionRingActive Button.elicOption">
+    <!-- nx：选中选项 accent 描边 + accent 20% 底 -->
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
+  </Style>
+  <Style Selector="Border.elicStrip">
+    <!-- nx 的 `box-shadow:inset 3px 0 0 accent` 左侧竖条（Avalonia 用叠在选项左内缘的窄条替代）。 -->
+    <Setter Property="Width" Value="3" />
+    <Setter Property="Margin" Value="1,1,0,1" />
+    <Setter Property="CornerRadius" Value="10,0,0,10" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="Border.elicStrip.elicStripActive">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Border.elicMarker">
+    <!-- nx `.elic-marker{15×15;margin-top:1px;border-radius:50%;border:1.5px solid fg 32%}` -->
+    <Setter Property="Width" Value="15" />
+    <Setter Property="Height" Value="15" />
+    <Setter Property="Margin" Value="0,1,0,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1.5" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg32}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.elicOptionRing.elicOptionRingActive Border.elicMarker">
+    <!-- nx：选中选项的圆形标记改为 accent 描边 + accent 底 -->
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="StackPanel.elicOptionBody">
+    <Setter Property="Spacing" Value="1" />
+  </Style>
+  <Style Selector="TextBlock.elicOptionLabel">
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="Border.elicOptionRing.elicOptionRingActive TextBlock.elicOptionLabel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+  <Style Selector="TextBlock.elicOptionDesc">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="Border.elicOptionRing.elicOptionRingActive TextBlock.elicOptionDesc">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent65}" />
+  </Style>
+  <Style Selector="Button.elicNavBtn">
+    <!-- nx `.elic-nav-btn{gap:2px;padding:0 8px}` -->
+    <Setter Property="Padding" Value="8,0" />
+  </Style>
+  <Style Selector="Button.elicNavBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+</Styles>
+

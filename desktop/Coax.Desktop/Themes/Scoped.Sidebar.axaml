@@ -1,0 +1,248 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="TextBlock.brandTitle">
+    <!-- nx `.brand-text .title{font-weight:650;letter-spacing:.01em}`，字号继承 body 13px。 -->
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.13" />
+    <!-- nx `.brand-text{line-height:1.15}`：13×1.15 = 15，行盒收紧后页头才是 42 高。 -->
+    <Setter Property="LineHeight" Value="15" />
+  </Style>
+  <Style Selector="TextBlock.brandSubtitle">
+    <!-- nx `.brand-text .subtitle{font-size:10px;letter-spacing:.06em}`。 -->
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
+    <!-- 同上：10×1.15 = 11.5。 -->
+    <Setter Property="LineHeight" Value="11.5" />
+  </Style>
+  <Style Selector="TextBlock.agentLabel">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="LetterSpacing" Value="0.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.railBtn ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.railBtn">
+    <Setter Property="Width" Value="36" />
+    <Setter Property="Height" Value="36" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.railBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
+  </Style>
+  <Style Selector="Button.railBtn.automationActive">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+  <Style Selector="Ellipse.automationDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="Margin" Value="0,3,1,0" />
+  </Style>
+  <Style Selector="TextBlock.wsRailGlyph">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Border.railRunBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxOk}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="3,0" />
+    <Setter Property="MinWidth" Value="13" />
+    <Setter Property="MinHeight" Value="13" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+  </Style>
+  <Style Selector="Border.railRunBadge > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxBg}" />
+    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Ellipse.wsRunDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="Padding" Value="7,0" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn:pointerover TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn:pointerover ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Border.leftRail">
+    <Setter Property="Background" Value="{DynamicResource CoaxNavBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="0,0,1,0" />
+    <Setter Property="Padding" Value="1,0" />
+  </Style>
+  <Style Selector="Border.leftRail.overlay">
+    <Setter Property="Background" Value="{DynamicResource CoaxNavOverlayBg}" />
+    <Setter Property="BoxShadow" Value="0 0 0 1 #4D000000, 8 0 24 0 #59000000" />
+  </Style>
+  <Style Selector="Button.railBtn">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="9" />
+  </Style>
+  <Style Selector="Button.railBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+  </Style>
+  <Style Selector="Button.crumbBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="4,2" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Button.crumbBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.crumbBtn:disabled">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="Button.crumbBtn.btnLast">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.crumbChevron">
+    <Setter Property="Width" Value="11" />
+    <Setter Property="Height" Value="11" />
+    <Setter Property="StrokeThickness" Value="2" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Opacity" Value="0.7" />
+  </Style>
+  <Style Selector="Button.ftRow">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="3,4" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.ftRow:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.ftRow.dir">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftArrow">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="StrokeThickness" Value="2.2" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon">
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Height" Value="14" />
+    <Setter Property="StrokeThickness" Value="1.7" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.ftName">
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="TextBox.ftEditBox">
+    <Setter Property="Height" Value="24" />
+    <Setter Property="Padding" Value="4,1" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="MinWidth" Value="90" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="MaxWidth" Value="380" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
+    <Setter Property="Foreground" Value="#FFD19A5B" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoCfg">
+    <Setter Property="Foreground" Value="#FF8FBC8F" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoScript">
+    <Setter Property="Foreground" Value="#FF9F80C9" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoDoc">
+    <Setter Property="Foreground" Value="#FF7DA8DF" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoImg">
+    <Setter Property="Foreground" Value="#FF87B98A" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
+    <Setter Property="Foreground" Value="#FFC586C0" />
+  </Style>
+  <Style Selector="Border.gitBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="5,0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.gitBadgeText">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+  </Style>
+  <Style Selector="TextBlock.paneTitle">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBox.ftFilter">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+</Styles>
+

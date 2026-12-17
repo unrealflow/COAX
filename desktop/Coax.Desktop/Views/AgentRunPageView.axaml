@@ -8,6 +8,9 @@
   <!-- Agent 运行记录：与文件 / 检查器 / 工作台同级的单例页面。
        只承载 agent 通过宿主执行的命令（用户自己的 shell 在「终端」页签）。
        视觉全部复用 Themes/MainWindowStyles.axaml 里的 agentTerm* 类，模板内不写死字号。 -->
+  <UserControl.Styles>
+    <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.AgentRun.axaml" />
+  </UserControl.Styles>
   <Border Classes="paneMain">
     <Grid RowDefinitions="Auto,*">
 

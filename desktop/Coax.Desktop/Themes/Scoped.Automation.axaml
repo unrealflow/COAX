@@ -1,0 +1,68 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="Border.statusPill">
+    <Setter Property="Background" Value="{DynamicResource CoaxStatusPillBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxChipBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="MaxWidth" Value="220" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusPill Border.statusHalo">
+    <Setter Property="Width" Value="13" />
+    <Setter Property="Height" Value="13" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusPill Ellipse.statusDot">
+    <Setter Property="Width" Value="7" />
+    <Setter Property="Height" Value="7" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.statusPill.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning35}" />
+  </Style>
+  <Style Selector="Border.statusPill.running Border.statusHalo">
+    <Setter Property="Background" Value="{DynamicResource CoaxRunningBg20}" />
+    <Style.Animations>
+      <!-- 脉动只播三轮：无限循环会让「运行中」整窗持续重绘，隐藏桌面 / 软渲染下每个
+           重绘帧都提交一张系统内存表面（真实会话回放时会与回放重绘叠加）。 -->
+      <Animation Duration="0:0:1.4" IterationCount="3" PlaybackDirection="Normal">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.7" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector="Border.statusPill.running Ellipse.statusDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.statusPill.error">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+  </Style>
+  <Style Selector="Border.statusPill.error Border.statusHalo">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+  </Style>
+  <Style Selector="Border.statusPill.error Ellipse.statusDot">
+    <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.statusPill.error TextBlock.statusText">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector=":is(TextBlock).mono">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+</Styles>
+

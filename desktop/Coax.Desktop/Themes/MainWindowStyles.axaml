@@ -5,34 +5,8 @@
         xmlns:views="using:Coax.Desktop.Views">
 
   <!-- 左导航 rail -->
-  <Style Selector="Border.leftRail">
-    <Setter Property="Background" Value="{DynamicResource CoaxNavBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="0,0,1,0" />
-    <Setter Property="Padding" Value="1,0" />
-  </Style>
   <!-- 窄窗手动展开 = 覆盖层：底色换成不透光的板，并给右缘一道投影把它与中栏分开。
        颜色用 #AARRGGBB（同 CoaxControls 里 Border.composerShell 的写法）。 -->
-  <Style Selector="Border.leftRail.overlay">
-    <Setter Property="Background" Value="{DynamicResource CoaxNavOverlayBg}" />
-    <Setter Property="BoxShadow" Value="0 0 0 1 #4D000000, 8 0 24 0 #59000000" />
-  </Style>
-  <Style Selector="Button.railBtn">
-    <Setter Property="Width" Value="34" />
-    <Setter Property="Height" Value="34" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="FontSize" Value="14" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="9" />
-  </Style>
-  <Style Selector="Button.railBtn:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
-  </Style>
   <Style Selector="Button.railBtn.active">
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
@@ -68,18 +42,7 @@
   <!-- nx 的内容层一律透明：body 只画一层次外壳底色，它上面的 `#app` / `.next-app` / `.workers-app`
        全无底色，壁纸（挂 body 的伪元素，不透明度 = imageWeight）从内容底下透出来。面板自己涂底色
        就会把壁纸盖死，所以主区两个容器只做布局、不画底。 -->
-  <Style Selector="Border.paneApp">
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
-  <Style Selector="Border.paneMain">
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
   <!-- agent 终端条带（设计文档 §7）：终端面板顶部一条，默认收起 32 高；无条目时整条 IsVisible=false。 -->
-  <Style Selector="Border.agentTermStrip">
-    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="0,0,0,1" />
-  </Style>
   <Style Selector="Button.agentTermHead">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -91,144 +54,17 @@
   <Style Selector="Button.agentTermHead:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
-  <Style Selector="TextBlock.agentTermIcon">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.agentTermSummary">
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
   <Style Selector="TextBlock.agentTermChev">
     <Setter Property="FontSize" Value="11" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
-  <Style Selector="TextBlock.agentTermCount">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-  </Style>
   <!-- 状态色（§7.2）：成功 / 失败或中止 / 超时各一档，运行态沿用 CoaxAccent。 -->
-  <Style Selector="TextBlock.agentTermGlyph.ok">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.aborted">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.failed">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.timedout">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
-  </Style>
-  <Style Selector="Button.agentTermCmd">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="MinHeight" Value="0" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
-    <Setter Property="HorizontalContentAlignment" Value="Left" />
-  </Style>
-  <Style Selector="Button.agentTermCmd TextBlock">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="11.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.ok">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk65}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.aborted">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.failed">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.timedout">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermMeta">
-    <Setter Property="FontSize" Value="10.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="Button.agentTermStop">
-    <Setter Property="Background" Value="{DynamicResource CoaxErrBg08}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Padding" Value="8,1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
-  <Style Selector="Button.agentTermClear">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Padding" Value="8,1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
-  <Style Selector="Border.agentTermDrawer">
-    <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,6" />
-  </Style>
-  <Style Selector="SelectableTextBlock.agentTermOutput">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
   <!-- 页头 chip：只在有运行项时出现（RunningCount > 0）。 -->
-  <Style Selector="Button.agentRunChip">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Padding" Value="8,2" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
 
   <!-- Chat 面板自己的顶栏：空态一行（40，= dsh 空会话头），会话态两行（76 = 标题行 + Chat/Trajectory 页签）。
        三栏各自一条顶栏，读起来是三个有独立标题栏的面板。 -->
-  <Style Selector="Border.chatHeader">
-    <Setter Property="Height" Value="40" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="Background" Value="Transparent" />
-    <!-- 分界线画在标题行（40）的底边，由页头内部的 1px Border 承担：
-         会话态页头 76 高（标题行 + Chat/Trajectory 页签行），但三栏共用的那条横线始终在 40。 -->
-  </Style>
-  <Style Selector="Border.chatHeader.session">
-    <Setter Property="Height" Value="76" />
-  </Style>
   <!-- 会话头第二行的两个视图页签（dsh 的 `_tabActive`：100×28、圆角 8、字号 13）。 -->
-  <Style Selector="Button.chatTab">
-    <Setter Property="Height" Value="28" />
-    <Setter Property="MinWidth" Value="64" />
-    <Setter Property="Padding" Value="12,0" />
-    <Setter Property="FontSize" Value="13" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-  </Style>
   <Style Selector="Button.chatTab.active">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
@@ -236,75 +72,16 @@
   <!-- ══════════ 右栏外框（DetailsFrame）：一个外框 + 一条页签 + 一个内容区 ══════════
        四类内容（工作台 / 文件 / 终端 / 检查器）是同级页签，共用这一层的背景、圆角与
        workersUiTheme 主题包（换主题只重挂外框一次）。 -->
-  <Style Selector="Border.detailsFrame">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="ClipToBounds" Value="True" />
-  </Style>
   <!-- 右栏自己的顶栏：与 Chat 顶栏的标题行同高（40），底边一条分界线，读作「有独立标题栏的面板」。
        两条横线同高是硬要求：页签条长高会让右栏的线比中栏低一截。 -->
-  <Style Selector="Border.detailsTabStrip">
-    <Setter Property="Height" Value="40" />
-    <!-- 透明底只为命中：没有它，页签之间的空白会穿透到背景层，拖不动窗口。 -->
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="8,4,6,4" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="0,0,0,1" />
-  </Style>
-  <Style Selector="Border.detailsTabItem">
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
   <Style Selector="Border.detailsTabItem.active">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
-  </Style>
-  <Style Selector="Button.detailsTab">
-    <Setter Property="Height" Value="26" />
-    <Setter Property="Padding" Value="9,0,4,0" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-  </Style>
-  <Style Selector="Button.detailsTab:pointerover">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
   <Style Selector="Button.detailsTab.active">
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="Button.detailsTab:pointerover">
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
   <!-- 页签上的 ×：只在悬停该页签时显形，常驻会让一行页签读起来很吵。 -->
-  <Style Selector="Button.tabClose">
-    <Setter Property="Width" Value="18" />
-    <Setter Property="Height" Value="18" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="Opacity" Value="0" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-  </Style>
-  <Style Selector="Border.detailsTabItem:pointerover Button.tabClose">
-    <Setter Property="Opacity" Value="0.75" />
-  </Style>
-  <Style Selector="Border.detailsTabItem:pointerover Button.tabClose:pointerover">
-    <Setter Property="Opacity" Value="1" />
-  </Style>
-  <Style Selector="Button.tabClose:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
-  </Style>
-  <Style Selector="Button.tabClose:pointerover">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="Border.detailsEmpty">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="24" />
-  </Style>
   <!-- 主区竖线 / 文件栏内竖线：1px 同色。 -->
   <Style Selector="Border.panelSep">
     <Setter Property="Background" Value="{DynamicResource CoaxLine82}" />
@@ -327,24 +104,10 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="TextBlock.paneTitle">
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-  </Style>
 
-  <Style Selector="Border.terminalBody">
-    <Setter Property="Background" Value="{DynamicResource CoaxTermBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine55}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,6" />
-  </Style>
   <!-- 终端行状态：拖选高亮 / 搜索命中高亮（行级）。 -->
   <Style Selector="Border.termRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
-  </Style>
-  <Style Selector="Border.termRow.match">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
   </Style>
   <Style Selector="Border.termRow.match.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent32}" />
@@ -354,270 +117,27 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
     <Setter Property="Margin" Value="0,4,0,0" />
   </Style>
-  <Style Selector="TextBlock.terminalStatus">
-    <Setter Property="FontSize" Value="10.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
 
   <!-- 文件树面包屑（VS Code explorer breadcrumb 形态：12.5px、muted、末节选中高亮经 .btnBg 加重） -->
-  <Style Selector="Button.crumbBtn">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="4,2" />
-    <Setter Property="FontSize" Value="12.5" />
-    <Setter Property="BorderBrush" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
-  <Style Selector="Button.crumbBtn:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-  </Style>
-  <Style Selector="Button.crumbBtn:disabled">
-    <Setter Property="Opacity" Value="1" />
-  </Style>
-  <Style Selector="Button.crumbBtn.btnLast">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="FontWeight" Value="Medium" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.crumbChevron">
-    <Setter Property="Width" Value="11" />
-    <Setter Property="Height" Value="11" />
-    <Setter Property="StrokeThickness" Value="2" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-    <Setter Property="Opacity" Value="0.7" />
-  </Style>
   <!-- busy 排队条（dsh queue 形态：chip + 编辑/取消） -->
-  <Style Selector="Border.queuedChip">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,5" />
-    <Setter Property="Margin" Value="0,0,0,1" />
-  </Style>
-  <Style Selector="TextBlock.queuedText">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="FontSize" Value="12.5" />
-  </Style>
-  <Style Selector="TextBox.queuedEdit">
-    <Setter Property="FontSize" Value="12.5" />
-    <Setter Property="Padding" Value="4,1" />
-    <Setter Property="MinHeight" Value="24" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MaxHeight" Value="64" />
-  </Style>
   <!-- 文件树行 -->
-  <Style Selector="Button.ftRow">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="3,4" />
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
-    <Setter Property="BorderBrush" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="Button.ftRow:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-  </Style>
-  <Style Selector="Button.ftRow.dir">
-    <Setter Property="FontWeight" Value="SemiBold" />
-  </Style>
   <Style Selector="Button.ftRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
 
   <!-- 源代码管理行的状态字母：U/A 新增、D 删除、M 修改（VS Code gitDecoration 的语义色）。 -->
-  <Style Selector="TextBlock.scmLetter">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="FontWeight" Value="Bold" />
-    <Setter Property="Width" Value="14" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.scmLetter.gitNew">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="TextBlock.scmLetter.gitDeleted">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.scmLetter.gitModified">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
-  </Style>
   <!-- 源代码管理：提交说明框 / 操作提示 / Git 输出（VS Code SCM 的输入框 + 输出通道形态）。 -->
-  <Style Selector="TextBox.scmCommit">
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="Padding" Value="7,5" />
-    <Setter Property="MinHeight" Value="30" />
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-  </Style>
-  <Style Selector="Button.scmCommitBtn">
-    <Setter Property="MinWidth" Value="28" />
-    <Setter Property="MinHeight" Value="28" />
-  </Style>
-  <Style Selector="Border.scmPrompt">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,7" />
-  </Style>
-  <Style Selector="TextBlock.scmPromptTitle">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-  </Style>
   <!-- 提交被 hook / pre-commit 拒绝：警示底色内联在提交框下方。 -->
-  <Style Selector="Border.scmCommitFailure">
-    <Setter Property="Background" Value="{DynamicResource CoaxWarnBg08}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder45}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,6" />
-  </Style>
-  <Style Selector="Border.scmOutputBox">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxToolBorder}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,5" />
-  </Style>
-  <Style Selector="SelectableTextBlock.scmOutput">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="TextWrapping" Value="Wrap" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftArrow">
-    <Setter Property="Width" Value="12" />
-    <Setter Property="Height" Value="12" />
-    <Setter Property="StrokeThickness" Value="2.2" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon">
-    <Setter Property="Width" Value="14" />
-    <Setter Property="Height" Value="14" />
-    <Setter Property="StrokeThickness" Value="1.7" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.ftName">
-    <Setter Property="VerticalAlignment" Value="Center" />
-    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-  </Style>
   <!-- 文件树内联编辑框（VS Code 树编辑形态：与行同高的紧凑输入框）。 -->
-  <Style Selector="TextBox.ftEditBox">
-    <Setter Property="Height" Value="24" />
-    <Setter Property="Padding" Value="4,1" />
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MinWidth" Value="90" />
-    <Setter Property="HorizontalAlignment" Value="Left" />
-    <Setter Property="MaxWidth" Value="380" />
-  </Style>
   <!-- Seti 风格类别色板（固定色，与主题解耦，避免三套主题各配一次）。 -->
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
-    <Setter Property="Foreground" Value="#FFD19A5B" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoCfg">
-    <Setter Property="Foreground" Value="#FF8FBC8F" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoScript">
-    <Setter Property="Foreground" Value="#FF9F80C9" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoDoc">
-    <Setter Property="Foreground" Value="#FF7DA8DF" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoImg">
-    <Setter Property="Foreground" Value="#FF87B98A" />
-  </Style>
-  <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
-    <Setter Property="Foreground" Value="#FFC586C0" />
-  </Style>
-  <Style Selector="Border.gitBadge">
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-    <Setter Property="Padding" Value="5,0" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.gitBadgeText">
-    <Setter Property="FontSize" Value="10" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
-  </Style>
 
   <!-- 文件查看器 -->
-  <Style Selector="TextBlock.crumb">
-    <Setter Property="FontSize" Value="11.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.crumb.file">
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="TextBlock.crumbSep">
-    <Setter Property="FontSize" Value="11.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
-    <Setter Property="Margin" Value="4,0" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
   <!-- 资源管理器筛选框：VS Code filter 的紧凑形态（11.5px / 26 高 / 6 圆角）。 -->
-  <Style Selector="TextBox.ftFilter">
-    <Setter Property="FontSize" Value="11.5" />
-    <Setter Property="MinHeight" Value="26" />
-    <Setter Property="Padding" Value="8,3" />
-    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-  </Style>
-  <Style Selector="TextBlock.codeLineNo">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="Margin" Value="0,0,10,0" />
-    <Setter Property="MinWidth" Value="30" />
-    <Setter Property="TextAlignment" Value="Right" />
-  </Style>
-  <Style Selector="Border.editorTab">
-    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6,6,0,0" />
-    <Setter Property="Padding" Value="6,2" />
-  </Style>
   <Style Selector="Border.editorTab.active">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
   </Style>
-  <Style Selector="Button.editorTabLabel">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Padding" Value="2,0" />
-    <Setter Property="FontSize" Value="11.5" />
-  </Style>
-  <Style Selector="Button.editorTabLabel:pointerover">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="TextBlock.Foreground" Value="{DynamicResource CoaxAccent}" />
-  </Style>
-  <Style Selector="Border.viewerLine">
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
-  <Style Selector="Border.viewerLine.match">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
-  </Style>
   <!-- 文件引用跳转的目标行：与查找命中的 accent 区分开，避免「跳转行」和「搜索命中」混淆。 -->
-  <Style Selector="Border.viewerLine.target">
-    <Setter Property="Background" Value="{DynamicResource CoaxPurple13}" />
-  </Style>
   <Style Selector="Run.mdLink">
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
@@ -641,42 +161,8 @@
   </Style>
   <!-- 文件查看器空态：与工作台空态（`StackPanel.workerEmpty`）同一套尺度——
        共享的 72px 艺术图 + 15px/650 标题 + 12px/1.6 提示，垂直居中、max-width 360。 -->
-  <Style Selector="StackPanel.viewerEmpty">
-    <Setter Property="Margin" Value="16,36" />
-    <Setter Property="Spacing" Value="8" />
-    <Setter Property="MaxWidth" Value="360" />
-    <Setter Property="HorizontalAlignment" Value="Center" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.viewerEmptyTitle">
-    <Setter Property="FontSize" Value="15" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="HorizontalAlignment" Value="Center" />
-    <Setter Property="TextAlignment" Value="Center" />
-    <Setter Property="TextWrapping" Value="Wrap" />
-  </Style>
-  <Style Selector="TextBlock.viewerEmptyHint">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="LineHeight" Value="19.2" />
-    <Setter Property="TextWrapping" Value="Wrap" />
-    <Setter Property="MaxWidth" Value="360" />
-    <Setter Property="TextAlignment" Value="Center" />
-  </Style>
 
   <!-- @ 文件提及浮层 -->
-  <Style Selector="Border.mentionPop">
-    <Setter Property="Background" Value="{DynamicResource CoaxMenuBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
-    <Setter Property="Padding" Value="5" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
-  </Style>
-  <Style Selector="TextBlock.mentionPath">
-    <Setter Property="FontSize" Value="11.5" />
-  </Style>
 
   <!-- Diff 面板：左文件列表 -->
   <Style Selector="Border.diffNav">

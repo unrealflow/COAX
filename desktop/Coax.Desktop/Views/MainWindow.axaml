@@ -169,6 +169,11 @@
     <!-- 左栏：dsh 的三段式——顶部品牌 / 新建会话 / 区域树。图标 rail 只在折叠或窄窗（<1024）出现，
          展开时这一列直接是侧栏内容（不再常驻 56px 图标列）。 -->
     <Border x:Name="SidebarShell" Grid.Row="1" Grid.Column="0" Classes="leftRail" ClipToBounds="True">
+      <!-- 左栏作用域样式：类选择器是动态的，应用级样式会让每个同类控件都挂一条 StyleInstance
+           （实测每个 TextBlock ~200 条）。按区作用域化后，左栏元素不再匹配其它区的样式。 -->
+      <Border.Styles>
+        <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Sidebar.axaml" />
+      </Border.Styles>
       <Grid ColumnDefinitions="Auto,*">
         <StackPanel Grid.Column="0" x:Name="SidebarRail" Width="56" Margin="0,6"
                     HorizontalAlignment="Center" Spacing="{StaticResource CoaxSpaceSm}"
@@ -608,6 +613,10 @@
          自己量到的宽度画：不裁就涂到右栏和侧栏上。裁在这一层，卡的内外边距与投影都不受影响。 -->
     <Grid x:Name="ConversationPanel" RowDefinitions="Auto,*,Auto,Auto" ClipToBounds="True"
           IsVisible="{Binding IsConversationPanel}">
+      <!-- 会话区作用域样式（会话流行模板 / 输入卡 / 顶栏）：见 SidebarShell 处的说明。 -->
+      <Grid.Styles>
+        <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Chat.axaml" />
+      </Grid.Styles>
       <!-- Chat 面板自己的顶栏：空态一行（40，dsh 空会话头），会话态两行（76 = 标题行 + Chat/Trajectory 页签）。
            标题行固定 40 高，它底边那条线是与右栏页签条共用的横线；页签行在线的下方。
            右栏关着时最右是「打开右栏」的 ⊟ 与窗口三钮；右栏打开后这两组都移到右栏顶栏最右
@@ -747,9 +756,9 @@
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
                  面板与原版 VirtualizingStackPanel 的唯一差别是 extent 按「逐行高度缓存」累加：
                  会话流行高从 20px 到几十万 px（展开的工具输出），按已实现行均值外推会把
-                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=0.5：视口上下各留半屏余量，
-                 实测常驻 realize 从 3 屏降到 2 屏（约 -33% 布局树），跨行仍复用重叠容器。 -->
-            <ctl:TranscriptVirtualizingPanel CacheLength="0.5" />
+                 extent 放大几十倍，滚动条拖动会落进幻影区。CacheLength=0.25：视口上下各留四分之一屏余量，
+                 跨行仍复用重叠容器；离屏容器的解析缓存由 MarkdownView 在离开可视树时释放。 -->
+            <ctl:TranscriptVirtualizingPanel CacheLength="0.25" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
@@ -1370,6 +1379,10 @@
 
     <Border Grid.Row="1" Grid.Column="3" x:Name="DetailsFrame" Classes="detailsFrame"
             IsVisible="{Binding DetailsPanelVisible}">
+      <!-- 右栏作用域样式（检查器 / 变更 / 文件 / 设置等页签）：见 SidebarShell 处的说明。 -->
+      <Border.Styles>
+        <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Details.axaml" />
+      </Border.Styles>
       <!-- 第二主题只铺在这个外框里：矩形 = 右栏实际可见区域（不含中缝列），
            所以主题分界线永远落在 DetailsFrame 左边缘、跟随中缝拖动，
            壁纸 cover 的 focus 也按面板自己的视口求值（与 nx 每个面板各自一张底图一致）。 -->

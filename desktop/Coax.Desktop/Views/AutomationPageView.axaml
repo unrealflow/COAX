@@ -14,6 +14,7 @@
   <UserControl.Styles>
     <!-- 筛选器（ListBox.filterBox）与 TODO 页共用，定义在 PagePanels.axaml。 -->
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
+    <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Automation.axaml" />
   </UserControl.Styles>
 
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">

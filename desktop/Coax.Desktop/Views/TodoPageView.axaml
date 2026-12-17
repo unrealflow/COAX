@@ -13,6 +13,7 @@
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
+    <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Todo.axaml" />
   </UserControl.Styles>
 
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
