@@ -66,13 +66,17 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private const double JsonBodyMaxHeight = 340;
 
     /// <summary>排版缓存上限与回收阈值（每个 layout 约 28–39 KB）。</summary>
-    private const int LayoutKeep = 128;
+    private const int LayoutKeep = 48;
 
     private const double EdgePx = 28;
 
     private readonly MarkdownParser _parser = new();
     private readonly List<string> _lines = [];
     private readonly List<SelectionEntry> _entries = [];
+    /// <summary>上一次 <see cref="BuildEntries"/> 时的块实例，用于流式追加时复用前缀模型。</summary>
+    private readonly List<MdBlock> _builtBlocks = [];
+    /// <summary>块的选区条目：流式追加时前缀块沿用同一实例，排版缓存里的 TextItem 才不会指向旧条目。</summary>
+    private readonly Dictionary<MdBlock, SelectionEntry> _entryCache = new();
     private readonly Dictionary<object, InlineModel> _models = new();
     private readonly Dictionary<MdBlock, SelectionEntry> _entryByBlock = new();
     private readonly Dictionary<(MdBlock Block, int Row, int Column), SelectionEntry> _entryByCell = new();
@@ -97,6 +101,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private ThemeStyle _style;
     private long _frameStamp;
     private string _plainText = "";
+    /// <summary>纯文本按需构建：流式每片都整段拼一遍是纯浪费，只有选区 / 无障碍读它时才建。</summary>
+    private bool _plainDirty = true;
 
     /// <summary>整篇重解析次数（G3）——增量追加不增加这个数。</summary>
     public int FullParses { get; private set; }
@@ -106,7 +112,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     static MarkdownView()
     {
-        TextProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.Rebuild());
+        TextProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTextChanged());
         BasePathProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnBasePathChanged());
         FontSizeProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
         LineHeightProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
@@ -180,7 +186,16 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     internal double ContentHeight => _contentHeight;
 
     /// <summary>块顺序拼接的纯文本（G3 流式 / 整篇对账）。</summary>
-    internal string PlainText => _plainText;
+    internal string PlainText
+    {
+        get
+        {
+            if (!_plainDirty) return _plainText;
+            _plainText = BuildPlainText();
+            _plainDirty = false;
+            return _plainText;
+        }
+    }
 
     internal string SelectedText => GetSelectedText();
 
@@ -498,13 +513,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         get
         {
-            var text = _plainText.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            var text = PlainText.Replace('\r', ' ').Replace('\n', ' ').Trim();
             if (text.Length == 0) return "Markdown";
             return text.Length <= 240 ? text : text[..240] + "…";
         }
     }
 
-    internal string AutomationText => _plainText;
+    internal string AutomationText => PlainText;
 
     internal Rect ButtonRect(int index)
     {
@@ -533,6 +548,35 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _parseCts?.Dispose();
         _parseCts = null;
         ReleaseImages();
+        // 离屏 / 回收池里的视图不再绘制：释放解析结果与排版缓存，重新入树时由 OnAttachedToVisualTree
+        // 重建。行容器回收后会绑定到别的行，保留旧文本的解析结果也用不上。
+        ReleaseParsedState();
+    }
+
+    /// <summary>
+    /// 丢弃与当前 <see cref="Text"/> 绑定的解析结果（块树、模型、条目、排版 / 高度缓存）。
+    /// <see cref="_builtText"/> 一并清空：入树重建时必须重新解析，不能命中旧文本的早退分支。
+    /// </summary>
+    private void ReleaseParsedState()
+    {
+        _rebuildGeneration++;
+        _parseComplete = false;
+        _parser.Reset();
+        _lines.Clear();
+        _models.Clear();
+        _entries.Clear();
+        _builtBlocks.Clear();
+        _entryByBlock.Clear();
+        _entryByCell.Clear();
+        _entryIndex.Clear();
+        _layouts.Clear();
+        _heights.Clear();
+        _blockHeights.Clear();
+        _tops.Clear();
+        _plainText = "";
+        _plainDirty = true;
+        _entryCache.Clear();
+        _builtText = "";
     }
 
     private void OnThemeResourcesChanged()
@@ -553,6 +597,17 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _heights.Clear();
         InvalidateMeasure();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 正文变化：只有已在可视树里的视图立即重建。离屏 / 回收池里的视图由
+    /// <see cref="OnAttachedToVisualTree"/> 在回到屏幕上时按最新正文重建一次，
+    /// 避免流式每个分片都让所有行容器重新解析与排版。
+    /// </summary>
+    private void OnTextChanged()
+    {
+        if (!this.IsAttachedToVisualTree()) return;
+        Rebuild();
     }
 
     public void Rebuild()
@@ -678,9 +733,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _parseComplete = true;
         _builtText = text;
         ClearSelection();
-        BuildEntries();
+        BuildEntries(append);
         ReleaseImagesForMissingBlocks(reset: false);
-        _plainText = BuildPlainText();
+        _plainDirty = true;
         if (!append) _heights.Clear();
         InvalidateMeasure();
         InvalidateVisual();
@@ -784,46 +839,69 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public TokenKind? Token;
     }
 
-    private void BuildEntries()
+    private void BuildEntries(bool append = false)
     {
+        var blocks = _parser.Blocks;
+        // 流式追加：解析器保留前缀块的实例身份，尾部未封口段落换成新实例。
+        // 只复用引用相同的段落 / 标题 / 列表 / 引用块的 InlineModel，避免每个分片把整篇
+        // 正文的模型与两套 StringBuilder 全部重建（逐 chunk 的 O(n²) 分配）。
+        var reuseCount = append ? MarkdownAppendPolicy.StablePrefixCount(_builtBlocks, blocks) : 0;
+        List<InlineModel?>? reused = null;
+        if (reuseCount > 0)
+        {
+            reused = new List<InlineModel?>(reuseCount);
+            for (var i = 0; i < reuseCount; i++)
+            {
+                var block = blocks[i];
+                var reusable = block is MdParagraph or MdHeading or MdListItem or MdQuote &&
+                               _models.ContainsKey(block);
+                reused.Add(reusable ? _models[block] : null);
+            }
+        }
         _entries.Clear();
         _models.Clear();
         _blockIndices.Clear();
-        for (var i = 0; i < _parser.Blocks.Count; i++) _blockIndices[_parser.Blocks[i]] = i;
-        foreach (var block in _parser.Blocks)
+        for (var i = 0; i < blocks.Count; i++) _blockIndices[blocks[i]] = i;
+        // 追加时前缀块的模型与条目实例都不变：沿用旧条目，排版缓存里的 TextItem 才不会
+        // 指向旧条目（否则只能整篇丢排版缓存，等于每片都把全部块重新整形一遍）。
+        var cache = append && _entryCache.Count > 0 ? _entryCache : null;
+        HashSet<MdBlock>? recreated = null;
+        for (var i = 0; i < blocks.Count; i++)
         {
+            var block = blocks[i];
+            var oldModel = reused is not null && i < reused.Count ? reused[i] : null;
             switch (block)
             {
                 case MdParagraph paragraph:
                 {
-                    var model = BuildModel(paragraph.Inlines);
+                    var model = oldModel ?? BuildModel(paragraph.Inlines);
                     _models[block] = model;
-                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    AddEntry(block, -1, -1, model, null);
                     break;
                 }
                 case MdHeading heading:
                 {
-                    var model = BuildModel(heading.Inlines);
+                    var model = oldModel ?? BuildModel(heading.Inlines);
                     _models[block] = model;
-                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    AddEntry(block, -1, -1, model, null);
                     break;
                 }
                 case MdListItem list:
                 {
-                    var model = BuildModel(list.Inlines);
+                    var model = oldModel ?? BuildModel(list.Inlines);
                     _models[block] = model;
-                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    AddEntry(block, -1, -1, model, null);
                     break;
                 }
                 case MdQuote quote:
                 {
-                    var model = BuildModel(quote.Inlines);
+                    var model = oldModel ?? BuildModel(quote.Inlines);
                     _models[block] = model;
-                    _entries.Add(new SelectionEntry(block, -1, -1, model, null));
+                    AddEntry(block, -1, -1, model, null);
                     break;
                 }
                 case MdCodeFence fence:
-                    _entries.Add(new SelectionEntry(block, -1, -1, null, fence.Code));
+                    AddEntry(block, -1, -1, null, fence.Code);
                     break;
                 case MdTable table:
                 {
@@ -834,12 +912,26 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                         {
                             var model = BuildModel(row.Cells[c]);
                             _models[TableCellKey(block, r, c)] = model;
+                            // 表格单元格每次重建模型与条目：丢掉这张表的排版缓存。
+                            if (append) (recreated ??= []).Add(block);
                             _entries.Add(new SelectionEntry(block, r, c, model, null));
                         }
                     }
                     break;
                 }
             }
+        }
+
+        void AddEntry(MdBlock block, int row, int column, InlineModel? model, string? code)
+        {
+            if (cache is not null && cache.TryGetValue(block, out var cached) &&
+                (model is null || ReferenceEquals(cached.Model, model)))
+            {
+                _entries.Add(cached);
+                return;
+            }
+            if (cache is not null && cache.ContainsKey(block)) (recreated ??= []).Add(block);
+            _entries.Add(new SelectionEntry(block, row, column, model, code));
         }
         // 选区条目换了实例：排版缓存里的 TextItem 持有旧条目，必须按新条目重建。
         // 高度缓存可以保留：Render 会对进入视口却缺排版的块按需 GetLayout 补建，
@@ -854,7 +946,25 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             if (entry.Row < 0) _entryByBlock[entry.Block] = entry;
             else _entryByCell[(entry.Block, entry.Row, entry.Column)] = entry;
         }
-        _layouts.Clear();
+        if (append)
+        {
+            // 追加只失效「条目被换掉 / 已不存在」的块，前缀块的排版与高度全部保留。
+            foreach (var block in _layouts.Keys.Where(b => !_blockIndices.ContainsKey(b) ||
+                                                           (recreated?.Contains(b) ?? false)).ToList())
+                _layouts.Remove(block);
+            foreach (var block in _heights.Keys.Where(b => !_blockIndices.ContainsKey(b) ||
+                                                           (recreated?.Contains(b) ?? false)).ToList())
+                _heights.Remove(block);
+        }
+        else
+        {
+            _layouts.Clear();
+        }
+        _entryCache.Clear();
+        foreach (var entry in _entries)
+            if (entry.Row < 0) _entryCache[entry.Block] = entry;
+        _builtBlocks.Clear();
+        _builtBlocks.AddRange(blocks);
     }
 
     private static object TableCellKey(MdBlock block, int row, int column) => (block, row, column);
@@ -929,6 +1039,19 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     }
 
     protected override Size MeasureOverride(Size availableSize)
+    {
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            return MeasureMarkdown(availableSize);
+        }
+        finally
+        {
+            UiAllocStats.NoteMeasure(GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        }
+    }
+
+    private Size MeasureMarkdown(Size availableSize)
     {
         _frameStamp++;
         var width = ResolveWidth(availableSize.Width);
@@ -1653,6 +1776,19 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     }
 
     public override void Render(DrawingContext context)
+    {
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            RenderCore(context);
+        }
+        finally
+        {
+            UiAllocStats.NoteRender(GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        }
+    }
+
+    private void RenderCore(DrawingContext context)
     {
         base.Render(context);
         _frameStamp++;

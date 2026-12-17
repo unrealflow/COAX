@@ -129,24 +129,11 @@
               <Border Classes="viewerLine" Classes.match="{Binding IsMatch}" Classes.target="{Binding IsTarget}">
               <Grid ColumnDefinitions="Auto,*">
                 <TextBlock Grid.Column="0" Classes="codeLineNo" Text="{Binding LineNo}" />
-                <ItemsControl Grid.Column="1" ItemsSource="{Binding Tokens}">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                      <StackPanel Orientation="Horizontal" />
-                    </ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:CodeToken">
-                      <TextBlock Text="{Binding Text}" FontFamily="Cascadia Mono,Consolas,monospace"
-                                 FontSize="{DynamicResource CoaxFsMono}"
-                                 Classes.keyword="{Binding IsKeyword}"
-                                 Classes.string="{Binding IsString}"
-                                 Classes.comment="{Binding IsComment}"
-                                 Classes.number="{Binding IsNumber}"
-                                 Classes.symbol="{Binding IsSymbol}" />
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <!-- token 用 Run 铺进同一个 TextBlock：每个 token 一个 TextBlock 时，一行代码就是一个
+                     十来个控件的子树，代码视图常驻几百个控件（每个控件要挂 200 条同类样式帧）。 -->
+                <ctl:CodeLineText Grid.Column="1" LineTokens="{Binding Tokens}"
+                                  FontFamily="Cascadia Mono,Consolas,monospace"
+                                  FontSize="{DynamicResource CoaxFsMono}" />
               </Grid>
               </Border>
             </DataTemplate>
