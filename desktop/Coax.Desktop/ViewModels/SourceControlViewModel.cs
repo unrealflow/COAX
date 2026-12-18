@@ -246,6 +246,12 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     public event Action? TurnHistoryRequested;
 
     /// <summary>
+    /// 工作树被一次 git 写操作改过（提交 / 暂存 / 丢弃 / 分支 / 贮藏…）：文件面板的 Git 装饰
+    /// 据此自动刷新。只在这条写路径上广播，面板自身的只读重扫不触发文件树重读。
+    /// </summary>
+    public event Action? WorktreeChanged;
+
+    /// <summary>
     /// 重扫 git 状态。并发调用合并成一次（页签切换 / 工作区切换 / 操作后刷新会叠在一起），
     /// 扫描本身在线程池（status + numstat 两次 git），过期结果按代次号丢弃。
     /// </summary>
@@ -527,6 +533,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         var result = await GitAsync(args, timeoutMs);
         await RefreshAsync();
+        // 面板自己的列表已是最新；工作树是同一条，文件树要跟着放下旧装饰（提交后徽章应立即消失）。
+        WorktreeChanged?.Invoke();
         return result;
     }
 

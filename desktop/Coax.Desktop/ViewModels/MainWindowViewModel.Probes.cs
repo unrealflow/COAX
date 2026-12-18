@@ -971,6 +971,13 @@ public partial class MainWindowViewModel
         {            if (!ReferenceEquals(state, _state)) return;
             OpenTurnHistoryCommand.Execute(null);
         });
+        // git 写操作（提交 / 暂存 / 丢弃 / 切分支 / 贮藏）改的是同一棵工作树：
+        // 文件面板若已构造就刷新一次装饰，提交后徽章自动消失，不必再手点刷新。
+        // 用 FileTreeIfConstructed 是为了不把还没打开过的文件面板顺手建出来。
+        state.SourceControl.WorktreeChanged += () => Post(() =>
+        {
+            if (state.FileTreeIfConstructed is { Loaded: true } tree) tree.RefreshGitStatusAsync();
+        });
         // diff 是点开后才在后台生成的：生成完再刷新一次正在展示的 Diff 面板。
         state.SourceControl.DiffUpdated += entry => Post(() =>
         {

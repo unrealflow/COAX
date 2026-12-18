@@ -202,6 +202,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-18：文件面板 Git 装饰（字母 + 着色 + 目录聚合 + 提交后自动刷新 + 新建行 U）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_FILETREE") == "1")
+            {
+                await RunFileTreeProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-10：PF2 5,000 行 diff 的首帧 / 滚动帧读数（合成 diff，走真实虚拟化面板）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_DIFF5K") == "1")
             {

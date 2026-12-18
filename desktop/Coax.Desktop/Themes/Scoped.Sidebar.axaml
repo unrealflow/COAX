@@ -219,18 +219,30 @@
   <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
     <Setter Property="Foreground" Value="#FFC586C0" />
   </Style>
-  <Style Selector="Border.gitBadge">
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-    <Setter Property="Padding" Value="5,0" />
+  <!-- Git 装饰（VS Code 口径）：文件名按语义着色，行尾一个单字母徽章。
+       半透明色在行底色上合成，跨面板同一语义只走这一组资源。
+       Avalonia 按声明顺序后者覆盖前者（不计算特异性）：字形/字号/base 色必须写在语义色之前。 -->
+  <Style Selector="TextBlock.gitBadge">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="Width" Value="14" />
+    <Setter Property="TextAlignment" Value="Center" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
-  <Style Selector="TextBlock.gitBadgeText">
-    <Setter Property="FontSize" Value="10" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+  <Style Selector="TextBlock.ftName.gitMod, TextBlock.gitBadge.gitMod">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitAdd, TextBlock.gitBadge.gitAdd">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitDel, TextBlock.gitBadge.gitDel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitConflict, TextBlock.gitBadge.gitConflict">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+    <Setter Property="FontWeight" Value="Bold" />
   </Style>
   <Style Selector="TextBlock.paneTitle">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />

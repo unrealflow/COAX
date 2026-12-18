@@ -59,8 +59,33 @@ public partial class FileTreeNode : ObservableObject
     /// <summary>相对工作区根（Git 状态查询用）。</summary>
     public string? RelPath { get; set; }
 
-    /// <summary>Git 状态双字符码，如 M / ?? / A；空串表示无变化。</summary>
-    public string GitCode { get; set; } = "";
+    /// <summary>
+    /// Git 状态码：文件行是 porcelain 双字符码（M / ?? / A…），目录行是子孙聚合后的规范码
+    /// （M / U / D / C）。空串表示无变化。派生属性一并通知，样式类才能跟着变。
+    /// </summary>
+    public string GitCode
+    {
+        get => _gitCode;
+        set
+        {
+            var next = value ?? "";
+            if (string.Equals(_gitCode, next, StringComparison.Ordinal)) return;
+            _gitCode = next;
+            var (letter, tone) = GitDecoration.Of(next);
+            GitLetter = letter;
+            GitTone = tone;
+            OnPropertyChanged(nameof(GitCode));
+            OnPropertyChanged(nameof(HasStatus));
+            OnPropertyChanged(nameof(ShowGitBadge));
+            OnPropertyChanged(nameof(GitLetter));
+            OnPropertyChanged(nameof(GitTone));
+            OnPropertyChanged(nameof(IsGitModified));
+            OnPropertyChanged(nameof(IsGitAdded));
+            OnPropertyChanged(nameof(IsGitDeleted));
+            OnPropertyChanged(nameof(IsGitConflict));
+        }
+    }
+    private string _gitCode = "";
 
     [ObservableProperty]
     private bool _isExpanded;
@@ -74,22 +99,21 @@ public partial class FileTreeNode : ObservableObject
     [ObservableProperty]
     private bool _childrenLoaded;
 
-    public bool HasStatus => GitCode.Length > 0;
+    public bool HasStatus => _gitCode.Length > 0;
 
-    public string StatusText => GitCode switch
-    {
-        "??" => "新",
-        "M" or "MM" => "改",
-        "A" => "增",
-        "D" or "DD" => "删",
-        "R" => "移",
-        "U" or "UU" or "AA" or "DD" => "冲",
-        "AM" => "增改",
-        "AD" => "增删",
-        "MD" => "改删",
-        _ when GitCode.Length > 0 => GitCode,
-        _ => "",
-    };
+    /// <summary>行尾单字母徽章（VS Code 口径：M/A/D/U/C）；目录行不带字母，只按子孙聚合着色。</summary>
+    public string GitLetter { get; private set; } = "";
+
+    /// <summary>语义色档：modified / added / deleted / conflict；样式类按它着色。</summary>
+    public string GitTone { get; private set; } = "";
+
+    /// <summary>徽章只挂在文件行：目录行按子孙聚合着色（对标 VS Code explorer 的目录表现）。</summary>
+    public bool ShowGitBadge => !IsDir && HasStatus;
+
+    public bool IsGitModified => GitTone == GitDecoration.Modified;
+    public bool IsGitAdded => GitTone == GitDecoration.Added;
+    public bool IsGitDeleted => GitTone == GitDecoration.Deleted;
+    public bool IsGitConflict => GitTone == GitDecoration.Conflict;
 
     public bool IsFile => !IsDir;
 
@@ -291,6 +315,10 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             node.Parent = null;
             Rows.Add(node);
         }
+        // 筛选结果是全新的节点：把最近一次 git 结果补上，否则筛选视图里所有行都没有装饰。
+        ApplyGitStatus(_gitStatus);
+        // 还没读过 git（首次就输入筛选）：补一次后台读取，结果回来会落到当前这批命中行上。
+        if (_gitStatus.Count == 0) RefreshGitStatusAsync();
         Crumbs.Clear();
         SelectedNode = null;
         Loaded = true;
@@ -481,6 +509,8 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             }
             node.IsExpanded = true;
             RebuildVisible();
+            // 懒加载出来的子行还没见过 status：复用最近一次结果补装饰（展开大目录不必再跑一次 git）。
+            ApplyGitStatus(_gitStatus);
         }
         finally
         {
@@ -637,33 +667,47 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
     }
 
+    /// <summary>
+    /// 最近一次 git status 结果（相对路径 → porcelain 码）。筛选态新建的行直接复用它，
+    /// 不必为每一次输入再跑一次 git。
+    /// </summary>
+    private IReadOnlyDictionary<string, string> _gitStatus =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>把 git status 结果刷到行上：文件行按相对路径匹配，目录行聚合子孙状态。</summary>
     public void ApplyGitStatus(IReadOnlyDictionary<string, string> statusByPath)
     {
+        _gitStatus = statusByPath;
         foreach (var row in Rows)
         {
-            if (row.RelPath is null) continue;
-            row.GitCode = statusByPath.TryGetValue(row.RelPath, out var code) ? code : "";
+            row.GitCode = row.RelPath is { } rel && statusByPath.TryGetValue(rel, out var code) ? code : "";
         }
-        // 目录聚合：任一可见子行有状态则目录行也显示。先建「相对路径 → 可见目录行」索引，
-        // 再让每个带状态的可见行沿父路径上溯一次 —— 否则每行一次 StartsWith 全表扫描，
-        // 2 万可见行 × 2 千变更文件就是乘积级。
+        // 目录聚合：先建「相对路径 → 可见目录行」索引，再让每条变更路径沿父路径上溯一次。
+        // 走变更表（而非可见行）是为了让折叠目录里的未跟踪文件也能照亮父层级 —— 那些子行还没枚举。
+        // 成本是 变更数 × 深度，与可见行数无关，也不做全表 StartsWith（12.8× 聚合优化保持不变）。
+        if (Rows.Count == 0) return;
         var dirs = new Dictionary<string, FileTreeNode>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in Rows)
         {
             if (row.IsDir && !row.IsRoot && row.RelPath is { Length: > 0 } rel) dirs[rel] = row;
         }
-        foreach (var row in Rows)
+        if (dirs.Count == 0) return; // 筛选结果态是扁平文件列表，没有目录要聚合
+        foreach (var (path, code) in statusByPath)
         {
-            if (!row.HasStatus || row.RelPath is not { Length: > 0 } path) continue;
-            // 只认整段父路径：`src` 不会因 `src2/x` 被点亮（旧实现的 "src/" 前缀同理）。
-            var slash = path.LastIndexOf('/');
+            var tone = GitDecoration.Of(code).Tone;
+            var rank = GitDecoration.Rank(tone);
+            if (rank == 0) continue;
+            var canonical = GitDecoration.Canonical(tone);
+            var child = path;
+            var slash = child.LastIndexOf('/');
             while (slash > 0)
             {
-                var parent = path[..slash];
-                if (dirs.TryGetValue(parent, out var dir)) dir.GitCode = "M";
-                path = parent;
-                slash = path.LastIndexOf('/');
+                var parent = child[..slash];
+                // 只认整段父路径：`src` 不会因 `src2/x` 被点亮（旧实现的 "src/" 前缀同理）。
+                if (dirs.TryGetValue(parent, out var dir) && GitDecoration.Rank(dir.GitTone) < rank)
+                    dir.GitCode = canonical;
+                child = parent;
+                slash = child.LastIndexOf('/');
             }
         }
     }
@@ -902,6 +946,66 @@ public sealed partial class FileTreeCrumb : ObservableObject
 
     [RelayCommand]
     private void Navigate() => OwnerRef?.NavigateTo(FullPath);
+}
+
+/// <summary>
+/// VS Code 口径的 Git 装饰：porcelain 双字符码 → 单字母（M/A/D/U/C）+ 语义色档。
+/// 文件行与目录聚合共用这一套映射，避免「一行显示字母、另一行显示中文」两套口径。
+/// </summary>
+public static class GitDecoration
+{
+    public const string Modified = "modified";
+    public const string Added = "added";
+    public const string Deleted = "deleted";
+    public const string Conflict = "conflict";
+
+    /// <summary>porcelain 码 → （单字母, 色档）。空串 = 无装饰。</summary>
+    public static (string Letter, string Tone) Of(string code)
+    {
+        var trimmed = (code ?? "").Trim();
+        if (trimmed.Length == 0) return ("", "");
+        // 目录聚合写回的规范码（单字母 M/U/D/C）：先按这几档认，再由 porcelain 规则兜底。
+        if (trimmed is "M" or "U" or "D" or "C")
+            return trimmed switch
+            {
+                "M" => ("M", Modified),
+                "U" => ("U", Added),
+                "D" => ("D", Deleted),
+                _ => ("C", Conflict),
+            };
+        // 未合并（冲突）：porcelain v1 的 UU / AA / DD / AU / UA / DU / UD。
+        if (trimmed is "UU" or "AA" or "DD" or "AU" or "UA" or "DU" or "UD")
+            return ("C", Conflict);
+        if (trimmed == "??") return ("U", Added);
+        if (trimmed == "!!") return ("", ""); // 忽略项不出现在更改列表，也不装饰
+        // 工作树侧删除优先：文件已经不在磁盘上时，红字比「已暂存新增」更贴近用户看到的状态。
+        if (trimmed.Contains('D')) return ("D", Deleted);
+        if (trimmed.Contains('A')) return ("A", Added);
+        if (trimmed.Contains('M')) return ("M", Modified);
+        // 兜底（T 类型变更等）：保留首个有效字符，按修改色显示，不吞掉状态。
+        var letter = trimmed[0] == ' ' ? trimmed[^1] : trimmed[0];
+        return letter == ' ' ? ("", "") : (letter.ToString(), Modified);
+    }
+
+    /// <summary>目录聚合写回 <see cref="FileTreeNode.GitCode"/> 用的规范码；再走 <see cref="Of"/> 即得字母与色档。</summary>
+    public static string Canonical(string tone) => tone switch
+    {
+        Conflict => "C",
+        Deleted => "D",
+        Added => "U",
+        Modified => "M",
+        _ => "",
+    };
+
+    /// <summary>聚合优先级：冲突 &gt; 删除 &gt; 新增/未跟踪 &gt; 修改；目录取子孙里最高的一档。</summary>
+    public static int Rank(string tone) => tone switch
+    {
+        Conflict => 4,
+        Deleted => 3,
+        Added => 2,
+        Modified => 1,
+        _ => 0,
+    };
 }
 
 /// <summary>解析 `git status --porcelain -z`，相对路径（/ 分隔）→ 双字符状态码。</summary>

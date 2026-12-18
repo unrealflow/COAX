@@ -1271,6 +1271,30 @@
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
+  <!-- Git 装饰与侧栏同一语义：修改=琥珀、新增/未跟踪=绿、删除/冲突=红。
+       Avalonia 按声明顺序后者覆盖前者：base 字形/色写在语义色之前。 -->
+  <Style Selector="TextBlock.gitBadge">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="Width" Value="14" />
+    <Setter Property="TextAlignment" Value="Center" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitMod, TextBlock.gitBadge.gitMod">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitAdd, TextBlock.gitBadge.gitAdd">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitDel, TextBlock.gitBadge.gitDel">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.ftName.gitConflict, TextBlock.gitBadge.gitConflict">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
     <Setter Property="Foreground" Value="#FFD19A5B" />
   </Style>

@@ -74,6 +74,12 @@ public sealed class WorkspaceState
         init => _fileTree = value;
     }
 
+    /// <summary>
+    /// 已构造的文件树（不触发懒加载）。跨面板刷新（git 写操作 / 文件面板重新可见）只刷已经存在的树，
+    /// 不会因为一次后台回调把面板建出来。
+    /// </summary>
+    internal FileTreeViewModel? FileTreeIfConstructed => _fileTree;
+
     public FileViewerViewModel FileViewer
     {
         get

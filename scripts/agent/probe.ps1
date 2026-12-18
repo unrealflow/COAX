@@ -45,6 +45,8 @@ $scenarios = [ordered]@{
     'selection'        = @{ Env = 'COAX_PROBE_TRANSCRIPT_SELECTION'; Value = '1'; Autorun = '列出当前目录文件' }
     'keys'             = @{ Env = 'COAX_PROBE_KEYS';                Value = '1'; Autorun = '列出当前目录文件' }
     'source-control'   = @{ Env = 'COAX_PROBE_SOURCECONTROL';       Value = '1'; Autorun = '列出当前目录文件' }
+    # 文件面板 Git 装饰：临时仓库（改/删/未跟踪）→ 徽章与着色、目录聚合、筛选态、提交后自动刷新、新建行 U。
+    'filetree'         = @{ Env = 'COAX_PROBE_FILETREE';            Value = '1'; Autorun = '' }
     'panes'            = @{ Env = 'COAX_PROBE_PANES';              Value = '1'; Autorun = '列出当前目录文件' }
     'attention'        = @{ Env = 'COAX_PROBE_ATTENTION';          Value = '1'; Autorun = '列出当前目录文件' }
     'wallpaper'        = @{ Env = 'COAX_PROBE_WALLPAPER';          Value = '1'; Autorun = '列出当前目录文件' }

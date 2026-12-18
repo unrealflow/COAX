@@ -98,7 +98,13 @@
                                 Classes.icoProj="{Binding IsIconProj}"
                                 Data="{Binding IsDir, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolder|IconFile}" />
                   <Panel Grid.Column="3" VerticalAlignment="Center">
+                    <!-- 文件名按 Git 语义着色（修改=琥珀 / 新增·未跟踪=绿 / 删除·冲突=红）；
+                         目录行是子孙聚合后的色档，折叠状态下也能看出里面有没有变更。 -->
                     <TextBlock Classes="ftName" Text="{Binding Name}"
+                               Classes.gitMod="{Binding IsGitModified}"
+                               Classes.gitAdd="{Binding IsGitAdded}"
+                               Classes.gitDel="{Binding IsGitDeleted}"
+                               Classes.gitConflict="{Binding IsGitConflict}"
                                IsVisible="{Binding !IsEditing}"
                                TextTrimming="CharacterEllipsis" />
                     <!-- Inline editor row (create/rename), styled like VS Code tree input. -->
@@ -106,10 +112,13 @@
                              Text="{Binding EditName}"
                              LostFocus="OnEditLostFocus" />
                   </Panel>
-                  <Border Grid.Column="4" Classes="gitBadge" IsVisible="{Binding HasStatus}"
-                          Margin="6,0,0,0">
-                    <TextBlock Classes="gitBadgeText" Text="{Binding StatusText}" />
-                  </Border>
+                  <!-- VS Code 行尾单字母徽章：只有文件行挂，目录靠文件名着色表达聚合状态。 -->
+                  <TextBlock Grid.Column="4" Classes="gitBadge" Text="{Binding GitLetter}"
+                             Classes.gitMod="{Binding IsGitModified}"
+                             Classes.gitAdd="{Binding IsGitAdded}"
+                             Classes.gitDel="{Binding IsGitDeleted}"
+                             Classes.gitConflict="{Binding IsGitConflict}"
+                             IsVisible="{Binding ShowGitBadge}" Margin="6,0,2,0" />
                 </Grid>
               </Button>
             </DataTemplate>

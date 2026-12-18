@@ -2152,6 +2152,21 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OnPropertyChanged(nameof(ShowAgentRunsPanel));
         OnPropertyChanged(nameof(ShowVpnPanel));
         Workbench.RefreshAgentRunPage();
+        SyncFilesPanelVisibility();
+    }
+
+    private bool _filesPanelVisible;
+
+    /// <summary>
+    /// 文件面板由隐藏变可见：补一次 Git 装饰。面板关着时 agent 写盘 / 外部 git 操作不会刷新徽章，
+    /// 回到面板这一拍对齐一次（读取在后台线程，不卡切页）。
+    /// </summary>
+    private void SyncFilesPanelVisibility()
+    {
+        var visible = ShowFilesPanel;
+        if (visible && !_filesPanelVisible && _state.FileTreeIfConstructed is { Loaded: true } tree)
+            tree.RefreshGitStatusAsync();
+        _filesPanelVisible = visible;
     }
 
     /// <summary>收起 details 列（宽度归零、子树保持挂载）；再打开时回到上一个 tab。</summary>
