@@ -29,7 +29,7 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void RefreshQueued() => _vm.RefreshQueued();
 
-    public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) => _vm.SendQueuedAsync(runtime, message);
+    public Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) => _vm.SendQueuedAsync(runtime, message);
 
     public void LogUpdateFlushError(SessionRuntime runtime, Exception ex) => _vm.LogUpdateFlushError(runtime, ex);
 
@@ -120,6 +120,8 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
     public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) => _vm.OnTurnEnded(runtime, reviewChain, userTurnSeq, info);
 
     public void OnTurnIdle(SessionRuntime runtime) => _vm.OnTurnIdle(runtime);
+
+    public void OnTurnBusyChanged(SessionRuntime runtime) => _vm.OnTurnBusyChanged(runtime);
 
     public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) =>
         _vm.OnPrimaryTurnCompleted(runtime, agentText, userTurnSeq);

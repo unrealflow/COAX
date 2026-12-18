@@ -24,6 +24,9 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
 
     public string Cwd { get; init; } = Directory.GetCurrentDirectory();
 
+    /// <summary>显式 shell 策略：默认关闭，终端的 <c>shell=true</c> 一律拒绝（按 argv 直接执行命令）。</summary>
+    public bool AllowShell { get; init; }
+
     public int DefaultOutputLimitBytes { get; init; } = 1_000_000;
 
     /// <summary>
@@ -133,16 +136,21 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             }
         }
 
-        var cwd = Json.StrOf(p, "cwd");
-        if (string.IsNullOrWhiteSpace(cwd)) cwd = Cwd;
+        var requestedCwd = Json.StrOf(p, "cwd");
+        if (!GrokTerminalPolicy.TryResolveCwd(Cwd, requestedCwd, out var cwd, out var cwdError))
+            throw new AcpException("terminal/create 拒绝：" + cwdError);
         var limit = Json.IntOf(p, "outputByteLimit") ?? DefaultOutputLimitBytes;
-        var useShell = Json.BoolOf(p, "shell") ?? true;
+        if (!GrokTerminalPolicy.TryResolveUseShell(Json.BoolOf(p, "shell"), AllowShell, out var useShell,
+                out var shellError))
+            throw new AcpException("terminal/create 拒绝：" + shellError);
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Json.Obj(p["env"]) is { } envObj)
         {
             foreach (var kv in envObj)
             {
+                if (!GrokTerminalPolicy.IsAllowedEnvKey(kv.Key))
+                    throw new AcpException("terminal/create 拒绝：不允许覆盖环境变量 " + kv.Key);
                 var v = Json.Str(kv.Value);
                 if (v is not null) env[kv.Key] = v;
             }
@@ -162,7 +170,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             }
         }
         EnsureSweep();
-        var term = new Terminal(id, command, args, cwd!, env, useShell, limit, Log);
+        var term = new Terminal(id, command, args, cwd, env, useShell, limit, Log);
         _terminals[id] = term;
         // 注册表先于进程启动拿到条目：首块输出不会漏进 UI；启动失败要收尾成 Failed，
         // 否则条带里会留下永久「运行中」。
@@ -170,7 +178,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         {
             Origin = "terminal_create",
             Command = BuildDisplayCommand(command, args),
-            Cwd = cwd!,
+            Cwd = cwd,
             AcpTerminalId = id,
             SessionId = SessionId,
             WorkspaceId = WorkspaceId,

@@ -57,6 +57,32 @@ public sealed class TodoAutopilotTests : IDisposable
     }
 
     [Fact]
+    public void AppendCheckTool_Rejects_Command_Check_And_Accepts_FileCheck()
+    {
+        var id = AddItem();
+        Assert.NotNull(_store.Claim(id, out _));
+        var autopilot = NewAutopilot();
+
+        var denied = autopilot.AppendCheckTool(id, new TodoCheck
+        {
+            Kind = TodoCheckKind.Command,
+            Command = "echo pwned",
+        });
+        Assert.False(denied["ok"]!.GetValue<bool>());
+        Assert.Equal("TODO_PERMISSION_REQUIRED", denied["error"]!.GetValue<string>());
+        Assert.Empty(_store.Get(id)!.Checks);
+
+        var allowed = autopilot.AppendCheckTool(id, new TodoCheck
+        {
+            Kind = TodoCheckKind.FileContains,
+            Path = "a.txt",
+            Pattern = "ok",
+        });
+        Assert.True(allowed["ok"]!.GetValue<bool>());
+        Assert.Single(_store.Get(id)!.Checks);
+    }
+
+    [Fact]
     public async Task Idle_Below_Threshold_Does_Not_Start_Anything()
     {
         AddItem();

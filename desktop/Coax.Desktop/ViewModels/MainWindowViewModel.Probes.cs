@@ -495,9 +495,11 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>给后台工作区的会话发一轮（不切视图）：验证回合产物 / 用量不落到当前会话。</summary>
-    internal Task ProbeSendInAsync(string cwd, string localId, string text) =>
-        ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.Controller!.SendAsync(text)
-        ?? Task.CompletedTask;
+    internal async Task ProbeSendInAsync(string cwd, string localId, string text)
+    {
+        if (ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.Controller is { } controller)
+            await controller.SendAsync(text).ConfigureAwait(false);
+    }
 
     /// <summary>等后台会话的回合结束（Busy 落下）。</summary>
     internal Task ProbeWaitTurnIdleInAsync(string cwd, string localId, int timeoutMs)

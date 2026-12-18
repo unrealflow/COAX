@@ -223,10 +223,10 @@ public static class TerminalSettings
         return false;
     }
 
-    /// <summary>信任一个工作区并写回配置（R5）；受限模式随后放开工作区脚本。</summary>
-    public static void TrustWorkspace(string path)
+    /// <summary>信任一个工作区并写回配置（R5）；受限模式随后放开工作区脚本。写盘失败返回 false。</summary>
+    public static bool TrustWorkspace(string path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return;
+        if (string.IsNullOrWhiteSpace(path)) return true;
         var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var list = TrustedWorkspaces.Where(p => !string.Equals(p, full, StringComparison.OrdinalIgnoreCase)).ToList();
         list.Add(full);
@@ -235,8 +235,9 @@ public static class TerminalSettings
         var array = new System.Text.Json.Nodes.JsonArray();
         foreach (var item in list) array.AddValue(item);
         config.Set(array, "terminal", "trustedWorkspaces");
-        config.Save();
+        var saved = config.Save();
         Changed?.Invoke();
+        return saved;
     }
 
     private static List<TerminalProfileConfig> ReadProfiles(SharedConfig config)
@@ -265,8 +266,8 @@ public static class TerminalSettings
         return list;
     }
 
-    /// <summary>写回设置（外观 / 行为 / 光标 / 宽度；未传的键保持原值）。</summary>
-    public static void Apply(string? fontFamily, double fontSize, double lineHeight, bool minContrast,
+    /// <summary>写回设置（外观 / 行为 / 光标 / 宽度；未传的键保持原值）。写盘失败返回 false。</summary>
+    public static bool Apply(string? fontFamily, double fontSize, double lineHeight, bool minContrast,
         bool closeConfirm, string? defaultProfileId = null,
         bool? ignoreBracketedPasteMode = null, bool? pasteWarning = null, double? bellDuration = null,
         string? rightClickBehavior = null, string? cursorStyle = null, bool? cursorBlink = null,
@@ -304,9 +305,10 @@ public static class TerminalSettings
         config.Set(AmbiguousIsWide, "terminal", "ambiguousIsWide");
         config.Set(UnicodeVersion, "terminal", "unicodeVersion");
         config.Set(RescaleOverlappingGlyphs, "terminal", "rescaleOverlappingGlyphs");
-        config.Save();
+        var saved = config.Save();
         ProfileCatalog.Invalidate();
         Changed?.Invoke();
+        return saved;
     }
 
     /// <summary>

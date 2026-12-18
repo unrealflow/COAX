@@ -116,7 +116,8 @@ public partial class MainWindowViewModel
     {
         ShowThinking = !ShowThinking;
         _agentsConfig.Set(JsonValue.Create(ShowThinking), "ui", "showThinking");
-        _agentsConfig.Save();
+        if (!_agentsConfig.Save())
+            AddLog($"思考块显示设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
         foreach (var runtime in _sessionRuntimes.ToList())
         {
             if (runtime.Replaying) continue;
@@ -350,7 +351,8 @@ public partial class MainWindowViewModel
         PrimaryCreateLock = locked;
         if (!persist) return;
         _agentsConfig.Set(locked, "workers", "primaryCreateLock");
-        try { _agentsConfig.Save(); } catch (Exception) { /* 只读配置目录时保持内存态 */ }
+        if (!_agentsConfig.Save())
+            AddLog($"primary 创建锁设置未写盘：{_agentsConfig.SaveFailureText}", "worker");
     }
 
     [RelayCommand]

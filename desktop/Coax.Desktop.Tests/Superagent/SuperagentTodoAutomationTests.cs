@@ -104,13 +104,13 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
     }
 
     [Fact]
-    public async Task CreateTodo_Writes_An_Agent_Item_With_Checks_And_Appends_Order()
+    public async Task CreateTodo_With_File_Checks_Writes_Item_And_Appends_Order()
     {
         var store = new TodoStore(_root);
         store.AddTodo("已有", "正文", null, null, 7, TodoOrigin.Manual, out _, out _);
 
         var ok = Parse(await _tools.CreateTodoAsync("ws", "修登录", "定位 401 并补测试", "登录成功且测试通过",
-            """[{"kind":"command","command":"dotnet test","expectExit":0},{"kind":"fileContains","path":"a.txt","pattern":"ok","expect":"absent"}]"""));
+            """[{"kind":"fileContains","path":"a.txt","pattern":"ok","expect":"absent"}]"""));
         Assert.True(ok["ok"]!.GetValue<bool>());
         Assert.Equal("pending", ok["data"]!["status"]!.GetValue<string>());
         Assert.Equal(8, ok["data"]!["order"]!.GetValue<int>());
@@ -118,11 +118,33 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
         var item = Assert.Single(_host.CreatedTodos);
         Assert.Equal(TodoOrigin.Agent, item.Origin);
         Assert.Equal("修登录", item.Title);
+        var check = Assert.Single(item.Checks);
+        Assert.Equal(TodoCheckKind.FileContains, check.Kind);
+        Assert.Equal(TodoExpectation.Absent, check.Expect);
+    }
+
+    [Fact]
+    public async Task CreateTodo_Command_Check_Requires_Approval_And_Registry_Approved_Path_Writes_It()
+    {
+        var checksJson = """[{"kind":"command","command":"dotnet test","expectExit":0},{"kind":"fileContains","path":"a.txt","pattern":"ok","expect":"absent"}]""";
+        var denied = Parse(await _tools.CreateTodoAsync("ws", "修登录", "正文", checksJson: checksJson));
+        Assert.False(denied["ok"]!.GetValue<bool>());
+        Assert.Equal("PERMISSION_REQUIRED", denied["permission"]!.GetValue<string>());
+        Assert.Empty(_host.CreatedTodos);
+
+        var approved = await _registry.ExecuteAsync("todo.create", new System.Text.Json.Nodes.JsonObject
+        {
+            ["workspace"] = "ws",
+            ["title"] = "修登录",
+            ["body"] = "正文",
+            ["checksJson"] = checksJson,
+        }, approved: true, CancellationToken.None);
+        Assert.True(approved.Ok, approved.Error);
+        var item = Assert.Single(_host.CreatedTodos);
         Assert.Equal(2, item.Checks.Count);
         Assert.Equal(TodoCheckKind.Command, item.Checks[0].Kind);
         Assert.Equal("dotnet test", item.Checks[0].Command);
         Assert.Equal(0, item.Checks[0].ExpectExit);
-        Assert.Equal(TodoCheckKind.FileContains, item.Checks[1].Kind);
         Assert.Equal(TodoExpectation.Absent, item.Checks[1].Expect);
     }
 
@@ -153,6 +175,8 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
 
         var missingCron = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "cron"));
         Assert.Equal("AUTOMATION_BAD_ARGS", missingCron["error"]!.GetValue<string>());
+        // 失败结果保留可读原因（P2-2）：注册表外壳把 outcome.Message 一并带出。
+        Assert.Contains("cron", missingCron["message"]!.GetValue<string>());
 
         var badKind = Parse(await _tools.CreateAutomationAsync("ws", "日报", "总结昨天", "weekly"));
         Assert.Equal("AUTOMATION_BAD_ARGS", badKind["error"]!.GetValue<string>());

@@ -1738,7 +1738,7 @@ public partial class MainWindowViewModel
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             // 重连期排队的新消息在这里补发（SendAsync 把重连当忙碌）。
-            _ = runtime.Controller!.DrainQueueAsync();
+            DrainQueueObserved(runtime);
         });
         session.LeaderReconnectGaveUp += () => Post(() =>
         {
@@ -1766,7 +1766,7 @@ public partial class MainWindowViewModel
             runtime.StatusText = "agent 宿主已恢复";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
-            _ = runtime.Controller!.DrainQueueAsync();
+            DrainQueueObserved(runtime);
         });
         session.HostReconnectGaveUp += () => Post(() =>
         {

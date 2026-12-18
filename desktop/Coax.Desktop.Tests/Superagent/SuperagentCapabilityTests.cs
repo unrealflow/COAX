@@ -112,7 +112,7 @@ public sealed class SuperagentCapabilityTests : IDisposable
             ["runAgent"] = true,
             ["agentPrompt"] = "分析 {logPath}",
             ["agentTimeoutMs"] = 180000,
-        }, approved: false, CancellationToken.None);
+        }, approved: true, CancellationToken.None);
         Assert.True(result.Ok);
 
         var edit = Assert.Single(host.Edits);
@@ -359,16 +359,18 @@ public sealed class SuperagentCapabilityTests : IDisposable
     [Fact]
     public async Task AutomationCreate_Accepts_Task_Script_And_Agent_Fields()
     {
-        var result = Parse(await _tools.DoAsync("automation.create",
-            JsonDocument.Parse("""
-                {"workspace":"ws","name":"脚本作业","scheduleKind":"cron","cron":"0 9 * * *",
-                 "task":"整理日报","script":"scripts/run.ps1","input":"primaryOutput",
-                 "precheck":"git status --porcelain","reuseSession":true,"missedRunGraceMinutes":15,
-                 "runAgent":true,"agentPrompt":"分析 {logPath}","agentTimeoutMs":180000,
-                 "channels":["qa"]}
-                """).RootElement.Clone()));
+        // 携带 script / task / precheck 的命令类作业必须经用户授权（approved: true）。
+        var args = JsonNode.Parse("""
+            {"workspace":"ws","name":"脚本作业","scheduleKind":"cron","cron":"0 9 * * *",
+             "task":"整理日报","script":"scripts/run.ps1","input":"primaryOutput",
+             "precheck":"git status --porcelain","reuseSession":true,"missedRunGraceMinutes":15,
+             "runAgent":true,"agentPrompt":"分析 {logPath}","agentTimeoutMs":180000,
+             "channels":["qa"]}
+            """)!.AsObject();
+        var result = await _registry.ExecuteAsync("automation.create", args, approved: true,
+            CancellationToken.None);
 
-        Assert.True(result["ok"]!.GetValue<bool>());
+        Assert.True(result.Ok, result.Error);
         var job = Assert.Single(_host.Automations);
         Assert.Equal("整理日报", job.Task);
         Assert.Equal("scripts/run.ps1", job.Script);
@@ -381,7 +383,7 @@ public sealed class SuperagentCapabilityTests : IDisposable
         Assert.Equal(180000, job.AgentTimeoutMs);
         Assert.Equal(new[] { "qa" }, job.Channels);
 
-        var data = result["data"]!;
+        var data = result.Data!;
         Assert.Equal("primaryOutput", data["input"]!.GetValue<string>());
         Assert.True(data["runAgent"]!.GetValue<bool>());
     }
@@ -389,20 +391,25 @@ public sealed class SuperagentCapabilityTests : IDisposable
     [Fact]
     public async Task AutomationCreate_Allows_Script_Only_Jobs_But_Rejects_Agent_Fields_For_Super()
     {
-        var scriptOnly = Parse(await _tools.DoAsync("automation.create",
-            JsonDocument.Parse("""{"workspace":"ws","name":"纯脚本","scheduleKind":"cron","cron":"0 9 * * *","script":"scripts/run.ps1"}""")
-                .RootElement.Clone()));
-        Assert.True(scriptOnly["ok"]!.GetValue<bool>());
+        // 纯脚本作业免审批路径不成立：未授权返回 PERMISSION_REQUIRED；授权后成功。
+        var scriptOnlyArgs = JsonNode.Parse("""{"workspace":"ws","name":"纯脚本","scheduleKind":"cron","cron":"0 9 * * *","script":"scripts/run.ps1"}""")!.AsObject();
+        var scriptDenied = await _registry.ExecuteAsync("automation.create", scriptOnlyArgs, approved: false,
+            CancellationToken.None);
+        Assert.Equal("PERMISSION_REQUIRED", scriptDenied.Permission);
+        Assert.Empty(_host.Automations);
+        var scriptOnly = await _registry.ExecuteAsync("automation.create", scriptOnlyArgs, approved: true,
+            CancellationToken.None);
+        Assert.True(scriptOnly.Ok, scriptOnly.Error);
 
         var noBody = Parse(await _tools.DoAsync("automation.create",
             JsonDocument.Parse("""{"workspace":"ws","name":"空作业","scheduleKind":"cron","cron":"0 9 * * *"}""")
                 .RootElement.Clone()));
         Assert.Equal("AUTOMATION_BAD_ARGS", noBody["error"]!.GetValue<string>());
 
-        var superScript = Parse(await _tools.DoAsync("automation.create",
-            JsonDocument.Parse("""{"workspace":"@super","name":"Super 脚本","scheduleKind":"cron","cron":"0 9 * * *","prompt":"汇总","script":"scripts/run.ps1"}""")
-                .RootElement.Clone()));
-        Assert.Equal("AUTOMATION_BAD_ARGS", superScript["error"]!.GetValue<string>());
+        var superScript = await _registry.ExecuteAsync("automation.create",
+            JsonNode.Parse("""{"workspace":"@super","name":"Super 脚本","scheduleKind":"cron","cron":"0 9 * * *","prompt":"汇总","script":"scripts/run.ps1"}""")!.AsObject(),
+            approved: true, CancellationToken.None);
+        Assert.Equal("AUTOMATION_BAD_ARGS", superScript.Error);
     }
 
     // ───────────────────────────── automation.logs / config.read ─────────────────────────────
@@ -507,10 +514,26 @@ public sealed class SuperagentCapabilityTests : IDisposable
     public async Task AutomationCreate_All_Turn_Job_Keeps_Absolute_Script_And_Channels()
     {
         var script = Path.Combine(_root, "scripts", "primary-output.ps1");
-        // 工具面（create_automation）本身就能写 script / input / channels：一条命令建出 @all turn 作业。
-        var created = Parse(await _tools.CreateAutomationAsync("@all", "全部回合输出", "", "turn",
+        // 直接工具 create_automation 与 coax_do 走同一门禁：携带 script 未审批被拒（防绕过回归）。
+        var denied = Parse(await _tools.CreateAutomationAsync("@all", "全部回合输出", "", "turn",
             script: script, input: "primaryOutput", channels: new[] { "feishu" }));
-        Assert.True(created["ok"]!.GetValue<bool>(), created.ToJsonString());
+        Assert.False(denied["ok"]!.GetValue<bool>());
+        Assert.Equal("PERMISSION_REQUIRED", denied["permission"]!.GetValue<string>());
+        Assert.Empty(_host.Automations);
+
+        // 授权后同一组字段可以落成 @all turn 作业。
+        var args = new JsonObject
+        {
+            ["workspace"] = "@all",
+            ["name"] = "全部回合输出",
+            ["prompt"] = "",
+            ["scheduleKind"] = "turn",
+            ["script"] = script,
+            ["input"] = "primaryOutput",
+            ["channels"] = new JsonArray("feishu"),
+        };
+        var created = await _registry.ExecuteAsync("automation.create", args, approved: true, CancellationToken.None);
+        Assert.True(created.Ok, created.Error);
 
         var job = Assert.Single(_host.Automations);
         Assert.Equal(AutomationService.AllWorkspacesTarget, job.Workspace);
@@ -529,16 +552,15 @@ public sealed class SuperagentCapabilityTests : IDisposable
     [Fact]
     public async Task AutomationCreate_Rejects_Relative_Script_On_All_Workspaces_Jobs()
     {
-        var rejected = Parse(await _tools.DoAsync("automation.create", JsonSerializer.SerializeToElement(
-            new JsonObject
-            {
-                ["workspace"] = "@all",
-                ["name"] = "相对脚本",
-                ["scheduleKind"] = "turn",
-                ["script"] = "scripts/primary-output.ps1",
-                ["channels"] = new JsonArray("feishu"),
-            })));
-        Assert.Equal("AUTOMATION_BAD_SCRIPT_PATH", rejected["error"]!.GetValue<string>());
+        var rejected = await _registry.ExecuteAsync("automation.create", new JsonObject
+        {
+            ["workspace"] = "@all",
+            ["name"] = "相对脚本",
+            ["scheduleKind"] = "turn",
+            ["script"] = "scripts/primary-output.ps1",
+            ["channels"] = new JsonArray("feishu"),
+        }, approved: true, CancellationToken.None);
+        Assert.Equal("AUTOMATION_BAD_SCRIPT_PATH", rejected.Error);
         Assert.Empty(_host.Automations);
     }
 
@@ -575,7 +597,8 @@ public sealed class SuperagentCapabilityTests : IDisposable
         public Task<SuperagentOutcome> SessionRestoreAsync(string workspace, string sessionId, bool replay) => Async();
         public Task<SuperagentOutcome> SessionSearchAsync(string query, string? workspace, int limit) => Async();
         public SuperagentOutcome AutomationRefresh() => Sync();
-        public SuperagentOutcome AutomationGet(string id, string? workspace) => Sync();
+        public SuperagentOutcome AutomationGet(string id, string? workspace) =>
+            SuperagentOutcome.Ok(new JsonObject { ["id"] = id, ["prompt"] = "提示词" });
         public Task<SuperagentOutcome> AutomationLogsAsync(string id, string? workspace, int limit) => Async();
         public SuperagentOutcome ConfigRead(string target) => Sync();
         public Task<SuperagentOutcome> AutomationDeleteAsync(string id, string? workspace) => Async();

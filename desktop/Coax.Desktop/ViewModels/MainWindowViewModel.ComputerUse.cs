@@ -154,11 +154,15 @@ public partial class MainWindowViewModel
         _agentsConfig.Set(JsonValue.Create(ComputerUseEnabled), "computerUse", "enabled");
         if (!string.IsNullOrWhiteSpace(ComputerUseConsent))
             _agentsConfig.Set(JsonValue.Create(ComputerUseConsent), "computerUse", "consent");
-        try { _agentsConfig.Save(); } catch (Exception) { /* 只读配置目录时保持内存态 */ }
+        var saved = _agentsConfig.Save();
+        if (!saved)
+            AddLog($"计算机操作设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
         if (ComputerUseEnabled) DetectComputerUse();
         OnPropertyChanged(nameof(ComputerUseDetail));
-        AddAction($"计算机操作：{ComputerUseText}（已写回 agents.json）", "setting",
-            $"computerUse.enabled={ComputerUseEnabled}");
+        AddAction(saved
+                ? $"计算机操作：{ComputerUseText}（已写回 agents.json）"
+                : "计算机操作设置未写盘",
+            "setting", saved ? $"computerUse.enabled={ComputerUseEnabled}" : _agentsConfig.SaveFailureText);
         if (ComputerUseEnabled && _cuaInstall is null)
             ShowToast("已开启，但没找到 DeepSeek Harness 桌面版安装：请在设置里指定路径");
         RestartCuaRelays();
@@ -171,9 +175,13 @@ public partial class MainWindowViewModel
     {
         ComputerUseConsent = ComputerUseConsent == "allow" ? "elicit" : "allow";
         _agentsConfig.Set(JsonValue.Create(ComputerUseConsent), "computerUse", "consent");
-        try { _agentsConfig.Save(); } catch (Exception) { /* 同上 */ }
-        AddAction($"计算机操作同意方式：{ComputerUseConsent}", "setting",
-            $"computerUse.consent={ComputerUseConsent}");
+        var saved = _agentsConfig.Save();
+        if (!saved)
+            AddLog($"计算机操作同意方式未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        AddAction(saved
+                ? $"计算机操作同意方式：{ComputerUseConsent}（已写回 agents.json）"
+                : "计算机操作同意方式未写盘",
+            "setting", saved ? $"computerUse.consent={ComputerUseConsent}" : _agentsConfig.SaveFailureText);
         RestartCuaRelays();
         RestartLiveAgent();
     }

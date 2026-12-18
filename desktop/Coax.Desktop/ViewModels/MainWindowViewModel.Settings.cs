@@ -40,7 +40,8 @@ public partial class MainWindowViewModel
                                  || string.Equals(p.Id, name, StringComparison.OrdinalIgnoreCase));
         if (pack is null) return;
         _agentsConfig.Set(JsonValue.Create(pack.Id), "theme", "uiTheme");
-        _agentsConfig.Save();
+        if (!_agentsConfig.Save())
+            AddLog($"主题设置未写盘：{_agentsConfig.SaveFailureText}", "theme");
         // 用户明确选包：同名也要重读一次（磁盘上的包可能刚被替换）。
         ApplyThemeByName(pack.Id, force: true, announce: true);
     }
@@ -192,27 +193,44 @@ public partial class MainWindowViewModel
         if (id.Length == 0) { AgentConfigStatus = "id 不能为空"; return; }
         if (AcCommand.Trim().Length == 0) { AgentConfigStatus = "command 不能为空"; return; }
 
-        if (_agentsConfig.Root["agents"] is not JsonObject agents)
-        {
-            agents = new JsonObject();
-            _agentsConfig.Root["agents"] = agents;
-        }
         // 保留该 agent 的未知键（例如插件注入的自定义字段），只覆盖编辑器管理的键。
-        var entry = agents[id] as JsonObject ?? new JsonObject();
-        entry["command"] = AcCommand.Trim();
-        entry["args"] = Lines(AcArgs);
+        var command = AcCommand.Trim();
+        var args = Lines(AcArgs);
         var env = new JsonObject();
         foreach (var (key, value) in ParseEnv(AcEnv)) env[key] = value;
-        entry["env"] = env;
-        SetOrRemove(entry, "approvalMode", AcApprovalMode);
-        SetOrRemove(entry, "defaultModel", AcDefaultModel);
-        SetOrRemove(entry, "spawnMode", AcSpawnMode);
-        entry["mcpServers"] = Lines(AcMcpServers);
-        agents[id] = entry;
+        var approvalMode = AcApprovalMode;
+        var defaultModel = AcDefaultModel;
+        var spawnMode = AcSpawnMode;
+        var mcpServers = Lines(AcMcpServers);
+        _agentsConfig.Update(root =>
+        {
+            if (root["agents"] is not JsonObject agents)
+            {
+                agents = new JsonObject();
+                root["agents"] = agents;
+            }
+            var entry = agents[id] as JsonObject ?? new JsonObject();
+            entry["command"] = command;
+            entry["args"] = args.DeepClone();
+            entry["env"] = env.DeepClone();
+            SetOrRemove(entry, "approvalMode", approvalMode);
+            SetOrRemove(entry, "defaultModel", defaultModel);
+            SetOrRemove(entry, "spawnMode", spawnMode);
+            entry["mcpServers"] = mcpServers.DeepClone();
+            agents[id] = entry;
+        });
 
-        _agentsConfig.Save();
-        AgentConfigStatus = $"已保存 agents.{id}（{_agentsConfig.FilePath}）";
-        AddAction($"agent 配置已保存：{id}", "setting", "agents.json 已写回");
+        if (_agentsConfig.Save())
+        {
+            AgentConfigStatus = $"已保存 agents.{id}（{_agentsConfig.FilePath}）";
+            AddAction($"agent 配置已保存：{id}", "setting", "agents.json 已写回");
+        }
+        else
+        {
+            AgentConfigStatus = $"配置未写盘：{_agentsConfig.SaveFailureText}";
+            AddAction($"agent 配置未写盘：{id}", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"agent 配置未写盘（{id}）：{_agentsConfig.SaveFailureText}", "setting");
+        }
         InitAgents();
         LoadAgentConfigs();
 
@@ -258,10 +276,21 @@ public partial class MainWindowViewModel
             AgentConfigStatus = $"agents.json 里没有 {id}";
             return;
         }
-        agents.Remove(id);
-        _agentsConfig.Save();
-        AgentConfigStatus = $"已删除 agents.{id}";
-        AddAction($"agent 配置已删除：{id}", "setting", "agents.json 已写回");
+        _agentsConfig.Update(root =>
+        {
+            if (root["agents"] is JsonObject current) current.Remove(id);
+        });
+        if (_agentsConfig.Save())
+        {
+            AgentConfigStatus = $"已删除 agents.{id}";
+            AddAction($"agent 配置已删除：{id}", "setting", "agents.json 已写回");
+        }
+        else
+        {
+            AgentConfigStatus = $"配置未写盘：{_agentsConfig.SaveFailureText}";
+            AddAction($"agent 配置删除未写盘：{id}", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"agent 配置删除未写盘（{id}）：{_agentsConfig.SaveFailureText}", "setting");
+        }
         InitAgents();
         LoadAgentConfigs();
     }
@@ -349,7 +378,8 @@ public partial class MainWindowViewModel
             _logLevel = normalized;
             OnPropertyChanged();
             _agentsConfig.Set(JsonValue.Create(normalized), "log", "level");
-            try { _agentsConfig.Save(); } catch (Exception) { /* 只读配置目录时保持内存态 */ }
+            if (!_agentsConfig.Save())
+                AddLog($"日志级别未写盘：{_agentsConfig.SaveFailureText}", "setting");
         }
     }
 
@@ -406,8 +436,15 @@ public partial class MainWindowViewModel
         _agentsConfig.Set(JsonValue.Create(ChromeFontSize), "ui", "chromeFontSize");
         _agentsConfig.Set(JsonValue.Create(MonoFontSize), "ui", "monoFontSize");
         _agentsConfig.Set(JsonValue.Create(ThoughtFontSize), "ui", "thoughtFontSize");
-        _agentsConfig.Save();
-        AddAction("字体已应用并写回 agents.json（ui 段）", "setting", "字体设置已保存");
+        if (_agentsConfig.Save())
+        {
+            AddAction("字体已应用并写回 agents.json（ui 段）", "setting", "字体设置已保存");
+        }
+        else
+        {
+            AddAction("字体已应用但未写盘", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"字体设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        }
     }
 
     // ── 终端外观 / 行为（R2/R5）：coax-terminal.json，与 agents.json 解耦 ──
@@ -483,7 +520,7 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void ApplyTerminalAppearance()
     {
-        TerminalSettings.Apply(TerminalFontFamily, TerminalFontSize, TerminalLineHeight,
+        var saved = TerminalSettings.Apply(TerminalFontFamily, TerminalFontSize, TerminalLineHeight,
             TerminalMinContrast, TerminalCloseConfirm, TerminalSettings.DefaultProfileId,
             TerminalIgnoreBracketedPaste, TerminalPasteWarning, TerminalBellDuration,
             TerminalRightClickBehavior, TerminalCursorStyle, TerminalCursorBlink,
@@ -493,17 +530,32 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(TerminalSettingsSummary));
         OnPropertyChanged(nameof(TerminalProfileSummary));
         OnPropertyChanged(nameof(DefaultTerminalProfileName));
-        AddAction("终端设置已写回 coax-terminal.json（外观 / 行为 / 光标）", "setting",
-            "终端设置已保存");
+        if (saved)
+        {
+            AddAction("终端设置已写回 coax-terminal.json（外观 / 行为 / 光标）", "setting",
+                "终端设置已保存");
+        }
+        else
+        {
+            AddAction("终端设置已应用但未写盘", "setting", "coax-terminal.json 写入失败（可能损坏或写锁超时）");
+            AddLog("终端设置未写盘：coax-terminal.json 写入失败", "setting");
+        }
     }
 
     /// <summary>信任当前工作区（R5）：写入 trustedWorkspaces 后，受限模式放开工作区脚本。</summary>
     [RelayCommand]
     private void TrustCurrentWorkspace()
     {
-        TerminalSettings.TrustWorkspace(Cwd);
+        if (TerminalSettings.TrustWorkspace(Cwd))
+        {
+            AddAction("已信任当前工作区", "setting", "工作区已信任");
+        }
+        else
+        {
+            AddAction("已信任当前工作区但未写盘", "setting", "coax-terminal.json 写入失败（可能损坏或写锁超时）");
+            AddLog("工作区信任状态未写盘：coax-terminal.json 写入失败", "setting");
+        }
         OnPropertyChanged(nameof(TerminalWorkspaceTrustText));
-        AddAction("已信任当前工作区", "setting", "工作区已信任");
     }
 
     /// <summary>profile 列表变化后刷新设置页摘要（探测在首次访问时执行）。</summary>
@@ -683,9 +735,16 @@ public partial class MainWindowViewModel
     {
         TerminalSnapshotEnabled = !TerminalSnapshotEnabled;
         _agentsConfig.Set(JsonValue.Create(TerminalSnapshotEnabled), "terminal", "snapshot");
-        _agentsConfig.Save();
-        AddAction($"agent 可读取当前终端：{TerminalSnapshotText}（已写回 agents.json）", "setting",
-            $"terminal.snapshot={TerminalSnapshotEnabled}");
+        if (_agentsConfig.Save())
+        {
+            AddAction($"agent 可读取当前终端：{TerminalSnapshotText}（已写回 agents.json）", "setting",
+                $"terminal.snapshot={TerminalSnapshotEnabled}");
+        }
+        else
+        {
+            AddAction("agent 可读取当前终端设置未写盘", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"terminal.snapshot 未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        }
     }
 
     [RelayCommand]
@@ -693,9 +752,16 @@ public partial class MainWindowViewModel
     {
         ShellIntegrationEnabled = !ShellIntegrationEnabled;
         _agentsConfig.Set(JsonValue.Create(ShellIntegrationEnabled), "terminal", "history");
-        _agentsConfig.Save();
-        AddAction($"OSC 133 命令历史：{ShellIntegrationText}（已写回 agents.json）", "setting",
-            $"terminal.history={ShellIntegrationEnabled}");
+        if (_agentsConfig.Save())
+        {
+            AddAction($"OSC 133 命令历史：{ShellIntegrationText}（已写回 agents.json）", "setting",
+                $"terminal.history={ShellIntegrationEnabled}");
+        }
+        else
+        {
+            AddAction("OSC 133 命令历史设置未写盘", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"terminal.history 未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        }
     }
 
     /// <summary>设置变化同步到所有驻留工作区的宿主桥（/health、白名单与分发必须同一口径）。</summary>
@@ -720,19 +786,36 @@ public partial class MainWindowViewModel
     {
         AutoContinueEnabled = enabled;
         _autoContinueConfig.Set(JsonValue.Create(enabled), "enabled");
-        _autoContinueConfig.Save();
+        var saved = _autoContinueConfig.Save();
         LoadAutoContinue();
         AutomationPanel.RefreshAutoContinue();
-        AddAction($"auto-continue {(enabled ? "开" : "关")}（已写回 {_autoContinueConfig.FilePath}）", "setting",
-            $"auto-continue 已{(enabled ? "开" : "关")}");
+        if (saved)
+        {
+            AddAction($"auto-continue {(enabled ? "开" : "关")}（已写回 {_autoContinueConfig.FilePath}）", "setting",
+                $"auto-continue 已{(enabled ? "开" : "关")}");
+        }
+        else
+        {
+            AddAction($"auto-continue {(enabled ? "开" : "关")}（未写盘）", "setting",
+                _autoContinueConfig.SaveFailureText);
+            AddLog($"auto-continue 设置未写盘：{_autoContinueConfig.SaveFailureText}", "setting");
+        }
     }
 
     [RelayCommand]
     private void ApplyWallpaper()
     {
         _agentsConfig.Set(JsonValue.Create(Math.Clamp(ImageWeight, 0, 1)), "theme", "imageWeight");
-        _agentsConfig.Save();
-        AddAction($"背景图权重 {ImageWeight:0.00}（已写回 agents.json）", "setting", $"背景图权重 {ImageWeight:0.00}");
+        if (_agentsConfig.Save())
+        {
+            AddAction($"背景图权重 {ImageWeight:0.00}（已写回 agents.json）", "setting",
+                $"背景图权重 {ImageWeight:0.00}");
+        }
+        else
+        {
+            AddAction($"背景图权重 {ImageWeight:0.00}（未写盘）", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"背景图权重未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        }
         // 权重同时决定配色插值，因此写回后重新应用一次主题。
         ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"), announce: true);
     }

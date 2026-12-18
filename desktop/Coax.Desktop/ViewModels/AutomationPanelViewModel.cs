@@ -393,8 +393,9 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private void SaveValidation()
     {
         var settings = CurrentValidation();
-        _service.SaveValidation(settings);
-        ValidationOutput = "已保存到 agents.json：" + settings;
+        ValidationOutput = _service.SaveValidation(settings)
+            ? "已保存到 agents.json：" + settings
+            : "配置未写盘：agents.json 写入失败（可能已损坏隔离或写锁超时），请检查后重试";
     }
 
     [RelayCommand]

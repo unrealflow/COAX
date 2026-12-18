@@ -1394,6 +1394,10 @@ public sealed class TodoAutopilot : IAsyncDisposable
     public JsonObject AppendCheckTool(string id, TodoCheck check)
     {
         if (ActiveIdMismatch(id) is { } gate) return gate;
+        // 命令类检查项由宿主 TaskRunner 执行，MCP 无人值守面拿不到用户授权：拒绝追加，仅允许文件类检查。
+        if (check.Kind == TodoCheckKind.Command)
+            return Error("TODO_PERMISSION_REQUIRED",
+                "命令类检查项需要用户授权：todo_append_check 只接受 fileContains 检查项");
         if (_store.Get(id) is null) return Error("TODO_UNKNOWN_ID", "没有这个 id：" + id);
         if (!_store.AppendCheck(id, check)) return Error("TODO_WRITE_FAILED", "检查项落盘失败");
         Raise();

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Threading;
 
 namespace Coax.Desktop.Services;
 
@@ -8,16 +9,26 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public static class AtomicFile
 {
+    // Windows 上 File.Move(overwrite: true) 遇到目标被其他读句柄占用时会抛
+    // UnauthorizedAccessException / IOException（轮询读 session.json 等短窗口常见）；
+    // 有界退避重试覆盖这些短窗口，最终仍失败再抛出。
+    private static readonly int[] MoveRetryDelaysMs = [10, 20, 30, 50, 80, 80, 80];
+
     public static void WriteAllText(string path, string content)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var temp = path + ".tmp-" + Guid.NewGuid().ToString("n")[..8];
-        File.WriteAllText(temp, content, new UTF8Encoding(false));
         try
         {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var bytes = new UTF8Encoding(false).GetBytes(content);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
             // 同卷 rename 是原子的：目标存在时带覆盖标记，不存在时直接换名。
-            File.Move(temp, path, overwrite: true);
+            MoveWithRetry(temp, path);
             // 回归注入：换名成功后执行一次，模拟非协作写入者把文件覆盖成无 rev / 空内容。
             var hook = AfterWriteForTest;
             AfterWriteForTest = null;
@@ -27,6 +38,23 @@ public static class AtomicFile
         {
             try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { /* 清理失败不掩盖原错误 */ }
             throw;
+        }
+    }
+
+    private static void MoveWithRetry(string temp, string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temp, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) &&
+                                       attempt < MoveRetryDelaysMs.Length)
+            {
+                Thread.Sleep(MoveRetryDelaysMs[attempt]);
+            }
         }
     }
 
@@ -92,7 +120,8 @@ public static class AtomicFile
         try
         {
             if (!File.Exists(path)) return null;
-            var target = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var target = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff") + "-" +
+                         Guid.NewGuid().ToString("n")[..8];
             File.Move(path, target, overwrite: false);
             return target;
         }

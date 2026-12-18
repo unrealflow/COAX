@@ -163,6 +163,98 @@ public sealed class CoaxCommandRegistryTests : IDisposable
     }
 
     [Fact]
+    public async Task Destructive_Without_RequiresApproval_Is_Gated_And_Audited_With_Redaction()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add);
+        registry.Register(
+            new CoaxCommandDescriptor("test.purge", "破坏性命令", "test",
+                [new("token", "string", true, "密钥")], RequiresApproval: false, Destructive: true),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+
+        var args = new JsonObject { ["token"] = "sk-secret" };
+        var denied = await registry.ExecuteAsync("test.purge", args, approved: false, CancellationToken.None);
+        Assert.False(denied.Ok);
+        Assert.Equal("PERMISSION_REQUIRED", denied.Permission);
+        Assert.Equal(0, calls);
+
+        var auto = await registry.ExecuteAsync("test.purge", args, approved: false,
+            CancellationToken.None, autoContinue: true);
+        Assert.Equal("PERMISSION_REQUIRED_AUTO", auto.Permission);
+        Assert.Equal(0, calls);
+
+        var approved = await registry.ExecuteAsync("test.purge", args, approved: true, CancellationToken.None);
+        Assert.True(approved.Ok);
+        Assert.Equal(1, calls);
+
+        Assert.Equal(3, audit.Count);
+        Assert.Contains("denied=true", audit[0]);
+        Assert.Contains("reason=destructive", audit[0]);
+        Assert.Contains("approved=False", audit[0]);
+        Assert.Contains("auto=False", audit[0]);
+        Assert.Contains("<redacted>", audit[0]);
+        Assert.DoesNotContain("sk-secret", audit[0]);
+        Assert.Contains("auto=True", audit[1]);
+        Assert.Contains("ok=True", audit[2]);
+        Assert.Contains("approved=True", audit[2]);
+    }
+
+    [Fact]
+    public async Task Validation_Runs_Before_Destructive_Gate()
+    {
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());
+        registry.Register(
+            new CoaxCommandDescriptor("test.purge", "破坏性命令", "test",
+                [new("id", "string", true, "目标")], RequiresApproval: true, Destructive: true),
+            (_, _) => Task.FromResult(CoaxCommandResult.Success()));
+
+        var result = await registry.ExecuteAsync("test.purge", new JsonObject(), approved: false,
+            CancellationToken.None);
+        Assert.Equal("MISSING_PARAM: id", result.Error);
+        Assert.Null(result.Permission);
+    }
+
+    [Fact]
+    public async Task ApprovalPredicate_Gates_Runtime_Condition_And_Audits()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add);
+        registry.Register(
+            new CoaxCommandDescriptor("test.conditional", "条件审批", "test",
+                [new("danger", "bool", true, "是否危险")], RequiresApproval: false, Destructive: false),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            },
+            args => args["danger"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag);
+
+        var denied = await registry.ExecuteAsync("test.conditional",
+            new JsonObject { ["danger"] = true }, approved: false, CancellationToken.None);
+        Assert.Equal("PERMISSION_REQUIRED", denied.Permission);
+        Assert.Equal(0, calls);
+        Assert.Contains("reason=argument_requires_approval", Assert.Single(audit));
+        Assert.Contains("denied=true", audit[0]);
+
+        var allowed = await registry.ExecuteAsync("test.conditional",
+            new JsonObject { ["danger"] = false }, approved: false, CancellationToken.None);
+        Assert.True(allowed.Ok);
+        Assert.Equal(1, calls);
+
+        var approved = await registry.ExecuteAsync("test.conditional",
+            new JsonObject { ["danger"] = true }, approved: true, CancellationToken.None);
+        Assert.True(approved.Ok);
+        Assert.Equal(2, calls);
+        Assert.Equal(3, audit.Count);
+    }
+
+    [Fact]
     public void P0_Registration_Only_Exposes_Free_Commands()
     {
         var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());

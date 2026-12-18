@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.Services;
@@ -23,12 +24,14 @@ public sealed record CoaxCommandDescriptor(
     bool RequiresApproval,
     bool Destructive);
 
-/// <summary>登记表统一返回：<c>{ok,data?,error?,permission?}</c>。</summary>
-public sealed record CoaxCommandResult(bool Ok, JsonNode? Data, string? Error, string? Permission)
+/// <summary>登记表统一返回：<c>{ok,data?,error?,message?,permission?}</c>。</summary>
+public sealed record CoaxCommandResult(bool Ok, JsonNode? Data, string? Error, string? Permission,
+    string? Message = null)
 {
     public static CoaxCommandResult Success(JsonNode? data = null) => new(true, data, null, null);
 
-    public static CoaxCommandResult Failure(string error) => new(false, null, error, null);
+    public static CoaxCommandResult Failure(string error, string? message = null) =>
+        new(false, null, error, null, message);
 
     public static CoaxCommandResult PermissionRequired(string permission) => new(false, null, null, permission);
 
@@ -37,6 +40,7 @@ public sealed record CoaxCommandResult(bool Ok, JsonNode? Data, string? Error, s
         var json = new JsonObject { ["ok"] = Ok };
         if (Data is not null) json["data"] = Data.DeepClone();
         if (Error is not null) json["error"] = Error;
+        if (Message is not null) json["message"] = Message;
         if (Permission is not null) json["permission"] = Permission;
         return json;
     }
@@ -48,7 +52,9 @@ public sealed record CoaxCommandResult(bool Ok, JsonNode? Data, string? Error, s
 /// </summary>
 public sealed class CoaxCommandRegistry
 {
-    private sealed record Entry(CoaxCommandDescriptor Descriptor, Func<JsonObject, CancellationToken, Task<CoaxCommandResult>> Handler);
+    private sealed record Entry(CoaxCommandDescriptor Descriptor,
+        Func<JsonObject, CancellationToken, Task<CoaxCommandResult>> Handler,
+        Func<JsonObject, bool>? ApprovalPredicate = null);
 
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly IUiDispatcher _ui;
@@ -61,11 +67,13 @@ public sealed class CoaxCommandRegistry
     }
 
     /// <summary>登记一条命令；重名直接拒绝（防止两处实现漂移）。</summary>
-    public void Register(CoaxCommandDescriptor descriptor, Func<JsonObject, CancellationToken, Task<CoaxCommandResult>> handler)
+    /// <param name="approvalPredicate">可选的运行时审批谓词（在 UI 线程求值）：返回 true 表示本次参数需要用户授权。</param>
+    public void Register(CoaxCommandDescriptor descriptor, Func<JsonObject, CancellationToken, Task<CoaxCommandResult>> handler,
+        Func<JsonObject, bool>? approvalPredicate = null)
     {
         if (string.IsNullOrWhiteSpace(descriptor.Name))
             throw new ArgumentException("命令名不能为空", nameof(descriptor));
-        if (!_entries.TryAdd(descriptor.Name, new Entry(descriptor, handler)))
+        if (!_entries.TryAdd(descriptor.Name, new Entry(descriptor, handler, approvalPredicate)))
             throw new InvalidOperationException("命令已登记：" + descriptor.Name);
     }
 
@@ -95,15 +103,41 @@ public sealed class CoaxCommandRegistry
         if (Validate(entry.Descriptor, args) is { } validation)
             return CoaxCommandResult.Failure(validation);
 
-        if (entry.Descriptor.RequiresApproval && !approved)
+        var payload = args?.DeepClone() as JsonObject ?? new JsonObject();
+
+        // 门禁：RequiresApproval 或 Destructive 任一为真即需审批；自动化命令类参数走运行时谓词。
+        var approvalReason = entry.Descriptor.RequiresApproval ? "requires_approval"
+            : entry.Descriptor.Destructive ? "destructive"
+            : null;
+        if (approvalReason is null && entry.ApprovalPredicate is not null && !approved)
+        {
+            var predicate = entry.ApprovalPredicate;
+            bool needsApproval;
+            try
+            {
+                needsApproval = await _ui.InvokeAsync(() => predicate(payload)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // 谓词查询目标失败时按需要授权处理（fail-closed）。
+                needsApproval = true;
+            }
+            if (needsApproval)
+                approvalReason = "argument_requires_approval";
+        }
+        if (approvalReason is not null && !approved)
+        {
+            _audit?.Invoke($"coax.command name={entry.Descriptor.Name} " +
+                           $"args={Summarize(args)} ok=False denied=true reason={approvalReason} " +
+                           $"approved={approved} auto={autoContinue}");
             return CoaxCommandResult.PermissionRequired(
                 autoContinue ? "PERMISSION_REQUIRED_AUTO" : "PERMISSION_REQUIRED");
+        }
 
         var clock = Stopwatch.StartNew();
         CoaxCommandResult result;
         try
         {
-            var payload = args?.DeepClone() as JsonObject ?? new JsonObject();
             result = await _ui.InvokeAsync(() => entry.Handler(payload, ct)).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -111,7 +145,8 @@ public sealed class CoaxCommandRegistry
             result = CoaxCommandResult.Failure("EXEC_FAILED: " + ex.Message);
         }
         _audit?.Invoke($"coax.command name={entry.Descriptor.Name} " +
-                       $"args={Summarize(args)} ok={result.Ok} ms={clock.ElapsedMilliseconds}");
+                       $"args={Summarize(args)} ok={result.Ok} approved={approved} auto={autoContinue} " +
+                       $"ms={clock.ElapsedMilliseconds}");
         return result;
     }
 
@@ -331,7 +366,7 @@ public sealed class CoaxCommandRegistry
                 var order = args["order"] is JsonValue o && o.TryGetValue<int>(out var orderNumber) ? orderNumber : (int?)null;
                 return ToResult(await SuperagentTools.CreateTodoCoreAsync(host, workspace, title, body, acceptance,
                     checksJson, order, ct).ConfigureAwait(false));
-            });
+            }, args => ChecksJsonNeedsApproval(Text(args, "checksJson")));
 
         registry.Register(
             new CoaxCommandDescriptor("automation.list", "只读列出自动作业（不返回 prompt/task/script 正文）", "automation",
@@ -386,7 +421,7 @@ public sealed class CoaxCommandRegistry
                 return ToResult(await SuperagentTools.CreateAutomationCoreAsync(host, workspace, name, prompt, kind,
                     cron, enabled, channels, Text(args, "action"), Text(args, "targetJobId"),
                     Bool(args, "targetEnabled"), AutomationFields(args), ct).ConfigureAwait(false));
-            });
+            }, args => AutomationCreateNeedsApproval(host, args));
     }
 
     // ───────────────────────────── P1：免费命令面（B2） ─────────────────────────────
@@ -448,7 +483,7 @@ public sealed class CoaxCommandRegistry
                 [
                     new("workspace", "string", true, "会话所属工作区"),
                     new("sessionId", "string", true, "ACP sessionId"),
-                ], RequiresApproval: false, Destructive: true),
+                ], RequiresApproval: true, Destructive: true),
             async (args, _) => ToResult(await host.SessionDeleteAsync(
                 Text(args, "workspace")!, Text(args, "sessionId")!).ConfigureAwait(false)));
 
@@ -527,14 +562,14 @@ public sealed class CoaxCommandRegistry
                 Input: Text(args, "input"), ReuseSession: Bool(args, "reuseSession"),
                 MissedRunGraceMinutes: Int(args, "missedRunGraceMinutes"), RunAgent: Bool(args, "runAgent"),
                 AgentPrompt: Text(args, "agentPrompt"), AgentTimeoutMs: Int(args, "agentTimeoutMs")))
-                .ConfigureAwait(false)));
+                .ConfigureAwait(false)), args => AutomationEditNeedsApproval(host, args));
 
         registry.Register(
             new CoaxCommandDescriptor("automation.delete", "删除自动化作业", "automation",
                 [
                     new("id", "string", true, "作业 id"),
                     new("workspace", "string", false, "作业所属工作区"),
-                ], RequiresApproval: false, Destructive: true),
+                ], RequiresApproval: true, Destructive: true),
             async (args, _) => ToResult(await host.AutomationDeleteAsync(
                 Text(args, "id")!, Text(args, "workspace")).ConfigureAwait(false)));
 
@@ -546,7 +581,8 @@ public sealed class CoaxCommandRegistry
                     new("enabled", "bool", true, "true 启用 / false 停用"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, _) => ToResult(await host.AutomationSetEnabledAsync(
-                Text(args, "id")!, Text(args, "workspace"), Bool(args, "enabled")!.Value).ConfigureAwait(false)));
+                Text(args, "id")!, Text(args, "workspace"), Bool(args, "enabled")!.Value).ConfigureAwait(false)),
+            args => Bool(args, "enabled") == true && AutomationJobNeedsApproval(host, args));
 
         registry.Register(
             new CoaxCommandDescriptor("automation.run", "立即触发一次自动化作业（不改下次计划）", "automation",
@@ -555,7 +591,8 @@ public sealed class CoaxCommandRegistry
                     new("workspace", "string", false, "作业所属工作区"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, _) => ToResult(await host.AutomationRunAsync(
-                Text(args, "id")!, Text(args, "workspace")).ConfigureAwait(false)));
+                Text(args, "id")!, Text(args, "workspace")).ConfigureAwait(false)),
+            args => AutomationJobNeedsApproval(host, args));
 
         registry.Register(
             new CoaxCommandDescriptor("automation.validate", "校验自动化作业字段（不落盘）", "automation",
@@ -688,7 +725,7 @@ public sealed class CoaxCommandRegistry
                 [
                     new("name", "string", true, "脚本名"),
                     new("workspace", "string", false, "工作区（默认当前）"),
-                ], RequiresApproval: false, Destructive: true),
+                ], RequiresApproval: true, Destructive: true),
             (args, _) => Task.FromResult(ToResult(host.WorkflowDelete(
                 Text(args, "workspace"), Text(args, "name")!))));
 
@@ -723,7 +760,8 @@ public sealed class CoaxCommandRegistry
                     new("summary", "string", false, "完成说明（写入事件与摘要）"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, ct) => ToResult(await host.TodoCompleteAsync(
-                Text(args, "workspace")!, Text(args, "id")!, Text(args, "summary"), ct).ConfigureAwait(false)));
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "summary"), ct).ConfigureAwait(false)),
+            args => TodoCompleteNeedsApproval(host, args));
 
         registry.Register(
             new CoaxCommandDescriptor("todo.edit", "编辑 TODO（省略字段保持原值）", "todo",
@@ -738,12 +776,13 @@ public sealed class CoaxCommandRegistry
                 ], RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.TodoEdit(
                 Text(args, "workspace")!, Text(args, "id")!, Text(args, "title"), Text(args, "body"),
-                Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))));
+                Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))),
+            args => ChecksJsonNeedsApproval(Text(args, "checksJson")));
 
         registry.Register(
             new CoaxCommandDescriptor("todo.delete", "删除 TODO（任意状态，含已完成 / 待做 / 阻塞）", "todo",
                 [new("workspace", "string", true, "工作区"), new("id", "string", true, "TODO id")],
-                RequiresApproval: false, Destructive: true),
+                RequiresApproval: true, Destructive: true),
             (args, _) => Task.FromResult(ToResult(host.TodoDelete(
                 Text(args, "workspace")!, Text(args, "id")!))));
 
@@ -844,7 +883,7 @@ public sealed class CoaxCommandRegistry
                 [
                     new("file", "string", false, "文件路径（默认第一条未决变更）"),
                     new("index", "int", false, "hunk 序号（从 0 开始）"),
-                ], RequiresApproval: false, Destructive: true),
+                ], RequiresApproval: true, Destructive: true),
             async (args, _) => ToResult(await host.ChatRejectHunkAsync(Text(args, "file"), Int(args, "index"))
                 .ConfigureAwait(false)));
 
@@ -883,6 +922,78 @@ public sealed class CoaxCommandRegistry
     private static int? Int(JsonObject args, string name) =>
         args[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
+    /// <summary>automation.create / edit 携带命令类字段（script / precheck / task）时需要用户授权。</summary>
+    private static bool AutomationCommandFieldsNeedApproval(JsonObject args) =>
+        !string.IsNullOrWhiteSpace(Text(args, "script")) ||
+        !string.IsNullOrWhiteSpace(Text(args, "precheck")) ||
+        !string.IsNullOrWhiteSpace(Text(args, "task"));
+
+    /// <summary>todo.create / edit 的 checksJson 含命令类检查项（kind=command）时需要用户授权。</summary>
+    private static bool ChecksJsonNeedsApproval(string? checksJson)
+    {
+        if (string.IsNullOrWhiteSpace(checksJson)) return false;
+        return SuperagentChecks.TryParse(checksJson, out var checks, out _) &&
+               checks.Any(check => check.Kind == TodoCheckKind.Command);
+    }
+
+    /// <summary>
+    /// todo.complete 命中命令类检查项的条目时需要用户授权（宿主会执行这些命令）。
+    /// 查不到条目 / 返回形状异常时 fail-closed；与 <c>TodoStore.CheckFromJson</c> 一致，非 <c>fileContains</c> 即按命令类处理。
+    /// </summary>
+    private static bool TodoCompleteNeedsApproval(ISuperagentCommandHost host, JsonObject args)
+    {
+        var workspace = Text(args, "workspace");
+        var id = Text(args, "id");
+        if (string.IsNullOrWhiteSpace(workspace) || string.IsNullOrWhiteSpace(id)) return true;
+        var outcome = host.TodoGet(workspace, id);
+        if (outcome.Error is not null || outcome.Data is not JsonObject data) return true;
+        if (data["checks"] is not JsonArray checks) return true;
+        foreach (var node in checks)
+        {
+            if (node is not JsonObject check) return true;
+            if (!string.Equals(Text(check, "kind"), "fileContains", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>automation.create 携带命令类字段，或 action=jobToggle 目标作业是命令类时需授权。</summary>
+    private static bool AutomationCreateNeedsApproval(ISuperagentToolHost host, JsonObject args)
+    {
+        if (AutomationCommandFieldsNeedApproval(args)) return true;
+        if (!string.Equals(Text(args, "action")?.Trim(), "jobToggle", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var targetId = Text(args, "targetJobId")?.Trim();
+        if (string.IsNullOrWhiteSpace(targetId)) return false;
+        var target = host.SuperagentListAutomations()
+            .FirstOrDefault(job => string.Equals(job.Id, targetId, StringComparison.Ordinal));
+        // 查不到目标作业按需授权处理（fail-closed）：handler 本就拒绝无效目标，这里不静默放行。
+        return target is null || CronJobNeedsApproval(target);
+    }
+
+    /// <summary>automation.edit 写入命令类字段，或目标作业本身是命令类（改 enabled / target / cron 等）时需授权。</summary>
+    private static bool AutomationEditNeedsApproval(ISuperagentCommandHost host, JsonObject args) =>
+        AutomationCommandFieldsNeedApproval(args) || AutomationJobNeedsApproval(host, args);
+
+    /// <summary>automation.run / enable / edit 命中的作业是命令类（script / precheck / task 任一非空）时需要用户授权。</summary>
+    private static bool AutomationJobNeedsApproval(ISuperagentCommandHost host, JsonObject args)
+    {
+        var id = Text(args, "id");
+        if (string.IsNullOrWhiteSpace(id)) return true;
+        var outcome = host.AutomationGet(id, Text(args, "workspace"));
+        // 查不到作业时 fail-closed（返回 true），避免两处查找语义分叉时静默开门。
+        if (outcome.Error is not null || outcome.Data is not JsonObject data) return true;
+        return NonEmptyString(data["script"]) || NonEmptyString(data["precheck"]) || NonEmptyString(data["task"]);
+    }
+
+    private static bool CronJobNeedsApproval(CronJob job) =>
+        !string.IsNullOrWhiteSpace(job.Script) ||
+        !string.IsNullOrWhiteSpace(job.Precheck) ||
+        !string.IsNullOrWhiteSpace(job.Task);
+
+    private static bool NonEmptyString(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text);
+
     /// <summary>channels 参数：未传返回 null（保持原值），空数组返回空列表（清空 = 不推送）。</summary>
     private static IReadOnlyList<string>? Channels(JsonObject args) =>
         args["channels"] is JsonArray array
@@ -906,11 +1017,11 @@ public sealed class CoaxCommandRegistry
         return fields == new SuperagentAutomationFields() ? null : fields;
     }
 
-    /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。失败时保留明细 data。</summary>
+    /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。失败时保留明细 data 与可读原因。</summary>
     private static CoaxCommandResult ToResult(SuperagentOutcome outcome) =>
         outcome.Error is null
             ? CoaxCommandResult.Success(outcome.Data)
             : outcome.Data is null
-                ? CoaxCommandResult.Failure(outcome.Error)
-                : new CoaxCommandResult(false, outcome.Data, outcome.Error, null);
+                ? CoaxCommandResult.Failure(outcome.Error, outcome.Message)
+                : new CoaxCommandResult(false, outcome.Data, outcome.Error, null, outcome.Message);
 }

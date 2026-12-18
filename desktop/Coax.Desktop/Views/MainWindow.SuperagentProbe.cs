@@ -282,10 +282,24 @@ public partial class MainWindow
                     $"super={newSession.Super} wsSessions={wsSessionsBefore}->{newSession.Sessions} " +
                     $"rows={newSession.Rows} composerEnabled={newSession.Enabled}");
 
-                // ───────── SA2d：automation 能力补齐（真实注册表：create → get → edit → get → delete） ─────────
+                // ───────── SA2d：automation 能力补齐（真实注册表：门禁 + 纯 prompt 作业 create → get → edit → get → 直连清理） ─────────
+                // B0-1 后带命令字段（precheck / script / task）的 automation.create 未审批必须被拒（探针路径不得绕过门禁）；
+                // 纯 prompt 作业免审批，校验 get / edit（channels）/ get；automation.delete 现需审批（未审批被拒），
+                // 清理走探针既有的 AutomationService 直连删除（非模型可达，不放宽产品门禁）。
                 var probeAutomationId = "";
+                var probeAutomationCleaned = false;
                 try
                 {
+                    var denied = await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.create",
+                        new System.Text.Json.Nodes.JsonObject
+                        {
+                            ["workspace"] = probeWs,
+                            ["name"] = "探针命令类自动化",
+                            ["prompt"] = "探针提示词",
+                            ["scheduleKind"] = "cron",
+                            ["cron"] = "0 9 * * *",
+                            ["precheck"] = "git status --porcelain",
+                        }));
                     var created = await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.create",
                         new System.Text.Json.Nodes.JsonObject
                         {
@@ -295,7 +309,6 @@ public partial class MainWindow
                             ["scheduleKind"] = "cron",
                             ["cron"] = "0 9 * * *",
                             ["channels"] = new System.Text.Json.Nodes.JsonArray("qa", "ops"),
-                            ["precheck"] = "git status --porcelain",
                         }));
                     probeAutomationId = created.Data is System.Text.Json.Nodes.JsonObject createdData
                         ? createdData["id"]?.GetValue<string>() ?? ""
@@ -316,29 +329,41 @@ public partial class MainWindow
                         ? null
                         : await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.get",
                             new System.Text.Json.Nodes.JsonObject { ["id"] = probeAutomationId }));
-                    var detailData = detail?.Data as System.Text.Json.Nodes.JsonObject;
-                    var rereadData = reread?.Data as System.Text.Json.Nodes.JsonObject;
-                    var channels = rereadData?["channels"] as System.Text.Json.Nodes.JsonArray;
-                    var channelNames = channels?.Select(node => node?.GetValue<string>() ?? "").ToList() ?? [];
-                    Check("SA2d/automation-detail",
-                        created.Ok && detail is { Ok: true } && edited is { Ok: true } && reread is { Ok: true } &&
-                        detailData?["prompt"]?.GetValue<string>() == "探针提示词" &&
-                        detailData?["precheck"]?.GetValue<string>() == "git status --porcelain" &&
-                        channelNames is ["ops"] &&
-                        rereadData?["prompt"]?.GetValue<string>() == "探针提示词",
-                        $"created={created.Ok}/{probeAutomationId} edit={edited?.Ok} " +
-                        $"getPrompt='{detailData?["prompt"]?.GetValue<string>()}' " +
-                        $"channels=[{string.Join(',', channelNames)}]");
-                }
-                finally
-                {
-                    if (probeAutomationId.Length > 0)
-                        await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.delete",
+                    var deleteDenied = probeAutomationId.Length == 0
+                        ? null
+                        : await Task.Run(() => vm.ProbeSuperagentDoAsync("automation.delete",
                             new System.Text.Json.Nodes.JsonObject
                             {
                                 ["id"] = probeAutomationId,
                                 ["workspace"] = probeWs,
                             }));
+                    var detailData = detail?.Data as System.Text.Json.Nodes.JsonObject;
+                    var rereadData = reread?.Data as System.Text.Json.Nodes.JsonObject;
+                    var channels = rereadData?["channels"] as System.Text.Json.Nodes.JsonArray;
+                    var channelNames = channels?.Select(node => node?.GetValue<string>() ?? "").ToList() ?? [];
+                    var directDeleted = probeAutomationId.Length > 0 &&
+                        await Dispatcher.UIThread.InvokeAsync(() => AutomationService.DeleteJob(probeAutomationId, probeWs));
+                    if (directDeleted) probeAutomationCleaned = true;
+                    Check("SA2d/automation-detail",
+                        !denied.Ok && denied.Permission == "PERMISSION_REQUIRED" &&
+                        created.Ok && detail is { Ok: true } && edited is { Ok: true } && reread is { Ok: true } &&
+                        detailData?["prompt"]?.GetValue<string>() == "探针提示词" &&
+                        detailData?["precheck"] is null &&
+                        channelNames is ["ops"] &&
+                        rereadData?["prompt"]?.GetValue<string>() == "探针提示词" &&
+                        deleteDenied is { Ok: false, Permission: "PERMISSION_REQUIRED" } &&
+                        directDeleted,
+                        $"denied={denied.Ok}/{denied.Permission ?? denied.Error ?? "none"} " +
+                        $"created={created.Ok}/{probeAutomationId} edit={edited?.Ok} " +
+                        $"getPrompt='{detailData?["prompt"]?.GetValue<string>()}' " +
+                        $"channels=[{string.Join(',', channelNames)}] " +
+                        $"deleteDenied={deleteDenied?.Ok}/{deleteDenied?.Permission ?? deleteDenied?.Error ?? "none"} " +
+                        $"directDeleted={directDeleted}");
+                }
+                finally
+                {
+                    if (!probeAutomationCleaned && probeAutomationId.Length > 0)
+                        await Dispatcher.UIThread.InvokeAsync(() => AutomationService.DeleteJob(probeAutomationId, probeWs));
                 }
 
             // ───────── SA3：草稿不串 ─────────

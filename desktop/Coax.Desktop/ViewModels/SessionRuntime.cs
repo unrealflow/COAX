@@ -910,7 +910,83 @@ public sealed class SessionRuntime
     /// </summary>
     public ObservableCollection<QueuedMessage> Queue { get; } = [];
 
-    public bool Busy { get; set; }
+    private readonly object _turnGate = new();
+    private bool _turnBusy;
+    private long _turnToken;
+
+    /// <summary>
+    /// 本会话是否正在跑回合；与回合槽是同一状态（原子占用 / 释放）。
+    /// 外部写点用于释放 / 恢复槽：同值写入是 no-op，不推进代次，避免切表面快照等写入使在途回合令牌失效。
+    /// </summary>
+    public bool Busy
+    {
+        get
+        {
+            lock (_turnGate) return _turnBusy;
+        }
+        set
+        {
+            lock (_turnGate)
+            {
+                if (_turnBusy == value) return;
+                _turnBusy = value;
+                _turnToken++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 原子占用回合槽：空闲返回 true 并给出本代令牌；已占用（含重连 / 宿主回合）返回 false。
+    /// 令牌用于 owner 校验：外部释放（<see cref="Busy"/> = false）或后继回合换代后，
+    /// 旧回合的 <see cref="EndTurn(long)"/> 不会清掉别人的槽。
+    /// </summary>
+    public bool TryBeginTurn(out long token)
+    {
+        lock (_turnGate)
+        {
+            if (_turnBusy)
+            {
+                token = 0;
+                return false;
+            }
+            _turnBusy = true;
+            token = ++_turnToken;
+            return true;
+        }
+    }
+
+    /// <summary>兼容入口：只占槽不要令牌。</summary>
+    public bool TryBeginTurn() => TryBeginTurn(out _);
+
+    /// <summary>只释放自己那一代令牌占用的回合槽（幂等）。</summary>
+    public bool EndTurn(long token)
+    {
+        lock (_turnGate)
+        {
+            if (!_turnBusy || token == 0 || _turnToken != token) return false;
+            _turnBusy = false;
+            _turnToken++;
+            return true;
+        }
+    }
+
+    /// <summary>外部 / 兼容释放入口：直接释放回合槽并使在途令牌失效；返回此前是否处于占用状态。</summary>
+    public bool EndTurn()
+    {
+        lock (_turnGate)
+        {
+            var was = _turnBusy;
+            _turnBusy = false;
+            _turnToken++;
+            return was;
+        }
+    }
+
+    /// <summary>
+    /// 测试缝：替换真实 ACP prompt 调用，仅 <c>Coax.Desktop.Tests</c>（InternalsVisibleTo）可见；
+    /// 生产与 AOT 路径恒为 null，走真实 <c>session.PromptAsync</c>，避免为测试抽取额外接口。
+    /// </summary>
+    internal Func<IReadOnlyList<JsonObject>, CancellationToken, Task<GrokPromptResult>>? PromptOverride { get; set; }
 
     /// <summary>本会话自己的输入草稿：切标签 / 切工作区时随会话换回，A 的未发送文字不会落到 B。</summary>
     public string DraftText { get; set; } = "";

@@ -627,9 +627,10 @@ public sealed class HostToolBridge : IAsyncDisposable
         {
             if (ProfileCatalog.Find(id) is null)
                 throw new AcpException($"tab profile: unknown profile {id}", "NOT_FOUND");
-            TerminalSettings.Apply(TerminalSettings.FontFamily, TerminalSettings.FontSize,
-                TerminalSettings.LineHeight, TerminalSettings.MinContrast, TerminalSettings.CloseConfirm,
-                defaultProfileId: id);
+            if (!TerminalSettings.Apply(TerminalSettings.FontFamily, TerminalSettings.FontSize,
+                    TerminalSettings.LineHeight, TerminalSettings.MinContrast, TerminalSettings.CloseConfirm,
+                    defaultProfileId: id))
+                throw new AcpException($"tab profile: 配置未写盘（coax-terminal.json）", "WRITE_FAILED");
         }
         return new JsonObject
         {

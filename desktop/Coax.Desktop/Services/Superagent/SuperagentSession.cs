@@ -672,6 +672,7 @@ public sealed class SuperagentSession
         builder.AppendLine("- memory_* 只读 Grok memory-v2（global / 指定工作区）；记忆是历史上下文，" +
                            "采信前用当前仓库或会话证据核对。");
         builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
+        builder.AppendLine("- coax_do 返回 PERMISSION_REQUIRED / PERMISSION_REQUIRED_AUTO 时，改为请用户在界面执行，不要重试。");
         // 全局行为约定（~/.chatacp/AGENT.md）：system 只在播种时发送，改动在新会话或换模型后生效。
         var instructions = SuperagentInstructions.Load(_log);
         if (instructions.Length > 0)

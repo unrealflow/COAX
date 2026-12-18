@@ -51,6 +51,9 @@ public sealed class GrokSessionOptions
 
     public bool TerminalBridgeEnabled { get; init; } = true;
 
+    /// <summary>反向终端桥显式 shell 策略：默认关闭，<c>shell=true</c> 被拒绝（按 argv 直接执行）。</summary>
+    public bool TerminalAllowShell { get; init; }
+
     /// <summary>窗口级 agent 终端注册表；null 时 ACP 终端不产生任何 UI 条目（旧行为）。</summary>
     public IAgentTerminalSink? TerminalSink { get; init; }
 
@@ -221,6 +224,7 @@ public sealed class GrokSession : IAsyncDisposable
     private readonly Dictionary<string, PendingInteraction> _pendingInteractions =
         new(StringComparer.Ordinal);
     private readonly object _interactionGate = new();
+    private readonly CancellationTokenSource _sessionCts = new();
 
     public GrokSession(GrokSessionOptions options)
     {
@@ -246,6 +250,7 @@ public sealed class GrokSession : IAsyncDisposable
             _terminal = new GrokTerminalBridge
             {
                 Cwd = options.Cwd,
+                AllowShell = options.TerminalAllowShell,
                 Log = options.Log,
                 Sink = options.TerminalSink,
                 WorkspaceId = options.TerminalWorkspaceId,
@@ -361,7 +366,7 @@ public sealed class GrokSession : IAsyncDisposable
     /// <summary>在线会话列表变化（<c>_x.ai/sessions/changed</c>）。</summary>
     public event Action<IReadOnlyList<GrokLiveSession>>? LiveSessionsChanged;
 
-    /// <summary>权限请求（默认由 <see cref="PermissionSelector"/> 自动选允许项；仅用于 UI 展示）。</summary>
+    /// <summary>权限请求（仅用于 UI 展示；自动决策由 <see cref="PermissionSelector"/> 负责）。</summary>
     public event Action<GrokPermissionRequest>? PermissionRequested;
 
     public event Action<GrokFileWriteEvent>? FileWritten;
@@ -450,7 +455,7 @@ public sealed class GrokSession : IAsyncDisposable
 
     // ───────────────────────────── 可替换策略 ─────────────────────────────
 
-    /// <summary>权限选择器：返回 optionId；null 视为拒绝。默认按 allow_once → allow_always → 首项。</summary>
+    /// <summary>权限选择器：返回 optionId；null 视为拒绝。未接线时默认拒绝（返回 cancelled）。</summary>
     public Func<GrokPermissionRequest, Task<string?>>? PermissionSelector { get; set; }
 
     /// <summary>elicitation 应答；默认拒绝（桌面版后续接表单 UI）。</summary>
@@ -1650,6 +1655,7 @@ public sealed class GrokSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _intentionalStop = true;
+        try { _sessionCts.Cancel(); } catch { /* disposed */ }
         var reconnectCts = _reconnectCts;
         _reconnectCts = null;
         try { reconnectCts?.Cancel(); } catch { /* disposed */ }
@@ -1659,6 +1665,7 @@ public sealed class GrokSession : IAsyncDisposable
         try { await _client.DisposeAsync().ConfigureAwait(false); }
         catch { /* 进程已退出 */ }
         if (_terminal is not null) await _terminal.DisposeAsync().ConfigureAwait(false);
+        try { _sessionCts.Dispose(); } catch { /* disposed */ }
         await _transcript.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -1908,7 +1915,7 @@ public sealed class GrokSession : IAsyncDisposable
             case GrokProtocol.TerminalRelease:
                 if (_terminal is null)
                     throw new AcpException($"terminal bridge disabled; cannot serve {method}");
-                return await _terminal.HandleAsync(method, p, CancellationToken.None).ConfigureAwait(false);
+                return await _terminal.HandleAsync(method, p, _sessionCts.Token).ConfigureAwait(false);
 
             case GrokProtocol.SessionRequestPermission:
             {
@@ -1916,9 +1923,10 @@ public sealed class GrokSession : IAsyncDisposable
                 return await RunInteractionAsync(request.ToolCallId, async () =>
                 {
                     Safe(() => PermissionRequested?.Invoke(request), "PermissionRequested");
-                    var optionId = PermissionSelector is not null
-                        ? await PermissionSelector(request).ConfigureAwait(false)
-                        : DefaultPermissionChoice(request);
+                    var selector = PermissionSelector;
+                    var optionId = selector is not null
+                        ? await selector(request).ConfigureAwait(false)
+                        : null;
                     return new JsonObject
                     {
                         ["outcome"] = optionId is null
@@ -1958,17 +1966,6 @@ public sealed class GrokSession : IAsyncDisposable
                 }
                 throw new AcpException($"method not found: {method}", rpcCode: -32601);
         }
-    }
-
-    private static string? DefaultPermissionChoice(GrokPermissionRequest request)
-    {
-        foreach (var kind in new[] { "allow_once", "allow_always" })
-        {
-            var hit = request.Options.FirstOrDefault(o =>
-                string.Equals(o.Kind, kind, StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) return hit.OptionId;
-        }
-        return request.Options.Count > 0 ? request.Options[0].OptionId : null;
     }
 
     private void Emit(string message)

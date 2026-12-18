@@ -68,6 +68,18 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
     }
 
     [Fact]
+    public void Capture_Does_Not_Override_Runtime_Busy()
+    {
+        var runtime = NewRuntime("session-a", "会话 A");
+        Assert.True(runtime.TryBeginTurn(out var token));
+        SuperSurfaceRouting.Capture(runtime, new SurfaceSnapshot(
+            "草稿", true, "就绪", "会话 A", "ready", "", false, "会话 A", null));
+        Assert.True(runtime.Busy);
+        Assert.True(runtime.EndTurn(token));
+        Assert.False(runtime.Busy);
+    }
+
+    [Fact]
     public void Unread_Accumulates_Off_Surface_And_Clears_On_Surface()
     {
         var runtime = NewRuntime("super", "Super agent", superagent: true);

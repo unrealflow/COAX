@@ -30,29 +30,29 @@ public static class SuperagentPolicy
             Trim(config.GetString(SuperagentSettings.Section, "reasoningEffort")));
     }
 
-    /// <summary>写自动拉起开关。</summary>
-    public static void SaveEnabled(bool enabled)
+    /// <summary>写自动拉起开关；写盘失败返回 false。</summary>
+    public static bool SaveEnabled(bool enabled)
     {
         var config = SharedConfig.Agents;
         config.Set(JsonValue.Create(enabled), SuperagentSettings.Section, "enabled");
-        config.Save();
+        return config.Save();
     }
 
-    /// <summary>写当前选择的模型 <c>Key</c>（<c>&lt;identityBaseUrl&gt;|&lt;modelId&gt;</c>），下一轮生效。</summary>
-    public static void SaveModel(string key)
+    /// <summary>写当前选择的模型 <c>Key</c>（<c>&lt;identityBaseUrl&gt;|&lt;modelId&gt;</c>），下一轮生效；写盘失败返回 false。</summary>
+    public static bool SaveModel(string key)
     {
         var config = SharedConfig.Agents;
         config.Set(JsonValue.Create(key), SuperagentSettings.Section, "model");
-        config.Save();
+        return config.Save();
     }
 
-    /// <summary>写 Super agent 的推理强度档位（<see cref="SuperagentReasoningEfforts"/> 的 id），重启后恢复。</summary>
-    public static void SaveEffort(string effortId)
+    /// <summary>写 Super agent 的推理强度档位（<see cref="SuperagentReasoningEfforts"/> 的 id），重启后恢复；写盘失败返回 false。</summary>
+    public static bool SaveEffort(string effortId)
     {
         var config = SharedConfig.Agents;
         config.Set(JsonValue.Create(SuperagentReasoningEfforts.NormalizeId(effortId)),
             SuperagentSettings.Section, "reasoningEffort");
-        config.Save();
+        return config.Save();
     }
 
     private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

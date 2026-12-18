@@ -622,9 +622,9 @@ public sealed class McpBridge : IAsyncDisposable
                 ("id", "string", "TODO id", true),
                 ("reason", "string", "阻塞原因", true),
                 ("need", "string", "需要人做什么", false))),
-            ("todo_append_check", "建议一条机器可核对的检查项（只会让完成更难）。仅当前进行中的项。", Schema(
+            ("todo_append_check", "建议一条机器可核对的文件检查项（只会让完成更难）；命令类检查项需用户授权，MCP 面拒绝追加。仅当前进行中的项。", Schema(
                 ("id", "string", "TODO id", true),
-                ("check", "object", "{kind: command|fileContains, command?, expectExit?, path?, pattern?, expect?}", true)))),
+                ("check", "object", "{kind: fileContains, path?, pattern?, expect?}", true)))),
 
         _ => new JsonArray(),
     };

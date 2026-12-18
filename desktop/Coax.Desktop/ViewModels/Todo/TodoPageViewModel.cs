@@ -912,7 +912,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         }
         try
         {
-            TodoPolicy.Save(current with
+            if (!TodoPolicy.Save(current with
             {
                 Enabled = SettingsEnabled,
                 IdleMinutes = idle,
@@ -922,7 +922,11 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 SessionModel = string.IsNullOrWhiteSpace(SettingsSessionModel) ? null : SettingsSessionModel.Trim(),
                 AgentPreset = string.IsNullOrWhiteSpace(SettingsAgentPreset) ? null : SettingsAgentPreset.Trim(),
                 QuietHours = TodoPolicy.NormalizeQuietHours(SettingsQuietHours),
-            });
+            }))
+            {
+                SettingsError = "配置未写盘：agents.json 写入失败（文件损坏已隔离或写锁超时）";
+                return;
+            }
         }
         catch (Exception ex)
         {

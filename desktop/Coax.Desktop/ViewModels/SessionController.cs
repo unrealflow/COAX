@@ -43,6 +43,7 @@ public sealed class SessionController
 
     private readonly ISessionControllerHost _host;
     private int _flushScheduled;
+    private int _draining;
     private bool _backlogWarned;
     private long _lastFlushTick;
 
@@ -524,11 +525,20 @@ public sealed class SessionController
     /// <paramref name="revisionEligible"/> 为 false 的是宿主自己注入的通知（编排汇总 / 返工要求），
     /// 不计入「真实用户回合」序号，编排细调不会把它误当成用户补充。
     /// </summary>
-    public async Task SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null,
-        bool revisionEligible = true, bool reviewChain = false)
+    public Task<bool> SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null,
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false) =>
+        SendCoreAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued);
+
+    /// <summary>
+    /// 返回值表示消息已被消费 / 处理（可出队），不保证开启回合：空消息与图片超预算已结算返回 true，
+    /// 排队 / 占用 / 重连返回 false（<paramref name="alreadyQueued"/> 为真时不重复入队）。
+    /// </summary>
+    private async Task<bool> SendCoreAsync(string text, bool autoContinue, IReadOnlyList<ImageAttachment>? images,
+        bool revisionEligible, bool reviewChain, bool alreadyQueued)
     {
         images ??= [];
-        if (text.Length == 0 && images.Count == 0) return;
+        // 空消息无事可做：视为已消费（返回 true），避免排空把队首留成死循环。
+        if (text.Length == 0 && images.Count == 0) return true;
         var runtime = Runtime;
         // 合计预算在构建 prompt 之前拦：base64 会把体积放大 4/3，闸门必须按原始字节算。
         if (images.Count > 0)
@@ -537,97 +547,144 @@ public sealed class SessionController
             if (total > MaxTotalImageBytes)
             {
                 _host.OnImagesRejected(runtime, text, images, total, MaxTotalImageBytes);
-                return;
+                // 图片超预算已由 OnImagesRejected 结算：视为已消费，排空据此出队丢弃，不保留队首死循环。
+                return true;
             }
         }
         var session = runtime.Session!;
-        string? stopReason = null;
-        var ok = false;
-        var outcomeKind = TurnOutcomeKind.Completed;
-        Exception? failure = null;
-        var turnSeq = 0;
         // 重连窗口也算忙碌：消息进队列，等 LeaderReconnected 后再排空，
         // 不会把 prompt 打进退避 / session/load 期间的旧通道（ChatACP §5.6）。
         if ((runtime.Busy || session.IsRecovering) && !autoContinue)
         {
-            _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
-            return;
+            if (!alreadyQueued)
+                _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
+            return false;
         }
-        // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
-        // 计数挂在会话上：后台会话续跑、切标签、切工作区都不影响别的会话。
-        if (!autoContinue)
+        // 第一个 await 之前原子占用回合槽：并发连发 / 排空 / 宿主回合只有一个能进入。
+        if (!runtime.TryBeginTurn(out var slotToken))
         {
-            runtime.AutoContinues = 0;
-            // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
-            // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
-            await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
-            // 新的发送链从零开始；auto-continue 的续跑沿用链首的标记。
-            runtime.ReviewChainPending = false;
+            if (!autoContinue)
+            {
+                if (!alreadyQueued)
+                    _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
+            }
+            else
+            {
+                _host.PostAgentLog($"[turn] {runtime.LocalId} 自动续跑被占用中的回合拒绝");
+            }
+            return false;
         }
-        // 这一回合结束时是否驱动复核捕获：真实用户回合，或复核回路自己注入的返工回合。
-        // auto-continue 回合本身不触发，但从可复核回合开始的链要在链尾结算。
-        runtime.ReviewChainPending |= ReviewChainPolicy.CapturesReview(autoContinue, revisionEligible, reviewChain);
-        // 真正开回合时才占号：忙碌排队的消息在排空时重新走这里。
-        if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
 
-        _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
-        AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+        var chainEnded = false;
         try
         {
-            // ACP content blocks：文本 + 每张图一个 {type:"image",mimeType,data}。
-            var blocks = new List<JsonObject>();
-            if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
-            foreach (var image in images) blocks.Add(image.ToBlock());
-            var result = await session.PromptAsync(blocks).ConfigureAwait(false);
-            _host.OnTurnCompleted(runtime, result);
-            stopReason = result.StopReason;
-            ok = TurnOutcome.Classify(result.StopReason) == TurnOutcomeKind.Completed;
-            // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
-            decision = _host.AutoContinueEnabled
-                ? _host.DecideAutoContinue(runtime, result.StopReason)
-                : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
-            _host.LogAutoContinue(decision);
-        }
-        catch (Exception ex)
-        {
-            failure = ex;
-            outcomeKind = ex is OperationCanceledException ? TurnOutcomeKind.Cancelled : TurnOutcomeKind.Failed;
-            _host.OnTurnFailed(runtime, ex);
-            stopReason = ex.Message;
+            while (true)
+            {
+                string? stopReason = null;
+                var ok = false;
+                var outcomeKind = TurnOutcomeKind.Completed;
+                Exception? failure = null;
+                var turnSeq = 0;
+                // 用户发起的回合重置续跑计数；auto-continue 自身的续跑沿用计数（上限由配置 maxConsecutive 兜）。
+                // 计数挂在会话上：后台会话续跑、切标签、切工作区都不影响别的会话。
+                if (!autoContinue)
+                {
+                    runtime.AutoContinues = 0;
+                    // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
+                    // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
+                    await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
+                    // 新的发送链从零开始；auto-continue 的续跑沿用链首的标记。
+                    runtime.ReviewChainPending = false;
+                }
+                // 这一回合结束时是否驱动复核捕获：真实用户回合，或复核回路自己注入的返工回合。
+                // auto-continue 回合本身不触发，但从可复核回合开始的链要在链尾结算。
+                runtime.ReviewChainPending |= ReviewChainPolicy.CapturesReview(autoContinue, revisionEligible, reviewChain);
+                // 真正开回合时才占号：忙碌排队的消息在排空时重新走这里。
+                if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
+
+                if (_ui.CheckAccess())
+                    _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
+                else
+                    await _ui.InvokeAsync(() => _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
+                        .ConfigureAwait(false);
+                AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+                try
+                {
+                    // ACP content blocks：文本 + 每张图一个 {type:"image",mimeType,data}。
+                    var blocks = new List<JsonObject>();
+                    if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+                    foreach (var image in images) blocks.Add(image.ToBlock());
+                    var result = runtime.PromptOverride is { } promptOverride
+                        ? await promptOverride(blocks, CancellationToken.None).ConfigureAwait(false)
+                        : await session.PromptAsync(blocks).ConfigureAwait(false);
+                    _host.OnTurnCompleted(runtime, result);
+                    stopReason = result.StopReason;
+                    ok = TurnOutcome.Classify(result.StopReason) == TurnOutcomeKind.Completed;
+                    // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
+                    decision = _host.AutoContinueEnabled
+                        ? _host.DecideAutoContinue(runtime, result.StopReason)
+                        : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
+                    _host.LogAutoContinue(decision);
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    outcomeKind = ex is OperationCanceledException ? TurnOutcomeKind.Cancelled : TurnOutcomeKind.Failed;
+                    _host.OnTurnFailed(runtime, ex);
+                    stopReason = ex.Message;
+                }
+                finally
+                {
+                    // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
+                    _host.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
+                        new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
+                    await _host.RefreshBillingAsync(session).ConfigureAwait(false);
+                    if (turnSeq > 0)
+                    {
+                        // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
+                        var agentText = runtime.AssistantRow?.Text
+                                        ?? (runtime.TurnAssistantText.Length > 0
+                                            ? runtime.TurnAssistantText
+                                            : runtime.TurnAssistant.ToString());
+                        NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
+                        // 成功真实用户回合：把 Primary 输出交给本工作区的 turn 作业（失败回合不触发）。
+                        if (ok)
+                        {
+                            await _ui.InvokeAsync(() => _host.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                if (decision.Continue && decision.Prompt is { Length: > 0 } prompt)
+                {
+                    runtime.AutoContinues++;
+                    _host.LogAutoContinueAttempt(runtime.AutoContinues, prompt);
+                    // 续跑显式投递给原会话：后台完成的任务继续跑完自己的一串续跑，切视图不改变归属。
+                    // 续跑是宿主回合，不是用户补充：不占用户回合号，也不能被编排细调采纳；
+                    // 链内不释放回合槽，由链尾统一释放后再 OnTurnIdle 排空。
+                    text = prompt;
+                    autoContinue = true;
+                    images = [];
+                    revisionEligible = false;
+                    reviewChain = false;
+                    continue;
+                }
+
+                // 链结束：先清链级标记，链尾释放槽后再让 OnTurnIdle 排空。
+                runtime.ReviewChainPending = false;
+                chainEnded = true;
+                return true;
+            }
         }
         finally
         {
-            runtime.Busy = false;
-            // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
-            _host.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
-                new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
-            await _host.RefreshBillingAsync(session).ConfigureAwait(false);
-            if (turnSeq > 0)
-            {
-                // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
-                var agentText = runtime.AssistantRow?.Text
-                                ?? (runtime.TurnAssistantText.Length > 0
-                                    ? runtime.TurnAssistantText
-                                    : runtime.TurnAssistant.ToString());
-                NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
-                // 成功真实用户回合：把 Primary 输出交给本工作区的 turn 作业（失败回合不触发）。
-                if (ok) _host.OnPrimaryTurnCompleted(runtime, agentText, turnSeq);
-            }
-        }
-
-        if (decision.Continue && decision.Prompt is { Length: > 0 } prompt)
-        {
-            runtime.AutoContinues++;
-            _host.LogAutoContinueAttempt(runtime.AutoContinues, prompt);
-            // 续跑显式投递给原会话：后台完成的任务继续跑完自己的一串续跑，切视图不改变归属。
-            // 续跑是宿主回合，不是用户补充：不占用户回合号，也不能被编排细调采纳。
-            await SendAsync(prompt, autoContinue: true, revisionEligible: false).ConfigureAwait(false);
-        }
-        else
-        {
-            // 链结束：先清链级标记，再让 OnTurnIdle 排空（OnTurnEnded 已按值取走本次结果）。
-            runtime.ReviewChainPending = false;
-            _host.OnTurnIdle(runtime);
+            if (!runtime.EndTurn(slotToken))
+                _host.PostAgentLog($"[turn] {runtime.LocalId} 回合槽已被外部释放或换代，跳过令牌释放");
+            // 槽释放后按运行时 Busy 刷新界面忙碌态：链因异常提前退出（chainEnded=false）不触发
+            // OnTurnIdle，也要收口 OnTurnEnded 在持槽期间读到的忙碌态。
+            _host.OnTurnBusyChanged(runtime);
+            if (chainEnded) _host.OnTurnIdle(runtime);
         }
     }
 
@@ -647,106 +704,128 @@ public sealed class SessionController
         // leader 重连拥有连接期间，宿主回合先等它收敛（ChatACP ensureReady）。
         if (runtime.Session!.LeaderUnavailable || runtime.Session!.HostUnavailable)
             return new HostTurnResult(false, null, "连接恢复失败，会话不可用", false);
-        if (runtime.Session!.IsRecovering)
-        {
-            try { await runtime.Session!.WaitForReconnectAsync(ct).ConfigureAwait(true); }
-            catch (OperationCanceledException) { return new HostTurnResult(false, null, "已取消", true); }
-            if (!runtime.Session!.IsLeaderAttached || runtime.Session!.LeaderUnavailable)
-                return new HostTurnResult(false, null, "leader 重连失败，会话不可用", false);
-        }
-        if (runtime.Busy) return new HostTurnResult(false, null, "PRIMARY_BUSY", false);
-
-        runtime.Busy = true;
-        runtime.SuppressAssistantOutput = hideOutput;
-        runtime.Rows.Add(new SystemRow(label));
-        if (promptVisible)
-        {
-            // 与手动发送同一个用户行入口；注入不写输入历史、不清草稿、不自动钉底。
-            _host.OnSendBegin(runtime, text, [], 0, revisionEligible: false,
-                recordInput: false, pinBottom: false);
-        }
-        else
-        {
-            runtime.AssistantRow?.FinalizeStreaming();
-            runtime.AssistantRow = null;
-            runtime.ThoughtRow = null;
-            runtime.ToolRows.Clear();
-            runtime.TurnAssistantText = "";
-            runtime.TurnAssistant.Clear();
-            runtime.StatusPill = "工作中";
-            runtime.StatusText = "工作中";
-            runtime.StatusState = "running";
-            if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
-        }
-
-        // 宿主回合同样拍基线：Undo 只回退本回合的写盘。
-        await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
-
-        using var cancel = ct.Register(() => _ = runtime.Session!.CancelAsync());
-        var kind = TurnOutcomeKind.Completed;
-        string? error = null;
-        string? reply = null;
-        HostTurnResult result;
+        // 与 SendAsync 共用同一回合槽：第一个 await 之前原子占用。
+        if (!runtime.TryBeginTurn(out var slotToken))
+            return new HostTurnResult(false, null, "PRIMARY_BUSY", false);
+        var slotEnded = false;
         try
         {
-            var blocks = new List<JsonObject> { new() { ["type"] = "text", ["text"] = text } };
-            var prompt = await runtime.Session!.PromptAsync(blocks).ConfigureAwait(true);
-            reply = runtime.AssistantRow?.Text ?? runtime.TurnAssistant.ToString();
-            if (ct.IsCancellationRequested)
+            if (runtime.Session!.IsRecovering)
             {
-                kind = TurnOutcomeKind.Cancelled;
-                error = "已取消";
-                result = new HostTurnResult(false, reply, error, true);
+                try { await runtime.Session!.WaitForReconnectAsync(ct).ConfigureAwait(true); }
+                catch (OperationCanceledException) { return new HostTurnResult(false, null, "已取消", true); }
+                if (!runtime.Session!.IsLeaderAttached || runtime.Session!.LeaderUnavailable)
+                    return new HostTurnResult(false, null, "leader 重连失败，会话不可用", false);
+            }
+
+            runtime.SuppressAssistantOutput = hideOutput;
+            runtime.Rows.Add(new SystemRow(label));
+            if (promptVisible)
+            {
+                // 与手动发送同一个用户行入口；注入不写输入历史、不清草稿、不自动钉底。
+                _host.OnSendBegin(runtime, text, [], 0, revisionEligible: false,
+                    recordInput: false, pinBottom: false);
             }
             else
             {
-                // 取消 / 报错的 stopReason 也是正常 RPC 返回：必须按终态结算，不能一律 Ok=true。
-                kind = TurnOutcome.Classify(prompt.StopReason);
-                switch (kind)
+                runtime.AssistantRow?.FinalizeStreaming();
+                runtime.AssistantRow = null;
+                runtime.ThoughtRow = null;
+                runtime.ToolRows.Clear();
+                runtime.TurnAssistantText = "";
+                runtime.TurnAssistant.Clear();
+                runtime.StatusPill = "工作中";
+                runtime.StatusText = "工作中";
+                runtime.StatusState = "running";
+                if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+            }
+
+            // 宿主回合同样拍基线：Undo 只回退本回合的写盘。
+            await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
+
+            using var cancel = ct.Register(() => _ = runtime.Session!.CancelAsync());
+            var kind = TurnOutcomeKind.Completed;
+            string? error = null;
+            string? reply = null;
+            HostTurnResult result;
+            try
+            {
+                var blocks = new List<JsonObject> { new() { ["type"] = "text", ["text"] = text } };
+                var prompt = runtime.PromptOverride is { } promptOverride
+                    ? await promptOverride(blocks, ct).ConfigureAwait(true)
+                    : await runtime.Session!.PromptAsync(blocks).ConfigureAwait(true);
+                reply = runtime.AssistantRow?.Text ?? runtime.TurnAssistant.ToString();
+                if (ct.IsCancellationRequested)
                 {
-                    case TurnOutcomeKind.Completed:
-                        result = new HostTurnResult(true, reply, null, false);
-                        break;
-                    case TurnOutcomeKind.Cancelled:
-                        error = "已取消（" + (prompt.StopReason ?? "cancelled") + "）";
-                        result = new HostTurnResult(false, reply, error, true);
-                        break;
-                    default:
-                        error = prompt.StopReason ?? "error";
-                        runtime.Rows.Add(new ErrorRow("回合失败：" + error));
-                        runtime.StatusState = "error";
-                        runtime.StatusPill = "错误";
-                        runtime.StatusText = "回合失败：" + error;
-                        result = new HostTurnResult(false, reply, error, false);
-                        break;
+                    kind = TurnOutcomeKind.Cancelled;
+                    error = "已取消";
+                    result = new HostTurnResult(false, reply, error, true);
+                }
+                else
+                {
+                    // 取消 / 报错的 stopReason 也是正常 RPC 返回：必须按终态结算，不能一律 Ok=true。
+                    kind = TurnOutcome.Classify(prompt.StopReason);
+                    switch (kind)
+                    {
+                        case TurnOutcomeKind.Completed:
+                            result = new HostTurnResult(true, reply, null, false);
+                            break;
+                        case TurnOutcomeKind.Cancelled:
+                            error = "已取消（" + (prompt.StopReason ?? "cancelled") + "）";
+                            result = new HostTurnResult(false, reply, error, true);
+                            break;
+                        default:
+                            error = prompt.StopReason ?? "error";
+                            runtime.Rows.Add(new ErrorRow("回合失败：" + error));
+                            runtime.StatusState = "error";
+                            runtime.StatusPill = "错误";
+                            runtime.StatusText = "回合失败：" + error;
+                            result = new HostTurnResult(false, reply, error, false);
+                            break;
+                    }
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            kind = TurnOutcomeKind.Cancelled;
-            error = "已取消";
-            result = new HostTurnResult(false, null, error, true);
-        }
-        catch (Exception ex)
-        {
-            kind = TurnOutcomeKind.Failed;
-            error = ex.Message;
-            runtime.Rows.Add(new ErrorRow(ex.Message));
-            runtime.StatusState = "error";
-            runtime.StatusPill = "错误";
-            runtime.StatusText = "回合失败：" + ex.Message;
-            result = new HostTurnResult(false, null, error, false);
+            catch (OperationCanceledException)
+            {
+                kind = TurnOutcomeKind.Cancelled;
+                error = "已取消";
+                result = new HostTurnResult(false, null, error, true);
+            }
+            catch (Exception ex)
+            {
+                kind = TurnOutcomeKind.Failed;
+                error = ex.Message;
+                runtime.Rows.Add(new ErrorRow(ex.Message));
+                runtime.StatusState = "error";
+                runtime.StatusPill = "错误";
+                runtime.StatusText = "回合失败：" + ex.Message;
+                result = new HostTurnResult(false, null, error, false);
+            }
+            finally
+            {
+                runtime.SuppressAssistantOutput = false;
+                if (!runtime.EndTurn(slotToken))
+                    _host.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
+                slotEnded = true;
+                _host.OnTurnEnded(runtime, false, 0, new TurnEndedInfo(kind, error, reply, Host: true));
+                await _host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
+                _host.OnTurnIdle(runtime);
+            }
+            return result;
         }
         finally
         {
-            runtime.SuppressAssistantOutput = false;
-            runtime.Busy = false;
-            _host.OnTurnEnded(runtime, false, 0, new TurnEndedInfo(kind, error, reply, Host: true));
-            await _host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
-            _host.OnTurnIdle(runtime);
+            // 早期返回（取消失败 / 重连失败 / 准备阶段异常）也要释放回合槽；
+            // 内层已释放 / 已检查过时不再重复调用（避免把幂等第二次释放误报为令牌失效），
+            // 且不会清掉 OnTurnIdle 排空开启的新回合。
+            if (!slotEnded)
+            {
+                if (!runtime.EndTurn(slotToken))
+                    _host.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
+                // 早期退出（重连 / 准备阶段异常）也要按已释放的槽刷新界面忙碌态。
+                _host.OnTurnBusyChanged(runtime);
+            }
         }
-        return result;
     }
 
     // ───────────────────────────── 更新与回放 ─────────────────────────────
@@ -980,29 +1059,73 @@ public sealed class SessionController
     /// </summary>
     public async Task DrainQueueAsync()
     {
-        while (!Runtime.Busy && Runtime.Queue.Count > 0)
+        // 单飞：同一会话同时只有一个排空循环；已有循环在跑时本次触发直接返回。
+        if (Interlocked.CompareExchange(ref _draining, 1, 0) != 0) return;
+        try
         {
-            // 重连窗口里先等它收敛，再发排队的消息（LeaderReconnected 也会再触发一次排空）。
-            if (Runtime.Session!.IsRecovering)
+            var runtime = Runtime;
+            while (true)
             {
-                try { await Runtime.Session!.WaitForReconnectAsync().ConfigureAwait(false); }
+                // 队列绑定在输入栏上：读取 / 出队 / 刷新全部回到 UI 线程。
+                var next = await _ui.InvokeAsync(() =>
+                    !runtime.Busy && runtime.Queue.Count > 0 ? (QueuedMessage?)runtime.Queue[0] : null).ConfigureAwait(false);
+                if (next is null) return;
+
+                // 重连窗口里先等它收敛，再发排队的消息（LeaderReconnected 也会再触发一次排空）。
+                if (runtime.Session!.IsRecovering)
+                {
+                    try { await runtime.Session!.WaitForReconnectAsync().ConfigureAwait(false); }
+                    catch (Exception ex)
+                    {
+                        // 静默终止会让队列永远停在「排队中」：留一条可诊断记录并保留队列（审计 D-06）。
+                        var queued = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
+                        _host.PostAgentLog($"[queue] {runtime.LocalId} 等待 leader 重连失败，{queued} 条排队消息保留：" + ex.Message);
+                        return;
+                    }
+                    if (runtime.Session!.LeaderUnavailable)
+                    {
+                        var queued = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
+                        _host.PostAgentLog($"[queue] {runtime.LocalId} leader 重连失败，{queued} 条排队消息保留在队列里");
+                        return;
+                    }
+                    continue;
+                }
+
+                bool started;
+                try
+                {
+                    started = await _host.SendQueuedAsync(runtime, next).ConfigureAwait(false);
+                }
                 catch (Exception ex)
                 {
-                    // 静默终止会让队列永远停在「排队中」：留一条可诊断记录并保留队列（审计 D-06）。
-                    _host.PostAgentLog($"[queue] {Runtime.LocalId} 等待 leader 重连失败，{Runtime.Queue.Count} 条排队消息保留：" + ex.Message);
+                    // 发送失败：消息留在队首，记日志后等待下一次触发重试。
+                    _host.PostAgentLog($"[queue] {runtime.LocalId} 发送排队消息失败，消息保留在队首：" + ex.Message);
                     return;
                 }
-                if (Runtime.Session!.LeaderUnavailable)
+                if (!started)
                 {
-                    _host.PostAgentLog($"[queue] {Runtime.LocalId} leader 重连失败，{Runtime.Queue.Count} 条排队消息保留在队列里");
+                    // 忙碌 / 重连竞态：消息仍在队首（alreadyQueued 不重复入队），等下一次触发重试。
+                    var pending = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
+                    _host.PostAgentLog(
+                        $"[queue] {runtime.LocalId} 排空未开启回合（忙碌或重连），{pending} 条排队消息保留在队首");
                     return;
                 }
-                continue;
+
+                // 消息已被消费 / 处理后才出队（空消息 / 图片超预算结算同样返回 true，避免队首死循环）；
+                // 期间队列被替换 / 清空时按引用安全移除。
+                await _ui.InvokeAsync(() =>
+                {
+                    if (runtime.Queue.Count > 0 && ReferenceEquals(runtime.Queue[0], next))
+                        runtime.Queue.RemoveAt(0);
+                    else
+                        runtime.Queue.Remove(next);
+                    if (_host.IsActive(runtime)) _host.RefreshQueued();
+                }).ConfigureAwait(false);
             }
-            var next = Runtime.Queue[0];
-            Runtime.Queue.RemoveAt(0);
-            if (_host.IsActive(Runtime)) _host.RefreshQueued();
-            await _host.SendQueuedAsync(Runtime, next).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _draining, 0);
         }
     }
 }
@@ -1046,8 +1169,11 @@ public interface ISessionControllerHost
     /// <summary>活动会话的排队消息列表有变化。</summary>
     void RefreshQueued();
 
-    /// <summary>把一条排队消息发到它自己的会话。</summary>
-    Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message);
+    /// <summary>
+    /// 把一条排队消息发到它自己的会话；返回值表示消息已被消费 / 处理（可出队），不保证开启回合：
+    /// 空消息 / 图片超预算结算返回 true，忙碌 / 重连竞态返回 false（消息保留队首）。
+    /// </summary>
+    Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message);
 
     /// <summary>排空异常入口（日志 / 会话失败态）。</summary>
     void LogUpdateFlushError(SessionRuntime runtime, Exception ex);
@@ -1198,6 +1324,12 @@ public interface ISessionControllerHost
 
     /// <summary>没有续跑时的收尾：触发复核捕获并排空本会话队列。</summary>
     void OnTurnIdle(SessionRuntime runtime);
+
+    /// <summary>
+    /// 回合槽释放后按运行时 <see cref="SessionRuntime.Busy"/> 刷新页头忙碌态：
+    /// 链异常提前退出（不触发 <see cref="OnTurnIdle"/>）时也要把忙碌态收口，避免界面停留在忙碌。
+    /// </summary>
+    void OnTurnBusyChanged(SessionRuntime runtime);
 
     /// <summary>成功用户回合结束：把 Primary 输出交给自动化 turn 作业。</summary>
     void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq);

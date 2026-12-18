@@ -73,11 +73,12 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// 发送入口：目标会话在调用时解析（显式 target 或当前会话），回合编排归 <see cref="SessionController.SendAsync"/>。
-    /// 返回是否真正派发（忙碌入队 / 模型未配置等由各目标自己的返回值决定）。
+    /// 返回值表示消息已被消费 / 处理（可出队），不保证开启回合：空消息或图片超预算结算返回 true，
+    /// 忙碌 / 重连竞态返回 false（忙碌入队时队列保留该条，由排空重试）；模型未配置等由各目标自己的返回值决定。
     /// </summary>
     private async Task<bool> SendTextAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
-        bool revisionEligible = true, bool reviewChain = false)
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
     {
         var runtime = target ?? ChatSurface;
         if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
@@ -85,8 +86,7 @@ public partial class MainWindowViewModel
         if (runtime is null) return false;
         if (runtime.IsSuperagent) return await SendSuperagentAsync(text);
         if (runtime.Controller is not { } controller) return false;
-        await controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain);
-        return true;
+        return await controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued);
     }
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
@@ -739,9 +739,11 @@ public partial class MainWindowViewModel
         ScrollRequested?.Invoke();
     }
 
-    public async Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
+    public async Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
+        // 返回值语义见 SendTextAsync：true 表示消息已被消费 / 处理（可出队），不保证开启回合。
         await SendTextAsync(message.Text, images: message.Images, target: runtime,
-            revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain).ConfigureAwait(false);
+            revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain,
+            alreadyQueued: true).ConfigureAwait(false);
 
     /// <summary>排空异常的错误入口：记录会话与类型，门闩由控制器的 finally 释放。</summary>
     public void LogUpdateFlushError(SessionRuntime runtime, Exception ex)
@@ -1023,21 +1025,21 @@ public partial class MainWindowViewModel
         IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible,
         bool recordInput = true, bool pinBottom = true)
     {
-        // 只有真实用户回合能设复核目标：宿主注入 / 续跑落成 h{n}，不进「用户原话」回退。
-        // id 带会话标识：用户回合计号按会话自增，只用 u{seq} 会让不同会话的 u1 撞车。
-        var isUserTurn = revisionEligible && userTurnSeq > 0;
-        var messageId = isUserTurn
-            ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
-            : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq);
-        var source = isUserTurn ? UserRowSource.User : UserRowSource.Host;
-        // 只有活动会话的发送才收起当前浮层：后台会话（队列续跑 / 另一工作区）发出去的消息
-        // 不该关掉用户正在看的命令面板。
-        if (recordInput && ReferenceEquals(runtime, _activeSession)) PaletteOpen = false;
-        runtime.Busy = true;
-        runtime.TurnStamp++;
-        runtime.LastPrompt = text;
         Post(() =>
         {
+            // 只有真实用户回合能设复核目标：宿主注入 / 续跑落成 h{n}，不进「用户原话」回退。
+            // id 带会话标识：用户回合计号按会话自增，只用 u{seq} 会让不同会话的 u1 撞车。
+            var isUserTurn = revisionEligible && userTurnSeq > 0;
+            var messageId = isUserTurn
+                ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
+                : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq);
+            var source = isUserTurn ? UserRowSource.User : UserRowSource.Host;
+            // 只有活动会话的发送才收起当前浮层：后台会话（队列续跑 / 另一工作区）发出去的消息
+            // 不该关掉用户正在看的命令面板。
+            if (recordInput && ReferenceEquals(runtime, _activeSession)) PaletteOpen = false;
+            // 回合槽由 SessionController 在第一个 await 之前占用（与 runtime.Busy 同一状态），这里不再改 Busy。
+            runtime.TurnStamp++;
+            runtime.LastPrompt = text;
             if (recordInput)
             {
                 InputHistory.Remember(text);
@@ -1116,7 +1118,7 @@ public partial class MainWindowViewModel
 
     public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => Post(() =>
     {
-        runtime.Busy = false;
+        // 回合槽由 SessionController 在链尾释放（含 auto-continue 链），这里不再改 Busy。
         runtime.StatusPill = "就绪";
         runtime.StatusText = $"回合结束 ({result.StopReason}) · {result.Usage?.TotalTokens ?? 0} tokens";
         runtime.StatusState = "ready";
@@ -1157,7 +1159,6 @@ public partial class MainWindowViewModel
         runtime.StatusState = "error";
         runtime.StatusPill = "错误";
         runtime.StatusText = "回合失败：" + ex.Message;
-        runtime.Busy = false;
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         RefreshSessionTabs();
         NotifyAttention(runtime, "error");
@@ -1176,7 +1177,7 @@ public partial class MainWindowViewModel
         runtime.EnforceRowBudget();
         StartTrace.Mark($"memory.turn rows={runtime.Rows.Count} tools={runtime.ToolRows.Count} " +
                         $"chars={runtime.RowChars} trimmed={runtime.TrimmedRows}");
-        if (ReferenceEquals(runtime, ChatSurface)) IsBusy = false;
+        if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
         // 派发会话每个助手回合结束开 5 分钟观察窗（用户回合与宿主回合同一口径）。
         // 回合标识由跟踪器按会话单调编号：链内每个回合各开一窗，与 SessionRuntime.TurnSeq（链级）解耦。
         _dispatchTracker?.NoteTurnEnded(
@@ -1286,6 +1287,12 @@ public partial class MainWindowViewModel
         var pending = runtime.PendingPrimaryTurn;
         runtime.PendingPrimaryTurn = null;
         ScheduleSnapshot(runtime, pending);
+        // 回合槽已释放（或链尾结束）：以运行时 Busy 为准刷新页头忙碌态；自动继续链内
+        // OnTurnEnded 读到的 Busy 仍为真，这里在链尾释放后把它收口为 false。
+        Post(() =>
+        {
+            if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
+        });
         // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
         //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
         Post(() => OnSessionTurnEnd(runtime));
@@ -1294,8 +1301,33 @@ public partial class MainWindowViewModel
         // 别等 15 s 后的巡检；两者同一路径，避免「先收尾、后回收」把峰值又顶回去。
         // 走线程池，别让回收的同步段占住 UI 线程。
         _ = Task.Run(MemoryGuard.TrimIfHigh);
-        // 无续跑才排空队列（排空发生在 finally 的 IsBusy=false 之后；IsBusy 保护防止与续跑并发）。
-        Post(() => _ = runtime.Controller!.DrainQueueAsync());
+        // 无续跑才排空队列（排空发生在链尾释放回合槽之后；槽保护防止与续跑并发）。
+        Post(() => DrainQueueObserved(runtime));
+    }
+
+    /// <summary>回合槽释放后按运行时 Busy 刷新页头忙碌态（链异常提前退出也收口）。</summary>
+    public void OnTurnBusyChanged(SessionRuntime runtime) => Post(() =>
+    {
+        if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
+    });
+
+    /// <summary>启动排空并观察返回的任务：异常 / 取消写错误日志，避免 fire-and-forget 吞错。</summary>
+    private void DrainQueueObserved(SessionRuntime runtime)
+    {
+        var task = runtime.Controller?.DrainQueueAsync();
+        if (task is null) return;
+        _ = task.ContinueWith(t =>
+        {
+            if (t.IsFaulted)
+            {
+                Post(() => AddLog(
+                    $"[queue] {runtime.LocalId} 排空队列异常：{t.Exception?.GetBaseException().Message}", "error"));
+            }
+            else if (t.IsCanceled)
+            {
+                Post(() => AddLog($"[queue] {runtime.LocalId} 排空队列被取消", "error"));
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     public void LogAutoContinueAttempt(int count, string prompt) =>

@@ -197,7 +197,9 @@ public sealed class SuperagentTools
                 "task 与 script 至少一项即可省掉 prompt。" +
                 "action=jobToggle 时创建「启停 Primary 作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
             AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
-            AIFunctionFactory.Create(DoAsync, "coax_do", "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。"),
+            AIFunctionFactory.Create(DoAsync, "coax_do",
+                "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。" +
+                "返回 PERMISSION_REQUIRED / PERMISSION_REQUIRED_AUTO 时改为请用户在界面执行，不要重试。"),
         };
         if (SearchAvailable)
         {
@@ -684,10 +686,12 @@ public sealed class SuperagentTools
         return args;
     }
 
-    internal async Task<string> CreateTodoAsync(string workspace, string? title = null, string? body = null,
+    internal Task<string> CreateTodoAsync(string workspace, string? title = null, string? body = null,
         string? acceptance = null, string? checksJson = null, int? order = null, CancellationToken ct = default) =>
-        Render(await CreateTodoCoreAsync(_host, workspace, title, body, acceptance, checksJson, order, ct)
-            .ConfigureAwait(false));
+        // 与 coax_do("todo.create") 走同一门禁：checksJson 含命令检查项需用户授权。
+        CommandAsync("todo.create",
+            CommandArgs(("workspace", workspace), ("title", title), ("body", body), ("acceptance", acceptance),
+                ("checksJson", checksJson), ("order", order)), ct);
 
     internal static async Task<SuperagentOutcome> CreateTodoCoreAsync(ISuperagentToolHost host,
         string workspace, string? title, string? body, string? acceptance, string? checksJson, int? order,
@@ -723,11 +727,26 @@ public sealed class SuperagentTools
         string? script = null, string? task = null, string? input = null, string? precheck = null,
         CancellationToken ct = default)
     {
-        var fields = script is null && task is null && input is null && precheck is null
-            ? null
-            : new SuperagentAutomationFields(Precheck: precheck, Task: task, Script: script, Input: input);
-        return Render(await CreateAutomationCoreAsync(_host, workspace, name, prompt, scheduleKind, cron, enabled,
-            channels?.ToList(), action, targetJobId, targetEnabled, fields, ct).ConfigureAwait(false));
+        // 与 coax_do("automation.create") 走同一门禁：script / precheck / task 需用户授权。
+        var args = new JsonObject
+        {
+            ["workspace"] = workspace,
+            ["name"] = name,
+            ["prompt"] = prompt ?? "",
+            ["scheduleKind"] = scheduleKind,
+            ["enabled"] = enabled,
+        };
+        if (cron is not null) args["cron"] = cron;
+        if (channels is not null)
+            args["channels"] = new JsonArray(channels.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray());
+        if (action is not null) args["action"] = action;
+        if (targetJobId is not null) args["targetJobId"] = targetJobId;
+        if (targetEnabled is not null) args["targetEnabled"] = targetEnabled.Value;
+        if (script is not null) args["script"] = script;
+        if (task is not null) args["task"] = task;
+        if (input is not null) args["input"] = input;
+        if (precheck is not null) args["precheck"] = precheck;
+        return await CommandAsync("automation.create", args, ct).ConfigureAwait(false);
     }
 
     internal static async Task<SuperagentOutcome> CreateAutomationCoreAsync(ISuperagentToolHost host,
@@ -912,7 +931,7 @@ public sealed class SuperagentTools
                 ["name"] = descriptor.Name,
                 ["domain"] = descriptor.Domain,
                 ["description"] = descriptor.Description,
-                ["requiresApproval"] = descriptor.RequiresApproval,
+                ["requiresApproval"] = descriptor.RequiresApproval || descriptor.Destructive,
                 ["destructive"] = descriptor.Destructive,
                 ["params"] = paramArray,
             });

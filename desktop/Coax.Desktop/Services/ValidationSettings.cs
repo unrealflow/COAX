@@ -34,7 +34,7 @@ public sealed record ValidationSettings(
             Positive(cfg.GetInt("validation", "maxLogBytes"), Default.MaxLogBytes));
     }
 
-    public void Save()
+    public bool Save()
     {
         var cfg = SharedConfig.Agents;
         cfg.Set(Enabled, "validation", "enabled");
@@ -43,7 +43,7 @@ public sealed record ValidationSettings(
         cfg.Set(Script ?? "", "validation", "script");
         cfg.Set(Positive(TimeoutMs, Default.TimeoutMs), "validation", "timeoutMs");
         cfg.Set(Positive(MaxLogBytes, Default.MaxLogBytes), "validation", "maxLogBytes");
-        cfg.Save();
+        return cfg.Save();
     }
 
     /// <summary>按 source 选择执行路径；缺配置 / 未启用时返回 <c>Ok=false</c> 与原因。</summary>

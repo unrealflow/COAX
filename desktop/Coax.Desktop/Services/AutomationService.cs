@@ -223,7 +223,8 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>Validation 配置（读写 <c>agents.json</c> 的 <c>validation</c> 段）。</summary>
     public ValidationSettings LoadValidation() => ValidationSettings.Load();
 
-    public void SaveValidation(ValidationSettings settings) => settings.Save();
+    /// <summary>保存 Validation 配置；写盘失败返回 false（原因由 <see cref="SharedConfig.SaveFailureText"/> 给出）。</summary>
+    public bool SaveValidation(ValidationSettings settings) => settings.Save();
 
     /// <summary>按当前配置跑一次 Validation（source=task → tasks.json；source=script → 直接命令）。</summary>
     public Task<ValidationResult> RunValidationAsync(ValidationSettings settings) =>

@@ -258,14 +258,16 @@ public static class TurnStopScenario
             runtime.Queue.Add(new QueuedMessage(text)
                 { Images = images, RevisionEligible = revisionEligible, ReviewChain = reviewChain });
 
-        public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
+        public Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
             runtime.Controller!.SendAsync(message.Text, images: message.Images,
-                revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain);
+                revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain, alreadyQueued: true);
 
         public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) =>
             runtime.LastTurnReview = reviewChain;
 
         public void OnTurnIdle(SessionRuntime runtime) => _ = runtime.Controller?.DrainQueueAsync();
+
+        public void OnTurnBusyChanged(SessionRuntime runtime) { }
 
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) { }
 
@@ -384,6 +386,7 @@ public static class TurnStopScenario
         public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) { }
         public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
         public void OnTurnIdle(SessionRuntime runtime) { }
+        public void OnTurnBusyChanged(SessionRuntime runtime) { }
 
         public void ApplyUpdate(SessionRuntime runtime, GrokUpdate update) => throw Unsupported();
         public void RebuildDisplayWindow(SessionRuntime runtime) => throw Unsupported();
@@ -391,7 +394,7 @@ public static class TurnStopScenario
         public void FinishReplayThought(SessionRuntime runtime) => throw Unsupported();
         public void AfterReplay(SessionRuntime runtime) => throw Unsupported();
         public void RefreshQueued() => throw Unsupported();
-        public Task SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) => throw Unsupported();
+        public Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) => throw Unsupported();
         public void LogUpdateFlushError(SessionRuntime runtime, Exception ex) => throw Unsupported();
         public void LogBacklog(SessionRuntime runtime) => throw Unsupported();
         public void ClaimLeaderSession(SessionRuntime runtime) => throw Unsupported();

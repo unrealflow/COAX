@@ -578,7 +578,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             if (string.Equals(superCurrentId, superEffortId, StringComparison.Ordinal)) return;
             try
             {
-                SuperagentPolicy.SaveEffort(superEffortId);
+                if (!SuperagentPolicy.SaveEffort(superEffortId))
+                    _host.ShowToast("Super agent 推理强度配置未写盘：agents.json 写入失败");
             }
             catch (Exception ex)
             {

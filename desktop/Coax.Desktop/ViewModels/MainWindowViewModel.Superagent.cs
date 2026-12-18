@@ -381,7 +381,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             return;
         }
 
-        SuperagentPolicy.SaveModel(model.Key);
+        var saved = SuperagentPolicy.SaveModel(model.Key);
         _superSession?.RefreshModel();
         if (_superRuntime is { } runtime)
         {
@@ -400,7 +400,9 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
         SendCommand.NotifyCanExecuteChanged();
-        ShowToast($"Super agent 模型已切换为 {model.DisplayName}（下一轮生效）");
+        ShowToast(saved
+            ? $"Super agent 模型已切换为 {model.DisplayName}（下一轮生效）"
+            : $"Super agent 模型已切换为 {model.DisplayName}（配置未写盘，重启后可能恢复原值）");
     }
 
     // ───────────────────────────── ISuperagentToolHost ─────────────────────────────

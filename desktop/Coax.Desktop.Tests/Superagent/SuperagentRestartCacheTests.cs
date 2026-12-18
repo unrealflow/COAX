@@ -80,6 +80,7 @@ public sealed class SuperagentRestartCacheTests : IDisposable
             };
             var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
             return new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(storeRoot),
+                log: Collect,
                 catalog: () => [model],
                 clientFactory: _ => SuperagentClientFactory.CreateIChatClient(model, Collect));
         }
@@ -100,7 +101,17 @@ public sealed class SuperagentRestartCacheTests : IDisposable
 
         // 等落盘包含本回合的 agentSession，再模拟进程重启。
         var sessionPath = new SuperagentStore(storeRoot).SessionPath;
-        await WaitForPersistAsync(sessionPath, "measure baseline", TimeSpan.FromSeconds(10));
+        try
+        {
+            await WaitForPersistAsync(sessionPath, "measure baseline", TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException)
+        {
+            var exists = File.Exists(sessionPath);
+            var size = exists ? new FileInfo(sessionPath).Length : -1;
+            lock (logs) _output.WriteLine($"persist timeout: exists={exists} size={size} logs={string.Join(" | ", logs)}");
+            throw;
+        }
 
         var restartMark = provider.Requests.Count;
         var second = NewSession("super-b");
@@ -162,10 +173,20 @@ public sealed class SuperagentRestartCacheTests : IDisposable
         {
             try
             {
-                if (File.Exists(path) && File.ReadAllText(path).Contains(marker, StringComparison.Ordinal))
-                    return;
+                if (File.Exists(path))
+                {
+                    // 与原子替换并发：允许 Delete 共享，避免我们的读句柄挡住 File.Move 覆盖。
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    if (reader.ReadToEnd().Contains(marker, StringComparison.Ordinal))
+                        return;
+                }
             }
-            catch (IOException) { /* 写入中，下一轮再读 */ }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                /* 写入中 / 句柄竞争，下一轮再读 */
+            }
             await Task.Delay(25);
         }
         throw new TimeoutException("会话状态没有在预期时间内落盘：" + path);

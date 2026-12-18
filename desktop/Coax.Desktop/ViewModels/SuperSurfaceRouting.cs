@@ -27,7 +27,10 @@ public readonly record struct SurfaceSnapshot(
 /// </summary>
 public static class SuperSurfaceRouting
 {
-    /// <summary>离开某个表面：把输入栏 / 页头当前值写回运行时（草稿、滚动、状态、用量）。</summary>
+    /// <summary>
+    /// 离开某个表面：把输入栏 / 页头当前值写回运行时（草稿、滚动、状态、用量）。
+    /// <c>Busy</c> 由回合槽 / 运行时权威维护，快照字段只供 <see cref="Restore"/> 读取，不回写。
+    /// </summary>
     public static void Capture(SessionRuntime runtime, SurfaceSnapshot snapshot)
     {
         runtime.DraftText = snapshot.DraftText;
@@ -36,7 +39,6 @@ public static class SuperSurfaceRouting
         runtime.StatusText = snapshot.StatusText;
         runtime.StatusState = snapshot.StatusState;
         runtime.UsageText = snapshot.UsageText;
-        runtime.Busy = snapshot.Busy;
         runtime.Title = snapshot.Title;
         runtime.TurnUsage = snapshot.TurnUsage;
     }

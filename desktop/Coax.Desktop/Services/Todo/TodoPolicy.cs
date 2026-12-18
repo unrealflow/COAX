@@ -58,35 +58,29 @@ public static class TodoPolicy
             NormalizeQuietHours(config.GetString(Section, "quietHours")));
     }
 
-    /// <summary>把开关与常用数值写回 <c>agents.json</c>（只动自己这一段）。</summary>
-    public static void Save(TodoSettings settings)
+    /// <summary>把开关与常用数值写回 <c>agents.json</c>（只动自己这一段）；失败返回 false（原因见 <see cref="SharedConfig.SaveFailureText"/>）。</summary>
+    public static bool Save(TodoSettings settings)
     {
         var config = SharedConfig.Agents;
-        var root = config.Root;
-        if (root[Section] is not JsonObject block)
-        {
-            block = new JsonObject();
-            root[Section] = block;
-        }
-        block["enabled"] = settings.Enabled;
-        block["idleMinutes"] = settings.IdleMinutes;
-        block["tickSeconds"] = settings.TickSeconds;
-        block["maxTurnsPerTodo"] = settings.MaxTurnsPerTodo;
-        block["maxVerificationFailures"] = settings.MaxVerificationFailures;
-        block["maxTodosPerShift"] = settings.MaxTodosPerShift;
-        block["allowWhenLocked"] = settings.AllowWhenLocked;
-        block["allowDirtyStart"] = settings.AllowDirtyStart;
-        block["allowHostRerunCommands"] = settings.AllowHostRerunCommands;
-        block["maxPendingItems"] = settings.MaxPendingItems;
-        block["maxDoneRetained"] = settings.MaxDoneRetained;
-        block["maxBodyBytes"] = settings.MaxBodyBytes;
-        if (string.IsNullOrWhiteSpace(settings.SessionModel)) block.Remove("sessionModel");
-        else block["sessionModel"] = settings.SessionModel;
-        if (string.IsNullOrWhiteSpace(settings.AgentPreset)) block.Remove("agentPreset");
-        else block["agentPreset"] = settings.AgentPreset;
-        if (string.IsNullOrWhiteSpace(settings.QuietHours)) block.Remove("quietHours");
-        else block["quietHours"] = settings.QuietHours;
-        config.Save();
+        config.Set(JsonValue.Create(settings.Enabled), Section, "enabled");
+        config.Set(JsonValue.Create(settings.IdleMinutes), Section, "idleMinutes");
+        config.Set(JsonValue.Create(settings.TickSeconds), Section, "tickSeconds");
+        config.Set(JsonValue.Create(settings.MaxTurnsPerTodo), Section, "maxTurnsPerTodo");
+        config.Set(JsonValue.Create(settings.MaxVerificationFailures), Section, "maxVerificationFailures");
+        config.Set(JsonValue.Create(settings.MaxTodosPerShift), Section, "maxTodosPerShift");
+        config.Set(JsonValue.Create(settings.AllowWhenLocked), Section, "allowWhenLocked");
+        config.Set(JsonValue.Create(settings.AllowDirtyStart), Section, "allowDirtyStart");
+        config.Set(JsonValue.Create(settings.AllowHostRerunCommands), Section, "allowHostRerunCommands");
+        config.Set(JsonValue.Create(settings.MaxPendingItems), Section, "maxPendingItems");
+        config.Set(JsonValue.Create(settings.MaxDoneRetained), Section, "maxDoneRetained");
+        config.Set(JsonValue.Create(settings.MaxBodyBytes), Section, "maxBodyBytes");
+        if (string.IsNullOrWhiteSpace(settings.SessionModel)) config.Remove(Section, "sessionModel");
+        else config.Set(JsonValue.Create(settings.SessionModel), Section, "sessionModel");
+        if (string.IsNullOrWhiteSpace(settings.AgentPreset)) config.Remove(Section, "agentPreset");
+        else config.Set(JsonValue.Create(settings.AgentPreset), Section, "agentPreset");
+        if (string.IsNullOrWhiteSpace(settings.QuietHours)) config.Remove(Section, "quietHours");
+        else config.Set(JsonValue.Create(settings.QuietHours), Section, "quietHours");
+        return config.Save();
     }
 
     /// <summary><c>22:00-07:00</c> 这类窗口；格式不对时返回 null（视为不限）。</summary>

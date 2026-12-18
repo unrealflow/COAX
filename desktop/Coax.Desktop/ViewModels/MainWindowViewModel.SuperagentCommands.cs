@@ -943,7 +943,8 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     {
         try
         {
-            TodoPolicy.Save(TodoPolicy.Read() with { Enabled = enabled });
+            if (!TodoPolicy.Save(TodoPolicy.Read() with { Enabled = enabled }))
+                return SuperagentOutcome.Fail("TODO_WRITE_FAILED", "agents.json 写入失败（可能已损坏隔离或写锁超时）");
         }
         catch (Exception ex)
         {
