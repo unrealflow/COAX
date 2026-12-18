@@ -46,6 +46,10 @@ public sealed class SuperagentSession
     /// </summary>
     private readonly Dictionary<DateTimeOffset, TranscriptRow> _turnAnchors = new();
     private readonly object _saveGate = new();
+    private readonly object _persistQueueGate = new();
+    private readonly Queue<(string Label, Func<Task> Run)> _persistQueue = new();
+    private bool _persistPumpRunning;
+    private readonly object _ctsGate = new();
     private long _saveEpoch;
     /// <summary>对话代次：「新会话」自增；在途回合收尾时据此丢弃上一段对话的落盘。</summary>
     private int _conversationEpoch;
@@ -159,6 +163,12 @@ public sealed class SuperagentSession
     /// <summary>回合结束（完成 / 取消 / 异常）。可能在非 UI 线程触发，订阅方自行回到 UI。</summary>
     public event Action? TurnEnded;
 
+    /// <summary>最近一次串行写盘失败原因（历史 / 压缩 / 新会话）；只增不清，供 UI 与探针观察。</summary>
+    public string? LastPersistError { get; private set; }
+
+    /// <summary>串行写盘队列消费失败（回合 / 压缩 / 新会话）：参数为可直接展示的失败原因。</summary>
+    public event Action<string>? PersistFailed;
+
     public string ModelName => _model?.DisplayName ?? "";
 
     /// <summary>
@@ -167,7 +177,8 @@ public sealed class SuperagentSession
     /// </summary>
     public async Task<bool> SendAsync(string prompt, bool autoContinue = false)
     {
-        if (Busy || string.IsNullOrWhiteSpace(prompt)) return false;
+        if (string.IsNullOrWhiteSpace(prompt)) return false;
+        if (!_runtime.TryBeginTurn(out var slotToken)) return false;
         var conversation = Volatile.Read(ref _conversationEpoch);
         // 用户亲自发消息：自动继续链清零；自动继续轮不清零（同一入口由参数区分）。
         // 口径：按下发送即清零——模型未配置 / 装配失败也清零（用户确实发起了这一轮）。
@@ -177,35 +188,6 @@ public sealed class SuperagentSession
             // 复制护栏只认真实用户消息：自动继续轮不改写最近用户文本。
             LastUserText = prompt;
         }
-        if (!EnsureAgent())
-        {
-            await AppendSystemAsync(_missingCredentials
-                ? "Super agent 模型未配置或缺少凭据：在 agents.json 的 superagent.model 选择可用模型。"
-                : "Super agent 模型不可用：模型目录为空。");
-            await SetIdleAsync();
-            return false;
-        }
-        if (!await EnsureAgentSessionAsync())
-        {
-            await AppendSystemAsync("Super agent 会话状态初始化失败，请查看 Inspector 日志。");
-            await SetIdleAsync();
-            return false;
-        }
-
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
-        _tools.BeginTurn(autoContinue);
-        ResetTurnUsage();
-        await _ui.InvokeAsync(() =>
-        {
-            _runtime.Busy = true;
-            _runtime.StatusPill = "运行中";
-            _runtime.StatusText = "Super agent · " + ModelName;
-            _runtime.StatusState = "running";
-            // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
-            // 普通 ACP 会话同样保留上一回合用量；发一次消息就让输入栏环 / hover 面板归零是回归。
-        });
-        _changed?.Invoke();
 
         var reply = new StringBuilder();
         var toolCalls = new List<SuperagentStoredTool>();
@@ -259,188 +241,261 @@ public sealed class SuperagentSession
             await _ui.InvokeAsync(row.FinalizeStreaming);
         }
 
+        CancellationTokenSource? cts = null;
+        var started = false;
+        var modelUnavailable = false;
         try
         {
-            // 自动继续产生的 Super 消息折叠成一条摘要；历史仍按真实用户消息进入模型上下文。
+            if (!EnsureAgent())
+            {
+                await AppendSystemAsync(_missingCredentials
+                    ? "Super agent 模型未配置或缺少凭据：在 agents.json 的 superagent.model 选择可用模型。"
+                    : "Super agent 模型不可用：模型目录为空。");
+                modelUnavailable = true;
+                return false;
+            }
+            if (!await EnsureAgentSessionAsync())
+            {
+                await AppendSystemAsync("Super agent 会话状态初始化失败，请查看 Inspector 日志。");
+                modelUnavailable = true;
+                return false;
+            }
+
+            cts = new CancellationTokenSource();
+            lock (_ctsGate) _cts = cts;
+            var ct = cts.Token;
+            _tools.BeginTurn(autoContinue);
+            ResetTurnUsage();
             await _ui.InvokeAsync(() =>
             {
-                var row = autoContinue
-                    ? (TranscriptRow)new SystemRow("自动处理：收到派发会话的结果回报，正在跟进…")
-                    : new UserRow(prompt);
-                turnAnchor = row;
-                _runtime.Rows.Add(row);
+                // 回合槽已在入口用 TryBeginTurn 原子占用；这里只同步 UI 状态，不再写 Busy。
+                _runtime.StatusPill = "运行中";
+                _runtime.StatusText = "Super agent · " + ModelName;
+                _runtime.StatusState = "running";
+                // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
+                // 普通 ACP 会话同样保留上一回合用量；发一次消息就让输入栏环 / hover 面板归零是回归。
             });
+            _changed?.Invoke();
+            started = true;
 
-            var replay = BuildMessages(prompt);
-            if (await ShouldCompactBeforeSendAsync(replay))
+            try
             {
-                await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · 正在压缩上下文…");
-                await CompactAsync(manual: false, ct, expectedEpoch: conversation);
-                replay = BuildMessages(prompt);
-            }
-            // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
-            // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
-            seededThisTurn = _sessionNeedsSeed;
-            var requestMessages = _sessionNeedsSeed
-                ? replay
-                : BuildDeltaMessages(prompt);
-            requestSent = true;
-            // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
-            _headers.BeginTurn(_turns.Count + 1);
-            var header = _headers.Snapshot();
-            _log?.Invoke($"Super agent 回合开始：{(seededThisTurn ? "整段播种" : "增量发送")}，" +
-                         $"历史回合={_turns.Count}，session={header.SessionId} turn={header.TurnIndex}");
-            // 推理强度随运行时镜像：下拉切换后下一轮生效；启动时由 agents.json 的
-            // superagent.reasoningEffort 恢复，普通 ACP 会话不受影响。
-            var runOptions = SuperagentReasoningEfforts.CreateRunOptions(
-                _runtime.EffortId, _model?.MaxOutputTokens);
-            await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, runOptions, ct).ConfigureAwait(false))
-            {
-                if (ct.IsCancellationRequested) break;
-                foreach (var content in update.Contents)
+                // 自动继续产生的 Super 消息折叠成一条摘要；历史仍按真实用户消息进入模型上下文。
+                await _ui.InvokeAsync(() =>
                 {
-                    switch (content)
+                    var row = autoContinue
+                        ? (TranscriptRow)new SystemRow("自动处理：收到派发会话的结果回报，正在跟进…")
+                        : new UserRow(prompt);
+                    turnAnchor = row;
+                    _runtime.Rows.Add(row);
+                });
+
+                var replay = BuildMessages(prompt);
+                if (await ShouldCompactBeforeSendAsync(replay))
+                {
+                    await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · 正在压缩上下文…");
+                    await CompactAsync(manual: false, ct, expectedEpoch: conversation);
+                    replay = BuildMessages(prompt);
+                }
+                // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
+                // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
+                seededThisTurn = _sessionNeedsSeed;
+                var requestMessages = _sessionNeedsSeed
+                    ? replay
+                    : BuildDeltaMessages(prompt);
+                requestSent = true;
+                // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
+                _headers.BeginTurn(_turns.Count + 1);
+                var header = _headers.Snapshot();
+                _log?.Invoke($"Super agent 回合开始：{(seededThisTurn ? "整段播种" : "增量发送")}，" +
+                             $"历史回合={_turns.Count}，session={header.SessionId} turn={header.TurnIndex}");
+                // 推理强度随运行时镜像：下拉切换后下一轮生效；启动时由 agents.json 的
+                // superagent.reasoningEffort 恢复，普通 ACP 会话不受影响。
+                var runOptions = SuperagentReasoningEfforts.CreateRunOptions(
+                    _runtime.EffortId, _model?.MaxOutputTokens);
+                await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, runOptions, ct).ConfigureAwait(false))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    foreach (var content in update.Contents)
                     {
-                        case TextReasoningContent reasoning
-                            when !string.IsNullOrEmpty(reasoning.Text):
-                            // 思考块自成一段：后面的正文 / 工具从新行开始。
-                            AppendSegment(SuperagentSegmentKind.Thought, reasoning.Text);
-                            await CloseAssistantAsync();
-                            await _ui.InvokeAsync(() =>
-                            {
-                                if (thought is not { } row)
+                        switch (content)
+                        {
+                            case TextReasoningContent reasoning
+                                when !string.IsNullOrEmpty(reasoning.Text):
+                                // 思考块自成一段：后面的正文 / 工具从新行开始。
+                                AppendSegment(SuperagentSegmentKind.Thought, reasoning.Text);
+                                await CloseAssistantAsync();
+                                await _ui.InvokeAsync(() =>
                                 {
-                                    // 首个非空分片才建行；纯空白分片不制造空行。
-                                    if (string.IsNullOrWhiteSpace(reasoning.Text)) return;
-                                    row = new ThoughtRow(reasoning.Text);
-                                    thought = row;
-                                    _runtime.ThoughtRow = row;
-                                    _runtime.Rows.Add(row);
-                                }
-                                else
+                                    if (thought is not { } row)
+                                    {
+                                        // 首个非空分片才建行；纯空白分片不制造空行。
+                                        if (string.IsNullOrWhiteSpace(reasoning.Text)) return;
+                                        row = new ThoughtRow(reasoning.Text);
+                                        thought = row;
+                                        _runtime.ThoughtRow = row;
+                                        _runtime.Rows.Add(row);
+                                    }
+                                    else
+                                    {
+                                        row.AppendStreaming(reasoning.Text);
+                                        row.FlushStreaming();
+                                    }
+                                    _streamed?.Invoke();
+                                });
+                                break;
+                            case TextContent text when !string.IsNullOrEmpty(text.Text):
+                                reply.Append(text.Text);
+                                AppendSegment(SuperagentSegmentKind.Assistant, text.Text);
+                                await CloseThoughtAsync();
+                                await _ui.InvokeAsync(() =>
                                 {
-                                    row.AppendStreaming(reasoning.Text);
+                                    if (assistant is not { } row)
+                                    {
+                                        row = new AssistantRow("");
+                                        assistant = row;
+                                        _runtime.Rows.Add(row);
+                                    }
+                                    row.AppendStreaming(text.Text);
                                     row.FlushStreaming();
-                                }
-                                _streamed?.Invoke();
-                            });
-                            break;
-                        case TextContent text when !string.IsNullOrEmpty(text.Text):
-                            reply.Append(text.Text);
-                            AppendSegment(SuperagentSegmentKind.Assistant, text.Text);
-                            await CloseThoughtAsync();
-                            await _ui.InvokeAsync(() =>
-                            {
-                                if (assistant is not { } row)
+                                    _streamed?.Invoke();
+                                });
+                                break;
+                            case FunctionCallContent call:
+                                toolNames[call.CallId] = call.Name;
+                                toolSegments[call.CallId] = segments.Count;
+                                segments.Add(new SuperagentSegment(
+                                    SuperagentSegmentKind.Tool, string.Empty, call.Name, call.CallId));
+                                await CloseThoughtAsync();
+                                await CloseAssistantAsync();
+                                await _ui.InvokeAsync(() => AddToolRow(call));
+                                break;
+                            case FunctionResultContent result:
+                                var output = ResultText(result.Result);
+                                toolCalls.Add(new SuperagentStoredTool(
+                                    toolNames.GetValueOrDefault(result.CallId, "tool"),
+                                    Cap(output, SessionRuntime.MaxToolBodyChars)));
+                                if (toolSegments.TryGetValue(result.CallId, out var segmentIndex) &&
+                                    segmentIndex < segments.Count)
                                 {
-                                    row = new AssistantRow("");
-                                    assistant = row;
-                                    _runtime.Rows.Add(row);
+                                    segments[segmentIndex] = segments[segmentIndex] with
+                                    {
+                                        Text = Cap(output, SessionRuntime.MaxToolBodyChars),
+                                        Failed = result.Exception is not null,
+                                    };
                                 }
-                                row.AppendStreaming(text.Text);
-                                row.FlushStreaming();
-                                _streamed?.Invoke();
-                            });
-                            break;
-                        case FunctionCallContent call:
-                            toolNames[call.CallId] = call.Name;
-                            toolSegments[call.CallId] = segments.Count;
-                            segments.Add(new SuperagentSegment(
-                                SuperagentSegmentKind.Tool, string.Empty, call.Name, call.CallId));
-                            await CloseThoughtAsync();
-                            await CloseAssistantAsync();
-                            await _ui.InvokeAsync(() => AddToolRow(call));
-                            break;
-                        case FunctionResultContent result:
-                            var output = ResultText(result.Result);
-                            toolCalls.Add(new SuperagentStoredTool(
-                                toolNames.GetValueOrDefault(result.CallId, "tool"),
-                                Cap(output, SessionRuntime.MaxToolBodyChars)));
-                            if (toolSegments.TryGetValue(result.CallId, out var segmentIndex) &&
-                                segmentIndex < segments.Count)
-                            {
-                                segments[segmentIndex] = segments[segmentIndex] with
-                                {
-                                    Text = Cap(output, SessionRuntime.MaxToolBodyChars),
-                                    Failed = result.Exception is not null,
-                                };
-                            }
-                            await _ui.InvokeAsync(() => CompleteToolRow(result.CallId, output,
-                                result.Exception is not null));
-                            break;
-                        case UsageContent { Details: { } details }:
-                            CaptureUsage(details);
-                            break;
+                                await _ui.InvokeAsync(() => CompleteToolRow(result.CallId, output,
+                                    result.Exception is not null));
+                                break;
+                            case UsageContent { Details: { } details }:
+                                CaptureUsage(details);
+                                break;
+                        }
                     }
                 }
-            }
 
-            if (ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested)
+                {
+                    await AppendSystemAsync("已取消当前回合");
+                }
+            }
+            catch (OperationCanceledException)
             {
                 await AppendSystemAsync("已取消当前回合");
             }
-        }
-        catch (OperationCanceledException)
-        {
-            await AppendSystemAsync("已取消当前回合");
-        }
-        catch (Exception ex)
-        {
-            failure = ex.Message;
-            await _ui.InvokeAsync(() => _runtime.Rows.Add(new ErrorRow(ex.Message)));
-            _log?.Invoke("Super agent 回合失败：" + ex.Message);
+            catch (Exception ex)
+            {
+                failure = ex.Message;
+                await _ui.InvokeAsync(() => _runtime.Rows.Add(new ErrorRow(ex.Message)));
+                _log?.Invoke("Super agent 回合失败：" + ex.Message);
+            }
+            return true;
         }
         finally
         {
-            // 请求已交给会话（MAF 会把输入消息并入历史）：下一轮起只送新消息。
-            if (requestSent && _agentSession is not null &&
-                conversation == Volatile.Read(ref _conversationEpoch))
+            try
             {
-                if (seededThisTurn) _sentEnvironmentSnapshot = BuildEnvironmentSnapshot();
-                _sessionNeedsSeed = false;
-            }
-            // 回合结束（完成 / 取消 / 异常）都要收口当前思考与正文段。
-            await CloseThoughtAsync();
-            await CloseAssistantAsync();
-            await _ui.InvokeAsync(() =>
-            {
-                _runtime.Busy = false;
-                if (failure is null)
+                if (started)
                 {
-                    _runtime.StatusPill = "就绪";
-                    _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · 模型未配置";
-                    _runtime.StatusState = "ready";
+                    // 请求已交给会话（MAF 会把输入消息并入历史）：下一轮起只送新消息。
+                    if (requestSent && _agentSession is not null &&
+                        conversation == Volatile.Read(ref _conversationEpoch))
+                    {
+                        if (seededThisTurn) _sentEnvironmentSnapshot = BuildEnvironmentSnapshot();
+                        _sessionNeedsSeed = false;
+                    }
+                    // 回合结束（完成 / 取消 / 异常）都要收口当前思考与正文段。
+                    await CloseThoughtAsync();
+                    await CloseAssistantAsync();
                 }
-                else
+                await _ui.InvokeAsync(() =>
                 {
-                    _runtime.StatusPill = "错误";
-                    _runtime.StatusText = "Super agent · 回合失败";
-                    _runtime.StatusState = "error";
-                }
-            });
-            _cts?.Dispose();
-            _cts = null;
-            ContextUsage? turnUsage;
-            lock (_usageGate) turnUsage = _turnPersistUsage;
-            // 用户在回合收尾前点了「新会话」：上一段对话的回合不再写进新对话。
-            if (conversation == Volatile.Read(ref _conversationEpoch))
-            {
-                RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor);
-                ScheduleBackgroundCompaction(conversation);
+                    // 释放自己那一代回合槽；与状态切换在同一 UI 回调内完成。
+                    _runtime.EndTurn(slotToken);
+                    if (!started)
+                    {
+                        _runtime.StatusPill = "就绪";
+                        _runtime.StatusText = modelUnavailable
+                            ? "Super agent 模型未配置"
+                            : (Available ? "Super agent · " + ModelName : "Super agent · 模型未配置");
+                        _runtime.StatusState = "ready";
+                    }
+                    else if (failure is null)
+                    {
+                        _runtime.StatusPill = "就绪";
+                        _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · 模型未配置";
+                        _runtime.StatusState = "ready";
+                    }
+                    else
+                    {
+                        _runtime.StatusPill = "错误";
+                        _runtime.StatusText = "Super agent · 回合失败";
+                        _runtime.StatusState = "error";
+                    }
+                });
             }
-            _changed?.Invoke();
-            LastTurnEndedAt = DateTimeOffset.UtcNow;
-            try { TurnEnded?.Invoke(); }
-            catch (Exception) { /* 订阅方的失败不掩盖回合结果 */ }
+            finally
+            {
+                // UI 回调异常也必须释放回合槽，避免 Super 会话永久忙碌。
+                _runtime.EndTurn(slotToken);
+                if (cts is not null)
+                {
+                    // CTS 代次：只清 / 释放自己持有的实例；后继回合已替换 _cts 时保留它。
+                    lock (_ctsGate)
+                    {
+                        if (ReferenceEquals(_cts, cts)) _cts = null;
+                    }
+                    cts.Dispose();
+                }
+                if (started)
+                {
+                    ContextUsage? turnUsage;
+                    lock (_usageGate) turnUsage = _turnPersistUsage;
+                    // 用户在回合收尾前点了「新会话」：上一段对话的回合不再写进新对话。
+                    if (conversation == Volatile.Read(ref _conversationEpoch))
+                    {
+                        RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor);
+                        ScheduleBackgroundCompaction(conversation);
+                    }
+                    LastTurnEndedAt = DateTimeOffset.UtcNow;
+                }
+                _changed?.Invoke();
+                if (started)
+                {
+                    try { TurnEnded?.Invoke(); }
+                    catch (Exception) { /* 订阅方的失败不掩盖回合结果 */ }
+                }
+            }
         }
-        return true;
     }
 
     /// <summary>取消在途回合（Chat 停止键）。</summary>
     public void Cancel()
     {
-        try { _cts?.Cancel(); }
-        catch (Exception) { /* 已结束 */ }
+        CancellationTokenSource? cts;
+        lock (_ctsGate) cts = _cts;
+        try { cts?.Cancel(); }
+        catch (Exception) { /* 已结束或已释放 */ }
     }
 
     /// <summary>
@@ -510,18 +565,18 @@ public sealed class SuperagentSession
         });
 
         // 写一份空回合：重启后不得把上一段对话恢复回来。epoch 自增让晚到的旧快照作废。
+        // 走串行写队列并等本次写入完成，避免与在途回合写盘交错；失败由队列上报到 UI。
         var epoch = Interlocked.Increment(ref _saveEpoch);
-        try
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EnqueuePersist("新会话落盘失败", () =>
         {
             lock (_saveGate)
             {
                 if (epoch == Volatile.Read(ref _saveEpoch)) _store.SaveSession([]);
             }
-        }
-        catch (Exception ex)
-        {
-            _log?.Invoke("Super agent 新会话落盘失败：" + ex.Message);
-        }
+            return Task.CompletedTask;
+        }, done);
+        await done.Task.ConfigureAwait(false);
 
         _changed?.Invoke();
         return true;
@@ -913,18 +968,6 @@ public sealed class SuperagentSession
     private async Task AppendSystemAsync(string text) =>
         await _ui.InvokeAsync(() => _runtime.Rows.Add(new SystemRow(text)));
 
-    private async Task SetIdleAsync()
-    {
-        await _ui.InvokeAsync(() =>
-        {
-            _runtime.Busy = false;
-            _runtime.StatusPill = "就绪";
-            _runtime.StatusText = "Super agent 模型未配置";
-            _runtime.StatusState = "ready";
-        });
-        _changed?.Invoke();
-    }
-
     // ───────────────────────────── 持久化 ─────────────────────────────
 
     /// <summary>启动恢复：把历史回合、压缩卡与模型上下文还原（按预算裁剪）。</summary>
@@ -1128,25 +1171,21 @@ public sealed class SuperagentSession
         var sessionRef = _agentSession;
         var modelKey = _modelKey;
         var epoch = Interlocked.Increment(ref _saveEpoch);
-        _ = Task.Run(async () =>
+        EnqueuePersist("历史写盘失败", async () =>
         {
-            try
+            string? agentSessionJson = null;
+            if (agentRef is not null && sessionRef is not null)
             {
-                string? agentSessionJson = null;
-                if (agentRef is not null && sessionRef is not null)
-                {
-                    try { agentSessionJson = (await agentRef.SerializeSessionAsync(sessionRef)).GetRawText(); }
-                    catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
-                }
-                lock (_saveGate)
-                {
-                    // 只落最新一代快照：连续回合的旧快照晚到时不覆盖新回合。
-                    if (epoch != Volatile.Read(ref _saveEpoch)) return;
-                    if (conversation != Volatile.Read(ref _conversationEpoch)) return;
-                    _store.SaveSession(snapshot, compactions, agentSessionJson, modelKey);
-                }
+                try { agentSessionJson = (await agentRef.SerializeSessionAsync(sessionRef)).GetRawText(); }
+                catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
             }
-            catch (Exception ex) { _log?.Invoke("Super agent 历史写盘失败：" + ex.Message); }
+            lock (_saveGate)
+            {
+                // 只落最新一代快照：连续回合的旧快照晚到时不覆盖新回合。
+                if (epoch != Volatile.Read(ref _saveEpoch)) return;
+                if (conversation != Volatile.Read(ref _conversationEpoch)) return;
+                _store.SaveSession(snapshot, compactions, agentSessionJson, modelKey);
+            }
         });
     }
 
@@ -1529,25 +1568,90 @@ public sealed class SuperagentSession
             ModelKey: _modelKey,
             Conversation: Volatile.Read(ref _conversationEpoch))).ConfigureAwait(false);
         var epoch = Interlocked.Increment(ref _saveEpoch);
-        _ = Task.Run(async () =>
+        EnqueuePersist("压缩落盘失败", async () =>
         {
+            string? agentSessionJson = null;
+            if (captured.Agent is not null && captured.Session is not null)
+            {
+                try { agentSessionJson = (await captured.Agent.SerializeSessionAsync(captured.Session)).GetRawText(); }
+                catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
+            }
+            lock (_saveGate)
+            {
+                if (epoch != Volatile.Read(ref _saveEpoch)) return;
+                if (captured.Conversation != Volatile.Read(ref _conversationEpoch)) return;
+                _store.SaveSession(captured.Turns, captured.Compactions, agentSessionJson, captured.ModelKey);
+            }
+        });
+    }
+
+    // ───────────────────────────── 串行写队列 ─────────────────────────────
+
+    /// <summary>写盘任务入队（单消费者 FIFO）：回合 / 压缩 / 新会话落盘互不交错。</summary>
+    private void EnqueuePersist(string label, Func<Task> run, TaskCompletionSource? done = null)
+    {
+        lock (_persistQueueGate)
+        {
+            _persistQueue.Enqueue((label, async () =>
+            {
+                try { await run().ConfigureAwait(false); }
+                finally { done?.TrySetResult(); }
+            }));
+            if (_persistPumpRunning) return;
+            _persistPumpRunning = true;
+        }
+        _ = Task.Run(PumpPersistQueueAsync);
+    }
+
+    private async Task PumpPersistQueueAsync()
+    {
+        while (true)
+        {
+            (string Label, Func<Task> Run) item;
+            lock (_persistQueueGate)
+            {
+                if (_persistQueue.Count == 0)
+                {
+                    _persistPumpRunning = false;
+                    return;
+                }
+                item = _persistQueue.Dequeue();
+            }
             try
             {
-                string? agentSessionJson = null;
-                if (captured.Agent is not null && captured.Session is not null)
-                {
-                    try { agentSessionJson = (await captured.Agent.SerializeSessionAsync(captured.Session)).GetRawText(); }
-                    catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
-                }
-                lock (_saveGate)
-                {
-                    if (epoch != Volatile.Read(ref _saveEpoch)) return;
-                    if (captured.Conversation != Volatile.Read(ref _conversationEpoch)) return;
-                    _store.SaveSession(captured.Turns, captured.Compactions, agentSessionJson, captured.ModelKey);
-                }
+                await item.Run().ConfigureAwait(false);
             }
-            catch (Exception ex) { _log?.Invoke("Super agent 压缩落盘失败：" + ex.Message); }
-        });
+            catch (Exception ex)
+            {
+                await ReportPersistFailureAsync(item.Label, ex).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>写盘失败可见：记录状态、UI 错误行与事件；队列继续处理后续写入。</summary>
+    private async Task ReportPersistFailureAsync(string label, Exception ex)
+    {
+        var message = label + "：" + ex.Message;
+        LastPersistError = message;
+        try
+        {
+            await _ui.InvokeAsync(() =>
+            {
+                _runtime.Rows.Add(new ErrorRow(message));
+                _changed?.Invoke();
+            }).ConfigureAwait(false);
+        }
+        catch (Exception) { /* UI 已关闭 */ }
+        var handlers = PersistFailed;
+        if (handlers is not null)
+        {
+            try { handlers(message); }
+            catch (Exception) { /* 订阅方失败不影响队列 */ }
+        }
+        else
+        {
+            _log?.Invoke("Super agent " + message);
+        }
     }
 
     // ───────────────────────────── 工具 ─────────────────────────────

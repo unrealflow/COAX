@@ -116,6 +116,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             streamed: OnSuperStreamed);
         // 回合结束立刻补一次延迟派发出队尝试（设计文档 2026-12-16 §4.2）。
         _superSession.TurnEnded += OnSuperTurnEnded;
+        _superSession.PersistFailed += OnSuperPersistFailed;
         runtime.StatusText = _superSession.Available
             ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · 全局会话")
             : "Super agent · 模型未配置";
@@ -137,6 +138,18 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             return;
         }
         if (_superSurfaceActive && _superRuntime is { Busy: true, Replaying: false }) RequestFollow();
+    }
+
+    /// <summary>Super 串行写盘失败（历史 / 压缩 / 新会话）：后台队列线程回调，回 UI 线程记日志并 toast。</summary>
+    private void OnSuperPersistFailed(string message)
+    {
+        if (!_ui.CheckAccess())
+        {
+            _ui.Post(() => OnSuperPersistFailed(message));
+            return;
+        }
+        AddLog("Super agent " + message, "superagent");
+        ShowToast("Super agent " + message);
     }
 
     /// <summary>回合运行时的状态 / 忙碌变化：页头与发送键按当前表面刷新。</summary>

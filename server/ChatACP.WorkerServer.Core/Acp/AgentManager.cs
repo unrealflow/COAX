@@ -240,7 +240,7 @@ public sealed class AgentManager : IAgentManager
     {
         _client.Notify("session/cancel", new JsonObject { ["sessionId"] = sessionId });
         _client.CancelPendingByMethod("session/prompt",
-            new WorkerServerException(ErrorCodes.Cancelled, "session/prompt cancelled by session/cancel"));
+            new WorkerServerException(ErrorCodes.Cancelled, "session/prompt cancelled by session/cancel"), sessionId);
     }
 
     public async Task<bool> SelectModelAsync(string sessionId, string modelId)

@@ -225,12 +225,25 @@ public sealed class GrokSession : IAsyncDisposable
     private IReadOnlyList<JsonObject>? _sessionMcpServers;
 
     /// <summary>
-    /// 重连成功后回放尾帧的静默窗口（自最后一次回放帧起算）：<c>session/load</c> 的响应先回来，
+    /// 重连成功后回放尾帧的静默窗口（固定 2 s）：<c>session/load</c> 的响应先回来，
     /// 回放通知随后才到；只认「抑制标志」会让这段尾帧当成实时更新。新的 live 回合开始时清零。
+    /// 实时帧不再顺延窗口；总上限 10 s 兜住恢复抖动。
     /// </summary>
     private long _replaySettleUntil;
 
+    /// <summary>静默窗总上限的截止时刻：首次置位起算，窗口反复置位也不能越过。</summary>
+    private long _replaySettleCap;
+
     private const int ReplaySettleMs = 2_000;
+    private const int ReplaySettleMaxMs = 10_000;
+
+    /// <summary>测试缝：回放静默窗时钟（生产为 null，使用 Environment.TickCount64）。</summary>
+    internal static Func<long>? TickCountForTest;
+
+    /// <summary>测试缝：宿主恢复连接钩子（生产为 null，走真实 <see cref="AcpHostTransport.ConnectAsync"/>）。</summary>
+    internal static Func<GrokLaunchProfile, CancellationToken, Task<IAcpDuplex>>? HostConnectForTest;
+
+    private static long ReplayNow => TickCountForTest?.Invoke() ?? Environment.TickCount64;
     private readonly object _reconnectGate = new();
     private Task? _reconnectTask;
     private CancellationTokenSource? _reconnectCts;
@@ -543,20 +556,19 @@ public sealed class GrokSession : IAsyncDisposable
             {
                 var duplex = await AcpHostTransport.ConnectAsync(LaunchProfile.Command, LaunchProfile.Args,
                     _options.Cwd, LaunchProfile.Env, ct).ConfigureAwait(false);
-                if (duplex is not null)
-                {
-                    _client.AttachDuplex(duplex);
-                    _hostTransportActive = true;
-                    _hostLost = false;
-                    Emit($"host attached pid={duplex.Pid?.ToString() ?? "?"}");
-                    await InitializeAsync(ct).ConfigureAwait(false);
-                    return;
-                }
-                Emit("[warn] host transport unavailable, fallback to in-process stdio");
+                _client.AttachDuplex(duplex);
+                _hostTransportActive = true;
+                _hostLost = false;
+                Emit($"host attached pid={duplex.Pid?.ToString() ?? "?"}");
+                await InitializeAsync(ct).ConfigureAwait(false);
+                return;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                Emit($"[warn] host transport failed: {ex.Message}; fallback to in-process stdio");
+                if (ex is AcpHostConnectException { IsDeterministic: true } hostError)
+                    Emit($"[warn] host transport deterministic failure ({hostError.Kind}): {ex.Message}; fallback to in-process stdio");
+                else
+                    Emit($"[warn] host transport failed: {ex.Message}; fallback to in-process stdio");
             }
         }
 
@@ -807,9 +819,10 @@ public sealed class GrokSession : IAsyncDisposable
                 try
                 {
                     if (string.IsNullOrEmpty(sessionId)) break;
-                    var duplex = await AcpHostTransport.ConnectAsync(profile.Command, profile.Args,
-                        _options.Cwd, profile.Env, cts.Token).ConfigureAwait(false);
-                    if (duplex is null) throw new InvalidOperationException("host transport unavailable");
+                    var duplex = HostConnectForTest is { } connectForTest
+                        ? await connectForTest(profile, cts.Token).ConfigureAwait(false)
+                        : await AcpHostTransport.ConnectAsync(profile.Command, profile.Args,
+                            _options.Cwd, profile.Env, cts.Token).ConfigureAwait(false);
 
                     client = new AcpClient();
                     WireClient(client);
@@ -836,6 +849,12 @@ public sealed class GrokSession : IAsyncDisposable
                     {
                         try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
                     }
+                    // 确定性宿主错误（路径缺失 / 启动失败 / 宿主显式拒绝）重试不会变好：提前结束，不空转 60 s。
+                    if (ex is AcpHostConnectException { IsDeterministic: true } hostError)
+                    {
+                        Emit($"[host] recover aborted: deterministic host failure ({hostError.Kind})");
+                        break;
+                    }
                 }
             }
         }
@@ -845,7 +864,10 @@ public sealed class GrokSession : IAsyncDisposable
         }
         finally
         {
-            if (recovered) ExtendReplaySettle();
+            // 与 leader 重连对齐：先复位回放抑制标志，再由固定窗口接管 session/load 之后的回放尾帧；
+            // 宿主恢复失败时也不得让标志常驻，否则该连接后续实时帧直到下次 prompt 都被吞掉。
+            _suppressReplayFrames = false;
+            if (recovered) BeginReplaySettle();
             _reconnectCts = null;
             try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
             // 有意停止（关会话 / 退出应用）不结算成「宿主恢复失败」。
@@ -938,7 +960,7 @@ public sealed class GrokSession : IAsyncDisposable
         {
             _suppressReplayFrames = false;
             // 成功的重连还留着 session/load 之后的回放尾帧：静默窗口内继续按回放处理（D-03）。
-            if (recovered) ExtendReplaySettle();
+            if (recovered) BeginReplaySettle();
             _reconnectCts = null;
             // 每次重连的 CTS 由本轮持有并释放：只 Cancel 不 Dispose 会让注册回调滞留（审计 D-07）。
             try { cts.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
@@ -1348,6 +1370,7 @@ public sealed class GrokSession : IAsyncDisposable
         // 真实的 live 回合是回放边界的终点：从这里起的帧一定是本回合的实时更新。
         _suppressReplayFrames = false;
         Volatile.Write(ref _replaySettleUntil, 0);
+        Volatile.Write(ref _replaySettleCap, 0);
 
         var target = sessionId ?? SessionId;
         if (target is null) throw new InvalidOperationException("session not created");
@@ -1387,7 +1410,7 @@ public sealed class GrokSession : IAsyncDisposable
             _client.Notify(GrokProtocol.SessionCancel, new JsonObject { ["sessionId"] = target });
         }
         var released = _client.CancelPendingByMethod(GrokProtocol.SessionPrompt,
-            new OperationCanceledException("session cancelled by user"));
+            new OperationCanceledException("session cancelled by user"), target);
         // A cancelled turn must not leave stale permission / elicitation cards behind.
         CancelInteractions();
         Emit($"session/cancel (released {released} pending prompt)");
@@ -1468,14 +1491,21 @@ public sealed class GrokSession : IAsyncDisposable
 
     // ─────────────────────── 上下文窗口（x.ai/session/info） ───────────────────────
 
-    /// <summary>agent 明确上报的会话窗口（含 override）；null 表示未上报，调用方回落模型元数据 / 配置值。</summary>
-    private int? _sessionContextWindow;
+    /// <summary>agent 明确上报的会话窗口（含 override），按 sessionId 缓存；缺失表示未上报，回落模型元数据。</summary>
+    private readonly Dictionary<string, int> _sessionContextWindows = new(StringComparer.Ordinal);
+    private readonly object _contextGate = new();
 
     /// <summary>扩展方法不可用（非 grok / agent 未实现）：整场只试一次，别每回合刷错误日志。</summary>
-    private bool _sessionInfoUnavailable;
+    private volatile bool _sessionInfoUnavailable;
 
-    /// <summary>并发去重：同一时刻只发一个 <c>x.ai/session/info</c>。</summary>
-    private Task<int?>? _contextWindowRefresh;
+    private sealed class ContextWindowRefreshSlot(string sessionId, Task<int?> task)
+    {
+        public string SessionId { get; } = sessionId;
+        public Task<int?> Task { get; } = task;
+    }
+
+    /// <summary>并发去重（按会话）：同一时刻同一会话只发一个 <c>x.ai/session/info</c>。</summary>
+    private ContextWindowRefreshSlot? _contextWindowRefresh;
 
     /// <summary>窗口变化（含「从有到无」）：主输入栏 / worker 环的分母随之刷新。</summary>
     public event Action<int?>? ContextWindowChanged;
@@ -1503,29 +1533,92 @@ public sealed class GrokSession : IAsyncDisposable
     /// 本会话有效窗口：agent 报的 session 值（会反映 override）优先，其次模型元数据；
     /// 都没有返回 null —— 调用方再回落 <c>chatacp.contextWindow</c> 等价缺省（250000）。
     /// </summary>
-    public int? ContextWindowTokens => _sessionContextWindow ?? ModelContextWindow();
+    public int? ContextWindowTokens => ContextWindowTokensFor(SessionId);
 
-    /// <summary>写入 agent 上报的会话窗口；非法值按「未上报」处理并广播。</summary>
-    public void SetSessionContextWindow(int? tokens)
+    private int? ContextWindowTokensFor(string? sessionId)
     {
+        if (!string.IsNullOrEmpty(sessionId))
+        {
+            lock (_contextGate)
+            {
+                if (_sessionContextWindows.TryGetValue(sessionId, out var cached)) return cached;
+            }
+        }
+        return ModelContextWindow();
+    }
+
+    /// <summary>写入当前焦点会话的 agent 上报窗口；非法值按「未上报」处理并广播。</summary>
+    public void SetSessionContextWindow(int? tokens) => SetSessionContextWindow(SessionId, tokens);
+
+    /// <summary>写入指定会话的 agent 上报窗口（按会话缓存，互不覆盖）。</summary>
+    public void SetSessionContextWindow(string? sessionId, int? tokens)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return;
         var next = tokens is { } n && n > 0 ? (int?)n : null;
-        if (_sessionContextWindow == next) return;
-        _sessionContextWindow = next;
-        Safe(() => ContextWindowChanged?.Invoke(ContextWindowTokens), "ContextWindowChanged");
+        lock (_contextGate)
+        {
+            var had = _sessionContextWindows.TryGetValue(sessionId, out var previous);
+            if (next is null)
+            {
+                if (!had) return;
+                _sessionContextWindows.Remove(sessionId);
+            }
+            else
+            {
+                if (had && previous == next.Value) return;
+                _sessionContextWindows[sessionId] = next.Value;
+            }
+        }
+        Safe(() => ContextWindowChanged?.Invoke(ContextWindowTokensFor(sessionId)), "ContextWindowChanged");
     }
 
     /// <summary>
     /// 向 agent 读一次本会话有效窗口（Grok <c>x.ai/session/info</c>）。
-    /// 尽力而为：agent 未实现该扩展 / 超时都只记日志并保持当前缓存；并发调用共享同一个请求。
+    /// 尽力而为：agent 未实现该扩展 / 超时都只记日志并保持当前缓存；同会话并发调用共享同一个请求。
     /// </summary>
-    public Task<int?> RefreshContextWindowAsync(int timeoutMs = 4_000, CancellationToken ct = default)
+    public Task<int?> RefreshContextWindowAsync(int timeoutMs = 4_000, CancellationToken ct = default) =>
+        RefreshContextWindowAsync(SessionId, timeoutMs, ct);
+
+    /// <summary>按会话刷新上下文窗口（sessionId 为空时用当前焦点会话）。</summary>
+    public Task<int?> RefreshContextWindowAsync(string? sessionId, int timeoutMs = 4_000, CancellationToken ct = default)
     {
-        if (_contextWindowRefresh is { } inflight) return inflight;
-        var target = SessionId;
-        if (target is null || !_client.IsAlive || _sessionInfoUnavailable) return Task.FromResult(ContextWindowTokens);
-        var task = RefreshContextWindowCoreAsync(target, timeoutMs, ct);
-        _contextWindowRefresh = task;
-        return task;
+        var target = sessionId ?? SessionId;
+        if (target is null || !_client.IsAlive || _sessionInfoUnavailable)
+            return Task.FromResult(ContextWindowTokensFor(target));
+        while (true)
+        {
+            var existing = Volatile.Read(ref _contextWindowRefresh);
+            if (existing is not null && string.Equals(existing.SessionId, target, StringComparison.Ordinal))
+                return existing.Task;
+            var tcs = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var slot = new ContextWindowRefreshSlot(target, tcs.Task);
+            if (Interlocked.CompareExchange(ref _contextWindowRefresh, slot, existing) != existing) continue;
+            _ = RunContextWindowRefreshAsync(slot, tcs, timeoutMs, ct);
+            return slot.Task;
+        }
+    }
+
+    private async Task RunContextWindowRefreshAsync(ContextWindowRefreshSlot slot, TaskCompletionSource<int?> tcs,
+        int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            var result = await RefreshContextWindowCoreAsync(slot.SessionId, timeoutMs, ct).ConfigureAwait(false);
+            tcs.TrySetResult(result);
+        }
+        catch (OperationCanceledException oce)
+        {
+            tcs.TrySetCanceled(oce.CancellationToken);
+        }
+        catch (Exception ex)
+        {
+            tcs.TrySetException(ex);
+        }
+        finally
+        {
+            // 只清自己那一代：较新的刷新已替换槽位时保留它。
+            Interlocked.CompareExchange(ref _contextWindowRefresh, null, slot);
+        }
     }
 
     private async Task<int?> RefreshContextWindowCoreAsync(string target, int timeoutMs, CancellationToken ct)
@@ -1540,10 +1633,10 @@ public sealed class GrokSession : IAsyncDisposable
             var context = Json.Obj(payload["context"]);
             var total = Json.IntOf(context, "total");
             var used = Json.IntOf(context, "used");
-            SetSessionContextWindow(total);
+            SetSessionContextWindow(target, total);
             if (total is { } window && window > 0)
                 Emit($"x.ai/session/info -> context.total={window:N0} used={used?.ToString("N0") ?? "?"}");
-            return ContextWindowTokens;
+            return ContextWindowTokensFor(target);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1556,11 +1649,7 @@ public sealed class GrokSession : IAsyncDisposable
             var permanent = IsMethodNotFound(ex);
             if (permanent) _sessionInfoUnavailable = true;
             Emit($"x.ai/session/info unavailable: {ex.Message} (permanent={permanent})");
-            return ContextWindowTokens;
-        }
-        finally
-        {
-            _contextWindowRefresh = null;
+            return ContextWindowTokensFor(target);
         }
     }
 
@@ -1670,7 +1759,17 @@ public sealed class GrokSession : IAsyncDisposable
         _intentionalStop = true;
         try { _reconnectCts?.Cancel(); } catch (Exception) { /* disposed */ }
         CancelInteractions();
-        try { await CancelAsync().ConfigureAwait(false); }
+        try
+        {
+            // 停进程是整条连接语义：对全部已知会话发 session/cancel，再全量释放 pending，
+            // 避免只按焦点 SessionId 过滤而漏放同连接其他会话的在途 prompt。
+            var targets = new HashSet<string>(SessionIds, StringComparer.Ordinal);
+            if (SessionId is { Length: > 0 } focus) targets.Add(focus);
+            foreach (var target in targets)
+                _client.Notify(GrokProtocol.SessionCancel, new JsonObject { ["sessionId"] = target });
+            _client.CancelPendingByMethod(GrokProtocol.SessionPrompt,
+                new OperationCanceledException("session cancelled by user"));
+        }
         catch (Exception) { /* 连接可能已断开 */ }
         await _client.StopAsync(graceMs ?? _options.StopGraceMs, _options.Log).ConfigureAwait(false);
     }
@@ -1694,24 +1793,33 @@ public sealed class GrokSession : IAsyncDisposable
 
     // ───────────────────────────── agent → 客户端 ─────────────────────────────
 
-    /// <summary>回放帧判定：抑制标志，或重连成功后仍在静默窗口内（每来一帧顺延窗口）。</summary>
+    /// <summary>回放帧判定：抑制标志，或重连成功后仍在固定静默窗口内（实时帧不顺延窗口）。</summary>
     private bool ShouldSuppressReplayFrame()
     {
-        if (_suppressReplayFrames)
-        {
-            ExtendReplaySettle();
-            return true;
-        }
-        if (Environment.TickCount64 < Volatile.Read(ref _replaySettleUntil))
-        {
-            ExtendReplaySettle();
-            return true;
-        }
-        return false;
+        if (_suppressReplayFrames) return true;
+        var until = Volatile.Read(ref _replaySettleUntil);
+        if (until == 0) return false;
+        var now = ReplayNow;
+        if (now >= until) return false;
+        var cap = Volatile.Read(ref _replaySettleCap);
+        return cap == 0 || now < cap;
     }
 
-    private void ExtendReplaySettle() =>
-        Volatile.Write(ref _replaySettleUntil, Environment.TickCount64 + ReplaySettleMs);
+    /// <summary>
+    /// 恢复成功后设一次固定静默截止（2 s）；总上限 10 s 从首次置位起算。
+    /// 同一上限内再次置位只把截止收窄到上限，避免恢复抖动无限延长抑制。
+    /// </summary>
+    private void BeginReplaySettle()
+    {
+        var now = ReplayNow;
+        var cap = Volatile.Read(ref _replaySettleCap);
+        if (cap == 0 || now >= cap)
+        {
+            cap = now + ReplaySettleMaxMs;
+            Volatile.Write(ref _replaySettleCap, cap);
+        }
+        Volatile.Write(ref _replaySettleUntil, Math.Min(now + ReplaySettleMs, cap));
+    }
 
     private void OnNotification(string method, JsonObject parameters)
     {

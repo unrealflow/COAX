@@ -156,6 +156,54 @@ public sealed class SuperagentCompactionTests : IDisposable
         Assert.DoesNotContain(runtime.Rows, row => row is CompactionRow);
     }
 
+    [Fact]
+    public async Task Serial_Write_Queue_Persists_Latest_Turn_Then_Compaction()
+    {
+        var (session, runtime, store) = Open(SeedTurns(3), ModelLarge);
+        Assert.True(await session.SendAsync("第4问"));
+        Assert.True(await session.SendAsync("第5问"));
+        Assert.True(await WaitUntilAsync(() => store.LoadSnapshot().Turns.Count >= 5),
+            "连续回合没有落盘");
+        Assert.Equal("第5问", store.LoadSnapshot().Turns[^1].Prompt);
+
+        Assert.Null((await session.CompactContextAsync(CancellationToken.None)).Error);
+        Assert.True(await WaitUntilAsync(() =>
+        {
+            var snapshot = store.LoadSnapshot();
+            return snapshot.Compactions.Count == 1 && snapshot.Turns.Count == 5;
+        }), "压缩快照没有在串行队列里落盘");
+        var final = store.LoadSnapshot();
+        Assert.Equal(5, final.Turns.Count);
+        Assert.Equal("第5问", final.Turns[^1].Prompt);
+        Assert.Single(final.Compactions);
+    }
+
+    [Fact]
+    public async Task Serial_Write_Queue_Stale_Turn_Snapshot_Does_Not_Overwrite_Newer_Turn()
+    {
+        var (session, runtime, store) = Open(SeedTurns(3), ModelLarge);
+        var attempts = 0;
+        AtomicFile.BeforeMoveAttemptForTest = _ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1) Thread.Sleep(150);
+        };
+        try
+        {
+            Assert.True(await session.SendAsync("第4问"));
+            Assert.True(await session.SendAsync("第5问"));
+            Assert.True(await WaitUntilAsync(() =>
+            {
+                var snapshot = store.LoadSnapshot();
+                return snapshot.Turns.Count == 5 && snapshot.Turns[^1].Prompt == "第5问";
+            }, 5_000), "最新回合快照没有覆盖旧快照");
+        }
+        finally
+        {
+            AtomicFile.BeforeMoveAttemptForTest = null;
+        }
+        Assert.Equal(5, store.LoadSnapshot().Turns.Count);
+    }
+
     private (SuperagentSession Session, SessionRuntime Runtime, SuperagentStore Store) Open(
         IReadOnlyList<SuperagentTurn> turns, SuperagentModel? model = null)
     {

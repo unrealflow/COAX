@@ -1,17 +1,42 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
 
 namespace Coax.Acp;
+
+/// <summary>AcpHostTransport 连接失败的分类：确定性错误不重试，瞬时失败按总时间预算重试。</summary>
+public enum AcpHostConnectFailureKind
+{
+    HostPathMissing,
+    HostStartFailed,
+    HostRejected,
+    Transient,
+}
+
+/// <summary>ACP 宿主连接失败：<see cref="Kind"/> 区分确定性错误与瞬时预算耗尽，消息保留原始错误。</summary>
+public sealed class AcpHostConnectException : Exception
+{
+    public AcpHostConnectException(AcpHostConnectFailureKind kind, string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Kind = kind;
+    }
+
+    public AcpHostConnectFailureKind Kind { get; }
+
+    public bool IsDeterministic => Kind != AcpHostConnectFailureKind.Transient;
+}
 
 /// <summary>
 /// ACP 宿主的客户端侧（2026-12-08 内存对照 §4-7）。
 /// <para>
 /// 渲染进程不再直接 spawn agent：由一个 <c>Coax.AcpHost</c> 子进程持有 agent 的 stdio 与生命周期，
 /// 本类只负责建立命名管道、发送 open 指令、把管道包成 <see cref="IAcpDuplex"/> 交给
-/// <c>AcpClient</c>。宿主不可用时返回 null，调用方回退同进程 stdio（行为与改造前一致）。
+/// <c>AcpClient</c>。宿主确定性失败立即抛 <see cref="AcpHostConnectException"/>（不重试），
+/// 瞬时失败按总时间预算重试；调用方 <c>GrokSession</c> 仍可在失败时回退同进程 stdio。
 /// </para>
 /// <para>
 /// 一个界面进程只起一个宿主；每条会话一条管道连接。宿主随父进程退出，空闲 10 分钟自停。
@@ -33,22 +58,41 @@ public static class AcpHostTransport
     }
 
     /// <summary>
-    /// 启动（或复用）宿主并打开一个 agent 连接。失败返回 null，调用方回退同进程 spawn。
+    /// 启动（或复用）宿主并打开一个 agent 连接。确定性错误（宿主路径缺失 / 启动失败 /
+    /// 宿主显式 error）立即抛 <see cref="AcpHostConnectException"/>；瞬时失败按总时间预算重试。
     /// </summary>
-    public static async Task<HostDuplex?> ConnectAsync(string command, IReadOnlyList<string> args,
+    public static async Task<HostDuplex> ConnectAsync(string command, IReadOnlyList<string> args,
         string cwd, IReadOnlyDictionary<string, string> env, CancellationToken ct = default)
     {
         var pipe = EnsureHost();
-        if (pipe is null) return null;
+        return await ConnectPipeAsync(pipe, command, args, cwd, env, ct).ConfigureAwait(false);
+    }
 
-        for (var attempt = 0; attempt < 40; attempt++)
+    private const int ConnectAttemptTimeoutMs = 250;
+    private const int RetryDelayMs = 100;
+    private const int ConnectBudgetMs = 14_000;
+
+    /// <summary>测试缝：连接总时间预算（0 = 使用 <see cref="ConnectBudgetMs"/>）。</summary>
+    internal static int ConnectBudgetMsForTest { get; set; }
+
+    /// <summary>测试缝：宿主路径解析钩子（null = 走真实解析）。</summary>
+    internal static Func<string?>? ResolveHostPathForTest { get; set; }
+
+    internal static async Task<HostDuplex> ConnectPipeAsync(string pipe, string command,
+        IReadOnlyList<string> args, string cwd, IReadOnlyDictionary<string, string> env,
+        CancellationToken ct = default)
+    {
+        var budget = ConnectBudgetMsForTest > 0 ? ConnectBudgetMsForTest : ConnectBudgetMs;
+        var deadline = Environment.TickCount64 + budget;
+        Exception? lastError = null;
+        while (true)
         {
             ct.ThrowIfCancellationRequested();
             NamedPipeClientStream? client = null;
             try
             {
                 client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
-                await client.ConnectAsync(250, ct).ConfigureAwait(false);
+                await client.ConnectAsync(ConnectAttemptTimeoutMs, ct).ConfigureAwait(false);
                 var reader = new StreamReader(client, new UTF8Encoding(false),
                     detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true);
                 var writer = new StreamWriter(client, new UTF8Encoding(false), bufferSize: 64 * 1024, leaveOpen: true)
@@ -70,26 +114,50 @@ public static class AcpHostTransport
                 await writer.WriteLineAsync(open.ToJsonString()).ConfigureAwait(false);
 
                 var reply = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                var node = reply is null ? null : JsonNode.Parse(reply) as JsonObject;
+                if (reply is null) throw new IOException("host pipe closed before open reply");
+                JsonObject? node;
+                try
+                {
+                    node = JsonNode.Parse(reply) as JsonObject;
+                }
+                catch (JsonException ex)
+                {
+                    throw new InvalidDataException("host open reply is not valid JSON", ex);
+                }
                 if (node is not null && (bool?)node["ok"] == true)
                 {
                     var pid = (int?)node["pid"];
                     return new HostDuplex(client, reader, writer, pid);
                 }
 
+                // 宿主显式拒绝（非 open 帧 / spawn 失败）：确定性错误，原样保留 error 文本且不重试。
                 var error = (string?)node?["error"] ?? "host open failed";
                 reader.Dispose();
                 writer.Dispose();
                 await client.DisposeAsync().ConfigureAwait(false);
-                throw new InvalidOperationException(error);
+                throw new AcpHostConnectException(AcpHostConnectFailureKind.HostRejected, error);
             }
-            catch (Exception) when (attempt < 39)
+            catch (AcpHostConnectException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 if (client is not null) await client.DisposeAsync().ConfigureAwait(false);
-                await Task.Delay(100, ct).ConfigureAwait(false);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                if (client is not null) await client.DisposeAsync().ConfigureAwait(false);
+                var remaining = deadline - Environment.TickCount64;
+                if (remaining <= 0) break;
+                await Task.Delay((int)Math.Min(RetryDelayMs, remaining), ct).ConfigureAwait(false);
+                if (Environment.TickCount64 >= deadline) break;
             }
         }
-        return null;
+        throw new AcpHostConnectException(AcpHostConnectFailureKind.Transient,
+            $"ACP 宿主连接超时（预算 {budget} ms）：{lastError?.Message ?? "unknown"}", lastError);
     }
 
     /// <summary>
@@ -153,7 +221,7 @@ public static class AcpHostTransport
         }
     }
 
-    private static string? EnsureHost()
+    private static string EnsureHost()
     {
         lock (Gate)
         {
@@ -165,7 +233,9 @@ public static class AcpHostTransport
                 _host = null;
             }
             var path = ResolveHostPath();
-            if (path is null) return null;
+            if (path is null)
+                throw new AcpHostConnectException(AcpHostConnectFailureKind.HostPathMissing,
+                    "ACP 宿主不可用：未找到 Coax.AcpHost 可执行文件");
             var pipe = "coax-acp-host-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N");
             try
             {
@@ -180,34 +250,57 @@ public static class AcpHostTransport
                 info.ArgumentList.Add("--parent-pid");
                 info.ArgumentList.Add(Environment.ProcessId.ToString());
                 _host = Process.Start(info);
+                if (_host is null)
+                    throw new AcpHostConnectException(AcpHostConnectFailureKind.HostStartFailed,
+                        "ACP 宿主启动失败：Process.Start 返回 null");
                 _pipeName = pipe;
-                return _host is null ? null : pipe;
+                return pipe;
             }
-            catch (Exception)
+            catch (AcpHostConnectException)
             {
                 _host = null;
                 _pipeName = null;
-                return null;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _host = null;
+                _pipeName = null;
+                throw new AcpHostConnectException(AcpHostConnectFailureKind.HostStartFailed,
+                    "ACP 宿主启动失败：" + ex.Message, ex);
             }
         }
     }
 
     private static string? ResolveHostPath()
     {
-        var overridePath = Environment.GetEnvironmentVariable("COAX_ACP_HOST");
+        if (ResolveHostPathForTest is { } resolveForTest) return resolveForTest();
+        return ResolveHostPathFrom(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("COAX_ACP_HOST"));
+    }
+
+    internal static string? ResolveHostPathFrom(string baseDir, string? overridePath)
+    {
         if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath)) return overridePath;
 
-        var baseDir = AppContext.BaseDirectory;
-        var candidates = new[]
+        var candidates = new List<string>
         {
             Path.Combine(baseDir, "Coax.AcpHost.exe"),
             Path.Combine(baseDir, "Coax.AcpHost"),
-            // 开发产物：desktop/Coax.Desktop/bin/<cfg>/net10.0 → desktop/Coax.AcpHost/bin/<cfg>/net10.0
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..",
-                "Coax.AcpHost", "bin", "Release", "net10.0", "Coax.AcpHost.exe")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..",
-                "Coax.AcpHost", "bin", "Debug", "net10.0", "Coax.AcpHost.exe")),
         };
+        // 开发产物：desktop/<Project>/bin/<cfg>/<tfm> → desktop/Coax.AcpHost/bin/<cfg>/<tfm>。
+        // 配置与 TFM 从当前 baseDir 布局推导，不再写死 Release / Debug / net10.0。
+        var trimmed = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var tfmDir = Path.GetFileName(trimmed);
+        var cfgDir = Path.GetFileName(Path.GetDirectoryName(trimmed) ?? "");
+        var binDir = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(trimmed) ?? "") ?? "");
+        if (!string.IsNullOrEmpty(tfmDir) && !string.IsNullOrEmpty(cfgDir) &&
+            string.Equals(binDir, "bin", StringComparison.OrdinalIgnoreCase))
+        {
+            var hostBase = Path.GetFullPath(Path.Combine(trimmed, "..", "..", "..", "..",
+                "Coax.AcpHost", "bin", cfgDir, tfmDir));
+            candidates.Add(Path.Combine(hostBase, "Coax.AcpHost.exe"));
+            candidates.Add(Path.Combine(hostBase, "Coax.AcpHost"));
+        }
         foreach (var candidate in candidates)
             if (File.Exists(candidate)) return candidate;
         return null;

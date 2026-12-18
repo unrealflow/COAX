@@ -20,6 +20,15 @@ public sealed class SuperagentWiringTests
     }
 
     [Fact]
+    public void SuperagentSession_Persist_Failures_Are_Wired_To_Window_Feedback()
+    {
+        var source = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Superagent.cs");
+        Assert.Contains("_superSession.PersistFailed += OnSuperPersistFailed", source);
+        Assert.Contains("ShowToast(\"Super agent \" + message)", source);
+        Assert.Contains("AddLog(\"Super agent \" + message, \"superagent\")", source);
+    }
+
+    [Fact]
     public void TurnSeq_Is_Advanced_Only_By_OnSessionTurnEnd()
     {
         // 回合序号只由 OnSessionTurnEnd（Probes.cs）推进；Send.cs 再自增会让「第 N 轮」翻倍。

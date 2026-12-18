@@ -73,6 +73,8 @@ public sealed class AcpClient : IAsyncDisposable
     {
         public required string Method { get; init; }
         public required TaskCompletionSource<JsonObject> Tcs { get; init; }
+        /// <summary>请求参数里的 sessionId（无该参数的方法为 null）：按会话取消时只匹配同会话 pending。</summary>
+        public string? SessionId { get; init; }
         public CancellationTokenSource? TimeoutCts { get; set; }
         public CancellationTokenRegistration TimeoutReg { get; set; }
         public CancellationTokenRegistration ExternalReg { get; set; }
@@ -201,7 +203,11 @@ public sealed class AcpClient : IAsyncDisposable
             ["params"] = parameters?.DeepClone() ?? new JsonObject(),
         };
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = new PendingCall { Method = method, Tcs = tcs };
+        var sessionId = parameters?["sessionId"] is JsonValue sessionIdNode &&
+                        sessionIdNode.TryGetValue<string>(out var sessionIdText)
+            ? sessionIdText
+            : null;
+        var pending = new PendingCall { Method = method, Tcs = tcs, SessionId = sessionId };
 
         // 先注册进 _pending 再挂超时/取消回调：若顺序颠倒，CancelAfter 在注册完成前
         // 触发时 removed=false → 不 TrySetException，请求照常发出且永无超时（CTS 泄漏）。
@@ -276,17 +282,21 @@ public sealed class AcpClient : IAsyncDisposable
 
     /// <summary>
     /// 拒绝所有 method 匹配的 pending（session/cancel 后强制解锁 session/prompt，
-    /// client.ts cancelPendingByMethod 语义）。
+    /// client.ts cancelPendingByMethod 语义）。<paramref name="sessionId"/> 非空时只释放
+    /// 请求参数里同 sessionId 的 pending；null 保持按 method 全量释放。
     /// </summary>
-    public int CancelPendingByMethod(string method, Exception reason)
+    public int CancelPendingByMethod(string method, Exception reason, string? sessionId = null)
     {
+        var filterSession = !string.IsNullOrEmpty(sessionId);
         var toReject = new List<PendingCall>();
         lock (_pendingLock)
         {
             foreach (var key in _pending.Keys.ToList())
             {
-                if (_pending[key].Method != method) continue;
-                toReject.Add(_pending[key]);
+                var pending = _pending[key];
+                if (pending.Method != method) continue;
+                if (filterSession && !string.Equals(pending.SessionId, sessionId, StringComparison.Ordinal)) continue;
+                toReject.Add(pending);
                 _pending.Remove(key);
             }
         }

@@ -14,4 +14,8 @@
     <ProjectReference Include="..\..\server\ChatACP.WorkerServer.Core\ChatACP.WorkerServer.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Coax.Desktop.Tests" />
+  </ItemGroup>
+
 </Project>
