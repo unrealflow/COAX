@@ -1343,7 +1343,7 @@
     <Border x:Name="LayoutHint" Grid.Row="1" Grid.Column="1" Classes="card"
             HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12,0,12,18"
             Padding="12,8" IsVisible="False" IsHitTestVisible="False">
-      <TextBlock x:Name="LayoutHintText" Classes="statusText" TextWrapping="Wrap" MaxWidth="480" />
+      <TextBlock x:Name="LayoutHintText" Classes="layoutHintText" TextWrapping="Wrap" MaxWidth="480" />
     </Border>
 
     <!-- 左栏 / 会话流 的边界：1px 视觉线 + 6px 拖动热区（双击回到默认 280）。 -->

@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="Border.statusPill">
+        xmlns:ctl="using:Coax.Desktop.Controls">
+  <Style Selector="Border.statusPill">
     <Setter Property="Background" Value="{DynamicResource CoaxStatusPillBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxChipBorder}" />
     <Setter Property="BorderThickness" Value="1" />

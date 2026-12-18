@@ -7,15 +7,25 @@
   <!-- 左导航 rail -->
   <!-- 窄窗手动展开 = 覆盖层：底色换成不透光的板，并给右缘一道投影把它与中栏分开。
        颜色用 #AARRGGBB（同 CoaxControls 里 Border.composerShell 的写法）。 -->
-  <Style Selector="Button.railBtn.active">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-  </Style>
-  <Style Selector="Button.railBtn.active:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
-  </Style>
 
 
   <!-- 自绘标题栏的窗口控制钮（VS Code 式）：整条页头是拖拽区，这三颗是唯一的窗口动作。 -->
+  <!-- 文件树面包屑（VS Code explorer breadcrumb 形态：12.5px、muted、末节选中高亮经 .btnBg 加重） -->
+  <!-- busy 排队条（dsh queue 形态：chip + 编辑/取消） -->
+  <!-- 文件树行 -->
+
+  <!-- 源代码管理行的状态字母：U/A 新增、D 删除、M 修改（VS Code gitDecoration 的语义色）。 -->
+  <!-- 源代码管理：提交说明框 / 操作提示 / Git 输出（VS Code SCM 的输入框 + 输出通道形态）。 -->
+  <!-- 提交被 hook / pre-commit 拒绝：警示底色内联在提交框下方。 -->
+  <!-- 文件树内联编辑框（VS Code 树编辑形态：与行同高的紧凑输入框）。 -->
+  <!-- Seti 风格类别色板（固定色，与主题解耦，避免三套主题各配一次）。 -->
+
+  <!-- 文件查看器 -->
+  <!-- 资源管理器筛选框：VS Code filter 的紧凑形态（11.5px / 26 高 / 6 圆角）。 -->
+  <!-- 文件引用跳转的目标行：与查找命中的 accent 区分开，避免「跳转行」和「搜索命中」混淆。 -->
+  <Style Selector="Run.mdLink">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
   <Style Selector="Button.capBtn">
     <Setter Property="Width" Value="42" />
     <Setter Property="Height" Value="30" />
@@ -65,22 +75,11 @@
   <!-- Chat 面板自己的顶栏：空态一行（40，= dsh 空会话头），会话态两行（76 = 标题行 + Chat/Trajectory 页签）。
        三栏各自一条顶栏，读起来是三个有独立标题栏的面板。 -->
   <!-- 会话头第二行的两个视图页签（dsh 的 `_tabActive`：100×28、圆角 8、字号 13）。 -->
-  <Style Selector="Button.chatTab.active">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
   <!-- ══════════ 右栏外框（DetailsFrame）：一个外框 + 一条页签 + 一个内容区 ══════════
        四类内容（工作台 / 文件 / 终端 / 检查器）是同级页签，共用这一层的背景、圆角与
        workersUiTheme 主题包（换主题只重挂外框一次）。 -->
   <!-- 右栏自己的顶栏：与 Chat 顶栏的标题行同高（40），底边一条分界线，读作「有独立标题栏的面板」。
        两条横线同高是硬要求：页签条长高会让右栏的线比中栏低一截。 -->
-  <Style Selector="Border.detailsTabItem.active">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
-  </Style>
-  <Style Selector="Button.detailsTab.active">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-  </Style>
   <!-- 页签上的 ×：只在悬停该页签时显形，常驻会让一行页签读起来很吵。 -->
   <!-- 主区竖线 / 文件栏内竖线：1px 同色。 -->
   <Style Selector="Border.panelSep">
@@ -104,42 +103,14 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-
   <!-- 终端行状态：拖选高亮 / 搜索命中高亮（行级）。 -->
   <Style Selector="Border.termRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent26}" />
-  </Style>
-  <Style Selector="Border.termRow.match.selected">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent32}" />
   </Style>
   <Style Selector="TextBox.terminalInput">
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsMono}" />
     <Setter Property="Margin" Value="0,4,0,0" />
-  </Style>
-
-  <!-- 文件树面包屑（VS Code explorer breadcrumb 形态：12.5px、muted、末节选中高亮经 .btnBg 加重） -->
-  <!-- busy 排队条（dsh queue 形态：chip + 编辑/取消） -->
-  <!-- 文件树行 -->
-  <Style Selector="Button.ftRow.selected">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
-  </Style>
-
-  <!-- 源代码管理行的状态字母：U/A 新增、D 删除、M 修改（VS Code gitDecoration 的语义色）。 -->
-  <!-- 源代码管理：提交说明框 / 操作提示 / Git 输出（VS Code SCM 的输入框 + 输出通道形态）。 -->
-  <!-- 提交被 hook / pre-commit 拒绝：警示底色内联在提交框下方。 -->
-  <!-- 文件树内联编辑框（VS Code 树编辑形态：与行同高的紧凑输入框）。 -->
-  <!-- Seti 风格类别色板（固定色，与主题解耦，避免三套主题各配一次）。 -->
-
-  <!-- 文件查看器 -->
-  <!-- 资源管理器筛选框：VS Code filter 的紧凑形态（11.5px / 26 高 / 6 圆角）。 -->
-  <Style Selector="Border.editorTab.active">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
-  </Style>
-  <!-- 文件引用跳转的目标行：与查找命中的 accent 区分开，避免「跳转行」和「搜索命中」混淆。 -->
-  <Style Selector="Run.mdLink">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
   <!-- 代码 token 配色：类名必须与 FileViewerPanel 的 `Classes.keyword|string|comment|number|symbol`
        一致（曾因写成 tokKeyword 而整体不生效，token 退化成默认前景色）。 -->
@@ -187,5 +158,12 @@
   <Style Selector="Button.diffNavItem.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
+  </Style>
+  <!-- 布局提示条（窗口级覆盖层，不属于会话 / 右栏作用域）：与状态胶囊同字号。 -->
+  <Style Selector="TextBlock.layoutHintText">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LineHeight" Value="14.4" />
+    <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
 </Styles>

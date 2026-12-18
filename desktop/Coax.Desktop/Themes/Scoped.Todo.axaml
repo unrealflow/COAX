@@ -1,35 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="TextBlock.planText.done">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="Border.planBox.done">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
-  </Style>
-  <Style Selector="Border.goalState.done">
-    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateDoneBg}" />
-  </Style>
-  <Style Selector="TextBlock.goalStateText.done">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="Border.goalBox.done">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
-  </Style>
-  <Style Selector="TextBlock.goalRowText.done">
-    <Setter Property="Opacity" Value="0.62" />
-  </Style>
-  <Style Selector="Button.msgGoal.done">
-    <Setter Property="Opacity" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="Button.msgGoal.done">
-    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgDone}" />
-  </Style>
-  <Style Selector="Ellipse.rowDot.done">
-    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
-  </Style>
+        xmlns:ctl="using:Coax.Desktop.Controls">
   <Style Selector="Border.statusPill.running">
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning35}" />
   </Style>
@@ -88,8 +59,38 @@
   <Style Selector="TextBlock.rowSub.running">
     <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
   </Style>
+  <Style Selector="TextBlock.planText.done">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.planBox.done">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+  </Style>
+  <Style Selector="Border.goalState.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalStateDoneBg}" />
+  </Style>
+  <Style Selector="TextBlock.goalStateText.done">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Border.goalBox.done">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk65}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+  </Style>
+  <Style Selector="TextBlock.goalRowText.done">
+    <Setter Property="Opacity" Value="0.62" />
+  </Style>
+  <Style Selector="Button.msgGoal.done">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Button.msgGoal.done">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgDone}" />
+  </Style>
   <Style Selector="Ellipse.rowDot.running">
     <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Ellipse.rowDot.done">
+    <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
   </Style>
 </Styles>
 

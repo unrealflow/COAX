@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="TextBlock.brandTitle">
+        xmlns:ctl="using:Coax.Desktop.Controls">
+  <Style Selector="TextBlock.brandTitle">
     <!-- nx `.brand-text .title{font-weight:650;letter-spacing:.01em}`，字号继承 body 13px。 -->
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -25,6 +26,9 @@
   </Style>
   <Style Selector="Button.railBtn ctl|CoaxIcon">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.railBtn.active ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
   </Style>
   <Style Selector="Button.railBtn">
     <Setter Property="Width" Value="36" />
@@ -128,6 +132,16 @@
   <Style Selector="Button.railBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
   </Style>
+  <Style Selector="Button.railBtn.active">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Button.railBtn.active:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
+  <Style Selector="TextBlock.paneTitle">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
   <Style Selector="Button.crumbBtn">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Padding" Value="4,2" />
@@ -172,6 +186,9 @@
   </Style>
   <Style Selector="Button.ftRow.dir">
     <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.ftRow.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftArrow">
     <Setter Property="Width" Value="12" />
@@ -243,10 +260,6 @@
   <Style Selector="TextBlock.ftName.gitConflict, TextBlock.gitBadge.gitConflict">
     <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
     <Setter Property="FontWeight" Value="Bold" />
-  </Style>
-  <Style Selector="TextBlock.paneTitle">
-    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TextBox.ftFilter">
     <Setter Property="FontSize" Value="11.5" />

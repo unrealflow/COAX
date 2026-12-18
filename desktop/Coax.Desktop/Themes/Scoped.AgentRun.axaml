@@ -1,132 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:ctl="using:Coax.Desktop.Controls">  <Style Selector="ctl|CoaxIcon.status.ok">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="Border.bead.batchHead.failed">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
-  </Style>
-  <Style Selector="Border.bead.batchHead.failed ctl|CoaxIcon">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.emptyTitle">
-    <Setter Property="FontSize" Value="15" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="HorizontalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="Border.pill.ok">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
-  </Style>
-  <Style Selector="Border.pill.ok TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
-  </Style>
-  <Style Selector="Border.paneMain">
-    <Setter Property="Background" Value="Transparent" />
-  </Style>
-  <Style Selector="Border.agentTermStrip">
-    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="0,0,0,1" />
-  </Style>
-  <Style Selector="TextBlock.agentTermIcon">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.agentTermSummary">
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-  <Style Selector="TextBlock.agentTermCount">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.ok">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.aborted">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.failed">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermGlyph.timedout">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
-  </Style>
-  <Style Selector="Button.agentTermCmd">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Padding" Value="0" />
-    <Setter Property="MinHeight" Value="0" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
-    <Setter Property="HorizontalContentAlignment" Value="Left" />
-  </Style>
-  <Style Selector="Button.agentTermCmd TextBlock">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="11.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState">
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.ok">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxOk65}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.aborted">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.failed">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermState.timedout">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
-  </Style>
-  <Style Selector="TextBlock.agentTermMeta">
-    <Setter Property="FontSize" Value="10.5" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-  </Style>
-  <Style Selector="Button.agentTermStop">
-    <Setter Property="Background" Value="{DynamicResource CoaxErrBg08}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Padding" Value="8,1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
-  <Style Selector="Button.agentTermClear">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Padding" Value="8,1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
-    <Setter Property="MinHeight" Value="22" />
-  </Style>
-  <Style Selector="Border.agentTermDrawer">
-    <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,6" />
-  </Style>
-  <Style Selector="SelectableTextBlock.agentTermOutput">
-    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="Border.detailsEmpty">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="24" />
-  </Style>
+        xmlns:ctl="using:Coax.Desktop.Controls">
   <Style Selector="Border.statusPill.running">
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning35}" />
   </Style>
@@ -313,6 +187,9 @@
     <Setter Property="Height" Value="13" />
     <Setter Property="StrokeThickness" Value="2.1" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.status.run">
     <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
@@ -513,6 +390,12 @@
   </Style>
   <Style Selector="Border.bead.batchHead.running ctl|CoaxIcon">
     <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.failed">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+  </Style>
+  <Style Selector="Border.bead.batchHead.failed ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
   </Style>
   <Style Selector="Button.toolSummary.batchSummary">
     <!-- nx：批内摘要按钮内边距与外边距为 0、字重 400。右内边距保留 6：
@@ -773,6 +656,18 @@
   <Style Selector="Button.msgGoal:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxPanel88}" />
   </Style>
+  <Style Selector="Button.msgGoal.active">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxPurple}" />
+  </Style>
+  <Style Selector="Button.msgGoal.active">
+    <Setter Property="Background" Value="{DynamicResource CoaxGoalBgActive}" />
+  </Style>
+  <Style Selector="TextBlock.emptyTitle">
+    <Setter Property="FontSize" Value="15" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
   <Style Selector="Ellipse.rowDot.running">
     <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
   </Style>
@@ -955,8 +850,121 @@
     <!-- nx `.elic-nav-btn{gap:2px;padding:0 8px}` -->
     <Setter Property="Padding" Value="8,0" />
   </Style>
+  <Style Selector="Border.pill.ok">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
+  </Style>
+  <Style Selector="Border.pill.ok TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+  </Style>
   <Style Selector="Button.elicNavBtn:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Border.paneMain">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Border.agentTermStrip">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+  </Style>
+  <Style Selector="TextBlock.agentTermIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.agentTermSummary">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.agentTermCount">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph.aborted">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph.failed">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermGlyph.timedout">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Button.agentTermCmd">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+  <Style Selector="Button.agentTermCmd TextBlock">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState.ok">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk65}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState.aborted">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState.failed">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermState.timedout">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="TextBlock.agentTermMeta">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.agentTermStop">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg08}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Button.agentTermClear">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Padding" Value="8,1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Border.agentTermDrawer">
+    <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="8,6" />
+  </Style>
+  <Style Selector="SelectableTextBlock.agentTermOutput">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Border.detailsEmpty">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="24" />
   </Style>
 </Styles>
 
