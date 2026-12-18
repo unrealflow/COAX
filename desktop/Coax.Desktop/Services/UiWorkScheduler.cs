@@ -101,7 +101,7 @@ public sealed class UiWorkScheduler
         }
         lock (_queues)
         {
-            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices, source));
+            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices, source, _slices));
         }
         EnsurePump();
     }
@@ -115,7 +115,7 @@ public sealed class UiWorkScheduler
         lock (_queues)
         {
             foreach (var item in items)
-                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, null));
+                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, null, _slices));
         }
         PumpForTest();
     }
@@ -127,7 +127,7 @@ public sealed class UiWorkScheduler
         lock (_queues)
         {
             foreach (var item in items)
-                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, item.Source));
+                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, item.Source, _slices));
         }
         PumpForTest();
     }
@@ -142,10 +142,13 @@ public sealed class UiWorkScheduler
     }
 
     /// <summary>同 <see cref="Pump"/>，但结束时不再投递下一片（控制台里没有 Dispatcher）。</summary>
-    private void PumpForTest()
+    private void PumpForTest() => PumpSlicesForTest(4);
+
+    /// <summary>测试缝：推指定片数（老化用例需要跨过 <see cref="StarvationSlices"/>）。</summary>
+    internal void PumpSlicesForTest(int maxSlices)
     {
         // 返回 false 的项会被反复重排：回归路径限制片数，避免死循环。
-        for (var i = 0; i < 4 && PendingCountForTest > 0; i++) PumpCore(requeue: false);
+        for (var i = 0; i < maxSlices && PendingCountForTest > 0; i++) PumpCore(requeue: false);
     }
 
     /// <summary>
@@ -268,7 +271,7 @@ public sealed class UiWorkScheduler
                     _budgetHits++;
                     break;
                 }
-                if (!TryDequeue(out var work, out var tier)) break;
+                if (!TryDequeue(out var work, out var tier, out var aged)) break;
                 if (work.Ct.IsCancellationRequested)
                 {
                     _cancelled++;
@@ -292,7 +295,7 @@ public sealed class UiWorkScheduler
                 {
                     if (attribution) RecordStep(work.Source, stepStarted);
                 }
-                if (!done) Requeue(tier, work); // 队尾重排：同片内还能轮到，但不独占
+                if (!done) Requeue(tier, work, aged); // 队尾重排：同片内还能轮到，但不独占
             }
         }
         finally
@@ -360,7 +363,7 @@ public sealed class UiWorkScheduler
     /// 按档位顺序取：高优先级档先于低档；但低档等满老化阈值时插一次队，
     /// 避免后台回放 / 长解析在持续实时流下永远得不到时间片。
     /// </summary>
-    private bool TryDequeue(out Work work, out UiWorkTier tier)
+    private bool TryDequeue(out Work work, out UiWorkTier tier, out bool aged)
     {
         lock (_queues)
         {
@@ -371,6 +374,7 @@ public sealed class UiWorkScheduler
                 work = _queues[i].Dequeue();
                 tier = (UiWorkTier)i;
                 _steps++;
+                aged = true;
                 return true;
             }
             for (var i = 0; i < _queues.Length; i++)
@@ -379,20 +383,26 @@ public sealed class UiWorkScheduler
                 work = _queues[i].Dequeue();
                 tier = (UiWorkTier)i;
                 _steps++;
+                aged = false;
                 return true;
             }
         }
         work = default;
         tier = UiWorkTier.Background;
+        aged = false;
         return false;
     }
 
-    private void Requeue(UiWorkTier tier, Work work)
+    private void Requeue(UiWorkTier tier, Work work, bool aged)
     {
         lock (_queues)
         {
-            // 重新入队视为新一项：老化从当前片重新计时，避免长任务长期霸占老化插队额度。
-            _queues[(int)tier].Enqueue(work with { EnqueuedSlice = _slices });
+            // 队尾重排保留原始入队片号（老化等待时间不能被重置）；
+            // 经老化分支插队出队的项在这次执行后重新计时，避免长期低档任务每片都抢占高档。
+            var next = aged
+                ? work with { EnqueuedSlice = _slices, LastRunSlice = _slices }
+                : work with { LastRunSlice = _slices };
+            _queues[(int)tier].Enqueue(next);
         }
     }
 
@@ -410,7 +420,8 @@ public sealed class UiWorkScheduler
         CancellationToken Ct,
         Action<Exception>? OnError,
         long EnqueuedSlice,
-        string? Source);
+        string? Source,
+        long LastRunSlice);
 }
 
 /// <summary>调度器的累计统计（<see cref="UiWorkScheduler.Stats"/>）。</summary>

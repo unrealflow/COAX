@@ -23,6 +23,15 @@ public sealed class PtyOutputFanout
     /// <summary>日志上限（字符数）。超过后按 VT 安全断点裁掉头部。</summary>
     public const int MaxJournalChars = 2 * 1024 * 1024;
 
+    /// <summary>读端实时队列上限（字节）：慢读端时丢最旧块，并在流中插入一次截断标记。</summary>
+    public const int MaxQueuedBytes = 4 * 1024 * 1024;
+
+    /// <summary>读端实时队列上限（块数）。</summary>
+    public const int MaxQueuedChunks = 4096;
+
+    /// <summary>单次推送按块切分的上限：超大输出不会以单块绕过队列字节上限。</summary>
+    private const int MaxChunkBytes = 64 * 1024;
+
     /// <summary>找不到安全断点时的硬上限：到这一步只能硬切并补一次属性复位。</summary>
     private const int HardTrimChars = 8 * 1024 * 1024;
 
@@ -54,6 +63,11 @@ public sealed class PtyOutputFanout
     public static long TotalConsumerBytes;
     public static long TotalConsumerCompletes;
 
+    /// <summary>取证：慢读端队列溢出丢弃的字节 / 块数与插入的截断标记次数（只影响实时读端，日志仍完整裁剪）。</summary>
+    public static long TotalConsumerDroppedBytes;
+    public static long TotalConsumerDroppedChunks;
+    public static long TotalTruncationMarkers;
+
     /// <summary>取证：最近一次 <see cref="Attach"/> 的日志长度与累计附着次数。</summary>
     public static long TotalAttaches;
     public static long LastAttachJournalChars;
@@ -84,7 +98,9 @@ public sealed class PtyOutputFanout
     {
         lock (_gate)
         {
+            // 替换读端：旧流先完成并释放（残留块归零），再新建，避免旧读端继续占着大块积压。
             _reader?.Complete();
+            _reader?.Dispose();
             var reader = new FanoutStream();
             _reader = reader;
             var journal = _journal.ToString();
@@ -152,7 +168,20 @@ public sealed class PtyOutputFanout
             _journal.Append(text);
             Scan();
             Trim();
-            _reader?.Enqueue(payload);
+            var reader = _reader;
+            if (reader is null) return;
+            if (payload.Length <= MaxChunkBytes)
+            {
+                reader.Enqueue(payload);
+            }
+            else
+            {
+                for (var offset = 0; offset < payload.Length; offset += MaxChunkBytes)
+                {
+                    var len = Math.Min(MaxChunkBytes, payload.Length - offset);
+                    reader.Enqueue(payload.AsSpan(offset, len).ToArray());
+                }
+            }
         }
     }
 
@@ -256,22 +285,70 @@ public sealed class PtyOutputFanout
     }
 
     /// <summary>给控件读的一路字节流：无数据时阻塞，<see cref="Complete"/> 后读出 0（EOF）。</summary>
-    private sealed class FanoutStream : Stream
+    internal sealed class FanoutStream : Stream
     {
         private static long _nextId;
         public long Id { get; } = ++_nextId;
         private long _reads;
 
+        private readonly object _truncGate = new();
         private readonly BlockingCollection<byte[]> _chunks = new(new ConcurrentQueue<byte[]>());
         private byte[]? _current;
         private int _offset;
         private volatile bool _completed;
+        private volatile bool _released;
+        private long _queuedBytes;
+        private int _queuedChunks;
+        private long _droppedBytes;
+        private int _droppedChunks;
+        private long _pendingDropBytes;
+        private int _pendingDropChunks;
+        private bool _pendingTruncation;
+
+        internal int QueuedChunks => Volatile.Read(ref _queuedChunks);
+        internal long QueuedBytes => Interlocked.Read(ref _queuedBytes);
+        internal long DroppedBytes => Interlocked.Read(ref _droppedBytes);
+        internal long DroppedChunks => Volatile.Read(ref _droppedChunks);
+        internal bool HasPendingTruncation
+        {
+            get { lock (_truncGate) return _pendingTruncation; }
+        }
 
         internal void Enqueue(byte[] chunk)
         {
-            if (_completed || chunk.Length == 0) return;
-            try { _chunks.Add(chunk); }
-            catch (InvalidOperationException) { /* 读端已摘 */ }
+            if (_completed || _released || chunk.Length == 0) return;
+            while (true)
+            {
+                var queuedBytes = Interlocked.Read(ref _queuedBytes);
+                var queuedChunks = Volatile.Read(ref _queuedChunks);
+                if (queuedBytes + chunk.Length <= MaxQueuedBytes && queuedChunks < MaxQueuedChunks) break;
+                if (!_chunks.TryTake(out var dropped)) break;
+                Interlocked.Add(ref _queuedBytes, -dropped.Length);
+                Interlocked.Decrement(ref _queuedChunks);
+                RecordDrop(dropped.Length);
+            }
+            if (_completed || _released) return;
+            try
+            {
+                _chunks.Add(chunk);
+                Interlocked.Add(ref _queuedBytes, chunk.Length);
+                Interlocked.Increment(ref _queuedChunks);
+            }
+            catch (InvalidOperationException) { /* 读端已摘 / 已释放 */ }
+        }
+
+        private void RecordDrop(int bytes)
+        {
+            Interlocked.Add(ref _droppedBytes, bytes);
+            Interlocked.Increment(ref _droppedChunks);
+            Interlocked.Add(ref TotalConsumerDroppedBytes, bytes);
+            Interlocked.Increment(ref TotalConsumerDroppedChunks);
+            lock (_truncGate)
+            {
+                _pendingDropBytes += bytes;
+                _pendingDropChunks++;
+                _pendingTruncation = true;
+            }
         }
 
         internal void Complete()
@@ -281,6 +358,22 @@ public sealed class PtyOutputFanout
             TotalConsumerCompletes++;
             try { _chunks.CompleteAdding(); }
             catch (ObjectDisposedException) { /* 已释放 */ }
+        }
+
+        private void ReleaseQueued()
+        {
+            _released = true;
+            try
+            {
+                while (_chunks.TryTake(out var chunk))
+                {
+                    Interlocked.Add(ref _queuedBytes, -chunk.Length);
+                    Interlocked.Decrement(ref _queuedChunks);
+                }
+            }
+            catch (ObjectDisposedException) { /* 已释放 */ }
+            Interlocked.Exchange(ref _queuedBytes, 0);
+            Volatile.Write(ref _queuedChunks, 0);
         }
 
         public override int Read(byte[] buffer, int offset, int count) => ReadCore(buffer.AsSpan(offset, count));
@@ -297,6 +390,7 @@ public sealed class PtyOutputFanout
         private int ReadCore(Span<byte> buffer)
         {
             if (buffer.Length == 0) return 0;
+            if (_released) return 0;
             while (true)
             {
                 if (_current is { } chunk && _offset < chunk.Length)
@@ -310,14 +404,48 @@ public sealed class PtyOutputFanout
                     if (Id == CurrentReaderId) CurrentReaderReads = _reads;
                     return n;
                 }
-                if (_completed && _chunks.Count == 0) return 0;
-                if (_chunks.TryTake(out var next, Timeout.Infinite))
+                if (TryTakeTruncationMarker(out var marker))
                 {
-                    _current = next;
+                    _current = marker;
                     _offset = 0;
                     continue;
                 }
-                return 0;
+                try
+                {
+                    if (_completed && _chunks.Count == 0) return 0;
+                }
+                catch (ObjectDisposedException) { return 0; }
+                byte[]? next = null;
+                var taken = false;
+                try { taken = _chunks.TryTake(out next, Timeout.Infinite); }
+                catch (ObjectDisposedException) { return 0; }
+                catch (InvalidOperationException) { return 0; }
+                if (!taken || next is null) return 0;
+                Interlocked.Add(ref _queuedBytes, -next.Length);
+                Interlocked.Decrement(ref _queuedChunks);
+                _current = next;
+                _offset = 0;
+                continue;
+            }
+        }
+
+        /// <summary>取一次累积的截断标记（从最近一次标记后累计丢弃的字节数），并按 VT 安全格式出串。</summary>
+        private bool TryTakeTruncationMarker(out byte[] marker)
+        {
+            lock (_truncGate)
+            {
+                if (!_pendingTruncation || _pendingDropBytes <= 0)
+                {
+                    marker = null!;
+                    return false;
+                }
+                var bytes = _pendingDropBytes;
+                _pendingTruncation = false;
+                _pendingDropBytes = 0;
+                _pendingDropChunks = 0;
+                Interlocked.Increment(ref TotalTruncationMarkers);
+                marker = Encoding.UTF8.GetBytes($"\r\n\u001b[0m[coax: 输出已截断 {bytes} 字节]\r\n");
+                return true;
             }
         }
 
@@ -333,7 +461,12 @@ public sealed class PtyOutputFanout
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) Complete();
+            if (disposing)
+            {
+                Complete();
+                ReleaseQueued();
+                try { _chunks.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
+            }
             base.Dispose(disposing);
         }
     }

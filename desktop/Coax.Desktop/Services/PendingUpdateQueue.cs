@@ -10,10 +10,10 @@ namespace Coax.Desktop.Services;
 /// <list type="bullet">
 /// <item>合并：相邻的同一类流式正文 / 思考分片并成一条，UI 侧少做一轮行写入，语义不变。</item>
 /// <item>度量：字节数与最老一条的等待时长可从 <see cref="Bytes"/> / <see cref="Age"/> 读出。</item>
-/// <item>限流：积压总量超过 <see cref="HardLimitBytes"/> 时，入队方（agent 读线程）等待消费方推进；
-/// 等到上限仍没空间就继续入队并记一次 stall —— 协议事件一条都不丢。</item>
-/// <item>磁盘溢出：内存积压超过 <see cref="SoftLimitBytes"/> 时把整段积压写进会话自己的
-/// NDJSON 文件，之后的新事件也直接追加，消费方按顺序读回；读完即删文件。</item>
+/// <item>磁盘溢出：内存积压达到 <see cref="SoftLimitBytes"/> 即把整段积压写进会话自己的
+/// NDJSON 文件（先于背压），之后的新事件也直接追加，消费方按顺序读回；读完即删文件。</item>
+/// <item>限流：积压总量达到 <see cref="HardLimitBytes"/> 时入队方短暂让出（<see cref="BackpressureWait"/>），
+/// 超时记一次 stall；溢出可用时事件已在磁盘上，不写穿内存。</item>
 /// <item>异常：写盘失败时已写内容保留并继续读回，失败的这条进尾部队列排在文件内容之后；
 /// 读盘失败保留文件并暴露 <see cref="SpillError"/>，下次排空重试；单行解析失败按原文
 /// 合成一条正文，不让事件消失。</item>
@@ -22,18 +22,19 @@ namespace Coax.Desktop.Services;
 public sealed class PendingUpdateQueue : IDisposable
 {
     /// <summary>
-    /// 内存积压上限（UTF-16 字节）：超过就把积压落到磁盘。
-    /// 放在硬上限之上：正常回放靠背压把生产方停在硬上限，不再为每条更新做一次
-    /// 「克隆 + 序列化 + UTF-8 编码」的落盘开销；只有背压等待超时的大积压才走磁盘。
+    /// 内存溢出阈值（UTF-16 字节）：内存积压达到它就先把整段积压落到磁盘（溢出先于背压）。
     /// 数值来自 <see cref="SessionMemoryBudget"/>，与会话其它层的预算同一来源。
     /// </summary>
     public const long SoftLimitBytes = SessionMemoryBudget.PendingUpdateSoftBytes;
 
-    /// <summary>总积压上限（UTF-16 字节）：超过就让生产方等一会儿（背压），不丢事件。</summary>
+    /// <summary>总积压硬上限（UTF-16 字节）：达到后让生产方短暂等一会儿（背压），不丢事件。</summary>
     public const long HardLimitBytes = SessionMemoryBudget.PendingUpdateHardBytes;
 
-    /// <summary>单次背压最多等这么久，避免 UI 长时间不排空时把 agent 读线程永久挂住。</summary>
-    public static readonly TimeSpan BackpressureWait = TimeSpan.FromSeconds(5);
+    /// <summary>单次背压最多让出这么久，避免 UI 长时间不排空时把 agent 读线程永久挂住。</summary>
+    public static readonly TimeSpan BackpressureWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>溢出写累计这么多字节（或 SpillBatch 条）才 flush 一次。</summary>
+    private const int SpillFlushBytes = 64 * 1024;
 
     /// <summary>一次从溢出文件读回内存的最大条数（与 64 KB 读块配合，单次忙等有界）。</summary>
     private const int SpillBatch = 512;
@@ -52,8 +53,11 @@ public sealed class PendingUpdateQueue : IDisposable
     /// <summary>已出队前缀的长度：<see cref="_items"/> 的 <c>[0,_head)</c> 是消费过的项，出队只推进索引。</summary>
     private int _head;
     private readonly List<GrokUpdate> _spillTail = [];
-    private readonly List<byte> _spillPending = [];
+    private byte[] _spillPending = new byte[64 * 1024];
+    private int _spillPendingLen;
     private readonly string _spillPath;
+    private readonly StringBuilder _mergeBuffer = new();
+    private bool _mergeActive;
 
     private long _bytes;
     private long _oldestTicks;
@@ -72,6 +76,8 @@ public sealed class PendingUpdateQueue : IDisposable
     private long _spillReadPos;
     private long _spillLinesWritten;
     private long _spillLinesRead;
+    private long _spillDirtyBytes;
+    private int _spillDirtyLines;
     private bool _spillBroken;
     private long _spillParseErrors;
     private long _spillReadFailures;
@@ -150,8 +156,7 @@ public sealed class PendingUpdateQueue : IDisposable
         {
             lock (_gate)
             {
-                var length = _spillWriter is not null ? SafeSpillLengthLocked() : _spillLength;
-                return Math.Max(0, length - _spillReadPos) + _spillPending.Count;
+                return Math.Max(0, _spillLength - _spillReadPos) + _spillPendingLen;
             }
         }
     }
@@ -183,7 +188,7 @@ public sealed class PendingUpdateQueue : IDisposable
             lock (_gate)
             {
                 return LiveCountLocked == 0 && _spillTail.Count == 0 && _spillReadPos >= _spillLength
-                       && _spillPending.Count == 0 && _spillWriter is null;
+                       && _spillPendingLen == 0 && _spillWriter is null;
             }
         }
     }
@@ -208,7 +213,7 @@ public sealed class PendingUpdateQueue : IDisposable
         return bytes;
     }
 
-    /// <summary>入队一条更新（ACP 读线程）。必要时合并、落盘或短等消费方。</summary>
+    /// <summary>入队一条更新（ACP 读线程）。必要时合并、先落盘、再短暂让出消费方。</summary>
     public void Enqueue(GrokUpdate update)
     {
         var bytes = EstimateBytes(update);
@@ -218,36 +223,39 @@ public sealed class PendingUpdateQueue : IDisposable
             _enqueued++;
             if (_oldestTicks == 0) _oldestTicks = Environment.TickCount64;
 
-            // 1) 限流：积压总量超过硬上限时等消费方推进（最多 BackpressureWait）。
-            WaitForRoomLocked(bytes);
-
-            // 2) 已经溢出：后续事件按到达顺序直接追加；写盘坏掉后进尾部队列，
-            //    排在文件里更早的事件之后，顺序不变。
+            // 1) 已经溢出：后续事件按到达顺序直接追加；写盘坏掉后进尾部队列，
+            //    排在文件里更早的事件之后，顺序不变（溢出不可用时才写穿内存）。
             if (_spillWriter is not null)
             {
+                WaitForRoomLocked(bytes);
                 AppendToSpillLocked(update);
                 return;
             }
             if (_spillBroken)
             {
+                if (TotalBytesLocked() + bytes >= HardLimitBytes) WaitForRoomLocked(bytes);
                 AddToTailLocked(update);
                 return;
             }
 
-            // 3) 合并相邻的流式正文 / 思考分片：同一条消息的分片合成一条更长的更新。
+            // 2) 合并相邻的流式正文 / 思考分片：增量缓冲（StringBuilder）累积，不做 string.Concat。
             //    合并只作用于最后一个**还没被取走**的项（前 _head 条已经出队）。
-            if (LiveCountLocked > 0 && TryMerge(_items[^1], update, out var merged))
+            if (LiveCountLocked > 0 && TryMergeIncrementalLocked(update))
             {
-                _bytes += EstimateBytes(merged) - EstimateBytes(_items[^1]);
-                _items[^1] = merged;
+                if (_bytes >= SoftLimitBytes) StartSpillLocked();
+                if (TotalBytesLocked() + bytes >= HardLimitBytes) WaitForRoomLocked(bytes);
                 return;
             }
 
+            MaterializeMergeLocked();
             _items.Add(update);
             _bytes += bytes;
 
-            // 4) 内存积压过软上限：把已有积压落到磁盘，内存只留正在排空的部分。
+            // 3) 溢出先于背压：内存积压达到软上限就把整段积压落到磁盘，内存只留正在排空的部分。
             if (_bytes >= SoftLimitBytes) StartSpillLocked();
+
+            // 4) 硬上限：短暂让出消费方；溢出可用时事件已在磁盘上，不写穿内存。
+            if (TotalBytesLocked() + bytes >= HardLimitBytes) WaitForRoomLocked(bytes);
         }
     }
 
@@ -260,40 +268,51 @@ public sealed class PendingUpdateQueue : IDisposable
             if (left <= 0)
             {
                 Interlocked.Increment(ref _stalls);
+                if (_spillWriter is null && !_spillBroken)
+                    _spillError ??= "溢出不可用：背压超时后写穿内存";
                 return;
             }
-            Monitor.Wait(_gate, (int)Math.Min(left, 200));
+            Monitor.Wait(_gate, (int)Math.Min(left, 50));
         }
     }
 
-    private long TotalBytesLocked()
-    {
-        var length = _spillWriter is not null ? SafeSpillLengthLocked() : _spillLength;
-        return _bytes + Math.Max(0, length - _spillReadPos) + _spillPending.Count;
-    }
+    private long TotalBytesLocked() => _bytes + Math.Max(0, _spillLength - _spillReadPos) + _spillPendingLen;
 
-    private long SafeSpillLengthLocked()
+    private static bool CanMerge(GrokUpdate previous, GrokUpdate next)
     {
-        try { return _spillWriter?.Length ?? _spillLength; }
-        catch (Exception) { return _spillLength; }
-    }
-
-    /// <summary>相邻同类流式分片合并（只改 Text，其他字段取较新的一条）。</summary>
-    private static bool TryMerge(GrokUpdate previous, GrokUpdate next, out GrokUpdate merged)
-    {
-        merged = next;
         if (previous.Kind != next.Kind) return false;
         if (previous.Kind is not (GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
             or GrokUpdateKind.UserMessageChunk)) return false;
         if (!string.Equals(previous.SessionId, next.SessionId, StringComparison.Ordinal)) return false;
         if (string.IsNullOrEmpty(previous.Text) || string.IsNullOrEmpty(next.Text)) return false;
-        merged = previous with
-        {
-            Text = string.Concat(previous.Text, next.Text),
-            Payload = next.Payload,
-            Meta = next.Meta,
-        };
         return true;
+    }
+
+    /// <summary>把相邻同类流式分片追加进尾项的缓冲：只按新增正文增量记账，避免反复拼接 O(n²)。</summary>
+    private bool TryMergeIncrementalLocked(GrokUpdate next)
+    {
+        var previous = _items[^1];
+        if (!CanMerge(previous, next)) return false;
+        if (!_mergeActive)
+        {
+            _mergeBuffer.Clear();
+            _mergeBuffer.Append(previous.Text);
+            _mergeActive = true;
+        }
+        _mergeBuffer.Append(next.Text);
+        _items[^1] = previous with { Payload = next.Payload, Meta = next.Meta };
+        _bytes += 2L * next.Text!.Length;
+        return true;
+    }
+
+    /// <summary>把增量缓冲落盘到尾部记录（record 不可变，需 with 生成新实例）。</summary>
+    private void MaterializeMergeLocked()
+    {
+        if (!_mergeActive) return;
+        if (LiveCountLocked > 0)
+            _items[^1] = _items[^1] with { Text = _mergeBuffer.ToString() };
+        _mergeActive = false;
+        _mergeBuffer.Clear();
     }
 
     /// <summary>取一条：先取内存，内存空了再从溢出文件读一批（保持顺序）。</summary>
@@ -301,6 +320,7 @@ public sealed class PendingUpdateQueue : IDisposable
     {
         lock (_gate)
         {
+            MaterializeMergeLocked();
             if (LiveCountLocked == 0 && (_spillWriter is not null || _spillBroken)) ReadSpillBatchLocked();
             if (LiveCountLocked == 0) DrainSpillTailLocked();
 
@@ -338,7 +358,7 @@ public sealed class PendingUpdateQueue : IDisposable
             if (_head == _items.Count || _head >= CompactHeadThreshold) CompactHeadLocked();
             _bytes -= EstimateBytes(update);
             if (_bytes < 0) _bytes = 0;
-            if (LiveCountLocked == 0 && _spillTail.Count == 0 && _spillPending.Count == 0
+            if (LiveCountLocked == 0 && _spillTail.Count == 0 && _spillPendingLen == 0
                 && _spillReadPos >= _spillLength && _spillLinesRead >= _spillLinesWritten) _oldestTicks = 0;
 
             EndSpillIfDrainedLocked();
@@ -357,6 +377,8 @@ public sealed class PendingUpdateQueue : IDisposable
             _bytes = 0;
             _oldestTicks = 0;
             _spillTail.Clear();
+            _mergeActive = false;
+            _mergeBuffer.Clear();
             CloseSpillLocked(delete: true);
             Monitor.PulseAll(_gate);
         }
@@ -377,6 +399,8 @@ public sealed class PendingUpdateQueue : IDisposable
             _head = 0;
             _bytes = 0;
             _spillTail.Clear();
+            _mergeActive = false;
+            _mergeBuffer.Clear();
             CloseSpillLocked(delete: true);
         }
     }
@@ -403,15 +427,37 @@ public sealed class PendingUpdateQueue : IDisposable
         _spillLength = 0;
         _spillLinesWritten = 0;
         _spillLinesRead = 0;
+        _spillDirtyBytes = 0;
+        _spillDirtyLines = 0;
         _spillBroken = false;
         _spillError = null;
         _spillTail.Clear();
         // 只搬还没被取走的部分：前 _head 条已经出队，落盘会让它们重放一遍。
+        MaterializeMergeLocked();
         var carried = _items.GetRange(_head, LiveCountLocked);
         _items.Clear();
         _head = 0;
         _bytes = 0;
         foreach (var update in carried) AppendToSpillLocked(update);
+        FlushSpillLocked();
+    }
+
+    /// <summary>把缓冲里的溢出写一次性刷到 OS（批量 flush，不再每条事件 flush）。</summary>
+    private void FlushSpillLocked()
+    {
+        var writer = _spillWriter;
+        if (writer is null) return;
+        try
+        {
+            if (_spillDirtyLines > 0) writer.Flush();
+            _spillLength = writer.Length;
+            _spillDirtyBytes = 0;
+            _spillDirtyLines = 0;
+        }
+        catch (Exception ex)
+        {
+            _spillError = $"溢出写入失败：{ex.Message}";
+        }
     }
 
     private void AppendToSpillLocked(GrokUpdate update)
@@ -455,9 +501,17 @@ public sealed class PendingUpdateQueue : IDisposable
         {
             var bytes = Encoding.UTF8.GetBytes(line + "\n");
             writer.Write(bytes, 0, bytes.Length);
-            writer.Flush();
-            _spillLength = writer.Length;
+            _spillLength += bytes.Length;
+            _spillDirtyBytes += bytes.Length;
+            _spillDirtyLines++;
             _spillLinesWritten++;
+            if (_spillDirtyBytes >= SpillFlushBytes || _spillDirtyLines >= SpillBatch)
+            {
+                writer.Flush();
+                _spillLength = writer.Length;
+                _spillDirtyBytes = 0;
+                _spillDirtyLines = 0;
+            }
         }
         catch (Exception ex)
         {
@@ -473,7 +527,14 @@ public sealed class PendingUpdateQueue : IDisposable
     {
         _spillError = $"溢出写入失败：{ex.Message}";
         _spillBroken = true;
-        try { _spillLength = Math.Max(_spillLength, _spillWriter?.Length ?? 0); } catch (Exception) { /* 长度不可读 */ }
+        try
+        {
+            _spillWriter?.Flush();
+            _spillLength = Math.Max(_spillLength, _spillWriter?.Length ?? 0);
+        }
+        catch (Exception) { /* 长度不可读 */ }
+        _spillDirtyBytes = 0;
+        _spillDirtyLines = 0;
         try { _spillWriter?.Dispose(); } catch (Exception) { /* 已关闭 */ }
         _spillWriter = null;
         AddToTailLocked(update);
@@ -497,13 +558,14 @@ public sealed class PendingUpdateQueue : IDisposable
     private void ReadSpillBatchLocked()
     {
         if (_spillWriter is null && !_spillBroken) return;
-        var length = _spillWriter is not null ? SafeSpillLengthLocked() : _spillLength;
+        if (_spillWriter is not null) FlushSpillLocked();
+        var length = _spillLength;
 
         // 缓冲区里可能已经攒了完整行（上次读到的块只解析到批量上限，或正好读到 EOF）。
         // 先解析它们：读到文件末尾时不会再有新字节触发解析，否则这些事件会一直滞留。
         DrainSpillLinesLocked();
         if (LiveCountLocked >= SpillBatch) return;
-        if (_spillReadPos >= length && _spillPending.Count == 0) return;
+        if (_spillReadPos >= length && _spillPendingLen == 0) return;
 
         if (FailNextReadForTest)
         {
@@ -512,18 +574,20 @@ public sealed class PendingUpdateQueue : IDisposable
             return;
         }
 
+        var chunk = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
         try
         {
             using var reader = new FileStream(_spillPath, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
             reader.Seek(_spillReadPos, SeekOrigin.Begin);
-            var chunk = new byte[64 * 1024];
             while (LiveCountLocked < SpillBatch)
             {
-                var read = reader.Read(chunk, 0, chunk.Length);
+                var read = reader.Read(chunk, 0, 64 * 1024);
                 if (read <= 0) break;
                 _spillReadPos += read;
-                for (var i = 0; i < read; i++) _spillPending.Add(chunk[i]);
+                EnsureSpillPendingCapacityLocked(_spillPendingLen + read);
+                Buffer.BlockCopy(chunk, 0, _spillPending, _spillPendingLen, read);
+                _spillPendingLen += read;
                 DrainSpillLinesLocked();
             }
             if (_spillWriter is not null)
@@ -535,6 +599,18 @@ public sealed class PendingUpdateQueue : IDisposable
         {
             OnSpillReadFailureLocked(ex);
         }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(chunk);
+        }
+    }
+
+    private void EnsureSpillPendingCapacityLocked(int needed)
+    {
+        if (needed <= _spillPending.Length) return;
+        var size = _spillPending.Length;
+        while (size < needed) size *= 2;
+        Array.Resize(ref _spillPending, size);
     }
 
     /// <summary>
@@ -557,17 +633,14 @@ public sealed class PendingUpdateQueue : IDisposable
     private void DrainSpillLinesLocked()
     {
         var pos = 0;
-        while (LiveCountLocked < SpillBatch)
+        while (LiveCountLocked < SpillBatch && pos < _spillPendingLen)
         {
-            var nl = -1;
-            for (var i = pos; i < _spillPending.Count; i++)
-            {
-                if (_spillPending[i] == (byte)'\n') { nl = i; break; }
-            }
-            if (nl < 0) break;
+            var nlRel = _spillPending.AsSpan(pos, _spillPendingLen - pos).IndexOf((byte)'\n');
+            if (nlRel < 0) break;
+            var nl = pos + nlRel;
             if (nl > pos)
             {
-                var line = Encoding.UTF8.GetString(_spillPending.GetRange(pos, nl - pos).ToArray());
+                var line = Encoding.UTF8.GetString(_spillPending.AsSpan(pos, nl - pos));
                 _spillLinesRead++;
                 if (!TryParseSpillLine(line, out var parsed)) Interlocked.Increment(ref _spillParseErrors);
                 _items.Add(parsed);
@@ -581,7 +654,12 @@ public sealed class PendingUpdateQueue : IDisposable
         }
 
         // 已解析的前缀一次挪走，避免逐行 RemoveRange 带来的平方级搬移。
-        if (pos > 0) _spillPending.RemoveRange(0, pos);
+        if (pos > 0)
+        {
+            var remaining = _spillPendingLen - pos;
+            if (remaining > 0) Buffer.BlockCopy(_spillPending, pos, _spillPending, 0, remaining);
+            _spillPendingLen = remaining;
+        }
     }
 
     private static bool TryParseSpillLine(string line, out GrokUpdate update)
@@ -611,7 +689,7 @@ public sealed class PendingUpdateQueue : IDisposable
         if (_spillReadPos < _spillLength) return;
         // 文件尾部没有换行的残行属于一次中断的写入（文件里已没有后续字节补齐它）；
         // 对应事件已经在尾部队列里，残行直接丢弃，不能因此卡住后续事件。
-        _spillPending.Clear();
+        _spillPendingLen = 0;
         _items.AddRange(_spillTail);
         _spillTail.Clear();
         // 字节数在入尾部队列时已计入 _bytes，这里不重复加。
@@ -621,10 +699,10 @@ public sealed class PendingUpdateQueue : IDisposable
     private void EndSpillIfDrainedLocked()
     {
         if (_spillWriter is null && !_spillBroken) return;
-        var length = _spillWriter is not null ? SafeSpillLengthLocked() : _spillLength;
+        var length = _spillLength;
         // 写句柄已关闭且文件读完时，残留的半个行没有后续字节可补，按残行处理。
-        if (_spillBroken && _spillReadPos >= length) _spillPending.Clear();
-        if (_spillReadPos < length || _spillPending.Count > 0 || _spillTail.Count > 0) return;
+        if (_spillBroken && _spillReadPos >= length) _spillPendingLen = 0;
+        if (_spillReadPos < length || _spillPendingLen > 0 || _spillTail.Count > 0) return;
         if (LiveCountLocked > 0) return;
         CloseSpillLocked(delete: true);
         _oldestTicks = 0;
@@ -636,13 +714,21 @@ public sealed class PendingUpdateQueue : IDisposable
         _spillWriter = null;
         if (writer is not null)
         {
+            try
+            {
+                if (_spillDirtyLines > 0) writer.Flush();
+                _spillLength = writer.Length;
+            }
+            catch (Exception) { /* 已关闭 */ }
             try { writer.Dispose(); } catch (Exception) { /* 已关闭 */ }
         }
+        _spillDirtyBytes = 0;
+        _spillDirtyLines = 0;
         if (!delete) return;
         try { if (File.Exists(_spillPath)) File.Delete(_spillPath); } catch (Exception) { /* 残留不致命 */ }
         _spillReadPos = 0;
         _spillLength = 0;
-        _spillPending.Clear();
+        _spillPendingLen = 0;
         _spillTail.Clear();
         _spillLinesWritten = 0;
         _spillLinesRead = 0;
@@ -670,10 +756,10 @@ public sealed class PendingUpdateQueue : IDisposable
             long diskLen = -1;
             try { if (File.Exists(_spillPath)) diskLen = new FileInfo(_spillPath).Length; } catch (Exception) { /* 长度不可读 */ }
             var newlines = 0;
-            foreach (var b in _spillPending) if (b == (byte)'\n') newlines++;
+            for (var i = 0; i < _spillPendingLen; i++) if (_spillPending[i] == (byte)'\n') newlines++;
             return $"items={LiveCountLocked} tail={_spillTail.Count} readPos={_spillReadPos} " +
                    $"writerLen={writerLen} diskLen={diskLen} spillLen={_spillLength} " +
-                   $"pending={_spillPending.Count}B/{newlines}nl written={_spillLinesWritten} " +
+                   $"pending={_spillPendingLen}B/{newlines}nl written={_spillLinesWritten} " +
                    $"read={_spillLinesRead} broken={_spillBroken} writerOpen={_spillWriter is not null}";
         }
     }
@@ -689,6 +775,8 @@ public sealed class PendingUpdateQueue : IDisposable
             writer.Write(bytes, 0, bytes.Length);
             writer.Flush();
             _spillLength = writer.Length;
+            _spillDirtyBytes = 0;
+            _spillDirtyLines = 0;
             _spillLinesWritten++;
         }
     }

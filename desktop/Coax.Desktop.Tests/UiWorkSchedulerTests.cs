@@ -140,4 +140,86 @@ public sealed class UiWorkSchedulerTests
             UiWorkScheduler.SourceAttributionEnabled = previous;
         }
     }
+
+    private static long DescribeOldest(UiWorkScheduler scheduler)
+    {
+        var describe = scheduler.Describe();
+        const string key = "oldest=";
+        var at = describe.IndexOf(key, StringComparison.Ordinal);
+        Assert.True(at >= 0, describe);
+        var start = at + key.Length;
+        var end = start;
+        while (end < describe.Length && char.IsDigit(describe[end])) end++;
+        Assert.True(end > start, describe);
+        return long.Parse(describe[start..end]);
+    }
+
+    private static void PumpUntil(UiWorkScheduler scheduler, Func<bool> condition, int maxPumps, out long firstAtCompletedSlices)
+    {
+        firstAtCompletedSlices = -1;
+        for (var i = 0; i < maxPumps; i++)
+        {
+            var completed = scheduler.Stats.Slices;
+            scheduler.PumpSlicesForTest(1);
+            if (condition())
+            {
+                firstAtCompletedSlices = completed;
+                return;
+            }
+        }
+    }
+
+    [Fact]
+    public void Background_Long_Task_Progresses_Within_StarvationSlices()
+    {
+        var scheduler = new UiWorkScheduler();
+        var highSteps = 0;
+        var lowSteps = 0;
+        scheduler.RunSliceForTest(
+            (UiWorkTier.UserVisible, () => { highSteps++; return false; }, null),
+            (UiWorkTier.UserVisible, () => { highSteps++; return false; }, null),
+            (UiWorkTier.Background, () => { lowSteps++; return true; }, null));
+
+        Assert.Equal(0, lowSteps);
+        PumpUntil(scheduler, () => lowSteps > 0, 14, out var firstAt);
+        Assert.True(lowSteps > 0, "低档长任务在老化阈值内应至少推进一次");
+        Assert.True(firstAt <= UiWorkScheduler.StarvationSlices,
+            $"低档首次推进发生在已完成 {firstAt} 片（阈值 {UiWorkScheduler.StarvationSlices} 片）");
+        Assert.True(highSteps > 0);
+    }
+
+    [Fact]
+    public void Aged_Preemption_Does_Not_Starve_Higher_Tiers()
+    {
+        var scheduler = new UiWorkScheduler();
+        var highSteps = 0;
+        var lowSteps = 0;
+        scheduler.RunSliceForTest(
+            (UiWorkTier.UserVisible, () => { highSteps++; return false; }, null),
+            (UiWorkTier.UserVisible, () => { highSteps++; return false; }, null),
+            (UiWorkTier.Background, () => { lowSteps++; return false; }, null));
+
+        PumpUntil(scheduler, () => lowSteps > 0, 14, out var firstAt);
+        Assert.True(lowSteps > 0);
+        Assert.True(firstAt <= UiWorkScheduler.StarvationSlices, $"firstAt={firstAt}");
+
+        // 老化插队后低档项重新计时：下一片起高档恢复优先，不被长期低档任务每片抢占。
+        var highBefore = highSteps;
+        scheduler.PumpSlicesForTest(1);
+        Assert.True(highSteps > highBefore, $"highBefore={highBefore} highAfter={highSteps}");
+        Assert.Equal(1, lowSteps);
+    }
+
+    [Fact]
+    public void OldestAgeSlices_Reports_True_Age()
+    {
+        var scheduler = new UiWorkScheduler();
+        scheduler.RunSliceForTest((UiWorkTier.Background, () => { Thread.Sleep(2); return false; }, null));
+        var first = DescribeOldest(scheduler);
+        Assert.True(first >= 4, $"4 片后 oldest={first}");
+        scheduler.PumpSlicesForTest(2);
+        var second = DescribeOldest(scheduler);
+        Assert.Equal(first + 2, second);
+        Assert.Contains($"oldest={second}", scheduler.Describe());
+    }
 }

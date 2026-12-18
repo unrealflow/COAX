@@ -19,6 +19,9 @@ public partial class MainWindow
     private async Task RunTerminalSoakProbeAsync(string dir)
     {
         var lines = new List<string>();
+        // P1 启动骨架把 VM 构造排在 Opened 之后（App.OnFrameworkInitializationCompleted 的 Background Post），
+        // 探针在 Opened 里同步拉起时 _vm 还没挂上：先等 VM 接管再取样（与其它探针的等待口径一致）。
+        for (var i = 0; i < 200 && _vm is null; i++) await Task.Delay(50);
         var vm = _vm;
         var probePath = Path.Combine(dir, TerminalSoakFile);
         StreamWriter? trace = null;

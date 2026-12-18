@@ -24,6 +24,7 @@ public static class PtyHostServer
     private static int _connections;
     private static long _lastActivity = Environment.TickCount64;
     private static int _idleExitMs = 30 * 60 * 1000;
+    private static CancellationTokenSource? _runCts;
 
     /// <summary>宿主模式入口（Program.Main 早期分支，不初始化 Avalonia）。</summary>
     public static int Run(string[] args)
@@ -45,6 +46,7 @@ public static class PtyHostServer
         if (!createdNew) return 0;
 
         using var cts = new CancellationTokenSource();
+        _runCts = cts;
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         _ = Task.Run(() => WatchIdleAsync(cts));
         try { AcceptLoopAsync(pipeName, cts.Token).GetAwaiter().GetResult(); }
@@ -161,6 +163,9 @@ public static class PtyHostServer
                     hosted.Fanout.Detach();
                 }
                 WriteLine(pipe, "OK");
+                // 显式清空（取证运行退出清理）：没有会话了就让宿主直接退出，
+                // 不再拖到 30 分钟空闲超时，否则探针的 -Wait 会被子进程树卡住。
+                try { _runCts?.Cancel(); } catch (ObjectDisposedException) { /* 正在退出 */ }
                 break;
             }
             case PtyControl.Tail:

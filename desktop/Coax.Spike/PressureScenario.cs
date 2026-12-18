@@ -50,6 +50,7 @@ public static class PressureScenario
         var totalDrained = 0L;
         var orderOk = true;
         var backlogPeak = 0L;
+        var memPeak = 0L;
         var agePeakMs = 0.0;
         var stalls = 0L;
         var lastProgressAt = Environment.TickCount64;
@@ -109,6 +110,7 @@ public static class PressureScenario
             foreach (var queue in queues)
             {
                 spilledSeen |= queue.Spilling;
+                memPeak = Math.Max(memPeak, queue.Bytes);
                 backlogPeak = Math.Max(backlogPeak, queue.Bytes + queue.SpillBytes);
                 agePeakMs = Math.Max(agePeakMs, queue.Age.TotalMilliseconds);
                 stalls = Math.Max(stalls, queue.Stalls);
@@ -130,19 +132,22 @@ public static class PressureScenario
         Console.WriteLine($"  [§5-PRESSURE] updates={totalDrained} sessions={sessions} perSession={perSession} " +
                           $"elapsedMs={sw.ElapsedMilliseconds} throughput={throughput:0}/s " +
                           $"enqueueP50Ms={Pct(0.50):0.000} p95={Pct(0.95):0.000} p99={Pct(0.99):0.000} max={latencies.LastOrDefault():0.000} " +
-                          $"backlogPeakMB={backlogPeak / 1024.0 / 1024.0:0.0} agePeakMs={agePeakMs:0.0} " +
+                          $"backlogPeakMB={backlogPeak / 1024.0 / 1024.0:0.0} memPeakMB={memPeak / 1024.0 / 1024.0:0.0} agePeakMs={agePeakMs:0.0} " +
                           $"stalls={stalls} spilled={spilledSeen} memDeltaMB={memDelta / 1024.0 / 1024.0:0.0}");
 
         Check(failures, "R6-PRESSURE-NO-LOSS",
             totalDrained == (long)sessions * perSession && orderOk && drained.All(d => d == perSession),
             $"drained={totalDrained}/{sessions * perSession} order={orderOk} perSession=[{string.Join(",", drained)}]");
 
+        // 内存口径：溢出先于背压，内存积压到软上限（6 MiB）就落盘，超过软上限 + 单条估算即失败。
+        Check(failures, "R6-PRESSURE-MEMORY-BOUNDED",
+            memPeak <= PendingUpdateQueue.SoftLimitBytes + 1024 * 1024,
+            $"memPeak={memPeak / 1024.0 / 1024.0:0.0}MB soft={PendingUpdateQueue.SoftLimitBytes / 1024.0 / 1024.0:0.0}MB");
+        // 总量口径（内存 + 溢出文件未读回字节）仍受硬上限（8 MiB）约束。
         Check(failures, "R6-PRESSURE-BACKLOG-BOUNDED",
             backlogPeak <= PendingUpdateQueue.HardLimitBytes + 64 * 1024,
             $"peak={backlogPeak / 1024.0 / 1024.0:0.0}MB hard={PendingUpdateQueue.HardLimitBytes / 1024.0 / 1024.0:0.0}MB");
-
-        // 背压先于溢出：读线程被挂在 6 MiB 上时 spilled 可以为 false，这不是失败。
-        // 只有真的走到磁盘溢出时，才要求落盘文件在排空后清理干净。
+        // 只有真的走到磁盘溢出时，才要求落盘文件在排空后清理干净；溢出不可用（SpillError）视为失败。
         Check(failures, "R6-PRESSURE-SPILL-CLEAN",
             spillErrors.Count == 0 && (!spilledSeen || (settled && spillFilesGone)),
             $"spilled={spilledSeen} settled={settled} filesGone={spillFilesGone} errors='{string.Join(";", spillErrors)}'");

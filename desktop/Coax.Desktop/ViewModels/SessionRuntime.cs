@@ -377,36 +377,57 @@ public sealed class SessionRuntime
         var floor = ProtectedStart;
         var protectedCount = keepProtected ? Rows.Count - floor : 0;
         var trimmedBefore = TrimmedRows;
-        // 每次只删头部一行，CollectionChanged 会同步扣减重量。
-        // 头部先是被「显示更早」翻出的历史（RevealedRows 行）：裁到它们时只撤回预算。
+        const int trimBatch = 256;
+        var batch = new List<TranscriptRow>(trimBatch);
+        // 批量删除：收集一批待删行后发一次 Remove（带 OldItems，不发 Reset），
+        // 避免逐行 RemoveAt 触发 N 次 CollectionChanged 与 O(n) 预算扫描。
         while (Rows.Count > protectedCount && (Rows.Count > target || RowChars > CharLimit))
         {
-            var row = Rows[0];
-            // 已并入更早思考的行：正文不再重复计入摘要，直接丢弃。
-            if (row.IsAbsorbed)
+            var charsBefore = RowChars;
+            long removedChars = 0;
+            batch.Clear();
+            while (batch.Count < trimBatch &&
+                   Rows.Count - batch.Count > protectedCount &&
+                   (Rows.Count - batch.Count > target || charsBefore - removedChars > CharLimit))
             {
-                Rows.RemoveAt(0);
+                var row = Rows[batch.Count];
+                // 已并入更早思考的行：正文不再重复计入摘要，直接丢弃。
+                if (row.IsAbsorbed)
+                {
+                    if (RowWindowStart > 0) RowWindowStart--;
+                    batch.Add(row);
+                    removedChars += row.EstimatedChars;
+                    continue;
+                }
+                var fromReveal = RevealedRows > 0;
+                if (fromReveal)
+                {
+                    // 头部先是被「显示更早」翻出的历史（RevealedRows 行）：裁到它们时只撤回预算。
+                    RevealedRows--;
+                    RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
+                }
+                else
+                {
+                    // 复活行第一次裁剪时已经计入摘要；反复翻页不会把同一段历史重复计数。
+                    NoteCompacted(row);
+                }
+                RemoveFromDisplay(DisplayRows, row);
+                if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+                // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
                 if (RowWindowStart > 0) RowWindowStart--;
-                continue;
+                batch.Add(row);
+                removedChars += row.EstimatedChars;
             }
-            var fromReveal = RevealedRows > 0;
-            if (fromReveal)
+            if (batch.Count == 0) break;
+            _rows.RemoveRange(0, batch.Count);
+            var trimmed = 0;
+            foreach (var row in batch)
             {
-                RevealedRows--;
-                RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
+                if (row.IsAbsorbed) continue;
+                row.Dispose();
+                trimmed++;
             }
-            else
-            {
-                // 复活行第一次裁剪时已经计入摘要；反复翻页不会把同一段历史重复计数。
-                NoteCompacted(row);
-            }
-            RemoveFromDisplay(DisplayRows, row);
-            if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
-            Rows.RemoveAt(0);
-            // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
-            if (RowWindowStart > 0) RowWindowStart--;
-            row.Dispose();
-            TrimmedRows++;
+            TrimmedRows += trimmed;
         }
         // 受保护段自己也放不下正文预算：不静默折回，留诊断（方案 §4.2 第 4 步）。
         if (Rows.Count == protectedCount && RowChars > CharLimit)
@@ -437,6 +458,18 @@ public sealed class SessionRuntime
     public long RowChars => Interlocked.Read(ref _rowChars);
 
     private long _rowChars;
+
+    /// <summary>工具正文仍留在内存中的字符数（按行增删 / 落盘增量记账；全量校正见 <see cref="RecomputeOwnedOutputChars"/>）。</summary>
+    private long _ownedOutputChars;
+
+    /// <summary>门控版预算累计的片数；到 <see cref="BudgetReconcileSlices"/> 做一次全表校正。</summary>
+    private int _budgetSlices;
+    private long _budgetFullScans;
+
+    /// <summary>门控版预算每 N 片做一次全表校正（8 ms 片 × 32 ≈ 256 ms）。</summary>
+    private const int BudgetReconcileSlices = 32;
+
+    internal long BudgetFullScansForTest => Interlocked.Read(ref _budgetFullScans);
 
     /// <summary>
     /// 全会话保留的正文总量上限（字符）：行数达标也可能被几行大工具输出撑爆。
@@ -474,6 +507,7 @@ public sealed class SessionRuntime
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             Interlocked.Exchange(ref _rowChars, 0);
+            Interlocked.Exchange(ref _ownedOutputChars, 0);
             ResetRevealed();
             ResetRowSeq();
             ResetTranscript();
@@ -482,9 +516,17 @@ public sealed class SessionRuntime
         }
 
         if (e.NewItems is { } added)
-            foreach (TranscriptRow row in added) Interlocked.Add(ref _rowChars, row.EstimatedChars);
+            foreach (TranscriptRow row in added)
+            {
+                Interlocked.Add(ref _rowChars, row.EstimatedChars);
+                if (row is ToolRow addedTool) Interlocked.Add(ref _ownedOutputChars, addedTool.OutputMemoryChars);
+            }
         if (e.OldItems is { } removed)
-            foreach (TranscriptRow row in removed) Interlocked.Add(ref _rowChars, -row.EstimatedChars);
+            foreach (TranscriptRow row in removed)
+            {
+                Interlocked.Add(ref _rowChars, -row.EstimatedChars);
+                if (row is ToolRow removedTool) Interlocked.Add(ref _ownedOutputChars, -removedTool.OutputMemoryChars);
+            }
         // 新行插在流式行之后：前一行这一段正文到此结束，释放它的累积缓冲，
         // 正文只留 Text 一份（M1）。迟到的分片会从 Text 懒重建缓冲。
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
@@ -493,9 +535,8 @@ public sealed class SessionRuntime
             var previous = Rows[e.NewStartingIndex - 1];
             if (previous is IStreamingRow streaming) streaming.EndStreaming();
         }
-        // 单个工具正文各自有 8M 字符上限，多个工具叠加仍会顶满会话；
-        // 合计超预算时从最旧的行开始强制落盘，再按新的占用上报进程额度。
-        EnforceToolOutputBudget();
+        // 工具全文在行创建后还会增长：集合事件只按增删增量记账。
+        // 合计超预算时的落盘与全表校正走 EnforceRowBudget（强制版 / 每 32 片周期校正）。
         var chars = RowChars + OwnedOutputChars();
         var granted = ReportMemoryUsage(chars);
 
@@ -512,16 +553,33 @@ public sealed class SessionRuntime
     private void TrimToLimit()
     {
         _trimScheduled = false;
-        EnforceRowBudget();
+        EnforceRowBudget(force: true);
     }
 
     /// <summary>
     /// 按当前行内容重算正文总量并裁剪。工具正文在行创建后才增长，增量记账会低估，
-    /// 所以回合收尾 / 回放收尾都调一次；必须在 UI 线程执行。
+    /// 所以回合收尾 / 回放收尾走 <paramref name="force"/>；每 8 ms 片走门控版（越限即收口，
+    /// 否则每 32 片做一次全表校正）。必须在 UI 线程执行。
     /// </summary>
-    public void EnforceRowBudget()
+    public void EnforceRowBudget(bool force = false)
     {
+        if (!force)
+        {
+            var probeChars = RowChars + OwnedOutputChars();
+            var probeGranted = ReportMemoryUsage(probeChars);
+            var over = Rows.Count > RowLimit || RowChars > CharLimit ||
+                       EstimateBytes(probeChars, Rows.Count) > probeGranted;
+            var slices = Interlocked.Increment(ref _budgetSlices);
+            if (!over && slices < BudgetReconcileSlices)
+            {
+                RequestAgentCompaction();
+                return;
+            }
+        }
+        Interlocked.Exchange(ref _budgetSlices, 0);
+        Interlocked.Increment(ref _budgetFullScans);
         RecomputeRowChars();
+        RecomputeOwnedOutputChars();
         EnforceToolOutputBudget();
         if (Rows.Count > RowLimit || RowChars > CharLimit) TrimToCore(RowLimit);
 
@@ -557,25 +615,34 @@ public sealed class SessionRuntime
     /// <summary>
     /// 会话内工具正文合计超过 <see cref="Coax.Acp.SessionMemoryBudget.ToolOutputSessionChars"/> 时，
     /// 从最旧的行开始把还留在内存的正文落盘；落盘后的行只保留首尾预览片段。
+    /// 调用前增量缓存需已校正（<see cref="EnforceRowBudget(bool)"/> 全量路径先做 Recompute）。
     /// </summary>
-    private void EnforceToolOutputBudget()
+    private void EnforceToolOutputBudget() =>
+        EnforceToolOutputBudget(Coax.Acp.SessionMemoryBudget.ToolOutputSessionChars);
+
+    private void EnforceToolOutputBudget(long limit)
     {
         var total = OwnedOutputChars();
-        var limit = (long)Coax.Acp.SessionMemoryBudget.ToolOutputSessionChars;
         if (total <= limit) return;
         var spilled = 0;
         foreach (var row in Rows)
         {
             if (total <= limit) break;
             if (row is not ToolRow tool || tool.OutputMemoryChars == 0) continue;
-            total -= tool.OutputMemoryChars;
+            var before = tool.OutputMemoryChars;
             tool.SpillOutputToDisk();
-            total += tool.OutputMemoryChars;
+            total -= before - tool.OutputMemoryChars;
             spilled++;
         }
         if (spilled > 0)
-            StartTrace.Mark($"tool.output.spill rows={spilled} owned={OwnedOutputChars()} limit={limit}");
+        {
+            Interlocked.Exchange(ref _ownedOutputChars, total);
+            StartTrace.Mark($"tool.output.spill rows={spilled} owned={total} limit={limit}");
+        }
     }
+
+    /// <summary>测试缝：按给定上限走一次工具正文落盘，验证增量记账与全量扫描一致。</summary>
+    internal void EnforceToolOutputBudgetForTest(long limit) => EnforceToolOutputBudget(limit);
 
     /// <summary>重算保留行的正文总量；工具正文在行创建后增长，增量记账会低估。</summary>
     private void RecomputeRowChars()
@@ -592,7 +659,21 @@ public sealed class SessionRuntime
     /// 工具全文仍由 store 持有的字符数（落盘后为 0）：行正文预算只算内联段（≤64K），这里补上全文。
     /// 落盘后输出段改挂的是独立内联前缀，已计入 <see cref="EstimatedChars"/>。
     /// </summary>
-    private long OwnedOutputChars()
+    private long OwnedOutputChars() => Interlocked.Read(ref _ownedOutputChars);
+
+    /// <summary>全量重算工具正文占用并写回增量缓存（强制预算 / 周期校正）。</summary>
+    private void RecomputeOwnedOutputChars()
+    {
+        long owned = 0;
+        foreach (var row in Rows)
+            if (row is ToolRow tool) owned += tool.OutputMemoryChars;
+        Interlocked.Exchange(ref _ownedOutputChars, owned);
+    }
+
+    /// <summary>测试缝：全量重算当前工具正文占用（不写回缓存），用于核对增量记账。</summary>
+    internal long OwnedOutputCharsCachedForTest => OwnedOutputChars();
+
+    internal long OwnedOutputCharsRecomputedForTest()
     {
         long owned = 0;
         foreach (var row in Rows)
@@ -641,19 +722,40 @@ public sealed class SessionRuntime
     /// 每行释放的是「对象图 + 布局树」两份估算，按两份合计换算还要再裁多少行；
     /// 头部行未必都在渲染窗口里，多轮收敛即可，避免按单份估算一次裁过头。
     /// </summary>
+    private int _trimToBytesPasses;
+
+    internal int TrimToBytesPassesForTest => _trimToBytesPasses;
+
     private void TrimToBytes(long budget)
     {
-        var perRow = Coax.Acp.SessionMemoryBudget.RowObjectBytes +
-                     Coax.Acp.SessionMemoryBudget.RowRenderBytes;
-        for (var pass = 0; pass < 8 && Rows.Count > 0; pass++)
+        _trimToBytesPasses = 0;
+        // 合并估算后一次裁够，最多复查 2 轮（受保护前缀拦住时早退）。
+        for (var pass = 0; pass < 2 && Rows.Count > 0; pass++)
         {
+            _trimToBytesPasses++;
             var chars = RowChars + OwnedOutputChars();
             var excess = EstimateBytes(chars, Rows.Count) - budget;
             if (excess <= 0) return;
-            var remove = (int)Math.Ceiling(excess / (double)perRow);
-            var before = Rows.Count;
-            TrimToCore(Math.Max(0, Rows.Count - Math.Max(1, remove)));
-            // 受保护前缀拦住了：再算也不会少一行，超限留给诊断日志，不空转 8 轮。
+            var rendered = RealizedRenderRows > 0
+                ? Math.Min(RealizedRenderRows, Rows.Count)
+                : Math.Min(Rows.Count, UnmeasuredRenderRows);
+            var rows = Rows.Count;
+            // 头部离屏行只释放对象图估算；裁到渲染窗口以内后每行再多释放一份布局树估算。
+            var offscreen = Math.Max(0, rows - rendered);
+            var perOff = Coax.Acp.SessionMemoryBudget.RowObjectBytes;
+            var perOn = Coax.Acp.SessionMemoryBudget.RowObjectBytes +
+                        Coax.Acp.SessionMemoryBudget.RowRenderBytes;
+            var remove = (int)Math.Ceiling(excess / (double)perOff);
+            if (remove > offscreen)
+            {
+                var remaining = excess - offscreen * perOff;
+                var extra = remaining > 0 ? (int)Math.Ceiling(remaining / (double)perOn) : 0;
+                remove = offscreen + extra;
+            }
+            remove = Math.Clamp(remove, 1, rows);
+            var before = rows;
+            TrimToCore(Math.Max(0, rows - remove));
+            // 受保护前缀拦住了：再算也不会少一行，超限留给诊断日志，不空转。
             if (Rows.Count == before) return;
         }
     }
@@ -1112,6 +1214,23 @@ public sealed class SessionRuntime
     private sealed class TranscriptRowCollection : ObservableCollection<TranscriptRow>
     {
         public bool IsRaisingEvents { get; private set; }
+
+        /// <summary>
+        /// 批量移除头部区间：只发一次带 OldItems 的 Remove 通知。
+        /// 不能发 Reset：<see cref="OnRowsChanged"/> 的 Reset 分支会清空字符账并复位复活 / 行序号 / 转录 / 摘要。
+        /// </summary>
+        internal void RemoveRange(int index, int count)
+        {
+            if (count <= 0) return;
+            CheckReentrancy();
+            var changed = new List<TranscriptRow>(count);
+            for (var i = 0; i < count; i++) changed.Add(Items[index + i]);
+            for (var i = 0; i < count; i++) Items.RemoveAt(index);
+            OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+                System.Collections.Specialized.NotifyCollectionChangedAction.Remove, changed, index));
+        }
 
         protected override void OnCollectionChanged(
             System.Collections.Specialized.NotifyCollectionChangedEventArgs e)

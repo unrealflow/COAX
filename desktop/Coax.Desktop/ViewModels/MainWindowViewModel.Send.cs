@@ -1174,7 +1174,7 @@ public partial class MainWindowViewModel
         // 回合结束：尾部未封口正文并入气泡（同一容器定稿，V2.7）。
         runtime.AssistantRow?.FinalizeStreaming();
         // 正文在行创建后还会增长（定稿合并 / 工具输出），收尾时按实际内容重算一次预算。
-        runtime.EnforceRowBudget();
+        runtime.EnforceRowBudget(force: true);
         StartTrace.Mark($"memory.turn rows={runtime.Rows.Count} tools={runtime.ToolRows.Count} " +
                         $"chars={runtime.RowChars} trimmed={runtime.TrimmedRows}");
         if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
@@ -1296,7 +1296,7 @@ public partial class MainWindowViewModel
         // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
         //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
         Post(() => OnSessionTurnEnd(runtime));
-        Post(() => runtime.EnforceRowBudget());
+        Post(() => runtime.EnforceRowBudget(force: true));
         // 回合收尾的最后一帧常把 WS 顶到 400+：这里立刻收尾 GC + 压缩回收，
         // 别等 15 s 后的巡检；两者同一路径，避免「先收尾、后回收」把峰值又顶回去。
         // 走线程池，别让回收的同步段占住 UI 线程。

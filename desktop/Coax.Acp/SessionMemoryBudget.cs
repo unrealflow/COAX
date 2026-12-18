@@ -43,11 +43,11 @@ public static class SessionMemoryBudget
     /// </summary>
     public const int ToolOutputSessionChars = 8 * 1024 * 1024;
 
-    /// <summary>待应用更新队列的内存软上限（UTF-16 字节）：超过后把积压落到磁盘。</summary>
-    public const long PendingUpdateSoftBytes = 8L * 1024 * 1024;
+    /// <summary>待应用更新队列的内存溢出阈值（UTF-16 字节）：超过后把积压落到磁盘（先于背压触发）。</summary>
+    public const long PendingUpdateSoftBytes = 6L * 1024 * 1024;
 
     /// <summary>待应用更新队列的总积压硬上限（UTF-16 字节）：超过后入队方短暂等待消费方。</summary>
-    public const long PendingUpdateHardBytes = 6L * 1024 * 1024;
+    public const long PendingUpdateHardBytes = 8L * 1024 * 1024;
 
     /// <summary>会话记录层保留的条目上限。</summary>
     public const int TranscriptEntries = 2_000;

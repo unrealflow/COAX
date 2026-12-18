@@ -91,7 +91,7 @@ internal static class TranscriptScenario
             var assistant = new AssistantRow("一轮回复正文");
             assistant.Seq = runtime.NextRowSeq();
             runtime.Rows.Add(assistant);
-            for (var i = 0; i < 10; i++) runtime.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) runtime.EnforceRowBudget(force: true);
             Check(failures, "TRANSCRIPT-NO-PHANTOM",
                 !runtime.HasTranscriptEarlier,
                 $"earlier={runtime.HasTranscriptEarlier} rows={runtime.Rows.Count}");
@@ -100,7 +100,7 @@ internal static class TranscriptScenario
             // 上限之内一行不裁：单回合 800 行（远超旧的 400 上限）也必须完整保留。
             var oneTurn = new SessionRuntime { LocalId = "fold-one-turn", Session = session };
             AddFoldTurn(oneTurn, "单回合", tools: 800);
-            for (var i = 0; i < 10; i++) oneTurn.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) oneTurn.EnforceRowBudget(force: true);
             Check(failures, "FOLD-FLOOR-ONE-TURN",
                 oneTurn.Rows.Count == 801 && oneTurn.TrimmedRows == 0 && oneTurn.FoldFloor == 0,
                 $"rows={oneTurn.Rows.Count} trimmed={oneTurn.TrimmedRows} floor={oneTurn.FoldFloor} " +
@@ -110,7 +110,7 @@ internal static class TranscriptScenario
             var threeTurns = new SessionRuntime { LocalId = "fold-three-turns", Session = session };
             for (var turn = 0; turn < 10; turn++) AddFoldTurn(threeTurns, $"第 {turn} 轮", tools: 199);
             var floorBefore = threeTurns.FoldFloor;
-            for (var i = 0; i < 10; i++) threeTurns.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) threeTurns.EnforceRowBudget(force: true);
             var firstKept = (threeTurns.Rows.FirstOrDefault() as UserRow)?.Text ?? "";
             Check(failures, "FOLD-FLOOR-THREE-TURNS",
                 threeTurns.Rows.Count == SessionRuntime.ProtectedRowCeiling &&
@@ -122,7 +122,7 @@ internal static class TranscriptScenario
             // 巨型单回合也是「最近的用户回合」：受保护前缀不能被 1600 上限折掉（§4.1 硬承诺）。
             var ceiling = new SessionRuntime { LocalId = "fold-ceiling", Session = session };
             AddFoldTurn(ceiling, "巨型回合", tools: 3000);
-            for (var i = 0; i < 10; i++) ceiling.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) ceiling.EnforceRowBudget(force: true);
             Check(failures, "FOLD-FLOOR-CEILING",
                 ceiling.Rows.Count == 3001 && ceiling.TrimmedRows == 0 && ceiling.ProtectedStart == 0,
                 $"rows={ceiling.Rows.Count} trimmed={ceiling.TrimmedRows} floor={ceiling.FoldFloor} " +
@@ -131,7 +131,7 @@ internal static class TranscriptScenario
             // 最近 3 个用户回合合计超过 1600 行：硬承诺优先，整段保留，不能按固定行数裁进最近回合。
             var heavyTurns = new SessionRuntime { LocalId = "fold-heavy-turns", Session = session };
             for (var turn = 0; turn < 10; turn++) AddFoldTurn(heavyTurns, $"第 {turn} 轮", tools: 599);
-            for (var i = 0; i < 10; i++) heavyTurns.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) heavyTurns.EnforceRowBudget(force: true);
             var heavyFirst = (heavyTurns.Rows.FirstOrDefault() as UserRow)?.Text ?? "";
             Check(failures, "FOLD-FLOOR-LAST-TURNS",
                 heavyTurns.Rows.Count == 1800 && heavyTurns.TrimmedRows == 4200 &&
@@ -147,7 +147,7 @@ internal static class TranscriptScenario
             foreach (var row in revealedPage) revealed.Rows.Add(row);
             AddFoldTurn(revealed, "复活页之后", tools: 799);
             var headRow = revealed.Rows[0];
-            for (var i = 0; i < 10; i++) revealed.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) revealed.EnforceRowBudget(force: true);
             Check(failures, "FOLD-FLOOR-REVEAL-KEEP",
                 revealed.RevealedRows == SessionRuntime.HistoryRevealStep &&
                 ReferenceEquals(revealed.Rows[0], headRow) &&
@@ -160,7 +160,7 @@ internal static class TranscriptScenario
             for (var turn = 0; turn < 10; turn++) AddFoldTurn(pinned, $"第 {turn} 轮", tools: 199);
             pinned.RowWindowPinned = true;
             var pinHead = pinned.Rows[0];
-            for (var i = 0; i < 10; i++) pinned.EnforceRowBudget();
+            for (var i = 0; i < 10; i++) pinned.EnforceRowBudget(force: true);
             Check(failures, "FOLD-FLOOR-PIN",
                 pinned.Rows.Count == 2000 && pinned.TrimmedRows == 0 && ReferenceEquals(pinned.Rows[0], pinHead),
                 $"rows={pinned.Rows.Count} trimmed={pinned.TrimmedRows} protected={pinned.ProtectedStart} " +

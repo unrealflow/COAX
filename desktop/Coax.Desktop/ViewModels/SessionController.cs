@@ -393,17 +393,17 @@ public sealed class SessionController
             if (sliceWatch.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
             sliceWatch.Restart();
             FlushStreamingRows(Runtime);
-            Runtime.EnforceRowBudget();
+            Runtime.EnforceRowBudget(force: true);
             await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
         }
         FlushStreamingRows(Runtime);
         Runtime.AssistantRow?.FinalizeStreaming();
-        Runtime.EnforceRowBudget();
+        Runtime.EnforceRowBudget(force: true);
         // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
         // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
         if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
             _host.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
-        Runtime.EnforceRowBudget();
+        Runtime.EnforceRowBudget(force: true);
         // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
         Runtime.SuppressReplay = true;
         StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
@@ -1043,7 +1043,7 @@ public sealed class SessionController
         StartTrace.Mark($"replay.finish.request mb={MemoryGuard.PrivateMb}");
         StartTrace.Mark($"replay.finish.build.begin rows={Runtime.Rows.Count} shown={Runtime.DisplayRows.Count}");
         // 回放期间的正文预算按增量记账；收尾按实际内容重算一次并留取证行。
-        Runtime.EnforceRowBudget();
+        Runtime.EnforceRowBudget(force: true);
         StartTrace.Mark($"replay.finish.budget rows={Runtime.Rows.Count} chars={Runtime.RowChars} " +
                         $"trimmed={Runtime.TrimmedRows}");
         // 回放最后一段思考没有后继事件可触发收尾：在这里套一次粘性结束态（Grok 的 load 后全部收起）。

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
 
 namespace Coax.Desktop.Services;
@@ -44,8 +45,20 @@ public sealed class TerminalHost : IDisposable
     /// <summary>子进程 pid（启动后有效；诊断/Stop 用）。</summary>
     public int ChildPid { get; private set; }
 
+    private volatile string? _lastWriteError;
+
     /// <summary>最近一次输入写入的失败原因（诊断用，null=成功）。</summary>
-    public string? LastWriteError { get; private set; }
+    public string? LastWriteError
+    {
+        get => _lastWriteError;
+        private set => _lastWriteError = value;
+    }
+
+    /// <summary>输入写队列条数上限（每块 ≤ <see cref="InputChunkBytes"/> 字节，合计 ≤ 1 MiB）。</summary>
+    private const int InputQueueChunks = 256;
+
+    /// <summary>输入按块入队的单块字节上限：超大粘贴不会以单块绕过队列上限。</summary>
+    private const int InputChunkBytes = 4096;
 
     /// <summary>最近一次 ResizePseudoConsole 的 HRESULT（诊断用；0=S_OK，-1=尚未调用）。</summary>
     public int LastResizeHr { get; private set; } = -1;
@@ -65,7 +78,7 @@ public sealed class TerminalHost : IDisposable
     /// <summary>控件模式：conpty 输入写端（终端控件把自己的输入写这里）。</summary>
     public Stream? InputStream
     {
-        get { lock (_gate) return _session is { Alive: true } s ? s.Input : null; }
+        get { lock (_gate) return _session is { Alive: true } s ? s.InputWriter : null; }
     }
 
     // 四个增强入口的最近返回码（R2 真机证据）：-1 = 导出缺失 / 尚未调用。
@@ -120,6 +133,9 @@ public sealed class TerminalHost : IDisposable
     public void StartForHost(TerminalStartOptions options, Action<byte[], int> rawSink)
         => StartCore(options, pumpOutput: true, rawSink: rawSink);
 
+    /// <summary>测试缝：启动流程各阶段后触发（"attr" / "process" / "session" / "reparent"），可抛异常验证统一回滚。</summary>
+    internal static Action<string>? StartStageHookForTest;
+
     private void StartCore(TerminalStartOptions options, bool pumpOutput, Action<byte[], int>? rawSink = null)
     {
         lock (_gate)
@@ -145,104 +161,178 @@ public sealed class TerminalHost : IDisposable
         var size = new ConPty.COORD((short)Columns, (short)RowsCount);
         Trace($"start cmd='{cmdLine}' cwd='{cwd}' size={Columns}x{RowsCount}");
 
-        // ―― 1) 管道（可继承，父端稍后清位）――
-        var sa = new ConPty.SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf<ConPty.SECURITY_ATTRIBUTES>(), bInheritHandle = true };
-        if (!ConPty.CreatePipe(out var inRead, out var inWrite, ref sa, 0))
-            throw CreateFail("CreatePipe(in)");
-        if (!ConPty.CreatePipe(out var outRead, out var outWrite, ref sa, 0))
-        {
-            ConPty.CloseHandle(inRead); ConPty.CloseHandle(inWrite);
-            throw CreateFail("CreatePipe(out)");
-        }
-        // 父端自用的两把端点清继承位（conhost 只拿对端）。
-        ConPty.SetHandleInformation(inRead, ConPty.HANDLE_FLAG_INHERIT, 0);
-        ConPty.SetHandleInformation(outWrite, ConPty.HANDLE_FLAG_INHERIT, 0);
-
-        // ―― 2) 伪控制台 ――
-        var hpc = IntPtr.Zero;
-        var ok = ConPtyApi.Create(size, inRead, outWrite, 0, out hpc) == 0;
-        // conhost 已占用对端，父端立刻关掉（避免句柄泄漏）。
-        ConPty.CloseHandle(inRead);
-        ConPty.CloseHandle(outWrite);
-        if (!ok)
-        {
-            ConPty.CloseHandle(inWrite); ConPty.CloseHandle(outRead);
-            throw CreateFail("CreatePseudoConsole");
-        }
-        var hProcess = IntPtr.Zero;
-        Trace($"pipes in(r/w)={inRead}/{inWrite} out(r/w)={outRead}/{outWrite} hpc=0x{hpc.ToInt64():X}");
-
-        // ―― 3) 属性表：一个槽挂 PSEUDOCONSOLE ――
-        var attrSize = IntPtr.Zero;
-        ConPty.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
-        var attrList = Marshal.AllocHGlobal((int)attrSize);
+        IntPtr inRead = IntPtr.Zero, inWrite = IntPtr.Zero, outRead = IntPtr.Zero, outWrite = IntPtr.Zero;
+        IntPtr hpc = IntPtr.Zero, hProcess = IntPtr.Zero, hThread = IntPtr.Zero;
+        FileStream? input = null, output = null;
+        Session? session = null;
         try
         {
-            if (!ConPty.InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
-                throw CreateFail("InitializeProcThreadAttributeList");
-            if (!ConPty.UpdateProcThreadAttribute(attrList, 0, (IntPtr)ConPty.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                    hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
-                throw CreateFail("UpdateProcThreadAttribute");
+            // ―― 1) 管道（可继承，父端稍后清位）――
+            var sa = new ConPty.SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf<ConPty.SECURITY_ATTRIBUTES>(), bInheritHandle = true };
+            if (!ConPty.CreatePipe(out inRead, out inWrite, ref sa, 0))
+                throw CreateFail("CreatePipe(in)");
+            if (!ConPty.CreatePipe(out outRead, out outWrite, ref sa, 0))
+                throw CreateFail("CreatePipe(out)");
+            // 父端自用的两把端点清继承位（conhost 只拿对端）。
+            ConPty.SetHandleInformation(inRead, ConPty.HANDLE_FLAG_INHERIT, 0);
+            ConPty.SetHandleInformation(outWrite, ConPty.HANDLE_FLAG_INHERIT, 0);
 
-            // ―― 4) env 块（继承父 env + TERM/COLORTERM）+ 进程（bInheritHandles=false，不挂 std handle）――
-            var envPtr = BuildEnvironmentBlock(options.Env);
+            // ―― 2) 伪控制台 ――
+            var ok = ConPtyApi.Create(size, inRead, outWrite, 0, out hpc) == 0;
+            if (ok)
+                Trace($"pipes in(r/w)={inRead}/{inWrite} out(r/w)={outRead}/{outWrite} hpc=0x{hpc.ToInt64():X}");
+            // conhost 已占用对端，父端立刻关掉（避免句柄泄漏）。
+            ConPty.CloseHandle(inRead); inRead = IntPtr.Zero;
+            ConPty.CloseHandle(outWrite); outWrite = IntPtr.Zero;
+            if (!ok) throw CreateFail("CreatePseudoConsole");
+
+            // ―― 3) 属性表：一个槽挂 PSEUDOCONSOLE ――
+            var attrSize = IntPtr.Zero;
+            ConPty.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+            var attrList = Marshal.AllocHGlobal((int)attrSize);
             try
             {
-                var siex = new ConPty.STARTUPINFOEX();
-                siex.StartupInfo.cb = Marshal.SizeOf<ConPty.STARTUPINFOEX>();
-                // 宿主自身 stdout 常被重定向（IDE/agent shell）。显式声明「std 句柄由伪控制台接管」，
-                // 否则子进程会沿用父控制台的句柄：提示符打到父终端，输入也读不到 PTY。
-                siex.StartupInfo.dwFlags = ConPty.STARTF_USESTDHANDLES;
-                siex.StartupInfo.hStdInput = IntPtr.Zero;
-                siex.StartupInfo.hStdOutput = IntPtr.Zero;
-                siex.StartupInfo.hStdError = IntPtr.Zero;
-                siex.lpAttributeList = attrList;
-                var flags = ConPty.EXTENDED_STARTUPINFO_PRESENT | ConPty.CREATE_UNICODE_ENVIRONMENT;
-                if (!ConPty.CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags,
-                        envPtr, string.IsNullOrWhiteSpace(cwd) ? null : cwd, ref siex, out var pi))
-                    throw CreateFail("CreateProcessW");
-                hProcess = pi.hProcess;
-                ChildPid = pi.dwProcessId;
-                ConPty.CloseHandle(pi.hThread); // 主线程句柄立即可关
-                Trace($"spawned pid={pi.dwProcessId} hProcess=0x{pi.hProcess.ToInt64():X}");
+                if (!ConPty.InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
+                    throw CreateFail("InitializeProcThreadAttributeList");
+                if (!ConPty.UpdateProcThreadAttribute(attrList, 0, (IntPtr)ConPty.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                        hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                    throw CreateFail("UpdateProcThreadAttribute");
+                StartStageHookForTest?.Invoke("attr");
+
+                // ―― 4) env 块（继承父 env + TERM/COLORTERM）+ 进程（bInheritHandles=false，不挂 std handle）――
+                var envPtr = BuildEnvironmentBlock(options.Env);
+                try
+                {
+                    var siex = new ConPty.STARTUPINFOEX();
+                    siex.StartupInfo.cb = Marshal.SizeOf<ConPty.STARTUPINFOEX>();
+                    // 宿主自身 stdout 常被重定向（IDE/agent shell）。显式声明「std 句柄由伪控制台接管」，
+                    // 否则子进程会沿用父控制台的句柄：提示符打到父终端，输入也读不到 PTY。
+                    siex.StartupInfo.dwFlags = ConPty.STARTF_USESTDHANDLES;
+                    siex.StartupInfo.hStdInput = IntPtr.Zero;
+                    siex.StartupInfo.hStdOutput = IntPtr.Zero;
+                    siex.StartupInfo.hStdError = IntPtr.Zero;
+                    siex.lpAttributeList = attrList;
+                    var flags = ConPty.EXTENDED_STARTUPINFO_PRESENT | ConPty.CREATE_UNICODE_ENVIRONMENT;
+                    if (!ConPty.CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags,
+                            envPtr, string.IsNullOrWhiteSpace(cwd) ? null : cwd, ref siex, out var pi))
+                        throw CreateFail("CreateProcessW");
+                    hProcess = pi.hProcess;
+                    hThread = pi.hThread;
+                    ChildPid = pi.dwProcessId;
+                    Trace($"spawned pid={pi.dwProcessId} hProcess=0x{pi.hProcess.ToInt64():X}");
+                    StartStageHookForTest?.Invoke("process");
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(envPtr);
+                }
             }
             finally
             {
-                Marshal.FreeHGlobal(envPtr);
+                Marshal.FreeHGlobal(attrList);
             }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(attrList);
-        }
+            if (hThread != IntPtr.Zero)
+            {
+                ConPty.CloseHandle(hThread); // 主线程句柄立即可关
+                hThread = IntPtr.Zero;
+            }
 
-        // ―― 5) 父端 IO：输入写端 / 输出读端包成 FileStream（SafeFileHandle 持有并负责关闭）――
-        var session = new Session
-        {
-            Gen = Interlocked.Increment(ref _generation),
-            Hpc = hpc,
-            Process = hProcess,
-            Input = new FileStream(new SafeFileHandle(inWrite, ownsHandle: true), FileAccess.Write, bufferSize: 4096, isAsync: false),
-            Output = new FileStream(new SafeFileHandle(outRead, ownsHandle: true), FileAccess.Read, bufferSize: 8192, isAsync: false),
-        };
-        lock (_gate)
-        {
-            _session = session;
-            session.Alive = true;
-        }
-        if (NativeWindowMode && _windowHandle != IntPtr.Zero)
-        {
-            var hr = ConPtyApi.Reparent(hpc, _windowHandle);
-            lock (typeof(TerminalHost)) _enhReparent = hr;
-        }
+            // ―― 5) 父端 IO：输入写端 / 输出读端包成 FileStream（SafeFileHandle 持有并负责关闭）――
+            // 管道来自 CreatePipe（同步句柄），FileStream 不能声明 isAsync:true
+            // （会抛 ArgumentException: Handle does not support asynchronous operations）；
+            // 异步写循环在池线程上跑阻塞写，不占 UI 线程也不持锁。
+            var inputHandle = new SafeFileHandle(inWrite, ownsHandle: true);
+            inWrite = IntPtr.Zero;
+            try
+            {
+                input = new FileStream(inputHandle, FileAccess.Write, bufferSize: 4096, isAsync: false);
+            }
+            catch
+            {
+                inputHandle.Dispose();
+                throw;
+            }
+            var outputHandle = new SafeFileHandle(outRead, ownsHandle: true);
+            outRead = IntPtr.Zero;
+            try
+            {
+                output = new FileStream(outputHandle, FileAccess.Read, bufferSize: 8192, isAsync: false);
+            }
+            catch
+            {
+                outputHandle.Dispose();
+                throw;
+            }
 
-        ShellName = Path.GetFileNameWithoutExtension(shellPath);
-        // 控件模式不启泵：读循环属于终端控件，两处同时读会把字节流拆散。
-        if (pumpOutput) _ = PumpOutputAsync(session, rawSink);
-        _ = WatchExitAsync(session);
-        Trace($"pump+watch started gen={session.Gen} pump={pumpOutput}");
+            session = new Session
+            {
+                Gen = Interlocked.Increment(ref _generation),
+                Hpc = hpc,
+                Process = hProcess,
+                Input = input,
+                Output = output,
+            };
+            hpc = IntPtr.Zero;
+            hProcess = IntPtr.Zero;
+            input = null;
+            output = null;
+            session.InputWriter = new InputQueueStream(this, session);
+            StartStageHookForTest?.Invoke("session");
+            lock (_gate)
+            {
+                _session = session;
+                session.Alive = true;
+            }
+            StartStageHookForTest?.Invoke("reparent");
+            if (NativeWindowMode && _windowHandle != IntPtr.Zero)
+            {
+                var hr = ConPtyApi.Reparent(session.Hpc, _windowHandle);
+                lock (typeof(TerminalHost)) _enhReparent = hr;
+            }
+
+            ShellName = Path.GetFileNameWithoutExtension(shellPath);
+            session.StartWriteLoop(WriteLoopAsync);
+            // 控件模式不启泵：读循环属于终端控件，两处同时读会把字节流拆散。
+            if (pumpOutput) _ = PumpOutputAsync(session, rawSink);
+            _ = WatchExitAsync(session);
+            Trace($"pump+watch started gen={session.Gen} pump={pumpOutput}");
+        }
+        catch
+        {
+            // 统一回滚：任一步失败（含属性表 / 进程创建 / FileStream 构造 / Reparent）都关闭已拿到的
+            // 伪控制台、进程与管道句柄，避免启动失败累积泄漏。
+            if (session is not null)
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_session, session)) _session = null;
+                    session.Alive = false;
+                }
+                session.CancelWrites();
+                session.CloseHandles();
+            }
+            else
+            {
+                try { input?.Dispose(); } catch { /* 已关闭 */ }
+                try { output?.Dispose(); } catch { /* 已关闭 */ }
+                if (hpc != IntPtr.Zero)
+                {
+                    try { ConPtyApi.Close(hpc); } catch { /* 伪控制台未建成 / 已关闭 */ }
+                }
+                if (hProcess != IntPtr.Zero)
+                {
+                    try { ConPty.TerminateProcess(hProcess, 1); } catch { /* 进程已退出 */ }
+                    ConPty.CloseHandle(hProcess);
+                }
+                if (inWrite != IntPtr.Zero) ConPty.CloseHandle(inWrite);
+                if (outRead != IntPtr.Zero) ConPty.CloseHandle(outRead);
+            }
+            if (hThread != IntPtr.Zero) ConPty.CloseHandle(hThread);
+            if (inRead != IntPtr.Zero) ConPty.CloseHandle(inRead);
+            if (outWrite != IntPtr.Zero) ConPty.CloseHandle(outWrite);
+            throw;
+        }
     }
-
     private static InvalidOperationException CreateFail(string what)
     {
         var err = Marshal.GetLastWin32Error();
@@ -263,26 +353,114 @@ public sealed class TerminalHost : IDisposable
         catch { /* 诊断失败不影响终端 */ }
     }
 
-    /// <summary>写终端输入。进程未启动时忽略。文本按原样写入（回车由调用方带上 "\r"）。</summary>
+    /// <summary>
+    /// 写终端输入。进程未启动时忽略。文本按原样放入有界写队列后立即返回（不在调用线程做管道 I/O）；
+    /// 队列满时丢最旧输入块并记 <see cref="LastWriteError"/>，保证调用方（含服务端读线程）不被阻塞。
+    /// </summary>
     public Task SendAsync(string text)
     {
-        lock (_gate)
+        Session? session;
+        lock (_gate) session = _session is { Alive: true } s ? s : null;
+        if (session is null || text.Length == 0) return Task.CompletedTask;
+        try
         {
-            var input = _session?.Input;
-            if (input is null) return Task.CompletedTask;
-            try
-            {
-                var bytes = Encoding.UTF8.GetBytes(text);
-                input.Write(bytes, 0, bytes.Length);
-                input.Flush();
-                LastWriteError = null;
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-            {
-                LastWriteError = ex.GetType().Name + ": " + ex.Message;
-            }
+            EnqueueInput(session, Encoding.UTF8.GetBytes(text));
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            LastWriteError = ex.GetType().Name + ": " + ex.Message;
         }
         return Task.CompletedTask;
+    }
+
+    private void EnqueueInput(Session session, byte[] bytes)
+    {
+        for (var offset = 0; offset < bytes.Length; offset += InputChunkBytes)
+        {
+            var len = Math.Min(InputChunkBytes, bytes.Length - offset);
+            var chunk = offset == 0 && len == bytes.Length ? bytes : bytes.AsSpan(offset, len).ToArray();
+            if (session.Writes.Writer.TryWrite(chunk)) continue;
+            var queued = false;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                if (session.WriteCts.IsCancellationRequested) return;
+                if (!session.Writes.Reader.TryRead(out var dropped))
+                {
+                    queued = session.Writes.Writer.TryWrite(chunk);
+                    if (queued) break;
+                    continue;
+                }
+                Interlocked.Add(ref session.InputDroppedBytes, dropped.Length);
+                Interlocked.Increment(ref session.InputDroppedChunks);
+                LastWriteError = $"输入队列已满：丢弃最旧 {dropped.Length} 字节";
+                if (session.Writes.Writer.TryWrite(chunk)) { queued = true; break; }
+            }
+            if (!queued)
+            {
+                Interlocked.Add(ref session.InputDroppedBytes, chunk.Length);
+                Interlocked.Increment(ref session.InputDroppedChunks);
+                LastWriteError = $"输入队列已满：丢弃 {chunk.Length} 字节";
+            }
+        }
+    }
+
+    private async Task WriteLoopAsync(Session session)
+    {
+        var ct = session.WriteCts.Token;
+        try
+        {
+            while (await session.Writes.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                while (session.Writes.Reader.TryRead(out var chunk))
+                {
+                    var input = session.Input;
+                    if (input is null) return;
+                    await input.WriteAsync(chunk, ct).ConfigureAwait(false);
+                    await input.FlushAsync(ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* Stop / Dispose */ }
+        catch (IOException ex) { LastWriteError = ex.GetType().Name + ": " + ex.Message; }
+        catch (ObjectDisposedException ex) { LastWriteError = ex.GetType().Name + ": " + ex.Message; }
+        catch (Exception ex) { LastWriteError = ex.GetType().Name + ": " + ex.Message; }
+    }
+
+    /// <summary>控件模式的输入写端：写入同一有界写队列（同步 Write 也只入队，不在调用线程碰管道）。</summary>
+    private sealed class InputQueueStream : Stream
+    {
+        private readonly TerminalHost _host;
+        private readonly Session _session;
+
+        public InputQueueStream(TerminalHost host, Session session)
+        {
+            _host = host;
+            _session = session;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (count <= 0 || !_session.Alive) return;
+            var copy = offset == 0 && count == buffer.Length ? buffer : buffer.AsSpan(offset, count).ToArray();
+            _host.EnqueueInput(_session, copy);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!cancellationToken.IsCancellationRequested && buffer.Length > 0 && _session.Alive)
+                _host.EnqueueInput(_session, buffer.ToArray());
+            return ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>调整伪控制台网格（后续输出按新尺寸回绘）。</summary>
@@ -291,16 +469,25 @@ public sealed class TerminalHost : IDisposable
         if (columns <= 0 || rows <= 0 || columns > 500 || rows > 300) return;
         Columns = columns;
         RowsCount = rows;
+        IntPtr hpc;
+        int gen;
         lock (_gate)
         {
-            if (_session is { Hpc: var hpc } && hpc != IntPtr.Zero)
+            if (_session is { Alive: true, Hpc: var h } s && h != IntPtr.Zero)
             {
-                var size = new ConPty.COORD((short)columns, (short)rows);
-                var hr = ConPtyApi.Resize(hpc, size);
-                LastResizeHr = hr;
-                Trace($"resize gen={_session?.Gen} {columns}x{rows} hr=0x{hr:X8}");
+                hpc = h;
+                gen = s.Gen;
+            }
+            else
+            {
+                return;
             }
         }
+        // 原生调用放在锁外：输入写循环 / Stop 不因 Resize 互相等待。
+        var size = new ConPty.COORD((short)columns, (short)rows);
+        var hr = ConPtyApi.Resize(hpc, size);
+        LastResizeHr = hr;
+        Trace($"resize gen={gen} {columns}x{rows} hr=0x{hr:X8}");
     }
 
     /// <summary>当前伪控制台句柄（诊断 / 自检用；0 = 未启动）。</summary>
@@ -379,7 +566,10 @@ public sealed class TerminalHost : IDisposable
             session = _session;
             if (session is not null) session.Alive = false;
         }
-        var h = session?.Process ?? IntPtr.Zero;
+        LastWriteError = null;
+        if (session is null) return;
+        session.CancelWrites();
+        var h = session.Process;
         if (h != IntPtr.Zero)
         {
             try { ConPty.TerminateProcess(h, 1); } catch { /* 已退出 */ }
@@ -560,7 +750,9 @@ public sealed class TerminalHost : IDisposable
             _session = null;
             if (session is not null) session.Alive = false;
         }
+        LastWriteError = null;
         if (session is null) return;
+        session.CancelWrites();
         var h = session.Process;
         if (h != IntPtr.Zero)
         {
@@ -576,16 +768,42 @@ public sealed class TerminalHost : IDisposable
     private sealed class Session
     {
         public int Gen;
-        public bool Alive;
+        public volatile bool Alive;
         public IntPtr Hpc;
         public IntPtr Process;
         public FileStream? Input;
         public FileStream? Output;
+        public Stream? InputWriter;
+        public readonly Channel<byte[]> Writes = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(InputQueueChunks)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = false,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false,
+        });
+        public readonly CancellationTokenSource WriteCts = new();
+        public long InputDroppedBytes;
+        public long InputDroppedChunks;
+        private Task _writeLoop = Task.CompletedTask;
+        private int _writeLoopStarted;
         private int _closed;
+
+        public void StartWriteLoop(Func<Session, Task> loop)
+        {
+            if (Interlocked.Exchange(ref _writeLoopStarted, 1) != 0) return;
+            _writeLoop = loop(this);
+        }
+
+        public void CancelWrites()
+        {
+            try { WriteCts.Cancel(); } catch { /* 已释放 */ }
+            try { Writes.Writer.TryComplete(); } catch { /* 已释放 */ }
+        }
 
         public void CloseHandles()
         {
             if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            CancelWrites();
             try { Input?.Dispose(); } catch { /* 已被退出结算关掉 */ }
             // 先关伪控制台：conhost 随之关掉输出写端，正在等数据的管道读才会返回。
             // 反序（先 Output.Dispose）会在读仍挂起时把调用线程（关页签的 UI 线程）一起卡住。

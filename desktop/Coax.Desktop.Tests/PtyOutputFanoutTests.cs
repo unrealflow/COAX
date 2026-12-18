@@ -84,4 +84,84 @@ public sealed class PtyOutputFanoutTests
         fanout.Push(Utf8("new"), 3);
         Assert.Equal("new", fanout.Journal);
     }
+
+    [Fact]
+    public void Slow_Reader_10MB_Output_Bounded_And_Marked()
+    {
+        var droppedBefore = PtyOutputFanout.TotalConsumerDroppedBytes;
+        var markersBefore = PtyOutputFanout.TotalTruncationMarkers;
+        var fanout = new PtyOutputFanout();
+        var (reader, _) = fanout.Attach(includeJournal: false);
+        var stream = Assert.IsType<PtyOutputFanout.FanoutStream>(reader);
+        var chunk = Utf8(new string('a', 64 * 1024));
+        Assert.Equal(160, 10 * 1024 * 1024 / chunk.Length);
+        for (var i = 0; i < 160; i++) fanout.Push(chunk, chunk.Length);
+
+        Assert.True(stream.QueuedBytes <= PtyOutputFanout.MaxQueuedBytes,
+            $"queued={stream.QueuedBytes} cap={PtyOutputFanout.MaxQueuedBytes}");
+        Assert.True(stream.QueuedChunks <= PtyOutputFanout.MaxQueuedChunks);
+        Assert.True(stream.DroppedBytes > 0);
+        Assert.True(PtyOutputFanout.TotalConsumerDroppedBytes > droppedBefore);
+        Assert.True(stream.HasPendingTruncation);
+
+        fanout.Detach();
+        var buffer = new byte[64 * 1024];
+        var text = new StringBuilder();
+        while (true)
+        {
+            var read = reader.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            text.Append(Encoding.UTF8.GetString(buffer, 0, read));
+        }
+        var output = text.ToString();
+        Assert.Contains("[coax: 输出已截断 ", output);
+        Assert.Contains(" 字节]", output);
+        Assert.True(PtyOutputFanout.TotalTruncationMarkers > markersBefore);
+    }
+
+    [Fact]
+    public async Task Attach_Disposes_Previous_Reader()
+    {
+        var fanout = new PtyOutputFanout();
+        var (first, _) = fanout.Attach(includeJournal: false);
+        var firstStream = Assert.IsType<PtyOutputFanout.FanoutStream>(first);
+        fanout.Push(Utf8("old-data"), 8);
+        Assert.True(firstStream.QueuedChunks > 0);
+
+        var (second, _) = fanout.Attach(includeJournal: false);
+        var buffer = new byte[64];
+        Assert.Equal(0, await first.ReadAsync(buffer));
+        Assert.Equal(0, firstStream.QueuedChunks);
+
+        fanout.Push(Utf8("new"), 3);
+        Assert.Equal("new", await ReadTextAsync(second, 64));
+        fanout.Detach();
+    }
+
+    [Fact]
+    public void Detach_Releases_Queued_Chunks()
+    {
+        var fanout = new PtyOutputFanout();
+        var (reader, _) = fanout.Attach(includeJournal: false);
+        var stream = Assert.IsType<PtyOutputFanout.FanoutStream>(reader);
+        fanout.Push(Utf8("queued"), 6);
+        Assert.True(stream.QueuedChunks > 0);
+        fanout.Detach();
+        Assert.False(fanout.Attached);
+        // 既有契约（Detach_KeepsJournalAndStopsForwarding）：摘下后已入队数据仍可读完，再读才是 EOF。
+        var buffer = new byte[64];
+        Assert.Equal(6, reader.Read(buffer, 0, buffer.Length));
+        Assert.Equal(0, reader.Read(buffer, 0, buffer.Length));
+        Assert.Equal(0, stream.QueuedChunks);
+
+        // 未读完的残留块由 Dispose 释放（二次 Attach 替换旧读端也走同一条路径）。
+        var (fresh, _) = fanout.Attach(includeJournal: false);
+        var freshStream = Assert.IsType<PtyOutputFanout.FanoutStream>(fresh);
+        fanout.Push(Utf8("tail"), 4);
+        fanout.Detach();
+        Assert.True(freshStream.QueuedChunks > 0);
+        fresh.Dispose();
+        Assert.Equal(0, freshStream.QueuedChunks);
+        Assert.Equal(0, fresh.Read(buffer, 0, buffer.Length));
+    }
 }
