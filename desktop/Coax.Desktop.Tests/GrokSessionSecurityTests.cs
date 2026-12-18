@@ -50,14 +50,16 @@ public sealed class GrokSessionSecurityTests : IDisposable
             new JsonObject { ["optionId"] = "deny", ["name"] = "Deny", ["kind"] = "reject_once" }),
     };
 
-    private GrokSession NewSession(bool allowShell = false) => new(new GrokSessionOptions
-    {
-        Cwd = _root,
-        LeaderEnabled = false,
-        FsBridgeEnabled = false,
-        TerminalBridgeEnabled = true,
-        TerminalAllowShell = allowShell,
-    });
+    private GrokSession NewSession(bool allowShell = false, IReadOnlySet<string>? envAllow = null) =>
+        new(new GrokSessionOptions
+        {
+            Cwd = _root,
+            LeaderEnabled = false,
+            FsBridgeEnabled = false,
+            TerminalBridgeEnabled = true,
+            TerminalAllowShell = allowShell,
+            TerminalEnvAllow = envAllow,
+        });
 
     [Fact]
     public async Task Permission_Without_Selector_Is_Cancelled()
@@ -138,21 +140,35 @@ public sealed class GrokSessionSecurityTests : IDisposable
     }
 
     [Fact]
-    public void Env_Policy_Blocks_Executable_Resolution_Keys()
+    public void Env_Policy_Allows_Whitelist_And_Explicit_Extensions_Only()
     {
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("PATH"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("path"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("COMSPEC"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("SystemRoot"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("LD_PRELOAD"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("PSModulePath"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("GIT_SSH_COMMAND"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("NODE_OPTIONS"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("PYTHONPATH"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("__COMPAT_LAYER"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("HTTP_PROXY"));
-        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey(" "));
-        Assert.True(GrokTerminalPolicy.IsAllowedEnvKey("COAX_EXTRA"));
+        // 白名单：显示 / 本地化键放行（大小写不敏感）。
+        foreach (var key in (string[])
+                 [
+                     "LANG", "lang", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM",
+                     "COLUMNS", "LINES", "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE",
+                 ])
+        {
+            Assert.True(GrokTerminalPolicy.IsAllowedEnvKey(key), key);
+        }
+
+        // 原黑名单覆盖的可执行解析 / 注入键与工具解释键一律拒绝（fail-closed）。
+        foreach (var key in (string[])
+                 [
+                     "PATH", "path", "COMSPEC", "SystemRoot", "LD_PRELOAD", "PSModulePath",
+                     "GIT_SSH_COMMAND", "NODE_OPTIONS", "PYTHONPATH", "__COMPAT_LAYER", "HTTP_PROXY",
+                     "PAGER", "GIT_PAGER", "GIT_EDITOR", "EDITOR", "VISUAL", "LESS", "SSH_AUTH_SOCK",
+                     "COAX_EXTRA", " ", "",
+                 ])
+        {
+            Assert.False(GrokTerminalPolicy.IsAllowedEnvKey(key), key);
+        }
+
+        // 显式策略扩展：仅在会话显式传入的集合内放行。
+        var extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "COAX_EXTRA" };
+        Assert.True(GrokTerminalPolicy.IsAllowedEnvKey("COAX_EXTRA", extra));
+        Assert.True(GrokTerminalPolicy.IsAllowedEnvKey("coax_extra", extra));
+        Assert.False(GrokTerminalPolicy.IsAllowedEnvKey("PATH", extra));
     }
 
     [Fact]
@@ -238,6 +254,35 @@ public sealed class GrokSessionSecurityTests : IDisposable
         };
         await Assert.ThrowsAsync<AcpProtocolException>(() =>
             ReverseAsync(session, GrokProtocol.TerminalCreate, absoluteEscape));
+    }
+
+    [Fact]
+    public async Task Terminal_Create_Env_Whitelist_Accepts_Display_Keys_And_Explicit_Extensions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var unknownEnv = new JsonObject
+        {
+            ["command"] = "cmd.exe",
+            ["args"] = new JsonArray("/c", "exit", "0"),
+            ["env"] = new JsonObject { ["LANG"] = "C", ["COAX_EXTRA"] = "1" },
+            ["shell"] = false,
+        };
+        await using (var session = NewSession())
+        {
+            var denied = await Assert.ThrowsAsync<AcpProtocolException>(() =>
+                ReverseAsync(session, GrokProtocol.TerminalCreate, unknownEnv));
+            Assert.Contains("COAX_EXTRA", denied.Message);
+            Assert.Contains("terminal/create 拒绝", denied.Message);
+        }
+
+        var extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "COAX_EXTRA" };
+        await using (var session = NewSession(envAllow: extra))
+        {
+            var created = (JsonObject)(await ReverseAsync(session, GrokProtocol.TerminalCreate, unknownEnv))!;
+            var id = created["terminalId"]!.GetValue<string>();
+            Assert.StartsWith("term-", id);
+            await ReverseAsync(session, GrokProtocol.TerminalRelease, new JsonObject { ["terminalId"] = id });
+        }
     }
 
     [Fact]

@@ -477,8 +477,11 @@ public partial class MainWindow : Window
             }
         }
     }
-    /// <summary>第二个实例转发过来：还原 / 聚焦窗口，切工作区并打开文件。</summary>
-    private void OnForwarded(Program.ForwardRequest request) => Dispatcher.UIThread.Post(() =>
+    /// <summary>
+    /// 第二个实例转发过来：还原 / 聚焦窗口，切工作区并打开文件。
+    /// 调用方保证已在 UI 线程（<see cref="Program.Deliver"/> 统一 Post；启动前挂起请求由 Hook 在 UI 线程取走）。
+    /// </summary>
+    private void OnForwarded(Program.ForwardRequest request)
     {
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -489,7 +492,7 @@ public partial class MainWindow : Window
             return;
         }
         if (!string.IsNullOrWhiteSpace(request.File)) OpenFile(request.File);
-    });
+    }
 
     // ── S7：后台会话完成时闪任务栏（窗口在前台或开关关闭时不动） ──
 

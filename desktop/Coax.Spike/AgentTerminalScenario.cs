@@ -638,6 +638,8 @@ public static class AgentTerminalScenario
             snapshotCode == "SESSION_NOT_READY" && historyCode == "TOOL_NOT_ALLOWED",
             $"snapshot='{snapshotCode}' history='{historyCode}'");
 
+        // 本场景只验证 HostToolBridge 自身口径；MCP 工具面的共享开关由 WorkspaceRuntime.TerminalAccessState 承担
+        // （见 TerminalAccessToggleTests）。
         bridge.TerminalSnapshotEnabled = false;
         bridge.TerminalHistoryEnabled = true;
         names = bridge.EffectiveToolNames;

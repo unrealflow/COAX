@@ -95,6 +95,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     private readonly AgentTerminals? _terminals;
     private readonly Action<Action> _post;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly TerminalAccessState _terminalAccess;
 
     /// <summary>
     /// 该工作区的 change_snapshot 入口，与注入到 MCP 工具面的是同一个委托。
@@ -109,6 +110,11 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         ChangeSnapshot = options.ChangeSnapshot;
         _terminals = options.Terminals;
         _post = options.Post;
+        _terminalAccess = new TerminalAccessState
+        {
+            Snapshot = options.TerminalSnapshotEnabled,
+            History = options.TerminalHistoryEnabled,
+        };
 
         Terminal = new TerminalViewModel(Cwd, action => options.Post(action), options.ShellIntegration);
 
@@ -188,6 +194,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             Enabled = options.WorkersEnabled,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
             InjectMcpToWorkers = options.InjectMcpToWorkers,
+            // worker 的自动批准由 WorkerPool 的 PermissionSelector 承担，不再隐式带 --always-approve（B1-A）。
+            AlwaysApprove = false,
             McpServers = role => options.McpServersForRole(role) ?? [],
         }, message => log(message, "worker"));
         PrimaryCreateLock = options.PrimaryCreateLock;
@@ -217,8 +225,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
                 ReadTerminalHistoryAsync(options.Post, terminalState, tabId, maxCommands, ct),
             ReadTerminalContext = (tabId, ct) =>
                 ReadTerminalContextAsync(options.Post, terminalState, tabId, ct),
-            TerminalSnapshotEnabled = options.TerminalSnapshotEnabled,
-            TerminalHistoryEnabled = options.TerminalHistoryEnabled,
+            TerminalAccess = _terminalAccess,
             InjectMcpToPrimary = options.InjectMcpToPrimary,
             AllowWorkerSpawn = options.AllowWorkerSpawn,
             Todo = Autopilot is null
@@ -276,18 +283,26 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
     public bool PrimaryCreateLock { get; }
 
-    /// <summary>设置页切换「agent 可读取当前终端」时立即作用于已启动的桥（/health 与分发同一口径）。</summary>
+    /// <summary>设置页切换「agent 可读取当前终端」时立即作用于已启动的桥与 MCP 工具面（同口径）。</summary>
     public bool TerminalSnapshotEnabled
     {
-        get => Bridge.TerminalSnapshotEnabled;
-        set => Bridge.TerminalSnapshotEnabled = value;
+        get => _terminalAccess.Snapshot;
+        set
+        {
+            _terminalAccess.Snapshot = value;
+            Bridge.TerminalSnapshotEnabled = value;
+        }
     }
 
-    /// <summary>P4 命令历史的运行时开关（注入行为在页签启动时生效，这里只管工具面）。</summary>
+    /// <summary>P4 命令历史的运行时开关（注入行为在页签启动时生效，这里管工具面与宿主桥）。</summary>
     public bool TerminalHistoryEnabled
     {
-        get => Bridge.TerminalHistoryEnabled;
-        set => Bridge.TerminalHistoryEnabled = value;
+        get => _terminalAccess.History;
+        set
+        {
+            _terminalAccess.History = value;
+            Bridge.TerminalHistoryEnabled = value;
+        }
     }
 
     /// <summary>该工作区首个 agent 起来后启动两个 loopback 监听（宿主工具桥 + MCP）。</summary>

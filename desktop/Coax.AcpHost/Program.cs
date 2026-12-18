@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
+using ChatACP.WorkerServer.Core.Local;
 
 namespace Coax.AcpHost;
 
@@ -30,7 +31,8 @@ public static class Program
         var pipeName = "";
         var mcpPort = 0;
         var mcpPipe = "";
-        var mcpToken = "";
+        // B1-1 / S-07：token 优先经环境变量下发（不再出现在命令行参数里）；--mcp-token 仅留作手工兼容。
+        var mcpToken = Environment.GetEnvironmentVariable("COAX_MCP_TOKEN") ?? "";
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -77,9 +79,8 @@ public static class Program
     {
         while (!ct.IsCancellationRequested)
         {
-            var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut,
-                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous);
+            var server = LocalEndpointPolicy.CreateUserPipe(pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances);
             try
             {
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);

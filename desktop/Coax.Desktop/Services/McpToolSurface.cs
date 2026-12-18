@@ -48,10 +48,16 @@ public sealed class McpToolSurfaceOptions
     /// <summary>terminal_selection / terminal_last_command / terminal_cwd 的共用读取。</summary>
     public Func<string?, CancellationToken, Task<JsonObject>>? ReadTerminalContext { get; init; }
 
-    /// <summary>agents.json 的「agent 可读取当前终端」开关（P3，默认开）。</summary>
+    /// <summary>
+    /// agents.json 的「agent 可读取当前终端」与 OSC 133 命令历史的共享可变状态（B1-2 / S-04）。
+    /// 非空时优先于下面两个 init 初值，设置页切换后 tools/list 与 tools/call 实时同口径。
+    /// </summary>
+    public TerminalAccessState? TerminalAccess { get; init; }
+
+    /// <summary>agents.json 的「agent 可读取当前终端」开关（P3，默认开；无共享状态时的初值）。</summary>
     public bool TerminalSnapshotEnabled { get; init; } = true;
 
-    /// <summary>OSC 133 命令历史开关（P4，默认关）。</summary>
+    /// <summary>OSC 133 命令历史开关（P4，默认关；无共享状态时的初值）。</summary>
     public bool TerminalHistoryEnabled { get; init; }
 
     /// <summary>agents.json workers.injectMcpToPrimary。</summary>
@@ -81,12 +87,18 @@ public sealed class McpToolSurfaceOptions
 public sealed class McpToolSurface
 {
     private readonly McpToolSurfaceOptions _options;
+    private readonly TerminalAccessState _terminalAccess;
     private readonly Action<string>? _log;
 
     public McpToolSurface(McpToolSurfaceOptions options, Action<string>? log = null)
     {
         _options = options;
         _log = log;
+        _terminalAccess = options.TerminalAccess ?? new TerminalAccessState
+        {
+            Snapshot = options.TerminalSnapshotEnabled,
+            History = options.TerminalHistoryEnabled,
+        };
     }
 
     public string Cwd => _options.Cwd;
@@ -117,10 +129,14 @@ public sealed class McpToolSurface
     public bool ToolEnabled(string serverName, string toolName) => toolName switch
     {
         "search" => _options.Search is not null,
-        "terminal_snapshot" => _options.TerminalSnapshotEnabled && _options.ReadTerminal is not null,
-        "terminal_history" => _options.TerminalHistoryEnabled && _options.ReadTerminalHistory is not null,
-        "terminal_selection" or "terminal_last_command" or "terminal_cwd" =>
-            _options.ReadTerminalContext is not null,
+        "terminal_snapshot" => _terminalAccess.Snapshot && _options.ReadTerminal is not null,
+        "terminal_history" => _terminalAccess.History && _options.ReadTerminalHistory is not null,
+        // R8 上下文三件套与 HostToolBridge.EffectiveToolNames 同口径：选区 / cwd 跟随「agent
+        // 可读取当前终端」，最近命令还要求命令历史（S-04）。
+        "terminal_selection" or "terminal_cwd" =>
+            _terminalAccess.Snapshot && _options.ReadTerminalContext is not null,
+        "terminal_last_command" =>
+            _terminalAccess.Snapshot && _terminalAccess.History && _options.ReadTerminalContext is not null,
         "todo_list" or "todo_get" or "todo_note" or "todo_complete" or "todo_block" or "todo_append_check" =>
             _options.Todo is not null,
         _ => true,
@@ -345,7 +361,7 @@ public sealed class McpToolSurface
     /// <summary>terminal_snapshot：字段与默认值跟宿主工具桥一致（tabId / maxLines 1..2000 / includeScrollback）。</summary>
     private async Task<JsonObject> TerminalSnapshotAsync(JsonObject args, CancellationToken ct)
     {
-        if (!_options.TerminalSnapshotEnabled || _options.ReadTerminal is null)
+        if (!_terminalAccess.Snapshot || _options.ReadTerminal is null)
             return Error("tool-not-allowed", "terminal_snapshot 已在设置里关闭");
         var maxLines = Math.Clamp(Json.IntOf(args, "maxLines") ?? 200, 1, 2000);
         var includeScrollback = Json.BoolOf(args, "includeScrollback") ?? true;
@@ -363,7 +379,7 @@ public sealed class McpToolSurface
 
     private async Task<JsonObject> TerminalHistoryAsync(JsonObject args, CancellationToken ct)
     {
-        if (!_options.TerminalHistoryEnabled || _options.ReadTerminalHistory is null)
+        if (!_terminalAccess.History || _options.ReadTerminalHistory is null)
             return Error("tool-not-allowed", "terminal_history 不可用（shell 集成未启用）");
         var max = Math.Clamp(Json.IntOf(args, "maxCommands") ?? 50, 1, 200);
         try
@@ -384,6 +400,16 @@ public sealed class McpToolSurface
     {
         if (_options.ReadTerminalContext is null)
             return Error("tool-not-allowed", "终端上下文不可用");
+        if (field == "lastCommand")
+        {
+            if (!_terminalAccess.Snapshot || !_terminalAccess.History)
+                return Error("tool-not-allowed", "terminal_last_command 不可用（需开启 agent 读取终端与命令历史）");
+        }
+        else if (!_terminalAccess.Snapshot)
+        {
+            return Error("tool-not-allowed",
+                field == "selection" ? "terminal_selection 已在设置里关闭" : "terminal_cwd 已在设置里关闭");
+        }
         try
         {
             var result = await _options.ReadTerminalContext(Json.StrOf(args, "tabId"), ct).ConfigureAwait(false);

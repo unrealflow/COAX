@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Local;
 
 namespace Coax.AcpHost;
 
@@ -32,7 +33,7 @@ internal static class McpRelay
 
             _ = Task.Run(async () =>
             {
-                try { await HandleAsync(ctx, pipeName, token, parentPid, ct).ConfigureAwait(false); }
+                try { await HandleAsync(ctx, pipeName, token, parentPid, port, ct).ConfigureAwait(false); }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine("[mcp] request failed: " + ex.Message);
@@ -43,20 +44,24 @@ internal static class McpRelay
     }
 
     private static async Task HandleAsync(HttpListenerContext ctx, string pipeName, string token,
-        int parentPid, CancellationToken ct)
+        int parentPid, int port, CancellationToken ct)
     {
+        // B1-1 / S-07：回环 HTTP 前端校验 Host / Origin（Origin 缺失放行），不通过 403。
+        if (!LocalEndpointPolicy.HeadersAllowed(
+                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], port))
+        {
+            await ReplyJsonAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }, parentPid)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/');
         if (path.Length == 0) path = "/";
 
         if (path is "/health" or "/")
         {
-            await ReplyJsonAsync(ctx, 200, new JsonObject
-            {
-                ["ok"] = true,
-                ["endpoints"] = new JsonArray([
-                    "/mcp/tools", "/mcp/context", "/mcp/workers", "/mcp/todo", CuaSession.Path,
-                ]),
-            }, parentPid).ConfigureAwait(false);
+            // 最小存活应答：只回 ok:true（外部契约要求 200 + ok:true，不加鉴权；pid / endpoints 不下发）。
+            await ReplyJsonAsync(ctx, 200, LocalEndpointPolicy.HealthPayload(), parentPid).ConfigureAwait(false);
             return;
         }
 
@@ -77,7 +82,7 @@ internal static class McpRelay
         JsonNode? payload;
         bool sse;
         if (string.Equals(path, CuaSession.Path, StringComparison.OrdinalIgnoreCase))
-            (status, payload, sse) = await HandleCuaBodyAsync(body, pipeName, accept, ct).ConfigureAwait(false);
+            (status, payload, sse) = await HandleCuaBodyAsync(body, pipeName, token, accept, ct).ConfigureAwait(false);
         else
             (status, payload, sse) = await ForwardAsync(pipeName, path, auth ?? "", accept, body, ct)
                 .ConfigureAwait(false);
@@ -94,7 +99,7 @@ internal static class McpRelay
     }
 
     private static async Task<(int Status, JsonNode? Payload, bool Sse)> HandleCuaBodyAsync(
-        string body, string pipeName, string accept, CancellationToken ct)
+        string body, string pipeName, string token, string accept, CancellationToken ct)
     {
         JsonNode? parsed;
         try { parsed = JsonNode.Parse(body); }
@@ -115,14 +120,14 @@ internal static class McpRelay
             foreach (var item in batch)
             {
                 if (item is not JsonObject message) continue;
-                if (await CuaSession.HandleMessageAsync(message, pipeName, ct).ConfigureAwait(false) is { } r)
+                if (await CuaSession.HandleMessageAsync(message, pipeName, token, ct).ConfigureAwait(false) is { } r)
                     results.Add(r);
             }
             response = results.Count == 0 ? null : results;
         }
         else if (parsed is JsonObject single)
         {
-            response = await CuaSession.HandleMessageAsync(single, pipeName, ct).ConfigureAwait(false);
+            response = await CuaSession.HandleMessageAsync(single, pipeName, token, ct).ConfigureAwait(false);
         }
         else
         {
@@ -186,7 +191,7 @@ internal static class McpRelay
         if (string.IsNullOrEmpty(header)) return false;
         const string prefix = "Bearer ";
         return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(header[prefix.Length..].Trim(), token, StringComparison.Ordinal);
+               LocalEndpointPolicy.Matches(header[prefix.Length..].Trim(), token);
     }
 
     private static async Task ReplyJsonAsync(HttpListenerContext ctx, int status, JsonNode payload,

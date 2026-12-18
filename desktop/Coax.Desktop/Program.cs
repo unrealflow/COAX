@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using ChatACP.WorkerServer.Core.Local;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop;
@@ -152,6 +153,13 @@ internal static class Program
     private static string _mutexName = @"Local\" + _pipeName;
     private static readonly object ForwardGate = new();
     private static ForwardRequest? _pendingForward;
+
+    /// <summary>单实例转发单行 JSON 的字符上限（S-15）：超限无换行即断开连接。</summary>
+    internal const int MaxForwardLineChars = 64 * 1024;
+
+    /// <summary>转发投递到 UI 线程的入口（测试可替换，避免依赖 Avalonia 平台初始化）。</summary>
+    internal static Action<Action> PostToUi { get; set; } = static action =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(action);
 
     [STAThread]
     public static void Main(string[] args)
@@ -433,16 +441,67 @@ internal static class Program
         return false;
     }
 
-    /// <summary>窗口还没订阅时先把请求留住，等 <see cref="MainWindow"/> 建好再取走。</summary>
-    private static void Deliver(ForwardRequest request)
+    /// <summary>
+    /// 窗口还没订阅时先把请求留住，等 <see cref="MainWindow"/> 建好再取走。
+    /// 窗口订阅后统一投递到 UI 线程触发 <see cref="Forwarded"/>（S-15：管道读线程不直接碰窗口状态）；
+    /// 无订阅者时不触碰 <see cref="Avalonia.Threading.Dispatcher.UIThread"/>（平台尚未初始化，B1-A 复审 P1-1）。
+    /// </summary>
+    internal static void Deliver(ForwardRequest request)
     {
-        var handler = Forwarded;
-        if (handler is not null)
+        if (Forwarded is null)
         {
-            handler(request);
+            lock (ForwardGate) _pendingForward = request;
             return;
         }
-        lock (ForwardGate) _pendingForward = request;
+        try
+        {
+            PostToUi(() =>
+            {
+                var handler = Forwarded;
+                if (handler is not null)
+                {
+                    handler(request);
+                    return;
+                }
+                lock (ForwardGate) _pendingForward = request;
+            });
+        }
+        catch (Exception)
+        {
+            // 调度器未初始化或已关闭：退回挂起，不丢请求（窗口挂载时由 TakePendingForward 取走）。
+            lock (ForwardGate) _pendingForward = request;
+        }
+    }
+
+    /// <summary>
+    /// 有界读取单实例管道的一行 JSON（S-15）：超过 <paramref name="maxChars"/> 个字符仍未遇到换行
+    /// 时返回 null 并置 <paramref name="exceeded"/>，调用方断开连接。
+    /// </summary>
+    internal static string? ReadBoundedLine(TextReader reader, int maxChars, out bool exceeded)
+    {
+        exceeded = false;
+        var sb = new StringBuilder();
+        var buffer = new char[4096];
+        while (true)
+        {
+            var n = reader.Read(buffer, 0, buffer.Length);
+            if (n <= 0) return sb.Length == 0 ? null : sb.ToString();
+            for (var i = 0; i < n; i++)
+            {
+                var c = buffer[i];
+                if (c == '\n')
+                {
+                    if (sb.Length > 0 && sb[^1] == '\r') sb.Length--;
+                    return sb.ToString();
+                }
+                sb.Append(c);
+                if (sb.Length > maxChars)
+                {
+                    exceeded = true;
+                    return null;
+                }
+            }
+        }
     }
 
     /// <summary>取走窗口创建前到达的转发请求；没有则返回 null。</summary>
@@ -465,11 +524,12 @@ internal static class Program
             {
                 try
                 {
-                    using var server = new NamedPipeServerStream(
-                        _pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    using var server = LocalEndpointPolicy.CreateUserPipe(_pipeName, PipeDirection.In, 1);
                     server.WaitForConnection();
                     using var reader = new StreamReader(server);
-                    var line = reader.ReadLine();
+                    var line = ReadBoundedLine(reader, MaxForwardLineChars, out var exceeded);
+                    // 超长无换行：离开 using 作用域即断开连接，不把整段数据留在内存里（S-15）。
+                    if (exceeded) continue;
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     var request = JsonSerializer.Deserialize(line, ProgramJsonContext.Default.ForwardRequest);
                     if (request is not null) Deliver(request);

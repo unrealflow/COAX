@@ -109,7 +109,8 @@ internal static class CuaSession
         """;
 
     /// <summary>处理一条 JSON-RPC 消息；通知返回 null。</summary>
-    public static async Task<JsonNode?> HandleMessageAsync(JsonObject message, string pipeName, CancellationToken ct)
+    public static async Task<JsonNode?> HandleMessageAsync(JsonObject message, string pipeName, string token,
+        CancellationToken ct)
     {
         var method = (string?)message["method"] ?? "";
         var id = message["id"]?.DeepClone();
@@ -132,7 +133,7 @@ internal static class CuaSession
 
             case "tools/call":
                 if (!hasId) return null;
-                return await HandleToolsCallAsync(message, id, pipeName, ct).ConfigureAwait(false);
+                return await HandleToolsCallAsync(message, id, pipeName, token, ct).ConfigureAwait(false);
 
             case "resources/list":
                 return Result(id, new JsonObject { ["resources"] = new JsonArray() });
@@ -159,12 +160,12 @@ internal static class CuaSession
     }
 
     private static async Task<JsonObject> HandleToolsCallAsync(JsonObject message, JsonNode? id,
-        string pipeName, CancellationToken ct)
+        string pipeName, string token, CancellationToken ct)
     {
         await CallGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var (config, error) = await FetchConfigAsync(pipeName, ct).ConfigureAwait(false);
+            var (config, error) = await FetchConfigAsync(pipeName, token, ct).ConfigureAwait(false);
             if (config is null)
             {
                 // 桌面侧关闭了计算机操作 / 没探测到安装：把已有子进程收掉，避免白占安装目录。
@@ -304,7 +305,7 @@ internal static class CuaSession
     }
 
     private static async Task<(CuaConfig? Config, string? Error)> FetchConfigAsync(string pipeName,
-        CancellationToken ct)
+        string token, CancellationToken ct)
     {
         try
         {
@@ -318,8 +319,8 @@ internal static class CuaSession
                 AutoFlush = true,
                 NewLine = "\n",
             };
-            await writer.WriteLineAsync(new JsonObject { ["coax"] = "cua.config" }.ToJsonString())
-                .ConfigureAwait(false);
+            await writer.WriteLineAsync(new JsonObject { ["coax"] = "cua.config", ["token"] = token }
+                .ToJsonString()).ConfigureAwait(false);
             var line = await reader.ReadLineAsync(ct).AsTask().WaitAsync(ConfigTimeout, ct).ConfigureAwait(false);
             if (line is null) return (null, "cua config unavailable");
             var reply = JsonNode.Parse(line) as JsonObject;

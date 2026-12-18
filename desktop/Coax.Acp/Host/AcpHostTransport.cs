@@ -106,20 +106,7 @@ public static class AcpHostTransport
         }
         try
         {
-            var info = new ProcessStartInfo(path)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = AppContext.BaseDirectory,
-            };
-            info.ArgumentList.Add("--mcp-port");
-            info.ArgumentList.Add(port.ToString());
-            info.ArgumentList.Add("--mcp-pipe");
-            info.ArgumentList.Add(pipeName);
-            info.ArgumentList.Add("--mcp-token");
-            info.ArgumentList.Add(token);
-            info.ArgumentList.Add("--parent-pid");
-            info.ArgumentList.Add(Environment.ProcessId.ToString());
+            var info = BuildMcpRelayStartInfo(port, pipeName, token, path);
             var process = Process.Start(info);
             if (process is null) log?.Invoke("ACP 宿主启动失败：MCP 监听不可用");
             return process;
@@ -129,6 +116,28 @@ public static class AcpHostTransport
             log?.Invoke("ACP 宿主启动异常：" + ex.Message);
             return null;
         }
+    }
+
+    /// <summary>
+    /// 构造 AcpHost MCP 中继的启动信息（B1-1 / S-07）：token 经环境变量 <c>COAX_MCP_TOKEN</c>
+    /// 下发，不再出现在命令行参数与进程列表里（同用户进程仍可读取进程环境块，属系统同用户边界）。
+    /// </summary>
+    public static ProcessStartInfo BuildMcpRelayStartInfo(int port, string pipeName, string token, string hostPath)
+    {
+        var info = new ProcessStartInfo(hostPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = AppContext.BaseDirectory,
+        };
+        info.ArgumentList.Add("--mcp-port");
+        info.ArgumentList.Add(port.ToString());
+        info.ArgumentList.Add("--mcp-pipe");
+        info.ArgumentList.Add(pipeName);
+        info.Environment["COAX_MCP_TOKEN"] = token;
+        info.ArgumentList.Add("--parent-pid");
+        info.ArgumentList.Add(Environment.ProcessId.ToString());
+        return info;
     }
 
     /// <summary>界面退出时收掉宿主（父进程 watchdog 也会兜底）。</summary>

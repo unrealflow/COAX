@@ -27,6 +27,12 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
     /// <summary>显式 shell 策略：默认关闭，终端的 <c>shell=true</c> 一律拒绝（按 argv 直接执行命令）。</summary>
     public bool AllowShell { get; init; }
 
+    /// <summary>
+    /// 会话显式允许的 env 扩展键（白名单之外）；null / 空时只允许
+    /// <see cref="GrokTerminalPolicy.AllowedEnvKeys"/> 里的显示与本地化键。
+    /// </summary>
+    public IReadOnlySet<string>? ExtraAllowedEnvKeys { get; init; }
+
     public int DefaultOutputLimitBytes { get; init; } = 1_000_000;
 
     /// <summary>
@@ -149,8 +155,8 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         {
             foreach (var kv in envObj)
             {
-                if (!GrokTerminalPolicy.IsAllowedEnvKey(kv.Key))
-                    throw new AcpException("terminal/create 拒绝：不允许覆盖环境变量 " + kv.Key);
+                if (!GrokTerminalPolicy.IsAllowedEnvKey(kv.Key, ExtraAllowedEnvKeys))
+                    throw new AcpException("terminal/create 拒绝：不允许覆盖环境变量 " + kv.Key, "ENV_NOT_ALLOWED");
                 var v = Json.Str(kv.Value);
                 if (v is not null) env[kv.Key] = v;
             }

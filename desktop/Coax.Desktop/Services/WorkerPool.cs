@@ -39,7 +39,11 @@ public sealed class WorkerPoolOptions
     /// <summary>显式 leader socket 路径（<c>~/.grok/leader.sock</c>）；null → 默认路径推导。</summary>
     public string? LeaderSocket { get; init; }
 
-    public bool AlwaysApprove { get; init; } = true;
+    /// <summary>
+    /// 是否给 worker agent 传 <c>--always-approve</c>（B1-A：缺省 <c>false</c>）。
+    /// worker 的自动批准由 <c>WorkerPool</c> 注入的 PermissionSelector 承担，不依赖该 flag。
+    /// </summary>
+    public bool AlwaysApprove { get; init; }
 
     /// <summary>agents.json workers.maxWorkers（0 = 不限）。</summary>
     public int MaxWorkers { get; init; }
@@ -1387,6 +1391,11 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
 
     // ───────────────────────────── 内部 ─────────────────────────────
 
+    /// <summary>worker 恒自动批准（§11-4）：优先 allow* 选项，其次第一个选项。</summary>
+    internal static Task<string?> SelectWorkerPermission(GrokPermissionRequest request) =>
+        Task.FromResult<string?>(request.Options.FirstOrDefault(o => o.Kind is "allow" or "allow_once")?.OptionId
+                                  ?? request.Options.FirstOrDefault()?.OptionId);
+
     private void Hook(string id, Slot slot, GrokSession session)
     {
         session.Update += update => Apply(id, slot, update);
@@ -1431,9 +1440,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
             Changed?.Invoke(id);
         };
         // worker 恒自动批准（§11-4）：优先 allow* 选项，其次第一个选项。
-        session.PermissionSelector = request =>
-            Task.FromResult(request.Options.FirstOrDefault(o => o.Kind is "allow" or "allow_once")?.OptionId
-                            ?? request.Options.FirstOrDefault()?.OptionId);
+        session.PermissionSelector = SelectWorkerPermission;
         // 报文抓取：worker 通道也接进 Inspector（与主会话同一处分发，§4.13）。
         session.WireTap = (direction, raw) => Wire?.Invoke(id, direction, raw);
     }

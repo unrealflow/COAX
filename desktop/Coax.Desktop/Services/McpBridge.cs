@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Local;
 using Coax.Acp;
 
 namespace Coax.Desktop.Services;
@@ -169,27 +170,40 @@ public sealed class McpBridge : IAsyncDisposable
     {
         try
         {
-            var dir = Path.GetDirectoryName(ManifestPath)!;
-            Directory.CreateDirectory(dir);
-            var payload = new JsonObject
-            {
-                ["version"] = 1,
-                ["url"] = Url,
-                ["token"] = _token,
-                ["pid"] = Environment.ProcessId,
-                ["listenerPid"] = _relay is { HasExited: false } relay ? relay.Id : null,
-                ["listening"] = HttpListening,
-                ["pipe"] = _pipeName,
-                ["endpoints"] = new JsonArray([.. Endpoints.Select(e => (JsonNode?)(Url + e))]),
-                ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            };
-            File.WriteAllText(ManifestPath, payload.ToJsonString());
+            var payload = BuildManifestPayload(
+                Url, _token, Environment.ProcessId,
+                _relay is { HasExited: false } relay ? relay.Id : null,
+                HttpListening, _pipeName, Endpoints,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            WriteManifestAtomic(ManifestPath, payload);
         }
         catch (Exception ex)
         {
             _log?.Invoke("MCP 清单写入失败：" + ex.Message);
         }
     }
+
+    /// <summary>清单载荷（字段集合供外部发现与 <c>CoaxCli.Health()</c> 使用，保持不变）。</summary>
+    internal static JsonObject BuildManifestPayload(string url, string token, int pid, int? listenerPid,
+        bool listening, string pipe, IReadOnlyList<string> endpoints, long updatedAt)
+    {
+        return new JsonObject
+        {
+            ["version"] = 1,
+            ["url"] = url,
+            ["token"] = token,
+            ["pid"] = pid,
+            ["listenerPid"] = listenerPid,
+            ["listening"] = listening,
+            ["pipe"] = pipe,
+            ["endpoints"] = new JsonArray([.. endpoints.Select(e => (JsonNode?)(url + e))]),
+            ["updatedAt"] = updatedAt,
+        };
+    }
+
+    /// <summary>清单原子写（B1-1 / S-08）：复用 <see cref="AtomicFile"/>（临时文件 + fsync + 换名重试）。</summary>
+    internal static void WriteManifestAtomic(string path, JsonObject payload) =>
+        AtomicFile.WriteAllText(path, payload.ToJsonString());
 
     private void RemoveManifestIfOurs()
     {
@@ -305,9 +319,8 @@ public sealed class McpBridge : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            var server = new NamedPipeServerStream(_pipeName, PipeDirection.InOut,
-                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous);
+            var server = LocalEndpointPolicy.CreateUserPipe(_pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances);
             _pipeServer = server;
             try { await server.WaitForConnectionAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { server.Dispose(); return; }
@@ -333,7 +346,7 @@ public sealed class McpBridge : IAsyncDisposable
                 var request = JsonNode.Parse(line) as JsonObject;
                 if ((string?)request?["coax"] == "cua.config")
                 {
-                    await writer.WriteLineAsync(BuildCuaConfigReply().ToJsonString()).ConfigureAwait(false);
+                    await writer.WriteLineAsync(BuildCuaConfigReply(request).ToJsonString()).ConfigureAwait(false);
                     return;
                 }
                 var path = (string?)request?["path"] ?? "/";
@@ -354,10 +367,21 @@ public sealed class McpBridge : IAsyncDisposable
         }
     }
 
-    /// <summary>回应 AcpHost 的「cua.config」请求：返回当前工作区的按需启动配置或不可用原因。</summary>
-    private JsonObject BuildCuaConfigReply()
+    /// <summary>
+    /// 回应 AcpHost 的「cua.config」请求（B1-1 / S-07）：先校验请求里的 token（常量时间比较），
+    /// 失败回 unauthorized；通过后返回当前工作区的按需启动配置或不可用原因。
+    /// </summary>
+    internal JsonObject BuildCuaConfigReply(JsonObject? request)
     {
         var reply = new JsonObject { ["coax"] = "cua.config.result" };
+        var provided = request?["token"] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
+        if (!LocalEndpointPolicy.Matches(provided, _token))
+        {
+            _log?.Invoke("cua.config 拒绝：token 无效");
+            reply["ok"] = false;
+            reply["error"] = "unauthorized";
+            return reply;
+        }
         DshCuaConfigResult? result;
         try { result = CuaConfig?.Invoke(); }
         catch (Exception ex) { result = DshCuaConfigResult.Fail("cua config failed: " + ex.Message); }
@@ -489,6 +513,22 @@ public sealed class McpBridge : IAsyncDisposable
             {
                 var name = parms["name"]?.GetValue<string>() ?? "";
                 var arguments = parms["arguments"] as JsonObject ?? [];
+                if (ToolFilter is { } filter && !filter(serverName, name))
+                {
+                    // 关闭 / 未装配的工具不只是在 tools/list 隐藏：tools/call 同样拒绝（S-04）。
+                    return Result(id, new JsonObject
+                    {
+                        ["content"] = new JsonArray
+                        {
+                            (JsonNode)new JsonObject
+                            {
+                                ["type"] = "text",
+                                ["text"] = "tool-not-allowed: " + name,
+                            },
+                        },
+                        ["isError"] = true,
+                    });
+                }
                 try
                 {
                     var output = await handler(name, arguments, caller, ct).ConfigureAwait(false);

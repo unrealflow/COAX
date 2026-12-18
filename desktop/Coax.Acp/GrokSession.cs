@@ -12,8 +12,11 @@ public sealed class GrokSessionOptions
     public string? Model { get; init; }
     public string? ReasoningEffort { get; init; }
 
-    /// <summary>决策 §11-4：默认自动批准（spawn 带 <c>--always-approve</c>）。</summary>
-    public bool AlwaysApprove { get; init; } = true;
+    /// <summary>
+    /// 是否向 grok agent 传 <c>--always-approve</c>（B1-A：缺省 <c>false</c>）。
+    /// 窗口会话由显式策略 <c>!ApprovalAskMode</c> 决定，未显式设置的会话不再隐式跳过权限请求。
+    /// </summary>
+    public bool AlwaysApprove { get; init; }
 
     public IReadOnlyList<string> ExtraArgs { get; init; } = [];
 
@@ -53,6 +56,12 @@ public sealed class GrokSessionOptions
 
     /// <summary>反向终端桥显式 shell 策略：默认关闭，<c>shell=true</c> 被拒绝（按 argv 直接执行）。</summary>
     public bool TerminalAllowShell { get; init; }
+
+    /// <summary>
+    /// 反向终端桥显式允许的 env 扩展键（白名单之外，B1-A）：默认空，只允许
+    /// <see cref="GrokTerminalPolicy"/> 白名单里的显示 / 本地化键。
+    /// </summary>
+    public IReadOnlySet<string>? TerminalEnvAllow { get; init; }
 
     /// <summary>窗口级 agent 终端注册表；null 时 ACP 终端不产生任何 UI 条目（旧行为）。</summary>
     public IAgentTerminalSink? TerminalSink { get; init; }
@@ -251,6 +260,7 @@ public sealed class GrokSession : IAsyncDisposable
             {
                 Cwd = options.Cwd,
                 AllowShell = options.TerminalAllowShell,
+                ExtraAllowedEnvKeys = options.TerminalEnvAllow,
                 Log = options.Log,
                 Sink = options.TerminalSink,
                 WorkspaceId = options.TerminalWorkspaceId,

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using ChatACP.WorkerServer.Core.Local;
 using ChatACP.WorkerServer.Core.Workers;
 using Coax.Acp;
 
@@ -60,6 +61,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private HttpListener? _listener;
     private Task? _loop;
     private bool _exitHooked;
+    private int _port;
 
     public HostToolBridge(Func<GrokSession?> session, string cwd, Action<string>? log = null,
         AgentTerminals? terminals = null,
@@ -170,6 +172,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         }
         Token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         var port = FreePort();
+        _port = port;
         Url = $"http://127.0.0.1:{port}";
         _listener = new HttpListener();
         _listener.Prefixes.Add(Url + "/");
@@ -233,15 +236,19 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private async Task HandleAsync(HttpListenerContext ctx, CancellationToken ct)
     {
+        // 回环 HTTP 前端统一校验 Host / Origin（B1-1 / S-07）；Origin 缺失放行。
+        if (!LocalEndpointPolicy.HeadersAllowed(
+                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], _port))
+        {
+            await ReplyAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }).ConfigureAwait(false);
+            return;
+        }
+
         var path = ctx.Request.Url?.AbsolutePath ?? "/";
         if (path is "/health" or "/")
         {
-            await ReplyAsync(ctx, 200, new JsonObject
-            {
-                ["ok"] = true,
-                ["pid"] = Environment.ProcessId,
-                ["tools"] = new JsonArray(EffectiveToolNames.Select(t => (JsonNode?)t).ToArray()),
-            }).ConfigureAwait(false);
+            // 最小存活应答：只回 ok:true（外部契约要求 200 + ok:true，不加鉴权）。
+            await ReplyAsync(ctx, 200, LocalEndpointPolicy.HealthPayload()).ConfigureAwait(false);
             return;
         }
 
@@ -407,9 +414,10 @@ public sealed class HostToolBridge : IAsyncDisposable
     {
         var pattern = Str(a, "query") ?? Str(a, "pattern") ?? "*";
         var root = Resolve(Str(a, "path") ?? ".");
+        var realRoot = RealWorkspaceRoot();
         var max = Int(a, "maxResults") ?? 200;
         var hits = new JsonArray();
-        foreach (var file in Walk(root))
+        foreach (var file in Walk(root, realRoot))
         {
             var name = Path.GetFileName(file);
             if (!GlobMatch(pattern, name)) continue;
@@ -426,6 +434,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         var needle = Str(a, "query") ?? Str(a, "pattern")
             ?? throw new AcpException("grep_search: missing query", "BAD_ARGUMENT");
         var root = Resolve(Str(a, "path") ?? ".");
+        var realRoot = RealWorkspaceRoot();
         var max = Int(a, "maxResults") ?? 200;
         var caseSensitive = a["caseSensitive"]?.GetValue<bool>() ?? false;
         var include = Str(a, "include");
@@ -442,7 +451,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         }
 
         var matches = new JsonArray();
-        foreach (var file in Walk(root))
+        foreach (var file in Walk(root, realRoot))
         {
             if (include is { Length: > 0 } && !GlobMatch(include, Path.GetFileName(file))) continue;
             string[] lines;
@@ -473,6 +482,8 @@ public sealed class HostToolBridge : IAsyncDisposable
     {
         var path = Str(a, "path") ?? Str(a, "file")
             ?? throw new AcpException("file_open: missing path", "BAD_ARGUMENT");
+        // B1-2 / S-05：路径先进工作区策略再交窗口（窗口侧按同一工作区根解析）。
+        _ = Resolve(path);
         if (FileOpenTarget is null) throw new AcpException("file_open: window not attached", "UNAVAILABLE");
         FileOpenTarget(path);
         return new JsonObject { ["ok"] = true, ["path"] = path };
@@ -482,6 +493,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private JsonObject FileDiff(JsonObject a)
     {
         var path = Str(a, "path") ?? Str(a, "file");
+        if (path is not null) _ = Resolve(path);
         var staged = a["staged"]?.GetValue<bool>() ?? false;
         if (FileDiffTarget is null) throw new AcpException("file_diff: window not attached", "UNAVAILABLE");
         var ok = FileDiffTarget(path, staged);
@@ -694,10 +706,11 @@ public sealed class HostToolBridge : IAsyncDisposable
     {
         var root = Resolve(Str(a, "path") ?? "artifacts");
         if (!Directory.Exists(root)) throw new AcpException($"artifacts: no such directory {root}", "NOT_FOUND");
+        var realRoot = RealWorkspaceRoot();
         var max = Math.Clamp(Int(a, "maxResults") ?? 200, 1, 2000);
         var files = new JsonArray();
         var count = 0;
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+        foreach (var file in Walk(root, realRoot, skipKnownDirs: false)
                      .OrderByDescending(File.GetLastWriteTimeUtc))
         {
             var info = new FileInfo(file);
@@ -718,6 +731,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         var kind = Str(a, "kind") ?? "session";
         var id = Str(a, "id") ?? Str(a, "target")
             ?? throw new AcpException("goto: missing id", "BAD_ARGUMENT");
+        // B1-A 复审 P1-2：goto 打开文件与 file_open 走同一窗口入口，先过工作区路径策略。
+        if (kind == "file") _ = Resolve(id);
         if (GoToTarget is null) throw new AcpException("goto: window not attached", "UNAVAILABLE");
         GoToTarget(kind, id);
         return new JsonObject { ["ok"] = true, ["queued"] = true, ["kind"] = kind, ["id"] = id };
@@ -774,7 +789,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private async Task<JsonObject> RunTerminalAsync(JsonObject a, CancellationToken ct)
     {
         var command = Str(a, "command") ?? throw new AcpException("run_terminal: missing command", "BAD_ARGUMENT");
-        var cwd = Resolve(Str(a, "cwd") ?? ".");
+        var cwd = Resolve(Str(a, "cwd") ?? ".", requireExists: true);
         var timeout = Int(a, "timeoutMs") ?? DefaultTimeoutMs;
 
         var handle = _terminals?.Begin(new AgentTerminalStartInfo
@@ -1062,7 +1077,19 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     // ─────────────────────────── 小工具 ───────────────────────────
 
-    private string Resolve(string path) => WritePipeline.ResolveAbsolute(path, _cwd);
+    /// <summary>
+    /// 工作区路径策略（B1-2 / S-05）：列目录 / 检索 / 建目录 / artifacts / run_terminal cwd 共用；
+    /// 绝对与相对路径都解析后校验落在工作区内，并逐段解析 junction / 符号链接防逃逸。
+    /// 任何拒绝原因（越界 / 不存在 / 无效 / 无法解析 / 符号链接逃逸）统一抛
+    /// <c>PATH_OUTSIDE_WORKSPACE</c>，具体原因在消息的 <c>path rejected: …</c> 后（B1-A 复审 P2-4）。
+    /// </summary>
+    private string Resolve(string path, bool requireExists = false)
+    {
+        if (!WorkspacePolicy.TryResolveInWorkspace(_cwd, path, allowAbsolute: true, requireExists,
+                out var full, out var error))
+            throw new AcpException($"path rejected: {error}", "PATH_OUTSIDE_WORKSPACE");
+        return full;
+    }
 
     private static string? Str(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
@@ -1072,7 +1099,21 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private static readonly string[] SkipDirs = [".git", "bin", "obj", "node_modules", ".vs", "dist"];
 
-    private static IEnumerable<string> Walk(string root, int depth = 0)
+    private string RealWorkspaceRoot() =>
+        WorkspacePolicy.RealRoot(_cwd)
+        ?? throw new AcpException("path rejected: 工作区路径无法解析", "PATH_OUTSIDE_WORKSPACE");
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (Exception) { return true; }
+    }
+
+    /// <summary>
+    /// 递归枚举工作区内文件（B1-A 复审 P1-3）：不跟随内嵌 junction / 符号链接，目录与文件
+    /// 都经 <see cref="WorkspacePolicy.IsEntryInside"/> 校验真实路径；无权限或属性读取失败按跳过处理。
+    /// </summary>
+    private IEnumerable<string> Walk(string root, string realRoot, int depth = 0, bool skipKnownDirs = true)
     {
         if (depth > 12 || !Directory.Exists(root)) yield break;
         IEnumerable<string> files;
@@ -1084,11 +1125,16 @@ public sealed class HostToolBridge : IAsyncDisposable
         }
         catch (UnauthorizedAccessException) { yield break; }
 
-        foreach (var f in files) yield return f;
+        foreach (var f in files)
+        {
+            if (IsReparsePoint(f) || !WorkspacePolicy.IsEntryInside(_cwd, realRoot, f)) continue;
+            yield return f;
+        }
         foreach (var d in dirs)
         {
-            if (SkipDirs.Contains(Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)) continue;
-            foreach (var f in Walk(d, depth + 1)) yield return f;
+            if (skipKnownDirs && SkipDirs.Contains(Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)) continue;
+            if (IsReparsePoint(d) || !WorkspacePolicy.IsEntryInside(_cwd, realRoot, d)) continue;
+            foreach (var f in Walk(d, realRoot, depth + 1, skipKnownDirs)) yield return f;
         }
     }
 
@@ -1118,21 +1164,27 @@ public sealed class HostToolBridge : IAsyncDisposable
             ? PrivateConfigPath
             : SharedConfigPath;
 
-        var dir = Path.GetDirectoryName(ConfigPath)!;
-        Directory.CreateDirectory(dir);
-        var payload = new JsonObject
-        {
-            ["version"] = 1,
-            ["url"] = Url,
-            ["token"] = Token,
-            ["pid"] = Environment.ProcessId,
-            ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-        };
-        File.WriteAllText(ConfigPath, payload.ToJsonString(new System.Text.Json.JsonSerializerOptions
+        var payload = BuildConfigPayload(Url, Token, Environment.ProcessId,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        WriteConfigAtomic(ConfigPath, payload);
+    }
+
+    /// <summary>宿主桥清单载荷（字段集合与 ChatACP host-bridge.json 契约一致）。</summary>
+    internal static JsonObject BuildConfigPayload(string url, string token, int pid, long updatedAt) => new()
+    {
+        ["version"] = 1,
+        ["url"] = url,
+        ["token"] = token,
+        ["pid"] = pid,
+        ["updatedAt"] = updatedAt,
+    };
+
+    /// <summary>清单原子写（B1-1 / S-08）：复用 <see cref="AtomicFile"/>（临时文件 + fsync + 换名重试）。</summary>
+    internal static void WriteConfigAtomic(string path, JsonObject payload) =>
+        AtomicFile.WriteAllText(path, payload.ToJsonString(new System.Text.Json.JsonSerializerOptions
         {
             WriteIndented = true,
         }));
-    }
 
     private static bool IsAlive(int pid)
     {

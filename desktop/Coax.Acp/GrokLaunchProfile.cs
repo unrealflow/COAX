@@ -15,8 +15,11 @@ public sealed class GrokLaunchOptions
     /// <summary>推理强度（<c>--reasoning-effort</c>）。</summary>
     public string? ReasoningEffort { get; init; }
 
-    /// <summary>默认自动批准（对齐 ChatACP 预设的 <c>approvalMode: auto</c>）。</summary>
-    public bool AlwaysApprove { get; init; } = true;
+    /// <summary>
+    /// 是否传 <c>--always-approve</c>（B1-A：缺省 <c>false</c>，由显式策略开启；
+    /// 窗口会话按 <c>!ApprovalAskMode</c> 传入）。
+    /// </summary>
+    public bool AlwaysApprove { get; init; }
 
     /// <summary>额外参数（透传给 <c>grok agent</c>，插在 <c>stdio</c> 之前）。</summary>
     public IReadOnlyList<string> ExtraArgs { get; init; } = [];
