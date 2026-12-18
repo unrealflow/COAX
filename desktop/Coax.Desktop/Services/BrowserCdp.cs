@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Workers;
+using Coax.Acp;
 using SkiaSharp;
 
 namespace Coax.Desktop.Services;
@@ -13,7 +16,8 @@ namespace Coax.Desktop.Services;
 /// 做导航 / 截图 / 取文本 / 关闭。连接的是浏览器级 WebSocket（<c>/json/version</c> 的
 /// <c>webSocketDebuggerUrl</c>），通过 <c>Target.attachToTarget(flatten)</c> 拿到 page 会话后再发 Page/Runtime 命令。
 ///
-/// 用户数据目录放工作区 <c>.vscode/.wci/browser-profile</c>，截图缺省落 <c>.vscode/.wci/browser-shots</c>。
+/// 用户数据目录迁到 <c>%LOCALAPPDATA%/Coax/browser-profile/&lt;工作区哈希&gt;</c>（B1-3 / S-06），
+/// 不落进工作区；截图缺省落该目录下的 <c>shots</c>，并受 <see cref="WorkspacePolicy"/> 约束。
 /// 只管理自己启起的浏览器进程；全部异常在返回体里消化，不向调用方抛出。
 /// </summary>
 public sealed class BrowserCdp : IAsyncDisposable
@@ -21,6 +25,8 @@ public sealed class BrowserCdp : IAsyncDisposable
     private const int CdpTimeoutMs = 20_000;
     private const int StartupPollCount = 40;
     private const int StartupPollDelayMs = 250;
+    internal const int MaxFrameBytes = 64 * 1024 * 1024;
+    internal const int MaxDrainChars = 64 * 1024;
 
     private readonly string _cwd;
     private readonly Action<string>? _log;
@@ -43,6 +49,47 @@ public sealed class BrowserCdp : IAsyncDisposable
         _cwd = cwd;
         _log = log;
     }
+
+    /// <summary>浏览器 profile 根目录（B1-3 / S-06）：在 <c>%LOCALAPPDATA%/Coax/browser-profile/&lt;工作区键&gt;</c>。</summary>
+    internal string ProfileDir => ResolveProfileDir(_cwd);
+
+    internal static string ResolveProfileDir(string cwd, string? localAppData = null)
+    {
+        var baseDir = string.IsNullOrWhiteSpace(localAppData)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : localAppData;
+        if (string.IsNullOrWhiteSpace(baseDir)) baseDir = Path.GetTempPath();
+        return Path.Combine(baseDir, "Coax", "browser-profile", WorkspaceKey(cwd));
+    }
+
+    /// <summary>工作区键：cwd 规范化后的 SHA-256 前 16 位十六进制。</summary>
+    internal static string WorkspaceKey(string cwd)
+    {
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(cwd)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (OperatingSystem.IsWindows()) normalized = normalized.ToLowerInvariant();
+        }
+        catch (Exception)
+        {
+            normalized = cwd ?? "";
+        }
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16].ToLowerInvariant();
+    }
+
+    /// <summary>启动参数（B1-3 / S-06）：移除 <c>--remote-allow-origins=*</c>，profile 指向工作区外目录。</summary>
+    internal static IReadOnlyList<string> BuildLaunchArguments(string profileDir, int port) =>
+    [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        $"--remote-debugging-port={port}",
+        $"--user-data-dir={profileDir}",
+        "about:blank",
+    ];
 
     /// <summary>是否已有可用会话（WebSocket 处于 Open）。</summary>
     public bool Running => _ws is { State: WebSocketState.Open };
@@ -130,8 +177,9 @@ public sealed class BrowserCdp : IAsyncDisposable
         if (browser is null) return Err("browser-not-found", "未找到 msedge.exe / chrome.exe");
 
         var port = FreePort();
-        var profile = Path.Combine(_cwd, ".vscode", ".wci", "browser-profile");        try { Directory.CreateDirectory(profile); }
-        catch (Exception ex) { return Err("profile-failed", "无法创建工作区内的浏览器用户目录：" + ex.Message); }
+        var profile = ProfileDir;
+        try { Directory.CreateDirectory(profile); }
+        catch (Exception ex) { return Err("profile-failed", "无法创建浏览器用户目录：" + ex.Message); }
 
         var psi = new ProcessStartInfo
         {
@@ -141,20 +189,7 @@ public sealed class BrowserCdp : IAsyncDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var flag in new[]
-                 {
-                     "--headless=new",
-                     "--disable-gpu",
-                     "--no-first-run",
-                     "--no-default-browser-check",
-                     "--remote-allow-origins=*",
-                     $"--remote-debugging-port={port}",
-                     $"--user-data-dir={profile}",
-                     "about:blank",
-                 })
-        {
-            psi.ArgumentList.Add(flag);
-        }
+        foreach (var flag in BuildLaunchArguments(profile, port)) psi.ArgumentList.Add(flag);
 
         try
         {
@@ -166,9 +201,9 @@ public sealed class BrowserCdp : IAsyncDisposable
             return Err("browser-launch-failed", "浏览器进程启动失败：" + ex.Message);
         }
 
-        // 抽干管道，避免子进程写满缓冲区阻塞。
-        _ = DrainAsync(_proc.StandardOutput);
-        _ = DrainAsync(_proc.StandardError);
+        // 抽干管道，避免子进程写满缓冲区阻塞；按固定块读取并丢弃，不在内存里累计整段输出。
+        _ = DrainAsync(_proc.StandardOutput, message => _log?.Invoke(message));
+        _ = DrainAsync(_proc.StandardError, message => _log?.Invoke(message));
 
         var versionWs = await WaitForVersionAsync(port, ct).ConfigureAwait(false);
         if (versionWs is null)
@@ -451,10 +486,16 @@ public sealed class BrowserCdp : IAsyncDisposable
                 {
                     result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close) return;
+                    if (!CanAppendFrame(ms.Length, result.Count, MaxFrameBytes))
+                    {
+                        _log?.Invoke("[browser] CDP 帧超过上限，关闭连接");
+                        ms.SetLength(0);
+                        ws.Abort();
+                        return;
+                    }
                     ms.Write(buffer, 0, result.Count);
                 } while (!result.EndOfMessage);
 
-                if (ms.Length > 64 * 1024 * 1024) continue; // 超大帧（如截图）已在别处处理，这里只兜底防爆
                 HandleMessage(Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length));
             }
         }
@@ -537,26 +578,47 @@ public sealed class BrowserCdp : IAsyncDisposable
 
     // ─────────────────────────── 小工具 ───────────────────────────
 
-    private string ResolveOutPath(string? path)
+    internal string ResolveOutPath(string? path)
     {
         if (path is null or "")
-            return Path.Combine(_cwd, ".vscode", ".wci", "browser-shots",
-                $"shot-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+            return Path.Combine(ProfileDir, "shots", $"shot-{DateTime.Now:yyyyMMdd-HHmmss}.png");
 
-        if (Path.IsPathRooted(path)) return Path.GetFullPath(path);
-        var root = Path.GetFullPath(_cwd);
-        var abs = Path.GetFullPath(Path.Combine(root, path));
-        var rel = Path.GetRelativePath(root, abs);
-        if (rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
-            Path.IsPathRooted(rel))
-            throw new InvalidOperationException(path);
-        return abs;
+        // B1-3 / S-06：绝对与相对输出路径走同一工作区策略（词法 + 符号链接真实路径）。
+        if (!WorkspacePolicy.TryResolveInWorkspace(_cwd, path, allowAbsolute: true, requireExists: false,
+                out var full, out var error))
+            throw new AcpException($"path rejected: {error}", "PATH_OUTSIDE_WORKSPACE");
+        return full;
     }
 
-    private static async Task DrainAsync(StreamReader reader)
+    /// <summary>接收帧累计上限判断（B1-3 / S-06）：追加后超过 <paramref name="maxBytes"/> 即拒绝。</summary>
+    internal static bool CanAppendFrame(long currentLength, int chunkLength, int maxBytes) =>
+        currentLength >= 0 && chunkLength >= 0 && currentLength + chunkLength <= maxBytes;
+
+    /// <summary>
+    /// 抽干子进程输出（B1-3 / S-06）：固定 4K 字符缓冲循环读取并丢弃，内存占用恒定；
+    /// 累计超过 <see cref="MaxDrainChars"/> 后只记一次提示，继续排空管道避免子进程阻塞。
+    /// </summary>
+    internal static async Task<long> DrainAsync(TextReader reader, Action<string>? onTruncated = null)
     {
-        try { await reader.ReadToEndAsync().ConfigureAwait(false); }
+        var buffer = new char[4096];
+        long total = 0;
+        var warned = false;
+        try
+        {
+            while (true)
+            {
+                var n = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                if (n <= 0) break;
+                total += n;
+                if (!warned && total > MaxDrainChars)
+                {
+                    warned = true;
+                    onTruncated?.Invoke($"[browser] 进程输出超过 {MaxDrainChars} 字符，已丢弃后续内容");
+                }
+            }
+        }
         catch (Exception) { /* 进程退出 */ }
+        return total;
     }
 
     private static int FreePort()

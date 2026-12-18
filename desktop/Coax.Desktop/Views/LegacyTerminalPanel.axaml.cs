@@ -822,16 +822,20 @@ public partial class LegacyTerminalPanel : UserControl
         flyout.ShowAt(anchor);
     }
 
-    /// <summary>URL 交给系统浏览器；<c>path:line[:col]</c> 交给宿主的文件查看器。</summary>
+    /// <summary>URL 交给系统浏览器；工作区内的 <c>path:line[:col]</c> 交给宿主的文件查看器（B1-3 / S-10）。</summary>
     private void OpenLink(string link)
     {
-        if (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || link.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        if (TerminalOscPolicy.IsHttpLink(link))
         {
             if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) _ = launcher.LaunchUriAsync(new Uri(link));
             return;
         }
-        _vm?.RequestFileReference(link);
+        if (TerminalOscPolicy.TryResolveFileReference(link, _vm?.Cwd, out _))
+        {
+            _vm?.RequestFileReference(link);
+            return;
+        }
+        _vm?.Log($"[terminal] 已忽略链接：{link}");
     }
 
     private void GoToMatch(int direction)

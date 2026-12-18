@@ -159,9 +159,11 @@ public sealed class HostToolBridgePathTests : IDisposable
     [Fact]
     public async Task Junction_To_Outside_Is_Rejected_Across_Path_Tools()
     {
+        // 非 Windows 无 mklink / junction，平台跳过（xunit 2.9.2 无 Assert.Skip）。
         if (!OperatingSystem.IsWindows()) return;
         var link = Path.Combine(_root, "escape-link");
-        if (!TryCreateJunction(link, _outside)) return;
+        var (ok, reason) = TryCreateJunction(link, _outside);
+        Assert.True(ok, reason);
 
         await AssertRejectedAsync(_bridge, "list_dir", new JsonObject { ["path"] = "escape-link" });
         await AssertRejectedAsync(_bridge, "create_directory",
@@ -203,11 +205,14 @@ public sealed class HostToolBridgePathTests : IDisposable
     [Fact]
     public async Task Nested_Junction_Escapes_Are_Not_Traversed_By_Search_And_Artifacts()
     {
+        // 非 Windows 无 mklink / junction，平台跳过（xunit 2.9.2 无 Assert.Skip）。
         if (!OperatingSystem.IsWindows()) return;
         var searchLink = Path.Combine(_root, "sub", "escape-link");
         var artifactsLink = Path.Combine(_root, "artifacts", "escape-link");
-        if (!TryCreateJunction(searchLink, _outside)) return;
-        if (!TryCreateJunction(artifactsLink, _outside)) return;
+        var (searchOk, searchReason) = TryCreateJunction(searchLink, _outside);
+        Assert.True(searchOk, searchReason);
+        var (artifactsOk, artifactsReason) = TryCreateJunction(artifactsLink, _outside);
+        Assert.True(artifactsOk, artifactsReason);
 
         var found = await _bridge.DispatchAsync("file_search",
             new JsonObject { ["query"] = "*", ["path"] = "." }, CancellationToken.None);
@@ -225,7 +230,7 @@ public sealed class HostToolBridgePathTests : IDisposable
         Assert.Equal(["out.txt"], relative);
     }
 
-    private static bool TryCreateJunction(string link, string target)
+    private static (bool Ok, string Reason) TryCreateJunction(string link, string target)
     {
         try
         {
@@ -237,13 +242,15 @@ public sealed class HostToolBridgePathTests : IDisposable
                 RedirectStandardError = true,
             };
             using var process = Process.Start(start);
-            if (process is null) return false;
-            process.WaitForExit(5000);
-            return Directory.Exists(link);
+            if (process is null) return (false, "mklink 启动失败：Process.Start 返回 null");
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(5000)) return (false, "mklink 超时");
+            return (process.ExitCode == 0 && Directory.Exists(link),
+                $"mklink 失败 exit={process.ExitCode} stderr={stderr.Trim()}");
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return false;
+            return (false, "mklink 异常：" + ex.Message);
         }
     }
 }

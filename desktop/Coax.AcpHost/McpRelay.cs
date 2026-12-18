@@ -18,7 +18,10 @@ internal static class McpRelay
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    public static async Task RunAsync(int port, string pipeName, string token, int parentPid,
+    /// <summary>会话 ID 登记表（B1-3 / S-06）：随机 ID + 30 分钟空闲 TTL。</summary>
+    internal static McpSessionRegistry Sessions { get; } = new();
+
+    public static async Task RunAsync(int port, string pipeName, string token,
         CancellationToken ct)
     {
         using var listener = new HttpListener();
@@ -33,7 +36,7 @@ internal static class McpRelay
 
             _ = Task.Run(async () =>
             {
-                try { await HandleAsync(ctx, pipeName, token, parentPid, port, ct).ConfigureAwait(false); }
+                try { await HandleAsync(ctx, pipeName, token, port, ct).ConfigureAwait(false); }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine("[mcp] request failed: " + ex.Message);
@@ -44,13 +47,13 @@ internal static class McpRelay
     }
 
     private static async Task HandleAsync(HttpListenerContext ctx, string pipeName, string token,
-        int parentPid, int port, CancellationToken ct)
+        int port, CancellationToken ct)
     {
         // B1-1 / S-07：回环 HTTP 前端校验 Host / Origin（Origin 缺失放行），不通过 403。
         if (!LocalEndpointPolicy.HeadersAllowed(
                 ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], port))
         {
-            await ReplyJsonAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }, parentPid)
+            await ReplyJsonAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }, null)
                 .ConfigureAwait(false);
             return;
         }
@@ -61,21 +64,37 @@ internal static class McpRelay
         if (path is "/health" or "/")
         {
             // 最小存活应答：只回 ok:true（外部契约要求 200 + ok:true，不加鉴权；pid / endpoints 不下发）。
-            await ReplyJsonAsync(ctx, 200, LocalEndpointPolicy.HealthPayload(), parentPid).ConfigureAwait(false);
+            // B1-3 / S-06：/health 与 / 不带 Mcp-Session-Id。
+            await ReplyJsonAsync(ctx, 200, LocalEndpointPolicy.HealthPayload(), null).ConfigureAwait(false);
             return;
         }
 
         var auth = ctx.Request.Headers["Authorization"];
         if (!Authorized(auth, token))
         {
-            await ReplyJsonAsync(ctx, 401, new JsonObject { ["error"] = "unauthorized" }, parentPid)
+            await ReplyJsonAsync(ctx, 401, new JsonObject { ["error"] = "unauthorized" }, null)
                 .ConfigureAwait(false);
             return;
         }
 
-        string body;
-        using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
-            body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        // B1-3 / S-06：随机会话 ID + TTL；未知 / 过期 ID 平滑换发新 ID，不中断既有客户端。
+        var sessionId = Sessions.TouchOrIssue(ctx.Request.Headers["Mcp-Session-Id"]);
+        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.DefaultMaxBodyChars)
+        {
+            await ReplyJsonAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }, sessionId)
+                .ConfigureAwait(false);
+            return;
+        }
+        var (boundedBody, exceeded) = await LocalEndpointPolicy.ReadBoundedTextAsync(
+            ctx.Request.InputStream, LocalEndpointPolicy.DefaultMaxBodyChars, ct).ConfigureAwait(false);
+        if (exceeded)
+        {
+            // B1-5 / S-13：请求体超过 1 MiB 字符上限，立即 413 不再读取。
+            await ReplyJsonAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }, sessionId)
+                .ConfigureAwait(false);
+            return;
+        }
+        var body = boundedBody ?? "";
 
         var accept = ctx.Request.Headers["Accept"] ?? "";
         int status;
@@ -90,12 +109,12 @@ internal static class McpRelay
         if (payload is null)
         {
             ctx.Response.StatusCode = status;
-            ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+            ctx.Response.Headers["Mcp-Session-Id"] = sessionId;
             ctx.Response.Close();
             return;
         }
-        if (sse) await ReplySseAsync(ctx, payload, parentPid).ConfigureAwait(false);
-        else await ReplyJsonAsync(ctx, status, payload, parentPid).ConfigureAwait(false);
+        if (sse) await ReplySseAsync(ctx, payload, sessionId).ConfigureAwait(false);
+        else await ReplyJsonAsync(ctx, status, payload, sessionId).ConfigureAwait(false);
     }
 
     private static async Task<(int Status, JsonNode? Payload, bool Sse)> HandleCuaBodyAsync(
@@ -195,12 +214,12 @@ internal static class McpRelay
     }
 
     private static async Task ReplyJsonAsync(HttpListenerContext ctx, int status, JsonNode payload,
-        int parentPid)
+        string? sessionId)
     {
         var bytes = Encoding.UTF8.GetBytes(payload.ToJsonString());
         ctx.Response.StatusCode = status;
         ctx.Response.ContentType = "application/json; charset=utf-8";
-        ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+        if (sessionId is not null) ctx.Response.Headers["Mcp-Session-Id"] = sessionId;
         ctx.Response.ContentLength64 = bytes.Length;
         try
         {
@@ -211,14 +230,14 @@ internal static class McpRelay
         finally { ctx.Response.Close(); }
     }
 
-    private static async Task ReplySseAsync(HttpListenerContext ctx, JsonNode payload, int parentPid)
+    private static async Task ReplySseAsync(HttpListenerContext ctx, JsonNode payload, string? sessionId)
     {
         var text = "event: message\ndata: " + payload.ToJsonString() + "\n\n";
         var bytes = Encoding.UTF8.GetBytes(text);
         ctx.Response.StatusCode = 200;
         ctx.Response.ContentType = "text/event-stream; charset=utf-8";
         ctx.Response.Headers["Cache-Control"] = "no-cache";
-        ctx.Response.Headers["Mcp-Session-Id"] = "coax-" + parentPid;
+        if (sessionId is not null) ctx.Response.Headers["Mcp-Session-Id"] = sessionId;
         try
         {
             await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);

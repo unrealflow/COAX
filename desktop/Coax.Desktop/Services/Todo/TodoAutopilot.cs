@@ -39,6 +39,9 @@ public sealed record TodoSessionRequest(string Title, string? LoadSessionId, str
 /// <summary>宿主返回的会话身份：LocalId 用于回合寻址，GrokSessionId 用于跨重启恢复。</summary>
 public sealed record TodoCreatedSession(string LocalId, string? GrokSessionId);
 
+/// <summary>TODO 专用宿主桥凭据（B1-3 / S-09）：URL 与进程内 todo token，仅注入 TODO 会话环境变量。</summary>
+public sealed record TodoBridgeCredential(string Url, string Token);
+
 public sealed record TodoTurnOutcome(bool Ok, bool Cancelled, string? Error, string? Text)
 {
     /// <summary>会话自身在跑别的回合（SendHostAsync 返回 PRIMARY_BUSY）：按让位处理，不算失败。</summary>
@@ -75,6 +78,12 @@ public interface ITodoAutopilotHost
     Task SetSessionModelAsync(string localSessionId, string model, CancellationToken ct);
 
     Task<TodoGitState> CaptureGitAsync(CancellationToken ct);
+
+    /// <summary>
+    /// TODO 专用宿主桥凭据（B1-3 / S-09）：桥已启动时返回 URL 与 todo token；不可用时返回 null，
+    /// 提示词退回「只用 MCP 工具」。默认 null 便于测试替身只覆写需要的端口。
+    /// </summary>
+    TodoBridgeCredential? BridgeCredential() => null;
 
     void Notify(TodoNotification notification);
 
@@ -1108,8 +1117,21 @@ public sealed class TodoAutopilot : IAsyncDisposable
         bool dirtyAtStart)
     {
         var total = settings.MaxTurnsPerTodo;
+        var bridgeCredential = _host.BridgeCredential();
+        var completionHint = bridgeCredential is null
+            ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
+            : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道";
         if (!continuing)
         {
+            var completeChannel = bridgeCredential is null
+                ? """
+                  调用已注入的 MCP 工具 todo_complete（来自 chatacp-todo）；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因。参数（照抄下面这份，替换内容）：
+                  """
+                : """
+                  优先使用已注入的 MCP 工具 todo_complete（来自 chatacp-todo）；若 MCP 工具不可用，走宿主工具桥的 TODO 专用 HTTP 通道：
+                  URL 读环境变量 $env:COAX_TODO_BRIDGE_URL，token 读 $env:COAX_TODO_BRIDGE_TOKEN，
+                  POST "$env:COAX_TODO_BRIDGE_URL/call"，Header "Authorization: Bearer $env:COAX_TODO_BRIDGE_TOKEN"，body（照抄下面这份，替换内容）：
+                  """;
             var checks = item.Checks.Count == 0
                 ? "未提供；请提交可被宿主复核的证据"
                 : string.Join("\n", item.Checks.Select(c => c.Kind == TodoCheckKind.Command
@@ -1152,20 +1174,17 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 【流水线规则 —— 必须遵守】
 1. 只做这一项，不要顺手改其它 TODO 的东西。
-2. 完成后必须调用 todo_complete（id={item.Id}）。默认通道是宿主工具桥的纯 HTTP 入口：
-   先读 ~/.chatacp/host-bridge.json（不存在时读 ~/.chatacp/host-bridge.coax.json）取 url / token，
-   再 POST <url>/call，Header "Authorization: Bearer <token>"，body（照抄下面这份，替换内容）：
+2. 完成后必须调用 todo_complete（id={item.Id}）。{completeChannel}
    {completeBody}
    evidence 要能被宿主复核：
    - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
    - 命令类：kind=command + command + expectExit，命令必须真的能跑通（宿主会重新执行一次）。
-   用 curl.exe 或 PowerShell Invoke-RestMethod 都可以；返回 "ok":true 才算完成，
-   返回 "ok":false 表示被驳回，按 message 修正后重新提交。
+   返回 "ok":true 才算完成，返回 "ok":false 表示被驳回，按 message 修正后重新提交。
    没有证据的「完成」不算完成，会被驳回并计入一次校验失败。
-3. 做不了就调 todo_block（同一通道，name=todo_block，arguments 含 id / reason / need），
+3. 做不了就调 todo_block（优先 MCP 工具；否则同一 TODO 上报通道，name=todo_block，arguments 含 id / reason / need），
    写清卡在哪、需要人做什么；不要硬试第 {Math.Max(0, total - item.Attempts)} 遍。
 4. 不要问「要不要继续」——宿主会自动续跑你。
-5. 发现的新问题用 todo_note（同一通道，name=todo_note，arguments 含 id / text）记下来，不要现在就修。
+5. 发现的新问题用 todo_note（优先 MCP 工具；否则同一通道，name=todo_note，arguments 含 id / text）记下来，不要现在就修。
 """;
         }
 
@@ -1186,7 +1205,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 【上一轮证据】{evidence}
 【上一轮交接】{item.Handoff ?? "（无）"}
 
-完成后调用 todo_complete（id={item.Id}；HTTP 通道见首回合说明）；做不了就 todo_block 并说明原因。
+完成后调用 todo_complete（id={item.Id}；{completionHint}）；做不了就 todo_block 并说明原因。
 """;
         }
 
@@ -1199,7 +1218,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 {reject}
 
-这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete（id={item.Id}；HTTP 通道见首回合说明），
+这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete（id={item.Id}；{completionHint}），
 或者 todo_block 说明为什么做不完。仍是本项第 {item.Attempts}/{total} 回合，不要从头重来。
 """;
         }
@@ -1207,7 +1226,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         return $"""
 继续本项 TODO（第 {item.Attempts}/{total} 回合）。标题：{item.EffectiveTitle}（id={item.Id}）
 
-上次回合结束时没有收到 todo_complete 或 todo_block。请接着做，不要从头重来（HTTP 通道见首回合说明）：
+上次回合结束时没有收到 todo_complete 或 todo_block。请接着做，不要从头重来（{completionHint}）：
 先看一眼当前工作区状态（git status / 相关文件），再决定下一步。
 
 提醒：本项剩下的回合数是 {Math.Max(0, total - item.Attempts + 1)}。如果判断做不完，请立刻 todo_block 并说明原因。

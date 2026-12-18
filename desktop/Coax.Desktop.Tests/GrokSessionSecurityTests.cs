@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -131,12 +132,49 @@ public sealed class GrokSessionSecurityTests : IDisposable
     [Fact]
     public void Cwd_Policy_Rejects_Junction_To_Outside()
     {
+        // 非 Windows 无 mklink / junction，平台跳过（xunit 2.9.2 无 Assert.Skip）。
         if (!OperatingSystem.IsWindows()) return;
         var link = Path.Combine(_root, "link-out");
-        if (!TryCreateJunction(link, _outside)) return;
+        var (ok, reason) = TryCreateJunction(link, _outside);
+        Assert.True(ok, reason);
 
         Assert.False(GrokTerminalPolicy.TryResolveCwd(_root, "link-out", out _, out var error));
         Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void WithLog_Preserves_Terminal_Policies_And_WithExtraEnv_Merges_Without_Mutating()
+    {
+        var envAllow = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "COAX_EXTRA" };
+        var original = new GrokSessionOptions
+        {
+            Cwd = _root,
+            TerminalAllowShell = true,
+            TerminalEnvAllow = envAllow,
+            ExtraEnv = new Dictionary<string, string> { ["A"] = "1" },
+        };
+
+        var cloned = original.WithLog(_ => { });
+        Assert.True(cloned.TerminalAllowShell);
+        Assert.Same(envAllow, cloned.TerminalEnvAllow);
+        Assert.Equal("1", cloned.ExtraEnv["A"]);
+        Assert.NotNull(cloned.Log);
+
+        var merged = cloned.WithExtraEnv(new Dictionary<string, string>
+        {
+            ["A"] = "2",
+            ["COAX_TODO_BRIDGE_URL"] = "http://127.0.0.1:1",
+            ["COAX_TODO_BRIDGE_TOKEN"] = "tok",
+        });
+        Assert.Equal("2", merged.ExtraEnv["A"]);
+        Assert.Equal("http://127.0.0.1:1", merged.ExtraEnv["COAX_TODO_BRIDGE_URL"]);
+        Assert.Equal("1", cloned.ExtraEnv["A"]);
+        Assert.True(merged.TerminalAllowShell);
+        Assert.Same(envAllow, merged.TerminalEnvAllow);
+
+        var agentEnv = GrokLaunchProfile.BuildAgentEnv(0, merged.ExtraEnv);
+        Assert.Equal("http://127.0.0.1:1", agentEnv["COAX_TODO_BRIDGE_URL"]);
+        Assert.Equal("tok", agentEnv["COAX_TODO_BRIDGE_TOKEN"]);
     }
 
     [Fact]
@@ -340,7 +378,7 @@ public sealed class GrokSessionSecurityTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitTask);
     }
 
-    private static bool TryCreateJunction(string link, string target)
+    private static (bool Ok, string Reason) TryCreateJunction(string link, string target)
     {
         try
         {
@@ -352,13 +390,15 @@ public sealed class GrokSessionSecurityTests : IDisposable
                 CreateNoWindow = true,
             };
             using var process = Process.Start(psi);
-            if (process is null) return false;
-            process.WaitForExit(5_000);
-            return process.ExitCode == 0 && Directory.Exists(link);
+            if (process is null) return (false, "mklink 启动失败：Process.Start 返回 null");
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(5_000)) return (false, "mklink 超时");
+            return (process.ExitCode == 0 && Directory.Exists(link),
+                $"mklink 失败 exit={process.ExitCode} stderr={stderr.Trim()}");
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return false;
+            return (false, "mklink 异常：" + ex.Message);
         }
     }
 }

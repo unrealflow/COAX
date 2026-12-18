@@ -111,7 +111,8 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     /// <summary>
     /// agent 可读取当前终端（P3，默认开）。关闭后 <c>terminal_snapshot</c> 不再出现在
-    /// <see cref="EffectiveToolNames"/> 里，<c>/health</c> 与分发一起拒绝。
+    /// <see cref="EffectiveToolNames"/> 里，<c>/call</c> 分发拒绝该工具；<c>/health</c> 与 <c>/</c>
+    /// 只回 <c>{"ok":true}</c>（B1-1 / S-07），不受此开关影响。
     /// </summary>
     public bool TerminalSnapshotEnabled { get; set; } = true;
 
@@ -130,9 +131,19 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>本次实际写入的清单路径（可能是共用路径，也可能是专用路径）。</summary>
     public string ConfigPath { get; private set; } = SharedConfigPath;
 
+    /// <summary>测试用：覆盖清单写入路径，避免单元测试触碰用户目录。</summary>
+    internal string? ConfigPathOverride { get; init; }
+
     public string Url { get; private set; } = "";
 
     public string Token { get; private set; } = "";
+
+    /// <summary>
+    /// TODO 专用短时凭据（B1-3 / S-09）：进程内随机 32 字节 hex，不进清单、不入提示词；
+    /// 经会话环境变量传给 TODO 会话，只允许 <see cref="TodoTools"/>（越权回 403）。
+    /// </summary>
+    internal string TodoToken { get; } =
+        Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
     public bool Running => _listener?.IsListening == true;
 
@@ -258,19 +269,35 @@ public sealed class HostToolBridge : IAsyncDisposable
             return;
         }
 
-        if (!Authorized(ctx.Request))
+        if (!Authorized(ctx.Request, out var todoOnly))
         {
             await ReplyAsync(ctx, 401, new JsonObject { ["error"] = "unauthorized" }).ConfigureAwait(false);
             return;
         }
 
-        var body = await ReadBodyAsync(ctx.Request, ct).ConfigureAwait(false);
-        var node = JsonNode.Parse(body) as JsonObject;
+        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.DefaultMaxBodyChars)
+        {
+            await ReplyAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }).ConfigureAwait(false);
+            return;
+        }
+        var (body, tooLarge) = await ReadBodyAsync(ctx.Request, ct).ConfigureAwait(false);
+        if (tooLarge)
+        {
+            await ReplyAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }).ConfigureAwait(false);
+            return;
+        }
+        var node = JsonNode.Parse(body ?? "") as JsonObject;
         var name = node?["name"]?.GetValue<string>() ?? "";
         var arguments = node?["arguments"] as JsonObject ?? [];
         if (name.Length == 0)
         {
             await ReplyAsync(ctx, 400, new JsonObject { ["error"] = "missing name" }).ConfigureAwait(false);
+            return;
+        }
+        // B1-3 / S-09：TODO 专用凭据只允许三个 todo 工具，越权 403。
+        if (todoOnly && Array.IndexOf(TodoTools, name) < 0)
+        {
+            await ReplyAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }).ConfigureAwait(false);
             return;
         }
 
@@ -296,19 +323,37 @@ public sealed class HostToolBridge : IAsyncDisposable
         }
     }
 
-    private bool Authorized(HttpListenerRequest request)
+    /// <summary>
+    /// 鉴权（B1-3 / S-09）：通用 token 放行全部工具；TODO 专用 token 只放行三个 todo 工具。
+    /// </summary>
+    internal bool Authorized(HttpListenerRequest request, out bool todoOnly)
     {
+        todoOnly = false;
         var header = request.Headers["Authorization"];
         if (string.IsNullOrEmpty(header)) return false;
         const string prefix = "Bearer ";
         if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        return TokenGuard.Matches(header[prefix.Length..].Trim(), Token);
+        var provided = header[prefix.Length..].Trim();
+        if (TokenGuard.Matches(provided, Token)) return true;
+        if (TodoToken.Length > 0 && TokenGuard.Matches(provided, TodoToken))
+        {
+            todoOnly = true;
+            return true;
+        }
+        return false;
     }
 
-    private static async Task<string> ReadBodyAsync(HttpListenerRequest request, CancellationToken ct)
+    /// <summary>工具名是否允许 TODO 专用凭据调用（越权拒绝，B1-3 / S-09）。</summary>
+    internal static bool TodoTokenAllows(string name, bool todoOnly) =>
+        !todoOnly || Array.IndexOf(TodoTools, name) >= 0;
+
+    /// <summary>有界读取请求体（B1-5 / S-13）：超过 1 MiB 字符返回 <c>(null, true)</c>。</summary>
+    private static async Task<(string? Body, bool TooLarge)> ReadBodyAsync(HttpListenerRequest request,
+        CancellationToken ct)
     {
-        using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
-        return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        var (text, exceeded) = await LocalEndpointPolicy.ReadBoundedTextAsync(
+            request.InputStream, LocalEndpointPolicy.DefaultMaxBodyChars, ct).ConfigureAwait(false);
+        return exceeded ? (null, true) : (text, false);
     }
 
     private static async Task ReplyAsync(HttpListenerContext ctx, int status, JsonObject payload)
@@ -417,7 +462,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         var realRoot = RealWorkspaceRoot();
         var max = Int(a, "maxResults") ?? 200;
         var hits = new JsonArray();
-        foreach (var file in Walk(root, realRoot))
+        var state = new WalkState();
+        foreach (var file in Walk(root, realRoot, state))
         {
             var name = Path.GetFileName(file);
             if (!GlobMatch(pattern, name)) continue;
@@ -425,7 +471,9 @@ public sealed class HostToolBridge : IAsyncDisposable
             PathSeen?.Invoke(file);
             if (hits.Count >= max) break;
         }
-        return new JsonObject { ["pattern"] = pattern, ["root"] = root, ["matches"] = hits };
+        var result = new JsonObject { ["pattern"] = pattern, ["root"] = root, ["matches"] = hits };
+        if (state.Truncated) result["truncated"] = true;
+        return result;
     }
 
     /// <summary>内容搜索：正则或字面量，返回 <c>path / line / text</c> 三元组。</summary>
@@ -442,31 +490,41 @@ public sealed class HostToolBridge : IAsyncDisposable
         try
         {
             regex = new Regex(needle, RegexOptions.Compiled |
-                (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase));
+                (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase), RegexMatchTimeout);
         }
         catch (ArgumentException)
         {
             regex = new Regex(Regex.Escape(needle), RegexOptions.Compiled |
-                (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase));
+                (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase), RegexMatchTimeout);
         }
 
         var matches = new JsonArray();
-        foreach (var file in Walk(root, realRoot))
+        var state = new WalkState();
+        foreach (var file in Walk(root, realRoot, state))
         {
             if (include is { Length: > 0 } && !GlobMatch(include, Path.GetFileName(file))) continue;
             string[] lines;
             try { lines = File.ReadAllLines(file); }
-            catch (IOException) { continue; }
-            for (var i = 0; i < lines.Length; i++)
+            catch (Exception) { continue; }
+            try
             {
-                if (!regex.IsMatch(lines[i])) continue;
-                matches.AddNode((JsonNode)new JsonObject { ["path"] = file, ["line"] = i + 1, ["text"] = lines[i].Trim() });
-                PathSeen?.Invoke(file);
-                if (matches.Count >= max) break;
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    if (!regex.IsMatch(lines[i])) continue;
+                    matches.AddNode((JsonNode)new JsonObject { ["path"] = file, ["line"] = i + 1, ["text"] = lines[i].Trim() });
+                    PathSeen?.Invoke(file);
+                    if (matches.Count >= max) break;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                _log?.Invoke($"[bridge] grep_search 正则匹配超时，跳过 {Path.GetFileName(file)}");
             }
             if (matches.Count >= max) break;
         }
-        return new JsonObject { ["query"] = needle, ["root"] = root, ["matches"] = matches };
+        var result = new JsonObject { ["query"] = needle, ["root"] = root, ["matches"] = matches };
+        if (state.Truncated) result["truncated"] = true;
+        return result;
     }
 
     /// <summary>决策 §11-2：不挂 LSP —— 保留工具面，返回空诊断集并标注不可用。</summary>
@@ -701,29 +759,64 @@ public sealed class HostToolBridge : IAsyncDisposable
         return new JsonObject { ["action"] = "list", ["jobs"] = jobs };
     }
 
-    /// <summary>构建产物清单：默认 <c>&lt;cwd&gt;/artifacts</c>，按修改时间倒序。</summary>
+    /// <summary>构建产物清单：默认 <c>&lt;cwd&gt;/artifacts</c>，按修改时间倒序（有界 Top-K，不物化全量）。</summary>
     private JsonObject Artifacts(JsonObject a)
     {
         var root = Resolve(Str(a, "path") ?? "artifacts");
         if (!Directory.Exists(root)) throw new AcpException($"artifacts: no such directory {root}", "NOT_FOUND");
         var realRoot = RealWorkspaceRoot();
         var max = Math.Clamp(Int(a, "maxResults") ?? 200, 1, 2000);
-        var files = new JsonArray();
-        var count = 0;
-        foreach (var file in Walk(root, realRoot, skipKnownDirs: false)
-                     .OrderByDescending(File.GetLastWriteTimeUtc))
+        var top = new PriorityQueue<ArtifactItem, long>(max + 1);
+        var state = new WalkState();
+        foreach (var file in Walk(root, realRoot, state, skipKnownDirs: false))
         {
-            var info = new FileInfo(file);
+            ArtifactItem item;
+            try
+            {
+                var info = new FileInfo(file);
+                if (!info.Exists) continue;
+                item = new ArtifactItem(file, info.Length, info.LastWriteTimeUtc);
+            }
+            catch (Exception)
+            {
+                // 单条 FileInfo 失败（权限 / 并发删除 / 路径过长）跳过
+                continue;
+            }
+            if (top.Count < max)
+            {
+                top.Enqueue(item, item.Modified.Ticks);
+            }
+            else if (top.TryPeek(out _, out var oldest) && item.Modified.Ticks > oldest)
+            {
+                top.Dequeue();
+                top.Enqueue(item, item.Modified.Ticks);
+            }
+        }
+
+        var ordered = new List<ArtifactItem>(top.Count);
+        while (top.TryDequeue(out var item, out _)) ordered.Add(item);
+        ordered.Sort(static (x, y) =>
+        {
+            var byTime = y.Modified.CompareTo(x.Modified);
+            return byTime != 0 ? byTime : string.CompareOrdinal(x.Path, y.Path);
+        });
+
+        var files = new JsonArray();
+        foreach (var item in ordered)
+        {
             files.AddNode((JsonNode)new JsonObject
             {
-                ["path"] = Path.GetRelativePath(root, file),
-                ["size"] = info.Length,
-                ["modified"] = info.LastWriteTimeUtc.ToString("O"),
+                ["path"] = Path.GetRelativePath(root, item.Path),
+                ["size"] = item.Size,
+                ["modified"] = item.Modified.ToString("O"),
             });
-            if (++count >= max) break;
         }
-        return new JsonObject { ["root"] = root, ["count"] = count, ["files"] = files };
+        var result = new JsonObject { ["root"] = root, ["count"] = files.Count, ["files"] = files };
+        if (state.Truncated) result["truncated"] = true;
+        return result;
     }
+
+    private sealed record ArtifactItem(string Path, long Size, DateTime Modified);
 
     /// <summary>切到会话 / 文件（窗口在 UI 线程执行，不抢焦点）。</summary>
     private JsonObject GoTo(JsonObject a)
@@ -1099,6 +1192,21 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private static readonly string[] SkipDirs = [".git", "bin", "obj", "node_modules", ".vs", "dist"];
 
+    /// <summary>正则匹配超时（B1-5 / S-13）：病态模式按超时跳过，避免挂死请求。</summary>
+    internal static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>单次遍历的全局条目预算（B1-5 / S-13）；超限停止并令调用方标注 <c>truncated</c>。</summary>
+    internal const int WalkMaxEntries = 200_000;
+
+    /// <summary>测试钩子：覆盖遍历条目预算（缩小后验证 truncated 路径）。</summary>
+    internal static int? WalkMaxEntriesForTest { get; set; }
+
+    private sealed class WalkState
+    {
+        public int Entries;
+        public bool Truncated;
+    }
+
     private string RealWorkspaceRoot() =>
         WorkspacePolicy.RealRoot(_cwd)
         ?? throw new AcpException("path rejected: 工作区路径无法解析", "PATH_OUTSIDE_WORKSPACE");
@@ -1112,39 +1220,87 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>
     /// 递归枚举工作区内文件（B1-A 复审 P1-3）：不跟随内嵌 junction / 符号链接，目录与文件
     /// 都经 <see cref="WorkspacePolicy.IsEntryInside"/> 校验真实路径；无权限或属性读取失败按跳过处理。
+    /// B1-5 / S-13：逐目录隔离枚举期异常（无权限 / 超长路径 / IO），并有全局条目预算。
     /// </summary>
-    private IEnumerable<string> Walk(string root, string realRoot, int depth = 0, bool skipKnownDirs = true)
+    private IEnumerable<string> Walk(string root, string realRoot, WalkState state, int depth = 0,
+        bool skipKnownDirs = true)
     {
-        if (depth > 12 || !Directory.Exists(root)) yield break;
-        IEnumerable<string> files;
-        IEnumerable<string> dirs;
-        try
-        {
-            files = Directory.EnumerateFiles(root);
-            dirs = Directory.EnumerateDirectories(root);
-        }
-        catch (UnauthorizedAccessException) { yield break; }
-
+        if (depth > 12 || state.Truncated || !Directory.Exists(root)) yield break;
+        var files = SafeEnumerate(root, dirsOnly: false, state);
         foreach (var f in files)
         {
             if (IsReparsePoint(f) || !WorkspacePolicy.IsEntryInside(_cwd, realRoot, f)) continue;
             yield return f;
         }
+        if (state.Truncated) yield break;
+
+        var dirs = SafeEnumerate(root, dirsOnly: true, state);
         foreach (var d in dirs)
         {
             if (skipKnownDirs && SkipDirs.Contains(Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)) continue;
             if (IsReparsePoint(d) || !WorkspacePolicy.IsEntryInside(_cwd, realRoot, d)) continue;
-            foreach (var f in Walk(d, realRoot, depth + 1, skipKnownDirs)) yield return f;
+            foreach (var f in Walk(d, realRoot, state, depth + 1, skipKnownDirs)) yield return f;
+            if (state.Truncated) yield break;
         }
     }
 
-    /// <summary>极简 glob：支持 <c>*</c> / <c>?</c>，大小写不敏感。</summary>
-    private static bool GlobMatch(string pattern, string name)
+    /// <summary>逐项推进枚举并在枚举期异常时结束该目录（保留已得项），同时扣减全局条目预算。</summary>
+    private static List<string> SafeEnumerate(string dir, bool dirsOnly, WalkState state)
+    {
+        var result = new List<string>();
+        IEnumerator<string>? enumerator = null;
+        try
+        {
+            enumerator = dirsOnly
+                ? Directory.EnumerateDirectories(dir).GetEnumerator()
+                : Directory.EnumerateFiles(dir).GetEnumerator();
+            while (true)
+            {
+                try
+                {
+                    if (!enumerator.MoveNext()) break;
+                }
+                catch (Exception)
+                {
+                    // 枚举期异常（无权限 / 路径过长 / IO）：保留已得条目并结束该目录
+                    break;
+                }
+                result.Add(enumerator.Current);
+                if (++state.Entries >= (WalkMaxEntriesForTest ?? WalkMaxEntries))
+                {
+                    state.Truncated = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 构造枚举器失败（目录刚被删除 / 无权限）：该目录视为空
+        }
+        finally
+        {
+            enumerator?.Dispose();
+        }
+        return result;
+    }
+
+    /// <summary>极简 glob：支持 <c>*</c> / <c>?</c>，大小写不敏感；带超时（B1-5 / S-13）。</summary>
+    internal static bool GlobMatch(string pattern, string name)
     {
         if (pattern is "*" or "") return true;
-        var regex = "^" + Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
-        return Regex.IsMatch(name, regex, RegexOptions.IgnoreCase);
+        var regex = "^" + EscapeGlob(pattern) + "$";
+        try
+        {
+            return Regex.IsMatch(name, regex, RegexOptions.IgnoreCase, RegexMatchTimeout);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
+
+    private static string EscapeGlob(string pattern) =>
+        Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".");
 
     private static int FreePort()
     {
@@ -1157,6 +1313,14 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private void WriteConfig()
     {
+        if (ConfigPathOverride is { Length: > 0 } overridePath)
+        {
+            ConfigPath = overridePath;
+            var overridePayload = BuildConfigPayload(Url, Token, Environment.ProcessId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            WriteConfigAtomic(ConfigPath, overridePayload);
+            return;
+        }
         // 共用清单可能属于另一个存活的宿主（如 VS Code 的 ChatACP 扩展）：
         // 那种情况下不抢占共用文件，改写专用清单。
         var holder = ReadPid(SharedConfigPath);

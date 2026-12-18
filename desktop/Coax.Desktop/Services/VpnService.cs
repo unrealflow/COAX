@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -181,7 +182,8 @@ public sealed class VpnService : IAsyncDisposable
 
     /// <summary>vpn 块只读视图；每次现读盘，面板改完配置无需重启。</summary>
     private sealed record VpnConfig(bool Enabled, string? SubscriptionUrl, int MixedPort, string ExternalController,
-        bool AutoStart, int RefreshIntervalHours, string Mode, string Secret);
+        bool AutoStart, int RefreshIntervalHours, string Mode, string Secret,
+        IReadOnlyList<string> CoreAllowedHosts, string? CoreSha256);
 
     private static VpnConfig ReadConfig()
     {
@@ -192,6 +194,14 @@ public sealed class VpnService : IAsyncDisposable
             var hours = c.GetInt("vpn", "refreshIntervalHours") ?? 0;
             var controller = (c.GetString("vpn", "externalController") ?? "").Trim();
             var mode = (c.GetString("vpn", "mode") ?? "rule").Trim().ToLowerInvariant();
+            var allowedHosts = c.GetStrings("vpn", "coreAllowedHosts");
+            if (allowedHosts.Length == 0)
+            {
+                var joined = c.GetString("vpn", "coreAllowedHosts") ?? "";
+                allowedHosts = joined.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+                    .Select(h => h.Trim()).Where(h => h.Length > 0).ToArray();
+            }
+            var sha = (c.GetString("vpn", "coreSha256") ?? "").Trim();
             return new VpnConfig(
                 Enabled: c.GetBool("vpn", "enabled") ?? false,
                 SubscriptionUrl: c.GetString("vpn", "subscriptionUrl"),
@@ -200,12 +210,14 @@ public sealed class VpnService : IAsyncDisposable
                 AutoStart: c.GetBool("vpn", "autoStart") ?? false,
                 RefreshIntervalHours: hours > 0 ? hours : 0,
                 Mode: mode is "rule" or "global" or "direct" ? mode : "rule",
-                Secret: (c.GetString("vpn", "secret") ?? "").Trim());
+                Secret: (c.GetString("vpn", "secret") ?? "").Trim(),
+                CoreAllowedHosts: allowedHosts,
+                CoreSha256: sha.Length > 0 ? sha : null);
         }
         catch
         {
             // 配置不可读时按「未启用 + 默认端口」走，面板仍可用
-            return new VpnConfig(false, null, 7890, "127.0.0.1:9090", false, 0, "rule", "");
+            return new VpnConfig(false, null, 7890, "127.0.0.1:9090", false, 0, "rule", "", [], null);
         }
     }
 
@@ -276,18 +288,10 @@ public sealed class VpnService : IAsyncDisposable
             // mihomo 需要 -f 指向的配置已存在；缺失时用已有订阅正文生成一份运行时配置
             if (!File.Exists(ConfigPath)) WriteInitialConfig(cfg);
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = core,
-                // -d 数据目录（订阅/缓存/规则集都落这里）。-f 必须是绝对路径：mihomo 对相对 -f
-                // 是按进程 CWD 解析的（实测会跑到宿主工作目录去新建一份空白 config.yaml）
-                Arguments = $"-d \"{_dataDir}\" -f \"{ConfigPath}\"",
-                WorkingDirectory = Directory.Exists(_dataDir) ? _dataDir : _cwd,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
+            // -d 数据目录（订阅/缓存/规则集都落这里）。-f 必须是绝对路径：mihomo 对相对 -f
+            // 是按进程 CWD 解析的（实测会跑到宿主工作目录去新建一份空白 config.yaml）
+            var psi = BuildStartInfo(core, _dataDir, ConfigPath,
+                Directory.Exists(_dataDir) ? _dataDir : _cwd);
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             proc.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) AppendLog($"mihomo {e.Data}"); };
             proc.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) AppendLog($"mihomo! {e.Data}"); };
@@ -413,58 +417,182 @@ public sealed class VpnService : IAsyncDisposable
         return _status;
     }
 
-    /// <summary>下载内核（临时文件 + 移动，校验 &gt; 1MB）；已有内核就地覆盖。</summary>
+    /// <summary>
+    /// 下载内核（临时文件 + 校验 &gt; 1MB + SHA-256 + 移动）；已有内核就地覆盖。
+    /// 只接受 https，主机必须在 <c>vpn.coreAllowedHosts</c> 内，且 <c>vpn.coreSha256</c> 必须已配置并与下载内容一致（fail-closed）。
+    /// </summary>
     public async Task<VpnStatus> DownloadCoreAsync(string url, CancellationToken ct = default)
     {
         var cfg = ReadConfig();
         EnsureTimer(cfg);
 
-        var link = (url ?? "").Trim();
-        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        var target = CoreWritePath();
+        var result = await DownloadCoreFileAsync(url, target, cfg.CoreAllowedHosts, cfg.CoreSha256, AppendLog, ct)
+            .ConfigureAwait(false);
+        if (result.Error is not null)
         {
-            AppendLog("核心下载地址不是 http(s) URL");
-            SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "core-url-invalid"));
+            SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, result.Error));
             return _status;
         }
 
-        var target = CoreWritePath();
-        var tmp = target + ".download";
+        AppendLog($"核心已写入 {target}（{result.Size / 1024 / 1024} MB）");
+        SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, null));
+        return _status;
+    }
+
+    /// <summary>测试用下载流钩子（跳过真实网络）；生产路径为 null。</summary>
+    internal static Func<Uri, CancellationToken, Task<Stream>>? DownloadStreamForTest { get; set; }
+
+    internal sealed record CoreDownloadResult(string? Error, long Size);
+
+    /// <summary>
+    /// 内核下载的纯 IO 部分：策略校验 → 流式下载 + SHA-256 → 大小 / 哈希校验 → 落盘。
+    /// 失败时清理临时文件，保证目标路径不出现未校验产物。
+    /// </summary>
+    internal static async Task<CoreDownloadResult> DownloadCoreFileAsync(
+        string? url, string targetPath, IReadOnlyList<string> allowedHosts, string? expectedSha256,
+        Action<string>? log, CancellationToken ct)
+    {
+        var link = (url ?? "").Trim();
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            log?.Invoke("核心下载地址必须为 https URL");
+            return new CoreDownloadResult("core-url-invalid", 0);
+        }
+        if (!IsAllowedCoreHost(uri.Host, allowedHosts))
+        {
+            log?.Invoke($"核心下载主机 {uri.Host} 不在 vpn.coreAllowedHosts 白名单内，已拒绝");
+            return new CoreDownloadResult("core-host-not-allowed", 0);
+        }
+        if (!IsValidSha256(expectedSha256, out var expected))
+        {
+            log?.Invoke("未配置有效的 vpn.coreSha256（64 位十六进制），已拒绝下载核心");
+            return new CoreDownloadResult("core-hash-missing", 0);
+        }
+
+        var tmp = targetPath + ".download";
+        HttpClient? client = null;
+        HttpResponseMessage? res = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            // 内核 47MB 级：这里的超时必须长于 API 的 8s，否则必然半途超时
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Coax.Desktop/1.0");
-            using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            res.EnsureSuccessStatusCode();
-            await using (var src = await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var dst = File.Create(tmp))
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            Stream src;
+            if (DownloadStreamForTest is { } hook)
             {
-                await src.CopyToAsync(dst, ct).ConfigureAwait(false);
+                src = await hook(uri, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // 内核 47MB 级：这里的超时必须长于 API 的 8s，否则必然半途超时
+                client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+                client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Coax.Desktop/1.0");
+                res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                res.EnsureSuccessStatusCode();
+                src = await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             }
 
-            var size = new FileInfo(tmp).Length;
+            string actual;
+            long size;
+            await using (src)
+            {
+                await using var dst = File.Create(tmp);
+                actual = await CopyAndHashAsync(src, dst, ct).ConfigureAwait(false);
+                size = dst.Length;
+            }
+
             if (size < MinCoreBytes)
             {
-                File.Delete(tmp);
-                AppendLog($"核心文件仅 {size} 字节，视为下载失败");
-                SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "core-download-invalid"));
-                return _status;
+                TryDelete(tmp);
+                log?.Invoke($"核心文件仅 {size} 字节，视为下载失败");
+                return new CoreDownloadResult("core-download-invalid", size);
+            }
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDelete(tmp);
+                log?.Invoke($"核心文件 SHA-256 不匹配（期望 {expected}，实际 {actual}），已删除下载文件");
+                return new CoreDownloadResult("core-hash-mismatch", size);
             }
 
-            File.Move(tmp, target, overwrite: true);
-            AppendLog($"核心已写入 {target}（{size / 1024 / 1024} MB）");
-            SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, null));
+            File.Move(tmp, targetPath, overwrite: true);
+            return new CoreDownloadResult(null, size);
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* 临时文件清理失败不影响结论 */ }
+            TryDelete(tmp);
             // 运行中的 mihomo.exe 被占用时 Move 会失败：提示先停止再更新内核
-            AppendLog($"核心下载失败：{ex.GetType().Name} {ex.Message}");
-            SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "core-download-failed"));
+            log?.Invoke($"核心下载失败：{ex.GetType().Name} {ex.Message}");
+            return new CoreDownloadResult("core-download-failed", 0);
         }
-        return _status;
+        finally
+        {
+            res?.Dispose();
+            client?.Dispose();
+        }
+    }
+
+    internal static bool IsAllowedCoreHost(string? host, IReadOnlyList<string> allowedHosts)
+    {
+        var h = (host ?? "").Trim();
+        if (h.Length == 0 || allowedHosts is null || allowedHosts.Count == 0) return false;
+        foreach (var item in allowedHosts)
+        {
+            var allowed = (item ?? "").Trim();
+            if (allowed.Length == 0) continue;
+            if (string.Equals(h, allowed, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    internal static bool IsValidSha256(string? value, out string normalized)
+    {
+        normalized = (value ?? "").Trim().ToLowerInvariant();
+        if (normalized.StartsWith("sha256:", StringComparison.Ordinal))
+            normalized = normalized["sha256:".Length..].Trim();
+        if (normalized.Length != 64) return false;
+        foreach (var c in normalized)
+        {
+            if (!Uri.IsHexDigit(c)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>流式复制并同时计算 SHA-256，返回小写十六进制。</summary>
+    internal static async Task<string> CopyAndHashAsync(Stream src, Stream dst, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        while (true)
+        {
+            var n = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (n <= 0) break;
+            hash.AppendData(buffer, 0, n);
+            await dst.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+        }
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    internal static ProcessStartInfo BuildStartInfo(string corePath, string dataDir, string configPath,
+        string workingDirectory)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = corePath,
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-d");
+        psi.ArgumentList.Add(dataDir);
+        psi.ArgumentList.Add("-f");
+        psi.ArgumentList.Add(configPath);
+        return psi;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { /* 临时文件清理失败不影响结论 */ }
     }
 
     /// <summary>列可切换的代理组；控制器不可达时返回空表（fail-soft）。</summary>

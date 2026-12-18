@@ -330,7 +330,7 @@ public sealed class McpBridge : IAsyncDisposable
         }
     }
 
-    private async Task ServePipeAsync(NamedPipeServerStream server, CancellationToken ct)
+    internal async Task ServePipeAsync(NamedPipeServerStream server, CancellationToken ct)
     {
         try
         {
@@ -341,7 +341,12 @@ public sealed class McpBridge : IAsyncDisposable
                 using var writer = new StreamWriter(server, new UTF8Encoding(false),
                     bufferSize: 64 * 1024, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
 
-                var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                var line = Program.ReadBoundedLine(reader, Program.MaxForwardLineChars, out var exceeded);
+                if (exceeded)
+                {
+                    _log?.Invoke("MCP 管道请求超过长度上限，已断开连接");
+                    return;
+                }
                 if (line is null) return;
                 var request = JsonNode.Parse(line) as JsonObject;
                 if ((string?)request?["coax"] == "cua.config")

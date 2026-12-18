@@ -141,7 +141,17 @@ public sealed class GrokSessionOptions
     /// 同一份启动配置换一条日志出口：会话被回收后按原配置恢复时复用（模型 / 强度 / 参数 / 环境 /
     /// 能力位都保持原样），只把日志接回当前的输出面。
     /// </summary>
-    public GrokSessionOptions WithLog(Action<string>? log) => new()
+    public GrokSessionOptions WithLog(Action<string>? log) => Clone(log, ExtraEnv);
+
+    /// <summary>在原有 ExtraEnv 上合并额外环境变量（B1-3 / S-09：TODO 专用桥 URL 与凭据）。</summary>
+    public GrokSessionOptions WithExtraEnv(IReadOnlyDictionary<string, string> extraEnv)
+    {
+        var merged = new Dictionary<string, string>(ExtraEnv, StringComparer.Ordinal);
+        foreach (var kv in extraEnv) merged[kv.Key] = kv.Value;
+        return Clone(Log, merged);
+    }
+
+    private GrokSessionOptions Clone(Action<string>? log, IReadOnlyDictionary<string, string> env) => new()
     {
         Cwd = Cwd,
         ExecutablePath = ExecutablePath,
@@ -152,7 +162,7 @@ public sealed class GrokSessionOptions
         CommandOverride = CommandOverride,
         ArgsOverride = ArgsOverride,
         MaxMcpOutputBytes = MaxMcpOutputBytes,
-        ExtraEnv = ExtraEnv,
+        ExtraEnv = env,
         WorkspaceRoots = WorkspaceRoots,
         FsBridgeEnabled = FsBridgeEnabled,
         FsBridgeRead = FsBridgeRead,
@@ -160,10 +170,11 @@ public sealed class GrokSessionOptions
         FsRole = FsRole,
         FsDuty = FsDuty,
         TerminalBridgeEnabled = TerminalBridgeEnabled,
+        TerminalAllowShell = TerminalAllowShell,
+        TerminalEnvAllow = TerminalEnvAllow,
         TerminalSink = TerminalSink,
         TerminalWorkspaceId = TerminalWorkspaceId,
         TerminalWorkspaceName = TerminalWorkspaceName,
-
         WriteGuardEnabled = WriteGuardEnabled,
         PreserveEol = PreserveEol,
         InitializeTimeoutMs = InitializeTimeoutMs,
@@ -179,6 +190,8 @@ public sealed class GrokSessionOptions
         LeaderConnectTimeoutMs = LeaderConnectTimeoutMs,
         LeaderAutoStart = LeaderAutoStart,
         LeaderStartTimeoutMs = LeaderStartTimeoutMs,
+        LeaderDiscoveryHome = LeaderDiscoveryHome,
+        LeaderDiscoveryIncludeBoundPipes = LeaderDiscoveryIncludeBoundPipes,
         Log = log,
         Transcript = Transcript,
     };

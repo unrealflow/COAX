@@ -47,6 +47,15 @@ public sealed class TodoWorkspaceHost : ITodoAutopilotHost
     public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) =>
         _owner.OwnerCaptureGitAsync(_state, ct);
 
+    /// <summary>TODO 专用宿主桥凭据（B1-3 / S-09）：只从已启动的宿主桥读取，不在此处启动服务。</summary>
+    public TodoBridgeCredential? BridgeCredential()
+    {
+        var bridge = _state.Runtime?.Bridge;
+        if (bridge is not { Running: true } || string.IsNullOrEmpty(bridge.Url) || bridge.TodoToken.Length == 0)
+            return null;
+        return new TodoBridgeCredential(bridge.Url, bridge.TodoToken);
+    }
+
     public void Notify(TodoNotification notification) => _owner.OwnerNotifyTodo(_state, notification);
 
     public void Log(string message, string category) => _owner.OwnerLog(message, category);
@@ -201,8 +210,20 @@ public sealed partial class MainWindowViewModel
                 }
                 catch (Exception) { /* 配置坏了：按默认预设起，不挡自动驾驶 */ }
             }
+            // B1-3 / S-09：先启动宿主桥，把 TODO 专用 URL / token 经会话环境变量注入（不落盘、不入提示词）。
+            EnsureServicesStarted(workspace);
+            Dictionary<string, string>? extraEnv = null;
+            if (workspace.Runtime?.Bridge is { Running: true } bridge &&
+                !string.IsNullOrEmpty(bridge.Url) && bridge.TodoToken.Length > 0)
+            {
+                extraEnv = new Dictionary<string, string>
+                {
+                    ["COAX_TODO_BRIDGE_URL"] = bridge.Url,
+                    ["COAX_TODO_BRIDGE_TOKEN"] = bridge.TodoToken,
+                };
+            }
             var runtime = await SessionController.CreateAsync(SessionHost, workspace, request.LoadSessionId,
-                request.Title, null, null, preset);
+                request.Title, null, null, preset, extraEnv);
             if (runtime is null) return null;
             if (!string.IsNullOrWhiteSpace(request.Model) && !ct.IsCancellationRequested)
             {

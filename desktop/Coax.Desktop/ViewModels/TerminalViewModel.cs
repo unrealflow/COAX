@@ -454,6 +454,7 @@ public partial class TerminalViewModel : ObservableObject
     private readonly Action<Action> _post;
     private readonly IUiScheduler _scheduler;
     private readonly IClipboardService _clipboard;
+    private readonly Action<string>? _log;
     private readonly string _cwd;
     private readonly Osc133Parser? _history;
     private readonly TerminalProfileConfig? _profile;
@@ -496,12 +497,13 @@ public partial class TerminalViewModel : ObservableObject
     public TerminalViewModel(string cwd, Action<Action> post, bool shellIntegration = false,
         TerminalProfileConfig? profile = null, IUiScheduler? scheduler = null,
         IClipboardService? clipboard = null, string? sessionId = null,
-        ITerminalSessionRegistry? sessions = null)
+        ITerminalSessionRegistry? sessions = null, Action<string>? log = null)
     {
         _cwd = cwd;
         _post = post;
         _scheduler = scheduler ?? UiDefaults.Scheduler;
         _clipboard = clipboard ?? UiDefaults.CopyPaste;
+        _log = log;
         _sessionId = sessionId?.Trim() ?? "";
         _sessions = sessions ?? TerminalSessionRegistry.Shared;
         _profile = profile;
@@ -522,7 +524,13 @@ public partial class TerminalViewModel : ObservableObject
             if (at >= 0 && at < Lines.Count) Lines[at].IsPromptStart = true;
             PromptBlocksChanged?.Invoke();
         };
-        _screen.ClipboardWrite += text => _ = _clipboard.SetTextAsync(text);
+        _screen.ClipboardWrite += text =>
+        {
+            // B1-3 / S-10：即使旧路径解析器放行，也只在策略允许时写剪贴板；写入失败记日志。
+            if (!TerminalOscPolicy.ClipboardWriteEnabled) return;
+            if (text.Length == 0 || text.Length > TerminalOscPolicy.MaxClipboardWriteBytes) return;
+            _ = ApplyClipboardWriteAsync(text);
+        };
         // OSC 10/11/4 的查询回包：程序（如 nvim / 主题探测脚本）等这一行才继续。
         _screen.OscResponse += text =>
         {
@@ -588,6 +596,15 @@ public partial class TerminalViewModel : ObservableObject
     public event Action<string>? QuickFixRequested;
 
     public void RequestFileReference(string reference) => FileReferenceRequested?.Invoke(reference);
+
+    /// <summary>终端诊断日志出口（S-09 / S-10 拒绝原因等）。</summary>
+    public void Log(string message) => _log?.Invoke(message);
+
+    private async Task ApplyClipboardWriteAsync(string text)
+    {
+        try { await _clipboard.SetTextAsync(text).ConfigureAwait(false); }
+        catch (Exception ex) { _log?.Invoke("[terminal] 写入剪贴板失败：" + ex.Message); }
+    }
 
     public bool ShellIntegrationEnabled => _history is not null;
 

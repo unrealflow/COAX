@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using Coax.Desktop.Services.Contracts;
+using ChatACP.WorkerServer.Core.Local;
 
 namespace Coax.Desktop.Services;
 
@@ -60,9 +61,8 @@ public static class PtyHostServer
     {
         while (!ct.IsCancellationRequested)
         {
-            var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut,
-                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var server = LocalEndpointPolicy.CreateUserPipe(pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances);
             try { await server.WaitForConnectionAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {

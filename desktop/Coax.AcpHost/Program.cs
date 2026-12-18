@@ -59,7 +59,7 @@ public static class Program
         if (serveMcp)
         {
             _mcpActive = true;
-            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, _parentPid, cts.Token));
+            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, cts.Token));
         }
         if (pipeName.Length == 0)
         {

@@ -45,6 +45,7 @@ public static class AtomicFile
     {
         for (var attempt = 0; ; attempt++)
         {
+            BeforeMoveAttemptForTest?.Invoke(attempt);
             try
             {
                 File.Move(temp, path, overwrite: true);
@@ -110,6 +111,9 @@ public static class AtomicFile
 
     /// <summary>定向回归注入：原子替换成功后执行一次（模拟非协作写入者在换名后覆盖）。</summary>
     internal static Action<string>? AfterWriteForTest;
+
+    /// <summary>回归注入：每次 <c>File.Move</c> 尝试前调用，参数为尝试序号（从 0 开始）。</summary>
+    internal static Action<int>? BeforeMoveAttemptForTest;
 
     /// <summary>
     /// 把无法解析的文件移到隔离名（保留原始字节），返回隔离后的路径。

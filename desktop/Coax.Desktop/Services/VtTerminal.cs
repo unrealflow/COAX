@@ -577,6 +577,9 @@ public sealed class VtScreen
         BracketedPaste = false;
         SynchronizedOutput = false;
         _currentLink = 0;
+        _links.Clear();
+        _links.Add("");
+        _linkIds.Clear();
         BumpAll();
     }
 
@@ -1262,8 +1265,11 @@ public sealed class VtScreen
         var sep = payload.IndexOf(';');
         var uri = sep >= 0 ? payload[(sep + 1)..] : "";
         if (uri.Length == 0) { _currentLink = 0; return; }
+        // B1-3 / S-10：OSC 8 只接受长度受限的 http/https 链接，非法不入表。
+        if (!TerminalOscPolicy.IsAllowedLinkUri(uri)) { _currentLink = 0; return; }
         if (!_linkIds.TryGetValue(uri, out var id))
         {
+            if (_links.Count >= TerminalOscPolicy.MaxLinks) { _currentLink = 0; return; }
             id = _links.Count;
             _links.Add(uri);
             _linkIds[uri] = id;
@@ -1276,14 +1282,12 @@ public sealed class VtScreen
         // 52;<selection>;<base64>；空 base64 是「读取请求」，本终端不回应。
         var sep = payload.IndexOf(';');
         if (sep < 0) return;
+        var selection = payload[..sep].Trim();
         var b64 = payload[(sep + 1)..].Trim();
-        if (b64.Length == 0) return;
-        try
-        {
-            var bytes = Convert.FromBase64String(b64);
-            ClipboardWrite?.Invoke(Encoding.UTF8.GetString(bytes));
-        }
-        catch (FormatException) { /* 畸形 base64 忽略 */ }
+        // B1-3 / S-10：默认关闭（TerminalOscPolicy.ClipboardWriteEnabled=false）；选择子白名单、
+        // 超长 / 畸形 base64 一律丢弃，读请求不回应。
+        if (!TerminalOscPolicy.TryDecodeClipboardWrite(selection, b64, out var text)) return;
+        ClipboardWrite?.Invoke(text);
     }
 
     /// <summary>超链接 URI（无则空串）。</summary>

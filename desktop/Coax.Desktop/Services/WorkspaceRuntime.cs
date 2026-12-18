@@ -116,7 +116,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             History = options.TerminalHistoryEnabled,
         };
 
-        Terminal = new TerminalViewModel(Cwd, action => options.Post(action), options.ShellIntegration);
+        Terminal = new TerminalViewModel(Cwd, action => options.Post(action), options.ShellIntegration,
+            log: message => options.Log(message, "terminal"));
 
         var log = options.Log;
         Memory = new MemoryStore(Cwd);

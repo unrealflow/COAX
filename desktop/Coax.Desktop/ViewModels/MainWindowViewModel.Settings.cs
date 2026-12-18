@@ -764,7 +764,7 @@ public partial class MainWindowViewModel
         }
     }
 
-    /// <summary>设置变化同步到所有驻留工作区的宿主桥（/health、白名单与分发必须同一口径）。</summary>
+    /// <summary>设置变化同步到所有驻留工作区的宿主桥（工具白名单与 /call 分发必须同一口径；/health 不受影响）。</summary>
     private void ApplyTerminalSettings()
     {
         if (_state.Runtime is { } current) ApplyTerminalSettings(current);

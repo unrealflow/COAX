@@ -59,4 +59,28 @@ public static class LocalEndpointPolicy
     /// 外部契约（ChatACP dsh sidecar probeWindow）要求 200 + JSON <c>ok:true</c>，且不加鉴权。
     /// </summary>
     public static JsonObject HealthPayload() => new() { ["ok"] = true };
+
+    /// <summary>本地桥请求体默认字符上限（B1-5 / S-13）：1 MiB，超限由调用方回 413。</summary>
+    public const int DefaultMaxBodyChars = 1024 * 1024;
+
+    /// <summary>
+    /// 有界读取请求体（B1-5 / S-13）：按块读 UTF-8 字符并累计，超过 <paramref name="maxChars"/>
+    /// 立即停止并返回 <c>(null, true)</c>，不继续增长缓冲。
+    /// </summary>
+    public static async Task<(string? Text, bool Exceeded)> ReadBoundedTextAsync(Stream stream, int maxChars,
+        CancellationToken ct = default)
+    {
+        if (maxChars <= 0) throw new ArgumentOutOfRangeException(nameof(maxChars));
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
+            bufferSize: 8192, leaveOpen: true);
+        var sb = new StringBuilder();
+        var buffer = new char[8192];
+        while (true)
+        {
+            var n = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (n <= 0) return (sb.ToString(), false);
+            if (sb.Length + n > maxChars) return (null, true);
+            sb.Append(buffer, 0, n);
+        }
+    }
 }

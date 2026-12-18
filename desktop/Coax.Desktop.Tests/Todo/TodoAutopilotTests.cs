@@ -241,6 +241,117 @@ public sealed class TodoAutopilotTests : IDisposable
     }
 
     [Fact]
+    public async Task Prompt_Without_BridgeCreditential_Is_McpOnly_And_Never_Reads_Bridge_Manifest()
+    {
+        AddItem();
+        _host.Credential = null;
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.NotEmpty(_host.Turns);
+        var prompt = _host.Turns[0].Prompt;
+
+        Assert.DoesNotContain("host-bridge.json", prompt);
+        Assert.DoesNotContain("host-bridge.coax.json", prompt);
+        Assert.DoesNotContain("~/.chatacp/host-bridge", prompt);
+        Assert.DoesNotContain("取 url", prompt);
+        Assert.DoesNotContain("token 读", prompt);
+        Assert.DoesNotContain("COAX_TODO_BRIDGE_TOKEN", prompt);
+        Assert.DoesNotContain("TODO 专用通道", prompt);
+        Assert.Contains("MCP 工具 todo_complete", prompt);
+        Assert.Contains("本项无法完成", prompt);
+        Assert.Contains("todo_block", prompt);
+
+        foreach (var turn in _host.Turns)
+        {
+            Assert.DoesNotContain("host-bridge", turn.Prompt);
+            Assert.DoesNotContain("COAX_TODO_BRIDGE", turn.Prompt);
+            Assert.Contains("MCP 工具", turn.Prompt);
+        }
+    }
+
+    [Fact]
+    public async Task Prompt_With_BridgeCredential_Points_To_Env_Without_Leaking_Token()
+    {
+        AddItem();
+        _host.Credential = new TodoBridgeCredential("http://127.0.0.1:45678", "todo-secret-token");
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.NotEmpty(_host.Turns);
+        var prompt = _host.Turns[0].Prompt;
+
+        Assert.DoesNotContain("host-bridge.json", prompt);
+        Assert.DoesNotContain("http://127.0.0.1:45678", prompt);
+        Assert.DoesNotContain("todo-secret-token", prompt);
+        Assert.Contains("$env:COAX_TODO_BRIDGE_URL", prompt);
+        Assert.Contains("$env:COAX_TODO_BRIDGE_TOKEN", prompt);
+        Assert.Contains("MCP 工具 todo_complete", prompt);
+        foreach (var turn in _host.Turns)
+        {
+            Assert.DoesNotContain("http://127.0.0.1:45678", turn.Prompt);
+            Assert.DoesNotContain("todo-secret-token", turn.Prompt);
+            Assert.Contains("TODO 专用", turn.Prompt);
+        }
+    }
+
+    [Fact]
+    public async Task Continuation_Reject_And_Recovery_Prompts_Never_Reference_Bridge_Manifest()
+    {
+        // 驳回 + 续跑提示来自同一项的多次 TickOnce。
+        var id = AddItem();
+        _host.Credential = new TodoBridgeCredential("http://127.0.0.1:45678", "secret-token");
+        var autopilot = NewAutopilot();
+        _host.OnTurn = async (localId, label, prompt) =>
+        {
+            if (_host.Turns.Count <= 2)
+            {
+                var result = await autopilot.CompleteToolAsync(id, "done", null,
+                    [new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "missing.txt" }], CancellationToken.None);
+                Assert.False((bool)result["ok"]!);
+            }
+        };
+        await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 2, MaxVerificationFailures = 5 });
+        Assert.NotEmpty(_host.Turns);
+        Assert.Contains(_host.Turns, t => t.Prompt.Contains("宿主复核了你提交的证据"));
+        foreach (var turn in _host.Turns)
+        {
+            Assert.DoesNotContain("host-bridge", turn.Prompt);
+            Assert.DoesNotContain("secret-token", turn.Prompt);
+            Assert.Contains("MCP 工具", turn.Prompt);
+            Assert.Contains("TODO 专用", turn.Prompt);
+        }
+
+        // 恢复（recovery）提示同样不含清单读取。
+        var dir2 = Path.Combine(Path.GetTempPath(), "coax-todo-recover-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir2);
+        try
+        {
+            var store2 = new TodoStore(dir2, () => _settings);
+            store2.AddTodo("恢复项", "正文", null, null, 0, TodoOrigin.Manual, out var item2, out _);
+            store2.Claim(item2!.Id, out _);
+            store2.BindSession(item2.Id, "", "grok-old");
+            store2.Pause(item2.Id, "crash", "system");
+            var host2 = new FakeHost
+            {
+                Credential = new TodoBridgeCredential("http://127.0.0.1:45679", "recover-secret"),
+            };
+            var autopilot2 = new TodoAutopilot(dir2, store2, _probe, host2, () => _settings, _clock);
+            await autopilot2.TickOnceAsync(_settings with { MaxTurnsPerTodo = 1 });
+            Assert.NotEmpty(host2.Turns);
+            foreach (var turn in host2.Turns)
+            {
+                Assert.DoesNotContain("host-bridge", turn.Prompt);
+                Assert.DoesNotContain("recover-secret", turn.Prompt);
+                Assert.Contains("MCP 工具", turn.Prompt);
+                Assert.Contains("TODO 专用", turn.Prompt);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir2, recursive: true); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
+
+    [Fact]
     public async Task Restart_Recovery_Continues_Paused_Item_With_Recovery_Prompt()
     {
         var id = AddItem();
@@ -415,6 +526,10 @@ public sealed class TodoAutopilotTests : IDisposable
             Task.CompletedTask;
 
         public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) => Task.FromResult(Git);
+
+        public TodoBridgeCredential? Credential { get; set; }
+
+        public TodoBridgeCredential? BridgeCredential() => Credential;
 
         public void Notify(TodoNotification notification) => Notifications.Add(notification);
 

@@ -172,7 +172,7 @@ public partial class TerminalPanel : UserControl
         _control.GutterWidth = 3;
         _control.ShortcutMode = ShortcutMode.Terminal;
         _control.LinkClickModifiers = KeyModifiers.Control;
-        _control.UrlClicked += (_, e) => OpenLink(e.Url);
+        _control.UrlClicked += (_, e) => OpenLink(e.Url, e.FromSequence);
         _control.PasteRequested += OnPasteRequested;
         _control.OutputReceived += (_, e) => _vm?.FeedControlOutput(e.Output);
         _control.AttentionRequested += (_, _) =>
@@ -254,6 +254,10 @@ public partial class TerminalPanel : UserControl
             RightClickSelectsWord = TerminalSettings.RightClickBehavior
                 is "copyPaste" or "selectWord",
             Theme = theme,
+            // B1-3 / S-10：剪贴板读关闭、写跟随统一策略（默认关闭）、单次写入字节上限。
+            ClipboardReadEnabled = false,
+            ClipboardWriteEnabled = TerminalOscPolicy.ClipboardWriteEnabled,
+            MaxClipboardBytes = TerminalOscPolicy.MaxClipboardWriteBytes,
         };
         ApplyControlSettings();
     }
@@ -661,15 +665,21 @@ public partial class TerminalPanel : UserControl
 
     // ── 链接与主题 ──
 
-    private void OpenLink(string link)
+    private void OpenLink(string link, bool fromOsc8 = false)
     {
-        if (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || link.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        // B1-3 / S-10：http/https 走启动器；来自 OSC 8 的链接只允许 http/https；
+        // 其余仅接受工作区内的 path[:line] 文件引用，其他一律忽略并记日志。
+        if (TerminalOscPolicy.IsHttpLink(link) && (link.Length <= TerminalOscPolicy.MaxLinkUriLength || !fromOsc8))
         {
             if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher) _ = launcher.LaunchUriAsync(new Uri(link));
             return;
         }
-        _vm?.RequestFileReference(link);
+        if (!fromOsc8 && TerminalOscPolicy.TryResolveFileReference(link, _vm?.Cwd, out _))
+        {
+            _vm?.RequestFileReference(link);
+            return;
+        }
+        _vm?.Log($"[terminal] 已忽略链接：{link}");
     }
 
     private static IBrush? Brush(string key) =>

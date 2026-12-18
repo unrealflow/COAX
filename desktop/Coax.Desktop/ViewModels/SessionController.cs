@@ -138,7 +138,8 @@ public sealed class SessionController
     /// <returns>建好的会话运行时；null 表示没有起进程（额度已满 / 启动失败）。</returns>
     public static async Task<SessionRuntime?> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
         string? loadSessionId, string? title = null, string? autoRunPrompt = null,
-        SessionRuntime? replacing = null, AgentPreset? agentPreset = null)
+        SessionRuntime? replacing = null, AgentPreset? agentPreset = null,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd}");
         // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
@@ -165,6 +166,7 @@ public sealed class SessionController
         // 恢复沿用原启动配置（模型 / 强度 / 参数 / 环境 / 能力位）；只有新建会话才读当前界面。
         var profile = replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
                       ?? host.BuildLaunchProfile(workspace, preset);
+        if (extraEnv is { Count: > 0 }) profile = profile.WithExtraEnv(extraEnv);
         var runtime = new SessionRuntime
         {
             LocalId = replacing?.LocalId ?? host.NextSessionLocalId(workspace),

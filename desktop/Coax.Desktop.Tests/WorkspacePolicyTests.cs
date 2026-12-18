@@ -111,7 +111,8 @@ public sealed class WorkspacePolicyTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         var escape = Path.Combine(_root, "escape-link");
-        if (!TryCreateJunction(escape, _outside)) return;
+        var (ok, reason) = TryCreateJunction(escape, _outside);
+        Assert.True(ok, reason);
 
         Assert.False(WorkspacePolicy.TryResolveInWorkspace(_root, "escape-link/secret.txt", allowAbsolute: true,
             requireExists: false, out _, out var escapeError));
@@ -123,7 +124,8 @@ public sealed class WorkspacePolicyTests : IDisposable
         Assert.Contains("符号链接", createError);
 
         var inside = Path.Combine(_root, "inside-link");
-        if (!TryCreateJunction(inside, Path.Combine(_root, "sub"))) return;
+        var (insideOk, insideReason) = TryCreateJunction(inside, Path.Combine(_root, "sub"));
+        Assert.True(insideOk, insideReason);
         Assert.True(WorkspacePolicy.TryResolveInWorkspace(_root, "inside-link/a.txt", allowAbsolute: true,
             requireExists: false, out _, out var insideError), insideError);
         var realRoot = WorkspacePolicy.RealRoot(_root);
@@ -132,7 +134,7 @@ public sealed class WorkspacePolicyTests : IDisposable
         Assert.False(WorkspacePolicy.IsEntryInside(_root, realRoot!, Path.Combine(escape, "secret.txt")));
     }
 
-    private static bool TryCreateJunction(string link, string target)
+    private static (bool Ok, string Reason) TryCreateJunction(string link, string target)
     {
         try
         {
@@ -144,13 +146,15 @@ public sealed class WorkspacePolicyTests : IDisposable
                 RedirectStandardError = true,
             };
             using var process = Process.Start(start);
-            if (process is null) return false;
-            process.WaitForExit(5000);
-            return Directory.Exists(link);
+            if (process is null) return (false, "mklink 启动失败：Process.Start 返回 null");
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(5000)) return (false, "mklink 超时");
+            return (process.ExitCode == 0 && Directory.Exists(link),
+                $"mklink 失败 exit={process.ExitCode} stderr={stderr.Trim()}");
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return false;
+            return (false, "mklink 异常：" + ex.Message);
         }
     }
 }

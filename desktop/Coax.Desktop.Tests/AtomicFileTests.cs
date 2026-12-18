@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -101,6 +102,38 @@ public sealed class AtomicFileTests : IDisposable
             Assert.Equal("old", File.ReadAllText(path, new UTF8Encoding(false)));
         }
         Assert.Empty(Directory.GetFiles(_root, "*.tmp-*"));
+    }
+
+    [Fact]
+    public void WriteAllText_RetrySucceeds_AfterFirstMoveAttempt_AndCleansTemp()
+    {
+        if (!OperatingSystem.IsWindows()) return; // 非 Windows 允许在打开句柄上直接换名，不会走到重试分支
+        var path = Path.Combine(_root, "retry.json");
+        File.WriteAllText(path, "old");
+        var attempts = new List<int>();
+        var hookCalls = 0;
+        try
+        {
+            using var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            AtomicFile.BeforeMoveAttemptForTest = attempt =>
+            {
+                attempts.Add(attempt);
+                if (attempt == 1) held.Dispose();
+            };
+            AtomicFile.AfterWriteForTest = _ => hookCalls++;
+            AtomicFile.WriteAllText(path, "new");
+
+            Assert.Contains(0, attempts);
+            Assert.Contains(1, attempts);
+            Assert.Equal("new", File.ReadAllText(path, new UTF8Encoding(false)));
+            Assert.Empty(Directory.GetFiles(_root, "*.tmp-*"));
+            Assert.Equal(1, hookCalls);
+        }
+        finally
+        {
+            AtomicFile.BeforeMoveAttemptForTest = null;
+            AtomicFile.AfterWriteForTest = null;
+        }
     }
 
     [Fact]

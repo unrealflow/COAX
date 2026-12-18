@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Coax.Desktop.Services;
 
@@ -410,28 +411,22 @@ public static class FeishuCard
         }
     }
 
-    private static async Task<(bool Ok, string Stdout, string Stderr)> RunLarkCliAsync(
+    internal static async Task<(bool Ok, string Stdout, string Stderr)> RunLarkCliAsync(
         IReadOnlyList<string> args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo
+        ProcessStartInfo psi;
+        try
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        var line = string.Join(' ', args.Select(Quote));
-        if (OperatingSystem.IsWindows())
-        {
-            psi.FileName = Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe";
-            psi.Arguments = "/d /s /c \"lark-cli " + line + "\"";
+            psi = BuildLarkStartInfo(args);
         }
-        else
+        catch (Exception ex)
         {
-            psi.FileName = "lark-cli";
-            foreach (var a in args) psi.ArgumentList.Add(a);
+            return (false, "", ex.Message);
+        }
+        if (RunnerForTest is { } runner)
+        {
+            try { return runner(psi); }
+            catch (Exception ex) { return (false, "", ex.GetType().Name); }
         }
 
         try
@@ -457,11 +452,114 @@ public static class FeishuCard
         }
     }
 
+    /// <summary>单测钩子：替代真实进程执行，参数为已构造好的启动信息。</summary>
+    internal static Func<ProcessStartInfo, (bool Ok, string Stdout, string Stderr)>? RunnerForTest { get; set; }
+
+    /// <summary>
+    /// 解析 lark-cli 的真实入口并构造启动信息（不经 cmd.exe，也不读取 COMSPEC）：
+    /// PATH 上的 <c>lark-cli.exe</c> 直接执行；<c>.cmd</c> / <c>.bat</c> npm shim
+    /// 解析其引用的 <c>node_modules\...\*.js</c> 入口后以 node 执行。解析失败抛 <see cref="InvalidOperationException"/>。
+    /// </summary>
+    internal static ProcessStartInfo BuildLarkStartInfo(IReadOnlyList<string> args, string? pathEnv = null)
+    {
+        var found = FindLarkLauncher(pathEnv ?? Environment.GetEnvironmentVariable("PATH") ?? "");
+        if (found is null)
+            throw new InvalidOperationException("未找到 lark-cli 启动器（PATH 中没有 lark-cli.exe / lark-cli.cmd）");
+
+        if (found.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+            found.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+        {
+            var entry = TryResolveShimEntry(found);
+            if (entry is null)
+                throw new InvalidOperationException("lark-cli shim 无法解析到 node_modules 入口：" + found);
+            var psi = NewStartInfo("node");
+            psi.ArgumentList.Add(entry);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            return psi;
+        }
+
+        var direct = NewStartInfo(found);
+        foreach (var a in args) direct.ArgumentList.Add(a);
+        return direct;
+    }
+
+    private static ProcessStartInfo NewStartInfo(string fileName) => new()
+    {
+        FileName = fileName,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+
+    private static string? FindLarkLauncher(string pathEnv)
+    {
+        var names = OperatingSystem.IsWindows()
+            ? new[] { "lark-cli.exe", "lark-cli.cmd", "lark-cli.bat" }
+            : new[] { "lark-cli" };
+        foreach (var rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var dir = rawDir.Trim().Trim('"');
+            if (dir.Length == 0) continue;
+            foreach (var name in names)
+            {
+                try
+                {
+                    var candidate = Path.Combine(dir, name);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (Exception)
+                {
+                    // 非法 PATH 条目跳过
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string? TryResolveShimEntry(string shimPath)
+    {
+        string text;
+        try
+        {
+            text = File.ReadAllText(shimPath);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        var dir = Path.GetDirectoryName(Path.GetFullPath(shimPath)) ?? "";
+        if (dir.Length > 0)
+        {
+            var expanded = dir + Path.DirectorySeparatorChar;
+            text = text.Replace("%~dp0", expanded, StringComparison.OrdinalIgnoreCase)
+                       .Replace("%dp0%", expanded, StringComparison.OrdinalIgnoreCase);
+        }
+        const string pattern = @"(?<q>""[^""]*node_modules[^""]+?\.(?:c?js|mjs)"")|(?<u>[^\s""']*node_modules[^\s""']+?\.(?:c?js|mjs))";
+        foreach (Match m in Regex.Matches(text, pattern, RegexOptions.IgnoreCase))
+        {
+            var raw = m.Groups["q"].Success
+                ? m.Groups["q"].Value.Trim('"')
+                : m.Groups["u"].Value.Trim();
+            if (raw.StartsWith('%')) continue;
+            var candidate = raw.Replace('/', Path.DirectorySeparatorChar);
+            if (!Path.IsPathRooted(candidate)) candidate = Path.Combine(dir, candidate);
+            try
+            {
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+            catch (Exception)
+            {
+                // 非法路径跳过
+            }
+        }
+        return null;
+    }
+
     private static string Clip(string text) =>
         text.Length > BodySnippetMax ? text[..BodySnippetMax] : text.Trim();
-
-    private static string Quote(string arg) =>
-        arg.Length == 0 ? "\"\"" : arg.Any(char.IsWhiteSpace) ? "\"" + arg.Replace("\"", "\\\"") + "\"" : arg;
 
     private static string Sign(string timestamp, string signSecret)
     {
