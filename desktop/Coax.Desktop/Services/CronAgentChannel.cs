@@ -44,6 +44,36 @@ public static class CronAgentPrompt
     public static int ResolveTimeout(int? jobTimeoutMs) =>
         jobTimeoutMs is { } ms && ms > 0 ? ms : DefaultTimeoutMs;
 
+    /// <summary>
+    /// turn 校验失败回传原会话的默认提示词（对齐 ChatACP validation fix：只给日志路径，不内联正文）。
+    /// 自定义模板支持 <c>{jobId}</c> / <c>{exitCode}</c> / <c>{logPath}</c>。
+    /// </summary>
+    public const string DefaultFixTemplate = """
+        [COAX Validation] 作业 `{jobId}` 的校验脚本失败（exit code {exitCode}）。
+        Log file path: `{logPath}`
+        需要失败细节时读取该日志；完整日志正文不会内联进本提示词。
+        请修复代码，让这个校验脚本通过。
+        约束：
+        - 只修失败需要的范围，不要扩大改动。
+        - 不要停用或删除校验作业来「通过」。
+        - 这是唯一一轮自动修复；修完后会再跑一次校验做复检，复检失败不再自动回传。
+        """;
+
+    /// <summary>拼装 turn 校验失败的 fix 提示词；空模板用内置文案。</summary>
+    public static string ComposeFix(string jobId, string? template, int? exitCode, string? logPath)
+    {
+        var raw = string.IsNullOrWhiteSpace(template) ? DefaultFixTemplate : template!;
+        var code = exitCode?.ToString() ?? "unknown";
+        var path = logPath ?? "";
+        var prompt = raw
+            .Replace("{jobId}", jobId ?? "", StringComparison.OrdinalIgnoreCase)
+            .Replace("{exitCode}", code, StringComparison.OrdinalIgnoreCase)
+            .Replace("{logPath}", path, StringComparison.OrdinalIgnoreCase);
+        if (path.Length > 0 && !prompt.Contains(path, StringComparison.Ordinal))
+            prompt = prompt.TrimEnd() + "\n\nLog file path: " + path;
+        return prompt;
+    }
+
     /// <summary>agent 段是否值得跑：<c>runAgent</c> 为真且模板非空。</summary>
     public static bool ShouldRun(bool runAgent, string? template) =>
         runAgent && !string.IsNullOrWhiteSpace(template);

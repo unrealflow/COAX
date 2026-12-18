@@ -279,6 +279,22 @@
                           SelectedIndex="{Binding DraftInputIndex}" HorizontalAlignment="Stretch" />
               </StackPanel>
 
+              <!-- turn 校验失败回传（对齐 ChatACP ValidationOracle validation_fix）：
+                   脚本失败时把日志路径交给原会话，自动修 1 轮，再跑一次只复检。 -->
+              <StackPanel IsVisible="{Binding ShowTurnValidation}" Margin="0,12,0,0">
+                <CheckBox Content="脚本失败时把日志发回原会话并自动修复 1 轮"
+                          IsChecked="{Binding DraftRunAgent}" FontSize="12" />
+                <TextBlock Classes="fieldLabel" Text="修复提示词（留空 = 内置模板，可用 {logPath} / {exitCode}）"
+                           Margin="0,8,0,5" IsVisible="{Binding DraftRunAgent}" />
+                <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
+                         TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
+                         PlaceholderText="留空使用内置模板：读日志、只修失败范围、不删除校验作业" />
+                <TextBlock Classes="fieldLabel" Text="修复回合超时（分钟，留空 = 3）"
+                           IsVisible="{Binding DraftRunAgent}" />
+                <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
+                         IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
+              </StackPanel>
+
               <!-- agent 段（ChatACP cronScheduler runAgent）：脚本跑完后把日志路径交给 agent，
                    卡片正文换成 agent 的结论。仅定时作业可见（turn 作业正文本来就是 Primary 输出）。 -->
               <StackPanel IsVisible="{Binding ShowAgentSegment}" Margin="0,12,0,0">
@@ -295,7 +311,7 @@
               </StackPanel>
               <TextBlock Classes="fieldLabel" Text="飞书渠道（可选）" IsVisible="{Binding ShowChannels}" />
               <TextBox Classes="field" Text="{Binding DraftChannels}" IsVisible="{Binding ShowChannels}"
-                       PlaceholderText="渠道名，逗号分隔；空 = 全部默认渠道" />
+                       PlaceholderText="渠道名，逗号分隔；空 = 不推送；* 或 @all = 全部启用渠道" />
 
               <CheckBox Content="到点直接续到当前空闲会话" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
                         FontSize="12" IsVisible="{Binding ShowCronOptions}" />

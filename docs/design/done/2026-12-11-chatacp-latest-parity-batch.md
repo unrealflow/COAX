@@ -101,7 +101,7 @@ public sealed record TaskRunOptions(
 - **状态映射**：`passed` → `green` / ✅ / 完成；`failed` → `red` / ❌ / 失败；`error` → `orange` / ⚠️ / 错误；`info` → `indigo` / ✨ / 信息。
 - **正文处理**：`normalizeFeishuMarkdown` 把 `| a | b |` 管道表改成 `- 列：值；列：值`（围栏代码内不动）；截断 4000 字符；未闭合围栏补齐。
 - **投递链**（每个渠道依次尝试）：OpenAPI（`appId + appSecret + chatId`，`/open-apis/auth/v3/tenant_access_token/internal` → `/open-apis/im/v1/messages?receive_id_type=chat_id`）→ `lark-cli im +messages-send --chat-id … --msg-type interactive --content @<tmp.json> --as bot|user` → Webhook（`msg_type:"interactive"` + 可选 `timestamp/sign`）。返回 `via` 标明成功通道。
-- **渠道配置**：`agents.json` 新增 `automation.channels: [{name, webhook?, signSecret?, chatId?, appId?, appSecret?, domain?}]`；保留 `automation.feishuWebhook` 作为单渠道兼容。`CronJob` 新增 `Channels: string[]?`（空 = 全部默认渠道）。
+- **渠道配置**：`agents.json` 新增 `automation.channels: [{name, webhook?, signSecret?, chatId?, appId?, appSecret?, domain?}]`；保留 `automation.feishuWebhook` 作为单渠道兼容。`CronJob` 新增 `Channels: string[]?`（2026-12-18 起空 = 不推送，`*` / `@all` = 全部启用渠道）。
 - **触发时机**：turn 作业脚本执行结束后，正文用 Primary 最后输出；cron 作业仅在声明了 `task`/`script` 时推送。
 - **脱敏**：日志只记渠道名与 `via`，不出现 webhook / appSecret。
 

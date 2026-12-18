@@ -27,6 +27,12 @@ public sealed record CronJob(
     /// <summary>脚本跑完后是否把日志路径交给 agent 分析（<see cref="CronAgentChannel"/>）。</summary>
     public bool HasAgentSegment => CronAgentPrompt.ShouldRun(RunAgent, AgentPrompt);
 
+    /// <summary>
+    /// 是否声明了推送渠道：空 = 不推送（对齐 ChatACP <c>channels: []</c>）；
+    /// <c>*</c> / <c>@all</c> = 全部启用渠道。
+    /// </summary>
+    public bool WantsPush => Channels is { Count: > 0 };
+
     /// <summary>Primary 回合后触发（<c>turn</c>）时不参与 cron 计时。</summary>
     public bool IsTurn => string.Equals(Trigger, "turn", StringComparison.OrdinalIgnoreCase);
 
@@ -222,6 +228,12 @@ public sealed class AutomationService : IAsyncDisposable
     /// 未注入（无窗口 / 探针无 UI）时 agent 段按 <c>skipped: agent 通道未就绪</c> 处理，不静默跑空。
     /// </summary>
     public Func<CronAgentRequest, CancellationToken, Task<CronAgentResult>>? RunAgentPrompt { get; set; }
+
+    /// <summary>
+    /// turn 校验失败回传原会话的通道（由窗口注入）。对齐 ChatACP ValidationOracle 的 fix 回合：
+    /// 把失败日志路径交给原会话，等 agent 修完这一轮再复检；未注入（无窗口 / 探针）时跳过回传。
+    /// </summary>
+    public Func<TurnFixRequest, CancellationToken, Task<CronAgentResult>>? TurnFixPrompt { get; set; }
 
     // ─────────────────────────── cron（cronScheduler.ts + cronConfig.ts） ───────────────────────────
 
@@ -620,6 +632,10 @@ public sealed class AutomationService : IAsyncDisposable
     public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At,
         string? AgentName = null);
 
+    /// <summary>turn 校验失败后回传原会话的请求：只带日志路径，不内联日志正文。</summary>
+    public sealed record TurnFixRequest(string JobId, string Workspace, string SessionId, string Prompt,
+        string LogPath, int TimeoutMs);
+
     private const int LastPrimaryOutputMax = 200_000;
     private PrimaryTurnOutput? _lastPrimaryOutput;
     private readonly SemaphoreSlim _turnGate = new(1, 1);
@@ -712,7 +728,7 @@ public sealed class AutomationService : IAsyncDisposable
             text = fallbackInput ? DefaultTurnRunNowInput : source!.Text;
         }
         await ExecuteTurnJobAsync(job, text, source?.TurnId ?? 0, source?.SessionId, source?.AgentName,
-                fallbackInput)
+                fallbackInput, allowAutoFix: false)
             .ConfigureAwait(false);
     }
 
@@ -770,7 +786,7 @@ public sealed class AutomationService : IAsyncDisposable
     /// 开跑前把 lastRun 写回共享表，自动化页能看到最近一次触发时间。
     /// </summary>
     private async Task ExecuteTurnJobAsync(CronJob job, string primaryText, int turnId, string? sessionId,
-        string? agentName = null, bool fallbackInput = false)
+        string? agentName = null, bool fallbackInput = false, bool allowAutoFix = true)
     {
         var key = job.Id + "|" + Normalize(job.Workspace);
         if (!_runningTurnJobs.TryAdd(key, 0))
@@ -781,7 +797,7 @@ public sealed class AutomationService : IAsyncDisposable
         try
         {
             MarkJobRun(job);
-            await ExecuteJobAsync(job, primaryText, turnId, sessionId, agentName, fallbackInput)
+            await ExecuteJobAsync(job, primaryText, turnId, sessionId, agentName, fallbackInput, allowAutoFix)
                 .ConfigureAwait(false);
         }
         finally
@@ -807,21 +823,77 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>
+    /// 给自动化子进程注入影子仓库坐标。<c>CHATACP_SHADOW_AVAILABLE=0</c> 表示「拿不到」，
+    /// 脚本必须据此 SKIP，不能当成「没有变更」。
+    /// </summary>
+    private void AddShadowEnv(Dictionary<string, string> env)
+    {
+        var workspace = _cwd;
+        try { workspace = Path.GetFullPath(_cwd); } catch (Exception) { /* 保留原值 */ }
+        var root = TurnHistoryService.RootFor(workspace);
+        var gitDir = Path.Combine(root, "shadow.git");
+        var state = Path.Combine(root, "state.json");
+        env["CHATACP_WORKSPACE"] = workspace;
+        env["CHATACP_TURN_HISTORY_ROOT"] = root;
+        env["CHATACP_SHADOW_GIT"] = gitDir;
+        env["CHATACP_SHADOW_INDEX"] = Path.Combine(root, "shadow.index");
+        env["CHATACP_SHADOW_STATE"] = state;
+        env["CHATACP_SHADOW_AVAILABLE"] =
+            Directory.Exists(gitDir) && File.Exists(state) ? "1" : "0";
+    }
+
+    /// <summary>
+    /// turn 校验失败的回传回合：调用窗口注入的通道，等原会话跑完一轮修复。
+    /// 会话已关闭 / 忙 / 通道未注入时返回 null，调用方据此不做复检。
+    /// </summary>
+    private async Task<CronAgentResult?> RunTurnFixAsync(CronJob job, string sessionId, TaskRunResult failure)
+    {
+        if (TurnFixPrompt is not { } channel)
+        {
+            _log?.Invoke($"[automation] turn {job.Id} 校验失败，但会话通道未就绪，跳过自动修复");
+            return null;
+        }
+
+        var timeoutMs = CronAgentPrompt.ResolveTimeout(job.AgentTimeoutMs);
+        var prompt = CronAgentPrompt.ComposeFix(job.Id, job.AgentPrompt, failure.ExitCode, failure.LogPath);
+        _log?.Invoke($"[automation] turn {job.Id} 校验失败（exit={failure.ExitCode?.ToString() ?? "-"}），" +
+                     $"回传原会话自动修复 1/1（超时 {timeoutMs / 1000}s，日志={(failure.LogPath is null ? "无" : "有")}）");
+        using var cts = new CancellationTokenSource(timeoutMs);
+        try
+        {
+            var result = await channel(new TurnFixRequest(job.Id, _cwd, sessionId, prompt,
+                failure.LogPath ?? "", timeoutMs), cts.Token).ConfigureAwait(false);
+            _log?.Invoke($"[automation] turn {job.Id} 自动修复回合{(result.Ok ? "完成" : "失败")}" +
+                         (result.Error is null ? "" : $"：{result.Error}"));
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            _log?.Invoke($"[automation] turn {job.Id} 自动修复回合超时（{timeoutMs / 1000}s）");
+            return new CronAgentResult(false, null, "agent timeout", true);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[automation] turn {job.Id} 自动修复回合异常：{ex.GetType().Name}: {ex.Message}");
+            return new CronAgentResult(false, null, ex.Message, false);
+        }
+    }
+
+    /// <summary>
     /// 执行作业目标（tasks.json label 或脚本命令），喂入参、写验证日志，完成后按结果推送飞书卡片。
-    /// 没有 task / script 的 turn 作业：有渠道或 <c>@all</c> 时直接推 Primary 输出，否则维持提醒语义。
+    /// 没有 task / script 的 turn 作业：声明了渠道时直接推 Primary 输出，否则维持提醒语义。
     /// </summary>
     private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId,
-        string? agentName = null, bool fallbackInput = false)
+        string? agentName = null, bool fallbackInput = false, bool allowAutoFix = true)
     {
         var hasTask = !string.IsNullOrWhiteSpace(job.Task);
         var hasScript = !string.IsNullOrWhiteSpace(job.Script);
         if (!hasTask && !hasScript)
         {
-            // Primary 全工作区推送：无脚本时直接推回答段；空渠道 = 全部启用渠道。
+            // Primary 全工作区推送：无脚本时直接推回答段；空渠道 = 不推送（对齐 ChatACP）。
             // 空正文也推占位（对齐 ChatACP turn 作业），避免「回合完成但没有卡片」的静默。
             // 例外：手动运行且没有任何会话回答时，默认正文只是脚本输入，不拿它冒充推送内容。
-            if (turnId is not null
-                && (job.Channels is { Count: > 0 } || IsAllWorkspacesTarget(job.Workspace)))
+            if (turnId is not null && job.WantsPush)
             {
                 if (fallbackInput)
                 {
@@ -846,6 +918,7 @@ public sealed class AutomationService : IAsyncDisposable
             ["CHATACP_JOB_ID"] = job.Id,
         };
         if (turnId is not null) env["CHATACP_TURN_ID"] = turnId.Value.ToString();
+        AddShadowEnv(env);
         var options = new TaskRunOptions(
             TimeoutMs: ValidationSettings.Load().TimeoutMs,
             MaxLogBytes: 0,
@@ -855,9 +928,11 @@ public sealed class AutomationService : IAsyncDisposable
             LogLabel: "cron-" + job.Id);
 
         var started = Environment.TickCount64;
-        var result = hasTask
+        async Task<TaskRunResult> RunTargetAsync() => hasTask
             ? await _tasks.RunAsync(job.Task!, options).ConfigureAwait(false)
             : await _tasks.RunCommandAsync(job.Script!, options).ConfigureAwait(false);
+
+        var result = await RunTargetAsync().ConfigureAwait(false);
         var ok = result.Ok && result.ExitCode == 0 && result.Error is null;
         _log?.Invoke($"[automation] job {job.Id} exit={result.ExitCode?.ToString() ?? "-"} " +
                      $"{(ok ? "ok" : "fail")} {Environment.TickCount64 - started}ms" +
@@ -865,6 +940,19 @@ public sealed class AutomationService : IAsyncDisposable
         // 脚本 exit=0 却一个字都没打印：多半根本没执行（cmd 直接跑 .ps1 的旧假成功），留一行可观测信号。
         if (ok && hasScript && string.IsNullOrWhiteSpace(result.Output))
             _log?.Invoke($"[automation] job {job.Id} 脚本 exit=0 但无任何输出（可能未真正执行）");
+
+        // turn 作业的校验失败：把日志路径回传原会话，自动修复 1 轮，再跑一次只做复检。
+        // 复检失败不再回传（对齐 ChatACP ValidationOracle 的 autoFixRemaining 配额）。
+        if (allowAutoFix && job.IsTurn && job.RunAgent && sessionId is { Length: > 0 } && !ok)
+        {
+            if (await RunTurnFixAsync(job, sessionId, result).ConfigureAwait(false) is { Ok: true })
+            {
+                result = await RunTargetAsync().ConfigureAwait(false);
+                ok = result.Ok && result.ExitCode == 0 && result.Error is null;
+                _log?.Invoke($"[automation] turn {job.Id} 修复后复检 exit={result.ExitCode?.ToString() ?? "-"} " +
+                             $"{(ok ? "ok" : "fail")}（不再自动回传）");
+            }
+        }
 
         // ── agent 段（ChatACP cronScheduler runAgent）：脚本跑完后让 agent 看日志，卡片发它的结论 ──
         if (!job.IsTurn && job.RunAgent)
@@ -961,10 +1049,15 @@ public sealed class AutomationService : IAsyncDisposable
         await DispatchCardAsync(job, status, body, logPath, sessionId, turnId, durationMs).ConfigureAwait(false);
     }
 
-    /// <summary>按作业声明的渠道推卡片；日志只记渠道结果，不出现密钥。</summary>
+    /// <summary>按作业声明的渠道推卡片；空渠道不推送，日志只记渠道结果，不出现密钥。</summary>
     private async Task DispatchCardAsync(CronJob job, FeishuCardStatus status, string body, string? logPath,
         string? sessionId, int? turnId, long durationMs, string? agentName = null)
     {
+        if (!job.WantsPush)
+        {
+            _log?.Invoke($"[automation] {job.Id} 未声明渠道，跳过卡片推送");
+            return;
+        }
         var meta = new List<string>();
         if (!string.IsNullOrWhiteSpace(sessionId)) meta.Add("session: " + sessionId);
         if (!string.IsNullOrWhiteSpace(agentName)) meta.Add("agent: " + agentName);
@@ -1521,7 +1614,7 @@ public sealed class AutomationService : IAsyncDisposable
     {
         var result = await FeishuCard.SendAsync(
             new FeishuCardOptions("panel", FeishuCardStatus.Info, body, Title: title,
-                Meta: ["via automation panel"]), null, ct).ConfigureAwait(false);
+                Meta: ["via automation panel"]), [FeishuCard.AllChannels], ct).ConfigureAwait(false);
         _log?.Invoke(result.Ok
             ? $"[automation] 飞书卡片已推送（{result.Via}）"
             : $"[automation] 飞书卡片未推送：{result.Error}");

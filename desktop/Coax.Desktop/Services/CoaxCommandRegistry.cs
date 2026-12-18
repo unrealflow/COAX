@@ -360,7 +360,7 @@ public sealed class CoaxCommandRegistry
                     new("scheduleKind", "string", true, "cron / turn"),
                     new("cron", "string", false, "5 段 cron（scheduleKind=cron 时必填）"),
                     new("enabled", "bool", false, "是否启用（默认 true）"),
-                    new("channels", "array", false, "飞书渠道名数组（空 = 全部默认渠道）"),
+                    new("channels", "array", false, "飞书渠道名数组（空 = 不推送；* / @all = 全部启用渠道）"),
                     new("action", "string", false, "prompt / jobToggle（默认 prompt）"),
                     new("targetJobId", "string", false, "action=jobToggle 时的目标 @all turn 作业 id"),
                     new("targetEnabled", "bool", false, "action=jobToggle 时 true 打开 / false 关闭"),
@@ -508,7 +508,7 @@ public sealed class CoaxCommandRegistry
                     new("cron", "string", false, "5 段 cron"),
                     new("scheduleKind", "string", false, "cron / turn"),
                     new("enabled", "bool", false, "启用状态"),
-                    new("channels", "array", false, "飞书渠道名数组（传 [] 清空 = 全部默认渠道；省略保持原值）"),
+                    new("channels", "array", false, "飞书渠道名数组（传 [] 清空 = 不推送；省略保持原值）"),
                     new("precheck", "string", false, "前置检查命令（传空串清除）"),
                     new("task", "string", false, "任务提示（传空串清除）"),
                     new("script", "string", false, "脚本路径（传空串清除）"),
@@ -883,7 +883,7 @@ public sealed class CoaxCommandRegistry
     private static int? Int(JsonObject args, string name) =>
         args[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
-    /// <summary>channels 参数：未传返回 null（保持原值），空数组返回空列表（清空 = 全部默认渠道）。</summary>
+    /// <summary>channels 参数：未传返回 null（保持原值），空数组返回空列表（清空 = 不推送）。</summary>
     private static IReadOnlyList<string>? Channels(JsonObject args) =>
         args["channels"] is JsonArray array
             ? array.Select(node => node?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s))

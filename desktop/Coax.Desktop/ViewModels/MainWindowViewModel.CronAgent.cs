@@ -17,6 +17,60 @@ public partial class MainWindowViewModel
     private void WireCronAgent(WorkspaceState state) =>
         state.Automation.RunAgentPrompt = (request, ct) => RunCronAgentTurnAsync(state, request, ct);
 
+    /// <summary>
+    /// 注入到 <see cref="AutomationService.TurnFixPrompt"/>：turn 校验失败后回到原会话修一轮
+    /// （对齐 ChatACP ValidationOracle 的 validation_fix，恢复路径的宿主回合不触发 turn 作业）。
+    /// </summary>
+    private void WireTurnFix(WorkspaceState state) =>
+        state.Automation.TurnFixPrompt = (request, ct) => RunTurnFixAsync(state, request, ct);
+
+    private async Task<CronAgentResult> RunTurnFixAsync(WorkspaceState state,
+        AutomationService.TurnFixRequest request, CancellationToken ct)
+    {
+        try
+        {
+            return await _ui.InvokeAsync(() => RunTurnFixOnUiAsync(state, request, ct),
+                UiDispatchPriority.Background).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new CronAgentResult(false, null, "agent timeout", true);
+        }
+        catch (Exception ex)
+        {
+            return new CronAgentResult(false, null, ex.GetType().Name + ": " + ex.Message, false);
+        }
+    }
+
+    private async Task<CronAgentResult> RunTurnFixOnUiAsync(WorkspaceState state,
+        AutomationService.TurnFixRequest request, CancellationToken ct)
+    {
+        // 必须回到发起作业的那条会话，而不是「当前」会话：用户可能已经切走了。
+        var runtime = state.Sessions.FirstOrDefault(s =>
+            string.Equals(s.SessionId, request.SessionId, StringComparison.Ordinal));
+        if (runtime is null) return CronAgentResult.Skipped("原会话已关闭");
+        if (runtime.Reclaimed) return CronAgentResult.Skipped("原会话已回收");
+        if (runtime.Busy) return CronAgentResult.Skipped("session busy（原会话正在跑回合）");
+
+        AddLog($"校验作业 {request.JobId} 失败，回传原会话自动修复 1 轮", "automation");
+        // 发送前记下当前快照任务：SendHostAsync 早退（连接不可用等）不会排新快照，
+        // 此时绝不能 await 旧任务——它正是正在等这次修复返回的 turn 作业。
+        var before = runtime.SnapshotTask;
+        var turn = await runtime.Controller!.SendHostAsync("validation: " + request.JobId, request.Prompt,
+            hideOutput: false, ct, promptVisible: true).ConfigureAwait(true);
+        // 复检要读修复回合的影子快照 end ref：只等这次宿主回合新排下的快照任务。
+        if (runtime.SnapshotTask is { } snapshot && !ReferenceEquals(snapshot, before))
+        {
+            try { await snapshot.ConfigureAwait(true); }
+            catch (Exception) { /* 快照失败不拦修复结算；复检按最新可见 ref 走 */ }
+        }
+
+        var text = TurnAnswerSegment.Of(runtime.Rows, turn.Text ?? "");
+        if (turn.Cancelled) return new CronAgentResult(false, text, turn.Error ?? "agent timeout", true);
+        if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "回合失败", false);
+        return new CronAgentResult(true, text, null, false);
+    }
+
     private async Task<CronAgentResult> RunCronAgentTurnAsync(WorkspaceState state, CronAgentRequest request,
         CancellationToken ct)
     {

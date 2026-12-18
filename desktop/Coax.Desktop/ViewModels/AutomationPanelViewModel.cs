@@ -306,7 +306,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         get
         {
-            var channels = FeishuCard.ResolveChannels();
+            var channels = FeishuCard.ResolveChannels([FeishuCard.AllChannels]);
             if (channels.Count == 0) return "未配置（coax-channels.jsonc）";
             var names = string.Join("、", channels.Select(c => c.Name));
             return $"已配置 {channels.Count} 个渠道：{names}";

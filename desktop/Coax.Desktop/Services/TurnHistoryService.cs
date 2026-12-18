@@ -65,13 +65,19 @@ public sealed class TurnHistoryService : IDisposable
     {
         _cwd = Path.GetFullPath(cwd);
         _log = log;
-        _root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Coax", "turn-history", WorkspaceKey(_cwd));
+        _root = RootFor(_cwd);
         _gitDir = Path.Combine(_root, "shadow.git");
         _gitIndex = Path.Combine(_root, "shadow.index");
         _statePath = Path.Combine(_root, "state.json");
     }
+
+    /// <summary>
+    /// 工作区的影子仓库根目录。自动化脚本拿到的是与 <see cref="TurnHistoryService"/> 完全相同的路径，
+    /// 调用方不要另抄 <see cref="WorkspaceKey"/> 的哈希算法。
+    /// </summary>
+    public static string RootFor(string cwd) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Coax", "turn-history", WorkspaceKey(Path.GetFullPath(cwd)));
 
     public string Root => _root;
 

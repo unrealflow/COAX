@@ -690,7 +690,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         else return new(null, "WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         try
         {
-            // 渠道随作业落盘；空数组沿用「全部默认渠道」语义。可选字段由命令面透传，省略即服务默认值。
+            // 渠道随作业落盘；空数组 = 不推送，"*"/"@all" = 全部启用渠道。可选字段由命令面透传，省略即服务默认值。
             var job = AutomationService.UpsertJob(id, name, cron, prompt, path, enabled,
                 fields?.Precheck, fields?.ReuseSession ?? false, fields?.MissedRunGraceMinutes ?? 0,
                 trigger: trigger, task: fields?.Task, script: fields?.Script, input: fields?.Input ?? "",

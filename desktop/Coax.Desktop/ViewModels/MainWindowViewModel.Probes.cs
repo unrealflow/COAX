@@ -1049,6 +1049,8 @@ public partial class MainWindowViewModel
         // 后台工作区只入列，切回来时逐条展示。
         // cron 的 agent 段（runAgent）：日志路径交给本工作区会话，最终回答进飞书卡片。
         WireCronAgent(state);
+        // turn 校验失败：日志路径回传发起作业的原会话，修完一轮再复检。
+        WireTurnFix(state);
         state.Automation.JobFired += job => Post(() =>
         {
             state.AutomationPanel.AddReminder(job);
@@ -1450,6 +1452,8 @@ public partial class MainWindowViewModel
             PathSeen = path => QuickOpenService.Touch(state.Cwd, path),
             // A3：MCP 工具面经组合根的工厂构造。
             SurfaceFactory = (options, log) => _mcpSurfaces.Create(options, log),
+            // dsh-cua HTTP 中转按需启动：AcpHost 走管道实时取当前工作区的配置快照。
+            CuaConfig = () => ResolveCuaRelayConfig(state.Cwd),
             // F5：CLI 的 goto / click 投到 UI 线程；headless 桌面可用，不抢焦点。
             GoTo = (kind, id) => Post(() =>
             {

@@ -60,31 +60,49 @@ public static class FeishuCard
 
     private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
 
+    /// <summary>渠道数组里的「全部启用渠道」哨兵；空数组表示不推送（对齐 ChatACP）。</summary>
+    public const string AllChannels = "*";
+
+    /// <summary>与 <see cref="AllChannels"/> 等价的别名，便于在工具参数里表达「全部」。</summary>
+    public const string AllChannelsAlias = "@all";
+
+    /// <summary>是否是「全部启用渠道」哨兵（去空白、大小写不敏感）。</summary>
+    public static bool IsAllChannels(string? name)
+    {
+        var value = name?.Trim();
+        return value is { Length: > 0 }
+            && (value == AllChannels || string.Equals(value, AllChannelsAlias, StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>读取显式渠道数组（含停用项）；管理面板用它展示，投递侧再过滤停用。</summary>
     public static IReadOnlyList<FeishuChannel> ReadConfigured() =>
         Services.Notifications.FeishuChannelStore.List();
 
-    /// <summary>读取渠道：显式点名可包含停用项（面板测试），未点名时只发启用渠道。</summary>
+    /// <summary>
+    /// 解析投递渠道：空 / 未声明 = 不推送；<c>*</c> / <c>@all</c> = 全部启用渠道；
+    /// 具名渠道按名字匹配（面板测试可点名停用渠道）。
+    /// </summary>
     public static IReadOnlyList<FeishuChannel> ResolveChannels(IReadOnlyList<string>? wanted = null)
     {
         var list = ReadConfigured().ToList();
         if (wanted is { Count: > 0 })
         {
+            if (wanted.Any(IsAllChannels)) return list.Where(c => c.Enabled).ToList();
             // 管理面板的「测试」显式点名：停用渠道也要能发出去验证。
             return list.Where(c => wanted.Any(w =>
                 string.Equals(w, c.Name, StringComparison.OrdinalIgnoreCase))).ToList();
         }
-        return list.Where(c => c.Enabled).ToList();
+        return [];
     }
 
-    /// <summary>构建并投递；返回首个成功渠道。无渠道配置时 <c>Ok=false</c> 且不打扰调用方。</summary>
+    /// <summary>构建并投递；返回首个成功渠道。空渠道 / 未配置渠道时 <c>Ok=false</c> 且不打扰调用方。</summary>
     public static async Task<FeishuPushResult> SendAsync(
         FeishuCardOptions options, IReadOnlyList<string>? wantedChannels = null,
         CancellationToken ct = default)
     {
         var channels = ResolveChannels(wantedChannels);
         if (channels.Count == 0)
-            return new FeishuPushResult(false, null, "渠道未配置");
+            return new FeishuPushResult(false, null, "未声明渠道或渠道未配置");
         var card = Build(options);
         var errors = new List<string>();
         foreach (var channel in channels)

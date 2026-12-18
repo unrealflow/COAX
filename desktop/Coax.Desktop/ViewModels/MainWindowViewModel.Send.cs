@@ -1134,15 +1134,14 @@ public partial class MainWindowViewModel
     });
 
     /// <summary>
-    /// 成功用户回合：把**回答段**（最后一段正文，见 <see cref="TurnAnswerSegment"/>）交给该会话
-    /// 所属工作区的自动化 turn 作业。整回合文本仍留在 <see cref="UserTurnRecord"/> 里。
+    /// 成功用户回合：把**回答段**（最后一段正文，见 <see cref="TurnAnswerSegment"/>）挂到会话上。
+    /// turn 作业要读本轮影子快照，必须等 <see cref="OnTurnIdle"/> 拍完 end 再触发（AOT 校验依赖最新 tree）。
     /// </summary>
     public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq)
     {
-        var automation = runtime.Workspace?.Automation ?? _state.Automation;
         var finalText = TurnAnswerSegment.Of(runtime.Rows, agentText);
-        _ = automation.OnPrimaryTurnAsync(finalText, userTurnSeq, runtime.Session!.SessionId,
-            runtime.AgentName);
+        runtime.PendingPrimaryTurn = new PrimaryTurnTrigger(finalText, userTurnSeq,
+            runtime.Session!.SessionId, runtime.AgentName);
     }
 
     public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
@@ -1201,7 +1200,7 @@ public partial class MainWindowViewModel
     /// 回合链收尾时固定提示、turnId 与代次：快照后台排队时即使下一回合已经开始，
     /// 也不会把新回合的改动记到上一轮（服务在扫描前再核对一次代次）。
     /// </summary>
-    private void ScheduleSnapshot(SessionRuntime runtime)
+    private void ScheduleSnapshot(SessionRuntime runtime, PrimaryTurnTrigger? pending)
     {
         var prompt = runtime.LastPrompt;
         runtime.LastPrompt = "";
@@ -1211,61 +1210,82 @@ public partial class MainWindowViewModel
             ? id
             : $"{runtime.LocalId}-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
         var stamp = runtime.TurnStamp;
-        _ = SnapshotTurnAsync(runtime, prompt, turnId, stamp, baseline);
+        runtime.SnapshotTask = SnapshotTurnAsync(runtime, prompt, turnId, stamp, baseline, pending);
     }
 
     /// <summary>回合完成后的工作区快照：以发送时的 base 为起点，end 单独成提交或指向 base。</summary>
     private async Task SnapshotTurnAsync(SessionRuntime runtime, string prompt, string turnId, int stamp,
-        TurnBaseline? baseline)
+        TurnBaseline? baseline, PrimaryTurnTrigger? pending)
     {
-        var service = runtime.Workspace?.Runtime?.TurnHistory;
-        if (service is null) return;
-        var changes = runtime.Workspace?.Runtime?.Changes;
-        var result = await service.EndTurnAsync(prompt, turnId, runtime.ModelName, baseline,
-            () => runtime.TurnStamp == stamp).ConfigureAwait(false);
-        if (result.BaselineFallback)
-            Post(() => AddLog($"回合基线不可用，回退上一轮快照（{turnId}）", "turn"));
-        if (!result.Recorded)
+        try
         {
-            // 暂停 / 非 Git / 无改动属于正常跳过，只在意外失败时写日志。
-            if (result.Note is { Length: > 0 } note
-                && note is not ("本轮无改动" or "回合快照已暂停" or "非 Git 工作区" or "下一回合已开始"))
-                Post(() => AddLog($"回合快照跳过：{note}", "turn"));
-            if (result.Note == "非 Git 工作区" && changes is not null)
-                Post(() => changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
-            return;
-        }
-
-        // 回合快照落账：终端命令等不经工具结果的改动也进入 Keep / Undo 链。
-        // 基线缺失时 prev 为空：没有可归属的写前状态，不落账（否则首轮会把整库算成新增）。
-        var list = changes is null || result.PrevCommit.Length == 0
-            ? (IReadOnlyList<TurnChange>)[]
-            : await service.ChangesAsync(result.PrevCommit, result.Commit).ConfigureAwait(false);
-        var cwd = runtime.Workspace?.Cwd ?? "";
-        Post(() =>
-        {
-            if (changes is not null && cwd.Length > 0)
+            var service = runtime.Workspace?.Runtime?.TurnHistory;
+            if (service is null) return;
+            var changes = runtime.Workspace?.Runtime?.Changes;
+            var result = await service.EndTurnAsync(prompt, turnId, runtime.ModelName, baseline,
+                () => runtime.TurnStamp == stamp).ConfigureAwait(false);
+            if (result.BaselineFallback)
+                Post(() => AddLog($"回合基线不可用，回退上一轮快照（{turnId}）", "turn"));
+            if (!result.Recorded)
             {
-                foreach (var change in list)
-                {
-                    var absolute = Path.Combine(cwd, change.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-                    changes.RecordTurnSnapshot(absolute, turnId, result.PrevCommit, result.Commit,
-                        change.ExistedBefore, change.ExistedBefore ? change.Before : null, change.After);
-                }
-                if (ReferenceEquals(runtime, _activeSession))
-                {
-                    OnPropertyChanged(nameof(HasChanges));
-                    OnPropertyChanged(nameof(ChangeTitle));
-                }
+                // 暂停 / 非 Git / 无改动属于正常跳过，只在意外失败时写日志。
+                if (result.Note is { Length: > 0 } note
+                    && note is not ("本轮无改动" or "回合快照已暂停" or "非 Git 工作区" or "下一回合已开始"))
+                    Post(() => AddLog($"回合快照跳过：{note}", "turn"));
+                if (result.Note == "非 Git 工作区" && changes is not null)
+                    Post(() => changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
+                return;
             }
-            AddLog($"回合快照 {result.Ref}（{turnId}，{list.Count} 个文件）", "turn");
-        });
+
+            // 回合快照落账：终端命令等不经工具结果的改动也进入 Keep / Undo 链。
+            // 基线缺失时 prev 为空：没有可归属的写前状态，不落账（否则首轮会把整库算成新增）。
+            var list = changes is null || result.PrevCommit.Length == 0
+                ? (IReadOnlyList<TurnChange>)[]
+                : await service.ChangesAsync(result.PrevCommit, result.Commit).ConfigureAwait(false);
+            var cwd = runtime.Workspace?.Cwd ?? "";
+            Post(() =>
+            {
+                if (changes is not null && cwd.Length > 0)
+                {
+                    foreach (var change in list)
+                    {
+                        var absolute = Path.Combine(cwd, change.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                        changes.RecordTurnSnapshot(absolute, turnId, result.PrevCommit, result.Commit,
+                            change.ExistedBefore, change.ExistedBefore ? change.Before : null, change.After);
+                    }
+                    if (ReferenceEquals(runtime, _activeSession))
+                    {
+                        OnPropertyChanged(nameof(HasChanges));
+                        OnPropertyChanged(nameof(ChangeTitle));
+                    }
+                }
+                AddLog($"回合快照 {result.Ref}（{turnId}，{list.Count} 个文件）", "turn");
+            });
+        }
+        catch (Exception ex)
+        {
+            // 快照是后台任务：异常必须在这里观察掉，否则会以 unobserved-task 形式进崩溃转储。
+            Post(() => AddLog($"回合快照失败：{ex.GetType().Name}: {ex.Message}", "turn"));
+        }
+        finally
+        {
+            // turn 作业依赖 ShadowGit 的最新 end ref：快照写完才触发（失败也触发，脚本会按
+            // CHATACP_SHADOW_AVAILABLE / 上一轮 ref 自行判定，不把异常吞成「没有变更」）。
+            if (pending is not null)
+            {
+                var automation = runtime.Workspace?.Automation ?? _state.Automation;
+                _ = automation.OnPrimaryTurnAsync(pending.AgentText, pending.TurnId, pending.SessionId,
+                    pending.AgentName);
+            }
+        }
     }
 
     public void OnTurnIdle(SessionRuntime runtime)
     {
         // 回合链真正结束（没有续跑）：以发送时的 base 拍 end，再把本轮差异落账。
-        ScheduleSnapshot(runtime);
+        var pending = runtime.PendingPrimaryTurn;
+        runtime.PendingPrimaryTurn = null;
+        ScheduleSnapshot(runtime, pending);
         // 主会话自己的一轮交付结束：复核回路若在等这个会话的交付，这里触发捕获
         //（回路自身的回合也会进这里；只有绑定的会话才会被捕获）。
         Post(() => OnSessionTurnEnd(runtime));

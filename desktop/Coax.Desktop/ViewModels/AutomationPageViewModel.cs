@@ -313,6 +313,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShowCronOptions))]
     [NotifyPropertyChangedFor(nameof(ShowTaskTarget))]
     [NotifyPropertyChangedFor(nameof(ShowAgentSegment))]
+    [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     [NotifyPropertyChangedFor(nameof(ShowChannels))]
     private AutomationWorkspaceOption? _draftWorkspace;
 
@@ -361,6 +362,10 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     /// <summary>agent 段只对脚本/任务作业有意义（turn 作业的卡片正文本来就是 Primary 输出）。</summary>
     public bool ShowAgentSegment => !IsTurnJob && !IsSuperTarget && !IsCrossWorkspaceTarget && !IsJobToggleJob;
 
+    /// <summary>turn 校验失败回传原会话（对齐 ChatACP validation fix，仅 Primary 作业可见）。</summary>
+    public bool ShowTurnValidation => IsTurnJob && !IsSuperTarget && !IsJobToggleJob &&
+        (!string.IsNullOrWhiteSpace(DraftTask) || !string.IsNullOrWhiteSpace(DraftScript));
+
     /// <summary>cron 目标直选 Super Agent。</summary>
     public bool IsSuperTarget => AutomationService.IsSuperTarget(DraftWorkspace?.Path);
 
@@ -385,6 +390,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsJobToggleJob))]
     [NotifyPropertyChangedFor(nameof(ShowAgentSegment))]
+    [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     [NotifyPropertyChangedFor(nameof(ShowCronOptions))]
     [NotifyPropertyChangedFor(nameof(ShowTaskTarget))]
     [NotifyPropertyChangedFor(nameof(ShowChannels))]
@@ -471,6 +477,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSuperTarget));
         OnPropertyChanged(nameof(IsCrossWorkspaceTarget));
         OnPropertyChanged(nameof(ShowAgentSegment));
+        OnPropertyChanged(nameof(ShowTurnValidation));
         OnPropertyChanged(nameof(ShowCronOptions));
         OnPropertyChanged(nameof(ShowTaskTarget));
         OnPropertyChanged(nameof(ShowChannels));
@@ -494,9 +501,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     public bool ShowSchedule => DraftTriggerIndex == 0;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     private string _draftTask = "";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     private string _draftScript = "";
 
     public IReadOnlyList<string> InputOptions { get; } = ["不传输入", "Primary 输出"];
@@ -504,7 +513,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private int _draftInputIndex = 1;
 
-    /// <summary>飞书渠道名（逗号分隔）；空 = 全部默认渠道。</summary>
+    /// <summary>飞书渠道名（逗号分隔）；空 = 不推送，* / @all = 全部启用渠道。</summary>
     [ObservableProperty]
     private string _draftChannels = "";
 
@@ -765,7 +774,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                         ? (DraftInputIndex == 1 ? "primaryOutput" : "none")
                         : "",
                 channels: channels,
-                runAgent: !superTarget && DraftRunAgent && !IsTurnJob,
+                runAgent: !superTarget && DraftRunAgent,
                 agentPrompt: superTarget ? null : agentPrompt,
                 agentTimeoutMs: superTarget ? null : agentTimeoutMs > 0 ? agentTimeoutMs : null);
         }

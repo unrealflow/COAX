@@ -102,7 +102,7 @@
 | 卡片 meta | `session` + `turn #N · 秒数` | 增加 `agent: <name>`（`PrimaryTurnOutput.AgentName`） |
 | 失败 / 运行中日志 | 无 | 运行中跳过、取会话输入失败都写 automation 日志 |
 | `input=none` | Coax 不喂正文 | 保持不喂（比 ChatACP 的 turn 分支更严格，按配置语义） |
-| 空渠道 | Coax 空 = 全部启用渠道 | 保留 Coax 既有设计（ChatACP 空 = 不推送） |
+| 空渠道 | Coax 空 = 不推送（2026-12-18 改；此前为全部启用渠道） | 与 ChatACP 对齐，见 `done/2026-12-18-channels-empty-means-no-push.md` |
 
 其余链路逐段核对无差异：仅成功用户回合触发（auto-continue / 宿主回合的 `revisionEligible=false` 不触发）、
 按工作区归属执行、串行执行且单条失败不断链、turn 作业跳过 agent 段、`CHATACP_TURN_ID` 环境变量、

@@ -105,7 +105,7 @@ P0 的验收闭环：识别工作区 → 查 TODO / 自动化 → 建会话并�
 - `scheduleKind`：
   - `"cron"`：必须同时传 `cron`（5 段，`m h * * *`），服务端用 `CronExpression` 校验；非法返回 `AUTOMATION_BAD_CRON`。
   - `"turn"`：Primary 回合后触发，不参与 cron 计时。
-- 默认：`enabled=true`、`channels=[]`（全部默认渠道）、`reuseSession=false`、`graceMinutes=0`。
+- 默认：`enabled=true`、`channels=[]`（2026-12-18 起 = 不推送；`*` / `@all` = 全部启用渠道）、`reuseSession=false`、`graceMinutes=0`。
 - 本批不暴露 `task` / `script` / `precheck` / `channels` / `reuseSession` 等高级字段；这些留给 P1 的编辑命令。
 - `id`：服务端按名称 slug + 时间戳生成，工作区内唯一；重复调用会新增而不是覆盖。
 - 返回：`{id, name, cron, trigger, workspace, enabled, nextRun}`。创建后在 Automation 页面可见、按计划运行。
