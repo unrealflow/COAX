@@ -19,7 +19,9 @@ public static class SuperagentClientFactory
     };
 
     /// <summary>新建客户端，默认复用 <see cref="SharedHttp"/>。</summary>
-    public static IChatClient CreateIChatClient(SuperagentModel model) => new AnthropicMessagesChatClient(model, SharedHttp);
+    public static IChatClient CreateIChatClient(SuperagentModel model, Action<string>? log = null,
+        SuperagentConversationContext? context = null) =>
+        new AnthropicMessagesChatClient(model, SharedHttp, log, context);
 
     /// <summary>
     /// 创建一个单轮 agent：模型 id 走客户端默认值，工具走 <c>ChatOptions.Tools</c>。

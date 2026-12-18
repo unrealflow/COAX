@@ -35,6 +35,8 @@ public sealed class SuperagentSession
     private readonly Func<IReadOnlyList<SuperagentModel>>? _catalog;
     private readonly Func<SuperagentModel, IChatClient>? _clientFactory;
     private readonly Action? _streamed;
+    /// <summary>请求会话身份：对标 Grok Build 的 x-grok-session-id / agent-id，跨重启稳定。</summary>
+    private readonly SuperagentConversationContext _headers;
 
     private readonly List<SuperagentTurn> _turns = [];
     private readonly List<SuperagentCompaction> _compactions = [];
@@ -100,6 +102,8 @@ public sealed class SuperagentSession
         _store = store;
         _changed = changed;
         _log = log;
+        // 会话身份在启动恢复前读盘：恢复同一段对话时上游 session 也保持不变。
+        _headers = new SuperagentConversationContext(_store.Root, _log);
         // 用户亲自发消息（非自动继续轮）由会话在开回合时回调：自动继续链清零（§3.6）。
         _onUserMessage = onUserMessage;
         // 模型目录只用于装配与「能否发送」判定；单测注入空目录即可走「模型未配置」分支。
@@ -281,6 +285,11 @@ public sealed class SuperagentSession
                 ? replay
                 : BuildDeltaMessages(prompt);
             requestSent = true;
+            // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
+            _headers.BeginTurn(_turns.Count + 1);
+            var header = _headers.Snapshot();
+            _log?.Invoke($"Super agent 回合开始：{(seededThisTurn ? "整段播种" : "增量发送")}，" +
+                         $"历史回合={_turns.Count}，session={header.SessionId} turn={header.TurnIndex}");
             // 推理强度随运行时镜像：下拉切换后下一轮生效；启动时由 agents.json 的
             // superagent.reasoningEffort 恢复，普通 ACP 会话不受影响。
             var runOptions = SuperagentReasoningEfforts.CreateRunOptions(
@@ -459,6 +468,8 @@ public sealed class SuperagentSession
         _sessionNeedsSeed = true;
         _sentEnvironmentSnapshot = null;
         LastUserText = null;
+        // 新对话要换上游会话身份；agent 身份保持不变。
+        _headers.NewConversation();
         lock (_usageGate)
         {
             _sessionModels.Clear();
@@ -557,7 +568,7 @@ public sealed class SuperagentSession
         _modelKey = model.Key;
         var client = _clientFactory is { } factory
             ? factory(model!)
-            : SuperagentClientFactory.CreateIChatClient(model!);
+            : SuperagentClientFactory.CreateIChatClient(model!, _log, _headers);
         _agent = SuperagentClientFactory.CreateAgent(model!, new ChatClientAgentOptions
         {
             Id = "coax-superagent",
@@ -661,6 +672,15 @@ public sealed class SuperagentSession
         builder.AppendLine("- memory_* 只读 Grok memory-v2（global / 指定工作区）；记忆是历史上下文，" +
                            "采信前用当前仓库或会话证据核对。");
         builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
+        // 全局行为约定（~/.chatacp/AGENT.md）：system 只在播种时发送，改动在新会话或换模型后生效。
+        var instructions = SuperagentInstructions.Load(_log);
+        if (instructions.Length > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("【全局 AGENT.md】");
+            builder.AppendLine("以下约定补充上面的规则；与硬约束冲突时以硬约束为准。");
+            builder.AppendLine(instructions);
+        }
         return builder.ToString();
     }
 
@@ -917,6 +937,8 @@ public sealed class SuperagentSession
         // 有可恢复的会话历史时只送新消息；没有则首轮整段播种。
         _sessionNeedsSeed = string.IsNullOrWhiteSpace(_agentSessionJson);
         _sentEnvironmentSnapshot = null;
+        if (!string.IsNullOrWhiteSpace(_agentSessionJson))
+            _log?.Invoke($"Super agent 会话已恢复：{snapshot.Turns.Count} 个回合，后续回合只发送增量消息");
         if (!sameModel && !string.IsNullOrWhiteSpace(snapshot.AgentSessionJson))
             _log?.Invoke($"Super agent 会话状态来自模型 {snapshot.AgentSessionModel}，当前模型不同：按新会话继续");
         _compactions.AddRange(snapshot.Compactions.OrderBy(c => c.ToAt).ThenBy(c => c.At));

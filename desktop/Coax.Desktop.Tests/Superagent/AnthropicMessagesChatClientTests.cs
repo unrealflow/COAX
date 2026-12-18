@@ -136,7 +136,7 @@ public sealed class AnthropicMessagesChatClientTests
         Assert.Equal("superagent_read", tool["name"]!.GetValue<string>());
         Assert.Equal("读取文件", tool["description"]!.GetValue<string>());
         Assert.Equal("object", tool["input_schema"]!["type"]!.GetValue<string>());
-        Assert.Equal("auto", body["tool_choice"]!["type"]!.GetValue<string>());
+        Assert.Null(body["tool_choice"]);
     }
 
     [Fact]
@@ -385,8 +385,16 @@ public sealed class AnthropicMessagesChatClientTests
         var tools = TestTools();
 
         var auto = await SendAndReadBodyAsync(new ChatOptions { Tools = tools, ToolMode = ChatToolMode.Auto });
-        Assert.Equal("auto", auto["tool_choice"]!["type"]!.GetValue<string>());
-        Assert.Null(auto["tool_choice"]!["disable_parallel_tool_use"]);
+        Assert.Null(auto["tool_choice"]);
+
+        var autoNoParallel = await SendAndReadBodyAsync(new ChatOptions
+        {
+            Tools = tools,
+            ToolMode = ChatToolMode.Auto,
+            AllowMultipleToolCalls = false,
+        });
+        Assert.Equal("auto", autoNoParallel["tool_choice"]!["type"]!.GetValue<string>());
+        Assert.True(autoNoParallel["tool_choice"]!["disable_parallel_tool_use"]!.GetValue<bool>());
 
         var requireAny = await SendAndReadBodyAsync(new ChatOptions
         {

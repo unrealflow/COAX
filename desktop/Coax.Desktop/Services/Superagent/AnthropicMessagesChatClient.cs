@@ -1,7 +1,9 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -28,30 +30,55 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly ChatClientMetadata _metadata;
+    private readonly Action<string>? _log;
+    private readonly SuperagentConversationContext? _context;
     private bool _disposed;
 
-    public AnthropicMessagesChatClient(SuperagentModel model)
-        : this(model, CreateHttp(), ownsHttp: true)
+    /// <summary>对标 Grok Build 的客户端标识：桥的直通模式只转发会话 / agent 头，其余仅用于本地诊断。</summary>
+    private static readonly string ClientVersion =
+        typeof(AnthropicMessagesChatClient).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+
+    private static readonly string ClientUserAgent =
+        "coax-superagent/" + ClientVersion + " (" +
+        (OperatingSystem.IsWindows() ? "windows" : "unix") + "; " +
+        System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ")";
+
+    // 每次模型调用的请求指纹：用于判断新回合的首个请求复用了多长的历史前缀。
+    // 只保留上一条请求；Super 是单会话串行调用，不需要保存整段历史。
+    private readonly object _fingerprintGate = new();
+    private List<string>? _previousMessageHashes;
+    private string? _previousToolsHash;
+    private string? _previousSystemHash;
+    private int _requestIndex;
+
+    public AnthropicMessagesChatClient(SuperagentModel model, Action<string>? log = null,
+        SuperagentConversationContext? context = null)
+        : this(model, CreateHttp(), ownsHttp: true, log, context)
     {
     }
 
     /// <summary>注入外部 <see cref="HttpClient"/>：生命周期仍归调用方，<see cref="Dispose"/> 不会释放它。</summary>
-    public AnthropicMessagesChatClient(SuperagentModel model, HttpClient httpClient)
-        : this(model, httpClient, ownsHttp: false)
+    public AnthropicMessagesChatClient(SuperagentModel model, HttpClient httpClient, Action<string>? log = null,
+        SuperagentConversationContext? context = null)
+        : this(model, httpClient, ownsHttp: false, log, context)
     {
     }
 
     /// <summary>单元测试用：注入本地替身 handler。</summary>
-    public AnthropicMessagesChatClient(SuperagentModel model, HttpMessageHandler handler)
-        : this(model, new HttpClient(handler, disposeHandler: false), ownsHttp: true)
+    public AnthropicMessagesChatClient(SuperagentModel model, HttpMessageHandler handler, Action<string>? log = null,
+        SuperagentConversationContext? context = null)
+        : this(model, new HttpClient(handler, disposeHandler: false), ownsHttp: true, log, context)
     {
     }
 
-    private AnthropicMessagesChatClient(SuperagentModel model, HttpClient httpClient, bool ownsHttp)
+    private AnthropicMessagesChatClient(SuperagentModel model, HttpClient httpClient, bool ownsHttp,
+        Action<string>? log, SuperagentConversationContext? context)
     {
         _model = model ?? throw new ArgumentNullException(nameof(model));
         _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _ownsHttp = ownsHttp;
+        _log = log;
+        _context = context;
         _metadata = new ChatClientMetadata("anthropic", TryCreateUri(model.BaseUrl), model.ModelId);
     }
 
@@ -76,6 +103,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
         var conversation = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
         var body = BuildRequestBody(conversation, options);
+        var diagnostic = BeginRequest(body);
         var uri = BuildMessagesUrl(_model.BaseUrl);
 
         var clock = Stopwatch.StartNew();
@@ -89,12 +117,15 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
+            CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds, $"HTTP {(int)response.StatusCode}");
             // 状态码 + 脱敏后的截断正文；请求头里的 key 不进入异常。
             throw new InvalidOperationException(
                 $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{RedactBody(text)}");
         }
 
-        return ParseResponse(text, clock.ElapsedMilliseconds);
+        var parsed = ParseResponse(text, clock.ElapsedMilliseconds);
+        CompleteRequest(diagnostic, parsed.Usage, clock.ElapsedMilliseconds, null);
+        return parsed;
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -109,6 +140,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         var body = BuildRequestBody(conversation, options);
         // 真流式：请求 SSE，逐块把 reasoning / text / tool_use 交给 MAF，未收完前不阻塞首段显示。
         body["stream"] = true;
+        var diagnostic = BeginRequest(body);
         var uri = BuildMessagesUrl(_model.BaseUrl);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
@@ -123,6 +155,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         if (!response.IsSuccessStatusCode)
         {
             var errorText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds, $"HTTP {(int)response.StatusCode}");
             throw new InvalidOperationException(
                 $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{RedactBody(errorText)}");
         }
@@ -134,6 +167,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             clock.Stop();
             var fallback = ParseResponse(json, clock.ElapsedMilliseconds);
+            CompleteRequest(diagnostic, fallback.Usage, clock.ElapsedMilliseconds, null);
             yield return ToUpdate(fallback);
             yield break;
         }
@@ -300,6 +334,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             throw new InvalidOperationException(
                 "Anthropic Messages 流式响应未包含 message_start：端点在 stream=true 下没有返回 SSE。");
 
+        UsageDetails? reportedUsage = null;
         if (inputTokens is not null || outputTokens is not null || cacheReadTokens is not null ||
             cacheCreationTokens is not null)
         {
@@ -316,8 +351,13 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             if (cacheCreationTokens is { } creation)
                 details.AdditionalCounts["cache_creation_input_tokens"] = creation;
             details.AdditionalCounts["api_duration_ms"] = clock.ElapsedMilliseconds;
-            yield return NewUpdate(new UsageContent(details), finishReason);
+            reportedUsage = details;
         }
+
+        CompleteRequest(diagnostic, reportedUsage, clock.ElapsedMilliseconds, null);
+
+        if (reportedUsage is not null)
+            yield return NewUpdate(new UsageContent(reportedUsage), finishReason);
         else if (finishReason is not null)
         {
             yield return new ChatResponseUpdate(ChatRole.Assistant, [])
@@ -441,10 +481,30 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         {
             request.Headers.Remove("x-api-key");
             request.Headers.TryAddWithoutValidation("x-api-key", _model.ApiKey);
+            // Grok Build 的 messages 客户端同时发 Bearer；桥的直通模式忽略它，但保持请求形状一致。
+            request.Headers.Remove("Authorization");
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _model.ApiKey);
         }
 
         request.Headers.Remove("anthropic-version");
         request.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
+
+        // 对标 Grok Build 的会话头：桥的 claude-code 直通模式把 x-grok-session-id / agent-id
+        // 映射到上游的会话 / agent 标识。Super 没有这些头时，上游只能落到默认会话。
+        if (_context is not { } context) return;
+        var header = context.Snapshot();
+        request.Headers.TryAddWithoutValidation("x-grok-session-id", header.SessionId);
+        request.Headers.TryAddWithoutValidation("x-grok-conv-id", header.SessionId);
+        request.Headers.TryAddWithoutValidation("x-grok-conv-group-id", header.GroupId);
+        request.Headers.TryAddWithoutValidation("x-grok-agent-id", header.AgentId);
+        request.Headers.TryAddWithoutValidation("x-grok-turn-idx",
+            header.TurnIndex.ToString(CultureInfo.InvariantCulture));
+        request.Headers.TryAddWithoutValidation("x-grok-req-id", Guid.NewGuid().ToString());
+        request.Headers.TryAddWithoutValidation("x-grok-model-override", _model.ModelId);
+        request.Headers.TryAddWithoutValidation("x-grok-client-identifier", "coax-superagent");
+        request.Headers.TryAddWithoutValidation("x-grok-client-mode", "desktop");
+        request.Headers.TryAddWithoutValidation("x-grok-client-version", ClientVersion);
+        request.Headers.TryAddWithoutValidation("User-Agent", ClientUserAgent);
     }
 
     private JsonObject BuildRequestBody(IReadOnlyList<ChatMessage> messages, ChatOptions? options)
@@ -506,7 +566,9 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             if (tools.Count > 0)
             {
                 body["tools"] = tools;
-                body["tool_choice"] = BuildToolChoice(options?.ToolMode, options?.AllowMultipleToolCalls);
+                // auto 是 Messages 协议的默认值：省略即可，避免兼容端点拒绝显式的 tool_choice。
+                if (BuildToolChoice(options?.ToolMode, options?.AllowMultipleToolCalls) is { } toolChoice)
+                    body["tool_choice"] = toolChoice;
             }
         }
 
@@ -584,10 +646,192 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         lastBlock["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
     }
 
-    /// <summary>MAF 首轮会下 <see cref="RequiredChatToolMode"/>；必须在协议层兑现，否则退化为自由文本。</summary>
-    private static JsonObject BuildToolChoice(ChatToolMode? mode, bool? allowMultipleToolCalls)
+    // ───────────────────────────── 缓存诊断 ─────────────────────────────
+
+    /// <summary>
+    /// 一次请求的结构快照：消息 / 工具 / system 的指纹，以及相对上一条请求的公共前缀。
+    /// 新回合首调如果只与上一条请求共享很短的前缀，通常意味着历史被重写、工具集变化或恢复后的
+    /// 序列化形态不同；配合 usage 的 cached 字段就能区分「前缀断裂」与「上游缓存过期」。
+    /// </summary>
+    private sealed record RequestDiagnostic(
+        int Index,
+        int MessageCount,
+        int BlockCount,
+        int ToolCount,
+        int SystemChars,
+        bool ToolsChanged,
+        bool SystemChanged,
+        int CommonMessages,
+        bool HasSystemBreakpoint,
+        int BreakpointMessage,
+        int BreakpointBlock);
+
+    private RequestDiagnostic BeginRequest(JsonObject body)
     {
-        var choice = mode switch
+        var index = Interlocked.Increment(ref _requestIndex);
+        var messages = body["messages"] as JsonArray;
+        var hashes = new List<string>(messages?.Count ?? 0);
+        var blockCount = 0;
+        var breakpointMessage = -1;
+        var breakpointBlock = -1;
+        if (messages is not null)
+        {
+            for (var m = 0; m < messages.Count; m++)
+            {
+                var message = messages[m];
+                hashes.Add(HashWithoutMarkers(message));
+                if (message is not JsonObject obj || obj["content"] is not JsonArray blocks) continue;
+                blockCount += blocks.Count;
+                for (var b = 0; b < blocks.Count; b++)
+                {
+                    if (blocks[b] is JsonObject block && block["cache_control"] is not null)
+                    {
+                        breakpointMessage = m;
+                        breakpointBlock = b;
+                    }
+                }
+            }
+        }
+
+        var tools = body["tools"] as JsonArray;
+        var toolsHash = tools is null ? null : HashWithoutMarkers(tools);
+        var systemHash = body["system"] is null ? null : HashWithoutMarkers(body["system"]);
+        var hasSystemBreakpoint = body["system"] is JsonArray systemBlocks && systemBlocks.Any(block =>
+            block is JsonObject obj && obj["cache_control"] is not null);
+
+        int commonMessages;
+        bool toolsChanged;
+        bool systemChanged;
+        lock (_fingerprintGate)
+        {
+            toolsChanged = _previousToolsHash is not null && toolsHash is not null &&
+                           !string.Equals(_previousToolsHash, toolsHash, StringComparison.Ordinal);
+            systemChanged = _previousSystemHash is not null && systemHash is not null &&
+                            !string.Equals(_previousSystemHash, systemHash, StringComparison.Ordinal);
+            commonMessages = -1;
+            if (_previousMessageHashes is { } previous)
+            {
+                commonMessages = 0;
+                var max = Math.Min(previous.Count, hashes.Count);
+                while (commonMessages < max &&
+                       string.Equals(previous[commonMessages], hashes[commonMessages], StringComparison.Ordinal))
+                    commonMessages++;
+            }
+            _previousMessageHashes = hashes;
+            _previousToolsHash = toolsHash;
+            _previousSystemHash = systemHash;
+        }
+
+        return new RequestDiagnostic(index, hashes.Count, blockCount, tools?.Count ?? 0,
+            CountSystemChars(body), toolsChanged, systemChanged, commonMessages,
+            hasSystemBreakpoint, breakpointMessage, breakpointBlock);
+    }
+
+    private void CompleteRequest(RequestDiagnostic request, UsageDetails? usage, long elapsedMs, string? error)
+    {
+        var input = usage?.InputTokenCount;
+        var cached = usage?.CachedInputTokenCount;
+        long? creation = usage?.AdditionalCounts is { } counts &&
+                         counts.TryGetValue("cache_creation_input_tokens", out var created)
+            ? created
+            : null;
+        long? prompt = input is null && cached is null && creation is null
+            ? null
+            : (input ?? 0) + (cached ?? 0) + (creation ?? 0);
+        var hit = prompt is > 0 && cached is not null
+            ? ((double)cached.Value / prompt.Value * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%"
+            : "–";
+
+        var breakpoint = request.HasSystemBreakpoint ? "system" : "";
+        if (request.BreakpointMessage >= 0)
+            breakpoint += (breakpoint.Length > 0 ? "+" : "") +
+                          $"msg#{request.BreakpointMessage}/块#{request.BreakpointBlock}";
+        if (breakpoint.Length == 0) breakpoint = "无";
+
+        var prefix = request.CommonMessages < 0
+            ? "首条请求"
+            : $"{request.CommonMessages}/{request.MessageCount}" +
+              (request.CommonMessages < request.MessageCount ? $" 分歧=msg#{request.CommonMessages}" : " 分歧=无");
+
+        var line = $"Super agent 模型调用 #{request.Index}：messages={request.MessageCount} " +
+                   $"blocks={request.BlockCount} tools={request.ToolCount}" +
+                   (request.ToolsChanged ? "(变化)" : "") +
+                   $" system={request.SystemChars}字" + (request.SystemChanged ? "(变化)" : "") +
+                   $" 断点={breakpoint} 公共前缀={prefix}";
+        if (prompt is null)
+            line += " | 用量未上报";
+        else
+            line += $" | prompt={prompt} cached={cached ?? 0} creation={creation ?? 0} 命中={hit}";
+        line += $" 用时={elapsedMs}ms";
+        if (!string.IsNullOrEmpty(error)) line += $" 失败={error}";
+
+        _log?.Invoke(line);
+        SuperagentCacheTrace.Write(line);
+    }
+
+    /// <summary>system 文本长度（字符）：用于区分「system 变长」和「工具集变化」。</summary>
+    private static int CountSystemChars(JsonObject body)
+    {
+        if (body["system"] is not JsonArray blocks) return 0;
+        var count = 0;
+        foreach (var block in blocks)
+        {
+            if (block is JsonObject obj && obj["text"] is JsonValue value &&
+                value.TryGetValue<string>(out var text))
+                count += text.Length;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// 指纹排除 <c>cache_control</c>：断点位置每轮都会移动，它是缓存指令而不是内容，
+    /// 参与哈希会把正常的前缀复用误报成「分歧」。
+    /// </summary>
+    private static string HashWithoutMarkers(JsonNode? node)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+            WriteNode(writer, node);
+        return Convert.ToHexString(SHA256.HashData(stream.ToArray()))[..8].ToLowerInvariant();
+    }
+
+    private static void WriteNode(Utf8JsonWriter writer, JsonNode? node)
+    {
+        switch (node)
+        {
+            case null:
+                writer.WriteNullValue();
+                break;
+            case JsonObject obj:
+                writer.WriteStartObject();
+                foreach (var (key, value) in obj)
+                {
+                    if (string.Equals(key, "cache_control", StringComparison.Ordinal)) continue;
+                    writer.WritePropertyName(key);
+                    WriteNode(writer, value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonArray array:
+                writer.WriteStartArray();
+                foreach (var item in array) WriteNode(writer, item);
+                writer.WriteEndArray();
+                break;
+            case JsonValue value:
+                if (value.TryGetValue<string>(out var text)) writer.WriteStringValue(text);
+                else if (value.TryGetValue<bool>(out var flag)) writer.WriteBooleanValue(flag);
+                else if (value.GetValueKind() == JsonValueKind.Number) writer.WriteRawValue(value.ToJsonString());
+                else writer.WriteNullValue();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 只有强制模式或并行限制需要下发 <c>tool_choice</c>；<c>auto</c> 是协议默认值，省略以兼容拒绝该字段的端点。
+    /// </summary>
+    private static JsonObject? BuildToolChoice(ChatToolMode? mode, bool? allowMultipleToolCalls)
+    {
+        JsonObject? choice = mode switch
         {
             RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new JsonObject
             {
@@ -595,10 +839,12 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                 ["name"] = name,
             },
             RequiredChatToolMode => new JsonObject { ["type"] = "any" },
-            // null / Auto 以及自定义子类都按自动选择处理（协议只认 auto）。
-            _ => new JsonObject { ["type"] = "auto" },
+            _ => null,
         };
-        if (allowMultipleToolCalls == false) choice["disable_parallel_tool_use"] = true;
+        if (allowMultipleToolCalls != false) return choice;
+        // disable_parallel_tool_use 只能挂在 tool_choice 里；auto 模式下借此承载并行限制。
+        choice ??= new JsonObject { ["type"] = "auto" };
+        choice["disable_parallel_tool_use"] = true;
         return choice;
     }
 

@@ -88,6 +88,15 @@ internal sealed class FakeAnthropicProvider : IDisposable
         lock (_gate) _measuring = true;
     }
 
+    /// <summary>
+    /// 模拟上游缓存过期：只丢掉可复用的前缀，保留请求历史，后续请求仍按新前缀重新建立缓存。
+    /// 用来区分「首调冷、同回合第二次热」与「前缀被重写导致的整段失配」。
+    /// </summary>
+    public void ExpireCache()
+    {
+        lock (_gate) _prefixes.Clear();
+    }
+
     /// <summary>只统计测量窗口内的主对话请求：带工具定义、路径以 /v1/messages 结尾。</summary>
     public IReadOnlyList<FakeRequest> ConversationRequests(string ns) =>
         Requests.Where(r => r.Measured && r.Namespace == ns && r.ToolCount > 0 &&
@@ -155,6 +164,12 @@ internal sealed class FakeAnthropicProvider : IDisposable
         string body;
         using (var reader = new StreamReader(request.InputStream, Encoding.UTF8))
             body = await reader.ReadToEndAsync().ConfigureAwait(false);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in request.Headers.AllKeys)
+        {
+            if (key is null) continue;
+            headers[key] = request.Headers[key] ?? "";
+        }
 
         if (path.EndsWith("/responses", StringComparison.Ordinal))
         {
@@ -243,7 +258,7 @@ internal sealed class FakeAnthropicProvider : IDisposable
             // prompt_tokens / cached_prompt_tokens 同义）。桥的 Anthropic 门面把「未命中」部分
             // 映射到 input_tokens、命中映射到 cache_read_input_tokens；两者相加才是完整 prompt。
             _requests.Add(new FakeRequest(ns, path, hasTools, toolCount, cacheBlocks,
-                promptTokens, cachedTokens, inputTokens, canonical, _measuring));
+                promptTokens, cachedTokens, inputTokens, canonical, _measuring, headers));
         }
 
         var stream = root.TryGetProperty("stream", out var streamNode) && streamNode.ValueKind == JsonValueKind.True;
@@ -547,7 +562,9 @@ internal sealed record FakeRequest(
     /// <summary>桥的 Anthropic 门面发给客户端的 input_tokens（未命中部分）。</summary>
     int FacadeInputTokens,
     string Canonical,
-    bool Measured)
+    bool Measured,
+    /// <summary>客户端实际发来的请求头（大小写不敏感）；用于对标 Grok Build 的会话头。</summary>
+    IReadOnlyDictionary<string, string> Headers)
 {
     public double HitRate => PromptTokens == 0 ? 0 : (double)CachedTokens / PromptTokens;
 }

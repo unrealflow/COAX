@@ -190,7 +190,7 @@ public sealed class SuperagentTools
                 "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
                 "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
             AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
-                "新建自动化作业（默认 enabled=true、channels=[] 即全部默认渠道）。scheduleKind=cron 时 cron 必填 " +
+                "新建自动化作业（默认 enabled=true、channels=[] 即不推送；传 \"*\" / \"@all\" 表示全部启用渠道）。scheduleKind=cron 时 cron 必填 " +
                 "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。" +
                 "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的 Primary 回合，仅 turn）；" +
                 "channels 指定飞书渠道名；script 是脚本路径（@all 作业必须是绝对路径），input=none/primaryOutput，" +
@@ -830,7 +830,7 @@ public sealed class SuperagentTools
             return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         }
 
-        // 渠道：去空白、去重（大小写不敏感）；空数组沿用「全部默认渠道」语义。
+        // 渠道：去空白、去重（大小写不敏感）；空数组 = 不推送，"*"/"@all" = 全部启用渠道。
         var cleanChannels = channels?
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .Select(c => c.Trim())
