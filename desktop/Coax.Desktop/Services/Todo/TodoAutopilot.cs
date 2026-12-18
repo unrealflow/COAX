@@ -1303,7 +1303,10 @@ public sealed class TodoAutopilot : IAsyncDisposable
         };
     }
 
-    /// <summary>todo_complete：宿主执行检查项 / 复核证据后才算完成。</summary>
+    /// <summary>
+    /// todo_complete：宿主执行检查项 / 复核证据后才算完成。
+    /// 除 Pending / Cancelled 外都接受上报（含 Paused / Blocked / Failed），复核通过才转 Done。
+    /// </summary>
     public async Task<JsonObject> CompleteToolAsync(string id, string? summary, string? handoff,
         IReadOnlyList<TodoEvidence> evidence, CancellationToken ct)
     {
@@ -1312,9 +1315,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
         var settings = _settings();
         if (item.Status == TodoStatus.Done)
             return new JsonObject { ["ok"] = true, ["alreadyDone"] = true, ["id"] = id };
-        if (ActiveIdMismatch(id) is { } gate) return gate;
-        if (item.Status != TodoStatus.Running)
-            return Error("TODO_NOT_ACTIVE", "该条目不是当前进行中的 TODO，宿主不接受自报完成");
+        // 状态闸门是黑名单：Pending（还没认领）与 Cancelled（用户撤销）之外都接受，
+        // 包括 Paused / Blocked / Failed——它们的活可能已经做完，只是没走完上报。
+        // 也因此不再要求「当前进行中的就是这一条」：证据复核仍会拦住没真做完的项。
+        if (item.Status is TodoStatus.Pending or TodoStatus.Cancelled)
+            return Error("TODO_NOT_ACTIVE",
+                $"该条目状态（{item.Status}）不接受自报完成：待做项要先认领，已取消的项已作废");
 
         var verification = await _verifier.VerifyAsync(item, evidence, ct).ConfigureAwait(false);
         if (!verification.Passed)
@@ -1398,7 +1404,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     /// <summary>
     /// <c>chatacp-todo</c> 端点的统一入口（由 <c>McpToolSurface</c> 转发）：解析参数并调用上面的工具实现。
-    /// 写工具只对「当前进行中的条目」生效（§22.1 单 token 模型下的兜底）。
+    /// 写工具默认只对「当前进行中的条目」生效（§22.1 单 token 模型下的兜底）；
+    /// <c>todo_complete</c> 例外，除 Pending / Cancelled 外都接受（见 <see cref="CompleteToolAsync"/>）。
     /// </summary>
     public Task<JsonObject> McpAsync(string name, JsonObject args, string caller, CancellationToken ct)
     {

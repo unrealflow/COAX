@@ -531,7 +531,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("id", "string", "TODO id", true),
                 ("text", "string", "进展或决策正文", true),
                 ("addAsTodo", "boolean", "另建一条 agent 建议条目（人可在面板里删除）", false))),
-            ("todo_complete", "自报完成；宿主会真的执行检查项 / 复核证据，未通过不计完成。仅当前进行中的项。", Schema(
+            ("todo_complete", "自报完成；宿主会真的执行检查项 / 复核证据，未通过不计完成。进行中 / 已暂停 / 已阻塞 / 失败的项都可以上报；待做与已取消的项不接受。", Schema(
                 ("id", "string", "TODO id", true),
                 ("summary", "string", "一句话总结", false),
                 ("handoff", "string", "交给下一项的交接说明", false),
