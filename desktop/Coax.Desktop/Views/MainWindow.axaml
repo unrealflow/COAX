@@ -3707,7 +3707,7 @@
                         Command="{Binding ToggleComputerUseConsentCommand}" />
               </Grid>
               <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,4"
-                         Text="「计算机操作」直接复用 dsh 桌面版的 cua-mcp（同一个 stdio MCP server，工具为 cua_get_api_reference / cua_run_code / cua_reset），不额外安装第二套输入与截图工具；原生助手用安装目录里已编译的 dsh-cua-windows.exe。默认开启：装好桌面版即可用，agent 可通过程序操作本机鼠标键盘与应用（会话级、绑定当前工作区）；关掉会写回 agents.json，切换会重启当前会话。" />
+                         Text="「计算机操作」直接复用 dsh 桌面版的 cua-mcp（工具为 cua_get_api_reference / cua_run_code / cua_reset），不额外安装第二套输入与截图工具；原生助手用安装目录里已编译的 dsh-cua-windows.exe。COAX 通过 Coax.AcpHost 的 HTTP 端点按需中转启动 dsh-cua：会话建立时不占进程，dsh 更新器可直接结束它，下次真正调用时再拉起。默认开启：装好桌面版即可用，agent 可通过程序操作本机鼠标键盘与应用（会话级、绑定当前工作区）；关掉会写回 agents.json，切换会重启当前会话。" />
               <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                 <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="终端命令历史" />
                 <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ShellIntegrationText}"
@@ -4400,56 +4400,49 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:SessionListItem">
                 <!-- nx `.history-row{border-radius:8px}` + `.history-dot{7×7;fg 18%}`；
-                     active = accent 14% 底 + ok 点（3px ok 16% 光环）。 -->
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto">
+                     active = accent 14% 底 + ok 点（3px ok 16% 光环）。
+                     行内只留标题（左键载入）；置顶 / 重命名 / 复制 / 续接 / 归档 / 删除全部收进右键菜单，
+                     不再占用标题宽度。 -->
+                <Grid ColumnDefinitions="Auto,*">
                   <Ellipse Grid.Column="0" Classes="historyDot" Classes.active="{Binding IsActive}" />
                   <Button Grid.Column="1" Classes="rowBtn historyRow" Classes.active="{Binding IsActive}"
                           AutomationProperties.AutomationId="{Binding SessionId, StringFormat='session:{0}'}"
+                          ToolTip.Tip="{Binding Title}"
                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LoadSessionCommand}"
                           CommandParameter="{Binding}">
+                    <Button.ContextFlyout>
+                      <MenuFlyout>
+                        <MenuItem Header="{Binding PinTip}"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).TogglePinSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="重命名…"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestRenameSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="复制会话 ID"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopySessionIdCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="免重放续接（只装载上下文）"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ResumeSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                        <Separator />
+                        <MenuItem Header="归档（从列表收起）" IsVisible="{Binding !IsArchived}"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ArchiveSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="取消归档" IsVisible="{Binding IsArchived}"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UnarchiveSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                        <Separator />
+                        <MenuItem Header="删除会话…"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestDeleteSessionCommand}"
+                                  CommandParameter="{Binding}" />
+                      </MenuFlyout>
+                    </Button.ContextFlyout>
                     <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
                       <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource CoaxFsChrome}"
                                  TextTrimming="CharacterEllipsis" />
                       <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
                       <TextBlock Classes="toolKind" Text="{Binding SessionId}" />
                     </StackPanel>
-                  </Button>
-                  <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="{Binding PinTip}"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).TogglePinSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <TextBlock Text="{Binding PinGlyph}" FontSize="13" />
-                  </Button>
-                  <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="重命名会话"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestRenameSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconFilePen}" Width="13" Height="13" />
-                  </Button>
-                  <Button Grid.Column="4" Classes="iconBtn" ToolTip.Tip="删除会话"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestDeleteSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconTrash2}" Width="13" Height="13" />
-                  </Button>
-                  <Button Grid.Column="5" Classes="iconBtn" ToolTip.Tip="复制会话 ID"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopySessionIdCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconCopy}" Width="13" Height="13" />
-                  </Button>
-                  <Button Grid.Column="6" Classes="iconBtn" ToolTip.Tip="归档会话（仅从列表收起）"
-                          IsVisible="{Binding !IsArchived}"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ArchiveSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconArchive}" Width="13" Height="13" />
-                  </Button>
-                  <Button Grid.Column="6" Classes="iconBtn" ToolTip.Tip="取消归档"
-                          IsVisible="{Binding IsArchived}"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UnarchiveSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" Width="13" Height="13" />
-                  </Button>
-                  <Button Grid.Column="7" Classes="iconBtn" ToolTip.Tip="免重放续接（只装载上下文）"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ResumeSessionCommand}"
-                          CommandParameter="{Binding}">
-                    <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" Width="13" Height="13" />
                   </Button>
                 </Grid>
               </DataTemplate>

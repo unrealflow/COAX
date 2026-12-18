@@ -80,7 +80,14 @@ public sealed class TranscriptSelection
     public static bool PointerSelecting { get; private set; }
 
     /// <summary>当前是否有非空选区（探针与菜单启用态共用）。</summary>
-    public bool HasSelection => _targets.Any(t => t.GetSelectedText().Length > 0);
+    public bool HasSelection
+    {
+        get
+        {
+            CollectTargets();
+            return _targets.Any(t => t.GetSelectedText().Length > 0);
+        }
+    }
 
     /// <summary>探针：滚动条按下后这里必须保持 false。</summary>
     internal bool DraggingForProbe => _dragging;

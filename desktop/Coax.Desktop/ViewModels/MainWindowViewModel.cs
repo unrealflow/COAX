@@ -150,9 +150,11 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
 
     public string PinTip => IsPinned ? "取消置顶" : "置顶";
 
-    /// <summary>副标题：消息数 · 模型 · agent 预设 · 时间（ChatACP historyList 的同序摘要）。</summary>
+    /// <summary>副标题：置顶标记 · 消息数 · 模型 · agent 预设 · 时间（ChatACP historyList 的同序摘要）。</summary>
     public string MetaText => string.Join(" · ", new[]
     {
+        // 行内不再有置顶按钮，置顶状态（★）落在副标题里，不占标题宽度。
+        IsPinned ? "★ 置顶" : "",
         Messages is { } count ? $"{count} 条" : "? 条",
         ModelId ?? "",
         AgentName ?? "",

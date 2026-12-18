@@ -378,12 +378,17 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     public void ClearSelection()
     {
-        if (!HasSelection) return;
+        if (_selAnchorBlock == 0 && _selFocusBlock == 0 && _selAnchorChar == 0 && _selFocusChar == 0) return;
+        ResetSelectionState();
+        InvalidateVisual();
+    }
+
+    private void ResetSelectionState()
+    {
         _selAnchorBlock = 0;
         _selFocusBlock = 0;
         _selAnchorChar = 0;
         _selFocusChar = 0;
-        InvalidateVisual();
     }
 
     public void SelectAll()
@@ -400,6 +405,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         if (!HasSelection) return "";
         var (first, firstChar, last, lastChar) = SelectionRange();
+        if (first < 0 || last < first || last >= _entries.Count) return "";
         var parts = new List<string>();
         SelectionEntry? lastTable = null;
         for (var i = first; i <= last; i++)
@@ -464,8 +470,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return rect;
     }
 
-    internal bool HasSelection =>
-        _selAnchorBlock != _selFocusBlock || _selAnchorChar != _selFocusChar;
+    internal bool HasSelection
+    {
+        get
+        {
+            if (_entries.Count == 0) return false;
+            var (first, firstChar, last, lastChar) = SelectionRange();
+            return first != last || firstChar != lastChar;
+        }
+    }
 
     internal bool IsLinkHit(Point hostPoint)
     {
@@ -576,6 +589,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _plainText = "";
         _plainDirty = true;
         _entryCache.Clear();
+        ResetSelectionState();
         _builtText = "";
     }
 
@@ -705,6 +719,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void BuildProgressive(int start, int generation, CancellationToken ct, string text)
     {
+        ClearSelection();
         var index = start;
         UiWorkScheduler.Ui.Post(UiWorkTier.Background, () =>
         {
@@ -1001,12 +1016,16 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private (int first, int firstChar, int last, int lastChar) SelectionRange()
     {
-        var a = _selAnchorBlock;
-        var b = _selFocusBlock;
-        if (a < b) return (a, _selAnchorChar, b, _selFocusChar);
-        if (a > b) return (b, _selFocusChar, a, _selAnchorChar);
-        var start = Math.Min(_selAnchorChar, _selFocusChar);
-        var end = Math.Max(_selAnchorChar, _selFocusChar);
+        var count = _entries.Count;
+        if (count == 0) return (0, 0, 0, 0);
+        var a = Math.Clamp(_selAnchorBlock, 0, count - 1);
+        var b = Math.Clamp(_selFocusBlock, 0, count - 1);
+        var anchorChar = Math.Clamp(_selAnchorChar, 0, _entries[a].Length);
+        var focusChar = Math.Clamp(_selFocusChar, 0, _entries[b].Length);
+        if (a < b) return (a, anchorChar, b, focusChar);
+        if (a > b) return (b, focusChar, a, anchorChar);
+        var start = Math.Min(anchorChar, focusChar);
+        var end = Math.Max(anchorChar, focusChar);
         return (a, start, a, end);
     }
 
