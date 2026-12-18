@@ -55,8 +55,8 @@
 }
 ```
 
-对应脚本 `scripts/automation/primary-output.ps1` 从 `CHATACP_PRIMARY_OUTPUT_FILE` / `CHATACP_PRIMARY_OUTPUT` / stdin
-读取 Primary 输出，落盘到 `.chatacp/validation/primary-output/`；ChatACP 在脚本成功后按 `channels` 推卡片。
+对应脚本 `scripts/automation/primary-output.ps1` 从 `CHATACP_PRIMARY_OUTPUT_FILE` / `CHATACP_PRIMARY_OUTPUT` 
+读取 Primary 输出（两者都没有时按空输出落盘，2026-12-18 起不再读 stdin），落盘到 `.chatacp/validation/primary-output/`；ChatACP 在脚本成功后按 `channels` 推卡片。
 
 COAX 采用同样的语义字段：`trigger=turn`、`input=primaryOutput`、`channels`、`enabled`，`script` 作为可选步骤。
 一处必要差异：ChatACP 的脚本路径相对当前工作区；COAX 的任务 1 跨所有工作区触发，脚本的 cwd 随触发工作区变化，

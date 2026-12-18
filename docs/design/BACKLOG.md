@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2026-12-18（归档自动化 Super 目标、飞书推送、内存峰值与样式帧归因四篇设计文档，残项转验收缺口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2026-12-18（归档自动化 Super 目标、飞书推送、内存峰值与样式帧归因、Grok leader 未使用会话关闭五篇设计文档，残项转验收缺口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -157,11 +157,33 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | S3 长跑 | 8 h 单次 → 3 天连续 mock 回放，`privPeak` 与区间 `privMax` ≤500 MB | 未开始：已有 30 分钟现场口径 325 MB、1,200 s 319/325 MB |
 | S4 验收 | 用户无感逐项对照与截图；`md-cards` 探针 4/5、`source-control` 不完整、`panes` 挂起、`plain-long` 831 s 提前退出 | 部分完成，余项见 §3 |
 
+## 2.17 Grok leader 未使用会话关闭（2026-12-18 归档）
+
+来源：`done/2026-12-18-grok-leader-close-unused-sessions.md`。关闭页签 / 重启 / 回收 / 启动失败回滚 / 删除 / 关窗退出已接入 `session/close`（单次 1500 ms，关窗按工作区与会话并行），`CanClose` 以 claim 文件判定属主。已落地验收：`build.ps1 -Dev -Fast` 0/0、定向单测 23 通过、Spike r3 `R3-LEADER-CLOSE-*` PASS。剩余：
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| P2 崩溃孤儿兜底清扫 | §5.6：读 leader `x.ai/sessions/list` 对「有 claim 且已 released / 属主 pid 已死、无外来活 takeover」的 resident 会话提供手动清扫入口（复用 `GrokLeaderControl`，无 claim 只列提示，不在启动时自动跑） | 未实现 |
+| 视图模型层生命周期单测 | §7.1：关闭页签 / 回收 / 重启 / 退出并行 close 的顺序与 `CanClose=false` 跳过、删除流，目前靠代码走查与单测契约覆盖 | 待补 |
+
+## 2.18 跨领域架构评审与缺陷排查（2026-12-18）
+
+来源：`todo/2026-12-18-cross-domain-architecture-review.md`。只优化已有功能、不新增功能；本轮仅文档，未实现、未运行构建 / 测试 / 探针。按路线图分 B0–B4，验收证据与逐条机制见该文 §4、§5；含 UI 布局、设计与易用性专栏（§2.8、§2.9、§3.10、§4.7，缺陷 X-01…X-15）。
+
+| 批次 | 条目 | 改动要点 | 验收方式 | 状态 |
+|---|---|---|---|---|
+| B0 | S-01、S-02、P-01、S-03、C-16、C-17 | 授权门禁、破坏性命令、共享配置原子写、默认拒绝的权限选择器、`SendAsync` 原子回合槽与 `DrainQueueAsync` 单飞 | 单测（`Destructive` 未审批被拒、并发发送 / 排空、损坏隔离）+ `superagent` / `automation-super` 探针 + 审计日志 | 未开始 |
+| B1 | S-04~S-15、P-02~P-06 | 本地信任边界（`LocalEndpointPolicy`、`WorkspacePolicy`、BrowserCdp / OSC 策略）与 `PersistStore` 统一 | 拒绝路径单测 + 故障注入 + 既有探针 | 未开始 |
+| B2 | C-01~C-10、C-16~C-25、T-01~T-03、X-03、X-04、X-06 | 会话正确性与生命周期、队列锁外 IO / 封口释放、休眠回收、终端阻塞消除；设置面板分节 / 过滤 / 开关语义与键名收口、快捷键清单与命令面板键位、TODO / 自动化 / 通知渠道删除确认 | 多会话与生命周期单测 + `probe.ps1 shot fold -Full` + Spike `r2`（推送前全量）+ 终端长跑 + 设置卡截图 / 快捷键单测 / 删除确认回归 | 未开始 |
+| B3 | C-11、C-12、C-14、C-15、C-26~C-28、T-04、T-05、S-16、U-07~U-20、X-01、X-02、X-05、X-07、X-08、X-14、X-15 | 热路径性能、UI 渲染（释放 / 选区 / 流式表格 / 隐藏重建 / 布局缓存）与调度器边界；入口清单与术语统一、空态去内部术语、ToolTip 与左栏过滤、上下文用量键盘可达、诊断事实折叠 | 单测 + 内存读数对照 + 流式分配 / 长会话采样 + `fold` 全量 + AOT 终端场景 + 文案 grep 与截图对照 | 未开始 |
+| B4 | U-01~U-06、3.2 组合根、3.3 拆分、3.9 契约、X-09~X-13 | 探针隔离、参数表、事件生命周期、可访问性、desktop / server 契约测试；焦点环 `:focus-visible`、主树名称补全与 `AutomationId`、字号与令牌收口、`noMotion` 覆盖 | AOT 对照 + 探针全量 + 读屏验收 + 键盘 / 读屏走查 | 未开始 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|
 | Primary 飞书推送 / 渠道管理单测与探针 | `done/2026-12-17-feishu-notification-channels-schedule.md` §9.1 / §9.2 | 补齐 6 组单测与 `automation` / `channels` / `mainpanel` 探针场景 | 待补 |
+| Grok leader 未使用会话关闭真机矩阵 | `done/2026-12-18-grok-leader-close-unused-sessions.md` §7.2 | 真实 `grok agent leader` 上逐项验证：关闭页签 / 重启 / 回收后恢复 / 退出（leader pid 不变、耗时增量）/ 接管 / 跨宿主保护 / 历史恢复 / 删除 / cua 子进程退出 / 失败回滚；以 `_x.ai/sessions/list` 的 `resident` 与进程表为证 | 待取证 |
 | 渠道面板真实宿主目视、三工作区各一张卡片、21:00 / 10:00 到点翻转任务 1 | 同文 §9.2 / §9.3 | 真实宿主与到点证据 | 待取证 |
 | 整档内存对账剩余 4 点、B6 UI churn 拆解、8 h × 3 天 mock 长跑 | `done/2026-12-16-memory-peak-500mb-todo.md` §8 / `done/2026-12-17-style-frame-attribution-todo.md` §7.4 | 按两文口径补读数 | 待补 |
 | `panes` 卡死、`md-cards` viewer tables=2 竞态、`plain-long` 831 s 提前退出、Avalonia 补丁上游提交 | `done/2026-12-17-style-frame-attribution-todo.md` §7.4 | 定位并决定修复或记录；补丁提交上游 | 待查 / 待提交 |

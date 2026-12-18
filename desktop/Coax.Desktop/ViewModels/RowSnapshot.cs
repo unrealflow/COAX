@@ -13,6 +13,8 @@ public enum RowSnapshotKind
     System,
     Log,
     Error,
+    /// <summary>自动化运行事件（对齐 ChatACP validation-event 行）。</summary>
+    Automation,
     /// <summary>Grok 上下文压缩卡（auto_compact_completed + 磁盘 checkpoint 摘要）。</summary>
     Compaction,
 }
@@ -64,6 +66,8 @@ public sealed record RowSnapshot
     public IReadOnlyList<ImageRefSnapshot> Images { get; init; } = [];
     public IReadOnlyList<PlanEntrySnapshot> PlanEntries { get; init; } = [];
     public string Category { get; init; } = "event";
+    /// <summary>自动化事件级别（success / error / warn / info）。</summary>
+    public string Level { get; init; } = "info";
 
     /// <summary>本行正文的字符量（与 <see cref="TranscriptRow.EstimatedChars"/> 同口径，供行预算使用）。</summary>
     public int Chars { get; init; }
@@ -88,6 +92,7 @@ public sealed record RowSnapshot
             PlanEntries.Select(p => new PlanEntryViewModel(p.Content, p.Status, p.Priority))),
         RowSnapshotKind.Log => new LogRow(Text, Category),
         RowSnapshotKind.Error => new ErrorRow(Text),
+        RowSnapshotKind.Automation => new AutomationEventRow(Text, Level),
         RowSnapshotKind.Compaction => new CompactionRow(
             TokensBefore >= 0 ? TokensBefore : null,
             TokensAfter >= 0 ? TokensAfter : null,

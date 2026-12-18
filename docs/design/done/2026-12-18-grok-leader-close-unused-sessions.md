@@ -1,6 +1,6 @@
 # Grok Leader 未使用会话关闭（COAX 设计）
 
-日期：2026-12-18 · 状态：设计待实现（todo）· 适用：COAX 桌面端与 `ChatACP.WorkerServer.Core` 的 grok leader 通道
+日期：2026-12-18 · 状态：已完成（2026-12-18 归档）· 适用：COAX 桌面端与 `ChatACP.WorkerServer.Core` 的 grok leader 通道
 
 > 配套文档：`D:\SDK\ChatACP\docs\design\2026-12-18-grok-leader-close-unused-sessions.md`（ChatACP 侧同题设计）。
 > 两个宿主共用 `~/.chatacp/grok-leader/sessions/*.json` 归属声明与同一台 `grok agent leader`，判定规则保持一致。
@@ -251,3 +251,13 @@ public static class GrokLeaderControl
 | `desktop/Coax.Acp/Leader/GrokLeaderControl.cs`（新增，可选） | 临时控制连接：发现 → register → initialize → `session/close` → disconnect |
 | `desktop/Coax.Desktop.Tests` / `Coax.Spike` | `CanClose`、`CloseSessionAsync`、生命周期场景用例 |
 | `docs/design/README.md` | todo 索引登记本文（实现完成后移入 `done/`） |
+
+## 10. 验收记录（2026-12-18 归档）
+
+| 项 | 结果 |
+|---|---|
+| 编译 | `build.ps1 -Dev -Fast` 0 warning / 0 error |
+| 定向单测 | `LeaderSessionCloseTests` / `ViewModelUiLiteralTests` / `ViewModelDependencyTests` 共 23 通过、0 失败（含 `CanClose` 矩阵、`ParseCloseOutcome`、`CloseSessionAsync` 线缆桩：参数与 `session/close` 方法、`closed` / `notResident` / `superseded`、`_meta` 回退、`success=false` / JSON-RPC 错误 / 超时 / 发送失败、stdio 与 leader 丢失返回 `skipped`） |
+| Spike r3 | 新增 `R3-LEADER-CLOSE-*`：`R3-LEADER-CLOSE-TIMEOUT`（1500）、`NOCLAIM`、`OTHER-LIVE`、`SELF`、`OTHER-DEAD`、`RELEASED`、`FOREIGN-TAKEOVER`、`PARSE` 全部 PASS，r3 整体 PASS |
+| 实现口径 | 关闭顺序 close（1500 ms）→ `ReleaseLeaderSession` → `StopAsync` → `DisposeAsync`；关窗由 `ShutdownAllAsync` 并行工作区、`ShutdownWorkspaceAsync` 并行会话，close 阶段总上限约 1.5 s（未另设 2.5 s 聚合令牌）；失败回滚只关闭 `loadSessionId == null` 且已有 sessionId 的本次新建会话；删除走临时控制连接 `GrokLeaderControl.CloseRemoteAsync` |
+| 未验证（转 BACKLOG 验收缺口） | §7.2 真机矩阵（关闭页签 / 重启 / 回收恢复 / 退出 / 接管 / 跨宿主保护 / 历史恢复 / 删除 / cua 子进程 / 失败回滚）未在真实 `grok agent leader` 上执行；§7.1 视图模型层生命周期顺序与并行关闭无专门单测（由 `CanClose`、`CloseSessionAsync`、Spike 契约与代码走查覆盖）；§5.6 崩溃孤儿兜底清扫（P2）未实现 |

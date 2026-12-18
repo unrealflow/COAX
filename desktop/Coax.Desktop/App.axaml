@@ -942,5 +942,16 @@
       </Border>
     </DataTemplate>
 
+    <!-- 自动化运行事件（对齐 ChatACP .validation-event：11.5px 弱化正文 + 2px 级别色条） -->
+    <DataTemplate x:DataType="vm:AutomationEventRow">
+      <Border Classes="automationEvent"
+              Classes.success="{Binding IsSuccess}"
+              Classes.error="{Binding IsError}"
+              Classes.warn="{Binding IsWarn}"
+              Classes.info="{Binding IsInfo}">
+        <TextBlock Classes="automationEventText" Text="{Binding Text}" TextWrapping="Wrap" />
+      </Border>
+    </DataTemplate>
+
   </Application.DataTemplates>
 </Application>

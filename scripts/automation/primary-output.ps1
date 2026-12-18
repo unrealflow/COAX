@@ -1,8 +1,8 @@
 # ChatACP Automation — Primary 输出落盘脚本
-# 输入（三选一，按优先级）：
+# 输入（二选一，按优先级）：
 #   1. $env:CHATACP_PRIMARY_OUTPUT_FILE  临时输入文件路径
 #   2. $env:CHATACP_PRIMARY_OUTPUT      内联文本（小输出）
-#   3. stdin                             管道输入
+# 两者都没有时按空输出落盘，不读取 stdin。
 # 输出：.chatacp/validation/primary-output/<timestamp>.md + last.md + index.ndjson
 
 $ErrorActionPreference = 'Stop'
@@ -11,15 +11,12 @@ $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $outDir = Join-Path $root '.chatacp\validation\primary-output'
 [System.IO.Directory]::CreateDirectory($outDir) | Out-Null
 
-$text = $null
+$text = ''
 if ($env:CHATACP_PRIMARY_OUTPUT_FILE -and (Test-Path -LiteralPath $env:CHATACP_PRIMARY_OUTPUT_FILE)) {
     $text = [System.IO.File]::ReadAllText($env:CHATACP_PRIMARY_OUTPUT_FILE, [System.Text.UTF8Encoding]::new($false))
 } elseif ($env:CHATACP_PRIMARY_OUTPUT) {
     $text = $env:CHATACP_PRIMARY_OUTPUT
-} else {
-    $text = [Console]::In.ReadToEnd()
 }
-if ($null -eq $text) { $text = '' }
 
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 $bytes = $utf8.GetByteCount($text)

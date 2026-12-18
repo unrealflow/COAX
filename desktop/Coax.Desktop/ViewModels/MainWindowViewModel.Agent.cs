@@ -8,6 +8,7 @@ using ChatACP.WorkerServer.Core.Text;
 using ChatACP.WorkerServer.Core.Workers;
 using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
+using Coax.Acp.Leader;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
@@ -757,6 +758,7 @@ public partial class MainWindowViewModel
         });
         old.ProcessLease?.Dispose();
         old.ProcessLease = null;
+        // 恢复成功：同一 sessionId 由新连接接管，旧连接只停不 close leader 会话（设计 2026-12-18 §0.4）。
         try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         Post(() =>
@@ -839,6 +841,8 @@ public partial class MainWindowViewModel
         victim.StatusState = "idle";
         // 回路绑的就是这条运行时：先中止，免得返工入口往已经停掉的进程里注入。
         state.ReviewLoop?.AbortIfSession(victim.LocalId, "会话已回收，复核回路中止");
+        // 不再使用该会话：先让 leader 卸载 resident actor，再释放归属（设计 2026-12-18 §5.3）。
+        await CloseLeaderSessionIfOwnedAsync(victim, "reclaim").ConfigureAwait(false);
         ReleaseLeaderSession(victim);
         victim.ProcessLease?.Dispose();
         victim.ProcessLease = null;
@@ -884,6 +888,7 @@ public partial class MainWindowViewModel
             });
             return;
         }
+        // 恢复路径走 session/load：失败回滚不关闭目标会话（设计 2026-12-18 §5.5）。
         await CreateSessionAsync(loadId, runtime.Title, replacing: runtime,
             workspace: runtime.Workspace ?? _state).ConfigureAwait(true);
         StartTrace.Mark($"session.rehydrate.end {runtime.LocalId}");
@@ -930,6 +935,9 @@ public partial class MainWindowViewModel
         var sessionId = runtime.Session!.SessionId;
         var store = _state.LeaderClaims;
         if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
+        // 标记本窗口已为该运行时发起归属登记：claim 尚未落盘时的关闭竞态据此允许关闭（§4.1）。
+        runtime.LeaderClaimed = true;
+        runtime.LeaderDetached = false;
         // session/load 后真实 cwd 可能与启动 cwd 不同（跨工作区交接）：claim 键必须跟它走，
         // 否则两个窗口各写一份 owner、同时驱动同一 leader 会话（审计 D-04）。
         var cwd = runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
@@ -1070,6 +1078,9 @@ public partial class MainWindowViewModel
     {
         var store = runtime.LeaderClaims;
         if (store is null) return;
+        // 被接管路径只脱离驱动、释放归属，永不向 leader 发 session/close（设计 2026-12-18 §0.4）。
+        runtime.LeaderDetached = true;
+        runtime.LeaderClaimed = false;
         runtime.LeaderClaims = null;
         runtime.LeaderClaimWatch?.Dispose();
         runtime.LeaderClaimWatch = null;
@@ -1102,6 +1113,7 @@ public partial class MainWindowViewModel
         var sessionId = runtime.Session!.SessionId;
         var store = runtime.LeaderClaims ?? _state.LeaderClaims;
         runtime.LeaderClaims = null;
+        runtime.LeaderClaimed = false;
         if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
         // 按登记时的键释放（载入后的真实 cwd 可能与启动 cwd 不同）。
         var claimCwd = runtime.LeaderClaimCwd ?? runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
@@ -1111,6 +1123,105 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(StatusTip));
     }
 
+    /// <summary>
+    /// 本窗口不再使用某个 leader 会话时，让 leader 卸载 resident actor 并回收会话级子进程
+    /// （设计 2026-12-18 §5.2）：以 claim 文件判定属主，仅本窗口属主 / 无主 / 已释放 / 属主已死且无外来活
+    /// takeover 才发 session/close；随后调用方照常释放归属并停连接。幂等，从不抛出。
+    /// </summary>
+    private async Task<bool> CloseLeaderSessionIfOwnedAsync(SessionRuntime runtime, string reason)
+    {
+        if (runtime.LeaderClosed) return true;
+        if (runtime.LeaderDetached) return false;
+        var session = runtime.Session;
+        var sid = runtime.SessionId.Length > 0 ? runtime.SessionId : session?.SessionId ?? "";
+        if (session is null || string.IsNullOrEmpty(sid) || session.LeaderAddress is null) return false;
+        var store = runtime.LeaderClaims ?? runtime.Workspace?.LeaderClaims ?? _state.LeaderClaims;
+        var cwd = runtime.LeaderClaimCwd ?? session.LoadedCwd ?? session.Cwd;
+        if (store is not null)
+        {
+            var claim = store.Read(sid, cwd);
+            var allowed = claim is null ? runtime.LeaderClaimed : store.CanClose(sid, cwd);
+            if (!allowed)
+            {
+                AddLog($"[leader-close] sid={sid} skipped=not-owned reason={reason}", "agent");
+                StartTrace.Mark($"leader.close reason={reason} sid={sid} outcome=notOwned");
+                return false;
+            }
+        }
+        var started = Environment.TickCount64;
+        string outcome;
+        try { outcome = await session.CloseSessionAsync(GrokSession.LeaderCloseTimeoutMs).ConfigureAwait(false); }
+        catch (Exception) { outcome = "error"; }
+        runtime.LeaderClosed = true;
+        var ms = Environment.TickCount64 - started;
+        AddLog($"[leader-close] sid={sid} outcome={outcome} ms={ms} reason={reason}", "agent");
+        StartTrace.Mark($"leader.close reason={reason} sid={sid} outcome={outcome}");
+        return true;
+    }
+
+    /// <summary>删除无主常驻会话：经临时控制连接向 leader 发 session/close（设计 2026-12-18 §5.4）。</summary>
+    private async Task<string> CloseLeaderSessionRemotelyAsync(string sessionId, string cwd, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return "skipped";
+        var store = _state.LeaderClaims;
+        if (store is null || !store.CanClose(sessionId, cwd)) return "skipped-not-owned";
+        if (!Program.UseLeader || Program.UseMockAgent) return "skipped";
+        var started = Environment.TickCount64;
+        var outcome = await GrokLeaderControl.CloseRemoteAsync(sessionId, BuildLeaderControlOptions(),
+            GrokSession.LeaderCloseTimeoutMs).ConfigureAwait(false);
+        var ms = Environment.TickCount64 - started;
+        AddLog($"[leader-close] sid={sessionId} outcome={outcome} ms={ms} reason={reason}", "session");
+        StartTrace.Mark($"leader.close reason={reason} sid={sessionId} outcome={outcome}");
+        return outcome;
+    }
+
+    private static GrokLeaderControlOptions BuildLeaderControlOptions() => new()
+    {
+        ExecutablePath = Program.AgentPath,
+        LeaderPipe = Program.LeaderPipe,
+        LeaderSocket = Program.LeaderSocket,
+    };
+
+    /// <summary>关闭一个运行时的连接与归属（不碰页签 / 选中态）：先让 leader 关闭会话，再释放归属并停连接。</summary>
+    private async Task TeardownSessionRuntimeAsync(SessionRuntime runtime, WorkspaceState owner,
+        string closeReason, string abortReason)
+    {
+        // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
+        owner.ReviewLoop?.AbortIfSession(runtime.LocalId, abortReason);
+        // 关闭顺序：先 session/close（1500 ms 上限），再释放归属，再停连接（设计 2026-12-18 §5.2）。
+        await CloseLeaderSessionIfOwnedAsync(runtime, closeReason).ConfigureAwait(false);
+        ReleaseLeaderSession(runtime);
+        runtime.ProcessLease?.Dispose();
+        runtime.ProcessLease = null;
+        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
+        runtime.ClearPendingUpdates();
+        // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
+        runtime.ResetTranscript();
+    }
+
+    /// <summary>删除历史会话前关闭本窗口里打开的运行时（跨工作区按自有集合移除）。</summary>
+    private async Task CloseSessionRuntimeForDeleteAsync(SessionRuntime runtime)
+    {
+        var owner = runtime.Workspace ?? _state;
+        if (ReferenceEquals(owner, _state))
+        {
+            var tab = SessionTabs.FirstOrDefault(t => t.LocalId == runtime.LocalId)
+                      ?? new SessionTabRow(runtime.LocalId, runtime.TrajectoryTitle);
+            await CloseSessionTabAsync(tab).ConfigureAwait(true);
+            return;
+        }
+        if (owner.Sessions.Remove(runtime) && ReferenceEquals(owner.ActiveSession, runtime))
+            owner.ActiveSession = owner.Sessions.FirstOrDefault();
+        await TeardownSessionRuntimeAsync(runtime, owner, "delete", "SESSION_DELETED").ConfigureAwait(false);
+        await StopServicesIfIdleAsync(owner).ConfigureAwait(false);
+        await _ui.InvokeAsync(() =>
+        {
+            RefreshSessionTabsFor(owner);
+            Host?.NotifyChanged();
+        }).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 离场会话收下草稿、滚动与页头状态；切会话与切 Super 表面共用同一口径。
@@ -1383,16 +1494,7 @@ public partial class MainWindowViewModel
         _sessionRuntimes.Remove(runtime);
         // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
         var owner = runtime.Workspace ?? _state;
-        owner.ReviewLoop?.AbortIfSession(runtime.LocalId, "SESSION_CLOSED");
-        ReleaseLeaderSession(runtime);
-        runtime.ProcessLease?.Dispose();
-        runtime.ProcessLease = null;
-        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
-        runtime.ClearPendingUpdates();
-        // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
-        runtime.ResetTranscript();
+        await TeardownSessionRuntimeAsync(runtime, owner, "closeTab", "SESSION_CLOSED").ConfigureAwait(false);
         await StopServicesIfIdleAsync(owner).ConfigureAwait(true);
 
         Post(() =>
@@ -1740,6 +1842,8 @@ public partial class MainWindowViewModel
                 ClearGoalProjection(workspace);
             workspace.Sessions.Remove(old);
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;
+            // 旧运行时移出列表即不再使用：先让 leader 关闭，再释放归属与停连接（设计 2026-12-18 §5.3）。
+            await CloseLeaderSessionIfOwnedAsync(old, "restart").ConfigureAwait(true);
             ReleaseLeaderSession(old);
             try { await old.Session!.StopAsync().ConfigureAwait(true); }
             catch { /* 进程可能已退出 */ }

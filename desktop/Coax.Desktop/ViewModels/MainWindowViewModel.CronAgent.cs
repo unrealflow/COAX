@@ -113,4 +113,25 @@ public partial class MainWindowViewModel
         if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "回合失败", false);
         return new CronAgentResult(true, text, null, false);
     }
+
+    /// <summary>自动化运行事件写进会话流（UI 线程；对齐 ChatACP validationEvent 行）。</summary>
+    private void ApplyAutomationEvent(WorkspaceState state, AutomationEvent evt)
+    {
+        var runtime = FindAutomationSession(state, evt.SessionId);
+        if (runtime is null) return;
+        runtime.Rows.Add(new AutomationEventRow(evt.Message, evt.Level));
+    }
+
+    /// <summary>事件目标会话：优先按 turn 带来的 SessionId 定位（兼容 LocalId），找不到回落当前会话。</summary>
+    private static SessionRuntime? FindAutomationSession(WorkspaceState state, string? sessionId)
+    {
+        if (!string.IsNullOrEmpty(sessionId))
+        {
+            var matched = state.Sessions.FirstOrDefault(s =>
+                string.Equals(s.SessionId, sessionId, StringComparison.Ordinal)
+                || string.Equals(s.LocalId, sessionId, StringComparison.Ordinal));
+            if (matched is not null) return matched;
+        }
+        return state.ActiveSession;
+    }
 }

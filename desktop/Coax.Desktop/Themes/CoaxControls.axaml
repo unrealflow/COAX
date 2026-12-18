@@ -1995,6 +1995,31 @@
   <Style Selector="Window.noMotion ctl|CoaxIcon.stillMark">
     <Setter Property="IsVisible" Value="True" />
   </Style>
+
+  <!-- 自动化运行事件行（会话流内，对齐 ChatACP .validation-event）：
+       11.5px 弱化正文 + 左侧 2px 级别色条（success / error / warn / info）+ 紧凑 2px 间距。 -->
+  <Style Selector="Border.automationEvent">
+    <Setter Property="BorderThickness" Value="2,0,0,0" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="Margin" Value="0,2" />
+  </Style>
+  <Style Selector="Border.automationEvent.success">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Border.automationEvent.error">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.automationEvent.warn">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarn}" />
+  </Style>
+  <Style Selector="Border.automationEvent.info">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="TextBlock.automationEventText">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
 </Styles>
 
 

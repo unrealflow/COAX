@@ -22,7 +22,10 @@ public sealed record CronJob(
     string Trigger = "cron", string? Task = null, string? Script = null,
     string Input = "", IReadOnlyList<string>? Channels = null,
     bool RunAgent = false, string? AgentPrompt = null, int? AgentTimeoutMs = null,
-    CronJobAction? Action = null)
+    CronJobAction? Action = null,
+    // 运行态（对齐 ChatACP CronJobState.lastStatus / detail）：只留在进程内存里，
+    // 不写入 cron.json（ChatACP 重启后同样清空），由 SetJobState 触发刷新。
+    string? LastStatus = null, string? Detail = null)
 {
     /// <summary>脚本跑完后是否把日志路径交给 agent 分析（<see cref="CronAgentChannel"/>）。</summary>
     public bool HasAgentSegment => CronAgentPrompt.ShouldRun(RunAgent, AgentPrompt);
@@ -88,6 +91,14 @@ public sealed record CronSuperDispatch(CronSuperOutcome Outcome, string? Reason 
 
 /// <summary>一次被跳过的 cron 投递（F6：precheck 非零 / 错过宽限），供面板与日志展示。</summary>
 public sealed record CronSkipRecord(string JobId, string Workspace, string Reason, DateTimeOffset At);
+
+/// <summary>
+/// 自动化运行事件（对齐 ChatACP <c>validationEvent</c> 的 level + message）：
+/// level 取 <c>info</c> / <c>success</c> / <c>warn</c> / <c>error</c>；
+/// SessionId / TurnId 用来把事件贴回触发它的会话（定时作业为空 → 当前会话）。
+/// </summary>
+public sealed record AutomationEvent(CronJob Job, string Level, string Message,
+    string? SessionId = null, int? TurnId = null);
 
 /// <summary>auto-continue 判定结果；<see cref="Continue"/> 为 true 时 <see cref="Prompt"/> 是要重发的提示。</summary>
 public sealed record AutoContinueDecision(bool Continue, string? Prompt, string Reason);
@@ -222,6 +233,48 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>到点事件：谁订阅谁负责真正跑，服务本身只负责计时与重算 NextRun。</summary>
     public event Action<CronJob>? JobFired;
+
+    /// <summary>
+    /// 运行事件（脚本完成 / agent 段 / 推送结果 / 跳过）：订阅方负责写会话流；
+    /// 回调可能来自后台线程，订阅方自行回 UI 线程。
+    /// </summary>
+    public event Action<AutomationEvent>? EventRaised;
+
+    /// <summary>事件文案里的作业名：与卡片标题同口径（名称缺失用 id）。</summary>
+    private static string JobName(CronJob job) => string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
+
+    /// <summary>发一条运行事件（对齐 ChatACP <c>validationEvent</c>）；订阅方异常不影响作业执行。</summary>
+    private void Emit(CronJob job, string level, string message, string? sessionId = null, int? turnId = null)
+    {
+        try { EventRaised?.Invoke(new AutomationEvent(job, level, message, sessionId, turnId)); }
+        catch (Exception ex) { _log?.Invoke($"[automation] 事件回调异常：{ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// 更新作业的运行态（lastStatus / detail，对齐 ChatACP <c>emitStateChange</c>）：
+    /// 只改内存共享表，不落盘；更新后通知面板刷新。
+    /// </summary>
+    private static CronJob SetJobState(CronJob job, string? status, string? detail = null, bool keepDetail = false)
+    {
+        CronJob updated;
+        lock (CronGate)
+        {
+            EnsureCronLoadedLocked();
+            var target = Normalize(job.Workspace);
+            var index = CronJobs.FindIndex(j => j.Id == job.Id
+                && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return job with { LastStatus = status, Detail = keepDetail ? job.Detail : detail };
+            var current = CronJobs[index];
+            updated = current with
+            {
+                LastStatus = status,
+                Detail = keepDetail ? current.Detail : detail,
+            };
+            CronJobs[index] = updated;
+        }
+        NotifyShared();
+        return updated;
+    }
 
     /// <summary>
     /// agent 段通道：由窗口注入（把提示词投给本工作区的会话，等回合结束取最终回答）。
@@ -639,7 +692,7 @@ public sealed class AutomationService : IAsyncDisposable
     private const int LastPrimaryOutputMax = 200_000;
     private PrimaryTurnOutput? _lastPrimaryOutput;
     private readonly SemaphoreSlim _turnGate = new(1, 1);
-    private readonly ConcurrentDictionary<string, byte> _runningTurnJobs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _runningJobs = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 手动「直接运行」turn 作业时取脚本正文的来源：参数是作业目标工作区（含 <c>@all</c>）。
@@ -689,6 +742,7 @@ public sealed class AutomationService : IAsyncDisposable
                 catch (Exception ex)
                 {
                     _log?.Invoke($"[automation] turn 作业 {job.Id} 异常：{ex.GetType().Name}");
+                    Emit(job, "error", $"任务 {JobName(job)}: turn 触发失败 — {ex.Message}", sessionId, turnId);
                 }
             }
         }
@@ -770,15 +824,30 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>cron 到点的脚本作业；<c>input=primaryOutput</c> 时喂最近一次 Primary 输出。</summary>
-    public Task ExecuteCronJobAsync(CronJob job)
+    public async Task ExecuteCronJobAsync(CronJob job)
     {
         if (job.Action is { } action)
         {
             ApplyJobAction(job, action);
-            return Task.CompletedTask;
+            return;
         }
-        var primary = job.EffectiveInput == "primaryOutput" ? LastPrimaryOutput?.Text : null;
-        return ExecuteJobAsync(job, primary, null, null);
+        var key = job.Id + "|" + Normalize(job.Workspace);
+        if (!_runningJobs.TryAdd(key, 0))
+        {
+            _log?.Invoke($"[automation] cron 作业 {job.Id} 上一次仍在运行，跳过本次触发");
+            Emit(job, "warn", $"任务 {JobName(job)}: 上一次仍在运行，跳过本次触发");
+            return;
+        }
+        try
+        {
+            SetJobState(job, "running");
+            var primary = job.EffectiveInput == "primaryOutput" ? LastPrimaryOutput?.Text : null;
+            await ExecuteJobAsync(job, primary, null, null).ConfigureAwait(false);
+        }
+        finally
+        {
+            _runningJobs.TryRemove(key, out _);
+        }
     }
 
     /// <summary>
@@ -789,9 +858,10 @@ public sealed class AutomationService : IAsyncDisposable
         string? agentName = null, bool fallbackInput = false, bool allowAutoFix = true)
     {
         var key = job.Id + "|" + Normalize(job.Workspace);
-        if (!_runningTurnJobs.TryAdd(key, 0))
+        if (!_runningJobs.TryAdd(key, 0))
         {
             _log?.Invoke($"[automation] turn 作业 {job.Id} 上一次仍在运行，跳过本次触发");
+            Emit(job, "warn", $"任务 {JobName(job)}: 上一次仍在运行，跳过本次触发", sessionId, turnId);
             return;
         }
         try
@@ -802,11 +872,11 @@ public sealed class AutomationService : IAsyncDisposable
         }
         finally
         {
-            _runningTurnJobs.TryRemove(key, out _);
+            _runningJobs.TryRemove(key, out _);
         }
     }
 
-    /// <summary>把一次 turn 触发的 lastRun 写回进程级共享表（与 cron / 手动触发同一字段）。</summary>
+    /// <summary>把一次 turn 触发的 lastRun 与 running 状态写回进程级共享表（与 cron / 手动触发同一字段）。</summary>
     private static void MarkJobRun(CronJob job)
     {
         lock (CronGate)
@@ -816,7 +886,12 @@ public sealed class AutomationService : IAsyncDisposable
             var index = CronJobs.FindIndex(j => j.Id == job.Id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return;
-            CronJobs[index] = CronJobs[index] with { LastRun = DateTimeOffset.Now };
+            CronJobs[index] = CronJobs[index] with
+            {
+                LastRun = DateTimeOffset.Now,
+                LastStatus = "running",
+                Detail = null,
+            };
             PersistLocked();
         }
         NotifyOwners();
@@ -913,6 +988,14 @@ public sealed class AutomationService : IAsyncDisposable
             return;
         }
 
+        // task 目标先在 tasks.json 里解析：找不到时对齐 ChatACP「无法解析目标」，
+        // 不进入 TaskRunner（它不会落验证日志，事件里也没法给出 exit 与日志路径）。
+        if (hasTask && !TaskTargetExists(job.Task))
+        {
+            await ResolveTargetFailedAsync(job, primaryText, turnId, sessionId, agentName).ConfigureAwait(false);
+            return;
+        }
+
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["CHATACP_JOB_ID"] = job.Id,
@@ -955,12 +1038,20 @@ public sealed class AutomationService : IAsyncDisposable
         }
 
         // ── agent 段（ChatACP cronScheduler runAgent）：脚本跑完后让 agent 看日志，卡片发它的结论 ──
+        // 普通 cron 作业进入 agent 段时不发脚本结果事件（ChatACP 同路径只走 agent 段的事件）。
         if (!job.IsTurn && job.RunAgent)
         {
             await RunAgentSegmentAsync(job, ok, result.LogPath, sessionId, turnId, result.DurationMs)
                 .ConfigureAwait(false);
             return;
         }
+
+        // 脚本结果写进作业状态与事件（对齐 ChatACP：通过/失败 + exit 码 + 日志路径）。
+        var exitText = result.ExitCode?.ToString() ?? "?";
+        SetJobState(job, ok ? "passed" : "failed", $"exit {exitText} · {result.LogPath}");
+        Emit(job, ok ? "success" : "error",
+            $"任务 {JobName(job)}: {(ok ? "通过" : "失败")} (exit {exitText}) · {result.LogPath}",
+            sessionId, turnId);
 
         var body = turnId is not null
             ? TurnCardBody(primaryText)
@@ -971,6 +1062,32 @@ public sealed class AutomationService : IAsyncDisposable
             result.LogPath, sessionId, turnId, result.DurationMs, agentName).ConfigureAwait(false);
     }
 
+    /// <summary>task 目标（tasks.json label）是否存在；查找口径与 <see cref="TaskRunner.RunAsync"/> 一致。</summary>
+    private bool TaskTargetExists(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return false;
+        var wanted = label.Trim();
+        return _tasks.List().Any(t =>
+            string.Equals(t.Label, wanted, StringComparison.Ordinal)
+            || string.Equals(t.Label, wanted, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>无法解析 task / script 目标（对齐 ChatACP）：状态 error、warn 事件；turn 作业照常推卡片。</summary>
+    private async Task ResolveTargetFailedAsync(CronJob job, string? primaryText, int? turnId, string? sessionId,
+        string? agentName)
+    {
+        const string detail = "无法解析 task/script 目标";
+        SetJobState(job, "error", detail);
+        _log?.Invoke($"[automation] job {job.Id} {detail}（task={job.Task ?? ""} script={job.Script ?? ""}）");
+        Emit(job, "warn", $"任务 {JobName(job)}: 无法解析目标（task={job.Task ?? ""} script={job.Script ?? ""}）",
+            sessionId, turnId);
+        if (turnId is not null && job.WantsPush)
+        {
+            await DispatchCardAsync(job, FeishuCardStatus.Error, primaryText ?? "", null, sessionId, turnId, 0,
+                agentName).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>turn 作业的卡片正文：Primary 没有文本时用与 ChatACP 相同的占位，不吞掉这次推送。</summary>
     private const string EmptyTurnBody = "_(本轮 Primary 无文本输出)_";
 
@@ -979,7 +1096,8 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// <c>runAgent=true</c> 的脚本作业收尾：把日志<b>路径</b>交给 agent，卡片正文换成 agent 的最终回答。
-    /// 空模板 / 通道未注备 / 超时 / 失败都以 <c>skipped: …</c> 落卡片，不留下空白正文。
+    /// 空模板 / 通道未就绪时不发卡片（对齐 ChatACP：只记事件与 lastStatus）；
+    /// 超时 / 失败以 <c>skipped: …</c> 落卡片，不留下空白正文。
     /// </summary>
     private async Task RunAgentSegmentAsync(CronJob job, bool taskOk, string? logPath,
         string? sessionId, int? turnId, long durationMs)
@@ -987,23 +1105,27 @@ public sealed class AutomationService : IAsyncDisposable
         if (!job.HasAgentSegment)
         {
             _log?.Invoke($"[automation] {job.Id} runAgent=true 但 agentPrompt 为空，跳过 agent");
-            await DispatchCardAsync(job, FeishuCardStatus.Error,
-                "skipped: runAgent=true 但 agentPrompt 为空", logPath, sessionId, turnId, durationMs)
-                .ConfigureAwait(false);
+            SetJobState(job, "error", "runAgent=true 但 agentPrompt 为空，已跳过 agent");
+            Emit(job, "warn",
+                $"任务 {JobName(job)}: runAgent=true 但 agentPrompt 为空，跳过 agent 且不发飞书",
+                sessionId, turnId);
             return;
         }
         if (RunAgentPrompt is not { } channel)
         {
             _log?.Invoke($"[automation] {job.Id} agent 通道未就绪，跳过 agent");
-            await DispatchCardAsync(job, FeishuCardStatus.Error,
-                "skipped: agent 通道未就绪（无窗口宿主）", logPath, sessionId, turnId, durationMs)
-                .ConfigureAwait(false);
+            SetJobState(job, "error", "runAgentPrompt 通道未注入（session 未就绪）");
+            Emit(job, "warn",
+                $"任务 {JobName(job)}: agent 通道未就绪，跳过 agent 且不发飞书",
+                sessionId, turnId);
             return;
         }
 
         var timeoutMs = CronAgentPrompt.ResolveTimeout(job.AgentTimeoutMs);
+        var timeoutSeconds = (int)Math.Round(timeoutMs / 1000.0, MidpointRounding.AwayFromZero);
         var prompt = CronAgentPrompt.Compose(job.AgentPrompt ?? "", logPath ?? "");
         _log?.Invoke($"[automation] {job.Id} agent 段开始（超时 {timeoutMs / 1000}s，日志={(logPath is null ? "无" : "有")}）");
+        SetJobState(job, "agent_running", $"agent 运行中（超时 {timeoutSeconds}s）");
 
         CronAgentResult agent;
         using var cts = new CancellationTokenSource(timeoutMs);
@@ -1030,6 +1152,8 @@ public sealed class AutomationService : IAsyncDisposable
                 ? $"skipped: agent timeout ({timeoutMs / 1000}s)"
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段超时（{timeoutMs / 1000}s）");
+            SetJobState(job, "error", "agent 超时");
+            Emit(job, "warn", $"任务 {JobName(job)}: agent 超时（{timeoutSeconds}s）", sessionId, turnId);
         }
         else if (!agent.Ok)
         {
@@ -1038,12 +1162,17 @@ public sealed class AutomationService : IAsyncDisposable
                 ? "skipped: " + (agent.Error ?? "agent 失败")
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段失败：{agent.Error}");
+            var reason = agent.Error ?? "未知";
+            SetJobState(job, "error", $"agent 失败: {reason}");
+            Emit(job, "error", $"任务 {JobName(job)}: agent 失败 — {reason}", sessionId, turnId);
         }
         else
         {
             status = taskOk ? FeishuCardStatus.Passed : FeishuCardStatus.Failed;
             body = agent.FinalText ?? "";
             _log?.Invoke($"[automation] {job.Id} agent 段完成（{body.Length} 字）");
+            SetJobState(job, "agent_done", "agent 完成");
+            Emit(job, "success", $"任务 {JobName(job)}: agent 完成（{body.Length} 字）", sessionId, turnId);
         }
 
         await DispatchCardAsync(job, status, body, logPath, sessionId, turnId, durationMs).ConfigureAwait(false);
@@ -1076,6 +1205,23 @@ public sealed class AutomationService : IAsyncDisposable
         _log?.Invoke(result.Ok
             ? $"[automation] {job.Id} 飞书卡片已推送（{result.Via}）"
             : $"[automation] {job.Id} 飞书卡片未推送：{result.Error}");
+        // 对齐 ChatACP dispatchFeishuChannels：推送结果覆盖 lastStatus（detail 保留脚本 / agent 段的读数）。
+        var channelText = job.Channels is { Count: > 0 } channels
+            ? (channels.Any(FeishuCard.IsAllChannels) ? "全部启用渠道" : string.Join("、", channels))
+            : "";
+        SetJobState(job, result.Ok ? "pushed" : "push_failed", keepDetail: true);
+        if (result.Ok)
+        {
+            Emit(job, "success",
+                $"任务 {JobName(job)}: 飞书卡片已推送至渠道 {channelText}（{result.Via}）",
+                sessionId, turnId);
+        }
+        else
+        {
+            Emit(job, "error",
+                $"任务 {JobName(job)}: 飞书推送失败（{channelText}）: {result.Error}",
+                sessionId, turnId);
+        }
     }
 
     /// <summary>
@@ -1155,6 +1301,12 @@ public sealed class AutomationService : IAsyncDisposable
             catch (Exception) { /* 单个面板回调失败不影响其他工作区 */ }
         }
         // 顶层自动化页监听共享表：任何工作区增删改都能刷新。
+        NotifyShared();
+    }
+
+    /// <summary>共享表变更广播（面板侧自行回 UI 线程）；不触碰实例级 <see cref="Changed"/>。</summary>
+    private static void NotifyShared()
+    {
         try { ChangedShared?.Invoke(); }
         catch (Exception) { /* 页面未挂载或已释放 */ }
     }

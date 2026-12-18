@@ -796,6 +796,18 @@ public sealed class SessionRuntime
     /// </summary>
     public string? LeaderClaimCwd { get; set; }
 
+    /// <summary>本运行时已向 leader 发出过关闭（幂等）：重复关闭路径直接跳过。</summary>
+    public bool LeaderClosed { get; set; }
+
+    /// <summary>
+    /// 本窗口已为这条运行时发起过 ClaimLeaderSession（claim 文件可能还在异步写入途中）。
+    /// 仅用于「claim 为 null 且本窗口持有」的竞态判定（设计 2026-12-18 §4.1）。
+    /// </summary>
+    public bool LeaderClaimed { get; set; }
+
+    /// <summary>被别的窗口接管后已脱离驱动：永不再向 leader 发 session/close。</summary>
+    public bool LeaderDetached { get; set; }
+
     /// <summary>
     /// 未决交互卡（toolCallId → 本地关闭动作）。leader 的 interaction_resolved / cancelAll
     /// 据此关闭卡片并让宿主回合以「已取消」结算，不再发第二次 JSON-RPC。

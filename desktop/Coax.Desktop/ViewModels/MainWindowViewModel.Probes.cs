@@ -760,7 +760,7 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>S6：删除会话（两步确认的第二拍），附带磁盘目录是否还在。</summary>
-    internal string ProbeDelete(string sessionId)
+    internal async Task<string> ProbeDeleteAsync(string sessionId)
     {
         var item = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
         if (item is null) return "missing";
@@ -768,7 +768,7 @@ public partial class MainWindowViewModel
         var dirBefore = Directory.Exists(dir);
         RequestDeleteSession(item);
         var confirmText = PendingDeleteText;
-        ConfirmDeleteSession();
+        await ConfirmDeleteSessionAsync().ConfigureAwait(true);
         return $"confirmLen={confirmText.Length} dir={dirBefore}->{Directory.Exists(dir)}";
     }
 
@@ -1056,6 +1056,8 @@ public partial class MainWindowViewModel
             state.AutomationPanel.AddReminder(job);
             if (ReferenceEquals(state, _state)) OnCronFired(job);
         });
+        // 自动化运行事件写进会话流（对齐 ChatACP validationEvent）：回调可能来自后台线程，统一回 UI。
+        automation.EventRaised += evt => Post(() => ApplyAutomationEvent(state, evt));
         // 置顶按工作区装载：切过去按它自己的标记重排历史列表。
         LoadPins(state);
         return state;

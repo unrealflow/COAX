@@ -26,10 +26,18 @@ public sealed class CronJobRow
         AgentText = job.HasAgentSegment
             ? "agent 分析"
             : job.RunAgent ? "agent（未配提示词）" : "";
+        LastStatus = job.LastStatus ?? "";
+        Detail = job.Detail ?? "";
     }
 
     /// <summary>agent 段标签；空串表示这条作业不发 agent。</summary>
     public string AgentText { get; }
+
+    /// <summary>最近一次运行状态（对齐 ChatACP lastStatus；空串 = 未运行过）。</summary>
+    public string LastStatus { get; }
+
+    /// <summary>最近一次运行详情（exit + 日志路径 / 无法解析 / agent 结果）。</summary>
+    public string Detail { get; }
 
     public string Id { get; }
 

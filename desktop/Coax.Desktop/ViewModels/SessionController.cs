@@ -287,6 +287,10 @@ public sealed class SessionController
         catch (Exception ex)
         {
             // 启动失败：撤掉这条运行时并归还额度；恢复路径保持旧项、队列与状态不变。
+            // 失败回滚边界（设计 2026-12-18 §8）：只关闭本次 session/new 成功新建的会话；
+            // session/load 的目标会话可能属旧会话 / 另一窗口，绝不关闭。
+            if (loadSessionId is null && !string.IsNullOrEmpty(runtime.SessionId))
+                await CloseFailedNewSessionAsync(host, runtime).ConfigureAwait(false);
             // 回放收尾由 MemoryGuard 的合并请求统一处理，不存在需要单独停掉的巡检线程。
             runtime.ProcessLease?.Dispose();
             runtime.ProcessLease = null;
@@ -303,6 +307,29 @@ public sealed class SessionController
             host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
             return null;
         }
+    }
+
+    /// <summary>
+    /// 启动失败回滚：仅当本次 session/new 已返回 sessionId 时向 leader 发 session/close，
+    /// 从不抛出，不覆盖原始启动错误（设计 2026-12-18 §5.5）。
+    /// </summary>
+    private static async Task CloseFailedNewSessionAsync(ISessionControllerHost host, SessionRuntime runtime)
+    {
+        string outcome;
+        try
+        {
+            outcome = runtime.Session is null
+                ? "skipped"
+                : await runtime.Session.CloseSessionAsync(GrokSession.LeaderCloseTimeoutMs).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            outcome = "error";
+        }
+        runtime.LeaderClosed = true;
+        if (outcome == "skipped") return;
+        StartTrace.Mark($"leader.close reason=startFail sid={runtime.SessionId} outcome={outcome}");
+        host.PostAgentLog($"[leader-close] sid={runtime.SessionId} outcome={outcome} reason=startFail");
     }
 
     /// <summary>

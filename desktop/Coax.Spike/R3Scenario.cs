@@ -21,6 +21,7 @@ public static class R3Scenario
             LeaderEndpointScenario(failures);
             LeaderEnvScenario(failures);
             LeaderClaimScenario(failures);
+            LeaderCloseScenario(failures);
             LeaderClaimWatchScenario(failures);
             LeaderSpawnScenario(failures);
             LeaderSpawnOnMissingScenario(failures);
@@ -172,6 +173,63 @@ public static class R3Scenario
             // 原子写：目录里只留 claim 文件，没有半截临时文件。
             var leftovers = Directory.GetFiles(root, "*.tmp-*").Length;
             Check(failures, "R3-LEADER-CLAIM-ATOMIC", leftovers == 0, $"tmp={leftovers}");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (Exception) { /* 取证残留不致命 */ }
+        }
+    }
+
+    // ───────────────────────────── 未使用会话关闭 ─────────────────────────────
+
+    private static void LeaderCloseScenario(List<string> failures)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "coax-r3-close-" + Guid.NewGuid().ToString("n")[..8]);
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string self = "wS-000001";
+            const string cwd = @"D:\SDK\COAX\TestSpace";
+            const string sid = "sess-close";
+            var alive = new HashSet<int> { 100, 200 };
+            var store = new LeaderSessionClaimStore(self, 100, root,
+                isPidAlive: pid => alive.Contains(pid));
+
+            Check(failures, "R3-LEADER-CLOSE-TIMEOUT", GrokSession.LeaderCloseTimeoutMs == 1500,
+                GrokSession.LeaderCloseTimeoutMs.ToString());
+            Check(failures, "R3-LEADER-CLOSE-NOCLAIM", !store.CanClose(sid, cwd), "false");
+
+            void Write(LeaderSessionOwner? owner, LeaderSessionTakeover? takeover = null, long? releasedAt = null) =>
+                store.Write(new LeaderSessionClaim
+                {
+                    SessionId = sid, Cwd = cwd, Owner = owner, Takeover = takeover, ReleasedAt = releasedAt,
+                });
+
+            Write(new LeaderSessionOwner("wO-000002", 200, 1));
+            var liveOwner = !store.CanClose(sid, cwd) && store.IsOwnedByOther(store.Read(sid, cwd));
+            Check(failures, "R3-LEADER-CLOSE-OTHER-LIVE", liveOwner, "blocked");
+
+            Write(new LeaderSessionOwner(self, 100, 1));
+            Check(failures, "R3-LEADER-CLOSE-SELF", store.CanClose(sid, cwd), "allowed");
+
+            Write(new LeaderSessionOwner("wO-000002", 300, 1));
+            Check(failures, "R3-LEADER-CLOSE-OTHER-DEAD", store.CanClose(sid, cwd), "allowed");
+
+            Write(new LeaderSessionOwner("wO-000002", 200, 1), releasedAt: 2);
+            Check(failures, "R3-LEADER-CLOSE-RELEASED", store.CanClose(sid, cwd), "allowed");
+
+            Write(new LeaderSessionOwner(self, 100, 1), new LeaderSessionTakeover("wO-000002", 200, 3));
+            var foreignTakeover = !store.CanClose(sid, cwd) && store.HasForeignLiveTakeover(store.Read(sid, cwd));
+            Check(failures, "R3-LEADER-CLOSE-FOREIGN-TAKEOVER", foreignTakeover, "blocked");
+
+            var parseOk = GrokSession.ParseCloseOutcome(new JsonObject { ["success"] = true, ["outcome"] = "notResident" }) == "notResident"
+                && GrokSession.ParseCloseOutcome(new JsonObject
+                {
+                    ["success"] = true,
+                    ["_meta"] = new JsonObject { ["x.ai/closeOutcome"] = "superseded" },
+                }) == "superseded"
+                && GrokSession.ParseCloseOutcome(new JsonObject { ["success"] = false, ["outcome"] = "closed" }) == "error";
+            Check(failures, "R3-LEADER-CLOSE-PARSE", parseOk, "notResident/superseded/error");
         }
         finally
         {

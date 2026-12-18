@@ -578,7 +578,7 @@ public partial class MainWindow : Window
         Add($"[S5] pin {vm.ProbeTogglePin(seedB)}");
         Add($"[S5] list-after-pin {string.Join(" ;; ", vm.ProbeSessionList())}");
         Add($"[S5] rename {vm.ProbeRename(seedB, "r22-改名-乙")}");
-        Add($"[S5] delete {vm.ProbeDelete(seedA)}");
+        Add($"[S5] delete {await vm.ProbeDeleteAsync(seedA)}");
         // 删除自己会触发一次异步刷新；等它落定再手动刷一遍，列表才是删后的真值。
         await Task.Delay(800);
         await vm.ProbeRefreshSessionsAsync();

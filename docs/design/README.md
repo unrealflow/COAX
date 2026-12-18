@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-18。目录按状态划分，121 篇文档：待实现 1 篇、已完成 100 篇、废弃 20 篇。
+> 最后整理：2026-12-18。目录按状态划分，122 篇文档：待实现 1 篇、已完成 101 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 1 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 100 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 101 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 20 |
 
 本目录另有：
@@ -20,7 +20,7 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-18-grok-leader-close-unused-sessions.md` | Grok leader 未使用会话关闭：关闭页签、重启、回收、失败回滚、退出时向 leader 发 `session/close` 回收 resident actor 与 MCP 子进程；以 claim 文件判定属主，被接管与保留旧页签的新会话不关闭 | 设计待实现 |
+| `todo/2026-12-18-cross-domain-architecture-review.md` | COAX 跨领域架构评审与缺陷排查：对照 Web / 桌面 / 小程序 / 游戏 / 终端 / Agent 经验审视已有设计，给出 9 类架构调整建议、UI 布局 / 设计 / 用户理解 / 易用性专栏（X-01…X-15）、91 条缺陷清单（P0 5 / P1 44 / P2 42）、只针对已有功能的 B0–B4 路线图 | 设计待实现（2026-12-18 评审；仅文档，未实现） |
 
 内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
 
@@ -28,10 +28,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（100）
+## 3. 已完成（101）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-18-grok-leader-close-unused-sessions.md` | Grok leader 未使用会话关闭：关闭页签、重启、回收、失败回滚、退出时向 leader 发 `session/close` 回收 resident actor 与 MCP 子进程；以 claim 文件判定属主，被接管与保留旧页签的新会话不关闭 | 已完成（2026-12-18 归档）：`build.ps1 -Dev -Fast` 0/0；定向单测 23 通过（`CanClose` / `CloseSessionAsync` 线缆桩）；Spike r3 `R3-LEADER-CLOSE-*` 全部 PASS；真机矩阵与 §5.6 P2 孤儿清扫待补（BACKLOG §2.17 / §3） |
 | `done/2026-12-17-style-frame-attribution-todo.md` | 样式帧归因与 Avalonia「按类延迟附加」补丁：整份 55.8 MB 档案重放基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；补丁以本地包 `12.1.4.1` 接入 IL 与 AOT | 已完成（2026-12-18 归档）：`StyleSettings.DeferClassOnlyStyles` 默认关闭、Coax 显式开启；Avalonia.Base 单测 3,108 / 0；fold 36/36、diff-5k 3/3、selection 2/2；md-cards 探针 4/5（直接驱动 5/5，既有竞态）；`Coax.Desktop.Tests` 691 / 0；AOT 77.2 MiB；剩余探针与上游跟进项见 BACKLOG §2.16 / §3 |
 | `done/2026-12-17-feishu-notification-channels-schedule.md` | Primary 回合飞书推送与定时启停：三条自动化任务（跨工作区 Primary 推送、21:00 启用任务 1、10:00 停用任务 1，直接启停任务 1 本身）；跨工作区脚本仅允许绝对路径；「通知渠道」作为与自动化、TODO 同级的并列面板，支持渠道 CRUD 与逐渠道测试，渠道存 `~/.chatacp/coax-channels.jsonc`（JSONC） | 已完成（2026-12-18 归档）：两工程编译 0 error；真实飞书 OpenAPI 送达 `via=openapi`、回环端点验证 webhook 投递；「所有工作区」仅 Primary 可选；单测 / 探针与渠道面板真实宿主目视为验收缺口（BACKLOG §2.15 / §3） |
 | `done/2026-12-16-memory-peak-500mb-todo.md` | 内存峰值 ≤500 MB：先弄清每块内存去向（对账 ±5%），在用户完全无感的前提下压峰值专用提交 | 已完成（2026-12-18 归档）：同负载基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；现场 1 GB 记录核实为 `privPeak=1097`；整档重放 1,600 行 / 672 万字符；fold 36/36；剩余对账点、8 h / 3 天长跑与部分视觉对照见 BACKLOG §2.13 / §2.16 / §3 |

@@ -711,6 +711,8 @@ public partial class MainWindowViewModel
     /// <summary>先发 <c>session/cancel</c> 解锁在途回合，再停进程（stdin EOF → 收紧后的宽限 → 强杀兜底）。</summary>
     private async Task StopSessionAsync(SessionRuntime runtime)
     {
+        // 关窗退出：先让 leader 关闭该会话（单次 1500 ms 上限，多会话由 ShutdownWorkspaceAsync 并行）。
+        await CloseLeaderSessionIfOwnedAsync(runtime, "exit").ConfigureAwait(false);
         ReleaseLeaderSession(runtime);
         try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
         runtime.ProcessLease = null;

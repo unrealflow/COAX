@@ -104,7 +104,7 @@
                                       VerticalAlignment="Center" Data="{StaticResource IconZap}" />
                       </Border>
                       <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
                           <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
                           <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
                                   Content="{Binding EnabledText}"
@@ -112,11 +112,17 @@
                                   ToolTip.Tip="点击开启 / 暂停"
                                   Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
                                   CommandParameter="{Binding}" />
-                          <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
+                          <Border Grid.Column="2" Classes="statusChip" Classes.ok="{Binding StatusOk}"
+                                  Classes.err="{Binding StatusErr}" IsVisible="{Binding HasLastStatus}">
+                            <TextBlock Classes="statusChipText" Text="{Binding LastStatus}" />
+                          </Border>
+                          <Border Grid.Column="4" Classes="statusChip" VerticalAlignment="Center">
                             <TextBlock Classes="meta" Text="{Binding WorkspaceName}" />
                           </Border>
                         </Grid>
                         <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" />
+                        <TextBlock Classes="meta" Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
+                                   TextWrapping="Wrap" TextTrimming="None" />
                         <TextBlock Classes="meta" Text="{Binding MetaText}" />
                       </StackPanel>
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"

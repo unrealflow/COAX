@@ -128,6 +128,14 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         if (FindRuntime(sessionId) is { } live)
             return SuperagentOutcome.Fail("SESSION_OPEN",
                 $"会话仍在页签中运行（{live.LocalId}）：先关闭会话再删除");
+        // 另一活窗口持有属主 / 正在接管：拒绝替它关闭会话（设计 2026-12-18 §5.3）。
+        var store = _state.LeaderClaims;
+        var claim = store?.Read(sessionId, path);
+        if (store is not null && (store.IsOwnedByOther(claim) || store.HasForeignLiveTakeover(claim)))
+            return SuperagentOutcome.Fail("SESSION_OWNED_ELSEWHERE",
+                "会话正被另一个窗口使用：" + sessionId);
+        // 无主常驻会话：先让 leader 关闭，再删磁盘目录（无 claim / 他窗口属主不关）。
+        await CloseLeaderSessionRemotelyAsync(sessionId, path, "delete").ConfigureAwait(true);
         if (!GrokSessionDisk.DeleteSession(sessionId, path))
             return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话（或目录被占用无法删除）");
         AddLog($"已删除会话 {sessionId}", "session");

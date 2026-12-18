@@ -1,0 +1,1302 @@
+# COAX 跨领域架构评审与缺陷排查
+
+> 状态：待实现（2026-12-18 评审；仅文档，不含代码改动）
+
+本评审以只读静态证据为唯一依据，从 Web、桌面客户端、小程序、游戏、终端、Agent 与持久化等领域的外部工程经验出发，重新审视 COAX 桌面端（`desktop/Coax.Desktop`、`desktop/Coax.Acp`、`desktop/Coax.AcpHost`）及配套 `server/ChatACP.WorkerServer.Core` 的已有设计，给出架构调整建议、缺陷排查清单与**只针对已有功能**的优先级路线图。全文不新增功能，所有建议均落在已有能力的正确性、安全边界、稳定性、性能与可维护性上。
+
+## 0. 结论摘要
+
+COAX 的工程底座在同类桌面 Agent 客户端中处于较高水准：自绘虚拟化会话流、纯 `TextLayout` 单控件 Markdown 渲染、8 ms UI 时间片调度、单一内存常量源、有界图片缓存与租约、后台 GC 收口、进程外 PTY 宿主、NativeAOT 发布与完整的探针反馈环均已落地，并有 67 个测试文件与逐轮设计档案支撑。本轮评审的问题集中在**边界与一致性**，而非能力缺失：
+
+1. **授权门禁与副作用脱节（P0）**：`automation.create` / `automation.run` 免审批即可写入并触发携带任意 `script` / `precheck` 的作业；`session.delete`、`automation.delete`、`workflow.delete`、`todo.delete`、`chat.reject-hunk` 同时标记 `Destructive: true` 与 `RequiresApproval: false`；`SuperagentTools` 固定以 `approved: false` 调用注册表。模型或自动继续轮可在无用户确认下删除会话、删除任务或执行本机命令。
+2. **共享配置可能被抹除（P0）**：`SharedConfig.Save` 直接 `File.WriteAllText` 且无跨进程锁；`Load` 在解析失败时静默回退空对象，随后任何保存都会用空根覆盖磁盘，`~/.chatacp/agents.json` 等与 ChatACP 共享的配置存在丢失风险。
+3. **本地信任边界呈点状分布（P1）**：MCP 终端读取开关在 `McpToolSurface` 侧可绕过且 `tools/call` 不过滤；宿主工具桥的读 / 列 / 建目录 / 执行 `cwd` 不做工作区约束；BrowserCdp 使用 `--remote-allow-origins=*` 且接受任意绝对输出路径；MCP / AcpHost / 单实例管道在 ACL、token 传递、鉴权实现上互不一致；终端旧路径的 OSC 52 可直接覆盖系统剪贴板，OSC 8 链接表无上限。
+4. **会话回合独占与队列并发（P0）**：`DrainQueueAsync` 可多入口并发重入，出队先于发送且失败不回滚，`ConfigureAwait(false)` 后在池线程读写绑定 `Queue`（C-16）；`SendAsync` 忙碌检查与 `Busy = true` 之间隔着 `await`，回合尾在线程池读写绑定状态（C-17）。连发、排空、自动继续与宿主注入可并发开启同一会话的多个回合，排队消息可能重复发送或丢失。
+5. **会话与并发正确性（P1）**：`GrokSession.CancelAsync` 按 method 清空全部 pending，多会话共享连接时误取消其他会话；回放抑制窗每帧顺延 2 秒，持续流量下会长期吞掉实时更新；`SuperagentSession.SendAsync` 的忙碌检查与 `Busy=true` 之间存在竞态；`AcpHostTransport.ConnectAsync` 对确定性错误重试 40 次；`PendingUpdateQueue` 软上限（8 MiB）高于硬上限（6 MiB），背压与溢出顺序倒挂；`SessionRuntime` 裁剪存在 O(n²) 与逐行 `CollectionChanged`；`UiWorkScheduler` 的 `Requeue` 会重置老化，低档长任务无法插队。
+6. **持久化协议五套并存（P1）**：`SharedConfig` 裸写、`LayoutStore` 固定 `.tmp` 且吞异常并永久 `WasCorrupt`、`SessionArchiveStore` 无锁读改写、`SuperagentStore` 无锁读改写并反复隔离同一路径、`AtomicFile` 无 fsync；`WritePipeline` 直接 `File.WriteAllBytes` 覆盖目标文件；`TaskRunner` 的验证输入与日志写入工作区 `.chatacp/validation/` 且无轮转。
+7. **终端与 UI 工程卫生（P1/P2）**：`PtyOutputFanout` 每个读端使用无界队列；`TerminalHost.SendAsync` 持 `_gate` 同步阻塞写并阻塞 `Resize`；ConPTY 启动失败路径泄漏 `hpc` 等句柄；`MainWindow.*Probe.cs` 与 `Evidence.cs` 共 35 个文件、23,596 行编入生产程序集；`Program.cs` 的参数解析存在双份清单漂移；可访问性仅在少数控件上有 `AutomationPeer` 与 `LiveSetting`。
+8. **会话生命周期与持久化 / 调度边界（P1）**：`CreateAsync` 失败不停进程、不移除、不解绑（C-20），在 `ConfigureAwait(false)` 后写 UI 绑定状态且首次服务启动失败不重试（C-21）；`LoadAsync` 先 `session/cancel` 再登记归属，`ClaimLeaderSession` 落到活动工作区归属表（C-22）；休眠仅释放当前工作区、草稿不校验会话、`Hibernating` 可能卡死（C-23）；空闲回收无单飞且与发送 / 激活竞态（C-24）；`MemoryGuard` 等会话键用工作区局部 `LocalId`，跨工作区撞名（C-25）；`PendingUpdateQueue` 在锁内同步读写磁盘与解析 JSON（C-18）且生产路径未 `Dispose`、`Clear` 与背压等待者竞态（C-19）。
+9. **UI 渲染热路径与生命周期（P1）**：`RebuildDisplay` 漏调 `TruncationRow.Detach()` 导致订阅与对象图滞留（U-07）；选区拖拽每次指针移动全树扫描并清空全部选区、`_adapters` 只增不减、锚点行被回收后选区静默冻结（U-08）；流式表格整表重建、每次 `OnParsed` 清选区、每片正文全量 `Strip` / `Split`（U-09）；`ModelRunSource` 反向线性查找、命中测试三次遍历全部布局、每次指针移动新建 `Cursor`（U-10）；折叠 / 隐藏的 `MarkdownView` 仍随分片重建（U-11）；`ReleaseParsedState` 漏清 `_blockIndices` 与悬停 / 拖拽状态，`RestartImages` 不 `Dispose` 图片租约（U-12）。
+10. **UI 布局、设计系统与用户理解（P1/P2）**：折叠 rail、展开侧栏与 Chat 顶栏三处重复同一组入口且两态位置不同（`MainWindow.axaml:178-265`、`:331-395`、`:663-686`）；同一动作存在「新建会话 / 新会话 / 新 agent / 新建对话」多种叫法，界面混用 `GOAL` / `MODEL` / `REASONING EFFORT` / `Chat` / `Trajectory` 等英文标签；设置卡 640×560 为单一滚动区、无搜索与分组，开关行直接暴露 `auto-continue` / `primary 创建锁` / `allow` / `elicit` / `--always-approve` / `stale-write` 等配置键与实现参数，底部诊断事实表列出 `宿主专用键`；快捷键一览 25 条遗漏 `Ctrl+R`、`Ctrl+Enter`、`Ctrl+Shift+Enter` 与终端 `F3` / `Shift+F3` / `Ctrl+Shift+↑↓`，命令面板不显示键位且页脚暴露 `MainWindow.OnKeyDown`；空态与页头直接给出 `agents.json` / `tasks.json` / `coax-channels.jsonc` 与「ChatACP 的脊柱行」等内部术语；TODO / 自动化 / 通知渠道删除无确认，与会话删除的确认条不一致；9–10.5px 小字号与 57 处硬编码色值偏离主题资源约定（X-01…X-15，详见 §3.10、§4.7）。
+
+**建议顺序**：先完成 5 条 P0（授权门禁、破坏性命令、共享配置、回合独占与队列重入 C-16 / C-17），再统一本地信任边界与持久化协议，随后处理会话正确性、会话生命周期与队列 / 终端阻塞，再做 UI 渲染热路径与局部性能，最后做架构收口；UI 文案与术语、设置面板、快捷键清单与破坏性操作确认并入 B2–B4 的 X 系列与既有批次同批验收。详细路线见 §5。
+
+## 1. 范围、方法与证据口径
+
+### 1.1 评审范围
+
+| 范围 | 说明 |
+|---|---|
+| `desktop/Coax.Desktop` | 328 个 `.cs` 文件、138,798 行；27 个 `.axaml` 文件；`Views/MainWindow*.cs` 41 个文件共 29,352 行，其中探针 / 取证类 35 个文件共 23,596 行；`MainWindow.axaml` 4,544 行 / 315,018 字节 |
+| `desktop/Coax.Acp` | `GrokSession`、`TranscriptRecorder`、`Host/AcpHostTransport`、`GrokTerminalBridge`、`GrokFsBridge`、`SessionMemoryBudget`、`ToolOutputStore` |
+| `desktop/Coax.AcpHost` | `Program`、`McpRelay`、`CuaSession` |
+| `server/ChatACP.WorkerServer.Core` | `Acp/AcpClient`、`Workers/WritePipeline` |
+| `docs/design` | `README.md`、`BACKLOG.md` 与近期 `done/` 文档（`2026-12-10-coax-refactor-plan.md`、`2026-12-18-grok-leader-close-unused-sessions.md` 等） |
+
+### 1.2 取证方式
+
+1. **主评审直读**：对入口、调度、会话、持久化、终端、本地桥、可访问性相关文件逐段读取并记录行号。
+2. **四个视角的并行只读审计**（不改文件、不运行构建 / 测试）：
+   - UI 渲染架构审计（已完成，输出 14 条发现与 5 条架构观察；关键证据由主评审直读复核后并入 U-07…U-20）；
+   - 会话并发架构审计（已完成，输出 15 条发现与 5 条架构观察；关键证据由主评审直读复核后并入 C-16…C-28，与既有条目的重叠部分已合并）；
+   - 终端与安全边界审计（已完成，输出 15 条发现与 5 条架构观察；关键证据由主评审逐条复核）；
+   - Agent 与持久化层审计（已完成，输出 15 条发现与 5 条架构观察；关键证据由主评审逐条复核）。
+3. **外部经验检索**：使用 zhihu CLI 与 web 检索获取的公开资料摘要（来源 URL 见 §8），仅对照工程做法，不照搬实现。
+4. **UI 布局、设计与易用性专栏**（§2.8、§2.9、§3.10、§4.7）：主评审直读 `Views/*.axaml`、`Themes/*.axaml`、`Views/MainWindow.*.cs` 与 `ViewModels/*.cs` 的布局结构、界面文案、快捷键表、设置面板与删除确认路径，并检索 Nielsen NN/g、VS Code 文档、Fluent 2 与知乎设计文章（来源见 §8.6、§8.7）；由主评审直接完成，未另开子代理。
+
+### 1.3 口径说明
+
+- 每条缺陷标注「代码已证实」或「需运行验证」。行号均以本次只读文件内容为准。
+- 文件规模统计使用 PowerShell `Get-Content` 行数（2026-12-18 实测）。
+- **本轮只写文档，没有修改任何代码，没有运行构建、单测、探针或 Spike**；所有运行时结论（卡顿时长、死锁概率、AOT 反射行为、掉电一致性等）均标为「需运行验证」。
+- 工作树中存在既有未提交改动（`GrokSession.cs`、`LeaderSessionClaim.cs`、`SessionController.cs`、`SessionRuntime.cs`、`docs/design/README.md`、`docs/design/BACKLOG.md` 等）。本次仅新增本文档并更新索引，不触碰其他改动。
+
+## 2. 跨领域最佳实践对照
+
+### 2.1 桌面进程边界与状态归属
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 特权原生进程持有权威窗口 / 会话 / 页签列表，渲染端持有派生镜像；跨进程状态用显式消息与单写者 | Electron Architecture Doctrine；Multi-Process Desktop App State Management | 主进程同时承担窗口、会话、调度、持久化、探针与渲染；`WorkspaceRuntime` / `McpBridge` / `HostToolBridge` / `PtyHostServer` 各自启动子进程与管理清单 | 将「权威状态」与「派生镜像」显式区分；本地子进程（AcpHost、PTY 宿主、headless 浏览器）统一生命周期与退出回滚 |
+| AI Agent 桌面端把执行逻辑放在主进程 IPC handler，preload 只暴露白名单能力 | 大型 AI Agent 桌面应用架构设计（知乎） | 桌面端已有 4 个本地通道（HostToolBridge HTTP、MCP 管道与 AcpHost 中继、PTY 管道、单实例管道），但 ACL / token / 鉴权策略各不相同 | 抽出 `LocalEndpointPolicy`：统一 `CurrentUserOnly` / DACL、token 下发通道与校验方式、最小化 `/health` |
+| 多账号工作台把隔离做成硬约束：Cookie / 存储 / 能力互不可见，新增平台不改主流程 | MuxDesk 多账号隔离（知乎检索摘要） | 多工作区驻留时共享静态状态（`AutomationService` cron 静态字段、`QuickOpenService` 静态索引、`MemoryGuard` 静态字段） | 将进程级协调器与工作区级状态分开注入，隔离键显式化 |
+
+### 2.2 长列表、高频流式 UI 与帧预算
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 虚拟列表必须有界：高度估计 + 回收池 + 滚动锚定，缓存长度过大即白屏或抖动 | 虚拟列表为什么会白屏（华为云）；Virtualization and Windowing | `TranscriptVirtualizingPanel` 自绘虚拟化、`CacheLength` 默认 0、`RecyclePoolPerKey=2`、高度缓存与滚动锚定已完成 | 保持现状；把「每片全表扫描」（`EnforceRowBudget`）移出 8 ms 时间片热路径 |
+| 小程序长列表用 `recycle-view` 与组件级 setData，避免整树 diff | 微信 `recycle-view` 文档；小程序长列表性能优化 | `MarkdownView` 单控件自绘、流式尾段增量解析、行级回收已对齐组件级更新思想 | 继续避免整屏重建；`TranscriptVirtualizingPanel` 增加可访问性 peer 与 live region 需沿用同一增量路径 |
+| 游戏帧预算：每帧固定预算、超时切片、对象池、双状态缓冲（呈现读副本、逻辑写主本） | game-dev-skills 性能优化；game-ui-design；the presented world（双缓冲） | `UiWorkScheduler` 8 ms 时间片、三档队列、老化插队已落地；`SessionController.Flush` 按 8 ms 排空 | 修正 `Requeue` 重置老化导致低档长任务永不让位于更低的调度问题；流式落盘用双缓冲 / 单写者队列，避免 fire-and-forget 丢尾 |
+| WPF 高频流 UI 降频、合并批量更新 | 拒绝 UI 卡死（知乎） | 30 Hz 流式行落盘节流（`StreamFlushMinMs=33`）、`UiWorkScheduler` 合并投递 | 将 `GC.GetTotalAllocatedBytes` 与全表预算扫描移出每片路径，减少诊断开销对帧预算的侵占 |
+| 桌面端内存：取消事件订阅、释放图片、避免静态集合持有 UI 对象、对象池 | 知乎桌面内存优化检索摘要；`coax-desktop-memory` 系列档案 | 大量 `DataContextChanged` 成对退订；`MarkdownView` 卸载释放缓存；`ImageDecoder` LRU + 租约；`TranscriptAutoScroll.CancelPendingRestore` 正确解绑 `LayoutUpdated` | 仍有 `RegisterRuntime` 中 lambda 订阅不可退订、`QuickOpenService` 静态计时器无 `Dispose`、`QuickOpenView` 无卸载退订等遗留点 |
+
+### 2.3 终端 / PTY
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 专用 OS 线程泵 PTY、固定容量环形缓冲、剥离 ConPTY 回显查询（CPR / DSR） | Open Relay PTY 架构；Shell?Terminal?Bash? 是什么（知乎）；Linux Cygwin 知识库（知乎） | `PtyHostServer` 独立宿主 + `Local\` mutex + `CurrentUserOnly` 管道 + 空闲 30 分钟回收；`TerminalReplaySanitizer` 剥离查询 | `PtyOutputFanout` 每读端无界 `BlockingCollection`，慢读端内存无上限；净化器重复调用且匹配过宽 |
+| 有界队列背压；Windows Job Object `KILL_ON_JOB_CLOSE` 保证子进程随父退出；生命周期串行化 | terax-ai `pty-shell-integration` | `PtyHostServer` 用 `Local\` mutex 与空闲巡检；PTY 宿主刻意保持 shell 存活；`AcpClient.KillTree` 有 Job terminate + `taskkill /T /F` | 没有为终端子进程建立统一 Job Object 监督（PTY 宿主与进程内 `TerminalHost` 两条路径），启动失败回滚也不完整 |
+| OSC 52 写剪贴板默认禁用或需确认、限制载荷；标题报告禁用；bracketed paste 注入边界 | crux `security.md` | 旧路径 `VtTerminal.HandleClipboard` 无确认、无大小上限；默认控件路径由 Iciclecreek/XTerm 处理（仓库内不可审计） | 在解析层与渲染实现之间建立统一能力策略（剪贴板 / 链接 / 查询过滤），不再两条路径各写一遍 |
+| RAII 句柄所有权，启动握手应答 DSR | stitch-pty；从 TTY 到 PTY（知乎） | `TerminalHost.StartCore` 正常路径管理句柄，失败路径 `hpc` / `inWrite` / `outRead` 无回滚 | 对 ConPTY 启动做统一失败回滚；`PtyHostClient` 读路径加超时与行长度上限 |
+
+### 2.4 本地 MCP / HTTP 桥接
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| Streamable HTTP 必须校验 `Origin` / `Host` 防 DNS rebinding，绑定回环，Bearer 常量时间比较，会话随机 ID + TTL | MCP Streamable HTTP 威胁模型；MCP Authorization & Transport Security；secureconfig `mcp-servers.md` | `HostToolBridge` 与 `McpRelay` 仅监听 `127.0.0.1`，无 `Origin` / `Host` 校验；`Mcp-Session-Id = coax-<parentPid>` 固定可预测、无 TTL；`McpRelay` 用 `string.Equals` 比较 token，`/health` 与 `/` 免鉴权 | 增加 Host / Origin 白名单；会话 ID 随机化并加 TTL；统一复用 `TokenGuard` 常量时间比较；`Mcp-Session-Id` 改随机 |
+| 工具参数视为不可信输入；SSRF / 重定向再校验；日志脱敏 | IETF MCP 安全草案；GHSA-833v-v58w-294h；CSA Transport Trust Gap | 桥接工具面包含终端执行、文件读写、目录枚举、工作区注册表、自动化变更；部分工具无长度 / 超时 / 工作区限制；`/health` 返回 pid 与工具清单 | 把授权与边界下沉到副作用点：工作区路径策略、命令执行审批、请求体上限、正则超时、输出脱敏 |
+| 本地 Server 的 CA 处强制校验来源与凭据 | CSA MCP Transport Trust Gap | `HostToolBridge.Authorized` 已用 `TokenGuard`；`McpRelay.Authorized` 与 `cua.config` 路径未统一 | 抽出 `LocalEndpointPolicy`，一处实现 token 下发、ACL、鉴权、审计 |
+| Agent CLI 的上下文膨胀与输出截断 | 别再迷信 Claude Code 的神话（知乎）；DSH-Sharp 发布说明（知乎） | `TaskRunner` / `CronPrecheck` / `SourceControlService` 用 `ReadToEndAsync` 全量读入再截断；`HostToolBridge.ReadBodyAsync` 与 `McpRelay` body 无上限 | 流式读取 + 有界缓冲；超限后再排空丢弃，保留头尾片段 |
+
+### 2.5 持久化与崩溃恢复
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| append-only JSONL、`seq` 连续性、崩溃回合闭合、明确无 fsync 时的尾行丢失边界 | theopen-harness session-persistence | `TranscriptRecorder` 每条 `WriteLine` + `AutoFlush=true`，无 fsync，有界保留 `MaxEntries` / `MaxChars`；Grok 历史 `updates.jsonl` 只读回放 + sidecar 索引 | 明确「可丢 / 不可丢」分类：会话历史可容忍尾行丢失，共享配置与任务账本不可；不要用一个 `AtomicFile` 语义覆盖两类需求 |
+| 检查点 + 幂等重放；日志唯一真相，派生缓存可重建 | 华为云断点续跑与状态持久化；caelis file store | `GrokTranscriptLog` 以 `updates.jsonl` 为唯一真相，sidecar 校验失败可重建（`ValidateAnchors`）；`CompactionDigest` 独立日志 | sidecar 改为临时文件 + 重命名；`CompactionDigest.cs:341/348` 直接 `File.WriteAllBytes(logPath, [])` 清空需改原子替换 |
+| journal-first；torn tail 截断；tempfile + fsync + Windows replace 重试；PID 复用锁校验 | brainclaw event-log-store；letitloop；opslog；multi-agent-lab ledger | `AtomicFile` 已做同目录 GUID 临时文件 + `File.Move` + 锁文件轮询（15 ms）；但无 `Flush(true)`，锁文件不清理（崩溃后由 OS 释放句柄，残留空文件无害） | 在 `File.Move` 前对临时文件 `Flush(true)`；统一五套持久化策略到单一 `PersistStore`；为跨进程锁加持有者信息与超时诊断 |
+| 写盘前读旧文件 + 编码检测 + 写后回读校验；WAL + 原子快照 | caelis file store；opslog；brainclaw | `WritePipeline.WriteAsync` 采用 `File.WriteAllBytes` 直接覆盖，写后回读比对 | 目标文件改为同目录临时文件 + 原子替换（保留编码规则）；大文件不要 `ReadAllBytes` 全量进内存 |
+
+### 2.6 可访问性
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 为自绘控件实现 `AutomationPeer`，提供 `Name` / `HelpText` / `LabeledBy` / `HeadingLevel` / `LiveSetting` / `PositionInSet` / `SizeOfSet`；键盘可达、焦点可见、装饰元素从 Raw 树排除 | Avalonia Accessibility 文档；avalonia-docs accessibility.md；chwezi Avalonia skill | `MarkdownView` 有 `MarkdownViewAutomationPeer`（Document，`Name=AutomationSummary`，`HelpText` 截 4,000 字符，虚拟复制按钮实现 `IInvokeProvider`）；`TerminalRowView` 有 `TerminalRowAutomationPeer`（Text）；`LegacyTerminalPanel` 实现 `IValueProvider` 并设 `LiveSetting=Polite` | `TranscriptVirtualizingPanel` 无 AutomationPeer / live region；`MainWindow.axaml:4465` 仅 toast 设置 `LiveSetting=Polite`；`AccessibilityNames` 的位置型 `AutomationId`（`#0/2/5`）仍不稳定且排除 `TemplatedParent != null`；动态字号缩放未在本次核查范围 |
+| 焦点顺序与虚拟化回收协作：被回收元素若持焦点需重定向 | Avalonia 虚拟化实践 | `TranscriptVirtualizingPanel` 处理 `TabOnceActiveElementProperty` 变化并回收焦点元素（`OnItemsControlPropertyChanged`，`TranscriptVirtualizingPanel.cs:1534-1545`） | 需在真实屏幕阅读器（Narrator / NVDA / AT-SPI2）下验证虚拟化滚动时的朗读与焦点 |
+
+### 2.7 Agent 回合、工具授权与自动化
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 确定性工程约束优先于自然语言规则；禁用危险 API、显式授权模型 | Grok Bot 工程约束（知乎检索摘要） | `CoaxCommandDescriptor` 已有 `RequiresApproval` / `Destructive` 元数据与审计日志，但 `Destructive` 不参与门禁，`automation.create/run` 免审批 | 让授权判定落在副作用点（文件写、进程执行、删除、回滚、凭据读取）；`Destructive && !approved` 默认拒绝；修正描述符 |
+| Agent 执行器对工具调用做工作区校验与环境过滤 | DSH-Sharp 发布说明（知乎：`Dsh.Tools` 有 envs 过滤 `DSH_*`、workdir 校验） | 写入路径有 `AssertWorkerWriteInWorkspace`，读 / 列 / 建目录 / 执行 `cwd` / 终端 `cwd` 无统一边界；`GrokTerminalBridge` 默认 shell 且接受任意 `cwd` | 抽出 `WorkspacePolicy.ResolveInWorkspace` 供所有工具与桥接复用；终端 `cwd`、`env` 覆盖纳入同一策略 |
+| 自动化长任务有可靠的状态落盘与失败恢复，日志与输出有界 | 华为云断点续跑与状态持久化；opslog | cron 状态静态化、持久化 `AtomicFile` 无 fsync；`TaskRunner` 输出全量读入后再截断；自动化 `script` 免审批 | 先修授权与持久化，再统一日志与输入文件的受控目录与轮转 |
+
+### 2.8 UI 布局、信息架构与设计系统
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 三栏工作台分工固定：左栏负责项目与会话，中栏负责当前会话或执行轨迹，右栏负责环境与工具；一级导航位置稳定 | 知乎《AI Native 工作台三栏架构》（§8.6） | 左栏在折叠态（`MainWindow.axaml:178-265`）与展开态（`:267-450`）各写一套入口，`ChatHeader`（`:663-686`）再放自动化、历史、导出、新会话、重启；右栏开关随状态在 Chat 顶栏与右栏页签条之间移动（`:264` 注释、`:689-696`） | 每个动作保留一个主入口与至多一个上下文入口；rail 作为固定一级导航，顶栏只放会话级动作，其余动作由命令面板统一可达 |
+| 侧边栏：分组、可调宽、快速搜索 / 过滤；ToolTip 写快捷键 | 知乎《侧边栏导航设计终极指南》（§8.6） | 左栏可拖宽、双击复位（`MainWindow.axaml:1349-1357`）；工作区与会话树（`:459-570`）无过滤输入；大量图标钮依赖 ToolTip，部分未带快捷键 | 在既有侧栏头部复用命令面板的筛选输入过滤工作区与会话；快捷键一律写入 ToolTip，与快捷键一览同源 |
+| 设置页按类别分组（常用 / 外观 / 高级 / 诊断）、可搜索；控件语义与标签一致 | VS Code Settings 文档（§8.6） | `MainWindow.axaml:3633-3870` 为 640×560 单一 `ScrollViewer`；「运行开关」8 行统一为「值 + 切换」按钮（`:3648-3728`）；标签混入配置键名（`:3669`、`:3676`、`:3705`） | 沿用 `fieldLabel` 分节并加过滤输入；开关改用复选框 / 切换语义；用户标签与配置键分离，键名只出现在 ToolTip 或诊断区 |
+| 信息架构三要素：组织系统、标签系统、导航系统一致，让用户随时知道「在哪、能去哪」 | 知乎《系统界面信息架构》《信息架构三步》（§8.6） | `TODO`（`:375`）与 `TODO 队列与自动驾驶`（`:206`、`:370`）并存；中栏页签 `Chat` / `Trajectory`（`:708`、`:710`）与其余中文页签混用；命令面板标题「命令（agent 与应用的同一入口）」（`:3582`）解释内部设计 | 以术语表统一中英文与缩写；页签、标题与按钮使用用户语言；内部设计说明退出面向用户的界面 |
+| 设计令牌：颜色、圆角、间距、字号、动效时长走主题资源 | `AGENT.md` §2；Fluent 2（§8.6） | 间距、圆角、动效已走令牌（`App.axaml:38-63`）；Views 与 Themes 仍有 57 处硬编码色值（`MainWindow.axaml:1377`、`Scoped.Sidebar.axaml:222-237` 与 `Scoped.Details.axaml:2206-2221` 重复同一组颜色）、38 处硬编码 `FontSize` | 硬编码色值改 `DynamicResource`；字号下沉为令牌；重复 token 色合并到 `CoaxPalette` |
+| 自适应布局：收缩链有序，面板被收起时给出可读提示 | Fluent 2；VS Code 侧栏 | `LayoutMath.AutoCollapseBelow=1024` 收缩链、`LayoutHint`（`MainWindow.axaml:1341-1347`）提示右栏被整列收起、`ApplyComposerFit` 逐级折叠（`:1119-1127` 注释）、窄窗 rail + `SidebarScrim`（`:1376-1378`）均为正确样例 | 保留现有收缩链与提示；回归 640×560 设置卡与窄窗下的滚动与焦点保持 |
+
+### 2.9 用户理解、可用性与文案反馈
+
+| 外部做法 | 来源 | COAX 现状 | 差距 / 可借鉴 |
+|---|---|---|---|
+| 系统状态可见（Nielsen 第 1 条）：始终让用户知道系统在做什么 | NN/g Ten Usability Heuristics；Visibility of System Status（§8.7） | 历史回放条显示「已接收 N 条 · Ns」（`MainWindow.axaml:795-808`）、`StartupVeil` 与骨架屏、`ToastHost` `LiveSetting="Polite"`（`:4462-4465`）为正面；加载文案有两套（`:600`「正在准备工作区…」、`:4497`「正在载入工作区…」） | 统一加载措辞；空态、长操作与完成提示沿用既有可见反馈组件 |
+| 使用用户的语言与概念，避免内部术语与实现细节（Nielsen 第 2 条） | NN/g；Fluent 2 文案原则（§8.7） | 空态暴露配置路径（`MainWindowViewModel.Superagent.cs:75`、`TodoPageViewModel.cs:219`、`NotificationChannelsPageView.axaml:60`、`AutomationPageView.axaml:274`）、内部概念（`MainWindow.axaml:822`「ChatACP 的脊柱行」、`:3626` 实现细节、`:3201`「WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告」）与字段名直出（`VpnPanel.axaml:138-158`） | 空态先给用户目标与主操作，配置路径与键名收进 Tooltip 或诊断区；建立并执行术语表 |
+| 用户控制与自由、防错（Nielsen 第 3、5 条） | NN/g；知乎《实测 10 个 UX 原则 3 个坑》（§8.7） | 会话删除有行内确认条并说明「磁盘目录会一并移除，不可恢复」（`MainWindowViewModel.History.cs:409-420`、`:642-644`）；TODO、自动化任务、通知渠道删除直接执行（`TodoPageViewModel.cs:585-588`、`AutomationPageViewModel.cs:288-291`、`NotificationChannelsPageViewModel.cs:162-167`）；终端关闭已有可选项确认（`MainWindow.axaml:3822-3823`） | 复用会话删除的确认条模式统一危险操作确认，文案写明后果与范围 |
+| 一致性与标准（Nielsen 第 4 条）：同一动作同名、同义控件同形 | NN/g | 同一动作存在「新建会话 / 新会话 / 新 agent / 新建 agent / 新建对话」多种叫法（`MainWindow.axaml:194`、`:678`、`:413`、`:246`、`:490`、`:4267`）；快捷键一览 25 条（`MainWindowViewModel.History.cs:609-636`）与 `OnKeyDown` 实际处理不一致（`MainWindow.LayoutPersistence.cs:1027-1369`）；上下文用量仅悬停可见（`ContextUsagePanel.axaml:8`、`MainWindow.axaml:3542-3553`） | 单一快捷键数据源；命令面板显示快捷键；键盘可达的浮层与可发现的入口 |
+| 识别而非回忆、反馈与帮助用户恢复（Nielsen 第 6、9、10 条；希克 / 米勒定律） | NN/g；知乎《UX 核心理论：菲茨、希克、米勒、雅各布、格式塔》（§8.7） | `EmptySuggestions` 只填不发（`MainWindowViewModel.cs:2701-2714`）、空态配主操作按钮（`AutomationPageView.axaml:153-166`、`TodoPageView.axaml:350-364`）、`FocusTrap` 归还焦点（`Services/FocusTrap.cs:65-95`）为正面；设置卡 200+ 行无搜索、`SettingsFacts` 暴露宿主专用键（`MainWindowViewModel.Settings.cs:583-617`）、切换批准档位 / 写守卫会重启会话的说明只写在底部（`MainWindow.axaml:3727`） | 高影响开关在行旁说明后果；诊断信息默认折叠；设置项支持过滤与分组，降低选择与记忆负担 |
+| 可发现性与易用性：图标动作有名称与提示，触达距离短 | 知乎《UX 核心理论》；Coursera《What Is Usability》（§8.7） | iconBtn / railBtn 普遍有 ToolTip（`MainWindow.axaml` 119 处）；行尾「⋯」按钮（`TodoPageView.axaml:139/200/269/327`、`AutomationPageView.axaml:132`、`NotificationChannelsPageView.axaml:104`）所在行未见 `ToolTip.Tip`；`ContextUsagePanel` 外层 `IsHitTestVisible=False` | 补齐 ToolTip 与无障碍名；主操作不放进行内「⋯」；上下文用量浮层支持键盘聚焦与固定 |
+
+## 3. 架构评审与调整建议
+
+### 3.1 信任边界与授权面
+
+**现状**：COAX 存在五类本地信任边界——单实例转发管道、HostToolBridge HTTP、MCP 管道 + AcpHost 中继、PTY 管道、以及 Agent 反向桥（`GrokSession` 的 fs / terminal / permission 请求）。各边界的保护强度不一致：
+
+- 只有 `PtyHostServer.cs:63-65` 使用 `NamedPipeServerStream(..., PipeOptions.CurrentUserOnly)`；`McpBridge.cs:308-310`、`Coax.AcpHost/Program.cs:80-82`、`Program.cs:468-469` 均未使用。
+- `AcpHostTransport.cs:119-120` 通过命令行参数把 `--mcp-token` 传给 `Coax.AcpHost.exe`，同用户进程可通过进程枚举读取；`HostToolBridge.cs:1130` 与 `McpBridge.cs:186` 用普通 `File.WriteAllText` 写出含 token 的清单文件。
+- `HostToolBridge.Authorized`（`HostToolBridge.cs:292-299`）与 `McpBridge.CallerOf`（`McpBridge.cs:221-223`）走 `TokenGuard` 常量时间比较；`McpRelay.Authorized`（`McpRelay.cs:186-190`）用普通 `string.Equals`；`McpBridge.cs:334-337` 对 `cua.config` 在任何鉴权之前直接返回配置。
+- `HostToolBridge` 与 `McpRelay` 的 `/health`、`/` 免鉴权返回 pid、端点与工具清单（`HostToolBridge.cs:236-247`、`McpRelay.cs:51-60`）。
+- 工具面的工作区约束只存在于 `WritePipeline.WriteAsync`；`HostToolBridge.Resolve` 直接调用 `WritePipeline.ResolveAbsolute`（`HostToolBridge.cs:1064`、`WritePipeline.cs:181-186`），对绝对路径直接放行。
+
+**调整建议**：
+
+1. **统一本地端点策略（`LocalEndpointPolicy`）**：所有命名管道加 `PipeOptions.CurrentUserOnly`（或等效仅当前用户 DACL）；所有回环 HTTP 监听校验 `Host` / `Origin` 并为会话 ID 加随机性与 TTL；token 一律常量时间比较；`/health` 只返回存活状态。
+2. **token 不走命令行**：改为父进程通过环境变量或已受保护管道下发；清单文件用 `AtomicFile` 写并以 `FileShare.None` 短暂持有或收紧 ACL。
+3. **统一工作区策略（`WorkspacePolicy`）**：`ResolveInWorkspace(path)` 对绝对 / 相对路径都做 `GetFullPath` + 相对路径越界判断，并解析 junction / 符号链接；供 `list_dir`、`file_search`、`grep_search`、`artifacts`、`create_directory`、`run_terminal` cwd、`GrokTerminalBridge`、`BrowserCdp.ResolveOutPath` 共用；显式只读例外目录（如 `artifacts`）走白名单。
+4. **授权下沉到副作用点**：`CoaxCommandRegistry.ExecuteAsync` 对 `Destructive: true` 默认要求 `approved: true`；`automation.create` 在携带 `script` / `precheck` / `task` 字段时强制审批，`automation.run` 在执行命令类作业前复核审批票据；`SuperagentTools` 的 `_autoTurn` 自动继续轮对破坏性命令直接返回 `PERMISSION_REQUIRED_AUTO`。
+5. **权限请求的缺省策略**：`GrokSession` 在未接入 `PermissionSelector` 时默认拒绝或挂起等待超时，只有显式策略才允许自动批准（`GrokSession.cs:1918-1927`、`1963-1971`）；`GrokTerminalBridge.Create` 校验 `cwd` 与 `useShell`、`env` 覆盖。
+6. **凭据暴露面收口**：`TodoAutopilot` 的提示词不再要求 agent 读取 `~/.chatacp/host-bridge*.json` 的 token（`TodoAutopilot.cs:1157-1168`），改用已有 ACP 工具通道或宿主侧受控通道；若保留 HTTP，则使用仅限 todo 三方法的短时单用途 token。
+
+### 3.2 组合根与依赖注入
+
+**现状**：`AppServices` 已引入 `Microsoft.Extensions.DependencyInjection`，启用 `ValidateOnBuild = true`、`ValidateScopes = true`（`AppServices.cs:45-46`），但注册的服务集中在 UI 适配器、工作区工厂、`SessionControllerFactory` 等（`AppServices.cs:23-42`），核心服务仍以静态单例 / 静态字段存在：
+
+- `MemoryGuard`（静态字段与静态 worker，`MemoryGuard.cs:26-108`）；
+- `AutomationService`（静态 `CronGate` / `CronJobs` / `CronTimer`、静态可写 `SuperTurn` 委托、静态事件 `ChangedShared`，`AutomationService.cs:113-118`、`165`、`1163`）；
+- `QuickOpenService`（全静态索引与计时器，静态构造加载并启动持久化计时器，无 `Dispose`）；
+- `SharedConfig`（静态 `Save` / `Load` 与静态 `_revision`）；
+- `ImageDecoder`（静态 `Gate`、`SharedCache`、`SharedOrder`）；
+- `UiWorkScheduler.UI`（静态单例）；
+- `SuperagentStore` / `FeishuChannelStore` 的静态 `Gate`。
+
+同时 `SessionController` 在 `CreateAsync` 内直接 `new SessionController(runtime, host)`（`SessionController.cs:180`），绕过已注册的 `SessionControllerFactory`（`AppServices.cs:37`、`87-93`）；`ISessionControllerHost` 是宽接口（`SessionController.cs:1029` 起），把渲染、诊断、leader 认领、日志等一并暴露给控制器。
+
+**调整建议**（渐进式，不引入新框架）：
+
+1. 将「进程级协调器」（cron 调度、MemoryGuard 观测、QuickOpen 索引）改为显式 `IHostedService` / 单例由组合根创建并注入 `Dispose` 生命周期；工作区级状态（运行时、终端会话表、桥接）保持按工作区实例化，不再借静态字段互访。
+2. 为所有 `DisposeAsync` / `Shutdown` 建立统一顺序表（组合根先停定时器，再关通道与子进程），避免「某个实例 `Dispose` 停掉全局 `CronTimer`」（`AutomationService.cs:472-473`）这类跨实例副作用。
+3. 收窄 `ISessionControllerHost` 为若干内聚接口：`ISessionUpdateSink`（`ApplyUpdate` / `LogBacklog`）、`ISessionDiagnostics`、`ISessionLeaderHost`、`ISessionUiBridge`；让 `SessionController` 通过工厂创建并使用窄接口，便于单测。
+4. 为静态状态建立测试隔离点（已有 `*ForTest` 钩子，但分散）；以「进程级状态可重置」替代测试之间的隐式串行。
+
+### 3.3 会话与连接状态机
+
+**现状**：`GrokSession` 一个类同时承担 leader 选主 / 重连 / 退避、宿主恢复、回放帧抑制、共享 `AcpClient` 的请求路由、上下文窗口刷新、权限与 elicitation 交互、反向 fs / terminal 桥、转录记录与日志回调（其内 `_client`、`_reconnectTask`、`_hostRecoverTask`、`_replaySettleUntil`、`_contextWindowRefresh` 跨线程共享）。由此直接产生三类缺陷：
+
+1. `CancelAsync(sessionId)` 先发只针对目标会话的 `session/cancel`，再调用不区分会话的 `_client.CancelPendingByMethod(SessionPrompt, ...)`（`GrokSession.cs:1354-1367`；`AcpClient.cs:281-299` 按 method 遍历全部 pending），worker 多会话共享连接时会取消其他会话的在途回合。
+2. `ShouldSuppressReplayFrame` 对每一帧命中静默窗的消息先 `ExtendReplaySettle()` 再返回 `true`（`GrokSession.cs:1667-1686`），重连后只要 leader 持续推送任意通知，2 秒窗口被无限顺延。
+3. `AcpHostTransport.ConnectAsync` 用 `catch (Exception) when (attempt < 39)` 把「宿主返回明确 `error`」与瞬时连接失败一并重试，每次 250 ms 连接 + 100 ms 延迟，最坏约 14 秒后才返回 `null`（`AcpHostTransport.cs:41-92`）。
+
+`SuperagentSession` 另有回合槽竞态：`if (Busy || ...) return false;` 在 `await _ui.InvokeAsync(...)` 之前检查，而 `_runtime.Busy = true` 在 `InvokeAsync` 回调内才设置（`SuperagentSession.cs:168-205`），用户发送、自动继续轮、派发队列、cron 触发可以同时通过检查；`SuperagentAutoContinue.TryBegin()` 的 `++Rounds` 无锁（`SuperagentAutoContinue.cs:16-20`）；`RecordTurn` 以 fire-and-forget `Task.Run` 写盘（`SuperagentSession.cs:1129-1150`）。
+
+**调整建议**：
+
+1. 把 `AcpClient` 的 pending 记录增加会话键（从请求参数提取 `sessionId`），`CancelPendingByMethod` 增加可选 `sessionId` 过滤；`GrokSession.CancelAsync` 只释放目标会话 pending；上下文窗口 inflight 字段用 `Interlocked.CompareExchange` 并在会话维度缓存。
+2. 回放抑制窗改为固定窗口或基于回放锚点 / 序号，实时帧不延长窗口，并设总上限；补「重连后持续心跳」单测。
+3. `ConnectAsync` 区分可重试异常与确定性失败（显式 `error`、路径不存在、启动失败立即抛出并保留原始错误）；重试预算按时间计；宿主路径改按 `AppContext.BaseDirectory` 与发布布局解析，去掉对 `bin/Debug|Release/net10.0` 的依赖。
+4. `SuperagentSession.SendAsync` 入口用 `Interlocked.CompareExchange` 原子占用回合槽；`_cts` 以局部变量捕获、`finally` 只清理自己持有的实例；回合与压缩持久化改为串行写队列并暴露失败状态；`SuperagentAutoContinue` 用锁或 `Interlocked` 保护计数。
+5. 中期把 `GrokSession` 拆分为「连接 / 传输（`AcpClient`、重连、leader）」与「per-session 状态机（会话 id、上下文窗口、交互卡片、取消令牌）」两层，建立会话级请求路由与取消域。
+6. 回合槽与排队单飞：`SendAsync` 在首个 `await` 之前用 `Interlocked.CompareExchange` 或每会话异步信号量原子占用回合槽；`DrainQueueAsync` 加单飞门闩，发送被接受后再出队、失败放回队首，调用点观察返回任务；回合状态、绑定队列与 `Rows` 的写入统一收敛到 UI 线程单写者，SDK 调用只产出结果消息由宿主按序应用（C-16、C-17）。
+7. 会话生命周期单一状态机：`Create` / `Load` / `Close` / `Reclaim` / `Hibernate` / `Restore` 共用同一转换函数与释放清单（取消在途 → 停进程 → `ClearPendingUpdates` + 队列 `Dispose` → 裁行 → 解绑 `Rows.CollectionChanged` → 释放 leader 与租约 → `DisposeAsync`），失败路径复用同一清理（C-19、C-20、C-22、C-24）；`LoadAsync` 先完成归属仲裁再决定是否 `SettleLoadedTurnAsync`，`ClaimLeaderSession` 使用 `runtime.Workspace?.LeaderClaims`（C-22）；休眠 / 唤醒按 `snapshot.ActiveSessionId` 定位并校验会话，`MarkTranscriptRestored()` 在重载成功后调用并用 `try/finally` 复位 `Hibernating`（C-23）；`EnforceSessionCapAsync` 加单飞，回收候选转为原子 `Reclaiming` 状态（C-24）。
+8. 静态协调器实例化与全局唯一会话键：`MemoryGuard` 收尾键、`AbortIfSession` 等跨工作区键改用 `SessionRuntime` 进程内唯一 ID，`LocalId` 仅作工作区局部显示用途；`HibernationService`、`UiWorkScheduler` 等静态状态由组合根创建与注入，支撑多工作区驻留与测试隔离（C-25、C-26）。
+
+### 3.4 更新流水线、调度与内存
+
+**现状与问题**：
+
+- **`PendingUpdateQueue`**：`SoftLimitBytes = 8 MiB`（`SessionMemoryBudget.PendingUpdateSoftBytes`）、`HardLimitBytes = 6 MiB`（`PendingUpdateQueue.cs:30-33`）。入队时先 `WaitForRoomLocked`：当总量 + 新事件 ≥ 6 MiB 时进入 `Monitor.Wait`，最长 5 秒后才计入 `_stalls` 并继续（`218-267`）；而落盘溢出只在 `_bytes >= SoftLimitBytes` 时触发（`249-250`）。顺序倒挂导致：正常背压先阻塞生产者 5 秒，溢出阈值直到超时后继续写入才可能达到。另：`TryMerge` 对相邻 chunk 反复 `string.Concat`；溢出文件每条事件 `writer.Flush()`（`442`、`458`）；读回逐字节 `List<byte>` + `GetRange().ToArray()` + `JsonNode.Parse` DOM（`525-571`、`591`）。
+- **`SessionRuntime`**：`TrimToCore` 逐行 `Rows.RemoveAt(0)`，每删一行都同步触发 `OnRowsChanged`（其中 `EnforceToolOutputBudget` 与 `OwnedOutputChars` 均为 O(n)），并调用 `RemoveFromDisplay` 线性扫描（`SessionRuntime.cs:373-427`、`472-509`）；`EnforceRowBudget` 每片都 `RecomputeRowChars()`（O(n)）+ `EnforceToolOutputBudget()`（O(n)）+ `TrimToBytes` + `RequestAgentCompaction`（`522-532`）；`RequestAgentCompaction` 以 30 秒节流 fire-and-forget `Task.Run(Session.CompactAsync)`（`538-551`）。
+- **`SessionController.Flush`**：8 ms 片内每条更新前后两次 `GC.GetTotalAllocatedBytes(precise:false)` 与 `Stopwatch`，片尾又两次 `GetTotalAllocatedBytes`；每片 `Runtime.EnforceRowBudget()`；注释称 `MemoryGuard.RelieveHeapPressure` 当前实现是空方法（`SessionController.cs:812-815`），而实际实现已于 2026-12-16 落地为非阻塞 gen2 触发（`MemoryGuard.cs:428-445`）——注释与实现漂移。
+- **`UiWorkScheduler`**：`Requeue` 把 `EnqueuedSlice` 重置为当前 `_slices`（`UiWorkScheduler.cs:390-396`），长任务每片只跑一步就重排队，老化计时归零，低档长任务永远无法满足 `StarvationSlices=12` 的老化条件（`49-52`、`370`）；`YieldBelowInputAsync` 每次调用生成一个 `DispatcherOperation`（`77-78`）。
+- **`MemoryGuard`**：后台 250 ms worker 观测 `GetProcessMemoryInfo` / `GlobalMemoryStatusEx` / `VirtualQuery`，阈值可由环境变量覆盖，含大量 `*ForTest`；`BigPrivateRegionsSummary` 类诊断会做 20 万次 `VirtualQuery`（`MemoryGuard.cs:187-232`）。作为观测与收口机制设计扎实，但与业务代码强耦合、全部静态。
+
+**调整建议**：
+
+1. **修正队列阈值顺序**：溢出阈值 ≤ 背压阈值（例如 6 MiB 溢出、8 MiB 硬阻塞，或背压只做短暂让出而不再依赖 5 秒超时后继续写入）；`TryMerge` 改用 `StringBuilder` 或分片列表避免 O(n²)；溢出写按批 flush；读回用流式 `Utf8JsonReader` 与 `ArrayPool<byte>` 替代逐字节 `List<byte>` 与 DOM。
+2. **批量裁剪**：`TrimToCore` 先 `RemoveRange(0, n)` 一次性移除并只触发一次通知（或改为延迟投影），把 `EnforceToolOutputBudget` / `OwnedOutputChars` 的增量维护替代每行全表扫描；`EnforceRowBudget` 仅在行数 / 字符数越限或每 N 片触发，不进入每个 8 ms 片。
+3. **调度器老化**：重排队时保留原始入队片号（或以 `Work.EnqueuedSlice` 不动、另设 `lastRunSlice` 仅用于同档轮转）；减少 `YieldBelowInputAsync` 的 `DispatcherOperation` 分配（缓存或改为 `await Task.Yield()` + 调度器自检）。
+4. **诊断计量**：把 `DiagApplyAllocBytes` 等 `GC.GetTotalAllocatedBytes` 采样改为仅在 `StartTrace.Enabled` 或采样计数开启时执行；同步修正 `RelieveHeapPressure` 注释。
+5. **内存收口**：保留 `MemoryGuard` 观测，但把阈值源统一到 `SessionMemoryBudget` 或独立 `MemoryPolicy`，移除注释与常量的多份口径；`BigPrivateRegionsSummary` 只在显式诊断命令下执行。
+6. **落盘与读回移出锁外**：`PendingUpdateQueue` 的 `_gate` 只保护短临界区入队 / 出队，溢出写入合并缓冲并批 flush，读回由后台 worker 批量完成并交给 UI；`WaitForRoomLocked` 返回后与写入前复查 `_closed`，`Dispose` 补 `PulseAll`，会话关闭先解绑 `Session.Update` 再封口释放（C-18、C-19）。
+7. **调度器边界**：三档队列设容量上限或按 `source` 合并并周期清理取消项，跨线程入队经 `IUiDispatcher` 合并为一次唤醒，`Ui` 与 `SourceAttributionEnabled` 由组合根持有，`YieldBelowInputAsync` 走同一抽象（C-26）。
+8. **收尾任务治理**：延迟刷新、压缩请求、额度回包、自动继续回调与工作区构造任务统一接入每会话 / 每工作区 CTS 与任务注册表，退出或回收时取消并等待，失败进入诊断日志而非静默吞掉；压缩成功后再推进 `_lastCompactionTurns`，`SendTextAsync` 透传实际派发结果（C-27、C-28）。
+
+### 3.5 持久化层
+
+**现状**：桌面端至少五套持久化策略并存：
+
+| 存储 | 现状 | 证据 |
+|---|---|---|
+| `SharedConfig`（`~/.chatacp/agents.json` 等） | 裸 `File.WriteAllText`，无跨进程锁；解析失败回退空对象，后续保存覆盖磁盘 | `SharedConfig.cs:29-42`、`155` |
+| `AtomicFile` | 同目录 GUID 临时文件 + `File.Move(overwrite:true)`，无 `Flush(true)`；`Acquire` 用 `FileShare.None` 锁文件 + 15 ms 轮询 | `AtomicFile.cs:12-30`、`39-74` |
+| `LayoutStore` | 固定 `.tmp` 名；`catch` 吞异常；解析失败 `WasCorrupt=true` 后本次运行永久不再保存；`WorkspaceKey` 的 8.3 短名归一注释与实现不符 | `LayoutStore.cs:147-181` |
+| `SessionArchiveStore` | `Add` / `Remove` 读改写全程无锁，仅最后 `AtomicFile.WriteAllText` | `SessionArchiveStore.cs:32-55` |
+| `SuperagentStore` | `LoadSnapshot` 无锁、损坏时 `TryQuarantine` 同一路径并返回空；写入有静态 `Gate` | `SuperagentStore.cs:105-125` |
+| `WritePipeline`（server） | `File.WriteAllBytes(abs, bytes)` 直接覆盖后回读校验；大文件全量 `ReadAllBytes` | `WritePipeline.cs:136-166` |
+| `TaskRunner` 验证日志 / 输入文件 | `File.WriteAllText` 写归档与 `last.log`；输入原文写入工作区 `.chatacp/validation/` 无轮转 | `TaskRunner.cs:345-390` |
+| `CompactionDigest` | 非原子 `File.WriteAllBytes(logPath, [])` 清空日志 | `CompactionDigest.cs:341`、`348` |
+| `TerminalRestoreStore` | 固定 `.tmp` 名 | `TerminalRestoreStore.cs:131-133` |
+
+**调整建议**：
+
+1. 抽出统一的 `PersistStore`（键 → 模型）抽象，统一：同目录 GUID 临时文件、`Flush(true)` + 原子替换、跨进程锁（含持有者信息与超时）、schema 版本、损坏隔离与重建、变更通知。
+2. 明确数据分级：共享配置与任务账本必须原子 + 锁；会话历史与转录可容忍尾行丢失（不强制 fsync，但在文档中写明）；派生缓存（sidecar、布局）可重建且损坏不阻断主流程。
+3. 修正 `SharedConfig`：区分「文件不存在」与「损坏」；损坏时先 `TryQuarantine` 并拒绝覆盖；增加按 `LastWriteTimeUtc` / `Length` 失效的只读缓存，减少高频 `Load` 磁盘 IO。
+4. `LayoutStore` 改用 `AtomicFile` 语义、不要吞关键错误、`WasCorrupt` 隔离后允许重建；`SessionArchiveStore` / `SuperagentStore` 读改写进入锁并在写前校验 rev。
+5. `WritePipeline` 改为临时文件 + 原子替换（保留编码嗅探）；`TaskRunner` 验证日志走原子写，输入文件移到 `%LOCALAPPDATA%` 或受控临时目录并加轮转 / 总量上限。
+
+### 3.6 终端与 PTY 宿主
+
+**现状**：存在两条终端渲染路径：默认 Iciclecreek/XTerm 控件与 `COAX_TERMINAL_LEGACY=1` 启用的旧自绘 `VtTerminal`（`TerminalViewModel.cs:390-391`）。旧路径自实现 OSC 52（剪贴板写入，`VtTerminal.cs:1274-1286`）、OSC 8（链接表，`1259-1272`）、回放净化与快照重建；新路径依赖第三方控件，其 OSC 策略不在本仓库内。宿主侧：`PtyHostServer` 有 `Local\` mutex、`CurrentUserOnly` 管道、空闲巡检与 `ATTACH` 顶替；`TerminalHost` 进程内 ConPTY 启动与输入写入持锁同步；`PtyOutputFanout` 每读端无界队列；`TerminalHostPtyConnection` 用反射构造 `PtyExitedEventArgs`。
+
+**调整建议**：
+
+1. **单一能力策略层**：把「终端能力边界」（剪贴板、超链接、查询应答、标题）定义为与渲染实现无关的策略对象，两条路径共用；OSC 52 默认拒绝或需用户确认并限制载荷（如 100 KB），OSC 8 链接表设容量与 URI 长度上限，`Reset()` 清空；退役旧路径前保持两者行为一致。
+2. **有界通道与背压**：`PtyOutputFanout.FanoutStream` 改为有界通道（按块或字节），溢出按明确策略背压或丢弃最旧块并注入「输出已截断」标记；`TerminalHost.SendAsync` 改为独立有界写队列 + 异步写出，锁只保护状态不跨越 I/O，`Stop` / `Dispose` 先取消写循环。
+3. **句柄生命周期**：`TerminalHost.StartCore` 增加统一失败回滚块（`ClosePseudoConsole(hpc)`、关闭 `inWrite` / `outRead`）；`PtyHostClient` 读路径加超时与单行长度上限；`KillAsync` 返回实际等待结果的任务；`PtyExitedEventArgs` 构造改为公开事件或裁剪安全回调，反射仅作兜底。
+4. **净化器**：只在一处净化（journal 生成侧）；`IsCsiQuery` 区分 `CSI Ps SP q`（DECSCUSR）、kitty 键盘查询与真正查询；`StringEscape` 记录前态（OSC / DCS）；`ResetJournal` 同步重置 `TextDecoder`。
+
+### 3.7 UI、可访问性与生命周期
+
+**现状**：
+
+- `MarkdownView` 在 `OnDetachedFromVisualTree` 释放解析 CTS、图片租约与解析缓存（`MarkdownView.cs:557-568`），`AutomationPeer` 完整（`MarkdownViewAutomationPeer.cs`）；`TerminalRowView` 有 `TerminalRowAutomationPeer` 并成对订阅 / 退订设置变更；`LegacyTerminalPanel` 实现 `IValueProvider` 与 `LiveSetting=Polite`。
+- `TranscriptVirtualizingPanel` 处理焦点回收，但无 `AutomationPeer` 或 live region；`MainWindow.axaml:4465` 仅 toast 区域设置 `LiveSetting="Polite"`。
+- `AccessibilityNames` 以 ToolTip / Content / 首个 TextBlock 兜底 `AutomationProperties.Name`，并生成稳定 `AutomationId`；但无稳定祖先时使用视觉路径（`#0/2/5`）并在 `PositionalIds` 标记为不稳定（`AccessibilityNames.cs:18-22`、`73-125`），且跳过 `TemplatedParent != null` 的控件（`33`）。
+- 生命周期约定不统一：`MainWindowViewModel.RegisterRuntime` 用 lambda 订阅 `runtime.Rows.CollectionChanged`（`MainWindowViewModel.Agent.cs:910-913`），无法退订；`QuickOpenService` 静态计时器无 `Dispose`；`QuickOpenView` 只在 `DataContextChanged` 成对退订，未处理控件卸载（`QuickOpenView.axaml.cs`）；`TranscriptAutoScroll.CancelPendingRestore` 已正确解绑 `LayoutUpdated`（`TranscriptAutoScroll.cs:585-599`，核实非缺陷）。
+- 同步阻塞面：`MainWindowViewModel.Send.cs:625-626` 在非 UI 线程以 `_ui.InvokeAsync(Body).GetAwaiter().GetResult()` 同步等待 UI 线程；`Todo.cs:157-181` 的 `OwnerWorkspaceBusy` / `OwnerSessionBusy` 同样同步等待；`WorkerPool.cs:902-903`、`SuperagentSession.cs:695` 存在同族调用；`ClaimLeaderSession` 在后台 `Task.Run` 中 `Thread.Sleep(100)` 轮询 3 秒（`MainWindowViewModel.Agent.cs:933-966`，调用点 `Session.cs:106`、`SessionController.cs:258/490` 均在 `Task.Run` 内，不阻塞 UI，但占用线程池线程最长 3 秒）。
+
+**调整建议**：
+
+1. 为 `TranscriptVirtualizingPanel`（或会话流宿主）实现 `AutomationPeer`，提供选中行 / 可见文本摘要 / `LiveSetting`（流式完成与状态变化时通过现有节流点播报，避免每帧播报）；为 Markdown 标题提供 `HeadingLevel`；`AccessibilityNames` 的稳定 ID 以控件声明为主，位置型 ID 仅作最后兜底并在探针中允许失败。
+2. 统一订阅 / 退订约定：跨对象订阅一律保存委托字段并在卸载 / 分离时退订；将 `RegisterRuntime` 的 lambda 改为具名处理器并实现注销；`QuickOpenService` 计时器纳入组合根生命周期；`QuickOpenView` 在 `DetachedFromVisualTree` 退订。
+3. 消除 UI 线程同步等待：`Send.cs` 与 `Todo.cs` 的同步包装改为异步接口（调用方已是后台线程可 `await`；同线程调用直接内联），并补「UI 线程调用不死锁」单测；`WorkerPool` 的同步停止移到后台收尾。
+4. 把 `async void` 事件处理器（`TerminalPanel.axaml.cs:503`、`MainWindow.FlyoutLayout.cs:319/346/353/360/558`、`MainWindow.axaml.cs:676`、`FileTreeViewModel.cs:287/440/489`、`FileViewerViewModel.cs:696`、`MainWindowViewModel.History.cs:327`、`MarkdownView.cs:2587` 等）统一改为 `try/catch` 包裹的 `async void` 或 `AsyncRelayCommand`，避免未处理异常终止进程。
+5. 显示窗口与行生命周期：`RebuildDisplay` 与 `DisposeDisplayRows` 共用同一 `ReleaseDisplayRow` 清理，对 `TruncationRow` 一律 `Detach()`（U-07）；`AppendDisplayRow` 只对尾部 run 做局部规范化，`SameEntrySet` 改 O(m)（U-18）；把「折叠 / 分组 / 截断」做成纯函数投影（输入 `runtime.Rows` + 折叠状态 + 版本号，输出不可变显示条目），行对象不保存组关系也不被组行挂订阅。
+6. `MarkdownView` 订阅、缓存与热路径：`ReleaseParsedState` 清空 `_blockIndices` 与悬停 / 拖拽交互状态、`RestartImages` 释放图片租约（U-12）；隐藏 / 折叠视图门控重建（U-11）；流式表格前缀复用、选区按范围校验保留、增量规范化（U-09）；`ModelRunSource` 二分化、命中测试按块定位、`Cursor` 复用（U-10）；`FlushStreaming` 只处理新增后缀（U-13）；`LayoutKeep` 按可见范围裁剪（U-19）；解析 / 布局 / 交互缓存按组提供可枚举 `Reset`，便于 detach / dispose 测试断言归零。
+7. 选区、滚动与虚拟化：`TranscriptSelection` 拖拽期间缓存有序目标并按 realized 变化增量刷新、`_adapters` 随控件生命周期裁剪、锚点被回收时按 `(行, 块, 字符)` 恢复选区、`Ctrl+A` 语义与来源过滤（U-08、U-16）；面板删除无消费者的均值估算，`RowHeightCache` 引入前缀和使全表求和与锚点查找达到 O(1) / O(log n)，展开历史设预算（U-14）；粘性提示与锚点改读面板有序快照、`StickyText` 只取前缀（U-17）；`TranscriptAutoScroll` 在 `Dispose` 复位开关、`TryAttach` 校验在树、定时器释放、静态事件隔离（U-15）；预取任务异常收口与 `ToolRow.Dispose` 观察（U-20）。滚动状态（面板高度模型、`TranscriptAutoScroll`、锚点、粘性提示）收敛到单一 offset 写者，其余为只读几何投影。
+
+### 3.8 取证代码与生产程序集
+
+**现状**：`Views/MainWindow*.cs` 共 41 个文件 29,352 行，其中 35 个探针 / 取证文件占 23,596 行（`MainWindow.Evidence.cs` 4,350、`MainWindow.FoldProbe.cs` 4,227、`MainWindow.Probes2.cs` 3,044、`MainWindow.TerminalMetricsProbe.cs` 1,293、其余 31 个文件 10,682 行）；`Program.cs` 含大量取证开关（`--shot*`、`--mem-soak-*`、`--ab-runtime`、`--mem-replay-*`、`--autorun` 等）与参数解析（`Program.cs:194-319`、`382-387`）；`MainWindow.Lifecycle.cs` 的 `Hook` 内嵌取证分支。探针通过 `probe.ps1` 走影子产物 `artifacts\probe\bin`，但源码与生产同程序集编译。
+
+**调整建议**（不新增功能，只做工程隔离）：
+
+1. 将探针 / 取证代码按 `#if COAX_PROBE` 条件编译或拆到独立项目（影子产物已独立，可把探针程序集与生产程序集分离），确保生产 AOT 产物不包含探针类型与依赖。
+2. `Program.cs` 的开关解析改为声明式表（名称、是否带值、处理器），消除 `TakesValue` 与 `switch` 双清单漂移（当前漏 `--leader-pipe`、`--leader-socket`，`Program.cs:229-235` 与 `382-387`）；支持 `--` 分隔，避免位置参数被误判为启动文件（`310-316`）。
+3. `ScheduleExit` 的局部 `System.Timers.Timer` 保存为字段并在退出时 `Dispose`（`Program.cs:492-511`）。
+
+### 3.9 桌面与 server Core 的契约一致性
+
+**现状**：desktop 与 `server/ChatACP.WorkerServer.Core` 存在并行实现与语义漂移：ACP 取消粒度（desktop 按 method 全量清 pending，server 端 `AcpClient` 同一实现被复用）、写盘方式（`WritePipeline` 直接 `WriteAllBytes` vs 桌面 `AtomicFile`）、文件读取路径（`WritePipeline.ResolveAbsolute` 无越界校验 vs 写入路径有 `AssertWorkerWriteInWorkspace`）、终端桥（desktop 自实现 `GrokTerminalBridge`，server 有 `TerminalManager`）、leader duplex 写（`AcpClient.cs:548-555` 在 `lock(_writeLock)` 内同步等待异步管道写）。两端没有共享契约测试。
+
+**调整建议**：
+
+1. 明确协议与写管线的归属：ACP 消息编解码、取消语义、写管线路径 / 脏文件 / stale 校验放到共享库或至少建立同一组契约测试（同一输入在 desktop 与 server 两端断言一致）。
+2. `AcpClient` 在 leader 分支改为真正异步写队列（单写者 `Channel` + `SemaphoreSlim` 异步等待），去掉 `GetAwaiter().GetResult()`；server 反向请求派发加有界并发，避免线程池饥饿。
+3. 统一「工作区路径解析」「原子写」「日志脱敏」三组基础原语，避免同一缺陷在两条路径上重复出现或修复不同步。
+
+### 3.10 UI 布局、设计系统与易用性调整建议
+
+**现状**：
+
+- **导航与入口**：折叠态 `SidebarRail`（`MainWindow.axaml:178-265`）与展开态 `SidebarContent`（`:331-395`）各有一套「命令面板 / 主题包 / 设置 / 自动化 / TODO / 通知渠道 / Super」入口，两处布局顺序与文案并不一致（如 rail 的「新建会话」在展开态叫「新 agent」）；`ChatHeader`（`:663-686`）再放自动化、历史、导出、新会话、重启；右栏开关在 Chat 顶栏与右栏页签条之间随状态移动（`:264` 注释、`:689-696`）。
+- **文案与术语**：同一动作存在「新建会话 / 新会话 / 新 agent / 新建 agent / 新建对话 / 新进程 Tab」多种叫法（`:194`、`:678`、`:413`、`:246`、`:490`、`:4267`、`:4274`）；中英文标签混用（`:708` `Chat`、`:710` `Trajectory`、`:400` `AGENT`、`:901` `GOAL`、`:1129` / `:1300` / `:3059` / `:3172` `MODEL`、`:1140` / `:1308` `REASONING EFFORT`、`:3201` `WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告`）；`VpnPanel.axaml:138-158` 直接把 `enabled` / `subscriptionUrl` / `mixedPort` / `externalController` / `mode` / `pid` / `error` 作字段标签；自动化页面与抽屉混用「任务 / 作业 / Primary 作业」（`AutomationPageView.axaml:215`、`:274`）。
+- **设置面板**：`SettingsCard` 固定 640×560（`MainWindow.axaml:3633-3638`），整卡单一 `SettingsScroll`（`:3643`）；「运行开关」8 项统一为「标签 + 当前值 + 切换按钮」（`:3648-3728`），无复选框语义；标签含配置键名或英文（`:3669` `auto-continue`、`:3676` `primary 创建锁`、`:3690` `计算机操作` 与 `:3696` `Computer Use` 相邻重复、`:3703` `CUA 授权` 的 Tooltip 写 `allow = 整场直接授权；elicit = …`）；值文案暴露实现参数（`MainWindowViewModel.Settings.cs:518` `--always-approve`、`:520` `stale-write`、`:550` `maxConsecutive=… prompt=…`、`:661-667` `OSC 133 命令历史`）；三处长段技术说明（`MainWindow.axaml:3710`、`:3719`、`:3727`）；保存语义混杂：终端快照 / 命令历史即改即存（`Settings.cs:681-699` 写回 `agents.json` 并 `AddAction`），背景图、字体、终端外观要按「应用…并写回」按钮（`MainWindow.axaml:3758`、`:3796`、`:3853`）；底部 `SettingsFacts` 展示 `EOL/BOM`、`wci.llm`、`桥契约清单`、`宿主专用键` 等诊断信息（`Settings.cs:583-617`），打开面板即启 `UiWorkScheduler.SourceAttributionEnabled`（`:610`）。
+- **空态、加载与错误**：主空态正文写「agent 的工具调用会以 ChatACP 的脊柱行呈现」（`MainWindow.axaml:818-822`）；未配置 Super 模型时提示暴露 `~/.chatacp/agents.json` 的 `superagent.model`（`MainWindowViewModel.Superagent.cs:75`）；TODO 空态写「agents.json todoAutopilot.enabled」（`TodoPageViewModel.cs:219`）；通知渠道页头与表单写 `~/.chatacp/coax-channels.jsonc`、`Webhook`、`chatId`、`lark-cli / OpenAPI`、`oc_…`（`NotificationChannelsPageView.axaml:60`、`:171-187`）；自动化空态与占位写「所有工作区的 Primary 作业」「tasks.json 的 label」（`AutomationPageView.axaml:215`、`:274`）；AgentRun 空态自造「用户自己的 shell」（`AgentRunPageViewModel.cs:415`）；加载措辞两套（`MainWindow.axaml:600`「正在准备工作区…」与 `:4497`「正在载入工作区…」）；`EmptySuggestions` 三条中两条偏开发者（`MainWindowViewModel.cs:2702-2707`），`UseSuggestion` 只填充输入框不发送（`:2709-2714`，正面）。
+- **快捷键与命令面板**：`ShortcutList` 25 条（`MainWindowViewModel.History.cs:609-636`）；`OnKeyDown` 还处理 `Ctrl+R` 重启（`MainWindow.LayoutPersistence.cs:1300`）、`Ctrl+Enter`（`:1237`）、`Ctrl+Shift+Enter` 编排（`:1229`）、终端 `F3` / `Shift+F3`（`:1085-1090`）与 `Ctrl+Shift+↑/↓`（`:1093`）、终端内 `Ctrl+Shift+F` 的搜索分区（`:1261`），均未列入一览；`r` 只对最近点击的 `_rawTarget` 生效（`:1132`），`E/l/h` 以最近目标行为准（`:1109-1134`），界面无指示；一览页脚写「按键处理集中在 MainWindow.OnKeyDown（隧道段）」（`MainWindow.axaml:3626`）；命令面板模型只有 `name / description / source`（`MainWindowViewModel.cs:272`），行模板不显示键位（`MainWindow.axaml:3588-3598`）。
+- **可发现性与提示**：图标动作主要靠 ToolTip（`MainWindow.axaml` 119 处）；TODO / 自动化 / 通知渠道的行尾「⋯」（`TodoPageView.axaml:139/200/269/327`、`AutomationPageView.axaml:132`、`NotificationChannelsPageView.axaml:104`）所在行未见 ToolTip；左栏工作区与会话树（`MainWindow.axaml:459-570`）没有过滤输入；`ContextUsagePopover` 由 `ContextDonutHit`（`:1171-1173`）悬停 140 ms 打开（`MainWindow.FlyoutLayout.cs:825-837`），面板 `IsHitTestVisible="False"`（`MainWindow.axaml:3547-3548`，设计见 `ContextUsagePanel.axaml:8`），无法键盘聚焦或固定；`FileTreePanel.axaml:128-131` 未加载态只有一句话和一个「加载」按钮。
+- **焦点与可访问性**：全局焦点环来自 `SemiCompat.axaml:22-28` 的 `DefaultFocusAdorner`（说明见 `App.axaml:119-122`），仅 `optionBtn` 有自定义 `:focus-visible`（`CoaxControls.axaml:423-426`）；`railBtn` / `iconBtn` / `tabClose` / `chatTab` / `ftRow` / `suggestionChip` 等类未见显式 `:focus-visible` 规则（实际可见性需运行验证）；`AccessibilityNames.Apply` 只在 `Services/FocusTrap.cs:70` 与 `Views/MainWindow.FlyoutLayout.cs:49` 调用，主树动态生成的工作区、会话与页签行未补名；`AutomationProperties.AutomationId` 在 `QuickOpenView` / `FileViewerPanel` / `TerminalPanel` / `SourceControlPanel` / `VpnPanel` / `ContextUsagePanel` 中为 0 处；`FocusTrap`（7 个浮层引用）、`ToastHost` `LiveSetting="Polite"`（`MainWindow.axaml:4462-4465`）为正面。
+- **字号与令牌**：Views 有 38 处硬编码 `FontSize`，其中 `MainWindow.axaml:238`（9px 运行计数徽标）、`:327` / `:360` / `:446` / `:538` / `:546`（10px）、`:2987`（10.5px）、`QuickOpenView.axaml:50/65`（10.5px）等低于 `AGENT.md` §2 的 13px 正文口径，且不随「界面与列表」滑块（`MainWindow.axaml:3784-3788`）缩放；Views 与 Themes 共 57 处硬编码色值（`MainWindow.axaml:1377/2311/2317/2359/2362/3537/3570`、`QuickOpenView.axaml:15/37/38`、`VpnPanel.axaml:11/48`、`AutomationPageView.axaml:328`、`MainWindowStyles.axaml:47`、`CoaxControls.axaml` 15 处、`Scoped.Chat.axaml` 10 处、`Scoped.Sidebar.axaml` 7 处、`Scoped.Details.axaml` 9 处），其中 `Scoped.Sidebar.axaml:222-237` 与 `Scoped.Details.axaml:2206-2221` 重复同一组文件类型图标色。
+- **动效与破坏性操作**：`Window.noMotion` 只关闭 `Border.chMenu` 与 `Border.navPopover` 的过渡（`App.axaml:126-131`）；主空态 `emptyGlow` / `emptyRing` 有 3.2 s / 12 s 动画（`Scoped.Chat.axaml:1126-1171`），`StartupVeil` 有 160 ms 淡出（`MainWindow.axaml:4484-4492`），均不在 `noMotion` 规则内；删除确认仅会话历史实现（`MainWindowViewModel.History.cs:409-420`、`:642-644`），TODO / 自动化 / 通知渠道直接删除（`TodoPageViewModel.cs:585-588`、`AutomationPageViewModel.cs:288-291`、`NotificationChannelsPageViewModel.cs:162-167`、`:259`）。
+
+**调整建议**（全部落在已有页面、已有控件与已有功能上）：
+
+1. **术语表与文案统一（X-01、X-02）**：建立单一术语表并在主题字典或 ViewModel 文案资源中引用；同一动作统一为一个名字（「新建会话」用于新会话；「新建 agent」专指在指定工作区起会话；「新建对话」与「新进程 Tab」按 worker 语义定名或收进同一分组）；`GOAL` / `MODEL` / `REASONING EFFORT` / `Chat` / `Trajectory` 中文化或保留英文并配中文 ToolTip；`WORKFLOW` 面板标题与自动化抽屉的「任务 / 作业」术语统一；VPN 字段改中文标签并保留键名 ToolTip。验证：grep 术语冲突清单归零；`probe.ps1 shot ui-surface -Full` 布局树与截图对照；不改绑定键名。
+2. **设置面板重构（X-03、X-15）**：在 `SettingsCard` 内沿用 `fieldLabel` 分成「运行开关 / 登录鉴权 / 外观与字体 / 终端 / 诊断」，顶部加过滤输入；「切换」行改为复选框 / 开关语义并保留当前值的可读说明；标签只写用户语言，`auto-continue`、`primary 创建锁`、`allow` / `elicit`、`--always-approve`、`stale-write`、`maxConsecutive`、`ignoreBracketedPasteMode` 等键与参数只出现在 Tooltip 或诊断区；即改即存与「应用…并写回」统一或明确标注保存状态；长段说明折叠到「说明」入口；`SettingsFacts` 移入默认折叠的「诊断」节，`宿主专用键` 与 `wci.llm` 等不再出现在普通设置浏览路径；`UiWorkScheduler.SourceAttributionEnabled = true` 只在诊断节展开时开启。验证：640×560 设置卡截图与布局树；写回 `agents.json` / `coax-terminal.json` 的键值不变（单测或探针）。
+3. **入口与导航收敛（X-01）**：折叠 rail 与展开侧栏共用同一入口清单渲染，不再手写两套；rail 承担一级导航（工作区 / 自动化任务 / TODO / 通知渠道 / Super / 设置），展开态只追加二级动作（工作区列表、新建 agent）；`ChatHeader` 只保留会话级动作，重复的「自动化任务」入口只留一个主入口；右栏开关固定位置或两处使用同一提示文案。验证：两态截图对照；命令面板与快捷键覆盖全部入口。
+4. **破坏性操作确认一致（X-06）**：复用 `PendingDeleteSession` 的确认条（含对象名称、后果、不可恢复说明、确认与取消），为 TODO、自动化任务、通知渠道行尾删除与渠道编辑态删除统一接入；终端关闭确认沿用现有开关（`MainWindow.axaml:3822-3823`）。验证：各页点击删除先出确认，取消后数据保留；探针与单测同步。
+5. **空态与加载文案（X-05、X-14）**：主空态改「工具调用会以可折叠的步骤行显示」；TODO、自动化、通知渠道、Super 未配置等空态先写用户目标与下一步，`agents.json` / `tasks.json` / `coax-channels.jsonc` / `superagent.model` / `lark-cli` 等技术细节收进「高级」Tooltip 或诊断区；统一「正在准备工作区…」与「正在载入工作区…」；`EmptySuggestions` 保持只填不发，示例文案覆盖通用任务并标注需要工作流时的前提；`FileTreePanel` 未加载态补一句说明。验证：grep 配置路径与键名不出现在空态与页头（Tooltip 除外）；各页截图。
+6. **快捷键与命令面板（X-04）**：`ShortcutList` 由单一快捷键表生成（与 `OnKeyDown` 分支同源），补齐 `Ctrl+R`、`Ctrl+Enter`、`Ctrl+Shift+Enter`、终端 `F3` / `Shift+F3`、`Ctrl+Shift+↑/↓` 与终端内 `Ctrl+Shift+F` 分区；按「全局 / 会话 / 文件 / 终端」分组；命令面板显示键位；删除 `MainWindow.axaml:3626` 的实现细节脚注改为用户说明；`E/l/h/r` 的目标行给出可见指示或收进已有右键菜单。验证：单测比对快捷键表与 `OnKeyDown`；快捷键与命令面板截图。
+7. **可发现性（X-07、X-08）**：为行尾「⋯」与无 ToolTip 的图标钮补 `ToolTip.Tip` 与 `AutomationProperties.Name`；左栏工作区与会话树复用既有筛选思路加过滤输入；`ContextDonutHit` 改为可点击 / 可键盘聚焦并复用 `FocusTrap` 打开同一 `ContextUsagePopover`（保留 hover 快捷打开），或提供固定状态；不新增页面。
+8. **可访问性补齐（X-09、X-10）**：为 `railBtn` / `iconBtn` / `tabClose` / `chatTab` / `ftRow` / `suggestionChip` 补显式 `:focus-visible` 描边（沿用 `App.axaml:119-122` 的两层描边，不叠加 BoxShadow）；主树动态行在生成或切换时补 `AccessibilityNames.Apply`；QuickOpen / FileViewer / Terminal / SourceControl / Vpn / ContextUsage 的关键控件补 `AutomationId`。验证：Narrator / NVDA 走查（需运行验证）；`ui.tree` 断言 AutomationId 稳定；焦点环截图。
+9. **字号与令牌收口（X-11、X-12）**：9–10.5px 固定字号抬到可读下限并改引用 `CoaxFs*` 动态资源（随「界面与列表」字号缩放）；Views 与 Themes 的 57 处硬编码色值改 `DynamicResource`，`Scoped.Sidebar` 与 `Scoped.Details` 重复的文件类型图标色合并到 `CoaxPalette`；阴影改资源令牌。验证：硬编码计数归零或有白名单说明；暗底对比度采样与截图对照。
+10. **动效与响应式（X-13）**：`noMotion` 规则覆盖空态呼吸（`Scoped.Chat.axaml:1126-1204`）、`StartupVeil` 淡出与其余常驻动画（关闭时直接硬切），或由 `MotionPolicy` 统一注入；保留 `LayoutMath` 收缩链、`LayoutHint`、`ApplyComposerFit` 与窄窗 rail + `SidebarScrim` 的现有做法；回归 640×560 设置卡与窄窗下设置段滚动 / 焦点不出框（`MainWindow.axaml:3641-3642` 记录的历史修复不回退）。验证：关闭动效后的截图对照；1024 / 900 / 760 三档窄窗布局树。
+
+## 4. 缺陷排查清单
+
+### 4.1 严重级别定义与统计
+
+| 级别 | 定义 | 数量 |
+|---|---|---|
+| P0 | 可导致任意本机命令执行、不可逆数据删除、跨进程共享配置被抹除或同一会话并发双回合；必须在其他改动之前修复 | 5 |
+| P1 | 授权 / 隐私边界失效、确定性资源泄漏或长时间阻塞、多会话互相干扰、持久化可能丢数据、热路径 O(n²) / 无界积压 | 44 |
+| P2 | 健壮性、边界条件、可维护性、可访问性、性能优化与工程卫生 | 42 |
+| 合计 | | 91 |
+
+统计口径：初写 49 条（S-01…S-16、C-01…C-15、T-01…T-06、P-01…P-06、U-01…U-06）；并入会话并发审计新增 C-16…C-28（P0 2 条、P1 8 条、P2 3 条）与 UI 渲染审计新增 U-07…U-20（P1 6 条、P2 8 条）；UI 布局、设计与易用性专栏新增 X-01…X-15（P1 6 条、P2 9 条）。与既有条目重叠的发现不重复计条。
+
+下表按领域分组，每条给出位置（路径:行号）、机制、影响、修复方向与验证方式。「状态」列区分「代码已证实」与「需运行验证」。
+
+### 4.2 授权与本地安全边界（S）
+
+**S-01｜P0｜自动化 `script` / `precheck` 可免审批执行本机命令｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/CoaxCommandRegistry.cs:353-376`（`automation.create`，`RequiresApproval: false`，参数含 `precheck` / `task` / `script`）、`CoaxCommandRegistry.cs:552-556`（`automation.run`，`RequiresApproval: false`）、`CoaxCommandRegistry.cs:89-101`（仅 `RequiresApproval && !approved` 才拒绝）、`Services/Superagent/SuperagentTools.cs:934` 与 `:664`（固定 `approved: false`）、`Services/AutomationService.cs:933`（`_tasks.RunCommandAsync(job.Script!, options)`）、`AutomationService.cs:549`（`CronPrecheck.RunAsync(job.Precheck!, 60_000)`）、`Services/TaskRunner.cs:168-200`、`253-272`（以 `powershell.exe` / `cmd.exe` 执行）。
+- 机制：Superagent 工具面以 `approved: false` 调注册表；`automation.create` / `automation.run` 未被标记为需审批；`ExecuteJobAsync` 与 `CronPrecheck` 把 `script` / `precheck` 交给 `TaskRunner` 执行。模型在一次回合（包括 `_autoTurn` 自动继续轮）内即可创建并触发携带任意脚本的持久化作 业。
+- 影响：任意本机命令执行；作业持久化在 `cron.json` 中，后续按 cron 重复触发；用户侧无确认弹窗。
+- 修复方向：在 `ExecuteAsync` 或执行器入口对携带 `script` / `precheck` / `task` 的自动化命令强制审批（一次性审批票据）；`automation.run` 在执行命令类作业前复核票据；`SuperagentTools` 的自动继续轮返回 `PERMISSION_REQUIRED_AUTO`；保留纯 `prompt` / `turn` 作业的既有免审批行为。
+- 验证方式：单测覆盖 `automation.create(script=...)` 未审批被拒绝、已审批成功；`automation.run` 对命令类作业未审批被拒绝；`probe.ps1 shot superagent` 探针回归；审计日志确认拒绝路径无副作用。
+
+**S-02｜P0｜`Destructive: true` 不参与门禁，破坏性命令免确认｜状态：代码已证实**
+- 位置：`CoaxCommandRegistry.cs:447-451`（`session.delete`）、`:533-537`（`automation.delete`）、`:687-691`（`workflow.delete`）、`:744-746`（`todo.delete`）、`:843-847`（`chat.reject-hunk`）；`CoaxCommandRegistry.cs:99-101`；`SuperagentTools.cs:934`。
+- 机制：执行门禁只看 `RequiresApproval`，上述 5 条命令同时 `RequiresApproval: false, Destructive: true`；`SuperagentTools` 固定 `approved: false`。
+- 影响：模型或自动继续轮可无确认永久删除磁盘会话目录（描述写明「不可恢复」）、删除 TODO / 自动化作业 / 工作流，或撤回用户未提交的 hunk。
+- 修复方向：`ExecuteAsync` 对 `Destructive: true` 默认要求 `approved: true`（低风险内部批量调用走显式白名单）；修正 5 条描述符使其 `RequiresApproval: true`；`Destructive` 进入工具描述与审批卡文案。
+- 验证方式：参数化单测遍历所有 `Destructive: true` 命令断言未审批返回 `PERMISSION_REQUIRED`；`superagent` 探针回归；确认审计日志记录审批结果。
+
+**S-03｜P1｜无 `PermissionSelector` 时默认自动允许；反向终端桥无工作区约束｜状态：代码已证实；宿主接线覆盖需运行验证**
+- 位置：`desktop/Coax.Acp/GrokSession.cs:1918-1927`（`PermissionSelector is not null ? ... : DefaultPermissionChoice(request)`）、`:1963-1971`（优先 `allow_once` / `allow_always`）、`:1904-1910`（终端桥以 `CancellationToken.None` 调用）；`GrokTerminalBridge.cs:134-140`（`cwd` 直接取入参，`useShell` 默认 `true`）、`:144-150`（`env` 任意覆盖）。
+- 机制：自动回合、headless、未注入选择器的路径在权限请求时自动选择允许；反向终端桥接受任意 `command` / `args` / `cwd` / `env` 且默认走 shell，无工作区根校验，也无符号链接解析。
+- 影响：无人值守路径（自动继续、TODO 自动驾驶、cron `@super`、派发队列）可能在无用户确认下获得文件写入与任意命令执行；终端桥可越出工作区。
+- 修复方向：缺省策略改为拒绝或挂起等待超时；显式 `AutoApprovePolicy` 才允许自动允许；`GrokTerminalBridge.Create` 校验 `cwd` 落在工作区根内（解析 junction / 符号链接），`useShell` 与 `env` 覆盖按统一策略裁决；`HandleAsync` 传会话级取消令牌。
+- 验证方式：核对全部宿主启动路径是否注入 `PermissionSelector`（正常窗口、自动继续、TODO 自动驾驶、cron `@super`、worker）；单测断言无选择器时返回 `cancelled`；构造 `cwd=..\..` 与 junction 用例断言拒绝。
+
+**S-04｜P1｜MCP 终端读取开关可被绕过，`tools/call` 不执行工具过滤｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/McpToolSurface.cs:120-124`（`terminal_selection` / `terminal_last_command` / `terminal_cwd` 只看 `ReadTerminalContext is not null`）、`:383-386`（`TerminalContextAsync` 只判断 `ReadTerminalContext is null`）；`Services/WorkspaceRuntime.cs:218-221`（构造时无条件装配 `ReadTerminalContext` 并把 `TerminalSnapshotEnabled` 捕获进 init 选项）、`:280-291`（运行时 setter 只写 `Bridge.TerminalSnapshotEnabled` / `TerminalHistoryEnabled`）；`ViewModels/MainWindowViewModel.Settings.cs:711-714`；`Services/McpBridge.cs:476-483`（仅 `tools/list` 应用 `ToolFilter`）、`:488-494`（`tools/call` 直接调用 handler）。
+- 机制：设置关闭「agent 可读取当前终端」后，`HostToolBridge` 侧生效；`McpToolSurface` 侧三类上下文工具不受该开关约束，`terminal_snapshot` 检查的是构造时捕获的旧值，且 `tools/call` 不经过 `ToolFilter`。
+- 影响：用户显式关闭终端读取权限后，注入 MCP 的 agent 仍可读取终端选区、最后一条命令、工作目录与运行中切换后的快照。
+- 修复方向：开关改为 `WorkspaceRuntime` / `HostToolBridge` 共享的可变状态（或由 `McpToolSurface` 回调读取实时值）；`ToolEnabled` 与 `TerminalContextAsync` 同时检查 `TerminalSnapshotEnabled` / `TerminalHistoryEnabled`；`McpBridge` 在 `tools/call` 分发前执行 `ToolFilter` 并在未启用时返回 `tool-not-allowed`。
+- 验证方式：单测覆盖「设置关闭 → `tools/list` 不含、`tools/call` 被拒、三种上下文工具被拒」；运行中切换开关后调用一致性测试；`probe.ps1 shot ui-surface` / MCP 探针回归。
+
+**S-05｜P1｜宿主工具桥路径解析无工作区约束｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/HostToolBridge.cs:1064`（`Resolve(path) => WritePipeline.ResolveAbsolute(path, _cwd)`）；`server/ChatACP.WorkerServer.Core/Workers/WritePipeline.cs:181-186`（根路径直接 `GetFullPath` 放行，相对路径 `Combine(cwd, path)`）；调用点 `HostToolBridge.cs:378`（`list_dir`）、`:396-397`（`create_directory`）、`:694-700`（`artifacts`）、`:776`（`run_terminal` cwd）。
+- 机制：写路径另有 `AssertWorkerWriteInWorkspace` 门禁；读 / 列 / 搜索 / 建目录 / 执行 cwd 只走 `ResolveAbsolute`，无工作区根校验，也不解析 junction / 符号链接。
+- 影响：持有宿主桥 token 的 agent 可枚举、读取工作区外任意目录、创建工作区外目录、把 `run_terminal` 的 cwd 指向任意路径，与已有写入隔离口径不一致。
+- 修复方向：新增 `ResolveInWorkspace(path)` 并在上述调用点复用；`artifacts` 等只读例外目录走白名单；解析后目标路径再做前缀校验，防止符号链接逃逸。
+- 验证方式：单测覆盖绝对路径越界、`..\` 相对路径、junction 指向外部三类输入均拒绝；`create_directory` / `run_terminal` 越界返回错误；工作区内正常路径不受影响。
+
+**S-06｜P1｜BrowserCdp 放宽 CDP Origin、profile 落在工作区、输出路径可越界、接收缓冲无上限｜状态：代码已证实；端口竞争（TOCTOU）需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/BrowserCdp.cs:150`（`--remote-allow-origins=*`）、`:132-133`（`FreePort()` 后启动；profile 在 `Path.Combine(_cwd, ".vscode", ".wci", "browser-profile")`）、`:540-546`（`ResolveOutPath` 对根路径直接 `Path.GetFullPath` 返回）、`:443-457`（`MemoryStream` 在 `EndOfMessage` 前持续 `Write`，64 MB 判断在整帧收完后）。
+- 机制：`--remote-allow-origins=*` 关闭 Chrome/Edge 对 CDP WebSocket 的 Origin 校验；先探测端口再启动浏览器存在 TOCTOU；浏览器 profile 位于工作区内可被工作区工具读写；截图输出接受任意绝对路径；接收循环在超限前累积帧字节。
+- 影响：本机任意网页或进程只要知道端口即可连接并驱动该 headless 浏览器；工作区可能意外提交浏览器 profile 与登录态；agent 可通过截图路径覆盖任意文件；异常页面可使桌面进程单帧分配无界内存。
+- 修复方向：移除 `--remote-allow-origins=*` 或固定允许来源；改用 `--remote-debugging-pipe` 或在启动后校验监听端口归属 PID 并重试；profile 迁到 `%LOCALAPPDATA%\Coax\...`；`ResolveOutPath` 对绝对路径同样执行工作区越界检查；接收循环累计字节超限立即中止并关闭连接，`DrainAsync` 限制最大读取量。
+- 验证方式：单测 `ResolveOutPath` 绝对越界拒绝；启动浏览器后校验连接 Origin 行为（需运行验证）；构造超大 WebSocket 帧断言提前断开且无持续增长。
+
+**S-07｜P1｜本地通道 ACL / 鉴权不一致｜状态：代码已证实；时序攻击与同用户边界需运行验证**
+- 位置：`McpBridge.cs:308-310`（`NamedPipeServerStream` 无 `CurrentUserOnly`）；`Coax.AcpHost/Program.cs:80-82`（同上）；`Coax.Acp/Host/AcpHostTransport.cs:119-120`（`--mcp-token` 走命令行）；`Coax.AcpHost/McpRelay.cs:186-190`（`string.Equals(..., StringComparison.Ordinal)`）、`:51-60`（`/health` 与 `/` 免鉴权）；`McpBridge.cs:334-337`（`cua.config` 在任何鉴权之前返回配置）；`HostToolBridge.cs:236-247`（`/health`、`/` 免鉴权返回 pid 与工具清单）；`Program.cs:468-469`（单实例管道无 `CurrentUserOnly`）；对照 `PtyHostServer.cs:63-65`（已使用 `CurrentUserOnly`）。
+- 机制：本机其他同用户进程可连接缺少 ACL 限制的 MCP 管道、AcpHost 管道与单实例管道；AcpHost 子进程命令行可被进程枚举读取 token；中继 token 比较非常量时间；`cua.config` 绕过鉴权；`/health` 暴露端点与工具清单。
+- 影响：扩大本地攻击面；同用户恶意进程可获取 token、读取 CUA 配置或直接向 AcpHost 管道发送命令。
+- 修复方向：所有命名管道使用 `CurrentUserOnly`（或显式仅当前用户 DACL）；token 改由环境变量 / 受保护通道下发；`McpRelay.Authorized` 复用 `TokenGuard.Matches`；`cua.config` 纳入鉴权；`/health` 只返回存活状态；回环 HTTP 增加 `Host` / `Origin` 校验。
+- 验证方式：尝试从同用户其他进程连接管道断言被拒绝；`/health` 响应字段断言最小集；单测覆盖 `Authorized` 对错误 token / 缺头的拒绝；启动参数检查不含 token。
+
+**S-08｜P1｜含 token 的清单 / 配置文件写入无原子且无权限收紧｜状态：代码已证实**
+- 位置：`HostToolBridge.cs:1111-1130`（`WriteConfig` 普通 `File.WriteAllText` 写 `~/.chatacp/host-bridge.json` 或 `host-bridge.coax.json`，含 `token` / `url` / `pid`）；`McpBridge.cs:168-186`（`WriteManifest` 普通 `File.WriteAllText` 写 `~/.chatacp/mcp.coax.json`，含 `token` / `pipe` / `endpoints`）。
+- 机制：非临时文件 + 重命名的写法在并发写入或崩溃时可留下半截 JSON；文件继承 `~/.chatacp` 目录默认 ACL，没有额外限制。
+- 影响：本机其他用户（若目录 ACL 收放不当）或并发写入者可读到 token；半截清单导致发现失败。
+- 修复方向：走统一 `AtomicFile`（含 fsync）写；沿用 `SharedConfig.Home` 现有权限或显式收紧当前用户可读；清单版本号与失效清理保持一致。
+- 验证方式：并发写清单压力下 JSON 始终完整；检查文件 ACL 仅当前用户与 SYSTEM / Administrators；进程崩溃后清单可由下次启动重建。
+
+**S-09｜P1｜TODO 自动驾驶提示词引导 agent 读取 host-bridge token｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/Todo/TodoAutopilot.cs:1157-1168`（提示词要求 agent「先读 `~/.chatacp/host-bridge.json`（不存在时读 `~/.chatacp/host-bridge.coax.json`）取 `url` / `token`，再 POST `/call`」）。
+- 机制：把宿主工具桥的通用凭据暴露给每一轮 TODO 回合，绕开 ACP 会话自身的工具审批面，直接把 `todo_complete` / `todo_block` / `todo_note` 及桥的其他能力交给模型回合。
+- 影响：提示注入或异常输出可利用该 token 调用宿主桥其他工具（需运行验证当前桥暴露的工具集合）；凭据以明文存在于工作区可读文件。
+- 修复方向：改用已有 ACP 工具通道上报 todo 状态，或由宿主提供短时、单用途（仅 todo 三方法）凭证且不落盘为通用 token；提示词移除读取 token 文件指令。
+- 验证方式：端到端 mock 回合确认 todo 上报成功且不再读取 token 文件；构造被注入的提示词尝试越权调用断言被拒。
+
+**S-10｜P1｜旧终端路径 OSC 52 无限制写入系统剪贴板，OSC 8 链接表无上限｜状态：代码已证实；仅 `COAX_TERMINAL_LEGACY=1` 路径，默认控件路径需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/VtTerminal.cs:1274-1286`（`HandleClipboard`：`Convert.FromBase64String(b64)` 后 `ClipboardWrite?.Invoke(Encoding.UTF8.GetString(bytes))`，无大小 / 选择 / 确认）；`VtTerminal.cs:1259-1272`（`_links` / `_linkIds` 无限追加）、`:547-581`（`Reset()` 只重置 `_currentLink`）；`ViewModels/TerminalViewModel.cs:525`（`ClipboardWrite += text => _ = _clipboard.SetTextAsync(text)`）；作用域 `TerminalViewModel.cs:390-391`（`COAX_TERMINAL_LEGACY != "1"` 时走控件渲染）。
+- 机制：终端内任意进程输出 `ESC ] 52 ; c ; <base64> BEL` 即可改写系统剪贴板，无来源判断、无长度上限；每个新 URI 永久驻留两张表。
+- 影响：用户从终端复制后粘贴到 shell 可能执行攻击者写入的命令；长生命周期终端中 OSC 8 输出使链接表持续增长。
+- 修复方向：OSC 52 默认禁用或需确认并限制载荷（如不超过 100 KB）；`Reset()` 清空 `_links` / `_linkIds`，设置容量与 URI 长度上限；在默认控件路径核实第三方控件的 OSC 52 策略（需运行验证）。
+- 验证方式：单测写入超大 OSC 52 断言被丢弃 / 拒绝；`Reset` 后链接表为空；运行默认控件路径输出 OSC 52 验证剪贴板不被静默改写。
+
+**S-11｜P2｜VPN 内核下载允许任意 http(s) URL 并直接执行｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/VpnService.cs:423-456`（只校验 `http` / `https` 与 `size >= MinCoreBytes`，随后 `File.Move` 为 `mihomo.exe` 并启动）；`:284`（`Arguments = $"-d \"{_dataDir}\" -f \"{ConfigPath}\""` 字符串拼接）。
+- 机制：无主机白名单、无 SHA-256 校验、无 Authenticode / PE 校验，HTTP 明文亦可；路径含引号时破坏参数结构。
+- 影响：误填或被篡改的配置可导致下载并执行任意可执行文件；局域网中间人可替换 HTTP 下载内容。
+- 修复方向：限制 HTTPS 与允许主机集合，或内置预期哈希校验；启动前校验 PE / 签名；改用 `ArgumentList` 传参。
+- 验证方式：单测非白名单主机与哈希不匹配被拒；配置含引号路径时参数完整。
+
+**S-12｜P2｜FeishuCard 在 Windows 经 `cmd.exe` 拼接参数｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/FeishuCard.cs:428-429`（`COMSPEC` + `"/d /s /c \"lark-cli " + line + "\""`）、`:463-464`（`Quote` 用 `\"` 转义，不符合 cmd 规则）。
+- 机制：`line` 含配置中的 `ChatId` 与临时文件路径；`& | < > ^` 与引号可能突破引号边界；路径末尾反斜杠加引号改变实际参数。
+- 影响：配置被篡改或路径异常时可造成命令注入或发送失败。
+- 修复方向：Windows 分支直接以 `FileName = "lark-cli"` + `ArgumentList` 启动，完全绕开 `cmd.exe`。
+- 验证方式：单测 `ChatId` 含 `&`、`"`、空格时参数原样传给 `lark-cli`；不再产生 `cmd.exe` 进程（mock 断言）。
+
+**S-13｜P2｜本地桥请求体、正则、目录枚举无上限；中继同样无 body 上限｜状态：代码已证实**
+- 位置：`HostToolBridge.cs:301-304`（`ReadBodyAsync` 无长度上限）、`:435-440`（`new Regex(..., RegexOptions.Compiled)` 无超时）、`:699-700`（`artifacts` 在全量枚举后 `OrderByDescending` 再截取）、`:1081-1084`（`Walk` 只捕获 `UnauthorizedAccessException`）；`Coax.AcpHost/McpRelay.cs:71-73`（body `ReadToEndAsync` 无上限）。
+- 机制：无 body 上限；用户 / agent 正则可灾难性回溯；`artifacts` 先物化全部文件再排序；单条坏路径（`IOException` / `PathTooLongException`）会打断整次遍历。
+- 影响：单次异常调用即可占满 CPU（正则）或内存（大 body / 全量枚举），导致桌面端无响应。
+- 修复方向：请求体上限（如 1 MB）超限返回 413；正则加超时（1–2 秒）并捕获 `RegexMatchTimeoutException`；`artifacts` 有界扫描或增量 Top-K；`Walk` 对每个目录捕获 `IOException` 继续。
+- 验证方式：单测超大 body 返回 413；`a*a*a*...b` 模式在超时阈值内返回错误；深层目录含不可读项时仍完成枚举。
+
+**S-14｜P2｜终端信任判定按空白拆参数，可被含空格路径与符号链接绕过｜状态：代码已证实；构造场景需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/TerminalTrustGate.cs:56-74`（`profile.Args.Split([' ', '\t', '"'], RemoveEmptyEntries)` 后逐 token 调 `Inside`；`Inside` 仅做 `GetFullPath` 前缀比较，未解析符号链接）。
+- 机制：参数拆分不识别引号与转义；某个拆分出的片段可能被 `Path.Combine(root, text)` 后在文本前缀层面落入根内；junction / 符号链接在文本前缀判定下通过。
+- 影响：信任门禁可能把实际在工作区外运行的 profile 判为可信。
+- 修复方向：按 `CreateProcessW` 的命令行规则解析参数并逐个判断；候选路径解析 junction / 符号链接最终目标后再比较；相对路径先 `GetFullPath`。
+- 验证方式：单测引号含空格路径、`D:\Other Place\sub`、工作区内指向外部的 junction 均判定为不可信。
+
+**S-15｜P2｜单实例管道 `ReadLine` 无长度上限；`Deliver` 在后台线程直接触发 `Forwarded`｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Program.cs:437-445`（`Deliver` 直接调用 `handler(request)`）、`:468-475`（`using reader = new StreamReader(server); var line = reader.ReadLine();`）。
+- 机制：单实例管道读到换行前无字节上限；转发事件在管道读线程触发，订阅方（窗口）若需要 UI 线程则只能自行切换，存在跨线程状态竞争窗口。
+- 影响：本机进程向管道写入超长无换行数据可造成内存增长；订阅方竞态取决于实现。
+- 修复方向：限制单行最大字节并在超限时断开；`Deliver` 统一投递到 UI 调度器或明确约定线程。
+- 验证方式：写入超长无换行数据断言连接被关闭且内存不增长；转发后检查事件触发线程。
+
+**S-16｜P2｜`TodoAutopilot` 租约提前释放与每拍高频 IO｜状态：代码已证实**
+- 位置：`TodoAutopilot.cs:173-188`（`_loop` 仅在 `Start` 创建，退出后不重置；`DisposeAsync` 最多等 `Task.Delay(1_500)` 后即 `_store.ReleaseLease(_instanceId)`）、`:308-336`（每拍循环内 `EnsureLease` / `HeartbeatLease` 与脏工作区检查）、`:799-800`（`SendTurnAsync`）。
+- 机制：回合仍在执行时若 `DisposeAsync` 超时 1.5 秒即释放租约，另一实例可接管同一 TODO；每拍心跳写盘并触发 git 子进程。
+- 影响：多实例可能重复执行同一 TODO；空闲时持续唤醒与 IO。
+- 修复方向：释放租约前等待回合取消完成或按会话联动；心跳与脏检查降低频率并复用上次 git 快照。
+- 验证方式：单测模拟慢回合下 `DisposeAsync` 不提前释放租约；统计空闲 60 秒内 git 进程调用次数。
+
+### 4.3 会话、并发与调度（C）
+
+**C-01｜P1｜ACP 取消按 method 全量清理 pending，误取消其他会话｜状态：代码已证实**
+- 位置：`desktop/Coax.Acp/GrokSession.cs:1354-1367`（`CancelAsync(sessionId)` 发 `session/cancel` 后调用 `_client.CancelPendingByMethod(GrokProtocol.SessionPrompt, ...)`）；`server/ChatACP.WorkerServer.Core/Acp/AcpClient.cs:281-299`（遍历同 method 的全部 pending）；`GrokSession.cs:1309-1345`（`PromptAsync` 支持多会话显式 `sessionId`）。
+- 机制：一个 `AcpClient` 连接可挂多个会话的 `session/prompt`；取消只按 method 匹配，不区分 `sessionId`，目标会话取消时把所有会话的在途 prompt 以取消异常结算。
+- 影响：用户停止 A 会话，B / C 会话在途回合被客户端误判为取消，模型侧继续输出但结果被丢弃，表现为其他会话「无故中断 / 结果丢失」，并污染回合状态与自动继续计数。
+- 修复方向：pending 记录附带从请求参数提取的 `sessionId`；`CancelPendingByMethod` 增加可选 `sessionId` 过滤；`CancelAsync` 只释放目标会话；上下文窗口 inflight 字段用 `Interlocked.CompareExchange` 保护并按会话缓存。
+- 验证方式：单测在同一 `AcpClient` 连接上挂 A / B 两个 prompt，取消 A 后断言仅 A 被取消、B 正常完成；Spike r2 多会话场景回归。
+
+**C-02｜P1｜回放抑制窗每来一帧顺延 2 秒，持续流量下长期吞掉实时更新｜状态：代码已证实；触发频率需运行验证**
+- 位置：`GrokSession.cs:1667-1686`（`ShouldSuppressReplayFrame`：命中 `_suppressReplayFrames` 或 `TickCount64 < _replaySettleUntil` 时先 `ExtendReplaySettle()` 再返回 `true`；`ExtendReplaySettle` 把截止时间设为 `now + ReplaySettleMs`）；调用点 `:1694`、`:1720`。
+- 机制：重连或 `session/load` 后设置 2 秒静默窗；任何命中静默窗的通知（心跳、vendor 通知、其他会话更新）都把窗口再延 2 秒，形成「只要有流量就永不结束」的抑制；只有静默 2 秒或下次 `PromptAsync`（`1323-1324` 清零）才恢复。
+- 影响：重连 / 切 leader 后模型持续输出但 UI 不更新，停止 / 超时状态可能被吞，直到用户再次发送或流量停顿。
+- 修复方向：固定窗口或基于回放锚点（`session/load` 响应后的首帧 / 明确 replay 标记）启动；实时帧不延长窗口；窗口设总上限（如 10 秒或 N 帧）；补「重连后每秒一条心跳」单测。
+- 验证方式：mock leader 在重连后每秒推一条通知，断言 2 秒后本会话更新可见；Spike / 单测锁定。
+
+**C-03｜P1｜`AcpHostTransport.ConnectAsync` 对确定性错误重试 40 次，约 14 秒后才失败｜状态：代码已证实**
+- 位置：`desktop/Coax.Acp/Host/AcpHostTransport.cs:41-92`（循环 40 次，每次 `ConnectAsync(250, ct)` + `Task.Delay(100, ct)`；`catch (Exception) when (attempt < 39)` 捕获包括 `throw new InvalidOperationException(error)` 在内的全部异常）。
+- 机制：宿主返回明确 `error`、管道权限错误、agent 启动失败等确定性错误与瞬时连接失败一视同仁地重试；最后一次错误文本丢弃。
+- 影响：宿主不可用时约 14 秒无反馈，随后回退到同进程 spawn 可能重复拉起 agent；真实错误被掩盖，排障困难。
+- 修复方向：区分可重试异常（管道未就绪、连接被拒、超时）与确定性失败（显式 `error`、路径不存在、启动异常），后者立即抛出并保留原错误；重试预算按总时间；`ResolveHostPath` 按 `AppContext.BaseDirectory` 与发布产物布局解析。
+- 验证方式：单测模拟宿主返回 `{error:...}` 断言立即失败且保留错误文本；发布产物下验证 AcpHost 路径解析（需运行验证）。
+
+**C-04｜P1｜`SuperagentSession` 回合槽竞态、自动继续计数无锁、持久化 fire-and-forget｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/Superagent/SuperagentSession.cs:168-205`（`if (Busy || ...) return false;` 之后 `await _ui.InvokeAsync(() => { _runtime.Busy = true; ... })`）、`:407`（`_runtime.Busy = false`）、`:1129-1150`（`RecordTurn` 用 `_ = Task.Run(...)` 写盘，异常仅记日志）；`SuperagentAutoContinue.cs:16-20`（`TryBegin` 的 `++Rounds` 无锁）、`:25-28`（`Rollback`）。
+- 机制：忙碌检查在 await 之前，真正的 `Busy=true` 在 UI 回调内；多个异步入口（用户发送、自动继续、派发队列、cron）可在 UI 调度前同时通过检查，各自创建 `_cts`、`BeginTurn`、启动流式回合，导致并发回合与工具调用；`_cts` 被覆盖且 `finally` 清理可能清掉新回合的 CTS；自动继续计数竞态；回合 / 压缩快照写盘失败对用户不可见，退出时最后回合可能未落盘。
+- 影响：重复回复、同一工具并发调用、历史与自动继续计数错乱、最后回合丢失。
+- 修复方向：入口用 `Interlocked.CompareExchange` 原子占用回合槽（或用异步信号量），`Busy=true` 与状态切换在锁内同步完成后再通知 UI；`_cts` 以局部变量捕获并在 `finally` 只清理自己持有的实例；回合 / 压缩写盘走串行写队列并把失败状态暴露到 UI；`SuperagentAutoContinue` 加锁。
+- 验证方式：并发调用 `SendAsync` 20 次断言仅 1 次进入回合；`Cancel` 与快回合切换测试 CTS 不被误清；写盘失败注入后 UI 显示错误；`Superagent*` 单测回归。
+
+**C-05｜P1｜`PendingUpdateQueue` 软硬上限倒挂；溢出写 / 读路径低效｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/PendingUpdateQueue.cs:30-33`（`SoftLimitBytes = PendingUpdateSoftBytes` 8 MiB、`HardLimitBytes = PendingUpdateHardBytes` 6 MiB）、`:217-250`（先 `WaitForRoomLocked`，溢出仅在 `_bytes >= SoftLimitBytes` 时启动）、`:254-267`（`while (TotalBytesLocked() + incoming >= HardLimitBytes)` 等 `BackpressureWait` 5 秒）、`:282+`（`TryMerge` `string.Concat`）、`:442`、`:458`（溢出每条 `writer.Flush()`）、`:525-571`（读回逐字节 `List<byte>` 与 `GetRange(pos, nl - pos).ToArray()`）、`:591`（`JsonNode.Parse` DOM）。
+- 机制：硬上限 6 MiB 先于软上限 8 MiB 触发，入队方在 6 MiB 即阻塞最长 5 秒，超时后才继续写入，积压随后达到 8 MiB 才落盘溢出；溢出期间不再合并相邻 chunk；`string.Concat` 反复拼接同一消息分片为 O(n²) 分配；溢出写逐条 flush、读回逐字节复制并建 DOM。
+- 影响：大历史回放或流式大量输出时 agent 读线程反复 5 秒停顿，内存峰值与分配压力升高，回读吞吐低。
+- 修复方向：修正阈值顺序（溢出先于背压，或背压只短暂让出不依赖超时后写穿）；`TryMerge` 改增量缓冲；溢出写批量 flush 并 `Flush(true)` 按需；读回用 `Utf8JsonReader` + 池化缓冲。
+- 验证方式：单测验证积压达到硬上限前已溢出到磁盘且生产者停顿时间受限；大消息分片合并分配量对比（前后）；Spike `r2` 背压 / 溢出场景回归。
+
+**C-06｜P1｜`SessionRuntime` 裁剪 O(n²) 且每 8 ms 片全表扫描｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/ViewModels/SessionRuntime.cs:373-427`（`TrimToCore` 逐行 `Rows.RemoveAt(0)`，每行触发 `OnRowsChanged` 与 `RemoveFromDisplay` 线性扫描）、`:472-509`（`OnRowsChanged` 内 `EnforceToolOutputBudget()` 等）、`:522-532`（`EnforceRowBudget`：`RecomputeRowChars()` + `EnforceToolOutputBudget()` + `TrimToCore` + `TrimToBytes` + `RequestAgentCompaction`）、`:538-551`（`RequestAgentCompaction` 30 秒节流 `Task.Run(Session.CompactAsync)`）；调用点 `SessionController.cs:812`（每片）、`:393/398/403/965`。
+- 机制：删除头部 N 行时每删一行都同步触发一次全表工具预算扫描与显示移除扫描，复杂 O(n²) 且触发 N 次 `CollectionChanged`；`EnforceRowBudget` 在每个 8 ms 片都重算全表字符与逐字节预算；`EstimateBytes` 以 `chars*2 + rows*4096 + rendered*63KiB` 估算。
+- 影响：长会话裁剪时单帧超预算、UI 抖动与大量分配，探针上报 `over-slice` 次数增加。
+- 修复方向：批量 `RemoveRange(0, n)` 后单次通知（或延迟投影）；增量维护字符数 / 工具预算而不是每行全表扫描；`EnforceRowBudget` 仅在越限或每 N 片触发；`TrimToCore` 中 `row.Dispose()` 批量处理；`TrimToBytes` 合并估算。
+- 验证方式：单测 2,000 行裁剪耗时与 `CollectionChanged` 次数上限；`probe.ps1 shot fold` 与内存专项读数回归（允许放宽项：估算值差异 ±5%）。
+
+**C-07｜P1｜`UiWorkScheduler.Requeue` 重置老化，低档长任务无法插队｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/UiWorkScheduler.cs:49-52`（`SliceBudgetMs=8`、`StarvationSlices=12`）、`:370`（低档老化判定 `_slices - _queues[i].Peek().EnqueuedSlice < StarvationSlices`）、`:390-396`（`Requeue` 以 `EnqueuedSlice = _slices` 重入队）。
+- 机制：长任务每跑一步即 `Requeue`，入队片号被重置为当前片，老化永远达不到 12 片；注释声称「避免长期霸占」对低档自身反而不成立，低档任务会持续在各档中被更高档挤压。
+- 影响：后台归档、流式落盘等低档工作在持续交互或高档任务下可能长时间得不到推进。
+- 修复方向：保留原始入队片号用于老化（另设 `LastRunSlice` 仅用于同档轮转），或老化计数单独累加不随重排队清零。
+- 验证方式：单测向低档投递 100 个长任务（每步触发重排队）并在高档持续投递短任务，断言低档在 `StarvationSlices` 个片内有进展；`FoldProbe` / 流式场景回归。
+
+**C-08｜P1｜自动化路径 UI / 调度线程同步调 git、正则无超时、锁内回调｜状态：代码已证实；触发频率需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/AutomationService.cs:1571-1601`（`BuildContext` 同步 `CaptureGitSnapshotAsync().GetAwaiter().GetResult()`）、`:1448-1477`（四次 `GitAsync`，`WaitForExitAsync` 带 `GitTimeoutMs`）、`:1437-1443`（`Glob` 每次 `Regex.Escape` + `Regex.IsMatch` 无超时）、`:1393-1424`（`EvaluateAutoContinue` 每次读 `SharedConfig.AutoContinue`）、`:1165-1172`（`LogOwners` 在 `CronGate` 锁内调用 `_log` 回调）；调用方 `ViewModels/AutomationPanelViewModel.cs:456-466`。
+- 机制：`BuildContext` 在调用线程同步等待 4 个 git 子进程；若调用方为 UI 线程会直接冻结窗口；`Glob` 的正则无限回溯超时；回合结束高频路径重复读盘；持静态锁期间调用外部回调存在阻塞风险。
+- 影响：自动化面板 / 回合结束路径卡顿、CPU 尖峰（回溯）与 cron tick 停滞。
+- 修复方向：`BuildContext` 改异步或使用缓存快照并在后台刷新，调用方 `await`；`Glob` 用 `RegexOptions.NonBacktracking` 或带超时并缓存；`EvaluateAutoContinue` 使用 `SharedConfig` 缓存；`LogOwners` 先在锁内拷贝 owner 列表，释放锁后再回调。
+- 验证方式：单测用后台线程调用 `BuildContext` 断言不阻塞调用线程（异步化后）；构造 `a*a*a*...b` 输入断言在超时内返回；锁内回调改为锁外后并发测试无死锁。
+
+**C-09｜P1｜`TaskRunner` 全量读入子进程输出再截断｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/TaskRunner.cs:288-289`（`ReadToEndAsync`）、`:319`（`Truncate(Merge(stdout, stderr), options.MaxLogBytes)`，截断发生在全量读入之后）；`CronPrecheck.cs:34-45`（同样先 `ReadToEndAsync`，超时路径 `Kill(true)` 后直接 `return -1`，未等待已启动的 stdout / stderr 读取任务）。
+- 机制：stdout / stderr 先无限读入内存，再按 `MaxLogBytes` 截断；超时路径残留已启动的读取任务。
+- 影响：构建日志、死循环脚本等长输出自动化任务导致内存峰值，严重时 OOM；超时后读取任务与管道句柄滞留。
+- 修复方向：流式读取并按上限保留头尾片段，超限后继续排空丢弃；超时路径 `await` 读取任务（带短超时）或等待进程退出后释放。
+- 验证方式：单测运行输出 200 MB 的子进程断言进程内存增量有界且输出头尾保留；超时用例断言无残留任务。
+
+**C-10｜P1｜跨线程同步等待 UI 调度器｜状态：代码已证实；死锁取决于调用链，需运行验证**
+- 位置：`ViewModels/MainWindowViewModel.Send.cs:625-626`（`if (_ui.CheckAccess()) Body(); else _ui.InvokeAsync(Body).GetAwaiter().GetResult();`）；`MainWindowViewModel.Todo.cs:157-181`（`OwnerWorkspaceBusy` / `OwnerSessionBusy` 同步等待 `_ui.InvokeAsync(...).GetAwaiter().GetResult()`）；`Services/WorkerPool.cs:902-903`（`StopAsync()/CancelAsync().GetAwaiter().GetResult()`）；`Services/Superagent/SuperagentSession.cs:695`；`Services/CoaxCli.cs:233`；`Coax.Acp/GrokFsBridge.cs:65`。
+- 机制：在后台线程同步阻塞等待 UI 线程执行；若 UI 线程此时同步等待该后台线程或占用了其所需资源即形成死锁；同时阻塞线程池。
+- 影响：UI 卡顿或被后台调用挂起；`Send.cs` 路径若在 UI 线程调用当前直接内联（`CheckAccess()` 为 true），非 UI 线程调用则阻塞等待 UI。
+- 修复方向：改为异步接口并由调用方 `await`；必须同步的边界改为 `Task.Run` 隔离并带超时；`WorkerPool` 停止/取消改为异步收尾。
+- 验证方式：单测在 UI 线程占住调度器时从后台调用 `OwnerWorkspaceBusy`（异步化后）断言不阻塞；搜索并清零生产代码 `.GetAwaiter().GetResult()`（保留纯控制台入口如 `PtyHostServer.cs:49`、`Coax.AcpHost/Program.cs:70`）。
+
+**C-11｜P2｜`SessionController.Flush` 热路径分配计量与注释漂移｜状态：代码已证实**
+- 位置：`SessionController.cs:794-797`（每条更新前后 `GC.GetTotalAllocatedBytes(precise:false)`）、`:803-806`（每片两次 `GetTotalAllocatedBytes`）、`:812-815`（每片 `EnforceRowBudget` + `MemoryGuard.RelieveHeapPressure`；注释称「当前实现是空方法」）对照 `MemoryGuard.cs:433-445`（已实现非阻塞 gen2 触发，5 秒节流）。
+- 机制：诊断计量无条件在每个更新与每个 8 ms 片上执行；注释与实现不一致易误导后续维护。
+- 影响：热路径多次运行时分配查询（成本未量化，需运行验证）；维护者据注释误判回收行为。
+- 修复方向：仅当 `StartTrace.Enabled` 或采样开关开启时计量；修正注释。
+- 验证方式：关闭 trace 时单测 / 探针确认 `Diag*` 计数为 0 且无 `GC.GetTotalAllocatedBytes` 调用（可用计数断言）；注释审阅。
+
+**C-12｜P2｜`AcpClient` leader 分支持锁同步等待异步写；反向请求无界派发｜状态：代码已证实；线程池影响需运行验证**
+- 位置：`server/ChatACP.WorkerServer.Core/Acp/AcpClient.cs:548-555`（`lock (_writeLock) { duplex.SendLineAsync(json).GetAwaiter().GetResult(); }`）；同文件 `EmitBufferedLine` 对每个 server request `Task.Run(() => HandleServerRequestAsync(...))`。
+- 机制：高负载 / 对端慢消费时持锁线程同步等待管道写，其他写请求排队；反向请求无并发上限。
+- 影响：worker 协议写入整体停顿、线程池饥饿风险。
+- 修复方向：单写者异步队列（`Channel` + `SemaphoreSlim`），leader 分支 `await`；反向请求派发加有界并发或串行队列。
+- 验证方式：并发写 + 慢消费 mock 管道压测断言写入有序且无线程池阻塞；单测覆盖取消。
+
+**C-13｜P2｜事件 / 定时器订阅生命周期不统一｜状态：代码已证实**
+- 位置：`ViewModels/MainWindowViewModel.Agent.cs:910-913`（`RegisterRuntime` 内 `runtime.Rows.CollectionChanged += (_, e) => OnRowsChanged(runtime, e);` lambda 无法退订；同文件 `Superagent.cs:169` 有同类写法）；`Services/QuickOpenService.cs`（全静态 `PersistTimer`，无 `Dispose`）；`Views/QuickOpenView.axaml.cs:20-70`（仅在 `DataContextChanged` 成对退订，未处理卸载）；对照已正确处理：`TranscriptAutoScroll.cs:585-599`、`MarkdownView.cs:557-568`、`TerminalRowView.cs`（`OnAttached/Detached` 与 `OnDataContextChanged` 成对处理）。
+- 机制：不同控件 / 服务采用不同的订阅与释放约定，部分订阅只能依赖 VM 与视图同生命周期而不泄漏。
+- 影响：长期切换工作区 / 会话或测试并行时可能出现事件残留、内存保留或行为叠加。
+- 修复方向：统一约定——跨对象订阅保存委托并在卸载 / 更换 DataContext 时退订；`RegisterRuntime` 改为具名方法或保存事件处理器并在会话移除时解绑；`QuickOpenService` 计时器与索引交由组合根管理；`QuickOpenView` 在 `DetachedFromVisualTree` 退订。
+- 验证方式：单测注册 / 注销 runtime 后断言 `Rows.CollectionChanged` 订阅数回到 0；`QuickOpenView` 卸载后更换 VM 无双重订阅（`Results.CollectionChanged` 处理一次）。
+
+**C-14｜P2｜Anthropic 客户端缺少错误分类与重试，SSE 单坏事件中断整回合，脱敏边界有限｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/Superagent/AnthropicMessagesChatClient.cs:114-127`（非流式：非 2xx 仅抛 `InvalidOperationException`）、`:152-161`（流式同样）、`:208`、`:386-399`（`ParseEvent` 遇非 JSON 抛异常中断流）、`:467`（共享 `new HttpClient()`，`Timeout = 10min`）、`:1109-1131`（`Redact` 仅对 `KnownSecrets` 做精确字符串替换，`RedactBody` 先脱敏后截断）。
+- 机制：无 429 / 5xx 退避重试、无 `Retry-After` 解析、无状态码分类；单事件解析失败中断整个流；异常路径未在 `finally` 统一 `CompleteRequest`（部分分支已调用）；空 / 过短 key 的替换边界未处理。
+- 影响：限流或服务抖动时瞬时失败且无自动恢复；流中一个畸形事件导致整回合中断；诊断计数可能缺失；日志脱敏对非精确形态凭据覆盖有限。
+- 修复方向：解析错误响应 `type` / `message` / `Retry-After`，对 429 / 5xx / 连接重置做有界退避重试（尊重取消）；每请求超时改用 `CancellationTokenSource` 而非全局 `HttpClient.Timeout`；SSE 单事件失败记录并跳过（或按容忍度）；`try/finally` 统一结算诊断；`Redact` 跳过空 / 过短密钥并覆盖常见凭据形态。
+- 验证方式：fake provider 模拟 429 → 200 断言重试成功；畸形事件后流继续产出后续更新；失败请求在诊断面板可见；脱敏单测覆盖空 key、短 key、header 形态。
+
+**C-15｜P2｜`GrokTranscriptLog` 未实现 `IDisposable`，句柄 / CTS 依赖 GC｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/GrokTranscriptLog.cs:34-50`（`Lazy<SafeFileHandle> _dataHandle`、`CancellationTokenSource _cancel`、后台 `_indexTask`，无释放路径）、`:88-93`（`Cancel()` 只取消未释放）、`:108`（`Length` 每次 `new FileInfo(Path).Length`）。
+- 机制：会话关闭后句柄只能等终结器；`ReadSlice` 每次触发文件元数据查询。
+- 影响：长生命周期频繁切换 / 重连时累积文件句柄，延迟文件删除；额外元数据 IO。
+- 修复方向：实现 `IAsyncDisposable` / `IDisposable` 关闭 `_dataHandle`、释放 `_cancel` 并观察 `_indexTask`；`Length` 由调用方传入或缓存并在写入侧更新。
+- 验证方式：单测 `DisposeAsync` 后句柄已关闭（尝试独占打开成功）；连续创建 / 释放 1,000 个实例句柄数稳定。
+
+**C-16｜P0｜`DrainQueueAsync` 可多入口并发重入，出队先于发送且跨线程操作 `Queue`｜状态：代码已证实；并发触发频率需运行验证**
+- 位置：`desktop/Coax.Desktop/ViewModels/SessionController.cs:981-1007`（`while (!Runtime.Busy && Runtime.Queue.Count > 0)` → `Queue[0]` → `RemoveAt(0)` → `await _host.SendQueuedAsync(Runtime, next).ConfigureAwait(false)`）；触发点 `ViewModels/MainWindowViewModel.Send.cs:1298`、`ViewModels/MainWindowViewModel.Agent.cs:1741`、`:1769`（均为 `_ = runtime.Controller!.DrainQueueAsync()`）；`ViewModels/SessionRuntime.cs:911`（`ObservableCollection<QueuedMessage> Queue`）；`ViewModels/Composer/ComposerViewModel.cs:155-163`（`AdoptQueue(runtime.Queue)`）；`Views/MainWindow.axaml:1209`（`ItemsSource="{Binding QueuedMessages}"`）。
+- 机制：方法没有单飞门闩或代次检查，`OnTurnIdle`、`LeaderReconnected`、`HostReconnected` 均以 fire-and-forget 启动排空；两次触发可同时通过 `!Runtime.Busy` 并各自读到 `Count > 0`，在任意一方走到 `OnSendBegin` 置 `Busy = true` 之前取走不同的队首消息，并发开启两个回合。`await ...ConfigureAwait(false)` 后的续体落在线程池：重连等待或首条发送之后的 `Queue.Count` / `Queue[0]` / `RemoveAt(0)` 均在非 UI 线程执行，而活动会话的 `Queue` 正通过 `AdoptQueue` 绑定到输入栏 `ItemsControl`。`RemoveAt(0)` 先于发送且没有 `try/catch` 把消息放回，发送抛异常或提前返回时消息丢失，异常被未观察的 `Task` 吞掉，队列停在该状态直到下一次触发。
+- 影响：同一会话并发双回合、排队消息重复发送或丢失、跨线程修改绑定集合可能抛 `InvalidOperationException` 或导致排队条显示错乱；排空失败不可观测。
+- 修复方向：为每个 `SessionRuntime` 增加排空单飞（`SemaphoreSlim(1,1)` 或 `Interlocked` 状态 + `try/finally` 复位）；队列读写统一回到 UI 线程（循环内 `ConfigureAwait(true)` 或经 `_ui.Post` 封送）；发送被接受后再出队，失败时把消息放回队首并记录日志；所有调用点观察返回的 `Task` 并接入错误日志。
+- 验证方式：单测并发触发 `DrainQueueAsync`（`OnTurnIdle` 与 `LeaderReconnected` 同时）断言只发出队首一条、不并发开启第二回合；注入 `SendQueuedAsync` 异常断言消息留在队首且日志可见；调试构建下挂 Avalonia 绑定线程校验断言无跨线程集合写入；`probe.ps1 shot` 排队发送场景回归。
+
+**C-17｜P0｜`SendAsync` 忙碌检查与 `Busy = true` 之间隔着 `await`，回合尾在线程池读写绑定状态｜状态：代码已证实；触发条件需运行验证**
+- 位置：`ViewModels/SessionController.cs:551-573`（551 行读取 `runtime.Busy`，563 行 `await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true)`，573 行 `_host.OnSendBegin(...)`）；`ViewModels/MainWindowViewModel.Send.cs:1036`（`runtime.Busy = true`）、`:1140-1145`（`OnPrimaryTurnCompleted` → `TurnAnswerSegment.Of(runtime.Rows, agentText)`）；`SessionController.cs:581`（`await session.PromptAsync(blocks).ConfigureAwait(false)`）、`:598-616`（`finally` 写 `runtime.Busy = false`、`OnTurnEnded`、`RefreshBillingAsync`、`OnPrimaryTurnCompleted`）；`ViewModels/MainWindowViewModel.Send.cs:742-744`（`SendQueuedAsync` 以 `ConfigureAwait(false)` 等待）；`ViewModels/SessionRuntime.cs:913`（`public bool Busy { get; set; }`）。
+- 机制：忙碌检查位于等待回合基线之前，真正的占用发生在 `OnSendBegin` 内，两者之间有一个真实的 `await`；用户连发、排空循环与自动继续 / 宿主注入并发时，多个调用可以同时通过检查并各自执行 `PromptAsync`。`PromptAsync` 的 `.ConfigureAwait(false)` 使 `finally` 块中的 `Busy`、`OnTurnEnded`、`OnPrimaryTurnCompleted`（枚举绑定集合 `Rows`）与 `OnTurnIdle` 在线程池执行；经排空队列发出的后续消息（`SendQueuedAsync` 续接在池线程）甚至会在池线程执行 `SendAsync` 前段，包括 `OnSendBegin` 里的 `PaletteOpen`、`Busy`、`TurnStamp`、`LastPrompt` 写入。
+- 影响：同一会话并发双回合，行流、工具行集合与 `PendingPrimaryTurn` 交错；UI 线程读取绑定集合与后台线程写入的 `Busy` / 队列状态竞态，可能出现绑定异常、重绘错乱或随后不发新回合的错误状态。
+- 修复方向：`SendAsync` 在第一个 `await` 之前用 `Interlocked.CompareExchange` 或每会话异步信号量原子占用回合槽；`OnSendBegin` 的状态写入与 `finally` 的收尾统一经 `_ui.Post` 回到 UI 线程（或让宿主接口显式声明线程契约）；`Busy` 改为原子 / `volatile` 访问封装。
+- 验证方式：并发调用 `SendAsync` 20 次断言仅 1 次进入 `PromptAsync`；`TurnAnswerSegment.Of` 与 `OnTurnIdle` 在 UI 线程断言（调试期 `_ui.CheckAccess()`）；排空两条消息场景断言第二条的 `OnSendBegin` 落 UI 线程；发送 / 取消单测与 Spike `r2` 回归。
+
+**C-18｜P1｜`PendingUpdateQueue` 锁内同步文件 IO 与 JSON 解析，UI 排空路径可同步读盘｜状态：代码已证实；帧耗时需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/PendingUpdateQueue.cs:300-305`（`TryDequeue` 在 `lock(_gate)` 内调用 `ReadSpillBatchLocked`）、`:454-460`（`AppendToSpillLocked` 锁内逐条 `Encoding.UTF8.GetBytes` + `writer.Write` + `writer.Flush()`）、`:633-651`（`CloseSpillLocked` 锁内 `File.Delete`，`:642`）、`:497-555`（锁内 `new FileStream` / `Seek` / 64 KB 块循环）、`:557-594`（`DrainSpillLinesLocked` 在锁内 `JsonNode.Parse` + `GrokUpdate.Parse`）；`ViewModels/SessionController.cs:791-801`（UI 调度的 `Flush` 循环调用 `TryDequeue`）。
+- 机制：溢出文件写入、读回与解析全在 `_gate` 内同步完成；内存队列耗尽时，UI 线程的 `TryDequeue` 同步进入 Open / Seek / Read / 解析路径，没有异步让出点；同一期间 agent 读线程的 `Enqueue` 被同一把锁阻塞。
+- 影响：有溢出积压时 UI 帧卡在同步磁盘 IO 与 JSON 解析上；入队线程被读盘阻塞，形成 UI 与 agent 读线程互相拖慢。
+- 修复方向：内存队列与磁盘溢出解耦——`_gate` 内只做短临界区入队 / 出队；落盘与读回由后台 worker 批量完成并通过批次交给 UI；写侧合并缓冲并按批 flush；`CloseSpillLocked` 的文件删除移出锁。
+- 验证方式：故障注入或压测让积压超过软上限，采样 `DiagFlushMs` 与 UI 长帧归因，对比修复前后同步读盘路径次数；单测断言 `TryDequeue` 在无溢出积压时不触发 `FileStream`（可注入 IO 计数器）。
+
+**C-19｜P1｜`PendingUpdateQueue.Dispose` / `Clear` 与背压等待者竞态，生产路径从未 `Dispose`｜状态：代码已证实**
+- 位置：`PendingUpdateQueue.cs:215-222`（`_disposed` 仅在进入 `WaitForRoomLocked` 前检查）、`:254-267`（`WaitForRoomLocked`）、`:350-363`（`Clear` 清空并 `PulseAll`，不封口）、`:370-382`（`Dispose` 不 `PulseAll`）；`ViewModels/SessionRuntime.cs:454-463`（`Lazy<PendingUpdateQueue>`）、`:895-898`（`ClearPendingUpdates` 只调用 `Clear()`）；全仓检索生产代码无 `Dispose()` 调用（仅 `Coax.Spike/R2Scenario.cs`、`PressureScenario.cs` 以 `using` 使用）。
+- 机制：等待者被 `Clear()` 唤醒或其 5 秒超时返回后不再检查 `_disposed`，继续向已清空 / 已释放对象写入，甚至操作已关闭的溢出文件；`Dispose()` 不唤醒等待者，等待者仍要等满 `BackpressureWait`；`Clear()` 后若 `Session.Update` 尚未解绑仍可继续入队并重建溢出文件；`ClearPendingUpdates()` 从不 `Dispose()`，队列对象与统计随运行时长期存在。
+- 影响：关闭 / 失败会话后残留待应用更新、溢出文件或句柄；等待线程无谓阻塞最长 5 秒；队列生命周期语义不可预测。
+- 修复方向：`WaitForRoomLocked` 返回后与真正写入前重新检查 `_disposed`（或引入 generation / `_closed` 标志）；`Dispose` 补齐 `Monitor.PulseAll`；会话关闭先解绑 `Session.Update` 并停进程，再调用封口式 `ClearAndClose()` 并在 `finally` 中 `Dispose()`；明确 `Clear` 是否允许后续入队。
+- 验证方式：单测在等待者阻塞期间调用 `Dispose`，断言等待者立即退出且不再写入；失败 / 删除会话后检查溢出目录无残留文件；连续创建 / 关闭会话 100 次队列对象可回收。
+
+**C-20｜P1｜`CreateAsync` 非替换路径失败后不停进程、不移除运行时、不解绑订阅｜状态：代码已证实；子进程残留需运行验证**
+- 位置：`ViewModels/SessionController.cs:183`（`host.RegisterRuntime(workspace, runtime)`）与 `:212`（`try` 起始）；`:187-210`（`ReplayTranscriptAsync`、`OnSessionStarting` 位于 `try` 之外）；`:287-309`（catch 分支）；`ViewModels/MainWindowViewModel.Send.cs:941-956`（`OnSessionStartFailed` 只清 pending、置错误状态并追加 `ErrorRow`）；`ViewModels/MainWindowViewModel.Agent.cs:910-914`（`RegisterRuntime` 以 lambda 订阅 `Rows.CollectionChanged`，无法退订）、`:819-830`（`LiveSessions` 过滤 `!runtime.Reclaimed`）；对照 `MainWindowViewModel.Send.cs:919-930`（`DetachFailedRuntimeAsync`）与 `SessionController.cs:297-305`（仅替换路径调用）。
+- 机制：`RegisterRuntime` 与回放阶段位于 `try` 之外，`ReplayTranscriptAsync` 或 `OnSessionStarting` 抛异常会绕过 catch 清理；非替换失败分支只处理 `session/new` 已返回 id 的 leader 关闭与进程租约释放，不调用 `StopAsync` / `DisposeAsync`、不从 `workspace.Sessions` 移除、不解绑 `Rows.CollectionChanged`；失败运行时仍满足 `LiveSessions()` 过滤条件，占用进程上限判断并可能被回收循环当作正常会话处理。
+- 影响：失败会话留下错误标签与死运行时，进程 / 句柄可能泄漏，进程额度被虚拟占用，失败路径与正常回收路径行为不一致。
+- 修复方向：把 `try` 前移到 `RegisterRuntime` 之前或为注册 / 回放阶段单独包异常清理；失败路径统一复用同一清理函数（解绑事件、解绑 `Rows.CollectionChanged`、`ClearPendingUpdates` + 队列 `Dispose`、释放 leader / 租约、`StopAsync` / `DisposeAsync`、从 `workspace.Sessions` 移除或标记为已终结）；`OnSessionStartFailed` 与 `DetachFailedRuntimeAsync` 合并。
+- 验证方式：单测分别让 `StartAsync`、`ReplayTranscriptAsync`、`OnSessionStarting` 抛异常，断言 `workspace.Sessions` 不含该运行时、`Session` 已停止、`Rows.CollectionChanged` 订阅数回到 0、进程句柄关闭；随后新建会话额度正常。
+
+**C-21｜P1｜`CreateAsync` 在 `ConfigureAwait(false)` 后续体写 UI 绑定状态；服务启动非原子且失败不重试｜状态：代码已证实；跨线程异常需运行验证**
+- 位置：`ViewModels/SessionController.cs:220`、`:233`、`:240`、`:250`、`:255`、`:260`（首次 `ConfigureAwait(false)` 之后写 `runtime.SessionId`、`LoadingSessionId`，并调用 `host.SetMcpSessionSummary`）；`ViewModels/MainWindowViewModel.Send.cs:843-849`（`SetMcpSessionSummary` 直接写 `McpSessionSummary`，对照 `:852-855` 的 `ApplySessionReadyAsync` 走 `_ui.InvokeAsync`）；`ViewModels/MainWindowViewModel.Probes.cs:1639-1656`（`EnsureServicesStarted` 无锁、先置 `ServicesStarted = true`、失败只记日志且 `ServicesReady.TrySetResult()`）、`ViewModels/MainWindowViewModel.Send.cs:837-841`（`EnsureServicesAsync`）；`ViewModels/MainWindowViewModel.Probes.cs:1466-1477`（`BuildRuntime` 内 `_ui.InvokeAsync(...).GetAwaiter().GetResult()`）。
+- 机制：`CreateAsync` 在 220 行起连续以 `ConfigureAwait(false)` 等待，续体落在线程池，期间对绑定对象状态与 VM 属性直接赋值，未封送到 UI 线程。`EnsureServicesStarted` 的检查与置位非原子，并发的首次建会话（多工作区 / 后台会话）可能同时进入；启动失败时 `ServicesStarted` 保持 `true`、`ServicesReady` 仍被标记完成，后续不会重试。若 `workspace.Runtime` 尚未构造，池线程上的 `EnsureServicesAsync` 会经 `BuildRuntime` 以 `GetAwaiter().GetResult()` 同步等待 UI 线程（与 C-10 同族）。
+- 影响：跨线程属性赋值可能触发 Avalonia 绑定线程校验异常或 UI 状态不刷新；服务启动失败被当作 ready，后续会话缺少 MCP 工具且无恢复路径；并发首次创建可能重复启动服务。
+- 修复方向：`CreateAsync` 从 220 行起恢复 `ConfigureAwait(true)`（仅 SDK 调用内部 `false`，返回后封送 UI 线程），或宿主接口统一声明「经 `_ui` 封送到 UI 线程」；`EnsureServicesStarted` 用 `lock` / `Interlocked` 状态机（未启动 / 启动中 / 已启动），失败复位状态并让 `ServicesReady` 呈失败或可重试；移除池线程对 `_ui.InvokeAsync(...).GetAwaiter().GetResult()` 的同步等待。
+- 验证方式：单测（带 UI 线程断言）走 `CreateAsync` 成功与失败路径，断言绑定属性写入均在 UI 线程；并发首次调用 `EnsureServicesStarted` 断言只启动一次；注入服务启动失败后第二次调用可重试；`probe.ps1 shot` 服务初始化场景回归。
+
+**C-22｜P1｜`LoadAsync` 在 leader 归属前先 `session/cancel`；`ClaimLeaderSession` 使用活动工作区的归属存储｜状态：代码已证实；跨窗口行为需运行验证**
+- 位置：`ViewModels/SessionController.cs:481-490`（`LoadSessionAsync` → `ApplyLoadCompletedAsync` → `SettleLoadedTurnAsync` → `Task.Run(() => _host.ClaimLeaderSession(runtime))`）、`:506-517`（`SettleLoadedTurnAsync` 发 `CancelAsync`）；对照 `:257-268`（`CreateAsync` 先 `Task.Run(ClaimLeaderSession)` 再 `SettleLoadedTurnAsync`）；`ViewModels/MainWindowViewModel.Agent.cs:933-937`（`var store = _state.LeaderClaims;`）；`ViewModels/MainWindowViewModel.Probes.cs:1024-1031`（每个 `WorkspaceState` 各建一份 `LeaderSessionClaimStore`）。
+- 机制：`LoadAsync` 与 `CreateAsync` 的时序相反，先打断遗留回合，再在后台任务里登记归属；若该会话正被另一窗口作为 leader 驱动，新窗口会先发 `session/cancel` 中断对方正在进行的回合再尝试接管。`ClaimLeaderSession` 从 `_state.LeaderClaims` 取 store，而 `runtime.Workspace` 可能是其它工作区（`CreateAsync` 可由 TODO / Superagent 对任意工作区调用，见 `Todo.cs:204`、`Superagent.cs:504`），owner 记录落到活动工作区而非会话所属工作区的归属存储。
+- 影响：跨窗口打开同一历史会话时会先打断对方在途回合；跨工作区恢复的后台会话归属登记错位，可能出现两个窗口各自认为拥有属主或关闭时误判可关闭。
+- 修复方向：两条载入路径统一顺序，先完成归属仲裁（或至少等待 claim 完成）再决定是否 `SettleLoadedTurnAsync`；`ClaimLeaderSession` 改用 `runtime.Workspace?.LeaderClaims ?? _state.LeaderClaims`，并让 claim 读写在同一同步上下文 / 锁内串行。
+- 验证方式：两个真实窗口同时打开同一会话，断言不打断另一窗口在途回合；构造后台工作区历史会话载入，断言 owner 落在该工作区的归属存储；单测以 `runtime.Workspace != _state` 断言 store 选择。
+
+**C-23｜P1｜休眠 / 唤醒：仅释放当前工作区、草稿不校验会话、重载失败后 `Hibernating` 卡死｜状态：代码已证实；内存读数与草稿落点需运行验证**
+- 位置：`ViewModels/MainWindowViewModel.cs:1333`（`_hibernating`）、`:1341-1357`（`Hibernate` 只遍历 `_state.Sessions`，`afterMb` 立即读取 `MemoryGuard.PrivateMb`）、`:1361-1368`（`WakeFromHibernation` 在 `await` 后直接写 `InputText`）、`:1374-1385`（`RestoreAfterHibernationAsync` 先 `MarkTranscriptRestored()` 再 `await reloadEarlier()`）；`Services/HibernationService.cs:23-25`（静态 `IsHibernating` / `LastSnapshot`）、`:45-51`（`Enter` 调用异步 `MemoryGuard.RequestFinishCollect()`）、`:55-59`（`Wake`）；`ViewModels/SessionRuntime.cs:689-717`（非 UI 线程投递 `ReleaseTranscriptCore`）。
+- 机制：休眠只释放活动工作区的会话行，其它驻留工作区的会话不释放；`afterMb` 在后台 GC 收尾完成前读取，日志与 toast 的「释放后内存」不是实际落点；唤醒在 `await` 重载期间若用户切换会话，返回后仍把 `draft` 写入当前 `InputText`（只判断当前为空）；`MarkTranscriptRestored()` 先于重载，重载失败或抛异常时会话行已释放但标记已复位且不会再次触发重载，同时 `Hibernating = false` 位于 `await` 之后，异常会使 `Hibernate()` 的 `if (Hibernating) return;` 永久拒绝再次休眠；`ReleaseTranscriptForHibernation` 在非 UI 线程投递延迟释放，若晚于唤醒执行会把重载后的行再次清空。
+- 影响：唤醒后草稿可能出现在错误会话；重载失败后会话流空白且无法再次休眠 / 唤醒恢复；内存收益读数失真；多工作区驻留内存未释放；静态快照无法表达多工作区 / 多窗口归属。
+- 修复方向：明确休眠范围（全部驻留工作区或仅当前工作区），遍历所有驻留工作区会话并分别记录；进入休眠后在 GC 收尾完成回调后再采样「释放后内存」；唤醒按 `snapshot.ActiveSessionId` 定位并校验当前会话；重载成功后再 `MarkTranscriptRestored()`，并用 `try/finally` 复位 `Hibernating`；释放操作统一在 UI 线程同步完成或引入代次防止过期回调整清行；`HibernationService` 状态收敛到实例服务。
+- 验证方式：单测「唤醒等待期间切换活动会话」断言草稿不落入其它会话；注入 `reloadEarlier` 抛异常断言 `Hibernating` 复位且可再次唤醒；休眠前后采样真实私有提交差值；多工作区各开会话后休眠断言各工作区行均释放。
+
+**C-24｜P1｜空闲回收定时器无单飞，`ReclaimAsync` 与发送 / 激活存在竞态且未清队列与行｜状态：代码已证实；回收期间交互需运行验证**
+- 位置：`ViewModels/MainWindowViewModel.cs:740`（`_scheduler.Create(TimeSpan.FromMinutes(1), () => _ = EnforceSessionCapAsync())`）；`ViewModels/MainWindowViewModel.Agent.cs:781-816`（`EnforceSessionCapAsync` 无单飞，筛选 `!Busy && !Rehydrating` 后 `await ReclaimAsync`）、`:835-850`（`ReclaimAsync` 直接置 `Reclaimed = true; Busy = false`，随后 `CloseLeaderSessionIfOwnedAsync` → `ReleaseLeaderSession` → `StopAsync`，无 `CancelAsync`、无 `ClearPendingUpdates` / 行裁剪）；对照 `:1186-1202`（正常关闭路径会 `ClearPendingUpdates` + `ResetTranscript`）；`Services/Ui/AvaloniaUiScheduler.cs:11-33`（`DispatcherTimer` 回调在 UI 线程）。
+- 机制：每分钟的 fire-and-forget 巡检与新建会话前的 `needSlot` 调用可并发进入同一循环，重复回收；候选判定后到 `ReclaimAsync` 之间经过 `await`（含 leader 关闭等待），期间 `SendAsync` 可开始或 `ActivateSession` 触发 `RehydrateSessionAsync`，随后回收无条件 `Busy = false` 并 `StopAsync`，不先取消在途回合。回收只释放进程与租约，队列、待应用更新与行集合（`TrimInactive` 仅在切会话调用）保留。
+- 影响：后台会话在途回合被误杀、回收数量超标、激活与回收竞态出现「已回收 / 运行中」状态混用；内存回收目标只完成进程侧，行内存仍占预算。
+- 修复方向：`EnforceSessionCapAsync` 加单飞 `SemaphoreSlim`；候选转为回收前原子设置 `Reclaiming` 状态，`SendAsync` / `ActivateSession` 检查同一状态；回收顺序改为有在途时先 `CancelAsync` → 停止进程 → `ClearPendingUpdates` + 队列 `Dispose` → 释放行 / 裁剪窗口 → 释放租约 / leader；状态写入统一经 UI 线程。
+- 验证方式：单测并发调用 `EnforceSessionCapAsync` 断言受害者不重复回收；构造「回收等待期间发送 / 激活」断言回合不被误杀或状态一致；回收后断言队列已清、行数下降、私有提交下降（需运行验证）。
+
+**C-25｜P1｜`MemoryGuard` 会话收尾键使用工作区局部 `LocalId`，跨工作区同名互相误清｜状态：代码已证实**
+- 位置：`ViewModels/MainWindowViewModel.Agent.cs:898-907`（`NextSessionLocalId` 只扫描单个 `workspace.Sessions`，每个工作区从 `session-1` 起）；`ViewModels/SessionController.cs:169`、`:495`（`CancelFinishCollect(runtime.LocalId)`）、`:961`、`:974`（`RequestFinishCollect(Runtime.LocalId)`）；`Services/MemoryGuard.cs:284`（静态 `Dictionary<string, long> PendingSessions`）、`:469-477`、`:486-490`；同族局部键 `MainWindowViewModel.Agent.cs:843`（`AbortIfSession(victim.LocalId, ...)`）。
+- 机制：`MemoryGuard.PendingSessions` 是进程级静态字典，键仅为工作区局部 `LocalId`；两个工作区同时存在 `session-1` 时，一个会话载入失败调用 `CancelFinishCollect("session-1")` 会删掉另一个工作区会话的回放收尾请求，`RequestFinishCollect` 也会覆盖另一会话的代次。`AbortIfSession` 等把 `LocalId` 当作会话唯一标识的调用存在同样的跨工作区碰撞面。
+- 影响：回放结束的合并 GC 收尾请求被另一工作区取消或覆盖，内存峰值延后到下次巡检才回收；复核中止可能命中错误会话；诊断归因困难。
+- 修复方向：为 `SessionRuntime` 生成进程内唯一标识（GUID 或 `WorkspaceId + LocalId`），`MemoryGuard` 会话键、`AbortIfSession`、审阅 messageId 等跨工作区键统一改用该标识；`LocalId` 明确为工作区局部显示 / 标签用途。
+- 验证方式：单测在两个工作区各建 `session-1`，断言其中一方请求收尾 / 取消不影响另一方 `PendingSessions` 条目；复核会话的 `LocalId` 相同而工作区不同时 `AbortIfSession` 只中止目标会话。
+
+**C-26｜P2｜`UiWorkScheduler` 三档队列无界、跨线程逐项投递 Dispatcher、绕过 `IUiDispatcher`｜状态：代码已证实；队列深度需运行验证**
+- 位置：`Services/UiWorkScheduler.cs:46`（静态 `Ui`）、`:55-56`（静态可变 `SourceAttributionEnabled`）、`:58`（`Queue<Work>[]`）、`:77-78`（`YieldBelowInputAsync` 直接使用 `Dispatcher.UIThread`）、`:97-100`（非 UI 线程每项 `Dispatcher.UIThread.Post` 一个闭包）、`:102-105`（直接 `Enqueue`，无容量上限）、`:272-276`（取消项出队时才跳过）；对照 `Services/UiDefaults.cs:13`、`Services/Ui/IUiScheduler.cs`。
+- 机制：三档队列无容量、无按来源去重、取消项只能等被出队才清；后台多会话流式更新时每次 `Post` 都向 Avalonia Dispatcher 投递一个 `Background` 闭包，再由其执行真正的入队，这些逐项投递不受 8 ms 片预算约束；调度器直接依赖 `Dispatcher.UIThread`，与已有的 `IUiDispatcher` / `IUiScheduler` 抽象并行；静态 `Ui` 与 `SourceAttributionEnabled` 让测试主要覆盖 `RunSliceForTest` 同步路径（`UiWorkSchedulerTests.cs`）。
+- 影响：多会话高吞吐下 UI 工作队列与 Dispatcher 待处理回调持续增长，增加长帧与调度延迟；真实 Dispatcher 泵与跨线程投递路径缺少回归保护。
+- 修复方向：每档设容量上限或按 `source` 合并并周期性清理已取消项；跨线程 `Post` 经 `IUiDispatcher` 合并为一次唤醒（或单后台入口批量入队）；`YieldBelowInputAsync` 与 `EnsurePump` 走同一抽象；`Ui` 实例由组合根持有；补可控调度器上的跨线程 / 取消 / 背压测试。
+- 验证方式：长跑探针在多会话流式输出下采样 `_queues` 深度、Dispatcher 待处理数、长帧归因分布；单测经可控 Dispatcher 模拟慢消费断言队列上限与取消清理。
+
+**C-27｜P2｜fire-and-forget 状态路径：延迟刷新无取消、压缩先推进节流、`SendTextAsync` 恒真、额度回包不校验会话｜状态：代码已证实；失败与切换行为需运行验证**
+- 位置：`ViewModels/SessionController.cs:886-905`（`Task.Delay(delay).ContinueWith(...)` 的延迟刷新没有 `CancellationToken` 与会话存活检查）；`ViewModels/SessionRuntime.cs:538-552`（`_lastCompactionTurns = CompactedTurns` 在 `CompactAsync` 之前，异常被吞）；`ViewModels/MainWindowViewModel.Send.cs:78-90`（`SendTextAsync` 对排队 / 拒绝一律返回 `true`）、`:1277-1279`（`_ = automation.OnPrimaryTurnAsync(...)` fire-and-forget）；`ViewModels/MainWindowViewModel.History.cs:25-47`（`RefreshBillingAsync` 的 `Post` 不校验会话是否仍为当前会话）；`ViewModels/MainWindowViewModel.Probes.cs:1466-1477`、`ViewModels/MainWindowViewModel.Todo.cs:157-181`（已有 C-10 覆盖的同步等待，不重复计条）。
+- 机制：会话关闭 / 回收后延迟刷新仍会 `_ui.Post` 并访问捕获的 `Runtime`，没有取消路径；压缩请求失败被静默吞掉后 `_lastCompactionTurns` 已推进，同一摘要不再重试；`SendTextAsync` 无法区分「已发送」与「排队 / 拒绝 / 未发送」，自动化与 TODO 调用方把拒绝当成功；额度回包在切换会话后仍写入全局 `QuotaText`；`automation.OnPrimaryTurnAsync` 无异常观察与退出等待。
+- 影响：关闭竞态下操作已释放运行时；agent 侧压缩机会长期丢失；自动化状态不可见；额度显示被旧会话回包污染；退出时未完成任务可能悬空。
+- 修复方向：延迟刷新保存每控制器 CTS，在会话关闭 / `Dispose` 时取消并校验运行时状态；压缩成功后再推进 `_lastCompactionTurns`，失败按退避重试并记录日志；`SendAsync` 返回实际派发结果枚举（已发送 / 已排队 / 已拒绝）供 `SendTextAsync` 透传；`RefreshBillingAsync` 在 `Post` 内校验对应会话仍是当前活动会话；`OnPrimaryTurnAsync` 接入任务跟踪与异常日志。
+- 验证方式：单测关闭会话后推进虚拟时间断言无延迟刷新回调；注入 `CompactAsync` 失败断言下次仍会尝试；自动化调用在图片超预算被拒时断言不标记为已发送；切换会话后旧会话额度回包不覆盖 `QuotaText`。
+
+**C-28｜P2｜`WorkspaceRuntime` 构造任务未链接关闭令牌；`ReadOnUiAsync` 的 `post` 异常未收口｜状态：代码已证实；关闭时序需运行验证**
+- 位置：`Services/WorkspaceRuntime.cs:162-174`（构造器 `_ = Task.Run(async () => ... TurnHistory.CheckGitWorkspaceAsync ... options.Post(...))`，未使用 `_shutdown.Token`，未保存任务句柄）、`:311-329`（`DisposeAsync` 只 `_shutdown.Cancel()`，未 `Dispose()`）、`:364-381`（`ReadOnUiAsync` 中 `post(() => ...)` 位于 `try` 之外，`byRequest` / `byShutdown` 取消注册在 `ContinueWith` 中释放）。
+- 机制：`DisposeAsync` 取消 `_shutdown` 后，构造器的 Git 检查任务仍可能继续运行并向已关闭的运行时 / VM 投递 `options.Post`；`ReadOnUiAsync` 的 `post(...)` 若同步抛异常（Dispatcher 已停或投递失败），异常直接抛给调用方而 `tcs` 永不结算，等待方悬挂；`_shutdown` 的 `CancellationTokenSource` 未释放。
+- 影响：窗口 / 工作区关闭阶段可能出现对已销毁运行时的异步回调与未观察异常；等待中的快照读取可能悬挂，CTS 与取消注册残留。
+- 修复方向：构造器任务接收 `_shutdown.Token` 并由 `DisposeAsync` 取消 / 等待；`ReadOnUiAsync` 把 `post(...)` 包入 `try/catch` 并 `TrySetException` / `TrySetCanceled`；`DisposeAsync` 中 `_shutdown.Dispose()`；取消注册移至任务完成后的 `finally`。
+- 验证方式：单测在 `DisposeAsync` 后断言构造任务已结束且无 `Post` 回调；注入 `post` 抛异常断言 `ReadOnUiAsync` 返回 faulted / canceled 而非悬挂；连续创建 / 释放工作区运行时 CTS 计数稳定。
+
+### 4.4 终端与 PTY（T）
+
+**T-01｜P1｜`PtyOutputFanout` 每读端无界队列，慢读端内存持续增长｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/PtyOutputFanout.cs:265`（`new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>())`）、`:155`（泵线程在 `lock` 内对 `_reader` 调用 `Enqueue(payload)`）。
+- 机制：日志本身有 2M 软裁剪 / 8M 硬裁剪，但每个 `FanoutStream` 的队列无容量上限；`PtyHostServer.PumpToPipe` 阻塞于管道写（客户端未读）或控件读循环变慢时，读端队列无限增长。
+- 影响：`yes`、大构建日志、大文件 `Get-Content` 等持续高吞吐输出下，桌面端或 PTY 宿主私有内存线性增长，最终 OOM 或严重 GC 抖动。
+- 修复方向：有界通道（按块或字节容量）；溢出明确策略——对 PTY 泵背压，或丢弃最旧块并注入「输出已截断」标记；`Attach` / `Detach` 时校验并释放读端。
+- 验证方式：单测慢读端 + 10 MB 输出断言队列上限与截断标记；`probe.ps1 shot terminal-soak` 或长跑探针观测私有内存稳定。
+
+**T-02｜P1｜`TerminalHost.SendAsync` 持锁同步阻塞写，阻塞 `Resize` / `Stop` / `Dispose`｜状态：机制已证实；UI 卡死场景需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/TerminalHost.cs:269-285`（`lock (_gate)` 内 `input.Write` + `input.Flush`，返回 `Task.CompletedTask`）、`:289-300`（`Resize` 同锁）、`ViewModels/TerminalViewModel.cs:835-841`（`SendRaw` 同步写或 `_ = _host.SendAsync(text)`）、`PtyHostServer.cs:302`（服务端读线程同步调用）。
+- 机制：子进程暂停读取 stdin 使输入管道写满时，`Write` 无限等待，调用线程被卡住，同时 `Resize`、`Stop`、`Dispose` 被同一把锁阻塞；`SendAsync` 并不真正异步。
+- 影响：大段粘贴或挂起子进程可冻结 UI 线程、无法停止终端或调整尺寸。
+- 修复方向：输入写改为独立有界队列 + 异步写循环（带取消令牌）；锁只保护状态，不跨越 I/O；`Stop` / `Dispose` 先取消写循环并关闭句柄。
+- 验证方式：单测子进程不读 stdin 时写入大量文本，断言调用立即返回、`Resize` / `Stop` 不被阻塞；真实终端粘贴大文本观测 UI 帧（需运行验证）。
+
+**T-03｜P2｜ConPTY 启动失败路径泄漏 `hpc` / `inWrite` / `outRead` 句柄｜状态：代码已证实**
+- 位置：`TerminalHost.cs:162-170`（`CreatePseudoConsole` 失败仅关 `inWrite` / `outRead`；成功创建 `hpc` 后）、`:179-185`（`InitializeProcThreadAttributeList` / `UpdateProcThreadAttribute` 失败直接抛）、`:201-203`（`CreateProcessW` 失败直接抛）。
+- 机制：`attrList` 由 `finally` 释放；`hpc`、`inWrite`、`outRead` 只在正常路径交给 `Session`，中间抛异常时没有统一回滚。
+- 影响：反复启动失败累积内核句柄与 conhost 资源，最终无法新建终端。
+- 修复方向：`StartCore` 用统一失败回滚块，任何抛出点关闭 `hpc`（`ClosePseudoConsole`）与两对管道句柄。
+- 验证方式：单测构造非法 cwd / 命令触发启动失败 100 次，句柄计数（`GetProcessHandleCount`）不增长。
+
+**T-04｜P2｜回放净化器过宽剔除、重复调用；`StringEscape` 状态无前态；`ResetJournal` 未重置解码器｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/TerminalReplaySanitizer.cs:110-130`（`case 'q'`、`case 'u'`、`case 'S'` 等终结字节一律删除）；`PtyHostServer.cs:238` 与 `TerminalSessionRegistry.cs:74` 对同一段日志各调用一次 `Clean`；`PtyOutputFanout.cs:203-209`（`VtState.StringEscape` 固定回到 `Osc`，不区分来自 OSC 还是 DCS）；`:160-168`（`ResetJournal` 清 `_journal` 与 `_state`，未重置 `_decoder`）。
+- 机制：`IsCsiQuery` 的 `q` 分支不区分 DECSCUSR（`CSI Ps SP q`）与查询，`u` 不区分 kitty 键盘协议设置；`StringEscape` 丢失进入前状态；`ResetJournal` 后旧进程残留的半 UTF-8 字节参与新进程首段解码。
+- 影响：重启 / 重连后终端外观与输入协议与实时状态不一致；日志断点与解码边界出现乱码首字符；重复净化增加启动耗时。
+- 修复方向：细化 `IsCsiQuery`；只在一处净化；`StringEscape` 记录前态；`ResetJournal` 同步重置 `_decoder`。
+- 验证方式：单测 DECSCUSR 序列保留、DCS 中 ESC 后接非 `\` 正确恢复、`ResetJournal` 后首段半字符丢弃；日志断点回放无乱码。
+
+**T-05｜P2｜PTY 客户端读路径无超时、`KillAsync` 不等待、退出事件依赖反射｜状态：代码已证实；AOT 运行时表现需验证**
+- 位置：`desktop/Coax.Desktop/Services/PtyHostClient.cs:112-143`（仅 `pipe.Connect` 带超时，`ReadLine` 可无限阻塞且 `StringBuilder` 无上限）、`:234-248`（`Attach` 的多次 `ReadLine` / `ReadExact` 无超时）；`TerminalHostPtyConnection.cs:61-68`（`KillAsync` 内部 `Task.Run` 后返回 `Task.CompletedTask`）、`:82-85`（反射非公开构造器构造 `PtyExitedEventArgs`）。
+- 机制：PTY 宿主卡死或响应不完整时调用线程无限等待；`KillAsync` 调用方无法等待真正结束；AOT 裁剪或第三方库升级后反射构造器可能不可用，`Exited` 永不上报。
+- 影响：终端无法启动 / 切换 / 释放，会话表与 UI 无法感知进程退出。
+- 修复方向：读路径加取消令牌超时（如 5 秒）与单行长度上限，超时视为管道故障并重启宿主；`KillAsync` 返回实际等待与终止的任务；退出事件改用公开事件或裁剪安全回调，反射作兜底并记录一次性诊断。
+- 验证方式：单测管道半开时控制命令在超时内失败；`KillAsync` 等待后可验证进程已退出；AOT 产物跑终端场景验证 `Exited` 上报（需运行验证）。
+
+**T-06｜P2｜终端渲染双轨并存，安全与回放逻辑分裂｜状态：代码已证实**
+- 位置：`ViewModels/TerminalViewModel.cs:390-391`（`ControlRendering = Environment.GetEnvironmentVariable("COAX_TERMINAL_LEGACY") != "1"`）；旧路径 `VtTerminal.cs` 自实现 OSC 52 / OSC 8 / 颜色 / 查询应答；新路径依赖 Iciclecreek / XTerm 控件；`Views/LegacyTerminalPanel.axaml.cs:72-73`、`:735-757`。
+- 机制：终端的解析、剪贴板、链接、回放策略分散在两条渲染路径中，修复容易只覆盖一条。
+- 影响：安全与行为不一致（如 S-10 只落在旧路径），测试与验收需要双份覆盖。
+- 修复方向：把与渲染无关的能力边界抽成策略层供两路共用；明确旧路径退役条件与时间点。
+- 验证方式：同一 OSC 序列在两条路径上行为一致的单测 / 探针；记录旧路径使用面决定退役。
+
+### 4.5 持久化（P）
+
+**P-01｜P0｜`SharedConfig` 非原子、无锁，损坏回空后覆盖磁盘｜状态：代码已证实；掉电窗口需运行验证**
+- 位置：`desktop/Coax.Desktop/Services/SharedConfig.cs:29-42`（`JsonNode.Parse(File.ReadAllText(path))` 失败时 `root = new JsonObject()`）、`:147-156`（`File.WriteAllText(FilePath, Root.ToJsonString(WriteOptions))` 无锁无临时文件）。
+- 机制：`~/.chatacp/agents.json` 等由 Coax 与 ChatACP / 其他进程共享；并发写入可产生半截 JSON；`Load` 遇到损坏（包括另一进程正在写）时静默回空对象，随后任何 `Set` / `Save` 用空根覆盖磁盘；`Agents` 每次访问都重新 `Load`（无缓存）。
+- 影响：模型 / provider / 自动化 / todoAutopilot 等配置丢失，且覆盖后无法恢复；高频读路径持续磁盘 IO。
+- 修复方向：`Save` 进入 `AtomicFile.Acquire` 锁并用 `AtomicFile.WriteAllText`（补 fsync）；`Load` 区分不存在与损坏，损坏时 `TryQuarantine` 并拒绝覆盖 / 暴露错误；为 `Agents` 增加按 `LastWriteTimeUtc` / `Length` 失效的只读缓存。
+- 验证方式：单测并发两写入者合并后字段无丢失；损坏文件加载后保留隔离副本且不覆盖；原文件缺失时正常创建；并发读写基准（需运行验证）。
+
+**P-02｜P1｜持久化策略多套并存，原子性与损坏处理不一致｜状态：代码已证实；掉电 / 崩溃场景需运行验证**
+- 位置：`Services/AtomicFile.cs:12-30`（临时文件 + `File.Move`，无 `Flush(true)`）、`:39-74`（轮询锁，`Thread.Sleep(15)`）；`Services/LayoutStore.cs:147-181`（固定 `.tmp`、`catch {}` 吞异常、`WasCorrupt=true` 后本次运行永不写回）；`Services/SessionArchiveStore.cs:32-55`（无锁读改写）；`Services/Superagent/SuperagentStore.cs:105-125`（无锁读、损坏时 `TryQuarantine` 同一路径并返回空）；`Services/TerminalRestoreStore.cs:131-133`（固定 `.tmp`）；对照 `TodoStore` / `MemoryStore` 走锁 + rev 重试。
+- 机制：五套策略在锁、临时文件命名、fsync、损坏隔离与重建上各不相同；固定 `.tmp` 并发写会互相覆盖；`WasCorrupt` 使布局损坏后本进程永久不持久化且无提示；`Endpoint` 锁轮询可能放大延迟。
+- 影响：并发保存丢归档 / 丢回合历史；崩溃后 JSON 可能丢失最新写入或留下半截；布局损坏后用户调整不再保存。
+- 修复方向：统一 `PersistStore` 抽象（GUID 临时文件 → `Flush(true)` → 原子替换 → 目录 fsync（可选）→ 跨进程锁 + rev → 损坏隔离与重建）；`LayoutStore` 使用统一实现且损坏隔离后允许重建；`SessionArchiveStore` / `SuperagentStore` 读改写加锁并校验 rev；去掉 `catch {}` 静默。
+- 验证方式：故障注入（写临时文件后模拟崩溃）目标文件保持旧完整内容；并发保存 50 轮无丢失；固定 `.tmp` 冲突用例改为 GUID 后通过。
+
+**P-03｜P1｜server 写管线直接覆盖目标文件，非原子｜状态：代码已证实；崩溃窗口需运行验证**
+- 位置：`server/ChatACP.WorkerServer.Core/Workers/WritePipeline.cs:136-166`（`originalBytes = File.ReadAllBytes(abs)` → `File.WriteAllBytes(abs, bytes)` → `File.ReadAllBytes(abs)` 回读校验）。
+- 机制：写入直接覆盖目标，进程崩溃或断电时可能留下半截文件；编码检测与回读校验对大文件全量 `ReadAllBytes` 两次，增加峰值内存与 IO。
+- 影响：用户源文件在崩溃窗口内可能不完整；大文件写入内存峰值。
+- 修复方向：同目录临时文件 + 原子替换（保留编码规则）；大文件编码检测只读头尾采样或限制读取上限；写后校验改为哈希 / 长度抽样。
+- 验证方式：单测写入中断（注入异常）后目标保持旧内容；大文件内存峰值对比；编码保留回归。
+
+**P-04｜P1｜验证日志与输入文件写入工作区、非原子、无轮转｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/TaskRunner.cs:345-357`（`File.WriteAllText(archive, text)`、`File.WriteAllText(last, text)`）、`:372-390`（`PrepareInput` 每次把输入原文写入 `Path.Combine(_root, ".chatacp", "validation", "primary-input-...txt")`）。
+- 机制：归档与 `last.log` 并发 / 重试时互相覆盖且可留半截；输入文件累积在工作区 `.chatacp/validation/`，无总数 / 总大小限制与清理。
+- 影响：排障日志失真；工作区持续积压含 prompt 的敏感内容，影响 git 状态与仓库体积。
+- 修复方向：日志写走原子替换 / 追加队列；输入文件改用 `%LOCALAPPDATA%` 受控目录或执行后清理，限制数量与总大小；`last.log` 更新按任务串行。
+- 验证方式：并发任务输出日志完整；运行前后 `.chatacp/validation` 文件数受上限控制；输入文件不再出现在工作区（或按策略清理）。
+
+**P-05｜P2｜`CompactionDigest` 非原子清空日志｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Services/CompactionDigest.cs:341`、`:348`（`File.WriteAllBytes(logPath, [])`）。
+- 机制：清空操作直接覆盖为空文件；若随后写入失败，旧日志已丢失且无备份。
+- 影响：压缩日志在异常时序下丢失，排障证据缺失。
+- 修复方向：先写新内容到临时文件再原子替换（或截断前保留 `.bak`）。
+- 验证方式：单测模拟替换前异常，旧日志仍可读。
+
+**P-06｜P2｜`GrokTranscriptLog` sidecar 索引直接 `FileMode.Create` 覆盖｜状态：代码已证实**
+- 位置：`GrokTranscriptLog.cs:903`、`:1076`（`new FileStream(_sidecar, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)` 直接重建）；`:1020-1041` 启动读取与 `ValidateAnchors` 校验；`:1088` 起校验失败回退重建。
+- 机制：sidecar 写一半崩溃会留下半截索引；因属于可重建派生缓存，下次启动校验失败会重建，但重建前可能读到不完整内容。
+- 影响：风险低于数据文件；异常退出后首次打开会话可能多一次重建。
+- 修复方向：写临时文件 + 原子替换；保留文件头版本与校验值。
+- 验证方式：单测模拟写入中断后加载自动回退重建；重建后锚点一致。
+
+### 4.6 UI、可访问性与工程卫生（U）
+
+**U-01｜P1｜探针 / 取证代码编入生产程序集，参数与取证开关混杂｜状态：代码已证实**
+- 位置：`Views/MainWindow*.cs` 41 文件 29,352 行中探针 / 取证 35 文件 23,596 行（`MainWindow.Evidence.cs` 4,350、`MainWindow.FoldProbe.cs` 4,227、`MainWindow.Probes2.cs` 3,044、`MainWindow.TerminalMetricsProbe.cs` 1,293 等）；`Program.cs:194-319` 取证开关；`Views/MainWindow.Lifecycle.cs`（`Hook` 内嵌取证分支）。
+- 机制：探针代码与生产代码同程序集、同命名空间，依赖 UI 控件内部状态；`Program.cs` 参数解析存在双份清单（`TakesValue` 与 `switch`），漏 `--leader-pipe` / `--leader-socket`（`Program.cs:229-235`、`382-387`）；位置参数对 `--` 无分隔支持（`310-316`）。
+- 影响：生产产物包含大量调试类型与依赖，AOT 裁剪 / 体积受影响；参数漂移可导致位置参数被误判为 `StartupFile`；维护成本高。
+- 修复方向：探针 / 取证代码按条件编译或独立工程隔离；参数解析改声明式表并支持 `--`；按探针场景清单核对开关对 AOT 产物的影响。
+- 验证方式：`build.ps1 -Dev -Fast` 与 AOT 产物大小对比（需运行验证）；参数解析单测覆盖 `--leader-pipe x file.txt`、`-- --weird.txt`；`probe.ps1` 回归。
+
+**U-02｜P2｜`ScheduleExit` 定时器未保存 / 未释放｜状态：代码已证实**
+- 位置：`Program.cs:492-511`（`var timer = new System.Timers.Timer(ExitAfterSeconds * 1000.0) { AutoReset = false }; ...`）。
+- 机制：局部变量在回调后仍被计时器事件持有到触发；无 `Dispose` 路径，异常退出时可能残留。
+- 影响：轻微资源滞留；退出路径测试中可能产生多次触发。
+- 修复方向：保存为静态字段并在触发后 `Dispose`，或改用 `Task.Delay` + 取消令牌。
+- 验证方式：单测 `ScheduleExit` 触发后计时器已释放（字段为 null）；重复调用幂等。
+
+**U-03｜P2｜可访问性覆盖不足：虚拟化会话流无 peer / live region，位置型 ID 不稳定｜状态：代码已证实；屏幕阅读器行为需运行验证**
+- 位置：`Controls/TranscriptVirtualizingPanel.cs`（无 `OnCreateAutomationPeer`）；`MainWindow.axaml:4465`（仅 toast 设 `AutomationProperties.LiveSetting="Polite"`）；`Views/LegacyTerminalPanel.axaml.cs:73`（旧终端面板设 Polite）；`Services/AccessibilityNames.cs:18-22`（`PositionalIds`）、`:33`（跳过 `TemplatedParent != null`）、`:73-125`（视觉路径型 ID `#0/2/5`）；`Controls/TranscriptVirtualizingPanel.cs:1534-1545`（焦点元素回收）。
+- 机制：虚拟化容器未暴露可访问性 peer 或 live region，读屏无法获知流式更新与可见行；兜底名称生成仍依赖位置型 `AutomationId`；模板内部控件不参与名称补全。
+- 影响：读屏用户难以定位会话内容与状态变化；自动化测试使用的 ID 不稳定。
+- 修复方向：为虚拟化面板实现 `AutomationPeer`（可见行摘要、选中与焦点、`LiveSetting` 受控播报）；Markdown 标题暴露 `HeadingLevel`；稳定 ID 以 XAML 显式声明为主，位置型 ID 仅兜底。
+- 验证方式：Narrator / NVDA 下朗读会话流与流式更新（需运行验证）；`ui.tree` / 探针断言关键控件 `AutomationId` 稳定且 `unstable:false`。
+
+**U-04｜P2｜`async void` 与同步阻塞面分散｜状态：代码已证实**
+- 位置：生产代码 `async void`：`Views/TerminalPanel.axaml.cs:503`；`Views/MainWindow.FlyoutLayout.cs:319/346/353/360/558`；`Views/MainWindow.axaml.cs:676`；`Views/MainWindow.ComposerLayout.cs:575`；`Views/LegacyTerminalPanel.axaml.cs:735/738/757`；`ViewModels/FileViewerViewModel.cs:696`；`ViewModels/FileTreeViewModel.cs:287/440/489`；`ViewModels/MainWindowViewModel.History.cs:327`；`Controls/MarkdownView.cs:2587`。同步阻塞见 C-10、C-08、`MainWindow.Evidence.cs:2755`（`qpReady.Wait(20s)` 属取证代码）。
+- 机制：`async void` 未被异常捕获时异常会抛到同步上下文导致进程退出；部分路径缺少 `try/catch`。
+- 影响：异常路径下桌面进程可能崩溃且无提示。
+- 修复方向：全部改为 `AsyncRelayCommand` 或 `try/catch` 包裹的 `async void`（仅事件处理器允许）；同步阻塞按 C-10 异步化。
+- 验证方式：grep 统计生产 `async void` 均带 `try/catch` 或有测试覆盖；单测在事件处理器抛异常时不导致进程退出。
+
+**U-05｜P2｜静态可变的 `MemoryGuard` 与阈值口径分散｜状态：代码已证实**
+- 位置：`Services/MemoryGuard.cs:26-108`（静态字段、环境变量覆盖阈值、密集 `*ForTest`）、`:187-232`（`BigPrivateRegionsSummary` 逐区域 `VirtualQuery`，上限 20 万次）、`:389`（专用后台线程 `WorkerLoop`）、`:433-445`（`RelieveHeapPressure`）。
+- 机制：进程级静态状态与业务静态单例混用，阈值通过环境变量与常量多份存在；诊断方法成本高但无显式守卫说明（是否仅为诊断命令调用需核对调用点）。
+- 影响：测试之间需要显式复位；阈值口径漂移风险（如 `SessionController.cs:813-814` 注释与实现不一致）。
+- 修复方向：阈值集中到单一 `MemoryPolicy`；后台 worker 交给组合根创建与停止；高成本诊断只在显式诊断开关下执行并在代码注释标明；保留既有 `*ForTest` 钩子但集中复位。
+- 验证方式：单测切换阈值后复位正确；诊断接口在关闭时不触发 `VirtualQuery` 循环；`MemoryGuardCompactTests` 回归。
+
+**U-06｜P2｜大文件职责集中｜状态：代码已证实**
+- 位置：多个单文件超过 1,000 行：`Views/MainWindow.axaml`（4,544 行）、`Services/AutomationService.cs`（1,600+ 行）、`ViewModels/TerminalViewModel.cs`（1,900+ 行）、`Services/VtTerminal.cs`（1,400+ 行）、`Services/HostToolBridge.cs`（1,100+ 行）、`Controls/MarkdownView.cs`（2,700+ 行）、`ViewModels/SessionRuntime.cs`（1,100+ 行）等（行数按本会话读取到的末尾行号，精确统计可用 `Get-Content` 复核）。
+- 机制：单文件同时承担多类职责（UI 布局 + 探针、协议 + 业务、解析 + 渲染 + 输入），静态分析与改动影响面大。
+- 影响：维护与审查成本高，缺陷容易在长文件内隐蔽。
+- 修复方向：与新需求解耦，按 §3 的边界（`LocalEndpointPolicy`、`WorkspacePolicy`、`PersistStore`、`SessionUpdateSink`、终端能力策略）拆分纯函数与策略类；`MainWindow.axaml` 拆分为用户控件资源字典（不改视觉）。
+- 验证方式：每次拆分后仅做结构等价验证（`probe.ps1 shot ... -Full` 对照截图 / 布局树）；不改变行为。
+
+**U-07｜P1｜`RebuildDisplay` 清理旧渲染窗口时漏调 `TruncationRow.Detach()`，订阅与行对象图滞留｜状态：代码已证实；滞留量需运行验证**
+- 位置：`desktop/Coax.Desktop/ViewModels/SessionStream/SessionStreamViewModel.cs:870-881`（`RebuildDisplay` 对 `ToolBatchRow` 调 `Dispose`，对 `TruncationRow` 只处理其中 `ToolBatchRow`，不调 `Detach()`）；对照正确释放路径 `:745-758`（`DisposeDisplayRows` 对 `TruncationRow` 逐项 `Dispose` 并调用 `truncation.Detach()`）；订阅点 `ViewModels/Rows.cs:2527-2537`（`SetRunItems` 逐项挂 `PropertyChanged += OnRunItemChanged`）、`:2570-2576`（`Add` 挂 `PropertyChanged += OnItemChanged`）、`:2592-2598`（`Detach` 退订并清空 `Items` / `Lines`）、`:2600-2604`（`Dispose` 调 `Detach`）。
+- 机制：`RebuildDisplay` 只释放截断组内的批行，没有对 `TruncationRow` 调 `Detach()` 或 `Dispose()`；其成员行（`ToolRow` / `ThoughtRow`）仍留在 `runtime.Rows` 中，成员行上的 `PropertyChanged` 委托反向引用旧截断组，旧组连同 `Items` / `_runItems` / `Lines` 持续存活，成员行之后的状态变化还会唤醒这个已脱离显示窗口的旧组。同一循环也未释放截断组内非批成员。
+- 影响：中段插入、输入重算窗口、`LoadEarlierAsync` 翻页或回放收尾每次调用 `RebuildDisplay` 都会新增一批无法回收的旧截断组；反复「显示更早」时（`RevealedRows > 0` 后 `ProtectedStart` 返回 0，旧行长期不裁剪）滞留随重建次数累积，长会话内存峰值与无效通知随之上升。
+- 修复方向：把清理分支与 `DisposeDisplayRows` 对齐，对 `TruncationRow` 调 `Detach()`（成员行仍归 `runtime.Rows`）；把「随显示窗口转移」与「永久丢弃」两类释放收口到单一 `ReleaseDisplayRow(TranscriptRow, bool permanent)` 方法，避免两处分支再次分叉。
+- 验证方式：单测经反射或 internal 访问器断言 `RebuildDisplay` 后旧 `TruncationRow` 无 `PropertyChanged` 订阅残留、`Items` / `Lines` 为空；连续翻页 / 重建 200 次断言截断组实例可回收。
+
+**U-08｜P1｜选区拖拽每次指针移动全可视树扫描并清空全部目标选区，`_adapters` 只增不减，锚点回收后选区静默冻结｜状态：代码已证实；卡顿与锚点回收触发频率需运行验证**
+- 位置：`desktop/Coax.Desktop/Controls/TranscriptSelection.cs:382-395`（`Apply` 先 `CollectTargets()`，再 `_targets.IndexOf`，`ia < 0 || ib < 0` 直接 `return`，随后遍历全部目标 `ClearSelection()`）、`:336-358`（`CollectTargets` 遍历 `_host.GetVisualDescendants()` 并对每个 `SelectableTextBlock` 再走 `GetVisualAncestors()`，`_adapters[text] = adapter` 只插入不移除）、`:33`（`_adapters` 声明，全仓无移除点）、`:267-290`（`OnMoved` 每次移动即 `Apply`）、`:255-265`（`IsScrollBarHit` 每次 `PointerPressed` 全树 `OfType<ScrollBar>()`）。
+- 机制：`Apply` 每次调用都重新收集全部可见目标并对每个目标 `ClearSelection()` 后重新 `SelectAll` 中间段；拖拽时 `PointerMoved` 按指针采样频率触发，整条链路是 O(可视结点数 + 目标数) 且带 LINQ 分配。`_adapters` 以 `SelectableTextBlock` 为键强引用历史文本块，模板重建、行容器回收换模板、会话切换后旧块无法释放。边缘自动滚动后锚点所在行若被虚拟化回收，`CollectTargets` 不再包含旧目标，`ia < 0` 静默返回，选区冻结而 `_dragging` 未结束。
+- 影响：长会话跨多行拖选卡顿；长期使用后 `_adapters` 持有历史文本块不回落；自动滚动跨过回收行时选区停止跟随或无法继续扩展。
+- 修复方向：拖拽开始时采集一次有序目标，并在 realized 区间变化时增量刷新（或由宿主提供「当前可见目标有序枚举」）；`_adapters` 随 `DetachedFromVisualTree` 或对账裁剪，或改为弱引用 / 绑定到控件生命周期；`Apply` 只更新首尾变化的目标并做前后集合 diff；锚点被回收时改按 `(行, 块, 字符)` 稳定标识恢复选区；滚动条命中复用宿主模板部件或缓存引用。
+- 验证方式：单测模拟跨 3 行拖选断言目标只采集一次或按 realized 变化刷新；`DetachedFromVisualTree` 后 `_adapters.Count` 归零或只含当前控件；锚点行回收后继续拖选断言选区仍可扩展；`probe.ps1 shot` 会话选区场景回归。
+
+**U-09｜P1｜流式追加路径表格整表重建、每次 `OnParsed` 清选区、每片正文全量 `Strip` 与 `Split`｜状态：代码已证实；卡顿时长与表格流式频率需运行测量**
+- 位置：`desktop/Coax.Desktop/Controls/MarkdownView.cs:921-935`（`BuildEntries(true)` 的 `MdTable` 分支为所有行、所有单元格重建 `InlineModel` 与 `SelectionEntry`，并把整张表加入 `recreated`）、`:964-973`（按 `recreated` 移除整表 `_layouts` / `_heights`）、`:746-757`（`OnParsed` 无条件 `ClearSelection()`）、`:640-650`（`RebuildCore` 每次 `Text` 变化先做全量 `AnsiText.Strip` 与两次 `Replace` 再全文比较）、`:713-718`（`ReplaceLines` 每次 `Split('\n')` 重建全部行）。
+- 机制：流式表格每到一个分片，下一次测量 / 排版都为整张表所有单元格重建 `TextLayout`，工作量随表格规模平方级放大并丢失已有排版缓存；`OnParsed` 无论选区是否仍在前缀块内，每次追加都清空选区；`RebuildCore` 对全文重复做 ANSI 清洗、换行归一、前缀比较与 `Split`。
+- 影响：包含表格的会话流式输出时 UI 线程持续重排整表；用户选中文字后在流式更新瞬间被清空；长回复流式阶段产生大量临时字符串。
+- 修复方向：表格纳入稳定前缀复用——行 / 单元格集合前缀不变时复用既有 `InlineModel` 与 `SelectionEntry`，只重建尾部新增或变化的单元格，`recreated` 只标记真正变化的表；选区清理改为范围校验，锚点与焦点块仍存在且偏移有效时保留、只裁剪越界端点；增量规范化仅对新增后缀执行 ANSI 清洗与换行归一，在 `_lines` 上增量追加。
+- 验证方式：单测流式追加 50 行表格断言前缀单元格 `TextLayout` 实例复用（引用相等）；流式更新时前缀选区内选区保留；`MarkdownSelectionCrashTests`、`MarkdownAppendPolicy` 既有用例回归；`probe.ps1 shot fold -Full` 不回归。
+
+**U-10｜P1｜`MarkdownView` 排版与命中路径多处线性 / 嵌套扫描，指针移动每次新建 `Cursor`｜状态：代码已证实；毫秒级开销需运行 profiler 验证**
+- 位置：`desktop/Coax.Desktop/Controls/MarkdownView.cs:1734-1748`（`ModelRunSource.GetTextRun` 每次从 `entries` 末尾向前线性查找）、`:2308-2326`（悬停先遍历 `_layouts.Values` 找复制按钮，再调 `TryHitInlineTarget` 与 `TryHitImage` 各遍历一次，并 `Cursor = hand ? new Cursor(StandardCursorType.Hand) : null`）、`:2428-2440`（`TryHitButton` 遍历 `_layouts.Values`）、`:2445-2457`（`TryHitImage` 遍历 `_layouts.Values`）、`:2459-2465`（`TryHitInlineTarget` 遍历 `_layouts.Values`）、`:2489-2519`（`TryHitEntry` 遍历全部 `_entries` 并调用 `TryItem`）、`:2521-2533`（`TryItem` 线性扫描 `layout.Items`）。
+- 机制：`TextLayout` 排版过程按字符索引多次回调 `GetTextRun`，大代码块 / JSON 块的大量 `SourceEntry` 使布局构建退化为 O(runs × entries)；悬停 / 拖选命中每移动一次都全量遍历布局与条目；`OnMoved` 无条件分配新 `Cursor` 并写依赖属性。
+- 影响：长代码块、JSON 工具结果与大表格首次排版或流式追加时 UI 线程耗时显著；长 Markdown 行上移动鼠标 / 拖选掉帧；每次移动增加对象分配。
+- 修复方向：`ModelRunSource` 构造时建立按起始偏移排序的索引并二分查找（或游标缓存），降为 O(log n)；命中测试先用 `_tops` / 高度前缀和二分定位块，只检查所在块及相邻块；复制按钮在渲染时收集可见矩形，`OnMoved` 只查可见项；`Cursor` 复用静态实例并仅在 hand 状态变化时赋值。
+- 验证方式：单测构造 500 行代码块断言 `GetTextRun` 比较次数为对数级；`OnMoved` 连续 100 次同一位置移动断言 `Cursor` 只赋值一次；真实滚动 / 悬停 trace 对比修复前后 UI 线程耗时（需运行验证）。
+
+**U-11｜P1｜折叠 / 隐藏的 `MarkdownView` 仍随流式分片实时重建｜状态：条件与绑定代码已证实；重建次数需运行验证**
+- 位置：`desktop/Coax.Desktop/Controls/MarkdownView.cs:550-555`（`OnAttachedToVisualTree` 只判断 `!_parseComplete` 即 `Rebuild()`）、`:621-625`（`OnTextChanged` 只判断 `IsAttachedToVisualTree()`）；隐藏绑定点 `App.axaml:239-242`（折叠摘要 `SelectableTextBlock` 与 `MarkdownView Text="{Binding Text}" IsVisible="{Binding ShowFullText}"` 同时绑定）、`:306`（`TailMarkdown`）、`:351-357`（`ShowThoughtBody` 内 `MarkdownView Text="{Binding DisplayMarkdown}"`）、`:488-494`（批内思考行同结构）。
+- 机制：`IsVisible=false` 的控件仍留在可视树中，`OnTextChanged` 未检查 `IsEffectivelyVisible` / `IsVisible`；折叠的用户消息、折叠思考与批内思考仍把完整文本绑定到隐藏视图，每个分片都触发完整 ANSI 清洗、解析与条目构建；`OnAttachedToVisualTree` 也对刚被折叠但仍在树内的视图立即重建。
+- 影响：折叠行在流式阶段持续消耗解析与排版预算；多个折叠思考 / 折叠用户消息滚进滚出视口时，隐藏布局还占据内存；折叠用户消息的同一文本被摘要与隐藏渲染两条路径同时处理。
+- 修复方向：`OnTextChanged` 在 `!IsEffectivelyVisible` 时只置 `_pendingRebuild = true` 返回；监听 `IsVisible` / `IsEffectivelyVisible` 变化，变为可见时补一次 `Rebuild`；`OnAttachedToVisualTree` 同样先检查有效可见性；折叠态延迟绑定或移除隐藏视图的 `Text`。
+- 验证方式：单测折叠态下更新 `Text` 100 次断言解析 / 布局调用次数为 0，展开后一次重建完成；`probe.ps1 shot fold -Full` 对照折叠 / 展开布局树与截图。
+
+**U-12｜P1｜`ReleaseParsedState` 漏清 `_blockIndices` 与悬停 / 拖拽交互状态；`RestartImages` 直接移除 `ImageState` 不 `Dispose`｜状态：代码已证实；泄漏规模与图片预算影响需运行验证**
+- 位置：`desktop/Coax.Desktop/Controls/MarkdownView.cs:573-594`（清理列表止于 `_builtText = ""`，未清 `_blockIndices`）、`:1147`（`_blockIndices`）、`:2096-2100`（`_hoverLayout` / `_activeButton` / `_barLayout` / `_barVertical` / `_barPointer`）、`:2215-2224`（`EndBarDrag`、`_selfDragging` / `_selfPointer`）、`:786-798`（`RestartImages` 对 `_images.Remove(block)` 不调 `Dispose`）、`:774-784`（`ReleaseImages` 正确 `state.Dispose()`）、`:2626-2634`（`ImageState.Dispose` 取消 / 释放 CTS 与租约）。
+- 机制：`OnDetachedFromVisualTree` 调 `ReleaseParsedState` 后 `_blockIndices` 仍保存旧文本全部 `MdBlock` 引用直到下次 `BuildEntries`；`_hoverLayout` / `_barLayout` 指向 `BlockLayout`（约 28–39 KB），控件回收后若正悬停复制按钮或正在拖动自绘滚动条，旧布局继续存活；`_selfDragging` / `_barPointer` / `_selfPointer` 未复位，指针捕获依赖后续事件清理；`RestartImages` 丢弃已加载 `ImageState` 时未归还位图租约与 CTS。
+- 影响：虚拟化行回收 / 折叠 / 会话切换后解析块与 SDK 级 `TextLayout` 引用滞留；图片租约不能及时归还 `ImageDecoder` 共享预算，长滚动时可能缓存被占满、后续图片被拒绝或重复解码。
+- 修复方向：`ReleaseParsedState` 补 `_blockIndices.Clear()`、清空悬停 / 滚动条布局与按钮状态、释放仍捕获的指针并复位拖拽字段；`RestartImages` 先逐个 `Dispose()` 再 `Clear()`，或直接复用 `ReleaseImages`；缓存按 `ParsedState` / `LayoutCache` / `InteractionState` 分组提供可枚举 `Reset`，所有 detach / dispose / recycle 路径调用同一组 reset。
+- 验证方式：单测（internal 访问器）断言 detach 后各缓存字典计数为 0、`_blockIndices.Count == 0`、指针捕获已释放；构造已加载图片后 `RestartImages` 断言租约归零。
+
+**U-13｜P2｜流式行 `FlushStreaming` 每次全量 `stream.ToString()` 与全文比较；`IsInsideFence` 每次从 0 扫描｜状态：代码已证实；性能占比需运行测量**
+- 位置：`desktop/Coax.Desktop/ViewModels/Rows.cs:248-257`（`AssistantRow.FlushStreaming`）、`:460-471`（`ThoughtRow.FlushStreaming`）、`:911-920`（第三处同构实现）；`:1080-1101`（`BuildPreviewMarkdown` 调用 `IsInsideFence` 于 `:1087`）、`:1104-1133`（`IsInsideFence` 从 `lineStart = 0` 逐行扫描到 `position`）。
+- 机制：每批分片落地时先把累积 `StringBuilder` 复制成完整字符串，再对全文执行 `AnsiText.Strip` 与全文比较；分片数为 k、总长为 n 时产生 O(k·n) 分配与扫描，ANSI 跨片状态也每次从头重算；思考行预览每次更新另做一次 O(position) 的围栏扫描。
+- 影响：长回复（尤其带 ANSI 的工具输出）输出期间持续制造大字符串与 GC 压力，因 `FlushStreaming` 在 UI 调度器时间片执行而挤占滚动与输入预算。
+- 修复方向：行内维护增量规范化状态，只对新增后缀做 `Strip` 并与已有 `Text` 拼接（保留流式 ANSI 状态机）；`IsInsideFence` 缓存每行「此前是否在围栏内」与开栏行位置，新分片只从上次已确认的闭合状态继续。
+- 验证方式：单测 2,000 次分片追加断言累计分配字节相较全量实现显著下降（或 `AnsiText.Strip` 调用字符总量为 O(n)）；围栏扫描单测覆盖跨片未闭合代码块。
+
+**U-14｜P2｜虚拟化面板每拍做无消费者的均值估算与全表高度求和；可展开历史使行数无上界，成本随行数线性增长｜状态：代码已证实；翻页后掉帧幅度需运行测量**
+- 位置：`desktop/Coax.Desktop/Controls/TranscriptVirtualizingPanel.cs:66`、`:181-182`（`MeasureOverride` 每拍调用 `_ = EstimateElementSizeU()`）、`:930-957`（均值遍历，返回值仅内部写入 `_lastEstimatedElementSizeU`，无人消费）、`:233`、`:766-772`（`CalculateDesiredSize` 每拍 `SumItemHeights(items, 0, items.Count)`）、`:959-1008`（锚点从索引 0 逐行累加）、`Controls/RowHeightCache.cs:42-51`（`Sum` 逐项累加，无前缀和）、`ViewModels/SessionRuntime.cs:231`、`:234`（`RowLimit = MaxRows + RevealedRows`）、`:274`（`RevealedRows > 0 || RowWindowPinned` 时 `ProtectedStart` 返回 0）、`:828`（`HistoryRevealStep = 400` 可反复累加且无上限）。
+- 机制：面板每轮 `MeasureOverride` 至少做一次结果丢弃的 realized 均值遍历和一次全表求和，排列与锚点定位再多次线性累加；高度缓存只是 `Dictionary`，求视口上方高度或总高度都是 O(窗口行数)；`RevealedRows` 随每次「显示更早」+400 递增且无上限，与面板注释中「列表被行窗口限制在数百行」的前提不符。
+- 影响：常规 400 行会话下线性开销可接受；用户连续展开几千行历史后，每次布局、滚动锚定与补偿偏移都遍历整份行表，掉帧与滚动迟滞随翻页次数累积。
+- 修复方向：删除 `EstimateElementSizeU` 调用与未消费字段（仅默认行高兜底路径需要时再计算）；`RowHeightCache` 增加版本号缓存与分块前缀和，使 `Sum` 与锚点查找为 O(1) / O(log n)，`CalculateDesiredSize` 直接取缓存总高；为已展开历史设定内存 / 行数预算并在超出时回退为分页投影（只调整已有翻页功能的窗口口径）。
+- 验证方式：单测构造 10,000 行断言单次 `SumItemHeights` / 锚点查找不逐行累加（计数或耗时上限）；连续翻出 10 页后 `probe.ps1 shot` 滚动场景采样长帧（需运行验证）；`RowHeightCacheTests` 既有 4 用例回归。
+
+**U-15｜P2｜`TranscriptAutoScroll` 在 `Dispose` 后仍可被 `TryAttach` 重建；静态事件无异常隔离；水合定时器重复创建不释放｜状态：机制已证实；竞态触发频率需运行验证**
+- 位置：`desktop/Coax.Desktop/Controls/TranscriptAutoScroll.cs:280-285`（`TryAttach` 见 `Live` 中实例已 `_disposed` 后按开关 `Ensure(host)` 新建）、`:373-392`（`Dispose` 摘除事件与 `Live`，未清 `IsPinnedProperty` 之外的 `Enabled` / `IsEnabled` 附加属性）、`:394-395`（`OnDetached` 直接 `Dispose()`）、`:448`（`StateChanged?.Invoke(_host, next)`）、`:841`（`ScrollIntent?.Invoke(_host, kind)`）、`:794-802`（`ScheduleHydration` 每次新建 `DispatcherTimer` 只 `Stop()` 旧实例）、`:828-833`（`CancelHydration` 只 `Stop()` 不 `Dispose`）。
+- 机制：宿主脱离后 `Dispose` 保留 `Enabled=true`，后续排队的 `NotifyNewTail` / `Follow` / `Rehydrate` 调 `TryAttach` 会为已脱离树的 `ScrollViewer` 新建实例并加入 `Live`，且错过 `DetachedFromVisualTree` 一直滞留；静态事件订阅者异常会从滚动 / 滚轮事件链路直接抛出，中断状态机后续逻辑；频繁 `ScheduleHydration` 产生多个已停止但未释放的定时器。
+- 影响：切会话 / 重开模板 / 隐藏面板后可能并存多个自滚动行为（新内容把已上翻列表拽回底部）与额外定时器唤醒；订阅者异常使 AutoScroll 状态停留在半更新状态。
+- 修复方向：`Dispose` 一并复位宿主 `Enabled` / `IsEnabled`，或在 `TryAttach` 增加 `host.IsAttachedToVisualTree()` 检查；`ScheduleHydration` / `CancelHydration` 替换前 `Dispose()` 旧定时器；静态事件改为逐个 `try/catch` 隔离的调用辅助方法或收敛为实例回调。
+- 验证方式：单测宿主 detach 后调用静态 `NotifyNewTail` 断言不重建实例；订阅者抛异常时断言状态机其余逻辑仍完成；连续 `ScheduleHydration` 5 次断言仅 1 个活动定时器。
+
+**U-16｜P2｜Ctrl+A 只选已实现目标；宿主 `KeyDown` 不区分事件来源｜状态：部分选区行为代码已证实；焦点冲突需运行验证**
+- 位置：`desktop/Coax.Desktop/Controls/TranscriptSelection.cs:138-147`（`SelectAll` 只对 `CollectTargets()` 收集的已实现目标逐项 `SelectAll()`）、`:464-483`（`OnKeyDown` 冒泡处理 `Ctrl+C` / `Ctrl+A`，不检查 `e.Source` 与焦点元素）、`:485-496`（右键菜单「全选」同样走 `SelectAll`）。
+- 机制：`SelectAll` 的范围是当前可视树中已实现且有非零尺寸的 `MarkdownView` / `SelectableTextBlock`，未实现行、折叠行与被裁剪内容不在其中；`host.KeyDown` 会截获会话流内可编辑或可复制子控件的快捷键。
+- 影响：长会话中 Ctrl+A 复制的文本缺段且界面无提示；焦点位于会话流内其他控件时快捷键行为与预期不一致。
+- 修复方向：保留「只选已实现行」实现时，把语义与界面提示对齐（或经 `SessionRuntime.Rows` 文本聚合支持真正的全选，仅利用已有文本字段）；`OnKeyDown` 检查 `e.Source` 与焦点元素，仅处理来自本宿主背景或 `MarkdownView` 自选焦点的按键。
+- 验证方式：单测焦点在子输入控件时 `Ctrl+C` / `Ctrl+A` 不被宿主截获（`e.Handled == false`）；长会话 Ctrl+A 后复制内容与可见范围一致（或提示文案存在）。
+
+**U-17｜P2｜粘性提示头与锚点测量在每次滚动 / 每 16 ms 全树扫描并全文 `Split`｜状态：代码已证实；每帧开销需运行 profiler 验证**
+- 位置：`desktop/Coax.Desktop/Views/MainWindow.FlyoutLayout.cs:1250-1265`（`OnTranscriptScrollChanged` 每次调用 `UpdateStickyPrompt()`）、`:1281-1296`（每次重建 `_stickyRowIndex` 并遍历 `TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()`）、`:1329-1334`（`StickyText` 对整段 `row.Text` 做 `Replace` + `Split('\n')` 后只取前两行）；`Views/MainWindow.LayoutPersistence.cs:821-832`（`AnchorTick` 16 ms 定时器）、`:919-939`（`TryMeasureAnchor` 对主行与最多 6 个备选行逐个查询）、`:963-968`（`PresenterTop`）、`:994-1004`（`FindRowPresenter` 全树 `GetVisualDescendants()`）、`:1007-1025`（`VisibleTopLevelRows` 同全树扫描）。
+- 机制：每次滚动回调都重建行索引、扫描全部 `ContentPresenter`，并对可能很长的用户输入执行全文复制与切分（实际只需前两行）；锚定窗口内每 16 ms 对每个候选行单独全树扫描，每次构造 LINQ 迭代器。
+- 影响：滚动瞬间与折叠后锚定窗口（约 90 拍）内出现额外可视树遍历与分配；嵌套批模板 `ContentPresenter` 较多时开销放大。
+- 修复方向：面板对外暴露已实现行的 `(row, container)` 有序快照或变更事件，粘性提示与锚点直接读快照；`UpdateStickyPrompt` 合并到每帧一次或按滚动节流；`StickyText` 只扫描前两个换行符截取前缀；锚定窗口内缓存候选 presenter 引用、失效时重查。
+- 验证方式：长用户输入下滚动一次断言 `StickyText` 不分配全文行数组；锚定 90 拍内全树扫描次数下降（探针计数或单测注入 `GetVisualDescendants` 计次）；`probe.ps1 shot` 滚动场景回归。
+
+**U-18｜P2｜每追加一行触发整窗 `NormalizeDisplayRuns` 与 `CollapseTruncation` 重建，`SameEntrySet` 为 O(m²)｜状态：代码已证实复杂度；卡顿阈值需运行测量**
+- 位置：`desktop/Coax.Desktop/ViewModels/SessionStream/SessionStreamViewModel.cs:358-365`（`AppendDisplayRow` 每次追加都调用 `NormalizeDisplayRuns` 与 `CollapseTruncation`）、`:381-397`（每次分配 `new DisplayRowInput[display.Count]`、`BuildRuns`、倒序 `MergeToolEntries`）、`:526-532`（`SameEntrySet` 对 `ObservableCollection` 调 `Contains`）、`:535-548`（`ReorderEntries` 的 `IndexOf` 与 `Items.IndexOf` 线性）、`:554-575`（`CollapseTruncation` 非全扫描路径仍做尾段还原与重建）。
+- 机制：每追加一个工具 / 思考行都重建整份显示窗口输入数组并重走全部 run；组内条目数为 m 时 `SameEntrySet` 需 O(m²) 次引用比较；`ReorderEntries` 的线性查找与连续 `Move` 触发集合变更通知。
+- 影响：一轮内几十个连续工具调用流式新增时，每条都做整窗分组与二次方比较；行窗口较大或翻出历史后，新工具到达的延迟与 UI 卡顿逐步显现。
+- 修复方向：`SameEntrySet` 先构建 `HashSet<TranscriptRow>(ReferenceEqualityComparer)` 降为 O(m)（或继承「按序号有序」不变量直接比较）；`AppendDisplayRow` 只在尾部 run 受影响时做局部规范化与截断整理；`ReorderEntries` 先判断两端顺序一致再重排，必要时一次映射重排。
+- 验证方式：单测 50 个连续工具调用流式追加断言 `SameEntrySet` 比较次数为 O(m) 且整窗重建次数为常量级；截图 / 布局树断言分组结果不变。
+
+**U-19｜P2｜`MeasureMarkdown` 为文档所有块构建 `TextLayout`，`LayoutKeep = 48` 使布局常驻内存不可忽视｜状态：代码路径已证实；内存量与重建冻结时长需运行测量**
+- 位置：`desktop/Coax.Desktop/Controls/MarkdownView.cs:1083-1098`（`MeasureMarkdown` 遍历所有块 `GetHeight`）、`:1152-1160`（`GetHeight` 缓存未命中即 `GetLayout(block, width).Height`）、`:1162-1176`（`GetLayout` 构建并缓存 `BlockLayout`）、`:1101-1114`（`TrimLayouts` 仅在 `_layouts.Count > LayoutKeep` 时裁剪）、`:68-69`（`LayoutKeep = 48`，注释每个 layout 约 28–39 KB）。
+- 机制：首次测量一个多段落长 Markdown 消息会为所有块构造 `TextLayout`，期间受 `LayoutKeep` 限制可常驻约 48 个布局；消息块数不超过 48 时全部常驻；宽度变化（窗口缩放、侧栏开合）会全清后重走同一过程，每个已实现行中的 `MarkdownView` 各自持有这份缓存。
+- 影响：长会话中多个长篇助手消息 / 思考预览同时在已实现窗口时，布局缓存占用按「已实现 `MarkdownView` 数 × 约 1.4 MB」放大；宽度变化触发所有可见视图重建全部布局造成冻结。
+- 修复方向：`GetHeight` 与 `GetLayout` 分离，测量高度只为视口附近块保留 `TextLayout`；`TrimLayouts` 始终按可见范围裁剪而非等到超限；宽度变化先清布局并按宽度戳记保留可用高度，延迟重建视口内布局；将缓存命中率接入既有 trace。
+- 验证方式：单测 100 段落文档渲染后断言 `_layouts.Count` 不超过可见范围 + 邻近余量；窗口 resize 前后采样 UI 线程耗时与布局分配（需运行验证）；`probe.ps1 shot fold -Full` 不回归。
+
+**U-20｜P2｜后台预取故障越过 `FetchEarlierPageAsync` 的 `try/catch`；`ToolRow.Dispose` 后台释放不观察不等待｜状态：代码已证实故障路径；异常表现需运行验证**
+- 位置：`desktop/Coax.Desktop/ViewModels/SessionStream/SessionStreamViewModel.cs:1017-1035`（命中缓存分支的 `await task` 位于 `:1027` 的 `try` 之前）、`:1037-1050`（`PrefetchEarlierPage` 的 `Task.Run` 无 `try/catch`，直接调用可能抛 I/O 或解析异常的 `ReadEarlierPage`）、`ViewModels/Rows.cs:1991-1998`（`ToolRow.Dispose` 把 `ToolOutputStore.Dispose` 放到 `Task.Run` 后立即返回）。
+- 机制：预取任务抛异常后保存在 `_earlierReadTask`，下一次点击「显示更早」命中缓存分支时在 `try` 外抛出，成为异步命令未处理异常；未命中时该故障任务在 GC 时成为未观测异常且光标不变时重复命中；`ToolRow.Dispose` 的后台释放不观察异常、不等待，退出或大量裁剪时文件句柄释放时序与对象释放脱钩。
+- 影响：磁盘错误或解析异常下「显示更早」可能触发未处理异常或持续失败；工具正文落盘清理在退出时可能未完成，异常无处上报。
+- 修复方向：把 `_earlierReadTask` 的 `await` 移入 `try`，或在 `PrefetchEarlierPage` 的任务内捕获异常返回 `null` 并把故障转为 `(Read, Error)` 元组，任务完成 / 故障后清理 `_earlierReadTask`；`ToolRow.Dispose` 至少注册 continuation 观察异常，应用退出路径集中等待进行中的 store 释放（裁剪路径保持异步），并在诊断中记录未完成任务数。
+- 验证方式：单测注入 `ReadEarlierPage` 抛异常后点击「显示更早」断言返回错误提示而非未处理异常、光标不变时失败不永久缓存；退出路径断言未完成 store 释放计数为 0。
+
+### 4.7 UI 布局、设计与易用性（X）
+
+**X-01｜P1｜导航入口在 rail、展开侧栏与 Chat 顶栏三处重复，两态位置不一致｜状态：代码已证实**
+- 位置：`desktop/Coax.Desktop/Views/MainWindow.axaml:178-265`（`SidebarRail`：命令面板 181、主题 185、设置 189、新建会话 194、自动化 197、TODO 206、通知渠道 211、Super 218、工作区 226-259、展开 260）、`:331-395`（展开态再写一遍命令面板 331、主题 335、设置 339、自动化 346-364、TODO 367-379、通知渠道 382-395）、`:409-415`（新 agent）、`:429-449`（Super）、`:663-686`（`ChatHeader`：自动化 665、历史 670、导出 674、新会话 678、重启 682）、`:264`（右栏开关随状态移动的注释）、`:689-696`（右栏开关与自绘窗口三钮）。
+- 机制：折叠态与展开态各手写一套入口按钮，命令、ToolTip 与标记重复；同一个「自动化任务」同时出现在 rail（197）、展开侧栏（346）与 `ChatHeader`（665），「新会话」出现在 rail（194）、展开侧栏（413）与 `ChatHeader`（678）；右栏开关按右栏状态在两个位置间移动。
+- 影响：两态切换时入口位置跳变，用户难以形成稳定地图；重复实现使 ToolTip、文案与 `AutomationId` 容易漂移（X-02、X-04）；维护时每加一个入口要改三处。
+- 修复方向：抽出单一入口清单（名称、图标、命令、ToolTip、`AutomationId`、可见条件），`SidebarRail` 与展开态共用同一数据源渲染；rail 承担一级导航，顶栏只保留会话级动作（历史、导出、重启、新建会话择一主入口）；右栏开关固定在顶栏一个位置或在两处使用同一文案与图标。
+- 验证方式：探针与布局树断言 rail 与展开态入口集合来自同一清单；两态截图对照；命令面板与快捷键仍可达每个入口。
+
+**X-02｜P1｜同一动作多种叫法，中英文标签与内部字段名混用｜状态：代码已证实**
+- 位置：`Views/MainWindow.axaml:194`（新建会话）、`:678`（新会话）、`:413`（新 agent）、`:410`（在当前工作区启动一个新 agent（新会话））、`:246` / `:490`（新建 agent）、`:4267`（新建对话）、`:4274`（新进程 Tab）；`:375`（TODO）与 `:206` / `:370`（TODO 队列与自动驾驶）；`:354`（自动化任务）与 `:666`（自动化任务（顶层页））；`:708` / `:710`（Chat / Trajectory）；`:400`（AGENT）、`:901`（GOAL）、`:1129` / `:1300` / `:3059` / `:3172`（MODEL）、`:1140` / `:1308`（REASONING EFFORT）、`:3201`（WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告）；`Views/VpnPanel.axaml:138-158`（`enabled`、`subscriptionUrl`、`mixedPort`、`externalController`、`mode`、`pid`、`error` 直接作字段标签）；`Views/AutomationPageView.axaml:215`（Primary 作业）。
+- 机制：界面文案以 XAML 与 ViewModel 字面量分散书写，没有共享文案资源或术语表；英文标签沿用参考项目（dsh / ChatACP）的写法。
+- 影响：初次使用者无法判断「新建对话」「新进程 Tab」「新 agent」与「新会话」是否同一动作；`RHAI`、`DAG`、`Primary`、`OSC 133`、`stale-write` 等工程词抬高理解门槛；同一概念在不同页面叫法不同，帮助与检索难以统一。
+- 修复方向：建立统一术语表（会话、工作区、agent、自动化任务、通知渠道、运行记录、轨迹）并与文案资源挂钩；同一动作统一为一个名字，「新建对话」与「新进程 Tab」按 worker 语义定名或收进同一分组；`GOAL` / `MODEL` / `REASONING EFFORT` 中文化为「目标 / 模型 / 推理强度」（或保留英文并配中文 ToolTip）；`WORKFLOW` 面板标题与自动化抽屉动作名收敛；VPN 字段改中文标签并保留键名 ToolTip。
+- 验证方式：术语冲突清单 grep 归零；`ui-surface` 与自动化页截图 / 布局树对照；文案改动不改绑定键名，探针中引用旧文本的断言同步更新。
+
+**X-03｜P1｜设置面板单一滚动、无搜索分组，标签与值暴露配置键名与实现细节，保存语义混杂｜状态：代码已证实**
+- 位置：`Views/MainWindow.axaml:3633-3638`（`SettingsCard` 640×560）、`:3643-3645`（单一 `SettingsScroll`）、`:3648-3728`（「运行开关」8 行均为 `Grid ColumnDefinitions="110,*,Auto"` + `optionBtn Content="切换"`）、`:3669`（`auto-continue`）、`:3676`（`primary 创建锁`）、`:3690` 与 `:3696`（「计算机操作」与「Computer Use」相邻重复）、`:3703-3705`（`CUA 授权` Tooltip 写 `allow = 整场直接授权；elicit = 每个请求由客户端询问…`）、`:3710` / `:3719` / `:3727`（三处长段技术说明）、`:3758` / `:3796` / `:3853`（「应用…并写回」按钮）；`ViewModels/MainWindowViewModel.Settings.cs:518`（`自动批准（--always-approve）`）、`:520`（`开启（stale-write 拒绝）`）、`:550`（`开 · maxConsecutive=… · prompt=…`）、`:661-667`（`TerminalSnapshotText` 含 `OSC 133`）、`:681-699`（`ToggleTerminalSnapshot` 直接写回并 `AddAction`）。
+- 机制：设置项逐行手写，无分组容器、无过滤输入、无开关控件语义；标签与当前值直接复用配置字段与实现名；终端快照 / 命令历史即改即存，背景图、字体、终端外观需要另点按钮写回。
+- 影响：640×560 卡片内浏览 200+ 行设置效率低；用户看到 `--always-approve`、`stale-write`、`allow` / `elicit`、`maxConsecutive` 等实现术语无法理解；无法确认改动是否已生效；键盘与读屏缺少复选框状态语义。
+- 修复方向：用既有 `fieldLabel` 分节并在卡片顶部加过滤框；把「值 + 切换」改为 `CheckBox` / 切换语义并保留状态说明；用户标签与配置键分离（键名只进 Tooltip / 诊断节）；统一即改即存与延迟写回的保存提示；长段说明折叠。
+- 验证方式：设置卡截图与布局树；Tab 键遍历每项并能读出当前状态；写回 `agents.json` / `coax-terminal.json` 的键值不变（单测 / 探针）。
+
+**X-04｜P1｜快捷键一览与 OnKeyDown 不一致，命令面板不显示快捷键，折叠键作用对象不可见｜状态：代码已证实；键盘作用对象与探针引用需运行验证**
+- 位置：`ViewModels/MainWindowViewModel.History.cs:609-636`（`ShortcutList` 25 条）、`Views/MainWindow.axaml:3609-3628`（快捷键浮层，`:3626` 页脚实现细节）、`:3574-3604`（命令面板，行模板 `:3588-3598`）、`ViewModels/MainWindowViewModel.cs:272`（`CommandItem(name, description, source)`）；`Views/MainWindow.LayoutPersistence.cs:1229`（`Ctrl+Shift+Enter` 编排）、`:1237`（`Ctrl+Enter`）、`:1300`（`Ctrl+R`）、`:1085-1090`（终端 `F3` / `Shift+F3`）、`:1093`（`Ctrl+Shift+↑/↓`）、`:1261`（终端内 `Ctrl+Shift+F` 搜索）、`:1109-1134`（`E / l / h / r`，`r` 只在 `_rawTarget != null` 时触发）。
+- 机制：一览表与 `OnKeyDown` 是两份独立清单，新增按键只改处理分支；命令面板模型无键位字段；折叠与原始 Markdown 短键依赖最近交互目标，界面无高亮。
+- 影响：用户按一览找不到 `Ctrl+Enter`、`Ctrl+Shift+Enter`、`Ctrl+R` 与终端滚动搜索，误判为不支持；页脚暴露 `MainWindow.OnKeyDown`；命令面板无法帮助记忆快捷键；按 `r` 无反应时无法知道原因。
+- 修复方向：以单一快捷键表同时驱动 `ShortcutList` 与命令面板键位列，补全遗漏项并分组；删除实现细节脚注，改为用户语气的说明；`E / l / h / r` 的目标行加可见指示或收进已有右键菜单。
+- 验证方式：单测比对快捷键表与 `OnKeyDown` 分支集合；快捷键浮层与命令面板截图；`r` 在无 `_rawTarget` 时给出提示（需运行验证）。
+
+**X-05｜P1｜空态与页头直接暴露配置路径、内部术语与实现细节｜状态：代码已证实**
+- 位置：`Views/MainWindow.axaml:818-822`（主空态「agent 的工具调用会以 ChatACP 的脊柱行呈现」）、`:3201`（`WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告`）、`ViewModels/MainWindowViewModel.Superagent.cs:74-77`（未配置 Super 模型时指向 `~/.chatacp/agents.json` 的 `superagent.model`）、`ViewModels/Todo/TodoPageViewModel.cs:216-219`（`agents.json todoAutopilot.enabled`）、`Views/NotificationChannelsPageView.axaml:60`（`~/.chatacp/coax-channels.jsonc`）、`:133-135`（`webhook 或飞书 chatId`）、`:178-187`（`lark-cli / OpenAPI`、`oc_…`）、`Views/AutomationPageView.axaml:215`（「所有工作区」的 `Primary` 作业）、`:274`（`tasks.json 的 label`）、`ViewModels/AgentRunPageViewModel.cs:415`（「用户自己的 shell」）、`Views/FileTreePanel.axaml:128-131`（未加载态只有一句「文件树未加载」与「加载」按钮）。
+- 机制：空态与页头说明由实现者直接写成，引用内部对象、文件与协议名；部分页面未提供面向用户目标的主操作说明。
+- 影响：新用户看到 `agents.json`、`todoAutopilot.enabled`、`coax-channels.jsonc`、`lark-cli`、`oc_…` 等字符串无法直接行动；「脊柱行」「Primary 作业」「用户自己的 shell」需要读源码才能理解；`agents.json` 指向与 ChatACP 共享的文件，误改会影响其他工具。
+- 修复方向：空态与页头首句写用户目标并配主操作（自动化与 TODO 已有按钮）；配置路径、键名与协议细节收进「高级 / 配置位置」Tooltip 或诊断区；主空态改为「工具调用会以可折叠的步骤行显示」；AgentRun 空态改为「宿主代 agent 执行的命令」；FileTree 未加载态补一句「点击加载工作区文件」。
+- 验证方式：grep 空态与页头不再出现 `agents.json`、`tasks.json`、`coax-channels.jsonc`、`.exe`、`lark-cli`（Tooltip 与诊断区除外）；各页空态截图对照。
+
+**X-06｜P1｜破坏性删除确认不一致：TODO / 自动化 / 通知渠道直接删除，会话有确认条｜状态：代码已证实**
+- 位置：`ViewModels/MainWindowViewModel.History.cs:409-420`（`PendingDeleteSession` 与 `PendingDeleteText`「确认删除《{Title}》？磁盘目录会一并移除，不可恢复。」）、`:642-644`（确认后执行）；`ViewModels/Todo/TodoPageViewModel.cs:585-588`（`DeleteTodoAsync` 直接 `store.DeleteTodo`）；`ViewModels/AutomationPageViewModel.cs:288-291`（`Delete` 直接 `AutomationService.DeleteJob`）；`ViewModels/Notifications/NotificationChannelsPageViewModel.cs:162-167`（`Delete` 直接 `FeishuChannelStore.Delete`）、`:259`（编辑态删除同样直接调用）；`Views/MainWindow.axaml:3822-3823`（终端关闭已有可选确认）。
+- 机制：只有会话历史实现「待确认状态 + 文案 + 确认 / 取消」交互；其他三处页面行尾「⋯」与编辑抽屉直接执行删除。
+- 影响：误点即永久删除 TODO、自动化任务或通知渠道（含 webhook / chatId / appSecret 配置）；用户无法预期哪些删除会追问、哪些不会。
+- 修复方向：抽出可复用的行内确认条（沿用 `PendingDeleteSession` 的模式与 `FocusTrap`），接入 TODO、自动化任务、通知渠道行尾删除与渠道编辑态删除；文案写明删除对象、不可恢复范围与附带数据；确认前的命令面板 / 探针路径保持经确认层执行。
+- 验证方式：各页点击删除先出现确认条，取消或 Esc 后数据保留；删除后列表刷新；探针与单测同步断言。
+
+**X-07｜P2｜行尾「⋯」与部分图标动作缺 ToolTip / 无障碍名，左栏工作区与会话树无过滤｜状态：行号代码已证实；弹层内容与键盘可达性需运行验证**
+- 位置：`Views/TodoPageView.axaml:139/200/269/327`、`Views/AutomationPageView.axaml:132`、`Views/NotificationChannelsPageView.axaml:104`（`<Button Classes="tool" Content="⋯">` 所在行未见 `ToolTip.Tip`）；`Views/MainWindow.axaml:459-570`（`WorkspaceTree` 无过滤输入）；`Views/MainWindow.axaml:178-265` / `:331-395`（rail 与展开态图标钮只有部分 ToolTip 带快捷键）。
+- 机制：行尾更多菜单依赖图标自解释，未写 ToolTip 与无障碍名；左栏树只提供滚动浏览，无筛选。
+- 影响：不熟悉图标的用户需要逐个个点开「⋯」才知道能做什么；读屏用户听到空名；工作区与会话较多时查找成本高。
+- 修复方向：为「⋯」与无提示图标钮补 `ToolTip.Tip`（含菜单摘要）与 `AutomationProperties.Name`；左栏复用既有筛选输入为工作区与会话树提供过滤（不新增页面，可与命令面板共用匹配逻辑）。
+- 验证方式：grep 断言每个按钮有 ToolTip / Name（或白名单）；读屏走查「⋯」名称；侧栏过滤输入按键与空结果提示截图。
+
+**X-08｜P2｜上下文用量浮层仅鼠标悬停可见，面板不参与命中测试｜状态：代码已证实；键盘路径需运行验证**
+- 位置：`Views/MainWindow.axaml:1171-1173`（`ContextDonutHit` 只挂 `PointerEntered` / `PointerExited`）、`:3546-3553`（`ContextUsagePopover` `IsHitTestVisible="False"`）、`Views/MainWindow.FlyoutLayout.cs:825-837`（140 ms 悬停延迟打开）、`Views/ContextUsagePanel.axaml:8`（设计注释：面板只读、不抢焦点）。
+- 机制：浮层由指针进入环形图触发，布局在覆盖层之外，不接收焦点也不可固定。
+- 影响：只用键盘的用户无法查看回合与会话 token 用量；鼠标移开后信息消失，无法选中复制模型与用量数值。
+- 修复方向：为 `ContextDonutHit` 增加可点击 / 可键盘聚焦的打开路径（复用 `FocusTrap` 与既有浮层定位），悬停快捷打开保留；面板内容允许文本选择或提供复制入口（复用现有右键菜单 / 按钮模式）。不新增页面或指标。
+- 验证方式：Tab 聚焦到环形图后 Enter / Space 打开，Esc 关闭且焦点归还；截图对照；鼠标悬停行为不回归。
+
+**X-09｜P2｜自定义按钮类未见显式 `:focus-visible` 规则，焦点环可见性未逐一验证｜状态：样式省略已证实；可见性需运行验证**
+- 位置：`Themes/SemiCompat.axaml:22-28`（全局 `DefaultFocusAdorner` 两层描边）、`App.axaml:119-122`（说明）、`Themes/CoaxControls.axaml:423-426`（仅 `optionBtn` 与 `optionBtn.primary` 有 `:focus-visible`）；`Themes/MainWindowStyles.axaml`、`Themes/Scoped.Chat.axaml`、`Themes/Scoped.Sidebar.axaml`、`Themes/Scoped.Details.axaml` 无 `:focus-visible` 规则；对应类 `railBtn`、`iconBtn`、`tabClose`、`chatTab`、`ftRow`、`suggestionChip` 定义在 `CoaxControls.axaml` / `MainWindowStyles.axaml`。
+- 机制：样式按类逐个覆写模板时未同步焦点态，部分模板可能清空 `FocusAdorner` 或把焦点态与 hover 合并。
+- 影响：键盘用户 Tab 经过图标钮、页签、文件树行或空白建议时可能看不到焦点位置，无法配合读屏与键盘完成操作。
+- 修复方向：为上述类补与 `optionBtn` 同源的 `:focus-visible` 描边（遵循 `App.axaml:119-122` 不叠加 BoxShadow 的约束），在主题文件内定义一次复用；确保鼠标点击不触发焦点环。
+- 验证方式：键盘 Tab 走查每个类的焦点环截图（需运行验证）；`probe.ps1 shot ui-surface -Full` 不回归；对比度采样。
+
+**X-10｜P2｜`AccessibilityNames.Apply` 只覆盖浮层，主树动态行缺可读名；六个视图无 `AutomationId`｜状态：代码已证实；读屏与 UIA 表现需运行验证**
+- 位置：`Services/FocusTrap.cs:70`（进入浮层时调用）、`Views/MainWindow.FlyoutLayout.cs:49`（覆盖层实例化时调用，另见 `MainWindow.Probes2.cs:73/132` 探针）；`Services/AccessibilityNames.cs:18-22`（`PositionalIds`）、`:33`（跳过模板内控件）、`:73-125`（视觉路径型 ID）；`QuickOpenView.axaml`、`FileViewerPanel.axaml`、`TerminalPanel.axaml`、`SourceControlPanel.axaml`、`VpnPanel.axaml`、`ContextUsagePanel.axaml` 的 `AutomationProperties.AutomationId` 计数为 0；`MainWindow.axaml` 28 处、`TodoPageView.axaml` 3 处、`AutomationPageView.axaml` 4 处。
+- 机制：名称补全只在浮层生命周期调用，主树动态生成的工作区行、会话行、页签、菜单项从未进入 `Apply`；部分页面完全依赖视觉位置。
+- 影响：读屏与 UIA 自动化对动态列表项只能读到模板兜底名；探针与外部自动化难以稳定定位快速打开、文件查看器、终端、源代码管理、VPN 与上下文面板控件。
+- 修复方向：在主树动态行生成 / 集合变更时（复用现有 `AccessibilityNames.Apply` 规则）补名；为六个视图的关键交互控件声明 `AutomationId`；位置型 ID 仅保留兜底并在探针中标不稳定。
+- 验证方式：Narrator / NVDA 走查动态行与六个视图；`ui.tree` / 探针断言 `AutomationId` 稳定且 `unstable:false`。
+
+**X-11｜P2｜9–10.5px 小字号与 38 处硬编码 `FontSize` 不随字号设置缩放｜状态：代码已证实；暗底可读性需运行验证**
+- 位置：`Views/MainWindow.axaml:238`（运行计数徽标 `FontSize="9"`）、`:327` / `:360` / `:446` / `:538` / `:546`（10）、`:2987`（10.5）；`Views/QuickOpenView.axaml:50` / `:65`（10.5）；`Views/NotificationChannelsPageView.axaml:153`（11）、`Views/AutomationPageView.axaml:180`（11）；Views 共 38 处字面量 `FontSize`；字号设置写入 `ChromeFontSize` 等（`MainWindow.axaml:3784-3788`）后只影响引用 `CoaxFs*` 动态资源的文本；`AGENT.md` §2「13px 正文；小字压在暗底时要保证对比度」。
+- 机制：图标徽标、计数与元信息直接写字号，未引用 `CoaxFsChrome` / `CoaxFsThoughtMeta` 等动态资源。
+- 影响：小字在暗底与高 DPI 下可读性下降；用户调大「界面与列表」字号时这些文本不跟随，界面出现两套尺度。
+- 修复方向：9–10.5px 抬到可读下限（或随 `CoaxFsChrome` 缩放）；硬编码 `FontSize` 改动态资源；对确实需要更小的徽标建立专用令牌并保证对比度。
+- 验证方式：暗底截图像素采样对比度；调整「界面与列表」字号后徽标与元信息同步缩放截图；grep 字面量归零。
+
+**X-12｜P2｜Views 与 Themes 仍有 57 处硬编码色值，两处作用域样式重复同一组 token 色｜状态：代码已证实**
+- 位置：`Views/MainWindow.axaml:1377`（`#66000000` 遮罩）、`:2311/2317/2359/2362`（BoxShadow）、`:3537`（`#00000055`）、`:3570`（`#000000B0`）；`Views/QuickOpenView.axaml:15/37/38`；`Views/VpnPanel.axaml:11/48`；`Views/AutomationPageView.axaml:328`（`#AA000000`）；`Themes/MainWindowStyles.axaml:47`（`#E81123`）；`Themes/CoaxControls.axaml` 15 处（147、391、464、561、600、924、1261-1263、1316、1323、1333 等）；`Themes/Scoped.Chat.axaml` 10 处；`Themes/Scoped.Sidebar.axaml:222-237` 与 `Themes/Scoped.Details.axaml:2206-2221`（`#FFD19A5B`、`#FF8FBC8F`、`#FF9F80C9`、`#FF7DA8DF`、`#FF87B98A`、`#FFC586C0` 两处完全相同）。
+- 机制：部分遮罩、阴影、图标语义色与关闭按钮悬停色写死在 AXAML；作用域样式各自复制同一组文件类型色。
+- 影响：切换主题包或调整调色板时这些区域不同步；同一语义两处维护，修改容易漏。
+- 修复方向：遮罩与阴影改为 `CoaxPalette` 的语义资源；文件类型色收拢到一处主题字典由两个作用域引用；保持「半透明色在落点底色上合成」规则（`AGENT.md` §2）。
+- 验证方式：grep 硬编码计数归零或进入白名单；主题包切换前后同位置截图像素采样对照。
+
+**X-13｜P2｜`Window.noMotion` 只覆盖两个选择器，空态呼吸与 `StartupVeil` 淡出未纳入｜状态：代码已证实；关闭动效后的实际表现需运行验证**
+- 位置：`App.axaml:124-131`（`Window.noMotion Border.chMenu`、`Window.noMotion Border.navPopover` 两条过渡置空）；`Themes/Scoped.Chat.axaml:1126-1171`（`emptyGlow` 3.2 s、`emptyRing` 12 s 动画）、`:1182-1204`（`emptyCore` 2.4 s）；`Views/MainWindow.axaml:4480-4492`（`StartupVeil` 160 ms `SplineEasing` 淡出，注释称动效关闭时硬切，但 Transition 定义未受 `noMotion` 影响）。
+- 机制：`noMotion` 规则按选择器逐条列举，新增动画未同步登记；`StartupVeil` 的退场由 code-behind 控制，与样式断开。
+- 影响：系统关闭「显示动画」或设置「界面动效」关闭后，空态呼吸与启动淡出仍可能播放；公开动效设置与实现不一致。
+- 修复方向：将空态动画与启动遮罩纳入 `noMotion` 规则，或统一由 `MotionPolicy` 在运行时决定是否挂 Transition / Animation；新增动画时在样式模板内统一走开关。
+- 验证方式：关闭动效后启动与空态截图 / 录屏（需运行验证）；grep 断言所有 `Animation` / `Transitions` 受 `noMotion` 或 `MotionPolicy` 控制。
+
+**X-14｜P2｜加载措辞两套；空态建议偏开发者场景｜状态：代码已证实**
+- 位置：`Views/MainWindow.axaml:598-602`（`ChatSkeleton`「正在准备工作区…」）与 `:4497`（`StartupVeil`「正在载入工作区…」）；`ViewModels/MainWindowViewModel.cs:2701-2707`（`EmptySuggestions`：「读一遍当前仓库，列出这次要改的文件」「写一个 Rhai workflow 脚本并跑一遍」「解释刚才的改动，指出其中的风险」）、`:2709-2714`（`UseSuggestion` 只填充 `InputText` 不发送，正面）。
+- 机制：两处加载提示分别写在 XAML 中，未共用文案；空态建议按开发者工作流编写。
+- 影响：同一启动流程先后出现两种措辞，弱化「同一系统」感；非开发者用户看到 Rhai workflow 建议无法代入，建议 chip 与普通会话预期不一致。
+- 修复方向：统一为一条加载措辞（二选一或共用资源）；`EmptySuggestions` 按当前工作区类型 / 是否配置工作流给出更通用的建议，保留「只填不发」行为与现有三条中与编辑器场景匹配的部分，工作流建议加前提说明。
+- 验证方式：启动过程截屏 / 布局树文案对照；空态截图；`UseSuggestion` 单测保持只填不发。
+
+**X-15｜P2｜设置页诊断事实表把宿主专用键与内部路径暴露在普通设置区，并在打开面板时启用 PF3 归因｜状态：代码已证实**
+- 位置：`ViewModels/MainWindowViewModel.Settings.cs:574-618`（`RefreshSettingsFacts`）、`:583-608`（`EOL/BOM`、`配置共用` 路径、`VPN（vpn.enabled）`、`workers.maxWorkers`、`workers.injectMcpToPrimary`、`wci.llm`、`主题包目录`、`宿主工具桥` URL、`桥契约清单`、`桥工具白名单`、`agent 终端条目`）、`:609-611`（`UiWorkScheduler.SourceAttributionEnabled = true` 与 `UI 时间片（PF3）`）、`:613-617`（`日志级别（log.level）`、`宿主专用键` 列出 `logTraffic / debugAgent / detachedSpawn / inspector.refreshMs / statusBar.showBilling`）；`Views/MainWindow.axaml:3858-3869`（`SettingsFacts` 直接平铺在设置卡底部）。
+- 机制：诊断事实与普通设置放在同一滚动区；打开设置即打开 PF3 来源归因，改变了运行期归因开关。
+- 影响：普通用户看到 `宿主专用键`、`wci.llm`、`桥白名单` 等与日常设置无关的内容；打开设置面板会启用归因计量，影响性能读数与诊断语义。
+- 修复方向：诊断事实移入默认折叠的「诊断」节（沿用 `fieldLabel` + 可展开容器），`宿主专用键` 从默认可见区移出；`SourceAttributionEnabled` 只在诊断节展开时开启并在关闭时复位；保留全部字段，仅调整暴露层级。
+- 验证方式：设置卡首屏截图不含诊断字段；折叠节可展开；打开 / 关闭设置前后 `UiWorkScheduler.SourceAttributionEnabled` 状态断言（单测或探针）。
+
+### 4.8 汇总表
+
+| ID | 级别 | 领域 | 一句话结论 | 状态 |
+|---|---|---|---|---|
+| S-01 | P0 | 授权 | `automation.create` / `automation.run` 免审批可执行任意脚本 | 代码已证实 |
+| S-02 | P0 | 授权 | `Destructive: true` 不参与门禁，5 条删除 / 回滚命令免确认 | 代码已证实 |
+| P-01 | P0 | 持久化 | `SharedConfig` 无锁裸写 + 损坏回空覆盖 | 代码已证实 |
+| S-03 | P1 | 授权 | 缺省自动允许权限；反向终端桥无工作区约束 | 代码已证实 / 接线需运行验证 |
+| S-04 | P1 | 授权 | MCP 终端读取开关可绕过；`tools/call` 不过滤 | 代码已证实 |
+| S-05 | P1 | 授权 | 宿主工具桥路径解析无工作区边界 | 代码已证实 |
+| S-06 | P1 | 安全 | BrowserCdp 放宽 Origin、profile 在工作区、输出越界、缓冲无上限 | 代码已证实 / 竞争需运行验证 |
+| S-07 | P1 | 安全 | 本地管道 ACL / token 传递 / 鉴权不一致 | 代码已证实 |
+| S-08 | P1 | 安全 | 含 token 的清单文件无原子写与权限收紧 | 代码已证实 |
+| S-09 | P1 | 授权 | TODO 自动驾驶提示词暴露 host-bridge token | 代码已证实 |
+| S-10 | P1 | 终端 | 旧路径 OSC 52 无限制写剪贴板；OSC 8 表无上限 | 代码已证实 / 默认路径需运行验证 |
+| C-01 | P1 | 会话 | 按 method 全量取消 pending，误取消其他会话 | 代码已证实 |
+| C-02 | P1 | 会话 | 回放抑制窗每帧顺延，实时更新长期被吞 | 代码已证实 / 频率需运行验证 |
+| C-03 | P1 | 会话 | 宿主连接确定性错误重试 40 次（约 14 s） | 代码已证实 |
+| C-04 | P1 | 会话 | Superagent 回合槽竞态、计数无锁、写盘 fire-and-forget | 代码已证实 |
+| C-05 | P1 | 调度 | `PendingUpdateQueue` 软硬上限倒挂，背压阻塞 5 秒 | 代码已证实 |
+| C-06 | P1 | 调度 | `SessionRuntime` 裁剪 O(n²)，每片全表扫描 | 代码已证实 |
+| C-07 | P1 | 调度 | `UiWorkScheduler.Requeue` 重置老化，低档饿死 | 代码已证实 |
+| C-08 | P1 | 自动化 | `BuildContext` 同步 git、正则无超时、锁内回调 | 代码已证实 / 频率需运行验证 |
+| C-09 | P1 | 自动化 | `TaskRunner` 全量读输出再截断 | 代码已证实 |
+| C-10 | P1 | 并发 | 跨线程同步等待 UI 调度器 | 代码已证实 / 死锁需运行验证 |
+| T-01 | P1 | 终端 | `PtyOutputFanout` 每读端无界队列 | 代码已证实 |
+| T-02 | P1 | 终端 | `TerminalHost.SendAsync` 持锁同步阻塞写 | 机制已证实 / 卡顿需运行验证 |
+| P-02 | P1 | 持久化 | 五套持久化策略并存；`AtomicFile` 无 fsync | 代码已证实 / 掉电需运行验证 |
+| P-03 | P1 | 持久化 | `WritePipeline` 直接覆盖写目标文件 | 代码已证实 |
+| P-04 | P1 | 持久化 | 验证日志非原子；输入文件写在工作区无轮转 | 代码已证实 |
+| U-01 | P1 | 工程 | 探针 / 取证 23,596 行编入生产程序集 | 代码已证实 |
+| S-11 | P2 | 安全 | VPN 内核任意 URL 下载执行，无签名 / 哈希 | 代码已证实 |
+| S-12 | P2 | 安全 | FeishuCard 经 `cmd.exe` 拼接参数 | 代码已证实 |
+| S-13 | P2 | 安全 | 本地桥请求体 / 正则 / 目录枚举无上限 | 代码已证实 |
+| S-14 | P2 | 安全 | 终端信任判定参数拆分与符号链接绕过 | 代码已证实 / 构造需运行验证 |
+| S-15 | P2 | 安全 | 单实例管道 `ReadLine` 无上限；后台线程触发 `Forwarded` | 代码已证实 |
+| S-16 | P2 | 自动化 | `TodoAutopilot` 租约提前释放与每拍 IO | 代码已证实 |
+| C-11 | P2 | 调度 | `SessionController.Flush` 热路径分配计量；注释漂移 | 代码已证实 |
+| C-12 | P2 | 会话 | `AcpClient` leader 持锁同步等待异步写；反向请求无界派发 | 代码已证实 / 影响需运行验证 |
+| C-13 | P2 | 生命周期 | 订阅与定时器生命周期约定不统一 | 代码已证实 |
+| C-14 | P2 | Superagent | Anthropic 客户端无重试分类、SSE 单坏事件中断、脱敏有限 | 代码已证实 |
+| C-15 | P2 | 持久化 | `GrokTranscriptLog` 未实现 `IDisposable` | 代码已证实 |
+| T-03 | P2 | 终端 | ConPTY 启动失败路径句柄泄漏 | 代码已证实 |
+| T-04 | P2 | 终端 | 回放净化器过宽 / 重复；状态与解码器重置缺口 | 代码已证实 |
+| T-05 | P2 | 终端 | PTY 客户端读无超时、`KillAsync` 不等待、退出事件反射 | 代码已证实 / AOT 需运行验证 |
+| T-06 | P2 | 终端 | 终端渲染双轨并存导致策略分裂 | 代码已证实 |
+| P-05 | P2 | 持久化 | `CompactionDigest` 非原子清空日志 | 代码已证实 |
+| P-06 | P2 | 持久化 | `GrokTranscriptLog` sidecar 直接覆盖 | 代码已证实 |
+| U-02 | P2 | 工程 | `ScheduleExit` 定时器未释放 | 代码已证实 |
+| U-03 | P2 | 可访问性 | 虚拟化会话流无 peer / live region；位置型 ID 不稳定 | 代码已证实 / 读屏需运行验证 |
+| U-04 | P2 | 工程 | 生产 `async void` 与同步阻塞面分散 | 代码已证实 |
+| U-05 | P2 | 内存 | `MemoryGuard` 静态可变与阈值口径分散 | 代码已证实 |
+| U-06 | P2 | 工程 | 多个单文件超过 1,000 行，职责集中 | 代码已证实 |
+| C-16 | P0 | 会话 | `DrainQueueAsync` 多入口重入、先出队后发送、跨线程改绑定队列 | 代码已证实 / 触发频率需运行验证 |
+| C-17 | P0 | 会话 | `SendAsync` 忙碌检查与占用间隔 `await`；回合尾在线程池写绑定状态 | 代码已证实 / 触发条件需运行验证 |
+| C-18 | P1 | 调度 | `PendingUpdateQueue` 锁内同步 IO 与 JSON 解析 | 代码已证实 / 帧耗时需运行验证 |
+| C-19 | P1 | 调度 | 队列 `Dispose` / `Clear` 与等待者竞态；生产路径未 `Dispose` | 代码已证实 |
+| C-20 | P1 | 会话 | `CreateAsync` 失败路径不停进程、不移除、不解绑 | 代码已证实 / 子进程残留需运行验证 |
+| C-21 | P1 | 会话 | `CreateAsync` 池线程写绑定状态；服务启动非原子且失败不重试 | 代码已证实 / 跨线程异常需运行验证 |
+| C-22 | P1 | 会话 | `LoadAsync` 先取消后登记归属；`ClaimLeaderSession` 用活动工作区归属表 | 代码已证实 / 跨窗口需运行验证 |
+| C-23 | P1 | 生命周期 | 休眠仅当前工作区、草稿不校验会话、`Hibernating` 卡死 | 代码已证实 / 内存读数与草稿落点需运行验证 |
+| C-24 | P1 | 生命周期 | 回收定时器无单飞、`ReclaimAsync` 竞态且未清队列与行 | 代码已证实 / 回收期间交互需运行验证 |
+| C-25 | P1 | 内存 | `MemoryGuard` 等会话键用工作区局部 `LocalId`，跨工作区撞键 | 代码已证实 |
+| C-26 | P2 | 调度 | `UiWorkScheduler` 队列无界、逐项 `Dispatcher.Post`、绕过 `IUiDispatcher` | 代码已证实 / 队列深度需运行验证 |
+| C-27 | P2 | 会话 | fire-and-forget 状态路径：延迟刷新、压缩节流、`SendTextAsync` 恒真、额度回包 | 代码已证实 / 失败与切换行为需运行验证 |
+| C-28 | P2 | 生命周期 | `WorkspaceRuntime` 构造任务未链接关闭令牌、`ReadOnUiAsync` 异常未收口 | 代码已证实 / 关闭时序需运行验证 |
+| U-07 | P1 | UI | `RebuildDisplay` 漏 `TruncationRow.Detach()`，订阅与对象图滞留 | 代码已证实 / 滞留量需运行验证 |
+| U-08 | P1 | UI | 选区拖拽全树扫描并清全部选区；`_adapters` 只增不减；锚点回收后冻结 | 代码已证实 / 卡顿与触发频率需运行验证 |
+| U-09 | P1 | UI | 流式表格整表重建、每次 `OnParsed` 清选区、每片全量 `Strip` / `Split` | 代码已证实 / 卡顿时长需运行测量 |
+| U-10 | P1 | UI | `ModelRunSource` 线性查找、命中三次遍历、每次移动新建 `Cursor` | 代码已证实 / 开销需 profiler 验证 |
+| U-11 | P1 | UI | 折叠 / 隐藏 `MarkdownView` 仍随分片重建 | 代码已证实 / 重建次数需运行验证 |
+| U-12 | P1 | UI | `ReleaseParsedState` 漏清索引与交互状态；`RestartImages` 不 `Dispose` | 代码已证实 / 泄漏规模需运行验证 |
+| U-13 | P2 | UI | 流式行每次全量 `ToString` 与比较；`IsInsideFence` 从 0 扫描 | 代码已证实 / 占比需运行测量 |
+| U-14 | P2 | UI | 面板无消费者均值估算与全表求和；展开历史行数无上界 | 代码已证实 / 掉帧幅度需运行测量 |
+| U-15 | P2 | UI | AutoScroll 释放后可重建、静态事件无隔离、水合定时器不释放 | 机制已证实 / 触发频率需运行验证 |
+| U-16 | P2 | UI | Ctrl+A 只选已实现目标；宿主 `KeyDown` 不区分来源 | 部分代码已证实 / 焦点冲突需运行验证 |
+| U-17 | P2 | UI | 粘性提示与锚点每次滚动 / 16 ms 全树扫描并全文 `Split` | 代码已证实 / 每帧开销需 profiler 验证 |
+| U-18 | P2 | UI | 每追加一行整窗规范化重建；`SameEntrySet` O(m²) | 代码已证实 / 卡顿阈值需运行测量 |
+| U-19 | P2 | UI | `MeasureMarkdown` 为所有块建 `TextLayout`；`LayoutKeep=48` 常驻 | 代码路径已证实 / 内存量与冻结需运行测量 |
+| U-20 | P2 | UI | 预取故障越过 `try/catch`；`ToolRow.Dispose` 后台释放不观察不等待 | 代码已证实 / 异常表现需运行验证 |
+| X-01 | P1 | UI 布局 | 导航入口在 rail、展开侧栏、顶栏三处重复，两态位置不一致 | 代码已证实 |
+| X-02 | P1 | 文案 | 同一动作多种叫法，中英文标签与内部字段名混用 | 代码已证实 |
+| X-03 | P1 | 设置 | 设置面板单滚动无搜索，标签与值暴露配置键与实现细节，保存语义混杂 | 代码已证实 |
+| X-04 | P1 | 快捷键 | 快捷键一览与 `OnKeyDown` 不一致，命令面板不显示键位，折叠键目标不可见 | 代码已证实 / 行为需运行验证 |
+| X-05 | P1 | 空态 | 空态与页头暴露配置路径、内部术语与实现细节 | 代码已证实 |
+| X-06 | P1 | 防错 | TODO / 自动化 / 通知渠道删除无确认，会话删除有确认 | 代码已证实 |
+| X-07 | P2 | 可发现性 | 行尾「⋯」与部分图标缺 ToolTip / 无障碍名，左栏树无过滤 | 代码已证实 / 弹层内容需运行验证 |
+| X-08 | P2 | 可发现性 | 上下文用量浮层仅悬停可见，面板不可命中 | 代码已证实 / 键盘路径需运行验证 |
+| X-09 | P2 | 可访问性 | 自定义按钮类未见显式 `:focus-visible`，焦点环可见性未逐一验证 | 样式已证实 / 可见性需运行验证 |
+| X-10 | P2 | 可访问性 | `AccessibilityNames` 只覆盖浮层；六个视图无 `AutomationId` | 代码已证实 / 读屏需运行验证 |
+| X-11 | P2 | 排版 | 9–10.5px 小字号与 38 处硬编码 `FontSize` 不随设置缩放 | 代码已证实 / 对比度需运行验证 |
+| X-12 | P2 | 主题 | 57 处硬编码色值，两处作用域重复同一组 token 色 | 代码已证实 |
+| X-13 | P2 | 动效 | `noMotion` 只覆盖两个选择器，空态动画与 `StartupVeil` 未纳入 | 代码已证实 / 表现需运行验证 |
+| X-14 | P2 | 文案 | 加载措辞两套；空态建议偏开发者场景 | 代码已证实 |
+| X-15 | P2 | 设置 | 诊断事实表暴露宿主键与内部路径，打开设置即启用 PF3 归因 | 代码已证实 |
+
+## 5. 只针对已有功能的优先级路线图
+
+### 5.1 路线图约束
+
+- 只调整已有功能：不新增设置项、不新增页面、不新增工具、不新增自动化能力；涉及交互变化仅限于「危险操作需要确认」「越界路径被拒绝」「关闭的开关真正生效」等已有行为的一致性修正。
+- 每批先写 5 行契约（目标、非目标、验收证据、允许放宽项、时间盒），遵守 `AGENT.md` §5：默认验证止于 `build.ps1 -Dev -Fast`；涉及探针覆盖点时按 `probe.ps1 shot <场景>` 快档迭代、收尾跑一次 `-Full`；server 逻辑改动按命名空间过滤跑单测；本计划不改变默认迭代规则。
+- 每批实施时同步在 `docs/design/` 留档证据（改动前后同位置对照、单测与探针读数），提交前按 `AGENT.md` §8 扫描临时调试开关与噪声。
+
+### 5.2 B0：P0 热修（安全、数据保全与回合独占）——最小改动、最高收益
+
+| 序号 | 条目 | 改动要点 | 依赖 | 验收方式 |
+|---|---|---|---|---|
+| B0-1 | S-01、S-02 | `CoaxCommandRegistry.ExecuteAsync` 对 `Destructive` 默认拒绝；修正 5 条描述符；自动化命令携带 `script` / `precheck` / `task` 时强制审批；`SuperagentTools` 自动继续轮返回 `PERMISSION_REQUIRED_AUTO` | 无 | 单测：所有 `Destructive` 命令未审批被拒；`automation.create(script=...)` 未审批被拒；`superagent` 探针回归 |
+| B0-2 | P-01 | `SharedConfig.Save` 走 `AtomicFile.Acquire` + `AtomicFile.WriteAllText`（同时为 `AtomicFile` 补 `Flush(true)`）；`Load` 区分缺失 / 损坏并隔离 | 无 | 单测并发写、损坏隔离、缺失创建；`config.read` 工具回归（脱敏不变） |
+| B0-3 | S-03 | `GrokSession` 无选择器默认拒绝；`GrokTerminalBridge` 校验 `cwd` 在工作区内（解析链接）；核对并补齐全部宿主路径的 `PermissionSelector` 接线 | B0-1 的审批语义 | 单测无选择器返回 `cancelled`；越界 `cwd` 被拒；运行验证自动继续 / TODO / cron `@super` 路径行为 |
+| B0-4 | C-16、C-17 | `SendAsync` 以每会话原子占用回合槽、`DrainQueueAsync` 加单飞并在发送被接受后再出队（失败放回队首）、调用点观察返回任务；`CreateAsync` 与回合尾的绑定状态写入经 `_ui` 回到 UI 线程 | 无 | 单测并发 `SendAsync` 仅 1 次进入 `PromptAsync`；并发排空只发队首一条；注入发送异常断言消息留队首；绑定线程断言（调试期 `_ui.CheckAccess()`）；`probe.ps1 shot` 排队发送场景回归 |
+
+**出口条件**：B0 四项单测全绿；`build.ps1 -Dev -Fast` 0 warning / 0 error；不改变正常交互流程的探针（`superagent`、`automation-super`）保持全绿；审计日志记录拒绝与审批结果；并发双回合与丢失消息的回归用例通过。
+
+### 5.3 B1：信任边界与持久化一致性
+
+| 序号 | 条目 | 改动要点 | 依赖 |
+|---|---|---|---|
+| B1-1 | S-07、S-08、S-15 | 统一 `LocalEndpointPolicy`：管道 `CurrentUserOnly`、token 环境变量 / 受保护通道下发、`McpRelay` 常量时间比较、`cua.config` 鉴权、`/health` 最小化、Host / Origin 校验、清单原子写；单实例管道加行长度上限与线程约定 | B0 |
+| B1-2 | S-04、S-05 | 终端开关改为共享可变状态并覆盖 `tools/call`；`WorkspacePolicy.ResolveInWorkspace` 接入 `HostToolBridge` 全部路径工具与 `artifacts` 白名单 | 无 |
+| B1-3 | S-06、S-09、S-10 | BrowserCdp 移除 `--remote-allow-origins=*`、profile 迁出工作区、输出路径越界检查、接收缓冲上限；TodoAutopilot 提示词移除 token 读取；OSC 52 / OSC 8 策略收口与旧路径修复 | B1-2 的路径策略 |
+| B1-4 | P-02、P-03、P-04、P-05、P-06 | 统一 `PersistStore`（`AtomicFile` 补 `Flush(true)`、`LayoutStore` / `SessionArchiveStore` / `SuperagentStore` / `TerminalRestoreStore` 收敛）；`WritePipeline` 原子写；`TaskRunner` 日志原子写与输入目录迁移；`CompactionDigest` 与 sidecar 原子替换 | B0-2 |
+| B1-5 | S-11、S-12、S-13、S-14 | VPN 主机白名单 + 哈希 / 签名校验；FeishuCard 去 `cmd.exe`；本地桥请求体 / 正则 / 枚举上限；`TerminalTrustGate` 解析与链接解析 | 无 |
+
+**出口条件**：每项有单测覆盖拒绝路径；本地桥安全测试（同用户连接拒绝、超大 body 413、正则超时）通过；持久化故障注入单测通过；既有探针（`ui-surface`、`automation-super`、`filetree`）不回归。
+
+### 5.4 B2：会话正确性与阻塞消除
+
+| 序号 | 条目 | 改动要点 | 依赖 |
+|---|---|---|---|
+| B2-1 | C-01、C-02 | `AcpClient` pending 带 `sessionId`、`CancelPendingByMethod(sessionId)`；回放抑制窗改固定窗口 / 锚点并设上限 | 无 |
+| B2-2 | C-03、C-04 | `AcpHostTransport.ConnectAsync` 区分确定性错误与瞬时失败、宿主路径解析；`SuperagentSession` 原子回合槽、CTS 代次、串行写队列、自动继续计数加锁 | 无 |
+| B2-3 | C-05、C-06、C-07 | `PendingUpdateQueue` 阈值顺序与批量序列化；`SessionRuntime` 批量裁剪与增量预算；`UiWorkScheduler` 老化保留原片号 | B2-1 的取消语义（共享 `AcpClient`） |
+| B2-4 | T-01、T-02、T-03 | `PtyOutputFanout` 有界队列；`TerminalHost.SendAsync` 异步写队列与锁不跨 I/O；ConPTY 失败回滚 | 无 |
+| B2-5 | C-08、C-09、C-10 | 自动化 `BuildContext` 异步化、`Glob` 无回溯 / 超时、锁外回调；`TaskRunner` 流式读取；UI 同步等待改异步 | B2-2 |
+| B2-6 | C-18、C-19、C-20、C-21、C-22 | `PendingUpdateQueue` 锁外落盘 / 读回与封口释放；`CreateAsync` 失败统一清理与 UI 线程归属；`EnsureServicesStarted` 状态机与重试；`LoadAsync` 归属优先与 `ClaimLeaderSession` 按工作区取归属表 | B2-2、B2-3 |
+| B2-7 | C-23、C-24、C-25 | 休眠范围与唤醒定位、`Hibernating` 复位；回收单飞与原子 `Reclaiming` 状态、回收清队列与行；`MemoryGuard` / 复核中止改用全局唯一会话键 | B2-3 |
+| B2-8 | X-03、X-04、X-06 | 设置面板分节 / 过滤 / 开关语义与键名收口；快捷键单一数据源，补全一览并让命令面板显示键位；TODO / 自动化 / 通知渠道删除接入确认条 | 无 |
+
+**出口条件**：多会话并发取消单测通过；`probe.ps1 shot fold -Full`（36 项基准）不回归；Spike 的 `r2` 回合 / 背压 / 溢出场景（推送前全量）通过；终端长跑探针私有内存稳定；生产代码同步阻塞清单清零（仅保留进程入口）；`CreateAsync` 失败清理、休眠唤醒、回收并发单测通过；跨工作区同名 `LocalId` 不再互相影响；X 系列：640×560 设置卡截图与布局树、快捷键表与 `OnKeyDown` 一致的单测、三页删除确认回归。
+
+### 5.5 B3：热路径性能与内存
+
+| 序号 | 条目 | 改动要点 | 依赖 |
+|---|---|---|---|
+| B3-1 | C-11 | `SessionController.Flush` 诊断计量按开关启用；修正 `RelieveHeapPressure` 注释 | B2-3 |
+| B3-2 | T-04、T-05 | 净化器单点净化与精确匹配；`StringEscape` 前态；`ResetJournal` 重置解码器；PTY 客户端超时与退出事件裁剪安全化 | B2-4 |
+| B3-3 | C-12、C-14、C-15 | `AcpClient` 异步写队列与有界反向请求；Anthropic 错误分类 / 重试 / SSE 容错；`GrokTranscriptLog` 实现 `IDisposable` | B2-2 |
+| B3-4 | S-16、P-... 已覆盖项复核 | `TodoAutopilot` 租约与心跳频率；回归 B1 的持久化修复 | B1-4 |
+| B3-5 | C-26、C-27、C-28 | `UiWorkScheduler` 队列上限 / 合并取消项、经 `IUiDispatcher` 唤醒；延迟刷新 / 压缩 / 额度回包 / 发送结果 / 自动继续任务治理；`WorkspaceRuntime` 关闭令牌与 `ReadOnUiAsync` 收口 | B2-6、B2-7 |
+| B3-6 | U-07、U-08、U-09、U-10、U-11、U-12 | `RebuildDisplay` 统一释放；选区目标缓存与锚点恢复；流式表格前缀复用与选区保留；`ModelRunSource` 索引与命中定位、`Cursor` 复用；隐藏视图门控重建；`ReleaseParsedState` / `RestartImages` 清理 | B2-6 |
+| B3-7 | U-13、U-14、U-15、U-16、U-17、U-18、U-19、U-20 | 流式行增量规范化与围栏扫描缓存；面板删估算 + `RowHeightCache` 前缀和 + 展开预算；`TranscriptAutoScroll` 生命周期；`Ctrl+A` 语义与来源过滤；粘性提示 / 锚点快照；显示规范化局部化；`LayoutKeep` 按可见范围裁剪；预取异常与 `ToolRow.Dispose` 观察 | B3-6 |
+| B3-8 | X-01、X-02、X-05、X-07、X-08、X-14、X-15 | 入口清单单一数据源与两态同源渲染；术语表与文案统一；空态去配置路径与内部术语；行尾「⋯」与图标 ToolTip / 无障碍名补齐、左栏过滤；上下文用量键盘可达；统一加载措辞与空态建议；诊断事实折叠与 PF3 归因门控 | B2-8 |
+
+**出口条件**：`MemoryGuard` / `SessionRuntime` / `Fold` 相关单测；内存峰值工作单（`done/2026-12-16-memory-peak-500mb-todo.md`）既有读数不回归（允许放宽项：±5% 估算误差）；UI 热路径新增单测（截断组订阅归零、选区缓存裁剪、表格前缀复用、隐藏视图零重建、缓存 detach 归零、`RowHeightCache` 前缀和）通过；`probe.ps1 shot fold -Full` 与滚动场景截图 / 布局树对照不回归；流式分配与长会话拖选 / 表格帧耗时采样改善（需运行验证）；AOT 产物终端与 Superagent 场景（需运行验证）；X 系列：术语与配置路径 grep 清单归零，两态与各页空态截图对照，左栏过滤与上下文用量键盘路径通过。
+
+### 5.6 B4：架构收口与可访问性
+
+| 序号 | 条目 | 改动要点 | 依赖 |
+|---|---|---|---|
+| B4-1 | U-01、U-02 | 探针 / 取证代码条件编译或独立工程；`Program.cs` 声明式参数表与 `--` 支持；`ScheduleExit` 定时器释放 | 无 |
+| B4-2 | 3.2 组合根 | 进程级服务（cron、QuickOpen、MemoryGuard worker）由组合根管理；`SessionController` 经工厂创建、`ISessionControllerHost` 拆分窄接口 | B2-B3 |
+| B4-3 | 3.3 会话拆分 | `GrokSession` 连接 / 传输层与 per-session 状态机拆分 | B2-1、B2-2 |
+| B4-4 | C-13、U-04 | 事件 / 定时器生命周期统一；`async void` 收口为 `AsyncRelayCommand` / 带捕获的事件处理器 | 无 |
+| B4-5 | U-03、U-05、U-06 | 虚拟化面板 AutomationPeer 与受控 live region；`MemoryPolicy` 单一阈值源；大文件按策略边界拆分（仅结构等价） | B4-2 |
+| B4-6 | 3.9 契约一致性 | desktop / server 共享写管线与路径策略契约测试；`AcpClient` / `WritePipeline` 归属明确 | B1-4、B3-3 |
+| B4-7 | X-09、X-10、X-11、X-12、X-13 | 自定义按钮 `:focus-visible` 焦点环；主树动态行名称补全与六个视图 `AutomationId`；小字号与硬编码 `FontSize` 收口；硬编码色值与重复 token 色合并；`noMotion` 覆盖空态动画与 `StartupVeil` | B4-5 |
+
+**出口条件**：生产 AOT 产物大小与启动读数对照（需运行验证）；探针全量回归（`probe.ps1 shot ... -Full` 与 `Coax.Spike` 全量 22 场景只在推送前执行一次）；可访问性在真实读屏软件下的验收（需运行验证）；键盘 Tab 焦点环与读屏走查（需运行验证）；关闭动效截图对照；主题令牌 grep 计数归零。
+
+### 5.7 路线图总览
+
+| 批次 | 目标 | 包含条目 | 预计风险 | 验收证据 |
+|---|---|---|---|---|
+| B0 | 堵住 P0 与最紧的授权缺口 | S-01、S-02、P-01、S-03、C-16、C-17 | 审批语义可能影响现有自动化脚本与 Superagent 自动继续流；回合槽语义改变连发 / 排空时序 | 单测 + `superagent` / `automation-super` 探针 + 审计日志 + 并发发送 / 排空用例 |
+| B1 | 本地信任边界与持久化统一 | S-04~S-10、S-11~S-15、P-02~P-06 | 路径策略可能拒绝既有合法调用（需按工作区根与白名单核对） | 安全单测 + 故障注入 + 既有探针 |
+| B2 | 会话正确性、生命周期与阻塞消除 | C-01~C-10、C-16~C-25、T-01~T-03、X-03、X-04、X-06 | 队列阈值与释放顺序改变背压曲线；休眠 / 回收范围调整影响内存与交互；裁剪批量化可能影响滚动锚定；快捷键与设置面板文案调整需同步探针断言 | 多会话与生命周期单测 + `fold` 全量 + Spike `r2` + 终端长跑 + 设置卡截图 / 快捷键单测 / 删除确认回归 |
+| B3 | 热路径性能、UI 渲染与客户端健壮性 | C-11、C-12、C-14、C-15、C-26~C-28、T-04、T-05、S-16、U-07~U-20、X-01、X-02、X-05、X-07、X-08、X-14、X-15 | 诊断开关默认关闭可能改变探针读数（需探针显式开启）；渲染缓存与局部规范化需保持视觉等价；入口与文案调整需保持既有可达路径 | 单测 + 内存读数对照 + 流式分配 / 长会话采样 + `fold` 全量 + AOT 终端场景 + 文案 grep 与截图对照 |
+| B4 | 架构收口与可访问性 | U-01~U-06、3.2、3.3、3.9、X-09~X-13 | 大范围结构改动，需严格保持行为等价；焦点环与令牌调整需像素对照 | AOT 对照 + 探针全量 + 读屏验收 + 键盘 / 读屏走查 |
+
+### 5.8 与 BACKLOG 的关系
+
+本文档位于 `docs/design/todo/`，路线图条目在 `BACKLOG.md` 中以 §2.18 跟踪（只列 ID 与验收方式），设计结论与证据留在本文。按归档规则，若超过两个迭代周期没有开工项，则按 `docs/design/README.md` §5 移入 `deprecated/` 并写明原因。
+
+## 6. 正面资产（保留项）
+
+评审同时确认以下已有设计值得保留并作为后续改动的基线：
+
+1. **内存与渲染主干**：`SessionMemoryBudget` 单一常量源（`desktop/Coax.Acp/SessionMemoryBudget.cs`，76 行）；`TranscriptVirtualizingPanel` 自绘虚拟化器（`CacheLength=0`、回收池、高度缓存、焦点回收）；`MarkdownView` 纯 `TextLayout` 单控件与卸载释放（`MarkdownView.cs:557-568`）；`ImageDecoder` 共享 LRU 缓存 + 租约防淘汰 + 并发解码闸门（`SemaphoreSlim(2,2)`）；`TranscriptAutoScroll` 的夹回还原与 `LayoutUpdated` 解绑正确（`TranscriptAutoScroll.cs:585-599`）。
+2. **调度与观测**：`UiWorkScheduler` 8 ms 时间片与三档队列思想；`MemoryGuard` 后台 worker 与观测口径（只认专用字节的验收规则已写入文档）；`UiAllocStats`、`StartTrace` 等轻量可开关诊断。
+3. **历史与持久化基础**：Grok `updates.jsonl` 作为唯一真相 + 稀疏索引 + 分块读取 + sidecar 校验重建（`GrokTranscriptLog.cs:34-50`、`1020-1088`）；`TranscriptRecorder` 有界保留（`TranscriptRecorder.cs:32-35`、`104-108`）；`AtomicFile` 的同目录临时文件 + 换名 + 锁文件思路（`AtomicFile.cs:12-74`）；`AtomicFile.TryQuarantine`（`90-100`）。
+4. **本地安全已有正确样例**：`TokenGuard` 双 SHA-256 后 `CryptographicOperations.FixedTimeEquals` 并被 `HostToolBridge.Authorized` 与 `McpBridge.CallerOf` 使用；`PtyHostServer` 的 `Local\` mutex 与 `CurrentUserOnly` 管道（`PtyHostServer.cs:63-65`）；`PtyHostServer` 空闲巡检与单附着顶替语义。
+5. **进程隔离**：`Coax.AcpHost` 进程边界与管道协议；`AcpClient.KillTree` 的 Job terminate + `taskkill /T /F`；`GrokTranscriptLog` 只读共享打开 `updates.jsonl`（`FileShare.ReadWrite`）。
+6. **测试与取证体系**：`desktop/Coax.Desktop.Tests` 67 个 `.cs` 测试文件；`Coax.Spike` 场景；`probe.ps1` 影子产物与快 / 全两档；`docs/design` 逐轮证据档案（`done/` 101 篇）；`AGENT.md` 的验证纪律与归档规则。
+7. **已核对正确的释放与订阅路径**：`TruncationRow.Detach` / `Dispose` 正确退订 `PropertyChanged` 并清空 `Items` / `Lines`（`Rows.cs:2592-2604`）；`DisposeDisplayRows` 对 `ToolBatchRow.Discard`、`TruncationRow` 逐项释放并 `Detach`、`ThoughtRow` / `ToolRow` `Dispose`（`SessionStreamViewModel.cs:745-758`）；`MarkdownView.OnTextChanged` 对未挂可视树的离屏 / 回收池视图不重建（`MarkdownView.cs:616-625`），`ReleaseImages` 正确归还图片租约（`MarkdownView.cs:774-784`）；`TranscriptAutoScroll.CancelPendingRestore` 解绑 `LayoutUpdated`（`TranscriptAutoScroll.cs:585-599`）。
+8. **UI 与易用性已有正确样例**：`FocusTrap` 在打开时记录触发元素、Tab 循环、关闭后归还焦点并补可读名（`Services/FocusTrap.cs:65-95`）；`ToastHost` 设 `LiveSetting="Polite"`（`MainWindow.axaml:4462-4465`）；空态配主操作按钮（`AutomationPageView.axaml:153-166`、`TodoPageView.axaml:350-364`）；`EmptySuggestions` 只填不发（`MainWindowViewModel.cs:2701-2714`）；`LayoutHint` 在右栏被整列收起时给出不拦点击的提示（`MainWindow.axaml:1341-1347`）；`ApplyComposerFit` 逐级折叠选择器到「更多」（`:1119-1127` 注释、`:1152-1155`）；窄窗 rail + `SidebarScrim` 遮罩关闭（`:1376-1378`）；双击中缝回默认宽（`:1349-1357`）；禁用态统一 0.42（`App.axaml:105-117`）；设置页打开时一次性构建只读事实表、点击切换不重建（`MainWindowViewModel.Settings.cs:574-577`）；140 ms 悬停延迟（`MainWindow.FlyoutLayout.cs:825-837`）；首帧骨架（`MainWindow.axaml:598-602`、`:4480-4501`）。
+
+## 7. 证据局限与待运行验证项
+
+1. **仅文档，未实现**：本轮没有修改任何源码、配置或测试；所有修复方向均为建议。工作树中既有未提交改动（`GrokSession.cs`、`LeaderSessionClaim.cs`、`MainWindowViewModel.Agent/History/Inspector/Probes/SuperagentCommands.cs`、`SessionController.cs`、`SessionRuntime.cs`、`MainWindow.Probes2.cs`、`Coax.Spike/R3Scenario.cs`、`docs/design/BACKLOG.md`、`docs/design/README.md`、`docs/design/done/2026-12-17-feishu-notification-channels-schedule.md`、`scripts/automation/primary-output.ps1`、删除的 `todo/2026-12-18-grok-leader-close-unused-sessions.md` 与新增的 `done/2026-12-18-grok-leader-close-unused-sessions.md`、未跟踪的 `Coax.Acp/Leader/GrokLeaderControl.cs` 与 `LeaderSessionCloseTests.cs`）未被触碰；文中行号以该工作树状态为准，提交后行号可能偏移。
+2. **未运行构建 / 测试 / 探针 / Spike**：编译、单测、探针、AOT 与真机行为均未核验；所有缺陷的「代码已证实」仅代表静态阅读一致，不代表运行时行为已复现。
+3. **并行审计覆盖说明**：四个并行只读审计子任务（终端与安全边界、Agent 与持久化层、会话并发架构、UI 渲染架构）均已完成并纳入本文。会话并发与 UI 渲染两份报告的新增发现经主评审逐条直读复核行号与代码后，分别并入 C-16…C-28 与 U-07…U-20；与既有条目重叠的部分（`PendingUpdateQueue` 阈值倒挂并入 C-05、`Flush` 热路径并入 C-11 等）不重复计条。核对期间剔除 2 条不成立的子代理疑点（`AnthropicMessagesChatClient.Redact` 空 key 边界、`BuildSessionMcpServers` 调用 `EnsureServicesStarted`），未写入本文。UI 布局、设计与易用性专栏（§2.8、§2.9、§3.10、§4.7）由主评审直读 Views / Themes / ViewModels 与外部检索完成，未另开子代理。
+4. **需运行验证清单**：
+   - 全部生产路径（正常窗口、自动继续、TODO 自动驾驶、cron `@super`、worker 派发）是否都已注入 `PermissionSelector`（S-03）。
+   - 默认控件路径（Iciclecreek / XTerm）对 OSC 52、OSC 8 的处置策略（S-10）。
+   - BrowserCdp 端口先探测后监听的 TOCTOU 是否可稳定抢占（S-06）；`McpRelay` 字符串比较的时序攻击在真实网络栈上的可行性（S-07）。
+   - 回放抑制窗在真实 Grok leader 流量下导致实时更新长期缺失的频率（C-02）。
+   - `PendingUpdateQueue` 阈值调整前后的停顿与内存曲线（C-05）；`SessionRuntime` 批量裁剪对滚动锚定和探针读数的影响（C-06）。
+   - `UiWorkScheduler` 低档饥饿在真实交互负载下是否可感知（C-07）。
+   - `TerminalHost.SendAsync` 在子进程不读 stdin 时冻结 UI 的复现（T-02）。
+   - `PtyHostClient` 反射构造器在 NativeAOT 产物中的可用性（T-05）。
+   - `AtomicFile` / `SharedConfig` / `WritePipeline` 在掉电或强杀下的行为（P-01、P-02、P-03）。
+   - 虚拟化会话流在屏幕阅读器（Narrator / NVDA）下的朗读与焦点表现（U-03）。
+   - `MainWindow.*Probe.cs` 条件编译或拆分后 AOT 产物大小与启动耗时（U-01）。
+   - Spike `r2`（约 527 s）与全量 22 场景的实际回归结果（见到 B2/B3 实施后才可测）。
+   - 并发触发 `DrainQueueAsync` / `SendAsync` 的实际频率与是否已出现重复发送或丢消息（C-16、C-17）；排空续体在 UI 线程绑定校验下的异常（C-16）。
+   - `PendingUpdateQueue` 积压时 UI 排空路径的同步读盘帧耗时（C-18）；生产会话关闭后溢出文件与队列对象残留、`Dispose` 后等待者退出时延（C-19）。
+   - `CreateAsync` 失败后的子进程 / 句柄残留（C-20）；池线程续体写绑定属性的实际异常与并发首次服务启动（C-21）；两窗口同开同一会话时的取消打断与后台工作区归属落点（C-22）。
+   - 多工作区驻留时休眠 / 唤醒的实际内存读数、GC 收尾完成时机、草稿落点与 `Hibernating` 卡死复现（C-23）；空闲回收与发送 / 激活并发时的状态一致性（C-24）。
+   - `UiWorkScheduler` 多会话流式输出下的队列深度与 Dispatcher 待处理数（C-26）；延迟刷新 / 压缩 / 额度回包 / 自动继续在关闭或切换会话时的表现（C-27）；`WorkspaceRuntime` 关闭时序（C-28）。
+   - `RebuildDisplay` 反复翻页后的订阅与对象滞留量（U-07）；长会话拖选卡顿与锚点回收触发频率（U-08）；流式表格重排耗时与分片频率（U-09）；`MarkdownView` 排版 / 命中路径毫秒级开销（U-10）；隐藏视图重建次数（U-11）；缓存泄漏规模与图片预算影响（U-12）。
+   - 流式行分配占比（U-13）；连续展开多页历史后的掉帧幅度（U-14）；AutoScroll 释放后重建与定时器残留（U-15）；Ctrl+A 与子控件焦点冲突（U-16）；粘性提示 / 锚点每帧开销（U-17）；连续工具追加卡顿阈值（U-18）；布局缓存内存与窗口 resize 冻结（U-19）；预取故障后的命令异常表现与退出时 store 释放（U-20）。
+   - UI 专栏：rail / 展开侧栏 / 顶栏入口在 1024 / 900 / 760 三档窄窗下的实际可见性与 `LayoutHint` 文案（X-01）；640×560 设置卡完整滚动长度、过滤与 Tab 顺序（X-03、X-15）；快捷键浮层与命令面板键位显示、`E / l / h / r` 目标行提示（X-04）；TODO / 自动化 / 通知渠道删除确认实测（X-06）；行尾「⋯」弹层内容、左栏过滤空结果与上下文用量浮层的键盘打开（X-07、X-08）。
+   - UI 专栏：`railBtn` / `iconBtn` / `tabClose` / `chatTab` / `ftRow` / `suggestionChip` 的焦点环可见性（X-09）；Narrator / NVDA 下主树动态行与 QuickOpen / FileViewer / Terminal / SourceControl / Vpn / ContextUsage 的名称与 `AutomationId`（X-10）；9–10.5px 文字在暗底对比度与字号滑块联动（X-11）；关闭动效后空态呼吸与 `StartupVeil` 是否停止（X-13）。
+5. **已核实非缺陷（避免误报）**：
+   - `TranscriptAutoScroll.CancelPendingRestore` 会解绑 `LayoutUpdated`（`TranscriptAutoScroll.cs:585-599`）。
+   - `TranscriptVirtualizingPanel.OnItemsControlChanged` 会先退订旧 `ItemsControl.PropertyChanged` 再订阅新（`TranscriptVirtualizingPanel.cs:533-536`）。
+   - `Imagedecoder.ClearSharedCache` 仅对无租约节点执行 `Dispose`（有租约节点标记 `Evicted` 待最后租约归还时释放）。
+   - `ClaimLeaderSession` 的 `Thread.Sleep(100)` 轮询仅在 `Task.Run` 后台任务中调用（`Session.cs:106`、`SessionController.cs:258`、`:490`），不阻塞 UI 线程。
+   - `TruncationRow.Detach` / `Dispose` 正确退订并清空，`DisposeDisplayRows` 的释放分支完整（`Rows.cs:2592-2604`、`SessionStreamViewModel.cs:745-758`）；缺口只在 `RebuildDisplay`（U-07）。
+   - `MarkdownView.OnTextChanged` 对未挂可视树的离屏 / 回收池视图不重建（`MarkdownView.cs:616-625`）；缺口在隐藏但仍留在树内的视图（U-11）。
+   - `HibernationService` 的静态字段为跨 VM 共享休眠态的有意设计（`HibernationService.cs:23-25`）；由此带来的多工作区 / 多窗口局限记入 C-23。
+   - `MemoryGuard` 后台 250 ms worker、`RelieveHeapPressure` 的非阻塞 gen2 触发与只认专用字节的验收口径为既有设计，本轮仅指出静态状态与注释漂移（C-11、U-05）。
+
+## 8. 参考来源
+
+### 8.1 桌面进程、状态与渲染
+
+- Electron Architecture Doctrine：<https://github.com/openmined/screamingface/blob/5a57d4ba677fbabd5d625f87f94304aa34869b91/.claude/skills/arch-electron/SKILL.md>
+- Multi-Process Desktop App State Management — Best Practices：<https://raw.githubusercontent.com/agentmuxai/agentmux/fbdb4c151d634325eacf7376d0721e2973138450/docs/specs/ANALYSIS_MULTI_PROCESS_BEST_PRACTICES_2026_04_27.md>
+- 大型 AI Agent 桌面应用架构设计（知乎）：<https://zhuanlan.zhihu.com/p/2042380585205752628>
+- 虚拟列表为什么会白屏：高度测量、滚动锚定与回收时机（华为云）：<https://bbs.huaweicloud.com/blogs/542670>
+- Virtualization and Windowing：<https://raw.githubusercontent.com/sujeet-pro/sujeet.pro/refs/heads/main/content/articles/virtualization-and-windowing/README.md>
+- 微信小程序 `recycle-view` 官方文档：<https://developers.weixin.qq.com/miniprogram/dev/platform-capabilities/extended/component-plus/recycle-view.html?lang=en>
+- 小程序长列表性能优化：<https://github.com/echo-cool-coding/cool-coding/blob/main/docs/framework/wechatminiprogram/15-applet-performance-optimization/9-long-list-performance-optimization.mdx>
+- 游戏性能优化参考（帧预算、时间切片、对象池）：<https://github.com/Yuki001/game-dev-skills/blob/main/skills/game-architect/references/performance-optimization.md>
+- Game UI Design（帧时间测量）：<https://github.com/tachyon-beep/skillpacks/blob/main/plugins/lyra-ux-designer/skills/using-ux-designer/game-ui-design.md>
+- The presented world（双状态缓冲）：<https://raw.githubusercontent.com/franjom/netherhold/refs/heads/master/docs/plans/2026-11-06-presented-world.md>
+- 拒绝 UI 卡死（WPF 高频流降频，知乎）：<https://zhuanlan.zhihu.com/p/2054923619663360128>
+
+### 8.2 终端 / PTY
+
+- Open Relay PTY Architecture：<https://github.com/slaveoftime/open-relay/blob/766eb3513dca8d3310256bd1490fa41771d906fc/ARCHITECTURE_PTY.md>
+- terax-ai PTY & Shell Integration：<https://github.com/crynta/terax-ai/blob/bf7e03df0922dd6a707b916471c3eeedd962a373/docs/architecture/pty-shell-integration.md>
+- crux security notes（OSC 52、bracketed paste、终端查询）：<https://github.com/HarryJhin/crux/blob/fbc63a2743d51e32604d4fca6e29c5a0cf1bb6b7/research/core/security.md>
+- stitch-pty（Windows 句柄所有权、NamedPipeServer、RAII）：<https://pypi.org/project/stitch-pty/0.5.6/>、<https://pypi.org/project/stitch-pty/0.10.7/>
+- Shell?Terminal?Bash?这些到底是什么（知乎，ConPTY）：<https://zhuanlan.zhihu.com/p/1999109724461888069>
+- Linux Cygwin 知识库（一）：控制台、终端、shell 概念（知乎）：<https://zhuanlan.zhihu.com/p/2060775280747222621>
+- 别再迷信 Claude Code 的神话（知乎，PTY 与上下文膨胀）：<https://zhuanlan.zhihu.com/p/2097415911405834564>
+- 从 TTY 到 PTY：Agent 如何接住子进程的登录二维码（知乎）：<https://zhuanlan.zhihu.com/p/2112622428409034708>
+
+### 8.3 本地 MCP / HTTP 与 Agent 授权
+
+- MCP Streamable HTTP transport and threat model：<https://raw.githubusercontent.com/AraneaDev/knossos/f2c203e1a5a3f9773edf93bbe53c64b5bd0183df/docs/operations/http-threat-model.md>
+- MCP Streamable HTTP — Authorization & Transport Security：<https://github.com/felores/kie-cli-mcp/blob/6baf36c54224ea1aaab3e4ce118ea4928c84702a/docs/mcp/streamable_http_security.md>
+- Security Considerations for MCP Implementations（IETF draft）：<https://www.ietf.org/archive/id/draft-mohiuddin-mcp-security-considerations-00.html>
+- secureconfig：MCP servers exposing safely：<https://github.com/jposluns/secureconfig/blob/47d131d10cd7fae009a9f0947c1d6008d3d9ec21/mcp-servers.md>
+- GHSA-833v-v58w-294h（本地 MCP HTTP 的 Host / Origin 与 DNS rebinding）：<https://docs.devguard.org/vulnerability-database/GHSA-833v-v58w-294h/>
+- CSA Research Note: MCP's Transport Trust Gap：<https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-transport-trust-gap-20261109-csa-style/>
+- DeepSeek Harness Sharp（DSH-Sharp）发布说明（知乎，工具层环境过滤与 workdir 校验）：<https://zhuanlan.zhihu.com/p/2090765697022440192>
+- Zorv AI 终端技术架构与开发指南（知乎）：<https://zhuanlan.zhihu.com/p/2078203072837435737>
+
+### 8.4 持久化与崩溃恢复
+
+- theopen-harness session persistence（append-only JSONL、seq、崩溃回合闭合）：<https://github.com/dustinwloring1988/theopen-harness/blob/HEAD/.agents/notes/implemented/architecture/2026-06-14-session-persistence.md>
+- Agent 长任务跑一半就丢？断点续跑与状态持久化的工程实践（华为云）：<https://bbs.huaweicloud.com/blogs/530430>
+- caelis file store（JSONL + 原子重命名 + fsync WAL、派生缓存可重建）：<https://pkg.go.dev/github.com/caelis-labs/caelis@v0.72.0/agent-sdk/session/file>
+- opslog（append-only + 原子快照 + 损坏行跳过 + group commit）：<https://www.npmjs.com/package/@backloghq/opslog?activeTab=versions>
+- letitloop（CRC32 + 哈希链、torn tail 截断、fsync + Windows replace 重试）：<https://pypi.org/project/letitloop/>
+- brainclaw event-log-store proposal B（journal-first、`\n` 包裹、O_APPEND 原子性）：<https://github.com/jberdah/brainclaw/blob/8f1d0afaed68abe85472210a408453a9ba3efa99/docs/concepts/event-log-store-proposal-B.md>
+- multi-agent-lab persistence（WAL + NORMAL、事件 UUID 幂等）：<https://huggingface.co/spaces/build-small-hackathon/multi-agent-lab/blob/28cf0fafd6091f7e6281fa3d3da0d2d626fa7145/docs/architecture/persistence.md>
+
+### 8.5 可访问性
+
+- Avalonia Accessibility 文档：<https://docs.avaloniaui.net/docs/app-development/accessibility>
+- Avalonia UI 文档源码 accessibility.md：<https://github.com/AvaloniaUI/avalonia-docs/blob/main/docs/app-development/accessibility.md>
+- chwezi-dev-engine Avalonia 桌面开发技能：<https://github.com/peterbamuhigire/chwezi-dev-engine/blob/main/skills/frontend-ux/avalonia-desktop-development/SKILL.md>
+
+### 8.6 UI 布局、信息架构与设计系统
+
+- Nielsen Norman Group：10 Usability Heuristics for User Interface Design：<https://www.nngroup.com/articles/ten-usability-heuristics/>
+- Nielsen Norman Group：Visibility of System Status：<https://www.nngroup.com/articles/visibility-system-status/>
+- Visual Studio Code：User Interface（Command Palette）：<https://code.visualstudio.com/docs/getstarted/userinterface#_command-palette>
+- Visual Studio Code：Keyboard Shortcuts：<https://code.visualstudio.com/docs/getstarted/keybindings>
+- Visual Studio Code：Settings：<https://code.visualstudio.com/docs/getstarted/settings>
+- Microsoft Fluent 2 Design System（设计原则入口；空态与错误文案原则取自检索摘要）：<https://fluent2.microsoft.design/>
+- AI Native 工作台三栏架构（知乎）：<https://zhuanlan.zhihu.com/p/2078848968470034172>
+- 侧边栏导航设计终极指南：12 个知识点（知乎）：<https://zhuanlan.zhihu.com/p/14802738648>
+- 系统界面信息架构：知道自己在哪、接下来去哪（知乎）：<https://zhuanlan.zhihu.com/p/1908863733700232740>
+- 信息架构三步：卡片分类、组织系统、导航与标签系统（知乎）：<https://zhuanlan.zhihu.com/p/1923508320775410824>
+- UX 核心理论：菲茨、希克、米勒、雅各布与格式塔定律（知乎）：<https://zhuanlan.zhihu.com/p/2027462957026550188>
+- 用户体验五要素（知乎）：<https://zhuanlan.zhihu.com/p/2025316644885467708>
+- Telerik：UX Crash Course — Nielsen's Usability Heuristics：<https://www.telerik.com/blogs/ux-crash-course-nielsens-usability-heuristics>
+- Coursera：What Is Usability and Why It Matters：<https://www.coursera.org/articles/what-is-usability-and-why-it-matters>
+
+### 8.7 可用性、文案与用户理解
+
+- Nielsen Norman Group：Ten Usability Heuristics for User Interface Design：<https://www.nngroup.com/articles/ten-usability-heuristics/>
+- Nielsen Norman Group：Visibility of System Status：<https://www.nngroup.com/articles/visibility-system-status/>
+- Microsoft Fluent 2 Design System（空态 / 错误文案原则取自检索摘要）：<https://fluent2.microsoft.design/>
+- 尼尔森十大可用性原则速查（知乎）：<https://zhuanlan.zhihu.com/p/2117007214565250696>
+- 实测 10 个 UX 原则中的 3 个坑：真实用户测试、设计系统一致性与反馈（知乎）：<https://zhuanlan.zhihu.com/p/2039994706948514235>
+- CSDN 可用性 / UX 相关文章（检索结果）：<https://blog.csdn.net/qq_52395343/article/details/155056826>
+- CSDN 可用性 / UX 相关文章（检索结果）：<https://blog.csdn.net/Mario_z/article/details/155237984>

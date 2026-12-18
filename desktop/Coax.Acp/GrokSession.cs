@@ -1013,17 +1013,23 @@ public sealed class GrokSession : IAsyncDisposable
         catch (Exception) { /* channel may already be gone */ }
     }
 
-    private JsonObject BuildInitializeParams()
+    private JsonObject BuildInitializeParams() =>
+        BuildInitializeParams(_options.FsReadEnabled, _options.FsWriteEnabled,
+            _options.TerminalBridgeEnabled, _options.ClientName, _options.ClientVersion);
+
+    /// <summary>initialize 握手参数；临时控制连接（GrokLeaderControl）复用同一份能力位结构。</summary>
+    public static JsonObject BuildInitializeParams(bool fsRead, bool fsWrite, bool terminal,
+        string clientName, string clientVersion)
     {
         var caps = new JsonObject
         {
             // Grok 只有在读与写都为 true 时才启用 AcpSessionFs（否则走 LocalFs，Keep/Undo 拿不到数据）。
             ["fs"] = new JsonObject
             {
-                ["readTextFile"] = _options.FsReadEnabled,
-                ["writeTextFile"] = _options.FsWriteEnabled,
+                ["readTextFile"] = fsRead,
+                ["writeTextFile"] = fsWrite,
             },
-            ["terminal"] = _options.TerminalBridgeEnabled,
+            ["terminal"] = terminal,
             ["session"] = new JsonObject { ["configOptions"] = true },
             ["elicitation"] = new JsonObject { ["form"] = new JsonObject(), ["url"] = new JsonObject() },
         };
@@ -1034,8 +1040,8 @@ public sealed class GrokSession : IAsyncDisposable
             ["clientCapabilities"] = caps,
             ["clientInfo"] = new JsonObject
             {
-                ["name"] = _options.ClientName,
-                ["version"] = _options.ClientVersion,
+                ["name"] = clientName,
+                ["version"] = clientVersion,
             },
         };
     }
@@ -1567,6 +1573,63 @@ public sealed class GrokSession : IAsyncDisposable
             Emit($"x.ai/session/compact unavailable: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>leader 会话关闭（session/close）的超时上限（设计 2026-12-18 §0.6）。</summary>
+    public const int LeaderCloseTimeoutMs = 1500;
+
+    /// <summary>
+    /// 向 leader 发送 <c>session/close</c>；仅 leader 通道有效，从不抛出，返回 outcome 字符串：
+    /// <c>closed</c> / <c>notResident</c> / <c>superseded</c> / <c>error</c> / <c>timeout</c> / <c>skipped</c>。
+    /// <para>磁盘历史保留，之后仍可按 <c>session/load</c> 恢复；被接管脱离或 leader 不可达时返回
+    /// <c>skipped</c>，由调用方记录并继续释放归属与停连接。</para>
+    /// </summary>
+    public async Task<string> CloseSessionAsync(int timeoutMs = LeaderCloseTimeoutMs)
+    {
+        var sid = SessionId ?? "";
+        if (_client is null || string.IsNullOrEmpty(sid)
+            || (!_leaderAttached && _leaderAddress is null))
+            return "skipped";
+        // leader 重连退避中 / 连接已断：发不出去，按 skipped 处理。
+        if (_leaderLost || !_client.IsAlive) return "skipped";
+
+        var started = Environment.TickCount64;
+        string outcome;
+        string? error = null;
+        try
+        {
+            var result = await _client.RequestAsync(GrokProtocol.SessionClose,
+                new JsonObject { ["sessionId"] = sid }, Math.Max(1, timeoutMs)).ConfigureAwait(false);
+            outcome = ParseCloseOutcome(result);
+        }
+        catch (TimeoutException)
+        {
+            outcome = "timeout";
+        }
+        catch (Exception ex)
+        {
+            outcome = "error";
+            error = ex.Message;
+        }
+        var ms = Environment.TickCount64 - started;
+        if (outcome is "timeout" or "error")
+            Emit($"[leader-close] sid={sid} outcome={outcome} ms={ms}" +
+                 (error is null ? "" : $" error={error}"));
+        return outcome;
+    }
+
+    /// <summary>
+    /// 解析 <c>session/close</c> 响应：读 <c>outcome</c>（缺失回退 <c>_meta["x.ai/closeOutcome"]</c>）；
+    /// <c>success == false</c> 或两者都缺时记为 <c>error</c>。
+    /// </summary>
+    public static string ParseCloseOutcome(JsonObject? result)
+    {
+        if (result is null) return "error";
+        if (Json.BoolOf(result, "success") == false) return "error";
+        var outcome = Json.StrOf(result, "outcome");
+        if (string.IsNullOrWhiteSpace(outcome))
+            outcome = Json.StrOf(Json.Obj(result["_meta"]), "x.ai/closeOutcome");
+        return string.IsNullOrWhiteSpace(outcome) ? "error" : outcome.Trim();
     }
 
     /// <summary>

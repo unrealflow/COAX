@@ -635,19 +635,37 @@ public partial class MainWindowViewModel
         new("Esc", "关闭浮层 / 右侧栏当前页签"),
     ];
 
-    /// <summary>第二步：真正删除磁盘会话目录，并刷新列表。</summary>
+    /// <summary>第二步：按 claim 判定属主并关闭会话后，删除磁盘会话目录并刷新列表（设计 2026-12-18 §5.3）。</summary>
     [RelayCommand]
-    private void ConfirmDeleteSession()
+    private async Task ConfirmDeleteSessionAsync()
     {
         var item = PendingDeleteSession;
         if (item is null) return;
         PendingDeleteSession = null;
-        // 运行中的会话仍被 agent 进程写盘：先关页签再删，避免留下跑着但历史里没有的会话。
+        // 另一活窗口持有属主 / 正在接管：不能替它关闭会话，直接拒绝。
+        var store = _state.LeaderClaims;
+        var claim = store?.Read(item.SessionId, Cwd);
+        if (store is not null && (store.IsOwnedByOther(claim) || store.HasForeignLiveTakeover(claim)))
+        {
+            ShowToast("会话正被另一个窗口使用，无法删除");
+            AddLog($"拒绝删除正被其它窗口使用的会话 {item.SessionId}", "session");
+            return;
+        }
         if (FindRuntime(item.SessionId) is { } live)
         {
-            ShowToast($"会话仍在运行（{live.LocalId}）：先关闭页签再删除");
-            AddLog($"拒绝删除运行中的会话 {item.SessionId}", "session");
-            return;
+            // 本窗口打开的会话：先走页签关闭流程（含 leader session/close），再删磁盘目录。
+            await CloseSessionRuntimeForDeleteAsync(live).ConfigureAwait(true);
+            if (FindRuntime(item.SessionId) is not null)
+            {
+                ShowToast($"会话关闭失败（{live.LocalId}）：稍后再试");
+                AddLog($"删除中止：会话未能关闭 {item.SessionId}", "session");
+                return;
+            }
+        }
+        else
+        {
+            // 无主常驻会话：经临时控制连接让 leader 关闭（无 claim / 他窗口属主不关）。
+            await CloseLeaderSessionRemotelyAsync(item.SessionId, Cwd, "delete").ConfigureAwait(true);
         }
         var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
         AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到或目录被占用）: {item.SessionId}", "session");

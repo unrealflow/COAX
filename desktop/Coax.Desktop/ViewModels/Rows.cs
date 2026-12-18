@@ -2733,6 +2733,49 @@ public sealed partial class ErrorRow(string text) : TranscriptRow
         new() { Kind = RowSnapshotKind.Error, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
+/// <summary>
+/// 自动化运行事件行（对齐 ChatACP <c>.validation-event</c>）：11.5px 弱化正文 +
+/// 左侧 2px 级别色条（success / error / warn / info），紧凑 2px 上下间距。
+/// </summary>
+public sealed partial class AutomationEventRow(string text, string level = "info") : TranscriptRow
+{
+    public string Text { get; } = text;
+
+    /// <summary>级别：success / error / warn / info（非法值归一为 info）。</summary>
+    public string Level { get; } = Normalize(level);
+
+    public bool IsSuccess => Level == "success";
+
+    public bool IsError => Level == "error";
+
+    public bool IsWarn => Level == "warn";
+
+    public bool IsInfo => Level == "info";
+
+    public override int EstimatedChars => Text.Length;
+
+    public override string Role => "validation";
+
+    public override UiThickness ContainerMargin => new(0, 0, 0, 2);
+
+    public override RowSnapshot? Snapshot() => new()
+    {
+        Kind = RowSnapshotKind.Automation,
+        Seq = Seq,
+        Text = Text,
+        Level = Level,
+        Chars = EstimatedChars,
+    };
+
+    private static string Normalize(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "success" => "success",
+        "error" => "error",
+        "warn" => "warn",
+        _ => "info",
+    };
+}
+
 /// <summary>Super 提示行的动作：打开 TODO 页 / 打开回报文档。</summary>
 public enum SuperagentNoticeAction
 {

@@ -174,6 +174,28 @@ public sealed class LeaderSessionClaimStore
     public bool IsTakeoverByOther(LeaderSessionClaim? claim) =>
         claim?.Takeover is not null && claim.Takeover.ByWindowId != WindowId;
 
+    /// <summary>另一个活窗口正持有接管请求（请求方进程已死的旧标记不算）。</summary>
+    public bool HasForeignLiveTakeover(LeaderSessionClaim? claim) =>
+        claim?.Takeover is { } takeover
+        && takeover.ByWindowId != WindowId
+        && _pidAlive(takeover.ByPid);
+
+    /// <summary>
+    /// 本窗口能否让 leader 关闭该会话（设计 2026-12-18 §4.1）：claim 文件是唯一判据。
+    /// 外来活 takeover 一律不可关；无主 / 本窗口是属主 / 已释放 / 属主已死可关；
+    /// 其它窗口活属主不可关。无 claim 返回 false，由调用方结合本窗口持有场景另行判定。
+    /// </summary>
+    public bool CanClose(string sessionId, string cwd)
+    {
+        var claim = Read(sessionId, cwd);
+        if (claim is null) return false;
+        if (HasForeignLiveTakeover(claim)) return false;
+        if (claim.Owner is null) return true;
+        if (claim.Owner.WindowId == WindowId) return true;
+        if (claim.ReleasedAt is not null) return true;
+        return !_pidAlive(claim.Owner.Pid);
+    }
+
     /// <summary>无需等待即可成为属主：无主 / 属主进程已死 / 已释放 / 本来就是自己。</summary>
     public bool CanClaim(LeaderSessionClaim? claim)
     {

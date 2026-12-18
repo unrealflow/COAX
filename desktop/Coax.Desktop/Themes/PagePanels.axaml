@@ -121,6 +121,23 @@
   <Style Selector="Border.statusChip.done">
     <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
   </Style>
+  <!-- 自动化作业的 lastStatus 徽标（对齐 ChatACP .tool-status.ok / 其余 err）。 -->
+  <Style Selector="Border.statusChip.ok">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg14}" />
+  </Style>
+  <Style Selector="Border.statusChip.err">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg12}" />
+  </Style>
+  <Style Selector="TextBlock.statusChipText">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.statusChip.ok TextBlock.statusChipText">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Border.statusChip.err TextBlock.statusChipText">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
 
   <Style Selector="TextBox.field">
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />

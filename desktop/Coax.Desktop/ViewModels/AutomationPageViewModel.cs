@@ -45,6 +45,8 @@ public sealed class AutomationTaskRow
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
             : "提醒";
         MetaText = $"{Schedule} · {TargetText} · 下次 {NextText} · 上次 {LastText}";
+        LastStatus = job.LastStatus ?? "";
+        Detail = job.Detail ?? "";
     }
 
     public CronJob Job { get; }
@@ -76,6 +78,20 @@ public sealed class AutomationTaskRow
     public string TargetText { get; }
 
     public string MetaText { get; }
+
+    /// <summary>最近一次运行状态（对齐 ChatACP <c>CronJobState.lastStatus</c>；空串 = 未运行过）。</summary>
+    public string LastStatus { get; }
+
+    /// <summary>最近一次运行的详情（exit 码 + 日志路径 / 无法解析 / agent 结果）。</summary>
+    public string Detail { get; }
+
+    public bool HasLastStatus => LastStatus.Length > 0;
+
+    public bool HasDetail => Detail.Length > 0;
+
+    public bool StatusOk => LastStatus is "passed" or "pushed";
+
+    public bool StatusErr => HasLastStatus && !StatusOk;
 
     private static string FallbackName(string prompt)
     {
