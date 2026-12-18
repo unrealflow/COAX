@@ -11,7 +11,7 @@ using Coax.Desktop.Services.Ui;
 namespace Coax.Desktop.ViewModels;
 
 /// <summary>
-/// 自动化目标 <c>@super</c> 的派发接线（设计文档 <c>docs/design/todo/2026-12-16-automation-superagent-target.md</c>）：
+/// 自动化目标 <c>@super</c> 的派发接线（设计文档 <c>docs/design/done/2026-12-16-automation-superagent-target.md</c>）：
 /// 到点时 Super 空闲则立刻发一轮回合；忙则进持久化延迟队列，等 Super 回合结束且用户 / Super
 /// 都空闲达到 <c>superagent.dispatchIdleMinutes</c> 再派发。只由 UI 线程改状态。
 /// </summary>

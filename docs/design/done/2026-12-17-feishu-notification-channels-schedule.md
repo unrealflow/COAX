@@ -1,6 +1,6 @@
 # Primary 回合飞书推送与定时启停（2026-12-17）
 
-> 状态：已实现（2026-12-17：代码、编译、渠道投递链路）；真实飞书送达待用户凭据。
+> 状态：已完成（2026-12-18 归档）。已实现（2026-12-17：代码、编译、渠道投递链路；真实飞书 OpenAPI 送达与回环 webhook 投递已验证）；单测 / 探针、渠道面板真实宿主目视与三工作区 / 定时翻转端到端为验收缺口，见 BACKLOG §2.15 / §3。
 > 本文替代 2026-12-17 早先的「全局飞书通知开关」方案，旧版设计不再保留。
 > 需求原话（2026-12-17）：
 > 1.「创建自动化任务，每天晚上 9 点打开所有会话的飞书通知，每天早上 10 点关闭飞书通知」
@@ -9,7 +9,7 @@
 > - 自动化任务工作区仅 Primary 可选「所有工作区」，即跨工作区的 Primary 会话作业。
 > - 参考 `D:\SDK\COAX\.vscode\chatacp-cron.jsonc` 的 ChatACP 配置形状。
 > - 改为直接启停任务 1 本身。
-> 关联：`todo/2026-12-16-automation-superagent-target.md`（Super / 全局目标）、
+> 关联：`done/2026-12-16-automation-superagent-target.md`（Super / 全局目标）、
 > `done/2026-12-11-chatacp-latest-parity-batch.md`（飞书卡片三路投递）。
 
 ## 0. 结论摘要
@@ -91,7 +91,7 @@ COAX 采用同样的语义字段：`trigger=turn`、`input=primaryOutput`、`cha
 | `trigger` | `turn` |
 | `workspace` | `@all`（所有工作区；仅 Primary 触发可选） |
 | `input` | `primaryOutput` |
-| `channels` | 例如 `["feishu"]`；空 = 全部启用渠道 |
+| `channels` | 例如 `["feishu"]`；空 = 不推送，`*` / `@all` = 全部启用渠道（2026-12-18 改制，见 `done/2026-12-18-channels-empty-means-no-push.md`） |
 | `script` / `task` | 首版留空：直接推送；可选的落盘脚本必须是绝对路径 |
 | `enabled` | 初始 `false`，由任务 2 打开 |
 

@@ -1,6 +1,7 @@
 # Avalonia 样式帧归因与「按类延迟附加」框架优化（2026-12-17）
 
-> 承接 `2026-12-16-memory-peak-500mb-todo.md`。上一轮把峰值从 1 GB 压到 505 MB 后停在门槛调参，
+> 状态：已完成（2026-12-18 归档）。补丁与样式作用域化已接入 IL / AOT 链路；整档重放默认软件光栅 299（IL）/ 268（AOT）MB，GPU 可选 435 MB；剩余探针问题与上游跟进项见 BACKLOG §2.16 / §3。
+> 承接 `done/2026-12-16-memory-peak-500mb-todo.md`。上一轮把峰值从 1 GB 压到 505 MB 后停在门槛调参，
 > 本轮改为逐分配点归因：先证明托管大头来自 Avalonia 的「每个控件 × 每条同类型类样式」建帧，
 > 再对框架本身做定向优化，最后用渲染后端 A/B 拆开原生提交。
 
@@ -162,7 +163,7 @@ Avalonia 自己的 31 个这类用例在开关开启时会失败，属于预期�
 ```
 git clone --depth 1 --branch 12.1.4 https://github.com/AvaloniaUI/Avalonia.git D:\SDK\Avalonia-12.1.4
 git -C D:\SDK\Avalonia-12.1.4 submodule update --init --recursive --depth 1
-# 应用 docs/design/todo/2026-12-17-avalonia-defer-class-styles.patch
+# 应用 desktop/third_party/avalonia/2026-12-17-defer-class-styles.patch
 dotnet build src/Avalonia.Base/Avalonia.Base.csproj -c Release -f net10.0 \
   -p:AvsSkipBuildingLegacyTargetFrameworks=True
 # 产物 Avalonia.Base.dll 同时替换官方 nupkg 的 lib/net10.0 与 ref/net10.0，重打包为本地源包

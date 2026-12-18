@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-18。目录按状态划分，117 篇文档：待实现 4 篇、已完成 93 篇、废弃 20 篇。
+> 最后整理：2026-12-18。目录按状态划分，121 篇文档：待实现 1 篇、已完成 100 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 93 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 1 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 100 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 20 |
 
 本目录另有：
@@ -16,14 +16,11 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（4）
+## 2. 待实现（1）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-16-automation-superagent-target.md` | 自动化任务目标直选 Super Agent：目标下拉加 sentinel `@super`，到点经窗口 Hook 发一轮 Super 回合，Super 忙时排队并在用户离开 10 分钟后派发；不新增字段或开关 | 代码已落地（2026-12-16，`build.ps1 -Dev -Fast` 0 warning / 0 error，按用户要求未跑测试）；单测与 `automation-super` 探针待补（含延迟派发队列） |
-| `todo/2026-12-17-feishu-notification-channels-schedule.md` | Primary 回合飞书推送与定时启停：三条自动化任务（跨工作区 Primary 推送、21:00 启用任务 1、10:00 停用任务 1，直接启停任务 1 本身）；跨工作区脚本仅允许绝对路径；「通知渠道」作为与自动化、TODO 同级的并列面板，支持渠道 CRUD 与逐渠道测试，渠道存 `~/.chatacp/coax-channels.jsonc`（JSONC） | 代码已落地（2026-12-17，两工程编译 0 error；真实飞书 OpenAPI 送达已验证 `via=openapi`；回环端点验证 webhook 投递）；「所有工作区」仅 Primary 可选；旧版全局开关设计已删除 |
-| `todo/2026-12-16-memory-peak-500mb-todo.md` | 内存峰值 ≤500 MB：先弄清每块内存去向（对账 ±5%），在用户完全无感的前提下压峰值专用提交 | 2026-12-18：同负载基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；现场 1 GB 记录核实为 `privPeak=1097`；整档重放 1,600 行 / 672 万字符；fold 36/36；新 clone 空缓存 40 s 构建通过。长跑（8 h / 3 天）与部分视觉对照未做 |
-| `todo/2026-12-17-style-frame-attribution-todo.md` | 样式帧归因与 Avalonia「按类延迟附加」补丁：整份 55.8 MB 档案重放基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；补丁以本地包 `12.1.4.1` 接入 IL 与 AOT | 2026-12-18：`StyleSettings.DeferClassOnlyStyles` 默认关闭、Coax 显式开启；Avalonia.Base 单测 3,108 / 0；fold 36/36、diff-5k 3/3、selection 2/2；md-cards 探针 4/5（直接驱动 5/5，既有竞态）；`Coax.Desktop.Tests` 643 / 0；AOT 77.2 MiB |
+| `todo/2026-12-18-grok-leader-close-unused-sessions.md` | Grok leader 未使用会话关闭：关闭页签、重启、回收、失败回滚、退出时向 leader 发 `session/close` 回收 resident actor 与 MCP 子进程；以 claim 文件判定属主，被接管与保留旧页签的新会话不关闭 | 设计待实现 |
 
 内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
 
@@ -31,10 +28,17 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（93）
+## 3. 已完成（100）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-17-style-frame-attribution-todo.md` | 样式帧归因与 Avalonia「按类延迟附加」补丁：整份 55.8 MB 档案重放基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；补丁以本地包 `12.1.4.1` 接入 IL 与 AOT | 已完成（2026-12-18 归档）：`StyleSettings.DeferClassOnlyStyles` 默认关闭、Coax 显式开启；Avalonia.Base 单测 3,108 / 0；fold 36/36、diff-5k 3/3、selection 2/2；md-cards 探针 4/5（直接驱动 5/5，既有竞态）；`Coax.Desktop.Tests` 691 / 0；AOT 77.2 MiB；剩余探针与上游跟进项见 BACKLOG §2.16 / §3 |
+| `done/2026-12-17-feishu-notification-channels-schedule.md` | Primary 回合飞书推送与定时启停：三条自动化任务（跨工作区 Primary 推送、21:00 启用任务 1、10:00 停用任务 1，直接启停任务 1 本身）；跨工作区脚本仅允许绝对路径；「通知渠道」作为与自动化、TODO 同级的并列面板，支持渠道 CRUD 与逐渠道测试，渠道存 `~/.chatacp/coax-channels.jsonc`（JSONC） | 已完成（2026-12-18 归档）：两工程编译 0 error；真实飞书 OpenAPI 送达 `via=openapi`、回环端点验证 webhook 投递；「所有工作区」仅 Primary 可选；单测 / 探针与渠道面板真实宿主目视为验收缺口（BACKLOG §2.15 / §3） |
+| `done/2026-12-16-memory-peak-500mb-todo.md` | 内存峰值 ≤500 MB：先弄清每块内存去向（对账 ±5%），在用户完全无感的前提下压峰值专用提交 | 已完成（2026-12-18 归档）：同负载基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；现场 1 GB 记录核实为 `privPeak=1097`；整档重放 1,600 行 / 672 万字符；fold 36/36；剩余对账点、8 h / 3 天长跑与部分视觉对照见 BACKLOG §2.13 / §2.16 / §3 |
+| `done/2026-12-16-automation-superagent-target.md` | 自动化任务目标直选 Super Agent：目标下拉加 sentinel `@super`，到点经窗口 Hook 发一轮 Super 回合，Super 忙时排队并在用户离开 10 分钟后派发；不新增字段或开关 | 已完成（2026-12-18 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`Superagent*` 单测 162 通过、AOT 修复后 163 通过；`probe.ps1 shot automation-super -Full` 7/7；AOT 独立包探针 18/18；剩余 P2 见 BACKLOG §2.14 |
+| `done/2026-12-18-dsh-cua-relay-on-demand.md` | dsh-cua 改经 AcpHost HTTP 端点 `/mcp/cua` 按需中转：initialize / tools/list 缓存应答不派生进程，`tools/call` 时向桌面端拉取实时配置并按需派生安装目录的 `DeepSeek Harness.exe`；子进程可被 dsh 更新器按路径前缀直接结束，COAX 下次调用检测到未运行再重启 | 真实中转探针 ALL-PASS（更新器式快照击杀 → 无自发重启 → 下次调用新 pid 重启；无 /T 结束宿主同样经 JobObject 清理子进程）；AcpHost Release 与 `build.ps1 -Dev -Fast` 0/0；定向单测 21/21；桌面 GUI 端到端与真实 `cua_run_code` 未验 |
+| `done/2026-12-18-channels-empty-means-no-push.md` | 自动化渠道对齐 ChatACP：空 / null = 不推送，`["*"]` / `["@all"]` = 全部启用渠道；代码不含迁移，现有 `cron.json` 中需要通知的两条作业均显式写 `["feishu"]`（本机唯一渠道） | `build.ps1 -Dev -Fast` 0 warning / 0 error；按用户要求只编译不跑测试；渠道三态、空渠道不投递的用例记在文档 §4 待补；真实飞书投递未复测 |
+| `done/2026-12-18-history-row-context-menu.md` | 会话历史行内按钮收进右键菜单：行内只留圆点 + 标题（左键载入），置顶 / 重命名 / 复制 ID / 免重放续接 / 归档 / 删除进 `Button.ContextFlyout`；顶部刷新按钮保留 | build 0/0；静默 mock 取证 `26-session-history.png` + 布局树（每行 1 个 445×62 的行按钮、标题宽 429，无图标钮）；右键弹层点击未自动化验证（隐藏桌面 PostMessage 无效） |
 | `done/2026-12-18-todo-complete-status-gate.md` | `todo_complete` 状态闸门由白名单改黑名单：`Paused / Blocked / Failed` 可直接自报完成（仍需宿主证据复核），`Pending / Cancelled` 保持 `TODO_NOT_ACTIVE`，`Done` 仍返回 `alreadyDone`；不再要求目标是队列里唯一的 Running 项 | `build.ps1 -Dev -Fast` 0 warning / 0 error；按用户要求只编译不跑测试，四条回归用例记在文档 §4 待补 |
 | `done/2026-12-18-file-tree-git-decorations.md` | 文件面板 Git 装饰对齐 VS Code：文件名按语义着色 + 行尾单字母徽章（M/A/D/U/C）、目录按子孙聚合着色、筛选态同样装饰、SCM 写操作后自动刷新 | `probe.ps1 shot filetree -Full` 12/12（行级回读 fg：改 #ffd19a66 / 增 #ff73c991 / 删 #fff48771 / 常态 #ffcccccc；提交后徽章自动消失）；定向单测 21；build 0/0；外部终端 git 与真实冲突未覆盖 |
 | `done/2026-12-18-style-scope-visual-regressions.md` | 作用域化后的视觉回归：Context 用量面板样式搬回应用级；工具行状态变体与基样式恢复重构前级联顺序；应用级状态变体下沉到对应作用域；8 个主题文件按 `0d0e5d4` 顺序重排后逆序对为 0 | build 0/0；单测 691；`context-panel` 探针 8/8；`fold` 36/36；`panes` 截图确认绿色完成图标（场景未跑完，24 min 后终止） |

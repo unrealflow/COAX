@@ -72,7 +72,7 @@ public partial class App : Application
         // 框架内存优化（本地 Avalonia 12.1.4 补丁）：顶层「类型 + 普通类」选择器按类延迟附加，
         // 避免每个控件为全站同类型的每条类样式各建一条 StyleInstance / DynamicResourceExpression。
         // 默认关闭以保持 Avalonia 原语义；COAX 在 UI 启动前显式开启。详见
-        // docs/design/todo/2026-12-17-style-frame-attribution-todo.md 与 desktop/third_party/avalonia。
+        // docs/design/done/2026-12-17-style-frame-attribution-todo.md 与 desktop/third_party/avalonia。
         Avalonia.Styling.StyleSettings.DeferClassOnlyStyles = true;
         AvaloniaXamlLoader.Load(this);
         // 内存取证开关：去掉应用级样式（保留 Semi 控件主题），隔离「每个元素 × 每个同类选择器

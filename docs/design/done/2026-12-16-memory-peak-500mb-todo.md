@@ -1,7 +1,7 @@
 # COAX 内存峰值 ≤500 MB 整改（2026-12-16）
 
-> 状态：第一批改动已落地（`MemoryGuard` 门槛与回收路径、`MarkdownView` 释放/复用、回收池上限、面板缓存），AOT 影子回放 660 s 的 `privPeak` 已从 578 MB 降到 §1.2 的实测值；`-Live` 宿主 8 h × 3 天长跑仍未验证。
-> 2026-12-17 续篇：`todo/2026-12-17-style-frame-attribution-todo.md`——样式帧归因、Avalonia「按类延迟附加」补丁
+> 状态：已完成（2026-12-18 归档）。第一批改动已落地（`MemoryGuard` 门槛与回收路径、`MarkdownView` 释放/复用、回收池上限、面板缓存）；续篇样式帧归因与 Avalonia「按类延迟附加」补丁把整档重放峰值压到默认软件光栅 299（IL）/ 268（AOT）MB，目标达成；`-Live` 宿主 8 h × 3 天长跑、剩余对账点与部分视觉对照为验收缺口，见 BACKLOG §2.13 / §2.16 / §3。
+> 2026-12-17 续篇：`done/2026-12-17-style-frame-attribution-todo.md`——样式帧归因、Avalonia「按类延迟附加」补丁
 > 与整份 55.8 MB 档案重放（1,600 行 / 672 万字符）：改动前基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、
 > GPU 可选 435 MB；补丁已进 IL 与 AOT 链路（本地包 `Avalonia 12.1.4.1`）。现场 1 GB 记录的峰值核实为
 > `privPeak=1097`（pid 110920，`up≈2400`）。

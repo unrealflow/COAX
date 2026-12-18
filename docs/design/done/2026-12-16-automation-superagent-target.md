@@ -1,7 +1,7 @@
 # 自动化任务目标直选 Super Agent（2026-12-16）
 
-> 状态：已落地（含 A 会话状态可读 / B 作业级渠道 / C 跨工作区巡检；2026-12-16 编译 0 warning / 0 error，
-> `Superagent*` 单测 162 通过，`probe.ps1 shot automation-super -Full` 7/7 全绿）。
+> 状态：已完成（2026-12-18 归档）。已落地（含 A 会话状态可读 / B 作业级渠道 / C 跨工作区巡检；2026-12-16 编译 0 warning / 0 error，
+> `Superagent*` 单测 162 通过，`probe.ps1 shot automation-super -Full` 7/7 全绿；2026-12-17 AOT 修复后 `Superagent*` 163 通过）。
 > 需求原话（2026-12-16）：「目标工作区直接增加Super Agent，没必要额外再弄一个开关吧？」；同日追加：「Super正忙时可以等到Super完成任务后空闲10分钟后派发，类似TODO列表的自动驾驶」；「先写TODO文档，不开工」。
 > 目标链路：定时触发 → Super agent → 建 TODO / 派发会话 → 会话完成 TODO。其中「派发会话完成 TODO、未完成由自动驾驶重新认领」已由现有实现覆盖（用户确认是预期设计），本文只补第一环「定时触发 Super agent」。
 > 关联：`done/2026-12-15-coax-superagent-single-session.md`、`done/2026-12-14-coax-todo-autopilot.md`、`done/2026-12-15-todo-complete-http-default.md`。
@@ -185,7 +185,7 @@ public static Func<CronJob, CancellationToken, Task<CronSuperDispatch>>? SuperTu
 ### B. 作业级渠道
 
 - `create_automation`（工具）与 `automation.create`（命令）新增可选 `channels: string[]`，去空白 / 去重后写入 `CronJob.Channels`；
-  空数组沿用「全部默认渠道」语义。`ISuperagentToolHost.SuperagentCreateAutomation` 同步扩参。
+  空数组 2026-12-18 起 = 不推送；`*` / `@all` = 全部启用渠道（见 `done/2026-12-18-channels-empty-means-no-push.md`）。`ISuperagentToolHost.SuperagentCreateAutomation` 同步扩参。
 - Super 目标回合结束按 `job.Channels` 推卡片（`AutomationService.PushCardAsync`）；未配置渠道保持不推，兼容旧行为。
 - 自动化页：Super / 全部工作区目标允许填写飞书渠道；保存校验只拒绝任务 / 脚本 / 前置检查 / agent 段。
 - 单测：`CreateAutomation_Persists_Channels` / `CreateAutomation_Without_Channels_Keeps_Default_Semantics` /
