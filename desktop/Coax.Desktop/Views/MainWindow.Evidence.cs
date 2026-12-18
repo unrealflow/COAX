@@ -4301,12 +4301,14 @@ string ComposerChildren(string shellName)
                 cuaProbe.Add($"tools={_vm.ComputerUseTools}");
                 var servers = _vm.BuildSessionMcpServers(_vm.Workspace, "primary");
                 cuaProbe.Add("sessionServers=" + string.Join(",", servers.Select(s => (string?)s["name"])));
-                // 探测成功就用手上的会话参数拼一遍（关闭状态也拼，便于确认这条链路本身可用）；
-                // 探测失败时说明这台机器没装桌面版。
-                var entry = _vm.DetectedComputerUse is { } install
-                    ? DshComputerUse.BuildServerEntry(install, _vm.Cwd, _vm.ComputerUseConsent)
+                // 下发给会话的 dsh-cua 条目（HTTP 中转端点）；按需启动参数来自桌面探测结果。
+                var entry = servers.FirstOrDefault(s =>
+                    string.Equals((string?)s["name"], DshComputerUse.ServerName, StringComparison.OrdinalIgnoreCase));
+                cuaProbe.Add("entry=" + (entry is null ? "(未下发)" : entry.ToJsonString()));
+                var spawn = _vm.DetectedComputerUse is { } install
+                    ? DshComputerUse.BuildSpawnConfig(install, _vm.Cwd, _vm.ComputerUseConsent).ToJson()
                     : null;
-                cuaProbe.Add("entry=" + (entry is null ? "(未探测到 dsh 桌面版)" : entry.ToJsonString()));
+                cuaProbe.Add("spawn=" + (spawn is null ? "(未探测到 dsh 桌面版)" : spawn.ToJsonString()));
                 File.WriteAllText(Path.Combine(dir, "43-computer-use.probe.txt"),
                     string.Join("\n", cuaProbe) + "\n");
             });

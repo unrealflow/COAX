@@ -53,6 +53,9 @@ public sealed class WorkspaceRuntimeOptions
     /// <summary>A3：MCP 工具面由组合根的工厂构造（NativeAOT 显式注册；工厂为空时退回直接构造）。</summary>
     public Func<McpToolSurfaceOptions, Action<string>?, McpToolSurface>? SurfaceFactory { get; init; }
 
+    /// <summary>dsh-cua 中转按需启动时向桌面取配置（关闭 / 未探测到时返回错误原因）。</summary>
+    public Func<DshCuaConfigResult>? CuaConfig { get; init; }
+
     /// <summary>窗口级 agent 终端注册表（P1/P2）：两条终端路径都往它报事件。</summary>
     public AgentTerminals? Terminals { get; init; }
 
@@ -231,6 +234,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             Surface.TodoAsync, message => log(message, "mcp"))
         {
             ToolFilter = Surface.ToolEnabled,
+            CuaConfig = options.CuaConfig,
         };
         // 监听绑定放到首帧后（MainWindowViewModel.EnsureServicesStarted），避免占用窗口出现前的 UI 线程。
     }

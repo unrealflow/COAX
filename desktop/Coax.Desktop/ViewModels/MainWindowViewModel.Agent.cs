@@ -701,8 +701,16 @@ public partial class MainWindowViewModel
     private async Task<bool> CreateSessionAsync(string? loadSessionId, string? title = null,
         string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
         AgentPreset? agentPreset = null)
-        => await SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt,
+    {
+        // Registering a session mutates bound UI state; marshal background callers to the UI thread first.
+        if (!_ui.CheckAccess())
+        {
+            return await _ui.InvokeAsync<bool>(() => CreateSessionAsync(loadSessionId, title, autoRunPrompt,
+                replacing, workspace, agentPreset)).ConfigureAwait(false);
+        }
+        return await SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt,
             replacing, agentPreset) is not null;
+    }
 
     /// <summary>恢复失败：把旧会话项放回原来的位置，保留它的排队消息、会话流与标签。</summary>
     private void RestoreReclaimedRuntime(WorkspaceState workspace, SessionRuntime old, int index, Exception error)
@@ -1446,7 +1454,7 @@ public partial class MainWindowViewModel
             }
         }
         // 计算机操作（dsh 桌面版 cua-mcp）：只给 primary 挂，worker 不操作整机桌面。
-        if (role == "primary") AppendComputerUseServer(merged, workspace.Cwd);
+        if (role == "primary") AppendComputerUseServer(merged, services.Mcp);
         return merged;
     }
 
@@ -1716,6 +1724,12 @@ public partial class MainWindowViewModel
 
     private async Task RestartAsync(string? prompt)
     {
+        // Restart mutates session collections and composer projections; enter and stay on the UI thread.
+        if (!_ui.CheckAccess())
+        {
+            await _ui.InvokeAsync((Func<Task>)(() => RestartAsync(prompt))).ConfigureAwait(false);
+            return;
+        }
         // 重启只作用于发起方工作区的当前会话：await 期间切走也不把清理 / 新会话落错地方。
         var workspace = _state;
         var old = workspace.ActiveSession;
@@ -1727,9 +1741,9 @@ public partial class MainWindowViewModel
             workspace.Sessions.Remove(old);
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;
             ReleaseLeaderSession(old);
-            try { await old.Session!.StopAsync().ConfigureAwait(false); }
+            try { await old.Session!.StopAsync().ConfigureAwait(true); }
             catch { /* 进程可能已退出 */ }
-            try { await old.Session!.DisposeAsync().ConfigureAwait(false); }
+            try { await old.Session!.DisposeAsync().ConfigureAwait(true); }
             catch { /* 同上 */ }
         }
         Post(() =>
@@ -1749,7 +1763,7 @@ public partial class MainWindowViewModel
             RefreshSessionTabs();
         });
         StartTrace.Mark("session.restart");
-        await CreateSessionAsync(null, null, prompt, workspace: workspace).ConfigureAwait(false);
+        await CreateSessionAsync(null, null, prompt, workspace: workspace).ConfigureAwait(true);
     }
 
 }

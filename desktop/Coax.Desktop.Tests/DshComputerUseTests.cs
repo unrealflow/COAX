@@ -122,36 +122,50 @@ public sealed class DshComputerUseTests
     }
 
     [Fact]
-    public void BuildServerEntry_BindsWorkspaceAndConsent()
+    public void BuildRelayServerEntry_IsHttpWithBearer()
     {
-        var install = new DshCuaInstall(@"C:\Apps\DeepSeek Harness.exe",
-            ["--expose-internals", @"C:\Apps\resources\cli.js"], @"C:\Users\me\.dsh", "desktop");
-        var entry = DshComputerUse.BuildServerEntry(install, @"D:\ws", "allow");
+        var entry = DshComputerUse.BuildRelayServerEntry("http://127.0.0.1:5000/mcp/cua", "tok");
 
-        Assert.Equal("stdio", (string?)entry["type"]);
+        Assert.Equal("http", (string?)entry["type"]);
         Assert.Equal(DshComputerUse.ServerName, (string?)entry["name"]);
-        Assert.Equal(install.Launcher, (string?)entry["command"]);
-
-        var args = entry["args"]!.AsArray().Select(a => (string?)a ?? "").ToArray();
-        Assert.Equal(["--expose-internals", @"C:\Apps\resources\cli.js", "--profile", "cua-mcp"], args);
-
-        var env = entry["env"]!.AsArray()
-            .Select(e => ((string?)e!["name"]) + "=" + ((string?)e!["value"]))
-            .ToArray();
-        Assert.Contains("ELECTRON_RUN_AS_NODE=1", env);
-        Assert.Contains(@"DSH_HOME=C:\Users\me\.dsh", env);
-        Assert.Contains(@"DSH_CUA_WORKSPACE=D:\ws", env);
-        Assert.Contains("DSH_CUA_CONSENT=allow", env);
+        Assert.Equal("http://127.0.0.1:5000/mcp/cua", (string?)entry["url"]);
+        Assert.Null(entry["command"]);
+        var header = entry["headers"]!.AsArray()[0]!;
+        Assert.Equal("Authorization", (string?)header["name"]);
+        Assert.Equal("Bearer tok", (string?)header["value"]);
     }
 
     [Fact]
-    public void BuildServerEntry_FallsBackToAllowForUnknownConsent()
+    public void BuildSpawnConfig_BindsWorkspaceConsentArgsAndPermissionMode()
+    {
+        var install = new DshCuaInstall(@"C:\Apps\DeepSeek Harness.exe",
+            ["--expose-internals", @"C:\Apps\resources\cli.js"], @"C:\Users\me\.dsh", "desktop");
+        var config = DshComputerUse.BuildSpawnConfig(install, @"D:\ws", "allow");
+
+        Assert.Equal(install.Launcher, config.Launcher);
+        Assert.Equal(["--expose-internals", @"C:\Apps\resources\cli.js", "--profile", "cua-mcp"], config.Args);
+        Assert.Equal(@"D:\ws", config.Cwd);
+        Assert.Equal("1", config.Env["ELECTRON_RUN_AS_NODE"]);
+        Assert.Equal(@"C:\Users\me\.dsh", config.Env["DSH_HOME"]);
+        Assert.Equal(@"D:\ws", config.Env["DSH_CUA_WORKSPACE"]);
+        Assert.Equal("allow", config.Env["DSH_CUA_CONSENT"]);
+        Assert.Equal("read-only", config.Env["DSH_PERMISSION_MODE"]);
+    }
+
+    [Fact]
+    public void BuildSpawnConfig_FallsBackToAllowForUnknownConsent()
     {
         var install = new DshCuaInstall(@"C:\x.exe", [], @"C:\home", "desktop");
-        var entry = DshComputerUse.BuildServerEntry(install, @"D:\ws", "nonsense");
-        var consent = entry["env"]!.AsArray()
-            .First(e => (string?)e!["name"] == "DSH_CUA_CONSENT");
-        Assert.Equal("allow", (string?)consent!["value"]);
+        var config = DshComputerUse.BuildSpawnConfig(install, @"D:\ws", "nonsense");
+        Assert.Equal("allow", config.Env["DSH_CUA_CONSENT"]);
+        Assert.Equal("allow", DshComputerUse.NormalizeConsent("nonsense"));
+        Assert.Equal("elicit", DshComputerUse.NormalizeConsent("elicit"));
+
+        var json = config.ToJson();
+        Assert.Equal(@"C:\x.exe", (string?)json["launcher"]);
+        Assert.Equal(@"D:\ws", (string?)json["cwd"]);
+        Assert.Equal("allow", (string?)json["env"]!["DSH_CUA_CONSENT"]);
+        Assert.Equal("--profile", (string?)json["args"]![0]);
     }
 
     [Fact]

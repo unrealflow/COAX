@@ -31,11 +31,12 @@ public sealed record DshCuaInstall(string Launcher, IReadOnlyList<string> Launch
 /// CLI 入口（<c>resources/runtime/cli/bin/dsh.cmd</c> → <c>DeepSeek Harness.exe</c> 以 Node 模式跑
 /// <c>dsh-desktop-host/lib/cli.js</c>），也有已编译的原生助手
 /// （<c>app.asar.unpacked/.../dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe</c>）。
-/// 所以「用 dsh 的 Computer Use」＝把这条 stdio 命令挂进 ACP 会话的 mcpServers，不需要再装一套工具。
+/// 所以「用 dsh 的 Computer Use」＝把这条 cua-mcp 命令交给 Coax.AcpHost 的 HTTP 中转按需拉起，
+/// 会话 mcpServers 里挂的是指向 <c>/mcp/cua</c> 的 HTTP 条目，不需要再装一套工具。
 /// </para>
 /// <para>
-/// 这里只做三件事：定位安装、幂等补齐 <c>cua-mcp</c> profile 清单、拼出 MCP 条目。全部是纯函数 +
-/// 少量文件系统调用，可直接单测。
+/// 这里只做三件事：定位安装、幂等补齐 <c>cua-mcp</c> profile 清单、拼出 HTTP 条目与按需启动配置。
+/// 全部是纯函数 + 少量文件系统调用，可直接单测。
 /// </para>
 /// </summary>
 public static class DshComputerUse
@@ -138,10 +139,29 @@ public static class DshComputerUse
     }
 
     /// <summary>
-    /// 会话级 MCP 条目。
+    /// 会话级 MCP 条目（HTTP 中转）：指向 Coax.AcpHost 的 <c>/mcp/cua</c>，由宿主在真正调用工具时
+    /// 按需拉起 dsh 的 <c>cua-mcp</c> stdio 子进程；agent / Grok leader 不再直接持有 dsh-cua 进程。
+    /// </summary>
+    public static JsonObject BuildRelayServerEntry(string url, string token) => new()
+    {
+        ["type"] = "http",
+        ["name"] = ServerName,
+        ["url"] = url,
+        ["headers"] = new JsonArray
+        {
+            (JsonNode)new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + token },
+        },
+    };
+
+    /// <summary>同意方式兜底：缺省或未知值统一按 <c>allow</c>（整场授权）。</summary>
+    public static string NormalizeConsent(string? consent) => IsConsentMode(consent) ? consent! : "allow";
+
+    /// <summary>
+    /// dsh-cua 子进程的启动配置：launcher + 固定参数 + 工作区绑定的 env，由 AcpHost 在真正
+    /// <c>tools/call</c> 时通过命名管道向桌面进程实时获取。
     /// <para>
     /// 注意 <c>DSH_CUA_WORKSPACE</c> 是必填项（profile 启动时创建该目录并把程序的工作目录与
-    /// workspace-write 根都落在那里），所以每条条目都绑定发起会话的工作区。
+    /// workspace-write 根都落在那里），所以配置绑定发起会话的工作区。
     /// </para>
     /// <para>
     /// <c>DSH_PERMISSION_MODE</c> 固定为 <c>read-only</c>：缺省 <c>workspace-write</c> 会在启动程序前
@@ -149,30 +169,18 @@ public static class DshComputerUse
     /// read-only 不签发写入授权，Computer Use 的观察与操作不受影响。
     /// </para>
     /// </summary>
-    public static JsonObject BuildServerEntry(DshCuaInstall install, string workspace, string consent)
+    public static DshCuaSpawnConfig BuildSpawnConfig(DshCuaInstall install, string workspace, string consent)
     {
-        var args = new JsonArray();
-        foreach (var arg in install.LauncherArgs) args.AddValue(arg);
-        args.AddValue("--profile");
-        args.AddValue(ProfileName);
-
-        var env = new JsonArray
+        var args = new List<string>(install.LauncherArgs) { "--profile", ProfileName };
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            (JsonNode)new JsonObject { ["name"] = "ELECTRON_RUN_AS_NODE", ["value"] = "1" },
-            (JsonNode)new JsonObject { ["name"] = "DSH_HOME", ["value"] = install.Home },
-            (JsonNode)new JsonObject { ["name"] = "DSH_CUA_WORKSPACE", ["value"] = workspace },
-            (JsonNode)new JsonObject { ["name"] = "DSH_CUA_CONSENT", ["value"] = IsConsentMode(consent) ? consent : "allow" },
-            (JsonNode)new JsonObject { ["name"] = "DSH_PERMISSION_MODE", ["value"] = "read-only" },
+            ["ELECTRON_RUN_AS_NODE"] = "1",
+            ["DSH_HOME"] = install.Home,
+            ["DSH_CUA_WORKSPACE"] = workspace,
+            ["DSH_CUA_CONSENT"] = NormalizeConsent(consent),
+            ["DSH_PERMISSION_MODE"] = "read-only",
         };
-
-        return new JsonObject
-        {
-            ["type"] = "stdio",
-            ["name"] = ServerName,
-            ["command"] = install.Launcher,
-            ["args"] = args,
-            ["env"] = env,
-        };
+        return new DshCuaSpawnConfig(install.Launcher, args, workspace, env);
     }
 
     /// <summary>
@@ -388,4 +396,31 @@ public static class DshComputerUse
 
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+}
+
+/// <summary>dsh-cua 子进程启动配置（AcpHost 中转通过命名管道实时获取）。</summary>
+public sealed record DshCuaSpawnConfig(
+    string Launcher, IReadOnlyList<string> Args, string Cwd, IReadOnlyDictionary<string, string> Env)
+{
+    public JsonObject ToJson()
+    {
+        var args = new JsonArray();
+        foreach (var arg in Args) args.AddValue(arg);
+        var env = new JsonObject();
+        foreach (var kv in Env) env[kv.Key] = kv.Value;
+        return new JsonObject
+        {
+            ["launcher"] = Launcher,
+            ["args"] = args,
+            ["cwd"] = Cwd,
+            ["env"] = env,
+        };
+    }
+}
+
+/// <summary>桌面进程对 AcpHost「cua.config」请求的应答。</summary>
+public sealed record DshCuaConfigResult(DshCuaSpawnConfig? Config, string? Error)
+{
+    public static DshCuaConfigResult Ok(DshCuaSpawnConfig config) => new(config, null);
+    public static DshCuaConfigResult Fail(string error) => new(null, error);
 }

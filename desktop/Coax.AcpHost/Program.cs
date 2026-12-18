@@ -62,12 +62,14 @@ public static class Program
         if (pipeName.Length == 0)
         {
             cts.Token.WaitHandle.WaitOne();
+            CuaSession.Shutdown();
             return 0;
         }
 
         var accept = AcceptLoopAsync(pipeName, cts.Token);
         try { accept.GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
+        CuaSession.Shutdown();
         return 0;
     }
 

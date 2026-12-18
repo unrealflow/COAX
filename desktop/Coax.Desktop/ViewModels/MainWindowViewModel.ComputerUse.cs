@@ -22,6 +22,44 @@ public partial class MainWindowViewModel
     /// <summary>最近一次检测失败的原因（给设置页一行可读文案）。</summary>
     private string? _cuaDetectError;
 
+    /// <summary>供 AcpHost 管道线程读取的不可变快照（设置变动时在 UI 线程整体替换）。</summary>
+    private sealed record CuaRelaySnapshot(bool Enabled, DshCuaInstall? Install, string Consent, string? Error);
+
+    private volatile CuaRelaySnapshot _cuaRelaySnapshot = new(false, null, "allow", null);
+
+    private void RefreshCuaRelaySnapshot() =>
+        _cuaRelaySnapshot = new(ComputerUseEnabled, _cuaInstall, ComputerUseConsent, _cuaDetectError);
+
+    /// <summary>AcpHost 按需启动 dsh-cua 时实时取配置：只读快照，不切线程也不扫盘。</summary>
+    private DshCuaConfigResult ResolveCuaRelayConfig(string workspace)
+    {
+        var snap = _cuaRelaySnapshot;
+        if (!snap.Enabled) return DshCuaConfigResult.Fail("计算机操作已关闭");
+        if (snap.Install is not { } install)
+            return DshCuaConfigResult.Fail(snap.Error ?? "未检测到 DeepSeek Harness 桌面版");
+        return DshCuaConfigResult.Ok(DshComputerUse.BuildSpawnConfig(install, workspace, snap.Consent));
+    }
+
+    /// <summary>设置变动后重启各工作区的 MCP 监听宿主：释放旧 dsh-cua 子进程，URL 保持不变。</summary>
+    private void RestartCuaRelays()
+    {
+        var states = Host is { } host
+            ? host.Residents.Values.ToList()
+            : new List<WorkspaceState> { _state };
+        if (!states.Contains(_state)) states.Add(_state);
+        foreach (var state in states)
+        {
+            try
+            {
+                if (state.Runtime?.Mcp is { Running: true } mcp) mcp.RestartRelay();
+            }
+            catch (Exception)
+            {
+                // 单个工作区宿主重启失败不影响设置写回；下次建会话会按 HttpListening 兜底。
+            }
+        }
+    }
+
     /// <summary>取证口：最近一次检测命中的安装（关闭状态也会有值，便于截图留证）。</summary>
     internal DshCuaInstall? DetectedComputerUse => _cuaInstall;
 
@@ -59,12 +97,17 @@ public partial class MainWindowViewModel
     /// <summary>三个 MCP 工具的一行摘要，只在开启时展示。</summary>
     public string ComputerUseTools => DshComputerUse.ToolNames;
 
-    partial void OnComputerUseEnabledChanged(bool value) => OnPropertyChanged(nameof(ComputerUseText));
+    partial void OnComputerUseEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ComputerUseText));
+        RefreshCuaRelaySnapshot();
+    }
 
     partial void OnComputerUseConsentChanged(string value)
     {
         OnPropertyChanged(nameof(ComputerUseText));
         OnPropertyChanged(nameof(ComputerUseDetail));
+        RefreshCuaRelaySnapshot();
     }
 
     /// <summary>
@@ -98,6 +141,7 @@ public partial class MainWindowViewModel
             _cuaInstall = null;
             _cuaDetectError = "检测失败：" + ex.Message;
         }
+        RefreshCuaRelaySnapshot();
         OnPropertyChanged(nameof(ComputerUseDetail));
         OnPropertyChanged(nameof(ComputerUseEnabled));
     }
@@ -117,6 +161,7 @@ public partial class MainWindowViewModel
             $"computerUse.enabled={ComputerUseEnabled}");
         if (ComputerUseEnabled && _cuaInstall is null)
             ShowToast("已开启，但没找到 DeepSeek Harness 桌面版安装：请在设置里指定路径");
+        RestartCuaRelays();
         RestartLiveAgent();
     }
 
@@ -129,6 +174,7 @@ public partial class MainWindowViewModel
         try { _agentsConfig.Save(); } catch (Exception) { /* 同上 */ }
         AddAction($"计算机操作同意方式：{ComputerUseConsent}", "setting",
             $"computerUse.consent={ComputerUseConsent}");
+        RestartCuaRelays();
         RestartLiveAgent();
     }
 
@@ -142,16 +188,18 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 把 <c>dsh-cua</c> 追加进会话的 mcpServers（<see cref="BuildSessionMcpServers"/> 调用）。
+    /// 把 <c>dsh-cua</c> 的 HTTP 中转条目追加进会话的 mcpServers（<see cref="BuildSessionMcpServers"/> 调用）。
     /// 探测过就复用缓存；只为建会话路径省一次扫盘，失败时不阻塞建会话。
     /// </summary>
-    private void AppendComputerUseServer(List<JsonObject> servers, string workspace)
+    private void AppendComputerUseServer(List<JsonObject> servers, McpBridge mcp)
     {
         if (!ComputerUseEnabled) return;
         if (_cuaInstall is null) DetectComputerUse();
-        if (_cuaInstall is not { } install) return;
+        if (_cuaInstall is null) return;
         if (servers.Any(s => string.Equals(Json.StrOf(s, "name"), DshComputerUse.ServerName,
                 StringComparison.OrdinalIgnoreCase))) return;
-        servers.Add(DshComputerUse.BuildServerEntry(install, workspace, ComputerUseConsent));
+        if (!mcp.EnsureHttpListening()) return;
+        servers.Add(DshComputerUse.BuildRelayServerEntry(mcp.CuaUrl,
+            mcp.TokenFor(McpPolicy.PrimaryCaller)));
     }
 }

@@ -12,7 +12,8 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// MCP 桥（plan §4.6 / §4-10）：HTTP 监听与每请求调度已经移到 <c>Coax.AcpHost</c>，
 /// 本类只在桌面进程里跑命名管道服务，把宿主转发来的 JSON-RPC 请求分发到工具面。
-/// 四个端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/workers</c>、<c>/mcp/todo</c> 各自独立。
+/// 四个内置端点 <c>/mcp/tools</c>、<c>/mcp/context</c>、<c>/mcp/workers</c>、<c>/mcp/todo</c> 各自独立；
+/// <c>/mcp/cua</c> 由宿主直接中转 dsh-cua（按需启动配置经本类的管道请求实时获取）。
 ///
 /// 协议面：JSON-RPC 2.0 单发与批量；方法 <c>initialize</c>、<c>notifications/initialized</c>、
 /// <c>ping</c>、<c>tools/list</c>、<c>tools/call</c>。SSE 与鉴权仍在桌面侧按同一口径决定，
@@ -32,6 +33,8 @@ public sealed class McpBridge : IAsyncDisposable
     private CancellationTokenSource _cts = new();
     private NamedPipeServerStream? _pipeServer;
     private Process? _relay;
+    private readonly object _relayGate = new();
+    private int _port;
     private string _pipeName = "";
     private bool _running;
     private Task? _loop;
@@ -57,6 +60,18 @@ public sealed class McpBridge : IAsyncDisposable
 
     public string Url { get; private set; } = "";
 
+    /// <summary>dsh-cua HTTP 中转端点（宿主进程直接处理，按需拉起 dsh-cua 子进程）。</summary>
+    public const string CuaPath = "/mcp/cua";
+
+    /// <summary>dsh-cua 中转端点的完整 URL（HTTP 监听可用时才有意义）。</summary>
+    public string CuaUrl => Url + CuaPath;
+
+    /// <summary>
+    /// dsh-cua 按需启动配置来源：AcpHost 每次 tools/call 前通过命名管道实时请求，
+    /// 关闭 / 未探测到安装时返回错误原因。为空时中转端点报告不可用。
+    /// </summary>
+    public Func<DshCuaConfigResult>? CuaConfig { get; set; }
+
     /// <summary>tools/list 的可用性过滤（服务名, 工具名）=&gt; 是否广告；null = 全量。</summary>
     public Func<string, string, bool>? ToolFilter { get; set; }
 
@@ -78,6 +93,40 @@ public sealed class McpBridge : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 确认 HTTP 监听可用；宿主进程已退出或上次没起来时，沿用同一 port/pipe/token 重新拉起
+    /// （已有会话手上的 URL 与 Bearer 不变）。
+    /// </summary>
+    public bool EnsureHttpListening()
+    {
+        if (!_running) return false;
+        if (HttpListening) return true;
+        RestartRelay();
+        return HttpListening;
+    }
+
+    /// <summary>
+    /// 重启 MCP 监听宿主（沿用同一 port/pipe/token）：会结束宿主代为持有的 dsh-cua 子进程，
+    /// 下一次工具调用按最新设置重新按需拉起。
+    /// </summary>
+    public void RestartRelay()
+    {
+        if (!_running || _pipeName.Length == 0) return;
+        lock (_relayGate)
+        {
+            try { if (_relay is { HasExited: false }) _relay.Kill(entireProcessTree: true); }
+            catch (Exception) { /* 已退出 */ }
+            try { _relay?.WaitForExit(1500); } catch (Exception) { /* 已退出 */ }
+            try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
+            _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
+                line => _log?.Invoke(line));
+        }
+        WriteManifest();
+        _log?.Invoke(_relay is null
+            ? $"MCP 桥 {Url} 宿主重启失败：HTTP 监听不可用"
+            : $"MCP 桥 {Url} 监听进程={_relay.Id} 已重启");
+    }
+
     /// <summary>端点清单（url / token / pid / listenerPid / endpoints），供外部探针与 CLI 发现 MCP 服务。</summary>
     public static string ManifestPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp", "mcp.coax.json");
@@ -91,11 +140,14 @@ public sealed class McpBridge : IAsyncDisposable
             _cts.Dispose();
             _cts = new CancellationTokenSource();
         }
-        var port = FreePort();
-        Url = $"http://127.0.0.1:{port}";
+        _port = FreePort();
+        Url = $"http://127.0.0.1:{_port}";
         _pipeName = "coax-mcp-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N");
-        _relay = AcpHostTransport.StartMcpRelay(port, _pipeName, _token,
-            line => _log?.Invoke(line));
+        lock (_relayGate)
+        {
+            _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
+                line => _log?.Invoke(line));
+        }
         _running = true;
         _loop = Task.Run(() => PipeLoopAsync(_cts.Token));
         WriteManifest();
@@ -181,8 +233,8 @@ public sealed class McpBridge : IAsyncDisposable
     public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null,
         string caller = McpPolicy.PrimaryCaller)
     {
-        // 宿主缺失 / 已退出时端点没有 HTTP 监听：注入只会让 agent 反复握手失败。
-        if (!HttpListening)
+        // 宿主缺失 / 已退出时尝试原地重启；仍不可用时端点没有 HTTP 监听，注入只会让 agent 反复握手失败。
+        if (!EnsureHttpListening())
         {
             _log?.Invoke("MCP 端点未下发：HTTP 监听不可用（Coax.AcpHost 缺失或已退出）");
             return [];
@@ -230,10 +282,13 @@ public sealed class McpBridge : IAsyncDisposable
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _pipeServer?.Dispose(); } catch (Exception) { /* 已释放 */ }
         _pipeServer = null;
-        try { if (_relay is { HasExited: false }) _relay.Kill(entireProcessTree: true); }
-        catch (Exception) { /* 已退出 */ }
-        try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
-        _relay = null;
+        lock (_relayGate)
+        {
+            try { if (_relay is { HasExited: false }) _relay.Kill(entireProcessTree: true); }
+            catch (Exception) { /* 已退出 */ }
+            try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
+            _relay = null;
+        }
         RemoveManifestIfOurs();
         if (_loop is not null) await Task.WhenAny(_loop, Task.Delay(800)).ConfigureAwait(false);
     }
@@ -276,6 +331,11 @@ public sealed class McpBridge : IAsyncDisposable
                 var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
                 if (line is null) return;
                 var request = JsonNode.Parse(line) as JsonObject;
+                if ((string?)request?["coax"] == "cua.config")
+                {
+                    await writer.WriteLineAsync(BuildCuaConfigReply().ToJsonString()).ConfigureAwait(false);
+                    return;
+                }
                 var path = (string?)request?["path"] ?? "/";
                 var auth = (string?)request?["auth"];
                 var accept = (string?)request?["accept"] ?? "";
@@ -292,6 +352,26 @@ public sealed class McpBridge : IAsyncDisposable
         {
             _log?.Invoke("MCP 管道请求失败：" + ex.Message);
         }
+    }
+
+    /// <summary>回应 AcpHost 的「cua.config」请求：返回当前工作区的按需启动配置或不可用原因。</summary>
+    private JsonObject BuildCuaConfigReply()
+    {
+        var reply = new JsonObject { ["coax"] = "cua.config.result" };
+        DshCuaConfigResult? result;
+        try { result = CuaConfig?.Invoke(); }
+        catch (Exception ex) { result = DshCuaConfigResult.Fail("cua config failed: " + ex.Message); }
+        if (result?.Config is { } config)
+        {
+            reply["ok"] = true;
+            reply["config"] = config.ToJson();
+        }
+        else
+        {
+            reply["ok"] = false;
+            reply["error"] = result?.Error ?? "cua relay not configured";
+        }
+        return reply;
     }
 
     /// <summary>桌面侧处理一条已鉴权的 MCP 请求；HTTP 编解码与并发调度在宿主进程。</summary>
