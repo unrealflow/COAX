@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-18。目录按状态划分，114 篇文档：待实现 4 篇、已完成 90 篇、废弃 20 篇。
+> 最后整理：2026-12-18。目录按状态划分，116 篇文档：待实现 4 篇、已完成 92 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 90 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 92 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 20 |
 
 本目录另有：
@@ -31,10 +31,12 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（90）
+## 3. 已完成（92）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-18-todo-complete-status-gate.md` | `todo_complete` 状态闸门由白名单改黑名单：`Paused / Blocked / Failed` 可直接自报完成（仍需宿主证据复核），`Pending / Cancelled` 保持 `TODO_NOT_ACTIVE`，`Done` 仍返回 `alreadyDone`；不再要求目标是队列里唯一的 Running 项 | `build.ps1 -Dev -Fast` 0 warning / 0 error；按用户要求只编译不跑测试，四条回归用例记在文档 §4 待补 |
+| `done/2026-12-18-file-tree-git-decorations.md` | 文件面板 Git 装饰对齐 VS Code：文件名按语义着色 + 行尾单字母徽章（M/A/D/U/C）、目录按子孙聚合着色、筛选态同样装饰、SCM 写操作后自动刷新 | `probe.ps1 shot filetree -Full` 12/12（行级回读 fg：改 #ffd19a66 / 增 #ff73c991 / 删 #fff48771 / 常态 #ffcccccc；提交后徽章自动消失）；定向单测 21；build 0/0；外部终端 git 与真实冲突未覆盖 |
 | `done/2026-12-18-superagent-memory-and-primary-turn.md` | Super agent 只读 Grok memory-v2（`memory_list` / `memory_get` / `memory_search`，按工作区解析 `workspaces/<slug>-<hash8>`）；turn 作业「直接运行」改用激活会话最后一条回答、无会话喂默认正文；按 ChatACP 复核 turn 发送链路（完整正文、运行中跳过、lastRun、空回答占位、agent meta） | build 0/0；新增单测 16；全量 683 通过；`superagent` 探针 20/20；真实 COAX 记忆目录读取已用临时用例核实 |
 | `done/2026-12-17-superagent-automation-logs-config-read.md` | Super agent 补齐 `automation.logs`（跳过 / 失败原因 + 最近执行日志尾部）、`config.read`（cron.json / coax-channels.jsonc，密钥与 webhook 脱敏）；`@all` 作业的相对路径 script 返回 `AUTOMATION_BAD_SCRIPT_PATH`；工具面新增 `automation_get` / `automation_logs` / `config_read` / `todo_get` | build 0/0；Superagent 单测 195 |
 | `done/2026-12-17-superagent-todo-automation-capability.md` | Super agent 命令面补齐 TODO / Automation：`todo.get`、`todo.complete`（只认机器检查项）、`automation.get`、`automation.create` / `automation.edit` 扩参（precheck / task / script / input / reuseSession / missedRunGraceMinutes / runAgent / agentPrompt / agentTimeoutMs / channels），改目标用独立 `target`（@super 仅 cron、@all 仅 turn） | build 0/0；Superagent 单测 190；`superagent` 探针 20/20（新增 SA2d 真实注册表 create→get→edit→get→delete） |
