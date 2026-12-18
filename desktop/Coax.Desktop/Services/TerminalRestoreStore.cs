@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coax.Desktop.Services.Persistence;
 
 namespace Coax.Desktop.Services;
 
@@ -20,6 +21,9 @@ public sealed class TerminalRestoreEntry
 public sealed class TerminalRestoreState
 {
     public Dictionary<string, List<TerminalRestoreEntry>>? Workspaces { get; set; }
+
+    /// <summary>写盘代数（B1-4）：每次原子写回自增，用于锁内读改写校验。</summary>
+    public long Rev { get; set; }
 }
 
 /// <summary>
@@ -63,23 +67,30 @@ public static class TerminalRestoreStore
         return result;
     }
 
+    private static TerminalRestoreState Parse(string text) =>
+        JsonSerializer.Deserialize(text, TerminalRestoreJsonContext.Default.TerminalRestoreState)
+        ?? throw new JsonException("terminal restore root is null");
+
+    private static long GetRev(TerminalRestoreState state) => state.Rev;
+
+    private static string Serialize(TerminalRestoreState state, long rev)
+    {
+        state.Rev = rev;
+        return JsonSerializer.Serialize(state, TerminalRestoreJsonContext.Default.TerminalRestoreState);
+    }
+
+    private static void Log(string message) => System.Diagnostics.Trace.WriteLine(message);
+
     /// <summary>读取某工作区的原始条目（含 id，供按 id 匹配）。</summary>
     public static List<TerminalRestoreEntry> LoadEntries(string? workspace)
     {
         var key = LayoutStore.WorkspaceKey(workspace);
-        try
-        {
-            if (!File.Exists(StorePath)) return [];
-            var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState);
-            var workspaces = Canonical(state);
-            return workspaces.TryGetValue(key, out var entries) && entries is not null
-                ? entries
-                : [];
-        }
-        catch
-        {
-            return [];
-        }
+        var loaded = PersistStore.Load(StorePath, Parse, static () => new TerminalRestoreState(), Log);
+        if (loaded.Status != PersistLoadStatus.Ok) return [];
+        var workspaces = Canonical(loaded.Value);
+        return workspaces.TryGetValue(key, out var entries) && entries is not null
+            ? entries
+            : [];
     }
 
     /// <summary>
@@ -117,26 +128,23 @@ public static class TerminalRestoreStore
             entry.Id = id;
             try
             {
-                if (File.Exists(StorePath))
+                var key = LayoutStore.WorkspaceKey(workspace);
+                PersistStore.Mutate(StorePath, Parse, static () => new TerminalRestoreState(), state =>
                 {
-                    var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState)
-                                ?? new TerminalRestoreState();
-                    var key = LayoutStore.WorkspaceKey(workspace);
                     var workspaces = Canonical(state);
                     if (workspaces.TryGetValue(key, out var rows) && index < rows.Count &&
                         rows[index] is { } row && string.IsNullOrEmpty(row.Id))
                     {
                         row.Id = id;
                         state.Workspaces = workspaces;
-                        var tmp = StorePath + ".tmp";
-                        File.WriteAllText(tmp, JsonSerializer.Serialize(state, TerminalRestoreJsonContext.Default.TerminalRestoreState));
-                        File.Move(tmp, StorePath, overwrite: true);
                     }
-                }
+                    return state;
+                }, Serialize, GetRev, log: Log);
             }
-            catch
+            catch (Exception ex)
             {
-                // 迁移失败只影响下一次按位置回退，不影响本次恢复。
+                // 迁移失败只影响下一次按位置回退，不影响本次恢复；记录原因不再静默。
+                System.Diagnostics.Trace.WriteLine($"[terminal-restore] 旧 id 迁移写盘失败：{ex.Message}");
             }
         }
         return entry.Lines is { Count: > 0 } lines ? lines : [];
@@ -160,52 +168,40 @@ public static class TerminalRestoreStore
         IReadOnlyList<(string? Id, string Title, IReadOnlyList<string> Lines)> tabs)
     {
         var key = LayoutStore.WorkspaceKey(workspace);
-        TerminalRestoreState state;
         try
         {
-            state = File.Exists(StorePath)
-                ? JsonSerializer.Deserialize(File.ReadAllText(StorePath), TerminalRestoreJsonContext.Default.TerminalRestoreState)
-                  ?? new TerminalRestoreState()
-                : new TerminalRestoreState();
-        }
-        catch
-        {
-            state = new TerminalRestoreState();
-        }
-        state.Workspaces ??= new Dictionary<string, List<TerminalRestoreEntry>>(StringComparer.OrdinalIgnoreCase);
-        var workspaces = Canonical(state);
-        var existing = workspaces.TryGetValue(key, out var old) ? old : null;
+            PersistStore.Mutate(StorePath, Parse, static () => new TerminalRestoreState(), state =>
+            {
+                state.Workspaces ??= new Dictionary<string, List<TerminalRestoreEntry>>(StringComparer.OrdinalIgnoreCase);
+                var workspaces = Canonical(state);
+                var existing = workspaces.TryGetValue(key, out var old) ? old : null;
 
-        var entries = new List<TerminalRestoreEntry>(tabs.Count);
-        for (var i = 0; i < tabs.Count; i++)
-        {
-            var (id, title, lines) = tabs[i];
-            var kept = Trim(lines);
-            if (kept.Count == 0 && existing is not null && CarryOver(existing, id, i) is { } carried)
-            {
-                entries.Add(carried);
-                continue;
-            }
-            entries.Add(new TerminalRestoreEntry
-            {
-                Id = string.IsNullOrWhiteSpace(id) ? null : id,
-                Title = title,
-                Lines = kept.Count == 0 ? null : kept,
-            });
+                var entries = new List<TerminalRestoreEntry>(tabs.Count);
+                for (var i = 0; i < tabs.Count; i++)
+                {
+                    var (id, title, lines) = tabs[i];
+                    var kept = Trim(lines);
+                    if (kept.Count == 0 && existing is not null && CarryOver(existing, id, i) is { } carried)
+                    {
+                        entries.Add(carried);
+                        continue;
+                    }
+                    entries.Add(new TerminalRestoreEntry
+                    {
+                        Id = string.IsNullOrWhiteSpace(id) ? null : id,
+                        Title = title,
+                        Lines = kept.Count == 0 ? null : kept,
+                    });
+                }
+                workspaces[key] = entries;
+                state.Workspaces = workspaces;
+                return state;
+            }, Serialize, GetRev, log: Log);
         }
-        workspaces[key] = entries;
-        state.Workspaces = workspaces;
-        try
+        catch (Exception ex)
         {
-            var parent = Path.GetDirectoryName(StorePath);
-            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-            var tmp = StorePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(state, TerminalRestoreJsonContext.Default.TerminalRestoreState));
-            File.Move(tmp, StorePath, overwrite: true);
-        }
-        catch
-        {
-            // 配置目录不可写时恢复不持久化，运行不受影响。
+            // 配置目录不可写时恢复不持久化，运行不受影响；记录原因不再静默。
+            System.Diagnostics.Trace.WriteLine($"[terminal-restore] 写盘失败：{ex.GetType().Name} {ex.Message}");
         }
     }
 

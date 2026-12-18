@@ -331,17 +331,18 @@ public sealed class TaskRunner
         return AttachLog(new TaskRunResult(code == 0, code, merged, null, sw.ElapsedMilliseconds));
 
         // 自动化作业执行时落一份验证日志：飞书卡片脚注与事后排查都指向 last.log。
+        // B1-4-6：archive / last.log 走原子写，last.log 更新在进程内串行并持跨进程写锁。
         TaskRunResult AttachLog(TaskRunResult result)
         {
             if (string.IsNullOrWhiteSpace(options.LogLabel)) return result;
+            var dir = Path.Combine(_root, ".chatacp", "validation");
+            var last = Path.Combine(dir, "last.log");
             try
             {
-                var dir = Path.Combine(_root, ".chatacp", "validation");
                 Directory.CreateDirectory(dir);
                 var label = SanitizeLabel(options.LogLabel);
                 var stamp = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH-mm-ss-fff");
                 var archive = Path.Combine(dir, label + "-" + stamp + ".log");
-                var last = Path.Combine(dir, "last.log");
                 var body = result.Output.Length == 0
                     ? ""
                     : result.Output + (result.Output.EndsWith('\n') ? "" : "\n");
@@ -352,22 +353,45 @@ public sealed class TaskRunner
                            "\n[chatacp] exitCode=" + (result.ExitCode?.ToString() ?? "null") + "\n" +
                            (result.Error is null ? "" : "[chatacp] error: " + result.Error + "\n") +
                            "[chatacp] durationMs=" + result.DurationMs + "\n";
-                var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-                File.WriteAllText(archive, text, utf8);
-                File.WriteAllText(last, text, utf8);
+                AtomicFile.WriteAllText(archive, text);
+                lock (LastLogGate)
+                {
+                    using var _ = AtomicFile.Acquire(last, TimeSpan.FromSeconds(2));
+                    AtomicFile.WriteAllText(last, text);
+                }
                 return result with { LogPath = last };
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[tasks] 写入验证日志失败：{ex.GetType().Name}");
+                _log?.Invoke($"[tasks] 写入验证日志失败（{last}）：{ex.GetType().Name} {ex.Message}");
                 return result;
             }
         }
     }
 
+    // 进程内串行化 last.log 更新（跨进程由 AtomicFile.Acquire 兜底）。
+    private static readonly object LastLogGate = new();
+
+    /// <summary>受控输入目录治理上限（B1-4-6）：每工作区最多文件数 / 总字节数。</summary>
+    internal const int InputDirMaxFiles = 20;
+    internal const long InputDirMaxBytes = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// 脚本输入目录（B1-4-6）：<c>%LOCALAPPDATA%/Coax/validation-input/&lt;工作区哈希&gt;</c>，
+    /// 工作区哈希沿用 <see cref="BrowserCdp.WorkspaceKey"/>（SHA-256 前 16 位）。
+    /// </summary>
+    internal static string ResolveInputDir(string workspaceRoot, string? localAppData = null)
+    {
+        var baseDir = string.IsNullOrWhiteSpace(localAppData)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : localAppData;
+        if (string.IsNullOrWhiteSpace(baseDir)) baseDir = Path.GetTempPath();
+        return Path.Combine(baseDir, "Coax", "validation-input", BrowserCdp.WorkspaceKey(workspaceRoot));
+    }
+
     /// <summary>
     /// 脚本输入三路投递（对齐 ChatACP <c>taskRunner.ts</c>）：临时文件路径、字节数、小文本内联。
-    /// stdin 由调用方在进程启动后写入。
+    /// stdin 由调用方在进程启动后写入。输入文件落工作区外的受控目录，写后 best-effort 清理最旧文件。
     /// </summary>
     private void PrepareInput(TaskRunOptions options, ProcessStartInfo psi)
     {
@@ -376,18 +400,53 @@ public sealed class TaskRunner
         psi.Environment["CHATACP_PRIMARY_OUTPUT_BYTES"] = bytes.ToString();
         try
         {
-            var dir = Path.Combine(_root, ".chatacp", "validation");
+            var dir = ResolveInputDir(_root);
             Directory.CreateDirectory(dir);
             var label = SanitizeLabel(options.InputLabel);
             var path = Path.Combine(dir, $"primary-input-{label}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt");
-            File.WriteAllText(path, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            AtomicFile.WriteAllText(path, text);
             psi.Environment["CHATACP_PRIMARY_OUTPUT_FILE"] = path;
             if (bytes <= InlineInputMaxBytes) psi.Environment["CHATACP_PRIMARY_OUTPUT"] = text;
+            CleanupInputDir(dir);
         }
         catch (Exception ex)
         {
             // 文件写失败仍允许 stdin 送达，与 ChatACP 一致。
             psi.Environment["CHATACP_PRIMARY_OUTPUT_ERROR"] = ex.Message;
+        }
+    }
+
+    private static void CleanupInputDir(string dir)
+    {
+        try
+        {
+            var files = new DirectoryInfo(dir).GetFiles("primary-input-*.txt");
+            Array.Sort(files, static (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            var count = files.Length;
+            long total = 0;
+            foreach (var file in files)
+            {
+                try { total += file.Length; } catch { /* 文件可能已被并发清理 */ }
+            }
+            foreach (var file in files)
+            {
+                if (count <= InputDirMaxFiles && total <= InputDirMaxBytes) break;
+                try
+                {
+                    var length = file.Length;
+                    file.Delete();
+                    count--;
+                    total -= length;
+                }
+                catch
+                {
+                    // best-effort：单个文件删不掉不拦执行
+                }
+            }
+        }
+        catch
+        {
+            // best-effort：清理异常不拦执行
         }
     }
 

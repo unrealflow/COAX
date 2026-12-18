@@ -112,8 +112,8 @@ public sealed class SuperagentDispatchQueue
     /// <summary><c>agents.json</c> 的 <c>superagent.dispatch*</c> 段（每次重读，缺字段用默认值）。</summary>
     public static DispatchSettings ReadSettings()
     {
-        SharedConfig? config = null;
-        try { config = SharedConfig.Agents; }
+        SharedConfig.ReadOnlyConfig? config = null;
+        try { config = SharedConfig.AgentsReadOnly; }
         catch (Exception) { /* 读不到配置按默认：10 分钟、要求用户离开 */ }
         var minutes = Math.Clamp(config?.GetInt(SuperagentSettings.Section, "dispatchIdleMinutes") ?? DefaultIdleMinutes,
             1, 240);

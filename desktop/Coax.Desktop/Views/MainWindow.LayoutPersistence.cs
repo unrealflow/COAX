@@ -171,9 +171,19 @@ public partial class MainWindow : Window
         TraceLayout($"save caller={caller} persist={persist} cwd={_vm.Cwd} " +
                     $"side={_sidebarWidth:0.#} details={_detailsWidth:0.#} " +
                     $"open={_vm.DetailsOpen} tab={_vm.DetailsTab}");
-        if (persist) LayoutStore.Save(_layout);
+        if (persist) TryPersistLayout();
         else ScheduleLayoutSave();
         _layoutSaveCount++;
+    }
+
+    /// <summary>B1-4：布局写盘失败不再静默吞掉，记录可读原因后继续运行。</summary>
+    private void TryPersistLayout()
+    {
+        try { LayoutStore.Save(_layout); }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[layout] 保存失败：{ex.GetType().Name} {ex.Message}");
+        }
     }
 
     /// <summary>布局落盘次数（探针用：打开文件 / 拖动这类高频路径不该每次同步写 JSON）。</summary>
@@ -200,7 +210,7 @@ public partial class MainWindow : Window
             _layoutSaveScheduled = false;
             // 期间可能已进入退出流程：那时由 OnClosing 的同步 SaveLayout 负责。
             if (_shutdownStarted) return;
-            LayoutStore.Save(_layout);
+            TryPersistLayout();
         }, DispatcherPriority.Background);
     }
 

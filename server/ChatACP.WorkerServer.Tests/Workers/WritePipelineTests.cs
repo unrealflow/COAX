@@ -227,4 +227,81 @@ public class WritePipelineTests : IDisposable
         var absKey = WritePipeline.DirtyCompareKey(@"C:\other\B.cs", _root);
         Assert.Equal("c:/other/b.cs", absKey);
     }
+
+    [Fact]
+    public async Task AtomicWrite_Failure_Keeps_Old_Content_And_Cleans_Temp()
+    {
+        var rel = "atomic.txt";
+        var abs = Path.Combine(_root, rel);
+        await File.WriteAllTextAsync(abs, "old");
+        _store.Set(abs, "old");
+        try
+        {
+            ChatACP.WorkerServer.Core.Fs.AtomicFile.BeforeMoveAttemptForTest =
+                _ => throw new IOException("injected move failure");
+            var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+                WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "new")));
+            Assert.Equal(ErrorCodes.WriteFailed, err.Code);
+            Assert.Contains("injected", err.Message);
+        }
+        finally
+        {
+            ChatACP.WorkerServer.Core.Fs.AtomicFile.BeforeMoveAttemptForTest = null;
+        }
+        Assert.Equal("old", File.ReadAllText(abs));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp-*"));
+    }
+
+    [Fact]
+    public async Task Readback_Mismatch_Throws_WriteVerifyFailed()
+    {
+        var rel = "tampered.txt";
+        try
+        {
+            // 换名成功后模拟非协作写入者把目标改坏：回读校验必须失败。
+            ChatACP.WorkerServer.Core.Fs.AtomicFile.AfterWriteForTest = path => File.WriteAllText(path, "tampered");
+            var err = await Assert.ThrowsAsync<WorkerServerException>(() =>
+                WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, "expected")));
+            Assert.Equal(ErrorCodes.WriteVerifyFailed, err.Code);
+        }
+        finally
+        {
+            ChatACP.WorkerServer.Core.Fs.AtomicFile.AfterWriteForTest = null;
+        }
+    }
+
+    [Fact]
+    public async Task LargeFile_Uses_Hash_Verify_Path_And_Writes_Intact()
+    {
+        var rel = "large.txt";
+        var content = new string('a', 8 * 1024 * 1024 + 1024);
+        var abs = await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, content));
+        Assert.Equal(content.Length, new FileInfo(abs).Length);
+        Assert.Equal(content, File.ReadAllText(abs));
+        Assert.Equal(content, _store.Get(abs));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp-*"));
+    }
+
+    [Fact]
+    public async Task LargeFile_Encoding_Detection_Uses_Sampled_HeadAndTail()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gb = System.Text.Encoding.GetEncoding(54936,
+            System.Text.EncoderFallback.ExceptionFallback, System.Text.DecoderFallback.ExceptionFallback);
+        var rel = "large-gbk.txt";
+        var abs = Path.Combine(_root, rel);
+        var head = gb.GetBytes("第一行中文内容\r\n");
+        var pad = Enumerable.Repeat((byte)'x', 200_000).ToArray();
+        var original = head.Concat(pad).Concat(head).ToArray();
+        await File.WriteAllBytesAsync(abs, original);
+        _store.Set(abs, ChatACP.WorkerServer.Core.Text.TextCodec.Decode(original).Text);
+
+        var content = "新内容中文\r\n" + new string('y', 4096) + "\r\n";
+        await WritePipeline.WriteAsync(Req(WorkerDutyId.Developer, rel, content.Replace("\r\n", "\n")));
+        var raw = await File.ReadAllBytesAsync(abs);
+        var text = gb.GetString(raw);
+        Assert.Contains("新内容中文", text);
+        Assert.Contains("\r\n", text);
+        Assert.Contains('\uFFFD', System.Text.Encoding.UTF8.GetString(raw));
+    }
 }

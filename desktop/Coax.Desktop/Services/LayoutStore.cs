@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
+using Coax.Desktop.Services.Persistence;
 
 namespace Coax.Desktop.Services;
 
@@ -35,6 +37,9 @@ public sealed class LayoutState
     public int? WindowY { get; set; }
 
     public bool Maximized { get; set; }
+
+    /// <summary>写盘代数（B1-4）：每次原子写回自增，用于锁内读改写校验。</summary>
+    public long Rev { get; set; }
 
     /// <summary>文件面板左列（资源管理器树）的宽度。</summary>
     public double FileTreeWidth { get; set; } = 280;
@@ -128,8 +133,10 @@ public static class LayoutStore
     public static string StorePath => Path.Combine(ThemePackService.ChatAcpHome, "coax-layout.json");
 
     /// <summary>
-    /// 工作区键：归一到真实绝对路径（8.3 短名展开成长名、去掉末尾分隔符）。
+    /// 工作区键：归一到绝对路径并去掉末尾分隔符。
     /// 同一个目录的不同写法必须落进同一项，否则切过去时读不到自己的右栏状态。
+    /// 注：注释里原写的「8.3 短名展开成长名」实现上并未做（只 GetFullPath），
+    /// 归一变更会导致既有布局键失配并丢失，因此本批仅修正注释、不改行为。
     /// </summary>
     public static string WorkspaceKey(string? cwd)
     {
@@ -144,41 +151,34 @@ public static class LayoutStore
         }
     }
 
-    /// <summary>上次读取时文件不可解析：本次运行按默认布局启动，并且不回写（保留原文件）。</summary>
+    /// <summary>上次读取时文件不可解析：仅作诊断记录；损坏文件已隔离，本次运行允许重建写回（B1-4）。</summary>
     public static bool WasCorrupt { get; private set; }
+
+    private static LayoutState Parse(string text)
+    {
+        var state = JsonSerializer.Deserialize(text, LayoutJsonContext.Default.LayoutState)
+                    ?? throw new JsonException("layout root is null");
+        return Normalize(state);
+    }
 
     public static LayoutState Load()
     {
-        WasCorrupt = false;
-        try
-        {
-            if (!File.Exists(StorePath)) return new LayoutState();
-            var state = JsonSerializer.Deserialize(File.ReadAllText(StorePath), LayoutJsonContext.Default.LayoutState);
-            return Normalize(state ?? new LayoutState());
-        }
-        catch
-        {
-            // 坏文件只影响下一次启动的布局；保留原文件供用户/排查读取，本次运行不覆盖。
-            WasCorrupt = true;
-            return new LayoutState();
-        }
+        var loaded = PersistStore.Load(StorePath, Parse, static () => new LayoutState(),
+            message => System.Diagnostics.Trace.WriteLine(message));
+        WasCorrupt = loaded.Status == PersistLoadStatus.Corrupt;
+        return loaded.Value;
     }
 
     public static void Save(LayoutState state)
     {
-        if (WasCorrupt) return;
-        try
-        {
-            var parent = Path.GetDirectoryName(StorePath);
-            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-            var tmp = StorePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(Normalize(state), LayoutJsonContext.Default.LayoutState));
-            File.Move(tmp, StorePath, overwrite: true);
-        }
-        catch
-        {
-            // 配置目录不可写时布局不持久化，运行不受影响。
-        }
+        PersistStore.Replace(StorePath, Parse, static () => new LayoutState(), state,
+            static (value, rev) =>
+            {
+                value.Rev = rev;
+                return JsonSerializer.Serialize(Normalize(value), LayoutJsonContext.Default.LayoutState);
+            },
+            static value => value.Rev,
+            message => System.Diagnostics.Trace.WriteLine(message));
     }
 
     private static LayoutState Normalize(LayoutState state)

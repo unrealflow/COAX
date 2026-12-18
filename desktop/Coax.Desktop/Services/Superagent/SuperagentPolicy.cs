@@ -20,8 +20,8 @@ public static class SuperagentPolicy
     /// <summary>读一次配置；缺字段用默认值（enabled=true；model 缺失返回 null，由调用方回落目录首项）。</summary>
     public static SuperagentSettings Read()
     {
-        SharedConfig? config = null;
-        try { config = SharedConfig.Agents; }
+        SharedConfig.ReadOnlyConfig? config = null;
+        try { config = SharedConfig.AgentsReadOnly; }
         catch (Exception) { /* 读不到配置就按默认；模型缺失时会话仍可见、输入禁用 */ }
         if (config is null) return SuperagentSettings.Default;
         return new SuperagentSettings(

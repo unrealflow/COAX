@@ -23,7 +23,7 @@ public sealed record ValidationSettings(
 
     public static ValidationSettings Load()
     {
-        var cfg = SharedConfig.Agents;
+        var cfg = SharedConfig.AgentsReadOnly;
         var source = cfg.GetString("validation", "source")?.Trim().ToLowerInvariant();
         return new ValidationSettings(
             cfg.GetBool("validation", "enabled") ?? false,

@@ -800,6 +800,122 @@ public sealed class GrokTranscriptLogTests
         }
     }
 
+    [Fact]
+    public async Task Sidecar_Header_IsV2_WithCrc_And_TamperedCrc_Rebuilds()
+    {
+        var fixture = Fixture(Enumerable.Range(0, 150).Select(i => Line($"c{i}")).ToList());
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+            await log.EnsureIndexedAsync();
+
+            var dir = Path.GetDirectoryName(fixture.File)!;
+            var sidecar = Path.Combine(dir, "updates.idx");
+            var lines = File.ReadAllLines(sidecar);
+            Assert.StartsWith("coax-idx 2 ", lines[0]);
+            Assert.Contains("crc=", lines[0]);
+
+            // 头部校验值改错（锚点主体仍合法）：加载时 CRC 不匹配 → 从源重建，锚点一致。
+            var badHeader = System.Text.RegularExpressions.Regex.Replace(lines[0], "crc=[0-9a-f]{8}", "crc=00000000");
+            Assert.NotEqual(lines[0], badHeader);
+            File.WriteAllLines(sidecar, new[] { badHeader }.Concat(lines.Skip(1)).ToArray());
+
+            var reopened = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(reopened);
+            await reopened!.IndexReady;
+            await reopened.EnsureIndexedAsync();
+            Assert.Equal(150, reopened.IndexedLines);
+            Assert.Equal(log.IndexAnchors, reopened.IndexAnchors.ToList());
+            Assert.StartsWith("coax-idx 2 ", File.ReadAllLines(sidecar)[0]);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp-*"));
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
+    [Fact]
+    public async Task Sidecar_V1_Header_Loads_And_Upgrades_ToV2()
+    {
+        var fixture = Fixture(Enumerable.Range(0, 150).Select(i => Line($"c{i}")).ToList());
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+            await log.EnsureIndexedAsync();
+
+            var dir = Path.GetDirectoryName(fixture.File)!;
+            var sidecar = Path.Combine(dir, "updates.idx");
+            var lines = File.ReadAllLines(sidecar);
+            var header = lines[0];
+            var crcIndex = header.IndexOf(" crc=", StringComparison.Ordinal);
+            Assert.True(crcIndex > "coax-idx 2 ".Length);
+            var v1Header = "coax-idx 1 " + header["coax-idx 2 ".Length..crcIndex];
+            File.WriteAllLines(sidecar, new[] { v1Header }.Concat(lines.Skip(1)).ToArray());
+
+            var reopened = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(reopened);
+            await reopened!.IndexReady;
+            await reopened.EnsureIndexedAsync();
+            Assert.Equal(150, reopened.IndexedLines);
+            Assert.Equal(log.IndexAnchors, reopened.IndexAnchors.ToList());
+
+            // 读取 v1 后整份原子升级为 v2 头（带 crc）。
+            var upgraded = File.ReadAllLines(sidecar);
+            Assert.StartsWith("coax-idx 2 ", upgraded[0]);
+            Assert.Contains("crc=", upgraded[0]);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp-*"));
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
+    [Fact]
+    public async Task Sidecar_Truncated_File_Rebuilds_And_Stays_Consistent()
+    {
+        var fixture = Fixture(Enumerable.Range(0, 150).Select(i => Line($"c{i}")).ToList());
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+            await log.EnsureIndexedAsync();
+
+            var dir = Path.GetDirectoryName(fixture.File)!;
+            var sidecar = Path.Combine(dir, "updates.idx");
+            var raw = File.ReadAllBytes(sidecar);
+            File.WriteAllBytes(sidecar, raw[..Math.Min(25, raw.Length)]);
+
+            var recovered = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(recovered);
+            await recovered!.IndexReady;
+            await recovered.EnsureIndexedAsync();
+            Assert.Equal(150, recovered.IndexedLines);
+            Assert.Equal(log.IndexAnchors, recovered.IndexAnchors.ToList());
+            Assert.StartsWith("coax-idx 2 ", File.ReadAllLines(sidecar)[0]);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp-*"));
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
     private static (string Home, string SessionId, string File) Fixture(IReadOnlyList<string> lines)
     {
         var home = Path.Combine(Path.GetTempPath(), "coax-transcript-" + Guid.NewGuid().ToString("N"));

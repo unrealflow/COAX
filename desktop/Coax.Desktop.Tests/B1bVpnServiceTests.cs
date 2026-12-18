@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services;
+using Coax.Desktop.ViewModels;
 using Xunit;
 
 namespace Coax.Desktop.Tests;
@@ -172,5 +174,95 @@ public sealed class B1bVpnServiceTests : IDisposable
     public void Sha256_Validation_Requires_64_Hex_Chars(string? value, bool expected)
     {
         Assert.Equal(expected, VpnService.IsValidSha256(value, out _));
+    }
+
+    [Fact]
+    public async Task Panel_SaveCorePolicy_Writes_Whitelist_And_Sha_To_AgentsJson()
+    {
+        var home = Path.Combine(_root, "home");
+        Directory.CreateDirectory(home);
+        var previous = Environment.GetEnvironmentVariable("CHATACP_HOME");
+        Environment.SetEnvironmentVariable("CHATACP_HOME", home);
+        try
+        {
+            File.WriteAllText(Path.Combine(home, "agents.json"),
+                "{\"vpn\":{\"subscriptionUrl\":\"https://sub.example/x\"}}", new UTF8Encoding(false));
+            var dataDir = Path.Combine(_root, "vpn-data");
+            await using var service = new VpnService(_root, null, dataDir);
+            var vm = new VpnPanelViewModel(service);
+            vm.ReleaseResources();
+            vm.CoreAllowedHostsText = "cdn.example.com, example.com";
+            vm.CoreSha256 = new string('a', 64);
+            vm.SaveCorePolicyCommand.Execute(null);
+            Assert.Equal("已保存", vm.CorePolicyStatus);
+
+            var cfg = VpnService.ReadConfigForTest();
+            Assert.Equal(["cdn.example.com", "example.com"], cfg.CoreAllowedHosts);
+            Assert.Equal(new string('a', 64), cfg.CoreSha256);
+
+            var disk = JsonNode.Parse(File.ReadAllText(Path.Combine(home, "agents.json")))!.AsObject();
+            Assert.Equal("https://sub.example/x", disk["vpn"]!["subscriptionUrl"]!.GetValue<string>());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CHATACP_HOME", previous);
+        }
+    }
+
+    [Fact]
+    public async Task Panel_SaveCorePolicy_Failure_Shows_SaveFailureText()
+    {
+        var home = Path.Combine(_root, "home-fail");
+        Directory.CreateDirectory(home);
+        // 目录占住 agents.json：Save 换名失败 → 状态含 SaveFailureText。
+        Directory.CreateDirectory(Path.Combine(home, "agents.json"));
+        var previous = Environment.GetEnvironmentVariable("CHATACP_HOME");
+        Environment.SetEnvironmentVariable("CHATACP_HOME", home);
+        try
+        {
+            var dataDir = Path.Combine(_root, "vpn-data-fail");
+            await using var service = new VpnService(_root, null, dataDir);
+            var vm = new VpnPanelViewModel(service);
+            vm.ReleaseResources();
+            vm.CoreAllowedHostsText = "example.com";
+            vm.SaveCorePolicyCommand.Execute(null);
+            Assert.StartsWith("保存失败：", vm.CorePolicyStatus);
+            Assert.Contains("写入失败", vm.CorePolicyStatus);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CHATACP_HOME", previous);
+        }
+    }
+
+    [Fact]
+    public async Task Panel_ErrorText_Maps_Core_Errors_To_Actionable_Text()
+    {
+        var home = Path.Combine(_root, "home-err");
+        Directory.CreateDirectory(home);
+        var previous = Environment.GetEnvironmentVariable("CHATACP_HOME");
+        Environment.SetEnvironmentVariable("CHATACP_HOME", home);
+        try
+        {
+            var dataDir = Path.Combine(_root, "vpn-data-err");
+            await using var service = new VpnService(_root, null, dataDir);
+            var vm = new VpnPanelViewModel(service);
+            vm.ReleaseResources();
+
+            vm.Status = vm.Status with { Error = "core-host-not-allowed" };
+            Assert.Contains("vpn.coreAllowedHosts", vm.ErrorText);
+            Assert.Contains("保存核心策略", vm.ErrorText);
+
+            vm.Status = vm.Status with { Error = "core-hash-missing" };
+            Assert.Contains("vpn.coreSha256", vm.ErrorText);
+            Assert.Contains("保存核心策略", vm.ErrorText);
+
+            vm.Status = vm.Status with { Error = "core-download-failed" };
+            Assert.Contains("先停止", vm.ErrorText);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CHATACP_HOME", previous);
+        }
     }
 }

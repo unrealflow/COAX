@@ -455,6 +455,9 @@ public static class FeishuCard
     /// <summary>单测钩子：替代真实进程执行，参数为已构造好的启动信息。</summary>
     internal static Func<ProcessStartInfo, (bool Ok, string Stdout, string Stderr)>? RunnerForTest { get; set; }
 
+    /// <summary>P2-10：shim 入口解析正则超时（与 HostToolBridge.RegexMatchTimeout 同值 2 s；测试可缩短）。</summary>
+    internal static TimeSpan ShimRegexTimeout { get; set; } = TimeSpan.FromSeconds(2);
+
     /// <summary>
     /// 解析 lark-cli 的真实入口并构造启动信息（不经 cmd.exe，也不读取 COMSPEC）：
     /// PATH 上的 <c>lark-cli.exe</c> 直接执行；<c>.cmd</c> / <c>.bat</c> npm shim
@@ -538,22 +541,30 @@ public static class FeishuCard
                        .Replace("%dp0%", expanded, StringComparison.OrdinalIgnoreCase);
         }
         const string pattern = @"(?<q>""[^""]*node_modules[^""]+?\.(?:c?js|mjs)"")|(?<u>[^\s""']*node_modules[^\s""']+?\.(?:c?js|mjs))";
-        foreach (Match m in Regex.Matches(text, pattern, RegexOptions.IgnoreCase))
+        try
         {
-            var raw = m.Groups["q"].Success
-                ? m.Groups["q"].Value.Trim('"')
-                : m.Groups["u"].Value.Trim();
-            if (raw.StartsWith('%')) continue;
-            var candidate = raw.Replace('/', Path.DirectorySeparatorChar);
-            if (!Path.IsPathRooted(candidate)) candidate = Path.Combine(dir, candidate);
-            try
+            foreach (Match m in Regex.Matches(text, pattern, RegexOptions.IgnoreCase, ShimRegexTimeout))
             {
-                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                var raw = m.Groups["q"].Success
+                    ? m.Groups["q"].Value.Trim('"')
+                    : m.Groups["u"].Value.Trim();
+                if (raw.StartsWith('%')) continue;
+                var candidate = raw.Replace('/', Path.DirectorySeparatorChar);
+                if (!Path.IsPathRooted(candidate)) candidate = Path.Combine(dir, candidate);
+                try
+                {
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                }
+                catch (Exception)
+                {
+                    // 非法路径跳过
+                }
             }
-            catch (Exception)
-            {
-                // 非法路径跳过
-            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // P2-10：shim 文本病态导致正则超时按解析失败处理（上层抛 InvalidOperationException）。
+            return null;
         }
         return null;
     }

@@ -38,7 +38,7 @@ public sealed class WebSearch
         {
             return Error("search-config",
                 "search: no API key configured. Set the top-level \"search\".apiKey in " +
-                SharedConfig.Agents.FilePath + ".");
+                SharedConfig.AgentsReadOnly.FilePath + ".");
         }
 
         var query = (Json.StrOf(args, "query") ?? "").Trim();
@@ -150,7 +150,7 @@ public sealed class WebSearch
     {
         public static Config Read()
         {
-            var cfg = SharedConfig.Agents;
+            var cfg = SharedConfig.AgentsReadOnly;
             var baseUrl = cfg.GetString("search", "baseUrl")?.Trim() is { Length: > 0 } b ? b : DefaultBaseUrl;
             var count = cfg.GetInt("search", "count") is { } c && c >= 1 ? Math.Min(c, 50) : DefaultCount;
             var timeout = cfg.GetInt("search", "timeoutMs") is { } t && t >= 1000 ? t : DefaultTimeoutMs;

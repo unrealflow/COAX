@@ -261,6 +261,7 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void ReloadAgents()
     {
+        SharedConfig.InvalidateAgentsCache();
         InitAgents();
         LoadAgentConfigs();
         AddLog($"已重新读取 agent 预设（{_agentsConfig.FilePath}）", "agent");

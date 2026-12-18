@@ -35,8 +35,8 @@ public static class TodoPolicy
     /// <summary>读一次配置；缺字段用默认值，非法值夹到范围内的边界。</summary>
     public static TodoSettings Read()
     {
-        SharedConfig? config = null;
-        try { config = SharedConfig.Agents; }
+        SharedConfig.ReadOnlyConfig? config = null;
+        try { config = SharedConfig.AgentsReadOnly; }
         catch (Exception) { /* 读不到配置就按默认值，自动驾驶保持关闭 */ }
         if (config is null) return TodoSettings.Default;
 

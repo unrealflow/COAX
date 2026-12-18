@@ -181,15 +181,17 @@ public sealed class VpnService : IAsyncDisposable
     private string LatestSubPath => Path.Combine(SubsDir, "latest.yaml");
 
     /// <summary>vpn 块只读视图；每次现读盘，面板改完配置无需重启。</summary>
-    private sealed record VpnConfig(bool Enabled, string? SubscriptionUrl, int MixedPort, string ExternalController,
+    internal sealed record VpnConfig(bool Enabled, string? SubscriptionUrl, int MixedPort, string ExternalController,
         bool AutoStart, int RefreshIntervalHours, string Mode, string Secret,
         IReadOnlyList<string> CoreAllowedHosts, string? CoreSha256);
+
+    internal static VpnConfig ReadConfigForTest() => ReadConfig();
 
     private static VpnConfig ReadConfig()
     {
         try
         {
-            var c = SharedConfig.Agents;
+            var c = SharedConfig.AgentsReadOnly;
             var port = c.GetInt("vpn", "mixedPort") ?? 7890;
             var hours = c.GetInt("vpn", "refreshIntervalHours") ?? 0;
             var controller = (c.GetString("vpn", "externalController") ?? "").Trim();

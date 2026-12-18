@@ -62,7 +62,9 @@ public sealed record SuperagentSnapshot(
     IReadOnlyList<SuperagentCompaction> Compactions,
     string? AgentSessionJson,
     /// <summary>序列化这份 agent session 时使用的模型 Key（旧 schema 为 null）：换模型后不还原。</summary>
-    string? AgentSessionModel = null);
+    string? AgentSessionModel = null,
+    /// <summary>读取时文件损坏（已隔离，本次返回空；调用方 / 日志可见，B1-4）。</summary>
+    bool IsCorrupt = false);
 
 /// <summary>
 /// Super 全局会话的本地存储（设计文档 §3.5）：<c>%LOCALAPPDATA%\Coax\superagent\</c>。
@@ -78,6 +80,7 @@ public sealed class SuperagentStore
 
     private static readonly object Gate = new();
 
+    private readonly HashSet<string> _quarantinedOnce = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _readTurnsPath;
     private readonly string _statePath;
 
@@ -104,25 +107,56 @@ public sealed class SuperagentStore
     /// <summary>读回回合、压缩摘要与 agent session 状态（schema v2 没有后两者时按空处理）。</summary>
     public SuperagentSnapshot LoadSnapshot()
     {
+        var text = ReadTextOrNull(_readTurnsPath);
+        if (text is null)
+            return new SuperagentSnapshot([], [], null);
+        if (string.IsNullOrWhiteSpace(text))
+            return new SuperagentSnapshot([], [], null);
         try
         {
-            if (!File.Exists(_readTurnsPath)) return new SuperagentSnapshot([], [], null);
-            var text = File.ReadAllText(_readTurnsPath, new UTF8Encoding(false));
-            if (string.IsNullOrWhiteSpace(text)) return new SuperagentSnapshot([], [], null);
             var root = JsonNode.Parse(text) as JsonObject;
-            if (root is null) return new SuperagentSnapshot([], [], null);
+            if (root is null)
+            {
+                QuarantineOnce(_readTurnsPath);
+                return new SuperagentSnapshot([], [], null, null, IsCorrupt: true);
+            }
             return new SuperagentSnapshot(
                 ReadTurns(root["turns"] as JsonArray),
                 ReadCompactions(root["compactions"] as JsonArray),
                 Str(root, "agentSession"),
                 Str(root, "agentSessionModel"));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            AtomicFile.TryQuarantine(_readTurnsPath);
-            return new SuperagentSnapshot([], [], null);
+            QuarantineOnce(_readTurnsPath);
+            System.Diagnostics.Trace.WriteLine($"[superagent-store] session.json 损坏：{ex.Message}");
+            return new SuperagentSnapshot([], [], null, null, IsCorrupt: true);
         }
     }
+
+    private static string? ReadTextOrNull(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path, new UTF8Encoding(false)) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>同一路径在本次运行只隔离一次，避免每次读取都重复生成隔离副本（B1-4）。</summary>
+    private void QuarantineOnce(string path)
+    {
+        if (!_quarantinedOnce.Add(path)) return;
+        var quarantined = AtomicFile.TryQuarantine(path);
+        if (quarantined is not null)
+            System.Diagnostics.Trace.WriteLine($"[superagent-store] 损坏文件已隔离 {path} → {quarantined}");
+    }
+
+    private static long ReadRev(JsonObject? root) =>
+        root is not null && root["__rev"] is JsonValue value && value.TryGetValue<long>(out var rev) ? rev : 0;
 
     private static List<SuperagentTurn> ReadTurns(JsonArray? array)
     {
@@ -198,8 +232,12 @@ public sealed class SuperagentStore
     /// <summary>写回合列表（调用方已按预算裁剪；这里再兜一次按预算截断），保留已有摘要与 agent 状态。</summary>
     public void SaveTurns(IReadOnlyList<SuperagentTurn> turns)
     {
-        var snapshot = LoadSnapshot();
-        SaveSession(turns, snapshot.Compactions, snapshot.AgentSessionJson, snapshot.AgentSessionModel);
+        // B1-4：读改写与写入在同一把锁内完成，避免 SaveTurns 与 SaveSession 互相覆盖摘要 / agent 状态。
+        lock (Gate)
+        {
+            var snapshot = LoadSnapshot();
+            SaveSession(turns, snapshot.Compactions, snapshot.AgentSessionJson, snapshot.AgentSessionModel);
+        }
     }
 
     /// <summary>写完整会话（schema v3）：回合、压缩摘要与 MAF agent session 序列化 JSON。</summary>
@@ -231,16 +269,34 @@ public sealed class SuperagentStore
                 ["segments"] = WriteSegments(turn.Segments),
             });
         }
-        var root = new JsonObject
+        lock (Gate)
         {
-            ["v"] = SchemaVersion,
-            ["updatedAt"] = DateTimeOffset.UtcNow.ToString("O"),
-            ["turns"] = array,
-            ["compactions"] = WriteCompactions(compactions ?? []),
-            ["agentSession"] = agentSessionJson,
-            ["agentSessionModel"] = agentSessionJson is null ? null : agentSessionModel,
-        };
-        lock (Gate) AtomicFile.WriteAllText(_readTurnsPath, root.ToJsonString(WriteOptions));
+            long rev = 0;
+            try
+            {
+                if (File.Exists(_readTurnsPath))
+                {
+                    var existing = JsonNode.Parse(File.ReadAllText(_readTurnsPath, new UTF8Encoding(false))) as JsonObject;
+                    rev = ReadRev(existing);
+                }
+            }
+            catch (Exception)
+            {
+                QuarantineOnce(_readTurnsPath);
+                rev = 0;
+            }
+            var root = new JsonObject
+            {
+                ["v"] = SchemaVersion,
+                ["__rev"] = rev + 1,
+                ["updatedAt"] = DateTimeOffset.UtcNow.ToString("O"),
+                ["turns"] = array,
+                ["compactions"] = WriteCompactions(compactions ?? []),
+                ["agentSession"] = agentSessionJson,
+                ["agentSessionModel"] = agentSessionJson is null ? null : agentSessionModel,
+            };
+            AtomicFile.WriteAllText(_readTurnsPath, root.ToJsonString(WriteOptions));
+        }
     }
 
     /// <summary>按 <see cref="SessionMemoryBudget"/> 口径保留最近若干回合（从尾部往前累加）。</summary>
@@ -296,9 +352,20 @@ public sealed class SuperagentStore
             var keys = ReadState();
             if (!keys.Contains(key)) keys.Add(key);
             if (keys.Count > MaxNoticeKeys) keys.RemoveRange(0, keys.Count - MaxNoticeKeys);
+            long rev = 0;
+            try
+            {
+                if (File.Exists(_statePath))
+                    rev = ReadRev(JsonNode.Parse(File.ReadAllText(_statePath, new UTF8Encoding(false))) as JsonObject);
+            }
+            catch (Exception)
+            {
+                rev = 0;
+            }
             var root = new JsonObject
             {
                 ["v"] = SchemaVersion,
+                ["__rev"] = rev + 1,
                 ["notices"] = new JsonArray(keys.Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
             };
             AtomicFile.WriteAllText(_statePath, root.ToJsonString(WriteOptions));
@@ -317,9 +384,10 @@ public sealed class SuperagentStore
                 .Select(s => s!)
                 .ToList();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            AtomicFile.TryQuarantine(_statePath);
+            QuarantineOnce(_statePath);
+            System.Diagnostics.Trace.WriteLine($"[superagent-store] state.json 损坏：{ex.Message}");
             return [];
         }
     }

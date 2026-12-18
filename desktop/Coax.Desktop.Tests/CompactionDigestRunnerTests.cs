@@ -164,4 +164,32 @@ public sealed class CompactionDigestRunnerTests
         var tail = await File.ReadAllTextAsync(logPath);
         Assert.Contains("后来的条目", tail);
     }
+
+    [Fact]
+    public async Task TruncateFailure_KeepsOldLogIntact_And_StoreStillWritten()
+    {
+        var (root, logPath, storePath) = Workspace(CompactionDigest.TriggerEntries + 2);
+        var before = await File.ReadAllTextAsync(logPath);
+        using var stub = new Stub(() => "# 项目记忆\n");
+        var firstMoves = 0;
+        try
+        {
+            // 第 1 次换名是 store.md，第 2 次是 compactions.md → 注入失败，旧日志保持完整。
+            AtomicFile.BeforeMoveAttemptForTest = attempt =>
+            {
+                if (attempt != 0) return;
+                firstMoves++;
+                if (firstMoves == 2) throw new IOException("injected truncate failure");
+            };
+            var result = await new CompactionDigestRunner(Options(stub.BaseUrl)).RunAsync(root);
+            Assert.True(result.Ran, result.Reason);
+        }
+        finally
+        {
+            AtomicFile.BeforeMoveAttemptForTest = null;
+        }
+        Assert.True(File.Exists(storePath));
+        Assert.Equal(before, await File.ReadAllTextAsync(logPath));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(logPath)!, "*.tmp-*"));
+    }
 }

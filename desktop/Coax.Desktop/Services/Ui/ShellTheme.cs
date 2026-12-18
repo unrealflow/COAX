@@ -100,7 +100,7 @@ public sealed partial class ShellTheme : ObservableObject
 
     partial void OnImageWeightChanged(double value) => OnPropertyChanged(nameof(ImageWeightText));
 
-    private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
+    private readonly SharedConfig.ReadOnlyConfig _agentsConfig = SharedConfig.AgentsReadOnly;
     private Size _wallpaperViewport;
     private double _wallpaperFocusX = 0.62;
     private double _wallpaperFocusY = 0.45;

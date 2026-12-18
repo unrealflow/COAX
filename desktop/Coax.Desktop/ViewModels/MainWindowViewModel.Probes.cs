@@ -297,7 +297,7 @@ public partial class MainWindowViewModel
 
     internal Task ProbeOpenSessionByIdAsync(string sessionId) => OpenSessionByIdAsync(sessionId);
 
-    internal string ProbeAgentsHash => SharedConfig.AgentsHash;
+    internal string ProbeAgentsHash => SharedConfig.ComputeAgentsHashFromDisk();
 
     internal int ProbeSettingsRevision => SharedConfig.Revision;
 

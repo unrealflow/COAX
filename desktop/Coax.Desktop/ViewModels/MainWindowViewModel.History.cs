@@ -159,7 +159,13 @@ public partial class MainWindowViewModel
     {
         if (item is null) return;
         if (!_archivedSessions.Remove(item.SessionId)) return;
-        SessionArchiveStore.Save(SharedConfig.Home, _state.Cwd, _archivedSessions);
+        if (!TryPersistArchivedSessions(SharedConfig.Home, _state.Cwd, _archivedSessions,
+                [], [item.SessionId], out var error))
+        {
+            AddLog("取消归档失败：" + error, "session");
+            ShowToast("取消归档失败，已恢复原状态");
+            return;
+        }
         ApplySessionFilter();
         ShowToast("已取消归档");
     }
@@ -181,22 +187,50 @@ public partial class MainWindowViewModel
             return;
         }
         var added = ArchiveSessions(ids);
+        if (added == 0) return;
         ApplySessionFilter();
         ShowToast($"已归档 {added} 个会话");
         AddAction($"已归档 {added} 个会话", "session", "会话已归档");
     }
 
-    /// <summary>把 id 批量写进归档集（内存 + 磁盘一致后才算成功）。</summary>
+    /// <summary>把 id 批量写进归档集（内存 + 磁盘一致后才算成功；失败时回滚内存集）。</summary>
     private int ArchiveSessions(IReadOnlyList<string> ids)
     {
-        var before = _archivedSessions.Count;
-        foreach (var id in ids) _archivedSessions.Add(id);
-        var added = _archivedSessions.Count - before;
-        if (added == 0) return 0;
+        var addedIds = new List<string>();
+        foreach (var id in ids)
+            if (_archivedSessions.Add(id)) addedIds.Add(id);
+        if (addedIds.Count == 0) return 0;
         // 以内存集为准落盘：Store.Add 的返回值在「集合同步」的路径上不可靠，
         // 磁盘只应反映 VM 当前这一份（切工作区时它本来就是按分桶加载的）。
-        SessionArchiveStore.Save(SharedConfig.Home, _state.Cwd, _archivedSessions);
-        return added;
+        if (!TryPersistArchivedSessions(SharedConfig.Home, _state.Cwd, _archivedSessions,
+                addedIds, [], out var error))
+        {
+            AddLog("归档失败：" + error, "session");
+            ShowToast("归档失败，已恢复原状态");
+            return 0;
+        }
+        return addedIds.Count;
+    }
+
+    /// <summary>
+    /// 归档集落盘（P1-1）：锁超时 / rev 冲突 / 写盘失败时回滚内存集合，返回失败原因供调用点记日志与提示。
+    /// </summary>
+    internal static bool TryPersistArchivedSessions(string home, string cwd, HashSet<string> archived,
+        IReadOnlyCollection<string> added, IReadOnlyCollection<string> removed, out string error)
+    {
+        try
+        {
+            SessionArchiveStore.Save(home, cwd, archived);
+            error = "";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            foreach (var id in added) archived.Remove(id);
+            foreach (var id in removed) archived.Add(id);
+            error = ex.Message;
+            return false;
+        }
     }
 
     /// <summary>重命名中的条目与其草稿标题（R2）；null 表示没有打开重命名条。</summary>

@@ -61,7 +61,31 @@ public static class LocalEndpointPolicy
     public static JsonObject HealthPayload() => new() { ["ok"] = true };
 
     /// <summary>本地桥请求体默认字符上限（B1-5 / S-13）：1 MiB，超限由调用方回 413。</summary>
+    /// <remarks>
+    /// 有界读取按 UTF-8 解码后的字符计数（非 ASCII 文本下字符上限先触发）。
+    /// Content-Length 是字节数，预检共用同一数值（见 <see cref="DefaultMaxBodyBytes"/>）。
+    /// </remarks>
     public const int DefaultMaxBodyChars = 1024 * 1024;
+
+    /// <summary>本地桥 Content-Length 字节预检上限（P2-5）：与 <see cref="DefaultMaxBodyChars"/> 同值 1 MiB。</summary>
+    public const int DefaultMaxBodyBytes = DefaultMaxBodyChars;
+
+    /// <summary>
+    /// MCP 回环 HTTP 请求体上限（P2-1）：32 KiB 字符，有界读取按 UTF-8 解码后的字符计数；
+    /// 超限由 <c>McpRelay</c> 回 413 <c>payload-too-large</c>。
+    /// 桌面管道单行帧上限为 64 KiB 字符（<c>Program.MaxForwardLineChars</c>）；MCP 转发请求用
+    /// 非转义 Unicode JSON 序列化，非 ASCII 正文按 1 字符计，但正文内的引号 / 反斜杠仍会翻倍，
+    /// 极端情况下超帧由桌面回错误帧（中继 413），不是硬保证。
+    /// </summary>
+    public const int MaxMcpBodyChars = 32 * 1024;
+
+    /// <summary>
+    /// MCP 请求体 Content-Length 字节预检上限（P1-2）：UTF-8 每个 UTF-16 字符最多 3 字节
+    /// （BMP 3 字节 / 1 字符；补充平面 4 字节 / 2 字符），取 <see cref="MaxMcpBodyChars"/> * 3，
+    /// 保证不会把字节数大于字符上限、但解码后字符数未超限的非 ASCII 请求提前 413。
+    /// 真正上限仍由 <see cref="ReadBoundedTextAsync"/> 的字符计数裁决。
+    /// </summary>
+    public const int MaxMcpBodyBytes = MaxMcpBodyChars * 3;
 
     /// <summary>
     /// 有界读取请求体（B1-5 / S-13）：按块读 UTF-8 字符并累计，超过 <paramref name="maxChars"/>

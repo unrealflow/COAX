@@ -159,7 +159,7 @@ public sealed record CompactionDigestOptions(
     {
         try
         {
-            var config = SharedConfig.Agents;
+            var config = SharedConfig.AgentsReadOnly;
             return new CompactionDigestOptions(
                 config.GetBool("wci", "enabled") ?? true,
                 config.GetString("wci", "llm", "baseUrl"),
@@ -338,14 +338,15 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
             byte[] bytes = File.ReadAllBytes(logPath);
             if (bytes.Length <= consumedBytes)
             {
-                File.WriteAllBytes(logPath, []);
+                // B1-4-7：清空走原子替换，避免中途崩溃留下半截日志。
+                AtomicFile.WriteAllText(logPath, "");
                 return;
             }
             var tail = Encoding.UTF8.GetString(bytes, consumedBytes, bytes.Length - consumedBytes)
                 .TrimStart('\n');
             if (tail.Trim().Length == 0)
             {
-                File.WriteAllBytes(logPath, []);
+                AtomicFile.WriteAllText(logPath, "");
                 return;
             }
             AtomicFile.WriteAllText(logPath, tail);

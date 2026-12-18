@@ -41,9 +41,9 @@ internal static class UiActionRouter
         _store.Clear();
     }
 
-    public static bool Enabled => SharedConfig.Agents.GetBool("ui", "enabled") ?? true;
+    public static bool Enabled => SharedConfig.AgentsReadOnly.GetBool("ui", "enabled") ?? true;
 
-    private static bool AllowDangerous => SharedConfig.Agents.GetBool("ui", "allowDangerous") ?? false;
+    private static bool AllowDangerous => SharedConfig.AgentsReadOnly.GetBool("ui", "allowDangerous") ?? false;
 
     public static async Task<JsonObject> DispatchAsync(JsonObject args, CancellationToken ct)
     {

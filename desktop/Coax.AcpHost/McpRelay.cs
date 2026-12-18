@@ -1,6 +1,8 @@
 using System.IO.Pipes;
 using System.Net;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Local;
 
@@ -18,6 +20,13 @@ internal static class McpRelay
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
+    // P1-2：请求帧内嵌原始 HTTP body；默认编码器会把非 ASCII 转成 \uXXXX（6 字符），
+    // 32 KiB 中文正文会放大到约 192 KiB 字符并撞桌面 64 KiB 帧上限。本地管道用 UTF-8 明文即可。
+    private static readonly JsonSerializerOptions PipeRequestJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     /// <summary>会话 ID 登记表（B1-3 / S-06）：随机 ID + 30 分钟空闲 TTL。</summary>
     internal static McpSessionRegistry Sessions { get; } = new();
 
@@ -28,6 +37,10 @@ internal static class McpRelay
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
         Console.Error.WriteLine($"[mcp] listen 127.0.0.1:{port} pipe={pipeName}");
+        using var stopRegistration = ct.Register(() =>
+        {
+            try { listener.Stop(); } catch (Exception) { /* 已停止 */ }
+        });
         while (!ct.IsCancellationRequested)
         {
             HttpListenerContext ctx;
@@ -77,19 +90,37 @@ internal static class McpRelay
             return;
         }
 
+        // P2-6：DELETE 显式结束会话（对齐 ChatACP streamableHttp.ts）；GET / 其他方法 405 + Allow。
+        var method = ctx.Request.HttpMethod ?? "POST";
+        if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            Sessions.Remove(ctx.Request.Headers["Mcp-Session-Id"]);
+            await ReplyJsonAsync(ctx, 200, new JsonObject { ["ok"] = true }, null).ConfigureAwait(false);
+            return;
+        }
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Response.Headers["Allow"] = "POST, DELETE";
+            await ReplyJsonAsync(ctx, 405, new JsonObject { ["error"] = "method-not-allowed" }, null)
+                .ConfigureAwait(false);
+            return;
+        }
+
         // B1-3 / S-06：随机会话 ID + TTL；未知 / 过期 ID 平滑换发新 ID，不中断既有客户端。
         var sessionId = Sessions.TouchOrIssue(ctx.Request.Headers["Mcp-Session-Id"]);
-        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.DefaultMaxBodyChars)
+        // P2-1 / P1-2：Content-Length 预检按字节（MaxMcpBodyBytes = 字符上限 × 3），
+        // 实际上限由有界读取按 UTF-8 解码后的字符数裁决（MaxMcpBodyChars）。
+        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.MaxMcpBodyBytes)
         {
             await ReplyJsonAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }, sessionId)
                 .ConfigureAwait(false);
             return;
         }
         var (boundedBody, exceeded) = await LocalEndpointPolicy.ReadBoundedTextAsync(
-            ctx.Request.InputStream, LocalEndpointPolicy.DefaultMaxBodyChars, ct).ConfigureAwait(false);
+            ctx.Request.InputStream, LocalEndpointPolicy.MaxMcpBodyChars, ct).ConfigureAwait(false);
         if (exceeded)
         {
-            // B1-5 / S-13：请求体超过 1 MiB 字符上限，立即 413 不再读取。
+            // P2-1：请求体超过 MCP 上限（32 KiB 字符），立即 413 不再读取。
             await ReplyJsonAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }, sessionId)
                 .ConfigureAwait(false);
             return;
@@ -185,9 +216,13 @@ internal static class McpRelay
                 ["accept"] = accept,
                 ["body"] = body,
             };
-            await writer.WriteLineAsync(request.ToJsonString()).ConfigureAwait(false);
+            await writer.WriteLineAsync(request.ToJsonString(PipeRequestJson)).ConfigureAwait(false);
             var reply = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-            if (reply is null) return (503, null, false);
+            if (reply is null)
+            {
+                // P2-1：管道无应答（含桌面侧超长帧断开）回 JSON-RPC 错误帧，不再 503 空体。
+                return (503, BuildErrorFrame("desktop pipe unavailable"), false);
+            }
             var node = JsonNode.Parse(reply) as JsonObject;
             var status = (int?)node?["status"] ?? 503;
             var sse = (bool?)node?["sse"] ?? false;
@@ -197,9 +232,16 @@ internal static class McpRelay
         catch (Exception ex)
         {
             Console.Error.WriteLine("[mcp] pipe forward failed: " + ex.Message);
-            return (503, new JsonObject { ["error"] = "desktop pipe unavailable: " + ex.Message }, false);
+            return (503, BuildErrorFrame("desktop pipe unavailable: " + ex.Message), false);
         }
     }
+
+    internal static JsonObject BuildErrorFrame(string message, int code = -32603) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = null,
+        ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+    };
 
     private static bool WantsSse(string accept) =>
         accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) &&

@@ -750,6 +750,8 @@ internal sealed class TranscriptLineIndex
     private bool _loaded;
     private bool _persist;
     private int _nextSeq = 1;
+    // 锚点主体（header 之后各行）的滚动 CRC32 原始状态（B1-4-8 v2 头校验）。
+    private uint _crcState = Crc32Seed;
 
     private readonly record struct Anchor(int Line, long Offset, int Seq);
 
@@ -897,12 +899,12 @@ internal sealed class TranscriptLineIndex
         _scanLine = 0;
         _flushed = 1;
         _nextSeq = 1;
+        _crcState = Crc32Seed;
         if (!_persist) return;
         try
         {
-            using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.Create,
-                System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
-            stream.Write(Encoding.ASCII.GetBytes(Header(0, 0, 1)));
+            // B1-4-8：重建走原子替换，避免 FileMode.Create 中途崩溃留下空 / 半截 sidecar。
+            AtomicFile.WriteAllBytes(_sidecar, Encoding.ASCII.GetBytes(Header(0, 0, 1, 0)));
         }
         catch (Exception) { _persist = false; }
     }
@@ -986,19 +988,32 @@ internal sealed class TranscriptLineIndex
         }
         try
         {
-            using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.OpenOrCreate,
-                System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite);
-            var header = Encoding.ASCII.GetBytes(Header(scanOffset, scanLine, nextSeq));
-            stream.Seek(0, System.IO.SeekOrigin.Begin);
-            stream.Write(header);
-            stream.Seek(0, System.IO.SeekOrigin.End);
             var text = new StringBuilder();
             foreach (var anchor in pending)
                 text.Append(anchor.Line).Append(',').Append(anchor.Offset).Append(',')
                     .Append(anchor.Seq).Append('\n');
-            stream.Write(Encoding.ASCII.GetBytes(text.ToString()));
-            stream.Flush();
-            lock (_lock) _flushed = _anchors.Count;
+            var body = Encoding.ASCII.GetBytes(text.ToString());
+            uint nextState;
+            uint nextCrc;
+            lock (_lock)
+            {
+                nextState = Crc32Update(_crcState, body);
+                nextCrc = Crc32Final(nextState);
+            }
+            using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.OpenOrCreate,
+                System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite);
+            var header = Encoding.ASCII.GetBytes(Header(scanOffset, scanLine, nextSeq, nextCrc));
+            stream.Seek(0, System.IO.SeekOrigin.Begin);
+            stream.Write(header);
+            stream.Seek(0, System.IO.SeekOrigin.End);
+            stream.Write(body);
+            // v2 头 + 追加锚点：落盘刷盘，崩溃后由 CRC / 锚点校验触发重建。
+            stream.Flush(flushToDisk: true);
+            lock (_lock)
+            {
+                _crcState = nextState;
+                _flushed = _anchors.Count;
+            }
         }
         catch (Exception)
         {
@@ -1007,8 +1022,8 @@ internal sealed class TranscriptLineIndex
         }
     }
 
-    private static string Header(long offset, int lines, int nextSeq) =>
-        $"coax-idx 1 len={offset:D20} lines={lines:D10} seq={nextSeq:D10}\n";
+    private static string Header(long offset, int lines, int nextSeq, uint crc) =>
+        $"coax-idx 2 len={offset:D20} lines={lines:D10} seq={nextSeq:D10} crc={crc:x8}\n";
 
     /// <summary>读 sidecar；缺失 / 格式不符 / 源文件被截断时从头重建（内存索引，尽量落盘）。</summary>
     private void LoadLocked()
@@ -1020,11 +1035,16 @@ internal sealed class TranscriptLineIndex
             if (System.IO.File.Exists(_sidecar))
             {
                 var lines = System.IO.File.ReadAllLines(_sidecar);
-                if (lines.Length > 0 && lines[0].StartsWith("coax-idx 1 ", StringComparison.Ordinal))
+                if (lines.Length > 0 &&
+                    (lines[0].StartsWith("coax-idx 1 ", StringComparison.Ordinal) ||
+                     lines[0].StartsWith("coax-idx 2 ", StringComparison.Ordinal)))
                 {
+                    var isV1 = lines[0].StartsWith("coax-idx 1 ", StringComparison.Ordinal);
                     var header = ParseHeader(lines[0]);
                     var anchors = new List<Anchor>(lines.Length);
                     var ok = header is { } h && h.Offset <= sourceLength;
+                    var bodyText = new StringBuilder();
+                    uint bodyState = Crc32Seed;
                     if (ok)
                     {
                         for (var i = 1; i < lines.Length; i++)
@@ -1036,9 +1056,17 @@ internal sealed class TranscriptLineIndex
                                 !int.TryParse(parts[2], out var seq))
                             { ok = false; break; }
                             anchors.Add(new Anchor(lineNo, offset, seq));
+                            bodyText.Append(lines[i]).Append('\n');
+                        }
+                        if (ok)
+                        {
+                            bodyState = Crc32Update(Crc32Seed, Encoding.ASCII.GetBytes(bodyText.ToString()));
+                            // v2 头带锚点主体 CRC32：不匹配视为损坏并重建；v1 头兼容（按锚点校验）。
+                            if (header!.Value.Crc is { } expected && Crc32Final(bodyState) != expected) ok = false;
                         }
                         // 锚点单调、序号递增、每一条都落在真实行首，且不越过 header 的扫描位置。
-                        if (ok && !ValidateAnchors(anchors, header!.Value, sourceLength)) ok = false;
+                        if (ok && !ValidateAnchors(anchors,
+                                (header!.Value.Offset, header.Value.Lines, header.Value.NextSeq), sourceLength)) ok = false;
                     }
                     if (ok && header is { } parsed)
                     {
@@ -1051,7 +1079,26 @@ internal sealed class TranscriptLineIndex
                         _scanLine = parsed.Lines;
                         _nextSeq = Math.Max(parsed.NextSeq, _anchors[^1].Seq + 1);
                         _flushed = _anchors.Count;
+                        _crcState = bodyState;
                         _persist = TryPersist();
+                        if (_persist && isV1)
+                        {
+                            // v1 → v2 升级：新头比旧头宽，整份原子重写（旧头后紧跟锚点主体）。
+                            try
+                            {
+                                var head = Encoding.ASCII.GetBytes(
+                                    Header(parsed.Offset, parsed.Lines, parsed.NextSeq, Crc32Final(bodyState)));
+                                var body = Encoding.ASCII.GetBytes(bodyText.ToString());
+                                var combined = new byte[head.Length + body.Length];
+                                head.CopyTo(combined, 0);
+                                body.CopyTo(combined, head.Length);
+                                AtomicFile.WriteAllBytes(_sidecar, combined);
+                            }
+                            catch (Exception)
+                            {
+                                _persist = false;
+                            }
+                        }
                         return;
                     }
                 }
@@ -1068,14 +1115,13 @@ internal sealed class TranscriptLineIndex
         _scanLine = 0;
         _flushed = 1;
         _nextSeq = 1;
+        _crcState = Crc32Seed;
         _persist = TryPersist();
         if (_persist)
         {
             try
             {
-                using var stream = new System.IO.FileStream(_sidecar, System.IO.FileMode.Create,
-                    System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite);
-                stream.Write(Encoding.ASCII.GetBytes(Header(0, 0, 1)));
+                AtomicFile.WriteAllBytes(_sidecar, Encoding.ASCII.GetBytes(Header(0, 0, 1, 0)));
             }
             catch (Exception) { _persist = false; }
         }
@@ -1152,14 +1198,20 @@ internal sealed class TranscriptLineIndex
         }
     }
 
-    private static (long Offset, int Lines, int NextSeq)? ParseHeader(string line)
+    private static (long Offset, int Lines, int NextSeq, uint? Crc)? ParseHeader(string line)
     {
-        // 定宽头：coax-idx 1 len=<20> lines=<10> seq=<10>
+        // 定宽头：v1 = coax-idx 1 len=<20> lines=<10> seq=<10>；v2 追加 crc=<8 hex>。
         var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 5 || parts[0] != "coax-idx" || parts[1] != "1") return null;
+        if (parts.Length < 5 || parts[0] != "coax-idx") return null;
+        int version;
+        if (parts[1] == "1") version = 1;
+        else if (parts[1] == "2") version = 2;
+        else return null;
         var offset = 0L;
         var lines = 0;
         var seq = 1;
+        uint crc = 0;
+        var hasCrc = false;
         foreach (var part in parts)
         {
             if (!part.Contains('=')) continue;
@@ -1170,8 +1222,38 @@ internal sealed class TranscriptLineIndex
                 case "len": if (!long.TryParse(kv[1], out offset)) return null; break;
                 case "lines": if (!int.TryParse(kv[1], out lines)) return null; break;
                 case "seq": if (!int.TryParse(kv[1], out seq)) return null; break;
+                case "crc":
+                    if (!uint.TryParse(kv[1], System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture, out crc)) return null;
+                    hasCrc = true;
+                    break;
             }
         }
-        return (offset, lines, seq);
+        if (version == 2 && !hasCrc) return null;
+        return (offset, lines, seq, version == 2 ? crc : null);
     }
+
+    private const uint Crc32Seed = 0xFFFFFFFFu;
+    private static readonly uint[] Crc32Table = BuildCrc32Table();
+
+    private static uint[] BuildCrc32Table()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            var value = i;
+            for (var bit = 0; bit < 8; bit++)
+                value = (value & 1) != 0 ? 0xEDB88320u ^ (value >> 1) : value >> 1;
+            table[i] = value;
+        }
+        return table;
+    }
+
+    private static uint Crc32Update(uint state, ReadOnlySpan<byte> bytes)
+    {
+        foreach (var b in bytes) state = Crc32Table[(state ^ b) & 0xFF] ^ (state >> 8);
+        return state;
+    }
+
+    private static uint Crc32Final(uint state) => state ^ 0xFFFFFFFFu;
 }

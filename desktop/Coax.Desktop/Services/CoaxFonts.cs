@@ -21,7 +21,7 @@ public static class CoaxFonts
     /// <summary>启动前从 <c>agents.json</c> 读一次（缺省与 XAML 内默认值一致）。</summary>
     public static Spec ReadSpec()
     {
-        var config = SharedConfig.Agents;
+        var config = SharedConfig.AgentsReadOnly;
         var configured = config.GetString("ui", "fontFamily");
         var ui = string.IsNullOrWhiteSpace(configured) || configured == LegacyDefaultUiFont
             ? DefaultUiFont

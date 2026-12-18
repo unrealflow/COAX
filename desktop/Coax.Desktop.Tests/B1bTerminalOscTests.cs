@@ -167,6 +167,46 @@ public sealed class B1bTerminalOscTests : IDisposable
         Assert.Empty(writes);
     }
 
+    [Fact]
+    public void XTerm_Terminal_Raises_ClipboardWrite_When_Enabled()
+    {
+        var options = new XTerm.Options.TerminalOptions
+        {
+            Cols = 80,
+            Rows = 24,
+            ClipboardReadEnabled = false,
+            ClipboardWriteEnabled = true,
+            MaxClipboardBytes = TerminalOscPolicy.MaxClipboardWriteBytes,
+        };
+        var terminal = new XTerm.Terminal(options);
+        var writes = new List<string>();
+        terminal.ClipboardWriteRequested += (_, e) => writes.Add(e.Text);
+        terminal.Write("\u001b]52;c;" + Convert.ToBase64String(Encoding.UTF8.GetBytes("pwned")) + "\u0007");
+        Assert.Contains("pwned", writes);
+    }
+
+    [Fact]
+    public void XTerm_Osc52_Raises_Regardless_Of_MaxClipboardBytes_So_HostPolicy_Gates()
+    {
+        // XTerm.NET 3.0.3 的 OSC 52 分支（InputHandler.cs ServeOsc52 末尾）不检查 MaxClipboardBytes
+        // （只有 kitty 剪贴板路径检查）；控件关闭 ClipboardWriteEnabled 时生产路径只走宿主策略。
+        var options = new XTerm.Options.TerminalOptions
+        {
+            Cols = 80,
+            Rows = 24,
+            ClipboardReadEnabled = false,
+            ClipboardWriteEnabled = true,
+            MaxClipboardBytes = 8,
+        };
+        var terminal = new XTerm.Terminal(options);
+        var writes = new List<string>();
+        terminal.ClipboardWriteRequested += (_, e) => writes.Add(e.Text);
+        terminal.Write("\u001b]52;c;" + Convert.ToBase64String(Encoding.UTF8.GetBytes("123456789")) + "\u0007");
+        Assert.Contains("123456789", writes);
+        // 宿主策略单测捕获文本上限：旧 VtScreen 路径与 TerminalViewModel 按 MaxClipboardWriteBytes 截断。
+        Assert.True(TerminalOscPolicy.MaxClipboardWriteBytes > 0);
+    }
+
     private static (bool Ok, string Reason) TryCreateJunction(string link, string target)
     {
         try

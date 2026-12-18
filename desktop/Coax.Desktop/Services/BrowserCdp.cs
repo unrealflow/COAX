@@ -296,7 +296,8 @@ public sealed class BrowserCdp : IAsyncDisposable
         catch (Exception ex) { return Err("screenshot-failed", "截图 base64 解码失败：" + ex.Message); }
 
         string target;
-        try { target = ResolveOutPath(Str(args, "path")); }
+        var requestedPath = Str(args, "path");
+        try { target = ResolveOutPath(requestedPath); }
         catch (Exception ex) { return Err("path-escape", "截图路径不能逃出工作区：" + ex.Message); }
         try
         {
@@ -312,14 +313,26 @@ public sealed class BrowserCdp : IAsyncDisposable
             if (bmp is not null) { width = bmp.Width; height = bmp.Height; }
         }
         _log?.Invoke($"[browser] 截图 {target} {width}x{height} {bytes.Length}B");
-        return new JsonObject
+        return BuildScreenshotResult(target, bytes.Length, width, height, requestedPath is null or "");
+    }
+
+    /// <summary>P2-11：默认截图目录在工作区外时的响应体说明。</summary>
+    internal const string DefaultScreenshotNote =
+        "默认截图目录位于工作区外（%LOCALAPPDATA%/Coax/browser-profile/<hash>/shots），" +
+        "工作区路径工具会拒绝该路径，请用 view_image 读取；需要工作区内路径请显式传 path";
+
+    internal static JsonObject BuildScreenshotResult(string target, int bytes, int width, int height, bool usedDefaultPath)
+    {
+        var result = new JsonObject
         {
             ["ok"] = true,
             ["path"] = target,
-            ["bytes"] = bytes.Length,
+            ["bytes"] = bytes,
             ["width"] = width,
             ["height"] = height,
         };
+        if (usedDefaultPath) result["note"] = DefaultScreenshotNote;
+        return result;
     }
 
     private async Task<JsonObject> CloseAsync()

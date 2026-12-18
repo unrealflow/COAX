@@ -341,7 +341,7 @@ public sealed class ViewImageService
         }
         try
         {
-            var cfg = SharedConfig.Agents;
+            var cfg = SharedConfig.AgentsReadOnly;
             var baseUrl = cfg.GetString("viewImage", "llm", "baseUrl")?.Trim();
             var modelId = cfg.GetString("viewImage", "llm", "modelId")?.Trim();
             if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(modelId)) return null;

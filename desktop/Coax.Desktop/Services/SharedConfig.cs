@@ -47,6 +47,112 @@ public sealed class SharedConfig
 
     public static string Home => ThemePackService.ChatAcpHome;
 
+    // B1-4-9：agents.json 只读缓存。缓存键 = Home + 文件存在性 / 长度 / LastWriteTimeUtc + 进程内 Revision；
+    // 写入方继续通过 Agents（返回独立克隆）修改，缓存根永不被调用方直接改写。
+    private static readonly object AgentsCacheGate = new();
+    private static string? _agentsCacheHome;
+    private static string? _agentsCachePath;
+    private static bool _agentsCacheExists;
+    private static long _agentsCacheLength;
+    private static DateTime _agentsCacheWriteTimeUtc;
+    private static int _agentsCacheRevision = -1;
+    private static JsonObject? _agentsCacheRoot;
+    private static byte[]? _agentsCacheBytes;
+
+    /// <summary>测试钩子：关闭缓存以验证非缓存路径（默认开启）。</summary>
+    internal static bool AgentsCacheEnabledForTest { get; set; } = true;
+
+    /// <summary>外部改盘（如设置页「重新读取」）后强制失效缓存。</summary>
+    public static void InvalidateAgentsCache()
+    {
+        lock (AgentsCacheGate)
+        {
+            _agentsCacheRoot = null;
+            _agentsCacheBytes = null;
+            _agentsCachePath = null;
+            _agentsCacheHome = null;
+            _agentsCacheRevision = -1;
+            _agentsCacheExists = false;
+        }
+    }
+
+    private sealed record AgentsCacheEntry(JsonObject Root, byte[]? Bytes, bool Exists);
+
+    private static AgentsCacheEntry LoadAgentsEntry()
+    {
+        var home = Home;
+        var path = Path.Combine(home, "agents.json");
+        if (!AgentsCacheEnabledForTest)
+        {
+            var fresh = Load("agents.json");
+            var bytes = fresh.IsCorrupt ? null : TryReadBytes(path);
+            return new AgentsCacheEntry(fresh.Root, bytes, File.Exists(path));
+        }
+
+        var info = new FileInfo(path);
+        var exists = info.Exists;
+        var length = exists ? info.Length : 0;
+        var mtime = exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+        var revision = Revision;
+        lock (AgentsCacheGate)
+        {
+            if (_agentsCacheRoot is not null &&
+                string.Equals(_agentsCacheHome, home, StringComparison.Ordinal) &&
+                string.Equals(_agentsCachePath, path, StringComparison.Ordinal) &&
+                _agentsCacheExists == exists && _agentsCacheLength == length &&
+                _agentsCacheWriteTimeUtc == mtime && _agentsCacheRevision == revision)
+            {
+                return new AgentsCacheEntry(_agentsCacheRoot, _agentsCacheBytes, exists);
+            }
+        }
+
+        JsonObject root;
+        byte[]? raw = null;
+        if (!exists)
+        {
+            root = new JsonObject();
+        }
+        else
+        {
+            try
+            {
+                raw = File.ReadAllBytes(path);
+                root = JsonNode.Parse(raw) as JsonObject ?? throw new JsonException("agents.json root is not an object");
+            }
+            catch (Exception ex)
+            {
+                raw = null;
+                var quarantined = AtomicFile.TryQuarantine(path);
+                Trace.WriteLine(quarantined is null
+                    ? $"SharedConfig: agents.json 缓存读取损坏且隔离失败 {path}：{ex.Message}"
+                    : $"SharedConfig: agents.json 缓存读取损坏已隔离 {path} → {quarantined}：{ex.Message}");
+                root = new JsonObject();
+            }
+        }
+
+        lock (AgentsCacheGate)
+        {
+            _agentsCacheHome = home;
+            _agentsCachePath = path;
+            _agentsCacheExists = exists;
+            _agentsCacheLength = length;
+            _agentsCacheWriteTimeUtc = mtime;
+            _agentsCacheRevision = revision;
+            _agentsCacheRoot = root;
+            _agentsCacheBytes = raw;
+        }
+        return new AgentsCacheEntry(root, raw, exists);
+    }
+
+    private static byte[]? TryReadBytes(string path)
+    {
+        try { return File.Exists(path) ? File.ReadAllBytes(path) : null; }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>只读缓存根（禁止调用方修改，供只读调用点使用，避免每次 DeepClone）。</summary>
+    public static JsonObject AgentsReadOnlyRoot => LoadAgentsEntry().Root;
+
     public static SharedConfig Load(string fileName)
     {
         var path = Path.Combine(Home, fileName);
@@ -81,29 +187,122 @@ public sealed class SharedConfig
         return new SharedConfig(path, new JsonObject(), isCorrupt: true, quarantinedPath: quarantined);
     }
 
-    public static SharedConfig Agents => Load("agents.json");
+    /// <summary>
+    /// agents.json 的只读视图（B1-4-9）：直接读缓存根，不 DeepClone；禁止调用方修改其 <see cref="Root"/>。
+    /// </summary>
+    public sealed class ReadOnlyConfig(JsonObject root, string filePath)
+    {
+        public string FilePath { get; } = filePath;
+
+        public JsonObject Root { get; } = root;
+
+        public string? GetString(params string[] path) => GetStringFrom(Root, path);
+
+        public bool? GetBool(params string[] path) => GetBoolFrom(Root, path);
+
+        public int? GetInt(params string[] path) => GetIntFrom(Root, path);
+
+        public double? GetDouble(params string[] path) => GetDoubleFrom(Root, path);
+
+        public string[] GetStrings(params string[] path) => GetStringsFrom(Root, path);
+    }
+
+    private static string? GetStringFrom(JsonObject root, params string[] path)
+    {
+        var node = WalkOn(root, path);
+        if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        return null;
+    }
+
+    private static bool? GetBoolFrom(JsonObject root, params string[] path)
+    {
+        var node = WalkOn(root, path);
+        if (node is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        return null;
+    }
+
+    private static int? GetIntFrom(JsonObject root, params string[] path)
+    {
+        var node = WalkOn(root, path);
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return (int)l;
+        }
+        return null;
+    }
+
+    private static double? GetDoubleFrom(JsonObject root, params string[] path)
+    {
+        var node = WalkOn(root, path);
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d)) return d;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return l;
+        }
+        return null;
+    }
+
+    private static string[] GetStringsFrom(JsonObject root, params string[] path)
+    {
+        var node = WalkOn(root, path);
+        if (node is JsonArray arr)
+        {
+            return arr.OfType<JsonValue>()
+                .Select(v => v.TryGetValue<string>(out var s) ? s : null)
+                .Where(s => s is not null)
+                .Select(s => s!)
+                .ToArray();
+        }
+        return [];
+    }
+
+    public static ReadOnlyConfig AgentsReadOnly =>
+        new(LoadAgentsEntry().Root, Path.Combine(Home, "agents.json"));
+
+    /// <summary>agents.json：每次返回基于缓存的独立克隆（写入方 Set / Update 不会污染缓存根）。</summary>
+    public static SharedConfig Agents
+    {
+        get
+        {
+            var entry = LoadAgentsEntry();
+            return new SharedConfig(Path.Combine(Home, "agents.json"), (JsonObject)entry.Root.DeepClone(),
+                isCorrupt: false, quarantinedPath: null);
+        }
+    }
 
     private static int _revision;
 
     /// <summary>配置写入代数：任何一处 Save 都自增，供切换工作区后核对「没有重读 / 重置」。</summary>
     public static int Revision => System.Threading.Volatile.Read(ref _revision);
 
-    /// <summary>agents.json 的内容哈希（缺文件时为 missing）；同一进程内两个工作区应完全一致。</summary>
+    /// <summary>agents.json 的内容哈希（缺文件时为 missing）；复用缓存字节，同一进程内两个工作区应完全一致。</summary>
     public static string AgentsHash
     {
         get
         {
-            try
-            {
-                var path = Path.Combine(Home, "agents.json");
-                if (!File.Exists(path)) return "missing";
-                var bytes = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
-                return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
-            }
-            catch
-            {
-                return "unreadable";
-            }
+            var entry = LoadAgentsEntry();
+            if (!entry.Exists) return "missing";
+            if (entry.Bytes is null) return "unreadable";
+            var bytes = System.Security.Cryptography.SHA256.HashData(entry.Bytes);
+            return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
+        }
+    }
+
+    /// <summary>直接从磁盘计算 agents.json 哈希（取证探针用，不经过缓存）。</summary>
+    internal static string ComputeAgentsHashFromDisk()
+    {
+        try
+        {
+            var path = Path.Combine(Home, "agents.json");
+            if (!File.Exists(path)) return "missing";
+            var bytes = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
+            return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
+        }
+        catch
+        {
+            return "unreadable";
         }
     }
 
@@ -306,9 +505,11 @@ public sealed class SharedConfig
         node.Remove(path[^1]);
     }
 
-    private JsonNode? Walk(string[] path)
+    private JsonNode? Walk(string[] path) => WalkOn(Root, path);
+
+    private static JsonNode? WalkOn(JsonObject root, string[] path)
     {
-        JsonNode? node = Root;
+        JsonNode? node = root;
         foreach (var key in path)
         {
             if (node is not JsonObject o) return null;

@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.Desktop\Coax.Desktop.csproj" />
+    <ProjectReference Include="..\Coax.AcpHost\Coax.AcpHost.csproj" />
   </ItemGroup>
 
   <ItemGroup>

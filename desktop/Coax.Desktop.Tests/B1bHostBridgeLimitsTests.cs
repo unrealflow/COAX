@@ -11,6 +11,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ChatACP.WorkerServer.Core.Local;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Xunit;
 
@@ -36,6 +37,7 @@ public sealed class B1bHostBridgeLimitsTests : IDisposable
     public void Dispose()
     {
         HostToolBridge.WalkMaxEntriesForTest = null;
+        HostToolBridge.ForceEnumErrorForTest = null;
         try { Directory.Delete(_root, true); } catch (Exception) { /* 测试清理 */ }
     }
 
@@ -221,7 +223,7 @@ public sealed class B1bHostBridgeLimitsTests : IDisposable
     }
 
     [Fact]
-    public async Task GrepSearch_Catastrophic_Regex_Times_Out_Without_Hanging()
+    public async Task GrepSearch_Catastrophic_Regex_Times_Out_With_Timeout_Error()
     {
         Directory.CreateDirectory(Path.Combine(_root, "sub"));
         File.WriteAllText(Path.Combine(_root, "bad.txt"), new string('a', 40) + "b");
@@ -229,26 +231,26 @@ public sealed class B1bHostBridgeLimitsTests : IDisposable
 
         var bridge = new HostToolBridge(() => null, _root);
         var sw = Stopwatch.StartNew();
-        var result = await bridge.DispatchAsync("grep_search",
-            new JsonObject { ["query"] = "^(a+)+$", ["path"] = "." }, CancellationToken.None);
+        var err = await Assert.ThrowsAsync<AcpException>(() => bridge.DispatchAsync("grep_search",
+            new JsonObject { ["query"] = "^(a+)+$", ["path"] = "." }, CancellationToken.None));
         sw.Stop();
+        Assert.Equal("TIMEOUT", err.Code);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8), $"elapsed={sw.Elapsed}");
-        Assert.Empty(result["matches"]!.AsArray());
     }
 
     [Fact]
-    public void GlobMatch_Pathological_Pattern_Times_Out_Without_Hanging()
+    public void GlobMatch_Pathological_Pattern_Times_Out_With_Timeout_Error()
     {
         var pattern = string.Join("*", Enumerable.Repeat("a", 30)) + "*b";
         var sw = Stopwatch.StartNew();
-        var matched = HostToolBridge.GlobMatch(pattern, new string('a', 200));
+        var err = Assert.Throws<AcpException>(() => HostToolBridge.GlobMatch(pattern, new string('a', 200)));
         sw.Stop();
-        Assert.False(matched);
+        Assert.Equal("TIMEOUT", err.Code);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8), $"elapsed={sw.Elapsed}");
     }
 
     [Fact]
-    public async Task McpBridge_Pipe_Disconnects_Overlong_Line_Without_Newline()
+    public async Task McpBridge_Pipe_Overlong_Line_Returns_Error_Frame_And_Disconnects()
     {
         var logs = new List<string>();
         await using var bridge = new McpBridge(_root, "tok",
@@ -267,6 +269,12 @@ public sealed class B1bHostBridgeLimitsTests : IDisposable
 
         // ServePipeAsync 在首次 await 前会同步有界读，生产路径由 Task.Run 承载；测试同样后台启动。
         var serve = Task.Run(() => bridge.ServePipeAsync(server, CancellationToken.None));
+        var replyTask = Task.Run(async () =>
+        {
+            using var replyReader = new StreamReader(client, Encoding.UTF8,
+                detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
+            return await replyReader.ReadLineAsync();
+        });
         var payload = Encoding.UTF8.GetBytes(new string('a', Program.MaxForwardLineChars + 64));
         try
         {
@@ -274,9 +282,87 @@ public sealed class B1bHostBridgeLimitsTests : IDisposable
         }
         catch (Exception)
         {
-            // 服务器在超限时立即断开，写入端可能看到管道已关闭。
+            // 服务器在超限时停止读取并回错误帧，写入端可能看到管道已关闭。
         }
+        var replyLine = await replyTask.WaitAsync(TimeSpan.FromSeconds(8));
         await serve.WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Contains(logs, l => l.Contains("长度上限"));
+        Assert.NotNull(replyLine);
+        var reply = JsonNode.Parse(replyLine!)!.AsObject();
+        Assert.Equal(413, reply["status"]!.GetValue<int>());
+        var body = reply["body"]!.GetValue<string>();
+        Assert.Contains("-32603", body);
+        Assert.Contains("pipe frame limit", body);
+    }
+
+    [Fact]
+    public async Task Walk_Depth_Limit_Is_Reported_By_Search_And_Artifacts()
+    {
+        // 深度 > 12 的目录树：file_search / grep_search / artifacts 都标注 truncated + truncatedReason=depth。
+        var dir = Path.Combine(_root, "artifacts", "deep");
+        Directory.CreateDirectory(dir);
+        for (var i = 0; i <= 14; i++)
+        {
+            dir = Path.Combine(dir, "d" + i);
+            Directory.CreateDirectory(dir);
+        }
+        File.WriteAllText(Path.Combine(dir, "needle.txt"), "needle");
+        var bridge = new HostToolBridge(() => null, _root);
+
+        var search = await bridge.DispatchAsync("file_search",
+            new JsonObject { ["query"] = "*", ["path"] = "." }, CancellationToken.None);
+        Assert.True(search["truncated"]!.GetValue<bool>());
+        Assert.Equal("depth", search["truncatedReason"]!.GetValue<string>());
+
+        var grep = await bridge.DispatchAsync("grep_search",
+            new JsonObject { ["query"] = "needle", ["path"] = "." }, CancellationToken.None);
+        Assert.True(grep["truncated"]!.GetValue<bool>());
+        Assert.Equal("depth", grep["truncatedReason"]!.GetValue<string>());
+
+        var artifacts = await bridge.DispatchAsync("artifacts",
+            new JsonObject { ["maxResults"] = 10 }, CancellationToken.None);
+        Assert.True(artifacts["truncated"]!.GetValue<bool>());
+        Assert.Equal("depth", artifacts["truncatedReason"]!.GetValue<string>());
+        Assert.Equal("depth", search["truncatedReason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Walk_Enumeration_Errors_Set_Truncated_And_EnumErrors()
+    {
+        var artifactsRoot = Path.Combine(_root, "artifacts");
+        var blocked = Path.Combine(artifactsRoot, "blocked");
+        Directory.CreateDirectory(blocked);
+        File.WriteAllText(Path.Combine(blocked, "hidden-needle.txt"), "needle");
+        File.WriteAllText(Path.Combine(artifactsRoot, "top-needle.txt"), "needle");
+        HostToolBridge.ForceEnumErrorForTest = (path, dirsOnly) =>
+            !dirsOnly && string.Equals(Path.GetFileName(path), "blocked", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var bridge = new HostToolBridge(() => null, _root);
+
+            var search = await bridge.DispatchAsync("file_search",
+                new JsonObject { ["query"] = "*", ["path"] = "." }, CancellationToken.None);
+            Assert.True(search["truncated"]!.GetValue<bool>());
+            Assert.Equal("enum", search["truncatedReason"]!.GetValue<string>());
+            Assert.True(search["enumErrors"]!.GetValue<int>() >= 1);
+            Assert.Contains(search["matches"]!.AsArray(),
+                m => m!.GetValue<string>() == Path.Combine(artifactsRoot, "top-needle.txt"));
+
+            var grep = await bridge.DispatchAsync("grep_search",
+                new JsonObject { ["query"] = "needle", ["path"] = "." }, CancellationToken.None);
+            Assert.True(grep["truncated"]!.GetValue<bool>());
+            Assert.Equal("enum", grep["truncatedReason"]!.GetValue<string>());
+            Assert.True(grep["enumErrors"]!.GetValue<int>() >= 1);
+
+            var artifacts = await bridge.DispatchAsync("artifacts",
+                new JsonObject { ["maxResults"] = 10 }, CancellationToken.None);
+            Assert.True(artifacts["truncated"]!.GetValue<bool>());
+            Assert.Equal("enum", artifacts["truncatedReason"]!.GetValue<string>());
+            Assert.True(artifacts["enumErrors"]!.GetValue<int>() >= 1);
+        }
+        finally
+        {
+            HostToolBridge.ForceEnumErrorForTest = null;
+        }
     }
 }

@@ -26,6 +26,7 @@ public sealed class SharedConfigTests : IDisposable
 
     public void Dispose()
     {
+        SharedConfig.AgentsCacheEnabledForTest = true;
         Environment.SetEnvironmentVariable("CHATACP_HOME", _previousHome);
         try { Directory.Delete(_home, true); } catch (Exception) { /* 测试清理 */ }
     }
@@ -221,5 +222,84 @@ public sealed class SharedConfigTests : IDisposable
             Assert.False(config.Save());
         }
         Assert.Equal("not json", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AgentsReadOnly_Caches_Root_And_Sees_External_Changes()
+    {
+        var path = PathOf("agents.json");
+        File.WriteAllText(path, "{\"ui\":{\"enabled\":true}}");
+        var root1 = SharedConfig.AgentsReadOnly.Root;
+        Assert.True(SharedConfig.AgentsReadOnly.GetBool("ui", "enabled"));
+        Assert.Same(root1, SharedConfig.AgentsReadOnly.Root);
+
+        // 外部改盘（长度变化）：缓存键变化后可见新值。
+        File.WriteAllText(path, "{\"ui\":{\"enabled\":false,\"extra\":\"changed-length\"}}");
+        Assert.False(SharedConfig.AgentsReadOnly.GetBool("ui", "enabled"));
+        Assert.NotSame(root1, SharedConfig.AgentsReadOnly.Root);
+    }
+
+    [Fact]
+    public void Agents_Returns_Independent_Clone_And_Save_Invalidates_Cache()
+    {
+        var path = PathOf("agents.json");
+        File.WriteAllText(path, "{\"ui\":{\"enabled\":true}}");
+        Assert.True(SharedConfig.AgentsReadOnly.GetBool("ui", "enabled"));
+
+        var writer = SharedConfig.Agents;
+        writer.Set(JsonValue.Create("v"), "demo", "value");
+        // 未 Save 前缓存根不被污染。
+        Assert.Null(SharedConfig.AgentsReadOnly.GetString("demo", "value"));
+        Assert.True(writer.Save());
+        Assert.Equal("v", SharedConfig.AgentsReadOnly.GetString("demo", "value"));
+        Assert.NotSame(SharedConfig.Agents, SharedConfig.Agents);
+    }
+
+    [Fact]
+    public void Agents_Invalidate_Cache_Forces_Reload_Even_Same_Length()
+    {
+        var path = PathOf("agents.json");
+        File.WriteAllText(path, "{\"ui\":{\"mode\":\"aaaa\"}}");
+        Assert.Equal("aaaa", SharedConfig.AgentsReadOnly.GetString("ui", "mode"));
+        File.WriteAllText(path, "{\"ui\":{\"mode\":\"bbbb\"}}");
+        // 同一毫秒 tick 内等长改写：ReloadAgents 显式失效后必须读到新值。
+        SharedConfig.InvalidateAgentsCache();
+        Assert.Equal("bbbb", SharedConfig.AgentsReadOnly.GetString("ui", "mode"));
+    }
+
+    [Fact]
+    public void Agents_Hash_Matches_Disk_And_CacheDisabled_Path()
+    {
+        var path = PathOf("agents.json");
+        Assert.Equal("missing", SharedConfig.AgentsHash);
+        Assert.Equal("missing", SharedConfig.ComputeAgentsHashFromDisk());
+        File.WriteAllText(path, "{\"ui\":{\"enabled\":true}}");
+        Assert.Equal(SharedConfig.ComputeAgentsHashFromDisk(), SharedConfig.AgentsHash);
+        Assert.Matches("^[0-9a-f]{16}$", SharedConfig.AgentsHash);
+        try
+        {
+            SharedConfig.AgentsCacheEnabledForTest = false;
+            Assert.Equal(SharedConfig.ComputeAgentsHashFromDisk(), SharedConfig.AgentsHash);
+            Assert.True(SharedConfig.AgentsReadOnly.GetBool("ui", "enabled"));
+            Assert.Null(SharedConfig.AgentsReadOnly.GetString("missing", "key"));
+        }
+        finally
+        {
+            SharedConfig.AgentsCacheEnabledForTest = true;
+        }
+    }
+
+    [Fact]
+    public void Agents_SaveFailure_Does_Not_Change_Cache()
+    {
+        var path = PathOf("agents.json");
+        Directory.CreateDirectory(path); // 目录占住 agents.json：保存换名失败
+        Assert.Null(SharedConfig.AgentsReadOnly.GetString("demo", "value"));
+        var writer = SharedConfig.Agents;
+        writer.Set(JsonValue.Create("v"), "demo", "value");
+        Assert.False(writer.Save());
+        Assert.Contains("写入失败", writer.SaveFailureText);
+        // 写盘失败不改缓存：读者仍看到缓存里的空根。
+        Assert.Null(SharedConfig.AgentsReadOnly.GetString("demo", "value"));
     }
 }

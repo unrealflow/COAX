@@ -45,7 +45,7 @@ public static class AgentCatalog
 {
     /// <summary>读出全部预设；<paramref name="defaultId"/> 是 <c>defaultAgent</c>（可能为 null）。</summary>
     public static IReadOnlyList<AgentPreset> Load(out string? defaultId)
-        => Parse(SharedConfig.Agents.Root, out defaultId);
+        => Parse(SharedConfig.AgentsReadOnly.Root, out defaultId);
 
     /// <summary>解析一份 agents.json 根对象（测试与取证可直接喂内存 JSON）。</summary>
     public static IReadOnlyList<AgentPreset> Parse(JsonObject root, out string? defaultId)

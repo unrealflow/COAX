@@ -114,4 +114,104 @@ public class TextCodecTests
         Assert.NotEqual(0xEF, bytes[0]);
         Assert.Equal("新建文件", Encoding.UTF8.GetString(bytes));
     }
+
+    [Fact]
+    public void Sample_Detects_Gb18030_And_Utf16_Bom_From_HeadAndTail()
+    {
+        var gb = Gb18030.GetBytes("中文内容重复重复重复。");
+        var path = Path.Combine(Path.GetTempPath(), "coax-codec-gb-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            using (var fs = File.Create(path))
+            {
+                var chunk = gb;
+                var total = TextCodec.EncodeSampleBytes * 2 + 333;
+                while (fs.Length < total) fs.Write(chunk, 0, chunk.Length);
+            }
+            var sample = TextCodec.ReadSample(path);
+            Assert.True(sample.Truncated);
+            Assert.Equal(TextCodec.EncodeSampleBytes, sample.Head.Length);
+            Assert.Equal(TextCodec.EncodeSampleBytes, sample.Tail.Length);
+            var bytes = TextCodec.EncodeLike("新内容", sample, out var used);
+            Assert.Equal("gb18030", used);
+            Assert.Equal("新内容", Gb18030.GetString(bytes));
+
+            var utf16 = new byte[] { 0xFF, 0xFE }.Concat(Encoding.Unicode.GetBytes("会话记录")).ToArray();
+            var utf16Path = Path.Combine(Path.GetTempPath(), "coax-codec-16-" + Guid.NewGuid().ToString("N") + ".txt");
+            try
+            {
+                File.WriteAllBytes(utf16Path, utf16);
+                var s16 = TextCodec.ReadSample(utf16Path);
+                Assert.False(s16.Truncated);
+                var out16 = TextCodec.EncodeLike("新", s16, out var used16);
+                Assert.Equal("utf-16le", used16);
+                Assert.Equal(0xFF, out16[0]);
+                Assert.Equal(0xFE, out16[1]);
+                Assert.Equal("新", Encoding.Unicode.GetString(out16, 2, out16.Length - 2));
+            }
+            finally
+            {
+                try { File.Delete(utf16Path); } catch (Exception) { /* 测试清理 */ }
+            }
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
+
+    [Fact]
+    public void Sample_Does_Not_Misdetect_Utf8_When_Boundaries_Split_A_Character()
+    {
+        // "中" 3 字节：总长 150000 时 head[65536] 末尾截断字符、tail 起始落在续字节上。
+        var text = string.Concat(Enumerable.Repeat("中", 50_000));
+        var utf8 = Encoding.UTF8.GetBytes(text);
+        Assert.Equal(150_000, utf8.Length);
+        var path = Path.Combine(Path.GetTempPath(), "coax-codec-utf8-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            File.WriteAllBytes(path, utf8);
+            var sample = TextCodec.ReadSample(path);
+            Assert.True(sample.Truncated);
+            var encoded = TextCodec.EncodeLike("替换文本", sample, out var used);
+            Assert.Equal("utf-8", used);
+            Assert.Equal("替换文本", Encoding.UTF8.GetString(encoded));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
+
+    [Fact]
+    public void Sample_Detects_Gb18030_In_Middle_When_HeadAndTailAreAscii()
+    {
+        // P2-3：>128 KiB、头尾各 64 KiB 均为 ASCII、中段为 GB18030 的文件不能被判成 UTF-8。
+        var width = TextCodec.EncodeSampleBytes + 1024;
+        var head = new byte[width];
+        var tail = new byte[width];
+        Array.Fill(head, (byte)'a');
+        Array.Fill(tail, (byte)'a');
+        var gb = Gb18030.GetBytes("中间是GB18030编码的中文内容。");
+        var path = Path.Combine(Path.GetTempPath(), "coax-codec-gbmid-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            using (var fs = File.Create(path))
+            {
+                fs.Write(head, 0, head.Length);
+                fs.Write(gb, 0, gb.Length);
+                fs.Write(tail, 0, tail.Length);
+            }
+            var sample = TextCodec.ReadSample(path);
+            Assert.True(sample.Truncated);
+            Assert.False(sample.WholeFileIsValidUtf8);
+            var encoded = TextCodec.EncodeLike("新内容", sample, out var used);
+            Assert.Equal("gb18030", used);
+            Assert.Equal("新内容", Gb18030.GetString(encoded));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
 }

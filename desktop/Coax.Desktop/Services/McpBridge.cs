@@ -338,16 +338,37 @@ public sealed class McpBridge : IAsyncDisposable
             {
                 using var reader = new StreamReader(server, new UTF8Encoding(false),
                     detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true);
-                using var writer = new StreamWriter(server, new UTF8Encoding(false),
-                    bufferSize: 64 * 1024, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
 
                 var line = Program.ReadBoundedLine(reader, Program.MaxForwardLineChars, out var exceeded);
                 if (exceeded)
                 {
                     _log?.Invoke("MCP 管道请求超过长度上限，已断开连接");
+                    // P2-1：超限帧回错误帧而非静默断连，中继可回 413 + JSON-RPC 错误。
+                    var errorBody = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = null,
+                        ["error"] = new JsonObject
+                        {
+                            ["code"] = -32603,
+                            ["message"] = "request exceeds pipe frame limit",
+                        },
+                    };
+                    var errorReply = new JsonObject
+                    {
+                        ["coax"] = "mcp.result",
+                        ["status"] = 413,
+                        ["sse"] = false,
+                        ["body"] = errorBody.ToJsonString(),
+                    };
+                    var errorBytes = new UTF8Encoding(false).GetBytes(errorReply.ToJsonString() + "\n");
+                    try { await server.WriteAsync(errorBytes, ct).ConfigureAwait(false); }
+                    catch (Exception) { /* 客户端已断开 */ }
                     return;
                 }
                 if (line is null) return;
+                using var writer = new StreamWriter(server, new UTF8Encoding(false),
+                    bufferSize: 64 * 1024, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
                 var request = JsonNode.Parse(line) as JsonObject;
                 if ((string?)request?["coax"] == "cua.config")
                 {
@@ -589,7 +610,7 @@ public sealed class McpBridge : IAsyncDisposable
             ("browser", "启动浏览器并通过 CDP 做导航/截图/取文本。", Schema(
                 ("action", "string", "launch | navigate | screenshot | text | close", true),
                 ("url", "string", "navigate 的目标地址", false),
-                ("path", "string", "screenshot 的输出文件", false))),
+                ("path", "string", "screenshot 的输出文件（工作区内）；缺省落到 %LOCALAPPDATA%/Coax/browser-profile/<hash>/shots（工作区外，工作区路径工具会拒绝，用 view_image 读取）", false))),
             ("change_snapshot", "Keep/Undo 变更台账：查看待审改动，或显式保留/撤销。", Schema(
                 ("action", "string", "list（默认）| keep | undo", false),
                 ("path", "string", "目标文件（缺省且 all=false 时不做任何改动）", false),

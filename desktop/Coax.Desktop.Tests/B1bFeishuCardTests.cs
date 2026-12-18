@@ -27,6 +27,7 @@ public sealed class B1bFeishuCardTests : IDisposable
     public void Dispose()
     {
         FeishuCard.RunnerForTest = null;
+        FeishuCard.ShimRegexTimeout = TimeSpan.FromSeconds(2);
         try { Directory.Delete(_root, true); } catch (Exception) { /* 测试清理 */ }
     }
 
@@ -100,6 +101,29 @@ public sealed class B1bFeishuCardTests : IDisposable
         var ex = Assert.Throws<InvalidOperationException>(() => FeishuCard.BuildLarkStartInfo(["im"], dir));
         Assert.Contains("shim", ex.Message);
         Assert.DoesNotContain("cmd.exe", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Pathological_Shim_Times_Out_And_Reports_Explicit_Error()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dir = Path.Combine(_root, "patho");
+        Directory.CreateDirectory(dir);
+        // 大量 node_modules 且无 .js 后缀：病态回溯输入，配合极短超时验证超时按解析失败处理。
+        var text = "@ECHO off\r\n" + string.Concat(Enumerable.Repeat("node_modules ", 20_000));
+        File.WriteAllText(Path.Combine(dir, "lark-cli.cmd"), text);
+        var previous = FeishuCard.ShimRegexTimeout;
+        FeishuCard.ShimRegexTimeout = TimeSpan.FromMilliseconds(1);
+        try
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => FeishuCard.BuildLarkStartInfo(["im"], dir));
+            Assert.Contains("shim", ex.Message);
+            Assert.DoesNotContain("cmd.exe", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            FeishuCard.ShimRegexTimeout = previous;
+        }
     }
 
     [Fact]

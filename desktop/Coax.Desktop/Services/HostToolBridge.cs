@@ -275,7 +275,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             return;
         }
 
-        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.DefaultMaxBodyChars)
+        if (ctx.Request.ContentLength64 > LocalEndpointPolicy.DefaultMaxBodyBytes)
         {
             await ReplyAsync(ctx, 413, new JsonObject { ["error"] = "payload-too-large" }).ConfigureAwait(false);
             return;
@@ -472,7 +472,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             if (hits.Count >= max) break;
         }
         var result = new JsonObject { ["pattern"] = pattern, ["root"] = root, ["matches"] = hits };
-        if (state.Truncated) result["truncated"] = true;
+        AddTruncation(result, state);
         return result;
     }
 
@@ -518,12 +518,13 @@ public sealed class HostToolBridge : IAsyncDisposable
             }
             catch (RegexMatchTimeoutException)
             {
-                _log?.Invoke($"[bridge] grep_search 正则匹配超时，跳过 {Path.GetFileName(file)}");
+                // P2-3：正则超时按错误返回（TIMEOUT），不再静默跳过让 agent 误判「无匹配」。
+                throw new AcpException($"grep_search: regex timeout on {Path.GetFileName(file)}", "TIMEOUT");
             }
             if (matches.Count >= max) break;
         }
         var result = new JsonObject { ["query"] = needle, ["root"] = root, ["matches"] = matches };
-        if (state.Truncated) result["truncated"] = true;
+        AddTruncation(result, state);
         return result;
     }
 
@@ -812,7 +813,7 @@ public sealed class HostToolBridge : IAsyncDisposable
             });
         }
         var result = new JsonObject { ["root"] = root, ["count"] = files.Count, ["files"] = files };
-        if (state.Truncated) result["truncated"] = true;
+        AddTruncation(result, state);
         return result;
     }
 
@@ -1192,7 +1193,7 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     private static readonly string[] SkipDirs = [".git", "bin", "obj", "node_modules", ".vs", "dist"];
 
-    /// <summary>正则匹配超时（B1-5 / S-13）：病态模式按超时跳过，避免挂死请求。</summary>
+    /// <summary>正则匹配超时（B1-5 / S-13）：病态模式超时即报错（AcpException TIMEOUT），避免挂死请求。</summary>
     internal static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>单次遍历的全局条目预算（B1-5 / S-13）；超限停止并令调用方标注 <c>truncated</c>。</summary>
@@ -1201,10 +1202,30 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>测试钩子：覆盖遍历条目预算（缩小后验证 truncated 路径）。</summary>
     internal static int? WalkMaxEntriesForTest { get; set; }
 
+    /// <summary>测试钩子：返回 true 时在枚举该目录时注入异常（验证 enumErrors / truncated，P2-2）。</summary>
+    internal static Func<string, bool, bool>? ForceEnumErrorForTest { get; set; }
+
     private sealed class WalkState
     {
         public int Entries;
         public bool Truncated;
+        public string? TruncatedReason;
+        public int EnumErrors;
+
+        public void MarkTruncated(string reason)
+        {
+            Truncated = true;
+            TruncatedReason ??= reason;
+        }
+    }
+
+    /// <summary>P2-2：结果可能不全时统一输出 truncated / truncatedReason / enumErrors。</summary>
+    private static void AddTruncation(JsonObject result, WalkState state)
+    {
+        if (!state.Truncated && state.EnumErrors == 0) return;
+        result["truncated"] = true;
+        if (state.TruncatedReason is { } reason) result["truncatedReason"] = reason;
+        if (state.EnumErrors > 0) result["enumErrors"] = state.EnumErrors;
     }
 
     private string RealWorkspaceRoot() =>
@@ -1225,7 +1246,14 @@ public sealed class HostToolBridge : IAsyncDisposable
     private IEnumerable<string> Walk(string root, string realRoot, WalkState state, int depth = 0,
         bool skipKnownDirs = true)
     {
-        if (depth > 12 || state.Truncated || !Directory.Exists(root)) yield break;
+        if (state.Truncated) yield break;
+        if (depth > 12)
+        {
+            // P2-2：深度上限截断也要让调用方可见。
+            state.MarkTruncated("depth");
+            yield break;
+        }
+        if (!Directory.Exists(root)) yield break;
         var files = SafeEnumerate(root, dirsOnly: false, state);
         foreach (var f in files)
         {
@@ -1251,6 +1279,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         IEnumerator<string>? enumerator = null;
         try
         {
+            if (ForceEnumErrorForTest is { } hook && hook(dir, dirsOnly))
+                throw new IOException("injected enumeration failure");
             enumerator = dirsOnly
                 ? Directory.EnumerateDirectories(dir).GetEnumerator()
                 : Directory.EnumerateFiles(dir).GetEnumerator();
@@ -1262,20 +1292,24 @@ public sealed class HostToolBridge : IAsyncDisposable
                 }
                 catch (Exception)
                 {
-                    // 枚举期异常（无权限 / 路径过长 / IO）：保留已得条目并结束该目录
+                    // 枚举期异常（无权限 / 路径过长 / IO）：保留已得条目并结束该目录；结果可能不全。
+                    state.EnumErrors++;
+                    state.MarkTruncated("enum");
                     break;
                 }
                 result.Add(enumerator.Current);
                 if (++state.Entries >= (WalkMaxEntriesForTest ?? WalkMaxEntries))
                 {
-                    state.Truncated = true;
+                    state.MarkTruncated("entries");
                     break;
                 }
             }
         }
         catch (Exception)
         {
-            // 构造枚举器失败（目录刚被删除 / 无权限）：该目录视为空
+            // 构造枚举器失败（目录刚被删除 / 无权限）：该目录视为空，结果可能不全。
+            state.EnumErrors++;
+            state.MarkTruncated("enum");
         }
         finally
         {
@@ -1284,7 +1318,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         return result;
     }
 
-    /// <summary>极简 glob：支持 <c>*</c> / <c>?</c>，大小写不敏感；带超时（B1-5 / S-13）。</summary>
+    /// <summary>极简 glob：支持 <c>*</c> / <c>?</c>，大小写不敏感；带超时（B1-5 / S-13），超时抛 <c>TIMEOUT</c>（P2-3）。</summary>
     internal static bool GlobMatch(string pattern, string name)
     {
         if (pattern is "*" or "") return true;
@@ -1295,7 +1329,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         }
         catch (RegexMatchTimeoutException)
         {
-            return false;
+            throw new AcpException("glob: pattern match timeout", "TIMEOUT");
         }
     }
 

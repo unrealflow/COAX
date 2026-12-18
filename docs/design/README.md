@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-18。目录按状态划分，122 篇文档：待实现 1 篇、已完成 101 篇、废弃 20 篇。
+> 最后整理：2026-12-19。目录按状态划分，122 篇文档：待实现 1 篇、已完成 101 篇、废弃 20 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -20,7 +20,7 @@
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `todo/2026-12-18-cross-domain-architecture-review.md` | COAX 跨领域架构评审与缺陷排查：对照 Web / 桌面 / 小程序 / 游戏 / 终端 / Agent 经验审视已有设计，给出 9 类架构调整建议、UI 布局 / 设计 / 用户理解 / 易用性专栏（X-01…X-15）、91 条缺陷清单（P0 5 / P1 44 / P2 42）、只针对已有功能的 B0–B4 路线图 | B0 已实施（2026-12-18；单测 792 例全绿，superagent / automation-super 探针通过，其余探针 / Spike 待运行）；B1-A 已实施并通过复审整改 b1a-fix-2（B1-1、B1-2 与 B0 放宽项收口；desktop 851 例 / server 634 例单测全绿，`ui-surface` / `automation-super` / `superagent` / `filetree` fast 探针全绿）；B1-B（B1-3、B1-5 与前批残留 P2 收口）已实施（2026-12-19；desktop 924 例 / server 634 例单测全绿，同一组 fast 探针全绿），B1-4 与 B2–B4 待实现 |
+| `todo/2026-12-18-cross-domain-architecture-review.md` | COAX 跨领域架构评审与缺陷排查：对照 Web / 桌面 / 小程序 / 游戏 / 终端 / Agent 经验审视已有设计，给出 9 类架构调整建议、UI 布局 / 设计 / 用户理解 / 易用性专栏（X-01…X-15）、91 条缺陷清单（P0 5 / P1 44 / P2 42）、只针对已有功能的 B0–B4 路线图 | B0 已实施（2026-12-18；单测 792 例全绿，superagent / automation-super 探针通过，其余探针 / Spike 待运行）；B1-A 已实施并通过复审整改 b1a-fix-2（B1-1、B1-2 与 B0 放宽项收口；desktop 851 例 / server 634 例单测全绿，`ui-surface` / `automation-super` / `superagent` / `filetree` fast 探针全绿）；B1-B（B1-3、B1-5 与前批残留 P2 收口）已实施（2026-12-19；desktop 924 例 / server 634 例单测全绿，同一组 fast 探针全绿）；B1-C（B1-4 P-02…P-06、`Agents` 只读缓存与残留 P2-1…P2-11 收口）已实施并通过复审整改 b1c-fix-2（2026-12-19；desktop 973 例 / server 641 例单测全绿，同一组 fast 探针全绿），B2–B4 待实现 |
 
 内存架构（`done/2026-12-12-memory-architecture-todo.md`）的剩余优化项按该文 §11 的归档裁决转 `BACKLOG.md` §2.13 跟踪。
 

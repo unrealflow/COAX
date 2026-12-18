@@ -79,6 +79,22 @@ public sealed class B1bBrowserCdpTests : IDisposable
     }
 
     [Fact]
+    public void ScreenshotResult_DefaultPath_Carries_Note_And_ExplicitPath_DoesNot()
+    {
+        var cdp = new BrowserCdp(_root);
+        var defaultPath = cdp.ResolveOutPath(null);
+        var result = BrowserCdp.BuildScreenshotResult(defaultPath, 123, 10, 20, usedDefaultPath: true);
+        Assert.Equal(defaultPath, result["path"]!.GetValue<string>());
+        Assert.Equal(BrowserCdp.DefaultScreenshotNote, result["note"]!.GetValue<string>());
+        Assert.Contains("view_image", result["note"]!.GetValue<string>());
+        Assert.Equal(123, result["bytes"]!.GetValue<int>());
+
+        var explicitResult = BrowserCdp.BuildScreenshotResult(
+            cdp.ResolveOutPath("shots/x.png"), 1, 1, 1, usedDefaultPath: false);
+        Assert.Null(explicitResult["note"]);
+    }
+
+    [Fact]
     public void ResolveOutPath_Accepts_Inside_And_Rejects_Escapes()
     {
         var cdp = new BrowserCdp(_root);

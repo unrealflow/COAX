@@ -126,20 +126,21 @@ public static class WritePipeline
             var dir = Path.GetDirectoryName(abs);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         }
-        catch
+        catch (Exception ex)
         {
             // parent may already exist; write will fail clearly if not
+            System.Diagnostics.Trace.WriteLine($"[write-pipeline] 创建父目录失败 {abs}：{ex.Message}");
         }
 
         // 6) 写盘。按磁盘原编码写回（GBK 文件仍写 GBK；无法表示新字符时退回 UTF-8），
-        //    否则 agent 全量重写会把整个文件的编码换掉。
-        byte[] originalBytes = [];
-        try { if (File.Exists(abs)) originalBytes = File.ReadAllBytes(abs); }
-        catch { /* 读不到原字节时按 UTF-8 新文件处理 */ }
-        var bytes = Text.TextCodec.EncodeLike(toWrite, originalBytes, out var usedEncoding);
+        //    否则 agent 全量重写会把整个文件的编码换掉。大文件只采样头尾判定编码（B1-4 / P-03）。
+        var sample = File.Exists(abs)
+            ? Text.TextCodec.ReadSample(abs)
+            : new Text.TextCodec.FileSample([], [], false);
+        var bytes = Text.TextCodec.EncodeLike(toWrite, sample, out _);
         try
         {
-            File.WriteAllBytes(abs, bytes);
+            Fs.AtomicFile.WriteAllBytes(abs, bytes);
         }
         catch (Exception err)
         {
@@ -148,21 +149,56 @@ public static class WritePipeline
         }
 
         // 7) 回读校验 — the agent never sees success when the file did not change.
-        byte[] got;
-        try
+        //    大文件（> 8 MiB）用长度 + 流式 SHA-256，避免两次全量读入内存。
+        const int HashVerifyThresholdBytes = 8 * 1024 * 1024;
+        if (bytes.Length <= HashVerifyThresholdBytes)
         {
-            got = File.ReadAllBytes(abs);
+            byte[] got;
+            try
+            {
+                got = File.ReadAllBytes(abs);
+            }
+            catch (Exception err)
+            {
+                throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
+                    $"WRITE_VERIFY_FAILED: Host reported write of {abs} but file is not readable afterward: {err.Message}");
+            }
+            if (!got.AsSpan().SequenceEqual(bytes))
+            {
+                throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
+                    $"WRITE_VERIFY_FAILED: Host wrote {abs} but on-disk content differs " +
+                    $"(got {got.Length} bytes, expected {bytes.Length}). The write did not take effect.");
+            }
         }
-        catch (Exception err)
+        else
         {
-            throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
-                $"WRITE_VERIFY_FAILED: Host reported write of {abs} but file is not readable afterward: {err.Message}");
-        }
-        if (!got.AsSpan().SequenceEqual(bytes))
-        {
-            throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
-                $"WRITE_VERIFY_FAILED: Host wrote {abs} but on-disk content differs " +
-                $"(got {got.Length} bytes, expected {bytes.Length}). The write did not take effect.");
+            try
+            {
+                using var stream = new FileStream(abs, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length != bytes.Length)
+                {
+                    throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
+                        $"WRITE_VERIFY_FAILED: Host wrote {abs} but on-disk content differs " +
+                        $"(got {stream.Length} bytes, expected {bytes.Length}). The write did not take effect.");
+                }
+                var expected = System.Security.Cryptography.SHA256.HashData(bytes);
+                var actual = await System.Security.Cryptography.SHA256.HashDataAsync(stream).ConfigureAwait(false);
+                if (!actual.AsSpan().SequenceEqual(expected))
+                {
+                    throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
+                        $"WRITE_VERIFY_FAILED: Host wrote {abs} but on-disk content differs " +
+                        $"(sha256 mismatch, {stream.Length} bytes). The write did not take effect.");
+                }
+            }
+            catch (WorkerServerException)
+            {
+                throw;
+            }
+            catch (Exception err)
+            {
+                throw new WorkerServerException(ErrorCodes.WriteVerifyFailed,
+                    $"WRITE_VERIFY_FAILED: Host reported write of {abs} but file is not readable afterward: {err.Message}");
+            }
         }
 
         // 8) 记账：写成功后播种快照（写后更新基线）+ writtenFiles / message 行。

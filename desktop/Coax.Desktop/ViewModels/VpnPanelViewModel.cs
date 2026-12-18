@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json.Nodes;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -86,6 +87,8 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
         _status = service.Status;
         _statusText = service.StatusText;
         _subscriptionUrl = ReadSubscriptionUrl();
+        _coreAllowedHostsText = ReadCoreAllowedHosts();
+        _coreSha256 = ReadCoreSha256();
         Sync();
         _service.Changed += OnServiceChanged;
         // 首帧就把组列表补上；服务未运行时 GetGroupsAsync 静默返回空表
@@ -111,6 +114,18 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
     [ObservableProperty]
     private string _coreUrl = "";
 
+    /// <summary>核心下载主机白名单（逗号 / 分号 / 空格分隔，写回 <c>vpn.coreAllowedHosts</c>，P2-9）。</summary>
+    [ObservableProperty]
+    private string _coreAllowedHostsText = "";
+
+    /// <summary>核心文件 SHA-256（64 位十六进制，写回 <c>vpn.coreSha256</c>，P2-9）。</summary>
+    [ObservableProperty]
+    private string _coreSha256 = "";
+
+    /// <summary>核心策略保存结果（成功为“已保存”，失败含 <see cref="SharedConfig.SaveFailureText"/>）。</summary>
+    [ObservableProperty]
+    private string _corePolicyStatus = "";
+
     public ObservableCollection<VpnGroupRow> Groups { get; } = [];
 
     public ObservableCollection<string> Log { get; } = [];
@@ -123,7 +138,7 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
 
     public string PidText => Status.Pid?.ToString() ?? "—";
 
-    public string ErrorText => string.IsNullOrEmpty(Status.Error) ? "—" : Status.Error!;
+    public string ErrorText => string.IsNullOrEmpty(Status.Error) ? "—" : DescribeError(Status.Error!);
 
     public string SubscriptionUrlText => string.IsNullOrWhiteSpace(_subscriptionUrl) ? "（未配置）" : _subscriptionUrl!;
 
@@ -175,6 +190,39 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
         Sync();
     }
 
+    /// <summary>保存核心下载策略（P2-9）：写回 <c>agents.json</c> 的 <c>vpn.coreAllowedHosts</c> / <c>vpn.coreSha256</c>；失败不覆盖缓存并显示原因。</summary>
+    [RelayCommand]
+    private void SaveCorePolicy()
+    {
+        try
+        {
+            var cfg = SharedConfig.Agents;
+            var hosts = (CoreAllowedHostsText ?? "")
+                .Split([',', ';', ' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(h => h.Trim())
+                .Where(h => h.Length > 0)
+                .ToList();
+            if (hosts.Count == 0)
+            {
+                cfg.Remove("vpn", "coreAllowedHosts");
+            }
+            else
+            {
+                var array = new JsonArray();
+                foreach (var host in hosts) array.Add(JsonValue.Create(host));
+                cfg.Set(array, "vpn", "coreAllowedHosts");
+            }
+            var sha = (CoreSha256 ?? "").Trim();
+            if (sha.Length == 0) cfg.Remove("vpn", "coreSha256");
+            else cfg.Set(JsonValue.Create(sha), "vpn", "coreSha256");
+            CorePolicyStatus = cfg.Save() ? "已保存" : "保存失败：" + cfg.SaveFailureText;
+        }
+        catch (Exception ex)
+        {
+            CorePolicyStatus = "保存失败：" + ex.Message;
+        }
+    }
+
     /// <summary>
     /// 切换代理组的当前节点（组行 ComboBox 与外部调用共用）。
     /// 不做成 [RelayCommand]：MVVM Toolkit 的 RelayCommand 不支持双参数方法。
@@ -224,7 +272,39 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
 
     private static string? ReadSubscriptionUrl()
     {
-        try { return SharedConfig.Agents.GetString("vpn", "subscriptionUrl"); }
+        try { return SharedConfig.AgentsReadOnly.GetString("vpn", "subscriptionUrl"); }
         catch { return null; }
     }
+
+    private static string ReadCoreAllowedHosts()
+    {
+        try
+        {
+            var cfg = SharedConfig.AgentsReadOnly;
+            var list = cfg.GetStrings("vpn", "coreAllowedHosts");
+            if (list.Length > 0) return string.Join(", ", list);
+            return cfg.GetString("vpn", "coreAllowedHosts") ?? "";
+        }
+        catch { return ""; }
+    }
+
+    private static string ReadCoreSha256()
+    {
+        try { return SharedConfig.AgentsReadOnly.GetString("vpn", "coreSha256") ?? ""; }
+        catch { return ""; }
+    }
+
+    /// <summary>P2-9：核心下载 / 配置错误码转为面板可直接操作的中文提示。</summary>
+    internal static string DescribeError(string code) => code switch
+    {
+        "core-host-not-allowed" =>
+            "core-host-not-allowed：核心下载主机不在 vpn.coreAllowedHosts 白名单内；请在下方「核心主机白名单」填写后点「保存核心策略」",
+        "core-hash-missing" =>
+            "core-hash-missing：未配置有效的 vpn.coreSha256（64 位十六进制）；请在下方填写后点「保存核心策略」",
+        "core-url-invalid" => "core-url-invalid：核心下载地址必须为 https URL",
+        "core-hash-mismatch" => "core-hash-mismatch：下载文件的 SHA-256 与 vpn.coreSha256 不一致，已拒绝落盘",
+        "core-download-invalid" => "core-download-invalid：核心文件大小异常（小于 1 MB），已拒绝落盘",
+        "core-download-failed" => "core-download-failed：核心下载失败（若 mihomo 正在运行请先停止再更新内核），详见日志",
+        _ => code,
+    };
 }
