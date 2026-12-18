@@ -281,7 +281,11 @@ public sealed class SuperagentSession
                 ? replay
                 : BuildDeltaMessages(prompt);
             requestSent = true;
-            await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, null, ct).ConfigureAwait(false))
+            // 推理强度随运行时镜像：下拉切换后下一轮生效；启动时由 agents.json 的
+            // superagent.reasoningEffort 恢复，普通 ACP 会话不受影响。
+            var runOptions = SuperagentReasoningEfforts.CreateRunOptions(
+                _runtime.EffortId, _model?.MaxOutputTokens);
+            await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, runOptions, ct).ConfigureAwait(false))
             {
                 if (ct.IsCancellationRequested) break;
                 foreach (var content in update.Contents)

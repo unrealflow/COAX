@@ -237,6 +237,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             Title = SuperTitle,
             // 没有进程租约：用单会话常量作为独立字节上限，行预算 / 落盘路径照常生效。
             StandaloneByteBudget = SessionMemoryBudget.PerSessionReservedBytes,
+            EffortId = SuperagentReasoningEfforts.NormalizeId(SuperagentPolicy.Read().EffortId),
             ModelName = selected?.DisplayName ?? "",
             ContextWindowTokens = selected?.ContextWindow,
             StatusPill = "就绪",

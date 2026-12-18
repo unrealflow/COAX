@@ -1065,6 +1065,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public ObservableCollection<string> Models => Composer.Models;
     public ObservableCollection<string> ReasoningEfforts => Composer.ReasoningEfforts;
+    public string EffortTip => Composer.EffortTip;
     public string? SelectedModel { get => Composer.SelectedModel; set => Composer.SelectedModel = value; }
     public bool HasReasoningEffort => Composer.HasReasoningEffort;
     public bool ComposerCompact { get => Composer.ComposerCompact; set => Composer.ComposerCompact = value; }

@@ -7,12 +7,12 @@ namespace Coax.Desktop.Services.Superagent;
 /// <c>agents.json</c> 的 <c>superagent</c> 段（设计文档 §3.2 / §3.5）。
 /// 每次读取重读文件；写只动本段（与 <see cref="Coax.Desktop.Services.Todo.TodoPolicy"/> 同一范式）。
 /// </summary>
-public sealed record SuperagentSettings(bool Enabled, string? ModelKey)
+public sealed record SuperagentSettings(bool Enabled, string? ModelKey, string? EffortId)
 {
     public const string Section = "superagent";
 
     /// <summary>自动拉起默认开（§1 产品决策）。</summary>
-    public static SuperagentSettings Default { get; } = new(Enabled: true, ModelKey: null);
+    public static SuperagentSettings Default { get; } = new(Enabled: true, ModelKey: null, EffortId: null);
 }
 
 public static class SuperagentPolicy
@@ -26,7 +26,8 @@ public static class SuperagentPolicy
         if (config is null) return SuperagentSettings.Default;
         return new SuperagentSettings(
             config.GetBool(SuperagentSettings.Section, "enabled") ?? true,
-            Trim(config.GetString(SuperagentSettings.Section, "model")));
+            Trim(config.GetString(SuperagentSettings.Section, "model")),
+            Trim(config.GetString(SuperagentSettings.Section, "reasoningEffort")));
     }
 
     /// <summary>写自动拉起开关。</summary>
@@ -42,6 +43,15 @@ public static class SuperagentPolicy
     {
         var config = SharedConfig.Agents;
         config.Set(JsonValue.Create(key), SuperagentSettings.Section, "model");
+        config.Save();
+    }
+
+    /// <summary>写 Super agent 的推理强度档位（<see cref="SuperagentReasoningEfforts"/> 的 id），重启后恢复。</summary>
+    public static void SaveEffort(string effortId)
+    {
+        var config = SharedConfig.Agents;
+        config.Set(JsonValue.Create(SuperagentReasoningEfforts.NormalizeId(effortId)),
+            SuperagentSettings.Section, "reasoningEffort");
         config.Save();
     }
 

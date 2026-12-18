@@ -1145,7 +1145,7 @@
                        IsVisible="{Binding ComposerShowEffortGroup}">
                   <ComboBox x:Name="ComposerEffortSelect" AutomationProperties.AutomationId="ComposerEffortSelect" Classes="headerSelect" ItemsSource="{Binding ReasoningEfforts}"
                             SelectedItem="{Binding SelectedReasoningEffort}" PlaceholderText="强度"
-                            ToolTip.Tip="推理强度（ACP session/set_config_option: reasoning_effort）" />
+                            ToolTip.Tip="{Binding EffortTip}" />
                   <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
                 </Panel>
                 <!-- 卡窄到排不下两组时的正式出路（同 worker 卡）：尾部组折进卡片内的抽屉，计数按钮留在排尾。 -->

@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Superagent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -317,6 +318,11 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     public bool ComposerFoldEffort => HasReasoningEffort && !ComposerEffortInline;
 
+    /// <summary>推理强度下拉的提示：Super 走 Anthropic thinking budget，ACP 会话走 configOption。</summary>
+    public string EffortTip => _host.IsSuperSurface
+        ? "推理强度（Super agent · Anthropic thinking budget，下一轮生效）"
+        : "推理强度（ACP session/set_config_option: reasoning_effort）";
+
     /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
     public bool HasComposerFoldedConfig => ComposerFoldModel || ComposerFoldEffort;
 
@@ -476,12 +482,26 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// </summary>
     public void SyncModelMeta()
     {
+        OnPropertyChanged(nameof(EffortTip));
         if (_host.IsSuperSurface)
         {
-            // Super 的推理强度尚未进命令面（§3.5 只定义模型菜单）：整组隐藏，避免拿 ACP 的空域误导。
+            // Super 走 Anthropic Messages：档位固定为 thinking budget 的三档，选中值持久化在
+            // agents.json 的 superagent.reasoningEffort，重启后从运行时 / 配置恢复。
             ReasoningEfforts.Clear();
             _effortIds.Clear();
-            HasReasoningEffort = false;
+            foreach (var effort in SuperagentReasoningEfforts.All)
+            {
+                _effortIds[effort.Label] = effort.Id;
+                ReasoningEfforts.Add(effort.Label);
+            }
+            HasReasoningEffort = true;
+            var superId = SuperagentReasoningEfforts.NormalizeId(
+                _host.ActiveSession?.EffortId ?? SuperagentPolicy.Read().EffortId);
+            _effortId = superId;
+            if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superId;
+            _effortSync = true;
+            SelectedReasoningEffort = SuperagentReasoningEfforts.FromId(superId).Label;
+            _effortSync = false;
             OnPropertyChanged(nameof(ContextDonutPercent));
             OnPropertyChanged(nameof(ContextDonutTitle));
             return;
@@ -544,7 +564,33 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>会话级推理强度：文档口径 <c>session/set_config_option{configId:"reasoning_effort"}</c>。</summary>
     private async Task ApplyReasoningEffortAsync(string? label)
     {
-        if (_host.IsSuperSurface) return; // Super 的推理强度不在本批命令面
+        if (_host.IsSuperSurface)
+        {
+            // Super 没有 ACP configOption：选择直接落 agents.json，下一轮由 SuperagentSession 读取。
+            if (_effortSync || string.IsNullOrWhiteSpace(label)) return;
+            var superEffortId = _effortIds.TryGetValue(label, out var superMapped) &&
+                                !string.IsNullOrWhiteSpace(superMapped)
+                ? superMapped
+                : label;
+            superEffortId = SuperagentReasoningEfforts.NormalizeId(superEffortId);
+            var superCurrentId = SuperagentReasoningEfforts.NormalizeId(
+                _host.ActiveSession?.EffortId ?? SuperagentPolicy.Read().EffortId);
+            if (string.Equals(superCurrentId, superEffortId, StringComparison.Ordinal)) return;
+            try
+            {
+                SuperagentPolicy.SaveEffort(superEffortId);
+            }
+            catch (Exception ex)
+            {
+                _host.ShowToast("Super agent 推理强度保存失败：" + ex.Message);
+                SyncModelMeta();
+                return;
+            }
+            _effortId = superEffortId;
+            if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superEffortId;
+            _host.ShowToast($"Super agent 推理强度已切换为 {label}（下一轮生效）");
+            return;
+        }
         var runtime = _host.ActiveSession;
         if (_effortSync || runtime?.Session is not { } session || string.IsNullOrWhiteSpace(label)) return;
         // 下拉标签 → 下发 id；控件里已经是 id 时按原样发。
