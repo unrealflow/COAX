@@ -126,6 +126,28 @@ public partial class MainWindowViewModel
         ShowToast(ShowThinking ? "已显示思考过程" : "已隐藏思考过程");
     }
 
+    /// <summary>X-06：Esc 先取消三页里待确认的删除（返回是否取消了任一条）。</summary>
+    internal static bool CancelPendingPageDeletes(
+        TodoPageViewModel? todo, AutomationPageViewModel? automation, NotificationChannelsPageViewModel? channels)
+    {
+        if (todo is { HasPendingDeleteTodo: true })
+        {
+            todo.CancelDeleteTodoCommand.Execute(null);
+            return true;
+        }
+        if (automation is { HasPendingDeleteTask: true })
+        {
+            automation.CancelDeleteCommand.Execute(null);
+            return true;
+        }
+        if (channels is { HasPendingDeleteChannel: true })
+        {
+            channels.CancelDeleteCommand.Execute(null);
+            return true;
+        }
+        return false;
+    }
+
     [RelayCommand]
     private void ToggleSettings() => SettingsOpen = !SettingsOpen;
 
@@ -226,9 +248,12 @@ public partial class MainWindowViewModel
 
     private IEnumerable<CommandItem> AllCommands()
     {
-        yield return new CommandItem("新会话", "清空会话流并重开会话", "app");
-        yield return new CommandItem("重启 agent", "杀掉当前 agent 进程并重新握手", "app");
-        yield return new CommandItem("会话历史", "读取 ~/.grok/sessions 的历史会话", "app");
+        yield return new CommandItem("新会话", "清空会话流并重开会话", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.NewSession));
+        yield return new CommandItem("重启 agent", "杀掉当前 agent 进程并重新握手", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.RestartAgent));
+        yield return new CommandItem("会话历史", "读取 ~/.grok/sessions 的历史会话", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.SessionHistory));
         yield return new CommandItem("复制会话 ID", "把当前会话的 ACP session id 复制到剪贴板", "app");
         yield return new CommandItem("归档所有会话", "把当前工作区已加载的会话全部归档（历史列表里收起）", "app");
         yield return new CommandItem(ShowArchivedSessions ? "隐藏已归档会话" : "显示已归档会话",
@@ -242,12 +267,15 @@ public partial class MainWindowViewModel
                 "workspace");
         }
         yield return new CommandItem("导出 Markdown", "把当前会话流导出为 Markdown", "app");
-        yield return new CommandItem("报文检查器", "查看上下行 JSON-RPC 报文", "app");
+        yield return new CommandItem("报文检查器", "查看上下行 JSON-RPC 报文", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.Inspector));
         yield return new CommandItem("输出日志", "检查器的 app 通道：界面 / MCP / 桥的日志", "app");
         yield return new CommandItem("日志级别", "切换运行日志过滤：error / warn / info / debug / trace", "app");
-        yield return new CommandItem("设置", "批准档位 / 主题包 / 写守卫 / auto-continue", "app");
+        yield return new CommandItem("设置", "批准档位 / 主题包 / 写守卫 / auto-continue", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.Settings));
         yield return new CommandItem(ShowThinking ? "隐藏思考过程" : "显示思考过程",
-            "会话流里的思考块整体显示 / 隐藏（Grok 的 show_thinking_blocks）", "app");
+            "会话流里的思考块整体显示 / 隐藏（Grok 的 show_thinking_blocks）", "app",
+            ShortcutTable.KeysFor(ShortcutCommand.ToggleThinking));
         yield return new CommandItem(
             ComputerUseEnabled ? "关闭计算机操作（Computer Use）" : "开启计算机操作（Computer Use）",
             "让 agent 通过 dsh 桌面版自带的 cua-mcp 操作本机桌面（复用安装，不另装一套）", "app");
@@ -333,7 +361,7 @@ public partial class MainWindowViewModel
     [ObservableProperty]
     private bool _primaryCreateLock;
 
-    public string PrimaryCreateLockText => PrimaryCreateLock ? "primary 创建已锁定" : "primary 可创建 worker";
+    public string PrimaryCreateLockText => SettingsText.PrimaryCreateLock(PrimaryCreateLock);
 
     partial void OnPrimaryCreateLockChanged(bool value)
     {

@@ -101,6 +101,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     public void ClosePage()
     {
         IsOpen = false;
+        PendingDeleteTodo = null;
         _timer.Stop();
         Unsubscribe();
     }
@@ -269,6 +270,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private void Refresh()
     {
         if (_frozen) return;
+        PendingDeleteTodo = null;
         var current = CurrentWorkspacePath();
         var sources = OrderedSources(Sources(out var providerError));
         RebuildWorkspaceFilters(sources);
@@ -581,10 +583,36 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         StatusText = error ?? $"已取消 {row.ShortId}";
     }
 
+    /// <summary>X-06：待确认删除的 TODO 行（两步删除：先挂确认条，确认后才写盘）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingDeleteTodo))]
+    [NotifyPropertyChangedFor(nameof(PendingDeleteTodoText))]
+    private TodoRowViewModel? _pendingDeleteTodo;
+
+    public bool HasPendingDeleteTodo => PendingDeleteTodo is not null;
+
+    public string PendingDeleteTodoText => PendingDeleteTodo is null
+        ? ""
+        : $"确认删除 TODO《{PendingDeleteTodo.Title}》？该条目及其回合记录会从本工作区的 TODO 列表移除，不可恢复。";
+
+    /// <summary>第一步：把行挂到确认条上（不写盘）。</summary>
     [RelayCommand]
-    private async Task DeleteTodoAsync(TodoRowViewModel? row)
+    private void RequestDeleteTodo(TodoRowViewModel? row)
     {
         if (row is null) return;
+        PendingDeleteTodo = row;
+    }
+
+    [RelayCommand]
+    private void CancelDeleteTodo() => PendingDeleteTodo = null;
+
+    /// <summary>第二步：确认后删除并刷新列表。</summary>
+    [RelayCommand]
+    private async Task ConfirmDeleteTodoAsync()
+    {
+        var row = PendingDeleteTodo;
+        if (row is null) return;
+        PendingDeleteTodo = null;
         var error = await WriteAsync(StoreOf(row), store => { store.DeleteTodo(row.Id, out var e); return e; });
         StatusText = error ?? $"已删除 {row.ShortId}";
     }

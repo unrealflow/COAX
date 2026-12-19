@@ -640,34 +640,11 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void ToggleShortcuts() => ShortcutsOpen = !ShortcutsOpen;
 
-    public IReadOnlyList<ShortcutRow> ShortcutList { get; } =
-    [
-        new("Enter", "发送消息（Shift+Enter 换行）"),
-        new("Ctrl+K", "命令面板"),
-        new("Ctrl+P", "快速打开文件（最近 / agent 读写优先）"),
-        new("Ctrl+H", "会话历史"),
-        new("Ctrl+N", "新建会话"),
-        new("Ctrl+B", "折叠 / 展开左侧栏"),
-        new("Ctrl+Shift+E", "文件面板（资源管理器 + 查看器）"),
-        new("E / Shift+E", "折叠当前行 / 全部折叠"),
-        new("l / h", "展开 / 收起当前行"),
-        new("Ctrl+E", "展开 / 收起全部思考（会话级粘性）"),
-        new("Ctrl+Shift+H", "显示 / 隐藏思考过程"),
-        new("r", "助手正文原始 Markdown"),
-        new("Ctrl+1..9", "切换打开的会话"),
-        new("Ctrl+Shift+[ / ]", "切换工作区"),
-        new("Ctrl+Alt+B", "折叠 / 展开右侧栏"),
-        new("Ctrl+W", "工作台面板"),
-        new("Ctrl+I", "Inspector 报文检查器"),
-        new("Ctrl+`", "终端面板"),
-        new("Ctrl+,", "设置"),
-        new("Ctrl+/", "快捷键一览"),
-        new("Ctrl+F", "文件内查找（文件查看器）"),
-        new("Ctrl+Shift+F", "文件树搜索"),
-        new("Ctrl+Shift+C", "复制文件预览的整份内容"),
-        new("Ctrl+Shift+U", "当前会话标记已读 / 未读"),
-        new("Esc", "关闭浮层 / 右侧栏当前页签"),
-    ];
+    /// <summary>X-04：快捷键一览的平铺投影（由单一快捷键表 <see cref="ShortcutTable"/> 生成）。</summary>
+    public IReadOnlyList<ShortcutRow> ShortcutList { get; } = ShortcutCatalog.Rows;
+
+    /// <summary>X-04：按作用域分组的快捷键一览（快捷键浮层渲染用）。</summary>
+    public IReadOnlyList<ShortcutGroup> ShortcutGroups { get; } = ShortcutCatalog.Groups;
 
     /// <summary>第二步：按 claim 判定属主并关闭会话后，删除磁盘会话目录并刷新列表（设计 2026-12-18 §5.3）。</summary>
     [RelayCommand]

@@ -62,6 +62,12 @@
     <!-- ── 列表 + 抽屉 ── -->
     <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
       <DockPanel Grid.Column="0" Margin="0,0,16,0">
+        <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
+        <ctl:InlineConfirmBar DockPanel.Dock="Top"
+                              IsVisible="{Binding HasPendingDeleteTodo}"
+                              Message="{Binding PendingDeleteTodoText}"
+                              ConfirmCommand="{Binding ConfirmDeleteTodoCommand}"
+                              CancelCommand="{Binding CancelDeleteTodoCommand}" />
         <!-- 筛选：跨工作区聚合后按工作区 / 状态收窄（含「仅当前工作区」）；
              纯前端可见性，数据读取始终覆盖全部工作区，可与状态筛选叠加。 -->
         <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,12">
@@ -147,7 +153,7 @@
                                             CommandParameter="{Binding}" />
                                   <Separator />
                                   <MenuItem Header="删除"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).DeleteTodoCommand}"
+                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
                               </Button.Flyout>
@@ -277,7 +283,7 @@
                                             CommandParameter="{Binding}" />
                                   <Separator />
                                   <MenuItem Header="删除"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).DeleteTodoCommand}"
+                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
                               </Button.Flyout>
@@ -332,7 +338,7 @@
                                             CommandParameter="{Binding}" />
                                   <Separator />
                                   <MenuItem Header="删除"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).DeleteTodoCommand}"
+                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
                               </Button.Flyout>

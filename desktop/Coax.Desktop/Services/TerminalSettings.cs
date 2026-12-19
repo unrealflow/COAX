@@ -334,6 +334,33 @@ public static class TerminalSettings
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// X-03：给定设置页当前值与磁盘上的 coax-terminal.json 是否不一致。
+    /// 打开设置面板与写盘失败时用来判定保存提示；只读文件，不改内存值。
+    /// </summary>
+    public static bool DiffersFromDisk(string? fontFamily, double fontSize, double lineHeight, bool minContrast,
+        bool closeConfirm, bool ignoreBracketedPasteMode, bool pasteWarning, double bellDuration,
+        string? rightClickBehavior, string? cursorStyle, bool cursorBlink)
+    {
+        var config = SharedConfig.Load(FileName);
+        var savedFamily = config.GetString("terminal", "fontFamily") is { Length: > 0 } family
+            ? family
+            : DefaultFontFamily;
+        var currentFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
+        if (!string.Equals(savedFamily, currentFamily, StringComparison.Ordinal)) return true;
+        if (Math.Clamp(fontSize, 0, 40) != Math.Clamp(config.GetDouble("terminal", "fontSize") ?? 0, 0, 40)) return true;
+        if (Math.Clamp(lineHeight, 0.8, 2.0) != Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0)) return true;
+        if (minContrast != (config.GetBool("terminal", "minContrast") ?? true)) return true;
+        if (closeConfirm != (config.GetBool("terminal", "closeConfirm") ?? true)) return true;
+        if (ignoreBracketedPasteMode != (config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false)) return true;
+        if (pasteWarning != (config.GetBool("terminal", "pasteWarning") ?? true)) return true;
+        if (Math.Clamp(bellDuration, 0, 5000) != Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000)) return true;
+        if (NormalizeRightClick(rightClickBehavior) != NormalizeRightClick(config.GetString("terminal", "rightClickBehavior"))) return true;
+        if (NormalizeCursorStyle(cursorStyle) != NormalizeCursorStyle(config.GetString("terminal", "cursorStyle"))) return true;
+        if (cursorBlink != (config.GetBool("terminal", "cursorBlink") ?? true)) return true;
+        return false;
+    }
+
     /// <summary>命令行展示文本（设置页摘要与探针用）。</summary>
     public static string Summary =>
         $"{FontFamily} {(FontSize <= 0 ? "主题字号" : FontSize.ToString("0.#") + "px")} " +

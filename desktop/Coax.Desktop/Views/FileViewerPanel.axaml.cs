@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -105,7 +106,7 @@ public partial class FileViewerPanel : UserControl
             return;
         }
 
-        if (e.Key == Key.F && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (ShortcutTable.Is(e, ShortcutId.ViewerFind))
         {
             e.Handled = true;
             vm.ToggleFindCommand.Execute(null);
@@ -114,8 +115,7 @@ public partial class FileViewerPanel : UserControl
         }
 
         // Ctrl+Shift+C：复制整份内容（与终端「复制」同键位口径）。
-        if (e.Key == Key.C && e.KeyModifiers.HasFlag(KeyModifiers.Control)
-            && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        if (ShortcutTable.Is(e, ShortcutId.ViewerCopyAll))
         {
             e.Handled = true;
             vm.CopyContent(null);

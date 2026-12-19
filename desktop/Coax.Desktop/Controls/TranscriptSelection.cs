@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Desktop.Services;
+using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Controls;
 
@@ -39,6 +40,13 @@ public sealed class TranscriptSelection
     private bool _dragging;
     private bool _moved;
     private IPointer? _pointer;
+    private TranscriptRow? _menuRow;
+
+    /// <summary>X-04：右键菜单请求折叠 / 展开命中的行（窗口侧据此更新折叠目标并切换）。</summary>
+    public event Action<TranscriptRow?>? FoldRowRequested;
+
+    /// <summary>X-04：右键菜单请求切换命中助手行的原始 Markdown。</summary>
+    public event Action<AssistantRow?>? RawRowRequested;
 
     private TranscriptSelection(ScrollViewer host)
     {
@@ -177,6 +185,12 @@ public sealed class TranscriptSelection
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
         var point = e.GetCurrentPoint(_host);
+        if (point.Properties.IsRightButtonPressed)
+        {
+            // X-04：右键命中的行留给右键菜单的折叠 / 原始 Markdown 项。
+            _menuRow = FindRow(e.Source as Visual);
+            return;
+        }
         if (!point.Properties.IsLeftButtonPressed) return;
         if (FindAncestor<Button>(e.Source as Visual) is not null) return;
         if (FindAncestor<TextBox>(e.Source as Visual) is not null) return;
@@ -488,11 +502,28 @@ public sealed class TranscriptSelection
         copy.Click += (_, _) => Copy();
         var selectAll = new MenuItem { Header = "全选" };
         selectAll.Click += (_, _) => SelectAll();
+        // X-04：右键菜单提供折叠（E）与原始 Markdown（r）入口，作用于右键命中的那一行；l / h 仍用短键。
+        var foldRow = new MenuItem { Header = "折叠 / 展开此行（E）" };
+        foldRow.Click += (_, _) => FoldRowRequested?.Invoke(_menuRow);
+        var rawRow = new MenuItem { Header = "查看原始 Markdown（r）" };
+        rawRow.Click += (_, _) => RawRowRequested?.Invoke(_menuRow as AssistantRow);
         var menu = new ContextMenu();
         menu.Items.Add(copy);
         menu.Items.Add(selectAll);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(foldRow);
+        menu.Items.Add(rawRow);
         menu.Opening += (_, _) => copy.IsEnabled = HasSelection;
+        menu.Closed += (_, _) => _menuRow = null;
         return menu;
+    }
+
+    /// <summary>X-04：从命中控件向上找所属的会话流行（右键菜单用）。</summary>
+    private static TranscriptRow? FindRow(Visual? visual)
+    {
+        for (var current = visual; current is not null; current = current.GetVisualParent())
+            if (current is StyledElement { DataContext: TranscriptRow row }) return row;
+        return null;
     }
 
     // ─────────────────────────── SelectableTextBlock 适配器 ───────────────────────────

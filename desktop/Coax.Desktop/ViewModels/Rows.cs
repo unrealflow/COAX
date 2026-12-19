@@ -3456,3 +3456,11 @@ public sealed class ShortcutRow(string keys, string action)
 
     public string Action { get; } = action;
 }
+
+/// <summary>X-04：快捷键浮层的一组（按作用域分组，键位来自单一快捷键表）。</summary>
+public sealed class ShortcutGroup(string title, IReadOnlyList<ShortcutRow> rows)
+{
+    public string Title { get; } = title;
+
+    public IReadOnlyList<ShortcutRow> Rows { get; } = rows;
+}

@@ -575,8 +575,16 @@ public partial class MainWindowViewModel
     partial void OnSettingsOpenChanged(bool value)
     {
         NotifyOverlayState();
-        if (!value) return;
+        if (!value)
+        {
+            DiagnosticsExpanded = false;
+            return;
+        }
         // 开关状态与只读事实表只在打开时取一次：点击「切换」不重复读盘 / 重建列表。
+        SettingsFilter = "";
+        RunDocsExpanded = false;
+        DiagnosticsExpanded = false;
+        RefreshTerminalDirty();
         LoadAutoContinue();
         RefreshSettingsFacts();
     }
@@ -910,8 +918,11 @@ public partial class MainWindowViewModel
                 ? $"会话已回收（进程上限 / 空闲）：{label}"
                 : $"会话回收失败但已收口为已回收：{label}", "agent");
         });
-        return ok;
+        return IsReclaimComplete(ok, victim);
     }
+
+    /// <summary>P2-3：拆解后失败但已收口为 Reclaimed 也算回收成功，避免误记 session.reclaim.skip。</summary>
+    internal static bool IsReclaimComplete(bool ok, SessionRuntime victim) => ok || victim.Reclaimed;
 
     /// <summary>
     /// C-24：回收一个会话运行时的有序收口（命令 / 空闲回收共用，单测直接走这条路径）。

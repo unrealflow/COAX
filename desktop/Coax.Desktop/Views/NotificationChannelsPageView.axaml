@@ -56,6 +56,12 @@
     <!-- ── 列表 + 抽屉 ── -->
     <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
       <DockPanel Grid.Column="0" Margin="0,0,16,0">
+        <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
+        <ctl:InlineConfirmBar DockPanel.Dock="Top"
+                              IsVisible="{Binding HasPendingDeleteChannel}"
+                              Message="{Binding PendingDeleteChannelText}"
+                              ConfirmCommand="{Binding ConfirmDeleteCommand}"
+                              CancelCommand="{Binding CancelDeleteCommand}" />
         <TextBlock DockPanel.Dock="Top" Classes="meta"
                    Text="按渠道名在自动化任务里引用；任务留空 = 不推送，* / @all = 全部启用渠道。配置文件：~/.chatacp/coax-channels.jsonc（JSONC，支持注释）。" Margin="2,0,0,10" />
         <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10"
@@ -109,7 +115,7 @@
                                         CommandParameter="{Binding}" />
                               <Separator />
                               <MenuItem Header="删除渠道"
-                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).DeleteCommand}"
+                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
                                         CommandParameter="{Binding}" />
                             </MenuFlyout>
                           </Button.Flyout>

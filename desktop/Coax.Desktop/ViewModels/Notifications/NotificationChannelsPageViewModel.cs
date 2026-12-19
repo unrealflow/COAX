@@ -112,6 +112,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     [RelayCommand]
     private void Refresh()
     {
+        PendingDeleteChannel = null;
         Channels.Clear();
         foreach (var channel in FeishuChannelStore.List()
                      .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
@@ -158,10 +159,34 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         DrawerOpen = true;
     }
 
+    /// <summary>X-06：待确认删除的渠道（先挂确认条，确认后才写盘）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingDeleteChannel))]
+    [NotifyPropertyChangedFor(nameof(PendingDeleteChannelText))]
+    private NotificationChannelRow? _pendingDeleteChannel;
+
+    public bool HasPendingDeleteChannel => PendingDeleteChannel is not null;
+
+    public string PendingDeleteChannelText => PendingDeleteChannel is null
+        ? ""
+        : $"确认删除渠道「{PendingDeleteChannel.Name}」？Webhook / 密钥 / chatId 配置会从本机渠道配置移除，不可恢复。";
+
     [RelayCommand]
-    private void Delete(NotificationChannelRow? row)
+    private void RequestDelete(NotificationChannelRow? row)
     {
         if (row is null) return;
+        PendingDeleteChannel = row;
+    }
+
+    [RelayCommand]
+    private void CancelDelete() => PendingDeleteChannel = null;
+
+    [RelayCommand]
+    private void ConfirmDelete()
+    {
+        var row = PendingDeleteChannel;
+        if (row is null) return;
+        PendingDeleteChannel = null;
         try
         {
             if (!FeishuChannelStore.Delete(row.Name))

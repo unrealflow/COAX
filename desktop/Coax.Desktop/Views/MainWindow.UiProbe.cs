@@ -4,12 +4,19 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Threading;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
 using Coax.Acp;
+using Coax.Desktop.Services;
+using Coax.Desktop.Controls;
+using Coax.Desktop.Services.Notifications;
 using Coax.Desktop.Services.Ui;
+using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
 
@@ -659,6 +666,220 @@ public partial class MainWindow
             lines.Add("[UI] confirm-at CloseButton bounds missing ok=False");
         }
         await Task.Delay(300);
+
+        // X-03：设置面板（640×560 卡片、过滤、CheckBox 语义、诊断节默认折叠）。
+        if (_vm is { } settingsVm)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                settingsVm.SettingsOpen = true;
+                settingsVm.SettingsFilter = "";
+            });
+            await Task.Delay(600);
+            var settings = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var card = this.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Name == "SettingsCard");
+                var scroll = card?.GetVisualDescendants().OfType<ScrollViewer>()
+                    .FirstOrDefault(s => s.Name == "SettingsScroll");
+                var filter = card?.GetVisualDescendants().OfType<TextBox>()
+                    .FirstOrDefault(t => t.PlaceholderText?.Contains("过滤设置项", StringComparison.Ordinal) == true);
+                var autoApprove = card?.GetVisualDescendants().OfType<CheckBox>()
+                    .FirstOrDefault(c => (c.Content as string) == "自动批准");
+                var toggleBoxes = card?.GetVisualDescendants().OfType<CheckBox>()
+                    .Count(c => c.Command is not null && c.Classes.Contains("popCheck")) ?? 0;
+                var sections = card?.GetVisualDescendants().OfType<Border>()
+                    .Count(b => b.Classes.Contains("card")) ?? 0;
+                var widthLimit = Application.Current is { } app &&
+                                 app.TryFindResource("CoaxOverlayW640", out var widthValue) &&
+                                 widthValue is double width
+                    ? width
+                    : 640.0;
+                return (Card: card is not null && card.Bounds.Width <= widthLimit + 0.5
+                                     && card.Bounds.Height <= 560.5,
+                    Size: $"{card?.Bounds.Width:0.#}x{card?.Bounds.Height:0.#}",
+                    Scroll: scroll is not null, Filter: filter is not null,
+                    Auto: autoApprove is not null && autoApprove.IsChecked == settingsVm.ApprovalAutoApprove,
+                    ToggleBoxes: toggleBoxes, Sections: sections,
+                    // 诊断节默认折叠；--shot 会把 PF3 归因默认打开（Program.cs），不代表诊断节展开。
+                    DiagInit: !settingsVm.DiagnosticsExpanded);
+            });
+            var settingsOk = settings.Card && settings.Scroll && settings.Filter && settings.Auto &&
+                             settings.ToggleBoxes >= 9 && settings.Sections >= 6 && settings.DiagInit;
+            lines.Add($"[UI] settings card={settings.Card} size={settings.Size} scroll={settings.Scroll} " +
+                      $"filter={settings.Filter} autoApprove={settings.Auto} toggles={settings.ToggleBoxes} " +
+                      $"sections={settings.Sections} diagCollapsed={settings.DiagInit} ok={settingsOk}");
+            if (!ProbeSummary.Fast)
+            {
+                await ShotAsync(dir, "71-ui-settings");
+                await DumpTreeAsync(dir, "71-ui-settings");
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() => settingsVm.SettingsFilter = "计算机操作");
+            await Task.Delay(250);
+            var filterHit = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var hidden = this.GetVisualDescendants().OfType<TextBlock>()
+                    .FirstOrDefault(t => t.Text == "批准档位");
+                var visible = this.GetVisualDescendants().OfType<TextBlock>()
+                    .FirstOrDefault(t => t.Text == "计算机操作");
+                return settingsVm.SettingsVisibility.RunSectionVisible
+                       && settingsVm.SettingsVisibility.ComputerUseVisible
+                       && !settingsVm.SettingsVisibility.FontSectionVisible
+                       && hidden is { IsEffectivelyVisible: false }
+                       && visible is { IsEffectivelyVisible: true };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => settingsVm.SettingsFilter = "zzzz-no-such-setting");
+            await Task.Delay(250);
+            var filterEmpty = await Dispatcher.UIThread.InvokeAsync(() =>
+                settingsVm.SettingsVisibility.NoMatches &&
+                this.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == "没有匹配的设置项" && t.IsEffectivelyVisible));
+            lines.Add($"[UI] settings-filter hit={filterHit} empty={filterEmpty} ok={filterHit && filterEmpty}");
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                settingsVm.SettingsFilter = "";
+                settingsVm.DiagnosticsExpanded = true;
+            });
+            await Task.Delay(250);
+            var diagExpanded = await Dispatcher.UIThread.InvokeAsync(() =>
+                settingsVm.DiagnosticsExpanded && UiWorkScheduler.SourceAttributionEnabled &&
+                this.GetVisualDescendants().OfType<ItemsControl>()
+                    .Any(c => ReferenceEquals(c.ItemsSource, settingsVm.SettingsFacts) && c.IsEffectivelyVisible));
+            if (!ProbeSummary.Fast)
+            {
+                await ShotAsync(dir, "71-ui-settings-diagnostics");
+                await DumpTreeAsync(dir, "71-ui-settings-diagnostics");
+            }
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                settingsVm.DiagnosticsExpanded = false;
+                settingsVm.SettingsOpen = false;
+            });
+            await Task.Delay(400);
+            var diagCollapsed = await Dispatcher.UIThread.InvokeAsync(() =>
+                !UiWorkScheduler.SourceAttributionEnabled && !settingsVm.SettingsOpen);
+            lines.Add($"[UI] settings-diagnostics expanded={diagExpanded} collapsed={diagCollapsed} " +
+                      $"ok={diagExpanded && diagCollapsed}");
+        }
+
+        // X-04：快捷键浮层分组与命令面板键位列。
+        if (_vm is { } shortcutsVm)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.ShortcutsOpen = true);
+            await Task.Delay(400);
+            string[] groupTitles = ["全局", "会话与折叠", "输入框", "文件与查看器", "终端"];
+            var shortcutState = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var visible = this.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(t => t.IsEffectivelyVisible && t.Classes.Contains("fieldLabel") && t.Text is not null)
+                    .Select(t => t.Text!).ToHashSet();
+                var missing = groupTitles.Where(g => !visible.Contains(g)).ToList();
+                return (Missing: string.Join(",", missing), Groups: shortcutsVm.ShortcutGroups.Count);
+            });
+            if (!ProbeSummary.Fast)
+            {
+                await ShotAsync(dir, "71-ui-shortcuts");
+                await DumpTreeAsync(dir, "71-ui-shortcuts");
+            }
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.ShortcutsOpen = false);
+            await Task.Delay(200);
+
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.TogglePaletteCommand.Execute(null));
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteQuery = "新会话");
+            await Task.Delay(350);
+            var paletteOk = await Dispatcher.UIThread.InvokeAsync(() =>
+                shortcutsVm.PaletteHits.Any(h => h.Keys == "Ctrl+N") &&
+                this.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == "Ctrl+N" && t.IsEffectivelyVisible));
+            if (!ProbeSummary.Fast)
+            {
+                await ShotAsync(dir, "71-ui-palette");
+                await DumpTreeAsync(dir, "71-ui-palette");
+            }
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteOpen = false);
+            await Task.Delay(200);
+            lines.Add($"[UI] shortcuts groups={shortcutState.Groups} missing='{shortcutState.Missing}' " +
+                      $"paletteKeys={paletteOk} ok={shortcutState.Missing.Length == 0 && paletteOk}");
+        }
+
+        // X-06：自动化任务页与通知渠道页删除确认（请求 → 确认条可见且未删除 → 取消保留 → 确认删除）。
+        if (_vm is { } deleteVm)
+        {
+            var workspace = deleteVm.Cwd ?? "";
+            var jobId = "uiprobe-del-" + Guid.NewGuid().ToString("N")[..6];
+            var channelName = "uiprobe-del-" + Guid.NewGuid().ToString("N")[..6];
+            bool autoRequest = false, autoBar = false, autoCancel = false, autoDeleted = false;
+            bool chanRequest = false, chanBar = false, chanCancel = false, chanDeleted = false;
+            try
+            {
+                AutomationService.UpsertJob(jobId, "探针巡检", "0 9 * * *", "巡检", workspace, enabled: true);
+                await Dispatcher.UIThread.InvokeAsync(() => deleteVm.ShowMainPanel(MainPanel.Automation));
+                await Task.Delay(500);
+                var autoPage = deleteVm.AutomationPage;
+                var autoRow = autoPage?.Tasks.FirstOrDefault(row => row.Id == jobId);
+                if (autoPage is not null && autoRow is not null)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => autoPage.RequestDeleteCommand.Execute(autoRow));
+                    await Task.Delay(200);
+                    autoRequest = await Dispatcher.UIThread.InvokeAsync(() =>
+                        autoPage.HasPendingDeleteTask &&
+                        autoPage.PendingDeleteTaskText.Contains("探针巡检", StringComparison.Ordinal) &&
+                        autoPage.PendingDeleteTaskText.Contains("不可恢复", StringComparison.Ordinal) &&
+                        AutomationService.AllJobs.Any(job => job.Id == jobId && job.Workspace == workspace));
+                    autoBar = await Dispatcher.UIThread.InvokeAsync(() =>
+                        this.GetVisualDescendants().OfType<InlineConfirmBar>().Any(bar => bar.IsEffectivelyVisible));
+                    await Dispatcher.UIThread.InvokeAsync(() => autoPage.CancelDeleteCommand.Execute(null));
+                    autoCancel = await Dispatcher.UIThread.InvokeAsync(() =>
+                        !autoPage.HasPendingDeleteTask &&
+                        AutomationService.AllJobs.Any(job => job.Id == jobId && job.Workspace == workspace));
+                    await Dispatcher.UIThread.InvokeAsync(() => autoPage.RequestDeleteCommand.Execute(autoRow));
+                    await Dispatcher.UIThread.InvokeAsync(() => autoPage.ConfirmDeleteCommand.Execute(null));
+                    await Task.Delay(250);
+                    autoDeleted = await Dispatcher.UIThread.InvokeAsync(() =>
+                        !AutomationService.AllJobs.Any(job => job.Id == jobId && job.Workspace == workspace) &&
+                        autoPage.Tasks.All(row => row.Id != jobId));
+                }
+
+                FeishuChannelStore.Upsert(new FeishuChannel(channelName, "https://example.invalid/hook"));
+                await Dispatcher.UIThread.InvokeAsync(() => deleteVm.ShowMainPanel(MainPanel.Channels));
+                await Task.Delay(500);
+                var channelsPage = deleteVm.NotificationChannelsPage;
+                var channelRow = channelsPage?.Channels.FirstOrDefault(row => row.Name == channelName);
+                if (channelsPage is not null && channelRow is not null)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => channelsPage.RequestDeleteCommand.Execute(channelRow));
+                    await Task.Delay(200);
+                    chanRequest = await Dispatcher.UIThread.InvokeAsync(() =>
+                        channelsPage.HasPendingDeleteChannel &&
+                        channelsPage.PendingDeleteChannelText.Contains(channelName, StringComparison.Ordinal) &&
+                        channelsPage.PendingDeleteChannelText.Contains("不可恢复", StringComparison.Ordinal) &&
+                        FeishuChannelStore.List().Any(channel => channel.Name == channelName));
+                    chanBar = await Dispatcher.UIThread.InvokeAsync(() =>
+                        this.GetVisualDescendants().OfType<InlineConfirmBar>().Any(bar => bar.IsEffectivelyVisible));
+                    await Dispatcher.UIThread.InvokeAsync(() => channelsPage.CancelDeleteCommand.Execute(null));
+                    chanCancel = await Dispatcher.UIThread.InvokeAsync(() =>
+                        !channelsPage.HasPendingDeleteChannel &&
+                        FeishuChannelStore.List().Any(channel => channel.Name == channelName));
+                    await Dispatcher.UIThread.InvokeAsync(() => channelsPage.RequestDeleteCommand.Execute(channelRow));
+                    await Dispatcher.UIThread.InvokeAsync(() => channelsPage.ConfirmDeleteCommand.Execute(null));
+                    await Task.Delay(250);
+                    chanDeleted = await Dispatcher.UIThread.InvokeAsync(() =>
+                        FeishuChannelStore.List().All(channel => channel.Name != channelName) &&
+                        channelsPage.Channels.All(row => row.Name != channelName));
+                }
+                await Dispatcher.UIThread.InvokeAsync(() => deleteVm.ShowMainPanel(MainPanel.Conversation));
+            }
+            finally
+            {
+                try { AutomationService.DeleteJob(jobId, workspace); } catch (Exception) { /* 夹具清理 */ }
+                try { FeishuChannelStore.Delete(channelName); } catch (Exception) { /* 夹具清理 */ }
+            }
+            var autoOk = autoRequest && autoBar && autoCancel && autoDeleted;
+            var chanOk = chanRequest && chanBar && chanCancel && chanDeleted;
+            lines.Add($"[UI] delete-confirm automation={autoOk} channels={chanOk} ok={autoOk && chanOk}");
+        }
         var foregroundAfter = GetForegroundWindow();
         lines.Add($"[UI] foreground self={selfHandle} before={foregroundBefore} after={foregroundAfter} " +
                   $"selfSeen={foregroundSelfSeen} ok={foregroundSelfSeen == 0}");

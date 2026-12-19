@@ -207,6 +207,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [RelayCommand]
     private void Refresh()
     {
+        PendingDeleteTask = null;
         var all = AutomationService.AllJobs;
         var names = _workspaces().ToDictionary(w => w.Path, w => w.Name, StringComparer.OrdinalIgnoreCase);
         _all = all.Select(j => new AutomationTaskRow(j, WorkspaceName(names, j.Workspace)))
@@ -300,13 +301,38 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                     : $"触发失败：目标工作区未驻留（{row.WorkspaceName}）";
     }
 
+    /// <summary>X-06：待确认删除的自动化任务（先挂确认条，确认后才删除）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingDeleteTask))]
+    [NotifyPropertyChangedFor(nameof(PendingDeleteTaskText))]
+    private AutomationTaskRow? _pendingDeleteTask;
+
+    public bool HasPendingDeleteTask => PendingDeleteTask is not null;
+
+    public string PendingDeleteTaskText => PendingDeleteTask is null
+        ? ""
+        : $"确认删除自动化任务「{PendingDeleteTask.Name}」？任务定义与排期会从该工作区移除，不可恢复。";
+
     [RelayCommand]
-    private void Delete(AutomationTaskRow? row)
+    private void RequestDelete(AutomationTaskRow? row)
     {
         if (row is null) return;
+        PendingDeleteTask = row;
+    }
+
+    [RelayCommand]
+    private void CancelDelete() => PendingDeleteTask = null;
+
+    [RelayCommand]
+    private void ConfirmDelete()
+    {
+        var row = PendingDeleteTask;
+        if (row is null) return;
+        PendingDeleteTask = null;
         StatusText = AutomationService.DeleteJob(row.Id, row.Workspace)
             ? $"已删除「{row.Name}」"
             : $"删除失败：「{row.Name}」已不存在";
+        Refresh();
     }
 
     // ── 新建 / 编辑抽屉 ──

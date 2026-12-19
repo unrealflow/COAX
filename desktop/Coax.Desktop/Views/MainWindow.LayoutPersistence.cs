@@ -653,6 +653,37 @@ public partial class MainWindow : Window
         if (_rawTarget is { } assistant) assistant.RawMode = !assistant.RawMode;
     }
 
+    /// <summary>X-04：右键菜单里的折叠 / 原始 Markdown 入口，与 E / l / h / r 共用同一套目标。</summary>
+    private void HookTranscriptMenu(Controls.TranscriptSelection selection)
+    {
+        selection.FoldRowRequested -= OnTranscriptMenuFoldRow;
+        selection.FoldRowRequested += OnTranscriptMenuFoldRow;
+        selection.RawRowRequested -= OnTranscriptMenuRawRow;
+        selection.RawRowRequested += OnTranscriptMenuRawRow;
+    }
+
+    private void OnTranscriptMenuFoldRow(TranscriptRow? row)
+    {
+        if (row is null) return;
+        if (row is not (ThoughtRow or ToolRow or ToolBatchRow or TruncationRow or UserRow))
+        {
+            _vm?.ShowToast("这一行没有可折叠的内容");
+            return;
+        }
+        ToggleRowFold(row);
+    }
+
+    private void OnTranscriptMenuRawRow(AssistantRow? row)
+    {
+        if (row is not null) SelectPointerTarget(row);
+        if (_rawTarget is null)
+        {
+            _vm?.ShowToast("先点击一条助手回复，再查看原始 Markdown");
+            return;
+        }
+        ToggleRawTarget();
+    }
+
     private void SetFoldTarget(FoldMode mode)
     {
         if (_foldTarget is not { } target) return;
@@ -1057,8 +1088,7 @@ public partial class MainWindow : Window
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
 
         // Ctrl+P：全局快速打开文件（终端聚焦时也让应用先接，不把它当 shell 的 Ctrl 组合）。
-        if (ctrl && e.Key == Key.P && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)
-            && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        if (ShortcutTable.Is(e, ShortcutId.QuickOpen))
         {
             _vm.OpenQuickOpenCommand.Execute(null);
             e.Handled = true;
@@ -1079,7 +1109,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Escape)
+            if (ShortcutTable.Is(e, ShortcutId.Dismiss))
             {
                 quick.Close();
                 e.Handled = true;
@@ -1092,22 +1122,32 @@ public partial class MainWindow : Window
         if (IsTerminalFocused())
         {
             // F3 / Shift+F3：终端滚动区搜索的下一处 / 上一处（§7.4）。
-            if (e.Key == Key.F3)
+            if (ShortcutTable.Is(e, ShortcutId.TerminalSearchNext))
             {
-                if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) ActiveTerminalPanel()?.SearchPrevious();
-                else ActiveTerminalPanel()?.SearchNext();
+                ActiveTerminalPanel()?.SearchNext();
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.TerminalSearchPrevious))
+            {
+                ActiveTerminalPanel()?.SearchPrevious();
                 e.Handled = true;
                 return;
             }
             // Ctrl+Shift+↑/↓：跳到上一条 / 下一条命令块（OSC 133 标记，§7.4 默认开启）。
-            if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && (e.Key == Key.Up || e.Key == Key.Down))
+            if (ShortcutTable.Is(e, ShortcutId.TerminalPrevCommand))
             {
-                if (e.Key == Key.Up) ActiveTerminalPanel()?.ScrollToPreviousCommand();
-                else ActiveTerminalPanel()?.ScrollToNextCommand();
+                ActiveTerminalPanel()?.ScrollToPreviousCommand();
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Escape) return;
+            if (ShortcutTable.Is(e, ShortcutId.TerminalNextCommand))
+            {
+                ActiveTerminalPanel()?.ScrollToNextCommand();
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.Dismiss)) return;
             if (ctrl && e.Key != Key.Enter
                 && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)
                 && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
@@ -1121,32 +1161,41 @@ public partial class MainWindow : Window
         if (!ctrl && !e.KeyModifiers.HasFlag(KeyModifiers.Alt)
             && e.Source is not TextBox && ComposerOf(e.Source) is null && !IsTerminalFocused())
         {
-            switch (e.Key)
+            if (ShortcutTable.Is(e, ShortcutId.FoldAll))
             {
-                case Key.E when e.KeyModifiers.HasFlag(KeyModifiers.Shift):
-                    ToggleAllFolds();
-                    e.Handled = true;
-                    return;
-                case Key.E:
-                    ToggleFoldTarget();
-                    e.Handled = true;
-                    return;
-                case Key.L or Key.Right:
-                    SetFoldTarget(FoldMode.Expanded);
-                    e.Handled = true;
-                    return;
-                case Key.H or Key.Left:
-                    SetFoldTarget(FoldMode.Collapsed);
-                    e.Handled = true;
-                    return;
-                case Key.R when _rawTarget is not null:
-                    ToggleRawTarget();
-                    e.Handled = true;
-                    return;
+                ToggleAllFolds();
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.FoldCycle))
+            {
+                ToggleFoldTarget();
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.ExpandTarget))
+            {
+                SetFoldTarget(FoldMode.Expanded);
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.CollapseTarget))
+            {
+                SetFoldTarget(FoldMode.Collapsed);
+                e.Handled = true;
+                return;
+            }
+            if (ShortcutTable.Is(e, ShortcutId.ToggleRaw))
+            {
+                // X-04：r 没有目标行时给出提示，不再静默无响应。
+                if (_rawTarget is not null) ToggleRawTarget();
+                else _vm.ShowToast("先点击一条助手回复，再按 r 查看原始 Markdown");
+                e.Handled = true;
+                return;
             }
         }
         // Ctrl+E 同样对输入框让路：焦点在 TextBox / composer 时它属于文本编辑，不触发全局思考切换。
-        if (ctrl && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E
+        if (ShortcutTable.Is(e, ShortcutId.ToggleAllThinking)
             && e.Source is not TextBox && ComposerOf(e.Source) is null && !IsTerminalFocused())
         {
             ToggleAllThinking();
@@ -1173,7 +1222,7 @@ public partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 }
-                if (e.Key == Key.Escape) { _vm.CloseMention(); e.Handled = true; return; }
+                if (ShortcutTable.Is(e, ShortcutId.Dismiss)) { _vm.CloseMention(); e.Handled = true; return; }
             }
             else if (_vm.PaletteOpen && _vm.PaletteHits.Count > 0)
             {
@@ -1185,27 +1234,22 @@ public partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 }
-                if (e.Key == Key.Escape) { _vm.ClosePalette(); e.Handled = true; return; }
+                if (ShortcutTable.Is(e, ShortcutId.Dismiss)) { _vm.ClosePalette(); e.Handled = true; return; }
             }
         }
 
         // composer：Enter 直接发送（Shift+Enter 换行）。输入法组字期间 Enter 是候选确认，
         // 既不能发送也不能插入换行；组字态以 TextPresenter.PreeditText 为准（Enter 前的最后一次采样）。
-        if ((e.Key == Key.Enter || e.Key == Key.Return) && ComposerOf(e.Source) is { } typing)
+        if (ShortcutTable.Is(e, ShortcutId.Send) && ComposerOf(e.Source) is { } typing)
         {
             if (IsImeComposing(typing)) return;
-            if (!ctrl
-                && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)
-                && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-            {
-                var send = ReferenceEquals(typing, this.FindControl<TextBox>("ComposerInput"))
-                    ? _vm.SendCommand
-                    : _vm.SendWorkerCommand;
-                if (send.CanExecute(null)) send.Execute(null);
-                // 空文本 / 忙碌排队之外的边界态也吞掉 Enter：不插入换行，也不发空消息。
-                e.Handled = true;
-                return;
-            }
+            var send = ReferenceEquals(typing, this.FindControl<TextBox>("ComposerInput"))
+                ? _vm.SendCommand
+                : _vm.SendWorkerCommand;
+            if (send.CanExecute(null)) send.Execute(null);
+            // 空文本 / 忙碌排队之外的边界态也吞掉 Enter：不插入换行，也不发空消息。
+            e.Handled = true;
+            return;
         }
 
         // ChatACP C17：composer 里 ↑/↓ 切换历史回合输入。
@@ -1236,7 +1280,7 @@ public partial class MainWindow : Window
             }
         }
 
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.Enter)
+        if (ShortcutTable.Is(e, ShortcutId.Orchestrate))
         {
             // Ctrl+Shift+Enter：任务编排（主任务直发 Primary + 次要任务并行 + 复核门）。
             _vm.OrchestrateCommand.Execute(null);
@@ -1244,31 +1288,31 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (ctrl && e.Key == Key.Enter)
+        if (ShortcutTable.Is(e, ShortcutId.SendNow))
         {
             if (_vm.SendCommand.CanExecute(null)) _vm.SendCommand.Execute(null);
             e.Handled = true;
             return;
         }
 
-        if (ctrl && e.Key == Key.K) { _vm.TogglePaletteCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.H)
+        if (ShortcutTable.Is(e, ShortcutId.Palette)) { _vm.TogglePaletteCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.ToggleThinkingVisibility))
         {
             _vm.ToggleThinkingVisibilityCommand.Execute(null);
             e.Handled = true;
             return;
         }
         // Ctrl+Shift+U：手动切换当前会话的已读 / 未读（dsh 0.2.3-alpha.3）。
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.U)
+        if (ShortcutTable.Is(e, ShortcutId.ToggleUnread))
         {
             _vm.ToggleSessionUnreadCommand.Execute(_vm.SessionTabs.FirstOrDefault(t => t.IsActive));
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.H) { _vm.ToggleHistoryCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.SessionHistory)) { _vm.ToggleHistoryCommand.Execute(null); e.Handled = true; return; }
 
         // C16：Ctrl+Shift+F 打开文件树并对筛选框聚焦；焦点在终端里时让终端做回滚搜索（同键分区，不冲突）。
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.F)
+        if (ShortcutTable.Is(e, ShortcutId.SearchFileTree) || ShortcutTable.Is(e, ShortcutId.TerminalSearch))
         {
             if (IsTerminalFocused())
             {
@@ -1280,54 +1324,53 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.I) { _vm.ToggleInspectorCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && e.Key == Key.W) { _vm.ToggleWorkbenchCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key >= Key.D1 && e.Key <= Key.D9)
+        if (ShortcutTable.Is(e, ShortcutId.Inspector)) { _vm.ToggleInspectorCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.ToggleWorkbench)) { _vm.ToggleWorkbenchCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.TrySessionDigit(e, out var sessionIndex))
         {
             // Ctrl+1..9：直接切到第 N 个打开的会话（标签顺序 = SessionTabs）。
-            var index = (int)e.Key - (int)Key.D1;
-            if (index < _vm.SessionTabs.Count)
+            if (sessionIndex < _vm.SessionTabs.Count)
             {
-                _vm.ActivateSessionTabCommand.Execute(_vm.SessionTabs[index]);
+                _vm.ActivateSessionTabCommand.Execute(_vm.SessionTabs[sessionIndex]);
                 e.Handled = true;
             }
             return;
         }
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.Oem4)
+        if (ShortcutTable.Is(e, ShortcutId.PrevWorkspace))
         {
             _vm.PreviousWorkspaceCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.Oem6)
+        if (ShortcutTable.Is(e, ShortcutId.NextWorkspace))
         {
             _vm.NextWorkspaceCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.OemComma) { _vm.ToggleSettingsCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && e.Key == Key.N) { _vm.NewSessionCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && e.Key == Key.R) { _vm.RestartCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && e.Key == Key.B && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        if (ShortcutTable.Is(e, ShortcutId.Settings)) { _vm.ToggleSettingsCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.NewSession)) { _vm.NewSessionCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.RestartAgent)) { _vm.RestartCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.ToggleSidebar))
         {
             _ = ToggleSidebarAnimatedAsync();
             e.Handled = true;
             return;
         }
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Alt) && e.Key == Key.B)
+        if (ShortcutTable.Is(e, ShortcutId.ToggleDetails))
         {
             _vm.ToggleDetailsCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E)
+        if (ShortcutTable.Is(e, ShortcutId.OpenFilesPane))
         {
             _vm.ToggleSidePaneCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.Oem3) { _vm.ToggleTerminalCommand.Execute(null); e.Handled = true; return; }
-        if (ctrl && (e.Key == Key.Oem2 || e.Key == Key.Divide))
+        if (ShortcutTable.Is(e, ShortcutId.TerminalPane)) { _vm.ToggleTerminalCommand.Execute(null); e.Handled = true; return; }
+        if (ShortcutTable.Is(e, ShortcutId.ShortcutsHelp))
         {
             _vm.ToggleShortcutsCommand.Execute(null);
             e.Handled = true;
@@ -1344,8 +1387,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.Key == Key.Escape)
+        if (ShortcutTable.Is(e, ShortcutId.Dismiss))
         {
+            // X-06：页内待确认删除先取消（先于关抽屉 / 关页 / 关浮层）。
+            if (MainWindowViewModel.CancelPendingPageDeletes(
+                    _vm.TodoPage, _vm.AutomationPage, _vm.NotificationChannelsPage))
+            {
+                e.Handled = true;
+                return;
+            }
             // 灯箱在最上层，Esc 先关它；窗口隧道段先于浮层内部处理器，必须在这里转交。
             if (ImageLightbox.CloseTop(this)) { e.Handled = true; return; }
             // TODO 页同样盖住主区：先收抽屉，再关整页。

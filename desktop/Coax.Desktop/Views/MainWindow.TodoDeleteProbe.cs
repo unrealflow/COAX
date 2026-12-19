@@ -114,21 +114,37 @@ public partial class MainWindow
             await DumpTreeAsync(dir, "92-todo-delete");
             Save();
 
-            // ── TD3：删一条 → 行消失、计数减一 ──
+            // ── TD3：点删除先出确认条（未删除）；确认后行消失、计数减一 ──
             var victim = page.Done[0];
-            await Dispatcher.UIThread.InvokeAsync(() => page.DeleteTodoCommand.ExecuteAsync(victim));
+            var requested = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                page.RequestDeleteTodoCommand.Execute(victim);
+                return (Pending: page.HasPendingDeleteTodo, Text: page.PendingDeleteTodoText,
+                    StillThere: store.Get(victim.Id) is not null, Done: page.Done.Count);
+            });
+            Check("TD3/request",
+                requested.Pending && requested.StillThere && requested.Done == 2 &&
+                requested.Text.Contains(victim.Title, StringComparison.Ordinal) &&
+                requested.Text.Contains("不可恢复", StringComparison.Ordinal),
+                $"pending={requested.Pending} stillThere={requested.StillThere} done={requested.Done} text='{requested.Text}'");
+            await Dispatcher.UIThread.InvokeAsync(() => page.ConfirmDeleteTodoCommand.ExecuteAsync(null));
             await Task.Delay(300);
             var afterFirst = await Dispatcher.UIThread.InvokeAsync(() => VisibleButtons("⋯"));
             Check("TD3/one",
                 page.Done.Count == 1 && page.DoneHeader == "已完成 (1)" && page.HasDone &&
-                store.Get(victim.Id) is null && afterFirst == 1,
+                store.Get(victim.Id) is null && afterFirst == 1 && !page.HasPendingDeleteTodo,
                 $"done={page.Done.Count} header='{page.DoneHeader}' hasDone={page.HasDone} " +
-                $"store={store.Get(victim.Id)?.Id ?? "<gone>"} dots={afterFirst}");
+                $"store={store.Get(victim.Id)?.Id ?? "<gone>"} dots={afterFirst} pending={page.HasPendingDeleteTodo}");
 
             // ── TD4：删最后一条 → HasDone=false、分区隐藏、无残留 ⋯ ──
             var title = page.Done[0].Title;
             var last = page.Done[0];
-            await Dispatcher.UIThread.InvokeAsync(() => page.DeleteTodoCommand.ExecuteAsync(last));
+            await Dispatcher.UIThread.InvokeAsync(() => page.RequestDeleteTodoCommand.Execute(last));
+            var pendingLast = await Dispatcher.UIThread.InvokeAsync(() =>
+                page.HasPendingDeleteTodo && store.Get(last.Id) is not null && page.Done.Count == 1);
+            Check("TD4/request", pendingLast,
+                $"pending={page.HasPendingDeleteTodo} store={store.Get(last.Id)?.Id ?? "<gone>"} done={page.Done.Count}");
+            await Dispatcher.UIThread.InvokeAsync(() => page.ConfirmDeleteTodoCommand.ExecuteAsync(null));
             await Task.Delay(300);
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
             {

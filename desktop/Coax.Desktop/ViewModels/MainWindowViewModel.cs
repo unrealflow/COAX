@@ -269,13 +269,18 @@ public sealed record AgentConfigRow(
 }
 
 /// <summary>命令面板条目。可选中：面板里的 ↑/↓ 由 <see cref="MainWindowViewModel.PaletteIndex"/> 回写。</summary>
-public sealed partial class CommandItem(string name, string description, string source) : ObservableObject
+public sealed partial class CommandItem(string name, string description, string source, string? keys = null) : ObservableObject
 {
     public string Name { get; } = name;
 
     public string Description { get; } = description;
 
     public string Source { get; } = source;
+
+    /// <summary>X-04：命令的键位（来自单一快捷键表）；空串 = 该命令没有快捷键。</summary>
+    public string Keys { get; } = keys ?? "";
+
+    public bool HasKeys => Keys.Length > 0;
 
     public string Meta => Source == "agent" ? "agent" : "应用";
 

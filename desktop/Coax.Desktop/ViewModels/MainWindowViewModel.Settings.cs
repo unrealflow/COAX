@@ -485,17 +485,17 @@ public partial class MainWindowViewModel
     private bool _terminalCursorBlink = TerminalSettings.CursorBlink;
 
     // 设置页「可见即生效」（§6.6）：改控件上的值就推给终端面板，点「应用」才写回文件。
-    partial void OnTerminalFontFamilyChanged(string value) => PreviewTerminalSettings();
-    partial void OnTerminalFontSizeChanged(double value) => PreviewTerminalSettings();
-    partial void OnTerminalLineHeightChanged(double value) => PreviewTerminalSettings();
-    partial void OnTerminalMinContrastChanged(bool value) => PreviewTerminalSettings();
-    partial void OnTerminalCloseConfirmChanged(bool value) => PreviewTerminalSettings();
-    partial void OnTerminalIgnoreBracketedPasteChanged(bool value) => PreviewTerminalSettings();
-    partial void OnTerminalPasteWarningChanged(bool value) => PreviewTerminalSettings();
-    partial void OnTerminalBellDurationChanged(double value) => PreviewTerminalSettings();
-    partial void OnTerminalRightClickBehaviorChanged(string value) => PreviewTerminalSettings();
-    partial void OnTerminalCursorStyleChanged(string value) => PreviewTerminalSettings();
-    partial void OnTerminalCursorBlinkChanged(bool value) => PreviewTerminalSettings();
+    partial void OnTerminalFontFamilyChanged(string value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalFontSizeChanged(double value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalLineHeightChanged(double value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalMinContrastChanged(bool value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalCloseConfirmChanged(bool value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalIgnoreBracketedPasteChanged(bool value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalPasteWarningChanged(bool value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalBellDurationChanged(double value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalRightClickBehaviorChanged(string value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalCursorStyleChanged(string value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
+    partial void OnTerminalCursorBlinkChanged(bool value) { PreviewTerminalSettings(); MarkTerminalDirty(); }
 
     private void PreviewTerminalSettings() =>
         TerminalSettings.Preview(TerminalFontFamily, TerminalFontSize, TerminalLineHeight,
@@ -528,6 +528,7 @@ public partial class MainWindowViewModel
             // 宽度表三项已从界面移除（§11-4）：控件没有对应 API，写回时保留配置文件里的现值。
             TerminalSettings.AmbiguousIsWide, TerminalSettings.UnicodeVersion,
             TerminalSettings.RescaleOverlappingGlyphs);
+        TerminalDirty = !saved;
         OnPropertyChanged(nameof(TerminalSettingsSummary));
         OnPropertyChanged(nameof(TerminalProfileSummary));
         OnPropertyChanged(nameof(DefaultTerminalProfileName));
@@ -568,17 +569,18 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>设置页顶部开关行的「当前值」文案：状态在按钮旁边直接可读，不必滚到事实表。</summary>
-    public string ApprovalModeText => ApprovalAskMode ? "每次询问" : "自动批准（--always-approve）";
+    public string ApprovalModeText => SettingsText.ApprovalMode(ApprovalAskMode);
 
-    public string WriteGuardText => WriteGuardEnabled ? "开启（stale-write 拒绝）" : "关闭";
+    /// <summary>批准档位的勾选语义：勾上 = 自动批准（OneWay 绑定，切换仍走 ToggleApprovalModeCommand）。</summary>
+    public bool ApprovalAutoApprove => !ApprovalAskMode;
+
+    public string WriteGuardText => SettingsText.WriteGuard(WriteGuardEnabled);
 
     /// <summary>界面动效（G5）：跟随系统「显示动画」；关掉后过渡落终态，装饰循环动效不再启动。</summary>
     [ObservableProperty]
     private bool _motionEnabled = MotionPolicy.Enabled;
 
-    public string MotionText => MotionPolicy.SystemAllows
-        ? (MotionEnabled ? "开（跟随系统）" : "关")
-        : "关（系统已关闭动画）";
+    public string MotionText => SettingsText.Motion(MotionEnabled, MotionPolicy.SystemAllows);
 
     /// <summary>给窗口的 noMotion 类：样式层据此取消过渡。</summary>
     public bool MotionOff => !MotionEnabled;
@@ -593,27 +595,31 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void ToggleMotion() => MotionEnabled = !MotionEnabled;
 
-    public string AutoContinueText
-    {
-        get
-        {
-            if (!AutoContinueEnabled) return "关";
-            var max = _autoContinueConfig.GetInt("maxConsecutive");
-            var prompt = _autoContinueConfig.GetString("prompt");
-            return $"开 · maxConsecutive={max?.ToString() ?? "-"} · prompt={prompt ?? "-"}";
-        }
-    }
+    public string AutoContinueText =>
+        SettingsText.AutoContinue(AutoContinueEnabled, _autoContinueConfig.GetInt("maxConsecutive"));
+
+    /// <summary>auto-continue 的实现细节（只进 Tooltip 与诊断节）。</summary>
+    public string AutoContinueDetail => SettingsText.AutoContinueDetail(
+        AutoContinueEnabled, _autoContinueConfig.GetInt("maxConsecutive"), _autoContinueConfig.GetString("prompt"));
 
     public string ImageWeightText => Theme.ImageWeightText;
 
     public string AgentConfigSummary =>
         AgentConfigs.Count == 0 ? "未配置自定义 agent" : $"{AgentConfigs.Count} 个自定义 agent";
 
-    partial void OnApprovalAskModeChanged(bool value) => OnPropertyChanged(nameof(ApprovalModeText));
+    partial void OnApprovalAskModeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ApprovalModeText));
+        OnPropertyChanged(nameof(ApprovalAutoApprove));
+    }
 
     partial void OnWriteGuardEnabledChanged(bool value) => OnPropertyChanged(nameof(WriteGuardText));
 
-    partial void OnAutoContinueEnabledChanged(bool value) => OnPropertyChanged(nameof(AutoContinueText));
+    partial void OnAutoContinueEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(AutoContinueText));
+        OnPropertyChanged(nameof(AutoContinueDetail));
+    }
 
     /// <summary>
     /// 读 auto-continue 的开关状态（内存里的配置对象，不碰磁盘）。
@@ -622,6 +628,8 @@ public partial class MainWindowViewModel
     private void LoadAutoContinue()
     {
         AutoContinueEnabled = _autoContinueConfig.GetBool("enabled") ?? false;
+        OnPropertyChanged(nameof(AutoContinueText));
+        OnPropertyChanged(nameof(AutoContinueDetail));
     }
 
     /// <summary>
@@ -659,8 +667,8 @@ public partial class MainWindowViewModel
             bridge?.EffectiveToolNames ?? HostToolBridge.ToolNames)));
         SettingsFacts.Add(new ToolSection("agent 终端条目", "setting",
             $"{AgentTerminals.Count} 条（运行 {AgentTerminalRunningCount}）"));
-        // PF3：诊断面打开即启用按来源的长帧归因（默认关闭），并汇总当前时间片统计。
-        UiWorkScheduler.SourceAttributionEnabled = true;
+        SettingsFacts.Add(new ToolSection("auto-continue（auto-continue.json）", "setting", AutoContinueDetail));
+        // PF3：诊断节展开时由 OnDiagnosticsExpandedChanged 启用按来源的长帧归因（默认折叠 / 关闭）。
         SettingsFacts.Add(new ToolSection("UI 时间片（PF3）", "setting", UiWorkScheduler.Ui.Describe()));
 
         SettingsFacts.Add(new ToolSection("日志级别（log.level）", "setting",
@@ -711,13 +719,9 @@ public partial class MainWindowViewModel
     [ObservableProperty]
     private bool _showThinking = true;
 
-    public string TerminalSnapshotText => TerminalSnapshotEnabled
-        ? "开启（agent 可读取当前终端）"
-        : "关闭（terminal_snapshot 不可用）";
+    public string TerminalSnapshotText => SettingsText.TerminalSnapshot(TerminalSnapshotEnabled);
 
-    public string ShellIntegrationText => ShellIntegrationEnabled
-        ? "开启（OSC 133 命令历史，新页签生效）"
-        : "关闭";
+    public string ShellIntegrationText => SettingsText.ShellIntegration(ShellIntegrationEnabled);
 
     partial void OnTerminalSnapshotEnabledChanged(bool value)
     {
@@ -755,7 +759,7 @@ public partial class MainWindowViewModel
         _agentsConfig.Set(JsonValue.Create(ShellIntegrationEnabled), "terminal", "history");
         if (_agentsConfig.Save())
         {
-            AddAction($"OSC 133 命令历史：{ShellIntegrationText}（已写回 agents.json）", "setting",
+            AddAction($"终端命令历史：{ShellIntegrationText}（已写回 agents.json）", "setting",
                 $"terminal.history={ShellIntegrationEnabled}");
         }
         else

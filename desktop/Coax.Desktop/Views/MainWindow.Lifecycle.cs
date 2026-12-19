@@ -536,6 +536,7 @@ public partial class MainWindow : Window
         if (_scroll is not null)
         {
             _transcriptSelection = Controls.TranscriptSelection.Attach(_scroll);
+            HookTranscriptMenu(_transcriptSelection);
             // 虚拟化的 Extent 是估算：是否真的看到最后一行由会话流按末行容器几何回答。
             TranscriptAutoScroll.SetAtEndProbe(_scroll, IsTranscriptAtTrueEnd);
         }

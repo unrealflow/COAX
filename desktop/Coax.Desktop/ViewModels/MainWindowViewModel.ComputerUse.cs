@@ -79,9 +79,12 @@ public partial class MainWindowViewModel
     [ObservableProperty]
     private string _computerUseConsent = "allow";
 
-    public string ComputerUseText => ComputerUseEnabled
-        ? (ComputerUseConsent == "elicit" ? "开启（每次询问）" : "开启（整场授权）")
-        : "关闭";
+    public string ComputerUseText => SettingsText.ComputerUse(ComputerUseEnabled, ComputerUseConsent);
+
+    /// <summary>授权方式的中文展示（checked = 整场授权）；字符串值 allow / elicit 只留在配置与诊断。</summary>
+    public bool ComputerUseAllow => string.Equals(ComputerUseConsent, "allow", StringComparison.Ordinal);
+
+    public string ComputerUseConsentText => SettingsText.ComputerUseConsent(ComputerUseConsent);
 
     /// <summary>设置页明细：启动器 + home + 来源；探测失败时给原因。</summary>
     public string ComputerUseDetail
@@ -107,6 +110,8 @@ public partial class MainWindowViewModel
     {
         OnPropertyChanged(nameof(ComputerUseText));
         OnPropertyChanged(nameof(ComputerUseDetail));
+        OnPropertyChanged(nameof(ComputerUseAllow));
+        OnPropertyChanged(nameof(ComputerUseConsentText));
         RefreshCuaRelaySnapshot();
     }
 
@@ -179,8 +184,8 @@ public partial class MainWindowViewModel
         if (!saved)
             AddLog($"计算机操作同意方式未写盘：{_agentsConfig.SaveFailureText}", "setting");
         AddAction(saved
-                ? $"计算机操作同意方式：{ComputerUseConsent}（已写回 agents.json）"
-                : "计算机操作同意方式未写盘",
+                ? $"计算机操作授权方式：{ComputerUseConsentText}（已写回 agents.json）"
+                : "计算机操作授权方式未写盘",
             "setting", saved ? $"computerUse.consent={ComputerUseConsent}" : _agentsConfig.SaveFailureText);
         RestartCuaRelays();
         RestartLiveAgent();

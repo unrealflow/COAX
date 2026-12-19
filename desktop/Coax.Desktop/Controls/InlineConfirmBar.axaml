@@ -1,0 +1,23 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:svc="using:Coax.Desktop.Services"
+             x:Class="Coax.Desktop.Controls.InlineConfirmBar"
+             x:Name="Root"
+             x:CompileBindings="False"
+             svc:FocusTrap.IsEnabled="True">
+  <!--
+    X-06：可复用的行内确认条（形态与会话删除确认条一致）。
+    根控件挂 FocusTrap：出现时把焦点送进确认条、Tab 在条内循环，取消 / 确认后焦点归还触发处。
+    全部走主题令牌（Border.card / TextBlock.fieldDesc / Button.optionBtn）；取消排在确认之前，FocusTrap 默认焦点落在取消按钮。
+  -->
+  <Border Classes="card" Padding="8,6" Margin="0,0,0,8">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+      <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding #Root.Message}"
+                 TextWrapping="Wrap" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Classes="optionBtn" Content="取消"
+              Command="{Binding #Root.CancelCommand}" />
+      <Button Grid.Column="2" Classes="optionBtn reject" Content="{Binding #Root.ConfirmText}"
+              Command="{Binding #Root.ConfirmCommand}" />
+    </Grid>
+  </Border>
+</UserControl>

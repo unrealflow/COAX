@@ -3588,13 +3588,15 @@
                 <Button Classes="rowBtn" Classes.selected="{Binding IsSelected}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UseCommandCommand}"
                         CommandParameter="{Binding}">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                     <TextBlock Grid.Column="0" Text="/" Foreground="{DynamicResource CoaxMuted}" />
                     <StackPanel Grid.Column="1" Margin="4,0,0,0">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource CoaxFsChrome}" />
                       <TextBlock Classes="fieldDesc" Text="{Binding Description}" />
                     </StackPanel>
-                    <TextBlock Grid.Column="2" Classes="toolKind" Text="{Binding Meta}" />
+                    <TextBlock Grid.Column="2" Classes="toolKind" Text="{Binding Keys}" Margin="0,0,8,0"
+                               IsVisible="{Binding HasKeys}" />
+                    <TextBlock Grid.Column="3" Classes="toolKind" Text="{Binding Meta}" />
                   </Grid>
                 </Button>
               </DataTemplate>
@@ -3612,18 +3614,29 @@
             Classes.shown="{Binding ShortcutsOpen}" IsVisible="{Binding ShortcutsOpen}" ZIndex="21">
       <DockPanel>
         <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="快捷键（Ctrl+/ 关闭）" />
-        <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding ShortcutList}" Margin="0,10,0,0">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:ShortcutRow">
-              <Grid ColumnDefinitions="150,*" Margin="0,2,0,2">
-                <TextBlock Grid.Column="0" Classes="value" Text="{Binding Keys}" />
-                <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Action}" />
-              </Grid>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <TextBlock DockPanel.Dock="Bottom" Classes="fieldDesc" Margin="0,8,0,0"
-                   Text="按键处理集中在 MainWindow.OnKeyDown（隧道段）；文件查看器的 Ctrl+F 只在查看器有焦点时生效。" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0">
+          <ItemsControl ItemsSource="{Binding ShortcutGroups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ShortcutGroup">
+                <StackPanel Margin="0,0,0,8">
+                  <TextBlock Classes="fieldLabel" Text="{Binding Title}" />
+                  <ItemsControl ItemsSource="{Binding Rows}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ShortcutRow">
+                        <Grid ColumnDefinitions="150,*" Margin="0,2,0,2">
+                          <TextBlock Grid.Column="0" Classes="value" Text="{Binding Keys}" />
+                          <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Action}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <TextBlock DockPanel.Dock="Bottom" Classes="fieldDesc" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Text="终端聚焦时快捷键先交给终端；文件查看器里的 Ctrl+F / Ctrl+Shift+C 只在查看器有焦点时生效。E / l / h / r 作用于最近点击的行；折叠 / 展开与查看原始 Markdown 也可在会话流右键菜单选择。" />
       </DockPanel>
     </Border>
 
@@ -3637,245 +3650,386 @@
             Classes.shown="{Binding SettingsOpen}"
             IsVisible="{Binding SettingsOpen}" ZIndex="21">
       <DockPanel>
-        <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="设置与共用配置（~/.chatacp）" />
+        <TextBlock DockPanel.Dock="Top" Classes="overlayTitle" Text="设置与共用配置" />
+        <TextBox DockPanel.Dock="Top" Classes="field" Text="{Binding SettingsFilter}"
+                 PlaceholderText="过滤设置项（名称或配置键）…" Margin="0,8,0,0" />
         <!-- 整卡内容进同一个滚动区：此前各段 Dock=Top + 末尾 ScrollViewer，内容高出卡片时
              字体段会落到圆角边框之外（2026-11-18 反馈）。 -->
         <ScrollViewer Name="SettingsScroll" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
-          <StackPanel Spacing="{StaticResource CoaxSpaceXl}">
-            <!-- 每行 = 开关名 + 当前值 + 动作：值直接跟在标签后面，首屏就能回答「现在是什么配置」。 -->
-            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
-              <TextBlock Classes="fieldLabel" Text="运行开关" />
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="批准档位" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ApprovalModeText}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleApprovalModeCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="写守卫" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding WriteGuardText}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleWriteGuardCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="界面动效" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding MotionText}"
-                           TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleMotionCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="auto-continue" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding AutoContinueText}"
-                           TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleAutoContinueCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="primary 创建锁" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding PrimaryCreateLockText}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding TogglePrimaryCreateLockCommand}"
-                        ToolTip.Tip="{Binding PrimaryCreateLockText}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="agent 读终端" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding TerminalSnapshotText}"
-                           TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleTerminalSnapshotCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="计算机操作" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseText}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleComputerUseCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="Computer Use" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseDetail}"
-                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ComputerUseDetail}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="重新检测"
-                        Command="{Binding RefreshComputerUseCommand}" />
-              </Grid>
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="CUA 授权" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ComputerUseConsent}"
-                           ToolTip.Tip="allow = 整场直接授权；elicit = 每个请求由客户端询问（多数 ACP agent 不转发询问）" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleComputerUseConsentCommand}" />
-              </Grid>
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,4"
-                         Text="「计算机操作」直接复用 dsh 桌面版的 cua-mcp（工具为 cua_get_api_reference / cua_run_code / cua_reset），不额外安装第二套输入与截图工具；原生助手用安装目录里已编译的 dsh-cua-windows.exe。COAX 通过 Coax.AcpHost 的 HTTP 端点按需中转启动 dsh-cua：会话建立时不占进程，dsh 更新器可直接结束它，下次真正调用时再拉起。默认开启：装好桌面版即可用，agent 可通过程序操作本机鼠标键盘与应用（会话级、绑定当前工作区）；关掉会写回 agents.json，切换会重启当前会话。" />
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="终端命令历史" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding ShellIntegrationText}"
-                           TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="切换"
-                        Command="{Binding ToggleShellIntegrationCommand}" />
-              </Grid>
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,4"
-                         Text="「agent 读终端」开启后，agent 可通过 terminal_snapshot 读取当前终端页签的文本，内容会进入模型上下文（单次 20 000 字符上限，不缓存）。「终端命令历史」用 OSC 133 记录用户命令与退出码，默认关闭，新开的终端页签生效。" />
-              <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center" Text="Agent 配置" />
-                <TextBlock Grid.Column="1" Classes="settingValue" Text="{Binding AgentConfigSummary}" />
-                <Button Grid.Column="2" Classes="optionBtn" Content="编辑…"
-                        Command="{Binding ToggleAgentConfigCommand}" />
-              </Grid>
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap" Margin="0,4,0,0"
-                         Text="切换批准档位 / 写守卫会重启当前会话：agent 进程按新环境变量重新拉起。" />
-            </StackPanel>
+          <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
+            <TextBlock Classes="fieldDesc" Text="没有匹配的设置项"
+                       IsVisible="{Binding SettingsVisibility.NoMatches}" />
+
+            <Border Classes="card" Margin="0" IsVisible="{Binding SettingsVisibility.RunSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="运行开关" />
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.ApprovalVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="批准档位" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding ApprovalModeText}" />
+                    <TextBlock Classes="toolKind" Text="仅本次运行生效（切换后重启当前会话）" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="自动批准"
+                            IsChecked="{Binding ApprovalAutoApprove, Mode=OneWay}"
+                            Command="{Binding ToggleApprovalModeCommand}"
+                            ToolTip.Tip="勾选为自动批准，取消为每次询问；仅本次运行生效，切换后按新环境重启当前会话（approvalMode / --always-approve）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.WriteGuardVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="写守卫" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding WriteGuardText}" />
+                    <TextBlock Classes="toolKind" Text="仅本次运行生效（切换后重启当前会话）" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="开启"
+                            IsChecked="{Binding WriteGuardEnabled, Mode=OneWay}"
+                            Command="{Binding ToggleWriteGuardCommand}"
+                            ToolTip.Tip="写守卫：开启后拒绝过期写入（stale-write）；仅本次运行生效，切换后按新环境重启当前会话" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.MotionVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="界面动效" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding MotionText}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="仅本次运行生效" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="开启"
+                            IsChecked="{Binding MotionEnabled, Mode=OneWay}"
+                            Command="{Binding ToggleMotionCommand}"
+                            ToolTip.Tip="跟随系统「显示动画」；仅本次运行生效（MotionPolicy）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.AutoContinueVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="自动继续" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding AutoContinueText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="已保存到 auto-continue.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="开启"
+                            IsChecked="{Binding AutoContinueEnabled, Mode=OneWay}"
+                            Command="{Binding ToggleAutoContinueCommand}"
+                            ToolTip.Tip="{Binding AutoContinueDetail}" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.PrimaryCreateLockVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="禁止主会话新建并行会话" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding PrimaryCreateLockText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="已保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="锁定"
+                            IsChecked="{Binding PrimaryCreateLock, Mode=OneWay}"
+                            Command="{Binding TogglePrimaryCreateLockCommand}"
+                            ToolTip.Tip="锁上后禁止主会话新建并行会话（workers.primaryCreateLock · agents.json）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.TerminalSnapshotVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="agent 读终端" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding TerminalSnapshotText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="已保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="开启"
+                            IsChecked="{Binding TerminalSnapshotEnabled, Mode=OneWay}"
+                            Command="{Binding ToggleTerminalSnapshotCommand}"
+                            ToolTip.Tip="允许 agent 通过只读快照读取当前终端页签文本（terminal.snapshot · agents.json）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.ComputerUseVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="计算机操作" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding ComputerUseText}" />
+                    <TextBlock Classes="fieldDesc" Text="{Binding ComputerUseDetail}"
+                               TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ComputerUseDetail}" />
+                    <TextBlock Classes="toolKind" Text="已保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
+                              VerticalAlignment="Center">
+                    <CheckBox Classes="popCheck" Content="启用"
+                              IsChecked="{Binding ComputerUseEnabled, Mode=OneWay}"
+                              Command="{Binding ToggleComputerUseCommand}"
+                              ToolTip.Tip="允许 agent 通过 dsh 桌面版的计算机操作本机；切换后重启当前会话（computerUse.enabled · agents.json）" />
+                    <Button Classes="optionBtn" Content="重新检测"
+                            Command="{Binding RefreshComputerUseCommand}" />
+                  </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.ComputerUseConsentVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="计算机操作授权方式" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding ComputerUseConsentText}" />
+                    <TextBlock Classes="toolKind" Text="已保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="整场授权"
+                            IsChecked="{Binding ComputerUseAllow, Mode=OneWay}"
+                            Command="{Binding ToggleComputerUseConsentCommand}"
+                            ToolTip.Tip="整场授权 / 每次询问（多数 ACP agent 不转发询问）；切换后重启当前会话（computerUse.consent · agents.json）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.ShellIntegrationVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="终端命令历史" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding ShellIntegrationText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="已保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="开启"
+                            IsChecked="{Binding ShellIntegrationEnabled, Mode=OneWay}"
+                            Command="{Binding ToggleShellIntegrationCommand}"
+                            ToolTip.Tip="记录终端命令与退出码，新开的终端页签生效（terminal.history · agents.json）" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.AgentConfigVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="Agent 配置" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding AgentConfigSummary}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="在「编辑…」中保存到 agents.json" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Classes="optionBtn" Content="编辑…"
+                          Command="{Binding ToggleAgentConfigCommand}" />
+                </Grid>
+                <CheckBox Classes="popCheck" Content="说明"
+                          IsChecked="{Binding RunDocsExpanded}"
+                          IsVisible="{Binding SettingsVisibility.RunDocsVisible}" />
+                <StackPanel IsVisible="{Binding RunDocsExpanded}" Spacing="{StaticResource CoaxSpaceXs}">
+                  <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                             Text="「计算机操作」复用 dsh 桌面版自带的 cua-mcp（工具：cua_get_api_reference / cua_run_code / cua_reset），不额外安装第二套输入与截图工具；默认开启，关掉会写回 agents.json，切换会重启当前会话。" />
+                  <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                             Text="「agent 读终端」开启后，agent 可通过只读快照读取当前终端页签的文本（单次 20 000 字符上限，不缓存）。「终端命令历史」记录用户命令与退出码，默认关闭，新开的终端页签生效。" />
+                  <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                             Text="切换批准档位 / 写守卫会重启当前会话；界面动效仅本次运行生效。" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
             <!-- A19 登录 / 鉴权：initialize 的 authMethods → ACP authenticate；登出 ACP 未定义。 -->
-            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
-              <TextBlock Classes="fieldLabel" Text="登录 / 鉴权（ACP authenticate）" />
-              <ItemsControl ItemsSource="{Binding AuthMethods}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:AuthMethodRow">
-                    <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
-                      <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
-                        <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
-                        <TextBlock Classes="fieldDesc" Text="{Binding Detail}" TextWrapping="Wrap" />
-                      </StackPanel>
-                      <Button Grid.Column="1" Classes="optionBtn" Content="登录"
-                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AuthenticateCommand}"
-                              CommandParameter="{Binding}" />
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-              <TextBlock Classes="fieldDesc" Text="{Binding AuthStatus}" />
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
-            </StackPanel>
-            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,0,0,8">
-              <TextBlock Classes="fieldLabel" Text="背景图权重" />
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
-                        HorizontalAlignment="Left" />
-                <TextBlock Classes="settingValue" Text="{Binding ImageWeightText}" VerticalAlignment="Center" />
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.AuthSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="登录 / 鉴权" />
+                <ItemsControl ItemsSource="{Binding AuthMethods}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AuthMethodRow">
+                      <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+                        <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
+                          <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding Detail}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="optionBtn" Content="登录"
+                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AuthenticateCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Classes="fieldDesc" Text="{Binding AuthStatus}" />
+                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                           Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
               </StackPanel>
-              <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
-                      Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
-            </StackPanel>
+            </Border>
+
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.WallpaperSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="背景图权重" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.WallpaperVisible}">
+                  <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
+                          HorizontalAlignment="Left" />
+                  <TextBlock Classes="settingValue" Text="{Binding ImageWeightText}" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Classes="toolKind" Text="保存方式：延迟写回 · 点下方按钮写回 agents.json" TextWrapping="Wrap" />
+                <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
+                        Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
+              </StackPanel>
+            </Border>
+
             <!-- 字体设置：全局字体 + 各区域字号（ui 段，ApplyFontsWithSave 写回 agents.json）。 -->
-            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,8,0,8">
-              <TextBlock Classes="fieldLabel" Text="字体" />
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
-                <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
-                          SelectedItem="{Binding UiFont}" />
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.FontSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="字体" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontUiVisible}">
+                  <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
+                  <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
+                            SelectedItem="{Binding UiFont}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontChatVisible}">
+                  <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChatFontSize}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontThoughtVisible}">
+                  <TextBlock Classes="fieldDesc" Text="思考内容" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ThoughtFontSize}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding ThoughtFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontInputVisible}">
+                  <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding InputFontSize}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontChromeVisible}">
+                  <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChromeFontSize}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.FontMonoVisible}">
+                  <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding MonoFontSize}" />
+                  <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                           Text="标题、行高、行内代码随会话正文缩放；围栏代码块跟随「代码与终端」。" />
+                <TextBlock Classes="toolKind" Text="保存方式：延迟写回 · 点下方按钮写回 agents.json" TextWrapping="Wrap" />
+                <Button Classes="optionBtn" Content="应用字体并写回 agents.json"
+                        Command="{Binding ApplyFontsWithSaveCommand}" HorizontalAlignment="Left" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChatFontSize}" />
-                <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="思考内容" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ThoughtFontSize}" />
-                <TextBlock Classes="fieldDesc" Text="{Binding ThoughtFontSize, StringFormat={}{0:0.#} px}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding InputFontSize}" />
-                <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChromeFontSize}" />
-                <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding MonoFontSize}" />
-                <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
-              </StackPanel>
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="标题、行高、行内代码随会话正文缩放；围栏代码块跟随「代码与终端」。" />
-              <Button Classes="optionBtn" Content="应用字体并写回 agents.json"
-                      Command="{Binding ApplyFontsWithSaveCommand}" HorizontalAlignment="Left" />
-            </StackPanel>
+            </Border>
+
             <!-- 终端外观（R2/R5）：字体族 / 字号 / 行高 / 最小对比度 / 关闭确认，写回 coax-terminal.json。 -->
-            <StackPanel Spacing="{StaticResource CoaxSpaceXs}" Margin="0,8,0,8">
-              <TextBlock Classes="fieldLabel" Text="终端外观" />
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="字体族" Width="96" VerticalAlignment="Center" />
-                <ComboBox Classes="headerSelect" Width="280" IsEditable="True"
-                          ItemsSource="{Binding FontOptions}"
-                          SelectedItem="{Binding TerminalFontFamily}" />
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.TerminalSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="终端外观" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalFontVisible}">
+                  <TextBlock Classes="fieldDesc" Text="字体族" Width="96" VerticalAlignment="Center" />
+                  <ComboBox Classes="headerSelect" Width="280" IsEditable="True"
+                            ItemsSource="{Binding FontOptions}"
+                            SelectedItem="{Binding TerminalFontFamily}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalFontSizeVisible}">
+                  <TextBlock Classes="fieldDesc" Text="字号（0=跟随）" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="0" Maximum="28" Width="200" Value="{Binding TerminalFontSize}" />
+                  <TextBlock Classes="fieldDesc"
+                             Text="{Binding TerminalFontSize, StringFormat={}{0:0.#} px}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalLineHeightVisible}">
+                  <TextBlock Classes="fieldDesc" Text="行高" Width="96" VerticalAlignment="Center" />
+                  <Slider Minimum="0.8" Maximum="2" Width="200" Value="{Binding TerminalLineHeight}" />
+                  <TextBlock Classes="fieldDesc"
+                             Text="{Binding TerminalLineHeight, StringFormat={}{0:0.##}×}" />
+                </StackPanel>
+                <CheckBox Classes="popCheck" Content="最小对比度 4.5（低对比前景自动提亮 / 压暗）"
+                          IsChecked="{Binding TerminalMinContrast}"
+                          IsVisible="{Binding SettingsVisibility.TerminalMinContrastVisible}"
+                          ToolTip.Tip="终端配置键：terminal.minContrast" />
+                <CheckBox Classes="popCheck" Content="关闭仍在运行的终端页签时先确认"
+                          IsChecked="{Binding TerminalCloseConfirm}"
+                          IsVisible="{Binding SettingsVisibility.TerminalCloseConfirmVisible}"
+                          ToolTip.Tip="终端配置键：terminal.closeConfirm" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalCursorStyleVisible}">
+                  <TextBlock Classes="fieldDesc" Text="光标样式" Width="96" VerticalAlignment="Center" />
+                  <ComboBox Classes="headerSelect" Width="160"
+                            ItemsSource="{Binding CursorStyleOptions}"
+                            SelectedItem="{Binding TerminalCursorStyle}" />
+                  <CheckBox Classes="popCheck" Content="闪烁" IsChecked="{Binding TerminalCursorBlink}"
+                            IsVisible="{Binding SettingsVisibility.TerminalCursorBlinkVisible}"
+                            ToolTip.Tip="终端配置键：terminal.cursorBlink" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalRightClickVisible}">
+                  <TextBlock Classes="fieldDesc" Text="右键行为" Width="96" VerticalAlignment="Center" />
+                  <ComboBox Classes="headerSelect" Width="160"
+                            ItemsSource="{Binding RightClickOptions}"
+                            SelectedItem="{Binding TerminalRightClickBehavior}" />
+                  <TextBlock Classes="fieldDesc" Text="bell 毫秒" VerticalAlignment="Center"
+                             IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                  <Slider Minimum="0" Maximum="1000" Width="140" Value="{Binding TerminalBellDuration}"
+                          IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                  <TextBlock Classes="fieldDesc"
+                             Text="{Binding TerminalBellDuration, StringFormat={}{0:0} ms}"
+                             IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                </StackPanel>
+                <CheckBox Classes="popCheck" Content="忽略 shell 的 bracketed paste 请求"
+                          IsChecked="{Binding TerminalIgnoreBracketedPaste}"
+                          IsVisible="{Binding SettingsVisibility.TerminalIgnoreBracketedVisible}"
+                          ToolTip.Tip="终端配置键：terminal.ignoreBracketedPasteMode" />
+                <CheckBox Classes="popCheck" Content="多行粘贴先确认"
+                          IsChecked="{Binding TerminalPasteWarning}"
+                          IsVisible="{Binding SettingsVisibility.TerminalPasteWarningVisible}"
+                          ToolTip.Tip="终端配置键：terminal.pasteWarning" />
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                            IsVisible="{Binding SettingsVisibility.TerminalWorkspaceTrustVisible}">
+                  <TextBlock Classes="fieldDesc" Width="96" VerticalAlignment="Center"
+                             Text="{Binding TerminalWorkspaceTrustText}" />
+                  <Button Classes="miniBtn" Content="信任此工作区"
+                          Command="{Binding TrustCurrentWorkspaceCommand}" />
+                </StackPanel>
+                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                           Text="{Binding TerminalProfileSummary}"
+                           IsVisible="{Binding SettingsVisibility.TerminalProfileVisible}" />
+                <TextBlock Classes="fieldDesc" Text="{Binding TerminalSaveHint}" TextWrapping="Wrap" />
+                <Button Classes="optionBtn" Content="应用终端设置并写回 coax-terminal.json"
+                        Command="{Binding ApplyTerminalAppearanceCommand}" HorizontalAlignment="Left" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="字号（0=跟随）" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="0" Maximum="28" Width="200" Value="{Binding TerminalFontSize}" />
-                <TextBlock Classes="fieldDesc"
-                           Text="{Binding TerminalFontSize, StringFormat={}{0:0.#} px}" />
+            </Border>
+
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.ThemeSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <TextBlock Classes="fieldLabel" Text="主题包" />
+                <TextBlock Classes="fieldDesc" Text="点选即应用并写回 agents.json"
+                           ToolTip.Tip="配置键：theme.uiTheme" />
+                <ItemsControl ItemsSource="{Binding ThemePacks}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="system:String">
+                      <Button Classes="rowBtn" Content="{Binding}"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
+                              CommandParameter="{Binding}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="行高" Width="96" VerticalAlignment="Center" />
-                <Slider Minimum="0.8" Maximum="2" Width="200" Value="{Binding TerminalLineHeight}" />
-                <TextBlock Classes="fieldDesc"
-                           Text="{Binding TerminalLineHeight, StringFormat={}{0:0.##}×}" />
+            </Border>
+
+            <Border Classes="card" Margin="0"
+                    IsVisible="{Binding SettingsVisibility.DiagnosticsSectionVisible}">
+              <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                <CheckBox Classes="popCheck" Content="诊断（配置键与运行状态）"
+                          IsChecked="{Binding DiagnosticsExpanded}"
+                          ToolTip.Tip="展开后显示配置键、宿主桥与 UI 时间片等诊断事实；默认折叠" />
+                <ItemsControl ItemsSource="{Binding SettingsFacts}"
+                              IsVisible="{Binding DiagnosticsExpanded}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ToolSection">
+                      <Grid ColumnDefinitions="200,*" Margin="0,1">
+                        <!-- nx `.config-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.5}`。 -->
+                        <TextBlock Grid.Column="0" Classes="configLabel" Text="{Binding Label}" />
+                        <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Body}"
+                                   TextWrapping="Wrap" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
-              <CheckBox Classes="popCheck" Content="最小对比度 4.5（低对比前景自动提亮 / 压暗）"
-                        IsChecked="{Binding TerminalMinContrast}" />
-              <CheckBox Classes="popCheck" Content="关闭仍在运行的终端页签时先确认"
-                        IsChecked="{Binding TerminalCloseConfirm}" />
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="光标样式" Width="96" VerticalAlignment="Center" />
-                <ComboBox Classes="headerSelect" Width="160"
-                          ItemsSource="{Binding CursorStyleOptions}"
-                          SelectedItem="{Binding TerminalCursorStyle}" />
-                <CheckBox Classes="popCheck" Content="闪烁" IsChecked="{Binding TerminalCursorBlink}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Text="右键行为" Width="96" VerticalAlignment="Center" />
-                <ComboBox Classes="headerSelect" Width="160"
-                          ItemsSource="{Binding RightClickOptions}"
-                          SelectedItem="{Binding TerminalRightClickBehavior}" />
-                <TextBlock Classes="fieldDesc" Text="bell 毫秒" VerticalAlignment="Center" />
-                <Slider Minimum="0" Maximum="1000" Width="140" Value="{Binding TerminalBellDuration}" />
-                <TextBlock Classes="fieldDesc"
-                           Text="{Binding TerminalBellDuration, StringFormat={}{0:0} ms}" />
-              </StackPanel>
-              <CheckBox Classes="popCheck" Content="忽略 shell 的 bracketed paste 请求（ignoreBracketedPasteMode）"
-                        IsChecked="{Binding TerminalIgnoreBracketedPaste}" />
-              <CheckBox Classes="popCheck" Content="多行粘贴先确认"
-                        IsChecked="{Binding TerminalPasteWarning}" />
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <TextBlock Classes="fieldDesc" Width="96" VerticalAlignment="Center"
-                           Text="{Binding TerminalWorkspaceTrustText}" />
-                <Button Classes="miniBtn" Content="信任此工作区"
-                        Command="{Binding TrustCurrentWorkspaceCommand}" />
-              </StackPanel>
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="{Binding TerminalProfileSummary}" />
-              <Button Classes="optionBtn" Content="应用终端设置并写回 coax-terminal.json"
-                      Command="{Binding ApplyTerminalAppearanceCommand}" HorizontalAlignment="Left" />
-            </StackPanel>
-            <TextBlock Classes="fieldDesc" Margin="0,8,0,0"
-                       Text="主题包（点选即应用并写回 theme.uiTheme）" />
-            <ItemsControl ItemsSource="{Binding SettingsFacts}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:ToolSection">
-                  <Grid ColumnDefinitions="200,*" Margin="0,1">
-                    <!-- nx `.config-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.5}`。 -->
-                    <TextBlock Grid.Column="0" Classes="configLabel" Text="{Binding Label}" />
-                    <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Body}"
-                               TextWrapping="Wrap" />
-                  </Grid>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <ItemsControl ItemsSource="{Binding ThemePacks}" Margin="0,6,0,0">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="system:String">
-                  <Button Classes="rowBtn" Content="{Binding}"
-                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
-                          CommandParameter="{Binding}" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            </Border>
           </StackPanel>
         </ScrollViewer>
       </DockPanel>

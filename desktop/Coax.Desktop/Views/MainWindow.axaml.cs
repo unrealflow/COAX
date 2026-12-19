@@ -645,7 +645,7 @@ public partial class MainWindow : Window
         _workerTranscriptSource = vm.WorkerTranscript;
         _workerTranscriptSource.CollectionChanged += OnWorkerTranscriptChanged;
         _workerTranscriptScroll = scroll;
-        Controls.TranscriptSelection.Attach(scroll);
+        HookTranscriptMenu(Controls.TranscriptSelection.Attach(scroll));
         TranscriptAutoScroll.SetEnabled(scroll, true);
         TranscriptAutoScroll.Rehydrate(scroll);
     }

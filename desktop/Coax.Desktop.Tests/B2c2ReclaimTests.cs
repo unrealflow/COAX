@@ -144,6 +144,46 @@ public sealed class B2c2ReclaimTests : IDisposable
     }
 
     [Fact]
+    public async Task EnforceSessionCap_Finalized_Failure_Does_Not_Attempt_Next_Candidate()
+    {
+        // P2-3：拆解后失败已收口为 Reclaimed 时，ReclaimAsync 返回 true（ok || victim.Reclaimed），
+        // 不能再打 session.reclaim.skip 去尝试下一个候选。
+        var gate = new SemaphoreSlim(1, 1);
+        var state = NewState("ws-cap-finalized");
+        var victim = new SessionRuntime(new RecordingUiDispatcher()) { LocalId = "session-1", Session = null! };
+        var backup = new SessionRuntime(new RecordingUiDispatcher()) { LocalId = "session-2", Session = null! };
+        state.Sessions.Add(victim);
+        state.Sessions.Add(backup);
+        var attempts = new List<string>();
+        Func<int> liveCount = () => (victim.Reclaimed ? 0 : 1) + (backup.Reclaimed ? 0 : 1);
+        Func<bool> hasHeadroom = () => true;
+        Func<IEnumerable<(WorkspaceState State, SessionRuntime Runtime)>> liveSessions = () =>
+            liveCount() > 0
+                ? new[] { (state, victim), (state, backup) }
+                : Array.Empty<(WorkspaceState State, SessionRuntime Runtime)>();
+        Func<WorkspaceState, SessionRuntime, bool> isProtected = (_, _) => false;
+        Task<bool> Reclaim(WorkspaceState _, SessionRuntime runtime)
+        {
+            attempts.Add(runtime.LocalId);
+            Assert.True(runtime.TryBeginReclaim());
+            // 模拟「拆解后失败但 FinalizeFailedReclaim 已完成收口」：ok=false 但 Reclaimed=true。
+            runtime.CompleteReclaim();
+            return Task.FromResult(MainWindowViewModel.IsReclaimComplete(false, runtime));
+        }
+
+        var finished = await MainWindowViewModel.EnforceSessionCapCoreAsync(
+            gate, cap: 2, TimeSpan.FromMinutes(30), needSlot: true, reservedBytes: 0,
+            liveCount, hasHeadroom, liveSessions, isProtected, Reclaim).WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.True(finished);
+        Assert.Equal(["session-1"], attempts);
+        Assert.True(victim.Reclaimed);
+        Assert.False(backup.Reclaimed);
+        Assert.True(gate.Wait(0));
+        gate.Release();
+    }
+
+    [Fact]
     public async Task Reclaim_Failure_Before_Teardown_Rolls_Back_To_Live()
     {
         var ui = new RecordingUiDispatcher();

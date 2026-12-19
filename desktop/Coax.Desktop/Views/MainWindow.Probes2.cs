@@ -1278,7 +1278,7 @@ public partial class MainWindow : Window
             {
                 var all = this.GetVisualDescendants().OfType<Control>().ToList();
                 ignoreBox = all.OfType<CheckBox>().FirstOrDefault(c =>
-                    (c.Content as string)?.Contains("ignoreBracketedPasteMode", StringComparison.Ordinal) == true);
+                    (c.Content as string)?.Contains("忽略 shell 的 bracketed paste 请求", StringComparison.Ordinal) == true);
                 warnBox = all.OfType<CheckBox>().FirstOrDefault(c =>
                     (c.Content as string)?.Contains("多行粘贴先确认", StringComparison.Ordinal) == true);
                 bellSlider = all.OfType<Slider>().FirstOrDefault(s => s.Minimum == 0 && s.Maximum == 1000);

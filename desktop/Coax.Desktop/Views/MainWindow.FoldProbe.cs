@@ -1062,6 +1062,7 @@ public partial class MainWindow
         if (target is null)
         {
             report.AppendLine("keys.target=<none>");
+            report.AppendLine("keys.target.assert.found fail");
             await Dispatcher.UIThread.InvokeAsync(() =>
                 File.WriteAllText(Path.Combine(dir, "71-keys.probe.txt"), report.ToString()));
             return;
@@ -1108,10 +1109,50 @@ public partial class MainWindow
             $"raw_target={(assistant is null ? "none" : "assistant")}\n" +
             $"raw_mode_before={assistant?.RawMode}\n"));
 
+        // 无外部驱动（尤其快探针档位）也能给出可判定断言：合成 KeyEventArgs 走同一条窗口隧道处理器。
+        bool SendKey(Key key, KeyModifiers modifiers)
+        {
+            var ev = new KeyEventArgs
+            {
+                RoutedEvent = KeyDownEvent,
+                Key = key,
+                KeyModifiers = modifiers,
+                Source = this,
+            };
+            OnKeyDown(this, ev);
+            return ev.Handled;
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() => SelectPointerTarget(target));
+        var foldBefore = await Dispatcher.UIThread.InvokeAsync(() => target.FoldMode);
+        var eHandled = await Dispatcher.UIThread.InvokeAsync(() => SendKey(Key.E, KeyModifiers.None));
+        var foldAfterE = await Dispatcher.UIThread.InvokeAsync(() => target.FoldMode);
+        report.AppendLine($"keys.fold.assert.cycle {(eHandled && foldAfterE != foldBefore ? "pass" : "fail")} " +
+                          $"before={foldBefore} after={foldAfterE}");
+
+        var lHandled = await Dispatcher.UIThread.InvokeAsync(() => SendKey(Key.L, KeyModifiers.None));
+        var foldAfterL = await Dispatcher.UIThread.InvokeAsync(() => target.FoldMode);
+        report.AppendLine($"keys.fold.assert.expand {(lHandled && foldAfterL == FoldMode.Expanded ? "pass" : "fail")} " +
+                          $"after={foldAfterL}");
+
+        var hHandled = await Dispatcher.UIThread.InvokeAsync(() => SendKey(Key.H, KeyModifiers.None));
+        var foldAfterH = await Dispatcher.UIThread.InvokeAsync(() => target.FoldMode);
+        report.AppendLine($"keys.fold.assert.collapse {(hHandled && foldAfterH != FoldMode.Expanded ? "pass" : "fail")} " +
+                          $"after={foldAfterH}");
+        await Dispatcher.UIThread.InvokeAsync(() => target.SetFoldMode(foldBefore));
+
+        var rawBefore = assistant?.RawMode ?? false;
+        var rHandled = await Dispatcher.UIThread.InvokeAsync(() => SendKey(Key.R, KeyModifiers.None));
+        var rawAfter = assistant?.RawMode ?? false;
+        report.AppendLine($"keys.raw.assert.toggle {(rHandled && rawAfter != rawBefore ? "pass" : "fail")} " +
+                          $"before={rawBefore} after={rawAfter}");
+        await Dispatcher.UIThread.InvokeAsync(() => SendKey(Key.R, KeyModifiers.None));
+
         var timeline = new StringBuilder();
         var last = "";
         var done = Path.Combine(dir, "keys.done.txt");
-        var deadline = DateTime.UtcNow.AddSeconds(120);
+        var deadline = ProbeSummary.Fast ? DateTime.UtcNow : DateTime.UtcNow.AddSeconds(120);
+        if (ProbeSummary.Fast) report.AppendLine("keys.external=skipped(fast)");
         while (DateTime.UtcNow < deadline)
         {
             var state = await Dispatcher.UIThread.InvokeAsync(() =>
