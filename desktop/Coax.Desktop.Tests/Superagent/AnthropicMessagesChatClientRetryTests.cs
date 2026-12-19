@@ -226,6 +226,28 @@ public sealed class AnthropicMessagesChatClientRetryTests
     }
 
     [Fact]
+    public async Task Streaming_Bad_Event_Logs_Are_Rate_Limited()
+    {
+        var sse = new StringBuilder();
+        sse.Append("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\n");
+        for (var i = 0; i < 9; i++) sse.Append("data: {bad").Append(i).Append("}\n\n");
+        var logs = new List<string>();
+        var handler = new DelegateHandler(_ => SseResponse(sse.ToString()));
+        using var client = new AnthropicMessagesChatClient(TestModel(), handler, logs.Add);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+            {
+            }
+        });
+
+        Assert.Equal(9, client.SkippedEventsForTest);
+        // 前 3 条逐条 + 第 8 条（skipped % 8 == 0）一条，共 4 条。
+        Assert.Equal(4, logs.Count(l => l.Contains("流事件已跳过", StringComparison.Ordinal)));
+        Assert.Contains(logs, l => l.Contains("失败=", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Request_Timeout_Throws_OperationCanceledException_Without_Retry()
     {
         var attempts = 0;

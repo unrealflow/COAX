@@ -71,6 +71,10 @@ public sealed class AcpClient : IAsyncDisposable
     private Channel<WriteRequest>? _writeChannel;
     private CancellationTokenSource? _writeLoopCts;
     private Task? _writeLoopTask;
+    private int _writeLoopCtsDisposed;
+    private int _writeLoopLeakReported;
+
+    internal int WriteLoopCtsDisposedForTest => Volatile.Read(ref _writeLoopCtsDisposed);
     private SemaphoreSlim? _reverseGate;
     private readonly object _reverseGateLock = new();
     private int _reverseInFlight;
@@ -745,18 +749,30 @@ public sealed class AcpClient : IAsyncDisposable
         _writeLoopTask = null;
         _writeLoopCts = null;
         channel.Writer.TryComplete();
-        var completed = true;
+        var loopCompleted = loop is null;
         if (loop is not null)
         {
             var done = await Task.WhenAny(loop, Task.Delay(timeoutMs)).ConfigureAwait(false);
             if (done != loop)
             {
-                completed = false;
                 try { cts?.Cancel(); } catch (Exception) { /* 已释放 */ }
                 await Task.WhenAny(loop, Task.Delay(500)).ConfigureAwait(false);
             }
+            loopCompleted = loop.IsCompleted;
         }
-        if (completed) cts?.Dispose();
+        if (cts is not null)
+        {
+            if (loopCompleted)
+            {
+                try { cts.Dispose(); } catch (Exception) { /* 已释放 */ }
+                Interlocked.Increment(ref _writeLoopCtsDisposed);
+            }
+            else if (Interlocked.Exchange(ref _writeLoopLeakReported, 1) == 0)
+            {
+                // 循环仍未退出：不 Dispose，避免与在途 WaitToReadAsync(ct) 竞争。
+                System.Diagnostics.Trace.WriteLine("[acp] write loop did not exit after cancel; cts left undisposed");
+            }
+        }
     }
 
     /// <summary>

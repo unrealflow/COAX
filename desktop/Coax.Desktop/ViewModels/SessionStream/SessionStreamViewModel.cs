@@ -1051,6 +1051,13 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         }
     }
 
+    internal async Task<bool> PrefetchEarlierPageForTest(SessionRuntime runtime)
+    {
+        PrefetchEarlierPage(runtime);
+        if (_earlierReadTask is not { } task) return false;
+        return await task.ConfigureAwait(false) is not null;
+    }
+
     private void PrefetchEarlierPage(SessionRuntime runtime)
     {
         // 回放 / 载入期间游标还会被预算裁剪推进，预取必然作废；收尾后再取。
@@ -1059,10 +1066,26 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (_earlierReadCursor == cursor && ReferenceEquals(_earlierReadLog, log)) return;
         _earlierReadCursor = cursor;
         _earlierReadLog = log;
-        _earlierReadTask = Task.Run(() =>
+        _earlierReadTask = Task.Run<TranscriptPageRead?>(() =>
         {
-            var read = ReadEarlierPage(log, cursor);
-            return read.Slice.Failed || read.Slice.Count == 0 ? null : read;
+            try
+            {
+                var read = ReadEarlierPage(log, cursor);
+                return read.Slice.Failed || read.Slice.Count == 0 ? null : read;
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                StartTrace.Mark($"transcript.prefetch.fail cursor={cursor} type={ex.GetType().Name}: {ex.Message}");
+                return null;
+            }
         });
     }
 

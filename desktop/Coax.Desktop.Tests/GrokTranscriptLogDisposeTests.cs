@@ -83,6 +83,32 @@ public sealed class GrokTranscriptLogDisposeTests
     }
 
     [Fact]
+    public async Task Read_After_Dispose_Throws_Instead_Of_Reopening_Handle()
+    {
+        var fixture = Fixture();
+        var previous = GrokSessionDisk.HomeOverride;
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            // 数据句柄尚未因读页落地：释放后读不得静默重开句柄。
+            log.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => log.ReadTail());
+
+            using var exclusive = new FileStream(fixture.File, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.True(exclusive.Length > 0);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = previous;
+            Cleanup(fixture.Home);
+        }
+    }
+
+    [Fact]
     public async Task Length_Matches_FileInfo_And_Tracks_Append_And_Deleted_Throws()
     {
         var fixture = Fixture();

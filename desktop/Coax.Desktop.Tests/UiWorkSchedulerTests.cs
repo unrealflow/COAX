@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Xunit;
 
 namespace Coax.Desktop.Tests;
@@ -94,11 +96,11 @@ public sealed class UiWorkSchedulerTests
     [Fact]
     public void SourceAttributionRecordsOver12Slices()
     {
-        var previous = UiWorkScheduler.SourceAttributionEnabled;
-        UiWorkScheduler.SourceAttributionEnabled = true;
+        var scheduler = new UiWorkScheduler();
+        var previous = scheduler.SourceAttributionEnabled;
+        scheduler.SourceAttributionEnabled = true;
         try
         {
-            var scheduler = new UiWorkScheduler();
             scheduler.RunSliceForTest((
                 UiWorkTier.UserVisible,
                 () => { Thread.Sleep(13); return true; },
@@ -114,18 +116,18 @@ public sealed class UiWorkSchedulerTests
         }
         finally
         {
-            UiWorkScheduler.SourceAttributionEnabled = previous;
+            scheduler.SourceAttributionEnabled = previous;
         }
     }
 
     [Fact]
     public void SourceAttributionIsOffByDefault()
     {
-        var previous = UiWorkScheduler.SourceAttributionEnabled;
-        UiWorkScheduler.SourceAttributionEnabled = false;
+        var scheduler = new UiWorkScheduler();
+        var previous = scheduler.SourceAttributionEnabled;
+        scheduler.SourceAttributionEnabled = false;
         try
         {
-            var scheduler = new UiWorkScheduler();
             scheduler.RunSliceForTest((
                 UiWorkTier.UserVisible,
                 () => { Thread.Sleep(13); return true; },
@@ -137,7 +139,7 @@ public sealed class UiWorkSchedulerTests
         }
         finally
         {
-            UiWorkScheduler.SourceAttributionEnabled = previous;
+            scheduler.SourceAttributionEnabled = previous;
         }
     }
 
@@ -221,5 +223,215 @@ public sealed class UiWorkSchedulerTests
         var second = DescribeOldest(scheduler);
         Assert.Equal(first + 2, second);
         Assert.Contains($"oldest={second}", scheduler.Describe());
+    }
+
+    [Fact]
+    public void CrossThread_Posts_Coalesce_Into_Single_Wake()
+    {
+        var dispatcher = new ControllableUiDispatcher();
+        var scheduler = new UiWorkScheduler(dispatcher);
+        var order = new List<int>();
+
+        for (var i = 0; i < 50; i++)
+        {
+            var value = i;
+            scheduler.Post(UiWorkTier.UserVisible, () => { order.Add(value); return true; });
+        }
+
+        Assert.Equal(1, dispatcher.PostCount);
+        Assert.Equal(UiDispatchPriority.Background, dispatcher.LastPostPriority);
+        Assert.Equal(0, scheduler.PendingCountForTest);
+
+        dispatcher.Drain();
+
+        Assert.Equal(50, order.Count);
+        for (var i = 0; i < 50; i++) Assert.Equal(i, order[i]);
+        Assert.Equal(0, scheduler.PendingCountForTest);
+    }
+
+    [Fact]
+    public void Background_Queue_Does_Not_Merge_Different_Producers_Sharing_Source()
+    {
+        var dispatcher = new ControllableUiDispatcher { OnUiThread = true };
+        var scheduler = new UiWorkScheduler(dispatcher);
+        var order = new List<string>();
+
+        scheduler.Post(UiWorkTier.Background, () => { order.Add("session-a"); return true; }, source: "same");
+        scheduler.Post(UiWorkTier.Background, () => { order.Add("session-b"); return true; }, source: "same");
+        scheduler.Post(UiWorkTier.Background, () => { order.Add("session-c"); return true; }, source: "same");
+
+        Assert.Equal(3, scheduler.PendingCountForTest);
+        Assert.Equal(0, scheduler.Stats.Overflow);
+        Assert.Contains("overflow=0", scheduler.Describe());
+
+        dispatcher.Drain();
+
+        Assert.Equal(["session-a", "session-b", "session-c"], order);
+        Assert.Equal(0, scheduler.PendingCountForTest);
+    }
+
+    [Fact]
+    public void Capacity_Overflow_Notifies_Dropped_Callback()
+    {
+        var dispatcher = new ControllableUiDispatcher { OnUiThread = true };
+        var scheduler = new UiWorkScheduler(dispatcher);
+        var dropped = 0;
+
+        scheduler.Post(UiWorkTier.Background, () => true, onDropped: () => Interlocked.Increment(ref dropped));
+        for (var i = 0; i < UiWorkScheduler.BackgroundCapacity; i++)
+            scheduler.Post(UiWorkTier.Background, () => true);
+
+        Assert.Equal(1, Volatile.Read(ref dropped));
+        Assert.Equal(1, scheduler.Stats.Overflow);
+        Assert.Equal(UiWorkScheduler.BackgroundCapacity, scheduler.PendingCountForTest);
+    }
+
+    [Fact]
+    public void Tier_Queue_Cap_Drops_Oldest_And_Counts_Overflow()
+    {
+        var dispatcher = new ControllableUiDispatcher { OnUiThread = true };
+        var scheduler = new UiWorkScheduler(dispatcher);
+        var firstRan = false;
+        var lastRan = false;
+
+        for (var i = 0; i < UiWorkScheduler.BackgroundCapacity + 3; i++)
+        {
+            if (i == 0) scheduler.Post(UiWorkTier.Background, () => { firstRan = true; return true; });
+            else if (i == UiWorkScheduler.BackgroundCapacity + 2)
+                scheduler.Post(UiWorkTier.Background, () => { lastRan = true; return true; });
+            else scheduler.Post(UiWorkTier.Background, () => true);
+        }
+
+        Assert.Equal(UiWorkScheduler.BackgroundCapacity, scheduler.PendingCountForTest);
+        Assert.Equal(3, scheduler.Stats.Overflow);
+
+        dispatcher.Drain();
+
+        Assert.False(firstRan, "容量满时应丢弃最旧项");
+        Assert.True(lastRan, "最新项必须保留并执行");
+        Assert.Equal(0, scheduler.PendingCountForTest);
+    }
+
+    [Fact]
+    public void Cancelled_Items_Are_Purged_Periodically()
+    {
+        var dispatcher = new ControllableUiDispatcher { OnUiThread = true };
+        var scheduler = new UiWorkScheduler(dispatcher);
+        using var cts = new CancellationTokenSource();
+        var cancelledRan = false;
+        var blockerCalls = 0;
+
+        scheduler.RunSliceForTest((UiWorkTier.UserBlocking, () => { blockerCalls++; return false; }, null));
+        for (var i = 0; i < 4; i++)
+        {
+            scheduler.Post(
+                UiWorkTier.Background,
+                () => { cancelledRan = true; return true; },
+                cts.Token);
+        }
+        Assert.True(scheduler.PendingCountForTest >= 1);
+        cts.Cancel();
+        scheduler.PumpSlicesForTest(UiWorkScheduler.PurgeEverySlices);
+
+        Assert.False(cancelledRan);
+        Assert.True(blockerCalls > 0);
+        Assert.Equal(1, scheduler.PendingCountForTest);
+        Assert.True(scheduler.Stats.Cancelled >= 4, $"cancelled={scheduler.Stats.Cancelled}");
+    }
+
+    [Fact]
+    public void Slow_Consumer_Keeps_Queue_Bounded()
+    {
+        var dispatcher = new ControllableUiDispatcher { OnUiThread = true };
+        var scheduler = new UiWorkScheduler(dispatcher);
+        var ran = false;
+
+        for (var i = 0; i < UiWorkScheduler.UserVisibleCapacity + 200; i++)
+            scheduler.Post(UiWorkTier.UserVisible, () => { ran = true; return true; });
+
+        Assert.True(scheduler.PendingCountForTest <= UiWorkScheduler.UserVisibleCapacity,
+            $"pending={scheduler.PendingCountForTest}");
+        Assert.Equal(1, dispatcher.PostCount);
+        Assert.False(ran);
+        Assert.True(scheduler.Stats.Overflow >= 200, $"overflow={scheduler.Stats.Overflow}");
+    }
+
+    [Fact]
+    public async Task YieldBelowInput_Uses_Injected_Dispatcher_At_Background_Priority()
+    {
+        var dispatcher = new ControllableUiDispatcher();
+        var scheduler = new UiWorkScheduler(dispatcher);
+
+        await scheduler.YieldBelowInputAsync();
+
+        Assert.Equal(1, dispatcher.InvokeCount);
+        Assert.Equal(UiDispatchPriority.Background, dispatcher.LastInvokePriority);
+    }
+
+    private sealed class ControllableUiDispatcher : IUiDispatcher
+    {
+        private readonly Queue<Action> _posted = new();
+
+        public bool OnUiThread { get; set; }
+        public int PostCount { get; private set; }
+        public int InvokeCount { get; private set; }
+        public UiDispatchPriority LastPostPriority { get; private set; }
+        public UiDispatchPriority LastInvokePriority { get; private set; }
+
+        public bool CheckAccess() => OnUiThread;
+
+        public void Post(Action action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+            PostCount++;
+            LastPostPriority = priority;
+            _posted.Enqueue(action);
+        }
+
+        public Task InvokeAsync(Action action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+            InvokeCount++;
+            LastInvokePriority = priority;
+            action();
+            return Task.CompletedTask;
+        }
+
+        public Task InvokeAsync(Func<Task> action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+            InvokeCount++;
+            LastInvokePriority = priority;
+            return action();
+        }
+
+        public Task<T> InvokeAsync<T>(Func<T> action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+            InvokeCount++;
+            LastInvokePriority = priority;
+            return Task.FromResult(action());
+        }
+
+        public Task<T> InvokeAsync<T>(Func<Task<T>> action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+            InvokeCount++;
+            LastInvokePriority = priority;
+            return action();
+        }
+
+        public void Drain()
+        {
+            var previous = OnUiThread;
+            OnUiThread = true;
+            try
+            {
+                while (_posted.Count > 0)
+                {
+                    var action = _posted.Dequeue();
+                    action();
+                }
+            }
+            finally
+            {
+                OnUiThread = previous;
+            }
+        }
     }
 }

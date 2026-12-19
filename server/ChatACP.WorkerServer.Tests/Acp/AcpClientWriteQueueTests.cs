@@ -216,6 +216,7 @@ public sealed class AcpClientWriteQueueTests
             () => queued.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(duplex.Closed);
         Assert.True(sw.ElapsedMilliseconds < 6000, $"StopAsync took {sw.ElapsedMilliseconds}ms");
+        Assert.Equal(1, client.WriteLoopCtsDisposedForTest);
         await client.DisposeAsync();
     }
 

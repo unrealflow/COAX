@@ -80,13 +80,27 @@ public partial class MainWindowViewModel
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
         bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
     {
+        var result = await SendTextWithResultAsync(text, autoContinue, images, target, revisionEligible, reviewChain,
+            alreadyQueued).ConfigureAwait(true);
+        return result is SendDispatchResult.Sent or SendDispatchResult.RejectedConsumed;
+    }
+
+    /// <summary>C-27：同 <see cref="SendTextAsync"/>，返回实际派发结果供需要区分的调用方使用。</summary>
+    private async Task<SendDispatchResult> SendTextWithResultAsync(string text, bool autoContinue = false,
+        IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
+    {
         var runtime = target ?? ChatSurface;
         if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
             Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
-        if (runtime is null) return false;
-        if (runtime.IsSuperagent) return await SendSuperagentAsync(text);
-        if (runtime.Controller is not { } controller) return false;
-        return await controller.SendAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued);
+        if (runtime is null) return SendDispatchResult.Rejected;
+        if (runtime.IsSuperagent)
+            return await SendSuperagentAsync(text).ConfigureAwait(true)
+                ? SendDispatchResult.Sent
+                : SendDispatchResult.Rejected;
+        if (runtime.Controller is not { } controller) return SendDispatchResult.Rejected;
+        return await controller.SendWithResultAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued)
+            .ConfigureAwait(true);
     }
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
@@ -1278,8 +1292,8 @@ public partial class MainWindowViewModel
             if (pending is not null)
             {
                 var automation = runtime.Workspace?.Automation ?? _state.Automation;
-                _ = automation.OnPrimaryTurnAsync(pending.AgentText, pending.TurnId, pending.SessionId,
-                    pending.AgentName);
+                _automationTasks.Track(automation.OnPrimaryTurnAsync(pending.AgentText, pending.TurnId, pending.SessionId,
+                    pending.AgentName));
             }
         }
     }

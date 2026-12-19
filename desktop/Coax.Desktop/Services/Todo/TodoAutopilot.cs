@@ -134,6 +134,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _loop;
     private bool _leaseOwned;
+    private bool _shutdownTimedOut;
+    private bool _shutdownDisposed;
     private DateTimeOffset? _lastHeartbeatAt;
     private string? _lastHeartbeatState;
     private TodoGitState? _lastGit;
@@ -201,7 +203,11 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
+        if (_disposed)
+        {
+            if (_shutdownTimedOut) TryFinishTimedOutShutdown();
+            return;
+        }
         _disposed = true;
         try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
         var loop = _loop;
@@ -219,16 +225,37 @@ public sealed class TodoAutopilot : IAsyncDisposable
         if (timedOut)
         {
             // 回合仍在执行 / 写盘：不提前释放租约，让陈旧窗口自然过期，避免另一实例并发接管。
-            // CTS 仍被在途回合持有，这里不 Dispose。
+            // CTS 仍被在途回合持有，这里不 Dispose；二次调用时若循环已收尾再补释放。
+            _shutdownTimedOut = true;
             StartTrace.Mark($"todo.autopilot.shutdown-timeout wait={ShutdownWaitMs}ms");
             _host.Log("[todo] 关停等待超时，租约保留至陈旧窗口过期", "todo");
             return;
         }
+        CompleteShutdown();
+    }
+
+    private void TryFinishTimedOutShutdown()
+    {
+        if (_loop is { IsCompleted: true })
+        {
+            _shutdownTimedOut = false;
+            CompleteShutdown();
+        }
+        else
+        {
+            StartTrace.Mark("todo.autopilot.shutdown-still-running");
+        }
+    }
+
+    private void CompleteShutdown()
+    {
         if (_leaseOwned)
         {
             _leaseOwned = false;
             _store.ReleaseLease(_instanceId);
         }
+        if (_shutdownDisposed) return;
+        _shutdownDisposed = true;
         try { _shutdown.Dispose(); } catch (Exception) { /* 已释放 */ }
     }
 

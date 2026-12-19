@@ -295,6 +295,8 @@ public sealed partial class CommandItem(string name, string description, string 
 public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDetailsTabsHost, IComposerHost, ISessionStreamHost, IInspectorHost, IWorkbenchHost
 {
     private readonly IUiDispatcher _ui;
+    private readonly UiWorkScheduler _workScheduler;
+    private readonly AutomationTaskTracker _automationTasks;
     private readonly IUiScheduler _scheduler;
     private readonly IAttentionService _attention;
     private readonly IWindowService _window;
@@ -557,10 +559,15 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         OrchestratorServiceFactory? orchestratorFactory = null,
         McpToolSurfaceFactory? mcpSurfaces = null,
         WorkspaceRuntimeFactory? runtimeFactory = null,
-        HibernationService? hibernation = null)
+        HibernationService? hibernation = null,
+        UiWorkScheduler? workScheduler = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
         _ui = ui ?? UiDefaults.Ui;
+        _workScheduler = workScheduler ?? UiWorkScheduler.Ui;
+        _automationTasks = new AutomationTaskTracker(
+            ex => Post(() => AddLog($"[automation] 回合作业异常：{ex.GetType().Name}: {ex.Message}", "automation")),
+            () => Post(() => AddLog("[automation] 回合作业被取消", "automation")));
         _scheduler = scheduler ?? UiDefaults.Scheduler;
         _attention = attention ?? AttentionService.Shared;
         _window = window ?? UiDefaults.Shell;

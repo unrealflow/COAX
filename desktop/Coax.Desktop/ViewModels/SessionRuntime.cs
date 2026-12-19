@@ -226,6 +226,9 @@ public sealed class SessionRuntime
         _summaryPrompts.Clear();
         _summaryTools.Clear();
         _lastCompactionTurns = 0;
+        _compactionFailures = 0;
+        _compactionRetryAt = 0;
+        _compactionUnsupported = false;
     }
 
     /// <summary>从源文件翻回并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
@@ -622,22 +625,91 @@ public sealed class SessionRuntime
     /// </summary>
     private void RequestAgentCompaction()
     {
-        if (CompactionSummary.Length == 0 || Session is null) return;
+        if (CompactionSummary.Length == 0) return;
+        if (_compactionUnsupported) return;
+        var session = Session;
+        var compactOverride = CompactOverrideForTest;
+        if (session is null && compactOverride is null) return;
         if (CompactedTurns == _lastCompactionTurns) return;
         var now = Environment.TickCount64;
         if (now - _lastCompactionSentAt < 30_000) return;
+        if (_compactionFailures > 0 && now < _compactionRetryAt) return;
         _lastCompactionSentAt = now;
-        _lastCompactionTurns = CompactedTurns;
         var summary = CompactionSummary;
+        var turns = CompactedTurns;
         _ = Task.Run(async () =>
         {
-            try { await Session.CompactAsync(summary).ConfigureAwait(false); }
-            catch (Exception) { /* seam 失败不影响本地摘要 */ }
+            var outcome = GrokCompactOutcome.Failed;
+            try
+            {
+                outcome = compactOverride is { } compact
+                    ? await compact(summary, CancellationToken.None).ConfigureAwait(false)
+                    : await session!.CompactAsync(summary).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                var stage = $"compaction.error turns={turns} type={ex.GetType().Name}";
+                LastCompactionTraceForTest = stage;
+                StartTrace.Mark(stage);
+            }
+            if (outcome == GrokCompactOutcome.Compacted)
+            {
+                _lastCompactionTurns = turns;
+                _compactionFailures = 0;
+                _compactionRetryAt = 0;
+                return;
+            }
+            if (outcome == GrokCompactOutcome.Unsupported)
+            {
+                // Terminal: the agent / session does not support compaction; stop retrying.
+                _compactionUnsupported = true;
+                _compactionFailures = 0;
+                _compactionRetryAt = 0;
+                var skipStage = $"compaction.unsupported turns={turns}";
+                LastCompactionTraceForTest = skipStage;
+                StartTrace.Mark(skipStage);
+                return;
+            }
+            _compactionFailures++;
+            var backoffMs = _compactionFailures switch { 1 => 30_000, 2 => 60_000, _ => 120_000 };
+            _compactionRetryAt = Environment.TickCount64 + backoffMs;
+            var retryStage = $"compaction.retry turns={turns} fails={_compactionFailures} next={backoffMs}ms";
+            LastCompactionTraceForTest = retryStage;
+            StartTrace.Mark(retryStage);
         });
     }
 
+    internal int CompactionFailuresForTest => _compactionFailures;
+
+    internal string? LastCompactionTraceForTest { get; private set; }
+
+    internal long CompactionRetryAtForTest => _compactionRetryAt;
+
+    internal long LastCompactionSentAtForTest => _lastCompactionSentAt;
+
+    internal int LastCompactionTurnsForTest => _lastCompactionTurns;
+
+    /// <summary>测试缝：替换真实压缩调用（Session 为 init 且无接口，与 PromptOverride 同口径）。</summary>
+    internal Func<string, CancellationToken, Task<GrokCompactOutcome>>? CompactOverrideForTest { get; set; }
+
+    internal bool CompactionUnsupportedForTest => _compactionUnsupported;
+
+    internal void RequestAgentCompactionForTest() => RequestAgentCompaction();
+
+    internal void SetCompactionStateForTest(int turns, string summary)
+    {
+        CompactedTurns = turns;
+        CompactionSummary = summary;
+        _lastCompactionSentAt = 0;
+    }
+
+    internal void ClearCompactionRetryForTest() => _compactionRetryAt = 0;
+
     private long _lastCompactionSentAt;
     private int _lastCompactionTurns;
+    private int _compactionFailures;
+    private long _compactionRetryAt;
+    private bool _compactionUnsupported;
 
     /// <summary>
     /// 会话内工具正文合计超过 <see cref="Coax.Acp.SessionMemoryBudget.ToolOutputSessionChars"/> 时，
@@ -1099,6 +1171,7 @@ public sealed class SessionRuntime
     public void ClosePendingUpdates()
     {
         PendingUpdatesClosed = true;
+        Controller?.CancelPendingWork();
         var queue = _pendingUpdates.Value;
         queue.ClearAndClose();
         queue.Dispose();

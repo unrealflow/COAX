@@ -42,11 +42,22 @@ public sealed class SessionController
     public const long MaxTotalImageBytes = 16L * 1024 * 1024;
 
     private readonly ISessionControllerHost _host;
+    private readonly CancellationTokenSource _deferredCts = new();
+    private int _disposed;
     private int _flushScheduled;
     private int _draining;
     private bool _backlogWarned;
     private long _lastFlushTick;
     private int _flushRetry;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>C-27：会话封口时取消延迟刷新 / 重试 / 等待，避免关闭后回调仍在投递。</summary>
+    public void CancelPendingWork()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _deferredCts.Cancel(); } catch (ObjectDisposedException) { /* 按约定不释放 */ }
+    }
 
     // 分配 / 耗时诊断（perf 探针读取）：仅 COAX_START_TRACE 或 DiagSamplingEnabledForTest 开启时采样，
     // 关闭时热路径只累加计数，不调用 GC.GetTotalAllocatedBytes / Stopwatch。
@@ -66,9 +77,9 @@ public sealed class SessionController
     private static bool DiagMetricsEnabled => StartTrace.Enabled || DiagSamplingEnabledForTest;
 
     /// <summary>分配采样入口：关闭时直接返回 0，不调用 GC.GetTotalAllocatedBytes。</summary>
-    private static long SampleAllocatedBytes()
+    private static long SampleAllocatedBytes(bool enabled)
     {
-        if (!DiagMetricsEnabled) return 0;
+        if (!enabled) return 0;
         Interlocked.Increment(ref _allocProbeCallsForTest);
         return GC.GetTotalAllocatedBytes(precise: false);
     }
@@ -125,7 +136,7 @@ public sealed class SessionController
             var tcs = new TaskCompletionSource<UserTurnRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var waiter = (afterSeq, tcs);
             _userTurnWaiters.Add(waiter);
-            _ = Task.Delay(Math.Max(1_000, timeoutMs)).ContinueWith(_ =>
+            _ = Task.Delay(Math.Max(1_000, timeoutMs), _deferredCts.Token).ContinueWith(t =>
             {
                 lock (_userTurnGate)
                 {
@@ -432,7 +443,7 @@ public sealed class SessionController
             sliceWatch.Restart();
             FlushStreamingRows(Runtime);
             Runtime.EnforceRowBudget(force: true);
-            await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+            await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
         }
         FlushStreamingRows(Runtime);
         Runtime.AssistantRow?.FinalizeStreaming();
@@ -586,7 +597,17 @@ public sealed class SessionController
     /// <paramref name="revisionEligible"/> 为 false 的是宿主自己注入的通知（编排汇总 / 返工要求），
     /// 不计入「真实用户回合」序号，编排细调不会把它误当成用户补充。
     /// </summary>
-    public Task<bool> SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null,
+    public async Task<bool> SendAsync(string text, bool autoContinue = false, IReadOnlyList<ImageAttachment>? images = null,
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
+    {
+        var result = await SendWithResultAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued)
+            .ConfigureAwait(false);
+        return result is SendDispatchResult.Sent or SendDispatchResult.RejectedConsumed;
+    }
+
+    /// <summary>C-27：区分已开回合 / 已排队 / 已结算拒绝 / 未消费拒绝。</summary>
+    public Task<SendDispatchResult> SendWithResultAsync(string text, bool autoContinue = false,
+        IReadOnlyList<ImageAttachment>? images = null,
         bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false) =>
         SendCoreAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued);
 
@@ -594,18 +615,18 @@ public sealed class SessionController
     /// 返回值表示消息已被消费 / 处理（可出队），不保证开启回合：空消息与图片超预算已结算返回 true，
     /// 排队 / 占用 / 重连返回 false（<paramref name="alreadyQueued"/> 为真时不重复入队）。
     /// </summary>
-    private async Task<bool> SendCoreAsync(string text, bool autoContinue, IReadOnlyList<ImageAttachment>? images,
+    private async Task<SendDispatchResult> SendCoreAsync(string text, bool autoContinue, IReadOnlyList<ImageAttachment>? images,
         bool revisionEligible, bool reviewChain, bool alreadyQueued)
     {
         images ??= [];
         // 空消息无事可做：视为已消费（返回 true），避免排空把队首留成死循环。
-        if (text.Length == 0 && images.Count == 0) return true;
+        if (text.Length == 0 && images.Count == 0) return SendDispatchResult.RejectedConsumed;
         var runtime = Runtime;
         // C-24：回收中的会话拒绝新消息（不入队、不占回合槽）。
         if (runtime.Reclaiming)
         {
             _host.PostAgentLog($"[turn] {runtime.LocalId} 会话正在回收，拒绝发送");
-            return false;
+            return SendDispatchResult.Rejected;
         }
         // 合计预算在构建 prompt 之前拦：base64 会把体积放大 4/3，闸门必须按原始字节算。
         if (images.Count > 0)
@@ -615,7 +636,7 @@ public sealed class SessionController
             {
                 _host.OnImagesRejected(runtime, text, images, total, MaxTotalImageBytes);
                 // 图片超预算已由 OnImagesRejected 结算：视为已消费，排空据此出队丢弃，不保留队首死循环。
-                return true;
+                return SendDispatchResult.RejectedConsumed;
             }
         }
         var session = runtime.Session!;
@@ -625,7 +646,7 @@ public sealed class SessionController
         {
             if (!alreadyQueued)
                 _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
-            return false;
+            return SendDispatchResult.Queued;
         }
         // 第一个 await 之前原子占用回合槽：并发连发 / 排空 / 宿主回合只有一个能进入。
         if (!runtime.TryBeginTurn(out var slotToken))
@@ -634,12 +655,10 @@ public sealed class SessionController
             {
                 if (!alreadyQueued)
                     _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
+                return SendDispatchResult.Queued;
             }
-            else
-            {
-                _host.PostAgentLog($"[turn] {runtime.LocalId} 自动续跑被占用中的回合拒绝");
-            }
-            return false;
+            _host.PostAgentLog($"[turn] {runtime.LocalId} 自动续跑被占用中的回合拒绝");
+            return SendDispatchResult.Rejected;
         }
 
         var chainEnded = false;
@@ -741,7 +760,7 @@ public sealed class SessionController
                 // 链结束：先清链级标记，链尾释放槽后再让 OnTurnIdle 排空。
                 runtime.ReviewChainPending = false;
                 chainEnded = true;
-                return true;
+                return SendDispatchResult.Sent;
             }
         }
         finally
@@ -911,6 +930,11 @@ public sealed class SessionController
     private void ScheduleFlush()
     {
         if (Interlocked.CompareExchange(ref _flushScheduled, 1, 0) != 0) return;
+        if (IsDisposed || Runtime.PendingUpdatesClosed)
+        {
+            Interlocked.Exchange(ref _flushScheduled, 0);
+            return;
+        }
         // 前台实时更新走「用户可见」档；回放与不可见会话都降到后台档，避免后台流与前台竞争。
         var tier = Runtime.Replaying || !_host.IsActive(Runtime)
             ? UiWorkTier.Background
@@ -922,7 +946,19 @@ public sealed class SessionController
                 return true;
             },
             onError: ex => _host.LogUpdateFlushError(Runtime, ex),
-            source: "SessionController.flush");
+            source: "SessionController.flush",
+            onDropped: OnFlushDropped);
+    }
+
+    /// <summary>
+    /// C-26: when the background queue is at capacity and drops this flush item, reset the latch and
+    /// re-arm via the delayed retry so pending updates cannot stall behind a permanently set latch.
+    /// </summary>
+    private void OnFlushDropped()
+    {
+        Interlocked.Exchange(ref _flushScheduled, 0);
+        if (IsDisposed || Runtime.PendingUpdatesClosed) return;
+        if (!Runtime.PendingUpdates.IsEmpty) ScheduleFlushRetry();
     }
 
     /// <summary>
@@ -952,13 +988,13 @@ public sealed class SessionController
                 long apply0 = 0;
                 if (metrics)
                 {
-                    alloc0 = SampleAllocatedBytes();
+                    alloc0 = SampleAllocatedBytes(metrics);
                     apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
                 _host.ApplyUpdate(Runtime, update);
                 if (metrics)
                 {
-                    DiagApplyAllocBytes += SampleAllocatedBytes() - alloc0;
+                    DiagApplyAllocBytes += SampleAllocatedBytes(metrics) - alloc0;
                     DiagApplyMs += (System.Diagnostics.Stopwatch.GetTimestamp() - apply0) * 1000.0 /
                                    System.Diagnostics.Stopwatch.Frequency;
                 }
@@ -969,13 +1005,13 @@ public sealed class SessionController
             long flush0 = 0;
             if (metrics)
             {
-                flushAlloc0 = SampleAllocatedBytes();
+                flushAlloc0 = SampleAllocatedBytes(metrics);
                 flush0 = System.Diagnostics.Stopwatch.GetTimestamp();
             }
             FlushStreamingRowsThrottled();
             if (metrics)
             {
-                DiagFlushAllocBytes += SampleAllocatedBytes() - flushAlloc0;
+                DiagFlushAllocBytes += SampleAllocatedBytes(metrics) - flushAlloc0;
                 DiagFlushMs += (System.Diagnostics.Stopwatch.GetTimestamp() - flush0) * 1000.0 /
                                System.Diagnostics.Stopwatch.Frequency;
             }
@@ -1021,9 +1057,15 @@ public sealed class SessionController
     private void ScheduleFlushRetry()
     {
         if (Interlocked.CompareExchange(ref _flushRetry, 1, 0) != 0) return;
-        _ = Task.Delay(FlushRetryDelayMs).ContinueWith(_ =>
+        if (IsDisposed || Runtime.PendingUpdatesClosed)
         {
             Interlocked.Exchange(ref _flushRetry, 0);
+            return;
+        }
+        _ = Task.Delay(FlushRetryDelayMs, _deferredCts.Token).ContinueWith(t =>
+        {
+            Interlocked.Exchange(ref _flushRetry, 0);
+            if (t.IsCanceled || IsDisposed || Runtime.PendingUpdatesClosed) return;
             if (!Runtime.PendingUpdates.IsEmpty) ScheduleFlush();
         }, TaskScheduler.Default);
     }
@@ -1050,7 +1092,7 @@ public sealed class SessionController
                     _host.PostAgentLog($"[session] {Runtime.LocalId} 回放排空等待溢出读回超时：{Runtime.PendingUpdates.Describe()}");
                     break;
                 }
-                await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+                await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
                 continue;
             }
             waitStart = Environment.TickCount64;
@@ -1066,7 +1108,7 @@ public sealed class SessionController
             // 回放排空与 Flush 共用同一个触发点：非阻塞 gen2 仍由 MemoryGuard 按容量线与 5 秒节流决定。
             MemoryGuard.RelieveHeapPressure(replayCeiling: true);
             flushWatch.Stop();
-            await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+            await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
         }
         FlushStreamingRows(Runtime);
         if (StartTrace.Enabled)
@@ -1094,10 +1136,20 @@ public sealed class SessionController
         if (_streamFlushPending) return;
         _streamFlushPending = true;
         var delay = (int)Math.Max(1, StreamFlushMinMs - (now - _lastStreamFlushTick));
-        _ = Task.Delay(delay).ContinueWith(_ =>
+        _ = Task.Delay(delay, _deferredCts.Token).ContinueWith(t =>
         {
+            if (t.IsCanceled || IsDisposed || Runtime.PendingUpdatesClosed)
+            {
+                _streamFlushPending = false;
+                return;
+            }
             _ui.Post(() =>
             {
+                if (IsDisposed || Runtime.PendingUpdatesClosed)
+                {
+                    _streamFlushPending = false;
+                    return;
+                }
                 _streamFlushPending = false;
                 _lastStreamFlushTick = Environment.TickCount64;
                 FlushStreamingRows(Runtime);
@@ -1115,7 +1167,17 @@ public sealed class SessionController
     }
 
     private long _lastStreamFlushTick;
-    private bool _streamFlushPending;
+    private volatile bool _streamFlushPending;
+
+    internal bool StreamFlushPendingForTest => _streamFlushPending;
+    internal bool FlushRetryPendingForTest => Volatile.Read(ref _flushRetry) != 0;
+    internal bool FlushScheduledForTest => Volatile.Read(ref _flushScheduled) != 0;
+
+    internal void FlushStreamingRowsThrottledForTest() => FlushStreamingRowsThrottled();
+
+    internal void ScheduleFlushRetryForTest() => ScheduleFlushRetry();
+
+    internal void ScheduleFlushForTest() => ScheduleFlush();
 
     /// <summary>把流式行缓冲的文本按片写回（G4）：分片进 StringBuilder，片尾只赋值一次。</summary>
     private static void FlushStreamingRows(SessionRuntime runtime)
@@ -1266,6 +1328,15 @@ public sealed record TurnEndedInfo(TurnOutcomeKind Kind, string? Error, string? 
 /// 编排合并用的是 <see cref="AgentText"/>（ChatACP <c>turn.agentText</c>），<see cref="Text"/> 只做日志。
 /// </summary>
 public sealed record UserTurnRecord(int Seq, string Text, string AgentText, bool Ok, string? StopReason);
+
+/// <summary>C-27：一次发送的实际派发结果。</summary>
+public enum SendDispatchResult
+{
+    Sent,
+    Queued,
+    RejectedConsumed,
+    Rejected,
+}
 
 /// <summary>
 /// 控制器需要视图模型提供的渲染与界面钩子。控制决策在 <see cref="SessionController"/>，

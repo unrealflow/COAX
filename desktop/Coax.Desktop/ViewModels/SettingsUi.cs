@@ -132,6 +132,8 @@ public partial class MainWindowViewModel
 {
     public SettingsFilterState SettingsVisibility { get; } = new();
 
+    internal UiWorkScheduler WorkScheduler => _workScheduler;
+
     [ObservableProperty] private string _settingsFilter = "";
 
     partial void OnSettingsFilterChanged(string value) => SettingsVisibility.Apply(value);
@@ -144,7 +146,7 @@ public partial class MainWindowViewModel
 
     partial void OnDiagnosticsExpandedChanged(bool value)
     {
-        UiWorkScheduler.SourceAttributionEnabled = value;
+        _workScheduler.SourceAttributionEnabled = value;
         if (value) RefreshSettingsFacts();
     }
 

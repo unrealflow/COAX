@@ -321,6 +321,43 @@ public sealed class TranscriptRevealTests
         }
     }
 
+    [Fact]
+    public async Task Prefetch_Earlier_Page_Fault_After_Release_Is_Observed()
+    {
+        var texts = Enumerable.Range(0, 800).Select(i => Line($"p{i:D4}")).ToList();
+        using var fixture = new Fixture(texts);
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "reveal-prefetch",
+                Session = null!,
+            };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = log;
+            runtime.TranscriptCursor = fixture.Offsets[400];
+
+            // 先读一次让数据句柄落地；Dispose 关闭该句柄后，预取读页会抛已释放异常。
+            _ = log.ReadBefore(fixture.Offsets[400]);
+            log.Dispose();
+            var completed = await stream.PrefetchEarlierPageForTest(runtime).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(completed);
+            Assert.Equal(fixture.Offsets[400], runtime.TranscriptCursor);
+            Assert.Empty(runtime.Rows);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = null;
+        }
+    }
+
     private static GrokUpdate Update(string text) => new(
         GrokUpdateKind.AgentMessageChunk, "agent_message_chunk", null, text, null,
         Array.Empty<JsonObject>(), new JsonObject(), new JsonObject());

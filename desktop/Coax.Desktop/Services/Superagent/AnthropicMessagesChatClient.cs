@@ -315,9 +315,13 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                                     // 单个畸形事件记录并跳过；连续坏事件超过阈值才中断整回合。
                                     consecutiveBadEvents++;
                                     var skipped = Interlocked.Increment(ref _skippedEvents);
-                                    _log?.Invoke(
-                                        $"Super agent 流事件已跳过 #{skipped}（连续 {consecutiveBadEvents}）：" +
-                                        SummarizeFailure(ex, cancellationToken));
+                                    // C-14：坏事件日志限频：前 3 条逐条，其后每 8 条一条；计数与中断阈值不变。
+                                    if (consecutiveBadEvents <= 3 || skipped % 8 == 0)
+                                    {
+                                        _log?.Invoke(
+                                            $"Super agent 流事件已跳过 #{skipped}（连续 {consecutiveBadEvents}）：" +
+                                            SummarizeFailure(ex, cancellationToken));
+                                    }
                                     if (consecutiveBadEvents > MaxConsecutiveBadEvents)
                                     {
                                         var error = new InvalidOperationException(

@@ -482,6 +482,39 @@ public sealed class TodoAutopilotTests : IDisposable
     }
 
     [Fact]
+    public async Task DisposeAsync_Second_Call_Releases_Lease_After_Turn_Finishes()
+    {
+        AddItem();
+        var turnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTurn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.SendTurn = async (_, _, _, _) =>
+        {
+            turnStarted.TrySetResult();
+            await releaseTurn.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            return new TodoTurnOutcome(true, false, null, null);
+        };
+        var autopilot = NewAutopilot();
+        autopilot.ShutdownWaitMs = 100;
+        autopilot.Start();
+        await turnStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+
+        await autopilot.DisposeAsync();
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+        await autopilot.DisposeAsync();
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+
+        releaseTurn.TrySetResult();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (_store.ReadLease() is not null && DateTime.UtcNow < deadline)
+        {
+            await autopilot.DisposeAsync();
+            await Task.Delay(20);
+        }
+        Assert.Null(_store.ReadLease());
+    }
+
+    [Fact]
     public async Task DisposeAsync_Waits_For_Turn_To_Finish_Then_Releases_Lease()
     {
         AddItem();

@@ -5,6 +5,14 @@ using Coax.Acp.Leader;
 
 namespace Coax.Acp;
 
+/// <summary>Result of <see cref="GrokSession.CompactAsync"/>: terminal unsupported vs transient failure.</summary>
+public enum GrokCompactOutcome
+{
+    Compacted,
+    Unsupported,
+    Failed,
+}
+
 public sealed class GrokSessionOptions
 {
     public required string Cwd { get; init; }
@@ -1671,10 +1679,15 @@ public sealed class GrokSession : IAsyncDisposable
     /// 这是 COAX 侧的 seam；agent 没有这个方法时返回 false，UI 只保留本地摘要态。
     /// 超时 8s：压缩失败不应拖住会话收尾。
     /// </summary>
-    public async Task<bool> CompactAsync(string? summary, CancellationToken ct = default)
+    /// <summary>
+    /// Compact protocol seam (C-27 P2): hand the bounded local summary to the agent.
+    /// Unsupported covers a missing session / dead client / JSON-RPC -32601 (terminal, no retry);
+    /// Failed covers timeouts and other transient errors (caller backs off and retries).
+    /// </summary>
+    public async Task<GrokCompactOutcome> CompactAsync(string? summary, CancellationToken ct = default)
     {
         var target = SessionId;
-        if (target is null || !_client.IsAlive) return false;
+        if (target is null || !_client.IsAlive) return GrokCompactOutcome.Unsupported;
         try
         {
             await _client.RequestAsync(GrokProtocol.Vendor.SessionCompact, new JsonObject
@@ -1683,12 +1696,13 @@ public sealed class GrokSession : IAsyncDisposable
                 ["summary"] = summary ?? "",
             }, 8_000, ct).ConfigureAwait(false);
             Emit("x.ai/session/compact acknowledged");
-            return true;
+            return GrokCompactOutcome.Compacted;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            Emit($"x.ai/session/compact unavailable: {ex.Message}");
-            return false;
+            var permanent = IsMethodNotFound(ex);
+            Emit($"x.ai/session/compact unavailable: {ex.Message} (permanent={permanent})");
+            return permanent ? GrokCompactOutcome.Unsupported : GrokCompactOutcome.Failed;
         }
     }
 

@@ -29,6 +29,7 @@ public partial class MainWindowViewModel
             var snap = await session.GetBillingAsync().ConfigureAwait(false);
             Post(() =>
             {
+                if (!ShouldApplyBilling(ChatSurface, session)) return;
                 var config = Json.Obj(snap.Raw["config"]) ?? snap.Raw;
                 var percent = Json.Long(config["creditUsagePercent"]) ?? snap.UsedPercent ?? 0;
                 var tier = Json.StrOf(snap.Raw, "subscription_tier") ?? snap.Tier ?? "未知档位";
@@ -50,12 +51,16 @@ public partial class MainWindowViewModel
         {
             Post(() =>
             {
+                if (!ShouldApplyBilling(ChatSurface, session)) return;
                 QuotaText = "额度读取失败：" + ex.Message;
                 QuotaTooltip = QuotaText;
                 InsUsageUnknown = true;
             });
         }
     }
+
+    internal static bool ShouldApplyBilling(SessionRuntime? surface, GrokSession session) =>
+        surface?.Session is { } current && ReferenceEquals(current, session);
 
     private static string PeriodName(string type) => type switch
     {

@@ -697,7 +697,9 @@ public partial class MainWindowViewModel
         var runtimeStop = StopRuntimeAsync(state.Runtime);
         // 自动化调度挂在状态上（不随运行时建），收尾也要停：定时器比工作区活得久会重复触发 cron。
         var automationStop = StopAsync(state.Automation.DisposeAsync);
-        await Task.WhenAll(sessionStops.Append(runtimeStop).Append(automationStop)).ConfigureAwait(false);
+        var automationTasks = _automationTasks.WaitForIdleAsync();
+        await Task.WhenAll(sessionStops.Append(runtimeStop).Append(automationStop).Append(automationTasks))
+            .ConfigureAwait(false);
         state.Runtime = null;
         ExitTrace.Mark($"ws.shutdown.done {state.Cwd}");
     }

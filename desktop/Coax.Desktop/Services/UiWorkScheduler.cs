@@ -1,5 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
-using Avalonia.Threading;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.Services;
 
@@ -42,8 +43,11 @@ public enum UiWorkTier
 /// </summary>
 public sealed class UiWorkScheduler
 {
-    /// <summary>进程级唯一实例：UI 线程只有一个，调度也只需要一份。</summary>
-    public static UiWorkScheduler Ui { get; } = new();
+    private static readonly bool s_defaultSourceAttribution =
+        Environment.GetEnvironmentVariable("COAX_UI_SOURCE_TRACE") == "1";
+
+    /// <summary>进程级唯一实例：组合根可替换；测试可注入可控 <see cref="IUiDispatcher"/>。</summary>
+    public static UiWorkScheduler Ui { get; internal set; } = new();
 
     /// <summary>单片的毫秒预算。8 ms 留出一帧内给渲染与输入的余量。</summary>
     public const int SliceBudgetMs = 8;
@@ -51,11 +55,29 @@ public sealed class UiWorkScheduler
     /// <summary>低档排队项最多连续等待的片数；超过后插一次队（老化）。</summary>
     public const int StarvationSlices = 12;
 
-    /// <summary>PF3：是否记录按来源的长帧归因。默认关闭，诊断面板 / <c>--shot</c> 开启。</summary>
-    public static bool SourceAttributionEnabled { get; set; } =
-        Environment.GetEnvironmentVariable("COAX_UI_SOURCE_TRACE") == "1";
+    /// <summary>三档队列容量上限（C-26）：超出后丢弃最旧项，保证流式刷新仍能落位。</summary>
+    public const int UserBlockingCapacity = 256;
+    public const int UserVisibleCapacity = 1024;
+    public const int BackgroundCapacity = 4096;
 
-    private readonly Queue<Work>[] _queues = [new Queue<Work>(), new Queue<Work>(), new Queue<Work>()];
+    /// <summary>周期性移除已取消排队项的片数间隔。</summary>
+    public const int PurgeEverySlices = 32;
+
+    private readonly IUiDispatcher _ui;
+
+    public UiWorkScheduler(IUiDispatcher? ui = null)
+    {
+        _ui = ui ?? UiDefaults.Ui;
+    }
+
+    /// <summary>PF3：是否记录按来源的长帧归因。默认关闭，诊断面板 / <c>--shot</c> 开启。</summary>
+    public bool SourceAttributionEnabled { get; set; } = s_defaultSourceAttribution;
+
+    private readonly LinkedList<Work>[] _queues = [new(), new(), new()];
+    private readonly ConcurrentQueue<InboundWork> _inbound = new();
+    private int _inboundScheduled;
+    private int _sliceCounter;
+    private long _overflow;
 
     private int _pumpScheduled;
     private long _slices;
@@ -74,18 +96,23 @@ public sealed class UiWorkScheduler
     private readonly List<string> _sliceSources = [];
 
     /// <summary>让出点：投到 Input 以下，输入事件因此可以插到后台工作之前。</summary>
-    public static Task YieldBelowInputAsync() =>
-        Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background).GetTask();
+    public Task YieldBelowInputAsync() =>
+        _ui.InvokeAsync(static () => { }, UiDispatchPriority.Background);
 
     /// <summary>排队一项 UI 工作；非 UI 线程调用时先切到 UI 线程。</summary>
     /// <param name="onError">该项抛异常时的处理入口（日志 / 会话失败态）；为空时只计数。</param>
     /// <param name="source">PF3 归因标签（如 <c>SessionController.flush</c>）；仅归因开启时记录。</param>
+    /// <param name="onDropped">
+    /// 容量超限被丢弃时的通知入口（调用方据此复位门闩 / 记录诊断）；仅容量上限丢队首时触发。
+    /// 不同生产者即使共用同一 <paramref name="source"/> 也不会互相合并或丢弃。
+    /// </param>
     public void Post(
         UiWorkTier tier,
         Func<bool> step,
         CancellationToken ct = default,
         Action<Exception>? onError = null,
-        string? source = null)
+        string? source = null,
+        Action? onDropped = null)
     {
         // 入队前已取消：直接丢弃。文本重建 / 回放收尾这类高频调用方每次都会取消上一代，
         // 排队等它们到出队再判死会白占队列与一片预算。
@@ -94,16 +121,57 @@ public sealed class UiWorkScheduler
             Interlocked.Increment(ref _dropped);
             return;
         }
-        if (!Dispatcher.UIThread.CheckAccess())
+        var now = Interlocked.Read(ref _slices);
+        var work = new Work(step, ct, onError, now, source, now, onDropped);
+        if (!_ui.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Post(tier, step, ct, onError, source), DispatcherPriority.Background);
+            _inbound.Enqueue(new InboundWork(tier, work));
+            ScheduleInboundDrain();
             return;
         }
-        lock (_queues)
-        {
-            _queues[(int)tier].Enqueue(new Work(step, ct, onError, _slices, source, _slices));
-        }
+        Work? dropped;
+        lock (_queues) dropped = EnqueueLocked((int)tier, work);
         EnsurePump();
+        NotifyDropped(dropped);
+    }
+
+    private void ScheduleInboundDrain()
+    {
+        if (Interlocked.CompareExchange(ref _inboundScheduled, 1, 0) != 0) return;
+        try
+        {
+            _ui.Post(DrainInbound, UiDispatchPriority.Background);
+        }
+        catch (Exception)
+        {
+            Interlocked.Exchange(ref _inboundScheduled, 0);
+            throw;
+        }
+    }
+
+    private void DrainInbound()
+    {
+        while (true)
+        {
+            var any = false;
+            while (_inbound.TryDequeue(out var inbound))
+            {
+                var work = inbound.Work;
+                if (work.Ct.IsCancellationRequested)
+                {
+                    Interlocked.Increment(ref _dropped);
+                    continue;
+                }
+                any = true;
+                Work? dropped;
+                lock (_queues) dropped = EnqueueLocked((int)inbound.Tier, work);
+                NotifyDropped(dropped);
+            }
+            if (any) EnsurePump();
+            Interlocked.Exchange(ref _inboundScheduled, 0);
+            if (_inbound.IsEmpty) return;
+            if (Interlocked.CompareExchange(ref _inboundScheduled, 1, 0) != 0) return;
+        }
     }
 
     /// <summary>
@@ -112,11 +180,17 @@ public sealed class UiWorkScheduler
     /// </summary>
     internal void RunSliceForTest(params (UiWorkTier Tier, Func<bool> Step, Action<Exception>? OnError)[] items)
     {
+        List<Work>? dropped = null;
         lock (_queues)
         {
             foreach (var item in items)
-                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, null, _slices));
+            {
+                var d = EnqueueLocked((int)item.Tier,
+                    new Work(item.Step, CancellationToken.None, item.OnError, _slices, null, _slices, null));
+                if (d is { } work) (dropped ??= []).Add(work);
+            }
         }
+        if (dropped is not null) foreach (var work in dropped) NotifyDropped(work);
         PumpForTest();
     }
 
@@ -124,11 +198,17 @@ public sealed class UiWorkScheduler
     internal void RunSliceForTest(
         params (UiWorkTier Tier, Func<bool> Step, Action<Exception>? OnError, string? Source)[] items)
     {
+        List<Work>? dropped = null;
         lock (_queues)
         {
             foreach (var item in items)
-                _queues[(int)item.Tier].Enqueue(new Work(item.Step, CancellationToken.None, item.OnError, _slices, item.Source, _slices));
+            {
+                var d = EnqueueLocked((int)item.Tier,
+                    new Work(item.Step, CancellationToken.None, item.OnError, _slices, item.Source, _slices, null));
+                if (d is { } work) (dropped ??= []).Add(work);
+            }
         }
+        if (dropped is not null) foreach (var work in dropped) NotifyDropped(work);
         PumpForTest();
     }
 
@@ -163,7 +243,8 @@ public sealed class UiWorkScheduler
         {
             var oldest = OldestAgeSlices();
             var text = $"blocking={_queues[0].Count} visible={_queues[1].Count} background={_queues[2].Count} " +
-                       $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} dropped={_dropped} errors={_errors} " +
+                       $"oldest={oldest} slices={_slices} steps={_steps} cancelled={_cancelled} dropped={_dropped} " +
+                       $"overflow={_overflow} errors={_errors} " +
                        $"budgetHits={_budgetHits} over8={_overSlice8} over12={_overSlice12} " +
                        $"last={_lastSliceMs:0.0}ms max={_maxSliceMs:0.0}ms";
             if (!SourceAttributionEnabled) return text;
@@ -196,7 +277,7 @@ public sealed class UiWorkScheduler
             lock (_queues)
             {
                 return new UiWorkStats(_slices, _steps, _cancelled, _dropped, _errors,
-                    _budgetHits, _overSlice8, _overSlice12, _lastSliceMs, _maxSliceMs);
+                    _budgetHits, _overSlice8, _overSlice12, _lastSliceMs, _maxSliceMs, _overflow);
             }
         }
     }
@@ -235,7 +316,7 @@ public sealed class UiWorkScheduler
         foreach (var queue in _queues)
         {
             if (queue.Count == 0) continue;
-            oldest = Math.Max(oldest, _slices - queue.Peek().EnqueuedSlice);
+            oldest = Math.Max(oldest, _slices - queue.First!.Value.EnqueuedSlice);
         }
         return oldest;
     }
@@ -243,7 +324,15 @@ public sealed class UiWorkScheduler
     private void EnsurePump()
     {
         if (Interlocked.CompareExchange(ref _pumpScheduled, 1, 0) != 0) return;
-        Dispatcher.UIThread.Post(Pump, DispatcherPriority.Background);
+        try
+        {
+            _ui.Post(Pump, UiDispatchPriority.Background);
+        }
+        catch (Exception)
+        {
+            Interlocked.Exchange(ref _pumpScheduled, 0);
+            throw;
+        }
     }
 
     private void Pump() => PumpCore(requeue: true);
@@ -295,7 +384,7 @@ public sealed class UiWorkScheduler
                 {
                     if (attribution) RecordStep(work.Source, stepStarted);
                 }
-                if (!done) Requeue(tier, work, aged); // 队尾重排：同片内还能轮到，但不独占
+                if (!done) NotifyDropped(Requeue(tier, work, aged)); // 队尾重排：同片内还能轮到，但不独占
             }
         }
         finally
@@ -311,6 +400,12 @@ public sealed class UiWorkScheduler
             if (_lastSliceMs > SliceBudgetMs * 1.5) _overSlice12++;
             _maxSliceMs = Math.Max(_maxSliceMs, _lastSliceMs);
             if (attribution) FinishSliceAttribution();
+            _sliceCounter++;
+            if (_sliceCounter >= PurgeEverySlices)
+            {
+                _sliceCounter = 0;
+                lock (_queues) PurgeCancelledLocked();
+            }
             Interlocked.Exchange(ref _pumpScheduled, 0);
             if (requeue && HasPending) EnsurePump();
         }
@@ -370,8 +465,8 @@ public sealed class UiWorkScheduler
             for (var i = _queues.Length - 1; i > 0; i--)
             {
                 if (_queues[i].Count == 0) continue;
-                if (_slices - _queues[i].Peek().EnqueuedSlice < StarvationSlices) continue;
-                work = _queues[i].Dequeue();
+                if (_slices - _queues[i].First!.Value.EnqueuedSlice < StarvationSlices) continue;
+                work = DequeueHeadLocked(i);
                 tier = (UiWorkTier)i;
                 _steps++;
                 aged = true;
@@ -380,7 +475,7 @@ public sealed class UiWorkScheduler
             for (var i = 0; i < _queues.Length; i++)
             {
                 if (_queues[i].Count == 0) continue;
-                work = _queues[i].Dequeue();
+                work = DequeueHeadLocked(i);
                 tier = (UiWorkTier)i;
                 _steps++;
                 aged = false;
@@ -393,7 +488,7 @@ public sealed class UiWorkScheduler
         return false;
     }
 
-    private void Requeue(UiWorkTier tier, Work work, bool aged)
+    private Work? Requeue(UiWorkTier tier, Work work, bool aged)
     {
         lock (_queues)
         {
@@ -402,7 +497,62 @@ public sealed class UiWorkScheduler
             var next = aged
                 ? work with { EnqueuedSlice = _slices, LastRunSlice = _slices }
                 : work with { LastRunSlice = _slices };
-            _queues[(int)tier].Enqueue(next);
+            return EnqueueLocked((int)tier, next);
+        }
+    }
+
+    private static int TierCapacity(int tierIndex) => tierIndex switch
+    {
+        0 => UserBlockingCapacity,
+        1 => UserVisibleCapacity,
+        _ => BackgroundCapacity,
+    };
+
+    /// <summary>容量满时丢队首（保留最新项），返回被丢弃项供锁外通知调用方。</summary>
+    private Work? EnqueueLocked(int tierIndex, Work work)
+    {
+        var queue = _queues[tierIndex];
+        Work? dropped = null;
+        if (queue.Count >= TierCapacity(tierIndex) && queue.First is { } head)
+        {
+            queue.Remove(head);
+            dropped = head.Value;
+            _overflow++;
+        }
+        queue.AddLast(work);
+        return dropped;
+    }
+
+    private static void NotifyDropped(Work? dropped)
+    {
+        if (dropped is not { } work) return;
+        try { work.OnDropped?.Invoke(); }
+        catch (Exception) { /* 丢弃通知自身失败不能影响调度 */ }
+    }
+
+    private Work DequeueHeadLocked(int tierIndex)
+    {
+        var node = _queues[tierIndex].First!;
+        var work = node.Value;
+        _queues[tierIndex].Remove(node);
+        return work;
+    }
+
+    private void PurgeCancelledLocked()
+    {
+        for (var i = 0; i < _queues.Length; i++)
+        {
+            var node = _queues[i].First;
+            while (node is not null)
+            {
+                var next = node.Next;
+                if (node.Value.Ct.IsCancellationRequested)
+                {
+                    _queues[i].Remove(node);
+                    _cancelled++;
+                }
+                node = next;
+            }
         }
     }
 
@@ -421,7 +571,10 @@ public sealed class UiWorkScheduler
         Action<Exception>? OnError,
         long EnqueuedSlice,
         string? Source,
-        long LastRunSlice);
+        long LastRunSlice,
+        Action? OnDropped);
+
+    private readonly record struct InboundWork(UiWorkTier Tier, Work Work);
 }
 
 /// <summary>调度器的累计统计（<see cref="UiWorkScheduler.Stats"/>）。</summary>
@@ -435,10 +588,11 @@ public readonly record struct UiWorkStats(
     long OverSlice8,
     long OverSlice12,
     double LastSliceMs,
-    double MaxSliceMs)
+    double MaxSliceMs,
+    long Overflow = 0)
 {
     public override string ToString() =>
-        $"slices={Slices} steps={Steps} dropped={Dropped} cancelled={Cancelled} errors={Errors} " +
+        $"slices={Slices} steps={Steps} dropped={Dropped} overflow={Overflow} cancelled={Cancelled} errors={Errors} " +
         $"budgetHits={BudgetHits} over8={OverSlice8} over12={OverSlice12} " +
         $"last={LastSliceMs:0.0}ms max={MaxSliceMs:0.0}ms";
 }

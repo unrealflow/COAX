@@ -744,7 +744,7 @@ public partial class MainWindow
             });
             await Task.Delay(250);
             var diagExpanded = await Dispatcher.UIThread.InvokeAsync(() =>
-                settingsVm.DiagnosticsExpanded && UiWorkScheduler.SourceAttributionEnabled &&
+                settingsVm.DiagnosticsExpanded && settingsVm.WorkScheduler.SourceAttributionEnabled &&
                 this.GetVisualDescendants().OfType<ItemsControl>()
                     .Any(c => ReferenceEquals(c.ItemsSource, settingsVm.SettingsFacts) && c.IsEffectivelyVisible));
             if (!ProbeSummary.Fast)
@@ -759,7 +759,7 @@ public partial class MainWindow
             });
             await Task.Delay(400);
             var diagCollapsed = await Dispatcher.UIThread.InvokeAsync(() =>
-                !UiWorkScheduler.SourceAttributionEnabled && !settingsVm.SettingsOpen);
+                !settingsVm.WorkScheduler.SourceAttributionEnabled && !settingsVm.SettingsOpen);
             lines.Add($"[UI] settings-diagnostics expanded={diagExpanded} collapsed={diagCollapsed} " +
                       $"ok={diagExpanded && diagCollapsed}");
         }

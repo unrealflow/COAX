@@ -95,6 +95,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     private readonly AgentTerminals? _terminals;
     private readonly Action<Action> _post;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly Task _gitProbeTask;
+    private bool _shutdownDisposed;
     private readonly TerminalAccessState _terminalAccess;
 
     /// <summary>
@@ -166,15 +168,21 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         TurnHistory = new TurnHistoryService(Cwd, message => log(message, "turn"));
         Changes.TurnHistory = TurnHistory;
         // 非 Git 工作区：台账只观察工具结果，Keep 收起条目，Undo 隐藏并说明原因。
-        _ = Task.Run(async () =>
+        _gitProbeTask = Task.Run(async () =>
         {
             try
             {
-                if (await TurnHistory.CheckGitWorkspaceAsync().ConfigureAwait(false)) return;
+                if (await TurnHistory.CheckGitWorkspaceAsync(_shutdown.Token).ConfigureAwait(false)) return;
+                if (_shutdown.IsCancellationRequested) return;
                 options.Post(() => Changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
+            }
+            catch (OperationCanceledException)
+            {
+                // 关闭令牌取消：退出收尾不投递界面回调。
             }
             catch (Exception)
             {
+                if (_shutdown.IsCancellationRequested) return;
                 // 判定失败按不可用处理，避免撤销按钮在无快照时亮着。
                 options.Post(() => Changes.MarkShadowUnavailable("回合快照不可用，暂不提供撤销"));
             }
@@ -333,6 +341,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         }
         // 先掐掉所有等待中的快照读取：UI 线程随后会停，闭包可能永远不执行。
         try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
+        try { await _gitProbeTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        catch (Exception) { /* 已取消 / 失败 / 等待上限 */ }
         try { TurnHistory.Dispose(); } catch (Exception) { /* 退出期竞态 */ }
         // 工作区关闭只停该工作区的运行项：窗口级注册表与其它工作区的条目保留。
         try { _terminals?.StopWorkspace(WorkspaceId); } catch (Exception) { /* 退出期竞态 */ }
@@ -342,7 +352,19 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         try { await Workflows.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         try { await Browser.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         try { await Bridge.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        if (!_shutdownDisposed)
+        {
+            _shutdownDisposed = true;
+            try { _shutdown.Dispose(); } catch (Exception) { /* 已释放 */ }
+        }
     }
+
+    internal Task GitProbeTaskForTest => _gitProbeTask;
+
+    internal bool IsShutdownDisposedForTest => _shutdownDisposed;
+
+    internal Task<JsonObject> ReadOnUiForTest(Action<Action> post, Func<JsonObject> read, CancellationToken ct) =>
+        ReadOnUiAsync(post, read, ct);
 
     private static string NewToken() =>
         Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
@@ -383,15 +405,32 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         if (_shutdown.IsCancellationRequested)
             return Task.FromCanceled<JsonObject>(new CancellationToken(canceled: true));
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var byRequest = ct.Register(static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
-        var byShutdown = _shutdown.Token.Register(
-            static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
-        post(() =>
+        CancellationTokenRegistration byRequest = default;
+        CancellationTokenRegistration byShutdown = default;
+        void Release()
         {
-            try { tcs.TrySetResult(read()); }
-            catch (Exception ex) { tcs.TrySetException(ex); }
-        });
-        _ = tcs.Task.ContinueWith(_ => { byRequest.Dispose(); byShutdown.Dispose(); },
+            try { byRequest.Dispose(); } catch (Exception) { /* 幂等 */ }
+            try { byShutdown.Dispose(); } catch (Exception) { /* 幂等 */ }
+        }
+        try
+        {
+            byRequest = ct.Register(static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
+            byShutdown = _shutdown.Token.Register(
+                static s => ((TaskCompletionSource<JsonObject>)s!).TrySetCanceled(), tcs);
+            post(() =>
+            {
+                try { tcs.TrySetResult(read()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+                finally { Release(); }
+            });
+        }
+        catch (Exception ex)
+        {
+            tcs.TrySetException(ex);
+            Release();
+            return tcs.Task;
+        }
+        _ = tcs.Task.ContinueWith(_ => Release(),
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return tcs.Task;
     }

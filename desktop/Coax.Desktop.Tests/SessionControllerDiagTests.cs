@@ -101,9 +101,66 @@ public sealed class SessionControllerDiagTests
         Assert.True(matches.Count == 1, "GC.GetTotalAllocatedBytes 只允许出现在采样入口，实际 " + matches.Count + " 处");
         var head = source[..matches[0].Index];
         var tailPart = head[Math.Max(0, head.Length - 500)..];
-        Assert.Contains("if (!DiagMetricsEnabled) return 0;", tailPart);
+        Assert.Contains("if (!enabled) return 0;", tailPart);
         Assert.Contains("Interlocked.Increment(ref _allocProbeCallsForTest);", tailPart);
         Assert.DoesNotContain("当前实现是空方法", source);
         Assert.Contains("MemoryGuard.RelieveHeapPressure", source);
+    }
+
+    [Fact]
+    public void Diag_Sampling_Flag_Flip_Mid_Slice_Does_Not_Produce_Negative_Delta()
+    {
+        var previous = SessionController.DiagSamplingEnabledForTest;
+        SessionController.DiagSamplingEnabledForTest = true;
+        try
+        {
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "diag-flip-" + Guid.NewGuid().ToString("N")[..6],
+                Session = null!,
+            };
+            var proxy = DispatchProxy.Create<ISessionControllerHost, FlipHostProxy>();
+            var flip = (FlipHostProxy)(object)proxy;
+            flip.OnApply = () => SessionController.DiagSamplingEnabledForTest = false;
+            var controller = new SessionController(runtime, proxy);
+            runtime.Controller = controller;
+            runtime.PendingUpdates.Enqueue(TextUpdate(new string('x', 4096)));
+            var probesBefore = SessionController.AllocProbeCallsForTest;
+            Flush(controller);
+            Assert.Equal(1, controller.DiagApplyCount);
+            Assert.True(controller.DiagApplyAllocBytes >= 0,
+                $"applyAlloc={controller.DiagApplyAllocBytes}");
+            Assert.True(controller.DiagFlushAllocBytes >= 0,
+                $"flushAlloc={controller.DiagFlushAllocBytes}");
+            Assert.Equal(2 * controller.DiagApplyCount + 2,
+                SessionController.AllocProbeCallsForTest - probesBefore);
+        }
+        finally
+        {
+            SessionController.DiagSamplingEnabledForTest = previous;
+        }
+    }
+
+    private class FlipHostProxy : DispatchProxy
+    {
+        public Action? OnApply { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case "ApplyUpdate":
+                    OnApply?.Invoke();
+                    return null;
+                case "PostAgentLog":
+                    return null;
+            }
+            var returnType = targetMethod?.ReturnType;
+            if (returnType == typeof(Task)) return Task.CompletedTask;
+            if (returnType == typeof(bool)) return false;
+            if (returnType == typeof(int)) return 0;
+            if (returnType == typeof(string)) return "";
+            return null;
+        }
     }
 }

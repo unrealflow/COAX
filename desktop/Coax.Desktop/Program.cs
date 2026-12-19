@@ -365,8 +365,10 @@ internal static class Program
         StartPipeServer();
 
         StartTrace.Mark("instance.ready");
+        // C-26：组合根显式持有调度入口（保留测试替换点）；PF3 取证运行对实例开启归因。
+        UiWorkScheduler.Ui = new UiWorkScheduler();
         // PF3：取证运行默认开启按来源的长帧归因；正常运行保持关闭（诊断面打开时再启用）。
-        if (ShotDirectory is { Length: > 0 }) Services.UiWorkScheduler.SourceAttributionEnabled = true;
+        if (ShotDirectory is { Length: > 0 }) UiWorkScheduler.Ui.SourceAttributionEnabled = true;
         // ACP 宿主是 agent 的父进程：界面退出时一并收掉，父进程 watchdog 再兜一层。
         // A1 终端宿主相反：正常退出保留独立宿主（无会话时 30 分钟自行结束），重开窗口可接回；
         // 只有取证运行在进程退出时清理，避免探针中途失败留下无人接管的 shell。

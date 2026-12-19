@@ -177,8 +177,8 @@ public sealed class SettingsPanelTests
     {
         var settings = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Settings.cs");
         var ui = Read("desktop", "Coax.Desktop", "ViewModels", "SettingsUi.cs");
-        Assert.DoesNotContain("UiWorkScheduler.SourceAttributionEnabled = true", settings);
-        Assert.Contains("UiWorkScheduler.SourceAttributionEnabled = value", ui);
+        Assert.DoesNotContain("SourceAttributionEnabled = true", settings);
+        Assert.Contains("_workScheduler.SourceAttributionEnabled = value", ui);
         Assert.Contains("private bool _diagnosticsExpanded", ui);
         Assert.Contains("SettingsFacts.Add(new ToolSection(\"auto-continue（auto-continue.json）\"", settings);
     }

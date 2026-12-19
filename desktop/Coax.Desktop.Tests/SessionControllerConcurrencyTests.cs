@@ -473,6 +473,65 @@ public sealed class SessionControllerConcurrencyTests : IDisposable
         Assert.False(h.Runtime.Busy);
     }
 
+    [Fact]
+    public async Task SendWithResult_Distinguishes_Sent_Queued_Rejected_And_Consumed()
+    {
+        var h = NewHarness("send-result");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource<GrokPromptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Runtime.PromptOverride = async (_, _) =>
+        {
+            started.TrySetResult();
+            return await gate.Task.ConfigureAwait(false);
+        };
+
+        var sentTask = h.Controller.SendWithResultAsync("first");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(h.Runtime.Busy);
+
+        Assert.Equal(SendDispatchResult.Queued, await h.Controller.SendWithResultAsync("busy"));
+        Assert.Equal(SendDispatchResult.Rejected,
+            await h.Controller.SendWithResultAsync("auto", autoContinue: true));
+        Assert.Equal(SendDispatchResult.RejectedConsumed, await h.Controller.SendWithResultAsync(""));
+
+        gate.SetResult(PromptDone());
+        Assert.Equal(SendDispatchResult.Sent, await sentTask.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public async Task Send_Result_ImageBudget_RejectsConsumed_And_Bool_Compatibility()
+    {
+        var h = NewHarness("send-img");
+        h.Runtime.PromptOverride = (_, _) => Task.FromResult(PromptDone());
+        var half = (int)(SessionController.MaxTotalImageBytes / 2);
+        var images = new List<ImageAttachment>
+        {
+            new("a.png", "image/png", "", half + 1),
+            new("b.png", "image/png", "", half + 1),
+        };
+
+        Assert.Equal(SendDispatchResult.RejectedConsumed,
+            await h.Controller.SendWithResultAsync("imgs", images: images));
+        Assert.Equal(1, h.State.RejectedImages);
+        Assert.Empty(h.State.SendBeginTexts);
+        Assert.True(await h.Controller.SendAsync("imgs", images: images));
+        Assert.True(await h.Controller.SendAsync(""));
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource<GrokPromptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Runtime.PromptOverride = async (_, _) =>
+        {
+            started.TrySetResult();
+            return await gate.Task.ConfigureAwait(false);
+        };
+        var first = h.Controller.SendAsync("run");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(await h.Controller.SendAsync("again", alreadyQueued: true));
+        Assert.Equal(0, h.State.QueuedCount);
+        gate.SetResult(PromptDone());
+        Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
     // ───────────────────────────── 测试夹具 ─────────────────────────────
 
     private sealed class Harness
@@ -606,6 +665,7 @@ public sealed class RecordingHostState
     public List<TurnEndedInfo> TurnEndedInfos { get; } = [];
     public int TurnIdleCount { get; private set; }
     public int SendQueuedCalls { get; private set; }
+    public int RejectedImages { get; private set; }
     public int RefreshQueuedCount { get; private set; }
     public List<bool> RefreshQueuedOnUi { get; } = [];
     public List<bool> BusyRefreshObserved { get; } = [];
@@ -673,6 +733,11 @@ public sealed class RecordingHostState
     public void RecordSendQueued()
     {
         lock (_gate) SendQueuedCalls++;
+    }
+
+    public void RecordImagesRejected()
+    {
+        lock (_gate) RejectedImages++;
     }
 
     public void RecordRefreshQueued(bool onUi)
@@ -749,6 +814,7 @@ public class RecordingHostProxy : DispatchProxy
                 }
                 return null;
             case "OnImagesRejected":
+                state.RecordImagesRejected();
                 return null;
             case "OnTurnCompleted":
                 if (args is { Length: >= 1 } && args[0] is SessionRuntime completedRuntime)

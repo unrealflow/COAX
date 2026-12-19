@@ -46,9 +46,19 @@ public sealed class GrokTranscriptLog : IAsyncDisposable, IDisposable
         var dir = System.IO.Path.GetDirectoryName(path) ?? ".";
         _lengthProbe = new TranscriptFileProbe(path);
         _index = new TranscriptLineIndex(path, System.IO.Path.Combine(dir, "updates.idx"), RentBlock, _lengthProbe);
-        _dataHandle = new Lazy<SafeFileHandle>(() => System.IO.File.OpenHandle(Path,
-            System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite),
-            LazyThreadSafetyMode.ExecutionAndPublication);
+        // C-15：释放后再读不得重新打开句柄（未落地数据句柄时关闭操作无事可做，旧实现会在
+        // 下一次读页时静默新开一个句柄直到 GC）。打开后复查 disposed，覆盖与 Dispose 的竞态。
+        _dataHandle = new Lazy<SafeFileHandle>(() =>
+        {
+            var handle = System.IO.File.OpenHandle(Path,
+                System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                handle.Dispose();
+                throw new ObjectDisposedException(nameof(GrokTranscriptLog));
+            }
+            return handle;
+        }, LazyThreadSafetyMode.ExecutionAndPublication);
         // 首次对已有文件做一次顺序扫描建索引：后台、可取消；读页不依赖它（有锚点就对齐，
         // 没有锚点就按 SplitLines 残行规则跳过首行半行）。
         _indexTask = Task.Run(() => _index.EnsureBuilt(_cancel.Token));
