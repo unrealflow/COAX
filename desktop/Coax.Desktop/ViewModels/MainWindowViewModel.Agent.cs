@@ -665,10 +665,10 @@ public partial class MainWindowViewModel
         await Task.Delay(1200);
         var runtime = _state.Sessions.LastOrDefault();
         if (runtime is null) return;
-        MemoryGuard.RequestFinishCollect(runtime.LocalId);
+        MemoryGuard.RequestFinishCollect(runtime.SessionKey);
         var pending = MemoryGuard.PendingSessionCount;
-        MemoryGuard.CancelFinishCollect(runtime.LocalId);
-        StartTrace.Mark($"memory.probe.cancel key={runtime.LocalId} pending={pending}->{MemoryGuard.PendingSessionCount}");
+        MemoryGuard.CancelFinishCollect(runtime.SessionKey);
+        StartTrace.Mark($"memory.probe.cancel key={runtime.SessionKey} pending={pending}->{MemoryGuard.PendingSessionCount}");
     }
 
     /// <summary>
@@ -767,11 +767,14 @@ public partial class MainWindowViewModel
         });
     }
 
+    private readonly SemaphoreSlim _sessionCapGate = new(1, 1);
+
     /// <summary>
     /// E1：会话进程上限与空闲回收。额度是客户端级的：所有驻留工作区的会话一起计数，
     /// 超过 <c>sessions.maxSessions</c>（缺省 6）或空闲超过 <c>sessions.idleMinutes</c>（缺省 30 分钟）
     /// 的会话按最近使用顺序释放（窗口当前会话除外）。会话项保留（<see cref="SessionRuntime.Reclaimed"/>），
     /// 再激活走 <c>session/load</c>。
+    /// <para>C-24：调用经 <see cref="_sessionCapGate"/> 单飞，候选在转为 Reclaiming 后不再重复回收。</para>
     /// <para>需要腾位置但已无可回收会话时返回 false：这是硬上限，调用方据此拒绝起进程。</para>
     /// <param name="idleOverride"/> 只给取证用（把空闲阈值压到 0）。
     /// </summary>
@@ -786,38 +789,92 @@ public partial class MainWindowViewModel
                    TimeSpan.FromMinutes(Math.Max(1, _agentsConfig.GetInt("sessions", "idleMinutes") ?? 30));
         // 新建会话会预占每会话内存预算：字节不足时也要先回收，不能只数进程。
         var reservedBytes = needSlot ? SessionMemoryBudget.PerSessionReservedBytes : 0;
-        while (true)
+        return await EnforceSessionCapCoreAsync(_sessionCapGate, cap, idle, needSlot, reservedBytes,
+            LiveAgentCount,
+            () => ProcessBudget.Shared.HasHeadroom(reservedBytes),
+            LiveSessions,
+            // 窗口当前显示的会话不回收：其余工作区 / 后台会话都可以让位。
+            (state, runtime) => ReferenceEquals(state, _state) && ReferenceEquals(runtime, _activeSession),
+            ReclaimAsync).ConfigureAwait(true);
+    }
+
+    internal static async Task<bool> EnforceSessionCapCoreAsync(
+        SemaphoreSlim gate,
+        int cap,
+        TimeSpan idle,
+        bool needSlot,
+        long reservedBytes,
+        Func<int> liveCount,
+        Func<bool> hasHeadroom,
+        Func<IEnumerable<(WorkspaceState State, SessionRuntime Runtime)>> liveSessions,
+        Func<WorkspaceState, SessionRuntime, bool> isProtected,
+        Func<WorkspaceState, SessionRuntime, Task<bool>> reclaim)
+    {
+        await gate.WaitAsync().ConfigureAwait(true);
+        try
         {
-            var live = LiveAgentCount();
-            // 新建会话前要腾出一个位置（live == cap 就得回收）；周期巡检只在真正超额时动手，
-            // 否则驻留会话会被每分钟一次的空转回收掉。
-            var bytePressure = reservedBytes > 0 && !ProcessBudget.Shared.HasHeadroom(reservedBytes);
-            var overCap = (needSlot ? live >= cap : live > cap) || bytePressure;
-            var idleCutoff = DateTimeOffset.UtcNow - idle;
-            var candidates = LiveSessions()
-                .Where(x => !x.Runtime.Busy && !x.Runtime.Rehydrating
-                            // 窗口当前显示的会话不回收：其余工作区 / 后台会话都可以让位。
-                            && !(ReferenceEquals(x.State, _state) && ReferenceEquals(x.Runtime, _activeSession)))
-                .OrderBy(x => x.Runtime.LastUsedAt)
-                .ToList();
-            var victim = overCap
-                ? candidates.FirstOrDefault()
-                : candidates.FirstOrDefault(x => x.Runtime.LastUsedAt < idleCutoff);
-            if (victim.Runtime is null)
+            // C-24：本轮已尝试过的受害者不再重试：回收失败回滚时不能空转占住单飞门闩。
+            var attempted = new HashSet<SessionRuntime>();
+            while (true)
             {
-                // 空位够了就放行；要位置却没有可回收对象就是满额。
-                return (!needSlot || live < cap) && ProcessBudget.Shared.HasHeadroom(reservedBytes);
+                var live = liveCount();
+                // 新建会话前要腾出一个位置（live == cap 就得回收）；周期巡检只在真正超额时动手，
+                // 否则驻留会话会被每分钟一次的空转回收掉。
+                var bytePressure = reservedBytes > 0 && !hasHeadroom();
+                var overCap = (needSlot ? live >= cap : live > cap) || bytePressure;
+                var idleCutoff = DateTimeOffset.UtcNow - idle;
+                var candidates = liveSessions()
+                    .Where(x => !x.Runtime.Busy && !x.Runtime.Rehydrating && !x.Runtime.Reclaiming
+                                && !attempted.Contains(x.Runtime)
+                                && !isProtected(x.State, x.Runtime))
+                    .OrderBy(x => x.Runtime.LastUsedAt)
+                    .ToList();
+                var victim = overCap
+                    ? candidates.FirstOrDefault()
+                    : candidates.FirstOrDefault(x => x.Runtime.LastUsedAt < idleCutoff);
+                if (victim.Runtime is null)
+                {
+                    // 空位够了就放行；要位置却没有可回收对象（含回收失败者）就是满额。
+                    return (!needSlot || live < cap) && hasHeadroom();
+                }
+                attempted.Add(victim.Runtime);
+                var reclaimed = await reclaim(victim.State, victim.Runtime).ConfigureAwait(true);
+                if (!reclaimed)
+                    StartTrace.Mark($"session.reclaim.skip local={victim.Runtime.LocalId} key={victim.Runtime.SessionKey}");
             }
-            await ReclaimAsync(victim.State, victim.Runtime);
         }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>驻留工作区列表：多工作区宿主里的全部驻留项，宿主未接时回退当前工作区。</summary>
+    private List<WorkspaceState> ResidentStates()
+    {
+        var states = _host?.Residents.Values.ToList() ?? [];
+        if (!states.Contains(_state)) states.Add(_state);
+        return states;
+    }
+
+    /// <summary>按 ACP sessionId 在驻留工作区里定位会话（休眠唤醒校验现场）。</summary>
+    private SessionRuntime? FindResidentSessionById(string? sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return null;
+        foreach (var state in ResidentStates())
+        {
+            foreach (var runtime in state.Sessions)
+            {
+                if (string.Equals(runtime.SessionId, sessionId, StringComparison.Ordinal)) return runtime;
+            }
+        }
+        return null;
     }
 
     /// <summary>所有驻留工作区里的未回收会话（客户端级额度的统计口径）。</summary>
     private IEnumerable<(WorkspaceState State, SessionRuntime Runtime)> LiveSessions()
     {
-        var states = _host?.Residents.Values.ToList() ?? [];
-        if (!states.Contains(_state)) states.Add(_state);
-        foreach (var state in states)
+        foreach (var state in ResidentStates())
         {
             foreach (var runtime in state.Sessions)
             {
@@ -829,23 +886,13 @@ public partial class MainWindowViewModel
     private int LiveAgentCount() => LiveSessions().Count();
 
     /// <summary>回收一个会话进程：保留会话项，释放进程额度，标签与日志同步更新。</summary>
-    private async Task ReclaimAsync(WorkspaceState state, SessionRuntime victim)
+    private async Task<bool> ReclaimAsync(WorkspaceState state, SessionRuntime victim)
     {
-        victim.Reclaimed = true;
-        victim.Busy = false;
-        victim.StatusPill = "已回收";
-        victim.StatusText = "空闲回收：激活时按 session/load 恢复";
-        victim.StatusState = "idle";
-        // 回路绑的就是这条运行时：先中止，免得返工入口往已经停掉的进程里注入。
-        state.ReviewLoop?.AbortIfSession(victim.LocalId, "会话已回收，复核回路中止");
-        // 不再使用该会话：先让 leader 卸载 resident actor，再释放归属（设计 2026-12-18 §5.3）。
-        await CloseLeaderSessionIfOwnedAsync(victim, "reclaim").ConfigureAwait(false);
-        ReleaseLeaderSession(victim);
-        victim.ClosePendingUpdates();
-        victim.ProcessLease?.Dispose();
-        victim.ProcessLease = null;
-        try { await victim.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await victim.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        var ok = await ReclaimRuntimeAsync(victim, state, _ui,
+            rt => CloseLeaderSessionIfOwnedAsync(rt, "reclaim"),
+            ReleaseLeaderSession,
+            Stream.ForgetDisplaySnapshot).ConfigureAwait(false);
+        if (!ok && !victim.Reclaimed) return false;
         var label = victim.TrajectoryTitle;
         Post(() =>
         {
@@ -859,14 +906,138 @@ public partial class MainWindowViewModel
                 RefreshSessionTabsFor(state);
                 Host?.NotifyChanged();
             }
-            AddLog($"会话已回收（进程上限 / 空闲）：{label}", "agent");
+            AddLog(ok
+                ? $"会话已回收（进程上限 / 空闲）：{label}"
+                : $"会话回收失败但已收口为已回收：{label}", "agent");
         });
+        return ok;
     }
+
+    /// <summary>
+    /// C-24：回收一个会话运行时的有序收口（命令 / 空闲回收共用，单测直接走这条路径）。
+    /// 原子占位 Reclaiming → 取消在途回合（2 s 上限）→ 中止复核回路 → leader 关闭 / 释放 →
+    /// 停进程 → 封口释放待应用队列 → UI 线程释放行与显示窗口 → 释放租约 → UI 线程写状态并完成回收。
+    /// </summary>
+    internal static async Task<bool> ReclaimRuntimeAsync(
+        SessionRuntime victim,
+        WorkspaceState state,
+        IUiDispatcher ui,
+        Func<SessionRuntime, Task> closeLeaderAsync,
+        Action<SessionRuntime> releaseLeader,
+        Action<SessionRuntime> forgetDisplaySnapshot,
+        Func<SessionRuntime, Task>? cancelInFlight = null)
+    {
+        if (!victim.TryBeginReclaim()) return false;
+        var tornDown = false;
+        try
+        {
+            // 有在途回合先取消（2 s 上限），不再无条件清 Busy：回合槽由发送链收尾释放。
+            if (victim.Busy || victim.Session?.IsRecovering == true)
+            {
+                if (cancelInFlight is not null)
+                    await cancelInFlight(victim).ConfigureAwait(false);
+                else
+                    await CancelInFlightForReclaimAsync(victim.Session).ConfigureAwait(false);
+            }
+            // 回路绑的就是这条运行时：先中止，免得返工入口往已经停掉的进程里注入。
+            state.ReviewLoop?.AbortIfSession(victim.SessionKey, "会话已回收，复核回路中止");
+            // 不再使用该会话：先让 leader 卸载 resident actor，再释放归属（设计 2026-12-18 §5.3）。
+            await closeLeaderAsync(victim).ConfigureAwait(false);
+            releaseLeader(victim);
+            // C-24：从停进程起进入不可逆拆解；此后任何失败都不能回滚到 Live（P1-2）。
+            tornDown = true;
+            if (victim.Session is { } session)
+            {
+                try { await session.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+                try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+            }
+            victim.ClosePendingUpdates();
+            await ui.InvokeAsync(() =>
+            {
+                victim.ReleaseTranscriptForReclaim();
+                forgetDisplaySnapshot(victim);
+            }).ConfigureAwait(false);
+            victim.ProcessLease?.Dispose();
+            victim.ProcessLease = null;
+            await ui.InvokeAsync(() =>
+            {
+                victim.StatusPill = "已回收";
+                victim.StatusText = "空闲回收：激活时按 session/load 恢复";
+                victim.StatusState = "idle";
+                victim.CompleteReclaim();
+            }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StartTrace.Mark($"session.reclaim.fail local={victim.LocalId} {ex.GetType().Name} {ex.Message}");
+            if (tornDown)
+            {
+                await FinalizeFailedReclaimAsync(victim, ui, forgetDisplaySnapshot).ConfigureAwait(false);
+                return false;
+            }
+            victim.CancelReclaim();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// C-24：已进入不可逆拆解（进程已停 / 队列已封口）后回收失败：不能回滚到 Live，
+    /// 尽力补完收口并在 UI 线程完成 Reclaimed；UI 调度器不可用时直接收口状态。
+    /// </summary>
+    private static async Task FinalizeFailedReclaimAsync(
+        SessionRuntime victim, IUiDispatcher ui, Action<SessionRuntime> forgetDisplaySnapshot)
+    {
+        try { victim.ClosePendingUpdates(); } catch (Exception) { /* 已封口 */ }
+        try { victim.ProcessLease?.Dispose(); } catch (Exception) { /* 幂等 */ }
+        victim.ProcessLease = null;
+        try
+        {
+            await ui.InvokeAsync(() =>
+            {
+                try { victim.ReleaseTranscriptForReclaim(); } catch (Exception) { /* 已释放 */ }
+                try { forgetDisplaySnapshot(victim); } catch (Exception) { /* 显示快照可丢 */ }
+                victim.StatusPill = "已回收";
+                victim.StatusText = "回收异常：已标记回收，激活时按 session/load 恢复";
+                victim.StatusState = "idle";
+                victim.CompleteReclaim();
+            }).ConfigureAwait(false);
+            return;
+        }
+        catch (Exception)
+        {
+            // UI 调度器不可用（窗口已关闭）：直接收口，避免运行时停在 Reclaiming。
+        }
+        try { victim.ReleaseTranscriptForReclaim(); } catch (Exception) { /* 已释放 */ }
+        victim.StatusPill = "已回收";
+        victim.StatusText = "回收异常：已标记回收，激活时按 session/load 恢复";
+        victim.StatusState = "idle";
+        victim.CompleteReclaim();
+    }
+
+    private static async Task CancelInFlightForReclaimAsync(GrokSession? session)
+    {
+        if (session is null) return;
+        try
+        {
+            await session.CancelAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 超时 / 已断开：继续停进程；回合槽由发送链收尾释放。
+        }
+    }
+
+    /// <summary>C-24：回收进行中不允许激活 / 重载；会话回收完成后才允许按 session/load 恢复。</summary>
+    internal static bool CanActivateSession(SessionRuntime runtime) => !runtime.Reclaiming;
+
+    internal static bool CanRehydrateSession(SessionRuntime runtime) =>
+        !runtime.Rehydrating && runtime.Reclaimed && !runtime.Reclaiming;
 
     /// <summary>E1：激活一个已回收的会话 → 以同一 sessionId、原 agent 配置重新起 agent 并 session/load。</summary>
     private async Task RehydrateSessionAsync(SessionRuntime runtime)
     {
-        if (runtime.Rehydrating || !runtime.Reclaimed) return;
+        if (!CanRehydrateSession(runtime)) return;
         runtime.Rehydrating = true;
         StartTrace.Mark($"session.rehydrate.begin {runtime.LocalId} id={runtime.SessionId}");
         var loadId = runtime.SessionId;
@@ -1211,7 +1382,7 @@ public partial class MainWindowViewModel
         string closeReason, string abortReason)
     {
         // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
-        owner.ReviewLoop?.AbortIfSession(runtime.LocalId, abortReason);
+        owner.ReviewLoop?.AbortIfSession(runtime.SessionKey, abortReason);
         // C-19 / C-20：先解绑会话事件，再走 leader 关闭 / 释放、停进程、封口释放队列、退订行集合。
         UnhookSession(runtime);
         // 关闭顺序：先 session/close（1500 ms 上限），再释放归属，再停连接（设计 2026-12-18 §5.2）。
@@ -1269,11 +1440,13 @@ public partial class MainWindowViewModel
     public void ActivateSession(SessionRuntime runtime)
     {
         if (!_sessionRuntimes.Contains(runtime)) return;
+        if (!CanActivateSession(runtime)) return;
         if (runtime.Reclaimed)
         {
             _ = RehydrateSessionAsync(runtime);
             return;
         }
+        if (runtime.HibernationReleased) _ = EnsureHibernatedRestoredAsync(runtime);
         StartTrace.Mark($"session.activate {runtime.LocalId} title={runtime.TrajectoryTitle}");
         // 点任何工作区会话都离开 Super 表面；Super 的草稿 / 滚动在换输入栏之前收下。
         var wasSuper = _superSurfaceActive;
@@ -1318,6 +1491,8 @@ public partial class MainWindowViewModel
     private void ProjectSessionSurface(SessionRuntime runtime)
     {
         _session = runtime.Session;
+        // C-23：唤醒时目标不在前台，草稿挂起到切回目标再补写（其它会话不被覆盖）。
+        HibernationDraftRouting.ApplyPending(runtime, _pendingHibernationDrafts);
         // 草稿 / 待发图片 / 浮层都按会话换：输入框恢复这条会话自己的内容，A 的半句话不会发到 B。
         SuperSurfaceRouting.EnterComposer(Composer, runtime);
         PaletteOpen = false;
@@ -1935,7 +2110,7 @@ public partial class MainWindowViewModel
         if (old is not null)
         {
             // 切换 agent：只有目标确实属于旧会话时才撤投影；别的会话的目标不能被顺手清掉。
-            if (workspace.ReviewLoop?.ClearGoalIfSession(old.LocalId, "AGENT_RESTART") == true)
+            if (workspace.ReviewLoop?.ClearGoalIfSession(old.SessionKey, "AGENT_RESTART") == true)
                 ClearGoalProjection(workspace);
             workspace.Sessions.Remove(old);
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;

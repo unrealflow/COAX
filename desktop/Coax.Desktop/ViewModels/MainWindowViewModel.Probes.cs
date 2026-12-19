@@ -1374,6 +1374,12 @@ public partial class MainWindowViewModel
     {
         _session = _activeSession?.Session;
         var runtime = _activeSession;
+        if (runtime is not null)
+        {
+            var pendingApplied = HibernationDraftRouting.ApplyPending(runtime, _pendingHibernationDrafts);
+            if (pendingApplied && InputText.Length == 0) InputText = runtime.DraftText;
+            if (runtime.HibernationReleased) _ = EnsureHibernatedRestoredAsync(runtime);
+        }
         if (runtime is null)
         {
             SetIdleStatus();
@@ -1572,13 +1578,15 @@ public partial class MainWindowViewModel
 
     /// <summary>把会话固定成复核目标：快照在会话自己的 UI 线程生成，返工显式投递给它。</summary>
     private ReviewTarget CreateReviewTarget(SessionRuntime runtime) => new(
-        runtime.LocalId,
+        runtime.SessionKey,
         runtime.TurnSeq,
         () => new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime)),
         () => LastUserText(runtime),
         // 复核返工是宿主回合（ChatACP PromptKind=review_loop）：可见消息，不占用户回合号、
         // 不被编排细调采纳，但它必须驱动下一次捕获（FAIL → 返工 → 再送审）。
-        text => SendTextAsync(text, target: runtime, revisionEligible: false, reviewChain: true));
+        text => SendTextAsync(text, target: runtime, revisionEligible: false, reviewChain: true),
+        // C-25 过渡期双匹配：已武装目标同时登记工作区局部键，避免切换期间归属悬空。
+        LegacyKey: runtime.LocalId);
 
     /// <summary>最后一条真实用户原话；宿主注入 / 复核返工 / 恢复通知不算（对齐 hostPromptLedger）。</summary>
     private static string? LastUserText(SessionRuntime runtime) =>
@@ -1595,9 +1603,9 @@ public partial class MainWindowViewModel
         var turn = ++runtime.TurnSeq;
         if (!runtime.LastTurnReview) return;
         var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime)) ?? _state;
-        if (owner.ReviewLoop is not { } loop || !loop.WantsTurnEnd(runtime.LocalId, turn)) return;
+        if (owner.ReviewLoop is not { } loop || !loop.WantsTurnEnd(runtime.SessionKey, turn)) return;
         var snapshot = new ReviewSnapshot(BuildTranscriptMarkdown(runtime), LastUserText(runtime));
-        loop.OnTurnEnd(runtime.LocalId, turn, snapshot);
+        loop.OnTurnEnd(runtime.SessionKey, turn, snapshot);
     }
 
     /// <summary>

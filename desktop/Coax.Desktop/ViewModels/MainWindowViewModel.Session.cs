@@ -29,7 +29,7 @@ public partial class MainWindowViewModel
     {
         // 载入历史前清掉这条会话的复核目标：旧目标不能作用到新载入的会话。
         var owner = _host?.Residents.Values.FirstOrDefault(s => s.Sessions.Contains(runtime)) ?? _state;
-        if (owner.ReviewLoop?.ClearGoalIfSession(runtime.LocalId, "SESSION_LOAD") == true)
+        if (owner.ReviewLoop?.ClearGoalIfSession(runtime.SessionKey, "SESSION_LOAD") == true)
             ClearGoalProjection(owner);
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         runtime.Rows.Clear();

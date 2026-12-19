@@ -208,14 +208,14 @@ public sealed class ReviewGoalMachine
 /// 用户行消息标识的生成规则。用户回合序号按 <c>SessionController</c> 各自自增，
 /// 只用 <c>u{turn}</c> 时同一工作区两个会话的第一条消息都会叫 <c>u1</c>：
 /// 复核目标按 id 找行、按 id 判断「同一条消息」，撞 id 会让目标亮在别的会话的气泡上。
-/// id 带上会话标识后跨会话唯一。
+/// C-25：id 带进程内唯一 <see cref="ViewModels.SessionRuntime.SessionKey"/>（不含冒号）后跨工作区唯一。
 /// </summary>
 public static class ReviewMessageIds
 {
-    /// <summary>真实用户回合：<c>u:{LocalId}:{turnSeq}</c>。</summary>
+    /// <summary>真实用户回合：<c>u:{SessionKey}:{turnSeq}</c>。</summary>
     public static string ForUser(string sessionKey, int turnSeq) => $"u:{sessionKey}:{turnSeq}";
 
-    /// <summary>宿主注入回合：<c>h:{LocalId}:{seq}</c>（不可设为目标，只需可读且不撞）。</summary>
+    /// <summary>宿主注入回合：<c>h:{SessionKey}:{seq}</c>（不可设为目标，只需可读且不撞）。</summary>
     public static string ForHost(string sessionKey, int seq) => $"h:{sessionKey}:{seq}";
 
     /// <summary>

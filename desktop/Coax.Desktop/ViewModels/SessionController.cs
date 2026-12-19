@@ -508,7 +508,7 @@ public sealed class SessionController
         catch (Exception ex)
         {
             // 载入失败不会走 FinishReplay；撤掉本会话的收尾待办，别的会话不受影响。
-            MemoryGuard.CancelFinishCollect(runtime.LocalId);
+            MemoryGuard.CancelFinishCollect(runtime.SessionKey);
             await _host.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
         }
     }
@@ -576,6 +576,12 @@ public sealed class SessionController
         // 空消息无事可做：视为已消费（返回 true），避免排空把队首留成死循环。
         if (text.Length == 0 && images.Count == 0) return true;
         var runtime = Runtime;
+        // C-24：回收中的会话拒绝新消息（不入队、不占回合槽）。
+        if (runtime.Reclaiming)
+        {
+            _host.PostAgentLog($"[turn] {runtime.LocalId} 会话正在回收，拒绝发送");
+            return false;
+        }
         // 合计预算在构建 prompt 之前拦：base64 会把体积放大 4/3，闸门必须按原始字节算。
         if (images.Count > 0)
         {
@@ -737,6 +743,9 @@ public sealed class SessionController
         CancellationToken ct = default, bool promptVisible = false)
     {
         var runtime = Runtime;
+        // C-24：回收中的会话不再接受宿主回合。
+        if (runtime.Reclaiming)
+            return new HostTurnResult(false, null, "会话正在回收", false);
         // leader 重连拥有连接期间，宿主回合先等它收敛（ChatACP ensureReady）。
         if (runtime.Session!.LeaderUnavailable || runtime.Session!.HostUnavailable)
             return new HostTurnResult(false, null, "连接恢复失败，会话不可用", false);
@@ -963,11 +972,14 @@ public sealed class SessionController
         }
     }
 
+    /// <summary>溢出批次读回未就绪时的补片延迟（对齐 8 ms 时间片预算，避免 1 ms 空转）。</summary>
+    internal const int FlushRetryDelayMs = 8;
+
     /// <summary>溢出批次由后台预取读回：UI 不忙等磁盘，短延迟后补一片排空。</summary>
     private void ScheduleFlushRetry()
     {
         if (Interlocked.CompareExchange(ref _flushRetry, 1, 0) != 0) return;
-        _ = Task.Delay(1).ContinueWith(_ =>
+        _ = Task.Delay(FlushRetryDelayMs).ContinueWith(_ =>
         {
             Interlocked.Exchange(ref _flushRetry, 0);
             if (!Runtime.PendingUpdates.IsEmpty) ScheduleFlush();
@@ -1104,7 +1116,7 @@ public sealed class SessionController
         // 收尾的首轮布局会一次性创建整屏容器（真实会话实测 +50 MB）。UI 线程不做阻塞回收：
         // 只投递合并收尾，MemoryGuard 的 worker 等布局空闲 250 ms 后执行非压缩 gen2 + 终结器，
         // 再重新确认空闲 ≥1 s 才按空段 / 碎片决定压缩（2026-12-03 口径，见 docs/design/done/2026-12-03-memory.md）。
-        MemoryGuard.RequestFinishCollect(Runtime.LocalId);
+        MemoryGuard.RequestFinishCollect(Runtime.SessionKey);
         StartTrace.Mark($"replay.finish.request mb={MemoryGuard.PrivateMb}");
         StartTrace.Mark($"replay.finish.build.begin rows={Runtime.Rows.Count} shown={Runtime.DisplayRows.Count}");
         // 回放期间的正文预算按增量记账；收尾按实际内容重算一次并留取证行。
@@ -1117,7 +1129,7 @@ public sealed class SessionController
         StartTrace.Mark($"replay.finish.build.end {clock.Elapsed.TotalMilliseconds:0.0}ms");
         _host.AfterReplay(Runtime);
         // 首轮布局落地后再投一次：worker 会合并这两个请求，不重复回收。
-        MemoryGuard.RequestFinishCollect(Runtime.LocalId);
+        MemoryGuard.RequestFinishCollect(Runtime.SessionKey);
     }
 
     /// <summary>

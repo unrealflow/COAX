@@ -888,18 +888,28 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         }
     }
     [RelayCommand]
-    private async Task LoadEarlierAsync()
+    private Task LoadEarlierAsync() => _host.ActiveSession is { } runtime
+        ? LoadEarlierForAsync(runtime)
+        : Task.CompletedTask;
+
+    /// <summary>
+    /// C-23：为指定会话加载更早的一页（活动会话的「显示更早」命令与休眠后会话的延迟重载共用）。
+    /// 活动会话命令在等待期间切走时丢弃这一页；后台休眠重载允许目标不在前台。
+    /// 返回是否完成（读取失败 / 过期 / 丢弃时返回 false，供休眠重载保留待重试状态）。
+    /// </summary>
+    internal async Task<bool> LoadEarlierForAsync(SessionRuntime runtime)
     {
-        if (_host.ActiveSession is not { } runtime || runtime.Replaying) return;
+        if (runtime.Replaying) return false;
+        var requireActive = ReferenceEquals(runtime, _host.ActiveSession);
         var display = runtime.DisplayRows;
         var start = runtime.RowWindowStart;
-        if (display.Count == 0 && !runtime.HasTranscriptEarlier) return;
+        if (display.Count == 0 && !runtime.HasTranscriptEarlier) return true;
 
         if (start <= 0)
         {
             // 数据层已到顶：从 Grok 源文件按字节游标向前读一页（唯一历史来源，没有第二份档案）。
             // 读取与 JSON 解析放后台线程；命中预取时点击只等行物化与插入。
-            if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return;
+            if (runtime.Transcript is not { } log || runtime.TranscriptCursor <= 0) return false;
             var cursor = runtime.TranscriptCursor;
             var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
             var (read, error) = await FetchEarlierPageAsync(log, cursor);
@@ -907,19 +917,19 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             if (error is not null)
             {
                 _host.AddLog($"读取 Grok 会话档案失败：{error}", "agent");
-                return;
+                return false;
             }
-            if (read is null) return;
+            if (read is null) return false;
             // 读取期间会话切换 / 预算裁剪推进了游标：这一页已经过期，丢弃后从新游标重读。
-            if (!ReferenceEquals(runtime.Transcript, log) || runtime.TranscriptCursor != cursor) return;
+            if (!ReferenceEquals(runtime.Transcript, log) || runtime.TranscriptCursor != cursor) return false;
             var page = ApplyEarlierPage(runtime, read, SessionRuntime.HistoryRevealStep, true, fetchMs);
             PrefetchEarlierPage(runtime);
-            if (page.Count == 0) return;
-            if (!ReferenceEquals(runtime, _host.ActiveSession) || runtime.Replaying)
+            if (page.Count == 0) return false;
+            if ((requireActive && !ReferenceEquals(runtime, _host.ActiveSession)) || runtime.Replaying)
             {
                 // 会话已切走 / 回放重开：源文件没有被消费，释放这一页即可，下次从同一游标重读。
                 runtime.DiscardRevealed(page);
-                return;
+                return false;
             }
             // 翻出的是比现有行更早的历史：读取时已经分好负数到达序号。
             runtime.SuppressRowEvents = true;
@@ -936,15 +946,18 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             // （R4；按 ChatACP 语义默认窗口会在下一条输入时重算，这里是有意差异）。
             runtime.RowWindowPinned = true;
             RebuildDisplay(runtime);
-            NotifyEarlierChanged();
-            OnPropertyChanged(nameof(IsTranscriptEmpty));
-            _host.NotifyHistoryRevealed();
-            return;
+            if (ReferenceEquals(runtime, _host.ActiveSession))
+            {
+                NotifyEarlierChanged();
+                OnPropertyChanged(nameof(IsTranscriptEmpty));
+                _host.NotifyHistoryRevealed();
+            }
+            return true;
         }
 
         // ChatACP 的 showEarlier：把冻结的窗口头按固定步长前移（clamp 0），不按倍数翻。
         var from = Math.Max(0, start - SessionRuntime.HistoryRevealStep);
-        if (from >= start) return;
+        if (from >= start) return true;
 
         // 只补窗口头到当前窗口起点之间还没进过渲染窗口的行；起点之后已经显示的部分不重复插入。
         var first = RowsIndexOf(display[0]);
@@ -964,9 +977,13 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         CollapseTruncation(display, fullScan: true);
 
         RefreshDisplaySnapshot(runtime);
-        NotifyEarlierChanged();
-        OnPropertyChanged(nameof(IsTranscriptEmpty));
-        if (inserted) _host.NotifyHistoryRevealed();
+        if (ReferenceEquals(runtime, _host.ActiveSession))
+        {
+            NotifyEarlierChanged();
+            OnPropertyChanged(nameof(IsTranscriptEmpty));
+            if (inserted) _host.NotifyHistoryRevealed();
+        }
+        return true;
     }
 
     /// <summary>

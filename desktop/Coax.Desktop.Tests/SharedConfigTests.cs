@@ -302,4 +302,25 @@ public sealed class SharedConfigTests : IDisposable
         // 写盘失败不改缓存：读者仍看到缓存里的空根。
         Assert.Null(SharedConfig.AgentsReadOnly.GetString("demo", "value"));
     }
+
+    [Fact]
+    public void Save_Invalidates_AutoContinue_Cache()
+    {
+        var autoPath = PathOf("auto-continue.json");
+        File.WriteAllText(autoPath, "{\"pattern\":\"aaaa\"}");
+        SharedConfig.InvalidateAutoContinueCache();
+        var first = SharedConfig.AutoContinue;
+        Assert.Equal("aaaa", first.GetString("pattern"));
+        Assert.Same(first.Root, SharedConfig.AutoContinue.Root);
+
+        // 等长改写并回填 mtime：stat 键（长度 / mtime）不变，Save 路径必须让缓存失效后重读。
+        var mtime = File.GetLastWriteTimeUtc(autoPath);
+        File.WriteAllText(autoPath, "{\"pattern\":\"bbbb\"}");
+        File.SetLastWriteTimeUtc(autoPath, mtime);
+        var writer = SharedConfig.Load("settings.json");
+        writer.Set(JsonValue.Create("v"), "demo", "value");
+        Assert.True(writer.Save());
+        Assert.Equal("bbbb", SharedConfig.AutoContinue.GetString("pattern"));
+        SharedConfig.InvalidateAutoContinueCache();
+    }
 }

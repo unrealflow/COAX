@@ -499,6 +499,7 @@ public sealed class SharedConfig
                 Root[pair.Key] = pair.Value?.DeepClone();
             _operations.Clear();
             System.Threading.Interlocked.Increment(ref _revision);
+            InvalidateAutoContinueCache();
             return true;
         }
         catch (TimeoutException ex)

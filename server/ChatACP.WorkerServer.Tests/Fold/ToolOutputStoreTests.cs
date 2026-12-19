@@ -48,7 +48,7 @@ public sealed class ToolOutputStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task DisposeRemovesTheSpillFile()
+    public async Task Dispose_Schedules_Spill_Delete_After_Pending_Write()
     {
         var store = new ToolOutputStore(memoryLimit: 4, directory: _directory);
         await store.SetAsync(new string('q', 40_000));

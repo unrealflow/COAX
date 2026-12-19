@@ -87,7 +87,7 @@ public sealed class RowMemoryTests
         return samples[1];
     }
 
-    /// <summary>最多等 2 s，直到本批 ToolRow 的落盘写任务真正结束（写任务返回前仍持有全文）。</summary>
+    /// <summary>最多等 30 s，直到本批 ToolRow 的落盘写任务真正结束（写任务返回前仍持有全文）。</summary>
     private static void WaitForToolOutputStoreWrites(IEnumerable<TranscriptRow> rows)
     {
         var pending = rows.OfType<ToolRow>()
@@ -96,8 +96,10 @@ public sealed class RowMemoryTests
             .OfType<Task>()
             .ToArray();
         if (pending.Length == 0) return;
-        try { Task.WaitAll(pending, 2000); }
-        catch (Exception) { /* 超时 / 失败不阻塞读数，文件稳定性兜底 */ }
+        // 全量运行下线程池 / 磁盘抖动可能让 64 路落盘超过 2 s：超时会让待写全文计入行成本（越限假红），
+        // 这里等到写完为止；真卡死时以超时异常显式失败，不再悄悄用被污染的读数。
+        if (!Task.WaitAll(pending, 30_000))
+            throw new TimeoutException($"tool-output 写任务 30 s 未结束：{pending.Count(t => !t.IsCompleted)}/{pending.Length}");
     }
 
     /// <summary>最多等 2 s，直到本次新建的落盘文件大小连续稳定（写任务已结束）。</summary>

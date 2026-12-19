@@ -230,36 +230,33 @@ public static class SourceControlService
 
             using var proc = Process.Start(psi);
             if (proc is null) return new GitResult(-1, "", "无法启动 git");
-            // 异步事件收集两路输出：不持有 Task 同步等待（超时杀进程后用有界 WaitForExit 收尾）。
-            var stdout = new StringBuilder();
-            var stderr = new StringBuilder();
-            var outputGate = new object();
-            proc.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data is null) return;
-                lock (outputGate) stdout.Append(e.Data).Append('\n');
-            };
-            proc.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data is null) return;
-                lock (outputGate) stderr.Append(e.Data).Append('\n');
-            };
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
+            // 异步读取原始输出（保留 CRLF / LF，不做逐行拼接规范化）：过程退出后以有界轮询收齐两路读取任务。
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(timeoutMs))
             {
                 try { proc.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
                 try { proc.WaitForExit(2000); } catch (Exception) { /* 进程未退 */ }
-                lock (outputGate)
-                    return new GitResult(-1, stdout.ToString(), "git 超时（" + timeoutMs + " ms）");
+                return new GitResult(-1, FinishRead(stdoutTask), "git 超时（" + timeoutMs + " ms）");
             }
-            proc.WaitForExit(); // 无参重载等异步输出事件排空
-            lock (outputGate) return new GitResult(proc.ExitCode, stdout.ToString(), stderr.ToString());
+            proc.WaitForExit(); // 等进程退出（读取任务随流关闭完成）
+            return new GitResult(proc.ExitCode, FinishRead(stdoutTask), FinishRead(stderrTask));
         }
         catch (Exception ex)
         {
             return new GitResult(-1, "", "无法启动 git：" + ex.Message); // git 不在 PATH / 目录被锁
         }
+    }
+
+    /// <summary>
+    /// 收齐已启动的异步读取任务：进程退出后流已关闭，以有界轮询等待完成（不调用 Task 同步等待 API），
+    /// 保留原始换行；超时 / 失败返回空串。
+    /// </summary>
+    private static string FinishRead(Task<string> read, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!read.IsCompleted && Environment.TickCount64 < deadline) Thread.Sleep(1);
+        return read.Status == TaskStatus.RanToCompletion ? read.Result : "";
     }
 
     /// <summary>只需要 stdout 的读操作；超时 / 非零退出 / 启动失败都返回 null。</summary>

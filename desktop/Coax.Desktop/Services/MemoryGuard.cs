@@ -284,6 +284,10 @@ public static class MemoryGuard
     private static readonly Dictionary<string, long> PendingSessions = new(StringComparer.Ordinal);
     private static long _sessionGen;
 
+    /// <summary>C-23：等待收尾完成的通知（代次 → TCS）；完成分支一次性兑现。</summary>
+    private static readonly object FinishWaitersLock = new();
+    private static readonly List<(long Gen, TaskCompletionSource<long> Tcs)> FinishWaiters = [];
+
     private static long _lastInputTicks;
     private static long _lastLayoutTicks;
     private static long _layoutCount;
@@ -463,6 +467,43 @@ public static class MemoryGuard
     public static void RequestFinishCollect()
     {
         Interlocked.Increment(ref _pendingGen);
+    }
+
+    /// <summary>
+    /// C-23：投递一次合并收尾并等待 worker 完成这一代（返回收尾后刷新读出的专用字节 MB）。
+    /// 超时抛出 <see cref="TimeoutException"/>，由调用方决定使用收尾前读数并记录。
+    /// </summary>
+    public static async Task<long> RequestFinishCollectAsync(int timeoutMs)
+    {
+        var gen = Interlocked.Increment(ref _pendingGen);
+        var waiter = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (FinishWaitersLock) FinishWaiters.Add((gen, waiter));
+        try
+        {
+            return await waiter.Task.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(1, timeoutMs)))
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            lock (FinishWaitersLock) FinishWaiters.RemoveAll(entry => ReferenceEquals(entry.Tcs, waiter));
+            throw;
+        }
+    }
+
+    private static void CompleteFinishWaiters(long handled, long privateMb)
+    {
+        List<TaskCompletionSource<long>>? ready = null;
+        lock (FinishWaitersLock)
+        {
+            for (var i = FinishWaiters.Count - 1; i >= 0; i--)
+            {
+                if (FinishWaiters[i].Gen > handled) continue;
+                (ready ??= []).Add(FinishWaiters[i].Tcs);
+                FinishWaiters.RemoveAt(i);
+            }
+        }
+        if (ready is null) return;
+        foreach (var tcs in ready) tcs.TrySetResult(privateMb);
     }
 
     /// <summary>会话级收尾：请求带会话键，取消 / 失败只清本会话的待办。</summary>
@@ -839,6 +880,7 @@ public static class MemoryGuard
                 $"sessions={(sessionPending.Length == 0 ? "-" : string.Join(',', sessionPending.Select(p => p.Key)))}");
             Volatile.Write(ref _handledGen, handled);
             ClearSessionPending(sessionPending);
+            CompleteFinishWaiters(handled, after.PrivateMb);
 
             var overThreshold = OverCompactThreshold(after);
             if (!overThreshold)
@@ -1067,6 +1109,15 @@ public static class MemoryGuard
 
     internal static void MarkCompactCooldownForTest() =>
         Volatile.Write(ref _lastCompactTicks, Environment.TickCount64);
+
+    /// <summary>单测：忽略空闲门槛执行一次收尾，验证完成回调（不启动后台 worker）。</summary>
+    internal static void ServicePendingForTest()
+    {
+        Volatile.Write(ref _lastInputTicks, 0);
+        Volatile.Write(ref _lastLayoutTicks, 0);
+        Volatile.Write(ref _lastFinishTicks, 0);
+        ServicePending();
+    }
 
     internal static long CommitCompactMbForTest => CommitCompactMb;
 

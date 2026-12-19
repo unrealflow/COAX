@@ -64,7 +64,9 @@ public sealed record ReviewTarget(
     int Turn,
     Func<ReviewSnapshot> Capture,
     Func<string?> LastUserText,
-    Func<string, Task> Send);
+    Func<string, Task> Send,
+    /// <summary>C-25 过渡期：目标武装时登记的旧 LocalId；所有构造点改传 SessionKey 后可移除。</summary>
+    string? LegacyKey = null);
 
 /// <summary>复核回路用到的最小 worker 视图；生产由 WorkerPool 投影，单测用脚本化替身。</summary>
 public sealed record ReviewWorkerInfo(string WorkerId, string Duty, string Status);
@@ -341,8 +343,14 @@ public sealed class ReviewLoopService
         _phase is ReviewLoopPhase.Armed or ReviewLoopPhase.Idle
         && _goals.Goal is { Status: ReviewGoalStatus.Active }
         && _target is { } target
-        && string.Equals(target.Key, key, StringComparison.Ordinal)
+        && KeyMatches(target, _goalKey, key)
         && turn > target.Turn && turn > _lastTurn;
+
+    /// <summary>C-25 过渡期双匹配：新键（SessionKey）与目标登记的 LegacyKey 任一命中即可。</summary>
+    private static bool KeyMatches(ReviewTarget? target, string? goalKey, string key) =>
+        string.Equals(target?.Key, key, StringComparison.Ordinal) ||
+        string.Equals(target?.LegacyKey, key, StringComparison.Ordinal) ||
+        string.Equals(goalKey, key, StringComparison.Ordinal);
 
     /// <summary>
     /// 会话被回收 / 关闭时移除绑定它的目标：返工入口指向的是已停止的运行时，继续跑只会注入到死会话。
@@ -353,7 +361,7 @@ public sealed class ReviewLoopService
     /// <returns>确实清除了目标时返回 true（用于同步清掉工作区的行级投影）。</returns>
     public bool ClearGoalIfSession(string key, string reason) =>
         ClearGoalIf(
-            () => _goalKey is { } goalKey && string.Equals(goalKey, key, StringComparison.Ordinal),
+            () => KeyMatches(_target, _goalKey, key),
             reason);
 
     /// <summary>条件清除：归属判断、目标失效与捕获失效在同一临界区完成。</summary>

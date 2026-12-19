@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
@@ -67,9 +68,33 @@ public sealed class FileTreeGitDecorationTests
         return true;
     }
 
-    private static FileTreeNode Row(FileTreeViewModel vm, string name) =>
-        vm.Rows.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase))
-        ?? throw new InvalidOperationException("row not found: " + name + "（rows=" + vm.Rows.Count + "）");
+    /// <summary>测试侧快照枚举：筛选异步 void 的 Rows.Clear/Add 期间枚举可能重入，捕获后按条件重试。</summary>
+    private static bool RowsMatch(FileTreeViewModel vm, Func<IReadOnlyList<FileTreeNode>, bool> predicate)
+    {
+        try { return predicate(vm.Rows.ToList()); }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static FileTreeNode Row(FileTreeViewModel vm, string name)
+    {
+        Exception? last = null;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                var rows = vm.Rows.ToList();
+                var found = rows.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (found is not null) return found;
+                last = new InvalidOperationException("row not found: " + name + "（rows=" + rows.Count + "）");
+            }
+            catch (InvalidOperationException ex)
+            {
+                last = ex;
+            }
+            if (attempt < 19) System.Threading.Thread.Sleep(1);
+        }
+        throw new InvalidOperationException("rows unstable: " + name + " (" + last?.Message + ")", last);
+    }
 
     [Theory]
     [InlineData("", "", "")]
@@ -103,8 +128,9 @@ public sealed class FileTreeGitDecorationTests
             var vm = new FileTreeViewModel(dir);
             vm.LoadRoots();
 
-            Assert.True(await WaitForAsync(() => vm.Rows.Any(r => r.Name == "mod.txt" && r.HasStatus)),
-                "git 状态没有落到文件行上：rows=" + vm.Rows.Count);
+            Assert.True(await WaitForAsync(() => RowsMatch(vm,
+                    rows => rows.Any(r => r.Name == "mod.txt" && r.HasStatus))),
+                "git 状态没有落到文件行上");
 
             var modified = Row(vm, "mod.txt");
             Assert.Equal("M", modified.GitCode);
@@ -147,12 +173,14 @@ public sealed class FileTreeGitDecorationTests
         {
             var vm = new FileTreeViewModel(dir);
             vm.LoadRoots();
-            Assert.True(await WaitForAsync(() => vm.Rows.Any(r => r.Name == "mod.txt" && r.HasStatus)),
+            Assert.True(await WaitForAsync(() => RowsMatch(vm,
+                    rows => rows.Any(r => r.Name == "mod.txt" && r.HasStatus))),
                 "git 状态没有落到文件行上");
 
             vm.Filter = "mod";
-            Assert.True(await WaitForAsync(() => vm.Filtering && vm.Rows.Any(r => r.Name == "mod.txt")),
-                "筛选结果没有出现：rows=" + vm.Rows.Count);
+            Assert.True(await WaitForAsync(() => vm.Filtering && RowsMatch(vm,
+                    rows => rows.Any(r => r.Name == "mod.txt"))),
+                "筛选结果没有出现");
 
             var hit = Row(vm, "mod.txt");
             Assert.Equal("M", hit.GitLetter);
@@ -160,7 +188,7 @@ public sealed class FileTreeGitDecorationTests
             Assert.True(hit.ShowGitBadge);
 
             vm.Filter = "zzz-no-such-file-zzz";
-            Assert.True(await WaitForAsync(() => vm.Rows.Count == 0), "无命中筛选应清空行");
+            Assert.True(await WaitForAsync(() => RowsMatch(vm, rows => rows.Count == 0)), "无命中筛选应清空行");
         }
         finally { Cleanup(dir); }
     }

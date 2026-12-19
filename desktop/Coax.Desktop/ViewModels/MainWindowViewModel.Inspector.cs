@@ -690,7 +690,7 @@ public partial class MainWindowViewModel
         var sessions = state.Sessions.ToList();
         // 复核回路绑在当前会话上：工作区收尾时一并中止，免得返工入口往已停的进程里注入。
         foreach (var runtime in sessions)
-            state.ReviewLoop?.AbortIfSession(runtime.LocalId, "工作区已关闭，复核回路中止");
+            state.ReviewLoop?.AbortIfSession(runtime.SessionKey, "工作区已关闭，复核回路中止");
         state.Sessions.Clear();
         state.ActiveSession = null;
         var sessionStops = sessions.Select(StopSessionAsync).ToArray();

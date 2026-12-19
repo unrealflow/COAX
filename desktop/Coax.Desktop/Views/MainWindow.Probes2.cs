@@ -489,17 +489,29 @@ public partial class MainWindow : Window
     private async Task RunSessionProbeAsync(string dir)
     {
         var lines = new List<string>();
+        // VM 由 window.Opened 以 Background 优先级创建，快探针不等 --shot-wait 会先跑到这里。
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(100);
         var vm = _vm;
         void Add(string s) => lines.Add(s);
+        var passed = 0;
+        var failed = 0;
+        void Check(string id, bool ok, string detail)
+        {
+            if (ok) passed++;
+            else failed++;
+            Add($"[{id}].assert.{id[(id.IndexOf('/') + 1)..]} {(ok ? "pass" : "fail")} {detail}");
+        }
         if (vm is null)
         {
             Add("[S0] vm=<null>");
+            Check("S0/vm", false, "vm=null");
             WriteProbe(dir, "61-session-backlog.probe.txt", lines);
             return;
         }
 
         var peak = 0;
         Add($"[S0] start {vm.ProbeSessionCounts()} active='{vm.ProbeActiveLocalId}' cwd='{vm.Cwd}'");
+        Check("S0/vm", true, $"active='{vm.ProbeActiveLocalId}'");
         Add($"[S0] budget {vm.ProbeProcessBudget}");
 
         // ── S2：先给会话-1 跑完一轮，第二个会话才有「旧会话行数不变」可比 ──
@@ -521,10 +533,14 @@ public partial class MainWindow : Window
         var secondLocal = vm.ProbeActiveLocalId;
         var secondId = vm.ProbeSessionIdOf(secondLocal);
         Add($"[S2] new#2 {vm.ProbeActiveSessionInfo()}");
-        Add($"[S2] old-kept rows={vm.ProbeRowCount(firstLocal)} (was {rowsFirst}) " +
-            $"unchanged={vm.ProbeRowCount(firstLocal) == rowsFirst}");
-        Add($"[S1] ids distinct={!string.Equals(firstId, secondId, StringComparison.Ordinal)} " +
+        var rowsFirstKept = vm.ProbeRowCount(firstLocal);
+        Add($"[S2] old-kept rows={rowsFirstKept} (was {rowsFirst}) " +
+            $"unchanged={rowsFirstKept == rowsFirst}");
+        var idsDistinct = !string.Equals(firstId, secondId, StringComparison.Ordinal);
+        Add($"[S1] ids distinct={idsDistinct} " +
             $":: {string.Join(" ;; ", vm.ProbeSessions())}");
+        Check("S1/ids", idsDistinct, $"first={firstId} second={secondId}");
+        Check("S2/old-kept", rowsFirstKept == rowsFirst, $"rows={rowsFirstKept} was={rowsFirst}");
 
         // ── S3：会话-1 流式输出时切到会话-2 ──
         vm.ProbeActivate(firstLocal);
@@ -537,24 +553,34 @@ public partial class MainWindow : Window
         await Task.Delay(4000);
         var rowsAfterSwitch = vm.ProbeRowCount(firstLocal);
         var textAfterSwitch = vm.ProbeTextTotal(firstLocal);
+        var backgroundGrew = (rowsAfterSwitch > rowsBeforeSwitch) || (textAfterSwitch > textBeforeSwitch);
         Add($"[S3] background rows={rowsBeforeSwitch}->{rowsAfterSwitch} " +
-            $"text={textBeforeSwitch}->{textAfterSwitch} " +
-            $"grew={(rowsAfterSwitch > rowsBeforeSwitch) || (textAfterSwitch > textBeforeSwitch)} " +
+            $"text={textBeforeSwitch}->{textAfterSwitch} grew={backgroundGrew} " +
             $"active='{vm.ProbeActiveLocalId}' pidAlive={vm.ProbePidAlive(firstLocal)}");
+        Check("S3/background", backgroundGrew,
+            $"rows={rowsBeforeSwitch}->{rowsAfterSwitch} text={textBeforeSwitch}->{textAfterSwitch}");
 
         // ── S7：未读点 / 提示路由 / 激活后清零 ──
-        Add($"[S7] unread background={vm.ProbeUnread(firstLocal)}");
+        var unreadBackground = vm.ProbeUnread(firstLocal);
+        Add($"[S7] unread background={unreadBackground}");
         Add($"[S7] attention unfocused={ProbeAttention(false, quiet: false)} " +
             $"focused={ProbeAttention(true, quiet: false)} " +
             $"quiet={ProbeAttention(false, quiet: true)} " +
             $"disabled={ProbeAttention(false, quiet: false, enabled: false)}");
         vm.ProbeActivate(firstLocal);
         await Task.Delay(400);
-        Add($"[S7] unread-after-activate={vm.ProbeUnread(firstLocal)}");
+        var unreadAfterActivate = vm.ProbeUnread(firstLocal);
+        Add($"[S7] unread-after-activate={unreadAfterActivate}");
+        Check("S7/unread-background", unreadBackground > 0, $"unread={unreadBackground}");
+        Check("S7/unread-cleared", unreadAfterActivate == 0, $"unread={unreadBackground}->{unreadAfterActivate}");
         await Task.WhenAny(send, Task.Delay(60000));
         await vm.ProbeWaitReadyAsync(60000);
-        Add($"[S3] turn-done rows={vm.ProbeRowCount(firstLocal)} " +
-            $"replayNotice={vm.ProbeHasReplayNotice(firstLocal)} last={vm.ProbeLastRow(firstLocal)}");
+        var turnRows = vm.ProbeRowCount(firstLocal);
+        var turnReplayNotice = vm.ProbeHasReplayNotice(firstLocal);
+        Add($"[S3] turn-done rows={turnRows} " +
+            $"replayNotice={turnReplayNotice} last={vm.ProbeLastRow(firstLocal)}");
+        Check("S3/turn-done", turnRows > 0 && !turnReplayNotice,
+            $"rows={turnRows} replayNotice={turnReplayNotice}");
 
         // ── S4：历史条目开成新页签（session/load 重放），既有会话流不动 ──
         const string seedA = "01a1mock-0000-7000-8000-000000000101";
@@ -575,10 +601,17 @@ public partial class MainWindow : Window
             $"prevRows={vm.ProbeRowCount(activeBefore)} (was {rowsActiveBefore}) before=[{tabsBefore}]");
 
         // ── S5：置顶 / 重命名 / 删除（两步确认）──────────────── ──
-        Add($"[S5] pin {vm.ProbeTogglePin(seedB)}");
+        var beforePinned = vm.Sessions.FirstOrDefault(s => s.SessionId == seedB)?.IsPinned == true;
+        var pinned = vm.ProbeTogglePin(seedB);
+        Add($"[S5] pin {pinned}");
         Add($"[S5] list-after-pin {string.Join(" ;; ", vm.ProbeSessionList())}");
+        Check("S5/pin", pinned.StartsWith($"pinned={!beforePinned}", StringComparison.Ordinal) &&
+            pinned.Contains("first=", StringComparison.Ordinal),
+            $"before={beforePinned} {pinned}");
         Add($"[S5] rename {vm.ProbeRename(seedB, "r22-改名-乙")}");
-        Add($"[S5] delete {await vm.ProbeDeleteAsync(seedA)}");
+        var deleteResult = await vm.ProbeDeleteAsync(seedA);
+        Add($"[S5] delete {deleteResult}");
+        Check("S5/delete", deleteResult.Contains("dir=True->False", StringComparison.Ordinal), deleteResult);
         // 删除自己会触发一次异步刷新；等它落定再手动刷一遍，列表才是删后的真值。
         await Task.Delay(800);
         await vm.ProbeRefreshSessionsAsync();
@@ -589,8 +622,11 @@ public partial class MainWindow : Window
         var pidAliveBefore = vm.ProbePidAlive(secondLocal);
         var closed = vm.ProbeCloseSession(secondLocal);
         await Task.Delay(1800);
-        Add($"[S6] closed={closed} pidAlive {pidAliveBefore}->{vm.ProbePidAlive(secondLocal)} " +
+        var pidAliveAfter = vm.ProbePidAlive(secondLocal);
+        Add($"[S6] closed={closed} pidAlive {pidAliveBefore}->{pidAliveAfter} " +
             $"{vm.ProbeSessionCounts()} active='{vm.ProbeActiveLocalId}'");
+        Check("S6/close", closed && !pidAliveAfter,
+            $"closed={closed} pid={pidAliveBefore}->{pidAliveAfter} live={vm.ProbeLiveAgentCount}");
 
         // ── E1：空闲回收 → 再激活走 session/load 复原同一个会话 ──
         Add($"[E1] before live={vm.ProbeLiveAgentCount} peak={peak} " +
@@ -605,13 +641,16 @@ public partial class MainWindow : Window
         {
             vm.ProbeActivate(reclaimedLocal);
             await vm.ProbeWaitReadyAsync(90000);
+            var sameId = vm.ProbeSessionIdOf(vm.ProbeActiveLocalId) == reclaimedId;
             Add($"[E1] rehydrated {vm.ProbeActiveSessionInfo()} " +
-                $"sameId={vm.ProbeSessionIdOf(vm.ProbeActiveLocalId) == reclaimedId} " +
-                $"want='{reclaimedId}' live={vm.ProbeLiveAgentCount}");
+                $"sameId={sameId} want='{reclaimedId}' live={vm.ProbeLiveAgentCount}");
+            Check("E1/rehydrate", sameId, $"sameId={sameId} want='{reclaimedId}'");
         }
         else
         {
+            // 无被回收运行时（仅当前会话且受保护）：不记通过数，避免恒真项虚增 assert total。
             Add("[E1] rehydrated <no-reclaimed-runtime>");
+            Add("[E1/rehydrate].assert.rehydrate skip no-reclaimed-runtime (active session protected)");
         }
 
         // ── S8 已移除：启动不再恢复上次会话 ——
@@ -621,6 +660,7 @@ public partial class MainWindow : Window
         Add($"[S8] summary='{vm.ProbeSaveActiveSummary()}'");
         // 字节租约随会话数增长：2 个会话应看到 bytes=64/256MiB（每会话 32MiB）。
         Add($"[S8] budget {vm.ProbeProcessBudget}");
+        Add($"[S9] checks pass={passed} fail={failed}");
 
         await ShotAsync(dir, "61-session-backlog");
         WriteProbe(dir, "61-session-backlog.probe.txt", lines);

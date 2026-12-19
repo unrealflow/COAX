@@ -18,8 +18,15 @@ public sealed record PrimaryTurnTrigger(string AgentText, int TurnId, string? Se
 public sealed class SessionRuntime
 {
     private readonly IUiDispatcher _ui;
-    /// <summary>本地标签 id（与 ACP 的 sessionId 分开：会话早期还没有 sessionId）。</summary>
+    /// <summary>工作区局部标签 id（与 ACP 的 sessionId 分开：会话早期还没有 sessionId；跨工作区可能重名）。</summary>
     public required string LocalId { get; init; }
+
+    /// <summary>
+    /// C-25：进程内唯一会话键（GUID 十六进制，不含 <c>:</c>，满足
+    /// <see cref="ReviewMessageIds.SessionOf"/> 的三段格式）。MemoryGuard 收尾、复核回路与
+    /// 用户消息 id 等跨工作区协调统一用它；<see cref="LocalId"/> 只作工作区局部显示 / 标签用途。
+    /// </summary>
+    public string SessionKey { get; } = Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// 创建这条会话的工作区状态。后台会话写盘台账、权限卡、历史回包、用量门控都按它找属主，
@@ -803,21 +810,41 @@ public sealed class SessionRuntime
     /// <summary>F7: true while the transcript is released and a wake reload is pending.</summary>
     public bool HibernationReleased { get; private set; }
 
+    /// <summary>休眠释放代次：重载成功（<see cref="MarkTranscriptRestored"/>）会让在途释放回调失效。</summary>
+    private long _hibernationGeneration;
+
+    /// <summary>正在重载被休眠释放的会话流（单飞；失败后复位允许重试）。</summary>
+    private readonly object _restoreGate = new();
+    private Task? _restoreTask;
+
     /// <summary>
     /// F7: drop every visible row (protection ignored) and release the collections.
     /// 历史只有 Grok 源文件这一份：不落第二份正文；唤醒时把游标放到当前文件尾，
     /// 「显示更早」从源文件重读被释放的那一页。
+    /// C-23：释放统一在 UI 线程同步完成；非 UI 线程的投递回调带代次校验，过期不清重载后的行。
     /// </summary>
     public void ReleaseTranscriptForHibernation()
     {
         if (HibernationReleased) return;
         HibernationReleased = true;
         HibernationReleasedRows = Rows.Count;
+        var generation = Interlocked.Increment(ref _hibernationGeneration);
         if (!_ui.CheckAccess())
         {
-            _ui.Post(ReleaseTranscriptCore, UiDispatchPriority.Background);
+            _ui.Post(() =>
+            {
+                if (generation != Volatile.Read(ref _hibernationGeneration) || !HibernationReleased) return;
+                ReleaseTranscriptCore();
+            }, UiDispatchPriority.Background);
             return;
         }
+        ReleaseTranscriptCore();
+    }
+
+    /// <summary>C-24：回收时释放行与显示窗口（复用休眠释放的集合收口），保留 TranscriptCursor 供恢复重载。</summary>
+    public void ReleaseTranscriptForReclaim()
+    {
+        Interlocked.Increment(ref _hibernationGeneration);
         ReleaseTranscriptCore();
     }
 
@@ -836,7 +863,53 @@ public sealed class SessionRuntime
     }
 
     /// <summary>F7: mark the run as reloaded; the stream fetches a page from the source file.</summary>
-    public void MarkTranscriptRestored() => HibernationReleased = false;
+    public void MarkTranscriptRestored()
+    {
+        // 让在途的释放回调过期：重载后的行不能被迟到的 Background 回调清掉。
+        Interlocked.Increment(ref _hibernationGeneration);
+        HibernationReleased = false;
+    }
+
+    /// <summary>
+    /// C-23：把休眠释放的会话流从源文件重载回来，成功后才 <see cref="MarkTranscriptRestored"/>；
+    /// 失败保留 <see cref="HibernationReleased"/> 供再次唤醒重试。并发调用共用同一任务。
+    /// </summary>
+    public Task EnsureTranscriptRestoredAsync(Func<Task>? reloadEarlier = null)
+    {
+        TaskCompletionSource<bool> owned;
+        lock (_restoreGate)
+        {
+            if (!HibernationReleased) return Task.CompletedTask;
+            if (_restoreTask is { } inflight) return inflight;
+            owned = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _restoreTask = owned.Task;
+        }
+        _ = RunTranscriptRestoreAsync(reloadEarlier, owned);
+        return owned.Task;
+    }
+
+    private async Task RunTranscriptRestoreAsync(Func<Task>? reloadEarlier, TaskCompletionSource<bool> owned)
+    {
+        var ok = false;
+        Exception? failure = null;
+        try
+        {
+            if (reloadEarlier is not null && HasTranscriptEarlier)
+                await reloadEarlier().ConfigureAwait(true);
+            MarkTranscriptRestored();
+            ok = true;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+        finally
+        {
+            lock (_restoreGate) _restoreTask = null;
+        }
+        if (failure is not null) owned.TrySetException(failure);
+        else owned.TrySetResult(ok);
+    }
 
     /// <summary>从渲染窗口摘一行：批行 / 截断组里的成员从容器里摘掉，散行直接删。</summary>
     private static void RemoveFromDisplay(ObservableCollection<TranscriptRow> display, TranscriptRow row)
@@ -1166,7 +1239,7 @@ public sealed class SessionRuntime
     /// </summary>
     public int TurnSeq { get; set; }
 
-    /// <summary>本次运行分配给宿主注入行的消息 id 序号（<c>h:{LocalId}:{seq}</c>）。</summary>
+    /// <summary>本次运行分配给宿主注入行的消息 id 序号（<c>h:{SessionKey}:{seq}</c>）。</summary>
     public int HostMessageSeq { get; set; }
 
     /// <summary>
@@ -1190,11 +1263,29 @@ public sealed class SessionRuntime
     /// <summary>客户端级进程配额租约；回收 / 关闭时释放（幂等）。</summary>
     public ProcessBudget.Lease? ProcessLease { get; set; }
 
+    private int _lifecycle;
+    private const int LifecycleLive = 0;
+    private const int LifecycleReclaiming = 1;
+    private const int LifecycleReclaimed = 2;
+
+    /// <summary>C-24：回收进行中（原子占位，阻止并发回收与发送 / 激活）。</summary>
+    public bool Reclaiming => Volatile.Read(ref _lifecycle) == LifecycleReclaiming;
+
     /// <summary>
     /// E1：空闲 / 超额回收后进程已退出，但会话项仍留在列表里。
     /// 再激活时按 <see cref="SessionId"/> 走 <c>session/load</c> 恢复，而不是丢掉用户的页签。
     /// </summary>
-    public bool Reclaimed { get; set; }
+    public bool Reclaimed => Volatile.Read(ref _lifecycle) == LifecycleReclaimed;
+
+    /// <summary>C-24：原子把会话从 Live 转为 Reclaiming；已在回收 / 已回收返回 false。</summary>
+    public bool TryBeginReclaim() =>
+        Interlocked.CompareExchange(ref _lifecycle, LifecycleReclaiming, LifecycleLive) == LifecycleLive;
+
+    /// <summary>回收完成：Reclaiming → Reclaimed。</summary>
+    public void CompleteReclaim() => Volatile.Write(ref _lifecycle, LifecycleReclaimed);
+
+    /// <summary>回收中止：Reclaiming → Live（异常回滚）。</summary>
+    public void CancelReclaim() => Interlocked.CompareExchange(ref _lifecycle, LifecycleLive, LifecycleReclaiming);
 
     /// <summary>正在按 session/load 恢复（防止重复激活起两个 agent）。</summary>
     public bool Rehydrating { get; set; }

@@ -53,10 +53,14 @@ public static class R2Scenario
             (message, _) => log.Add(message), root, root, () => null);
 
         var sends = new List<string>();
-        var target = new ReviewTarget("session-1", 3,
+        // C-25：两个工作区局部键同名的运行时，进程内唯一 SessionKey 互不相同。
+        var owner = new SessionRuntime { LocalId = "session-1" };
+        var other = new SessionRuntime { LocalId = "session-1" };
+        var target = new ReviewTarget(owner.SessionKey, 3,
             () => new ReviewSnapshot("(transcript)", "目标"),
             () => "目标",
-            text => { sends.Add(text); return Task.CompletedTask; });
+            text => { sends.Add(text); return Task.CompletedTask; },
+            LegacyKey: owner.LocalId);
 
         var armedReceipt = service.Arm(target);
         // Goal 回执读 Arm 的结果，不读 HasCarrier：没有 reviewer 载体也能武装（修 FAIL 回执）。
@@ -66,28 +70,28 @@ public static class R2Scenario
         Check(failures, "R2-ARM-STATE", service.Active && service.Snapshot().Phase == ReviewLoopPhase.Armed,
             service.Snapshot().Phase.ToString());
         Check(failures, "R2-TURN-NOT-YET",
-            !service.WantsTurnEnd("session-1", 3) && !service.WantsTurnEnd("session-1", 2),
+            !service.WantsTurnEnd(owner.SessionKey, 3) && !service.WantsTurnEnd(owner.SessionKey, 2),
             "武装时的回合与更早的回合都不应触发");
-        Check(failures, "R2-TURN-OTHER-SESSION", !service.WantsTurnEnd("session-2", 4),
+        Check(failures, "R2-TURN-OTHER-SESSION", !service.WantsTurnEnd(other.SessionKey, 4),
             "别的会话的回合结束不应触发本回路");
-        Check(failures, "R2-TURN-NEXT", service.WantsTurnEnd("session-1", 4), "武装后完成的回合应触发");
+        Check(failures, "R2-TURN-NEXT", service.WantsTurnEnd(owner.SessionKey, 4), "武装后完成的回合应触发");
 
-        var first = service.TryBeginTurn("session-1", 4);
-        var again = service.TryBeginTurn("session-1", 4);
+        var first = service.TryBeginTurn(owner.SessionKey, 4);
+        var again = service.TryBeginTurn(owner.SessionKey, 4);
         Check(failures, "R2-TURN-ONCE", first && !again, $"first={first} again={again}");
 
-        // 越权 / 键不匹配的中止不影响回路；键匹配才停。
+        // 越权 / 键不匹配的中止不影响回路；键匹配（含同名 LocalId 的另一运行时）才停。
         service.Stop("test-reset");
         service.Arm(target);
-        service.AbortIfSession("session-9", "无关会话");
+        service.AbortIfSession(other.SessionKey, "无关会话");
         var stillArmed = service.Active;
-        service.AbortIfSession("session-1", "会话已关闭");
+        service.AbortIfSession(owner.SessionKey, "会话已关闭");
         Check(failures, "R2-ABORT-BINDING", stillArmed && !service.Active,
             $"afterOther={stillArmed} afterOwn={service.Active}");
 
         // FAIL 返工投递：走目标自带的 Send（显式投递原会话，不经「当前会话」）。
         service.Arm(target);
-        service.TryBeginTurn("session-1", 5);
+        service.TryBeginTurn(owner.SessionKey, 5);
         Check(failures, "R2-SEND-TARGET", sends.Count == 0 && target.Send is not null,
             $"sends={sends.Count}（投递入口存在且未被提前调用）");
         service.Stop("done");

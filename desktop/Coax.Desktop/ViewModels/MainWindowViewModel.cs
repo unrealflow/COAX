@@ -346,6 +346,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     private Dictionary<string, ToolRow> _toolRows => RenderState?.ToolRows ?? EmptyToolRows;
     private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
+    private readonly HibernationService _hibernation;
+    private readonly Dictionary<string, string> _pendingHibernationDrafts = new(StringComparer.Ordinal);
+    private readonly object _hibernationRestoresGate = new();
+    private readonly Dictionary<string, Task<bool>> _hibernationRestores = new(StringComparer.Ordinal);
     private IUiTimer? _idleReclaimTimer;
     private IUiTimer? _rowStatsTimer;
     private readonly SharedConfig _autoContinueConfig = SharedConfig.AutoContinue;
@@ -547,7 +551,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         WorkspaceServiceFactory? workspaceServices = null,
         OrchestratorServiceFactory? orchestratorFactory = null,
         McpToolSurfaceFactory? mcpSurfaces = null,
-        WorkspaceRuntimeFactory? runtimeFactory = null)
+        WorkspaceRuntimeFactory? runtimeFactory = null,
+        HibernationService? hibernation = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
         _ui = ui ?? UiDefaults.Ui;
@@ -559,6 +564,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _orchestratorFactory = orchestratorFactory ?? new OrchestratorServiceFactory();
         _mcpSurfaces = mcpSurfaces ?? new McpToolSurfaceFactory();
         _runtimeFactory = runtimeFactory ?? new WorkspaceRuntimeFactory();
+        _hibernation = hibernation ?? new HibernationService();
         SessionHost = new SessionHostAdapter(this);
         Details = new DetailsTabsViewModel(this);
         Composer = new ComposerViewModel(this);
@@ -1326,7 +1332,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public IRelayCommand ReopenClosedTerminalCommand => Workbench.ReopenClosedTerminalCommand;
 
-    // ── F7 可恢复休眠 ──
+    // ── F7 可恢复休眠（C-23：实例状态、全驻留工作区释放、收尾后采样与唤醒校验） ──
 
     /// <summary>是否处于休眠态（只影响状态展示；会话与终端进程都不销毁）。</summary>
     [ObservableProperty]
@@ -1334,54 +1340,209 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>当前是否满足休眠候选（忙 / 空闲不足 / 内存不高都不算）。</summary>
     public HibernationCandidate HibernationCandidate =>
-        Services.HibernationService.Evaluate(IsBusy, _activeSession?.LastUsedAt ?? DateTimeOffset.MinValue);
+        _hibernation.Evaluate(IsBusy, _activeSession?.LastUsedAt ?? DateTimeOffset.MinValue);
 
-    /// <summary>手动休眠：记住活动会话与草稿，收一轮内存；F7 同时释放会话流行（源文件不动）。</summary>
+    /// <summary>
+    /// 手动休眠：记住活动会话与草稿，释放所有驻留工作区的会话流行（源文件不动），
+    /// 等 MemoryGuard 收尾完成后再采样「释放后内存」；读数为收尾后专用字节。
+    /// </summary>
     [RelayCommand]
-    private void Hibernate()
+    private async Task Hibernate()
     {
         if (Hibernating) return;
-        var snapshot = Services.HibernationService.Enter(_activeSession?.SessionId, InputText);
-        var released = 0;
-        foreach (var runtime in _state.Sessions)
+        if (!_ui.CheckAccess())
         {
-            runtime.ReleaseTranscriptForHibernation();
-            Stream.ForgetDisplaySnapshot(runtime);
-            released += runtime.HibernationReleasedRows;
+            await _ui.InvokeAsync((Func<Task>)Hibernate).ConfigureAwait(true);
+            return;
         }
-        Hibernating = true;
-        var afterMb = Services.MemoryGuard.PrivateMb;
-        AddAction($"已休眠：私有提交 {snapshot.PrivateMb} → {afterMb} MB，释放 {released} 行会话流",
-            "automation", "已进入休眠，唤醒可恢复会话流与草稿");
-        ShowToast($"已休眠（{snapshot.PrivateMb} → {afterMb} MB），唤醒后会重载会话流");
+        var runtimes = ResidentStates().SelectMany(state => state.Sessions).ToList();
+        var outcome = await HibernateRuntimesAsync(_hibernation, _activeSession?.SessionId, InputText,
+            runtimes, Stream.ForgetDisplaySnapshot, MemoryGuard.RequestFinishCollectAsync,
+            finishTimeoutMs: 5_000, onReleased: () => Hibernating = true).ConfigureAwait(true);
+        var note = outcome.FinishCollectCompleted ? "" : "（收尾超时，读数为收尾前）";
+        AddAction(
+            $"已休眠：私有提交 {outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB，释放 {outcome.ReleasedRows} 行会话流{note}",
+            "automation",
+            outcome.FinishCollectCompleted ? "已进入休眠，唤醒可恢复会话流与草稿" : "已进入休眠（收尾超时）");
+        ShowToast($"已休眠（{outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB）{note}，唤醒后会重载会话流");
     }
 
-    /// <summary>唤醒：从 Grok 源文件重载活动会话的会话流，并把休眠时的草稿放回空输入框。</summary>
+    internal sealed record HibernateOutcome(
+        HibernationSnapshot Snapshot, int ReleasedRows, long AfterMb, bool FinishCollectCompleted);
+
+    /// <summary>
+    /// C-23：休眠核心（命令与单测共用）。在 UI 线程同步释放每个运行时的行，再等待收尾完成采样；
+    /// 收尾超时保留收尾前读数并标记 <see cref="HibernateOutcome.FinishCollectCompleted"/> 为 false。
+    /// </summary>
+    internal static async Task<HibernateOutcome> HibernateRuntimesAsync(
+        HibernationService service,
+        string? activeSessionId,
+        string draft,
+        IReadOnlyList<SessionRuntime> runtimes,
+        Action<SessionRuntime> forgetDisplaySnapshot,
+        Func<int, Task<long>> finishCollectAsync,
+        int finishTimeoutMs = 5_000,
+        Action? onReleased = null)
+    {
+        var keys = runtimes.Select(runtime => runtime.SessionKey).Distinct(StringComparer.Ordinal).ToList();
+        var snapshot = service.Enter(activeSessionId, draft, keys);
+        var released = 0;
+        foreach (var runtime in runtimes)
+        {
+            runtime.ReleaseTranscriptForHibernation();
+            forgetDisplaySnapshot(runtime);
+            if (runtime.HibernationReleased) released += runtime.HibernationReleasedRows;
+        }
+        onReleased?.Invoke();
+        long afterMb;
+        var completed = true;
+        try
+        {
+            afterMb = await finishCollectAsync(finishTimeoutMs).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            completed = false;
+            afterMb = MemoryGuard.PrivateMb;
+            StartTrace.Mark($"hibernate.finish.timeout {ex.GetType().Name} {ex.Message}");
+        }
+        return new HibernateOutcome(snapshot, released, afterMb, completed);
+    }
+
+    /// <summary>唤醒：按休眠现场定位会话，成功重载后恢复会话流，并把草稿放回目标会话。</summary>
     [RelayCommand]
     private async Task WakeFromHibernation()
     {
-        var draft = await RestoreAfterHibernationAsync(_activeSession,
-            () => Stream.LoadEarlierCommand.ExecuteAsync(null));
-        Hibernating = false;
-        if (draft is { Length: > 0 } && InputText.Length == 0) InputText = draft;
-        AddAction("已唤醒：会话流已从源文件重载", "automation", "已从休眠唤醒");
+        var outcome = await WakeHibernatedAsync(new HibernationWakeContext
+        {
+            Service = _hibernation,
+            FindSession = FindResidentSessionById,
+            RestoreSession = async runtime =>
+            {
+                if (!await EnsureHibernatedRestoredAsync(runtime).ConfigureAwait(true))
+                    throw new InvalidOperationException("会话流重载失败");
+            },
+            ActiveSession = () => _activeSession,
+            CurrentInput = () => InputText,
+            ApplyInput = draft => InputText = draft,
+            StorePendingDraft = (runtime, draft) => _pendingHibernationDrafts[runtime.SessionKey] = draft,
+            SetHibernating = value => Hibernating = value,
+        }).ConfigureAwait(true);
+        if (outcome.Succeeded)
+        {
+            AddAction("已唤醒：会话流已从源文件重载", "automation", "已从休眠唤醒");
+            return;
+        }
+        if (!outcome.FoundTarget)
+        {
+            AddLog("唤醒跳过：" + (outcome.Error ?? "找不到休眠现场"), "automation");
+            ShowToast("唤醒跳过：找不到休眠时的会话");
+            return;
+        }
+        AddLog("唤醒失败：" + (outcome.Error ?? "未知错误") + "（可再次唤醒重试）", "automation");
+        ShowToast("唤醒失败，可再次唤醒重试");
+    }
+
+    internal sealed record HibernationWakeOutcome(
+        bool FoundTarget, bool Succeeded, HibernationSnapshot? Snapshot, string? Error);
+
+    /// <summary>C-23：唤醒命令的可测试上下文（定位 / 重载 / 前台判定 / 草稿落点 / Hibernating 复位）。</summary>
+    internal sealed class HibernationWakeContext
+    {
+        public required HibernationService Service { get; init; }
+        public required Func<string?, SessionRuntime?> FindSession { get; init; }
+        public required Func<SessionRuntime, Task> RestoreSession { get; init; }
+        public required Func<SessionRuntime?> ActiveSession { get; init; }
+        public required Func<string> CurrentInput { get; init; }
+        public required Action<string> ApplyInput { get; init; }
+        public required Action<SessionRuntime, string> StorePendingDraft { get; init; }
+        public required Action<bool> SetHibernating { get; init; }
     }
 
     /// <summary>
-    /// F7 唤醒的共享实现：命令与单测走同一条路径。取消休眠标记、放回草稿，
-    /// 并在会话流已被释放时通过 <paramref name="reloadEarlier"/> 从 Grok 源文件重载。
+    /// C-23：唤醒核心（命令与单测共用）。按快照 <see cref="HibernationSnapshot.ActiveSessionId"/> 定位并
+    /// 校验目标；重载成功后才完成唤醒并路由草稿；重载异常保留快照与 HibernationReleased 供再次唤醒；
+    /// <see cref="HibernationWakeContext.SetHibernating"/> 始终在 finally 复位。
     /// </summary>
-    internal static async Task<string?> RestoreAfterHibernationAsync(SessionRuntime? session,
-        Func<Task>? reloadEarlier)
+    internal static async Task<HibernationWakeOutcome> WakeHibernatedAsync(HibernationWakeContext context)
     {
-        var snapshot = HibernationService.Wake();
-        if (session is { HibernationReleased: true })
+        var snapshot = context.Service.Wake();
+        try
         {
-            session.MarkTranscriptRestored();
-            if (reloadEarlier is not null && session.HasTranscriptEarlier)
-                await reloadEarlier();
+            if (snapshot is null)
+                return new HibernationWakeOutcome(false, false, null, "没有休眠现场");
+            if (string.IsNullOrEmpty(snapshot.ActiveSessionId))
+            {
+                context.Service.CompleteWake(snapshot.Generation);
+                return new HibernationWakeOutcome(true, true, snapshot, null);
+            }
+            var target = context.FindSession(snapshot.ActiveSessionId);
+            if (target is null)
+            {
+                context.Service.CompleteWake(snapshot.Generation);
+                return new HibernationWakeOutcome(false, false, snapshot,
+                    "找不到休眠时的活动会话：" + snapshot.ActiveSessionId);
+            }
+            await context.RestoreSession(target).ConfigureAwait(true);
+            if (snapshot.Draft is { Length: > 0 } draft &&
+                !HibernationDraftRouting.TryApplyToActive(draft, target, context.ActiveSession(),
+                    context.CurrentInput(), context.ApplyInput))
+            {
+                context.StorePendingDraft(target, draft);
+            }
+            context.Service.CompleteWake(snapshot.Generation);
+            return new HibernationWakeOutcome(true, true, snapshot, null);
         }
-        return snapshot?.Draft;
+        catch (Exception ex)
+        {
+            return new HibernationWakeOutcome(true, false, snapshot, ex.Message);
+        }
+        finally
+        {
+            context.SetHibernating(false);
+        }
+    }
+
+    /// <summary>
+    /// C-23：把某个休眠释放的会话流从源文件重载回来（并发激活与唤醒共用一次重载任务）。
+    /// 失败返回 false 并保留 HibernationReleased，供再次激活 / 唤醒重试。
+    /// </summary>
+    private Task<bool> EnsureHibernatedRestoredAsync(SessionRuntime runtime)
+    {
+        if (!runtime.HibernationReleased) return Task.FromResult(true);
+        var key = runtime.SessionKey;
+        TaskCompletionSource<bool> owned;
+        lock (_hibernationRestoresGate)
+        {
+            if (_hibernationRestores.TryGetValue(key, out var inflight)) return inflight;
+            owned = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _hibernationRestores[key] = owned.Task;
+        }
+        _ = RunHibernationRestoreAsync(runtime, key, owned);
+        return owned.Task;
+    }
+
+    private async Task RunHibernationRestoreAsync(SessionRuntime runtime, string key, TaskCompletionSource<bool> owned)
+    {
+        var ok = false;
+        try
+        {
+            await runtime.EnsureTranscriptRestoredAsync(async () =>
+            {
+                if (!await Stream.LoadEarlierForAsync(runtime).ConfigureAwait(true))
+                    throw new InvalidOperationException("会话档案未返回可恢复的行");
+            }).ConfigureAwait(true);
+            ok = true;
+        }
+        catch (Exception ex)
+        {
+            AddLog($"会话流重载失败（{runtime.TrajectoryTitle}）：{ex.Message}", "agent");
+        }
+        finally
+        {
+            lock (_hibernationRestoresGate) _hibernationRestores.Remove(key);
+            owned.TrySetResult(ok);
+        }
     }
 
     public const int AgentRunsTabKindValue = DetailsTabsViewModel.AgentRunsTabIndex;

@@ -93,4 +93,23 @@ public sealed class B2cTaskRunnerTests : IDisposable
             await Task.Delay(20);
         Assert.Equal(0, CronPrecheck.OutstandingDrainsForTest);
     }
+
+    [Fact]
+    public void Cron_RunOptions_Use_Validation_Budget()
+    {
+        var validation = new ValidationSettings(true, "script", "", "echo hi", 12_345, 4096);
+        var env = new Dictionary<string, string> { ["A"] = "1" };
+        var options = AutomationService.BuildCronRunOptions(
+            validation, "job-1", 7, "primary text", "primaryOutput", env);
+        Assert.Equal(12_345, options.TimeoutMs);
+        Assert.Equal(4096, options.MaxLogBytes);
+        Assert.Equal("primary text", options.InputText);
+        Assert.Equal("job-1", options.InputLabel);
+        Assert.Equal("cron-job-1", options.LogLabel);
+        Assert.Equal("1", options.ExtraEnv!["A"]);
+
+        var literal = AutomationService.BuildCronRunOptions(
+            validation, "job-2", null, "primary", "literal", env);
+        Assert.Null(literal.InputText);
+    }
 }

@@ -1005,13 +1005,8 @@ public sealed class AutomationService : IAsyncDisposable
         };
         if (turnId is not null) env["CHATACP_TURN_ID"] = turnId.Value.ToString();
         AddShadowEnv(env);
-        var options = new TaskRunOptions(
-            TimeoutMs: ValidationSettings.Load().TimeoutMs,
-            MaxLogBytes: 0,
-            InputText: job.EffectiveInput == "primaryOutput" ? primaryText : null,
-            InputLabel: job.Id,
-            ExtraEnv: env,
-            LogLabel: "cron-" + job.Id);
+        var validation = ValidationSettings.Load();
+        var options = BuildCronRunOptions(validation, job.Id, turnId, primaryText, job.EffectiveInput, env);
 
         var started = Environment.TickCount64;
         async Task<TaskRunResult> RunTargetAsync() => hasTask
@@ -1064,6 +1059,25 @@ public sealed class AutomationService : IAsyncDisposable
         await DispatchCardAsync(job, ok ? FeishuCardStatus.Passed : FeishuCardStatus.Failed, body,
             result.LogPath, sessionId, turnId, result.DurationMs, agentName).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// C-09 残留：cron 执行预算与面板同源（<see cref="ValidationSettings.Load"/> 的 timeoutMs / maxLogBytes），
+    /// 避免 cron 路径显式传 0 后输出整份累积；<see cref="TaskRunOptions"/> 默认 0 的既有语义不变。
+    /// </summary>
+    internal static TaskRunOptions BuildCronRunOptions(
+        ValidationSettings validation,
+        string jobId,
+        int? turnId,
+        string? primaryText,
+        string jobInput,
+        IReadOnlyDictionary<string, string> env) =>
+        new(
+            TimeoutMs: validation.TimeoutMs,
+            MaxLogBytes: validation.MaxLogBytes,
+            InputText: jobInput == "primaryOutput" ? primaryText : null,
+            InputLabel: jobId,
+            ExtraEnv: env,
+            LogLabel: "cron-" + jobId);
 
     /// <summary>task 目标（tasks.json label）是否存在；查找口径与 <see cref="TaskRunner.RunAsync"/> 一致。</summary>
     private bool TaskTargetExists(string? label)

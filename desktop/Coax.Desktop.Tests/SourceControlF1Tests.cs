@@ -136,4 +136,30 @@ public sealed class SourceControlF1Tests
         }
         finally { Cleanup(dir); }
     }
+
+    [Fact]
+    public async Task RunResult_Preserves_Crlf_In_Diff_And_DraftPrompt()
+    {
+        var dir = NewRepo();
+        try
+        {
+            Git(dir, "config", "core.autocrlf", "false");
+            File.WriteAllText(Path.Combine(dir, "a.txt"), "one\r\ntwo\r\nthree\r\n");
+
+            var diff = SourceControlService.RunResult(dir, ["diff", "--no-color"], 10000);
+            Assert.True(diff.Ok, diff.Stderr);
+            Assert.Contains("+one\r\n", diff.Stdout, StringComparison.Ordinal);
+            Assert.Contains("+two\r\n", diff.Stdout, StringComparison.Ordinal);
+
+            var vm = new SourceControlViewModel(dir);
+            var prompts = new System.Collections.Generic.List<string>();
+            vm.AiDraftRequested += prompts.Add;
+            await vm.DraftCommitMessageCommand.ExecuteAsync(null);
+
+            var prompt = Assert.Single(prompts);
+            Assert.Contains("+one\r\n", prompt, StringComparison.Ordinal);
+            Assert.Contains("+two\r\n", prompt, StringComparison.Ordinal);
+        }
+        finally { Cleanup(dir); }
+    }
 }

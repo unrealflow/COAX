@@ -238,8 +238,8 @@ public static class TurnStopScenario
             runtime.AssistantRow?.FinalizeStreaming();
             runtime.Rows.Add(new UserRow(text,
                 messageId: isUserTurn
-                    ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
-                    : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq),
+                    ? ReviewMessageIds.ForUser(runtime.SessionKey, userTurnSeq)
+                    : ReviewMessageIds.ForHost(runtime.SessionKey, ++runtime.HostMessageSeq),
                 source: isUserTurn ? UserRowSource.User : UserRowSource.Host));
             runtime.UserRow = null;
             runtime.AssistantRow = null;

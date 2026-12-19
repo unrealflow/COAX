@@ -1034,8 +1034,8 @@ public partial class MainWindowViewModel
             // id 带会话标识：用户回合计号按会话自增，只用 u{seq} 会让不同会话的 u1 撞车。
             var isUserTurn = revisionEligible && userTurnSeq > 0;
             var messageId = isUserTurn
-                ? ReviewMessageIds.ForUser(runtime.LocalId, userTurnSeq)
-                : ReviewMessageIds.ForHost(runtime.LocalId, ++runtime.HostMessageSeq);
+                ? ReviewMessageIds.ForUser(runtime.SessionKey, userTurnSeq)
+                : ReviewMessageIds.ForHost(runtime.SessionKey, ++runtime.HostMessageSeq);
             var source = isUserTurn ? UserRowSource.User : UserRowSource.Host;
             // 只有活动会话的发送才收起当前浮层：后台会话（队列续跑 / 另一工作区）发出去的消息
             // 不该关掉用户正在看的命令面板。
