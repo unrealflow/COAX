@@ -28,7 +28,7 @@ public sealed class RowMemoryTests
 
     private const int TwoK = 2_000;
 
-    private static long BytesPerRow(Func<TranscriptRow> factory, int count = 64,
+    private long BytesPerRow(Func<TranscriptRow> factory, int count = 64,
         bool? expectSpilled = null, Action<TranscriptRow>? inspect = null)
     {
         // 热身：先构造并释放一条样本，触发惰性初始化 / JIT 与静态缓存。
@@ -40,51 +40,154 @@ public sealed class RowMemoryTests
         var samples = new List<long>(3);
         for (var sample = 0; sample < 3; sample++)
         {
-            var rows = new TranscriptRow[count];
-            var filesBefore = ToolOutputFiles();
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            var before = GC.GetTotalMemory(forceFullCollection: true);
-            for (var i = 0; i < count; i++) rows[i] = factory();
-            if (expectSpilled is { } expected)
-                Assert.Equal(expected, Assert.IsType<ToolRow>(rows[0]).OutputSpilled);
-            inspect?.Invoke(rows[0]);
-            // 落盘写线程在排队时持有全文：等本次新建文件写完且写任务结束再读数，
-            // 避免线程池调度慢时把待写字符串算进行成本（全量运行偶发越限的根因）。
-            if (rows.Any(row => row is ToolRow { OutputSpilled: true }))
+            // 同一窗口形状下连测两批同样数量的行：第一批给原始增量，第二批与第一批之差给边际斜率
+            // (Δ2n − Δn)/n。进程内其它线程 / 前序测试残留造成的常量偏移同时计入两个读数，在边际口径里抵消。
+            WaitForToolOutputWriters();
+            var before = MeasureRetained();
+            var (batchA, filesA) = BuildBatch(factory, count, expectSpilled, inspect, sample);
+            var mid = MeasureRetained();
+            var (batchB, filesB) = BuildBatch(factory, count, expectSpilled, null, sample);
+            var after = MeasureRetained();
+            var raw = (mid - before) / count;
+            var marginal = (after - mid) / count;
+            var tools = batchB.OfType<ToolRow>().ToArray();
+            if (tools.Length > 0)
             {
-                WaitForToolOutputWrites(filesBefore);
-                WaitForToolOutputStoreWrites(rows);
+                _output.WriteLine(
+                    $"  sample {sample}: raw={raw} B marginal={marginal} B " +
+                    $"spilled={tools.Count(t => t.OutputSpilled)} " +
+                    $"memChars={tools.Sum(t => (long)t.OutputMemoryChars)} " +
+                    $"rowPreviewChars={tools.Sum(t => (long)t.PreviewSourceChars)} " +
+                    $"storePreviewChars={tools.Sum(t => (long)t.FullOutputStoreForTest.PreviewSourceLength)} " +
+                    $"bodyChars={tools.Sum(t => (long)(t.OutputSection?.BodyLength ?? 0))}");
             }
-            var after = GC.GetTotalMemory(forceFullCollection: true);
-            GC.KeepAlive(rows);
-            // ToolRow 的落盘释放是后台任务：先等本用例新建的临时文件删完，避免下一样本混入写线程内存。
-            foreach (var row in rows) row?.Dispose();
-            WaitForToolOutputCleanup(filesBefore);
-            samples.Add((after - before) / count);
+            GC.KeepAlive(batchA);
+            GC.KeepAlive(batchB);
+            // ToolRow 的落盘释放是后台任务：先等两批新建的临时文件删完，避免下一样本混入写线程内存。
+            foreach (var row in batchA) row?.Dispose();
+            foreach (var row in batchB) row?.Dispose();
+            WaitForToolOutputCleanup(filesA);
+            WaitForToolOutputCleanup(filesB);
+            samples.Add(marginal);
         }
         samples.Sort();
         return samples[1];
     }
 
-    /// <summary>存活增量口径的稳健读数：三次完整回收取中位数，抵消后台线程在采样窗内的内存波动。</summary>
-    private static long MedianRetained(Func<object> create)
+    /// <summary>
+    /// 构造一批行并推进到确定终态：等落盘写任务与预览源加载落定，断言落盘行不再持有全文或第二份预览源。
+    /// </summary>
+    private (TranscriptRow[] Rows, HashSet<string> FilesBefore) BuildBatch(
+        Func<TranscriptRow> factory, int count, bool? expectSpilled, Action<TranscriptRow>? inspect, int sample)
     {
-        var samples = new List<long>(3);
-        for (var i = 0; i < 3; i++)
+        var filesBefore = ToolOutputFiles();
+        var rows = new TranscriptRow[count];
+        for (var i = 0; i < count; i++) rows[i] = factory();
+        inspect?.Invoke(rows[0]);
+        // 落盘写线程在排队时持有全文：等本次新建文件写完且写任务结束再读数，
+        // 避免线程池调度慢时把待写字符串算进行成本（全量运行偶发越限的根因）。
+        if (rows.Any(row => row is ToolRow { OutputSpilled: true }))
+            WaitForToolOutputWrites(filesBefore);
+        WaitForToolOutputStoreWrites(rows);
+        WaitForToolOutputWriters();
+        WaitForPreviewLoads(rows);
+        AssertToolFinalState(rows, expectSpilled);
+        return (rows, filesBefore);
+    }
+
+    /// <summary>
+    /// 收敛读数：反复完整回收直到连续两次读数相差 ≤ 512 B（最多 12 轮）。
+    /// 其它测试残留的后台任务可能在单次 GC 时短暂持有 / 释放对象，单点读数会偏出几百 KB；收敛读数等它落定。
+    /// 容差取 512 B：64 行小对象批量只有约 38 KB，4 KB 容差折算 64 B/行，与 10 % 上限余量同量级，会把空行用例推过线。
+    /// </summary>
+    private static long MeasureRetained()
+    {
+        var previous = long.MinValue;
+        var current = 0L;
+        for (var round = 0; round < 12; round++)
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            var before = GC.GetTotalMemory(forceFullCollection: true);
-            var obj = create();
-            var after = GC.GetTotalMemory(forceFullCollection: true);
-            GC.KeepAlive(obj);
-            samples.Add(after - before);
+            current = GC.GetTotalMemory(forceFullCollection: true);
+            if (previous != long.MinValue && Math.Abs(current - previous) <= 512) return current;
+            previous = current;
+            if (round > 0) System.Threading.Thread.Sleep(15);
+        }
+        return current;
+    }
+
+    /// <summary>
+    /// 存活增量口径的稳健读数：同一窗口连造 count 个实例（调用方保留引用，避免新旧替换抵消增量），
+    /// 取批量平均，三次取中位数。
+    /// </summary>
+    private static long MedianRetained(Func<object> create, int count = 16)
+    {
+        // 热身一条后释放，触发惰性初始化。
+        var warm = create();
+        GC.KeepAlive(warm);
+        warm = null;
+        MeasureRetained();
+
+        var samples = new List<long>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            WaitForToolOutputWriters();
+            var before = MeasureRetained();
+            var batch = new object[count];
+            for (var k = 0; k < count; k++) batch[k] = create();
+            var after = MeasureRetained();
+            samples.Add((after - before) / count);
+            GC.KeepAlive(batch);
         }
         samples.Sort();
         return samples[1];
+    }
+
+    /// <summary>等进程内所有 tool-output 写任务退出（写任务返回前仍持有全文与局部缓冲）。</summary>
+    private static void WaitForToolOutputWriters()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (ToolOutputStore.ActiveWritersForTest > 0)
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException(
+                    $"tool-output 写任务 30 s 未退出：{ToolOutputStore.ActiveWritersForTest}");
+            System.Threading.Thread.Sleep(5);
+        }
+    }
+
+    /// <summary>等本批 ToolRow 的后台预览源加载落定。</summary>
+    private static void WaitForPreviewLoads(IEnumerable<TranscriptRow> rows)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (rows.OfType<ToolRow>().Any(row => row.PreviewSourceLoadingForTest))
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("tool row 预览源加载 10 s 未结束");
+            System.Threading.Thread.Sleep(5);
+        }
+    }
+
+    /// <summary>测量前断言确定终态：落盘行只留内联正文与 store 预览源，不允许行 / 写任务再持一份副本。</summary>
+    private static void AssertToolFinalState(IReadOnlyList<TranscriptRow> rows, bool? expectSpilled)
+    {
+        var tools = rows.OfType<ToolRow>().ToArray();
+        if (tools.Length == 0) return;
+        if (expectSpilled is { } expected)
+            Assert.All(tools, tool => Assert.Equal(expected, tool.OutputSpilled));
+        var maxPreview = 2 * ToolOutputStore.PreviewSliceChars + ToolOutputStore.PreviewMarker.Length;
+        foreach (var tool in tools)
+        {
+            Assert.False(tool.PreviewSourceLoadingForTest);
+            Assert.Equal(0, tool.PreviewSourceChars);
+            var store = tool.FullOutputStoreForTest;
+            var pending = store.PendingWriteForTest;
+            Assert.True(pending is null || pending.IsCompleted, "落盘写任务未结束");
+            if (!tool.OutputSpilled) continue;
+            Assert.Equal(0, tool.OutputMemoryChars);
+            Assert.InRange(store.PreviewSourceLength, 1, maxPreview);
+        }
     }
 
     /// <summary>最多等 30 s，直到本批 ToolRow 的落盘写任务真正结束（写任务返回前仍持有全文）。</summary>
@@ -167,9 +270,9 @@ public sealed class RowMemoryTests
     }
 
     private long Report(string name, Func<TranscriptRow> factory, long ceiling,
-        bool? expectSpilled = null, Action<TranscriptRow>? inspect = null)
+        bool? expectSpilled = null, Action<TranscriptRow>? inspect = null, int count = 64)
     {
-        var bytes = BytesPerRow(factory, expectSpilled: expectSpilled, inspect: inspect);
+        var bytes = BytesPerRow(factory, count, expectSpilled, inspect);
         _output.WriteLine($"{name,-34} {bytes,8:N0} B");
         Assert.True(bytes > 0, $"{name} measured {bytes}");
         Assert.True(bytes <= ceiling, $"{name} = {bytes} B, ceiling {ceiling} B");
@@ -195,8 +298,8 @@ public sealed class RowMemoryTests
     [Fact]
     public void UserRow_TwoThousandChars()
     {
-        // 文本 2,000 字符占 4,000 B；余量是行对象与折叠预览。
-        Report("user 2K", () => new UserRow(Text(TwoK)), 4_950);
+        // 文本 2,000 字符占 4,000 B；余量是行对象与折叠预览。小行批量取 256 行摊薄固定测量噪声。
+        Report("user 2K", () => new UserRow(Text(TwoK)), 4_950, count: 256);
     }
 
     [Fact]
@@ -207,7 +310,7 @@ public sealed class RowMemoryTests
             var row = new ThoughtRow(Text(TwoK));
             row.MarkDone();
             return row;
-        }, 4_620);
+        }, 4_620, count: 256);
     }
 
     [Fact]
@@ -218,7 +321,7 @@ public sealed class RowMemoryTests
             var row = new AssistantRow(Text(TwoK));
             row.FinalizeStreaming();
             return row;
-        }, 4_620);
+        }, 4_620, count: 256);
     }
 
     [Fact]
@@ -229,7 +332,7 @@ public sealed class RowMemoryTests
             var row = new AssistantRow(DualSegment(TwoK));
             row.FinalizeStreaming();
             return row;
-        }, 4_620);
+        }, 4_620, count: 256);
     }
 
     private static ToolRow BuildTool(string full, int inlineChars, string? baseline)
@@ -251,13 +354,13 @@ public sealed class RowMemoryTests
     public void ToolRow_TwoThousandChars()
     {
         // 2 KB 正文 + 折叠预览（有界，PreviewText 需要）；M3 落地后实测 6.0 KB。
-        Report("tool 2K", () => BuildTool(Text(TwoK), 64_000, null), 6_730);
+        Report("tool 2K", () => BuildTool(Text(TwoK), 64_000, null), 6_730, count: 256);
     }
 
     [Fact]
     public void ToolRow_TwoThousandChars_WithBaseline()
     {
-        Report("tool 2K + baseline", () => BuildTool(Text(TwoK), 64_000, Text(TwoK, 'r')), 11_220);
+        Report("tool 2K + baseline", () => BuildTool(Text(TwoK), 64_000, Text(TwoK, 'r')), 11_220, count: 256);
     }
 
     [Fact]
@@ -306,8 +409,8 @@ public sealed class RowMemoryTests
             WaitForToolOutputCleanup(filesBefore);
         }
 
-        // 上限只容得下行对象，多一份 ≤64K 内联副本就会超。
-        Report("tool JSON 109K", () => BuildTool(json, 64_000, null), 2_215);
+        // 上限只容得下行对象，多一份 ≤64K 内联副本就会超。余量仅 3 %，批量放大到 256 行摊薄噪声。
+        Report("tool JSON 109K", () => BuildTool(json, 64_000, null), 2_215, count: 256);
     }
 
     [Fact]
@@ -360,11 +463,15 @@ public sealed class RowMemoryTests
         for (var i = 2_490; i < 2_510; i++) afterLines[i] = "row-" + i.ToString("D5") + new string('b', 32);
         var before = string.Join('\n', beforeLines) + "\n";
         var after = string.Join('\n', afterLines) + "\n";
-        Coax.Desktop.Services.ChangeEntry? entry = null;
-        var bytes = MedianRetained(() => entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after));
-        GC.KeepAlive(entry);
-        Assert.NotNull(entry);
-        _output.WriteLine($"change entry 200K edit {bytes,8:N0} B added={entry!.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        var entries = new List<Coax.Desktop.Services.ChangeEntry>();
+        var bytes = MedianRetained(() =>
+        {
+            var made = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
+            entries.Add(made);
+            return made;
+        });
+        var entry = entries[^1];
+        _output.WriteLine($"change entry 200K edit {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
         // before 由条目持有；这里只计 hunk 行结构与新增行文本。
         Assert.True(bytes <= 8_120, $"change entry = {bytes} B");
         Assert.Equal(20, entry.Added);
@@ -384,11 +491,15 @@ public sealed class RowMemoryTests
     {
         var before = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('a', 32))) + "\n";
         var after = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('b', 32))) + "\n";
-        Coax.Desktop.Services.ChangeEntry? entry = null;
-        var bytes = MedianRetained(() => entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after));
-        GC.KeepAlive(entry);
-        Assert.NotNull(entry);
-        _output.WriteLine($"change entry 200K rewrite {bytes,8:N0} B added={entry!.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        var entries = new List<Coax.Desktop.Services.ChangeEntry>();
+        var bytes = MedianRetained(() =>
+        {
+            var made = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
+            entries.Add(made);
+            return made;
+        }, count: 8);
+        var entry = entries[^1];
+        _output.WriteLine($"change entry 200K rewrite {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
         Assert.True(bytes <= 1_653_300, $"change entry = {bytes} B");
         Assert.Equal(
             Coax.Desktop.Services.ChangeEntry.SplitLines(after),
@@ -398,7 +509,7 @@ public sealed class RowMemoryTests
     [Fact]
     public void EmptyToolRow_BaseBytes()
     {
-        Report("tool empty", () => new ToolRow("call", "read", "read", "x"), 652);
+        Report("tool empty", () => new ToolRow("call", "read", "read", "x"), 652, count: 256);
     }
 }
 

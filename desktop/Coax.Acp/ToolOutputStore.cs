@@ -39,6 +39,11 @@ public sealed class ToolOutputStore : IDisposable
     private bool _writerRunning;
     private long _generation;
     private bool _disposed;
+    /// <summary>进程内正在跑的落盘写任务数（写任务返回前仍持有全文，供内存用例等待全部静默）。</summary>
+    private static int _activeWriters;
+
+    /// <summary>测试缝：进程内仍在运行的落盘写任务数。</summary>
+    internal static int ActiveWritersForTest => Volatile.Read(ref _activeWriters);
 
     /// <param name="memoryLimit">内存里直接持有的字符上限；更大时落盘。</param>
     /// <param name="directory">落盘目录；为空时用进程临时目录下的 <c>coax/tool-output</c>。</param>
@@ -190,6 +195,7 @@ public sealed class ToolOutputStore : IDisposable
             if (!_writerRunning)
             {
                 _writerRunning = true;
+                Interlocked.Increment(ref _activeWriters);
                 _ = Task.Run(DrainWritesAsync);
             }
         }
@@ -296,42 +302,49 @@ public sealed class ToolOutputStore : IDisposable
     /// </summary>
     private async Task DrainWritesAsync()
     {
-        while (true)
+        try
         {
-            (string Path, string Text, long Generation) write;
-            lock (_gate)
+            while (true)
             {
-                if (_queuedWrite is not { } queued)
-                {
-                    _writerRunning = false;
-                    var done = _drainTcs;
-                    _drainTcs = null;
-                    done?.TrySetResult();
-                    return;
-                }
-                _queuedWrite = null;
-                write = queued;
-            }
-
-            try
-            {
-                var dir = Path.GetDirectoryName(write.Path);
-                if (dir is { Length: > 0 }) Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(write.Path, write.Text, Utf8NoBom).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // 落盘失败时退回内存：仅当没有更新的写入覆盖它。
+                (string Path, string Text, long Generation) write;
                 lock (_gate)
                 {
-                    if (!_disposed && _generation == write.Generation)
+                    if (_queuedWrite is not { } queued)
                     {
-                        _memory = write.Text;
-                        if (ReferenceEquals(_path, write.Path)) _path = null;
+                        _writerRunning = false;
+                        var done = _drainTcs;
+                        _drainTcs = null;
+                        done?.TrySetResult();
+                        return;
                     }
+                    _queuedWrite = null;
+                    write = queued;
                 }
-                DeleteFile(write.Path);
+
+                try
+                {
+                    var dir = Path.GetDirectoryName(write.Path);
+                    if (dir is { Length: > 0 }) Directory.CreateDirectory(dir);
+                    await File.WriteAllTextAsync(write.Path, write.Text, Utf8NoBom).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // 落盘失败时退回内存：仅当没有更新的写入覆盖它。
+                    lock (_gate)
+                    {
+                        if (!_disposed && _generation == write.Generation)
+                        {
+                            _memory = write.Text;
+                            if (ReferenceEquals(_path, write.Path)) _path = null;
+                        }
+                    }
+                    DeleteFile(write.Path);
+                }
             }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeWriters);
         }
     }
 

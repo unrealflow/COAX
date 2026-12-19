@@ -193,6 +193,9 @@ public sealed class MarkdownParser
     /// <summary>末尾未封口段落（流式尾部）的起始行；没有则为 -1。</summary>
     public int TailParagraphStartLine { get; private set; } = -1;
 
+    /// <summary>末尾未封口表格（流式尾部）的起始行；没有则为 -1。</summary>
+    public int TailTableStartLine { get; private set; } = -1;
+
     public void Reset()
     {
         _blocks.Clear();
@@ -203,6 +206,7 @@ public sealed class MarkdownParser
         _mathStartLine = -1;
         _segmentStartLine = 0;
         TailParagraphStartLine = -1;
+        TailTableStartLine = -1;
     }
 
     /// <summary>丢掉起始行不小于 <paramref name="startLine"/> 的尾部块，并从干净状态重解析。</summary>
@@ -216,6 +220,7 @@ public sealed class MarkdownParser
         _mathStartLine = -1;
         _segmentStartLine = startLine;
         TailParagraphStartLine = -1;
+        TailTableStartLine = -1;
     }
 
     private void ClearBuffers()
@@ -388,9 +393,13 @@ public sealed class MarkdownParser
             _mathStartLine = -1;
         }
         var tail = _paragraph.Count > 0;
+        var tailTable = _table.Count > 0 && _tableStartLine >= 0;
+        var tailParagraphStart = _paragraphStartLine;
+        var tailTableStart = _tableStartLine;
         FlushParagraph();
         FlushTable();
-        TailParagraphStartLine = tail ? _paragraphStartLine : -1;
+        TailParagraphStartLine = tail ? tailParagraphStart : -1;
+        TailTableStartLine = tailTable ? tailTableStart : -1;
         _ = lines;
     }
 

@@ -1675,14 +1675,11 @@ public sealed class GrokSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// 压缩协议：把本地有界摘要交给 agent，请求它压缩模型侧上下文。
-    /// 这是 COAX 侧的 seam；agent 没有这个方法时返回 false，UI 只保留本地摘要态。
+    /// 压缩协议（C-27 P2）：把本地有界摘要交给 agent，请求它压缩模型侧上下文。
+    /// <see cref="GrokCompactOutcome.Unsupported"/> 表示终态不重试（会话未就绪 / client 已断 /
+    /// JSON-RPC -32601 method not found）；<see cref="GrokCompactOutcome.Failed"/> 表示超时、取消或
+    /// 其他瞬态错误，调用方按退避重试；<see cref="GrokCompactOutcome.Compacted"/> 表示 agent 已确认。
     /// 超时 8s：压缩失败不应拖住会话收尾。
-    /// </summary>
-    /// <summary>
-    /// Compact protocol seam (C-27 P2): hand the bounded local summary to the agent.
-    /// Unsupported covers a missing session / dead client / JSON-RPC -32601 (terminal, no retry);
-    /// Failed covers timeouts and other transient errors (caller backs off and retries).
     /// </summary>
     public async Task<GrokCompactOutcome> CompactAsync(string? summary, CancellationToken ct = default)
     {

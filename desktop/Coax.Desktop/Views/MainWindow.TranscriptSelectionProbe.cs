@@ -174,6 +174,12 @@ public partial class MainWindow
                     Reason: "no-block");
             if (block.TranslatePoint(default, this) is not { } origin)
                 return (Block: block, From: default(Point), To: default(Point), Reason: "no-origin");
+            // 自绘 MarkdownView 按控件宽度取 25% / 75% 时，短行（如用户消息「列出当前目录文件」）两端点
+            // 都会钳到行尾，命中同一字符得到空选区；按下 / 移动改落在块文本的实际矩形内。
+            if (block is MarkdownView view && view.GetBlockRect(0) is { Width: > 0, Height: > 0 } rect &&
+                _scroll.TranslatePoint(new Point(rect.X + rect.Width * 0.1, rect.Y + rect.Height * 0.5), this) is { } fromPoint &&
+                _scroll.TranslatePoint(new Point(rect.X + rect.Width * 0.75, rect.Y + rect.Height * 0.5), this) is { } toPoint)
+                return (Block: block, From: fromPoint, To: toPoint, Reason: "ok");
             var from = new Point(origin.X + block.Bounds.Width * 0.25, origin.Y + block.Bounds.Height * 0.5);
             var to = new Point(origin.X + block.Bounds.Width * 0.75, origin.Y + block.Bounds.Height * 0.5);
             return (Block: block, From: from, To: to, Reason: "ok");

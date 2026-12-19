@@ -1,4 +1,5 @@
 using Avalonia;
+using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Controls;
 
@@ -27,6 +28,15 @@ public interface ITranscriptTextTarget
 
     /// <summary>块在宿主坐标里的矩形（自动滚动 / 探针）。</summary>
     Rect? GetBlockRect(int blockIndex);
+}
+
+/// <summary>
+/// 可选的稳定身份来源：目标直接给出所属会话流行。拖选锚点被虚拟化回收后，
+/// 协调器按「行 / 块 / 字符」重建锚点，不依赖旧的块下标。
+/// </summary>
+internal interface ITranscriptRowOwner
+{
+    TranscriptRow? Row { get; }
 }
 
 /// <summary>宿主坐标里的一次文本命中：目标 + 块号 + 块内字符偏移。</summary>

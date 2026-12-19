@@ -742,19 +742,33 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>清空渲染窗口前统一释放批行：Reset / 重建直接丢集合，漏掉 Dispose 会留下事件订阅。</summary>
     private static void DisposeDisplayRows(IEnumerable<TranscriptRow> rows)
     {
-        foreach (var row in rows)
+        foreach (var row in rows) ReleaseDisplayRow(row, permanent: true);
+    }
+
+    /// <summary>
+    /// 渲染行离开显示窗口时的唯一释放口：
+    /// <paramref name="permanent"/> 为 true（Reset / 永久丢弃）连成员行一起 Dispose；
+    /// 为 false（随显示窗口转移）只解除旧组订阅——组内成员归 <see cref="SessionRuntime.Rows"/>，
+    /// 下一拍会被重新投影，截断组头清掉订阅与 Items / Lines 后由重建结果接管。
+    /// </summary>
+    private static void ReleaseDisplayRow(TranscriptRow row, bool permanent)
+    {
+        switch (row)
         {
-            // Reset / 重建是永久丢弃：批行要连成员工具行的图片一起释放（审计 D-14）。
-            switch (row)
-            {
-                case ToolBatchRow batch: batch.Discard(); break;
-                case TruncationRow truncation:
-                    foreach (var item in truncation.Items) item.Dispose();
-                    truncation.Detach();
-                    break;
-                case ThoughtRow thought: thought.Dispose(); break;
-                case ToolRow tool: tool.Dispose(); break;
-            }
+            case ToolBatchRow batch:
+                if (permanent) batch.Discard();
+                else batch.Dispose();
+                break;
+            case TruncationRow truncation:
+                if (permanent) foreach (var item in truncation.Items) item.Dispose();
+                truncation.Detach();
+                break;
+            case ThoughtRow thought when permanent:
+                thought.Dispose();
+                break;
+            case ToolRow tool when permanent:
+                tool.Dispose();
+                break;
         }
     }
 
@@ -867,17 +881,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             StartTrace.Mark($"replay.window start={start} rows={take} groups={groups.Count} chars={chars} " +
                             $"max={max} maxKind={maxKind}");
         }
-        foreach (var row in runtime.DisplayRows)
-        {
-            switch (row)
-            {
-                case ToolBatchRow batch: batch.Dispose(); break;
-                case TruncationRow truncation:
-                    foreach (var item in truncation.Items)
-                        (item as ToolBatchRow)?.Dispose();
-                    break;
-            }
-        }
+        foreach (var row in runtime.DisplayRows) ReleaseDisplayRow(row, permanent: false);
         runtime.DisplayRows.Clear();
         foreach (var row in groups) runtime.DisplayRows.Add(row);
         RefreshDisplaySnapshot(runtime);

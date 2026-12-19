@@ -88,6 +88,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private readonly List<double> _blockHeights = [];
 
     private string _builtText = "";
+    /// <summary>上一次规范化时的原始 Text（增量规范化据此只清洗新增后缀）。</summary>
+    private string _rawText = "";
+    /// <summary>上一次原始 Text 是否含 ESC：含 ESC 时后续追加一律整段清洗，避免未闭合转义跨片残留。</summary>
+    private bool _rawHasEscape;
+    /// <summary>本次 BuildEntries 中新旧表格配对映射（旧表实例 → 新表实例），供选区稳定标识重指向。</summary>
+    private readonly Dictionary<MdBlock, MdBlock> _blockRemap = new();
     private bool _parseComplete;
     private int _rebuildGeneration;
     private CancellationTokenSource? _parseCts;
@@ -373,6 +379,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             _selFocusBlock = a;
             _selFocusChar = Math.Min(anchor.CharIndex, _entries[a].Length);
         }
+        _selAnchorIdentity = IdentityFor(_entries[_selAnchorBlock], _selAnchorChar);
+        _selFocusIdentity = IdentityFor(_entries[_selFocusBlock], _selFocusChar);
         InvalidateVisual();
     }
 
@@ -389,6 +397,25 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _selFocusBlock = 0;
         _selAnchorChar = 0;
         _selFocusChar = 0;
+        _selAnchorIdentity = null;
+        _selFocusIdentity = null;
+    }
+
+    /// <summary>U-09 复查：自选路径写选区下标时同步记录稳定标识，正文重建后按标识校验而不是滞留旧下标。</summary>
+    private void SetSelfSelection(int anchorBlock, int anchorChar, int focusBlock, int focusChar)
+    {
+        if (anchorBlock < 0 || anchorBlock >= _entries.Count ||
+            focusBlock < 0 || focusBlock >= _entries.Count)
+        {
+            ResetSelectionState();
+            return;
+        }
+        _selAnchorBlock = anchorBlock;
+        _selAnchorChar = Math.Clamp(anchorChar, 0, _entries[anchorBlock].Length);
+        _selFocusBlock = focusBlock;
+        _selFocusChar = Math.Clamp(focusChar, 0, _entries[focusBlock].Length);
+        _selAnchorIdentity = IdentityFor(_entries[_selAnchorBlock], _selAnchorChar);
+        _selFocusIdentity = IdentityFor(_entries[_selFocusBlock], _selFocusChar);
     }
 
     public void SelectAll()
@@ -398,8 +425,83 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _selAnchorChar = 0;
         _selFocusBlock = _entries.Count - 1;
         _selFocusChar = _entries[^1].Length;
+        _selAnchorIdentity = IdentityFor(_entries[0], 0);
+        _selFocusIdentity = IdentityFor(_entries[^1], _selFocusChar);
         InvalidateVisual();
     }
+
+    /// <summary>
+    /// U-09：解析结果重建后用「块 + 行 / 列 + 字符」稳定标识校验选区，而不是无条件清空。
+    /// 两端仍是有效条目时保留选区并夹取字符偏移；单端失效裁到另一端；两端都失效才复位。
+    /// </summary>
+    private void ValidateSelection()
+    {
+        if (_selAnchorIdentity is not { } anchorId || _selFocusIdentity is not { } focusId)
+        {
+            // U-09 复查：没有稳定标识的下标状态（如旧自选路径遗留）无法校验，重建后一律复位。
+            if (_selAnchorBlock != 0 || _selFocusBlock != 0 || _selAnchorChar != 0 || _selFocusChar != 0)
+            {
+                ResetSelectionState();
+                InvalidateVisual();
+            }
+            return;
+        }
+        if (_entries.Count == 0)
+        {
+            ResetSelectionState();
+            InvalidateVisual();
+            return;
+        }
+        var anchorOk = TryResolveSelection(anchorId, out var ai, out var ac);
+        var focusOk = TryResolveSelection(focusId, out var fi, out var fc);
+        if (!anchorOk && !focusOk)
+        {
+            ResetSelectionState();
+            InvalidateVisual();
+            return;
+        }
+        if (!anchorOk)
+        {
+            ai = fi;
+            ac = fc;
+        }
+        if (!focusOk)
+        {
+            fi = ai;
+            fc = ac;
+        }
+        _selAnchorBlock = ai;
+        _selAnchorChar = ac;
+        _selFocusBlock = fi;
+        _selFocusChar = fc;
+        _selAnchorIdentity = IdentityFor(_entries[ai], ac);
+        _selFocusIdentity = IdentityFor(_entries[fi], fc);
+        InvalidateVisual();
+    }
+
+    private bool TryResolveSelection(SelectionAnchor identity, out int index, out int charIndex)
+    {
+        index = -1;
+        charIndex = 0;
+        var block = identity.Block;
+        if (_blockRemap.TryGetValue(block, out var mapped)) block = mapped;
+        if (!_blockIndices.ContainsKey(block)) return false;
+        SelectionEntry? entry;
+        if (identity.Row < 0)
+        {
+            if (!_entryByBlock.TryGetValue(block, out entry)) return false;
+        }
+        else if (!_entryByCell.TryGetValue((block, identity.Row, identity.Column), out entry))
+        {
+            return false;
+        }
+        if (!_entryIndex.TryGetValue(entry, out index)) return false;
+        charIndex = Math.Clamp(identity.CharIndex, 0, entry.Length);
+        return true;
+    }
+
+    private static SelectionAnchor IdentityFor(SelectionEntry entry, int charIndex) =>
+        new(entry.Block, entry.Row, entry.Column, charIndex);
 
     public string GetSelectedText()
     {
@@ -479,6 +581,57 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             return first != last || firstChar != lastChar;
         }
     }
+
+    // ─────────────────────────── 测试缝（U-09） ───────────────────────────
+
+    /// <summary>测试缝：当前解析后的块实例序列（顺序即块下标）。</summary>
+    internal IReadOnlyList<MdBlock> BlocksForTest => _parser.Blocks;
+
+    /// <summary>测试缝：按指定宽度走排版（与 MeasureOverride 同一路径，不需要已挂可视树）。</summary>
+    internal void MeasureForTest(double width) => MeasureMarkdown(new Size(width, double.PositiveInfinity));
+
+    /// <summary>测试缝：表格布局里的单元格 TextLayout 引用（行优先，含新增 / 变化行）。</summary>
+    internal IReadOnlyList<TextLayout> CellLayoutsForTest(MdBlock block)
+    {
+        if (!_layouts.TryGetValue(block, out var layout) || layout.Kind != BlockKind.Table) return [];
+        var result = new List<TextLayout>(layout.Cells.Count);
+        foreach (var cell in layout.Cells) result.Add(cell.Layout);
+        return result;
+    }
+
+    /// <summary>测试缝：表格布局里的单元格条目引用（核对前缀 SelectionEntry 复用）。</summary>
+    internal IReadOnlyList<object> CellEntriesForTest(MdBlock block)
+    {
+        if (!_layouts.TryGetValue(block, out var layout) || layout.Kind != BlockKind.Table) return [];
+        var result = new List<object>(layout.Cells.Count);
+        foreach (var cell in layout.Cells)
+        {
+            if (cell.Entry is { } entry) result.Add(entry);
+        }
+        return result;
+    }
+
+    /// <summary>测试缝：选区锚点稳定标识。</summary>
+    internal (MdBlock Block, int Row, int Column, int CharIndex)? AnchorIdentityForTest =>
+        _selAnchorIdentity is { } id ? (id.Block, id.Row, id.Column, id.CharIndex) : null;
+
+    /// <summary>测试缝：选区焦点稳定标识。</summary>
+    internal (MdBlock Block, int Row, int Column, int CharIndex)? FocusIdentityForTest =>
+        _selFocusIdentity is { } id ? (id.Block, id.Row, id.Column, id.CharIndex) : null;
+
+    /// <summary>测试缝：当前选区下标与字符偏移。</summary>
+    internal (int AnchorBlock, int AnchorChar, int FocusBlock, int FocusChar) SelectionIndicesForTest =>
+        (_selAnchorBlock, _selAnchorChar, _selFocusBlock, _selFocusChar);
+
+    /// <summary>测试缝：规范化后的已解析正文（不含挂起尾部）。</summary>
+    internal string BuiltTextForTest => _builtText;
+
+    /// <summary>测试缝：自选路径写选区（与按下 / 自拖共用同一入口）。</summary>
+    internal void SelfSelectForTest(int anchorBlock, int anchorChar, int focusBlock, int focusChar) =>
+        SetSelfSelection(anchorBlock, anchorChar, focusBlock, focusChar);
+
+    /// <summary>测试缝：双击词选路径。</summary>
+    internal void SelectWordAtForTest(int entryIndex, int character) => SelectWordAt(entryIndex, character);
 
     internal bool IsLinkHit(Point hostPoint)
     {
@@ -589,8 +742,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _plainText = "";
         _plainDirty = true;
         _entryCache.Clear();
+        _blockRemap.Clear();
         ResetSelectionState();
         _builtText = "";
+        _rawText = "";
+        _rawHasEscape = false;
     }
 
     private void OnThemeResourcesChanged()
@@ -645,24 +801,59 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _parseCts?.Dispose();
         _parseCts = new CancellationTokenSource();
         var token = _parseCts.Token;
-        var text = AnsiText.Strip(Text).Replace("\r\n", "\n").Replace('\r', '\n');
-        if (_parseComplete && string.Equals(text, _builtText, StringComparison.Ordinal)) return;
+        var raw = Text ?? "";
+        var previous = _builtText;
+        var oldLineCount = _lines.Count;
+        string text;
+        // 增量规范化（U-09）：只在已完成解析、新文本以上次原始文本为前缀、且新旧原始文本都不含
+        // ESC 时只清洗新增后缀并在 _lines 上增量追加；ANSI 在分片边界上可能不闭合（未闭合序列的
+        // 后半段不含 ESC），含 ESC 的正文一律整段清洗，避免残留 "[31m" 之类残串。
+        var incrementalText = _parseComplete && _rawText.Length > 0 &&
+                              raw.Length >= _rawText.Length &&
+                              raw.StartsWith(_rawText, StringComparison.Ordinal) &&
+                              !_rawHasEscape &&
+                              raw.IndexOf('\u001b', _rawText.Length) < 0;
+        if (incrementalText)
+        {
+            var suffix = NormalizeIncrementalSuffix(raw);
+            _rawText = raw;
+            if (suffix.Length == 0)
+            {
+                _parseComplete = true;
+                return;
+            }
+            text = string.Concat(previous, suffix);
+            AppendLines(suffix);
+        }
+        else
+        {
+            text = NormalizeFull(raw);
+            _rawText = raw;
+            _rawHasEscape = raw.IndexOf('\u001b') >= 0;
+            if (_parseComplete && string.Equals(text, _builtText, StringComparison.Ordinal)) return;
+            ReplaceLines(text);
+        }
         var wasComplete = _parseComplete;
         _parseComplete = false;
 
-        // PF4：流式尾部（未封口段落）增量更新。旧文本是新文本的前缀、旧文本没有以空行收尾时，
-        // 从上一拍尾部段落的起始行重解析；块对象身份与排版缓存保留前缀。
-        if (wasComplete && _parser.TailParagraphStartLine >= 0 &&
-            text.Length > _builtText.Length &&
-            text.StartsWith(_builtText, StringComparison.Ordinal) &&
-            !_builtText.EndsWith("\n\n", StringComparison.Ordinal))
+        // PF4：流式尾部（未封口段落 / 表格）增量更新。旧文本是新文本的前缀、旧文本没有以空行收尾时，
+        // 从上一拍尾部段落或表格的起始行重解析；块对象身份与排版缓存保留前缀。
+        var tailStartLine = _parser.TailParagraphStartLine >= 0
+            ? _parser.TailParagraphStartLine
+            : _parser.TailTableStartLine;
+        // 行尾单个换行会把末尾块在 ParseLines 的空行处冲刷出去（缓冲区已空、旧文本又不以空行收尾），
+        // 此时以末块起始行作为尾部重解析起点，流式按行追加仍走增量路径。
+        if (tailStartLine < 0 && _parser.Blocks.Count > 0)
+            tailStartLine = _parser.Blocks[^1].StartLine;
+        if (wasComplete && tailStartLine >= 0 &&
+            text.Length > previous.Length &&
+            text.StartsWith(previous, StringComparison.Ordinal) &&
+            !previous.EndsWith("\n\n", StringComparison.Ordinal))
         {
-            var startLine = _parser.TailParagraphStartLine;
-            ReplaceLines(text);
-            if (startLine < _lines.Count)
+            if (tailStartLine < _lines.Count)
             {
-                _parser.Rewind(startLine);
-                _parser.ParseLines(_lines, startLine, _lines.Count);
+                _parser.Rewind(tailStartLine);
+                _parser.ParseLines(_lines, tailStartLine, _lines.Count);
                 _parser.Finish(_lines);
                 AppendedParses++;
                 OnParsed(text, append: true);
@@ -671,14 +862,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
 
         // G3：流式正文只会在块封口后追加（旧文本是新文本的前缀、且旧文本以空行收尾）。
-        if (wasComplete && _builtText.Length > 0 &&
-            text.Length > _builtText.Length &&
-            text.StartsWith(_builtText, StringComparison.Ordinal) &&
-            _builtText.EndsWith("\n\n", StringComparison.Ordinal))
+        if (wasComplete && previous.Length > 0 &&
+            text.Length > previous.Length &&
+            text.StartsWith(previous, StringComparison.Ordinal) &&
+            previous.EndsWith("\n\n", StringComparison.Ordinal))
         {
-            var previousLines = _builtText.Split('\n').Length;
-            var addedLines = text[_builtText.Length..].Split('\n').Length;
-            ReplaceLines(text);
+            var previousLines = oldLineCount;
+            var addedLines = _lines.Count - oldLineCount + 1;
             AppendedParses++;
             var start = Math.Max(0, previousLines - 1);
             if (addedLines <= ProgressiveLineLimit)
@@ -699,7 +889,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _parser.Reset();
         ReplaceLines(text);
         ReleaseImagesForMissingBlocks(reset: true);
-        ClearSelection();
+        ValidateSelection(); // 解析前按旧条目先裁剪一次；OnParsed 在 BuildEntries 后按新条目再校验。
         if (_lines.Count <= FullParseLineLimit)
         {
             _parser.ParseLines(_lines, 0, _lines.Count);
@@ -710,6 +900,21 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         BuildProgressive(0, generation, token, text);
     }
 
+    /// <summary>
+    /// 增量路径：新增原始后缀做换行归一。上一片原始文本以 '\r' 结尾时，整段归一已把该 '\r'
+    /// 折成 '\n'；若新后缀以 '\n' 开头，二者构成跨片 CRLF，需要跳过这个 '\n' 才能与整段归一等价。
+    /// </summary>
+    private string NormalizeIncrementalSuffix(string raw)
+    {
+        var start = _rawText.Length;
+        if (_rawText.Length > 0 && _rawText[^1] == '\r' && start < raw.Length && raw[start] == '\n') start++;
+        return raw[start..].Replace("\r\n", "\n").Replace('\r', '\n');
+    }
+
+    /// <summary>整段清洗（首片 / 非追加 / 非前缀 / 含 ESC 的不安全边界）：ANSI 清洗 + 换行归一。</summary>
+    private static string NormalizeFull(string raw) =>
+        AnsiText.Strip(raw).Replace("\r\n", "\n").Replace('\r', '\n');
+
     private void ReplaceLines(string text)
     {
         _lines.Clear();
@@ -717,9 +922,33 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _builtText = text;
     }
 
+    /// <summary>把规范化后的新增后缀增量追加到 _lines（与整段 Split('\n') 等价），不重建未变行。</summary>
+    private void AppendLines(string suffix)
+    {
+        if (suffix.Length == 0) return;
+        _builtText = string.Concat(_builtText, suffix);
+        if (_lines.Count == 0)
+        {
+            _lines.AddRange(suffix.Split('\n'));
+            return;
+        }
+        var lineStart = 0;
+        for (var i = 0; i < suffix.Length; i++)
+        {
+            if (suffix[i] != '\n') continue;
+            var segment = suffix[lineStart..i];
+            if (lineStart == 0) _lines[^1] += segment;
+            else _lines.Add(segment);
+            lineStart = i + 1;
+        }
+        var tail = suffix[lineStart..];
+        if (lineStart == 0) _lines[^1] += tail;
+        else _lines.Add(tail);
+    }
+
     private void BuildProgressive(int start, int generation, CancellationToken ct, string text)
     {
-        ClearSelection();
+        ValidateSelection(); // 后台分片前按旧条目先裁剪；分片回调与 OnParsed 在 BuildEntries 后按新条目再校验。
         var index = start;
         UiWorkScheduler.Ui.Post(UiWorkTier.Background, () =>
         {
@@ -734,6 +963,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             while (index < _lines.Count &&
                    Stopwatch.GetElapsedTime(started).TotalMilliseconds < ProgressiveSliceMs);
             BuildEntries();
+            ValidateSelection();
             InvalidateMeasure();
             InvalidateVisual();
             if (index < _lines.Count) return false;
@@ -747,8 +977,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         _parseComplete = true;
         _builtText = text;
-        ClearSelection();
         BuildEntries(append);
+        ValidateSelection();
         ReleaseImagesForMissingBlocks(reset: false);
         _plainDirty = true;
         if (!append) _heights.Clear();
@@ -801,7 +1031,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private sealed class SelectionEntry(MdBlock block, int row, int column, InlineModel? model, string? code)
     {
-        public MdBlock Block { get; } = block;
+        public MdBlock Block { get; set; } = block;
         public int Row { get; } = row;
         public int Column { get; } = column;
         public InlineModel? Model { get; } = model;
@@ -873,9 +1103,29 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 reused.Add(reusable ? _models[block] : null);
             }
         }
+
+        // U-09 表格前缀复用：解析器每次 FlushTable 都新建 MdTable / MdTableRow，引用身份不等；
+        // 与上一次同位置的旧表按 (row, column) 逐格比对内容，一致的单元格复用旧模型与选区条目。
+        // 必须在清空 _models / _entries 前完成配对读取。
+        Dictionary<MdBlock, TableReuse>? tableReuse = null;
+        List<(TableReuse Reuse, MdTable NewTable)>? tablePairs = null;
+        if (append)
+        {
+            for (var i = 0; i < blocks.Count; i++)
+            {
+                if (blocks[i] is not MdTable newTable) continue;
+                if (i >= _builtBlocks.Count || _builtBlocks[i] is not MdTable oldTable) continue;
+                var reuse = BuildTableReuse(oldTable, newTable);
+                if (reuse is null) continue;
+                (tableReuse ??= [])[newTable] = reuse;
+                (tablePairs ??= []).Add((reuse, newTable));
+            }
+        }
+
         _entries.Clear();
         _models.Clear();
         _blockIndices.Clear();
+        _blockRemap.Clear();
         for (var i = 0; i < blocks.Count; i++) _blockIndices[blocks[i]] = i;
         // 追加时前缀块的模型与条目实例都不变：沿用旧条目，排版缓存里的 TextItem 才不会
         // 指向旧条目（否则只能整篇丢排版缓存，等于每片都把全部块重新整形一遍）。
@@ -920,14 +1170,23 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                     break;
                 case MdTable table:
                 {
+                    TableReuse? reuse = null;
+                    tableReuse?.TryGetValue(table, out reuse);
+                    if (reuse is not null) _blockRemap[reuse.OldTable] = table;
                     for (var r = 0; r < table.Rows.Count; r++)
                     {
                         var row = table.Rows[r];
                         for (var c = 0; c < row.Cells.Count; c++)
                         {
+                            if (reuse is not null && reuse.Cells.TryGetValue((r, c), out var oldCell))
+                            {
+                                oldCell.Entry.Block = table;
+                                _models[TableCellKey(table, r, c)] = oldCell.Model;
+                                _entries.Add(oldCell.Entry);
+                                continue;
+                            }
                             var model = BuildModel(row.Cells[c]);
-                            _models[TableCellKey(block, r, c)] = model;
-                            // 表格单元格每次重建模型与条目：丢掉这张表的排版缓存。
+                            _models[TableCellKey(table, r, c)] = model;
                             if (append) (recreated ??= []).Add(block);
                             _entries.Add(new SelectionEntry(block, r, c, model, null));
                         }
@@ -963,6 +1222,24 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
         if (append)
         {
+            // 表格可增量复用：旧表的 BlockLayout 迁到新表实例，前缀行 TextItem（含 TextLayout 引用）
+            // 原样保留，只重建尾部变化 / 新增行；无需让 recreated 丢掉整张表的排版缓存。
+            if (tablePairs is not null)
+            {
+                foreach (var (reuse, newTable) in tablePairs)
+                {
+                    var oldTable = reuse.OldTable;
+                    if (!_layouts.TryGetValue(oldTable, out var oldLayout) || oldLayout.Kind != BlockKind.Table ||
+                        oldTable.Columns != newTable.Columns)
+                        continue;
+                    _layouts.Remove(oldTable);
+                    _heights.Remove(oldTable);
+                    UpdateTableLayout(oldLayout, newTable, reuse.PrefixRows);
+                    _layouts[newTable] = oldLayout;
+                    _heights[newTable] = new HeightEntry(oldLayout.Width, oldLayout.Stamp, oldLayout.Height);
+                    recreated?.Remove(newTable);
+                }
+            }
             // 追加只失效「条目被换掉 / 已不存在」的块，前缀块的排版与高度全部保留。
             foreach (var block in _layouts.Keys.Where(b => !_blockIndices.ContainsKey(b) ||
                                                            (recreated?.Contains(b) ?? false)).ToList())
@@ -980,6 +1257,127 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             if (entry.Row < 0) _entryCache[entry.Block] = entry;
         _builtBlocks.Clear();
         _builtBlocks.AddRange(blocks);
+    }
+
+    private sealed class TableReuse(MdTable oldTable)
+    {
+        public MdTable OldTable { get; } = oldTable;
+        public Dictionary<(int Row, int Column), (InlineModel Model, SelectionEntry Entry)> Cells { get; } = new();
+        public int PrefixRows;
+    }
+
+    /// <summary>
+    /// 配对同位置的新旧表格：列数一致才可复用；按 (row, column) 比较单元格片段内容 / 样式 / 链接目标，
+    /// 一致的复用旧 InlineModel 与 SelectionEntry，并记录前缀未变行数供增量更新排版。
+    /// </summary>
+    private TableReuse? BuildTableReuse(MdTable oldTable, MdTable newTable)
+    {
+        if (oldTable.Columns != newTable.Columns) return null;
+        var columns = Math.Max(1, newTable.Columns);
+        var reuse = new TableReuse(oldTable);
+        var prefixOpen = true;
+        for (var r = 0; r < newTable.Rows.Count; r++)
+        {
+            var newRow = newTable.Rows[r];
+            var oldRow = r < oldTable.Rows.Count ? oldTable.Rows[r] : null;
+            var rowSame = oldRow is not null && oldRow.IsHeader == newRow.IsHeader &&
+                          oldRow.Cells.Count == newRow.Cells.Count;
+            for (var c = 0; c < newRow.Cells.Count && c < columns; c++)
+            {
+                var same = oldRow is not null && c < oldRow.Cells.Count && CellsEqual(oldRow.Cells[c], newRow.Cells[c]);
+                if (same &&
+                    _models.TryGetValue(TableCellKey(oldTable, r, c), out var model) &&
+                    _entryByCell.TryGetValue((oldTable, r, c), out var entry))
+                {
+                    reuse.Cells[(r, c)] = (model, entry);
+                }
+                else
+                {
+                    rowSame = false;
+                }
+            }
+            if (rowSame)
+            {
+                if (prefixOpen) reuse.PrefixRows++;
+            }
+            else
+            {
+                prefixOpen = false;
+            }
+        }
+        if (reuse.PrefixRows > oldTable.Rows.Count) reuse.PrefixRows = oldTable.Rows.Count;
+        return reuse;
+    }
+
+    private static bool CellsEqual(IReadOnlyList<MdInline> left, IReadOnlyList<MdInline> right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Count != right.Count) return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (a.Kind != b.Kind || a.Style != b.Style || a.IsFileRef != b.IsFileRef ||
+                !string.Equals(a.Target, b.Target, StringComparison.Ordinal) ||
+                !string.Equals(a.Text, b.Text, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 表格排版增量更新：保留前缀行已有的 TextItem / TextLayout 引用（只把 Block 重指向新表实例），
+    /// 从首个变化 / 新增行起重排尾部行并重算 RowTops / Height；列宽沿用旧布局（列数与宽度未变才走到这里）。
+    /// </summary>
+    private void UpdateTableLayout(BlockLayout layout, MdTable table, int prefixRows)
+    {
+        var columns = Math.Max(1, table.Columns);
+        var columnWidth = layout.ColumnWidths.Length > 0 ? layout.ColumnWidths[0] : 0;
+        if (columnWidth <= 0)
+        {
+            layout.Height = 0;
+            return;
+        }
+        var oldRowCount = layout.RowTops.Length;
+        var oldTops = layout.RowTops;
+        var oldHeight = layout.Height;
+        var keptRows = Math.Min(prefixRows, Math.Min(oldRowCount, table.Rows.Count));
+        var keepItems = keptRows * columns;
+        if (layout.Items.Count > keepItems) layout.Items.RemoveRange(keepItems, layout.Items.Count - keepItems);
+        if (layout.Cells.Count > keepItems) layout.Cells.RemoveRange(keepItems, layout.Cells.Count - keepItems);
+        for (var i = 0; i < layout.Items.Count; i++) layout.Items[i].Block = table;
+
+        var rowTops = new List<double>(table.Rows.Count);
+        for (var r = 0; r < keptRows; r++) rowTops.Add(oldTops[r]);
+        var y = keptRows == 0 ? 0d : keptRows < oldRowCount ? oldTops[keptRows] : oldHeight - 2;
+        var cellWidth = Math.Max(1, columnWidth - 16);
+        for (var r = keptRows; r < table.Rows.Count; r++)
+        {
+            var row = table.Rows[r];
+            var rowHeight = 24d;
+            for (var c = 0; c < columns; c++)
+            {
+                var model = _models[TableCellKey(table, r, c)];
+                var size = row.IsHeader ? _style.TableHead : _style.TableCell;
+                var weight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                var text = BuildTextLayout(model, cellWidth, size,
+                    new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN, TextWrapping.Wrap, _style.Fg);
+                var entry = EntryOf(table, r, c);
+                var item = new TextItem(table, text, entry)
+                {
+                    X = c * columnWidth + 8,
+                    Y = y + 5,
+                };
+                layout.Cells.Add(item);
+                layout.Items.Add(item);
+                rowHeight = Math.Max(rowHeight, text.Height + 10);
+            }
+            rowTops.Add(y);
+            y += rowHeight;
+        }
+        layout.RowTops = rowTops.ToArray();
+        layout.Height = y + 2;
+        layout.Block = table;
     }
 
     private static object TableCellKey(MdBlock block, int row, int column) => (block, row, column);
@@ -1031,10 +1429,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     // ─────────────────────────── 布局 ───────────────────────────
 
+    /// <summary>选区端点的稳定标识（块实例 + 表格行 / 列 + 字符偏移）：流式重建后按它校验范围。</summary>
+    private readonly record struct SelectionAnchor(MdBlock Block, int Row, int Column, int CharIndex);
+
     private int _selAnchorBlock;
     private int _selFocusBlock;
     private int _selAnchorChar;
     private int _selFocusChar;
+    private SelectionAnchor? _selAnchorIdentity;
+    private SelectionAnchor? _selFocusIdentity;
 
     private double BaseFontSize => FontSize > 0 ? FontSize : _style.Chat;
 
@@ -1199,7 +1602,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private sealed class BlockLayout(MdBlock block, BlockKind kind)
     {
-        public MdBlock Block { get; } = block;
+        public MdBlock Block { get; set; } = block;
         public BlockKind Kind { get; } = kind;
         public int Stamp;
         public long Used;
@@ -1247,7 +1650,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private sealed class TextItem(MdBlock block, TextLayout layout, SelectionEntry? entry)
     {
-        public MdBlock Block { get; } = block;
+        public MdBlock Block { get; set; } = block;
         public TextLayout Layout { get; } = layout;
         public SelectionEntry? Entry { get; } = entry;
         public double X;
@@ -2238,9 +2641,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (!TryHitEntry(local, out var entry, out var character)) return;
         if (e.ClickCount >= 3)
         {
-            _selAnchorBlock = _selFocusBlock = entry;
-            _selAnchorChar = 0;
-            _selFocusChar = GetBlockLength(entry);
+            SetSelfSelection(entry, 0, entry, GetBlockLength(entry));
         }
         else if (e.ClickCount == 2)
         {
@@ -2248,8 +2649,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
         else
         {
-            _selAnchorBlock = _selFocusBlock = entry;
-            _selAnchorChar = _selFocusChar = character;
+            SetSelfSelection(entry, character, entry, character);
         }
         _selfDragging = true;
         _selfPointer = e.Pointer;
@@ -2269,9 +2669,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var end = index;
         while (end < text.Length && IsWordChar(text[end])) end++;
         if (start == end && end < text.Length) end++;
-        _selAnchorBlock = _selFocusBlock = entryIndex;
-        _selAnchorChar = start;
-        _selFocusChar = end;
+        SetSelfSelection(entryIndex, start, entryIndex, end);
     }
 
     private static bool IsWordChar(char c) =>
@@ -2299,7 +2697,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             if (TryHitEntry(local, out var entry, out var character))
             {
                 _selFocusBlock = entry;
-                _selFocusChar = character;
+                _selFocusChar = Math.Clamp(character, 0, _entries[entry].Length);
+                _selFocusIdentity = IdentityFor(_entries[_selFocusBlock], _selFocusChar);
                 InvalidateVisual();
             }
             e.Handled = true;

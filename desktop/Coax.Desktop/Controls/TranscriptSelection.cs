@@ -31,9 +31,15 @@ public sealed class TranscriptSelection
     private readonly ScrollViewer _host;
     private readonly DispatcherTimer _edgeTimer;
     private readonly List<ITranscriptTextTarget> _targets = [];
+    private readonly Dictionary<ITranscriptTextTarget, int> _targetIndex = new();
     private readonly Dictionary<SelectableTextBlock, SelectableTextTarget> _adapters = new();
+    private readonly HashSet<ITranscriptTextTarget> _appliedWhole = [];
+    private readonly Dictionary<ITranscriptTextTarget, (TextTargetHit Anchor, TextTargetHit Focus)> _appliedBoundary = new();
     private TextTargetHit? _anchor;
     private TextTargetHit? _focus;
+    private AnchorIdentity? _anchorIdentity;
+    private int _anchorLastIndex = -1;
+    private bool _applied;
     private Point _lastPoint;
     private Point _pressedAt;
     private double _edgeDelta;
@@ -41,6 +47,16 @@ public sealed class TranscriptSelection
     private bool _moved;
     private IPointer? _pointer;
     private TranscriptRow? _menuRow;
+    private int _collectCount;
+    private TranscriptVirtualizingPanel? _panel;
+    private bool _panelProbed;
+    private (int First, int Last) _realizedRange = (-1, -1);
+    private List<ScrollBar>? _scrollBars;
+    private (int First, int Last)? _testRealized;
+    private Func<IReadOnlyList<ITranscriptTextTarget>>? _testTargetSource;
+
+    /// <summary>锚点的稳定标识：行 + 块号 + 块内字符偏移（目标被虚拟化回收后据此恢复）。</summary>
+    private readonly record struct AnchorIdentity(TranscriptRow Row, int BlockIndex, int CharIndex);
 
     /// <summary>X-04：右键菜单请求折叠 / 展开命中的行（窗口侧据此更新折叠目标并切换）。</summary>
     public event Action<TranscriptRow?>? FoldRowRequested;
@@ -48,7 +64,7 @@ public sealed class TranscriptSelection
     /// <summary>X-04：右键菜单请求切换命中助手行的原始 Markdown。</summary>
     public event Action<AssistantRow?>? RawRowRequested;
 
-    private TranscriptSelection(ScrollViewer host)
+    private TranscriptSelection(ScrollViewer host, bool buildMenu)
     {
         _host = host;
         host.Focusable = true;
@@ -58,15 +74,47 @@ public sealed class TranscriptSelection
         host.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         host.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         host.AddHandler(InputElement.PointerCaptureLostEvent, (_, _) => EndDrag(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        host.DetachedFromVisualTree += (_, _) => Release();
+        host.AttachedToVisualTree += (_, _) => ResetVisualCaches();
         host.KeyDown += OnKeyDown;
 
         _edgeTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Input, OnEdgeTick);
-        host.ContextMenu = BuildMenu();
+        if (buildMenu) host.ContextMenu = BuildMenu();
+    }
+
+    /// <summary>宿主离开可视树：结束拖拽并清空目标 / 适配器缓存，绑定控件生命周期。</summary>
+    private void Release()
+    {
+        EndDrag();
+        _targets.Clear();
+        _targetIndex.Clear();
+        _adapters.Clear();
+        _anchor = null;
+        _focus = null;
+        _anchorIdentity = null;
+        _anchorLastIndex = -1;
+        _applied = false;
+        _appliedWhole.Clear();
+        _appliedBoundary.Clear();
+        _scrollBars = null;
+        _panel = null;
+        _panelProbed = false;
+        _realizedRange = (-1, -1);
+    }
+
+    private void ResetVisualCaches()
+    {
+        _scrollBars = null;
+        _panel = null;
+        _panelProbed = false;
     }
 
     /// <summary>挂到会话流宿主；同一宿主重复调用返回同一实例。</summary>
     public static TranscriptSelection Attach(ScrollViewer host) =>
-        Attached.GetValue(host, h => new TranscriptSelection(h));
+        Attached.GetValue(host, h => new TranscriptSelection(h, buildMenu: true));
+
+    /// <summary>测试缝：跳过右键菜单构建（测试进程无 Avalonia UI 线程时菜单项集合会校验线程归属）。</summary>
+    internal static TranscriptSelection AttachForTest(ScrollViewer host) => new(host, buildMenu: false);
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, TranscriptSelection>
         Attached = new();
@@ -121,8 +169,15 @@ public sealed class TranscriptSelection
     {
         CollectTargets();
         foreach (var target in _targets) target.ClearSelection();
+        foreach (var target in _appliedBoundary.Keys) target.ClearSelection();
+        foreach (var target in _appliedWhole) target.ClearSelection();
         _anchor = null;
         _focus = null;
+        _anchorIdentity = null;
+        _anchorLastIndex = -1;
+        _applied = false;
+        _appliedWhole.Clear();
+        _appliedBoundary.Clear();
     }
 
     /// <summary>复制当前选区；没有选区时返回 false。</summary>
@@ -147,8 +202,14 @@ public sealed class TranscriptSelection
     {
         CollectTargets();
         if (_targets.Count == 0) return;
+        foreach (var target in _appliedBoundary.Keys) target.ClearSelection();
+        foreach (var target in _appliedWhole) target.ClearSelection();
         foreach (var target in _targets) target.SelectAll();
-        _anchor = new TextTargetHit(_targets[0], 0, 0);
+        _applied = true;
+        _appliedWhole.Clear();
+        _appliedBoundary.Clear();
+        foreach (var target in _targets) _appliedWhole.Add(target);
+        CaptureAnchor(new TextTargetHit(_targets[0], 0, 0));
         var last = _targets[^1];
         _focus = new TextTargetHit(last, Math.Max(0, last.BlockCount - 1), last.GetBlockLength(Math.Max(0, last.BlockCount - 1)));
         _host.Focus();
@@ -174,7 +235,8 @@ public sealed class TranscriptSelection
     {
         CollectTargets();
         if (HitAt(from) is not { } a || HitAt(to) is not { } b) return false;
-        _anchor = a;
+        ResetAppliedRange();
+        CaptureAnchor(a);
         _focus = b;
         Apply(a, b);
         return true;
@@ -244,7 +306,7 @@ public sealed class TranscriptSelection
         }
 
         if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _anchor is { } anchor &&
-            _targets.Contains(anchor.Target))
+            _targetIndex.ContainsKey(anchor.Target))
         {
             _focus = target;
             Apply(anchor, target);
@@ -252,7 +314,7 @@ public sealed class TranscriptSelection
         else
         {
             Clear();
-            _anchor = target;
+            CaptureAnchor(target);
             _focus = target;
             Apply(target, target);
         }
@@ -269,7 +331,9 @@ public sealed class TranscriptSelection
     private bool IsScrollBarHit(Visual? source, Point hostPoint)
     {
         if (FindAncestor<ScrollBar>(source) is not null) return true;
-        foreach (var bar in _host.GetVisualDescendants().OfType<ScrollBar>())
+        // 缓存宿主里的滚动条引用（含行内嵌套滚动条），按下时不再全树 OfType<ScrollBar> 扫描。
+        var bars = _scrollBars ??= _host.GetVisualDescendants().OfType<ScrollBar>().ToList();
+        foreach (var bar in bars)
         {
             if (!bar.IsEffectivelyVisible || bar.Bounds.Width <= 0 || bar.Bounds.Height <= 0) continue;
             if (bar.TranslatePoint(new Point(0, 0), _host) is not { } origin) continue;
@@ -289,6 +353,8 @@ public sealed class TranscriptSelection
             PointerSelecting = true;
         }
 
+        // realized 区间未变时复用拖拽开始时采集的目标；变化时才增量重采。
+        EnsureTargets();
         var hit = HitAt(position);
         if (hit is not { } target) return;
         _focus = target;
@@ -339,17 +405,35 @@ public sealed class TranscriptSelection
             return;
         }
         _host.Offset = new Vector(offset.X, target);
+        EnsureTargets();
         if (HitAt(_lastPoint) is { } hit)
         {
             _focus = hit;
             Apply(anchor, hit);
-        }    }
+        }
+    }
 
     // ─────────────────────────── 选区换算 ───────────────────────────
 
+    /// <summary>
+    /// 全量采集当前可见目标（按下 / 探针 / 全选共用）：扫描宿主可视树，重建顺序索引，
+    /// 并对账 _adapters 只保留仍在树上的 SelectableTextBlock 适配器。
+    /// </summary>
     private void CollectTargets()
     {
+        _collectCount++;
         _targets.Clear();
+        _targetIndex.Clear();
+        if (_testTargetSource is { } testSource)
+        {
+            foreach (var target in testSource()) _targets.Add(target);
+            RebuildTargetIndex();
+            _realizedRange = CurrentRealizedRange() ?? (-1, -1);
+            _adapters.Clear();
+            return;
+        }
+
+        HashSet<SelectableTextBlock>? currentBlocks = null;
         foreach (var visual in _host.GetVisualDescendants())
         {
             if (visual is MarkdownView view)
@@ -366,9 +450,55 @@ public sealed class TranscriptSelection
                     adapter = new SelectableTextTarget(text, _host);
                     _adapters[text] = adapter;
                 }
+                (currentBlocks ??= []).Add(text);
                 _targets.Add(adapter);
             }
         }
+        RebuildTargetIndex();
+        _realizedRange = CurrentRealizedRange() ?? (-1, -1);
+        PruneAdapters(currentBlocks);
+    }
+
+    /// <summary>拖拽过程中的轻量对账：realized 区间变化时才重新采集，未变化直接复用。</summary>
+    private void EnsureTargets()
+    {
+        var range = CurrentRealizedRange();
+        if (range is null) return;
+        if (_targets.Count > 0 && range.Value == _realizedRange) return;
+        CollectTargets();
+    }
+
+    private (int First, int Last)? CurrentRealizedRange()
+    {
+        if (_testRealized is { } test) return test;
+        if (!_panelProbed)
+        {
+            _panel = _host.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+            _panelProbed = true;
+        }
+        if (_panel is not { } panel) return null;
+        return (panel.FirstRealizedIndex, panel.LastRealizedIndex);
+    }
+
+    private void RebuildTargetIndex()
+    {
+        for (var i = 0; i < _targets.Count; i++) _targetIndex[_targets[i]] = i;
+    }
+
+    /// <summary>对账适配器表：只保留当前仍被采集的 SelectableTextBlock，旧控件随生命周期回收。</summary>
+    private void PruneAdapters(HashSet<SelectableTextBlock>? current)
+    {
+        if (_adapters.Count == 0) return;
+        if (current is null || current.Count == 0)
+        {
+            _adapters.Clear();
+            return;
+        }
+        List<SelectableTextBlock>? stale = null;
+        foreach (var block in _adapters.Keys)
+            if (!current.Contains(block)) (stale ??= []).Add(block);
+        if (stale is null) return;
+        foreach (var block in stale) _adapters.Remove(block);
     }
 
     private static bool IsVisible(Control control) =>
@@ -392,32 +522,158 @@ public sealed class TranscriptSelection
         return best;
     }
 
-    /// <summary>按首尾目标落选区，中间目标整块选中。</summary>
+    /// <summary>按首尾目标落选区，中间目标整块选中；增量更新只触碰离开 / 新进 / 命中变化的目标。</summary>
     private void Apply(TextTargetHit a, TextTargetHit b)
     {
-        CollectTargets();
-        var ia = _targets.IndexOf(a.Target);
-        var ib = _targets.IndexOf(b.Target);
-        if (ia < 0 || ib < 0) return;
-        foreach (var target in _targets) target.ClearSelection();
+        EnsureTargets();
+        if (_targets.Count == 0) return;
 
-        if (ia == ib)
+        // 锚点目标被虚拟化回收时按「行 / 块 / 字符」稳定标识恢复，拖拽可继续扩展。
+        if (!_targetIndex.ContainsKey(a.Target))
         {
-            a.Target.ApplySelection(a, b);
+            if (!TryRecoverAnchor(b.Target, out var recovered)) return;
+            a = recovered;
+        }
+        if (!_targetIndex.TryGetValue(a.Target, out var ia)) return;
+        if (!_targetIndex.TryGetValue(b.Target, out var ib)) return;
+        _anchorLastIndex = ia;
+
+        var first = ia <= ib ? a : b;
+        var last = ia <= ib ? b : a;
+        var lo = Math.Min(ia, ib);
+        var hi = Math.Max(ia, ib);
+        var firstTarget = _targets[lo];
+        var lastTarget = _targets[hi];
+
+        var nextBoundary = new Dictionary<ITranscriptTextTarget, (TextTargetHit Anchor, TextTargetHit Focus)>(2);
+        if (lo == hi)
+        {
+            nextBoundary[firstTarget] = (first, last);
+        }
+        else
+        {
+            nextBoundary[firstTarget] = (first, EndHit(firstTarget));
+            nextBoundary[lastTarget] = (StartHit(lastTarget), last);
+        }
+        HashSet<ITranscriptTextTarget>? nextWhole = null;
+        if (hi - lo > 1)
+        {
+            nextWhole = new HashSet<ITranscriptTextTarget>();
+            for (var i = lo + 1; i < hi; i++) nextWhole.Add(_targets[i]);
+        }
+
+        if (!_applied)
+        {
+            // 首次 / 词选 / 整块 / 探针：全清（含已离开目标列表的旧目标）后再落选。
+            foreach (var target in _appliedBoundary.Keys) target.ClearSelection();
+            foreach (var target in _appliedWhole) target.ClearSelection();
+            foreach (var target in _targets) target.ClearSelection();
+            _appliedWhole.Clear();
+            _appliedBoundary.Clear();
+            _applied = true;
+            foreach (var pair in nextBoundary) pair.Key.ApplySelection(pair.Value.Anchor, pair.Value.Focus);
+            if (nextWhole is not null)
+            {
+                foreach (var target in nextWhole)
+                {
+                    target.SelectAll();
+                    _appliedWhole.Add(target);
+                }
+            }
+            foreach (var pair in nextBoundary) _appliedBoundary[pair.Key] = pair.Value;
             return;
         }
 
-        var first = ia < ib ? a : b;
-        var last = ia < ib ? b : a;
-        var firstLastBlock = Math.Max(0, first.Target.BlockCount - 1);
-        first.Target.ApplySelection(first,
-            new TextTargetHit(first.Target, firstLastBlock, first.Target.GetBlockLength(firstLastBlock)));
-        last.Target.ApplySelection(new TextTargetHit(last.Target, 0, 0), last);
+        // 离开选区的旧目标清掉（目标已不在 _targets 里的也清）。
+        foreach (var pair in _appliedBoundary)
+            if (!nextBoundary.ContainsKey(pair.Key) && (nextWhole is null || !nextWhole.Contains(pair.Key)))
+                pair.Key.ClearSelection();
+        foreach (var target in _appliedWhole)
+            if (!nextBoundary.ContainsKey(target) && (nextWhole is null || !nextWhole.Contains(target)))
+                target.ClearSelection();
 
-        var from = Math.Min(ia, ib) + 1;
-        var to = Math.Max(ia, ib);
-        for (var i = from; i < to; i++) _targets[i].SelectAll();
+        // 首尾边界：新进入、由整块变边界或命中变化时才落 ApplySelection。
+        foreach (var pair in nextBoundary)
+        {
+            var target = pair.Key;
+            if (!_appliedBoundary.TryGetValue(target, out var previous) ||
+                !previous.Anchor.Equals(pair.Value.Anchor) ||
+                !previous.Focus.Equals(pair.Value.Focus))
+            {
+                target.ApplySelection(pair.Value.Anchor, pair.Value.Focus);
+            }
+        }
+
+        // 中间目标：新进入或由边界变整块时 SelectAll，原本就是整块的保持不动。
+        if (nextWhole is not null)
+        {
+            foreach (var target in nextWhole)
+            {
+                if (!_appliedWhole.Contains(target) || _appliedBoundary.ContainsKey(target))
+                    target.SelectAll();
+            }
+        }
+
+        _appliedBoundary.Clear();
+        foreach (var pair in nextBoundary) _appliedBoundary[pair.Key] = pair.Value;
+        _appliedWhole.Clear();
+        if (nextWhole is not null) foreach (var target in nextWhole) _appliedWhole.Add(target);
     }
+
+    private static TextTargetHit StartHit(ITranscriptTextTarget target) => new(target, 0, 0);
+
+    private static TextTargetHit EndHit(ITranscriptTextTarget target)
+    {
+        var block = Math.Max(0, target.BlockCount - 1);
+        return new TextTargetHit(target, block, target.GetBlockLength(block));
+    }
+
+    /// <summary>锚点目标不在当前 realized 集合时恢复：先按行匹配，行也不在则夹到首 / 尾目标。</summary>
+    private bool TryRecoverAnchor(ITranscriptTextTarget focusTarget, out TextTargetHit recovered)
+    {
+        recovered = default;
+        if (_anchorIdentity is not { } id) return false;
+        for (var i = 0; i < _targets.Count; i++)
+        {
+            var candidate = _targets[i];
+            if (RowOf(candidate) is not { } row || !ReferenceEquals(row, id.Row)) continue;
+            var block = Math.Clamp(id.BlockIndex, 0, Math.Max(0, candidate.BlockCount - 1));
+            var ch = Math.Clamp(id.CharIndex, 0, candidate.GetBlockLength(block));
+            recovered = new TextTargetHit(candidate, block, ch);
+            _anchor = recovered;
+            return true;
+        }
+        if (_targets.Count == 0) return false;
+        // 行已回收：朝焦点方向夹到当前已实体首 / 尾目标，保持 _dragging 可继续扩展。
+        var focusIndex = _targetIndex.TryGetValue(focusTarget, out var fi) ? fi : _targets.Count - 1;
+        var anchorAbove = _anchorLastIndex < 0 || focusIndex >= _anchorLastIndex;
+        recovered = anchorAbove
+            ? new TextTargetHit(_targets[0], 0, 0)
+            : EndHit(_targets[^1]);
+        _anchor = recovered;
+        return true;
+    }
+
+    private static TranscriptRow? RowOf(ITranscriptTextTarget target) => target switch
+    {
+        ITranscriptRowOwner owner => owner.Row,
+        SelectableTextTarget adapter => FindRow(adapter.Block),
+        Visual visual => FindRow(visual),
+        _ => null,
+    };
+
+    /// <summary>记录锚点及其「行 / 块 / 字符」稳定标识（锚点目标被回收后据此恢复）。</summary>
+    private void CaptureAnchor(TextTargetHit hit)
+    {
+        _anchor = hit;
+        _anchorIdentity = RowOf(hit.Target) is { } row
+            ? new AnchorIdentity(row, hit.BlockIndex, hit.CharIndex)
+            : null;
+        _anchorLastIndex = _targetIndex.TryGetValue(hit.Target, out var index) ? index : 0;
+    }
+
+    /// <summary>下一次 Apply 走「全清再落选」路径（词选 / 整块 / 探针）。</summary>
+    private void ResetAppliedRange() => _applied = false;
 
     private void SelectWord(TextTargetHit hit)
     {
@@ -431,7 +687,8 @@ public sealed class TranscriptSelection
         if (start == end && end < text.Length) end++;
         var anchor = new TextTargetHit(hit.Target, hit.BlockIndex, start);
         var focus = new TextTargetHit(hit.Target, hit.BlockIndex, end);
-        _anchor = anchor;
+        ResetAppliedRange();
+        CaptureAnchor(anchor);
         _focus = focus;
         Apply(anchor, focus);
     }
@@ -441,10 +698,48 @@ public sealed class TranscriptSelection
         var length = hit.Target.GetBlockLength(hit.BlockIndex);
         var anchor = new TextTargetHit(hit.Target, hit.BlockIndex, 0);
         var focus = new TextTargetHit(hit.Target, hit.BlockIndex, length);
-        _anchor = anchor;
+        ResetAppliedRange();
+        CaptureAnchor(anchor);
         _focus = focus;
         Apply(anchor, focus);
     }
+
+    // ─────────────────────────── 测试缝 ───────────────────────────
+
+    internal int CollectCountForTest => _collectCount;
+
+    internal int AdapterCountForTest => _adapters.Count;
+
+    internal void AddAdapterForTest(SelectableTextBlock block) =>
+        _adapters[block] = new SelectableTextTarget(block, _host);
+
+    internal TextTargetHit? AnchorForTest => _anchor;
+
+    internal void SetTargetsForTest(IReadOnlyList<ITranscriptTextTarget> targets)
+    {
+        var copy = targets.ToList();
+        _testTargetSource = () => copy;
+        CollectTargets();
+    }
+
+    internal void SetRealizedRangeForTest(int first, int last) => _testRealized = (first, last);
+
+    internal void BeginDragForTest(TextTargetHit anchor)
+    {
+        ResetAppliedRange();
+        CaptureAnchor(anchor);
+        _focus = anchor;
+        _dragging = true;
+        Apply(anchor, anchor);
+    }
+
+    internal void ApplyForTest(TextTargetHit anchor, TextTargetHit focus)
+    {
+        _focus = focus;
+        Apply(anchor, focus);
+    }
+
+    internal void ReleaseForTest() => Release();
 
     private static bool IsWordChar(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/';
@@ -531,6 +826,9 @@ public sealed class TranscriptSelection
     private sealed class SelectableTextTarget(SelectableTextBlock block, ScrollViewer host) : ITranscriptTextTarget
     {
         public int BlockCount => 1;
+
+        /// <summary>适配器背后的控件（坐标换算 / 行归属）。</summary>
+        internal SelectableTextBlock Block => block;
 
         public bool TryHit(Point hostPoint, out TextTargetHit hit)
         {

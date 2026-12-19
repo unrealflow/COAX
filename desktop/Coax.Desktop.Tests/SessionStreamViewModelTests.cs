@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services.Ui;
@@ -199,5 +202,98 @@ public sealed class SessionStreamViewModelTests
 
         var empty = new UserRow("");
         Assert.Equal(96, empty.EstimatedRowHeight);
+    }
+
+    /// <summary>Edit 类工具不参与动词组 run（<see cref="ToolClassContract.JoinsRun"/> 不含 Edit），
+    /// 收起态下连续 12 条会收进一个截断组（隐藏前 2 条，留 10 条可见）。</summary>
+    private static ToolRow TruncationMember(int seq, string output = "")
+    {
+        var row = new ToolRow("edit-" + seq, "edit", "edit", "编辑 a" + seq + ".cs") { Seq = seq };
+        if (output.Length > 0)
+        {
+            row.SetFullOutput(output);
+            row.BindOutputBody(output);
+        }
+        return row;
+    }
+
+    [Fact]
+    public void RebuildDisplay_DetachesOldTruncationGroup_AndKeepsMembers()
+    {
+        var (_, stream, runtime) = Build();
+        for (var i = 0; i < 12; i++) runtime.Rows.Add(TruncationMember(i + 1, i == 0 ? new string('x', 64) : ""));
+        stream.RebuildDisplay(runtime);
+
+        var oldGroup = Assert.Single(stream.DisplayRows.OfType<TruncationRow>());
+        Assert.Equal(2, oldGroup.Items.Count);
+        var oldMember = Assert.IsType<ToolRow>(oldGroup.Items[0]);
+        var notified = 0;
+        oldGroup.PropertyChanged += (_, _) => notified++;
+
+        stream.RebuildDisplay(runtime);
+
+        var newGroup = Assert.Single(stream.DisplayRows.OfType<TruncationRow>());
+        Assert.NotSame(oldGroup, newGroup);
+        Assert.Empty(oldGroup.Items);
+        Assert.Empty(oldGroup.Lines);
+        Assert.Equal(0, oldGroup.Count);
+        // 旧组头不再订阅成员行：改成员状态不会回调旧组头。
+        oldMember.Status = "running";
+        Assert.Equal(0, notified);
+        // 成员行仍归全量集合与新建的截断组；转移路径不 Dispose 成员（store 正文仍在）。
+        Assert.Contains(oldMember, runtime.Rows);
+        Assert.Contains(oldMember, newGroup.Items);
+        Assert.True(oldMember.FullOutputStoreForTest.Length > 0);
+        // 孤立的旧组头切展开态不抛（Items 已空，OnIsOpenChanged 走空集合守卫）。
+        oldGroup.IsOpen = true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RebuildAndDetachCurrentGroup(SessionStreamViewModel stream, SessionRuntime runtime)
+    {
+        var previous = stream.DisplayRows.OfType<TruncationRow>().Single();
+        stream.RebuildDisplay(runtime);
+        return new WeakReference(previous);
+    }
+
+    [Fact]
+    public void RepeatedRebuildDisplay_ReleasesOldTruncationGroups()
+    {
+        var (_, stream, runtime) = Build();
+        for (var i = 0; i < 12; i++) runtime.Rows.Add(TruncationMember(i + 1));
+        stream.RebuildDisplay(runtime);
+        var refs = new List<WeakReference>(200);
+        for (var i = 0; i < 200; i++) refs.Add(RebuildAndDetachCurrentGroup(stream, runtime));
+
+        for (var pass = 0; pass < 5 && refs.Any(r => r.IsAlive); pass++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        Assert.Equal(0, refs.Count(r => r.IsAlive));
+        Assert.Single(stream.DisplayRows.OfType<TruncationRow>());
+    }
+
+    [Fact]
+    public void Reset_DisposesTruncationMembersPermanently()
+    {
+        var (_, stream, runtime) = Build();
+        for (var i = 0; i < 12; i++)
+            runtime.Rows.Add(TruncationMember(i + 1, i == 0 ? new string('x', 64) : ""));
+        stream.RebuildDisplay(runtime);
+        var group = Assert.Single(stream.DisplayRows.OfType<TruncationRow>());
+        var member = Assert.IsType<ToolRow>(group.Items[0]);
+        Assert.True(member.FullOutputStoreForTest.Length > 0);
+
+        runtime.Rows.Clear();
+
+        Assert.Empty(stream.DisplayRows);
+        Assert.Empty(group.Items);
+        Assert.Empty(group.Lines);
+        // 永久丢弃路径逐项 Dispose 成员：后台 store.Dispose 把 Length 归零。
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (member.FullOutputStoreForTest.Length > 0 && DateTime.UtcNow < deadline) Thread.Sleep(10);
+        Assert.Equal(0, member.FullOutputStoreForTest.Length);
     }
 }

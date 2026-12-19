@@ -1895,6 +1895,9 @@ public sealed partial class ToolRow : TranscriptRow
 
     private bool _previewSourceLoading;
 
+    /// <summary>测试缝：后台预览源加载是否仍在进行（内存用例测量前等待落定）。</summary>
+    internal bool PreviewSourceLoadingForTest => _previewSourceLoading;
+
     private async Task LoadPreviewSourceAsync()
     {
         var version = _outputVersion;
