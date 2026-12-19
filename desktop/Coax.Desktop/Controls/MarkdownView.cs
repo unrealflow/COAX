@@ -82,6 +82,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private readonly Dictionary<(MdBlock Block, int Row, int Column), SelectionEntry> _entryByCell = new();
     private readonly Dictionary<SelectionEntry, int> _entryIndex = new();
     private readonly Dictionary<MdBlock, BlockLayout> _layouts = new();
+    private readonly List<(BlockLayout Layout, Rect Rect)> _visibleButtons = [];
+    private readonly List<BlockLayout> _buttonBuffer = [];
     private readonly Dictionary<MdBlock, HeightEntry> _heights = new();
     private readonly Dictionary<MdBlock, ImageState> _images = new();
     private readonly List<double> _tops = [];
@@ -95,6 +97,14 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>本次 BuildEntries 中新旧表格配对映射（旧表实例 → 新表实例），供选区稳定标识重指向。</summary>
     private readonly Dictionary<MdBlock, MdBlock> _blockRemap = new();
     private bool _parseComplete;
+    private bool _pendingRebuild;
+    private bool _wasVisible;
+    private bool _visibilityHooked;
+    private bool _testVisibilityActive;
+    private bool _testAttached;
+    private bool _testVisible = true;
+    private int _hitBlocksVisited;
+    private bool _hitUsedFullScan;
     private int _rebuildGeneration;
     private CancellationTokenSource? _parseCts;
     private CancellationTokenSource _imageCts = new();
@@ -122,12 +132,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         BasePathProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnBasePathChanged());
         FontSizeProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
         LineHeightProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
+        IsVisibleProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnVisibilityChanged());
     }
 
     private void OnTypographyChanged()
     {
         _layouts.Clear();
         _heights.Clear();
+        _visibleButtons.Clear();
+        ResetInteractionState();
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -145,14 +158,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         AddHandler(PointerPressedEvent, OnPressed, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(PointerMovedEvent, OnMoved, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(PointerReleasedEvent, OnReleased, RoutingStrategies.Bubble, handledEventsToo: true);
-        AddHandler(PointerCaptureLostEvent, (_, _) =>
-        {
-            _selfDragging = false;
-            _selfPointer = null;
-            _barLayout = null;
-            _barVertical = false;
-            _barPointer = null;
-        }, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerCaptureLostEvent, (_, _) => ResetInteractionState(),
+            RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     public event EventHandler<FileRefEventArgs>? FileRefInvoked
@@ -633,6 +640,159 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>测试缝：双击词选路径。</summary>
     internal void SelectWordAtForTest(int entryIndex, int character) => SelectWordAt(entryIndex, character);
 
+    // ─────────────────────────── 测试缝（U-10 / U-11 / U-12） ───────────────────────────
+
+    internal int ParseRunsForTest { get; private set; }
+
+    internal int LayoutRunsForTest { get; private set; }
+
+    internal int CursorWritesForTest { get; private set; }
+
+    internal int HitBlocksVisitedForTest => _hitBlocksVisited;
+
+    internal bool HitUsedFullScanForTest => _hitUsedFullScan;
+
+    internal ModelRunSource? RunSourceForTest(MdBlock block) =>
+        _layouts.TryGetValue(block, out var layout) ? layout.Source : null;
+
+    internal IReadOnlyList<(MdBlock Block, Rect Rect)> CopyButtonRectsForTest
+    {
+        get
+        {
+            var list = new List<(MdBlock, Rect)>();
+            foreach (var layout in ButtonLayouts())
+                list.Add((layout.Block, layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block)))));
+            return list;
+        }
+    }
+
+    internal IReadOnlyList<(MdBlock Block, Rect Rect)> VisibleButtonsForTest
+    {
+        get
+        {
+            var list = new List<(MdBlock, Rect)>(_visibleButtons.Count);
+            foreach (var (layout, rect) in _visibleButtons) list.Add((layout.Block, rect));
+            return list;
+        }
+    }
+
+    internal bool TryHitEntryForTest(Point local, out int entryIndex, out int character) =>
+        TryHitEntry(local, out entryIndex, out character);
+
+    internal bool TryHitEntryFullScanForTest(Point local, out int entryIndex, out int character) =>
+        TryHitEntryFull(local, out entryIndex, out character);
+
+    internal void UpdateHoverForTest(Point local) => UpdateHover(local);
+
+    internal void SetVisibleForTest(bool visible)
+    {
+        _testVisibilityActive = true;
+        _testAttached = true;
+        _testVisible = visible;
+        _wasVisible = visible;
+        OnVisibilityChanged();
+    }
+
+    internal void FlushPendingRebuildForTest()
+    {
+        _testVisibilityActive = true;
+        _testAttached = true;
+        _testVisible = true;
+        _wasVisible = true;
+        if (!_pendingRebuild) return;
+        _pendingRebuild = false;
+        Rebuild();
+    }
+
+    internal void DetachForTest()
+    {
+        _testVisibilityActive = true;
+        _testAttached = false;
+        HandleDetachedFromTree();
+    }
+
+    internal void AttachForTest()
+    {
+        _testVisibilityActive = true;
+        _testAttached = true;
+        HandleAttachedToTree();
+    }
+
+    internal void ThemeResourcesChangedForTest() => OnThemeResourcesChanged();
+
+    internal void RestartImagesForTest() => RestartImages();
+
+    internal object? ImageStateForTest(MdBlock block) =>
+        _images.TryGetValue(block, out var state) ? state : null;
+
+    internal bool InstallImageLeaseForTest(MdBlock block, ImageDecoder.ImageLease lease)
+    {
+        if (!_parser.Blocks.Contains(block)) return false;
+        var state = new ImageState("", "");
+        state.Bitmap = lease.Bitmap;
+        state.Lease = lease;
+        state.Cts = new CancellationTokenSource();
+        _images[block] = state;
+        return true;
+    }
+
+    internal readonly record struct CacheCounts(
+        int Entries, int EntryByBlock, int EntryByCell, int EntryIndex, int Layouts, int Heights,
+        int Images, int EntryCache, int BlockRemap, int Tops, int BlockHeights, int BlockIndices, int VisibleButtons)
+    {
+        public bool AllEmpty =>
+            Entries == 0 && EntryByBlock == 0 && EntryByCell == 0 && EntryIndex == 0 && Layouts == 0 &&
+            Heights == 0 && Images == 0 && EntryCache == 0 && BlockRemap == 0 && Tops == 0 &&
+            BlockHeights == 0 && BlockIndices == 0 && VisibleButtons == 0;
+    }
+
+    internal CacheCounts CacheCountsForTest => new(
+        _entries.Count, _entryByBlock.Count, _entryByCell.Count, _entryIndex.Count, _layouts.Count,
+        _heights.Count, _images.Count, _entryCache.Count, _blockRemap.Count, _tops.Count, _blockHeights.Count,
+        _blockIndices.Count, _visibleButtons.Count);
+
+    internal int BlockIndexCountForTest => _blockIndices.Count;
+
+    internal readonly record struct InteractionSnapshot(
+        bool HoverLayout, int ActiveButton, bool BarLayout, bool BarVertical, bool BarPointer,
+        bool SelfDragging, bool SelfPointer, bool BarCaptured, bool SelfCaptured)
+    {
+        public bool IsIdle =>
+            !HoverLayout && ActiveButton < 0 && !BarLayout && !BarVertical && !BarPointer &&
+            !SelfDragging && !SelfPointer && !BarCaptured && !SelfCaptured;
+    }
+
+    internal InteractionSnapshot InteractionStateForTest => new(
+        _hoverLayout is not null,
+        _activeButton,
+        _barLayout is not null,
+        _barVertical,
+        _barPointer is not null,
+        _selfDragging,
+        _selfPointer is not null,
+        _barPointer is not null && ReferenceEquals(_barPointer.Captured, this),
+        _selfPointer is not null && ReferenceEquals(_selfPointer.Captured, this));
+
+    internal bool BeginBarDragForTest(IPointer pointer, int blockIndex, bool vertical)
+    {
+        if (blockIndex < 0 || blockIndex >= _parser.Blocks.Count) return false;
+        if (!_layouts.TryGetValue(_parser.Blocks[blockIndex], out var layout)) return false;
+        _barLayout = layout;
+        _barVertical = vertical;
+        _barPointer = pointer;
+        pointer.Capture(this);
+        return true;
+    }
+
+    internal void SetSelfDragForTest(IPointer pointer)
+    {
+        _selfDragging = true;
+        _selfPointer = pointer;
+        pointer.Capture(this);
+    }
+
+    internal void ReleaseParsedStateForTest() => ReleaseParsedState();
+
     internal bool IsLinkHit(Point hostPoint)
     {
         var local = ToLocal(hostPoint);
@@ -642,6 +802,21 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     internal bool IsInteractivePress(Point hostPoint)
     {
         var local = ToLocal(hostPoint);
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
+        {
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
+            {
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                if (layout.CopyButton.Width > 0 &&
+                    layout.CopyButton.Translate(new Vector(0, _tops[i])).Contains(local)) return true;
+                if (layout.ImageRect is { } image &&
+                    image.Translate(new Vector(0, _tops[i])).Contains(local)) return true;
+            }
+            return false;
+        }
         foreach (var layout in _layouts.Values)
         {
             if (layout.CopyButton.Width > 0 && layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block))).Contains(local)) return true;
@@ -655,12 +830,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         get
         {
-            var list = new List<VirtualButton>();
-            var index = 0;
-            foreach (var layout in _layouts.Values)
+            var buttons = ButtonLayouts();
+            var list = new List<VirtualButton>(buttons.Count);
+            for (var i = 0; i < buttons.Count; i++)
             {
-                if (layout.CopyButton.Width <= 0) continue;
-                list.Add(new VirtualButton(index++, layout.Kind == BlockKind.Json ? "复制 JSON" : "复制代码"));
+                var layout = buttons[i];
+                list.Add(new VirtualButton(i, layout.Kind == BlockKind.Json ? "复制 JSON" : "复制代码"));
             }
             return list;
         }
@@ -668,7 +843,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     internal void InvokeVirtualButton(int index)
     {
-        var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+        var buttons = ButtonLayouts();
         if (index < 0 || index >= buttons.Count) return;
         _ = CopyBlockAsync(buttons[index]);
     }
@@ -689,7 +864,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     internal Rect ButtonRect(int index)
     {
-        var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+        var buttons = ButtonLayouts();
         if (index < 0 || index >= buttons.Count) return default;
         var layout = buttons[index];
         var origin = layout.CopyButton;
@@ -703,13 +878,43 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        if (!_parseComplete) Rebuild();
+        if (!_visibilityHooked)
+        {
+            LayoutUpdated += OnLayoutForVisibility;
+            _visibilityHooked = true;
+        }
+        HandleAttachedToTree();
+    }
+
+    private void HandleAttachedToTree()
+    {
+        _wasVisible = IsVisibleForGate;
+        if ((!_parseComplete || _pendingRebuild) && IsVisibleForGate)
+        {
+            _pendingRebuild = false;
+            Rebuild();
+        }
+        else if (!IsVisibleForGate)
+        {
+            _pendingRebuild = true;
+        }
         RestartImages();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        if (_visibilityHooked)
+        {
+            LayoutUpdated -= OnLayoutForVisibility;
+            _visibilityHooked = false;
+        }
+        HandleDetachedFromTree();
+    }
+
+    private void HandleDetachedFromTree()
+    {
+        _wasVisible = false;
         _parseCts?.Cancel();
         _parseCts?.Dispose();
         _parseCts = null;
@@ -719,11 +924,31 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         ReleaseParsedState();
     }
 
-    /// <summary>
-    /// 丢弃与当前 <see cref="Text"/> 绑定的解析结果（块树、模型、条目、排版 / 高度缓存）。
-    /// <see cref="_builtText"/> 一并清空：入树重建时必须重新解析，不能命中旧文本的早退分支。
-    /// </summary>
-    private void ReleaseParsedState()
+    private void OnVisibilityChanged()
+    {
+        if (!IsAttachedForGate || !IsVisibleForGate || !_pendingRebuild) return;
+        _pendingRebuild = false;
+        Rebuild();
+    }
+
+    private void OnLayoutForVisibility(object? sender, EventArgs e)
+    {
+        var visible = IsVisibleForGate;
+        if (visible == _wasVisible) return;
+        _wasVisible = visible;
+        if (visible && _pendingRebuild)
+        {
+            _pendingRebuild = false;
+            Rebuild();
+        }
+    }
+
+    private bool IsAttachedForGate => _testVisibilityActive ? _testAttached : this.IsAttachedToVisualTree();
+
+    private bool IsVisibleForGate => _testVisibilityActive ? _testVisible : IsEffectivelyVisible;
+
+    /// <summary>丢弃解析状态（块树、模型、条目与块下标）。</summary>
+    private void ResetParsedState()
     {
         _rebuildGeneration++;
         _parseComplete = false;
@@ -735,10 +960,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _entryByBlock.Clear();
         _entryByCell.Clear();
         _entryIndex.Clear();
-        _layouts.Clear();
-        _heights.Clear();
-        _blockHeights.Clear();
-        _tops.Clear();
+        _blockIndices.Clear();
         _plainText = "";
         _plainDirty = true;
         _entryCache.Clear();
@@ -749,12 +971,68 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _rawHasEscape = false;
     }
 
+    /// <summary>丢弃排版与高度缓存（含绘制时收集的可见按钮矩形）。</summary>
+    private void ResetLayoutCache()
+    {
+        _layouts.Clear();
+        _heights.Clear();
+        _blockHeights.Clear();
+        _tops.Clear();
+        _visibleButtons.Clear();
+        _contentHeight = 0;
+    }
+
+    /// <summary>复位悬停 / 按钮 / 滚动条 / 自拖状态并归还仍持有的指针捕获。</summary>
+    private void ResetInteractionState()
+    {
+        _hoverLayout = null;
+        _activeButton = -1;
+        if (ReferenceEquals(_barPointer?.Captured, this)) _barPointer?.Capture(null);
+        if (ReferenceEquals(_selfPointer?.Captured, this)) _selfPointer?.Capture(null);
+        _barLayout = null;
+        _barVertical = false;
+        _barPointer = null;
+        _selfDragging = false;
+        _selfPointer = null;
+        if (_handActive)
+        {
+            _handActive = false;
+            Cursor = null;
+            CursorWritesForTest++;
+        }
+        InvalidateVisual();
+    }
+
+    /// <summary>追加路径只丢弃指向已移除布局的交互引用；前缀块仍存活时保留悬停 / 拖拽 / 按钮焦点。</summary>
+    private void ReconcileInteractionAfterRebuild()
+    {
+        if (_hoverLayout is { } hover &&
+            !(_layouts.TryGetValue(hover.Block, out var liveHover) && ReferenceEquals(liveHover, hover)))
+            _hoverLayout = null;
+        if (_barLayout is { } bar &&
+            !(_layouts.TryGetValue(bar.Block, out var liveBar) && ReferenceEquals(liveBar, bar)))
+            EndBarDrag();
+    }
+
+    /// <summary>
+    /// 丢弃与当前 <see cref="Text"/> 绑定的解析结果（块树、模型、条目、排版 / 高度缓存与交互状态）。
+    /// <see cref="_builtText"/> 一并清空：入树重建时必须重新解析，不能命中旧文本的早退分支。
+    /// </summary>
+    private void ReleaseParsedState()
+    {
+        ResetParsedState();
+        ResetLayoutCache();
+        ResetInteractionState();
+    }
+
     private void OnThemeResourcesChanged()
     {
         _themeStamp++;
         _style = LoadStyle();
         _layouts.Clear();
         _heights.Clear();
+        _visibleButtons.Clear();
+        ResetInteractionState();
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -776,7 +1054,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// </summary>
     private void OnTextChanged()
     {
-        if (!this.IsAttachedToVisualTree()) return;
+        if (!IsAttachedForGate || !IsVisibleForGate)
+        {
+            _pendingRebuild = true;
+            return;
+        }
+        _pendingRebuild = false;
         Rebuild();
     }
 
@@ -795,6 +1078,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void RebuildCore()
     {
+        ParseRunsForTest++;
+        _pendingRebuild = false;
         _rebuildGeneration++;
         var generation = _rebuildGeneration;
         _parseCts?.Cancel();
@@ -1016,13 +1301,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private void RestartImages()
     {
         if (!_parseComplete) return;
-        foreach (var block in _parser.Blocks)
-        {
-            if (block is not MdImage) continue;
-            _images.Remove(block);
-            _layouts.Remove(block);
-            _heights.Remove(block);
-        }
+        ReleaseImages();
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -1247,10 +1526,14 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             foreach (var block in _heights.Keys.Where(b => !_blockIndices.ContainsKey(b) ||
                                                            (recreated?.Contains(b) ?? false)).ToList())
                 _heights.Remove(block);
+            _visibleButtons.Clear();
+            ReconcileInteractionAfterRebuild();
         }
         else
         {
             _layouts.Clear();
+            _visibleButtons.Clear();
+            ResetInteractionState();
         }
         _entryCache.Clear();
         foreach (var entry in _entries)
@@ -1475,6 +1758,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private Size MeasureMarkdown(Size availableSize)
     {
+        LayoutRunsForTest++;
         _frameStamp++;
         var width = ResolveWidth(availableSize.Width);
         if (Math.Abs(width - _lastWidth) > 0.01)
@@ -1482,6 +1766,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             _lastWidth = width;
             _layouts.Clear();
             _heights.Clear();
+            _visibleButtons.Clear();
+            ResetInteractionState();
         }
         var blocks = _parser.Blocks;
         _tops.Clear();
@@ -1520,11 +1806,62 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         if (_tops.Count == 0) return (0, -1);
         if (VisibleClip() is not { } clip) return (0, _tops.Count - 1);
-        var start = 0;
-        while (start < _tops.Count && _tops[start] + _blockHeights[start] < clip.Top - 200) start++;
-        var end = _tops.Count - 1;
-        while (end >= 0 && _tops[end] > clip.Bottom + 200) end--;
+        var start = FirstBlockBottomAtOrAfter(clip.Top - 200);
+        var end = LastBlockTopAtOrBefore(clip.Bottom + 200);
         return (start, Math.Max(start, end));
+    }
+
+    /// <summary>满足「块底边 ≥ y」的最小块下标；没有时返回块数。</summary>
+    private int FirstBlockBottomAtOrAfter(double y)
+    {
+        var lo = 0;
+        var hi = _tops.Count - 1;
+        var result = _tops.Count;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (_tops[mid] + _blockHeights[mid] >= y)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>满足「块顶边 ≤ y」的最大块下标；没有时返回 -1。</summary>
+    private int LastBlockTopAtOrBefore(double y)
+    {
+        var lo = 0;
+        var hi = _tops.Count - 1;
+        var result = -1;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (_tops[mid] <= y)
+            {
+                result = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>按块顶 / 高度前缀和二分定位纵向坐标所在块；未测量或与解析块不同步时返回 -1。</summary>
+    private int BlockIndexAt(double y)
+    {
+        var count = _tops.Count;
+        if (count == 0 || count != _parser.Blocks.Count || _blockHeights.Count != count) return -1;
+        var index = FirstBlockBottomAtOrAfter(y);
+        return index >= count ? count - 1 : index;
     }
 
     private Rect? VisibleClip()
@@ -1632,6 +1969,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public string CopyLabel = "";
         public string? Feedback;
         public Rect CopyButton;
+        public ModelRunSource? Source;
         public FormattedText? HintText;
         public TextLayout? JsonHeaderTitle;
         public TextLayout? JsonHeaderMeta;
@@ -1682,7 +2020,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         var layout = new BlockLayout(block, BlockKind.Paragraph);
         var model = _models[block];
-        var text = BuildTextLayout(model, width, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap);
+        var text = BuildTextLayout(model, width, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap,
+            null, false, out var source);
+        layout.Source = source;
         var item = new TextItem(block, text, EntryOf(block));
         layout.Items.Add(item);
         layout.Height = text.Height;
@@ -1699,7 +2039,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var brush = level switch { 5 => _style.Muted, 6 => _style.Muted65, _ => _style.Fg };
         _ = brush;
         var text = BuildTextLayout(model, width, size, new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN,
-            TextWrapping.Wrap, brush);
+            TextWrapping.Wrap, brush, false, out var source);
+        layout.Source = source;
         var item = new TextItem(block, text, EntryOf(block));
         layout.Items.Add(item);
         layout.Height = text.Height;
@@ -1715,7 +2056,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var bodyWidth = Math.Max(1, width - indent - markerWidth);
         var marker = BuildTextLayout(BuildModel([MdInline.TextRun(block.Marker)]), markerWidth, BaseFontSize,
             NormalTypeface(), BaseLineHeight, TextWrapping.NoWrap);
-        var body = BuildTextLayout(model, bodyWidth, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap);
+        var body = BuildTextLayout(model, bodyWidth, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap,
+            null, false, out var source);
+        layout.Source = source;
         var item = new TextItem(block, body, EntryOf(block));
         item.X = indent + markerWidth;
         layout.Items.Add(item);
@@ -1734,7 +2077,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var model = _models[block];
         var bodyWidth = Math.Max(1, width - 13);
         var body = BuildTextLayout(model, bodyWidth, BaseFontSize, NormalTypeface(), BaseLineHeight, TextWrapping.Wrap,
-            _style.Muted);
+            _style.Muted, false, out var source);
+        layout.Source = source;
         var item = new TextItem(block, body, EntryOf(block));
         item.X = 13;
         item.Y = 2;
@@ -1750,7 +2094,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private BlockLayout BuildCode(MdCodeFence block, double width)
     {
         var layout = new BlockLayout(block, BlockKind.Code);
-        var body = BuildCodeLayout(block);
+        var body = BuildCodeLayout(block, out var source);
+        layout.Source = source;
         const double headerHeight = 24;
         var bodyHeight = body.Height + 20;
         layout.Height = 2 + headerHeight + bodyHeight;
@@ -1774,12 +2119,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return layout;
     }
 
-    private TextLayout BuildCodeLayout(MdCodeFence block)
+    private TextLayout BuildCodeLayout(MdCodeFence block, out ModelRunSource source)
     {
         var code = block.Code;
         var model = BuildCodeModel(code, block.Language);
         return BuildTextLayout(model, double.PositiveInfinity, _style.Code, MonoTypeface(), double.NaN,
-            TextWrapping.NoWrap, null, noWrap: true);
+            TextWrapping.NoWrap, null, true, out source);
     }
 
     private InlineModel BuildCodeModel(string code, string language)
@@ -1957,7 +2302,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var layout = new BlockLayout(block, BlockKind.Json);
         var model = BuildJsonModel(block.Json);
         var body = BuildTextLayout(model, Math.Max(1, width - 20), _style.Code, MonoTypeface(), double.NaN,
-            TextWrapping.Wrap, _style.Fg);
+            TextWrapping.Wrap, _style.Fg, false, out var source);
+        layout.Source = source;
         layout.Body = body;
         layout.BodyX = 10;
         layout.BodyY = 26 + 8;
@@ -2043,7 +2389,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     // ─────────────────────────── 排版构造 ───────────────────────────
 
     private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
-        double lineHeight, TextWrapping wrap, IBrush? fallback = null, bool noWrap = false)
+        double lineHeight, TextWrapping wrap, IBrush? fallback = null, bool noWrap = false) =>
+        BuildTextLayout(model, width, size, typeface, lineHeight, wrap, fallback, noWrap, out _);
+
+    private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
+        double lineHeight, TextWrapping wrap, IBrush? fallback, bool noWrap, out ModelRunSource source)
     {
         var entries = new List<SourceEntry>(model.Segments.Count);
         var offset = 0;
@@ -2068,7 +2418,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             wrap,
             lineHeight,
             0);
-        var source = new ModelRunSource(entries, offset);
+        source = new ModelRunSource(entries, offset);
         var maxWidth = noWrap ? double.PositiveInfinity : Math.Max(1, width);
         return new TextLayout(source, paragraph, null, maxWidth, double.PositiveInfinity, 0);
     }
@@ -2126,7 +2476,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return new GenericTextRunProperties(effective, Math.Max(1, runSize), decorations, brush);
     }
 
-    private sealed class SourceEntry(int start, string? text, TextRunProperties? props, DrawableTextRun? run)
+    internal sealed class SourceEntry(int start, string? text, TextRunProperties? props, DrawableTextRun? run)
     {
         public int Start { get; } = start;
         public string? Text { get; } = text;
@@ -2134,14 +2484,94 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public DrawableTextRun? Run { get; } = run;
     }
 
-    private sealed class ModelRunSource(List<SourceEntry> entries, int length) : ITextSource
+    internal sealed class ModelRunSource : ITextSource
     {
+        private readonly List<SourceEntry> _entries;
+        private readonly int[] _starts;
+        private readonly int _length;
+        private int _cursor;
+
+        internal ModelRunSource(List<SourceEntry> entries, int length)
+        {
+            _entries = entries;
+            _length = length;
+            _starts = new int[entries.Count];
+            for (var i = 0; i < entries.Count; i++) _starts[i] = entries[i].Start;
+        }
+
+        public int Length => _length;
+
+        public int EntryCount => _entries.Count;
+
+        public int Lookups { get; private set; }
+
+        public int LastLookupComparisons { get; private set; }
+
+        public int MaxLookupComparisons { get; private set; }
+
+        public void ResetStatsForTest()
+        {
+            Lookups = 0;
+            LastLookupComparisons = 0;
+            MaxLookupComparisons = 0;
+        }
+
         public TextRun? GetTextRun(int index)
         {
-            if (index < 0 || index >= length) return null;
-            for (var i = entries.Count - 1; i >= 0; i--)
+            Lookups++;
+            if (index < 0 || index >= _length || _entries.Count == 0)
             {
-                var entry = entries[i];
+                LastLookupComparisons = 0;
+                return null;
+            }
+            var count = _entries.Count;
+            var entryIndex = -1;
+            if (_cursor >= 0 && _cursor < count &&
+                index >= _starts[_cursor] &&
+                (_cursor == count - 1 || index < _starts[_cursor + 1]))
+            {
+                entryIndex = _cursor;
+                LastLookupComparisons = 0;
+            }
+            else
+            {
+                var lo = 0;
+                var hi = count - 1;
+                var comparisons = 0;
+                while (lo <= hi)
+                {
+                    var mid = lo + ((hi - lo) >> 1);
+                    comparisons++;
+                    if (_starts[mid] <= index)
+                    {
+                        entryIndex = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+                LastLookupComparisons = comparisons;
+                if (comparisons > MaxLookupComparisons) MaxLookupComparisons = comparisons;
+                _cursor = entryIndex;
+            }
+            if (entryIndex < 0) return null;
+            var entry = _entries[entryIndex];
+            if (entry.Run is { } run) return index == entry.Start ? run : null;
+            var local = index - entry.Start;
+            return local < entry.Text!.Length
+                ? new TextCharacters(entry.Text.AsMemory(local), entry.Props!)
+                : null;
+        }
+
+        /// <summary>测试缝：旧的反向线性扫描实现，用于逐索引对账。</summary>
+        public TextRun? LegacyGetTextRunForTest(int index)
+        {
+            if (index < 0 || index >= _length) return null;
+            for (var i = _entries.Count - 1; i >= 0; i--)
+            {
+                var entry = _entries[i];
                 if (index < entry.Start) continue;
                 if (entry.Run is { } run) return index == entry.Start ? run : null;
                 var local = index - entry.Start;
@@ -2214,6 +2644,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         base.Render(context);
         _frameStamp++;
+        _visibleButtons.Clear();
         var width = _lastWidth > 0 ? _lastWidth : Bounds.Width;
         if (width <= 0 || _parser.Blocks.Count == 0) return;
         using (context.PushTextOptions(TextOptions.GetTextOptions(this)))
@@ -2367,6 +2798,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         if (layout.CopyButton.Width <= 0) return;
         var rect = layout.CopyButton.Translate(new Vector(0, y));
+        _visibleButtons.Add((layout, rect));
         var background = hover ? _style.Fg12 : _style.Fg08;
         context.DrawRectangle(background, _style.Line70Pen, rect, 6, 6);
         var label = CopyLabel(layout);
@@ -2496,11 +2928,35 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     // ─────────────────────────── 交互 ───────────────────────────
 
+    private static readonly Cursor? HandCursor = CreateHandCursor();
+
+    private static Cursor? CreateHandCursor()
+    {
+        try
+        {
+            return new Cursor(StandardCursorType.Hand);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[markdown] 创建手型光标失败，回退默认光标：{ex.Message}");
+            try
+            {
+                return Cursor.Default;
+            }
+            catch (Exception fallbackEx)
+            {
+                Trace.WriteLine($"[markdown] 创建默认光标失败：{fallbackEx.Message}");
+                return null;
+            }
+        }
+    }
+
     private BlockLayout? _hoverLayout;
     private int _activeButton = -1;
     private BlockLayout? _barLayout;
     private bool _barVertical;
     private IPointer? _barPointer;
+    private bool _handActive;
 
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -2543,33 +2999,53 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>命中自绘滚动条（代码围栏 / 宽表 / 宽公式的横向条，JSON 卡的纵向条）。</summary>
     private bool TryBarRect(Point local, out BlockLayout? layout, out bool vertical)
     {
-        foreach (var candidate in _layouts.Values)
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
         {
-            if (candidate.Block is MdJsonBlock && candidate.VMax > 0 && candidate.BodyHeight > 1)
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
             {
-                var track = new Rect(candidate.Width - 7, TopOf(candidate.Block) + 30, 3, candidate.BodyHeight - 8);
-                if (InflateBar(track).Contains(local))
-                {
-                    layout = candidate;
-                    vertical = true;
-                    return true;
-                }
-            }
-            if (candidate.HMax > 0)
-            {
-                var barY = candidate.Kind == BlockKind.Code
-                    ? TopOf(candidate.Block) + candidate.BodyY + candidate.BodyHeight + 4
-                    : TopOf(candidate.Block) + candidate.Height - 7;
-                var track = new Rect(1, barY, Math.Max(1, candidate.Width - 2), 3);
-                if (InflateBar(track).Contains(local))
-                {
-                    layout = candidate;
-                    vertical = false;
-                    return true;
-                }
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
+                if (!TryBarRect(candidate, _tops[i], local, out vertical)) continue;
+                layout = candidate;
+                return true;
             }
         }
+        foreach (var candidate in _layouts.Values)
+        {
+            if (!TryBarRect(candidate, TopOf(candidate.Block), local, out vertical)) continue;
+            layout = candidate;
+            return true;
+        }
         layout = null;
+        vertical = false;
+        return false;
+    }
+
+    private static bool TryBarRect(BlockLayout candidate, double top, Point local, out bool vertical)
+    {
+        if (candidate.Block is MdJsonBlock && candidate.VMax > 0 && candidate.BodyHeight > 1)
+        {
+            var track = new Rect(candidate.Width - 7, top + 30, 3, candidate.BodyHeight - 8);
+            if (InflateBar(track).Contains(local))
+            {
+                vertical = true;
+                return true;
+            }
+        }
+        if (candidate.HMax > 0)
+        {
+            var barY = candidate.Kind == BlockKind.Code
+                ? top + candidate.BodyY + candidate.BodyHeight + 4
+                : top + candidate.Height - 7;
+            var track = new Rect(1, barY, Math.Max(1, candidate.Width - 2), 3);
+            if (InflateBar(track).Contains(local))
+            {
+                vertical = false;
+                return true;
+            }
+        }
         vertical = false;
         return false;
     }
@@ -2704,20 +3180,42 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             e.Handled = true;
             return;
         }
+        UpdateHover(local);
+    }
+
+    private void UpdateHover(Point local)
+    {
         var previous = _hoverLayout;
         _hoverLayout = null;
-        foreach (var layout in _layouts.Values)
+        if (_visibleButtons.Count > 0)
         {
-            if (layout.CopyButton.Width > 0 && layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block))).Contains(local))
+            foreach (var (layout, rect) in _visibleButtons)
             {
+                if (!rect.Contains(local)) continue;
                 _hoverLayout = layout;
                 break;
+            }
+        }
+        else
+        {
+            foreach (var layout in _layouts.Values)
+            {
+                if (layout.CopyButton.Width > 0 && layout.CopyButton.Translate(new Vector(0, TopOf(layout.Block))).Contains(local))
+                {
+                    _hoverLayout = layout;
+                    break;
+                }
             }
         }
         var hand = _hoverLayout is not null ||
                    TryHitInlineTarget(local, out _) ||
                    TryHitImage(local, out _);
-        Cursor = hand ? new Cursor(StandardCursorType.Hand) : null;
+        if (hand != _handActive)
+        {
+            _handActive = hand;
+            Cursor = hand ? HandCursor : null;
+            CursorWritesForTest++;
+        }
         // 离开复制按钮就复位「已复制 / 复制失败」，避免按钮长期停在反馈文案上。
         if (previous is { Feedback: not null } && !ReferenceEquals(previous, _hoverLayout))
             previous.Feedback = null;
@@ -2743,26 +3241,43 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         base.OnPointerWheelChanged(e);
         var local = e.GetPosition(this);
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
+        {
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
+            {
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                if (TryWheelLayout(layout, _tops[i], local, e)) return;
+            }
+            return;
+        }
         foreach (var layout in _layouts.Values)
         {
-            var top = TopOf(layout.Block);
-            var rect = new Rect(0, top, layout.Width, layout.Height);
-            if (!rect.Contains(local)) continue;
-            if (layout.Kind == BlockKind.Json && layout.VMax > 0)
-            {
-                layout.VOffset = Math.Clamp(layout.VOffset - e.Delta.Y * 48, 0, layout.VMax);
-                InvalidateVisual();
-                e.Handled = true;
-                return;
-            }
-            if (layout.HMax > 0)
-            {
-                layout.HOffset = Math.Clamp(layout.HOffset - e.Delta.Y * 48, 0, layout.HMax);
-                InvalidateVisual();
-                e.Handled = true;
-                return;
-            }
+            if (TryWheelLayout(layout, TopOf(layout.Block), local, e)) return;
         }
+    }
+
+    private bool TryWheelLayout(BlockLayout layout, double top, Point local, PointerWheelEventArgs e)
+    {
+        var rect = new Rect(0, top, layout.Width, layout.Height);
+        if (!rect.Contains(local)) return false;
+        if (layout.Kind == BlockKind.Json && layout.VMax > 0)
+        {
+            layout.VOffset = Math.Clamp(layout.VOffset - e.Delta.Y * 48, 0, layout.VMax);
+            InvalidateVisual();
+            e.Handled = true;
+            return true;
+        }
+        if (layout.HMax > 0)
+        {
+            layout.HOffset = Math.Clamp(layout.HOffset - e.Delta.Y * 48, 0, layout.HMax);
+            InvalidateVisual();
+            e.Handled = true;
+            return true;
+        }
+        return false;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -2789,7 +3304,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         {
             if (e.Key == Key.Tab)
             {
-                var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
+                var buttons = ButtonLayouts();
                 if (buttons.Count > 0)
                 {
                     var current = Math.Clamp(_activeButton, 0, buttons.Count - 1);
@@ -2802,8 +3317,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             }
             if (e.Key is Key.Enter or Key.Space)
             {
-                var buttons = _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList();
-                if (_activeButton < buttons.Count) _ = CopyBlockAsync(buttons[_activeButton]);
+                var buttons = ButtonLayouts();
+                if (_activeButton >= 0 && _activeButton < buttons.Count) _ = CopyBlockAsync(buttons[_activeButton]);
                 e.Handled = true;
                 return;
             }
@@ -2826,6 +3341,22 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private bool TryHitButton(Point local, out BlockLayout layout)
     {
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
+        {
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
+            {
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
+                if (candidate.CopyButton.Width <= 0) continue;
+                if (!candidate.CopyButton.Translate(new Vector(0, _tops[i])).Contains(local)) continue;
+                layout = candidate;
+                return true;
+            }
+            layout = null!;
+            return false;
+        }
         foreach (var candidate in _layouts.Values)
         {
             if (candidate.CopyButton.Width <= 0) continue;
@@ -2838,11 +3369,39 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return false;
     }
 
-    private int IndexOfButton(BlockLayout layout) =>
-        _layouts.Values.Where(l => l.CopyButton.Width > 0).ToList().IndexOf(layout);
+    private int IndexOfButton(BlockLayout layout) => ButtonLayouts().IndexOf(layout);
+
+    /// <summary>按块（文档）序返回复制按钮布局；返回共享缓冲区，调用方须在下次调用前用完，不可持有或重入。</summary>
+    private List<BlockLayout> ButtonLayouts()
+    {
+        _buttonBuffer.Clear();
+        var blocks = _parser.Blocks;
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (!_layouts.TryGetValue(blocks[i], out var layout)) continue;
+            if (layout.CopyButton.Width > 0) _buttonBuffer.Add(layout);
+        }
+        return _buttonBuffer;
+    }
 
     private bool TryHitImage(Point local, out BlockLayout layout)
     {
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
+        {
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
+            {
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
+                if (candidate.ImageRect is not { } rect) continue;
+                if (!rect.Translate(new Vector(0, _tops[i])).Contains(local)) continue;
+                layout = candidate;
+                return true;
+            }
+            layout = null!;
+            return false;
+        }
         foreach (var candidate in _layouts.Values)
         {
             if (candidate.ImageRect is not { } rect) continue;
@@ -2857,28 +3416,47 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private bool TryHitInlineTarget(Point local, out MdInline target)
     {
+        var index = BlockIndexAt(local.Y);
+        if (index >= 0)
+        {
+            var first = Math.Max(0, index - 1);
+            var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
+            for (var i = first; i <= last; i++)
+            {
+                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                if (TryHitInlineTarget(layout, _tops[i], local, out target)) return true;
+            }
+            target = null!;
+            return false;
+        }
         foreach (var layout in _layouts.Values)
         {
-            var top = TopOf(layout.Block);
-            foreach (var item in layout.Items)
+            if (TryHitInlineTarget(layout, TopOf(layout.Block), local, out target)) return true;
+        }
+        target = null!;
+        return false;
+    }
+
+    private static bool TryHitInlineTarget(BlockLayout layout, double top, Point local, out MdInline target)
+    {
+        foreach (var item in layout.Items)
+        {
+            var origin = new Point(item.X - layout.HOffset, top + item.Y);
+            var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
+            if (!rect.Contains(local)) continue;
+            var hit = item.Layout.HitTestPoint(local - origin);
+            if (!hit.IsInside) continue;
+            foreach (var segment in item.Entry?.Model?.Segments ?? Enumerable.Empty<ModelSegment>())
             {
-                var origin = new Point(item.X - layout.HOffset, top + item.Y);
-                var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
-                if (!rect.Contains(local)) continue;
-                var hit = item.Layout.HitTestPoint(local - origin);
-                if (!hit.IsInside) continue;
-                foreach (var segment in item.Entry?.Model?.Segments ?? Enumerable.Empty<ModelSegment>())
+                if (hit.TextPosition < segment.LayoutStart ||
+                    hit.TextPosition >= segment.LayoutStart + segment.LayoutLength) continue;
+                if (segment.Source is not { } inline) break;
+                if (inline.Target is { Length: > 0 } || inline.IsFileRef)
                 {
-                    if (hit.TextPosition < segment.LayoutStart ||
-                        hit.TextPosition >= segment.LayoutStart + segment.LayoutLength) continue;
-                    if (segment.Source is not { } inline) break;
-                    if (inline.Target is { Length: > 0 } || inline.IsFileRef)
-                    {
-                        target = inline;
-                        return true;
-                    }
-                    break;
+                    target = inline;
+                    return true;
                 }
+                break;
             }
         }
         target = null!;
@@ -2887,6 +3465,65 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private bool TryHitEntry(Point point, out int entryIndex, out int character)
     {
+        _hitBlocksVisited = 0;
+        _hitUsedFullScan = false;
+        var blockCount = _parser.Blocks.Count;
+        var blockIndex = BlockIndexAt(point.Y);
+        if (blockIndex >= 0 && _tops.Count == blockCount && _blockHeights.Count == blockCount)
+        {
+            var first = Math.Max(0, blockIndex - 1);
+            var last = Math.Min(blockCount - 1, blockIndex + 1);
+            var bestIndex = -1;
+            var bestChar = 0;
+            var bestDistance = double.MaxValue;
+            for (var b = first; b <= last; b++)
+            {
+                _hitBlocksVisited++;
+                if (!_layouts.TryGetValue(_parser.Blocks[b], out var layout)) continue;
+                var top = _tops[b];
+                foreach (var item in layout.Items)
+                {
+                    if (item.Entry is not { } entry || !_entryIndex.TryGetValue(entry, out var idx)) continue;
+                    var origin = new Point(item.X - layout.HOffset, top + item.Y);
+                    var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
+                    if (rect.Contains(point))
+                    {
+                        var hit = item.Layout.HitTestPoint(point - origin);
+                        entryIndex = idx;
+                        character = Math.Clamp(hit.TextPosition, 0, entry.Length);
+                        return true;
+                    }
+                    var dx = point.X < rect.Left ? rect.Left - point.X : point.X > rect.Right ? point.X - rect.Right : 0;
+                    var dy = point.Y < rect.Top ? rect.Top - point.Y : point.Y > rect.Bottom ? point.Y - rect.Bottom : 0;
+                    var distance = dx * dx + dy * dy;
+                    if (distance > bestDistance ||
+                        (distance == bestDistance && bestIndex >= 0 && idx >= bestIndex)) continue;
+                    bestDistance = distance;
+                    bestIndex = idx;
+                    bestChar = point.Y > rect.Center.Y ? entry.Length : 0;
+                }
+            }
+            var hasOutside = first > 0 || last < blockCount - 1;
+            var outsideBound = double.PositiveInfinity;
+            if (first > 0)
+                outsideBound = Math.Min(outsideBound, Math.Max(0, point.Y - _tops[first]));
+            if (last < blockCount - 1)
+                outsideBound = Math.Min(outsideBound,
+                    Math.Max(0, _tops[last] + _blockHeights[last] - point.Y));
+            if (bestIndex >= 0 && (!hasOutside || bestDistance < outsideBound * outsideBound))
+            {
+                entryIndex = bestIndex;
+                character = bestChar;
+                return true;
+            }
+        }
+        return TryHitEntryFull(point, out entryIndex, out character);
+    }
+
+    private bool TryHitEntryFull(Point point, out int entryIndex, out int character)
+    {
+        _hitUsedFullScan = true;
+        _hitBlocksVisited = _parser.Blocks.Count;
         var bestIndex = -1;
         var bestChar = 0;
         var bestDistance = double.MaxValue;

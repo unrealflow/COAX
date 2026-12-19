@@ -259,6 +259,7 @@ public static class ImageDecoder
         {
             _entry = entry;
             Bitmap = bitmap;
+            Interlocked.Increment(ref _activeLeases);
         }
 
         public Bitmap Bitmap { get; }
@@ -266,6 +267,7 @@ public static class ImageDecoder
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            Interlocked.Decrement(ref _activeLeases);
             Release(_entry);
         }
     }
@@ -281,6 +283,10 @@ public static class ImageDecoder
     private static long _evictionBlocked;
     private static long _cacheRejected;
     private static long _lightboxHolds;
+    private static int _activeLeases;
+
+    /// <summary>测试缝：当前未归还的共享位图租约数量。</summary>
+    internal static int ActiveLeasesForTest => Volatile.Read(ref _activeLeases);
 
     /// <summary>预算内没有可淘汰条目时被拒绝入缓存的新图数（硬上限生效的证据）。</summary>
     public static long CacheRejected => Interlocked.Read(ref _cacheRejected);
