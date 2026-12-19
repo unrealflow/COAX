@@ -712,8 +712,11 @@ public partial class MainWindowViewModel
     private async Task StopSessionAsync(SessionRuntime runtime)
     {
         // 关窗退出：先让 leader 关闭该会话（单次 1500 ms 上限，多会话由 ShutdownWorkspaceAsync 并行）。
+        UnhookSession(runtime);
         await CloseLeaderSessionIfOwnedAsync(runtime, "exit").ConfigureAwait(false);
         ReleaseLeaderSession(runtime);
+        runtime.ClosePendingUpdates();
+        runtime.DetachRows();
         try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
         runtime.ProcessLease = null;
         runtime.ResetTranscript();

@@ -19,7 +19,7 @@ public sealed class HostToolBridgeTerminalTests
             {
                 seenId = id;
                 seenText = text;
-                return true;
+                return Task.FromResult(true);
             },
         };
 
@@ -37,7 +37,7 @@ public sealed class HostToolBridgeTerminalTests
     {
         var bridge = new HostToolBridge(() => null, Environment.CurrentDirectory)
         {
-            TerminalSendTarget = (_, _) => false,
+            TerminalSendTarget = (_, _) => Task.FromResult(false),
         };
 
         var ex = await Assert.ThrowsAsync<AcpException>(() => bridge.DispatchAsync("terminal_send",
@@ -50,7 +50,7 @@ public sealed class HostToolBridgeTerminalTests
     {
         var bridge = new HostToolBridge(() => null, Environment.CurrentDirectory)
         {
-            TerminalIdleProbe = _ => (true, Environment.TickCount64 - 5_000),
+            TerminalIdleProbe = _ => Task.FromResult((true, Environment.TickCount64 - 5_000)),
         };
 
         var result = await bridge.DispatchAsync("terminal_wait_for_exit",

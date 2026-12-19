@@ -499,9 +499,10 @@ public sealed class TodoAutopilotTests : IDisposable
 
         public string WorkspaceId => "ws-test";
 
-        public (bool Busy, string Reason) WorkspaceBusy(string? exceptLocalSessionId) => Busy;
+        public Task<(bool Busy, string Reason)> WorkspaceBusy(string? exceptLocalSessionId) =>
+            Task.FromResult(Busy);
 
-        public bool IsSessionBusy(string localSessionId) => false;
+        public Task<bool> IsSessionBusy(string localSessionId) => Task.FromResult(false);
 
         public Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct)
         {

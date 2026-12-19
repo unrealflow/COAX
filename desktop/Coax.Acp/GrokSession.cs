@@ -2037,7 +2037,7 @@ public sealed class GrokSession : IAsyncDisposable
                     throw new AcpException("fs read capability is disabled for this agent");
                 if (method == GrokProtocol.FsWriteTextFile && !_options.FsWriteEnabled)
                     throw new AcpException("fs write capability is disabled for this agent");
-                return await Task.Run(() => _fs.Handle(method, p)).ConfigureAwait(false);
+                return await _fs.HandleAsync(method, p).ConfigureAwait(false);
 
             case GrokProtocol.TerminalCreate:
             case GrokProtocol.TerminalOutput:

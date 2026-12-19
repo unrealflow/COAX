@@ -2277,7 +2277,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// </summary>
     private string LeaderOwnerText(SessionRuntime runtime)
     {
-        var store = runtime.LeaderClaims ?? _state.LeaderClaims;
+        var store = runtime.LeaderClaims ?? runtime.Workspace?.LeaderClaims ?? _state.LeaderClaims;
         var sessionId = runtime.Session!.SessionId;
         var cwd = runtime.LeaderClaimCwd ?? runtime.Session!.LoadedCwd ?? runtime.Session!.Cwd;
         if (store is null || string.IsNullOrEmpty(sessionId)) return "";

@@ -46,6 +46,7 @@ public sealed class SessionController
     private int _draining;
     private bool _backlogWarned;
     private long _lastFlushTick;
+    private int _flushRetry;
 
     // 分配 / 耗时诊断（perf 探针读取；常开，单次开销是一次全局计数器读取）：
     // 分离「更新应用（JSON / 行对象）」与「流式落盘 + 渲染通知」两条通路的分配量。
@@ -181,46 +182,50 @@ public sealed class SessionController
             ProcessLease = lease,
         };
         runtime.Controller = new SessionController(runtime, host);
-        // 恢复路径：旧项先离开列表（对象保留到新连接成功），失败时按原位放回。
-        var replaceIndex = replacing is null ? -1 : host.DetachReplacingRuntime(workspace, replacing);
-        host.RegisterRuntime(workspace, runtime);
-        // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
-        // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
-        // 历史正文直接取 Grok 的 updates.jsonl：先按尾部窗口重建会话流，再让 agent 只恢复上下文。
-        var replayResult = TranscriptReplayResult.NoArchive;
-        if (loadSessionId is not null)
-        {
-            runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
-            if (runtime.Transcript is not null)
-                // agent 载入会把整段历史再推一遍：读尾失败时游标归 0，避免磁盘分页重复读尾部。
-                replayResult = await runtime.Controller.ReplayTranscriptAsync(agentReplaysBody: true)
-                    .ConfigureAwait(true);
-        }
-        var restored = replayResult.Applied;
-        var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
-        runtime.Replaying = loadSessionId is not null && restored == 0;
-        runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
-        if (restored > 0) runtime.SuppressReplay = true;
-        // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
-        // 本地历史已回填时不加提示（行已经在屏幕上）。
-        var replayNotice = loadSessionId is null || restored > 0
-            ? null
-            : replayReadFailed
-                ? new SystemRow("Grok 会话档案读取失败，本次由 agent 重放历史…")
-                : new SystemRow("正在载入历史会话…（重放历史消息）");
-        host.OnSessionStarting(workspace, runtime, replayNotice);
-        // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
-        if (loadSessionId is not null && restored == 0) host.BeginReplayBanner(workspace, runtime);
-
+        var replaceIndex = -1;
+        SystemRow? replayNotice = null;
+        // C-20：try 覆盖注册 / 回放 / 启动 / 就绪全过程；任何一步失败都由同一清理函数收尾。
         try
         {
+            // 恢复路径：旧项先离开列表（对象保留到新连接成功），失败时按原位放回。
+            replaceIndex = replacing is null ? -1 : host.DetachReplacingRuntime(workspace, replacing);
+            host.RegisterRuntime(workspace, runtime);
+            // session/load 会把整段历史逐条推回来：回放期间挂起逐条滚动/轨迹重建，
+            // 更新改走批量队列（见 Hook / FlushUpdates），收尾时一次补全。
+            // 历史正文直接取 Grok 的 updates.jsonl：先按尾部窗口重建会话流，再让 agent 只恢复上下文。
+            var replayResult = TranscriptReplayResult.NoArchive;
+            if (loadSessionId is not null)
+            {
+                runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
+                if (runtime.Transcript is not null)
+                    // agent 载入会把整段历史再推一遍：读尾失败时游标归 0，避免磁盘分页重复读尾部。
+                    replayResult = await runtime.Controller.ReplayTranscriptAsync(agentReplaysBody: true)
+                        .ConfigureAwait(true);
+            }
+            var restored = replayResult.Applied;
+            var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
+            runtime.Replaying = loadSessionId is not null && restored == 0;
+            runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
+            if (restored > 0) runtime.SuppressReplay = true;
+            // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
+            // 本地历史已回填时不加提示（行已经在屏幕上）。
+            replayNotice = loadSessionId is null || restored > 0
+                ? null
+                : replayReadFailed
+                    ? new SystemRow("Grok 会话档案读取失败，本次由 agent 重放历史…")
+                    : new SystemRow("正在载入历史会话…（重放历史消息）");
+            host.OnSessionStarting(workspace, runtime, replayNotice);
+            // 进度浮条从第一秒就开始走：条数为 0 时也给秒数，避免「屏幕上什么都没变」。
+            if (loadSessionId is not null && restored == 0) host.BeginReplayBanner(workspace, runtime);
+
             // 归档器必须在 Hook 之前建好：Hook 里的报文分发按 `_wireLog` 是否就绪决定要不要同时落盘。
             host.EnsureWireLog();
 
             host.HookSession(runtime);
             // 回填的本地历史在 Hook 之后才进渲染窗口：整窗重建一次，不逐行走追加 / 未读路径。
             if (restored > 0) host.RebuildDisplayWindow(runtime);
-            await runtime.Session!.StartAsync().ConfigureAwait(false);
+            // C-21：SDK 调用内部自行 ConfigureAwait(false)；本方法续体必须留在 UI 线程（写绑定状态）。
+            await runtime.Session!.StartAsync().ConfigureAwait(true);
             // 宿主不可用时界面必须可见：否则「进程隔离」被静默降级成同进程 stdio。
             // 共享 leader 也是进程外通道，不应误报成回退。
             var isolated = runtime.Session!.AgentIsolated;
@@ -233,7 +238,7 @@ public sealed class SessionController
             host.QueueAgentAvailabilityRefresh();
 
             // 真正起 agent 才启动 MCP 宿主并分配端口；mcpServers 的 URL 必须在它之后才构造。
-            await host.EnsureServicesAsync(workspace).ConfigureAwait(false);
+            await host.EnsureServicesAsync(workspace).ConfigureAwait(true);
             StartTrace.Mark("services.ready");
 
             // session/new 与 session/load 共用同一份 mcpServers：载入的会话也要带宿主 MCP 工具
@@ -243,43 +248,44 @@ public sealed class SessionController
             host.SetMcpSessionSummary(workspace, mcpServers);
             if (loadSessionId is null)
             {
-                await runtime.Session!.NewSessionAsync(mcpServers).ConfigureAwait(false);
+                await runtime.Session!.NewSessionAsync(mcpServers).ConfigureAwait(true);
                 StartTrace.Mark($"session.new.returned id={runtime.Session!.SessionId}");
                 // 新会话的正文由 Grok 自己落盘（updates.jsonl），COAX 侧不另存一份。
             }
             else
             {
                 StartTrace.Mark("session.load.begin");
-                await runtime.Session!.LoadSessionAsync(loadSessionId, mcpServers).ConfigureAwait(false);
+                await runtime.Session!.LoadSessionAsync(loadSessionId, mcpServers).ConfigureAwait(true);
                 StartTrace.Mark("session.load.returned");
             }
 
             // load 与 new 都以返回的 id 为准：Grok 的 load 顶层为空，真值在 _meta.sessionId。
             runtime.SessionId = runtime.Session!.SessionId ?? "";
-            // leader 共享后端：把本窗口登记为该会话的属主（跨进程仲裁在后台做，避免 3 s 接管等待挡住启动）。
-            if (runtime.Session!.LeaderAddress is not null)
-                _ = Task.Run(() => host.ClaimLeaderSession(runtime));
+            // C-22：leader 共享后端先确认归属再继续；未取得属主时不向 leader 发 session/cancel，
+            // 避免打断另一窗口正在驱动的同一会话（接管仲裁最多等待旧属主 3 s）。
+            var claimed = await ClaimLeaderForLoadedSessionAsync(host, runtime).ConfigureAwait(true);
             // 载入已返回：之后按正式 sessionId 命中，载入中的临时键撤掉。
             runtime.LoadingSessionId = "";
             var loadFallback = runtime.Session!.LastLoadFellBack ? runtime.Session!.LastLoadError : null;
 
             var version = runtime.Session!.InitializeResult?.AgentVersion ?? "?";
-            await host.ApplySessionReadyAsync(workspace, runtime, loadSessionId, loadFallback, version, replayNotice);
+            await host.ApplySessionReadyAsync(workspace, runtime, loadSessionId, loadFallback, version, replayNotice)
+                .ConfigureAwait(true);
 
             // 载入即接管：上一任属主遗留的回合会挡住新的 session/prompt（见 SettleLoadedTurnAsync）。
             if (loadSessionId is not null && loadFallback is null)
-                await SettleLoadedTurnAsync(host, runtime).ConfigureAwait(false);
+                await SettleLoadedTurnIfClaimedAsync(host, runtime, claimed).ConfigureAwait(true);
 
-            await host.RefreshBillingAsync(runtime.Session).ConfigureAwait(false);
+            await host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
             // 不在每次建会话后全量重扫磁盘：历史面板打开 / 刷新键 / LiveSessionsChanged 才扫。
-            await host.RefreshHistoryIfOpenAsync(workspace).ConfigureAwait(false);
+            await host.RefreshHistoryIfOpenAsync(workspace).ConfigureAwait(true);
 
             // 取证钩子：模拟「附件按钮选中了某个文件」，走同一条 @路径 插入路径。
             host.InsertAttachedPathIfRequested();
 
             if (!string.IsNullOrWhiteSpace(autoRunPrompt) && host.IsActive(runtime))
             {
-                await runtime.Controller.SendAsync(autoRunPrompt!.Trim()).ConfigureAwait(false);
+                await runtime.Controller.SendAsync(autoRunPrompt!.Trim()).ConfigureAwait(true);
             }
 
             // 恢复成功才退役旧项：新连接已经可用，排队消息与续跑计数迁到新会话。
@@ -289,29 +295,36 @@ public sealed class SessionController
         }
         catch (Exception ex)
         {
-            // 启动失败：撤掉这条运行时并归还额度；恢复路径保持旧项、队列与状态不变。
-            // 失败回滚边界（设计 2026-12-18 §8）：只关闭本次 session/new 成功新建的会话；
-            // session/load 的目标会话可能属旧会话 / 另一窗口，绝不关闭。
-            if (loadSessionId is null && !string.IsNullOrEmpty(runtime.SessionId))
-                await CloseFailedNewSessionAsync(host, runtime).ConfigureAwait(false);
-            // 回放收尾由 MemoryGuard 的合并请求统一处理，不存在需要单独停掉的巡检线程。
-            runtime.ProcessLease?.Dispose();
-            runtime.ProcessLease = null;
-            if (replacing is not null)
-            {
-                // 新运行时可能已部分启动：先从列表移除并停掉，再把旧项按原位放回。
-                runtime.ClearPendingUpdates();
-                await host.DetachFailedRuntimeAsync(workspace, runtime).ConfigureAwait(false);
-                try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-                try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-                await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
-                return null;
-            }
-            host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
+            await CleanupFailedRuntimeAsync(host, workspace, runtime, loadSessionId, replacing, replaceIndex,
+                ex, replayNotice).ConfigureAwait(false);
             return null;
         }
     }
 
+    /// <summary>
+    /// C-20：启动失败统一清理。顺序：解绑会话事件 → 关闭本次新建的会话（仅 session/new 成功时）→
+    /// 封口并释放待应用队列 → 释放 leader 归属与进程额度 → 停 / 释放进程 → 从工作区摘掉并还原替换项。
+    /// </summary>
+    private static async Task CleanupFailedRuntimeAsync(ISessionControllerHost host, WorkspaceState workspace,
+        SessionRuntime runtime, string? loadSessionId, SessionRuntime? replacing, int replaceIndex,
+        Exception ex, SystemRow? replayNotice)
+    {
+        try { host.UnhookSession(runtime); } catch (Exception) { /* 会话可能尚未挂接 */ }
+        // 失败回滚边界（设计 2026-12-18 §8）：只关闭本次 session/new 成功新建的会话；
+        // session/load 的目标会话可能属旧会话 / 另一窗口，绝不关闭。
+        if (loadSessionId is null && !string.IsNullOrEmpty(runtime.SessionId))
+            await CloseFailedNewSessionAsync(host, runtime).ConfigureAwait(false);
+        runtime.ClosePendingUpdates();
+        try { host.ReleaseLeaderSession(runtime); } catch (Exception) { /* best effort */ }
+        runtime.ProcessLease?.Dispose();
+        runtime.ProcessLease = null;
+        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        await host.DetachFailedRuntimeAsync(workspace, runtime).ConfigureAwait(false);
+        host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
+        if (replacing is not null)
+            await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
+    }
     /// <summary>
     /// 启动失败回滚：仅当本次 session/new 已返回 sessionId 时向 leader 发 session/close，
     /// 从不抛出，不覆盖原始启动错误（设计 2026-12-18 §5.5）。
@@ -485,12 +498,12 @@ public sealed class SessionController
                     _host.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
                 .ConfigureAwait(false);
             await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
+            // C-22：先确认 leader 归属再决定是否打断遗留回合；未取得属主时不向 leader 发 session/cancel，
+            // 避免打断另一窗口正在驱动的同一会话。
+            var claimed = await ClaimLeaderForLoadedSessionAsync(_host, runtime, sessionId).ConfigureAwait(true);
             // 载入即接管：上一任属主遗留的回合会挡住新的 session/prompt（见 SettleLoadedTurnAsync）。
-            if (!runtime.Session!.LastLoadFellBack)
+            if (!runtime.Session!.LastLoadFellBack && claimed)
                 await SettleLoadedTurnAsync(_host, runtime).ConfigureAwait(false);
-            // leader 换会话后归属也随之换：新 sessionId 由返回结果覆盖。
-            if (runtime.Session!.LeaderAddress is not null)
-                _ = Task.Run(() => _host.ClaimLeaderSession(runtime));
         }
         catch (Exception ex)
         {
@@ -498,6 +511,27 @@ public sealed class SessionController
             MemoryGuard.CancelFinishCollect(runtime.LocalId);
             await _host.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// C-22：载入路径确认 leader 归属；非 leader 会话直接返回 true，未取得属主时记日志并返回 false。
+    /// </summary>
+    internal static async Task<bool> ClaimLeaderForLoadedSessionAsync(ISessionControllerHost host, SessionRuntime runtime,
+        string? sessionId = null)
+    {
+        if (runtime.Session!.LeaderAddress is null) return true;
+        var claimed = await Task.Run(() => host.ClaimLeaderSession(runtime)).ConfigureAwait(true);
+        if (!claimed)
+            host.PostAgentLog($"[session] {runtime.LocalId} 未取得 leader 会话归属（{sessionId ?? runtime.SessionId}），跳过载入后打断");
+        return claimed;
+    }
+
+    /// <summary>C-22：只在取得 leader 归属时执行载入后打断（session/cancel）；未取得属主时不发 cancel。</summary>
+    internal static async Task<bool> SettleLoadedTurnIfClaimedAsync(ISessionControllerHost host, SessionRuntime runtime, bool claimed)
+    {
+        if (!claimed) return false;
+        await SettleLoadedTurnAsync(host, runtime).ConfigureAwait(true);
+        return true;
     }
 
     /// <summary>
@@ -835,6 +869,7 @@ public sealed class SessionController
     /// <summary>ACP 读线程调用：入队并按需排一次应用时间片。</summary>
     public void Enqueue(GrokUpdate update)
     {
+        if (Runtime.PendingUpdatesClosed) return;
         Runtime.PendingUpdates.Enqueue(update);
         ScheduleFlush();
     }
@@ -867,11 +902,17 @@ public sealed class SessionController
         var prevFlush = Interlocked.Exchange(ref _lastFlushTick, now);
         var since = prevFlush == 0 ? 0 : now - prevFlush;
         var applied = 0;
+        var awaitingSpill = false;
         try
         {
             while (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs)
             {
-                if (!Runtime.PendingUpdates.TryDequeue(out var update)) break;
+                // UI 排空入口：只取内存 / 后台预取批次，溢出读回与解析都在锁外与后台线程完成（C-18）。
+                if (!Runtime.PendingUpdates.TryDequeueReady(out var update))
+                {
+                    awaitingSpill = !Runtime.PendingUpdates.IsEmpty;
+                    break;
+                }
                 var alloc0 = GC.GetTotalAllocatedBytes(precise: false);
                 var apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _host.ApplyUpdate(Runtime, update);
@@ -912,7 +953,8 @@ public sealed class SessionController
                     _backlogWarned = true;
                     _host.LogBacklog(Runtime);
                 }
-                ScheduleFlush();
+                if (awaitingSpill) ScheduleFlushRetry();
+                else ScheduleFlush();
             }
             else
             {
@@ -921,6 +963,16 @@ public sealed class SessionController
         }
     }
 
+    /// <summary>溢出批次由后台预取读回：UI 不忙等磁盘，短延迟后补一片排空。</summary>
+    private void ScheduleFlushRetry()
+    {
+        if (Interlocked.CompareExchange(ref _flushRetry, 1, 0) != 0) return;
+        _ = Task.Delay(1).ContinueWith(_ =>
+        {
+            Interlocked.Exchange(ref _flushRetry, 0);
+            if (!Runtime.PendingUpdates.IsEmpty) ScheduleFlush();
+        }, TaskScheduler.Default);
+    }
     /// <summary>
     /// 在 UI 线程上把队列排空（回放响应到达后、<see cref="FinishReplay"/> 之前调用）。
     /// 同样按 8 ms 时间片推进，满一片就投到 Input 以下让出（G1）；上万条回放不会一次占满 UI 线程。
@@ -932,8 +984,22 @@ public sealed class SessionController
         var applyWatch = new System.Diagnostics.Stopwatch();
         var flushWatch = new System.Diagnostics.Stopwatch();
         var applied = 0;
-        while (Runtime.PendingUpdates.TryDequeue(out var update))
+        var waitStart = Environment.TickCount64;
+        while (true)
         {
+            // UI 排空：溢出批次由后台预取读回；未就绪时让出 UI 等下一拍，不在这里同步读盘（C-18）。
+            if (!Runtime.PendingUpdates.TryDequeueReady(out var update))
+            {
+                if (Runtime.PendingUpdates.IsEmpty) break;
+                if (Environment.TickCount64 - waitStart > 15_000)
+                {
+                    _host.PostAgentLog($"[session] {Runtime.LocalId} 回放排空等待溢出读回超时：{Runtime.PendingUpdates.Describe()}");
+                    break;
+                }
+                await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+                continue;
+            }
+            waitStart = Environment.TickCount64;
             applyWatch.Start();
             _host.ApplyUpdate(Runtime, update);
             applyWatch.Stop();
@@ -954,7 +1020,6 @@ public sealed class SessionController
                             $"apply={applyWatch.ElapsedMilliseconds}ms flush={flushWatch.ElapsedMilliseconds}ms");
         }
     }
-
     /// <summary>
     /// 把流式行缓冲的文本按片写回（G4），但合并到 <see cref="StreamFlushMinMs"/> 一拍：
     /// 每 8 ms 写回一次会让该行的 CollectionChanged / 渲染通知按更新速率触发（多会话并发流式
@@ -1186,8 +1251,8 @@ public interface ISessionControllerHost
     /// <summary>该会话是否正在前台显示。</summary>
     bool IsActive(SessionRuntime runtime);
 
-    /// <summary>leader 共享后端：登记本窗口为该会话的属主（冲突时后台接管仲裁）。</summary>
-    void ClaimLeaderSession(SessionRuntime runtime);
+    /// <summary>leader 共享后端：登记本窗口为该会话的属主（冲突时后台接管仲裁）；取得属主返回 true。</summary>
+    bool ClaimLeaderSession(SessionRuntime runtime);
 
     /// <summary>leader 共享后端：释放本窗口的属主标记。</summary>
     void ReleaseLeaderSession(SessionRuntime runtime);
@@ -1235,6 +1300,9 @@ public interface ISessionControllerHost
 
     /// <summary>挂接一个会话的 ACP 事件。</summary>
     void HookSession(SessionRuntime runtime);
+
+    /// <summary>解绑一个会话的 ACP 事件（失败清理 / 会话关闭）。</summary>
+    void UnhookSession(SessionRuntime runtime);
 
     /// <summary>排队重算「载入入口是否可用」。</summary>
     void QueueAgentAvailabilityRefresh();

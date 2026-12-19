@@ -25,14 +25,14 @@ public sealed class WorkspaceRuntimeOptions
     /// <summary>F5：CLI 的 goto 落到窗口（在 UI 线程执行；headless 也不抢焦点）。</summary>
     public Action<string, string>? GoTo { get; init; }
 
-    /// <summary>F5：file / terminal 命令族落到窗口（同样在 UI 线程，不抢焦点）。</summary>
+    /// <summary>F5：file / terminal 命令族落到窗口（同样在 UI 线程，不抢焦点）。异步端口由窗口经 UI 调度器封送。</summary>
     public Action<string>? FileOpen { get; init; }
-    public Func<string?, bool, bool>? FileDiff { get; init; }
-    public Func<bool>? OpenChanged { get; init; }
-    public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalList { get; init; }
+    public Func<string?, bool, Task<bool>>? FileDiff { get; init; }
+    public Func<Task<bool>>? OpenChanged { get; init; }
+    public Func<Task<IReadOnlyList<(string Id, string Title, bool Active)>>>? TerminalList { get; init; }
     public Action<string?>? TerminalSplit { get; init; }
-    public Func<string?, string, bool>? TerminalSend { get; init; }
-    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdle { get; init; }
+    public Func<string?, string, Task<bool>>? TerminalSend { get; init; }
+    public Func<string?, Task<(bool Running, long LastOutputTicks)>>? TerminalIdle { get; init; }
 
     public string? ExecutablePath { get; init; }
     public int MaxWorkers { get; init; }

@@ -287,8 +287,91 @@ public sealed class WorkspaceState
     public List<SessionRuntime> Sessions = [];
     public readonly ObservableCollection<SessionTabRow> SessionTabs = [];
     public SessionRuntime? ActiveSession;
-    public bool ServicesStarted;
-    public readonly TaskCompletionSource ServicesReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // 服务启动状态机（C-21）：0 未启动 / 1 启动中 / 2 已启动；失败复位到 0 可重试。
+    private readonly object _servicesGate = new();
+    private int _servicesState;
+    private TaskCompletionSource? _servicesReady;
+    private Exception? _servicesError;
+
+    /// <summary>服务已启动完成。</summary>
+    public bool ServicesStarted
+    {
+        get { lock (_servicesGate) return _servicesState == 2; }
+    }
+
+    /// <summary>服务正在启动（锁内单飞）。</summary>
+    public bool ServicesStarting
+    {
+        get { lock (_servicesGate) return _servicesState == 1; }
+    }
+
+    /// <summary>尝试抢占启动权：只有当前未启动时成功。</summary>
+    public bool TryBeginServicesStart()
+    {
+        lock (_servicesGate)
+        {
+            if (_servicesState != 0) return false;
+            _servicesState = 1;
+            _servicesError = null;
+            _servicesReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return true;
+        }
+    }
+
+    /// <summary>启动完成：置已启动并唤醒等待者。</summary>
+    public void CompleteServicesStart()
+    {
+        lock (_servicesGate)
+        {
+            _servicesState = 2;
+            _servicesError = null;
+            _servicesReady?.TrySetResult();
+        }
+    }
+
+    /// <summary>启动失败：复位到未启动（下次可重试），等待者收到失败原因。</summary>
+    public void FailServicesStart(Exception error)
+    {
+        lock (_servicesGate)
+        {
+            _servicesState = 0;
+            _servicesError = error;
+            _servicesReady?.TrySetException(error);
+            _servicesReady = null;
+        }
+    }
+
+    /// <summary>停止 / 空闲回收：复位到未启动，下次重新绑端口。</summary>
+    public void ResetServicesStart()
+    {
+        lock (_servicesGate)
+        {
+            _servicesState = 0;
+            _servicesError = null;
+            _servicesReady = null;
+        }
+    }
+
+    /// <summary>等待服务就绪；启动失败时抛出原因（调用方可重试）。</summary>
+    public async Task WaitServicesReadyAsync()
+    {
+        while (true)
+        {
+            Task? waiter = null;
+            lock (_servicesGate)
+            {
+                if (_servicesState == 2) return;
+                if (_servicesState == 0 && _servicesReady is null)
+                {
+                    if (_servicesError is { } error) throw new InvalidOperationException("服务启动失败：" + error.Message, error);
+                    throw new InvalidOperationException("服务尚未启动");
+                }
+                waiter = _servicesReady?.Task;
+            }
+            if (waiter is null) return;
+            await waiter.ConfigureAwait(false);
+        }
+    }
     public bool DeferredStartupDone;
 
     // ── 终端 ──

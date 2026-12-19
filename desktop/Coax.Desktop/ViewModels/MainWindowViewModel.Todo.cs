@@ -27,10 +27,10 @@ public sealed class TodoWorkspaceHost : ITodoAutopilotHost
 
     public string WorkspaceId => _state.WorkspaceId;
 
-    public (bool Busy, string Reason) WorkspaceBusy(string? exceptLocalSessionId) =>
+    public Task<(bool Busy, string Reason)> WorkspaceBusy(string? exceptLocalSessionId) =>
         _owner.OwnerWorkspaceBusy(_state, exceptLocalSessionId);
 
-    public bool IsSessionBusy(string localSessionId) => _owner.OwnerSessionBusy(_state, localSessionId);
+    public Task<bool> IsSessionBusy(string localSessionId) => _owner.OwnerSessionBusy(_state, localSessionId);
 
     public Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct) =>
         _owner.OwnerCreateTodoSessionAsync(_state, request, ct);
@@ -163,7 +163,7 @@ public sealed partial class MainWindowViewModel
     // ── 宿主端口实现 ──
 
     /// <summary>六个忙口径（§6.1）：会话 / worker / 细调等待 / workflow / 编排 / 复核。</summary>
-    internal (bool Busy, string Reason) OwnerWorkspaceBusy(WorkspaceState state, string? exceptLocalSessionId) =>
+    internal Task<(bool Busy, string Reason)> OwnerWorkspaceBusy(WorkspaceState state, string? exceptLocalSessionId) =>
         _ui.InvokeAsync(() =>
         {
             if (state.Sessions.Any(s => s.Busy && !string.Equals(s.LocalId, exceptLocalSessionId,
@@ -182,12 +182,11 @@ public sealed partial class MainWindowViewModel
                 && loop.Snapshot().Phase is ReviewLoopPhase.Capturing or ReviewLoopPhase.Waiting)
                 return (true, "复核回路进行中");
             return (false, "");
-        }).GetAwaiter().GetResult();
+        });
 
-    internal bool OwnerSessionBusy(WorkspaceState state, string localSessionId) =>
+    internal Task<bool> OwnerSessionBusy(WorkspaceState state, string localSessionId) =>
         _ui.InvokeAsync(() => state.Sessions
-                .FirstOrDefault(s => string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal))?.Busy == true)
-            .GetAwaiter().GetResult();
+            .FirstOrDefault(s => string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal))?.Busy == true);
 
     internal void OwnerLog(string message, string category) => AddLog(message, category);
 

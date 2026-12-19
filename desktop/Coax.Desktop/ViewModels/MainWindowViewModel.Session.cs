@@ -875,7 +875,7 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// 需求 2：把 Grok 工具结果接到会话流与台账。
-    /// 路径进 Quick Open，diff 进「修改」段，正文进输出段（完整正文留在 <see cref="ToolRow.ReadFullOutput"/>），
+    /// 路径进 Quick Open，diff 进「修改」段，正文进输出段（完整正文留在 <see cref="ToolRow.ReadFullOutputAsync"/>），
     /// read 结果播种最近读取基线，write / edit 完成后记一条 observed 台账。
     /// </summary>
     private void ApplyGrokToolResult(ToolRow row, GrokToolResult result, bool isUpdate)

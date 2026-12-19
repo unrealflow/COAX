@@ -470,9 +470,9 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     }
 
     [RelayCommand]
-    private void BuildContext()
+    private async Task BuildContextAsync()
     {
-        var context = _service.BuildContext(string.IsNullOrWhiteSpace(SuggestQuery) ? null : SuggestQuery);
+        var context = await _service.BuildContextAsync(string.IsNullOrWhiteSpace(SuggestQuery) ? null : SuggestQuery).ConfigureAwait(true);
         ContextText = context.ToJsonString();
     }
 

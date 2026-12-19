@@ -119,6 +119,8 @@ public sealed class AutomationService : IAsyncDisposable
 {
     private const int SchedulerIntervalMs = 20_000;
     private const int GitTimeoutMs = 20_000;
+    /// <summary>一次上下文构建里 4 条 git 命令的整体时间预算（单条仍受 GitTimeoutMs 限制）。</summary>
+    private const int GitSnapshotBudgetMs = 30_000;
 
     // ── cron 共享存储（进程级唯一调度所有者）──
     private static readonly object CronGate = new();
@@ -1317,12 +1319,21 @@ public sealed class AutomationService : IAsyncDisposable
 
     private static void LogOwners(string message)
     {
+        List<Action<string>> callbacks;
         lock (CronGate)
         {
+            callbacks = [];
             foreach (var reference in CronOwners)
             {
-                if (reference.TryGetTarget(out var owner)) owner._log?.Invoke(message);
+                if (reference.TryGetTarget(out var owner) && owner._log is { } log)
+                    callbacks.Add(log);
             }
+        }
+        // 锁外回调：持 CronGate 调外部日志回调会阻塞调度线程 / 阻塞其他实例入锁。
+        foreach (var log in callbacks)
+        {
+            try { log(message); }
+            catch (Exception) { /* 日志回调失败不影响调度 */ }
         }
     }
 
@@ -1587,12 +1598,37 @@ public sealed class AutomationService : IAsyncDisposable
         };
     }
 
+    private const int GlobCacheLimit = 256;
+    private static readonly ConcurrentDictionary<string, Regex> GlobCache = new(StringComparer.Ordinal);
+
     /// <summary>简单 glob：<c>*</c> 任意、<c>?</c> 单字，大小写不敏感；不锚定（含匹配语义）。</summary>
-    private static bool Glob(string pattern, string text)
+    private static bool Glob(string pattern, string text) => GlobMatch(pattern, text);
+
+    /// <summary>
+    /// glob 匹配：用 <see cref="RegexOptions.NonBacktracking"/> 保证线性时间（病态输入不回溯爆炸），
+    /// 另带 200 ms 超时兜底；编译结果按 pattern 缓存。
+    /// </summary>
+    internal static bool GlobMatch(string pattern, string text)
     {
         if (pattern == "*") return true;
-        var regex = Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".");
-        return Regex.IsMatch(text, regex, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!GlobCache.TryGetValue(pattern, out var regex))
+        {
+            var compiled = Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".");
+            var created = new Regex(
+                compiled,
+                RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.NonBacktracking,
+                TimeSpan.FromMilliseconds(200));
+            if (GlobCache.Count >= GlobCacheLimit) GlobCache.Clear();
+            regex = GlobCache.GetOrAdd(pattern, created);
+        }
+        try
+        {
+            return regex.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
 
     // ─────────────────────────── git 快照（gitSnapshot.ts） ───────────────────────────
@@ -1601,13 +1637,16 @@ public sealed class AutomationService : IAsyncDisposable
     {
         try
         {
-            var head = await GitAsync(["rev-parse", "HEAD"], ct).ConfigureAwait(false);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(GitSnapshotBudgetMs);
+            var token = budget.Token;
+            var head = await GitAsync(["rev-parse", "HEAD"], token).ConfigureAwait(false);
             if (!head.Ok)
                 return new GitSnapshot(false, null, null, 0, null, null, head.Error ?? "不是 git 仓库或 git 不可用");
 
-            var branch = await GitAsync(["symbolic-ref", "--short", "HEAD"], ct).ConfigureAwait(false);
-            var status = await GitAsync(["status", "--porcelain"], ct).ConfigureAwait(false);
-            var diff = await GitAsync(["diff", "--stat"], ct).ConfigureAwait(false);
+            var branch = await GitAsync(["symbolic-ref", "--short", "HEAD"], token).ConfigureAwait(false);
+            var status = await GitAsync(["status", "--porcelain"], token).ConfigureAwait(false);
+            var diff = await GitAsync(["diff", "--stat"], token).ConfigureAwait(false);
 
             var porcelain = status.Ok ? status.Output.TrimEnd('\r', '\n') : null;
             var changed = string.IsNullOrEmpty(porcelain)
@@ -1668,6 +1707,9 @@ public sealed class AutomationService : IAsyncDisposable
         catch (OperationCanceledException)
         {
             try { process.Kill(true); } catch (Exception) { /* 已退出 */ }
+            // 超时路径同样等读取任务收尾（各自 2 s 上限），避免管道句柄与任务残留。
+            try { await outTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { /* 管道已关 */ }
+            try { await errTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { /* 管道已关 */ }
             return (false, "", "git 命令超时");
         }
 
@@ -1717,11 +1759,14 @@ public sealed class AutomationService : IAsyncDisposable
             .ToList();
     }
 
+    /// <summary>测试缝：替换 git 快照提供者，验证 <see cref="BuildContextAsync"/> 不阻塞调用线程。</summary>
+    internal Func<CancellationToken, Task<GitSnapshot>>? GitSnapshotProviderForTest { get; set; }
+
     /// <summary>
     /// 上下文构建（contextBuilder.ts）。「已打开编辑器」改为由宿主补充：
-    /// 这里返回工作区文件建议 + 诊断占位 + git 快照；git 调用是同步阻塞（短命令，可接受）。
+    /// 这里返回工作区文件建议 + 诊断占位 + git 快照；git 快照走异步，调用方 await。
     /// </summary>
-    public JsonObject BuildContext(string? query = null, int maxFiles = 8)
+    public async Task<JsonObject> BuildContextAsync(string? query = null, int maxFiles = 8, CancellationToken ct = default)
     {
         var files = new JsonArray();
         foreach (var path in SuggestFiles(query ?? "", maxFiles)) files.AddValue(path);
@@ -1729,7 +1774,9 @@ public sealed class AutomationService : IAsyncDisposable
         JsonObject git;
         if (Directory.Exists(Path.Combine(_cwd, ".git")))
         {
-            var snapshot = CaptureGitSnapshotAsync().GetAwaiter().GetResult();
+            var snapshot = GitSnapshotProviderForTest is { } provider
+                ? await provider(ct).ConfigureAwait(false)
+                : await CaptureGitSnapshotAsync(ct).ConfigureAwait(false);
             git = new JsonObject
             {
                 ["available"] = snapshot.Available,

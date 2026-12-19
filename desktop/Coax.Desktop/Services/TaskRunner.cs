@@ -285,8 +285,11 @@ public sealed class TaskRunner
             return new TaskRunResult(false, null, "", $"启动失败：{ex.Message}", sw.ElapsedMilliseconds);
         }
 
-        var outTask = process.StandardOutput.ReadToEndAsync();
-        var errTask = process.StandardError.ReadToEndAsync();
+        // 流式消费 stdout / stderr：按上限保留头尾片段，超限部分丢弃（不再 ReadToEndAsync 全量读入）。
+        var outCapture = new BoundedTextBuffer(options.MaxLogBytes);
+        var errCapture = new BoundedTextBuffer(options.MaxLogBytes);
+        var outTask = PumpAsync(process.StandardOutput, outCapture);
+        var errTask = PumpAsync(process.StandardError, errCapture);
         if (options.InputText is not null)
         {
             // 先读 stdout / stderr 再写 stdin：只写不读会让子进程的输出管道塞满。
@@ -314,9 +317,13 @@ public sealed class TaskRunner
             try { process.Kill(true); } catch (Exception) { /* 已退出 */ }
         }
 
-        var stdout = await SafeAsync(outTask).ConfigureAwait(false);
-        var stderr = await SafeAsync(errTask).ConfigureAwait(false);
-        var merged = Truncate(Merge(stdout, stderr), options.MaxLogBytes);
+        // 超时杀进程后也要等读取任务收尾（带短超时），避免管道句柄与任务残留。
+        await WaitPumpsAsync(outTask, errTask).ConfigureAwait(false);
+        var stdout = outCapture.Render();
+        var stderr = errCapture.Render();
+        var merged = Merge(stdout, stderr);
+        if (stderr.Length > 0 && merged.Length > options.MaxLogBytes && options.MaxLogBytes > 0)
+            merged = TruncateHeadTail(merged, options.MaxLogBytes);
         sw.Stop();
 
         if (timedOut)
@@ -478,12 +485,15 @@ public sealed class TaskRunner
         }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
-    /// <summary>日志上限：保留尾部（最近的输出）并标注丢弃量。</summary>
-    private static string Truncate(string text, int maxBytes)
+    /// <summary>日志上限：保留头尾片段（各占一半）并标注丢弃量；<paramref name="maxChars"/> ≤ 0 不截断。</summary>
+    private static string TruncateHeadTail(string text, int maxChars)
     {
-        if (maxBytes <= 0 || text.Length <= maxBytes) return text;
-        var dropped = text.Length - maxBytes;
-        return $"…（已截断前 {dropped} 字符）\n" + text[^maxBytes..];
+        if (maxChars <= 0 || text.Length <= maxChars) return text;
+        var headLength = Math.Max(1, maxChars / 2);
+        var tailLength = Math.Max(0, maxChars - headLength);
+        var dropped = text.Length - headLength - tailLength;
+        var tail = tailLength > 0 ? text[^tailLength..] : "";
+        return text[..headLength] + $"…（已截断中间 {dropped} 字符）\n" + tail;
     }
 
     private string ResolveCwd(string? cwd)
@@ -520,10 +530,43 @@ public sealed class TaskRunner
         return stdout.EndsWith('\n') ? stdout + stderr : stdout + "\n" + stderr;
     }
 
-    private static async Task<string> SafeAsync(Task<string> task)
+    private const int PumpWaitTimeoutMs = 2000;
+    private static int _outstandingPumps;
+    internal static int OutstandingPumpsForTest => Volatile.Read(ref _outstandingPumps);
+
+    private static async Task PumpAsync(StreamReader reader, BoundedTextBuffer buffer)
     {
-        try { return await task.ConfigureAwait(false); }
-        catch (Exception) { return ""; }
+        Interlocked.Increment(ref _outstandingPumps);
+        try
+        {
+            var chunk = new char[8192];
+            while (true)
+            {
+                var read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false);
+                if (read <= 0) break;
+                buffer.Append(chunk, 0, read);
+            }
+        }
+        catch (Exception)
+        {
+            // 超时杀进程后管道关闭：结束排空即可。
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _outstandingPumps);
+        }
+    }
+
+    private static async Task WaitPumpsAsync(params Task[] pumps)
+    {
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(pumps), Task.Delay(PumpWaitTimeoutMs)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // pump 内部已吞异常。
+        }
     }
 
     /// <summary>JSONC 清理：字符串感知地去掉注释与尾逗号（一行状态机，不引第三方包）。</summary>
@@ -587,4 +630,100 @@ public sealed class TaskRunner
         node is JsonArray arr
             ? [.. arr.OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var s) ? s : "").Where(s => s.Length > 0)]
             : [];
+}
+
+/// <summary>
+/// 有界字符捕获：只保留头部与尾部片段（中间丢弃并计数），用于流式消费子进程输出。
+/// 未截断时按原顺序返回全部内容；线程安全（泵线程写入、主流程收尾读取）。
+/// </summary>
+internal sealed class BoundedTextBuffer
+{
+    private readonly object _gate = new();
+    private readonly bool _bounded;
+    private readonly int _headLimit;
+    private readonly int _tailLimit;
+    private readonly StringBuilder _head = new();
+    private readonly char[] _tail;
+    private int _tailCount;
+    private int _tailStart;
+    private long _total;
+
+    public BoundedTextBuffer(int maxChars)
+    {
+        _bounded = maxChars > 0;
+        _headLimit = _bounded ? Math.Max(1, maxChars / 2) : int.MaxValue;
+        _tailLimit = _bounded ? Math.Max(0, maxChars - _headLimit) : 0;
+        _tail = _tailLimit > 0 ? new char[_tailLimit] : [];
+    }
+
+    public long TotalChars => Volatile.Read(ref _total);
+
+    public void Append(char[] buffer, int offset, int count)
+    {
+        if (count <= 0) return;
+        lock (_gate)
+        {
+            _total += count;
+            if (!_bounded)
+            {
+                _head.Append(buffer, offset, count);
+                return;
+            }
+            var headRoom = _headLimit - _head.Length;
+            if (headRoom > 0)
+            {
+                var take = Math.Min(headRoom, count);
+                _head.Append(buffer, offset, take);
+                offset += take;
+                count -= take;
+            }
+            if (count > 0 && _tailLimit > 0) AppendTailLocked(buffer, offset, count);
+        }
+    }
+
+    private void AppendTailLocked(char[] buffer, int offset, int count)
+    {
+        if (count >= _tailLimit)
+        {
+            Array.Copy(buffer, offset + count - _tailLimit, _tail, 0, _tailLimit);
+            _tailStart = 0;
+            _tailCount = _tailLimit;
+            return;
+        }
+        for (var i = 0; i < count; i++)
+        {
+            var pos = (_tailStart + _tailCount) % _tailLimit;
+            if (_tailCount < _tailLimit) _tailCount++;
+            else _tailStart = (_tailStart + 1) % _tailLimit;
+            _tail[pos] = buffer[offset + i];
+        }
+    }
+
+    public string Render()
+    {
+        lock (_gate)
+        {
+            if (!_bounded) return _head.ToString();
+            var result = new StringBuilder(_head.Length + _tailCount + 32);
+            result.Append(_head);
+            var dropped = _total - _head.Length - _tailCount;
+            if (dropped > 0) result.Append("…（已截断中间 ").Append(dropped).Append(" 字符）\n");
+            AppendTail(result);
+            return result.ToString();
+        }
+    }
+
+    private void AppendTail(StringBuilder sb)
+    {
+        if (_tailCount == 0) return;
+        if (_tailCount == _tailLimit)
+        {
+            sb.Append(_tail, _tailStart, _tailLimit - _tailStart);
+            if (_tailStart > 0) sb.Append(_tail, 0, _tailStart);
+        }
+        else
+        {
+            sb.Append(_tail, 0, _tailCount);
+        }
+    }
 }

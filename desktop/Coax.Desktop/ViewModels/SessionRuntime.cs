@@ -498,6 +498,26 @@ public sealed class SessionRuntime
 
     private bool _trimScheduled;
 
+    /// <summary>待应用更新队列已封口（会话终结）：后续入队丢弃。</summary>
+    public bool PendingUpdatesClosed { get; private set; }
+
+    /// <summary>视图模型挂在行集合上的 CollectionChanged 处理器（会话终结时成对退订）。</summary>
+    internal System.Collections.Specialized.NotifyCollectionChangedEventHandler? RowsChangedHandler;
+
+    /// <summary>会话事件（GrokSession 事件等）的退订动作；UnhookSession 逐项执行后清空。</summary>
+    internal List<Action>? SessionUnhooks;
+
+    /// <summary>自身对行集合的订阅是否已解绑（会话终结）。</summary>
+    internal bool RowsDetached { get; private set; }
+
+    /// <summary>会话终结：解绑自身对行集合的记账订阅。</summary>
+    public void DetachRows()
+    {
+        if (RowsDetached) return;
+        RowsDetached = true;
+        _rows.CollectionChanged -= OnRowsChanged;
+    }
+
     /// <summary>
     /// 超出上限时丢最旧的行。汇总一次（只排一次），并且不能在 CollectionChanged 事件里
     /// 改同一个集合（ObservableCollection 会抛重入），所以排到 UI 队列的下一拍再裁。
@@ -997,6 +1017,18 @@ public sealed class SessionRuntime
     public void ClearPendingUpdates()
     {
         if (_pendingUpdates.IsValueCreated) _pendingUpdates.Value.Clear();
+    }
+
+    /// <summary>
+    /// 封口并释放待应用更新队列（会话终结）：之后 Enqueue 丢弃、TryDequeue 返回 false，
+    /// 溢出文件删除并唤醒阻塞的背压等待者（C-19）。
+    /// </summary>
+    public void ClosePendingUpdates()
+    {
+        PendingUpdatesClosed = true;
+        var queue = _pendingUpdates.Value;
+        queue.ClearAndClose();
+        queue.Dispose();
     }
 
     /// <summary>除行数上限外，再给单行 / 单个工具正文设字符上限（行数不约束单行字节数）。

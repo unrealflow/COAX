@@ -230,23 +230,36 @@ public static class SourceControlService
 
             using var proc = Process.Start(psi);
             if (proc is null) return new GitResult(-1, "", "无法启动 git");
-            var stdout = proc.StandardOutput.ReadToEndAsync();
-            var stderr = proc.StandardError.ReadToEndAsync();
+            // 异步事件收集两路输出：不持有 Task 同步等待（超时杀进程后用有界 WaitForExit 收尾）。
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
+            var outputGate = new object();
+            proc.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                lock (outputGate) stdout.Append(e.Data).Append('\n');
+            };
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                lock (outputGate) stderr.Append(e.Data).Append('\n');
+            };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
             if (!proc.WaitForExit(timeoutMs))
             {
                 try { proc.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
-                return new GitResult(-1, Safe(stdout), "git 超时（" + timeoutMs + " ms）");
+                try { proc.WaitForExit(2000); } catch (Exception) { /* 进程未退 */ }
+                lock (outputGate)
+                    return new GitResult(-1, stdout.ToString(), "git 超时（" + timeoutMs + " ms）");
             }
-            proc.WaitForExit(); // 让 ReadToEnd 闭合
-            return new GitResult(proc.ExitCode, Safe(stdout), Safe(stderr));
+            proc.WaitForExit(); // 无参重载等异步输出事件排空
+            lock (outputGate) return new GitResult(proc.ExitCode, stdout.ToString(), stderr.ToString());
         }
         catch (Exception ex)
         {
             return new GitResult(-1, "", "无法启动 git：" + ex.Message); // git 不在 PATH / 目录被锁
         }
-
-        static string Safe(Task<string> task) =>
-            task.Wait(2000) ? task.Result : "";
     }
 
     /// <summary>只需要 stdout 的读操作；超时 / 非零退出 / 启动失败都返回 null。</summary>

@@ -187,7 +187,7 @@ public static class OrchestratorScenario
                 lock (notifies) notifies.Add(text);
                 return Task.CompletedTask;
             },
-            SetGoal = _ => true,
+            SetGoal = _ => Task.FromResult(true),
             ClearGoal = () => { },
             CancelPrimaryAsync = () => { Interlocked.Increment(ref cancelPrimary); return Task.CompletedTask; },
             CancelReviewAsync = () => { Interlocked.Increment(ref cancelReview); return Task.CompletedTask; },
@@ -297,7 +297,7 @@ public static class OrchestratorScenario
             RunReviewAsync = (_, _) => Task.FromResult(new OrchestratorReviewOutcome(true, FailJson, null)),
             InjectPrimaryAsync = _ => { Interlocked.Increment(ref injects); return Task.CompletedTask; },
             NotifyPrimaryAsync = _ => Task.CompletedTask,
-            SetGoal = _ => { Interlocked.Increment(ref goals); return true; },
+            SetGoal = _ => { Interlocked.Increment(ref goals); return Task.FromResult(true); },
             GoalAllowed = () => false,
             ClearGoal = () => { },
             CancelPrimaryAsync = () => Task.CompletedTask,
@@ -333,7 +333,7 @@ public static class OrchestratorScenario
                 new OrchestratorReviewOutcome(false, null, "复核已取消", true)),
             InjectPrimaryAsync = _ => Task.CompletedTask,
             NotifyPrimaryAsync = _ => { Interlocked.Increment(ref notifies); return Task.CompletedTask; },
-            SetGoal = _ => { Interlocked.Increment(ref goals); return true; },
+            SetGoal = _ => { Interlocked.Increment(ref goals); return Task.FromResult(true); },
             ClearGoal = () => { },
             CancelPrimaryAsync = () => Task.CompletedTask,
             CancelReviewAsync = () => Task.CompletedTask,
@@ -379,7 +379,7 @@ public static class OrchestratorScenario
             {
                 lock (events) events.Add("goal");
                 // 模拟锚点丢失：Goal 没武装成功，必须如实写进 detail 并继续注入修复要求。
-                return false;
+                return Task.FromResult(false);
             },
             ClearGoal = () => { },
             CancelPrimaryAsync = () => Task.CompletedTask,
@@ -429,7 +429,7 @@ public static class OrchestratorScenario
             },
             InjectPrimaryAsync = _ => Task.CompletedTask,
             NotifyPrimaryAsync = _ => Task.CompletedTask,
-            SetGoal = _ => true,
+            SetGoal = _ => Task.FromResult(true),
             ClearGoal = () => { },
             CancelPrimaryAsync = () => { Interlocked.Increment(ref cancelPrimary); return Task.CompletedTask; },
             CancelReviewAsync = () => { Interlocked.Increment(ref cancelReview); return Task.CompletedTask; },

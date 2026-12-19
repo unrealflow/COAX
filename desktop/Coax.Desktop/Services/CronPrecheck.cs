@@ -33,8 +33,9 @@ public static class CronPrecheck
         {
             using var process = Process.Start(info);
             if (process is null) return -2;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
+            // 只排空丢弃、不保留输出：超限流式读取避免无限内存增长。
+            var drainOut = DrainAsync(process.StandardOutput);
+            var drainErr = DrainAsync(process.StandardError);
             using var timeout = new CancellationTokenSource(Math.Max(1000, timeoutMs));
             try
             {
@@ -43,16 +44,53 @@ public static class CronPrecheck
             catch (OperationCanceledException)
             {
                 try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
+                // 超时路径也要等读取任务收尾（带短超时），避免任务与管道残留。
+                await WaitDrainAsync(drainOut, drainErr).ConfigureAwait(false);
                 return -1;
             }
             // 输出必须读完，否则子进程可能卡在管道缓冲上。
-            _ = await stdout.ConfigureAwait(false);
-            _ = await stderr.ConfigureAwait(false);
+            await WaitDrainAsync(drainOut, drainErr).ConfigureAwait(false);
             return process.ExitCode;
         }
         catch (Exception)
         {
             return -3;
+        }
+    }
+
+    private const int DrainWaitTimeoutMs = 2000;
+    private static int _outstandingDrains;
+    internal static int OutstandingDrainsForTest => Volatile.Read(ref _outstandingDrains);
+
+    private static async Task DrainAsync(StreamReader reader)
+    {
+        Interlocked.Increment(ref _outstandingDrains);
+        try
+        {
+            var buffer = new char[8192];
+            while (await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false) > 0)
+            {
+            }
+        }
+        catch (Exception)
+        {
+            // 超时杀进程后管道关闭：结束排空即可。
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _outstandingDrains);
+        }
+    }
+
+    private static async Task WaitDrainAsync(params Task[] drains)
+    {
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(drains), Task.Delay(DrainWaitTimeoutMs)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // drain 内部已吞异常。
         }
     }
 }

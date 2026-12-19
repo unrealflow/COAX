@@ -76,6 +76,33 @@ public sealed class SharedConfig
         }
     }
 
+    // auto-continue.json 只读缓存：键与 agents.json 同口径（Home + 存在性 / 长度 / LastWriteTimeUtc + Revision）。
+    // 回合结束热路径调 EvaluateAutoContinue，避免每回合重复读盘与解析。
+    private static readonly object AutoContinueCacheGate = new();
+    private static string? _autoContinueCacheHome;
+    private static string? _autoContinueCachePath;
+    private static bool _autoContinueCacheExists;
+    private static long _autoContinueCacheLength;
+    private static DateTime _autoContinueCacheWriteTimeUtc;
+    private static int _autoContinueCacheRevision = -1;
+    private static JsonObject? _autoContinueCacheRoot;
+
+    /// <summary>测试钩子：关闭 auto-continue 缓存以验证非缓存路径（默认开启）。</summary>
+    internal static bool AutoContinueCacheEnabledForTest { get; set; } = true;
+
+    /// <summary>外部改盘后强制失效 auto-continue 缓存。</summary>
+    public static void InvalidateAutoContinueCache()
+    {
+        lock (AutoContinueCacheGate)
+        {
+            _autoContinueCacheRoot = null;
+            _autoContinueCachePath = null;
+            _autoContinueCacheHome = null;
+            _autoContinueCacheRevision = -1;
+            _autoContinueCacheExists = false;
+        }
+    }
+
     private sealed record AgentsCacheEntry(JsonObject Root, byte[]? Bytes, bool Exists);
 
     private static AgentsCacheEntry LoadAgentsEntry()
@@ -306,7 +333,48 @@ public sealed class SharedConfig
         }
     }
 
-    public static SharedConfig AutoContinue => Load("auto-continue.json");
+    public static SharedConfig AutoContinue
+    {
+        get
+        {
+            if (!AutoContinueCacheEnabledForTest)
+            {
+                InvalidateAutoContinueCache();
+                return Load("auto-continue.json");
+            }
+            var home = Home;
+            var path = Path.Combine(home, "auto-continue.json");
+            var info = new FileInfo(path);
+            var exists = info.Exists;
+            var length = exists ? info.Length : 0;
+            var mtime = exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            var revision = Revision;
+            lock (AutoContinueCacheGate)
+            {
+                if (_autoContinueCacheRoot is not null &&
+                    string.Equals(_autoContinueCacheHome, home, StringComparison.Ordinal) &&
+                    string.Equals(_autoContinueCachePath, path, StringComparison.Ordinal) &&
+                    _autoContinueCacheExists == exists && _autoContinueCacheLength == length &&
+                    _autoContinueCacheWriteTimeUtc == mtime && _autoContinueCacheRevision == revision)
+                {
+                    return new SharedConfig(path, _autoContinueCacheRoot, isCorrupt: false, quarantinedPath: null);
+                }
+            }
+
+            var fresh = Load("auto-continue.json");
+            lock (AutoContinueCacheGate)
+            {
+                _autoContinueCacheHome = home;
+                _autoContinueCachePath = path;
+                _autoContinueCacheExists = exists;
+                _autoContinueCacheLength = length;
+                _autoContinueCacheWriteTimeUtc = mtime;
+                _autoContinueCacheRevision = revision;
+                _autoContinueCacheRoot = fresh.IsCorrupt ? new JsonObject() : fresh.Root;
+            }
+            return fresh;
+        }
+    }
 
     /// <summary>按路径读字符串（<c>Get("theme","pack")</c> → <c>theme.pack</c>）。</summary>
     public string? GetString(params string[] path)

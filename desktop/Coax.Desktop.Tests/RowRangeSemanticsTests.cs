@@ -157,7 +157,7 @@ public sealed class RowRangeSemanticsTests
     }
 
     [Fact]
-    public void ToolRow_SpillToDisk_RebindsSectionToInlinePrefix()
+    public async Task ToolRow_SpillToDisk_RebindsSectionToInlinePrefix()
     {
         var line = new string('q', 99);
         var full = string.Join("\n", Enumerable.Repeat(line, 1_000)); // 约 100 KB，高于内联上限、低于 128K 默认落盘阈值
@@ -180,7 +180,7 @@ public sealed class RowRangeSemanticsTests
             Assert.Equal(
                 full[..SessionRuntime.MaxToolBodyChars] + ToolRow.InlineTruncationNote,
                 section.Body);
-            Assert.Equal(full.Length, row.ReadFullOutput().Length);
+            Assert.Equal(full.Length, (await row.ReadFullOutputAsync()).Length);
         }
         finally
         {
@@ -199,7 +199,7 @@ public sealed class RowRangeSemanticsTests
     }
 
     [Fact]
-    public void ToolRow_InlineBody_IsPrefixWithNote()
+    public async Task ToolRow_InlineBody_IsPrefixWithNote()
     {
         var line = new string('q', 99);
         var full = string.Join("\n", Enumerable.Repeat(line, 1001)); // 约 100 KB
@@ -213,7 +213,7 @@ public sealed class RowRangeSemanticsTests
         Assert.StartsWith(full[..SessionRuntime.MaxToolBodyChars], section.Body);
         Assert.EndsWith(ToolRow.InlineTruncationNote, section.Body);
         Assert.True(row.HasMoreOutput);
-        Assert.Equal(full.Length, row.ReadFullOutput().Length);
+        Assert.Equal(full.Length, (await row.ReadFullOutputAsync()).Length);
     }
 
     [Fact]

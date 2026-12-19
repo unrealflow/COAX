@@ -310,7 +310,7 @@ public static class TurnStopScenario
         public void RefreshQueued() { }
         public void LogUpdateFlushError(SessionRuntime runtime, Exception ex) { }
         public void LogBacklog(SessionRuntime runtime) { }
-        public void ClaimLeaderSession(SessionRuntime runtime) { }
+        public bool ClaimLeaderSession(SessionRuntime runtime) => false;
         public void ReleaseLeaderSession(SessionRuntime runtime) { }
         public WorkspaceState Workspace => throw Unsupported();
         public AgentPreset? CurrentAgentPreset => null;
@@ -326,6 +326,7 @@ public static class TurnStopScenario
         public void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime) { }
         public void EnsureWireLog() { }
         public void HookSession(SessionRuntime runtime) { }
+        public void UnhookSession(SessionRuntime runtime) { }
         public void QueueAgentAvailabilityRefresh() { }
         public void SetReplaySuppression(SessionRuntime runtime, bool suppress) { }
         public Task EnsureServicesAsync(WorkspaceState workspace) => Task.CompletedTask;
@@ -397,7 +398,7 @@ public static class TurnStopScenario
         public Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) => throw Unsupported();
         public void LogUpdateFlushError(SessionRuntime runtime, Exception ex) => throw Unsupported();
         public void LogBacklog(SessionRuntime runtime) => throw Unsupported();
-        public void ClaimLeaderSession(SessionRuntime runtime) => throw Unsupported();
+        public bool ClaimLeaderSession(SessionRuntime runtime) => throw Unsupported();
         public void ReleaseLeaderSession(SessionRuntime runtime) => throw Unsupported();
         public WorkspaceState Workspace => throw Unsupported();
         public AgentPreset? CurrentAgentPreset => null;
@@ -413,6 +414,7 @@ public static class TurnStopScenario
         public void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime) => throw Unsupported();
         public void EnsureWireLog() => throw Unsupported();
         public void HookSession(SessionRuntime runtime) => throw Unsupported();
+        public void UnhookSession(SessionRuntime runtime) => throw Unsupported();
         public void QueueAgentAvailabilityRefresh() => throw Unsupported();
         public void SetReplaySuppression(SessionRuntime runtime, bool suppress) => throw Unsupported();
         public Task EnsureServicesAsync(WorkspaceState workspace) => throw Unsupported();

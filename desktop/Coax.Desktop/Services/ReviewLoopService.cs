@@ -78,7 +78,7 @@ public sealed record ReviewWorkerOps(
     Func<string, string> ResolveDutyForRole,
     Func<string, string, CancellationToken, Task<ReviewWorkerInfo>> Create,
     Func<string, string, CancellationToken, Task<JsonObject>> Send,
-    Action<string> Remove,
+    Func<string, Task> Remove,
     object? Pool);
 
 /// <summary>
@@ -682,7 +682,7 @@ public sealed class ReviewLoopService
             // Lease release: the loop only removes the reviewer slot it created itself.
             if (reviewerLeased && reviewerId is { Length: > 0 } leased)
             {
-                try { _workers.Remove(leased); }
+                try { await _workers.Remove(leased).ConfigureAwait(false); }
                 catch (Exception ex) { _log("复核 reviewer 释放失败：" + ex.Message, "review"); }
             }
             // 任务持有并释放自己的 CTS（Stop / 重新 Arm 只 Cancel，不抢先 Dispose）。

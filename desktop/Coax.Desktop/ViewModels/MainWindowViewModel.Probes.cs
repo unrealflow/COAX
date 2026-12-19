@@ -1466,19 +1466,13 @@ public partial class MainWindowViewModel
             }),
             // F5：file / terminal 命令族。同样封送到 UI 线程，headless 下不抢焦点。
             FileOpen = path => Post(() => CliOpenFile(path)),
-            FileDiff = (path, staged) =>
-                _ui.InvokeAsync(() => CliShowDiff(path, staged)).GetAwaiter().GetResult(),
-            OpenChanged = () => _ui.InvokeAsync(CliOpenChanged).GetAwaiter().GetResult(),
-            TerminalList = () => _ui.InvokeAsync(CliTerminalList).GetAwaiter().GetResult(),
+            FileDiff = (path, staged) => _ui.InvokeAsync(() => CliShowDiff(path, staged)),
+            OpenChanged = () => _ui.InvokeAsync(CliOpenChanged),
+            TerminalList = () => _ui.InvokeAsync(CliTerminalList),
             TerminalSplit = id => Post(() => CliSplitTerminal(id)),
-            TerminalSend = (id, text) =>
-            {
-                var ok = false;
-                _ui.InvokeAsync(() => ok = CliSendTerminal(id, text)).GetAwaiter().GetResult();
-                return ok;
-            },
+            TerminalSend = (id, text) => _ui.InvokeAsync(() => CliSendTerminal(id, text)),
             // tui-idle：桥线程按 100 ms 轮询，这里只读运行态与最近输出时刻。
-            TerminalIdle = id => _ui.InvokeAsync(() => CliTerminalIdleState(id)).GetAwaiter().GetResult(),
+            TerminalIdle = id => _ui.InvokeAsync(() => CliTerminalIdleState(id)),
             // TODO 自动驾驶：调度器需要的会话 / 忙闲 / git 端口都由窗口侧实现。
             TodoHost = () => CreateTodoHost(state),
         });
@@ -1642,20 +1636,21 @@ public partial class MainWindowViewModel
     /// </summary>
     private void EnsureServicesStarted(WorkspaceState workspace)
     {
-        if (workspace.ServicesStarted) return;
-        workspace.ServicesStarted = true;
+        // C-21：状态机单飞（0→1）；失败复位到 0 并记录错误，后续调用可重试。
+        if (!workspace.TryBeginServicesStart()) return;
         StartTrace.Mark("services.start.begin");
         try
         {
             (workspace.Runtime ??= BuildRuntime(workspace)).StartDeferredServices();
             // VPN 客户端挂在 VM 上（不随运行时建），自动连接同样等首个 agent。
             workspace.Vpn.StartDeferred();
+            workspace.CompleteServicesStart();
         }
         catch (Exception ex)
         {
+            workspace.FailServicesStart(ex);
             AddLog("服务启动失败：" + ex.Message, "startup");
         }
-        workspace.ServicesReady.TrySetResult();
         StartTrace.Mark("services.start.end");
     }
 
@@ -1668,7 +1663,7 @@ public partial class MainWindowViewModel
     private async Task StopServicesIfIdleAsync(WorkspaceState workspace)
     {
         if (!workspace.ServicesStarted || workspace.Sessions.Count > 0) return;
-        workspace.ServicesStarted = false;
+        workspace.ResetServicesStart();
         StartTrace.Mark("services.stop.begin");
         try
         {

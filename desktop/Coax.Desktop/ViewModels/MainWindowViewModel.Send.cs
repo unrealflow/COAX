@@ -165,7 +165,7 @@ public partial class MainWindowViewModel
             // Simple fallback：没有 designer → 以用户原话开 Goal，再普通发送原话。
             AddLog("编排：没有可见的 designer，转普通发送（Simple fallback）", "orchestrator");
             FinishPlanning();
-            SetOrchestratorGoal(state, origin);
+            await SetOrchestratorGoalAsync(state, origin).ConfigureAwait(true);
             InputText = origin;
             await SendTextAsync(origin).ConfigureAwait(true);
             return;
@@ -396,7 +396,7 @@ public partial class MainWindowViewModel
             RunReviewAsync = (material, ct) => RunOrchestratorReviewAsync(state, material, ct),
             InjectPrimaryAsync = text => InjectOrchestratorRepairAsync(state, text),
             NotifyPrimaryAsync = text => SendToOrchestratorSessionAsync(state, text),
-            SetGoal = goal => SetOrchestratorGoal(state, goal),
+            SetGoal = goal => SetOrchestratorGoalAsync(state, goal),
             ClearGoal = () => ClearOrchestratorGoal(state),
             CancelPrimaryAsync = () => CancelOrchestratorPrimaryAsync(state),
             CancelReviewAsync = () => CancelOrchestratorReviewAsync(state),
@@ -553,7 +553,7 @@ public partial class MainWindowViewModel
             // Lease release: only the slot this gate created is removed.
             if (leased && workerId is not null)
             {
-                try { runtime.Workers.Remove(workerId); }
+                try { await runtime.Workers.RemoveAsync(workerId).ConfigureAwait(true); }
                 catch (Exception ex) { AddLog("编排 reviewer 释放失败：" + ex.Message, "orchestrator"); }
             }
         }
@@ -591,7 +591,7 @@ public partial class MainWindowViewModel
     /// 复核 FAIL 的修复 Goal：写 Goal 面板并武装复核回路（修复回合结束自动再送审）。
     /// 返回是否真的武装成功——FAIL 的 detail 必须写实际结果，不能写配置承诺。
     /// </summary>
-    private bool SetOrchestratorGoal(WorkspaceState state, string goal)
+    private async Task<bool> SetOrchestratorGoalAsync(WorkspaceState state, string goal)
     {
         var armed = false;
         void Body()
@@ -622,8 +622,9 @@ public partial class MainWindowViewModel
                 AddLog("编排：Goal 已开启，但当前没有 reviewer 载体；修复回合结束后无法自动再送审", "orchestrator");
             NotifyOrchestratorPanel();
         }
+        // 后台线程（编排复核循环）调用时异步封送到 UI 线程，不再同步阻塞等待调度器。
         if (_ui.CheckAccess()) Body();
-        else _ui.InvokeAsync(Body).GetAwaiter().GetResult();
+        else await _ui.InvokeAsync(Body).ConfigureAwait(true);
         return armed;
     }
 
@@ -836,18 +837,24 @@ public partial class MainWindowViewModel
 
     public void QueueAgentAvailabilityRefresh() => Post(RefreshAgentAvailability);
 
-    public Task EnsureServicesAsync(WorkspaceState workspace)
+    public async Task EnsureServicesAsync(WorkspaceState workspace)
     {
+        // C-21：状态机单飞启动；失败时等待者收到异常，下次调用可重试。
         EnsureServicesStarted(workspace);
-        return workspace.ServicesReady.Task;
+        await workspace.WaitServicesReadyAsync().ConfigureAwait(true);
     }
 
     public void SetMcpSessionSummary(WorkspaceState workspace, IReadOnlyList<JsonObject> servers)
     {
-        // 摘要属于页头/诊断，只对当前工作区可见；后台工作区的建会话不覆盖前台摘要。
-        if (!ReferenceEquals(workspace, _state)) return;
-        McpSessionSummary = string.Join(",", servers.Select(s => Json.StrOf(s, "name") ?? "?")) +
-                            $" (builtin+preset={servers.Count})";
+        void Apply()
+        {
+            // 摘要属于页头/诊断，只对当前工作区可见；后台工作区的建会话不覆盖前台摘要。
+            if (!ReferenceEquals(workspace, _state)) return;
+            McpSessionSummary = string.Join(",", servers.Select(s => Json.StrOf(s, "name") ?? "?")) +
+                                $" (builtin+preset={servers.Count})";
+        }
+        if (_ui.CheckAccess()) Apply();
+        else _ui.Post(Apply);
     }
 
     /// <summary>会话就绪：模型 / 状态 / 回放排空与收尾 / 页头，全部在 UI 线程完成。</summary>
@@ -921,12 +928,9 @@ public partial class MainWindowViewModel
     public Task DetachFailedRuntimeAsync(WorkspaceState workspace, SessionRuntime runtime) =>
         _ui.InvokeAsync(() =>
         {
-            if (ReferenceEquals(workspace.ActiveSession, runtime))
-            {
-                workspace.ActiveSession = null;
-                if (ReferenceEquals(workspace, _state)) _session = null;
-            }
-            workspace.Sessions.Remove(runtime);
+            var wasActive = ReferenceEquals(workspace.ActiveSession, runtime);
+            UnregisterRuntime(workspace, runtime);
+            if (wasActive && ReferenceEquals(workspace, _state)) _session = null;
             if (ReferenceEquals(workspace, _state)) RefreshSessionTabs();
             else AgentsChanged?.Invoke();
         });
@@ -943,10 +947,9 @@ public partial class MainWindowViewModel
     public void OnSessionStartFailed(WorkspaceState workspace, SessionRuntime runtime,
         Exception ex, SystemRow? replayNotice) => Post(() =>
     {
-        // 启动失败：解除回放态并丢弃尚未应用的更新，避免状态栏一直停在「装载历史会话…」。
+        // 启动失败：解除回放态；队列封口与释放由 SessionController 的统一清理完成（C-19 / C-20）。
         runtime.LoadingSessionId = "";
         runtime.Replaying = false;
-        runtime.ClearPendingUpdates();
         if (replayNotice is not null) runtime.Rows.Remove(replayNotice);
         runtime.StatusPill = "错误";
         runtime.StatusText = "启动失败：" + ex.Message;

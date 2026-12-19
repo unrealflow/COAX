@@ -230,6 +230,7 @@ public sealed class PendingUpdateQueueTests
         }
 
         Assert.True(queue.Spilling);
+        Assert.True(queue.WaitForSpillWriterForTest(), queue.DiagnoseForTest());
         var describe = queue.DiagnoseForTest();
         var spillLen = FieldOf(describe, "spillLen=");
         var diskLen = FieldOf(describe, "diskLen=");

@@ -146,8 +146,8 @@ public sealed class OrchestratorPorts
     /// </summary>
     public required Func<string, Task> NotifyPrimaryAsync { get; init; }
 
-    /// <summary>开启计划 Goal（写会话 Goal 面板）；返回是否真的武装了复核回路。</summary>
-    public required Func<string, bool> SetGoal { get; init; }
+    /// <summary>开启计划 Goal（写会话 Goal 面板）；返回是否真的武装了复核回路。可经 UI 调度器异步封送。</summary>
+    public required Func<string, Task<bool>> SetGoal { get; init; }
 
     /// <summary>
     /// <c>workers.orchestrator.goalFromPlan</c>：false 时 FAIL 不开启 Goal，只注入一次修复要求。
@@ -420,7 +420,7 @@ public sealed class OrchestratorService
             var goalArmed = false;
             if (allowed)
             {
-                try { goalArmed = _ports.SetGoal(run.Plan.Goal); }
+                try { goalArmed = await _ports.SetGoal(run.Plan.Goal).ConfigureAwait(false); }
                 catch (Exception ex) { _ports.Log?.Invoke("编排 Goal 开启失败：" + ex.Message, "orchestrator"); }
             }
             var detail = !allowed

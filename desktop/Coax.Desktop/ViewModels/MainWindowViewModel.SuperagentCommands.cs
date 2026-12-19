@@ -820,7 +820,8 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         string? text;
         if (string.Equals(target, "tool", StringComparison.OrdinalIgnoreCase))
         {
-            text = _activeSession?.Rows.OfType<ToolRow>().LastOrDefault()?.ReadFullOutput();
+            var tool = _activeSession?.Rows.OfType<ToolRow>().LastOrDefault();
+            text = tool is null ? null : await tool.ReadFullOutputAsync().ConfigureAwait(true);
         }
         else
         {

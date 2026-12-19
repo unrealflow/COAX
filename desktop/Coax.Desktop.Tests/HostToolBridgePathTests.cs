@@ -137,7 +137,7 @@ public sealed class HostToolBridgePathTests : IDisposable
             FileDiffTarget = (path, _) =>
             {
                 seen.Add(path);
-                return true;
+                return Task.FromResult(true);
             },
         };
 

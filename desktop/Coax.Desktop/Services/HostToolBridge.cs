@@ -94,20 +94,20 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// </summary>
     public Func<JsonObject, CancellationToken, Task<JsonObject>>? UiTarget { get; init; }
 
-    /// <summary>F5：file 命令族落到窗口（打开查看器 / 切到 diff / 列出变更）。</summary>
+    /// <summary>F5：file 命令族落到窗口（打开查看器 / 切到 diff / 列出变更）。异步：窗口侧经 UI 调度器封送。</summary>
     public Action<string>? FileOpenTarget { get; init; }
-    public Func<string?, bool, bool>? FileDiffTarget { get; init; }
-    public Func<bool>? OpenChangedTarget { get; init; }
+    public Func<string?, bool, Task<bool>>? FileDiffTarget { get; init; }
+    public Func<Task<bool>>? OpenChangedTarget { get; init; }
 
-    /// <summary>F5：terminal 命令族（页签集合与拆组都在窗口侧）。</summary>
-    public Func<IReadOnlyList<(string Id, string Title, bool Active)>>? TerminalListFactory { get; init; }
+    /// <summary>F5：terminal 命令族（页签集合与拆组都在窗口侧）。异步：窗口侧经 UI 调度器封送。</summary>
+    public Func<Task<IReadOnlyList<(string Id, string Title, bool Active)>>>? TerminalListFactory { get; init; }
     public Action<string?>? TerminalSplitTarget { get; init; }
 
     /// <summary>F5：<c>terminal send</c> — 向指定（缺省活动）终端页签写入原文。</summary>
-    public Func<string?, string, bool>? TerminalSendTarget { get; init; }
+    public Func<string?, string, Task<bool>>? TerminalSendTarget { get; init; }
 
     /// <summary>F5：<c>terminal wait --for tui-idle</c> — 读取页签的运行态与最近输出时刻。</summary>
-    public Func<string?, (bool Running, long LastOutputTicks)>? TerminalIdleProbe { get; init; }
+    public Func<string?, Task<(bool Running, long LastOutputTicks)>>? TerminalIdleProbe { get; init; }
 
     /// <summary>
     /// agent 可读取当前终端（P3，默认开）。关闭后 <c>terminal_snapshot</c> 不再出现在
@@ -387,11 +387,11 @@ public sealed class HostToolBridge : IAsyncDisposable
             "grep_search" => GrepSearch(arguments),
             "get_errors" => GetErrors(),
             "file_open" => FileOpen(arguments),
-            "file_diff" => FileDiff(arguments),
-            "file_open_changed" => FileOpenChanged(arguments),
-            "terminal_list" => TerminalList(),
+            "file_diff" => await FileDiff(arguments).ConfigureAwait(false),
+            "file_open_changed" => await FileOpenChanged(arguments).ConfigureAwait(false),
+            "terminal_list" => await TerminalList().ConfigureAwait(false),
             "terminal_split" => TerminalSplit(arguments),
-            "terminal_send" => TerminalSend(arguments),
+            "terminal_send" => await TerminalSend(arguments).ConfigureAwait(false),
             "terminal_wait_for_exit" => await TerminalWaitAsync(arguments, ct).ConfigureAwait(false),
             "run_terminal" => await RunTerminalAsync(arguments, ct).ConfigureAwait(false),
             "terminal_snapshot" => await TerminalSnapshotAsync(arguments, ct).ConfigureAwait(false),
@@ -549,32 +549,32 @@ public sealed class HostToolBridge : IAsyncDisposable
     }
 
     /// <summary>F5 <c>file diff [--staged] [path]</c>：切到源代码管理的 Diff。</summary>
-    private JsonObject FileDiff(JsonObject a)
+    private async Task<JsonObject> FileDiff(JsonObject a)
     {
         var path = Str(a, "path") ?? Str(a, "file");
         if (path is not null) _ = Resolve(path);
         var staged = a["staged"]?.GetValue<bool>() ?? false;
         if (FileDiffTarget is null) throw new AcpException("file_diff: window not attached", "UNAVAILABLE");
-        var ok = FileDiffTarget(path, staged);
+        var ok = await FileDiffTarget(path, staged).ConfigureAwait(false);
         return new JsonObject { ["ok"] = ok, ["path"] = path, ["staged"] = staged };
     }
 
     /// <summary>F5 <c>file open-changed</c>：打开源代码管理的变更列表。</summary>
-    private JsonObject FileOpenChanged(JsonObject a)
+    private async Task<JsonObject> FileOpenChanged(JsonObject a)
     {
         _ = a;
         if (OpenChangedTarget is null)
             throw new AcpException("file_open_changed: window not attached", "UNAVAILABLE");
-        return new JsonObject { ["ok"] = OpenChangedTarget() };
+        return new JsonObject { ["ok"] = await OpenChangedTarget().ConfigureAwait(false) };
     }
 
     /// <summary>F5 <c>terminal list</c>：当前工作区的终端页签（id / 标题 / 是否活动）。</summary>
-    private JsonObject TerminalList()
+    private async Task<JsonObject> TerminalList()
     {
         if (TerminalListFactory is null)
             throw new AcpException("terminal_list: window not attached", "UNAVAILABLE");
         var rows = new JsonArray();
-        foreach (var (id, title, active) in TerminalListFactory())
+        foreach (var (id, title, active) in await TerminalListFactory().ConfigureAwait(false))
             rows.AddNode((JsonNode)new JsonObject { ["id"] = id, ["title"] = title, ["active"] = active });
         return new JsonObject { ["terminals"] = rows };
     }
@@ -590,14 +590,14 @@ public sealed class HostToolBridge : IAsyncDisposable
     }
 
     /// <summary>F5 <c>terminal send</c>：把原文写入终端页签（缺省活动页签；不聚焦窗口）。</summary>
-    private JsonObject TerminalSend(JsonObject a)
+    private async Task<JsonObject> TerminalSend(JsonObject a)
     {
         var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
         var text = Str(a, "text") ?? Str(a, "input") ?? Str(a, "data");
         if (text is null) throw new AcpException("terminal_send: missing text", "INVALID_ARGUMENT");
         if (TerminalSendTarget is null)
             throw new AcpException("terminal_send: window not attached", "UNAVAILABLE");
-        var ok = TerminalSendTarget(id, text);
+        var ok = await TerminalSendTarget(id, text).ConfigureAwait(false);
         if (!ok) throw new AcpException("terminal_send: terminal not found: " + (id ?? "<active>"), "NOT_FOUND");
         return new JsonObject { ["ok"] = true, ["terminalId"] = id, ["chars"] = text.Length };
     }
@@ -621,7 +621,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         while (Environment.TickCount64 - started <= timeoutMs)
         {
             ct.ThrowIfCancellationRequested();
-            var (running, lastOutput) = TerminalIdleProbe(id);
+            var (running, lastOutput) = await TerminalIdleProbe(id).ConfigureAwait(false);
             var quietFor = lastOutput <= 0 ? long.MaxValue : Environment.TickCount64 - lastOutput;
             if (!running || quietFor >= quietMs)
                 return new JsonObject

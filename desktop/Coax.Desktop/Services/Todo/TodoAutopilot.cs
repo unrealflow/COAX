@@ -64,10 +64,10 @@ public interface ITodoAutopilotHost
     string WorkspaceId { get; }
 
     /// <summary>工作区是否有别的执行体在跑（会话回合 / worker / 工作流 / 编排 / 复核）。</summary>
-    (bool Busy, string Reason) WorkspaceBusy(string? exceptLocalSessionId);
+    Task<(bool Busy, string Reason)> WorkspaceBusy(string? exceptLocalSessionId);
 
     /// <summary>指定会话自己是否有在途回合。</summary>
-    bool IsSessionBusy(string localSessionId);
+    Task<bool> IsSessionBusy(string localSessionId);
 
     Task<TodoCreatedSession?> CreateSessionAsync(TodoSessionRequest request, CancellationToken ct);
 
@@ -476,7 +476,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 return;
             }
 
-            var (busy, busyReason) = _host.WorkspaceBusy(null);
+            var (busy, busyReason) = await _host.WorkspaceBusy(null).ConfigureAwait(false);
             if (busy)
             {
                 lock (_gate)
@@ -649,7 +649,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return;
         }
 
-        var (busy, busyReason) = _host.WorkspaceBusy(item.LocalSessionId);
+        var (busy, busyReason) = await _host.WorkspaceBusy(item.LocalSessionId).ConfigureAwait(false);
         if (busy)
         {
             lock (_gate)
@@ -767,7 +767,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             Stop(item, "超过回合上限 " + settings.MaxTurnsPerTodo);
             return false;
         }
-        if (_host.IsSessionBusy(localId!))
+        if (await _host.IsSessionBusy(localId!).ConfigureAwait(false))
         {
             lock (_gate)
             {

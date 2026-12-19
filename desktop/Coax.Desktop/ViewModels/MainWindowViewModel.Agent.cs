@@ -16,7 +16,6 @@ using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
-
 namespace Coax.Desktop.ViewModels;
 
 public partial class MainWindowViewModel
@@ -131,7 +130,6 @@ public partial class MainWindowViewModel
         else if (!string.Equals(AgentText, preset.DisplayName, StringComparison.Ordinal))
             AgentText = preset.DisplayName;
     }
-
 
     public string ChangeTitle => Changes.Count == 0
         ? "无待审改动"
@@ -343,7 +341,6 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(StatusError));
     }
 
-
     private long _workerTurnTokens;
 
     /// <summary>
@@ -437,7 +434,6 @@ public partial class MainWindowViewModel
 
     [ObservableProperty]
     private string _reverseRequestText = "";
-
 
     /// <summary>视图订阅：请求滚动到底部。</summary>
     /// <summary>用户主动跳到底（点浮标 / 发送消息后）：视图执行一次追帧滚动。</summary>
@@ -607,8 +603,6 @@ public partial class MainWindowViewModel
     /// </summary>
     private bool _suppressPaletteAutoOpen;
 
-
-
     /// <summary>取证专用：登记一条写盘事件并选中（等价一次真实 fs/write 后的 Diff 面板状态）。</summary>
     public void SeedChangeForEvidence(Coax.Acp.GrokFileWriteEvent evt)
     {
@@ -756,11 +750,14 @@ public partial class MainWindowViewModel
             fresh.AutoContinues = old.AutoContinues;
             old.Rehydrating = false;
         });
+        UnhookSession(old);
+        old.ClosePendingUpdates();
         old.ProcessLease?.Dispose();
         old.ProcessLease = null;
         // 恢复成功：同一 sessionId 由新连接接管，旧连接只停不 close leader 会话（设计 2026-12-18 §0.4）。
         try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        old.DetachRows();
         Post(() =>
         {
             if (!ReferenceEquals(workspace, _state)) return;
@@ -844,6 +841,7 @@ public partial class MainWindowViewModel
         // 不再使用该会话：先让 leader 卸载 resident actor，再释放归属（设计 2026-12-18 §5.3）。
         await CloseLeaderSessionIfOwnedAsync(victim, "reclaim").ConfigureAwait(false);
         ReleaseLeaderSession(victim);
+        victim.ClosePendingUpdates();
         victim.ProcessLease?.Dispose();
         victim.ProcessLease = null;
         try { await victim.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
@@ -910,7 +908,13 @@ public partial class MainWindowViewModel
     public void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime)
     {
         runtime.Workspace = workspace;
-        runtime.Rows.CollectionChanged += (_, e) => OnRowsChanged(runtime, e);
+        if (runtime.RowsChangedHandler is null)
+        {
+            System.Collections.Specialized.NotifyCollectionChangedEventHandler handler =
+                (_, e) => OnRowsChanged(runtime, e);
+            runtime.RowsChangedHandler = handler;
+            runtime.Rows.CollectionChanged += handler;
+        }
         if (!workspace.Sessions.Contains(runtime)) workspace.Sessions.Add(runtime);
         if (ReferenceEquals(workspace, _state))
         {
@@ -925,16 +929,35 @@ public partial class MainWindowViewModel
         }
     }
 
+    /// <summary>把运行时从工作区列表与订阅上摘掉（失败清理 / 会话关闭）：退订行集合并收口活动会话指向。</summary>
+    public void UnregisterRuntime(WorkspaceState workspace, SessionRuntime runtime)
+    {
+        if (runtime.RowsChangedHandler is { } handler)
+        {
+            runtime.Rows.CollectionChanged -= handler;
+            runtime.RowsChangedHandler = null;
+        }
+        runtime.DetachRows();
+        if (ReferenceEquals(workspace.ActiveSession, runtime))
+            workspace.ActiveSession = workspace.Sessions.FirstOrDefault(r => !ReferenceEquals(r, runtime));
+        workspace.Sessions.Remove(runtime);
+    }
+
+    /// <summary>leader 归属表解析优先级：运行时自身绑定 → 运行时所属工作区 → 活动工作区。</summary>
+    internal static Services.LeaderSessionClaimStore? ResolveLeaderClaimStore(SessionRuntime runtime, WorkspaceState active) =>
+        runtime.LeaderClaims ?? runtime.Workspace?.LeaderClaims ?? active.LeaderClaims;
+
     /// <summary>
     /// leader 会话归属：把当前窗口写为属主。另一个活窗口持有同一会话时先请求接管，
     /// 等旧属主释放（上限 3 s），再落定自己的 owner（对齐 ChatACP §7.3）。
     /// 非 leader 会话直接跳过。
     /// </summary>
-    public void ClaimLeaderSession(SessionRuntime runtime)
+    public bool ClaimLeaderSession(SessionRuntime runtime)
     {
         var sessionId = runtime.Session!.SessionId;
-        var store = _state.LeaderClaims;
-        if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
+        // C-22：按运行时所属工作区取归属表，跨工作区交接时不落到活动工作区的 store。
+        var store = ResolveLeaderClaimStore(runtime, _state);
+        if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return true;
         // 标记本窗口已为该运行时发起归属登记：claim 尚未落盘时的关闭竞态据此允许关闭（§4.1）。
         runtime.LeaderClaimed = true;
         runtime.LeaderDetached = false;
@@ -985,7 +1008,7 @@ public partial class MainWindowViewModel
                     AddLog($"leader 会话 {sessionId} 的接管由另一个窗口赢得，本窗口不写 owner", "agent");
                     runtime.LeaderClaims = store;
                     StartLeaderClaimWatch(runtime, sessionId, cwd);
-                    return;
+                    return false;
                 }
 
                 var afterWait = store.Read(sessionId, cwd);
@@ -1007,7 +1030,7 @@ public partial class MainWindowViewModel
                     runtime.LeaderClaims = store;
                     StartLeaderClaimWatch(runtime, sessionId, cwd);
                     OnPropertyChanged(nameof(StatusTip));
-                    return;
+                    return false;
                 }
             }
 
@@ -1021,7 +1044,7 @@ public partial class MainWindowViewModel
                 AddLog($"leader 会话 {sessionId} 的接管被更晚的请求抢走，本窗口不写 owner", "agent");
                 runtime.LeaderClaims = store;
                 StartLeaderClaimWatch(runtime, sessionId, cwd);
-                return;
+                return false;
             }
 
             store.ClaimOwner(sessionId, cwd);
@@ -1033,23 +1056,24 @@ public partial class MainWindowViewModel
                 AddLog($"leader 会话 {sessionId} 的 owner 被 {settled.Owner.WindowId} 覆盖，本窗口不驱动", "agent");
                 runtime.LeaderClaims = store;
                 StartLeaderClaimWatch(runtime, sessionId, cwd);
-                return;
+                return false;
             }
 
             runtime.LeaderClaims = store;
             StartLeaderClaimWatch(runtime, sessionId, cwd);
             OnPropertyChanged(nameof(StatusTip));
+            return true;
         }
         catch (Exception ex)
         {
             AddLog($"leader 会话归属写入失败（{sessionId}）：{ex.Message}", "agent");
+            return false;
         }
     }
-
     /// <summary>监听 claim：别的窗口请求接管或已经写成 owner 时，本窗口释放并停止驱动。</summary>
     private void StartLeaderClaimWatch(SessionRuntime runtime, string sessionId, string cwd)
     {
-        var store = runtime.LeaderClaims ?? _state.LeaderClaims;
+        var store = runtime.LeaderClaims ?? runtime.Workspace?.LeaderClaims ?? _state.LeaderClaims;
         if (store is null) return;
         runtime.LeaderClaimWatch?.Dispose();
         runtime.LeaderClaimWatch = store.Watch(sessionId, cwd,
@@ -1111,7 +1135,7 @@ public partial class MainWindowViewModel
         runtime.LeaderClaimWatch?.Dispose();
         runtime.LeaderClaimWatch = null;
         var sessionId = runtime.Session!.SessionId;
-        var store = runtime.LeaderClaims ?? _state.LeaderClaims;
+        var store = runtime.LeaderClaims ?? runtime.Workspace?.LeaderClaims ?? _state.LeaderClaims;
         runtime.LeaderClaims = null;
         runtime.LeaderClaimed = false;
         if (store is null || runtime.Session!.LeaderAddress is null || string.IsNullOrEmpty(sessionId)) return;
@@ -1188,6 +1212,8 @@ public partial class MainWindowViewModel
     {
         // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
         owner.ReviewLoop?.AbortIfSession(runtime.LocalId, abortReason);
+        // C-19 / C-20：先解绑会话事件，再走 leader 关闭 / 释放、停进程、封口释放队列、退订行集合。
+        UnhookSession(runtime);
         // 关闭顺序：先 session/close（1500 ms 上限），再释放归属，再停连接（设计 2026-12-18 §5.2）。
         await CloseLeaderSessionIfOwnedAsync(runtime, closeReason).ConfigureAwait(false);
         ReleaseLeaderSession(runtime);
@@ -1196,11 +1222,11 @@ public partial class MainWindowViewModel
         try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
-        runtime.ClearPendingUpdates();
+        runtime.ClosePendingUpdates();
+        await _ui.InvokeAsync(() => UnregisterRuntime(owner, runtime)).ConfigureAwait(false);
         // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
         runtime.ResetTranscript();
     }
-
     /// <summary>删除历史会话前关闭本窗口里打开的运行时（跨工作区按自有集合移除）。</summary>
     private async Task CloseSessionRuntimeForDeleteAsync(SessionRuntime runtime)
     {
@@ -1212,8 +1238,7 @@ public partial class MainWindowViewModel
             await CloseSessionTabAsync(tab).ConfigureAwait(true);
             return;
         }
-        if (owner.Sessions.Remove(runtime) && ReferenceEquals(owner.ActiveSession, runtime))
-            owner.ActiveSession = owner.Sessions.FirstOrDefault();
+        UnregisterRuntime(owner, runtime);
         await TeardownSessionRuntimeAsync(runtime, owner, "delete", "SESSION_DELETED").ConfigureAwait(false);
         await StopServicesIfIdleAsync(owner).ConfigureAwait(false);
         await _ui.InvokeAsync(() =>
@@ -1650,15 +1675,30 @@ public partial class MainWindowViewModel
     private void Hook(SessionRuntime runtime)
     {
         var session = runtime.Session!;
+        var unhooks = runtime.SessionUnhooks ??= [];
+
         // 更新先入队再按批应用：历史回放一次推上万条，逐条 Post 会占满 Normal 优先级的
         // UI 线程队列，输入与渲染都排不上（载入期间整个窗口像卡死）。
-        session.Update += update => runtime.Controller!.Enqueue(update);
-        session.SessionNotification += note => Post(() => ApplyNotification(note, runtime));
+        Action<GrokUpdate> onUpdate = update => runtime.Controller!.Enqueue(update);
+        session.Update += onUpdate;
+        unhooks.Add(() => session.Update -= onUpdate);
+
+        Action<GrokSessionNotification> onNotification = note => Post(() => ApplyNotification(note, runtime));
+        session.SessionNotification += onNotification;
+        unhooks.Add(() => session.SessionNotification -= onNotification);
+
         // 分母随 agent 上报的窗口走（模型元数据 / x.ai/session/info 的 override）。
-        session.ContextWindowChanged += tokens => Post(() => ApplySessionContextWindow(runtime, tokens));
+        Action<int?> onContextWindow = tokens => Post(() => ApplySessionContextWindow(runtime, tokens));
+        session.ContextWindowChanged += onContextWindow;
+        unhooks.Add(() => session.ContextWindowChanged -= onContextWindow);
         ApplySessionContextWindow(runtime, session.ContextWindowTokens);
-        session.VendorNotification += (method, payload) => Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
-        session.ModelsChanged += models => Post(() =>
+
+        Action<string, JsonObject> onVendor = (method, payload) =>
+            Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
+        session.VendorNotification += onVendor;
+        unhooks.Add(() => session.VendorNotification -= onVendor);
+
+        Action<IReadOnlyList<GrokModelInfo>> onModels = models => Post(() =>
         {
             // 分母按「上报值 ?? 模型元数据」重投影（含后台会话的缓存）：agent 不答
             // session/info 时，模型目录一变就得靠这一层把环从缺省 250,000 拉回模型窗口。
@@ -1666,14 +1706,23 @@ public partial class MainWindowViewModel
             if (!ProjectsToComposer(runtime)) return;
             Composer.ReplaceModels(models, runtime);
         });
-        session.SessionConfigChanged += () => Post(() =>
+        session.ModelsChanged += onModels;
+        unhooks.Add(() => session.ModelsChanged -= onModels);
+
+        Action onConfig = () => Post(() =>
         {
             if (!ReferenceEquals(runtime, _activeSession)) return;
             // 推理强度取值域与当前值随 config_option_update 漂移（其它端改动 / 切换后落定）。
             Composer.SyncModelMeta();
         });
-        session.LiveSessionsChanged += live => _ = RefreshSessionsAsync(runtime.Workspace);
-        session.FileWritten += written => Post(() =>
+        session.SessionConfigChanged += onConfig;
+        unhooks.Add(() => session.SessionConfigChanged -= onConfig);
+
+        Action<IReadOnlyList<GrokLiveSession>> onLive = live => _ = RefreshSessionsAsync(runtime.Workspace);
+        session.LiveSessionsChanged += onLive;
+        unhooks.Add(() => session.LiveSessionsChanged -= onLive);
+
+        Action<GrokFileWriteEvent> onFileWritten = written => Post(() =>
         {
             // 写盘台账归会话所属工作区：后台会话的写盘不能记进当前工作区的待审列表。
             var state = runtime.Workspace ?? _state;
@@ -1686,7 +1735,10 @@ public partial class MainWindowViewModel
             }
             AddLog($"写盘 {entry.FileName} (+{entry.Added} -{entry.Removed})", "write");
         });
-        session.PermissionRequested += request => Post(() =>
+        session.FileWritten += onFileWritten;
+        unhooks.Add(() => session.FileWritten -= onFileWritten);
+
+        Action<GrokPermissionRequest> onPermission = request => Post(() =>
         {
             // 前台会话照旧直接出卡；后台会话把卡写进它自己的会话流并记未读。
             // 跨工作区的会话不在当前会话列表里，ActivateSession 无法切过去，绝不能把审批落到当前 Rows。
@@ -1694,7 +1746,10 @@ public partial class MainWindowViewModel
                 ActivateSession(runtime);
             ShowPermissionCard(runtime, request);
         });
-        session.ProcessExited += code => Post(() =>
+        session.PermissionRequested += onPermission;
+        unhooks.Add(() => session.PermissionRequested -= onPermission);
+
+        Action<int?> onProcessExited = code => Post(() =>
         {
             runtime.Busy = false;
             // E1：空闲 / 超额回收是我们自己停的进程，不能把它记成错误状态。
@@ -1716,13 +1771,25 @@ public partial class MainWindowViewModel
             RefreshSessionTabs();
             NotifyAttention(runtime, "error");
         });
+        session.ProcessExited += onProcessExited;
+        unhooks.Add(() => session.ProcessExited -= onProcessExited);
 
         session.PermissionSelector = request => RequestPermissionAsync(runtime, request);
         session.ElicitationHandler = parameters => RequestElicitationAsync(runtime, parameters);
         session.ExitPlanModeHandler = parameters => RequestExitPlanModeAsync(runtime, parameters);
-        session.InteractionResolved += toolCallId =>
+        unhooks.Add(() =>
+        {
+            session.PermissionSelector = null;
+            session.ElicitationHandler = null;
+            session.ExitPlanModeHandler = null;
+        });
+
+        Action<string?> onInteractionResolved = toolCallId =>
             Post(() => DismissInteractionCard(runtime, toolCallId));
-        session.LeaderReconnecting += () => Post(() =>
+        session.InteractionResolved += onInteractionResolved;
+        unhooks.Add(() => session.InteractionResolved -= onInteractionResolved);
+
+        Action onLeaderReconnecting = () => Post(() =>
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 连接断开，正在重连（新消息排队）", "agent");
             runtime.StatusPill = "重连中";
@@ -1730,7 +1797,10 @@ public partial class MainWindowViewModel
             runtime.StatusState = "running";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         });
-        session.LeaderReconnected += () => Post(() =>
+        session.LeaderReconnecting += onLeaderReconnecting;
+        unhooks.Add(() => session.LeaderReconnecting -= onLeaderReconnecting);
+
+        Action onLeaderReconnected = () => Post(() =>
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 已重连并重放（{runtime.Session!.LeaderAddress}）", "agent");
             runtime.StatusPill = "就绪";
@@ -1740,7 +1810,10 @@ public partial class MainWindowViewModel
             // 重连期排队的新消息在这里补发（SendAsync 把重连当忙碌）。
             DrainQueueObserved(runtime);
         });
-        session.LeaderReconnectGaveUp += () => Post(() =>
+        session.LeaderReconnected += onLeaderReconnected;
+        unhooks.Add(() => session.LeaderReconnected -= onLeaderReconnected);
+
+        Action onLeaderReconnectGaveUp = () => Post(() =>
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 重连预算耗尽，会话不可用", "error");
             runtime.Busy = false;
@@ -1750,8 +1823,11 @@ public partial class MainWindowViewModel
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
         });
+        session.LeaderReconnectGaveUp += onLeaderReconnectGaveUp;
+        unhooks.Add(() => session.LeaderReconnectGaveUp -= onLeaderReconnectGaveUp);
+
         // §4-7：agent 宿主进程退出只影响子进程，界面进程按退避重启宿主并回载会话。
-        session.HostReconnecting += () => Post(() =>
+        Action onHostReconnecting = () => Post(() =>
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已退出，正在重启并回载（新消息排队）", "agent");
             runtime.StatusPill = "恢复中";
@@ -1759,7 +1835,10 @@ public partial class MainWindowViewModel
             runtime.StatusState = "running";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         });
-        session.HostReconnected += () => Post(() =>
+        session.HostReconnecting += onHostReconnecting;
+        unhooks.Add(() => session.HostReconnecting -= onHostReconnecting);
+
+        Action onHostReconnected = () => Post(() =>
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已恢复", "agent");
             runtime.StatusPill = "就绪";
@@ -1768,7 +1847,10 @@ public partial class MainWindowViewModel
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             DrainQueueObserved(runtime);
         });
-        session.HostReconnectGaveUp += () => Post(() =>
+        session.HostReconnected += onHostReconnected;
+        unhooks.Add(() => session.HostReconnected -= onHostReconnected);
+
+        Action onHostReconnectGaveUp = () => Post(() =>
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
             runtime.Busy = false;
@@ -1778,6 +1860,8 @@ public partial class MainWindowViewModel
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
         });
+        session.HostReconnectGaveUp += onHostReconnectGaveUp;
+        unhooks.Add(() => session.HostReconnectGaveUp -= onHostReconnectGaveUp);
 
         // 报文抓取一处分发：该会话自己的通道 + 归档文件（§4.13 与双跑对照基线）。
         // 通道按 LocalId 分开：并行会话的报文不再混进同一个「主会话」时间线。
@@ -1794,8 +1878,21 @@ public partial class MainWindowViewModel
             tap += (direction, raw) => archive(direction, raw);
         }
         session.WireTap = tap;
+        unhooks.Add(() => session.WireTap = null);
     }
 
+    public void UnhookSession(SessionRuntime runtime)
+    {
+        if (runtime.SessionUnhooks is { } unhooks)
+        {
+            foreach (var unhook in unhooks)
+            {
+                try { unhook(); } catch (Exception) { /* 会话可能已释放 */ }
+            }
+            unhooks.Clear();
+        }
+        if (runtime.Session is { } session) session.WireTap = null;
+    }
     private void OnWire(string channel, string direction, string raw)
     {
         string method;

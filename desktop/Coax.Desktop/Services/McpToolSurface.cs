@@ -228,7 +228,7 @@ public sealed class McpToolSurface
             {
                 var id = Json.StrOf(args, "id");
                 if (string.IsNullOrEmpty(id)) return Error("WORKERS_BAD_ARGS", "stop 需要 id");
-                _options.Workers.Stop(id, Json.BoolOf(args, "force") ?? true);
+                await _options.Workers.StopAsync(id, Json.BoolOf(args, "force") ?? true).ConfigureAwait(false);
                 return new JsonObject { ["ok"] = true, ["workerId"] = id, ["stopped"] = true };
             }
             case WorkersToolMode.SetModel:

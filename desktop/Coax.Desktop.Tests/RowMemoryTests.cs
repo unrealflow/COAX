@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.ViewModels;
 using Xunit;
@@ -11,9 +12,12 @@ namespace Coax.Desktop.Tests;
 /// <summary>
 /// 单条消息的常驻托管字节工装（docs/design/done/2026-12-14-memory-growth-vs-dsh-todo.md §6）。
 /// 每条样例行都用独立字符串实例构造，按批量平均抵消对象头与对齐误差；
-/// 读数口径是 <see cref="GC.GetTotalMemory(bool)"/> 前后的差值，行对象保持存活。
-/// 全部用例与其它内存用例同集合串行执行（xunit.runner.json 关闭集合并行）。
-/// 上限按实测值留 10–15% 余量（<see cref="GC.GetTotalMemory(bool)"/> 是近似读数）。
+/// 读数口径是 <see cref="GC.GetTotalMemory(bool)"/> 的存活增量，先热身一次触发惰性初始化 / JIT，
+/// 再连测 3 次取中位数（完整回收前后差值），抵消后台线程在采样窗内的释放 / 分配抖动；
+/// 未改线程局部分配量口径是因为它统计构造全过程分配（含瞬态缓冲），与既有存活上限不可比
+/// （实测 tool JSON 109K 分配 1,433,896 B / 上限 2,215 B，user 2K 分配 5,272 B / 上限 4,950 B）。
+/// ChangeEntry 用例同口径。全部用例与其它内存用例同集合串行执行（xunit.runner.json 关闭集合并行）。
+/// 上限保持既有阈值不动。
 /// </summary>
 [Collection("hibernation-serial")]
 public sealed class RowMemoryTests
@@ -27,25 +31,73 @@ public sealed class RowMemoryTests
     private static long BytesPerRow(Func<TranscriptRow> factory, int count = 64,
         bool? expectSpilled = null, Action<TranscriptRow>? inspect = null)
     {
-        var rows = new TranscriptRow[count];
-        var filesBefore = ToolOutputFiles();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        var before = GC.GetTotalMemory(forceFullCollection: true);
-        for (var i = 0; i < count; i++) rows[i] = factory();
-        if (expectSpilled is { } expected)
-            Assert.Equal(expected, Assert.IsType<ToolRow>(rows[0]).OutputSpilled);
-        inspect?.Invoke(rows[0]);
-        // 落盘写线程在排队时持有全文：等本次新建文件写完再读数，避免把待写字符串算进行成本。
-        if (rows.Any(row => row is ToolRow { OutputSpilled: true }))
-            WaitForToolOutputWrites(filesBefore);
-        var after = GC.GetTotalMemory(forceFullCollection: true);
-        GC.KeepAlive(rows);
-        // ToolRow 的落盘释放是后台任务：先等本用例新建的临时文件删完，避免写线程的大字符串影响下一条读数。
-        foreach (var row in rows) row?.Dispose();
-        WaitForToolOutputCleanup(filesBefore);
-        return (after - before) / count;
+        // 热身：先构造并释放一条样本，触发惰性初始化 / JIT 与静态缓存。
+        var warmFiles = ToolOutputFiles();
+        var warm = factory();
+        warm?.Dispose();
+        WaitForToolOutputCleanup(warmFiles);
+
+        var samples = new List<long>(3);
+        for (var sample = 0; sample < 3; sample++)
+        {
+            var rows = new TranscriptRow[count];
+            var filesBefore = ToolOutputFiles();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var before = GC.GetTotalMemory(forceFullCollection: true);
+            for (var i = 0; i < count; i++) rows[i] = factory();
+            if (expectSpilled is { } expected)
+                Assert.Equal(expected, Assert.IsType<ToolRow>(rows[0]).OutputSpilled);
+            inspect?.Invoke(rows[0]);
+            // 落盘写线程在排队时持有全文：等本次新建文件写完且写任务结束再读数，
+            // 避免线程池调度慢时把待写字符串算进行成本（全量运行偶发越限的根因）。
+            if (rows.Any(row => row is ToolRow { OutputSpilled: true }))
+            {
+                WaitForToolOutputWrites(filesBefore);
+                WaitForToolOutputStoreWrites(rows);
+            }
+            var after = GC.GetTotalMemory(forceFullCollection: true);
+            GC.KeepAlive(rows);
+            // ToolRow 的落盘释放是后台任务：先等本用例新建的临时文件删完，避免下一样本混入写线程内存。
+            foreach (var row in rows) row?.Dispose();
+            WaitForToolOutputCleanup(filesBefore);
+            samples.Add((after - before) / count);
+        }
+        samples.Sort();
+        return samples[1];
+    }
+
+    /// <summary>存活增量口径的稳健读数：三次完整回收取中位数，抵消后台线程在采样窗内的内存波动。</summary>
+    private static long MedianRetained(Func<object> create)
+    {
+        var samples = new List<long>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var before = GC.GetTotalMemory(forceFullCollection: true);
+            var obj = create();
+            var after = GC.GetTotalMemory(forceFullCollection: true);
+            GC.KeepAlive(obj);
+            samples.Add(after - before);
+        }
+        samples.Sort();
+        return samples[1];
+    }
+
+    /// <summary>最多等 2 s，直到本批 ToolRow 的落盘写任务真正结束（写任务返回前仍持有全文）。</summary>
+    private static void WaitForToolOutputStoreWrites(IEnumerable<TranscriptRow> rows)
+    {
+        var pending = rows.OfType<ToolRow>()
+            .Select(row => row.FullOutputStoreForTest.PendingWriteForTest)
+            .Where(task => task is { IsCompleted: false })
+            .OfType<Task>()
+            .ToArray();
+        if (pending.Length == 0) return;
+        try { Task.WaitAll(pending, 2000); }
+        catch (Exception) { /* 超时 / 失败不阻塞读数，文件稳定性兜底 */ }
     }
 
     /// <summary>最多等 2 s，直到本次新建的落盘文件大小连续稳定（写任务已结束）。</summary>
@@ -128,7 +180,14 @@ public sealed class RowMemoryTests
     private static string DualSegment(int chars)
     {
         var half = chars / 2 - 1;
-        return new string('a', half) + "\n\n" + new string('b', chars - half - 2);
+        // 单次分配直接写入两段正文：避免拼接临时字符串把测试工装自身的分配计入行成本。
+        return string.Create(chars, half, static (span, cut) =>
+        {
+            span[..cut].Fill('a');
+            span[cut] = '\n';
+            span[cut + 1] = '\n';
+            span[(cut + 2)..].Fill('b');
+        });
     }
 
     [Fact]
@@ -299,14 +358,11 @@ public sealed class RowMemoryTests
         for (var i = 2_490; i < 2_510; i++) afterLines[i] = "row-" + i.ToString("D5") + new string('b', 32);
         var before = string.Join('\n', beforeLines) + "\n";
         var after = string.Join('\n', afterLines) + "\n";
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        var start = GC.GetTotalMemory(forceFullCollection: true);
-        var entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
-        var bytes = GC.GetTotalMemory(forceFullCollection: true) - start;
+        Coax.Desktop.Services.ChangeEntry? entry = null;
+        var bytes = MedianRetained(() => entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after));
         GC.KeepAlive(entry);
-        _output.WriteLine($"change entry 200K edit {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        Assert.NotNull(entry);
+        _output.WriteLine($"change entry 200K edit {bytes,8:N0} B added={entry!.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
         // before 由条目持有；这里只计 hunk 行结构与新增行文本。
         Assert.True(bytes <= 8_120, $"change entry = {bytes} B");
         Assert.Equal(20, entry.Added);
@@ -326,14 +382,11 @@ public sealed class RowMemoryTests
     {
         var before = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('a', 32))) + "\n";
         var after = string.Join('\n', Enumerable.Range(0, 5_000).Select(i => "row-" + i.ToString("D5") + new string('b', 32))) + "\n";
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        var start = GC.GetTotalMemory(forceFullCollection: true);
-        var entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after);
-        var bytes = GC.GetTotalMemory(forceFullCollection: true) - start;
+        Coax.Desktop.Services.ChangeEntry? entry = null;
+        var bytes = MedianRetained(() => entry = new Coax.Desktop.Services.ChangeEntry("/tmp/big.cs", before, after));
         GC.KeepAlive(entry);
-        _output.WriteLine($"change entry 200K rewrite {bytes,8:N0} B added={entry.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
+        Assert.NotNull(entry);
+        _output.WriteLine($"change entry 200K rewrite {bytes,8:N0} B added={entry!.Added} removed={entry.Removed} hunks={entry.Hunks.Count}");
         Assert.True(bytes <= 1_653_300, $"change entry = {bytes} B");
         Assert.Equal(
             Coax.Desktop.Services.ChangeEntry.SplitLines(after),

@@ -48,8 +48,9 @@ public sealed class GrokFsBridge
     public IReadOnlyList<string> EffectiveRoots =>
         WorkspaceRoots.Count > 0 ? WorkspaceRoots : [Cwd];
 
-    /// <summary>反向请求分发；返回的 JsonNode 会被原样作为 JSON-RPC result 发出。</summary>
-    public System.Text.Json.Nodes.JsonObject Handle(string method, System.Text.Json.Nodes.JsonObject p)
+    /// <summary>反向请求分发（异步）；返回的 JsonObject 会被原样作为 JSON-RPC result 发出。写文件不阻塞调用线程。</summary>
+    public async Task<System.Text.Json.Nodes.JsonObject> HandleAsync(
+        string method, System.Text.Json.Nodes.JsonObject p)
     {
         switch (method)
         {
@@ -60,9 +61,9 @@ public sealed class GrokFsBridge
                     Json.IntOf(p, "limit"));
 
             case GrokProtocol.FsWriteTextFile:
-                return WriteAsync(
+                return await WriteAsync(
                     Json.StrOf(p, "path") ?? throw Fail("fs/write_text_file: missing path"),
-                    Json.StrOf(p, "content") ?? "").GetAwaiter().GetResult();
+                    Json.StrOf(p, "content") ?? "").ConfigureAwait(false);
 
             default:
                 throw Fail($"unsupported reverse method: {method}");

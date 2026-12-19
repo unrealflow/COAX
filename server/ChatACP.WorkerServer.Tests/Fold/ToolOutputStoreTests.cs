@@ -10,7 +10,7 @@ public sealed class ToolOutputStoreTests : IDisposable
         Path.GetTempPath(), "coax-tool-output-tests-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void KeepsSmallTextInMemory()
+    public async Task KeepsSmallTextInMemory()
     {
         using var store = new ToolOutputStore(memoryLimit: 16, directory: _directory);
         var text = "small output";
@@ -18,11 +18,11 @@ public sealed class ToolOutputStoreTests : IDisposable
         Assert.False(store.IsSpilled);
         Assert.Equal(text.Length, store.Length);
         Assert.Equal(text, store.InMemoryText);
-        Assert.Equal(text, store.Read());
+        Assert.Equal(text, await store.ReadAsync());
     }
 
     [Fact]
-    public void SpillsLargeTextAndReadsItBack()
+    public async Task SpillsLargeTextAndReadsItBack()
     {
         using var store = new ToolOutputStore(memoryLimit: 16, directory: _directory);
         var text = string.Concat(Enumerable.Repeat("0123456789", 4000)) + "\nLAST-LINE";
@@ -31,7 +31,7 @@ public sealed class ToolOutputStoreTests : IDisposable
         Assert.True(store.IsSpilled);
         Assert.Equal("", store.InMemoryText);
         Assert.Equal(text.Length, store.Length);
-        Assert.Equal(text, store.Read());
+        Assert.Equal(text, await store.ReadAsync());
     }
 
     [Fact]
@@ -44,7 +44,7 @@ public sealed class ToolOutputStoreTests : IDisposable
         var files = Directory.GetFiles(_directory);
         await store.SetAsync(second);
         Assert.Equal(files.Length, Directory.GetFiles(_directory).Length);
-        Assert.Equal(second, store.Read());
+        Assert.Equal(second, await store.ReadAsync());
     }
 
     [Fact]
@@ -55,7 +55,13 @@ public sealed class ToolOutputStoreTests : IDisposable
         Assert.True(store.IsSpilled);
         store.Dispose();
         Assert.False(store.IsSpilled);
-        Assert.Empty(Directory.GetFiles(_directory));
+        // 删除挂在写任务之后（不在 UI 线程同步等待）：轮询等后台删除落地。
+        for (var i = 0; i < 80; i++)
+        {
+            if (!Directory.Exists(_directory) || Directory.GetFiles(_directory).Length == 0) break;
+            await Task.Delay(25);
+        }
+        Assert.Empty(Directory.Exists(_directory) ? Directory.GetFiles(_directory) : []);
     }
 
     public void Dispose()

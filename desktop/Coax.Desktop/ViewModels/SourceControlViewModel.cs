@@ -577,8 +577,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     [RelayCommand]
     private async Task ForcePush()
     {
-        var ahead = CountRange("@{u}..HEAD");
-        var behind = CountRange("HEAD..@{u}");
+        var ahead = await CountRangeAsync("@{u}..HEAD").ConfigureAwait(true);
+        var behind = await CountRangeAsync("HEAD..@{u}").ConfigureAwait(true);
         if (ahead < 0 || behind < 0)
         {
             SetOutput("当前分支没有上游跟踪分支：先设置 upstream 再强制推送。");
@@ -592,10 +592,11 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             () => RunAndRefresh(["push", "--force-with-lease"], 180000));
     }
 
-    /// <summary>`git rev-list --count &lt;range&gt;`；失败（无 upstream / 非仓库）返回 -1。</summary>
-    private int CountRange(string range)
+    /// <summary>`git rev-list --count &lt;range&gt;`；失败（无 upstream / 非仓库）返回 -1。后台线程执行，不阻塞 UI。</summary>
+    private async Task<int> CountRangeAsync(string range)
     {
-        var result = SourceControlService.RunResult(_root, ["rev-list", "--count", range], 5000);
+        var result = await Task.Run(() => SourceControlService.RunResult(_root, ["rev-list", "--count", range], 5000))
+            .ConfigureAwait(true);
         if (!result.Ok) return -1;
         return int.TryParse(result.Stdout.Trim(), out var count) ? count : -1;
     }
@@ -654,22 +655,29 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     [RelayCommand]
     private async Task DraftCommitMessage()
     {
-        var stat = SourceControlService.RunResult(_root, ["diff", "--cached", "--stat"], 8000);
+        // git 调用放线程池：起草提交说明的命令在 UI 线程触发，不阻塞窗口。
+        var stat = await Task.Run(() =>
+            SourceControlService.RunResult(_root, ["diff", "--cached", "--stat"], 8000)).ConfigureAwait(true);
         if (!stat.Ok || stat.Stdout.Trim().Length == 0)
         {
-            stat = SourceControlService.RunResult(_root, ["diff", "--stat"], 8000);
+            stat = await Task.Run(() =>
+                SourceControlService.RunResult(_root, ["diff", "--stat"], 8000)).ConfigureAwait(true);
             if (!stat.Ok || stat.Stdout.Trim().Length == 0)
             {
                 SetOutput("没有可用的变更：先暂存或修改文件再让 AI 起草提交说明。");
                 return;
             }
         }
-        var names = SourceControlService.RunResult(_root, ["diff", "--cached", "--name-status"], 8000);
+        var names = await Task.Run(() =>
+            SourceControlService.RunResult(_root, ["diff", "--cached", "--name-status"], 8000)).ConfigureAwait(true);
         if (!names.Ok || names.Stdout.Trim().Length == 0)
-            names = SourceControlService.RunResult(_root, ["diff", "--name-status"], 8000);
-        var patch = SourceControlService.RunResult(_root, ["diff", "--cached", "-U2"], 15000);
+            names = await Task.Run(() =>
+                SourceControlService.RunResult(_root, ["diff", "--name-status"], 8000)).ConfigureAwait(true);
+        var patch = await Task.Run(() =>
+            SourceControlService.RunResult(_root, ["diff", "--cached", "-U2"], 15000)).ConfigureAwait(true);
         if (!patch.Ok || patch.Stdout.Trim().Length == 0)
-            patch = SourceControlService.RunResult(_root, ["diff", "-U2"], 15000);
+            patch = await Task.Run(() =>
+                SourceControlService.RunResult(_root, ["diff", "-U2"], 15000)).ConfigureAwait(true);
 
         var changed = CapBlock(names.Stdout.Trim(), 120);
         var patchText = CapBlock(patch.Stdout.Trim(), 400);
@@ -969,8 +977,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             SetOutput("当前分支没有上游跟踪分支：先 `git push -u` 再查看 PR 详情。");
             return;
         }
-        var ahead = CountRange("@{u}..HEAD");
-        var behind = CountRange("HEAD..@{u}");
+        var ahead = await CountRangeAsync("@{u}..HEAD").ConfigureAwait(true);
+        var behind = await CountRangeAsync("HEAD..@{u}").ConfigureAwait(true);
         var log = await GitAsync(["log", "--oneline", "--decorate", "@{u}..HEAD"]);
         var stat = await GitAsync(["diff", "--stat", "@{u}...HEAD"]);
         var body = new System.Text.StringBuilder();

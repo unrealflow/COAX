@@ -78,6 +78,12 @@ public sealed class ToolOutputStore : IDisposable
         }
     }
 
+    /// <summary>测试缝：当前落盘写任务（无写入时为 null）；写任务结束前仍持有全文。</summary>
+    internal Task? PendingWriteForTest
+    {
+        get { lock (_gate) return _pendingWrite; }
+    }
+
     /// <summary>接管一个已有落盘文件（诊断快照恢复工具行）：只记路径与长度，全文按需回读。</summary>
     public void AdoptSpilled(string path, int length)
     {
@@ -189,30 +195,7 @@ public sealed class ToolOutputStore : IDisposable
         }
     }
 
-    /// <summary>取完整正文：落盘时从临时文件回填，读失败退回内存段。</summary>
-    public string Read()
-    {
-        string? path;
-        Task? pending;
-        lock (_gate)
-        {
-            path = _path;
-            pending = _pendingWrite;
-        }
-        Wait(pending);
-        if (path is not { } file) return InMemoryText;
-        try
-        {
-            return File.ReadAllText(file, Encoding.UTF8);
-        }
-        catch (Exception)
-        {
-            // 完整正文不可读时退回内存段（落盘后为空串）；预览缓存只服务预览 API。
-            return InMemoryText;
-        }
-    }
-
-    /// <summary>异步取完整正文（大文件不阻塞 UI 线程）。</summary>
+    /// <summary>异步取完整正文（大文件不阻塞 UI 线程；落盘时从临时文件回填，读失败退回内存段）。</summary>
     public async Task<string> ReadAsync(CancellationToken ct = default)
     {
         string? path;
@@ -245,30 +228,6 @@ public sealed class ToolOutputStore : IDisposable
             cached,
             Math.Clamp(headChars, 0, PreviewSliceChars),
             Math.Clamp(tailChars, 0, PreviewSliceChars));
-    }
-
-    /// <summary>诊断 / 探针用：优先返回已折好的缓存；没有缓存时等待落盘后读取。UI 路径用 <see cref="TryReadPreviewSource"/> / <see cref="ReadPreviewSourceAsync"/>。</summary>
-    public string ReadPreviewSource(
-        int headChars = PreviewSliceChars, int tailChars = PreviewSliceChars)
-    {
-        string? path;
-        Task? pending;
-        lock (_gate)
-        {
-            if (CachedPreviewSource(headChars, tailChars) is { } cached) return cached;
-            path = _path;
-            pending = _pendingWrite;
-            if (path is null) return _previewSource = _memory;
-        }
-
-        Wait(pending);
-        lock (_gate) path = _path;
-        if (path is null)
-        {
-            lock (_gate) return _previewSource ?? _memory;
-        }
-        var source = ReadPreviewFromFile(path, headChars, tailChars);
-        lock (_gate) return _previewSource ??= source;
     }
 
     /// <summary>
@@ -328,19 +287,6 @@ public sealed class ToolOutputStore : IDisposable
             text.AsSpan(0, headChars),
             PreviewMarker,
             text.AsSpan(text.Length - tailChars, tailChars));
-    }
-
-    private static void Wait(Task? pending)
-    {
-        if (pending is null) return;
-        try
-        {
-            pending.GetAwaiter().GetResult();
-        }
-        catch (Exception)
-        {
-            // 写盘失败已由写任务自己处理（退回内存）；读取方按内存段返回。
-        }
     }
 
     /// <summary>
@@ -462,8 +408,8 @@ public sealed class ToolOutputStore : IDisposable
             _queuedWrite = null;
             Length = 0;
         }
-        Wait(pending);
-        if (path is not null) DeleteFile(path);
+        // 不等写任务：写任务结束后再删临时文件，Dispose 不阻塞调用线程。
+        if (path is not null) ScheduleDelete(pending, path);
     }
 
     private static void DeleteFile(string path)

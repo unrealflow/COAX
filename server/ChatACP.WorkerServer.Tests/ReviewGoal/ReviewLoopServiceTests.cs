@@ -517,6 +517,7 @@ public sealed class ReviewLoopServiceTests : IDisposable
             id =>
             {
                 lock (_gate) _removed.Add(id);
+                return Task.CompletedTask;
             },
             null);
 

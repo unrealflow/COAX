@@ -726,7 +726,7 @@ public partial class MainWindowViewModel
         IsWorkerMenuOpen = false;
         var worker = SelectedWorker;
         if (worker is null) return;
-        await Task.Run(() => _workers.Remove(worker.Id)).ConfigureAwait(false);
+        await _workers.RemoveAsync(worker.Id).ConfigureAwait(false);
         Post(() =>
         {
             AddAction($"worker {worker.Id} 已停止并删除", "bridge", $"worker {worker.Id} 已删除");
@@ -1616,11 +1616,12 @@ public partial class MainWindowViewModel
     }
 
     [RelayCommand(CanExecute = nameof(HasSelectedWorker))]
-    private void StopWorker()
+    private async Task StopWorkerAsync()
     {
         if (SelectedWorker is null) return;
-        _workers.Stop(SelectedWorker.Id, true);
-        AddAction($"worker {SelectedWorker.Id} 已停止", "bridge", $"worker {SelectedWorker.Id} 已停止");
+        var id = SelectedWorker.Id;
+        await _workers.StopAsync(id, true).ConfigureAwait(true);
+        AddAction($"worker {id} 已停止", "bridge", $"worker {id} 已停止");
         RefreshWorkers();
     }
 

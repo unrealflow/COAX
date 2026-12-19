@@ -37,7 +37,7 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public bool IsActive(SessionRuntime runtime) => _vm.IsActive(runtime);
 
-    public void ClaimLeaderSession(SessionRuntime runtime) => _vm.ClaimLeaderSession(runtime);
+    public bool ClaimLeaderSession(SessionRuntime runtime) => _vm.ClaimLeaderSession(runtime);
 
     public void ReleaseLeaderSession(SessionRuntime runtime) => _vm.ReleaseLeaderSession(runtime);
 
@@ -68,6 +68,8 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
     public void EnsureWireLog() => _vm.EnsureWireLog();
 
     public void HookSession(SessionRuntime runtime) => _vm.HookSession(runtime);
+
+    public void UnhookSession(SessionRuntime runtime) => _vm.UnhookSession(runtime);
 
     public void QueueAgentAvailabilityRefresh() => _vm.QueueAgentAvailabilityRefresh();
 

@@ -1720,7 +1720,7 @@ public sealed partial class ToolRow : TranscriptRow
 
     /// <summary>
     /// 工具输出的全文（超过内联上限的部分也保留）：内存上限内直接持有，更大时落临时文件。
-    /// 内联段仍按字符上限裁剪，避免展开一张几 MB 的详情卡；「查看全文 / 复制全文」走 <see cref="ReadFullOutput"/>。
+    /// 内联段仍按字符上限裁剪，避免展开一张几 MB 的详情卡；「查看全文 / 复制全文」走 <see cref="ReadFullOutputAsync"/>。
     /// </summary>
     private readonly ToolOutputStore _fullOutput = new();
 
@@ -1806,11 +1806,11 @@ public sealed partial class ToolRow : TranscriptRow
         Sections.Add(created);
     }
 
-    /// <summary>完整正文（落盘时按需回填），供「查看全文 / 复制全文」。</summary>
-    public string ReadFullOutput() => _fullOutput.Read();
-
-    /// <summary>「查看全文」异步入口：落盘正文从临时文件读回，8 M 字符不阻塞 UI 线程。</summary>
+    /// <summary>「查看全文 / 复制全文」异步入口：完整正文（落盘时按需回填），8 M 字符不阻塞 UI 线程。</summary>
     public Task<string> ReadFullOutputAsync(CancellationToken ct = default) => _fullOutput.ReadAsync(ct);
+
+    /// <summary>测试缝：全文存储（供内存用例等待落盘写任务结束）。</summary>
+    internal ToolOutputStore FullOutputStoreForTest => _fullOutput;
 
     /// <summary>
     /// 全文比内联段长说明确实截断过；直接拿全文长度和 64000 上限比，

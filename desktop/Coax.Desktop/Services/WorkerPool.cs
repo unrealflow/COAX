@@ -206,7 +206,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
             return new ReviewWorkerInfo(worker.WorkerId, worker.Duty, worker.Status);
         },
         (workerId, prompt, ct) => SendAsync(workerId, prompt, ct: ct),
-        Remove,
+        RemoveAsync,
         this);
 
     // ───────────────────────────── 角色抽象（对齐 workerDuty.ts roleAvailability / dutyCanServe）──
@@ -896,15 +896,15 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
         };
     }
 
-    public void Stop(string workerId, bool force = true)
+    public async Task StopAsync(string workerId, bool force = true)
     {
         if (!_slots.TryGetValue(workerId, out var slot)) return;
         var session = slot.Session;
         if (session is null) return;
         try
         {
-            if (force) session.StopAsync().GetAwaiter().GetResult();
-            else session.CancelAsync().GetAwaiter().GetResult();
+            if (force) await session.StopAsync().ConfigureAwait(false);
+            else await session.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1350,10 +1350,10 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     }
 
     /// <summary>停掉并移除这个 worker（nx ⋮ 菜单的「删除 Worker」）。</summary>
-    public void Remove(string workerId)
+    public async Task RemoveAsync(string workerId)
     {
         if (!_slots.ContainsKey(workerId)) return;
-        Stop(workerId);
+        await StopAsync(workerId).ConfigureAwait(false);
         _slots.Remove(workerId, out _);
         _log?.Invoke($"worker {workerId} 已停止并删除");
         Changed?.Invoke(workerId);

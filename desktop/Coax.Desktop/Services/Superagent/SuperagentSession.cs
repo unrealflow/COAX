@@ -290,19 +290,19 @@ public sealed class SuperagentSession
                     _runtime.Rows.Add(row);
                 });
 
-                var replay = BuildMessages(prompt);
+                var replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
                 if (await ShouldCompactBeforeSendAsync(replay))
                 {
                     await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · 正在压缩上下文…");
                     await CompactAsync(manual: false, ct, expectedEpoch: conversation);
-                    replay = BuildMessages(prompt);
+                    replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
                 }
                 // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
                 // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
                 seededThisTurn = _sessionNeedsSeed;
                 var requestMessages = _sessionNeedsSeed
                     ? replay
-                    : BuildDeltaMessages(prompt);
+                    : await BuildDeltaMessagesAsync(prompt).ConfigureAwait(true);
                 requestSent = true;
                 // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
                 _headers.BeginTurn(_turns.Count + 1);
@@ -421,7 +421,7 @@ public sealed class SuperagentSession
                     if (requestSent && _agentSession is not null &&
                         conversation == Volatile.Read(ref _conversationEpoch))
                     {
-                        if (seededThisTurn) _sentEnvironmentSnapshot = BuildEnvironmentSnapshot();
+                        if (seededThisTurn) _sentEnvironmentSnapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
                         _sessionNeedsSeed = false;
                     }
                     // 回合结束（完成 / 取消 / 异常）都要收口当前思考与正文段。
@@ -662,7 +662,7 @@ public sealed class SuperagentSession
     /// 模型上下文：基础 system → 最新摘要 system → 摘要边界之后的回合 → 本轮输入。
     /// 被压缩的回合仍留在 <c>_turns</c> 供会话流回放，只有摘要进入模型。
     /// </summary>
-    private List<ChatMessage> BuildMessages(string? currentPrompt = null)
+    private async Task<List<ChatMessage>> BuildMessagesAsync(string? currentPrompt = null)
     {
         var messages = new List<ChatMessage>(_turns.Count * 2 + 3)
         {
@@ -684,7 +684,7 @@ public sealed class SuperagentSession
         }
         if (!string.IsNullOrWhiteSpace(currentPrompt))
             messages.Add(new ChatMessage(ChatRole.User,
-                AppendEnvironment(currentPrompt, BuildEnvironmentSnapshot())));
+                AppendEnvironment(currentPrompt, await BuildEnvironmentSnapshotAsync().ConfigureAwait(true))));
         return messages;
     }
 
@@ -692,9 +692,9 @@ public sealed class SuperagentSession
     /// 追加型回合只送新消息。环境快照只在变化时附带：未变化时重复发送会让每轮多出几十个
     /// 未命中 token，长期会话的 Cache 命中率被这部分拖低。
     /// </summary>
-    private List<ChatMessage> BuildDeltaMessages(string prompt)
+    private async Task<List<ChatMessage>> BuildDeltaMessagesAsync(string prompt)
     {
-        var snapshot = BuildEnvironmentSnapshot();
+        var snapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
         var text = prompt;
         if (!string.IsNullOrWhiteSpace(snapshot) &&
             !string.Equals(snapshot, _sentEnvironmentSnapshot, StringComparison.Ordinal))
@@ -740,15 +740,15 @@ public sealed class SuperagentSession
         return builder.ToString();
     }
 
-    /// <summary>实时环境快照：工作区清单与搜索可用性。只进本轮用户消息，不进 system。</summary>
-    private string BuildEnvironmentSnapshot()
+    /// <summary>实时环境快照：工作区清单与搜索可用性。只进本轮用户消息，不进 system。后台线程调用时异步封送到 UI 线程。</summary>
+    private async Task<string> BuildEnvironmentSnapshotAsync()
     {
         IReadOnlyList<SuperagentWorkspaceInfo> workspaces;
         try
         {
             workspaces = _ui.CheckAccess()
                 ? _toolHost.SuperagentListWorkspaces()
-                : _ui.InvokeAsync(_toolHost.SuperagentListWorkspaces).GetAwaiter().GetResult();
+                : await _ui.InvokeAsync(_toolHost.SuperagentListWorkspaces).ConfigureAwait(true);
         }
         catch (Exception)
         {
