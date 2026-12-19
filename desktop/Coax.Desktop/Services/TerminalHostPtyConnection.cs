@@ -57,32 +57,69 @@ public sealed class TerminalHostPtyConnection : IPtyConnection
 
     public void Kill() => _session.Stop();
 
-    /// <summary>先给正常退出留一点时间，超时再杀进程树。</summary>
+    /// <summary>先给正常退出留一点时间，超时再杀进程树；返回的任务在等待 / 终止完成后才结束（T-05）。</summary>
     public Task KillAsync(bool entireProcessTree, TimeSpan? grace)
     {
         var wait = (int)Math.Clamp((grace ?? TimeSpan.FromMilliseconds(200)).TotalMilliseconds, 0, 5000);
-        _ = Task.Run(() =>
+        return Task.Run(() =>
         {
             if (!_session.WaitForExit(wait)) _session.Stop();
         });
-        return Task.CompletedTask;
     }
 
     public bool WaitForExit(int milliseconds) => _session.WaitForExit(milliseconds);
-
-    private void OnSessionExited(int code)
-    {
-        _lastExitCode = code;
-        // Porta.Pty 把 PtyExitedEventArgs 的构造器设为 internal（只有它自己的 PtyConnection 能建），
-        // 这里按「一个 int 退出码」的构造器反射一次并缓存；拿不到就只更新 ExitCode。
-        var args = ExitedArgsCtor?.Invoke(new object[] { code }) as PtyExitedEventArgs;
-        if (args is not null) _exited?.Invoke(this, args);
-    }
 
     private static readonly System.Reflection.ConstructorInfo? ExitedArgsCtor =
         typeof(PtyExitedEventArgs).GetConstructor(
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
             binder: null, types: new[] { typeof(int) }, modifiers: null);
+    private static Func<int, PtyExitedEventArgs?>? _exitedArgsFactoryForTest;
+    private static int _exitedCtorDiagLogged;
+    private static long _exitedCtorMissingEvents;
+    private static long _exitedCtorDiagLogs;
+
+    /// <summary>测试：注入退出事件参数工厂（返回 null 模拟构造器缺失，T-05）。</summary>
+    internal static Func<int, PtyExitedEventArgs?>? ExitedArgsFactoryForTest
+    {
+        get => _exitedArgsFactoryForTest;
+        set => _exitedArgsFactoryForTest = value;
+    }
+
+    /// <summary>取证：拿不到退出事件参数（反射构造器不可用）的会话退出次数与一次性诊断条数。</summary>
+    internal static long ExitedCtorMissingEvents => Interlocked.Read(ref _exitedCtorMissingEvents);
+    internal static long ExitedCtorDiagLogs => Interlocked.Read(ref _exitedCtorDiagLogs);
+
+    internal static void ResetExitedCtorDiagForTest()
+    {
+        _exitedArgsFactoryForTest = null;
+        Interlocked.Exchange(ref _exitedCtorDiagLogged, 0);
+        Interlocked.Exchange(ref _exitedCtorMissingEvents, 0);
+        Interlocked.Exchange(ref _exitedCtorDiagLogs, 0);
+    }
+
+    private static PtyExitedEventArgs? CreateExitedArgs(int code) =>
+        _exitedArgsFactoryForTest is { } factory
+            ? factory(code)
+            : ExitedArgsCtor?.Invoke(new object[] { code }) as PtyExitedEventArgs;
+
+    private void OnSessionExited(int code)
+    {
+        _lastExitCode = code;
+        // Porta.Pty 2.2.4 把 PtyExitedEventArgs 的构造器设为 internal（只有它自己的 PtyConnection 能建），
+        // 这里按「一个 int 退出码」的构造器反射一次并缓存；拿不到时仍更新 ExitCode，并只记一次诊断。
+        var args = CreateExitedArgs(code);
+        if (args is not null)
+        {
+            _exited?.Invoke(this, args);
+            return;
+        }
+        Interlocked.Increment(ref _exitedCtorMissingEvents);
+        if (Interlocked.Exchange(ref _exitedCtorDiagLogged, 1) == 0)
+        {
+            Interlocked.Increment(ref _exitedCtorDiagLogs);
+            StartTrace.Mark("pty.exit-args-ctor-missing");
+        }
+    }
 
     /// <summary>只解绑事件：会话与进程归会话表，不在这里释放。</summary>
     public void Dispose()

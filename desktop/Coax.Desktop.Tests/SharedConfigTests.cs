@@ -311,7 +311,7 @@ public sealed class SharedConfigTests : IDisposable
         SharedConfig.InvalidateAutoContinueCache();
         var first = SharedConfig.AutoContinue;
         Assert.Equal("aaaa", first.GetString("pattern"));
-        Assert.Same(first.Root, SharedConfig.AutoContinue.Root);
+        Assert.NotSame(first.Root, SharedConfig.AutoContinue.Root);
 
         // 等长改写并回填 mtime：stat 键（长度 / mtime）不变，Save 路径必须让缓存失效后重读。
         var mtime = File.GetLastWriteTimeUtc(autoPath);
@@ -321,6 +321,60 @@ public sealed class SharedConfigTests : IDisposable
         writer.Set(JsonValue.Create("v"), "demo", "value");
         Assert.True(writer.Save());
         Assert.Equal("bbbb", SharedConfig.AutoContinue.GetString("pattern"));
+        SharedConfig.InvalidateAutoContinueCache();
+    }
+
+    [Fact]
+    public void AutoContinue_Returns_Independent_Clone_And_UnSaved_Set_Does_Not_Leak()
+    {
+        var autoPath = PathOf("auto-continue.json");
+        File.WriteAllText(autoPath, "{\"pattern\":\"aaaa\"}");
+        SharedConfig.InvalidateAutoContinueCache();
+
+        var reader = SharedConfig.AutoContinue;
+        var writer = SharedConfig.AutoContinue;
+        Assert.Equal("aaaa", reader.GetString("pattern"));
+        Assert.NotSame(reader.Root, writer.Root);
+        writer.Set(JsonValue.Create("bbbb"), "pattern");
+        // 未 Save 前不得污染缓存根，也不得影响其他读方。
+        Assert.Equal("aaaa", SharedConfig.AutoContinue.GetString("pattern"));
+        Assert.Equal("aaaa", reader.GetString("pattern"));
+        Assert.Contains("aaaa", File.ReadAllText(autoPath), StringComparison.Ordinal);
+
+        Assert.True(writer.Save());
+        Assert.Equal("bbbb", SharedConfig.AutoContinue.GetString("pattern"));
+        SharedConfig.InvalidateAutoContinueCache();
+    }
+
+    [Fact]
+    public void AutoContinue_Corrupt_File_Is_Not_Cached_And_Save_Refuses()
+    {
+        var autoPath = PathOf("auto-continue.json");
+        File.WriteAllText(autoPath, "not json");
+        SharedConfig.InvalidateAutoContinueCache();
+
+        // 隔离成功：首次读标 IsCorrupt，Save 拒绝覆盖，损坏内容保留在隔离副本里。
+        var first = SharedConfig.AutoContinue;
+        Assert.True(first.IsCorrupt);
+        Assert.NotNull(first.QuarantinedPath);
+        Assert.True(File.Exists(first.QuarantinedPath!));
+        first.Set(JsonValue.Create("x"), "demo", "value");
+        Assert.False(first.Save());
+        Assert.Contains("损坏", first.SaveFailureText);
+
+        // 隔离被占住（原文件无法改名）：第二次读不得命中「空根 + isCorrupt:false」的缓存。
+        File.WriteAllText(autoPath, "not json");
+        SharedConfig.InvalidateAutoContinueCache();
+        using (var blocker = new FileStream(autoPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var second = SharedConfig.AutoContinue;
+            Assert.True(second.IsCorrupt);
+            Assert.Null(second.QuarantinedPath);
+            var third = SharedConfig.AutoContinue;
+            Assert.True(third.IsCorrupt);
+            Assert.False(third.Save());
+            Assert.Equal("not json", File.ReadAllText(autoPath));
+        }
         SharedConfig.InvalidateAutoContinueCache();
     }
 }

@@ -1,12 +1,14 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 
 namespace Coax.Desktop.Services.Superagent;
@@ -25,6 +27,31 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
     internal const string AnthropicVersion = "2023-06-01";
     private const int DefaultMaxTokens = 8192;
     private const int MaxErrorBodyChars = 512;
+    private const int MaxConsecutiveBadEvents = 8;
+    private const double RetryJitterFraction = 0.2;
+    private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(30);
+
+    // 429 / 408 / 5xx 的有界退避：数组长度即最大重试次数（默认 3 次重试、最多 4 次尝试）。
+    private static readonly TimeSpan[] DefaultRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(500),
+        TimeSpan.FromMilliseconds(1500),
+        TimeSpan.FromSeconds(4),
+    ];
+
+    private static readonly Regex BearerSecretPattern = new(
+        @"\bBearer\s+\S+", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex AnthropicKeyPattern = new(
+        @"\bsk-ant-[A-Za-z0-9_\-]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex HeaderSecretPattern = new(
+        @"(?<name>x-api-key|api[_-]?key|authorization)(?<sep>\s*[:=]\s*)(?:Bearer\s+)?\S+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex QuerySecretPattern = new(
+        @"(?<prefix>[?&](?:key|token|api_key)=)[^&\s]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private readonly SuperagentModel _model;
     private readonly HttpClient _http;
@@ -33,6 +60,16 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
     private readonly Action<string>? _log;
     private readonly SuperagentConversationContext? _context;
     private bool _disposed;
+    private int _skippedEvents;
+
+    /// <summary>测试可调：退避表（数组长度即最大重试次数）；空数组关闭重试。</summary>
+    internal TimeSpan[] RetryDelays { get; set; } = DefaultRetryDelays;
+
+    /// <summary>每请求超时（默认 10 分钟）；注入 HttpClient 的 Timeout 保持不变。</summary>
+    internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>SSE 畸形事件被跳过的累计次数（取证 / 单测）。</summary>
+    internal int SkippedEventsForTest => Volatile.Read(ref _skippedEvents);
 
     /// <summary>对标 Grok Build 的客户端标识：桥的直通模式只转发会话 / agent 头，其余仅用于本地诊断。</summary>
     private static readonly string ClientVersion =
@@ -105,27 +142,65 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         var body = BuildRequestBody(conversation, options);
         var diagnostic = BeginRequest(body);
         var uri = BuildMessagesUrl(_model.BaseUrl);
+        var payload = body.ToJsonString();
 
         var clock = Stopwatch.StartNew();
-        using var request = new HttpRequestMessage(HttpMethod.Post, uri);
-        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-        ApplyHeaders(request);
-
-        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        clock.Stop();
-
-        if (!response.IsSuccessStatusCode)
+        var completed = false;
+        string? failure = null;
+        try
         {
-            CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds, $"HTTP {(int)response.StatusCode}");
-            // 状态码 + 脱敏后的截断正文；请求头里的 key 不进入异常。
-            throw new InvalidOperationException(
-                $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{RedactBody(text)}");
+            using var timeout = CreateRequestTimeout(cancellationToken);
+            var (response, text) = await SendWithRetryAsync(uri, payload, eventStream: false,
+                timeout.Token, cancellationToken).ConfigureAwait(false);
+            using (response)
+            {
+                clock.Stop();
+                if (!response.IsSuccessStatusCode)
+                {
+                    var status = (int)response.StatusCode;
+                    failure = $"HTTP {status}";
+                    // 状态码 + type / message + 脱敏后的截断正文；请求头里的 key 不进入异常。
+                    throw CreateHttpError(status, text);
+                }
+                try
+                {
+                    var parsed = ParseResponse(text, clock.ElapsedMilliseconds);
+                    CompleteRequest(diagnostic, parsed.Usage, clock.ElapsedMilliseconds, null);
+                    completed = true;
+                    return parsed;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    failure = SummarizeFailure(ex, cancellationToken);
+                    throw;
+                }
+            }
         }
-
-        var parsed = ParseResponse(text, clock.ElapsedMilliseconds);
-        CompleteRequest(diagnostic, parsed.Usage, clock.ElapsedMilliseconds, null);
-        return parsed;
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            failure = "已取消";
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            failure = "超时";
+            if (ex.Message.Contains("请求超时", StringComparison.Ordinal)) throw;
+            throw new OperationCanceledException(
+                $"Anthropic Messages 请求超时（{RequestTimeout.TotalSeconds:0} 秒）。", ex, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            failure ??= SummarizeFailure(ex, cancellationToken);
+            throw;
+        }
+        finally
+        {
+            if (!completed)
+            {
+                clock.Stop();
+                CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds, failure ?? "error");
+            }
+        }
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -142,230 +217,301 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         body["stream"] = true;
         var diagnostic = BeginRequest(body);
         var uri = BuildMessagesUrl(_model.BaseUrl);
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, uri);
-        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-        request.Headers.TryAddWithoutValidation("accept", "text/event-stream");
-        ApplyHeaders(request);
+        var payload = body.ToJsonString();
 
         var clock = Stopwatch.StartNew();
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
+        var completed = false;
+        string? failure = null;
+        try
         {
-            var errorText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds, $"HTTP {(int)response.StatusCode}");
-            throw new InvalidOperationException(
-                $"Anthropic Messages 请求失败：HTTP {(int)response.StatusCode}（{_model}）：{RedactBody(errorText)}");
-        }
-
-        // 网关忽略 stream=true 直接回整段 JSON：按非流式解析并作为一个 update 交出。
-        // 内容仍然可见，不静默降级为空白。
-        if (!IsEventStream(response))
-        {
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            clock.Stop();
-            var fallback = ParseResponse(json, clock.ElapsedMilliseconds);
-            CompleteRequest(diagnostic, fallback.Usage, clock.ElapsedMilliseconds, null);
-            yield return ToUpdate(fallback);
-            yield break;
-        }
-
-        string? messageId = null;
-        ChatFinishReason? finishReason = null;
-        long? inputTokens = null, cacheReadTokens = null, cacheCreationTokens = null, outputTokens = null;
-        var toolBlocks = new Dictionary<int, PendingToolBlock>();
-        var sawMessageStart = false;
-        var stopped = false;
-
-        ChatResponseUpdate NewUpdate(AIContent content, ChatFinishReason? finish = null) => new(
-            ChatRole.Assistant, new[] { content })
-        {
-            ResponseId = messageId,
-            MessageId = messageId,
-            FinishReason = finish,
-        };
-
-        using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
-        using (var reader = new StreamReader(stream, Encoding.UTF8))
-        {
-            string? data = null;
-            while (!stopped)
+            HttpResponseMessage response;
+            string errorText;
+            try
             {
-                var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                if (line is null || line.Length == 0)
+                // C-14：每请求时限只管发送 + 响应头（与基线 HttpClient.Timeout 在 ResponseHeadersRead 下等价）；
+                // SSE 正文读取沿用调用方取消令牌，长回合不会被 10 分钟请求时限截断。
+                using var timeout = CreateRequestTimeout(cancellationToken);
+                (response, errorText) = await SendWithRetryAsync(uri, payload, eventStream: true,
+                    timeout.Token, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                failure = cancellationToken.IsCancellationRequested ? "已取消" : "超时";
+                throw;
+            }
+            using (response)
+            {
+                if (!response.IsSuccessStatusCode)
                 {
-                    if (data is not null)
+                    var status = (int)response.StatusCode;
+                    clock.Stop();
+                    failure = $"HTTP {status}";
+                    throw CreateHttpError(status, errorText);
+                }
+
+                // 网关忽略 stream=true 直接回整段 JSON：按非流式解析并作为一个 update 交出。
+                // 内容仍然可见，不静默降级为空白。
+                if (!IsEventStream(response))
+                {
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    clock.Stop();
+                    ChatResponse fallback;
+                    try
                     {
-                        var payload = data;
-                        data = null;
-                        if (payload.Trim() == "[DONE]")
+                        fallback = ParseResponse(json, clock.ElapsedMilliseconds);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        failure = SummarizeFailure(ex, cancellationToken);
+                        throw;
+                    }
+                    CompleteRequest(diagnostic, fallback.Usage, clock.ElapsedMilliseconds, null);
+                    completed = true;
+                    yield return ToUpdate(fallback);
+                    yield break;
+                }
+
+                string? messageId = null;
+                ChatFinishReason? finishReason = null;
+                long? inputTokens = null, cacheReadTokens = null, cacheCreationTokens = null, outputTokens = null;
+                var toolBlocks = new Dictionary<int, PendingToolBlock>();
+                var sawMessageStart = false;
+                var stopped = false;
+                var consecutiveBadEvents = 0;
+
+                ChatResponseUpdate NewUpdate(AIContent content, ChatFinishReason? finish = null) => new(
+                    ChatRole.Assistant, new[] { content })
+                {
+                    ResponseId = messageId,
+                    MessageId = messageId,
+                    FinishReason = finish,
+                };
+
+                using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    string? data = null;
+                    while (!stopped)
+                    {
+                        var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                        if (line is null || line.Length == 0)
                         {
+                            if (data is not null)
+                            {
+                                var payloadText = data;
+                                data = null;
+                                if (payloadText.Trim() == "[DONE]")
+                                {
+                                    if (line is null) break;
+                                    continue;
+                                }
+                                JsonDocument eventDocument;
+                                try
+                                {
+                                    eventDocument = ParseEvent(payloadText);
+                                }
+                                catch (InvalidOperationException ex)
+                                {
+                                    // 单个畸形事件记录并跳过；连续坏事件超过阈值才中断整回合。
+                                    consecutiveBadEvents++;
+                                    var skipped = Interlocked.Increment(ref _skippedEvents);
+                                    _log?.Invoke(
+                                        $"Super agent 流事件已跳过 #{skipped}（连续 {consecutiveBadEvents}）：" +
+                                        SummarizeFailure(ex, cancellationToken));
+                                    if (consecutiveBadEvents > MaxConsecutiveBadEvents)
+                                    {
+                                        var error = new InvalidOperationException(
+                                            $"Anthropic Messages 流式响应连续 {consecutiveBadEvents} 个事件不是合法 JSON：" +
+                                            ex.Message, ex);
+                                        failure = SummarizeFailure(error, cancellationToken);
+                                        throw error;
+                                    }
+                                    if (line is null) break;
+                                    continue;
+                                }
+                                consecutiveBadEvents = 0;
+                                using (eventDocument)
+                                {
+                                    var root = eventDocument.RootElement;
+                                    switch (GetString(root, "type"))
+                                    {
+                                        case "message_start":
+                                            sawMessageStart = true;
+                                            if (root.TryGetProperty("message", out var message) &&
+                                                message.ValueKind == JsonValueKind.Object)
+                                            {
+                                                messageId = GetString(message, "id") ?? messageId;
+                                                if (message.TryGetProperty("usage", out var usage) &&
+                                                    usage.ValueKind == JsonValueKind.Object)
+                                                {
+                                                    var fields = ReadUsage(usage);
+                                                    inputTokens = fields.Input ?? inputTokens;
+                                                    outputTokens = fields.Output ?? outputTokens;
+                                                    cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
+                                                    cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
+                                                }
+                                            }
+                                            break;
+
+                                        case "content_block_start":
+                                            if (root.TryGetProperty("content_block", out var block) &&
+                                                block.ValueKind == JsonValueKind.Object)
+                                            {
+                                                var index = GetInt(root, "index") ?? 0;
+                                                switch (GetString(block, "type"))
+                                                {
+                                                    case "thinking":
+                                                        if (GetString(block, "thinking") is { Length: > 0 } initialThinking)
+                                                            yield return NewUpdate(new TextReasoningContent(initialThinking));
+                                                        break;
+                                                    case "text":
+                                                        if (GetString(block, "text") is { Length: > 0 } initialText)
+                                                            yield return NewUpdate(new TextContent(initialText));
+                                                        break;
+                                                    case "tool_use":
+                                                        toolBlocks[index] = new PendingToolBlock(
+                                                            GetString(block, "id") ?? "", GetString(block, "name") ?? "");
+                                                        break;
+                                                }
+                                            }
+                                            break;
+
+                                        case "content_block_delta":
+                                            if (root.TryGetProperty("delta", out var delta) &&
+                                                delta.ValueKind == JsonValueKind.Object)
+                                            {
+                                                var index = GetInt(root, "index") ?? 0;
+                                                switch (GetString(delta, "type") ?? InferDeltaType(delta))
+                                                {
+                                                    case "thinking_delta":
+                                                        // thinking 字段是 Anthropic 口径；text / reasoning 是网关兼容字段。
+                                                        var thinking = GetString(delta, "thinking")
+                                                                       ?? GetString(delta, "text")
+                                                                       ?? GetString(delta, "reasoning");
+                                                        if (!string.IsNullOrEmpty(thinking))
+                                                            yield return NewUpdate(new TextReasoningContent(thinking));
+                                                        break;
+                                                    case "text_delta":
+                                                        if (GetString(delta, "text") is { Length: > 0 } text)
+                                                            yield return NewUpdate(new TextContent(text));
+                                                        break;
+                                                    case "input_json_delta":
+                                                        if (toolBlocks.TryGetValue(index, out var pending))
+                                                            pending.Json.Append(GetString(delta, "partial_json") ?? "");
+                                                        break;
+                                                }
+                                            }
+                                            break;
+
+                                        case "content_block_stop":
+                                            if (toolBlocks.Remove(GetInt(root, "index") ?? 0, out var completedBlock))
+                                                yield return NewUpdate(ParseToolCall(completedBlock));
+                                            break;
+
+                                        case "message_delta":
+                                            if (root.TryGetProperty("delta", out var stopDelta) &&
+                                                stopDelta.ValueKind == JsonValueKind.Object)
+                                                finishReason = MapFinishReason(GetString(stopDelta, "stop_reason")) ?? finishReason;
+                                            if (root.TryGetProperty("usage", out var finalUsage) &&
+                                                finalUsage.ValueKind == JsonValueKind.Object)
+                                            {
+                                                // 网关常在 message_delta 才补齐输入 / 缓存：后到的非空值优先。
+                                                var fields = ReadUsage(finalUsage);
+                                                inputTokens = fields.Input ?? inputTokens;
+                                                outputTokens = fields.Output ?? outputTokens;
+                                                cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
+                                                cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
+                                            }
+                                            break;
+
+                                        case "ping":
+                                            break;
+
+                                        case "error":
+                                        {
+                                            var error = CreateError(root);
+                                            failure = SummarizeFailure(error, cancellationToken);
+                                            throw error;
+                                        }
+
+                                        case "message_stop":
+                                            stopped = true;
+                                            break;
+
+                                        case null when root.TryGetProperty("content", out _):
+                                            // 端点以 SSE 帧回整段 message JSON：按非流式映射，避免空白。
+                                            yield return ToUpdate(MapResponse(root, clock.ElapsedMilliseconds));
+                                            stopped = true;
+                                            break;
+                                    }
+                                }
+                            }
+
                             if (line is null) break;
                             continue;
                         }
-                        using var document = ParseEvent(payload);
-                        var root = document.RootElement;
-                        switch (GetString(root, "type"))
+
+                        if (line.StartsWith("data:", StringComparison.Ordinal))
                         {
-                            case "message_start":
-                                sawMessageStart = true;
-                                if (root.TryGetProperty("message", out var message) &&
-                                    message.ValueKind == JsonValueKind.Object)
-                                {
-                                    messageId = GetString(message, "id") ?? messageId;
-                                    if (message.TryGetProperty("usage", out var usage) &&
-                                        usage.ValueKind == JsonValueKind.Object)
-                                    {
-                                        var fields = ReadUsage(usage);
-                                        inputTokens = fields.Input ?? inputTokens;
-                                        outputTokens = fields.Output ?? outputTokens;
-                                        cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
-                                        cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
-                                    }
-                                }
-                                break;
-
-                            case "content_block_start":
-                                if (root.TryGetProperty("content_block", out var block) &&
-                                    block.ValueKind == JsonValueKind.Object)
-                                {
-                                    var index = GetInt(root, "index") ?? 0;
-                                    switch (GetString(block, "type"))
-                                    {
-                                        case "thinking":
-                                            if (GetString(block, "thinking") is { Length: > 0 } initialThinking)
-                                                yield return NewUpdate(new TextReasoningContent(initialThinking));
-                                            break;
-                                        case "text":
-                                            if (GetString(block, "text") is { Length: > 0 } initialText)
-                                                yield return NewUpdate(new TextContent(initialText));
-                                            break;
-                                        case "tool_use":
-                                            toolBlocks[index] = new PendingToolBlock(
-                                                GetString(block, "id") ?? "", GetString(block, "name") ?? "");
-                                            break;
-                                    }
-                                }
-                                break;
-
-                            case "content_block_delta":
-                                if (root.TryGetProperty("delta", out var delta) &&
-                                    delta.ValueKind == JsonValueKind.Object)
-                                {
-                                    var index = GetInt(root, "index") ?? 0;
-                                    switch (GetString(delta, "type") ?? InferDeltaType(delta))
-                                    {
-                                        case "thinking_delta":
-                                            // thinking 字段是 Anthropic 口径；text / reasoning 是网关兼容字段。
-                                            var thinking = GetString(delta, "thinking")
-                                                           ?? GetString(delta, "text")
-                                                           ?? GetString(delta, "reasoning");
-                                            if (!string.IsNullOrEmpty(thinking))
-                                                yield return NewUpdate(new TextReasoningContent(thinking));
-                                            break;
-                                        case "text_delta":
-                                            if (GetString(delta, "text") is { Length: > 0 } text)
-                                                yield return NewUpdate(new TextContent(text));
-                                            break;
-                                        case "input_json_delta":
-                                            if (toolBlocks.TryGetValue(index, out var pending))
-                                                pending.Json.Append(GetString(delta, "partial_json") ?? "");
-                                            break;
-                                    }
-                                }
-                                break;
-
-                            case "content_block_stop":
-                                if (toolBlocks.Remove(GetInt(root, "index") ?? 0, out var completed))
-                                    yield return NewUpdate(ParseToolCall(completed));
-                                break;
-
-                            case "message_delta":
-                                if (root.TryGetProperty("delta", out var stopDelta) &&
-                                    stopDelta.ValueKind == JsonValueKind.Object)
-                                    finishReason = MapFinishReason(GetString(stopDelta, "stop_reason")) ?? finishReason;
-                                if (root.TryGetProperty("usage", out var finalUsage) &&
-                                    finalUsage.ValueKind == JsonValueKind.Object)
-                                {
-                                    // 网关常在 message_delta 才补齐输入 / 缓存：后到的非空值优先。
-                                    var fields = ReadUsage(finalUsage);
-                                    inputTokens = fields.Input ?? inputTokens;
-                                    outputTokens = fields.Output ?? outputTokens;
-                                    cacheReadTokens = fields.CacheRead ?? cacheReadTokens;
-                                    cacheCreationTokens = fields.CacheCreation ?? cacheCreationTokens;
-                                }
-                                break;
-
-                            case "ping":
-                                break;
-
-                            case "error":
-                                throw CreateError(root);
-
-                            case "message_stop":
-                                stopped = true;
-                                break;
-
-                            case null when root.TryGetProperty("content", out _):
-                                // 端点以 SSE 帧回整段 message JSON：按非流式映射，避免空白。
-                                yield return ToUpdate(MapResponse(root, clock.ElapsedMilliseconds));
-                                stopped = true;
-                                break;
+                            var payloadText = line.Length > 5 ? line[5..].TrimStart() : "";
+                            data = data is null ? payloadText : data + "\n" + payloadText;
                         }
                     }
-
-                    if (line is null) break;
-                    continue;
                 }
 
-                if (line.StartsWith("data:", StringComparison.Ordinal))
+                clock.Stop();
+
+                if (!sawMessageStart && !stopped)
                 {
-                    var payload = line.Length > 5 ? line[5..].TrimStart() : "";
-                    data = data is null ? payload : data + "\n" + payload;
+                    failure = "流式响应未包含 message_start";
+                    throw new InvalidOperationException(
+                        "Anthropic Messages 流式响应未包含 message_start：端点在 stream=true 下没有返回 SSE。");
+                }
+
+                UsageDetails? reportedUsage = null;
+                if (inputTokens is not null || outputTokens is not null || cacheReadTokens is not null ||
+                    cacheCreationTokens is not null)
+                {
+                    var input = inputTokens ?? 0;
+                    var output = outputTokens ?? 0;
+                    var details = new UsageDetails
+                    {
+                        InputTokenCount = inputTokens,
+                        OutputTokenCount = outputTokens,
+                        TotalTokenCount = inputTokens is null && outputTokens is null ? null : input + output,
+                        CachedInputTokenCount = cacheReadTokens,
+                    };
+                    details.AdditionalCounts ??= new AdditionalPropertiesDictionary<long>();
+                    if (cacheCreationTokens is { } creation)
+                        details.AdditionalCounts["cache_creation_input_tokens"] = creation;
+                    details.AdditionalCounts["api_duration_ms"] = clock.ElapsedMilliseconds;
+                    reportedUsage = details;
+                }
+
+                CompleteRequest(diagnostic, reportedUsage, clock.ElapsedMilliseconds, null);
+                completed = true;
+
+                if (reportedUsage is not null)
+                    yield return NewUpdate(new UsageContent(reportedUsage), finishReason);
+                else if (finishReason is not null)
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, [])
+                    {
+                        ResponseId = messageId,
+                        MessageId = messageId,
+                        FinishReason = finishReason,
+                    };
                 }
             }
         }
-
-        clock.Stop();
-
-        if (!sawMessageStart && !stopped)
-            throw new InvalidOperationException(
-                "Anthropic Messages 流式响应未包含 message_start：端点在 stream=true 下没有返回 SSE。");
-
-        UsageDetails? reportedUsage = null;
-        if (inputTokens is not null || outputTokens is not null || cacheReadTokens is not null ||
-            cacheCreationTokens is not null)
+        finally
         {
-            var input = inputTokens ?? 0;
-            var output = outputTokens ?? 0;
-            var details = new UsageDetails
+            if (!completed)
             {
-                InputTokenCount = inputTokens,
-                OutputTokenCount = outputTokens,
-                TotalTokenCount = inputTokens is null && outputTokens is null ? null : input + output,
-                CachedInputTokenCount = cacheReadTokens,
-            };
-            details.AdditionalCounts ??= new AdditionalPropertiesDictionary<long>();
-            if (cacheCreationTokens is { } creation)
-                details.AdditionalCounts["cache_creation_input_tokens"] = creation;
-            details.AdditionalCounts["api_duration_ms"] = clock.ElapsedMilliseconds;
-            reportedUsage = details;
-        }
-
-        CompleteRequest(diagnostic, reportedUsage, clock.ElapsedMilliseconds, null);
-
-        if (reportedUsage is not null)
-            yield return NewUpdate(new UsageContent(reportedUsage), finishReason);
-        else if (finishReason is not null)
-        {
-            yield return new ChatResponseUpdate(ChatRole.Assistant, [])
-            {
-                ResponseId = messageId,
-                MessageId = messageId,
-                FinishReason = finishReason,
-            };
+                clock.Stop();
+                CompleteRequest(diagnostic, null, clock.ElapsedMilliseconds,
+                    failure ?? (cancellationToken.IsCancellationRequested ? "已取消" : "异常"));
+            }
         }
     }
 
@@ -464,7 +610,193 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         if (_ownsHttp) _http.Dispose();
     }
 
-    private static HttpClient CreateHttp() => new() { Timeout = TimeSpan.FromMinutes(10) };
+    // 每请求超时改用 linked CTS（RequestTimeout 默认 10 分钟）；全局 Timeout 关闭避免叠加。
+    private static HttpClient CreateHttp() => new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    private CancellationTokenSource CreateRequestTimeout(CancellationToken cancellationToken)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (RequestTimeout > TimeSpan.Zero && RequestTimeout != Timeout.InfiniteTimeSpan)
+            cts.CancelAfter(RequestTimeout);
+        return cts;
+    }
+
+    private HttpRequestMessage CreateRequestMessage(string uri, string payload, bool eventStream)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        };
+        if (eventStream) request.Headers.TryAddWithoutValidation("accept", "text/event-stream");
+        ApplyHeaders(request);
+        return request;
+    }
+
+    private static bool IsRetryableStatus(HttpStatusCode status)
+    {
+        var code = (int)status;
+        return code == 408 || code == 429 || (code >= 500 && code <= 599);
+    }
+
+    private static TimeSpan ClampRetryAfter(TimeSpan delay)
+    {
+        if (delay < TimeSpan.Zero) return TimeSpan.Zero;
+        return delay > MaxRetryAfter ? MaxRetryAfter : delay;
+    }
+
+    /// <summary>解析 Retry-After：秒数或 HTTP-date，统一夹在 [0, 30s]。</summary>
+    internal static TimeSpan? ParseRetryAfterValue(string? raw, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        raw = raw.Trim();
+        if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
+            !double.IsNaN(seconds) && !double.IsInfinity(seconds))
+            return ClampRetryAfter(TimeSpan.FromSeconds(seconds));
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
+            return ClampRetryAfter(date - now);
+        return null;
+    }
+
+    private static TimeSpan? ParseRetryAfter(HttpResponseMessage response, DateTimeOffset now)
+    {
+        if (!response.Headers.TryGetValues("Retry-After", out var values)) return null;
+        return ParseRetryAfterValue(values.FirstOrDefault(), now);
+    }
+
+    private TimeSpan ComputeRetryDelay(int attempt, TimeSpan? retryAfter)
+    {
+        if (retryAfter is { } explicitDelay) return explicitDelay;
+        var delays = RetryDelays;
+        if (delays.Length == 0) return TimeSpan.Zero;
+        var baseDelay = delays[Math.Clamp(attempt - 1, 0, delays.Length - 1)];
+        if (baseDelay <= TimeSpan.Zero) return TimeSpan.Zero;
+        var jitterMs = baseDelay.TotalMilliseconds * RetryJitterFraction * Random.Shared.NextDouble();
+        return TimeSpan.FromMilliseconds(baseDelay.TotalMilliseconds + jitterMs);
+    }
+
+    /// <summary>
+    /// 发送 + 读状态阶段的有界重试（流式只覆盖到响应头，不覆盖 SSE 读取）。
+    /// 仅重试 408 / 429 / 5xx、HttpRequestException 与 IOException；取消不重试；
+    /// 每次尝试重建 HttpRequestMessage（请求头 / 请求 id 按次生成）。
+    /// </summary>
+    private async Task<(HttpResponseMessage Response, string Body)> SendWithRetryAsync(
+        string uri, string payload, bool eventStream, CancellationToken requestToken, CancellationToken callerToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            HttpResponseMessage? response = null;
+            try
+            {
+                using var request = CreateRequestMessage(uri, payload, eventStream);
+                response = await _http.SendAsync(request,
+                        eventStream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                        requestToken)
+                    .ConfigureAwait(false);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    if (IsRetryableStatus(response.StatusCode) && attempt <= RetryDelays.Length)
+                    {
+                        var retryAfter = ParseRetryAfter(response, DateTimeOffset.UtcNow);
+                        response.Dispose();
+                        response = null;
+                        await Task.Delay(ComputeRetryDelay(attempt, retryAfter), requestToken).ConfigureAwait(false);
+                        continue;
+                    }
+                    var errorBody = await response.Content.ReadAsStringAsync(requestToken).ConfigureAwait(false);
+                    return (response, errorBody);
+                }
+
+                if (eventStream) return (response, string.Empty);
+
+                var text = await response.Content.ReadAsStringAsync(requestToken).ConfigureAwait(false);
+                return (response, text);
+            }
+            catch (HttpRequestException) when (attempt <= RetryDelays.Length && !requestToken.IsCancellationRequested)
+            {
+                response?.Dispose();
+                await Task.Delay(ComputeRetryDelay(attempt, null), requestToken).ConfigureAwait(false);
+            }
+            catch (IOException) when (attempt <= RetryDelays.Length && !requestToken.IsCancellationRequested)
+            {
+                response?.Dispose();
+                await Task.Delay(ComputeRetryDelay(attempt, null), requestToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested &&
+                                                        requestToken.IsCancellationRequested)
+            {
+                response?.Dispose();
+                throw new OperationCanceledException(
+                    $"Anthropic Messages 请求超时（{RequestTimeout.TotalSeconds:0} 秒）。", ex, callerToken);
+            }
+            catch
+            {
+                response?.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private InvalidOperationException CreateHttpError(int statusCode, string body)
+    {
+        var detail = ExtractErrorDetail(body);
+        var redactedBody = RedactBody(body);
+        var message = $"Anthropic Messages 请求失败：HTTP {statusCode}（{_model}）";
+        if (!string.IsNullOrEmpty(detail)) message += "：" + Redact(detail);
+        if (redactedBody.Length > 0) message += "；" + redactedBody;
+        return new InvalidOperationException(message);
+    }
+
+    private static string? ExtractErrorDetail(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            return ExtractErrorDetail(document.RootElement);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ExtractErrorDetail(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var parts = new List<string>();
+        if (root.TryGetProperty("error", out var error))
+        {
+            if (error.ValueKind == JsonValueKind.Object)
+            {
+                AppendDetail(parts, GetString(error, "type"));
+                AppendDetail(parts, GetString(error, "message"));
+            }
+            else if (error.ValueKind == JsonValueKind.String)
+            {
+                AppendDetail(parts, error.GetString());
+            }
+        }
+        if (parts.Count == 0)
+        {
+            AppendDetail(parts, GetString(root, "type"));
+            AppendDetail(parts, GetString(root, "message"));
+        }
+        return parts.Count == 0 ? null : string.Join(": ", parts);
+    }
+
+    private string SummarizeFailure(Exception ex, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return "已取消";
+        if (ex is OperationCanceledException) return "超时";
+        var text = Redact(ex.Message);
+        return text.Length <= 160 ? text : text[..160] + "…";
+    }
 
     private void ApplyHeaders(HttpRequestMessage request)
     {
@@ -1076,26 +1408,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
     private InvalidOperationException CreateError(JsonElement root)
     {
-        var parts = new List<string>();
-        if (root.TryGetProperty("error", out var error))
-        {
-            if (error.ValueKind == JsonValueKind.Object)
-            {
-                AppendDetail(parts, GetString(error, "type"));
-                AppendDetail(parts, GetString(error, "message"));
-            }
-            else if (error.ValueKind == JsonValueKind.String)
-            {
-                AppendDetail(parts, error.GetString());
-            }
-        }
-        if (parts.Count == 0)
-        {
-            AppendDetail(parts, GetString(root, "type"));
-            AppendDetail(parts, GetString(root, "message"));
-        }
-
-        var detail = parts.Count == 0 ? "未知错误载荷" : string.Join(": ", parts);
+        var detail = ExtractErrorDetail(root) ?? "未知错误载荷";
         return new InvalidOperationException(Redact("Anthropic Messages 返回错误载荷：" + detail));
     }
 
@@ -1113,7 +1426,17 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
     private string Redact(string text)
     {
-        foreach (var secret in KnownSecrets()) text = text.Replace(secret, "<redacted>", StringComparison.Ordinal);
+        // 空 / 空白密钥在 KnownSecrets 已跳过；过短密钥（< 8 字符）不参与整体替换，避免误伤正常文本。
+        foreach (var secret in KnownSecrets())
+        {
+            if (secret.Length < 8) continue;
+            text = text.Replace(secret, "<redacted>", StringComparison.Ordinal);
+        }
+        // 常见凭据形态：header / api_key / Authorization（含 Bearer）、独立 Bearer、sk-ant-…、URL query。
+        text = HeaderSecretPattern.Replace(text, "${name}${sep}<redacted>");
+        text = BearerSecretPattern.Replace(text, "Bearer <redacted>");
+        text = AnthropicKeyPattern.Replace(text, "<redacted>");
+        text = QuerySecretPattern.Replace(text, "${prefix}<redacted>");
         return text;
     }
 

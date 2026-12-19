@@ -108,6 +108,28 @@ public sealed class PtyHostClient
 
     public void KillAll(int timeoutMs = 4000) => Control(PtyControl.KillAll + "\n", timeoutMs);
 
+    /// <summary>单行最大字符数（控制应答 / 附着握手行）：防止对端不发换行把内存撑爆（T-05）。</summary>
+    internal const int MaxLineChars = 64 * 1024;
+
+    /// <summary>单帧载荷上限（日志回放帧 / 输入帧）：错帧声明的超大长度直接判故障，不分配缓冲。</summary>
+    internal const int MaxFrameBytes = 8 * 1024 * 1024;
+
+    /// <summary>读路径超时（T-05）：宿主半开 / 响应不完整时在超时内判故障（5 秒）。</summary>
+    internal const int DefaultReadTimeoutMs = 5000;
+
+    private static long _hostFaults;
+    private static int _hostFaultDiagLogged;
+
+    /// <summary>取证：读路径超时 / 超限 / IO 异常次数（进程级累计）。</summary>
+    public static long HostFaultsForTest => Interlocked.Read(ref _hostFaults);
+
+    private static void RecordHostFault(string reason)
+    {
+        Interlocked.Increment(ref _hostFaults);
+        if (Interlocked.Exchange(ref _hostFaultDiagLogged, 1) == 0)
+            StartTrace.Mark("pty.host.fault reason=" + reason);
+    }
+
     /// <summary>一次短连接控制命令；返回全部应答行（不含结尾的 "." 终止行）。</summary>
     private static string? Control(string request, int timeoutMs)
     {
@@ -119,19 +141,28 @@ public sealed class PtyHostClient
             var bytes = Encoding.UTF8.GetBytes(request);
             pipe.Write(bytes, 0, bytes.Length);
             pipe.Flush();
-            var sb = new StringBuilder();
-            while (true)
-            {
-                var line = ReadLine(pipe);
-                if (line is null) return sb.Length == 0 ? null : sb.ToString();
-                if (line == ".") return sb.ToString();
-                sb.Append(line).Append('\n');
-            }
+            return ReadControlReply(pipe, timeoutMs);
         }
         catch (Exception) { return null; }
     }
 
-    internal static string? ReadLine(Stream stream)
+    /// <summary>读控制应答直到 "." 终止行；超时 / 超长 / 断流都返回 null（T-05）。</summary>
+    internal static string? ReadControlReply(Stream pipe, int timeoutMs)
+    {
+        var sb = new StringBuilder();
+        while (true)
+        {
+            var line = ReadLineBounded(pipe, MaxLineChars, timeoutMs);
+            if (line is null) return null;
+            if (line == ".") return sb.ToString();
+            sb.Append(line).Append('\n');
+        }
+    }
+
+    /// <summary>无超时的行读取（宿主 / 帧读线程用）；仍受 <see cref="MaxLineChars"/> 上限约束。</summary>
+    internal static string? ReadLine(Stream stream) => ReadLine(stream, MaxLineChars);
+
+    internal static string? ReadLine(Stream stream, int maxChars)
     {
         var sb = new StringBuilder(64);
         while (true)
@@ -139,22 +170,93 @@ public sealed class PtyHostClient
             var value = stream.ReadByte();
             if (value < 0) return sb.Length == 0 ? null : sb.ToString();
             if (value == '\n') return sb.ToString();
-            if (value != '\r') sb.Append((char)value);
+            if (value == '\r') continue;
+            if (sb.Length >= maxChars) return null;
+            sb.Append((char)value);
         }
     }
 
-    /// <summary>读满指定字节（帧载荷）；不到长度就返回 null（连接已断）。</summary>
-    internal static byte[]? ReadExact(Stream stream, int length)
+    /// <summary>带超时与单行上限的行读取（客户端控制命令 / 附着握手用，T-05）。</summary>
+    internal static string? ReadLineBounded(Stream stream, int maxChars, int timeoutMs)
     {
+        var sb = new StringBuilder(64);
+        var one = new byte[1];
+        while (true)
+        {
+            var n = ReadWithTimeout(stream, one, 0, 1, timeoutMs, out var fault);
+            if (n < 0)
+            {
+                RecordHostFault(fault ?? "read-fault");
+                return null;
+            }
+            if (n == 0) return sb.Length == 0 ? null : sb.ToString();
+            var value = one[0];
+            if (value == '\n') return sb.ToString();
+            if (value == '\r') continue;
+            if (sb.Length >= maxChars)
+            {
+                RecordHostFault("line-too-long");
+                return null;
+            }
+            sb.Append((char)value);
+        }
+    }
+
+    /// <summary>读满指定字节（帧载荷）；不到长度 / 超时 / 超限就返回 null（连接已断或判故障）。</summary>
+    internal static byte[]? ReadExact(Stream stream, int length) => ReadExact(stream, length, DefaultReadTimeoutMs);
+
+    internal static byte[]? ReadExact(Stream stream, int length, int timeoutMs)
+    {
+        if (length < 0 || length > MaxFrameBytes)
+        {
+            RecordHostFault("frame-too-large len=" + length);
+            return null;
+        }
         var buffer = new byte[length];
         var offset = 0;
         while (offset < length)
         {
-            var n = stream.Read(buffer, offset, length - offset);
-            if (n <= 0) return null;
+            var n = ReadWithTimeout(stream, buffer, offset, length - offset, timeoutMs, out var fault);
+            if (n < 0)
+            {
+                RecordHostFault(fault ?? "read-fault");
+                return null;
+            }
+            if (n == 0) return null;
             offset += n;
         }
         return buffer;
+    }
+
+    /// <summary>带超时的单次异步读：成功返回读到的字节数（0 = EOF），失败返回 -1 并给出原因。</summary>
+    private static int ReadWithTimeout(Stream stream, byte[] buffer, int offset, int count, int timeoutMs,
+        out string? fault)
+    {
+        fault = null;
+        using var cts = new CancellationTokenSource();
+        Task<int> task;
+        try { task = stream.ReadAsync(buffer, offset, count, cts.Token); }
+        catch (Exception ex) { fault = "read-" + ex.GetType().Name; return -1; }
+        if (timeoutMs > 0 && !((IAsyncResult)task).AsyncWaitHandle.WaitOne(timeoutMs))
+        {
+            try { cts.Cancel(); } catch (Exception) { /* 读已结束 */ }
+            _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            fault = "read-timeout";
+            return -1;
+        }
+        if (task.IsFaulted)
+        {
+            fault = "read-" + (task.Exception?.GetBaseException().GetType().Name ?? "fault");
+            return -1;
+        }
+        if (task.IsCanceled)
+        {
+            fault = "read-canceled";
+            return -1;
+        }
+        try { return task.Result; }
+        catch (Exception ex) { fault = "read-" + ex.GetType().Name; return -1; }
     }
 }
 
@@ -223,33 +325,44 @@ public sealed class RemotePtySession : IPtySession, IDisposable
     {
         var pipe = new NamedPipeClientStream(".", PtyHostProtocol.PipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous);
-        pipe.Connect(3000);
-        var attach = string.Join(' ',
-            "ATTACH", PtyHostProtocol.B64(key), PtyHostProtocol.B64(title), PtyHostProtocol.B64(cwd),
-            PtyHostProtocol.B64(PtyHostProtocol.EncodeOptions(options)));
-        var bytes = Encoding.UTF8.GetBytes(attach + "\n");
-        pipe.Write(bytes, 0, bytes.Length);
-        pipe.Flush();
+        try
+        {
+            pipe.Connect(3000);
+            var attach = string.Join(' ',
+                "ATTACH", PtyHostProtocol.B64(key), PtyHostProtocol.B64(title), PtyHostProtocol.B64(cwd),
+                PtyHostProtocol.B64(PtyHostProtocol.EncodeOptions(options)));
+            var bytes = Encoding.UTF8.GetBytes(attach + "\n");
+            pipe.Write(bytes, 0, bytes.Length);
+            pipe.Flush();
 
-        var header = PtyHostClient.ReadLine(pipe);
-        if (header is null || !header.StartsWith("OK ", StringComparison.Ordinal))
-            throw new IOException("pty host attach failed: " + (header ?? "no response"));
-        if (!int.TryParse(header.AsSpan(3), out var pid)) throw new IOException("pty host attach: " + header);
+            // T-05：附着握手每一步都带超时；超时 / 超限 / 断流按管道故障抛出，由会话表回退进程内宿主。
+            const int timeout = PtyHostClient.DefaultReadTimeoutMs;
+            var header = PtyHostClient.ReadLineBounded(pipe, PtyHostClient.MaxLineChars, timeout);
+            if (header is null || !header.StartsWith("OK ", StringComparison.Ordinal))
+                throw new IOException("pty host attach failed: " + (header ?? "no response"));
+            if (!int.TryParse(header.AsSpan(3), out var pid)) throw new IOException("pty host attach: " + header);
 
-        var reused = PtyHostClient.ReadLine(pipe)?.StartsWith(PtyFrame.Reused + " 1", StringComparison.Ordinal) == true;
-        var nonceLine = PtyHostClient.ReadLine(pipe);
-        var nonce = nonceLine is { Length: > 5 } && nonceLine.StartsWith(PtyFrame.Nonce + " ", StringComparison.Ordinal)
-            ? PtyHostProtocol.UnB64(nonceLine[6..])
-            : null;
-        var journalLine = PtyHostClient.ReadLine(pipe);
-        if (journalLine is null || !journalLine.StartsWith(PtyFrame.Journal + " ", StringComparison.Ordinal))
-            throw new IOException("pty host attach: " + (journalLine ?? "no journal"));
-        var length = int.TryParse(journalLine.AsSpan(2), out var parsed) ? parsed : 0;
-        var journal = length > 0 ? PtyHostClient.ReadExact(pipe, length) : [];
-        if (journal is null) throw new IOException("pty host attach: journal truncated");
+            var reused = PtyHostClient.ReadLineBounded(pipe, PtyHostClient.MaxLineChars, timeout)
+                ?.StartsWith(PtyFrame.Reused + " 1", StringComparison.Ordinal) == true;
+            var nonceLine = PtyHostClient.ReadLineBounded(pipe, PtyHostClient.MaxLineChars, timeout);
+            var nonce = nonceLine is { Length: > 5 } && nonceLine.StartsWith(PtyFrame.Nonce + " ", StringComparison.Ordinal)
+                ? PtyHostProtocol.UnB64(nonceLine[6..])
+                : null;
+            var journalLine = PtyHostClient.ReadLineBounded(pipe, PtyHostClient.MaxLineChars, timeout);
+            if (journalLine is null || !journalLine.StartsWith(PtyFrame.Journal + " ", StringComparison.Ordinal))
+                throw new IOException("pty host attach: " + (journalLine ?? "no journal"));
+            var length = int.TryParse(journalLine.AsSpan(2), out var parsed) ? parsed : 0;
+            var journal = length > 0 ? PtyHostClient.ReadExact(pipe, length, timeout) : [];
+            if (journal is null) throw new IOException("pty host attach: journal truncated");
 
-        return new RemotePtySession(pipe, pid, reused, Encoding.UTF8.GetString(journal), nonce,
-            Math.Max(0, options.Columns), Math.Max(0, options.Rows));
+            return new RemotePtySession(pipe, pid, reused, Encoding.UTF8.GetString(journal), nonce,
+                Math.Max(0, options.Columns), Math.Max(0, options.Rows));
+        }
+        catch
+        {
+            try { pipe.Dispose(); } catch (Exception) { /* 已断开 */ }
+            throw;
+        }
     }
 
     public void Resize(int columns, int rows)

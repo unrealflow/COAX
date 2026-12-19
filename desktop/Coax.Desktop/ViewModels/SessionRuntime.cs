@@ -97,8 +97,8 @@ public sealed class SessionRuntime
         set
         {
             if (ReferenceEquals(_transcript, value)) return;
-            // 换源（重载 / 切会话）时取消上一份的后台建索引，不让扫描跟着旧文件跑。
-            _transcript?.Cancel();
+            // 换源（重载 / 切会话）时释放上一份的后台索引与数据句柄，不让扫描跟着旧文件跑。
+            _transcript?.Dispose();
             _transcript = value;
         }
     }
@@ -135,10 +135,10 @@ public sealed class SessionRuntime
         var previous = Transcript;
         if (previous is not null)
             Services.StartTrace.Mark($"transcript.reset cursor={TranscriptCursor} rows={Rows.Count} local={LocalId}");
+        // 置空经 setter 释放上一份的后台索引与数据句柄。
         Transcript = null;
         TranscriptCursor = 0;
         TranscriptPageEnd = 0;
-        previous?.Cancel();
     }
 
     // ── 摘要（第三态） ──

@@ -38,29 +38,37 @@ public partial class MainWindowViewModel
         List<(TranscriptSlice Slice, int Index)>? all = null;
         try
         {
-            if (Program.MemReplayAll) all = ReadAllLines(log);
-            else slice = log.ReadTail(log.Length);
-        }
-        catch (Exception ex)
-        {
-            AddLog($"[mem-replay] 读取档案失败 {log.Path}：{ex.Message}", "memory");
-            return;
-        }
-        if (all is { Count: 0 })
-        {
-            AddLog($"[mem-replay] 整份档案没有可用行 {log.Path}", "memory");
-            return;
-        }
-        if (all is null && (slice.Failed || slice.Count == 0))
-        {
-            AddLog($"[mem-replay] 尾部窗口不可用 failed={slice.Failed} count={slice.Count}", "memory");
-            return;
-        }
+            try
+            {
+                if (Program.MemReplayAll) all = ReadAllLines(log);
+                else slice = log.ReadTail(log.Length);
+            }
+            catch (Exception ex)
+            {
+                AddLog($"[mem-replay] 读取档案失败 {log.Path}：{ex.Message}", "memory");
+                return;
+            }
+            if (all is { Count: 0 })
+            {
+                AddLog($"[mem-replay] 整份档案没有可用行 {log.Path}", "memory");
+                return;
+            }
+            if (all is null && (slice.Failed || slice.Count == 0))
+            {
+                AddLog($"[mem-replay] 尾部窗口不可用 failed={slice.Failed} count={slice.Count}", "memory");
+                return;
+            }
 
-        var intervalMs = Program.MemReplayGapMs > 0
-            ? Program.MemReplayGapMs
-            : Math.Max(1, 60_000 / Program.MemReplayPerMinute);
-        await RunReplayAsync(runtime, slice, all, intervalMs, TimeSpan.FromMinutes(Program.MemReplayMinutes));
+            var intervalMs = Program.MemReplayGapMs > 0
+                ? Program.MemReplayGapMs
+                : Math.Max(1, 60_000 / Program.MemReplayPerMinute);
+            await RunReplayAsync(runtime, slice, all, intervalMs, TimeSpan.FromMinutes(Program.MemReplayMinutes));
+        }
+        finally
+        {
+            // Dispose 放在重放之后：重放期间切片仍通过 owner 句柄按需解析行。
+            log.Dispose();
+        }
     }
 
     /// <summary>

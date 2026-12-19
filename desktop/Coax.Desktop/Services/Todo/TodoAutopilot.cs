@@ -115,6 +115,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private const int MaxLoopIterationsPerTick = 12;
     private const int MaxSessionStartFailures = 5;
     private static readonly TimeSpan SessionRetryBackoff = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan LeaseHeartbeatInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan GitSnapshotTtl = TimeSpan.FromSeconds(15);
 
     private readonly string _cwd;
     private readonly TodoStore _store;
@@ -132,6 +134,19 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _loop;
     private bool _leaseOwned;
+    private DateTimeOffset? _lastHeartbeatAt;
+    private string? _lastHeartbeatState;
+    private TodoGitState? _lastGit;
+    private DateTimeOffset _lastGitAt;
+    private bool _lastGitStale;
+    private bool _disposed;
+    private int _leaseHeartbeatCalls;
+
+    /// <summary>测试 / 诊断：DisposeAsync 等待在途回合收尾的上限（默认 15 秒）。</summary>
+    internal int ShutdownWaitMs { get; set; } = 15_000;
+
+    /// <summary>测试 / 诊断：实际调用 <see cref="TodoStore.HeartbeatLease"/> 的次数（内存节流后）。</summary>
+    internal int LeaseHeartbeatCallsForTest => Volatile.Read(ref _leaseHeartbeatCalls);
 
     private TodoAutopilotPhase _phase = TodoAutopilotPhase.Disabled;
     private string _reason = "未启动";
@@ -179,21 +194,42 @@ public sealed class TodoAutopilot : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_loop is not null) return;
+            if (_loop is not null || _disposed) return;
             _loop = Task.Run(() => LoopAsync(_shutdown.Token), CancellationToken.None);
         }
     }
 
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
+        _disposed = true;
         try { _shutdown.Cancel(); } catch (Exception) { /* 已关停 */ }
-        if (_loop is not null)
+        var loop = _loop;
+        var timedOut = false;
+        if (loop is not null)
         {
-            try { await Task.WhenAny(_loop, Task.Delay(1_500)).ConfigureAwait(false); }
+            try
+            {
+                var done = await Task.WhenAny(loop, Task.Delay(ShutdownWaitMs)).ConfigureAwait(false);
+                timedOut = done != loop;
+                if (!timedOut) await loop.ConfigureAwait(false);
+            }
             catch (Exception) { /* 退出期竞态 */ }
         }
-        _store.ReleaseLease(_instanceId);
-        _shutdown.Dispose();
+        if (timedOut)
+        {
+            // 回合仍在执行 / 写盘：不提前释放租约，让陈旧窗口自然过期，避免另一实例并发接管。
+            // CTS 仍被在途回合持有，这里不 Dispose。
+            StartTrace.Mark($"todo.autopilot.shutdown-timeout wait={ShutdownWaitMs}ms");
+            _host.Log("[todo] 关停等待超时，租约保留至陈旧窗口过期", "todo");
+            return;
+        }
+        if (_leaseOwned)
+        {
+            _leaseOwned = false;
+            _store.ReleaseLease(_instanceId);
+        }
+        try { _shutdown.Dispose(); } catch (Exception) { /* 已释放 */ }
     }
 
     /// <summary>手动命令：忽略 idle 条件认领下一项（仍遵守互斥与回合上限）。</summary>
@@ -380,7 +416,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         }
 
         if (!EnsureLease(settings)) return;
-        _store.HeartbeatLease(_instanceId, "running");
+        HeartbeatLease("running");
         for (var iteration = 0; iteration < MaxLoopIterationsPerTick && !ct.IsCancellationRequested; iteration++)
         {
             var idle = _probe.Idle;
@@ -597,6 +633,22 @@ public sealed class TodoAutopilot : IAsyncDisposable
         _leaseOwned = false;
     }
 
+    private void HeartbeatLease(string state, bool force = false)
+    {
+        var now = _clock.UtcNow;
+        lock (_gate)
+        {
+            if (!force && _lastHeartbeatAt is { } at &&
+                string.Equals(_lastHeartbeatState, state, StringComparison.Ordinal) &&
+                now - at < LeaseHeartbeatInterval)
+                return;
+            _lastHeartbeatAt = now;
+            _lastHeartbeatState = state;
+        }
+        Interlocked.Increment(ref _leaseHeartbeatCalls);
+        _store.HeartbeatLease(_instanceId, state);
+    }
+
     private bool EnsureLease(TodoSettings settings)
     {
         if (_leaseOwned) return true;
@@ -686,16 +738,59 @@ public sealed class TodoAutopilot : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    private async Task<(bool Ok, TodoGitState? State, string? Error)> CaptureGitSnapshotAsync(bool forceRefresh,
+        CancellationToken ct)
+    {
+        if (!forceRefresh)
+        {
+            lock (_gate)
+            {
+                if (_lastGit is not null && !_lastGitStale && _clock.UtcNow - _lastGitAt < GitSnapshotTtl)
+                    return (true, _lastGit, null);
+            }
+        }
+        try
+        {
+            var git = await _host.CaptureGitAsync(ct).ConfigureAwait(false);
+            lock (_gate)
+            {
+                _lastGit = git;
+                _lastGitAt = _clock.UtcNow;
+                _lastGitStale = false;
+            }
+            return (true, git, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 快照失败保留上次并标 stale，TTL 内不再复用过期数据。
+            lock (_gate)
+            {
+                if (_lastGit is not null) _lastGitStale = true;
+            }
+            return (false, null, "git 快照失败：" + ex.Message);
+        }
+    }
+
     private async Task<TodoDirtyGate> CheckDirtyAsync(TodoSettings settings, CancellationToken ct)
     {
-        TodoGitState git;
-        try { git = await _host.CaptureGitAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { return new TodoDirtyGate(false, false, "git 快照失败：" + ex.Message); }
-        if (!git.Available) return new TodoDirtyGate(false, false, null);
-        if (git.ChangedFiles <= 0) return new TodoDirtyGate(false, false, null);
+        var (ok, fresh, error) = await CaptureGitSnapshotAsync(forceRefresh: false, ct).ConfigureAwait(false);
+        TodoGitState? git = fresh;
+        string? note = null;
+        if (!ok)
+        {
+            lock (_gate)
+            {
+                if (_lastGit is { } stale) git = stale;
+            }
+            if (git is null) return new TodoDirtyGate(false, false, error);
+            note = "git 快照失败（沿用上次快照）";
+        }
+        if (!git!.Available) return new TodoDirtyGate(false, false, note);
+        if (git.ChangedFiles <= 0) return new TodoDirtyGate(false, false, note);
         return settings.AllowDirtyStart
-            ? new TodoDirtyGate(false, true, null)
-            : new TodoDirtyGate(true, true, $"工作区有 {git.ChangedFiles} 个未提交改动，请先提交或暂存");
+            ? new TodoDirtyGate(false, true, note)
+            : new TodoDirtyGate(true, true,
+                (note is null ? "" : note + "；") + $"工作区有 {git.ChangedFiles} 个未提交改动，请先提交或暂存");
     }
 
     private sealed record TodoDirtyGate(bool Blocked, bool Dirty, string? Reason);
@@ -804,13 +899,18 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
         var failuresBefore = item.VerificationFailures;
         var turnStarted = _clock.UtcNow;
-        var fingerprintBefore = await FingerprintAsync(ct).ConfigureAwait(false);
+        var fingerprintBefore = await FingerprintAsync(ct, forceRefresh: false).ConfigureAwait(false);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (_gate) _turnCts = cts;
+        Task<TodoTurnOutcome>? turnTask = null;
+        Task? renewalTask = null;
         TodoTurnOutcome outcome;
         try
         {
-            outcome = await _host.SendTurnAsync(localId!, label, prompt, cts.Token).ConfigureAwait(false);
+            turnTask = _host.SendTurnAsync(localId!, label, prompt, cts.Token);
+            // 回合在途时每 TickSeconds 续租一次，避免长回合超过陈旧窗口被另一实例抢占。
+            renewalTask = RenewLeaseDuringTurnAsync(settings, turnTask, cts.Token);
+            outcome = await turnTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -823,6 +923,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
         finally
         {
             lock (_gate) _turnCts = null;
+            try { cts.Cancel(); } catch (ObjectDisposedException) { /* 已释放 */ }
+            if (renewalTask is not null)
+            {
+                try { await renewalTask.ConfigureAwait(false); }
+                catch (Exception) { /* 续租任务退出 */ }
+            }
             cts.Dispose();
         }
         if (!_store.NoteTurnEnded(item.Id))
@@ -1034,12 +1140,35 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     // ───────────────────────────── 进度与指纹 ─────────────────────────────
 
-    private async Task<string?> FingerprintAsync(CancellationToken ct)
+    private async Task RenewLeaseDuringTurnAsync(TodoSettings settings, Task turnTask, CancellationToken turnToken)
+    {
+        var interval = TimeSpan.FromSeconds(Math.Max(1, settings.TickSeconds));
+        while (!turnToken.IsCancellationRequested && !turnTask.IsCompleted)
+        {
+            try
+            {
+                var delayTask = _clock.DelayAsync(interval, turnToken);
+                if (delayTask.IsCompleted) await Task.Yield();
+                else await delayTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { break; }
+            if (turnToken.IsCancellationRequested || turnTask.IsCompleted) break;
+            Interlocked.Increment(ref _leaseHeartbeatCalls);
+            _store.HeartbeatLease(_instanceId, "turn");
+            lock (_gate)
+            {
+                _lastHeartbeatAt = _clock.UtcNow;
+                _lastHeartbeatState = "turn";
+            }
+        }
+    }
+
+    private async Task<string?> FingerprintAsync(CancellationToken ct, bool forceRefresh = true)
     {
         try
         {
-            var git = await _host.CaptureGitAsync(ct).ConfigureAwait(false);
-            if (git.Available) return git.Head + "|" + (git.Porcelain ?? "");
+            var (ok, git, _) = await CaptureGitSnapshotAsync(forceRefresh, ct).ConfigureAwait(false);
+            if (ok && git is { Available: true }) return git.Head + "|" + (git.Porcelain ?? "");
         }
         catch (Exception) { /* 非 git / 取快照失败：退回文件指纹 */ }
         return FileFingerprint();
@@ -1087,7 +1216,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private async Task<bool> ProgressedAsync(TodoItem item, DateTimeOffset turnStarted, string? fingerprintBefore,
         CancellationToken ct)
     {
-        var after = await FingerprintAsync(ct).ConfigureAwait(false);
+        var after = await FingerprintAsync(ct, forceRefresh: true).ConfigureAwait(false);
         // 指纹不完整（非 git 大工作区截断 / 读盘失败）：按有进展处理，不能据此停机。
         if (fingerprintBefore is null || after is null) return true;
         if (!string.Equals(fingerprintBefore, after, StringComparison.Ordinal)) return true;

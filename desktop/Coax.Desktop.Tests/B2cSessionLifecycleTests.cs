@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using ChatACP.WorkerServer.Core.Acp;
 using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
@@ -15,6 +18,7 @@ namespace Coax.Desktop.Tests;
 /// B2-6 C-20 / C-22：CreateAsync 注册阶段失败走统一清理（解绑、释放额度、从列表移除、错误可见化），
 /// leader 归属存储按运行时所属工作区解析（跨工作区不落到活动工作区的 store）。
 /// </summary>
+[Collection("hibernation-serial")]
 public sealed class B2cSessionLifecycleTests
 {
     [Fact]
@@ -164,12 +168,83 @@ public sealed class B2cSessionLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task CreateAsync_Failure_After_Transcript_Open_Releases_Log_Handle()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "coax-b2c-transcript-" + Guid.NewGuid().ToString("N"));
+        var cwd = Path.Combine(root, "ws");
+        var home = Path.Combine(root, "home");
+        Directory.CreateDirectory(cwd);
+        var sessionId = Guid.NewGuid().ToString();
+        var sessionDir = Path.Combine(home, ".grok", "sessions", GrokSessionDisk.GrokEncodeDirName(cwd), sessionId);
+        Directory.CreateDirectory(sessionDir);
+        File.WriteAllText(Path.Combine(sessionDir, "summary.json"), new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = sessionId, ["cwd"] = cwd },
+            ["session_summary"] = "b2c-transcript",
+            ["updated_at"] = "2026-12-12T00:00:00Z",
+            ["num_chat_messages"] = 2,
+        }.ToJsonString());
+        var updates = Path.Combine(sessionDir, "updates.jsonl");
+        var sb = new StringBuilder();
+        EmitUpdate(sb, sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "agent_message_chunk",
+            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "历史正文" },
+        });
+        File.WriteAllText(updates, sb.ToString(), new UTF8Encoding(false));
+
+        var previousHome = GrokSessionDisk.HomeOverride;
+        var previousLimit = ProcessBudget.Shared.Limit;
+        var previousByteLimit = ProcessBudget.Shared.ByteLimit;
+        GrokSessionDisk.HomeOverride = home;
+        ProcessBudget.Shared.Limit = 6;
+        ProcessBudget.Shared.ByteLimit = 0;
+        try
+        {
+            var workspace = new WorkspaceState
+            {
+                Cwd = cwd,
+                WorkspaceId = "b2c-transcript-ws",
+                Automation = null!,
+                Vpn = null!,
+            };
+            var state = new CleanupHostState
+            {
+                Workspace = workspace,
+                FailOnRegister = false,
+                FailOnHookSession = true,
+            };
+            var proxy = DispatchProxy.Create<ISessionControllerHost, CleanupHostProxy>();
+            var host = (CleanupHostProxy)(object)proxy;
+            host.State = state;
+
+            var runtime = await SessionController.CreateAsync(proxy, workspace, loadSessionId: sessionId, title: "t");
+
+            Assert.Null(runtime);
+            Assert.Contains("HookSession", state.Calls);
+            Assert.NotNull(state.Registered);
+            // CreateAsync 已在载入时打开档案；失败清理必须释放（Transcript 置空 + 句柄 / 索引关闭）。
+            Assert.Null(state.Registered!.Transcript);
+            await WaitForExclusiveAsync(updates);
+        }
+        finally
+        {
+            ProcessBudget.Shared.Limit = previousLimit;
+            ProcessBudget.Shared.ByteLimit = previousByteLimit;
+            GrokSessionDisk.HomeOverride = previousHome;
+            try { Directory.Delete(root, true); } catch (Exception) { /* 测试清理 */ }
+        }
+    }
+
     public sealed class CleanupHostState
     {
         public List<string> Calls { get; } = [];
         public WorkspaceState? Workspace { get; set; }
         public SessionRuntime? Registered { get; set; }
         public bool ClaimResult { get; set; } = true;
+        public bool FailOnRegister { get; set; } = true;
+        public bool FailOnHookSession { get; set; }
     }
 
     public class CleanupHostProxy : DispatchProxy
@@ -199,7 +274,8 @@ public sealed class B2cSessionLifecycleTests
                 case "RegisterRuntime":
                     State.Registered = args?[1] as SessionRuntime;
                     (State.Workspace ??= args?[0] as WorkspaceState)?.Sessions.Add(State.Registered!);
-                    throw new InvalidOperationException("injected register failure");
+                    if (State.FailOnRegister) throw new InvalidOperationException("injected register failure");
+                    return null;
                 case "DetachFailedRuntimeAsync":
                     if (args is { Length: >= 2 } && args[0] is WorkspaceState ws && args[1] is SessionRuntime rt)
                         ws.Sessions.Remove(rt);
@@ -218,6 +294,9 @@ public sealed class B2cSessionLifecycleTests
                 case "DetachReplacingRuntime":
                 case "SetMcpSessionSummary":
                     return targetMethod!.ReturnType == typeof(Task) ? Task.CompletedTask : null;
+                case "HookSession":
+                    if (State.FailOnHookSession) throw new InvalidOperationException("injected hook failure");
+                    return null;
                 case "BuildSessionMcpServers":
                     return Array.Empty<System.Text.Json.Nodes.JsonObject>();
                 case "ClaimLeaderSession":
@@ -230,6 +309,32 @@ public sealed class B2cSessionLifecycleTests
             if (returnType == typeof(int)) return -1;
             if (returnType == typeof(string)) return "";
             return null;
+        }
+    }
+
+    private static void EmitUpdate(StringBuilder sb, string sessionId, JsonObject update) =>
+        sb.Append(new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = "session/update",
+            ["params"] = new JsonObject { ["sessionId"] = sessionId, ["update"] = update },
+        }.ToJsonString()).Append('\n');
+
+    private static async Task WaitForExclusiveAsync(string file)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (true)
+        {
+            try
+            {
+                using var exclusive = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                Assert.True(exclusive.Length > 0);
+                return;
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
         }
     }
 }

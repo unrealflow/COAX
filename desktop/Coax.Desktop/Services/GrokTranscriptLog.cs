@@ -15,7 +15,7 @@ namespace Coax.Desktop.Services;
 /// 按行边界向文件头扩读，扩读与重复扫描的字节计入 <see cref="TranscriptSlice.ExtraBytes"/>。
 /// 不再整段 <c>new byte[24MB]</c>。
 /// </summary>
-public sealed class GrokTranscriptLog
+public sealed class GrokTranscriptLog : IAsyncDisposable, IDisposable
 {
     /// <summary>单页字节上限：视口 ± 1 屏，同时低于 LOH 阈值（4 MB）。</summary>
     public const int WindowBytes = 2 * 1024 * 1024;
@@ -29,19 +29,23 @@ public sealed class GrokTranscriptLog
     /// <summary>建索引 / 分块读取的单块字节上限。</summary>
     public const int ChunkBytes = 256 * 1024;
 
+    private readonly TranscriptFileProbe _lengthProbe;
     private readonly TranscriptLineIndex _index;
     private readonly Task _indexTask;
     private readonly CancellationTokenSource _cancel = new();
     private readonly Lazy<SafeFileHandle> _dataHandle;
     private int _peakRentBytes;
     private int _indexWake;
+    private int _disposed;
+    private Task? _wakeTask;
 
     private GrokTranscriptLog(string sessionId, string path)
     {
         SessionId = sessionId;
         Path = path;
         var dir = System.IO.Path.GetDirectoryName(path) ?? ".";
-        _index = new TranscriptLineIndex(path, System.IO.Path.Combine(dir, "updates.idx"), RentBlock);
+        _lengthProbe = new TranscriptFileProbe(path);
+        _index = new TranscriptLineIndex(path, System.IO.Path.Combine(dir, "updates.idx"), RentBlock, _lengthProbe);
         _dataHandle = new Lazy<SafeFileHandle>(() => System.IO.File.OpenHandle(Path,
             System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite),
             LazyThreadSafetyMode.ExecutionAndPublication);
@@ -87,8 +91,88 @@ public sealed class GrokTranscriptLog
     /// </summary>
     public void Cancel()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         try { _cancel.Cancel(); }
         catch (ObjectDisposedException) { /* 已取消 */ }
+    }
+
+    private const int IndexDisposeWaitMs = 2_000;
+
+    /// <summary>
+    /// 释放会话档案读取器：取消后台索引、关闭懒打开的数据句柄、观察索引任务并释放 CTS。
+    /// 幂等；索引任务超时只记诊断，不阻塞调用方。
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        var first = Interlocked.Exchange(ref _disposed, 1) == 0;
+        if (first)
+        {
+            try { _cancel.Cancel(); } catch (ObjectDisposedException) { /* 已释放 */ }
+        }
+        CloseDataHandle();
+        try
+        {
+            var wake = Volatile.Read(ref _wakeTask);
+            var pending = wake is null ? new[] { _indexTask } : new[] { _indexTask, wake };
+            var all = Task.WhenAll(pending);
+            var done = await Task.WhenAny(all, Task.Delay(IndexDisposeWaitMs)).ConfigureAwait(false);
+            if (done == all)
+            {
+                try { await all.ConfigureAwait(false); }
+                catch (OperationCanceledException) { /* 正常取消 */ }
+                catch (Exception ex)
+                {
+                    StartTrace.Mark($"transcript.dispose index-error={ex.GetType().Name}");
+                }
+            }
+            else
+            {
+                StartTrace.Mark("transcript.dispose index-timeout");
+                // 超时不阻塞调用方，但仍观察后台任务的迟到异常，避免未观察任务异常。
+                _ = all.ContinueWith(t =>
+                {
+                    if (t.IsFaulted)
+                        StartTrace.Mark($"transcript.dispose index-error={t.Exception?.GetBaseException().GetType().Name}");
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+        catch (Exception ex)
+        {
+            StartTrace.Mark($"transcript.dispose observe-error={ex.GetType().Name}");
+        }
+        if (first)
+        {
+            try { _cancel.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
+        }
+    }
+
+    /// <summary>同步释放：取消 + 关闭句柄 + 释放 CTS；索引任务的观察放到后台。</summary>
+    public void Dispose()
+    {
+        var first = Interlocked.Exchange(ref _disposed, 1) == 0;
+        if (first)
+        {
+            try { _cancel.Cancel(); } catch (ObjectDisposedException) { /* 已释放 */ }
+        }
+        CloseDataHandle();
+        var wake = Volatile.Read(ref _wakeTask);
+        var pending = wake is null ? new[] { _indexTask } : new[] { _indexTask, wake };
+        _ = Task.WhenAll(pending).ContinueWith(t =>
+        {
+            if (t.IsFaulted)
+                StartTrace.Mark($"transcript.dispose index-error={t.Exception?.GetBaseException().GetType().Name}");
+            if (first)
+            {
+                try { _cancel.Dispose(); } catch (ObjectDisposedException) { /* 已释放 */ }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void CloseDataHandle()
+    {
+        if (!_dataHandle.IsValueCreated) return;
+        try { _dataHandle.Value.Dispose(); }
+        catch (Exception) { /* 已释放 / 未成功打开 */ }
     }
 
     /// <summary>单测 / 探针：把索引补到当前文件长度并等待完成。</summary>
@@ -104,8 +188,12 @@ public sealed class GrokTranscriptLog
     /// <summary>单测：sidecar 是否可写（目录不可写时退化为内存索引）。</summary>
     internal bool IndexPersisted => _index.Persisted;
 
-    /// <summary>当前文件长度：Grok 追加后随读随取。</summary>
-    public long Length => new System.IO.FileInfo(Path).Length;
+    /// <summary>
+    /// 当前文件长度：Grok 进程外部追加，必须每次刷新元数据才能随读随取，
+    /// 同时保留「档案被删后读取抛 FileNotFoundException」的既有语义；
+    /// 复用同一 <see cref="TranscriptFileProbe"/> / <see cref="FileInfo"/> 实例避免重复分配。
+    /// </summary>
+    public long Length => _lengthProbe.Length;
 
     /// <summary>按会话 id 找 Grok 的 updates.jsonl；会话没有该文件时返回 null。</summary>
     public static GrokTranscriptLog? Open(string sessionId, string? cwd)
@@ -182,11 +270,25 @@ public sealed class GrokTranscriptLog
     /// <summary>每次读页后让索引把新追加的尾部补上（增量、后台、同一时刻只跑一个）。</summary>
     private void WakeIndex()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         if (_cancel.IsCancellationRequested) return;
         if (Interlocked.CompareExchange(ref _indexWake, 1, 0) != 0) return;
-        _ = Task.Run(() =>
+        // 先取令牌再起任务：与 Dispose 并发时不会在后台任务里读已释放的 CTS。
+        CancellationToken token;
+        try { token = _cancel.Token; }
+        catch (ObjectDisposedException)
         {
-            try { _index.EnsureBuilt(_cancel.Token); }
+            Interlocked.Exchange(ref _indexWake, 0);
+            return;
+        }
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            Interlocked.Exchange(ref _indexWake, 0);
+            return;
+        }
+        _wakeTask = Task.Run(() =>
+        {
+            try { _index.EnsureBuilt(token); }
             finally { Interlocked.Exchange(ref _indexWake, 0); }
         });
     }
@@ -735,6 +837,7 @@ public sealed class TranscriptSlice
 internal sealed class TranscriptLineIndex
 {
     private readonly string _source;
+    private readonly TranscriptFileProbe _lengthProbe;
     private readonly string _sidecar;
     /// <summary>租块入口：由 <see cref="GrokTranscriptLog"/> 注入，索引扫描与读页共用峰值计量。</summary>
     private readonly Func<int, byte[]> _rent;
@@ -755,9 +858,10 @@ internal sealed class TranscriptLineIndex
 
     private readonly record struct Anchor(int Line, long Offset, int Seq);
 
-    public TranscriptLineIndex(string source, string sidecar, Func<int, byte[]> rent)
+    public TranscriptLineIndex(string source, string sidecar, Func<int, byte[]> rent, TranscriptFileProbe lengthProbe)
     {
         _source = source;
+        _lengthProbe = lengthProbe;
         _sidecar = sidecar;
         _rent = rent;
     }
@@ -862,7 +966,7 @@ internal sealed class TranscriptLineIndex
         {
             if (ct.IsCancellationRequested) { FlushLocked(); return; }
             long length;
-            try { length = new System.IO.FileInfo(_source).Length; }
+            try { length = _lengthProbe.Length; }
             catch (Exception) { FlushLocked(); return; }
             lock (_lock)
             {
@@ -875,7 +979,7 @@ internal sealed class TranscriptLineIndex
                 }
                 if (_scanCursor >= length) { FlushLocked(); return; }
             }
-            if (!ScanChunk(ct))
+            if (!ScanChunk(ct, length))
             {
                 FlushLocked();
                 return;
@@ -910,14 +1014,13 @@ internal sealed class TranscriptLineIndex
     }
 
     /// <summary>读一块（≤ 256 KB），登记跨过的行；跨块的大行在下次扫描里继续。</summary>
-    private bool ScanChunk(CancellationToken ct)
+    private bool ScanChunk(CancellationToken ct, long length)
     {
         long from;
         int want;
         lock (_lock)
         {
             from = _scanCursor;
-            var length = new System.IO.FileInfo(_source).Length;
             want = (int)Math.Min(GrokTranscriptLog.ChunkBytes, Math.Max(0, length - from));
         }
         if (want <= 0) return false;
@@ -1031,7 +1134,7 @@ internal sealed class TranscriptLineIndex
         _loaded = true;
         try
         {
-            var sourceLength = new System.IO.FileInfo(_source).Length;
+            var sourceLength = _lengthProbe.Length;
             if (System.IO.File.Exists(_sidecar))
             {
                 var lines = System.IO.File.ReadAllLines(_sidecar);
@@ -1256,4 +1359,28 @@ internal sealed class TranscriptLineIndex
     }
 
     private static uint Crc32Final(uint state) => state ^ 0xFFFFFFFFu;
+}
+
+/// <summary>
+/// 源文件长度探针：复用单个 <see cref="FileInfo"/> 并在每次读取前刷新，
+/// 既避免重复分配，又保留外部追加随读随取与文件被删抛错的语义。
+/// </summary>
+internal sealed class TranscriptFileProbe
+{
+    private readonly FileInfo _info;
+    private readonly object _lock = new();
+
+    public TranscriptFileProbe(string path) => _info = new FileInfo(path);
+
+    public long Length
+    {
+        get
+        {
+            lock (_lock)
+            {
+                _info.Refresh();
+                return _info.Length;
+            }
+        }
+    }
 }

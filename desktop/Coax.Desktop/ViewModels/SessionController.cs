@@ -48,8 +48,31 @@ public sealed class SessionController
     private long _lastFlushTick;
     private int _flushRetry;
 
-    // 分配 / 耗时诊断（perf 探针读取；常开，单次开销是一次全局计数器读取）：
+    // 分配 / 耗时诊断（perf 探针读取）：仅 COAX_START_TRACE 或 DiagSamplingEnabledForTest 开启时采样，
+    // 关闭时热路径只累加计数，不调用 GC.GetTotalAllocatedBytes / Stopwatch。
     // 分离「更新应用（JSON / 行对象）」与「流式落盘 + 渲染通知」两条通路的分配量。
+    private static int _diagSamplingForTest;
+    private static long _allocProbeCallsForTest;
+
+    /// <summary>测试 / 探针：显式开启分配采样，并统计 GC.GetTotalAllocatedBytes 调用次数（C-11）。</summary>
+    internal static bool DiagSamplingEnabledForTest
+    {
+        get => Volatile.Read(ref _diagSamplingForTest) != 0;
+        set => Interlocked.Exchange(ref _diagSamplingForTest, value ? 1 : 0);
+    }
+
+    internal static long AllocProbeCallsForTest => Interlocked.Read(ref _allocProbeCallsForTest);
+
+    private static bool DiagMetricsEnabled => StartTrace.Enabled || DiagSamplingEnabledForTest;
+
+    /// <summary>分配采样入口：关闭时直接返回 0，不调用 GC.GetTotalAllocatedBytes。</summary>
+    private static long SampleAllocatedBytes()
+    {
+        if (!DiagMetricsEnabled) return 0;
+        Interlocked.Increment(ref _allocProbeCallsForTest);
+        return GC.GetTotalAllocatedBytes(precise: false);
+    }
+
     internal long DiagApplyAllocBytes;
     internal double DiagApplyMs;
     internal int DiagApplyCount;
@@ -320,6 +343,8 @@ public sealed class SessionController
         runtime.ProcessLease = null;
         try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        // C-15：载入途中已在 CreateAsync 打开档案；失败清理一并释放句柄与后台索引，不留给 GC。
+        runtime.ResetTranscript();
         await host.DetachFailedRuntimeAsync(workspace, runtime).ConfigureAwait(false);
         host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
         if (replacing is not null)
@@ -912,6 +937,7 @@ public sealed class SessionController
         var since = prevFlush == 0 ? 0 : now - prevFlush;
         var applied = 0;
         var awaitingSpill = false;
+        var metrics = DiagMetricsEnabled;
         try
         {
             while (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs)
@@ -922,27 +948,43 @@ public sealed class SessionController
                     awaitingSpill = !Runtime.PendingUpdates.IsEmpty;
                     break;
                 }
-                var alloc0 = GC.GetTotalAllocatedBytes(precise: false);
-                var apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                long alloc0 = 0;
+                long apply0 = 0;
+                if (metrics)
+                {
+                    alloc0 = SampleAllocatedBytes();
+                    apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
                 _host.ApplyUpdate(Runtime, update);
-                DiagApplyAllocBytes += GC.GetTotalAllocatedBytes(precise: false) - alloc0;
-                DiagApplyMs += (System.Diagnostics.Stopwatch.GetTimestamp() - apply0) * 1000.0 /
-                               System.Diagnostics.Stopwatch.Frequency;
+                if (metrics)
+                {
+                    DiagApplyAllocBytes += SampleAllocatedBytes() - alloc0;
+                    DiagApplyMs += (System.Diagnostics.Stopwatch.GetTimestamp() - apply0) * 1000.0 /
+                                   System.Diagnostics.Stopwatch.Frequency;
+                }
                 DiagApplyCount++;
                 applied++;
             }
-            var flushAlloc0 = GC.GetTotalAllocatedBytes(precise: false);
-            var flush0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long flushAlloc0 = 0;
+            long flush0 = 0;
+            if (metrics)
+            {
+                flushAlloc0 = SampleAllocatedBytes();
+                flush0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             FlushStreamingRowsThrottled();
-            DiagFlushAllocBytes += GC.GetTotalAllocatedBytes(precise: false) - flushAlloc0;
-            DiagFlushMs += (System.Diagnostics.Stopwatch.GetTimestamp() - flush0) * 1000.0 /
-                           System.Diagnostics.Stopwatch.Frequency;
+            if (metrics)
+            {
+                DiagFlushAllocBytes += SampleAllocatedBytes() - flushAlloc0;
+                DiagFlushMs += (System.Diagnostics.Stopwatch.GetTimestamp() - flush0) * 1000.0 /
+                               System.Diagnostics.Stopwatch.Frequency;
+            }
             DiagFlushCount++;
             // 大历史回放把行与正文一起推快：8 ms 一片里顺手把预算压回上限，
             // 后台优先级的 TrimToLimit 在回放期可能一直排不上队。
             Runtime.EnforceRowBudget();
-            // 回收触发由 MemoryGuard 的后台 worker 按 allocRate / 保留增长决定；
-            // 这里保留调用点，当前实现是空方法——每片都投递整堆回收会让流式停顿变成常态。
+            // 回收由 MemoryGuard.RelieveHeapPressure 在接近 CommitCompactMb 容量线时触发非阻塞 gen2
+            // （5 秒节流，MemoryGuard.cs:437-449）；这里保留调用点。
             MemoryGuard.RelieveHeapPressure(Runtime.Replaying);
         }
         finally
@@ -1021,6 +1063,7 @@ public sealed class SessionController
             flushWatch.Start();
             FlushStreamingRowsThrottled();
             Runtime.EnforceRowBudget();
+            // 回放排空与 Flush 共用同一个触发点：非阻塞 gen2 仍由 MemoryGuard 按容量线与 5 秒节流决定。
             MemoryGuard.RelieveHeapPressure(replayCeiling: true);
             flushWatch.Stop();
             await UiWorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);

@@ -106,7 +106,10 @@ public static class TerminalReplaySanitizer
         return j < text.Length && text[j] is >= '\u0040' and <= '\u007e' ? j : -1;
     }
 
-    /// <summary>这些终结字节的 CSI 只取信息、不绘制：解析器收到后会回写应答。</summary>
+    /// <summary>
+    /// 这些 CSI 只取信息、判定为查询后剔除；同终结字节里的设置 / 命令类序列必须保留
+    /// （DECSCUSR、kitty 键盘设置、SU、CBT、窗口改尺寸 / 标题栈）。
+    /// </summary>
     private static bool IsCsiQuery(string text, int paramsStart, int end)
     {
         var final = text[end];
@@ -114,19 +117,56 @@ public static class TerminalReplaySanitizer
         {
             case 'c':      // DA1 / DA2
             case 'n':      // DSR
-            case 't':      // 窗口报告
-            case 'q':      // DECLL / XTVERSION
-            case 'y':      // DECRQM
-            case 'u':      // kitty 键盘查询
-            case 'S':      // 六字符 / 滚动报告
-            case 'Z':      // DECID
                 return true;
-            case 'p':      // DECRQM（$ p）/ 指针报告（> p）
+            case 't':      // 窗口报告（XTerm.NET 应答 11/13/14/15/16/18/19/20/21）；8;r;c 与 22/23 是命令
+                return IsWindowReport(text, paramsStart, end);
+            case 'q':      // XTVERSION（> q）/ DECRQM（? q）；DECSCUSR（CSI Ps SP q）与 DECLL（CSI Ps q）保留
+                return Contains(text, paramsStart, end, '>') || Contains(text, paramsStart, end, '?');
+            case 'y':      // DECRQM（CSI ? Pd $ y / CSI Pd $ y）
+                return Contains(text, paramsStart, end, '$') || Contains(text, paramsStart, end, '?');
+            case 'u':      // kitty 键盘查询（CSI ? u）；CSI > flags u / CSI = ... u 是设置
+                return Contains(text, paramsStart, end, '?');
+            case 'S':      // XTSMGRAPHICS 查询（CSI ? ... S）；SU（CSI Ps S）保留
+                return Contains(text, paramsStart, end, '?');
+            case 'p':      // DECRQM（$ p）/ 指针报告（> p）/ kitty 查询（? p）
                 return Contains(text, paramsStart, end, '$') || Contains(text, paramsStart, end, '?') ||
                        Contains(text, paramsStart, end, '>');
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// 窗口操作 CSI ... t：XTerm.NET 对 11/13/14/15/16/18/19/20/21 会写回应答（回放时无法撤销）；
+    /// 带 ? 的按查询处理。8;rows;cols（改尺寸）与 22;0 / 23;0（标题栈）是命令，必须保留。
+    /// </summary>
+    private static bool IsWindowReport(string text, int paramsStart, int end)
+    {
+        if (Contains(text, paramsStart, end, '?')) return true;
+        var value = 0;
+        var digits = 0;
+        var firstParamDone = false;
+        for (var i = paramsStart; i < end; i++)
+        {
+            var c = text[i];
+            if (c is >= '0' and <= '9')
+            {
+                if (!firstParamDone)
+                {
+                    if (digits < 6) value = value * 10 + (c - '0');
+                    digits++;
+                }
+                continue;
+            }
+            if (c is ';' or ':')
+            {
+                firstParamDone = true;
+                continue;
+            }
+            return false;
+        }
+        if (digits == 0) return false;
+        return value is 11 or 13 or 14 or 15 or 16 or 18 or 19 or 20 or 21;
     }
 
     private static bool Contains(string text, int start, int end, char needle)

@@ -357,20 +357,27 @@ public sealed class SharedConfig
                     _autoContinueCacheExists == exists && _autoContinueCacheLength == length &&
                     _autoContinueCacheWriteTimeUtc == mtime && _autoContinueCacheRevision == revision)
                 {
-                    return new SharedConfig(path, _autoContinueCacheRoot, isCorrupt: false, quarantinedPath: null);
+                    // 与 Agents 同口径：返回独立克隆，调用方 Set / Update 不会污染缓存根。
+                    return new SharedConfig(path, (JsonObject)_autoContinueCacheRoot.DeepClone(),
+                        isCorrupt: false, quarantinedPath: null);
                 }
             }
 
             var fresh = Load("auto-continue.json");
-            lock (AutoContinueCacheGate)
+            // 损坏文件不缓存：后续读取仍由 Load 隔离并返回 IsCorrupt=true（拒绝覆盖），
+            // 不能先缓存空根再命中成 isCorrupt:false。
+            if (!fresh.IsCorrupt)
             {
-                _autoContinueCacheHome = home;
-                _autoContinueCachePath = path;
-                _autoContinueCacheExists = exists;
-                _autoContinueCacheLength = length;
-                _autoContinueCacheWriteTimeUtc = mtime;
-                _autoContinueCacheRevision = revision;
-                _autoContinueCacheRoot = fresh.IsCorrupt ? new JsonObject() : fresh.Root;
+                lock (AutoContinueCacheGate)
+                {
+                    _autoContinueCacheHome = home;
+                    _autoContinueCachePath = path;
+                    _autoContinueCacheExists = exists;
+                    _autoContinueCacheLength = length;
+                    _autoContinueCacheWriteTimeUtc = mtime;
+                    _autoContinueCacheRevision = revision;
+                    _autoContinueCacheRoot = fresh.Root;
+                }
             }
             return fresh;
         }

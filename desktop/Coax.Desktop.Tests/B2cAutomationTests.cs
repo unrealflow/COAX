@@ -109,8 +109,9 @@ public sealed class B2cAutomationTests : IDisposable
             var first = SharedConfig.AutoContinue;
             var second = SharedConfig.AutoContinue;
             Assert.Equal("aaaa", first.GetString("pattern"));
-            // 缓存命中返回同一根对象，不重复读盘 / 解析。
-            Assert.Same(first.Root, second.Root);
+            // 缓存命中返回独立克隆根：不重复读盘 / 解析，同时写方 Set 不 Save 不会污染缓存。
+            Assert.Equal("aaaa", second.GetString("pattern"));
+            Assert.NotSame(first.Root, second.Root);
 
             // 外部改写为等长内容：键（长度 / mtime / Revision）可能不变，显式失效后必须重读。
             File.WriteAllText(path, "{\"pattern\":\"bbbb\"}");

@@ -45,6 +45,7 @@ public sealed class PtyOutputFanout
     private FanoutStream? _reader;
     private int _scanPos;
     private VtState _state;
+    private VtState _stringReturn = VtState.Osc;
 
     /// <summary>取证：泵交给分发的字节段数与字节数。</summary>
     public static long TotalPushes;
@@ -90,11 +91,18 @@ public sealed class PtyOutputFanout
 
     /// <summary>
     /// 挂上新的控件读端：旧读端收到 EOF。日志作为读端的第一个数据块入队（同一把锁内，
-    /// 与实时字节严格有序），返回日志供文本源（OSC 133 等）回放。
-    /// <para><paramref name="includeJournal"/> 为假时只回实时字节：日志由调用方单独转交
+    /// 与实时字节严格有序），返回值是**已单点净化**的回放文本，供文本源（OSC 133 等）回放。
+    /// <para><paramref name="includeJournal"/> 为假时只回实时字节：净化后的回放由调用方单独转交
     /// （独立宿主把回放放进自己的帧，避免同一份日志被客户端渲染两遍）。</para>
     /// </summary>
-    public (Stream Reader, string Journal) Attach(bool includeJournal = true)
+    public (Stream Reader, string Journal) Attach(bool includeJournal = true) =>
+        AttachCore(includeJournal, out _);
+
+    /// <summary>同 <see cref="Attach(bool)"/>，另返回未净化的原始日志（诊断 / 探针需要原文时用）。</summary>
+    public (Stream Reader, string Journal) Attach(bool includeJournal, out string rawJournal) =>
+        AttachCore(includeJournal, out rawJournal);
+
+    private (Stream Reader, string Journal) AttachCore(bool includeJournal, out string rawJournal)
     {
         lock (_gate)
         {
@@ -103,15 +111,16 @@ public sealed class PtyOutputFanout
             _reader?.Dispose();
             var reader = new FanoutStream();
             _reader = reader;
-            var journal = _journal.ToString();
-            // A1：查询序列在重放时会让新解析器再回答一次，应答会被 shell 当成键入；回放前剔掉。
-            var replay = TerminalReplaySanitizer.Clean(journal);
+            rawJournal = _journal.ToString();
+            // A1 / T-04：查询序列在重放时会让新解析器再回答一次，应答会被 shell 当成键入；
+            // 回放文本只在这里净化一次，宿主与客户端都直接使用本返回值（不再二次 Clean）。
+            var replay = TerminalReplaySanitizer.Clean(rawJournal);
             if (includeJournal && replay.Length > 0) reader.Enqueue(Encoding.UTF8.GetBytes(replay));
             TotalAttaches++;
             LastAttachJournalChars = replay.Length;
             CurrentReaderId = reader.Id;
             CurrentReaderReads = 0;
-            return (reader, journal);
+            return (reader, replay);
         }
     }
 
@@ -194,7 +203,16 @@ public sealed class PtyOutputFanout
             _safeCuts.Clear();
             _scanPos = 0;
             _state = VtState.Normal;
+            _stringReturn = VtState.Osc;
+            // T-04：新进程首段不能继承上一代残留的半截多字节序列。
+            _decoder.Reset();
         }
+    }
+
+    /// <summary>单测：当前 VT 扫描状态名（验证 OSC / DCS 内的 StringEscape 前态）。</summary>
+    internal string ScanStateForTest
+    {
+        get { lock (_gate) return _state.ToString(); }
     }
 
     /// <summary>扫描新增文本，记录「VT 状态回到 Normal」的安全断点。</summary>
@@ -228,13 +246,22 @@ public sealed class PtyOutputFanout
                     break;
                 case VtState.Osc:
                     if (c == '\u0007') _state = VtState.Normal;
-                    else if (c == '\u001b') _state = VtState.StringEscape;
+                    else if (c == '\u001b')
+                    {
+                        _stringReturn = VtState.Osc;
+                        _state = VtState.StringEscape;
+                    }
                     break;
                 case VtState.Dcs:
-                    if (c == '\u001b') _state = VtState.StringEscape;
+                    if (c == '\u001b')
+                    {
+                        _stringReturn = VtState.Dcs;
+                        _state = VtState.StringEscape;
+                    }
                     break;
                 case VtState.StringEscape:
-                    _state = c == '\\' ? VtState.Normal : VtState.Osc;
+                    // T-04：ESC 后不是 `\` 时回到进入 StringEscape 之前的状态（OSC 或 DCS）。
+                    _state = c == '\\' ? VtState.Normal : _stringReturn;
                     break;
             }
             if (_state == VtState.Normal)
@@ -270,6 +297,7 @@ public sealed class PtyOutputFanout
         _safeCuts.Clear();
         _scanPos = 0;
         _state = VtState.Normal;
+        _stringReturn = VtState.Osc;
         Scan();
     }
 

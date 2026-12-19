@@ -239,8 +239,8 @@ public static class PtyHostServer
             hosted.ParkedAt = DateTimeOffset.Now;
         }
 
-        var (reader, journal) = hosted.Fanout.Attach(includeJournal: false);
-        var replay = TerminalReplaySanitizer.Clean(journal);
+        // T-04：Fanout.Attach 返回已单点净化的回放文本，宿主不再二次净化。
+        var (reader, replay) = hosted.Fanout.Attach(includeJournal: false);
         var writeGate = new object();
         var session = hosted.BeginAttachment(pipe, writeGate);
         WriteLine(pipe, PtyFrame.Ok + " " + hosted.Host.ChildPid, writeGate);

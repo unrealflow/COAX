@@ -49,6 +49,17 @@ public sealed class TerminalTextDecoder
     private Encoding? _encoding;
     private Decoder? _decoder;
 
+    /// <summary>
+    /// 清掉未完成的判定样本、已选编码与带状态解码器（T-04：ResetJournal 后新进程首段不能继承
+    /// 上一代残留的半截多字节序列）。
+    /// </summary>
+    public void Reset()
+    {
+        _pending.Clear();
+        _encoding = null;
+        _decoder = null;
+    }
+
     /// <summary>输入一块字节，返回本次可显示的文本（可能为空串）。</summary>
     public string Push(ReadOnlySpan<byte> data)
     {

@@ -449,7 +449,163 @@ public sealed class TodoAutopilotTests : IDisposable
         Assert.Contains("上限", autopilot.Snapshot().Reason);
     }
 
-    // ── 假实现 ──
+    // ── B3-4（S-16）：租约 / 续租 / 关停等待 / 心跳节流 / git 快照 TTL ──
+
+    [Fact]
+    public async Task DisposeAsync_Does_Not_Release_Lease_When_Turn_Exceeds_ShutdownWait()
+    {
+        AddItem();
+        var turnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTurn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.SendTurn = async (_, _, _, _) =>
+        {
+            turnStarted.TrySetResult();
+            await releaseTurn.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            return new TodoTurnOutcome(true, false, null, null);
+        };
+        var autopilot = NewAutopilot();
+        autopilot.ShutdownWaitMs = 150;
+        autopilot.Start();
+        await turnStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await autopilot.DisposeAsync();
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds >= 100, $"dispose returned too early: {sw.ElapsedMilliseconds}ms");
+        // 回合未收尾：不得提前释放租约（留给陈旧窗口过期）。
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+
+        releaseTurn.TrySetResult();
+        await Task.Delay(50);
+        _store.ReleaseLease(autopilot.InstanceId);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_Waits_For_Turn_To_Finish_Then_Releases_Lease()
+    {
+        AddItem();
+        var turnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var turnFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.SendTurn = async (_, _, _, ct) =>
+        {
+            turnStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return new TodoTurnOutcome(false, true, "已中断", null);
+            }
+            finally
+            {
+                turnFinished.TrySetResult();
+            }
+            return new TodoTurnOutcome(true, false, null, null);
+        };
+        var autopilot = NewAutopilot();
+        autopilot.ShutdownWaitMs = 5_000;
+        autopilot.Start();
+        await turnStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(autopilot.InstanceId, _store.ReadLease()?.InstanceId);
+
+        await autopilot.DisposeAsync();
+        Assert.True(turnFinished.Task.IsCompleted);
+        Assert.Null(_store.ReadLease());
+    }
+
+    [Fact]
+    public async Task Turn_In_Flight_Renews_Lease_So_Another_Instance_Cannot_Take_Over()
+    {
+        var clock = new ManualClock();
+        var store = new TodoStore(_dir, () => _settings, now: () => clock.UtcNow);
+        store.AddTodo("长回合", "正文", null, null, 0, TodoOrigin.Manual, out _, out _);
+        var other = new TodoStore(_dir, () => _settings, now: () => clock.UtcNow);
+
+        var turnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.SendTurn = async (_, _, _, ct) =>
+        {
+            turnStarted.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return new TodoTurnOutcome(false, true, "已中断", null); }
+            return new TodoTurnOutcome(true, false, null, null);
+        };
+        var autopilot = new TodoAutopilot(_dir, store, _probe, _host, () => _settings, clock);
+        autopilot.ShutdownWaitMs = 5_000;
+        autopilot.Start();
+        await turnStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(autopilot.InstanceId, store.ReadLease()?.InstanceId);
+
+        // 推进 40 秒（4 × TickSeconds=10s），每 10 秒回合在途续租一次；陈旧窗口是 30 秒。
+        for (var i = 0; i < 4; i++)
+        {
+            await clock.AdvanceOneAsync();
+            await WaitUntilAsync(() => store.ReadLease()?.HeartbeatAt == clock.UtcNow,
+                "lease heartbeat should follow turn renewal");
+        }
+        Assert.Equal(clock.UtcNow, store.ReadLease()!.HeartbeatAt);
+        Assert.False(other.TryAcquireLease("other-instance", TimeSpan.FromSeconds(30), out var holder, out _));
+        Assert.Equal(autopilot.InstanceId, holder?.InstanceId);
+
+        await autopilot.DisposeAsync();
+        Assert.Null(store.ReadLease());
+    }
+
+    [Fact]
+    public async Task Idle_With_No_Runnable_Item_Captures_No_Git_Snapshot()
+    {
+        var autopilot = NewAutopilot();
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(0, _host.GitCalls);
+    }
+
+    [Fact]
+    public async Task Dirty_Gate_Git_Snapshot_Reuses_Ttl_Over_60_Seconds()
+    {
+        AddItem();
+        _host.Git = new TodoGitState(true, "abc123", "main", 2, " M a.txt");
+        _clock.UtcNow = DateTimeOffset.UtcNow.AddMinutes(5);
+        var autopilot = NewAutopilot();
+        for (var i = 0; i <= 6; i++)
+        {
+            await autopilot.TickOnceAsync(_settings with { AllowDirtyStart = false });
+            _clock.UtcNow += TimeSpan.FromSeconds(10);
+        }
+        // t=0/20/40/60 各取一次（TTL 15s，相邻 tick 复用），少于每拍一次的 7 次。
+        Assert.Equal(4, _host.GitCalls);
+        Assert.Equal(TodoStatus.Pending, _store.Load().Items[0].Status);
+    }
+
+    [Fact]
+    public async Task Tick_Heartbeat_Is_Throttled_In_Memory_Within_Five_Seconds()
+    {
+        _clock.UtcNow = DateTimeOffset.UtcNow.AddMinutes(5);
+        var store = new TodoStore(_dir, () => _settings, now: () => _clock.UtcNow);
+        var autopilot = new TodoAutopilot(_dir, store, _probe, _host, () => _settings, _clock);
+        await autopilot.TickOnceAsync(_settings); // 首次心跳（租约刚建立）
+        Assert.Equal(1, autopilot.LeaseHeartbeatCallsForTest);
+        await autopilot.TickOnceAsync(_settings); // 同一时刻：state 未变且 <5s → 跳过
+        Assert.Equal(1, autopilot.LeaseHeartbeatCallsForTest);
+        _clock.UtcNow += TimeSpan.FromSeconds(2);
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(1, autopilot.LeaseHeartbeatCallsForTest);
+        _clock.UtcNow += TimeSpan.FromSeconds(4); // 累计 6s
+        await autopilot.TickOnceAsync(_settings);
+        Assert.Equal(2, autopilot.LeaseHeartbeatCallsForTest);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        throw new TimeoutException(what);
+    }
+
 
     private sealed class FakeProbe : IUserActivityProbe
     {
@@ -473,6 +629,62 @@ public sealed class TodoAutopilotTests : IDisposable
         }
     }
 
+    private sealed class ManualClock : ITodoClock
+    {
+        private readonly object _gate = new();
+        private TaskCompletionSource? _pending;
+        private TimeSpan _pendingDelay;
+
+        public DateTimeOffset UtcNow { get; private set; } = new(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+
+        public Task DelayAsync(TimeSpan delay, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                _pending = tcs;
+                _pendingDelay = delay;
+            }
+            if (ct.CanBeCanceled)
+            {
+                ct.Register(() =>
+                {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_pending, tcs)) _pending = null;
+                    }
+                    tcs.TrySetCanceled(ct);
+                });
+            }
+            return tcs.Task;
+        }
+
+        public async Task AdvanceOneAsync()
+        {
+            TaskCompletionSource pending;
+            TimeSpan delay;
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (_pending is not null)
+                    {
+                        pending = _pending;
+                        delay = _pendingDelay;
+                        _pending = null;
+                        break;
+                    }
+                }
+                if (DateTime.UtcNow > deadline) throw new TimeoutException("no pending clock delay");
+                await Task.Delay(10);
+            }
+            UtcNow += delay;
+            pending.TrySetResult();
+            await Task.Yield();
+        }
+    }
+
     private sealed class FakeHost : ITodoAutopilotHost
     {
         public List<(TodoCreatedSession Created, TodoSessionRequest Request)> Sessions { get; } = [];
@@ -484,6 +696,12 @@ public sealed class TodoAutopilotTests : IDisposable
         public bool AlwaysBusy { get; set; }
 
         public TodoGitState Git { get; set; } = new(false, "", "", 0, "");
+
+        public int GitCalls { get; private set; }
+
+        public Func<CancellationToken, Task<TodoGitState>>? CaptureGit { get; set; }
+
+        public Func<string, string, string, CancellationToken, Task<TodoTurnOutcome>>? SendTurn { get; set; }
 
         public string? StoredSession { get; set; }
 
@@ -517,6 +735,7 @@ public sealed class TodoAutopilotTests : IDisposable
         {
             Turns.Add((localSessionId, label, prompt));
             if (AlwaysBusy) return new TodoTurnOutcome(false, false, "PRIMARY_BUSY", null) { Busy = true };
+            if (SendTurn is not null) return await SendTurn(localSessionId, label, prompt, ct).ConfigureAwait(false);
             if (OnTurn is not null) await OnTurn(localSessionId, label, prompt);
             return new TodoTurnOutcome(true, false, null, null);
         }
@@ -526,7 +745,11 @@ public sealed class TodoAutopilotTests : IDisposable
         public Task SetSessionModelAsync(string localSessionId, string model, CancellationToken ct) =>
             Task.CompletedTask;
 
-        public Task<TodoGitState> CaptureGitAsync(CancellationToken ct) => Task.FromResult(Git);
+        public Task<TodoGitState> CaptureGitAsync(CancellationToken ct)
+        {
+            GitCalls++;
+            return CaptureGit is not null ? CaptureGit(ct) : Task.FromResult(Git);
+        }
 
         public TodoBridgeCredential? Credential { get; set; }
 

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 
 namespace ChatACP.WorkerServer.Core.Acp;
 
@@ -65,9 +66,39 @@ public sealed class AcpClient : IAsyncDisposable
     private int? _exitCode;
 
     private readonly object _pendingLock = new();
-    private readonly object _writeLock = new();
     private readonly Dictionary<string, PendingCall> _pending = new();
     private readonly StringBuilder _stderrTail = new();
+    private Channel<WriteRequest>? _writeChannel;
+    private CancellationTokenSource? _writeLoopCts;
+    private Task? _writeLoopTask;
+    private SemaphoreSlim? _reverseGate;
+    private readonly object _reverseGateLock = new();
+    private int _reverseInFlight;
+    private int _reversePeakInFlight;
+    private int _reverseWaiting;
+
+    /// <summary>非交互反向请求（fs / terminal / 未知）的并发上限；权限 / elicitation 不占槽（C-12）。</summary>
+    public int ReverseRequestConcurrency { get; set; } = 8;
+
+    /// <summary>取证：当前在途 / 峰值 / 排队等待的反向请求数。</summary>
+    public int ReverseInFlight => Volatile.Read(ref _reverseInFlight);
+    public int ReversePeakInFlight => Volatile.Read(ref _reversePeakInFlight);
+    public int ReverseWaiting => Volatile.Read(ref _reverseWaiting);
+
+    private static readonly HashSet<string> InteractiveReverseMethods = new(StringComparer.Ordinal)
+    {
+        "request_permission",
+        "session/request_permission",
+        "elicitation/create",
+        "session/elicitation",
+    };
+
+    private sealed class WriteRequest
+    {
+        public WriteRequest(string json) => Json = json;
+        public string Json { get; }
+        public TaskCompletionSource<bool> Done { get; } = new();
+    }
 
     private sealed class PendingCall
     {
@@ -139,6 +170,7 @@ public sealed class AcpClient : IAsyncDisposable
             AutoFlush = false,
             NewLine = "\n",
         };
+        ConfigureWritePipeline();
         _ = Task.Run(() => DrainStderrAsync(spawned), CancellationToken.None);
         _ = Task.Run(() => ReadStdoutAsync(spawned), CancellationToken.None);
         _ = Task.Run(async () =>
@@ -164,6 +196,7 @@ public sealed class AcpClient : IAsyncDisposable
             throw new InvalidOperationException("AcpClient already attached");
         _duplex = duplex;
         _duplexCts = new CancellationTokenSource();
+        ConfigureWritePipeline();
         var ct = _duplexCts.Token;
         _ = Task.Run(async () =>
         {
@@ -243,33 +276,51 @@ public sealed class AcpClient : IAsyncDisposable
             });
         }
 
-        try { Write(request); }
-        catch (Exception ex)
+        var key = "n:" + id;
+        var writeTask = WriteAsync(request);
+        if (writeTask.IsCompleted)
         {
-            lock (_pendingLock) _pending.Remove("n:" + id);
-            tcs.TrySetException(ex);
-            SettlePending(pending);
+            if (writeTask.IsFaulted || writeTask.IsCanceled) FailPendingWrite(pending, key, writeTask);
+        }
+        else
+        {
+            _ = writeTask.ContinueWith(t => FailPendingWrite(pending, key, t), CancellationToken.None,
+                TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
         return tcs.Task;
     }
 
-    /// <summary>发送 JSON-RPC notification（未运行时静默丢弃，与 TS 一致）。</summary>
+    /// <summary>发送 JSON-RPC notification（未运行时静默丢弃，与 TS 一致；C-12 入写队列，失败静默兜底）。</summary>
     public void Notify(string method, JsonObject? parameters)
     {
         if (!IsAlive) return;
-        try
+        var write = WriteAsync(new JsonObject
         {
-            Write(new JsonObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["method"] = method,
-                ["params"] = parameters?.DeepClone() ?? new JsonObject(),
-            });
-        }
-        catch
+            ["jsonrpc"] = "2.0",
+            ["method"] = method,
+            ["params"] = parameters?.DeepClone() ?? new JsonObject(),
+        });
+        if (write.IsFaulted) _ = write.Exception;
+        else if (!write.IsCompleted)
         {
-            // 写失败等退出处理兜底。
+            _ = write.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
+    }
+
+    private void FailPendingWrite(PendingCall pending, string key, Task writeTask)
+    {
+        bool removed;
+        lock (_pendingLock) removed = _pending.Remove(key);
+        if (!removed) return;
+        Exception error = writeTask.IsCanceled
+            ? new OperationCanceledException($"write for '{pending.Method}' cancelled")
+            : writeTask.Exception?.GetBaseException()
+              ?? new WorkerServerException(ErrorCodes.Internal, $"write for '{pending.Method}' failed");
+        pending.Tcs.TrySetException(error);
+        SettlePending(pending);
     }
 
     /// <summary>强杀整树（Job terminate + taskkill /T /F；SpawnedAgent 内做 start-time 校验）。幂等。</summary>
@@ -473,15 +524,73 @@ public sealed class AcpClient : IAsyncDisposable
             var parameters = msg["params"] as JsonObject ?? new JsonObject();
             if (hasId && idNode is not null)
             {
-                // agent → client 的 request；后台处理不阻塞读循环。
+                // agent → client 的 request；后台处理不阻塞读循环。C-12：非交互请求经有界闸门，
+                // 权限 / elicitation 等交互请求不占槽，避免长等待饿死 fs / terminal 桥。
                 var requestId = idNode.DeepClone();
-                _ = Task.Run(() => HandleServerRequestAsync(method, requestId, parameters));
+                _ = Task.Run(() => DispatchServerRequestAsync(method, requestId, parameters));
             }
             else
             {
                 try { NotificationHandler?.Invoke(method, parameters); }
                 catch { /* handler 异常不影响读循环 */ }
             }
+        }
+    }
+
+    private async Task DispatchServerRequestAsync(string method, JsonNode id, JsonObject parameters)
+    {
+        if (InteractiveReverseMethods.Contains(method))
+        {
+            await HandleServerRequestAsync(method, id, parameters).ConfigureAwait(false);
+            return;
+        }
+        var gate = GetReverseGate();
+        CancellationToken token;
+        try { token = _duplexCts?.Token ?? CancellationToken.None; }
+        catch (ObjectDisposedException) { token = CancellationToken.None; }
+        Interlocked.Increment(ref _reverseWaiting);
+        try
+        {
+            await gate.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (ObjectDisposedException)
+        {
+            // 拆解时闸门已释放：在途派发直接放弃，不产生未观察任务异常。
+            return;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _reverseWaiting);
+        }
+        var inFlight = Interlocked.Increment(ref _reverseInFlight);
+        int seen;
+        while (inFlight > (seen = Volatile.Read(ref _reversePeakInFlight)))
+        {
+            if (Interlocked.CompareExchange(ref _reversePeakInFlight, inFlight, seen) == seen) break;
+        }
+        try
+        {
+            await HandleServerRequestAsync(method, id, parameters).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _reverseInFlight);
+            try { gate.Release(); } catch (ObjectDisposedException) { /* 拆解时闸门已释放 */ }
+        }
+    }
+
+    private SemaphoreSlim GetReverseGate()
+    {
+        var gate = _reverseGate;
+        if (gate is not null) return gate;
+        lock (_reverseGateLock)
+        {
+            return _reverseGate ??= new SemaphoreSlim(Math.Max(1, ReverseRequestConcurrency),
+                Math.Max(1, ReverseRequestConcurrency));
         }
     }
 
@@ -531,7 +640,7 @@ public sealed class AcpClient : IAsyncDisposable
                 ["error"] = error,
             };
         }
-        try { Write(response); } catch { /* 进程已死 */ }
+        try { await WriteAsync(response).ConfigureAwait(false); } catch { /* 进程已死 */ }
     }
 
     private void HandleProcessExit(int? code)
@@ -539,6 +648,8 @@ public sealed class AcpClient : IAsyncDisposable
         if (Interlocked.Exchange(ref _exitHandled, 1) == 1) return;
         _exitCode = code;
         _exited = true;
+        try { _writeChannel?.Writer.TryComplete(); } catch (Exception) { /* 已关闭 */ }
+        try { _writeLoopCts?.Cancel(); } catch (Exception) { /* 已释放 */ }
         RejectAllPending(new WorkerServerException(ErrorCodes.Internal,
             $"agent exited (code={code?.ToString() ?? "null"})"));
         try { OnExited?.Invoke(_exitCode); } catch { /* 事件回调兜底 */ }
@@ -546,29 +657,106 @@ public sealed class AcpClient : IAsyncDisposable
 
     // ───────────────────────────── write / stop ─────────────────────────────
 
-    private void Write(JsonObject msg)
+    private void ConfigureWritePipeline()
     {
-        var duplex = _duplex;
-        var writer = _stdin;
-        if (_exited || (duplex is null && writer is null))
-            throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
+        // 反向请求闸门统一由 GetReverseGate() 惰性创建，避免两条创建路径覆盖同一字段。
+        var channel = Channel.CreateUnbounded<WriteRequest>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+        });
+        var cts = new CancellationTokenSource();
+        _writeChannel = channel;
+        _writeLoopCts = cts;
+        _writeLoopTask = Task.Run(() => WriteLoopAsync(channel.Reader, cts.Token), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// C-12：把 JSON 行投给单写者队列并返回「实际写出」的完成任务。写循环独立于调用线程，
+    /// leader 分支 await duplex.SendLineAsync，stdin 分支由同一循环串行化写 + Flush。
+    /// </summary>
+    private Task WriteAsync(JsonObject msg, CancellationToken ct = default)
+    {
+        var channel = _writeChannel;
+        if (_exited || channel is null)
+            return Task.FromException(new WorkerServerException(ErrorCodes.Internal, "agent not running"));
         var json = msg.ToJsonString();
         try { WireTap?.Invoke("out", json); } catch { /* 抓取失败不影响协议 */ }
-        if (duplex is not null)
+        var request = new WriteRequest(json);
+        if (!channel.Writer.TryWrite(request))
+            return Task.FromException(new WorkerServerException(ErrorCodes.Internal, "agent not running"));
+        return ct.CanBeCanceled ? request.Done.Task.WaitAsync(ct) : request.Done.Task;
+    }
+
+    private async Task WriteLoopAsync(ChannelReader<WriteRequest> reader, CancellationToken ct)
+    {
+        try
         {
-            lock (_writeLock)
+            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                // leader 帧写本身带异步闸门；这里同步等一次管道写，保持 JSON-RPC 顺序。
-                duplex.SendLineAsync(json).GetAwaiter().GetResult();
+                while (reader.TryRead(out var request))
+                {
+                    try
+                    {
+                        var duplex = _duplex;
+                        if (duplex is not null)
+                        {
+                            // leader 帧写本身是异步闸门：写循环直接 await，不占调用线程也不持锁。
+                            await duplex.SendLineAsync(request.Json, ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var writer = _stdin;
+                            if (writer is null)
+                                throw new WorkerServerException(ErrorCodes.Internal, "agent not running");
+                            // stdin 分支保持同步写，由同一写循环串行化，顺序与入队一致。
+                            writer.Write(request.Json);
+                            writer.Write("\n");
+                            writer.Flush();
+                        }
+                        request.Done.TrySetResult(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        request.Done.TrySetException(ex);
+                    }
+                }
             }
-            return;
         }
-        lock (_writeLock)
+        catch (OperationCanceledException)
         {
-            writer!.Write(json);
-            writer.Write("\n");
-            writer.Flush();
+            // 停止 / 断开：队列里剩下的写以 OperationCanceledException 结算，不悬挂。
         }
+        finally
+        {
+            while (reader.TryRead(out var pending))
+                pending.Done.TrySetException(new OperationCanceledException("write queue stopped"));
+        }
+    }
+
+    /// <summary>停止写循环：先 Complete 通道并等待收尾（带超时），超时才取消令牌。</summary>
+    private async Task StopWriteLoopAsync(int timeoutMs = 2000)
+    {
+        var channel = _writeChannel;
+        var loop = _writeLoopTask;
+        var cts = _writeLoopCts;
+        if (channel is null) return;
+        _writeChannel = null;
+        _writeLoopTask = null;
+        _writeLoopCts = null;
+        channel.Writer.TryComplete();
+        var completed = true;
+        if (loop is not null)
+        {
+            var done = await Task.WhenAny(loop, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            if (done != loop)
+            {
+                completed = false;
+                try { cts?.Cancel(); } catch (Exception) { /* 已释放 */ }
+                await Task.WhenAny(loop, Task.Delay(500)).ConfigureAwait(false);
+            }
+        }
+        if (completed) cts?.Dispose();
     }
 
     /// <summary>
@@ -579,17 +767,22 @@ public sealed class AcpClient : IAsyncDisposable
         var duplex = _duplex;
         if (duplex is not null)
         {
+            // C-12：先 Complete 写队列并等写循环收尾，再关通道，避免最后一条响应丢在队列里。
+            await StopWriteLoopAsync().ConfigureAwait(false);
             _duplexCts?.Cancel();
             try { await duplex.CloseAsync().ConfigureAwait(false); }
             catch (Exception ex) { log?.Invoke($"[acp] duplex close error: {ex.Message}"); }
             HandleProcessExit(_exitCode);
             return;
         }
+        await StopWriteLoopAsync().ConfigureAwait(false);
         var agent = _agent;
         if (agent is null || _exited) return;
         try
         {
-            lock (_writeLock) { _stdin?.Flush(); _stdin?.Dispose(); }
+            // 写循环已在上方收尾；stdin 的 Flush / Dispose 直接执行（无其他写者）。
+            _stdin?.Flush();
+            _stdin?.Dispose();
         }
         catch { /* already gone */ }
         _stdin = null;
@@ -620,6 +813,8 @@ public sealed class AcpClient : IAsyncDisposable
         _duplexCts?.Dispose();
         _duplexCts = null;
         _duplex = null;
+        _reverseGate?.Dispose();
+        _reverseGate = null;
     }
 
     // ───────────────────────────── pending key ─────────────────────────────

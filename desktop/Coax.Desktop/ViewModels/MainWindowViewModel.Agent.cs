@@ -760,12 +760,7 @@ public partial class MainWindowViewModel
         });
         UnhookSession(old);
         old.ClosePendingUpdates();
-        old.ProcessLease?.Dispose();
-        old.ProcessLease = null;
-        // 恢复成功：同一 sessionId 由新连接接管，旧连接只停不 close leader 会话（设计 2026-12-18 §0.4）。
-        try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        old.DetachRows();
+        await RetireReplacedRuntimeCoreAsync(old).ConfigureAwait(false);
         Post(() =>
         {
             if (!ReferenceEquals(workspace, _state)) return;
@@ -773,6 +768,21 @@ public partial class MainWindowViewModel
             RefreshSessionTabs();
             AddLog($"会话已恢复（原 agent 配置）：{fresh.TrajectoryTitle}", "agent");
         });
+    }
+
+    /// <summary>
+    /// C-15：恢复成功、旧 runtime 被新连接替换后的收尾：释放进程额度、停 / 释放旧连接、摘行，
+    /// 并释放休眠 / 回收期为重新激活保留的档案句柄与后台索引（旧 runtime 随恢复成功被丢弃）。
+    /// </summary>
+    internal static async Task RetireReplacedRuntimeCoreAsync(SessionRuntime old)
+    {
+        old.ProcessLease?.Dispose();
+        old.ProcessLease = null;
+        // 恢复成功：同一 sessionId 由新连接接管，旧连接只停不 close leader 会话（设计 2026-12-18 §0.4）。
+        try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+        try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        old.DetachRows();
+        old.ResetTranscript();
     }
 
     private readonly SemaphoreSlim _sessionCapGate = new(1, 1);

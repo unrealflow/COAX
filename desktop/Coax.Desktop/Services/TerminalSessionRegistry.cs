@@ -71,7 +71,8 @@ public sealed class TerminalSessionRegistry : ITerminalSessionRegistry
                         _attached[composite] = session;
                     }
                     // 宿主把日志单独放进帧：这里垫回「日志是读端首块」，控件解析到与进程内一致的连续流。
-                    var replay = TerminalReplaySanitizer.Clean(session.Journal);
+                    // T-04：宿主帧里的 Journal 已由宿主侧 Fanout 单点净化，这里直接使用，不再二次净化。
+                    var replay = session.Journal;
                     var reader = new ReplayPrefixStream(replay, session.ReaderStream);
                     return new TerminalSessionLease(session, reader, replay, key, session.Reused, session.Nonce);
                 }

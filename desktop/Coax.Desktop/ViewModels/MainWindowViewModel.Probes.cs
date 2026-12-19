@@ -539,8 +539,10 @@ public partial class MainWindowViewModel
         var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
         if (runtime is null) return "none";
         var c = runtime.Controller!;
+        var metrics = SessionController.DiagSamplingEnabledForTest || Coax.Desktop.Services.StartTrace.Enabled;
         return $"apply={c.DiagApplyCount}/{c.DiagApplyAllocBytes / 1048576.0:0.0}MB/{c.DiagApplyMs:0}ms " +
-               $"flush={c.DiagFlushCount}/{c.DiagFlushAllocBytes / 1048576.0:0.0}MB/{c.DiagFlushMs:0}ms";
+               $"flush={c.DiagFlushCount}/{c.DiagFlushAllocBytes / 1048576.0:0.0}MB/{c.DiagFlushMs:0}ms " +
+               $"metrics={(metrics ? "on" : "off")} allocProbes={SessionController.AllocProbeCallsForTest}";
     }
 
     internal void ResetFlushDiagFor(string localId)

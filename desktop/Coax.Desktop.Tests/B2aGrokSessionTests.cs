@@ -27,19 +27,19 @@ public sealed class B2aGrokSessionTests
             var blocks = Blocks();
             var promptA = session.PromptAsync("A", blocks);
             var promptB = session.PromptAsync("B", blocks);
-            var prompts = duplex.RequestsOf("session/prompt");
-            Assert.Equal(2, prompts.Count(r =>
+            var prompts = await WaitForRequestsAsync(duplex, "session/prompt", 2, r =>
             {
                 var sid = Str(r["params"]?["sessionId"]);
                 return sid == "A" || sid == "B";
-            }));
+            });
+            Assert.Equal(2, prompts.Count);
 
             await session.CancelAsync("A");
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => promptA.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.False(promptB.IsCompleted);
-            var cancel = Assert.Single(duplex.RequestsOf("session/cancel"));
+            var cancel = Assert.Single(await WaitForRequestsAsync(duplex, "session/cancel", 1));
             Assert.Equal("A", Str(cancel["params"]?["sessionId"]));
 
             var requestB = prompts.Single(r => Str(r["params"]?["sessionId"]) == "B");
@@ -75,7 +75,7 @@ public sealed class B2aGrokSessionTests
 
             await Assert.ThrowsAnyAsync<Exception>(() => promptA.WaitAsync(TimeSpan.FromSeconds(5)));
             await Assert.ThrowsAnyAsync<Exception>(() => promptB.WaitAsync(TimeSpan.FromSeconds(5)));
-            var cancels = duplex.RequestsOf("session/cancel");
+            var cancels = await WaitForRequestsAsync(duplex, "session/cancel", 2);
             Assert.Equal(2, cancels.Count);
             Assert.Contains(cancels, c => Str(c["params"]?["sessionId"]) == "A");
             Assert.Contains(cancels, c => Str(c["params"]?["sessionId"]) == "B");
@@ -107,6 +107,8 @@ public sealed class B2aGrokSessionTests
             var first = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
             var again = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
             Assert.Same(first, again);
+            await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+                r => Str(r["params"]?["sessionId"]) == "A");
             var infoA = Assert.Single(duplex.RequestsOf("x.ai/session/info"));
             Assert.Equal("A", Str(infoA["params"]?["sessionId"]));
             duplex.Respond(infoA, ContextResult(111_000));
@@ -116,8 +118,8 @@ public sealed class B2aGrokSessionTests
             Assert.Null(session.ContextWindowTokens);
 
             var refreshB = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
-            var infoB = duplex.RequestsOf("x.ai/session/info")
-                .Single(r => Str(r["params"]?["sessionId"]) == "B");
+            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+                r => Str(r["params"]?["sessionId"]) == "B"));
             duplex.Respond(infoB, ContextResult(222_000));
             Assert.Equal(222_000, await refreshB.WaitAsync(TimeSpan.FromSeconds(5)));
 
@@ -148,14 +150,15 @@ public sealed class B2aGrokSessionTests
             }
 
             var refreshA = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
-            var infoA = Assert.Single(duplex.RequestsOf("x.ai/session/info"));
+            var infoA = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+                r => Str(r["params"]?["sessionId"]) == "A"));
 
             session.ActivateSession("B");
             var refreshB = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
             var refreshBAgain = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
             Assert.Same(refreshB, refreshBAgain);
-            var infoB = duplex.RequestsOf("x.ai/session/info")
-                .Single(r => Str(r["params"]?["sessionId"]) == "B");
+            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+                r => Str(r["params"]?["sessionId"]) == "B"));
 
             // A 完成时不能清掉已被 B 取代的槽位。
             duplex.Respond(infoA, ContextResult(111_000));
@@ -435,6 +438,25 @@ public sealed class B2aGrokSessionTests
         public List<JsonObject> RequestsOf(string method)
         {
             lock (_gate) return Sent.Where(m => Str(m["method"]) == method).ToList();
+        }
+    }
+
+    /// <summary>
+    /// C-12 单写者队列后，请求在入队后由写循环异步送达管道：断言线缆状态前先等请求到达。
+    /// </summary>
+    private static async Task<List<JsonObject>> WaitForRequestsAsync(FakeDuplex duplex, string method,
+        int minCount, Func<JsonObject, bool>? predicate = null)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (true)
+        {
+            var matched = duplex.RequestsOf(method);
+            if (predicate is not null) matched = matched.Where(predicate).ToList();
+            if (matched.Count >= minCount) return matched;
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException(
+                    $"5 秒内未在假双工上等到 {method} 请求（期望 >= {minCount}，实际 {matched.Count}）");
+            await Task.Delay(10);
         }
     }
 

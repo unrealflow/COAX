@@ -37,6 +37,8 @@ public partial class MainWindow
 
         try
         {
+            // C-11：诊断分配采样默认关闭（热路径零 GC 查询），性能探针显式开启并输出 metrics=on。
+            SessionController.DiagSamplingEnabledForTest = true;
             // ── 夹具：4 条会话（mock agent 即时就绪），供切换与后台收流复用 ──
             var locals = new List<string>();
             for (var i = 0; i < 4; i++)
