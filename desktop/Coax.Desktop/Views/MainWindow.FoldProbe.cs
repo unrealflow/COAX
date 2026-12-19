@@ -1730,7 +1730,7 @@ public partial class MainWindow
             // 逐拍采样后挑一个「点击前在场、且存活拍数最多」的行量位移。
             var list = new List<TranscriptRow> { row };
             if (!ReferenceEquals(topRef, row)) list.Add(topRef);
-            foreach (var (candidate, _) in VisibleTopLevelRows(6))
+            foreach (var (candidate, _, _) in VisibleTopLevelRows(6))
                 if (!list.Any(a => ReferenceEquals(a, candidate))) list.Add(candidate);
             anchors.AddRange(list);
             return (
@@ -3264,7 +3264,7 @@ public partial class MainWindow
         var before = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var list = new List<TranscriptRow> { row };
-            foreach (var (candidate, _) in VisibleTopLevelRows(6))
+            foreach (var (candidate, _, _) in VisibleTopLevelRows(6))
                 if (!list.Any(a => ReferenceEquals(a, candidate))) list.Add(candidate);
             anchors.AddRange(list);
             return (
@@ -4004,7 +4004,7 @@ public partial class MainWindow
         List<(TranscriptRow Row, double Top)> SampleRows()
         {
             var unique = new List<(TranscriptRow Row, double Top)>();
-            foreach (var (row, top) in VisibleTopLevelRows(32))
+            foreach (var (row, top, _) in VisibleTopLevelRows(32))
             {
                 if (unique.Any(x => ReferenceEquals(x.Row, row))) continue;
                 unique.Add((row, top));

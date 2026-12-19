@@ -180,7 +180,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>强制回到底部并恢复跟随（发送 / 点「回到底部」/ 抽屉展开）。</summary>
     public static void Follow(ScrollViewer? host, bool immediate = false)
     {
-        if (host is null) return;
+        if (host is null || !CanAttach(host)) return;
         if (TryAttach(host) is { } behavior) behavior.Restore(immediate);
         else host.ScrollToEnd();
     }
@@ -188,7 +188,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>进入首屏贴底（切换会话、批量重放历史）。</summary>
     public static void Rehydrate(ScrollViewer? host)
     {
-        if (host is null) return;
+        if (host is null || !CanAttach(host)) return;
         if (TryAttach(host) is { } behavior) behavior.Hydrate();
         else host.ScrollToEnd();
     }
@@ -196,7 +196,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>滚到底。<paramref name="animate"/> 为 false 时瞬时跳转。</summary>
     public static void ScrollToEnd(ScrollViewer? host, bool animate = true)
     {
-        if (host is null) return;
+        if (host is null || !CanAttach(host)) return;
         if (TryAttach(host) is { } behavior) behavior.Restore(immediate: !animate);
         else host.ScrollToEnd();
     }
@@ -207,7 +207,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// </summary>
     public static void RestoreBrowsing(ScrollViewer? host, double offset)
     {
-        if (host is null) return;
+        if (host is null || !CanAttach(host)) return;
         if (TryAttach(host) is { } behavior) behavior.BrowseTo(offset);
         else host.Offset = new Vector(host.Offset.X, Math.Max(0, offset));
     }
@@ -251,7 +251,7 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     private static void Notify(ScrollViewer? host, int chaseFrames)
     {
-        if (host is null) return;
+        if (host is null || !CanAttach(host)) return;
         if (TryAttach(host) is { } behavior) behavior.FollowSmooth(chaseFrames);
         else host.ScrollToEnd();
     }
@@ -260,7 +260,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         if (enabled)
         {
-            Ensure(host);
+            if (CanAttach(host)) Ensure(host);
             return;
         }
         // 两个开关都关了才拆（Enabled 与 IsEnabled 可能同时被 XAML / CodeBehind 设置）。
@@ -276,10 +276,16 @@ public sealed class TranscriptAutoScroll : IDisposable
         return behavior;
     }
 
+    /// <summary>宿主离树时不再补建 / 写入滚动偏移（模板重建后重新挂载再恢复）。</summary>
+    private static bool CanAttach(ScrollViewer host) => host.IsAttachedToVisualTree();
+
+    /// <summary>测试缝：不依赖可视树直接创建行为（用于计时器 / 事件隔离单测）。</summary>
+    internal static TranscriptAutoScroll EnsureForTest(ScrollViewer host) => Ensure(host);
+
     /// <summary>取已有行为；没有但开关为真时补建（模板实例重建后重新挂载）。</summary>
     private static TranscriptAutoScroll? TryAttach(ScrollViewer? host)
     {
-        if (host is null) return null;
+        if (host is null || !CanAttach(host)) return null;
         if (Live.TryGetValue(host, out var existing) && !existing._disposed) return existing;
         return GetEnabled(host) || GetIsEnabled(host) ? Ensure(host) : null;
     }
@@ -325,6 +331,8 @@ public sealed class TranscriptAutoScroll : IDisposable
     private double _lastSelfOffset = double.NaN;
     private bool _hydrationRetried;
     private int _hydrationGeneration;
+    private int _hydrationTimerGeneration;
+    private int _hydrationTimerAllocations;
     private DispatcherTimer? _hydrationTimer;
 
     private TranscriptAutoScroll(ScrollViewer host)
@@ -445,8 +453,36 @@ public sealed class TranscriptAutoScroll : IDisposable
         else
             _browseCeiling = double.NaN;
         _host.SetCurrentValue(IsPinnedProperty, next != Mode.Browsing);
-        StateChanged?.Invoke(_host, next);
+        SafeInvoke(StateChanged, _host, next, "state");
     }
+
+    private static void SafeInvoke<T>(Action<ScrollViewer, T>? handlers, ScrollViewer host, T value, string kind)
+    {
+        if (handlers is null) return;
+        foreach (var item in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<ScrollViewer, T>)item)(host, value);
+            }
+            catch (Exception ex)
+            {
+                Services.StartTrace.Mark($"scroll.subscriber.fail kind={kind} err={ex.GetType().Name}:{ex.Message}");
+            }
+        }
+    }
+
+    internal void SetModeForTest(Mode mode) => SetMode(mode);
+
+    internal void ScheduleHydrationForTest(int delayMs) => ScheduleHydration(delayMs);
+
+    internal void CancelHydrationForTest() => CancelHydration();
+
+    internal object? HydrationTimerForTest => _hydrationTimer;
+
+    internal int HydrationTimerAllocationsForTest => _hydrationTimerAllocations;
+
+    internal void RaiseIntentForTest(IntentKind kind) => RaiseIntent(kind);
 
     private void Browse()
     {
@@ -794,17 +830,25 @@ public sealed class TranscriptAutoScroll : IDisposable
     private void ScheduleHydration(int delayMs)
     {
         var generation = ++_hydrationGeneration;
-        _hydrationTimer?.Stop();
-        var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(delayMs), DispatcherPriority.Background,
-            (_, _) => OnHydrationElapsed(generation));
-        _hydrationTimer = timer;
+        _hydrationTimerGeneration = generation;
+        if (_hydrationTimer is not { } timer)
+        {
+            _hydrationTimerAllocations++;
+            timer = new DispatcherTimer(TimeSpan.FromMilliseconds(delayMs), DispatcherPriority.Background,
+                (_, _) => OnHydrationElapsed(_hydrationTimerGeneration));
+            _hydrationTimer = timer;
+        }
+        else
+        {
+            timer.Stop();
+        }
+        timer.Interval = TimeSpan.FromMilliseconds(delayMs);
         timer.Start();
     }
 
     private void OnHydrationElapsed(int generation)
     {
         _hydrationTimer?.Stop();
-        _hydrationTimer = null;
         // 代际不符说明已被新的 Hydrate/Restore 取代，旧回调不得提前结束新的保护窗。
         if (_disposed || generation != _hydrationGeneration || _mode != Mode.Hydrating) return;
 
@@ -829,7 +873,6 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         _hydrationGeneration++;     // 让已入队的旧回调失效
         _hydrationTimer?.Stop();
-        _hydrationTimer = null;
     }
 
     // ── 打断条件（对齐 ChatACP 的 intent 监听）──
@@ -838,7 +881,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         // 用户已接管滚动：把吸收收缩用的底部留白交还，避免旧回合的空白拖到新位置。
         ResetShrinkReserve();
-        ScrollIntent?.Invoke(_host, kind);
+        SafeInvoke(ScrollIntent, _host, kind, "intent");
     }
 
     private void OnWheel(object? sender, PointerWheelEventArgs e)

@@ -53,6 +53,7 @@ public sealed class TranscriptSelection
     private (int First, int Last) _realizedRange = (-1, -1);
     private List<ScrollBar>? _scrollBars;
     private (int First, int Last)? _testRealized;
+    private int? _testRowCount;
     private Func<IReadOnlyList<ITranscriptTextTarget>>? _testTargetSource;
 
     /// <summary>锚点的稳定标识：行 + 块号 + 块内字符偏移（目标被虚拟化回收后据此恢复）。</summary>
@@ -63,6 +64,11 @@ public sealed class TranscriptSelection
 
     /// <summary>X-04：右键菜单请求切换命中助手行的原始 Markdown。</summary>
     public event Action<AssistantRow?>? RawRowRequested;
+
+    /// <summary>会话流内的操作提示（如全选只覆盖已显示行），由宿主接到 toast / 状态栏。</summary>
+    public event Action<string>? HintRequested;
+
+    internal string? LastHintForTest { get; private set; }
 
     private TranscriptSelection(ScrollViewer host, bool buildMenu)
     {
@@ -197,9 +203,13 @@ public sealed class TranscriptSelection
         return await UiDefaults.CopyPaste.TrySetTextAsync(text);
     }
 
+    /// <summary>右键菜单「全选已显示内容」的文案（与 Ctrl+A 的已实现范围语义对齐）。</summary>
+    internal const string SelectAllMenuLabel = "全选已显示内容";
+
     /// <summary>选中全部已实体目标的全部块（Ctrl+A 在会话流内的语义）。</summary>
     public void SelectAll()
     {
+        LastHintForTest = null;
         CollectTargets();
         if (_targets.Count == 0) return;
         foreach (var target in _appliedBoundary.Keys) target.ClearSelection();
@@ -213,6 +223,14 @@ public sealed class TranscriptSelection
         var last = _targets[^1];
         _focus = new TextTargetHit(last, Math.Max(0, last.BlockCount - 1), last.GetBlockLength(Math.Max(0, last.BlockCount - 1)));
         _host.Focus();
+        var range = CurrentRealizedRange();
+        var total = _panel?.ItemCount ?? _testRowCount;
+        if (total is { } count && count > 0 &&
+            (range is not { } realized || realized.First > 0 || realized.Last < count - 1))
+        {
+            LastHintForTest = "已全选当前已显示内容；更早行请先点「显示更早」";
+            HintRequested?.Invoke(LastHintForTest);
+        }
     }
 
     // ─────────────────────────── 取证入口 ───────────────────────────
@@ -724,6 +742,8 @@ public sealed class TranscriptSelection
 
     internal void SetRealizedRangeForTest(int first, int last) => _testRealized = (first, last);
 
+    internal void SetRowCountForTest(int count) => _testRowCount = count;
+
     internal void BeginDragForTest(TextTargetHit anchor)
     {
         ResetAppliedRange();
@@ -772,30 +792,64 @@ public sealed class TranscriptSelection
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) ||
-            e.KeyModifiers.HasFlag(KeyModifiers.Shift) ||
-            e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-        {
-            return;
-        }
+        var focus = TopLevel.GetTopLevel(_host)?.FocusManager?.GetFocusedElement();
+        if (HandleKey(e.Key, e.KeyModifiers, e.Source, focus, out var handled) && handled)
+            e.Handled = true;
+    }
 
-        switch (e.Key)
+    private bool HandleKey(Key key, KeyModifiers modifiers, object? source, IInputElement? focus, out bool handled)
+    {
+        handled = false;
+        if (!modifiers.HasFlag(KeyModifiers.Control) ||
+            modifiers.HasFlag(KeyModifiers.Shift) ||
+            modifiers.HasFlag(KeyModifiers.Alt))
+        {
+            return false;
+        }
+        if (!AllowsKeySource(source, focus)) return false;
+
+        switch (key)
         {
             case Key.C:
-                if (Copy()) e.Handled = true;
-                break;
+                if (Copy()) handled = true;
+                return handled;
             case Key.A:
                 SelectAll();
-                e.Handled = true;
-                break;
+                handled = true;
+                return true;
         }
+        return false;
+    }
+
+    /// <summary>只处理宿主背景或文本目标上的快捷键；输入框 / 其它可编辑控件保留自己的 Ctrl+C / Ctrl+A。</summary>
+    private bool AllowsKeySource(object? source, IInputElement? focus)
+    {
+        var sourceVisual = source as Visual;
+        var focusVisual = focus as Visual;
+        if (FindAncestor<TextBox>(sourceVisual) is not null ||
+            FindAncestor<TextBox>(focusVisual) is not null) return false;
+        return IsTranscriptKeyVisual(sourceVisual) || IsTranscriptKeyVisual(focusVisual);
+    }
+
+    private bool IsTranscriptKeyVisual(Visual? visual)
+    {
+        if (visual is null) return false;
+        if (ReferenceEquals(visual, _host)) return true;
+        return FindAncestor<MarkdownView>(visual) is not null ||
+               FindAncestor<SelectableTextBlock>(visual) is not null;
+    }
+
+    internal bool HandleKeyForTest(Key key, KeyModifiers modifiers, object? source, IInputElement? focus = null)
+    {
+        HandleKey(key, modifiers, source, focus, out var handled);
+        return handled;
     }
 
     private ContextMenu BuildMenu()
     {
         var copy = new MenuItem { Header = "复制" };
         copy.Click += (_, _) => Copy();
-        var selectAll = new MenuItem { Header = "全选" };
+        var selectAll = new MenuItem { Header = SelectAllMenuLabel };
         selectAll.Click += (_, _) => SelectAll();
         // X-04：右键菜单提供折叠（E）与原始 Markdown（r）入口，作用于右键命中的那一行；l / h 仍用短键。
         var foldRow = new MenuItem { Header = "折叠 / 展开此行（E）" };

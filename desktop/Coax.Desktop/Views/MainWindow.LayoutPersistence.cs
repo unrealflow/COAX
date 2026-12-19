@@ -660,7 +660,11 @@ public partial class MainWindow : Window
         selection.FoldRowRequested += OnTranscriptMenuFoldRow;
         selection.RawRowRequested -= OnTranscriptMenuRawRow;
         selection.RawRowRequested += OnTranscriptMenuRawRow;
+        selection.HintRequested -= OnTranscriptSelectionHint;
+        selection.HintRequested += OnTranscriptSelectionHint;
     }
+
+    private void OnTranscriptSelectionHint(string message) => _vm?.ShowToast(message);
 
     private void OnTranscriptMenuFoldRow(TranscriptRow? row)
     {
@@ -812,23 +816,26 @@ public partial class MainWindow : Window
         _anchorShifted = false;
         _anchorPrimary = row;
         _anchorPrimaryTop = double.NaN;
+        _anchorPrimaryPresenter = null;
         _anchorRows.Clear();
 
         if (!prepend)
         {
-            var rowTop = row is null ? null : PresenterTop(row);
-            if (row is not null && rowTop is { } top)
+            var primaryPresenter = row is null ? null : FindRowPresenter(row);
+            var rowTop = primaryPresenter is null ? null : PresenterTop(primaryPresenter);
+            if (row is not null && primaryPresenter is not null && rowTop is { } top)
             {
+                _anchorPrimaryPresenter = primaryPresenter;
                 _anchorPrimaryTop = top;
-                _anchorRows.Add((row, top));
+                _anchorRows.Add((row, top, primaryPresenter));
             }
-            foreach (var (candidate, candidateTop) in VisibleTopLevelRows(6))
+            foreach (var (candidate, candidateTop, candidatePresenter) in VisibleTopLevelRows(6))
             {
                 if (row is not null && ReferenceEquals(candidate, row)) continue;
                 // 只用点击行上方的行做备选：锚住下方的行会把视口往下拽，
                 // 点击的表头反而跑出视口。
                 if (rowTop is { } limit && candidateTop > limit + 1) continue;
-                _anchorRows.Add((candidate, candidateTop));
+                _anchorRows.Add((candidate, candidateTop, candidatePresenter));
             }
         }
 
@@ -843,6 +850,7 @@ public partial class MainWindow : Window
         _anchorTimer.Stop();
         _anchorRows.Clear();
         _anchorPrimary = null;
+        _anchorPrimaryPresenter = null;
         _anchorPrimaryTop = double.NaN;
         _anchorTargetPending = false;
         if (_scroll is not null)
@@ -957,19 +965,63 @@ public partial class MainWindow : Window
     }
 
     /// <summary>优先测被点的行（精确几何），其次用它上方的行兜底（虚拟化重估时不可全信）。</summary>
+    private int _anchorPresenterLookups;
+
+    internal int AnchorPresenterLookupsForTest => _anchorPresenterLookups;
+
     private bool TryMeasureAnchor(out double delta, out bool trusted)
     {
-        if (_anchorPrimary is { } primary && !double.IsNaN(_anchorPrimaryTop) &&
-            PresenterTop(primary) is { } primaryTop)
+        var primaryPresenter = _anchorPrimaryPresenter;
+        var ok = TryMeasureAnchorCore(_anchorPrimary, _anchorPrimaryTop, ref primaryPresenter, _anchorRows,
+            FindRowPresenter, PresenterTop, IsUsableAnchorPresenter,
+            out delta, out trusted, ref _anchorPresenterLookups);
+        _anchorPrimaryPresenter = primaryPresenter;
+        return ok;
+    }
+
+    /// <summary>锚定窗口测量核心（静态提取便于单测计数）：presenter 缓存可用时不重查。</summary>
+    internal static bool TryMeasureAnchorCore(
+        TranscriptRow? primary, double primaryTop,
+        ref ContentPresenter? primaryPresenter,
+        List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)> anchorRows,
+        Func<TranscriptRow, ContentPresenter?> findPresenter,
+        Func<ContentPresenter, double?> presenterTop,
+        Func<ContentPresenter?, TranscriptRow, bool> isUsable,
+        out double delta, out bool trusted,
+        ref int lookupCount)
+    {
+        if (primary is not null && !double.IsNaN(primaryTop))
         {
-            delta = primaryTop - _anchorPrimaryTop;
-            trusted = true;
-            return true;
+            var presenter = primaryPresenter;
+            if (!isUsable(presenter, primary))
+            {
+                lookupCount++;
+                presenter = findPresenter(primary);
+            }
+            if (presenter is not null)
+            {
+                primaryPresenter = presenter;
+                if (presenterTop(presenter) is { } now)
+                {
+                    delta = now - primaryTop;
+                    trusted = true;
+                    return true;
+                }
+            }
         }
-        foreach (var (row, top) in _anchorRows)
+        for (var i = 0; i < anchorRows.Count; i++)
         {
-            if (ReferenceEquals(row, _anchorPrimary)) continue;
-            if (PresenterTop(row) is not { } now) continue;
+            var (row, top, cached) = anchorRows[i];
+            if (ReferenceEquals(row, primary)) continue;
+            var presenter = cached;
+            if (!isUsable(presenter, row))
+            {
+                lookupCount++;
+                presenter = findPresenter(row);
+            }
+            if (presenter is null) continue;
+            anchorRows[i] = (row, top, presenter);
+            if (presenterTop(presenter) is not { } now) continue;
             delta = now - top;
             trusted = false;
             return true;
@@ -1001,11 +1053,31 @@ public partial class MainWindow : Window
             scroll.Offset = new Vector(scroll.Offset.X, next);
     }
 
-    private double? PresenterTop(TranscriptRow row)
+    internal static bool IsUsableAnchorPresenter(ContentPresenter? presenter, TranscriptRow row) =>
+        presenter is not null &&
+        ReferenceEquals(presenter.DataContext, row) &&
+        presenter.Bounds.Height > 0 &&
+        presenter.IsEffectivelyVisible &&
+        presenter.IsAttachedToVisualTree();
+
+    private double? PresenterTop(TranscriptRow row) =>
+        FindRowPresenter(row) is { } presenter ? PresenterTop(presenter) : null;
+
+    private double? PresenterTop(ContentPresenter presenter)
     {
         var scroll = _scroll;
-        if (scroll is null) return null;
-        return FindRowPresenter(row)?.TranslatePoint(default, scroll)?.Y;
+        return scroll is null ? null : presenter.TranslatePoint(default, scroll)?.Y;
+    }
+
+    /// <summary>会话流虚拟化面板（缓存）——粘性提示与锚点直接读它的已实现行快照，不再全树扫描。</summary>
+    private TranscriptVirtualizingPanel? TranscriptPanel
+    {
+        get
+        {
+            if (_transcriptPanel is { } cached && cached.IsAttachedToVisualTree()) return cached;
+            _transcriptPanel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+            return _transcriptPanel;
+        }
     }
 
     /// <summary>
@@ -1035,6 +1107,16 @@ public partial class MainWindow : Window
     private ContentPresenter? FindRowPresenter(TranscriptRow row)
     {
         if (TranscriptList is null) return null;
+        if (TranscriptPanel is { } panel)
+        {
+            foreach (var (_, candidate, container) in panel.RealizedRowSnapshot)
+            {
+                if (!ReferenceEquals(candidate, row)) continue;
+                if (container is ContentPresenter top && top.IsEffectivelyVisible) return top;
+                break;
+            }
+        }
+        // 批内成员不在顶层已实现行快照里，沿用树扫描兜底（锚点窗口会缓存 presenter，不在每拍重扫）。
         foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
         {
             if (!ReferenceEquals(presenter.DataContext, row)) continue;
@@ -1044,21 +1126,34 @@ public partial class MainWindow : Window
         return null;
     }
 
-    /// <summary>视口内的顶层行（批内成员不算），按顶边从上到下。</summary>
-    private List<(TranscriptRow Row, double Top)> VisibleTopLevelRows(int limit)
+    /// <summary>视口内的顶层行（批内成员不算），按顶边从上到下；优先读面板已实现行快照。</summary>
+    private List<(TranscriptRow Row, double Top, ContentPresenter Presenter)> VisibleTopLevelRows(int limit)
     {
-        var rows = new List<(TranscriptRow, double)>();
+        var rows = new List<(TranscriptRow, double, ContentPresenter)>();
         var scroll = _scroll;
         if (TranscriptList is null || scroll is null) return rows;
         var viewport = scroll.Viewport.Height;
-        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        if (TranscriptPanel is { } panel)
         {
-            if (presenter.DataContext is not TranscriptRow row) continue;
-            if (!presenter.IsEffectivelyVisible) continue;
-            if (presenter.GetVisualAncestors().OfType<ItemsControl>().FirstOrDefault() != TranscriptList) continue;
-            var top = presenter.TranslatePoint(default, scroll)?.Y;
-            if (top is null || top < -presenter.Bounds.Height || top > viewport) continue;
-            rows.Add((row, top.Value));
+            foreach (var (_, row, container) in panel.RealizedRowSnapshot)
+            {
+                if (container is not ContentPresenter presenter || !presenter.IsEffectivelyVisible) continue;
+                var top = presenter.TranslatePoint(default, scroll)?.Y;
+                if (top is null || top < -presenter.Bounds.Height || top > viewport) continue;
+                rows.Add((row, top.Value, presenter));
+            }
+        }
+        else
+        {
+            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+            {
+                if (presenter.DataContext is not TranscriptRow row) continue;
+                if (!presenter.IsEffectivelyVisible) continue;
+                if (presenter.GetVisualAncestors().OfType<ItemsControl>().FirstOrDefault() != TranscriptList) continue;
+                var top = presenter.TranslatePoint(default, scroll)?.Y;
+                if (top is null || top < -presenter.Bounds.Height || top > viewport) continue;
+                rows.Add((row, top.Value, presenter));
+            }
         }
         rows.Sort((a, b) => a.Item2.CompareTo(b.Item2));
         if (rows.Count > limit) rows.RemoveRange(limit, rows.Count - limit);

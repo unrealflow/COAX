@@ -184,6 +184,141 @@ public static class StreamCap
 }
 
 /// <summary>
+/// 流式正文的增量 ANSI 清洗：只对新增后缀与未闭合转义尾部做 STRIP，并保证每片结果与
+/// 对累积原文整体执行 <see cref="AnsiText.Strip(string)"/> 一致。外部改写 Text 时回落整段重算。
+/// </summary>
+internal sealed class IncrementalAnsiText
+{
+    private const int MaxPendingRawChars = 4096;
+    private int _safeRawLength;
+    private string _stableText = "";
+    private string? _emitted;
+
+    internal long StrippedCharsForTest { get; private set; }
+
+    internal int FullStripsForTest { get; private set; }
+
+    internal string? EmittedForTest => _emitted;
+
+    /// <summary>流式缓冲从 <paramref name="text"/> 续写时同步状态（该文本已是清洗后的正文）。</summary>
+    internal void Reset(string text)
+    {
+        _emitted = text;
+        _safeRawLength = text.IndexOf('\u001b') < 0 ? text.Length : 0;
+        _stableText = _safeRawLength == text.Length ? text : "";
+    }
+
+    /// <summary>返回新的正文；与当前文本相同时返回 null（不触发属性通知）。</summary>
+    internal string? Update(System.Text.StringBuilder stream, string currentText)
+    {
+        if (_emitted is null || !ReferenceEquals(_emitted, currentText))
+            return Full(stream, currentText);
+
+        var addedLength = stream.Length - _safeRawLength;
+        if (addedLength <= 0)
+        {
+            _emitted = currentText;
+            return null;
+        }
+        var added = stream.ToString(_safeRawLength, addedLength);
+        StrippedCharsForTest += added.Length;
+        var pending = FindPendingEscapeStart(added, 0);
+        if (pending < 0)
+        {
+            var stripped = AnsiText.Strip(added);
+            _safeRawLength = stream.Length;
+            _stableText = string.Concat(_stableText, stripped);
+            _emitted = _stableText;
+        }
+        else
+        {
+            if (pending == 0 && added.Length > MaxPendingRawChars)
+                return Full(stream, currentText);
+            var stablePart = AnsiText.Strip(added[..pending]);
+            _stableText = string.Concat(_stableText, stablePart);
+            _safeRawLength += pending;
+            var pendingText = AnsiText.Strip(added[pending..]);
+            _emitted = string.Concat(_stableText, pendingText);
+        }
+        return string.Equals(_emitted, currentText, StringComparison.Ordinal) ? null : _emitted;
+    }
+
+    private string? Full(System.Text.StringBuilder stream, string currentText)
+    {
+        FullStripsForTest++;
+        var full = stream.ToString();
+        StrippedCharsForTest += full.Length;
+        var stripped = AnsiText.Strip(full);
+        var pending = FindPendingEscapeStart(full, 0);
+        if (pending < 0)
+        {
+            _safeRawLength = full.Length;
+            _stableText = stripped;
+        }
+        else
+        {
+            _safeRawLength = pending;
+            _stableText = pending == 0 ? "" : AnsiText.Strip(full[..pending]);
+        }
+        _emitted = stripped;
+        return string.Equals(stripped, currentText, StringComparison.Ordinal) ? null : stripped;
+    }
+
+    /// <summary>返回尾部未闭合转义序列的 ESC 起始下标（安全前缀可在其前结算）；没有则返回 -1。</summary>
+    private static int FindPendingEscapeStart(string s, int from)
+    {
+        var i = from;
+        while (i < s.Length)
+        {
+            var esc = s.IndexOf('\u001b', i);
+            if (esc < 0) return -1;
+            var next = esc + 1;
+            if (next >= s.Length) return esc;
+            var c = s[next];
+            if (c == '[')
+            {
+                var j = next + 1;
+                while (j < s.Length && (char.IsAsciiDigit(s[j]) || s[j] == ';' || s[j] == '?')) j++;
+                while (j < s.Length && s[j] >= ' ' && s[j] <= '/') j++;
+                if (j >= s.Length) return esc;
+                if (s[j] >= '@' && s[j] <= '~') { i = j + 1; continue; }
+                i = esc + 1;
+                continue;
+            }
+            if (c == ']')
+            {
+                var j = next + 1;
+                var terminated = false;
+                while (j < s.Length)
+                {
+                    if (s[j] == '\u0007') { j++; terminated = true; break; }
+                    if (s[j] == '\u001b' && j + 1 < s.Length && s[j + 1] == '\\') { j += 2; terminated = true; break; }
+                    j++;
+                }
+                if (!terminated) return esc;
+                i = j;
+                continue;
+            }
+            if (c is '(' or ')' or '*' or '+' or '-' or '.' or '/')
+            {
+                if (next + 1 >= s.Length) return esc;
+                var c2 = s[next + 1];
+                if (char.IsAsciiLetterOrDigit(c2)) { i = next + 2; continue; }
+                i = esc + 1;
+                continue;
+            }
+            if (c >= '@' && c <= '_')
+            {
+                i = next + 1;
+                continue;
+            }
+            i = esc + 1;
+        }
+        return -1;
+    }
+}
+
+/// <summary>
 /// 用户行的来源：真实用户回合可以设复核目标；宿主注入（复核返工 / 恢复通知）与自动续跑
 /// 不进「最后一条用户原话」回退，也不出 Goal 键。
 /// </summary>
@@ -198,6 +333,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 {
     /// <summary>流式累积缓冲：只在继续追加时创建，段结束后释放，正文只由 <see cref="Text"/> 持有。</summary>
     private System.Text.StringBuilder? _stream;
+    private readonly IncrementalAnsiText _ansi = new();
     private bool _truncated;
     private int _flushed;
 
@@ -214,6 +350,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _flushed = text.Length;
+        _ansi.Reset(text);
         UpdateFold();
         // 无图行不分配集合：会话回放大头是文本行，空集合按行累计也是可观的固定开销（M5）。
         if (images is { Count: > 0 }) _images = new ObservableCollection<ImageAttachment>(images);
@@ -240,6 +377,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
             _stream = new System.Text.StringBuilder(Text.Length + 64);
             _stream.Append(Text);
             _flushed = _stream.Length;
+            _ansi.Reset(Text);
         }
         StreamCap.Append(_stream, chunk, ref _truncated);
     }
@@ -249,10 +387,10 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
     {
         if (_stream is not { } stream || stream.Length == _flushed) return;
         _flushed = stream.Length;
-        var text = AnsiText.Strip(stream.ToString());
+        var text = _ansi.Update(stream, Text);
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
-        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
+        if (text is null) return;
         Text = text;
     }
 
@@ -422,6 +560,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
 {
     /// <summary>流式累积缓冲：收尾后释放，正文只由 <see cref="Text"/> 与分段区间持有。</summary>
     private System.Text.StringBuilder? _stream;
+    private readonly IncrementalAnsiText _ansi = new();
 
     /// <summary>增量切分器：收尾后释放，围栏状态转存到 <see cref="_tailInFence"/>。</summary>
     private StreamingMarkdown.Scanner? _scanner = new();
@@ -440,6 +579,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _flushed = text.Length;
+        _ansi.Reset(text);
         SplitStreaming();
     }
 
@@ -452,6 +592,7 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
             _stream = new System.Text.StringBuilder(Text.Length + 64);
             _stream.Append(Text);
             _flushed = _stream.Length;
+            _ansi.Reset(Text);
         }
         StreamCap.Append(_stream, chunk, ref _truncated);
     }
@@ -463,10 +604,10 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
         // 没有新分片就不重写整串（时间片可能在同一份缓冲上被排到两次）。
         if (_stream is not { } stream || stream.Length == _flushed) return;
         _flushed = stream.Length;
-        var text = AnsiText.Strip(stream.ToString());
+        var text = _ansi.Update(stream, Text);
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
-        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
+        if (text is null) return;
         Text = text;
     }
 
@@ -876,6 +1017,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
 {
     /// <summary>流式累积缓冲：结束 / 合并后释放，正文只由 <see cref="Text"/> 持有。</summary>
     private System.Text.StringBuilder? _stream;
+    private readonly IncrementalAnsiText _ansi = new();
     private bool _truncated;
     private int _flushed;
     private DateTime? _startedAt;
@@ -891,6 +1033,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         }
         _text = text;
         _flushed = text.Length;
+        _ansi.Reset(text);
         if (timed) _startedAt = DateTime.UtcNow;
     }
 
@@ -903,6 +1046,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _stream = new System.Text.StringBuilder(Text.Length + 64);
             _stream.Append(Text);
             _flushed = _stream.Length;
+            _ansi.Reset(Text);
         }
         StreamCap.Append(_stream, chunk, ref _truncated);
     }
@@ -912,10 +1056,11 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     {
         if (_stream is not { } stream || stream.Length == _flushed) return;
         _flushed = stream.Length;
-        var text = AnsiText.Strip(stream.ToString());
+        var text = _ansi.Update(stream, Text);
         // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
         // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
-        if (string.Equals(text, Text, StringComparison.Ordinal)) return;
+        if (text is null) return;
+        _fenceAppendPending = true;
         Text = text;
     }
 
@@ -1004,6 +1149,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _truncated = true;
         }
         Text = merged;
+        _ansi.Reset(merged);
         // 合并后的 Text 是权威正文：缓冲直接丢掉，下次追加再从 Text 重建。
         _stream = null;
         _flushed = 0;
@@ -1039,6 +1185,15 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     private const int PreviewFenceLookbackChars = 8 * 1024;
     private const int PreviewTableHeaderLookbackChars = 8 * 1024;
     private string? _previewMarkdown;
+    private int _fenceCompletePos;
+    private int _fenceTextLength;
+    private bool _fenceIn;
+    private char _fenceChar;
+    private int _fenceOpenStart = -1;
+    private bool _fenceAppendPending;
+    private bool _fenceReset;
+
+    internal long PreviewFenceScanCharsForTest { get; private set; }
 
     /// <summary>交给 MarkdownBlock 的正文：折叠 / 预览态只整形尾部切片，展开态始终用完整 Text。</summary>
     public string DisplayMarkdown => IsPreview ? PreviewMarkdown : Text;
@@ -1060,7 +1215,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     /// 列表 / 引用只回退 4K 内的同类行首，表格必须回到 8K 内的表头。
     /// 回退后超过 32K、或不足 4 个换行时回落完整 Text。
     /// </summary>
-    private static string BuildPreviewMarkdown(string text)
+    private string BuildPreviewMarkdown(string text)
     {
         if (text.Length <= PreviewSliceChars) return text;
         var start = text.Length - PreviewSliceChars;
@@ -1101,16 +1256,26 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     }
 
     /// <summary>start 之前最后一个行首围栏是否仍未闭合；``` 与 ~~~ 分开配对，返回开栏行首位置。</summary>
-    private static bool IsInsideFence(string text, int position, out int fenceStart)
+    private bool IsInsideFence(string text, int position, out int fenceStart)
     {
-        fenceStart = -1;
-        var inFence = false;
-        var fenceChar = '\0';
-        var lineStart = 0;
+        if (_fenceReset || position < _fenceCompletePos || text.Length < _fenceTextLength)
+        {
+            _fenceReset = false;
+            _fenceCompletePos = 0;
+            _fenceIn = false;
+            _fenceChar = '\0';
+            _fenceOpenStart = -1;
+        }
+        _fenceTextLength = text.Length;
+        var inFence = _fenceIn;
+        var fenceChar = _fenceChar;
+        var openStart = _fenceOpenStart;
+        var lineStart = _fenceCompletePos;
         while (lineStart < position)
         {
-            var lineEnd = text.IndexOf('\n', lineStart);
-            if (lineEnd < 0) lineEnd = text.Length;
+            var nl = text.IndexOf('\n', lineStart);
+            var lineEnd = nl < 0 ? text.Length : nl;
+            PreviewFenceScanCharsForTest += Math.Min(lineEnd, position) - lineStart;
             var marker = FenceChar(text, lineStart, Math.Min(lineEnd, position));
             if (marker != '\0')
             {
@@ -1118,7 +1283,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
                 {
                     inFence = true;
                     fenceChar = marker;
-                    fenceStart = lineStart;
+                    openStart = lineStart;
                 }
                 else if (marker == fenceChar)
                 {
@@ -1126,9 +1291,18 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
                     fenceChar = '\0';
                 }
             }
-            if (lineEnd >= position) break;
-            lineStart = lineEnd + 1;
+            if (nl >= 0 && nl < position)
+            {
+                _fenceCompletePos = nl + 1;
+                _fenceIn = inFence;
+                _fenceChar = fenceChar;
+                _fenceOpenStart = openStart;
+                lineStart = nl + 1;
+                continue;
+            }
+            break;
         }
+        fenceStart = openStart;
         return inFence;
     }
 
@@ -1245,6 +1419,15 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     partial void OnTextChanged(string value)
     {
         _previewMarkdown = null;
+        if (_fenceAppendPending)
+        {
+            _fenceAppendPending = false;
+            if (value.Length < _fenceTextLength) _fenceReset = true;
+        }
+        else
+        {
+            _fenceReset = true;
+        }
         OnPropertyChanged(nameof(PreviewMarkdown));
         OnPropertyChanged(nameof(DisplayMarkdown));
     }

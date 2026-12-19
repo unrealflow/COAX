@@ -63,12 +63,15 @@ namespace Coax.Desktop.Controls
         private Control? _scrollToElement;
         private bool _isInLayout;
         private bool _isWaitingForViewportUpdate;
-        private double _lastEstimatedElementSizeU = 25;
         private double _traceExtent;
         private double[]? _traceRowModel;
         private ScrollViewer? _scrollHost;
         private TranscriptRealizedStackElements? _measureElements;
         private TranscriptRealizedStackElements? _realizedElements;
+        private readonly List<(int Index, TranscriptRow Row, Control Container)> _realizedRowSnapshot = [];
+        private int _realizedRowSnapshotVersion = -1;
+        private int _realizedVersion;
+        private int _realizedSnapshotBuilds;
         private IScrollAnchorProvider? _scrollAnchorProvider;
         private Rect _viewport;
         private Dictionary<object, Stack<Control>>? _recyclePool;
@@ -85,8 +88,8 @@ namespace Coax.Desktop.Controls
 
         // ── 逐行高度缓存 ──
         // 会话流行高从二十几像素到几十万像素（展开的工具输出），已实现行的高斯平均外推会
-        // 放大到几十倍，并把上一次实现过的超高行均值一直留在 _lastEstimatedElementSizeU 里。
-        // 这里按行对象累积真实高度：已测量的行用精确值，未测量的行用 DefaultItemHeight。
+        // 放大到几十倍，逐行缓存用分块前缀和提供 O(1) 求和与 O(log n) 锚点，不再做均值估算。
+        // 这里按行对象累积真实高度：已测量的行用精确值，未测量的行用行对象估算或 DefaultItemHeight。
         private const double DefaultItemHeight = 96;
 
         /// <summary>逐行高度缓存（PF2 基元）：会话流 / diff / 轨迹共用同一套 extent 模型。</summary>
@@ -178,9 +181,6 @@ namespace Coax.Desktop.Controls
                 _realizedElements ??= new();
                 _measureElements ??= new();
 
-                // We need to set the lastEstimatedElementSizeU before calling CalculateDesiredSize()
-                _ = EstimateElementSizeU();
-
                 // 上一拍 ArrangeOverride 的真实行位（当时的实现区间），用来定位视口上沿压在哪一行。
                 // 缓存高度与排列位置曾长期分叉，直接读 Bounds 不依赖任何一侧的记账口径。
                 List<(int Index, double Top, double Height)>? arrangedBefore = null;
@@ -245,6 +245,7 @@ namespace Coax.Desktop.Controls
                                               $"realized={_realizedElements.FirstIndex}..{_realizedElements.LastIndex}");
                 }
 
+                _realizedVersion++;
                 return CalculateDesiredSize(orientation, items, viewport);
             }
             finally
@@ -355,11 +356,16 @@ namespace Coax.Desktop.Controls
 
         protected override void OnItemsChanged(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
         {
+            _realizedVersion++;
             InvalidateMeasure();
 
             // Always update special elements
             UpdateSpecialElementsOnItemsChanged(e);
             PruneHeightCache(items, e);
+            var appendAtEnd = e.Action == NotifyCollectionChangedAction.Add &&
+                              e.NewItems is not null &&
+                              e.NewStartingIndex + e.NewItems.Count == items.Count;
+            _heights.NoteCollectionChanged(appendAtEnd);
 
             if (_realizedElements is null)
                 return;
@@ -537,6 +543,7 @@ namespace Coax.Desktop.Controls
 
             _realizedElements?.ResetForReuse();
             _measureElements?.ResetForReuse();
+            _realizedVersion++;
             if (ItemsControl is not null && _focusedElement is not null)
             {
                 RecycleFocusedElement();
@@ -701,6 +708,33 @@ namespace Coax.Desktop.Controls
             return _realizedElements?.Elements ?? Array.Empty<Control>();
         }
 
+        internal int RealizedVersion => _realizedVersion;
+
+        internal int RealizedSnapshotBuildsForTest => _realizedSnapshotBuilds;
+
+        /// <summary>已实现顶层行的有序快照（行下标 + 行对象 + 容器）；随实现区间变化按版本重建。</summary>
+        internal IReadOnlyList<(int Index, TranscriptRow Row, Control Container)> RealizedRowSnapshot
+        {
+            get
+            {
+                if (_realizedRowSnapshotVersion == _realizedVersion) return _realizedRowSnapshot;
+                _realizedSnapshotBuilds++;
+                _realizedRowSnapshot.Clear();
+                if (_realizedElements is { } realized)
+                {
+                    var first = realized.FirstIndex;
+                    for (var i = 0; i < realized.Count; ++i)
+                    {
+                        if (realized.Elements[i] is Control container &&
+                            container.DataContext is TranscriptRow row)
+                            _realizedRowSnapshot.Add((first + i, row, container));
+                    }
+                }
+                _realizedRowSnapshotVersion = _realizedVersion;
+                return _realizedRowSnapshot;
+            }
+        }
+
         /// <summary>探针读数：是否还有一个等待延后回收的 ScrollIntoView 目标容器。</summary>
         internal bool HasPendingScrollTarget => _scrollToElement is not null;
 
@@ -721,6 +755,33 @@ namespace Coax.Desktop.Controls
                    $"cached={_heights.Count} bounds={Bounds.Height:0} " +
                    $"viewport={_viewport.Top:0}..{_viewport.Bottom:0}";
         }
+
+        internal double SumItemHeightsForTest(IReadOnlyList<object?> items, int from, int toExclusive) =>
+            SumItemHeights(items, from, toExclusive);
+
+        internal (int Index, double Position) FindAnchorForTest(double viewportStartU) =>
+            _heights.FindAnchor(Items, viewportStartU);
+
+        internal int LastHeightScanForTest => _heights.LastScannedForTest;
+
+        internal int ItemCount => Items.Count;
+
+        internal int HeightCacheVersionForTest => _heights.Version;
+
+        internal int HeightPrefixBuildsForTest => _heights.PrefixBuildsForTest;
+
+        /// <summary>单测缝：注入已实现容器，验证高度缓存与快照版本复用，无需真实布局。</summary>
+        internal void SetRealizedForTest(int firstIndex, IReadOnlyList<Control> elements)
+        {
+            _realizedElements ??= new();
+            _realizedElements.ResetForReuse();
+            for (var i = 0; i < elements.Count; i++)
+                _realizedElements.Add(firstIndex + i, elements[i], i * 100, 100);
+            _realizedVersion++;
+        }
+
+        /// <summary>单测缝：递增实现版本，模拟一次 Measure 后的快照失效。</summary>
+        internal void BumpRealizedVersionForTest() => _realizedVersion++;
 
         private MeasureViewport CalculateMeasureViewport(Orientation orientation, IReadOnlyList<object?> items)
         {
@@ -926,36 +987,6 @@ namespace Coax.Desktop.Controls
             }
         }
 
-        /// <summary>旧版 Take/Recycle 快速路径：保留一份「已实现行均值」，只给无缓存数据的兜底路径用。</summary>
-        private double EstimateElementSizeU()
-        {
-            if (_realizedElements is null)
-                return _lastEstimatedElementSizeU;
-
-            var orientation = Orientation;
-            var total = 0.0;
-            var divisor = 0.0;
-
-            // Average the desired size of the realized, measured elements.
-            foreach (var element in _realizedElements.Elements)
-            {
-                if (element is null || !element.IsMeasureValid)
-                    continue;
-                var sizeU = orientation == Orientation.Horizontal ?
-                    element.DesiredSize.Width :
-                    element.DesiredSize.Height;
-                total += sizeU;
-                ++divisor;
-            }
-
-            // Check we have enough information on which to base our estimate.
-            if (divisor == 0 || total == 0)
-                return _lastEstimatedElementSizeU;
-
-            // Store and return the estimate.
-            return _lastEstimatedElementSizeU = total / divisor;
-        }
-
         private void GetOrEstimateAnchorElementForViewport(
             double viewportStartU,
             double viewportEndU,
@@ -985,26 +1016,10 @@ namespace Coax.Desktop.Controls
                 return;
             }
 
-            // Anchor 一律从逐行高度缓存从头累加：已测量行用实测高度，未测量行用估算。
-            // 旧实现用 _realizedElements.StartU + DesiredSize 沿实现区间走，这份「排列位置」与
-            // 高度模型会长期分叉：行在实现窗口外换了内容后，缓存已经更新，StartU 仍带着上一次
-            // 排列的绝对位置；一旦该行重新实现并重排，位置整段跳变（慢滚里观测到的 553/663 px
-            // 就是旧排列位置向模型位置一次性对齐的那一段）。列表已被行窗口限制在数百行，
-            // 每次从原点累加与 CalculateDesiredSize 的全表累加同量级。
-            var positionU = 0.0;
-            var startIndex = 0;
-
-            while (startIndex < itemCount - 1)
-            {
-                var next = positionU + HeightOf(items[startIndex]);
-                if (next > viewportStartU)
-                    break;
-                positionU = next;
-                ++startIndex;
-            }
-
-            index = startIndex;
-            position = positionU;
+            // Anchor 从逐行高度缓存的分块前缀和二分定位：与逐行累加同语义（首个使累计超过视口起点的行）。
+            var anchor = _heights.FindAnchor(items, viewportStartU);
+            index = anchor.Index;
+            position = anchor.Position;
         }
 
         private double GetOrEstimateElementU(int index)
@@ -1027,10 +1042,7 @@ namespace Coax.Desktop.Controls
 
                 if (index < first)
                 {
-                    var before = 0.0;
-                    for (var i = Math.Max(0, index); i < first && i < items.Count; ++i)
-                        before += HeightOf(items[i]);
-
+                    var before = SumItemHeights(items, Math.Max(0, index), Math.Min(first, items.Count));
                     return Math.Max(0, realized.StartU - before);
                 }
 
@@ -1044,10 +1056,7 @@ namespace Coax.Desktop.Controls
                         realizedSpan += double.IsNaN(sizeU) ? DefaultItemHeight : sizeU;
                     }
 
-                    var after = 0.0;
-                    for (var i = last + 1; i < index && i < items.Count; ++i)
-                        after += HeightOf(items[i]);
-
+                    var after = SumItemHeights(items, last + 1, Math.Min(index, items.Count));
                     return realized.StartU + realizedSpan + after;
                 }
 
@@ -1055,11 +1064,7 @@ namespace Coax.Desktop.Controls
             }
 
             // No realized range at all: measure the height model from the origin.
-            var total = 0.0;
-            for (var i = 0; i < index && i < items.Count; ++i)
-                total += HeightOf(items[i]);
-
-            return total;
+            return SumItemHeights(items, 0, Math.Min(index, items.Count));
         }
 
         private void RealizeElements(

@@ -231,14 +231,20 @@ public sealed class SessionRuntime
         _compactionUnsupported = false;
     }
 
+    /// <summary>用户展开历史可保留的行数硬上限（20 页 × 400 行）：超限后保留更早页的滑动窗口并裁掉靠近尾部的一页。</summary>
+    public const int MaxRevealedRows = 8_000;
+
     /// <summary>从源文件翻回并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
     public int RevealedRows { get; private set; }
 
     /// <summary>复活行占用的正文量：行数 / 正文字符预算都按它临时抬高，翻页后不会立刻被裁回去。</summary>
     public long RevealedChars { get; private set; }
 
-    /// <summary>当前行数上限 = 常规上限 + 用户已翻出的历史。</summary>
-    private int RowLimit => MaxRows + RevealedRows;
+    /// <summary>当前行数上限 = 常规上限 + 用户已翻出的历史（封顶 <see cref="MaxRevealedRows"/>）。</summary>
+    private int RowLimit => MaxRows + Math.Min(RevealedRows, MaxRevealedRows);
+
+    /// <summary>测试缝：当前行数上限。</summary>
+    internal int RowLimitForTest => RowLimit;
 
     /// <summary>当前正文字符上限 = 常规上限 + 用户已翻出的历史正文。</summary>
     private long CharLimit => MaxRowCharsTotal + RevealedChars;
@@ -308,11 +314,56 @@ public sealed class SessionRuntime
         return _headRowSeq;
     }
 
-    /// <summary>把一页从 Grok 档案读回的行计入复活预算：翻页后不会立刻被裁回去。</summary>
+    /// <summary>把一页从 Grok 档案读回的行计入复活预算：翻页后不会立刻被裁回去；超出硬上限的部分不再累加。</summary>
     public void ReserveRevealed(IReadOnlyList<TranscriptRow> rows)
     {
-        RevealedRows += rows.Count;
-        RevealedChars += rows.Sum(r => (long)r.EstimatedChars);
+        var room = MaxRevealedRows - RevealedRows;
+        if (room <= 0) return;
+        var take = Math.Min(room, rows.Count);
+        RevealedRows += take;
+        long chars = 0;
+        for (var i = 0; i < take; i++) chars += rows[i].EstimatedChars;
+        RevealedChars += chars;
+    }
+
+    /// <summary>
+    /// 展开预算兜底：翻入新一页前从已展开历史靠近尾部的一端裁掉溢出页，给新页腾出预算；
+    /// 保留更早的一页作为窗口头（滑动分页投影），裁下的行交回 <see cref="DiscardRevealed"/>。
+    /// </summary>
+    internal void TrimRevealedTailForIncoming(IReadOnlyList<TranscriptRow> incoming)
+    {
+        var overflow = RevealedRows + incoming.Count - MaxRevealedRows;
+        if (overflow <= 0) return;
+        TrimRevealedTail(Math.Min(overflow, Math.Min(RevealedRows, Rows.Count)));
+    }
+
+    /// <summary>从已展开历史靠近尾部的一端裁掉 <paramref name="count"/> 行（不是最早的页头）。</summary>
+    internal void TrimRevealedTail(int count)
+    {
+        if (count <= 0 || RevealedRows <= 0 || Rows.Count == 0) return;
+        count = Math.Min(count, Math.Min(RevealedRows, Rows.Count));
+        var start = Math.Min(RevealedRows, Rows.Count) - count;
+        if (start < 0) return;
+        var removed = new List<TranscriptRow>(count);
+        for (var i = 0; i < count; i++) removed.Add(Rows[start + i]);
+        _rows.RemoveRange(start, count);
+        foreach (var row in removed)
+            if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+        if (RowWindowStart >= start + count) RowWindowStart -= count;
+        else if (RowWindowStart > start) RowWindowStart = start;
+        TrimmedRows += count;
+        DiscardRevealed(removed);
+        StartTrace.Mark($"transcript.reveal.trim rows={count} start={start} revealed={RevealedRows} " +
+                        $"cursor={TranscriptCursor}");
+    }
+
+    /// <summary>已展开历史超出硬上限 / 行数上限时的兜底裁剪。</summary>
+    internal void EnforceRevealedRowLimit()
+    {
+        if (RevealedRows > MaxRevealedRows)
+            TrimRevealedTail(RevealedRows - MaxRevealedRows);
+        if (Rows.Count > RowLimit)
+            TrimToCore(RowLimit, keepProtected: false);
     }
 
     /// <summary>会话清空 / 重建后重置到达序号。</summary>

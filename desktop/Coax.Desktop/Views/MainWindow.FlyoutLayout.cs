@@ -1253,7 +1253,7 @@ public partial class MainWindow : Window
     private void OnTranscriptScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (_vm is null || _scroll is null) return;
-        UpdateStickyPrompt();
+        RefreshStickyPromptIfMoved(_scroll);
         // 状态只有一个写者：挂上 TranscriptAutoScroll 后由它的 StateChanged 投影（三态比几何更准，
         // 也覆盖「内容变长但用户没动」的情形）。这里只在行为还没挂上（模板未就绪）时用几何兜底，
         // 避免两条路径对同一个 AtBottom 各写一次。
@@ -1272,6 +1272,22 @@ public partial class MainWindow : Window
     /// 粘性提示头：取「首个可见行之前的最后一条用户输入」，滚动到该提示本身时隐藏。
     /// 用已实现容器的位置推首个可见行，提示行本身不在视口里（长回合）也能显示。
     /// </summary>
+    private void RefreshStickyPromptIfMoved(ScrollViewer scroll)
+    {
+        if (!StickyGeometryChanged(scroll.Offset.Y, scroll.Extent.Height, scroll.Viewport.Height,
+                _stickyOffset, _stickyExtent, _stickyViewport)) return;
+        UpdateStickyPrompt();
+    }
+
+    internal static bool StickyGeometryChanged(double offset, double extent, double viewport,
+        double lastOffset, double lastExtent, double lastViewport) =>
+        AxisChanged(offset, lastOffset) || AxisChanged(extent, lastExtent) || AxisChanged(viewport, lastViewport);
+
+    private static bool AxisChanged(double current, double last) =>
+        double.IsNaN(current) || double.IsNaN(last)
+            ? !(double.IsNaN(current) && double.IsNaN(last))
+            : Math.Abs(current - last) > 0.5;
+
     private void UpdateStickyPrompt()
     {
         if (_vm is null || _scroll is null || TranscriptList is null) return;
@@ -1280,23 +1296,39 @@ public partial class MainWindow : Window
             StickyPrompt.IsVisible = false;
             return;
         }
+        var scroll = _scroll;
+        _stickyOffset = scroll.Offset.Y;
+        _stickyExtent = scroll.Extent.Height;
+        _stickyViewport = scroll.Viewport.Height;
+        _stickyUpdatesForTest++;
 
         var firstIndex = int.MaxValue;
         var firstY = 0d;
-        // 行数上限 400+：先建一次下标表，避免每个 presenter 各做一次 IndexOf（O(行数²)）。
-        _stickyRowIndex.Clear();
-        for (var i = 0; i < rows.Count; i++)
-            if (rows[i] is TranscriptRow row) _stickyRowIndex[row] = i;
-        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        if (TranscriptPanel is { } panel)
         {
-            if (presenter.DataContext is not TranscriptRow row) continue;
-            if (!_stickyRowIndex.TryGetValue(row, out var index)) continue;
-            var point = presenter.TranslatePoint(default, _scroll);
-            if (point is null || point.Value.Y + presenter.Bounds.Height <= 1) continue;
-            if (index < firstIndex)
+            foreach (var (index, _, container) in panel.RealizedRowSnapshot)
             {
-                firstIndex = index;
+                if (index < 0 || index >= rows.Count) continue;
+                var point = container.TranslatePoint(default, scroll);
+                if (point is null || point.Value.Y + container.Bounds.Height <= 1) continue;
+                if (index < firstIndex)
+                {
+                    firstIndex = index;
+                    firstY = point.Value.Y;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (TranscriptList.ContainerFromIndex(i) is not Control container) continue;
+                if (!container.IsEffectivelyVisible) continue;
+                var point = container.TranslatePoint(default, scroll);
+                if (point is null || point.Value.Y + container.Bounds.Height <= 1) continue;
+                firstIndex = i;
                 firstY = point.Value.Y;
+                break;
             }
         }
         if (firstIndex == int.MaxValue)
@@ -1331,10 +1363,37 @@ public partial class MainWindow : Window
 
     private static string StickyText(UserRow row)
     {
-        var lines = row.Text.Replace("\r", "").Split('\n');
-        var head = string.Join(" ", lines.Take(2).Select(x => x.Trim()).Where(x => x.Length > 0));
+        var text = row.Text;
+        if (text.Length == 0) return "";
+        var sb = new System.Text.StringBuilder(64);
+        var pos = 0;
+        for (var lineNo = 0; lineNo < 2 && pos <= text.Length; lineNo++)
+        {
+            var end = text.IndexOf('\n', pos);
+            if (end < 0) end = text.Length;
+            var span = text.AsSpan(pos, end - pos);
+            if (span.Length > 0 && span[^1] == '\r') span = span[..^1];
+            if (span.IndexOf('\r') >= 0)
+                AppendStickyPart(sb, span.ToString().Replace("\r", "").AsSpan());
+            else
+                AppendStickyPart(sb, span);
+            if (end >= text.Length || sb.Length > 160) break;
+            pos = end + 1;
+        }
+        var head = sb.ToString();
         return head.Length > 160 ? head[..160] + "…" : head;
     }
+
+    private static void AppendStickyPart(System.Text.StringBuilder sb, ReadOnlySpan<char> span)
+    {
+        var trimmed = span.Trim();
+        if (trimmed.IsEmpty || sb.Length > 160) return;
+        if (sb.Length > 0) sb.Append(' ');
+        var room = 161 - sb.Length;
+        sb.Append(trimmed.Length <= room ? trimmed : trimmed[..room]);
+    }
+
+    internal static string StickyTextForTest(UserRow row) => StickyText(row);
 
     /// <summary>
     /// 跟随行为的三态迁移投影给 VM：只有 browsing 算松开钉底（ChatACP <c>stickToBottom</c>），

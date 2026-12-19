@@ -926,15 +926,18 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             if (read is null) return false;
             // 读取期间会话切换 / 预算裁剪推进了游标：这一页已经过期，丢弃后从新游标重读。
             if (!ReferenceEquals(runtime.Transcript, log) || runtime.TranscriptCursor != cursor) return false;
-            var page = ApplyEarlierPage(runtime, read, SessionRuntime.HistoryRevealStep, true, fetchMs);
+            var page = ApplyEarlierPage(runtime, read, SessionRuntime.HistoryRevealStep, false, fetchMs);
             PrefetchEarlierPage(runtime);
             if (page.Count == 0) return false;
             if ((requireActive && !ReferenceEquals(runtime, _host.ActiveSession)) || runtime.Replaying)
             {
                 // 会话已切走 / 回放重开：源文件没有被消费，释放这一页即可，下次从同一游标重读。
-                runtime.DiscardRevealed(page);
+                foreach (var row in page) row.Dispose();
                 return false;
             }
+            // 展开预算：超出硬上限时先把更早页滑动窗口之外、靠近尾部的一页交回 DiscardRevealed。
+            runtime.TrimRevealedTailForIncoming(page);
+            runtime.ReserveRevealed(page);
             // 翻出的是比现有行更早的历史：读取时已经分好负数到达序号。
             runtime.SuppressRowEvents = true;
             try
@@ -945,6 +948,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             {
                 runtime.SuppressRowEvents = false;
             }
+            runtime.EnforceRevealedRowLimit();
             runtime.RowWindowStart = 0;
             // 用户点「显示更早」翻出的历史同样钉住窗口头：下一条输入不能把它重新折回
             // （R4；按 ChatACP 语义默认窗口会在下一条输入时重算，这里是有意差异）。

@@ -33,11 +33,15 @@ public partial class MainWindow : Window
 {
     private ScrollViewer? _scroll;
 
-    /// <summary>粘性提示头的行下标查表：滚动事件里每个 presenter 都要 row→index，复用同一张表。</summary>
-    private readonly Dictionary<TranscriptRow, int> _stickyRowIndex = new();
+    /// <summary>粘性提示节流：滚动事件大量重复时只有偏移 / 视口 / extent 变化才重算。</summary>
+    private double _stickyOffset = double.NaN;
+    private double _stickyExtent = double.NaN;
+    private double _stickyViewport = double.NaN;
+    private int _stickyUpdatesForTest;
+    internal int StickyUpdatesForTest => _stickyUpdatesForTest;
 
     // ── 会话流滚动锚定：用户改折叠 / 补历史时，把正在读的那一行钉在视口原位 ──
-    private readonly List<(TranscriptRow Row, double Top)> _anchorRows = [];
+    private readonly List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)> _anchorRows = [];
     private readonly DispatcherTimer _anchorTimer;
     /// <summary>左栏底部内存读数：5 s 刷新一次。</summary>
     private readonly DispatcherTimer _memoryReadoutTimer;
@@ -53,6 +57,8 @@ public partial class MainWindow : Window
     private TranscriptRow? _anchorPrimary;
     /// <summary>被点行在视口里的初始顶边；点击时未实现则为 NaN。</summary>
     private double _anchorPrimaryTop = double.NaN;
+    /// <summary>锚定窗口缓存主行 presenter，失效时才重查（避免每 16 ms 全树扫描）。</summary>
+    private ContentPresenter? _anchorPrimaryPresenter;
     /// <summary>锚点目标偏移。瞬时 extent 把偏移夹走时保留目标，extent 恢复后补写。</summary>
     private double _anchorTarget;
     private bool _anchorTargetPending;

@@ -358,6 +358,102 @@ public sealed class TranscriptRevealTests
         }
     }
 
+    [Fact]
+    public async Task TenConsecutiveReveals_StayWithinRevealedBudget()
+    {
+        var texts = Enumerable.Range(0, 5000).Select(i => Line($"t{i:D4}-{new string('z', 24)}")).ToList();
+        using var fixture = new Fixture(texts);
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher()) { LocalId = "reveal-10", Session = null! };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = log;
+            runtime.TranscriptCursor = log.Length;
+
+            for (var page = 0; page < 10; page++)
+            {
+                await stream.LoadEarlierCommand.ExecuteAsync(null);
+                Assert.True(runtime.Rows.Count <= SessionRuntime.MaxRows + SessionRuntime.MaxRevealedRows,
+                    $"page {page}: rows={runtime.Rows.Count} exceeds cap");
+                Assert.True(runtime.RevealedRows <= SessionRuntime.MaxRevealedRows,
+                    $"page {page}: revealed={runtime.RevealedRows} exceeds cap");
+            }
+            Assert.Equal(10 * SessionRuntime.HistoryRevealStep, runtime.Rows.Count);
+            Assert.Equal(10 * SessionRuntime.HistoryRevealStep, runtime.RevealedRows);
+            Assert.Equal(SessionRuntime.MaxRows + runtime.RevealedRows, runtime.RowLimitForTest);
+            Assert.True(runtime.RowLimitForTest <= SessionRuntime.MaxRows + SessionRuntime.MaxRevealedRows);
+            Assert.True(runtime.HasTranscriptEarlier);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = null;
+        }
+    }
+
+    [Fact]
+    public async Task RevealBeyondCap_SlidesRevealedWindow_AndStaysBounded()
+    {
+        var texts = Enumerable.Range(0, 8400).Select(i => $"l{i:D5}-{new string('s', 40)}").ToList();
+        using var fixture = new Fixture(texts.Select(Line).ToList());
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher()) { LocalId = "reveal-cap", Session = null! };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = log;
+            runtime.TranscriptCursor = log.Length;
+
+            for (var page = 0; page < 20; page++)
+            {
+                await stream.LoadEarlierCommand.ExecuteAsync(null);
+                Assert.Equal((page + 1) * SessionRuntime.HistoryRevealStep, runtime.Rows.Count);
+                Assert.True(runtime.Rows.Count <= SessionRuntime.MaxRows + SessionRuntime.MaxRevealedRows);
+            }
+            Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.RevealedRows);
+            Assert.Equal(0, runtime.TrimmedRows);
+
+            await stream.LoadEarlierCommand.ExecuteAsync(null);
+            Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.RevealedRows);
+            Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.Rows.Count);
+            Assert.Equal(SessionRuntime.HistoryRevealStep, runtime.TrimmedRows);
+            Assert.Equal(0, runtime.TranscriptCursor);
+            Assert.False(runtime.HasTranscriptEarlier);
+            Assert.Equal(texts[0], ((AssistantRow)runtime.Rows[0]).Text);
+            Assert.Equal(texts[7999], ((AssistantRow)runtime.Rows[^1]).Text);
+            Assert.Equal(0, stream.HiddenEarlierCount);
+            Assert.Equal("显示更早的消息", stream.LoadEarlierText);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = null;
+        }
+    }
+
+    [Fact]
+    public void ReserveRevealed_ClampsAtHardCap()
+    {
+        var runtime = new SessionRuntime(new SynchronousUiDispatcher()) { LocalId = "reveal-reserve", Session = null! };
+        var page = Enumerable.Range(0, SessionRuntime.HistoryRevealStep)
+            .Select(_ => (TranscriptRow)new AssistantRow("x")).ToList();
+
+        for (var i = 0; i < 21; i++) runtime.ReserveRevealed(page);
+
+        Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.RevealedRows);
+        Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.RevealedChars);
+        Assert.Equal(SessionRuntime.MaxRows + SessionRuntime.MaxRevealedRows, runtime.RowLimitForTest);
+    }
+
     private static GrokUpdate Update(string text) => new(
         GrokUpdateKind.AgentMessageChunk, "agent_message_chunk", null, text, null,
         Array.Empty<JsonObject>(), new JsonObject(), new JsonObject());
