@@ -45,7 +45,7 @@
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
       <Setter Property="Padding" Value="12,10" />
-      <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
+      <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowCard}" />
     </Style>
 
     <!-- 状态徽标 = 主题 `.pill` 家族：ok / error 两档只改边框与文字色。 -->
@@ -74,7 +74,7 @@
       <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
     </Style>
     <Style Selector="TextBlock.badgeText">
-      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
@@ -161,28 +161,28 @@
 
     <!-- ══════════ 操作行 ══════════ -->
     <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
-      <Button Classes="act primary" Content="启动" Margin="0,0,6,6" Command="{Binding StartCommand}" />
-      <Button Classes="act" Content="停止" Margin="0,0,6,6" Command="{Binding StopCommand}" />
-      <Button Classes="act" Content="更新订阅" Margin="0,0,6,6" Command="{Binding UpdateSubscriptionCommand}" />
-      <Button Classes="act" Content="下载核心" Margin="0,0,6,6" Command="{Binding DownloadCoreCommand}" />
-      <Button Classes="act" Content="刷新" Margin="0,0,6,6" Command="{Binding RefreshCommand}" />
+      <Button Classes="act primary" AutomationProperties.AutomationId="VpnStart" Content="启动" Margin="0,0,6,6" Command="{Binding StartCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnStop" Content="停止" Margin="0,0,6,6" Command="{Binding StopCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnUpdateSubscription" Content="更新订阅" Margin="0,0,6,6" Command="{Binding UpdateSubscriptionCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnDownloadCore" Content="下载核心" Margin="0,0,6,6" Command="{Binding DownloadCoreCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnRefresh" Content="刷新" Margin="0,0,6,6" Command="{Binding RefreshCommand}" />
     </WrapPanel>
 
     <!-- ══════════ 核心下载策略（B1-C / P2-9：地址 + 白名单 + SHA-256 写回 agents.json） ══════════ -->
     <StackPanel Grid.Row="3" Spacing="4" Margin="0,2,0,0">
-      <TextBox Classes="url"
+      <TextBox Classes="url" AutomationProperties.AutomationId="VpnSubscriptionUrl"
                Text="{Binding CoreUrl}"
                PlaceholderText="核心下载地址（mihomo.exe，https://…；主机须在 vpn.coreAllowedHosts 内，且需配置 vpn.coreSha256）" />
       <Grid ColumnDefinitions="*,2*" ColumnSpacing="6">
-        <TextBox Grid.Column="0" Classes="url"
+        <TextBox Grid.Column="0" Classes="url" AutomationProperties.AutomationId="VpnCoreAllowedHosts"
                  Text="{Binding CoreAllowedHostsText}"
                  PlaceholderText="vpn.coreAllowedHosts（逗号分隔）" />
-        <TextBox Grid.Column="1" Classes="url"
+        <TextBox Grid.Column="1" Classes="url" AutomationProperties.AutomationId="VpnCoreSha256"
                  Text="{Binding CoreSha256}"
                  PlaceholderText="vpn.coreSha256（64 位十六进制）" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-        <Button Grid.Column="0" Classes="act" Content="保存核心策略" Command="{Binding SaveCorePolicyCommand}" />
+        <Button Grid.Column="0" Classes="act" AutomationProperties.AutomationId="VpnSaveCorePolicy" Content="保存核心策略" Command="{Binding SaveCorePolicyCommand}" />
         <TextBlock Grid.Column="1" Classes="label" VerticalAlignment="Center"
                    Text="{Binding CorePolicyStatus}" TextTrimming="CharacterEllipsis" />
       </Grid>
@@ -205,7 +205,7 @@
                                ToolTip.Tip="{Binding Type}" />
                     <TextBlock Grid.Column="1" Classes="label" Text="{Binding Now}" Margin="0,0,8,0"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <ComboBox Grid.Column="2" Classes="pick"
+                    <ComboBox Grid.Column="2" Classes="pick" AutomationProperties.AutomationId="VpnMode"
                               ItemsSource="{Binding All}"
                               SelectedItem="{Binding Selected, Mode=TwoWay}" />
                   </Grid>
@@ -226,7 +226,7 @@
       <Grid RowDefinitions="Auto,*">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="label" Text="最近日志" />
-          <TextBlock Grid.Column="1" Classes="label" FontSize="10" Text="{Binding SubscriptionUpdatedAtText}" />
+          <TextBlock Grid.Column="1" Classes="label" FontSize="{DynamicResource CoaxFsBadge}" Text="{Binding SubscriptionUpdatedAtText}" />
         </Grid>
         <ScrollViewer Grid.Row="1" Margin="0,6,0,0" Height="130" VerticalScrollBarVisibility="Auto">
           <TextBlock Classes="mono" Foreground="{DynamicResource CoaxMuted}" TextWrapping="Wrap" Text="{Binding LogText}" />

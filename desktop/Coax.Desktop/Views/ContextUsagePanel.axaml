@@ -81,7 +81,7 @@
     </StackPanel>
     <!-- X-08：面板固定打开时提供复制入口（内容保持只读，不引入文本选择逻辑）。 -->
     <Border Classes="contextSep" />
-    <Button Classes="tool" Content="复制用量" HorizontalAlignment="Right" Margin="0,6,0,0"
+    <Button Classes="tool" AutomationProperties.AutomationId="ContextUsageCopy" Content="复制用量" HorizontalAlignment="Right" Margin="0,6,0,0"
             AutomationProperties.Name="复制用量"
             ToolTip.Tip="复制上下文用量到剪贴板"
             Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyContextUsageCommand}" />

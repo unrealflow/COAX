@@ -22,11 +22,11 @@
           <TextBlock Classes="fieldDesc" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </StackPanel>
-      <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="{Binding ViewToggleTip}"
+      <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmViewToggle" ToolTip.Tip="{Binding ViewToggleTip}"
               Command="{Binding ToggleViewCommand}">
         <ctl:CoaxIcon Data="{Binding IsTreeView, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolderTree|IconFiles}" />
       </Button>
-      <Button Grid.Column="2" x:Name="ScmMoreButton" Classes="iconBtn" ToolTip.Tip="更多 Git 操作">
+      <Button Grid.Column="2" x:Name="ScmMoreButton" AutomationProperties.AutomationId="ScmMore" Classes="iconBtn" ToolTip.Tip="更多 Git 操作">
         <ctl:CoaxIcon Data="{StaticResource IconEllipsis}" />
         <Button.Flyout>
           <MenuFlyout Placement="BottomEdgeAlignedRight">
@@ -100,7 +100,7 @@
           </MenuFlyout>
         </Button.Flyout>
       </Button>
-      <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="刷新变更列表"
+      <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="ScmRefresh" ToolTip.Tip="刷新变更列表"
               Command="{Binding RefreshCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
       </Button>
@@ -109,14 +109,14 @@
     <!-- 提交说明（VS Code 的 SCM 输入框）：Ctrl+Enter 提交已暂存的更改。 -->
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}"
           Margin="0,0,0,6">
-      <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" Text="{Binding CommitMessage}"
+      <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" AutomationProperties.AutomationId="ScmCommitBox" Text="{Binding CommitMessage}"
                PlaceholderText="提交说明（Ctrl+Enter 提交）" AcceptsReturn="True"
                TextWrapping="Wrap" MaxHeight="72" KeyDown="OnCommitKeyDown" />
-      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" ToolTip.Tip="用 AI 起草提交说明（现有 ACP 会话）"
+      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommitDraft" ToolTip.Tip="用 AI 起草提交说明（现有 ACP 会话）"
               VerticalAlignment="Top" Command="{Binding DraftCommitMessageCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconSparkles}" />
       </Button>
-      <Button Grid.Column="2" Classes="iconBtn scmCommitBtn" ToolTip.Tip="提交已暂存的更改"
+      <Button Grid.Column="2" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommit" ToolTip.Tip="提交已暂存的更改"
               VerticalAlignment="Top" Command="{Binding CommitCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconCheck}" />
       </Button>
@@ -128,7 +128,7 @@
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitFailureText}"
                    TextWrapping="Wrap" MaxHeight="120" />
-        <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起"
+        <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmPromptCollapse" ToolTip.Tip="收起"
                 VerticalAlignment="Top" Command="{Binding DismissCommitFailureCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconX}" />
         </Button>
@@ -145,18 +145,18 @@
         <TextBlock Classes="fieldDesc" Text="{Binding PromptHint}" TextWrapping="Wrap" />
         <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding PromptHasText}">
           <TextBlock Classes="fieldDesc" Text="{Binding PromptTextLabel}" />
-          <TextBox Classes="field" Text="{Binding PromptText}" />
+          <TextBox Classes="field" AutomationProperties.AutomationId="ScmPromptText" Text="{Binding PromptText}" />
         </StackPanel>
         <StackPanel Spacing="{StaticResource CoaxSpace2xs}" IsVisible="{Binding PromptHasSecond}">
           <TextBlock Classes="fieldDesc" Text="{Binding PromptSecondLabel}" />
-          <TextBox Classes="field" Text="{Binding PromptSecondText}" />
+          <TextBox Classes="field" AutomationProperties.AutomationId="ScmPromptSecondText" Text="{Binding PromptSecondText}" />
         </StackPanel>
-        <ComboBox IsVisible="{Binding PromptHasOptions}" IsEnabled="{Binding !PromptLoading}"
+        <ComboBox AutomationProperties.AutomationId="ScmPromptOptions" IsVisible="{Binding PromptHasOptions}" IsEnabled="{Binding !PromptLoading}"
                   HorizontalAlignment="Stretch"
                   ItemsSource="{Binding PromptOptions}" SelectedItem="{Binding PromptSelection}" />
         <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" HorizontalAlignment="Right">
-          <Button Classes="miniBtn" Content="取消" Command="{Binding PromptCancelCommand}" />
-          <Button Classes="miniBtn create" Content="{Binding PromptAcceptText}"
+          <Button Classes="miniBtn" AutomationProperties.AutomationId="ScmPromptCancel" Content="取消" Command="{Binding PromptCancelCommand}" />
+          <Button Classes="miniBtn create" AutomationProperties.AutomationId="ScmPromptAccept" Content="{Binding PromptAcceptText}"
                   IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
         </StackPanel>
       </StackPanel>
@@ -169,7 +169,7 @@
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitGraphTitle}"
                      VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起提交图"
+          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmGraphCollapse" ToolTip.Tip="收起提交图"
                   Command="{Binding CloseCommitGraphCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
@@ -195,7 +195,7 @@
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="fieldDesc" Text="Git 输出" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="收起输出"
+          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmOutputCollapse" ToolTip.Tip="收起输出"
                   Command="{Binding ShowGitOutputCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
@@ -217,7 +217,7 @@
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="svc:ChangeEntry">
-              <Button Classes="ftRow" ToolTip.Tip="{Binding Path}"
+              <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm:{0}'}" ToolTip.Tip="{Binding Path}"
                       Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                       CommandParameter="{Binding}">
                 <Button.ContextFlyout>
@@ -266,7 +266,7 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:SourceControlNode">
               <Panel>
-                <Button Classes="ftRow dir" IsVisible="{Binding IsFolder}"
+                <Button Classes="ftRow dir" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm:{0}'}" IsVisible="{Binding IsFolder}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
                         CommandParameter="{Binding}">
@@ -281,7 +281,7 @@
                                VerticalAlignment="Center" />
                   </Grid>
                 </Button>
-                <Button Classes="ftRow" IsVisible="{Binding !IsFolder}"
+                <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm:{0}'}" IsVisible="{Binding !IsFolder}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                         CommandParameter="{Binding Entry}">

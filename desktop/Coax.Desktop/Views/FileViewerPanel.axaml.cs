@@ -68,7 +68,12 @@ public partial class FileViewerPanel : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollActiveTabIntoView();
+    private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        ScrollActiveTabIntoView();
+        // X-10：页签行是动态生成的交互控件，集合变化后补一次可读名。
+        Dispatcher.UIThread.Post(() => AccessibilityNames.Apply(this), DispatcherPriority.Background);
+    }
 
     private void OnViewerPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

@@ -499,6 +499,44 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent62.A:X2}{accent62.R:X2}{accent62.G:X2}{accent62.B:X2}");
 
 
+        // X-09：自定义类 :focus-visible 描边（与 optionBtn 同源，不叠加 BoxShadow）。
+        B("CoaxFocusVisibleBrush", Accent);
+
+        // X-12：浮层 / 卡片 / 输入壳阴影、遮罩、文件类型色与特殊前景统一走语义资源。
+        res["CoaxShadowPop"] = BoxShadows.Parse(
+            "inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d");
+        res["CoaxShadowPopSoft"] = BoxShadows.Parse(
+            "inset 0 1 0 0 #0FFFFFFF, 0 4 12 0 #2E000000, 0 16 40 0 #3D000000");
+        res["CoaxShadowCard"] = BoxShadows.Parse("0 1 2 #00000022, 0 4 16 #00000014");
+        res["CoaxShadowCardAlt"] = BoxShadows.Parse("0 1 2 #0000001f, 0 4 16 #00000014");
+        res["CoaxShadowBtn"] = BoxShadows.Parse("0 1 3 #00000040");
+        res["CoaxShadowComposer"] = BoxShadows.Parse(
+            "inset 0 1 0 0 #14FFFFFF, 0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000");
+        res["CoaxShadowPopPlain"] = BoxShadows.Parse("0 4 12 #0000002e, 0 16 40 #0000003d");
+        res["CoaxShadowToast"] = BoxShadows.Parse("0 4 16 #00000047");
+        res["CoaxShadowToastSm"] = BoxShadows.Parse("0 4 14 #00000047");
+        res["CoaxShadowUp"] = BoxShadows.Parse("0 -6 16 #0000001f");
+        res["CoaxShadowRail"] = BoxShadows.Parse("0 0 0 1 #4D000000, 8 0 24 0 #59000000");
+        res["CoaxShadowQuick"] = BoxShadows.Parse("0 12 40 #00000055");
+        res["CoaxOkHalo"] = BoxShadows.Parse("0 0 0 3 #2E00A44A");
+
+        // 遮罩保留 alpha，不按页面底色预混（落点随壁纸 / 内容变化）。
+        B("CoaxScrim40", Color.Parse("#66000000"));
+        B("CoaxScrim55", Color.Parse("#00000055"));
+        B("CoaxScrimB0", Color.Parse("#000000B0"));
+        B("CoaxScrimAA", Color.Parse("#AA000000"));
+
+        // 文件类型图标色收拢到一处：Scoped.Sidebar 与 Scoped.Details 共用同一组资源。
+        B("CoaxFtCode", Color.Parse("#FFD19A5B"));
+        B("CoaxFtCfg", Color.Parse("#FF8FBC8F"));
+        B("CoaxFtScript", Color.Parse("#FF9F80C9"));
+        B("CoaxFtDoc", Color.Parse("#FF7DA8DF"));
+        B("CoaxFtImg", Color.Parse("#FF87B98A"));
+        B("CoaxFtProj", Color.Parse("#FFC586C0"));
+
+        B("CoaxCapCloseHover", Color.Parse("#E81123"));
+        B("CoaxAvatarFg", Color.Parse("#FFFFFFFF"));
+
         // ── Semi.Avalonia 主题层（12.1.0.2）──
         // 键名与类型对齐 Semi 的 Tokens/Palette/Dark.axaml：SemiColor* 全是 SolidColorBrush，
         // 控件模板的 Background / BorderBrush / Foreground 直接消费，写成 Color 会类型不匹配。

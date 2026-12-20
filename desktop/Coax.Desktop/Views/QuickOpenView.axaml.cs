@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -61,6 +62,8 @@ public partial class QuickOpenView : UserControl
         Dispatcher.UIThread.Post(() =>
         {
             if (Vm?.IsOpen == true) ResultsList.SelectedIndex = Vm.SelectedIndex;
+            // X-10：结果行是动态生成的，重置后补一次可读名。
+            AccessibilityNames.Apply(ResultsList);
         }, DispatcherPriority.Background);
     }
 

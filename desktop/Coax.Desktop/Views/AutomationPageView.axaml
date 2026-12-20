@@ -172,7 +172,7 @@
               <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Data="{StaticResource IconZap}" />
             </Border>
-            <TextBlock Text="{Binding EmptyTitle}" FontSize="13" FontWeight="SemiBold"
+            <TextBlock Text="{Binding EmptyTitle}" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
             <TextBlock Text="{Binding EmptyHint}" Classes="pageSub" HorizontalAlignment="Center" />
             <Button Classes="tool primary" Content="新建自动化任务" HorizontalAlignment="Center"
@@ -192,7 +192,7 @@
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="11"
+              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="{DynamicResource CoaxFsCaption}"
                          Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
                          IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
               <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
@@ -300,7 +300,7 @@
                    脚本失败时把日志路径交给原会话，自动修 1 轮，再跑一次只复检。 -->
               <StackPanel IsVisible="{Binding ShowTurnValidation}" Margin="0,12,0,0">
                 <CheckBox Content="脚本失败时把日志发回原会话并自动修复 1 轮"
-                          IsChecked="{Binding DraftRunAgent}" FontSize="12" />
+                          IsChecked="{Binding DraftRunAgent}" FontSize="{DynamicResource CoaxFsChrome}" />
                 <TextBlock Classes="fieldLabel" Text="修复提示词（留空 = 内置模板，可用 {logPath} / {exitCode}）"
                            Margin="0,8,0,5" IsVisible="{Binding DraftRunAgent}" />
                 <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
@@ -316,7 +316,7 @@
                    卡片正文换成 agent 的结论。仅定时作业可见（turn 作业正文本来就是 Primary 输出）。 -->
               <StackPanel IsVisible="{Binding ShowAgentSegment}" Margin="0,12,0,0">
                 <CheckBox Content="脚本跑完后交给 agent 分析日志" IsChecked="{Binding DraftRunAgent}"
-                          FontSize="12" />
+                          FontSize="{DynamicResource CoaxFsChrome}" />
                 <TextBlock Classes="fieldLabel" Text="agent 提示词" Margin="0,8,0,5"
                            IsVisible="{Binding DraftRunAgent}" />
                 <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
@@ -331,9 +331,9 @@
                        PlaceholderText="渠道名，逗号分隔；空 = 不推送；* 或 @all = 全部启用渠道" />
 
               <CheckBox Content="到点直接续到当前空闲会话" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
-                        FontSize="12" IsVisible="{Binding ShowCronOptions}" />
+                        FontSize="{DynamicResource CoaxFsChrome}" IsVisible="{Binding ShowCronOptions}" />
               <CheckBox Content="创建后立即开启" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
-                        FontSize="12" />
+                        FontSize="{DynamicResource CoaxFsChrome}" />
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
@@ -342,7 +342,7 @@
 
     <!-- ── 提醒 / 验证 / git 快照抽屉（当前工作区）── -->
     <Border Grid.Row="1" Grid.RowSpan="2" IsVisible="{Binding ToolsOpen}" ZIndex="10"
-            Background="#AA000000" Padding="28,16">
+            Background="{DynamicResource CoaxScrimAA}" Padding="28,16">
       <Border MaxWidth="760" HorizontalAlignment="Right" VerticalAlignment="Stretch"
               Background="{DynamicResource CoaxPanel}" BorderBrush="{DynamicResource CoaxLine}"
               BorderThickness="1" CornerRadius="{StaticResource CoaxRadiusLg}" Padding="14,12">

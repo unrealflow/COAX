@@ -44,10 +44,16 @@ public static class CoaxFonts
         var chat = TextScale.Point(spec.Chat);
         var thought = TextScale.Point(spec.Thought);
         var mono = TextScale.Point(spec.Mono);
+        var chrome = TextScale.Point(spec.Chrome);
         res["CoaxFsChat"] = chat;
         res["CoaxFsInput"] = TextScale.Point(spec.Input);
-        res["CoaxFsChrome"] = TextScale.Point(spec.Chrome);
+        res["CoaxFsChrome"] = chrome;
         res["CoaxFsMono"] = mono;
+        // X-11：小字号与徽标专用令牌（随界面 / 等宽字号缩放，并设可读下限）。
+        res["CoaxFsBadge"] = Math.Round(Math.Max(10, chrome * 0.83), 1);
+        res["CoaxFsCaption"] = Math.Round(Math.Max(11, chrome * 0.92), 1);
+        res["CoaxFsMonoSmall"] = Math.Round(Math.Max(10.5, mono * 0.88), 1);
+        res["CoaxFsBrand"] = TextScale.Point(26);
         // 派生档位跟着主字号缩放：行高 1.6 / 思考 1.55 / 代码与行内 0.87–0.92em /
         // 标题 1.31·1.15·1.04em（ChatACP 的 `.md-body` 用 em 相对正文，代码块上与代码区字号联动）。
         res["CoaxFsChatLine"] = Math.Round(chat * 1.6, 1);

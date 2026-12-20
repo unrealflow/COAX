@@ -144,7 +144,7 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="5" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowPop}" />
     <!-- 进场动效：nx next.css:355 `.header-menu-pop{animation:nx-pop-in .14s}` + `@keyframes nx-pop-in{from{opacity:0;transform:translateY(4px) scale(.98)}}`（nx 的缓动是 CSS 自定义属性，名字里带双连字符，
          XML 注释里写不得，按值写就是 cubic-bezier(.16,1,.3,1)）。Avalonia 12 的关键帧
          动画器集是 internal：`RenderTransform`（属性类型 `ITransform`）查不到动画器，
@@ -265,7 +265,7 @@
        脊柱行尾部的折叠箭头。 -->
 
   <Style Selector="TextBlock.toolKind">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -388,7 +388,7 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="12,10" />
     <Setter Property="Margin" Value="12,2" />
-    <Setter Property="BoxShadow" Value="0 1 2 #00000022, 0 4 16 #00000014" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowCard}" />
   </Style>
   <Style Selector="Button.optionBtn">
     <!-- nx `.option-btn{padding:0 12px;height:26px;border-radius:radius-btn(14);border-color:fg 16%}`。 -->
@@ -461,7 +461,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowPop}" />
     <!-- 进场动效：nx next.css:3540 `.workers-app .ch-menu{animation:nx-pop-in .14s}` + `@keyframes nx-pop-in{from{opacity:0;transform:translateY(4px) scale(.98)}}`（nx 的缓动是 CSS 自定义属性，名字里带双连字符，
          XML 注释里写不得，按值写就是 cubic-bezier(.16,1,.3,1)）。Avalonia 12 的关键帧
          动画器集是 internal：`RenderTransform`（属性类型 `ITransform`）查不到动画器，
@@ -558,7 +558,7 @@
 <Style Selector="Border.navBrandDot.isOk">
   <Setter Property="Background" Value="{DynamicResource CoaxOk}" />
   <!-- nx `box-shadow:0 0 0 3px ok 18%`：Border 没有 box-shadow，用 3 半径的圆环近似。 -->
-  <Setter Property="BoxShadow" Value="0 0 0 3 #2E00A44A" />
+  <Setter Property="BoxShadow" Value="{DynamicResource CoaxOkHalo}" />
 </Style>
   <!-- `.top-btn.primary`：100% 宽 / 32 高 / accent 底 / 13px 500（参考实测高 32）。
        圆角取 12（2026-12-10 由 999 收方，和 suggestion chip 同档）。 -->
@@ -597,7 +597,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxPanel92}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 0 #2E000000, 0 16 40 0 #3D000000" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowPopSoft}" />
     <!-- 进场动效：nx next.css:614 `.nav-popover{animation:nx-pop-in .14s}` + `@keyframes nx-pop-in{from{opacity:0;transform:translateY(4px) scale(.98)}}`（nx 的缓动是 CSS 自定义属性，名字里带双连字符，
          XML 注释里写不得，按值写就是 cubic-bezier(.16,1,.3,1)）。Avalonia 12 的关键帧
          动画器集是 internal：`RenderTransform`（属性类型 `ITransform`）查不到动画器，
@@ -861,7 +861,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg18}" />
   </Style>
   <Style Selector="Border.fileBadge TextBlock">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -921,7 +921,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine88}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 #0000002e, 0 16 40 #0000003d" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowPop}" />
     <Setter Property="Padding" Value="18" />
     <!-- 进场动效：nx next.css:772 `.modal-card{animation:nx-modal-in .2s}` + `@keyframes nx-modal-in{from{opacity:0;transform:translateY(6px) scale(.97)}}`（nx 的缓动是 CSS 自定义属性，名字里带双连字符，
          XML 注释里写不得，按值写就是 cubic-bezier(.16,1,.3,1)）。Avalonia 12 的关键帧
@@ -1051,7 +1051,7 @@
     <Setter Property="Padding" Value="10,2" />
   </Style>
   <Style Selector="TextBlock.mdJsonTitle">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.4" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -1068,7 +1068,7 @@
   <Style Selector="TextBlock.mdCodeLang">
     <!-- nx `.code-lang{font-size:.78em;font-weight:600;opacity:.6;text-transform:uppercase;
          letter-spacing:.04em}`（.78em 相对正文 13px ≈ 10.1px）。 -->
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.4" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -1320,7 +1320,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxPanel92}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="BoxShadow" Value="0 4 16 #00000047" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowToast}" />
     <Setter Property="MaxWidth" Value="260" />
   </Style>
   <Style Selector="Border.toastItem TextBlock">
@@ -1372,7 +1372,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxPanel92}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0FFFFFFF, 0 4 12 0 #2E000000, 0 16 40 0 #3D000000" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowPopSoft}" />
     <Setter Property="Opacity" Value="0" />
     <Setter Property="RenderTransform" Value="translate(0px,4px) scale(0.98)" />
     <Setter Property="Transitions">
@@ -1619,7 +1619,7 @@
   <!-- `.config-label`：10px、uppercase、letter-spacing .05em、opacity .5。
        `.config-input`：height 28、font-size 11、padding 0 8、底 panel-alt、边 line 90%、radius 8。 -->
   <Style Selector="TextBlock.configLabel">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="0.5" />
     <Setter Property="Opacity" Value="0.5" />
     <Setter Property="Margin" Value="0,0,0,2" />
@@ -1738,7 +1738,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxCardBorder}" />
   </Style>
   <Style Selector="TextBlock.diffSplitMark">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -1748,7 +1748,7 @@
   </Style>
   <Style Selector="TextBlock.diffGutter">
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="HorizontalAlignment" Value="Right" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -1873,7 +1873,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.pill TextBlock">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMicroFg}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
@@ -1906,9 +1906,9 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.avatar TextBlock">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Bold" />
-    <Setter Property="Foreground" Value="#FFFFFFFF" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAvatarFg}" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
@@ -1952,48 +1952,69 @@
   <Style Selector="SelectableTextBlock">
     <Setter Property="SelectionBrush" Value="{DynamicResource CoaxTextSelection}" />
   </Style>
+  <!-- X-13：旋转图标原先用局部 IsVisible 绑定，局部值压过样式；改由 .spin 类驱动可见性，
+       便于下方 noMotion 规则把循环体整体隐藏。 -->
+  <Style Selector="ctl|CoaxIcon.status.run">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.status.run.spin">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.compactionSpin">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.compactionSpin.spin">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
   <!-- 动效关闭（系统「显示动画」关 / 设置里「界面动效」关）：过渡不播放，直接落终态（G5）。 -->
-  <Style Selector="Window.noMotion Border.overlayCard">
+  <Style Selector=".noMotion Border.overlayCard">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
-  <Style Selector="Window.noMotion Border.menuPop">
+  <Style Selector=".noMotion Border.menuPop">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
-  <Style Selector="Window.noMotion Border.toastItem">
+  <Style Selector=".noMotion Border.toastItem">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
   <!-- G5：动效关闭时，装饰性无限循环（辉光 / 环 / 心跳 / 脉冲 / 旋转）一律隐藏。
        Avalonia 12 的动画挂在 Style.Animations 上，样式层无法撤销正在跑的动画，因此按「隐藏循环体、
        用静态标记顶上」落终态；静态标记默认隐藏，只在 noMotion 下显示。 -->
-  <Style Selector="Window.noMotion Ellipse.emptyMarkGlow">
+  <Style Selector=".noMotion Ellipse.emptyMarkGlow">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion Ellipse.emptyMarkRing">
+  <Style Selector=".noMotion Ellipse.emptyMarkRing">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion ctl|CoaxIcon.emptyMarkGlyph">
+  <Style Selector=".noMotion ctl|CoaxIcon.emptyMarkGlyph">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion Ellipse.emptyGlow">
+  <Style Selector=".noMotion Ellipse.emptyGlow">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion Ellipse.emptyRing">
+  <Style Selector=".noMotion Ellipse.emptyRing">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion ctl|CoaxIcon.brandMark">
+  <Style Selector=".noMotion ctl|CoaxIcon.brandMark">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion ctl|CoaxIcon.spin">
+  <Style Selector=".noMotion ctl|CoaxIcon.spin">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion Border.statusHalo">
+  <Style Selector=".noMotion Border.statusHalo">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion Border.bead.running ctl|CoaxIcon">
+  <Style Selector=".noMotion Border.bead.running ctl|CoaxIcon">
     <Setter Property="IsVisible" Value="False" />
   </Style>
-  <Style Selector="Window.noMotion ctl|CoaxIcon.stillMark">
+  <Style Selector=".noMotion ctl|CoaxIcon.stillMark">
     <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <!-- 复合选择器与基样式同特异度，排在基样式之后才能压住 .spin 的显示。 -->
+  <Style Selector=".noMotion ctl|CoaxIcon.status.run.spin">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector=".noMotion ctl|CoaxIcon.compactionSpin.spin">
+    <Setter Property="IsVisible" Value="False" />
   </Style>
 
   <!-- 自动化运行事件行（会话流内，对齐 ChatACP .validation-event）：
@@ -2019,6 +2040,17 @@
   <Style Selector="TextBlock.automationEventText">
     <Setter Property="FontSize" Value="11.5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <!-- X-09：自定义按钮焦点环：模板描边代替全局装饰层（与 optionBtn 同源，不叠加 BoxShadow）。 -->
+  <Style Selector="Button.iconBtn">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.iconBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <!-- X-13：浮层过渡纳入 noMotion（菜单浮层名单见上方）。 -->
+  <Style Selector=".noMotion Border.contextPopover">
+    <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
 </Styles>
 

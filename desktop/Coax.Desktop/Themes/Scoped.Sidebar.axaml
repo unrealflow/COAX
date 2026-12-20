@@ -11,14 +11,14 @@
   </Style>
   <Style Selector="TextBlock.brandSubtitle">
     <!-- nx `.brand-text .subtitle{font-size:10px;letter-spacing:.06em}`。 -->
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="0.6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
     <!-- 同上：10×1.15 = 11.5。 -->
     <Setter Property="LineHeight" Value="11.5" />
   </Style>
   <Style Selector="TextBlock.agentLabel">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="LetterSpacing" Value="0.5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -68,7 +68,7 @@
   </Style>
   <Style Selector="Border.railRunBadge > TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource CoaxBg}" />
-    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -114,7 +114,7 @@
   </Style>
   <Style Selector="Border.leftRail.overlay">
     <Setter Property="Background" Value="{DynamicResource CoaxNavOverlayBg}" />
-    <Setter Property="BoxShadow" Value="0 0 0 1 #4D000000, 8 0 24 0 #59000000" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowRail}" />
   </Style>
   <Style Selector="Button.railBtn">
     <Setter Property="Width" Value="34" />
@@ -219,22 +219,22 @@
     <Setter Property="MaxWidth" Value="380" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
-    <Setter Property="Foreground" Value="#FFD19A5B" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtCode}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoCfg">
-    <Setter Property="Foreground" Value="#FF8FBC8F" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtCfg}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoScript">
-    <Setter Property="Foreground" Value="#FF9F80C9" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtScript}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoDoc">
-    <Setter Property="Foreground" Value="#FF7DA8DF" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtDoc}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoImg">
-    <Setter Property="Foreground" Value="#FF87B98A" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtImg}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
-    <Setter Property="Foreground" Value="#FFC586C0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtProj}" />
   </Style>
   <!-- Git 装饰（VS Code 口径）：文件名按语义着色，行尾一个单字母徽章。
        半透明色在行底色上合成，跨面板同一语义只走这一组资源。
@@ -268,6 +268,28 @@
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+  <!-- X-09：侧栏 / 文件树自定义按钮焦点环。 -->
+  <Style Selector="Button.railBtn">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.railBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+  </Style>
+  <Style Selector="Button.crumbBtn">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.crumbBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+  </Style>
+  <Style Selector="Button.ftRow">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.ftRow:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
   </Style>
 </Styles>
 

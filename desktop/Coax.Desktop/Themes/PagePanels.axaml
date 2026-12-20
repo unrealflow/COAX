@@ -14,7 +14,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="TextBlock.meta">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
@@ -92,7 +92,7 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="Padding" Value="8,1" />
     <Setter Property="MinHeight" Value="0" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
   </Style>
   <Style Selector="Button.statusPill.on">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
@@ -129,7 +129,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxErrBg12}" />
   </Style>
   <Style Selector="TextBlock.statusChipText">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="Border.statusChip.ok TextBlock.statusChipText">

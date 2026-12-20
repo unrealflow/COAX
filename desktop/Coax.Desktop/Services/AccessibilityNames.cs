@@ -21,40 +21,43 @@ public static class AccessibilityNames
     internal static bool IsPositional(string? id) =>
         id is not null && (id.StartsWith("#", StringComparison.Ordinal) || PositionalIds.Contains(id));
 
-    /// <summary>把树里所有可见、无名的按钮补上名字，返回（补了几条，仍缺名的）。</summary>
+    /// <summary>把树里所有可见、无名的交互控件补上名字，返回（补了几条，仍缺名的按钮）。</summary>
     public static (int Named, IReadOnlyList<string> Missing) Apply(Visual root)
     {
         var named = 0;
         var missing = new List<string>();
-        foreach (var button in root.GetVisualDescendants().OfType<Button>())
+        foreach (var control in root.GetVisualDescendants().OfType<Control>())
         {
-            if (!button.IsEffectivelyVisible) continue;
-            // 模板内部的重复按钮（NumericUpDown 的加减格等）不进 Tab 序，也不需要独立读屏名。
-            if (button.TemplatedParent is not null) continue;
-            if (!string.IsNullOrWhiteSpace(AutomationProperties.GetName(button))) continue;
-            var tip = ToolTip.GetTip(button)?.ToString();
+            if (!control.IsEffectivelyVisible) continue;
+            // 模板内部的重复控件（NumericUpDown 的加减格等）不进 Tab 序，也不需要独立读屏名。
+            if (control.TemplatedParent is not null) continue;
+            if (control is not (Button or CheckBox or RadioButton or ToggleButton or MenuItem or ListBoxItem or TabItem))
+                continue;
+            if (!string.IsNullOrWhiteSpace(AutomationProperties.GetName(control))) continue;
+            var tip = ToolTip.GetTip(control)?.ToString();
             if (!string.IsNullOrWhiteSpace(tip))
             {
-                AutomationProperties.SetName(button, tip!);
+                AutomationProperties.SetName(control, tip!);
                 named++;
                 continue;
             }
-            var text = button.Content switch
+            var text = control switch
             {
-                string s when !string.IsNullOrWhiteSpace(s) => s,
-                TextBlock tb when !string.IsNullOrWhiteSpace(tb.Text) => tb.Text!,
+                MenuItem menu when menu.Header is string header && !string.IsNullOrWhiteSpace(header) => header,
+                ContentControl content when content.Content is string s && !string.IsNullOrWhiteSpace(s) => s,
+                ContentControl content when content.Content is TextBlock tb && !string.IsNullOrWhiteSpace(tb.Text) => tb.Text!,
                 // 图标 + 文字的按钮常把文字包在面板里：取第一个有文本的后代。
-                _ => button.GetVisualDescendants().OfType<TextBlock>()
+                _ => control.GetVisualDescendants().OfType<TextBlock>()
                     .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Text))?.Text,
             };
             if (!string.IsNullOrWhiteSpace(text))
             {
-                AutomationProperties.SetName(button, text!);
+                AutomationProperties.SetName(control, text!);
                 named++;
                 continue;
             }
-            // 只画图标又没 tooltip：读屏会当成无名按钮，列出来供补文案。
-            missing.Add(Describe(button));
+            // 只画图标又没 tooltip 的按钮：读屏会当成无名按钮，列出来供补文案。
+            if (control is Button) missing.Add(Describe(control));
         }
         // UI remote surface: every visible interactive control needs a stable AutomationId.
         Coverage(root);

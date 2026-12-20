@@ -88,7 +88,7 @@
   </Style>
   <Style Selector="TextBlock.bubbleLabel">
     <!-- `.msg .label{font-size:10px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}`。 -->
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.4" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxLabel}" />
@@ -303,7 +303,7 @@
     <Setter Property="MinHeight" Value="20" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <!-- 内容也要拉伸：nx 的标签靠 `flex:1` 吃掉余量、尾部箭头贴右缘；
@@ -373,7 +373,7 @@
     <Setter Property="ClipToBounds" Value="True" />
     <Setter Property="HorizontalAlignment" Value="Left" />
   </Style>
-  <Style Selector="TextBlock.sectionLabel">    <Setter Property="FontSize" Value="10" />
+  <Style Selector="TextBlock.sectionLabel">    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="Margin" Value="0,0,0,3" />
@@ -843,7 +843,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="TextBlock.relTime">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <!-- 同上，`.nav-item-sub` 的 line-height:1.3 ⇒ 10.5×1.3 = 13.65。 -->
     <Setter Property="LineHeight" Value="13.65" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -888,7 +888,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.emptyKbd TextBlock">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
@@ -980,7 +980,7 @@
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -1019,7 +1019,7 @@
          Avalonia 的 8 位十六进制是 #AARRGGBB；CSS 的 #00000038 直接抄过来 alpha 会变成 00（整条投影不可见，
          输入卡因此没有悬浮感）。这里把 alpha 放到最前，并把近层收紧到 2 / 8 / 18 —— 18px 正是壳下沿到窗口底
          的页边距，再大的模糊半径只会被裁掉，看不到也不增加层次。 -->
-    <Setter Property="BoxShadow" Value="inset 0 1 0 0 #14FFFFFF, 0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowComposer}" />
   </Style>
   <Style Selector="Border.composerShell.hasFocus">
     <!-- nx `.composer-shell:focus-within`：accent 14% 的 3px 焦点环替掉 inset 高光，投影三层保留。 -->
@@ -1176,7 +1176,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="TextBlock.planCountText">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.21" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -1217,7 +1217,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxCompactBrush}" />
   </Style>
   <Style Selector="TextBlock.compactionTitle">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="LetterSpacing" Value="0.63" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxCompactTitle}" />
@@ -1225,7 +1225,7 @@
   </Style>
   <Style Selector="TextBlock.compactionMeta">
     <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
@@ -1271,7 +1271,7 @@
   </Style>
   <Style Selector="TextBlock.compactionMemory">
     <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxCompactFade}" />
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
@@ -1333,7 +1333,7 @@
     <Setter Property="Width" Value="20" />
     <Setter Property="Height" Value="20" />
     <Setter Property="Padding" Value="0" />
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMsgAction}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -1501,7 +1501,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
   </Style>
   <Style Selector="Border.configMoreCount TextBlock">
-    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
     <Setter Property="LineHeight" Value="13" />
@@ -1566,7 +1566,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.rowAvatar TextBlock">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="LetterSpacing" Value="0.21" />
     <Setter Property="HorizontalAlignment" Value="Center" />
@@ -1578,7 +1578,7 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
   </Style>
   <Style Selector="Border.headAvatar TextBlock">
-    <Setter Property="FontSize" Value="9" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="Ellipse.rowDot">
@@ -1609,7 +1609,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.dutyBadge TextBlock">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <!-- nx 的 line-height 1.6 让徽标盒 16 高，加 1px 上下边 = 18；worker 行的 56 高由它撑起。 -->
     <Setter Property="LineHeight" Value="16" />
@@ -1674,7 +1674,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg30}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -1874,7 +1874,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.rwBadge TextBlock">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
@@ -1896,7 +1896,7 @@
     <!-- nx `.agent-label{font-size:10px;letter-spacing:.05em}` 不设字重（继承 body 的 400）：
          早前照「看起来挺粗」写成 9.5px/DemiBold，实测参考里这些标签是常规字重、
          10px 加 .05em 字距，笔画细而清晰。 -->
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="LetterSpacing" Value="0.5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMicroLabel}" />
@@ -1915,7 +1915,7 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
   </Style>
   <Style Selector="TextBlock.sectionHead">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMicroLabel}" />
@@ -2077,7 +2077,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxAccent32}" />
   </Style>
   <Style Selector="TextBlock.terminalStatus">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="Button.ftRow">
@@ -2203,22 +2203,22 @@
     <Setter Property="FontWeight" Value="Bold" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoCode">
-    <Setter Property="Foreground" Value="#FFD19A5B" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtCode}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoCfg">
-    <Setter Property="Foreground" Value="#FF8FBC8F" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtCfg}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoScript">
-    <Setter Property="Foreground" Value="#FF9F80C9" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtScript}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoDoc">
-    <Setter Property="Foreground" Value="#FF7DA8DF" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtDoc}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoImg">
-    <Setter Property="Foreground" Value="#FF87B98A" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtImg}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.ftIcon.icoProj">
-    <Setter Property="Foreground" Value="#FFC586C0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFtProj}" />
   </Style>
   <Style Selector="TextBlock.crumb">
     <Setter Property="FontSize" Value="11.5" />
@@ -2303,6 +2303,48 @@
     <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="MaxWidth" Value="360" />
     <Setter Property="TextAlignment" Value="Center" />
+  </Style>
+  <!-- X-09：右栏自定义按钮焦点环。 -->
+  <Style Selector="Button.railBtn">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.railBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+  </Style>
+  <Style Selector="Button.headIconBtn">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.headIconBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <Style Selector="Button.workerSuggestionChip">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.workerSuggestionChip:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <Style Selector="Button.tabClose">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.tabClose:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="Button.ftRow">
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Button.ftRow:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+  </Style>
+  <!-- X-13：作用域基样式把 stillMark 默认隐藏，这里在基样式之后恢复 noMotion 静态标记。 -->
+  <Style Selector=".noMotion ctl|CoaxIcon.stillMark">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector=".noMotion Button.msgGoal">
+    <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
 </Styles>
 

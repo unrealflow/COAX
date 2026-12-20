@@ -126,8 +126,23 @@ public partial class MainWindow
                 id, "^[A-Za-z][A-Za-z0-9]*#[0-9]+$"))
             .ToList();
         var unstable = Nodes(tree).Count(n => n?["unstable"]?.GetValue<bool>() == true);
-        lines.Add($"[UI] keys typeSeq={typeSeqIds.Count} unstable={unstable} " +
-                  $"ok={typeSeqIds.Count == 0}");
+        var generated = Nodes(tree).Count(n => n?["id"] is JsonValue idValue &&
+            idValue.TryGetValue<string>(out var idText) && Services.AccessibilityNames.IsPositional(idText));
+        var keyReport = new[] { "ComposerInput", "SendButton", "ComposerModelSelect", "ComposerEffortSelect", "HistoryButton" }
+            .Select(id =>
+            {
+                var node = Nodes(tree).FirstOrDefault(n => n?["id"]?.GetValue<string>() == id);
+                var state = node is null ? "absent"
+                    : node["unstable"]?.GetValue<bool>() == true ? "unstable" : "ok";
+                return (Id: id, State: state);
+            })
+            .ToList();
+        // 推理强度组随会话能力显隐（会话建立前 absent 属正常），其余关键控件必须稳定。
+        var stableKeys = keyReport.All(r => r.State == "ok" ||
+            (r.Id == "ComposerEffortSelect" && r.State == "absent"));
+        lines.Add($"[UI] keys typeSeq={typeSeqIds.Count} unstable={unstable} generated={generated} " +
+                  $"stableKeys={stableKeys} {string.Join(" ", keyReport.Select(r => $"{r.Id}:{r.State}"))} " +
+                  $"ok={typeSeqIds.Count == 0 && stableKeys}");
 
         // §8: a disabled control answers NOT_INTERACTIVE; a scroll host is not a text input.
         var disabledId = Nodes(tree)

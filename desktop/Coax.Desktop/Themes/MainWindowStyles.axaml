@@ -44,7 +44,7 @@
     <Setter Property="Foreground" Value="White" />
   </Style>
   <Style Selector="Button.capBtn.capClose:pointerover">
-    <Setter Property="Background" Value="#E81123" />
+    <Setter Property="Background" Value="{DynamicResource CoaxCapCloseHover}" />
   </Style>
   <!-- 右侧 SidePane -->
   <!-- 主区面板底色：nx 里主区是编辑器区。Inspector / 工作台吃 nx 的 bg 变量，文件 / 终端吃 panel 变量。

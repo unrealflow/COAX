@@ -23,13 +23,13 @@
               <Border Classes="editorTab" Classes.active="{Binding IsActive}"
                       ContextRequested="OnTabContextRequested">
                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
-                  <Button Classes="editorTabLabel" Content="{Binding Name}"
+                  <Button Classes="editorTabLabel" AutomationProperties.AutomationId="{Binding Path, StringFormat='viewerTab:{0}'}" Content="{Binding Name}"
                           ToolTip.Tip="{Binding Tooltip}"
                           Command="{Binding $parent[UserControl].((vm:FileViewerViewModel)DataContext).SelectTabCommand}"
                           CommandParameter="{Binding}" />
                   <Ellipse Width="5" Height="5" Fill="{DynamicResource CoaxAccent}"
                            IsVisible="{Binding IsDirty}" VerticalAlignment="Center" />
-                  <Button Classes="miniBtn" Content="×" Padding="4,0"
+                  <Button Classes="miniBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='viewerTabClose:{0}'}" Content="×" Padding="4,0"
                           Command="{Binding $parent[UserControl].((vm:FileViewerViewModel)DataContext).CloseTabCommand}"
                           CommandParameter="{Binding}" />
                 </StackPanel>
@@ -37,7 +37,7 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <Button Classes="miniBtn" Content="全部关闭" Margin="4,0,0,0"
+        <Button Classes="miniBtn" AutomationProperties.AutomationId="ViewerCloseAll" Content="全部关闭" Margin="4,0,0,0"
                 Command="{Binding CloseAllTabsCommand}" />
       </StackPanel>
     </ScrollViewer>
@@ -68,19 +68,19 @@
                    Margin="0,0,6,0" ToolTip.Tip="按字节检测到的文件编码" />
         <TextBlock Classes="fieldDesc" Text="{Binding CopiedNotice}" VerticalAlignment="Center"
                    Margin="0,0,6,0" IsVisible="{Binding HasCopiedNotice}" />
-        <Button Classes="iconBtn" ToolTip.Tip="把当前文件作为引用加入对话草稿"
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="ViewerAddRef" ToolTip.Tip="把当前文件作为引用加入对话草稿"
                 Command="{Binding RequestAddToChatCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconMessageSquarePlus}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="复制整份内容 (Ctrl+Shift+C)"
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="ViewerCopyAll" ToolTip.Tip="复制整份内容 (Ctrl+Shift+C)"
                 Command="{Binding CopyContentCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="在文件中查找 (Ctrl+F)"
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="ViewerFind" ToolTip.Tip="在文件中查找 (Ctrl+F)"
                 Command="{Binding ToggleFindCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="关闭预览"
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="ViewerClose" ToolTip.Tip="关闭预览"
                 Command="{Binding CloseCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconX}" />
         </Button>
@@ -90,19 +90,19 @@
     <!-- 文件内查找：命中行高亮 + 计数 + 上/下一个（回车 = 下一个，Shift+回车 = 上一个）。 -->
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
           Margin="0,0,0,6" IsVisible="{Binding FindOpen}">
-      <TextBox Grid.Column="0" x:Name="FindBox" Classes="field" Text="{Binding FindText}"
+      <TextBox Grid.Column="0" x:Name="FindBox" AutomationProperties.AutomationId="ViewerFindBox" Classes="field" Text="{Binding FindText}"
                PlaceholderText="在文件中查找（区分大小写关闭）" KeyDown="OnFindKeyDown" />
       <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding MatchText}"
                  VerticalAlignment="Center" MinWidth="48" />
-      <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="上一个 (Shift+Enter)"
+      <Button Grid.Column="2" Classes="iconBtn" AutomationProperties.AutomationId="ViewerFindPrev" ToolTip.Tip="上一个 (Shift+Enter)"
               Click="OnFindPrevClick">
         <ctl:CoaxIcon Data="{StaticResource IconChevronUp}" />
       </Button>
-      <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="下一个 (Enter)"
+      <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="ViewerFindNext" ToolTip.Tip="下一个 (Enter)"
               Click="OnFindNextClick">
         <ctl:CoaxIcon Data="{StaticResource IconChevronDown}" />
       </Button>
-      <Button Grid.Column="4" Classes="iconBtn" ToolTip.Tip="关闭查找"
+      <Button Grid.Column="4" Classes="iconBtn" AutomationProperties.AutomationId="ViewerFindClose" ToolTip.Tip="关闭查找"
               Command="{Binding ToggleFindCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconX}" />
       </Button>

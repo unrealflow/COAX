@@ -73,7 +73,7 @@
         <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,12">
           <ComboBox Grid.Column="0" ItemsSource="{Binding WorkspaceFilters}"
                     SelectedIndex="{Binding WorkspaceFilterIndex}"
-                    MinWidth="168" Height="28" FontSize="11.5" VerticalAlignment="Center"
+                    MinWidth="168" Height="28" FontSize="{DynamicResource CoaxFsCaption}" VerticalAlignment="Center"
                     ToolTip.Tip="按工作区筛选；「仅当前工作区」只看正在显示的工作区" />
           <ListBox Grid.Column="1" Classes="filterBox" Margin="12,0,0,0"
                    ItemsSource="{Binding StatusFilters}" SelectedIndex="{Binding StatusFilterIndex}">
@@ -369,7 +369,7 @@
               <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Data="{StaticResource IconListChecks}" />
             </Border>
-            <TextBlock Text="{Binding EmptyTitle}" FontSize="13" FontWeight="SemiBold"
+            <TextBlock Text="{Binding EmptyTitle}" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
             <TextBlock Classes="pageSub" HorizontalAlignment="Center" MaxWidth="420"
                        TextWrapping="Wrap" TextAlignment="Center" Text="{Binding EmptyHint}"
@@ -474,15 +474,15 @@
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
             <StackPanel>
-              <CheckBox Content="开启自动驾驶" IsChecked="{Binding SettingsEnabled}" FontSize="12" Margin="0,4,0,0" />
+              <CheckBox Content="开启自动驾驶" IsChecked="{Binding SettingsEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,4,0,0" />
               <TextBlock Classes="fieldLabel" Text="空闲多少分钟后接管（1–240）" />
               <TextBox Classes="field" Text="{Binding SettingsIdleMinutes}" />
               <TextBlock Classes="fieldLabel" Text="单项回合上限（1–20）" />
               <TextBox Classes="field" Text="{Binding SettingsMaxTurns}" />
               <CheckBox Content="工作区有未提交改动时仍开工" IsChecked="{Binding SettingsAllowDirtyStart}"
-                        FontSize="12" Margin="0,12,0,0" />
+                        FontSize="{DynamicResource CoaxFsChrome}" Margin="0,12,0,0" />
               <CheckBox Content="允许宿主重跑 evidence 里的命令" IsChecked="{Binding SettingsAllowHostRerun}"
-                        FontSize="12" Margin="0,6,0,0" />
+                        FontSize="{DynamicResource CoaxFsChrome}" Margin="0,6,0,0" />
               <TextBlock Classes="fieldLabel" Text="自动会话模型（空 = 跟随默认）" />
               <TextBox Classes="field" Text="{Binding SettingsSessionModel}" />
               <TextBlock Classes="fieldLabel" Text="agent 预设 id（空 = 跟随页头）" />

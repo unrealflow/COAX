@@ -66,13 +66,72 @@ public partial class MainWindow : Window
         lines.Add($"[G6] scale={TextScale.Factor:0.##} '{TextScale.Describe}' " +
                   $"chat={Res("CoaxFsChat"):0.#} line={Res("CoaxFsChatLine"):0.#} chrome={Res("CoaxFsChrome"):0.#} " +
                   $"input={Res("CoaxFsInput"):0.#} mono={Res("CoaxFsMono"):0.#} " +
+                  $"badge={Res("CoaxFsBadge"):0.#} caption={Res("CoaxFsCaption"):0.#} " +
+                  $"monoSmall={Res("CoaxFsMonoSmall"):0.#} brand={Res("CoaxFsBrand"):0.#} " +
                   $"w620={Res("CoaxOverlayW620"):0.#} w430={Res("CoaxOverlayW430"):0.#} w640={Res("CoaxOverlayW640"):0.#} " +
                   $"w880={Res("CoaxOverlayW880"):0.#} w980={Res("CoaxOverlayW980"):0.#} max={Res("CoaxOverlayMaxW"):0.#} " +
 
                   $"window={Bounds.Width:0.#}x{Bounds.Height:0.#}");
+        Color ResColor(string key) => app.TryFindResource(key, out var value) && value is ISolidColorBrush brush
+            ? brush.Color
+            : Colors.Transparent;
+        static double RelLum(Color c) =>
+            0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+        static double Channel(byte v)
+        {
+            var s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        static double Contrast(Color a, Color b)
+        {
+            var la = RelLum(a);
+            var lb = RelLum(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+        var fgBg = Contrast(ResColor("CoaxFg"), ResColor("CoaxBg"));
+        var mutedBg = Contrast(ResColor("CoaxMuted"), ResColor("CoaxBg"));
+        var mutedPanel = Contrast(ResColor("CoaxMuted"), ResColor("CoaxPanel"));
+        lines.Add($"[G6] contrast fgBg={fgBg:0.00} mutedBg={mutedBg:0.00} mutedPanel={mutedPanel:0.00} " +
+                  $"ok={fgBg >= 4.5 && mutedBg >= 4.5 && mutedPanel >= 4.5}");
 
         var first = AccessibilityNames.Apply(this);
         lines.Add($"[G7] a11y first named={first.Named} missing={first.Missing.Count} :: {string.Join(" ", first.Missing.Take(10))}");
+        var rowUnnamed = this.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible &&
+                        (b.Classes.Contains("rowBtn") || b.Classes.Contains("railBtn") ||
+                         b.Classes.Contains("ftRow") || b.Classes.Contains("detailsTab") ||
+                         b.Classes.Contains("editorTabLabel") || b.Classes.Contains("tabClose")))
+            .Count(b => string.IsNullOrWhiteSpace(Avalonia.Automation.AutomationProperties.GetName(b)));
+        lines.Add($"[G7] dynamic-rows unnamed={rowUnnamed} ok={rowUnnamed == 0}");
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var results = new List<string>();
+            var allOk = true;
+            var tested = 0;
+            foreach (var cls in new[] { "iconBtn", "railBtn", "chatTab", "suggestionChip", "ftRow", "tabClose" })
+            {
+                var button = this.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => b.Classes.Contains(cls) && b.IsEffectivelyVisible &&
+                                         b.IsEffectivelyEnabled && b.Focusable);
+                if (button is null)
+                {
+                    // 当前场景未呈现该类的可见按钮时记 absent；结构规则由单测 X09 覆盖。
+                    results.Add($"{cls}=absent");
+                    continue;
+                }
+                tested++;
+                button.Focus(NavigationMethod.Tab);
+                var focused = ReferenceEquals(TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement(), button);
+                var brush = button.BorderBrush as ISolidColorBrush;
+                var visible = brush is not null && brush.Color.A > 0 && brush.Color != Colors.Transparent;
+                var thickness = button.BorderThickness.Left >= 1;
+                var opacityOk = cls != "tabClose" || button.Opacity > 0.9;
+                var ok = focused && visible && thickness && opacityOk;
+                allOk &= ok;
+                results.Add($"{cls}={(ok ? "ok" : "fail")}");
+            }
+            lines.Add($"[G5] focus-visible {string.Join(" ", results)} tested={tested} ok={tested > 0 && allOk}");
+        });
         var coverage = AccessibilityNames.Coverage(this);
         lines.Add($"[G7] ui-coverage main named={coverage.Named} interactive={coverage.Interactive} " +
                   $"generated={coverage.Generated} missing={coverage.Missing.Count} " +
@@ -238,8 +297,12 @@ public partial class MainWindow : Window
             var loops = this.GetVisualDescendants().OfType<Control>().Where(IsLoopDecoration).ToList();
             var still = this.GetVisualDescendants().OfType<Control>()
                 .Count(c => c.Classes.Contains("stillMark") && c.IsEffectivelyVisible);
+            var visible = loops.Count(c => c.IsEffectivelyVisible);
+            var veil = this.FindControl<Border>("StartupVeil");
+            var veilStill = veil is null || veil.Transitions is null || veil.Transitions.Count == 0;
             lines.Add($"[G5] motionOff class={Classes.Contains("noMotion")} loops={loops.Count} " +
-                      $"visible={loops.Count(c => c.IsEffectivelyVisible)} still={still} " +
+                      $"visible={visible} still={still} veilTransitions={veil?.Transitions?.Count ?? -1} " +
+                      $"ok={visible == 0 && still > 0 && veilStill} " +
                       $"left={string.Join(",", loops.Where(c => c.IsEffectivelyVisible).Select(c => $"{c.GetType().Name}:{string.Join(".", c.Classes)}"))}");
         });
         await ShotAsync(dir, "65-motion-off");

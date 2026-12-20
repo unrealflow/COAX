@@ -139,7 +139,7 @@
               <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Data="{StaticResource IconBell}" />
             </Border>
-            <TextBlock Text="还没有通知渠道" FontSize="13" FontWeight="SemiBold"
+            <TextBlock Text="还没有通知渠道" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
             <TextBlock Text="新建一个渠道，填好接收地址后点「测试」确认能收到消息。"
                        Classes="pageSub" HorizontalAlignment="Center" />
@@ -160,7 +160,7 @@
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="11"
+              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="{DynamicResource CoaxFsCaption}"
                          Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
                          IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
               <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
@@ -203,7 +203,7 @@
                        ToolTip.Tip="OpenAPI 的 appSecret"
                        PlaceholderText="填写应用密钥" />
 
-              <CheckBox Content="启用该渠道" IsChecked="{Binding DraftEnabled}" FontSize="12" Margin="0,14,0,0" />
+              <CheckBox Content="启用该渠道" IsChecked="{Binding DraftEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
               <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
                          ToolTip.Tip="高级配置：OpenAPI 需要 chatId + appId + appSecret 三项同时填写；lark-cli 只认 chatId，用本机已有登录。"
                          Text="至少填接收地址或群标识；应用方式三项要一起填。" />

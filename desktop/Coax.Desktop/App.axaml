@@ -35,6 +35,13 @@
     <sys:Double x:Key="CoaxFsH4">13</sys:Double>
     <sys:Double x:Key="CoaxFsH5">12.5</sys:Double>
     <sys:Double x:Key="CoaxFsH6">12</sys:Double>
+      <!-- X-11：徽标 / 说明 / 小号等宽 / 启动字标专用令牌（CoaxFonts.Apply 按设置覆盖）。 -->
+      <sys:Double x:Key="CoaxFsBadge">10</sys:Double>
+      <sys:Double x:Key="CoaxFsCaption">11</sys:Double>
+      <sys:Double x:Key="CoaxFsMonoSmall">10.6</sys:Double>
+      <sys:Double x:Key="CoaxFsBrand">26</sys:Double>
+      <!-- X-09：自定义按钮 :focus-visible 描边厚度。 -->
+      <Thickness x:Key="CoaxFocusVisibleThickness">1</Thickness>
       <!-- 语义令牌：间距 / 圆角 / 动效时长。
            间距七档对齐 2px 栅格（2/4/6/8/12/16/24），全仓 Spacing/ColumnSpacing/RowSpacing 都引用令牌，
            只留 0 表示贴边；圆角五档 + 胶囊，气泡尾角单独成对。 -->
@@ -125,10 +132,29 @@
 
     <!-- 动效关闭（系统「显示动画」关 / 设置里「界面动效」关）：命令菜单与导航浮层
          此前不在 noMotion 名单里，关掉动效后仍会播 0.14 s 进场。 -->
-    <Style Selector="Window.noMotion Border.chMenu">
+    <Style Selector=".noMotion Border.chMenu">
       <Setter Property="Transitions" Value="{x:Null}" />
     </Style>
-    <Style Selector="Window.noMotion Border.navPopover">
+    <Style Selector=".noMotion Border.navPopover">
+      <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+    <!-- X-13：StartupVeil 淡出从局部 Transitions 挪到样式层，noMotion 规则才能压过它。 -->
+    <Style Selector="Border.startupVeil">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="{StaticResource CoaxMotionBase}">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+    <!-- X-13：toast / StartupVeil 过渡同样由 noMotion 关闭。 -->
+    <Style Selector=".noMotion Border.toastItem">
+      <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+    <Style Selector=".noMotion Border.startupVeil">
       <Setter Property="Transitions" Value="{x:Null}" />
     </Style>
 
@@ -160,6 +186,9 @@
           </DoubleTransition>
         </Transitions>
       </Setter>
+    </Style>
+    <!-- X-13：进场动画只挂在动效开启的 .motion 类上（窗口绑定 MotionEnabled）。 -->
+    <Style Selector="Border.toastItem.motion">
       <Style.Animations>
         <Animation Duration="{StaticResource CoaxMotionBase}" Easing="CubicEaseOut" FillMode="None">
           <KeyFrame Cue="0%">
@@ -464,7 +493,7 @@
                       <ctl:CoaxIcon Classes="status" Data="{StaticResource IconCircleMinus}"
                                     IsVisible="{Binding IsCancelled}" />
                       <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
-                                    Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+                                    Data="{StaticResource IconLoaderCircle}" />
                       <TextBlock Classes="statusRaw" Text="{Binding Status}"
                                     IsVisible="{Binding IsUnknownStatus}" />
                     </Panel>
@@ -509,7 +538,7 @@
             <ctl:CoaxIcon Classes="status err" Data="{StaticResource IconCircleX}"
                           IsVisible="{Binding IsFailed}" />
             <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
-                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+                          Data="{StaticResource IconLoaderCircle}" />
           </Panel>
         </Border>
       </Grid>
@@ -589,7 +618,7 @@
             <ctl:CoaxIcon Classes="status" Data="{StaticResource IconCircleMinus}"
                           IsVisible="{Binding IsCancelled}" />
             <ctl:CoaxIcon Classes="status run" Classes.spin="{Binding IsRunning}"
-                          Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding IsRunning}" />
+                          Data="{StaticResource IconLoaderCircle}" />
             <TextBlock Classes="statusRaw" Text="{Binding Status}"
                           IsVisible="{Binding IsUnknownStatus}" />
           </Panel>
@@ -681,8 +710,8 @@
                 <TextBlock Grid.Column="2" Classes="compactionMeta" Text="{Binding MetaText}"
                            TextTrimming="CharacterEllipsis" />
                 <ctl:CoaxIcon Grid.Column="3" Width="12" Height="12" StrokeThickness="2"
-                              Classes="spin compactionSpin"
-                              Data="{StaticResource IconLoaderCircle}" IsVisible="{Binding Pending}" />
+                              Classes="compactionSpin" Classes.spin="{Binding Pending}"
+                              Data="{StaticResource IconLoaderCircle}" />
                 <ctl:CoaxIcon Grid.Column="4" Classes="chev"
                               Data="{Binding IsOpen, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
               </Grid>

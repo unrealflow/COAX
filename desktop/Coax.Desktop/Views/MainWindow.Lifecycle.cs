@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -359,7 +360,7 @@ public partial class MainWindow : Window
         // 硬切会让第一帧从整块纯色跳成三栏（观感上是「闪一下」）。内容在遮罩下已排好版，
         // 改成 160 ms 淡出；淡出期间遮罩不再吃点击，结束后才卸载。动效关闭时直接落终态。
         veil.IsHitTestVisible = false;
-        if (_vm is { MotionOff: true })
+        if (!MotionPolicy.Enabled || _vm is { MotionOff: true })
         {
             veil.IsVisible = false;
             StartTrace.Mark("startup.veil.hidden");
@@ -450,7 +451,25 @@ public partial class MainWindow : Window
 
     private void InitializeComponent() => AvaloniaXamlLoader.Load(this);
 
-    /// <summary>解掉一个工作区 VM 挂在窗口上的事件（它仍驻留在宿主里继续跑）。</summary>
+    /// <summary>X-10：主树动态行集合变化后合并投递一次名称补全。</summary>
+    private void OnAccessibilityCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => ScheduleAccessibilityNames();
+
+    private bool _a11yApplyScheduled;
+
+    /// <summary>X-10：动态行集合变化后合并投递一次名称补全，避免每拍全树扫描。</summary>
+    internal void ScheduleAccessibilityNames()
+    {
+        if (_a11yApplyScheduled) return;
+        _a11yApplyScheduled = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _a11yApplyScheduled = false;
+            if (_shutdownStarted) return;
+            AccessibilityNames.Apply(this);
+        }, DispatcherPriority.Background);
+    }
+
     private void UnhookWorkspace(MainWindowViewModel vm)
     {
         vm.AgentLaunchRequested -= OnAgentLaunchRequested;
@@ -461,6 +480,12 @@ public partial class MainWindow : Window
         vm.CrossWorkspaceSessionRequested -= OnCrossWorkspaceSessionRequested;
         vm.TranscriptSelectionClearRequested -= OnTranscriptSelectionClearRequested;
         vm.PropertyChanged -= OnViewModelPropertyChanged;
+        // X-10：主树动态行（工作区 / 会话 / 页签）集合变化时合并投递一次名称补全。
+        vm.Workspaces.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Sessions.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.SessionTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Details.DetailsTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Details.SecondaryTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.FollowRequested -= OnFollowRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;
@@ -643,6 +668,17 @@ public partial class MainWindow : Window
 
         vm.PropertyChanged -= OnViewModelPropertyChanged;
         vm.PropertyChanged += OnViewModelPropertyChanged;
+        // X-10：主树动态行（工作区 / 会话 / 页签）集合变化时合并投递一次名称补全。
+        vm.Workspaces.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Workspaces.CollectionChanged += OnAccessibilityCollectionChanged;
+        vm.Sessions.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Sessions.CollectionChanged += OnAccessibilityCollectionChanged;
+        vm.SessionTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.SessionTabs.CollectionChanged += OnAccessibilityCollectionChanged;
+        vm.Details.DetailsTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Details.DetailsTabs.CollectionChanged += OnAccessibilityCollectionChanged;
+        vm.Details.SecondaryTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
+        vm.Details.SecondaryTabs.CollectionChanged += OnAccessibilityCollectionChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.ScrollRequested += OnScrollRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;
