@@ -125,7 +125,7 @@ public sealed partial class WorkerRow : ObservableObject
     /// <summary>nx 的 badge title：`Next 链式通知` / `Primary 通知` + 可选的 ` · 已注册完成回调`。</summary>
     public string NotifyTooltip => NotifyPending && !NotifyEnabled
         ? "已注册完成回调"
-        : (NotifyKind == "next" ? "Next 链式通知" : "Primary 通知")
+        : (NotifyKind == "next" ? "Next 链式通知" : "主会话通知")
           + (NotifyPending ? " · 已注册完成回调" : "");
 
     /// <summary>duty 色键（nx：designer=charts-blue、developer=ok、reviewer/subagent=purple、designer+reviewer=warn）。</summary>

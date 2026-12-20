@@ -18,7 +18,7 @@ public sealed class CronJobRow
         Enabled = job.Enabled;
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
         LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
-        TriggerText = job.IsTurn ? "Primary 回合后" : "定时";
+        TriggerText = job.IsTurn ? "主回合后" : "定时";
         TargetText = !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
             : "提醒";
@@ -431,7 +431,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (SelectedTask is null)
         {
-            TaskOutputText = "（没有可执行任务：需要 .vscode/tasks.json）";
+            TaskOutputText = "（没有可执行任务：需要先配置任务表）";
             return;
         }
         TaskOutputText = $"执行中… {SelectedTask.Label}";

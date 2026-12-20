@@ -45,6 +45,8 @@
       <sys:Double x:Key="CoaxSpaceLg">12</sys:Double>
       <sys:Double x:Key="CoaxSpaceXl">16</sys:Double>
       <sys:Double x:Key="CoaxSpace2xl">24</sys:Double>
+      <!-- X-14：启动骨架与启动遮罩共用同一加载措辞（二选一定为「正在载入工作区…」）。 -->
+      <sys:String x:Key="CoaxLoadingWorkspaceText">正在载入工作区…</sys:String>
       <CornerRadius x:Key="CoaxRadiusXs">4</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusSm">8</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusMd">12</CornerRadius>

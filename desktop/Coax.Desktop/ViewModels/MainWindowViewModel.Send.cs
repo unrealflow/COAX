@@ -220,7 +220,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            AddLog("编排独立规划器不可用，回退 Primary 规划回合：" + ex.Message, "orchestrator");
+            AddLog("编排独立规划器不可用，回退主会话规划回合：" + ex.Message, "orchestrator");
         }
 
         if (!llmPlanned)
@@ -468,7 +468,7 @@ public partial class MainWindowViewModel
             if (session is null) return new OrchestratorPrimaryOutcome(false, null, "NO_SESSION", false);
             if (session.Busy) return new OrchestratorPrimaryOutcome(false, null, "PRIMARY_BUSY", false);
             var turn = await session.Controller!
-                .SendHostAsync("[orchestrator · 主任务] Primary 正在执行…", text, hideOutput: false, ct)
+                .SendHostAsync("[orchestrator · 主任务] 主会话正在执行…", text, hideOutput: false, ct)
                 .ConfigureAwait(true);
             if (turn.Cancelled) return new OrchestratorPrimaryOutcome(false, turn.Text, "已取消", true);
             if (!turn.Ok) return new OrchestratorPrimaryOutcome(false, turn.Text, turn.Error, false);

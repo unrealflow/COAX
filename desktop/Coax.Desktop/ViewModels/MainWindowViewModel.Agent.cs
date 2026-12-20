@@ -578,15 +578,16 @@ public partial class MainWindowViewModel
         if (!value)
         {
             DiagnosticsExpanded = false;
+            ResetDiagnosticsGate();
             return;
         }
-        // 开关状态与只读事实表只在打开时取一次：点击「切换」不重复读盘 / 重建列表。
+        // 开关状态只读一次：点击「切换」不重复读盘；诊断事实表延后到诊断节首次展开时构建。
         SettingsFilter = "";
         RunDocsExpanded = false;
         DiagnosticsExpanded = false;
+        ResetDiagnosticsGate();
         RefreshTerminalDirty();
         LoadAutoContinue();
-        RefreshSettingsFacts();
     }
 
     partial void OnDiffOpenChanged(bool value) => NotifyOverlayState();

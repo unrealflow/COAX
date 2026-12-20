@@ -1040,7 +1040,7 @@ public partial class MainWindow : Window
                 await DumpStylesAsync(dir, "00o-worker-session-back");
 
                 // worker 头 ⋮ 菜单（nx `.ch-menu`）：
-                // 会话历史 / 导出 Markdown / 新建对话 / 复制当前会话 / ─ /
+                // 会话历史 / 导出 Markdown / 清空当前对话 / 复制当前会话 / ─ /
                 // 等待下一个通知 / 停止进程 / 删除 Worker。
                 await Dispatcher.UIThread.InvokeAsync(() => _vm.ToggleWorkerMenuCommand.Execute(null));
                 await Task.Delay(420);
@@ -2662,7 +2662,8 @@ public partial class MainWindow : Window
                     // 入口按钮走它自己的 Command 绑定（Button.OnClick 的同一路径），
                     // 覆盖「控件 → 绑定 → 命令」；OS 级指针投递在隐藏桌面不可用（见文档「未验证」）。
                     var nav = this.GetVisualDescendants().OfType<Button>()
-                        .FirstOrDefault(b => b.Classes.Contains("automationNav"));
+                        .FirstOrDefault(b => b.Classes.Contains("automationNav") &&
+                                             Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "automationNavBtn");
                     var rail = this.GetVisualDescendants().OfType<Button>()
                         .FirstOrDefault(b => b.Classes.Contains("automationRailBtn"));
                     var entry = nav is { IsEffectivelyVisible: true } ? nav : rail;
@@ -3870,7 +3871,7 @@ string ComposerChildren(string shellName)
                     r20.Add($"[L2] after-details-dbl detailsPref={_detailsWidth:0.#} app={ShellCols()} " +
                             $"saved={_layout.DetailsWidth:0.#}"));
 
-                // L4：Ctrl+B 的 VM 命令 → 宿主同步列宽；rail 里要有新建会话键与工作区图标。
+                // L4：Ctrl+B 的 VM 命令 → 宿主同步列宽；rail 里要有导航入口与工作区图标。
                 await Dispatcher.UIThread.InvokeAsync(() => _vm?.ToggleSidebarCommand.Execute(null));
                 await Task.Delay(500);
                 await Dispatcher.UIThread.InvokeAsync(() =>

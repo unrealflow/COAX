@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -29,10 +30,20 @@ public static class FocusTrap
     /// <summary>代码里构造的浮层（灯箱）直接挂这个。</summary>
     public static void Attach(Control root) => SetIsEnabled(root, true);
 
+    private static readonly ConditionalWeakTable<Control, Trap> Traps = new();
+
     private static void OnEnabledChanged(Control control, AvaloniaPropertyChangedEventArgs args)
     {
-        if (args.NewValue is not true) return;
-        _ = new Trap(control);
+        if (args.NewValue is true)
+        {
+            if (!Traps.TryGetValue(control, out _)) _ = new Trap(control);
+            return;
+        }
+        if (Traps.TryGetValue(control, out var trap))
+        {
+            Traps.Remove(control);
+            trap.Detach();
+        }
     }
 
     /// <summary>浮层内可 Tab 到的控件（按视觉顺序）。</summary>
@@ -50,9 +61,18 @@ public static class FocusTrap
         public Trap(Control root)
         {
             _root = root;
+            Traps.Add(root, this);
             _root.PropertyChanged += OnPropertyChanged;
             _root.AddHandler(InputElement.KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
             if (_root.IsVisible) Enter();
+        }
+
+        /// <summary>X-08：IsEnabled 从 true 变为 false（固定面板关闭）时解绑并归还焦点，避免重复挂陷阱。</summary>
+        public void Detach()
+        {
+            _root.PropertyChanged -= OnPropertyChanged;
+            _root.RemoveHandler(InputElement.KeyDownEvent, OnKeyDown);
+            Leave();
         }
 
         private void OnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)

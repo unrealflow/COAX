@@ -63,6 +63,7 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(TodoPageOpen));
             OnPropertyChanged(nameof(AutomationPageOpen));
             OnPropertyChanged(nameof(ChannelsPageOpen));
+            SyncNavEntries();
         }
 
         if (panel == MainPanel.Conversation) return;

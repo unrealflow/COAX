@@ -132,6 +132,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private int _themeStamp;
     private ThemeStyle _style;
     private long _frameStamp;
+    /// <summary>正在 Render 内补建可见块排版：此时不能同步 InvalidateMeasure（Avalonia 会抛渲染期失效异常）。</summary>
+    private bool _rendering;
     private string _plainText = "";
     /// <summary>纯文本按需构建：流式每片都整段拼一遍是纯浪费，只有选区 / 无障碍读它时才建。</summary>
     private bool _plainDirty = true;
@@ -2028,7 +2030,14 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                        Math.Abs(old.Width - width) > 0.01 || old.Stamp != _themeStamp);
         _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
         // 宽度变化首帧用旧高度占位；视口内按需重建后高度变了，重测修正前缀和。
-        if (changed && _tops.Count == _parser.Blocks.Count && _blockHeights.Count == _tops.Count) InvalidateMeasure();
+        if (changed && _tops.Count == _parser.Blocks.Count && _blockHeights.Count == _tops.Count)
+        {
+            // X-08 / ui-surface -Full 取证：Render 补建刚进视口的块时高度变化会走到这里，
+            // 渲染过程内同步 InvalidateMeasure 会抛「Visual was invalidated during the render pass」，
+            // 排到下一拍重测即可（滚动期间 Measure 本来也会补跑）。
+            if (_rendering) Dispatcher.UIThread.Post(() => InvalidateMeasure(), DispatcherPriority.Background);
+            else InvalidateMeasure();
+        }
         return layout;
     }
 
@@ -2779,25 +2788,33 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _visibleButtons.Clear();
         var width = _lastWidth > 0 ? _lastWidth : Bounds.Width;
         if (width <= 0 || _parser.Blocks.Count == 0) return;
-        using (context.PushTextOptions(TextOptions.GetTextOptions(this)))
+        _rendering = true;
+        try
         {
-            var (start, end) = VisibleBlockRange();
-            RecordDrawnRange(start, end);
-            for (var i = start; i <= end && i < _parser.Blocks.Count; i++)
+            using (context.PushTextOptions(TextOptions.GetTextOptions(this)))
             {
-                var block = _parser.Blocks[i];
-                // 高度缓存命中时排版可能已被回收：这里补建，否则刚进视口的块会被静默跳过。
-                var layout = GetLayout(block, width);
-                var y = _tops.Count > i ? _tops[i] : 0;
-                DrawBlock(context, layout, y, width);
+                var (start, end) = VisibleBlockRange();
+                RecordDrawnRange(start, end);
+                for (var i = start; i <= end && i < _parser.Blocks.Count; i++)
+                {
+                    var block = _parser.Blocks[i];
+                    // 高度缓存命中时排版可能已被回收：这里补建，否则刚进视口的块会被静默跳过。
+                    var layout = GetLayout(block, width);
+                    var y = _tops.Count > i ? _tops[i] : 0;
+                    DrawBlock(context, layout, y, width);
+                }
+                if (IsFocused && (HasSelection || _activeButton >= 0))
+                {
+                    context.DrawRectangle(null, _style.FocusPen,
+                        new Rect(0.5, 0.5, Math.Max(0, width - 1), Math.Max(0, _contentHeight - 1)), 4, 4);
+                }
+                // Render 会补建刚进视口的排版；滚动期间 Measure 不一定再跑，这里始终按可见范围回收。
+                TrimLayouts();
             }
-            if (IsFocused && (HasSelection || _activeButton >= 0))
-            {
-                context.DrawRectangle(null, _style.FocusPen,
-                    new Rect(0.5, 0.5, Math.Max(0, width - 1), Math.Max(0, _contentHeight - 1)), 4, 4);
-            }
-            // Render 会补建刚进视口的排版；滚动期间 Measure 不一定再跑，这里始终按可见范围回收。
-            TrimLayouts();
+        }
+        finally
+        {
+            _rendering = false;
         }
     }
 

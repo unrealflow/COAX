@@ -40,6 +40,12 @@ public sealed partial class WorkspaceRow : ObservableObject
     [ObservableProperty]
     private bool _isMissing;
 
+    /// <summary>X-07：左栏过滤后本行是否可见（工作区自身命中或任一 agent 命中）。</summary>
+    [ObservableProperty]
+    private bool _isFilterVisible = true;
+
+    private string _filterQuery = "";
+
     /// <summary>该工作区当前启动的 agent（由宿主就地刷新，行的滚动位置与手势状态保持不动）。</summary>
     public ObservableCollection<SessionTabRow> Agents { get; } = [];
 
@@ -89,11 +95,44 @@ public sealed partial class WorkspaceRow : ObservableObject
         OnPropertyChanged(nameof(RunningCount));
         OnPropertyChanged(nameof(AgentCountText));
         OnPropertyChanged(nameof(MetaText));
+        ApplyFilterCore();
     }
+
+    /// <summary>X-07：按查询串过滤——工作区名 / 路径 / 路径尾段，或旗下会话标题 / LocalId（大小写不敏感子串）。</summary>
+    public void ApplyFilter(string? query)
+    {
+        _filterQuery = query?.Trim() ?? "";
+        ApplyFilterCore();
+    }
+
+    private void ApplyFilterCore()
+    {
+        if (_filterQuery.Length == 0)
+        {
+            foreach (var agent in Agents) agent.IsFilterVisible = true;
+            IsFilterVisible = true;
+            return;
+        }
+        var query = _filterQuery;
+        var workspaceHit = Contains(DisplayName, query) || Contains(Path, query) || Contains(PathTail, query);
+        var anyAgentHit = false;
+        foreach (var agent in Agents)
+        {
+            var hit = Contains(agent.Title, query) || Contains(agent.LocalId, query);
+            anyAgentHit |= hit;
+            agent.IsFilterVisible = workspaceHit || hit;
+        }
+        IsFilterVisible = workspaceHit || anyAgentHit;
+    }
+
+    private static bool Contains(string? text, string query) =>
+        !string.IsNullOrEmpty(text) && text.Contains(query, StringComparison.OrdinalIgnoreCase);
 
     private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not (nameof(SessionTabRow.IsBusy) or nameof(SessionTabRow.Unread))) return;
+        if (e.PropertyName is not (nameof(SessionTabRow.IsBusy) or nameof(SessionTabRow.Unread)
+            or nameof(SessionTabRow.Title))) return;
+        if (e.PropertyName is nameof(SessionTabRow.Title)) ApplyFilterCore();
         OnPropertyChanged(nameof(HasRunning));
         OnPropertyChanged(nameof(RunningCount));
         OnPropertyChanged(nameof(AgentCountText));
@@ -114,4 +153,6 @@ public sealed partial class WorkspaceRow : ObservableObject
     }
 
     partial void OnIsMissingChanged(bool value) => OnPropertyChanged(nameof(MetaText));
+
+    partial void OnDisplayNameChanged(string value) => ApplyFilterCore();
 }

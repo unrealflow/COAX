@@ -412,7 +412,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
     private string _emptyTitle = "还没有运行记录";
 
     [ObservableProperty]
-    private string _emptyHint = "agent 通过宿主执行的终端命令会在这里按轮次列出。用户自己的 shell 留在「终端」页签，两边互不占用。";
+    private string _emptyHint = "agent 让宿主代跑的终端命令会按轮次列在这里；你自己开的终端在「终端」页签。";
 
     /// <summary>当前选中的轮次（宿主可用来恢复上次位置）。</summary>
     [ObservableProperty]

@@ -357,6 +357,7 @@ public partial class MainWindowViewModel
     {
         OnPropertyChanged(nameof(SuperagentUnread));
         OnPropertyChanged(nameof(HasSuperagentUnread));
+        SyncNavEntries();
     }
 
     private static string TruncateSuperText(string text, int max) =>

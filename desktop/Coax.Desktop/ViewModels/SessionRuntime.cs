@@ -1526,6 +1526,10 @@ public sealed partial class SessionTabRow : ObservableObject
     [ObservableProperty]
     private bool _isActive;
 
+    /// <summary>X-07：左栏过滤后本会话行是否可见（由所属 <see cref="WorkspaceRow.ApplyFilter"/> 维护）。</summary>
+    [ObservableProperty]
+    private bool _isFilterVisible = true;
+
     [ObservableProperty]
     private bool _isBusy;
 

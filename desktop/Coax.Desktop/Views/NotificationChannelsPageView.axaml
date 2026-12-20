@@ -34,6 +34,7 @@
           </Border>
         </StackPanel>
         <TextBlock Classes="pageSub"
+                   ToolTip.Tip="配置文件：~/.chatacp/coax-channels.jsonc（JSONC，支持注释）"
                    Text="管理飞书投递渠道；测试卡片会直接发送到对应渠道，回合推送由自动化任务控制。" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -63,7 +64,7 @@
                               ConfirmCommand="{Binding ConfirmDeleteCommand}"
                               CancelCommand="{Binding CancelDeleteCommand}" />
         <TextBlock DockPanel.Dock="Top" Classes="meta"
-                   Text="按渠道名在自动化任务里引用；任务留空 = 不推送，* / @all = 全部启用渠道。配置文件：~/.chatacp/coax-channels.jsonc（JSONC，支持注释）。" Margin="2,0,0,10" />
+                   Text="按渠道名在自动化任务里引用；任务留空 = 不推送，* / @all = 全部启用渠道。" Margin="2,0,0,10" />
         <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10"
                    TextWrapping="Wrap" />
 
@@ -107,7 +108,9 @@
                                 AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
                                 Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
                                 CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="⋯">
+                        <Button Classes="tool" Content="⋯"
+                                ToolTip.Tip="更多操作：启用 / 停用 / 删除渠道"
+                                AutomationProperties.Name="更多操作">
                           <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedRight">
                               <MenuItem Header="{Binding ToggleText}"
@@ -138,7 +141,7 @@
             </Border>
             <TextBlock Text="还没有通知渠道" FontSize="13" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-            <TextBlock Text="先配置一个 webhook 或飞书 chatId，再点「测试」确认可达。"
+            <TextBlock Text="新建一个渠道，填好接收地址后点「测试」确认能收到消息。"
                        Classes="pageSub" HorizontalAlignment="Center" />
             <Button Classes="tool primary" Content="新建渠道" HorizontalAlignment="Center"
                     Command="{Binding NewChannelCommand}" Margin="0,4,0,0" />
@@ -152,6 +155,7 @@
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
             <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
                     Command="{Binding CloseDrawerCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -174,23 +178,35 @@
               <ComboBox Classes="field" ItemsSource="{Binding DomainOptions}"
                         SelectedIndex="{Binding DraftDomainIndex}" HorizontalAlignment="Stretch" />
 
-              <TextBlock Classes="fieldLabel" Text="Webhook（任选其一）" />
+              <TextBlock Classes="fieldLabel" Text="接收地址（任选其一）"
+                         ToolTip.Tip="Webhook 地址，例如 https://open.feishu.cn/open-apis/bot/v2/hook/…" />
               <TextBox Classes="field" Text="{Binding DraftWebhook}"
-                       PlaceholderText="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+                       ToolTip.Tip="Webhook 地址，例如 https://open.feishu.cn/open-apis/bot/v2/hook/…"
+                       PlaceholderText="填写接收地址" />
               <TextBlock Classes="fieldLabel" Text="签名密钥（可选）" />
               <TextBox Classes="field" Text="{Binding DraftSignSecret}" PasswordChar="●"
                        PlaceholderText="webhook 开启签名时填写" />
 
-              <TextBlock Classes="fieldLabel" Text="群 chatId（lark-cli / OpenAPI）" />
-              <TextBox Classes="field" Text="{Binding DraftChatId}" PlaceholderText="oc_…" />
-              <TextBlock Classes="fieldLabel" Text="应用 appId（OpenAPI）" />
-              <TextBox Classes="field" Text="{Binding DraftAppId}" PlaceholderText="cli_…" />
-              <TextBlock Classes="fieldLabel" Text="应用 appSecret（OpenAPI）" />
-              <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●" />
+              <TextBlock Classes="fieldLabel" Text="群标识"
+                         ToolTip.Tip="群 chatId：lark-cli 只认 chatId（用本机已有登录）；OpenAPI 需同时填应用 ID 与应用密钥" />
+              <TextBox Classes="field" Text="{Binding DraftChatId}"
+                       ToolTip.Tip="群 chatId（oc_…）"
+                       PlaceholderText="填写群标识" />
+              <TextBlock Classes="fieldLabel" Text="应用 ID"
+                         ToolTip.Tip="OpenAPI 的 appId（cli_…）" />
+              <TextBox Classes="field" Text="{Binding DraftAppId}"
+                       ToolTip.Tip="OpenAPI 的 appId（cli_…）"
+                       PlaceholderText="填写应用 ID" />
+              <TextBlock Classes="fieldLabel" Text="应用密钥"
+                         ToolTip.Tip="OpenAPI 的 appSecret" />
+              <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●"
+                       ToolTip.Tip="OpenAPI 的 appSecret"
+                       PlaceholderText="填写应用密钥" />
 
               <CheckBox Content="启用该渠道" IsChecked="{Binding DraftEnabled}" FontSize="12" Margin="0,14,0,0" />
               <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
-                         Text="至少填写 webhook 或 chatId。OpenAPI 需要 chatId + appId + appSecret 三项同时填写；lark-cli 只认 chatId，用本机已有登录。" />
+                         ToolTip.Tip="高级配置：OpenAPI 需要 chatId + appId + appSecret 三项同时填写；lark-cli 只认 chatId，用本机已有登录。"
+                         Text="至少填接收地址或群标识；应用方式三项要一起填。" />
             </StackPanel>
           </ScrollViewer>
         </DockPanel>

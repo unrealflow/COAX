@@ -70,10 +70,13 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     /// <summary>输入框是否可编辑：Super 表面缺模型 / 凭据时禁用。</summary>
     public bool ComposerInputEnabled => !SuperagentInputBlocked;
 
-    /// <summary>输入框占位文案：Super 表面缺模型时给出设置口径。</summary>
+    /// <summary>输入框占位文案：Super 表面缺模型时给出设置口径（配置位置在输入框 ToolTip）。</summary>
     public string ComposerPlaceholderText => SuperagentInputBlocked
-        ? "Super agent 模型未配置：在 ~/.chatacp/agents.json 的 superagent.model 选择可用模型"
+        ? "Super agent 还没选模型：打开「设置」选一个可用模型"
         : "给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）";
+
+    /// <summary>X-05：模型配置位置收进 ToolTip，不占空态 / 占位文案。</summary>
+    public string ComposerInputTip => "模型配置位置：~/.chatacp/agents.json 的 superagent.model";
 
     /// <summary>Super 表面的未读数（入口标记用；跨工作区可见性由它承担）。</summary>
     public int SuperagentUnread => _superRuntime?.Unread ?? 0;
@@ -234,6 +237,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         OnPropertyChanged(nameof(IsSuperBusy));
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
+        SyncNavEntries();
         SendCommand.NotifyCanExecuteChanged();
     }
 
@@ -300,6 +304,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         OnPropertyChanged(nameof(SuperagentUnread));
         OnPropertyChanged(nameof(HasSuperagentUnread));
         UnreadCount = 0;
+        // 未读在 MarkSeen 时清零：导航清单必须在清零之后同步，否则入口角标会滞留到下一次状态变化。
+        SyncNavEntries();
         // 滚动位置随表面恢复；草稿 / 待发图片由 SuperSurfaceRouting.EnterComposer 换，页头由 ApplyRuntimeStatus 投影。
         AtBottom = SuperSurfaceRouting.Restore(runtime).AtBottom;
         SendCommand.NotifyCanExecuteChanged();
@@ -310,7 +316,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
 
     /// <summary>
     /// 「新会话」的上下文分流：Super 表面开一段新的全局 Super 对话；工作区表面沿用原来的建会话。
-    /// rail / 页头 / 左栏「新 agent」/ Ctrl+N 共用这一处，类型只由当前 Chat 表面决定。
+    /// 导航「新建会话」/ 页头 / Ctrl+N 共用这一处，类型只由当前 Chat 表面决定。
     /// </summary>
     internal async Task NewSessionInContextAsync()
     {
@@ -333,12 +339,12 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         }
         if (!await session.StartNewConversationAsync().ConfigureAwait(true))
         {
-            ShowToast("Super agent 的当前回合还没停下，稍后再开新会话");
+            ShowToast("Super agent 的当前回合还没停下，稍后再新建会话");
             return;
         }
         // 投影到中栏 / 输入栏：行已清空、草稿已清，输入框可立即发首条消息。
         ShowSuperSurface(runtime);
-        AddLog("Super agent 已开始新会话", "superagent");
+        AddLog("Super agent 已开始新建会话", "superagent");
     }
 
     /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。返回是否开了回合。</summary>

@@ -141,7 +141,9 @@
                                 AutomationProperties.AutomationId="{Binding Id, StringFormat='job-edit:{0}'}"
                                 Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).EditTaskCommand}"
                                 CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="⋯">
+                        <Button Classes="tool" Content="⋯"
+                                ToolTip.Tip="更多操作：启用 / 暂停 / 删除任务"
+                                AutomationProperties.Name="更多操作">
                           <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedRight">
                               <MenuItem Header="{Binding ToggleText}"
@@ -185,6 +187,7 @@
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
             <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
                     Command="{Binding CloseDrawerCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -203,7 +206,7 @@
               <TextBlock Classes="fieldLabel" Text="任务名称" Margin="0,4,0,5" />
               <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="例如：每日会话摘要" />
 
-              <TextBlock Classes="fieldLabel" Text="作业动作" />
+              <TextBlock Classes="fieldLabel" Text="动作类型" />
               <ComboBox Classes="field" ItemsSource="{Binding ActionOptions}"
                         SelectedIndex="{Binding DraftActionIndex}" HorizontalAlignment="Stretch" />
 
@@ -213,7 +216,7 @@
                        IsVisible="{Binding ShowPrompt}" />
 
               <StackPanel IsVisible="{Binding IsJobToggleJob}" Margin="0,12,0,0">
-                <TextBlock Classes="fieldLabel" Text="目标 Primary 作业" />
+                <TextBlock Classes="fieldLabel" Text="目标主作业" ToolTip.Tip="原名 Primary 作业" />
                 <ComboBox Classes="field" ItemsSource="{Binding TargetJobOptions}"
                           SelectedItem="{Binding DraftTargetJob}" HorizontalAlignment="Stretch">
                   <ComboBox.ItemTemplate>
@@ -224,7 +227,7 @@
                 </ComboBox>
                 <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,6,0,0"
                            IsVisible="{Binding !HasTargetJobs}"
-                           Text="还没有「所有工作区」的 Primary 作业；先在「提示词 / 脚本」动作里创建一个。" />
+                           Text="还没有跨工作区的主作业；先在「提示词 / 脚本」动作里创建一个。" />
                 <TextBlock Classes="fieldLabel" Text="到点动作" />
                 <ComboBox Classes="field" ItemsSource="{Binding TargetEnabledOptions}"
                           SelectedIndex="{Binding DraftTargetEnabledIndex}" HorizontalAlignment="Stretch" />
@@ -247,14 +250,15 @@
                   </DataTemplate>
                 </ComboBox.ItemTemplate>
               </ComboBox>
-              <Button Classes="optionBtn" Content="使用「Primary 回合推飞书」预设"
+              <Button Classes="optionBtn" Content="使用「主回合推飞书」预设"
+                      ToolTip.Tip="原名「Primary 回合推飞书」预设"
                       Command="{Binding UsePrimaryTurnPresetCommand}" HorizontalAlignment="Left"
                       IsVisible="{Binding ShowWorkspace}" Margin="0,8,0,0" />
               <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
                          Text="任务内容会作为一条用户消息发给 Super agent；Super 忙时排队，用户离开 10 分钟后派发。"
                          IsVisible="{Binding IsSuperTarget}" />
               <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="「所有工作区」只用于 Primary 回合：任一工作区的 Primary 成功回合都会触发本作业。"
+                         Text="「所有工作区」只用于主回合：任一工作区的主会话成功回合都会触发本作业。"
                          IsVisible="{Binding IsCrossWorkspaceTarget}" />
 
               <TextBlock Classes="fieldLabel" Text="运行时间" IsVisible="{Binding ShowSchedule}" />
@@ -283,7 +287,8 @@
               <StackPanel IsVisible="{Binding ShowTaskTarget}" Margin="0,12,0,0">
                 <TextBlock Classes="fieldLabel" Text="执行目标（可选）" />
                 <TextBox Classes="field" Text="{Binding DraftTask}"
-                         PlaceholderText="tasks.json 的 label；与脚本二选一" />
+                         ToolTip.Tip="任务表位于工作区的 .vscode/tasks.json"
+                         PlaceholderText="填任务标签；与脚本二选一" />
                 <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftScript}"
                          PlaceholderText="脚本命令；与任务二选一" />
                 <TextBlock Classes="fieldLabel" Text="喂给脚本的输入" />

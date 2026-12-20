@@ -110,4 +110,66 @@ public sealed class SidebarViewModelTests
         sidebar.OpenWorkspaceCommand.Execute(other);
         Assert.Equal([@"C:\ws-c"], host.Opened);
     }
+
+    [Fact]
+    public void SidebarFilter_Matches_Workspace_And_Agent_And_Reports_Empty()
+    {
+        var sidebar = new SidebarViewModel(new FakeHost());
+        var wsA = new WorkspaceRow(@"C:\ws-alpha", "alpha", false);
+        var wsB = new WorkspaceRow(@"C:\ws-beta", "beta", false);
+        wsA.SetAgents([new SessionTabRow("local-a1", "修复登录问题")]);
+        wsB.SetAgents([new SessionTabRow("local-b1", "整理文档")]);
+        sidebar.Workspaces.Add(wsA);
+        sidebar.Workspaces.Add(wsB);
+
+        sidebar.ApplyFilter("alpha");
+        Assert.True(wsA.IsFilterVisible);
+        Assert.False(wsB.IsFilterVisible);
+        Assert.True(wsA.Agents[0].IsFilterVisible);
+        Assert.False(sidebar.FilterEmpty);
+
+        sidebar.ApplyFilter("修复登录");
+        Assert.True(wsA.IsFilterVisible);
+        Assert.True(wsA.Agents[0].IsFilterVisible);
+        Assert.False(wsB.IsFilterVisible);
+        Assert.False(wsB.Agents[0].IsFilterVisible);
+
+        sidebar.ApplyFilter("LOCAL-B1");
+        Assert.False(wsA.IsFilterVisible);
+        Assert.True(wsB.IsFilterVisible);
+        Assert.True(wsB.Agents[0].IsFilterVisible);
+
+        sidebar.ApplyFilter("zzzz-no-such");
+        Assert.True(sidebar.FilterEmpty);
+        Assert.False(wsA.IsFilterVisible);
+        Assert.False(wsB.IsFilterVisible);
+
+        sidebar.ApplyFilter("");
+        Assert.False(sidebar.FilterEmpty);
+        Assert.True(wsA.IsFilterVisible);
+        Assert.True(wsB.IsFilterVisible);
+        Assert.True(wsA.Agents[0].IsFilterVisible);
+    }
+
+    [Fact]
+    public void SidebarFilter_Reapplies_When_Row_Or_Agent_Renamed()
+    {
+        var sidebar = new SidebarViewModel(new FakeHost());
+        var row = new WorkspaceRow(@"C:\ws-alpha", "alpha", false);
+        var agent = new SessionTabRow("local-a1", "旧标题");
+        row.SetAgents([agent]);
+        sidebar.Workspaces.Add(row);
+
+        sidebar.ApplyFilter("新标题");
+        Assert.False(row.IsFilterVisible);
+
+        agent.Title = "新标题";
+        Assert.True(row.IsFilterVisible);
+        Assert.True(agent.IsFilterVisible);
+
+        sidebar.ApplyFilter(" renamed ");
+        Assert.False(row.IsFilterVisible);
+        row.DisplayName = "Renamed";
+        Assert.True(row.IsFilterVisible);
+    }
 }

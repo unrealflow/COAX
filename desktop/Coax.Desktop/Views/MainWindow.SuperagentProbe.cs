@@ -173,8 +173,28 @@ public partial class MainWindow
         try
         {
             // ───────── SA1：两处入口 ─────────
-            var rail = this.FindControl<Button>("superRailBtn");
-            var entry = this.FindControl<Button>("superEntryBtn");
+            // X-01：入口改由 NavEntries 模板生成，需等首帧布局把模板物化后再按 AutomationId 查找。
+            Button? rail = null;
+            Button? entry = null;
+            for (var attempt = 0; attempt < 30 && (rail is null || entry is null); attempt++)
+            {
+                rail = FindNamed<Button>("superRailBtn");
+                entry = FindNamed<Button>("superEntryBtn");
+                if (rail is not null && entry is not null) break;
+                await Task.Delay(100);
+            }
+            if (rail is null && !vm.SidebarCollapsed)
+            {
+                // rail 只在折叠 / 窄窗时可见，模板要等折叠后首帧布局才物化；查完立即恢复展开态。
+                await Dispatcher.UIThread.InvokeAsync(() => vm.SidebarCollapsed = true);
+                for (var attempt = 0; attempt < 30 && rail is null; attempt++)
+                {
+                    await Task.Delay(100);
+                    rail = FindNamed<Button>("superRailBtn");
+                }
+                await Dispatcher.UIThread.InvokeAsync(() => vm.SidebarCollapsed = false);
+                await Task.Delay(200);
+            }
             Check("SA1/entry",
                 rail is not null && entry is not null && rail.Command is not null && entry.Command is not null,
                 $"rail={rail is not null} railCmd={rail?.Command is not null} " +
@@ -496,8 +516,21 @@ public partial class MainWindow
             // ───────── SA10：手动压缩（替身摘要）─────────
             // 压缩门槛是 3 个已完成回合：必要时补一轮 seed，再走 context.compact 同一入口。
             await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.Busy != true, 15000);
+            // P1-1：SA6 后已有未读，进入 Super 表面时入口角标必须随未读清零一并熄灭。
+            var unreadNavBefore = await Dispatcher.UIThread.InvokeAsync(() => (
+                Unread: vm.SuperagentUnread,
+                Badge: vm.NavEntries.FirstOrDefault(e => e.Id == "super")?.BadgeVisible ?? false));
             await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
             await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == true, 8000);
+            await Task.Delay(150);
+            var unreadNavAfter = await Dispatcher.UIThread.InvokeAsync(() => (
+                Unread: vm.SuperagentUnread,
+                Badge: vm.NavEntries.FirstOrDefault(e => e.Id == "super")?.BadgeVisible ?? false));
+            Check("SA10/unread-badge-clears",
+                unreadNavBefore.Unread > 0 && unreadNavBefore.Badge &&
+                unreadNavAfter.Unread == 0 && !unreadNavAfter.Badge,
+                $"unread {unreadNavBefore.Unread}->{unreadNavAfter.Unread} " +
+                $"badge {unreadNavBefore.Badge}->{unreadNavAfter.Badge}");
             var turnsBefore = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentTurnCount);
             if (turnsBefore < 3)
             {

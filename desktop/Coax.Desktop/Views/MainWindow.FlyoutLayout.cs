@@ -834,6 +834,7 @@ public partial class MainWindow : Window
 
     private void OnContextDonutPointerEntered(object? sender, PointerEventArgs e)
     {
+        if (_vm?.ContextPanelPinned == true) return;
         _contextDonutHovered = true;
         _contextPanelTimer?.Stop();
         _contextPanelTimer = new DispatcherTimer(
@@ -842,7 +843,7 @@ public partial class MainWindow : Window
             {
                 _contextPanelTimer?.Stop();
                 _contextPanelTimer = null;
-                if (_vm is null || !_contextDonutHovered) return;
+                if (_vm is null || !_contextDonutHovered || _vm.ContextPanelPinned) return;
                 _vm.ContextPanelOpen = true;
                 PlaceContextPanel();
             });
@@ -854,7 +855,7 @@ public partial class MainWindow : Window
         _contextDonutHovered = false;
         _contextPanelTimer?.Stop();
         _contextPanelTimer = null;
-        if (_vm is not null) _vm.ContextPanelOpen = false;
+        if (_vm is not null && !_vm.ContextPanelPinned) _vm.ContextPanelOpen = false;
     }
 
     /// <summary>
@@ -939,11 +940,24 @@ public partial class MainWindow : Window
                     return cached;
                 _anchorCache.Remove(name);
             }
-            if (FindNamed<Button>(name) is { IsEffectivelyVisible: true } b && b.Bounds.Width > 0)
+            if (FindVisibleNamed<Button>(name) is { } b)
             {
                 _anchorCache[name] = b;
                 return b;
             }
+        }
+        return null;
+    }
+
+    /// <summary>X-01：入口清单两态由 DataTemplate 渲染，锚点可能不在窗口 namescope；按 Name 或 AutomationId 找第一个可见实排布控件。</summary>
+    private T? FindVisibleNamed<T>(string name) where T : Control
+    {
+        foreach (var visual in this.GetVisualDescendants())
+        {
+            if (visual is not T match || !match.IsEffectivelyVisible || match.Bounds.Width <= 0) continue;
+            if (string.Equals(match.Name, name, StringComparison.Ordinal) ||
+                string.Equals(Avalonia.Automation.AutomationProperties.GetAutomationId(match), name, StringComparison.Ordinal))
+                return match;
         }
         return null;
     }
@@ -961,7 +975,10 @@ public partial class MainWindow : Window
         foreach (var visual in this.GetVisualDescendants())
         {
             VisualNodesScanned++;
-            if (visual is T match && string.Equals(match.Name, name, StringComparison.Ordinal)) return match;
+            if (visual is not T match) continue;
+            if (string.Equals(match.Name, name, StringComparison.Ordinal) ||
+                string.Equals(Avalonia.Automation.AutomationProperties.GetAutomationId(match), name, StringComparison.Ordinal))
+                return match;
         }
         return null;
     }
@@ -1483,20 +1500,20 @@ public partial class MainWindow : Window
     private async Task CopyToClipboardAsync(string text)
     {
         // 剪贴板是跨进程单锁：别的进程短暂占用时 SetTextAsync 会抛 CLIPBRD_E_CANT_OPEN。
-        // 重试几拍；全部失败才把最后一个异常留在 LastClipboardError 供取证区分。
-        for (var attempt = 0; attempt < 6; attempt++)
+        // 重试与服务实现统一走 UiDefaults.CopyPaste（AvaloniaClipboardService 内部按拍重试 6 次）；
+        // 全部失败才把错误留在 LastClipboardError 供取证区分，探针可换进程内实现验证写入链路。
+        try
         {
-            try
+            if (await UiDefaults.CopyPaste.TrySetTextAsync(text))
             {
-                if (Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
                 LastClipboardError = "";
                 return;
             }
-            catch (Exception ex)
-            {
-                LastClipboardError = ex.GetType().Name + ": " + ex.Message;
-            }
-            await Task.Delay(120);
+            LastClipboardError = "剪贴板写入失败（重试耗尽）";
+        }
+        catch (Exception ex)
+        {
+            LastClipboardError = ex.GetType().Name + ": " + ex.Message;
         }
     }
 

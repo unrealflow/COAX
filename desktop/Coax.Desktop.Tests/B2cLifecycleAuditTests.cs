@@ -53,7 +53,7 @@ public sealed class B2cLifecycleAuditTests
         {
             "desktop/Coax.Desktop/Services/PtyHostServer.cs:52",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:233",
-            "desktop/Coax.Desktop/Views/MainWindow.Evidence.cs:2755",
+            "desktop/Coax.Desktop/Views/MainWindow.Evidence.cs:2756",
             "desktop/Coax.Desktop/Services/PtyHostClient.cs:376",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:234",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:235",

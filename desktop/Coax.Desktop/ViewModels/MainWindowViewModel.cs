@@ -2874,9 +2874,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>空态建议（nx `.suggestion-chip`：点一下把文本填进输入框，由用户决定是否发送）。</summary>
     public IReadOnlyList<string> EmptySuggestions { get; } =
     [
-        "读一遍当前仓库，列出这次要改的文件",
-        "写一个 Rhai workflow 脚本并跑一遍",
+        "帮我梳理这个仓库，指出最值得先改的一处",
         "解释刚才的改动，指出其中的风险",
+        "写一个工作流脚本并跑一遍（需要工作区里已有可用的工作流配置）",
     ];
 
     [RelayCommand]

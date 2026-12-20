@@ -150,6 +150,9 @@ public partial class MainWindowViewModel
         if (value) RefreshSettingsFacts();
     }
 
+    /// <summary>X-15 残留：设置面板打开 / 关闭时诊断节处于折叠态，归因必须保持关闭（即使启动开关曾打开）。</summary>
+    private void ResetDiagnosticsGate() => _workScheduler.SourceAttributionEnabled = false;
+
     /// <summary>终端外观有未写回 coax-terminal.json 的改动（含 5 个预览 CheckBox）。</summary>
     [ObservableProperty] private bool _terminalDirty;
 

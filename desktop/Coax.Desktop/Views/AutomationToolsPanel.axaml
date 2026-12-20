@@ -69,7 +69,8 @@
           <Grid ColumnDefinitions="Auto,*,Auto">
             <CheckBox Grid.Column="0" Content="启用 Validation" IsChecked="{Binding ValidationEnabled}" />
             <TextBlock Grid.Column="1" Classes="fieldDesc" Margin="10,0,0,0"
-                       Text="task 走 tasks.json；script 直跑命令" />
+                       ToolTip.Tip="任务表位于工作区的 .vscode/tasks.json"
+                       Text="task 走任务表；script 直跑命令" />
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
               <Button Classes="optionBtn" Content="运行验证" Command="{Binding RunValidationCommand}" />
               <Button Classes="optionBtn" Content="保存" Command="{Binding SaveValidationCommand}" />
@@ -80,7 +81,8 @@
             <ComboBox Grid.Column="1" Margin="6,0,10,0" ItemsSource="{Binding ValidationSources}"
                       SelectedItem="{Binding ValidationSource}" />
             <TextBox Grid.Column="2" Classes="field" Text="{Binding ValidationTask}"
-                     PlaceholderText="tasks.json 的 label（source=task）" />
+                     ToolTip.Tip="任务表位于工作区的 .vscode/tasks.json"
+                     PlaceholderText="填任务表里的任务标签（source=task）" />
             <Button Grid.Column="3" Classes="optionBtn" Content="用选中任务" Margin="6,0,0,0"
                     Command="{Binding UseSelectedTaskCommand}" />
           </Grid>

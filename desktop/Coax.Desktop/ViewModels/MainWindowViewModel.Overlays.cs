@@ -107,7 +107,7 @@ public partial class MainWindowViewModel
         var next = LogLevelOrder[(index + 1 + LogLevelOrder.Length) % LogLevelOrder.Length];
         LogLevel = next;
         ShowToast("日志级别：" + next);
-        if (SettingsOpen) RefreshSettingsFacts();
+        if (SettingsOpen && DiagnosticsExpanded) RefreshSettingsFacts();
     }
 
     /// <summary>显示 / 隐藏思考块（Grok 的 show_thinking_blocks）；隐藏只重建渲染窗口，数据仍保留。</summary>
@@ -248,7 +248,7 @@ public partial class MainWindowViewModel
 
     private IEnumerable<CommandItem> AllCommands()
     {
-        yield return new CommandItem("新会话", "清空会话流并重开会话", "app",
+        yield return new CommandItem("新建会话", "清空会话流并重新开始当前会话", "app",
             ShortcutTable.KeysFor(ShortcutCommand.NewSession));
         yield return new CommandItem("重启 agent", "杀掉当前 agent 进程并重新握手", "app",
             ShortcutTable.KeysFor(ShortcutCommand.RestartAgent));
@@ -289,7 +289,7 @@ public partial class MainWindowViewModel
     {
         switch (name)
         {
-            case "新会话":
+            case "新建会话":
                 // Super 表面按当前上下文开 Super 对话；工作区表面保持原「重启当前会话」语义。
                 if (_superSurfaceActive) _ = StartSuperagentConversationAsync();
                 else _ = RestartAsync(null);
@@ -457,7 +457,7 @@ public partial class MainWindowViewModel
     /// （nx：搜索没命中且库里有东西才写「无匹配」）。</summary>
     public string WorkerEmptyText => WorkerFilter.Trim().Length > 0 && _workerTotal > 0
         ? "无匹配"
-        : "暂无 Worker（Primary create/send 会自动创建或复用）";
+        : "暂无 Worker（主会话派发时会自动创建或复用）";
 
     public bool HasWorkflows => Workflows.Count > 0;
 
@@ -702,8 +702,8 @@ public partial class MainWindowViewModel
         if (!_workers.SetNotifyMode(workerId, value.Value))
         {
             // nx 把 Next 置灰；这里选择被拒后回读真实值，并把原因写进操作记录。
-            AddAction($"worker {workerId} 不支持 Next 链式通知（designer+reviewer 固定 Primary）",
-                "bridge", "该职责固定 Primary 通知");
+            AddAction($"worker {workerId} 不支持 Next 链式通知（designer+reviewer 固定主会话通知）",
+                "bridge", "该职责固定主会话通知");
             RefreshWorkerHeadMeta();
             return;
         }
@@ -797,7 +797,7 @@ public partial class MainWindowViewModel
     /// <summary>nx notify-select 的三项；merged duty 下 Next 置灰。</summary>
     private static IEnumerable<WorkerNotifyOption> NotifyOptions(bool mergedDuty)
     {
-        yield return new WorkerNotifyOption(WorkerNotifyMode.Primary, "Primary", true);
+        yield return new WorkerNotifyOption(WorkerNotifyMode.Primary, "主会话", true);
         yield return new WorkerNotifyOption(WorkerNotifyMode.Next, "Next", !mergedDuty);
         yield return new WorkerNotifyOption(WorkerNotifyMode.None, "关闭", true);
     }
@@ -1194,7 +1194,7 @@ public partial class MainWindowViewModel
         RefreshWorkerTranscript();
     }
 
-    /// <summary>在同一个 worker 进程上再开一个 ACP 会话（nx ⋮ 菜单的「新进程 Tab」/ addSession）。</summary>
+    /// <summary>在同一个 worker 进程上再开一个 ACP 会话（⋮ 菜单的「新建 worker 会话」/ addSession）。</summary>
     [RelayCommand]
     private async Task NewWorkerProcessTabAsync()
     {
@@ -1205,19 +1205,19 @@ public partial class MainWindowViewModel
             Post(() =>
             {
                 AddLog(created is null
-                    ? "新进程 Tab 创建失败"
-                    : $"worker {SelectedWorker?.Id} 新进程标签 {created.LocalId} session={created.SessionId}", "bridge");
+                    ? "新建 worker 会话失败"
+                    : $"worker {SelectedWorker?.Id} 新建 worker 会话 {created.LocalId} session={created.SessionId}", "bridge");
                 RefreshWorkerSessionTabs();
                 RefreshWorkerTranscript();
             });
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("新进程 Tab 失败：" + ex.Message, "vendor"));
+            Post(() => AddLog("新建 worker 会话失败：" + ex.Message, "vendor"));
         }
     }
 
-    /// <summary>nx ⋮ 菜单的「新建对话」：清空焦点会话的消息列表，进程与标签都保留。</summary>
+    /// <summary>⋮ 菜单的「清空当前对话」：清空焦点会话的消息列表，进程与标签都保留。</summary>
     [RelayCommand]
     private async Task NewWorkerDialogAsync()
     {
@@ -1228,14 +1228,14 @@ public partial class MainWindowViewModel
             var info = await _workers.ResetSessionAsync(id).ConfigureAwait(false);
             Post(() =>
             {
-                AddLog(info is null ? "新建对话失败" : $"worker {id} 新对话 session={info.SessionId}", "bridge");
+                AddLog(info is null ? "清空当前对话失败" : $"worker {id} 清空当前对话 session={info.SessionId}", "bridge");
                 RefreshWorkerSessionTabs();
                 RefreshWorkerTranscript();
             });
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("新建对话失败：" + ex.Message, "vendor"));
+            Post(() => AddLog("清空当前对话失败：" + ex.Message, "vendor"));
         }
     }
 
@@ -1441,7 +1441,7 @@ public partial class MainWindowViewModel
     {
         if (PrimaryCreateLock)
         {
-            AddLog("创建 worker 被拒绝：primary 创建已锁定（setPrimaryCreateLock）", "worker");
+            AddLog("创建 worker 被拒绝：主会话创建已锁定（setPrimaryCreateLock）", "worker");
             AddAction("primary 创建已锁定，先解锁再新建 worker", "worker", "primary 创建已锁定");
             return;
         }

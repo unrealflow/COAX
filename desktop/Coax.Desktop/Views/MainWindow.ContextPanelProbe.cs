@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Avalonia;
@@ -8,6 +9,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -113,6 +116,141 @@ public partial class MainWindow
         var closed = await WaitContextPanelUiAsync(() => !vm.ContextPanelOpen && !panel.IsVisible, 800);
         Trace($"closed={closed}");
         lines.Add($"CTXPANEL.hover-exit-closes ok={closed} open={vm.ContextPanelOpen} visible={panel.IsVisible}");
+
+        // X-08：键盘路径——Tab 聚焦环形图按钮，Enter 打开固定面板；复制入口读回剪贴板；Esc 关闭并归还焦点。
+        Button? donutButton = null;
+        var focusedDonut = false;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            donutButton = donut.GetVisualDescendants().OfType<Button>().FirstOrDefault();
+            if (donutButton is null) return;
+            donutButton.Focus(NavigationMethod.Tab);
+            focusedDonut = donutButton.IsFocused;
+        });
+        var downHandled = false;
+        var upHandled = false;
+        var clickRaised = false;
+        var buttonEnabled = false;
+        var commandCanExecute = false;
+        if (donutButton is not null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                donutButton.Click += (_, _) => clickRaised = true;
+                buttonEnabled = donutButton.IsEffectivelyEnabled;
+                commandCanExecute = donutButton.Command?.CanExecute(donutButton.CommandParameter) ?? false;
+                // Avalonia 的 Button 以 Key.Return 响应主键盘 Enter（Key.Enter 是数字键盘 Enter）。
+                var down = new KeyEventArgs
+                {
+                    RoutedEvent = InputElement.KeyDownEvent,
+                    Key = Key.Return,
+                    Source = donutButton,
+                };
+                donutButton.RaiseEvent(down);
+                downHandled = down.Handled;
+                var up = new KeyEventArgs
+                {
+                    RoutedEvent = InputElement.KeyUpEvent,
+                    Key = Key.Return,
+                    Source = donutButton,
+                };
+                donutButton.RaiseEvent(up);
+                upHandled = up.Handled;
+            });
+        }
+        var keyboardOpened = await WaitContextPanelUiAsync(
+            () => vm.ContextPanelPinned && vm.ContextPanelOpen && panel.IsVisible, 800);
+        lines.Add($"CTXPANEL.keyboard-opens ok={focusedDonut && keyboardOpened} " +
+                  $"focused={focusedDonut} downHandled={downHandled} upHandled={upHandled} " +
+                  $"click={clickRaised} enabled={buttonEnabled} canExec={commandCanExecute} " +
+                  $"cmd={donutButton?.Command is not null} pinned={vm.ContextPanelPinned} open={vm.ContextPanelOpen}");
+
+        Button? copyButton = null;
+        var expectedCopy = "";
+        var probeClipboard = new InMemoryClipboardService();
+        var originalClipboard = UiDefaults.CopyPaste;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            copyButton = panel.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(b => (b.Content as string) == "复制用量");
+            expectedCopy = vm.Composer.ContextPanel.BuildCopyText();
+        });
+        // 取证环境的 OS 剪贴板可能被其它进程独占（Get-Clipboard 同样失败），与 ui-surface
+        // 复制路径用例同口径：换进程内剪贴板验证「按钮 → 命令 → CopyRequested → 写入」整条链路。
+        var copiedText = "";
+        UiDefaults.CopyPaste = probeClipboard;
+        try
+        {
+            if (copyButton is not null)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                    copyButton.Command?.Execute(copyButton.CommandParameter));
+                for (var attempt = 0; attempt < 25 && string.IsNullOrEmpty(probeClipboard.Text); attempt++)
+                    await Task.Delay(80);
+                copiedText = probeClipboard.Text ?? "";
+            }
+        }
+        finally
+        {
+            UiDefaults.CopyPaste = originalClipboard;
+        }
+        var copyOk = copyButton is not null && copiedText == expectedCopy &&
+                     copiedText.Length > 0 && LastClipboardError.Length == 0;
+        lines.Add($"CTXPANEL.copy-entry ok={copyOk} button={copyButton is not null} " +
+                  $"match={copiedText == expectedCopy} len={copiedText.Length} err='{LastClipboardError}'");
+
+        var escHandled = false;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var args = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Escape,
+                Source = this,
+            };
+            this.RaiseEvent(args);
+            escHandled = args.Handled;
+        });
+        var escClosed = await WaitContextPanelUiAsync(
+            () => !vm.ContextPanelPinned && !vm.ContextPanelOpen && !panel.IsVisible, 800);
+        await Task.Delay(180);
+        var refocused = await Dispatcher.UIThread.InvokeAsync(() =>
+            donutButton is not null &&
+            ReferenceEquals(TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement(), donutButton));
+        lines.Add($"CTXPANEL.esc-closes-and-refocuses ok={escHandled && escClosed && refocused} " +
+                  $"handled={escHandled} closed={escClosed} refocused={refocused}");
+
+        // P2-8：Space 与 Enter 同路径（Avalonia Button 对两键都触发 Click）；关闭后再验 Space 打开。
+        var spaceFocused = false;
+        var spaceOpened = false;
+        if (donutButton is not null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                donutButton.Focus(NavigationMethod.Tab);
+                spaceFocused = donutButton.IsFocused;
+                var down = new KeyEventArgs
+                {
+                    RoutedEvent = InputElement.KeyDownEvent,
+                    Key = Key.Space,
+                    Source = donutButton,
+                };
+                donutButton.RaiseEvent(down);
+                var up = new KeyEventArgs
+                {
+                    RoutedEvent = InputElement.KeyUpEvent,
+                    Key = Key.Space,
+                    Source = donutButton,
+                };
+                donutButton.RaiseEvent(up);
+            });
+            spaceOpened = await WaitContextPanelUiAsync(
+                () => vm.ContextPanelPinned && vm.ContextPanelOpen && panel.IsVisible, 800);
+        }
+        lines.Add($"CTXPANEL.space-opens ok={spaceFocused && spaceOpened} " +
+                  $"focused={spaceFocused} pinned={vm.ContextPanelPinned} open={vm.ContextPanelOpen}");
+        await Dispatcher.UIThread.InvokeAsync(() => vm.CloseContextPanelCommand.Execute(null));
+        await WaitContextPanelUiAsync(() => !vm.ContextPanelPinned && !vm.ContextPanelOpen && !panel.IsVisible, 800);
 
         // Super 全局会话：同一个输入卡 / 同一个面板，切过去后 hover 仍能开。
         await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));

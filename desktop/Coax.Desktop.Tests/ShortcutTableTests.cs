@@ -171,7 +171,7 @@ public sealed class ShortcutTableTests
         var noKeys = new CommandItem("命令", "说明", "app");
         Assert.Equal("", noKeys.Keys);
         Assert.False(noKeys.HasKeys);
-        var withKeys = new CommandItem("新会话", "清空会话流并重开会话", "app", ShortcutTable.KeysFor(ShortcutCommand.NewSession));
+        var withKeys = new CommandItem("新建会话", "清空会话流并重新开始当前会话", "app", ShortcutTable.KeysFor(ShortcutCommand.NewSession));
         Assert.Equal("Ctrl+N", withKeys.Keys);
         Assert.True(withKeys.HasKeys);
     }

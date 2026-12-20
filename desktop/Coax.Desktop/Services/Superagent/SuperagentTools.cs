@@ -195,7 +195,7 @@ public sealed class SuperagentTools
                 "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的 Primary 回合，仅 turn）；" +
                 "channels 指定飞书渠道名；script 是脚本路径（@all 作业必须是绝对路径），input=none/primaryOutput，" +
                 "task 与 script 至少一项即可省掉 prompt。" +
-                "action=jobToggle 时创建「启停 Primary 作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
+                "action=jobToggle 时创建「启停主作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
             AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
             AIFunctionFactory.Create(DoAsync, "coax_do",
                 "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。" +
@@ -795,7 +795,7 @@ public sealed class SuperagentTools
             var toggleAction = new CronJobAction(CronJobAction.JobToggle, target.Id, targetEnabled ?? true);
             var writtenToggle = await host.Ui.InvokeAsync(
                 () => host.SuperagentCreateAutomation(AutomationService.ControlTarget, toggleId, cleanName,
-                    "启停 Primary 作业", "cron", schedule, enabled, null, toggleAction)).ConfigureAwait(false);
+                    "启停主作业", "cron", schedule, enabled, null, toggleAction)).ConfigureAwait(false);
             if (writtenToggle.Job is not { } toggleJob)
                 return SuperagentOutcome.Fail(writtenToggle.ErrorCode ?? "AUTOMATION_WRITE_FAILED",
                     writtenToggle.Message ?? "写入失败");

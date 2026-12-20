@@ -37,6 +37,46 @@
     <DataTemplate x:Key="NotificationChannelsPageTemplate" x:DataType="vm:NotificationChannelsPageViewModel">
       <views:NotificationChannelsPageView />
     </DataTemplate>
+    <!-- X-01：左栏折叠 rail 与展开侧栏共用同一 NavEntries 实例的两套渲染模板。 -->
+    <DataTemplate x:Key="NavRailTemplate" x:DataType="vm:NavEntry">
+      <Button Classes="railBtn"
+              Classes.automationRailBtn="{Binding IsAutomation}"
+              Classes.todoRailBtn="{Binding IsTodo}"
+              Classes.channelsRailBtn="{Binding IsChannels}"
+              Classes.automationActive="{Binding IsActive}"
+              AutomationProperties.AutomationId="{Binding RailAutomationId}"
+              AutomationProperties.Name="{Binding A11yName}"
+              ToolTip.Tip="{Binding ToolTip}"
+              Command="{Binding Command}">
+        <Panel>
+          <ctl:CoaxIcon Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
+          <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
+                   VerticalAlignment="Top" IsVisible="{Binding BadgeVisible}" />
+        </Panel>
+      </Button>
+    </DataTemplate>
+    <DataTemplate x:Key="NavRowTemplate" x:DataType="vm:NavEntry">
+      <Button Classes="rowBtn automationNav" Classes.active="{Binding IsActive}"
+              AutomationProperties.AutomationId="{Binding RowAutomationId}"
+              AutomationProperties.Name="{Binding A11yName}"
+              ToolTip.Tip="{Binding ToolTip}"
+              Command="{Binding Command}"
+              Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+          <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                        Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
+          <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Name}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+            <TextBlock Classes="toolKind" Text="{Binding Sub}" />
+          </StackPanel>
+          <Border Grid.Column="2" IsVisible="{Binding BadgeVisible}"
+                  Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
+                  Padding="6,1" VerticalAlignment="Center">
+            <TextBlock Text="{Binding BadgeText}" FontSize="10" Foreground="{DynamicResource CoaxAccent}" />
+          </Border>
+        </Grid>
+      </Button>
+    </DataTemplate>
     <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
     <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
       <views:QuickOpenView />
@@ -178,55 +218,20 @@
         <StackPanel Grid.Column="0" x:Name="SidebarRail" Width="56" Margin="0,6"
                     HorizontalAlignment="Center" Spacing="{StaticResource CoaxSpaceSm}"
                     IsVisible="{Binding SidebarRailShown}">
-          <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
-                  Command="{Binding TogglePaletteCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
-          </Button>
-          <Button x:Name="ThemeButton" AutomationProperties.AutomationId="ThemeButton" Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
-                  Command="{Binding ToggleThemeMenuCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
-          </Button>
-          <Button Classes="railBtn" ToolTip.Tip="设置 (Ctrl+,)"
-                  Command="{Binding ToggleSettingsCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
-          </Button>
-          <!-- 折叠态要能直接起会话、切工作区（L4）：新建键 + 每个工作区一枚首字图标。 -->
-          <Button Classes="railBtn" ToolTip.Tip="新建会话 (Ctrl+N)" Command="{Binding NewSessionCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconPlus}" StrokeThickness="2.2" />
-          </Button>
-          <Button Classes="railBtn automationRailBtn" ToolTip.Tip="自动化任务"
-                  Classes.automationActive="{Binding AutomationPageOpen}"
-                  Command="{Binding ToggleAutomationPageCommand}">
-            <Panel>
-              <ctl:CoaxIcon Data="{StaticResource IconZap}" />
-              <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
-                       VerticalAlignment="Top" IsVisible="{Binding HasAutomationBadge}" />
-            </Panel>
-          </Button>
-          <Button Classes="railBtn todoRailBtn" ToolTip.Tip="TODO 队列与自动驾驶"
-                  Classes.automationActive="{Binding TodoPageOpen}"
-                  Command="{Binding ToggleTodoPageCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconListChecks}" />
-          </Button>
-          <Button Classes="railBtn channelsRailBtn" ToolTip.Tip="通知渠道"
-                  AutomationProperties.AutomationId="channelsRailBtn"
-                  Classes.automationActive="{Binding ChannelsPageOpen}"
-                  Command="{Binding ToggleChannelsPageCommand}">
-            <ctl:CoaxIcon Data="{StaticResource IconBell}" />
-          </Button>
-          <!-- Super agent：工作区列表上方的全局会话入口（与工作区同级并列，rail 折叠态同样常驻）。 -->
-          <Button Classes="railBtn" x:Name="superRailBtn" AutomationProperties.AutomationId="superRailBtn"
-                  ToolTip.Tip="Super agent：全局会话" Command="{Binding ActivateSuperAgentCommand}">
-            <Panel>
-              <ctl:CoaxIcon Data="{StaticResource IconSparkles}" />
-              <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
-                       VerticalAlignment="Top" IsVisible="{Binding HasSuperagentUnread}" />
-            </Panel>
-          </Button>
+          <!-- X-01：一级导航来自单一 NavEntries 清单（与展开侧栏同一实例）。 -->
+          <ItemsControl ItemsSource="{Binding NavEntries}" ItemTemplate="{StaticResource NavRailTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="{StaticResource CoaxSpaceSm}" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+          </ItemsControl>
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
                 <Button Classes="railBtn wsRailBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}"
+                        AutomationProperties.Name="{Binding DisplayName}"
+                        IsVisible="{Binding IsFilterVisible}"
                         ToolTip.Tip="{Binding MetaText}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                         CommandParameter="{Binding}">
@@ -258,6 +263,7 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <Button Classes="railBtn" ToolTip.Tip="展开左侧栏 (Ctrl+B)"
+                  AutomationProperties.Name="展开左侧栏"
                   Click="OnToggleSidebarClick">
             <TextBlock Text="»" FontSize="14" />
           </Button>
@@ -282,12 +288,19 @@
               </StackPanel>
               <Button Grid.Column="2" Classes="railBtn" VerticalAlignment="Center"
                       ToolTip.Tip="折叠左侧栏 (Ctrl+B)"
+                      AutomationProperties.Name="折叠左侧栏"
                       Click="OnToggleSidebarClick">
                 <TextBlock Text="«" FontSize="14" />
               </Button>
             </Grid>
 
-            <!-- 应用级入口（原 56px rail 的搬移，横排）：文件菜单 → 命令面板 → 主题包 → 设置 -->
+            <!-- X-07：左栏工作区 / 会话树过滤（复用 TextBox.field，不新增页面）。 -->
+            <TextBox Classes="field" Text="{Binding SidebarFilter}" Margin="10,0,8,2"
+                     PlaceholderText="筛选工作区与会话"
+                     AutomationProperties.Name="筛选工作区与会话"
+                     ToolTip.Tip="按名称或路径筛选工作区与会话" />
+
+            <!-- 应用级入口（文件菜单 + 待处理提示）；一级导航来自同一 NavEntries 清单。 -->
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="10,0,8,2">
               <!-- 文件菜单（对标 VS Code 菜单栏的 File）：打开工作区（目录选择器）+ 最近工作区。
                    工作区 = 启动目录（`cwd` 参数）；选中后在新窗口打开，与 VS Code 的 Open Folder 同形。 -->
@@ -320,6 +333,7 @@
                 </StackPanel>
               </Button>
               <Button Classes="railBtn" ToolTip.Tip="{Binding AttentionSummary}"
+                      AutomationProperties.Name="待处理提示"
                       IsVisible="{Binding HasAttention}"
                       Command="{Binding DismissAttentionCommand}">
                 <StackPanel Orientation="Horizontal" Spacing="2">
@@ -328,76 +342,15 @@
                              Foreground="{DynamicResource CoaxAccent}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
-              <Button Classes="railBtn" ToolTip.Tip="命令面板 (Ctrl+K)"
-                      Command="{Binding TogglePaletteCommand}">
-                <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
-              </Button>
-              <Button Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
-                      Command="{Binding ToggleThemeMenuCommand}">
-                <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
-              </Button>
-              <Button Classes="railBtn" ToolTip.Tip="设置 (Ctrl+,)"
-                      Command="{Binding ToggleSettingsCommand}">
-                <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
-              </Button>
             </StackPanel>
 
-            <!-- 顶层入口：自动化任务。与工作区并列、常驻可见；打开后主区换成任务列表 + 新建抽屉。 -->
-            <Button Classes="rowBtn automationNav" Classes.active="{Binding AutomationPageOpen}"
-                    Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                    Command="{Binding ToggleAutomationPageCommand}"
-                    ToolTip.Tip="自动化任务：按 cron 计划让 agent 执行">
-              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
-                              Data="{StaticResource IconZap}" />
-                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="自动化任务" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
-                  <TextBlock Classes="toolKind" Text="定时 · 计划 · 运行记录" />
-                </StackPanel>
-                <Border Grid.Column="2" IsVisible="{Binding HasAutomationBadge}"
-                        Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
-                        Padding="6,1" VerticalAlignment="Center">
-                  <TextBlock Text="{Binding AutomationTaskCountText}" FontSize="10"
-                             Foreground="{DynamicResource CoaxAccent}" />
-                </Border>
-              </Grid>
-            </Button>
-
-            <!-- 顶层入口：TODO 队列 + 自动驾驶（按当前工作区）。 -->
-            <Button Classes="rowBtn automationNav" Classes.active="{Binding TodoPageOpen}"
-                    Margin="10,0,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                    Command="{Binding ToggleTodoPageCommand}"
-                    ToolTip.Tip="TODO 队列：无人值守时由自动驾驶串行执行">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
-                              Data="{StaticResource IconListChecks}" />
-                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="TODO" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
-                  <TextBlock Classes="toolKind" Text="队列 · 自动驾驶 · 证据复核" />
-                </StackPanel>
-              </Grid>
-            </Button>
-
-            <!-- 顶层入口：通知渠道（与自动化 / TODO 并列）。 -->
-            <Button Classes="rowBtn automationNav" Classes.active="{Binding ChannelsPageOpen}"
-                    AutomationProperties.AutomationId="channelsNav"
-                    Margin="10,0,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                    Command="{Binding ToggleChannelsPageCommand}"
-                    ToolTip.Tip="通知渠道：飞书开关、渠道管理与逐渠道测试">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
-                              Data="{StaticResource IconBell}" />
-                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="通知渠道" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
-                  <TextBlock Classes="toolKind" Text="飞书 · 渠道管理 · 测试" />
-                </StackPanel>
-              </Grid>
-            </Button>
+            <!-- X-01：与 rail 共用 NavEntries 实例（命令 / 图标 / 文案 / 角标只定义一次）。 -->
+            <ItemsControl ItemsSource="{Binding NavEntries}" ItemTemplate="{StaticResource NavRowTemplate}" />
 
             <!-- AGENT 预设：nx `label.agent-wrap{inline-flex;gap:6px}` 的 `select#agentSelect.header-select`，
                  候选 displayName ?? name，切换即重启，回合进行中 disabled。 -->
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="10,0,8,6">
-              <TextBlock Classes="agentLabel" Text="AGENT" VerticalAlignment="Center" />
+              <TextBlock Classes="agentLabel" Text="agent" ToolTip.Tip="AGENT" VerticalAlignment="Center" />
               <Panel VerticalAlignment="Center">
                 <ComboBox Classes="headerSelect" ItemsSource="{Binding AgentOptions}"
                           SelectedItem="{Binding SelectedAgent}" PlaceholderText="未配置 agent"
@@ -406,13 +359,6 @@
                 <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
               </Panel>
             </StackPanel>
-            <Button Classes="rowBtn" Command="{Binding NewSessionCommand}" Margin="0,0,0,2"
-                    ToolTip.Tip="在当前工作区启动一个新 agent（新会话）">
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Data="{StaticResource IconPlus}" Width="14" Height="14" />
-                <TextBlock Text="新 agent" FontWeight="SemiBold" />
-              </StackPanel>
-            </Button>
             <Button Classes="optionBtn" Content="添加工作区…" Command="{Binding AddWorkspaceCommand}"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
             <Border Classes="card" IsVisible="{Binding HasRenamingWorkspace}" Padding="8,6">
@@ -426,27 +372,9 @@
               </Grid>
             </Border>
             <TextBlock Classes="insNavSection" Text="工作区" Margin="2,6,0,0" />
-            <!-- Super agent：工作区列表上方的全局会话入口；点击把 Chat 切到 Super 会话。 -->
-            <Button Classes="rowBtn automationNav" Classes.active="{Binding IsSuperSurface}"
-                    Margin="0,2,8,4" Padding="8,5" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                    AutomationProperties.AutomationId="superEntryBtn"
-                    x:Name="superEntryBtn"
-                    Command="{Binding ActivateSuperAgentCommand}"
-                    ToolTip.Tip="Super agent：全局会话（建会话、跟进 TODO、操作 Coax）">
-              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.8"
-                              Data="{StaticResource IconSparkles}" />
-                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="Super agent" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
-                  <TextBlock Classes="toolKind" Text="全局会话 · 建会话与跟进" />
-                </StackPanel>
-                <Border Grid.Column="2" IsVisible="{Binding HasSuperagentUnread}"
-                        Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
-                        Padding="6,1" VerticalAlignment="Center">
-                  <TextBlock Text="新" FontSize="10" Foreground="{DynamicResource CoaxAccent}" />
-                </Border>
-              </Grid>
-            </Button>
+            <!-- X-07：过滤后没有任何命中时给出空结果提示。 -->
+            <TextBlock Classes="fieldDesc" Text="没有匹配的工作区或会话" Margin="12,4,8,4"
+                       IsVisible="{Binding Sidebar.FilterEmpty}" />
           </StackPanel>
 
           <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,4,0,0">
@@ -460,7 +388,8 @@
             <ItemsControl x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:WorkspaceRow">
-                  <StackPanel Spacing="{StaticResource CoaxSpace2xs}" Margin="0,2,0,6">
+                  <StackPanel Spacing="{StaticResource CoaxSpace2xs}" Margin="0,2,0,6"
+                              IsVisible="{Binding IsFilterVisible}">
                     <!-- 工作区行：单击切主区视图；双击在该工作区起一个新 agent（见 code-behind
                          的 OnWorkspaceTreePressed）。行序稳定，双击不会落到别的行上。 -->
                     <Grid ColumnDefinitions="*,Auto">
@@ -504,7 +433,8 @@
                         </Button.ContextFlyout>
                       </Button>
                       <Button Grid.Column="1" Classes="iconBtn"
-                              ToolTip.Tip="在此工作区启动新 agent"
+                              ToolTip.Tip="在此工作区新建 agent"
+                              AutomationProperties.Name="在此工作区新建 agent"
                               Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LaunchAgentCommand}"
                               CommandParameter="{Binding}">
                         <ctl:CoaxIcon Data="{StaticResource IconPlus}" Width="12" Height="12" />
@@ -520,7 +450,7 @@
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:SessionTabRow">
-                          <Grid ColumnDefinitions="*,Auto">
+                          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsFilterVisible}">
                             <Button Grid.Column="0" Classes="rowBtn historyRow"
                                     Classes.active="{Binding IsActive}"
                                     AutomationProperties.AutomationId="{Binding LocalId, StringFormat='agent:{0}'}"
@@ -562,6 +492,7 @@
                               </Button.ContextFlyout>
                             </Button>
                             <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="结束这个 agent"
+                                    AutomationProperties.Name="结束这个 agent"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseAgentCommand}"
                                     CommandParameter="{Binding}">
                               <ctl:CoaxIcon Data="{StaticResource IconX}" Width="11" Height="11" />
@@ -597,7 +528,7 @@
 
     <!-- S0 中栏提示：会话流还没接管前只这一行，不画整窗纯色。 -->
     <TextBlock x:Name="ChatSkeleton" Grid.Row="1" Grid.Column="1" ZIndex="5"
-               Classes="fieldDesc" Text="正在准备工作区…"
+               Classes="fieldDesc" Text="{StaticResource CoaxLoadingWorkspaceText}"
                HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="True"
                IsHitTestVisible="False" />
 
@@ -662,24 +593,23 @@
             </Border>
             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                         HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Button Classes="iconBtn hdrIcon automationBtn" Classes.isActive="{Binding AutomationPageOpen}"
-                      ToolTip.Tip="自动化任务（顶层页）"
-                      Command="{Binding OpenAutomationCommand}">
-                <ctl:CoaxIcon Data="{StaticResource IconZap}" />
-              </Button>
               <Button x:Name="HistoryButton" AutomationProperties.AutomationId="HistoryButton" Classes="iconBtn hdrIcon" ToolTip.Tip="会话历史 (Ctrl+H)"
+                      AutomationProperties.Name="会话历史"
                       Command="{Binding ToggleHistoryCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
               </Button>
               <Button Classes="iconBtn hdrIcon" ToolTip.Tip="导出 Markdown"
+                      AutomationProperties.Name="导出 Markdown"
                       Command="{Binding ExportCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconDownload}" />
               </Button>
-              <Button Classes="iconBtn hdrIcon" ToolTip.Tip="新会话 (Ctrl+N)"
+              <Button Classes="iconBtn hdrIcon" ToolTip.Tip="新建会话 (Ctrl+N)"
+                      AutomationProperties.Name="新建会话"
                       Command="{Binding NewSessionCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconPlus}" />
               </Button>
               <Button Classes="iconBtn hdrIcon" ToolTip.Tip="重启 agent (Ctrl+R)"
+                      AutomationProperties.Name="重启 agent"
                       Command="{Binding RestartCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconRotateCcw}" />
               </Button>
@@ -688,7 +618,8 @@
                         HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button x:Name="ChatDetailsToggle" Classes="iconBtn hdrIcon"
                       IsVisible="{Binding !DetailsOpen}"
-                      ToolTip.Tip="打开右栏 (Ctrl+Alt+B)"
+                      ToolTip.Tip="右栏 (Ctrl+Alt+B)"
+                      AutomationProperties.Name="右栏"
                       Command="{Binding ToggleDetailsCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconPanelRight}" />
               </Button>
@@ -705,9 +636,9 @@
                 VerticalAlignment="Center"
                 IsVisible="{Binding HasSession}">
             <Button Grid.Column="0" Classes="chatTab" Classes.active="{Binding ShowChatView}"
-                    Content="Chat" Command="{Binding ShowChatTabCommand}" />
+                    Content="对话" ToolTip.Tip="Chat" Command="{Binding ShowChatTabCommand}" />
             <Button Grid.Column="1" Classes="chatTab" Classes.active="{Binding ShowTrajectoryView}"
-                    Content="Trajectory" Command="{Binding ShowTrajectoryTabCommand}" />
+                    Content="轨迹" ToolTip.Tip="Trajectory" Command="{Binding ShowTrajectoryTabCommand}" />
           </Grid>
         </Grid>
       </Border>
@@ -819,7 +750,7 @@
       <!-- nx 的 `.empty-body` 是英文句子，CJK 下靠自动换行会在「工/具」这种词中折断；
            两行都在 360 的 max-width 内，按从句边界硬换行。 -->
       <TextBlock Classes="emptyBody"
-                 Text="在下方描述需求：/ 打开命令面板，@ 提及文件。&#10;agent 的工具调用会以 ChatACP 的脊柱行呈现。" />
+                 Text="在下方描述需求：/ 打开命令面板，@ 提及文件。&#10;工具调用会以可折叠的步骤行显示。" />
       <ItemsControl Classes="suggestionChips" ItemsSource="{Binding EmptySuggestions}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
@@ -898,7 +829,7 @@
             <Grid ColumnDefinitions="Auto,Auto,Auto,*" Margin="2,2,0,3">
               <ctl:CoaxIcon Grid.Column="0" Width="11" Height="11" StrokeThickness="2.2"
                             Foreground="{DynamicResource CoaxPurple80}" Data="{StaticResource IconTarget}" />
-              <TextBlock Grid.Column="1" Classes="goalHead" Text="GOAL" Margin="4,0,0,0" />
+              <TextBlock Grid.Column="1" Classes="goalHead" Text="目标" ToolTip.Tip="GOAL" Margin="4,0,0,0" />
               <Border Grid.Column="2" Classes="goalOrigin" Margin="4,0,0,0"
                       IsVisible="{Binding ShowGoalOrigin}">
                 <TextBlock Classes="goalOriginText" Text="{Binding GoalOriginLabel}" />
@@ -1126,7 +1057,7 @@
                  组内 label 与下拉之间 6。 -->
             <Grid Grid.Column="2" x:Name="ComposerPickers" ColumnDefinitions="Auto,6,Auto,8,Auto,6,Auto,*"
                     VerticalAlignment="Center" ClipToBounds="True">
-                <TextBlock Grid.Column="0" x:Name="ComposerModelLabel" Classes="microLabel" Text="MODEL"
+                <TextBlock Grid.Column="0" x:Name="ComposerModelLabel" Classes="microLabel" Text="模型" ToolTip.Tip="MODEL"
                            VerticalAlignment="Center" IsVisible="{Binding ShowModelLabel}" />
                 <!-- 下拉用 Panel 套一层叠加箭头：模板自带的箭头占位会撑开「文字—箭头」间距，
                      这里让模板箭头塌陷、由 nx 几何的 12×12 Path 贴右缘绘制（样式见 CoaxControls）。 -->
@@ -1137,7 +1068,7 @@
                   <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
                 </Panel>
                 <!-- nx `.model-label{font-size:10px;letter-spacing:.05em}`：与左邻 MODEL 同一号字，量到 99px。 -->
-                <TextBlock Grid.Column="4" x:Name="ComposerEffortLabel" Classes="microLabel" Text="REASONING EFFORT"
+                <TextBlock Grid.Column="4" x:Name="ComposerEffortLabel" Classes="microLabel" Text="推理强度" ToolTip.Tip="REASONING EFFORT"
                            VerticalAlignment="Center" IsVisible="{Binding ShowEffortLabel}" />
                 <!-- 强度组贴左按内容取宽（叠加箭头贴它的右缘）；富余宽度留在最后的 `*` 列，
                      与 nx 把空白留在最后一个选择器之后同形。 -->
@@ -1171,15 +1102,22 @@
               <Border x:Name="ContextDonutHit" Classes="donutHit" Width="24"
                       PointerEntered="OnContextDonutPointerEntered"
                       PointerExited="OnContextDonutPointerExited">
-                <Canvas Width="16" Height="16" VerticalAlignment="Center">
-                  <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
-                  <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
-                        IsVisible="{Binding ContextDonutOk}" />
-                  <Path Classes="donutArc warn" Data="{Binding ContextDonutArc}"
-                        IsVisible="{Binding ContextDonutWarn}" />
-                  <Path Classes="donutArc err" Data="{Binding ContextDonutArc}"
-                        IsVisible="{Binding ContextDonutError}" />
-                </Canvas>
+                <!-- X-08：环形图本身是 Border 锚点（探针按名取），内嵌透明按钮承担键盘聚焦与 Enter/Space 固定打开。 -->
+                <Button Classes="donutHitBtn" AutomationProperties.AutomationId="contextDonutHit"
+                        AutomationProperties.Name="上下文用量"
+                        ToolTip.Tip="上下文用量（Enter / Space 打开，Esc 关闭）"
+                        Command="{Binding ToggleContextPanelCommand}">
+                  <Canvas Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                          IsHitTestVisible="False">
+                    <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
+                    <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
+                          IsVisible="{Binding ContextDonutOk}" />
+                    <Path Classes="donutArc warn" Data="{Binding ContextDonutArc}"
+                          IsVisible="{Binding ContextDonutWarn}" />
+                    <Path Classes="donutArc err" Data="{Binding ContextDonutArc}"
+                          IsVisible="{Binding ContextDonutError}" />
+                  </Canvas>
+                </Button>
               </Border>
               <!-- 复核入口只剩用户气泡上的 Goal 键：输入框这一排不再有「送审」盾牌。 -->
               <Button Classes="sendBtn cancel" AutomationProperties.AutomationId="CancelButton" IsVisible="{Binding IsBusy}"
@@ -1286,6 +1224,7 @@
                    Text="{Binding InputText}" IsEnabled="{Binding ComposerInputEnabled}"
                    GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
                    AcceptsReturn="True" TextWrapping="Wrap"
+                   ToolTip.Tip="{Binding ComposerInputTip}"
                    PlaceholderText="{Binding ComposerPlaceholderText}" />
         </Grid>
         </DockPanel>
@@ -1297,7 +1236,7 @@
                 Margin="10,0,10,46">
           <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
             <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldModel}">
-              <TextBlock Classes="microLabel" Text="MODEL" />
+              <TextBlock Classes="microLabel" Text="模型" ToolTip.Tip="MODEL" />
               <Panel>
                 <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
                           ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}" />
@@ -1305,7 +1244,7 @@
               </Panel>
             </StackPanel>
             <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding ComposerFoldEffort}">
-              <TextBlock Classes="microLabel" Text="REASONING EFFORT" />
+              <TextBlock Classes="microLabel" Text="推理强度" ToolTip.Tip="REASONING EFFORT" />
               <Panel>
                 <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
                           ItemsSource="{Binding ReasoningEfforts}" SelectedItem="{Binding SelectedReasoningEffort}" />
@@ -1494,7 +1433,8 @@
                 <ctl:CoaxIcon Data="{StaticResource IconMaximize2}" />
               </Button>
               <Button x:Name="DetailsCollapseButton" AutomationProperties.AutomationId="DetailsCollapseButton" Classes="paneTab"
-                      ToolTip.Tip="收起右栏 (Ctrl+Alt+B)"
+                      ToolTip.Tip="右栏 (Ctrl+Alt+B)"
+                      AutomationProperties.Name="右栏"
                       Command="{Binding ToggleDetailsCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconPanelRight}" />
               </Button>
@@ -2849,7 +2789,7 @@
                           <Panel Grid.Column="5">
                             <ComboBox Classes="chSelect" ItemsSource="{Binding WorkerNotifyOptions}"
                                       SelectedItem="{Binding SelectedWorkerNotify}"
-                                      ToolTip.Tip="回合结束通知模式：Primary 注入侧栏 / Next 链式传递 / 关闭">
+                                      ToolTip.Tip="回合结束通知模式：主会话注入侧栏 / Next 链式传递 / 关闭">
                               <ComboBox.ItemContainerTheme>
                                 <ControlTheme x:DataType="vm:WorkerNotifyOption" TargetType="ComboBoxItem"
                                               BasedOn="{StaticResource {x:Type ComboBoxItem}}">
@@ -3056,7 +2996,7 @@
                                   </StackPanel>
                                   <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" VerticalAlignment="Center"
                                               IsVisible="{Binding WorkerModelGroupVisible}">
-                                    <TextBlock x:Name="WorkerModelLabel" Classes="microLabel" Text="MODEL"
+                                    <TextBlock x:Name="WorkerModelLabel" Classes="microLabel" Text="模型" ToolTip.Tip="MODEL"
                                                VerticalAlignment="Center"
                                                IsVisible="{Binding WorkerShowModelLabel}" />
                                     <Panel>
@@ -3158,7 +3098,7 @@
                                        Text="{Binding WorkerPrompt}"
                                        GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
                                        AcceptsReturn="True" TextWrapping="Wrap"
-                                       PlaceholderText="向当前 Worker 发送…（Enter 发送，Shift+Enter 换行）· Primary 派活也会显示在上方" />
+                                       PlaceholderText="向当前 Worker 发送…（Enter 发送，Shift+Enter 换行）· 主会话委派也会显示在上方" />
                             </Grid>
                           </DockPanel>
                           <!-- nx `.config-drawer{position:absolute;bottom:calc(100% + 6px);left:0;right:0;
@@ -3169,7 +3109,7 @@
                                   Margin="10,0,10,46">
                             <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
                               <StackPanel Spacing="{StaticResource CoaxSpaceXs}" IsVisible="{Binding WorkerFoldModel}">
-                                <TextBlock Classes="microLabel" Text="MODEL" />
+                                <TextBlock Classes="microLabel" Text="模型" ToolTip.Tip="MODEL" />
                                 <Panel>
                                   <ComboBox Classes="headerSelect" HorizontalAlignment="Stretch"
                                             ItemsSource="{Binding WorkerModelOptions}"
@@ -3198,7 +3138,8 @@
                       <StackPanel Classes="workflowView" Spacing="{StaticResource CoaxSpaceSm}" IsVisible="{Binding WorkflowMainMode}" Margin="14,0">
                       <StackPanel Orientation="Horizontal">
                         <Border Classes="navRail" />
-                        <TextBlock Classes="navTitle" Text="WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告" />
+                        <TextBlock Classes="navTitle" Text="工作流 · 脚本 / 依赖图 / 预算 / 报告"
+                                   ToolTip.Tip="WORKFLOW · RHAI 脚本 / DAG / 预算 / 报告" />
                       </StackPanel>
 
                       <!-- `.wf-status-chip` + `.wf-phase-pill`：运行状态与当前阶段。 -->
@@ -3545,7 +3486,8 @@
          放在覆盖层之外：启动时不预装 660 行覆盖层，hover 不能依赖 OverlayHost.Content 已装载。 -->
     <Canvas x:Name="ContextPanelLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
       <Border x:Name="ContextUsagePopover" Classes="contextPopover" Width="340"
-              IsHitTestVisible="False"
+              IsHitTestVisible="{Binding ContextPanelPinned}"
+              svc:FocusTrap.IsEnabled="{Binding ContextPanelPinned}"
               Classes.shown="{Binding ContextPanelOpen}"
               IsVisible="{Binding ContextPanelOpen}">
         <views:ContextUsagePanel DataContext="{Binding Composer.ContextPanel}" />
@@ -4354,7 +4296,7 @@
       <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
         <TextBlock Classes="navPopoverTitle" Text="新建 Worker" />
         <TextBlock Classes="popHint"
-                   Text="同职责默认复用已有 Worker，不重复创建。Primary / MCP 只能复用，仅本面板可新建。" />
+                   Text="同职责默认复用已有 Worker，不重复创建。主会话 / MCP 只能复用，仅本面板可新建。" />
         <StackPanel Classes="popField">
           <TextBlock Classes="fieldCaption" Text="Agent" />
           <Panel>
@@ -4414,18 +4356,20 @@
             <TextBlock Text="导出 Markdown" />
           </StackPanel>
         </Button>
-        <Button Classes="chMenuItem" Command="{Binding NewWorkerDialogCommand}">
+        <Button Classes="chMenuItem" Command="{Binding NewWorkerDialogCommand}"
+                ToolTip.Tip="清空这条 worker 会话的消息，进程与标签保留">
           <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconMessageSquarePlus}" />
-            <TextBlock Text="新建对话" />
+            <TextBlock Text="清空当前对话" />
           </StackPanel>
         </Button>
-        <Button Classes="chMenuItem" Command="{Binding NewWorkerProcessTabCommand}">
+        <Button Classes="chMenuItem" Command="{Binding NewWorkerProcessTabCommand}"
+                ToolTip.Tip="在同一个 worker 进程上再开一个会话标签">
           <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}">
             <ctl:CoaxIcon Width="13" Height="13" StrokeThickness="1.9"
                           Data="{StaticResource IconPanelTopOpen}" />
-            <TextBlock Text="新进程 Tab" />
+            <TextBlock Text="新建 worker 会话" />
           </StackPanel>
         </Button>
         <Button Classes="chMenuItem" Command="{Binding WorkerCopyCommand}">
@@ -4648,7 +4592,7 @@
           <TextBlock Text="Coax" FontFamily="{DynamicResource CoaxFontUi}"
                      FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource CoaxFg}"
                      HorizontalAlignment="Center" />
-          <TextBlock Text="正在载入工作区…" FontFamily="{DynamicResource CoaxFontUi}"
+          <TextBlock Text="{StaticResource CoaxLoadingWorkspaceText}" FontFamily="{DynamicResource CoaxFontUi}"
                      FontSize="{DynamicResource CoaxFsChat}" Foreground="{DynamicResource CoaxMuted}"
                      HorizontalAlignment="Center" />
         </StackPanel>

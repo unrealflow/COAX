@@ -672,6 +672,8 @@ public partial class MainWindow
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                // X-15 残留：--shot 会在 Program.cs 默认打开归因；先显式置假，验证打开设置且诊断折叠时保持关闭。
+                settingsVm.WorkScheduler.SourceAttributionEnabled = false;
                 settingsVm.SettingsOpen = true;
                 settingsVm.SettingsFilter = "";
             });
@@ -690,6 +692,11 @@ public partial class MainWindow
                     .Count(c => c.Command is not null && c.Classes.Contains("popCheck")) ?? 0;
                 var sections = card?.GetVisualDescendants().OfType<Border>()
                     .Count(b => b.Classes.Contains("card")) ?? 0;
+                var diagTextVisible = this.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.IsEffectivelyVisible && t.Text is { } text &&
+                              (text.Contains("宿主专用键", StringComparison.Ordinal) ||
+                               text.Contains("wci.llm", StringComparison.Ordinal) ||
+                               text.Contains("桥工具白名单", StringComparison.Ordinal)));
                 var widthLimit = Application.Current is { } app &&
                                  app.TryFindResource("CoaxOverlayW640", out var widthValue) &&
                                  widthValue is double width
@@ -701,8 +708,10 @@ public partial class MainWindow
                     Scroll: scroll is not null, Filter: filter is not null,
                     Auto: autoApprove is not null && autoApprove.IsChecked == settingsVm.ApprovalAutoApprove,
                     ToggleBoxes: toggleBoxes, Sections: sections,
-                    // 诊断节默认折叠；--shot 会把 PF3 归因默认打开（Program.cs），不代表诊断节展开。
-                    DiagInit: !settingsVm.DiagnosticsExpanded);
+                    // 诊断节默认折叠，且折叠时归因保持关闭；首屏不出现诊断字段文本。
+                    DiagInit: !settingsVm.DiagnosticsExpanded &&
+                              !settingsVm.WorkScheduler.SourceAttributionEnabled &&
+                              !diagTextVisible);
             });
             var settingsOk = settings.Card && settings.Scroll && settings.Filter && settings.Auto &&
                              settings.ToggleBoxes >= 9 && settings.Sections >= 6 && settings.DiagInit;
@@ -787,7 +796,7 @@ public partial class MainWindow
             await Task.Delay(200);
 
             await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.TogglePaletteCommand.Execute(null));
-            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteQuery = "新会话");
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteQuery = "新建会话");
             await Task.Delay(350);
             var paletteOk = await Dispatcher.UIThread.InvokeAsync(() =>
                 shortcutsVm.PaletteHits.Any(h => h.Keys == "Ctrl+N") &&
@@ -879,6 +888,28 @@ public partial class MainWindow
             var autoOk = autoRequest && autoBar && autoCancel && autoDeleted;
             var chanOk = chanRequest && chanBar && chanCancel && chanDeleted;
             lines.Add($"[UI] delete-confirm automation={autoOk} channels={chanOk} ok={autoOk && chanOk}");
+        }
+        // X-01 / X-07：rail 与展开侧栏共用同一 NavEntries 实例；左栏过滤可命中空结果并恢复。
+        if (_vm is { } b38Vm)
+        {
+            var navState = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var count = this.GetVisualDescendants().OfType<ItemsControl>()
+                    .Count(c => ReferenceEquals(c.ItemsSource, b38Vm.NavEntries));
+                return (Count: count, Entries: b38Vm.NavEntries.Count);
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => b38Vm.SidebarFilter = "zzzz-no-such-workspace");
+            await Task.Delay(150);
+            var filterEmpty = await Dispatcher.UIThread.InvokeAsync(() =>
+                b38Vm.Sidebar.FilterEmpty &&
+                this.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == "没有匹配的工作区或会话"));
+            await Dispatcher.UIThread.InvokeAsync(() => b38Vm.SidebarFilter = "");
+            await Task.Delay(150);
+            var filterRestored = await Dispatcher.UIThread.InvokeAsync(() => !b38Vm.Sidebar.FilterEmpty);
+            var navOk = navState.Count >= 2 && navState.Entries >= 7 && filterEmpty && filterRestored;
+            lines.Add($"[UI] nav-source lists={navState.Count} entries={navState.Entries} " +
+                      $"filterEmpty={filterEmpty} restored={filterRestored} ok={navOk}");
         }
         var foregroundAfter = GetForegroundWindow();
         lines.Add($"[UI] foreground self={selfHandle} before={foregroundBefore} after={foregroundAfter} " +

@@ -1335,7 +1335,8 @@ public partial class MainWindow : Window
 
         // composer：Enter 直接发送（Shift+Enter 换行）。输入法组字期间 Enter 是候选确认，
         // 既不能发送也不能插入换行；组字态以 TextPresenter.PreeditText 为准（Enter 前的最后一次采样）。
-        if (ShortcutTable.Is(e, ShortcutId.Send) && ComposerOf(e.Source) is { } typing)
+        // X-08：焦点在输入卡内的按钮（上下文用量环 / 发送 / 停止等）时 Enter 属于按钮激活，不抢去发送。
+        if (ShortcutTable.Is(e, ShortcutId.Send) && e.Source is not Button && ComposerOf(e.Source) is { } typing)
         {
             if (IsImeComposing(typing)) return;
             var send = ReferenceEquals(typing, this.FindControl<TextBox>("ComposerInput"))
@@ -1484,6 +1485,13 @@ public partial class MainWindow : Window
 
         if (ShortcutTable.Is(e, ShortcutId.Dismiss))
         {
+            // X-08：固定的上下文用量面板最上层，Esc 先关它并把焦点还回环形图。
+            if (_vm.ContextPanelPinned)
+            {
+                _vm.CloseContextPanelCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
             // X-06：页内待确认删除先取消（先于关抽屉 / 关页 / 关浮层）。
             if (MainWindowViewModel.CancelPendingPageDeletes(
                     _vm.TodoPage, _vm.AutomationPage, _vm.NotificationChannelsPage))

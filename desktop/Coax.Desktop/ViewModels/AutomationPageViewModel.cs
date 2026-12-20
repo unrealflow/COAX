@@ -16,7 +16,7 @@ public sealed record AutomationWorkspaceOption(string Path, string Name)
     public string Display => Name;
 }
 
-/// <summary>「启停 Primary 作业」动作的目标作业下拉项。</summary>
+/// <summary>「启停主作业」动作的目标作业下拉项。</summary>
 public sealed record AutomationJobOption(string Id, string Name)
 {
     public string Display => Name;
@@ -33,13 +33,13 @@ public sealed class AutomationTaskRow
         Prompt = job.Prompt;
         PromptPreview = GraphemeTruncation.Truncate(job.Prompt.Replace('\n', ' ').Trim(), 110);
         Enabled = job.Enabled;
-        Schedule = job.IsTurn ? "Primary 回合后" : AutomationPageViewModel.DescribeCron(job.Cron);
+        Schedule = job.IsTurn ? "主回合后" : AutomationPageViewModel.DescribeCron(job.Cron);
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
         LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm") : "从未运行";
         TargetText = job.Action is { } action
             ? $"启停作业 · {action.TargetId} → {(action.Enabled ? "打开" : "关闭")}"
             : AutomationService.IsAllWorkspacesTarget(job.Workspace)
-                ? (job.IsTurn ? "Primary 回合 · 所有工作区" : "所有工作区 · cron 不派发")
+                ? (job.IsTurn ? "主回合 · 所有工作区" : "所有工作区 · cron 不派发")
             : AutomationService.IsSuperTarget(job.Workspace) ? "Super agent 回合"
             : !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
@@ -427,7 +427,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     /// <summary>启停作业动作不暴露工作区；内部写 @control。</summary>
     public bool ShowWorkspace => !IsJobToggleJob;
 
-    public IReadOnlyList<string> ActionOptions { get; } = ["提示词 / 脚本", "启停 Primary 作业"];
+    public IReadOnlyList<string> ActionOptions { get; } = ["提示词 / 脚本", "启停主作业"];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsJobToggleJob))]
@@ -530,7 +530,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     // ── 触发方式与脚本目标（对齐 ChatACP trigger / task / script / input / channels）──
 
-    public IReadOnlyList<string> TriggerOptions { get; } = ["定时", "Primary 回合后"];
+    public IReadOnlyList<string> TriggerOptions { get; } = ["定时", "主回合后"];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsTurnJob))]
@@ -550,7 +550,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     private string _draftScript = "";
 
-    public IReadOnlyList<string> InputOptions { get; } = ["不传输入", "Primary 输出"];
+    public IReadOnlyList<string> InputOptions { get; } = ["不传输入", "主输出"];
 
     [ObservableProperty]
     private int _draftInputIndex = 1;
@@ -679,10 +679,10 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var name = DraftName.Trim();
         if (name.Length == 0) { DraftError = "请填写任务名称"; return; }
 
-        // 启停 Primary 作业：只落 cron + jobToggle，不要求提示词 / 工作区 / 渠道。
+        // 启停主作业：只落 cron + jobToggle，不要求提示词 / 工作区 / 渠道。
         if (IsJobToggleJob)
         {
-            if (DraftTargetJob is null) { DraftError = "请选择要启停的 Primary 作业"; return; }
+            if (DraftTargetJob is null) { DraftError = "请选择要启停的主作业"; return; }
             if (string.Equals(EditingId, DraftTargetJob.Id, StringComparison.Ordinal))
             {
                 DraftError = "目标作业不能是任务自身";
@@ -698,13 +698,13 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 && j.IsTurn && AutomationService.IsAllWorkspacesTarget(j.Workspace));
             if (!targetExists)
             {
-                DraftError = "目标作业不存在，或不是「所有工作区」的 Primary 作业";
+                DraftError = "目标作业不存在，或不是跨工作区的主作业";
                 return;
             }
             var toggleId = EditingId.Length > 0 ? EditingId : NewId(name);
             try
             {
-                AutomationService.UpsertJob(toggleId, name, toggleCron, "启停 Primary 作业",
+                AutomationService.UpsertJob(toggleId, name, toggleCron, "启停主作业",
                     AutomationService.ControlTarget, DraftEnabled, trigger: "cron",
                     action: new CronJobAction(CronJobAction.JobToggle, DraftTargetJob.Id,
                         DraftTargetEnabledIndex == 0));
@@ -730,7 +730,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var superTarget = AutomationService.IsSuperTarget(DraftWorkspace.Path);
         if (allWorkspaces && !IsTurnJob)
         {
-            DraftError = "「所有工作区」只支持 Primary 回合触发";
+            DraftError = "「所有工作区」只支持主回合触发";
             return;
         }
         if (superTarget && IsTurnJob)
@@ -748,7 +748,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var turnPush = IsTurnJob && allWorkspaces && task.Length == 0 && script.Length == 0;
         if (prompt.Length == 0)
         {
-            if (turnPush) prompt = "Primary 回合推飞书";
+            if (turnPush) prompt = "主回合推飞书";
             else { DraftError = "请填写任务内容"; return; }
         }
         if (superTarget)
@@ -775,7 +775,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
         if (task.Length > 0 && script.Length > 0)
         {
-            DraftError = "任务（tasks.json label）与脚本命令只能二选一";
+            DraftError = "任务标签与脚本命令只能二选一";
             return;
         }
 
@@ -873,7 +873,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             ?? WorkspaceChoices.FirstOrDefault();
     }
 
-    /// <summary>「启停 Primary 作业」的目标：所有 @all 的 turn 作业。</summary>
+    /// <summary>「启停主作业」的目标：所有 @all 的 turn 作业。</summary>
     private void RefreshTargetJobs()
     {
         var exclude = EditingId;
@@ -905,7 +905,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftRunAgent = false;
         DraftAgentPrompt = "";
         DraftAgentTimeoutMinutes = "";
-        if (string.IsNullOrWhiteSpace(DraftName)) DraftName = "Primary 回合推飞书";
+        if (string.IsNullOrWhiteSpace(DraftName)) DraftName = "主回合推飞书";
         DraftPrompt = "";
         DraftError = "";
         NotifyActionFlags();

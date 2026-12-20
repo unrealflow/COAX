@@ -122,6 +122,23 @@ public sealed partial class SidebarViewModel : ObservableObject
     /// <summary>树里是否有任何工作区起了 agent（空态提示用）。</summary>
     public bool HasAnyAgents => Workspaces.Any(w => w.HasAgents);
 
+    private string _filterQuery = "";
+
+    /// <summary>X-07：左栏工作区与会话树的当前过滤串（空串 = 不过滤）。</summary>
+    public string FilterQuery => _filterQuery;
+
+    /// <summary>X-07：有过滤串且所有工作区都被滤掉（显示空结果提示）。</summary>
+    public bool FilterEmpty => _filterQuery.Length > 0 && Workspaces.All(w => !w.IsFilterVisible);
+
+    /// <summary>X-07：应用左栏过滤串（大小写不敏感子串；工作区行与旗下会话行各自置可见位）。</summary>
+    public void ApplyFilter(string? query)
+    {
+        _filterQuery = query?.Trim() ?? "";
+        foreach (var row in Workspaces) row.ApplyFilter(_filterQuery);
+        OnPropertyChanged(nameof(FilterQuery));
+        OnPropertyChanged(nameof(FilterEmpty));
+    }
+
     [RelayCommand]
     private void OpenWorkspace(WorkspaceRow? row)
     {
@@ -231,6 +248,7 @@ public sealed partial class SidebarViewModel : ObservableObject
             if (_host.ResidentAgents(row.Path) is { } agents) row.SetAgents(agents);
         }
         OnPropertyChanged(nameof(HasAnyAgents));
+        ApplyFilter(_filterQuery);
     }
 
     public void LoadWorkspaces()
@@ -264,6 +282,10 @@ public sealed partial class SidebarViewModel : ObservableObject
             if (row is null)
             {
                 row = new WorkspaceRow(path, WorkspaceLauncher.DisplayName(path), false);
+                row.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName is nameof(WorkspaceRow.IsFilterVisible)) OnPropertyChanged(nameof(FilterEmpty));
+                };
                 Workspaces.Insert(Math.Min(i, Workspaces.Count), row);
             }
             var at = Workspaces.IndexOf(row);
@@ -276,6 +298,7 @@ public sealed partial class SidebarViewModel : ObservableObject
             row.SetAgents(_host.ResidentAgents(path) ?? (IReadOnlyList<SessionTabRow>)Array.Empty<SessionTabRow>());
         }
         OnPropertyChanged(nameof(HasAnyAgents));
+        ApplyFilter(_filterQuery);
     }
 
     /// <summary>双击工作区行：在该工作区起一个新 agent。</summary>

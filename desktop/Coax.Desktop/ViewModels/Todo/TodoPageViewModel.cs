@@ -217,7 +217,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private string _emptyTitle = "队列为空";
 
     [ObservableProperty]
-    private string _emptyHint = "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管（agents.json todoAutopilot.enabled）。";
+    private string _emptyHint = "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管。";
 
     // ── 筛选（纯前端可见性；读取始终覆盖全部工作区） ──
 
@@ -341,7 +341,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         EmptyTitle = hiddenByFilter ? "没有匹配的 TODO" : "队列为空";
         EmptyHint = hiddenByFilter
             ? "当前工作区 / 状态筛选下没有条目；切回「全部状态」或「全部工作区」可看到其它条目。"
-            : "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管（agents.json todoAutopilot.enabled）。";
+            : "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管。";
         OnPropertyChanged(nameof(HasNeedsYou));
         OnPropertyChanged(nameof(HasRunning));
         OnPropertyChanged(nameof(HasPending));
