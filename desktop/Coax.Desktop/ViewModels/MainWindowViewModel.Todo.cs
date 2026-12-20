@@ -222,7 +222,7 @@ public sealed partial class MainWindowViewModel
                 };
             }
             var runtime = await SessionController.CreateAsync(SessionHost, workspace, request.LoadSessionId,
-                request.Title, null, null, preset, extraEnv);
+                request.Title, null, null, preset, extraEnv, _sessionControllers);
             if (runtime is null) return null;
             if (!string.IsNullOrWhiteSpace(request.Model) && !ct.IsCancellationRequested)
             {

@@ -21,6 +21,8 @@ public static class AppServices
         var services = new ServiceCollection();
         // 基础设施：UI 线程边界。
         services.AddSingleton<IUiDispatcher>(AvaloniaUiDispatcher.Shared);
+        // B4-2：UI 工作调度器经组合根注入（Program 启动时替换 UiWorkScheduler.Ui 后此处解析到同一实例）。
+        services.AddSingleton(_ => UiWorkScheduler.Ui);
         services.AddSingleton<IUiScheduler>(AvaloniaUiScheduler.Shared);
         services.AddSingleton<IClipboardService>(AvaloniaClipboardService.Shared);
         services.AddSingleton<IWindowService>(AvaloniaWindowService.Shared);
@@ -33,6 +35,22 @@ public static class AppServices
         services.AddSingleton<WorkspaceHost>();
         // U-05：进程级 MemoryGuard worker 由组合根托管（独立宿主，B4-2 可直接接管）。
         services.AddSingleton<MemoryGuardHost>();
+        // B4-2：进程级 cron 调度宿主（唯一计时器 + 共享作业表），由组合根注册并纳入关闭顺序表。
+        services.AddSingleton(_ =>
+        {
+            var host = new AutomationCronHost();
+            AutomationCronHost.SetCurrent(host);
+            return host;
+        });
+        // B4-2：关闭顺序表（关窗与进程退出共用；计时器 → 通道 → 会话 → 后台释放排空）。
+        services.AddSingleton(sp => new AppShutdownHooks
+        {
+            StopMemoryGuard = () => sp.GetRequiredService<MemoryGuardHost>().Stop(),
+            StopAutomationCron = () => sp.GetRequiredService<AutomationCronHost>().Stop(),
+            ShutdownQuickOpen = QuickOpenService.Shutdown,
+            ShutdownHostTransport = Coax.Acp.AcpHostTransport.Shutdown,
+            WaitToolOutput = Program.WaitForToolOutputReleases,
+        });
         // 领域工厂：带运行时参数（cwd / 端口 / 会话）的对象一律经工厂构造，每工作区 / 每会话一份。
         services.AddSingleton<WorkspaceServiceFactory>();
         services.AddSingleton<WorkspaceRuntimeFactory>();
@@ -69,7 +87,9 @@ public sealed class MainViewModelFactory
             _services.GetRequiredService<WorkspaceServiceFactory>(),
             _services.GetRequiredService<OrchestratorServiceFactory>(),
             _services.GetRequiredService<McpToolSurfaceFactory>(),
-            _services.GetRequiredService<WorkspaceRuntimeFactory>());
+            _services.GetRequiredService<WorkspaceRuntimeFactory>(),
+            cronHost: _services.GetRequiredService<AutomationCronHost>(),
+            sessionControllers: _services.GetRequiredService<SessionControllerFactory>());
 }
 
 /// <summary>A3：工作区级领域对象（自动化调度）按 cwd 构造，不注册为跨工作区单例。</summary>
@@ -89,11 +109,16 @@ public sealed class WorkspaceRuntimeFactory
 public sealed class SessionControllerFactory
 {
     private readonly IUiDispatcher _ui;
+    private readonly UiWorkScheduler? _workScheduler;
 
-    public SessionControllerFactory(IUiDispatcher ui) => _ui = ui;
+    public SessionControllerFactory(IUiDispatcher ui, UiWorkScheduler? workScheduler = null)
+    {
+        _ui = ui;
+        _workScheduler = workScheduler;
+    }
 
     public SessionController Create(SessionRuntime runtime, ISessionControllerHost host) =>
-        new(runtime, host, _ui);
+        new(runtime, host, _ui, _workScheduler ?? UiWorkScheduler.Ui);
 }
 
 /// <summary>A3：编排服务带 ports 与 cwd，按工作区构造。</summary>

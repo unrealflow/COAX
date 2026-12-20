@@ -404,7 +404,24 @@ public sealed class LeaderSessionCloseTests
         return (session, acp);
     }
 
-    private static void SetField(object target, string name, object value) =>
-        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(target, value);
+    private static void SetField(GrokSession session, string name, object value)
+    {
+        var type = typeof(GrokSession);
+        var field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        object target = session;
+        if (field is null)
+        {
+            foreach (var holder in new[] { "_connection", "_state" })
+            {
+                var obj = type.GetField(holder, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
+                field = obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                if (field is not null)
+                {
+                    target = obj;
+                    break;
+                }
+            }
+        }
+        field!.SetValue(target, value);
+    }
 }

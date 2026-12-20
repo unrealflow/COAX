@@ -422,9 +422,12 @@ public static class R3Scenario
             ExtraEnv = new Dictionary<string, string> { ["GROK_SANDBOX"] = "off" },
             Log = logs.Add,
         });
-        var method = typeof(GrokSession).GetMethod("DoReconnectLeaderAsync",
+        var connection = typeof(GrokSession)
+            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session)!;
+        var method = connection.GetType().GetMethod("DoReconnectLeaderAsync",
             BindingFlags.Instance | BindingFlags.NonPublic);
-        var ctsField = typeof(GrokSession).GetField("_reconnectCts",
+        var ctsField = connection.GetType().GetField("_reconnectCts",
             BindingFlags.Instance | BindingFlags.NonPublic);
         if (method is null || ctsField is null)
         {
@@ -433,7 +436,7 @@ public static class R3Scenario
             return;
         }
 
-        var task = (Task)method.Invoke(session, null)!;
+        var task = (Task)method.Invoke(connection, null)!;
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (DateTime.UtcNow < deadline && !task.IsCompleted
                && !logs.Any(l => l.Contains("spawn failed")))
@@ -444,7 +447,7 @@ public static class R3Scenario
         // 没有可连接端点时先记「按 autoStart 拉起」，才可能走到 SpawnLeaderAsync 的失败日志。
         var triedSpawn = logs.Any(l => l.Contains("没有可连接端点，按 autoStart 拉起"));
         var spawnInvoked = logs.Any(l => l.Contains("[leader] spawn failed"));
-        (ctsField.GetValue(session) as CancellationTokenSource)?.Cancel();
+        (ctsField.GetValue(connection) as CancellationTokenSource)?.Cancel();
         try { task.Wait(TimeSpan.FromSeconds(10)); } catch (Exception) { /* 取消收尾 */ }
 
         Check(failures, "R3-LEADER-RECONNECT-SPAWN", triedSpawn && spawnInvoked,
@@ -457,9 +460,12 @@ public static class R3Scenario
     private static void LeaderSendGuardScenario(List<string> failures)
     {
         var session = new GrokSession(new GrokSessionOptions { Cwd = Path.GetTempPath() });
-        var reconnectField = typeof(GrokSession).GetField("_reconnectTask",
+        var connection = typeof(GrokSession)
+            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session)!;
+        var reconnectField = connection.GetType().GetField("_reconnectTask",
             BindingFlags.Instance | BindingFlags.NonPublic);
-        var lostField = typeof(GrokSession).GetField("_leaderLost",
+        var lostField = connection.GetType().GetField("_leaderLost",
             BindingFlags.Instance | BindingFlags.NonPublic);
         if (reconnectField is null || lostField is null)
         {
@@ -469,7 +475,7 @@ public static class R3Scenario
 
         // 未完成的重连任务代表退避 / session/load 窗口：新 prompt 必须在这里等待。
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        reconnectField.SetValue(session, gate.Task);
+        reconnectField.SetValue(connection, gate.Task);
         var blocks = new List<JsonObject> { new() { ["type"] = "text", ["text"] = "guard probe" } };
         var prompt = session.PromptAsync(blocks);
         Thread.Sleep(300);
@@ -482,7 +488,7 @@ public static class R3Scenario
             $"reconnecting=True blocked={blocked} passedAfterWait={passedAfterWait}");
 
         // 重连预算耗尽后：新回合直接失败，不落到断开的旧通道。
-        lostField.SetValue(session, true);
+        lostField.SetValue(connection, true);
         var refused = false;
         try { session.PromptAsync(blocks).GetAwaiter().GetResult(); }
         catch (InvalidOperationException ex) { refused = ex.Message.Contains("leader 重连失败"); }

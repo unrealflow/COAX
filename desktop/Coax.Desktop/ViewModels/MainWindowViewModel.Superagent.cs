@@ -529,7 +529,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         var title = TruncateTitle(task);
         // 与用户点击工作区新建完全同一条路径：真实用户回合由 autoRunPrompt 发出（host.IsActive 已为 true）。
         var runtime = await SessionController.CreateAsync(SessionHost, state,
-            loadSessionId: null, title: title, autoRunPrompt: task).ConfigureAwait(true);
+            loadSessionId: null, title: title, autoRunPrompt: task,
+            sessionControllers: _sessionControllers).ConfigureAwait(true);
         if (runtime is null)
         {
             // 认领后建会话失败：回滚到 Paused，绝不留下 Running。

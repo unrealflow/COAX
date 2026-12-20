@@ -893,7 +893,8 @@ public partial class MainWindowViewModel
         {
             // loopback 服务（宿主工具桥 + MCP）只在真正起 agent 时才绑端口（EnsureServicesStarted）：
             // 空工作区只需要界面，切过去不该顺手起两个监听。运行时也是按需建的，没建就跳过列表预热。
-            _automation.StartScheduler();
+            if (_cronHost is not null) _cronHost.Start();
+            else _automation.StartScheduler();
             if (_state.Runtime is not null)
             {
                 RefreshWorkers();

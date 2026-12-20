@@ -98,9 +98,12 @@ public sealed class B2cSessionLifecycleTests
     public async Task NotClaimed_Loaded_Session_Skips_Cancel_After_Claim()
     {
         var session = new GrokSession(new GrokSessionOptions { Cwd = Path.GetTempPath() });
-        typeof(GrokSession)
+        var connection = typeof(GrokSession)
+            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session)!;
+        connection.GetType()
             .GetField("_leaderAddress", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(session, "fake-pipe");
+            .SetValue(connection, "fake-pipe");
         typeof(GrokSession)
             .GetProperty(nameof(GrokSession.SessionId), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
             .SetValue(session, "sid-claim-test");

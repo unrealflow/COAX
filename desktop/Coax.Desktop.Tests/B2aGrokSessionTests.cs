@@ -284,9 +284,7 @@ public sealed class B2aGrokSessionTests
             session.SessionNotification += _ => Interlocked.Increment(ref delivered);
 
             // session/load 的 ResolveLoadCwd 会扫磁盘会话表，满载时可能超过 5 s，放宽等待上限。
-            await ((Task)typeof(GrokSession)
-                .GetMethod("DoRecoverHostAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(session, new object?[] { (int?)null })!).WaitAsync(TimeSpan.FromSeconds(30));
+            await InvokePrivateTask(session, "DoRecoverHostAsync", (int?)null).WaitAsync(TimeSpan.FromSeconds(30));
             await recovery.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(session.HostTransportActive);
 
@@ -334,9 +332,7 @@ public sealed class B2aGrokSessionTests
             session.HostReconnectGaveUp += () => gaveUp.TrySetResult();
 
             var started = Environment.TickCount64;
-            var task = (Task)typeof(GrokSession)
-                .GetMethod("DoRecoverHostAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(session, new object?[] { (int?)null })!;
+            var task = InvokePrivateTask(session, "DoRecoverHostAsync", (int?)null);
             await task.WaitAsync(TimeSpan.FromSeconds(5));
             await gaveUp.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(Environment.TickCount64 - started < 5_000);
@@ -365,13 +361,35 @@ public sealed class B2aGrokSessionTests
             ["update"] = new JsonObject { ["sessionUpdate"] = "agent_message_chunk" },
         });
 
-    private static List<string> SessionIds(GrokSession session) =>
-        (List<string>)typeof(GrokSession)
-            .GetField("_sessionIds", BindingFlags.Instance | BindingFlags.NonPublic)!
+    private static List<string> SessionIds(GrokSession session)
+    {
+        var state = typeof(GrokSession)
+            .GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(session)!;
+        return (List<string>)state.GetType()
+            .GetField("_sessionIds", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(state)!;
+    }
 
-    private static void InvokePrivate(object target, string method) =>
+    private static void InvokePrivate(GrokSession session, string method)
+    {
+        var type = typeof(GrokSession);
+        var connection = type.GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
+        var target = connection.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic) is not null
+            ? connection
+            : type.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
         target.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, null);
+    }
+
+    private static Task InvokePrivateTask(GrokSession session, string method, params object?[] args)
+    {
+        var connection = typeof(GrokSession)
+            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session)!;
+        return (Task)connection.GetType()
+            .GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(connection, args)!;
+    }
 
     private sealed class FakeDuplex : IAcpDuplex
     {
@@ -468,15 +486,36 @@ public sealed class B2aGrokSessionTests
         SetField(session, "_client", acp);
         SetField(session, "_leaderAddress", "fake-pipe");
         SetField(session, "_leaderAttached", true);
-        typeof(GrokSession)
+        var connection = typeof(GrokSession)
+            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session)!;
+        connection.GetType()
             .GetMethod("WireClient", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(session, [acp]);
+            .Invoke(connection, [acp]);
         SetProperty(session, nameof(GrokSession.SessionId), sessionId);
         return (session, acp);
     }
 
-    private static void SetField(object target, string name, object value) =>
-        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
+    private static void SetField(GrokSession session, string name, object value)
+    {
+        var type = typeof(GrokSession);
+        var field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        object target = session;
+        if (field is null)
+        {
+            foreach (var holder in new[] { "_connection", "_state" })
+            {
+                var obj = type.GetField(holder, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
+                field = obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                if (field is not null)
+                {
+                    target = obj;
+                    break;
+                }
+            }
+        }
+        field!.SetValue(target, value);
+    }
 
     private static void SetProperty(object target, string name, object? value) =>
         target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!

@@ -626,6 +626,12 @@ public sealed class QuickOpenService
         }
     }
 
+    /// <summary>B4-2：组合根启动时显式初始化索引与持久化（触发静态构造加载 quick-open.json，幂等）。</summary>
+    public static void EnsureInitialized()
+    {
+        lock (Gate) { _ = Persisted; }
+    }
+
     /// <summary>测试缝：恢复未收尾状态并重建持久化计时器（仅测试用，避免静态状态串扰）。</summary>
     internal static void ResetForTest()
     {

@@ -117,9 +117,12 @@ public sealed class CrossStackContractTests
     [Fact]
     public async Task CancelSemantics_SharedCoreAcpClient_FiltersBySession()
     {
-        // ACP 取消语义归 Core 单点：desktop 经 Coax.Acp/GrokSession 复用同一实现。
-        var grokSource = File.ReadAllText(Path.Combine(RepoRoot(), "desktop", "Coax.Acp", "GrokSession.cs"));
-        Assert.Contains("_client.CancelPendingByMethod(GrokProtocol.SessionPrompt", grokSource);
+        // ACP 取消语义归 Core 单点：desktop 经 Coax.Acp（GrokSession 门面 + Grok 拆分层）复用同一实现。
+        var acpDir = Path.Combine(RepoRoot(), "desktop", "Coax.Acp");
+        var grokSource = new StringBuilder(File.ReadAllText(Path.Combine(acpDir, "GrokSession.cs")));
+        foreach (var file in Directory.GetFiles(Path.Combine(acpDir, "Grok"), "*.cs"))
+            grokSource.Append('\n').Append(File.ReadAllText(file));
+        Assert.Contains("_client.CancelPendingByMethod(GrokProtocol.SessionPrompt", grokSource.ToString());
 
         var duplex = new FakeDuplex();
         await using var client = new AcpClient { HoldOnDuplexClose = true };

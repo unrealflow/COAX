@@ -305,6 +305,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private readonly OrchestratorServiceFactory _orchestratorFactory;
     private readonly McpToolSurfaceFactory _mcpSurfaces;
     private readonly WorkspaceRuntimeFactory _runtimeFactory;
+    private readonly AutomationCronHost? _cronHost;
+    private readonly SessionControllerFactory? _sessionControllers;
 
     /// <summary>会话编排宿主门面：SessionController 只依赖它，不直接持有本窗口 VM。</summary>
     public ISessionControllerHost SessionHost { get; }
@@ -560,7 +562,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         McpToolSurfaceFactory? mcpSurfaces = null,
         WorkspaceRuntimeFactory? runtimeFactory = null,
         HibernationService? hibernation = null,
-        UiWorkScheduler? workScheduler = null)
+        UiWorkScheduler? workScheduler = null,
+        AutomationCronHost? cronHost = null,
+        SessionControllerFactory? sessionControllers = null)
     {
         // 构造在 UI 线程上同步跑（切工作区的冷路径），耗时要用 QPC 量：TickCount64 只有 15.6 ms 一档。
         _ui = ui ?? UiDefaults.Ui;
@@ -577,6 +581,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _mcpSurfaces = mcpSurfaces ?? new McpToolSurfaceFactory();
         _runtimeFactory = runtimeFactory ?? new WorkspaceRuntimeFactory();
         _hibernation = hibernation ?? new HibernationService();
+        _cronHost = cronHost;
+        _sessionControllers = sessionControllers;
         SessionHost = new SessionHostAdapter(this);
         Details = new DetailsTabsViewModel(this);
         Composer = new ComposerViewModel(this);

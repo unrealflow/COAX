@@ -35,6 +35,9 @@ public readonly record struct TranscriptReplayResult(TranscriptReplayStatus Stat
 public sealed class SessionController
 {
     private readonly IUiDispatcher _ui;
+    private readonly UiWorkScheduler? _workScheduler;
+    // B4-2：未显式注入时保持原行为，调用点读取当前静态调度器（宿主/测试替换 UiWorkScheduler.Ui 仍生效）。
+    private UiWorkScheduler WorkScheduler => _workScheduler ?? UiWorkScheduler.Ui;
     /// <summary>
     /// 一次发送的附图合计上限（对齐 ChatACP <c>MAX_TOTAL_IMAGE_BYTES = 16 MiB</c>）：
     /// 超过时整条发送被拒，不能静默抽稀（用户以为图发出去了，实际少了）。
@@ -42,6 +45,12 @@ public sealed class SessionController
     public const long MaxTotalImageBytes = 16L * 1024 * 1024;
 
     private readonly ISessionControllerHost _host;
+    // B4-2：组合接口一次转型取得五个窄接口引用，调用点按职责分组。
+    private readonly ISessionUpdateSink _update;
+    private readonly ISessionDiagnostics _diag;
+    private readonly ISessionLeaderHost _leader;
+    private readonly ISessionUiBridge _uiBridge;
+    private readonly ISessionLifecycleHost _lifecycle;
     private readonly CancellationTokenSource _deferredCts = new();
     private int _disposed;
     private int _flushScheduled;
@@ -111,11 +120,18 @@ public sealed class SessionController
     private readonly object _userTurnGate = new();
     private readonly List<(int After, TaskCompletionSource<UserTurnRecord?> Tcs)> _userTurnWaiters = [];
 
-    public SessionController(SessionRuntime runtime, ISessionControllerHost host, IUiDispatcher? ui = null)
+    public SessionController(SessionRuntime runtime, ISessionControllerHost host, IUiDispatcher? ui = null,
+        UiWorkScheduler? workScheduler = null)
     {
+        _update = host;
+        _diag = host;
+        _leader = host;
+        _uiBridge = host;
+        _lifecycle = host;
         Runtime = runtime;
         _host = host;
         _ui = ui ?? UiDefaults.Ui;
+        _workScheduler = workScheduler;
     }
 
     public SessionRuntime Runtime { get; }
@@ -174,7 +190,7 @@ public sealed class SessionController
     public static async Task<SessionRuntime?> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
         string? loadSessionId, string? title = null, string? autoRunPrompt = null,
         SessionRuntime? replacing = null, AgentPreset? agentPreset = null,
-        IReadOnlyDictionary<string, string>? extraEnv = null)
+        IReadOnlyDictionary<string, string>? extraEnv = null, Coax.Desktop.SessionControllerFactory? sessionControllers = null)
     {
         StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd}");
         // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
@@ -215,7 +231,9 @@ public sealed class SessionController
             LaunchProfile = profile,
             ProcessLease = lease,
         };
-        runtime.Controller = new SessionController(runtime, host);
+        runtime.Controller = sessionControllers is null
+            ? new SessionController(runtime, host)
+            : sessionControllers.Create(runtime, host);
         var replaceIndex = -1;
         SystemRow? replayNotice = null;
         // C-20：try 覆盖注册 / 回放 / 启动 / 就绪全过程；任何一步失败都由同一清理函数收尾。
@@ -403,7 +421,7 @@ public sealed class SessionController
         }
         catch (Exception ex)
         {
-            _host.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
+            _diag.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
             Runtime.TranscriptCursor = tailLength;
             Runtime.TranscriptPageEnd = tailLength;
             Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
@@ -415,7 +433,7 @@ public sealed class SessionController
             // 尾部窗口连一条完整行都没拿到（回退扩读耗尽）：不能把扫描起点当成页首游标写回，
             // 否则会跳过其后的内容。先保留尾页位置作为磁盘重试点；
             // 若调用方随后采信 agent 全量回放，则把游标归 0，避免尾部事件被再读一遍。
-            _host.PostAgentLog($"[session] Grok 档案尾部读取失败（未应用任何行）：{log.Path} " +
+            _diag.PostAgentLog($"[session] Grok 档案尾部读取失败（未应用任何行）：{log.Path} " +
                                $"cursor={Runtime.TranscriptCursor} tail={slice.PageEnd}");
             Runtime.TranscriptCursor = slice.PageEnd;
             Runtime.TranscriptPageEnd = slice.PageEnd;
@@ -435,7 +453,7 @@ public sealed class SessionController
             if (slice.ParseAt(i) is not { } update) continue;
             var firstNew = Runtime.Rows.Count;
             var sourceOffset = slice.OffsetOf(i);
-            _host.ApplyUpdate(Runtime, update);
+            _update.ApplyUpdate(Runtime, update);
             // 这一条事件物化出的行都记下源偏移：预算裁头行时游标能推进到最早保留行。
             for (var r = firstNew; r < Runtime.Rows.Count; r++) Runtime.Rows[r].SourceOffset = sourceOffset;
             applied++;
@@ -443,7 +461,7 @@ public sealed class SessionController
             sliceWatch.Restart();
             FlushStreamingRows(Runtime);
             Runtime.EnforceRowBudget(force: true);
-            await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
+            await WorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
         }
         FlushStreamingRows(Runtime);
         Runtime.AssistantRow?.FinalizeStreaming();
@@ -451,7 +469,7 @@ public sealed class SessionController
         // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
         // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
         if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
-            _host.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
+            _update.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
         Runtime.EnforceRowBudget(force: true);
         // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
         Runtime.SuppressReplay = true;
@@ -474,12 +492,12 @@ public sealed class SessionController
         var runtime = Runtime;
         if (runtime.Busy)
         {
-            _host.OnLoadRejectedBusy();
+            _lifecycle.OnLoadRejectedBusy();
             return;
         }
 
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
-        _host.PrepareLoadState(runtime);
+        _lifecycle.PrepareLoadState(runtime);
         // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
         runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
         var replayResult = runtime.Transcript is null
@@ -492,7 +510,7 @@ public sealed class SessionController
         runtime.LoadingSessionId = sessionId;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
         // 档案已重建会话流时，session/load 的重放行一律丢弃；没有档案时按 resume 语义决定。
-        if (restored == 0) _host.SetReplaySuppression(runtime, suppress: !replay);
+        if (restored == 0) _lifecycle.SetReplaySuppression(runtime, suppress: !replay);
         // 回放期间挂起逐条滚动 / 轨迹重建；回放行先入队，收尾时一次排空。
         // 本地历史已回填时没有回放，直接按正常窗口显示。
         runtime.Replaying = replay || restored == 0;
@@ -504,8 +522,8 @@ public sealed class SessionController
         runtime.StatusPill = "启动中";
         runtime.StatusState = "running";
         runtime.StatusText = replay ? "装载历史会话…" : "续接历史会话…";
-        if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
-        _host.UpdateReplayBanner();
+        if (_leader.IsActive(runtime)) _lifecycle.ApplyRuntimeStatus(runtime);
+        _lifecycle.UpdateReplayBanner();
         // 回放期会话流是空的，先给一行可见提示，收尾时移除；本地历史已回填时不加提示。
         var notice = restored > 0
             ? new SystemRow("已从 Grok 会话档案恢复最近消息，正在续接上下文…")
@@ -517,7 +535,7 @@ public sealed class SessionController
                     ? "正在载入历史会话…（重放历史消息）"
                     : "正在续接历史会话…（装载上下文）");
         runtime.Rows.Add(notice);
-        if (restored > 0) _host.RebuildDisplayWindow(runtime);
+        if (restored > 0) _update.RebuildDisplayWindow(runtime);
         StartTrace.Mark($"session.load.in-agent local={runtime.LocalId} target={sessionId} replay={(replay ? 1 : 0)}");
 
         try
@@ -527,13 +545,13 @@ public sealed class SessionController
             var workspace = runtime.Workspace;
             if (workspace is null)
             {
-                workspace = _host.Workspace;
-                _host.PostAgentLog($"[session] {runtime.LocalId} 缺工作区归属，session/load 的 MCP 服务器回退 {workspace.WorkspaceId}");
+                workspace = _lifecycle.Workspace;
+                _diag.PostAgentLog($"[session] {runtime.LocalId} 缺工作区归属，session/load 的 MCP 服务器回退 {workspace.WorkspaceId}");
             }
             await runtime.Session!.LoadSessionAsync(sessionId,
-                    _host.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
+                    _lifecycle.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
                 .ConfigureAwait(false);
-            await _host.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
+            await _lifecycle.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
             // C-22：先确认 leader 归属再决定是否打断遗留回合；未取得属主时不向 leader 发 session/cancel，
             // 避免打断另一窗口正在驱动的同一会话。
             var claimed = await ClaimLeaderForLoadedSessionAsync(_host, runtime, sessionId).ConfigureAwait(true);
@@ -545,7 +563,7 @@ public sealed class SessionController
         {
             // 载入失败不会走 FinishReplay；撤掉本会话的收尾待办，别的会话不受影响。
             MemoryGuard.CancelFinishCollect(runtime.SessionKey);
-            await _host.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
+            await _lifecycle.ApplyLoadFailedAsync(runtime, ex, notice).ConfigureAwait(false);
         }
     }
 
@@ -625,7 +643,7 @@ public sealed class SessionController
         // C-24：回收中的会话拒绝新消息（不入队、不占回合槽）。
         if (runtime.Reclaiming)
         {
-            _host.PostAgentLog($"[turn] {runtime.LocalId} 会话正在回收，拒绝发送");
+            _diag.PostAgentLog($"[turn] {runtime.LocalId} 会话正在回收，拒绝发送");
             return SendDispatchResult.Rejected;
         }
         // 合计预算在构建 prompt 之前拦：base64 会把体积放大 4/3，闸门必须按原始字节算。
@@ -634,7 +652,7 @@ public sealed class SessionController
             var total = images.Sum(i => i.Bytes);
             if (total > MaxTotalImageBytes)
             {
-                _host.OnImagesRejected(runtime, text, images, total, MaxTotalImageBytes);
+                _uiBridge.OnImagesRejected(runtime, text, images, total, MaxTotalImageBytes);
                 // 图片超预算已由 OnImagesRejected 结算：视为已消费，排空据此出队丢弃，不保留队首死循环。
                 return SendDispatchResult.RejectedConsumed;
             }
@@ -645,7 +663,7 @@ public sealed class SessionController
         if ((runtime.Busy || session.IsRecovering) && !autoContinue)
         {
             if (!alreadyQueued)
-                _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
+                _uiBridge.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
             return SendDispatchResult.Queued;
         }
         // 第一个 await 之前原子占用回合槽：并发连发 / 排空 / 宿主回合只有一个能进入。
@@ -654,10 +672,10 @@ public sealed class SessionController
             if (!autoContinue)
             {
                 if (!alreadyQueued)
-                    _host.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
+                    _uiBridge.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
                 return SendDispatchResult.Queued;
             }
-            _host.PostAgentLog($"[turn] {runtime.LocalId} 自动续跑被占用中的回合拒绝");
+            _diag.PostAgentLog($"[turn] {runtime.LocalId} 自动续跑被占用中的回合拒绝");
             return SendDispatchResult.Rejected;
         }
 
@@ -678,7 +696,7 @@ public sealed class SessionController
                     runtime.AutoContinues = 0;
                     // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
                     // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
-                    await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
+                    await _uiBridge.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
                     // 新的发送链从零开始；auto-continue 的续跑沿用链首的标记。
                     runtime.ReviewChainPending = false;
                 }
@@ -689,9 +707,9 @@ public sealed class SessionController
                 if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
 
                 if (_ui.CheckAccess())
-                    _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
+                    _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
                 else
-                    await _ui.InvokeAsync(() => _host.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
+                    await _ui.InvokeAsync(() => _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
                         .ConfigureAwait(false);
                 AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
                 try
@@ -703,28 +721,28 @@ public sealed class SessionController
                     var result = runtime.PromptOverride is { } promptOverride
                         ? await promptOverride(blocks, CancellationToken.None).ConfigureAwait(false)
                         : await session.PromptAsync(blocks).ConfigureAwait(false);
-                    _host.OnTurnCompleted(runtime, result);
+                    _uiBridge.OnTurnCompleted(runtime, result);
                     stopReason = result.StopReason;
                     ok = TurnOutcome.Classify(result.StopReason) == TurnOutcomeKind.Completed;
                     // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
-                    decision = _host.AutoContinueEnabled
-                        ? _host.DecideAutoContinue(runtime, result.StopReason)
+                    decision = _uiBridge.AutoContinueEnabled
+                        ? _uiBridge.DecideAutoContinue(runtime, result.StopReason)
                         : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
-                    _host.LogAutoContinue(decision);
+                    _uiBridge.LogAutoContinue(decision);
                 }
                 catch (Exception ex)
                 {
                     failure = ex;
                     outcomeKind = ex is OperationCanceledException ? TurnOutcomeKind.Cancelled : TurnOutcomeKind.Failed;
-                    _host.OnTurnFailed(runtime, ex);
+                    _uiBridge.OnTurnFailed(runtime, ex);
                     stopReason = ex.Message;
                 }
                 finally
                 {
                     // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
-                    _host.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
+                    _uiBridge.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
                         new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
-                    await _host.RefreshBillingAsync(session).ConfigureAwait(false);
+                    await _lifecycle.RefreshBillingAsync(session).ConfigureAwait(false);
                     if (turnSeq > 0)
                     {
                         // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
@@ -736,7 +754,7 @@ public sealed class SessionController
                         // 成功真实用户回合：把 Primary 输出交给本工作区的 turn 作业（失败回合不触发）。
                         if (ok)
                         {
-                            await _ui.InvokeAsync(() => _host.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))
+                            await _ui.InvokeAsync(() => _uiBridge.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))
                                 .ConfigureAwait(false);
                         }
                     }
@@ -745,7 +763,7 @@ public sealed class SessionController
                 if (decision.Continue && decision.Prompt is { Length: > 0 } prompt)
                 {
                     runtime.AutoContinues++;
-                    _host.LogAutoContinueAttempt(runtime.AutoContinues, prompt);
+                    _uiBridge.LogAutoContinueAttempt(runtime.AutoContinues, prompt);
                     // 续跑显式投递给原会话：后台完成的任务继续跑完自己的一串续跑，切视图不改变归属。
                     // 续跑是宿主回合，不是用户补充：不占用户回合号，也不能被编排细调采纳；
                     // 链内不释放回合槽，由链尾统一释放后再 OnTurnIdle 排空。
@@ -766,11 +784,11 @@ public sealed class SessionController
         finally
         {
             if (!runtime.EndTurn(slotToken))
-                _host.PostAgentLog($"[turn] {runtime.LocalId} 回合槽已被外部释放或换代，跳过令牌释放");
+                _diag.PostAgentLog($"[turn] {runtime.LocalId} 回合槽已被外部释放或换代，跳过令牌释放");
             // 槽释放后按运行时 Busy 刷新界面忙碌态：链因异常提前退出（chainEnded=false）不触发
             // OnTurnIdle，也要收口 OnTurnEnded 在持槽期间读到的忙碌态。
-            _host.OnTurnBusyChanged(runtime);
-            if (chainEnded) _host.OnTurnIdle(runtime);
+            _uiBridge.OnTurnBusyChanged(runtime);
+            if (chainEnded) _uiBridge.OnTurnIdle(runtime);
         }
     }
 
@@ -812,7 +830,7 @@ public sealed class SessionController
             if (promptVisible)
             {
                 // 与手动发送同一个用户行入口；注入不写输入历史、不清草稿、不自动钉底。
-                _host.OnSendBegin(runtime, text, [], 0, revisionEligible: false,
+                _uiBridge.OnSendBegin(runtime, text, [], 0, revisionEligible: false,
                     recordInput: false, pinBottom: false);
             }
             else
@@ -826,11 +844,11 @@ public sealed class SessionController
                 runtime.StatusPill = "工作中";
                 runtime.StatusText = "工作中";
                 runtime.StatusState = "running";
-                if (_host.IsActive(runtime)) _host.ApplyRuntimeStatus(runtime);
+                if (_leader.IsActive(runtime)) _lifecycle.ApplyRuntimeStatus(runtime);
             }
 
             // 宿主回合同样拍基线：Undo 只回退本回合的写盘。
-            await _host.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
+            await _uiBridge.CaptureTurnBaselineAsync(runtime, text, userTurn: false).ConfigureAwait(true);
 
             using var cancel = ct.Register(() => _ = runtime.Session!.CancelAsync());
             var kind = TurnOutcomeKind.Completed;
@@ -894,11 +912,11 @@ public sealed class SessionController
             {
                 runtime.SuppressAssistantOutput = false;
                 if (!runtime.EndTurn(slotToken))
-                    _host.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
+                    _diag.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
                 slotEnded = true;
-                _host.OnTurnEnded(runtime, false, 0, new TurnEndedInfo(kind, error, reply, Host: true));
-                await _host.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
-                _host.OnTurnIdle(runtime);
+                _uiBridge.OnTurnEnded(runtime, false, 0, new TurnEndedInfo(kind, error, reply, Host: true));
+                await _lifecycle.RefreshBillingAsync(runtime.Session).ConfigureAwait(true);
+                _uiBridge.OnTurnIdle(runtime);
             }
             return result;
         }
@@ -910,9 +928,9 @@ public sealed class SessionController
             if (!slotEnded)
             {
                 if (!runtime.EndTurn(slotToken))
-                    _host.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
+                    _diag.PostAgentLog($"[turn] {runtime.LocalId} 宿主回合槽已被外部释放或换代，跳过令牌释放");
                 // 早期退出（重连 / 准备阶段异常）也要按已释放的槽刷新界面忙碌态。
-                _host.OnTurnBusyChanged(runtime);
+                _uiBridge.OnTurnBusyChanged(runtime);
             }
         }
     }
@@ -936,16 +954,16 @@ public sealed class SessionController
             return;
         }
         // 前台实时更新走「用户可见」档；回放与不可见会话都降到后台档，避免后台流与前台竞争。
-        var tier = Runtime.Replaying || !_host.IsActive(Runtime)
+        var tier = Runtime.Replaying || !_leader.IsActive(Runtime)
             ? UiWorkTier.Background
             : UiWorkTier.UserVisible;
-        UiWorkScheduler.Ui.Post(tier,
+        WorkScheduler.Post(tier,
             () =>
             {
                 Flush();
                 return true;
             },
-            onError: ex => _host.LogUpdateFlushError(Runtime, ex),
+            onError: ex => _diag.LogUpdateFlushError(Runtime, ex),
             source: "SessionController.flush",
             onDropped: OnFlushDropped);
     }
@@ -991,7 +1009,7 @@ public sealed class SessionController
                     alloc0 = SampleAllocatedBytes(metrics);
                     apply0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
-                _host.ApplyUpdate(Runtime, update);
+                _update.ApplyUpdate(Runtime, update);
                 if (metrics)
                 {
                     DiagApplyAllocBytes += SampleAllocatedBytes(metrics) - alloc0;
@@ -1038,7 +1056,7 @@ public sealed class SessionController
                 if (!_backlogWarned && Runtime.PendingUpdates.Age > TimeSpan.FromSeconds(3))
                 {
                     _backlogWarned = true;
-                    _host.LogBacklog(Runtime);
+                    _diag.LogBacklog(Runtime);
                 }
                 if (awaitingSpill) ScheduleFlushRetry();
                 else ScheduleFlush();
@@ -1089,15 +1107,15 @@ public sealed class SessionController
                 if (Runtime.PendingUpdates.IsEmpty) break;
                 if (Environment.TickCount64 - waitStart > 15_000)
                 {
-                    _host.PostAgentLog($"[session] {Runtime.LocalId} 回放排空等待溢出读回超时：{Runtime.PendingUpdates.Describe()}");
+                    _diag.PostAgentLog($"[session] {Runtime.LocalId} 回放排空等待溢出读回超时：{Runtime.PendingUpdates.Describe()}");
                     break;
                 }
-                await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
+                await WorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
                 continue;
             }
             waitStart = Environment.TickCount64;
             applyWatch.Start();
-            _host.ApplyUpdate(Runtime, update);
+            _update.ApplyUpdate(Runtime, update);
             applyWatch.Stop();
             applied++;
             if (slice.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
@@ -1108,7 +1126,7 @@ public sealed class SessionController
             // 回放排空与 Flush 共用同一个触发点：非阻塞 gen2 仍由 MemoryGuard 按容量线与 5 秒节流决定。
             MemoryGuard.RelieveHeapPressure(replayCeiling: true);
             flushWatch.Stop();
-            await UiWorkScheduler.Ui.YieldBelowInputAsync().ConfigureAwait(true);
+            await WorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
         }
         FlushStreamingRows(Runtime);
         if (StartTrace.Enabled)
@@ -1229,10 +1247,10 @@ public sealed class SessionController
         StartTrace.Mark($"replay.finish.budget rows={Runtime.Rows.Count} chars={Runtime.RowChars} " +
                         $"trimmed={Runtime.TrimmedRows}");
         // 回放最后一段思考没有后继事件可触发收尾：在这里套一次粘性结束态（Grok 的 load 后全部收起）。
-        _host.FinishReplayThought(Runtime);
-        _host.RebuildDisplayWindow(Runtime);
+        _update.FinishReplayThought(Runtime);
+        _update.RebuildDisplayWindow(Runtime);
         StartTrace.Mark($"replay.finish.build.end {clock.Elapsed.TotalMilliseconds:0.0}ms");
-        _host.AfterReplay(Runtime);
+        _update.AfterReplay(Runtime);
         // 首轮布局落地后再投一次：worker 会合并这两个请求，不重复回收。
         MemoryGuard.RequestFinishCollect(Runtime.SessionKey);
     }
@@ -1263,13 +1281,13 @@ public sealed class SessionController
                     {
                         // 静默终止会让队列永远停在「排队中」：留一条可诊断记录并保留队列（审计 D-06）。
                         var queued = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
-                        _host.PostAgentLog($"[queue] {runtime.LocalId} 等待 leader 重连失败，{queued} 条排队消息保留：" + ex.Message);
+                        _diag.PostAgentLog($"[queue] {runtime.LocalId} 等待 leader 重连失败，{queued} 条排队消息保留：" + ex.Message);
                         return;
                     }
                     if (runtime.Session!.LeaderUnavailable)
                     {
                         var queued = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
-                        _host.PostAgentLog($"[queue] {runtime.LocalId} leader 重连失败，{queued} 条排队消息保留在队列里");
+                        _diag.PostAgentLog($"[queue] {runtime.LocalId} leader 重连失败，{queued} 条排队消息保留在队列里");
                         return;
                     }
                     continue;
@@ -1278,19 +1296,19 @@ public sealed class SessionController
                 bool started;
                 try
                 {
-                    started = await _host.SendQueuedAsync(runtime, next).ConfigureAwait(false);
+                    started = await _update.SendQueuedAsync(runtime, next).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     // 发送失败：消息留在队首，记日志后等待下一次触发重试。
-                    _host.PostAgentLog($"[queue] {runtime.LocalId} 发送排队消息失败，消息保留在队首：" + ex.Message);
+                    _diag.PostAgentLog($"[queue] {runtime.LocalId} 发送排队消息失败，消息保留在队首：" + ex.Message);
                     return;
                 }
                 if (!started)
                 {
                     // 忙碌 / 重连竞态：消息仍在队首（alreadyQueued 不重复入队），等下一次触发重试。
                     var pending = await _ui.InvokeAsync(() => runtime.Queue.Count).ConfigureAwait(false);
-                    _host.PostAgentLog(
+                    _diag.PostAgentLog(
                         $"[queue] {runtime.LocalId} 排空未开启回合（忙碌或重连），{pending} 条排队消息保留在队首");
                     return;
                 }
@@ -1303,7 +1321,7 @@ public sealed class SessionController
                         runtime.Queue.RemoveAt(0);
                     else
                         runtime.Queue.Remove(next);
-                    if (_host.IsActive(runtime)) _host.RefreshQueued();
+                    if (_leader.IsActive(runtime)) _update.RefreshQueued();
                 }).ConfigureAwait(false);
             }
         }
@@ -1339,220 +1357,12 @@ public enum SendDispatchResult
 }
 
 /// <summary>
-/// 控制器需要视图模型提供的渲染与界面钩子。控制决策在 <see cref="SessionController"/>，
-/// 渲染与宿主状态仍归视图模型，避免控制层直接依赖界面字段。
+/// 控制器需要视图模型提供的渲染与界面钩子。B4-2：按职责收窄为五个内聚接口
+/// （<see cref="ISessionUpdateSink"/> / <see cref="ISessionDiagnostics"/> / <see cref="ISessionLeaderHost"/> /
+/// <see cref="ISessionUiBridge"/> / <see cref="ISessionLifecycleHost"/>）；本复合接口保持既有成员签名与
+/// 继承关系，测试替身、Spike stub 与 <see cref="Coax.Desktop.Services.SessionHostAdapter"/> 继续实现它。
 /// </summary>
-public interface ISessionControllerHost
+public interface ISessionControllerHost : ISessionUpdateSink, ISessionDiagnostics, ISessionLeaderHost,
+    ISessionUiBridge, ISessionLifecycleHost
 {
-    /// <summary>把一条更新应用到该会话（渲染成行 / 更新状态）。</summary>
-    void ApplyUpdate(SessionRuntime runtime, GrokUpdate update);
-
-    /// <summary>回放收尾：把尚未关闭的思考按会话粘性态收尾。</summary>
-    void FinishReplayThought(SessionRuntime runtime);
-
-    /// <summary>按当前窗口重建会话流（回放收尾时一次完成）。</summary>
-    void RebuildDisplayWindow(SessionRuntime runtime);
-
-    /// <summary>载入历史时尾页不足 3 个用户回合：从更早的 Grok 页补齐（最多 4 页）。</summary>
-    void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns);
-
-    /// <summary>回放收尾后的界面补做（轨迹重算 / 滚动到底 / 空态刷新），仅活动会话需要。</summary>
-    void AfterReplay(SessionRuntime runtime);
-
-    /// <summary>活动会话的排队消息列表有变化。</summary>
-    void RefreshQueued();
-
-    /// <summary>
-    /// 把一条排队消息发到它自己的会话；返回值表示消息已被消费 / 处理（可出队），不保证开启回合：
-    /// 空消息 / 图片超预算结算返回 true，忙碌 / 重连竞态返回 false（消息保留队首）。
-    /// </summary>
-    Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message);
-
-    /// <summary>排空异常入口（日志 / 会话失败态）。</summary>
-    void LogUpdateFlushError(SessionRuntime runtime, Exception ex);
-
-    /// <summary>积压过深告警（每次积压只记一次）。</summary>
-    void LogBacklog(SessionRuntime runtime);
-
-    /// <summary>该会话是否正在前台显示。</summary>
-    bool IsActive(SessionRuntime runtime);
-
-    /// <summary>leader 共享后端：登记本窗口为该会话的属主（冲突时后台接管仲裁）；取得属主返回 true。</summary>
-    bool ClaimLeaderSession(SessionRuntime runtime);
-
-    /// <summary>leader 共享后端：释放本窗口的属主标记。</summary>
-    void ReleaseLeaderSession(SessionRuntime runtime);
-
-    // ── 创建 ──
-
-    /// <summary>窗口当前挂接的工作区（只有发起方没带工作区时兜底）。</summary>
-    WorkspaceState Workspace { get; }
-
-    /// <summary>页头当前选中的 agent 预设（新建会话按它起进程）。</summary>
-    AgentPreset? CurrentAgentPreset { get; }
-
-    /// <summary>页头 agent 文案（没有预设时的显示名）。</summary>
-    string AgentText { get; }
-
-    /// <summary>进程额度满时的界面反馈。</summary>
-    void OnSessionCapReached(bool showToast);
-
-    /// <summary>客户端级会话上限：先回收空闲会话，仍无位置返回 false。</summary>
-    Task<bool> EnforceSessionCapAsync(bool needSlot);
-
-    /// <summary>按发起方工作区的界面选择生成启动配置。</summary>
-    GrokSessionOptions BuildLaunchProfile(WorkspaceState workspace, AgentPreset? preset);
-
-    /// <summary>该工作区内的下一个会话标签 id。</summary>
-    string NextSessionLocalId(WorkspaceState workspace);
-
-    /// <summary>记下本次建会话用的预设（恢复路径沿用它）。</summary>
-    void RememberAgentPreset(WorkspaceState workspace, AgentPreset? preset);
-
-    /// <summary>恢复路径：旧项先离开列表，返回它原来的下标（失败时按原位放回）。</summary>
-    int DetachReplacingRuntime(WorkspaceState workspace, SessionRuntime replacing);
-
-    /// <summary>把新运行时接进工作区列表（当前工作区才切视图）。</summary>
-    void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime);
-
-    /// <summary>建会话刚开始时的界面更新（状态栏 / 提示行 / 激活态）。</summary>
-    void OnSessionStarting(WorkspaceState workspace, SessionRuntime runtime, SystemRow? replayNotice);
-
-    /// <summary>开始走回放进度浮条。</summary>
-    void BeginReplayBanner(WorkspaceState workspace, SessionRuntime runtime);
-
-    /// <summary>按需建立报文归档器。</summary>
-    void EnsureWireLog();
-
-    /// <summary>挂接一个会话的 ACP 事件。</summary>
-    void HookSession(SessionRuntime runtime);
-
-    /// <summary>解绑一个会话的 ACP 事件（失败清理 / 会话关闭）。</summary>
-    void UnhookSession(SessionRuntime runtime);
-
-    /// <summary>排队重算「载入入口是否可用」。</summary>
-    void QueueAgentAvailabilityRefresh();
-
-    /// <summary>确保该工作区的 MCP 宿主等服务已启动。</summary>
-    Task EnsureServicesAsync(WorkspaceState workspace);
-
-    /// <summary>按角色与预设生成 mcpServers（用发起方工作区的宿主）。</summary>
-    IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role, AgentPreset? preset);
-
-    /// <summary>记录本次会话使用的 MCP 摘要。</summary>
-    void SetMcpSessionSummary(WorkspaceState workspace, IReadOnlyList<JsonObject> servers);
-
-    /// <summary>会话就绪后的界面更新（模型 / 状态 / 回放收尾 / 页头）。</summary>
-    Task ApplySessionReadyAsync(WorkspaceState workspace, SessionRuntime runtime, string? loadSessionId,
-        string? loadFallback, string version, SystemRow? replayNotice);
-
-    /// <summary>启动失败：把部分启动的运行时从列表摘掉。</summary>
-    Task DetachFailedRuntimeAsync(WorkspaceState workspace, SessionRuntime runtime);
-
-    /// <summary>恢复失败：旧项按原位放回并保留排队消息。</summary>
-    Task RestoreReclaimedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, int index, Exception error);
-
-    /// <summary>新建会话失败的错误展示。</summary>
-    void OnSessionStartFailed(WorkspaceState workspace, SessionRuntime runtime, Exception ex, SystemRow? replayNotice);
-
-    /// <summary>恢复成功：旧进程收尾、排队消息与续跑计数迁入新会话。</summary>
-    Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh);
-
-    /// <summary>刷新计费信息。</summary>
-    Task RefreshBillingAsync(GrokSession session);
-
-    /// <summary>历史面板开着时重扫该工作区的磁盘历史。</summary>
-    Task RefreshHistoryIfOpenAsync(WorkspaceState workspace);
-
-    /// <summary>取证钩子：把 <c>--attach</c> 指定的路径插进输入框。</summary>
-    void InsertAttachedPathIfRequested();
-
-    /// <summary>后台线程写日志的线程安全入口。</summary>
-    void PostAgentLog(string message);
-
-    /// <summary>进程隔离降级（宿主缺失 / 启动失败）：界面 toast 与日志都必须可见。</summary>
-    void OnHostTransportFallback(string reason);
-
-    // ── 发送 ──
-
-    /// <summary>忙碌时消息进本会话队列的界面反馈。排队要保留「是否计入用户回合 / 是否驱动复核」。</summary>
-    void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-        bool revisionEligible, bool reviewChain);
-
-    /// <summary>附图合计超预算：整条发送被拒，宿主给出可读提示。</summary>
-    void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-        long totalBytes, long limitBytes);
-
-    /// <summary>回合开始：清输入框、定状态、落用户行。</summary>
-    /// <param name="userTurnSeq">本次用户回合序号（0 = 宿主注入 / 续跑，不占用户回合号）。</param>
-    /// <param name="revisionEligible">是否计入「真实用户回合」（编排细调只采纳这类回合）。</param>
-    /// <param name="recordInput">写 ↑ 历史 / 清草稿；宿主注入传 false，长提示词不污染输入历史。</param>
-    /// <param name="pinBottom">发送即钉底；宿主注入传 false，不打断正在浏览历史的用户。</param>
-    void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
-        int userTurnSeq, bool revisionEligible, bool recordInput = true, bool pinBottom = true);
-
-    /// <summary>
-    /// 真正开回合时拍工作区基线（必须早于 agent 写盘）。排队消息在出队后调用；
-    /// 失败只写日志，回合照常开始，收尾时回退到上一轮快照。
-    /// </summary>
-    /// <param name="userTurn">是否真实用户回合（false = 宿主注入 / 续跑）。</param>
-    Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn);
-
-    /// <summary>回合正常结束的界面更新。</summary>
-    void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result);
-
-    /// <summary>auto-continue 开关是否开启。</summary>
-    bool AutoContinueEnabled { get; }
-
-    /// <summary>按本会话的续跑计数与回合文本给出续跑决定。</summary>
-    AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason);
-
-    /// <summary>记录续跑判定原因。</summary>
-    void LogAutoContinue(AutoContinueDecision decision);
-
-    /// <summary>回合失败的界面更新。</summary>
-    void OnTurnFailed(SessionRuntime runtime, Exception ex);
-
-    /// <summary>回合收尾（封口正文 / 活动会话忙碌态）。</summary>
-    /// <param name="reviewChain">这一回合结束是否驱动复核捕获（用户回合或回路注入的返工回合）。</param>
-    /// <param name="userTurnSeq">本次用户回合序号（0 = 宿主注入 / 返工 / 续跑）。</param>
-    void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info);
-
-    /// <summary>没有续跑时的收尾：触发复核捕获并排空本会话队列。</summary>
-    void OnTurnIdle(SessionRuntime runtime);
-
-    /// <summary>
-    /// 回合槽释放后按运行时 <see cref="SessionRuntime.Busy"/> 刷新页头忙碌态：
-    /// 链异常提前退出（不触发 <see cref="OnTurnIdle"/>）时也要把忙碌态收口，避免界面停留在忙碌。
-    /// </summary>
-    void OnTurnBusyChanged(SessionRuntime runtime);
-
-    /// <summary>成功用户回合结束：把 Primary 输出交给自动化 turn 作业。</summary>
-    void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq);
-
-    /// <summary>记录第 N 次续跑。</summary>
-    void LogAutoContinueAttempt(int count, string prompt);
-
-    // ── 载入 ──
-
-    /// <summary>忙碌时拒绝载入的提示。</summary>
-    void OnLoadRejectedBusy();
-
-    /// <summary>换会话前清空会话流与回合状态。</summary>
-    void PrepareLoadState(SessionRuntime runtime);
-
-    /// <summary>免重放续会期间丢弃该会话的回放行；标记挂在该会话上，不随视图切换。</summary>
-    void SetReplaySuppression(SessionRuntime runtime, bool suppress);
-
-    /// <summary>重算回放进度浮条。</summary>
-    void UpdateReplayBanner();
-
-    /// <summary>把该会话的运行态写进页头（仅活动会话）。</summary>
-    void ApplyRuntimeStatus(SessionRuntime runtime);
-
-    /// <summary>载入成功后的界面收尾（排空队列、解除抑制、状态与标题）。</summary>
-    Task ApplyLoadCompletedAsync(SessionRuntime runtime, string sessionId, string title, bool replay, SystemRow notice);
-
-    /// <summary>载入失败后的界面收尾。</summary>
-    Task ApplyLoadFailedAsync(SessionRuntime runtime, Exception ex, SystemRow notice);
 }

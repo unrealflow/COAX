@@ -117,19 +117,14 @@ public sealed record GitSnapshot(bool Available, string? Head, string? Branch, i
 /// </summary>
 public sealed class AutomationService : IAsyncDisposable
 {
-    private const int SchedulerIntervalMs = 20_000;
     private const int GitTimeoutMs = 20_000;
     /// <summary>一次上下文构建里 4 条 git 命令的整体时间预算（单条仍受 GitTimeoutMs 限制）。</summary>
     private const int GitSnapshotBudgetMs = 30_000;
 
-    // ── cron 共享存储（进程级唯一调度所有者）──
-    private static readonly object CronGate = new();
-    private static readonly List<CronJob> CronJobs = [];
+    // ── cron 共享存储由 AutomationCronHost 持有（B4-2：组合根注册单例）──
     private const int SkipLogLimit = 50;
-    private static readonly List<CronSkipRecord> SkipLog = [];
-    private static readonly List<WeakReference<AutomationService>> CronOwners = [];
-    private static Timer? CronTimer;
-    private static bool CronLoaded;
+    internal const int SchedulerIntervalMs = 20_000;
+    internal static AutomationCronHost Host => AutomationCronHost.Current;
 
     /// <summary>自动化目标直选 Super Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
     public const string SuperTarget = CronTargets.SuperTarget;
@@ -173,14 +168,14 @@ public sealed class AutomationService : IAsyncDisposable
         _cwd = cwd;
         _log = log;
         _tasks = new TaskRunner(cwd, log);
-        lock (CronGate)
+        lock (Host.Gate)
         {
-            CronOwners.RemoveAll(w =>
+            Host.Owners.RemoveAll(w =>
             {
                 if (!w.TryGetTarget(out var target)) return true;
                 return ReferenceEquals(target, this);
             });
-            CronOwners.Add(new WeakReference<AutomationService>(this));
+            Host.Owners.Add(new WeakReference<AutomationService>(this));
             EnsureCronLoadedLocked();
         }
     }
@@ -192,10 +187,10 @@ public sealed class AutomationService : IAsyncDisposable
     {
         get
         {
-            lock (CronGate)
+            lock (Host.Gate)
             {
                 EnsureCronLoadedLocked();
-                return CronJobs.Where(Owns).ToList();
+                return Host.Jobs.Where(Owns).ToList();
             }
         }
     }
@@ -247,20 +242,20 @@ public sealed class AutomationService : IAsyncDisposable
     private static CronJob SetJobState(CronJob job, string? status, string? detail = null, bool keepDetail = false)
     {
         CronJob updated;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(job.Workspace);
-            var index = CronJobs.FindIndex(j => j.Id == job.Id
+            var index = Host.Jobs.FindIndex(j => j.Id == job.Id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return job with { LastStatus = status, Detail = keepDetail ? job.Detail : detail };
-            var current = CronJobs[index];
+            var current = Host.Jobs[index];
             updated = current with
             {
                 LastStatus = status,
                 Detail = keepDetail ? current.Detail : detail,
             };
-            CronJobs[index] = updated;
+            Host.Jobs[index] = updated;
         }
         NotifyShared();
         return updated;
@@ -283,16 +278,16 @@ public sealed class AutomationService : IAsyncDisposable
     public CronJob AddJob(string id, string cron, string prompt, bool enabled = true)
     {
         CronJob job;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
-            var index = CronJobs.FindIndex(j => j.Id == id
+            var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase));
-            var last = index >= 0 ? CronJobs[index].LastRun : null;
+            var last = index >= 0 ? Host.Jobs[index].LastRun : null;
             job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron, _log) : null, last, Normalize(_cwd));
-            if (index >= 0) CronJobs[index] = job;
-            else CronJobs.Add(job);
-            DeletedKeys.Remove(CronKey(job));
+            if (index >= 0) Host.Jobs[index] = job;
+            else Host.Jobs.Add(job);
+            Host.DeletedKeys.Remove(CronKey(job));
             PersistLocked();
         }
         NotifyOwners();
@@ -302,14 +297,14 @@ public sealed class AutomationService : IAsyncDisposable
     public bool RemoveJob(string id)
     {
         bool removed;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
-            var keys = CronJobs.Where(j => j.Id == id && Owns(j)).Select(CronKey).ToList();
-            removed = CronJobs.RemoveAll(j => j.Id == id && Owns(j)) > 0;
+            var keys = Host.Jobs.Where(j => j.Id == id && Owns(j)).Select(CronKey).ToList();
+            removed = Host.Jobs.RemoveAll(j => j.Id == id && Owns(j)) > 0;
             if (removed)
             {
-                foreach (var key in keys) DeletedKeys.Add(key);
+                foreach (var key in keys) Host.DeletedKeys.Add(key);
                 PersistLocked();
             }
         }
@@ -324,10 +319,10 @@ public sealed class AutomationService : IAsyncDisposable
     {
         get
         {
-            lock (CronGate)
+            lock (Host.Gate)
             {
                 EnsureCronLoadedLocked();
-                return CronJobs.ToList();
+                return Host.Jobs.ToList();
             }
         }
     }
@@ -342,13 +337,13 @@ public sealed class AutomationService : IAsyncDisposable
         if (ValidateCrossWorkspaceScript(workspace, script) is { } scriptError)
             throw new ArgumentException(scriptError, nameof(script));
         CronJob job;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
-            var index = CronJobs.FindIndex(j => j.Id == id
+            var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
-            var last = index >= 0 ? CronJobs[index].LastRun : null;
+            var last = index >= 0 ? Host.Jobs[index].LastRun : null;
             var triggerKind = string.Equals(trigger, "turn", StringComparison.OrdinalIgnoreCase) ? "turn" : "cron";
             job = new CronJob(id, cron, prompt, enabled,
                 enabled && triggerKind == "cron" ? NextOrNull(cron) : null, last, target, name,
@@ -362,9 +357,9 @@ public sealed class AutomationService : IAsyncDisposable
                 string.IsNullOrWhiteSpace(agentPrompt) ? null : agentPrompt,
                 agentTimeoutMs is { } t && t > 0 ? t : null,
                 action);
-            if (index >= 0) CronJobs[index] = job;
-            else CronJobs.Add(job);
-            DeletedKeys.Remove(CronKey(job));
+            if (index >= 0) Host.Jobs[index] = job;
+            else Host.Jobs.Add(job);
+            Host.DeletedKeys.Remove(CronKey(job));
             PersistLocked();
         }
         NotifyOwners();
@@ -375,16 +370,16 @@ public sealed class AutomationService : IAsyncDisposable
     public static bool DeleteJob(string id, string workspace)
     {
         bool removed;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
-            removed = CronJobs.RemoveAll(j => j.Id == id
+            removed = Host.Jobs.RemoveAll(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase)) > 0;
             if (removed)
             {
                 // 写盘时会重新读磁盘合并；不记墓碑的话，刚删掉的作业会被磁盘副本加回来。
-                DeletedKeys.Add(target + "|" + id);
+                Host.DeletedKeys.Add(target + "|" + id);
                 PersistLocked();
             }
         }
@@ -394,15 +389,15 @@ public sealed class AutomationService : IAsyncDisposable
 
     public static void SetJobEnabled(string id, string workspace, bool enabled)
     {
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
-            var index = CronJobs.FindIndex(j => j.Id == id
+            var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return;
-            var job = CronJobs[index];
-            CronJobs[index] = job with
+            var job = Host.Jobs[index];
+            Host.Jobs[index] = job with
             {
                 Enabled = enabled,
                 NextRun = enabled && !job.IsTurn ? NextOrNull(job.Cron) : null,
@@ -416,15 +411,15 @@ public sealed class AutomationService : IAsyncDisposable
     public static bool FireNow(string id, string workspace)
     {
         CronJob fired;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
-            var index = CronJobs.FindIndex(j => j.Id == id
+            var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return false;
-            fired = CronJobs[index] with { LastRun = DateTimeOffset.Now };
-            CronJobs[index] = fired;
+            fired = Host.Jobs[index] with { LastRun = DateTimeOffset.Now };
+            Host.Jobs[index] = fired;
             PersistLocked();
         }
         NotifyOwners();
@@ -436,9 +431,9 @@ public sealed class AutomationService : IAsyncDisposable
             // 会话输入提供者的实例（它能看到所有驻留工作区的会话），最后退回首个驻留实例。
             AutomationService? primaryOwner = null;
             AutomationService? fallback = null;
-            lock (CronGate)
+            lock (Host.Gate)
             {
-                foreach (var reference in CronOwners)
+                foreach (var reference in Host.Owners)
                 {
                     if (!reference.TryGetTarget(out var candidate)) continue;
                     fallback ??= candidate;
@@ -480,13 +475,13 @@ public sealed class AutomationService : IAsyncDisposable
 
     public void SetJobEnabled(string id, bool enabled)
     {
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
-            var index = CronJobs.FindIndex(j => j.Id == id && Owns(j));
+            var index = Host.Jobs.FindIndex(j => j.Id == id && Owns(j));
             if (index < 0) return;
-            var job = CronJobs[index];
-            CronJobs[index] = job with
+            var job = Host.Jobs[index];
+            Host.Jobs[index] = job with
             {
                 Enabled = enabled,
                 NextRun = enabled && !job.IsTurn ? NextOrNull(job.Cron, _log) : null,
@@ -498,26 +493,13 @@ public sealed class AutomationService : IAsyncDisposable
         NotifyOwners();
     }
 
-    /// <summary>启动进程级唯一调度（20s 一次）；重复调用无副作用。</summary>
-    public void StartScheduler()
-    {
-        lock (CronGate)
-        {
-            EnsureCronLoadedLocked();
-            CronTimer ??= new Timer(_ => Tick(), null, SchedulerIntervalMs, SchedulerIntervalMs);
-        }
-    }
+    /// <summary>启动进程级唯一调度（20s 一次）；B4-2 后转发到组合根托管的 <see cref="AutomationCronHost"/>。</summary>
+    public void StartScheduler() => Host.Start();
 
-    public void StopScheduler()
-    {
-        lock (CronGate)
-        {
-            CronTimer?.Dispose();
-            CronTimer = null;
-        }
-    }
+    /// <summary>停止进程级调度；B4-2 后转发到组合根托管的 <see cref="AutomationCronHost"/>。</summary>
+    public void StopScheduler() => Host.Stop();
 
-    private static void Tick()
+    internal static void Tick()
     {
         List<CronJob> fired;
         List<(CronJob Job, string Reason)> missed = [];
@@ -525,25 +507,25 @@ public sealed class AutomationService : IAsyncDisposable
         {
             var now = DateTimeOffset.Now;
             fired = [];
-            lock (CronGate)
+            lock (Host.Gate)
             {
                 EnsureCronLoadedLocked();
-                for (var i = 0; i < CronJobs.Count; i++)
+                for (var i = 0; i < Host.Jobs.Count; i++)
                 {
-                    var job = CronJobs[i];
+                    var job = Host.Jobs[i];
                     if (!job.Enabled || job.NextRun is null || now < job.NextRun.Value) continue;
                     // F6：错点超过宽限只记录，不补发（避免休眠 / 断网恢复后一次性刷屏）。
                     var overdue = now - job.NextRun.Value;
                     if (job.MissedRunGraceMinutes > 0 && overdue > TimeSpan.FromMinutes(job.MissedRunGraceMinutes))
                     {
                         var rescheduled = job with { NextRun = NextOrNull(job.Cron) };
-                        CronJobs[i] = rescheduled;
+                        Host.Jobs[i] = rescheduled;
                         missed.Add((rescheduled,
                             $"错过宽限（延迟 {overdue.TotalMinutes:F1} 分钟 > {job.MissedRunGraceMinutes}）"));
                         continue;
                     }
                     var updated = job with { LastRun = now, NextRun = NextOrNull(job.Cron) };
-                    CronJobs[i] = updated;
+                    Host.Jobs[i] = updated;
                     fired.Add(updated);
                 }
                 if (fired.Count > 0 || missed.Count > 0) PersistLocked();
@@ -636,10 +618,10 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>延迟队列丢弃条目（过期 / 超上限）时上报，自动化面板的跳过记录可见。</summary>
     public static void ReportSuperSkip(string jobId, string reason)
     {
-        lock (CronGate)
+        lock (Host.Gate)
         {
-            SkipLog.Add(new CronSkipRecord(jobId, SuperTarget, reason, DateTimeOffset.Now));
-            if (SkipLog.Count > SkipLogLimit) SkipLog.RemoveRange(0, SkipLog.Count - SkipLogLimit);
+            Host.SkipLog.Add(new CronSkipRecord(jobId, SuperTarget, reason, DateTimeOffset.Now));
+            if (Host.SkipLog.Count > SkipLogLimit) Host.SkipLog.RemoveRange(0, Host.SkipLog.Count - SkipLogLimit);
         }
         LogOwners($"[automation] cron {jobId} 跳过：{reason}");
     }
@@ -696,7 +678,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     public PrimaryTurnOutput? LastPrimaryOutput
     {
-        get { lock (CronGate) return _lastPrimaryOutput; }
+        get { lock (Host.Gate) return _lastPrimaryOutput; }
     }
 
     /// <summary>
@@ -709,14 +691,14 @@ public sealed class AutomationService : IAsyncDisposable
         // 比对 ChatACP：落盘的 lastPrimaryOutput 截断到 200K，但本回合触发的作业拿到完整正文。
         var text = agentText;
         var stored = text.Length > LastPrimaryOutputMax ? text[..LastPrimaryOutputMax] : text;
-        lock (CronGate)
+        lock (Host.Gate)
             _lastPrimaryOutput = new PrimaryTurnOutput(stored, turnId, sessionId, DateTimeOffset.Now, agentName);
 
         List<CronJob> jobs;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
-            jobs = CronJobs.Where(j => j.Enabled && j.IsTurn && (Owns(j) || IsAllWorkspacesTarget(j.Workspace))).ToList();
+            jobs = Host.Jobs.Where(j => j.Enabled && j.IsTurn && (Owns(j) || IsAllWorkspacesTarget(j.Workspace))).ToList();
         }
         if (jobs.Count == 0) return;
 
@@ -793,10 +775,10 @@ public sealed class AutomationService : IAsyncDisposable
                 return;
             }
             CronJob? target;
-            lock (CronGate)
+            lock (Host.Gate)
             {
                 EnsureCronLoadedLocked();
-                target = CronJobs.FirstOrDefault(j => string.Equals(j.Id, action.TargetId, StringComparison.Ordinal)
+                target = Host.Jobs.FirstOrDefault(j => string.Equals(j.Id, action.TargetId, StringComparison.Ordinal)
                     && IsAllWorkspacesTarget(j.Workspace));
             }
             if (target is null)
@@ -869,14 +851,14 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>把一次 turn 触发的 lastRun 与 running 状态写回进程级共享表（与 cron / 手动触发同一字段）。</summary>
     private static void MarkJobRun(CronJob job)
     {
-        lock (CronGate)
+        lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(job.Workspace);
-            var index = CronJobs.FindIndex(j => j.Id == job.Id
+            var index = Host.Jobs.FindIndex(j => j.Id == job.Id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return;
-            CronJobs[index] = CronJobs[index] with
+            Host.Jobs[index] = Host.Jobs[index] with
             {
                 LastRun = DateTimeOffset.Now,
                 LastStatus = "running",
@@ -1257,15 +1239,15 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>最近被跳过的投递（F6：precheck 非零 / 错过宽限），面板与诊断共用。</summary>
     public static IReadOnlyList<CronSkipRecord> RecentSkips
     {
-        get { lock (CronGate) return SkipLog.ToList(); }
+        get { lock (Host.Gate) return Host.SkipLog.ToList(); }
     }
 
     private static void RecordSkip(CronJob job, string reason)
     {
-        lock (CronGate)
+        lock (Host.Gate)
         {
-            SkipLog.Add(new CronSkipRecord(job.Id, job.Workspace, reason, DateTimeOffset.Now));
-            if (SkipLog.Count > SkipLogLimit) SkipLog.RemoveRange(0, SkipLog.Count - SkipLogLimit);
+            Host.SkipLog.Add(new CronSkipRecord(job.Id, job.Workspace, reason, DateTimeOffset.Now));
+            if (Host.SkipLog.Count > SkipLogLimit) Host.SkipLog.RemoveRange(0, Host.SkipLog.Count - SkipLogLimit);
         }
         LogOwners($"[automation] cron {job.Id} 跳过：{reason}");
     }
@@ -1274,9 +1256,9 @@ public sealed class AutomationService : IAsyncDisposable
     private static AutomationService? OwnerFor(CronJob job)
     {
         List<AutomationService> owners;
-        lock (CronGate)
+        lock (Host.Gate)
         {
-            owners = CronOwners
+            owners = Host.Owners
                 .Select(w => w.TryGetTarget(out var target) ? target : null)
                 .Where(o => o is not null)
                 .Select(o => o!)
@@ -1291,9 +1273,9 @@ public sealed class AutomationService : IAsyncDisposable
     private static void NotifyOwners()
     {
         List<AutomationService> owners;
-        lock (CronGate)
+        lock (Host.Gate)
         {
-            owners = CronOwners
+            owners = Host.Owners
                 .Select(w => w.TryGetTarget(out var target) ? target : null)
                 .Where(o => o is not null)
                 .Select(o => o!)
@@ -1321,16 +1303,16 @@ public sealed class AutomationService : IAsyncDisposable
     private static void LogOwners(string message)
     {
         List<Action<string>> callbacks;
-        lock (CronGate)
+        lock (Host.Gate)
         {
             callbacks = [];
-            foreach (var reference in CronOwners)
+            foreach (var reference in Host.Owners)
             {
                 if (reference.TryGetTarget(out var owner) && owner._log is { } log)
                     callbacks.Add(log);
             }
         }
-        // 锁外回调：持 CronGate 调外部日志回调会阻塞调度线程 / 阻塞其他实例入锁。
+        // 锁外回调：持 Host.Gate 调外部日志回调会阻塞调度线程 / 阻塞其他实例入锁。
         foreach (var log in callbacks)
         {
             try { log(message); }
@@ -1352,14 +1334,14 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>首次访问时读一次共享文件；损坏文件移出隔离，不以空表覆盖原始字节。</summary>
-    private static void EnsureCronLoadedLocked()
+    internal static void EnsureCronLoadedLocked()
     {
-        if (CronLoaded) return;
-        CronLoaded = true;
+        if (Host.Loaded) return;
+        Host.Loaded = true;
         var jobs = ReadDiskJobsLocked();
-        CronRev = ReadDiskRevLocked();
-        CronJobs.Clear();
-        CronJobs.AddRange(jobs);
+        Host.Rev = ReadDiskRevLocked();
+        Host.Jobs.Clear();
+        Host.Jobs.AddRange(jobs);
     }
 
     /// <summary>读共享文件；解析失败返回空集（隔离由 <see cref="EnsureCronLoadedLocked"/> 负责）。</summary>
@@ -1448,14 +1430,14 @@ public sealed class AutomationService : IAsyncDisposable
                 foreach (var job in ReadDiskJobsLocked())
                 {
                     var key = CronKey(job);
-                    if (DeletedKeys.Contains(key)) continue;
+                    if (Host.DeletedKeys.Contains(key)) continue;
                     byKey[key] = job;
                 }
-                foreach (var job in CronJobs) byKey[CronKey(job)] = job;
+                foreach (var job in Host.Jobs) byKey[CronKey(job)] = job;
 
                 var diskRev = ReadDiskRevLocked();
-                if (diskRev != CronRev) LogOwners($"[automation] cron.json 被其他进程写过（diskRev={diskRev} seen={CronRev}），已合并");
-                var rev = Math.Max(diskRev, CronRev) + 1;
+                if (diskRev != Host.Rev) LogOwners($"[automation] cron.json 被其他进程写过（diskRev={diskRev} seen={Host.Rev}），已合并");
+                var rev = Math.Max(diskRev, Host.Rev) + 1;
 
                 var array = new JsonArray();
                 foreach (var job in byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase))
@@ -1490,18 +1472,18 @@ public sealed class AutomationService : IAsyncDisposable
 
                 var payload = new JsonObject { ["version"] = 1, ["rev"] = rev, ["jobs"] = array };
                 AtomicFile.WriteAllText(CronPath, payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-                CronRev = rev;
+                Host.Rev = rev;
 
                 // 换名后再读版次：无 rev 的覆盖、文件被删、读取失败都算冲突，重新合并。
                 var after = ReadDiskRevLocked();
                 if (after == rev)
                 {
-                    DeletedKeys.Clear();
+                    Host.DeletedKeys.Clear();
                     return;
                 }
                 if (attempt >= maxAttempts)
                 {
-                    DeletedKeys.Clear();
+                    Host.DeletedKeys.Clear();
                     LogOwners($"[automation] cron.json 写入后版次不一致（diskRev={after} expected={rev}），保留本次内容");
                     return;
                 }
@@ -1517,12 +1499,6 @@ public sealed class AutomationService : IAsyncDisposable
             LogOwners($"[automation] cron 持久化失败：{ex.GetType().Name}");
         }
     }
-
-    /// <summary>共享 cron 文件的版次（本地最后读到 / 写下的值）。</summary>
-    private static long CronRev;
-
-    /// <summary>已从内存删除、等待写盘时从磁盘合并里剔除的键（workspace|id）。</summary>
-    private static readonly HashSet<string> DeletedKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private static long ReadDiskRevLocked()
     {
@@ -1791,11 +1767,21 @@ public sealed class AutomationService : IAsyncDisposable
 
     // ─────────────────────────── 小工具 ───────────────────────────
 
+    /// <summary>
+    /// B4-2：实例释放只注销本工作区的弱引用所有者，不再停掉进程级 cron 计时器
+    /// （计时器由组合根的 <see cref="AutomationCronHost"/> 管理；关闭一个工作区不影响其他工作区）。
+    /// </summary>
     public ValueTask DisposeAsync()
     {
-        StopScheduler();
+        lock (Host.Gate)
+        {
+            Host.Owners.RemoveAll(w => !w.TryGetTarget(out var target) || ReferenceEquals(target, this));
+        }
         return ValueTask.CompletedTask;
     }
+
+    /// <summary>B4-2：集中复位进程级 cron 静态状态（测试隔离；同时停计时器）。</summary>
+    internal static void ResetForTest() => Host.ResetForTest();
 
     private static readonly string[] SkipDirs =
         [".git", "bin", "obj", "node_modules", ".vs", "dist", "artifacts", ".playwright-cli", ".tmp"];

@@ -259,26 +259,38 @@ internal static class Program
         // ACP 宿主是 agent 的父进程：界面退出时一并收掉，父进程 watchdog 再兜一层。
         // A1 终端宿主相反：正常退出保留独立宿主（无会话时 30 分钟自行结束），重开窗口可接回；
         // 只有取证运行在进程退出时清理，避免探针中途失败留下无人接管的 shell。
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
-            Coax.Acp.AcpHostTransport.Shutdown();
-            QuickOpenService.Shutdown();
-            WaitForToolOutputReleases();
-        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RunProcessExitCleanup();
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
         finally
         {
-            if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
-            Coax.Acp.AcpHostTransport.Shutdown();
-            QuickOpenService.Shutdown();
-            WaitForToolOutputReleases();
+            RunProcessExitCleanup();
         }
         // 探针运行：把断言行汇总成 probe.json，并按「全绿 0 / 有红 1 / 未跑完 2」收口退出码。
 #if COAX_PROBE
         if (ProbeSummary.ProbeRequested && ShotDirectory is { Length: > 0 } probeDir)
             Environment.ExitCode = ProbeSummary.Commit(probeDir);
 #endif
+    }
+
+    /// <summary>
+    /// B4-2：进程退出清理（ProcessExit 与 finally 共用）。有组合根挂钩时走统一关闭顺序表的
+    /// 退出兜底（计时器 → 通道 → 后台释放排空），否则退回旧的三步。
+    /// </summary>
+    private static void RunProcessExitCleanup()
+    {
+        if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
+        try
+        {
+            if (App.Services?.GetService(typeof(AppShutdownHooks)) is AppShutdownHooks shutdown)
+            {
+                AppShutdown.RunExitTail(shutdown);
+                return;
+            }
+        }
+        catch (Exception) { /* 组合根尚未建立 */ }
+        Coax.Acp.AcpHostTransport.Shutdown();
+        QuickOpenService.Shutdown();
+        WaitForToolOutputReleases();
     }
 
     /// <summary>退出路径有界等待后台工具正文释放（裁剪路径仍异步登记）；超时记录剩余数后继续退出。</summary>
@@ -673,10 +685,13 @@ internal static class Program
 
     private static void ShutdownDesktopForExit()
     {
-        // U-05：退出路径先停 MemoryGuard worker（幂等；窗口关闭路径若已停则直接返回）。
+        // B4-2：退出路径先停进程级计时器（MemoryGuard → AutomationCron；幂等，关窗路径已停则直接返回）。
         try
         {
-            if (App.Services.GetService(typeof(MemoryGuardHost)) is MemoryGuardHost guardHost) guardHost.Stop();
+            if (App.Services?.GetService(typeof(AppShutdownHooks)) is AppShutdownHooks shutdown)
+                AppShutdown.StopTimers(shutdown);
+            else if (App.Services?.GetService(typeof(MemoryGuardHost)) is MemoryGuardHost guardHost)
+                guardHost.Stop();
         }
         catch { /* 退出期竞态 */ }
         try

@@ -713,7 +713,7 @@ public partial class MainWindowViewModel
                 replacing, workspace, agentPreset)).ConfigureAwait(false);
         }
         return await SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt,
-            replacing, agentPreset) is not null;
+            replacing, agentPreset, sessionControllers: _sessionControllers) is not null;
     }
 
     /// <summary>恢复失败：把旧会话项放回原来的位置，保留它的排队消息、会话流与标签。</summary>

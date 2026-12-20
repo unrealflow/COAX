@@ -42,19 +42,8 @@ public sealed class DeleteConfirmTests : IDisposable
         }
     }
 
-    /// <summary>清空进程级 cron 静态状态（与 AutomationCronPersistenceTests 同一手法）。</summary>
-    private static void ResetCronStore()
-    {
-        var type = typeof(AutomationService);
-        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-        type.GetField("CronLoaded", flags)!.SetValue(null, false);
-        type.GetField("CronRev", flags)!.SetValue(null, 0L);
-        foreach (var name in new[] { "CronJobs", "DeletedKeys", "CronOwners" })
-        {
-            var value = type.GetField(name, flags)!.GetValue(null)!;
-            value.GetType().GetMethod("Clear")!.Invoke(value, null);
-        }
-    }
+    /// <summary>清空进程级 cron 静态状态（B4-2：调用集中测试复位入口）。</summary>
+    private static void ResetCronStore() => AutomationService.ResetForTest();
 
     [Fact]
     public void InlineConfirmBar_Puts_Cancel_Before_Confirm_So_Default_Focus_Is_Safe()

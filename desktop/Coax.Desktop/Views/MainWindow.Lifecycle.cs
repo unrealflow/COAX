@@ -122,10 +122,13 @@ public partial class MainWindow : Window
         // 终端文本恢复（R6）：与布局同一次收尾写盘，下次启动回填滚动区。
         _vm.CaptureTerminalRestore();
         _shutdownStarted = true;
-        // U-05：关闭顺序——先停组合根托管的 MemoryGuard worker，再进入 UI 调度器与会话 / 终端收尾。
+        // B4-2：统一关闭顺序表——先停进程级 worker 与计时器（MemoryGuard → AutomationCron），再停通道与反向桥。
         try
         {
-            if (App.Services.GetService(typeof(MemoryGuardHost)) is MemoryGuardHost guardHost) guardHost.Stop();
+            if (App.Services.GetService(typeof(AppShutdownHooks)) is AppShutdownHooks shutdown)
+                AppShutdown.StopBeforeSessions(shutdown);
+            else if (App.Services.GetService(typeof(MemoryGuardHost)) is MemoryGuardHost guardHost)
+                guardHost.Stop();
         }
         catch (Exception) { /* 退出期竞态 */ }
         if (_detailsWindow is { } detached) { try { detached.Close(); } catch (Exception) { } }
@@ -142,9 +145,22 @@ public partial class MainWindow : Window
             // 关窗才统一收尾：所有驻留工作区的会话进程 / 终端 / 服务一起释放。
             try
             {
-                // 关窗才统一收尾：所有驻留工作区的会话进程 / 终端 / 服务一起释放。
-                if (_vm is { } closing) await _workspaces.ShutdownAllAsync(closing.ShutdownWorkspaceAsync);
-                else await _workspaces.ShutdownAllAsync(_ => Task.CompletedTask);
+                // 关窗才统一收尾：所有驻留工作区的会话进程 / 终端 / 服务一起释放（顺序表第 4 步）。
+                if (App.Services.GetService(typeof(AppShutdownHooks)) is AppShutdownHooks shutdown)
+                {
+                    await AppShutdown.StopSessionsAsync(shutdown, () =>
+                        _vm is { } closing
+                            ? _workspaces.ShutdownAllAsync(closing.ShutdownWorkspaceAsync)
+                            : _workspaces.ShutdownAllAsync(_ => Task.CompletedTask));
+                }
+                else if (_vm is { } closing)
+                {
+                    await _workspaces.ShutdownAllAsync(closing.ShutdownWorkspaceAsync);
+                }
+                else
+                {
+                    await _workspaces.ShutdownAllAsync(_ => Task.CompletedTask);
+                }
             }
             catch (Exception) { /* 退出期竞态 */ }
             // 注册表是窗口级的：关窗最后统一停计时器并清句柄（运行项已在 ShutdownAllAsync 里请求停止）。

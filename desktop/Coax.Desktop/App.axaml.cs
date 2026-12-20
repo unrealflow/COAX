@@ -102,6 +102,8 @@ public partial class App : Application
         StartTrace.Mark("startup.primitives.ready");
         // U-05：MemoryGuard worker 的生命周期归组合根，窗口 / VM 不再自行 Start。
         Services.GetRequiredService<MemoryGuardHost>().Start();
+        // B4-2：QuickOpen 索引 / 持久化由组合根显式初始化，退出路径按统一关闭顺序表 Shutdown。
+        QuickOpenService.EnsureInitialized();
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
