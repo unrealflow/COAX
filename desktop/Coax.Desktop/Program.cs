@@ -673,6 +673,12 @@ internal static class Program
 
     private static void ShutdownDesktopForExit()
     {
+        // U-05：退出路径先停 MemoryGuard worker（幂等；窗口关闭路径若已停则直接返回）。
+        try
+        {
+            if (App.Services.GetService(typeof(MemoryGuardHost)) is MemoryGuardHost guardHost) guardHost.Stop();
+        }
+        catch { /* 退出期竞态 */ }
         try
         {
             if (Avalonia.Application.Current?.ApplicationLifetime

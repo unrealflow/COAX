@@ -1444,6 +1444,9 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
         return text;
     }
 
+    /// <summary>B4-6 契约测试缝：脱敏后正文（不含长度截断），供跨端脱敏现状测试调用。</summary>
+    internal string RedactForTest(string text) => Redact(text);
+
     private IEnumerable<string> KnownSecrets()
     {
         var secrets = new List<string>();

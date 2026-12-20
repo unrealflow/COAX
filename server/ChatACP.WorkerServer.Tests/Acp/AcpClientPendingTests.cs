@@ -19,6 +19,9 @@ public sealed class AcpClientPendingTests
             new JsonObject { ["sessionId"] = "A", ["prompt"] = new JsonArray() }, 0);
         var promptB = client.RequestAsync("session/prompt",
             new JsonObject { ["sessionId"] = "B", ["prompt"] = new JsonArray() }, 0);
+        // 写循环异步（B3-3），等两帧都上管道再断言。
+        for (var i = 0; i < 100 && duplex.RequestsOf("session/prompt").Count < 2; i++)
+            await Task.Delay(20);
         Assert.Equal(2, duplex.RequestsOf("session/prompt").Count);
 
         var released = client.CancelPendingByMethod("session/prompt",

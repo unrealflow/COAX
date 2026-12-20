@@ -12,6 +12,8 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Generators;
 using Avalonia.Controls.Primitives;
@@ -81,6 +83,20 @@ namespace Coax.Desktop.Controls
         private int _realizingIndex = -1;
         private double _bufferFactor;
 
+        // ── U-03：可访问 peer / 受控 live region 播报 ──
+        private const int AnnounceQuietMs = 1500;
+        private const int AnnounceMaxChars = 200;
+        private DispatcherTimer? _announceTimer;
+        private bool _quietDue;
+        private string _announcementText = "";
+        private string _announcedText = "";
+        private string _announcedRoleKey = "";
+        private int _announceRaiseCount;
+        private int _testTotalCount = -1;
+
+        /// <summary>U-03：peer 的 Select 回调（挂到主窗口后走与指针点击同一落点选择路径）。</summary>
+        internal Action<TranscriptRow>? SelectRowHandler { get; set; }
+
         private bool _hasReachedStart = false;
         private bool _hasReachedEnd = false;
         private Rect _lastMeasuredExtendedViewport;
@@ -110,6 +126,7 @@ namespace Coax.Desktop.Controls
 
             _bufferFactor = Math.Max(0, CacheLength);
             EffectiveViewportChanged += OnEffectiveViewportChanged;
+            AutomationProperties.SetLiveSetting(this, AutomationLiveSetting.Polite);
         }
 
         /// <summary>
@@ -346,18 +363,25 @@ namespace Coax.Desktop.Controls
         {
             base.OnAttachedToVisualTree(e);
             _scrollAnchorProvider = this.FindAncestorOfType<IScrollAnchorProvider>();
+            // U-03：peer 的 Select 走与指针点击相同的落点选择路径。
+            SelectRowHandler = row =>
+                this.GetVisualAncestors().OfType<Coax.Desktop.Views.MainWindow>().FirstOrDefault()
+                    ?.SelectRowForAutomation(row);
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromVisualTree(e);
             _scrollAnchorProvider = null;
+            StopAnnounceTimer();
+            SelectRowHandler = null;
         }
 
         protected override void OnItemsChanged(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
         {
             _realizedVersion++;
             InvalidateMeasure();
+            NoteTranscriptChanged(items, e);
 
             // Always update special elements
             UpdateSpecialElementsOnItemsChanged(e);
@@ -655,6 +679,8 @@ namespace Coax.Desktop.Controls
             return _realizedElements?.GetIndex(container) ?? -1;
         }
 
+        protected override AutomationPeer OnCreateAutomationPeer() => new TranscriptPanelAutomationPeer(this);
+
         protected override Control? ScrollIntoView(int index)
         {
             var items = Items;
@@ -771,8 +797,9 @@ namespace Coax.Desktop.Controls
         internal int HeightPrefixBuildsForTest => _heights.PrefixBuildsForTest;
 
         /// <summary>单测缝：注入已实现容器，验证高度缓存与快照版本复用，无需真实布局。</summary>
-        internal void SetRealizedForTest(int firstIndex, IReadOnlyList<Control> elements)
+        internal void SetRealizedForTest(int firstIndex, IReadOnlyList<Control> elements, int? totalCount = null)
         {
+            if (totalCount is { } total) _testTotalCount = total;
             _realizedElements ??= new();
             _realizedElements.ResetForReuse();
             for (var i = 0; i < elements.Count; i++)
@@ -782,6 +809,162 @@ namespace Coax.Desktop.Controls
 
         /// <summary>单测缝：递增实现版本，模拟一次 Measure 后的快照失效。</summary>
         internal void BumpRealizedVersionForTest() => _realizedVersion++;
+
+        // ── U-03：可访问性测试缝与受控播报 ──
+
+        internal int TotalItemCount => _testTotalCount >= 0 ? _testTotalCount : Items.Count;
+
+        internal string AutomationName()
+        {
+            var total = TotalItemCount;
+            var first = FirstRealizedIndex;
+            var last = LastRealizedIndex;
+            if (total <= 0) return "会话流";
+            if (first < 0 || last < 0) return $"会话流，共 {total} 行";
+            return $"会话流，第 {first + 1}–{last + 1} 行，共 {total} 行";
+        }
+
+        internal (int First, int Last, int Total) RealizedRangeForTest =>
+            (FirstRealizedIndex, LastRealizedIndex, TotalItemCount);
+
+        internal int FocusedIndexForTest => _focusedIndex;
+
+        internal string LiveAnnouncementForTest => _announcedText;
+
+        internal int RaiseCountForTest => _announceRaiseCount;
+
+        internal void SetTotalItemsForTest(int total) => _testTotalCount = total;
+
+        /// <summary>U-03 单测缝：只驱动播报判定，不触碰排版与已实现容器。</summary>
+        internal void NoteItemsChangedForTest(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e) =>
+            NoteTranscriptChanged(items, e);
+
+        /// <summary>U-03：回合封口时由宿主 / 单测触发一次受控播报。</summary>
+        internal void NotifyTurnSealed()
+        {
+            if (_announcementText.Length == 0) _announcementText = BuildAnnouncementText(TotalItemCount);
+            _quietDue = false;
+            StopAnnounceTimer();
+            RaiseAnnouncement(force: true);
+        }
+
+        internal void FlushQuietAnnouncementForTest()
+        {
+            _quietDue = false;
+            RaiseAnnouncement();
+        }
+
+        internal void SelectRowForAutomation(TranscriptRow row)
+        {
+            if (SelectRowHandler is { } handler)
+            {
+                handler(row);
+                return;
+            }
+            foreach (var (_, other, _) in RealizedRowSnapshot)
+            {
+                if (!ReferenceEquals(other, row)) other.IsSelected = false;
+            }
+            row.IsSelected = true;
+        }
+
+        private void NoteTranscriptChanged(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
+        {
+            var roleKey = VisibleRoleKey(items);
+            if (roleKey.Length == 0)
+            {
+                _quietDue = false;
+                StopAnnounceTimer();
+                return;
+            }
+            _announcementText = BuildAnnouncementText(items.Count);
+            var addedUser = e.Action == NotifyCollectionChangedAction.Add &&
+                            e.NewItems is not null && e.NewItems.OfType<UserRow>().Any();
+            var roleChanged = _announcedRoleKey.Length > 0 &&
+                              !string.Equals(roleKey, _announcedRoleKey, StringComparison.Ordinal);
+            _announcedRoleKey = roleKey;
+            if (addedUser || roleChanged)
+            {
+                // (a) 新 user 行标志上一回合封口 / (b) 可见行角色集合变化：立即受控播报一次。
+                _quietDue = false;
+                StopAnnounceTimer();
+                RaiseAnnouncement();
+                return;
+            }
+            // 流式追加：只更新内部计数与待播报文本，静默窗口到期才 raise（(c)）。
+            _quietDue = true;
+            ScheduleQuietTimer();
+        }
+
+        private string VisibleRoleKey(IReadOnlyList<object?> items)
+        {
+            var roles = new HashSet<string>(StringComparer.Ordinal);
+            if (_realizedElements is not null)
+            {
+                foreach (var (_, row, _) in RealizedRowSnapshot) roles.Add(row.Role);
+            }
+            else
+            {
+                foreach (var item in items)
+                {
+                    if (item is TranscriptRow row) roles.Add(row.Role);
+                }
+            }
+            if (roles.Count == 0) return "";
+            var list = roles.ToList();
+            list.Sort(StringComparer.Ordinal);
+            return string.Join(",", list);
+        }
+
+        private string BuildAnnouncementText(int totalCount)
+        {
+            var first = FirstRealizedIndex;
+            var last = LastRealizedIndex;
+            var head = first >= 0 && last >= 0 && totalCount > 0
+                ? $"会话流，第 {first + 1}–{last + 1} 行，共 {totalCount} 行"
+                : $"会话流，共 {totalCount} 行";
+            var roles = new List<string>();
+            if (_realizedElements is not null)
+            {
+                foreach (var (_, row, _) in RealizedRowSnapshot)
+                {
+                    var label = TranscriptPanelAutomationPeer.RoleLabel(row.Role);
+                    if (!roles.Contains(label)) roles.Add(label);
+                }
+            }
+            var text = roles.Count > 0 ? head + "；当前包含：" + string.Join("、", roles) : head;
+            return text.Length > AnnounceMaxChars ? text[..AnnounceMaxChars] : text;
+        }
+
+        private void RaiseAnnouncement(bool force = false)
+        {
+            if (_announcementText.Length == 0) _announcementText = BuildAnnouncementText(TotalItemCount);
+            if (!force && string.Equals(_announcementText, _announcedText, StringComparison.Ordinal)) return;
+            var old = _announcedText;
+            _announcedText = _announcementText;
+            _announceRaiseCount++;
+            ControlAutomationPeer.CreatePeerForElement(this)?.RaisePropertyChangedEvent(
+                AutomationElementIdentifiers.ItemStatusProperty, old, _announcedText);
+        }
+
+        private void ScheduleQuietTimer()
+        {
+            if (_announceTimer is null)
+            {
+                _announceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(AnnounceQuietMs) };
+                _announceTimer.Tick += (_, _) =>
+                {
+                    _announceTimer!.Stop();
+                    if (!_quietDue) return;
+                    _quietDue = false;
+                    RaiseAnnouncement();
+                };
+            }
+            _announceTimer.Stop();
+            _announceTimer.Start();
+        }
+
+        private void StopAnnounceTimer() => _announceTimer?.Stop();
 
         private MeasureViewport CalculateMeasureViewport(Orientation orientation, IReadOnlyList<object?> items)
         {
@@ -1525,6 +1708,9 @@ namespace Coax.Desktop.Controls
             }
 
             _lastKnownExtendedViewport = extendedViewPort;
+
+            // U-03：滚动 / 视口变化重新起算静默窗口，停止滚动 1.5 s 后再播报。
+            if (_quietDue) ScheduleQuietTimer();
 
             if (needsMeasure)
             {

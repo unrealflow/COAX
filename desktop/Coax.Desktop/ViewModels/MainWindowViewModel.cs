@@ -756,7 +756,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         CaptureRowModelStats();
         // 内存兜底：有回合进行时跳过；空闲且私有提交超过高水位时做一次带 LOH 压缩的 gen2 回收。
         MemoryGuard.Busy = () => _activeSession?.Busy == true || _superRuntime?.Busy == true || ReplayActive;
-        MemoryGuard.Start();
         // 自动化目标 @super：先装 cron 钩子与延迟队列，Super 忙时也能排队。
         StartSuperDispatchQueue();
         // Super agent 全局会话：enabled 默认 true，启动即恢复本地历史（不自动切表面）。

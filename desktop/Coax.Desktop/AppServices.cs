@@ -31,6 +31,8 @@ public static class AppServices
         services.AddSingleton(TerminalSessionRegistry.Shared);
         services.AddSingleton(PtyHostClient.Shared);
         services.AddSingleton<WorkspaceHost>();
+        // U-05：进程级 MemoryGuard worker 由组合根托管（独立宿主，B4-2 可直接接管）。
+        services.AddSingleton<MemoryGuardHost>();
         // 领域工厂：带运行时参数（cwd / 端口 / 会话）的对象一律经工厂构造，每工作区 / 每会话一份。
         services.AddSingleton<WorkspaceServiceFactory>();
         services.AddSingleton<WorkspaceRuntimeFactory>();

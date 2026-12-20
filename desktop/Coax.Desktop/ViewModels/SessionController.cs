@@ -1020,7 +1020,7 @@ public sealed class SessionController
             // 后台优先级的 TrimToLimit 在回放期可能一直排不上队。
             Runtime.EnforceRowBudget();
             // 回收由 MemoryGuard.RelieveHeapPressure 在接近 CommitCompactMb 容量线时触发非阻塞 gen2
-            // （5 秒节流，MemoryGuard.cs:437-449）；这里保留调用点。
+            // （5 秒节流，MemoryGuard.cs:422-440）；这里保留调用点。
             MemoryGuard.RelieveHeapPressure(Runtime.Replaying);
         }
         finally

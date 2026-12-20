@@ -610,6 +610,9 @@ public partial class MainWindow : Window
         source.Classes.Contains("loadEarlier") ||
         source.GetVisualAncestors().OfType<Control>().Any(a => a.Classes.Contains("loadEarlier"));
 
+    /// <summary>U-03：自动化 peer 的 ISelectionItemProvider.Select 走与指针相同的落点选择路径。</summary>
+    internal void SelectRowForAutomation(TranscriptRow row) => SelectPointerTarget(row);
+
     /// <summary>指针命中的落点选择（选中反白 + e/E/l/h/r 的目标）；键盘探针走同一条路径。</summary>
     private void SelectPointerTarget(TranscriptRow row)
     {

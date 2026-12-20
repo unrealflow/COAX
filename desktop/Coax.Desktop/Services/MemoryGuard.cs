@@ -25,90 +25,21 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public static class MemoryGuard
 {
-    private const int TickMs = 250;
-    private const long Mb = 1024 * 1024;
+    private const long Mb = MemoryPolicy.Mb;
 
-    /// <summary>非压缩 gen2 的分配压力线（MB/s）。</summary>
-    private const double AllocRateTriggerMbPerSec = 8;
-
-    /// <summary>回收后保留增长达到这个量才认为分配压力在堆积。</summary>
-    private const long RetainedGrowthTriggerBytes = 8 * Mb;
-
-    /// <summary>已提交但不在堆里的空段到这个量就允许压缩回收。</summary>
-    private static readonly long GapCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_GAP_COMPACT_MB", 4), 1, 256) * Mb;
-
-    /// <summary>堆内碎片到这个量就允许压缩回收。</summary>
-    private static readonly long FragCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_FRAG_COMPACT_MB", 6), 1, 256) * Mb;
-
-    /// <summary>
-    /// 只有碎片到这个量才做 LOH 搬移；低于它用非压缩 gen2，减少搬移停顿。
-    /// 2026-12-16 实测：门槛 24 MB 与压缩触发线 6 MB 不匹配——frag 在 6–24 MB 时压缩只做非 LOH 回收，
-    /// 三次分别只回收 0/0/2 MB（`g2f` 21–23 MB 留在 LOH），被判 no-gain 后间隔翻倍到 60–240 s，
-    /// 660 s soak 的 `privPeak` 因此漂到 516 MB。调到 12 MB 后同样的 frag 走 LOH 搬移。
-    /// </summary>
-    private static readonly long LohCompactBytes =
-        Math.Clamp(ReadEnvInt("COAX_MEM_LOH_COMPACT_MB", 12), 4, 256) * Mb;
-
-    /// <summary>单次压缩停顿预算；超过后拉长下次压缩间隔（P5 门槛 150 ms）。</summary>
-    private static readonly int CompactPauseBudgetMs =
-        Math.Clamp(ReadEnvInt("COAX_MEM_COMPACT_PAUSE_BUDGET_MS", 150), 50, 1000);
-
-    /// <summary>压缩回收至少要还回这个量才算有收益。</summary>
-    private const long CompactGainBytes = 2 * Mb;
-
-    /// <summary>非压缩收尾前的 UI 空闲门槛。</summary>
-    private const int IdleStartMs = 250;
-
-    /// <summary>压缩回收前的 UI 空闲门槛（重新检查，不沿用 worker 启动时的状态）。</summary>
-    private const int IdleCompactMs = 1000;
-
-    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(10);
-
-    /// <summary>维护回收前的 UI 空闲门槛：回合尾焰期不追加 gen2。</summary>
-    private const int IdleMaintenanceMs = 5000;
-
-    /// <summary>
-    /// 专用字节硬上限：超过后即使 gap/frag 未到线也允许压缩（P0-5）。
-    /// 2026-12-16：450 时 660 s soak 的批次尖峰仍到 505 MB（压缩前最后一秒 +16 MB），
-    /// 触发点提前到 440 用来吃掉这段延迟；门槛以下仍只做非压缩回收。
-    /// </summary>
-    private static readonly long CommitCompactMb =
-        Math.Clamp(ReadEnvInt("COAX_MEM_COMMIT_COMPACT_MB", 440), 128, 16 * 1024);
-
-    /// <summary>多窗口净增长：1 s 一个点，5 s 一个窗口，连续两个窗口都超过线才判持续增长。</summary>
-    private const int SlopePointMs = 1000;
-    private const int SlopeRingSize = 12;
-    private const double NetGrowthMbPerSec = 1.5;
-
-    /// <summary>原生增长分流：托管提交涨幅占私有提交涨幅低于这个比例，判为原生增长。</summary>
-    private const double NativeManagedShare = 0.25;
-    private static readonly TimeSpan CompactInterval = TimeSpan.FromMilliseconds(
-        Math.Clamp(ReadEnvInt("COAX_MEM_COMPACT_INTERVAL_MS", 30_000), 5_000, 600_000));
+    /// <summary>U-05：阈值与调度常量统一由 <see cref="MemoryPolicy"/> 提供（单一来源，可写覆盖只用于测试）。</summary>
+    private static long GapCompactBytes => MemoryPolicy.GapCompactBytes;
+    private static long FragCompactBytes => MemoryPolicy.FragCompactBytes;
+    private static long LohCompactBytes => MemoryPolicy.LohCompactBytes;
+    private static int CompactPauseBudgetMs => MemoryPolicy.CompactPauseBudgetMs;
+    private static long CommitCompactMb => MemoryPolicy.CommitCompactMb;
+    private static long BusyCompactPrivateMb => MemoryPolicy.BusyCompactMb;
 
     /// <summary>停顿超预算后的额外退避指数（与 no-gain 退避叠加，上限 2）。</summary>
     private static int _compactPauseBackoff;
 
     /// <summary>上一次回放大批量应用时的非阻塞 gen2 时间戳（5 s 节流）。</summary>
     private static long _lastReliefTicks = Environment.TickCount64;
-
-    /// <summary>
-    /// 回合 / 回放期间让路的压力上限：私有提交到这个量就允许打断回合做一次压缩。
-    /// 只按时间兜底会在正常回合中途制造停顿，按驻留量兜底则平时一直让路、只在真正吃内存时打断。
-    /// 2026-12-16：默认 1024 时长回放全程 `compact=0`，`privPeak` 578 MB、`frag` 92 MB；
-    /// 调到 440 后同一 workload 峰值 501–505 MB、`frag` 2 MB、`lastPause` 120–174 ms（预算 150）。
-    /// 2026-12-16 第二批：与 `CommitCompactMb` 一起下移到 430，让回合中允许打断的点只比硬上限早 10 MB。
-    /// 取证可覆盖阈值。
-    /// </summary>
-    private static readonly long BusyCompactPrivateMb =
-        Math.Clamp(ReadEnvInt("COAX_MEM_BUSY_COMPACT_MB", 430), 64, 16 * 1024);
-
-    private static int ReadEnvInt(string name, int fallback)
-    {
-        var raw = Environment.GetEnvironmentVariable(name);
-        return int.TryParse(raw, out var value) ? value : fallback;
-    }
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
@@ -183,9 +114,12 @@ public static class MemoryGuard
     /// <summary>
     /// 小时日志用：≥16 MB 私有提交区段的「个数/合计/前四段…（最多 32 段）」摘要（MB）。
     /// 含托管 LOH（2026-12-16 实测：256 MB byte[] → 1/256），不能单独当原生归因。
+    /// U-05：高成本诊断，仅 <see cref="DiagnosticsEnabled"/>（<c>COAX_MEM_DIAG=1</c>）开启时执行；
+    /// 单次最多 20 万次 <c>VirtualQuery</c>，关闭时直接返回 <c>off</c>。
     /// </summary>
     public static string BigPrivateRegionsSummary()
     {
+        if (!DiagnosticsEnabled) return "off";
         var sizes = LargePrivateRegionsMb();
         long total = 0;
         foreach (var size in sizes) total += size;
@@ -197,7 +131,8 @@ public static class MemoryGuard
     }
 
     /// <summary>
-    /// 取证：把当前占用拆成托管提交、≥16 MB 私有提交区段与其余部分。
+    /// 诊断专用（U-05 复核：当前无生产调用点，仅保留给显式排查）；<see cref="StartTrace.Enabled"/> 开启时返回拆分读数。
+    /// 把当前占用拆成托管提交、≥16 MB 私有提交区段与其余部分。
     /// 大区段包含托管 LOH（实测 256 MB <c>byte[]</c> 计为 1 段 / 256 MB），原生总量仍用 <c>priv − comm</c> 估计。
     /// </summary>
     public static string Attribution()
@@ -223,6 +158,8 @@ public static class MemoryGuard
     private static List<long> LargePrivateRegionsMb()
     {
         var sizes = new List<long>();
+        if (!DiagnosticsEnabled) return sizes;
+        Interlocked.Increment(ref _bigRegionScans);
         try
         {
             var infoSize = (UIntPtr)Marshal.SizeOf<MEMORY_BASIC_INFORMATION>();
@@ -275,6 +212,22 @@ public static class MemoryGuard
     private static int _started;
     private static int _collecting;
 
+    private static readonly object WorkerGate = new();
+    private static Thread? _workerThread;
+    private static CancellationTokenSource? _workerCts;
+    private static long _workerTicks;
+
+    private static readonly bool DiagnosticsDefaultEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("COAX_MEM_DIAG"), "1", StringComparison.Ordinal);
+
+    /// <summary>
+    /// U-05：高成本诊断开关（环境变量 <c>COAX_MEM_DIAG=1</c>，默认关闭）。
+    /// 关闭时 <see cref="BigPrivateRegionsSummary"/> / <see cref="Attribution"/> 不执行逐区域 VirtualQuery。
+    /// </summary>
+    public static bool DiagnosticsEnabled { get; internal set; } = DiagnosticsDefaultEnabled;
+
+    private static long _bigRegionScans;
+
     private static long _pendingGen;
     private static long _handledGen;
 
@@ -297,9 +250,9 @@ public static class MemoryGuard
     private static int _compactNoGain;
     private static int _maintenanceNoGain;
 
-    private static readonly long[] _slopeTicks = new long[SlopeRingSize];
-    private static readonly long[] _slopePrivate = new long[SlopeRingSize];
-    private static readonly long[] _slopeCommitted = new long[SlopeRingSize];
+    private static readonly long[] _slopeTicks = new long[MemoryPolicy.SlopeRingSize];
+    private static readonly long[] _slopePrivate = new long[MemoryPolicy.SlopeRingSize];
+    private static readonly long[] _slopeCommitted = new long[MemoryPolicy.SlopeRingSize];
     private static int _slopeIndex;
     private static int _slopeCount;
     private static long _lastSlopeTicks;
@@ -373,29 +326,61 @@ public static class MemoryGuard
         }
     }
 
-    /// <summary>启动巡检：先采一次样，再由单个后台 worker 每 250 ms 计量与调度。</summary>
+    /// <summary>启动巡检：先采一次样，再由单个后台 worker 每 250 ms 计量与调度。重复启动幂等。</summary>
     public static void Start()
     {
-        if (Interlocked.Exchange(ref _started, 1) == 1) return;
-        var now = Environment.TickCount64;
-        _lastInputTicks = now;
-        _lastLayoutTicks = now;
-        _lastSampleTicks = now;
-        _lastTickLogTicks = now;
-        try { _lastAllocBytes = GC.GetTotalAllocatedBytes(precise: false); }
-        catch { _lastAllocBytes = 0; }
-        try { _heapAfterCollect = GC.GetGCMemoryInfo().HeapSizeBytes; }
-        catch { _heapAfterCollect = 0; }
-        Sample();
-        StartTrace.Mark($"memory.guard.start pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} " +
-                        $"tick={TickMs}ms");
-        if (PwspMb < 0) StartTrace.Mark("memory.pwsp.na");
-        new Thread(WorkerLoop)
+        lock (WorkerGate)
         {
-            IsBackground = true,
-            Name = "coax-memory-guard",
-            Priority = ThreadPriority.BelowNormal,
-        }.Start();
+            if (_started == 1) return;
+            _started = 1;
+            var now = Environment.TickCount64;
+            _lastInputTicks = now;
+            _lastLayoutTicks = now;
+            _lastSampleTicks = now;
+            _lastTickLogTicks = now;
+            try { _lastAllocBytes = GC.GetTotalAllocatedBytes(precise: false); }
+            catch { _lastAllocBytes = 0; }
+            try { _heapAfterCollect = GC.GetGCMemoryInfo().HeapSizeBytes; }
+            catch { _heapAfterCollect = 0; }
+            Sample();
+            StartTrace.Mark($"memory.guard.start pwsp={(PwspMb < 0 ? "NA" : PwspMb.ToString())} " +
+                            $"tick={MemoryPolicy.TickMs}ms");
+            if (PwspMb < 0) StartTrace.Mark("memory.pwsp.na");
+            var cts = new CancellationTokenSource();
+            _workerCts = cts;
+            var thread = new Thread(() => WorkerLoop(cts.Token))
+            {
+                IsBackground = true,
+                Name = "coax-memory-guard",
+                Priority = ThreadPriority.BelowNormal,
+            };
+            _workerThread = thread;
+            thread.Start();
+        }
+    }
+
+    /// <summary>U-05：停止后台 worker 并做 2 s 有界等待；重复调用幂等，停止后可再次 <see cref="Start"/>。</summary>
+    public static void Stop()
+    {
+        CancellationTokenSource? cts;
+        Thread? thread;
+        lock (WorkerGate)
+        {
+            if (_started == 0) return;
+            _started = 0;
+            cts = _workerCts;
+            _workerCts = null;
+            thread = _workerThread;
+            _workerThread = null;
+        }
+        try { cts?.Cancel(); } catch { }
+        var joined = thread is null || thread == Thread.CurrentThread;
+        if (!joined)
+        {
+            try { joined = thread!.Join(2000); } catch { joined = false; }
+        }
+        // 线程未在预算内退出时不释放 CTS：退出中的 WaitOne 仍持有它。
+        if (joined) { try { cts?.Dispose(); } catch { } }
     }
 
     /// <summary>最近一次键鼠输入；压缩要求一段安静窗口。</summary>
@@ -547,11 +532,12 @@ public static class MemoryGuard
         }
     }
 
-    private static void WorkerLoop()
+    private static void WorkerLoop(CancellationToken token)
     {
-        while (true)
+        while (!token.IsCancellationRequested)
         {
-            Thread.Sleep(TickMs);
+            if (token.WaitHandle.WaitOne(MemoryPolicy.TickMs)) break;
+            Interlocked.Increment(ref _workerTicks);
             try { Sample(); } catch { /* 计量失败不影响收口 */ }
             try { MemoryLog.Tick(); } catch { }
             try { LogTick(); } catch { }
@@ -571,7 +557,7 @@ public static class MemoryGuard
     /// 1 s 门槛把压缩一直推到回合结束（`priv` 489 → 505 MB 之后才压），峰值因此多出 ~15 MB。
     /// </summary>
     private static int CompactIdleGateMs(Snapshot snapshot) =>
-        snapshot.PrivateMb >= CommitCompactMb ? IdleStartMs : IdleCompactMs;
+        snapshot.PrivateMb >= CommitCompactMb ? MemoryPolicy.IdleStartMs : MemoryPolicy.IdleCompactMs;
 
     private static bool TryEnterGate() =>
         Interlocked.CompareExchange(ref _collecting, 1, 0) == 0;
@@ -717,7 +703,7 @@ public static class MemoryGuard
 
         lock (SlopeLock)
         {
-            if (now - Volatile.Read(ref _lastSlopeTicks) >= SlopePointMs)
+            if (now - Volatile.Read(ref _lastSlopeTicks) >= MemoryPolicy.SlopePointMs)
             {
                 Volatile.Write(ref _lastSlopeTicks, now);
                 var i = Volatile.Read(ref _slopeIndex);
@@ -725,8 +711,8 @@ public static class MemoryGuard
                 _slopePrivate[i] = Volatile.Read(ref _privateMb);
                 try { _slopeCommitted[i] = GC.GetGCMemoryInfo().TotalCommittedBytes / Mb; }
                 catch { _slopeCommitted[i] = 0; }
-                Volatile.Write(ref _slopeIndex, (i + 1) % SlopeRingSize);
-                if (Volatile.Read(ref _slopeCount) < SlopeRingSize)
+                Volatile.Write(ref _slopeIndex, (i + 1) % MemoryPolicy.SlopeRingSize);
+                if (Volatile.Read(ref _slopeCount) < MemoryPolicy.SlopeRingSize)
                     Volatile.Write(ref _slopeCount, Volatile.Read(ref _slopeCount) + 1);
             }
         }
@@ -849,14 +835,14 @@ public static class MemoryGuard
         var sessionPending = TakeSessionPending();
         var gen = Volatile.Read(ref _pendingGen);
         if (gen == Volatile.Read(ref _handledGen) && sessionPending.Length == 0) return;
-        if (!IdleFor(IdleStartMs)) return;
+        if (!IdleFor(MemoryPolicy.IdleStartMs)) return;
         // 收尾请求可能连续投两次（FinishReplay 前后各一次）：1 s 内合并，避免连着做两次整堆回收。
         if (Environment.TickCount64 - Volatile.Read(ref _lastFinishTicks) < 1000) return;
         if (!TryEnterGate()) return;
         try
         {
             // 抢闸之后重新确认：排队期间可能又来了输入 / 布局。
-            if (!IdleFor(IdleStartMs)) return;
+            if (!IdleFor(MemoryPolicy.IdleStartMs)) return;
             var handled = Volatile.Read(ref _pendingGen);
             var before = ReadSnapshot();
             var pauseBefore = SafePauseMs();
@@ -890,7 +876,7 @@ public static class MemoryGuard
             }
             MarkCompactWanted();
             // 收尾这一刻 UI 还忙、或压缩仍在冷却期：先记下，等真正空闲再执行。
-            if (!IdleFor(IdleCompactMs)) return;
+            if (!IdleFor(MemoryPolicy.IdleCompactMs)) return;
             // 回合 / 回放进行中不做阻塞压缩：agent 思考空档也满足 IdleFor，但用户正在看流。
             // 待办保留在 _compactWanted，回合结束后由 MaybeCompactWhenIdle 补做；
             // 私有提交超过 BusyCompactPrivateMb 时仍兜底一次，避免长回合里永不压缩。
@@ -916,12 +902,13 @@ public static class MemoryGuard
     {
         var rate = Volatile.Read(ref _allocRateX100) / 100.0;
         var retained = Volatile.Read(ref _retainedBytes);
-        var allocPressure = rate >= AllocRateTriggerMbPerSec && retained >= RetainedGrowthTriggerBytes;
+        var allocPressure = rate >= MemoryPolicy.AllocRateTriggerMbPerSec &&
+                           retained >= MemoryPolicy.RetainedGrowthTriggerBytes;
         var sustained = TryNetGrowth(out var managedShare, out var privateGain, out var committedGain);
         if (!allocPressure)
         {
             if (!sustained) return;
-            if (managedShare < NativeManagedShare)
+            if (managedShare < MemoryPolicy.NativeManagedShare)
             {
                 LogNativeGrowth(privateGain, committedGain, rate);
                 return;
@@ -929,10 +916,10 @@ public static class MemoryGuard
         }
         var now = Environment.TickCount64;
         // 尾焰期不回收：必须真正空闲 ≥5 s，避免回合结束时连做 gen2。
-        if (!IdleFor(IdleMaintenanceMs)) return;
+        if (!IdleFor(MemoryPolicy.IdleMaintenanceMs)) return;
         // 收尾刚做过整堆回收时不追一次维护回收（禁止连续 gen2）。
-        if (now - Volatile.Read(ref _lastFinishTicks) < IdleMaintenanceMs) return;
-        var interval = MaintenanceInterval.TotalMilliseconds * (1 << Math.Min(3, _maintenanceNoGain));
+        if (now - Volatile.Read(ref _lastFinishTicks) < MemoryPolicy.IdleMaintenanceMs) return;
+        var interval = MemoryPolicy.MaintenanceInterval.TotalMilliseconds * (1 << Math.Min(3, _maintenanceNoGain));
         if (now - Volatile.Read(ref _lastMaintenanceTicks) < interval) return;
         if (!TryEnterGate()) return;
         try
@@ -977,11 +964,11 @@ public static class MemoryGuard
         committedGain = 0;
         lock (SlopeLock)
         {
-            if (Volatile.Read(ref _slopeCount) < SlopeRingSize) return false;
+            if (Volatile.Read(ref _slopeCount) < MemoryPolicy.SlopeRingSize) return false;
             var index = Volatile.Read(ref _slopeIndex);
-            var last = (index - 1 + SlopeRingSize) % SlopeRingSize;
-            var mid = (index - 6 + SlopeRingSize) % SlopeRingSize;
-            var first = (index - 11 + SlopeRingSize) % SlopeRingSize;
+            var last = (index - 1 + MemoryPolicy.SlopeRingSize) % MemoryPolicy.SlopeRingSize;
+            var mid = (index - 6 + MemoryPolicy.SlopeRingSize) % MemoryPolicy.SlopeRingSize;
+            var first = (index - 11 + MemoryPolicy.SlopeRingSize) % MemoryPolicy.SlopeRingSize;
             var recentSec = (_slopeTicks[last] - _slopeTicks[mid]) / 1000.0;
             var prevSec = (_slopeTicks[mid] - _slopeTicks[first]) / 1000.0;
             if (recentSec <= 0 || prevSec <= 0) return false;
@@ -990,7 +977,7 @@ public static class MemoryGuard
             privateGain = _slopePrivate[last] - _slopePrivate[first];
             committedGain = _slopeCommitted[last] - _slopeCommitted[first];
             managedShare = privateGain > 0 ? (double)committedGain / privateGain : 0;
-            return recent >= NetGrowthMbPerSec && prev >= NetGrowthMbPerSec * 0.5;
+            return recent >= MemoryPolicy.NetGrowthMbPerSec && prev >= MemoryPolicy.NetGrowthMbPerSec * 0.5;
         }
     }
 
@@ -1064,7 +1051,7 @@ public static class MemoryGuard
 
     /// <summary>压缩冷却间隔：基础 30 s，按 no-gain / 超预算停顿的档位翻倍。</summary>
     private static long CompactIntervalMs(int noGain, int pauseBackoff) =>
-        (long)(CompactInterval.TotalMilliseconds *
+        (long)(MemoryPolicy.CompactIntervalMs *
                (1 << Math.Min(6, Math.Min(4, noGain) + Math.Min(2, pauseBackoff))));
 
     /// <summary>
@@ -1137,6 +1124,32 @@ public static class MemoryGuard
 
     internal static long FragCompactBytesForTest => FragCompactBytes;
 
+    /// <summary>代价守卫（U-05）：<see cref="LargePrivateRegionsMb"/> 实际执行扫描的次数。</summary>
+    internal static long BigRegionsScansForTest => Volatile.Read(ref _bigRegionScans);
+
+    /// <summary>单测：后台 worker 已完成的 tick 数（Stop 后不再增长）。</summary>
+    internal static long WorkerTicksForTest => Volatile.Read(ref _workerTicks);
+
+    /// <summary>单测：worker 当前是否存活。</summary>
+    internal static bool WorkerRunningForTest
+    {
+        get
+        {
+            lock (WorkerGate) return _started == 1 && _workerThread is { IsAlive: true };
+        }
+    }
+
+    /// <summary>U-05：集中复位静态测试状态（由 <see cref="MemoryPolicy.ResetForTest"/> 调用）。</summary>
+    internal static void ResetStateForTest()
+    {
+        _compactPauseBackoff = 0;
+        _compactNoGain = 0;
+        Volatile.Write(ref _lastReliefTicks, Environment.TickCount64);
+        Volatile.Write(ref _lastCompactTicks, 0);
+        Volatile.Write(ref _bigRegionScans, 0);
+        DiagnosticsEnabled = DiagnosticsDefaultEnabled;
+    }
+
     /// <summary>标记压缩待办：回合结束后由 <see cref="MaybeCompactWhenIdle"/> 补做。</summary>
     private static void MarkCompactWanted() => Volatile.Write(ref _compactWanted, 1);
 
@@ -1185,10 +1198,10 @@ public static class MemoryGuard
         var gain = Math.Max(gapGain, privateGain);
         // Commit-only triggers usually reclaim native pages; if neither gap/frag nor private drops,
         // the next blocking gen2 would only add pauses. Back off (30 s × 2ⁿ, max 8 min).
-        if (gain < CompactGainBytes) _compactNoGain = Math.Min(4, _compactNoGain + 1);
+        if (gain < MemoryPolicy.CompactGainBytes) _compactNoGain = Math.Min(4, _compactNoGain + 1);
         else _compactNoGain = 0;
         Volatile.Write(ref _compactWanted, 0);
-        var reason = gain < CompactGainBytes ? "no-gain" : "gain";
+        var reason = gain < MemoryPolicy.CompactGainBytes ? "no-gain" : "gain";
         var pauseMs = SafePauseMs() - pauseBefore;
         _compactPauseBackoff = NextPauseBackoff(_compactPauseBackoff, pauseMs, CompactPauseBudgetMs);
         Interlocked.Increment(ref _compactCount);

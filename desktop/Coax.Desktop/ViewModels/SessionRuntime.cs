@@ -147,84 +147,28 @@ public sealed class SessionRuntime
     // 有一个可读的落点；模型侧上下文压缩由 agent 负责，协议 seam 见 GrokProtocol.Vendor.SessionCompact。
 
     /// <summary>被预算裁掉的用户回合数。</summary>
-    public int CompactedTurns { get; private set; }
+    public int CompactedTurns => _compaction.Turns;
 
     /// <summary>被压缩的工具调用数。</summary>
-    public int CompactedTools { get; private set; }
+    public int CompactedTools => _compaction.Tools;
 
     /// <summary>被压缩的行正文合计（字符）。</summary>
-    public long CompactedChars { get; private set; }
+    public long CompactedChars => _compaction.Chars;
 
     /// <summary>摘要正文上限：只留早期请求片段与工具计数，不随历史长度增长。</summary>
     public const int SummaryChars = Coax.Acp.SessionMemoryBudget.SummaryChars;
 
     /// <summary>供 UI 显示的一段摘要；没有压缩历史时为空串。</summary>
-    public string CompactionSummary { get; private set; } = "";
+    public string CompactionSummary => _compaction.Text;
 
-    private readonly List<string> _summaryPrompts = [];
-    private readonly Dictionary<string, int> _summaryTools = new(StringComparer.Ordinal);
+    private readonly SessionCompactionSummary _compaction = new();
 
     /// <summary>把一行被裁掉的内容计入摘要（在 <see cref="TrimToCore"/> 真正丢弃前调用）。</summary>
-    private void NoteCompacted(TranscriptRow row)
-    {
-        CompactedChars += row.EstimatedChars;
-        switch (row)
-        {
-            case UserRow user:
-                CompactedTurns++;
-                if (_summaryPrompts.Count < 4 && user.Text.Length > 0)
-                    _summaryPrompts.Add(Snippet(user.Text, 60));
-                break;
-            case ToolRow tool:
-                CompactedTools++;
-                var name = tool.Name.Length > 0 ? tool.Name : tool.Title;
-                if (name.Length > 0)
-                    _summaryTools[name] = _summaryTools.GetValueOrDefault(name) + 1;
-                break;
-        }
-        CompactionSummary = BuildSummary();
-    }
-
-    private string BuildSummary()
-    {
-        if (CompactedTurns == 0 && CompactedTools == 0) return "";
-        var parts = new List<string>();
-        if (CompactedTurns > 0) parts.Add($"{CompactedTurns} 轮");
-        if (CompactedTools > 0) parts.Add($"{CompactedTools} 个工具调用");
-        if (CompactedChars > 0) parts.Add($"{FormatChars(CompactedChars)} 文本");
-        var text = "已压缩 " + string.Join(" · ", parts);
-        if (_summaryPrompts.Count > 0)
-            text += "；早期请求：" + string.Join(" / ", _summaryPrompts);
-        var tools = _summaryTools
-            .OrderByDescending(kv => kv.Value)
-            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
-            .Take(4)
-            .Select(kv => kv.Value > 1 ? $"{kv.Key}×{kv.Value}" : kv.Key)
-            .ToList();
-        if (tools.Count > 0) text += "；工具：" + string.Join(", ", tools);
-        return text.Length <= SummaryChars ? text : text[..SummaryChars] + "…";
-    }
-
-    private static string Snippet(string text, int max)
-    {
-        var flat = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        if (flat.Length == 0) return "";
-        return flat.Length <= max ? flat : flat[..max] + "…";
-    }
-
-    private static string FormatChars(long chars) => chars >= 1_000_000
-        ? $"{chars / 1_000_000.0:0.0}M"
-        : chars >= 1_000 ? $"{chars / 1_000.0:0.0}K" : chars.ToString();
-
+    private void NoteCompacted(TranscriptRow row) => _compaction.Note(row);
     /// <summary>重置摘要（会话重放 / 清空时）。</summary>
     public void ResetCompactionSummary()
     {
-        CompactedTurns = 0;
-        CompactedTools = 0;
-        CompactedChars = 0;
-        CompactionSummary = "";
-        _summaryPrompts.Clear();
-        _summaryTools.Clear();
+        _compaction.Reset();
         _lastCompactionTurns = 0;
         _compactionFailures = 0;
         _compactionRetryAt = 0;
@@ -232,14 +176,15 @@ public sealed class SessionRuntime
     }
 
     /// <summary>用户展开历史可保留的行数硬上限（20 页 × 400 行）：超限后保留更早页的滑动窗口并裁掉靠近尾部的一页。</summary>
-    public const int MaxRevealedRows = 8_000;
+    public const int MaxRevealedRows = RevealedRowBudget.MaxRows;
 
     /// <summary>从源文件翻回并重新插回 <see cref="Rows"/> 的行数（位于 <see cref="Rows"/> 头部）。</summary>
-    public int RevealedRows { get; private set; }
+    public int RevealedRows => _revealed.Rows;
 
     /// <summary>复活行占用的正文量：行数 / 正文字符预算都按它临时抬高，翻页后不会立刻被裁回去。</summary>
-    public long RevealedChars { get; private set; }
+    public long RevealedChars => _revealed.Chars;
 
+    private readonly RevealedRowBudget _revealed = new();
     /// <summary>当前行数上限 = 常规上限 + 用户已翻出的历史（封顶 <see cref="MaxRevealedRows"/>）。</summary>
     private int RowLimit => MaxRows + Math.Min(RevealedRows, MaxRevealedRows);
 
@@ -315,23 +260,9 @@ public sealed class SessionRuntime
     }
 
     /// <summary>把一页从 Grok 档案读回的行计入复活预算：翻页后不会立刻被裁回去；超出硬上限的部分不再累加。</summary>
-    public void ReserveRevealed(IReadOnlyList<TranscriptRow> rows)
-    {
-        var room = MaxRevealedRows - RevealedRows;
-        if (room <= 0) return;
-        var take = Math.Min(room, rows.Count);
-        RevealedRows += take;
-        long chars = 0;
-        for (var i = 0; i < take; i++) chars += rows[i].EstimatedChars;
-        RevealedChars += chars;
-    }
-
+    public void ReserveRevealed(IReadOnlyList<TranscriptRow> rows) => _revealed.Reserve(rows);
     /// <summary>翻页插入失败时回退本次 <see cref="ReserveRevealed"/> 记账（已裁行不恢复）。</summary>
-    internal void RollbackRevealed(int rowsBefore, long charsBefore)
-    {
-        RevealedRows = Math.Min(RevealedRows, Math.Max(0, rowsBefore));
-        RevealedChars = Math.Min(RevealedChars, Math.Max(0, charsBefore));
-    }
+    internal void RollbackRevealed(int rowsBefore, long charsBefore) => _revealed.Rollback(rowsBefore, charsBefore);
 
     /// <summary>
     /// 展开预算兜底：翻入新一页前从已展开历史靠近尾部的一端裁掉溢出页，给新页腾出预算；
@@ -389,14 +320,7 @@ public sealed class SessionRuntime
         if (rows.Count == 0) return;
         var chars = rows.Sum(r => (long)r.EstimatedChars);
         foreach (var row in rows) row.Dispose();
-        ReleaseRevealedBudget(rows.Count, chars);
-    }
-
-    /// <summary>RevealTranscriptPage 已把这页计入复活预算；丢弃时一并撤回。</summary>
-    private void ReleaseRevealedBudget(int rows, long chars)
-    {
-        RevealedRows = Math.Max(0, RevealedRows - rows);
-        RevealedChars = Math.Max(0, RevealedChars - chars);
+        _revealed.Release(rows.Count, chars);
     }
 
     /// <summary>
@@ -471,8 +395,7 @@ public sealed class SessionRuntime
                 if (fromReveal)
                 {
                     // 头部先是被「显示更早」翻出的历史（RevealedRows 行）：裁到它们时只撤回预算。
-                    RevealedRows--;
-                    RevealedChars = Math.Max(0, RevealedChars - row.EstimatedChars);
+                    _revealed.ReleaseOne(row.EstimatedChars);
                 }
                 else
                 {
@@ -516,11 +439,7 @@ public sealed class SessionRuntime
     }
 
     /// <summary>行集合清空时撤回复活预算（会话重开 / 重置）。</summary>
-    public void ResetRevealed()
-    {
-        RevealedRows = 0;
-        RevealedChars = 0;
-    }
+    public void ResetRevealed() => _revealed.Reset();
 
     /// <summary>当前保留行的正文总量（字符，诊断 / 取证）。</summary>
     public long RowChars => Interlocked.Read(ref _rowChars);
@@ -756,8 +675,7 @@ public sealed class SessionRuntime
 
     internal void SetCompactionStateForTest(int turns, string summary)
     {
-        CompactedTurns = turns;
-        CompactionSummary = summary;
+        _compaction.Restore(turns, summary);
         _lastCompactionSentAt = 0;
     }
 

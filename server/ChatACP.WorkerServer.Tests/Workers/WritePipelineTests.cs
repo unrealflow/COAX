@@ -304,4 +304,28 @@ public class WritePipelineTests : IDisposable
         Assert.Contains("\r\n", text);
         Assert.Contains('\uFFFD', System.Text.Encoding.UTF8.GetString(raw));
     }
+
+    [Fact]
+    public void ReadTextFile_HasNoWorkspaceGate_KnownGapPinned()
+    {
+        // B4-6：读路径只做 ResolveAbsolute、不做工作区边界的现状钉住（不是期望行为，缺口留待后续）。
+        var outsideDir = Path.Combine(Path.GetTempPath(), "chatacp-wp-outside", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outsideDir);
+        var outside = Path.Combine(outsideDir, "outside.txt");
+        File.WriteAllText(outside, "outside");
+        try
+        {
+            var gate = WorkerDuty.AssertWorkerWriteInWorkspace(outside, [_root]);
+            Assert.False(gate.Ok);
+            Assert.Equal(ErrorCodes.WriteOutsideWorkspace, gate.Code);
+            Assert.Equal("outside", WritePipeline.ReadTextFile(_root, outside));
+            Assert.False(WorkspacePolicy.TryResolveInWorkspace(_root, outside, allowAbsolute: true,
+                requireExists: false, out _, out _));
+        }
+        finally
+        {
+            try { File.Delete(outside); } catch { /* ignore */ }
+            try { Directory.Delete(outsideDir, recursive: true); } catch { /* ignore */ }
+        }
+    }
 }

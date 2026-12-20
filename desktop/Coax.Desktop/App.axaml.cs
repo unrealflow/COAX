@@ -100,6 +100,8 @@ public partial class App : Application
         ShellTheme.Ui = Services.GetRequiredService<IUiDispatcher>();
         CoaxFonts.Apply(this, CoaxFonts.ReadSpec());
         StartTrace.Mark("startup.primitives.ready");
+        // U-05：MemoryGuard worker 的生命周期归组合根，窗口 / VM 不再自行 Start。
+        Services.GetRequiredService<MemoryGuardHost>().Start();
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

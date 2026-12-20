@@ -240,7 +240,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             for (var i = 0; i < _parser.Blocks.Count; i++)
             {
                 var block = _parser.Blocks[i];
-                list.Add(new BlockProbe(KindOf(block), BlockText(block), BlockBounds(i)));
+                list.Add(new BlockProbe(MarkdownTextHelpers.KindOf(block), MarkdownTextHelpers.BlockText(block), BlockBounds(i)));
             }
             return list;
         }
@@ -363,7 +363,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 var height = i < _blockHeights.Count ? _blockHeights[i] : 0;
                 list.Add(new HeadingProbe(level, _style.Headings[level - 1],
                     new Rect(0, y, _lastWidth > 0 ? _lastWidth : Bounds.Width, height),
-                    ModelText(heading.Inlines)));
+                    MarkdownTextHelpers.ModelText(heading.Inlines)));
             }
             return list;
         }
@@ -909,6 +909,31 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (TopLevel.GetTopLevel(this) is { } top && this.TranslatePoint(new Point(origin.X, origin.Y), top) is { } p)
             return new Rect(p, origin.Size);
         return origin;
+    }
+
+    /// <summary>U-03：标题块（块下标 / 1–6 级 / 纯文本摘要），供 peer 暴露 HeaderItem 与 HeadingLevel。</summary>
+    internal IReadOnlyList<(int BlockIndex, int Level, string Text)> AutomationHeadings
+    {
+        get
+        {
+            var list = new List<(int BlockIndex, int Level, string Text)>();
+            for (var i = 0; i < _parser.Blocks.Count; i++)
+            {
+                if (_parser.Blocks[i] is not MdHeading heading) continue;
+                var level = Math.Clamp(heading.Level, 1, 6);
+                list.Add((i, level, MarkdownTextHelpers.ModelText(heading.Inlines)));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>U-03：标题块在顶层坐标系的矩形（与按钮同口径）。</summary>
+    internal Rect HeadingRect(int index)
+    {
+        var local = BlockBounds(index);
+        if (TopLevel.GetTopLevel(this) is { } top && this.TranslatePoint(new Point(local.X, local.Y), top) is { } p)
+            return new Rect(p, local.Size);
+        return local;
     }
 
     // ─────────────────────────── 解析 ───────────────────────────
@@ -1816,7 +1841,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         for (var i = 0; i < blocks.Count; i++)
         {
             var block = blocks[i];
-            var (top, bottom) = Margins(block);
+            var (top, bottom) = MarkdownHeadingLayout.Margins(block);
             var height = GetHeightForMeasure(block, i, width, y + top, clip);
             _tops.Add(y + top);
             _blockHeights.Add(height);
@@ -2174,9 +2199,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         var layout = new BlockLayout(block, BlockKind.Heading);
         var model = _models[block];
-        var level = Math.Clamp(block.Level, 1, 6);
+        var level = MarkdownHeadingLayout.ClampLevel(block.Level);
         var size = _style.Headings[level - 1];
-        var weight = level switch { 1 or 2 or 3 or 4 => FontWeight.SemiBold, 5 => FontWeight.Medium, _ => FontWeight.Normal };
+        var weight = MarkdownHeadingLayout.HeadingWeight(level);
         var brush = level switch { 5 => _style.Muted, 6 => _style.Muted65, _ => _style.Fg };
         _ = brush;
         var text = BuildTextLayout(model, width, size, new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN,
@@ -2290,7 +2315,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             offset += text.Length;
         }
 
-        var lang = TokenLang(language);
+        var lang = MarkdownTextHelpers.TokenLang(language);
         if (lang is null || code.Length >= CodeText.ChunkedHighlightChars)
         {
             Add(code);
@@ -2513,19 +2538,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private SelectionEntry? EntryOf(MdBlock block, int row, int column) =>
         _entryByCell.TryGetValue((block, row, column), out var entry) ? entry : null;
-
-    private static (double top, double bottom) Margins(MdBlock block) => block switch
-    {
-        MdHeading heading => heading.Level switch
-        {
-            1 or 2 => (4, 2),
-            3 => (3, 2),
-            4 => (3, 1),
-            _ => (2, 1),
-        },
-        MdImage => (2, 2),
-        _ => (0, 0),
-    };
 
     // ─────────────────────────── 排版构造 ───────────────────────────
 
@@ -3291,15 +3303,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (text.Length == 0) return;
         var index = Math.Clamp(character, 0, text.Length - 1);
         var start = index;
-        while (start > 0 && IsWordChar(text[start - 1])) start--;
+        while (start > 0 && MarkdownTextHelpers.IsWordChar(text[start - 1])) start--;
         var end = index;
-        while (end < text.Length && IsWordChar(text[end])) end++;
+        while (end < text.Length && MarkdownTextHelpers.IsWordChar(text[end])) end++;
         if (start == end && end < text.Length) end++;
         SetSelfSelection(entryIndex, start, entryIndex, end);
     }
 
-    private static bool IsWordChar(char c) =>
-        char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/';
 
     private async Task CopySelectionToClipboardAsync()
     {
@@ -3990,64 +4000,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var parts = new List<string>();
         foreach (var block in _parser.Blocks)
         {
-            var text = BlockText(block);
+            var text = MarkdownTextHelpers.BlockText(block);
             if (text.Length > 0) parts.Add(text);
         }
         return string.Join("\n", parts);
     }
-
-    private static string BlockText(MdBlock block)
-    {
-        return block switch
-        {
-            MdParagraph paragraph => ModelText(paragraph.Inlines),
-            MdHeading heading => ModelText(heading.Inlines),
-            MdListItem list => ModelText(list.Inlines),
-            MdQuote quote => ModelText(quote.Inlines),
-            MdCodeFence fence => fence.Code,
-            MdTable table => string.Join("\n",
-                table.Rows.SelectMany(r => r.Cells).Select(ModelText)),
-            MdImage image => image.Alt,
-            MdMathBlock math => math.Latex,
-            MdMermaidBlock mermaid => mermaid.Source,
-            MdJsonBlock json => json.Json,
-            _ => "",
-        };
-    }
-
-    private static string ModelText(IReadOnlyList<MdInline> inlines)
-    {
-        var builder = new StringBuilder();
-        foreach (var inline in inlines) builder.Append(inline.Text);
-        return builder.ToString();
-    }
-
-    private static string KindOf(MdBlock block) => block switch
-    {
-        MdParagraph => "paragraph",
-        MdHeading => "heading",
-        MdListItem => "list",
-        MdQuote => "quote",
-        MdCodeFence => "code",
-        MdTable => "table",
-        MdImage => "image",
-        MdRule => "rule",
-        MdMathBlock => "math",
-        MdMermaidBlock => "mermaid",
-        MdJsonBlock => "json",
-        _ => "unknown",
-    };
-
-    private static string? TokenLang(string language) => language.Trim().ToLowerInvariant() switch
-    {
-        "cs" or "csharp" or "c#" or "dotnet" => "cs",
-        "ts" or "tsx" or "typescript" or "js" or "jsx" or "mjs" or "javascript" => "ts",
-        "json" or "jsonc" => "json",
-        "py" or "python" => "py",
-        "sh" or "bash" or "zsh" or "shell" or "console" or "ps1" or "powershell" or "pwsh" => "sh",
-        "xml" or "html" or "htm" or "axaml" or "xaml" or "csproj" or "svg" => "xml",
-        _ => null,
-    };
 
     private double TextWidth(string text, double size, FontWeight weight) =>
         new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,

@@ -1,0 +1,102 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Coax.Desktop.ViewModels"
+        xmlns:views="using:Coax.Desktop.Views"
+        xmlns:svc="using:Coax.Desktop.Services"
+        xmlns:ctl="using:Coax.Desktop.Controls"
+        xmlns:conv="using:Avalonia.Data.Converters"
+        xmlns:cx="using:Coax.Desktop.Converters"
+        xmlns:system="using:System">
+  <DataTemplate x:Key="TerminalPaneTemplate" x:DataType="vm:TerminalViewModel">
+    <views:TerminalPanel />
+  </DataTemplate>
+  <!-- 顶层自动化任务页：首次打开 AutomationPage 非 null 时才实例化。 -->
+  <DataTemplate x:Key="AutomationPageTemplate" x:DataType="vm:AutomationPageViewModel">
+    <views:AutomationPageView />
+  </DataTemplate>
+
+  <!-- 工作区级 TODO 页：主面板路由下只占中栏（见 MainPanelHost）。 -->
+  <DataTemplate x:Key="TodoPageTemplate" x:DataType="vm:TodoPageViewModel">
+    <views:TodoPageView />
+  </DataTemplate>
+  <!-- 通知渠道并列页：与自动化 / TODO 同一套主面板路由。 -->
+  <DataTemplate x:Key="NotificationChannelsPageTemplate" x:DataType="vm:NotificationChannelsPageViewModel">
+    <views:NotificationChannelsPageView />
+  </DataTemplate>
+  <!-- X-01：左栏折叠 rail 与展开侧栏共用同一 NavEntries 实例的两套渲染模板。 -->
+  <DataTemplate x:Key="NavRailTemplate" x:DataType="vm:NavEntry">
+    <Button Classes="railBtn"
+            Classes.automationRailBtn="{Binding IsAutomation}"
+            Classes.todoRailBtn="{Binding IsTodo}"
+            Classes.channelsRailBtn="{Binding IsChannels}"
+            Classes.automationActive="{Binding IsActive}"
+            AutomationProperties.AutomationId="{Binding RailAutomationId}"
+            AutomationProperties.Name="{Binding A11yName}"
+            ToolTip.Tip="{Binding ToolTip}"
+            Command="{Binding Command}">
+      <Panel>
+        <ctl:CoaxIcon Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
+        <Ellipse Classes="automationDot" Width="7" Height="7" HorizontalAlignment="Right"
+                 VerticalAlignment="Top" IsVisible="{Binding BadgeVisible}" />
+      </Panel>
+    </Button>
+  </DataTemplate>
+  <DataTemplate x:Key="NavRowTemplate" x:DataType="vm:NavEntry">
+    <Button Classes="rowBtn automationNav" Classes.active="{Binding IsActive}"
+            AutomationProperties.AutomationId="{Binding RowAutomationId}"
+            AutomationProperties.Name="{Binding A11yName}"
+            ToolTip.Tip="{Binding ToolTip}"
+            Command="{Binding Command}"
+            Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+        <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+                      Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
+        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Name}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
+          <TextBlock Classes="toolKind" Text="{Binding Sub}" />
+        </StackPanel>
+        <Border Grid.Column="2" IsVisible="{Binding BadgeVisible}"
+                Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
+                Padding="6,1" VerticalAlignment="Center">
+          <TextBlock Text="{Binding BadgeText}" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxAccent}" />
+        </Border>
+      </Grid>
+    </Button>
+  </DataTemplate>
+  <!-- Ctrl+P 快速打开：首次按快捷键才创建视图模型。 -->
+  <DataTemplate x:Key="QuickOpenTemplate" x:DataType="vm:QuickOpenViewModel">
+    <views:QuickOpenView />
+  </DataTemplate>
+  <!-- D1 副组内容模板：code-behind 按副组活动 kind 选这几份之一。
+       工作台、检查器与 VPN 固定在主组（整屏页面级内容），副组只承载轻量页。 -->
+  <DataTemplate x:Key="SecondaryFilesTemplate" x:DataType="vm:MainWindowViewModel">
+    <Grid ColumnDefinitions="260,4,*">
+      <ContentControl Grid.Column="0" Margin="10,8,8,8" Content="{Binding FileTree}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:FileTreeViewModel">
+            <views:FileTreePanel />
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+      <ContentControl Grid.Column="2" Margin="10,8,10,8" Content="{Binding FileViewer}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:FileViewerViewModel">
+            <views:FileViewerPanel />
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+    </Grid>
+  </DataTemplate>
+  <DataTemplate x:Key="SecondarySourceControlTemplate" x:DataType="vm:MainWindowViewModel">
+    <ContentControl Content="{Binding SourceControl}">
+      <ContentControl.ContentTemplate>
+        <DataTemplate x:DataType="vm:SourceControlViewModel">
+          <views:SourceControlPanel />
+        </DataTemplate>
+      </ContentControl.ContentTemplate>
+    </ContentControl>
+  </DataTemplate>
+  <DataTemplate x:Key="SecondaryAgentRunsTemplate" x:DataType="vm:MainWindowViewModel">
+    <views:AgentRunPageView DataContext="{Binding AgentRuns}" />
+  </DataTemplate>
+</ResourceDictionary>

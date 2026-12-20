@@ -629,10 +629,12 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             chain.Insert(0, n);
             n = n.Parent;
         }
-        if (Rows.Count > 0)
+        // 后台展开回调可能在其他线程原地改 Rows（测试无 UI 同步上下文时），先取快照再枚举。
+        var rows = Rows.ToList();
+        if (rows.Count > 0)
         {
-            var root = Rows[0];
-            var visible = new HashSet<FileTreeNode>(Rows);
+            var root = rows[0];
+            var visible = new HashSet<FileTreeNode>(rows);
             chain = chain.Where(c => c == root || visible.Contains(c)).ToList();
             if (chain.Count == 0 || chain[0] != root) chain.Insert(0, root);
         }

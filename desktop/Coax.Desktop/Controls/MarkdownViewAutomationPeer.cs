@@ -28,10 +28,75 @@ internal sealed class MarkdownViewAutomationPeer(MarkdownView owner) : ControlAu
     protected override IReadOnlyList<AutomationPeer> GetOrCreateChildrenCore()
     {
         var list = new List<AutomationPeer>();
+        // U-03：标题块作为 HeaderItem 虚子节点暴露 HeadingLevel（自绘 TextLayout 无子控件）。
+        foreach (var heading in _owner.AutomationHeadings)
+            list.Add(new MarkdownHeadingPeer(_owner, this, heading.BlockIndex, heading.Level, heading.Text));
         foreach (var button in _owner.VirtualButtons)
             list.Add(new MarkdownCopyButtonPeer(_owner, this, button));
         return list.Count > 0 ? list : base.GetOrCreateChildrenCore();
     }
+}
+
+/// <summary>U-03：Markdown 标题的虚节点，向读屏暴露 HeaderItem 与 HeadingLevel（1–6）。</summary>
+internal sealed class MarkdownHeadingPeer(
+    MarkdownView owner,
+    AutomationPeer parent,
+    int blockIndex,
+    int level,
+    string text) : AutomationPeer
+{
+    private AutomationPeer? _parent = parent;
+
+    internal int HeadingLevel => level;
+
+    protected override bool TrySetParent(AutomationPeer? parent)
+    {
+        _parent = parent;
+        return true;
+    }
+
+    protected override void BringIntoViewCore()
+    {
+        // 标题是绘制出来的文本块，没有独立可视对象；随控件整体进入视口即可。
+    }
+
+    protected override string? GetAcceleratorKeyCore() => null;
+
+    protected override string? GetAccessKeyCore() => null;
+
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.HeaderItem;
+
+    protected override string? GetAutomationIdCore() => "md-heading-" + blockIndex;
+
+    protected override Rect GetBoundingRectangleCore() => owner.HeadingRect(blockIndex);
+
+    protected override IReadOnlyList<AutomationPeer> GetOrCreateChildrenCore() => [];
+
+    protected override string GetClassNameCore() => "MarkdownHeading";
+
+    protected override int GetHeadingLevelCore() => level;
+
+    protected override AutomationPeer? GetLabeledByCore() => null;
+
+    protected override string GetNameCore() => string.IsNullOrWhiteSpace(text) ? "标题 " + level : text;
+
+    protected override AutomationPeer? GetParentCore() => _parent;
+
+    protected override bool HasKeyboardFocusCore() => false;
+
+    protected override bool IsContentElementCore() => true;
+
+    protected override bool IsControlElementCore() => true;
+
+    protected override bool IsEnabledCore() => owner.IsEffectivelyEnabled;
+
+    protected override bool IsKeyboardFocusableCore() => false;
+
+    protected override void SetFocusCore()
+    {
+    }
+
+    protected override bool ShowContextMenuCore() => false;
 }
 
 /// <summary>代码 / JSON 卡复制按钮的虚节点（无真实控件，Invoke 走控件内部入口）。</summary>

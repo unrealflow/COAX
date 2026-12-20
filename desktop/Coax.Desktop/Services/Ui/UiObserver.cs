@@ -47,6 +47,7 @@ internal static class UiObserver
             ["unstable"] = node.Unstable,
             ["interactive"] = true,
         };
+        if (node.Peer is { } peer) json["peer"] = peer;
         if (includeBounds && node.Bounds is { } bounds)
         {
             json["bounds"] = new JsonArray(

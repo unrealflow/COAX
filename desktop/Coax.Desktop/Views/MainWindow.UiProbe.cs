@@ -927,6 +927,25 @@ public partial class MainWindow
             lines.Add($"[UI] nav-source lists={navState.Count} entries={navState.Entries} " +
                       $"filterEmpty={filterEmpty} restored={filterRestored} ok={navOk}");
         }
+        // U-03：会话流面板 peer（List / LiveSetting=Polite / 子节点）与 Markdown 标题级别读数。
+        var transcriptPeer = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var panel = TranscriptList?.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+            var peer = panel is null ? null : Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(panel);
+            var live = panel is null ? "absent" : Avalonia.Automation.AutomationProperties.GetLiveSetting(panel).ToString();
+            var children = peer?.GetChildren().Count ?? -1;
+            var doc = new MarkdownView { Width = 600, Text = "# 一级\n\n### 三级\n\n段落\n" };
+            doc.Rebuild();
+            var docPeer = Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(doc);
+            var levels = (docPeer?.GetChildren().OfType<MarkdownHeadingPeer>() ?? Enumerable.Empty<MarkdownHeadingPeer>())
+                .Select(h => h.GetHeadingLevel()).ToList();
+            var ok = peer?.GetAutomationControlType() == Avalonia.Automation.Peers.AutomationControlType.List &&
+                     live == "Polite" && children > 0 && levels.SequenceEqual(new[] { 1, 3 });
+            return (Ok: ok,
+                Desc: $"type={peer?.GetType().Name ?? "none"} name='{peer?.GetName()}' children={children} " +
+                      $"live={live} headings={string.Join(",", levels)}");
+        });
+        lines.Add($"[UI] transcript-peer {transcriptPeer.Desc} ok={transcriptPeer.Ok}");
         var foregroundAfter = GetForegroundWindow();
         lines.Add($"[UI] foreground self={selfHandle} before={foregroundBefore} after={foregroundAfter} " +
                   $"selfSeen={foregroundSelfSeen} ok={foregroundSelfSeen == 0}");

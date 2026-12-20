@@ -1,0 +1,266 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Coax.Desktop.ViewModels"
+        xmlns:views="using:Coax.Desktop.Views"
+        xmlns:svc="using:Coax.Desktop.Services"
+        xmlns:ctl="using:Coax.Desktop.Controls"
+        xmlns:conv="using:Avalonia.Data.Converters"
+        xmlns:cx="using:Coax.Desktop.Converters"
+        xmlns:system="using:System">
+<!-- workflow 编辑器 `.wf-editor`：1px line 95% 边 + radius 10 + shadow-soft；
+     `.wf-gutter`：44px 列 + 内边距 10/6/10/8 + mono 12 / 行高 1.55 + 右边线 line 80%；
+     `.wf-run-input`：min-height 38 / max-height 120 / padding 6 8 / 12px / 虚线边 / radius 8；
+     `.wf-run-btn`：height 26 / padding 0 14 / radius 14 / accent 实心 / 阴影 0 1 3 #00000040，
+     `.is-resume` = warn 26% 底 + warn 字色 + warn 50% 边。 -->
+<Style Selector="Border.wfEditor">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine95}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowCardAlt}" />
+  <Setter Property="ClipToBounds" Value="True" />
+</Style>
+
+<Style Selector="Border.wfGutter">
+  <Setter Property="Width" Value="44" />
+  <Setter Property="Padding" Value="8,10,6,10" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
+  <Setter Property="BorderThickness" Value="0,0,1,0" />
+</Style>
+
+<Style Selector="TextBlock.wfGutterText">
+  <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="LineHeight" Value="19" />
+  <Setter Property="TextAlignment" Value="Right" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="Margin" Value="0,0,0,0" />
+</Style>
+
+<Style Selector="TextBox.wfRunInput">
+  <Setter Property="MinHeight" Value="38" />
+  <Setter Property="MaxHeight" Value="120" />
+  <Setter Property="Padding" Value="8,6" />
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="BorderThickness" Value="0" />
+</Style>
+
+<Style Selector="Button.wfRunBtn">
+  <Setter Property="Height" Value="26" />
+  <Setter Property="Padding" Value="14,0" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="BorderThickness" Value="0" />
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+  <Setter Property="VerticalContentAlignment" Value="Center" />
+</Style>
+
+<!-- nx `.wf-run-btn{box-shadow:0 1px 3px #00000040}`：同由外层 Border 承载。 -->
+<Style Selector="Border.wfRunWrap">
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="BoxShadow" Value="{DynamicResource CoaxShadowBtn}" />
+  <Setter Property="HorizontalAlignment" Value="Left" />
+</Style>
+
+<Style Selector="Button.wfRunBtn:pointerover">
+  <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
+</Style>
+
+<Style Selector="Button.wfRunBtn.isResume">
+  <Setter Property="Background" Value="{DynamicResource CoaxWarnBg26}" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder50}" />
+  <Setter Property="BorderThickness" Value="1" />
+</Style>
+
+<!-- `.wf-status-chip`：padding 2/10、radius 999、11px/600、边 fg 14%、色 muted，内含 6×6 点；
+     running = running 边 45% + running 底 8%、paused = warn、done = ok、error = err、stopped = muted。 -->
+<Style Selector="Border.wfChip">
+  <Setter Property="Padding" Value="10,2" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg14}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.wfChip TextBlock">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Ellipse.wfChipDot">
+  <Setter Property="Width" Value="6" />
+  <Setter Property="Height" Value="6" />
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.wfChip.running">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning45}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxRunningBg08}" />
+</Style>
+
+<Style Selector="Border.wfChip.running TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.wfChip.running Ellipse.wfChipDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.wfChip.paused">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder45}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxWarnBg08}" />
+</Style>
+
+<Style Selector="Border.wfChip.paused TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<Style Selector="Border.wfChip.paused Ellipse.wfChipDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<Style Selector="Border.wfChip.done">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxOkBg08}" />
+</Style>
+
+<Style Selector="Border.wfChip.done TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Border.wfChip.done Ellipse.wfChipDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Border.wfChip.error">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxErrBg08}" />
+</Style>
+
+<Style Selector="Border.wfChip.error TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Border.wfChip.error Ellipse.wfChipDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<!-- `.wf-phase-pill`：padding 2/10、radius 12（chip）、11px/600、accent 20% 底 + accent 字色。 -->
+<Style Selector="Border.wfPhasePill">
+  <Setter Property="Padding" Value="10,2" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxAccent20}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.wfPhasePill TextBlock">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+</Style>
+
+<!-- `.wf-step-badge`：padding 1/8、radius 999、10.5px、边 fg 12%、色 muted、内含 6×6 点；
+     busy = running 边 45%（点脉冲）、done = ok 80% 混 muted、failed = err 85% 混 muted、
+     paused / skipped = warn 点。 -->
+<Style Selector="Border.wfStepBadge">
+  <Setter Property="Padding" Value="8,1" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg12}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.wfStepBadge TextBlock">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Ellipse.wfStepDot">
+  <Setter Property="Width" Value="6" />
+  <Setter Property="Height" Value="6" />
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.busy">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning45}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.busy Ellipse.wfStepDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.done TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxOk80Muted}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.done Ellipse.wfStepDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.failed TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxErr85Muted}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.failed Ellipse.wfStepDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.paused Ellipse.wfStepDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<Style Selector="Border.wfStepBadge.skipped Ellipse.wfStepDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<!-- `.wf-log`：mono 11 / 行高 1.6（→18）/ max-height 170 / min-height 34 /
+     边 line 80% / radius 6（sm）/ fg 3% 底 / padding 4 8；
+     空态提示「运行后此处显示事件日志」（italic 10.5px muted）。 -->
+<Style Selector="Border.wfLog">
+  <Setter Property="MinHeight" Value="34" />
+  <Setter Property="MaxHeight" Value="170" />
+  <Setter Property="Padding" Value="8,4" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
+</Style>
+
+<Style Selector="TextBlock.wfLogLine">
+  <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="LineHeight" Value="18" />
+  <Setter Property="TextWrapping" Value="Wrap" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="TextBlock.wfLogEmpty">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+  <Setter Property="FontStyle" Value="Italic" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<!-- `.wf-result-box`：ok 30% 边 + radius 6 + padding 6/10 + 12px + ok 4% 底。 -->
+<Style Selector="Border.wfResult">
+  <Setter Property="Padding" Value="10,6" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder30}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="Background" Value="{DynamicResource CoaxOkBg04}" />
+</Style>
+
+<Style Selector="Border.wfResult TextBlock">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="TextWrapping" Value="Wrap" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+</Style>
+</Styles>

@@ -132,48 +132,35 @@ public sealed class AutomationService : IAsyncDisposable
     private static bool CronLoaded;
 
     /// <summary>自动化目标直选 Super Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
-    public const string SuperTarget = "@super";
+    public const string SuperTarget = CronTargets.SuperTarget;
 
     /// <summary>所有工作区的 sentinel：只用于 Primary turn 作业（2026-12-17 决策）。</summary>
-    public const string AllWorkspacesTarget = "@all";
+    public const string AllWorkspacesTarget = CronTargets.AllWorkspacesTarget;
 
     /// <summary>全局控制作业（启停其它作业）的内部 sentinel；界面不显示工作区。</summary>
-    public const string ControlTarget = "@control";
+    public const string ControlTarget = CronTargets.ControlTarget;
 
     /// <summary>目标是否是 Super agent（大小写不敏感，忽略尾部分隔符）。</summary>
-    public static bool IsSuperTarget(string? workspace) =>
-        !string.IsNullOrWhiteSpace(workspace) &&
-        string.Equals(workspace.Trim().TrimEnd('\\', '/'), SuperTarget, StringComparison.OrdinalIgnoreCase);
+    public static bool IsSuperTarget(string? workspace) => CronTargets.IsSuperTarget(workspace);
 
     /// <summary>目标是否是「所有工作区」（仅 Primary turn 有效）。</summary>
-    public static bool IsAllWorkspacesTarget(string? workspace) =>
-        !string.IsNullOrWhiteSpace(workspace) &&
-        string.Equals(workspace.Trim().TrimEnd('\\', '/'), AllWorkspacesTarget, StringComparison.OrdinalIgnoreCase);
+    public static bool IsAllWorkspacesTarget(string? workspace) => CronTargets.IsAllWorkspacesTarget(workspace);
 
     /// <summary>目标是否是全局控制作业（启停其它作业）。</summary>
-    public static bool IsControlTarget(string? workspace) =>
-        !string.IsNullOrWhiteSpace(workspace) &&
-        string.Equals(workspace.Trim().TrimEnd('\\', '/'), ControlTarget, StringComparison.OrdinalIgnoreCase);
+    public static bool IsControlTarget(string? workspace) => CronTargets.IsControlTarget(workspace);
 
     /// <summary>跨工作区目标：只含 @all（Primary turn）。</summary>
-    public static bool IsCrossWorkspaceTarget(string? workspace) => IsAllWorkspacesTarget(workspace);
+    public static bool IsCrossWorkspaceTarget(string? workspace) => CronTargets.IsCrossWorkspaceTarget(workspace);
 
     /// <summary>
     /// 跨工作区作业的脚本路径校验：相对路径会随触发工作区变化，只允许绝对路径。
     /// 返回 null 表示通过；否则返回可直接展示的错误文案。
     /// </summary>
-    public static string? ValidateCrossWorkspaceScript(string? workspace, string? script)
-    {
-        if (string.IsNullOrWhiteSpace(script) || !IsCrossWorkspaceTarget(workspace)) return null;
-        var path = script.Trim();
-        return Path.IsPathFullyQualified(path)
-            ? null
-            : "跨工作区作业的 script 必须是绝对路径（例如 D:\\repo\\scripts\\primary-output.ps1）";
-    }
+    public static string? ValidateCrossWorkspaceScript(string? workspace, string? script) =>
+        CronTargets.ValidateCrossWorkspaceScript(workspace, script);
 
     /// <summary>到点是否交给 Super 回合派发（只剩 @super）。</summary>
-    public static bool IsGlobalTarget(string? workspace) => IsSuperTarget(workspace);
-
+    public static bool IsGlobalTarget(string? workspace) => CronTargets.IsGlobalTarget(workspace);
     /// <summary>cron 目标为 Super 时的派发去向（窗口注入；生产只有一个窗口）。</summary>
     public static Func<CronJob, CancellationToken, Task<CronSuperDispatch>>? SuperTurn { get; set; }
 
@@ -1351,15 +1338,7 @@ public sealed class AutomationService : IAsyncDisposable
         }
     }
 
-    private static string Normalize(string path)
-    {
-        // Super / 所有工作区 / 控制作业目标是 sentinel，不是路径：原样返回。
-        if (IsSuperTarget(path)) return SuperTarget;
-        if (IsAllWorkspacesTarget(path)) return AllWorkspacesTarget;
-        if (IsControlTarget(path)) return ControlTarget;
-        try { return Path.GetFullPath(path).TrimEnd('\\', '/'); }
-        catch (Exception) { return path.TrimEnd('\\', '/'); }
-    }
+    private static string Normalize(string path) => CronTargets.Normalize(path);
 
     private static DateTimeOffset? NextOrNull(string cron, Action<string>? log = null)
     {
@@ -1612,39 +1591,14 @@ public sealed class AutomationService : IAsyncDisposable
         };
     }
 
-    private const int GlobCacheLimit = 256;
-    private static readonly ConcurrentDictionary<string, Regex> GlobCache = new(StringComparer.Ordinal);
-
     /// <summary>简单 glob：<c>*</c> 任意、<c>?</c> 单字，大小写不敏感；不锚定（含匹配语义）。</summary>
-    private static bool Glob(string pattern, string text) => GlobMatch(pattern, text);
+    private static bool Glob(string pattern, string text) => GlobMatcher.GlobMatch(pattern, text);
 
     /// <summary>
     /// glob 匹配：用 <see cref="RegexOptions.NonBacktracking"/> 保证线性时间（病态输入不回溯爆炸），
     /// 另带 200 ms 超时兜底；编译结果按 pattern 缓存。
     /// </summary>
-    internal static bool GlobMatch(string pattern, string text)
-    {
-        if (pattern == "*") return true;
-        if (!GlobCache.TryGetValue(pattern, out var regex))
-        {
-            var compiled = Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".");
-            var created = new Regex(
-                compiled,
-                RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.NonBacktracking,
-                TimeSpan.FromMilliseconds(200));
-            if (GlobCache.Count >= GlobCacheLimit) GlobCache.Clear();
-            regex = GlobCache.GetOrAdd(pattern, created);
-        }
-        try
-        {
-            return regex.IsMatch(text);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return false;
-        }
-    }
-
+    internal static bool GlobMatch(string pattern, string text) => GlobMatcher.GlobMatch(pattern, text);
     // ─────────────────────────── git 快照（gitSnapshot.ts） ───────────────────────────
 
     public async Task<GitSnapshot> CaptureGitSnapshotAsync(CancellationToken ct = default)

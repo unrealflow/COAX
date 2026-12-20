@@ -103,6 +103,30 @@ public partial class MainWindow : Window
                          b.Classes.Contains("editorTabLabel") || b.Classes.Contains("tabClose")))
             .Count(b => string.IsNullOrWhiteSpace(Avalonia.Automation.AutomationProperties.GetName(b)));
         lines.Add($"[G7] dynamic-rows unnamed={rowUnnamed} ok={rowUnnamed == 0}");
+        // U-03：会话流面板 peer（List + LiveSetting=Polite + 已实现行子节点）与 Markdown 标题级别。
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var panel = this.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+            var peer = panel is null ? null : Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(panel);
+            var live = panel is null ? "absent" : Avalonia.Automation.AutomationProperties.GetLiveSetting(panel).ToString();
+            var name = peer?.GetName() ?? "<none>";
+            var children = peer?.GetChildren().Count ?? -1;
+            var ok = peer is TranscriptPanelAutomationPeer &&
+                     peer.GetAutomationControlType() == Avalonia.Automation.Peers.AutomationControlType.List &&
+                     live == "Polite" && children >= 0 && !string.IsNullOrWhiteSpace(name);
+            lines.Add($"[G7] transcript-peer type={peer?.GetType().Name ?? "none"} children={children} live={live} name='{ShortText(name)}' ok={ok}");
+        });
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var doc = new MarkdownView { Width = 600, Text = "# 一级\n\n## 二级\n\n#### 四级\n\n段落\n" };
+            doc.Rebuild();
+            var docPeer = Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(doc);
+            var headingPeers = docPeer?.GetChildren().OfType<MarkdownHeadingPeer>().ToList() ?? new List<MarkdownHeadingPeer>();
+            var levels = headingPeers.Select(h => h.GetHeadingLevel()).ToList();
+            var ok = levels.SequenceEqual(new[] { 1, 2, 4 }) && headingPeers.All(h =>
+                h.GetAutomationControlType() == Avalonia.Automation.Peers.AutomationControlType.HeaderItem);
+            lines.Add($"[G7] md-headings levels={string.Join(",", levels)} headerItems={headingPeers.Count} ok={ok}");
+        });
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var results = new List<string>();

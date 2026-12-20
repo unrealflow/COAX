@@ -1,0 +1,495 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Coax.Desktop.ViewModels"
+        xmlns:views="using:Coax.Desktop.Views"
+        xmlns:svc="using:Coax.Desktop.Services"
+        xmlns:ctl="using:Coax.Desktop.Controls"
+        xmlns:conv="using:Avalonia.Data.Converters"
+        xmlns:cx="using:Coax.Desktop.Converters"
+        xmlns:system="using:System">
+<!-- ══════════ Inspector（nx `#ins-root` / `.ins-*`，取自 next.js 内联样式表）══════════
+     `.ins-app{flex column;height:100%}`；`.ins-header{gap:10;padding:8px 12px;border-bottom:1px line;background:panel}`；
+     `.ins-layout{grid-template-columns:230px 1fr}`；`.ins-nav{right 1px line 82%;background:panel 82%;padding:8px;gap:2px}`；
+     `.ins-nav-item{padding:7px 9px;border:1px transparent;border-radius:7px}`，
+     `[data-selected]{background:accent 12%;border-color:accent 32%}`；
+     `.ins-nav-item-title{12px}` / `.ins-nav-item-sub{11px;muted}`；
+     `.ins-badge{padding:0 6px;margin-left:2px;border-radius:999px;border:1px line 90%;10px/600;muted}`，
+     `.badge-perm{warn 字色 / warn 45% 边 / warn 8% 底}`；
+     `.ins-status-dot{8×8;border-radius:50%;background:muted}`（running=running、done=ok、error=err、paused/waiting=warn、
+     starting=muted 55% 混 fg）；`.ins-card{1px line 85%;border-radius:10px;background:panel-alt 55%;padding:8px 12px}`；
+     `.ins-list-title{10px/650;uppercase;.05em;muted}`；`.ins-kv{gap:10px}` / `.ins-kv-key{min-width:84px;muted}` / `.ins-kv-val{mono 11px}`；
+     `.ins-usage-bar{flex:1;height:6px;border-radius:999px;background:fg 9%;min-width:80px}` / `.ins-usage-fill{running}`，
+     `[data-pct=unknown]{width:100%;opacity:.35}`；
+     `.ins-timeline{flex:1;min-height:120px;1px line 85%;border-radius:10px}`；
+     `.ins-event-row{gap:8px;padding:3px 10px;12px}` / `.ins-event-time{mono 11px;muted}` / `.ins-event-badge{10px/600;padding:0 6px;radius 999;1px line 90%}`，
+     `[data-kind=error] badge+msg=err（边 err 45%）`，`[data-kind=phase] badge=running（边 running 45%）`；
+     `.ins-timeline-empty{居中;12px;muted;1px 虚线 fg 14%;border-radius:10px}`；
+     `.ins-timeline-more{padding:4px 10px;11px;muted;border-top 1px line 80%}`；
+     `.ins-steps{flex-wrap;gap:6px}` / `.ins-step-pill{padding:2px 10px;radius 999;12px;1px fg 12%}` + 前缀点 7×7；
+     `.ins-footer{border-top:1px line;padding-top:8px;gap:10px}` / `.ins-footer-btn{padding:3px 10px;12px}` /
+     `.ins-footer-note{ok}` / `.ins-footer-filetext{muted;12px}`；
+     `.ins-empty{居中;muted;max-width:360px}` / `.ins-empty-title{15px/650;fg}` / `.ins-empty-hint{12px;line-height:1.6}`。
+     Avalonia 差异：Ellipse 无 BoxShadow，所以状态点的发光/脉冲动画未实现；无 backdrop-filter，玻璃底用预混色近似。 -->
+<Style Selector="Border.insApp">
+  <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
+</Style>
+
+<Style Selector="Border.insHeader">
+  <Setter Property="Padding" Value="8,12" />
+  <Setter Property="Background" Value="{DynamicResource CoaxPanel}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+  <Setter Property="BorderThickness" Value="0,0,0,1" />
+</Style>
+
+<Style Selector="TextBlock.insTitle">
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="LetterSpacing" Value="0.09" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insPill">
+  <Setter Property="Padding" Value="10,2" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insPill TextBlock">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="Border.insPill.stateOk TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+</Style>
+
+<!-- nx 只定义 `[data-state=ok]` 的点色；running / error 是 Coax 按同一配方补的（见 ui-map 台账）。 -->
+<Style Selector="Border.insPill.stateRunning TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.insPill.stateError TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Ellipse.insDot">
+  <Setter Property="Width" Value="7" />
+  <Setter Property="Height" Value="7" />
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insPill.stateOk Ellipse.insDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Border.insPill.stateRunning Ellipse.insDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.insPill.stateError Ellipse.insDot">
+  <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="TextBlock.insCounts">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insNav">
+  <Setter Property="Padding" Value="8" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+  <Setter Property="BorderThickness" Value="0,0,1,0" />
+  <Setter Property="Background" Value="{DynamicResource CoaxNavBg}" />
+</Style>
+
+<Style Selector="TextBlock.insNavSection">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="LetterSpacing" Value="0.5" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="Padding" Value="8,8,8,4" />
+</Style>
+
+<Style Selector="Button.insNavItem">
+  <Setter Property="Padding" Value="9,7" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="Transparent" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="HorizontalAlignment" Value="Stretch" />
+  <Setter Property="HorizontalContentAlignment" Value="Left" />
+  <Setter Property="Margin" Value="0,0,0,2" />
+</Style>
+
+<Style Selector="Button.insNavItem">
+  <Setter Property="Background" Value="Transparent" />
+</Style>
+
+<Style Selector="Button.insNavItem:pointerover">
+  <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+</Style>
+
+<Style Selector="Button.insNavItem.selected">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent32}" />
+</Style>
+
+<Style Selector="Button.insNavItem.selected">
+  <Setter Property="Background" Value="{DynamicResource CoaxAccent12}" />
+</Style>
+
+<Style Selector="StackPanel.insNavItemMain">
+  <Setter Property="Spacing" Value="2" />
+</Style>
+
+<Style Selector="TextBlock.insNavItemTitle">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+</Style>
+
+<Style Selector="TextBlock.insNavItemSub">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+</Style>
+
+<Style Selector="Border.insBadge">
+  <Setter Property="Padding" Value="6,0" />
+  <Setter Property="Margin" Value="2,0,0,0" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insBadge TextBlock">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="Border.insBadge.badgePerm">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxWarnBorder45}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxWarnBg08}" />
+</Style>
+
+<Style Selector="Border.insBadge.badgePerm TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<!-- 已写文件徽标（V4.2）：与 insBadge 同族的胶囊，点击展开文件清单。 -->
+<Style Selector="Button.writesBadge">
+  <Setter Property="Padding" Value="6,1" />
+  <Setter Property="Margin" Value="2,0,0,0" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Button.writesBadge TextBlock">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="Button.writesBadge:pointerover">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+</Style>
+
+<Style Selector="Button.writesBadge:pointerover TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot">
+  <Setter Property="Width" Value="8" />
+  <Setter Property="Height" Value="8" />
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot.starting">
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted55}" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot.running">
+  <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot.done">
+  <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot.paused">
+  <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<Style Selector="Ellipse.insStatusDot.err">
+  <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="StackPanel.insEmpty">
+  <Setter Property="MaxWidth" Value="360" />
+  <Setter Property="Spacing" Value="6" />
+  <Setter Property="HorizontalAlignment" Value="Center" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="TextBlock.insEmptyTitle">
+  <Setter Property="FontSize" Value="15" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  <Setter Property="HorizontalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="TextBlock.insEmptyHint">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="LineHeight" Value="19" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="TextAlignment" Value="Center" />
+  <Setter Property="TextWrapping" Value="Wrap" />
+</Style>
+
+<!-- `.ins-runview{display:flex;flex-direction:column;gap:8px;padding:10px 12px}` →
+     Avalonia 的 DockPanel 没有 Padding，用 Margin 10,12 + 各块的底部外边距当 gap。 -->
+<Style Selector="DockPanel.insRunView">
+  <Setter Property="Margin" Value="12,10" />
+</Style>
+
+<Style Selector="StackPanel.insRunHeader">
+  <Setter Property="Spacing" Value="2" />
+  <Setter Property="Margin" Value="0,0,0,8" />
+</Style>
+
+<Style Selector="TextBlock.insRunName">
+  <Setter Property="FontSize" Value="13" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+</Style>
+
+<Style Selector="TextBlock.insRunMeta">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+</Style>
+
+<Style Selector="Border.insCard">
+  <Setter Property="Padding" Value="12,8" />
+  <Setter Property="Margin" Value="0,0,0,8" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine85}" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt55}" />
+</Style>
+
+<Style Selector="TextBlock.insListTitle">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="LetterSpacing" Value="0.5" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="Margin" Value="0,0,0,6" />
+</Style>
+
+<Style Selector="Grid.insKv">
+  <Setter Property="Margin" Value="0,1" />
+</Style>
+
+<Style Selector="TextBlock.insKvKey">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="TextBlock.insKvVal">
+  <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="TextWrapping" Value="Wrap" />
+</Style>
+
+<Style Selector="Grid.insUsage">
+  <Setter Property="Margin" Value="0,0,0,8" />
+</Style>
+
+<Style Selector="Border.insUsageBar">
+  <Setter Property="Height" Value="6" />
+  <Setter Property="MinWidth" Value="80" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxFg09}" />
+  <Setter Property="ClipToBounds" Value="True" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insUsageFill">
+  <Setter Property="Height" Value="6" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="Background" Value="{DynamicResource CoaxRunning}" />
+  <Setter Property="HorizontalAlignment" Value="Left" />
+</Style>
+
+<Style Selector="Border.insUsageFill.unknown">
+  <Setter Property="Opacity" Value="0.35" />
+</Style>
+
+<Style Selector="ItemsControl.insSteps">
+  <Setter Property="Margin" Value="0,0,0,8" />
+</Style>
+
+<Style Selector="Border.insStepPill">
+  <Setter Property="Padding" Value="10,2" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg12}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insStepPill TextBlock">
+  <Setter Property="FontSize" Value="12" />
+</Style>
+
+<Style Selector="Border.insStepPill TextBlock.insStepCount">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="Ellipse.insStepDot">
+  <Setter Property="Width" Value="7" />
+  <Setter Property="Height" Value="7" />
+  <Setter Property="Fill" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Ellipse.insStepDot.running">
+  <Setter Property="Fill" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Ellipse.insStepDot.done">
+  <Setter Property="Fill" Value="{DynamicResource CoaxOk}" />
+</Style>
+
+<Style Selector="Ellipse.insStepDot.err">
+  <Setter Property="Fill" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Ellipse.insStepDot.waiting">
+  <Setter Property="Fill" Value="{DynamicResource CoaxWarn}" />
+</Style>
+
+<Style Selector="Border.insTimeline">
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine85}" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+  <Setter Property="MinHeight" Value="120" />
+  <Setter Property="ClipToBounds" Value="True" />
+</Style>
+
+<Style Selector="TextBlock.insTimelineEmpty">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="HorizontalAlignment" Value="Center" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<!-- `.ins-timeline-empty{border:1px dashed fg 14%}`：Border 无虚线，用同尺寸 Rectangle 画。 -->
+<Style Selector="Rectangle.insDashed">
+  <Setter Property="Stroke" Value="{DynamicResource CoaxFg14}" />
+  <Setter Property="StrokeThickness" Value="1" />
+  <Setter Property="StrokeDashArray" Value="4,3" />
+  <Setter Property="RadiusX" Value="10" />
+  <Setter Property="RadiusY" Value="10" />
+  <Setter Property="Fill" Value="Transparent" />
+</Style>
+
+<Style Selector="Border.insTimelineMore">
+  <Setter Property="Padding" Value="10,4" />
+  <Setter Property="BorderThickness" Value="0,1,0,0" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine80}" />
+</Style>
+
+<Style Selector="Border.insTimelineMore TextBlock">
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="Grid.insEventRow">
+  <Setter Property="Margin" Value="10,3" />
+</Style>
+
+<Style Selector="TextBlock.insEventTime">
+  <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,ui-monospace,monospace" />
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insEventBadge">
+  <Setter Property="Padding" Value="6,0" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="Border.insEventBadge TextBlock">
+  <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+</Style>
+
+<Style Selector="TextBlock.insEventMsg">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="TextWrapping" Value="Wrap" />
+</Style>
+
+<Style Selector="Grid.insEventRow.error Border.insEventBadge">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+</Style>
+
+<Style Selector="Grid.insEventRow.error Border.insEventBadge TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Grid.insEventRow.error TextBlock.insEventMsg">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+</Style>
+
+<Style Selector="Grid.insEventRow.phase Border.insEventBadge">
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunning45}" />
+</Style>
+
+<Style Selector="Grid.insEventRow.phase Border.insEventBadge TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+</Style>
+
+<Style Selector="Border.insFooter">
+  <Setter Property="Margin" Value="0,8,0,0" />
+  <Setter Property="Padding" Value="0,8,0,0" />
+  <Setter Property="BorderThickness" Value="0,1,0,0" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+</Style>
+
+<Style Selector="Button.insFooterBtn">
+  <Setter Property="Padding" Value="10,3" />
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="Background" Value="Transparent" />
+</Style>
+
+<Style Selector="TextBlock.insFooterNote">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+
+<Style Selector="TextBlock.insFooterFileText">
+  <Setter Property="FontSize" Value="12" />
+  <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+</Style>
+</Styles>

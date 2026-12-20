@@ -1,12 +1,14 @@
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.VisualTree;
+using Coax.Desktop.Controls;
 
 namespace Coax.Desktop.Services.Ui;
 
@@ -38,6 +40,9 @@ internal sealed record UiNode(
     /// text growth, which changes no structured field.
     /// </summary>
     public string? Text { get; init; }
+
+    /// <summary>U-03：自绘 / 虚拟化控件的 AutomationPeer 类型名（仅会话流面板与 MarkdownView 读取）。</summary>
+    public string? Peer { get; init; }
 }
 
 /// <summary>A node plus the live control it was read from. Never cache beyond the current request.</summary>
@@ -251,6 +256,10 @@ internal static class UiTreeReader
             _ => null,
         };
 
+        string? peer = null;
+        if (control is TranscriptVirtualizingPanel or MarkdownView)
+            peer = ControlAutomationPeer.CreatePeerForElement(control)?.GetType().Name;
+
         return new UiNode(
             id,
             topId,
@@ -269,6 +278,7 @@ internal static class UiTreeReader
         {
             IsPopupRoot = isPopupRoot,
             Text = text,
+            Peer = peer,
         };
     }
 

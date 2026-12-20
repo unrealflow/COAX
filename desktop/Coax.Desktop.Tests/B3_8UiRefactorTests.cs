@@ -67,15 +67,18 @@ public sealed class B3_8UiRefactorTests
             Assert.Contains($"Command = {command},", nav);
 
         var xaml = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
-        Assert.Contains("<DataTemplate x:Key=\"NavRailTemplate\" x:DataType=\"vm:NavEntry\">", xaml);
-        Assert.Contains("<DataTemplate x:Key=\"NavRowTemplate\" x:DataType=\"vm:NavEntry\">", xaml);
+        // U-06：窗口资源拆到 MainWindow.Resources.axaml（同一 ResourceInclude），模板与绑定断言读拆分后的资源文件。
+        var resources = Read("desktop", "Coax.Desktop", "Views", "MainWindow.Resources.axaml");
+        Assert.Contains("<ResourceInclude Source=\"avares://Coax.Desktop/Views/MainWindow.Resources.axaml\" />", xaml);
+        Assert.Contains("<DataTemplate x:Key=\"NavRailTemplate\" x:DataType=\"vm:NavEntry\">", resources);
+        Assert.Contains("<DataTemplate x:Key=\"NavRowTemplate\" x:DataType=\"vm:NavEntry\">", resources);
         Assert.Equal(2, Regex.Matches(xaml, Regex.Escape("ItemsSource=\"{Binding NavEntries}\"")).Count);
         Assert.Contains("ItemTemplate=\"{StaticResource NavRailTemplate}\"", xaml);
         Assert.Contains("ItemTemplate=\"{StaticResource NavRowTemplate}\"", xaml);
-        Assert.Contains("AutomationProperties.AutomationId=\"{Binding RailAutomationId}\"", xaml);
-        Assert.Contains("AutomationProperties.AutomationId=\"{Binding RowAutomationId}\"", xaml);
-        Assert.Contains("ToolTip.Tip=\"{Binding ToolTip}\"", xaml);
-        Assert.Contains("Command=\"{Binding Command}\"", xaml);
+        Assert.Contains("AutomationProperties.AutomationId=\"{Binding RailAutomationId}\"", resources);
+        Assert.Contains("AutomationProperties.AutomationId=\"{Binding RowAutomationId}\"", resources);
+        Assert.Contains("ToolTip.Tip=\"{Binding ToolTip}\"", resources);
+        Assert.Contains("Command=\"{Binding Command}\"", resources);
         // 顶栏只保留会话级动作；自动化页入口不再出现在 ChatHeader。
         Assert.DoesNotContain("automationBtn", xaml);
         Assert.Contains("AutomationProperties.AutomationId=\"HistoryButton\"", xaml);

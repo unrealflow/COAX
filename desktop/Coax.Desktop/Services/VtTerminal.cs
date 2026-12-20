@@ -1351,49 +1351,11 @@ public sealed class VtScreen
         ColorsChanged?.Invoke();
     }
 
-    private static string RgbSpec(byte r, byte g, byte b) =>
-        $"rgb:{r * 257:X4}/{g * 257:X4}/{b * 257:X4}";
+    private static string RgbSpec(byte r, byte g, byte b) => VtColor.RgbSpec(r, g, b);
 
     /// <summary>X11 颜色规格：<c>rgb:R/G/B</c>（1–4 位十六进制）或 <c>#RGB</c> / <c>#RRGGBB</c>。</summary>
-    internal static bool TryParseColor(string spec, out (byte R, byte G, byte B) rgb)
-    {
-        rgb = default;
-        if (spec.StartsWith("rgb:", StringComparison.OrdinalIgnoreCase))
-        {
-            var parts = spec[4..].Split('/');
-            if (parts.Length != 3) return false;
-            if (!ushort.TryParse(parts[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var r) ||
-                !ushort.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g) ||
-                !ushort.TryParse(parts[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b))
-                return false;
-            rgb = (To8(r), To8(g), To8(b));
-            return true;
-        }
-        if (spec.StartsWith('#'))
-        {
-            var hex = spec[1..];
-            if (hex.Length == 3 &&
-                byte.TryParse(hex.AsSpan(0, 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var r3) &&
-                byte.TryParse(hex.AsSpan(1, 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g3) &&
-                byte.TryParse(hex.AsSpan(2, 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b3))
-            {
-                rgb = ((byte)(r3 * 17), (byte)(g3 * 17), (byte)(b3 * 17));
-                return true;
-            }
-            if (hex.Length == 6 &&
-                byte.TryParse(hex.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var r6) &&
-                byte.TryParse(hex.AsSpan(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g6) &&
-                byte.TryParse(hex.AsSpan(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b6))
-            {
-                rgb = (r6, g6, b6);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static byte To8(ushort value) => value > 255 ? (byte)Math.Clamp(value / 257, 0, 255) : (byte)value;
-
+    internal static bool TryParseColor(string spec, out (byte R, byte G, byte B) rgb) =>
+        VtColor.TryParseColor(spec, out rgb);
     private void SetTitle(string title)
     {
         if (title.Length == 0 || string.Equals(title, Title, StringComparison.Ordinal)) return;
@@ -1433,29 +1395,7 @@ public sealed class VtScreen
     /// 列宽（Unicode 11 口径的近似表）：0 = 组合字符 / 变体选择符 / ZWJ，2 = East Asian Wide/Fullwidth
     /// 与常见 emoji，其余 1。表按区间判定，不依赖 ICU。
     /// </summary>
-    public static int RuneWidth(int cp)
-    {
-        if (cp == 0) return 0;
-        if (cp < 32 || (cp >= 0x7F && cp < 0xA0)) return 0;
-        if (cp < 0x300) return Ambiguous(cp) ? 2 : 1;
-        if (IsZeroWidth(cp)) return 0;
-        // Unicode 6 的宽度表里 emoji 还是窄字符（R9 的 unicodeVersion 兼容开关）。
-        if (cp >= 0x1F000 && TerminalSettings.UnicodeVersion < 9) return 1;
-        if (IsWide(cp)) return 2;
-        return Ambiguous(cp) ? 2 : 1;
-    }
-
-    /// <summary>East Asian Ambiguous（R9）：只在 <c>ambiguousIsWide</c> 打开时算双宽。</summary>
-    private static bool Ambiguous(int cp)
-    {
-        if (!TerminalSettings.AmbiguousIsWide) return false;
-        return cp is >= 0x00A1 and <= 0x00FF or >= 0x0391 and <= 0x03C9 or >= 0x0401 and <= 0x0451
-            or >= 0x2010 and <= 0x201F or >= 0x2030 and <= 0x205E or >= 0x2100 and <= 0x21FF
-            or >= 0x2200 and <= 0x22FF or >= 0x2460 and <= 0x24FF or >= 0x2500 and <= 0x259F
-            or >= 0x25A0 and <= 0x25FF or >= 0x2600 and <= 0x26FF or >= 0x2700 and <= 0x27BF
-            or >= 0x3000 and <= 0x303E or >= 0xFF01 and <= 0xFF60 or >= 0xFFE0 and <= 0xFFE6;
-    }
-
+    public static int RuneWidth(int cp) => VtWidth.RuneWidth(cp);
     /// <summary>光标默认形状（R5）：用户设置打底，DECSCUSR 之后仍可覆盖。</summary>
     private static VtCursorShape BaseCursorShape()
     {
@@ -1468,61 +1408,7 @@ public sealed class VtScreen
         };
     }
 
-    public static int RuneWidth(char ch) => RuneWidth((int)ch);
-
-    private static bool IsZeroWidth(int cp) =>
-        cp is >= 0x0300 and <= 0x036F or >= 0x0483 and <= 0x0489 or >= 0x0591 and <= 0x05BD
-            or >= 0x0610 and <= 0x061A or >= 0x064B and <= 0x065F
-            or >= 0x06D6 and <= 0x06DC or >= 0x0711 and <= 0x0711 or >= 0x0730 and <= 0x074A
-            or >= 0x07A6 and <= 0x07B0 or >= 0x0816 and <= 0x082D or >= 0x0859 and <= 0x085B
-            or >= 0x08E3 and <= 0x0902 or >= 0x093A and <= 0x093A or >= 0x093C and <= 0x093C
-            or >= 0x0941 and <= 0x0948 or >= 0x094D and <= 0x094D or >= 0x0951 and <= 0x0957
-            or >= 0x0962 and <= 0x0963 or >= 0x0981 and <= 0x0981 or >= 0x09BC and <= 0x09BC
-            or >= 0x09C1 and <= 0x09C4 or >= 0x09CD and <= 0x09CD or >= 0x0A01 and <= 0x0A02
-            or >= 0x0A3C and <= 0x0A3C or >= 0x0A41 and <= 0x0A42 or >= 0x0A47 and <= 0x0A48
-            or >= 0x0A4B and <= 0x0A4D or >= 0x0A70 and <= 0x0A71 or >= 0x0B01 and <= 0x0B01
-            or >= 0x0B3C and <= 0x0B3C or >= 0x0B3F and <= 0x0B3F or >= 0x0B41 and <= 0x0B44
-            or >= 0x0B4D and <= 0x0B4D or >= 0x0BCD and <= 0x0BCD or >= 0x0C3E and <= 0x0C40
-            or >= 0x0C46 and <= 0x0C48 or >= 0x0C4A and <= 0x0C4D or >= 0x0DCA and <= 0x0DCA
-            or >= 0x0E31 and <= 0x0E31 or >= 0x0E34 and <= 0x0E3A or >= 0x0E47 and <= 0x0E4E
-            or >= 0x0EB1 and <= 0x0EB1 or >= 0x0EB4 and <= 0x0EBC or >= 0x0EC8 and <= 0x0ECD
-            or >= 0x0F71 and <= 0x0F84 or >= 0x0F86 and <= 0x0F87 or >= 0x0F8D and <= 0x0FBC
-            or >= 0x102B and <= 0x103E or >= 0x1056 and <= 0x1059 or >= 0x135D and <= 0x135F
-            or >= 0x1712 and <= 0x1714 or >= 0x1732 and <= 0x1734 or >= 0x1752 and <= 0x1753
-            or >= 0x1772 and <= 0x1773 or >= 0x17B4 and <= 0x17D3 or >= 0x180B and <= 0x180D
-            or >= 0x18A9 and <= 0x18A9 or >= 0x1920 and <= 0x192B or >= 0x1930 and <= 0x193B
-            or >= 0x1A17 and <= 0x1A1B or >= 0x1AB0 and <= 0x1AFF or >= 0x1B00 and <= 0x1B04
-            or >= 0x1B34 and <= 0x1B44 or >= 0x1B6B and <= 0x1B73 or >= 0x1DC0 and <= 0x1DFF
-            or >= 0x200B and <= 0x200F or >= 0x202A and <= 0x202E or >= 0x2060 and <= 0x2064
-            or >= 0x20D0 and <= 0x20F0 or >= 0x2CEF and <= 0x2CF1 or >= 0x2D7F and <= 0x2D7F
-            or >= 0x302A and <= 0x302F or >= 0x3099 and <= 0x309A or >= 0xA66F and <= 0xA672
-            or >= 0xA674 and <= 0xA67D or >= 0xA69E and <= 0xA69F or >= 0xA6F0 and <= 0xA6F1
-            or >= 0xA802 and <= 0xA802 or >= 0xA806 and <= 0xA806 or >= 0xA80B and <= 0xA80B
-            or >= 0xA825 and <= 0xA826 or >= 0xFB1E and <= 0xFB1E or >= 0xFE00 and <= 0xFE0F
-            or >= 0xFE20 and <= 0xFE2F or >= 0xFEFF and <= 0xFEFF
-            or >= 0x101FD and <= 0x101FD or >= 0x1D165 and <= 0x1D169 or >= 0x1D16D and <= 0x1D182
-            or >= 0x1D185 and <= 0x1D18B or >= 0x1D1AA and <= 0x1D1AD or >= 0x1D242 and <= 0x1D244
-            or >= 0xE0100 and <= 0xE01EF;
-
-    private static bool IsWide(int cp) =>
-        cp is >= 0x1100 and <= 0x115F or >= 0x2E80 and <= 0x303E or >= 0x3041 and <= 0x33FF
-            or >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF or >= 0xA000 and <= 0xA4CF
-            or >= 0xA960 and <= 0xA97F or >= 0xAC00 and <= 0xD7A3 or >= 0xF900 and <= 0xFAFF
-            or >= 0xFE10 and <= 0xFE19 or >= 0xFE30 and <= 0xFE6F or >= 0xFF00 and <= 0xFF60
-            or >= 0xFFE0 and <= 0xFFE6 or >= 0x16FE0 and <= 0x16FE4 or >= 0x17000 and <= 0x18AFF
-            or >= 0x1B000 and <= 0x1B12F or >= 0x1F004 and <= 0x1F004 or >= 0x1F0CF and <= 0x1F0CF
-            or >= 0x1F18E and <= 0x1F18E or >= 0x1F191 and <= 0x1F19A or >= 0x1F200 and <= 0x1F320
-            or >= 0x1F32D and <= 0x1F335 or >= 0x1F337 and <= 0x1F37C or >= 0x1F37E and <= 0x1F393
-            or >= 0x1F3A0 and <= 0x1F3CA or >= 0x1F3CF and <= 0x1F3D3 or >= 0x1F3E0 and <= 0x1F3F0
-            or >= 0x1F3F4 and <= 0x1F3F4 or >= 0x1F3F8 and <= 0x1F43E or >= 0x1F440 and <= 0x1F440
-            or >= 0x1F442 and <= 0x1F4FC or >= 0x1F4FF and <= 0x1F53D or >= 0x1F54B and <= 0x1F54E
-            or >= 0x1F550 and <= 0x1F567 or >= 0x1F57A and <= 0x1F57A or >= 0x1F595 and <= 0x1F596
-            or >= 0x1F5A4 and <= 0x1F5A4 or >= 0x1F5FB and <= 0x1F64F or >= 0x1F680 and <= 0x1F6C5
-            or >= 0x1F6CC and <= 0x1F6CC or >= 0x1F6D0 and <= 0x1F6D2 or >= 0x1F6D5 and <= 0x1F6D7
-            or >= 0x1F6EB and <= 0x1F6EC or >= 0x1F6F4 and <= 0x1F6FC or >= 0x1F7E0 and <= 0x1F7EB
-            or >= 0x1F90C and <= 0x1F93A or >= 0x1F93C and <= 0x1F945 or >= 0x1F947 and <= 0x1F9FF
-            or >= 0x1FA70 and <= 0x1FAFF or >= 0x20000 and <= 0x2FFFD or >= 0x30000 and <= 0x3FFFD;
-
+    public static int RuneWidth(char ch) => VtWidth.RuneWidth(ch);
     // ================= 渲染 =================
 
     /// <summary>
@@ -1616,39 +1502,9 @@ public sealed class VtScreen
     public const int Default = -1;
     public const int RgbMask = 0x01000000;
 
-    public static bool IsRgb(int v, out byte r, out byte g, out byte b)
-    {
-        if ((v & RgbMask) != 0)
-        {
-            r = (byte)((v >> 16) & 0xFF);
-            g = (byte)((v >> 8) & 0xFF);
-            b = (byte)(v & 0xFF);
-            return true;
-        }
-        r = g = b = 0;
-        return false;
-    }
+    public static bool IsRgb(int v, out byte r, out byte g, out byte b) => VtColor.IsRgb(v, out r, out g, out b);
 
     /// <summary>ANSI 0-255 调色板（16 基色 + 6×6×6 立方 + 24 级灰），返回 RGB。</summary>
-    public static (byte r, byte g, byte b) Palette(int idx)
-    {
-        if (idx < 16) return Base16[idx];
-        if (idx < 232)
-        {
-            var v = idx - 16;
-            var r = v / 36; var g = (v % 36) / 6; var b = v % 6;
-            return ((byte)(r * 255 / 5), (byte)(g * 255 / 5), (byte)(b * 255 / 5));
-        }
-        var gray = (idx - 232) * 10 + 8;
-        return ((byte)gray, (byte)gray, (byte)gray);
-    }
-
-    private static readonly (byte r, byte g, byte b)[] Base16 =
-    [
-        (0, 0, 0), (128, 0, 0), (0, 128, 0), (128, 128, 0),
-        (0, 0, 128), (128, 0, 128), (0, 128, 128), (192, 192, 192),
-        (128, 128, 128), (255, 0, 0), (0, 255, 0), (255, 255, 0),
-        (0, 128, 255), (255, 0, 255), (0, 255, 255), (255, 255, 255),
-    ];
+    public static (byte r, byte g, byte b) Palette(int idx) => VtColor.Palette(idx);
 }
 

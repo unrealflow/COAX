@@ -18,7 +18,7 @@ namespace Coax.Desktop.Services;
 /// <c>applied / enqueued / appliedBytes / updText / updTool / updMeta / updCompact</c>、<c>diffChars</c>、<c>privPeak / privMax / wsPeak</c>（进程峰值与区间峰值）、
 /// <c>threads / handles / cpuSec / gc=0/1/2 / gcPause / layouts / live / alloc / allocUi / allocBg / mdRebuilds / mdAlloc / rowRealizes / rowRealize / compact / lastGain / lastPause / lastAge</c>、
 /// <c>imgCache=entries/MB/hits/misses</c>、<c>imgDecode=decodes/offscreen/evictions/holds/blocked</c>、
-/// <c>big=个数/合计MB 各段</c>（含托管 LOH）。
+/// <c>big=个数/合计MB 各段</c>（含托管 LOH；仅 <c>COAX_MEM_DIAG=1</c> 时扫描，默认记 <c>off</c>）。
 /// 每行尾部固定带 <c>logfmt=5 ver=&lt;ProductVersion&gt; form=aot|il up=&lt;秒&gt; pid=&lt;进程&gt;</c>：
 /// 缺 <c>logfmt</c> 的行是 2026-12-16 之前的旧格式；跨版本对比先对齐 <c>ver</c> 与 <c>form</c>，
 /// <c>up</c> 变小说明进程已重启。
