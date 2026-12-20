@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -96,3 +97,4 @@ public partial class MainWindow
         WriteProbe(dir, "92-wallpaper.probe.txt", lines);
     }
 }
+#endif

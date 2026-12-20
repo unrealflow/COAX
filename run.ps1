@@ -14,13 +14,16 @@
     pwsh -File run.ps1 -LoadSession <id> -Shot $env:TEMP\coax-load -ShotExit -Quiet -Wait   # 回放历史会话取证
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotWait 30 -ShotExit -Wait
     pwsh -File run.ps1 -Shot $env:TEMP\coax-shot -ShotExit -Quiet -Wait   # 静默取证：不弹窗、不抢鼠标
+    取证链路（--shot / --shot-exit / --shot-timeline / --shot-quiet）只在探针构建（COAX_PROBE）内：
+    -Shot 会自动以 -Probe 构建探针产物（未显式给 -OutDir 时落到 artifacts\probe\bin）；
+    -NoBuild 或显式 -OutDir 时必须已经是探针构建，否则启动前以退出码 2 快速失败（SHOT-NEEDS-PROBE）。
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
     pwsh -File run.ps1 -Dev -OutDir <dir>                # 跑影子产物（build.ps1 -OutDir 编出来的那份）
 
 默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）；源码比包体新、或包体形态
 不是 IL（例如手工放了别的产物）时会自动调用 build.ps1 重新发布。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
-取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt；判据为 exit=0、36 张 PNG、err.txt 0 字节。
+取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt；判据为 exit=0、err.txt 0 字节，png 张数随构建与场景打印（不参与失败判定）。
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
@@ -48,12 +51,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+# U-01：取证链路只编进探针构建（COAX_PROBE）。-Shot / -ShotExit 未显式给 -OutDir 时默认落到探针影子目录，
+# 既不覆盖 bin / 合规包，也避免把非探针产物当作取证产物复用。
+$needsProbe = [bool]$Shot -or $ShotExit.IsPresent
+if ($needsProbe -and (-not $OutDir) -and (-not $NoBuild)) {
+    $OutDir = Join-Path $repo 'artifacts\probe\bin'
+}
 $isDev = $Dev.IsPresent -or $Configuration -eq 'Debug' -or $OutDir
 $tfm = 'net10.0'
 $pkgExe = Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
 $devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
 $shadowExe = if ($OutDir) { Join-Path ([IO.Path]::GetFullPath($OutDir)) 'Coax.Desktop.exe' } else { $null }
 $exe = if ($shadowExe) { $shadowExe } elseif ($isDev) { $devExe } else { $pkgExe }
+# 探针构建检测：ProbeBuildMarker 只在 -Probe（COAX_PROBE）构建里编译，旧版 / 生产产物不含它（U-01）。
+# 判定读取同目录 Coax.Desktop.dll；AOT / 单文件产物无同目录 dll 时视为非探针（当前无探针版 AOT 产物，只会触发强制重编）。
+function Test-ProbeBinary([string]$ExePath) {
+    $assembly = [IO.Path]::ChangeExtension($ExePath, '.dll')
+    if (-not (Test-Path -LiteralPath $assembly)) { return $false }
+    $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($assembly))
+    return $text.Contains('ProbeBuildMarker')
+}
 $mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\$tfm\Coax.MockAgent.exe"
 # publish.ps1 写的发布形态标记：默认纯 IL，与标记不符就重发（-NoBuild 时跳过）。
 $formTagPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
@@ -73,6 +90,8 @@ if ($Shot) {
 
 # 默认走合规包：包体或 --mock 依赖缺失、源码比包体新时重新发布；-Dev 只比开发产物。
 $needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe))
+# -Shot / -ShotExit 需要探针产物：产物存在但不是探针构建时强制重编（-NoBuild 由启动前检查快速失败）。
+if ($needsProbe -and (-not $needBuild) -and (-not (Test-ProbeBinary $exe))) { $needBuild = $true }
 if ((-not $needBuild) -and (-not $isDev) -and (-not $NoBuild)) {
     $wantForm = 'il'
     $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
@@ -106,12 +125,17 @@ if ($needBuild -and (-not $NoBuild)) {
     # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
     $buildArgs = @{ Configuration = $(if ($isDev) { $Configuration } else { 'Release' }) }
     if ($isDev) { $buildArgs.Dev = $true }
+    if ($needsProbe) { $buildArgs.Probe = $true }
     if ($shadowExe) { $buildArgs.OutDir = $OutDir; $buildArgs.Fast = $true }
     & (Join-Path $repo 'build.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }
 if (-not (Test-Path $exe)) {
     Write-Output "MISSING-EXE $exe  （先跑 pwsh -File build.ps1；或加 -Dev 用开发产物）"
+    exit 2
+}
+if ($needsProbe -and (-not (Test-ProbeBinary $exe))) {
+    Write-Output "SHOT-NEEDS-PROBE  $exe 不是探针构建（未定义 COAX_PROBE）：去掉 -NoBuild 让脚本自动构建，或先跑 build.ps1 -Dev -Fast -Probe -OutDir artifacts\probe\bin 并用 -OutDir 指向它（或改用 probe.ps1 shot <场景>）"
     exit 2
 }
 
@@ -170,7 +194,7 @@ if ($Wait) {
         $errBytes = if (Test-Path $errPath) { (Get-Item $errPath).Length } else { -1 }
         Write-Output ("SHOT {0}  png={1}  err-bytes={2}" -f $shotFull, $png, $errBytes)
         if ($proc.ExitCode -ne 0 -or $errBytes -gt 0) {
-            Write-Output "SHOT-CHECK-FAILED 判据为 exit=0、36 张 PNG、err.txt 0 字节"
+            Write-Output "SHOT-CHECK-FAILED 判据为 exit=0、err.txt 0 字节（png 仅打印）"
         }
     }
     exit $proc.ExitCode

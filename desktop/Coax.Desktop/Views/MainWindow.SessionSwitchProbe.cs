@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -830,3 +831,4 @@ public partial class MainWindow
         return last;
     }
 }
+#endif

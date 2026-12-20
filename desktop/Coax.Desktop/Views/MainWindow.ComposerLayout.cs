@@ -572,8 +572,8 @@ public partial class MainWindow : Window
         };
     }
 
-    private async void OnToggleSidebarClick(object? sender, RoutedEventArgs e) =>
-        await ToggleSidebarAnimatedAsync();
+    private void OnToggleSidebarClick(object? sender, RoutedEventArgs e)
+        => UiEventHandler.Fire(ToggleSidebarAnimatedAsync, "window.toggle-sidebar");
 
     private async Task ToggleSidebarAnimatedAsync()
     {
@@ -611,6 +611,10 @@ public partial class MainWindow : Window
                     await Task.Delay(160);
                 }
             }
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("window.toggle-sidebar", ex);
         }
         finally
         {
@@ -1058,4 +1062,62 @@ public partial class MainWindow : Window
     private static void WriteProbe(string dir, string name, List<string> lines) =>
         File.WriteAllText(Path.Combine(dir, name), string.Join("\n", lines) + "\n");
 
+
+    /// <summary>composer 待发送缩略图 → 全窗灯箱（与 Markdown 图片同一条预览路径）。</summary>
+    private void OnPendingImageClick(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is not ImageAttachment image) return;
+        try
+        {
+            ImageLightbox.Show(TopLevel.GetTopLevel(this), new Avalonia.Media.Imaging.Bitmap(image.FilePath));
+        }
+        catch (Exception ex)
+        {
+            _vm?.NoteUi("图片预览失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// worker 工具条的「更多配置」：展开 / 收起卡片内的抽屉。
+    /// nx 的 `.config-drawer` 是 `position:absolute` 的卡片内浮层，不是系统弹出层。
+    /// </summary>
+    private void OnWorkerConfigMoreClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is { } vm) vm.WorkerConfigDrawerOpen = !vm.WorkerConfigDrawerOpen;
+    }
+
+    /// <summary>主输入卡的「更多」抽屉：组被折进抽屉后由这枚键开合（同 worker 卡）。</summary>
+    private void OnComposerConfigMoreClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is { } vm) vm.ComposerConfigDrawerOpen = !vm.ComposerConfigDrawerOpen;
+    }
+
+    /// <summary>
+    /// nx `.composer-shell:focus-within` 的等价实现：Border 自己不参与焦点，
+    /// 用输入框（以及壳内下拉）的焦点事件回读焦点是否还落在壳内，切 `hasFocus` 类。
+    /// </summary>
+    private void OnComposerFocusChanged(object? sender, RoutedEventArgs e)
+        => Dispatcher.UIThread.Post(UpdateComposerFocus, DispatcherPriority.Input);
+
+    private void UpdateComposerFocus()
+    {
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+        // 两处输入卡是同一个组件（chat / worker）：`:focus-within` 的焦点环必须同时生效。
+        // 工作台那一片在 DataTemplate 里，名字不在窗口 namescope，只能按可视树找 ——
+        // 顺带把「以后再加一处 composerShell」也覆盖掉。
+        foreach (var shell in this.GetVisualDescendants().OfType<Border>())
+        {
+            if (!shell.Classes.Contains("composerShell")) continue;
+            shell.Classes.Set("hasFocus", focused is not null && IsInside(focused, shell));
+        }
+    }
+
+    private static bool IsInside(Visual node, Visual ancestor)
+    {
+        for (Visual? v = node; v is not null; v = v.GetVisualParent())
+        {
+            if (ReferenceEquals(v, ancestor)) return true;
+        }
+        return false;
+    }
 }

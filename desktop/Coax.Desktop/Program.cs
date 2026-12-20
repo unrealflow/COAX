@@ -197,135 +197,22 @@ internal static class Program
             }
             catch (Exception) { /* 取证辅助：写不了日志不拦启动 */ }
         }
-        for (var i = 0; i < args.Length; i++)
+        ParseArgs(args);
+
+#if !COAX_PROBE
+        // U-01：取证链路（CaptureEvidenceAsync 产图、--shot-exit 关窗）只编进探针构建；生产构建若继续启动，
+        // 表现为 0 张 PNG 且 --shot-exit 永不关窗（run.ps1 -Wait 一直等），所以这里直接报错退出。
+        if (ShotRequiresProbe)
         {
-            switch (args[i])
-            {
-                case "--autorun" when i + 1 < args.Length:
-                    AutoRunPrompt = args[++i];
-                    break;
-                case "--cwd" when i + 1 < args.Length:
-                    StartupCwd = args[++i];
-                    break;
-                case "--wire" when i + 1 < args.Length:
-                    WireLogDirectory = args[++i];
-                    break;
-                case "--agent-path" when i + 1 < args.Length:
-                    AgentPath = args[++i];
-                    break;
-                case "--agent" when i + 1 < args.Length:
-                    AgentId = args[++i];
-                    break;
-                case "--mock":
-                    UseMockAgent = true;
-                    break;
-                case "--attach" when i + 1 < args.Length:
-                    AttachPath = args[++i];
-                    break;
-                case "--load-session" when i + 1 < args.Length:
-                    LoadSessionId = args[++i];
-                    break;
-                case "--grok-home" when i + 1 < args.Length:
-                    GrokHome = args[++i];
-                    break;
-                case "--leader":
-                    UseLeader = true;
-                    break;
-                case "--no-leader":
-                    UseLeader = false;
-                    break;
-                case "--leader-pipe" when i + 1 < args.Length:
-                    LeaderPipe = args[++i];
-                    UseLeader = true;
-                    break;
-                case "--leader-socket" when i + 1 < args.Length:
-                    LeaderSocket = args[++i];
-                    UseLeader = true;
-                    break;
-                case "--auto-elicit" when i + 1 < args.Length:
-                    AutoElicitSeconds = int.TryParse(args[++i], out var seconds) ? seconds : 0;
-                    break;
-                case "--exit-after" when i + 1 < args.Length:
-                    ExitAfterSeconds = int.TryParse(args[++i], out var exitIn) ? exitIn : 0;
-                    break;
-                case "--mem-soak-turns" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var soakTurns)) MemSoakTurns = Math.Max(0, soakTurns);
-                    break;
-                case "--mem-soak-input":
-                    MemSoakInput = true;
-                    break;
-                case "--mem-soak-images" when i + 1 < args.Length:
-                    MemSoakImages = args[++i];
-                    break;
-                case "--mem-soak-minimize" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var soakMinAt)) MemSoakMinimizeAt = Math.Max(1, soakMinAt);
-                    break;
-                case "--ab-runtime" when i + 1 < args.Length:
-                    AbRuntime = args[++i];
-                    var abParts = AbRuntime.Split(':');
-                    if (abParts.Length == 2 && int.TryParse(abParts[1], out var abAt))
-                    {
-                        AbRuntimeTarget = abParts[0];
-                        AbRuntimeAtSec = Math.Max(1, abAt);
-                    }
-                    break;
-                case "--mem-soak-scroll-probe" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var scrollProbeMs)) MemSoakScrollProbeMs = Math.Max(1, scrollProbeMs);
-                    break;
-                case "--mem-soak-second-session" when i + 1 < args.Length:
-                    MemSoakSecondSession = args[++i];
-                    break;
-                case "--mem-soak-gc-at" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var soakGcAt)) MemSoakGcAt = Math.Max(1, soakGcAt);
-                    break;
-                case "--mem-soak-cancel-second":
-                    MemSoakCancelSecond = true;
-                    break;
-                case "--mem-replay" when i + 1 < args.Length:
-                    MemReplaySession = args[++i];
-                    break;
-                case "--mem-replay-per-min" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var replayPerMin)) MemReplayPerMinute = Math.Max(1, replayPerMin);
-                    break;
-                case "--mem-replay-minutes" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var replayMinutes)) MemReplayMinutes = Math.Max(1, replayMinutes);
-                    break;
-                case "--mem-replay-gap-ms" when i + 1 < args.Length:
-                    if (int.TryParse(args[++i], out var replayGap)) MemReplayGapMs = Math.Max(0, replayGap);
-                    break;
-                case "--mem-replay-all":
-                    MemReplayAll = true;
-                    break;
-                case "--shot" when i + 1 < args.Length:
-                    ShotDirectory = args[++i];
-                    break;
-                case "--shot-wait" when i + 1 < args.Length:
-                    ShotWaitSeconds = int.TryParse(args[++i], out var shotWait) ? shotWait : 3;
-                    break;
-                case "--shot-exit":
-                    ShotExit = true;
-                    break;
-                case "--shot-timeline" when i + 1 < args.Length:
-                    ShotTimeline = args[++i]
-                        .Split(',', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(s => double.TryParse(s, System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out var at) ? at : -1)
-                        .Where(at => at >= 0)
-                        .OrderBy(at => at)
-                        .ToArray();
-                    break;
-                case "--shot-quiet":
-                    ShotQuiet = true;
-                    break;
-                default:
-                    if (!args[i].StartsWith("--") && File.Exists(args[i]) &&
-                        (i == 0 || !TakesValue(args[i - 1])))
-                    {
-                        StartupFile = Path.GetFullPath(args[i]);
-                    }
-                    break;
-            }
+            const string shotNeedsProbe =
+                "SHOT-NEEDS-PROBE：当前产物不含取证链路（未以 -Probe / COAX_PROBE 构建）；" +
+                "请用 pwsh -File probe.ps1 shot <场景>，或先 build.ps1 -Dev -Fast -Probe -OutDir artifacts\\probe\\bin 再运行。";
+            Console.Error.WriteLine(shotNeedsProbe);
+            System.Diagnostics.Trace.WriteLine(shotNeedsProbe);
+            Environment.ExitCode = 2;
+            return;
         }
+#endif
 
         // 显式 --mock 但找不到模拟 agent 时不能静默回退到真实 agent：那会烧真实额度、产生真实副作用，
         // 回归与取证会拿到不属于 mock 的数据。直接报错退出，让调用方看到缺件。
@@ -376,6 +263,7 @@ internal static class Program
         {
             if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
             Coax.Acp.AcpHostTransport.Shutdown();
+            QuickOpenService.Shutdown();
             WaitForToolOutputReleases();
         };
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
@@ -383,11 +271,14 @@ internal static class Program
         {
             if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
             Coax.Acp.AcpHostTransport.Shutdown();
+            QuickOpenService.Shutdown();
             WaitForToolOutputReleases();
         }
         // 探针运行：把断言行汇总成 probe.json，并按「全绿 0 / 有红 1 / 未跑完 2」收口退出码。
+#if COAX_PROBE
         if (ProbeSummary.ProbeRequested && ShotDirectory is { Length: > 0 } probeDir)
             Environment.ExitCode = ProbeSummary.Commit(probeDir);
+#endif
     }
 
     /// <summary>退出路径有界等待后台工具正文释放（裁剪路径仍异步登记）；超时记录剩余数后继续退出。</summary>
@@ -399,13 +290,179 @@ internal static class Program
         System.Diagnostics.Trace.WriteLine($"[tool-output] 退出等待超时 pending={remaining}");
     }
 
-    /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>
-    private static bool TakesValue(string flag) => flag is
-        "--autorun" or "--cwd" or "--wire" or "--agent-path" or "--agent" or "--attach"
-        or "--auto-elicit" or "--exit-after" or "--mem-soak-turns" or "--mem-soak-images" or "--shot" or "--shot-wait"
-        or "--shot-timeline" or "--load-session" or "--grok-home" or "--mem-soak-minimize" or "--ab-runtime"
-        or "--mem-soak-scroll-probe" or "--mem-soak-second-session" or "--mem-soak-gc-at"
-        or "--mem-replay" or "--mem-replay-per-min" or "--mem-replay-minutes" or "--mem-replay-gap-ms";
+    /// <summary>命令行参数声明式单一表（U-01）：同时驱动解析与「是否带值」判定，避免双份清单漂移。</summary>
+    private sealed record ArgSpec(string Name, bool TakesValue, Action<string?> Apply);
+
+    private static readonly ArgSpec[] ArgTable =
+    [
+        new("--autorun", true, v => AutoRunPrompt = v),
+        new("--cwd", true, v => StartupCwd = v),
+        new("--wire", true, v => WireLogDirectory = v),
+        new("--agent-path", true, v => AgentPath = v),
+        new("--agent", true, v => AgentId = v),
+        new("--mock", false, _ => UseMockAgent = true),
+        new("--attach", true, v => AttachPath = v),
+        new("--load-session", true, v => LoadSessionId = v),
+        new("--grok-home", true, v => GrokHome = v),
+        new("--leader", false, _ => UseLeader = true),
+        new("--no-leader", false, _ => UseLeader = false),
+        new("--leader-pipe", true, v => { LeaderPipe = v; UseLeader = true; }),
+        new("--leader-socket", true, v => { LeaderSocket = v; UseLeader = true; }),
+        new("--auto-elicit", true, v => AutoElicitSeconds = int.TryParse(v, out var seconds) ? seconds : 0),
+        new("--exit-after", true, v => ExitAfterSeconds = int.TryParse(v, out var exitIn) ? exitIn : 0),
+        new("--mem-soak-turns", true, v =>
+        {
+            if (int.TryParse(v, out var soakTurns)) MemSoakTurns = Math.Max(0, soakTurns);
+        }),
+        new("--mem-soak-input", false, _ => MemSoakInput = true),
+        new("--mem-soak-images", true, v => MemSoakImages = v),
+        new("--mem-soak-minimize", true, v =>
+        {
+            if (int.TryParse(v, out var soakMinAt)) MemSoakMinimizeAt = Math.Max(1, soakMinAt);
+        }),
+        new("--ab-runtime", true, v =>
+        {
+            AbRuntime = v;
+            var abParts = (v ?? "").Split(':');
+            if (abParts.Length == 2 && int.TryParse(abParts[1], out var abAt))
+            {
+                AbRuntimeTarget = abParts[0];
+                AbRuntimeAtSec = Math.Max(1, abAt);
+            }
+        }),
+        new("--mem-soak-scroll-probe", true, v =>
+        {
+            if (int.TryParse(v, out var scrollProbeMs)) MemSoakScrollProbeMs = Math.Max(1, scrollProbeMs);
+        }),
+        new("--mem-soak-second-session", true, v => MemSoakSecondSession = v),
+        new("--mem-soak-gc-at", true, v =>
+        {
+            if (int.TryParse(v, out var soakGcAt)) MemSoakGcAt = Math.Max(1, soakGcAt);
+        }),
+        new("--mem-soak-cancel-second", false, _ => MemSoakCancelSecond = true),
+        new("--mem-replay", true, v => MemReplaySession = v),
+        new("--mem-replay-per-min", true, v =>
+        {
+            if (int.TryParse(v, out var replayPerMin)) MemReplayPerMinute = Math.Max(1, replayPerMin);
+        }),
+        new("--mem-replay-minutes", true, v =>
+        {
+            if (int.TryParse(v, out var replayMinutes)) MemReplayMinutes = Math.Max(1, replayMinutes);
+        }),
+        new("--mem-replay-gap-ms", true, v =>
+        {
+            if (int.TryParse(v, out var replayGap)) MemReplayGapMs = Math.Max(0, replayGap);
+        }),
+        new("--mem-replay-all", false, _ => MemReplayAll = true),
+        new("--shot", true, v => ShotDirectory = v),
+        new("--shot-wait", true, v => ShotWaitSeconds = int.TryParse(v, out var shotWait) ? shotWait : 3),
+        new("--shot-exit", false, _ => ShotExit = true),
+        new("--shot-timeline", true, v =>
+        {
+            ShotTimeline = (v ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => double.TryParse(s, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var at) ? at : -1)
+                .Where(at => at >= 0)
+                .OrderBy(at => at)
+                .ToArray();
+        }),
+        new("--shot-quiet", false, _ => ShotQuiet = true),
+    ];
+
+    private static readonly Dictionary<string, ArgSpec> ArgByName =
+        ArgTable.ToDictionary(s => s.Name, StringComparer.Ordinal);
+
+    /// <summary>
+    /// U-01：按声明式表解析命令行；<c>--</c> 之后剩余参数全部按位置参数处理（仍要求文件存在），
+    /// 未知 <c>--flag</c> 不进位置参数，带值开关后的取值不会被当成待打开文件。
+    /// </summary>
+    internal static void ParseArgs(string[] args)
+    {
+        var afterSeparator = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (!afterSeparator && arg == "--")
+            {
+                afterSeparator = true;
+                continue;
+            }
+            if (!afterSeparator && ArgByName.TryGetValue(arg, out var spec))
+            {
+                if (!spec.TakesValue)
+                {
+                    spec.Apply(null);
+                }
+                else if (i + 1 < args.Length)
+                {
+                    spec.Apply(args[++i]);
+                }
+                continue;
+            }
+            if ((afterSeparator || !arg.StartsWith("--", StringComparison.Ordinal)) &&
+                File.Exists(arg) && (i == 0 || !IsValueFlag(args[i - 1])))
+            {
+                StartupFile = Path.GetFullPath(arg);
+            }
+        }
+    }
+
+    private static bool IsValueFlag(string arg) =>
+        ArgByName.TryGetValue(arg, out var spec) && spec.TakesValue;
+
+    /// <summary>
+    /// U-01：取证参数只在探针构建（定义 <c>COAX_PROBE</c>）内有效；生产构建收到这些参数时
+    /// 由 <see cref="Main"/> 以非 0 退出码快速失败，避免静默不产图、<c>--shot-exit</c> 无人关窗而挂住。
+    /// </summary>
+    internal static bool ShotRequiresProbe =>
+        ShotDirectory is { Length: > 0 } || ShotExit || ShotTimeline.Length > 0 || ShotQuiet;
+
+#if COAX_PROBE
+    /// <summary>U-01 探针构建标记：只在 -Probe（COAX_PROBE）构建里存在，供 run.ps1 判定产物是否含取证链路。</summary>
+    internal static void ProbeBuildMarker() { }
+#endif
+
+    /// <summary>测试缝（U-01）：把静态参数恢复为默认值，避免参数解析用例互相串扰。</summary>
+    internal static void ResetArgsForTest()
+    {
+        AutoRunPrompt = null;
+        StartupCwd = null;
+        WireLogDirectory = null;
+        AgentPath = null;
+        AgentId = null;
+        UseMockAgent = false;
+        AttachPath = null;
+        AutoElicitSeconds = 0;
+        ExitAfterSeconds = 0;
+        MemSoakTurns = 0;
+        MemSoakInput = false;
+        MemSoakImages = null;
+        MemSoakMinimizeAt = 0;
+        AbRuntime = null;
+        AbRuntimeTarget = "";
+        AbRuntimeAtSec = 0;
+        MemSoakScrollProbeMs = 0;
+        MemSoakSecondSession = null;
+        MemSoakGcAt = 0;
+        MemSoakCancelSecond = false;
+        MemReplaySession = null;
+        MemReplayPerMinute = 20;
+        MemReplayMinutes = 30;
+        MemReplayGapMs = 0;
+        MemReplayAll = false;
+        ShotDirectory = null;
+        ShotWaitSeconds = 3;
+        ShotExit = false;
+        ShotTimeline = [];
+        ShotQuiet = false;
+        LoadSessionId = null;
+        GrokHome = null;
+        UseLeader = true;
+        LeaderPipe = null;
+        LeaderSocket = null;
+        StartupFile = null;
+    }
 
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，
@@ -561,27 +618,73 @@ internal static class Program
         thread.Start();
     }
 
-    /// <summary>以 <c>--authorun</c> 自动退出时用的计时器（无人值守取证）。</summary>
+    private static readonly object ExitGate = new();
+    private static System.Timers.Timer? _exitTimer;
+
+    /// <summary>测试缝（U-02）：触发后是否还有存活计时器。</summary>
+    internal static bool ExitTimerPendingForTest => _exitTimer is not null;
+
+    /// <summary>以 <c>--exit-after</c> 到点自动退出（无人值守取证）。重复调用幂等。</summary>
     public static void ScheduleExit()
     {
         if (ExitAfterSeconds <= 0) return;
-        var timer = new System.Timers.Timer(ExitAfterSeconds * 1000.0) { AutoReset = false };
-        timer.Elapsed += (_, _) =>
+        ScheduleExitCore(TimeSpan.FromSeconds(ExitAfterSeconds), ShutdownDesktopForExit);
+    }
+
+    /// <summary>计时器核心（U-02）：单实例、触发后先 Stop / Dispose 并清字段，再执行回调。</summary>
+    internal static void ScheduleExitCore(TimeSpan delay, Action onElapsed)
+    {
+        lock (ExitGate)
         {
-            try
+            if (_exitTimer is not null) return;
+            var timer = new System.Timers.Timer(Math.Max(1, delay.TotalMilliseconds)) { AutoReset = false };
+            _exitTimer = timer;
+            timer.Elapsed += (_, _) =>
             {
-                if (Avalonia.Application.Current?.ApplicationLifetime
-                    is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+                try
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => desktop.Shutdown());
+                    timer.Stop();
+                    timer.Dispose();
+                    lock (ExitGate)
+                    {
+                        if (ReferenceEquals(_exitTimer, timer)) _exitTimer = null;
+                    }
+                    onElapsed();
                 }
-            }
-            catch
+                catch
+                {
+                    // 关窗期竞态：退出失败不影响主流程。
+                }
+            };
+            timer.Start();
+        }
+    }
+
+    /// <summary>测试缝（U-02）：释放计时器并清字段。</summary>
+    internal static void ResetExitTimerForTest()
+    {
+        lock (ExitGate)
+        {
+            _exitTimer?.Stop();
+            _exitTimer?.Dispose();
+            _exitTimer = null;
+        }
+    }
+
+    private static void ShutdownDesktopForExit()
+    {
+        try
+        {
+            if (Avalonia.Application.Current?.ApplicationLifetime
+                is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
             {
-                // 关窗期竞态：退出失败不影响主流程。
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => desktop.Shutdown());
             }
-        };
-        timer.Start();
+        }
+        catch
+        {
+            // 关窗期竞态：退出失败不影响主流程。
+        }
     }
 
     /// <summary>当前构建的 TFM 目录名（如 <c>net10.0</c>）：仓库内回退路径按它拼，避免升级后找不到 MockAgent。</summary>

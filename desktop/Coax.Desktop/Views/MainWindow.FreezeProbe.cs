@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia.Threading;
 using Coax.Desktop.Services;
 using Coax.Desktop.ViewModels;
@@ -156,3 +157,4 @@ public partial class MainWindow
         WriteProbe(dir, "64-freeze.probe.txt", lines);
     }
 }
+#endif

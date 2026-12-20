@@ -148,6 +148,9 @@ public sealed class B3_8UiRefactorTests
         Assert.Contains("[\"提示词 / 脚本\", \"启停主作业\"]", autoVm);
         Assert.Contains("[\"定时\", \"主回合后\"]", autoVm);
         Assert.Contains("DraftName = \"主回合推飞书\"", autoVm);
+        var automation = Read("desktop", "Coax.Desktop", "Services", "AutomationService.cs");
+        Assert.Contains("@all 只支持主回合触发", automation);
+        Assert.DoesNotContain("Primary 触发", automation);
     }
 
     [Fact]

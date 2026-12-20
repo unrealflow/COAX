@@ -18,7 +18,17 @@ public sealed class QuickOpenService
     private static readonly List<WorkspaceIndex> BuiltOrder = [];
     private static readonly JsonObject Persisted;
     private static bool _persistDirty;
-    private static readonly Timer PersistTimer = new(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
+    private static bool _shutdown;
+    private static Timer PersistTimer = new(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
+
+    /// <summary>测试缝：实际执行写盘的次数（Shutdown 幂等 / 停用后排程不再落盘的证据）。</summary>
+    internal static int FlushCountForTest;
+
+    /// <summary>测试缝：是否已进入退出收尾。</summary>
+    internal static bool ShutdownForTest => _shutdown;
+
+    /// <summary>测试缝：是否还有待写盘的脏标记（收尾后 Touch 不再排程写盘的确定性证据）。</summary>
+    internal static bool PersistDirtyForTest => _persistDirty;
 
     /// <summary>单个工作区最多扫这么多文件；再大的仓库（UE 源码）用最近文件 + 前缀匹配仍然可用。</summary>
     private const int MaxFiles = 120_000;
@@ -567,6 +577,7 @@ public sealed class QuickOpenService
     {
         lock (Gate)
         {
+            if (_shutdown) return;
             var workspaces = Persisted["workspaces"] as JsonObject ?? new JsonObject();
             Persisted["workspaces"] = workspaces;
             var array = new JsonArray();
@@ -587,6 +598,7 @@ public sealed class QuickOpenService
         {
             if (!_persistDirty) return;
             _persistDirty = false;
+            FlushCountForTest++;
             try
             {
                 var path = Path.Combine(SharedConfig.Home, "quick-open.json");
@@ -596,6 +608,34 @@ public sealed class QuickOpenService
             {
                 StartTrace.Mark($"quickopen.persist.fail {ex.GetType().Name}");
             }
+        }
+    }
+
+    /// <summary>
+    /// C-13：进程退出前收尾（幂等）：把待写盘内容落盘一次并释放静态持久化计时器；
+    /// 收尾之后 <see cref="Touch"/> 只更新内存最近列表，不再排程写盘。
+    /// </summary>
+    public static void Shutdown()
+    {
+        lock (Gate)
+        {
+            if (_shutdown) return;
+            _shutdown = true;
+            FlushPersist();
+            PersistTimer.Dispose();
+        }
+    }
+
+    /// <summary>测试缝：恢复未收尾状态并重建持久化计时器（仅测试用，避免静态状态串扰）。</summary>
+    internal static void ResetForTest()
+    {
+        lock (Gate)
+        {
+            PersistTimer.Dispose();
+            PersistTimer = new Timer(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
+            _shutdown = false;
+            _persistDirty = false;
+            FlushCountForTest = 0;
         }
     }
 }

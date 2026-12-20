@@ -1,57 +1,66 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
 
 public partial class QuickOpenView : UserControl
 {
-    private QuickOpenViewModel? _vm;
+    private readonly QuickOpenSubscriptions _subscriptions;
 
     public QuickOpenView()
     {
         InitializeComponent();
-        DataContextChanged += (_, _) => Attach(DataContext as QuickOpenViewModel);
-        Loaded += (_, _) => FocusSearch();
+        _subscriptions = new QuickOpenSubscriptions(OnVmPropertyChanged, OnResultsChanged);
+        Loaded += OnLoaded;
     }
 
-    private void Attach(QuickOpenViewModel? vm)
+    private QuickOpenViewModel? Vm => _subscriptions.Current;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        if (ReferenceEquals(vm, _vm)) return;
-        if (_vm is not null)
-        {
-            _vm.PropertyChanged -= OnVmPropertyChanged;
-            _vm.Results.CollectionChanged -= OnResultsChanged;
-        }
-        _vm = vm;
-        if (_vm is not null)
-        {
-            _vm.PropertyChanged += OnVmPropertyChanged;
-            _vm.Results.CollectionChanged += OnResultsChanged;
-        }
+        base.OnAttachedToVisualTree(e);
+        // C-13：在树内才订阅 DataContextChanged，卸载时成对退订并摘掉 VM 订阅。
+        DataContextChanged -= OnDataContextChanged;
+        DataContextChanged += OnDataContextChanged;
+        _subscriptions.Attach(DataContext as QuickOpenViewModel);
     }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DataContextChanged -= OnDataContextChanged;
+        _subscriptions.Attach(null);
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnLoaded(object? sender, RoutedEventArgs e) => FocusSearch();
+
+    private void OnDataContextChanged(object? sender, EventArgs e)
+        => _subscriptions.Attach(DataContext as QuickOpenViewModel);
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(QuickOpenViewModel.IsOpen) && _vm?.IsOpen == true) FocusSearch();
+        if (e.PropertyName == nameof(QuickOpenViewModel.IsOpen) && Vm?.IsOpen == true) FocusSearch();
         // 键盘 ↑/↓ 只改 VM 索引：把选中行同步到列表，否则高亮停在旧行上。
-        if (e.PropertyName == nameof(QuickOpenViewModel.SelectedIndex) && _vm is not null)
+        if (e.PropertyName == nameof(QuickOpenViewModel.SelectedIndex) && Vm is { } vm)
         {
-            ResultsList.SelectedIndex = _vm.SelectedIndex;
+            ResultsList.SelectedIndex = vm.SelectedIndex;
         }
     }
 
     private void OnResultsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         // 结果集是整体重建的（Clear + Add）：只在 Reset 时补一次选中，避免每条 Add 都排一次。
-        if (_vm is null || e.Action != NotifyCollectionChangedAction.Reset) return;
+        if (Vm is null || e.Action != NotifyCollectionChangedAction.Reset) return;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_vm?.IsOpen == true) ResultsList.SelectedIndex = _vm.SelectedIndex;
+            if (Vm?.IsOpen == true) ResultsList.SelectedIndex = Vm.SelectedIndex;
         }, DispatcherPriority.Background);
     }
 
@@ -60,11 +69,46 @@ public partial class QuickOpenView : UserControl
         // 面板刚上屏时控件模板还没应用：排到布局之后再把焦点放进搜索框。
         Dispatcher.UIThread.Post(() =>
         {
-            if (_vm?.IsOpen != true) return;
+            if (Vm?.IsOpen != true) return;
             SearchBox.Focus();
             SearchBox.CaretIndex = SearchBox.Text?.Length ?? 0;
         }, DispatcherPriority.Input);
     }
 
-    private void OnResultsDoubleTapped(object? sender, TappedEventArgs e) => _vm?.CommitCommand.Execute(null);
+    private void OnResultsDoubleTapped(object? sender, TappedEventArgs e) => Vm?.CommitCommand.Execute(null);
+}
+
+/// <summary>
+/// C-13：<see cref="QuickOpenView"/> 对 VM 的订阅配对（PropertyChanged / Results.CollectionChanged）。
+/// 与控件生命周期解耦，方便单测覆盖卸载 / 重挂不双重订阅。
+/// </summary>
+internal sealed class QuickOpenSubscriptions
+{
+    private readonly PropertyChangedEventHandler _onPropertyChanged;
+    private readonly NotifyCollectionChangedEventHandler _onResultsChanged;
+
+    public QuickOpenSubscriptions(PropertyChangedEventHandler onPropertyChanged,
+        NotifyCollectionChangedEventHandler onResultsChanged)
+    {
+        _onPropertyChanged = onPropertyChanged;
+        _onResultsChanged = onResultsChanged;
+    }
+
+    public QuickOpenViewModel? Current { get; private set; }
+
+    public void Attach(QuickOpenViewModel? vm)
+    {
+        if (ReferenceEquals(vm, Current)) return;
+        if (Current is not null)
+        {
+            Current.PropertyChanged -= _onPropertyChanged;
+            Current.Results.CollectionChanged -= _onResultsChanged;
+        }
+        Current = vm;
+        if (Current is not null)
+        {
+            Current.PropertyChanged += _onPropertyChanged;
+            Current.Results.CollectionChanged += _onResultsChanged;
+        }
+    }
 }

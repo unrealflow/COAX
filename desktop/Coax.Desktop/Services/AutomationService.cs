@@ -582,7 +582,7 @@ public sealed class AutomationService : IAsyncDisposable
             }
             if (IsAllWorkspacesTarget(job.Workspace) && !job.IsTurn)
             {
-                RecordSkip(job, "@all 只支持 Primary 触发");
+                RecordSkip(job, "@all 只支持主回合触发");
                 continue;
             }
             if (IsGlobalTarget(job.Workspace))

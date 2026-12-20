@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -724,3 +725,4 @@ public partial class MainWindow
         return "failed";
     }
 }
+#endif

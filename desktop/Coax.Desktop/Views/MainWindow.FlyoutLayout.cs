@@ -318,8 +318,15 @@ public partial class MainWindow : Window
     /// <summary>双击工作区行：切过去（必要时）再起一个新 agent。</summary>
     private async void OnAgentLaunchRequested(string path)
     {
-        var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
-        vm?.StartNewAgent();
+        try
+        {
+            var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
+            vm?.StartNewAgent();
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("workspace.agent-launch", ex);
+        }
     }
 
     /// <summary>
@@ -345,29 +352,50 @@ public partial class MainWindow : Window
     /// <summary>点开别的工作区的 agent：切过去再按 LocalId 激活同一个会话。</summary>
     private async void OnAgentOpenRequested(string path, string localId)
     {
-        var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
-        vm?.ActivateAgent(localId);
+        try
+        {
+            var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
+            vm?.ActivateAgent(localId);
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("workspace.agent-open", ex);
+        }
     }
 
     /// <summary>关闭别的工作区的 agent：切过去再按 LocalId 关闭。</summary>
     private async void OnAgentCloseRequested(string path, string localId)
     {
-        var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
-        if (vm is not null) await vm.CloseAgentAsync(localId).ConfigureAwait(true);
+        try
+        {
+            var vm = await OpenWorkspaceInProcessAsync(path, null).ConfigureAwait(true);
+            if (vm is not null) await vm.CloseAgentAsync(localId).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("workspace.agent-close", ex);
+        }
     }
 
     /// <summary>跨工作区搜索命中：先切到目标工作区，再按 sessionId 载回该会话。</summary>
     private async void OnCrossWorkspaceSessionRequested(string workspacePath, string sessionId)
     {
-        if (_vm is null) return;
-        var full = WorkspaceLauncher.Normalize(workspacePath);
-        if (full is null) return;
-        if (string.Equals(full, _vm.Cwd, StringComparison.OrdinalIgnoreCase))
+        try
         {
-            await _vm.OpenSessionByIdAsync(sessionId).ConfigureAwait(true);
-            return;
+            if (_vm is null) return;
+            var full = WorkspaceLauncher.Normalize(workspacePath);
+            if (full is null) return;
+            if (string.Equals(full, _vm.Cwd, StringComparison.OrdinalIgnoreCase))
+            {
+                await _vm.OpenSessionByIdAsync(sessionId).ConfigureAwait(true);
+                return;
+            }
+            _ = OpenWorkspaceInProcessAsync(full, null, sessionId);
         }
-        _ = OpenWorkspaceInProcessAsync(full, null, sessionId);
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("workspace.cross-session", ex);
+        }
     }
 
     private async Task<MainWindowViewModel?> OpenWorkspaceInProcessAsync(
@@ -560,51 +588,58 @@ public partial class MainWindow : Window
 
     private async void OpenFileReference(string reference)
     {
-        // 方法里有 await：字段 _vm 在每个 await 之后都算「可能被改过」，先取本地快照。
-        if (_vm is not { } vm || reference.Length == 0) return;
-        var parsed = FileRefParser.TryParse(reference, out var fileRef)
-            ? fileRef
-            : new FileRef(reference.Trim(), null, null, null, reference.Trim());
-        var raw = parsed.Path;
-        if (raw.Length == 0) return;
+        try
+        {
+            // 方法里有 await：字段 _vm 在每个 await 之后都算「可能被改过」，先取本地快照。
+            if (_vm is not { } vm || reference.Length == 0) return;
+            var parsed = FileRefParser.TryParse(reference, out var fileRef)
+                ? fileRef
+                : new FileRef(reference.Trim(), null, null, null, reference.Trim());
+            var raw = parsed.Path;
+            if (raw.Length == 0) return;
 
-        var baseDir = vm.Cwd is { Length: > 0 } cwd ? cwd : Environment.CurrentDirectory;
-        string? path = null;
-        if (Path.IsPathRooted(raw))
-        {
-            if (File.Exists(raw)) path = raw;
-        }
-        else
-        {
-            try
+            var baseDir = vm.Cwd is { Length: > 0 } cwd ? cwd : Environment.CurrentDirectory;
+            string? path = null;
+            if (Path.IsPathRooted(raw))
             {
-                var candidate = Path.GetFullPath(Path.Combine(baseDir, raw));
-                if (File.Exists(candidate)) path = candidate;
+                if (File.Exists(raw)) path = raw;
             }
-            catch (Exception)
+            else
             {
-                // 非法路径交给回退搜索。
+                try
+                {
+                    var candidate = Path.GetFullPath(Path.Combine(baseDir, raw));
+                    if (File.Exists(candidate)) path = candidate;
+                }
+                catch (Exception)
+                {
+                    // 非法路径交给回退搜索。
+                }
             }
-        }
 
-        // 目录链接（[docs](docs/)）：侧栏文件树展开到该目录，不当成文件去打开。
-        // dsh 0.2.3-alpha.4 的同类修复；此前这类链接 100% 落到「找不到」。
-        if (path is null && vm.TryRevealDirectoryLink(
-                Path.IsPathRooted(raw) ? raw : SafeCombine(baseDir, raw)))
+            // 目录链接（[docs](docs/)）：侧栏文件树展开到该目录，不当成文件去打开。
+            // dsh 0.2.3-alpha.4 的同类修复；此前这类链接 100% 落到「找不到」。
+            if (path is null && vm.TryRevealDirectoryLink(
+                    Path.IsPathRooted(raw) ? raw : SafeCombine(baseDir, raw)))
+            {
+                return;
+            }
+
+            // 直接路径不存在：按工作区索引做「路径后缀 → 文件名」回退（对齐 ChatACP 的 Go to File）。
+            path ??= await QuickOpenService.ResolveAsync(baseDir, raw);
+            if (path is null)
+            {
+                vm.ShowToast($"找不到 {reference}");
+                return;
+            }
+
+            QuickOpenService.Touch(baseDir, path);
+            OpenFileIn(vm, path, parsed.StartLine, parsed.EndLine, parsed.Column);
+        }
+        catch (Exception ex)
         {
-            return;
+            UiEventHandler.Report("window.open-file-reference", ex);
         }
-
-        // 直接路径不存在：按工作区索引做「路径后缀 → 文件名」回退（对齐 ChatACP 的 Go to File）。
-        path ??= await QuickOpenService.ResolveAsync(baseDir, raw);
-        if (path is null)
-        {
-            vm.ShowToast($"找不到 {reference}");
-            return;
-        }
-
-        QuickOpenService.Touch(baseDir, path);
-        OpenFileIn(vm, path, parsed.StartLine, parsed.EndLine, parsed.Column);
     }
 
     /// <summary>
@@ -853,9 +888,15 @@ public partial class MainWindow : Window
     private void OnContextDonutPointerExited(object? sender, PointerEventArgs e)
     {
         _contextDonutHovered = false;
+        StopContextPanelTimer();
+        if (_vm is not null && !_vm.ContextPanelPinned) _vm.ContextPanelOpen = false;
+    }
+
+    /// <summary>C-13：停掉悬停延时计时器并清字段（指针移出 / 关窗共用）。</summary>
+    private void StopContextPanelTimer()
+    {
         _contextPanelTimer?.Stop();
         _contextPanelTimer = null;
-        if (_vm is not null && !_vm.ContextPanelPinned) _vm.ContextPanelOpen = false;
     }
 
     /// <summary>

@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup Condition="'$(CoaxProbe)' == 'true'">
+    <!-- U-01：探针 / 取证代码条件编译门控（默认关闭；build.ps1 -Probe 与 probe.ps1 影子构建启用）。 -->
+    <DefineConstants>$(DefineConstants);COAX_PROBE</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <RootNamespace>Coax.Desktop</RootNamespace>
@@ -77,6 +82,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.Acp\Coax.Acp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CoaxProbe)' != 'true'">
+    <!-- U-01：报告汇总器只在探针构建编入；ProbeSummaryTests 以链接源码复用同一实现，生产程序集不含探针类型。 -->
+    <Compile Remove="Services\ProbeSummary.cs" />
+    <!-- U-01：该探针文件内原始字符串含行首「##」，放进未激活 #if 区域会触发 CS1024，改由条件编译项排除。 -->
+    <Compile Remove="ViewModels\MainWindowViewModel.CardProbes.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -178,3 +179,4 @@ public partial class MainWindow
         WriteProbe(dir, "60-md-cards.probe.txt", lines);
     }
 }
+#endif

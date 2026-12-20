@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -4349,3 +4350,4 @@ string ComposerChildren(string shellName)
     }
 
 }
+#endif

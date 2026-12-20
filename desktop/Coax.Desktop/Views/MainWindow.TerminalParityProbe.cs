@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using System.Text;
 using Avalonia.Controls;
@@ -442,3 +443,4 @@ public partial class MainWindow
         => value.Length <= max ? value : value[..max] + "…";
 }
 
+#endif

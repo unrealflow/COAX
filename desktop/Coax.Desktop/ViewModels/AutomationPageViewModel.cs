@@ -140,9 +140,11 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     }
 
     private volatile bool _dirty;
+    private bool _disposed;
 
     private void MarkDirty()
     {
+        if (_disposed) return;
         _dirty = true;
         _ui.Post(() =>
         {
@@ -1005,6 +1007,16 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     {
         _refreshTimer.Stop();
         _dirty = false;
+    }
+
+    /// <summary>C-13：页面实例随窗口处理：退订静态共享表并释放刷新计时器（幂等）。</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        AutomationService.ChangedShared -= MarkDirty;
+        _refreshTimer.Stop();
+        _refreshTimer.Dispose();
     }
 
     [RelayCommand]

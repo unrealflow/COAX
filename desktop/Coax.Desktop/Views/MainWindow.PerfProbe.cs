@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
@@ -326,3 +327,4 @@ public partial class MainWindow
         return sorted[Math.Clamp(index, 0, sorted.Count - 1)];
     }
 }
+#endif

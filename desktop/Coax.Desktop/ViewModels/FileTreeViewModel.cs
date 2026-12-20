@@ -208,7 +208,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             if (!value && _gitDeferred)
             {
                 _gitDeferred = false;
-                RefreshGitStatusAsync();
+                _ = RefreshGitStatusAsync();
             }
         }
     }
@@ -286,43 +286,51 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
 
     private async void ApplyFilter()
     {
-        var query = (Filter ?? "").Trim();
-        var generation = ++_filterGeneration;
-        if (query.Length == 0)
-        {
-            Filtering = false;
-            RebuildVisible();
-            return;
-        }
-
-        Filtering = true;
-        var root = _root;
-        List<(string Path, string Rel)> hits;
         try
         {
-            hits = await Task.Run(() => SearchFiles(root, query)).ConfigureAwait(true);
-        }
-        catch (Exception)
-        {
-            hits = [];
-        }
-        if (generation != _filterGeneration) return;
+            var query = (Filter ?? "").Trim();
+            var generation = ++_filterGeneration;
+            if (query.Length == 0)
+            {
+                Filtering = false;
+                RebuildVisible();
+                return;
+            }
 
-        Rows.Clear();
-        foreach (var (path, rel) in hits)
-        {
-            var node = new FileTreeNode(Path.GetFileName(path), path, false, 0) { RelPath = rel, Owner = this };
-            node.Parent = null;
-            Rows.Add(node);
+            Filtering = true;
+            var root = _root;
+            List<(string Path, string Rel)> hits;
+            try
+            {
+                hits = await Task.Run(() => SearchFiles(root, query)).ConfigureAwait(true);
+            }
+            catch (Exception)
+            {
+                hits = [];
+            }
+            if (generation != _filterGeneration) return;
+
+            Rows.Clear();
+            foreach (var (path, rel) in hits)
+            {
+                var node = new FileTreeNode(Path.GetFileName(path), path, false, 0) { RelPath = rel, Owner = this };
+                node.Parent = null;
+                Rows.Add(node);
+            }
+            // 筛选结果是全新的节点：把最近一次 git 结果补上，否则筛选视图里所有行都没有装饰。
+            ApplyGitStatus(_gitStatus);
+            // 还没读过 git（首次就输入筛选）：补一次后台读取，结果回来会落到当前这批命中行上。
+            if (_gitStatus.Count == 0) _ = RefreshGitStatusAsync();
+            Crumbs.Clear();
+            SelectedNode = null;
+            Loaded = true;
+            StatusLine = hits.Count == 0 ? $"无匹配：{query}" : $"筛选 {hits.Count} 个文件（{query}）";
         }
-        // 筛选结果是全新的节点：把最近一次 git 结果补上，否则筛选视图里所有行都没有装饰。
-        ApplyGitStatus(_gitStatus);
-        // 还没读过 git（首次就输入筛选）：补一次后台读取，结果回来会落到当前这批命中行上。
-        if (_gitStatus.Count == 0) RefreshGitStatusAsync();
-        Crumbs.Clear();
-        SelectedNode = null;
-        Loaded = true;
-        StatusLine = hits.Count == 0 ? $"无匹配：{query}" : $"筛选 {hits.Count} 个文件（{query}）";
+        catch (Exception ex)
+        {
+            Filtering = false;
+            UiEventHandler.Report("filetree.filter", ex);
+        }
     }
 
     /// <summary>按相对路径包含匹配文件；扫描全部目录，命中数设上限。</summary>
@@ -428,7 +436,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         Expand(rootNode);
         StatusLine = Path.GetFullPath(_root);
         Loaded = true;
-        RefreshGitStatusAsync();
+        _ = RefreshGitStatusAsync();
         UpdateCrumbs();
         if (Filter.Length > 0) ApplyFilter();
     }
@@ -436,8 +444,9 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     /// <summary>
     /// git status 移出 UI 线程：<see cref="GitStatusService.Read"/> 最多等 4 秒，
     /// 在 UI 线程上跑会卡住整窗（打开文件面板时的顿挫来源之一）。带代数号丢弃过期结果。
+    /// U-04：非事件处理器改为返回 <see cref="Task"/>，异常在内部观察并记录。
     /// </summary>
-    public async void RefreshGitStatusAsync()
+    public async Task RefreshGitStatusAsync()
     {
         if (_frozen)
         {
@@ -446,9 +455,16 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
         var generation = ++_gitGeneration;
         var root = _root;
-        var map = await Task.Run(() => GitStatusService.Read(root)).ConfigureAwait(true);
-        if (generation != _gitGeneration) return;
-        ApplyGitStatus(map);
+        try
+        {
+            var map = await Task.Run(() => GitStatusService.Read(root)).ConfigureAwait(true);
+            if (generation != _gitGeneration) return;
+            ApplyGitStatus(map);
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("filetree.git-status", ex);
+        }
     }
 
     private int _gitGeneration;
@@ -511,6 +527,10 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             RebuildVisible();
             // 懒加载出来的子行还没见过 status：复用最近一次结果补装饰（展开大目录不必再跑一次 git）。
             ApplyGitStatus(_gitStatus);
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("filetree.expand", ex);
         }
         finally
         {
@@ -832,7 +852,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         LoadChildren(parent);
         parent.ChildrenLoaded = true;
         RebuildVisible();
-        RefreshGitStatusAsync();
+        _ = RefreshGitStatusAsync();
     }
 
     /// <summary>删除到回收站（shell32 SHFileOperation FOF_ALLOWUNDO），不做撕參式硬删。</summary>

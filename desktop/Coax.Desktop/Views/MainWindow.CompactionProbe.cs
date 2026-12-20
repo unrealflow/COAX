@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.IO;
 using System.Linq;
@@ -515,3 +516,4 @@ public partial class MainWindow
         return double.TryParse(slice, out var value) ? value : null;
     }
 }
+#endif

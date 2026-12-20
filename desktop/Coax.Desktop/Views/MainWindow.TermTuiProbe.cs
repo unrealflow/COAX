@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -251,3 +252,4 @@ public partial class MainWindow
         return field?.GetValue(row) is double value ? value : 0;
     }
 }
+#endif

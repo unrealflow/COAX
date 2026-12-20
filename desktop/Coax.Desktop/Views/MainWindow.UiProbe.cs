@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -926,3 +927,4 @@ public partial class MainWindow
         public Task<string?> GetTextAsync() => Task.FromResult<string?>(null);
     }
 }
+#endif

@@ -169,6 +169,9 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _memoryReadoutTimer.Stop();
+            _anchorTimer?.Stop();
+            _memSoakTimer?.Stop();
+            StopContextPanelTimer();
             AvaloniaClipboardService.Shared.RootProvider = null;
             AvaloniaWindowService.Shared.Detach(this);
             UiActionRouter.Detach(this);
@@ -350,7 +353,9 @@ public partial class MainWindow : Window
                     sized.Resources["CoaxOverlayMaxW"] = cap;
             }
         };
-        Opened += async (_, _) => await CaptureEvidenceAsync();
+#if COAX_PROBE
+        Opened += (_, _) => UiEventHandler.Fire(CaptureEvidenceAsync, "window.opened.evidence");
+#endif
         // 「窗口出现」与「首帧渲染完成」分开计时：Opened 早于第一轮布局。
         LayoutUpdated += (_, _) =>
         {
@@ -751,6 +756,7 @@ public partial class MainWindow : Window
             _vm?.NoteUi("打开工作区失败：" + error);
     }
 
+    #if COAX_PROBE
     /// <summary>取证模式的 UI 线程间隔采样（§5 帧延迟实测）。</summary>
     private readonly List<double> _frameGaps = [];
 
@@ -768,6 +774,7 @@ public partial class MainWindow : Window
     private long _lastFrameStamp;
     /// <summary>同一段采样的旧刻度（TickCount64）：与 round-01…04 的历史读数同口径，用于对照。</summary>
     private long _lastFrameTick;
+    #endif
 
     /// <summary>左栏底部内存读数（专用字节口径，5 s 一拍；展示文案不提口径）。</summary>
     private void UpdateMemoryReadout()

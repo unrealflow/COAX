@@ -32,7 +32,11 @@ public partial class MainWindowViewModel
     internal void StartSuperDispatchQueue()
     {
         if (_superDispatchQueue is not null) return;
+#if COAX_PROBE
         var store = _superStore ??= SuperagentProbeInjection.CreateStore();
+#else
+        var store = _superStore ??= new SuperagentStore();
+#endif
         _superDispatchQueue = new SuperagentDispatchQueue(store.Root,
             log: line => AddLog(line, "automation"),
             onDrop: (item, reason) => AutomationService.ReportSuperSkip(item.JobId, reason));

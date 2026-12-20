@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -143,3 +144,4 @@ internal sealed class SuperagentProbeChatClient : IChatClient
         _disposed = true;
     }
 }
+#endif

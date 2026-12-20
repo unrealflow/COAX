@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -184,3 +185,4 @@ public partial class MainWindow
     private static void Check(System.Text.StringBuilder sb, string tag, bool ok, string detail) =>
         sb.AppendLine($"[{tag}] {(ok ? "PASS" : "FAIL")} {detail}");
 }
+#endif

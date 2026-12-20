@@ -319,7 +319,7 @@ public sealed class SuperagentCapabilityTests : IDisposable
             AutomationService.AllWorkspacesTarget);
         Assert.Null(cronToAll);
         Assert.Equal("AUTOMATION_BAD_ARGS", cronError);
-        Assert.Contains("@all 只支持 Primary 回合触发", message);
+        Assert.Contains("@all 只支持主回合触发", message);
 
         // turn 作业改到 @super：同样不匹配。
         var (turnToSuper, superError, _) = SuperagentAutomationCapability.Merge(turnJob,

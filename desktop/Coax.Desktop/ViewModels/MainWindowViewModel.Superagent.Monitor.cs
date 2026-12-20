@@ -27,7 +27,11 @@ public partial class MainWindowViewModel
     {
         if (_monitorStarted) return;
         _monitorStarted = true;
+#if COAX_PROBE
         _superStore ??= SuperagentProbeInjection.CreateStore();
+#else
+        _superStore ??= new SuperagentStore();
+#endif
 
         AttachDispatchTracker(ReportWindow());
         _reportWriter = new SuperagentReportWriter();

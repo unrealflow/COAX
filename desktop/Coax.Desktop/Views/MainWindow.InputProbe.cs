@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -101,3 +102,4 @@ public partial class MainWindow
         Add("RESULT: " + (text.Contains(mark, StringComparison.Ordinal) ? "PASS" : "FAIL"));
     }
 }
+#endif

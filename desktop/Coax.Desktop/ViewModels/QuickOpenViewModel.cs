@@ -19,6 +19,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
     private readonly IUiTimer _debounce;
     private int _version;
     private string _lastQuery = "\u0000";
+    private bool _disposed;
 
     public QuickOpenViewModel(Func<string> root, Action<string> open,
         IUiDispatcher? ui = null, IUiScheduler? scheduler = null)
@@ -57,6 +58,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
 
     partial void OnQueryChanged(string value)
     {
+        if (_disposed) return;
         SelectedIndex = 0;
         _debounce.Stop();
         _debounce.Start();
@@ -78,7 +80,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         var root = _root();
         QuickOpenService.EnsureBuilt(root, () => _ui.Post(() =>
         {
-            if (!IsOpen) return;
+            if (_disposed || !IsOpen) return;
             Loading = false;
             Refresh(cancelDebounce: true);
         }));
@@ -144,7 +146,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
 
     private void Apply(IReadOnlyList<QuickOpenHit> hits, int version)
     {
-        if (version != _version || !IsOpen) return;
+        if (_disposed || version != _version || !IsOpen) return;
         // Results.Clear() 会让 ListBox 把 SelectedIndex 双向写回 -1；先记住再恢复，
         // 否则每次查询刷新后高亮都会消失。
         var keep = SelectedIndex;
@@ -160,5 +162,15 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         OnPropertyChanged(nameof(HasResults));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(SelectedItem));
+    }
+
+    /// <summary>C-13：视图模型随窗口关闭释放（停掉去抖计时器，阻断在途回调，幂等）。</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _version++;
+        _debounce.Stop();
+        _debounce.Dispose();
     }
 }

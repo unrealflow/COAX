@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -157,3 +158,4 @@ public partial class MainWindow
         WriteProbe(dir, "90-state-tokens.probe.txt", lines);
     }
 }
+#endif

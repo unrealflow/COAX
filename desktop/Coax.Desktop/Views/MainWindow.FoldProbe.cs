@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Text;
 using System.Text.Json.Nodes;
 using Avalonia;
@@ -4266,3 +4267,4 @@ public partial class MainWindow
         await Task.Delay(400);
     }
 }
+#endif

@@ -116,7 +116,7 @@ internal static class SuperagentAutomationCapability
         if (AutomationService.IsControlTarget(nextWorkspace))
             return (null, "AUTOMATION_BAD_ARGS", "@control 是内部目标，不能把作业改到该工作区");
         if (AutomationService.IsAllWorkspacesTarget(nextWorkspace) && trigger != "turn")
-            return (null, "AUTOMATION_BAD_ARGS", "@all 只支持 Primary 回合触发（cron 跨工作区请用 @super）");
+            return (null, "AUTOMATION_BAD_ARGS", "@all 只支持主回合触发（cron 跨工作区请用 @super）");
         if (AutomationService.IsSuperTarget(nextWorkspace) && trigger != "cron")
             return (null, "AUTOMATION_BAD_ARGS", "@super 只支持定时触发");
         if (job.Action is not null && trigger != "cron")

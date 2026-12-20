@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
@@ -1291,3 +1292,4 @@ public partial class MainWindow
         await Task.Delay(400);
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using Avalonia.Threading;
 using Coax.Desktop.ViewModels;
@@ -130,3 +131,4 @@ public partial class MainWindow
         return ((lastChange - start) * 1000.0 / Stopwatch.Frequency, false);
     }
 }
+#endif

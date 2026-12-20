@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace Coax.Spike;
 
@@ -17,7 +18,7 @@ public static class TerminalControlParityScenario
         if (exe is null)
         {
             Console.WriteLine("desktop exe : <not found>");
-            failures.Add("terminal-control-parity: Coax.Desktop.exe not found; build the desktop project first");
+            failures.Add("terminal-control-parity: probe build of Coax.Desktop.exe not found; run pwsh -File scripts/agent/probe.ps1 build first");
             return;
         }
 
@@ -81,12 +82,26 @@ public static class TerminalControlParityScenario
     private static string? FindDesktopExe()
     {
         var baseDir = AppContext.BaseDirectory;
-        var candidates = new[]
+        var candidates = new List<string>();
+        // U-01：取证链路只在 COAX_PROBE 构建内，优先取 probe.ps1 build 产出的探针影子产物。
+        for (var dir = new DirectoryInfo(baseDir); dir is not null; dir = dir.Parent)
         {
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "Coax.Desktop", "bin", "Release", "net10.0", "Coax.Desktop.exe")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "Coax.Desktop", "bin", "Debug", "net10.0", "Coax.Desktop.exe")),
-            Path.Combine(baseDir, "Coax.Desktop.exe"),
-        };
-        return candidates.FirstOrDefault(File.Exists);
+            if (!File.Exists(Path.Combine(dir.FullName, "desktop", "Coax.Desktop", "Coax.Desktop.csproj"))) continue;
+            candidates.Add(Path.Combine(dir.FullName, "artifacts", "probe", "bin", "Coax.Desktop.exe"));
+            break;
+        }
+        candidates.Add(Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "Coax.Desktop", "bin", "Release", "net10.0", "Coax.Desktop.exe")));
+        candidates.Add(Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "Coax.Desktop", "bin", "Debug", "net10.0", "Coax.Desktop.exe")));
+        candidates.Add(Path.Combine(baseDir, "Coax.Desktop.exe"));
+        return candidates.FirstOrDefault(path => File.Exists(path) && IsProbeBuild(path));
+    }
+
+    /// <summary>与 run.ps1 同口径：ProbeBuildMarker 只在 -Probe（COAX_PROBE）构建的 Coax.Desktop.dll 里编译。</summary>
+    private static bool IsProbeBuild(string exePath)
+    {
+        var dll = Path.ChangeExtension(exePath, ".dll");
+        if (!File.Exists(dll)) return false;
+        var text = Encoding.UTF8.GetString(File.ReadAllBytes(dll));
+        return text.Contains("ProbeBuildMarker", StringComparison.Ordinal);
     }
 }

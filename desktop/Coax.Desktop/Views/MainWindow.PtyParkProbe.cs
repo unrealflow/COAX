@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using Avalonia.Threading;
 using Coax.Desktop.Services;
@@ -202,3 +203,4 @@ public partial class MainWindow
         return false;
     }
 }
+#endif

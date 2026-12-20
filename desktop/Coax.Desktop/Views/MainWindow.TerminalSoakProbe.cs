@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using Avalonia.Threading;
 using Coax.Desktop.ViewModels;
@@ -124,3 +125,4 @@ public partial class MainWindow
         WriteProbe(dir, TerminalSoakFile, lines);
     }
 }
+#endif

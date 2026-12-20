@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using System.Text;
 using Avalonia;
@@ -308,3 +309,4 @@ public partial class MainWindow
     private static void Git(string root, params string[] args) =>
         SourceControlService.RunResult(root, args, 8000);
 }
+#endif

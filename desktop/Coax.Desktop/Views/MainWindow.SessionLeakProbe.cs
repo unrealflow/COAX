@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -433,3 +434,4 @@ public partial class MainWindow
         Directory.Delete(full, recursive: true);
     }
 }
+#endif

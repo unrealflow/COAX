@@ -323,7 +323,7 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
         Assert.True(all["ok"]!.GetValue<bool>());
         Assert.Equal(AutomationService.AllWorkspacesTarget, all["data"]!["workspace"]!.GetValue<string>());
 
-        // @super 只支持定时触发；@all 只支持 Primary 回合触发。
+        // @super 只支持定时触发；@all 只支持主回合触发。
         var turn = Parse(await _tools.CreateAutomationAsync(AutomationService.SuperTarget, "全部巡检", "汇总", "turn"));
         Assert.Equal("AUTOMATION_BAD_ARGS", turn["error"]!.GetValue<string>());
     }

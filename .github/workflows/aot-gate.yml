@@ -43,7 +43,8 @@ jobs:
           # 场景名必须与 Coax.Spike 的分派一致：未知名字会让 Spike 直接失败，
           # 不再静默返回 PASS（2026-12-16 移除了早已删除的 archive）。
           # 只跑离线场景：不读真实 grok、不消耗模型额度。
-          # terminal-control-parity 需要本地 IL 版 Coax.Desktop.exe 与可见桌面（拉窗口做控件验收），
+          # terminal-control-parity 需要本地探针构建（pwsh -File scripts/agent/probe.ps1 build 产出
+          # artifacts/probe/bin/Coax.Desktop.exe）与可见桌面（拉窗口做控件验收），
           # 这个 job 只发布 AOT 产物，跑不了该场景；它仍按 AGENT §7 在本地/推送前手工执行。
           foreach ($scenario in @(
             'fold', 'pressure', 'vm', 'palette', 'journal',

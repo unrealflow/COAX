@@ -94,7 +94,7 @@ function Write-SummaryHint {
 
 switch ($Command) {
     'build' {
-        $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true }
+        $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true; Probe = $true }
         if ($Force) { $buildArgs.Force = $true }
         & (Join-Path $repo 'build.ps1') @buildArgs
         exit $LASTEXITCODE
@@ -104,7 +104,7 @@ switch ($Command) {
         if ($Scenario -eq 'all') {
             # 全量探针：逐个场景跑同一套断言，汇总成一份 probe.json（total>0 才算有效证据）。
             if (-not $NoBuild) {
-                & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate
+                & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
                 if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
             }
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -171,7 +171,7 @@ switch ($Command) {
         }
         $spec = $scenarios[$Scenario]
         if (-not $NoBuild) {
-            & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate
+            & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
         }
 

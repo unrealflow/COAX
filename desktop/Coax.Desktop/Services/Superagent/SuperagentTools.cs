@@ -191,8 +191,8 @@ public sealed class SuperagentTools
                 "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
             AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",
                 "新建自动化作业（默认 enabled=true、channels=[] 即不推送；传 \"*\" / \"@all\" 表示全部启用渠道）。scheduleKind=cron 时 cron 必填 " +
-                "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示 Primary 回合后触发。" +
-                "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的 Primary 回合，仅 turn）；" +
+                "（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示主回合后触发。" +
+                "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的主回合，仅 turn）；" +
                 "channels 指定飞书渠道名；script 是脚本路径（@all 作业必须是绝对路径），input=none/primaryOutput，" +
                 "task 与 script 至少一项即可省掉 prompt。" +
                 "action=jobToggle 时创建「启停主作业」作业：targetJobId 指定 @all turn 作业，targetEnabled=true 到点打开、false 到点关闭。"),
@@ -790,7 +790,7 @@ public sealed class SuperagentTools
                 && j.IsTurn && AutomationService.IsAllWorkspacesTarget(j.Workspace));
             if (target is null)
                 return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS",
-                    "targetJobId 必须指向一个 @all 的 Primary 作业");
+                    "targetJobId 必须指向一个 @all 的主作业");
             var toggleId = AutomationId(cleanName);
             var toggleAction = new CronJobAction(CronJobAction.JobToggle, target.Id, targetEnabled ?? true);
             var writtenToggle = await host.Ui.InvokeAsync(
@@ -827,7 +827,7 @@ public sealed class SuperagentTools
         if (AutomationService.IsAllWorkspacesTarget(workspace))
         {
             if (kind != "turn")
-                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@all 只支持 Primary 回合触发");
+                return SuperagentOutcome.Fail("AUTOMATION_BAD_ARGS", "@all 只支持主回合触发");
             path = AutomationService.AllWorkspacesTarget;
         }
         else if (AutomationService.IsSuperTarget(workspace))

@@ -632,10 +632,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
         StartTrace.Mark("vm.wiring.done");
         // 主题是进程级对象：它变化时要转成这个 VM 的绑定通知（XAML 绑的是 VM 上的转发属性）。
-        Theme.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is { } name) OnPropertyChanged(name);
-        };
+        Theme.PropertyChanged += OnThemePropertyChanged;
         ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"));
         StartTrace.Mark($"vm.theme.done {ctorClock.Elapsed.TotalMilliseconds:0.0}");
         LoadFonts();
@@ -645,11 +642,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         LoadComputerUse();
         // agent 终端条带：注册表是窗口级单例，条目变化只刷新窗口级计数 / 摘要（订阅在 Workbench 里）。
         // 自动化任务数（左栏角标）随共享表变化；回调可能来自调度线程，统一回 UI。
-        AutomationService.ChangedShared += () => Post(() =>
-        {
-            RefreshAutomationBadge();
-            if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
-        });
+        AutomationService.ChangedShared += OnAutomationSharedChanged;
         RefreshAutomationBadge();
         TerminalSnapshotEnabled = _agentsConfig.GetBool("terminal", "snapshot") ?? true;
         ShellIntegrationEnabled = _agentsConfig.GetBool("terminal", "history") ?? false;
@@ -2046,6 +2039,33 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public void StopAgentRunPage() => Workbench.StopAgentRunPage();
 
+    /// <summary>C-13：主题共享对象的变更转发（具名处理器，关窗时可按同一引用退订）。</summary>
+    private void OnThemePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is { } name) OnPropertyChanged(name);
+    }
+
+    /// <summary>C-13：共享自动化表变更（具名处理器，关窗时可按同一引用退订）。</summary>
+    private void OnAutomationSharedChanged()
+    {
+        Post(() =>
+        {
+            RefreshAutomationBadge();
+            if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
+        });
+    }
+
+    /// <summary>
+    /// C-13：关窗收尾时退订静态事件并释放页面级的静态订阅，避免共享事件表留住整个窗口视图模型。
+    /// </summary>
+    public void DetachSharedEvents()
+    {
+        Theme.PropertyChanged -= OnThemePropertyChanged;
+        AutomationService.ChangedShared -= OnAutomationSharedChanged;
+        AutomationPage?.Dispose();
+        QuickOpen?.Dispose();
+    }
+
     public void CaptureTerminalRestore() => Workbench.CaptureTerminalRestore();
 
     public void RenameTerminalTab(string? id, string title) => Workbench.RenameTerminalTab(id, title);
@@ -2340,7 +2360,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         var visible = ShowFilesPanel;
         if (visible && !_filesPanelVisible && _state.FileTreeIfConstructed is { Loaded: true } tree)
-            tree.RefreshGitStatusAsync();
+            _ = tree.RefreshGitStatusAsync();
         _filesPanelVisible = visible;
     }
 

@@ -41,7 +41,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 `SKIP unchanged variant=…` 直接返回 0（实测 0.9 s 对 3.9 s）；要强制重编加 `-Force`。
 `run.ps1` 发现 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的 `.cs`/`.axaml` 比所用产物新时自动调用
 `build.ps1`；默认后台启动并打印 `STARTED pid=…`，加 `-Wait` 前台等待且退出码即应用退出码。
-`run.ps1 -Shot <dir> -ShotExit -Wait` 末行给出取证判据 `SHOT <dir>  png=36  err-bytes=0`（配合 `exit=0`）。
+`run.ps1 -Shot <dir> -ShotExit -Wait` 末行给出取证读数 `SHOT <dir>  png=…  err-bytes=…`（判据为 `exit=0` 与 `err-bytes=0`，png 张数仅打印；探针构建 2026-12-20 实测 `png=115`）。`-Shot` 会自动以探针构建（`-Probe`，未显式给 `-OutDir` 时产物落 `artifacts\probe\bin`）运行取证链路；`-NoBuild` 或显式 `-OutDir` 时所用产物须已是探针构建，否则以 `SHOT-NEEDS-PROBE` 退出码 2 快速失败（生产构建收到 `--shot*` 同样快速失败）。
 
 ## 构建与验证
 

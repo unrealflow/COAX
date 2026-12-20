@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -181,3 +182,4 @@ public partial class MainWindow
                $"contrast={ratio:0.00}:1";
     }
 }
+#endif

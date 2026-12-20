@@ -732,17 +732,28 @@ public partial class LegacyTerminalPanel : UserControl
 
     // ───────────────────────── 复制 / 粘贴 / 搜索 ─────────────────────────
 
-    private async void OnCopySelection(object? sender, RoutedEventArgs e) => await CopySelectionAsync();
+    private async void OnCopySelection(object? sender, RoutedEventArgs e)
+    {
+        try { await CopySelectionAsync(); }
+        catch (Exception ex) { UiEventHandler.Report("terminal.legacy.copy", ex); }
+    }
 
     /// <summary>复制为 HTML（R2）：保留分段前景色；失败时退回纯文本。</summary>
     private async void OnCopyHtml(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null) return;
-        var html = _vm.SelectedHtml();
-        var plain = _vm.HasSelection ? _vm.SelectedText : _vm.PlainText;
-        if (html.Length == 0 || HtmlClipboard.TrySet(html, plain)) return;
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is not null && plain.Length > 0) await clipboard.SetTextAsync(plain);
+        try
+        {
+            if (_vm is null) return;
+            var html = _vm.SelectedHtml();
+            var plain = _vm.HasSelection ? _vm.SelectedText : _vm.PlainText;
+            if (html.Length == 0 || HtmlClipboard.TrySet(html, plain)) return;
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is not null && plain.Length > 0) await clipboard.SetTextAsync(plain);
+        }
+        catch (Exception ex)
+        {
+            UiEventHandler.Report("terminal.legacy.copy-html", ex);
+        }
     }
 
     /// <summary>有选中复制选中行，否则复制全文（含回滚历史）。</summary>
@@ -754,7 +765,11 @@ public partial class LegacyTerminalPanel : UserControl
         if (!string.IsNullOrEmpty(text)) await clipboard.SetTextAsync(text);
     }
 
-    private async void OnPasteMenu(object? sender, RoutedEventArgs e) => await PasteClipboardAsync();
+    private async void OnPasteMenu(object? sender, RoutedEventArgs e)
+    {
+        try { await PasteClipboardAsync(); }
+        catch (Exception ex) { UiEventHandler.Report("terminal.legacy.paste", ex); }
+    }
 
     private void OnSelectAllMenu(object? sender, RoutedEventArgs e) => _vm?.SelectAll();
 

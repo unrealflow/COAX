@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Diagnostics;
 using System.Text;
 using Avalonia.Threading;
@@ -339,3 +340,4 @@ public partial class MainWindow
         }
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -278,3 +279,4 @@ public partial class MainWindow
         }
     }
 }
+#endif

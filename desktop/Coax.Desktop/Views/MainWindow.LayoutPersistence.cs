@@ -31,6 +31,24 @@ namespace Coax.Desktop.Views;
 public partial class MainWindow : Window
 {
     /// <summary>
+    /// 列几何的宿主：持有 ChatSplitter 的那个栅格。拖动改的是它的列，写回与采纳也必须落在它上面，
+    /// 否则「拖动只改一份列定义、读回却读另一份」会让宽度在松手时弹回旧值。
+    /// </summary>
+    private Grid? LayoutGrid()
+        => this.FindControl<GridSplitter>("ChatSplitter")?.Parent as Grid
+           ?? this.FindControl<Grid>("AppShell");
+
+    /// <summary>列宽快照（诊断用）：<c>[sidebar,center,splitter,details]</c> 的实际像素宽。</summary>
+    private string LayoutColumnsText()
+    {
+        if (LayoutGrid() is not { } root || root.ColumnDefinitions.Count < 4) return "cols=<none>";
+        var c = root.ColumnDefinitions;
+        return $"cols=[{c[0].ActualWidth:0.#},{c[1].ActualWidth:0.#}," +
+               $"{c[2].ActualWidth:0.#},{c[3].ActualWidth:0.#}] " +
+               $"win={ClientSize.Width:0.#} eff={_effectiveDetailsWidth:0.#} applied={_appliedDetailsWidth:0.#}";
+    }
+
+    /// <summary>
     /// 布局稳定后的兜底：窗口宽度没变而 details 列宽变了，只可能是拖动中缝的结果。
     /// 此时把列上的实际宽度采纳为偏好，下一次切页签重算列宽才不会把它拨回旧值。
     /// 窗口缩放导致的收窄不采纳（那只是显示让位，偏好保留）。
@@ -1162,7 +1180,9 @@ public partial class MainWindow : Window
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+#if COAX_PROBE
         ProbeKeyEvent(e);
+#endif
         if (_vm is null)
         {
             // S0：VM 还没接管时输入卡仍可打字。回车把文本放进本地队列，接管后自动发出（§11-8），

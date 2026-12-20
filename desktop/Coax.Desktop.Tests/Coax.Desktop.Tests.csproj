@@ -15,6 +15,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- U-01：生产程序集不编入探针报告汇总器；单测链接同一源码验证其判定口径。 -->
+    <Compile Include="..\Coax.Desktop\Services\ProbeSummary.cs" Link="Services\ProbeSummary.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Coax.Desktop\Coax.Desktop.csproj" />
     <ProjectReference Include="..\Coax.AcpHost\Coax.AcpHost.csproj" />
   </ItemGroup>

@@ -365,7 +365,14 @@ public partial class MainWindowViewModel
 
     private async void QueueCrossWorkspaceSearch()
     {
-        _crossSearchCts?.Cancel();
+        // C-13：上一轮搜索的 CTS 取消后立即释放；本轮结束（含早退 / 异常）在 finally 释放。
+        var previous = _crossSearchCts;
+        _crossSearchCts = null;
+        if (previous is not null)
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
         var needle = (SessionFilter ?? "").Trim();
         if (!SearchAllWorkspaces || needle.Length < 2)
         {
@@ -376,38 +383,50 @@ public partial class MainWindowViewModel
 
         var cts = new CancellationTokenSource();
         _crossSearchCts = cts;
-        var own = Cwd;
-        var workspaces = WorkspaceLauncher.List()
-            .Where(w => Directory.Exists(w.Path))
-            .Where(w => !string.Equals(w.Path, own, StringComparison.OrdinalIgnoreCase))
-            .Take(8)
-            .Select(w => (w.Path, Name: WorkspaceLauncher.DisplayName(w.Path)))
-            .ToArray();
-        if (workspaces.Length == 0)
-        {
-            CrossWorkspaceHits.Clear();
-            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
-            return;
-        }
-
-        List<CrossWorkspaceHit> hits;
         try
         {
-            hits = await Task.Run(() => SearchAcrossWorkspaces(workspaces, needle, cts.Token), cts.Token)
-                .ConfigureAwait(true);
+            var own = Cwd;
+            var workspaces = WorkspaceLauncher.List()
+                .Where(w => Directory.Exists(w.Path))
+                .Where(w => !string.Equals(w.Path, own, StringComparison.OrdinalIgnoreCase))
+                .Take(8)
+                .Select(w => (w.Path, Name: WorkspaceLauncher.DisplayName(w.Path)))
+                .ToArray();
+            if (workspaces.Length == 0)
+            {
+                CrossWorkspaceHits.Clear();
+                OnPropertyChanged(nameof(HasCrossWorkspaceHits));
+                return;
+            }
+
+            List<CrossWorkspaceHit> hits;
+            try
+            {
+                hits = await Task.Run(() => SearchAcrossWorkspaces(workspaces, needle, cts.Token), cts.Token)
+                    .ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch
+            {
+                return;
+            }
+            if (cts.IsCancellationRequested) return;
+            CrossWorkspaceHits.Clear();
+            foreach (var hit in hits) CrossWorkspaceHits.Add(hit);
+            OnPropertyChanged(nameof(HasCrossWorkspaceHits));
         }
-        catch (OperationCanceledException)
+        catch (Exception ex)
         {
-            return;
+            UiEventHandler.Report("history.cross-search", ex);
         }
-        catch
+        finally
         {
-            return;
+            if (ReferenceEquals(_crossSearchCts, cts)) _crossSearchCts = null;
+            cts.Dispose();
         }
-        if (cts.IsCancellationRequested) return;
-        CrossWorkspaceHits.Clear();
-        foreach (var hit in hits) CrossWorkspaceHits.Add(hit);
-        OnPropertyChanged(nameof(HasCrossWorkspaceHits));
     }
 
     private static List<CrossWorkspaceHit> SearchAcrossWorkspaces(

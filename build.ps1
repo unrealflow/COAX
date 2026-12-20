@@ -8,6 +8,7 @@
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
     pwsh -File build.ps1 -Dev -Fast           # 开发编译的最快路径：只编 Coax.Desktop.csproj
     pwsh -File build.ps1 -Dev -Fast -OutDir <dir>  # 影子产物：编到独立目录，不与运行中的实例争 bin 的句柄
+    pwsh -File build.ps1 -Dev -Fast -Probe -OutDir <dir>  # U-01 探针构建：追加 -p:CoaxProbe=true（定义 COAX_PROBE）
     pwsh -File build.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent
     pwsh -File build.ps1 -NoKill              # 不自动结束实例，产物被占用时以退出码 3 结束
     pwsh -File build.ps1 -NoElevate           # 占用者需要提权才能结束时，不弹 UAC，直接退出码 3
@@ -43,6 +44,7 @@ param(
     [switch]$SingleFile,
     [switch]$Compress,
     [switch]$Detailed,
+    [switch]$Probe,
     [string]$OutDir
 )
 
@@ -91,7 +93,7 @@ if ($OutDir) {
 # 成功后才把指纹写进 artifacts\.build-stamp-<变体>，失败路径（exit 1）不会写。
 $variant = if ($devMode) {
     # -Publish -Dev 同时要开发编译和发布，产物集合与纯 -Dev 不同，单独算一个变体。
-    "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' })
+    "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' }) + $(if ($Probe) { '-probe' } else { '' })
 }
 else {
     "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il'
@@ -150,7 +152,7 @@ try {
         }
         finally { $stream.Dispose() }
     }
-    $tail = [Text.Encoding]::UTF8.GetBytes("|$variant|$Configuration|$devMode|$packageMode|$($SingleFile.IsPresent)|$($Compress.IsPresent)|$outFull")
+    $tail = [Text.Encoding]::UTF8.GetBytes("|$variant|$Configuration|$devMode|$packageMode|$($SingleFile.IsPresent)|$($Compress.IsPresent)|$($Probe.IsPresent)|$outFull")
     [void]$sha.TransformBlock($tail, 0, $tail.Length, $null, 0)
     [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
     $fingerprint = (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
@@ -297,6 +299,7 @@ if ($devMode -and -not $skipBuild) {
              else { 'Coax.slnx' }
     Write-Output "BUILD $Configuration $label"
     $buildArgs = @($target, '-c', $Configuration, '-p:UseSharedCompilation=false', '-v', $verbosity)
+    if ($Probe) { $buildArgs += '-p:CoaxProbe=true' }
     if ($outFull) { $buildArgs += @('-o', $outFull) }
     dotnet build @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }

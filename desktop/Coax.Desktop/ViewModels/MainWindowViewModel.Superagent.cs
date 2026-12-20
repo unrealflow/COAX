@@ -106,7 +106,11 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         var runtime = CreateSuperRuntime();
         RegisterSuperRuntime(runtime);
 
+#if COAX_PROBE
         _superStore ??= SuperagentProbeInjection.CreateStore();
+#else
+        _superStore ??= new SuperagentStore();
+#endif
         _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "superagent"));
         _superTools = new SuperagentTools(this, _superRegistry);
         CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
@@ -114,8 +118,10 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superSession = new SuperagentSession(runtime, _ui, this, _superTools, _superStore,
             OnSuperSessionChanged, line => AddLog(line, "superagent"),
             onUserMessage: _superAutoContinue.OnUserMessage,
+#if COAX_PROBE
             catalog: SuperagentProbeInjection.CatalogProvider,
             clientFactory: SuperagentProbeInjection.ClientFactoryProvider,
+#endif
             streamed: OnSuperStreamed);
         // 回合结束立刻补一次延迟派发出队尝试（设计文档 2026-12-16 §4.2）。
         _superSession.TurnEnded += OnSuperTurnEnded;

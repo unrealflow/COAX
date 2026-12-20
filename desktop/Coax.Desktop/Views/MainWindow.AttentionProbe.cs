@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using Avalonia.Threading;
 using Coax.Desktop.Services;
 
@@ -72,3 +73,4 @@ public partial class MainWindow
         WriteProbe(dir, "91-attention.probe.txt", lines);
     }
 }
+#endif

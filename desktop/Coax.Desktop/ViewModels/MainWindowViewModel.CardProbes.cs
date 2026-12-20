@@ -1,3 +1,4 @@
+#if COAX_PROBE
 using System.Text;
 using Coax.Acp;
 using Coax.Desktop.Controls;
@@ -128,3 +129,4 @@ public partial class MainWindowViewModel
                $"sectionJson={section.IsJson} showRaw={section.ShowRawBody}";
     }
 }
+#endif

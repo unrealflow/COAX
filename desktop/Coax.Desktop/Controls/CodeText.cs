@@ -111,15 +111,23 @@ public sealed class CodeText : ContentControl
     {
         base.OnDetachedFromVisualTree(e);
         _attached = false;
-        _pending?.Cancel();
+        CancelPending();
+    }
+
+    /// <summary>取消并释放排队中的着色任务（C-13：取消后一并 Dispose，避免 CTS 泄漏）。</summary>
+    private void CancelPending()
+    {
+        var pending = _pending;
         _pending = null;
+        if (pending is null) return;
+        pending.Cancel();
+        pending.Dispose();
     }
 
     /// <summary>立即整块重建（探针 / 截图前强制落位用）。</summary>
     public void Rebuild()
     {
-        _pending?.Cancel();
-        _pending = null;
+        CancelPending();
         _buildGeneration++;
         var text = Text;
         _builtText = text;
@@ -147,7 +155,7 @@ public sealed class CodeText : ContentControl
             return;
         }
 
-        _pending?.Cancel();
+        CancelPending();
         var cts = new CancellationTokenSource();
         _pending = cts;
         var generation = ++_buildGeneration;
