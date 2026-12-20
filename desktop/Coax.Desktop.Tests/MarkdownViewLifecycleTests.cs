@@ -325,6 +325,145 @@ public sealed class MarkdownViewLifecycleTests
         Assert.Equal(layoutBefore, view.LayoutRunsForTest);
     }
 
+    [Fact]
+    public void Hundred_Paragraph_Document_Keeps_Layouts_Within_Visible_Range()
+    {
+        var view = new MarkdownView { Text = Paragraphs(100) };
+        view.Rebuild();
+        view.SetVisibleForTest(true);
+        view.SetViewportForTest(new Rect(0, 1000, 600, 300));
+        view.MeasureForTest(600);
+
+        var range = view.RetainedLayoutRangeForTest;
+        var counts = view.CacheCountsForTest;
+        Assert.Equal(100, counts.Heights);
+        Assert.True(range.Start > 0, $"expected trimmed head, range={range}");
+        Assert.True(range.End < 99, $"expected trimmed tail, range={range}");
+        Assert.Equal(range.End - range.Start + 1, counts.Layouts);
+        Assert.True(counts.Layouts < 100, $"layouts={counts.Layouts}");
+        Assert.True(view.DiscardedLayoutsForTest > 0);
+        Assert.Null(view.LayoutWidthForTest(range.Start - 1));
+        Assert.Null(view.LayoutWidthForTest(range.End + 1));
+        Assert.Equal(600d, view.LayoutWidthForTest(range.Start) ?? -1);
+    }
+
+    [Fact]
+    public void TrimLayouts_Clips_To_Visible_Range_Even_Below_LayoutKeep()
+    {
+        var view = new MarkdownView { Text = Paragraphs(20) };
+        view.Rebuild();
+        view.SetVisibleForTest(true);
+        view.SetViewportForTest(new Rect(0, 0, 600, 100));
+        view.MeasureForTest(600);
+
+        var range = view.RetainedLayoutRangeForTest;
+        var counts = view.CacheCountsForTest;
+        Assert.True(range.End < 19, $"expected tail trimmed below LayoutKeep, range={range}");
+        Assert.Equal(range.End - range.Start + 1, counts.Layouts);
+        Assert.True(counts.Layouts < 20, $"layouts={counts.Layouts}");
+        Assert.Null(view.LayoutWidthForTest(range.End + 1));
+    }
+
+    [Fact]
+    public void Width_Change_Keeps_Heights_By_Stamp_And_Rebuilds_Viewport_Only()
+    {
+        var view = new MarkdownView { Text = Paragraphs(100) };
+        view.Rebuild();
+        view.SetVisibleForTest(true);
+        view.SetViewportForTest(new Rect(0, 1000, 600, 300));
+        view.MeasureForTest(600);
+        Assert.Equal(100, view.CacheCountsForTest.Heights);
+        var staleBefore = view.StaleHeightPlaceholdersForTest;
+
+        view.MeasureForTest(400);
+
+        var counts = view.CacheCountsForTest;
+        Assert.Equal(100, counts.Heights);
+        Assert.True(view.StaleHeightPlaceholdersForTest > staleBefore);
+        var range = view.RetainedLayoutRangeForTest;
+        Assert.True(counts.Layouts < 100, $"layouts={counts.Layouts}");
+        Assert.Equal(range.End - range.Start + 1, counts.Layouts);
+        Assert.Equal(400d, view.LayoutWidthForTest(range.Start) ?? -1);
+        Assert.Null(view.LayoutWidthForTest(range.Start - 1));
+    }
+
+    [Fact]
+    public void Layout_Hit_Miss_Counters_Advance()
+    {
+        var view = new MarkdownView { Text = Paragraphs(30) };
+        view.Rebuild();
+        view.SetVisibleForTest(true);
+        view.SetViewportForTest(new Rect(0, 0, 600, 200));
+        view.MeasureForTest(600);
+        var misses = view.LayoutMissesForTest;
+        Assert.True(misses >= 30, $"misses={misses}");
+
+        var hitsBefore = view.LayoutHitsForTest;
+        view.MeasureForTest(600);
+        Assert.Equal(hitsBefore + 30, view.LayoutHitsForTest);
+        Assert.Equal(misses, view.LayoutMissesForTest);
+
+        var trimmedIndex = view.RetainedLayoutRangeForTest.End + 1;
+        Assert.True(trimmedIndex < view.BlocksForTest.Count);
+        var missBefore = view.LayoutMissesForTest;
+        _ = view.RunSourceForTest(view.BlocksForTest[trimmedIndex]);
+        Assert.Equal(missBefore + 1, view.LayoutMissesForTest);
+        var hitBefore = view.LayoutHitsForTest;
+        _ = view.RunSourceForTest(view.BlocksForTest[trimmedIndex]);
+        Assert.Equal(hitBefore + 1, view.LayoutHitsForTest);
+    }
+
+    [Fact]
+    public void HitEntryFullScan_BuildsLayoutsOnlyNearPointerY()
+    {
+        var view = new MarkdownView { Text = Paragraphs(100) };
+        view.Rebuild();
+        view.SetVisibleForTest(true);
+        view.SetViewportForTest(new Rect(0, 1000, 600, 300));
+        view.MeasureForTest(600);
+        var range = view.RetainedLayoutRangeForTest;
+        Assert.True(view.LayoutWidthForTest(range.Start - 1) is null || range.Start == 0);
+        Assert.Null(view.LayoutWidthForTest(range.End + 1));
+
+        var probes = view.ProbeBlocks;
+        Assert.Equal(100, probes.Count);
+        var target = range.Start > 3 ? 2 : Math.Max(0, range.Start - 4);
+        Assert.Null(view.LayoutWidthForTest(target));
+        var point = new Point(10, probes[target].Bounds.Top + 1);
+        var missesBefore = view.LayoutMissesForTest;
+        var ok = view.TryHitEntryFullScanForTest(point, out _, out _);
+
+        Assert.True(ok);
+        Assert.InRange(view.LayoutMissesForTest - missesBefore, 1, 5);
+        Assert.InRange(view.HitBlocksVisitedForTest, 1, 5);
+        var retained = range.End - range.Start + 1;
+        Assert.True(view.CacheCountsForTest.Layouts <= retained + 5,
+            $"layouts={view.CacheCountsForTest.Layouts} retained={retained}");
+
+        // 视口内块命中路径：回退结果与块窗口一致，且只补建命中块附近的排版。
+        var insidePoint = probes[range.Start].Bounds.Center;
+        var insideOk = view.TryHitEntryForTest(insidePoint, out var insideEntry, out var insideChar);
+        var fullOk = view.TryHitEntryFullScanForTest(insidePoint, out var fullEntry, out var fullChar);
+        Assert.True(insideOk);
+        Assert.True(fullOk);
+        Assert.Equal(fullEntry, insideEntry);
+        Assert.Equal(fullChar, insideChar);
+    }
+
+    [Fact]
+    public void HitEntryFullScan_Unmeasured_UsesCachedLayoutsWithoutRebuilding()
+    {
+        var view = new MarkdownView { Text = Paragraphs(20) };
+        view.Rebuild();
+        var missesBefore = view.LayoutMissesForTest;
+        Assert.False(view.TryHitEntryFullScanForTest(new Point(10, 10), out _, out _));
+        Assert.Equal(missesBefore, view.LayoutMissesForTest);
+        Assert.Equal(0, view.CacheCountsForTest.Layouts);
+    }
+
+    private static string Paragraphs(int count) =>
+        string.Join("\n\n", Enumerable.Range(0, count).Select(i => $"p{i:D3} {new string('x', 40)}"));
+
     private sealed class FakePointer : IPointer
     {
         public int Id => 1;

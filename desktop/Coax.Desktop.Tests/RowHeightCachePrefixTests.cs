@@ -172,6 +172,55 @@ public sealed class RowHeightCachePrefixTests
     }
 
     [Fact]
+    public void Record_InEarlierBlock_RepointsAnchorAndSpanningSums()
+    {
+        var items = MakeItems(200);
+        var cache = new RowHeightCache(item => ((RowItem)item!).Height);
+        Assert.Equal(LinearSum(EffectiveHeights(items, cache), 0, 200), cache.Sum(items, 0, 200), precision: 6);
+
+        // 块 0 内的行改高：块前缀（_blockPrefix[1] 起）必须跟着重算，
+        // 否则 FindAnchor 会把指针落在错误块 / 错误起点（fold scroll.up 见证行被摆到视口外）。
+        cache.Record(items[5]!, 1500);
+        var heights = EffectiveHeights(items, cache);
+        Assert.Equal(LinearSum(heights, 0, heights.Count), cache.Sum(items, 0, items.Count), precision: 6);
+        Assert.Equal(LinearSum(heights, 0, 192), cache.Sum(items, 0, 192), precision: 6);
+        Assert.Equal(LinearSum(heights, 64, 150), cache.Sum(items, 64, 150), precision: 6);
+
+        foreach (var offset in new[]
+                 {
+                     0, 1, 900, 1499, 1500, 1501,
+                     LinearSum(heights, 0, 64), LinearSum(heights, 0, 128),
+                     LinearSum(heights, 0, 199), LinearSum(heights, 0, 200) + 10,
+                 })
+        {
+            var expected = LinearAnchor(heights, offset);
+            var actual = cache.FindAnchor(items, offset);
+            Assert.Equal(expected.Index, actual.Index);
+            Assert.Equal(expected.Position, actual.Position, precision: 6);
+        }
+    }
+
+    [Fact]
+    public void Record_InMiddleBlock_UpdatesCrossBlockAnchorAfterTailAppend()
+    {
+        var items = MakeItems(300);
+        var cache = new RowHeightCache(item => ((RowItem)item!).Height);
+        cache.Sum(items, 0, items.Count);
+        Assert.Equal(1, cache.PrefixBuildsForTest);
+
+        // 中段块（块 1）改高后 Sum 的跨块捷径与 FindAnchor 的块内起点都要一致。
+        cache.Record(items[70]!, 2400);
+        var heights = EffectiveHeights(items, cache);
+        Assert.Equal(LinearSum(heights, 0, 300), cache.Sum(items, 0, 300), precision: 6);
+        Assert.Equal(LinearSum(heights, 30, 260), cache.Sum(items, 30, 260), precision: 6);
+        var middleOffset = LinearSum(heights, 0, 120) + 3;
+        var expected = LinearAnchor(heights, middleOffset);
+        var actual = cache.FindAnchor(items, middleOffset);
+        Assert.Equal(expected.Index, actual.Index);
+        Assert.Equal(expected.Position, actual.Position, precision: 6);
+    }
+
+    [Fact]
     public void EmptyAndSingleItem_LimitsMatchLinearSemantics()
     {
         var cache = new RowHeightCache(_ => 25);

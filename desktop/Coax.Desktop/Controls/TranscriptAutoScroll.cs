@@ -333,6 +333,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     private int _hydrationGeneration;
     private int _hydrationTimerGeneration;
     private int _hydrationTimerAllocations;
+    private long _hydrationDueAt;
     private DispatcherTimer? _hydrationTimer;
 
     private TranscriptAutoScroll(ScrollViewer host)
@@ -477,6 +478,14 @@ public sealed class TranscriptAutoScroll : IDisposable
     internal void ScheduleHydrationForTest(int delayMs) => ScheduleHydration(delayMs);
 
     internal void CancelHydrationForTest() => CancelHydration();
+
+    internal void SetHydrationDueAtForTest(long dueAtTickMs) => _hydrationDueAt = dueAtTickMs;
+
+    internal int HydrationTimerGenerationForTest => _hydrationTimerGeneration;
+
+    internal void OnHydrationElapsedForTest(int generation) => OnHydrationElapsed(generation);
+
+    internal long HydrationDueAtForTest => _hydrationDueAt;
 
     internal object? HydrationTimerForTest => _hydrationTimer;
 
@@ -831,6 +840,7 @@ public sealed class TranscriptAutoScroll : IDisposable
     {
         var generation = ++_hydrationGeneration;
         _hydrationTimerGeneration = generation;
+        _hydrationDueAt = Environment.TickCount64 + Math.Max(0, delayMs);
         if (_hydrationTimer is not { } timer)
         {
             _hydrationTimerAllocations++;
@@ -848,9 +858,22 @@ public sealed class TranscriptAutoScroll : IDisposable
 
     private void OnHydrationElapsed(int generation)
     {
-        _hydrationTimer?.Stop();
+        var timer = _hydrationTimer;
+        timer?.Stop();
         // 代际不符说明已被新的 Hydrate/Restore 取代，旧回调不得提前结束新的保护窗。
         if (_disposed || generation != _hydrationGeneration || _mode != Mode.Hydrating) return;
+
+        // 单定时器复用：Stop() 前已入队的旧 tick 可能晚到 / 早到；早到不结束保护窗，按剩余时间重排。
+        var remaining = _hydrationDueAt - Environment.TickCount64;
+        if (remaining > 1)
+        {
+            if (timer is not null)
+            {
+                timer.Interval = TimeSpan.FromMilliseconds(remaining);
+                timer.Start();
+            }
+            return;
+        }
 
         if (AtBottom)
         {

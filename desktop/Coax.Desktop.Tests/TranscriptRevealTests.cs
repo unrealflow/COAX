@@ -454,6 +454,114 @@ public sealed class TranscriptRevealTests
         Assert.Equal(SessionRuntime.MaxRows + SessionRuntime.MaxRevealedRows, runtime.RowLimitForTest);
     }
 
+    [Fact]
+    public async Task RevealInsertFailure_RollsBackRowsBudgetAndCursor()
+    {
+        var texts = Enumerable.Range(0, 800).Select(i => Line($"f{i:D4}")).ToList();
+        using var fixture = new Fixture(texts);
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "reveal-insert-fail",
+                Session = null!,
+            };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = log;
+            runtime.TranscriptCursor = log.Length;
+            runtime.TranscriptPageEnd = 12345;
+            var existing = new AssistantRow("tail");
+            runtime.Rows.Add(existing);
+            stream.BeforeRevealInsertForTest = i =>
+            {
+                if (i == SessionRuntime.HistoryRevealStep - 100)
+                    throw new InvalidOperationException("injected-insert-boom");
+            };
+
+            var ok = await stream.LoadEarlierForAsync(runtime);
+
+            Assert.False(ok);
+            Assert.Single(runtime.Rows);
+            Assert.Same(existing, runtime.Rows[0]);
+            Assert.Equal(0, runtime.RevealedRows);
+            Assert.Equal(0, runtime.RevealedChars);
+            Assert.Equal(log.Length, runtime.TranscriptCursor);
+            Assert.Equal(12345, runtime.TranscriptPageEnd);
+            Assert.Equal(1, stream.RevealInsertFailuresForTest);
+            Assert.Contains("transcript.reveal.insert.fail", stream.LastRevealInsertFailTraceForTest ?? "");
+            Assert.Contains("injected-insert-boom", stream.LastRevealInsertFailTraceForTest ?? "");
+            Assert.Equal(0, stream.RevealTrimLostRowsForTest);
+
+            // 游标已回退：去掉注入后重试从同一页重读并成功插入。
+            stream.BeforeRevealInsertForTest = null;
+            Assert.True(await stream.LoadEarlierForAsync(runtime));
+            Assert.Equal(1 + SessionRuntime.HistoryRevealStep, runtime.Rows.Count);
+            Assert.True(runtime.TranscriptCursor < log.Length);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = null;
+        }
+    }
+
+    [Fact]
+    public async Task RevealInsertFailure_AfterTrim_ReportsTrimmedLostRows()
+    {
+        var texts = Enumerable.Range(0, 800).Select(i => Line($"g{i:D4}")).ToList();
+        using var fixture = new Fixture(texts);
+        GrokSessionDisk.HomeOverride = fixture.Home;
+        try
+        {
+            var log = GrokTranscriptLog.Open(fixture.SessionId, Cwd);
+            Assert.NotNull(log);
+            await log!.IndexReady;
+
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "reveal-trim-fail",
+                Session = null!,
+            };
+            var host = new TranscriptTestHost { ActiveSession = runtime };
+            var stream = new SessionStreamViewModel(host);
+            runtime.Transcript = log;
+            runtime.TranscriptCursor = log.Length;
+            for (var i = 0; i < SessionRuntime.HistoryRevealStep; i++)
+                runtime.Rows.Add(new AssistantRow($"old{i}"));
+            var reserved = Enumerable.Range(0, SessionRuntime.MaxRevealedRows)
+                .Select(_ => (TranscriptRow)new AssistantRow("x"))
+                .ToList();
+            runtime.ReserveRevealed(reserved);
+            foreach (var row in reserved) row.Dispose();
+            Assert.Equal(SessionRuntime.MaxRevealedRows, runtime.RevealedRows);
+            stream.BeforeRevealInsertForTest = i =>
+            {
+                if (i == SessionRuntime.HistoryRevealStep - 100)
+                    throw new InvalidOperationException("boom-after-trim");
+            };
+
+            var ok = await stream.LoadEarlierForAsync(runtime);
+
+            Assert.False(ok);
+            Assert.Empty(runtime.Rows);
+            Assert.Equal(SessionRuntime.HistoryRevealStep, runtime.TrimmedRows);
+            Assert.Equal(SessionRuntime.MaxRevealedRows - SessionRuntime.HistoryRevealStep, runtime.RevealedRows);
+            Assert.Equal(SessionRuntime.HistoryRevealStep, stream.RevealTrimLostRowsForTest);
+            Assert.Equal($"transcript.reveal.trim.lost rows={SessionRuntime.HistoryRevealStep}",
+                stream.LastRevealTrimLostTraceForTest);
+            Assert.Equal(log.Length, runtime.TranscriptCursor);
+        }
+        finally
+        {
+            GrokSessionDisk.HomeOverride = null;
+        }
+    }
+
     private static GrokUpdate Update(string text) => new(
         GrokUpdateKind.AgentMessageChunk, "agent_message_chunk", null, text, null,
         Array.Empty<JsonObject>(), new JsonObject(), new JsonObject());

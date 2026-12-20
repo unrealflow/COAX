@@ -348,6 +348,9 @@ public sealed class ToolOutputStore : IDisposable
         }
     }
 
+    /// <summary>测试缝：注入 Dispose 失败（验证后台释放异常被登记器观察并记诊断）。</summary>
+    internal Exception? DisposeFaultForTest { get; set; }
+
     /// <summary>旧文件在本轮写入结束后删除，避免与仍持有句柄的写任务抢文件。</summary>
     private static void ScheduleDelete(Task? pending, string path)
     {
@@ -356,7 +359,9 @@ public sealed class ToolOutputStore : IDisposable
             DeleteFile(path);
             return;
         }
-        _ = pending.ContinueWith(_ => DeleteFile(path), TaskScheduler.Default);
+        ToolOutputReleaseRegistry.Track(
+            pending.ContinueWith(_ => DeleteFile(path), TaskScheduler.Default),
+            "delete:" + path);
     }
 
     /// <summary>从文件首尾各读一段，尾部按 UTF-8 续字节边界对齐，避免半个字符。</summary>
@@ -423,6 +428,7 @@ public sealed class ToolOutputStore : IDisposable
         }
         // 不等写任务：写任务结束后再删临时文件，Dispose 不阻塞调用线程。
         if (path is not null) ScheduleDelete(pending, path);
+        if (DisposeFaultForTest is { } fault) throw fault;
     }
 
     private static void DeleteFile(string path)

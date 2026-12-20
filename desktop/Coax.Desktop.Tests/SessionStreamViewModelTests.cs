@@ -296,4 +296,150 @@ public sealed class SessionStreamViewModelTests
         while (member.FullOutputStoreForTest.Length > 0 && DateTime.UtcNow < deadline) Thread.Sleep(10);
         Assert.Equal(0, member.FullOutputStoreForTest.Length);
     }
+
+    [Fact]
+    public void Streaming_Fifty_Consecutive_Tool_Calls_Keep_SameEntrySet_Comparisons_Linear()
+    {
+        var (_, stream, runtime) = Build();
+        runtime.Rows.Add(new UserRow("读取多个文件"));
+        SessionStreamViewModel.ResetNormalizeCountersForTest();
+        var fullBefore = stream.FullNormalizationsForTest;
+        var localBefore = stream.LocalNormalizationsForTest;
+        long previousChecks = 0;
+        for (var i = 0; i < 50; i++)
+        {
+            runtime.Rows.Add(new ToolRow($"c{i}", "read_file", "read", $"读取 {i}.cs"));
+            var checks = SessionStreamViewModel.SameEntrySetChecksForTest - previousChecks;
+            Assert.InRange(checks, 0, i + 2);
+            previousChecks = SessionStreamViewModel.SameEntrySetChecksForTest;
+        }
+
+        var batch = Assert.Single(stream.DisplayRows.OfType<ToolBatchRow>());
+        Assert.Equal(50, batch.Items.Count);
+        Assert.True(stream.FullNormalizationsForTest - fullBefore <= 1,
+            $"full normalizations grew by {stream.FullNormalizationsForTest - fullBefore}");
+        Assert.Equal(50, stream.LocalNormalizationsForTest - localBefore);
+        Assert.True(stream.LastNormalizeStartForTest > 0);
+
+        // 等长集合路径（整窗归一保持同一批条目）：每轮恰好 m 次逐项核对，旧实现 O(m²)。
+        SessionStreamViewModel.ResetNormalizeCountersForTest();
+        for (var round = 0; round < 50; round++) stream.NormalizeDisplayRuns();
+        Assert.Equal(50L * 50, SessionStreamViewModel.SameEntrySetChecksForTest);
+        Assert.Equal(50, Assert.Single(stream.DisplayRows.OfType<ToolBatchRow>()).Items.Count);
+    }
+
+    [Fact]
+    public void Streaming_Append_Keeps_Full_Window_Normalizations_Constant()
+    {
+        var (_, stream, runtime) = Build();
+        runtime.Rows.Add(new UserRow("查一下"));
+        runtime.Rows.Add(new AssistantRow("开始"));
+        var fullBefore = stream.FullNormalizationsForTest;
+        var localBefore = stream.LocalNormalizationsForTest;
+        for (var i = 0; i < 50; i++)
+            runtime.Rows.Add(new ToolRow($"t{i}", "read_file", "read", $"读取 {i}.cs"));
+
+        Assert.True(stream.FullNormalizationsForTest - fullBefore <= 2,
+            $"full normalizations grew by {stream.FullNormalizationsForTest - fullBefore}");
+        Assert.Equal(50, stream.LocalNormalizationsForTest - localBefore);
+        Assert.True(stream.LastNormalizeStartForTest > 0);
+        Assert.Contains(stream.DisplayRows, row => row is ToolBatchRow batch && batch.Items.Count == 50);
+    }
+
+    [Fact]
+    public void Local_Normalize_Matches_Full_Window_Normalize()
+    {
+        static string KindName(TranscriptRow row) => row switch
+        {
+            ToolBatchRow => "batch",
+            ToolRow => "tool",
+            ThoughtRow => "thought",
+            UserRow => "user",
+            AssistantRow => "assistant",
+            _ => row.GetType().Name,
+        };
+
+        static List<(string Kind, int Seq, int[] Entries)> Snapshot(IEnumerable<TranscriptRow> rows) =>
+            rows.Select(row => (KindName(row), row.Seq,
+                row is ToolBatchRow batch ? batch.Entries.Select(e => e.Seq).ToArray() : [])).ToList();
+
+        static List<TranscriptRow> Scenario()
+        {
+            var rows = new List<TranscriptRow>
+            {
+                new UserRow("开始"),
+                new ThoughtRow("想一想", timed: false),
+            };
+            for (var i = 0; i < 6; i++)
+                rows.Add(new ToolRow($"l{i}", "read_file", "read", $"读取 {i}.cs"));
+            rows.Add(new ThoughtRow("再想一想", timed: false));
+            rows.Add(new AssistantRow("中间说明"));
+            rows.Add(new ToolRow("x0", "edit", "edit", "编辑 a.cs"));
+            for (var i = 0; i < 12; i++)
+                rows.Add(new ToolRow($"e{i}", "edit", "edit", $"编辑 b{i}.cs"));
+            rows.Add(new UserRow("继续"));
+            for (var i = 0; i < 5; i++)
+                rows.Add(new ToolRow($"r{i}", "read_file", "read", $"读取 {i}.md"));
+            return rows;
+        }
+
+        var (_, streamLocal, runtimeLocal) = Build();
+        foreach (var row in Scenario()) runtimeLocal.Rows.Add(row);
+
+        var hostFull = new FakeHost();
+        var runtimeFull = new SessionRuntime(new SynchronousUiDispatcher()) { LocalId = "test-full", Session = null! };
+        var seq = 0;
+        foreach (var row in Scenario())
+        {
+            row.Seq = ++seq;
+            runtimeFull.Rows.Add(row);
+        }
+        hostFull.ActiveSession = runtimeFull;
+        var streamFull = new SessionStreamViewModel(hostFull);
+        streamFull.RebuildDisplay(runtimeFull);
+
+        static string Format(List<(string Kind, int Seq, int[] Entries)> s) =>
+            string.Join(" | ", s.Select(x => $"{x.Kind}:{x.Seq}[{string.Join(",", x.Entries)}]"));
+
+        var localRows = streamLocal.DisplayRows.ToList();
+        var fullRows = streamFull.DisplayRows.ToList();
+        Assert.NotEmpty(localRows);
+        var fullText = Format(Snapshot(fullRows));
+        Assert.Equal(fullText, Format(Snapshot(localRows)));
+        for (var i = 0; i < localRows.Count; i++)
+        {
+            if (localRows[i] is ToolBatchRow localBatch && fullRows[i] is ToolBatchRow fullBatch)
+                Assert.Equal(string.Join(",", fullBatch.Entries.Select(e => e.Seq)),
+                    string.Join(",", localBatch.Entries.Select(e => e.Seq)));
+        }
+
+        // 局部路径结果再走整窗归一必须保持不变（逐项引用相等，条目序列一致）。
+        var localRefs = streamLocal.DisplayRows.ToList();
+        streamLocal.NormalizeDisplayRuns();
+        Assert.Equal(localRefs.Count, streamLocal.DisplayRows.Count);
+        for (var i = 0; i < localRefs.Count; i++) Assert.Same(localRefs[i], streamLocal.DisplayRows[i]);
+        Assert.Equal(fullText, Format(Snapshot(streamLocal.DisplayRows)));
+    }
+
+    [Fact]
+    public void Reorder_Skips_Moves_When_Order_Matches()
+    {
+        var host = new ToolBatchRow("read");
+        var rows = Enumerable.Range(0, 50)
+            .Select(i => (TranscriptRow)new ToolRow($"c{i}", "read_file", "read", $"读取 {i}.cs") { Seq = i })
+            .ToList();
+        host.SetEntries(rows);
+
+        SessionStreamViewModel.ResetNormalizeCountersForTest();
+        SessionStreamViewModel.ReorderEntriesForTest(host, rows.ToList());
+        Assert.Equal(0, SessionStreamViewModel.ReorderMovesForTest);
+        Assert.Equal(rows, host.Entries);
+        Assert.Equal(rows.Cast<ToolRow>(), host.Items);
+
+        var reversed = rows.AsEnumerable().Reverse().ToList();
+        SessionStreamViewModel.ReorderEntriesForTest(host, reversed);
+        Assert.Equal(reversed, host.Entries);
+        Assert.Equal(reversed.Cast<ToolRow>(), host.Items);
+        Assert.InRange(SessionStreamViewModel.ReorderMovesForTest, 1, rows.Count * 2);
+    }
 }

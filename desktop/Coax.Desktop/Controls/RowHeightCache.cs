@@ -71,7 +71,8 @@ public sealed class RowHeightCache
         _values[index] = effective;
         var block = index / BlockSize;
         _blockSums[block] += delta;
-        RebuildBlockPrefixFrom(block + 1);
+        // 当前块的累计值变了，_blockPrefix[block + 1] 自身也要重算，连同其后各块一起更新。
+        RebuildBlockPrefixFrom(block);
     }
 
     public void Remove(object item)

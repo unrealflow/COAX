@@ -376,16 +376,27 @@ internal static class Program
         {
             if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
             Coax.Acp.AcpHostTransport.Shutdown();
+            WaitForToolOutputReleases();
         };
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
         finally
         {
             if (ShotDirectory is { Length: > 0 }) Services.TerminalSessionRegistry.Shared.KillAll();
             Coax.Acp.AcpHostTransport.Shutdown();
+            WaitForToolOutputReleases();
         }
         // 探针运行：把断言行汇总成 probe.json，并按「全绿 0 / 有红 1 / 未跑完 2」收口退出码。
         if (ProbeSummary.ProbeRequested && ShotDirectory is { Length: > 0 } probeDir)
             Environment.ExitCode = ProbeSummary.Commit(probeDir);
+    }
+
+    /// <summary>退出路径有界等待后台工具正文释放（裁剪路径仍异步登记）；超时记录剩余数后继续退出。</summary>
+    internal static void WaitForToolOutputReleases()
+    {
+        if (Coax.Acp.ToolOutputReleaseRegistry.WaitForPending(TimeSpan.FromSeconds(2), out var remaining)) return;
+        if (StartTrace.Enabled)
+            StartTrace.Mark($"tooloutput.release.pending n={remaining}");
+        System.Diagnostics.Trace.WriteLine($"[tool-output] 退出等待超时 pending={remaining}");
     }
 
     /// <summary>带一个取值的命令行开关；这些开关后面的参数不当作要打开的文件。</summary>

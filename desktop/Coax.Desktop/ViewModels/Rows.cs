@@ -232,7 +232,12 @@ internal sealed class IncrementalAnsiText
         }
         else
         {
-            if (pending == 0 && added.Length > MaxPendingRawChars)
+            var pendingTail = added.Length - pending;
+            if ((pending == 0 ? added.Length : pendingTail) > MaxPendingRawChars)
+                return Full(stream, currentText);
+            // 极端跨片重配对：待定尾部以孤立 ESC 结尾时，下一片可能把这段 ESC 与前缀重新配对；
+            // 保守回落整段清洗，保证与 AnsiText.Strip(full) 逐字等价。
+            if (pending > 0 && added[^1] == '\u001b')
                 return Full(stream, currentText);
             var stablePart = AnsiText.Strip(added[..pending]);
             _stableText = string.Concat(_stableText, stablePart);
@@ -275,6 +280,9 @@ internal sealed class IncrementalAnsiText
             var next = esc + 1;
             if (next >= s.Length) return esc;
             var c = s[next];
+            // 连续 ESC（前一个是孤立 ESC）：前者会被整段 Strip 移除，若后者及其后序列也被移除，
+            // 前者可能与后续文本重新拼成 CSI；把两者都留在待定尾部整体重洗。
+            if (c == '\u001b') return esc;
             if (c == '[')
             {
                 var j = next + 1;
@@ -282,6 +290,7 @@ internal sealed class IncrementalAnsiText
                 while (j < s.Length && s[j] >= ' ' && s[j] <= '/') j++;
                 if (j >= s.Length) return esc;
                 if (s[j] >= '@' && s[j] <= '~') { i = j + 1; continue; }
+                if (s[j] == '\u001b') return esc;
                 i = esc + 1;
                 continue;
             }
@@ -2177,9 +2186,10 @@ public sealed partial class ToolRow : TranscriptRow
     public override void Dispose()
     {
         foreach (var section in Sections) section.DisposeImage();
-        // 落盘正文的释放可能要等写线程：放到后台，裁剪路径不为大文件同步等待。
+        // 落盘正文的释放可能要等写线程：放到后台，裁剪路径不为大文件同步等待；
+        // 后台任务登记到进程级释放表，异常有诊断记录，应用退出路径有界等待。
         var store = _fullOutput;
-        _ = Task.Run(store.Dispose);
+        Coax.Acp.ToolOutputReleaseRegistry.Track(Task.Run(store.Dispose), CallId);
         base.Dispose();
     }
 

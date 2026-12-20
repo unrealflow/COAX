@@ -65,8 +65,14 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>折叠摘要 / 压缩卡的行内纵向留白上限。</summary>
     private const double JsonBodyMaxHeight = 340;
 
-    /// <summary>排版缓存上限与回收阈值（每个 layout 约 28–39 KB）。</summary>
+    /// <summary>邻近可见范围之外不再常驻排版的补充余量上限（块数）；裁剪门已改为按可见范围。</summary>
     private const int LayoutKeep = 48;
+
+    /// <summary>可见范围上下各保留的像素余量（滚动预排版）。</summary>
+    private const double LayoutMargin = 200;
+
+    /// <summary>布局 trace 低频输出间隔（每 N 次测量打一次）。</summary>
+    private const int LayoutTraceEveryN = 120;
 
     private const double EdgePx = 28;
 
@@ -103,6 +109,16 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private bool _testVisibilityActive;
     private bool _testAttached;
     private bool _testVisible = true;
+    private Rect? _testViewport;
+
+    /// <summary>U-19 测试缝：布局 / 高度 / 占位计数。</summary>
+    internal int LayoutHitsForTest { get; private set; }
+
+    internal int LayoutMissesForTest { get; private set; }
+
+    internal int StaleHeightPlaceholdersForTest { get; private set; }
+
+    internal int DiscardedLayoutsForTest { get; private set; }
     private int _hitBlocksVisited;
     private bool _hitUsedFullScan;
     private int _rebuildGeneration;
@@ -217,12 +233,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         get
         {
             var list = new List<BlockProbe>(_parser.Blocks.Count);
+            if (_tops.Count != _parser.Blocks.Count || _blockHeights.Count != _parser.Blocks.Count)
+                return list;
             for (var i = 0; i < _parser.Blocks.Count; i++)
             {
                 var block = _parser.Blocks[i];
-                if (!_layouts.TryGetValue(block, out var layout)) continue;
-                var y = i < _tops.Count ? _tops[i] : 0;
-                list.Add(new BlockProbe(KindOf(block), BlockText(block), new Rect(0, y, layout.Width, layout.Height)));
+                list.Add(new BlockProbe(KindOf(block), BlockText(block), BlockBounds(i)));
             }
             return list;
         }
@@ -233,9 +249,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         get
         {
             var list = new List<Rect>();
-            for (var i = 0; i < _parser.Blocks.Count; i++)
+            var count = _parser.Blocks.Count;
+            var (start, end) = VisibleBlockRange();
+            for (var i = Math.Max(0, start); i <= end && i < count; i++)
             {
-                if (_parser.Blocks[i] is not MdTable table || !_layouts.TryGetValue(table, out var layout)) continue;
+                if (_parser.Blocks[i] is not MdTable table) continue;
+                var layout = LayoutFor(table);
+                if (layout is null) continue;
                 list.Add(new Rect(0, i < _tops.Count ? _tops[i] : 0, Math.Max(layout.Width, layout.TableWidth), layout.Height));
             }
             return list;
@@ -551,7 +571,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         if (blockIndex < 0 || blockIndex >= _entries.Count) return null;
         var entry = _entries[blockIndex];
-        if (!_layouts.TryGetValue(entry.Block, out var layout)) return null;
+        var layout = LayoutFor(entry.Block);
+        if (layout is null) return null;
         if (!TryItem(layout, entry, out var item)) return null;
         var y = TopOf(entry.Block) + item.Y;
         var x = item.X - layout.HOffset;
@@ -600,7 +621,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>测试缝：表格布局里的单元格 TextLayout 引用（行优先，含新增 / 变化行）。</summary>
     internal IReadOnlyList<TextLayout> CellLayoutsForTest(MdBlock block)
     {
-        if (!_layouts.TryGetValue(block, out var layout) || layout.Kind != BlockKind.Table) return [];
+        var layout = LayoutFor(block);
+        if (layout is null || layout.Kind != BlockKind.Table) return [];
         var result = new List<TextLayout>(layout.Cells.Count);
         foreach (var cell in layout.Cells) result.Add(cell.Layout);
         return result;
@@ -609,7 +631,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>测试缝：表格布局里的单元格条目引用（核对前缀 SelectionEntry 复用）。</summary>
     internal IReadOnlyList<object> CellEntriesForTest(MdBlock block)
     {
-        if (!_layouts.TryGetValue(block, out var layout) || layout.Kind != BlockKind.Table) return [];
+        var layout = LayoutFor(block);
+        if (layout is null || layout.Kind != BlockKind.Table) return [];
         var result = new List<object>(layout.Cells.Count);
         foreach (var cell in layout.Cells)
         {
@@ -652,8 +675,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     internal bool HitUsedFullScanForTest => _hitUsedFullScan;
 
-    internal ModelRunSource? RunSourceForTest(MdBlock block) =>
-        _layouts.TryGetValue(block, out var layout) ? layout.Source : null;
+    internal ModelRunSource? RunSourceForTest(MdBlock block) => LayoutFor(block)?.Source;
 
     internal IReadOnlyList<(MdBlock Block, Rect Rect)> CopyButtonRectsForTest
     {
@@ -692,6 +714,18 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _wasVisible = visible;
         OnVisibilityChanged();
     }
+
+    /// <summary>U-19 测试缝：无头进程里模拟可视视口（内容坐标矩形）；null 恢复按 Bounds / 可视树计算。</summary>
+    internal void SetViewportForTest(Rect? viewport) => _testViewport = viewport;
+
+    /// <summary>U-19 测试缝：当前裁剪保留的块下标区间与指定块当前缓存布局宽度。</summary>
+    internal (int Start, int End) RetainedLayoutRangeForTest => RetentionBlockRange();
+
+    internal double? LayoutWidthForTest(int blockIndex) =>
+        blockIndex >= 0 && blockIndex < _parser.Blocks.Count &&
+        _layouts.TryGetValue(_parser.Blocks[blockIndex], out var layout)
+            ? layout.Width
+            : null;
 
     internal void FlushPendingRebuildForTest()
     {
@@ -776,7 +810,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     internal bool BeginBarDragForTest(IPointer pointer, int blockIndex, bool vertical)
     {
         if (blockIndex < 0 || blockIndex >= _parser.Blocks.Count) return false;
-        if (!_layouts.TryGetValue(_parser.Blocks[blockIndex], out var layout)) return false;
+        var layout = LayoutFor(_parser.Blocks[blockIndex]);
+        if (layout is null) return false;
         _barLayout = layout;
         _barVertical = vertical;
         _barPointer = pointer;
@@ -809,7 +844,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                var layout = LayoutFor(_parser.Blocks[i]);
+                if (layout is null) continue;
                 if (layout.CopyButton.Width > 0 &&
                     layout.CopyButton.Translate(new Vector(0, _tops[i])).Contains(local)) return true;
                 if (layout.ImageRect is { } image &&
@@ -1761,11 +1797,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         LayoutRunsForTest++;
         _frameStamp++;
         var width = ResolveWidth(availableSize.Width);
-        if (Math.Abs(width - _lastWidth) > 0.01)
+        var widthChanged = Math.Abs(width - _lastWidth) > 0.01;
+        if (widthChanged)
         {
+            // 宽度变化：布局失效，高度按宽度戳记保留为占位（视口内块在 Render / GetLayout 时按新宽度重建）。
             _lastWidth = width;
             _layouts.Clear();
-            _heights.Clear();
             _visibleButtons.Clear();
             ResetInteractionState();
         }
@@ -1773,42 +1810,123 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _tops.Clear();
         _blockHeights.Clear();
         var y = 0d;
+        var clip = VisibleClip();
         for (var i = 0; i < blocks.Count; i++)
         {
             var block = blocks[i];
             var (top, bottom) = Margins(block);
-            var height = GetHeight(block, width);
+            var height = GetHeightForMeasure(block, i, width, y + top, clip);
             _tops.Add(y + top);
             _blockHeights.Add(height);
             y += top + height + bottom + (i < blocks.Count - 1 ? BlockGap : 0);
         }
         _contentHeight = y;
         TrimLayouts();
+        if (widthChanged || _frameStamp % LayoutTraceEveryN == 0)
+            StartTrace.Mark($"md.layout hit={LayoutHitsForTest} miss={LayoutMissesForTest} " +
+                            $"layouts={_layouts.Count} heights={_heights.Count} width={width:0}");
         return new Size(width, Math.Max(0, y));
+    }
+
+    /// <summary>
+    /// 测量通道：高度只查 / 写高度缓存，未命中只建一次临时布局取高度；
+    /// 只有视口附近块（表格 / 图片始终保留）进入 <see cref="_layouts"/>，其余立即丢弃。
+    /// </summary>
+    private double GetHeightForMeasure(MdBlock block, int blockIndex, double width, double blockTop, Rect? clip)
+    {
+        if (_heights.TryGetValue(block, out var existing) && existing.Stamp == _themeStamp)
+        {
+            if (Math.Abs(existing.Width - width) < 0.01)
+            {
+                LayoutHitsForTest++;
+                return existing.Height;
+            }
+            // 宽度戳记不同：视口内块立即按新宽度重建布局并修正高度；视口外沿用旧高度占位，延迟重建。
+            if (clip is { } viewport && IsNearViewport(blockTop, existing.Height, viewport))
+            {
+                LayoutMissesForTest++;
+                var rebuilt = BuildBlock(block, width);
+                rebuilt.Width = width;
+                rebuilt.Stamp = _themeStamp;
+                rebuilt.Used = _frameStamp;
+                _heights[block] = new HeightEntry(width, _themeStamp, rebuilt.Height);
+                _layouts[block] = rebuilt;
+                return rebuilt.Height;
+            }
+            StaleHeightPlaceholdersForTest++;
+            return existing.Height;
+        }
+        LayoutMissesForTest++;
+        var layout = BuildBlock(block, width);
+        layout.Width = width;
+        layout.Stamp = _themeStamp;
+        layout.Used = _frameStamp;
+        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
+        if (ShouldRetainLayout(block, blockIndex, blockTop, layout.Height, clip))
+            _layouts[block] = layout;
+        else
+            DiscardedLayoutsForTest++;
+        return layout.Height;
+    }
+
+    private static bool IsNearViewport(double top, double height, Rect visible) =>
+        top + height >= visible.Top - LayoutMargin && top <= visible.Bottom + LayoutMargin;
+
+    private bool ShouldRetainLayout(MdBlock block, int blockIndex, double top, double height, Rect? clip)
+    {
+        // 表格 / 图片保留常驻布局：U-09 前缀复用的表格布局迁移与图片状态依赖它。
+        if (block is MdTable or MdImage || _images.ContainsKey(block)) return true;
+        if (clip is { } visible) return IsNearViewport(top, height, visible);
+        // 离树 / 首次排列尚无视口：只保留头部邻近余量，首次 Render 后按绘制范围裁剪。
+        return blockIndex < LayoutKeep;
     }
 
     private void TrimLayouts()
     {
-        if (_layouts.Count <= LayoutKeep) return;
-        var (start, end) = VisibleBlockRange();
+        if (_layouts.Count == 0) return;
+        var count = _parser.Blocks.Count;
+        if (count == 0)
+        {
+            _layouts.Clear();
+            return;
+        }
+        var (start, end) = RetentionBlockRange();
         var stale = new List<MdBlock>();
-        for (var i = 0; i < _parser.Blocks.Count; i++)
+        for (var i = 0; i < count; i++)
         {
             if (i >= start && i <= end) continue;
             var block = _parser.Blocks[i];
-            if (_images.ContainsKey(block)) continue;
-            stale.Add(block);
+            if (block is MdTable or MdImage || _images.ContainsKey(block)) continue;
+            if (_layouts.ContainsKey(block)) stale.Add(block);
         }
         foreach (var block in stale) _layouts.Remove(block);
+    }
+
+    /// <summary>裁剪保留范围：可见视口 ± 余量；离树时回退最后一次实际绘制范围，无记录则保留全部。</summary>
+    private (int start, int end) RetentionBlockRange()
+    {
+        var count = _parser.Blocks.Count;
+        if (count == 0) return (0, -1);
+        if (_tops.Count != count || _blockHeights.Count != count) return (0, count - 1);
+        if (VisibleClip() is { } clip)
+            return ContentRange(clip.Top - LayoutMargin, clip.Bottom + LayoutMargin);
+        if (_drawnBottom >= _drawnTop)
+            return ContentRange(_drawnTop - LayoutMargin, _drawnBottom + LayoutMargin);
+        return (0, count - 1);
+    }
+
+    private (int start, int end) ContentRange(double top, double bottom)
+    {
+        var start = FirstBlockBottomAtOrAfter(top);
+        var end = LastBlockTopAtOrBefore(bottom);
+        return (start, Math.Max(start, end));
     }
 
     private (int start, int end) VisibleBlockRange()
     {
         if (_tops.Count == 0) return (0, -1);
         if (VisibleClip() is not { } clip) return (0, _tops.Count - 1);
-        var start = FirstBlockBottomAtOrAfter(clip.Top - 200);
-        var end = LastBlockTopAtOrBefore(clip.Bottom + 200);
-        return (start, Math.Max(start, end));
+        return ContentRange(clip.Top - LayoutMargin, clip.Bottom + LayoutMargin);
     }
 
     /// <summary>满足「块底边 ≥ y」的最小块下标；没有时返回块数。</summary>
@@ -1866,6 +1984,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private Rect? VisibleClip()
     {
+        if (_testViewport is { } testViewport) return testViewport;
         if (Bounds.Width <= 0 || Bounds.Height <= 0) return null;
         var clip = new Rect(0, 0, Bounds.Width, Bounds.Height);
         foreach (var ancestor in this.GetVisualAncestors())
@@ -1889,30 +2008,43 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private int IndexOf(MdBlock block) =>
         _blockIndices.TryGetValue(block, out var index) ? index : -1;
 
-    private double GetHeight(MdBlock block, double width)
-    {
-        if (_heights.TryGetValue(block, out var existing) &&
-            Math.Abs(existing.Width - width) < 0.01 && existing.Stamp == _themeStamp)
-        {
-            return existing.Height;
-        }
-        return GetLayout(block, width).Height;
-    }
-
     private BlockLayout GetLayout(MdBlock block, double width)
     {
         if (_layouts.TryGetValue(block, out var existing) &&
             Math.Abs(existing.Width - width) < 0.01 && existing.Stamp == _themeStamp)
         {
+            LayoutHitsForTest++;
             existing.Used = _frameStamp;
             return existing;
         }
+        LayoutMissesForTest++;
         var layout = BuildBlock(block, width);
+        layout.Width = width;
         layout.Used = _frameStamp;
         layout.Stamp = _themeStamp;
         _layouts[block] = layout;
+        var changed = _heights.TryGetValue(block, out var old) &&
+                      (Math.Abs(old.Height - layout.Height) > 0.01 ||
+                       Math.Abs(old.Width - width) > 0.01 || old.Stamp != _themeStamp);
         _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
+        // 宽度变化首帧用旧高度占位；视口内按需重建后高度变了，重测修正前缀和。
+        if (changed && _tops.Count == _parser.Blocks.Count && _blockHeights.Count == _tops.Count) InvalidateMeasure();
         return layout;
+    }
+
+    /// <summary>按当前测量宽度取布局：缓存缺失（被裁 / 宽度变化 / 未测量）时走 <see cref="GetLayout"/> 补建。</summary>
+    private BlockLayout? LayoutFor(MdBlock block)
+    {
+        var width = _lastWidth > 0 ? _lastWidth : Bounds.Width;
+        if (_layouts.TryGetValue(block, out var existing) &&
+            Math.Abs(existing.Width - width) < 0.01 && existing.Stamp == _themeStamp)
+        {
+            if (width > 0) LayoutHitsForTest++;
+            existing.Used = _frameStamp;
+            return existing;
+        }
+        if (width <= 0) return existing;
+        return GetLayout(block, width);
     }
 
     private sealed class HeightEntry(double width, int stamp, double height)
@@ -2664,8 +2796,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 context.DrawRectangle(null, _style.FocusPen,
                     new Rect(0.5, 0.5, Math.Max(0, width - 1), Math.Max(0, _contentHeight - 1)), 4, 4);
             }
-            // Render 会补建刚进视口的排版；滚动期间 Measure 不一定再跑，这里按上限回收。
-            if (_layouts.Count > LayoutKeep) TrimLayouts();
+            // Render 会补建刚进视口的排版；滚动期间 Measure 不一定再跑，这里始终按可见范围回收。
+            TrimLayouts();
         }
     }
 
@@ -3006,7 +3138,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
+                var candidate = LayoutFor(_parser.Blocks[i]);
+                if (candidate is null) continue;
                 if (!TryBarRect(candidate, _tops[i], local, out vertical)) continue;
                 layout = candidate;
                 return true;
@@ -3248,7 +3381,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                var layout = LayoutFor(_parser.Blocks[i]);
+                if (layout is null) continue;
                 if (TryWheelLayout(layout, _tops[i], local, e)) return;
             }
             return;
@@ -3348,8 +3482,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
-                if (candidate.CopyButton.Width <= 0) continue;
+                var candidate = LayoutFor(_parser.Blocks[i]);
+                if (candidate is null || candidate.CopyButton.Width <= 0) continue;
                 if (!candidate.CopyButton.Translate(new Vector(0, _tops[i])).Contains(local)) continue;
                 layout = candidate;
                 return true;
@@ -3378,8 +3512,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var blocks = _parser.Blocks;
         for (var i = 0; i < blocks.Count; i++)
         {
-            if (!_layouts.TryGetValue(blocks[i], out var layout)) continue;
-            if (layout.CopyButton.Width > 0) _buttonBuffer.Add(layout);
+            var block = blocks[i];
+            // 复制按钮只出现在代码围栏与 JSON 卡上；按需补建布局，缓存被裁后仍能返回完整按钮序。
+            if (block is not (MdCodeFence or MdJsonBlock)) continue;
+            var layout = LayoutFor(block);
+            if (layout is not null && layout.CopyButton.Width > 0) _buttonBuffer.Add(layout);
         }
         return _buttonBuffer;
     }
@@ -3393,8 +3530,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var candidate)) continue;
-                if (candidate.ImageRect is not { } rect) continue;
+                var candidate = LayoutFor(_parser.Blocks[i]);
+                if (candidate?.ImageRect is not { } rect) continue;
                 if (!rect.Translate(new Vector(0, _tops[i])).Contains(local)) continue;
                 layout = candidate;
                 return true;
@@ -3423,7 +3560,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             var last = Math.Min(_parser.Blocks.Count - 1, index + 1);
             for (var i = first; i <= last; i++)
             {
-                if (!_layouts.TryGetValue(_parser.Blocks[i], out var layout)) continue;
+                var layout = LayoutFor(_parser.Blocks[i]);
+                if (layout is null) continue;
                 if (TryHitInlineTarget(layout, _tops[i], local, out target)) return true;
             }
             target = null!;
@@ -3479,7 +3617,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             for (var b = first; b <= last; b++)
             {
                 _hitBlocksVisited++;
-                if (!_layouts.TryGetValue(_parser.Blocks[b], out var layout)) continue;
+                var layout = LayoutFor(_parser.Blocks[b]);
+                if (layout is null) continue;
                 var top = _tops[b];
                 foreach (var item in layout.Items)
                 {
@@ -3523,7 +3662,58 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private bool TryHitEntryFull(Point point, out int entryIndex, out int character)
     {
         _hitUsedFullScan = true;
-        _hitBlocksVisited = _parser.Blocks.Count;
+        var count = _parser.Blocks.Count;
+        if (count == 0 || _tops.Count != count || _blockHeights.Count != count)
+        {
+            // 未测量 / 流式重建期（_tops 与解析块不同步）：只查已有排版缓存，不为整篇补建。
+            return TryHitEntryCached(point, out entryIndex, out character);
+        }
+        var blockIndex = BlockIndexAt(point.Y);
+        if (blockIndex < 0) return TryHitEntryCached(point, out entryIndex, out character);
+
+        // 全量回退也只在指针所在块附近补建排版（±2 块，至多 5 个布局），其余块保持跳过。
+        var first = Math.Max(0, blockIndex - 2);
+        var last = Math.Min(count - 1, blockIndex + 2);
+        _hitBlocksVisited = last - first + 1;
+        var bestIndex = -1;
+        var bestChar = 0;
+        var bestDistance = double.MaxValue;
+        for (var b = first; b <= last; b++)
+        {
+            var layout = LayoutFor(_parser.Blocks[b]);
+            if (layout is null) continue;
+            var top = _tops[b];
+            foreach (var item in layout.Items)
+            {
+                if (item.Entry is not { } entry || !_entryIndex.TryGetValue(entry, out var idx)) continue;
+                var origin = new Point(item.X - layout.HOffset, top + item.Y);
+                var rect = new Rect(origin.X, origin.Y, Math.Max(1, item.Layout.Width), Math.Max(1, item.Layout.Height));
+                if (rect.Contains(point))
+                {
+                    var hit = item.Layout.HitTestPoint(point - origin);
+                    entryIndex = idx;
+                    character = Math.Clamp(hit.TextPosition, 0, entry.Length);
+                    return true;
+                }
+                var dx = point.X < rect.Left ? rect.Left - point.X : point.X > rect.Right ? point.X - rect.Right : 0;
+                var dy = point.Y < rect.Top ? rect.Top - point.Y : point.Y > rect.Bottom ? point.Y - rect.Bottom : 0;
+                var distance = dx * dx + dy * dy;
+                if (distance > bestDistance ||
+                    (distance == bestDistance && bestIndex >= 0 && idx >= bestIndex)) continue;
+                bestDistance = distance;
+                bestIndex = idx;
+                bestChar = point.Y > rect.Center.Y ? entry.Length : 0;
+            }
+        }
+        entryIndex = bestIndex;
+        character = bestChar;
+        return bestIndex >= 0;
+    }
+
+    /// <summary>命中回退的只读兜底：只使用已缓存的排版，不为任何块补建布局。</summary>
+    private bool TryHitEntryCached(Point point, out int entryIndex, out int character)
+    {
+        _hitBlocksVisited = _layouts.Count;
         var bestIndex = -1;
         var bestChar = 0;
         var bestDistance = double.MaxValue;

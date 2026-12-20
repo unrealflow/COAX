@@ -326,6 +326,13 @@ public sealed class SessionRuntime
         RevealedChars += chars;
     }
 
+    /// <summary>翻页插入失败时回退本次 <see cref="ReserveRevealed"/> 记账（已裁行不恢复）。</summary>
+    internal void RollbackRevealed(int rowsBefore, long charsBefore)
+    {
+        RevealedRows = Math.Min(RevealedRows, Math.Max(0, rowsBefore));
+        RevealedChars = Math.Min(RevealedChars, Math.Max(0, charsBefore));
+    }
+
     /// <summary>
     /// 展开预算兜底：翻入新一页前从已展开历史靠近尾部的一端裁掉溢出页，给新页腾出预算；
     /// 保留更早的一页作为窗口头（滑动分页投影），裁下的行交回 <see cref="DiscardRevealed"/>。

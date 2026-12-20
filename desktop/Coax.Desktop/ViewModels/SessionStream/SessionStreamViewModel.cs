@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
@@ -61,6 +62,25 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>探针读数：本次归一算出的变化区间与实际重扫区间（含相邻 run 扩展）。</summary>
     internal (int Lo, int Hi) LastTruncationDirty { get; private set; }
     internal (int Lo, int Hi) LastTruncationSpan { get; private set; }
+
+    /// <summary>U-18 测试缝：追加路径走整窗 / 局部规范化的次数。</summary>
+    internal int FullNormalizationsForTest { get; private set; }
+
+    internal int LocalNormalizationsForTest { get; private set; }
+
+    /// <summary>U-18 测试缝：追加路径在尾部 run 上做局部规范化时使用的起点。</summary>
+    internal int LastNormalizeStartForTest { get; private set; }
+
+    /// <summary>B3-D2 测试缝：翻页插入失败注入与诊断计数（失败次数 / 失败前已被裁掉的不可恢复行数）。</summary>
+    internal Action<int>? BeforeRevealInsertForTest { get; set; }
+
+    internal int RevealInsertFailuresForTest { get; private set; }
+
+    internal int RevealTrimLostRowsForTest { get; private set; }
+
+    internal string? LastRevealInsertFailTraceForTest { get; private set; }
+
+    internal string? LastRevealTrimLostTraceForTest { get; private set; }
 
     /// <summary>当前会话的分页视图：只渲染 <see cref="SessionRuntime.RowWindowStart"/> 之后的尾部。</summary>
     public ObservableCollection<TranscriptRow> DisplayRows => _host.ActiveSession?.DisplayRows ?? EmptyDisplayRows;
@@ -359,10 +379,45 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     {
         if (row.IsAbsorbed) return;
         if (!_host.ShowThinking && row is ThoughtRow) return;
-        AddDisplayRowCore(runtime.DisplayRows, row);
-        NormalizeDisplayRuns(runtime.DisplayRows, runtime);
-        CollapseTruncation(runtime.DisplayRows);
+        var display = runtime.DisplayRows;
+        AddDisplayRowCore(display, row);
+        if (display.Count == 0 || !ReferenceEquals(display[^1], row))
+        {
+            // 新行不在显示窗口尾部：复用既有整窗路径，保持与整窗规范化完全一致。
+            AppendFullNormalize(display, runtime);
+            return;
+        }
+
+        // 追加只可能改变尾部 run：从尾部向前找到第一个断行（及相邻的思考 / 收起态批行），
+        // 只在这一段上重走归一并只重扫受影响的截断 run。
+        var start = FindTailNormalizeStart(display);
+        LocalNormalizationsForTest++;
+        LastNormalizeStartForTest = start;
+        NormalizeDisplayRuns(display, runtime, start);
+        CollapseTruncation(display, start, display.Count);
     }
+
+    private void AppendFullNormalize(IList<TranscriptRow> display, SessionRuntime? runtime)
+    {
+        FullNormalizationsForTest++;
+        LastNormalizeStartForTest = 0;
+        NormalizeDisplayRuns(display, runtime);
+        CollapseTruncation(display);
+    }
+
+    /// <summary>尾部 run 起点：折叠成员里按相邻关系工作的行（思考 / 收起态批行）一并纳入，等价整窗。</summary>
+    private static int FindTailNormalizeStart(IList<TranscriptRow> display)
+    {
+        if (display.Count == 0) return 0;
+        var start = display.Count;
+        while (start > 0 && IsFoldRunMember(display[start - 1])) start--;
+        while (start > 0 && (display[start - 1] is ThoughtRow || display[start - 1] is ToolBatchRow { IsOpen: false }))
+            start--;
+        return Math.Clamp(start, 0, display.Count - 1);
+    }
+
+    private static bool IsFoldRunMember(TranscriptRow row) =>
+        DisplayKindOf(row) is DisplayRowKind.Tool or DisplayRowKind.Batch or DisplayRowKind.Thought;
 
     /// <summary>批行至少还有一个收起态成员，才能继续做 verb run 的组头。</summary>
     private static bool IsMemberBatch(ToolBatchRow batch) =>
@@ -378,22 +433,30 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// 组头固定在该组最早条目（含前置思考）的位置；组内条目按到达序号排序，
     /// 展开后恢复「工具 → 思考 → 工具」的交错顺序。正文 / edit / MCP / 展开行是断行。
     /// </summary>
-    internal static void NormalizeDisplayRuns(IList<TranscriptRow> display, SessionRuntime? source = null)
+    internal static void NormalizeDisplayRuns(IList<TranscriptRow> display, SessionRuntime? source = null) =>
+        NormalizeDisplayRuns(display, source, 0);
+
+    /// <summary>只重整 <paramref name="startIndex"/> 起的尾部片段；整窗路径等价于 startIndex = 0。</summary>
+    internal static void NormalizeDisplayRuns(IList<TranscriptRow> display, SessionRuntime? source, int startIndex)
     {
+        if (display.Count == 0) return;
+        startIndex = Math.Clamp(startIndex, 0, display.Count - 1);
         // 收起态组头里有工具被展开（Ctrl+E / 单条展开）：先还原成按序号排列的独立行，
         // 展开内容留在原时序位置；工具重新收起后由下面的扫描重新成组。
-        DissolvePartiallyExpandedBatches(display);
+        DissolvePartiallyExpandedBatches(display, startIndex);
         // 兜住回放 / 旧窗口里的两行思考；合并同步落到全量数据源，重建窗口后不会再吸收一次。
-        MergeAdjacentThoughts(display, source);
+        MergeAdjacentThoughts(display, source, startIndex);
 
-        var rows = new DisplayRowInput[display.Count];
-        for (var i = 0; i < display.Count; i++)
-            rows[i] = new DisplayRowInput(display[i].Seq, DisplayKindOf(display[i]));
+        var count = display.Count - startIndex;
+        if (count <= 0) return;
+        var rows = new DisplayRowInput[count];
+        for (var i = 0; i < count; i++)
+            rows[i] = new DisplayRowInput(display[startIndex + i].Seq, DisplayKindOf(display[startIndex + i]));
 
         // 从后往前合并：区间内的成员行被移除，前面的下标不受影响。
         var runs = DisplayOrderContract.BuildRuns(rows);
         for (var r = runs.Count - 1; r >= 0; r--)
-            MergeToolEntries(display, runs[r].Start, runs[r].End);
+            MergeToolEntries(display, startIndex + runs[r].Start, startIndex + runs[r].End);
     }
 
     /// <summary>
@@ -401,9 +464,9 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// 展开内容在原时序位置显示；全部工具重新收起后由归一扫描重新成组。
     /// 思考自己的 FoldMode 只控制正文，不影响它留在组内。
     /// </summary>
-    private static void DissolvePartiallyExpandedBatches(IList<TranscriptRow> display)
+    private static void DissolvePartiallyExpandedBatches(IList<TranscriptRow> display, int startIndex)
     {
-        for (var i = 0; i < display.Count; i++)
+        for (var i = startIndex; i < display.Count; i++)
         {
             if (display[i] is not ToolBatchRow { IsOpen: false } batch) continue;
             if (batch.Items.All(item => item.FoldMode == FoldMode.Collapsed)) continue;
@@ -422,9 +485,9 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// 合并同时落到全量数据源：被吸收的一行从 <see cref="SessionRuntime.Rows"/> 摘掉，
     /// 否则「归一 → 全量重建 → 再归一」会把同一段正文再拼一次（A+B → A+B+B）。
     /// </summary>
-    private static void MergeAdjacentThoughts(IList<TranscriptRow> display, SessionRuntime? source)
+    private static void MergeAdjacentThoughts(IList<TranscriptRow> display, SessionRuntime? source, int startIndex)
     {
-        for (var i = display.Count - 1; i > 0; i--)
+        for (var i = display.Count - 1; i > startIndex; i--)
         {
             if (display[i] is not ThoughtRow right || display[i - 1] is not ThoughtRow left) continue;
             left.Absorb(right);
@@ -526,24 +589,69 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     private static bool SameEntrySet(ToolBatchRow host, List<TranscriptRow> entries)
     {
         if (host.Entries.Count != entries.Count) return false;
+        var set = new HashSet<TranscriptRow>(host.Entries, ReferenceEqualityComparer.Instance);
         for (var i = 0; i < entries.Count; i++)
-            if (!host.Entries.Contains(entries[i])) return false;
+        {
+            Interlocked.Increment(ref _sameEntrySetChecksForTest);
+            if (!set.Contains(entries[i])) return false;
+        }
         return true;
     }
 
-    /// <summary>集合不变时的顺序调整：ObservableCollection.Move 保住容器，不整组重建。</summary>
+    private static long _sameEntrySetChecksForTest;
+    private static long _reorderMovesForTest;
+
+    /// <summary>U-18 测试缝：SameEntrySet 逐项核对次数与 ReorderEntries 实际 Move 次数。</summary>
+    internal static long SameEntrySetChecksForTest => Interlocked.Read(ref _sameEntrySetChecksForTest);
+
+    internal static long ReorderMovesForTest => Interlocked.Read(ref _reorderMovesForTest);
+
+    internal static void ResetNormalizeCountersForTest()
+    {
+        Interlocked.Exchange(ref _sameEntrySetChecksForTest, 0);
+        Interlocked.Exchange(ref _reorderMovesForTest, 0);
+    }
+
+    internal static bool SameEntrySetForTest(ToolBatchRow host, List<TranscriptRow> entries) =>
+        SameEntrySet(host, entries);
+
+    internal static void ReorderEntriesForTest(ToolBatchRow host, List<TranscriptRow> entries) =>
+        ReorderEntries(host, entries);
+
+    /// <summary>集合不变时的顺序调整：两端顺序一致时零通知；否则按目标序映射逐位 Move，保住容器。</summary>
     private static void ReorderEntries(ToolBatchRow host, List<TranscriptRow> entries)
     {
-        for (var target = 0; target < entries.Count; target++)
+        ReorderByTarget(host.Entries, entries);
+        var tools = new List<ToolRow>(host.Items.Count);
+        foreach (var entry in entries)
+            if (entry is ToolRow tool) tools.Add(tool);
+        ReorderByTarget(host.Items, tools);
+    }
+
+    private static void ReorderByTarget<T>(ObservableCollection<T> list, List<T> desired) where T : class
+    {
+        if (list.Count != desired.Count) return;
+        var same = true;
+        for (var i = 0; i < desired.Count; i++)
         {
-            var current = host.Entries.IndexOf(entries[target]);
-            if (current != target) host.Entries.Move(current, target);
+            if (ReferenceEquals(list[i], desired[i])) continue;
+            same = false;
+            break;
         }
-        var tools = entries.OfType<ToolRow>().ToList();
-        for (var target = 0; target < tools.Count; target++)
+        if (same) return;
+
+        var positions = new Dictionary<T, int>(list.Count, (IEqualityComparer<T>)ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < list.Count; i++) positions[list[i]] = i;
+        for (var target = 0; target < desired.Count; target++)
         {
-            var current = host.Items.IndexOf(tools[target]);
-            if (current != target) host.Items.Move(current, target);
+            var item = desired[target];
+            if (!positions.TryGetValue(item, out var current)) continue;
+            if (current == target) continue;
+            list.Move(current, target);
+            Interlocked.Increment(ref _reorderMovesForTest);
+            var lo = Math.Min(current, target);
+            var hi = Math.Max(current, target);
+            for (var k = lo; k <= hi; k++) positions[list[k]] = k;
         }
     }
 
@@ -926,6 +1034,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             if (read is null) return false;
             // 读取期间会话切换 / 预算裁剪推进了游标：这一页已经过期，丢弃后从新游标重读。
             if (!ReferenceEquals(runtime.Transcript, log) || runtime.TranscriptCursor != cursor) return false;
+            var pageEndBefore = runtime.TranscriptPageEnd;
             var page = ApplyEarlierPage(runtime, read, SessionRuntime.HistoryRevealStep, false, fetchMs);
             PrefetchEarlierPage(runtime);
             if (page.Count == 0) return false;
@@ -936,13 +1045,49 @@ public sealed partial class SessionStreamViewModel : ObservableObject
                 return false;
             }
             // 展开预算：超出硬上限时先把更早页滑动窗口之外、靠近尾部的一页交回 DiscardRevealed。
+            var trimmedBefore = runtime.TrimmedRows;
             runtime.TrimRevealedTailForIncoming(page);
+            var trimmedLost = runtime.TrimmedRows - trimmedBefore;
+            var revealedRowsBefore = runtime.RevealedRows;
+            var revealedCharsBefore = runtime.RevealedChars;
             runtime.ReserveRevealed(page);
             // 翻出的是比现有行更早的历史：读取时已经分好负数到达序号。
             runtime.SuppressRowEvents = true;
             try
             {
-                for (var i = page.Count - 1; i >= 0; i--) runtime.Rows.Insert(0, page[i]);
+                for (var i = page.Count - 1; i >= 0; i--)
+                {
+                    BeforeRevealInsertForTest?.Invoke(i);
+                    runtime.Rows.Insert(0, page[i]);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 插入失败：摘回已插入行并释放整页、回退本次预算记账；已裁行不可恢复，记诊断。
+                for (var i = page.Count - 1; i >= 0; i--)
+                {
+                    var at = runtime.Rows.IndexOf(page[i]);
+                    if (at < 0) continue;
+                    try { runtime.Rows.RemoveAt(at); }
+                    catch (Exception) { /* 回滚尽力而为，不掩盖原始异常 */ }
+                }
+                foreach (var row in page) row.Dispose();
+                runtime.RollbackRevealed(revealedRowsBefore, revealedCharsBefore);
+                // 这一页未进入会话流：游标回退，下一次「显示更早」重读同一页。
+                runtime.TranscriptCursor = cursor;
+                runtime.TranscriptPageEnd = pageEndBefore;
+                RevealInsertFailuresForTest++;
+                LastRevealInsertFailTraceForTest =
+                    $"transcript.reveal.insert.fail rows={page.Count} type={ex.GetType().Name}: {ex.Message}";
+                StartTrace.Mark(LastRevealInsertFailTraceForTest);
+                if (trimmedLost > 0)
+                {
+                    RevealTrimLostRowsForTest += trimmedLost;
+                    LastRevealTrimLostTraceForTest = $"transcript.reveal.trim.lost rows={trimmedLost}";
+                    StartTrace.Mark(LastRevealTrimLostTraceForTest);
+                }
+                if (ReferenceEquals(runtime, _host.ActiveSession)) NotifyEarlierChanged();
+                return false;
             }
             finally
             {

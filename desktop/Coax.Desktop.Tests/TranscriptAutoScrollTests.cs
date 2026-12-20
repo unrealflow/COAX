@@ -72,6 +72,42 @@ public sealed class TranscriptAutoScrollTests
     }
 
     [Fact]
+    public void EarlyHydrationTick_RearmsWithoutEndingProtectionWindow()
+    {
+        var host = new ScrollViewer();
+        var behavior = TranscriptAutoScroll.EnsureForTest(host);
+        try
+        {
+            behavior.SetModeForTest(TranscriptAutoScroll.Mode.Hydrating);
+            behavior.ScheduleHydrationForTest(1000);
+            var timer = (Avalonia.Threading.DispatcherTimer)behavior.HydrationTimerForTest!;
+            var generation = behavior.HydrationTimerGenerationForTest;
+            var dueAt = behavior.HydrationDueAtForTest;
+            Assert.True(dueAt > Environment.TickCount64 + 500);
+            Assert.True(timer.IsEnabled);
+
+            // 早到 tick（未到期）不结束保护窗，按剩余时间重新排程。
+            behavior.OnHydrationElapsedForTest(generation);
+            Assert.Equal(TranscriptAutoScroll.Mode.Hydrating, behavior.State);
+            Assert.True(timer.IsEnabled);
+            Assert.Equal(dueAt, behavior.HydrationDueAtForTest);
+
+            // 代际不符的晚到回调同样不得提前结束保护窗。
+            behavior.SetHydrationDueAtForTest(Environment.TickCount64 - 10);
+            behavior.OnHydrationElapsedForTest(generation - 1);
+            Assert.Equal(TranscriptAutoScroll.Mode.Hydrating, behavior.State);
+
+            // 到期后正常收尾（空宿主已在底部 → Following）。
+            behavior.OnHydrationElapsedForTest(generation);
+            Assert.Equal(TranscriptAutoScroll.Mode.Following, behavior.State);
+        }
+        finally
+        {
+            behavior.Dispose();
+        }
+    }
+
+    [Fact]
     public void ThrowingSubscribers_AreIsolated_ModeAndIntentCompletionStillRun()
     {
         var host = new ScrollViewer();

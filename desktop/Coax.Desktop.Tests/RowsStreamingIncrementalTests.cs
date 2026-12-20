@@ -86,6 +86,54 @@ public sealed class RowsStreamingIncrementalTests
     }
 
     [Fact]
+    public void IncrementalAnsi_IsolatedTrailingEscAfterPending_FallsBackAndMatchesFull()
+    {
+        var state = new IncrementalAnsiText();
+        var stream = new StringBuilder();
+        var current = "";
+        state.Reset(current);
+
+        // 片 A 的未闭合 CSI 后紧跟一个孤立 ESC：待定尾部以 ESC 结尾，必须回落整段清洗。
+        Feed(state, stream, "a\x1b[31\x1b", ref current);
+        Assert.True(state.FullStripsForTest >= 1);
+        Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+
+        // 片 B 以 [31m 开头：与上一片末尾 ESC 拼成新的 CSI，增量结果仍与整段 Strip 等价。
+        Feed(state, stream, "[31mred", ref current);
+        Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+        Assert.Contains("red", current);
+    }
+
+    [Fact]
+    public void IncrementalAnsi_LoneEscBeforeRemovedSequence_DoesNotRePairAcrossChunks()
+    {
+        // 评审 P2-2 反例：已结算前缀末尾是孤立 ESC，随后是跨片 OSC；OSC 闭合后接 [31m 形态文本。
+        // 整段 Strip 先移除 OSC，孤立 ESC 与 [31m 拼成 CSI 一并移除；增量必须逐片与整段等价。
+        var state = new IncrementalAnsiText();
+        var stream = new StringBuilder();
+        var current = "";
+        state.Reset(current);
+
+        foreach (var chunk in new[] { "X", "\u001b", "\u001b]0;t", "\u0007[31m" })
+        {
+            Feed(state, stream, chunk, ref current);
+            Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+        }
+        Assert.Equal("X", current);
+
+        // 同型变体：未闭合 CSI 后紧跟 ESC + OSC，OSC 闭合后接 m 补全 CSI。
+        var state2 = new IncrementalAnsiText();
+        var stream2 = new StringBuilder();
+        var current2 = "";
+        state2.Reset(current2);
+        foreach (var chunk in new[] { "a\u001b[31", "\u001b]0;t", "\u0007m-tail" })
+        {
+            Feed(state2, stream2, chunk, ref current2);
+            Assert.Equal(AnsiText.Strip(stream2.ToString()), current2);
+        }
+    }
+
+    [Fact]
     public void IncrementalAnsi_UnclosedPendingOverThreshold_FallsBackAndStillMatchesFull()
     {
         var state = new IncrementalAnsiText();
@@ -100,6 +148,26 @@ public sealed class RowsStreamingIncrementalTests
 
         Feed(state, stream, "tail\u0007end", ref current);
         Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+    }
+
+    [Fact]
+    public void IncrementalAnsi_PendingTailAfterStablePrefixOverThreshold_FallsBackAndStillMatchesFull()
+    {
+        var state = new IncrementalAnsiText();
+        var stream = new StringBuilder();
+        var current = "";
+        state.Reset(current);
+
+        // 评审 P2-7：pending 落在块中段（稳定前缀之后）时，待定尾部同样受 MaxPendingRawChars 约束。
+        Feed(state, stream, "head", ref current);
+        Feed(state, stream, "prefix\x1b[31" + new string('2', 5000), ref current);
+        Assert.True(state.FullStripsForTest >= 1);
+        Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+
+        // 后续以 'm' 闭合 CSI：之前回落时展示的待定尾部整体回收，仍与整段 Strip 等价。
+        Feed(state, stream, "m-end", ref current);
+        Assert.Equal(AnsiText.Strip(stream.ToString()), current);
+        Assert.Equal("headprefix-end", current);
     }
 
     [Fact]
