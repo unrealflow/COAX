@@ -91,8 +91,17 @@ public partial class MainWindow : Window
         var fgBg = Contrast(ResColor("CoaxFg"), ResColor("CoaxBg"));
         var mutedBg = Contrast(ResColor("CoaxMuted"), ResColor("CoaxBg"));
         var mutedPanel = Contrast(ResColor("CoaxMuted"), ResColor("CoaxPanel"));
+        // 徽标「最近」（CoaxLink 在 CoaxFg07 底上；CoaxAccent 1.34 / CoaxAccent65 2.79 不达 4.5，改用 CoaxLink 实测 5.82）
+        // 与说明文字（CoaxMutedBody 在 CoaxPanel 上）。
+        var badgeBg = ResColor("CoaxFg07");
+        var badgeFg = ResColor("CoaxLink");
+        var badgeFg07 = Contrast(badgeFg, badgeBg);
+        var mutedBodyPanel = Contrast(ResColor("CoaxMutedBody"), ResColor("CoaxPanel"));
+        static string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         lines.Add($"[G6] contrast fgBg={fgBg:0.00} mutedBg={mutedBg:0.00} mutedPanel={mutedPanel:0.00} " +
-                  $"ok={fgBg >= 4.5 && mutedBg >= 4.5 && mutedPanel >= 4.5}");
+                  $"badgeFg07={badgeFg07:0.00} mutedBodyPanel={mutedBodyPanel:0.00} " +
+                  $"badgeFg={Hex(badgeFg)} badgeBg={Hex(badgeBg)} " +
+                  $"ok={fgBg >= 4.5 && mutedBg >= 4.5 && mutedPanel >= 4.5 && badgeFg07 >= 4.5 && mutedBodyPanel >= 4.5}");
 
         var first = AccessibilityNames.Apply(this);
         lines.Add($"[G7] a11y first named={first.Named} missing={first.Missing.Count} :: {string.Join(" ", first.Missing.Take(10))}");
@@ -110,11 +119,20 @@ public partial class MainWindow : Window
             var peer = panel is null ? null : Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(panel);
             var live = panel is null ? "absent" : Avalonia.Automation.AutomationProperties.GetLiveSetting(panel).ToString();
             var name = peer?.GetName() ?? "<none>";
-            var children = peer?.GetChildren().Count ?? -1;
+            var realizedCount = panel?.RealizedRowSnapshot.Count ?? -1;
+            var childrenList = peer?.GetChildren();
+            var children = childrenList?.Count ?? -1;
+            var selection = peer is Avalonia.Automation.Provider.ISelectionProvider selectionProvider
+                ? selectionProvider.GetSelection()
+                : (IReadOnlyList<Avalonia.Automation.Peers.AutomationPeer>)Array.Empty<Avalonia.Automation.Peers.AutomationPeer>();
+            var selectionInChildren = childrenList is not null &&
+                selection.All(s => childrenList.Any(c => ReferenceEquals(c, s)));
             var ok = peer is TranscriptPanelAutomationPeer &&
                      peer.GetAutomationControlType() == Avalonia.Automation.Peers.AutomationControlType.List &&
-                     live == "Polite" && children >= 0 && !string.IsNullOrWhiteSpace(name);
-            lines.Add($"[G7] transcript-peer type={peer?.GetType().Name ?? "none"} children={children} live={live} name='{ShortText(name)}' ok={ok}");
+                     live == "Polite" && children == realizedCount && selectionInChildren && !string.IsNullOrWhiteSpace(name);
+            lines.Add($"[G7] transcript-peer type={peer?.GetType().Name ?? "none"} children={children} " +
+                      $"realized={realizedCount} selection={selection.Count} selectionInChildren={selectionInChildren} " +
+                      $"live={live} name='{ShortText(name)}' ok={ok}");
         });
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -132,6 +150,7 @@ public partial class MainWindow : Window
             var results = new List<string>();
             var allOk = true;
             var tested = 0;
+            var pointerResults = new List<string>();
             foreach (var cls in new[] { "iconBtn", "railBtn", "chatTab", "suggestionChip", "ftRow", "tabClose" })
             {
                 var button = this.GetVisualDescendants().OfType<Button>()
@@ -150,17 +169,65 @@ public partial class MainWindow : Window
                 var visible = brush is not null && brush.Color.A > 0 && brush.Color != Colors.Transparent;
                 var thickness = button.BorderThickness.Left >= 1;
                 var opacityOk = cls != "tabClose" || button.Opacity > 0.9;
-                var ok = focused && visible && thickness && opacityOk;
+                // X-09 负向：鼠标 / Pointer 聚焦不应出现 :focus-visible 描边。
+                // 先把焦点移到别的控件再经 Pointer 重新聚焦；已聚焦元素重复 Focus 不会重算焦点可见态。
+                var away = this.GetVisualDescendants().OfType<Control>()
+                    .FirstOrDefault(c => !ReferenceEquals(c, button) && c.Focusable &&
+                                         c.IsEffectivelyVisible && c.IsEffectivelyEnabled);
+                away?.Focus(NavigationMethod.Pointer);
+                button.Focus(NavigationMethod.Pointer);
+                var pointerFocused = ReferenceEquals(TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement(), button);
+                var pointerBrush = button.BorderBrush as ISolidColorBrush;
+                var pointerVisible = pointerBrush is not null && pointerBrush.Color.A > 0 && pointerBrush.Color != Colors.Transparent;
+                var pointerRing = pointerVisible && button.BorderThickness.Left >= 1;
+                var pointerOk = pointerFocused && !pointerRing;
+                pointerResults.Add($"{cls}:{pointerFocused}/{pointerRing}");
+                var ok = focused && visible && thickness && opacityOk && pointerOk;
                 allOk &= ok;
                 results.Add($"{cls}={(ok ? "ok" : "fail")}");
             }
-            lines.Add($"[G5] focus-visible {string.Join(" ", results)} tested={tested} ok={tested > 0 && allOk}");
+            lines.Add($"[G5] focus-visible {string.Join(" ", results)} tested={tested} " +
+                      $"pointer={string.Join(" ", pointerResults)} ok={tested > 0 && allOk}");
         });
         var coverage = AccessibilityNames.Coverage(this);
         lines.Add($"[G7] ui-coverage main named={coverage.Named} interactive={coverage.Interactive} " +
                   $"generated={coverage.Generated} missing={coverage.Missing.Count} " +
                   $"excludeTemplated=True ok={coverage.Missing.Count == 0} :: " +
                   string.Join(" ", coverage.Missing.Take(10)));
+
+        // X-10（polish-fix-1）：QuickOpen 动态 ID 落在 ListBoxItem 容器（交互白名单内），不再挂模板根 Grid，
+        // 并在 Coverage 中按已命名交互控件计数；a11y 场景不等 --shot-wait，先等首帧后的 VM 接管（最多 30 s），
+        // 再等索引首次构建与查询结果（最多 20 s）。
+        var vmDeadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < vmDeadline && _vm is null) await Task.Delay(100);
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenQuickOpenCommand.Execute(null));
+        await Dispatcher.UIThread.InvokeAsync(() => { if (_vm?.QuickOpen is { } quickVm) quickVm.Query = "MainWindow"; });
+        var quickDeadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < quickDeadline)
+        {
+            var quickReady = await Dispatcher.UIThread.InvokeAsync(() => _vm?.QuickOpen is { Results.Count: > 0 });
+            if (quickReady) break;
+            await Task.Delay(150);
+        }
+        await Task.Delay(350);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var list = this.GetVisualDescendants().OfType<ListBox>().FirstOrDefault(l => l.Name == "ResultsList");
+            var items = list?.GetRealizedContainers().OfType<ListBoxItem>().ToList() ?? new List<ListBoxItem>();
+            var ids = items.Select(Avalonia.Automation.AutomationProperties.GetAutomationId).ToList();
+            var rowIds = ids.Count(id => id is not null && id.StartsWith("quickopen:", StringComparison.Ordinal));
+            var gridIds = this.GetVisualDescendants().OfType<Grid>()
+                .Select(Avalonia.Automation.AutomationProperties.GetAutomationId)
+                .Count(id => id is not null && id.StartsWith("quickopen:", StringComparison.Ordinal));
+            var interactive = items.Count > 0 && items.All(i => UiTreeReader.IsInteractive(i));
+            var quickCoverage = AccessibilityNames.Coverage(this);
+            var ok = rowIds > 0 && rowIds == items.Count && gridIds == 0 && interactive && quickCoverage.Missing.Count == 0;
+            lines.Add($"[G7] quickopen-ids rows={items.Count} ids={rowIds} gridIds={gridIds} interactive={interactive} " +
+                      $"coverageNamed={quickCoverage.Named} coverageMissing={quickCoverage.Missing.Count} " +
+                      $"results={_vm?.QuickOpen?.Results.Count ?? -1} loading={_vm?.QuickOpen?.Loading} status='{ShortText(_vm?.QuickOpen?.StatusText ?? "")}' " +
+                      $"sample='{ShortText(ids.FirstOrDefault(id => id is not null && id.StartsWith("quickopen:", StringComparison.Ordinal)) ?? "")}' ok={ok}");
+        });
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.QuickOpen?.Close());
 
         // 触发元素必须真的能拿焦点：HistoryButton 在窄窗 / 收起态下不可见，Focus() 会静默失败，
         // 那样「关闭后焦点回到原处」就只能拿到 <none>，证明不了任何事。
@@ -311,8 +378,9 @@ public partial class MainWindow : Window
             var loops = this.GetVisualDescendants().OfType<Control>().Where(IsLoopDecoration).ToList();
             var still = this.GetVisualDescendants().OfType<Control>()
                 .Count(c => c.Classes.Contains("stillMark") && c.IsEffectivelyVisible);
-            lines.Add($"[G5] motionOn class={Classes.Contains("noMotion")} loops={loops.Count} " +
-                      $"visible={loops.Count(c => c.IsEffectivelyVisible)} still={still}");
+            var visible = loops.Count(c => c.IsEffectivelyVisible);
+            lines.Add($"[G5] motionOn class={Classes.Contains("noMotion")} loops={loops.Count} visible={visible} " +
+                      $"still={still} ok={!Classes.Contains("noMotion") && visible > 0 && still == 0}");
         });
         await Dispatcher.UIThread.InvokeAsync(() => { if (_vm is not null) _vm.MotionEnabled = false; });
         await Task.Delay(500);
@@ -338,8 +406,12 @@ public partial class MainWindow : Window
             : Avalonia.Automation.AutomationProperties.GetLiveSetting(toastHost).ToString();
         await Dispatcher.UIThread.InvokeAsync(() => _vm?.ShowToast("G7 读屏播报探针"));
         await Task.Delay(500);
-        lines.Add($"[G7] toast live={live} count={_vm?.Toasts.Count ?? -1} " +
-                  $"peer={(toastHost is null ? "n/a" : Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(toastHost)?.GetType().Name ?? "<null>")}");
+        var toastMotion = await Dispatcher.UIThread.InvokeAsync(() =>
+            toastHost?.GetVisualDescendants().OfType<Border>().Any(b =>
+                b.Classes.Contains("toastItem") && b.Classes.Contains("motion") && b.IsEffectivelyVisible) == true);
+        lines.Add($"[G7] toast live={live} count={_vm?.Toasts.Count ?? -1} motion={toastMotion} " +
+                  $"peer={(toastHost is null ? "n/a" : Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(toastHost)?.GetType().Name ?? "<null>")} " +
+                  $"ok={toastMotion}");
         // G6：窄窗回流——宽度压到 980 后重开同一张卡。
         await Dispatcher.UIThread.InvokeAsync(() =>
         {

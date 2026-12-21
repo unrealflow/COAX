@@ -217,7 +217,7 @@
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="svc:ChangeEntry">
-              <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm:{0}'}" ToolTip.Tip="{Binding Path}"
+              <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-list:{0}'}" ToolTip.Tip="{Binding Path}"
                       Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                       CommandParameter="{Binding}">
                 <Button.ContextFlyout>
@@ -266,7 +266,7 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:SourceControlNode">
               <Panel>
-                <Button Classes="ftRow dir" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm:{0}'}" IsVisible="{Binding IsFolder}"
+                <Button Classes="ftRow dir" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFolder}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
                         CommandParameter="{Binding}">
@@ -281,7 +281,7 @@
                                VerticalAlignment="Center" />
                   </Grid>
                 </Button>
-                <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm:{0}'}" IsVisible="{Binding !IsFolder}"
+                <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding !IsFolder}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                         CommandParameter="{Binding Entry}">

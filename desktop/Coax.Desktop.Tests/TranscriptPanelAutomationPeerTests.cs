@@ -74,11 +74,14 @@ public sealed class TranscriptPanelAutomationPeerTests
         Assert.Single(selection);
         Assert.Contains("用户", selection[0].GetName());
 
-        var items = peer!.GetChildren().Select(child => Assert.IsAssignableFrom<ISelectionItemProvider>(child)).ToList();
+        var children = peer!.GetChildren();
+        Assert.Same(selection[0], children[0]);
+        var items = children.Select(child => Assert.IsAssignableFrom<ISelectionItemProvider>(child)).ToList();
         Assert.Equal(2, items.Count);
         Assert.True(items[0].IsSelected);
         Assert.False(items[1].IsSelected);
         Assert.NotNull(items[0].SelectionContainer);
+        Assert.Same(selectionProvider, items[0].SelectionContainer);
         items[1].Select();
         Assert.Same(agent, selectedRow);
         Assert.Equal(-1, panel.FocusedIndexForTest);
@@ -88,6 +91,89 @@ public sealed class TranscriptPanelAutomationPeerTests
         items[1].Select();
         Assert.False(user.IsSelected);
         Assert.True(agent.IsSelected);
+    }
+
+    [Fact]
+    public void Row_Peers_Are_Reused_Across_GetChildren_And_GetSelection()
+    {
+        var panel = new TranscriptVirtualizingPanel();
+        var user = new UserRow("first");
+        var agent = new AssistantRow("second");
+        var c0 = new ContentPresenter { DataContext = user };
+        var c1 = new ContentPresenter { DataContext = agent };
+        panel.SetRealizedForTest(0, [c0, c1], totalCount: 2);
+        var peer = ControlAutomationPeer.CreatePeerForElement(panel)!;
+
+        var first = peer.GetChildren();
+        var second = peer.GetChildren();
+        Assert.Equal(2, first.Count);
+        Assert.Same(first[0], second[0]);
+        Assert.Same(first[1], second[1]);
+
+        agent.IsSelected = true;
+        var selection = Assert.IsAssignableFrom<ISelectionProvider>(peer).GetSelection();
+        Assert.Single(selection);
+        Assert.Same(first[1], selection[0]);
+        Assert.Same(peer.GetChildren()[1], selection[0]);
+    }
+
+    [Fact]
+    public void Row_Peers_Are_Pruned_When_Equal_Count_Rotation_Swaps_Rows()
+    {
+        var panel = new TranscriptVirtualizingPanel();
+        var rowA = new UserRow("old-a");
+        var rowB = new AssistantRow("old-b");
+        var c0 = new ContentPresenter { DataContext = rowA };
+        var c1 = new ContentPresenter { DataContext = rowB };
+        panel.SetRealizedForTest(0, [c0, c1], totalCount: 10);
+        var peer = ControlAutomationPeer.CreatePeerForElement(panel)!;
+        var before = peer.GetChildren();
+        Assert.Equal(2, before.Count);
+
+        // 等量换行：已实现行数不变，行实例与容器轮换。
+        var rowC = new UserRow("new-c");
+        var rowD = new AssistantRow("new-d");
+        var c2 = new ContentPresenter { DataContext = rowC };
+        var c3 = new ContentPresenter { DataContext = rowD };
+        panel.SetRealizedForTest(2, [c2, c3], totalCount: 10);
+        panel.BumpRealizedVersionForTest();
+        var after = peer.GetChildren();
+        Assert.Equal(2, after.Count);
+        Assert.NotSame(before[0], after[0]);
+        Assert.NotSame(before[1], after[1]);
+        Assert.Contains("new-c", after[0].GetName());
+        Assert.Contains("new-d", after[1].GetName());
+
+        // 陈旧 peer 已清理：滚回首屏重建新 peer，不复用轮换前的实例。
+        panel.SetRealizedForTest(0, [c0, c1], totalCount: 10);
+        panel.BumpRealizedVersionForTest();
+        var back = peer.GetChildren();
+        Assert.Equal(2, back.Count);
+        Assert.NotSame(before[0], back[0]);
+        Assert.NotSame(before[1], back[1]);
+    }
+
+    [Fact]
+    public void SelectionContainer_Falls_Back_When_Parent_Is_Missing_Or_Not_SelectionProvider()
+    {
+        var panel = new TranscriptVirtualizingPanel();
+        var row = new UserRow("hello");
+        var container = new ContentPresenter { DataContext = row };
+
+        var noParent = new TranscriptRowAutomationPeer(panel, null!, 0, row, container);
+        Assert.NotNull(noParent.SelectionContainer);
+        Assert.False(noParent.SelectionContainer.CanSelectMultiple);
+        Assert.False(noParent.SelectionContainer.IsSelectionRequired);
+        Assert.Empty(noParent.SelectionContainer.GetSelection());
+        Assert.Null(noParent.GetParent());
+
+        var otherParent = ControlAutomationPeer.CreatePeerForElement(new Button());
+        Assert.NotNull(otherParent);
+        Assert.IsNotAssignableFrom<ISelectionProvider>(otherParent!);
+        var foreign = new TranscriptRowAutomationPeer(panel, otherParent!, 0, row, container);
+        Assert.NotNull(foreign.SelectionContainer);
+        Assert.Empty(foreign.SelectionContainer.GetSelection());
+        Assert.Same(otherParent, foreign.GetParent());
     }
 
     [Fact]

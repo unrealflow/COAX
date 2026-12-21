@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
@@ -19,6 +20,7 @@ internal sealed class TranscriptPanelAutomationPeer(TranscriptVirtualizingPanel 
     : ControlAutomationPeer(owner), ISelectionProvider
 {
     private readonly TranscriptVirtualizingPanel _owner = owner;
+    private readonly Dictionary<(int Index, TranscriptRow Row, Control Container), TranscriptRowAutomationPeer> _rowPeers = new();
 
     public bool CanSelectMultiple => false;
 
@@ -37,9 +39,28 @@ internal sealed class TranscriptPanelAutomationPeer(TranscriptVirtualizingPanel 
     protected override IReadOnlyList<AutomationPeer> GetOrCreateChildrenCore()
     {
         var list = new List<AutomationPeer>();
+        HashSet<(int Index, TranscriptRow Row, Control Container)>? live = null;
         foreach (var (index, row, container) in _owner.RealizedRowSnapshot)
-            list.Add(new TranscriptRowAutomationPeer(_owner, this, index, row, container));
+        {
+            live ??= new();
+            live.Add((index, row, container));
+            list.Add(PeerFor(index, row, container));
+        }
+        // 只保留当前已实现行的 peer，避免滚动换出后拖着旧行与容器；逐键比对，不依赖计数差。
+        if (_rowPeers.Count > 0)
+            foreach (var stale in _rowPeers.Keys.Where(key => live is null || !live.Contains(key)).ToList())
+                _rowPeers.Remove(stale);
         return list.Count > 0 ? list : base.GetOrCreateChildrenCore();
+    }
+
+    /// <summary>children 与 GetSelection 共用同一个行 peer 实例（按已实现行缓存）。</summary>
+    private TranscriptRowAutomationPeer PeerFor(int index, TranscriptRow row, Control container)
+    {
+        var key = (index, row, container);
+        if (_rowPeers.TryGetValue(key, out var peer)) return peer;
+        peer = new TranscriptRowAutomationPeer(_owner, this, index, row, container);
+        _rowPeers[key] = peer;
+        return peer;
     }
 
     public IReadOnlyList<AutomationPeer> GetSelection()
@@ -48,7 +69,7 @@ internal sealed class TranscriptPanelAutomationPeer(TranscriptVirtualizingPanel 
         foreach (var (index, row, container) in _owner.RealizedRowSnapshot)
         {
             if (!row.IsSelected) continue;
-            selected.Add(new TranscriptRowAutomationPeer(_owner, this, index, row, container));
+            selected.Add(PeerFor(index, row, container));
         }
         return selected;
     }
@@ -115,7 +136,16 @@ internal sealed class TranscriptRowAutomationPeer(
 
     public bool IsSelected => row.IsSelected;
 
-    public ISelectionProvider SelectionContainer => (ISelectionProvider)_parent!;
+    public ISelectionProvider SelectionContainer => _parent as ISelectionProvider ?? EmptySelectionProvider.Instance;
+
+    /// <summary>父节点不是选择容器时的空实现（避免强制转换异常）。</summary>
+    private sealed class EmptySelectionProvider : ISelectionProvider
+    {
+        public static readonly EmptySelectionProvider Instance = new();
+        public bool CanSelectMultiple => false;
+        public bool IsSelectionRequired => false;
+        public IReadOnlyList<AutomationPeer> GetSelection() => [];
+    }
 
     public void AddToSelection() => Select();
 

@@ -27,19 +27,19 @@
       <sys:Double x:Key="CoaxFsThought">12</sys:Double>
       <sys:Double x:Key="CoaxFsThoughtLine">18.6</sys:Double>
       <sys:Double x:Key="CoaxFsThoughtMeta">10.5</sys:Double>
-      <sys:Double x:Key="CoaxFsCode">12</sys:Double>
-      <sys:Double x:Key="CoaxFsInlineCode">12</sys:Double>
-      <sys:Double x:Key="CoaxFsH1">17</sys:Double>
-      <sys:Double x:Key="CoaxFsH2">15</sys:Double>
-      <sys:Double x:Key="CoaxFsH3">13.5</sys:Double>
+    <sys:Double x:Key="CoaxFsCode">12</sys:Double>
+    <sys:Double x:Key="CoaxFsInlineCode">12</sys:Double>
+    <sys:Double x:Key="CoaxFsH1">17</sys:Double>
+    <sys:Double x:Key="CoaxFsH2">15</sys:Double>
+    <sys:Double x:Key="CoaxFsH3">13.5</sys:Double>
     <sys:Double x:Key="CoaxFsH4">13</sys:Double>
     <sys:Double x:Key="CoaxFsH5">12.5</sys:Double>
     <sys:Double x:Key="CoaxFsH6">12</sys:Double>
-      <!-- X-11：徽标 / 说明 / 小号等宽 / 启动字标专用令牌（CoaxFonts.Apply 按设置覆盖）。 -->
-      <sys:Double x:Key="CoaxFsBadge">10</sys:Double>
-      <sys:Double x:Key="CoaxFsCaption">11</sys:Double>
-      <sys:Double x:Key="CoaxFsMonoSmall">10.6</sys:Double>
-      <sys:Double x:Key="CoaxFsBrand">26</sys:Double>
+    <!-- X-11：徽标 / 说明 / 小号等宽 / 启动字标专用令牌（CoaxFonts.Apply 按设置覆盖）。 -->
+    <sys:Double x:Key="CoaxFsBadge">10</sys:Double>
+    <sys:Double x:Key="CoaxFsCaption">11</sys:Double>
+    <sys:Double x:Key="CoaxFsMonoSmall">10.6</sys:Double>
+    <sys:Double x:Key="CoaxFsBrand">26</sys:Double>
       <!-- X-09：自定义按钮 :focus-visible 描边厚度。 -->
       <Thickness x:Key="CoaxFocusVisibleThickness">1</Thickness>
       <!-- 语义令牌：间距 / 圆角 / 动效时长。

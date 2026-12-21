@@ -12,7 +12,7 @@ internal static class CronTargets
         !string.IsNullOrWhiteSpace(workspace) &&
         string.Equals(workspace.Trim().TrimEnd('\\', '/'), SuperTarget, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>目标是否是「所有工作区」（仅 Primary turn 有效）。</summary>
+    /// <summary>目标是否是「所有工作区」（仅主 turn 有效）。</summary>
     internal static bool IsAllWorkspacesTarget(string? workspace) =>
         !string.IsNullOrWhiteSpace(workspace) &&
         string.Equals(workspace.Trim().TrimEnd('\\', '/'), AllWorkspacesTarget, StringComparison.OrdinalIgnoreCase);
@@ -22,7 +22,7 @@ internal static class CronTargets
         !string.IsNullOrWhiteSpace(workspace) &&
         string.Equals(workspace.Trim().TrimEnd('\\', '/'), ControlTarget, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>跨工作区目标：只含 @all（Primary turn）。</summary>
+    /// <summary>跨工作区目标：只含 @all（主 turn）。</summary>
     internal static bool IsCrossWorkspaceTarget(string? workspace) => IsAllWorkspacesTarget(workspace);
 
     /// <summary>

@@ -119,7 +119,7 @@ public static class SessionArchiveStore
     {
         var normalized = LayoutStore.WorkspaceKey(cwd);
         var list = new JsonArray();
-        foreach (var id in bucket.OrderBy(id => id, StringComparer.Ordinal)) list.Add(JsonValue.Create(id));
+        foreach (var id in bucket.OrderBy(id => id, StringComparer.Ordinal)) list.Add((JsonNode?)JsonValue.Create(id));
         root[normalized] = list;
         // 迁移：写入归一键后删掉旧版本留下的原始 cwd 键，避免旧桶在取消归档后「复活」。
         if (!string.Equals(cwd, normalized, StringComparison.Ordinal)) root.Remove(cwd);

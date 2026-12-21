@@ -87,7 +87,7 @@ public sealed class B4dGrokSplitTests
             SetProperty(session, nameof(GrokSession.LaunchProfile), profile);
 
             await InvokeConnectionTask(session, "DoRecoverHostAsync", (int?)null)
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(ReconnectBudgetWait);
             await recovery.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(session.HostTransportActive);
 
@@ -134,7 +134,9 @@ public sealed class B4dGrokSplitTests
             var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             session.LeaderReconnected += () => reconnected.TrySetResult();
 
-            await InvokeConnectionTask(session, "DoReconnectLeaderAsync").WaitAsync(TimeSpan.FromSeconds(15));
+            // 与生产重连预算对齐：GrokConnection.DoReconnectLeaderAsync 的 budgetMs = 60_000，
+            // 此处按 60 s 预算加 5 s 调度裕量等待，避免全量并行负载下线程池 / 管道调度稍慢就误超时。
+            await InvokeConnectionTask(session, "DoReconnectLeaderAsync").WaitAsync(ReconnectBudgetWait);
             await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(session.LeaderAttached);
             Assert.Equal(leader.PipePath, session.LeaderAddress);
@@ -284,6 +286,10 @@ public sealed class B4dGrokSplitTests
         ["sessionId"] = "sid-leader",
         ["update"] = new JsonObject { ["sessionUpdate"] = "agent_message_chunk" },
     };
+
+    // 生产 GrokConnection.DoReconnectLeaderAsync / DoRecoverHostAsync 的 budgetMs 均为 60_000；
+    // 测试等待按该预算加 5 s 调度裕量，与生产口径对齐。
+    private static readonly TimeSpan ReconnectBudgetWait = TimeSpan.FromSeconds(65);
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {

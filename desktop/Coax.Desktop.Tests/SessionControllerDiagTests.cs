@@ -71,16 +71,31 @@ public sealed class SessionControllerDiagTests
         try
         {
             var controller = NewController(out var runtime);
-            for (var i = 0; i < 3; i++) runtime.PendingUpdates.Enqueue(TextUpdate(new string('x', 4096)));
             var probesBefore = SessionController.AllocProbeCallsForTest;
-            Flush(controller);
-            Assert.True(controller.DiagApplyCount >= 1);
-            Assert.Equal(1, controller.DiagFlushCount);
-            Assert.Equal(2 * controller.DiagApplyCount + 2, SessionController.AllocProbeCallsForTest - probesBefore);
-            Assert.True(controller.DiagApplyAllocBytes > 0);
-            Assert.True(controller.DiagFlushAllocBytes >= 0);
-            Assert.True(controller.DiagApplyMs >= 0);
-            Assert.True(controller.DiagFlushMs >= 0);
+            long observedApplyAlloc = 0;
+            var rounds = 0;
+            // 生产采样用 GC.GetTotalAllocatedBytes(precise: false)：返回线程分配上下文刷新后的非精确计数，
+            // 单次 Flush 的采样差可能为 0。有界轮询（最多 20 轮）到观测到非零分配为止，仍断言每轮计数与探针公式；
+            // 20 轮全 0 判定失败，保留回归信号，不修改生产口径。
+            while (observedApplyAlloc <= 0 && rounds < 20)
+            {
+                rounds++;
+                controller.ResetDiag();
+                var probesRoundBefore = SessionController.AllocProbeCallsForTest;
+                for (var i = 0; i < 3; i++) runtime.PendingUpdates.Enqueue(TextUpdate(new string('x', 4096)));
+                Flush(controller);
+                Assert.True(controller.DiagApplyCount >= 1);
+                Assert.Equal(1, controller.DiagFlushCount);
+                Assert.Equal(2 * controller.DiagApplyCount + 2,
+                    SessionController.AllocProbeCallsForTest - probesRoundBefore);
+                Assert.True(controller.DiagFlushAllocBytes >= 0);
+                Assert.True(controller.DiagApplyMs >= 0);
+                Assert.True(controller.DiagFlushMs >= 0);
+                observedApplyAlloc += controller.DiagApplyAllocBytes;
+            }
+            Assert.True(observedApplyAlloc > 0,
+                $"rounds={rounds} observedApplyAlloc={observedApplyAlloc}");
+            Assert.True(SessionController.AllocProbeCallsForTest - probesBefore > 0);
         }
         finally
         {

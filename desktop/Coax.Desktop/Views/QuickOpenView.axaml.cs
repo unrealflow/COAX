@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -18,8 +19,17 @@ public partial class QuickOpenView : UserControl
     public QuickOpenView()
     {
         InitializeComponent();
+        // X-10：动态行 id 挂在 ListBoxItem 容器上（交互白名单内，Coverage / ui.tree 可收录）。
+        ResultsList.ContainerPrepared += OnResultContainerPrepared;
         _subscriptions = new QuickOpenSubscriptions(OnVmPropertyChanged, OnResultsChanged);
         Loaded += OnLoaded;
+    }
+
+    private static void OnResultContainerPrepared(object? sender, ContainerPreparedEventArgs e)
+    {
+        if (e.Container is not ListBoxItem item) return;
+        var hit = item.Content as QuickOpenHit ?? item.DataContext as QuickOpenHit;
+        AutomationProperties.SetAutomationId(item, hit is null ? "" : "quickopen:" + hit.RelativePath);
     }
 
     private QuickOpenViewModel? Vm => _subscriptions.Current;

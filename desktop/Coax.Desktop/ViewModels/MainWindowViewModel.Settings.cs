@@ -585,11 +585,26 @@ public partial class MainWindowViewModel
     /// <summary>给窗口的 noMotion 类：样式层据此取消过渡。</summary>
     public bool MotionOff => !MotionEnabled;
 
+    private bool _syncingMotion;
+
     partial void OnMotionEnabledChanged(bool value)
     {
-        MotionPolicy.UserOverride = value;
+        if (!_syncingMotion) MotionPolicy.UserOverride = value;
         OnPropertyChanged(nameof(MotionText));
         OnPropertyChanged(nameof(MotionOff));
+    }
+
+    /// <summary>
+    /// G5：系统「显示动画」变更后回填生效值。同步期间不写 UserOverride，
+    /// 避免把「跟随系统」（null）改成显式覆盖。
+    /// </summary>
+    internal void SyncMotionFromPolicy()
+    {
+        var effective = MotionPolicy.Enabled;
+        if (MotionEnabled == effective) return;
+        _syncingMotion = true;
+        try { MotionEnabled = effective; }
+        finally { _syncingMotion = false; }
     }
 
     [RelayCommand]

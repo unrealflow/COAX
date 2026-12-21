@@ -81,4 +81,4 @@ dotnet test
 
 零额度开发通道（最终阶段才实发 agent）：`Coax.Desktop.exe --mock --cwd <dir> --autorun "<文本>" --wire <outdir>`
 ——`--mock` 下 worker 也用 `Coax.MockAgent`，建 worker / 跑 workflow 均不消耗额度。
-UI 取证：`Coax.Desktop.exe --mock --shot <dir> --shot-wait <秒> [--shot-exit]`。
+UI 取证：`Coax.Desktop.exe --mock --shot <dir> --shot-wait <秒> [--shot-exit]`（需探针构建：`build.ps1 -Probe` 或 `run.ps1 -Shot`；生产构建收到 `--shot*` 以 `SHOT-NEEDS-PROBE` 退出码 2 快速失败）。

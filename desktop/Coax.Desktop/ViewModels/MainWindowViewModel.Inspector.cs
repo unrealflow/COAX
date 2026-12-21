@@ -711,20 +711,27 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>先发 <c>session/cancel</c> 解锁在途回合，再停进程（stdin EOF → 收紧后的宽限 → 强杀兜底）。</summary>
-    private async Task StopSessionAsync(SessionRuntime runtime)
+    internal async Task StopSessionAsync(SessionRuntime runtime)
     {
         // 关窗退出：先让 leader 关闭该会话（单次 1500 ms 上限，多会话由 ShutdownWorkspaceAsync 并行）。
-        UnhookSession(runtime);
-        await CloseLeaderSessionIfOwnedAsync(runtime, "exit").ConfigureAwait(false);
-        ReleaseLeaderSession(runtime);
-        runtime.ClosePendingUpdates();
-        runtime.DetachRows();
-        try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
-        runtime.ProcessLease = null;
-        runtime.ResetTranscript();
-        try { await runtime.Session!.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
-        try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
-        try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        try
+        {
+            UnhookSession(runtime);
+            await CloseLeaderSessionIfOwnedAsync(runtime, "exit").ConfigureAwait(false);
+            ReleaseLeaderSession(runtime);
+            runtime.ClosePendingUpdates();
+            runtime.DetachRows();
+            try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
+            runtime.ProcessLease = null;
+            runtime.ResetTranscript();
+        }
+        finally
+        {
+            // 任一前置清理步骤抛出也要把会话停掉，否则进程会留在后台。
+            try { await runtime.Session!.CancelAsync().ConfigureAwait(false); } catch (Exception) { /* 连接可能已断 */ }
+            try { await runtime.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
+            try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
+        }
     }
 
     private static async Task StopRuntimeAsync(WorkspaceRuntime? runtime)

@@ -211,7 +211,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     {
         if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
             return SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业");
-        // @all 的 Primary 作业在触发工作区落日志：扫描全部已登记工作区；具体工作区只看自己。
+        // @all 的主作业在触发工作区落日志：扫描全部已登记工作区；具体工作区只看自己。
         IReadOnlyList<string> roots;
         if (string.IsNullOrWhiteSpace(job.Workspace) || AutomationService.IsCrossWorkspaceTarget(job.Workspace))
         {

@@ -14,7 +14,7 @@ namespace Coax.Desktop.ViewModels;
 /// <summary>
 /// 通知渠道并列面板的窗口接线与渠道管理命令。
 /// 面板与自动化 / TODO 同级：都走 <see cref="ShowMainPanel"/>，同一时刻只显示一个。
-/// 回合通知由「Primary 回合推飞书」自动化作业负责，本文件不挂回合结束钩子。
+/// 回合通知由「主回合推飞书」自动化作业负责，本文件不挂回合结束钩子。
 /// </summary>
 public sealed partial class MainWindowViewModel
 {

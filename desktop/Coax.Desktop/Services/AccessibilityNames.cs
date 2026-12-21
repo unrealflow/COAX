@@ -15,11 +15,26 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public static class AccessibilityNames
 {
-    /// <summary>Positional ids minted by <see cref="Coverage"/>: unique for this visual tree only.</summary>
-    private static readonly HashSet<string> PositionalIds = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Positional ids minted by the most recent <see cref="Coverage"/> call: unique for that visual tree only.
+    /// Reset on every Coverage run so ids from an earlier tree cannot taint a later stable id.
+    /// </summary>
+    private static HashSet<string> PositionalIds = new(StringComparer.Ordinal);
 
     internal static bool IsPositional(string? id) =>
-        id is not null && (id.StartsWith("#", StringComparison.Ordinal) || PositionalIds.Contains(id));
+        id is not null && (id.StartsWith("#", StringComparison.Ordinal)
+            || PositionalIds.Contains(id)
+            || (HasCollisionSuffix(id) && !HasDeclaredPrefix(id)));
+
+    /// <summary>Path ids (#0/2) and collision-suffixed ids (Foo#2) are minted, never declared.</summary>
+    private static bool HasCollisionSuffix(string id)
+    {
+        var hash = id.LastIndexOf('#');
+        if (hash <= 0 || hash == id.Length - 1) return false;
+        for (var i = hash + 1; i < id.Length; i++)
+            if (!char.IsDigit(id[i])) return false;
+        return true;
+    }
 
     /// <summary>把树里所有可见、无名的交互控件补上名字，返回（补了几条，仍缺名的按钮）。</summary>
     public static (int Named, IReadOnlyList<string> Missing) Apply(Visual root)
@@ -76,6 +91,8 @@ public static class AccessibilityNames
     public static (int Named, int Interactive, int Generated, IReadOnlyList<string> Missing) Coverage(
         Visual root)
     {
+        var positionalIds = new HashSet<string>(StringComparer.Ordinal);
+        PositionalIds = positionalIds;
         var controls = root.GetVisualDescendants().OfType<Control>()
             .Where(control => control.IsEffectivelyVisible && control.TemplatedParent is null &&
                               UiTreeReader.IsInteractive(control))
@@ -88,7 +105,7 @@ public static class AccessibilityNames
             var id = AutomationProperties.GetAutomationId(control);
             if (!string.IsNullOrWhiteSpace(id) && used.Add(id!))
             {
-                if (IsPositional(id)) PositionalIds.Add(id!);
+                if (IsPositional(id)) positionalIds.Add(id!);
                 continue;
             }
 
@@ -102,7 +119,7 @@ public static class AccessibilityNames
                 var suffix = 2;
                 var baseKey = fallback;
                 do { candidate = baseKey + "#" + suffix++; } while (!used.Add(candidate));
-                PositionalIds.Add(candidate);
+                positionalIds.Add(candidate);
             }
 
             AutomationProperties.SetAutomationId(control, candidate);
@@ -125,7 +142,7 @@ public static class AccessibilityNames
                 positional = true;
             }
 
-            if (positional) PositionalIds.Add(candidate);
+            if (positional) positionalIds.Add(candidate);
             AutomationProperties.SetAutomationId(control, candidate);
         }
 
@@ -195,4 +212,20 @@ public static class AccessibilityNames
     /// <summary>按钮的粗定位（类型 + 尺寸 + 所在行），供取证输出。</summary>
     private static string Describe(Control control) =>
         $"{control.GetType().Name}[{control.Bounds.Width:0}x{control.Bounds.Height:0}]";
+
+    /// <summary>Declared dynamic id prefixes (path / name values may legitimately end with #digits).</summary>
+    private static readonly string[] DeclaredIdPrefixes =
+    [
+        "quickopen:", "scm-list:", "scm-tree:", "file:", "viewerTab:", "viewerTabClose:",
+        "wsrail:", "workspace:", "agent:", "tab:", "tab2:", "session:", "mainPanel:",
+        "todo:", "turn:", "turn-open:", "channel:", "channel-toggle:", "channel-test:",
+        "channel-edit:", "job:", "job-toggle:", "job-run:", "job-edit:",
+    ];
+
+    private static bool HasDeclaredPrefix(string id)
+    {
+        foreach (var prefix in DeclaredIdPrefixes)
+            if (id.StartsWith(prefix, StringComparison.Ordinal)) return true;
+        return false;
+    }
 }

@@ -117,7 +117,7 @@ public sealed class B4bDesignTokenTests
             "TermPasteConfirm", "TermPasteCancel", "TermQuickFixExplain", "TermQuickFixFix", "TermQuickFixDismiss",
             "ScmViewToggle", "ScmMore", "ScmRefresh", "ScmCommitBox", "ScmCommitDraft", "ScmCommit",
             "ScmPromptCollapse", "ScmPromptText", "ScmPromptSecondText", "ScmPromptOptions", "ScmPromptCancel",
-            "ScmPromptAccept", "ScmGraphCollapse", "ScmOutputCollapse", "scm:",
+            "ScmPromptAccept", "ScmGraphCollapse", "ScmOutputCollapse", "scm-list:", "scm-tree:",
             "VpnStart", "VpnStop", "VpnUpdateSubscription", "VpnDownloadCore", "VpnRefresh",
             "VpnSubscriptionUrl", "VpnCoreAllowedHosts", "VpnCoreSha256", "VpnSaveCorePolicy", "VpnMode",
             "ContextUsageCopy",
@@ -127,8 +127,13 @@ public sealed class B4bDesignTokenTests
             "QuickOpenView.axaml", "FileViewerPanel.axaml", "TerminalPanel.axaml",
             "SourceControlPanel.axaml", "VpnPanel.axaml", "ContextUsagePanel.axaml",
         ];
-        var joined = string.Join("\n", views.Select(v => Read("desktop", "Coax.Desktop", "Views", v)));
+        var joined = string.Join("\n", views.Select(v => Read("desktop", "Coax.Desktop", "Views", v)))
+            + "\n" + Read("desktop", "Coax.Desktop", "Views", "QuickOpenView.axaml.cs");
         foreach (var id in ids) Assert.Contains(id, joined);
+        var quickOpen = Read("desktop", "Coax.Desktop", "Views", "QuickOpenView.axaml");
+        Assert.DoesNotContain("AutomationProperties.AutomationId=\"{Binding RelativePath", quickOpen);
+        Assert.Contains("ResultsList.ContainerPrepared += OnResultContainerPrepared;",
+            Read("desktop", "Coax.Desktop", "Views", "QuickOpenView.axaml.cs"));
 
         var names = Read("desktop", "Coax.Desktop", "Services", "AccessibilityNames.cs");
         Assert.Contains("Button or CheckBox or RadioButton or ToggleButton or MenuItem or ListBoxItem or TabItem", names);
@@ -138,6 +143,11 @@ public sealed class B4bDesignTokenTests
         Assert.Contains("vm.Workspaces.CollectionChanged += OnAccessibilityCollectionChanged;", lifecycle);
         Assert.Contains("vm.Sessions.CollectionChanged += OnAccessibilityCollectionChanged;", lifecycle);
         Assert.Contains("vm.Details.DetailsTabs.CollectionChanged += OnAccessibilityCollectionChanged;", lifecycle);
+        Assert.Contains("HookDisplayRows();", lifecycle);
+        Assert.Contains("nameof(MainWindowViewModel.DisplayRows)",
+            Read("desktop", "Coax.Desktop", "Views", "MainWindow.FlyoutLayout.cs"));
+        Assert.Contains("MotionPolicy.Changed += OnMotionPolicyChanged;", lifecycle);
+        Assert.Contains("MotionPolicy.Changed -= OnMotionPolicyChanged;", lifecycle);
         Assert.Contains("AccessibilityNames.Apply(this);", lifecycle);
         Assert.Contains("AccessibilityNames.Apply(this)", Read("desktop", "Coax.Desktop", "Views", "FileViewerPanel.axaml.cs"));
         Assert.Contains("AccessibilityNames.Apply(ResultsList)", Read("desktop", "Coax.Desktop", "Views", "QuickOpenView.axaml.cs"));

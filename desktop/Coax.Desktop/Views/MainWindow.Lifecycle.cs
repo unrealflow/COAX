@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -492,6 +493,27 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
+    private ObservableCollection<TranscriptRow>? _displayRows;
+
+    /// <summary>X-10：会话流 DisplayRows 随活动会话换实例，行增删也要补一次名称。</summary>
+    private void HookDisplayRows()
+    {
+        var rows = _vm?.DisplayRows;
+        if (ReferenceEquals(rows, _displayRows)) return;
+        UnhookDisplayRows();
+        _displayRows = rows;
+        if (rows is not null) rows.CollectionChanged += OnAccessibilityCollectionChanged;
+    }
+
+    private void UnhookDisplayRows()
+    {
+        if (_displayRows is not null) _displayRows.CollectionChanged -= OnAccessibilityCollectionChanged;
+        _displayRows = null;
+    }
+
+    /// <summary>G5：系统「显示动画」变更后刷新窗口绑定（UserOverride 保持原样）。</summary>
+    private void OnMotionPolicyChanged() => _vm?.SyncMotionFromPolicy();
+
     private void UnhookWorkspace(MainWindowViewModel vm)
     {
         vm.AgentLaunchRequested -= OnAgentLaunchRequested;
@@ -521,6 +543,8 @@ public partial class MainWindow : Window
         vm.AgentTerminalDrawerOpened -= OnAgentTerminalDrawerOpened;
         vm.TerminalFileRefRequested -= OnTerminalFileRefRequested;
         vm.AgentTerminals.OutputAppended -= OnAgentTerminalOutputAppended;
+        UnhookDisplayRows();
+        MotionPolicy.Changed -= OnMotionPolicyChanged;
         // 静态事件：换工作区时摘掉，避免同一窗口重复订阅。
         TranscriptAutoScroll.StateChanged -= OnTranscriptScrollStateChanged;
         TranscriptAutoScroll.ScrollIntent -= OnTranscriptScrollIntent;
@@ -701,6 +725,10 @@ public partial class MainWindow : Window
         vm.Details.DetailsTabs.CollectionChanged += OnAccessibilityCollectionChanged;
         vm.Details.SecondaryTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
         vm.Details.SecondaryTabs.CollectionChanged += OnAccessibilityCollectionChanged;
+        HookDisplayRows();
+        // G5：系统「显示动画」运行中变更时同步 noMotion / toast / 设置项（不改用户覆盖）。
+        MotionPolicy.Changed -= OnMotionPolicyChanged;
+        MotionPolicy.Changed += OnMotionPolicyChanged;
         vm.ScrollRequested -= OnScrollRequested;
         vm.ScrollRequested += OnScrollRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;

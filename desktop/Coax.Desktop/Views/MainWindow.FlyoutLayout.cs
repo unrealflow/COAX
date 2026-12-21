@@ -708,6 +708,13 @@ public partial class MainWindow : Window
     // 换主题时把新的工作台主题包挂到面板上（nx 改 `theme.workersUiTheme` 后 Workers 面板整体换色）。
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // X-10：切会话后 DisplayRows 换实例，重新挂行集合的名称补全订阅。
+        if (e.PropertyName is nameof(MainWindowViewModel.DisplayRows))
+        {
+            HookDisplayRows();
+            return;
+        }
+
         // 覆盖层整带按需装载：任一浮层 / 锚定弹层要打开时先实例化模板，再走下面的定位与布局。
         // 启动不再预装这 660 行隐藏 XAML，真实会话回放的常驻与峰值都少一段。
         if (e.PropertyName is nameof(MainWindowViewModel.PaletteOpen)

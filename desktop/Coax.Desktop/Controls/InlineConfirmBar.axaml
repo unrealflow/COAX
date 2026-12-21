@@ -3,7 +3,7 @@
              xmlns:svc="using:Coax.Desktop.Services"
              x:Class="Coax.Desktop.Controls.InlineConfirmBar"
              x:Name="Root"
-             x:CompileBindings="False"
+             x:CompileBindings="True"
              svc:FocusTrap.IsEnabled="True">
   <!--
     X-06：可复用的行内确认条（形态与会话删除确认条一致）。

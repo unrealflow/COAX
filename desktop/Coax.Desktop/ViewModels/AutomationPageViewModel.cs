@@ -403,17 +403,17 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private string _draftAgentTimeoutMinutes = "";
 
-    /// <summary>agent 段只对脚本/任务作业有意义（turn 作业的卡片正文本来就是 Primary 输出）。</summary>
+    /// <summary>agent 段只对脚本/任务作业有意义（turn 作业的卡片正文本来就是主输出）。</summary>
     public bool ShowAgentSegment => !IsTurnJob && !IsSuperTarget && !IsCrossWorkspaceTarget && !IsJobToggleJob;
 
-    /// <summary>turn 校验失败回传原会话（对齐 ChatACP validation fix，仅 Primary 作业可见）。</summary>
+    /// <summary>turn 校验失败回传原会话（对齐 ChatACP validation fix，仅主作业可见）。</summary>
     public bool ShowTurnValidation => IsTurnJob && !IsSuperTarget && !IsJobToggleJob &&
         (!string.IsNullOrWhiteSpace(DraftTask) || !string.IsNullOrWhiteSpace(DraftScript));
 
     /// <summary>cron 目标直选 Super Agent。</summary>
     public bool IsSuperTarget => AutomationService.IsSuperTarget(DraftWorkspace?.Path);
 
-    /// <summary>跨所有工作区的 Primary 回合（turn 专用）。</summary>
+    /// <summary>跨所有工作区的主回合（turn 专用）。</summary>
     public bool IsCrossWorkspaceTarget => AutomationService.IsAllWorkspacesTarget(DraftWorkspace?.Path);
 
     public bool ShowCronOptions => ShowSchedule && !IsSuperTarget && !IsJobToggleJob;
@@ -539,7 +539,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShowSchedule))]
     private int _draftTriggerIndex;
 
-    /// <summary>Primary 回合后触发：不参与 cron 计时，按回合串行执行。</summary>
+    /// <summary>主回合后触发：不参与 cron 计时，按回合串行执行。</summary>
     public bool IsTurnJob => DraftTriggerIndex == 1;
 
     public bool ShowSchedule => DraftTriggerIndex == 0;
@@ -841,7 +841,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         RefreshTargetJobs();
     }
 
-    /// <summary>按触发方式生成工作区下拉：Primary 才出现「所有工作区」，cron 保留 Super Agent。</summary>
+    /// <summary>按触发方式生成工作区下拉：主回合才出现「所有工作区」，cron 保留 Super Agent。</summary>
     private void RefreshWorkspaceChoices()
     {
         if (IsJobToggleJob)

@@ -55,7 +55,7 @@
                  DoubleTapped="OnResultsDoubleTapped">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="svc:QuickOpenHit">
-              <Grid AutomationProperties.AutomationId="{Binding RelativePath, StringFormat='quickopen:{0}'}" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
                 <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center"
                               Foreground="{DynamicResource CoaxMutedBody}"
                               Data="{StaticResource IconFileText}" />
@@ -67,7 +67,7 @@
                 </StackPanel>
                 <Border Grid.Column="2" IsVisible="{Binding Recent}" Background="{DynamicResource CoaxFg07}"
                         CornerRadius="{StaticResource CoaxRadiusPill}" Padding="6,1" VerticalAlignment="Center">
-                  <TextBlock Text="最近" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxAccent}" />
+                  <TextBlock Text="最近" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxLink}" />
                 </Border>
               </Grid>
             </DataTemplate>

@@ -132,7 +132,7 @@ public interface ISessionUiBridge
     /// </summary>
     void OnTurnBusyChanged(SessionRuntime runtime);
 
-    /// <summary>成功用户回合结束：把 Primary 输出交给自动化 turn 作业。</summary>
+    /// <summary>成功用户回合结束：把主输出交给自动化 turn 作业。</summary>
     void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq);
 
     /// <summary>记录第 N 次续跑。</summary>

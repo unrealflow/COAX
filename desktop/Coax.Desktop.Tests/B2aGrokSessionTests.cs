@@ -283,8 +283,9 @@ public sealed class B2aGrokSessionTests
             var delivered = 0;
             session.SessionNotification += _ => Interlocked.Increment(ref delivered);
 
-            // session/load 的 ResolveLoadCwd 会扫磁盘会话表，满载时可能超过 5 s，放宽等待上限。
-            await InvokePrivateTask(session, "DoRecoverHostAsync", (int?)null).WaitAsync(TimeSpan.FromSeconds(30));
+            // session/load 的 ResolveLoadCwd 会扫磁盘会话表，满载时可能超过 5 s；
+            // 生产 DoRecoverHostAsync 的 budgetMs = 60_000，等待上限按 60 s 预算加 5 s 裕量对齐。
+            await InvokePrivateTask(session, "DoRecoverHostAsync", (int?)null).WaitAsync(TimeSpan.FromSeconds(65));
             await recovery.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(session.HostTransportActive);
 

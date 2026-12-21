@@ -36,7 +36,7 @@ public sealed record CronJob(
     /// </summary>
     public bool WantsPush => Channels is { Count: > 0 };
 
-    /// <summary>Primary 回合后触发（<c>turn</c>）时不参与 cron 计时。</summary>
+    /// <summary>主回合后触发（<c>turn</c>）时不参与 cron 计时。</summary>
     public bool IsTurn => string.Equals(Trigger, "turn", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>脚本输入模式；空串按触发方式归一化为 none / primaryOutput。</summary>
@@ -129,7 +129,7 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>自动化目标直选 Super Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
     public const string SuperTarget = CronTargets.SuperTarget;
 
-    /// <summary>所有工作区的 sentinel：只用于 Primary turn 作业（2026-12-17 决策）。</summary>
+    /// <summary>所有工作区的 sentinel：只用于主 turn 作业（2026-12-17 决策）。</summary>
     public const string AllWorkspacesTarget = CronTargets.AllWorkspacesTarget;
 
     /// <summary>全局控制作业（启停其它作业）的内部 sentinel；界面不显示工作区。</summary>
@@ -138,13 +138,13 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>目标是否是 Super agent（大小写不敏感，忽略尾部分隔符）。</summary>
     public static bool IsSuperTarget(string? workspace) => CronTargets.IsSuperTarget(workspace);
 
-    /// <summary>目标是否是「所有工作区」（仅 Primary turn 有效）。</summary>
+    /// <summary>目标是否是「所有工作区」（仅主 turn 有效）。</summary>
     public static bool IsAllWorkspacesTarget(string? workspace) => CronTargets.IsAllWorkspacesTarget(workspace);
 
     /// <summary>目标是否是全局控制作业（启停其它作业）。</summary>
     public static bool IsControlTarget(string? workspace) => CronTargets.IsControlTarget(workspace);
 
-    /// <summary>跨工作区目标：只含 @all（Primary turn）。</summary>
+    /// <summary>跨工作区目标：只含 @all（主 turn）。</summary>
     public static bool IsCrossWorkspaceTarget(string? workspace) => CronTargets.IsCrossWorkspaceTarget(workspace);
 
     /// <summary>
@@ -427,7 +427,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (IsAllWorkspacesTarget(fired.Workspace) && !fired.IsTurn) return false;
         if (fired.IsTurn && IsAllWorkspacesTarget(fired.Workspace))
         {
-            // @all 没有自己的所属工作区：优先交给有最近 Primary 输出的实例，否则交给任意注入了
+            // @all 没有自己的所属工作区：优先交给有最近主输出的实例，否则交给任意注入了
             // 会话输入提供者的实例（它能看到所有驻留工作区的会话），最后退回首个驻留实例。
             AutomationService? primaryOwner = null;
             AutomationService? fallback = null;
@@ -653,7 +653,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     // ─────────────────── turn 触发（cronScheduler.ts onPrimaryTurn） ───────────────────
 
-    /// <summary>最后一次成功 Primary 回合的输出（上限 200,000 字符，对齐 ChatACP）。</summary>
+    /// <summary>最后一次成功主回合的输出（上限 200,000 字符，对齐 ChatACP）。</summary>
     public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At,
         string? AgentName = null);
 
@@ -669,11 +669,11 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>
     /// 手动「直接运行」turn 作业时取脚本正文的来源：参数是作业目标工作区（含 <c>@all</c>）。
     /// 窗口宿主注入后，从该工作区已激活且最近回合完成的会话里取最后一条回答；返回 null 表示没有可用会话。
-    /// 未注入（无窗口 / 探针）时回退到进程内最近一次 Primary 输出。
+    /// 未注入（无窗口 / 探针）时回退到进程内最近一次主输出。
     /// </summary>
     public Func<string, Task<PrimaryTurnOutput?>>? TurnRunNowInputProvider { get; set; }
 
-    /// <summary>没有激活会话、也没有历史 Primary 输出时，手动运行喂给脚本的默认正文。</summary>
+    /// <summary>没有激活会话、也没有历史主输出时，手动运行喂给脚本的默认正文。</summary>
     public const string DefaultTurnRunNowInput = "（无激活会话）";
 
     public PrimaryTurnOutput? LastPrimaryOutput
@@ -682,7 +682,7 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>
-    /// 成功用户回合结束：记录 Primary 输出，按启用顺序串行执行本工作区的 turn 作业。
+    /// 成功用户回合结束：记录主输出，按启用顺序串行执行本工作区的 turn 作业。
     /// 前一条失败不打断后一条；没有脚本目标的作业维持 <see cref="JobFired"/> 提醒。
     /// </summary>
     public async Task OnPrimaryTurnAsync(string agentText, int turnId, string? sessionId = null,
@@ -726,7 +726,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// 手动触发一条 turn 作业（不依赖调度）：先问窗口宿主「该工作区已激活且最近回合完成的会话」最后一条回答，
-    /// 没有就用默认正文；未注入宿主（无窗口 / 探针）时回退到进程内最近一次 Primary 输出。
+    /// 没有就用默认正文；未注入宿主（无窗口 / 探针）时回退到进程内最近一次主输出。
     /// </summary>
     public async Task FireTurnJobAsync(CronJob job)
     {
@@ -795,7 +795,7 @@ public sealed class AutomationService : IAsyncDisposable
         }
     }
 
-    /// <summary>cron 到点的脚本作业；<c>input=primaryOutput</c> 时喂最近一次 Primary 输出。</summary>
+    /// <summary>cron 到点的脚本作业；<c>input=primaryOutput</c> 时喂最近一次主输出。</summary>
     public async Task ExecuteCronJobAsync(CronJob job)
     {
         if (job.Action is { } action)
@@ -928,7 +928,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// 执行作业目标（tasks.json label 或脚本命令），喂入参、写验证日志，完成后按结果推送飞书卡片。
-    /// 没有 task / script 的 turn 作业：声明了渠道时直接推 Primary 输出，否则维持提醒语义。
+    /// 没有 task / script 的 turn 作业：声明了渠道时直接推主输出，否则维持提醒语义。
     /// </summary>
     private async Task ExecuteJobAsync(CronJob job, string? primaryText, int? turnId, string? sessionId,
         string? agentName = null, bool fallbackInput = false, bool allowAutoFix = true)
@@ -937,7 +937,7 @@ public sealed class AutomationService : IAsyncDisposable
         var hasScript = !string.IsNullOrWhiteSpace(job.Script);
         if (!hasTask && !hasScript)
         {
-            // Primary 全工作区推送：无脚本时直接推回答段；空渠道 = 不推送（对齐 ChatACP）。
+            // 主回合全工作区推送：无脚本时直接推回答段；空渠道 = 不推送（对齐 ChatACP）。
             // 空正文也推占位（对齐 ChatACP turn 作业），避免「回合完成但没有卡片」的静默。
             // 例外：手动运行且没有任何会话回答时，默认正文只是脚本输入，不拿它冒充推送内容。
             if (turnId is not null && job.WantsPush)
@@ -1074,7 +1074,7 @@ public sealed class AutomationService : IAsyncDisposable
         }
     }
 
-    /// <summary>turn 作业的卡片正文：Primary 没有文本时用与 ChatACP 相同的占位，不吞掉这次推送。</summary>
+    /// <summary>turn 作业的卡片正文：主回合没有文本时用与 ChatACP 相同的占位，不吞掉这次推送。</summary>
     private const string EmptyTurnBody = "_(本轮 Primary 无文本输出)_";
 
     private static string TurnCardBody(string? primaryText) =>

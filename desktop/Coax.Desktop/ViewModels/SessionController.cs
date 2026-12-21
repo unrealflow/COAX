@@ -751,7 +751,7 @@ public sealed class SessionController
                                             ? runtime.TurnAssistantText
                                             : runtime.TurnAssistant.ToString());
                         NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
-                        // 成功真实用户回合：把 Primary 输出交给本工作区的 turn 作业（失败回合不触发）。
+                        // 成功真实用户回合：把主输出交给本工作区的 turn 作业（失败回合不触发）。
                         if (ok)
                         {
                             await _ui.InvokeAsync(() => _uiBridge.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))

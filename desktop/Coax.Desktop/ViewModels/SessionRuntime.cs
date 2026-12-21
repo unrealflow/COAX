@@ -8,7 +8,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
 
-/// <summary>回合链收尾时挂起的 Primary 输出；影子快照写完后再触发 turn 作业。</summary>
+/// <summary>回合链收尾时挂起的主输出；影子快照写完后再触发 turn 作业。</summary>
 public sealed record PrimaryTurnTrigger(string AgentText, int TurnId, string? SessionId, string? AgentName);
 
 /// <summary>
@@ -990,7 +990,7 @@ public sealed class SessionRuntime
     /// <summary>回合代次：新回合开始时递增；快照在真正扫描前比对，避免把下一回合的改动记到上一轮。</summary>
     public int TurnStamp { get; set; }
 
-    /// <summary>成功用户回合的 Primary 输出：等本轮影子快照写完再触发 turn 作业。</summary>
+    /// <summary>成功用户回合的主输出：等本轮影子快照写完再触发 turn 作业。</summary>
     public PrimaryTurnTrigger? PendingPrimaryTurn { get; set; }
 
     /// <summary>本轮 OnTurnIdle 触发的影子快照任务；修复回合要等它写完再复检。</summary>

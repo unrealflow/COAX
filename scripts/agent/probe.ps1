@@ -127,6 +127,10 @@ switch ($Command) {
                 # 起独立 pwsh 才能按名字绑定。
                 & pwsh -NoProfile -File $PSCommandPath @childArgs
                 $code = $LASTEXITCODE
+                if (Test-Path -LiteralPath (Join-Path $sdir 'shot-error.txt')) {
+                    $missing += $name
+                    Write-Output ("ALL {0}: SHOT-ERROR exit={1}" -f $name, $code)
+                }
                 $summary = Join-Path $sdir 'probe.json'
                 if (Test-Path -LiteralPath $summary) {
                     $j = Get-Content -Raw -LiteralPath $summary | ConvertFrom-Json
@@ -170,6 +174,16 @@ switch ($Command) {
             exit 2
         }
         $spec = $scenarios[$Scenario]
+        # -Dir 整目录清理不能碰影子构建目录：拒绝影子目录本身、其祖先与子目录。
+        $probeRoot = [IO.Path]::GetFullPath((Join-Path $repo 'artifacts\probe')).TrimEnd('\')
+        $cleanDir = $Dir.TrimEnd('\')
+        $shadowClean = [IO.Path]::GetFullPath($shadowDir).TrimEnd('\')
+        if ($cleanDir.Equals($shadowClean, [StringComparison]::OrdinalIgnoreCase) -or
+            $shadowClean.StartsWith($cleanDir + '\', [StringComparison]::OrdinalIgnoreCase) -or
+            $cleanDir.StartsWith($shadowClean + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Output ("PROBE-DIR-REFUSED {0}：-Dir 不能指向影子构建目录 {1} 或其祖先 / 子目录" -f $Dir, $shadowDir)
+            exit 2
+        }
         if (-not $NoBuild) {
             & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
@@ -177,9 +191,19 @@ switch ($Command) {
 
         # 旧报告必须清掉：assert 只看 probe.json，留着上一轮的绿结果会掩盖本轮没跑完。
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-        Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like '*.probe.txt' -or $_.Name -eq 'probe.json' } |
-            Remove-Item -Force
+        # 证据目录从干净状态开跑：旧 shot-error.txt / parity.txt / 上轮截图不能冒充本轮产物。
+        # 只对 artifacts\probe 下的子目录整目录清理；其他位置只删探针固定产物名。
+        if ($cleanDir.StartsWith($probeRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
+        }
+        else {
+            Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like '*.probe.txt' -or $_.Name -in @(
+                    'probe.json', 'shot-error.txt', 'parity.txt', 'err.txt', 'out.txt',
+                    'ui.tree.txt', 'ui.style.txt') } |
+                Remove-Item -Force
+        }
 
         $env:COAX_PROBE_FAST = if ($Full) { '0' } else { '1' }
         Set-Item -Path ("env:" + $spec.Env) -Value $spec.Value
@@ -212,6 +236,11 @@ switch ($Command) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $repo 'run.ps1') @runArgs
         $code = $LASTEXITCODE
+        $shotErrorFile = Join-Path $Dir 'shot-error.txt'
+        if (Test-Path -LiteralPath $shotErrorFile) {
+            Write-Output ("PROBE-SHOT-ERROR {0}" -f $shotErrorFile)
+            if ($code -eq 0) { $code = 2 }
+        }
         # Super agent 探针：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
         # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-superagent-<8位hex>）补一次。
         if ($Scenario -in @('superagent', 'superagent-live', 'todo-bound', 'mainpanel', 'todo-aggregate', 'todo')) {

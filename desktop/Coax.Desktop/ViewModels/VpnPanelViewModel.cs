@@ -209,7 +209,7 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
             else
             {
                 var array = new JsonArray();
-                foreach (var host in hosts) array.Add(JsonValue.Create(host));
+                foreach (var host in hosts) array.Add((JsonNode?)JsonValue.Create(host));
                 cfg.Set(array, "vpn", "coreAllowedHosts");
             }
             var sha = (CoreSha256 ?? "").Trim();
